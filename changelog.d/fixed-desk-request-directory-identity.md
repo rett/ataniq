@@ -1,1 +1,0 @@
-- Desk requests reject malformed `lead2/` identities before they can reach the format 2 control journal.

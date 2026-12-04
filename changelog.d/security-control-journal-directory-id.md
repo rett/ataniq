@@ -1,1 +1,0 @@
-- The daemon refuses to reopen a control journal with malformed extended directory target IDs, including base64-encoded targets. Existing short identifier records still replay.

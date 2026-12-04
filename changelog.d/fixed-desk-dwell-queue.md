@@ -1,1 +1,0 @@
-- The desk discards keys still queued when the confirmation dwell ends. Only fresh input can confirm the prompt.

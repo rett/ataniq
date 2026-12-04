@@ -1,1 +1,0 @@
-- The desk reports an unknown outcome with the local command ID when a command reply has conflicting result and error fields or lacks an explicit success or failure.

@@ -1,1 +1,0 @@
-- The desk prints the locally submitted command ID when a malformed response leaves a start, stop or brake-stop outcome unknown.

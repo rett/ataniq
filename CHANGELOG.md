@@ -8,6 +8,522 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.0.19] - 2026-12-04
 
+### Added
+
+- The desk broker closes the control window with `c` and locks the desk with
+  `L`, each after confirmation. Unlocking still needs the seat or root.
+- The desk reports an unknown outcome together with the locally submitted
+  command ID when a start, stop or brake-stop cannot be settled: a reply with
+  conflicting result and error fields or without an explicit success or
+  failure, a response without an explicit request ID or with a malformed
+  envelope or error body, a connection-level refusal carrying the submitted
+  request ID, a `forbidden` or `internal` reply, a malformed response rejected
+  by the stream reader (reported after terminal restoration), an admitted
+  command whose receipt has a malformed or null launch ID, and a protocol
+  refusal that lists the requested version or omits the version that answered,
+  which also requires reconciliation.
+- After you confirm an action, the desk ends its session when a read it makes
+  before sending the action fails with a refusal other than `forbidden` (the
+  window status read, for one), instead of treating the refusal as the
+  action's own and showing the seat comparison code of a request it can no
+  longer confirm. Until a pass of reads succeeds the desk treats the window
+  status as unreadable. The desk clears denied codes and consumed
+  confirmations before waiting for a command receipt, and detaches old output
+  on every read that changes the viewed launch or removes its view permission.
+- A managed start enforces its 40-second command deadline when writing the
+  first bind to the home, and stops an unsent bind when either grant deadline
+  or the receipt deadline expires. A possibly delivered bind is looked up by
+  request ID, and the daemon can recover a lost reply by looking up the
+  original bind. A failed home handshake after the start deadline settles a
+  known-unsent bind as `not-done`, while a bind that wrote bytes still
+  requires reconciliation. A start receipt stays `uncertain` when the
+  registry cannot prove that the bound launch was abandoned.
+- The desk confirmation screen guards every start, stop, brake-stop, close and
+  lock with a 600 ms wait and a fresh key. Keys queued during the wait are
+  discarded, and continuous terminal input dismisses an unverified
+  confirmation while leaving the desk responsive to shutdown. A confirmation
+  is hidden when its permission expires, and cancellation keys are honored
+  while the desk is reading. When a stop or start confirmation expires, the
+  desk dismisses it as it paints the ordinary footer, and the first advertised
+  key works at once. The desk offers start, stop and brake-stop confirmations
+  only when the selected role can appear in the prompt, and it shows the
+  `j/k select` hint only when the selection can move.
+- A resize during a confirmation never turns an earlier key into a
+  confirmation. A key read across a resize, a resize seen while the permission
+  is rechecked, and a resize that returns to the original size each discard
+  stale input. If the operation still fits, the desk repaints and starts a
+  fresh 600 ms wait, and quit keys (`q`, Ctrl-C, Ctrl-D) leave the desk during
+  and after that wait, even when continuous input prevents the repaint. A
+  cancellation after `y` still stops submission when a resize clips the
+  prompt. The desk cancels a confirmation read at a different terminal size
+  than the painted prompt, and a confirmed action if the terminal reports a
+  different or unknown size after the final verification paint. It preserves
+  each reported terminal dimension and requires both before accepting a
+  confirmation. Resizing below eight rows or 24 columns dismisses the
+  confirmation before another key can act on it.
+- The start, stop, brake-stop and close confirmations fit a 60-column
+  terminal. For example, the start prompt reads "Start tools/lead after launch
+  12·aaaaaa with its seat card?" ("Start tools/lead (first launch) with its
+  seat card?" for a first launch), the stop and brake-stop prompts end
+  "(launch 12·aaaaaa), 2 coordinators?", and the close prompt reads "Close
+  this desk's window or withdraw its request?". The close prompt covers both
+  closing the desk's current window and withdrawing its pending request, even
+  if the seat acts during confirmation.
+- The managed desk can request a seat-approved control window, read its epoch,
+  expiry and pending card code, close the window and lock the desk. Directory
+  rows report coordinator counts when the registry can establish them.
+- The desk verifies comparison codes against a fresh status for the selected
+  lead and launch, and start and stop require that row's live, unlocked
+  window. An expired comparison card leaves an unresolved request visible and
+  closable. The desk derives its header, the seat comparison code, the offered
+  keys and the selection keys from one rule over its whole state. While it
+  holds a window request that its window has not opened, `j` and `k` do not
+  move the selection to another lead, which would drop `c` and offer a second
+  window request that withdraws the first. A status the desk cannot read or
+  does not know shows no window state and no comparison code and offers no
+  window or lead command that opens or starts anything.
+- When the selected directory row disappears, the desk shows "window status
+  unavailable" (not "seat decision pending", and with no comparison code),
+  keeps the connection-wide close available, and keeps the pending request
+  and its close. A request whose card expired while the daemon still reports
+  it pending stays closable, and no second window request is offered. After a
+  row returns, also as the only row, the desk selects that lead again and
+  reads its window status. When the seat denies a request and the row then
+  disappears, the desk stops offering the close for the ended request and does
+  not refuse to select the only remaining row; a status read that shows the
+  request neither pending nor open retires it, and while the status cannot be
+  read the desk keeps the request. When the selected row disappears while
+  another lead stays listed, the selection stays put. Directory lock stays
+  available when the desk loses the row that last reported a lock.
+- The desk stays connected when the daemon refuses a window status read, for
+  example when the lead's row leaves between the directory read and the status
+  read: it shows `window status unavailable` with no comparison code and no
+  window controls, keeps the request and its close, and reads again on the
+  next refresh. When the daemon stops offering the window status of the
+  selected lead (such as a root break-glass window opened while a request
+  waited), the desk shows the same, keeps the request, and offers no window
+  request, start request, start or stop until the status can be read again;
+  the view-tier `b` brake-stop stays offered when the lead has a recorded
+  launch and the directory gives its coordinator count. During a root
+  break-glass window the desk can confirm a brake-stop using the selected
+  launch's directory count, and a changed or unknown count prevents
+  submission. The desk keeps the login open when a directory change
+  interrupts a refresh, clears the pending confirmation and retries the
+  listing up to twice on the same connection.
+- If a dropped desk connection still occupies the daemon's control slot, the
+  broker retries a refused parent open with bounded backoff. A successful
+  reconnect returns to the view tier and requires fresh approval for control.
+- Window request replies and pending window or start card status report the
+  remaining card lifetime against the current wall clock, and the first
+  start-card reply shows it even if the wall clock steps forward while the
+  request is checked. The daemon reports a window request's remaining
+  duration, and the desk measures it from reply receipt, so a wall-clock step
+  in transit preserves the close action when the directory advances to a
+  replacement launch (the desk and daemon must be upgraded together). The
+  window request reply in the desk guide lists the required `remaining_ns`
+  field alongside its wall-clock expiry.
+- After a wall clock adjustment, `window.status` reports the earliest of the
+  remaining idle time, remaining absolute time and the closing time signed by
+  the seat. The desk keeps the comparison code visible across a wall clock
+  step when status confirms the same pending card and supplies its corrected
+  expiry. A matching status can shorten a pending request's lifetime after
+  its comparison code disappears, so an expired request releases the
+  replacement launch, and on a replacement launch an unopened request stays
+  withdrawable until its elapsed deadline, including after a wall-clock step.
+  Desk windows measure the idle allowance from the instant an effect or start
+  rebind passes its expiry check.
+- The desk can request a seat-approved control window for a lead awaiting its
+  first launch. The seat card shows “no launch yet”. The first start still needs
+  its own seat card. Update the seat to a release that can read this card.
+- The managed control journal records and replays window requests with all 16
+  targets without interrupting other desks' admissions, and brake admissions
+  and receipts support full-length directory targets, including bindings that
+  need escaping. A seat window requires a binding ID of 1 to 128 printable
+  ASCII bytes without spaces.
+- Control journal replay rejects extended directory targets with an empty
+  identity field or zero generation in either stored representation. Format 2
+  control journals reject incomplete directory identities even in short
+  printable targets; format 1 replay keeps short printable identifiers opaque
+  and validates long and base64-encoded targets as directory identities.
+- Closing an idle desk reports the current journal health, including a failure
+  during command admission, and a broken journal removes the window request
+  capability. The desk reports an applied window close or lock even when its
+  journal is unavailable, and a lock sends its receipt before ending the
+  parent stream. The desk checks and sends close and lock on the directory
+  target, and confirming a close cancels it if a fresh read shows the request
+  or window has ended.
+- The desk offers to start a lead only with the approved start card's own ID
+  and live grant deadline. The managed desk offers the window request key only
+  for a recorded launch, and rows awaiting their first launch remain available
+  for browsing. The daemon and desk withhold both start controls when the home
+  snapshot can no longer confirm that a lead is awaiting its first launch.
+  Window status, start and stop offers, and desk rebinds are bound to the
+  launch actually held by the window.
+- The desk retains a start card while the seat commits its decision, and
+  status reports a settled grant once, including when approval crosses a
+  status read. It keeps the start card ID when a matching pending status
+  arrives after expiry, so the next read can recognize the seat's approval. A
+  start card that waits for the seat survives its lead's row leaving the
+  directory and returning: the desk shows its comparison code again once the
+  lead's status confirms the same window and launch, and forgets the card when
+  the window or launch changed or the card ran out. While the daemon shows a
+  start card pending, also after the desk's card for it ran out, `s` offers no
+  second start request, which the daemon would refuse as `start-pending`. A
+  start card that expires during the final directory check, or a start-card
+  request whose window expires during the directory lookup, is withdrawn
+  without spending the target's shared request spacing.
+- A pending window request stays withdrawable when the directory advances to
+  another launch before the seat decides. The desk follows its request across
+  a change of launch and releases it when its lead reports that it has ended.
+  An expired, unopened request releases the desk selection when the same row
+  shows a replacement launch, even if the card was already cleared. A pending
+  window renewal becomes void if its predecessor drops a requested target
+  before approval, and a request is retired when the same row confirms that a
+  different request opened its window. Desk requests reject malformed `lead2/`
+  identities before they can reach the format 2 control journal.
+- The dev agent kit, `qualification/devlaunch/agent-kit.sh`, renders a managed
+  lead's version 2 inputs file, its sources and a copy of the stand-in agent
+  for the scratch machine, and prints the root steps that provision the lead:
+  the workspace and the lead's clone, the agent's copy, the sandbox inputs
+  with their lock, the prepare mode run as the workload user, and the stamp.
+  It runs none of them and starts nothing; agents run only `--dry` and
+  `--self-test`, and the lead runs `--write` on the scratch machine only.
+- The dev configuration kit, `qualification/devlaunch/prepare.sh`, renders the
+  dev launch configuration files of the scratch machine from the daemon's
+  printed identity, the home's printed pins and an inputs file: the daemon's
+  managed configuration, the home's configuration, the launcher's instance and
+  projects files, the seat pins, the desk map, `desk.conf` and an unsigned
+  waiver draft. It prints the bring-up steps in order, with who types each and
+  each command quoted for the shell, up to the dev witness, where it stops
+  until one exists; and it refuses a slot whose authority is not the daemon's.
+  It installs nothing and starts nothing; agents run only `--dry` and
+  `--self-test`, and the lead runs `--write` on the scratch machine only.
+- `ataniq-console --daemon` shows a band on every screen while the daemon is in
+  the dev launch mode (the waiver's eight words and when it ends, red in its
+  last day and after it), which no key closes, and the leads view marks every
+  lead `DEV`; a release daemon never sends it.
+- The dev launch build of `ataniq-holder` (never a release build) checks its
+  host and its own place at every start, before it reads its command line: it
+  writes the dev mark line on standard error and refuses, exit 2, a production
+  host and an executable outside the dev folder or not named as the holder
+  (`--version` is exempt from the folder rule only).
+- The dev launch build of `ataniq-holder` now serves a managed launch through
+  to a dev-local release under the dev waiver: after the handoff and the
+  managed start it releases only with the judgement (assertion 10 excused
+  while no qualification record exists), its written `judged` answer, no
+  production marker and the waiver read again, and writes the event line
+  `dev-local-release` first. A release build still refuses `--managed` with
+  `managed-not-ready` (or `managed-tag` with the canary tag).
+- The dev launch build of `ataniq-home` (never a release build) checks its host
+  and its own place at every start, before it reads its configuration: it
+  writes the dev mark line on standard error and refuses a production host and
+  an executable outside the dev folder. `serve --managed` and `project enroll`
+  in that build also refuse a home, witness or daemon key listed in the
+  production pins file, and every launch record it writes names the dev
+  waiver's digest.
+- In the dev launch build only, never a release build, `ataniqd run --managed
+  CONFIG` now runs the managed daemon on the scratch machine: after its host,
+  sunset and waiver checks it serves the daemon socket (hello and status), the
+  inherited desk socket, the inherited root admin socket and the seat gate,
+  checks the home and catches the registry up, and settles the launches a
+  previous run left unsent. Starting the daemon alone starts no lead: a dev
+  trial start needs its waiver and the seat's approval of its card, and a
+  config without `home.log_id` is refused before the registry is opened. It
+  refuses to run from outside its dev folder or with a home, witness or
+  instance key listed in the production pins file, and leaves the seat gate off
+  when the gate's key or a seat pin is listed there. Every release build still
+  refuses `run --managed` with `managed-not-ready` before it reads a file.
+- The dev launch deploy kit also installs the release `ataniq-seat` for the dev
+  seat. The helper accepts it only when the Go build information of the
+  executable names the seat's command, built static, trimmed and untagged for
+  linux/amd64. The kit pins it in the launcher's digests and restarts the dev
+  seat's unit only when it is running.
+- The dev launch unit proof, `qualification/devlaunch/unitproof.sh`, is the
+  lead's root proof, on the scratch machine, of what the managed launch relies
+  on: the go-file condition on a transient system unit, the fence, `BindsTo`,
+  the ptrace floor, the launch handoff on the holder's standard input, and a
+  rehearsal of the managed start's gate and terminal through pasta, the dev
+  probe and bubblewrap. It starts only its own transient units and no managed
+  lead; any other agent runs only `--dry` and `--self-test`.
+- `ataniq-launcher devlaunch uses` (the dev launch build only, never a release
+  build, and root only) prints the waiver-uses record the dev launcher keeps:
+  every dev waiver it accepted, every start with its card and build hashes,
+  each stop (once per unit and signal), every refused start and the waiver's
+  expiry, as hash-chained lines
+  with the chain's verdict and the run anchor's. It reads only. The dev launcher
+  also checks the production markers when it starts and before each start, and
+  refuses a start whose clock is behind the record's last line.
+- `make devlaunch-build` also builds the dev witness, with the dev launch tag,
+  as `build/devlaunch/ataniq-witness-devlaunch`, beside the daemon, the holder,
+  the launcher and the home. It is for the scratch machine only and starts
+  nothing; the witness's keys, slot and certificate are the owner's. The guard
+  test holds the recipe to exactly its five builds.
+- The dev launch deploy kit (`qualification/devlaunch/deploy.sh` and its root
+  helper `deploy-root.sh`) builds and installs the dev witness,
+  `ataniq-witness-devlaunch`, with the other executables: nine in the stage and
+  the manifest, into `/usr/lib/ataniq-devlaunch/` with the same mode and owner,
+  and its hash in the launcher's digests and the summary. It has no unit yet,
+  so no unit is queried, restarted, enabled or started for it, and it is not in
+  the waiver's `builds`; its keys, slot and certificate are the owner's. A stage
+  or manifest of the earlier eight executables is refused.
+- The managed holder (`ataniq-holder --managed --launch-dir DIR`) now also
+  reads, before it ends in `managed-not-ready`, the launcher's projects file,
+  its own unit, root's sandbox inputs for its role (lead roles only), the
+  launch's hook folder and its state folder, with the new refusals
+  `projects-file`, `sandbox-inputs`, `agent-digest`, `hook-folder` and
+  `state-folder` (exit 2); it first makes itself non-dumpable
+  (`launch-handoff` when it cannot). Every build still starts nothing.
+- `make managed-build` builds the six managed executables of a release with no
+  build tag into `build/managed/`, each under its release name (`ataniqd`,
+  `ataniq-holder`, `ataniq-launcher`, `ataniq-home`, and `ataniq-probe` and
+  `ataniq-hook` static for Linux/amd64): the executables whose SHA-256 the
+  managed activation record names. It runs doctor and starts nothing, and no CI
+  job uses it yet.
+- The managed desk shows its connection tier, lists leads and can open a live
+  output pane. Its phase 1 controls display seat codes and confirmations outside
+  the pane and reconnect as a viewer. Window actions require the daemon to
+  advertise its request and status operations.
+- The managed desk can stop the exact launch shown in its directory. A normal
+  stop requires a control window. The rate-limited brake also works with the
+  home offline. Both return a journaled command receipt.
+  The managed desk protocol adds seat-decided start requests, single-use grants
+  and recoverable start receipts. The dev daemon raises the seat's start card
+  from root's words in the managed inputs file while its waiver lists
+  `pk4-client`. Its waiver deadline applies to desk requests, approvals and
+  starts. Any other build refuses the request with `policy-unavailable`.
+- Version 2 of the managed inputs file adds a `card` member for a lead's
+  definition revision, provider (with its three launch rules set to `true`),
+  sandbox, egress and budget. Version 1 files stay valid and raise no card.
+  The dev launch daemon plans a desk start card from the registry, the home's
+  ledger row and the inputs file. The plan records root's stated values with
+  the SHA-256 of the file as the definition's digest. Every other build
+  refuses to plan from them (`start-facts-unchecked`).
+  See `docs/managed-provisioning.md`.
+- In the dev launch build, press `v` on the desk to view a managed lead's
+  screen once this daemon has released its start. The view is read only and
+  uses a viewer ticket bound to that one view. A restarted daemon views no
+  managed lead, and a release build still views none.
+- The host layout gains a sandbox inputs folder and an agents folder
+  (`/etc/ataniq/sandbox-inputs` and `/usr/lib/ataniq-agents`, and
+  `/etc/ataniq-devlaunch/sandbox-inputs` and
+  `/usr/lib/ataniq-devlaunch-agents` in a dev launch build). Root writes one
+  managed inputs file for each project's lead, `<project>/lead.json`, with a
+  lock file and a stamp beside it, readable by every local account but the
+  lock. Nothing reads them yet, and no build starts a managed lead. See
+  `docs/managed-provisioning.md`.
+- The managed daemon of the dev launch build now carries a start after the
+  seat's approval through the holder's checks: it dials the holder only
+  through a folder that root made, checking the peer before the first byte,
+  proves itself with the launch's secret, starts the agent once and waits for
+  the holder's judgement and release. On any failure it closes the launch and
+  stops what started. After a restart it stops every managed lead it finds
+  open, and refuses a start of a lead it has not closed yet
+  (`restart-closing`). The console has words for the new reasons
+  (`status-lost`, `restart-closing`, `holder-peer` and the holder's refusals
+  among them). A release build still refuses `run --managed`.
+- Added an owner checklist for the managed desk, with its SSH login, seat
+  pairing, control windows and stop controls. The guides identify the live
+  output and start checks that are still pending on the dev launch build.
+- Locking a managed desk ends its open lead views with a `closing` line
+  before disconnecting control.
+- `ataniq-probe --managed-prepare --inputs INPUTS` is the one-time
+  provisioning step run as the workload user: it refuses root and a one-use
+  unit, makes the lead's folders and mount points, checks them, starts no
+  process and writes no stamp.
+- `ataniq-probe --managed-start --hook-dir HOOKDIR --inputs INPUTS` is the
+  workload unit's starter of a managed lead. It refuses unless its unit is this
+  launch's and runs nothing else, dials `start.sock` only through its pinned
+  folder and only to the sibling holder unit, runs the start sequence's
+  workload half and starts only the vector of root's file, in a new session
+  with no other descriptor, and exits with its status. Nothing starts a managed
+  lead yet.
+- `ataniq-probe pass-fds` takes an optional `--connect FD,FD2 DEV:INO PATH`.
+  It connects to the socket at `PATH` only when that entry is a socket with
+  that device and inode (no link is followed), after every walk and file,
+  waits up to 10 seconds for one admission byte from the holder, and places
+  the connection at `FD` and `FD2`. Any failure is exit 98 and starts nothing;
+  `--read` and `--write` are unchanged. Nothing passes the option yet.
+- `ataniq-probe`'s inside mode takes an optional
+  `--release-expect EPOCH:INTENT:DIGEST` beside `--release-fd M`. With it,
+  `M` must be a connected unix stream socket that is the report descriptor's
+  own (the gate connection), a spec whose digest is not `DIGEST` is refused
+  with no report (exit 98), and the agent starts only after one complete
+  version 2 release frame (`assert.BoundReleaseFrame`) that binds the role
+  epoch, the intent and the digest from the command line and the SHA-256 of
+  the probe's own report line. End of file, a partial frame or another binding
+  is exit 95 and starts nothing. Without the option nothing changes (a socket
+  is still refused). Nothing passes the option outside tests yet.
+- `ataniq-probe`'s inside mode takes an optional `--release-fd M`: after a
+  report that passes it closes its report descriptor and starts the agent only
+  after one complete release frame on M, a read-only pipe or FIFO (the frame is
+  `assert.ReleaseFrame`: the spec digest and the SHA-256 of the report line).
+  End-of-file, a partial frame or a wrong byte is exit 95 and starts nothing.
+  Without the option nothing changes, and nothing passes it yet.
+- An install kit for the managed layout of an AI host,
+  `deploy/ai-host/svc-users/install.sh`, driven by a names file
+  (`deploy/ai-host/names/release.names`, or `dev.names` for the scratch
+  machine): in phases it plans the access groups and service accounts, the
+  persistent folders, the `tmpfiles.d` and `sysctl.d` files, the unit files of
+  the home, the daemon and the launcher with the broker, desk and root admin
+  sockets, the two slices, the launcher's instance and projects files and,
+  with the release names, the trust root's executables and digest file from a
+  release manifest. It prints every step with its exact command and every
+  file's text; `--run` is root's and applies a plan only with `--confirm` of
+  that plan's SHA-256: the owner's with the release names, and, on the scratch
+  machine only, the lead's with the dev names. It never starts, enables or
+  reloads a unit. Other agents run only `--dry` and `--self-test`. It refuses
+  an existing account or group whose user or group number another has (or that
+  has a member it must not have), checks every folder from `/` down to each
+  input and each file it writes, and checks the form of every value of the
+  instance file, never printing a refused one. It refuses a host whose
+  `/etc/nsswitch.conf` lists accounts or groups from a source other than
+  `files` and `systemd`, since its checks see only the accounts `getent`
+  lists. See its guide, `deploy/ai-host/svc-users/INSTALL.md`.
+- The authority host's witness can push a notice to the owner's phone through
+  the seat's notifier: on every reclaim, every claim after a yield and the
+  first ownership change held for acknowledgement. A test notice the push
+  service accepted at each witness start makes the notice path ready, and only
+  then can `slot-policy --auto-reclaim on` succeed; a notice that is not
+  delivered makes it not ready again until a later one is. New: the witness
+  configuration's `notice_socket` and the notifier's `--witness-notices`.
+  The witness counts a notice delivered only when the notifier's socket is
+  served by the user `seat-notify`, as the kernel reports it; on a host
+  without that user it has no notice path.
+
+### Changed
+
+- CI runs `make test-devlaunch` as a fourth job, which builds and uploads nothing.
+- At waiver expiry, the running dev daemon refuses new starts and requests
+  stops for leads with open dispatches. The dev launcher attempts stops for
+  each expired waiver it has seen, even when the daemon is down, while the
+  launcher process runs and trusts its waiver-uses record. When writable, the
+  record attributes delivered expiry signals with `asked_by` set to `expiry`.
+  The expiry snapshot lists open launches from the trusted consumed record.
+  It marks a launch `stopping` when its remaining groups await proof of exit
+  after a verified SIGTERM, and `unstoppable` for other unproven stops. If the
+  launcher cannot trust the consumed record, it records `launches: null` and
+  `unstoppable: true`.
+- Only the managed holder in the dev launch build of `ataniq-holder`
+  (scratch machine only) now writes `"dev_launch":true` and `"waiver_digest"`
+  to `holder.json` and every line of `events.jsonl`. The digest identifies
+  the dev waiver for that launch.
+- Dev launch builds (`ataniq_devlaunch`, the scratch machine only) now use
+  the one-use unit names every build derives, `ataniq-m2-` and 32 hex digits
+  with `-holder.service` or `-workload.service`, in place of an `ataniq-dev-`
+  prefix under which the dev launcher refused every start with
+  `layout-mismatch`. The dev slice, accounts, paths and service units keep
+  their `ataniq-dev` names. Release builds are unchanged.
+- The dev launch unit proof treats what the holder and workload accounts wrote
+  as data: the holder's listening-socket value must be digits and a colon
+  before it becomes a word of the workload's command, a file name or a peer
+  process number the accounts chose cannot move root's owner check or its
+  `/proc` read, the results folder must be new, and the lines it prints and
+  records are cleaned of control bytes.
+- `ataniq-home project enroll --config FILE --project NAME --actor WORD
+  --authorization WORD` replaces `project seed`, `confirm` and `open`: it
+  runs the three steps in one witness session and yields once at the end, so
+  a project's enrollment waits for at most one `slot-reclaim-ack` instead of
+  one before each later step. A step the ledger already holds prints `already
+  applied`, so running the command again finishes an enrollment that stopped
+  part way.
+- Correct the managed daemon help and guides to distinguish the dev launch
+  build from release, canary and owner-channel builds.
+- In this release managed launch, starting a managed lead, works only in the
+  dev launch build, which is for the scratch machine and needs the owner's
+  waiver and the seat decision. Release builds start no unit or managed lead
+  until a signed activation record and the seat decision exist.
+
+### Fixed
+
+- A desk start waiting to write to the home rechecks its grant before each
+  send. Expiry after a partial write still requires a lookup by request ID.
+- Each dev start checks the current local account database. Removing or
+  reassigning the daemon account now refuses a start by the running daemon.
+- The dev configuration kit identifies the installed witness and where the
+  owner enrolls it. The desk guide describes live output from a released holder
+  and how to confirm an intended trial start, read its receipt and reconcile
+  an uncertain outcome using the command ID.
+- The dev launch deploy kit's root helper no longer takes a dev service unit
+  whose state it could not read for one that is not running: it refuses the
+  install before it puts anything in place when the state query fails or is
+  incomplete or the unit is changing state, and `deploy.sh` refuses an
+  install reply whose unit actions do not follow from the units' states, and
+  a unit that was not running before the install and runs after it fails the
+  smoke check, since it may run the old executable.
+- In the dev launch build, a seat-approved start can now reach the home's bind.
+  The daemon's start preflight checks the role, its registry entry, the waiver,
+  the dev accounts and the host. A refusal still gives `launch-refused`, with a
+  log line naming the check. Every release build still refuses `run --managed`.
+- The dev launcher checkpoints the expiry inventory before fencing. A restart
+  can recover launches even when the waiver audit filled during the stop.
+- The dev launcher sends one successful expiry TERM to the same observed
+  invocation during its grace period when the daemon and watcher both ask.
+- A verified managed start drops the target from other desks' windows and
+  closes a window that has lost its last target.
+- The managed holder checks again that its state folder is empty just before
+  it opens its event log, removes a `start.sock` that fails its check after
+  binding, stops serving a refused start once its service or terminal ended,
+  and ends a released start whose attach and control service ended by itself
+  with `serve-ended`, exit 2, instead of 0.
+- A launch notice to the desk now compares role epochs under the desk's lock,
+  so one read before a newer launch can no longer close a window opened on it.
+  A start that binds nothing no longer closes the window of the start that did
+  bind before that one's rebind, and a launch recorded for a lead whose row the
+  directory no longer shows still reaches the windows that hold it.
+- The root launcher refuses a projects-file line whose project, with `/lead`
+  added, is not a lead's role (such as `a/coord`, which names a coordinator's
+  role), as the managed holder already did.
+- A launch the registry records now drops the target from every other desk's
+  window and closes a window that has lost its last target, also when the
+  start that bound it could not prove its outcome (its receipt stays
+  uncertain) and when the home's launch check recorded it. A late notice of an
+  older launch no longer revokes a window that holds a newer one.
+- The seat's pending list and card details now show the same start card expiry
+  as the desk after a wall-clock adjustment.
+- A dev launcher keeps the launch in its waiver-expiry inventory when a fence or emptiness check spans the deadline, including after restart.
+
+### Security
+
+- The daemon refuses to reopen a control journal with malformed extended directory target IDs, including base64-encoded targets. Existing short identifier records still replay.
+- The daemon rechecks the desk window before recording a fresh command or approving a renewal when a directory read spans the deadline.
+- A cancellation read after confirmation still cancels the desk command while the desk rechecks permission, even if dispatch has yet to receive the key.
+- A managed desk that disconnects during a start loses its authority as soon
+  as the control reader observes the disconnect. Disconnecting also cancels
+  an in-flight stop or brake-stop. If the daemon cannot prove the stop, it
+  records an uncertain receipt with reason `stop-unproven` under the
+  submitted command ID.
+- The desk rechecks its terminal input queue after draining it so a write
+  larger than the first readable count is checked again before a new prompt.
+- The desk discards queued keys, including quit, from a superseded screen.
+  A key can only confirm or cancel the prompt the terminal had finished
+  displaying.
+- The desk silently drops confirmation and cancellation keys read in the first
+  600 ms after it finishes writing a new prompt and flushing terminal input.
+- The desk discards terminal typeahead when it finishes painting a new screen or prompt, including keys waiting behind an earlier read.
+- Managed starts recheck the seat-approved card and policy after the home
+  answers a bind. A changed plan abandons the launch before dispatch.
+- The daemon rechecks the desk connection, window and seat grant after its last registry read. A disconnect during that read abandons an already bound launch.
+- A backward wall-clock step can no longer extend the five-minute lifetime
+  of a desk start grant, including while the daemon checks a start.
+- Desk window approval and use expire at the earlier of the elapsed limit and the seat card's signed closing time, including after a clock adjustment.
+- A desk window or renewal closes by the time printed on its seat card, including when approval takes several minutes.
+- The managed desk journals the scope and card digest before publishing a
+  window request, and the verified seat decision before opening the window.
+  Close and lock records identify the actor and reason. Existing journals
+  upgrade on open and retain their earlier records.
+- An accepted desk window request counts toward the six-per-hour limit even
+  if the daemon subsequently fails to raise its seat card.
+- The desk ends the connection on contradictory window or start-grant status.
+  Upgrade the desk and daemon together. Open replies from older daemons omit
+  the held launch that the desk now requires.
+- The root launcher refuses a managed start, at `start-holder` and at
+  `start-workload`, with the new refusal `ptrace-scope` when
+  `kernel.yama.ptrace_scope` is below 2 or cannot be read, the level the
+  service-user install already sets; at `start-holder` no name is consumed,
+  at `start-workload` no start is sent. The managed holder's standard input
+  is now a socket on which the launcher hands it the per-launch secret and
+  its terminal, only after the holder said it is ready, never through a file.
+
 ## [0.0.18] - 2026-12-01
 
 ### Added

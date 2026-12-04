@@ -1,1 +1,0 @@
-- A matching status can shorten a pending desk request’s lifetime after its comparison code disappears, so an expired request releases the replacement launch.

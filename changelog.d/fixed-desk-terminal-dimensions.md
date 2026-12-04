@@ -1,1 +1,0 @@
-- The desk preserves each reported terminal dimension and requires both dimensions before accepting a confirmation.
