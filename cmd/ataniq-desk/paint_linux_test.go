@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -245,6 +246,75 @@ func TestDeskResizeReadDuringInitialDwell(t *testing.T) {
 				t.Fatal("clipped quit left the cancelled prompt painted")
 			}
 		})
+	})
+}
+
+func TestDeskResizeDuringInitialDwellRepaint(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		master, tty := openPty(t)
+		restore, err := makeRaw(tty)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer restore()
+		resizeDeskPTY(t, tty, 8, 80)
+		ticks := make(chan time.Time)
+		terminal := deskTerminal{ticks: ticks}
+		terminal.keyboard(tty)
+		var hold atomic.Bool
+		out := &heldWrite{terminalOutput: tty, started: make(chan struct{}), resume: make(chan struct{}),
+			matches: func([]byte) bool { return hold.Load() }}
+		updates := make(chan *deskScreen)
+		keys := make(chan keyMsg)
+		sigs := make(chan os.Signal, 1)
+		end := make(chan error)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if err := terminal.loop(out, sigs, keys, updates, nil, end); err != nil {
+				t.Error(err)
+			}
+		}()
+		defer func() { close(end); <-done }()
+		resume := sync.OnceFunc(func() { close(out.resume) })
+		defer resume()
+		updates <- lockScreen()
+		synctest.Wait()
+		time.Sleep(promptDwell - time.Millisecond)
+		hold.Store(true)
+		ticks <- time.Now()
+		<-out.started
+		resizeDeskPTY(t, tty, 8, 100)
+		sigs <- syscall.SIGWINCH
+		time.Sleep(2 * time.Millisecond)
+		resume()
+		synctest.Wait()
+		if p := terminal.prompt; p.cols != 100 || !p.fits {
+			t.Fatalf("expected a refitted prompt, got %+v", p)
+		}
+		readQuit := func() keyMsg {
+			t.Helper()
+			if _, err := master.WriteString("q"); err != nil {
+				t.Fatal(err)
+			}
+			return terminal.readKey(terminal.painted.Load(), make([]byte, 1))
+		}
+		if msg := readQuit(); msg.err != unix.EAGAIN || len(msg.data) != 0 {
+			t.Fatalf("quit during refitted initial wait: key %q, error %v", msg.data, msg.err)
+		}
+		time.Sleep(promptDwell)
+		synctest.Wait()
+		msg := readQuit()
+		if msg.err != nil || string(msg.data) != "q" {
+			t.Fatalf("quit after refitted wait: key %q, error %v", msg.data, msg.err)
+		}
+		keys <- msg
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Fatal("quit after refitted wait left the desk running")
+		}
 	})
 }
 

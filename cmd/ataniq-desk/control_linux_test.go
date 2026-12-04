@@ -1421,7 +1421,7 @@ type recordedScreen struct {
 func (s *recordedScreen) Fd() uintptr { return s.tty.Fd() }
 
 func TestDeskResizeAtVerifiedPaint(t *testing.T) {
-	for _, event := range []string{"size before paint", "size during write", "notice during flush", "size across flush read"} {
+	for _, event := range []string{"size before paint", "size during write", "unknown size after write", "notice during flush", "size across flush read"} {
 		t.Run(event, func(t *testing.T) { testDeskResizeAtVerifiedPaint(t, event) })
 	}
 }
@@ -1449,9 +1449,9 @@ func testDeskResizeAtVerifiedPaint(t *testing.T, event string) {
 		sigs := make(chan os.Signal, 1)
 		end := make(chan error)
 		done := make(chan error, 1)
-		hold := false
+		var hold atomic.Bool
 		out := &heldWrite{terminalOutput: &recordedScreen{tty: tty}, started: make(chan struct{}), resume: make(chan struct{}),
-			matches: func([]byte) bool { return hold }}
+			matches: func([]byte) bool { return hold.Load() }}
 		go func() { done <- terminal.loop(out, sigs, keys, updates, w.keys, end) }()
 		defer func() { close(end); <-done }()
 		resume := sync.OnceFunc(func() { close(out.resume) })
@@ -1472,7 +1472,19 @@ func testDeskResizeAtVerifiedPaint(t *testing.T, event string) {
 			// geometry sample can retire the earlier y.
 			resizeDeskPTY(t, tty, rows, testCols+1)
 		case "size during write":
-			hold = true
+			hold.Store(true)
+		case "unknown size after write":
+			size := terminal.size
+			calls := 0
+			terminal.size = func(fd uintptr) (int, int, bool) {
+				calls++
+				rows, cols, known := size(fd)
+				if calls == 2 {
+					terminal.size = size
+					return rows, cols, false
+				}
+				return rows, cols, known
+			}
 		case "notice during flush":
 			queued := terminal.queued
 			terminal.queued = func() (int, error) {
@@ -1492,12 +1504,21 @@ func testDeskResizeAtVerifiedPaint(t *testing.T, event string) {
 			read := terminal.read
 			terminal.read = func(buf []byte) (int, error) {
 				n, err := read(buf)
+				terminal.read = read
 				resizeDeskPTY(t, tty, rows, testCols+1)
+				// Restore the paint's size after readInput samples the wider
+				// PTY, so the acknowledgement cannot see the change itself.
+				queued := terminal.queued
+				terminal.queued = func() (int, error) {
+					terminal.queued = queued
+					resizeDeskPTY(t, tty, rows, testCols)
+					return queued()
+				}
 				return n, err
 			}
 		}
 		updates <- verified
-		if hold {
+		if hold.Load() {
 			<-out.started
 			// Leave the input queue empty and withhold SIGWINCH until the
 			// worker has acted on the acknowledgement.
