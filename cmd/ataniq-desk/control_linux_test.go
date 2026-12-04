@@ -39,6 +39,7 @@ type controlFixture struct {
 	paused       chan struct{}
 	resume       chan struct{}
 	afterRequest func()
+	viewPeerEOF  chan struct{}
 
 	t                *testing.T
 	master           *os.File
@@ -94,6 +95,7 @@ type controlFixture struct {
 
 func newControlPeer(t *testing.T) *controlFixture {
 	f := &controlFixture{t: t, count: 2, nextStartID: startID, grantLifetime: 5 * time.Minute, windowLifetime: time.Minute}
+	f.viewPeerEOF = make(chan struct{}, 1)
 	f.row = clientapi.DirectoryRow{DirectoryTarget: clientapi.DirectoryTarget{Authority: "test-home", ProjectID: "tools", LeadRole: "tools/lead", Generation: 1, BindingID: "binding"}, Launch: &clientapi.DirectoryLaunch{Epoch: 12, Intent: strings.Repeat("a", 32)}}
 	f.row.Target = f.row.DirectoryTarget.ID()
 	return f
@@ -385,8 +387,13 @@ func (f *controlFixture) writeLead(c net.Conn) {
 	out, _ := wire.EncodeOutput(1, []byte("\x1b[1;1H\x1b[2J"+paneText+"\x1b]52;c;YQ==\a\r\ny\n"))
 	send(wire.TypeOutput, out)
 	b := make([]byte, 1)
-	if n, _ := c.Read(b); n != 0 {
+	if n, err := c.Read(b); n != 0 {
 		f.t.Error("lead stream received keyboard input")
+	} else if err == io.EOF {
+		select {
+		case f.viewPeerEOF <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -1110,6 +1117,11 @@ func TestDeskPostRequestViewPermissionRemoved(t *testing.T) {
 		t.Fatal("post-request read kept the pane after view permission was removed")
 	}
 	f.sees(testRows, "b brake-stop")
+	select {
+	case <-f.viewPeerEOF:
+	case <-time.After(time.Second):
+		t.Fatal("revoked view stream remained open")
+	}
 }
 
 func TestDeskPostRequestDetachesPane(t *testing.T) {
