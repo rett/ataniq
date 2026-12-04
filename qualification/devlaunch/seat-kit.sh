@@ -85,7 +85,8 @@ marker_hit() {
 check_host() {
   while read -r kind path; do
     [ -n "$kind" ] || continue
-    if marker_hit "$kind" "$path"; then refuse production-host "$path"; fi
+    # Escape newlines in ls output so command substitution preserves evidence of an entry.
+    if QUOTING_STYLE=escape marker_hit "$kind" "$path"; then refuse production-host "$path"; fi
     # A marker can be absent even when its parent is reached through a link.
     marker_path=$(realpath -m -- "$ROOT/$path") || refuse out "cannot resolve $path"
     case $OUT in

@@ -101,9 +101,11 @@ func TestDevLaunchSeatKit(t *testing.T) {
 func TestDevLaunchSeatKitRefusals(t *testing.T) {
 	r := seatKitRoot(t)
 	out := r + "/out"
+	listing := t.TempDir()
+	markerLiteralListing(t, listing)
 	refused := func(code string, args ...string) {
 		t.Helper()
-		got := seatKitRun(t, devLaunchKitRunOpts{}, 2, args...)
+		got := seatKitRun(t, devLaunchKitRunOpts{stubs: listing}, 2, args...)
 		if !strings.HasPrefix(got, "refused: "+code+" ") {
 			t.Fatal(got)
 		}
@@ -132,11 +134,13 @@ func TestDevLaunchSeatKitRefusals(t *testing.T) {
 	if err := os.MkdirAll(r+"/usr/lib/ataniq", 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(r+"/usr/lib/ataniq/marker", nil, 0600); err != nil {
+	// Even an entry made solely of newlines makes the directory nonempty.
+	entry := r + "/usr/lib/ataniq/\n"
+	if err := os.WriteFile(entry, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	refused("production-host", "--self-test", "write", r, out)
-	if err := os.Remove(r + "/usr/lib/ataniq/marker"); err != nil {
+	if err := os.Remove(entry); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink("absent", r+"/etc/authority-host"); err != nil {
