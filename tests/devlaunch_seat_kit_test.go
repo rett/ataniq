@@ -185,6 +185,10 @@ func TestDevLaunchSeatKitPorts(t *testing.T) {
 		run(2, "--gate-address", "127.0.0.1:1", "--front-port", bad)
 	}
 	run(2, "--gate-address", "127.0.0.1:1", "--gate-address", "127.0.0.1:2")
+	// The same invalid args in the positive fixture are a failed self-test.
+	if got := seatKitRun(t, devLaunchKitRunOpts{script: script}, 1, "--self-test"); !strings.Contains(got, "refused: usage") {
+		t.Fatalf("invalid positive fixture: %s", got)
+	}
 	got := run(0, "--front-port", "65535", "--gate-address", "127.0.0.1:1")
 	b, err := os.ReadFile(out + "/ataniq-dev-seat-front.socket")
 	if err != nil || !bytes.Contains(b, []byte("\nListenStream=65535\n")) || !strings.Contains(got, "port 65535") || !strings.Contains(got, "seat_gate_address 127.0.0.1:1'") {

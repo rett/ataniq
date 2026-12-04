@@ -368,7 +368,8 @@ case ${1-} in
     write_out ;;
   --self-test)
     if [ "$#" -eq 1 ]; then
-      self_test
+      # A refusal of the positive fixture is a test failure, not CLI usage.
+      (self_test) || exit 1
     elif [ "$#" -eq 4 ] && [ "$2" = write ]; then
       sample_root "$3"
       OUT=$4
