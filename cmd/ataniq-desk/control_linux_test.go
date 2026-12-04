@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1358,6 +1359,15 @@ func TestDeskPromptAtWindowDeadline(t *testing.T) {
 	})
 }
 
+// Capture paints synchronously inside the synctest bubble. The size comes
+// from the terminal that supplies the input.
+type recordedScreen struct {
+	bytes.Buffer
+	tty *os.File
+}
+
+func (s *recordedScreen) Fd() uintptr { return s.tty.Fd() }
+
 // The window expires between two worker reads. Drive the terminal's clock
 // repaint and send the first key from its ordinary footer through dispatch.
 func TestDeskAdvertisedKeyAfterPromptExpiry(t *testing.T) {
@@ -1371,13 +1381,12 @@ func TestDeskAdvertisedKeyAfterPromptExpiry(t *testing.T) {
 		if !strings.Contains(w.painted(), "y confirm") {
 			t.Fatal("missing stop prompt")
 		}
-		out, err := os.CreateTemp(t.TempDir(), "screen")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer out.Close()
 		var terminal deskTerminal
 		_, input := openPty(t)
+		if err := unix.IoctlSetWinsize(int(input.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 24, Col: 80}); err != nil {
+			t.Fatal(err)
+		}
+		out := &recordedScreen{tty: input}
 		terminal.keyboard(input)
 		keys := make(chan keyMsg)
 		updates := make(chan *deskScreen)
@@ -1387,17 +1396,21 @@ func TestDeskAdvertisedKeyAfterPromptExpiry(t *testing.T) {
 		defer func() { sigs <- syscall.SIGTERM; <-done }()
 		updates <- w.screen
 		synctest.Wait()
-		promptGeneration := terminal.painted.Load()
+		installed := func() *confirmationGeneration {
+			terminal.mu.Lock()
+			defer terminal.mu.Unlock()
+			return terminal.prompt.generation
+		}
+		if installed() != w.screen.generation {
+			t.Fatal("terminal did not install the drawn stop prompt")
+		}
 		time.Sleep(time.Second)
 		synctest.Wait()
-		if terminal.painted.Load() == promptGeneration {
+		if installed() != nil {
 			t.Fatal("ordinary footer kept the expired prompt generation")
 		}
-		page, err := os.ReadFile(out.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		footer := string(page[strings.LastIndex(string(page), "\x1b[24;1H"):])
+		page := out.String()
+		footer := page[strings.LastIndex(page, "\x1b[24;1H"):]
 		if !strings.Contains(styleSequence.ReplaceAllString(footer, ""), "L lock desk") {
 			t.Fatal("lock missing from painted footer")
 		}
