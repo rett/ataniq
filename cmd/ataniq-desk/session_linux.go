@@ -276,9 +276,12 @@ func (t *deskTerminal) finishDwell() error {
 	} else if err != nil {
 		return err
 	}
+	t.painted.Add(1)
+	if !t.cancellable && t.prompt.resize != t.resize.Load() {
+		return nil // the refitted prompt must complete its own initial wait
+	}
 	t.dwellUntil = time.Time{}
 	t.cancellable = true
-	t.painted.Add(1)
 	return nil
 }
 
@@ -591,6 +594,10 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			switch err := t.publishPaint(prompt); err {
 			case nil:
 				if painted != s && s.submitting != nil {
+					endRows, endCols, endKnown := t.size(outputFD)
+					if !endKnown || endRows != rows || endCols != cols {
+						t.resize.Add(1)
+					}
 					if sig, pending := pendingSignal(); pending {
 						if sig != syscall.SIGWINCH {
 							return nil

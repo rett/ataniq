@@ -1,1 +1,2 @@
-- Pressing `q` as a refitted confirmation's dwell ends now leaves the desk on the first keypress.
+- After the initial confirmation wait, pressing `q` as a refitted prompt's
+  dwell ends leaves the desk on the first keypress.
