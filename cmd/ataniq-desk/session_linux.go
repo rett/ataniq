@@ -30,6 +30,9 @@ const (
 	screenOff = "\x1b[?2004l\x1b[0m\x1b[?25h\x1b[?7h\x1b[?1049l"
 )
 
+// promptDwell starts after a newly displayed prompt's write and input flush.
+const promptDwell = 600 * time.Millisecond
+
 // makeRaw puts the terminal of f in raw mode and returns the function that
 // restores it.
 func makeRaw(f *os.File) (func(), error) {
@@ -72,10 +75,13 @@ type deskTerminal struct {
 	mu         sync.Mutex // serialize reads of the tty and parser with a paint's input flush
 	input      *os.File
 	fd         int32
+	queued     func() (int, error)
+	now        func() time.Time
 	parser     *ansi.Parser
 	pasting    bool
 	mouseBytes int
 	prompt     inputPrompt
+	armedAt    time.Time
 }
 
 type inputPrompt struct {
@@ -84,7 +90,11 @@ type inputPrompt struct {
 }
 
 func (t *deskTerminal) keyboard(f *os.File) {
+	if t.now == nil {
+		t.now = time.Now
+	}
 	t.input, t.fd = f, int32(f.Fd())
+	t.queued = func() (int, error) { return unix.IoctlGetInt(int(t.fd), unix.TIOCINQ) }
 	t.parser = ansi.NewParser()
 	t.parser.SetHandler(ansi.Handler{HandleCsi: func(cmd ansi.Cmd, params ansi.Params) {
 		if cmd == 'M' && len(params) == 0 {
@@ -125,41 +135,60 @@ func (t *deskTerminal) readKey(gen uint64, buf []byte) ([]byte, error) {
 		// so the first fresh key belongs to the new generation.
 		return nil, unix.EAGAIN
 	}
+	// Sample before consuming the byte: descheduling after Read must not arm it.
+	readAt := t.now()
 	n, err := t.input.Read(buf)
-	return t.promptKey(buf[:n]), err
+	if err != nil {
+		return nil, err
+	}
+	return t.promptKey(buf[:n], readAt)
 }
 
 // Register a cancellation against the prompt that owned the bytes. Channel
 // delivery may wait until after the worker has finished its reread.
-func (t *deskTerminal) promptKey(buf []byte) []byte {
+func (t *deskTerminal) promptKey(buf []byte, readAt time.Time) ([]byte, error) {
 	key := t.decode(buf)
+	if t.prompt.generation != nil && readAt.Before(t.armedAt) {
+		return nil, unix.EAGAIN // poll again without delivering even a cancellation
+	}
 	if len(buf) > 0 && t.prompt.generation != nil && !(len(key) == 1 && key[0] == 'y' && t.prompt.fits) {
 		t.prompt.generation.cancelled.Store(true)
 		if !isQuit(key) {
-			return nil // a cancelling key cannot also open another action
+			return nil, nil // a cancelling key cannot also open another action
 		}
 	}
-	return key
+	return key, nil
 }
 
-// Flush exactly the bytes queued after the completed write. Feed them to
-// the parser so a paste or mouse sequence crossing the paint stays inert.
+// A tty write can exceed the first readable count. Drain through the old
+// prompt and parser until two consecutive checks find the input queue empty.
 // Only this terminal reads the raw tty, and readKey holds the same lock.
 func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	queued, err := unix.IoctlGetInt(int(t.fd), unix.TIOCINQ)
-	if err != nil {
-		return err
-	}
 	var buf [256]byte
-	for queued > 0 {
-		n, err := t.input.Read(buf[:min(queued, len(buf))])
+	for empty := 0; empty < 2; {
+		queued, err := t.queued()
 		if err != nil {
 			return err
 		}
-		t.promptKey(buf[:n])
-		queued -= n
+		if queued == 0 {
+			empty++
+			continue
+		}
+		empty = 0
+		for queued > 0 {
+			readAt := t.now()
+			n, err := t.input.Read(buf[:min(queued, len(buf))])
+			if err != nil {
+				return err
+			}
+			t.promptKey(buf[:n], readAt)
+			queued -= n
+		}
+	}
+	if prompt.generation != nil && prompt != t.prompt {
+		t.armedAt = t.now().Add(promptDwell)
 	}
 	t.prompt = prompt
 	t.painted.Add(1)
@@ -168,17 +197,17 @@ func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
 
 func (t *deskTerminal) readKeys(ctx context.Context, f *os.File) <-chan keyMsg {
 	t.keyboard(f)
-	return t.pollKeys(ctx, t.readKey)
+	return t.pollKeys(ctx, unix.Poll, t.readKey)
 }
 
-func (t *deskTerminal) pollKeys(ctx context.Context, read func(uint64, []byte) ([]byte, error)) <-chan keyMsg {
+func (t *deskTerminal) pollKeys(ctx context.Context, poll func([]unix.PollFd, int) (int, error), read func(uint64, []byte) ([]byte, error)) <-chan keyMsg {
 	ch := make(chan keyMsg)
 	go func() {
 		fds := []unix.PollFd{{Fd: t.fd, Events: unix.POLLIN}}
 		buf := make([]byte, 256)
 		for {
 			gen := t.painted.Load()
-			_, err := unix.Poll(fds, -1)
+			_, err := poll(fds, -1)
 			if err == unix.EINTR {
 				continue
 			}
@@ -234,8 +263,10 @@ type deskKey struct {
 	rows, cols int
 }
 
+func deskFrameFits(rows, cols int) bool { return rows >= 8 && cols >= 24 }
+
 func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
-	if rows < 8 || cols < 24 {
+	if !deskFrameFits(rows, cols) {
 		return deskgrid.Text([]byte("\x1b[2J"), 1, 1, min(cols, 9999), "terminal too small")
 	}
 	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
@@ -340,7 +371,7 @@ func (s *deskScreen) viewAt(now time.Time) deskView {
 }
 
 func (s *deskScreen) fits(rows, cols int) bool {
-	return rows >= 8 && cols >= 24 && len(s.confirm.Line()) <= min(cols, deskgrid.MaxCols)
+	return deskFrameFits(rows, cols) && len(s.confirm.Line()) <= min(cols, deskgrid.MaxCols)
 }
 
 var bindings = []struct {
@@ -355,7 +386,7 @@ var bindings = []struct {
 
 // session keeps terminal hangup and quit responsive during a slow handshake,
 // directory read or start. The worker owns the connections and view lifetimes.
-func session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views) error {
+func (terminal *deskTerminal) session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views) error {
 	restore, err := makeRaw(d.stdin)
 	if err != nil {
 		return err
@@ -364,7 +395,6 @@ func session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views
 	sigs, stop := d.signals()
 	defer stop()
 	ctx, cancel := context.WithCancel(context.Background())
-	var terminal deskTerminal
 	keys := terminal.readKeys(ctx, d.stdin)
 	updates := make(chan *deskScreen)
 	actions := make(chan deskKey)
@@ -394,9 +424,8 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	for {
 		rows, cols := termSize(out)
 		now := time.Now()
-		if s.promptLive() && !s.viewAt(now).Ops.has(s.confirm.Op) {
-			// The ordinary footer replaces the prompt in this paint. Release
-			// its generation so the worker accepts the first advertised key.
+		if s.promptLive() && (!deskFrameFits(rows, cols) || !s.viewAt(now).Ops.has(s.confirm.Op)) {
+			// This frame cannot show the prompt. Dismiss it at paint time.
 			s.generation.cancelled.Store(true)
 		}
 		var prompt inputPrompt
@@ -442,7 +471,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				s.generation.cancelled.Store(true)
 				key = 0 // this key cancels the prompt; it cannot open another
 			}
-			if rows >= 8 && cols >= 24 {
+			if deskFrameFits(rows, cols) {
 				select {
 				case actions <- deskKey{s, key, rows, cols}:
 				default:

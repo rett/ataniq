@@ -238,6 +238,46 @@ func TestDeskUnopenedRequestExpiresOnReplacementLaunch(t *testing.T) {
 	}
 }
 
+func TestDeskWallStepDuringPendingReply(t *testing.T) {
+	for _, op := range []string{clientapi.OpWindowRequest, clientapi.OpWindowStatus} {
+		t.Run(op, func(t *testing.T) {
+			f := newControlFixture(t)
+			f.ready()
+			if op == clientapi.OpWindowStatus {
+				f.request()
+			}
+			paused, resume := f.pauseReply(op)
+			defer resume()
+			f.mu.Lock()
+			f.replyWallOffset = -2 * time.Minute
+			f.mu.Unlock()
+			if op == clientapi.OpWindowRequest {
+				f.key("w")
+			}
+			select {
+			case <-paused: // reply formed with a minute of elapsed life remaining
+			case <-time.After(5 * time.Second):
+				t.Fatal("peer did not form the pending reply")
+			}
+			// Step the peer's wall forward to the desk's current wall while
+			// the serialized expiry is in flight. Neither elapsed clock steps.
+			f.mu.Lock()
+			f.replyWallOffset = 0
+			f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("b", 32)}
+			f.pending, f.dialog = "", true
+			f.mu.Unlock()
+			resume()
+			f.sees(testRows-2, "Waiting on a dialog")
+			if footer := f.line(testRows); !strings.Contains(footer, "c close window") || strings.Contains(footer, "w request window") {
+				t.Fatalf("live request lost across %s reply on launch B: %q", op, footer)
+			}
+			if f.line(3) != "" {
+				t.Fatal("replacement launch displayed the old comparison code")
+			}
+		})
+	}
+}
+
 // The wire loses the monotonic reading. Check both sources of the deadline
 // on a real clock (synctest's clock has no monotonic component).
 func TestDeskRequestRetirementClock(t *testing.T) {

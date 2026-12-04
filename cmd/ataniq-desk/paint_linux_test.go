@@ -1,0 +1,266 @@
+package main
+
+import (
+	"os"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"ataniq/internal/clientapi"
+	"golang.org/x/sys/unix"
+)
+
+// Advance only the terminal's elapsed clock. The PTY and its poller stay real.
+func fakePromptClock(terminal *deskTerminal) func(time.Duration) {
+	base := time.Now()
+	var elapsed atomic.Int64
+	terminal.now = func() time.Time { return base.Add(time.Duration(elapsed.Load())) }
+	return func(d time.Duration) { elapsed.Add(int64(d)) }
+}
+
+func lockScreen() *deskScreen {
+	s := new(deskScreen)
+	s.caps = clientapi.TargetCapabilities{"directory": {clientapi.OpDirectoryList, clientapi.OpDeskLock}}
+	s.confirm.Op = clientapi.OpDeskLock
+	s.generation = new(confirmationGeneration)
+	return s
+}
+
+func TestDeskUnreadPromptDwell(t *testing.T) {
+	master, tty := openPty(t)
+	restore, err := makeRaw(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 8, Col: 80}); err != nil {
+		t.Fatal(err)
+	}
+	var terminal deskTerminal
+	advance := fakePromptClock(&terminal)
+	terminal.keyboard(tty)
+	queued := terminal.queued
+	terminal.queued = func() (int, error) {
+		advance(time.Second) // would exhaust a dwell started before the flush
+		return queued()
+	}
+	updates := make(chan *deskScreen)
+	sigs := make(chan os.Signal)
+	end := make(chan error)
+	done := make(chan error, 1)
+	go func() { done <- terminal.loop(tty, sigs, nil, updates, nil, end) }()
+	defer func() { close(end); <-done }()
+	prompt := lockScreen()
+	updates <- prompt
+	sigs <- syscall.SIGWINCH
+	// No reader at the master: the write has returned, but the operator
+	// has not received even the first frame.
+	read := func(s string) ([]byte, error) {
+		t.Helper()
+		if _, err := master.WriteString(s); err != nil {
+			t.Fatal(err)
+		}
+		return terminal.readKey(terminal.painted.Load(), make([]byte, 256))
+	}
+	advance(599 * time.Millisecond)
+	for _, input := range []string{"y", "n", "q", "\x1b[200~"} {
+		if key, err := read(input); err != unix.EAGAIN || key != nil || !prompt.promptLive() {
+			t.Fatalf("input %q at 599ms: key %q, error %v, prompt live %v", input, key, err, prompt.promptLive())
+		}
+	}
+	advance(time.Millisecond)
+	if key, _ := read("y"); key != nil || prompt.promptLive() {
+		t.Fatal("paste spanning the dwell acted as a confirmation or failed to cancel")
+	}
+	updates <- lockScreen()
+	sigs <- syscall.SIGWINCH
+	if _, err := read("\x1b[201~"); err != unix.EAGAIN {
+		t.Fatal("paste terminator acted during dwell")
+	}
+	advance(600 * time.Millisecond)
+	if key, err := read("y"); string(key) != "y" || err != nil {
+		t.Fatalf("fresh confirmation = %q, %v", key, err)
+	}
+}
+
+func TestDeskPaintAfterStalePoll(t *testing.T) {
+	master, tty := openPty(t)
+	restore, err := makeRaw(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	var terminal deskTerminal
+	terminal.keyboard(tty)
+	woke, release := make(chan struct{}), make(chan struct{})
+	result := make(chan error, 1)
+	var first atomic.Bool
+	first.Store(true)
+	poll := func(fds []unix.PollFd, timeout int) (int, error) {
+		n, err := unix.Poll(fds, timeout)
+		if n > 0 && first.Swap(false) {
+			close(woke)
+			<-release
+		}
+		return n, err
+	}
+	terminal.pollKeys(t.Context(), poll, func(gen uint64, buf []byte) ([]byte, error) {
+		key, err := terminal.readKey(gen, buf)
+		select {
+		case result <- err:
+		default:
+		}
+		return key, err
+	})
+	if _, err := master.WriteString("y"); err != nil {
+		t.Fatal(err)
+	}
+	<-woke
+	if err := terminal.publishPaint(inputPrompt{}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	select {
+	case err := <-result:
+		if err != unix.EAGAIN {
+			t.Fatalf("stale poll read = %v", err)
+		}
+	case <-time.After(time.Second):
+		master.WriteString("n") // release a regressed blocking Read for cleanup
+		t.Fatal("stale poll blocked reading an empty tty")
+	}
+	if err := terminal.publishPaint(inputPrompt{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeskVerifiedPaintAcknowledgement(t *testing.T) {
+	master, tty := openPty(t)
+	newSink(master)
+	var terminal deskTerminal
+	terminal.keyboard(tty)
+	submitting := make(chan struct{})
+	var inspecting, observed atomic.Bool
+	queued := terminal.queued
+	terminal.queued = func() (int, error) {
+		if inspecting.Load() {
+			observed.Store(true)
+			select {
+			case <-submitting:
+				t.Error("worker released before verified input flush")
+			default:
+			}
+		}
+		return queued()
+	}
+	updates := make(chan *deskScreen)
+	sigs := make(chan os.Signal)
+	end := make(chan error)
+	done := make(chan error, 1)
+	go func() { done <- terminal.loop(tty, sigs, nil, updates, nil, end) }()
+	defer func() { close(end); <-done }()
+	sigs <- syscall.SIGWINCH
+	inspecting.Store(true)
+	updates <- &deskScreen{submitting: submitting}
+	sigs <- syscall.SIGWINCH
+	if !observed.Load() {
+		t.Fatal("verified screen skipped publication")
+	}
+	select {
+	case <-submitting:
+	default:
+		t.Fatal("completed verified paint did not release worker")
+	}
+}
+
+func TestDeskUndrawnPrompt(t *testing.T) {
+	for _, size := range []unix.Winsize{{Row: 7, Col: 80}, {Row: 8, Col: 23}} {
+		master, tty := openPty(t)
+		restore, err := makeRaw(tty)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer restore()
+		if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &size); err != nil {
+			t.Fatal(err)
+		}
+		var terminal deskTerminal
+		advance := fakePromptClock(&terminal)
+		terminal.keyboard(tty)
+		updates := make(chan *deskScreen)
+		sigs := make(chan os.Signal)
+		end := make(chan error)
+		done := make(chan error, 1)
+		go func() { done <- terminal.loop(tty, sigs, nil, updates, nil, end) }()
+		defer func() { close(end); <-done }()
+		prompt := lockScreen()
+		updates <- prompt
+		sigs <- syscall.SIGWINCH
+		terminal.mu.Lock()
+		installed := terminal.prompt.generation != nil
+		terminal.mu.Unlock()
+		liveBefore := prompt.promptLive()
+		advance(promptDwell)
+		if _, err := master.WriteString("n"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := terminal.readKey(terminal.painted.Load(), make([]byte, 256)); err != nil {
+			t.Fatal(err)
+		}
+		if installed || liveBefore {
+			t.Errorf("%dx%d: generation installed %v, prompt live before key %v, after %v",
+				size.Row, size.Col, installed, liveBefore, prompt.promptLive())
+		}
+	}
+}
+
+func TestDeskPaintDrainsPastSnapshot(t *testing.T) {
+	master, tty := openPty(t)
+	restore, err := makeRaw(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	var terminal deskTerminal
+	advance := fakePromptClock(&terminal)
+	terminal.keyboard(tty)
+	write := func(s string) {
+		t.Helper()
+		if n, err := master.WriteString(s); n != len(s) || err != nil {
+			t.Fatalf("wrote %d of %d bytes: %v", n, len(s), err)
+		}
+	}
+	queued := terminal.queued
+	write(strings.Repeat("a", 4095) + "y")
+	waitFor(t, "first tty buffer", func() bool { n, _ := queued(); return n == 4095 })
+
+	// After the first empty observation make another byte readable before
+	// the check returns. Publication must restart its empty-check count.
+	var checks []int
+	injected := false
+	terminal.queued = func() (int, error) {
+		n, err := queued()
+		checks = append(checks, n)
+		if err == nil && n == 0 && !injected {
+			injected = true
+			write("n")
+			waitFor(t, "input after empty observation", func() bool { n, _ := queued(); return n > 0 })
+		}
+		return n, err
+	}
+	if err := terminal.publishPaint(inputPrompt{new(confirmationGeneration), true}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := queued()
+	if err != nil || n != 0 || len(checks) < 4 || checks[len(checks)-2] != 0 || checks[len(checks)-1] != 0 {
+		t.Fatalf("4096 bytes accepted, queue checks %v, residual %d (%v)", checks, n, err)
+	}
+	advance(promptDwell)
+	write("y")
+	key, err := terminal.readKey(terminal.painted.Load(), make([]byte, 256))
+	if err != nil || string(key) != "y" {
+		t.Fatalf("fresh confirmation = %q, %v", key, err)
+	}
+}

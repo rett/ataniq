@@ -36,12 +36,13 @@ const (
 // The fixture begins after the authenticated greeting. The existing UID
 // cases cover the bytes before it. Both parent and child speak the v2 wire.
 type controlFixture struct {
-	pauseOp      string
-	paused       chan struct{}
-	resume       chan struct{}
-	afterRequest func()
-	viewPeerEOF  chan struct{}
-	signals      chan os.Signal
+	pauseOp       string
+	paused        chan struct{}
+	resume        chan struct{}
+	afterRequest  func()
+	viewPeerEOF   chan struct{}
+	signals       chan os.Signal
+	advancePrompt func(time.Duration)
 
 	t                *testing.T
 	master           *os.File
@@ -82,8 +83,9 @@ type controlFixture struct {
 	badStatus bool
 	// lateExpiry makes window.status report the pending card as already
 	// expired, as when the daemon has not yet swept it.
-	lateExpiry     bool
-	windowLifetime time.Duration
+	lateExpiry      bool
+	replyWallOffset time.Duration // simulated wall offset when the peer forms a pending reply
+	windowLifetime  time.Duration
 	// others are rows of other leads that the directory keeps showing.
 	others []clientapi.DirectoryRow
 	// Extra leads have independent offers and status. By default a row
@@ -119,7 +121,9 @@ func newControlFixture(t *testing.T) *controlFixture {
 	client, _ := f.dial()
 	f.client = client
 	done := make(chan error, 1)
-	go func() { done <- session(d, client, f.dial, views) }()
+	var terminal deskTerminal
+	f.advancePrompt = fakePromptClock(&terminal)
+	go func() { done <- terminal.session(d, client, f.dial, views) }()
 	t.Cleanup(func() {
 		close(f.signals)
 		select {
@@ -333,9 +337,16 @@ func (f *controlFixture) result(r clientapi.Request) any {
 			if strings.HasPrefix(f.pending, "cc-") {
 				code = "R2D-9XK"
 			}
-			status["short_code"], status["pending_expires_at"] = code, time.Now().UTC().Add(time.Minute)
+			status["short_code"], status["pending_expires_at"] = code, time.Now().UTC().Add(f.replyWallOffset+time.Minute)
 			if f.lateExpiry {
 				status["pending_expires_at"] = time.Now().UTC().Add(-time.Second)
+			}
+			if pending == windowID {
+				remaining := time.Minute
+				if f.lateExpiry {
+					remaining = 0
+				}
+				status["pending_remaining_ns"] = remaining
 			}
 		}
 		return status
@@ -355,7 +366,7 @@ func (f *controlFixture) result(r clientapi.Request) any {
 			f.afterRequest()
 		}
 		f.pending = windowID
-		return map[string]any{"request_id": f.pending, "short_code": "K7Q-4MZ", "expires_at": time.Now().UTC().Add(time.Minute)}
+		return map[string]any{"request_id": f.pending, "short_code": "K7Q-4MZ", "expires_at": time.Now().UTC().Add(f.replyWallOffset + time.Minute), "remaining_ns": time.Minute}
 	case "lead.start-request":
 		f.pending = f.nextStartID
 		return map[string]any{"card_id": f.pending, "short_code": "R2D-9XK", "expires_at": time.Now().UTC().Add(time.Minute)}
@@ -425,6 +436,9 @@ func (f *controlFixture) sees(row int, words string) {
 	if f.signals != nil {
 		select {
 		case f.signals <- syscall.SIGWINCH:
+			if f.advancePrompt != nil {
+				f.advancePrompt(promptDwell)
+			}
 		case <-time.After(time.Second):
 			f.t.Fatal("terminal did not finish painting the observed row")
 		}
@@ -1118,7 +1132,7 @@ func TestDeskCancelDuringConfirmedReread(t *testing.T) {
 }
 
 func TestDeskCancellationBeforeKeyboardDelivery(t *testing.T) {
-	for _, at := range []string{"during reread", "during submit handoff"} {
+	for _, at := range []string{"during reread", "during submit handoff", "queued at verified paint"} {
 		t.Run(at, func(t *testing.T) { testDeskCancellationBeforeDelivery(t, at) })
 	}
 }
@@ -1137,7 +1151,19 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	f.master, f.screen = master, newSink(master)
 	w, workerDone := f.startWorker()
 	var terminal deskTerminal
-	read := terminal.readKeys(t.Context(), tty)
+	f.advancePrompt = fakePromptClock(&terminal)
+	terminal.keyboard(tty)
+	var holdRead atomic.Bool
+	readWaiting, readRelease := make(chan struct{}), make(chan struct{})
+	resumeRead := sync.OnceFunc(func() { close(readRelease) })
+	defer resumeRead()
+	read := terminal.pollKeys(t.Context(), unix.Poll, func(gen uint64, buf []byte) ([]byte, error) {
+		if holdRead.Swap(false) {
+			close(readWaiting)
+			<-readRelease
+		}
+		return terminal.readKey(gen, buf)
+	})
 	keys := make(chan keyMsg)
 	end := make(chan error)
 	done := make(chan error, 1)
@@ -1185,7 +1211,7 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	case <-time.After(time.Second):
 		t.Fatal("missing pre-submit reread")
 	}
-	if at == "during submit handoff" {
+	if at != "during reread" {
 		handoff.Store(true)
 		resume()
 		select {
@@ -1194,7 +1220,18 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 			t.Fatal("missing verified screen write")
 		}
 	}
-	held := readKey("n")
+	var held keyMsg
+	if at == "queued at verified paint" {
+		holdRead.Store(true)
+		f.key("n")
+		select {
+		case <-readWaiting: // poll saw the cancellation; only publishPaint can consume it
+		case <-time.After(time.Second):
+			t.Fatal("missing queued cancellation")
+		}
+	} else {
+		held = readKey("n")
+	}
 	// The read has finished. Withhold channel delivery until the terminal
 	// has accepted the worker's update and the worker has settled the action.
 	resumePaint()
@@ -1203,7 +1240,9 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 		return strings.Contains(f.line(testRows-2), "Action cancelled") || len(f.effects()) != 0
 	})
 	f.checkOperations(before)
-	keys <- held
+	if at != "queued at verified paint" {
+		keys <- held
+	}
 	f.sees(testRows-2, "Action cancelled")
 }
 
@@ -1376,12 +1415,21 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 			}
 			defer restore()
 			newSink(master)
-			out := &heldWrite{File: tty, started: make(chan struct{}), resume: make(chan struct{}), matches: func(p []byte) bool { return strings.Contains(string(p), "y confirm") }}
+			actions := make(chan deskKey, 1)
+			afterAction := make(chan struct{})
+			paintedAction := sync.OnceFunc(func() { close(afterAction) })
+			out := &heldWrite{File: tty, started: make(chan struct{}), resume: make(chan struct{}), matches: func(p []byte) bool {
+				if len(actions) > 0 {
+					paintedAction()
+				}
+				return strings.Contains(string(p), "y confirm")
+			}}
 			var terminal deskTerminal
+			advance := fakePromptClock(&terminal)
 			terminal.keyboard(tty)
 			consumed, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
-			read := terminal.pollKeys(t.Context(), func(gen uint64, buf []byte) ([]byte, error) {
+			read := terminal.pollKeys(t.Context(), unix.Poll, func(gen uint64, buf []byte) ([]byte, error) {
 				key, err := terminal.readKey(gen, buf)
 				if err == nil {
 					once.Do(func() { close(consumed); <-release })
@@ -1390,7 +1438,6 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 			})
 			keys := make(chan keyMsg)
 			updates := make(chan *deskScreen)
-			actions := make(chan deskKey, 1)
 			sigs := make(chan os.Signal)
 			end := make(chan error)
 			done := make(chan struct{})
@@ -1457,9 +1504,16 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 			if !prompt.promptLive() {
 				t.Fatalf("earlier %q cancelled the new prompt", stale)
 			}
+			advance(promptDwell)
 			writeKey("y")
 			keys <- <-read
-			sigs <- syscall.SIGWINCH
+			// Wait for the repaint caused by y to select its prompt. An
+			// extra resize here would race the subsequent quit with a redraw.
+			select {
+			case <-afterAction:
+			case <-time.After(time.Second):
+				t.Fatal("missing repaint after confirmation")
+			}
 			select {
 			case k := <-actions:
 				if k.key != 'y' || k.screen != prompt {

@@ -177,7 +177,10 @@ The directory can advance before the window rebinds. During that interval
 the desk keeps the close action and withholds window controls. If the desk
 has yet to observe the opening and the row now shows a different launch, it
 releases the selection when the original request or shorter confirmed card
-lifetime has elapsed. A wall-clock step leaves that elapsed deadline in place.
+lifetime has elapsed. The daemon includes the remaining duration in the
+request and status replies. The desk measures it from receipt on its monotonic
+clock and keeps the earliest deadline it observes, even if the wall clock
+steps while a reply is in flight.
 An observed opening follows its own window deadline. The desk shows
 the open header and offers window controls only on the requested target and
 launch, while the opening has a future deadline. When the deadline arrives,
@@ -202,15 +205,22 @@ is used or forgotten.
 The desk offers start, stop and brake-stop confirmations only for roles it can
 print in those prompts (up to 128 ASCII letters, digits, dots, slashes,
 underscores or hyphens). A confirmation must fit completely and its operation must still be available.
-Any other key cancels that prompt immediately, even during a directory read.
+Wait at least 600 ms after the prompt appears before typing. The broker starts
+that interval on its monotonic clock after it finishes writing the prompt and
+flushing input. During the interval it silently drops keys, including `y` and
+quit. Afterward, `y` confirms and any other key cancels, even during a
+directory read. Over SSH the broker cannot observe when the client draws a frame.
 After `y`, a cancellation read while the desk rechecks permission still
 cancels the command. Once the refreshed footer shows only `q quit`, the desk
 can send the command and wait for its receipt.
-When permission expires, the next paint dismisses the prompt. The first key
+When permission expires or the terminal shrinks below eight rows or 24 columns,
+the next paint dismisses the prompt. The first key
 from the ordinary footer acts on the operation it shows.
 The keyboard reader binds each key, including quit, to the screen the terminal had
 finished writing. When a new screen or prompt is painted, the desk discards
-queued input. Type the key after its prompt appears. The desk re-reads the selection, count,
+queued input, checking for an empty queue twice in succession. A cancellation
+in the flush still belongs to the preceding prompt. Type the key after its
+prompt appears. The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
 including the one after a card request, closes a pane whose target, launch or
@@ -319,6 +329,11 @@ request ID. A locked desk reports `locked: true`. Only a readable status for the
 row shows the locked header or suppresses the directory’s `L` action. A pending card for the
 row has a `pending_id`, `short_code` and `pending_expires_at`. Status projects
 the remaining lifetime of a pending window or start card in the same way.
+For window requests, `window.request` includes `remaining_ns`, and status
+includes `pending_remaining_ns` alongside the pending expiry. Both are
+nonnegative integer nanoseconds. The desk requires this elapsed evidence to
+track an unanswered request across a launch change. The comparison code
+still uses the wall expiry and requires a matching status.
 The desk refreshes the displayed card’s deadline when the pending ID and code
 match. While the seat commits a start decision, status can temporarily return
 `forbidden`. The desk hides the code and retains the card ID for the next
