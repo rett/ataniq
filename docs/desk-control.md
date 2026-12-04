@@ -277,7 +277,7 @@ was the last target, window status shows the window closed. The seat
 card also requires a binding ID of 1 to 128 printable ASCII bytes without
 spaces. A binding outside that format can identify a brake target, but
 the seat card cannot be issued for it. The reply
-carries `request_id`, `short_code` and `expires_at`. The daemon projects
+carries `request_id`, `short_code`, `expires_at` and `remaining_ns`. The daemon projects
 the card's remaining lifetime onto the wall clock when it replies. Compare that code
 with the seat card before approving. Only a verified decision can open the
 requested window, and a start still needs its own card.
