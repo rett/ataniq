@@ -101,9 +101,11 @@ func TestDevLaunchSeatKit(t *testing.T) {
 func TestDevLaunchSeatKitRefusals(t *testing.T) {
 	r := seatKitRoot(t)
 	out := r + "/out"
+	listing := t.TempDir()
+	markerLiteralListing(t, listing)
 	refused := func(code string, args ...string) {
 		t.Helper()
-		got := seatKitRun(t, devLaunchKitRunOpts{}, 2, args...)
+		got := seatKitRun(t, devLaunchKitRunOpts{stubs: listing}, 2, args...)
 		if !strings.HasPrefix(got, "refused: "+code+" ") {
 			t.Fatal(got)
 		}
@@ -132,11 +134,13 @@ func TestDevLaunchSeatKitRefusals(t *testing.T) {
 	if err := os.MkdirAll(r+"/usr/lib/ataniq", 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(r+"/usr/lib/ataniq/marker", nil, 0600); err != nil {
+	// Even an entry made solely of newlines makes the directory nonempty.
+	entry := r + "/usr/lib/ataniq/\n"
+	if err := os.WriteFile(entry, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	refused("production-host", "--self-test", "write", r, out)
-	if err := os.Remove(r + "/usr/lib/ataniq/marker"); err != nil {
+	if err := os.Remove(entry); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink("absent", r+"/etc/authority-host"); err != nil {
@@ -157,6 +161,38 @@ func TestDevLaunchSeatKitRefusals(t *testing.T) {
 	if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("refusal left OUT: %v", err)
 	}
+}
+
+func TestDevLaunchSeatKitOutputAtMarker(t *testing.T) {
+	r := seatKitRoot(t)
+	check := func(out string) {
+		t.Helper()
+		got := seatKitRun(t, devLaunchKitRunOpts{}, 2, "--self-test", "write", r, out)
+		if !strings.HasPrefix(got, "refused: out ") {
+			t.Fatal(got)
+		}
+		if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("marker destination %s: %v", out, err)
+		}
+	}
+	check(r + "/etc/authority-host")
+	check(r + "/usr/lib/ataniq")
+	if err := os.Mkdir(r+"/usr/lib/ataniq", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("usr/lib/ataniq", r+"/alias"); err != nil {
+		t.Fatal(err)
+	}
+	check(r + "/alias/out")
+	// The marker's own parent can also have a different physical path.
+	if err := os.Mkdir(r+"/etc/ataniq", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../..", r+"/etc/ataniq/launcher"); err != nil {
+		t.Fatal(err)
+	}
+	check(r + "/instances")
+	seatKitRun(t, devLaunchKitRunOpts{}, 0, "--self-test", "write", r, r+"/usr/lib/ataniq-other")
 }
 
 func TestDevLaunchSeatKitPorts(t *testing.T) {

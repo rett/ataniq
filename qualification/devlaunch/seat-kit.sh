@@ -85,7 +85,13 @@ marker_hit() {
 check_host() {
   while read -r kind path; do
     [ -n "$kind" ] || continue
-    if marker_hit "$kind" "$path"; then refuse production-host "$path"; fi
+    # Escape newlines in ls output so command substitution preserves evidence of an entry.
+    if QUOTING_STYLE=escape marker_hit "$kind" "$path"; then refuse production-host "$path"; fi
+    # A marker can be absent even when its parent is reached through a link.
+    marker_path=$(realpath -m -- "$ROOT/$path") || refuse out "cannot resolve $path"
+    case $OUT in
+      "$marker_path"|"$marker_path"/*) refuse out "OUT overlaps production marker $path" ;;
+    esac
   done <<MARKERS
 $L_MARKERS
 MARKERS
@@ -269,7 +275,7 @@ step() { printf 'step %s (%s): %s\n' "$1" "$2" "$3"; }
 cmd() { printf '    $ %s\n' "$1"; }
 
 steps() {
-  step account 'root, lead' 'On the scratch machine, create the seat group and account once. Log each root step.'
+  step account 'root, lead' 'On the scratch machine, create the seat group and account once. Log each root step except pairing.'
   cmd "groupadd --system $K_SEAT_USER"
   cmd "useradd --system --gid $K_SEAT_USER --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin $K_SEAT_USER"
   step folders 'root, lead' 'Make the configuration and state folders and an empty root-owned decision guard. A decisions.inhibit entry pauses decisions.'
@@ -279,9 +285,9 @@ steps() {
   cmd "runuser -u $K_SEAT_USER -- $L_LIB/$K_SEAT_EXE gate-init --identity $K_IDENTITY"
   step origin 'root, lead' "Use the owner's note to replace NAME with the seat's private origin name. Write one line, with no port or trailing slash."
   cmd "printf '%s\\n' 'https://NAME' | install -o root -g root -m 0644 /dev/stdin $K_ORIGIN"
-  step inputs lead "Add 'seat_gate_address $GATE', 'seat_origin https://NAME' and 'seat_pin HEX' to the configuration inputs, using the origin file's value and the fingerprint from gate-init. Use the saved daemon export and home pins."
+  step inputs lead "Choose a free gate port at or above the scratch host's net.ipv4.ip_unprivileged_port_start. The daemon account binds the gate. Systemd binds the front port. Add 'seat_gate_address $GATE', 'seat_origin https://NAME' and 'seat_pin HEX' to the configuration inputs, using the origin file's value and the fingerprint from gate-init. Use the saved daemon export and home pins."
   cmd "sh qualification/devlaunch/prepare.sh --write 'NEW_OUT' --inputs 'INPUTS' --daemon-export 'EXPORT' --home-pins 'PINS'"
-  step managed-config 'root, lead' "Install the new managed.json and seat-pins before the daemon's first start (configuration steps 12 and 13)."
+  step managed-config 'root, lead' "Install the new managed.json and seat-pins before starting or restarting the daemon (configuration steps 12 and 13)."
   cmd "install -o root -g root -m 0644 'NEW_OUT/managed.json' $L_MANAGED"
   cmd "install -o root -g root -m 0644 'NEW_OUT/seat-pins' $L_SEAT_PINS"
   step units 'root, lead' 'Install the three reviewed units and reload the unit files.'
@@ -289,18 +295,26 @@ steps() {
     cmd "install -o root -g root -m 0644 '$OUT/$unit' $K_UNITS/$unit"
   done
   cmd 'systemctl daemon-reload'
-  step daemon-units 'root, lead' "With the witness and home running and configuration steps through 16 complete, start the daemon units (step 17). Read the first-start line: seat gate: made the gate's identity, key fingerprint HEX; pin it on the seat. If the daemon already ran without seat_gate, restart it after installing the two files."
-  cmd "systemctl start $K_DESK_SOCKET $K_ADMIN_SOCKET $L_DAEMON_UNIT"
-  cmd "journalctl -b -u $L_DAEMON_UNIT"
-  step gate-pin 'root, lead' "Use the daemon's HEX from its journal. Compare the installed line with that journal line."
+  step daemon-units 'root, lead' "With the witness and home running and configuration steps through 16 complete, start the desk and admin sockets (step 17)."
+  cmd "systemctl start $K_DESK_SOCKET $K_ADMIN_SOCKET"
+  step daemon-process 'root, lead' "Choose the applicable command. Use start for the first run. Use restart if the daemon is already running with the old configuration."
+  cmd "systemctl start $L_DAEMON_UNIT"
+  cmd "systemctl restart $L_DAEMON_UNIT"
+  step gate-listener 'root, lead' "Read the current daemon invocation's journal. Continue only if it reports 'seat gate: listening on $GATE, key fingerprint HEX' for the configured address."
+  cmd "journalctl -b \"_SYSTEMD_INVOCATION_ID=\$(systemctl show --property=InvocationID --value $L_DAEMON_UNIT)\""
+  step gate-pin 'root, lead' "Use HEX from that listening line. Compare the installed pin with its fingerprint."
   cmd "printf '%s\\n' 'HEX' | install -o root -g root -m 0644 /dev/stdin $K_PIN"
   cmd "cat $K_PIN"
-  step seat-start 'root, lead' "First ensure only the owner's proxy can reach port $FRONT. Start the seat and the front socket. Look for 'linking to the seat gate', 'decisions follow the guard' and 'serving on'. Expect ok from /healthz and 'seat gate: listening ... serving pairing, login and the control cards' from the daemon."
-  cmd "systemctl start $K_SEAT_UNIT $K_FRONT_SOCKET"
+  step front-start 'root, lead' "Confirm the seat is stopped and restrict the front port to the owner's proxy. Start the front socket alone. Continue only if it is listening on port $FRONT."
+  cmd "systemctl start $K_FRONT_SOCKET"
+  cmd "systemctl status $K_FRONT_SOCKET"
+  step front-access owner "With the seat still stopped, check TCP connections to the scratch machine's port $FRONT from two hosts. The proxy must connect and a host outside the proxy must be unable to connect. Stop here if either check fails."
+  step seat-start 'root, lead' "After both checks pass, start the seat. Look for 'linking to the seat gate', 'decisions follow the guard' and 'serving on'. Expect ok from /healthz. Check the daemon's journal for 'serving pairing, login and the control cards'."
+  cmd "systemctl start $K_SEAT_UNIT"
   cmd "journalctl -b -u $K_SEAT_UNIT -u $L_DAEMON_UNIT"
   cmd "curl --fail --unix-socket $K_SOCKET 'http://127.0.0.1/healthz'"
-  step front-check owner "Open 'https://NAME' on the phone. From another host outside the proxy, confirm that the scratch machine's port $FRONT does not answer."
-  step pair 'root, owner-or-lead as the owner rules' "root: the lead runs admin pair; the owner makes the passkey on the phone. Compare all eight words in order. The yes is typed once exactly one credential is shown and it is the one the owner's phone just made."
+  step front-check owner "Open 'https://NAME' on the phone through the proxy."
+  step pair 'root, lead' "Use an unrecorded terminal. The lead runs admin pair as root. The owner scans the QR and makes the passkey on the phone. Compare all eight words in order. Type yes only when the single credential shown is the one the owner's phone just made. Log only the outcome. Keep the code and QR out of every log."
   cmd "$L_LIB/$L_DAEMON_EXE admin pair --config $L_MANAGED"
 }
 

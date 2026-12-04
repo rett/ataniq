@@ -56,8 +56,8 @@ lead; its section is [The agent kit](#the-agent-kit).
   `deploy-root.sh` only with `--self-test`.
 - The lead types the configuration kit's `root, lead` steps (the next kit
   below) in the root shell the owner gives it on the scratch machine (step 3
-  below), on that machine only, each logged; the helper's sudo rule is for the
-  deploy alone.
+  below), on that machine only. The lead logs each step and records only the
+  outcome of pairing. The helper's sudo rule is for the deploy alone.
 - The owner does the one-time setup below, installs and renews the dev
   waiver, and takes no step per deploy.
 
@@ -285,8 +285,8 @@ In addition to the dev launch mode's own teardown, the owner removes:
 
 `seat-kit.sh` renders the scratch machine's seat service and its HTTP front.
 The lead runs the kit unprivileged after a deploy of the release seat. Each
-root step in its output is a command for a person to type on the scratch
-machine and log. Rendering the files starts no unit.
+root command in its output is for the lead to type on the scratch machine.
+Log the root steps except pairing. Rendering the files starts no unit.
 
 ```text
 seat-kit.sh --dry
@@ -298,6 +298,9 @@ seat-kit.sh --self-test write ROOT OUT
 Use the IPv4 loopback address printed by `--dry` for ADDR, with the daemon's
 `seat_gate_address` port. The front defaults to port 80. The two ports must
 differ and each must be a decimal from 1 to 65535 without leading zeroes.
+The daemon account binds the gate itself. Choose a free port at or above
+`net.ipv4.ip_unprivileged_port_start` on the scratch machine. Systemd binds
+the front port.
 Only the lead uses `--write`, on the scratch machine. Other agents use only
 `--dry` or `--self-test`. The preview prints the destinations and steps.
 The self-test compares the units, checksums, steps and refusal cases with
@@ -306,7 +309,9 @@ a regular `.devlaunch-seat-kit-sample` marker, both dev folders below it and
 a new OUT under ROOT.
 
 For a write, give an absolute, clean OUT outside the checkout, with an
-existing parent. The kit refuses root, a production marker, a missing dev
+existing parent. Its physical path must also be outside every production
+marker, including an absent marker or an empty marker directory.
+The kit refuses root, a production marker, a missing dev
 configuration or executable folder, or an existing OUT. Exit 0 means success,
 2 means usage or refusal before creating OUT, and 1 means a failed self-test
 or write. A partial OUT is kept for inspection.
@@ -328,26 +333,33 @@ only on the machine, including where the examples quote NAME or HEX.
    and `seat_pin` to the configuration kit's inputs. Use the identical origin
    and the fingerprint from `gate-init`. Render a fresh configuration and
    install its `managed.json` and `seat-pins` before the daemon's first
-   start. For a daemon already running without a configured gate, restart
-   it after installing the two files.
+   start or the restart of a daemon already running with the old configuration.
 3. **Pin the daemon on the seat.** Install `ataniq-dev-seat.service`,
    `ataniq-dev-seat-front.socket` and `ataniq-dev-seat-front.service` and
    reload systemd. With the witness and home running and the configuration
-   checks complete, the lead starts the daemon unit and its two sockets.
-   Read the gate's fingerprint in the daemon journal, write it to
+   checks complete, the lead starts the desk and admin sockets. Start the
+   daemon for its first run, or restart it to load the new configuration if
+   it was already running. In the current invocation's journal, find the
+   `seat gate: listening on` line for the configured address. Continue only
+   when that line appears. Write its fingerprint to
    `/etc/ataniq-devlaunch-seat/gate.pin` and compare it with the journal.
-4. **Check the route.** Before the lead starts the seat and its front socket,
-   restrict access to the front port to the owner's reverse proxy. That proxy
+4. **Check the route.** With the seat stopped, restrict access to the front
+   port to the owner's reverse proxy. That proxy
    terminates TLS, preserves Host, Origin and Sec-Fetch-Site, and supplies the
    actual client as the last X-Forwarded-For entry. Allow a read timeout over
    30 seconds and disable buffering for `/api/watch` and `/api/watch/stream`.
    The front passes the TCP stream to the seat's Unix socket using
    `systemd-socket-proxyd`. Every name routed to that port reaches the seat.
-   Check the local `/healthz` response and the journal messages in `STEPS`.
-   The owner opens the origin on the phone and checks from another host
-   outside the proxy that the front port does not answer.
-5. **Pair.** The lead runs `admin pair` as root. The owner scans its QR code
-   and makes the passkey on the phone. Compare all eight words in order.
+   Start only the front socket and confirm it is listening on the chosen
+   port. While the seat is still stopped, the owner checks that the proxy
+   can make a TCP connection and a host outside the proxy cannot. Stop if
+   the bind or either access check fails. After both checks pass, the lead
+   starts the seat and checks the local `/healthz` and journal messages in
+   `STEPS`. The owner then opens the HTTPS origin on the phone.
+5. **Pair.** The lead runs `admin pair` as root in an unrecorded terminal.
+   The owner scans its QR and makes the passkey on the phone. Log only the
+   outcome. Keep the one-time code and QR out of every log. Compare all
+   eight words in order.
    The yes is typed once exactly one credential is shown and it is the one
    the owner's phone just made. The first live lead then requires the separate
    desk setup, an approved desk window and a start card.
@@ -648,9 +660,9 @@ at `witness`.
 17. `daemon-units` (root, lead): the lead starts the daemon's unit and its
     desk and admin sockets. The dev build's `run --managed` serves them and
     the seat gate and starts no lead.
-18. `pair` (root, owner-or-lead as the owner rules): the lead runs
-    `admin pair` through the root admin socket. The owner makes the passkey
-    on the phone. [The seat kit](#the-seat-kit).
+18. `pair` (root, lead): the lead runs `admin pair` through the root admin
+    socket in an unrecorded terminal. The owner makes the passkey on the
+    phone. Log only the outcome. [The seat kit](#the-seat-kit).
 
 Every start still needs the seat decision.
 

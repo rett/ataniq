@@ -1987,7 +1987,7 @@ var devLaunchKitLaterSteps = [][2]string{
 	{"enroll-finalize", "root, lead"}, {"client-enroll", "root, lead"}, {"production-pins", "root, owner"}, {"project-enroll", "root, lead"},
 	{"home-pins", "root, lead"}, {"write-full", "lead"}, {"files", "root, lead"}, {"managed-config", "root, lead"},
 	{"seat-desk", "root, lead"}, {"waiver", "root, owner"}, {"check", "root, lead"}, {"enable", "root, lead"},
-	{"daemon-units", "root, lead"}, {"pair", "root, owner-or-lead as the owner rules"},
+	{"daemon-units", "root, lead"}, {"pair", "root, lead"},
 }
 
 func devLaunchKitReadmeLaterSteps(t *testing.T) {
