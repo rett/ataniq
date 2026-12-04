@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ataniq/internal/clientapi"
@@ -106,6 +107,39 @@ func init() {
 		w.next()
 		if sel := w.screen.selection(); sel.Launch == "" || sel.Epoch != 7 || sel.CardID != "" {
 			t.Fatalf("rebound selection: %+v", sel)
+		}
+	})
+}
+
+func TestDeskStartOfferAfterFirstLaunchRowGoesStale(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newControlPeer(t)
+		f.row.Launch = nil
+		w := f.worker()
+		w.press('w')
+		f.approveWorkerWindow(w)
+		for _, op := range []string{clientapi.OpStartRequest, clientapi.OpLeadStart} {
+			if op == clientapi.OpLeadStart {
+				f.mu.Lock()
+				f.row.Stale, f.row.StaleReason = false, ""
+				f.mu.Unlock()
+				w.next()
+				w.press('s')
+				f.mu.Lock()
+				f.pending, f.approved = "", true
+				f.mu.Unlock()
+				w.next()
+			}
+			if !w.screen.can(op) {
+				t.Fatalf("missing fresh %s", op)
+			}
+			f.mu.Lock()
+			f.row.Stale, f.row.StaleReason = true, "home-unreachable"
+			f.mu.Unlock()
+			w.next() // hello still offers the operation, directory.list is stale
+			if !w.screen.offered(op) || w.screen.can(op) {
+				t.Errorf("stale first-launch row did not suppress %s", op)
+			}
 		}
 	})
 }

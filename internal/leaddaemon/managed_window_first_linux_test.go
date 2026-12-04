@@ -313,3 +313,32 @@ func TestDeskStatusAcrossStartDecision(t *testing.T) {
 		t.Errorf("crossed reads retained pending evidence: %+v", pending)
 	}
 }
+
+func TestDeskHelloAfterFirstLaunchRowGoesStale(t *testing.T) {
+	f := newStartFixture(t)
+	f.approve(f.card())
+	peer := f.p
+	peer.target = ""
+	check := func(fresh bool) {
+		t.Helper()
+		r := peer.ask("hello", "{}")
+		var hello clientapi.ManagedHelloResult
+		if !r.OK || json.Unmarshal(r.Result, &hello) != nil {
+			t.Fatal(r)
+		}
+		ops := hello.Capabilities[f.p.target]
+		if !slices.Contains(ops, clientapi.OpWindowStatus) {
+			t.Fatalf("missing target: %v", ops)
+		}
+		for _, op := range []string{clientapi.OpStartRequest, clientapi.OpLeadStart} {
+			if slices.Contains(ops, op) != fresh {
+				t.Errorf("fresh %t: hello offered %v", fresh, ops)
+			}
+		}
+	}
+	check(true)
+	dir := *f.m.dir
+	dir.snapshots = dv2Fixed{Stale: true, Reason: "home-unreachable"}
+	f.m.dir = &dir
+	check(false)
+}

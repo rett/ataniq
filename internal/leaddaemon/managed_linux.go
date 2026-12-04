@@ -1254,6 +1254,8 @@ func (m *managedDaemon) targetsOf(p deskcontrol.Principal) []deskcontrol.TargetR
 	return out
 }
 
+func rowLaunchKnown(r clientapi.DirectoryRow) bool { return r.Launch != nil || !r.Stale }
+
 func rowLaunch(r clientapi.DirectoryRow) deskcontrol.LaunchID {
 	if r.Launch == nil {
 		return ""
@@ -1283,7 +1285,7 @@ type managedDeskDirectory struct{ m *managedDaemon }
 func (d managedDeskDirectory) Launch(p deskcontrol.Principal, t deskcontrol.Target) (deskcontrol.LaunchID, bool) {
 	for _, r := range d.m.rowsOf(p) {
 		if r.Target == string(t) {
-			return rowLaunch(r), r.Launch != nil || !r.Stale
+			return rowLaunch(r), rowLaunchKnown(r)
 		}
 	}
 	return "", false

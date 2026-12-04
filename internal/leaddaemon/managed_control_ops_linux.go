@@ -41,9 +41,14 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 	if !st.HasConn || st.Conn != conn {
 		return caps, nil
 	}
-	var current []deskcontrol.TargetRef
+	var current map[deskcontrol.TargetRef]bool
 	if st.Window != nil && !st.Locked {
-		current = h.m.targetsOf(p)
+		current = make(map[deskcontrol.TargetRef]bool)
+		for _, row := range h.m.rowsOf(p) {
+			if rowLaunchKnown(row) {
+				current[deskcontrol.TargetRef{Target: deskcontrol.Target(row.Target), Launch: rowLaunch(row)}] = true
+			}
+		}
 	}
 	for target, ops := range caps {
 		// Close and lock are connection operations. The directory target
@@ -64,7 +69,7 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 		}
 		if w := st.Window; !st.Locked && w != nil && w.Conn == conn {
 			for _, ref := range w.Targets {
-				if string(ref.Target) != target || !slices.Contains(current, ref) {
+				if string(ref.Target) != target || !current[ref] {
 					continue
 				}
 				if h.starts != nil && slices.Contains(w.Ops, deskcontrol.OpStart) {

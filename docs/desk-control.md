@@ -232,7 +232,8 @@ On the authenticated parent stream, `window.request` takes `targets`
 (each with the directory's `target` and full `launch_id`), `ops` (stop,
 start or both) and a hexadecimal `nonce`. The selected target must appear in
 the list. For a lead awaiting its first launch, send an empty `launch_id`. Only
-a row confirmed by a fresh home snapshot qualifies. The seat card shows
+a row confirmed by a fresh home snapshot qualifies. If that first-launch row
+becomes stale, hello and the desk withhold both start controls until it is fresh again. The seat card shows
 “no launch yet”. The window can start that lead once with the start's own
 seat card. That start rebinds the target to the recorded launch so the window
 can stop it. A launch the registry records for that target drops it from every
