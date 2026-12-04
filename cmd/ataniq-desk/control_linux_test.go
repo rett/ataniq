@@ -1151,6 +1151,13 @@ func testDeskCancelDuringConfirmedReread(t *testing.T, event string) {
 	})
 	f.checkOperations(before)
 	f.sees(testRows-2, "Action cancelled")
+	if event == "resize notice" {
+		f.key("b")
+		f.sees(testRows, "y confirm")
+		f.key("y")
+		waitFor(t, "fresh brake-stop after resize", func() bool { return len(f.effects()) != 0 })
+		f.checkOperations(before, clientapi.OpBrakeStop)
+	}
 }
 
 func TestDeskCancellationBeforeKeyboardDelivery(t *testing.T) {
