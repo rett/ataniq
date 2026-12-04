@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"ataniq/internal/clientapi"
@@ -18,16 +19,17 @@ import (
 // deskState lives for exactly one parent stream. The seat's opening request
 // must match one made on that stream before the window can be used.
 type deskState struct {
-	rows      []clientapi.DirectoryRow
-	index     int
-	caps      clientapi.TargetCapabilities
-	status    statusRead
-	locked    bool // last lock state reported on this connection
-	requestID string
-	card      clientapi.DeskCard
-	startCard string
-	confirm   desk.Confirmation
-	note      string
+	rows       []clientapi.DirectoryRow
+	index      int
+	caps       clientapi.TargetCapabilities
+	status     statusRead
+	locked     bool // last lock state reported on this connection
+	requestID  string
+	card       clientapi.DeskCard
+	startCard  string
+	confirm    desk.Confirmation
+	generation *confirmationGeneration
+	note       string
 
 	// requestTarget and requestLaunch identify the held request after any
 	// observed rebind. A status read of that lead which shows the request neither pending nor
@@ -49,6 +51,14 @@ type deskState struct {
 	// connection's window request is live they stand in for a selection that
 	// a vanished row emptied, so the row finds its lead again when it returns.
 	lastTarget, lastLaunch string
+}
+
+// Screens derived from the same prompt share this cancellation flag. A new
+// prompt, even for the same command and selection, gets its own generation.
+type confirmationGeneration struct{ cancelled atomic.Bool }
+
+func (s deskState) promptLive() bool {
+	return s.confirm.Op != "" && s.generation != nil && !s.generation.cancelled.Load()
 }
 
 func (s deskState) row() clientapi.DirectoryRow {
@@ -209,7 +219,7 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 		s.clearCard()
 	}
 	if prompt.Op != "" {
-		if s.canSubmit(prompt) {
+		if s.generation != nil && !s.generation.cancelled.Load() && s.canSubmit(prompt) {
 			s.confirm = prompt
 		} else {
 			s.confirm = desk.Confirmation{}

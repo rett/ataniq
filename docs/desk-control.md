@@ -192,7 +192,9 @@ is used or forgotten.
 | `y` | Submit the displayed confirmation. Another key cancels it. |
 | `q` | Leave the desk. |
 
-A confirmation must fit completely. The desk re-reads the selection, count,
+A confirmation must fit completely and its operation must still be available.
+Any other key cancels that prompt immediately, even during a directory read.
+A `y` typed for an older screen cannot submit a later confirmation. The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
 including the one after a card request, closes a pane whose target, launch or

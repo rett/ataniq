@@ -162,6 +162,9 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {
+		if !s.promptLive() {
+			s.confirm = desk.Confirmation{}
+		}
 		shown := s
 		if !publish(ctx, updates, &shown) {
 			return nil
@@ -179,19 +182,23 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			if k.screen != &shown {
 				continue
 			}
-			if s.confirm.Op != "" {
+			if s.promptLive() {
 				prompt := s.confirm
 				s.confirm = desk.Confirmation{}
-				if k.key == 'y' && shown.fits(k.rows, k.cols) {
+				if k.key == 'y' && s.can(prompt.Op) && shown.fits(k.rows, k.cols) {
 					call, cancel := context.WithTimeout(ctx, 50*time.Second)
 					err := readOnce(call)
 					if err == nil {
-						if s.canSubmit(prompt) {
+						if !shown.generation.cancelled.Load() && s.canSubmit(prompt) {
 							verified := s
 							verified.submitting = true
 							if !publish(call, updates, &verified) {
 								cancel()
 								return call.Err()
+							}
+							if shown.generation.cancelled.Load() {
+								cancel()
+								continue
 							}
 							err = s.submit(call, c, prompt, outcome)
 							if err == nil && prompt.Op == clientapi.OpWindowClose {
@@ -250,6 +257,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 					}
 				default:
 					if revocation(b.op) || confirmable(s.selection()) {
+						s.generation = new(confirmationGeneration)
 						s.confirm = desk.Confirmation{Selection: s.selection(), Op: b.op}
 					}
 				}

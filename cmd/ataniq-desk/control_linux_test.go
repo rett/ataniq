@@ -1081,3 +1081,56 @@ func TestDeskPostRequestDetachesPane(t *testing.T) {
 		t.Fatal("replacement launch painted the old pane")
 	}
 }
+
+func TestDeskCancelDuringRefresh(t *testing.T) {
+	f := newControlFixture(t)
+	f.ready()
+	f.key("b")
+	f.sees(testRows, "y confirm")
+	paused, resume := f.pauseReply(clientapi.OpHello)
+	defer resume()
+	select {
+	case <-paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("refresh did not pause")
+	}
+	f.key("n")
+	// Withhold the reply until the terminal itself has consumed the key.
+	waitFor(t, "cancel on the paused refresh", func() bool {
+		return !strings.Contains(f.line(testRows), "y confirm") && strings.Contains(f.line(testRows), "b brake-stop")
+	})
+	before := f.requestIndex()
+	resume()
+	waitFor(t, "refreshed status", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.requests) > before && f.requests[len(f.requests)-1].Op == clientapi.OpWindowStatus
+	})
+	painted := len(f.screen.String())
+	f.key("y")
+	waitFor(t, "repaint after y", func() bool { return len(f.screen.String()) > painted })
+	f.key("L")
+	f.sees(testRows-1, "Lock this desk?")
+	f.checkOperations(before)
+}
+
+func TestDeskPromptAtWindowDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "pending", false)
+		f.mu.Lock()
+		f.windowLifetime = time.Second
+		f.mu.Unlock()
+		f.approveWorkerWindow(w)
+		w.press('x')
+		if !strings.Contains(w.painted(), "y confirm") {
+			t.Fatal("missing live confirmation")
+		}
+		time.Sleep(time.Second)
+		if page := w.painted(); strings.Contains(page, "y confirm") || strings.Contains(page, "Stop tools/lead") {
+			t.Error("offered expired confirmation")
+		}
+		before := f.requestIndex()
+		w.press('y')
+		f.checkOperations(before)
+	})
+}
