@@ -33,6 +33,10 @@ const (
 	KindRetire byte = 9
 )
 
+// DevExpirySignal is reserved for a dev launcher's expiry stop. Its body is
+// exactly KindSignal's. Only the dev endpoints send or accept this frame.
+const DevExpirySignal byte = 0x40
+
 // The reply kinds.
 const (
 	// KindOK is the reply of a request that was served.

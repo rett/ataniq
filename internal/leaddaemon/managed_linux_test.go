@@ -314,7 +314,7 @@ func TestManagedStartup(t *testing.T) {
 		x.firstSleep()
 		dials := x.home.dials()
 		launch := assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}
-		if _, err := m.stopLaunch(bg, r.key("alpha"), role, launch); err != nil {
+		if _, _, err := m.stopLaunch(bg, r.key("alpha"), role, launch); err != nil {
 			t.Fatalf("stopLaunch: %v", err)
 		}
 		if x.home.dials() != dials {
@@ -349,7 +349,7 @@ func TestManagedStartup(t *testing.T) {
 		if code := StartRefusalCode(m.starter.Begin(r.rootGrant("beta"))); code != startNotBuilt {
 			t.Fatalf("Begin: %s", code)
 		}
-		if _, err := m.stopLaunch(bg, r.key("alpha"), role, assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}); err != nil {
+		if _, _, err := m.stopLaunch(bg, r.key("alpha"), role, assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}); err != nil {
 			t.Fatalf("a stop with the activation absent: %v", err)
 		}
 	})
@@ -447,10 +447,13 @@ func TestManagedStartup(t *testing.T) {
 			t.Fatal("the desk offers nothing")
 		}
 		for target, ops := range caps {
-			for _, op := range ops {
-				if op != clientapi.OpDirectoryList && op != viewwire.OpViewOpen {
-					t.Fatalf("the desk offers %s on %s", op, target)
-				}
+			want := []string{clientapi.OpDirectoryList, clientapi.OpWindowClose, clientapi.OpDeskLock}
+			if strings.HasPrefix(target, viewOpenTargetPrefix) {
+				want = []string{viewwire.OpViewOpen, clientapi.OpWindowClose, clientapi.OpDeskLock,
+					clientapi.OpWindowStatus, clientapi.OpWindowRequest, clientapi.OpBrakeStop}
+			}
+			if !slices.Equal(ops, want) {
+				t.Fatalf("operations on %s = %v, want %v", target, ops, want)
 			}
 		}
 		if m.admin == nil || x.admin == nil {

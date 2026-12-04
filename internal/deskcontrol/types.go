@@ -1,11 +1,16 @@
 package deskcontrol
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/clientapi"
@@ -45,7 +50,7 @@ const (
 	OpInterrupt Op = controlcard.OpInterrupt
 )
 
-// maxIDLen caps a target and a launch ID.
+// maxIDLen caps legacy identifiers and launch IDs.
 const maxIDLen = 256
 
 func validID(s string, empty bool) bool {
@@ -64,10 +69,60 @@ func validID(s string, empty bool) bool {
 }
 
 // validTarget reports whether t can be named by a request that may reach the
-// control journal: a target of the desk's grammar that the journal can also
-// encode as an identifier (no quote, no backslash).
+// control journal. Only a framed directory ID can use the wider target grammar.
 func validTarget(t Target) bool {
-	return validID(string(t), false) && journalSafe(string(t), maxIDLen)
+	if !strings.HasPrefix(string(t), "lead2/") {
+		return journalSafe(string(t), maxIDLen)
+	}
+	if len(t) > maxDirectoryTarget || !utf8.ValidString(string(t)) || strings.ContainsFunc(string(t), func(r rune) bool {
+		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+	}) {
+		return false
+	}
+	_, _, ok := t.DirectoryLead()
+	return ok
+}
+
+// A full-width generation and the managed binding reference fit with both
+// occurrences of the longest project name and the authority fingerprint.
+const maxDirectoryTarget = 512
+
+// JournalID preserves a printable target verbatim. A directory binding can
+// contain UTF-8, spaces or quotes. Encode that target reversibly under a
+// prefix whose space cannot occur in a legacy journal identifier.
+func (t Target) JournalID() string {
+	if t != "" && !validTarget(t) {
+		return "\x00" // invalid in a journal field and distinct from every receipt key
+	}
+	if t == "" || journalSafe(string(t), maxDirectoryTarget) {
+		return string(t)
+	}
+	return "base64 " + base64.RawURLEncoding.EncodeToString([]byte(t))
+}
+
+// DirectoryLead reads the project and role of a length-framed directory ID.
+func (t Target) DirectoryLead() (project, lead string, ok bool) {
+	rest, ok := strings.CutPrefix(string(t), "lead2/")
+	if !ok {
+		return "", "", false
+	}
+	var fields []string
+	for len(fields) < 5 {
+		n, after, found := strings.Cut(rest, ":")
+		size, err := strconv.Atoi(n)
+		if !found || err != nil || size <= 0 || size > len(after) || strconv.Itoa(size) != n {
+			return "", "", false
+		}
+		fields, rest = append(fields, after[:size]), after[size:]
+	}
+	if rest != "" {
+		return "", "", false
+	}
+	generation, err := strconv.ParseUint(fields[3], 10, 64)
+	if err != nil || generation == 0 || strconv.FormatUint(generation, 10) != fields[3] {
+		return "", "", false
+	}
+	return fields[1], fields[2], true
 }
 
 // validLaunch is validTarget for a launch ID; empty is the one value taken
@@ -251,8 +306,23 @@ const (
 	EventBrake         EventKind = "brake"
 )
 
-// Event is one thing that happened. It carries no code, no nonce and no text.
+// RequestAudit records the scope, limits and digests of a window request.
+type RequestAudit struct {
+	Targets                                  []TargetRef
+	Ops                                      []Op
+	NonceDigest, ShortCodeDigest, CardDigest string
+	IdleLimit, AbsoluteLimit, RequestTTL     time.Duration
+}
+
+// DecisionEvidence identifies the verified control challenge, passkey assertion
+// and seat credential. It contains no assertion or credential bytes.
+type DecisionEvidence struct{ DecisionDigest, AssertionDigest, SeatKeyID string }
+
+// Event is one desk transition with its bounded audit evidence.
 type Event struct {
+	WindowRequest *RequestAudit
+	Decision      DecisionEvidence
+	Actor         string
 	// Seq numbers the events of a [Desk] from 1, in the order they happened.
 	// It is assigned under the Desk's mutex, while the sink is called after
 	// the mutex is released, so two events of two calls may reach the sink
@@ -265,8 +335,7 @@ type Event struct {
 	Epoch     uint64
 	Target    Target
 	Launch    LaunchID
-	// Reason is the close reason, the void reason, the word that says what
-	// locked a desk, or what withdrew a request.
+	// Reason identifies the transition, for example why a window closed.
 	Reason string
 	At     time.Time
 }
@@ -382,7 +451,8 @@ func (l Limits) withDefaults() (Limits, error) {
 // Config configures a [Desk].
 type Config struct {
 	// Now is the clock. It must carry a monotonic reading (time.Now does), so
-	// that a step of the wall clock moves no deadline. A test passes a fake.
+	// elapsed limits survive clock steps. Signed window closing times also
+	// constrain the wall clock. A test passes a fake.
 	Now func() time.Time
 	// Rand draws request IDs, view tokens and short codes; crypto/rand's
 	// reader in the daemon.
@@ -394,9 +464,14 @@ type Config struct {
 	Sends Sends
 	// Sink hears of every [Event], after the lock is released. Nil drops them.
 	Sink func(Event)
+	// AppendEvent syncs audit evidence. At decision commit it runs with the
+	// desk mutex held, before granting control. It must not call the desk.
+	AppendEvent func(Event) error
 	// EndConn ends one desk connection (control or view stream) of a
 	// principal, as a lock does. It is called after the lock is released, and
 	// may be slow; it must not call a method of the [Desk] and wait for it.
+	// A lock calls it concurrently for the view streams, then for their
+	// parent after every view call returns.
 	// The caller later sees the end through OnClose, which finds nothing left
 	// to do. It is required: a lock must always end every connection.
 	EndConn func(p Principal, id ConnID)
@@ -409,6 +484,13 @@ type Config struct {
 	// Ops is the set of operations a window may allow in the phase that is
 	// built. Empty means stop and start (phase 1).
 	Ops []Op
+	// LaunchSupersedes says whether a launch that [Desk.LaunchChanged] reports
+	// replaces the one a window holds, which is false for a launch that is
+	// the same or older, so that a notice that was read before a window
+	// opened on a newer launch cannot revoke it. It is called with the
+	// package's lock held and must not call the desk. Nil means any other
+	// launch replaces it.
+	LaunchSupersedes func(held, reported LaunchID) bool
 	// Limits are the numbers; a zero field takes its default.
 	Limits Limits
 }

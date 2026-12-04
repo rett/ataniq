@@ -1,0 +1,1 @@
+- A pending desk window renewal becomes void if its predecessor drops a requested target before approval.

@@ -93,7 +93,7 @@ type Client struct {
 	cache    map[string]launchrec.Verified
 	laneBind bool // the lane is held by a Bind
 
-	conn        *homegate.Conn
+	conn        *homeConn
 	session     WitnessSession
 	haveSess    bool
 	failed      *Error // why the last attempt did not get through step 6
@@ -224,7 +224,7 @@ func (c *Client) Session() (WitnessSession, bool) {
 	return c.session, true
 }
 
-func ended(conn *homegate.Conn) bool {
+func ended(conn *homeConn) bool {
 	select {
 	case <-conn.Done():
 		return true

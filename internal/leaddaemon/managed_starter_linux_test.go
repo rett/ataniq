@@ -9,7 +9,7 @@ import (
 
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/deskcontrol"
-	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/viewwire"
 )
@@ -118,6 +118,40 @@ func TestManagedStarter(t *testing.T) {
 		wantRefused(t, s.Begin(r.grant()), startTargetMoved)
 		if called != 0 {
 			t.Fatal("the drive was called")
+		}
+	})
+
+	t.Run("CloseDuringPostBindRead", func(t *testing.T) {
+		r := newMSRig(t, true)
+		g := r.grant()
+		adm, err := r.d.desk.Admit(g.Principal, g.Conn, deskcontrol.AdmitRequest{
+			Ref: deskcontrol.TargetRef{Target: g.Target, Launch: g.Launch}, Epoch: g.Epoch,
+			Op: deskcontrol.OpStart, CommandID: "seat-start", PayloadDigest: strings.Repeat("ab", 32),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := heldDispatchRead{r.reg, make(chan struct{}), make(chan struct{})}
+		result := make(chan error, 1)
+		s := r.starter(nil)
+		s.drive = func(ctx context.Context, _ StartGrant, checks StartRechecks) error {
+			s.reg = read
+			_, after := checks.For(&adm)
+			result <- after(ctx)
+			return nil
+		}
+		if err := s.Begin(g); err != nil {
+			t.Fatal(err)
+		}
+		<-read.entered
+		err = r.d.desk.CloseFromConsole(g.Principal, g.Conn)
+		close(read.resume)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var refusal leadlifecycle.RecheckFailure
+		if err := <-result; !errors.As(err, &refusal) || refusal.Reason != leadregistry.OutcomeReasonWindowClosed {
+			t.Fatalf("post-bind recheck after close: %v", err)
 		}
 	})
 
@@ -237,26 +271,26 @@ func TestManagedStarter(t *testing.T) {
 		intent := strings.Repeat("7e", 16)
 		dir.set("lead2/known", deskLaunchOf(7, intent))
 		dir.set("lead2/never", "")
-		p := deskcontrol.Principal{Issuer: "i", ClientID: "desk:owner"}
-		secretAsked := 0
+		p := vrOwner
+		x := vhObserved(t)
+		view := newVHView(t, x)
+		empty := view.source
+		empty.secrets = newLaunchSecrets(nil)
 		for name, c := range map[string]struct {
 			h      managedViewHolders
 			target string
 			want   error
 		}{
-			"no secret seam":    {managedViewHolders{launches: dir}, "lead2/known", errViewNoSecret},
-			"no secret held":    {managedViewHolders{launches: dir, secret: func(wire.LaunchID) ([]byte, bool) { secretAsked++; return nil, false }}, "lead2/known", errViewNoSecret},
-			"not a row":         {managedViewHolders{launches: dir}, "lead2/other", errViewNotARow},
-			"never launched":    {managedViewHolders{launches: dir}, "lead2/never", errViewNeverLaunched},
-			"a secret, no view": {managedViewHolders{launches: dir, secret: func(wire.LaunchID) ([]byte, bool) { return []byte("s"), true }}, "lead2/known", errViewNotBuilt},
+			"no secret seam":     {managedViewHolders{launches: dir}, "lead2/known", errViewNoSecret},
+			"no secret held":     {empty, view.target, errViewNotReleased},
+			"not a row":          {managedViewHolders{launches: dir}, "lead2/other", errViewNotARow},
+			"never launched":     {managedViewHolders{launches: dir}, "lead2/never", errViewNeverLaunched},
+			"held, not released": {view.source, view.target, errViewNotReleased},
 		} {
 			h, err := c.h.ViewHolder(context.Background(), p, c.target)
 			if !errors.Is(err, c.want) || h.Ticket != nil || h.Dial != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
-		}
-		if secretAsked != 1 {
-			t.Fatalf("the secret was asked %d times", secretAsked)
 		}
 		// Through the relay, the view ends no-launch with no ticket and no
 		// dial.

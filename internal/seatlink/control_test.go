@@ -186,8 +186,8 @@ func mkWindow(gate string) controlcard.Card {
 	c := mkCard(gate, controlcard.KindWindow, "cc-win-0001", "K7Q-4MZ")
 	c.Window = &controlcard.Window{
 		Targets: []controlcard.Target{
-			{Lead: mkLead("tools"), Launch: controlcard.Launch{RoleEpoch: "12", Intent: "a3f09c" + strings.Repeat("0", 26)}},
-			{Lead: mkLead("web"), Launch: controlcard.Launch{RoleEpoch: "3", Intent: "77c1e0" + strings.Repeat("1", 26)}},
+			{Lead: mkLead("tools"), Launch: &controlcard.Launch{RoleEpoch: "12", Intent: "a3f09c" + strings.Repeat("0", 26)}},
+			{Lead: mkLead("web"), Launch: &controlcard.Launch{RoleEpoch: "3", Intent: "77c1e0" + strings.Repeat("1", 26)}},
 		},
 		Ops: []string{controlcard.OpStop, controlcard.OpStart}, IdleSeconds: 1800, AbsoluteSeconds: 28800, ClosesBy: "2026-11-22T19:50:07Z",
 		LastClosed: &controlcard.Closed{At: "2026-11-22T09:58:00Z", Reason: "idle"}, Held: 2,
@@ -239,6 +239,18 @@ func mustTime(s string) time.Time {
 // from the daemon's bytes, the state of the banner, the seat's acts, the
 // unlock card, and the control challenge a decision is drawn over.
 func TestN4(t *testing.T) {
+	t.Run("WindowCardShowsFirstLaunch", func(t *testing.T) {
+		c := mkWindow(strings.Repeat("a", 64))
+		c.Window.Targets[1].Launch = nil
+		digest, err := controlcard.Digest(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := viewOfControl(c, digest, mustTime("2026-11-22T12:05:07Z"), "pending")
+		if !got.Whole() || len(got.Window.Leads) != 2 || got.Window.Leads[0].Launch != "12·a3f09c" || got.Window.Leads[1].Launch != "" {
+			t.Fatalf("window leads: %+v", got.Window)
+		}
+	})
 	t.Run("WindowCardShowsAllFields", func(t *testing.T) {
 		r := newCtlRig(t)
 		r.hold(t, mkWindow(r.desk.gate), "pending")

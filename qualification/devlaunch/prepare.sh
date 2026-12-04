@@ -893,13 +893,13 @@ step home-config "the home's first configuration, at its path." \
 step home-init "as the home account; the second command prints two lines, the home's TLS pin and public key, which go to the owner for the dev witness." \
   "runuser -u $(shq "$N_HOME_USER") -- $(shq "$N_LIB_DIR/$N_HOME_EXE") identity-init --config $(shq "$N_HOME_CONFIG")" \
   "runuser -u $(shq "$N_HOME_USER") -- $(shq "$N_LIB_DIR/$N_HOME_EXE") pins --config $(shq "$N_HOME_CONFIG")"
-step witness "the dev witness's keys are the owner's: its slot is the inputs' slot_witness, slot_authority (the daemon's authority), slot_store and slot_epoch; it takes the home's two pins and gives witness_public_key, witness_tls_pin and its certificate. No dev witness exists yet: make devlaunch-build builds none and the deploy kit installs none (the row devlaunch-witness-build); every later step needs it, so the kit prints none."
+step witness "make devlaunch-build builds the dev witness and the deploy kit installs it. Its keys and slot are the owner's. The slot uses the inputs' slot_witness, slot_authority (the daemon's authority), slot_store and slot_epoch. The owner uses the home's two pins for enrollment and supplies witness_public_key, witness_tls_pin and the witness certificate."
 }
 
 # all_steps: the steps, the line where they stop and the note that closes them.
 all_steps() {
   steps
-  say "stop: the steps stop at witness until a dev witness exists; the steps after it are listed in qualification/devlaunch/README.md, After the dev witness, and come with the row devlaunch-witness-build."
+  say "stop: the printed steps end at the owner's witness enrollment. For the later steps see qualification/devlaunch/README.md, After the dev witness."
   say "note: the workspace, the managed inputs, the agent copy, the prepare mode and the stamp are not steps of this kit: they are the agent kit's (devlaunch-agent-kit)."
 }
 

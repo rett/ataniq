@@ -1,0 +1,1 @@
+- Desk windows measure the idle allowance from the instant an effect or start rebind passes its expiry check.

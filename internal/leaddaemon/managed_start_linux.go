@@ -21,6 +21,8 @@ import (
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
+	"ataniq/internal/deskcontrol"
+	"ataniq/internal/homeclient"
 	"ataniq/internal/homegate"
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/launcher/brokerwire"
@@ -45,7 +47,10 @@ import (
 // when it is not there), the daemon's own launch ID and numbers it counted.
 //
 // Until released, the drive is the only caller of the launch's holder: nothing
-// else of the daemon is given its dial or its secret.
+// else of the daemon is given its dial or its secret. After release the view
+// source (managed_viewholders_linux.go) also reaches the holder with the launch
+// secret for bound viewer tickets and the attach socket only. It never sends
+// a launch spec, a status request, a stop or an inject.
 
 // The drive's reason codes (N7 section 7, the ten of its new codes; the
 // launcher's codes it passes on; the reason of a released start).
@@ -130,6 +135,8 @@ var _ driveLifecycle = (*leadlifecycle.Controller)(nil)
 type driveSecrets interface {
 	draw(holder string) ([]byte, error)
 	secret(holder string) ([]byte, bool)
+	markReleased(holder string) bool
+	releasedSecret(holder string) ([]byte, bool)
 	forget(holder string)
 }
 
@@ -143,6 +150,8 @@ type holderDialer interface {
 
 // managedDrive carries granted starts. Make one with newManagedDrive.
 type managedDrive struct {
+	// bindLane spans the bind and the registry begin, across all roles.
+	bindLane sync.Mutex
 	life     driveLifecycle
 	reg      *leadregistry.Registry
 	snapshot func() *homegate.SnapshotBody
@@ -654,6 +663,11 @@ func (r *driveRun) fail(reason string) {
 // close of the launch (N7 section 7). It returns the result; it writes no
 // journal record and no text a holder chose.
 func (d *managedDrive) Drive(ctx context.Context, g StartGrant, rechecks StartRechecks) DriveResult {
+	return d.driveGranted(ctx, g, rechecks, nil)
+}
+
+// driveGranted accepts a non-root grant only with its durable desk admission.
+func (d *managedDrive) driveGranted(ctx context.Context, g StartGrant, rechecks StartRechecks, adm *deskcontrol.Admission) DriveResult {
 	ctx, leave, ok := d.enter(ctx)
 	if !ok {
 		d.logf("managed start of %s/%s, card %s: the daemon is stopping", SafeText(g.Project), SafeText(g.Role), SafeText(g.Decision.CardID))
@@ -664,9 +678,8 @@ func (d *managedDrive) Drive(ctx context.Context, g StartGrant, rechecks StartRe
 	if !g.Approve || g.Decision.Kind != controlcard.DecisionKindSeatStart {
 		return DriveResult{Result: resultNotDone, Reason: startNotApproval}
 	}
-	if !g.Root {
-		// A desk principal's grant is spent through the desk's Admit and
-		// rechecks, which managed-control-ops builds.
+	if !g.Root && (adm == nil || adm.Op != deskcontrol.OpStart || adm.Principal != g.Principal || adm.Conn != g.Conn || adm.Epoch != g.Epoch ||
+		adm.Ref != (deskcontrol.TargetRef{Target: g.Target, Launch: g.Launch}) || adm.Record.CommandID == "") {
 		return DriveResult{Result: resultNotDone, Reason: startNotBuilt}
 	}
 	role, err := leadrole.Parse(g.Project + "/" + g.Role)
@@ -679,7 +692,10 @@ func (d *managedDrive) Drive(ctx context.Context, g StartGrant, rechecks StartRe
 		errors.As(err, &dr)
 		return DriveResult{Result: resultNotDone, Reason: dr.Code}
 	}
-	if !r.bind(ctx, rechecks) {
+	d.bindLane.Lock()
+	bound := r.bind(ctx, rechecks, adm)
+	d.bindLane.Unlock()
+	if !bound {
 		return r.res
 	}
 	r.res.Launch = wire.LaunchID{Epoch: r.launch.Epoch, Intent: r.launch.Intent}
@@ -696,7 +712,7 @@ func (d *managedDrive) Drive(ctx context.Context, g StartGrant, rechecks StartRe
 // bind is the bound start. It reports false when nothing was bound (the
 // result is set) and true when a launch was bound: then the result is set
 // when the bound start failed after the bind, and the drive closes it.
-func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
+func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks, adm *deskcontrol.Admission) bool {
 	d, g := r.d, r.g
 	e, err := d.reg.Get(r.role)
 	if err != nil || e.Assignment == nil {
@@ -718,24 +734,38 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
 		r.end(resultNotDone, codeDriveLaunchRefused)
 		return false
 	}
-	before, after := rechecks.For(nil)
+	id := requestIDOf(g.Decision.CardSHA256)
+	if adm != nil {
+		id = commandRequestID(adm.Principal, adm.Record.CommandID)
+	}
+	before, after := rechecks.For(adm)
 	key := e.Assignment.Head.Key
+	var checkBind func(homeclient.BindRequest) bool
+	if adm != nil {
+		checkBind = func(b homeclient.BindRequest) bool {
+			s := g.Start
+			return b.Parent == nil && b.Role == s.Role && b.ProfileDigest == s.ProfileDigest &&
+				b.Key.Home == s.Key.Home && b.Key.Project == s.Key.Project && b.Key.Role == s.Key.Role &&
+				b.Head.Key == b.Key && strconv.FormatUint(b.Head.Generation, 10) == s.Head.Generation && b.Head.BindingID == s.Head.BindingID
+		}
+	}
+	bindAttempted := false
 	beforeBind := func(ctx context.Context) error {
+		if !d.supersedesHolds(r.role, key, g.Start.Supersedes) {
+			return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
+		}
 		if before != nil {
 			if err := before(ctx); err != nil {
 				return err
 			}
 		}
-		if !d.supersedesHolds(r.role, key, g.Start.Supersedes) {
-			r.logf("the card's supersedes is not the one the bind would send")
-			return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
-		}
+		bindAttempted = true
 		return nil
 	}
 	d.arm(r.role.String())
 	e, err = d.life.StartBound(ctx, leadlifecycle.BoundStart{
-		Role: r.role, RequestID: requestIDOf(g.Decision.CardSHA256), Decision: decision,
-		Holder: holder, BeforeBind: beforeBind, AfterBind: after,
+		Role: r.role, RequestID: id, Decision: decision,
+		Holder: holder, CheckBind: checkBind, BeforeBind: beforeBind, AfterBind: after,
 	})
 	d.disarm(r.role.String())
 	drawn, wasDrawn := d.takeDrawn(r.role.String())
@@ -792,12 +822,34 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks) bool {
 		return true
 	case errors.Is(err, leadlifecycle.ErrRecheck):
 		r.end(resultNotDone, startTargetMoved)
+		var failure leadlifecycle.RecheckFailure
+		if adm != nil && errors.As(err, &failure) && failure.Reason != "" {
+			r.res.Reason = string(failure.Reason)
+		}
+		if adm != nil && bindAttempted {
+			// At (b) both entries of a proved abandonment are still bound.
+			// No launcher call or retirement is necessary for this start.
+			rec, ok := r.recordOf()
+			in := e.Intent
+			if ok && e.Shown.State == leadregistry.StateStopped && in != nil && in.ID == r.launch.Intent && in.Epoch == r.launch.Epoch &&
+				in.Outcome == leadregistry.OutcomeAbandoned && in.OutcomeReason == failure.Reason &&
+				rec.RequestID == id && rec.Decision != nil && rec.Decision.CardSHA256 == g.Decision.CardSHA256 {
+				r.res.Launch = wire.LaunchID{Epoch: in.Epoch, Intent: in.ID}
+			} else {
+				r.res.Result, r.res.Reason = resultUncertain, codeDriveLaunchUncertain
+			}
+			return false
+		}
 	case errors.Is(err, leadlifecycle.ErrLaunchUncertain):
 		r.end(resultUncertain, codeDriveLaunchUncertain)
+	case errors.Is(err, homeclient.ErrBindDeadline):
+		r.end(resultNotDone, string(leadregistry.OutcomeReasonLaunchChanged))
 	case errors.Is(err, leadlifecycle.ErrStartFailed) && refusal == codePtraceScope:
 		r.end(resultNotDone, codePtraceScope)
 	case errors.Is(err, leadlifecycle.ErrStartFailed):
 		r.end(resultNotDone, codeDriveStartFailed)
+	case adm != nil && bindAttempted && !errors.Is(err, homeclient.ErrRefused):
+		r.end(resultUncertain, codeDriveLaunchUncertain)
 	default:
 		r.end(resultNotDone, codeDriveLaunchRefused)
 	}
@@ -895,7 +947,11 @@ func (r *driveRun) steps(ctx context.Context) bool {
 	}
 	r.logf("workload-observed")
 	// D5 and D6.
-	return r.poll(ctx, h, deadline)
+	if !r.poll(ctx, h, deadline) {
+		return false
+	}
+	d.secrets.markReleased(ent.Name)
+	return true
 }
 
 // prove is D2: the client of the launch, the proof and, with a producer, the

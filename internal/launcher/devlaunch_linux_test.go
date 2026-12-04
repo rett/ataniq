@@ -1130,7 +1130,7 @@ func init() {
 		rg.startHolder(bad)
 		rg.useClock(fixtureNotAfter)
 		rg.inspect(l.line, l.holder)
-		if got := rg.tree.usesKinds(); got != "waiver-seen,start,start,stop,refused,expired" {
+		if got := rg.tree.usesKinds(); got != "waiver-seen,start,start,stop,refused,stop,expired" {
 			t.Fatalf("kinds %s", got)
 		}
 		file := readFile(t, rg.tree.usesPath())

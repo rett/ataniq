@@ -223,6 +223,21 @@ func mpCardLiteral(s controlcard.Start) controlcard.Card {
 }
 
 func TestManagedPlan(t *testing.T) {
+	t.Run("BoundFactsWhileNewBindIsRefused", func(t *testing.T) {
+		w := newMPWorld(t)
+		want, err := w.plan()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.allowErr = ErrPlanLaunchGate
+		if _, err := w.plan(); err != ErrPlanLaunchGate {
+			t.Fatalf("new bind gate: %v", err)
+		}
+		got, err := w.p.boundFacts("tools", "lead")
+		if err != nil || !reflect.DeepEqual(got, want) || w.reads != 2 {
+			t.Fatalf("bound facts: %+v, %v, reads %d", got, err, w.reads)
+		}
+	})
 	t.Run("ReleaseRefusesRootsWords", func(t *testing.T) {
 		w := newMPWorld(t)
 		w.p.rootWords = false

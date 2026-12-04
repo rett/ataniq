@@ -33,7 +33,26 @@ func (s *startSteps) recheckA(adm Admission) string {
 
 func (s *startSteps) bind() { s.binds++ }
 
+func (r *rig) startRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef) error {
+	return r.d.StartRequest(p, conn, epoch, ref, r.clk.now().Add(DefaultRequestTTL))
+}
+
 func init() {
+	n4("StartRequestExpirySpendsNothing", func(t *testing.T) {
+		r := newRig(t)
+		conn := r.connect(deskP)
+		target := ref("a", "L1")
+		w := r.window(deskP, conn, target)
+		if err := r.d.CheckStartRequest(deskP, conn, w.Epoch, target); err != nil {
+			t.Fatal(err)
+		}
+		r.d.dir = delayedDirectory{r.rows, func() { r.clk.advance(DefaultIdleTimeout) }}
+		err := r.startRequest(deskP, conn, w.Epoch, target)
+		if !errors.Is(err, ErrNoWindow) || len(r.d.startLast) != 0 || r.d.State(deskP).Window != nil {
+			t.Fatalf("start request at expiry = %v, spacing = %v", err, r.d.startLast)
+		}
+	})
+
 	// A lock that lands after the admission and before the bind is seen by
 	// recheck (a): the start is "not done", the home is never called and no
 	// launch record is written.

@@ -25,6 +25,7 @@ const (
 	ReasonLaunchPending     = "launch-pending"
 	ReasonPredecessorOpen   = "predecessor-open"
 	ReasonBindingMismatch   = "binding-mismatch"
+	ReasonBindDeadline      = "bind-deadline"
 	ReasonExpiredUnsent     = "expired-unsent"
 	ReasonSessionReplaced   = "session-replaced"
 	ReasonExpired           = "expired"
@@ -58,6 +59,8 @@ type Error struct {
 // The sentinels, one per reason: errors.Is(err, ErrX) holds for every *Error
 // of that reason.
 var (
+	// ErrBindDeadline means the command expired before any bind bytes were sent.
+	ErrBindDeadline      error = &Error{Reason: ReasonBindDeadline}
 	ErrPinIncomplete     error = &Error{Reason: ReasonPinIncomplete}
 	ErrUnreachable       error = &Error{Reason: ReasonUnreachable}
 	ErrUnauthenticated   error = &Error{Reason: ReasonUnauthenticated}

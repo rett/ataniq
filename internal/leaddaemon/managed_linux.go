@@ -31,7 +31,6 @@ import (
 	"ataniq/internal/homegate"
 	"ataniq/internal/instanceid"
 	"ataniq/internal/launcher/client"
-	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadlock"
 	"ataniq/internal/leadregistry"
@@ -51,10 +50,9 @@ import (
 //
 // What it serves. The daemon socket in the runtime folder answers hello and
 // status and nothing else: no extension, no owner and no control operation.
-// The desk socket (inherited, never made) serves the directory and view.open,
-// with the view relay; no control operation, which managed-control-ops adds.
-// The root admin socket (inherited, never made) serves the admin service, and
-// in a dev build its dev request. The seat gate serves the gate's pairing and
+// The inherited desk socket serves the directory, view relay and lead controls.
+// The root admin socket (inherited, never made) serves the admin service.
+// The seat gate serves the gate's pairing and
 // login and the control cards. A listener that cannot be taken is off, logged,
 // and the daemon serves without it.
 //
@@ -72,8 +70,9 @@ import (
 // reads, in every build but the dev launch build (managed_plan_linux.go). With
 // the layout's instance run folder the drive of a granted start is composed
 // (managed_start_linux.go), with its secret draw in the launcher seam and the
-// closing set; the lifecycle's preflight still refuses every bound start. No
-// roster replica exists: with the roster anchor present the gate is off.
+// closing set. The dev launch build's lifecycle preflight checks a start
+// (devlaunch_preflight_linux.go). Every other build's refuses every start.
+// No roster replica exists: with the roster anchor present the gate is off.
 // Nothing here starts a unit but the drive, under a seat's approved grant.
 
 // The bounds of the launch check loop (N6 4.3).
@@ -92,6 +91,7 @@ const managedKeysFile = "keys.log"
 // build's layout. The ports a test replaces are nil in production.
 type ManagedConfig struct {
 	Config
+	devExpiryConfig
 
 	// Instance is the daemon's instance, the state root's.
 	Instance instanceid.Identity
@@ -160,13 +160,10 @@ type ManagedConfig struct {
 	// planner over the registry, the home client, the directory and root's
 	// files in this folder (managed_plan_linux.go); empty, a test wants none.
 	SandboxInputs string
-	// Drive, Plan and Secret are the seams of managed_starter_linux.go. Drive
-	// replaces the composed drive (a test's); Secret is nil in this build; Plan
-	// is nil in production, which makes the planner from SandboxInputs, and a
-	// test's replaces it.
-	Drive  func(ctx context.Context, g StartGrant, rechecks StartRechecks) error
-	Plan   func(project, role string) (StartPlan, error)
-	Secret func(launch wire.LaunchID) ([]byte, bool)
+	// Drive and Plan replace the composed drive and the SandboxInputs planner
+	// in tests. Only the composed drive provides launch secrets for views.
+	Drive func(ctx context.Context, g StartGrant, rechecks StartRechecks) error
+	Plan  func(project, role string) (StartPlan, error)
 	// InstanceRun is the layout's run folder of the instances and DaemonGID
 	// the daemon's group, which the dial of a holder's control socket needs.
 	// The drive, its secret draw and the restart pass are composed only with
@@ -182,6 +179,8 @@ type ManagedConfig struct {
 	// at recheck (a) and (b): the dev build's, nil in the release path, where
 	// the root desk's recheck fails.
 	RootRecheck func(ctx context.Context, g StartGrant) error
+	// DeskRecheck verifies the current dev host, waiver, phase and scope.
+	DeskRecheck func(context.Context, StartGrant) error
 
 	// The test seams: a trace of the composition's steps, the composed
 	// daemon and the shutdown's steps.
@@ -260,16 +259,19 @@ type managedDaemon struct {
 	// banner is the daemon's own copy of the dev launch banner.
 	banner *clientapi.DevLaunch
 
-	reg     *leadregistry.Registry
-	home    *homeclient.Client
-	launch  *client.Client
-	ctl     *leadlifecycle.Controller
-	judge   *restartJudge
-	notices *managedNotices
-	starter *ManagedStarter
-	late    *lateConsumed
+	reg          *leadregistry.Registry
+	home         *homeclient.Client
+	launch       *client.Client
+	ctl          *leadlifecycle.Controller
+	judge        *restartJudge
+	notices      *managedNotices
+	starter      *ManagedStarter
+	startWorkers sync.WaitGroup
+	late         *lateConsumed
 	// drive is the managed start's drive, nil without an InstanceRun.
-	drive *managedDrive
+	drive         *managedDrive
+	holderSockets dialConfig
+	viewRelay     *ViewRelay
 
 	dir      *DirectoryHandler
 	desk     *deskcontrol.Desk
@@ -280,7 +282,6 @@ type managedDaemon struct {
 	admin    *Admin
 	adminL   net.Listener
 	gateStop func()
-	relay    *ViewRelay
 }
 
 func (m *managedDaemon) trace(s string) {
@@ -357,6 +358,8 @@ func (m *managedDaemon) checkConfig() error {
 		return fail(StepConfig, "a managed daemon builds no systemd user manager (N6 S6): NewManager must be nil")
 	case m.ServeHook != nil:
 		return fail(StepConfig, "a managed daemon takes no serve hook: its socket answers hello and status only")
+	case len(m.Server.Extra) != 0:
+		return fail(StepConfig, "the managed daemon socket accepts no extensions")
 	case c.Instance.Authority == "" || c.Instance.Incarnation == "":
 		return fail(StepConfig, "no instance")
 	case len(c.Pins.Key) == 0 || c.Pins.LedgerID == "" || c.Pins.LaunchLogID == "":
@@ -599,7 +602,10 @@ func (m *managedDaemon) openRegistry(ctx context.Context, boot string) error {
 	m.reg = reg
 	m.notices = &managedNotices{logf: m.logf, now: m.Clock.Now}
 	hc := m.cfg.Home
-	hc.Registry = newManagedRegistry(reg, m.cfg.Instance.Binding, pins)
+	port := newManagedRegistry(reg, m.cfg.Instance.Binding, pins)
+	// A launch the home client records at a launch check reaches the desks too.
+	port.launched = m.registryLaunched
+	hc.Registry = port
 	hc.Notices = m.notices
 	hc.BootID = boot
 	m.late = &lateConsumed{}
@@ -656,6 +662,7 @@ func (l *lateConsumed) Present(ctx context.Context, line []byte, unit string) (b
 // no refusal.
 func (m *managedDaemon) buildManager() error {
 	lc := m.cfg.Launcher
+	m.configureDevExpiry(&lc)
 	if lc.Peers == nil {
 		lc.Peers = peercred.New()
 	}
@@ -671,10 +678,11 @@ func (m *managedDaemon) buildManager() error {
 	funcs := launcherFuncs(c)
 	var drive *managedDrive
 	if m.cfg.InstanceRun != "" && m.cfg.Drive == nil {
+		m.holderSockets = m.holderDialConfig()
 		drive = m.newDrive()
 		funcs = drive.launcherFuncs(c)
 	}
-	ctl, err := managedController(m.reg, funcs, m.home, refusePreflight{}, m.Clock)
+	ctl, err := managedController(m.reg, funcs, m.home, m.lifecyclePreflight(drive), m.Clock)
 	if err != nil {
 		return &StartupError{Step: StepManager, Err: fmt.Errorf("build the lifecycle controller: %w", err)}
 	}
@@ -690,22 +698,27 @@ func (m *managedDaemon) buildManager() error {
 	return nil
 }
 
-// newDrive is the drive of the managed start before its controller: the
-// secrets' table, the home client's snapshot for the holder binding, and the
-// dial of the layout's instance run folder with the daemon's own user and
-// group, peercred and the clock.
-func (m *managedDaemon) newDrive() *managedDrive {
+// holderDialConfig supplies the same folder and peer checks for both holder sockets.
+func (m *managedDaemon) holderDialConfig() dialConfig {
 	dcfg := dialConfig{Root: "/", InstanceRun: m.cfg.InstanceRun, RootUID: 0, DaemonUID: uint32(m.EUID()),
 		DaemonGID: uint32(m.cfg.DaemonGID), Peers: peercred.New(), Fstat: unix.Fstat, Clock: m.Clock,
 		DialTimeout: managedDialTimeout, Retry: managedDialRetry}
 	if a := m.cfg.Instance.Authority; len(a) >= 16 {
 		dcfg.Inst16 = a[:16]
 	}
+	return dcfg
+}
+
+// newDrive is the drive of the managed start before its controller: the
+// secrets' table, the home client's snapshot for the holder binding, and the
+// dial of the layout's instance run folder with the daemon's own user and
+// group, peercred and the clock.
+func (m *managedDaemon) newDrive() *managedDrive {
 	return &managedDrive{
 		reg: m.reg, snapshot: func() *homegate.SnapshotBody { return m.home.View().Snapshot },
 		secrets: newLaunchSecrets(nil), clock: m.Clock, logf: m.logf,
 		openDial: func(ctx context.Context, holder, cgroup string) (holderDialer, error) {
-			h, err := openHolderDial(ctx, dcfg, holder, cgroup)
+			h, err := openHolderDial(ctx, m.holderSockets, holder, cgroup)
 			if err != nil {
 				return nil, err
 			}
@@ -733,8 +746,9 @@ func launcherFuncs(c *client.Client) leadlifecycle.LauncherFuncs {
 }
 
 // managedController is the controller of the managed registry: the launcher
-// seam, the home client, the preflight given (the composition's refuses every
-// start) and no holder command.
+// seam, the home client, the given preflight and no holder command. In the
+// composition the dev launch build's lifecycle preflight checks a start
+// (devlaunch_preflight_linux.go). Every other build's refuses every start.
 func managedController(reg *leadregistry.Registry, launcher leadlifecycle.Launcher, home leadlifecycle.Home, pre leadlifecycle.Preflight, clock leadunit.Clock) (*leadlifecycle.Controller, error) {
 	return leadlifecycle.New(leadlifecycle.Options{
 		Registry: reg, Launcher: launcher, Home: home, Clock: clock,
@@ -785,19 +799,18 @@ func (m *managedDaemon) reconcile(ctx context.Context) (bool, error) {
 
 // stopLaunch is the controller's managed stop of an exact launch, the record
 // taken from the home client's verified view: no home call, no live read and
-// no admission (N1 2.4). No desk operation calls it in this build;
-// managed-control-ops does.
-func (m *managedDaemon) stopLaunch(ctx context.Context, key assignment.Key, role leadrole.Role, id assignment.LaunchID) (leadregistry.Entry, error) {
+// no admission (N1 2.4).
+func (m *managedDaemon) stopLaunch(ctx context.Context, key assignment.Key, role leadrole.Role, id assignment.LaunchID) (leadregistry.Entry, bool, error) {
 	v, err := m.home.StopRecord(key, role.String(), id)
 	if err != nil {
-		return leadregistry.Entry{}, err
+		return leadregistry.Entry{}, false, err
 	}
-	e, err := m.ctl.StopLaunch(ctx, role, id)
+	e, changed, err := m.ctl.StopLaunchEffect(ctx, role, id)
 	if m.drive != nil && m.launchClosed(role, id) {
 		// A stopped launch keeps no secret (N7 5.1).
 		m.drive.secrets.forget(v.HolderUnit)
 	}
-	return e, err
+	return e, changed, err
 }
 
 // launchClosed says whether both dispatch entries of the launch are closed.
@@ -827,22 +840,29 @@ func (m *managedDaemon) compose(ctx context.Context) {
 	dir := managedDeskDirectory{m}
 	// The relay's MaxRelays is its default, one limit shared by every
 	// principal: there is one desk on the scratch machine.
-	relay, err := NewViewRelay(ViewRelayConfig{Holders: managedViewHolders{launches: dir, secret: m.cfg.Secret}})
+	holders := managedViewHolders{launches: dir}
+	if m.drive != nil {
+		holders = managedViewHolders{
+			launches: dir, reg: m.reg, secrets: m.drive.secrets, timeout: managedControlTimeout,
+			dial: func(ctx context.Context, holder, cgroup, socket string) (holderDialer, error) {
+				return openHolderSocket(ctx, m.holderSockets, holder, cgroup, socket)
+			},
+		}
+	}
+	relay, err := NewViewRelay(ViewRelayConfig{Holders: holders})
+	m.viewRelay = relay
 	if err != nil {
 		m.logf("view relay: off: %s", SafeText(err.Error()))
 	}
-	m.relay = relay
-	m.starter = &ManagedStarter{desk: noDesk{}, reg: m.reg, drive: m.cfg.Drive, home: m.cfg.Instance.Authority,
+	m.starter = &ManagedStarter{devExpiryConfig: m.cfg.devExpiryConfig, desk: noDesk{}, reg: m.reg, drive: m.cfg.Drive, home: m.cfg.Instance.Authority,
 		rootRecheck: m.cfg.RootRecheck, ctx: ctx, logf: m.logf}
 	planner := managedPlanner{plan: m.cfg.Plan}
 	if planner.plan == nil && m.cfg.SandboxInputs != "" {
-		planner.plan = newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, rootInputsReader(m.cfg.SandboxInputs), m.cfg.Instance.Authority, m.logf).plan
+		source := newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, rootInputsReader(m.cfg.SandboxInputs), m.cfg.Instance.Authority, m.logf)
+		planner.plan, planner.boundFacts = source.plan, source.boundFacts
 	}
 	if d := m.drive; d != nil {
-		m.starter.drive = func(ctx context.Context, g StartGrant, rechecks StartRechecks) error {
-			m.logf("%s", formatResult(g, d.Drive(ctx, g, rechecks)))
-			return nil
-		}
+		m.starter.drive = m.starterDrive(d.Drive)
 		planner.plan = m.preflightFirst(planner.plan)
 	}
 	defer func() {
@@ -860,14 +880,14 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		return
 	}
 	m.journal = journal
-	sink := deskevent.Sink(journal, func(err error) {
+	appendEvent := deskevent.Appender(journal, func(err error) {
 		m.logf("control journal: broken, every later admission is refused: %s", SafeText(err.Error()))
 	})
 	desk, err := deskcontrol.New(deskcontrol.Config{
-		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: dir, Home: managedHomeView{m.home},
+		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: dir, Home: managedHomeView{m.home}, LaunchSupersedes: launchSupersedes,
 		Admissions: deskevent.Admissions(journal), EndConn: m.endConn,
+		AppendEvent: appendEvent,
 		Sink: func(e deskcontrol.Event) {
-			sink(e)
 			if c := m.cards.Load(); c != nil {
 				c.Observe(e)
 			}
@@ -893,7 +913,10 @@ func (m *managedDaemon) compose(ctx context.Context) {
 				return clientapi.ListenDesk(h, mo, o)
 			}
 		}
-		srv, err := take(ViewOpen{Tokens: desk}.Wrap(m.dir),
+		ops := &deskOperations{ManagedHandler: ViewOpen{Tokens: desk}.Wrap(m.dir), m: m, starts: m.deskStarts(planner),
+			replyTime: replyClock(m.Clock.Now),
+		}
+		srv, err := take(ops,
 			clientapi.ManagedOptions{Gate: desk, ServeView: relay.Serve, OnClose: desk.OnClose}, m.cfg.Desk)
 		if err != nil {
 			m.logf("desk: off: the desk socket was not taken: %s", SafeText(err.Error()))
@@ -1026,15 +1049,9 @@ func (m *managedDaemon) openJournal() (*controljournal.Journal, error) {
 }
 
 // endConn is the desk's EndConn: a lock ends every connection of the
-// principal, its control connection and its view streams (N4 2.3). A view
-// stream's relay is ended; any other connection is ended through the desk
-// listener, which ends a control connection's view streams with it. The
-// desk's OnClose then finds nothing to do: the lock already took the
-// connection off the principal's record.
+// principal (N4 2.3). The listener lets each view relay send its end line
+// before the desk ends the control connection.
 func (m *managedDaemon) endConn(p deskcontrol.Principal, id deskcontrol.ConnID) {
-	if m.relay != nil && m.relay.End(id) {
-		return
-	}
 	if m.deskSrv == nil {
 		return
 	}
@@ -1237,6 +1254,8 @@ func (m *managedDaemon) targetsOf(p deskcontrol.Principal) []deskcontrol.TargetR
 	return out
 }
 
+func rowLaunchKnown(r clientapi.DirectoryRow) bool { return r.Launch != nil || !r.Stale }
+
 func rowLaunch(r clientapi.DirectoryRow) deskcontrol.LaunchID {
 	if r.Launch == nil {
 		return ""
@@ -1244,14 +1263,29 @@ func rowLaunch(r clientapi.DirectoryRow) deskcontrol.LaunchID {
 	return deskLaunchOf(r.Launch.Epoch, r.Launch.Intent)
 }
 
+// starterDrive is the starter's drive over the managed drive's: the drive,
+// then the notice of the launch the registry bound to every desk's window, so
+// a root or seat start closes the windows that held the target at the launch
+// before it.
+func (m *managedDaemon) starterDrive(drive func(context.Context, StartGrant, StartRechecks) DriveResult) func(context.Context, StartGrant, StartRechecks) error {
+	return func(ctx context.Context, g StartGrant, rechecks StartRechecks) error {
+		res := drive(ctx, g, rechecks)
+		m.grantLaunchChanged(g, res.Launch)
+		m.logf("%s", formatResult(g, res))
+		return nil
+	}
+}
+
 // managedDeskDirectory is the desk's [deskcontrol.Directory]: the target's
 // current launch in the principal's directory rows.
 type managedDeskDirectory struct{ m *managedDaemon }
 
+// Launch needs a fresh home row to confirm a lead has never launched. A
+// recorded launch stays addressable for the brake while the home is down.
 func (d managedDeskDirectory) Launch(p deskcontrol.Principal, t deskcontrol.Target) (deskcontrol.LaunchID, bool) {
 	for _, r := range d.m.rowsOf(p) {
 		if r.Target == string(t) {
-			return rowLaunch(r), true
+			return rowLaunch(r), rowLaunchKnown(r)
 		}
 	}
 	return "", false
@@ -1379,6 +1413,7 @@ func (m *managedDaemon) shutdownListeners(ls *managedListeners, loopCancel conte
 
 // closeStores closes the seat's key list and the control journal.
 func (m *managedDaemon) closeStores() {
+	m.startWorkers.Wait()
 	if m.keys != nil {
 		m.keys.Close()
 	}
@@ -1393,6 +1428,7 @@ func (m *managedDaemon) closeStores() {
 // LaunchCheck when a refresh fails (the home connection dropped). Each round
 // first judges the owed outcomes still left. A stop never waits for it.
 func (m *managedDaemon) loop(ctx context.Context) {
+	defer m.watchDevExpiry(ctx)()
 	wait := managedRetryMin
 	last := ""
 	for ctx.Err() == nil {

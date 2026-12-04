@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +36,7 @@ import (
 	"ataniq/internal/leadrole"
 	"ataniq/internal/peercred"
 	"ataniq/internal/seatgate"
+	"ataniq/internal/testsocket"
 )
 
 // The rig of the managed composition's tests: a state root with an instance,
@@ -614,19 +616,23 @@ func (c *mrSleeper) next(t *testing.T) time.Duration {
 // session, a snapshot whose launch log head is the registry's own, the
 // activation it is given, no record to look up, and no bind.
 type mrHomeGate struct {
-	t    *testing.T
-	r    *mrRig
-	srv  *homegate.Server
-	ctx  context.Context
-	mu   sync.Mutex
-	down bool
-	act  homegate.Activation
-	dial chan struct{}
-	n    int
+	snapshots atomic.Int64
+	binds     atomic.Int64
+	t         *testing.T
+	r         *mrRig
+	srv       *homegate.Server
+	ctx       context.Context
+	mu        sync.Mutex
+	down      bool
+	act       homegate.Activation
+	dial      chan struct{}
+	n         int
 	// rows are the ledger rows of the snapshot.
 	rows []homegate.SnapshotRow
 	// lines are the records lookup-launch serves, from sequence 1.
 	lines [][]byte
+	// bindBodies are the bind requests the fake refused.
+	bindBodies []homegate.BindLaunchBody
 }
 
 const (
@@ -684,7 +690,10 @@ func (h *mrHomeGate) dialHome(context.Context) (net.Conn, error) {
 	if down {
 		return nil, errMRHomeDown
 	}
-	c, s := net.Pipe()
+	c, s, err := testsocket.Pair()
+	if err != nil {
+		return nil, err
+	}
 	go h.srv.ServeConn(h.ctx, s)
 	return c, nil
 }
@@ -714,6 +723,7 @@ func (h *mrHomeGate) Ready(context.Context, homegate.Session) (homegate.ReadyBod
 }
 
 func (h *mrHomeGate) Snapshot(_ context.Context, _ homegate.Session, req homegate.SnapshotRequest) (homegate.SnapshotBody, error) {
+	h.snapshots.Add(1)
 	h.mu.Lock()
 	act, rows := h.act, h.rows
 	h.mu.Unlock()
@@ -737,7 +747,11 @@ func (h *mrHomeGate) Watch(context.Context, homegate.Session, homegate.WatchRequ
 	return nil, &homegate.Refusal{Code: homegate.CodeMalformed}
 }
 
-func (h *mrHomeGate) BindLaunch(context.Context, homegate.Session, homegate.BindLaunchBody) (homegate.Raw, error) {
+func (h *mrHomeGate) BindLaunch(_ context.Context, _ homegate.Session, body homegate.BindLaunchBody) (homegate.Raw, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.bindBodies = append(h.bindBodies, body)
+	h.binds.Add(1)
 	return nil, &homegate.Refusal{Code: homegate.CodeMalformed}
 }
 

@@ -7,6 +7,24 @@ import (
 )
 
 func init() {
+	n4("RenewalExpiresDuringRead", func(t *testing.T) {
+		r := newRig(t)
+		conn := r.connect(deskP)
+		r.window(deskP, conn, ref("a", "L1"))
+		r.clk.advance(DefaultIdleTimeout - time.Second)
+		req, err := r.d.RenewRequest(deskP, conn, RenewRequest{Nonce: nonce})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.d.dir = delayedDirectory{r.rows, func() { r.clk.advance(time.Second) }}
+		evidence := DecisionEvidence{DecisionDigest: digest, AssertionDigest: digest, SeatKeyID: digest[:16]}
+		out, err := r.d.DecideVerified(req.ID, true, evidence)
+		var void *VoidError
+		if !errors.As(err, &void) || void.Reason != VoidWindow || out.Approved || r.d.State(deskP).Window != nil {
+			t.Fatalf("late renewal = %+v, %v", out, err)
+		}
+	})
+
 	n4("RenewVoidAfterClose", func(t *testing.T) {
 		for name, closeIt := range map[string]func(*rig, ConnID){
 			"console": func(r *rig, c ConnID) { wantErr(t, r.d.CloseFromConsole(deskP, c), nil) },
@@ -76,7 +94,7 @@ func init() {
 		if nw.Epoch <= w.Epoch || nw.Conn != conn || nw.Effects != 0 {
 			t.Fatalf("renewed window: %+v", nw)
 		}
-		if !nw.OpenedAt.Equal(r.clk.now()) || !nw.IdleDeadline.Equal(r.clk.now().Add(30*time.Minute)) || !nw.AbsoluteDeadline.Equal(r.clk.now().Add(8*time.Hour)) {
+		if !nw.OpenedAt.Equal(r.clk.now()) || !nw.IdleDeadline.Equal(r.clk.now().Add(30*time.Minute)) || !nw.AbsoluteDeadline.Equal(req.Requested.Add(8*time.Hour)) {
 			t.Fatalf("deadlines are not fresh: %+v", nw)
 		}
 		if nw.Targets[0] != ref("a", "L2") || nw.Targets[1] != ref("b", "L1") {
@@ -134,6 +152,28 @@ func init() {
 		}
 		if got := r.events()[ev:]; len(got) != 2 || got[0].Kind != EventWithdrawn || got[1].Kind != EventVoid {
 			t.Fatalf("events: %+v", got)
+		}
+	})
+
+	n4("RenewCannotRestoreDroppedTarget", func(t *testing.T) {
+		r := newRig(t)
+		conn := r.connect(deskP)
+		w := r.window(deskP, conn, ref("a", "L1"), ref("b", "L1"))
+		req, err := r.d.RenewRequest(deskP, conn, RenewRequest{Nonce: nonce})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The row is visible again at its old launch when the seat decides.
+		r.d.OwnershipChanged("a")
+		_, err = r.d.Decide(req.ID, true)
+		var v *VoidError
+		if !errors.As(err, &v) || v.Reason != VoidTarget {
+			t.Fatalf("decision on dropped target = %v", err)
+		}
+		st := r.d.State(deskP)
+		if st.Pending != nil || st.Window == nil || st.Window.Epoch != w.Epoch ||
+			len(st.Window.Targets) != 1 || st.Window.Targets[0] != ref("b", "L1") {
+			t.Fatalf("window after void renewal = %+v", st)
 		}
 	})
 

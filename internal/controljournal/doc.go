@@ -32,7 +32,12 @@
 //     counter; readers order desk events by run and desk_seq, because the desk
 //     reports an event after it released its lock) and, when they apply,
 //     issuer, client_id, conn_hash, request_id, window_epoch, target,
-//     launch_id and reason.
+//     launch_id and reason. In v2 a request names its targets and operations,
+//     idle and absolute limits and request TTL in nanoseconds, the SHA-256
+//     digests of nonce and short code, and the canonical card digest when a
+//     card could be prepared. The opening, renewal and denial carry the
+//     verified control challenge digest, assertion digest and seat key ID.
+//     Close and lock carry the actor and reason.
 //   - break-glass: issuer, client_id, conn_hash, window_epoch, targets and
 //     ops, and optionally root_reason, root's own words for opening it: 1 to
 //     256 bytes of printable ASCII, spaces inside included, without a quote,
@@ -48,8 +53,10 @@
 //     of the `admitted` record it settles.
 //
 // There is no field for instruction text, tool input, a secret, a nonce or a
-// short code, and no field can hold one: every identifier is 1 to 256 bytes of
-// printable ASCII without a quote or a backslash, a reason is 1 to 64 bytes of
+// short code. Identifiers are 1 to 256 printable ASCII bytes without quotes,
+// spaces or backslashes. Directory targets can be up to 512 bytes. A target
+// outside the printable identifier grammar is carried as canonical raw URL
+// base64 following the literal prefix "base64 ". A reason is 1 to 64 bytes of
 // [a-z0-9-], every digest and identity is exact-length lower-case
 // hexadecimal, and the one free text, root_reason, is root's own words on a
 // break-glass record only. The short code is never journaled at all.
@@ -82,6 +89,9 @@
 // lock on the file itself admits one journal at a time ([ErrOwned]); the
 // directory is not locked because the daemon's other stores live in it.
 //
+// New files begin with a v2 header. Opening a v1 file validates its prefix
+// under the old rules, then appends one v2 format marker on the new run.
+// Subsequent runs inherit v2. A second marker or a downgrade is corrupt.
 // Open replays the whole file before it appends its run record. Anything that
 // does not replay is [ErrCorrupt] and the file is left untouched: a missing
 // record is never proof of absence. The one recovery is a final fragment
@@ -91,7 +101,8 @@
 //
 // # Bounds
 //
-// A line is at most [Options].MaxLine bytes, newline included (default 4096).
+// An explicit [Options].MaxLine bounds every line, newline included. The
+// default is 20 KiB for a v2 requested record and 4096 bytes otherwise.
 // The file is at most [Options].MaxSize bytes (default 256 MiB); the append
 // that would pass it is refused with [ErrFull] and writes nothing, which stops
 // control admission, the fail-closed end. There is no rotation yet. [Open]

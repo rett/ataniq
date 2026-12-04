@@ -145,8 +145,9 @@ func (s *Server) dispatch(req wire.Request) wire.Response {
 		return refusal(wire.CodeWrongEpoch, "the request is for another epoch")
 	}
 	resp := s.execute(req)
-	// Status only reads the session. Its transitions have their own events.
-	if req.Op == wire.OpStatus && resp.OK {
+	// Status only reads the session. A successful drain is reported by
+	// the authenticated exchange once the whole receipt has been written.
+	if resp.OK && (req.Op == wire.OpStatus || req.Op == wire.OpDrain) {
 		return resp
 	}
 	outcome := "ok"
@@ -156,8 +157,12 @@ func (s *Server) dispatch(req wire.Request) wire.Response {
 			s.count(cntControlOther)
 		}
 	}
-	s.emit(eventlog.EventState, eventlog.Fields{State: "command", Reason: string(req.Op), Outcome: outcome, CommandID: req.CommandID})
+	s.commandEvent(req, outcome)
 	return resp
+}
+
+func (s *Server) commandEvent(req wire.Request, outcome string) {
+	s.emit(eventlog.EventState, eventlog.Fields{State: "command", Reason: string(req.Op), Outcome: outcome, CommandID: req.CommandID})
 }
 
 func (s *Server) execute(req wire.Request) wire.Response {

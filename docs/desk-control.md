@@ -1,10 +1,81 @@
 # The desk binary
 
 `ataniq-desk` is the one program of the desk account on the AI host: its login
-shell and forced command. It is provisional and unqualified, and this build has
-no control or view screen yet: it takes the terminal, checks the daemon and shows
-a bare frame (header, body, footer). The broker and its renderers below are the
-part that is built.
+shell and forced command. Its provisional managed view lists the leads visible
+to the authenticated desk and shows which controls the daemon can serve. The fixed header shows the
+connection's tier and control window. The seat comparison code and action
+confirmations have reserved rows outside the lead pane.
+If the selected row disappears, also while a window request waits for the seat,
+the header shows `window status unavailable`, the comparison code is not shown,
+and the desk can still close its window through the directory, on every later
+refresh too, even when other leads stay listed: the desk keeps the vanished
+selection while it holds a request or window of its own. A request the desk has
+read as ended, because a status read of its lead showed it neither pending nor
+open (the seat denied it, or it ran out), is not held any more: the close is
+then not offered for it, and the desk selects the only remaining row as
+usual; while that status cannot be read the request is kept. A status the
+desk cannot read does not end the session: the daemon can refuse the read (the
+row can leave between the directory read and the status read), or stop offering
+`window.status` on the row (a root break-glass window opens). The desk stays
+connected, the header shows `window status unavailable`, no comparison code and
+no window controls are offered, `c` stays offered for the request it holds,
+and the next refresh reads the status again when the daemon offers it. If the
+connection drops during the read, the desk reconnects as a viewer with the
+request, card and confirmation forgotten, as for any dropped parent (see "What
+the broker does"). An answer that is not a status, or a refusal other than the
+`forbidden` one, ends the session. So does such a failure in the reads the desk
+makes after you confirm an action and before it sends it, the status read
+included: the session ends before the action is sent, and the desk draws no
+further screen, so the card of a request it can no longer confirm is not shown
+again. While a pass of reads has not succeeded the desk treats the window
+status as unreadable. When the row returns, also as the only row,
+the desk selects that lead again and reads its window status, and while it
+holds a request it cannot read and the directory shows no replacement launch
+for that target, `c` stays offered even after the card
+expires. So it does while the daemon still reports the request pending after
+the card ran out: the desk keeps the request, offers `c` and no second window
+request until a status read shows the request ended. With a readable row and
+an unresolved request, the header says `request pending or unknown` after the
+card expires. Before the desk has observed the window open, a read on the
+requested launch can settle its absence. On a replacement launch the unopened
+request stays pinned and withdrawable until its elapsed deadline. Before then,
+its code returns if the original row again confirms it. If
+the window rebinds, the desk remembers the new launch. A different opening
+on the same row retires the superseded request.
+
+The desk derives what it shows and offers from its whole state in one place:
+the header, whether the comparison code is shown, which of `v`, `w`, `s`, `x`,
+`b`, `c` and `L` are offered, and whether `j` and `k` move the selection. A
+status it cannot read, or does not know, offers only what cannot open or start
+anything, as far as the daemon offers it: `v`, `b` (with a recorded launch and
+a known coordinator count), `c` (for a request or window it holds) and `L`.
+No window request, start request, start or stop is offered then, and no code is
+shown. `c` is offered exactly while the desk holds a request or a window. `j`
+and `k` do not move the selection while the desk holds a card, or a request
+that its window has not opened (also after the card ran out, and on whichever
+lead is selected; once the window opened, a status the desk cannot read no
+longer pins it), or while the status shows a card pending, so a second
+request cannot withdraw the one the seat has not decided; `c` ends the request
+and frees the selection. The footer shows `j/k select` when the keys can move
+the selection. While the daemon shows a start card pending, also
+after the desk's own card for it ran out, `s` offers no second start request.
+A start card that waits for the seat survives the absence of its row, unseen:
+when the row returns with the same window and launch, the desk checks the card
+against that lead's status, shows its code again and still offers no second
+start request. A window or launch that changed, a card that ran out, or an
+approved card it no longer shows is forgotten.
+
+Only the daemon from `make devlaunch-build` serves the managed desk, on the
+scratch machine with its dev waiver and inherited sockets. The release daemon
+refuses a valid `run --managed CONFIG` with `managed-not-ready` before reading
+the configuration. The desk binary itself needs no build tag.
+
+On this branch you can browse the directory and request a control window for a lead
+with a recorded launch or one awaiting its first launch. You can stop a recorded
+launch under that window. The dev launch build can show read-only output from
+a holder this daemon has released. Only that build raises a seat start card.
+After approval and desk confirmation, a passing dev preflight allows the
+home bind. A successful bind can start the holder and the trial lead.
 
 On Linux, `make desk-build` runs doctor and builds the static Linux/amd64
 binary `build/desk/ataniq-desk`. Building starts nothing. `make doctor` lists
@@ -14,8 +85,8 @@ architecture.
 
 ## Two parts, one binary
 
-The **broker** (no argument) holds the one connection to the daemon's desk
-socket, reads the keyboard and draws the screen. A **renderer** (the argument
+The **broker** (no argument) holds the parent connection and its child view
+streams on the daemon's desk socket, reads the keyboard and draws the screen. A **renderer** (the argument
 `render`, given only by the broker to a copy of itself) turns the output of one
 lead into a grid of cells. Lead output is hostile text, so the broker never
 parses it: it hands the bytes to the lead's own renderer, one process per viewed
@@ -27,8 +98,7 @@ lead, and accepts only a grid back.
 2. Clears its environment and keeps a `TERM` from a short list (any other value
    becomes `xterm-256color`). Its arguments and `SSH_ORIGINAL_COMMAND` are never
    read.
-3. Refuses to run unless stdin and stdout are terminals, so `su`, a subsystem
-   request or a request with no pty runs nothing.
+3. Requires terminals on both stdin and stdout.
 4. Reads `/etc/ataniq/desk.conf`: lines `socket=ABSOLUTE_PATH` and `uid=NUMBER`,
    each once, `#` comments allowed. The file must be a regular file, opened
    without following a link, owned by root and writable by no one else.
@@ -42,8 +112,14 @@ lead, and accepts only a grid back.
    without credentials, from another user, or after any other byte, or no
    greeting within five seconds, ends the run with nothing sent.
 6. Runs the screen until the terminal hangs up or fails (SIGHUP, a read error),
-   it is told to end (SIGTERM, a lone `q`, Ctrl-C or Ctrl-D), or the daemon's end
-   goes away.
+   or it is told to end (SIGTERM, a lone `q`, Ctrl-C or Ctrl-D). If an open
+   parent stream drops, the broker closes the pane and reconnects to the
+   configured socket as a viewer. Every dial repeats both credential checks.
+   If the daemon still holds the old parent, the broker retries the refused
+   open with increasing delays of up to two seconds. A fourth refused open
+   ends the session. A failed credential check ends it immediately.
+   A new parent starts with an empty selection of controls, cards and
+   confirmations. No command is replayed.
 
 It starts no process but its own renderers (from `/proc/self/exe`, with an empty
 environment) and imports no approval, owner-channel or scratch-writer package;
@@ -78,23 +154,384 @@ filter before it is drawn.
 A lead's renderer is restarted at most three times in ten minutes. Its log is
 kept to 4 KiB and never drawn.
 
+## Using the managed view
+
+Select a directory row with `j` or `k`. The footer lists actions for that
+row. Press `v` to request live output for a recorded launch. The broker
+can draw output after the holder's snapshot position and clears the pane
+on each new snapshot. Once the daemon in the dev launch build has released the
+lead's start, it relays a read-only view of the holder's screen. Before release,
+after a stop, or after a daemon restart (which stops every managed lead), the
+view ends `no-launch` and the broker reports `View unavailable`. A release
+build reports the same for every view. Directory browsing and stop confirmations
+do not depend on the pane.
+
+Press `w` to request stop and start for the selected target at its current launch,
+including a fresh row awaiting its first launch. Compare the code in the fixed row with the code on the phone before
+approving there. After raising either kind of card, the desk reads status again.
+It shows the code only when the selected target and launch report the same
+pending card ID and code within the card's lifetime.
+
+The daemon reports the opening ID and epoch only on the exact launch the window holds.
+The directory can advance before the window rebinds. During that interval
+the desk keeps the close action and withholds window controls. If the desk
+has yet to observe the opening and the row now shows a different launch, it
+releases the selection when the original request or shorter confirmed card
+lifetime has elapsed. The daemon includes the remaining duration in the
+request and status replies. The desk measures it from receipt on its monotonic
+clock and keeps the earliest deadline it observes, even if the wall clock
+steps while a reply is in flight.
+An observed opening follows its own window deadline. The desk shows
+the open header and offers window controls only on the requested target and
+launch, while the opening has a future deadline. When the deadline arrives,
+`s` and `x` cease to act, even between status reads. A lock also withholds
+`w`, both uses of `s`, and `x`. The view-tier brake keeps its own rules.
+Status names the latest live start grant for the exact window and row in
+`approved_card_id` and `grant_expires_at`. The desk retains a settled card only
+when that ID matches its own. Start confirmation also needs the current
+capability and a live grant deadline. An approved card pins selection until it
+is used or forgotten.
+
+| Key | Action |
+| --- | --- |
+| `x` | Review a window stop for the recorded launch and its reported coordinator count. |
+| `b` | Review a brake-stop from the view tier, with the same launch and count checks. |
+| `s` | Request a start card. After seat approval, press `s` again to review the start. |
+| `c` | Close the control window or withdraw its pending request after confirmation. |
+| `L` | Lock the desk after confirmation. Unlocking requires the seat’s unlock card or root. |
+| `y` | Submit the displayed confirmation. Another key cancels it. |
+| `q` | Leave the desk. |
+
+The desk offers start, stop and brake-stop confirmations only for roles it can
+print in those prompts (up to 128 ASCII letters, digits, dots, slashes,
+underscores or hyphens). A confirmation must fit completely and its operation must still be available.
+Wait at least 600 ms after the prompt appears before typing. The broker starts
+that interval on its monotonic clock after it finishes writing the prompt and
+flushing input. While the prompt fits, the desk silently drops all keys during
+this initial wait, including quit and keys read across a resize. Before arming
+the prompt it also discards input still queued at the terminal.
+Afterward, `y` confirms and any other key cancels, even during a
+directory read. Over SSH the broker cannot observe when the client draws a frame.
+The broker samples the output size before and after each key read. If either
+sample differs from the painted size, it drops that `y`. If the full operation
+fit at both samples and permission is still current, the broker repaints it,
+flushes queued input and starts a fresh 600 ms wait. If a sample clips the
+operation, the crossed key dismisses the prompt even if the size recovers.
+A resize notice also flushes queued input and restarts the wait for a fitting
+prompt, including when the terminal has already returned to the painted size.
+A pending resize takes precedence over `y`. A resize observed during the
+permission reread cancels the earlier `y` before the desk sends the command.
+After the initial wait, a single `q`, Ctrl-C or Ctrl-D leaves the desk even
+when a resize crosses the read or the arming flush. Other cancellation keys
+also work during a refit or permission reread. Once the refreshed footer
+shows only `q quit`, the desk checks the output size again. If the size is
+unknown or differs from the size used to draw that footer, the desk cancels
+the command before sending it. Otherwise it can send the command and wait
+for its receipt.
+When permission expires, either terminal dimension is unknown, or the terminal shrinks below eight rows or 24 columns,
+the next paint dismisses the prompt. The first key
+from the ordinary footer acts on the operation it shows.
+The keyboard reader binds each key, including quit, to the screen the terminal had
+finished writing. When a new screen or prompt is painted, the desk discards
+queued input, checking for an empty queue twice in succession. A cancellation
+in the flush still belongs to the preceding prompt. If continuous input prevents
+the flush from finishing, the desk cancels the confirmation and retries the flush. Type the key after its
+prompt appears. The desk re-reads the selection, count,
+epoch and capabilities before submitting. It publishes the result of those
+reads and clears the confirmation before waiting for the receipt. Every read,
+including the one after a card request, closes a pane whose target, launch or
+view permission changed. A changed selection cancels a lead
+command. Close and lock apply to the connection and still require the daemon
+to offer the operation.
+If the daemon refuses a directory list because its target changed, the
+desk clears the confirmation and refreshes on the same connection. It
+tries up to two fresh listings before ending the login on another refusal.
+A provider waiting on a dialog stays waiting. Phase 1 has no managed send
+or interrupt, held-send queue or release, permission card, or raw keyboard
+input to a lead. The owner can leave the lead waiting or stop it. If a
+reply is lost, the broker retains the command ID across a socket reconnect
+in the same process. If the daemon sends a malformed response to a submitted
+command, the diagnostic after terminal restoration includes the local command
+ID for reconciliation. A refusal needs an explicit string `request_id`, a
+Boolean `ok` of false and a well-formed error body. An `unsupported-protocol`
+reply must list the responding protocol and exclude the requested protocol.
+The connection-level codes `unauthorized`, `busy` and `too-large` require
+an empty request ID. A connection-level refusal carrying the submitted
+request ID, or a reply with conflicting or misspelled members, requires
+reconciliation.
+A submitted start, stop or brake-stop
+can receive `forbidden` or `internal` after admission. The desk reports its
+outcome as unknown and names the local command ID. The ID lasts only for
+this SSH login.
+
+### Window requests and status
+
+On the authenticated parent stream, `window.request` takes `targets`
+(each with the directory's `target` and full `launch_id`), `ops` (stop,
+start or both) and a hexadecimal `nonce`. The selected target must appear in
+the list. For a lead awaiting its first launch, send an empty `launch_id`. Only
+a row confirmed by a fresh home snapshot qualifies. If that first-launch row
+becomes stale, hello and the desk withhold both start controls until it is fresh again. The seat card shows
+“no launch yet”. The window can start that lead once with the start's own
+seat card. That start rebinds the target to the recorded launch so the window
+can stop it. A launch the registry records for that target drops it from every
+other window that holds it at an older launch, whether another desk's start
+bound it (also when that start could not prove its outcome) or the home's
+launch check recorded it, and also when the directory no longer shows the
+lead's row. The comparison is by role epoch, under the desk's lock that a
+window opens under, so a late notice of an older launch never drops a target
+that a window holds at a newer one, and a notice of a launch the window
+already holds changes nothing. A notice of the same epoch with another intent
+(a history the registry never makes) or a held launch that cannot be read
+replaces the held launch, so the target is dropped. A window with a start admitted for the target
+that has not ended keeps the target until it ends, so another start's notice,
+including one from a start that bound nothing, cannot close the window of the
+start that did bind; if that start does not rebind, the target is dropped
+when it ends. If it
+was the last target, window status shows the window closed. The seat
+card also requires a binding ID of 1 to 128 printable ASCII bytes without
+spaces. A binding outside that format can identify a brake target, but
+the seat card cannot be issued for it. The reply
+carries `request_id`, `short_code`, `expires_at` and `remaining_ns`. The daemon projects
+the card's remaining lifetime onto the wall clock when it replies. Compare that code
+with the seat card before approving. Only a verified decision can open the
+requested window, and a start still needs its own card.
+
+A new request on the same connection withdraws its predecessor. The desk
+allows six requests per principal in a rolling hour. An unreachable seat
+returns `seat-unreachable`. Closing the parent ends its window and
+withdraws its pending request.
+
+The daemon syncs the request to `control.v1.jsonl` before publishing its seat
+card. The default journal line limit is 20 KiB for a format 2 request,
+enough for all 16 targets, and 4096 bytes for other records. The record names the principal, connection hash, request ID, target and
+launch pairs, operations, and the configured idle, absolute and request time
+limits in nanoseconds. It stores SHA-256 digests of the nonce, short code and
+canonical card bytes. If card preparation fails, the card digest is absent.
+An opening request acquires its epoch on approval. A renewal names the epoch
+it would replace.
+
+The opening record binds that request and its new epoch to the seat key's
+display ID, the verified control challenge (`decision_digest`) and the digest
+of the signed assertion (`assertion_digest`). A failed append refuses the
+opening. Close and lock records identify the actor and reason. New journals
+use format 2. Opening an existing format 1 file preserves its history and
+writes the format change on the next run record. Older daemon versions will
+refuse the upgraded file. Format 2 requires every `lead2/` directory
+target, including a short printable one, to name a nonempty authority,
+project, role and binding with a positive generation. Format 1 replay
+treats printable journal identifiers up to 256 bytes as opaque. Longer
+targets and base64-encoded targets must pass the current directory identity
+checks. An older journal containing a malformed extended target fails to open.
+
+Read `window.status` on the selected target with `v: 1` and the full
+`launch` (empty for a first launch). Its version 1 reply echoes both row
+identifiers. For a target in the window, `window_launch` names the launch the
+window actually holds (empty for a first launch). A matching launch carries `window_epoch`, its
+opening `window_request_id` and `expires_at`. A grant requires both its ID and
+deadline, an open window with an expiry, and a different ID from any pending
+card. A locked reply must omit `window_launch`. Upgrade the desk and daemon
+together. Both status formats use version 1, so an older daemon's open epoch
+without a held launch is indistinguishable from an incomplete reply. The desk
+ends the connection on either. Closed replies can omit the held launch.
+The daemon projects the
+remaining idle and absolute times onto the current wall clock and reports
+the earliest of those two times and the signed close. Approval and use must fall within both the elapsed
+absolute limit and the closing time signed on the card. The daemon checks
+the window again before recording a fresh admission and checks the old
+window before committing a renewal. A clock step in
+either direction cannot extend the window. A closed window has epoch zero and an empty opening
+request ID. A locked desk reports `locked: true`. Only a readable status for the current
+row shows the locked header or suppresses the directory’s `L` action. A pending card for the
+row has a `pending_id`, `short_code` and `pending_expires_at`. Status projects
+the remaining lifetime of a pending window or start card in the same way.
+For window requests, `window.request` includes `remaining_ns`, and status
+includes `pending_remaining_ns` alongside the pending expiry. Both are
+nonnegative integer nanoseconds. The desk requires this elapsed evidence to
+track an unanswered request across a launch change. A matching status on the
+requested launch can shorten that lifetime even after the comparison code disappears. The comparison code
+still uses the wall expiry and requires a matching status.
+The desk refreshes the displayed card’s deadline when the pending ID and code
+match. While the seat commits a start decision, status can temporarily return
+`forbidden`. The desk hides the code and retains the card ID for the next
+read, even if the card expires during that decision. A pending reply for the
+same start card that arrives after expiry also preserves its ID for the next
+read. The expired code stays hidden. Once approval is visible,
+the approved ID replaces the pending evidence for that card. A different,
+newer pending card can coexist with an older live grant. A root break-glass window has no seat request
+ID, so this broker's status operation is unavailable for that window.
+Root's break-glass window can allow a stop for at most 30 minutes. It
+cannot grant a start.
+
+The directory row and its status report `coordinator_count` when the
+registry can identify the managed coordinators its stop would visit.
+The count excludes never-launched coordinators and proven stops with no
+open dispatch. While a root break-glass window is open, the broker can
+still offer the view-tier brake using the selected directory row's count.
+When status is offered, its count must be present and agree with any count
+in the directory row. An unknown count leaves both confirmations unavailable.
+The daemon omits `dialog_waiting` while it has no provider dialog evidence.
+
+Send `window.close` or `desk.lock` with empty parameters on a row or on
+the directory target. The broker checks the directory offer and sends both
+operations there. When you confirm a close, it reads again and cancels if the
+request or window has ended. Close withdraws a pending request and returns the
+connection to viewing. Lock ends the streams and prevents another window
+request until the desk is unlocked. The receipt reports `effect` as `closed` or `locked` and
+`journal` as `available` or `unavailable`, including when there was no
+window or pending request to close. An unavailable journal can
+leave the effect unrecorded. Lock revokes the parent before writing its
+receipt and ends the stream after that write attempt. Press `c` to close this
+desk's current window or withdraw its pending request at confirmation time, and
+`L` to lock. Confirm either action with `y`. The broker reconnects as a viewer
+after a lock and shows the lock in the header when the row status reports it.
+The phone also offers **Close window** and **Lock this desk**. Quitting the broker
+also closes its window. There is no managed desk operation to request a
+renewal.
+
+## Locking a desk
+
+A lock closes the window and invalidates its epoch before connection cleanup
+begins. A desk start requires a journaled admission for that connection and
+epoch. Without a matching admission the drive returns `start-not-built`
+before requesting a home binding. With one, the drive rechecks the
+admission before and after binding.
+
+The lifecycle test exercises a lock during binding directly. When the binding
+returns, the recheck sees the locked desk. The lifecycle records the launch as
+abandoned with reason `desk-locked` and requests neither unit.
+
+The daemon ends the locked connection's views together. Each live relay sends
+a final `closing` line before EOF. A stream that cannot finish within the
+server's write timeout is disconnected. The control connection closes after
+its views.
+
 ## Host requirements
 
-The account kit sets up the desk account, `/etc/ataniq/desk.conf` and the login
-shell. The renderer needs a kernel with Landlock enabled; the broker needs
+The owner sets up the desk account, `/etc/ataniq/desk.conf` and the login
+shell by hand. The [desk account kit](../deploy/ai-host/desk/README.md)
+checks the setup. The renderer needs a kernel with Landlock enabled. The broker needs
 Linux 6.5 or newer to read the socket's credentials (`SO_PEERPIDFD`). The desk
 socket must be made by the system manager (root) and served by the daemon's
 user. The daemon sends the greeting only to a desk it admits; a peer it does
 not admit gets one version 2 `unauthorized`
 line and the connection closes, with no greeting.
 
+## Managed lead stops
+
+On the managed desk's control connection, call `lead.stop` on the directory
+target with `v: 1`, a stable `command_id`, the full directory `launch` ID
+and the current `window_epoch`. The window must allow stop on that launch.
+`lead.brake-stop` takes the same fields except for the epoch. It works from
+the registry while the home is down and spends the desk's brake budget. The
+default brake budget is six admissions per desk per hour, at least one
+minute apart on the same target. Locking a desk leaves its brake available
+on a fresh connection unless the seat or root switches it off. Both stop
+operations need the exact recorded launch: if the registry has no record
+of a running unit, the desk cannot stop it, and a stale launch ID cannot
+redirect either operation to a replacement lead.
+Pass the full directory target, including when it exceeds 256 bytes. The
+control journal stores printable targets directly. For a binding that needs
+escaping, its target field holds `base64 ` followed by the unpadded URL-base64
+encoding of the complete target. Desk requests always use the directory ID.
+
+An admitted reply carries the command and admission IDs and a receipt with
+`result` (`done`, `not-done` or `uncertain`). If the receipt includes
+`launch`, it must be a full directory launch ID. A malformed or null value
+leaves the outcome unknown. Use the same command ID and payload to recover
+a receipt.
+Reusing an ID with different parameters on an authorized operation returns
+`command-conflict`.
+
+## Managed start requests
+
+On a control connection with a start window, `lead.start-request` takes
+`v: 1`, `window_epoch`, the directory row's full `launch` ID (empty for its first launch) and a
+fresh hexadecimal `nonce`. The reply names the seat card,
+its short code and expiry. Both the desk and the seat show the pending card's
+remaining lifetime on the wall clock at reply time. One start card may wait per
+home. If it expires during the final directory check, the daemon refuses the request and the
+target remains eligible for a fresh request without a spacing delay.
+
+After seat approval, `lead.start` takes the same version, launch and epoch,
+the approved `card_id` and a stable `command_id`. The grant belongs to
+that connection and target and is single use. It expires at the earlier of
+five elapsed minutes after approval and the recorded decision time plus five
+minutes. The daemon rechecks both limits during the start.
+The daemon checks the full card against the current plan before binding.
+A receipt still pending at 40 seconds reports `uncertain`. If that deadline
+or either grant limit passes before the daemon writes the bind to the home,
+the command settles as `not-done`, including when the final reconnect handshake fails after
+the deadline. A blocked writer checks the grant again when the home socket
+becomes writable. Once any part of the bind has been sent, the daemon looks up
+the same request ID to recover a lost reply. Repeat the
+identical command to read its receipt and any verified launch ID.
+
+While its waiver lists `pk4-client`, the dev daemon raises the seat's
+start card from root's words in the managed inputs file. The file's digest
+binds those words to the card. They are root's statement about the launch
+and have not been verified against launch policy. Before raising the card
+and again at the bind, the daemon checks the waiver it booted with, the
+host, the phase and the project's scope. Any other build answers an eligible
+request with `policy-unavailable` and raises no card. Approving the window
+gives no start grant.
+At the boot waiver's deadline, a new request or start is refused with
+`waiver-expired`, and a pending card's approval is void. The daemon requests
+stops for running leads. The launcher independently watches the deadline
+while it is running with a trusted waiver-uses record.
+The desk operations replace the former dev-only root request command.
+
+## S8 owner checklist
+
+S8 is the owner's attended check, performed by hand. It needs the desk
+account and hardware keys, a paired phone with a working seat journal,
+and recorded trial launches that the owner intends to stop. The release
+daemon cannot host this sitting. On the scratch dev build, record any
+unavailable step as pending.
+
+1. Log in with an enrolled hardware key from a fresh SSH connection.
+   Check the `view tier` header and the selected directory row. Try `v`
+   on a recorded launch. Check the live pane if this daemon has released
+   the holder. Otherwise expect `View unavailable`.
+2. Press `w`. On the phone, compare the code with the desk's fixed code
+   row, check the launch and operations, and approve. Verify that the
+   desk header changes to `control window open` with an epoch.
+3. For a stopped trial lead with a recorded launch, or one awaiting its first launch,
+   press `s`. Compare the
+   start card's code on the phone with the desk's code row. Check the lead,
+   the launch it supersedes or the first-launch wording, and the four groups on the card (definition,
+   provider, sandbox and egress, and budget). On the dev build these are
+   root's words. Deny the card and check that a start at the desk is refused.
+   Continue only for a trial lead you intend to start. Once the request spacing
+   allows, press `s` again, compare the new code and approve that card on the
+   phone. At the desk press `s` and confirm with `y`. A passing preflight
+   allows the home bind and the holder and lead can start. Read the receipt.
+   If the result is uncertain, reconcile the original command using its command ID
+   and identical payload before deciding whether to try again. To check ordinary stop
+   on an available running trial, open a window covering that launch,
+   press `x`, check the launch and coordinator count, confirm with `y`
+   and read the receipt.
+4. With the seat unreachable, brake-stop a recorded running trial from
+   the view tier using `b` and `y`. Repeat with the home down for a
+   recorded running trial. Check the launch, coordinator count and
+   receipt each time. An uncertain receipt leaves the outcome unresolved.
+5. With the seat back and a window open, choose **Lock this desk** on
+   the phone. Verify the old desk connection ends and a new one cannot
+   request a window. Approve the unlock card before the next window test.
+6. Drop SSH with a window open. Log in again and verify you return as a
+   viewer. Open another window and try a second, independent login for
+   the same desk. The daemon must refuse the second control connection
+   and close the first connection's window. The first connection can
+   still view the directory.
+7. Verify that the third hardware key is refused on the owner's desk
+   account and that sshd refuses a plain SSH key even with a key line
+   for it. Recheck the effective settings and authorized keys with the
+   desk account kit. See [The managed desk login](outward-keys.md#the-managed-desk-login).
+
 ## Checks
 
-After `make doctor`:
+After `make doctor`, run the broker and build checks:
 
 ```sh
 sh scripts/go-tool.sh test ./cmd/ataniq-desk/... ./internal/terminalconsole/deskgrid/ ./tests/ -run 'TestN4|DeskImport|DeskBuild'
 ```
-
-The tests start only copies of their own test binary and use pseudo-terminals, a
-unix-socket stub and `net.Pipe`; they never connect to a real daemon.

@@ -123,7 +123,7 @@ func (rc *reqCtx) gate(v launchrec.Verified) (*activation.Verified, *Refusal) {
 	if err := act.Record.Builds.Check(activation.ExeLauncher, rc.cfg.SelfSHA256); err != nil {
 		return nil, buildsRefusal(err)
 	}
-	if ref := rc.s.uses.check(rc); ref != nil {
+	if ref := rc.s.uses.check(rc, act); ref != nil {
 		return nil, ref
 	}
 	return act, nil

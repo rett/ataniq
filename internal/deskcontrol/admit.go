@@ -254,7 +254,9 @@ func (c *commands) put(id string, e commandEntry, limit int) {
 //  9. the rate: at most [Limits].StopsPerMinute stops per principal in any
 //     minute, and one interrupt per target (across the desk) in each
 //     [Limits].InterruptSpacing ([ErrRate]);
-//  10. the [AdmissionLog] appends the record ([ErrJournal], wrapping the log's
+//  10. after the directory, home and random ID reads, the same window is
+//     still live at the record's timestamp (an uncounted [ErrNoWindow]);
+//  11. the [AdmissionLog] appends the record ([ErrJournal], wrapping the log's
 //     error).
 //
 // On a pass the admission gets a random ID and the next sequence number of
@@ -324,6 +326,12 @@ func (d *Desk) Admit(p Principal, conn ConnID, req AdmitRequest) (Admission, err
 	if err != nil {
 		return Admission{}, err
 	}
+	// Directory, home and randomness reads may outlast the window.
+	now = d.now()
+	d.expireAt(ps, now)
+	if ps.window != w {
+		return Admission{}, ErrNoWindow
+	}
 	rec := AdmittedRecord{
 		AdmissionID: id, Seq: d.seq + 1, CommandID: req.CommandID, Principal: p, ConnHash: HashConn(conn),
 		Epoch: w.epoch, Target: req.Ref.Target, Launch: req.Ref.Launch, Op: req.Op, PayloadDigest: req.PayloadDigest,
@@ -337,6 +345,12 @@ func (d *Desk) Admit(p Principal, conn ConnID, req AdmitRequest) (Admission, err
 		return Admission{}, fmt.Errorf("%w: %w", ErrJournal, err)
 	}
 	d.seq++
+	if req.Op == OpStart {
+		if w.starts == nil {
+			w.starts = map[string]Target{}
+		}
+		w.starts[id] = req.Ref.Target
+	}
 	switch req.Op {
 	case OpStop:
 		ps.stops = append(ps.stops, now)
@@ -361,4 +375,31 @@ func (d *Desk) soon(last map[Target]time.Time, t Target, now time.Time, spacing 
 	}
 	_, soon := last[t]
 	return soon
+}
+
+// OpBrakeStop is a view-tier admission. It is never a window operation.
+const OpBrakeStop Op = "brake-stop"
+
+// AdmitBrake checks the exact launch under the brake's mutex and records
+// the command durably before spending either brake limit or issuing a notice.
+func (d *Desk) AdmitBrake(p Principal, conn ConnID, req AdmitRequest) (adm Admission, err error) {
+	if !validPrincipal(p) || !validCommandID(req.CommandID) || !validLaunch(req.Ref.Launch, false) ||
+		req.Op != OpBrakeStop || req.Epoch != 0 || req.ExpectedTurn != nil || !validDigest(req.PayloadDigest) {
+		return Admission{}, ErrBadRequest
+	}
+	_, err = d.brake(p, conn, req.Ref.Target, req.Ref.Launch, func() error {
+		id, err := d.random(16)
+		if err != nil {
+			return err
+		}
+		rec := AdmittedRecord{AdmissionID: id, Seq: d.seq + 1, CommandID: req.CommandID, Principal: p, ConnHash: HashConn(conn),
+			Target: req.Ref.Target, Launch: req.Ref.Launch, Op: OpBrakeStop, PayloadDigest: req.PayloadDigest, At: d.now()}
+		if err := d.admissions.AppendAdmitted(rec); err != nil {
+			return fmt.Errorf("%w: %w", ErrJournal, err)
+		}
+		d.seq++
+		adm = Admission{Record: rec, Authorization: Authorization{Principal: p, Conn: conn, Ref: req.Ref, Op: OpBrakeStop}}
+		return nil
+	})
+	return adm, err
 }

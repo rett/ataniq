@@ -1,6 +1,7 @@
 package deskcontrol
 
 import (
+	"sync"
 	"time"
 
 	"ataniq/internal/approval/controlcard"
@@ -16,13 +17,20 @@ type BrakeGrant struct {
 
 // LockFromConsole is "desk.lock" from the live control connection conn.
 func (d *Desk) LockFromConsole(p Principal, conn ConnID) error {
+	return d.LockFromConsoleWithReply(p, conn, nil)
+}
+
+// LockFromConsoleWithReply revokes the parent and ends its views immediately.
+// A live request loop may take responsibility for ending its own transport
+// after its final, bounded receipt write. Otherwise the desk ends it here.
+func (d *Desk) LockFromConsoleWithReply(p Principal, conn ConnID, endAfterReply func() bool) error {
 	d.lock()
 	defer d.unlock()
 	ps := d.pr[p]
 	if ps == nil || ps.conn == nil || ps.conn.id != conn {
 		return ErrNoConnection
 	}
-	d.lockDesk(ps, controlcard.LockedByConsole)
+	d.lockDesk(ps, controlcard.LockedByConsole, endAfterReply)
 	return nil
 }
 
@@ -36,7 +44,7 @@ func (d *Desk) LockFromSeat(p Principal) error {
 	}
 	d.lock()
 	defer d.unlock()
-	d.lockDesk(d.state(p), controlcard.LockedBySeat)
+	d.lockDesk(d.state(p), controlcard.LockedBySeat, nil)
 	return nil
 }
 
@@ -46,18 +54,19 @@ func (d *Desk) LockFromSeat(p Principal) error {
 // lock's name. The connections are ended after the lock is
 // released; the principal's record no longer holds them, so their OnClose
 // finds nothing to do.
-func (d *Desk) lockDesk(ps *principal, by string) {
+func (d *Desk) lockDesk(ps *principal, by string, endAfterReply func() bool) {
 	d.expire(ps)
-	d.closeWindow(ps, CloseLock)
-	d.withdraw(ps, string(CloseLock))
-	var ids []ConnID
-	if c := ps.conn; c != nil {
-		ids = append(ids, c.id)
-		for v := range c.views {
-			ids = append(ids, v)
-		}
-		ps.conn = nil
+	ev := Event{Kind: EventLocked, Principal: ps.p, Actor: by, Reason: string(CloseLock)}
+	if ps.window != nil {
+		ev.Epoch, ev.Request = ps.window.epoch, ps.window.request
 	}
+	if ps.conn != nil {
+		ev.Conn = ps.conn.id
+	}
+	d.closeWindowBy(ps, CloseLock, by)
+	d.withdraw(ps, string(CloseLock))
+	c := ps.conn
+	ps.conn = nil
 	if !ps.locked {
 		// The first lock says what locked the desk; a later lock, from the
 		// desk itself on a new connection or from the seat again, does not
@@ -70,8 +79,22 @@ func (d *Desk) lockDesk(ps *principal, by string) {
 		ps.lockedAt = d.now()
 	}
 	ps.locked = true
-	d.endConns(ps.p, ids)
-	d.emit(Event{Kind: EventLocked, Principal: ps.p, Reason: by})
+	if c != nil {
+		// OnClose can no longer mutate this connection's views. End all
+		// producers together so a slow reader cannot keep another view
+		// alive. Closing the parent first would cut off their final lines.
+		d.post(func() {
+			var views sync.WaitGroup
+			for v := range c.views {
+				views.Go(func() { d.endConn(ps.p, v) })
+			}
+			views.Wait()
+			if endAfterReply == nil || !endAfterReply() {
+				d.endConn(ps.p, c.id)
+			}
+		})
+	}
+	d.emit(ev)
 }
 
 // Unlock lifts a lock and brings the brake back. It is the effect of root's
@@ -159,6 +182,10 @@ func (d *Desk) brakeOff(p Principal, by string) error {
 // [Limits].BrakePerHour in the last hour, or the target was braked within
 // [Limits].BrakePerTarget. A grant counts against both limits.
 func (d *Desk) Brake(p Principal, conn ConnID, t Target) (BrakeGrant, error) {
+	return d.brake(p, conn, t, "", nil)
+}
+
+func (d *Desk) brake(p Principal, conn ConnID, t Target, exact LaunchID, admit func() error) (BrakeGrant, error) {
 	if !validTarget(t) {
 		return BrakeGrant{}, ErrBadRequest
 	}
@@ -172,7 +199,7 @@ func (d *Desk) Brake(p Principal, conn ConnID, t Target) (BrakeGrant, error) {
 		return BrakeGrant{}, ErrBrakeOff
 	}
 	launch, ok := d.dir.Launch(p, t)
-	if !ok || !validLaunch(launch, false) {
+	if !ok || !validLaunch(launch, false) || (exact != "" && launch != exact) {
 		return BrakeGrant{}, ErrNoTarget
 	}
 	now := d.now()
@@ -187,6 +214,11 @@ func (d *Desk) Brake(p Principal, conn ConnID, t Target) (BrakeGrant, error) {
 	}
 	if _, soon := ps.brakeLast[t]; soon {
 		return BrakeGrant{}, ErrRate
+	}
+	if admit != nil {
+		if err := admit(); err != nil {
+			return BrakeGrant{}, err
+		}
 	}
 	ps.brakes = append(ps.brakes, now)
 	ps.brakeLast[t] = now

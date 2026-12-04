@@ -3,6 +3,8 @@
 package clientapi
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -347,6 +349,45 @@ func listenDesk(sys deskSys, h ManagedHandler, mopts ManagedOptions, opts DeskOp
 	}
 	d := &DeskListener{l: l, dm: dm, authority: opts.Authority, service: service, peer: peer, onRefused: opts.OnRefused, greet: sys.SendGreeting}
 	mopts.ResolvePrincipal = d.resolve
-	d.m = NewManagedServer(h, mopts)
+	d.m = NewManagedServer(deskHandler{h}, mopts)
 	return d, nil
+}
+
+// The root pairing ceremony and the owner's scratch extension have no
+// operations on the desk socket, even if an inner handler offers them.
+type deskHandler struct{ ManagedHandler }
+
+func (h deskHandler) Capabilities(ctx context.Context) (TargetCapabilities, error) {
+	caps, err := h.ManagedHandler.Capabilities(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(TargetCapabilities, len(caps))
+	for target, ops := range caps {
+		allowed := make([]string, 0, len(ops))
+		for _, op := range ops {
+			if !strings.HasPrefix(op, "owner.") {
+				allowed = append(allowed, op)
+			}
+		}
+		out[target] = allowed
+	}
+	return out, nil
+}
+
+func (h deskHandler) HandleManaged(ctx context.Context, target, op string, params json.RawMessage) (any, *ErrorBody) {
+	if strings.HasPrefix(op, "owner.") {
+		return nil, &ErrorBody{Code: CodeForbidden, Message: msgForbidden}
+	}
+	return h.ManagedHandler.HandleManaged(ctx, target, op, params)
+}
+
+func (h deskHandler) RecoverReceipt(ctx context.Context, target, op string, params json.RawMessage) *Admitted {
+	if strings.HasPrefix(op, "owner.") {
+		return nil
+	}
+	if r, ok := h.ManagedHandler.(ReceiptReader); ok {
+		return r.RecoverReceipt(ctx, target, op, params)
+	}
+	return nil
 }

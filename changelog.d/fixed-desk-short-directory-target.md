@@ -1,0 +1,1 @@
+- Format 2 control journals reject incomplete directory identities even in short printable targets. Format 1 replay keeps short printable identifiers opaque and validates long and base64-encoded targets as directory identities.

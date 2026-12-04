@@ -2,6 +2,7 @@ package deskcontrol
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -10,6 +11,35 @@ import (
 var unsafeIDs = map[string]string{"quote": `a"b`, "backslash": `a\b`}
 
 func init() {
+	n4("DirectoryTargetRequiresFormatTwoIdentity", func(t *testing.T) {
+		for _, target := range []Target{
+			"lead2/x", "lead2/0:1:p1:r1:11:b", "lead2/1:a0:1:r1:11:b",
+			"lead2/1:a1:p0:1:11:b", "lead2/1:a1:p1:r1:10:",
+			"lead2/1:a1:p1:r1:01:b", "lead2/1:a1:p1:r2:011:b",
+			"lead2/1:a1:p1:r20:184467440737095516161:b",
+			Target("lead2/0:1:p1:r1:1256:" + strings.Repeat("x", 256)),
+			"lead2/1:a1:p1:r1:02: b",
+		} {
+			r := newRig(t)
+			conn := r.connect(deskP)
+			r.rows.set(deskP, target, "L1")
+			ev, h := r.mark()
+			_, err := r.d.Request(deskP, conn, WindowRequest{
+				Targets: []TargetRef{ref(target, "L1")}, Ops: []Op{OpStop}, Nonce: nonce,
+			})
+			if !errors.Is(err, ErrBadRequest) {
+				t.Errorf("request for %q = %v, want ErrBadRequest", target, err)
+				continue
+			}
+			r.noneSince(ev, h)
+		}
+		for _, target := range []Target{"opaque", "lead2/1:a1:p1:r1:11:b", "lead2/1:a1:p1:r20:184467440737095516152: b"} {
+			if !validTarget(target) {
+				t.Errorf("rejected journalable target %q", target)
+			}
+		}
+	})
+
 	// Every entry point that takes a target or a launch ID and can lead to a
 	// journaled event refuses a quote or a backslash as malformed first,
 	// before any event, hold or record: the journal would refuse the event
@@ -73,7 +103,7 @@ func init() {
 				w := r.window(deskP, conn, ref("a", "L1"))
 				ev, h := r.mark()
 				for _, rf := range []TargetRef{ref(tgt, "L1"), ref("a", launch)} {
-					wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch, rf), ErrBadRequest)
+					wantErr(t, r.startRequest(deskP, conn, w.Epoch, rf), ErrBadRequest)
 				}
 				r.noneSince(ev, h)
 			})

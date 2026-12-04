@@ -294,7 +294,7 @@ func TestManagedRun(t *testing.T) {
 			t.Fatal("the command filled a port the composition fills, or set no witness verifier")
 		case mc.Seat == nil || mc.Seat.Addr != c.SeatGate.Address || mc.Seat.Origin != c.SeatGate.Origin:
 			t.Fatalf("seat %+v", mc.Seat)
-		case mc.Drive != nil || mc.Plan != nil || mc.Secret != nil || mc.Cards != nil || mc.NewManager != nil || mc.ServeHook != nil:
+		case mc.Drive != nil || mc.Plan != nil || mc.Cards != nil || mc.NewManager != nil || mc.ServeHook != nil:
 			t.Fatal("the command set a seam the release path leaves empty")
 		}
 		// The whole path, from the config to the call of the daemon (in the

@@ -1,0 +1,1 @@
+- A desk window or renewal closes by the time printed on its seat card, including when approval takes several minutes.

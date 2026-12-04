@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"ataniq/internal/approval/controlcard"
-	"ataniq/internal/clientapi"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadlifecycle"
@@ -20,7 +19,7 @@ import (
 // (the dev request's DevStarter through the dev build's adapter now,
 // managed-control-ops' lead.start later), the "target still held" recheck at
 // that call (the gx-controlgate residual: a drop between the card service's
-// read of the window and the decider's call is seen here), and three seams,
+// read of the window and the decider's call is seen here), and two seams,
 // each of which refuses while it is empty:
 //
 //   - the drive: what binds and starts a granted start, the composition's
@@ -32,10 +31,7 @@ import (
 //     pk4-launch-spec's and managed-provision's (the card's definition,
 //     sandbox, workspace and budget have no source yet). Nil: every plan is
 //     ErrStartPlanNotBuilt, which the dev request answers plan-invalid, so no
-//     start card is raised;
-//   - the per-launch secret (ManagedConfig.Secret): launch-secret-handoff's and
-//     managed-start-drive's table. Nil: no view has a holder, and every view
-//     ends no-launch.
+//     start card is raised.
 //
 // Nothing here binds, starts or calls the launcher: the starter checks and
 // hands on. A grant is spent under the desk's control mutex only by the drive
@@ -59,6 +55,9 @@ const (
 	startTargetMoved = "target-moved"
 	// startNotBuilt: no drive is wired; the card is void.
 	startNotBuilt = "start-not-built"
+	// AdminDevWaiverExpired is the original refusal word for a start after
+	// the dev daemon's boot waiver has expired.
+	AdminDevWaiverExpired = "waiver-expired"
 )
 
 // startRefusal is a refusal of [ManagedStarter.Begin]; its code is one of the
@@ -125,13 +124,13 @@ type StartGrant struct {
 // admission at the desk). A failure is a [leadlifecycle.RecheckFailure] with
 // the reason of the abandoned outcome.
 type StartRechecks struct {
-	recheck func(ctx context.Context, adm *deskcontrol.Admission) error
+	recheck func(ctx context.Context, adm *deskcontrol.Admission, beforeBind bool) error
 }
 
 // For returns recheck (a) and recheck (b) of the admission.
 func (r StartRechecks) For(adm *deskcontrol.Admission) (beforeBind, afterBind func(context.Context) error) {
-	check := func(ctx context.Context) error { return r.recheck(ctx, adm) }
-	return check, check
+	return func(ctx context.Context) error { return r.recheck(ctx, adm, true) },
+		func(ctx context.Context) error { return r.recheck(ctx, adm, false) }
 }
 
 // starterDesk is what the starter needs of the desk: the principal's state for
@@ -147,8 +146,9 @@ var _ starterDesk = (*deskcontrol.Desk)(nil)
 // values; it holds no reference to the control cards and never calls into
 // them.
 type ManagedStarter struct {
+	devExpiryConfig
 	desk  starterDesk
-	reg   *leadregistry.Registry
+	reg   planRegistry
 	drive func(ctx context.Context, g StartGrant, rechecks StartRechecks) error
 	// home is the instance authority, which a grant's start block must name;
 	// empty refuses every grant.
@@ -188,6 +188,9 @@ func (s *ManagedStarter) Begin(g StartGrant) error {
 	}
 	if !s.registryHolds(g) {
 		return s.refuse(g, startTargetMoved)
+	}
+	if code := s.startRefusal(); code != "" {
+		return s.refuse(g, code)
 	}
 	if s.drive == nil {
 		return s.refuse(g, startNotBuilt)
@@ -267,14 +270,19 @@ func (s *ManagedStarter) registryHolds(g StartGrant) bool {
 }
 
 // startRechecks builds recheck (a) and recheck (b) of a grant: for a desk
-// principal the desk's RecheckStart of the drive's admission, then for every
-// principal the registry's check of the target, then for the root desk the
+// principal the registry's check of the target followed by the desk's
+// RecheckStart of the drive's admission, and for the root desk the
 // dev request's own recheck (rootRecheck; none fails, so no start of the root
 // desk runs without it). A failure names its reason: the desk's (desk-locked,
 // window-closed, launch-changed), launch-changed for the registry's, and none
 // for the dev request's.
 func (s *ManagedStarter) startRechecks(g StartGrant) StartRechecks {
-	return StartRechecks{recheck: func(ctx context.Context, adm *deskcontrol.Admission) error {
+	return StartRechecks{recheck: func(ctx context.Context, adm *deskcontrol.Admission, _ bool) error {
+		if s.startRefusal() != "" {
+			return leadlifecycle.RecheckFailure{}
+		}
+		// The registry read can block. Sample the live window after it returns.
+		current := s.registryHolds(g)
 		if !g.Root {
 			if adm == nil {
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonWindowClosed}
@@ -287,7 +295,7 @@ func (s *ManagedStarter) startRechecks(g StartGrant) StartRechecks {
 				return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonWindowClosed}
 			}
 		}
-		if !s.registryHolds(g) {
+		if !current {
 			return leadlifecycle.RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged}
 		}
 		if g.Root && (s.rootRecheck == nil || s.rootRecheck(ctx, g) != nil) {
@@ -301,23 +309,7 @@ func (s *ManagedStarter) startRechecks(g StartGrant) StartRechecks {
 // (clientapi.DirectoryTarget.ID: "lead2/" and five fields, each its decimal
 // byte length, a colon and its bytes).
 func targetLead(t deskcontrol.Target) (project, lead string, ok bool) {
-	rest, ok := strings.CutPrefix(string(t), "lead2/")
-	if !ok {
-		return "", "", false
-	}
-	var fields []string
-	for len(fields) < 5 {
-		n, after, found := strings.Cut(rest, ":")
-		size, err := strconv.Atoi(n)
-		if !found || err != nil || size < 0 || size > len(after) || strconv.Itoa(size) != n {
-			return "", "", false
-		}
-		fields, rest = append(fields, after[:size]), after[size:]
-	}
-	if rest != "" {
-		return "", "", false
-	}
-	return fields[1], fields[2], true
+	return t.DirectoryLead()
 }
 
 // deskLaunchOf is the desk's form of a full launch ID (an opaque value to the
@@ -343,7 +335,8 @@ func parseDeskLaunch(l deskcontrol.LaunchID) (wire.LaunchID, bool) {
 // managedPlanner is the planner seam: the composition's ManagedConfig.Plan,
 // or ErrStartPlanNotBuilt while none is wired. It reads nothing itself.
 type managedPlanner struct {
-	plan func(project, role string) (StartPlan, error)
+	boundFacts func(project, role string) (StartPlan, error)
+	plan       func(project, role string) (StartPlan, error)
 }
 
 // PlanStart returns the plan of a start of the lead, or ErrStartPlanNotBuilt.
@@ -352,46 +345,4 @@ func (p managedPlanner) PlanStart(project, role string) (StartPlan, error) {
 		return StartPlan{}, fmt.Errorf("%w: %s/%s", ErrStartPlanNotBuilt, SafeText(project), SafeText(role))
 	}
 	return p.plan(project, role)
-}
-
-// The refusals of the view holder source; the relay ends each view no-launch.
-var (
-	errViewNotARow       = errors.New("leaddaemon: the target is not a current row of the principal's directory")
-	errViewNeverLaunched = errors.New("leaddaemon: the target has no launch")
-	errViewNoSecret      = errors.New("leaddaemon: no per-launch secret is held for the target's launch")
-	errViewNotBuilt      = errors.New("leaddaemon: the holder's view is not built in this daemon")
-)
-
-// managedViewHolders is the view relay's [ViewHolders]: the target's current
-// launch from the desk's directory, then the launch's secret from the secret
-// seam. With no secret there is no holder, and the relay ends the view
-// no-launch with no ticket and no dial; it never makes a holder without one.
-// It answers at once (it reads the directory and memory only), so the relay's
-// HandshakeTimeout is the one bound a view needs, and the source sets none.
-type managedViewHolders struct {
-	launches deskcontrol.Directory
-	secret   func(launch wire.LaunchID) ([]byte, bool)
-}
-
-var _ ViewHolders = managedViewHolders{}
-
-// ViewHolder refuses every view of this row: a holder of a launch needs its
-// secret and the holder's sockets, which managed-start-drive gives the
-// composition.
-func (h managedViewHolders) ViewHolder(_ context.Context, p clientapi.Principal, target string) (ViewHolder, error) {
-	l, ok := h.launches.Launch(p, deskcontrol.Target(target))
-	if !ok {
-		return ViewHolder{}, errViewNotARow
-	}
-	launch, ok := parseDeskLaunch(l)
-	if !ok {
-		return ViewHolder{}, errViewNeverLaunched
-	}
-	if h.secret == nil {
-		return ViewHolder{}, errViewNoSecret
-	}
-	if _, ok := h.secret(launch); !ok {
-		return ViewHolder{}, errViewNoSecret
-	}
-	return ViewHolder{}, errViewNotBuilt
 }

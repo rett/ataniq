@@ -154,9 +154,8 @@ func TestUsageNamesTheCanaryCommands(t *testing.T) {
 		t.Fatal(code)
 	}
 	got := ta.out.String()
-	// The release text says the build is read-only and that no flag changes
-	// that. A tagged build keeps the text and says, right after it, that it
-	// holds only without --canary.
+	// The shared text describes ordinary read-only mode. This build appends
+	// the commands available under --canary.
 	override := "In this build (tag ataniq_canary) the text above holds only without --canary."
 	for _, want := range []string{override, "With run --canary the daemon is not read-only", "ataniqd run --canary CONFIG", "ataniqd canary inject", "--body-file FILE", "--attach-role"} {
 		if !strings.Contains(got, want) {

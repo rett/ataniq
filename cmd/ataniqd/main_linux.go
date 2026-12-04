@@ -42,11 +42,13 @@ const baseUsage = `usage: ataniqd run [--state-dir DIR] [--runtime-dir DIR]
        ` + activationUsage + `
        ` + adminUsage + `
 
-This build is read-only. The daemon answers hello and status; it starts,
-stops and manages no unit and defines no lead, and no flag changes that.
-run --managed CONFIG is refused before it reads anything: with the line
-managed-not-ready (exit 10), as no build runs managed leads yet, and at exit
-2 in a tagged build or with any other flag of run.
+The ordinary run mode is read-only. With no flags or only the directory flags,
+the daemon answers hello and status. It starts, stops and manages no unit and
+defines no lead in this mode.
+The release build refuses run --managed CONFIG with managed-not-ready (exit
+10); builds with trial tags refuse it at exit 2. The dev launch build
+composes it on the scratch machine only. Other run flags or an invalid CONFIG
+are refused at exit 2.
 
   init     initialize the state root and bind its registry to this instance
            --label TEXT       optional display label on first initialization
@@ -64,9 +66,8 @@ managed-not-ready (exit 10), as no build runs managed leads yet, and at exit
            --runtime-dir DIR  folder of daemon.sock; default
                               $XDG_RUNTIME_DIR/ataniq, none without
                               XDG_RUNTIME_DIR
-           --managed CONFIG   managed mode, whose roots and mode are the
-                              config's (no other flag is taken with it);
-                              refused in this build, see above
+           --managed CONFIG   use the roots and mode from CONFIG on the scratch
+                              machine (dev launch build only, takes no other flag)
   activation draft  print the unsigned managed activation record of this
                     host (exactly the file bytes) on standard output, and
                     its sha256 and a reminder on standard error; it reads
@@ -218,10 +219,6 @@ func (a *app) run(args []string) int {
 	}
 	// Commands and options that only a build with the ataniq_canary tag has.
 	if code, ok := a.canaryCommand(args); ok {
-		return code
-	}
-	// The command that only a build with the ataniq_devlaunch tag has.
-	if code, ok := a.devLaunchCommand(args); ok {
 		return code
 	}
 	fmt.Fprint(a.stderr, usageText())

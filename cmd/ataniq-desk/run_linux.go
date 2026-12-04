@@ -55,8 +55,8 @@ func (d *deps) step(name string) {
 //  4. read the root-owned configuration;
 //  5. connect to the desk socket, check that root (the system manager) made
 //     it and that the daemon's user sent its greeting, before a byte is sent;
-//  6. run the session until hangup, a terminal error, a request to end or the
-//     daemon's end of the connection.
+//  6. run the session until the terminal ends or the owner quits, checking
+//     every new parent or viewer connection through the same dial.
 func run(args []string, d *deps) int {
 	_ = args
 	d.step("dumpable")
@@ -81,14 +81,15 @@ func run(args []string, d *deps) int {
 		return exitNotReady
 	}
 	d.step("connect")
-	conn, err := connectDaemon(d.dial, d.peers, c)
+	dial := func() (net.Conn, error) { return connectDaemon(d.dial, d.peers, c) }
+	conn, err := dial()
 	if err != nil {
 		say(d, "%v", err)
 		return exitNotReady
 	}
 	defer conn.Close()
 	d.step("session")
-	if err := session(d, conn); err != nil {
+	if err := new(deskTerminal).session(d, conn, dial, NewViews()); err != nil {
 		say(d, "%v", err)
 		return exitFailed
 	}

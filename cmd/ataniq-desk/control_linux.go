@@ -1,0 +1,422 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"ataniq/internal/clientapi"
+	"ataniq/internal/terminalconsole/leadctl/desk"
+)
+
+// deskState lives for exactly one parent stream. The seat's opening request
+// must match one made on that stream before the window can be used.
+type deskState struct {
+	rows       []clientapi.DirectoryRow
+	index      int
+	caps       clientapi.TargetCapabilities
+	status     statusRead
+	requestID  string
+	card       clientapi.DeskCard
+	startCard  string
+	confirm    desk.Confirmation
+	generation *confirmationGeneration
+	note       string
+
+	// requestTarget and requestLaunch identify the held request after any
+	// observed rebind. Until the opening is observed, only the requested
+	// launch can establish that the request ended.
+	requestTarget, requestLaunch string
+	// Earliest observed request or card deadline, retained after the code
+	// is cleared so a replacement launch cannot pin selection indefinitely.
+	requestExpires time.Time
+	requestCode    string // matches later status even after the display card is cleared
+
+	// opened is set when a status read showed requestID's window open on
+	// this connection: the request is then answered, not waiting for the
+	// seat. It goes with the request.
+	opened bool
+
+	// startTarget and startLaunch name the lead startCard was raised for. A
+	// card that waits for the seat survives the row's absence only to be
+	// checked against the status of that lead when the row returns.
+	startTarget, startLaunch string
+	startEpoch               uint64
+
+	// lastTarget and lastLaunch name the lead last selected. While this
+	// connection's window request is live they stand in for a selection that
+	// a vanished row emptied, so the row finds its lead again when it returns.
+	lastTarget, lastLaunch string
+}
+
+// Screens derived from the same prompt share this cancellation flag. A new
+// prompt, even for the same command and selection, gets its own generation.
+type confirmationGeneration struct{ cancelled atomic.Bool }
+
+func (s deskState) promptLive() bool {
+	return s.confirm.Op != "" && s.generation != nil && !s.generation.cancelled.Load()
+}
+
+func (s deskState) row() clientapi.DirectoryRow {
+	if s.index >= 0 && s.index < len(s.rows) {
+		return s.rows[s.index]
+	}
+	return clientapi.DirectoryRow{}
+}
+func (s deskState) selection() desk.Selection {
+	in := s.viewInput(time.Now())
+	return desk.Selection{
+		Target: in.Selected.Target, Launch: in.Selected.Launch, Role: s.row().LeadRole,
+		Count: in.count(), Epoch: in.ownEpoch(), CardID: s.startCard,
+	}
+}
+
+func (s deskState) offered(op string) bool {
+	return slices.Contains(s.caps[s.operationTarget(op)], op)
+}
+
+// can reports whether the desk offers op now. deriveView decides.
+func (s deskState) can(op string) bool { return s.viewAt(time.Now()).Ops.has(op) }
+
+func (s deskState) viewAt(now time.Time) deskView { return deriveView(s.viewInput(now)) }
+
+func (s deskState) viewInput(now time.Time) viewInput {
+	row := s.row()
+	selected := clientapi.WindowTarget{Target: row.Target}
+	if row.Launch != nil {
+		selected.Launch = row.Launch.ID()
+	}
+	return viewInput{
+		Selected:       selected,
+		Confirmable:    confirmable(row.LeadRole),
+		Rows:           len(s.rows),
+		StaleFirst:     row.Stale && row.Launch == nil,
+		RowOps:         s.caps[row.Target],
+		DirectoryOps:   s.caps[s.directoryTarget()],
+		DirectoryCount: row.Coordinators,
+		Read:           s.status,
+		Now:            now,
+		RequestRow:     clientapi.WindowTarget{Target: s.requestTarget, Launch: s.requestLaunch},
+		RequestID:      s.requestID,
+		Opened:         s.opened,
+		StartRow:       clientapi.WindowTarget{Target: s.startTarget, Launch: s.startLaunch},
+		StartID:        s.startCard,
+		StartEpoch:     s.startEpoch,
+		Card:           s.card,
+	}
+}
+
+type deskRPC interface {
+	Hello(context.Context) (clientapi.ManagedHelloResult, error)
+	Directory(context.Context, clientapi.TargetCapabilities) (clientapi.DirectoryListResult, error)
+	Call(context.Context, string, string, any, any) error
+}
+
+// dropRequest forgets the window request the desk held.
+func (s *deskState) dropRequest() {
+	s.requestID, s.requestTarget, s.requestLaunch, s.opened = "", "", "", false
+	s.requestCode, s.requestExpires = "", time.Time{}
+}
+
+func (s *deskState) clearCard() {
+	s.card = clientapi.DeskCard{}
+	s.startCard, s.startTarget, s.startLaunch, s.startEpoch = "", "", "", 0
+}
+func (s *deskState) forgetSelection() {
+	s.status = statusRead{}
+	s.confirm = desk.Confirmation{}
+	if s.requestID == "" || s.card.ID != s.requestID {
+		s.clearCard()
+	}
+}
+
+// moveSelection handles j/k as one state transition, discarding the previous
+// row's facts before the worker reads the new row.
+func (s *deskState) moveSelection(key byte) bool {
+	if !s.viewAt(time.Now()).Select {
+		return false
+	}
+	s.forgetSelection()
+	if key == 'j' {
+		s.index = (s.index + 1) % len(s.rows)
+	} else {
+		s.index = (s.index - 1 + len(s.rows)) % len(s.rows)
+	}
+	s.note = ""
+	return true
+}
+
+// Only a forbidden directory.list signals that hello may have named a
+// superseded list target. Other refusals keep their operation's meaning.
+var errStaleDirectory = errors.New("directory target superseded")
+
+// refresh pins by target and launch, never by the position of the row or
+// display label. A change discards the card and any half-entered action.
+func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
+	old := s.selection()
+	if old.Target != "" {
+		s.lastTarget, s.lastLaunch = old.Target, old.Launch
+	} else if s.requestID != "" {
+		old.Target, old.Launch = s.lastTarget, s.lastLaunch
+	}
+	prompt := s.confirm
+	// Until a status read of this pass succeeds the desk does not know the
+	// window status, whatever the last pass read: a pass that fails leaves it
+	// unknown, so no card is shown from it.
+	s.status = statusRead{}
+	hello, err := c.Hello(ctx)
+	if err != nil {
+		return err
+	}
+	list, err := c.Directory(ctx, hello.Capabilities)
+	if err != nil {
+		var refusal *clientapi.Error
+		if errors.As(err, &refusal) && refusal.Code == clientapi.CodeForbidden {
+			return errors.Join(errStaleDirectory, err)
+		}
+		return err
+	}
+	s.rows, s.caps = list.Rows, hello.Capabilities
+	s.index = slices.IndexFunc(list.Rows, func(r clientapi.DirectoryRow) bool { return r.Target == old.Target })
+	// Pick the first row only when the desk holds no request or window of its
+	// own. Otherwise keep the vanished selection for the next read of its lead.
+	if s.index < 0 && old.Target == "" && len(s.rows) > 0 && s.requestID == "" && s.card.ID == "" {
+		s.index = 0
+	}
+	sel := s.selection()
+	if sel.Target != "" && (old.Target != sel.Target || old.Launch != sel.Launch) {
+		s.forgetSelection()
+	}
+	if s.startCard != "" && sel.Target != "" && (sel.Target != s.startTarget || sel.Launch != s.startLaunch) {
+		s.clearCard()
+	}
+	if sel.Target == "" {
+		// Keep the card of the request, and a start card that still waits:
+		// neither is shown without a row, and the status of the lead
+		// confirms or ends them when it returns. An approved start card,
+		// which the status does not show, is forgotten.
+		if s.card.ID == "" || (s.card.ID != s.requestID && s.card.ID != s.startCard) {
+			s.clearCard()
+		}
+	} else {
+		s.status.Target, s.status.Launch = sel.Target, sel.Launch
+		if !s.offered(clientapi.OpWindowStatus) {
+			s.status.Outcome = notOffered
+		}
+	}
+	if sel.Target != "" && s.offered(clientapi.OpWindowStatus) {
+		var raw json.RawMessage
+		err := c.Call(ctx, sel.Target, clientapi.OpWindowStatus, map[string]any{"v": 1, "launch": sel.Launch}, &raw)
+		received := time.Now()
+		var refusal *clientapi.Error
+		switch {
+		case errors.As(err, &refusal) && refusal.Code == clientapi.CodeForbidden:
+			// The parent is authenticated and answered: this read is refused,
+			// as when the row left after the directory read. Ending the
+			// session would close the parent and withdraw the request the
+			// desk keeps, so keep both, show no window state or comparison
+			// code, and let the next refresh read the status again. A lost
+			// connection or a malformed answer still ends the refresh.
+			s.status.Outcome = readRefused
+		case err != nil:
+			return err
+		default:
+			if err := s.readStatus(raw, sel, old, received); err != nil {
+				return err
+			}
+		}
+	}
+	if !s.opened && s.requestID != "" && sel.Target == s.requestTarget && sel.Launch != s.requestLaunch &&
+		!s.requestExpires.IsZero() && !time.Now().Before(s.requestExpires) {
+		s.dropRequest()
+		s.clearCard()
+	}
+	// A refused status can cover a decision claimed before card expiry.
+	// Keep its identity for reconciliation; unread status shows no code.
+	deferredStart := s.status.Outcome == readRefused && s.startCard != "" && s.card.ID == s.startCard
+	if !deferredStart && !s.card.Expires.IsZero() && !time.Now().Before(s.card.Expires) {
+		s.card = clientapi.DeskCard{}
+	}
+	// A successful pending reply can cross the deadline while the seat
+	// commits approval. Discard the expired code but reconcile the ID.
+	if s.startCard != "" && s.card.ID == "" && s.status.Outcome != readRefused &&
+		s.status.PendingID != s.startCard && !s.status.approves(s.startCard, time.Now()) {
+		s.clearCard()
+	}
+	if prompt.Op != "" {
+		if s.generation != nil && !s.generation.cancelled.Load() && s.canSubmit(prompt) {
+			s.confirm = prompt
+		} else {
+			s.confirm = desk.Confirmation{}
+		}
+	}
+	return nil
+}
+
+// readStatus takes a window.status answer for sel, and retires or refreshes
+// what the desk holds by it.
+func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection, received time.Time) error {
+	st, err := clientapi.DecodeDeskWindowStatus(raw, sel.Target, sel.Launch)
+	if err != nil {
+		return err
+	}
+	s.status = statusRead{DeskWindowStatus: st, Outcome: readOK}
+	// An unrelated read carries no decision about the held request. The
+	// held launch can lag the directory while a start is being rebound.
+	if s.requestID != "" && sel.Target == s.requestTarget {
+		switch {
+		case st.OpenedRequest == s.requestID:
+			if st.WindowLaunch != nil && *st.WindowLaunch == sel.Launch {
+				s.requestLaunch, s.opened = sel.Launch, true
+			}
+		case sel.Launch == s.requestLaunch && st.PendingID == s.requestID && st.ShortCode == s.requestCode && st.PendingRemaining != nil:
+			deadline := received.Add(*st.PendingRemaining)
+			if deadline.Before(s.requestExpires) {
+				s.requestExpires = deadline
+			}
+		case st.WindowLaunch != nil && *st.WindowLaunch != sel.Launch:
+			// The window still holds a different launch. Wait for its rebind or close.
+		case st.PendingID != s.requestID && (s.opened || sel.Launch == s.requestLaunch):
+			s.dropRequest()
+			s.clearCard()
+		}
+	}
+	epoch := s.selection().Epoch
+	if old.Epoch != 0 && epoch != old.Epoch {
+		s.clearCard()
+		s.confirm = desk.Confirmation{}
+	}
+	if s.startCard != "" && epoch != s.startEpoch {
+		s.clearCard()
+	}
+	// A status from another target cannot update or dismiss this card.
+	if s.card.ID == "" || (s.card.ID == s.requestID && (sel.Target != s.requestTarget || sel.Launch != s.requestLaunch)) {
+		return nil
+	}
+	if s.status.PendingID == s.card.ID && s.status.ShortCode == s.card.Code && s.status.PendingExpiresAt != nil {
+		s.card.Expires = *s.status.PendingExpiresAt
+	}
+	if s.status.PendingID != s.card.ID {
+		if s.startCard != "" && s.status.approves(s.startCard, time.Now()) && epoch != 0 {
+			s.card = clientapi.DeskCard{}
+		} else {
+			s.clearCard()
+		}
+	}
+	return nil
+}
+
+func freshID() string {
+	var b [16]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
+	if !s.can(op) {
+		return nil
+	}
+	sel := s.selection()
+	params := map[string]any{"nonce": freshID()}
+	switch op {
+	case clientapi.OpWindowRequest:
+		params["targets"] = []map[string]string{{"target": sel.Target, "launch_id": sel.Launch}}
+		params["ops"] = []string{"stop", "start"}
+	case clientapi.OpStartRequest:
+		params["v"] = 1
+		params["launch"], params["window_epoch"] = sel.Launch, sel.Epoch
+	default:
+		return errors.New("unknown desk request")
+	}
+	var raw json.RawMessage
+	if err := c.Call(ctx, sel.Target, op, params, &raw); err != nil {
+		return err
+	}
+	received := time.Now()
+	card, err := clientapi.DecodeDeskCard(op, raw)
+	if err != nil {
+		return err
+	}
+	if (op == clientapi.OpWindowRequest && card.Remaining == 0) || (op == clientapi.OpStartRequest && !received.Before(card.Expires)) {
+		return errors.New("seat card expired")
+	}
+	s.card = card
+	if op == clientapi.OpWindowRequest {
+		s.opened = false
+		// The projection controls code display. Only elapsed time retires a
+		// request on a replacement launch, even if the wall stepped in transit.
+		s.requestID, s.requestCode = card.ID, card.Code
+		s.requestExpires = received.Add(card.Remaining)
+		s.requestTarget, s.requestLaunch = sel.Target, sel.Launch
+	} else {
+		s.startCard, s.startTarget, s.startLaunch, s.startEpoch = card.ID, sel.Target, sel.Launch, sel.Epoch
+	}
+	return nil
+}
+
+// A close or lock reduces access across the connection. A changed row or
+// epoch cannot invalidate that intent. Lead commands bind the full selection.
+func (s deskState) canSubmit(c desk.Confirmation) bool {
+	switch c.Op {
+	case clientapi.OpWindowClose, clientapi.OpDeskLock:
+		return s.can(c.Op)
+	default:
+		return s.selection() == c.Selection && s.can(c.Op)
+	}
+}
+
+// errReadFailed marks a failed read that an action made before it acted. Such
+// a read ends the session like any other failed read: the refusal is not the
+// action's, and the screen it would leave still holds what the desk could not
+// confirm.
+var errReadFailed = errors.New("read before the action failed")
+
+// submit uses the worker's refreshed facts and checks time-sensitive permissions
+// again after the verified screen has been published.
+func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmation, outcome *string) error {
+	if s.generation.cancelled.Load() || !s.canSubmit(shown) {
+		s.note = "Selection or permission changed. Action cancelled."
+		return nil
+	}
+	if revocation(shown.Op) {
+		return s.revoke(ctx, c, shown.Op, outcome)
+	}
+	id := freshID()
+	cmd := clientapi.LeadCommand{Version: 1, CommandID: id, Launch: shown.Launch}
+	if shown.Op != clientapi.OpBrakeStop {
+		cmd.WindowEpoch = shown.Epoch
+	}
+	if shown.Op == clientapi.OpLeadStart {
+		cmd.Card = shown.CardID
+		s.clearCard()
+	}
+	var raw json.RawMessage
+	*outcome = "Outcome unknown for command " + id
+	s.note = *outcome
+	if err := c.Call(ctx, shown.Target, shown.Op, cmd, &raw); err != nil {
+		var refused *clientapi.Error
+		if errors.As(err, &refused) {
+			*outcome = refused.Error() + " (" + id + ")"
+		}
+		return err
+	}
+	receipt, err := clientapi.DecodeDeskReceipt(raw, id)
+	if err != nil {
+		return err
+	}
+	s.note = fmt.Sprintf("%s: %s (%s)", shown.Op, receipt.Result, id)
+	*outcome = s.note
+	return nil
+}
+
+// Only directory identity words may be interpolated in a confirmation.
+func confirmable(role string) bool {
+	return role != "" && len(role) <= 128 && strings.Trim(role, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./_-") == ""
+}

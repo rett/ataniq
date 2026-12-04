@@ -1,14 +1,25 @@
 package main
 
 import (
+	"ataniq/internal/clientapi"
+	"ataniq/internal/terminalconsole/leadctl/desk"
+	"ataniq/internal/viewwire"
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	"ataniq/internal/terminalconsole/deskgrid"
 
+	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/ansi/parser"
 	"golang.org/x/sys/unix"
 )
 
@@ -16,9 +27,12 @@ import (
 // autowrap off (a row can then never wrap onto the next, whatever a width
 // table says) and a hidden cursor.
 const (
-	screenOn  = "\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[2J"
-	screenOff = "\x1b[0m\x1b[?25h\x1b[?7h\x1b[?1049l"
+	screenOn  = "\x1b[?2004h\x1b[?1049h\x1b[?7l\x1b[?25l\x1b[2J"
+	screenOff = "\x1b[?2004l\x1b[0m\x1b[?25h\x1b[?7h\x1b[?1049l"
 )
+
+// promptDwell starts after a newly displayed prompt's write and input flush.
+const promptDwell = 600 * time.Millisecond
 
 // makeRaw puts the terminal of f in raw mode and returns the function that
 // restores it.
@@ -41,56 +55,312 @@ func makeRaw(f *os.File) (func(), error) {
 	return func() { unix.IoctlSetTermios(fd, unix.TCSETS, old) }, nil
 }
 
-// termSize is the terminal's size, or 24 by 80 when it reports none.
-func termSize(f *os.File) (rows, cols int) {
-	ws, err := unix.IoctlGetWinsize(int(f.Fd()), unix.TIOCGWINSZ)
-	if err != nil || ws.Row == 0 || ws.Col == 0 {
-		return 24, 80
+// Use layout defaults for missing dimensions. A confirmation needs both
+// dimensions from the output terminal at paint, read and dispatch.
+func termSize(fd uintptr) (rows, cols int, known bool) {
+	ws, err := unix.IoctlGetWinsize(int(fd), unix.TIOCGWINSZ)
+	if err != nil {
+		return 24, 80, false
 	}
-	return int(ws.Row), int(ws.Col)
+	rows, cols = int(ws.Row), int(ws.Col)
+	known = rows > 0 && cols > 0
+	if rows == 0 {
+		rows = 24
+	}
+	if cols == 0 {
+		cols = 80
+	}
+	return rows, cols, known
 }
 
 // keyMsg is one read of the keyboard, or the error that ended it.
 type keyMsg struct {
-	data []byte
-	err  error
+	generation uint64
+	data       []byte
+	err        error
+	quitPrompt *confirmationGeneration // prompt cancelled by this quit read
 }
 
-// readKeys reads the keyboard until it fails. The reader goroutine ends with
-// the process; a read error (the terminal hung up) is the last message.
-func readKeys(f *os.File) <-chan keyMsg {
+type deskTerminal struct {
+	painted     atomic.Uint64
+	resize      atomic.Uint64 // geometry changes observed by the reader or paint loop
+	mu          sync.Mutex    // serialize reads of the tty and parser with a paint's input flush
+	read        func([]byte) (int, error)
+	fd          int32
+	queued      func() (int, error)
+	now         func() time.Time
+	size        func(uintptr) (int, int, bool)
+	ticks       <-chan time.Time
+	parser      *ansi.Parser
+	pasting     bool
+	mouseBytes  int
+	prompt      inputPrompt
+	dwellUntil  time.Time               // nonzero until the arming flush completes
+	cancellable bool                    // stays true across refits after the initial dwell
+	drainedQuit *confirmationGeneration // owner of a decoded quit consumed by a flush
+}
+
+type inputPrompt struct {
+	generation *confirmationGeneration
+	fits       bool
+	lineWidth  int
+	outputFD   uintptr
+	rows, cols int
+	resize     uint64 // SIGWINCH can coalesce a resize away and back
+}
+
+func (p inputPrompt) sampleOutput() (matches, fits bool) {
+	if p.generation == nil {
+		return true, true
+	}
+	rows, cols, known := termSize(p.outputFD)
+	return known && rows == p.rows && cols == p.cols, known && confirmationFits(rows, cols, p.lineWidth)
+}
+
+// Under mu, check the output geometry on both sides of the input read.
+// A later resize cannot make a key from an undrawn layout affirmative.
+func (t *deskTerminal) readInput(buf []byte) ([]byte, int, error) {
+	p := &t.prompt
+	beforeMatch, beforeFit := p.sampleOutput()
+	n, err := t.read(buf)
+	if err != nil {
+		return nil, 0, err
+	}
+	key := t.decode(buf[:n])
+	afterMatch, afterFit := p.sampleOutput()
+	if n > 0 && (!beforeMatch || !afterMatch) {
+		t.resize.Add(1)
+		// Clipping dismisses the prompt even during its initial dwell.
+		// While it still fits, cancellation starts only after that dwell.
+		initialDwell := !t.dwellUntil.IsZero() && !t.cancellable
+		yes := len(key) == 1 && key[0] == 'y'
+		if !p.fits || !beforeFit || !afterFit || (!initialDwell && !yes) {
+			p.generation.cancelled.Store(true)
+		}
+		if initialDwell || !isQuit(key) {
+			return nil, 0, nil
+		}
+	}
+	return key, n, nil
+}
+
+func (t *deskTerminal) keyboard(f *os.File) {
+	if t.now == nil {
+		t.now = time.Now
+	}
+	t.read, t.fd = f.Read, int32(f.Fd())
+	t.size = termSize
+	t.queued = func() (int, error) { return unix.IoctlGetInt(int(t.fd), unix.TIOCINQ) }
+	t.parser = ansi.NewParser()
+	t.parser.SetHandler(ansi.Handler{HandleCsi: func(cmd ansi.Cmd, params ansi.Params) {
+		if cmd == 'M' && len(params) == 0 {
+			t.mouseBytes = 3
+		}
+		if cmd != '~' || len(params) != 1 {
+			return
+		}
+		switch params[0].Param(-1) {
+		case 200:
+			t.pasting = true
+		case 201:
+			t.pasting = false
+		}
+	}})
+}
+
+func (t *deskTerminal) decode(buf []byte) []byte {
+	single := len(buf) == 1 && !t.pasting && t.mouseBytes == 0 && t.parser.State() == parser.GroundState
+	for _, b := range buf {
+		if t.mouseBytes > 0 {
+			t.mouseBytes--
+			continue
+		}
+		t.parser.Advance(b)
+	}
+	if single && !t.pasting && t.parser.State() == parser.GroundState {
+		return []byte{buf[0]}
+	}
+	return nil
+}
+
+func (t *deskTerminal) readKey(gen uint64, buf []byte) keyMsg {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if gen != t.painted.Load() {
+		// The paint flushed the previous queue. Poll again before reading
+		// so the first fresh key belongs to the new generation.
+		return keyMsg{err: unix.EAGAIN}
+	}
+	// Sample before consuming the byte: descheduling after Read must not arm it.
+	readAt := t.now()
+	key, n, err := t.readInput(buf)
+	if err != nil {
+		return keyMsg{err: err}
+	}
+	key, err = t.promptKey(key, n)
+	msg := keyMsg{generation: gen, data: key, err: err}
+	if isQuit(key) {
+		msg.quitPrompt = t.prompt.generation
+	}
+	if !t.dwellUntil.IsZero() && !readAt.Before(t.dwellUntil) {
+		// The reader got the lock before the dwell timer. This read and
+		// everything still queued precede arming for confirmation.
+		if err := t.finishDwell(); err != nil {
+			return keyMsg{err: err}
+		}
+	}
+	return msg
+}
+
+// Register a cancellation against the prompt that owned the bytes. Channel
+// delivery may wait until after the worker has finished its reread.
+func (t *deskTerminal) promptKey(key []byte, n int) ([]byte, error) {
+	if n == 0 {
+		return nil, nil // wake the loop for a read discarded by a resize
+	}
+	yes := len(key) == 1 && key[0] == 'y'
+	if !t.dwellUntil.IsZero() && (!t.cancellable || yes) {
+		return nil, unix.EAGAIN
+	}
+	if t.prompt.generation != nil && !(yes && t.prompt.fits) {
+		t.prompt.generation.cancelled.Store(true)
+		if !isQuit(key) {
+			return nil, nil // a cancelling key cannot also open another action
+		}
+	}
+	return key, nil
+}
+
+var errInputBusy = errors.New("terminal input queue still busy")
+
+// A tty write can exceed the first readable count. Drain through the old
+// prompt and parser until two consecutive checks find the input queue empty.
+// Only this terminal reads the raw tty, and readKey holds the same lock.
+func (t *deskTerminal) drainInput() error {
+	var buf [256]byte
+	for empty, batches := 0, 0; empty < 2; {
+		queued, err := t.queued()
+		if err != nil {
+			return err
+		}
+		if queued == 0 {
+			empty++
+			continue
+		}
+		if batches == 64 {
+			// Leave the observed bytes readable for any poll waiting on mu.
+			// Submission cannot use a prompt whose flush did not finish.
+			if t.prompt.generation != nil {
+				t.prompt.generation.cancelled.Store(true)
+			}
+			t.dwellUntil = time.Time{}
+			return errInputBusy
+		}
+		empty = 0
+		key, n, err := t.readInput(buf[:min(queued, len(buf))])
+		if err != nil {
+			return err
+		}
+		if key, _ := t.promptKey(key, n); isQuit(key) {
+			t.drainedQuit = t.prompt.generation
+		}
+		batches++
+	}
+	return nil
+}
+
+// With mu held, retire any poll that might have observed a drained key.
+func (t *deskTerminal) finishDwell() error {
+	if err := t.drainInput(); err == errInputBusy {
+		return nil // the flush dismissed the prompt
+	} else if err != nil {
+		return err
+	}
+	// Retire polls that saw the drained queue even if this paint cannot arm.
+	t.painted.Add(1)
+	if !t.cancellable {
+		if matches, _ := t.prompt.sampleOutput(); !matches {
+			t.resize.Add(1)
+		}
+		if t.prompt.resize != t.resize.Load() {
+			return nil // the refitted prompt must complete its own initial wait
+		}
+	}
+	t.dwellUntil = time.Time{}
+	t.cancellable = true
+	return nil
+}
+
+// Arm an idle prompt at its deadline even when no key wakes the reader.
+func (t *deskTerminal) checkDwell() (time.Duration, *confirmationGeneration, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var remaining time.Duration
+	var err error
+	if !t.dwellUntil.IsZero() {
+		remaining = t.dwellUntil.Sub(t.now())
+		if remaining <= 0 {
+			err = t.finishDwell()
+			remaining = 0
+		}
+	}
+	quit := t.drainedQuit
+	t.drainedQuit = nil
+	return remaining, quit, err
+}
+
+func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := t.drainInput(); err != nil {
+		return err
+	}
+	newGeneration := prompt.generation != t.prompt.generation
+	if newGeneration {
+		t.cancellable = false
+	}
+	if prompt.generation == nil {
+		t.dwellUntil = time.Time{}
+	} else if newGeneration || (prompt.fits && prompt != t.prompt) {
+		t.dwellUntil = t.now().Add(promptDwell)
+	}
+	t.prompt = prompt
+	t.painted.Add(1)
+	return nil
+}
+
+func (t *deskTerminal) readKeys(ctx context.Context, f *os.File) <-chan keyMsg {
+	t.keyboard(f)
+	return t.pollKeys(ctx, unix.Poll, t.readKey)
+}
+
+func (t *deskTerminal) pollKeys(ctx context.Context, poll func([]unix.PollFd, int) (int, error), read func(uint64, []byte) keyMsg) <-chan keyMsg {
 	ch := make(chan keyMsg)
 	go func() {
+		fds := []unix.PollFd{{Fd: t.fd, Events: unix.POLLIN}}
 		buf := make([]byte, 256)
 		for {
-			n, err := f.Read(buf)
-			if n > 0 {
-				ch <- keyMsg{data: append([]byte(nil), buf[:n]...)}
+			gen := t.painted.Load()
+			_, err := poll(fds, -1)
+			if err == unix.EINTR {
+				continue
 			}
-			if err != nil {
-				ch <- keyMsg{err: err}
+			msg := keyMsg{err: err}
+			if err == nil {
+				msg = read(gen, buf)
+				if msg.err == unix.EAGAIN {
+					continue
+				}
+			}
+			select {
+			case ch <- msg:
+			case <-ctx.Done():
+				return
+			}
+			if msg.err != nil {
 				return
 			}
 		}
-	}()
-	return ch
-}
-
-// watchConn reports when the daemon's end of conn is gone. Nothing is
-// expected from the daemon after its greeting yet (the broker has sent it
-// nothing), so a byte is as much a violation as a close: either ends the
-// session.
-func watchConn(conn net.Conn) <-chan error {
-	ch := make(chan error, 1)
-	go func() {
-		var b [1]byte
-		_, err := conn.Read(b[:])
-		if err == nil {
-			err = errors.New("the daemon sent a frame before the desk asked for one")
-		} else if errors.Is(err, io.EOF) {
-			err = errors.New("the daemon closed the connection")
-		}
-		ch <- err
 	}()
 	return ch
 }
@@ -99,29 +369,6 @@ func watchConn(conn net.Conn) <-chan error {
 // Ctrl-D. A paste that holds a q is not a key.
 func isQuit(b []byte) bool {
 	return len(b) == 1 && (b[0] == 'q' || b[0] == 3 || b[0] == 4)
-}
-
-// frame paints the screen: the body first, then the header and footer, so that
-// the fixed frame is the last thing written and no pane can end up over it.
-func frame(rows, cols int) []byte {
-	var out []byte
-	if rows < 3 || cols < 24 {
-		return deskgrid.Text(out, 1, 1, cols, "terminal too small")
-	}
-	body := &deskgrid.Grid{}
-	for _, line := range []string{
-		"No lead is shown yet.",
-		"The desk's control and view screens are not part of this build.",
-	} {
-		var row []deskgrid.Cell
-		for _, r := range line {
-			row = append(row, deskgrid.Cell{Rune: r})
-		}
-		body.Rows = append(body.Rows, row)
-	}
-	out = deskgrid.Draw(out, deskgrid.Rect{Row: 2, Col: 1, Rows: rows - 2, Cols: cols}, body)
-	out = bar(out, 1, cols, " ataniq-desk   daemon connected")
-	return bar(out, rows, cols, " q  quit")
 }
 
 // bar draws a reversed row of text across the screen.
@@ -136,11 +383,149 @@ func bar(dst []byte, row, cols int, text string) []byte {
 	return deskgrid.Draw(dst, deskgrid.Rect{Row: row, Col: 1, Rows: 1, Cols: cols}, &deskgrid.Grid{Rows: [][]deskgrid.Cell{cells}})
 }
 
-// session runs the broker's screen over the checked connection until the
-// terminal goes (hangup, a read error), a signal asks for the end, the owner
-// quits, or the daemon's end of the connection goes. It returns nil for the
-// first four and an error for the last.
-func session(d *deps, conn net.Conn) error {
+// Each published screen belongs to one reading of one connection. A key for
+// a superseded screen cannot act on a new selection or survive a reconnect.
+type deskScreen struct {
+	deskState
+	view       *View
+	waiting    string
+	submitting chan uint64 // receives the resize revision after the verified paint and flush
+}
+type deskKey struct {
+	screen     *deskScreen
+	key        byte
+	rows, cols int
+	resize     uint64
+}
+
+func deskFrameFits(rows, cols int) bool { return rows >= 8 && cols >= 24 }
+
+func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
+	if !deskFrameFits(rows, cols) {
+		return deskgrid.Text([]byte("\x1b[2J"), 1, 1, min(cols, 9999), "terminal too small")
+	}
+	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
+	v := s.viewAt(now)
+	header := " ataniq-desk   view tier"
+	switch v.Header {
+	case headerLocked:
+		header += "   desk locked; unlock on the seat"
+	case headerWaiting:
+		header += "   " + s.waiting
+	case headerOpen:
+		header = fmt.Sprintf(" ataniq-desk   control window open   epoch %d", v.Epoch)
+	case headerForeign:
+		header += "   control window unavailable"
+	case headerPending:
+		header += "   seat decision pending"
+	case headerUnresolved:
+		header += "   request pending or unknown"
+	case headerNone:
+		header += "   no active control window"
+	default:
+		// Without a row, or with a status the desk could not read, no window
+		// state and no card are shown. The request ID stays for the
+		// connection-wide close.
+		header += "   window status unavailable"
+	}
+	// All lead cells are confined to rows 4..rows-3. Every other row is
+	// broker-owned and is painted after the pane.
+	var grid *deskgrid.Grid
+	label := "No lead selected"
+	if r := s.row(); r.Target != "" {
+		label = fmt.Sprintf("%d/%d   %s   %s", s.index+1, len(s.rows), r.LeadRole, r.Authority)
+		if r.Stale {
+			label += "   stale: " + r.StaleReason
+		}
+	}
+	info := s.note
+	if s.view != nil {
+		if s.view.State() == StateRunning {
+			grid = s.view.Grid()
+			label += "   live output since attach"
+		} else {
+			info = s.view.State()
+		}
+	}
+	out := deskgrid.Draw(nil, deskgrid.Rect{Row: 4, Col: 1, Rows: rows - 6, Cols: cols}, grid)
+	out = bar(out, 1, cols, header)
+	out = deskgrid.Text(out, 2, 1, cols, label)
+	cardLine := ""
+	if v.Code {
+		cardLine = desk.CardLine(s.card.Code, s.card.Expires, now)
+		if len(cardLine) > cols {
+			cardLine = "Seat card code: " + s.card.Code
+		}
+	}
+	out = bar(out, 3, cols, cardLine)
+	if info == "" && v.NoteCountUnknown {
+		info = "Brake-stop unavailable: coordinator count unknown."
+	}
+	if v.NoteDialogWaiting {
+		info = "Waiting on a dialog nobody can answer here."
+	}
+	out = deskgrid.Text(out, rows-2, 1, cols, info)
+	line := ""
+	if s.promptLive() && v.Ops.has(s.confirm.Op) {
+		line = s.confirm.Line()
+	}
+	help := "q quit"
+	if v.Select {
+		help = "j/k select   " + help
+	}
+	if line != "" {
+		if s.fits(rows, cols) {
+			help = "y confirm   any other key cancels"
+		} else {
+			help = "Enlarge terminal to confirm"
+		}
+	} else {
+		var hints []string
+		for _, b := range bindings {
+			if v.Ops.has(b.op) {
+				hints = append(hints, string(b.key)+" "+b.label)
+			}
+		}
+		if len(hints) > 0 {
+			help += "   " + strings.Join(hints, "   ")
+		}
+	}
+	if s.submitting != nil {
+		help = "q quit"
+	}
+	out = bar(out, rows-1, cols, line)
+	return bar(out, rows, cols, help)
+}
+
+// viewAt is deskState.viewAt for the screen, which also knows whether the
+// worker is waiting.
+func (s *deskScreen) viewAt(now time.Time) deskView {
+	in := s.deskState.viewInput(now)
+	in.Waiting = s.waiting != ""
+	return deriveView(in)
+}
+
+func (s *deskScreen) fits(rows, cols int) bool {
+	return confirmationFits(rows, cols, len(s.confirm.Line()))
+}
+
+func confirmationFits(rows, cols, width int) bool {
+	return deskFrameFits(rows, cols) && width <= min(cols, deskgrid.MaxCols)
+}
+
+var bindings = []struct {
+	key       byte
+	label, op string
+}{
+	{'v', "view", viewwire.OpViewOpen}, {'w', "request window", clientapi.OpWindowRequest},
+	{'s', "request start", clientapi.OpStartRequest}, {'s', "start", clientapi.OpLeadStart},
+	{'x', "stop", clientapi.OpLeadStop}, {'b', "brake-stop", clientapi.OpBrakeStop},
+	{'c', "close window", clientapi.OpWindowClose}, {'L', "lock desk", clientapi.OpDeskLock},
+}
+
+// session keeps terminal hangup and quit responsive during a slow handshake,
+// directory read or start. The worker owns the connections and view lifetimes.
+func (terminal *deskTerminal) session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views) error {
 	restore, err := makeRaw(d.stdin)
 	if err != nil {
 		return err
@@ -148,28 +533,167 @@ func session(d *deps, conn net.Conn) error {
 	defer restore()
 	sigs, stop := d.signals()
 	defer stop()
-	keys := readKeys(d.stdin)
-	gone := watchConn(conn)
-	if _, err := io.WriteString(d.stdout, screenOn); err != nil {
+	ctx, cancel := context.WithCancel(context.Background())
+	keys := terminal.readKeys(ctx, d.stdin)
+	updates := make(chan *deskScreen)
+	actions := make(chan deskKey)
+	ended := make(chan error, 1)
+	finished := make(chan struct{})
+	go func() { defer close(finished); ended <- manageDesk(ctx, conn, dial, views, updates, actions) }()
+	defer func() { cancel(); <-finished }()
+	return terminal.loop(d.stdout, sigs, keys, updates, actions, ended)
+}
+
+type terminalOutput interface {
+	io.Writer
+	Fd() uintptr
+}
+
+func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-chan keyMsg, updates <-chan *deskScreen, actions chan<- deskKey, ended <-chan error) error {
+	if _, err := io.WriteString(out, screenOn); err != nil {
 		return err
 	}
-	defer io.WriteString(d.stdout, screenOff)
-	for {
-		rows, cols := termSize(d.stdout)
-		if _, err := d.stdout.Write(frame(rows, cols)); err != nil {
-			return nil // the terminal is gone
-		}
+	defer io.WriteString(out, screenOff)
+	s := &deskScreen{waiting: "connecting"}
+	var painted *deskScreen
+	var paintedPrompt inputPrompt
+	var changed <-chan struct{}
+	ticks := t.ticks
+	if ticks == nil {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		ticks = tick.C
+	}
+	outputFD := out.Fd()
+	// A resize may be ready alongside a key or the verified screen.
+	pendingSignal := func() (os.Signal, bool) {
 		select {
 		case sig := <-sigs:
-			if sig == syscall.SIGWINCH {
-				continue
+			return sig, true
+		default:
+			return nil, false
+		}
+	}
+	for {
+		resize := t.resize.Load()
+		rows, cols, known := t.size(outputFD)
+		if paintedPrompt.generation != nil && (!known || rows != paintedPrompt.rows || cols != paintedPrompt.cols) {
+			resize = t.resize.Add(1)
+		}
+		now := time.Now()
+		if s.promptLive() && (!known || !deskFrameFits(rows, cols) || !s.viewAt(now).Ops.has(s.confirm.Op)) {
+			// This frame cannot show the prompt. Dismiss it at paint time.
+			s.generation.cancelled.Store(true)
+		}
+		var prompt inputPrompt
+		if s.promptLive() {
+			width := len(s.confirm.Line())
+			prompt = inputPrompt{
+				generation: s.generation, fits: confirmationFits(rows, cols, width), lineWidth: width,
+				outputFD: outputFD, rows: rows, cols: cols, resize: resize,
 			}
+		}
+		if _, err := out.Write(s.paint(rows, cols, now)); err != nil {
 			return nil
-		case k := <-keys:
-			if k.err != nil || isQuit(k.data) {
+		}
+		if painted != s || paintedPrompt != prompt {
+			switch err := t.publishPaint(prompt); err {
+			case nil:
+				if painted != s && s.submitting != nil {
+					endRows, endCols, endKnown := t.size(outputFD)
+					if !endKnown || endRows != rows || endCols != cols {
+						t.resize.Add(1)
+					}
+					if sig, pending := pendingSignal(); pending {
+						if sig != syscall.SIGWINCH {
+							return nil
+						}
+						t.resize.Add(1)
+					}
+					s.submitting <- t.resize.Load()
+				}
+				painted, paintedPrompt = s, prompt
+			case errInputBusy:
+				if s.generation != nil {
+					s.generation.cancelled.Store(true)
+				}
+				painted = nil // retry the flush before dispatching or acknowledging
+			default:
+				return err
+			}
+		}
+		var dwell <-chan time.Time
+		if remaining, quit, err := t.checkDwell(); err != nil {
+			return err
+		} else if quit != nil && quit == s.generation {
+			return nil
+		} else if remaining > 0 {
+			dwell = time.After(remaining)
+		}
+		if prompt.generation != nil && prompt.resize != t.resize.Load() {
+			continue // the flush observed another resize during this paint
+		}
+		select {
+		case <-dwell:
+		case sig := <-sigs:
+			if sig != syscall.SIGWINCH {
 				return nil
 			}
-		case err := <-gone:
+			t.resize.Add(1)
+		case k := <-keys:
+			if k.err != nil {
+				return nil
+			}
+			if isQuit(k.data) && k.quitPrompt != nil && k.quitPrompt == s.generation {
+				return nil
+			}
+			if painted == nil {
+				continue
+			}
+			samePaint := k.generation == t.painted.Load()
+			if isQuit(k.data) && samePaint {
+				return nil
+			}
+			if !samePaint || (prompt.generation != nil && prompt.resize != t.resize.Load()) {
+				continue
+			}
+			key := byte(0)
+			if len(k.data) == 1 {
+				key = k.data[0]
+			}
+			rows, cols, known = t.size(outputFD)
+			if key == 'y' {
+				// Both channels may have been ready. A pending resize
+				// retires this paint even if the dimensions match again.
+				if sig, pending := pendingSignal(); pending {
+					if sig != syscall.SIGWINCH {
+						return nil
+					}
+					t.resize.Add(1)
+					continue
+				}
+				if !known || !prompt.fits || rows != prompt.rows || cols != prompt.cols {
+					key = 0
+				}
+			}
+			if s.promptLive() && key != 'y' {
+				s.generation.cancelled.Store(true)
+				key = 0 // this key cancels the prompt; it cannot open another
+			}
+			if deskFrameFits(rows, cols) {
+				select {
+				case actions <- deskKey{s, key, rows, cols, prompt.resize}:
+				default:
+				}
+			}
+		case s = <-updates:
+			changed = nil
+			if s.view != nil {
+				changed = s.view.Updated()
+			}
+		case <-changed:
+		case <-ticks:
+		case err := <-ended:
 			return err
 		}
 	}

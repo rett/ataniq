@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
 
 // StartRequest is the part of "lead.start-request" that this package decides
@@ -17,8 +18,21 @@ import (
 // deadline, writes no record and reports no event. One outstanding start card
 // per home and the start grant belong to the card lifecycle, not to this
 // package. A refusal spends nothing and counts toward the close of the window
-// by the rule of [Desk.Admit].
-func (d *Desk) StartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef) error {
+// by the rule of [Desk.Admit]. If the window expires during the directory
+// read, the final check returns an uncounted [ErrNoWindow]. If the prepared
+// card has reached cardDeadline, that refusal is also uncounted.
+func (d *Desk) StartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef, cardDeadline time.Time) error {
+	return d.checkStartRequest(p, conn, epoch, ref, &cardDeadline)
+}
+
+// CheckStartRequest performs the window and spacing checks without spending
+// the spacing. A caller that raises a card commits with StartRequest before
+// releasing that card to its decider.
+func (d *Desk) CheckStartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef) error {
+	return d.checkStartRequest(p, conn, epoch, ref, nil)
+}
+
+func (d *Desk) checkStartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRef, cardDeadline *time.Time) error {
 	d.lock()
 	defer d.unlock()
 	ps := d.pr[p]
@@ -48,10 +62,19 @@ func (d *Desk) StartRequest(p Principal, conn ConnID, epoch uint64, ref TargetRe
 		return d.refuse(ps, conn, ErrOpNotAllowed)
 	}
 	now := d.now()
+	d.expireAt(ps, now)
+	if ps.window != w {
+		return ErrNoWindow
+	}
+	if cardDeadline != nil && !now.Before(*cardDeadline) {
+		return errors.New("deskcontrol: start card expired")
+	}
 	if d.soon(d.startLast, ref.Target, now, d.lim.StartRequestSpacing) {
 		return d.refuse(ps, conn, ErrRate)
 	}
-	d.startLast[ref.Target] = now
+	if cardDeadline != nil {
+		d.startLast[ref.Target] = now
+	}
 	return nil
 }
 
@@ -93,14 +116,22 @@ func (e *RecheckError) Is(target error) bool { return target == ErrRecheck }
 // ([RecheckLocked]; a lock wins over a close, because a lock closes the
 // window), that the window the start was admitted under is still open on its
 // connection at its epoch ([RecheckWindowClosed]) and that the window still
-// holds the target at the launch ID of the admission ([RecheckLaunchChanged]).
-// A failure is a [*RecheckError].
+// holds the target at the launch ID of the admission, with no newer launch
+// reported for it since the start was admitted ([RecheckLaunchChanged]). A
+// failure is a [*RecheckError].
 //
 // It writes nothing, counts nothing and moves nothing. At (a) the caller
 // turns a failure into "not done", with no home call and no launch record; at
 // (b) into the launch record's begin and an outcome of abandoned with the
-// reason. An admission that failed a recheck cannot rebind: [Desk.StartRebind]
-// with it finds no window, or a target the window does not hold.
+// reason. The caller rebinds only a start that completed. The package does not
+// refuse the rebind of an admission whose recheck failed: a window keeps the
+// target of a start that is still running, also after a launch was reported
+// for it, so [Desk.StartRebind] with such an admission finds the target and
+// accepts the reported launch or a newer one, as long as the same window still
+// holds the target at the launch the admission named. It fails with
+// [ErrNoWindow] once that window is gone, and with [ErrTargetNotHeld] when the
+// window dropped the target or holds it at another launch (a rebind that
+// already succeeded leaves the old authorization with that result).
 // Only an admitted start can be rechecked ([ErrBadRequest] otherwise).
 func (d *Desk) RecheckStart(adm Admission) error {
 	if adm.Op != OpStart || adm.Record.Op != OpStart {
@@ -121,6 +152,9 @@ func (d *Desk) RecheckStart(adm Admission) error {
 		return &RecheckError{Reason: RecheckWindowClosed}
 	}
 	if held := w.holds(adm.Ref.Target); held == nil || held.Launch != adm.Record.Launch {
+		return &RecheckError{Reason: RecheckLaunchChanged}
+	}
+	if _, moved := w.moved[adm.Ref.Target]; moved {
 		return &RecheckError{Reason: RecheckLaunchChanged}
 	}
 	return nil

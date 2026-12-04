@@ -4,11 +4,8 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -20,8 +17,6 @@ import (
 	"ataniq/internal/clientapi"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leaddaemon"
-	"ataniq/internal/leadlifecycle"
-	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
 )
 
@@ -172,103 +167,6 @@ func devLaunchLine(b clientapi.DevLaunch, reason string, now time.Time) string {
 		devLaunchPrefix, b.Words, b.Epoch, b.NotAfter.UTC().Format(devLaunchTimeLayout), left, leaddaemon.SafeText(reason))
 }
 
-// devLaunchUsage is the usage of the command of the dev launch build.
-const devLaunchUsage = "usage: ataniqd devlaunch request-start PROJECT ROLE [--config CONFIG]\n"
-
-// devLaunchName is the command's name in its messages.
-const devLaunchName = "ataniqd devlaunch"
-
-// devLaunchCommand is ataniqd devlaunch, which only a build with the dev launch
-// tag has (devlaunch_off_linux.go is the stub of every other build). It reports
-// ok for the word devlaunch and nothing else.
-func (a *app) devLaunchCommand(args []string) (int, bool) {
-	if len(args) == 0 || args[0] != "devlaunch" {
-		return 0, false
-	}
-	if len(args) < 2 || args[1] != "request-start" {
-		fmt.Fprint(a.stderr, devLaunchUsage)
-		return leaddaemon.ExitUsage, true
-	}
-	return a.requestStartCmd(args[2:]), true
-}
-
-// requestStartCmd is ataniqd devlaunch request-start PROJECT ROLE: root asks
-// the dev daemon, over the root admin socket, to raise the seat's start card for
-// one lead, and the command prints the card and its short code. It starts
-// nothing: the owner decides on the seat. The command line is checked first
-// (and reads nothing), then root, then the configuration, as the admin commands
-// do.
-func (a *app) requestStartCmd(args []string) int {
-	fs := flag.NewFlagSet(devLaunchName, flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	var config string
-	fs.StringVar(&config, "config", "", "managed configuration")
-	var names []string
-	for rest := args; ; {
-		if err := fs.Parse(rest); err != nil {
-			fmt.Fprint(a.stderr, devLaunchUsage)
-			return leaddaemon.ExitUsage
-		}
-		if fs.NArg() == 0 {
-			break
-		}
-		names, rest = append(names, fs.Arg(0)), fs.Args()[1:]
-	}
-	if len(names) != 2 || !leadrole.ValidProject(names[0]) || !leadrole.ValidProject(names[1]) ||
-		config != "" && !managedConfigPath(config) {
-		fmt.Fprint(a.stderr, devLaunchUsage)
-		return leaddaemon.ExitUsage
-	}
-	c, code := a.adminClientFor(devLaunchName, config, nil)
-	if code >= 0 {
-		return code
-	}
-	var out leaddaemon.AdminDevRequested
-	if code := c.call(leaddaemon.AdminDevRequestStart, leaddaemon.AdminDevRequestParams{Project: names[0], Role: names[1]}, &out); code >= 0 {
-		return code
-	}
-	w := a.stdout
-	fmt.Fprintf(w, "card: %s\n", leaddaemon.SafeText(out.Card))
-	fmt.Fprintf(w, "code: %s\n", leaddaemon.SafeText(out.Code))
-	fmt.Fprintf(w, "expires_at: %s\n", leaddaemon.SafeText(out.ExpiresAt))
-	fmt.Fprintf(w, "lead: %s/%s (target %s)\n", leaddaemon.SafeText(out.Project), leaddaemon.SafeText(out.Role), leaddaemon.SafeText(out.Target))
-	if out.Supersedes == "" {
-		fmt.Fprintln(w, "launch after: (the role's first launch)")
-	} else {
-		fmt.Fprintf(w, "launch after: %s\n", leaddaemon.SafeText(out.Supersedes))
-	}
-	fmt.Fprintf(w, "waiver: sha256 %s, ends %s\n", leaddaemon.SafeText(out.WaiverSHA256), leaddaemon.SafeText(out.WaiverNotAfter))
-	fmt.Fprintln(w, "Approve on the seat only the start card that shows this code.")
-	return leaddaemon.ExitOK
-}
-
-// devAdminExplain is the fixed explanation of each refusal word of the dev
-// request, or "" for a word that is not one.
-func devAdminExplain(word string) string {
-	return devAdminExplanations[word]
-}
-
-var devAdminExplanations = map[string]string{
-	leaddaemon.AdminDevWaiverOff:         "no dev waiver is installed; the owner installs one first",
-	leaddaemon.AdminDevWaiverInvalid:     "the dev waiver is damaged or not trusted; the daemon's log says more",
-	leaddaemon.AdminDevWaiverExpired:     "the dev waiver has ended; the owner renews it first",
-	leaddaemon.AdminDevWaiverNotYetValid: "the dev waiver does not begin yet; check the clock",
-	leaddaemon.AdminDevMachineMismatch:   "the dev waiver is for another machine, or this machine cannot be told",
-	leaddaemon.AdminDevProductionPins:    "the production pins file the dev waiver names is missing or is not that file",
-	leaddaemon.AdminDevSunset:            "this dev build is past its sunset date; it starts nothing now",
-	leaddaemon.AdminDevProductionHost:    "this host shows a production marker; a dev start never runs here",
-	leaddaemon.AdminDevOutOfScope:        "the dev waiver does not list this project at this home",
-	leaddaemon.AdminDevPhase:             "the phase of the dev waiver does not allow a start",
-	leaddaemon.AdminDevLeadUnknown:       "no lead of that project and role is known to the daemon",
-	leaddaemon.AdminDevLeadRunning:       "that lead is running; stop it first",
-	leaddaemon.AdminDevLaunchGate:        "the launch gate refuses a start of that lead now",
-	leaddaemon.AdminDevPlanInvalid:       "the start plan is not valid; the daemon's log says more",
-	leaddaemon.AdminDevPlanChanged:       "the start plan changed since the card was raised; ask again",
-	leaddaemon.AdminDevRequestWaiting:    "a start card already waits; decide it on the seat or wait until it ends",
-	leaddaemon.AdminDevSeatUnreachable:   "no seat is connected; nothing was queued",
-	leaddaemon.AdminDevCardsFull:         "the seat already lists as many cards as it can; decide some first",
-}
-
 // managedComposes is true: the dev launch build composes run --managed on the
 // scratch machine (dev R1, Q6 (a)); no other build does.
 const managedComposes = true
@@ -321,21 +219,17 @@ func devHostCheck(root fs.FS, exe string) error {
 // devLaunchManaged is the dev launch build's part of run --managed, after the
 // config, the instance and the activation record were read and before any
 // other file is: the sunset, the host (any production marker refuses), the
-// waiver (it must be valid), the banner (devLaunchBegin, whose stop the caller
-// defers until the daemon returns), and the dev request on the root admin
-// socket, composed as its service says (the root desk's wrapper given to the
-// control cards only). Each refusal is exit 10, naming its reason. It returns
-// -1 to go on.
+// waiver, banner and rechecks at a desk start.
 func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State) (stop func(), code int) {
 	refuse := func(format string, args ...any) (func(), int) {
 		fmt.Fprintf(a.stderr, "ataniqd run: "+format+"\n", args...)
 		return nil, leaddaemon.ExitConfig
 	}
 	if err := devManagedSunset(a.wallClock()()); err != nil {
-		return refuse("%s: %s", leaddaemon.AdminDevSunset, leaddaemon.SafeText(err.Error()))
+		return refuse("%s: %s", "devlaunch-sunset", leaddaemon.SafeText(err.Error()))
 	}
 	if err := devManagedHost(); err != nil {
-		return refuse("%s: %s", leaddaemon.AdminDevProductionHost, leaddaemon.SafeText(err.Error()))
+		return refuse("%s: %s", "production-host", leaddaemon.SafeText(err.Error()))
 	}
 	if st.Status != activation.Valid || st.Verified == nil {
 		return refuse("devlaunch-waiver: %s %s", st.Status, leaddaemon.SafeText(devLaunchReason(st)))
@@ -344,78 +238,35 @@ func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State
 	if err != nil {
 		return refuse("%s", leaddaemon.SafeText(err.Error()))
 	}
-	port := &leaddaemon.StartPort{}
-	starter := &devStarter{port: port}
-	dev, err := leaddaemon.NewDevRequests(leaddaemon.DevRequestsConfig{
-		Issuer: mc.Instance.Authority, Activation: a.activationReader(), Host: devManagedHost,
-		Planner: devPlanner{port}, Starter: starter, Now: time.Now, Rand: rand.Reader,
-		Log: func(format string, args ...any) { fmt.Fprintf(a.stderr, "ataniqd: "+format+"\n", args...) },
-	})
-	if err != nil {
-		stop()
-		return refuse("%s", leaddaemon.SafeText(err.Error()))
+	now := time.Now
+	if mc.Clock != nil {
+		now = mc.Clock.Now
 	}
-	starter.root = dev.DeskName().Principal
-	mc.Starts = port
-	// No key of the run may be listed in the production pins file (dev 4.2).
-	mc.KeyCheck = func(ids []string) error { return hostlayout.CheckPins(os.DirFS(devManagedRoot), ids) }
-	// The drive's recheck (a) and (b) of the root desk's grant is the
-	// request's recheck again, of the plan the grant carries.
-	mc.RootRecheck = func(_ context.Context, g leaddaemon.StartGrant) error {
-		plan := leaddaemon.DevStartPlan{Project: g.Project, Role: g.Role, Target: g.Target, Launch: g.Launch, Start: g.Start}
-		if word := dev.RecheckPlan(plan); word != "" {
-			fmt.Fprintf(a.stderr, "ataniqd: devlaunch: the start of %s/%s is void at its recheck: %s\n", leaddaemon.SafeText(g.Project), leaddaemon.SafeText(g.Role), word)
-			return leadlifecycle.RecheckFailure{}
+	banner := mc.DevLaunch.Clone()
+	reason := st.Verified.Record.Waiver.Reason
+	log := mc.Log
+	mc.Expiry = leaddaemon.NewDevExpiry(banner.NotAfter, now, func(event string) {
+		fmt.Fprint(log, devLaunchPrefix+event+"\n"+devLaunchLine(*banner, reason, now()))
+	})
+	// Re-read host and waiver at both sides of the bind. A changed waiver
+	// requires a new daemon run and seat decision.
+	read, clock, digest := a.activationReader(), a.wallClock(), st.Verified.Digest
+	mc.DeskRecheck = func(ctx context.Context, g leaddaemon.StartGrant) error {
+		now := clock()
+		if ctx.Err() != nil || g.Root || devManagedSunset(now) != nil || devManagedHost() != nil {
+			return errors.New("dev start: host check failed")
+		}
+		current := read()
+		if current.Status != activation.Valid || current.Verified == nil || digest == "" || current.Verified.Digest != digest {
+			return errors.New("dev start: waiver changed or unavailable")
+		}
+		r := current.Verified.Record
+		end, err := time.Parse(devLaunchTimeLayout, r.Waiver.NotAfter)
+		if err != nil || !now.Before(end) || r.CheckPhase(activation.OpStart) != nil || r.CheckScope(g.Start.Key.Home, g.Project) != nil {
+			return errors.New("dev start: waiver refuses this start")
 		}
 		return nil
 	}
-	mc.Cards = func(desk leaddaemon.ControlDesk, desks []leaddaemon.ControlDeskName) (leaddaemon.ControlDesk, []leaddaemon.ControlDeskName, func(*leaddaemon.ControlCards, *leaddaemon.Admin) error) {
-		return dev.Desk(desk), append(desks, dev.DeskName()), func(cards *leaddaemon.ControlCards, admin *leaddaemon.Admin) error {
-			if err := dev.AttachCards(cards); err != nil {
-				return err
-			}
-			if admin == nil {
-				return errors.New("no admin service: the dev request is not served")
-			}
-			return admin.AttachDevRequests(dev)
-		}
-	}
+	mc.KeyCheck = func(ids []string) error { return hostlayout.CheckPins(os.DirFS(devManagedRoot), ids) }
 	return stop, -1
-}
-
-// devPlanner adapts the composed planner to the dev request's planner port:
-// the plan's members, and the planner's three words as the request's (any other
-// error is the request's plan-invalid). It holds no other logic.
-type devPlanner struct{ port *leaddaemon.StartPort }
-
-func (p devPlanner) PlanStart(project, role string) (leaddaemon.DevStartPlan, error) {
-	plan, err := p.port.PlanStart(project, role)
-	switch {
-	case errors.Is(err, leaddaemon.ErrPlanLeadUnknown):
-		err = leaddaemon.ErrDevLeadUnknown
-	case errors.Is(err, leaddaemon.ErrPlanLeadRunning):
-		err = leaddaemon.ErrDevLeadRunning
-	case errors.Is(err, leaddaemon.ErrPlanLaunchGate):
-		err = leaddaemon.ErrDevLaunchGate
-	}
-	if err != nil {
-		return leaddaemon.DevStartPlan{}, err
-	}
-	return leaddaemon.DevStartPlan{Project: plan.Project, Role: plan.Role, Target: plan.Target, Launch: plan.Launch, Start: plan.Start}, nil
-}
-
-// devStarter adapts the composed starter to the dev request's start port: an
-// approval of the root desk's start card becomes a grant of the root desk,
-// whose window is the request (the card's epoch). It holds no logic.
-type devStarter struct {
-	port *leaddaemon.StartPort
-	root clientapi.Principal
-}
-
-func (s *devStarter) BeginStart(plan leaddaemon.DevStartPlan, d leaddaemon.StartDecision) error {
-	return s.port.Begin(leaddaemon.StartGrant{
-		Principal: s.root, Root: true, Epoch: uint64(plan.Start.WindowEpoch),
-		Target: plan.Target, Launch: plan.Launch, Project: plan.Project, Role: plan.Role, Start: plan.Start,
-		Approve: true, Decision: d,
-	})
 }

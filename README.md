@@ -42,8 +42,10 @@ See [the Codex qualification guide](docs/qualification-codex.md) and
 [the host manual](docs/qualification-host.md) for their scope and limits.
 `ataniqd` is a provisional, unqualified, read-only daemon skeleton with the
 packages a later managed-lead daemon will use; it starts, stops and manages no
-lead, except in a build with the `ataniq_canary` tag, under `--canary`. See
-[the lead daemon guide](docs/lead-daemon.md).
+lead, except in a build with the `ataniq_canary` tag, under `--canary` or
+`--scratch`, and in the dev launch build (the `ataniq_devlaunch` tag, for the
+scratch machine only), where `run --managed` starts a lead only for a desk start that has its waiver
+and the seat's approval. See [the lead daemon guide](docs/lead-daemon.md).
 Release builds of the daemon contain no owner channel; a build with the `ataniq_ownerchannel` tag has an unqualified scratch one, behind a stand-in door (`make test-ownerchannel` runs its tests, and `make ownerchannel-build` is the one target that builds that daemon with that tag alone, into `build/owner/`, never a release's; `make scratch-seat-build` is the one target that builds the daemon with both tags, `ataniq_ownerchannel` and `ataniq_canary`, into `build/scratch-seat/`, for the owner's own trial of real scratch leads with the seat gate, never a release's either; see the same guide).
 The operator guide for the phone approval path, the seat gate of that build, is
 [the seat gate guide](docs/seat-gate.md).
@@ -51,12 +53,12 @@ A provisional scratch-only lead holder and its attach path are described in
 [the lead holder guide](docs/lead-holder.md).
 The [lead sandbox guide](docs/lead-sandbox.md) describes a proposal, unqualified,
 for the sandbox of a managed lead; nothing uses it yet, except in a build with
-the `ataniq_canary` tag, under `--canary`. Its opt-in harness is in
+the `ataniq_canary` tag, under `--canary` or `--scratch`. Its opt-in harness is in
 [the lead sandbox qualification guide](docs/qualification-lead-sandbox.md).
 The [lead injection guide](docs/lead-injection.md) describes a provisional,
 unqualified library for fenced message injection into a terminal-hosted lead;
 nothing uses it yet, except in a build with the `ataniq_canary` tag, under
-`--canary`.
+`--canary` or `--scratch`.
 The reviewed intake of a managed lead's work through the exchange mirror, with
 the provisional command `ataniq-intake`, is described in
 [the lead intake guide](docs/lead-intake.md); the opt-in harness for a real
@@ -64,8 +66,12 @@ sandbox template is in
 [the lead mirror qualification manual](docs/qualification-lead-mirror.md).
 These parts are built side by side and none calls another (the daemon starts no
 holder, the holder launches no sandbox and injects nothing, and the intake is
-run by hand), except in a build with the `ataniq_canary` tag, under `--canary`.
-There, one attended session on a throwaway repository joins them: the daemon
+run by hand), except in two builds: one with the `ataniq_canary` tag, under
+`--canary` or `--scratch`, and the dev launch build (the `ataniq_devlaunch`
+tag, for the scratch machine only), where `run --managed` starts a holder and
+requests its workload only for a desk start that has its waiver and the seat's
+approval. The intake stays the owner's, run by hand.
+Under `--canary`, one attended session on a throwaway repository joins them: the daemon
 starts a holder, the holder starts the sandbox with the waiver of one assertion,
 a scratch agent receives one injected message and one commit comes back through
 the intake, which the owner still runs by hand. It is not a qualification, it

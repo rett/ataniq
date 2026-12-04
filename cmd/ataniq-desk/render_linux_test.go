@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -281,8 +282,27 @@ func init() {
 		}
 	})
 	n4Case("OneRendererPerLead", func(t *testing.T) {
-		vs := testViews()
-		defer vs.Close()
+		// Match the shipped renderer. A cgo test child can abort when
+		// glibc tries to register rseq on a new thread after confinement.
+		vs := NewViews()
+		vs.exe = filepath.Join(t.TempDir(), "renderer.test")
+		build := exec.CommandContext(t.Context(), "sh", "../../scripts/go-tool.sh", "test", "-c", "-o", vs.exe, "./cmd/ataniq-desk/")
+		build.Env = append(os.Environ(), "CGO_ENABLED=0")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build static renderer test child: %v\n%s", err, out)
+		}
+		t.Cleanup(func() {
+			closed := make(chan struct{})
+			go func() {
+				vs.Close()
+				close(closed)
+			}()
+			select {
+			case <-closed:
+			case <-time.After(30 * time.Second):
+				t.Error("timed out closing the lead renderers")
+			}
+		})
 		a, err := vs.Open("lead-a", 5, 20)
 		if err != nil {
 			t.Fatal(err)
@@ -310,7 +330,7 @@ func init() {
 		for _, v := range []*View{a, b} {
 			status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", v.cmd.Process.Pid))
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("read live renderer status: %v (state %q, log %q)", err, v.State(), v.Log())
 			}
 			for _, want := range []string{"Seccomp:\t2", "NoNewPrivs:\t1"} {
 				if !strings.Contains(string(status), want) {
@@ -322,15 +342,24 @@ func init() {
 		// then it is not.
 		now := time.Unix(1000, 0)
 		vs.now = func() time.Time { return now }
-		var pids []int
+		var previous *View
 		for i := 0; i < maxRestarts+1; i++ {
 			v, err := vs.Open("lead-c", 5, 20)
 			if err != nil {
 				t.Fatalf("start %d: %v", i, err)
 			}
-			pids = append(pids, v.cmd.Process.Pid)
-			v.cmd.Process.Kill()
-			<-v.Done()
+			if v == previous {
+				t.Fatalf("start %d returned the reaped view", i)
+			}
+			previous = v
+			if err := v.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.ESRCH) {
+				t.Fatalf("kill renderer %d: %v", i, err)
+			}
+			select {
+			case <-v.Done(): // the old process was reaped before the next Open
+			case <-time.After(30 * time.Second):
+				t.Fatalf("renderer %d was not reaped after kill (log %q)", i, v.Log())
+			}
 			if v.State() != StateFailed {
 				t.Errorf("a killed renderer's state: %q", v.State())
 			}
@@ -342,9 +371,6 @@ func init() {
 		now = now.Add(11 * time.Minute)
 		if _, err := vs.Open("lead-c", 5, 20); err != nil {
 			t.Fatalf("after the window: %v", err)
-		}
-		if len(slices.Compact(slices.Sorted(slices.Values(pids)))) != len(pids) {
-			t.Errorf("restarts reused a process: %v", pids)
 		}
 	})
 	n4Case("HostileBytesNoEscapeOut", func(t *testing.T) {
@@ -442,16 +468,24 @@ func gridText(g *deskgrid.Grid) string {
 
 func waitGrid(t *testing.T, v *View, want string) {
 	t.Helper()
-	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); {
+	timeout := time.NewTimer(30 * time.Second)
+	defer timeout.Stop()
+	for {
+		// Once Done closes, the last grid and exit status are final.
+		ended := v.ended()
 		if strings.Contains(gridText(v.Grid()), want) {
 			return
 		}
-		if v.ended() {
-			t.Fatalf("the renderer ended (%s, log %q) before %q appeared", v.State(), v.Log(), want)
+		if ended {
+			t.Fatalf("the renderer ended (%s, %s, log %q) before %q appeared", v.State(), v.cmd.ProcessState, v.Log(), want)
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-v.Updated():
+		case <-v.Done():
+		case <-timeout.C:
+			t.Fatalf("timed out waiting for %q in\n%s", want, gridText(v.Grid()))
+		}
 	}
-	t.Fatalf("timed out waiting for %q in\n%s", want, gridText(v.Grid()))
 }
 
 // unavailable skips a case the host cannot confine, unless the run requires

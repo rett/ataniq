@@ -29,6 +29,15 @@ import (
 	"ataniq/internal/leadsandbox/assert"
 )
 
+// devLaunchStamp is the two facts this build puts on the state file and on
+// every event line: that it is a dev launch build, and the digest of the waiver
+// the launch runs under, which is the activation record's digest the checks
+// before the release seam bound to the launch record. It is the one source of
+// either fact; the untagged build's (devlaunch_off_linux.go) is the zero stamp.
+func devLaunchStamp(act activation.Verified) eventlog.Stamp {
+	return eventlog.Stamp{DevLaunchMode: true, WaiverSHA256: act.Digest}
+}
+
 // managedUsage is the help's paragraph of the managed command line in the dev
 // launch build.
 func managedUsage() string {

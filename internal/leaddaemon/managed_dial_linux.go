@@ -19,7 +19,7 @@ import (
 )
 
 // This file is D1 of the managed start (N7 section 7): how the daemon reaches
-// a managed holder's control socket, for the first connection of a launch and
+// a managed holder's control and attach sockets, for the first connection of a launch and
 // for every later one.
 //
 // The daemon has no list of holder users and reads no projects file. It learns
@@ -48,6 +48,10 @@ import (
 // holder's own name for it (internal/leadholder/serve.ControlSocket, which a
 // test ties it to; the daemon does not import the holder's server).
 const managedControlSocket = "control.sock"
+
+// managedAttachSocket is the holder's attach socket in its ctl/ folder.
+// A test ties the name to internal/leadholder/serve.AttachSocket.
+const managedAttachSocket = "attach.sock"
 
 // launchHolderFolder is the folder of the launch folders below the instance's
 // run folder, the launcher's own name (a test ties it to the launcher's
@@ -111,10 +115,11 @@ type dialConfig struct {
 	Retry       time.Duration
 }
 
-// holderDial is one launch's way to its holder's control socket.
+// holderDial is one launch's way to a pinned socket of its holder.
 type holderDial struct {
 	cfg    dialConfig
 	cgroup string
+	socket string
 
 	mu    sync.Mutex
 	ctl   int // -1 once closed
@@ -137,6 +142,13 @@ func launchStem(holder string) (string, bool) {
 // missing for at most the dial timeout. cgroup is the control group the
 // registry recorded for the holder's observed entry.
 func openHolderDial(ctx context.Context, cfg dialConfig, holder, cgroup string) (*holderDial, error) {
+	return openHolderSocket(ctx, cfg, holder, cgroup, managedControlSocket)
+}
+
+func openHolderSocket(ctx context.Context, cfg dialConfig, holder, cgroup, socket string) (*holderDial, error) {
+	if socket != managedControlSocket && socket != managedAttachSocket {
+		return nil, unreachable("unknown holder socket")
+	}
 	stem, ok := launchStem(holder)
 	switch {
 	case !ok:
@@ -170,14 +182,14 @@ func openHolderDial(ctx context.Context, cfg dialConfig, holder, cgroup string) 
 	if err != nil {
 		return nil, err
 	}
-	h := &holderDial{cfg: cfg, cgroup: cgroup, ctl: ctl}
+	h := &holderDial{cfg: cfg, cgroup: cgroup, socket: socket, ctl: ctl}
 	if h.owner, err = cfg.ctlOwner(ctl); err != nil {
 		unix.Close(ctl)
 		return nil, err
 	}
 	deadline := cfg.Clock.Now().Add(cfg.DialTimeout)
 	for {
-		p, err := sockpin.Open(ctl, managedControlSocket)
+		p, err := sockpin.Open(ctl, socket)
 		switch {
 		case err == nil:
 			h.pin, h.id = p, p.ID()
@@ -255,7 +267,7 @@ func (h *holderDial) wait(ctx context.Context, deadline time.Time) error {
 	return h.cfg.Clock.Sleep(ctx, min(h.cfg.Retry, left))
 }
 
-// Dial opens one connection to the holder's control socket: through the kept
+// Dial opens one connection to the holder's pinned socket: through the kept
 // ctl/ descriptor, to the inode pinned first, and returns it only after the
 // peer check, before any byte is written. A refused or busy socket is tried
 // again for at most the dial timeout.
@@ -279,7 +291,7 @@ func (h *holderDial) dialOnce() (conn net.Conn, retry bool, err error) {
 	if h.ctl < 0 {
 		return nil, false, unreachable("the launch's dial is closed")
 	}
-	p, err := sockpin.OpenExpect(h.ctl, managedControlSocket, h.id)
+	p, err := sockpin.OpenExpect(h.ctl, h.socket, h.id)
 	switch {
 	case errors.Is(err, sockpin.ErrNotExist):
 		return nil, true, unreachable("the control socket is gone")

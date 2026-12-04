@@ -67,7 +67,7 @@ func init() {
 	// none of them is the decider called.
 	cgCase("StartCardEndsWithItsEpoch", func(t *testing.T) {
 		calls := 0
-		decider := func(bool, controlcard.Decision) error { calls++; return nil }
+		decider := func(bool, controlcard.Decision, time.Time) error { calls++; return nil }
 		// The renewal, heard.
 		r := newCGRig(t)
 		r.seatUp()
@@ -151,7 +151,7 @@ func init() {
 		start := cgStartBlock()
 		start.Supersedes = sup
 		var got []controlcard.Decision
-		ref, err := r.svc.RaiseStart(cgOwner, conn, epoch, cgNonce, start, func(_ bool, d controlcard.Decision) error {
+		ref, err := r.svc.RaiseStart(cgOwner, conn, epoch, cgNonce, start, func(_ bool, d controlcard.Decision, _ time.Time) error {
 			got = append(got, d)
 			return nil
 		})

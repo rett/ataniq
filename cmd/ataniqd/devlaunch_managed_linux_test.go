@@ -8,13 +8,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -23,9 +20,6 @@ import (
 	"ataniq/internal/homegate"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leaddaemon"
-	"ataniq/internal/leadlifecycle"
-	"ataniq/internal/peercred"
-	"ataniq/internal/seatgate"
 )
 
 // devRun is the dev launch build's run --managed in process: the rig's config
@@ -111,34 +105,40 @@ func pinKeyID(t *testing.T, pin string) string {
 	return "SHA256:" + base64.RawStdEncoding.EncodeToString(b)
 }
 
-// adminCall makes one call on the composed admin socket as root.
-func (c *composedRun) adminCall(t *testing.T, op leaddaemon.AdminOp, params, result any) error {
-	t.Helper()
-	srv, cli := net.Pipe()
-	c.admin.conns <- srv
-	defer cli.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	hello := func(conn net.Conn, n int) ([]byte, peercred.Sender, error) {
-		b := make([]byte, n)
-		_, err := io.ReadFull(conn, b)
-		return b, peercred.Sender{PID: 1, UID: 4100}, err
-	}
-	return leaddaemon.AdminCall(ctx, cli, op, params, result, hello, 4100)
-}
-
-func devWord(err error) string {
-	var r *leaddaemon.AdminRefusedError
-	if errors.As(err, &r) {
-		return r.Word
-	}
-	if err == nil {
-		return ""
-	}
-	return "error: " + err.Error()
-}
-
 func TestDevManagedComposes(t *testing.T) {
+	t.Run("DeskStartAuthority", func(t *testing.T) {
+		d := newDevRun(t)
+		st := devWaiverNow(t)
+		d.loadActivation = func() activation.State { return st }
+		mc := leaddaemon.ManagedConfig{}
+		mc.Config.Log = d.stderr
+		stop, code := d.devLaunchManaged(&mc, st)
+		if code != -1 {
+			t.Fatalf("dev composition refused: %s", d.err.String())
+		}
+		defer stop()
+		if mc.Expiry == nil {
+			t.Fatal("missing boot waiver deadline")
+		}
+		if mc.Cards != nil || mc.Starts != nil || mc.RootRecheck != nil || mc.DeskRecheck == nil {
+			t.Fatal("unexpected dev start authority")
+		}
+		scope := st.Verified.Record.Scope[0]
+		g := leaddaemon.StartGrant{Project: scope.Project}
+		g.Start.Key.Home = scope.Home
+		if err := mc.DeskRecheck(context.Background(), g); err != nil {
+			t.Fatal(err)
+		}
+		g.Root = true
+		if mc.DeskRecheck(context.Background(), g) == nil {
+			t.Fatal("accepted a root grant")
+		}
+		g.Root = false
+		st.Verified.Digest = strings.Repeat("a", 64)
+		if mc.DeskRecheck(context.Background(), g) == nil {
+			t.Fatal("accepted a changed waiver")
+		}
+	})
 	t.Run("Composes", func(t *testing.T) {
 		d := newDevRun(t)
 		if code := d.run([]string{"run", "--managed", "/etc/managed.json"}); code != leaddaemon.ExitOK || !d.ran {
@@ -148,8 +148,8 @@ func TestDevManagedComposes(t *testing.T) {
 			t.Fatal("not the dev launch build")
 		}
 		mc := d.got
-		if mc.Cards == nil || mc.Starts == nil || mc.DevLaunch == nil || mc.Drive != nil || mc.Plan != nil || mc.Secret != nil {
-			t.Fatal("the dev composition is not the dev request's, or it set a seam this build leaves empty")
+		if mc.Cards != nil || mc.Starts != nil || mc.RootRecheck != nil || mc.DeskRecheck == nil || mc.DevLaunch == nil || mc.Drive != nil || mc.Plan != nil {
+			t.Fatal("unexpected start authority in dev composition")
 		}
 		if !strings.Contains(d.err.String(), "DEV LAUNCH MODE") {
 			t.Fatalf("stderr %q", d.err.String())
@@ -223,7 +223,7 @@ func TestDevManagedComposes(t *testing.T) {
 		d := newDevRun(t)
 		devManagedHost = func() error { return errors.New("a production marker is present") }
 		code := d.run([]string{"run", "--managed", "/etc/managed.json"})
-		if code != leaddaemon.ExitConfig || !strings.Contains(d.err.String(), leaddaemon.AdminDevProductionHost) || d.ran || d.lookups != 0 {
+		if code != leaddaemon.ExitConfig || !strings.Contains(d.err.String(), "production-host") || d.ran || d.lookups != 0 {
 			t.Fatalf("exit %d, ran %v, lookups %d, stderr %q", code, d.ran, d.lookups, d.err.String())
 		}
 		if strings.Contains(d.err.String(), "DEV LAUNCH MODE") {
@@ -236,7 +236,7 @@ func TestDevManagedComposes(t *testing.T) {
 		devManagedSunset = hostlayout.CheckSunset
 		d.now = func() time.Time { return hostlayout.Sunset }
 		code := d.run([]string{"run", "--managed", "/etc/managed.json"})
-		if code != leaddaemon.ExitConfig || !strings.Contains(d.err.String(), leaddaemon.AdminDevSunset) || d.ran || d.lookups != 0 {
+		if code != leaddaemon.ExitConfig || !strings.Contains(d.err.String(), "devlaunch-sunset") || d.ran || d.lookups != 0 {
 			t.Fatalf("exit %d, ran %v, stderr %q", code, d.ran, d.err.String())
 		}
 	})
@@ -273,21 +273,6 @@ func TestDevManagedComposes(t *testing.T) {
 		}
 	})
 
-	t.Run("RequestOpAttached", func(t *testing.T) {
-		d := newDevRun(t)
-		var word string
-		d.during = func(d *devRun, _ leaddaemon.ManagedConfig) {
-			word = devWord(d.c.adminCall(t, leaddaemon.AdminDevRequestStart, leaddaemon.AdminDevRequestParams{Project: "alpha", Role: "lead"}, nil))
-		}
-		if code := d.run([]string{"run", "--managed", "/etc/managed.json"}); code != leaddaemon.ExitOK {
-			t.Fatalf("exit %d, stderr %q", code, d.err.String())
-		}
-		// Served by the attached request: no seat is connected yet.
-		if word != leaddaemon.AdminDevSeatUnreachable {
-			t.Fatalf("request-start: %s", word)
-		}
-	})
-
 	t.Run("NotReadyLineNeverPrinted", func(t *testing.T) {
 		d := newDevRun(t)
 		if code := d.run([]string{"run", "--managed", "/etc/managed.json"}); code != leaddaemon.ExitOK {
@@ -302,94 +287,4 @@ func TestDevManagedComposes(t *testing.T) {
 		}
 	})
 
-	t.Run("DriveRootRecheckIsTheRequests", func(t *testing.T) {
-		d := newDevRun(t)
-		home := strings.Repeat("0123456789abcdef", 4)
-		var mu sync.Mutex
-		launch := leaddaemon.StartPlan{}.Launch
-		plan := func() leaddaemon.StartPlan {
-			mu.Lock()
-			defer mu.Unlock()
-			p := leaddaemon.StartPlan{Project: "alpha", Role: "lead", Target: "lead2/alpha", Launch: launch}
-			p.Start.Key.Home, p.Start.Key.Project, p.Start.Key.Role, p.Start.Role = home, "alpha", "lead", "lead"
-			return p
-		}
-		run := d.runManaged
-		d.runManaged = func(ctx context.Context, mc leaddaemon.ManagedConfig) error {
-			// The request's planner is the composed one: a plan of the
-			// test's.
-			mc.Plan = func(string, string) (leaddaemon.StartPlan, error) { return plan(), nil }
-			return run(ctx, mc)
-		}
-		var unchanged, changed error
-		d.during = func(_ *devRun, mc leaddaemon.ManagedConfig) {
-			p := plan()
-			g := leaddaemon.StartGrant{Root: true, Project: p.Project, Role: p.Role, Target: p.Target, Launch: p.Launch, Start: p.Start}
-			unchanged = mc.RootRecheck(context.Background(), g)
-			mu.Lock()
-			launch = "1/abababababababababababababababab"
-			mu.Unlock()
-			changed = mc.RootRecheck(context.Background(), g)
-		}
-		if code := d.run([]string{"run", "--managed", "/etc/managed.json"}); code != leaddaemon.ExitOK || d.got.RootRecheck == nil {
-			t.Fatalf("exit %d, stderr %q", code, d.err.String())
-		}
-		if unchanged != nil {
-			t.Fatalf("the unchanged plan: %v\nstderr:\n%s", unchanged, d.err.String())
-		}
-		var f leadlifecycle.RecheckFailure
-		if !errors.As(changed, &f) || !strings.Contains(d.err.String(), "void at its recheck: "+leaddaemon.AdminDevPlanChanged) {
-			t.Fatalf("a changed plan: %v\nstderr:\n%s", changed, d.err.String())
-		}
-	})
-
-	t.Run("RequestRefusedPlanInvalid", func(t *testing.T) {
-		d := newDevRun(t)
-		var word string
-		d.during = func(d *devRun, _ leaddaemon.ManagedConfig) {
-			d.c.mu.Lock()
-			gate := d.c.served[0]
-			d.c.mu.Unlock()
-			// A seat whose key is pinned is connected.
-			gate.Presence(seatgate.Peer{Fingerprint: runSeatPin}, true)
-			word = devWord(d.c.adminCall(t, leaddaemon.AdminDevRequestStart, leaddaemon.AdminDevRequestParams{Project: "alpha", Role: "lead"}, nil))
-		}
-		if code := d.run([]string{"run", "--managed", "/etc/managed.json"}); code != leaddaemon.ExitOK {
-			t.Fatalf("exit %d, stderr %q", code, d.err.String())
-		}
-		// The composed planner answers now: the rig's registry has no such lead.
-		if word != leaddaemon.AdminDevLeadUnknown {
-			t.Fatalf("request-start: %s\nlog:\n%s", word, d.c.text())
-		}
-		if strings.Contains(d.c.text()+d.err.String(), "start card") && strings.Contains(d.c.text()+d.err.String(), "raised") {
-			t.Fatalf("a card was raised:\n%s", d.c.text())
-		}
-	})
-
-	t.Run("RequestReachesThePlanner", func(t *testing.T) {
-		d := newDevRun(t)
-		var word string
-		d.during = func(d *devRun, _ leaddaemon.ManagedConfig) {
-			d.c.mu.Lock()
-			gate := d.c.served[0]
-			d.c.mu.Unlock()
-			gate.Presence(seatgate.Peer{Fingerprint: runSeatPin}, true)
-			word = devWord(d.c.adminCall(t, leaddaemon.AdminDevRequestStart, leaddaemon.AdminDevRequestParams{Project: "alpha", Role: "lead"}, nil))
-		}
-		if code := d.run([]string{"run", "--managed", "/etc/managed.json"}); code != leaddaemon.ExitOK {
-			t.Fatalf("exit %d, stderr %q", code, d.err.String())
-		}
-		// The planner ran and refused first, as its log line says; the word is
-		// its own, not the absent planner's plan-invalid, and no card was raised.
-		// Its first refusal comes before the reader, so no file of the layout's
-		// inputs folder was read.
-		log := d.c.text()
-		if word != leaddaemon.AdminDevLeadUnknown || !strings.Contains(log, "start plan of alpha/lead: refused lead-unknown") ||
-			strings.Contains(log, "inputs-") || strings.Contains(log, "start-facts") || strings.Contains(log, "raised") {
-			t.Fatalf("request-start: %s\nlog:\n%s", word, log)
-		}
-		if d.got.SandboxInputs != hostlayout.Current().SandboxInputs || d.got.Plan != nil {
-			t.Fatalf("the composition's folder is %q and its planner %v", d.got.SandboxInputs, d.got.Plan != nil)
-		}
-	})
 }

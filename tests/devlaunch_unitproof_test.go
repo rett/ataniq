@@ -299,6 +299,8 @@ func TestDevLaunchUnitProof(t *testing.T) {
 		{"RootNeverFollowsAccountLinks", devLaunchUnitProofSafeReads},
 		{"MissingEvidenceFails", devLaunchUnitProofMissingEvidence},
 		{"LabelsAreTheirOwn", devLaunchUnitProofLabels},
+		{"ResultsFolderOnlyIfThisRunMadeIt", devLaunchUnitProofResultsFolderOwn},
+		{"NonblockOfMissingFlagsIsUnknown", devLaunchUnitProofNonblockUnknown},
 	} {
 		t.Run(c.name, c.f)
 	}
@@ -1277,7 +1279,8 @@ func devLaunchUnitProofNeverTouches(t *testing.T) {
 }
 
 // devLaunchUnitProofSelfTestNames are the judgment cases the self-test names.
-var devLaunchUnitProofSelfTestNames = strings.Fields("tally-all-pass tally-missing-fails tally-duplicate-fails tally-skip-fails tally-unknown-fails show-transient-ok show-fragment-fails show-not-found-read jobs-waiting-read jobs-running-not-waiting marks-zero marks-two accounts-ok accounts-root-refused accounts-same-name-refused accounts-same-uid-refused accounts-missing-refused accounts-invoker-refused accounts-holder-in-workload-group-refused accounts-same-primary-group-refused managed-units-loaded-refused managed-units-none-ok ttynr-decodes-pts ttynr-zero-none unit-name-form unit-name-not-managed-prefix ptrace-two-refused-passes ptrace-three-passes ptrace-one-fails ptrace-opened-fails ptrace-unreadable-fails holder-end-stops-workload-passes holder-end-workload-still-active-fails holder-end-second-run-fails fdinfo-nonblock-read handoff-ok-passes handoff-stdin-not-socket-fails handoff-no-ready-fails handoff-short-fails handoff-two-fds-fails handoff-not-master-fails wstdio-passes wstdio-not-terminal-fails wstdio-other-slave-fails wstdio-wrong-uid-fails gate-connect-passes gate-connect-no-accept-fails gate-connect-same-netns-fails gate-connect-probe-line-recorded gate-peer-passes gate-peer-wrong-uid-fails gate-peer-wrong-gid-fails gate-peer-other-cgroup-fails gate-peer-one-task-elsewhere-fails gate-peer-no-tasks-fails gate-peer-no-pidfd-fails hook-group-passes hook-group-other-bits-fails hook-group-owner-workload-fails hook-group-wrong-group-fails hook-group-without-connect-fails gate-eof-passes gate-unclosed-fails gate-noise-fails ctty-given-up-passes ctty-never-had-passes ctty-had-not-given-up-fails ctty-sctty-refused-fails ctty-inside-not-slave-fails ctty-holder-owns-fails ctty-facts-missing-fails relay-cr-stripped relay-got-before-ready-fails relay-wrong-nonce-fails hangup-passes hangup-missing-fails hangup-before-close-fails")
+var devLaunchUnitProofSelfTestNames = strings.Fields("results-parent-ok results-parent-other-owner-refused results-parent-group-write-refused results-parent-other-write-refused results-parent-link-refused " +
+	"tally-all-pass tally-missing-fails tally-duplicate-fails tally-skip-fails tally-unknown-fails show-transient-ok show-fragment-fails show-not-found-read jobs-waiting-read jobs-running-not-waiting marks-zero marks-two accounts-ok accounts-root-refused accounts-same-name-refused accounts-same-uid-refused accounts-missing-refused accounts-invoker-refused accounts-holder-in-workload-group-refused accounts-same-primary-group-refused managed-units-loaded-refused managed-units-none-ok ttynr-decodes-pts ttynr-zero-none unit-name-form unit-name-not-managed-prefix ptrace-two-refused-passes ptrace-three-passes ptrace-one-fails ptrace-opened-fails ptrace-unreadable-fails holder-end-stops-workload-passes holder-end-workload-still-active-fails holder-end-second-run-fails fdinfo-nonblock-read handoff-ok-passes handoff-stdin-not-socket-fails handoff-no-ready-fails handoff-short-fails handoff-two-fds-fails handoff-not-master-fails wstdio-passes wstdio-not-terminal-fails wstdio-other-slave-fails wstdio-wrong-uid-fails gate-connect-passes gate-connect-no-accept-fails gate-connect-same-netns-fails gate-connect-probe-line-recorded gate-peer-passes gate-peer-wrong-uid-fails gate-peer-wrong-gid-fails gate-peer-other-cgroup-fails gate-peer-one-task-elsewhere-fails gate-peer-no-tasks-fails gate-peer-no-pidfd-fails hook-group-passes hook-group-other-bits-fails hook-group-owner-workload-fails hook-group-wrong-group-fails hook-group-without-connect-fails gate-eof-passes gate-unclosed-fails gate-noise-fails ctty-given-up-passes ctty-never-had-passes ctty-had-not-given-up-fails ctty-sctty-refused-fails ctty-inside-not-slave-fails ctty-holder-owns-fails ctty-facts-missing-fails relay-cr-stripped relay-got-before-ready-fails relay-wrong-nonce-fails hangup-passes hangup-missing-fails hangup-before-close-fails")
 
 func devLaunchUnitProofSelfTestNamesIt(t *testing.T) {
 	f := devLaunchUnitProofNew(t)
@@ -2130,5 +2133,146 @@ func devLaunchUnitProofAgentRule(t *testing.T) {
 				t.Errorf("%s: the line names %s", name, o)
 			}
 		}
+	}
+}
+
+// A results folder this run did not make is never written by cleanup. --run
+// holds the wanted name until its own mkdir has made the folder: a failure of
+// the run-folder block, or a signal, before that point runs cleanup, which
+// must not write into a folder another account made in the window after the
+// preflight looked (its report.txt and facts-step may be links). The test runs
+// the script's own do_run, prepare_run, failed, on_exit, cleanup, save_marks,
+// save_file and rep in a shell, with function stubs for what needs root or the
+// host (id, mktemp, chown, the host checks, the cases and safe_cat), and with
+// od (the call just after the preflight's look at the folder) making it, as the other account would, in the window.
+func devLaunchUnitProofResultsFolderOwn(t *testing.T) {
+	script := devLaunchUnitProofRead(t)
+	var defs []string
+	for _, n := range []string{"say", "refuse", "rep", "failed", "on_exit", "save_marks", "save_file", "cleanup", "trusted_results_dir", "results_parents_safe", "prepare_run", "do_run"} {
+		d := devLaunchUnitProofLine(script, n)
+		if d == "" {
+			d = devLaunchUnitProofFunc(script, n)
+		}
+		if d == "" {
+			t.Fatalf("the script has no function %s", n)
+		}
+		if n == "cleanup" {
+			// Only the run folder's name pattern is the test's: /run is root's.
+			if !strings.Contains(d, "case $RUN in /run/ataniq-unitproof.*)") {
+				t.Fatal("cleanup does not check the run folder's name as the test expects")
+			}
+			d = strings.Replace(d, "case $RUN in /run/ataniq-unitproof.*)", "case $RUN in */ataniq-unitproof.*)", 1)
+		}
+		defs = append(defs, d)
+	}
+	stubs := `id() { echo 0; }
+mktemp() { _m=$(command mktemp -d "$BASE/ataniq-unitproof.XXXXXX") && printf '%s\n' "$_m"; }
+chown() { return "$CHOWN_RC"; }
+check_python() { :; }
+check_probe() { :; }
+check_host() { :; }
+check_accounts() { :; }
+check_units() { :; }
+stat() {
+  [ "$#" = 4 ] && [ "$1" = -c ] && [ "$2" = '%u %A' ] && [ "$3" = -- ] || return 1
+  if [ "$4" = "$UNSAFE_PARENT" ]; then echo "$PARENT_STAT"; else echo '0 drwxr-xr-x'; fi
+}
+od() { if [ "$WINDOW" = 1 ]; then mkdir -p "${RES%/*}" && mkdir -m 0777 "$RES" && ln -s "$BASE/victim-report" "$RES/report.txt" && ln -s "$BASE/victim-facts" "$RES/facts-step"; fi; command od "$@"; }
+observe_host() { :; }
+run_cases() { :; }
+judge_tally() { echo tally; }
+safe_cat() { return 3; }
+HU=h WU=w HG=hg WG=wg UP_PY=x TOOLS='' LOG=/dev/null RUN=RUN SIG_RC=2 RESULTS=$RES
+do_run
+`
+	for _, c := range []struct {
+		name                     string
+		window, chownRC          string
+		wantRC                   int
+		wantOut                  string
+		wantReport               bool
+		unsafeParent, parentStat string
+	}{
+		{"the run-folder block fails after another account made the folder", "1", "1", 1, "failed: cannot make the run folder", false, "", ""},
+		{"the folder was made by another account in the window", "1", "0", 1, "failed: cannot make a new results folder", false, "", ""},
+		{"nobody else made it", "0", "0", 0, "", true, "", ""},
+		{"another account owns an ancestor", "0", "0", 2, "refused: results-parent", false, ".", "991 drwxr-xr-x"},
+		{"a group can write an ancestor", "0", "0", 2, "refused: results-parent", false, ".", "0 drwxrwxr-x"},
+		{"an ancestor is a link", "0", "0", 2, "refused: results-parent", false, ".", "0 lr-xr-xr-x"},
+		{"the newly created parent is unsafe", "0", "0", 1, "failed: unsafe results parent", false, "parent", "0 drwxr-xrwx"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			base := t.TempDir()
+			res := filepath.Join(base, "parent", "results")
+			victims := map[string]string{"victim-report": "precious report\n", "victim-facts": "precious facts\n"}
+			for n, v := range victims {
+				if err := os.WriteFile(filepath.Join(base, n), []byte(v), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command(testShPath, "-c", strings.Join(defs, "\n")+"\n"+stubs, filepath.Join(root(t), devLaunchUnitProofScript))
+			cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", "BASE=" + base, "RES=" + res, "WINDOW=" + c.window, "CHOWN_RC=" + c.chownRC}
+			if c.unsafeParent != "" {
+				cmd.Env = append(cmd.Env, "UNSAFE_PARENT="+filepath.Join(base, c.unsafeParent), "PARENT_STAT="+c.parentStat)
+			}
+			out, err := cmd.CombinedOutput()
+			got := 0
+			if exit, ok := err.(*exec.ExitError); ok {
+				got = exit.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got != c.wantRC || !strings.Contains(string(out), c.wantOut) {
+				t.Errorf("exit %d, output %q, want exit %d containing %q", got, out, c.wantRC, c.wantOut)
+			}
+			if c.unsafeParent != "" {
+				absent := res
+				if c.wantRC == 2 {
+					absent = filepath.Dir(res) // preflight must refuse before mkdir -p
+				}
+				if _, err := os.Lstat(absent); !os.IsNotExist(err) {
+					t.Errorf("unsafe parent: Lstat(%s) = %v, want nonexistent", absent, err)
+				}
+			}
+			for n, v := range victims {
+				if b, err := os.ReadFile(filepath.Join(base, n)); err != nil || string(b) != v {
+					t.Errorf("%s holds %q (%v) after the run, want %q: cleanup wrote through a link of a folder this run did not make", n, b, err, v)
+				}
+			}
+			if c.wantReport {
+				// The folder this run made is written, and private.
+				b, err := os.ReadFile(filepath.Join(res, "report.txt"))
+				if err != nil || !strings.Contains(string(b), "cleanup: ok") {
+					t.Errorf("the run's own results folder has report %q (%v), want a line cleanup: ok", b, err)
+				}
+				if fi, err := os.Stat(res); err != nil || fi.Mode().Perm() != 0o700 {
+					t.Errorf("the results folder is %v (%v), want 0700", fi, err)
+				}
+			}
+		})
+	}
+}
+
+// nonblock_of is an observation of a flags word the holder wrote: yes or no
+// only for octal digits that were read. An empty or missing word (a facts file
+// that has the key and no value, or no flags line at all) was never read, so
+// it is unknown, as any other non-octal word is: missing evidence never passes.
+func devLaunchUnitProofNonblockUnknown(t *testing.T) {
+	out := devLaunchUnitProofShell(t, t.TempDir(), []string{"say", "nonblock_of", "fdinfo_flags", "fv", "tok", "fd_mode_holder"}, `for w in '' 0104002 0100002 0 8 +1; do printf '[%s]=%s\n' "$w" "$(nonblock_of "$w")"; done
+printf '[no flags line]=%s\n' "$(nonblock_of "$(fdinfo_flags 'pos: 0')")"
+HF='stdin-flags
+handoff ready flags='
+fd_mode_holder
+HF='handoff ready'
+fd_mode_holder
+HF='stdin-flags 0104002
+handoff ready flags=0100002'
+fd_mode_holder`)
+	want := "[]=unknown\n[0104002]=yes\n[0100002]=no\n[0]=no\n[8]=unknown\n[+1]=unknown\n[no flags line]=unknown\n" +
+		"holder-stdin= nonblock=unknown master= nonblock=unknown\n" +
+		"holder-stdin= nonblock=unknown master= nonblock=unknown\n" +
+		"holder-stdin=0104002 nonblock=yes master=0100002 nonblock=no\n"
+	if out != want {
+		t.Errorf("nonblock_of and fd_mode_holder:\n%s\nwant:\n%s", out, want)
 	}
 }

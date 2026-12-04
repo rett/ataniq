@@ -58,6 +58,27 @@ func sample(kind Kind, n uint64) Record {
 		r.Issuer, r.ClientID, r.ConnHash, r.RequestID = "instance", "desk:owner", hex64a, "req-1"
 		r.WindowEpoch, r.Target, r.LaunchID, r.Reason = 3, "lead-a", "L1", "console"
 	}
+	switch kind {
+	case KindRequested:
+		r.RequestID = hex32a
+		r.Target, r.LaunchID, r.Reason = "", "", "renew"
+		r.Targets, r.Ops = []TargetLaunch{{"lead-a", "L1"}}, []Op{OpStop, OpStart}
+		r.ShortCodeDigest, r.NonceDigest, r.CardDigest = hex64a, hex64b, hex64b
+		r.IdleLimit, r.AbsoluteLimit, r.RequestTTL = time.Minute, time.Hour, time.Minute
+	case KindOpened, KindRenewed, KindDenied:
+		r.RequestID = hex32a
+		r.Target, r.LaunchID, r.Reason = "", "", ""
+		if kind == KindRenewed {
+			r.Reason = "2"
+		}
+		r.DecisionDigest, r.AssertionDigest, r.SeatKeyID = hex64a, hex64b, hex32a[:16]
+	case KindLocked, KindClosed:
+		r.RequestID = hex32a
+		r.Target, r.LaunchID, r.Actor = "", "", "console"
+		if kind == KindLocked {
+			r.Reason = "lock"
+		}
+	}
 	return r
 }
 

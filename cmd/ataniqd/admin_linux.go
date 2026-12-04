@@ -342,9 +342,6 @@ func adminWhy(word string) (string, bool) {
 	if why, ok := adminExplain[word]; ok {
 		return why, true
 	}
-	if why := devAdminExplain(word); why != "" {
-		return why, true
-	}
 	return "", false
 }
 

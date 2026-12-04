@@ -1,6 +1,8 @@
 package deskcontrol
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"slices"
 	"strconv"
 	"time"
@@ -120,18 +122,36 @@ func (d *Desk) newRequest(kind RequestKind, ps *principal, conn ConnID, nonce st
 		return nil, err
 	}
 	now := d.now()
+	absolute := now.Add(d.lim.AbsoluteTimeout)
+	// Add keeps the monotonic reading while rounding down to the card's second.
+	absolute = absolute.Add(-time.Duration(absolute.Nanosecond()))
 	return &request{
 		id: RequestID(id), kind: kind, conn: conn, nonce: nonce, code: code,
 		targets: slices.Clone(refs), ops: slices.Clone(ops), epoch: epoch,
 		requested: now, expires: now.Add(d.lim.RequestTTL),
+		absolute: absolute, closesBy: absolute.Round(0),
 	}, nil
 }
 
-// raise replaces the pending request of ps with r and tells the sink.
-func (d *Desk) raise(ps *principal, r *request) {
+func digestText(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// raise replaces the pending request and records its immutable scope.
+func (d *Desk) raise(ps *principal, r *request, prepare func(RequestInfo) string) {
 	d.withdraw(ps, "replaced")
 	ps.pending = r
-	d.emit(Event{Kind: EventRequested, Principal: ps.p, Conn: r.conn, Request: r.id, Epoch: r.epoch, Reason: string(r.kind)})
+	ps.requests = append(ps.requests, r.requested)
+	audit := &RequestAudit{
+		Targets: slices.Clone(r.targets), Ops: slices.Clone(r.ops), NonceDigest: digestText(r.nonce), ShortCodeDigest: digestText(r.code),
+		IdleLimit: d.lim.IdleTimeout, AbsoluteLimit: d.lim.AbsoluteTimeout, RequestTTL: d.lim.RequestTTL,
+	}
+	if prepare != nil {
+		info := d.info(ps, r)
+		d.post(func() { audit.CardDigest = prepare(*info) })
+	}
+	d.emit(Event{Kind: EventRequested, WindowRequest: audit, Principal: ps.p, Conn: r.conn, Request: r.id, Epoch: r.epoch, Reason: string(r.kind)})
 }
 
 // Request takes "window.request" from the live control connection conn of p.
@@ -145,6 +165,13 @@ func (d *Desk) raise(ps *principal, r *request) {
 // withdrawn: one request is outstanding per principal. The returned
 // [RequestInfo] holds the request ID, the code and when it expires.
 func (d *Desk) Request(p Principal, conn ConnID, req WindowRequest) (RequestInfo, error) {
+	return d.RequestWithCard(p, conn, req, nil)
+}
+
+// RequestWithCard prepares the managed card outside the mutex, before the
+// request reaches the journal. prepare returns the canonical card digest or
+// an empty string if preparation failed. It must not publish the card.
+func (d *Desk) RequestWithCard(p Principal, conn ConnID, req WindowRequest, prepare func(RequestInfo) string) (RequestInfo, error) {
 	ops, ok := d.normOps(req.Ops)
 	if !ok || !validNonce(req.Nonce) || !d.validTargets(req.Targets) {
 		return RequestInfo{}, ErrBadRequest
@@ -162,9 +189,7 @@ func (d *Desk) Request(p Principal, conn ConnID, req WindowRequest) (RequestInfo
 	case ps.window != nil:
 		return RequestInfo{}, ErrWindowOpen
 	}
-	now := d.now()
-	ps.requests = pruneBefore(ps.requests, now.Add(-time.Hour))
-	if len(ps.requests) >= d.lim.RequestsPerHour {
+	if d.windowRateLimited(ps) {
 		return RequestInfo{}, ErrRate
 	}
 	if !d.current(p, req.Targets) {
@@ -174,8 +199,7 @@ func (d *Desk) Request(p Principal, conn ConnID, req WindowRequest) (RequestInfo
 	if err != nil {
 		return RequestInfo{}, err
 	}
-	ps.requests = append(ps.requests, now)
-	d.raise(ps, r)
+	d.raise(ps, r, prepare)
 	return *d.info(ps, r), nil
 }
 
@@ -202,15 +226,29 @@ func pruneBefore(ts []time.Time, cut time.Time) []time.Time {
 // the seat's assertion and credential; this is the daemon's recheck at
 // commit. A decision is void, with no effect at all, when this process does
 // not know the request (it never did, it was withdrawn or replaced, or the
-// process restarted since), the request expired, its connection is not the
-// live control connection, the principal is
-// locked, a target is gone or at another launch, or (for a renewal) the
-// window it was bound to is not the current one or holds a kept target at
-// another launch than the renewal names. Otherwise a denial drops the
-// request, and an approval opens the window, or replaces the open one with a
+// process restarted since) or the request expired. A denial records the
+// decision and drops the pending request. Approval requires a live control
+// connection, an unlocked principal and current target launches. Before
+// approving a renewal, Decide also checks that the predecessor is still
+// current, remains within its deadlines after the directory read and holds
+// every requested target at its named launch.
+// An approval opens the window or replaces it with a
 // new window epoch and fresh deadlines, on the same connection; at a renewal
 // the sends queued under the old epoch become held (window-renewed).
 func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
+	return d.decide(id, approve, DecisionEvidence{})
+}
+
+// DecideVerified commits a seat decision with its verified evidence.
+func (d *Desk) DecideVerified(id RequestID, approve bool, ev DecisionEvidence) (Outcome, error) {
+	if !validDigest(ev.DecisionDigest) || !validDigest(ev.AssertionDigest) || len(ev.SeatKeyID) != 16 ||
+		!validNonce(ev.SeatKeyID) {
+		return Outcome{}, ErrBadRequest
+	}
+	return d.decide(id, approve, ev)
+}
+
+func (d *Desk) decide(id RequestID, approve bool, evidence DecisionEvidence) (Outcome, error) {
 	d.lock()
 	defer d.unlock()
 	var ps *principal
@@ -234,7 +272,9 @@ func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 	}
 	if !approve {
 		ps.pending = nil
-		d.emit(Event{Kind: EventDenied, Principal: ps.p, Conn: r.conn, Request: r.id, Epoch: r.epoch})
+		if err := d.commitDecision(Event{Kind: EventDenied, Principal: ps.p, Conn: r.conn, Request: r.id, Epoch: r.epoch, Decision: evidence}); err != nil {
+			return Outcome{}, err
+		}
 		return Outcome{Kind: r.kind}, nil
 	}
 	fail := func(why VoidReason) (Outcome, error) {
@@ -250,21 +290,22 @@ func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 		return fail(VoidTarget)
 	}
 	now := d.now()
-	w := &window{
-		conn: r.conn, targets: slices.Clone(r.targets), ops: slices.Clone(r.ops), opened: now,
-		idle: now.Add(d.lim.IdleTimeout), absolute: now.Add(d.lim.AbsoluteTimeout),
+	if !now.Before(r.absolute) || !now.Before(r.closesBy) || !now.Before(r.expires) {
+		return fail(VoidExpired)
 	}
+	w := &window{
+		request: r.id, conn: r.conn, targets: slices.Clone(r.targets), ops: slices.Clone(r.ops), opened: now,
+		idle: now.Add(d.lim.IdleTimeout), absolute: r.absolute, closesBy: r.closesBy,
+	}
+	ev := Event{Kind: EventOpened, Principal: ps.p, Conn: w.conn, Request: r.id, Epoch: ps.epoch + 1, Decision: evidence}
 	switch r.kind {
 	case KindWindow:
 		if ps.window != nil {
 			return fail(VoidWindow)
 		}
-		ps.pending = nil
-		ps.epoch++
-		w.epoch = ps.epoch
-		ps.window = w
-		d.emit(Event{Kind: EventOpened, Principal: ps.p, Conn: w.conn, Request: r.id, Epoch: w.epoch})
 	case KindRenew:
+		// The predecessor must still be live after the directory read.
+		d.expireAt(ps, now)
 		old := ps.window
 		if old == nil || old.epoch != r.epoch || old.conn != r.conn {
 			return fail(VoidWindow)
@@ -273,18 +314,22 @@ func (d *Desk) Decide(id RequestID, approve bool) (Outcome, error) {
 		// A target the window holds stays at the launch the window holds it
 		// at; the directory alone is not enough.
 		for _, t := range r.targets {
-			if held := old.holds(t.Target); held != nil && held.Launch != t.Launch {
+			if held := old.holds(t.Target); held == nil || held.Launch != t.Launch {
 				return fail(VoidTarget)
 			}
 		}
-		ps.pending = nil
-		ps.epoch++
-		w.epoch = ps.epoch
-		ps.window = w
+		ev.Kind, ev.Reason = EventRenewed, strconv.FormatUint(old.epoch, 10)
+	}
+	ps.pending = nil
+	if err := d.commitDecision(ev); err != nil {
+		return Outcome{}, err
+	}
+	if old := ps.window; old != nil {
 		ps.ended.put(old.epoch, HoldWindowRenewed)
 		d.hold(ps.p, old.epoch, "", HoldWindowRenewed)
-		d.emit(Event{Kind: EventRenewed, Principal: ps.p, Conn: w.conn, Request: r.id, Epoch: w.epoch, Reason: strconv.FormatUint(old.epoch, 10)})
 	}
+	ps.epoch, w.epoch = ev.Epoch, ev.Epoch
+	ps.window = w
 	return Outcome{Kind: r.kind, Approved: true, Window: d.snapshot(ps)}, nil
 }
 
@@ -330,12 +375,12 @@ func (d *Desk) Authorize(p Principal, conn ConnID, ref TargetRef, op Op) (Author
 }
 
 // live returns the window an authorization still stands under, or nil.
-func (d *Desk) live(a Authorization) (*principal, *window) {
+func (d *Desk) live(a Authorization, now time.Time) (*principal, *window) {
 	ps := d.pr[a.Principal]
 	if ps == nil {
 		return nil, nil
 	}
-	d.expire(ps)
+	d.expireAt(ps, now)
 	if w := ps.window; w != nil && w.epoch == a.Epoch && w.conn == a.Conn {
 		return ps, w
 	}
@@ -352,11 +397,12 @@ func (d *Desk) live(a Authorization) (*principal, *window) {
 func (d *Desk) Effected(a Authorization) error {
 	d.lock()
 	defer d.unlock()
-	_, w := d.live(a)
+	now := d.now()
+	_, w := d.live(a, now)
 	if w == nil {
 		return ErrNoWindow
 	}
-	w.idle = d.now().Add(d.lim.IdleTimeout)
+	w.idle = now.Add(d.lim.IdleTimeout)
 	w.effects++
 	return nil
 }

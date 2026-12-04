@@ -3,6 +3,8 @@
 package launcher
 
 import (
+	"context"
+
 	"ataniq/internal/activation"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/launcher/brokerwire"
@@ -17,19 +19,29 @@ import (
 type usesStore struct{}
 
 // openUses opens nothing: a release launcher keeps no waiver-uses record.
-func openUses(*Config) (*usesStore, error) { return nil, nil }
+func openUses(*Config, *consumedStore) (*usesStore, error) { return nil, nil }
 
 // Close releases nothing.
 func (*usesStore) Close() {}
+
+func (*usesStore) checkpointDue() {}
 
 // note records nothing.
 func (*usesStore) note(*reqCtx, byte, brokerwire.Request, *brokerwire.OK, *Refusal) {}
 
 // check refuses nothing: a release launcher has no per-start marker check and no
 // clock rule of its own.
-func (*usesStore) check(*reqCtx) *Refusal { return nil }
+func (*usesStore) check(*reqCtx, *activation.Verified) *Refusal { return nil }
+
+func (*usesStore) deadlinePassed(*activation.Verified) bool { return false }
 
 // beforeStart records nothing and refuses nothing.
 func (*usesStore) beforeStart(*reqCtx, launchrec.Verified, *activation.Verified) *Refusal {
 	return nil
 }
+
+func (*Server) watchDevExpiry(context.Context) func() { return func() {} }
+
+func (*usesStore) expiryTerms(byte, string, string) map[*obs]bool { return nil }
+
+func operationKind(kind byte) byte { return kind }

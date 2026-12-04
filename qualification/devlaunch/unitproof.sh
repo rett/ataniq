@@ -152,7 +152,7 @@ valid_abs() {
   case $1 in / | *//* | */ | */./* | */../* | */. | */.. | *[!A-Za-z0-9_./-]*) return 1 ;; esac
 }
 
-MODE='' HU='' WU='' RESULTS='' TREE=''
+MODE='' HU='' WU='' RESULTS='' RESULTS_WANT='' TREE=''
 S_RUN='' S_RUNID='' S_HU='' S_WU='' S_NONCE=''
 if [ "${1:-}" = --rehearse-step ]; then
   # The internal step: five positional words and no option.
@@ -867,7 +867,7 @@ swapl() { printf '%s\n' "$1" | awk -v p="$2" -v l="$3" 'index($0, p) == 1 { if (
 # yes when the octal flags have O_NONBLOCK.
 fdinfo_flags() { printf '%s\n' "$1" | awk '$1 == "flags:" { print $2; exit }'; }
 nonblock_of() {
-  case $1 in *[!0-7]*) say unknown; return 0 ;; esac # the holder wrote it: octal digits only, never arithmetic on other bytes
+  case $1 in '' | *[!0-7]*) say unknown; return 0 ;; esac # the holder wrote it: octal digits only (an empty word was never read), never arithmetic on other bytes
   if [ $((0$1 & 04000)) -ne 0 ]; then say yes; else say no; fi
 }
 # fd_mode_holder, fd_mode_workload: the modes of the descriptors, from HF, WF.
@@ -1687,6 +1687,12 @@ st() {
 }
 
 selftest_judgments() {
+  # Results ancestors, as reported by stat without following links.
+  st results-parent-ok 0 "$(trusted_results_dir '0 drwxr-xr-x'; echo $?)"
+  st results-parent-other-owner-refused 1 "$(trusted_results_dir '991 drwxr-xr-x'; echo $?)"
+  st results-parent-group-write-refused 1 "$(trusted_results_dir '0 drwxrwxr-x'; echo $?)"
+  st results-parent-other-write-refused 1 "$(trusted_results_dir '0 drwxr-xrwx'; echo $?)"
+  st results-parent-link-refused 1 "$(trusted_results_dir '0 lrwxr-xr-x'; echo $?)"
   # The tally.
   _p='aa bb cc'
   st tally-all-pass 'unitproof: ok, 3 cases' "$(judge_tally "$_p" 'aa:pass bb:pass cc:pass')"
@@ -1935,6 +1941,7 @@ selftest_missing() {
   st listen-no-colon no "$(listen_ok 12 && echo ok || echo no)"
   st safe-cat-separator-name 1 "$(PYTHON3=/bin/true safe_cat "$RUN/marks-h/x${US}0" >/dev/null 2>&1; echo $?)"
   st nonblock-not-octal unknown "$(nonblock_of '+PPID[0]')"
+  st nonblock-empty unknown "$(nonblock_of '')"
   AF='' HF=''
   st hangup-empty-fails "fail $_fmiss" "$(judge_hangup)"
   sample_rehearsal
@@ -2035,6 +2042,26 @@ check_units() {
   esac
 }
 
+# trusted_results_dir "UID MODE": a directory owned by root, with neither
+# the group nor the other write bit. %A includes the file type.
+trusted_results_dir() {
+  case $1 in '0 d'????-??-?) return 0 ;; *) return 1 ;; esac
+}
+
+# Check from / down to the parent of the clean absolute results path. Only
+# preflight allows missing components, which mkdir -p will create.
+results_parents_safe() {
+  _dir=/ _rest=${1#/}
+  while :; do
+    if [ "$2" = preflight ] && [ ! -e "$_dir" ] && [ ! -L "$_dir" ]; then return 0; fi
+    _meta=$(stat -c '%u %A' -- "$_dir") && trusted_results_dir "$_meta" || return 1
+    case $_rest in
+      */*) _dir=${_dir%/}/${_rest%%/*}; _rest=${_rest#*/} ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
 # preflight_plan: what --run refuses, in its order, for --dry.
 preflight_plan() {
   say "step preflight: refuse, before any unit or file is made, unless:" \
@@ -2045,7 +2072,7 @@ preflight_plan() {
     "    no production marker is found (the list of CheckHost) and $L_CONFIG exists" \
     "    the two accounts are judged: they exist, are not root or the invoking user, differ by name, uid and primary group, and the holder is not in the workload's group" \
     "    $(cmdline systemctl list-units --all --plain --no-legend "$K_PREFIX-*") and $(cmdline systemctl list-units --all --plain --no-legend "$L_UNIT_PREFIX*") answer and list no unit (else refused: manager, when either call fails; refused: busy; refused: managed-units-loaded)" \
-    "    the results folder does not exist yet"
+    "    the results folder does not exist yet and every existing ancestor is a directory owned by root with no group or other write bit (links are refused)"
 }
 
 # prepare_run: the run folder and the results folder.
@@ -2058,7 +2085,7 @@ prepare_run() {
       "    write: RUN/units (empty): the names this run starts, one per line" \
       "    write RUN/up.py (UP_PY, root 0644)    (the helper program, never printed)" \
       "    run: cp -- $ME RUN/unitproof.sh    (root 0500: the copy the step runs)" \
-      "    run: mkdir -p -- PARENT-OF-RESULTS; mkdir -m 0700 -- RESULTS    (a new folder, default /root/devlaunch-unitproof/RUNID, kept; an existing one fails the run)"
+      "    run: mkdir -p -- PARENT-OF-RESULTS, recheck every ancestor, then mkdir -m 0700 -- RESULTS    (a new folder, default /root/devlaunch-unitproof/RUNID, kept; an existing one fails the run)"
     return 0
   fi
   RUN=$(mktemp -d /run/ataniq-unitproof.XXXXXX) || refuse run-folder "cannot make the run folder"
@@ -2068,8 +2095,14 @@ prepare_run() {
     chown "$HU:$HG" "$RUN/marks-h" && chown "$WU:$WG" "$RUN/marks-w" && : >"$RUN/units" &&
     printf '%s\n' "$UP_PY" >"$RUN/up.py" && chmod 0644 "$RUN/up.py" &&
     cp -- "$0" "$RUN/unitproof.sh" && chmod 0500 "$RUN/unitproof.sh"; } || failed "cannot make the run folder"
-  _rp=${RESULTS%/*}
-  { [ -z "$_rp" ] || mkdir -p -- "$_rp"; } && mkdir -m 0700 -- "$RESULTS" && [ ! -L "$RESULTS" ] || { RESULTS=''; failed "cannot make a new results folder"; }
+  # RESULTS stays empty until the mkdir below has made the folder: cleanup, on
+  # a failure or a signal before that point, writes nothing into a folder this
+  # run did not make (one another account made after the preflight looked).
+  _rp=${RESULTS_WANT%/*}
+  [ -z "$_rp" ] || mkdir -p -- "$_rp" || failed "cannot make the results parent"
+  results_parents_safe "$RESULTS_WANT" created || failed "unsafe results parent: ${_rp:-/}"
+  mkdir -m 0700 -- "$RESULTS_WANT" && [ ! -L "$RESULTS_WANT" ] || failed "cannot make a new results folder"
+  RESULTS=$RESULTS_WANT
   LOG=$RESULTS/commands.log
 }
 failed() { say "failed: $*"; exit 1; }
@@ -2168,7 +2201,7 @@ do_run() {
   export PATH
   [ "$(id -u)" = 0 ] || refuse not-root "--run is the lead's to run, as root, on the scratch machine only; any other agent runs only --dry or --self-test"
   RUNID=$(date -u +%Y%m%d%H%M%S) DRY=0
-  RESULTS=${RESULTS:-/root/devlaunch-unitproof/$RUNID}
+  RESULTS_WANT=${RESULTS:-/root/devlaunch-unitproof/$RUNID} RESULTS='' # prepare_run sets RESULTS once it has made the folder
   for _t in $TOOLS; do command -v "$_t" >/dev/null 2>&1 || refuse missing "$_t"; done
   check_python
   check_probe
@@ -2176,7 +2209,8 @@ do_run() {
   check_host
   check_accounts
   check_units
-  [ ! -e "$RESULTS" ] && [ ! -L "$RESULTS" ] || refuse results-exists "$RESULTS"
+  results_parents_safe "$RESULTS_WANT" preflight || refuse results-parent "$RESULTS_WANT"
+  [ ! -e "$RESULTS_WANT" ] && [ ! -L "$RESULTS_WANT" ] || refuse results-exists "$RESULTS_WANT"
   NONCE=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
   prepare_run
   rep "unitproof: run $RUNID"

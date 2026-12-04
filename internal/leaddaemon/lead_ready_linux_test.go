@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ataniq/internal/clientapi"
@@ -949,9 +950,28 @@ func TestLeadReadyObserversAreJoinedAndNoneStartsAfter(t *testing.T) {
 // observer: the observer of epoch 2 is neither cancelled nor replaced. An
 // observer of the same or a later epoch still replaces one.
 func TestLeadReadyStaleObserverDoesNotReplaceALaterEpochs(t *testing.T) {
+	synctest.Test(t, checkStaleReadyObserver)
+}
+
+func checkStaleReadyObserver(t *testing.T) {
 	m, lr, epoch := barePromote(t)
-	m.readyWithin, m.readyBackoff = time.Minute, 10*time.Millisecond
-	newFakeHolder(t, lr.in.ext.holderDir, silent)
+	// Let the new observer find the same epoch in the registry. An observer
+	// registered against an older fixture entry correctly exits on its first read.
+	if _, err := m.reg.SetState(lr.role, leadregistry.StateChange{Epoch: epoch, State: leadregistry.StateStopped,
+		Evidence: leadregistry.EvidenceObservation, Reason: leadregistry.Reason{Code: "test-stop"}, Proof: "stopped"}); err != nil {
+		t.Fatal(err)
+	}
+	next, err := m.reg.BeginLaunchWith(lr.role, leadregistry.LaunchOptions{BootIdentity: "boot"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.reg.RecordOutcome(lr.role, next.ID, next.Epoch, leadregistry.OutcomeLaunched,
+		leadregistry.UnitEvidence{InvocationID: "next", ControlGroupPath: "/cg/alpha", ControlGroupID: "2", BootID: "boot"}); err != nil {
+		t.Fatal(err)
+	}
+	if !m.promote(lr, next.Epoch) {
+		t.Fatal("could not mark the new epoch ready")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m.startObservers(ctx)
@@ -965,7 +985,7 @@ func TestLeadReadyStaleObserverDoesNotReplaceALaterEpochs(t *testing.T) {
 	// in the role's place with a context of its own.
 	laterCtx, laterCancel := context.WithCancel(ctx)
 	defer laterCancel()
-	later := &readyObserver{gen: 1000, epoch: epoch + 1, cancel: laterCancel}
+	later := &readyObserver{gen: 1000, epoch: next.Epoch, cancel: laterCancel}
 	m.ready.mu.Lock()
 	m.ready.byRole[lr.role] = later
 	m.ready.mu.Unlock()
@@ -977,8 +997,9 @@ func TestLeadReadyStaleObserverDoesNotReplaceALaterEpochs(t *testing.T) {
 		t.Fatalf("log:\n%s", m.d.log.(*syncBuffer).String())
 	}
 	// An observer of the later epoch itself replaces it.
-	m.observeReady(lr, epoch+1)
-	if cur := current(); cur == later || cur == nil || cur.epoch != epoch+1 || laterCtx.Err() == nil {
+	m.observeReady(lr, next.Epoch)
+	synctest.Wait()
+	if cur := current(); cur == later || cur == nil || cur.epoch != next.Epoch || laterCtx.Err() == nil {
 		t.Fatal("the registration of the same epoch did not replace the observer")
 	}
 }
