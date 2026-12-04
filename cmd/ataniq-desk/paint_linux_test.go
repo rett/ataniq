@@ -76,6 +76,13 @@ type armedDeskPTY struct {
 
 func newArmedDeskPTY(t *testing.T) *armedDeskPTY {
 	t.Helper()
+	d := newDeskPTY(t)
+	advanceAndArm(t, &d.terminal, d.advance)(promptDwell)
+	return d
+}
+
+func newDeskPTY(t *testing.T) *armedDeskPTY {
+	t.Helper()
 	master, input := openPty(t)
 	_, output := openPty(t)
 	restore, err := makeRaw(input)
@@ -101,7 +108,6 @@ func newArmedDeskPTY(t *testing.T) *armedDeskPTY {
 	t.Cleanup(func() { close(end); <-d.done })
 	updates <- d.prompt
 	synctest.Wait()
-	advanceAndArm(t, &d.terminal, d.advance)(promptDwell)
 	return d
 }
 
@@ -189,6 +195,43 @@ func TestDeskRowsOnlyAcrossRead(t *testing.T) {
 		if msg := d.readAcrossResize(t, "y", 9, 80); msg.err != nil || len(msg.data) != 0 {
 			t.Fatalf("rows changed across read: key %q, error %v", msg.data, msg.err)
 		}
+	})
+}
+
+func TestDeskResizeReadDuringInitialDwell(t *testing.T) {
+	for _, key := range []string{"n", "q"} {
+		t.Run(key, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newDeskPTY(t)
+				d.advance(promptDwell - time.Millisecond)
+				msg := d.readAcrossResize(t, key, 8, 100)
+				if msg.err != nil || len(msg.data) != 0 || !d.prompt.promptLive() {
+					t.Fatalf("initial dwell: key %q, error %v, live %v", msg.data, msg.err, d.prompt.promptLive())
+				}
+				d.keys <- msg
+				synctest.Wait()
+				p := d.terminal.prompt
+				remaining, _, err := d.terminal.checkDwell()
+				if p.generation != d.prompt.generation || p.cols != 100 || p.resize == 0 ||
+					!d.prompt.promptLive() || d.terminal.cancellable || remaining != promptDwell || err != nil {
+					t.Fatalf("refit during initial dwell: prompt %+v, remaining %v, error %v", p, remaining, err)
+				}
+			})
+		})
+	}
+	t.Run("clipped quit", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			d := newDeskPTY(t)
+			msg := d.readAcrossResize(t, "q", 8, 30)
+			if msg.err != nil || len(msg.data) != 0 || d.prompt.promptLive() {
+				t.Fatalf("clipped during initial dwell: key %q, error %v, live %v", msg.data, msg.err, d.prompt.promptLive())
+			}
+			d.keys <- msg
+			synctest.Wait()
+			if d.terminal.prompt.generation != nil {
+				t.Fatal("clipped quit left the cancelled prompt painted")
+			}
+		})
 	})
 }
 

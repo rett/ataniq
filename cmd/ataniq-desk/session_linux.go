@@ -130,12 +130,14 @@ func (t *deskTerminal) readInput(buf []byte) ([]byte, int, error) {
 	afterMatch, afterFit := p.sampleOutput()
 	if n > 0 && (!beforeMatch || !afterMatch) {
 		t.resize.Add(1)
-		// Drop the crossed y. Keep its prompt for a fresh dwell only if
-		// it fit at both samples. Other input still cancels its owner.
-		if !p.fits || !beforeFit || !afterFit || len(key) != 1 || key[0] != 'y' {
+		// Clipping dismisses the prompt even during its initial dwell.
+		// While it still fits, cancellation starts only after that dwell.
+		initialDwell := !t.dwellUntil.IsZero() && !t.cancellable
+		yes := len(key) == 1 && key[0] == 'y'
+		if !p.fits || !beforeFit || !afterFit || (!initialDwell && !yes) {
 			p.generation.cancelled.Store(true)
 		}
-		if !isQuit(key) {
+		if initialDwell || !isQuit(key) {
 			return nil, 0, nil
 		}
 	}
