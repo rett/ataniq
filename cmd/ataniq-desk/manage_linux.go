@@ -191,7 +191,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 					if err == nil {
 						if !shown.generation.cancelled.Load() && s.canSubmit(prompt) {
 							verified := s
-							verified.submitting = make(chan struct{})
+							verified.submitting = make(chan uint64, 1)
 							if !publish(call, updates, &verified) {
 								cancel()
 								return call.Err()
@@ -199,7 +199,10 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 							// The completed paint synchronizes with every input
 							// read for the old prompt, including queued cancellations.
 							select {
-							case <-verified.submitting:
+							case resize := <-verified.submitting:
+								if resize != k.resize {
+									shown.generation.cancelled.Store(true)
+								}
 							case <-call.Done():
 								cancel()
 								return call.Err()

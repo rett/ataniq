@@ -415,9 +415,10 @@ func TestDeskPaintAfterStalePoll(t *testing.T) {
 func TestDeskVerifiedPaintAcknowledgement(t *testing.T) {
 	master, tty := openPty(t)
 	newSink(master)
-	var terminal deskTerminal
+	ticks := make(chan time.Time)
+	terminal := deskTerminal{ticks: ticks}
 	terminal.keyboard(tty)
-	submitting := make(chan struct{})
+	submitting := make(chan uint64, 1)
 	var inspecting, observed atomic.Bool
 	queued := terminal.queued
 	terminal.queued = func() (int, error) {
@@ -437,10 +438,10 @@ func TestDeskVerifiedPaintAcknowledgement(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- terminal.loop(tty, sigs, nil, updates, nil, end) }()
 	defer func() { close(end); <-done }()
-	sigs <- syscall.SIGWINCH
+	ticks <- time.Now()
 	inspecting.Store(true)
 	updates <- &deskScreen{submitting: submitting}
-	sigs <- syscall.SIGWINCH
+	ticks <- time.Now()
 	if !observed.Load() {
 		t.Fatal("verified screen skipped publication")
 	}
@@ -698,7 +699,7 @@ func TestDeskPaintUnderContinuousInput(t *testing.T) {
 	if !incoming.generation.cancelled.Load() {
 		t.Error("unfinished paint retained the incoming confirmation")
 	}
-	verified := &deskScreen{submitting: make(chan struct{})}
+	verified := &deskScreen{submitting: make(chan uint64, 1)}
 	updates <- verified
 	select {
 	case sigs <- syscall.SIGTERM:

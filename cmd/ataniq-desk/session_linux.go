@@ -366,12 +366,13 @@ type deskScreen struct {
 	deskState
 	view       *View
 	waiting    string
-	submitting chan struct{} // closed after painting the refreshed screen and retiring its predecessor
+	submitting chan uint64 // receives the resize revision after the verified paint and flush
 }
 type deskKey struct {
 	screen     *deskScreen
 	key        byte
 	rows, cols int
+	resize     uint64
 }
 
 func deskFrameFits(rows, cols int) bool { return rows >= 8 && cols >= 24 }
@@ -538,8 +539,20 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	}
 	outputFD := out.Fd()
 	var resize uint64
+	// A resize may be ready alongside a key or the verified screen.
+	pendingSignal := func() (os.Signal, bool) {
+		select {
+		case sig := <-sigs:
+			return sig, true
+		default:
+			return nil, false
+		}
+	}
 	for {
 		rows, cols, known := t.size(outputFD)
+		if paintedPrompt.generation != nil && (!known || rows != paintedPrompt.rows || cols != paintedPrompt.cols) {
+			resize++
+		}
 		now := time.Now()
 		if s.promptLive() && (!known || !deskFrameFits(rows, cols) || !s.viewAt(now).Ops.has(s.confirm.Op)) {
 			// This frame cannot show the prompt. Dismiss it at paint time.
@@ -556,7 +569,13 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			switch err := t.publishPaint(prompt); err {
 			case nil:
 				if painted != s && s.submitting != nil {
-					close(s.submitting)
+					if sig, pending := pendingSignal(); pending {
+						if sig != syscall.SIGWINCH {
+							return nil
+						}
+						resize++
+					}
+					s.submitting <- resize
 				}
 				painted, paintedPrompt = s, prompt
 			case errInputBusy:
@@ -605,14 +624,12 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if key == 'y' {
 				// Both channels may have been ready. A pending resize
 				// retires this paint even if the dimensions match again.
-				select {
-				case sig := <-sigs:
+				if sig, pending := pendingSignal(); pending {
 					if sig != syscall.SIGWINCH {
 						return nil
 					}
 					resize++
 					continue
-				default:
 				}
 				if !known || !prompt.fits || rows != prompt.rows || cols != prompt.cols {
 					key = 0
@@ -624,7 +641,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			}
 			if deskFrameFits(rows, cols) {
 				select {
-				case actions <- deskKey{s, key, rows, cols}:
+				case actions <- deskKey{s, key, rows, cols, prompt.resize}:
 				default:
 				}
 			}

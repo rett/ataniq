@@ -286,7 +286,7 @@ func TestDeskSupersededPromptKey(t *testing.T) {
 		w.press('n')
 		w.press('x')
 		before := f.requestIndex()
-		w.keys <- deskKey{old, 'y', testRows, testCols}
+		w.keys <- deskKey{old, 'y', testRows, testCols, 0}
 		w.next()
 		if w.screen.confirm.Op != clientapi.OpLeadStop {
 			t.Fatal("stale key consumed the new confirmation")

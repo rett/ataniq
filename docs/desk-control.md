@@ -215,7 +215,8 @@ they differ from the painted prompt, it cancels that confirmation even if
 the terminal returns to its previous size before processing the key.
 A resize notice also flushes queued input and restarts the 600 ms wait
 for a fitting prompt, even if the terminal has already returned to the
-painted dimensions. A pending resize takes precedence over `y`.
+painted dimensions. A pending resize takes precedence over `y`. If the broker observes a resize
+while it rechecks permission, it cancels that `y` before sending the command.
 After `y`, a cancellation read while the desk rechecks permission still
 cancels the command, including after a resize clips the prompt. If the line
 is painted at a new size where it fits, confirmation waits another 600 ms
