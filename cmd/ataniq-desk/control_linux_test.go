@@ -1449,9 +1449,9 @@ func testDeskResizeAtVerifiedPaint(t *testing.T, event string) {
 		sigs := make(chan os.Signal, 1)
 		end := make(chan error)
 		done := make(chan error, 1)
-		hold := false
+		var hold atomic.Bool
 		out := &heldWrite{terminalOutput: &recordedScreen{tty: tty}, started: make(chan struct{}), resume: make(chan struct{}),
-			matches: func([]byte) bool { return hold }}
+			matches: func([]byte) bool { return hold.Load() }}
 		go func() { done <- terminal.loop(out, sigs, keys, updates, w.keys, end) }()
 		defer func() { close(end); <-done }()
 		resume := sync.OnceFunc(func() { close(out.resume) })
@@ -1472,7 +1472,7 @@ func testDeskResizeAtVerifiedPaint(t *testing.T, event string) {
 			// geometry sample can retire the earlier y.
 			resizeDeskPTY(t, tty, rows, testCols+1)
 		case "size during write":
-			hold = true
+			hold.Store(true)
 		case "unknown size after write":
 			size := terminal.size
 			calls := 0
@@ -1518,7 +1518,7 @@ func testDeskResizeAtVerifiedPaint(t *testing.T, event string) {
 			}
 		}
 		updates <- verified
-		if hold {
+		if hold.Load() {
 			<-out.started
 			// Leave the input queue empty and withhold SIGWINCH until the
 			// worker has acted on the acknowledgement.
