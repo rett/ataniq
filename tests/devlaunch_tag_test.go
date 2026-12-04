@@ -30,25 +30,49 @@ package tests
 //     nothing else names either target, and nothing under scripts or deploy
 //     names the tag or a target outside a comment line;
 //  4. the workflow names neither the tag nor make devlaunch-build;
+//  5. closures: the test closure of ./tests/ and the closure of the desk
+//     binary, listed with the dev tag alone as well as untagged, hold no file
+//     whose build constraint names the canary, the owner channel or the dev
+//     tag, and the dev listing selects the same sources (for ./tests/ also the
+//     same cgo settings) as the untagged one, so that ./tests/, which runs
+//     once, in make test, builds the same in make test-devlaunch;
+//  6. the mark: internal/buildtags answers the same text as the layout's const
+//     Mark, and no file of the tree holds it but a Go file whose constraint
+//     builds it only with linux and the tag (the layout's file and the dev
+//     tests), never an untagged file, an off counterpart, a testdata file, a
+//     page or a script;
 //  7. no non-test Go file outside internal/hostlayout fixes a host path of the
 //     production layout in a string literal, but the files of the debt list
 //     devLaunchHostPathAllowed;
-//  8. the test target: while any Go file names the tag the Makefile has make
-//     test-devlaunch, a rule of exactly "test-devlaunch: doctor", once, in
-//     .PHONY, with the recipe of make test-canary for the dev tag (the same
-//     grep, so that the tagged test targets stay in lockstep). The row that
-//     adds a CI job for it extends this check.
+//  8. the test target and its CI job: while any Go file names the tag the
+//     Makefile has make test-devlaunch, a rule of exactly "test-devlaunch:
+//     doctor", once, in .PHONY, with the recipe of make test-canary for the
+//     dev tag (the same grep, so that the tagged test targets stay in
+//     lockstep); and test.yml has one job test-devlaunch that runs only make
+//     -n bootstrap, make bootstrap, make doctor and make test-devlaunch, in
+//     that order, uses only the checkout and setup-go actions, so that it
+//     builds and uploads nothing, never names the tag, holds no key that
+//     could change what it runs or keep it from failing, and has read-only
+//     permissions;
+//  9. every dev main checks its host first: in each command of
+//     devLaunchCommands that is not in the list devLaunchStartPending, main
+//     calls entry and nothing else of the package, the first statement of
+//     entry is the if that calls devStart and returns on its error, the dev
+//     build's devStart reaches the layout's StartLine, CheckHost and CheckSelf,
+//     and the release build's devStart is one file's return nil. An entry
+//     whose command passes is refused in the list (the check cannot see the
+//     list's history, so it does not hold that the list only shrinks).
 //
 // The exact lines of make devlaunch-build and make test-devlaunch are held by
 // TestDevLaunchBuildTarget and check 8.
-//
-// Checks 5, 6 and 9 are added by later rows.
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/build/constraint"
 	"go/parser"
 	"go/token"
@@ -65,6 +89,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"ataniq/internal/buildtags"
 )
 
 const devLaunchTag = "ataniq_devlaunch"
@@ -89,8 +115,9 @@ var devLaunchTaggedFiles = []string{
 	"internal/activation/profile_devlaunch.go",
 	"internal/launcher/devlaunch_linux.go",
 	"internal/leadholder/sandboxstart/devlaunch_linux.go",
-	"internal/leaddaemon/devlaunch_request_linux.go",
 	"internal/leaddaemon/devlaunch_expiry_linux.go",
+	"internal/leaddaemon/devlaunch_pk4_linux.go",
+	"internal/leaddaemon/devlaunch_preflight_linux.go",
 	"cmd/ataniqd/devlaunch_linux.go",
 	"cmd/ataniqd/devlaunch_waiver_linux.go",
 	"cmd/ataniq-holder/devlaunch_linux.go",
@@ -685,6 +712,608 @@ func devLaunchCheckHostPaths(fsys fs.FS, allowed []string) []string {
 	return problems
 }
 
+// devLaunchClosureSets are the tag settings check (5) lists the closures under:
+// none, and the dev tag alone, which is how make test-devlaunch runs. The
+// pairings of the dev tag are not listed: the dev tag with the canary or the
+// owner channel tag does not load where internal/hostlayout is imported
+// (check 2), and no target builds them. closureTagSets, which the pack
+// inventory also reads, stays as it is.
+var devLaunchClosureSets = []string{"", devLaunchTag}
+
+// devLaunchListClosure lists and decodes the closure under tags. An error of
+// either step is the one problem returned.
+func devLaunchListClosure(list func(tags string) (string, error), tags string) ([]closurePackage, []string) {
+	listing, err := list(tags)
+	if err == nil {
+		var pkgs []closurePackage
+		if pkgs, err = decodeClosure(listing); err == nil {
+			return pkgs, nil
+		}
+	}
+	return nil, []string{fmt.Sprintf("tags %q: %v", tags, err)}
+}
+
+// devLaunchCheckTestsClosure is the first half of check (5): the test closure
+// of ./tests/, listed with list (go list with closureListFlags) under each set
+// of devLaunchClosureSets, holds no file whose constraint names one of the
+// three tags (checkTestsClosure, which reads the files a constraint leaves out
+// too), and the dev listing selects the same sources and cgo settings as the
+// untagged one (compareClosureInputs), so that ./tests/, which runs once, in
+// make test, builds the same in make test-devlaunch. A listing or decode error
+// is a problem, and so is an untagged closure that selects no source. When the
+// untagged listing fails there is nothing to compare with, and the walk stops.
+func devLaunchCheckTestsClosure(list func(tags string) (string, error), testsDir string, headers *closureHeaders) []string {
+	var problems, untagged []string
+	for _, tags := range devLaunchClosureSets {
+		pkgs, bad := devLaunchListClosure(list, tags)
+		if bad != nil {
+			problems = append(problems, bad...)
+			if tags == "" {
+				return problems
+			}
+			continue
+		}
+		problems = append(problems, checkTestsClosure(tags, pkgs, testsDir, headers)...)
+		in := closureInputs(pkgs, testsDir)
+		if tags == "" {
+			if len(in) == 0 {
+				return append(problems, "the untagged build of ./tests/ selects no source")
+			}
+			untagged = in
+			continue
+		}
+		problems = append(problems, compareClosureInputs(tags, untagged, in)...)
+	}
+	return problems
+}
+
+// devLaunchCheckDeskClosure is the second half of check (5): the closure of
+// the desk binary, listed with list (go list with deskListFlags) under each
+// set of devLaunchClosureSets, passes checkDeskClosure, and the dev listing
+// selects the sources of this repository's packages that the untagged one
+// does. A listing or decode error is a problem, and when the untagged one
+// fails the walk stops.
+func devLaunchCheckDeskClosure(list func(tags string) (string, error)) []string {
+	var problems, untagged []string
+	for _, tags := range devLaunchClosureSets {
+		pkgs, bad := devLaunchListClosure(list, tags)
+		if bad != nil {
+			problems = append(problems, bad...)
+			if tags == "" {
+				return problems
+			}
+			continue
+		}
+		problems = append(problems, checkDeskClosure(tags, pkgs)...)
+		in := deskSources(pkgs)
+		if tags == "" {
+			untagged = in
+			continue
+		}
+		if !slices.Equal(untagged, in) {
+			problems = append(problems, fmt.Sprintf("tags %q select other sources of the desk binary than the untagged build", tags))
+		}
+	}
+	return problems
+}
+
+// devLaunchCheckClosures is check (5): both halves, over the closure of
+// ./tests/ (listTests) and of ./cmd/ataniq-desk/ (listDesk).
+func devLaunchCheckClosures(listTests, listDesk func(tags string) (string, error), testsDir string, headers *closureHeaders) []string {
+	return append(devLaunchCheckTestsClosure(listTests, testsDir, headers), devLaunchCheckDeskClosure(listDesk)...)
+}
+
+// devLaunchLayoutFile is the file of the layout that declares the mark.
+const devLaunchLayoutFile = "internal/hostlayout/layout_devlaunch.go"
+
+// devLaunchCheckMarkSource is the first half of check (6): the layout's const
+// Mark, if the layout file is in the tree, is a package-level constant with a
+// plain string literal for its value that is equal to mark, the text
+// internal/buildtags answers, which is what a release scans the binaries for.
+// The two are copies of one text that nothing else holds equal. An empty mark
+// is a problem, a missing const or a value that is not a literal is a problem,
+// and a missing layout file is none (an empty set passes).
+func devLaunchCheckMarkSource(fsys fs.FS, mark string) []string {
+	if mark == "" {
+		return []string{"the mark is empty"}
+	}
+	data, err := fs.ReadFile(fsys, devLaunchLayoutFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return []string{devLaunchLayoutFile + ": " + err.Error()}
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), devLaunchLayoutFile, data, parser.SkipObjectResolution)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: does not parse: %v", devLaunchLayoutFile, err)}
+	}
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			vs := spec.(*ast.ValueSpec)
+			for i, name := range vs.Names {
+				if name.Name != "Mark" {
+					continue
+				}
+				var lit *ast.BasicLit
+				if i < len(vs.Values) {
+					lit, _ = vs.Values[i].(*ast.BasicLit)
+				}
+				if lit == nil || lit.Kind != token.STRING {
+					return []string{devLaunchLayoutFile + ": const Mark is not a plain string literal"}
+				}
+				value, err := strconv.Unquote(lit.Value)
+				switch {
+				case err != nil:
+					return []string{fmt.Sprintf("%s: const Mark does not unquote: %v", devLaunchLayoutFile, err)}
+				case value != mark:
+					return []string{fmt.Sprintf("%s: const Mark is %q, and internal/buildtags answers %q", devLaunchLayoutFile, value, mark)}
+				}
+				return nil
+			}
+		}
+	}
+	return []string{devLaunchLayoutFile + ": no package-level const Mark"}
+}
+
+// devLaunchCheckMark is the second half of check (6): no file of the tree holds
+// mark but a Go file, outside the folders ./... skips, whose applied build
+// constraint is built only when linux and the dev tag are both set, and is
+// built for linux with the tag alone (devLaunchTaggedRule): the layout's file
+// and the dev tests. The walk reads every file, Go or not, and so catches the
+// text in a Markdown page, a script or a testdata file, and it is accepted by
+// the constraint, never by the file's name or folder. It skips what
+// skipCanaryDir skips (.git, the top-level build folder, a nested module
+// inside a folder ./... skips) and the top-level dist, which are ignored build
+// output. It does not read a symbolic link to a folder, nor one whose target
+// is missing, nor a file that is not a regular file (a socket, a pipe); any
+// other file that cannot be read is a problem. An empty mark is a problem, as
+// every file holds the empty text. The walk reads the working tree, not git's
+// list, so an untracked file that quotes the mark fails it too.
+func devLaunchCheckMark(fsys fs.FS, mark string) []string {
+	if mark == "" {
+		return []string{"the mark is empty"}
+	}
+	var problems []string
+	needle := []byte(mark)
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: cannot be read: %v", p, err))
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			if p != "." && (skipCanaryDir(fsys, p, d.Name()) || p == "dist") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			if fi, err := fs.Stat(fsys, p); err != nil || !fi.Mode().IsRegular() {
+				return nil
+			}
+		} else if !d.Type().IsRegular() {
+			return nil
+		}
+		data, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: cannot be read: %v", p, err))
+			return nil
+		}
+		if !bytes.Contains(data, needle) {
+			return nil
+		}
+		reason := ""
+		if !strings.HasSuffix(p, ".go") {
+			reason = "it is not a Go file"
+		} else if inGoSkippedDir(p) {
+			reason = "it lies in a folder that ./... and make test-devlaunch skip"
+		} else {
+			_, applied, _, _ := headerConstraintsGo(string(data))
+			if rule := devLaunchTaggedRule(applied); rule != "" {
+				reason = "its build constraint " + rule
+			}
+		}
+		if reason != "" {
+			problems = append(problems, fmt.Sprintf("%s: holds the dev build's mark, which only a Go file built with linux and the dev tag alone may hold, and %s", p, reason))
+		}
+		return nil
+	})
+	if err != nil {
+		problems = append(problems, "walking the tree: "+err.Error())
+	}
+	return problems
+}
+
+// devLaunchCommands are the commands built with the tag (design section 1.1,
+// make devlaunch-build builds all five, the witness's included): check (9)
+// reads each folder.
+var devLaunchCommands = []string{"cmd/ataniqd", "cmd/ataniq-holder", "cmd/ataniq-home", "cmd/ataniq-launcher", "cmd/ataniq-witness"}
+
+// devLaunchPendingEntry is a command whose dev build does not pass check (9)
+// yet, with the reason and the row that removes it from the list.
+type devLaunchPendingEntry struct {
+	command, reason string
+}
+
+// devLaunchStartPending are the commands whose dev build does not yet check
+// its host before anything else (design section 4.2: every dev binary does).
+// Check (9) refuses an entry whose command passes, one that names a command
+// outside devLaunchCommands and one that repeats, so an entry leaves the list
+// in the commit that makes its command pass. It cannot see the list's history:
+// an entry added for a command that fails is accepted, and review refuses it
+// (no row adds one). The rest of the commands are held to the shape of the
+// witness's and the home's start.
+var devLaunchStartPending = []devLaunchPendingEntry{
+	{"cmd/ataniqd", "its dev files hold the banner setter and the waiver commands but no start check; the row devlaunch-start-checks gives it devStart and the entry that calls it, with its tagged TestDevStartRefusesProductionHost"},
+}
+
+// devLaunchHostlayoutImport is the import path of the layout, whose calls
+// check (9) looks for.
+const devLaunchHostlayoutImport = "ataniq/internal/hostlayout"
+
+// devLaunchStartCalls are the functions of the layout that the code a dev
+// start runs must call: the mark line, the host's markers, the binary's own
+// place.
+var devLaunchStartCalls = []string{"StartLine", "CheckHost", "CheckSelf"}
+
+// devLaunchMainFile is a non-test Go file of a command, parsed, and whether
+// the dev build and the release build select it.
+type devLaunchMainFile struct {
+	name         string
+	file         *ast.File
+	dev, release bool
+}
+
+// devLaunchDecl is a package-level function with the file that declares it.
+type devLaunchDecl struct {
+	fn   *ast.FuncDecl
+	file devLaunchMainFile
+}
+
+// devLaunchContext is the build context of one build of a command, over fsys:
+// linux on amd64 without cgo, with the given tags.
+func devLaunchContext(fsys fs.FS, tags ...string) *build.Context {
+	ctx := build.Default
+	ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled = "linux", "amd64", false
+	ctx.BuildTags = tags
+	ctx.JoinPath = path.Join
+	ctx.OpenFile = func(p string) (io.ReadCloser, error) { return fsys.Open(p) }
+	ctx.IsDir = func(p string) bool {
+		fi, err := fs.Stat(fsys, p)
+		return err == nil && fi.IsDir()
+	}
+	ctx.HasSubdir = func(root, dir string) (string, bool) { return "", false }
+	ctx.ReadDir = func(dir string) ([]fs.FileInfo, error) {
+		entries, err := fs.ReadDir(fsys, dir)
+		if err != nil {
+			return nil, err
+		}
+		infos := make([]fs.FileInfo, 0, len(entries))
+		for _, e := range entries {
+			fi, err := e.Info()
+			if err != nil {
+				return nil, err
+			}
+			infos = append(infos, fi)
+		}
+		return infos, nil
+	}
+	return &ctx
+}
+
+// devLaunchReadMain parses the non-test Go files of the command folder, no
+// subfolder, and asks the go command's own rule (go/build's MatchFile) which
+// of them the dev build and the release build select. It answers the problems
+// of a folder or a file it cannot read, in which case the files are not used.
+func devLaunchReadMain(fsys fs.FS, command string) ([]devLaunchMainFile, []string) {
+	entries, err := fs.ReadDir(fsys, command)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, []string{command + ": the command folder is missing"}
+	}
+	if err != nil {
+		return nil, []string{fmt.Sprintf("%s: %v", command, err)}
+	}
+	dev, release := devLaunchContext(fsys, devLaunchTag), devLaunchContext(fsys)
+	var files []devLaunchMainFile
+	var problems []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		p := path.Join(command, name)
+		data, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: cannot be read: %v", p, err))
+			continue
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), p, data, parser.SkipObjectResolution)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: does not parse: %v", p, err))
+			continue
+		}
+		f := devLaunchMainFile{name: p, file: parsed}
+		f.dev, err = dev.MatchFile(command, name)
+		if err == nil {
+			f.release, err = release.MatchFile(command, name)
+		}
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: the go command cannot decide whether it selects the file: %v", p, err))
+			continue
+		}
+		files = append(files, f)
+	}
+	if len(problems) > 0 {
+		return nil, problems
+	}
+	return files, nil
+}
+
+// devLaunchDecls returns the package-level functions, by name, of the files
+// that pick selects.
+func devLaunchDecls(files []devLaunchMainFile, pick func(devLaunchMainFile) bool) map[string][]devLaunchDecl {
+	decls := map[string][]devLaunchDecl{}
+	for _, f := range files {
+		if !pick(f) {
+			continue
+		}
+		for _, d := range f.file.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil {
+				decls[fn.Name.Name] = append(decls[fn.Name.Name], devLaunchDecl{fn, f})
+			}
+		}
+	}
+	return decls
+}
+
+// devLaunchCalls returns the names of the plain calls in n, a call whose
+// function is a bare name, in the order they are met, each once.
+func devLaunchCalls(n ast.Node) []string {
+	var names []string
+	if n == nil {
+		return nil
+	}
+	ast.Inspect(n, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if id, ok := call.Fun.(*ast.Ident); ok && !slices.Contains(names, id.Name) {
+				names = append(names, id.Name)
+			}
+		}
+		return true
+	})
+	return names
+}
+
+// devLaunchImportName is the name the file gives the package of the import
+// path, or "" when it does not import it by a name a selector can use.
+func devLaunchImportName(f *ast.File, importPath string) string {
+	for _, imp := range f.Imports {
+		if p, err := strconv.Unquote(imp.Path.Value); err != nil || p != importPath {
+			continue
+		}
+		switch {
+		case imp.Name == nil:
+			return path.Base(importPath)
+		case imp.Name.Name == "_" || imp.Name.Name == ".":
+			return ""
+		}
+		return imp.Name.Name
+	}
+	return ""
+}
+
+// devLaunchStartGuard reports whether the first statement of fn is an if that
+// calls devStart in its init or its condition, is taken when the result is not
+// nil, and ends in a return.
+func devLaunchStartGuard(fn *ast.FuncDecl) bool {
+	if fn.Body == nil || len(fn.Body.List) == 0 {
+		return false
+	}
+	guard, ok := fn.Body.List[0].(*ast.IfStmt)
+	if !ok || guard.Body == nil || len(guard.Body.List) == 0 {
+		return false
+	}
+	cond, ok := guard.Cond.(*ast.BinaryExpr)
+	if !ok || cond.Op != token.NEQ {
+		return false
+	}
+	if nilIdent, ok := cond.Y.(*ast.Ident); !ok || nilIdent.Name != "nil" {
+		return false
+	}
+	called := slices.Contains(devLaunchCalls(cond.X), "devStart")
+	if guard.Init != nil {
+		called = called || slices.Contains(devLaunchCalls(guard.Init), "devStart")
+	}
+	_, returns := guard.Body.List[len(guard.Body.List)-1].(*ast.ReturnStmt)
+	return called && returns
+}
+
+// devLaunchReturnsNil reports whether the body of fn is exactly return nil.
+func devLaunchReturnsNil(fn *ast.FuncDecl) bool {
+	if fn.Body == nil || len(fn.Body.List) != 1 {
+		return false
+	}
+	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return false
+	}
+	id, ok := ret.Results[0].(*ast.Ident)
+	return ok && id.Name == "nil"
+}
+
+// devLaunchLayoutCalls returns the functions of the layout, by name, that the
+// code reachable from devStart calls through the file's own name for the
+// layout's package, following calls to package-level functions declared in
+// files that only the dev build selects.
+func devLaunchLayoutCalls(start devLaunchDecl, dev map[string][]devLaunchDecl) map[string]bool {
+	found := map[string]bool{}
+	seen := map[*ast.FuncDecl]bool{start.fn: true}
+	queue := []devLaunchDecl{start}
+	for len(queue) > 0 {
+		d := queue[0]
+		queue = queue[1:]
+		if d.fn.Body == nil {
+			continue
+		}
+		pkg := devLaunchImportName(d.file.file, devLaunchHostlayoutImport)
+		ast.Inspect(d.fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch fun := call.Fun.(type) {
+			case *ast.SelectorExpr:
+				if x, ok := fun.X.(*ast.Ident); ok && pkg != "" && x.Name == pkg {
+					found[fun.Sel.Name] = true
+				}
+			case *ast.Ident:
+				for _, next := range dev[fun.Name] {
+					if next.file.dev && !next.file.release && !seen[next.fn] {
+						seen[next.fn] = true
+						queue = append(queue, next)
+					}
+				}
+			}
+			return true
+		})
+	}
+	return found
+}
+
+// devLaunchMainRules returns the problems of one command's files against the
+// shape of the dev start, which the witness has and the home has: the dev
+// build declares exactly one main, entry and devStart; main and entry are
+// declared in files the release build selects too (they are the same code in
+// both builds); main calls entry and no other package-level function of the
+// dev build; the first statement of entry is an if that calls devStart and
+// returns when it answers an error; the code reachable from devStart calls the
+// layout's StartLine, CheckHost and CheckSelf; and the release build declares
+// exactly one devStart, in a file the dev build does not select, whose body is
+// return nil, so that a release start reads no host file.
+func devLaunchMainRules(command string, files []devLaunchMainFile) []string {
+	var problems []string
+	add := func(format string, args ...any) {
+		problems = append(problems, command+": "+fmt.Sprintf(format, args...))
+	}
+	dev := devLaunchDecls(files, func(f devLaunchMainFile) bool { return f.dev })
+	release := devLaunchDecls(files, func(f devLaunchMainFile) bool { return f.release })
+	for _, name := range []string{"main", "entry", "devStart"} {
+		if n := len(dev[name]); n != 1 {
+			add("the dev build declares %s %d times, and exactly one declaration is required", name, n)
+		}
+	}
+	for _, name := range []string{"main", "entry"} {
+		for _, d := range dev[name] {
+			if !d.file.release {
+				add("%s is declared in %s, which the release build does not select, and main and entry must be the same code in both builds", name, d.file.name)
+			}
+		}
+	}
+	if mains := dev["main"]; len(mains) == 1 {
+		var calls []string
+		if body := mains[0].fn.Body; body != nil {
+			calls = devLaunchCalls(body)
+		}
+		if !slices.Contains(calls, "entry") {
+			add("main does not call entry")
+		}
+		for _, name := range calls {
+			if name != "entry" && len(dev[name]) > 0 {
+				add("main calls %s, another package-level function of the dev build, and may call only entry", name)
+			}
+		}
+	}
+	if entries := dev["entry"]; len(entries) == 1 && !devLaunchStartGuard(entries[0].fn) {
+		add("the first statement of entry is not an if that calls devStart, is taken when it answers an error and returns")
+	}
+	if starts := dev["devStart"]; len(starts) == 1 {
+		found := devLaunchLayoutCalls(starts[0], dev)
+		for _, name := range devLaunchStartCalls {
+			if !found[name] {
+				add("the code reachable from devStart does not call hostlayout.%s", name)
+			}
+		}
+	}
+	if offs := release["devStart"]; len(offs) != 1 {
+		add("the release build declares devStart %d times, and exactly one declaration is required", len(offs))
+	} else {
+		if offs[0].file.dev {
+			add("the release build's devStart is declared in %s, which the dev build also selects", offs[0].file.name)
+		}
+		if !devLaunchReturnsNil(offs[0].fn) {
+			add("the release build's devStart is not exactly return nil")
+		}
+	}
+	return problems
+}
+
+// devLaunchCheckMains is check (9): every command of commands that is not
+// pending has the shape of devLaunchMainRules, and every command that is
+// pending still fails it. For each command folder (its subfolders are not
+// read) it parses the non-test Go files and asks go/build which of them the
+// dev build and the release build select, on linux and amd64 without cgo.
+// A command folder that is missing, a file that does not parse, an entry of
+// pending that names a command outside commands, a command listed twice (in
+// either list) and a pending command that passes are problems, so an entry
+// leaves the list in the commit that makes its command pass (an entry added
+// for a command that fails is accepted: the check has no history). The rules
+// run on every command; a pending command's own problems are not reported,
+// and one that declares a devStart of another shape (called from a function
+// that is not main's entry) stays pending without a problem.
+//
+// The limits of the check, which are the source's and not the run's: calls
+// are matched by name, so a local variable that shadows a package-level
+// function or the layout's package name is not seen; main may call
+// package-level functions only through a selector or entry; the order inside
+// devStart (the start line, then the host's markers, then the binary's own
+// place) and that the process exits before it reads any other file are not
+// read from the source. Each command's tagged test that runs the dev start on
+// a production host, TestDevStartRefusesProductionHost (the witness's is
+// TestDevWitnessRefusesAuthorityHost), holds them at run time.
+func devLaunchCheckMains(fsys fs.FS, commands []string, pending []devLaunchPendingEntry) []string {
+	var problems []string
+	for i, command := range commands {
+		if slices.Contains(commands[:i], command) {
+			problems = append(problems, fmt.Sprintf("devLaunchCommands names %s twice", command))
+		}
+	}
+	isPending := map[string]bool{}
+	for _, e := range pending {
+		switch {
+		case !slices.Contains(commands, e.command):
+			problems = append(problems, fmt.Sprintf("devLaunchStartPending names %s, which is not in devLaunchCommands", e.command))
+		case isPending[e.command]:
+			problems = append(problems, fmt.Sprintf("devLaunchStartPending names %s twice", e.command))
+		}
+		isPending[e.command] = true
+	}
+	for i, command := range commands {
+		if slices.Contains(commands[:i], command) {
+			continue
+		}
+		files, bad := devLaunchReadMain(fsys, command)
+		if bad != nil {
+			problems = append(problems, bad...)
+			continue
+		}
+		rules := devLaunchMainRules(command, files)
+		switch {
+		case !isPending[command]:
+			problems = append(problems, rules...)
+		case len(rules) == 0:
+			problems = append(problems, fmt.Sprintf("%s is in devLaunchStartPending and passes this check; remove it from the list", command))
+		}
+	}
+	return problems
+}
+
 // TestDevLaunchTag holds the checks of the build tag on the repository.
 func TestDevLaunchTag(t *testing.T) {
 	dir := root(t)
@@ -719,6 +1348,20 @@ func TestDevLaunchTag(t *testing.T) {
 		reportCanaryProblems(t, devLaunchCheckWorkflow(files))
 	})
 
+	t.Run("5_closures", func(t *testing.T) {
+		listTests := func(tags string) (string, error) { return ownerGoList(t, tags, closureListFlags, "./tests/"), nil }
+		listDesk := func(tags string) (string, error) {
+			return ownerGoList(t, tags, deskListFlags, "./cmd/ataniq-desk/"), nil
+		}
+		reportCanaryProblems(t, devLaunchCheckClosures(listTests, listDesk, filepath.Join(dir, "tests"), newClosureHeaders()))
+	})
+
+	t.Run("6_mark_only_in_tagged_files", func(t *testing.T) {
+		mark := buildtags.Mark()
+		reportCanaryProblems(t, devLaunchCheckMarkSource(repo, mark))
+		reportCanaryProblems(t, devLaunchCheckMark(repo, mark))
+	})
+
 	t.Run("7_no_fixed_host_path_outside_layout", func(t *testing.T) {
 		reportCanaryProblems(t, devLaunchCheckHostPaths(repo, devLaunchHostPathAllowed))
 		// Every file of the list is there, so that a rename or a removal cannot
@@ -730,7 +1373,7 @@ func TestDevLaunchTag(t *testing.T) {
 		}
 	})
 
-	t.Run("8_test_target", func(t *testing.T) {
+	t.Run("8_test_target_and_ci_job", func(t *testing.T) {
 		makefile, err := os.ReadFile(filepath.Join(dir, "Makefile"))
 		if err != nil {
 			t.Fatal(err)
@@ -740,6 +1383,15 @@ func TestDevLaunchTag(t *testing.T) {
 			t.Fatal(err)
 		}
 		reportCanaryProblems(t, devLaunchCheckTestTarget(string(makefile), named))
+		files, err := canaryGithubFiles(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reportCanaryProblems(t, devLaunchCheckCIJob(files, string(makefile), named))
+	})
+
+	t.Run("9_every_dev_main_calls_marker_check", func(t *testing.T) {
+		reportCanaryProblems(t, devLaunchCheckMains(repo, devLaunchCommands, devLaunchStartPending))
 	})
 }
 
@@ -1068,6 +1720,7 @@ var devLaunchBuildRecipe = []string{
 	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-holder-devlaunch ./cmd/ataniq-holder",
 	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-launcher-devlaunch ./cmd/ataniq-launcher",
 	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-home-devlaunch ./cmd/ataniq-home",
+	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-witness-devlaunch ./cmd/ataniq-witness",
 }
 
 // devLaunchTestRecipe is the recipe of make test-devlaunch. Its grep is the
@@ -1083,12 +1736,7 @@ var devLaunchTestRecipe = []string{
 
 // devLaunchBuildCommands are the commands the build target builds, in recipe
 // order, each into build/devlaunch/ with the suffix -devlaunch.
-var devLaunchBuildCommands = []string{"./cmd/ataniqd", "./cmd/ataniq-holder", "./cmd/ataniq-launcher", "./cmd/ataniq-home"}
-
-// devLaunchWitnessCommand is named only so that it can be refused: the dev
-// witness waits until the authority host runs a release whose release tool
-// refuses a binary that carries a dev build.
-const devLaunchWitnessCommand = "./cmd/ataniq-witness"
+var devLaunchBuildCommands = []string{"./cmd/ataniqd", "./cmd/ataniq-holder", "./cmd/ataniq-launcher", "./cmd/ataniq-home", "./cmd/ataniq-witness"}
 
 var devLaunchGoBuild = regexp.MustCompile(`(go-tool\.sh|(^|[^A-Za-z0-9_-])go)\s+build\b`)
 
@@ -1299,8 +1947,8 @@ func devLaunchBuildDirProblems(lines []string) []string {
 
 // devLaunchBuildNameProblems reads the same lines and holds each build to its
 // command and its output name: the output base is the command's name and the
-// suffix -devlaunch, each of the four commands is built once, and the witness
-// is not built.
+// suffix -devlaunch, and each of the five commands (the witness's among them)
+// is built once.
 func devLaunchBuildNameProblems(lines []string) []string {
 	var problems []string
 	built := map[string]int{}
@@ -1311,8 +1959,6 @@ func devLaunchBuildNameProblems(lines []string) []string {
 		}
 		outs, _, pkg := devLaunchBuildFlags(strings.Fields(line))
 		switch {
-		case pkg == devLaunchWitnessCommand:
-			problems = append(problems, fmt.Sprintf("%q builds the dev witness, which waits for an authority host release that refuses dev builds", line))
 		case !slices.Contains(devLaunchBuildCommands, pkg):
 			problems = append(problems, fmt.Sprintf("%q builds %s, which is not one of %v", line, pkg, devLaunchBuildCommands))
 		default:
@@ -1343,7 +1989,7 @@ func devLaunchBuildNameProblems(lines []string) []string {
 // devLaunchTestRecipe; and when the Makefile has make test-canary, that
 // recipe with the canary tag replaced by the dev tag is that same recipe, so
 // that the three tagged test targets stay in lockstep. The CI half of the
-// check is added by the row that adds the job.
+// check is devLaunchCheckCIJob.
 func devLaunchCheckTestTarget(text string, tagged bool) []string {
 	rules := devLaunchRuleLines(text, devLaunchTestTarget)
 	if len(rules) == 0 {
@@ -1362,6 +2008,130 @@ func devLaunchCheckTestTarget(text string, tagged bool) []string {
 		if replaced == "" || replaced != devLaunchGrepOf(strings.Join(devLaunchTestRecipe, "\n")) {
 			problems = append(problems, "the grep of "+devLaunchTestTarget+" is not the grep of test-canary: the grep of test-canary with the dev tag in place of the canary tag is not the grep of "+devLaunchTestTarget)
 		}
+	}
+	return problems
+}
+
+// devLaunchJobKeys are the only keys the test-devlaunch job, its steps and
+// their with blocks may hold, for the reasons canaryJobKeys gives. The list is
+// flat.
+var devLaunchJobKeys = []string{devLaunchTestTarget, "runs-on", "timeout-minutes", "permissions", "contents", "steps", "name",
+	"uses", "with", "run", "persist-credentials", "fetch-depth", "fetch-tags", "go-version-file"}
+
+// devLaunchJobRuns are the only commands the job runs, in this order: it
+// builds nothing.
+var devLaunchJobRuns = []string{"make -n bootstrap", "make bootstrap", "make doctor", "make " + devLaunchTestTarget}
+
+// devLaunchJobCount counts the jobs of the workflow text that are named
+// test-devlaunch, read as workflowJobLines reads a job key.
+func devLaunchJobCount(text string) int {
+	count, inJobs := 0, false
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimRight(stripYAMLComment(raw), " ")
+		switch {
+		case line == "":
+		case yamlIndent(line) == 0:
+			inJobs = line == "jobs:"
+		case inJobs && line == "  "+devLaunchTestTarget+":":
+			count++
+		}
+	}
+	return count
+}
+
+// devLaunchCheckCIJob is the CI half of check (8). Its input is every file
+// under .github as for checkCanaryWorkflow, the Makefile's text, and whether
+// any Go file names the tag (tagged). test.yml must be there. While tagged,
+// it has the job test-devlaunch; whenever it has one, there is exactly one,
+// the Makefile has the rule it runs, and the job (every line of it, comments
+// included) never names the tag, runs exactly the commands of devLaunchJobRuns
+// in that order, so that it builds nothing, uses only the actions of
+// canaryJobUses, so that it uploads nothing, is written in no form the readers
+// do not see through, holds only the keys of devLaunchJobKeys, has no key that
+// could keep it from failing, and has read-only permissions, its own or the
+// workflow's, and test.yml itself holds only the top-level keys of
+// canaryWorkflowKeys. The limits of checkCanaryWorkflow hold here too. A job
+// that does not exist while no file names the tag is no problem (an empty set
+// passes).
+func devLaunchCheckCIJob(files map[string]string, makefile string, tagged bool) []string {
+	text, ok := files["test.yml"]
+	if !ok {
+		return []string{"test.yml: missing"}
+	}
+	job, found := workflowJobLines(text, devLaunchTestTarget)
+	if !found {
+		if tagged {
+			return []string{"test.yml: no job " + devLaunchTestTarget + " while Go files name the tag"}
+		}
+		return nil
+	}
+	if n := devLaunchJobCount(text); n != 1 {
+		return []string{fmt.Sprintf("test.yml: %d jobs named %s, and exactly one is required", n, devLaunchTestTarget)}
+	}
+	var problems []string
+	add := func(format string, args ...any) {
+		problems = append(problems, "test.yml: the "+devLaunchTestTarget+" job "+fmt.Sprintf(format, args...))
+	}
+	if len(devLaunchRuleLines(makefile, devLaunchTestTarget)) == 0 {
+		add("runs make %s, and the Makefile has no rule of that name", devLaunchTestTarget)
+	}
+	for _, line := range job {
+		if strings.Contains(line, devLaunchTag) {
+			add("names the tag %s: %q", devLaunchTag, strings.TrimSpace(line))
+		}
+	}
+	runs := workflowRunCommands(job)
+	allowed := true
+	for _, run := range runs {
+		if !slices.Contains(devLaunchJobRuns, run) {
+			allowed = false
+			add("runs %q, and nothing but %s is allowed", run, strings.Join(devLaunchJobRuns, ", "))
+		}
+	}
+	if allowed && !slices.Equal(runs, devLaunchJobRuns) {
+		add("runs %q, and exactly %q, in that order, is required", runs, devLaunchJobRuns)
+	}
+	for _, use := range workflowUses(job) {
+		if !slices.ContainsFunc(canaryJobUses, func(prefix string) bool { return strings.HasPrefix(use, prefix) }) {
+			add("uses %s, and nothing but %s is allowed", use, strings.Join(canaryJobUses, ", "))
+		}
+	}
+	forms := workflowUnreadForms(job)
+	for _, form := range forms {
+		add("has %q, a form this check does not read", form)
+	}
+	for _, line := range workflowLines(job) {
+		switch {
+		case line.key == "" && !slices.Contains(forms, line.text):
+			add("has the line %q, which does not start with a key this check reads", line.text)
+		case line.key != "" && !slices.Contains(devLaunchJobKeys, line.key):
+			add("has the key %s, and nothing but %s is allowed", line.key, strings.Join(devLaunchJobKeys, ", "))
+		}
+	}
+	for _, line := range workflowLines(strings.Split(text, "\n")) {
+		switch {
+		case line.indent != 0:
+		case line.key == "":
+			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level line %q, which does not start with a key this check reads", line.text))
+		case !slices.Contains(canaryWorkflowKeys, line.key):
+			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level key %s, which applies to the %s job too, and nothing but %s is allowed", line.key, devLaunchTestTarget, strings.Join(canaryWorkflowKeys, ", ")))
+		}
+	}
+	for _, raw := range job {
+		key := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stripYAMLComment(raw)), "- "))
+		if canaryJobGuardKey.MatchString(key) {
+			add("has %q, which could keep it from failing", key)
+		}
+	}
+	found, msg := workflowPermissions(job, 4)
+	if !found {
+		found, msg = workflowPermissions(strings.Split(text, "\n"), 0)
+		if !found {
+			msg = "neither the job nor the workflow states its permissions"
+		}
+	}
+	if msg != "" {
+		add("is not read-only: %s", msg)
 	}
 	return problems
 }
@@ -1831,8 +2601,17 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 		if got := devLaunchCheckMakefile(mk); len(got) != 0 {
 			t.Errorf("problems on the Makefile: %q", got)
 		}
-		if got := devLaunchCheckNoMentionUnder(repo, ".github", "scripts", "deploy"); len(got) != 0 {
-			t.Errorf("problems under .github, scripts and deploy: %q", got)
+		if got := devLaunchCheckNoMentionUnder(repo, "scripts", "deploy"); len(got) != 0 {
+			t.Errorf("problems under scripts and deploy: %q", got)
+		}
+		// The workflow runs make test-devlaunch, so it is held by check 4 (the
+		// tag and the build target) and the CI half of check 8.
+		files, err := canaryGithubFiles(repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := devLaunchCheckWorkflow(files); len(got) != 0 {
+			t.Errorf("problems under .github: %q", got)
 		}
 		for _, target := range []string{devLaunchBuildTarget, devLaunchTestTarget} {
 			if rules := devLaunchRuleLines(mk, target); len(rules) != 1 {
@@ -1875,7 +2654,9 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 			want   string
 		}{
 			{"release_name", devLaunchWith(devLaunchBuildRecipe, 1, build+"build/devlaunch/ataniqd ./cmd/ataniqd"), "a release name without the suffix -devlaunch"},
-			{"witness_built", append(slices.Clone(devLaunchBuildRecipe), build+"build/devlaunch/ataniq-witness-devlaunch ./cmd/ataniq-witness"), "waits for an authority host release that refuses dev builds"},
+			{"witness_twice", append(slices.Clone(devLaunchBuildRecipe), build+"build/devlaunch/ataniq-witness-devlaunch ./cmd/ataniq-witness"), "./cmd/ataniq-witness is built 2 times"},
+			{"witness_release_name", devLaunchWith(devLaunchBuildRecipe, 5, build+"build/devlaunch/ataniq-witness ./cmd/ataniq-witness"), "a release name without the suffix -devlaunch"},
+			{"witness_missing", devLaunchWith(devLaunchBuildRecipe, 5), "./cmd/ataniq-witness is built 0 times"},
 			{"name_of_another_command", devLaunchWith(devLaunchBuildRecipe, 1, build+"build/devlaunch/ataniq-home-devlaunch ./cmd/ataniqd"), "the output of ./cmd/ataniqd is ataniqd-devlaunch"},
 			{"suffix_twice", devLaunchWith(devLaunchBuildRecipe, 1, build+"build/devlaunch/ataniqd-devlaunch-devlaunch ./cmd/ataniqd"), "the output of ./cmd/ataniqd is ataniqd-devlaunch"},
 			{"command_missing", devLaunchWith(devLaunchBuildRecipe, 4), "./cmd/ataniq-home is built 0 times"},
@@ -1886,8 +2667,8 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 		}
 	})
 
-	// Both instruction files say what the two targets do, and neither says
-	// that the witness is built with the tag.
+	// Both instruction files say what the two targets do, and AGENTS.md
+	// names the witness among the executables the build target makes.
 	t.Run("Instructions", func(t *testing.T) {
 		both := []string{
 			"`make devlaunch-build` is the one target that builds binaries with the `ataniq_devlaunch` tag",
@@ -1896,6 +2677,7 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 			"no release and no CI job uses it",
 			"an agent never runs a file of `build/devlaunch/`",
 			"While dev-tagged code exists the whole suite is `make test`, `make test-canary`, `make test-ownerchannel` and `make test-devlaunch`",
+			"CI runs it as its fourth job, naming the target and never the tag",
 		}
 		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
 			data, err := os.ReadFile(filepath.Join(root(t), name))
@@ -1904,16 +2686,726 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 			}
 			wants := both
 			if name == "AGENTS.md" {
-				wants = append(slices.Clone(both), "`sh scripts/go-tool.sh test ./tests/ -run 'DevLaunchTag|DevLaunchBuild'`")
+				wants = append(slices.Clone(both), "`sh scripts/go-tool.sh test ./tests/ -run 'DevLaunchTag|DevLaunchBuild'`", "`ataniq-witness-devlaunch`", "`cmd/ataniq-witness`")
 			}
 			for _, want := range wants {
 				if !strings.Contains(string(data), want) {
 					t.Errorf("%s does not hold %q", name, want)
 				}
 			}
-			if strings.Contains(string(data), "ataniq-witness-devlaunch") {
-				t.Errorf("%s says the witness is built with the tag", name)
+			if strings.Contains(string(data), "The dev witness is not built") {
+				t.Errorf("%s still says the dev witness is not built", name)
+			}
+			for _, stale := range []string{"no CI job runs it yet", "CI does not run it yet"} {
+				if strings.Contains(string(data), stale) {
+					t.Errorf("%s still says %q", name, stale)
+				}
 			}
 		}
 	})
+}
+
+// devLaunchWriteFiles writes the files of a map under dir.
+func devLaunchWriteFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, data := range files {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// devLaunchLister answers go list's stream of objects for the packages of each
+// tag set, and an error for a tag set it has no packages for.
+func devLaunchLister(sets map[string][]closurePackage) func(tags string) (string, error) {
+	return func(tags string) (string, error) {
+		pkgs, ok := sets[tags]
+		if !ok {
+			return "", errors.New("go list: boom")
+		}
+		var b strings.Builder
+		enc := json.NewEncoder(&b)
+		for _, p := range pkgs {
+			if err := enc.Encode(p); err != nil {
+				return "", err
+			}
+		}
+		return b.String(), nil
+	}
+}
+
+// devLaunchExpectAll checks a seeded case that may trip more than one rule:
+// every problem the case expects, in the order the check returns them, each as
+// a substring, and no other.
+func devLaunchExpectAll(t *testing.T, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("want %d problems holding %q, got %d:\n%s", len(want), want, len(got), strings.Join(got, "\n"))
+	}
+	for i, w := range want {
+		if !strings.Contains(got[i], w) {
+			t.Errorf("problem %d is %q, want one holding %q", i, got[i], w)
+		}
+	}
+}
+
+func TestDevLaunchTagClosuresCheck(t *testing.T) {
+	const devConstraint = "//go:build " + devLaunchTag + "\n\npackage x\n"
+	dir := t.TempDir()
+	devLaunchWriteFiles(t, dir, map[string]string{
+		"tests/a_test.go": "package tests\n",
+		"dep/dep.go":      "package dep\n",
+		"dep/extra.go":    "package dep\n",
+		"dep/dev.go":      devConstraint,
+		"desk/main.go":    "package main\n",
+		"desk/more.go":    "package main\n",
+		"desk/dev.go":     devConstraint,
+	})
+	testsDir := filepath.Join(dir, "tests")
+	testsPkg := closurePackage{ImportPath: "example.test/m/tests", Dir: testsDir, TestGoFiles: []string{"a_test.go"}}
+	dep := func(built []string, ignored ...string) closurePackage {
+		return closurePackage{ImportPath: "example.test/m/dep", Dir: filepath.Join(dir, "dep"), GoFiles: built, IgnoredGoFiles: ignored}
+	}
+	desk := func(built []string, ignored ...string) closurePackage {
+		return closurePackage{ImportPath: deskCommand, Dir: filepath.Join(dir, "desk"), GoFiles: built, IgnoredGoFiles: ignored}
+	}
+	same := func(pkgs ...closurePackage) map[string][]closurePackage {
+		return map[string][]closurePackage{"": pkgs, devLaunchTag: pkgs}
+	}
+	cleanTests := same(testsPkg, dep([]string{"dep.go"}))
+	cleanDesk := same(desk([]string{"main.go"}))
+	const devTags = `tags "` + devLaunchTag + `"`
+	for _, tc := range []struct {
+		name        string
+		tests, desk map[string][]closurePackage
+		want        []string // a substring for each problem, in order
+	}{
+		{"clean", cleanTests, cleanDesk, nil},
+		// The point of each case is its first problem; the others are the
+		// same fault seen by the other rules.
+		{"tests_dev_file", map[string][]closurePackage{
+			"":           {testsPkg, dep([]string{"dep.go"}, "dev.go")},
+			devLaunchTag: {testsPkg, dep([]string{"dep.go", "dev.go"})},
+		}, cleanDesk, []string{
+			`tags "": the test closure of ./tests/ holds ` + filepath.Join(dir, "dep", "dev.go"),
+			devTags + ": the test closure of ./tests/ holds " + filepath.Join(dir, "dep", "dev.go"),
+			devTags + ": the test build of ./tests/ selects example.test/m/dep " + filepath.Join(dir, "dep", "dev.go"),
+		}},
+		{"tests_dev_file_left_out", same(testsPkg, dep([]string{"dep.go"}, "dev.go")), cleanDesk, []string{
+			`tags "": the test closure of ./tests/ holds ` + filepath.Join(dir, "dep", "dev.go"),
+			devTags + ": the test closure of ./tests/ holds " + filepath.Join(dir, "dep", "dev.go"),
+		}},
+		{"tests_dev_selects_more", map[string][]closurePackage{
+			"":           {testsPkg, dep([]string{"dep.go"})},
+			devLaunchTag: {testsPkg, dep([]string{"dep.go", "extra.go"})},
+		}, cleanDesk, []string{devTags + ": the test build of ./tests/ selects example.test/m/dep " + filepath.Join(dir, "dep", "extra.go")}},
+		{"tests_dev_leaves_out", map[string][]closurePackage{
+			"":           {testsPkg, dep([]string{"dep.go", "extra.go"})},
+			devLaunchTag: {testsPkg, dep([]string{"dep.go"})},
+		}, cleanDesk, []string{devTags + ": the test build of ./tests/ leaves out example.test/m/dep " + filepath.Join(dir, "dep", "extra.go")}},
+		{"tests_listing_error", map[string][]closurePackage{"": {testsPkg, dep([]string{"dep.go"})}}, cleanDesk,
+			[]string{devTags + ": go list: boom"}},
+		{"tests_untagged_listing_error", map[string][]closurePackage{devLaunchTag: {testsPkg}}, cleanDesk,
+			[]string{`tags "": go list: boom`}},
+		{"tests_untagged_selects_no_source", same(), cleanDesk, []string{
+			`tags "": the listing holds no test file of ` + testsDir,
+			"the untagged build of ./tests/ selects no source",
+		}},
+		{"desk_dev_file", cleanTests, map[string][]closurePackage{
+			"":           {desk([]string{"main.go"}, "dev.go")},
+			devLaunchTag: {desk([]string{"main.go", "dev.go"})},
+		}, []string{
+			`tags "": ` + deskCommand + "/dev.go has a build constraint that names a tag",
+			devTags + ": " + deskCommand + "/dev.go has a build constraint that names a tag",
+			devTags + " select other sources of the desk binary than the untagged build",
+		}},
+		{"desk_dev_selects_more", cleanTests, map[string][]closurePackage{
+			"":           {desk([]string{"main.go"})},
+			devLaunchTag: {desk([]string{"main.go", "more.go"})},
+		}, []string{devTags + " select other sources of the desk binary than the untagged build"}},
+		{"desk_listing_error", cleanTests, map[string][]closurePackage{"": {desk([]string{"main.go"})}},
+			[]string{devTags + ": go list: boom"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := devLaunchCheckClosures(devLaunchLister(tc.tests), devLaunchLister(tc.desk), testsDir, newClosureHeaders())
+			devLaunchExpectAll(t, got, tc.want)
+		})
+	}
+	t.Run("broken_listing", func(t *testing.T) {
+		broken := func(string) (string, error) { return "{", nil }
+		got := devLaunchCheckTestsClosure(broken, testsDir, newClosureHeaders())
+		devLaunchExpectAll(t, got, []string{`tags "": unexpected EOF`})
+	})
+}
+
+// The check on a real module of its own, listed by the real go command: the
+// dev tag is named by a file of a dependency of the test package, which only
+// the dev listing builds.
+func TestDevLaunchTagClosuresFixtureModule(t *testing.T) {
+	tool := canaryGoTool(t)
+	const testFile = "package tests\n\nimport (\n\t\"testing\"\n\n\t\"review/dep\"\n)\n\n" +
+		"func TestValue(t *testing.T) {\n\tif v := dep.Value(); v != 0 {\n\t\tt.Fatalf(\"dependency returned %d, want 0\", v)\n\t}\n}\n"
+	const plainDep = "package dep\n\n// Value is 0.\nfunc Value() int { return 0 }\n"
+	const devDep = "//go:build " + devLaunchTag + "\n\npackage dep\n\n// Dev is built with the dev tag.\nfunc Dev() {}\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string
+	}{
+		{"dependency_names_tag", map[string]string{"dep/dep.go": plainDep, "dep/dev.go": devDep}, []string{
+			`tags "": the test closure of ./tests/ holds`,
+			`tags "` + devLaunchTag + `": the test closure of ./tests/ holds`,
+			`tags "` + devLaunchTag + `": the test build of ./tests/ selects review/dep`,
+		}},
+		{"clean_dependency", map[string]string{"dep/dep.go": plainDep}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{"go.mod": "module review\n\ngo 1.21\n", "tests/dep_test.go": testFile}
+			maps.Copy(files, tc.files)
+			devLaunchWriteFiles(t, dir, files)
+			list := func(tags string) (string, error) {
+				args := []string{"list"}
+				if tags != "" {
+					args = append(args, "-tags", tags)
+				}
+				cmd := exec.Command(tool, append(append(args, closureListFlags...), "./tests/")...)
+				cmd.Dir = dir
+				cmd.Env = canaryGoEnv()
+				var stderr strings.Builder
+				cmd.Stderr = &stderr
+				out, err := cmd.Output()
+				if err != nil {
+					return "", fmt.Errorf("go list: %v\n%s", err, stderr.String())
+				}
+				return string(out), nil
+			}
+			headers := newClosureHeaders()
+			devLaunchExpectAll(t, devLaunchCheckTestsClosure(list, filepath.Join(dir, "tests"), headers), tc.want)
+			if _, ok := headers.cache[filepath.Join(dir, "dep", "dep.go")]; !ok {
+				t.Errorf("the check did not read dep/dep.go")
+			}
+		})
+	}
+}
+
+// devLaunchMarkFile is a sample Go file with a constraint line and a comment
+// that holds the mark.
+func devLaunchMarkFile(header, mark string) *fstest.MapFile {
+	return &fstest.MapFile{Data: []byte(header + "\n\npackage x\n\n// " + mark + "\n")}
+}
+
+func TestDevLaunchTagMarkSourceCheck(t *testing.T) {
+	mark := buildtags.Mark()
+	layout := func(source string) fstest.MapFS {
+		return fstest.MapFS{devLaunchLayoutFile: {Data: []byte(devLaunchHeader(devLaunchOn) + "\n\npackage hostlayout\n\n" + source + "\n")}}
+	}
+	for _, tc := range []struct {
+		name  string
+		files fstest.MapFS
+		mark  string
+		want  string // a substring of the one problem, or "" for none
+	}{
+		{"agrees", layout(`const Mark = "` + mark + `"`), mark, ""},
+		{"agrees_in_a_group", layout("const (\n\tMode = \"x\"\n\tMark = `" + mark + "`\n)"), mark, ""},
+		{"no_layout_file", fstest.MapFS{}, mark, ""},
+		{"differs", layout(`const Mark = "` + mark + `x"`), mark, "const Mark is "},
+		{"no_const", layout(`const Other = "` + mark + `"`), mark, "no package-level const Mark"},
+		{"mark_is_a_variable", layout(`var Mark = "` + mark + `"`), mark, "no package-level const Mark"},
+		{"const_not_literal", layout(`const Mark = "` + mark[:4] + `" + "` + mark[4:] + `"`), mark, "not a plain string literal"},
+		{"const_from_another_name", layout(`const Other = "` + mark + `"` + "\nconst Mark = Other"), mark, "not a plain string literal"},
+		{"does_not_parse", layout(`const Mark = `), mark, "does not parse"},
+		{"empty_mark", layout(`const Mark = ""`), "", "the mark is empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			devLaunchExpectOne(t, devLaunchCheckMarkSource(tc.files, tc.mark), tc.want)
+		})
+	}
+}
+
+func TestDevLaunchTagMarkCheck(t *testing.T) {
+	mark := buildtags.Mark()
+	dev := func(header string) *fstest.MapFile { return devLaunchMarkFile(devLaunchHeader(header), mark) }
+	text := &fstest.MapFile{Data: []byte("the mark is " + mark + "\n")}
+	for _, tc := range []struct {
+		name  string
+		files fstest.MapFS
+		mark  string
+		want  string // a substring of the one problem, or "" for none
+	}{
+		{"dev_tagged_file", fstest.MapFS{devLaunchLayoutFile: dev(devLaunchOn)}, mark, ""},
+		{"dev_tagged_test", fstest.MapFS{"cmd/ataniqd/devlaunch_linux_test.go": dev(devLaunchOn)}, mark, ""},
+		{"dev_tagged_file_under_any_name", fstest.MapFS{"internal/x/y.go": dev(devLaunchOn)}, mark, ""},
+		{"no_mark_anywhere", fstest.MapFS{"internal/x/x.go": goSource(""), "docs/x.md": {Data: []byte("text\n")}}, mark, ""},
+		{"build_folder_skipped", fstest.MapFS{"build/devlaunch/x.txt": text}, mark, ""},
+		{"git_folder_skipped", fstest.MapFS{".git/objects/x": text, "third_party/y/.git/x": text}, mark, ""},
+		{"dist_folder_skipped", fstest.MapFS{"dist/x.txt": text}, mark, ""},
+		{"nested_module_skipped", fstest.MapFS{".hidden/nested/go.mod": {Data: []byte("module nested\n")}, ".hidden/nested/x.txt": text}, mark, ""},
+		{"untagged_go_file", fstest.MapFS{"internal/x/x.go": devLaunchMarkFile("", mark)},
+			mark, "internal/x/x.go: holds the dev build's mark"},
+		{"off_file", fstest.MapFS{"cmd/ataniqd/devlaunch_off_linux.go": dev(devLaunchOffExpr)},
+			mark, "cmd/ataniqd/devlaunch_off_linux.go: holds the dev build's mark"},
+		{"conflict_file", fstest.MapFS{devLaunchConflictFile: dev(devLaunchPair)},
+			mark, devLaunchConflictFile + ": holds the dev build's mark"},
+		{"canary_and_dev_file", fstest.MapFS{"internal/x/x.go": dev("linux && ataniq_devlaunch && ataniq_canary")},
+			mark, "internal/x/x.go: holds the dev build's mark"},
+		{"dev_without_linux", fstest.MapFS{"internal/x/x.go": dev("ataniq_devlaunch")},
+			mark, "is built without linux and the tag together"},
+		{"testdata_file", fstest.MapFS{"internal/x/testdata/y.go": dev(devLaunchOn)},
+			mark, "internal/x/testdata/y.go: holds the dev build's mark"},
+		{"markdown_file", fstest.MapFS{"docs/x.md": text}, mark, "docs/x.md: holds the dev build's mark"},
+		{"shell_script", fstest.MapFS{"scripts/x.sh": {Data: []byte("#!/bin/sh\necho " + mark + "\n")}},
+			mark, "scripts/x.sh: holds the dev build's mark"},
+		{"empty_mark", fstest.MapFS{"x.txt": text}, "", "the mark is empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			devLaunchExpectOne(t, devLaunchCheckMark(tc.files, tc.mark), tc.want)
+		})
+	}
+}
+
+// Links and what cannot be read, on a real folder: a link to a folder is not
+// followed, a dangling link is skipped, a link to a file is read, and a file
+// that cannot be read is a problem.
+func TestDevLaunchTagMarkCheckFiles(t *testing.T) {
+	mark := buildtags.Mark()
+	dir := t.TempDir()
+	devLaunchWriteFiles(t, dir, map[string]string{
+		"plain/x.txt":       "no mark here\n",
+		"build/held/x.txt":  mark + "\n",
+		"holder/inside.txt": mark + "\n",
+	})
+	for name, target := range map[string]string{
+		"link_to_build": "build",
+		"link_to_plain": "plain",
+		"dangling":      "missing",
+		"holder_link":   "holder/inside.txt",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Skipf("no symbolic links here: %v", err)
+		}
+	}
+	got := devLaunchCheckMark(os.DirFS(dir), mark)
+	devLaunchExpectAll(t, got, []string{
+		"holder/inside.txt: holds the dev build's mark",
+		"holder_link: holds the dev build's mark",
+	})
+	if os.Geteuid() != 0 {
+		unreadable := filepath.Join(dir, "plain", "x.txt")
+		if err := os.Chmod(unreadable, 0); err != nil {
+			t.Fatal(err)
+		}
+		got = devLaunchCheckMark(os.DirFS(dir), mark)
+		if len(got) != 3 || !strings.Contains(got[2], "plain/x.txt: cannot be read") {
+			t.Errorf("an unreadable file: %q", got)
+		}
+	}
+}
+
+// The sample command of TestDevLaunchTagMainCheck: the witness's shape (main,
+// entry whose first statement is the start check, devStart in a dev file and
+// its release counterpart), parsed and never built. A constraint line is made
+// by devLaunchHeader so that no line of this file starts with one.
+const (
+	devLaunchMainWitness = `package main
+
+import (
+	"context"
+	"io"
+	"os"
+	"os/signal"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	code := entry(ctx, "/", os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func entry(ctx context.Context, hostRoot string, args []string, out, diag io.Writer) int {
+	if err := devStart(hostRoot, args, diag); err != nil {
+		return 1
+	}
+	return run(ctx, hostRoot, args, out, diag)
+}
+
+func run(ctx context.Context, hostRoot string, args []string, out, diag io.Writer) int { return 0 }
+`
+	// The home's main: os.Exit around the call of entry.
+	devLaunchMainHome = `package main
+
+import (
+	"io"
+	"os"
+)
+
+func main() {
+	os.Exit(entry("/", os.Args[1:], os.Stdout, os.Stderr, os.Geteuid()))
+}
+
+func entry(hostRoot string, args []string, out, diag io.Writer, uid int) int {
+	if err := devStart(hostRoot, args, diag); err != nil {
+		return 1
+	}
+	return run(hostRoot, args, out, diag, uid)
+}
+
+func run(hostRoot string, args []string, out, diag io.Writer, uid int) int { return 0 }
+`
+	devLaunchMainDev = `
+
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+
+	"ataniq/internal/hostlayout"
+)
+
+func devStart(hostRoot string, args []string, diag io.Writer) error {
+	fmt.Fprintln(diag, hostlayout.StartLine())
+	return devCheck(hostRoot)
+}
+
+func devCheck(hostRoot string) error {
+	if err := hostlayout.CheckHost(os.DirFS(hostRoot), "/x"); err != nil {
+		return err
+	}
+	return hostlayout.CheckSelf("/x", "")
+}
+`
+	devLaunchMainOff = `
+
+package main
+
+import "io"
+
+func devStart(hostRoot string, args []string, diag io.Writer) error { return nil }
+`
+)
+
+// devLaunchMainTree is the sample command at cmd/x, a MapFS of its three
+// files, edited by mod.
+func devLaunchMainTree(mod func(files map[string]string)) fstest.MapFS {
+	files := map[string]string{
+		"cmd/x/main_linux.go":          devLaunchMainWitness,
+		"cmd/x/devlaunch_linux.go":     devLaunchHeader(devLaunchOn) + devLaunchMainDev,
+		"cmd/x/devlaunch_off_linux.go": devLaunchHeader(devLaunchOffExpr) + devLaunchMainOff,
+	}
+	if mod != nil {
+		mod(files)
+	}
+	tree := fstest.MapFS{}
+	for name, text := range files {
+		tree[name] = &fstest.MapFile{Data: []byte(text)}
+	}
+	return tree
+}
+
+func TestDevLaunchTagMainCheck(t *testing.T) {
+	dev := func(files map[string]string, from, to string) {
+		const name = "cmd/x/devlaunch_linux.go"
+		if !strings.Contains(files[name], from) {
+			t.Fatalf("the dev file lacks %q", from)
+		}
+		files[name] = strings.Replace(files[name], from, to, 1)
+	}
+	shared := func(files map[string]string, from, to string) {
+		const name = "cmd/x/main_linux.go"
+		if !strings.Contains(files[name], from) {
+			t.Fatalf("the shared file lacks %q", from)
+		}
+		files[name] = strings.Replace(files[name], from, to, 1)
+	}
+	// The command's start in the launcher's shape, which is not an entry: devStart
+	// is called by run after its argument check.
+	partial := func(files map[string]string) {
+		files["cmd/x/main_linux.go"] = `package main
+
+import (
+	"io"
+	"os"
+)
+
+func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
+
+func run(args []string, diag io.Writer) int {
+	if len(args) == 0 {
+		return 2
+	}
+	if err := devStart("/", args, diag); err != nil {
+		return 1
+	}
+	return 0
+}
+`
+	}
+	const (
+		x       = "cmd/x"
+		missing = "the dev build declares "
+	)
+	pending := func(commands ...string) []devLaunchPendingEntry {
+		var list []devLaunchPendingEntry
+		for _, c := range commands {
+			list = append(list, devLaunchPendingEntry{c, "a sample"})
+		}
+		return list
+	}
+	for _, tc := range []struct {
+		name     string
+		tree     fstest.MapFS
+		commands []string
+		pending  []devLaunchPendingEntry
+		want     []string // a substring for each problem, in order
+	}{
+		{"witness_shape", devLaunchMainTree(nil), []string{x}, nil, nil},
+		{"home_shape", devLaunchMainTree(func(f map[string]string) { f["cmd/x/main_linux.go"] = devLaunchMainHome }), []string{x}, nil, nil},
+		{"helper_in_dev_file", devLaunchMainTree(func(f map[string]string) {
+			dev(f, "return devCheck(hostRoot)\n}", "return devAgain(hostRoot)\n}\n\nfunc devAgain(hostRoot string) error { return devCheck(hostRoot) }")
+		}), []string{x}, nil, nil},
+		{"hostlayout_alias", devLaunchMainTree(func(f map[string]string) {
+			dev(f, "\t\"ataniq/internal/hostlayout\"", "\thl \"ataniq/internal/hostlayout\"")
+			dev(f, "hostlayout.StartLine()", "hl.StartLine()")
+			dev(f, "hostlayout.CheckHost(", "hl.CheckHost(")
+			dev(f, "hostlayout.CheckSelf(", "hl.CheckSelf(")
+		}), []string{x}, nil, nil},
+		{"other_os_main_ignored", devLaunchMainTree(func(f map[string]string) {
+			f["cmd/x/main_other.go"] = devLaunchHeader("!linux") + "\n\npackage main\n\nfunc main() {}\n"
+		}), []string{x}, nil, nil},
+		{"pending_without_start", devLaunchMainTree(func(f map[string]string) {
+			delete(f, "cmd/x/devlaunch_linux.go")
+			delete(f, "cmd/x/devlaunch_off_linux.go")
+			f["cmd/x/main_linux.go"] = "package main\n\nfunc main() {}\n"
+		}), []string{x}, pending(x), nil},
+		{"no_dev_start", devLaunchMainTree(func(f map[string]string) {
+			delete(f, "cmd/x/devlaunch_linux.go")
+			shared(f, "\tif err := devStart(hostRoot, args, diag); err != nil {\n\t\treturn 1\n\t}\n", "")
+		}), []string{x}, nil, []string{
+			x + ": " + missing + "devStart 0 times",
+			x + ": the first statement of entry is not an if that calls devStart",
+		}},
+		{"no_check_host", devLaunchMainTree(func(f map[string]string) {
+			dev(f, "\tif err := hostlayout.CheckHost(os.DirFS(hostRoot), \"/x\"); err != nil {\n\t\treturn err\n\t}\n", "\t_ = os.DirFS(hostRoot)\n")
+		}), []string{x}, nil, []string{x + ": the code reachable from devStart does not call hostlayout.CheckHost"}},
+		{"no_check_self", devLaunchMainTree(func(f map[string]string) {
+			dev(f, "\treturn hostlayout.CheckSelf(\"/x\", \"\")", "\treturn nil")
+		}), []string{x}, nil, []string{x + ": the code reachable from devStart does not call hostlayout.CheckSelf"}},
+		{"no_start_line", devLaunchMainTree(func(f map[string]string) {
+			dev(f, "\tfmt.Fprintln(diag, hostlayout.StartLine())\n", "\tfmt.Fprintln(diag)\n")
+		}), []string{x}, nil, []string{x + ": the code reachable from devStart does not call hostlayout.StartLine"}},
+		{"helper_in_shared_file", devLaunchMainTree(func(f map[string]string) {
+			dev(f, "return devCheck(hostRoot)\n}", "return devShared(hostRoot)\n}")
+			dev(f, "func devCheck(", "func devUnused(")
+			f["cmd/x/main_linux.go"] += `
+func devShared(hostRoot string) error {
+	if err := hostlayout.CheckHost(os.DirFS(hostRoot), "/x"); err != nil {
+		return err
+	}
+	return hostlayout.CheckSelf("/x", "")
+}
+`
+		}), []string{x}, nil, []string{
+			x + ": the code reachable from devStart does not call hostlayout.CheckHost",
+			x + ": the code reachable from devStart does not call hostlayout.CheckSelf",
+		}},
+		{"other_hostlayout_import", devLaunchMainTree(func(f map[string]string) {
+			dev(f, "\t\"ataniq/internal/hostlayout\"", "\t\"example.test/m/hostlayout\"")
+		}), []string{x}, nil, []string{
+			x + ": the code reachable from devStart does not call hostlayout.StartLine",
+			x + ": the code reachable from devStart does not call hostlayout.CheckHost",
+			x + ": the code reachable from devStart does not call hostlayout.CheckSelf",
+		}},
+		{"main_skips_entry", devLaunchMainTree(func(f map[string]string) {
+			shared(f, "code := entry(ctx, \"/\", os.Args[1:], os.Stdout, os.Stderr)", "code := run(ctx, \"/\", os.Args[1:], os.Stdout, os.Stderr)")
+		}), []string{x}, nil, []string{
+			x + ": main does not call entry",
+			x + ": main calls run, another package-level function of the dev build",
+		}},
+		{"main_calls_run_too", devLaunchMainTree(func(f map[string]string) {
+			shared(f, "\tstop()\n", "\tstop()\n\trun(ctx, \"/\", nil, os.Stdout, os.Stderr)\n")
+		}), []string{x}, nil, []string{x + ": main calls run, another package-level function of the dev build"}},
+		{"entry_runs_command_first", devLaunchMainTree(func(f map[string]string) {
+			shared(f, "\tif err := devStart(hostRoot, args, diag); err != nil {\n\t\treturn 1\n\t}\n\treturn run(ctx, hostRoot, args, out, diag)",
+				"\tcode := run(ctx, hostRoot, args, out, diag)\n\tif err := devStart(hostRoot, args, diag); err != nil {\n\t\treturn 1\n\t}\n\treturn code")
+		}), []string{x}, nil, []string{x + ": the first statement of entry is not an if that calls devStart"}},
+		{"entry_ignores_the_error", devLaunchMainTree(func(f map[string]string) {
+			shared(f, "\tif err := devStart(hostRoot, args, diag); err != nil {\n\t\treturn 1\n\t}\n", "\tdevStart(hostRoot, args, diag)\n")
+		}), []string{x}, nil, []string{x + ": the first statement of entry is not an if that calls devStart"}},
+		{"entry_returns_on_success", devLaunchMainTree(func(f map[string]string) {
+			shared(f, "err != nil {\n\t\treturn 1\n\t}\n\treturn run(ctx, hostRoot, args, out, diag)", "err == nil {\n\t\treturn 1\n\t}\n\treturn run(ctx, hostRoot, args, out, diag)")
+		}), []string{x}, nil, []string{x + ": the first statement of entry is not an if that calls devStart"}},
+		{"off_start_does_work", devLaunchMainTree(func(f map[string]string) {
+			f["cmd/x/devlaunch_off_linux.go"] = devLaunchHeader(devLaunchOffExpr) + strings.Replace(devLaunchMainOff, "{ return nil }", "{\n\tdiag.Write(nil)\n\treturn nil\n}", 1)
+		}), []string{x}, nil, []string{x + ": the release build's devStart is not exactly return nil"}},
+		{"no_off_start", devLaunchMainTree(func(f map[string]string) { delete(f, "cmd/x/devlaunch_off_linux.go") }), []string{x}, nil,
+			[]string{x + ": the release build declares devStart 0 times"}},
+		{"off_start_in_a_shared_file", devLaunchMainTree(func(f map[string]string) {
+			delete(f, "cmd/x/devlaunch_linux.go")
+			delete(f, "cmd/x/devlaunch_off_linux.go")
+			f["cmd/x/main_linux.go"] += "\nfunc devStart(hostRoot string, args []string, diag io.Writer) error { return nil }\n"
+		}), []string{x}, nil, []string{
+			x + ": the code reachable from devStart does not call hostlayout.StartLine",
+			x + ": the code reachable from devStart does not call hostlayout.CheckHost",
+			x + ": the code reachable from devStart does not call hostlayout.CheckSelf",
+			x + ": the release build's devStart is declared in cmd/x/main_linux.go, which the dev build also selects",
+		}},
+		{"two_linux_mains", devLaunchMainTree(func(f map[string]string) {
+			f["cmd/x/second_linux.go"] = "package main\n\nfunc main() {}\n"
+		}), []string{x}, nil, []string{x + ": " + missing + "main 2 times"}},
+		{"main_in_a_dev_file", devLaunchMainTree(func(f map[string]string) {
+			shared(f, "func main() {", "func mainUnused() {")
+			f["cmd/x/devmain_linux.go"] = devLaunchHeader(devLaunchOn) + "\n\npackage main\n\nfunc main() { entry() }\n"
+		}), []string{x}, nil, []string{x + ": main is declared in cmd/x/devmain_linux.go, which the release build does not select"}},
+		{"pending_passes", devLaunchMainTree(nil), []string{x}, pending(x),
+			[]string{x + " is in devLaunchStartPending and passes this check; remove it from the list"}},
+		{"pending_partial_start", devLaunchMainTree(partial), []string{x}, pending(x), nil},
+		{"pending_twice", devLaunchMainTree(partial), []string{x}, pending(x, x), []string{"devLaunchStartPending names " + x + " twice"}},
+		{"pending_unknown", devLaunchMainTree(nil), []string{x}, pending("cmd/y"),
+			[]string{"devLaunchStartPending names cmd/y, which is not in devLaunchCommands"}},
+		{"command_twice", devLaunchMainTree(nil), []string{x, x}, nil, []string{"devLaunchCommands names " + x + " twice"}},
+		{"command_missing", devLaunchMainTree(nil), []string{"cmd/z"}, nil, []string{"cmd/z: the command folder is missing"}},
+		{"pending_command_missing", devLaunchMainTree(nil), []string{"cmd/z"}, pending("cmd/z"), []string{"cmd/z: the command folder is missing"}},
+		{"unparsable", devLaunchMainTree(func(f map[string]string) { f["cmd/x/main_linux.go"] = "package main\n\nfunc main( {\n" }), []string{x}, nil,
+			[]string{x + "/main_linux.go: does not parse"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			devLaunchExpectAll(t, devLaunchCheckMains(tc.tree, tc.commands, tc.pending), tc.want)
+		})
+	}
+}
+
+// devLaunchGoodWorkflow is a workflow file with the first three jobs, and
+// devLaunchGoodJob the job test-devlaunch that completes it.
+const (
+	devLaunchGoodWorkflow = `name: test
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test
+  test-canary:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test-canary
+  test-ownerchannel:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test-ownerchannel
+`
+	devLaunchGoodJob = `  test-devlaunch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .go-version
+      - run: make -n bootstrap
+      - run: make bootstrap
+      - run: make doctor
+      - run: make test-devlaunch
+`
+)
+
+func TestDevLaunchTagCIJobCheck(t *testing.T) {
+	makefile := devLaunchMk(".PHONY: test-devlaunch", "", "test-devlaunch: doctor", "\t@true")
+	const last = "      - run: make test-devlaunch\n"
+	// job edits the job alone, and whole the workflow with the job.
+	job := func(old, new string) string {
+		if !strings.Contains(devLaunchGoodJob, old) {
+			t.Fatalf("the sample job lacks %q", old)
+		}
+		return strings.Replace(devLaunchGoodJob, old, new, 1)
+	}
+	whole := func(job string) map[string]string {
+		return map[string]string{"test.yml": devLaunchGoodWorkflow + job}
+	}
+	workflow := func(old, new string) map[string]string {
+		if !strings.Contains(devLaunchGoodWorkflow, old) {
+			t.Fatalf("the sample workflow lacks %q", old)
+		}
+		return map[string]string{"test.yml": strings.Replace(devLaunchGoodWorkflow, old, new, 1) + devLaunchGoodJob}
+	}
+	const (
+		permissionsOfJob = "    permissions:\n      contents: read\n    steps:\n"
+		topPermissions   = "\npermissions:\n  contents: read\n"
+		timeout          = "    timeout-minutes: 30\n"
+	)
+	for _, tc := range []struct {
+		name     string
+		files    map[string]string
+		makefile string
+		tagged   bool
+		want     []string // a substring for each problem, in order
+	}{
+		{"the_sample", whole(devLaunchGoodJob), makefile, true, nil},
+		{"untagged_no_job", map[string]string{"test.yml": devLaunchGoodWorkflow}, makefile, false, nil},
+		{"permissions_inherited", whole(job(permissionsOfJob, "    steps:\n")), makefile, true, nil},
+		{"tagged_no_job", map[string]string{"test.yml": devLaunchGoodWorkflow}, makefile, true, []string{"no job test-devlaunch while Go files name the tag"}},
+		{"no_test_yml", map[string]string{"other.yml": "name: other\n"}, makefile, true, []string{"test.yml: missing"}},
+		{"no_makefile_rule", whole(devLaunchGoodJob), devLaunchMk(".PHONY: other", "", "other: doctor"), true, []string{"the Makefile has no rule of that name"}},
+		{"names_the_tag", whole(job(last, last+"      - run: go test -tags ataniq_devlaunch ./...\n")), makefile, true, []string{
+			"names the tag ataniq_devlaunch",
+			`runs "go test -tags ataniq_devlaunch ./..."`,
+		}},
+		{"names_the_tag_in_a_comment", whole(job(last, "      # ataniq_devlaunch\n"+last)), makefile, true, []string{"names the tag ataniq_devlaunch"}},
+		{"runs_the_build_target", whole(job(last, last+"      - run: make devlaunch-build\n")), makefile, true, []string{`runs "make devlaunch-build"`}},
+		{"runs_another_command", whole(job(last, last+"      - run: make test\n")), makefile, true, []string{`runs "make test"`}},
+		{"runs_out_of_order", whole(job("      - run: make bootstrap\n      - run: make doctor\n", "      - run: make doctor\n      - run: make bootstrap\n")), makefile, true,
+			[]string{"in that order, is required"}},
+		{"does_not_run_the_target", whole(job(last, "      - run: make doctor\n")), makefile, true, []string{"in that order, is required"}},
+		{"uploads", whole(job(last, last+"      - uses: actions/upload-artifact@v4\n")), makefile, true, []string{"uses actions/upload-artifact@v4"}},
+		{"local_action", whole(job(last, last+"      - uses: ./.github/actions/x\n")), makefile, true, []string{"uses ./.github/actions/x"}},
+		{"continue_on_error", whole(job(timeout, timeout+"    continue-on-error: true\n")), makefile, true, []string{
+			"has the key continue-on-error",
+			`has "continue-on-error: true", which could keep it from failing`,
+		}},
+		{"if_on_a_step", whole(job(last, last+"        if: always()\n")), makefile, true, []string{
+			"has the key if",
+			`has "if: always()", which could keep it from failing`,
+		}},
+		{"needs", whole(job(timeout, timeout+"    needs: test\n")), makefile, true, []string{"has the key needs"}},
+		{"env_in_job", whole(job(timeout, timeout+"    env:\n      MAKEFLAGS: n\n")), makefile, true, []string{"has the key env", "has the key MAKEFLAGS"}},
+		{"env_in_workflow", workflow(topPermissions, "\nenv:\n  MAKEFLAGS: n\npermissions:\n  contents: read\n"), makefile, true, []string{"top-level key env"}},
+		{"working_directory", whole(job(last, "        working-directory: build\n"+last)), makefile, true, []string{"has the key working-directory"}},
+		{"flow_mapping_step", whole(job(last, last+"      - {run: make test}\n")), makefile, true, []string{
+			`runs "make test"`,
+			"a form this check does not read",
+		}},
+		{"write_permission", whole(job("contents: read", "contents: write")), makefile, true, []string{"is not read-only"}},
+		{"permissions_stated_nowhere", map[string]string{"test.yml": strings.Replace(devLaunchGoodWorkflow, topPermissions, "\n", 1) + job(permissionsOfJob, "    steps:\n")},
+			makefile, true, []string{"neither the job nor the workflow states its permissions"}},
+		{"second_job_of_the_name", whole(devLaunchGoodJob + devLaunchGoodJob), makefile, true, []string{"2 jobs named test-devlaunch"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			devLaunchExpectAll(t, devLaunchCheckCIJob(tc.files, tc.makefile, tc.tagged), tc.want)
+		})
+	}
 }

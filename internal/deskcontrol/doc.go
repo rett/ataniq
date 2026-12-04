@@ -53,7 +53,11 @@
 // home's record names ([Desk.StartRebind]); a launch ID that changes by any
 // other cause, or an ownership commit that changes the target, drops that one
 // target ([Desk.LaunchChanged], [Desk.OwnershipChanged]) and holds its queued
-// sends, and the window closes when no target is left. A renewal
+// sends, and the window closes when no target is left. Nothing outside this
+// package calls [Desk.LaunchChanged] yet: the daemon wires it in a later
+// release. Until then a changed launch is caught by [Desk.Admit], which
+// refuses a target the window holds at another launch ID, and by the start's
+// recheck. A renewal
 // ([Desk.RenewRequest]) replaces the window with a new epoch on the same
 // connection, and every send queued under the old epoch is held. A renewal
 // counts against the hourly cap of requests like any request, and it can only
@@ -145,6 +149,10 @@
 // view streams, through [Config].EndConn, which is required) and refuses new
 // requests until [Desk.Unlock]. The brake ([Desk.Brake]) is the view tier's
 // one stop: it needs no window, works while the desk is locked, and has an
-// hourly budget and a spacing per target. [Desk.BrakeOff] switches it off for
-// the desk, which only reduces what the desk can do.
+// hourly budget and a spacing per target. [Desk.BrakeOff] (root's) and
+// [Desk.BrakeOffFromSeat] (the seat's, which names itself) switch it off for
+// the desk, which only reduces what the desk can do. A lock instance
+// ([State].LockGen, [State].LockedAt) begins when a desk that is not locked is
+// locked, brake off or not, or loses its brake; [Desk.UnlockAt] lifts only
+// the instance a card was raised for.
 package deskcontrol

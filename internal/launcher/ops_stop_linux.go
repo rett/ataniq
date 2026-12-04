@@ -68,7 +68,7 @@ func (rc *reqCtx) target(line, name string) (*stopTarget, *Refusal) {
 
 // stop serves inspect, signal, empty, observe, fence and retire.
 func (rc *reqCtx) stop(kind byte, req brokerwire.Request) (*brokerwire.OK, *Refusal) {
-	switch kind {
+	switch operationKind(kind) {
 	case brokerwire.KindInspect:
 		r := req.(*brokerwire.NameRequest)
 		return rc.inspect(r.Line, r.Name)
@@ -79,7 +79,7 @@ func (rc *reqCtx) stop(kind byte, req brokerwire.Request) (*brokerwire.OK, *Refu
 		r := req.(*brokerwire.NameRequest)
 		return rc.fence(r.Line, r.Name)
 	case brokerwire.KindSignal:
-		return rc.signal(req.(*brokerwire.SignalRequest))
+		return rc.signal(req.(*brokerwire.SignalRequest), kind)
 	case brokerwire.KindEmpty:
 		return rc.empty(req.(*brokerwire.EmptyRequest))
 	case brokerwire.KindRetire:
@@ -185,7 +185,7 @@ func (rc *reqCtx) recorded(name, inv, cgPath, cgID string, cur leadunit.State) *
 // signal sends SIGTERM or SIGKILL to the recorded invocation of a unit that is
 // loaded and matches: the manager signals through the control group of the
 // State it is given, checked against its identity.
-func (rc *reqCtx) signal(req *brokerwire.SignalRequest) (*brokerwire.OK, *Refusal) {
+func (rc *reqCtx) signal(req *brokerwire.SignalRequest, kind byte) (*brokerwire.OK, *Refusal) {
 	t, ref := rc.target(req.Line, req.Name)
 	if ref != nil {
 		return nil, ref
@@ -197,12 +197,25 @@ func (rc *reqCtx) signal(req *brokerwire.SignalRequest) (*brokerwire.OK, *Refusa
 	if ref := rc.recorded(req.Name, req.InvocationID, req.ControlGroup, req.ControlGroupID, st); ref != nil {
 		return nil, ref
 	}
+	// Only a verified expiry TERM shares delivery state. The identity checks
+	// above still run on a repeat request for the same name.
+	terms := rc.s.uses.expiryTerms(kind, req.Signal, t.v.ActivationDigest)
+	var observation *obs
+	if terms != nil && !rc.s.store.degraded {
+		observation = rc.s.store.st.names[req.Name].observed
+		if terms[observation] {
+			return &brokerwire.OK{}, nil
+		}
+	}
 	sig := syscall.SIGTERM
 	if req.Signal == brokerwire.SIGKILL {
 		sig = syscall.SIGKILL
 	}
 	switch err := rc.cfg.Units.Signal(rc.ctx, st, sig); {
 	case err == nil:
+		if observation != nil {
+			terms[observation] = true
+		}
 		return &brokerwire.OK{}, nil
 	case errors.Is(err, leadunit.ErrNotLoaded):
 		return nil, refuse(brokerwire.CodeNotLoaded, "the unit is not loaded")
@@ -230,6 +243,7 @@ func (rc *reqCtx) empty(req *brokerwire.EmptyRequest) (*brokerwire.OK, *Refusal)
 	}
 	if empty && !rc.s.store.degraded {
 		if n := rc.s.store.st.names[req.Name]; n != nil && n.closed == "" {
+			rc.s.uses.checkpointDue()
 			if err := rc.s.store.appendRec(&goneRec{Name: req.Name, InvocationID: req.InvocationID}, true); err != nil {
 				return nil, refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
 			}
@@ -267,6 +281,7 @@ func (rc *reqCtx) fence(line, name string) (*brokerwire.OK, *Refusal) {
 		return nil, refuse(brokerwire.CodeUnavailable, "the unit cannot be inspected")
 	}
 	if !st.Loaded {
+		s.uses.checkpointDue()
 		if err := s.store.appendRec(&fencedRec{Name: name}, true); err != nil {
 			return nil, refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
 		}
@@ -314,6 +329,9 @@ func (rc *reqCtx) retire(line string) (*brokerwire.OK, *Refusal) {
 		return nil, refuse(brokerwire.CodeUnavailable, "the launch folders cannot be named")
 	}
 	if err := lf.remove(); err != nil {
+		if errors.Is(err, errRemoveBudget) {
+			return nil, refuse(brokerwire.CodeUnavailable, "the launch folders are not all removed yet; retire again")
+		}
 		return nil, refuse(brokerwire.CodeUnavailable, "the launch folders cannot be removed")
 	}
 	if f := s.slaves[v.HolderUnit]; f != nil {

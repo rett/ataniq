@@ -66,6 +66,14 @@ type Layout struct {
 	// WitnessGuard is the witness's guard folder.
 	WitnessGuard string
 
+	// SandboxInputs is the root-owned folder of the managed inputs: one folder
+	// per project, holding <layout role>.json, .lock, .provisioned and .d/; it
+	// lies under ConfigDir.
+	SandboxInputs string
+	// AgentsDir is the root-owned folder of agent installs, outside the trust
+	// root: never LibDir or below it.
+	AgentsDir string
+
 	// DaemonExe, HomeExe, LauncherExe, HolderExe and WitnessExe are the file
 	// names of the five executables a dev build renames.
 	DaemonExe   string

@@ -20,6 +20,10 @@ const deskCommand = "ataniq/cmd/ataniq-desk"
 // client of the daemon adds its package here, deliberately.
 var deskAllowedOwn = []string{
 	"ataniq/internal/peercred",
+	"ataniq/internal/clientapi",
+	"ataniq/internal/leadholder/wire",
+	"ataniq/internal/terminalconsole/leadctl/desk",
+	"ataniq/internal/viewwire",
 	"ataniq/internal/sandboxfilter",
 	"ataniq/internal/terminalconsole/deskgrid",
 }
@@ -49,7 +53,7 @@ var deskListFlags = []string{"-deps", "-json=ImportPath,Dir,Standard,GoFiles,Cgo
 // checkDeskClosure returns the problems of one listing of the desk binary's
 // dependencies: a package of this repository that is neither the command nor
 // allowed, or that is forbidden; a file of this repository whose build
-// constraint names either tag (a file the go command leaves out is read too,
+// constraint names a guarded tag (a file the go command leaves out is read too,
 // since another tag set may build it); a package that uses cgo.
 func checkDeskClosure(tags string, pkgs []closurePackage) []string {
 	var problems []string
@@ -80,7 +84,7 @@ func checkDeskClosure(tags string, pkgs []closurePackage) []string {
 			}
 			exprs, bad := headerConstraints(string(data))
 			for _, e := range exprs {
-				if namesEitherTag(e) {
+				if namesGuardedTag(e) {
 					problems = append(problems, fmt.Sprintf("tags %q: %s/%s has a build constraint that names a tag", tags, p.ImportPath, name))
 				}
 			}

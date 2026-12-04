@@ -17,6 +17,11 @@
 // root's policy, never from the daemon's. The daemon builds the spec only for
 // the manager interface and for its own comparison of an inspection.
 //
+// The launch's secret goes in one request only: start-holder, from a handle
+// made by [Client.LaunchWithSecret], which sends it once and forgets it. No
+// other request, reply, error or formatted handle holds it; a handle made by
+// [Client.Launch] has none and refuses a holder start ([ErrNoHolderSecret]).
+//
 // One request goes over one connection. On each connection the client reads
 // the server's peer through internal/peercred before it writes a byte and
 // refuses unless it is root. Errors: a start whose reply was lost or whose
@@ -57,6 +62,9 @@ const DefaultTimeout = 30 * time.Second
 
 // Config configures a [Client].
 type Config struct {
+	// SignalFrame optionally selects the signal frame for a caller. Its body
+	// is always the validated signal request. Nil uses the standard frame.
+	SignalFrame func(context.Context) byte
 	// Dial opens a connection to the broker socket.
 	Dial func(ctx context.Context) (net.Conn, error)
 	// Peers reads the peer of a connection.
@@ -131,6 +139,15 @@ func refusal(ref *brokerwire.Refused) *Refusal {
 // Nothing was sent.
 var ErrUnsupportedSignal = errors.New("client: signal not supported")
 
+// ErrNoHolderSecret is returned by a holder start on a handle that holds no
+// launch secret: one made by [Client.Launch], or one whose secret a holder
+// start already took. Nothing was sent.
+var ErrNoHolderSecret = errors.New("client: the handle holds no launch secret for a holder start")
+
+// ErrZeroHolderSecret is returned by [Client.LaunchWithSecret] for an all-zero
+// secret.
+var ErrZeroHolderSecret = errors.New("client: the launch secret is all zero")
+
 // ErrNoInvocation is returned by an emptiness question for a State that names no
 // invocation: the launcher is never asked that. A name that was never observed is
 // fenced instead.
@@ -178,7 +195,15 @@ func (c *Client) exchange(ctx context.Context, kind byte, req brokerwire.Request
 		}
 		return fmt.Errorf("%w: the launcher's answer was not received: %w", leadunit.ErrUnavailable, err)
 	}
-	if err := brokerwire.WriteRequest(conn, kind, req); err != nil {
+	if sig, ok := req.(*brokerwire.SignalRequest); ok && c.cfg.SignalFrame != nil {
+		if err := sig.Validate(); err != nil {
+			return nil, err
+		}
+		err = frame.WriteValue(conn, c.cfg.SignalFrame(ctx), sig, frame.MaxFrame)
+	} else {
+		err = brokerwire.WriteRequest(conn, kind, req)
+	}
+	if err != nil {
 		return nil, lost(err)
 	}
 	f, err := brokerwire.ReadFrame(conn, c.cfg.Timeout, c.cfg.Timeout)

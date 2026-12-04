@@ -28,6 +28,7 @@ StartLimitBurst=5
 Type=exec
 User=ataniq-witness
 Group=ataniq-witness
+SupplementaryGroups=seat-notify
 ExecStart={release}/bin/ataniq-witness run --config /etc/authority-host/witness/config.json
 Restart=on-failure
 RestartPreventExitStatus=1

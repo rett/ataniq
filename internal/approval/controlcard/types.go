@@ -152,10 +152,12 @@ type Lead struct {
 	BindingID string `json:"binding_id"`
 }
 
-// Target is one lead of a window, at the launch the window names.
+// Target is one lead of a window. An absent launch holds the lead at no
+// launch. Its first start needs its own card and rebinds the target before a
+// stop is possible. The phone shows "no launch yet".
 type Target struct {
-	Lead   Lead   `json:"lead"`
-	Launch Launch `json:"launch"`
+	Lead   Lead    `json:"lead"`
+	Launch *Launch `json:"launch,omitempty"`
 }
 
 // Closed says when the last window of the principal closed, and why.

@@ -62,6 +62,11 @@ type stateFile struct {
 	// Scratch is true for a scratch agent, the only kind a build without the
 	// ataniq_canary tag hosts.
 	Scratch bool `json:"scratch"`
+	// Managed is true for a managed holder, and Launch names the launch it
+	// serves: the verified record's role epoch and its whole launch intent (N7
+	// 6). A scratch or canary holder writes neither, so its file is what it was.
+	Managed bool         `json:"managed,omitempty"`
+	Launch  *stateLaunch `json:"launch,omitempty"`
 	// The fields below are canary mode's, which exists only in a build with
 	// the ataniq_canary tag; scratch mode leaves them out of the file.
 	//
@@ -79,6 +84,18 @@ type stateFile struct {
 	SandboxStarted bool `json:"sandbox_started,omitempty"`
 	// StartNotes are what the start sequence noticed and did not refuse on.
 	StartNotes []string `json:"start_notes,omitempty"`
+	// DevLaunchMode and WaiverSHA256 are the dev launch build's (the scratch
+	// machine only): true, and the digest of the dev waiver the holder runs
+	// under. Every other build writes neither, and the file is what it was.
+	DevLaunchMode bool   `json:"dev_launch,omitempty"`
+	WaiverSHA256  string `json:"waiver_digest,omitempty"`
+}
+
+// stateLaunch is the launch a managed holder serves: the record's role epoch
+// and launch intent, which together name it.
+type stateLaunch struct {
+	RoleEpoch uint64 `json:"role_epoch"`
+	Intent    string `json:"intent"`
 }
 
 // startTicks reads the start time, in clock ticks since boot, of the process

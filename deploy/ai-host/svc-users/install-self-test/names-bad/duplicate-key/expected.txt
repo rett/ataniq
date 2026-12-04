@@ -1,0 +1,1 @@
+install.sh: refused: names file: line 4: key LIB_DIR appears twice

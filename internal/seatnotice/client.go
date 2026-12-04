@@ -26,11 +26,25 @@ type Client struct {
 	// Deadline is how long one call may last, [DefaultDeadline] when zero.
 	// A context that ends sooner ends the call sooner.
 	Deadline time.Duration
-	// NotifyDeadline is how long a notify may last,
-	// [DefaultNotifyDeadline] when zero: a notify waits for the pushes to
-	// the phone's subscriptions, which the other calls do not.
+	// NotifyDeadline is how long a notify or a witness notice may last,
+	// [DefaultNotifyDeadline] when zero: they wait for the pushes to the
+	// phone's subscriptions, which the other calls do not.
 	NotifyDeadline time.Duration
+
+	// checkServer is set by [NewPeerClient]: the user id the socket's
+	// server must have.
+	checkServer bool
+	serverUID   uint32
+	// peerUID reads the server's user id; the system's when nil. For tests
+	// of the refusal of a wrong or unreadable id.
+	peerUID func(net.Conn) (uint32, error)
 }
+
+// ErrServerPeer is what a call of a client made by [NewPeerClient] returns
+// when the socket's server is not the user the client was given, or its user
+// cannot be read: the connection is closed with nothing written. It names no
+// path and no id.
+var ErrServerPeer = errors.New("seatnotice: the socket is served by a user other than the notifier's")
 
 var _ Notifier = (*Client)(nil)
 
@@ -41,6 +55,22 @@ func NewClient(path string) (*Client, error) {
 		return nil, errors.New("seatnotice: the socket path must be absolute")
 	}
 	return &Client{path: path}, nil
+}
+
+// NewPeerClient is [NewClient] for a client that also checks who serves the
+// socket: after each dial and before it writes a byte, the client reads from
+// the kernel the user id of the process that listened on the socket, and a
+// call whose server is not serverUID, or whose server's user cannot be read,
+// closes the connection unwritten and returns [ErrServerPeer]. It dials
+// nothing.
+func NewPeerClient(path string, serverUID uint32) (*Client, error) {
+	c, err := NewClient(path)
+	if err != nil {
+		return nil, err
+	}
+	c.checkServer = true
+	c.serverUID = serverUID
+	return c, nil
 }
 
 // call sends req and returns the checked response. A refusal is a
@@ -54,7 +84,7 @@ func (c *Client) call(ctx context.Context, req request) (response, error) {
 	if d <= 0 {
 		d = DefaultDeadline
 	}
-	if req.Op == OpNotify {
+	if req.Op == OpNotify || req.Op == OpWitness {
 		d = c.NotifyDeadline
 		if d <= 0 {
 			d = DefaultNotifyDeadline
@@ -68,6 +98,15 @@ func (c *Client) call(ctx context.Context, req request) (response, error) {
 		return response{}, errors.New("seatnotice: the notifier is not reachable")
 	}
 	defer conn.Close()
+	if c.checkServer {
+		read := c.peerUID
+		if read == nil {
+			read = peerUID
+		}
+		if got, err := read(conn); err != nil || got != c.serverUID {
+			return response{}, ErrServerPeer
+		}
+	}
 	dl, _ := ctx.Deadline()
 	if err := conn.SetDeadline(dl); err != nil {
 		return response{}, errors.New("seatnotice: the notifier is not reachable")
@@ -145,4 +184,15 @@ func (c *Client) Subscribe(ctx context.Context, s Subscription) error {
 func (c *Client) Unsubscribe(ctx context.Context, endpointSHA256 string) error {
 	_, err := c.call(ctx, request{Op: OpUnsubscribe, EndpointSHA256: endpointSHA256})
 	return err
+}
+
+// WitnessNotice tells the notifier a witness notice's kind, one of
+// [WitnessKinds], and nothing else, and returns how many pushes the notifier
+// sent. Only the witness's peer is served it.
+func (c *Client) WitnessNotice(ctx context.Context, kind string) (int, error) {
+	r, err := c.call(ctx, request{Op: OpWitness, Kind: kind})
+	if err != nil {
+		return 0, err
+	}
+	return r.Sent, nil
 }

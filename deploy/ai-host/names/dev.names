@@ -1,0 +1,60 @@
+# The names of the managed layout of the scratch machine, dev build: the dev
+# column of internal/hostlayout. No path here equals a release path or lies
+# under one, and no account, group, unit or slice is a release name. install.sh
+# reads this file and never sources it; a test holds every `hostlayout FIELD`
+# entry equal to that field of the dev table.
+#
+# Grammar: at most 8 KiB of printable ASCII, every line ending in LF. A line is
+# empty, a comment starting with #, or NAME VALUE # SOURCE with single blanks.
+# SOURCE is `hostlayout FIELD` (the table holds the value) or `kit` (a value
+# the table does not hold). Each NAME of the closed list appears exactly once.
+
+MODE devlaunch # hostlayout Mode
+
+# Folders and files.
+LIB_DIR /usr/lib/ataniq-devlaunch # hostlayout LibDir
+CONFIG_DIR /etc/ataniq-devlaunch # hostlayout ConfigDir
+MANAGED_CONFIG /etc/ataniq-devlaunch/managed.json # hostlayout ManagedConfig
+LAUNCHER_DIGESTS /etc/ataniq-devlaunch/launcher/digests # hostlayout LauncherDigests
+LAUNCHER_INSTANCES /etc/ataniq-devlaunch/launcher/instances # hostlayout LauncherInstances
+LAUNCHER_PROJECTS /etc/ataniq-devlaunch/launcher/projects # hostlayout LauncherProjects
+LAUNCHER_SOCK /run/ataniq-devlaunch-launcher-sock # hostlayout LauncherSock
+HOME_GATE /run/ataniq-devlaunch-home # hostlayout HomeGate
+INSTANCE_RUN /run/ataniq-devlaunch-instance # hostlayout InstanceRun
+
+# The executables in LIB_DIR (the dev deploy kit installs them).
+DAEMON_EXE ataniqd-devlaunch # hostlayout DaemonExe
+HOME_EXE ataniq-home-devlaunch # hostlayout HomeExe
+LAUNCHER_EXE ataniq-launcher-devlaunch # hostlayout LauncherExe
+HOLDER_EXE ataniq-holder-devlaunch # hostlayout HolderExe
+PROBE_EXE ataniq-probe # hostlayout ProbeExe
+HOOK_EXE ataniq-hook # hostlayout HookExe
+DESK_EXE ataniq-desk # hostlayout DeskExe
+
+# Accounts and groups.
+DAEMON_USER ataniqd-dev # hostlayout DaemonUser
+HOME_USER ataniq-home-dev # hostlayout HomeUser
+HOLDER_PREFIX ataniq-dev-h # hostlayout HolderUserPrefix
+WORKLOAD_PREFIX ataniq-dev-w # hostlayout WorkloadUserPrefix
+DESK_USER ataniq-desk-owner-dev # hostlayout DeskUser
+HOMEGATE_GROUP ataniq-homegate-dev # hostlayout HomeGateGroup
+LAUNCH_GROUP ataniq-launch-dev # hostlayout LaunchGroup
+DESK_GROUP ataniq-desk-dev # hostlayout DeskGroup
+
+# Units and slices.
+SLICE_PREFIX ataniq-dev- # hostlayout SlicePrefix
+DAEMON_UNIT ataniq-dev-daemon.service # hostlayout DaemonUnit
+HOME_UNIT ataniq-dev-home.service # hostlayout HomeUnit
+LAUNCHER_UNIT ataniq-dev-launcher.service # hostlayout LauncherUnit
+LAUNCHER_SOCKET ataniq-dev-launcher.socket # hostlayout LauncherSocket
+
+# Values the table does not hold: the two instance sockets' units, the
+# daemon's state and run folders (the managed config's state_dir and
+# runtime_dir), and the home's config file, state root and binding folder.
+DESK_SOCKET_UNIT ataniq-dev-desk.socket # kit
+ADMIN_SOCKET_UNIT ataniq-dev-admin.socket # kit
+DAEMON_STATE /var/lib/ataniq-devlaunch-daemon # kit
+DAEMON_RUN /run/ataniq-devlaunch-daemon # kit
+HOME_CONFIG /etc/ataniq-devlaunch-home/config.json # kit
+HOME_ROOT /var/lib/ataniq-devlaunch-home # kit
+HOME_RECORDS /var/lib/ataniq-devlaunch-home-records # kit

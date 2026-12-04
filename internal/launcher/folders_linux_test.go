@@ -60,6 +60,9 @@ func TestLaunchFolders(t *testing.T) {
 			t.Errorf("%s %v", d, m)
 		}
 	}
+	if m := mode(filepath.Join(lf.launch, holderStateFolderName)); !m.IsDir() || m.Perm() != 0o700 || m&os.ModeSetgid != 0 {
+		t.Errorf("state folder %v", m)
+	}
 	for _, f := range []string{recordFileName, holderwire.PeerFileName} {
 		if m := mode(filepath.Join(lf.launch, f)); !m.IsRegular() || m.Perm() != 0o440 {
 			t.Errorf("%s %v", f, m)
@@ -80,10 +83,10 @@ func TestLaunchFolders(t *testing.T) {
 		got = append(got, [2]int{c.uid, c.gid})
 		names = append(names, filepath.Base(c.name))
 	}
-	if exp := [][2]int{{root, -1}, {root, tHolderUID}, {root, tHolderUID}, {tHolderUID, tDaemonGID}, {tHolderUID, tWorkloadUID}}; !reflect.DeepEqual(got, exp) {
+	if exp := [][2]int{{root, -1}, {root, tHolderUID}, {root, tHolderUID}, {tHolderUID, tDaemonGID}, {tHolderUID, tHolderUID}, {tHolderUID, tWorkloadUID}}; !reflect.DeepEqual(got, exp) {
 		t.Errorf("owners %v, want %v", got, exp)
 	}
-	if exp := []string{filepath.Base(lf.launch), recordFileName, holderwire.PeerFileName, holderwire.ControlFolderName, filepath.Base(lf.hook)}; !reflect.DeepEqual(names, exp) {
+	if exp := []string{filepath.Base(lf.launch), recordFileName, holderwire.PeerFileName, holderwire.ControlFolderName, holderStateFolderName, filepath.Base(lf.hook)}; !reflect.DeepEqual(names, exp) {
 		t.Errorf("chowned %v, want %v", names, exp)
 	}
 
@@ -131,12 +134,12 @@ func TestLaunchFolders(t *testing.T) {
 func TestLaunchFoldersRefusals(t *testing.T) {
 	t.Run("parents", func(t *testing.T) {
 		for name, change := range map[string]func(tr *tree){
-			"holder missing":      func(tr *tree) { os.Remove(tr.abs("/run/ataniq/" + tInst16 + "/holder")) },
-			"hook missing":        func(tr *tree) { os.Remove(tr.abs("/run/ataniq/" + tInst16 + "/hook")) },
-			"instance missing":    func(tr *tree) { os.RemoveAll(tr.abs("/run/ataniq/" + tInst16)) },
-			"holder mode 0700":    func(tr *tree) { os.Chmod(tr.abs("/run/ataniq/"+tInst16+"/holder"), 0o700) },
-			"hook mode 0775":      func(tr *tree) { os.Chmod(tr.abs("/run/ataniq/"+tInst16+"/hook"), 0o775) },
-			"run folder mode 700": func(tr *tree) { os.Chmod(tr.abs("/run/ataniq"), 0o700) },
+			"holder missing":      func(tr *tree) { os.Remove(tr.abs(tr.instRun(tInst16, "holder"))) },
+			"hook missing":        func(tr *tree) { os.Remove(tr.abs(tr.instRun(tInst16, "hook"))) },
+			"instance missing":    func(tr *tree) { os.RemoveAll(tr.abs(tr.instRun(tInst16))) },
+			"holder mode 0700":    func(tr *tree) { os.Chmod(tr.abs(tr.instRun(tInst16, "holder")), 0o700) },
+			"hook mode 0775":      func(tr *tree) { os.Chmod(tr.abs(tr.instRun(tInst16, "hook")), 0o775) },
+			"run folder mode 700": func(tr *tree) { os.Chmod(tr.abs(tr.lay.InstanceRun), 0o700) },
 		} {
 			t.Run(name, func(t *testing.T) {
 				tr, lf, _ := folderRig(t)
@@ -180,20 +183,5 @@ func TestLaunchFoldersRefusals(t *testing.T) {
 			t.Errorf("the launch folder stayed: %v", err)
 		}
 		_ = tr
-	})
-
-	t.Run("deeper than the launcher made", func(t *testing.T) {
-		_, lf, _ := folderRig(t)
-		if err := lf.make([]byte("line\n")); err != nil {
-			t.Fatal(err)
-		}
-		deep := filepath.Join(lf.launch, "ctl")
-		for i := 0; i < removeDepth+2; i++ {
-			deep = filepath.Join(deep, "d")
-			os.Mkdir(deep, 0o700)
-		}
-		if err := lf.remove(); err == nil {
-			t.Error("a folder deeper than the launcher made was removed")
-		}
 	})
 }

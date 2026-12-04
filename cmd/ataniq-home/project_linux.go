@@ -53,11 +53,24 @@ func managedProject(cmd command, b enrollment.Binding, pin daemonPin) homeprojec
 	}
 }
 
-// projectCommand runs one step of a managed project's enrollment: seed,
-// confirm or open. It holds the exclusive installation lock, so it is refused
-// while any serve runs, appends the step's event, advances the witness and
-// yields the session at the end.
-func projectCommand(env *managedEnv, cmd command, c config, out, diag io.Writer) (err error) {
+// projectSteps is the order of a managed project's enrollment: the events
+// internal/homeproject builds, one after the other.
+var projectSteps = []string{"seed", "confirm", "open"}
+
+// projectCommand enrolls a managed project: seed, confirm and open in one
+// session. The enrolled daemon is the project's managed holder.
+func projectCommand(env *managedEnv, cmd command, c config, out, diag io.Writer) error {
+	return projectSession(env, cmd, c, projectSteps, out, diag)
+}
+
+// projectSession runs the steps in order in one claimed session. It holds the
+// exclusive installation lock, so it is refused while any serve runs, appends
+// each step's event, advances the witness after each and yields the session
+// once, at the end, whatever happened. The first step that fails ends the
+// loop; running the command again finishes what the ledger does not hold yet.
+// openManaged runs the dev launch key check first, so a refused key ends the
+// command before any listener, witness call or signature.
+func projectSession(env *managedEnv, cmd command, c config, steps []string, out, diag io.Writer) (err error) {
 	s, err := managedPreflight(c, "project", true)
 	if err != nil {
 		return err
@@ -69,7 +82,12 @@ func projectCommand(env *managedEnv, cmd command, c config, out, diag io.Writer)
 	if err != nil {
 		return err
 	}
-	stepErr := projectStep(ctx, env, cmd, s, m.store, out, diag)
+	var stepErr error
+	for _, step := range steps {
+		if stepErr = projectStep(ctx, env, cmd, step, s, m.store, out, diag); stepErr != nil {
+			break
+		}
+	}
 	yielded, yieldErr := m.shutdown()
 	if stepErr != nil {
 		return stepErr
@@ -85,8 +103,9 @@ func projectCommand(env *managedEnv, cmd command, c config, out, diag io.Writer)
 // which only the owner's acknowledgement lifts; the store refuses the advance
 // before it stages anything and keeps issuing. So the command says what the
 // owner must do, once, and retries until the owner acknowledged or the command
-// is stopped.
-func advanceUnderHold(ctx context.Context, env *managedEnv, cmd command, store *enrollment.Store, event assignment.Event, diag io.Writer) error {
+// is stopped. The acknowledgement lifts the hold for the rest of the session,
+// so the command says it at most once, for the step that waits.
+func advanceUnderHold(ctx context.Context, env *managedEnv, cmd command, step string, store *enrollment.Store, event assignment.Event, diag io.Writer) error {
 	told := false
 	for {
 		_, err := enrollment.AppendAndAdvance(ctx, store, event)
@@ -101,15 +120,15 @@ func advanceUnderHold(ctx context.Context, env *managedEnv, cmd command, store *
 			told = true
 			fmt.Fprintf(diag, "project %s %s waiting: the witness holds advances after this claim, which follows a yield; "+
 				"on the authority host read slot-status and acknowledge it with slot-reclaim-ack (the command retries every %s)\n",
-				cmd.project, cmd.step, holdRetry)
+				cmd.project, step, holdRetry)
 		}
 		if err := env.awaitHold(ctx); err != nil {
-			return fmt.Errorf("project %s %s: stopped while the witness held the advance: %w", cmd.project, cmd.step, err)
+			return fmt.Errorf("project %s %s: stopped while the witness held the advance: %w", cmd.project, step, err)
 		}
 	}
 }
 
-func projectStep(ctx context.Context, env *managedEnv, cmd command, s *managedSetup, store *enrollment.Store, out, diag io.Writer) error {
+func projectStep(ctx context.Context, env *managedEnv, cmd command, step string, s *managedSetup, store *enrollment.Store, out, diag io.Writer) error {
 	signer, err := wire.NewSigner(s.binding.Header, s.pairing.home.key)
 	if err != nil {
 		return err
@@ -120,7 +139,7 @@ func projectStep(ctx context.Context, env *managedEnv, cmd command, s *managedSe
 	}
 	p := managedProject(cmd, s.binding, s.pin)
 	var event assignment.Event
-	switch cmd.step {
+	switch step {
 	case "seed":
 		event, err = homeproject.Seed(ledger, p, signer)
 	case "confirm":
@@ -129,13 +148,13 @@ func projectStep(ctx context.Context, env *managedEnv, cmd command, s *managedSe
 		event, err = homeproject.Open(ledger, p, signer)
 	}
 	if errors.Is(err, homeproject.ErrApplied) {
-		_, err = fmt.Fprintf(out, "project %s %s already applied\n", cmd.project, cmd.step)
+		_, err = fmt.Fprintf(out, "project %s %s already applied\n", cmd.project, step)
 		return err
 	}
 	if err != nil {
-		return fmt.Errorf("project %s %s: %w", cmd.project, cmd.step, err)
+		return fmt.Errorf("project %s %s: %w", cmd.project, step, err)
 	}
-	if err := advanceUnderHold(ctx, env, cmd, store, event, diag); err != nil {
+	if err := advanceUnderHold(ctx, env, cmd, step, store, event, diag); err != nil {
 		return err
 	}
 	if ledger, err = store.Ledger(); err != nil {
@@ -143,8 +162,8 @@ func projectStep(ctx context.Context, env *managedEnv, cmd command, s *managedSe
 	}
 	row, ok := ledger.Row(p.Key)
 	if !ok {
-		return fmt.Errorf("project %s %s: the row is missing after the append", cmd.project, cmd.step)
+		return fmt.Errorf("project %s %s: the row is missing after the append", cmd.project, step)
 	}
-	_, err = fmt.Fprintf(out, "project %s %s done generation %d revision %d\n", cmd.project, cmd.step, row.Head.Generation, row.Head.Revision)
+	_, err = fmt.Fprintf(out, "project %s %s done generation %d revision %d\n", cmd.project, step, row.Head.Generation, row.Head.Revision)
 	return err
 }

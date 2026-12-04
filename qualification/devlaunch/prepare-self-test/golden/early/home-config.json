@@ -1,0 +1,14 @@
+{
+  "state": "/var/lib/ataniq-devlaunch-home/state",
+  "home_key": "/var/lib/ataniq-devlaunch-home/seed",
+  "tls_dir": "/var/lib/ataniq-devlaunch-home/tls",
+  "binding": "/var/lib/ataniq-devlaunch-home-records/binding.json",
+  "listen": "192.0.2.10:7443",
+  "epoch": "2",
+  "slot": {
+    "witness": "witness-one",
+    "authority": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "store": "witness-store"
+  },
+  "trust_sources": ["198.51.100.0/24"]
+}

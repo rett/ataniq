@@ -1,0 +1,1 @@
+refused: inputs line 5: seat_pin: more than 4 lines

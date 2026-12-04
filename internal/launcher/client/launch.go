@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"sync"
 	"syscall"
 
 	"ataniq/internal/assignment/launchrec"
@@ -21,6 +23,11 @@ type Launch struct {
 	line     string // the record line without its LF
 	holder   string
 	workload string
+
+	// mu guards the secret: the holder's start takes it once.
+	mu        sync.Mutex
+	secret    brokerwire.HolderSecret
+	hasSecret bool
 }
 
 var (
@@ -52,6 +59,43 @@ func (c *Client) Launch(line []byte) (*Launch, error) {
 		return nil, fmt.Errorf("client: the workload's unit name: %w", err)
 	}
 	return &Launch{c: c, line: string(body), holder: holder, workload: workload}, nil
+}
+
+// LaunchWithSecret is [Client.Launch] for a launch whose holder this handle
+// starts: the handle keeps a copy of the launch's secret and sends it once, in
+// the holder's start, and forgets it then. An all-zero secret is refused.
+func (c *Client) LaunchWithSecret(line []byte, secret brokerwire.HolderSecret) (*Launch, error) {
+	defer clear(secret[:])
+	if secret.IsZero() {
+		return nil, ErrZeroHolderSecret
+	}
+	l, err := c.Launch(line)
+	if err != nil {
+		return nil, err
+	}
+	l.secret, l.hasSecret = secret, true
+	return l, nil
+}
+
+// takeSecret takes the handle's copy of the secret under its lock, so that it
+// is sent at most once, and zeroes the copy the handle held.
+func (l *Launch) takeSecret() (brokerwire.HolderSecret, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s, ok := l.secret, l.hasSecret
+	clear(l.secret[:])
+	l.hasSecret = false
+	return s, ok
+}
+
+// Format prints the handle's two unit names and never its secret: fmt does
+// not reach the unexported field's own Format.
+func (l *Launch) Format(f fmt.State, _ rune) {
+	if l == nil {
+		io.WriteString(f, "launch <nil>")
+		return
+	}
+	fmt.Fprintf(f, "launch %s %s", l.holder, l.workload)
 }
 
 // Holder and Workload return the two unit names of the launch.
@@ -92,15 +136,31 @@ func (l *Launch) stateAnswer(ok *brokerwire.OK, unit string) (leadunit.State, er
 // policy: the executable, the account, the slice, the limits and the environment
 // are not the daemon's to say. A name that is not one of the two is refused
 // locally ([leadunit.ErrUnbound]).
+//
+// The holder's start also carries the launch's secret, taken from the handle
+// under its lock and zeroed when the call returns, whatever the outcome: it is
+// sent at most once. A holder start on a handle that has no secret, or whose
+// secret was used, is refused locally with [ErrNoHolderSecret].
 func (l *Launch) Start(ctx context.Context, spec leadunit.Spec) (leadunit.State, error) {
 	if err := l.ours(spec.Unit); err != nil {
 		return leadunit.State{}, err
 	}
+	var req brokerwire.Request
 	kind := brokerwire.KindStartHolder
 	if spec.Unit == l.workload {
 		kind = brokerwire.KindStartWorkload
+		req = &brokerwire.StartRequest{Seq: l.c.nextSeq(), Line: l.line}
+	} else {
+		secret, has := l.takeSecret()
+		defer clear(secret[:])
+		if !has {
+			return leadunit.State{}, ErrNoHolderSecret
+		}
+		hr := &brokerwire.StartHolderRequest{Seq: l.c.nextSeq(), Line: l.line, HolderSecret: secret}
+		defer clear(hr.HolderSecret[:])
+		req = hr
 	}
-	ok, err := l.c.exchange(ctx, kind, &brokerwire.StartRequest{Seq: l.c.nextSeq(), Line: l.line}, true)
+	ok, err := l.c.exchange(ctx, kind, req, true)
 	if err != nil {
 		return leadunit.State{}, err
 	}

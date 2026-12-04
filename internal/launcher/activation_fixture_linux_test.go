@@ -81,7 +81,7 @@ type actFiles struct {
 	rec    activation.Record
 }
 
-func (a actFiles) state() activation.State { return fromFiles(a.file, a.sig, a.pin) }
+func (a actFiles) state() activation.State { return stateOf(a) }
 
 // makeActivation builds the record of the spec for the fixture host.
 func makeActivation(t testing.TB, s actSpec) actFiles {
@@ -114,6 +114,7 @@ func makeActivation(t testing.TB, s actSpec) actFiles {
 		Providers: []activation.Provider{{Pack: "pack-p", Build: "build-p"}},
 		SignedAt:  "2026-12-01T00:00:00Z",
 	}
+	fixtureProfile(&rec)
 	if s.mutate != nil {
 		s.mutate(&rec)
 	}
@@ -138,7 +139,7 @@ func makeActivation(t testing.TB, s actSpec) actFiles {
 	digest := activation.Digest(file)
 	if s.flip {
 		file = append([]byte(nil), file...)
-		file[len(file)/2] ^= 1
+		file[flipIndex(len(file))] ^= 1
 	}
 	return actFiles{file: file, sig: sig, pin: pinLineFor(pinKey.Public().(ed25519.PublicKey)), digest: digest, rec: rec}
 }

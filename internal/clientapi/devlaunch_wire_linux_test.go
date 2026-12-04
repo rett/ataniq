@@ -637,7 +637,10 @@ func TestDevLaunchEnvelopeMembers(t *testing.T) {
 			return `"result":` + r(``) + `,"result":` + r(``)
 		}, false},
 		{"a result then an escaped twin", func(r func(string) string, id string) string {
-			return `"result":` + r(banner) + `,"result":` + r(``)
+			return `"result":` + r(banner) + `,"\u0072esult":` + r(``)
+		}, false},
+		{"a result then an upper-case twin", func(r func(string) string, id string) string {
+			return `"result":` + r(banner) + `,"RESULT":` + r(``)
 		}, false},
 		{"null alone", func(r func(string) string, id string) string {
 			return `"result":null`
@@ -654,6 +657,19 @@ func TestDevLaunchEnvelopeMembers(t *testing.T) {
 		{"request id twice", func(r func(string) string, id string) string {
 			return `"result":` + r(banner) + `,"request_id":"` + id + `"`
 		}, false},
+		{"an escaped ok twin", func(r func(string) string, id string) string {
+			return `"result":` + r(banner) + `,"\u006fk":true`
+		}, false},
+		{"an escaped request id twin", func(r func(string) string, id string) string {
+			return `"result":` + r(banner) + `,"\u0072equest_id":"` + id + `"`
+		}, false},
+	}
+	// Every escaped case holds a real JSON escape in the line it sends: a tool
+	// that unescapes this file turns it into a plain twin, which proves nothing.
+	for _, c := range cases {
+		if strings.Contains(c.name, "escaped") && !strings.Contains(c.build(helloResult, "a"), `\u00`) {
+			t.Fatalf("%s: the case holds no escape", c.name)
+		}
 	}
 	for _, op := range []string{OpHello, OpStatus} {
 		result := helloResult

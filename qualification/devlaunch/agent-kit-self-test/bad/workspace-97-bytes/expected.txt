@@ -1,0 +1,1 @@
+refused: workspace is longer than 96 bytes (the start card limit)

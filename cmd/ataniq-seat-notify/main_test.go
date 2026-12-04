@@ -204,49 +204,7 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 // user, extra flags after the usual ones.
 func start(t *testing.T, p *push, uid uint32, extra ...string) *running {
 	t.Helper()
-	dir := shortDir(t)
-	keyPath, _ := newKey(t, dir)
-	r := &running{sock: filepath.Join(dir, "n.sock"), dir: dir, push: p, errout: &syncBuffer{}, subs: filepath.Join(dir, "subscriptions.json")}
-	p.install(t, func(name string) (uint32, error) {
-		if name != "seat" {
-			return 0, user.UnknownUserError(name)
-		}
-		return uid, nil
-	})
-	args := append([]string{
-		"--socket", r.sock, "--seat-user", "seat", "--vapid-key", keyPath, "--subscriptions", r.subs,
-		"--vapid-subject", testSubject,
-	}, extra...)
-	ctx, cancel := context.WithCancel(context.Background())
-	ready := make(chan net.Addr, 1)
-	done := make(chan int, 1)
-	go func() { done <- run(ctx, args, r.errout, func(a net.Addr) { ready <- a }) }()
-	select {
-	case <-ready:
-	case code := <-done:
-		cancel()
-		t.Fatalf("run exited %d: %s", code, r.errout.text())
-	case <-time.After(10 * time.Second):
-		cancel()
-		t.Fatal("run did not start")
-	}
-	var once bool
-	r.stop = func() int {
-		if once {
-			return 0
-		}
-		once = true
-		cancel()
-		select {
-		case code := <-done:
-			return code
-		case <-time.After(10 * time.Second):
-			t.Fatal("run did not stop")
-			return -1
-		}
-	}
-	t.Cleanup(func() { r.stop() })
-	return r
+	return startLookup(t, p, users(map[string]uint32{"seat": uid}, nil), nil, extra...)
 }
 
 func (r *running) client(t *testing.T) *seatnotice.Client {

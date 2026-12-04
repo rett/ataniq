@@ -2,19 +2,23 @@ package controljournal
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // FileName is the journal's file in the daemon's state root.
 const FileName = "control.v1.jsonl"
 
 // Format is the header's format word.
-const Format = "ataniq.control-journal/1"
+const Format = "ataniq.control-journal/2"
+const legacyFormat = "ataniq.control-journal/1"
 
 // Size limits of a line and of the file.
 const (
@@ -83,6 +87,7 @@ type Op string
 // The operations.
 const (
 	OpStop      Op = "stop"
+	OpBrakeStop Op = "brake-stop"
 	OpStart     Op = "start"
 	OpSend      Op = "send"
 	OpInterrupt Op = "interrupt"
@@ -151,11 +156,21 @@ type Record struct {
 	// RootReason is root's own words for a break-glass window (root_reason),
 	// optional there and refused on every other kind. It follows
 	// [ValidRootReason].
-	RootReason string // break-glass
+	RootReason      string // break-glass
+	NonceDigest     string
+	ShortCodeDigest string
+	CardDigest      string
+	IdleLimit       time.Duration
+	AbsoluteLimit   time.Duration
+	RequestTTL      time.Duration
+	DecisionDigest  string
+	AssertionDigest string
+	SeatKeyID       string
+	Actor           string
 }
 
 // field is one optional key of a line; n, kind and at are on every line.
-type field uint32
+type field uint64
 
 const (
 	fFormat field = 1 << iota
@@ -180,12 +195,23 @@ const (
 	fResult
 	fReason
 	fRootReason
+	fNonceDigest
+	fShortCodeDigest
+	fCardDigest
+	fIdleLimit
+	fAbsoluteLimit
+	fRequestTTL
+	fDecisionDigest
+	fAssertionDigest
+	fSeatKeyID
+	fActor
 )
 
 var fieldNames = []string{
 	"format", "journal_id", "run_id", "desk_seq", "command_id", "admission_id", "issuer", "client_id",
 	"conn_hash", "request_id", "window_epoch", "target", "targets", "launch_id", "op", "ops",
 	"payload_digest", "expected_turn", "bound_session", "outcome", "reason", "root_reason",
+	"nonce_digest", "short_code_digest", "card_digest", "idle_limit_ns", "absolute_limit_ns", "request_ttl_ns", "decision_digest", "assertion_digest", "seat_key_id", "actor",
 }
 
 func (f field) names() string {
@@ -223,6 +249,26 @@ var specs = func() map[Kind]kindSpec {
 	}
 	return m
 }()
+
+// Only these record kinds change at the v2 header or run marker.
+const (
+	windowPrincipal = fDeskSeq | fIssuer | fClientID
+	windowRequest   = windowPrincipal | fConnHash | fRequestID
+	windowDecision  = windowRequest | fDecisionDigest | fAssertionDigest | fSeatKeyID
+)
+
+var v2Specs = map[Kind]kindSpec{
+	KindRun: {req: fRunID, opt: fFormat},
+	KindRequested: {
+		req: windowRequest | fReason | fTargets | fOps | fNonceDigest | fShortCodeDigest | fIdleLimit | fAbsoluteLimit | fRequestTTL,
+		opt: fWindowEpoch | fCardDigest,
+	},
+	KindOpened:  {req: windowDecision | fWindowEpoch},
+	KindRenewed: {req: windowDecision | fWindowEpoch | fReason},
+	KindDenied:  {req: windowDecision, opt: fWindowEpoch},
+	KindClosed:  {req: windowPrincipal | fConnHash | fWindowEpoch | fReason | fActor, opt: fRequestID},
+	KindLocked:  {req: windowPrincipal | fReason | fActor, opt: fConnHash | fWindowEpoch | fRequestID},
+}
 
 // IsEvent reports whether k is one of the kinds that [Journal.Event] takes:
 // the 14 desk events and break-glass.
@@ -267,6 +313,16 @@ func (r *Record) present() field {
 	set(r.Result != "", fResult)
 	set(r.Reason != "", fReason)
 	set(r.RootReason != "", fRootReason)
+	set(r.NonceDigest != "", fNonceDigest)
+	set(r.ShortCodeDigest != "", fShortCodeDigest)
+	set(r.CardDigest != "", fCardDigest)
+	set(r.IdleLimit != 0, fIdleLimit)
+	set(r.AbsoluteLimit != 0, fAbsoluteLimit)
+	set(r.RequestTTL != 0, fRequestTTL)
+	set(r.DecisionDigest != "", fDecisionDigest)
+	set(r.AssertionDigest != "", fAssertionDigest)
+	set(r.SeatKeyID != "", fSeatKeyID)
+	set(r.Actor != "", fActor)
 	return f
 }
 
@@ -278,7 +334,63 @@ func invalid(format string, args ...any) error {
 // (0x21 to 0x7e) that are neither a quote nor a backslash, so that no field can
 // hold a space, a line break, a non-ASCII byte or a quote.
 func idOK(s string) bool {
-	if len(s) < 1 || len(s) > maxIDLen {
+	return boundedID(s, maxIDLen)
+}
+
+func targetOK(s string, legacy bool) bool {
+	const maxDirectoryTarget = 512
+	if encoded, ok := strings.CutPrefix(s, "base64 "); ok {
+		if len(encoded) > base64.RawURLEncoding.EncodedLen(maxDirectoryTarget) {
+			return false
+		}
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+		s := string(raw)
+		return err == nil && framedDirectoryTarget(s) &&
+			!boundedID(s, maxDirectoryTarget) && !strings.ContainsFunc(s, func(r rune) bool {
+			return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+		}) && base64.RawURLEncoding.EncodeToString(raw) == encoded
+	}
+	// In v1 a short printable target was opaque even with this prefix.
+	// In v2 the prefix selects the directory grammar at every length.
+	if idOK(s) && (legacy || !strings.HasPrefix(s, "lead2/")) {
+		return true
+	}
+	if !boundedID(s, maxDirectoryTarget) {
+		return false
+	}
+	return framedDirectoryTarget(s)
+}
+
+// framedDirectoryTarget checks the complete canonical framing of a directory
+// ID. Replay validates these bytes independently of the desk writer.
+func framedDirectoryTarget(id string) bool {
+	rest, ok := strings.CutPrefix(id, "lead2/")
+	if !ok {
+		return false
+	}
+	for i := range 5 {
+		n, after, found := strings.Cut(rest, ":")
+		size, err := strconv.Atoi(n)
+		if !found || err != nil || size <= 0 || size > len(after) || strconv.Itoa(size) != n {
+			return false
+		}
+		field := after[:size]
+		if !utf8.ValidString(field) {
+			return false
+		}
+		if i == 3 {
+			generation, err := strconv.ParseUint(field, 10, 64)
+			if err != nil || generation == 0 || strconv.FormatUint(generation, 10) != field {
+				return false
+			}
+		}
+		rest = after[size:]
+	}
+	return rest == ""
+}
+
+func boundedID(s string, limit int) bool {
+	if len(s) < 1 || len(s) > limit {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
@@ -354,10 +466,15 @@ func turnOK(s string) bool {
 
 // validate checks the record against the format: its kind, the fields the
 // kind allows and requires, and each value's rule.
-func (r *Record) validate() error {
+func (r *Record) validate(legacy bool) error {
 	sp, ok := specs[r.Kind]
 	if !ok {
 		return invalid("unknown kind %q", string(r.Kind))
+	}
+	if !legacy {
+		if current, changed := v2Specs[r.Kind]; changed {
+			sp = current
+		}
 	}
 	if r.N == 0 {
 		return invalid("n must be at least 1")
@@ -367,6 +484,10 @@ func (r *Record) validate() error {
 	}
 	if _, err := time.Parse(atLayout, r.At.UTC().Format(atLayout)); err != nil {
 		return invalid("at is out of range")
+	}
+	// A brake spends the view-tier budget and has no window epoch.
+	if r.Kind == KindAdmitted && r.Op == OpBrakeStop {
+		sp.req &^= fWindowEpoch
 	}
 	have := r.present()
 	if extra := have &^ (sp.req | sp.opt); extra != 0 {
@@ -379,7 +500,7 @@ func (r *Record) validate() error {
 		bit field
 		ok  bool
 	}{
-		{fFormat, r.Format == Format},
+		{fFormat, r.Format == Format && !legacy || r.Format == legacyFormat && legacy},
 		{fJournalID, hexOK(r.JournalID, 32)},
 		{fRunID, hexOK(r.RunID, 32)},
 		{fCommandID, idOK(r.CommandID)},
@@ -388,19 +509,70 @@ func (r *Record) validate() error {
 		{fClientID, idOK(r.ClientID)},
 		{fConnHash, hexOK(r.ConnHash, 64)},
 		{fRequestID, idOK(r.RequestID)},
-		{fTarget, idOK(r.Target)},
+		{fTarget, targetOK(r.Target, legacy)},
 		{fLaunchID, idOK(r.LaunchID)},
-		{fOp, knownOp(r.Op)},
+		{fOp, knownOp(r.Op) || (r.Kind == KindAdmitted && r.Op == OpBrakeStop)},
 		{fPayload, hexOK(r.PayloadDigest, 64)},
 		{fExpectedTurn, turnOK(r.ExpectedTurn)},
 		{fBoundSession, idOK(r.BoundSession)},
 		{fResult, knownResult(r.Result)},
 		{fReason, reasonOK(r.Reason)},
 		{fRootReason, ValidRootReason(r.RootReason)},
+		{fNonceDigest, hexOK(r.NonceDigest, 64)},
+		{fShortCodeDigest, hexOK(r.ShortCodeDigest, 64)},
+		{fCardDigest, hexOK(r.CardDigest, 64)},
+		{fIdleLimit, r.IdleLimit > 0},
+		{fAbsoluteLimit, r.AbsoluteLimit > 0},
+		{fRequestTTL, r.RequestTTL > 0},
+		{fDecisionDigest, hexOK(r.DecisionDigest, 64)},
+		{fAssertionDigest, hexOK(r.AssertionDigest, 64)},
+		{fSeatKeyID, hexOK(r.SeatKeyID, 16)},
+		{fActor, r.Actor == "daemon" || r.Actor == "console" || r.Actor == "seat"},
 	}
 	for _, c := range checks {
 		if have&c.bit != 0 && !c.ok {
 			return invalid("%s: %s is outside its rule", r.Kind, c.bit.names())
+		}
+	}
+	if !legacy {
+		if _, changed := v2Specs[r.Kind]; changed && r.RequestID != "" && !hexOK(r.RequestID, 32) {
+			return invalid("%s: invalid request_id", r.Kind)
+		}
+		switch r.Kind {
+		case KindRequested:
+			if r.Reason != "window" && r.Reason != "renew" || (r.Reason == "renew") != (r.WindowEpoch != 0) {
+				return invalid("requested: invalid request kind or bound epoch")
+			}
+			if len(r.Targets) > 16 {
+				return invalid("requested: too many targets")
+			}
+			return r.validateTargetsAndOps(legacy)
+		case KindRenewed:
+			old, err := strconv.ParseUint(r.Reason, 10, 64)
+			if err != nil || old == 0 || old >= r.WindowEpoch || strconv.FormatUint(old, 10) != r.Reason {
+				return invalid("renewed: invalid previous epoch")
+			}
+		case KindClosed:
+			switch r.Reason {
+			case "console", "seat":
+				if r.Actor != r.Reason {
+					return invalid("closed: wrong actor")
+				}
+			case "lock":
+				if r.Actor == "daemon" {
+					return invalid("closed: wrong lock actor")
+				}
+			case "idle", "absolute", "connection-ended", "second-connection", "no-targets", "refusals":
+				if r.Actor != "daemon" {
+					return invalid("closed: wrong actor")
+				}
+			default:
+				return invalid("closed: unknown reason")
+			}
+		case KindLocked:
+			if r.Reason != "lock" || r.Actor == "daemon" || (r.Actor == "console" && r.ConnHash == "") {
+				return invalid("locked: invalid actor or reason")
+			}
 		}
 	}
 	switch r.Kind {
@@ -409,7 +581,7 @@ func (r *Record) validate() error {
 			return invalid("admitted: launch_id may be empty only for a start")
 		}
 	case KindBreakGlass:
-		if err := r.validateBreakGlass(); err != nil {
+		if err := r.validateTargetsAndOps(legacy); err != nil {
 			return err
 		}
 	default:
@@ -420,26 +592,26 @@ func (r *Record) validate() error {
 	return nil
 }
 
-func (r *Record) validateBreakGlass() error {
+func (r *Record) validateTargetsAndOps(legacy bool) error {
 	if len(r.Targets) > maxTargets {
-		return invalid("break-glass: more than %d targets", maxTargets)
+		return invalid("%s: more than %d targets", r.Kind, maxTargets)
 	}
 	seen := map[string]bool{}
 	for _, t := range r.Targets {
-		if !idOK(t.Target) || (t.LaunchID != "" && !idOK(t.LaunchID)) {
-			return invalid("break-glass: a target is outside its rule")
+		if !targetOK(t.Target, legacy) || (t.LaunchID != "" && !idOK(t.LaunchID)) {
+			return invalid("%s: a target is outside its rule", r.Kind)
 		}
 		if seen[t.Target] {
-			return invalid("break-glass: a target is named twice")
+			return invalid("%s: a target is named twice", r.Kind)
 		}
 		seen[t.Target] = true
 	}
 	ops := map[Op]bool{}
 	for _, o := range r.Ops {
 		if !knownOp(o) || ops[o] {
-			return invalid("break-glass: ops must be distinct operation words")
+			return invalid("%s: ops must be distinct operation words", r.Kind)
 		}
-		if o == OpStart {
+		if r.Kind == KindBreakGlass && o == OpStart {
 			return invalid("break-glass: start is never accepted")
 		}
 		ops[o] = true
@@ -450,31 +622,41 @@ func (r *Record) validateBreakGlass() error {
 // wire is the one struct a line is encoded from. Its field order is the
 // format's.
 type wire struct {
-	N             uint64       `json:"n"`
-	Kind          string       `json:"kind"`
-	At            string       `json:"at"`
-	Format        string       `json:"format,omitempty"`
-	JournalID     string       `json:"journal_id,omitempty"`
-	RunID         string       `json:"run_id,omitempty"`
-	DeskSeq       uint64       `json:"desk_seq,omitempty"`
-	CommandID     string       `json:"command_id,omitempty"`
-	AdmissionID   string       `json:"admission_id,omitempty"`
-	Issuer        string       `json:"issuer,omitempty"`
-	ClientID      string       `json:"client_id,omitempty"`
-	ConnHash      string       `json:"conn_hash,omitempty"`
-	RequestID     string       `json:"request_id,omitempty"`
-	WindowEpoch   uint64       `json:"window_epoch,omitempty"`
-	Target        string       `json:"target,omitempty"`
-	Targets       []wireTarget `json:"targets,omitempty"`
-	LaunchID      string       `json:"launch_id,omitempty"`
-	Op            string       `json:"op,omitempty"`
-	Ops           []string     `json:"ops,omitempty"`
-	PayloadDigest string       `json:"payload_digest,omitempty"`
-	ExpectedTurn  string       `json:"expected_turn,omitempty"`
-	BoundSession  string       `json:"bound_session,omitempty"`
-	Result        string       `json:"outcome,omitempty"`
-	Reason        string       `json:"reason,omitempty"`
-	RootReason    string       `json:"root_reason,omitempty"`
+	N               uint64        `json:"n"`
+	Kind            string        `json:"kind"`
+	At              string        `json:"at"`
+	Format          string        `json:"format,omitempty"`
+	JournalID       string        `json:"journal_id,omitempty"`
+	RunID           string        `json:"run_id,omitempty"`
+	DeskSeq         uint64        `json:"desk_seq,omitempty"`
+	CommandID       string        `json:"command_id,omitempty"`
+	AdmissionID     string        `json:"admission_id,omitempty"`
+	Issuer          string        `json:"issuer,omitempty"`
+	ClientID        string        `json:"client_id,omitempty"`
+	ConnHash        string        `json:"conn_hash,omitempty"`
+	RequestID       string        `json:"request_id,omitempty"`
+	WindowEpoch     uint64        `json:"window_epoch,omitempty"`
+	Target          string        `json:"target,omitempty"`
+	Targets         []wireTarget  `json:"targets,omitempty"`
+	LaunchID        string        `json:"launch_id,omitempty"`
+	Op              string        `json:"op,omitempty"`
+	Ops             []string      `json:"ops,omitempty"`
+	PayloadDigest   string        `json:"payload_digest,omitempty"`
+	ExpectedTurn    string        `json:"expected_turn,omitempty"`
+	BoundSession    string        `json:"bound_session,omitempty"`
+	Result          string        `json:"outcome,omitempty"`
+	Reason          string        `json:"reason,omitempty"`
+	RootReason      string        `json:"root_reason,omitempty"`
+	NonceDigest     string        `json:"nonce_digest,omitempty"`
+	ShortCodeDigest string        `json:"short_code_digest,omitempty"`
+	CardDigest      string        `json:"card_digest,omitempty"`
+	IdleLimit       time.Duration `json:"idle_limit_ns,omitempty"`
+	AbsoluteLimit   time.Duration `json:"absolute_limit_ns,omitempty"`
+	RequestTTL      time.Duration `json:"request_ttl_ns,omitempty"`
+	DecisionDigest  string        `json:"decision_digest,omitempty"`
+	AssertionDigest string        `json:"assertion_digest,omitempty"`
+	SeatKeyID       string        `json:"seat_key_id,omitempty"`
+	Actor           string        `json:"actor,omitempty"`
 }
 
 type wireTarget struct {
@@ -490,7 +672,17 @@ func (r *Record) wire() wire {
 		ConnHash: r.ConnHash, RequestID: r.RequestID, WindowEpoch: r.WindowEpoch, Target: r.Target,
 		LaunchID: r.LaunchID, Op: string(r.Op), PayloadDigest: r.PayloadDigest,
 		ExpectedTurn: r.ExpectedTurn, BoundSession: r.BoundSession, Result: string(r.Result), Reason: r.Reason,
-		RootReason: r.RootReason,
+		RootReason:      r.RootReason,
+		NonceDigest:     r.NonceDigest,
+		ShortCodeDigest: r.ShortCodeDigest,
+		CardDigest:      r.CardDigest,
+		IdleLimit:       r.IdleLimit,
+		AbsoluteLimit:   r.AbsoluteLimit,
+		RequestTTL:      r.RequestTTL,
+		DecisionDigest:  r.DecisionDigest,
+		AssertionDigest: r.AssertionDigest,
+		SeatKeyID:       r.SeatKeyID,
+		Actor:           r.Actor,
 	}
 	for _, t := range r.Targets {
 		w.Targets = append(w.Targets, wireTarget{t.Target, t.LaunchID})
@@ -513,7 +705,17 @@ func (w *wire) record() (Record, error) {
 		ConnHash: w.ConnHash, RequestID: w.RequestID, WindowEpoch: w.WindowEpoch, Target: w.Target,
 		LaunchID: w.LaunchID, Op: Op(w.Op), PayloadDigest: w.PayloadDigest,
 		ExpectedTurn: w.ExpectedTurn, BoundSession: w.BoundSession, Result: Result(w.Result), Reason: w.Reason,
-		RootReason: w.RootReason,
+		RootReason:      w.RootReason,
+		NonceDigest:     w.NonceDigest,
+		ShortCodeDigest: w.ShortCodeDigest,
+		CardDigest:      w.CardDigest,
+		IdleLimit:       w.IdleLimit,
+		AbsoluteLimit:   w.AbsoluteLimit,
+		RequestTTL:      w.RequestTTL,
+		DecisionDigest:  w.DecisionDigest,
+		AssertionDigest: w.AssertionDigest,
+		SeatKeyID:       w.SeatKeyID,
+		Actor:           w.Actor,
 	}
 	for _, t := range w.Targets {
 		r.Targets = append(r.Targets, TargetLaunch{t.Target, t.LaunchID})
@@ -527,7 +729,11 @@ func (w *wire) record() (Record, error) {
 // Encode returns the line of r: one JSON object and its newline. It refuses
 // (with [ErrInvalid]) a record that is outside the format.
 func Encode(r Record) ([]byte, error) {
-	if err := r.validate(); err != nil {
+	return encode(r, false)
+}
+
+func encode(r Record, legacy bool) ([]byte, error) {
+	if err := r.validate(legacy); err != nil {
 		return nil, err
 	}
 	w := r.wire()
@@ -546,6 +752,10 @@ func Encode(r Record) ([]byte, error) {
 // not write byte for byte (duplicate keys, other spacing, other order) is
 // [ErrCorrupt].
 func Decode(line []byte) (Record, error) {
+	return decode(line, false)
+}
+
+func decode(line []byte, legacy bool) (Record, error) {
 	fail := func(format string, args ...any) (Record, error) {
 		return Record{}, fmt.Errorf("%w: "+format, append([]any{ErrCorrupt}, args...)...)
 	}
@@ -562,7 +772,15 @@ func Decode(line []byte) (Record, error) {
 	if err != nil {
 		return fail("%v", err)
 	}
-	again, err := Encode(r)
+	// The header identifies its own format. A v2 run marker upgrades a
+	// legacy file only after every preceding line has replayed under v1.
+	if r.Kind == KindHeader {
+		legacy = r.Format == legacyFormat
+	}
+	if r.Kind == KindRun && r.Format == Format {
+		legacy = false
+	}
+	again, err := encode(r, legacy)
 	if err != nil {
 		return fail("%v", err)
 	}

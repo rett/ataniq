@@ -48,7 +48,7 @@ func init() {
 		// The client sends a request; a server that reads would take it.
 		go func() {
 			line, _ := testRecord(t, recOpts{})
-			brokerwire.WriteRequest(c1, brokerwire.KindStartHolder, &brokerwire.StartRequest{Seq: 1, Line: line})
+			brokerwire.WriteRequest(c1, brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: 1, Line: line, HolderSecret: rigSecret})
 		}()
 		c1.SetReadDeadline(time.Now().Add(5 * time.Second))
 		if _, err := c1.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {

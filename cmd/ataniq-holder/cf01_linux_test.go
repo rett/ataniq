@@ -114,9 +114,11 @@ func TestCF01(t *testing.T) {
 			}
 			return out
 		}
-		// The rig itself holds the stand-in daemon's lock; that is the baseline.
-		base := found()
+		// The rig itself holds the stand-in daemon's lock, and the fixture
+		// makes the launch's empty hook folder, as the launcher does: that is
+		// the baseline, taken once both exist.
 		f := newMFixIn(t, newMHostIn(t, filepath.Join(r.root, "managed")))
+		base := found()
 		if !f.underTag(f.lineArgs()...) {
 			f.refusedWith(codeNotReady, f.lineArgs()...)
 		}

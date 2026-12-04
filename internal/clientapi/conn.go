@@ -58,6 +58,9 @@ const (
 	// CloseParent: a view stream ended because its parent control connection
 	// ended.
 	CloseParent CloseReason = "parent"
+	// CloseEndedByDaemon: the daemon ended the connection
+	// ([ManagedServer.End]), as a desk lock does.
+	CloseEndedByDaemon CloseReason = "ended-by-daemon"
 )
 
 // Admitted is the result that a [ManagedHandler] returns for an operation
@@ -154,6 +157,9 @@ type ViewGrant struct {
 	Parent ConnID
 	// Target is the one target the view stream carries.
 	Target string
+	// GracefulEnd asks End to let the view producer send its final line
+	// under the server's write timeout before closing the transport.
+	GracefulEnd bool
 }
 
 // OpenResult is the result of an accepted [FrameOpen].

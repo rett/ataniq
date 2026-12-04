@@ -10,19 +10,25 @@ import (
 )
 
 // allowedOwn are the packages of this repository the command imports directly:
-// the peer-credential leaf, the grid codec and the renderer's confinement.
+// the authenticated desk and view protocols, the control display, the
+// peer-credential leaf, the grid codec and the renderer's confinement.
 // What the closure may hold is checked from tests/.
 var allowedOwn = map[string]bool{
-	"ataniq/internal/sandboxfilter":            true,
-	"ataniq/internal/peercred":                 true,
-	"ataniq/internal/terminalconsole/deskgrid": true,
+	"ataniq/internal/clientapi":                    true,
+	"ataniq/internal/leadholder/wire":              true,
+	"ataniq/internal/terminalconsole/leadctl/desk": true,
+	"ataniq/internal/viewwire":                     true,
+	"ataniq/internal/sandboxfilter":                true,
+	"ataniq/internal/peercred":                     true,
+	"ataniq/internal/terminalconsole/deskgrid":     true,
 }
 
 var allowedModules = map[string]bool{
-	"golang.org/x/sys/unix":                true,
-	"github.com/charmbracelet/x/vt":        true,
-	"github.com/charmbracelet/x/ansi":      true,
-	"github.com/charmbracelet/ultraviolet": true,
+	"golang.org/x/sys/unix":                  true,
+	"github.com/charmbracelet/x/vt":          true,
+	"github.com/charmbracelet/x/ansi/parser": true,
+	"github.com/charmbracelet/x/ansi":        true,
+	"github.com/charmbracelet/ultraviolet":   true,
 }
 
 // TestImportGuard reads the direct imports of the non-test files: of this

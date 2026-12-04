@@ -140,6 +140,10 @@ func buildView(hello clientapi.HelloResult, status clientapi.StatusResult) View 
 	if status.Daemon.PID > 0 {
 		v.Daemon.PID = status.Daemon.PID
 	}
+	// A member in either result shows the band; the status is the later read.
+	if v.DevBand = status.DevLaunch.Clone(); v.DevBand == nil {
+		v.DevBand = hello.DevLaunch.Clone()
+	}
 	// index maps a project's name as the daemon sent it to the project's
 	// place in v.Projects. The cleaned name is not the key: two names can
 	// clean to the same text and are still two projects.

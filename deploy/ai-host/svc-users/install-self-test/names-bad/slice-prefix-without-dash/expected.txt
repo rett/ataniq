@@ -1,0 +1,1 @@
+install.sh: refused: names file: line 2: SLICE_PREFIX does not end in -

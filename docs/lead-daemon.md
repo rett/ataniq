@@ -12,44 +12,63 @@ change until a qualification run has covered it.
 
 ## What this is and is not
 
-`ataniqd` is a provisional, unqualified, read-only daemon skeleton. It comes
-with the packages a later daemon that manages leads will use: a durable
-registry of lead roles, role names, locks, a unit manager for systemd, and the
-lifecycle logic that starts, stops and reconciles roles.
+By default, `ataniqd run` serves two read-only operations on a local
+socket, `hello` and `status`. It opens no network listener and starts or
+stops no lead. Its registry, locks, unit manager and lifecycle logic also
+support the build-specific modes below. The scratch owner-channel build
+can serve its seat gate with `--owner-channel --seat-gate ADDR`. See
+[the seat gate](#the-seat-gate).
 
-Today the daemon starts, stops and manages no lead. It starts, signals and
-stops no unit, at start-up, while it serves and at shutdown. No flag and no
-protocol operation can make it. Against a fresh state folder it knows no role
-at all, because no command of this build defines one. It answers two read-only
-questions on a local socket, `hello` and `status`, and by default it opens no
-network listener. **The one network listener is the seat gate**, in a build with
-the `ataniq_ownerchannel` tag and only under `ataniqd run --owner-channel
---seat-gate ADDR`: a TCP listener on one address of the host, for the seat app of
-the owner's phone (see [the seat gate](#the-seat-gate) and
-[the seat gate operator guide](seat-gate.md)). Without that flag nothing listens
-on the network.
-
-**`ataniqd run --managed CONFIG` is the entry of managed mode, and no build runs
-it yet.** Every build refuses it before it reads any file, the config included,
-and before it makes any folder: a build with the `ataniq_canary` or the
+**`ataniqd run --managed CONFIG` is the entry of managed mode.** The release,
+canary and owner-channel builds refuse it before reading any file, the config
+included, and before making any folder: a build with the `ataniq_canary` or the
 `ataniq_ownerchannel` tag at exit 2, with a line that names the tag, since a
-tagged build never runs managed; any other build at exit 2 when another flag of
+tagged build never runs managed; the release build at exit 2 when another flag of
 `run` is given with it (the roots and the mode are the config's) or when CONFIG
 is not a clean absolute path, and otherwise at exit 10 with the line
 `ataniqd run: managed-not-ready: this build does not run managed leads yet;
-nothing was read`. So the daemon stays read-only in every build: managed mode
-will make it manage leads only once a later change composes it and the owner
-has signed the activation record (see [the managed configuration and the
-activation record](#the-managed-configuration-and-the-activation-record)). The
-owner's two commands of that record, `ataniqd activation draft` and `ataniqd
-activation check`, only read and print.
+nothing was read`. The dev launch build serves managed mode on the scratch
+machine only, subject to its [configuration and activation checks](#the-managed-configuration-and-the-activation-record).
+Its inherited desk socket serves the directory, window operations and stops.
+The configured managed seat gate handles phone login and control decisions.
+The dev build relays live, read-only output from a holder this daemon has
+released. Each start needs its
+own seat decision, with the dev daemon raising the card from root's words
+in the managed inputs file while its waiver lists `pk4-client` and other
+builds refusing an eligible request with `policy-unavailable`.
+An approved and confirmed dev desk start that passes preflight reaches the
+home bind and can start the holder and the lead.
+See the [managed desk guide](desk-control.md).
 
-**The exception is canary mode.** In a build with the `ataniq_canary` tag, and
+In the dev launch build, after the seat approves a start and before the home
+binds it, the daemon's start preflight checks that the role is a lead and its
+registry entry belongs to this daemon. The waiver must be valid for this
+instance and project, allow a phase 1 start and list the checks this build
+lacks (`assertion-10`, `s3-provider-facts` and `s6-qualification`). The dev
+accounts must exist and the daemon must run as its own user. Each preflight
+reads the current user mappings from the host's root-owned `/etc/passwd`.
+Any malformed row, or two accounts sharing a name or a UID anywhere in the file,
+refuses the start. So does a file that is not a regular file, is larger than
+4 MiB, is not root-owned or can be written by its group or others, and so does a
+line of 65,536 bytes (64 KiB) or more before its newline or the end of the file,
+a comment included (the scanner that reads the file holds 65,536 bytes, so a
+line of 65,535 bytes is read and one of exactly 65,536 is refused), and a
+path through `/` or `/etc` that holds a symbolic link or has a folder that is not
+root-owned or that group or others can write. It checks the
+host for production markers and requires the dev sunset to be in the future.
+The preflight starts nothing. A refusal ends the start `not-done` with
+`launch-refused` and a log line naming the check. Every other build's
+preflight refuses every start.
+
+The owner's `ataniqd activation draft` and `ataniqd activation check`
+commands only read and print.
+
+**Canary mode.** In a build with the `ataniq_canary` tag, and
 only under `ataniqd run --canary CONFIG`, the daemon serves five more
 operations (`define`, `start`, `ticket`, `inject` and `stop`) for the one
 throwaway role that the config names, and then starts and stops that lead's
-unit. [The canary slice guide](canary-slice.md) describes it. **Scratch mode is
-the second exception**, in the same tagged build and under `ataniqd run
+unit. [The canary slice guide](canary-slice.md) describes it. **Scratch mode**
+runs in the same tagged build under `ataniqd run
 --scratch CONFIG` alone (it excludes `--canary`): the daemon serves six more
 operations, `lead.list`, `lead.define`, `lead.start`, `lead.stop`, `lead.ticket`
 and `lead.inject`, for up to eight scratch leads, with a durable receipt for each
@@ -58,9 +77,8 @@ which switch each lead's written replies to the owner off or read and empty a
 lead's quarantine (see [the chat
 operations](#the-chat-operations-scratch-mode)). [The scratch leads
 guide](scratch-leads.md) describes it. Release
-builds contain neither mode, and a tagged build without `--canary` and
-`--scratch` is the read-only skeleton this guide describes. Everything below is
-about that skeleton unless it says otherwise.
+builds contain neither mode. The package table and default-mode descriptions
+below refer to the read-only skeleton unless they name another mode.
 
 These are not part of it: a real lead, the holder, a sandbox, injection of
 instructions into a session, any console integration and any Qargi
@@ -73,15 +91,13 @@ leads guide](scratch-leads.md)): the scratch-only holder and the
 console's attach client ([the lead holder guide](lead-holder.md)), the sandbox
 proposal ([the lead sandbox guide](lead-sandbox.md)), the injection library
 ([the lead injection guide](lead-injection.md)), and the exchange mirror with
-its intake command ([the lead intake guide](lead-intake.md)). Without that tag
-and a flag, none of that code imports a package of this guide, and no package of
-this guide imports it. In a tagged build the daemon's canary files import the
+its intake command ([the lead intake guide](lead-intake.md)). In a canary build the daemon's tagged files import the
 holder's control wire, and the canary package they use for the admission
 imports the injection library's message rules.
 
 | Package or command | What it is | What the daemon does with it today |
 | --- | --- | --- |
-| [`cmd/ataniqd`](../cmd/ataniqd/doc.go) | The command: `init`, `project-home`, `identity export`, `run` (and `run --managed`, which every build refuses), `status`, `version`, `activation draft` and `activation check`; in a build with the `ataniq_canary` tag also `run --canary`, `run --scratch`, `canary` and `--version`; in a build with the `ataniq_ownerchannel` tag also `run --owner-channel`, `run --seat-gate` and `seat-gate`. | It is the daemon. |
+| [`cmd/ataniqd`](../cmd/ataniqd/doc.go) | The command: `init`, `project-home`, `identity export`, `run` (and `run --managed`, composed only by the dev launch build for the scratch machine), `status`, `version`, `activation draft` and `activation check`; in a build with the `ataniq_canary` tag also `run --canary`, `run --scratch`, `canary` and `--version`; in a build with the `ataniq_ownerchannel` tag also `run --owner-channel`, `run --seat-gate` and `seat-gate`. | It is the daemon. |
 | [`internal/leaddaemon`](../internal/leaddaemon/doc.go) | Start-up order, shutdown, exit codes, the status handler and the status client. | All of it. |
 | [`internal/clientapi`](../internal/clientapi/doc.go) | The client protocol `ataniq.client/1`: socket, server, client. | Serves `hello` and `status`. |
 | [`internal/leadregistry`](../internal/leadregistry/doc.go) | The durable journal of lead roles. | Opens it and reads it. The reconcile at start writes what it finds about a role; nothing defines a role or launches one. |
@@ -144,7 +160,7 @@ build only (see [the owner channel](#the-owner-channel-tagged-build-only) and
 | `identity export --state-dir DIR` | `$XDG_STATE_HOME/ataniq`, else `$HOME/.local/state/ataniq` | The initialized state folder whose identity is printed. |
 | `run --state-dir DIR` | `$XDG_STATE_HOME/ataniq`, else `$HOME/.local/state/ataniq` | The state folder. |
 | `run --runtime-dir DIR` | `$XDG_RUNTIME_DIR/ataniq` | The folder that holds `daemon.sock`. |
-| `run --managed CONFIG` | none | Managed mode, whose roots and mode are the config's. Refused in every build before any file is read: `managed-not-ready` (exit 10); exit 2 in a tagged build, with any other flag of `run`, given twice, or with a CONFIG that is not a clean absolute path. |
+| `run --managed CONFIG` | none | Runs managed mode only in the dev launch build. The release build refuses a valid invocation with `managed-not-ready` (exit 10). Canary and owner-channel builds, a repeated flag, another `run` flag or an invalid config path give exit 2. |
 | `run --owner-channel` | off | Tagged build only (tag `ataniq_ownerchannel`): serve the owner connection. See [the owner channel](#the-owner-channel-tagged-build-only). |
 | `run --seat-gate ADDR` | off | Tagged build only, with `--owner-channel`: also serve the seat gate on ADDR. See [the seat gate](#the-seat-gate). |
 | `status --socket PATH` | `$XDG_RUNTIME_DIR/ataniq/daemon.sock` | The socket to ask. |
@@ -338,9 +354,9 @@ no obstacle: the lock is the `flock`, not the file.
 
 ## The managed configuration and the activation record
 
-No build runs managed mode yet: `run --managed CONFIG` is refused before it
-reads anything (see [what this is and is not](#what-this-is-and-is-not)). This
-section describes the file the managed daemon will read.
+Only the dev launch build runs `run --managed CONFIG`, on the scratch
+machine. Every other build refuses the command before reading the
+configuration. See [what this is and is not](#what-this-is-and-is-not).
 
 ### The managed configuration
 
@@ -1928,12 +1944,9 @@ What only a real run can confirm:
 
 ## Not built
 
-The daemon and the packages of this guide have none of the following, except
-in a build with the `ataniq_canary` tag, under `--canary`, which joins some of
-them for one throwaway role (see [the canary slice guide](canary-slice.md); each
-item says where it differs). Where another part of the tree has provisional
-code for an item, the item names its guide; the daemon uses none of that code
-without the tag and the flag.
+The following limits describe the default daemon skeleton. The list also
+names the parts canary mode uses for a throwaway role. For the separate
+managed daemon on the scratch machine, see the [desk guide](desk-control.md).
 
 - a holder that the daemon starts, and the command line for it. `ataniq-holder`
   refuses to run without `--scratch`, and `ataniq-scratch` is what starts it

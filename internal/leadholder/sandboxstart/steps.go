@@ -19,12 +19,19 @@ import (
 // keeps its own event log). The judgement of the whole report, and the waiver,
 // are part of the step outside-checks.
 //
-// One step has no counterpart in the harness: hook-port. It is holder-only (the
+// Two steps have no counterpart in the harness. hook-port is holder-only (the
 // harness never opens a hook port, and a test fails when it gains a step of that
 // name), it sits after resolv-conf and before resolve-sources, and it is
 // observation over a seam the holder passes in (HookPorts, in Options), not an
 // effect of the sequence: it opens nothing itself and is skipped when the
 // holder gives no port. See hookstep.go.
+//
+// release is holder-only too: the harness never releases, and a test fails when
+// it gains a step of that name. The step is the release over the holder's seam
+// (Releaser, in release.go). It is the last step, so that the trailing check
+// and the clean-up come before it and nothing that can refuse the start comes
+// after a release: stopping the child cannot undo an exec. The scratch sequence
+// has no release channel and records it skipped.
 const (
 	StepValidate    = "validate-config"
 	StepVersions    = "tool-versions"
@@ -47,6 +54,7 @@ const (
 	StepStop        = "stop"
 	StepTrailing    = "report-trailing"
 	StepCleanup     = "cleanup"
+	StepRelease     = "release"
 )
 
 // StepNames is every step of the sequence in the order it runs. Run records the
@@ -56,7 +64,7 @@ func StepNames() []string {
 	return []string{
 		StepValidate, StepVersions, StepOwnClone, StepPrepare, StepCheck, StepResolv, StepHookPort, StepResolve,
 		StepChannel, StepCanary, StepBuild, StepVerify, StepSpec, StepRecheck, StepBindSources, StepLaunch,
-		StepReadReport, StepOutside, StepStop, StepTrailing, StepCleanup,
+		StepReadReport, StepOutside, StepStop, StepTrailing, StepCleanup, StepRelease,
 	}
 }
 

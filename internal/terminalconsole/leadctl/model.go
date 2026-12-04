@@ -54,6 +54,9 @@ type Model struct {
 	leftOut  int
 	cursor   int
 	top      int
+	// band is the dev launch band of the last listing taken in, nil without
+	// one. A list error keeps it with the rows it keeps.
+	band *DevBand
 
 	// seq numbers the commands. A busy role awaits a receipt even if a
 	// listing has invalidated the original request.
@@ -262,6 +265,7 @@ func (m *Model) onListed(v listedMsg) tea.Cmd {
 	m.listErr, m.have = false, true
 	m.statusListed = m.status != nil
 	m.running, m.capacity = max(0, v.l.Running), max(0, v.l.MaxRunning)
+	m.band = v.l.DevBand.clone()
 	stale := m.leads[:0]
 	for _, l := range m.leads {
 		if slices.Contains(v.l.OfflineHomes, l.HomeID) {
@@ -920,6 +924,7 @@ func (m *Model) attach(v doneMsg, r Receipt) (Action, bool) {
 	}
 	return Action{Kind: Attach, Attach: AttachRequest{
 		Role: v.role, Epoch: v.epoch, Writer: v.writer, Folder: r.Folder, TicketFile: r.TicketFile,
+		DevBand: m.band.clone(),
 	}}, true
 }
 

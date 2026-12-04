@@ -18,8 +18,8 @@ func sampleLead(project string, generation string) Lead {
 	return Lead{Authority: sampleHome, Project: project, Role: "lead", Generation: generation, BindingID: "bd-" + project + "-5e21"}
 }
 
-func sampleLaunch(epoch, intent string) Launch {
-	return Launch{RoleEpoch: epoch, Intent: intent + hexRun("0", 32-len(intent))}
+func sampleLaunch(epoch, intent string) *Launch {
+	return &Launch{RoleEpoch: epoch, Intent: intent + hexRun("0", 32-len(intent))}
 }
 
 func sampleConn() *Conn {

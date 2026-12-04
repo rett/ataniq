@@ -205,13 +205,16 @@ func TestNotifyUnit(t *testing.T) {
 		"--vapid-key":     "/var/lib/seat-notify/vapid.pem",
 		"--subscriptions": "/var/lib/seat-notify/subscriptions.json",
 		"--vapid-subject": "${NOTIFY_SUBJECT}",
+		// The witness's account is the command's constant, never a value
+		// here: no unit but the witness's may name it in an Exec line.
+		"--witness-notices": "on",
 	} {
 		if args[flag] != want {
 			t.Errorf("%s %q, want %q", flag, args[flag], want)
 		}
 	}
 	// No push host, TTL or other flag: the defaults are the design's.
-	if len(args) != 5 || len(exec) != 12 {
+	if len(args) != 6 || len(exec) != 14 {
 		t.Errorf("ExecStart has other arguments: %q", exec)
 	}
 	for key, want := range map[string]string{

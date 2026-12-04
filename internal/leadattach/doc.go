@@ -65,6 +65,18 @@
 // scratch --attach path uses [New], which enables pinning only when its
 // caller supplies an expected lead or epoch.
 //
+// [NewViewStreamViewer] is the viewer of a managed lead: it never reaches the
+// holder, only the daemon's desk socket, where each connection is one view
+// stream that the daemon relays from the holder. Its source gives view tokens
+// in place of tickets. Each connection writes exactly one line, the open
+// frame with the token, and then refuses every write: no Hello, input, resize
+// or Detach. A refusal of the open is a lost connection and the client asks a
+// new token after [TicketPoll]; the stream's lines are read with the viewwire
+// reader, a malformed line is a protocol error with the backoff below, and
+// the daemon's end line names its code in the reason before a new token is
+// asked. From the Welcome on, everything is as for [NewViewer], and a resync
+// is a new stream, a new token and a fresh snapshot.
+//
 // A check mismatch or a gap in the output positions makes the client close the
 // connection, with a Detach, and attach again with a new ticket: the state is
 // resyncing until the new snapshot is applied. The mismatch and the resync are

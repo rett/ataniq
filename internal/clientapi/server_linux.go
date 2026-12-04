@@ -442,7 +442,7 @@ func (s *server) serveConn(ctx context.Context, conn net.Conn) {
 			return
 		}
 		if kind == KindViewStream {
-			s.serveViewStream(ctx, conn, br, cs)
+			s.serveViewStream(cs.view.ctx, conn, br, cs)
 			return
 		}
 	}

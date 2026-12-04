@@ -55,6 +55,41 @@ func wantErr(t *testing.T, got, want error) {
 }
 
 func init() {
+	n4("EffectIdleFromEligibility", func(t *testing.T) {
+		for _, op := range []Op{OpStop, OpStart} {
+			t.Run(string(op), func(t *testing.T) {
+				r := newRig(t)
+				conn := r.connect(deskP)
+				target := ref("a", "L1")
+				w := r.window(deskP, conn, target)
+				a, err := r.d.Authorize(deskP, conn, target, op)
+				if err != nil {
+					t.Fatal(err)
+				}
+				effect := w.IdleDeadline.Add(-time.Second)
+				next := effect
+				r.d.now = func() time.Time {
+					now := next
+					next = effect.Add(time.Second)
+					return now
+				}
+				if op == OpStart {
+					err = r.d.StartRebind(a, "L2")
+				} else {
+					err = r.d.Effected(a)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := r.d.State(deskP).Window
+				want := effect.Add(r.d.lim.IdleTimeout)
+				if got == nil || !got.IdleDeadline.Equal(want) {
+					t.Fatalf("window after effect = %+v, want idle deadline %v", got, want)
+				}
+			})
+		}
+	})
+
 	n4("ControlWithoutWindowZeroEffects", func(t *testing.T) {
 		r := newRig(t)
 		r.rows.set(deskP, "a", "L1")
@@ -507,4 +542,58 @@ func init() {
 			t.Fatalf("state: %+v", st)
 		}
 	})
+}
+
+func TestSignedDeadlineKeepsElapsedLimit(t *testing.T) {
+	now := time.Now()
+	r := newRig(t, func(cfg *Config) { cfg.Now = func() time.Time { return now } })
+	w := r.window(deskP, r.connect(deskP), ref("a", "L1"))
+	deadline := w.AbsoluteDeadline
+	if deadline == deadline.Round(0) || deadline.Nanosecond() != 0 {
+		t.Fatalf("rounded window deadline lost its monotonic reading: %v", deadline)
+	}
+}
+
+// Set the deadlines independently to model a clock step without changing
+// the host clock. Exercise approval and the live admission check.
+func TestWindowChecksBothClockBounds(t *testing.T) {
+	for _, boundary := range []string{"elapsed", "signed"} {
+		for _, stage := range []string{"approval", "open"} {
+			t.Run(stage+"/"+boundary, func(t *testing.T) {
+				now := time.Now()
+				r := newRig(t, func(cfg *Config) { cfg.Now = func() time.Time { return now } })
+				conn := r.connect(deskP)
+				target := ref("a", "L1")
+				r.rows.set(deskP, target.Target, target.Launch)
+				req, err := r.d.Request(deskP, conn, WindowRequest{Targets: []TargetRef{target}, Ops: []Op{OpStop}, Nonce: nonce})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ps := r.d.pr[deskP]
+				atBoundary := func(elapsed, wall *time.Time) {
+					if boundary == "signed" {
+						*wall = now.Round(0)
+					} else {
+						*elapsed = now
+					}
+				}
+				if stage == "approval" {
+					atBoundary(&ps.pending.absolute, &ps.pending.closesBy)
+					if out, err := r.d.Decide(req.ID, true); err == nil || out.Approved {
+						t.Fatal("approved an expired request")
+					}
+					return
+				}
+				if _, err := r.d.Decide(req.ID, true); err != nil {
+					t.Fatal(err)
+				}
+				atBoundary(&ps.window.absolute, &ps.window.closesBy)
+				_, err = r.d.Authorize(deskP, conn, target, OpStop)
+				wantErr(t, err, ErrNoWindow)
+				if reason := r.closedReason(); reason != CloseAbsolute {
+					t.Fatalf("closed for %s", reason)
+				}
+			})
+		}
+	}
 }

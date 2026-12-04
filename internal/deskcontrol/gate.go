@@ -75,7 +75,7 @@ func (d *Desk) resolveView(p Principal, vid ConnID, token string) (clientapi.Vie
 	}
 	delete(ps.conn.tokens, token)
 	ps.conn.views[vid] = struct{}{}
-	return clientapi.ViewGrant{Parent: ps.conn.id, Target: string(target)}, nil
+	return clientapi.ViewGrant{Parent: ps.conn.id, Target: string(target), GracefulEnd: true}, nil
 }
 
 // IssueView returns a view token for one target, bound to the control

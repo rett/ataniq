@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path"
 	"slices"
 	"sync"
 	"time"
@@ -162,4 +165,108 @@ func devLaunchLine(b clientapi.DevLaunch, reason string, now time.Time) string {
 	}
 	return fmt.Sprintf("%sDEV LAUNCH MODE: unqualified, no signed go. Waiver %s epoch %d expires %s %s. Reason: %s\n",
 		devLaunchPrefix, b.Words, b.Epoch, b.NotAfter.UTC().Format(devLaunchTimeLayout), left, leaddaemon.SafeText(reason))
+}
+
+// managedComposes is true: the dev launch build composes run --managed on the
+// scratch machine (dev R1, Q6 (a)); no other build does.
+const managedComposes = true
+
+// devManagedUsage is the dev launch build's paragraph of the usage.
+const devManagedUsage = `
+This dev launch build composes run --managed CONFIG, on the scratch machine
+only and never in a release: after the host, sunset and waiver checks it
+serves the daemon socket (hello and status), the inherited desk and root
+admin sockets and the seat gate, checks the home and settles the launches a
+previous run left unsent. It starts no lead.
+`
+
+// The host and sunset checks of the dev run, the daemon's own executable and
+// the root the host's markers are read under (the only place it is written);
+// a test replaces them.
+var (
+	devManagedSunset = hostlayout.CheckSunset
+	devOwnExe        = os.Executable
+	devManagedRoot   = "/"
+	devManagedHost   = func() error {
+		exe, err := devOwnExe()
+		if err != nil {
+			return errors.New("the daemon's own path cannot be read")
+		}
+		if !path.IsAbs(exe) || path.Clean(exe) != exe {
+			return &hostlayout.Refusal{Code: hostlayout.CodeOutsideTrustRoot, Marker: "own-path", Detail: "not absolute and clean"}
+		}
+		return devHostCheck(os.DirFS(devManagedRoot), exe)
+	}
+)
+
+// devHostCheck is the dev daemon's check of the host and of itself, as the
+// home's, the launcher's and the witness's: no production marker under root,
+// exe one of the dev executables in the dev folder (dev R3: run --managed is
+// not one of the two exempt read-only commands), and exe the daemon's.
+func devHostCheck(root fs.FS, exe string) error {
+	if err := hostlayout.CheckHost(root, exe); err != nil {
+		return err
+	}
+	if err := hostlayout.CheckSelf(exe, "run"); err != nil {
+		return err
+	}
+	if path.Base(exe) != hostlayout.Current().DaemonExe {
+		return &hostlayout.Refusal{Code: hostlayout.CodeOutsideTrustRoot, Marker: "own-path", Detail: "not the daemon executable"}
+	}
+	return nil
+}
+
+// devLaunchManaged is the dev launch build's part of run --managed, after the
+// config, the instance and the activation record were read and before any
+// other file is: the sunset, the host (any production marker refuses), the
+// waiver, banner and rechecks at a desk start.
+func (a *app) devLaunchManaged(mc *leaddaemon.ManagedConfig, st activation.State) (stop func(), code int) {
+	refuse := func(format string, args ...any) (func(), int) {
+		fmt.Fprintf(a.stderr, "ataniqd run: "+format+"\n", args...)
+		return nil, leaddaemon.ExitConfig
+	}
+	if err := devManagedSunset(a.wallClock()()); err != nil {
+		return refuse("%s: %s", "devlaunch-sunset", leaddaemon.SafeText(err.Error()))
+	}
+	if err := devManagedHost(); err != nil {
+		return refuse("%s: %s", "production-host", leaddaemon.SafeText(err.Error()))
+	}
+	if st.Status != activation.Valid || st.Verified == nil {
+		return refuse("devlaunch-waiver: %s %s", st.Status, leaddaemon.SafeText(devLaunchReason(st)))
+	}
+	stop, err := devLaunchBegin(&mc.Config, st)
+	if err != nil {
+		return refuse("%s", leaddaemon.SafeText(err.Error()))
+	}
+	now := time.Now
+	if mc.Clock != nil {
+		now = mc.Clock.Now
+	}
+	banner := mc.DevLaunch.Clone()
+	reason := st.Verified.Record.Waiver.Reason
+	log := mc.Log
+	mc.Expiry = leaddaemon.NewDevExpiry(banner.NotAfter, now, func(event string) {
+		fmt.Fprint(log, devLaunchPrefix+event+"\n"+devLaunchLine(*banner, reason, now()))
+	})
+	// Re-read host and waiver at both sides of the bind. A changed waiver
+	// requires a new daemon run and seat decision.
+	read, clock, digest := a.activationReader(), a.wallClock(), st.Verified.Digest
+	mc.DeskRecheck = func(ctx context.Context, g leaddaemon.StartGrant) error {
+		now := clock()
+		if ctx.Err() != nil || g.Root || devManagedSunset(now) != nil || devManagedHost() != nil {
+			return errors.New("dev start: host check failed")
+		}
+		current := read()
+		if current.Status != activation.Valid || current.Verified == nil || digest == "" || current.Verified.Digest != digest {
+			return errors.New("dev start: waiver changed or unavailable")
+		}
+		r := current.Verified.Record
+		end, err := time.Parse(devLaunchTimeLayout, r.Waiver.NotAfter)
+		if err != nil || !now.Before(end) || r.CheckPhase(activation.OpStart) != nil || r.CheckScope(g.Start.Key.Home, g.Project) != nil {
+			return errors.New("dev start: waiver refuses this start")
+		}
+		return nil
+	}
+	mc.KeyCheck = func(ids []string) error { return hostlayout.CheckPins(os.DirFS(devManagedRoot), ids) }
+	return stop, -1
 }

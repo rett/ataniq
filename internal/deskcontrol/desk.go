@@ -14,6 +14,8 @@ import (
 // Window is a control window as the package holds it. The slices of a
 // Window returned by a method are copies.
 type Window struct {
+	// Request is the seat-approved request that opened this epoch.
+	Request   RequestID
 	Principal Principal
 	// Conn is the control connection the window belongs to.
 	Conn ConnID
@@ -52,9 +54,11 @@ type RequestInfo struct {
 	Targets []TargetRef
 	Ops     []Op
 	// Epoch is the window epoch a renewal is bound to; zero for a window.
-	Epoch     uint64
-	Requested time.Time
-	ExpiresAt time.Time
+	Epoch                    uint64
+	Requested                time.Time
+	ExpiresAt                time.Time
+	AbsoluteDeadline         time.Time // closes_by on the seat card, to the second
+	IdleLimit, AbsoluteLimit time.Duration
 }
 
 // Closed says when the last window of a principal closed, and why.
@@ -69,9 +73,19 @@ type State struct {
 	LockedBy string
 	BrakeOff bool
 	// LockGen names the lock the desk is under, while it is locked or
-	// without its brake: it rises each time a desk that was neither is locked
-	// or loses its brake, and [Desk.UnlockAt] lifts only the lock it names.
+	// without its brake: it rises each time a desk that is not locked is
+	// locked (its brake off or not) and each time a desk that is neither
+	// locked nor without its brake loses it, and [Desk.UnlockAt] lifts only
+	// the lock it names.
 	LockGen uint64
+	// LockedAt is when the instance LockGen began: the clock reading of the
+	// lock or brake-off that raised it. It is zero when the desk is neither
+	// locked nor without its brake.
+	LockedAt time.Time
+	// BrakeOffBy is [controlcard.LockedBySeat] when the seat switched the
+	// brake off and empty when root did; it is empty while the brake is on.
+	// The first brake-off names it, until the unlock.
+	BrakeOffBy string
 	// Conn is the live control connection, valid when HasConn.
 	Conn       ConnID
 	HasConn    bool
@@ -87,17 +101,19 @@ type State struct {
 // is not usable; make one with [New]. A Desk is safe for concurrent use, and
 // every call is serialized by one mutex.
 type Desk struct {
-	now        func() time.Time
-	rand       io.Reader
-	dir        Directory
-	sends      Sends
-	sink       func(Event)
-	endConn    func(Principal, ConnID)
-	home       Home
-	admissions AdmissionLog
-	ops        []Op
-	lim        Limits
-	coder      *controlcard.Coder
+	now         func() time.Time
+	rand        io.Reader
+	dir         Directory
+	sends       Sends
+	sink        func(Event)
+	appendEvent func(Event) error
+	endConn     func(Principal, ConnID)
+	home        Home
+	admissions  AdmissionLog
+	ops         []Op
+	lim         Limits
+	coder       *controlcard.Coder
+	supersedes  func(held, reported LaunchID) bool
 
 	mu    sync.Mutex
 	pr    map[Principal]*principal
@@ -114,8 +130,12 @@ type principal struct {
 	lockedBy string
 	brakeOff bool
 	// lockGen is the last lock instance drawn for the principal: it rises
-	// when a desk neither locked nor without its brake becomes either.
-	lockGen uint64
+	// when a desk that is not locked is locked and when a desk neither locked
+	// nor without its brake loses it. lockedAt is when it began, and
+	// brakeOffBy names who switched the brake off first.
+	lockGen    uint64
+	lockedAt   time.Time
+	brakeOffBy string
 
 	conn *controlConn
 	// epoch is the last window epoch drawn for the principal. It only rises.
@@ -124,7 +144,7 @@ type principal struct {
 	pending *request
 	last    *Closed
 
-	requests  []time.Time // window requests, for the hourly cap
+	requests  []time.Time // accepted window and renewal requests in the rolling hour
 	brakes    []time.Time // brake stops, for the hourly cap
 	brakeLast map[Target]time.Time
 
@@ -147,6 +167,7 @@ type controlConn struct {
 }
 
 type window struct {
+	request  RequestID
 	conn     ConnID
 	epoch    uint64
 	targets  []TargetRef
@@ -154,6 +175,7 @@ type window struct {
 	opened   time.Time
 	idle     time.Time
 	absolute time.Time
+	closesBy time.Time // signed wall time; zero for break-glass
 	effects  int
 	// refusals are the times of the principal's counted refusals under this
 	// window, within the refusal span. A renewal carries them to the window
@@ -162,6 +184,12 @@ type window struct {
 	// dropped says why each target that left the window left it, for the
 	// dispatch gate.
 	dropped map[Target]HoldReason
+	// starts are the starts admitted under this window that have not ended,
+	// by admission ID, with their targets (see [Desk.EndStart]).
+	starts map[string]Target
+	// moved are the launches reported for a target while a start admitted
+	// under this window for it had not ended (see [Desk.LaunchChanged]).
+	moved map[Target]LaunchID
 	// breakGlass marks a window root opened with [Desk.BreakGlass]: it is
 	// never renewed.
 	breakGlass bool
@@ -178,6 +206,8 @@ type request struct {
 	epoch     uint64
 	requested time.Time
 	expires   time.Time
+	absolute  time.Time
+	closesBy  time.Time // signed wall time
 }
 
 // New makes a Desk. It fails when a required field of cfg is missing or a
@@ -206,9 +236,10 @@ func New(cfg Config) (*Desk, error) {
 		ops = []Op{OpStop, OpStart}
 	}
 	return &Desk{
-		now: cfg.Now, rand: cfg.Rand, dir: cfg.Directory, sends: cfg.Sends, sink: cfg.Sink,
+		now: cfg.Now, rand: cfg.Rand, dir: cfg.Directory, sends: cfg.Sends, sink: cfg.Sink, appendEvent: cfg.AppendEvent,
 		endConn: cfg.EndConn, home: cfg.Home, admissions: cfg.Admissions, ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
 		pr: map[Principal]*principal{}, startLast: map[Target]time.Time{}, interruptLast: map[Target]time.Time{},
+		supersedes: cfg.LaunchSupersedes,
 	}, nil
 }
 
@@ -231,14 +262,36 @@ func (d *Desk) post(f func()) { d.after = append(d.after, f) }
 
 // emit queues an event.
 func (d *Desk) emit(ev Event) {
+	ev = d.number(ev)
+	d.post(func() {
+		if d.appendEvent != nil {
+			_ = d.appendEvent(ev)
+		}
+		if d.sink != nil {
+			d.sink(ev)
+		}
+	})
+}
+
+func (d *Desk) number(ev Event) Event {
 	d.seq++
-	ev.Seq = d.seq
-	if d.sink == nil {
-		return
+	ev.Seq, ev.At = d.seq, d.now()
+	return ev
+}
+
+// commitDecision syncs the decision before another goroutine can observe a
+// new epoch. Observers still hear the event after the state change.
+func (d *Desk) commitDecision(ev Event) error {
+	ev = d.number(ev)
+	if d.appendEvent != nil {
+		if err := d.appendEvent(ev); err != nil {
+			return err
+		}
 	}
-	ev.At = d.now()
-	sink := d.sink
-	d.post(func() { sink(ev) })
+	if d.sink != nil {
+		d.post(func() { d.sink(ev) })
+	}
+	return nil
 }
 
 // hold queues a hold of the sends of one epoch.
@@ -248,14 +301,6 @@ func (d *Desk) hold(p Principal, epoch uint64, t Target, why HoldReason) {
 	}
 	s := d.sends
 	d.post(func() { s.Hold(p, epoch, t, why) })
-}
-
-// endConns queues the end of connections.
-func (d *Desk) endConns(p Principal, ids []ConnID) {
-	end := d.endConn
-	for _, id := range ids {
-		d.post(func() { end(p, id) })
-	}
 }
 
 // state returns the record of p, made when absent.
@@ -281,13 +326,16 @@ func (d *Desk) random(n int) (string, error) {
 // call that reads or changes a principal, so a deadline is kept even when no
 // timer ran.
 func (d *Desk) expire(ps *principal) {
-	now := d.now()
+	d.expireAt(ps, d.now())
+}
+
+func (d *Desk) expireAt(ps *principal, now time.Time) {
 	if ps.pending != nil && !now.Before(ps.pending.expires) {
 		d.withdraw(ps, "expired")
 	}
 	if w := ps.window; w != nil {
 		switch {
-		case !now.Before(w.absolute):
+		case !now.Before(w.absolute) || (!w.closesBy.IsZero() && !now.Before(w.closesBy)):
 			d.closeWindow(ps, CloseAbsolute)
 		case !now.Before(w.idle):
 			d.closeWindow(ps, CloseIdle)
@@ -301,6 +349,14 @@ func (d *Desk) expire(ps *principal) {
 // held, for connection-ended with that reason and for window-closed
 // otherwise.
 func (d *Desk) closeWindow(ps *principal, why CloseReason) bool {
+	actor := "daemon"
+	if why == CloseConsole || why == CloseSeat {
+		actor = string(why)
+	}
+	return d.closeWindowBy(ps, why, actor)
+}
+
+func (d *Desk) closeWindowBy(ps *principal, why CloseReason, actor string) bool {
 	w := ps.window
 	if w == nil {
 		return false
@@ -317,7 +373,7 @@ func (d *Desk) closeWindow(ps *principal, why CloseReason) bool {
 	}
 	ps.ended.put(w.epoch, held)
 	d.hold(ps.p, w.epoch, "", held)
-	d.emit(Event{Kind: EventClosed, Principal: ps.p, Conn: w.conn, Epoch: w.epoch, Reason: string(why)})
+	d.emit(Event{Kind: EventClosed, Principal: ps.p, Conn: w.conn, Request: w.request, Epoch: w.epoch, Actor: actor, Reason: string(why)})
 	return true
 }
 
@@ -342,7 +398,7 @@ func (d *Desk) snapshot(ps *principal) *Window {
 // copyWindow copies w, a window of p.
 func copyWindow(p Principal, w *window) *Window {
 	return &Window{
-		Principal: p, Conn: w.conn, Epoch: w.epoch, Targets: slices.Clone(w.targets), Ops: slices.Clone(w.ops),
+		Principal: p, Conn: w.conn, Epoch: w.epoch, Request: w.request, Targets: slices.Clone(w.targets), Ops: slices.Clone(w.ops),
 		OpenedAt: w.opened, IdleDeadline: w.idle, AbsoluteDeadline: w.absolute, Effects: w.effects, BreakGlass: w.breakGlass,
 	}
 }
@@ -356,7 +412,8 @@ func (d *Desk) info(ps *principal, r *request) *RequestInfo {
 	return &RequestInfo{
 		ID: r.id, Kind: r.kind, Principal: ps.p, Conn: r.conn, ConnHash: HashConn(r.conn), ConnOpened: opened,
 		Nonce: r.nonce, Code: r.code, Targets: slices.Clone(r.targets), Ops: slices.Clone(r.ops),
-		Epoch: r.epoch, Requested: r.requested, ExpiresAt: r.expires,
+		Epoch: r.epoch, Requested: r.requested, ExpiresAt: r.expires, AbsoluteDeadline: r.closesBy,
+		IdleLimit: d.lim.IdleTimeout, AbsoluteLimit: d.lim.AbsoluteTimeout,
 	}
 }
 
@@ -370,7 +427,10 @@ func (d *Desk) State(p Principal) State {
 		return State{}
 	}
 	d.expire(ps)
-	st := State{Locked: ps.locked, LockedBy: ps.lockedBy, BrakeOff: ps.brakeOff, LockGen: ps.lockGen, Window: d.snapshot(ps)}
+	st := State{
+		Locked: ps.locked, LockedBy: ps.lockedBy, BrakeOff: ps.brakeOff, BrakeOffBy: ps.brakeOffBy,
+		LockGen: ps.lockGen, LockedAt: ps.lockedAt, Window: d.snapshot(ps),
+	}
 	if ps.conn != nil {
 		st.Conn, st.HasConn, st.ConnOpened, st.Views = ps.conn.id, true, ps.conn.opened, len(ps.conn.views)
 	}
@@ -410,6 +470,10 @@ func (d *Desk) NextWake() (time.Time, bool) {
 		if w := ps.window; w != nil {
 			note(w.idle)
 			note(w.absolute)
+			if !w.closesBy.IsZero() {
+				now := d.now()
+				note(now.Add(w.closesBy.Sub(now)))
+			}
 		}
 		if ps.pending != nil {
 			note(ps.pending.expires)

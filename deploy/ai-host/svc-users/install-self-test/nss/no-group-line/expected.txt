@@ -1,0 +1,1 @@
+refused: host: nsswitch.conf has no group line; nothing changed

@@ -1,0 +1,1 @@
+install.sh: refused: names file: no entry for key LIB_DIR

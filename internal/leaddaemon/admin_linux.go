@@ -33,7 +33,9 @@ import (
 // operation or decides a card, and no port that could.
 //
 // It has no build tag but its _linux suffix: it is the managed path's, in
-// the release build. Nothing wires it into a running daemon yet.
+// the release build. Nothing wires it into a running daemon yet. A dev launch
+// build adds one root request, in devlaunch_request_linux.go; this file knows
+// it only as the seam run takes for a kind it does not know.
 
 // AdminDesk is what the admin service needs of the desk's control state: the
 // methods of a *deskcontrol.Desk it calls, and nothing that starts, admits or
@@ -407,7 +409,7 @@ func (s *Admin) open(p AdminOpenParams) (AdminOpened, error) {
 			ConnHash: conn.ConnHash, WindowEpoch: w.Epoch, RootReason: p.Reason,
 		}
 		for _, t := range w.Targets {
-			rec.Targets = append(rec.Targets, controljournal.TargetLaunch{Target: string(t.Target), LaunchID: string(t.Launch)})
+			rec.Targets = append(rec.Targets, controljournal.TargetLaunch{Target: t.Target.JournalID(), LaunchID: string(t.Launch)})
 		}
 		for _, o := range w.Ops {
 			rec.Ops = append(rec.Ops, controljournal.Op(o))

@@ -102,7 +102,18 @@ func TestPlanUsesTheOptionWordsTheProbeParses(t *testing.T) {
 	}
 	// The probe documents exactly the options the plan names, each with the
 	// operands the plan writes.
+	// One documented option is not the plan's: --connect belongs to the
+	// gate of a managed start, and the harness plan has none. It is the one
+	// bracketed option of the line, the last before "--", and only that one
+	// word is dropped, by its position.
+	if n := strings.Count(passFDs, "["+plan.PassFDsConnect+" "); n != 1 {
+		t.Errorf("the documented pass-through line holds %d options %q in brackets, want 1: %q", n, plan.PassFDsConnect, passFDs)
+	}
 	documented := optionWords(passFDs)
+	if len(documented) == 0 || documented[len(documented)-1] != plan.PassFDsConnect {
+		t.Fatalf("%s is not the last option word of the documented pass-through line: %q", plan.PassFDsConnect, passFDs)
+	}
+	documented = documented[:len(documented)-1]
 	named := []string{plan.PassFDsRead, plan.PassFDsWrite, plan.PassFDsWalkDir, plan.PassFDsWalkFile}
 	if strings.Join(documented, " ") != strings.Join(named, " ") {
 		t.Errorf("the probe documents the options %q for its pass-through mode, the plan names %q", documented, named)
@@ -116,6 +127,9 @@ func TestPlanUsesTheOptionWordsTheProbeParses(t *testing.T) {
 		}
 	}
 	words, values := optionsAt(mode)
+	if contains(words, plan.PassFDsConnect) {
+		t.Errorf("the harness plan has no gate, so its pass-through step must not name %s: %q", plan.PassFDsConnect, words)
+	}
 	seen := map[string]bool{}
 	number := regexp.MustCompile(`^[1-9][0-9]*$`)
 	end := index(mode, "--")
@@ -158,8 +172,40 @@ func TestPlanUsesTheOptionWordsTheProbeParses(t *testing.T) {
 	}
 	words, values = optionsAt(probe)
 	documented = optionWords(inside)
-	if strings.Join(words, " ") != strings.Join(documented, " ") {
-		t.Errorf("the plan passes the options %q to the probe inside, the documented command line has %q", words, documented)
+	// An option the documentation gives in brackets may be left out, but
+	// only the two of the gate (the release descriptor and the binding it
+	// expects, which the harness plan, with no gate, passes neither of): any
+	// other bracketed option the plan leaves out is a difference.
+	optional := map[string]bool{}
+	for _, field := range strings.Fields(inside) {
+		if field == "--" {
+			break
+		}
+		if w := strings.TrimPrefix(field, "["); w != field && strings.HasPrefix(w, "--") {
+			optional[w] = true
+		}
+	}
+	var expected, omitted []string
+	for _, w := range documented {
+		if optional[w] && !contains(words, w) {
+			omitted = append(omitted, w)
+		} else {
+			expected = append(expected, w)
+		}
+	}
+	for _, w := range []string{plan.ProbeReleaseFD, plan.ProbeReleaseExpect} {
+		if !optional[w] {
+			t.Errorf("%s is not bracketed in the documented inside line: %q", w, inside)
+		}
+		if contains(words, w) {
+			t.Errorf("the harness plan has no gate, so it must not pass %s to the probe inside: %q", w, words)
+		}
+	}
+	if strings.Join(omitted, " ") != plan.ProbeReleaseFD+" "+plan.ProbeReleaseExpect {
+		t.Errorf("the plan leaves out the documented optional words %q, want exactly %q then %q", omitted, plan.ProbeReleaseFD, plan.ProbeReleaseExpect)
+	}
+	if strings.Join(words, " ") != strings.Join(expected, " ") {
+		t.Errorf("the plan passes the options %q to the probe inside, the documented command line has %q (optional: %v)", words, documented, optional)
 	}
 	if !contains(words, plan.ProbeReportFD) || !contains(documented, plan.ProbeReportFD) {
 		t.Errorf("%q is not on both sides: plan %q, documentation %q", plan.ProbeReportFD, words, documented)

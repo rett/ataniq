@@ -54,9 +54,20 @@ func Record(ev deskcontrol.Event) (controljournal.Record, error) {
 		ClientID:    ev.Principal.ClientID,
 		RequestID:   string(ev.Request),
 		WindowEpoch: ev.Epoch,
-		Target:      string(ev.Target),
+		Target:      ev.Target.JournalID(),
 		LaunchID:    string(ev.Launch),
-		Reason:      ev.Reason,
+		Reason:      ev.Reason, Actor: ev.Actor,
+		DecisionDigest: ev.Decision.DecisionDigest, AssertionDigest: ev.Decision.AssertionDigest, SeatKeyID: ev.Decision.SeatKeyID,
+	}
+	if a := ev.WindowRequest; a != nil {
+		for _, ref := range a.Targets {
+			r.Targets = append(r.Targets, controljournal.TargetLaunch{Target: ref.Target.JournalID(), LaunchID: string(ref.Launch)})
+		}
+		for _, op := range a.Ops {
+			r.Ops = append(r.Ops, controljournal.Op(op))
+		}
+		r.IdleLimit, r.AbsoluteLimit, r.RequestTTL = a.IdleLimit, a.AbsoluteLimit, a.RequestTTL
+		r.NonceDigest, r.ShortCodeDigest, r.CardDigest = a.NonceDigest, a.ShortCodeDigest, a.CardDigest
 	}
 	if !ev.Conn.IsZero() {
 		r.ConnHash = deskcontrol.HashConn(ev.Conn)

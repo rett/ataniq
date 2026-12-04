@@ -407,8 +407,12 @@ func viewOfControl(c controlcard.Card, digest string, expires time.Time, state s
 			vw.LastClosedReason = lc.Reason
 		}
 		for _, t := range w.Targets {
+			var launch string
+			if t.Launch != nil {
+				launch = t.Launch.Short()
+			}
 			vw.Leads = append(vw.Leads, seatapp.ControlLead{Project: t.Lead.Project, Role: t.Lead.Role,
-				Authority: t.Lead.Authority, Launch: t.Launch.Short()})
+				Authority: t.Lead.Authority, Launch: launch})
 		}
 		v.Window = vw
 	}

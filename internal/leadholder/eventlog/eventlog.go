@@ -237,6 +237,23 @@ type Fields struct {
 	// Build is the holder's build identity, a code (see the holder's
 	// buildid.Identity.Token), set on the start event.
 	Build string `json:"build,omitempty"`
+	// DevLaunchMode and WaiverSHA256 are the two facts of a dev launch build
+	// (build tag ataniq_devlaunch, the scratch machine only): that the line
+	// was written by one, and the digest of the dev waiver it runs under. A
+	// caller cannot set them on a line: Open's [Options.Stamp] is their only
+	// source, and every other log leaves them out of its lines.
+	DevLaunchMode bool   `json:"dev_launch,omitempty"`
+	WaiverSHA256  string `json:"waiver_digest,omitempty"` // digest of the waiver, never the waiver
+}
+
+// Stamp is the pair of facts a log puts on every line it writes, the zero
+// value being none: a line then has neither member. Only the dev launch build
+// of the holder gives a non-zero one (cmd/ataniq-holder, devlaunch_linux.go),
+// so a line of a release, canary, owner channel or untagged build is what it
+// was. The two go together: Open refuses one without the other.
+type Stamp struct {
+	DevLaunchMode bool
+	WaiverSHA256  string
 }
 
 // Event is one line of the log.
@@ -256,6 +273,10 @@ type Options struct {
 	// Clock returns the time of an event; nil means time.Now. The time is
 	// written in UTC.
 	Clock func() time.Time
+	// Stamp is put on every line the log writes, over what the caller put in
+	// the same members of its Fields; the zero value (the default) puts
+	// nothing on it.
+	Stamp Stamp
 }
 
 // Stats counts what the log did and every cap it hit.
@@ -289,6 +310,7 @@ type Log struct {
 	max      int64
 	maxEvent int
 	clock    func() time.Time
+	stamp    Stamp
 	stats    Stats
 	buf      bytes.Buffer
 }
@@ -311,6 +333,9 @@ func Open(dir string, o Options) (*Log, error) {
 	if clock == nil {
 		clock = time.Now
 	}
+	if o.Stamp.DevLaunchMode != (o.Stamp.WaiverSHA256 != "") {
+		return nil, errors.New("eventlog: a stamp carries the dev launch flag and the waiver digest together, or neither")
+	}
 	dfd, err := openDir(dir)
 	if err != nil {
 		return nil, err
@@ -324,7 +349,7 @@ func Open(dir string, o Options) (*Log, error) {
 		unix.Close(dfd)
 		return nil, err
 	}
-	l := &Log{dfd: dfd, max: max, maxEvent: MaxEventBytes, clock: clock}
+	l := &Log{dfd: dfd, max: max, maxEvent: MaxEventBytes, clock: clock, stamp: o.Stamp}
 	if err := l.adopt(f); err != nil {
 		f.Close()
 		unix.Close(dfd)
@@ -539,6 +564,8 @@ func (l *Log) bound(f Fields) Fields {
 	f.Sender = l.code(f.Sender, MaxSender)
 	f.Outcome = l.code(f.Outcome, MaxOutcome)
 	f.CommandID = l.code(f.CommandID, MaxCommandID)
+	// The stamp is the only source of the two dev launch facts.
+	f.DevLaunchMode, f.WaiverSHA256 = l.stamp.DevLaunchMode, l.code(l.stamp.WaiverSHA256, MaxDigest)
 	if len(f.Guard) > 0 {
 		n := min(len(f.Guard), MaxGuardCodes)
 		g := make([]string, n)

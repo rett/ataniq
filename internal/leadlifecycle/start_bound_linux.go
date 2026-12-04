@@ -90,6 +90,8 @@ type BoundStart struct {
 	// BeforeBind is recheck (a), run after the pre-checks and before the
 	// bind; nil is none.
 	BeforeBind func(context.Context) error
+	// CheckBind compares the exact request with the caller's approved tuple.
+	CheckBind func(homeclient.BindRequest) bool
 	// AfterBind is recheck (b), run after the bind and before anything else;
 	// nil is none.
 	AfterBind func(context.Context) error
@@ -181,12 +183,16 @@ func (c *Controller) StartBound(ctx context.Context, req BoundStart) (leadregist
 	if err != nil {
 		return e, err
 	}
+	bind := bindRequestOf(e, parent, req)
+	if req.CheckBind != nil && !req.CheckBind(bind) {
+		return e, fmt.Errorf("%w: %w", ErrRecheck, RecheckFailure{Reason: leadregistry.OutcomeReasonLaunchChanged})
+	}
 	if req.BeforeBind != nil {
 		if err := req.BeforeBind(ctx); err != nil {
 			return e, fmt.Errorf("%w: before the bind: %w", ErrRecheck, err)
 		}
 	}
-	v, err := c.home.Bind(ctx, bindRequestOf(e, parent, req))
+	v, err := c.home.Bind(ctx, bind)
 	if err != nil {
 		return c.bindRefused(e, err)
 	}

@@ -1,0 +1,1 @@
+refused: mismatch the pins' ledger is not the slot's authority and store

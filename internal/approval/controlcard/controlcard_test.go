@@ -90,6 +90,42 @@ var goldens = map[string]struct{ digest, approve, deny string }{
 }
 
 func TestN4(t *testing.T) {
+	t.Run("WindowCardFirstLaunch", func(t *testing.T) {
+		const member = `"launch":{"launch_intent":"77c1e000000000000000000000000000","role_epoch":"3"},`
+		for _, c := range []Card{sampleWindow(), sampleRenew()} {
+			golden, err := os.ReadFile(filepath.Join("testdata", c.Kind+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Window.Targets[1].Launch = nil
+			raw := mustEncode(t, c)
+			if string(raw) != strings.Replace(string(golden), member, "", 1) || !reflect.DeepEqual(mustDecode(t, raw), c) {
+				t.Fatalf("%s: first launch did not round trip with just its launch omitted", c.Kind)
+			}
+			if mustDigest(t, c) == goldens[c.Kind].digest || hex.EncodeToString(mustChallenge(t, c, record.DecisionApprove)) == goldens[c.Kind].approve {
+				t.Fatalf("%s: absent launch is not bound to approval", c.Kind)
+			}
+			for _, v := range []string{"null", "{}"} {
+				if _, err := Decode([]byte(strings.Replace(string(golden), member, `"launch":`+v+",", 1))); err == nil {
+					t.Fatalf("accepted launch %s", v)
+				}
+			}
+			c.Window.Targets[0].Launch = nil
+			if !reflect.DeepEqual(mustDecode(t, mustEncode(t, c)), c) {
+				t.Fatal("all first launches did not round trip")
+			}
+		}
+		for _, bad := range []*Launch{{Intent: sampleLaunch("3", "aa").Intent}, {RoleEpoch: "3", Intent: "aa"}} {
+			c := sampleWindow()
+			c.Window.Targets[1].Launch = bad
+			if _, err := Encode(c); err == nil {
+				t.Fatal("encoded invalid launch")
+			}
+			if _, err := Decode(recordBytes(t, c)); err == nil {
+				t.Fatal("decoded invalid launch")
+			}
+		}
+	})
 	t.Run("GoldenVectors", func(t *testing.T) {
 		for kind, want := range goldens {
 			file, err := os.ReadFile(filepath.Join("testdata", kind+".json"))

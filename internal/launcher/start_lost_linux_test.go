@@ -112,7 +112,7 @@ func init() {
 				rg = newRig(t)
 				c.arm(t, rg)
 				line, rec = testRecord(t, recOpts{act: rg.actSpec})
-				l, err := rg.client().Launch([]byte(line))
+				l, err := rg.client().LaunchWithSecret([]byte(line), rigSecret)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -135,7 +135,7 @@ func init() {
 			rg.units.onStart = func(leadunit.Spec) { rg.srv.store.failed = errors.New("test: the record cannot be written") }
 			line, rec := testRecord(t, recOpts{act: rg.actSpec})
 			rg.fake.FailNextStart(rec.Unit.Name, leadunit.ErrUnavailable)
-			l, err := rg.client().Launch([]byte(line))
+			l, err := rg.client().LaunchWithSecret([]byte(line), rigSecret)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -207,7 +207,7 @@ func init() {
 				rg = newRig(t)
 				rg.units.tweakStart = c.tweak
 				line, rec = testRecord(t, recOpts{act: rg.actSpec})
-				cl, err := rg.client().Launch([]byte(line))
+				cl, err := rg.client().LaunchWithSecret([]byte(line), rigSecret)
 				if err != nil {
 					t.Fatal(err)
 				}

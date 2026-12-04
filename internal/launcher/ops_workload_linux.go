@@ -83,22 +83,33 @@ func (rc *reqCtx) startWorkload(req *brokerwire.StartRequest) (*brokerwire.OK, *
 	case present:
 		return nil, refuse(brokerwire.CodeGoFilePresent, "the workload's go-file exists")
 	}
-	spec, ref := rc.specOf(v, proj, unitid.Workload, &leadunit.Stdio{Input: slave, Output: slave, Error: slave})
+	// The workload's terminal is handed blocking, as interactive programs
+	// expect of their stdio, through a duplicate whose mode no later Fd call
+	// changes. A failure keeps the held slave as it is.
+	hand, err := handoff(slave, false)
+	if err != nil {
+		return nil, refuse(brokerwire.CodeUnavailable, "the pseudo-terminal cannot be handed over")
+	}
+	spec, ref := rc.specOf(v, proj, unitid.Workload, &leadunit.Stdio{Input: hand, Output: hand, Error: hand})
 	if ref != nil {
+		hand.Close()
 		return nil, ref
 	}
 
 	if err := s.cfg.GoFiles.Place(v.WorkloadUnit); err != nil {
+		hand.Close()
 		if errors.Is(err, ErrGoFilePresent) {
 			return nil, refuse(brokerwire.CodeGoFilePresent, "the workload's go-file exists")
 		}
 		return nil, refuse(brokerwire.CodeUnavailable, "the go-file cannot be placed")
 	}
 	if err := s.store.appendRec(&sendRec{Name: v.WorkloadUnit}, true); err != nil {
+		hand.Close()
 		s.cfg.GoFiles.Remove(v.WorkloadUnit)
 		return nil, refuse(brokerwire.CodeUnavailable, "the consumed record cannot be written")
 	}
-	state, startErr := s.cfg.Units.Start(rc.ctx, spec)
+	state, startErr := rc.submit(act, spec)
+	hand.Close()
 	slave.Close()
 	delete(s.slaves, v.HolderUnit)
 	return rc.afterStart(v.WorkloadUnit, spec, state, startErr)

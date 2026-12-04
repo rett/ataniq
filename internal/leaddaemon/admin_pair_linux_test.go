@@ -212,7 +212,8 @@ func init() {
 				}
 			}
 		}
-		if got := adMethodNames(reflect.TypeOf(&Admin{})); !slices.Equal(got, []string{"Serve", "ServeConn"}) {
+		got := adMethodNames(reflect.TypeOf(&Admin{}))
+		if !slices.Equal(got, []string{"Serve", "ServeConn"}) {
 			t.Fatalf("Admin methods %v", got)
 		}
 	})

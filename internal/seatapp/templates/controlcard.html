@@ -8,7 +8,7 @@
 <dt>Home</dt><dd>{{text .HomeName maxControl}} · gate <span class="mono">{{gateShort .Gate}}</span></dd>
 <dt>Desk</dt><dd>account {{text .Account maxControl}} · principal {{text .Principal maxControl}}{{with .Conn}}<br>desk session opened {{hhmm .Opened}}, {{num .Count}} control {{if eq .Count 1}}connection{{else}}connections{{end}} {{template "reported"}}{{end}}</dd>
 <dt>Code</dt><dd><span class="mono">{{text .Code maxControl}}</span> <span class="meta">approve only if the console shows the same code</span></dd>
-{{with .Window}}<dt>Leads</dt><dd>{{range .Leads}}{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}} · launch <span class="mono">{{text .Launch maxControl}}</span><br>{{end}}</dd>
+{{with .Window}}<dt>Leads</dt><dd>{{range .Leads}}{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}} · {{if .Launch}}launch <span class="mono">{{text .Launch maxControl}}</span>{{else}}no launch yet{{end}}<br>{{end}}</dd>
 <dt>Allows</dt><dd>{{opsLine .Ops}}</dd>
 <dt>Closes</dt><dd>after {{span .IdleSeconds}} without an operation that changed a lead, at {{hhmm .ClosesBy}} at the latest ({{span .AbsoluteSeconds}}), or when the ssh session ends</dd>
 <dt>Requested</dt><dd>{{hhmm $.Card.Requested}}</dd>

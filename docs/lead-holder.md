@@ -29,7 +29,8 @@ Three commands take part:
 
 - `ataniq-holder`, the holder. It refuses to run without `--scratch`, except
   for the one other command line it reads, `--managed --launch-dir DIR`, which
-  every build refuses (see [Managed mode](#managed-mode)); a build with the
+  a release build refuses and the dev launch build goes on with (see
+  [Managed mode](#managed-mode)); a build with the
   `ataniq_canary` tag has a second mode, `--canary`, in place of `--scratch`
   (see [the canary slice guide](canary-slice.md)). In that mode only,
   `--record-dir DIR` records the agent's screens, window titles and OSC 7501
@@ -344,6 +345,9 @@ else with `--managed` (a fourth argument, `--` and a command, `--scratch`,
 `--launch-dir=DIR`) is refused as `managed-usage`, exit 2, and the refusal names
 no argument.
 
+First of all the holder makes itself non-dumpable, so that no process of its
+user can read its memory; when it cannot, it refuses as `launch-handoff`.
+
 `DIR` must be below the host layout's run folder of the instances, as
 `INSTANCE/holder/STEM`: `INSTANCE` is 16 lower-case hex digits and `STEM` is
 `ataniq-m2-` and 32 lower-case hex digits (the holder unit's name without
@@ -353,9 +357,12 @@ path comes from `internal/hostlayout`; none is written in the holder.
 After that place check the holder reads, in this order and with nothing
 written, opened for writing or started, the installed managed activation record
 (through `internal/activation`), the launcher's instance file for the instance,
-the launch record copy in `DIR` and the executables of the sandbox. Each fault is one refusal line, `CODE: reason`, exit 2; the reason
-names the check and the rule and never a path, a key or a file's content, and a
-command line with two faults reports the first.
+the launch record copy in `DIR`, the executables of the sandbox, the
+launcher's projects file, its own unit, root's sandbox inputs for its role, the
+launch's hook folder and its state folder. Each fault
+is one refusal line, `CODE: reason`, exit 2; the reason names the check and the
+rule and never a path, a key or a file's content, and a command line with two
+faults reports the first.
 
 - `activation-off`, `activation-invalid`: no record is installed, or the
   installed one does not verify. `activation-mismatch`: its phase does not
@@ -374,10 +381,12 @@ command line with two faults reports the first.
   instance file, this boot (`/proc/sys/kernel/random/boot_id`) and the boot
   clock. The reason word is the check's: `bad-signature`, `foreign-log`,
   `foreign-instance`, `other-boot`, `expired`, `name-mismatch`,
-  `decision-missing` or `malformed`. The folder must be owned by root with no
-  group or other write bit, and the record copy a regular file of root, in the
-  holder's own group, mode 0440, with one link and at most one record and its
-  line feed.
+  `decision-missing` or `malformed`. Every folder from the root to the launch
+  folder must be owned by root, not writable by group or others and not a
+  symbolic link, and the launch folder is reached only through those folders
+  (each needs search permission only), never by the path given on the command
+  line. The record copy must be a regular file of root, in the holder's own
+  group, mode 0440, with one link and at most one record and its line feed.
 - `binding-mismatch`: the folder's name is not the verified record's holder
   unit (without `-holder.service`), or its instance folder is not the first 16
   hex digits of the record's authority.
@@ -389,20 +398,95 @@ command line with two faults reports the first.
   the way and the file owned by root and not writable by group or others, the
   file regular and with no setuid or setgid bit), or does not hash (SHA-256) to
   the activation record's build for it. The probe is read first.
+- `sandbox-inputs`: the record's role is not a project's lead. Stage 1 has
+  sandbox inputs for leads only, so a coordinator's record is refused here,
+  before any inputs file is looked for.
+- `projects-file`: the launcher's projects file, in the host layout's folder of
+  the launcher, breaks a rule. The holder reads it with the rules of the
+  instance file and in the launcher's form (one line of seven members per
+  project, each project once; any fault refuses the whole file), and the
+  launch's project must have exactly one line whose holder account is the
+  holder's own user and group. The line gives the workload's account and the
+  workspace.
+- `binding-mismatch`: the holder does not run in its own unit: its cgroup, as
+  the kernel shows it, is not the record's holder unit in the instance's
+  slice, or the record's workload unit beside it is not a peer the hook port
+  admits.
+- `sandbox-inputs`, `agent-digest`: root's sandbox inputs of the role, the file
+  `ROLE.json` in the host layout's folder of sandbox inputs (`ROLE` the
+  record's role, never a flag), break the rule of root's files (every folder
+  on the way and the file owned by root and not writable by group or others,
+  no link), name another project or another workspace than the projects
+  file's, are refused by the start sequence's judge for the launch, or name a
+  source or an executable that breaks that rule or its digest
+  (`sandbox-inputs`); the agent's file does not hash to the file's pin, or the
+  installed activation record lists profile digests and not the file's
+  (`agent-digest`).
+- `hook-folder`: the launch's hook folder, `INSTANCE/hook/STEM` below the run
+  folder of the instances, is reached through folders that break the rule of
+  root's folders, or is not a folder of the holder's own user, of mode 02750,
+  and empty.
+- `state-folder`: `state` in `DIR` is not a folder of the holder's own user
+  and group, of mode 0700, and empty: anything planted in it is a refusal,
+  not an input.
 
-No build starts a managed lead yet: there is no release path (no release
-descriptor, no signed go, no per-launch secret delivered to a holder). So when
-every check has passed the managed mode ends in a refusal in every build,
-`managed-not-ready`, exit 2, after one line on stderr that names the launch the
-record serves (its role, role epoch and the first 6 hex digits of its intent,
-nothing secret). It takes no role lock, writes no state file or event
-log, makes no socket, opens no session, runs no sandbox start sequence and
-starts nothing. A build with the `ataniq_canary` tag refuses `--managed` before
-it reads anything (`managed-tag`).
+No release build starts a managed lead yet: there is no release path (no
+release descriptor, no signed go). So when every check has passed the managed
+mode of the untagged build ends in a refusal, `managed-not-ready`, exit 2,
+after one line on stderr that names the launch the record serves (its role,
+role epoch and the first 6 hex digits of its intent, nothing secret). It takes
+no role lock, writes no state file or event log, makes no socket, opens no
+session, runs no sandbox start sequence and starts nothing. A build with the
+`ataniq_canary` tag refuses `--managed` before it reads anything
+(`managed-tag`). Only the dev launch build goes on (below).
 
-Not in this version: the state file and event log of a managed holder, the
-delivery of the per-launch secret and the service that needs it, the release
-descriptor and the go, the workload starter's frames, and a dev-local release.
+What comes after `managed-not-ready` is built, and only the dev launch build
+reaches it: the handoff of the per-launch secret and the terminal on the
+launcher's carrier (after a ptrace floor of 2 or more is read, `launch-handoff`
+otherwise), the state file and event log in `state/`, the session over the
+handed terminal, the attach and control service that requires the daemon's
+proof under that secret, and `start.sock` in the hook folder, which accepts
+nothing before the daemon is proven. After the handoff, just before it opens
+its event log, the holder checks again that `state/` is still empty
+(`state-folder`). A `start.sock` that fails the holder's check after binding is
+removed when it is a socket. A failure there is `managed-setup`, and a start
+the sequence refused ends as `start-refused` with its reason, served until its
+refused phase was served, 30 seconds passed, a stop signal came, or the service
+or the terminal ended. A released start ends with exit 0 when its terminal
+ends or a stop signal comes (a service that ended with the terminal is the
+terminal's end), and with `serve-ended`, exit 2, when its attach and control
+service ended by itself; either way the holder then closes the service, then
+the starter's connection, then the link, then the session. Not in this version:
+the release descriptor and the go.
+
+A drain on the authenticated control connection fences the named views and
+waits for their senders to finish. The holder reports command completion
+after writing the full drain receipt. An interrupted receipt leaves the fence
+in place, so the daemon can retry.
+
+### In a dev launch build
+
+The dev launch build of the holder (`ataniq-holder-devlaunch`, built by `make
+devlaunch-build`, never a release) writes the dev mark line on standard error
+at every invocation, before it reads its command line, and refuses, exit 2,
+with one more line, a host that carries a production marker or an executable
+outside the dev folder or not named as the holder (`--version` is exempt from
+the folder rule only). A release build has no such check and writes no such
+line.
+
+That build also fills the release seam with a dev-local release, so
+`--managed` goes on past the checks to the handoff, the setup and the managed
+half of the start sequence. The release needs, in this order: the judgement
+(every result required, a not-checked assertion 10 excused and nothing else),
+the holder's written `judged` answer, `start.sock` gone, no production marker
+on the host, and the dev waiver read again (its digest the launch's, a phase
+that allows a start, `g12-go` and, for an excused assertion 10,
+`assertion-10` still listed; an expired waiver, the sunset, another machine
+or other pins refuse). It then writes the event line `dev-local-release`
+(reason `dev-launch-waiver`, the waiver's digest) first and releases only when
+it was written. A refusal names the check and never a value. The daemon's
+proof alone opens `start.sock` only while the waiver lists `pk4-client`; the
+agreement opens it in every build. The release build has none of this.
 
 ## Input rules
 

@@ -450,18 +450,20 @@ func (r *fakeRegistry) reads() (header, launches int) {
 	return r.headerCalls, r.launchCalls
 }
 
-// fakeUnits is the unit inspector.
+// fakeUnits is the unit inspector. lines holds the record line of each call.
 type fakeUnits struct {
 	mu      sync.Mutex
 	present map[string]bool
 	err     error
 	calls   []string
+	lines   [][]byte
 }
 
-func (u *fakeUnits) Present(ctx context.Context, name string) (bool, error) {
+func (u *fakeUnits) Present(ctx context.Context, line []byte, name string) (bool, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.calls = append(u.calls, name)
+	u.lines = append(u.lines, bytes.Clone(line))
 	return u.present[name], u.err
 }
 

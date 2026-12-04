@@ -15,7 +15,7 @@ import (
 
 // dialHandshake dials the home, checks its user id before a byte is written to
 // the connection, and runs the handshake. It touches no state of the client.
-func (c *Client) dialHandshake(ctx context.Context) (*homegate.Conn, WitnessSession, *Error) {
+func (c *Client) dialHandshake(ctx context.Context) (*homeConn, WitnessSession, *Error) {
 	dial := c.cfg.Dial
 	if dial == nil {
 		dial = DialHome
@@ -35,7 +35,8 @@ func (c *Client) dialHandshake(ctx context.Context) (*homegate.Conn, WitnessSess
 		nc.Close()
 		return nil, WitnessSession{}, fail(ReasonUnauthenticated, "the socket's peer is not the home's user")
 	}
-	conn, err := c.gate.Handshake(ctx, nc)
+	transport := &bindTransport{Conn: nc}
+	conn, err := c.gate.Handshake(ctx, transport)
 	if err != nil {
 		if errors.Is(err, homegate.ErrUnauthenticated) {
 			return nil, WitnessSession{}, fail(ReasonUnauthenticated, "the handshake did not verify")
@@ -43,7 +44,7 @@ func (c *Client) dialHandshake(ctx context.Context) (*homegate.Conn, WitnessSess
 		return nil, WitnessSession{}, fail(ReasonUnreachable, "the handshake failed: %v", err)
 	}
 	rd := conn.Ready()
-	return conn, WitnessSession{SessionKeyID: rd.SessionKeyID, Fence: uint64(rd.Fence)}, nil
+	return &homeConn{conn, transport}, WitnessSession{SessionKeyID: rd.SessionKeyID, Fence: uint64(rd.Fence)}, nil
 }
 
 // setFailed records the reason the last attempt did not get through, and
@@ -56,7 +57,7 @@ func (c *Client) setFailed(e *Error) *Error {
 }
 
 // dropConn closes conn and forgets it if it is the current one.
-func (c *Client) dropConn(conn *homegate.Conn) {
+func (c *Client) dropConn(conn *homeConn) {
 	conn.Close()
 	c.mu.Lock()
 	if c.conn == conn {
@@ -123,7 +124,7 @@ func (c *Client) Refresh(ctx context.Context) error {
 }
 
 // check runs steps 5 to 7 of the launch check on conn, whose ready named sess.
-func (c *Client) check(ctx context.Context, conn *homegate.Conn, sess WitnessSession) error {
+func (c *Client) check(ctx context.Context, conn *homeConn, sess WitnessSession) error {
 	snap, e := c.snapshot(ctx, conn, sess)
 	if e != nil {
 		return c.setFailed(e)
@@ -151,7 +152,7 @@ func (c *Client) check(ctx context.Context, conn *homegate.Conn, sess WitnessSes
 }
 
 // snapshot takes a snapshot with a fresh nonce and judges its witness view.
-func (c *Client) snapshot(ctx context.Context, conn *homegate.Conn, sess WitnessSession) (homegate.SnapshotBody, *Error) {
+func (c *Client) snapshot(ctx context.Context, conn *homeConn, sess WitnessSession) (homegate.SnapshotBody, *Error) {
 	var nonce [32]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return homegate.SnapshotBody{}, fail(ReasonUnreachable, "no random nonce")
@@ -181,7 +182,7 @@ func (c *Client) snapshot(ctx context.Context, conn *homegate.Conn, sess Witness
 
 // judgeView checks a witness view's receipt, session and boot; its age is
 // judged at every start, against the clock.
-func (c *Client) judgeView(conn *homegate.Conn, sess WitnessSession, view homegate.WitnessView, nonce []byte) (bool, string) {
+func (c *Client) judgeView(conn *homeConn, sess WitnessSession, view homegate.WitnessView, nonce []byte) (bool, string) {
 	if view.BootID != c.cfg.BootID {
 		return false, "the view is from another boot"
 	}
@@ -237,7 +238,7 @@ func (c *Client) evidenceAhead(r, h uint64, why string) *Error {
 // registry holds as pending, from before the catch-up or written by it, gets
 // that launch's outcome written from its supersedes first (the outcome-only
 // rollback, N1 section 1.4), then its own launch-begin.
-func (c *Client) catchUp(ctx context.Context, conn *homegate.Conn, head homegate.LaunchHead) *Error {
+func (c *Client) catchUp(ctx context.Context, conn *homeConn, head homegate.LaunchHead) *Error {
 	c.mu.Lock()
 	for i := range c.owed {
 		c.owed[i].fresh = false // judged by an earlier attempt: ask again
@@ -374,7 +375,7 @@ func (c *Client) setCaughtUp(v bool) {
 // must chain from the previous, and the chain must end at the snapshot's and
 // the reply's hash. A failure of any is registry-ahead evidence (the detail
 // names the member). Nothing is written here.
-func (c *Client) fetch(ctx context.Context, conn *homegate.Conn, held []entry, h uint64, hHash string) ([]launchrec.Verified, *Error) {
+func (c *Client) fetch(ctx context.Context, conn *homeConn, held []entry, h uint64, hHash string) ([]launchrec.Verified, *Error) {
 	last, prev := lastOf(held)
 	var out []launchrec.Verified
 	pageSize := frame.Counter(homegate.MaxLookupLimit)
@@ -594,7 +595,7 @@ func (c *Client) used(ctx context.Context, v launchrec.Verified) bool {
 		return true
 	}
 	for _, name := range []string{v.HolderUnit, v.WorkloadUnit} {
-		if present, err := c.cfg.Units.Present(ctx, name); err != nil || present {
+		if present, err := c.cfg.Units.Present(ctx, v.Line, name); err != nil || present {
 			return true
 		}
 	}

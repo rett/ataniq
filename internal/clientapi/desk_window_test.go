@@ -1,0 +1,149 @@
+package clientapi
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestDeskReceiptLaunchEvidence(t *testing.T) {
+	const id = "submitted"
+	const launch = "launch/1/0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct {
+		name, field string
+		valid       bool
+	}{
+		{"absent", "", true},
+		{"full ID", `,"launch":"` + launch + `"`, true},
+		{"malformed ID", `,"launch":"invalid"`, false},
+		{"empty", `,"launch":""`, false},
+		{"null", `,"launch":null`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"command_id":%q,"admission":"a","receipt":{"result":"not-done"%s}}`, id, tc.field)
+			r, err := DecodeDeskReceipt([]byte(raw), id)
+			if tc.valid {
+				if err != nil || r.Result != "not-done" || (tc.field != "" && r.Launch != launch) {
+					t.Fatalf("receipt = %+v, %v", r, err)
+				}
+			} else if r != (LeadReceipt{}) || !errors.Is(err, ErrBadResponse) || !strings.Contains(err.Error(), "Outcome unknown for command "+id) {
+				t.Fatalf("expected reconciliation, got %+v, %v", r, err)
+			}
+		})
+	}
+}
+
+func TestDeskWindowFacts(t *testing.T) {
+	const empty = `{"v":1,"target":"selected","launch":"","window_epoch":0,"window_request_id":"","pending_id":"","dialog_waiting":false}`
+	s, err := DecodeDeskWindowStatus([]byte(empty), "selected", "")
+	if err != nil || s.Coordinators != nil {
+		t.Fatalf("absent count = %+v, %v", s, err)
+	}
+	for _, bad := range []string{
+		strings.Replace(empty, "selected", "other", 1),
+		strings.Replace(empty, `"launch":""`, `"launch":null`, 1),
+		strings.Replace(empty, `"window_epoch":0`, `"window_epoch":9`, 1),
+		strings.Replace(empty, `"dialog_waiting":false`, `"dialog_waiting":false,"dialog_waiting":true`, 1),
+		strings.Replace(empty, "}", `,"coordinator_count":-1}`, 1),
+		strings.Replace(empty, "}", `,"coordinator_count":null}`, 1),
+	} {
+		if _, err := DecodeDeskWindowStatus([]byte(bad), "selected", ""); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
+func TestDeskRejectsMalformedCard(t *testing.T) {
+	const card = `{"card_id":"cc-11111111111111111111111111111111","short_code":"K7Q-4MZ","expires_at":"2026-11-01T12:00:00Z"}`
+	for _, bad := range []string{
+		strings.Replace(card, "cc-", "", 1), strings.Replace(card, "K7Q", "I7Q", 1),
+		strings.Replace(card, "K7Q-4MZ", `K7Q\n4MZ`, 1),
+		strings.Replace(card, "short_code", "SHORT_CODE", 1), strings.Replace(card, "}", `,"short_code":"K7Q-4MZ"}`, 1),
+	} {
+		if _, err := DecodeDeskCard(OpStartRequest, []byte(bad)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
+
+func TestDeskWindowRequestDuration(t *testing.T) {
+	const fields = `"request_id":"11111111111111111111111111111111","short_code":"K7Q-4MZ","expires_at":"2026-11-01T12:00:00Z"`
+	for _, field := range []string{"", `,"remaining_ns":-1`, `,"remaining_ns":null`, `,"remaining_ns":1.5`, `,"remaining_ns":9223372036854775808`} {
+		if _, err := DecodeDeskCard(OpWindowRequest, []byte("{"+fields+field+"}")); err == nil {
+			t.Errorf("accepted window.request duration field %q", field)
+		}
+	}
+}
+
+func TestDeskWindowGrantEvidence(t *testing.T) {
+	const launch = "launch/1/0123456789abcdef0123456789abcdef"
+	const other = "launch/2/0123456789abcdef0123456789abcdef"
+	const opening = "11111111111111111111111111111111"
+	const approved = "cc-" + opening
+	const pending = "cc-22222222222222222222222222222222"
+	const expires = "2026-11-01T12:00:00Z"
+	open := map[string]any{"v": 1, "launch": launch, "target": "selected", "window_epoch": 7,
+		"window_request_id": opening, "pending_id": "", "window_launch": launch, "expires_at": expires}
+	grant := maps.Clone(open)
+	grant["approved_card_id"], grant["grant_expires_at"] = approved, expires
+	closed := map[string]any{"v": 1, "launch": launch, "target": "selected", "window_epoch": 0, "window_request_id": "", "pending_id": ""}
+	for _, tc := range []struct {
+		name          string
+		base, changes map[string]any
+		valid         bool
+	}{
+		{"open", open, nil, true},
+		{"grant", grant, nil, true},
+		{"separate pending and approved", grant, map[string]any{"pending_id": pending, "short_code": "R2D-9XK", "pending_expires_at": expires}, true},
+		{"window awaits rebind", closed, map[string]any{"window_launch": other}, true},
+		{"closed legacy", closed, nil, true},
+		{"duration without pending request", closed, map[string]any{"pending_remaining_ns": 1}, false},
+		{"missing window duration", closed, map[string]any{"pending_id": opening, "pending_expires_at": expires}, false},
+		{"negative window duration", closed, map[string]any{"pending_id": opening, "pending_expires_at": expires, "pending_remaining_ns": -1}, false},
+		{"elapsed window duration", closed, map[string]any{"pending_id": opening, "pending_expires_at": expires, "pending_remaining_ns": 0}, true},
+		{"legacy epoch lacks launch", open, map[string]any{"window_launch": nil}, false},
+		{"grant lacks launch", grant, map[string]any{"window_launch": nil}, false},
+		{"grant lacks window expiry", grant, map[string]any{"expires_at": nil}, false},
+		{"grant lacks deadline", grant, map[string]any{"grant_expires_at": nil}, false},
+		{"grant lacks identity", grant, map[string]any{"approved_card_id": nil}, false},
+		{"grant lacks epoch", closed, map[string]any{"approved_card_id": approved, "grant_expires_at": expires}, false},
+		{"card is pending and approved", grant, map[string]any{"pending_id": approved}, false},
+		{"grant lacks prefix", grant, map[string]any{"approved_card_id": opening}, false},
+		{"malformed grant ID", grant, map[string]any{"approved_card_id": "cc-short"}, false},
+		{"empty grant ID", open, map[string]any{"approved_card_id": ""}, false},
+		{"zero grant deadline", grant, map[string]any{"grant_expires_at": "0001-01-01T00:00:00Z"}, false},
+		{"null grant deadline", grant, map[string]any{"grant_expires_at": json.RawMessage("null")}, false},
+		{"malformed launch", closed, map[string]any{"window_launch": "invalid"}, false},
+		{"null launch", closed, map[string]any{"window_launch": json.RawMessage("null")}, false},
+		{"matching launch lacks epoch", closed, map[string]any{"window_launch": launch}, false},
+		{"epoch on another launch", open, map[string]any{"window_launch": other}, false},
+		{"locked with held launch", closed, map[string]any{"locked": true, "window_launch": other}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := maps.Clone(tc.base)
+			for k, v := range tc.changes {
+				if v == nil {
+					delete(m, k)
+				} else {
+					m[k] = v
+				}
+			}
+			raw, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := DecodeDeskWindowStatus(raw, "selected", launch)
+			if tc.valid {
+				if err != nil || s.PendingID != m["pending_id"] || (m["window_launch"] != nil && (s.WindowLaunch == nil || *s.WindowLaunch != m["window_launch"])) ||
+					(m["approved_card_id"] != nil && (s.ApprovedCardID != approved || s.GrantExpiresAt == nil || s.GrantExpiresAt.Format(time.RFC3339) != expires)) {
+					t.Fatalf("status = %+v, %v", s, err)
+				}
+			} else if !errors.Is(err, ErrBadResponse) || s != (DeskWindowStatus{}) {
+				t.Fatalf("accepted contradictory status %s", raw)
+			}
+		})
+	}
+}

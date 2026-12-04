@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,6 +30,45 @@ func TestStartTicks(t *testing.T) {
 	if n, err := selfStartTicks(); err != nil || n == 0 {
 		t.Errorf("selfStartTicks = %d, %v", n, err)
 	}
+}
+
+// The two members of a managed holder are in its file only: a scratch or
+// canary holder's state file has neither, byte for byte what it was.
+func TestStateFileManagedMembers(t *testing.T) {
+	names := func(st stateFile) map[string]json.RawMessage {
+		t.Helper()
+		b, err := json.Marshal(st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	for _, st := range []stateFile{{Version: 1, Scratch: true}, {Version: 1, Canary: true}} {
+		m := names(st)
+		if _, ok := m["managed"]; ok {
+			t.Errorf("%+v writes a managed member", st)
+		}
+		if _, ok := m["launch"]; ok {
+			t.Errorf("%+v writes a launch member", st)
+		}
+	}
+	m := names(stateFile{Version: 1, Managed: true, Launch: &stateLaunch{RoleEpoch: 3, Intent: "0123"}})
+	if string(m["managed"]) != "true" || string(m["launch"]) != `{"role_epoch":3,"intent":"0123"}` || string(m["scratch"]) != "false" {
+		t.Errorf("a managed holder's members: managed %s, launch %s, scratch %s", m["managed"], m["launch"], m["scratch"])
+	}
+}
+
+// managedStateKeys are the members of a managed holder's state file in every
+// build but the dev launch build's, which adds two (devlaunch_state_linux_test.go).
+var managedStateKeys = map[string]bool{
+	"version": true, "role": true, "epoch": true, "launch_intent": true, "runtime": true,
+	"runtime_version": true, "profile_digest": true, "tree": true, "pid": true, "pid_start_ticks": true,
+	"started": true, "cols": true, "rows": true, "agent": true, "build": true, "scratch": true,
+	"managed": true, "launch": true,
 }
 
 // holder.json is 0600 whatever the umask, replaces an older file whole, and a

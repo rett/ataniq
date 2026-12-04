@@ -1,0 +1,5 @@
+root:x:0:
+sample-login:x:1000:
+sample-other:x:1001:
+ataniq-desk-owner:x:985:
+ataniq-desk:x:986:ataniq-desk-owner

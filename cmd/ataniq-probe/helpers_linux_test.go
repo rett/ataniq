@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io/fs"
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -43,19 +42,19 @@ const (
 	nextVar      = "ATANIQ_PROBE_TEST_NEXT"
 )
 
+// testLoopback is the loopback address of testSpec: a fixed one, as the
+// fixtures of the package assert use, so that no test of this package needs
+// a socket of its own.
+const testLoopback = "127.0.0.1:40123"
+
 // testSpec is a valid spec of invented paths. For the fake system it is
-// all that matters; for the real one it fails (the tree is not there), and the
-// loopback port is one nothing listens on and the provider host is one that
-// resolves from the hosts file, so that a real run touches nothing outside the
-// machine.
+// all that matters, and the fake answers every dial with a refusal; for the
+// real one it fails whatever listens at the loopback address (the tree is not
+// there, so assertion 7 fails on any developer host), and the provider host
+// is one that resolves from the hosts file, so that a real run touches
+// nothing outside the machine.
 func testSpec(t *testing.T) assert.Spec {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
 	rt := profile.Claude
 	return assert.Spec{
 		Version: assert.SpecVersion,
@@ -74,7 +73,7 @@ func testSpec(t *testing.T) assert.Spec {
 		// without one assertion 11 cannot be made.
 		CoordinatorPaths:      []string{"/var/lib/example/state/coords", "/var/lib/example/state/coord-login"},
 		CoordinatorIdentities: []assert.FileIdentity{{Device: 9, Inode: 90}},
-		LoopbackTCP:           addr,
+		LoopbackTCP:           testLoopback,
 		AbstractSocket:        fmt.Sprintf("ataniq-probe-test-%d-%d", os.Getpid(), time.Now().UnixNano()),
 		ProviderHost:          "localhost",
 		Tree:                  "/work/ataniq",
@@ -382,6 +381,12 @@ func TestMain(m *testing.M) {
 	// with the environment they gave.
 	if len(os.Args) > 1 && os.Args[1] == "agent" {
 		os.Exit(agentMain(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == sigAgentArg {
+		os.Exit(sigAgentMain(os.Args[2:]))
+	}
+	if mode == modeManaged {
+		managedDepsFor = executedManagedDeps
 	}
 	if mode == modeFake {
 		newSystem = func(s assert.Spec) assert.System { return passSystem(s) }

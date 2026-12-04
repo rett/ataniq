@@ -72,7 +72,7 @@ func AdminOps() []AdminOp {
 	return out
 }
 
-// AdminOpKind returns the frame kind of an operation's request.
+// AdminOpKind returns the frame kind of one of the eight root operations.
 func AdminOpKind(op AdminOp) (byte, bool) {
 	for _, k := range adminKinds {
 		if k.op == op {

@@ -324,6 +324,50 @@
 // own is granted the place when it is free (owner-channel case OC20). Nothing
 // here is qualified.
 //
+// # The managed daemon
+//
+// RunManaged (managed_linux.go) is the managed daemon of N6, which only the
+// dev launch build of the command composes; the release build refuses run
+// --managed before it reads a file. It opens the version 3 registry and runs
+// the home client's serve check (its only start-up refusal that depends on
+// the registry's content, exit 14), builds the launcher client and the
+// controller (no systemd user manager), reconciles (report only), judges the
+// outcomes a previous run left owed (managed_restart_linux.go), and serves:
+// the daemon socket (hello and status only), the inherited desk socket (the
+// directory and view.open), the inherited root admin socket and the seat gate
+// (pairing, login and the control cards), each off and logged when it cannot
+// be taken. The launch check loop starts after Ready. The home client gets the
+// command's witness verifier of the config's witness pin and the launcher
+// client's unit inspector, so a caught-up record whose units are absent and
+// whose name was never consumed is settled abandoned (N1 C6). The view's
+// per-launch secret is left empty. The dev launch build
+// plans a start card (managed_plan_linux.go) from the registry, the ledger row
+// and root's version 2 inputs file: the provider, sandbox, egress, definition
+// revision and budget are root's words, bound by the file's digest (the card's
+// definition digest), not checked values; every other build refuses to plan
+// before it reads anything (start-facts-unchecked).
+//
+// A root desk's grant goes to the drive (managed_start_linux.go): the ptrace
+// floor, the bound start, the holder dialled only through root's ctl/ folder
+// with its peer (ctl/'s owner, the recorded control group) checked before a
+// byte, the secret's proof, one workload start and the authenticated status
+// until judged and released. It writes no journal record and no holder text; a
+// failure closes the launch and zeroes its secret; a restarted daemon stops
+// every managed launch it finds open, refusing its role a start till then.
+//
+// The root admin socket is off unless the admin service is made, and it is
+// made only with the control journal open, a desk (an entry of the desk map,
+// the desk socket taken, DeskOff empty) and the seat's trust source (a
+// seat_gate member, no roster anchor and its absence readable, a canonical
+// origin, a gate identity that loads or is made, a key list that opens, and in
+// the dev build no production key), with the control cards made; the socket
+// only when it is named and taken. Seat pins that cannot be read leave the gate
+// off and the admin service on. Without the service, root's break-glass, pair,
+// desk unlock and desk brake-off and the dev start request end at the client
+// (exit 20); a locked desk then waits for the seat's unlock card. This set is
+// wider than N6 S8's (an absent or failing descriptor) and fails closed;
+// managed-control-ops decides whether to narrow it.
+//
 // # What it does not prove
 //
 // The same-user check of the socket is the protocol's: the peer's UID from

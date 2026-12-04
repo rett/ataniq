@@ -26,20 +26,32 @@
 #  3. asks the helper on HOST for its check (no production marker, the dev
 #     folders the owner made) and its own hash, which must be step 2's;
 #  4. builds REV (default HEAD) in a temporary tree from git archive: the
-#     four dev executables (make devlaunch-build), the desk and the probe
-#     (make desk-build qualification-leadsandbox-build) and the untagged hook;
+#     five dev executables, the dev witness among them (make devlaunch-build),
+#     the desk and the probe
+#     (make desk-build qualification-leadsandbox-build), the untagged hook and
+#     the release ataniq-seat (DEPLOY.md's static recipe: CGO_ENABLED=0,
+#     -trimpath, no tag);
 #  5. judges each executable's build information (a dev one carries exactly
-#     the dev tag, a shared one no tag) and writes the manifest;
-#  6. copies the seven executables and the manifest into the lead's stage
+#     the dev tag, a shared one no tag) and writes the manifest. The seat is
+#     judged by its Go build information section, read from the ELF section
+#     headers, and not by searching its bytes: it must be the seat's command
+#     (K_SEAT_PATH), built for K_SEAT_PLATFORM, -buildmode=exe, CGO_ENABLED=0,
+#     -trimpath and no tag;
+#  6. copies the nine executables and the manifest into the lead's stage
 #     folder on HOST;
 #  7. runs the helper's install, which installs them into the dev executable
 #     folder, rewrites the launcher's digests and only the builds member of
 #     the dev waiver (raising its activation_epoch by one), restarts the dev
-#     service units that were already running, and looks for the launcher's
-#     start line; deploy.sh judges its reply (the smoke check);
+#     service units that were already running (the dev seat's too; the dev
+#     witness has no unit and starts nothing), and looks
+#     for the launcher's start line; deploy.sh judges its reply (the smoke
+#     check). The seat is pinned in the launcher's digests with the others
+#     and is not in the waiver's builds;
 #  8. empties the stage, best effort;
-#  9. prints the commit, HOST, the seven hashes and what is now pinned.
-# Every start still needs the seat decision.
+#  9. prints the commit, HOST, the nine hashes and what is now pinned.
+# The kit configures nothing of the seat (no unit file, account, origin, gate
+# entry, pin, decision-guard folder or TLS front) and runs no executable it
+# installs. Every start still needs the seat decision.
 #
 # Exit status: 0 deployed and the smoke check passed; 1 something was
 # installed and a later step or the smoke check failed (smoke: DETAIL); 2
@@ -67,6 +79,7 @@ L_HOME_EXE=ataniq-home-devlaunch # hostlayout dev HomeExe
 L_PROBE_EXE=ataniq-probe # hostlayout dev ProbeExe
 L_HOOK_EXE=ataniq-hook # hostlayout dev HookExe
 L_DESK_EXE=ataniq-desk # hostlayout dev DeskExe
+L_WITNESS_EXE=ataniq-witness-devlaunch # hostlayout dev WitnessExe
 L_DAEMON_UNIT=ataniq-dev-daemon.service # hostlayout dev DaemonUnit
 L_HOME_UNIT=ataniq-dev-home.service # hostlayout dev HomeUnit
 L_LAUNCHER_UNIT=ataniq-dev-launcher.service # hostlayout dev LauncherUnit
@@ -74,13 +87,18 @@ L_START_WORDS='DEV LAUNCH MODE' # hostlayout dev StartLine
 K_DEV_TAG=ataniq_devlaunch # kit
 K_HELPER=ataniq-devlaunch-deploy # kit
 K_STAGE=.cache/ataniq-devlaunch/stage # kit
+K_SEAT_EXE=ataniq-seat # kit
+K_SEAT_UNIT=ataniq-dev-seat.service # kit
+K_SEAT_PATH=ataniq/cmd/ataniq-seat # kit
+K_SEAT_PLATFORM=linux/amd64 # kit
 
 ME=deploy.sh
-# The seven executables, in the order of every list and output line: the four
-# dev ones, then the three every build shares.
-EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE"
-DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE"
-UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT"
+# The nine executables, in the order of every list and output line: the four
+# dev ones, the three every build shares, the dev witness (a dev build too,
+# which no unit runs yet), then the release seat.
+EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $L_WITNESS_EXE $K_SEAT_EXE"
+DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_WITNESS_EXE"
+UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT"
 HELPER_ON_HOST=$L_LIB/$K_HELPER
 MAKE_TARGETS='devlaunch-build desk-build qualification-leadsandbox-build'
 # The stage commands: fixed strings, HOST is never inside one.
@@ -114,10 +132,15 @@ place() {
     "$L_PROBE_EXE") printf 'build/%s' "$1" ;;
     "$L_HOOK_EXE") printf 'build/hook/%s' "$1" ;;
     "$L_DESK_EXE") printf 'build/desk/%s' "$1" ;;
+    "$K_SEAT_EXE") printf 'build/seat/%s' "$1" ;;
     *) printf 'build/devlaunch/%s' "$1" ;;
   esac
 }
-kind() { case " $DEV_EXES " in *" $1 "*) printf dev ;; *) printf shared ;; esac; }
+kind() {
+  case " $DEV_EXES " in *" $1 "*) printf dev; return ;; esac
+  [ "$1" != "$K_SEAT_EXE" ] || { printf seat; return; }
+  printf shared
+}
 
 # valid_host VALUE: an ssh name, [user@]name, with builtins only:
 # ^([a-z_][a-z0-9_-]{0,31}@)?[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$,
@@ -147,14 +170,116 @@ valid_rev() {
 
 # --- the judgments ------------------------------------------------------------
 
-# judge_build dev|shared: the build information of the file on standard input.
-# A tags line is a line, as grep -a splits the file, that starts with
-# "build", a tab and "-tags=". A dev executable needs at least one, and each is
-# exactly the dev tag; a shared one has none. Prints ok or bad.
+# judge_build dev|shared: the build information of the file on standard input,
+# for the dev and the shared executables. A line is a line as grep -a splits
+# the file. A tags line starts with "build", a tab and "-tags=". A dev
+# executable needs at least one, and each is exactly the dev tag; a shared one
+# has none. Prints ok or bad; any other kind is bad.
 judge_build() {
-  grep -a -- "^build$TAB-tags=" | awk -v want="build$TAB-tags=$K_DEV_TAG" -v kind="$1" '
-    { n++; if ($0 != want) bad = 1 }
-    END { if (kind == "dev") ok = (n > 0 && !bad); else ok = (n == 0); print (ok ? "ok" : "bad") }'
+  grep -a -- "^build$TAB" | awk -v tag="build$TAB-tags=" -v want="build$TAB-tags=$K_DEV_TAG" -v kind="$1" '
+    index($0, tag) == 1 { n++; if ($0 != want) bad = 1 }
+    END {
+      if (kind == "dev") ok = (n > 0 && !bad)
+      else if (kind == "shared") ok = (n == 0)
+      else ok = 0
+      print (ok ? "ok" : "bad")
+    }'
+}
+
+# judge_seat FILE: prints ok or bad, and nothing else: whether FILE is the
+# release seat, judged by its Go build information, found by the ELF section
+# headers, and never by searching its bytes. FILE is read only with stat -c %s
+# and od -A n -v -t u1 (with -j and -N), is never run, and every number read
+# from it is checked against its size before it is used as an offset. It is ok
+# only for an ELF64 executable of K_SEAT_PLATFORM (linux/amd64) with exactly one
+# section .go.buildinfo (named in the section-name table) that holds the build
+# information header, the Go version and the module information between the
+# sentinels cmd/go writes, whose text has K_SEAT_PATH as its path, the module
+# as its mod, one line each of -buildmode=exe, CGO_ENABLED=0, -trimpath=true and
+# GOOS and GOARCH of K_SEAT_PLATFORM, and no -tags= line. See the README.
+judge_seat() {
+  case $1 in '' | -*) printf 'bad\n'; return 0 ;; esac
+  _jz=$(stat -c %s -- "$1" 2>/dev/null) || { printf 'bad\n'; return 0; }
+  case $_jz in '' | *[!0-9]*) printf 'bad\n'; return 0 ;; esac
+  # The program reads the file by its path in JS_FILE, a few bytes at a time,
+  # and compares the name of each section with .go.buildinfo, written in bytes.
+  _jr=$(JS_FILE=$1 awk -v sz="$_jz" -v spath="$K_SEAT_PATH" -v plat="$K_SEAT_PLATFORM" '
+    function fail() { print "bad"; exit }
+    function rd(off, n, arr,   cmd, row, m, k, i, a) {
+      split("", arr); k = 0
+      cmd = "od -A n -v -t u1 -j " off " -N " n " \"$JS_FILE\" 2>/dev/null"
+      while ((cmd | getline row) > 0) {
+        m = split(row, a, " ")
+        for (i = 1; i <= m; i++) {
+          if (a[i] !~ /^[0-9]+$/ || a[i] + 0 > 255 || k >= n) { close(cmd); fail() }
+          arr[k++] = a[i] + 0
+        }
+      }
+      close(cmd)
+      if (k != n) fail()
+    }
+    function le(arr, off, n,   v) { for (v = 0; n > 0; n--) v = v * 256 + arr[off + n - 1]; return v }
+    function uv(arr, p, lim,   v, i) {
+      for (v = i = 0; i < 3 && p + i < lim; i++) {
+        v += (arr[p + i] % 128) * 128 ^ i
+        if (arr[p + i] < 128) { UVN = i + 1; return v }
+      }
+      return -1
+    }
+    function same(arr, off, spec,   n, i, w) {
+      n = split(spec, w, " ")
+      for (i = 1; i <= n; i++) if (arr[off + i - 1] != w[i] + 0) return 0
+      return 1
+    }
+    function text(cur, ln,   k) {
+      if (ln == 1) { if (cur != "path\t" spath) fail(); return }
+      if (ln == 2) { if (index(cur, "mod\t" modname "\t") != 1) fail(); return }
+      if (index(cur, "path\t") == 1 || index(cur, "mod\t") == 1 || index(cur, "build\t-tags=") == 1) fail()
+      for (k = 1; k <= 5; k++) if (index(cur, "build\t" key[k]) == 1) { if (cur == "build\t" key[k] val[k]) cnt[k]++; else fail() }
+    }
+    BEGIN {
+      size = sz + 0; cm = index(spath, "/cmd/")
+      if (size < 64 || size > 268435456 || plat != "linux/amd64" || cm < 2 || length(spath) <= cm + 4) fail()
+      modname = substr(spath, 1, cm - 1)
+      split(plat, pp, "/")
+      split("-buildmode= CGO_ENABLED= -trimpath= GOOS= GOARCH=", key, " ")
+      split("exe 0 true " pp[1] " " pp[2], val, " ")
+      rd(0, 64, H)
+      if (!same(H, 0, "127 69 76 70 2 1 1") || le(H, 16, 2) != 2 || le(H, 18, 2) != 62 || le(H, 20, 4) != 1 || le(H, 58, 2) != 64) fail()
+      shnum = le(H, 60, 2); strndx = le(H, 62, 2); shoff = le(H, 40, 8)
+      if (shnum < 1 || shnum > 128 || strndx >= shnum || shoff < 64 || shoff + 64 * shnum > size) fail()
+      rd(shoff, 64 * shnum, S)
+      nt = strndx * 64; nsz = le(S, nt + 32, 8); noff = le(S, nt + 24, 8)
+      if (le(S, nt + 4, 4) != 3 || nsz < 1 || nsz > 65536 || noff + nsz > size) fail()
+      rd(noff, nsz, N)
+      for (i = 0; i < shnum; i++) {
+        nm = le(S, i * 64, 4)
+        for (e = nm; e < nsz && e < nm + 4096 && N[e] != 0; e++) ;
+        if (e >= nsz || N[e] != 0) fail()
+        if (e - nm == 13 && same(N, nm, "46 103 111 46 98 117 105 108 100 105 110 102 111")) { found++; bi = i }
+      }
+      bo = bi * 64; boff = le(S, bo + 24, 8); bsz = le(S, bo + 32, 8)
+      if (found != 1 || le(S, bo + 4, 4) != 1 || bsz < 32 || bsz > 65536 || boff + bsz > size) fail()
+      rd(boff, bsz, Z)
+      v1 = uv(Z, 32, bsz); p = 32 + UVN
+      if (!same(Z, 0, "255 32 71 111 32 98 117 105 108 100 105 110 102 58 8 2") || v1 < 4 || p + v1 > bsz || !same(Z, p, "103 111 49 46")) fail()
+      for (i = p; i < p + v1; i++) if (Z[i] < 33 || Z[i] > 126) fail()
+      p += v1; v2 = uv(Z, p, bsz); p += UVN
+      if (v2 < 33 || p + v2 > bsz || Z[p + v2 - 17] != 10) fail()
+      if (!same(Z, p, "48 119 175 12 146 116 8 2 65 225 193 7 230 214 24 230")) fail()
+      if (!same(Z, p + v2 - 16, "249 50 67 49 134 24 32 114 0 130 66 16 65 22 216 242")) fail()
+      for (i = p + 16; i <= p + v2 - 17; i++) {
+        b = Z[i]
+        if (b == 10) { text(cur, ++ln); cur = "" }
+        else if (b == 9 || (b >= 32 && b <= 126)) cur = cur sprintf("%c", b)
+        else fail()
+      }
+      for (k = 1; k <= 5; k++) if (cnt[k] != 1) fail()
+      if (ln < 2) fail()
+      print "ok"
+    }') || _jr=bad
+  case $_jr in ok) ;; *) _jr=bad ;; esac
+  printf '%s\n' "$_jr"
 }
 
 # judge_preflight RC HASH REPLY: prints ok, the helper's refusal line, or
@@ -171,7 +296,13 @@ judge_preflight() {
 
 # judge_install RC HELPER-HASH HASHES REPLY: the install reply against the
 # helper's grammar; prints "ok written", "ok absent", the helper's refusal
-# line (exit 2 of the helper) or "smoke: DETAIL".
+# line (exit 2 of the helper) or "smoke: DETAIL". The action of a unit line
+# must follow from its state before: a unit that was active was restarted, and
+# one that was inactive or failed was left as it was (not-active or
+# not-installed); any other state before, and any other action, is a smoke
+# failure. A unit that was not running before the install must not be running,
+# starting, reloading or stopping after it: it may have been started on the
+# old executable between the helper's read and its renames.
 judge_install() {
   printf '%s\n' "$4" | awk -v rc="$1" -v hsha="$2" -v hashes="$3" -v names="$EXES" -v units="$UNITS_ORDER" -v lunit="$L_LAUNCHER_UNIT" '
     BEGIN {
@@ -187,7 +318,12 @@ judge_install() {
       else if ($0 == "pin digests written") pd++
       else if ($0 == "pin waiver written") pw++
       else if ($0 == "pin waiver absent") pa++
-      else if ($1 == "unit" && NF == 5 && ($2 in isunit)) { uc[$2]++; if ($3 == "active" && $4 != "active") err = err "; " $2 " was active and is " $4 }
+      else if ($1 == "unit" && NF == 5 && ($2 in isunit)) {
+        uc[$2]++
+        if ($3 == "active" && $4 != "active") err = err "; " $2 " was active and is " $4
+        if ($3 != "active" && $4 != "inactive" && $4 != "failed") err = err "; " $2 " was " $3 " and is " $4 " after the install: it may run the old executable"
+        if (!(($3 == "active" && $5 == "restarted") || (($3 == "inactive" || $3 == "failed") && ($5 == "not-active" || $5 == "not-installed")))) err = err "; the action of " $2 " does not follow from its state"
+      }
       else if ($1 == "startline" && NF == 3 && $2 == lunit) { sc++; sl = $3 }
       else err = err "; an unexpected line: " $0
     }
@@ -235,8 +371,9 @@ steps() {
   say "  $(cmdline cp -- "$ROOT/build/go-toolchain" "$_T/build/go-toolchain") (when it exists)"
   # shellcheck disable=SC2086
   say "  $(cmdline make -C "$_T" $MAKE_TARGETS)"
-  say "  $(cmdline mkdir -p "$_T/build/hook")"
+  say "  $(cmdline mkdir -p "$_T/build/hook" "$_T/build/seat")"
   say "  cd $(cmdline "$_T") && $(cmdline CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o "$(place "$L_HOOK_EXE")" "./cmd/$L_HOOK_EXE")"
+  say "  cd $(cmdline "$_T") && $(cmdline CGO_ENABLED=0 sh scripts/go-tool.sh build -trimpath -o "$(place "$K_SEAT_EXE")" "./cmd/$K_SEAT_EXE")"
   say "step 5: the build information of each executable, and the manifest $_T/MANIFEST (sha256sum of each, in order)"
   say "step 6: the stage"
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" "$STAGE_CMD")"
@@ -246,7 +383,7 @@ steps() {
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" sudo -n "$HELPER_ON_HOST" install)"
   say "step 8: the stage's clean-up, best effort"
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" "$CLEAN_CMD")"
-  say "step 9: the summary: the commit, HOST, the seven hashes and what is now pinned"
+  say "step 9: the summary: the commit, HOST, the nine hashes and what is now pinned"
 }
 
 # --- the self-test ------------------------------------------------------------
@@ -265,8 +402,8 @@ st_hex() { printf '%064d' 0 | tr 0 "$1"; }
 
 self_test() {
   say 'names:'
-  for _v in L_LIB L_CONFIG L_WAIVER L_DIGESTS L_DAEMON_EXE L_HOLDER_EXE L_LAUNCHER_EXE L_HOME_EXE L_PROBE_EXE L_HOOK_EXE L_DESK_EXE \
-    L_DAEMON_UNIT L_HOME_UNIT L_LAUNCHER_UNIT L_START_WORDS K_DEV_TAG K_HELPER K_STAGE; do
+  for _v in L_LIB L_CONFIG L_WAIVER L_DIGESTS L_DAEMON_EXE L_HOLDER_EXE L_LAUNCHER_EXE L_HOME_EXE L_PROBE_EXE L_HOOK_EXE L_DESK_EXE L_WITNESS_EXE \
+    L_DAEMON_UNIT L_HOME_UNIT L_LAUNCHER_UNIT L_START_WORDS K_DEV_TAG K_HELPER K_STAGE K_SEAT_EXE K_SEAT_UNIT K_SEAT_PATH K_SEAT_PLATFORM; do
     eval "say \"  $_v=\$$_v\""
   done
   say 'executables, in order, and where the build puts them:'
@@ -283,6 +420,18 @@ self_test() {
   st_case "$(printf 'build\t-tags=%s,ataniq_canary\n' "$K_DEV_TAG" | judge_build dev)" bad 'a dev file with a paired tag'
   st_case "$(printf 'build\t-tags=%s\n' "$K_DEV_TAG" | judge_build shared)" bad 'a shared file with a tag'
   st_case "$(printf 'build\t-trimpath=true\n' | judge_build shared)" ok 'a shared file with no tag'
+  st_case "$(printf 'build\tCGO_ENABLED=0\nbuild\t-trimpath=true\n' | judge_build shared)" ok 'a static trimpath file judged as shared'
+  st_case "$(printf 'build\t-trimpath=true\n' | judge_build other)" bad 'a kind that is neither dev nor shared'
+  st_case "$(kind "$L_WITNESS_EXE")" dev 'the dev witness is judged as a dev executable'
+  st_case "$(place "$L_WITNESS_EXE")" "build/devlaunch/$L_WITNESS_EXE" 'the dev witness is built into the dev build folder'
+
+  # The seat is judged by its Go build information, here over files that exist
+  # (the self-test writes none): a shell script, this script, an empty file and
+  # a path that is nothing.
+  st_case "$(judge_seat "$HELPER_SRC")" bad 'a shell script as the seat'
+  st_case "$(judge_seat "$ROOT/qualification/devlaunch/$ME")" bad 'this script as the seat'
+  st_case "$(judge_seat /dev/null)" bad 'an empty file as the seat'
+  st_case "$(judge_seat "$ROOT/qualification/devlaunch/no-such-file")" bad 'a missing path as the seat'
 
   # HOST.
   _long=$(printf '%0254d' 0 | tr 0 a)
@@ -314,7 +463,7 @@ self_test() {
     _hs="$_hs $_x" _inst="$_inst${NL}installed $_n $_x"
   done
   _head="helper-sha256 $_s${NL}check: ok$_inst${NL}pin digests written"
-  _units="unit $L_HOME_UNIT inactive inactive not-active${NL}unit $L_LAUNCHER_UNIT active active restarted${NL}unit $L_DAEMON_UNIT active active restarted"
+  _units="unit $L_HOME_UNIT inactive inactive not-active${NL}unit $L_LAUNCHER_UNIT active active restarted${NL}unit $L_DAEMON_UNIT active active restarted${NL}unit $K_SEAT_UNIT active active restarted"
   _tail="startline $L_LAUNCHER_UNIT ok${NL}install: ok"
   st_case "$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$_units${NL}$_tail")" 'ok written' 'an install with pin waiver written'
   st_case "$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver absent${NL}$_units${NL}$_tail")" 'ok absent' 'an install with pin waiver absent'
@@ -324,8 +473,26 @@ self_test() {
   st_case "${_r%%:*}" smoke 'an install without pin digests written'
   _r=$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$(printf '%s' "$_units" | sed "s/^unit $L_DAEMON_UNIT active active restarted/unit $L_DAEMON_UNIT active failed restarted/")${NL}$_tail")
   st_case "${_r%%:*}" smoke 'an active unit left inactive'
+  _r=$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$(printf '%s' "$_units" | sed "s/^unit $L_DAEMON_UNIT active active restarted/unit $L_DAEMON_UNIT inactive active not-active/")${NL}$_tail")
+  st_case "${_r%%:*}" smoke 'a unit that started during the install'
   _r=$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$_units${NL}startline $L_LAUNCHER_UNIT missing${NL}install: ok")
   st_case "${_r%%:*}" smoke 'a missing start line'
+  _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^installed $K_SEAT_EXE ")")
+  st_case "${_r%%:*}" smoke 'an install reply without the seat installed line'
+  _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^installed $L_WITNESS_EXE ")")
+  st_case "${_r%%:*}" smoke 'an install reply without the dev witness installed line'
+  _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^unit $K_SEAT_UNIT ")")
+  st_case "${_r%%:*}" smoke 'an install reply without the seat unit line'
+  _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | sed "s/^unit $K_SEAT_UNIT active active restarted/unit $K_SEAT_UNIT active failed restarted/")")
+  st_case "${_r%%:*}" smoke 'an active seat unit left inactive'
+  _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | sed "s/^unit $K_SEAT_UNIT active active restarted/unit $K_SEAT_UNIT inactive inactive not-installed/")")
+  st_case "$_r" 'ok written' 'a seat unit that is not installed'
+  for _v in 'inactive inactive restarted' 'active active not-active' 'active active would-restart' 'activating active restarted'; do
+    _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | sed "s/^unit $K_SEAT_UNIT active active restarted/unit $K_SEAT_UNIT $_v/")")
+    st_case "${_r%%:*}" smoke "a unit line whose action does not follow from its state: $_v"
+  done
+  _r="refused: unit-state $K_SEAT_UNIT the state query failed"
+  st_case "$(judge_install 2 "$_s" "$_hs" "helper-sha256 $_s${NL}check: ok${NL}$_r")" "$_r" 'a unit-state refusal of the helper, printed as it is'
 
   say "self-test: ok, $ST_N cases"
 }
@@ -361,15 +528,20 @@ run() {
   fi
   # shellcheck disable=SC2086
   make -C "$TMPTREE" $MAKE_TARGETS >&2 || refuse build "make $MAKE_TARGETS failed"
-  mkdir -p -- "$TMPTREE/build/hook" || refuse build 'cannot make the hook folder'
+  mkdir -p -- "$TMPTREE/build/hook" "$TMPTREE/build/seat" || refuse build 'cannot make the hook and seat folders'
   (cd "$TMPTREE" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o "$(place "$L_HOOK_EXE")" "./cmd/$L_HOOK_EXE") >&2 || refuse build 'the hook did not build'
+  (cd "$TMPTREE" && CGO_ENABLED=0 sh scripts/go-tool.sh build -trimpath -o "$(place "$K_SEAT_EXE")" "./cmd/$K_SEAT_EXE") >&2 || refuse build 'the seat did not build'
 
   say "step 5: the build information of each executable, and the manifest"
   MAN='' HASHES='' FILES=''
   for _n in $EXES; do
     _f=$TMPTREE/$(place "$_n")
     if [ -L "$_f" ] || [ ! -f "$_f" ] || [ ! -x "$_f" ]; then refuse build "$_n is not a built executable"; fi
-    [ "$(judge_build "$(kind "$_n")" < "$_f")" = ok ] || refuse build-info "$_n"
+    if [ "$_n" = "$K_SEAT_EXE" ]; then
+      [ "$(judge_seat "$_f")" = ok ] || refuse build-info "$_n"
+    else
+      [ "$(judge_build "$(kind "$_n")" < "$_f")" = ok ] || refuse build-info "$_n"
+    fi
     _h=$(sha256sum < "$_f") || refuse build "cannot hash $_n"
     MAN="$MAN${_h%% *}  $_n$NL" HASHES="$HASHES ${_h%% *}" FILES="$FILES$NL$_f"
   done

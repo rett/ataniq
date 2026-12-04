@@ -37,10 +37,12 @@ type connState struct {
 	view *ViewStream // set once, before the stream is served, for a view stream
 
 	// Guarded by the server's mutex (ManagedServer.mu).
-	kind     string
-	ending   bool
-	parent   *connState
-	children map[*connState]struct{}
+	kind          string
+	ending        bool
+	stopView      context.CancelCauseFunc
+	transportDone <-chan struct{}
+	parent        *connState
+	children      map[*connState]struct{}
 }
 
 type connStateKey struct{}
@@ -132,6 +134,7 @@ type ViewStream struct {
 	cs     *connState
 	parent ConnID
 	target string
+	ctx    context.Context // producer context, independent of the transport on a graceful end
 }
 
 // ID returns the view stream's own connection ID.
@@ -144,9 +147,27 @@ func (v *ViewStream) Parent() ConnID { return v.parent }
 // Target returns the one target the stream carries.
 func (v *ViewStream) Target() string { return v.target }
 
+// Principal returns the principal that opened the stream: the one that the
+// gate resolved the token for, and the principal of its parent.
+func (v *ViewStream) Principal() Principal {
+	p, _ := v.cs.boundPrincipal()
+	return p
+}
+
+// Close ends the stream, as a failed Send does: its context ends and the peer
+// reads the end of the stream. ServeView calls it when it has nothing more to
+// send, so that a stream whose source ended does not stay open until the peer
+// closes it. It may be called more than once, from any goroutine.
+func (v *ViewStream) Close() { v.cs.closeNow(CloseEnded) }
+
 // ErrBadFrame is returned by [ViewStream.Send] for a frame that is not one
 // line within the response cap.
 var ErrBadFrame = errors.New("clientapi: a stream frame must be one line within the response limit")
+
+// ErrViewClosing is the cause of the view producer's context when the
+// daemon ends a stream whose grant requested GracefulEnd. The producer can
+// still send its end line before closing the stream.
+var ErrViewClosing = errors.New("clientapi: the daemon is closing the view")
 
 // Send writes one frame to the peer: the bytes of frame followed by an LF.
 // The frame must hold no LF and be within [MaxResponseBytes] with its LF. A
@@ -224,15 +245,37 @@ func (s *server) openDesk(ctx context.Context, conn net.Conn, cs *connState, f f
 	m, gate := cs.m, cs.m.gate
 	switch f.kind {
 	case KindControl:
+		// Recorded unbound before the gate decides, so that End reaches the
+		// stream while the gate admits it (a desk lock may end the gate's
+		// record of it then). A refused stream is dropped, still unbound, and
+		// gets no OnClose. An admitted one is bound first, so that one End
+		// reached meanwhile is refused here and reported by OnClose, which
+		// releases the gate's record. No view opens under an unbound parent.
+		m.mu.Lock()
+		cs.kind = KindControl
+		m.streams[cs.id] = cs
+		m.mu.Unlock()
 		if guardGate(func() error { return gate.OpenControl(ctx, p, cs.id) }) != nil {
+			m.mu.Lock()
+			if m.streams[cs.id] == cs {
+				delete(m.streams, cs.id)
+			}
+			m.mu.Unlock()
 			return forbidden
 		}
 		cs.bind(p)
 		m.mu.Lock()
-		cs.kind = KindControl
-		m.controls[cs.id] = cs
+		ending := cs.ending
 		m.mu.Unlock()
+		if ending {
+			return forbidden
+		}
 	case KindViewStream:
+		// A lock can reach End as soon as ResolveView admits the token.
+		// Until the stream is bound it has no producer to finish.
+		m.mu.Lock()
+		m.streams[cs.id] = cs
+		m.mu.Unlock()
 		var grant ViewGrant
 		err := guardGate(func() (err error) {
 			grant, err = gate.ResolveView(ctx, p, f.token)
@@ -242,8 +285,8 @@ func (s *server) openDesk(ctx context.Context, conn net.Conn, cs *connState, f f
 			return forbidden
 		}
 		m.mu.Lock()
-		parent := m.controls[grant.Parent]
-		live := parent != nil && !parent.ending
+		parent := m.streams[grant.Parent]
+		live := !cs.ending && parent != nil && parent.kind == KindControl && !parent.ending
 		if live {
 			parent.mu.Lock()
 			live = parent.bound && parent.principal == p
@@ -255,13 +298,17 @@ func (s *server) openDesk(ctx context.Context, conn net.Conn, cs *connState, f f
 			}
 			parent.children[cs] = struct{}{}
 			cs.parent, cs.kind = parent, KindViewStream
+			cs.view = &ViewStream{cs: cs, parent: grant.Parent, target: grant.Target, ctx: ctx}
+			if grant.GracefulEnd && m.serveView != nil {
+				cs.view.ctx, cs.stopView = context.WithCancelCause(ctx)
+				cs.transportDone = ctx.Done()
+			}
 		}
 		m.mu.Unlock()
 		if !live {
 			return forbidden
 		}
 		cs.bind(p)
-		cs.view = &ViewStream{cs: cs, parent: grant.Parent, target: grant.Target}
 	}
 	return nil
 }
@@ -309,17 +356,28 @@ func (s *server) serveViewStream(ctx context.Context, conn net.Conn, br *bufio.R
 }
 
 // inbound is one read of a control stream's reader: a request line, a line
-// over the limit, or the error that ended the reading.
+// over the limit.
 type inbound struct {
 	line     []byte
 	tooLarge bool
-	err      error
 }
 
 // controlQueue is how many request lines a control stream's reader holds for
 // the request loop while a handler runs. A peer that has more in flight waits
 // on the stream, and its echoes wait with them.
 const controlQueue = 16
+
+type finalControlReplyKey struct{}
+
+// EndControlAfterReply asks the synchronous control request loop to end after
+// this write attempt, before serving another queued request.
+func EndControlAfterReply(ctx context.Context) bool {
+	final, ok := ctx.Value(finalControlReplyKey{}).(*bool)
+	if ok {
+		*final = true
+	}
+	return ok
+}
 
 // serveControl runs a control stream after its open: a reader goroutine takes
 // every line off the stream at once, answers the liveness frames itself and
@@ -345,9 +403,6 @@ func (s *server) serveControl(ctx context.Context, conn net.Conn, br *bufio.Read
 			return
 		case msg = <-in:
 		}
-		if msg.err != nil {
-			return
-		}
 		if msg.tooLarge {
 			s.counters.tooLarge.Add(1)
 			conn.SetWriteDeadline(time.Now().Add(s.write))
@@ -361,7 +416,12 @@ func (s *server) serveControl(ctx context.Context, conn net.Conn, br *bufio.Read
 			default:
 			}
 		}
-		if cs.write(s.respond(ctx, conn, msg.line)) != nil {
+		var final bool
+		call := context.WithValue(ctx, finalControlReplyKey{}, &final)
+		if cs.write(s.respond(call, conn, msg.line)) != nil || final {
+			if final {
+				cs.setReason(CloseEndedByDaemon)
+			}
 			return
 		}
 		idle.Reset(s.idle)
@@ -374,7 +434,12 @@ func (s *server) readControl(ctx context.Context, br *bufio.Reader, cs *connStat
 	defer cs.wg.Done()
 	for {
 		line, tooLarge, err := readLine(br, nil, MaxRequestBytes)
-		if err == nil && !tooLarge {
+		if err != nil {
+			// End the authority of a handler that is still processing a request.
+			cs.closeNow(cs.finalReason(ctx))
+			return
+		}
+		if !tooLarge {
 			if f, isFrame, fail := parseFrame(line); isFrame {
 				if fail == nil && f.name == FrameLiveness {
 					cs.echo(f.seq)
@@ -386,18 +451,18 @@ func (s *server) readControl(ctx context.Context, br *bufio.Reader, cs *connStat
 				}
 				s.counters.invalid.Add(1)
 				if cs.write(encodeError(ProtocolV2, f.requestID, fail)) != nil {
-					cs.closeNow(CloseEnded)
+					cs.closeNow(cs.finalReason(ctx))
 					return
 				}
 				continue
 			}
 		}
 		select {
-		case in <- inbound{line: line, tooLarge: tooLarge, err: err}:
+		case in <- inbound{line: line, tooLarge: tooLarge}:
 		case <-ctx.Done():
 			return
 		}
-		if err != nil || tooLarge {
+		if tooLarge {
 			return
 		}
 	}

@@ -299,6 +299,18 @@ func TestManagedLeadIdentityGuides(t *testing.T) {
 	}
 }
 
+func TestDeskGuideStartRefusals(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(root(t), "docs", "desk-control.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reason := range []string{"`start-not-built`", "`desk-locked`"} {
+		if !strings.Contains(string(data), reason) {
+			t.Errorf("desk guide omits %s", reason)
+		}
+	}
+}
+
 func TestFederationStateRootFileTable(t *testing.T) {
 	doc, err := os.ReadFile(filepath.Join(root(t), "docs", "federation.md"))
 	if err != nil {

@@ -25,6 +25,11 @@ var version = leaddaemon.DefaultVersion
 
 var usage = baseUsage + canaryUsage
 
+// usageText is what the daemon's own commands print as their usage: the usage,
+// and in the dev launch build its paragraph on run --managed
+// (devManagedUsage, empty in every other build).
+func usageText() string { return usage + devManagedUsage }
+
 const projectHomeUsage = "ataniqd project-home --state-dir DIR --home self|AUTHORITY [--replace] [--confirm-self] PROJECT"
 
 const baseUsage = `usage: ataniqd run [--state-dir DIR] [--runtime-dir DIR]
@@ -37,11 +42,13 @@ const baseUsage = `usage: ataniqd run [--state-dir DIR] [--runtime-dir DIR]
        ` + activationUsage + `
        ` + adminUsage + `
 
-This build is read-only. The daemon answers hello and status; it starts,
-stops and manages no unit and defines no lead, and no flag changes that.
-run --managed CONFIG is refused before it reads anything: with the line
-managed-not-ready (exit 10), as no build runs managed leads yet, and at exit
-2 in a tagged build or with any other flag of run.
+The ordinary run mode is read-only. With no flags or only the directory flags,
+the daemon answers hello and status. It starts, stops and manages no unit and
+defines no lead in this mode.
+The release build refuses run --managed CONFIG with managed-not-ready (exit
+10); builds with trial tags refuse it at exit 2. The dev launch build
+composes it on the scratch machine only. Other run flags or an invalid CONFIG
+are refused at exit 2.
 
   init     initialize the state root and bind its registry to this instance
            --label TEXT       optional display label on first initialization
@@ -59,9 +66,8 @@ managed-not-ready (exit 10), as no build runs managed leads yet, and at exit
            --runtime-dir DIR  folder of daemon.sock; default
                               $XDG_RUNTIME_DIR/ataniq, none without
                               XDG_RUNTIME_DIR
-           --managed CONFIG   managed mode, whose roots and mode are the
-                              config's (no other flag is taken with it);
-                              refused in this build, see above
+           --managed CONFIG   use the roots and mode from CONFIG on the scratch
+                              machine (dev launch build only, takes no other flag)
   activation draft  print the unsigned managed activation record of this
                     host (exactly the file bytes) on standard output, and
                     its sha256 and a reminder on standard error; it reads
@@ -118,6 +124,11 @@ type app struct {
 	hashExe           func(path string) (string, error)
 	now               func() time.Time
 	geteuid           func() int
+	// The seams of a build that composes run --managed (managed_run_linux.go):
+	// the daemon's run (leaddaemon.RunManaged) and the lookup of an account's
+	// or a group's ID (os/user).
+	runManaged    func(ctx context.Context, cfg leaddaemon.ManagedConfig) error
+	lookupAccount func(group bool, name string) (uint32, error)
 }
 
 func main() {
@@ -163,7 +174,7 @@ func (a *app) unavailable(cause error) leadunit.Manager {
 
 func (a *app) run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprint(a.stderr, usage)
+		fmt.Fprint(a.stderr, usageText())
 		return leaddaemon.ExitUsage
 	}
 	switch args[0] {
@@ -183,13 +194,13 @@ func (a *app) run(args []string) int {
 		return a.statusCmd(args[1:])
 	case "version":
 		if len(args) != 1 {
-			fmt.Fprint(a.stderr, usage)
+			fmt.Fprint(a.stderr, usageText())
 			return leaddaemon.ExitUsage
 		}
 		fmt.Fprintf(a.stdout, "ataniqd %s\n", version)
 		return leaddaemon.ExitOK
 	case "-h", "--help":
-		fmt.Fprint(a.stdout, usage)
+		fmt.Fprint(a.stdout, usageText())
 		return leaddaemon.ExitOK
 	}
 	// The command that only a build with the ataniq_ownerchannel tag has.
@@ -210,7 +221,7 @@ func (a *app) run(args []string) int {
 	if code, ok := a.canaryCommand(args); ok {
 		return code
 	}
-	fmt.Fprint(a.stderr, usage)
+	fmt.Fprint(a.stderr, usageText())
 	return leaddaemon.ExitUsage
 }
 
@@ -219,7 +230,7 @@ func (a *app) run(args []string) int {
 func (a *app) flags(name string, args []string, define func(*flag.FlagSet)) int {
 	fs := flag.NewFlagSet("ataniqd "+name, flag.ContinueOnError)
 	fs.SetOutput(a.stderr)
-	fs.Usage = func() { fmt.Fprint(a.stderr, usage) }
+	fs.Usage = func() { fmt.Fprint(a.stderr, usageText()) }
 	define(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

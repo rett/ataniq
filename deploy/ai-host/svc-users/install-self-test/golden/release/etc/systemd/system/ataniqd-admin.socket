@@ -1,0 +1,14 @@
+[Unit]
+Description=Ataniq root admin socket of instance 0123456789abcdef
+
+[Socket]
+ListenStream=/run/ataniq/0123456789abcdef/admin.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+FileDescriptorName=ataniq-admin
+Accept=no
+Service=ataniqd.service
+
+[Install]
+WantedBy=sockets.target

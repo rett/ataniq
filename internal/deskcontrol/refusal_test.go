@@ -24,7 +24,7 @@ func (r *rig) refusalKinds(conn ConnID, epoch uint64) []func() (string, error) {
 		admit(func(q *AdmitRequest) { q.Epoch = epoch + 1 }),                     // ErrNoWindow
 		admit(func(q *AdmitRequest) { q.Ref.Target = "zzz" }),                    // ErrTargetNotHeld
 		admit(func(q *AdmitRequest) { q.Op = OpSend; q.ExpectedTurn = &Turn{} }), // ErrOpNotAllowed
-		func() (string, error) { return "start-request", r.d.StartRequest(deskP, conn, epoch, ref("a", "L2")) },
+		func() (string, error) { return "start-request", r.startRequest(deskP, conn, epoch, ref("a", "L2")) },
 	}
 }
 
@@ -167,7 +167,7 @@ func init() {
 		conn := r.connect(deskP)
 		w := r.windowOps(deskP, conn, []Op{OpStop, OpStart}, ref("a", "L1"))
 		first := r.admitOK(deskP, conn, areq("cmd-1", w.Epoch, ref("a", "L1"), OpStop))
-		wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch, ref("a", "L1")), nil)
+		wantErr(t, r.startRequest(deskP, conn, w.Epoch, ref("a", "L1")), nil)
 		started := r.clk.now()
 		ev, h := r.mark()
 		for range 3 {
@@ -178,7 +178,7 @@ func init() {
 			// The stop rate and the start spacing refuse and spend nothing.
 			_, err := r.d.Admit(deskP, conn, areq("cmd-r", w.Epoch, ref("a", "L1"), OpStop))
 			wantErr(t, err, ErrRate)
-			wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch, ref("a", "L1")), ErrRate)
+			wantErr(t, r.startRequest(deskP, conn, w.Epoch, ref("a", "L1")), ErrRate)
 			_, err = r.d.Admit(deskP, conn, areq("cmd-s", w.Epoch, ref("a", "L1"), OpSend))
 			wantErr(t, err, ErrOpNotAllowed)
 			_, err = r.d.Admit(deskP, conn, areq("cmd-r", w.Epoch, ref("a", "L2"), OpStop))
@@ -199,7 +199,7 @@ func init() {
 			t.Fatal("same admission twice")
 		}
 		r.clk.advance(started.Add(2 * time.Minute).Sub(r.clk.now()))
-		wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch, ref("a", "L1")), nil)
+		wantErr(t, r.startRequest(deskP, conn, w.Epoch, ref("a", "L1")), nil)
 	})
 
 	// Only refusals that are the principal's own count. A refusal about the
@@ -228,7 +228,7 @@ func init() {
 			wantErr(t, err, ErrNoConnection)
 			_, err = r.d.Admit(deskP, ConnID{0x66}, AdmitRequest{CommandID: "bad"})
 			wantErr(t, err, ErrBadRequest)
-			wantErr(t, r.d.StartRequest(deskP, ConnID{0x66}, w.Epoch, ref("a", "L1")), ErrNoConnection)
+			wantErr(t, r.startRequest(deskP, ConnID{0x66}, w.Epoch, ref("a", "L1")), ErrNoConnection)
 			r.d.NoteRefusal(deskP, ConnID{0x66})
 			if _, err = r.d.Admit(deskP, conn, areq("cmd-0", w.Epoch, ref("a", "L1"), OpStop)); !errors.Is(err, ErrAlreadyAdmitted) {
 				t.Fatal(err)
@@ -245,7 +245,7 @@ func init() {
 		r.d.LockFromSeat(deskP)
 		_, err := r.d.Admit(deskP, conn, areq("cmd-9", w.Epoch, ref("a", "L1"), OpStop))
 		wantErr(t, err, ErrLocked)
-		wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch, ref("a", "L1")), ErrLocked)
+		wantErr(t, r.startRequest(deskP, conn, w.Epoch, ref("a", "L1")), ErrLocked)
 		if got := r.closedReason(); got != CloseLock {
 			t.Fatalf("closed %q", got)
 		}
@@ -290,17 +290,17 @@ func init() {
 		w2 := r.window(otherP, conn2, ref("a", "L1"))
 		first := r.clk.now()
 		ev, h := r.mark()
-		wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch, ref("a", "L1")), nil)
+		wantErr(t, r.startRequest(deskP, conn, w.Epoch, ref("a", "L1")), nil)
 		r.clk.advance(time.Minute)
-		wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch, ref("a", "L1")), ErrRate)
-		wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch, ref("b", "L1")), nil) // another target
+		wantErr(t, r.startRequest(deskP, conn, w.Epoch, ref("a", "L1")), ErrRate)
+		wantErr(t, r.startRequest(deskP, conn, w.Epoch, ref("b", "L1")), nil) // another target
 		// The spacing is the target's, whoever asks.
-		wantErr(t, r.d.StartRequest(otherP, conn2, w2.Epoch, ref("a", "L1")), ErrRate)
+		wantErr(t, r.startRequest(otherP, conn2, w2.Epoch, ref("a", "L1")), ErrRate)
 		r.clk.advance(first.Add(2*time.Minute - time.Nanosecond).Sub(r.clk.now()))
-		wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch, ref("a", "L1")), ErrRate)
+		wantErr(t, r.startRequest(deskP, conn, w.Epoch, ref("a", "L1")), ErrRate)
 		r.clk.advance(time.Nanosecond)
-		wantErr(t, r.d.StartRequest(otherP, conn2, w2.Epoch, ref("a", "L1")), nil)
-		wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch, ref("a", "L1")), ErrRate)
+		wantErr(t, r.startRequest(otherP, conn2, w2.Epoch, ref("a", "L1")), nil)
+		wantErr(t, r.startRequest(deskP, conn, w.Epoch, ref("a", "L1")), ErrRate)
 		r.noneSince(ev, h)
 		for _, p := range []Principal{deskP, otherP} {
 			if got := r.d.State(p).Window; got.Effects != 0 || !got.IdleDeadline.Equal(got.OpenedAt.Add(DefaultIdleTimeout)) {
@@ -311,13 +311,13 @@ func init() {
 			t.Fatalf("%d records", n)
 		}
 		// The checks before the spacing, in the order of Admit.
-		wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch+1, ref("b", "L1")), ErrNoWindow)
-		wantErr(t, r.d.StartRequest(deskP, conn, 0, ref("b", "L1")), ErrBadRequest)
-		wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch, ref("b", "L2")), ErrTargetNotHeld)
-		wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch, ref("zzz", "L1")), ErrTargetNotHeld)
-		wantErr(t, r.d.StartRequest(deskP, ConnID{0x66}, w.Epoch, ref("b", "L1")), ErrNoConnection)
+		wantErr(t, r.startRequest(deskP, conn, w.Epoch+1, ref("b", "L1")), ErrNoWindow)
+		wantErr(t, r.startRequest(deskP, conn, 0, ref("b", "L1")), ErrBadRequest)
+		wantErr(t, r.startRequest(deskP, conn, w.Epoch, ref("b", "L2")), ErrTargetNotHeld)
+		wantErr(t, r.startRequest(deskP, conn, w.Epoch, ref("zzz", "L1")), ErrTargetNotHeld)
+		wantErr(t, r.startRequest(deskP, ConnID{0x66}, w.Epoch, ref("b", "L1")), ErrNoConnection)
 		r.rows.set(deskP, "b", "L5") // the directory moved on
-		wantErr(t, r.d.StartRequest(deskP, conn, w.Epoch, ref("b", "L1")), ErrTargetNotHeld)
+		wantErr(t, r.startRequest(deskP, conn, w.Epoch, ref("b", "L1")), ErrTargetNotHeld)
 		r.rows.set(deskP, "b", "L1")
 
 		// A window without start refuses.
@@ -332,7 +332,7 @@ func init() {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantErr(t, r3.d.StartRequest(deskP, c3, out.Window.Epoch, ref("a", "L1")), ErrOpNotAllowed)
+		wantErr(t, r3.startRequest(deskP, c3, out.Window.Epoch, ref("a", "L1")), ErrOpNotAllowed)
 	})
 
 	// At most one interrupt per target in five seconds, across the desk; a

@@ -1,0 +1,1 @@
+refused: /srv/kit can be written by its group or others (mode 770)

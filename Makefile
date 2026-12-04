@@ -1,4 +1,4 @@
-.PHONY: bootstrap doctor test test-dash test-canary test-ownerchannel test-devlaunch ownerchannel-build scratch-seat-build devlaunch-build home-build desk-build canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
+.PHONY: bootstrap doctor test test-dash test-canary test-ownerchannel test-devlaunch ownerchannel-build scratch-seat-build devlaunch-build home-build managed-build desk-build canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
 
 # The patched charmbracelet modules in third_party/patched are directory
 # replacements, so ./... does not reach them; they are tested by package name
@@ -77,10 +77,11 @@ test-ownerchannel: doctor
 # that go test is never given an empty list, which would test the current
 # folder; ./tests/, which holds the checks of the tag, otherwise runs once, in
 # make test. It builds no binary and runs nothing but tests (make
-# devlaunch-build builds the commands). CI does not run it yet. A scan that
-# finds nothing (grep exits 1) falls back to ./tests/; a scan that fails (any
-# other status) fails the target before any test runs, so that a failed scan
-# never selects ./tests/ and drops the tagged packages' tests unseen.
+# devlaunch-build builds the commands). CI runs it as its fourth job, naming
+# the target and never the tag. A scan that finds nothing (grep exits 1) falls
+# back to ./tests/; a scan that fails (any other status) fails the target
+# before any test runs, so that a failed scan never selects ./tests/ and drops
+# the tagged packages' tests unseen.
 test-devlaunch: doctor
 	@rc=0; files=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_devlaunch' .) || rc=$$?; \
 	[ "$$rc" -le 1 ] || exit "$$rc"; \
@@ -116,12 +117,14 @@ scratch-seat-build: doctor
 
 # The managed commands of the dev launch mode, built with the dev launch build
 # tag into build/devlaunch/, which git ignores: the daemon, the holder, the
-# launcher and the home, each named with a -devlaunch suffix so that none can be
-# taken for a release binary. They are for the scratch machine only: no
-# release, no CI job and no other target uses this one, and none depends on it.
-# It is the one target that builds binaries with that tag, never paired with
-# another tag. The dev witness is left out until the authority host runs a
-# release that refuses dev builds. Building them runs nothing, and no agent
+# launcher, the home and the dev witness, each named with a -devlaunch suffix
+# so that none can be taken for a release binary. They are for the
+# scratch machine only: no release, no CI job and no other target uses this
+# one, and none depends on it. It is the one target that builds binaries with
+# that tag, never paired with another tag. The witness was left out until a
+# release that refuses dev builds; that release is 0.0.18, which is tagged, so
+# the witness is built and installed with the others, but its keys, its slot
+# and its certificate are the owner's. Building them runs nothing, and no agent
 # runs what it builds. tests/devlaunch_tag_test.go holds its recipe to exactly
 # these lines and its prerequisite to doctor alone.
 devlaunch-build: doctor
@@ -130,11 +133,33 @@ devlaunch-build: doctor
 	@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-holder-devlaunch ./cmd/ataniq-holder
 	@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-launcher-devlaunch ./cmd/ataniq-launcher
 	@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-home-devlaunch ./cmd/ataniq-home
+	@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-witness-devlaunch ./cmd/ataniq-witness
 
 # Build the checkpoint home's Linux command for the local identity ceremony.
 home-build: doctor
 	@mkdir -p build/home
 	@sh scripts/go-tool.sh build -trimpath -o build/home/ataniq-home ./cmd/ataniq-home
+
+# The managed commands of a release, built with no build tag into build/managed/,
+# which git ignores, each under the name the release layout installs it by: the
+# daemon, the holder, the launcher and the home, and the probe and the hook
+# static for Linux/amd64, because both run inside the sandbox. They are the six
+# executables whose SHA-256 the managed activation record names, so the owner
+# compares the record with what this target builds. No recipe line names a
+# build tag, and none may (tests/managed_build_test.go holds the recipe to
+# exactly these lines, and the canary and owner channel guards refuse a tag in
+# it). The managed commands run only on an AI host, installed by root; building
+# them runs nothing, no CI job uses this target yet, and no agent runs what it
+# builds. make home-build still builds the home alone for the identity
+# ceremony.
+managed-build: doctor
+	@mkdir -p build/managed
+	@sh scripts/go-tool.sh build -trimpath -o build/managed/ataniqd ./cmd/ataniqd
+	@sh scripts/go-tool.sh build -trimpath -o build/managed/ataniq-holder ./cmd/ataniq-holder
+	@sh scripts/go-tool.sh build -trimpath -o build/managed/ataniq-launcher ./cmd/ataniq-launcher
+	@sh scripts/go-tool.sh build -trimpath -o build/managed/ataniq-home ./cmd/ataniq-home
+	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o build/managed/ataniq-probe ./cmd/ataniq-probe
+	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o build/managed/ataniq-hook ./cmd/ataniq-hook
 
 # The desk's one binary, the broker and its render mode (cmd/ataniq-desk), built
 # static for Linux/amd64 into build/desk/, which git ignores. Its renderer's

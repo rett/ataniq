@@ -2,7 +2,7 @@
 // and forced command of the desk account, and the renderers it starts.
 //
 // This command is provisional and unqualified. It is one binary in two parts.
-// The broker (no argument) holds the one connection to the daemon's desk
+// The broker (no argument) holds the parent and its view streams on the daemon's desk
 // socket, reads the keyboard and draws the screen. A renderer (the argument
 // "render", given only by the broker to a copy of itself) turns the output of
 // one lead into a grid of cells under a seccomp allow list and Landlock; see

@@ -140,9 +140,25 @@ func (s *Store) inspectStage(ctx context.Context, raw, last []byte, head assignm
 // AppendAndAdvance prepares and authenticates the event before writing. The
 // caller may publish the result only after success. An uncertain write or CAS
 // disables the handle. Close it and start again to inspect the durable state.
+//
+// A call that learns the slot is retired, in its read before anything is
+// staged or in the settlement of its advance, answers Retired and fences the
+// store, as WitnessView does: every later bind answers WitnessFenced, and the
+// caller closes the store (N1 section 2.4).
 func AppendAndAdvance(ctx context.Context, s *Store, event assignment.Event) (*AdvanceReceipt, error) {
 	s.lock()
 	defer s.unlock()
+	rec, err := s.appendAndAdvanceLocked(ctx, event)
+	if isReason(err, Retired) {
+		// Under the store lock this call holds: latchRetired takes that lock
+		// itself and would deadlock.
+		s.latchRetiredLocked()
+	}
+	return rec, err
+}
+
+// appendAndAdvanceLocked is AppendAndAdvance with the store lock held.
+func (s *Store) appendAndAdvanceLocked(ctx context.Context, event assignment.Event) (*AdvanceReceipt, error) {
 	if s.stopped || s.files == nil {
 		return nil, refuse(Closed, nil)
 	}
@@ -297,9 +313,19 @@ type pendingAdvance struct {
 // receipt if it had committed, and commits now if it had not. A refusal leaves
 // the store as it was: still stopped, the stage still on disk for the next
 // process to resume. It applies only to an advance whose record was appended.
+// A retirement the settlement finds fences the store, as in AppendAndAdvance.
 func (s *Store) RetryAdvance(ctx context.Context) (*AdvanceReceipt, error) {
 	s.lock()
 	defer s.unlock()
+	rec, err := s.retryAdvanceLocked(ctx)
+	if isReason(err, Retired) {
+		s.latchRetiredLocked()
+	}
+	return rec, err
+}
+
+// retryAdvanceLocked is RetryAdvance with the store lock held.
+func (s *Store) retryAdvanceLocked(ctx context.Context) (*AdvanceReceipt, error) {
 	if s.files == nil {
 		return nil, refuse(Closed, nil)
 	}

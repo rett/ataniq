@@ -10,11 +10,6 @@ import (
 	"ataniq/internal/homegate"
 )
 
-// The outcome words the registry writes. "" is a pending launch.
-var recordedOutcomes = map[string]bool{
-	"": true, "launched": true, "adopted": true, "failed": true, "abandoned": true, "expired-unsent": true,
-}
-
 // verifyLine checks one embedded binding as a stop would: the signature under
 // the pinned key, the log, the daemon's instance and the unit derivation, with
 // the record's own boot identity (a stop record from an earlier boot is still a
@@ -62,7 +57,9 @@ func (c *Client) verifyLaunches(ls []RecordedLaunch) ([]entry, *ServeError) {
 		if err != nil {
 			return out, serveFail("launch %d of the registry: %s", n, reasonOf(err))
 		}
-		if !recordedOutcomes[rl.Outcome] {
+		// "" is a pending launch; the other words are launchrec's, which a
+		// test ties to the registry's.
+		if rl.Outcome != "" && !launchrec.SupersededOutcome(rl.Outcome) {
 			return out, serveFail("launch %d of the registry: outcome is not a word the registry writes", n)
 		}
 		if k := len(out); k > 0 {

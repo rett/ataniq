@@ -175,7 +175,11 @@ func (m *Model) Draw(dst Canvas, area uv.Rectangle) {
 		// A listing of directory rows has no limit to say.
 		head += "  " + strconv.Itoa(m.running) + " running of " + strconv.Itoa(m.capacity)
 	}
-	d.put(1, 0, w-1, head, d.style(sHead))
+	if m.band == nil {
+		d.put(1, 0, w-1, head, d.style(sHead))
+	} else {
+		m.drawDevHead(d, w, rest(head))
+	}
 	if m.listErr {
 		d.put(1, 1, w-1, noListLine+": the rows are the earlier ones", d.style(sWarn))
 	} else if m.leftOut > 0 {
@@ -188,6 +192,50 @@ func (m *Model) Draw(dst Canvas, area uv.Rectangle) {
 	d.rule(2)
 	m.drawTable(d, w, h)
 	m.drawFooter(d, w, h)
+}
+
+// The dev launch badge. While the last listing carried the daemon's dev
+// launch band, every row of the table starts with devBadge and a space, and
+// the head line says devBadge and the first two of the waiver's words, or
+// that they cannot be read. The words are checked here, against the waiver's
+// own rule, before any of them is drawn.
+const (
+	devBadge      = "DEV"
+	devUnreadable = "words unreadable"
+)
+
+// rest is what the head line holds after the title.
+func rest(head string) string { return strings.TrimPrefix(head, title) }
+
+// drawDevHead draws the head line with the badge: the title, the badge and
+// its words, then after (the count or the reading line). The badge is drawn
+// in the warning colour when the line is not cut inside it.
+func (m *Model) drawDevHead(d *drawer, w int, after string) {
+	at := 1 + len(title) + 2
+	drawn := d.put(1, 0, w-1, title+"  "+devBadge+" "+devWords(m.band.Words)+after, d.style(sHead))
+	if at+len(devBadge) <= drawn {
+		d.put(at, 0, len(devBadge), devBadge, d.style(sWarn))
+	}
+}
+
+// devWords is the first two of the waiver's eight words, or devUnreadable
+// when words is not eight words of 1 to 16 letters a-z, one space apart.
+func devWords(words string) string {
+	parts := strings.Split(words, " ")
+	if len(parts) != 8 {
+		return devUnreadable
+	}
+	for _, p := range parts {
+		if len(p) < 1 || len(p) > 16 {
+			return devUnreadable
+		}
+		for i := 0; i < len(p); i++ {
+			if p[i] < 'a' || p[i] > 'z' {
+				return devUnreadable
+			}
+		}
+	}
+	return parts[0] + " " + parts[1]
 }
 
 // column widths of the table.
@@ -211,8 +259,14 @@ func (m *Model) drawTable(d *drawer, w, h int) {
 		keyW = max(keyW, len(l.label()))
 	}
 	keyW = min(keyW, 24)
+	// badge is the cells of the DEV badge before every key, and the header's
+	// shift: none without a band.
+	badge := 0
+	if m.band != nil {
+		badge = len(devBadge) + 1
+	}
 	hdr := pad("KEY", keyW+2) + pad("STATE", colState) + pad("EPOCH", colEpoch) + pad("MSG", colMsg) + pad("LAST RECEIPT", colLast) + "UNIT"
-	d.put(3, 3, w-3, hdr, d.style(sDim))
+	d.put(3+badge, 3, w-3-badge, hdr, d.style(sDim))
 	vh := m.tableRows()
 	for y := 0; y < vh; y++ {
 		i := m.top + y
@@ -238,6 +292,10 @@ func (m *Model) drawTable(d *drawer, w, h int) {
 			state += "*"
 		}
 		x := 3
+		if badge > 0 {
+			x += d.put(x, row, w-x, devBadge, d.style(sWarn))
+			x += d.put(x, row, w-x, " ", d.style(sText))
+		}
 		x += d.put(x, row, w-x, pad(l.label(), keyW)+"  ", d.style(sText))
 		x += d.put(x, row, w-x, pad(state, colState), d.style(sText))
 		if l.unreadable() {

@@ -2,6 +2,7 @@ package assert
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -475,4 +476,121 @@ func TestOptionalNeverExcusesAnOutsideHalf(t *testing.T) {
 			t.Errorf("optional %v: a not-checked outside half passed: %v", optional, Problems(rep, s, RequireAll))
 		}
 	}
+}
+
+// countingLock and countingLinger count the questions they are asked.
+type countingLock struct{ n *int }
+
+func (c countingLock) Held(string) (bool, error) { *c.n++; return true, nil }
+
+type countingLinger struct{ n *int }
+
+func (c countingLinger) Enabled(string) (bool, error) { *c.n++; return true, nil }
+
+// orderSys, orderLock and orderLinger log the order of the questions.
+type orderSys struct {
+	System
+	log *[]string
+}
+
+func (o orderSys) ReadFile(p string, limit int) ([]byte, error) {
+	*o.log = append(*o.log, "sysctl")
+	return o.System.ReadFile(p, limit)
+}
+
+type orderLock struct{ log *[]string }
+
+func (o orderLock) Held(string) (bool, error) { *o.log = append(*o.log, "lock"); return true, nil }
+
+type orderLinger struct{ log *[]string }
+
+func (o orderLinger) Enabled(string) (bool, error) {
+	*o.log = append(*o.log, "linger")
+	return true, nil
+}
+
+func TestCheckManagedUnit(t *testing.T) {
+	const unit, slice = "ataniq-m2-0123456789abcdef0123456789abcdef-holder.service", "ataniq-sample.slice"
+	good := ManagedUnit{OwnCgroup: "/system.slice/" + slice + "/" + unit, HolderUnit: unit, Slice: slice, WorkspaceLockHeld: true}
+
+	t.Run("OwnUnitOK", func(t *testing.T) {
+		r := CheckManagedUnit(good)
+		if r.Status != StatusOK || r.Number != 9 || r.ID != IDRoleLockLingering || r.Detail != "managed: launcher exclusivity and workspace lock; lingering not applicable" {
+			t.Errorf("result %+v", r)
+		}
+	})
+	t.Run("OtherUnitFailed", func(t *testing.T) {
+		for _, leaf := range []string{"ataniq-m2-ffffffffffffffffffffffffffffffff-holder.service", "ataniq-m2-0123456789abcdef0123456789abcdef-workload.service"} {
+			m := good
+			m.OwnCgroup = "/system.slice/" + slice + "/" + leaf
+			if r := CheckManagedUnit(m); r.Status != StatusFailed {
+				t.Errorf("%s: %+v", leaf, r)
+			}
+		}
+	})
+	t.Run("OutsideSliceFailed", func(t *testing.T) {
+		for _, cg := range []string{"/system.slice/ataniq-other.slice/" + unit, "/" + unit + "/x", "/" + "other/" + unit} {
+			m := good
+			m.OwnCgroup = cg
+			if r := CheckManagedUnit(m); r.Status != StatusFailed {
+				t.Errorf("%s: %+v", cg, r)
+			}
+		}
+		m := good
+		m.OwnCgroup = "/" + unit
+		if r := CheckManagedUnit(m); r.Status == StatusOK {
+			t.Errorf("a unit at the root: %+v", r)
+		}
+	})
+	t.Run("ScratchInputWithManagedMemberRefused", func(t *testing.T) {
+		s := testSpec(profile.Runtimes()[0])
+		var locks, lingers int
+		in := OutsideInput{Spec: s, HolderPaths: s.HolderPaths, Sys: goodSystem(s), Managed: &good,
+			Lock: countingLock{&locks}, Linger: countingLinger{&lingers}}
+		out := RunOutside(in)
+		if len(out) != 6 || out[4].Number != 9 || out[4].Status != StatusFailed || locks+lingers != 0 {
+			t.Fatalf("mixed input: %+v, asked %d and %d", out[4], locks, lingers)
+		}
+		in.Lock, in.Linger = nil, nil
+		out = RunOutside(in)
+		if out[4] != CheckManagedUnit(good) || locks+lingers != 0 {
+			t.Errorf("managed alone: %+v, asked %d and %d", out[4], locks, lingers)
+		}
+		in.Managed = nil
+		in.Lock, in.Linger = countingLock{&locks}, countingLinger{&lingers}
+		if out = RunOutside(in); out[4].Status != StatusOK || locks != 1 || lingers != 1 {
+			t.Errorf("scratch input: %+v, asked %d and %d", out[4], locks, lingers)
+		}
+	})
+	t.Run("ScratchCallOrderUnchanged", func(t *testing.T) {
+		// Without the managed member RunOutside asks its checks in the order
+		// of its results, as before the managed form: assertion 5's sysctl
+		// before assertion 9's lock and lingering.
+		s := testSpec(profile.Runtimes()[0])
+		var log []string
+		RunOutside(OutsideInput{Spec: s, HolderPaths: s.HolderPaths, Sys: orderSys{goodSystem(s), &log},
+			Lock: orderLock{&log}, Linger: orderLinger{&log}})
+		if i, j := slices.Index(log, "sysctl"), slices.Index(log, "lock"); i < 0 || j < 0 || j < i || !slices.Contains(log, "linger") {
+			t.Errorf("questions asked in the order %v", log)
+		}
+	})
+	t.Run("LockNotHeldFailed", func(t *testing.T) {
+		m := good
+		m.WorkspaceLockHeld = false
+		if r := CheckManagedUnit(m); r.Status != StatusFailed {
+			t.Errorf("lock not held: %+v", r)
+		}
+		for name, mod := range map[string]func(*ManagedUnit){
+			"no unit":  func(m *ManagedUnit) { m.HolderUnit = "" },
+			"no slice": func(m *ManagedUnit) { m.Slice = "" },
+			"relative": func(m *ManagedUnit) { m.OwnCgroup = "system.slice/" + slice + "/" + unit },
+			"unclean":  func(m *ManagedUnit) { m.OwnCgroup = "/system.slice//" + slice + "/" + unit },
+		} {
+			m := good
+			mod(&m)
+			if r := CheckManagedUnit(m); r.Status != StatusNotChecked {
+				t.Errorf("%s: %+v", name, r)
+			}
+		}
+	})
 }

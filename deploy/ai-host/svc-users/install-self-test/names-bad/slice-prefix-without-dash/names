@@ -1,0 +1,2 @@
+# A names file that breaks one rule of the grammar.
+SLICE_PREFIX ataniq # hostlayout SlicePrefix

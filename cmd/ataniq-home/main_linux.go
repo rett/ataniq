@@ -1,4 +1,6 @@
-// Command ataniq-home serves witness polls and provisions the home ledger.
+// Command ataniq-home serves witness polls and provisions the home ledger. A
+// build with the dev launch tag checks its host and its own place before
+// anything else and refuses a production host.
 package main
 
 import (
@@ -18,11 +20,26 @@ const usage = `usage: ataniq-home identity-init|pins|check|status|retire --confi
        ataniq-home enroll prepare|resume --config FILE --out FILE
        ataniq-home enroll finalize --config FILE --prepared FILE --receipt FILE
        ataniq-home client enroll --config FILE --daemon-pin FILE --uid N --cgroup PATH [--replace]
-       ataniq-home project seed|confirm|open --config FILE --project NAME --actor WORD --authorization WORD
+       ataniq-home project enroll --config FILE --project NAME --actor WORD --authorization WORD
        ataniq-home activation show --config FILE`
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Geteuid()))
+	os.Exit(entry("/", os.Args[1:], os.Stdout, os.Stderr, os.Geteuid()))
+}
+
+// entry is what main runs: the start check of a dev launch build (devStart;
+// none in any other build), then the command with the key check of a dev
+// launch build (devKeyCheck; nil in any other build). main is its only caller,
+// and the dev checks are composed only here, so every test that calls run or
+// runEnv runs the command without them. hostRoot is the root of the host's files, "/"
+// for main.
+func entry(hostRoot string, args []string, out, diag io.Writer, uid int) int {
+	if err := devStart(hostRoot, args, diag); err != nil {
+		return 1
+	}
+	env := productionEnv()
+	env.checkKeys = devKeyCheck(hostRoot)
+	return runEnv(env, args, out, diag, uid)
 }
 
 type command struct {
@@ -33,8 +50,8 @@ type command struct {
 	// The daemon's pin file, its user ID and its unit's control group, of
 	// client enroll.
 	daemonPin, uid, cgroup string
-	// The step, the project and the owner's words of a project command.
-	step, project, actor, authorization string
+	// The project and the owner's words of a project command.
+	project, actor, authorization string
 }
 
 func parseCommand(args []string) (command, bool) {
@@ -59,10 +76,10 @@ func parseCommand(args []string) (command, bool) {
 		files["--daemon-pin"], files["--uid"], files["--cgroup"] = &c.daemonPin, &c.uid, &c.cgroup
 		flags["--replace"] = &c.replace
 	case "project":
-		if len(args) == 0 || (args[0] != "seed" && args[0] != "confirm" && args[0] != "open") {
+		if len(args) == 0 || args[0] != "enroll" {
 			return c, false
 		}
-		c.step, args = args[0], args[1:]
+		args = args[1:]
 		files["--project"], files["--actor"], files["--authorization"] = &c.project, &c.actor, &c.authorization
 	case "activation":
 		if len(args) == 0 || args[0] != "show" {
@@ -160,7 +177,7 @@ func commandName(cmd command) string {
 	case "client-enroll":
 		return "client enroll"
 	case "project":
-		return "project " + cmd.step
+		return "project enroll"
 	case "serve":
 		if cmd.managed {
 			return "serve --managed"

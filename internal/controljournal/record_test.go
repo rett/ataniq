@@ -12,14 +12,19 @@ import (
 // documentedKeys is the format's key list of each kind, written out here
 // separately from the code: a change to the format changes this table.
 var documentedKeys = map[Kind][]string{
-	KindHeader:     {"format", "journal_id"},
-	KindRun:        {"run_id"},
+	KindHeader:    {"format", "journal_id"},
+	KindRun:       {"run_id"},
+	KindRequested: {"desk_seq", "issuer", "client_id", "conn_hash", "request_id", "window_epoch", "targets", "ops", "reason", "short_code_digest", "nonce_digest", "card_digest", "idle_limit_ns", "absolute_limit_ns", "request_ttl_ns"},
+	KindOpened:    decisionKeys, KindDenied: decisionKeys, KindRenewed: append(slices.Clone(decisionKeys), "reason"),
+	KindLocked: closeKeys, KindClosed: closeKeys,
 	KindBreakGlass: {"issuer", "client_id", "conn_hash", "window_epoch", "targets", "ops"},
 	KindAdmitted: {"command_id", "admission_id", "desk_seq", "issuer", "client_id", "conn_hash", "window_epoch",
 		"target", "launch_id", "op", "payload_digest", "expected_turn", "bound_session"},
 	KindOutcome: {"issuer", "client_id", "command_id", "outcome", "reason", "launch_id"},
 }
 
+var decisionKeys = []string{"desk_seq", "issuer", "client_id", "conn_hash", "request_id", "window_epoch", "decision_digest", "assertion_digest", "seat_key_id"}
+var closeKeys = []string{"desk_seq", "issuer", "client_id", "conn_hash", "request_id", "window_epoch", "reason", "actor"}
 var deskKeys = []string{"desk_seq", "issuer", "client_id", "conn_hash", "request_id", "window_epoch", "target", "launch_id", "reason"}
 
 func keysOf(t *testing.T, line string) []string {
@@ -172,15 +177,17 @@ func init() {
 			}
 		}
 		// An identifier is 1 to 256 printable bytes; the longest is allowed.
-		r := sample(KindRequested, 1)
+		r := sample(KindWithdrawn, 1)
 		r.RequestID = strings.Repeat("~", 256)
 		ok("256-byte ID", r)
 		r.RequestID = strings.Repeat("~", 257)
 		no("257-byte ID", r, "request_id")
 		// A reason is [a-z0-9-], 1 to 64 bytes, and the old epoch of a renewal.
 		r = sample(KindRenewed, 1)
+		r.WindowEpoch = 18
 		r.Reason = "17"
 		ok("decimal epoch reason", r)
+		r = sample(KindWithdrawn, 1)
 		r.Reason = strings.Repeat("a", 64)
 		ok("64-byte reason", r)
 		r.Reason = strings.Repeat("a", 65)
@@ -298,7 +305,7 @@ func init() {
 	n4("CodecStrictDecode", func(t *testing.T) {
 		const bs = "\x5c" // a backslash, spelled so that a tool cannot read an escape in the source
 		run := mustEncode(t, sample(KindRun, 2))
-		req := mustEncode(t, sample(KindRequested, 3))
+		req := mustEncode(t, sample(KindWithdrawn, 3))
 		hdr := mustEncode(t, sample(KindHeader, 1))
 		cases := []struct {
 			name string

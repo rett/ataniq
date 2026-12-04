@@ -161,6 +161,8 @@ func (a *bindArgs) mismatch(r launchrec.Record, id homegate.Identity, bootID str
 // for a never-sent one), after each of Config.RetryWaits; after the last,
 // home-unreachable. A refusal of the home is returned as refused with its code
 // and never retried here.
+// With a [WithBindDeadline] command, a possibly delivered frame is only
+// looked up by request ID on retry. An absent record leaves delivery uncertain.
 //
 // A valid record is returned only when it names the home session whose
 // snapshot, witness view and activation the launch check judged: a retry that
@@ -231,21 +233,40 @@ func (c *Client) send(ctx context.Context, body homegate.BindLaunchBody) (homega
 	c.mu.Lock()
 	conn := c.conn
 	c.mu.Unlock()
+	var write *bindWrite
+	if limit, ok := ctx.Value(bindDeadlineKey{}).(bindDeadline); ok {
+		write = &bindWrite{bindDeadline: limit}
+	}
 	for attempt := 0; ; {
+		if write.expiredUnsent() {
+			return nil, fail(ReasonBindDeadline, "the command expired before the bind was sent")
+		}
 		if conn == nil {
 			var e *Error
-			if conn, e = c.redial(ctx); e != nil && e.Reason == ReasonUnauthenticated {
-				return nil, e
+			if conn, e = c.redial(ctx); e != nil {
+				if write.expiredUnsent() {
+					// Keep the failed home check independently of this
+					// command's known-unsent delivery outcome.
+					c.setFailed(e)
+					return nil, fail(ReasonBindDeadline, "the command expired before the bind was sent")
+				}
+				if e.Reason == ReasonUnauthenticated {
+					return nil, e
+				}
 			}
 		}
 		if conn != nil {
-			raw, err := conn.BindLaunch(ctx, body)
+			raw, err := conn.bindOrLookup(ctx, body, write)
 			if err == nil {
 				return raw, nil
 			}
 			var ref *homegate.Refusal
 			if errors.As(err, &ref) {
 				return nil, refusedBy(ref)
+			}
+			if write != nil && !write.wrote && (errors.Is(err, ErrBindDeadline) || write.expiredUnsent()) {
+				c.dropConn(conn)
+				return nil, fail(ReasonBindDeadline, "the command expired before the bind was sent")
 			}
 			if ctx.Err() != nil {
 				return nil, fail(ReasonUnreachable, "the bind-launch was cut short: %v", ctx.Err())
@@ -254,7 +275,7 @@ func (c *Client) send(ctx context.Context, body homegate.BindLaunchBody) (homega
 			conn = nil
 		}
 		if attempt >= len(c.cfg.RetryWaits) {
-			return nil, fail(ReasonUnreachable, "no answer to bind-launch after %d sends", attempt+1)
+			return nil, fail(ReasonUnreachable, "no answer to bind-launch after %d attempts", attempt+1)
 		}
 		t := time.NewTimer(c.cfg.RetryWaits[attempt])
 		select {
@@ -269,7 +290,7 @@ func (c *Client) send(ctx context.Context, body homegate.BindLaunchBody) (homega
 
 // redial makes a new connection for a retry. It takes no catch-up. A new
 // session means the launch check's findings no longer hold.
-func (c *Client) redial(ctx context.Context) (*homegate.Conn, *Error) {
+func (c *Client) redial(ctx context.Context) (*homeConn, *Error) {
 	conn, sess, e := c.dialHandshake(ctx)
 	if e != nil {
 		return nil, e

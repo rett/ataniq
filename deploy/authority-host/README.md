@@ -3214,9 +3214,11 @@ and this folder's.
   `/run/seat`), with
   `--socket /run/seat-notify/notify.sock`, `--seat-user seat`,
   `--vapid-key /var/lib/seat-notify/vapid.pem`,
-  `--subscriptions /var/lib/seat-notify/subscriptions.json` and
-  `--vapid-subject ${NOTIFY_SUBJECT}`, the last from the owner's
-  `EnvironmentFile=/etc/authority-host/seat-notify/seat-notify.env`. The
+  `--subscriptions /var/lib/seat-notify/subscriptions.json`,
+  `--vapid-subject ${NOTIFY_SUBJECT}`, from the owner's
+  `EnvironmentFile=/etc/authority-host/seat-notify/seat-notify.env`, and
+  `--witness-notices on` (the witness's account is the command's constant,
+  so no `Exec` line of the unit names it; below). The
   push host is the command's default, exactly `web.push.apple.com`, and the
   TTL its default, one hour. `RuntimeDirectory=seat-notify` makes
   `/run/seat-notify` (`seat-notify:seat-notify`, 0750), where the unit makes
@@ -3261,13 +3263,14 @@ either.
 
 ### What it does
 
-- Only the user `--seat-user` (the seat's) is served on the socket: the
-  command looks the name up once at its start (it refuses to start when the
-  host does not know it) and the kernel's peer credentials decide for each
-  connection, not the socket's mode. A connection of any other user is
-  closed unread. One request and one answer per connection, 2 seconds at
-  most, except `notify`, which sends its pushes before it answers and has 15
-  seconds (the request is still read within the 2).
+- Only the user `--seat-user` (the seat's) is served the seat's operations
+  on the socket: the command looks the name up once at its start (it
+  refuses to start when the host does not know it) and the kernel's peer
+  credentials decide for each connection, not the socket's mode. A
+  connection of any other user but the witness's (below) is closed unread.
+  One request and one answer per connection, 2 seconds at most, except
+  `notify` and `witness`, which send their pushes before they answer and
+  have 15 seconds (the request is still read within the 2).
 - `info` answers the VAPID public key (what the phone subscribes with) and
   how many subscriptions it holds. `subscribe` keeps a subscription (at
   most 4; the same endpoint again replaces its keys; an endpoint that is not
@@ -3294,6 +3297,26 @@ either.
   unit does not pass it.
 - It logs fixed lines with counts (`notify: 2 of 2 pushes accepted, ...`)
   to the journal, and never an endpoint, a key or the subject.
+- With `--witness-notices on` (the default is `off`) the witness's account,
+  `ataniq-witness`, is served too, for the witness operation only: the
+  account's name is a constant of the command, never a flag value (no unit
+  but the witness's may name it in an `Exec` line), looked up once at the
+  start. The operations are split by peer: the seat's user may make `info`,
+  `notify`, `subscribe` and `unsubscribe` and never a witness notice; the
+  witness's user may make only `witness`, and so cannot read the key,
+  change a subscription or send a card count; any other user is closed
+  unread. A host without that account (a release without the witness's
+  part) serves the seat alone and logs
+  `witness notices off: the witness user is not a user of this host`; an
+  account whose id is the seat user's stops the start. A witness notice of
+  a kind (`test`, `reclaim`, `reclaim-resumed`, `claim-after-yield` or
+  `hold`) sends `{"w":"KIND"}` and nothing else to each subscription, with
+  the topic `witness-KIND`, urgency `high` (`normal` for `test`) and a TTL
+  of 24 hours, in the same turn as a `notify` (one sending at a time) and
+  within its own bound of 12 pushes in any hour, apart from the seat's 30,
+  so that neither can spend the other's. Its log line is
+  `witness notice KIND: S of N pushes accepted, ...`. `send-test` is still
+  the seat user's test, of a card count.
 
 ### Making the release with it
 
@@ -3436,6 +3459,12 @@ day (at most 200 calls of any end are made a day);
 the pages, the cards, the decisions and the phone's polls do not depend on
 the notifier.
 
+The witness's notices are the exception that matters: while the notifier is
+down, a witness notice is not delivered, so the witness's notice path turns
+not ready (`notice=not-ready` in its `slot-status`), and with automatic
+reclaim on, the witness refuses reclaims with `notice-not-ready` until a
+notice is delivered again. It tries again every 5 minutes.
+
 ### A notifier that cannot start
 
 The switch does not catch it. The unit is `Type=simple`, so
@@ -3497,6 +3526,16 @@ The optional `ataniq-witness.service` records the enrolled home's checkpoint
 and current writer fence. It polls one home over pinned TLS. The only listener
 is a private Unix socket for local root with the owner's separate TLS key.
 The seat, notifier and deploy accounts need no access to it.
+
+The witness pushes a notice to the owner's phone on every reclaim, every
+claim after a yield and the first advance held for the owner, through the
+notifier: its unit names `SupplementaryGroups=seat-notify`, its only
+supplementary group, to reach the notifier's socket as the seat does, and the
+notifier, which the release runs with `--witness-notices on`, serves the
+witness's account for the witness operation only. The witness's configuration
+names the socket in `notice_socket`; without it the witness sends no notice
+and automatic reclaim stays off. The witness gains no listener and no address
+for it.
 
 On the development host, add `witness/.` to the composed seat-and-notifier
 source **before** filling the baseline, and include the Linux witness binary

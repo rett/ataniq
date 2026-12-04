@@ -75,6 +75,7 @@ const (
 	pkgLimitView    = "internal/terminalconsole/limitview"
 	pkgLeadCtl      = "internal/terminalconsole/leadctl"
 	pkgPairView     = "internal/terminalconsole/pairview"
+	pkgDeskGrid     = "internal/terminalconsole/deskgrid"
 	pkgQR           = "internal/qr"
 	pkgSeatPair     = "internal/approval/seatpair"
 	pkgLeadWire     = "internal/leadwire"
@@ -111,12 +112,14 @@ var boundaryTable = map[string][]string{
 	pkgLeadCtl:      {},
 	pkgQR:           {},
 	pkgPairView:     {pkgQR},
+	pkgDeskGrid:     {},
 	pkgLeadWire:     {},
 	pkgCredKind:     {},
 	pkgWebAuthnTest: {},
 	pkgConsole: {
 		pkgSessionPane, pkgSessionPlay,
 		pkgPager, pkgArrival, pkgApprovals, pkgLimitView, pkgLeadCtl, pkgPairView, pkgCard, pkgRecord, pkgLimits, pkgPresence, pkgLeadText,
+		pkgDeskGrid,
 	},
 	pkgConsoleCmd: {pkgConsole, pkgLeadAttach, pkgConsoleView, pkgDemo, pkgApprovals, pkgLeadCtl, pkgOwnerLocal},
 }

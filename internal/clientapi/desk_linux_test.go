@@ -1,6 +1,7 @@
 package clientapi
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -107,6 +108,37 @@ func writeDeskMap(t *testing.T, text string) string {
 
 // testN4DeskIngress runs the subtests of the desk's local ingress under TestN4.
 func testN4DeskIngress(t *testing.T) {
+	t.Run("SameUIDWorkloadRefused", func(t *testing.T) {
+		h := startDesk(t, deskCfg{service: map[uint32]string{uidWorkload: ServiceWorkload}})
+		h.wantRefused(h.connect(uidWorkload), uidWorkload, "service:workload")
+		// Even a wrapper erroneously carrying a workload UID is no desk proof.
+		entry, _ := h.d.Map().Lookup(uidOwner)
+		entry.UID = uidWorkload
+		if _, err := h.d.resolve(context.Background(), &deskConn{entry: entry}); err == nil {
+			t.Fatal("accepted a service UID at dispatch")
+		}
+	})
+	t.Run("PairingRefusedForDesk", func(t *testing.T) {
+		h := startDesk(t, deskCfg{})
+		p := Principal{Issuer: testAuthority, ClientID: "desk:owner"}
+		h.h.setOps(p, "a", "owner.pair-start", "owner.pair-confirm", "owner.pair-reject", "owner.keys-off", "owner.key-revoke")
+		d := h.openAs(uidOwner)
+		for _, op := range h.h.caps[p]["a"] {
+			wantError(t, d.ask(n4Read(op)), CodeForbidden)
+		}
+		if len(h.h.seen()) != 0 {
+			t.Fatal("owner operation reached a handler")
+		}
+	})
+	t.Run("ManagedDaemonHasNoOwnerExtension", func(t *testing.T) {
+		h := startDesk(t, deskCfg{})
+		h.h.setOps(Principal{Issuer: testAuthority, ClientID: "desk:owner"}, "a", "owner.pair-start", "conversation.read")
+		d := h.openAs(uidOwner)
+		r := d.ask(`{"protocol":"ataniq.client/2","request_id":"h","op":"hello"}`)
+		if !r.OK || strings.Contains(string(r.Result), "owner.") || !strings.Contains(string(r.Result), "conversation.read") {
+			t.Fatalf("desk hello = %+v", r)
+		}
+	})
 	t.Run("DeskMapGrammarStrict", testDeskMapGrammar)
 	t.Run("InheritedDescriptorOnly", testInheritedDescriptorOnly)
 	t.Run("SocketModeAndGroupChecked", testSocketModeAndGroupChecked)

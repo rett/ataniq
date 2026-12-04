@@ -9,6 +9,12 @@ nothing: it runs no `systemctl`, `busctl`, `systemd-run`, `loginctl`, `sudo`,
 any process of the managed path. Every change is yours, by hand. It prints
 plain steps for you, never an edit command.
 
+The layout this check judges is written by its companion, `install.sh`, the
+install kit of the same folder: from a names file it plans the accounts,
+groups, folders, `tmpfiles.d` and `sysctl.d` files, units, slices, launcher
+files and trust root, and applies a plan only as root and only with the digest
+you confirm. Its guide is [INSTALL.md](INSTALL.md); run this check after it.
+
 You run it at sitting S5, as root, on each AI host, after the accounts, the
 groups, the folders, the trust root, the instance and digest files and the desk
 socket unit are in place. Agents never run `--check`; they run only

@@ -139,6 +139,17 @@ func (r *managedRig) untouched(t *testing.T, before []string) {
 	}
 }
 
+// composedOnly checks a run of a build that composes (the dev launch build):
+// no not-ready line, and the run went through the rig's config reader, which
+// refuses, and nothing else; the read is then forgotten, for untouched.
+func (r *managedRig) composedOnly(t *testing.T, code int) {
+	t.Helper()
+	if code != leaddaemon.ExitConfig || strings.Contains(r.err.String(), notReadyLine) || r.seamCalls["readManagedConfig"] != 1 {
+		t.Errorf("exit %d, stderr %q, config reads %d", code, r.err.String(), r.seamCalls["readManagedConfig"])
+	}
+	delete(r.seamCalls, "readManagedConfig")
+}
+
 // taggedBuild is a build that refuses --managed for its tag.
 const taggedBuild = canaryBuild || ownerChannelBuild
 
@@ -273,6 +284,8 @@ func TestManagedFlags(t *testing.T) {
 		code := r.run([]string{"run", "--managed", "/abs/CONFIG"})
 		if taggedBuild {
 			tagRefusal(t, code, r.err.String())
+		} else if managedComposes {
+			r.composedOnly(t, code)
 		} else if code != leaddaemon.ExitConfig || r.err.String() != notReadyLine+"\n" {
 			t.Errorf("exit %d, stderr %q; want 10 and the not-ready line", code, r.err.String())
 		}
@@ -285,6 +298,8 @@ func TestManagedFlags(t *testing.T) {
 		code := r.run([]string{"run", "--managed", r.config})
 		if taggedBuild {
 			tagRefusal(t, code, r.err.String())
+		} else if managedComposes {
+			r.composedOnly(t, code)
 		} else if code != leaddaemon.ExitConfig || !strings.Contains(r.err.String(), "managed-not-ready") {
 			t.Errorf("exit %d, stderr %q; want 10 and managed-not-ready", code, r.err.String())
 		}
@@ -292,7 +307,7 @@ func TestManagedFlags(t *testing.T) {
 	})
 
 	t.Run("UsageNamesManaged", func(t *testing.T) {
-		for _, want := range []string{"run --managed CONFIG", "activation draft", "activation check", "managed-not-ready", "read-only", "no flag"} {
+		for _, want := range []string{"run --managed CONFIG", "activation draft", "activation check", "managed-not-ready (exit\n10)", "builds with trial tags refuse it at exit 2", "read-only", "With no flags or only the directory flags", "dev launch build only, takes no other flag"} {
 			if !strings.Contains(usage, want) {
 				t.Errorf("the usage lacks %q", want)
 			}
@@ -314,6 +329,8 @@ func TestTaggedBuildRefusesManaged(t *testing.T) {
 	code := r.run([]string{"run", "--managed", r.config})
 	if taggedBuild {
 		tagRefusal(t, code, r.err.String())
+	} else if managedComposes {
+		r.composedOnly(t, code)
 	} else if code != leaddaemon.ExitConfig || r.err.String() != notReadyLine+"\n" || strings.Contains(r.err.String(), "never runs managed") {
 		t.Errorf("exit %d, stderr %q; want no tag refusal and the not-ready line", code, r.err.String())
 	}

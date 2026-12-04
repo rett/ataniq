@@ -1,0 +1,1 @@
+refused: branch --branch ends with a slash or .lock

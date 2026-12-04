@@ -1,6 +1,7 @@
 package deskcontrol
 
 import (
+	"sync"
 	"time"
 
 	"ataniq/internal/approval/controlcard"
@@ -16,13 +17,20 @@ type BrakeGrant struct {
 
 // LockFromConsole is "desk.lock" from the live control connection conn.
 func (d *Desk) LockFromConsole(p Principal, conn ConnID) error {
+	return d.LockFromConsoleWithReply(p, conn, nil)
+}
+
+// LockFromConsoleWithReply revokes the parent and ends its views immediately.
+// A live request loop may take responsibility for ending its own transport
+// after its final, bounded receipt write. Otherwise the desk ends it here.
+func (d *Desk) LockFromConsoleWithReply(p Principal, conn ConnID, endAfterReply func() bool) error {
 	d.lock()
 	defer d.unlock()
 	ps := d.pr[p]
 	if ps == nil || ps.conn == nil || ps.conn.id != conn {
 		return ErrNoConnection
 	}
-	d.lockDesk(ps, controlcard.LockedByConsole)
+	d.lockDesk(ps, controlcard.LockedByConsole, endAfterReply)
 	return nil
 }
 
@@ -36,7 +44,7 @@ func (d *Desk) LockFromSeat(p Principal) error {
 	}
 	d.lock()
 	defer d.unlock()
-	d.lockDesk(d.state(p), controlcard.LockedBySeat)
+	d.lockDesk(d.state(p), controlcard.LockedBySeat, nil)
 	return nil
 }
 
@@ -46,30 +54,47 @@ func (d *Desk) LockFromSeat(p Principal) error {
 // lock's name. The connections are ended after the lock is
 // released; the principal's record no longer holds them, so their OnClose
 // finds nothing to do.
-func (d *Desk) lockDesk(ps *principal, by string) {
+func (d *Desk) lockDesk(ps *principal, by string, endAfterReply func() bool) {
 	d.expire(ps)
-	d.closeWindow(ps, CloseLock)
-	d.withdraw(ps, string(CloseLock))
-	var ids []ConnID
-	if c := ps.conn; c != nil {
-		ids = append(ids, c.id)
-		for v := range c.views {
-			ids = append(ids, v)
-		}
-		ps.conn = nil
+	ev := Event{Kind: EventLocked, Principal: ps.p, Actor: by, Reason: string(CloseLock)}
+	if ps.window != nil {
+		ev.Epoch, ev.Request = ps.window.epoch, ps.window.request
 	}
+	if ps.conn != nil {
+		ev.Conn = ps.conn.id
+	}
+	d.closeWindowBy(ps, CloseLock, by)
+	d.withdraw(ps, string(CloseLock))
+	c := ps.conn
+	ps.conn = nil
 	if !ps.locked {
 		// The first lock says what locked the desk; a later lock, from the
 		// desk itself on a new connection or from the seat again, does not
-		// rewrite it, so the unlock card names the lock that began it.
+		// rewrite it, so the unlock card names the lock that began it. A
+		// desk that was not locked is a new instance, even when its brake
+		// was already off: a card raised for the brake-off alone then lifts
+		// nothing of this lock.
 		ps.lockedBy = by
-		if !ps.brakeOff {
-			ps.lockGen++
-		}
+		ps.lockGen++
+		ps.lockedAt = d.now()
 	}
 	ps.locked = true
-	d.endConns(ps.p, ids)
-	d.emit(Event{Kind: EventLocked, Principal: ps.p, Reason: by})
+	if c != nil {
+		// OnClose can no longer mutate this connection's views. End all
+		// producers together so a slow reader cannot keep another view
+		// alive. Closing the parent first would cut off their final lines.
+		d.post(func() {
+			var views sync.WaitGroup
+			for v := range c.views {
+				views.Go(func() { d.endConn(ps.p, v) })
+			}
+			views.Wait()
+			if endAfterReply == nil || !endAfterReply() {
+				d.endConn(ps.p, c.id)
+			}
+		})
+	}
+	d.emit(ev)
 }
 
 // Unlock lifts a lock and brings the brake back. It is the effect of root's
@@ -84,7 +109,8 @@ func (d *Desk) Unlock(p Principal) error {
 // UnlockAt is [Desk.Unlock] of one lock: the lock instance gen that
 // [State].LockGen gave when the unlock card was raised. It is the effect of
 // an approved unlock card on the seat. When the desk was unlocked since and
-// is locked again, or lost its brake again, it lifts nothing and returns
+// is locked again, or lost its brake again, or was locked since the card was
+// raised for its brake-off alone, it lifts nothing and returns
 // [ErrLockChanged]: an approval lifts the lock it was raised for and no later
 // one. The check and the unlock are one step under the mutex.
 func (d *Desk) UnlockAt(p Principal, gen uint64) error {
@@ -105,16 +131,32 @@ func (d *Desk) unlockDesk(p Principal, check bool, gen uint64) error {
 		return ErrLockChanged
 	}
 	ps.locked, ps.lockedBy, ps.brakeOff = false, "", false
+	ps.lockedAt, ps.brakeOffBy = time.Time{}, ""
 	d.emit(Event{Kind: EventUnlocked, Principal: p})
 	return nil
 }
 
-// BrakeOff switches the brake off for the desk, as "brake off for this desk"
-// on the seat or root's "admin desk brake-off" does. Nothing else changes: it
-// only reduces what the desk can do. The brake comes back with [Desk.Unlock].
-// A principal that the control journal cannot encode is [ErrBadRequest],
-// before any record of it is made or any event is emitted.
+// BrakeOff switches the brake off for the desk, as root's "admin desk
+// brake-off" does: the switch is unnamed, [State].BrakeOffBy stays empty.
+// Nothing else changes: it only reduces what the desk can do. The brake comes
+// back with [Desk.Unlock]. A desk that was not locked is under a new lock
+// instance from then on. A principal that the control journal cannot encode
+// is [ErrBadRequest], before any record of it is made or any event is
+// emitted.
 func (d *Desk) BrakeOff(p Principal) error {
+	return d.brakeOff(p, "")
+}
+
+// BrakeOffFromSeat is [Desk.BrakeOff] as "brake off for this desk" on the
+// seat: the same effect and the same event, with the seat as the name that
+// [State].BrakeOffBy gives, so an unlock card can say who switched the brake
+// off. The first brake-off names it; a later one, from either, does not
+// rewrite it until the unlock.
+func (d *Desk) BrakeOffFromSeat(p Principal) error {
+	return d.brakeOff(p, controlcard.LockedBySeat)
+}
+
+func (d *Desk) brakeOff(p Principal, by string) error {
 	if !validPrincipal(p) {
 		return ErrBadRequest
 	}
@@ -124,8 +166,10 @@ func (d *Desk) BrakeOff(p Principal) error {
 	if !ps.brakeOff {
 		if !ps.locked {
 			ps.lockGen++
+			ps.lockedAt = d.now()
 		}
 		ps.brakeOff = true
+		ps.brakeOffBy = by
 		d.emit(Event{Kind: EventBrakeOff, Principal: p})
 	}
 	return nil
@@ -138,6 +182,10 @@ func (d *Desk) BrakeOff(p Principal) error {
 // [Limits].BrakePerHour in the last hour, or the target was braked within
 // [Limits].BrakePerTarget. A grant counts against both limits.
 func (d *Desk) Brake(p Principal, conn ConnID, t Target) (BrakeGrant, error) {
+	return d.brake(p, conn, t, "", nil)
+}
+
+func (d *Desk) brake(p Principal, conn ConnID, t Target, exact LaunchID, admit func() error) (BrakeGrant, error) {
 	if !validTarget(t) {
 		return BrakeGrant{}, ErrBadRequest
 	}
@@ -151,7 +199,7 @@ func (d *Desk) Brake(p Principal, conn ConnID, t Target) (BrakeGrant, error) {
 		return BrakeGrant{}, ErrBrakeOff
 	}
 	launch, ok := d.dir.Launch(p, t)
-	if !ok || !validLaunch(launch, false) {
+	if !ok || !validLaunch(launch, false) || (exact != "" && launch != exact) {
 		return BrakeGrant{}, ErrNoTarget
 	}
 	now := d.now()
@@ -166,6 +214,11 @@ func (d *Desk) Brake(p Principal, conn ConnID, t Target) (BrakeGrant, error) {
 	}
 	if _, soon := ps.brakeLast[t]; soon {
 		return BrakeGrant{}, ErrRate
+	}
+	if admit != nil {
+		if err := admit(); err != nil {
+			return BrakeGrant{}, err
+		}
 	}
 	ps.brakes = append(ps.brakes, now)
 	ps.brakeLast[t] = now

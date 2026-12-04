@@ -56,6 +56,17 @@ type rows struct {
 	m  map[Principal]map[Target]LaunchID
 }
 
+// delayedDirectory advances the clock while a directory lookup is in progress.
+type delayedDirectory struct {
+	Directory
+	advance func()
+}
+
+func (d delayedDirectory) Launch(p Principal, t Target) (LaunchID, bool) {
+	d.advance()
+	return d.Directory.Launch(p, t)
+}
+
 func (r *rows) Launch(p Principal, t Target) (LaunchID, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

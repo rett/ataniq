@@ -1,0 +1,281 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net"
+	"syscall"
+	"time"
+
+	"ataniq/internal/clientapi"
+	"ataniq/internal/terminalconsole/deskgrid"
+	"ataniq/internal/terminalconsole/leadctl/desk"
+	"ataniq/internal/viewwire"
+)
+
+func publish(ctx context.Context, updates chan<- *deskScreen, s *deskScreen) bool {
+	select {
+	case updates <- s:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// manageDesk discards all state (including pending keyboard input) before
+// trying the configured socket again. Every dial repeats the greeting check.
+func manageDesk(ctx context.Context, conn net.Conn, dial func() (net.Conn, error), views *Views, updates chan<- *deskScreen, keys <-chan deskKey) error {
+	defer views.Close()
+	c, err := openDesk(ctx, conn)
+	if err != nil {
+		return err
+	}
+	var outcome string
+	for {
+		err = connectedDesk(ctx, c, dial, views, updates, keys, &outcome)
+		c.Close()
+		if ctx.Err() != nil {
+			return nil
+		}
+		if !errors.Is(err, errDeskDropped) {
+			return err
+		}
+		if !publish(ctx, updates, &deskScreen{deskState: deskState{note: outcome}, waiting: "disconnected; reconnecting as viewer"}) {
+			return nil
+		}
+		c, err = reconnectDesk(ctx, dial)
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func openDesk(ctx context.Context, conn net.Conn) (*clientapi.DeskClient, error) {
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	return clientapi.OpenDesk(conn)
+}
+
+// A daemon restart can leave the socket absent or without a listener.
+// A live daemon may still be closing our last parent. Give that gate a
+// bounded number of attempts. Every attempt authenticates the new socket.
+func reconnectDesk(ctx context.Context, dial func() (net.Conn, error)) (*clientapi.DeskClient, error) {
+	const maxRefusals = 4
+	refusals := 0
+	for delay := 250 * time.Millisecond; ; delay = min(delay*2, 2*time.Second) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
+		conn, err := dial()
+		if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		c, err := openDesk(ctx, conn)
+		var refusal *clientapi.Error
+		if !errors.As(err, &refusal) || refusal.Code != clientapi.CodeForbidden {
+			return c, err
+		}
+		refusals++
+		if refusals == maxRefusals {
+			return nil, err
+		}
+	}
+}
+
+var errDeskDropped = errors.New("desk connection ended")
+
+func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (net.Conn, error), views *Views, updates chan<- *deskScreen, keys <-chan deskKey, outcome *string) error {
+	s := deskScreen{deskState: deskState{note: *outcome}}
+	var closeView func()
+	endView := func() {
+		if closeView != nil {
+			closeView()
+			closeView = nil
+		}
+		s.view = nil
+	}
+	defer endView()
+	// Every read reconciles the output stream against its previous binding
+	// before the worker can publish the new row.
+	readOnce := func(read context.Context) error {
+		old := s.selection()
+		err := s.refresh(read, c)
+		now := s.selection()
+		if old.Target != now.Target || old.Launch != now.Launch || !s.can(viewwire.OpViewOpen) {
+			endView()
+		}
+		if err != nil {
+			return errors.Join(errReadFailed, err)
+		}
+		return nil
+	}
+	// A confirmation's pre-submit read can supply the first refusal too.
+	// Retry only the reads, starting with hello on this authenticated parent.
+	refresh := func(err error) error {
+		read, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err == nil {
+			err = readOnce(read)
+		}
+		const maxRetries = 2
+		for retries := 0; errors.Is(err, errStaleDirectory) && retries < maxRetries; retries++ {
+			s.confirm = desk.Confirmation{}
+			endView()
+			if !publish(read, updates, &deskScreen{deskState: deskState{note: s.note}, waiting: "refreshing directory"}) {
+				return read.Err()
+			}
+			err = readOnce(read)
+		}
+		return err
+	}
+	recoverCall := func(err error) error {
+		var refusal *clientapi.Error
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, errStaleDirectory):
+			if err := refresh(err); err != nil {
+				return refreshError(err)
+			}
+			s.note = "Directory changed. Action cancelled."
+			return nil
+		case errors.Is(err, errReadFailed):
+			return refreshError(err)
+		case errors.As(err, &refusal):
+			s.note = refusal.Error()
+			s.confirm = desk.Confirmation{}
+			return nil
+		case errors.Is(err, clientapi.ErrBadResponse):
+			return err
+		default:
+			return errDeskDropped
+		}
+	}
+	if err := refresh(nil); err != nil {
+		return refreshError(err)
+	}
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		if !s.promptLive() {
+			s.confirm = desk.Confirmation{}
+		}
+		shown := s
+		if !publish(ctx, updates, &shown) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-c.Done():
+			return errDeskDropped
+		case <-tick.C:
+			if err := refresh(nil); err != nil {
+				return refreshError(err)
+			}
+		case k := <-keys:
+			if k.screen != &shown {
+				continue
+			}
+			if s.promptLive() {
+				prompt := s.confirm
+				s.confirm = desk.Confirmation{}
+				if k.key == 'y' && s.can(prompt.Op) && shown.fits(k.rows, k.cols) {
+					call, cancel := context.WithTimeout(ctx, 50*time.Second)
+					err := readOnce(call)
+					if err == nil {
+						if !shown.generation.cancelled.Load() && s.canSubmit(prompt) {
+							verified := s
+							verified.submitting = make(chan uint64, 1)
+							if !publish(call, updates, &verified) {
+								cancel()
+								return call.Err()
+							}
+							// The completed paint synchronizes with every input
+							// read for the old prompt, including queued cancellations.
+							select {
+							case resize := <-verified.submitting:
+								if resize != k.resize {
+									shown.generation.cancelled.Store(true)
+								}
+							case <-call.Done():
+								cancel()
+								return call.Err()
+							}
+							err = s.submit(call, c, prompt, outcome)
+							if err == nil && prompt.Op == clientapi.OpWindowClose {
+								err = readOnce(call)
+							}
+						} else {
+							s.note = "Selection or permission changed. Action cancelled."
+						}
+					}
+					cancel()
+
+					if e := recoverCall(err); e != nil {
+						return e
+					}
+				}
+				continue
+			}
+			if k.key == 'j' || k.key == 'k' {
+				if !s.moveSelection(k.key) {
+					continue
+				}
+				endView()
+				if err := refresh(nil); err != nil {
+					return refreshError(err)
+				}
+				continue
+			}
+			for _, b := range bindings {
+				if b.key != k.key || !s.can(b.op) {
+					continue
+				}
+				var err error
+				call, cancel := context.WithTimeout(ctx, 5*time.Second)
+				switch b.op {
+				case viewwire.OpViewOpen:
+					if s.view != nil {
+						endView()
+					} else {
+						s.view, closeView, err = openOutput(call, c, dial, s.row(), views, min(k.rows-6, deskgrid.MaxRows), min(k.cols, deskgrid.MaxCols))
+						if err != nil {
+							s.note = "View unavailable"
+							err = nil
+						}
+					}
+				case clientapi.OpWindowRequest, clientapi.OpStartRequest:
+					err = s.request(call, c, b.op)
+					if err == nil {
+						err = readOnce(call)
+					}
+				default:
+					s.generation = new(confirmationGeneration)
+					s.confirm = desk.Confirmation{Selection: s.selection(), Op: b.op}
+				}
+				cancel()
+				if e := recoverCall(err); e != nil {
+					return e
+				}
+				break
+			}
+		}
+	}
+}
+
+func refreshError(err error) error {
+	var refusal *clientapi.Error
+	if errors.As(err, &refusal) {
+		return refusal
+	}
+	if errors.Is(err, clientapi.ErrBadResponse) {
+		return err
+	}
+	return errDeskDropped
+}

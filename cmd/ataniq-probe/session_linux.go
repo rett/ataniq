@@ -89,7 +89,8 @@ var forwarded = []os.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, sys
 // returns the child's exit status, or 128 plus the signal number when a signal
 // ended it. The descriptors above 2 are close-on-exec before the start, so the
 // child has only 0 to 2; the probe closes its own copy of the report
-// descriptor once the child has started. It writes nothing to that descriptor
+// descriptor once the child has started, unless reportFD is -1: then it was
+// closed before the release, and a number closed once is not closed again. It writes nothing to that descriptor
 // here: the one report line is already written, and the holder takes that line,
 // not end-of-file, as its signal. Where this probe is itself the agent's
 // parent, the agent's status 97 or 98 cannot be told from the probe's own.
@@ -109,7 +110,9 @@ func runInNewSession(agent, env []string, reportFD int, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, exitSetup, "cannot start the agent %s in a new session: %v", quote(agent[0]), err)
 	}
-	unix.Close(reportFD)
+	if reportFD >= 0 {
+		unix.Close(reportFD)
+	}
 	done := make(chan struct{})
 	go func() {
 		for {

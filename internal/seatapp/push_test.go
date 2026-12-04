@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -787,20 +788,62 @@ func codeOnly(js string) string {
 	return strings.Join(out, "\n")
 }
 
+// swBannedWords are the words the service worker's script never holds,
+// whatever the case, in code, strings or comments. "claim" is the only one
+// with an exception: the witness table (witnessTable) may hold it.
+var swBannedWords = []string{
+	"fetch", "caches", "cache", "importScripts", "actions", "action", "skipWaiting", "claim", "localStorage", "sessionStorage",
+	"indexedDB", "XMLHttpRequest", "WebSocket", "sendBeacon", "eval(", "Function(", "innerHTML", "postMessage", "BroadcastChannel",
+	"sync", "url", "href", "icon", "badge", "image", "vibrate", "silent", "requireInteraction", "timestamp", "dir", "lang",
+}
+
+// witnessTable is the exact text of the witness's table in the script: each
+// kind and its text, from witnessTexts, in a fixed layout.
+func witnessTable() string {
+	var rows []string
+	for _, kt := range witnessTexts {
+		rows = append(rows, "  ["+strconv.Quote(kt[0])+", "+strconv.Quote(kt[1])+"]")
+	}
+	return "var WITNESS_TEXTS = [\n" + strings.Join(rows, ",\n") + "\n];"
+}
+
+// swBanned returns what the ban list finds in a script, each by its word. A
+// word is looked for in the whole script, lowercased; "claim" is looked for
+// in the script with the witness table cut out, so that it may appear only
+// inside the five rows of that one table, in code, strings or comments. A
+// script that does not hold the table exactly once is reported as "witness
+// table", and nothing is cut out of it.
+func swBanned(js string) []string {
+	var found []string
+	table := witnessTable()
+	rest := js
+	tableOK := strings.Count(js, table) == 1
+	if tableOK {
+		rest = strings.Replace(js, table, "", 1)
+	}
+	for _, bad := range swBannedWords {
+		where := js
+		if bad == "claim" {
+			where = rest
+		}
+		if strings.Contains(strings.ToLower(where), strings.ToLower(bad)) {
+			found = append(found, bad)
+		}
+	}
+	if !tableOK {
+		found = append(found, "witness table")
+	}
+	return found
+}
+
 // TestSeatServiceWorkerHoldsNothingItShouldNot: no request handler, no
 // store, no other script, no buttons, no data, and no address but the card
 // list's.
 func TestSeatServiceWorkerHoldsNothingItShouldNot(t *testing.T) {
 	js := swText(t)
 	code := codeOnly(js)
-	for _, bad := range []string{
-		"fetch", "caches", "cache", "importScripts", "actions", "action", "skipWaiting", "claim", "localStorage", "sessionStorage",
-		"indexedDB", "XMLHttpRequest", "WebSocket", "sendBeacon", "eval(", "Function(", "innerHTML", "postMessage", "BroadcastChannel",
-		"sync", "url", "href", "icon", "badge", "image", "vibrate", "silent", "requireInteraction", "timestamp", "dir", "lang",
-	} {
-		if strings.Contains(strings.ToLower(js), strings.ToLower(bad)) {
-			t.Errorf("sw.js holds %q", bad)
-		}
+	for _, bad := range swBanned(js) {
+		t.Errorf("sw.js holds %q", bad)
 	}
 	if strings.Contains(code, "https:") || strings.Contains(code, "http:") || externalRe.MatchString(js) {
 		t.Error("sw.js holds an external address")
@@ -817,10 +860,15 @@ func TestSeatServiceWorkerHoldsNothingItShouldNot(t *testing.T) {
 		t.Error("sw.js sets a handler by property")
 	}
 	// Every string of the script is one of these: the fixed texts, the card
-	// list's path, the tag, the two events, and the words of its checks.
+	// list's path, the tags, the two events, the witness's kinds and texts,
+	// and the words of its checks.
 	allowed := map[string]bool{
 		"use strict": true, "Cards are waiting": true, " waiting": true, "/cards/": true, "waiting": true,
 		"object": true, "n": true, "number": true, "push": true, "notificationclick": true, "window": true,
+		"w": true, "string": true, "witness": true, "witness-": true, witnessFallback: true,
+	}
+	for _, kt := range witnessTexts {
+		allowed[kt[0]], allowed[kt[1]] = true, true
 	}
 	for _, m := range regexp.MustCompile(`"([^"\\]*)"`).FindAllStringSubmatch(code, -1) {
 		if !allowed[m[1]] {
@@ -833,13 +881,45 @@ func TestSeatServiceWorkerHoldsNothingItShouldNot(t *testing.T) {
 	}
 }
 
-// TestSeatServiceWorkerReadsOnlyN: the one member of the payload it reads is
-// n, which must be the payload's only member and an integer 0 to 999, and any
-// other payload shows the plain text.
+// TestSeatServiceWorkerBanCatchesClaim: the ban on claim finds each spelling
+// of it outside the witness table, a changed table, and nothing in the real
+// script.
+func TestSeatServiceWorkerBanCatchesClaim(t *testing.T) {
+	js := swText(t)
+	const first = "\"use strict\";\n"
+	if strings.Count(js, first) != 1 {
+		t.Fatal("sw.js has no single \"use strict\"; line")
+	}
+	with := func(line string) string { return strings.Replace(js, first, first+line+"\n", 1) }
+	want := func(t *testing.T, script string, words ...string) {
+		t.Helper()
+		if got := swBanned(script); !reflect.DeepEqual(got, words) {
+			t.Errorf("the ban found %q, want %q", got, words)
+		}
+	}
+	t.Run("SpacedMember", func(t *testing.T) { want(t, with("self.clients. claim();"), "claim") })
+	t.Run("SpacedCall", func(t *testing.T) { want(t, with("self.clients .claim ();"), "claim") })
+	t.Run("UpperCase", func(t *testing.T) { want(t, with("self.clients.Claim();"), "claim") })
+	t.Run("Comment", func(t *testing.T) { want(t, with("// claim the open pages"), "claim") })
+	t.Run("KindOutsideTheTable", func(t *testing.T) { want(t, with(`var K = "reclaim";`), "claim") })
+	t.Run("TableChanged", func(t *testing.T) {
+		const hold = `"An ownership change waits for your acknowledgement at the authority host"`
+		if strings.Count(js, hold) != 1 {
+			t.Fatal("sw.js does not hold the text of hold once")
+		}
+		want(t, strings.Replace(js, hold, `"Claim waits"`, 1), "claim", "witness table")
+	})
+	t.Run("RealWorkerClean", func(t *testing.T) { want(t, js) })
+}
+
+// TestSeatServiceWorkerReadsOnlyN: the members of the payload it reads are
+// n, which must be the payload's only member and an integer 0 to 999, and w,
+// the witness's kind (TestSeatServiceWorkerWitnessNotices), and any other
+// payload shows the plain text.
 func TestSeatServiceWorkerReadsOnlyN(t *testing.T) {
 	js := codeOnly(swText(t))
 	for _, m := range regexp.MustCompile(`\bbody\.([A-Za-z_]+)`).FindAllStringSubmatch(js, -1) {
-		if m[1] != "n" {
+		if m[1] != "n" && m[1] != "w" {
 			t.Errorf("sw.js reads body.%s", m[1])
 		}
 	}
@@ -854,21 +934,137 @@ func TestSeatServiceWorkerReadsOnlyN(t *testing.T) {
 	}
 	for _, want := range []string{
 		"try {", "event.data.json()", "typeof body === \"object\"", "Array.isArray(body)", "names.length === 1", "names[0] === \"n\"",
-		"Number.isInteger(n)", "n >= 0", "n <= MAX_N", "var MAX_N = 999;", "catch (e) {\n    return PLAIN;",
-		"var PLAIN = \"Cards are waiting\";", "var SUFFIX = \" waiting\";", "String(n) + SUFFIX",
+		"Number.isInteger(n)", "n >= 0", "n <= MAX_N", "var MAX_N = 999;", "var plain = { title: PLAIN, tag: TAG };",
+		"catch (e) {\n    return plain;", "var PLAIN = \"Cards are waiting\";", "var SUFFIX = \" waiting\";",
+		"return { title: String(n) + SUFFIX, tag: TAG };",
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("sw.js lacks %q", want)
 		}
 	}
-	// The one notification: a fixed tag, no renotify, and the options are
-	// exactly that.
-	if !strings.Contains(js, "showNotification(titleOf(event), { tag: TAG, renotify: false })") || !strings.Contains(js, `var TAG = "waiting";`) {
+	// The one notification: a tag of the script's own, no renotify, and the
+	// options are exactly that.
+	if !strings.Contains(js, "showNotification(shown.title, { tag: shown.tag, renotify: false })") || !strings.Contains(js, `var TAG = "waiting";`) ||
+		!strings.Contains(js, "var shown = noticeOf(event);") {
 		t.Error("sw.js shows something other than the fixed notification")
 	}
 	if n := strings.Count(js, "showNotification("); n != 1 {
 		t.Errorf("sw.js shows a notification in %d places", n)
 	}
+}
+
+// witnessTexts is the witness's table of the service worker: each kind, in
+// the order of seatnotice.WitnessKinds, and the text shown for it.
+var witnessTexts = [][2]string{
+	{"test", "Witness notices reach this phone"},
+	{"reclaim", "Home session reclaimed: acknowledge at the authority host"},
+	{"reclaim-resumed", "Home session reclaimed with a resumed change: acknowledge at the authority host"},
+	{"claim-after-yield", "Home restarted after a clean stop: acknowledge at the authority host"},
+	{"hold", "An ownership change waits for your acknowledgement at the authority host"},
+}
+
+// witnessFallback is the text of a witness notice of a kind the table does
+// not hold.
+const witnessFallback = "Check the authority host"
+
+// TestSeatServiceWorkerWitnessNotices: a push whose one member is w shows the
+// fixed text of its kind, with a tag of its kind, and the fallback for any
+// other value; the notification is still the one call with a tag and
+// renotify and nothing else.
+func TestSeatServiceWorkerWitnessNotices(t *testing.T) {
+	js := codeOnly(swText(t))
+
+	t.Run("TextTable", func(t *testing.T) {
+		m := regexp.MustCompile(`(?s)var WITNESS_TEXTS = \[\n(.*?)\n\];`).FindStringSubmatch(js)
+		if m == nil {
+			t.Fatal("sw.js has no witness table")
+		}
+		var got [][2]string
+		for _, line := range strings.Split(m[1], "\n") {
+			p := regexp.MustCompile(`^  \["([^"\\]*)", "([^"\\]*)"\],?$`).FindStringSubmatch(line)
+			if p == nil {
+				t.Fatalf("a line of the witness table is not a kind and a text: %q", line)
+			}
+			got = append(got, [2]string{p[1], p[2]})
+		}
+		if !reflect.DeepEqual(got, witnessTexts) {
+			t.Errorf("the witness table %q, want %q", got, witnessTexts)
+		}
+		if !strings.Contains(js, `var WITNESS_FALLBACK = "`+witnessFallback+`";`) {
+			t.Error("sw.js lacks the witness fallback text")
+		}
+		for _, kt := range witnessTexts {
+			if mentionsDeciding(kt[1]) || strings.ContainsAny(kt[1], "0123456789/.") {
+				t.Errorf("the text of %s: %q", kt[0], kt[1])
+			}
+		}
+	})
+
+	t.Run("OneMemberOnly", func(t *testing.T) {
+		try, _, ok := strings.Cut(js, "} catch (e) {")
+		if !ok {
+			t.Fatal("sw.js has no catch")
+		}
+		_, try, ok = strings.Cut(try, "try {")
+		if !ok {
+			t.Fatal("sw.js has no try")
+		}
+		for _, want := range []string{
+			"var body = event.data.json();", "typeof body === \"object\"", "!Array.isArray(body)",
+			"if (names.length === 1 && names[0] === \"w\") {\n        return witnessNotice(body.w);\n      }",
+		} {
+			if !strings.Contains(try, want) {
+				t.Errorf("the try of sw.js lacks %q", want)
+			}
+		}
+		if n := strings.Count(js, "body.w"); n != 1 {
+			t.Errorf("sw.js reads body.w in %d places", n)
+		}
+		// Only a string the table holds is a kind: the comparison is exact,
+		// and anything else is the fallback.
+		_, fn, ok := strings.Cut(js, "function witnessNotice(w) {")
+		if !ok {
+			t.Fatal("sw.js has no witnessNotice")
+		}
+		fn, _, _ = strings.Cut(fn, "\n}\n")
+		for _, want := range []string{
+			"if (typeof w === \"string\") {", "if (WITNESS_TEXTS[i][0] === w) {",
+			"return { title: WITNESS_FALLBACK, tag: WITNESS_TAG };",
+		} {
+			if !strings.Contains(fn, want) {
+				t.Errorf("witnessNotice lacks %q", want)
+			}
+		}
+		// The value of w is only compared: it is never shown or made a tag.
+		for _, l := range strings.Split(fn, "\n") {
+			if regexp.MustCompile(`\bw\b`).MatchString(l) && !strings.Contains(l, "w === ") && !strings.Contains(l, " === w)") {
+				t.Errorf("witnessNotice uses w: %q", l)
+			}
+		}
+	})
+
+	t.Run("TagPerKind", func(t *testing.T) {
+		for _, want := range []string{
+			`var WITNESS_TAG = "witness";`, `var WITNESS_TAG_PREFIX = "witness-";`,
+			"return { title: WITNESS_TEXTS[i][1], tag: WITNESS_TAG_PREFIX + WITNESS_TEXTS[i][0] };",
+			"return { title: WITNESS_FALLBACK, tag: WITNESS_TAG };",
+			"showNotification(shown.title, { tag: shown.tag, renotify: false })",
+		} {
+			if !strings.Contains(js, want) {
+				t.Errorf("sw.js lacks %q", want)
+			}
+		}
+		if n := strings.Count(js, "showNotification("); n != 1 {
+			t.Errorf("sw.js shows a notification in %d places", n)
+		}
+		// Every notice the script makes has a title and a tag and nothing
+		// else, and the tag is one of the script's own.
+		titles := strings.Count(js, "title:")
+		lits := regexp.MustCompile(`\{ title: [^,{}]+, tag: (TAG|WITNESS_TAG|WITNESS_TAG_PREFIX \+ WITNESS_TEXTS\[i\]\[0\]) \}`).FindAllString(js, -1)
+		if titles != 4 || len(lits) != titles {
+			t.Errorf("sw.js makes %d notices, %d of a title and a known tag: %q", titles, len(lits), lits)
+		}
+	})
 }
 
 // TestSeatServiceWorkerTapOpensOnlyTheCardList: a tap closes the

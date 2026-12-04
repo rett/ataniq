@@ -1,0 +1,1 @@
+refused: inputs line 1: waiver_days: not 1 to 7

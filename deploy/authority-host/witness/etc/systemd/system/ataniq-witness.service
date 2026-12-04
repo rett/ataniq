@@ -25,6 +25,11 @@ StartLimitBurst=5
 Type=exec
 User=ataniq-witness
 Group=ataniq-witness
+# It reaches the notifier's socket, /run/seat-notify, as the seat does, to
+# push its notices to the owner's phone (notice_socket in the configuration).
+# The notifier's peer check, not the group, decides what it may send: the
+# witness operation only.
+SupplementaryGroups=seat-notify
 ExecStart={release}/bin/ataniq-witness run --config /etc/authority-host/witness/config.json
 Restart=on-failure
 RestartPreventExitStatus=1

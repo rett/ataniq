@@ -42,6 +42,10 @@ type config struct {
 	Home       string           `json:"home_endpoint"`
 	SigningKey string           `json:"signing_public_key"`
 	HomeKey    string           `json:"home_public_key"`
+	// NoticeSocket is the notifier's socket, which the witness's notices go
+	// to. Absent, the witness has no notice path: its notice stays not ready
+	// and the automatic reclaim policy cannot be turned on.
+	NoticeSocket string `json:"notice_socket,omitempty"`
 
 	// Read only to give older configurations a specific refusal.
 	ObsoleteGuard json.RawMessage `json:"guard,omitempty"`
@@ -184,6 +188,14 @@ func loadConfig(path string) (config, durable.Config, error) {
 	paths := []field{
 		{"state", c.State}, {"seed", c.Seed}, {"guard directory", guardDirectory},
 		{"socket parent", filepath.Dir(c.Socket)}, {"service_tls", c.ServiceTLS}, {"owner_tls", c.OwnerTLS},
+	}
+	// The notifier's socket is another unit's: it is neither the witness's
+	// storage, keys, guard or runtime folder nor inside or above one.
+	if c.NoticeSocket != "" {
+		if absolute(c.NoticeSocket) && len(c.NoticeSocket) >= len(unix.RawSockaddrUnix{}.Path) {
+			return c, store, fmt.Errorf("%w: notice_socket: too long for a socket address", errConfig)
+		}
+		paths = append(paths, field{"notice_socket", c.NoticeSocket})
 	}
 	for i, p := range paths {
 		if !absolute(p.value) {

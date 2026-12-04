@@ -1,8 +1,9 @@
 # Runs the project's whole test suite on pull requests and on pushes to develop:
 # the job test is make test, the job test-canary is the tests of the code behind
-# the canary build tag, and the job test-ownerchannel is the tests of the code
-# behind the owner channel's build tag, alone and with the canary tag. None
-# builds a release artifact or uploads one.
+# the canary build tag, the job test-ownerchannel is the tests of the code
+# behind the owner channel's build tag, alone and with the canary tag, and the
+# job test-devlaunch is the tests of the code behind the dev launch build tag,
+# for the scratch machine only. None builds a release artifact or uploads one.
 name: test
 
 on:
@@ -74,3 +75,21 @@ jobs:
       - run: make bootstrap
       - run: make doctor
       - run: make test-ownerchannel
+  test-devlaunch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .go-version
+      - run: make -n bootstrap
+      - run: make bootstrap
+      - run: make doctor
+      - run: make test-devlaunch

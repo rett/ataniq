@@ -31,8 +31,10 @@ import (
 // This file is the managed configuration of the daemon (S1 of run --managed):
 // its members, its strict decoder, the reader that opens it from descriptors
 // under a trust rule, the check that its state folder is no scratch or canary
-// root, and the check of the user that runs managed. run --managed does not
-// call it yet (no build runs managed leads); activation draft does.
+// root, and the check of the user that runs managed. Only the dev launch
+// build reads the configuration for run --managed, on the scratch machine.
+// Other builds refuse that command before reading it. The configuration
+// reader also serves activation draft.
 //
 // The config holds only what is per host. The fixed paths (the activation
 // record and its files, the executables, the sockets, the desk map and the seat

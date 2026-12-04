@@ -82,6 +82,8 @@ func TestDevLayout(t *testing.T) {
 			InstanceRun:        "/run/ataniq-devlaunch-instance",
 			DeskState:          "/var/lib/ataniq-devlaunch-desk",
 			WitnessGuard:       "/var/lib/ataniq-devlaunch-witness",
+			SandboxInputs:      "/etc/ataniq-devlaunch/sandbox-inputs",
+			AgentsDir:          "/usr/lib/ataniq-devlaunch-agents",
 			DaemonExe:          "ataniqd-devlaunch",
 			HomeExe:            "ataniq-home-devlaunch",
 			LauncherExe:        "ataniq-launcher-devlaunch",
@@ -99,7 +101,7 @@ func TestDevLayout(t *testing.T) {
 			HomeGateGroup:      "ataniq-homegate-dev",
 			LaunchGroup:        "ataniq-launch-dev",
 			DeskGroup:          "ataniq-desk-dev",
-			UnitPrefix:         "ataniq-dev-",
+			UnitPrefix:         "ataniq-m2-",
 			SlicePrefix:        "ataniq-dev-",
 			WitnessUnit:        "ataniq-dev-witness.service",
 			DaemonUnit:         "ataniq-dev-daemon.service",
@@ -132,6 +134,39 @@ func TestDevLayout(t *testing.T) {
 	t.Run("ResidueIsDevConfigDir", func(t *testing.T) {
 		if got, want := DevResidue(), Current().ConfigDir; got != want {
 			t.Errorf("DevResidue() = %q, want the dev ConfigDir %q", got, want)
+		}
+	})
+
+	t.Run("SandboxInputsUnderConfigDir", func(t *testing.T) {
+		if dev.SandboxInputs == dev.ConfigDir || !under(dev.SandboxInputs, dev.ConfigDir) {
+			t.Errorf("SandboxInputs %q is not below ConfigDir %q", dev.SandboxInputs, dev.ConfigDir)
+		}
+		if !under(dev.SandboxInputs, DevResidue()) {
+			t.Errorf("SandboxInputs %q is not below the dev residue %q", dev.SandboxInputs, DevResidue())
+		}
+		for name, v := range stringFields(dev) {
+			if name == "SandboxInputs" || name == "ConfigDir" || !strings.HasPrefix(v, "/") {
+				continue
+			}
+			if under(v, dev.SandboxInputs) || under(dev.SandboxInputs, v) {
+				t.Errorf("SandboxInputs %q and %s %q are equal or one is below the other", dev.SandboxInputs, name, v)
+			}
+		}
+	})
+
+	t.Run("AgentsDirNotUnderLibDir", func(t *testing.T) {
+		for _, lib := range []string{dev.LibDir, production.LibDir} {
+			if under(dev.AgentsDir, lib) || under(lib, dev.AgentsDir) {
+				t.Errorf("AgentsDir %q and LibDir %q are equal or one is below the other", dev.AgentsDir, lib)
+			}
+		}
+		for name, v := range stringFields(dev) {
+			if name == "AgentsDir" || !strings.HasPrefix(v, "/") {
+				continue
+			}
+			if under(v, dev.AgentsDir) || under(dev.AgentsDir, v) {
+				t.Errorf("AgentsDir %q and %s %q are equal or one is below the other", dev.AgentsDir, name, v)
+			}
 		}
 	})
 
@@ -176,9 +211,6 @@ func TestDevLayout(t *testing.T) {
 			}
 		}
 
-		if strings.HasPrefix(dev.UnitPrefix, production.UnitPrefix) || strings.HasPrefix(production.UnitPrefix, dev.UnitPrefix) {
-			t.Errorf("unit prefixes %q and %q are prefixes of each other", dev.UnitPrefix, production.UnitPrefix)
-		}
 		const inst = "0123456789abcdef"
 		ds, err := dev.Slice(inst)
 		if err != nil {
@@ -203,7 +235,8 @@ func TestDevLayout(t *testing.T) {
 		}
 
 		// Each dev service unit differs from every release unit name and
-		// starts with the dev unit prefix.
+		// starts with the dev slice prefix (the one-use unit prefix is the
+		// release one).
 		devUnits := map[string]string{"DaemonUnit": dev.DaemonUnit, "HomeUnit": dev.HomeUnit, "LauncherUnit": dev.LauncherUnit, "LauncherSocket": dev.LauncherSocket, "WitnessUnit": dev.WitnessUnit}
 		relUnits := []string{production.DaemonUnit, production.HomeUnit, production.LauncherUnit, production.LauncherSocket, production.WitnessUnit, ps}
 		for dn, dv := range devUnits {
@@ -212,8 +245,8 @@ func TestDevLayout(t *testing.T) {
 					t.Errorf("dev %s and a release unit are both %q", dn, dv)
 				}
 			}
-			if !strings.HasPrefix(dv, dev.UnitPrefix) {
-				t.Errorf("dev %s %q does not start with the dev unit prefix %q", dn, dv, dev.UnitPrefix)
+			if !strings.HasPrefix(dv, dev.SlicePrefix) {
+				t.Errorf("dev %s %q does not start with the dev slice prefix %q", dn, dv, dev.SlicePrefix)
 			}
 		}
 		for _, pv := range relUnits[:5] {
@@ -240,19 +273,78 @@ func TestDevLayout(t *testing.T) {
 			}
 			return true
 		}
-		for name, v := range map[string]string{"DaemonUnit": dev.DaemonUnit, "HomeUnit": dev.HomeUnit, "LauncherUnit": dev.LauncherUnit, "LauncherSocket": dev.LauncherSocket} {
-			rest := strings.TrimPrefix(v, dev.UnitPrefix)
+		// A one-use name is the dev unit prefix, 32 lower-case hex digits and
+		// the purpose's suffix.
+		readsOneUse := func(v string) bool {
+			rest, ok := strings.CutPrefix(v, dev.UnitPrefix)
+			if !ok {
+				return false
+			}
 			for _, purpose := range []string{"-holder.service", "-workload.service"} {
 				if stem, ok := strings.CutSuffix(rest, purpose); ok && isHex32(stem) {
-					t.Errorf("dev %s %q reads as a one-use unit name", name, v)
+					return true
 				}
 			}
-			if v == dev.WitnessUnit || v == slice {
+			return false
+		}
+		// The control: a real one-use name reads as one, so the test can fail.
+		if !readsOneUse(dev.UnitPrefix + strings.Repeat("0123456789abcdef", 2) + "-holder.service") {
+			t.Errorf("a one-use name of the dev unit prefix %q does not read as one", dev.UnitPrefix)
+		}
+		for name, v := range map[string]string{"DaemonUnit": dev.DaemonUnit, "HomeUnit": dev.HomeUnit, "LauncherUnit": dev.LauncherUnit, "LauncherSocket": dev.LauncherSocket, "WitnessUnit": dev.WitnessUnit, "Slice": slice} {
+			if strings.HasPrefix(v, dev.UnitPrefix) {
+				t.Errorf("dev %s %q starts with the one-use unit prefix %q", name, v, dev.UnitPrefix)
+			}
+			if readsOneUse(v) {
+				t.Errorf("dev %s %q reads as a one-use unit name", name, v)
+			}
+			if name != "WitnessUnit" && name != "Slice" && (v == dev.WitnessUnit || v == slice) {
 				t.Errorf("dev %s %q equals the witness unit or the slice", name, v)
 			}
 		}
 		if want := strings.TrimSuffix(dev.LauncherUnit, ".service") + ".socket"; !strings.HasSuffix(dev.LauncherUnit, ".service") || dev.LauncherSocket != want {
 			t.Errorf("dev LauncherSocket = %q, LauncherUnit = %q: want the socket %q of the service", dev.LauncherSocket, dev.LauncherUnit, want)
+		}
+	})
+
+	t.Run("UnitPrefixIsTheDerivedOne", func(t *testing.T) {
+		if dev.UnitPrefix != production.UnitPrefix || dev.UnitPrefix != "ataniq-m2-" {
+			t.Errorf("dev UnitPrefix = %q, release = %q, want both ataniq-m2-", dev.UnitPrefix, production.UnitPrefix)
+		}
+		if dev.UnitPrefix == dev.SlicePrefix || strings.HasPrefix(dev.UnitPrefix, dev.SlicePrefix) || strings.HasPrefix(dev.SlicePrefix, dev.UnitPrefix) {
+			t.Errorf("dev UnitPrefix %q and SlicePrefix %q are equal or one is a prefix of the other", dev.UnitPrefix, dev.SlicePrefix)
+		}
+		if got := Current().UnitPrefix; got != dev.UnitPrefix {
+			t.Errorf("Current().UnitPrefix = %q, want %q", got, dev.UnitPrefix)
+		}
+	})
+
+	t.Run("DevSliceIsNoReleaseSlice", func(t *testing.T) {
+		if dev.SlicePrefix == production.SlicePrefix {
+			t.Fatalf("both layouts have the slice prefix %q", dev.SlicePrefix)
+		}
+		// After the release prefix the dev prefix goes on with "dev-", which
+		// is not hex, so no dev slice reads as a release slice.
+		for _, inst := range []string{strings.Repeat("0", 16), strings.Repeat("f", 16), "0123456789abcdef", "dddddddddddddddd", "deadbeefdeadbeef"} {
+			ds, err := dev.Slice(inst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ps, err := production.Slice(inst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ds == ps {
+				t.Errorf("both layouts name the slice %q", ds)
+			}
+			if rest, ok := strings.CutPrefix(ds, production.SlicePrefix); ok {
+				if _, err := production.Slice(strings.TrimSuffix(rest, ".slice")); err == nil {
+					t.Errorf("the dev slice %q reads as a release slice", ds)
+				}
+			}
+			if strings.HasPrefix(ps, dev.SlicePrefix) {
+				t.Errorf("the release slice %q starts with the dev slice prefix %q", ps, dev.SlicePrefix)
+			}
 		}
 	})
 

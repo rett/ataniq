@@ -3,8 +3,10 @@ package launcher
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
+	"strconv"
 
 	"golang.org/x/sys/unix"
 
@@ -17,6 +19,7 @@ import (
 //	holder/<stem>/              root, 0755: launch.record and peer (root, the
 //	                            holder's group, 0440), and ctl/
 //	holder/<stem>/ctl/          holder user, the daemon's group, 02750
+//	holder/<stem>/state/        holder user, the holder's group, 0700
 //	hook/<stem>/                holder user, the workload's group, 02750
 //
 // The four parents (the instance run folder, the instance, holder and hook)
@@ -162,7 +165,8 @@ func (lf *launchFolders) make(line []byte) (err error) {
 	defer func() {
 		if err != nil {
 			for _, parent := range made {
-				lf.removeIn(parent)
+				budget := removeBudget
+				lf.removeIn(parent, &budget)
 			}
 		}
 	}()
@@ -188,6 +192,11 @@ func (lf *launchFolders) make(line []byte) (err error) {
 		return fmt.Errorf("the control folder: %w", err)
 	}
 	ctl.Close()
+	state, err := lf.mkdirOwned(launch, holderStateFolderName, int(lf.proj.HolderUID), int(lf.proj.HolderGID), holderStateFolderMode)
+	if err != nil {
+		return fmt.Errorf("the holder's state folder: %w", err)
+	}
+	state.Close()
 	hook, err := lf.mkdirOwned(hookParent, lf.stem, int(lf.proj.HolderUID), int(lf.proj.WorkloadGID), hookFolderMode)
 	if err != nil {
 		return fmt.Errorf("the hook folder: %w", err)
@@ -202,15 +211,32 @@ func (lf *launchFolders) make(line []byte) (err error) {
 	return nil
 }
 
-// remove removes both folders of the launch below their parents, without
-// following a link and no deeper than the launcher made them. A folder that is
-// not there is no error.
+// removeBudget is the most operations (an unlink, an rmdir or a move) one
+// call of remove makes, over both folders. A tree that needs more is left
+// part removed, and the next call goes on from there: one retire never stalls
+// the server, which serves one request at a time. A test lowers it.
+var removeBudget = 1 << 16
+
+// errRemoveBudget is the error of remove when it spent removeBudget before
+// the launch's folders were gone. What it removed stays removed.
+var errRemoveBudget = errors.New("launcher: the launch folders are not all removed yet")
+
+// retirePrefix starts the name under which a removal moves a deep folder up
+// into the launch's stem folder.
+const retirePrefix = ".retire-"
+
+// remove removes both folders of the launch below their parents, at any
+// depth, without following a link and without writing anything outside the
+// two stem folders; the parents are never touched. A folder that is not there
+// is no error. It stops with errRemoveBudget once removeBudget is spent.
 func (lf *launchFolders) remove() error {
-	return errors.Join(lf.removeIn(holderFolderName), lf.removeIn(hookFolderName))
+	budget := removeBudget
+	return errors.Join(lf.removeIn(holderFolderName, &budget), lf.removeIn(hookFolderName, &budget))
 }
 
-// removeIn removes the launch's folder below one of the two parents.
-func (lf *launchFolders) removeIn(parent string) error {
+// removeIn removes the launch's folder below one of the two parents, spending
+// the budget.
+func (lf *launchFolders) removeIn(parent string, budget *int) error {
 	run, err := relOf(lf.cfg.Layout.InstanceRun)
 	if err != nil {
 		return err
@@ -220,56 +246,158 @@ func (lf *launchFolders) removeIn(parent string) error {
 		return err
 	}
 	defer d.Close()
-	rerr := removeBelow(int(d.Fd()), lf.stem, 0)
+	rerr := removeTree(int(d.Fd()), lf.stem, budget)
 	syncFile(d)
 	return rerr
 }
 
-// errTooDeep is returned by removeBelow for a folder deeper than the launcher
-// made: it is not the launcher's to remove.
-var errTooDeep = errors.New("launcher: a runtime folder is deeper than the launcher made it")
+// remover removes one stem folder and everything under it, holding at most
+// removeDepth folder descriptors open: the stem's and those of the folders it
+// enters, at most removeDepth-1 below it. A folder met at removeDepth below
+// the stem is not entered but moved up into the stem under a new name, and
+// the stem is walked again until it is empty. Each move raises a folder to
+// depth 1, so the work is linear in the entries.
+type remover struct {
+	stem   int  // the stem folder's descriptor
+	budget *int // the operations left
+	seq    int  // the number the next move tries first
+}
 
-// removeBelow removes the entry name of the folder dirfd and everything under
-// it with unlinkat, never following a link, and refuses to go deeper than
-// removeDepth.
-func removeBelow(dirfd int, name string, depth int) error {
-	fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+// spend takes one operation of the budget, or returns errRemoveBudget.
+func (r *remover) spend() error {
+	if *r.budget <= 0 {
+		return errRemoveBudget
+	}
+	*r.budget--
+	return nil
+}
+
+// openDirAt opens the folder name of dirfd, never following a link.
+func openDirAt(dirfd int, name string) (int, error) {
+	return unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+}
+
+// removeTree removes the entry name of the folder parent and everything under
+// it: a stem folder, or whatever stands in its place.
+func removeTree(parent int, name string, budget *int) error {
+	fd, err := openDirAt(parent, name)
 	switch {
 	case errors.Is(err, unix.ENOENT):
 		return nil
 	case errors.Is(err, unix.ENOTDIR), errors.Is(err, unix.ELOOP):
-		return unlinkOne(dirfd, name, 0)
+		if *budget <= 0 {
+			return errRemoveBudget
+		}
+		*budget--
+		return unlinkOne(parent, name, 0)
 	case err != nil:
 		return err
 	}
 	d := os.NewFile(uintptr(fd), name)
 	defer d.Close()
-	if depth >= removeDepth {
-		return errTooDeep
+	r := &remover{stem: fd, budget: budget}
+	for {
+		if _, err := d.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		names, err := d.Readdirnames(-1)
+		if err != nil {
+			return err
+		}
+		if len(names) == 0 {
+			break
+		}
+		if err := r.empty(fd, names, 0); err != nil {
+			return err
+		}
 	}
-	names, err := d.Readdirnames(-1)
-	if err != nil {
+	if err := r.spend(); err != nil {
 		return err
 	}
+	return unlinkOne(parent, name, unix.AT_REMOVEDIR)
+}
+
+// empty removes the entries names of the folder dirfd, which is depth below
+// the stem: a file or a link is unlinked, a folder is entered and removed, or
+// moved up into the stem when it is at removeDepth.
+func (r *remover) empty(dirfd int, names []string, depth int) error {
 	for _, n := range names {
 		var st unix.Stat_t
-		if err := unix.Fstatat(fd, n, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if err := unix.Fstatat(dirfd, n, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 			if errors.Is(err, unix.ENOENT) {
 				continue
 			}
 			return err
 		}
-		if st.Mode&unix.S_IFMT == unix.S_IFDIR {
-			if err := removeBelow(fd, n, depth+1); err != nil {
-				return err
+		var err error
+		switch {
+		case st.Mode&unix.S_IFMT != unix.S_IFDIR:
+			if err = r.spend(); err == nil {
+				err = unlinkOne(dirfd, n, 0)
 			}
-			continue
+		case depth+1 >= removeDepth:
+			err = r.moveUp(dirfd, n)
+		default:
+			err = r.removeDir(dirfd, n, depth+1)
 		}
-		if err := unlinkOne(fd, n, 0); err != nil {
+		if err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+// removeDir removes the folder name of dirfd, which is depth below the stem,
+// and everything under it.
+func (r *remover) removeDir(dirfd int, name string, depth int) error {
+	fd, err := openDirAt(dirfd, name)
+	switch {
+	case errors.Is(err, unix.ENOENT):
+		return nil
+	case errors.Is(err, unix.ENOTDIR), errors.Is(err, unix.ELOOP):
+		// No longer a folder: the entry itself goes.
+		if err := r.spend(); err != nil {
+			return err
+		}
+		return unlinkOne(dirfd, name, 0)
+	case err != nil:
+		return err
+	}
+	d := os.NewFile(uintptr(fd), name)
+	names, err := d.Readdirnames(-1)
+	if err == nil {
+		err = r.empty(fd, names, depth)
+	}
+	d.Close()
+	if err != nil {
+		return err
+	}
+	if err := r.spend(); err != nil {
+		return err
+	}
 	return unlinkOne(dirfd, name, unix.AT_REMOVEDIR)
+}
+
+// moveUp moves the entry name of dirfd into the stem folder, under the first
+// free name of retirePrefix and a number: RENAME_NOREPLACE never replaces an
+// entry that is there, which the next number then skips. An entry that is
+// gone is no error.
+func (r *remover) moveUp(dirfd int, name string) error {
+	if err := r.spend(); err != nil {
+		return err
+	}
+	for {
+		to := retirePrefix + strconv.Itoa(r.seq)
+		r.seq++
+		err := unix.Renameat2(dirfd, name, r.stem, to, unix.RENAME_NOREPLACE)
+		switch {
+		case err == nil, errors.Is(err, unix.ENOENT):
+			return nil
+		case errors.Is(err, unix.EEXIST):
+			continue
+		}
+		return err
+	}
 }
 
 func unlinkOne(dirfd int, name string, flags int) error {

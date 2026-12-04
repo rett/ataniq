@@ -47,6 +47,9 @@ type runOpts struct {
 	hold     bool     // the agent waits for a byte on descriptor 0 after READY
 	nonblock []int    // standard streams that are non-blocking when the probe starts (see modeNonblock)
 	rawEnv   []string // when set, the probe is executed with exactly these entries, after baseEnv's (see modeRawEnv)
+	// withRelease gives the inside probe a release pipe's read end, after the
+	// leaked descriptors, as --release-fd; the test holds the write end.
+	withRelease bool
 }
 
 // probeRun is a started probe.
@@ -58,6 +61,7 @@ type probeRun struct {
 	report *os.File
 	out    string // the file the agent writes
 	waited bool
+	relW   *os.File // the write end of the release pipe, when runOpts.withRelease
 }
 
 func baseEnv(mode string) []string { return []string{modeEnv + "=" + mode, "FOO=bar", "EMPTY="} }
@@ -71,7 +75,12 @@ func startInside(t *testing.T, o runOpts, specPath string, reportFD string) *pro
 	if o.hold {
 		hold = "1"
 	}
-	args := []string{"--spec", specPath, "--report-fd", reportFD, "--", exe, "agent", out, strconv.Itoa(o.exit), hold}
+	args := []string{"--spec", specPath, "--report-fd", reportFD}
+	if o.withRelease {
+		// The report pipe is 3, the leaked descriptors follow, then the release.
+		args = append(args, "--release-fd", strconv.Itoa(4+o.leak))
+	}
+	args = append(args, "--", exe, "agent", out, strconv.Itoa(o.exit), hold)
 	return start(t, o, args, out, true)
 }
 
@@ -110,6 +119,16 @@ func start(t *testing.T, o runOpts, args []string, out string, withReport bool) 
 		}
 		cmd.ExtraFiles = append(cmd.ExtraFiles, f)
 		closeAfter = append(closeAfter, f)
+	}
+	if o.withRelease {
+		rd, wr, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.relW = wr
+		cmd.ExtraFiles = append(cmd.ExtraFiles, rd)
+		closeAfter = append(closeAfter, rd)
+		t.Cleanup(func() { wr.Close() })
 	}
 	if slices.Contains(o.nonblock, 0) && o.tty == nil {
 		// A pipe, as a holder's own would be, and not /dev/null.

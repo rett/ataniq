@@ -46,6 +46,10 @@ type DeskListener struct {
 // Map is the desk principal map that the listener was built with.
 func (d *DeskListener) Map() DeskMap { return d.dm }
 
+// End ends the admitted connection with the ID id, as [ManagedServer.End]
+// does, and reports whether one was live.
+func (d *DeskListener) End(id ConnID) bool { return d.m.End(id) }
+
 // Counters returns what the listener's server counted; refused peers are in
 // RefusedUID and PeerErrors.
 func (d *DeskListener) Counters() CounterSnapshot { return d.m.s.counters.Snapshot() }
@@ -65,6 +69,10 @@ func (d *DeskListener) resolve(_ context.Context, c net.Conn) (Principal, error)
 	dc, ok := c.(*deskConn)
 	if !ok {
 		return Principal{}, errors.New("clientapi: the connection was not admitted as a desk")
+	}
+	e, mapped := d.dm.Lookup(dc.entry.UID)
+	if _, service := d.service[dc.entry.UID]; service || !mapped || e != dc.entry || e.UID == 0 {
+		return Principal{}, errors.New("clientapi: the desk proof does not match the principal map")
 	}
 	return Principal{Issuer: d.authority, ClientID: dc.entry.ClientID()}, nil
 }

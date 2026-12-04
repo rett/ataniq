@@ -22,6 +22,10 @@ const (
 	// under Layout.InstanceRun/<inst16>/.
 	holderFolderName = "holder"
 	hookFolderName   = "hook"
+	// holderStateFolderName is the holder's own state folder in a launch
+	// folder, beside ctl/. It is not stateFolderMode's folder, which is the
+	// launcher's own state.
+	holderStateFolderName = "state"
 )
 
 // BrokerSocketName is the name of the broker socket in Layout.LauncherSock.
@@ -39,6 +43,9 @@ const (
 	ctlFolderMode    = 0o2750
 	hookFolderMode   = 0o2750
 	ptySlaveMode     = 0o620
+	// holderStateFolderMode is the holder's state folder: its user and group
+	// only, no setgid.
+	holderStateFolderMode = 0o700
 )
 
 // The limits and timeouts.
@@ -54,7 +61,8 @@ const (
 	idleTimeout = 30 * time.Second
 	// frameTimeout bounds the rest of a frame once its first byte arrived.
 	frameTimeout = 5 * time.Second
-	// removeDepth is the deepest a retire goes below a launch folder.
+	// removeDepth is the most folders a retire holds open below a launch
+	// folder; a deeper one is moved up first.
 	removeDepth = 4
 )
 

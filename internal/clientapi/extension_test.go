@@ -195,7 +195,7 @@ func TestDecodeRequestExtParams(t *testing.T) {
 		"string":              {head + `"x.run","params":"{}"}`, "", "", CodeInvalidRequest},
 		"number":              {head + `"x.run","params":5}`, "", "", CodeInvalidRequest},
 		"repeated key":        {head + `"x.run","params":{"a":1,"a":2}}`, "", "", CodeInvalidRequest},
-		"repeated escaped":    {head + `"x.run","params":{"a":1,"a":2}}`, "", "", CodeInvalidRequest},
+		"repeated escaped":    {head + `"x.run","params":{"a":1,"\u0061":2}}`, "", "", CodeInvalidRequest},
 		"params twice":        {head + `"x.run","params":{},"params":{}}`, "", "", CodeInvalidRequest},
 		"hello ignores":       {head + `"hello","params":5}`, "hello", "", ""},
 		"status ignores":      {head + `"status","params":[1,1]}`, "status", "", ""},
@@ -204,6 +204,10 @@ func TestDecodeRequestExtParams(t *testing.T) {
 		"base like":           {head + `"approve"}`, "", "", CodeUnsupportedOperation},
 		"case differs":        {head + `"X.run"}`, "", "", CodeUnsupportedOperation},
 	} {
+		// An escaped case holds a real JSON escape, or it proves nothing.
+		if strings.Contains(name, "escaped") && !strings.Contains(tc.line, `\u00`) {
+			t.Fatalf("%s: the case holds no escape", name)
+		}
 		id, op, params, fail := decodeRequestExt([]byte(tc.line), set)
 		if tc.code != "" {
 			if fail == nil || fail.Code != tc.code || op != "" || params != nil {

@@ -26,6 +26,9 @@ const pinOption = `namespaces="` + Namespace + `"`
 // function accepts is one that `ssh-keygen -Y verify -f` accepts for the same
 // key and namespace. It returns the key and its OpenSSH fingerprint.
 func ParseSigners(pin []byte) (ed25519.PublicKey, string, error) {
+	if e := signedProfile(); e != nil {
+		return nil, "", e
+	}
 	if len(pin) > maxPinBytes {
 		return nil, "", invalid("signer pin: over %d bytes", maxPinBytes)
 	}
@@ -80,8 +83,13 @@ type Verified struct {
 // Verify checks sig, an SSHSIG armor in namespace Namespace, over the exact
 // bytes of file against the one key of pin, and only then decodes file. It
 // accepts what `ssh-keygen -Y sign -n ataniq.managed.activation.v1 -f KEY FILE`
-// writes. Every refusal is an *Error of reason invalid.
+// writes. Every refusal is an *Error of reason invalid. A dev launch build
+// verifies no signature (owner ruling Q2 (b)): there Verify and ParseSigners
+// refuse every call before they read anything.
 func Verify(file []byte, sig string, pin []byte) (Verified, error) {
+	if e := signedProfile(); e != nil {
+		return Verified{}, e
+	}
 	if len(file) > MaxRecordBytes {
 		return Verified{}, invalid("file: over %d bytes", MaxRecordBytes)
 	}

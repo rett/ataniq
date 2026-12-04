@@ -375,6 +375,31 @@ there and never decided (see
 slow one or one that speaks another protocol, it says so with the next step and
 keeps asking. See [the lead daemon guide](lead-daemon.md).
 
+### The dev launch band
+
+While the daemon runs in the dev launch mode (it then sends the `dev_launch`
+member in its `hello` and `status` results; a release daemon never does), row 0
+of every screen of `ataniq-console --daemon` is a band:
+
+```text
+DEV LAUNCH · waiver WORDS · expires T
+```
+
+WORDS are the waiver's eight words, and T is when it ends, in UTC in the
+waiver's own form (`2026-01-08T00:00:00Z`), the form of the daemon's log line
+and of `ataniqd status`. The band is bold black on amber, and white on red from
+24 hours before the waiver ends, after it (the line then ends `(expired)`), and
+when its words or its time cannot be read (`words unreadable`, `unknown`): the
+console draws the words only when they are eight words of 1 to 16 letters a-z.
+No key, paste, click or view closes it: the cockpit, its zoom, the
+single-column pages, the leads view, the approvals view, the pair-a-phone view
+and the attach console started from the leads view all draw below it, one row
+shorter, and a click lands on the same cell as without the band (a click on the
+band does nothing). A band once seen stays while the daemon cannot be read, so
+that an outage does not look like a release daemon; it goes when the daemon
+answers without the member. A malformed member is a bad answer: the view shows
+that state, never a view without the band. The `--managed` view has no band.
+
 ## The owner channel (tagged daemon only)
 
 The console client is the same in every build: it is not behind a build tag. With `--daemon DIR` it asks the daemon for `hello`
@@ -408,6 +433,36 @@ the stand-in, ran only part of it, or whether it needs a seated lead, see the
 daemon's section. The console's own part of the cases (hostile text in a
 card) is covered by the console's tests. If a request is interrupted, the
 daemon answers it request-invalid and the lead must ask again.
+
+## Managed desk
+
+The managed desk is a separate SSH login that opens `ataniq-desk` directly.
+Use a plain terminal for it, without a terminal multiplexer such as tmux.
+The broker owns the keyboard. A lead's renderer can draw only inside its
+output pane. Read the window indicator at the top, compare the short code
+above the pane with the one on the phone, and read the confirmation below
+the pane before pressing `y`. If the confirmation is too wide, enlarge
+the terminal.
+
+| Tier | What you can do on the selected row |
+| --- | --- |
+| View | Browse with `j` and `k`, toggle live output with `v`, request a window with `w` for a launched lead or one awaiting its first launch, or use the brake-stop with `b` when offered. |
+| Control | After the seat approves this connection's window request, the header shows `control window open` and its epoch (window number). The footer offers the actions allowed for that launch, including stop (`x`) or request start (`s`). Press `c` to close the window or withdraw its request, or `L` to lock the desk. Confirm either with `y`. |
+| Start-approved | A separate seat decision grants one start. Press `s` and confirm with `y` only for a trial lead you intend to start. After dev preflight the home can bind the launch and the holder and lead can start. Read the receipt and reconcile an uncertain result by its command ID. |
+
+A window expires after 30 minutes without an admitted operation that changed
+a lead, or after eight hours in total. Watching output does not extend it.
+If the parent socket drops while the terminal is still open, the broker
+closes the pane and reconnects as a viewer. It backs off while the daemon
+releases the old connection and exits after four refused parent opens.
+An SSH hangup ends the broker.
+Log in again as a viewer and request a fresh window for control. Losing the
+connection does not stop a running lead or replay a command. If the broker
+stays up, it can still show the command ID for a reply that was lost.
+
+Only the scratch machine's dev launch daemon serves this desk. The release
+daemon refuses `run --managed` with `managed-not-ready`.
+See the [desk guide](desk-control.md#using-the-managed-view).
 
 ## Lead control (scratch daemon only)
 
@@ -466,7 +521,10 @@ again. When a lead list read fails, its last rows stay visible as stale.
 Stale rows cannot be selected.
 
 The view lists the daemon's leads, one row each, with the daemon's `max_running`
-and how many leads count against it:
+and how many leads count against it. On a daemon in the dev launch mode every
+row starts with a `DEV` badge in the warning colour, and the head line says
+`DEV` and the first two of the waiver's words (see
+[the dev launch band](#the-dev-launch-band)):
 
 | Column | Meaning |
 | --- | --- |
