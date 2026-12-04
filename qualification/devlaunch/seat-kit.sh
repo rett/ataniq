@@ -287,7 +287,7 @@ steps() {
   cmd "printf '%s\\n' 'https://NAME' | install -o root -g root -m 0644 /dev/stdin $K_ORIGIN"
   step inputs lead "Add 'seat_gate_address $GATE', 'seat_origin https://NAME' and 'seat_pin HEX' to the configuration inputs, using the origin file's value and the fingerprint from gate-init. Use the saved daemon export and home pins."
   cmd "sh qualification/devlaunch/prepare.sh --write 'NEW_OUT' --inputs 'INPUTS' --daemon-export 'EXPORT' --home-pins 'PINS'"
-  step managed-config 'root, lead' "Install the new managed.json and seat-pins before the daemon's first start (configuration steps 12 and 13)."
+  step managed-config 'root, lead' "Install the new managed.json and seat-pins before starting or restarting the daemon (configuration steps 12 and 13)."
   cmd "install -o root -g root -m 0644 'NEW_OUT/managed.json' $L_MANAGED"
   cmd "install -o root -g root -m 0644 'NEW_OUT/seat-pins' $L_SEAT_PINS"
   step units 'root, lead' 'Install the three reviewed units and reload the unit files.'
@@ -295,10 +295,14 @@ steps() {
     cmd "install -o root -g root -m 0644 '$OUT/$unit' $K_UNITS/$unit"
   done
   cmd 'systemctl daemon-reload'
-  step daemon-units 'root, lead' "With the witness and home running and configuration steps through 16 complete, start the daemon units (step 17). Read the first-start line: seat gate: made the gate's identity, key fingerprint HEX; pin it on the seat. If the daemon already ran without seat_gate, restart it after installing the two files."
-  cmd "systemctl start $K_DESK_SOCKET $K_ADMIN_SOCKET $L_DAEMON_UNIT"
-  cmd "journalctl -b -u $L_DAEMON_UNIT"
-  step gate-pin 'root, lead' "Use the daemon's HEX from its journal. Compare the installed line with that journal line."
+  step daemon-units 'root, lead' "With the witness and home running and configuration steps through 16 complete, start the desk and admin sockets (step 17)."
+  cmd "systemctl start $K_DESK_SOCKET $K_ADMIN_SOCKET"
+  step daemon-process 'root, lead' "Choose the applicable command. Use start for the first run. Use restart if the daemon is already running with the old configuration."
+  cmd "systemctl start $L_DAEMON_UNIT"
+  cmd "systemctl restart $L_DAEMON_UNIT"
+  step gate-listener 'root, lead' "Read the current daemon invocation's journal. Continue only if it reports 'seat gate: listening on $GATE, key fingerprint HEX' for the configured address."
+  cmd "journalctl -b \"_SYSTEMD_INVOCATION_ID=\$(systemctl show --property=InvocationID --value $L_DAEMON_UNIT)\""
+  step gate-pin 'root, lead' "Use HEX from that listening line. Compare the installed pin with its fingerprint."
   cmd "printf '%s\\n' 'HEX' | install -o root -g root -m 0644 /dev/stdin $K_PIN"
   cmd "cat $K_PIN"
   step front-start 'root, lead' "Confirm the seat is stopped and restrict the front port to the owner's proxy. Start the front socket alone. Continue only if it is listening on port $FRONT."

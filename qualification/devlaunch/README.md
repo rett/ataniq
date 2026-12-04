@@ -330,13 +330,15 @@ only on the machine, including where the examples quote NAME or HEX.
    and `seat_pin` to the configuration kit's inputs. Use the identical origin
    and the fingerprint from `gate-init`. Render a fresh configuration and
    install its `managed.json` and `seat-pins` before the daemon's first
-   start. For a daemon already running without a configured gate, restart
-   it after installing the two files.
+   start or the restart of a daemon already running with the old configuration.
 3. **Pin the daemon on the seat.** Install `ataniq-dev-seat.service`,
    `ataniq-dev-seat-front.socket` and `ataniq-dev-seat-front.service` and
    reload systemd. With the witness and home running and the configuration
-   checks complete, the lead starts the daemon unit and its two sockets.
-   Read the gate's fingerprint in the daemon journal, write it to
+   checks complete, the lead starts the desk and admin sockets. Start the
+   daemon for its first run, or restart it to load the new configuration if
+   it was already running. In the current invocation's journal, find the
+   `seat gate: listening on` line for the configured address. Continue only
+   when that line appears. Write its fingerprint to
    `/etc/ataniq-devlaunch-seat/gate.pin` and compare it with the journal.
 4. **Check the route.** With the seat stopped, restrict access to the front
    port to the owner's reverse proxy. That proxy
