@@ -62,6 +62,7 @@ type controlFixture struct {
 	dialog           bool
 	count            int
 	omitWindowOps    bool
+	omitView         bool
 	// omitStatusOp stands for a root break-glass window: the daemon then
 	// offers neither window.status nor window.request on the row, and still
 	// offers the connection's close and lock.
@@ -235,6 +236,9 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	}
 	if f.omitWindowOps {
 		ops = []string{"view.open", "lead.brake-stop"}
+	}
+	if f.omitView {
+		ops = slices.DeleteFunc(ops, func(op string) bool { return op == viewwire.OpViewOpen })
 	}
 	if f.omitStatusOp {
 		ops = slices.DeleteFunc(ops, func(op string) bool { return op == "window.status" || op == "window.request" })
@@ -1067,8 +1071,45 @@ func TestDeskPublishesBeforeReceipt(t *testing.T) {
 		t.Fatal("missing brake command")
 	}
 	waitFor(t, "denial and consumed prompt before receipt", func() bool {
-		return !strings.Contains(f.line(3), "K7Q-4MZ") && !strings.Contains(f.line(testRows), "y confirm") && !strings.Contains(f.line(testRows-1), "Brake-stop")
+		return !strings.Contains(f.line(3), "K7Q-4MZ") && f.line(testRows) == "q quit" && !strings.Contains(f.line(testRows-1), "Brake-stop")
 	})
+}
+
+func TestDeskCancelDuringConfirmedReread(t *testing.T) {
+	f := newControlFixture(t)
+	f.ready()
+	f.key("b")
+	f.sees(testRows, "y confirm")
+	paused, resume := f.pauseReply(clientapi.OpWindowStatus)
+	defer resume()
+	before := f.requestIndex()
+	f.key("y")
+	select {
+	case <-paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pre-submit read did not reach status")
+	}
+	f.key("n")
+	f.sees(testRows, "b brake-stop")
+	resume()
+	f.sees(testRows-2, "Action cancelled")
+	f.checkOperations(before)
+}
+
+func TestDeskPostRequestViewPermissionRemoved(t *testing.T) {
+	f := newControlFixture(t)
+	f.ready()
+	f.key("v")
+	f.sees(4, paneText)
+	f.mu.Lock()
+	f.afterRequest = func() { f.omitView = true }
+	f.mu.Unlock()
+	f.key("w")
+	f.sees(3, "K7Q-4MZ")
+	if strings.Contains(f.line(4), paneText) || strings.Contains(f.line(2), "live output") {
+		t.Fatal("post-request read kept the pane after view permission was removed")
+	}
+	f.sees(testRows, "b brake-stop")
 }
 
 func TestDeskPostRequestDetachesPane(t *testing.T) {
