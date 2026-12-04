@@ -210,7 +210,8 @@ directory read. Over SSH the broker cannot observe when the client draws a frame
 After `y`, a cancellation read while the desk rechecks permission still
 cancels the command. Once the refreshed footer shows only `q quit`, the desk
 can send the command and wait for its receipt.
-When permission expires, the next paint dismisses the prompt. The first key
+When permission expires or the terminal shrinks below eight rows or 24 columns,
+the next paint dismisses the prompt. The first key
 from the ordinary footer acts on the operation it shows.
 The keyboard reader binds each key, including quit, to the screen the terminal had
 finished writing. When a new screen or prompt is painted, the desk discards

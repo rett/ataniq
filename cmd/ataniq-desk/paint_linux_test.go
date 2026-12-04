@@ -85,6 +85,47 @@ func TestDeskUnreadPromptDwell(t *testing.T) {
 	}
 }
 
+func TestDeskUndrawnPrompt(t *testing.T) {
+	for _, size := range []unix.Winsize{{Row: 7, Col: 80}, {Row: 8, Col: 23}} {
+		master, tty := openPty(t)
+		restore, err := makeRaw(tty)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer restore()
+		if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &size); err != nil {
+			t.Fatal(err)
+		}
+		var terminal deskTerminal
+		advance := fakePromptClock(&terminal)
+		terminal.keyboard(tty)
+		updates := make(chan *deskScreen)
+		sigs := make(chan os.Signal)
+		end := make(chan error)
+		done := make(chan error, 1)
+		go func() { done <- terminal.loop(tty, sigs, nil, updates, nil, end) }()
+		defer func() { close(end); <-done }()
+		prompt := lockScreen()
+		updates <- prompt
+		sigs <- syscall.SIGWINCH
+		terminal.mu.Lock()
+		installed := terminal.prompt.generation != nil
+		terminal.mu.Unlock()
+		liveBefore := prompt.promptLive()
+		advance(promptDwell)
+		if _, err := master.WriteString("n"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := terminal.readKey(terminal.painted.Load(), make([]byte, 256)); err != nil {
+			t.Fatal(err)
+		}
+		if installed || liveBefore {
+			t.Errorf("%dx%d: generation installed %v, prompt live before key %v, after %v",
+				size.Row, size.Col, installed, liveBefore, prompt.promptLive())
+		}
+	}
+}
+
 func TestDeskPaintDrainsPastSnapshot(t *testing.T) {
 	master, tty := openPty(t)
 	restore, err := makeRaw(tty)

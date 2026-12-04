@@ -263,8 +263,10 @@ type deskKey struct {
 	rows, cols int
 }
 
+func deskFrameFits(rows, cols int) bool { return rows >= 8 && cols >= 24 }
+
 func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
-	if rows < 8 || cols < 24 {
+	if !deskFrameFits(rows, cols) {
 		return deskgrid.Text([]byte("\x1b[2J"), 1, 1, min(cols, 9999), "terminal too small")
 	}
 	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
@@ -369,7 +371,7 @@ func (s *deskScreen) viewAt(now time.Time) deskView {
 }
 
 func (s *deskScreen) fits(rows, cols int) bool {
-	return rows >= 8 && cols >= 24 && len(s.confirm.Line()) <= min(cols, deskgrid.MaxCols)
+	return deskFrameFits(rows, cols) && len(s.confirm.Line()) <= min(cols, deskgrid.MaxCols)
 }
 
 var bindings = []struct {
@@ -422,9 +424,8 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	for {
 		rows, cols := termSize(out)
 		now := time.Now()
-		if s.promptLive() && !s.viewAt(now).Ops.has(s.confirm.Op) {
-			// The ordinary footer replaces the prompt in this paint. Release
-			// its generation so the worker accepts the first advertised key.
+		if s.promptLive() && (!deskFrameFits(rows, cols) || !s.viewAt(now).Ops.has(s.confirm.Op)) {
+			// This frame cannot show the prompt. Dismiss it at paint time.
 			s.generation.cancelled.Store(true)
 		}
 		var prompt inputPrompt
@@ -470,7 +471,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				s.generation.cancelled.Store(true)
 				key = 0 // this key cancels the prompt; it cannot open another
 			}
-			if rows >= 8 && cols >= 24 {
+			if deskFrameFits(rows, cols) {
 				select {
 				case actions <- deskKey{s, key, rows, cols}:
 				default:
