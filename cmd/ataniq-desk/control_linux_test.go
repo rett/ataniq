@@ -1420,6 +1420,46 @@ type recordedScreen struct {
 
 func (s *recordedScreen) Fd() uintptr { return s.tty.Fd() }
 
+func TestDeskSizeChangeBeforeVerifiedPaint(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newControlPeer(t)
+		w := f.worker()
+		w.press('b')
+		if w.screen.confirm.Op != clientapi.OpBrakeStop {
+			t.Fatal("missing brake-stop confirmation")
+		}
+		_, tty := openPty(t)
+		resizeDeskPTY(t, tty, testRows, testCols)
+		var terminal deskTerminal
+		terminal.keyboard(tty)
+		keys := make(chan keyMsg)
+		updates := make(chan *deskScreen)
+		end := make(chan error)
+		done := make(chan error, 1)
+		go func() { done <- terminal.loop(&recordedScreen{tty: tty}, nil, keys, updates, w.keys, end) }()
+		defer func() { close(end); <-done }()
+		updates <- w.screen
+		time.Sleep(promptDwell)
+		synctest.Wait()
+		before := f.requestIndex()
+		keys <- keyMsg{generation: terminal.painted.Load(), data: []byte("y")}
+		verified := <-w.updates
+		if verified.submitting == nil {
+			t.Fatal("worker did not reach the verified paint")
+		}
+		synctest.Wait()
+		// The verified screen is the next paint. With no input or resize
+		// notice, only its geometry sample can retire the earlier y.
+		resizeDeskPTY(t, tty, testRows, testCols+1)
+		updates <- verified
+		w.next()
+		f.checkOperations(before)
+		if !strings.Contains(w.screen.note, "Action cancelled") {
+			t.Fatalf("after verified paint: %q", w.screen.note)
+		}
+	})
+}
+
 // The window expires between two worker reads. Drive the terminal's clock
 // repaint and send the first key from its ordinary footer through dispatch.
 func TestDeskAdvertisedKeyAfterPromptExpiry(t *testing.T) {
