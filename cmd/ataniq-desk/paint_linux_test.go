@@ -249,34 +249,38 @@ func TestDeskResizeReadDuringInitialDwell(t *testing.T) {
 }
 
 func TestDeskCrossedQuitDuringUnfinishedPaint(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		d := newArmedDeskPTY(t)
-		quit := d.readAcrossResize(t, "q", 8, 100)
-		if quit.err != nil || string(quit.data) != "q" || quit.quitPrompt != d.prompt.generation {
-			t.Fatalf("crossed quit: %+v", quit)
-		}
-		// Keep a byte readable at every queue check, so the resize repaint
-		// exhausts its flush limit before the quit reaches dispatch.
-		reads := 0
-		d.terminal.queued = func() (int, error) { return 1, nil }
-		d.terminal.read = func(buf []byte) (int, error) {
-			reads++
-			buf[0] = 'y'
-			return 1, nil
-		}
-		d.sigs <- syscall.SIGWINCH
-		synctest.Wait()
-		if reads == 0 || d.terminal.painted.Load() != quit.generation {
-			t.Fatal("continuous input did not hold the repaint unfinished")
-		}
-		d.keys <- quit
-		synctest.Wait()
-		select {
-		case <-d.done:
-		default:
-			t.Fatal("the unfinished repaint discarded its prompt's quit")
-		}
-	})
+	for _, tc := range []struct{ name, key string }{{"q", "q"}, {"Ctrl-C", "\x03"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newArmedDeskPTY(t)
+				quit := d.readAcrossResize(t, tc.key, 8, 100)
+				if quit.err != nil || string(quit.data) != tc.key || quit.quitPrompt != d.prompt.generation {
+					t.Fatalf("crossed quit: %+v", quit)
+				}
+				// Keep a byte readable at every queue check, so the resize repaint
+				// exhausts its flush limit before the quit reaches dispatch.
+				reads := 0
+				d.terminal.queued = func() (int, error) { return 1, nil }
+				d.terminal.read = func(buf []byte) (int, error) {
+					reads++
+					buf[0] = 'y'
+					return 1, nil
+				}
+				d.sigs <- syscall.SIGWINCH
+				synctest.Wait()
+				if reads == 0 || d.terminal.painted.Load() != quit.generation {
+					t.Fatal("continuous input did not hold the repaint unfinished")
+				}
+				d.keys <- quit
+				synctest.Wait()
+				select {
+				case <-d.done:
+				default:
+					t.Fatal("the unfinished repaint discarded its prompt's quit")
+				}
+			})
+		})
+	}
 }
 
 func TestDeskPasteAcrossDroppedRead(t *testing.T) {
