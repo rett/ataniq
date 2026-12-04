@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"ataniq/internal/clientapi"
 )
@@ -145,6 +146,28 @@ func TestDeskReplacementOpeningRetiresRequest(t *testing.T) {
 		w.next()
 		if w.screen.requestID != "" || w.screen.can(clientapi.OpWindowClose) {
 			t.Fatal("retained a request superseded by a different opening on the same row")
+		}
+	})
+}
+
+func TestDeskDeferredDecisionAtCardDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", false)
+		w.press('s')
+		f.setWorld(deskWorld{"start", "refused"})
+		time.Sleep(time.Until(w.screen.card.Expires))
+		w.next()
+		w.next() // read the refusal after the original deadline
+		if w.screen.startCard != startID || w.observe().startCode || w.screen.can(clientapi.OpLeadStart) {
+			t.Fatal("deferred decision lost the pending identity or enabled the start")
+		}
+		f.setWorld(deskWorld{"open", "readable"})
+		f.mu.Lock()
+		f.approved = true
+		f.mu.Unlock()
+		w.next()
+		if !w.screen.can(clientapi.OpLeadStart) {
+			t.Fatal("could not reconcile the settled grant")
 		}
 	})
 }

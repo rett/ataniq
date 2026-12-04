@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/clientapi"
@@ -245,8 +246,12 @@ func TestDeskWindowBeforeRebind(t *testing.T) {
 	}
 	f.x.r.outcome("alpha", *first.Intent, leadregistry.OutcomeAbandoned, leadregistry.OutcomeReasonWindowClosed)
 	_, next := f.x.r.launch("alpha")
+	heldLaunch := f.launch
 	f.launch = "launch/" + string(deskLaunchOf(next.Epoch, next.ID))
 	st, _ := f.status()
+	if st.WindowLaunch == nil || *st.WindowLaunch != heldLaunch {
+		t.Errorf("status lost held launch %q: %+v", heldLaunch, st)
+	}
 	if st.Epoch != 0 || st.OpenedRequest != "" || st.ExpiresAt != nil {
 		t.Errorf("replacement inherited opening: %+v", st)
 	}
@@ -261,5 +266,50 @@ func TestDeskWindowBeforeRebind(t *testing.T) {
 		if slices.Contains(hello.Capabilities[f.target], op) {
 			t.Errorf("replacement offered %s", op)
 		}
+	}
+}
+
+func TestDeskStatusAcrossStartDecision(t *testing.T) {
+	f := newStartFixture(t)
+	w := &windowFixture{f.p, f.x, f.m, f.seat}
+	first := f.card()
+	f.approve(first)
+	f.clock.Advance(deskcontrol.DefaultStartRequestSpacing)
+	f.seat.clk.advance(deskcontrol.DefaultStartRequestSpacing)
+	second := f.card()
+	pending, _ := w.status()
+	if pending.WindowLaunch == nil || *pending.WindowLaunch != w.launch || pending.PendingID != second || pending.ApprovedCardID != first {
+		t.Fatalf("owned launch with older grant and newer card: %+v", pending)
+	}
+
+	// Read over the desk connection while the verified seat decision has
+	// claimed the card but its normal decider has yet to store the grant.
+	cards := f.seat.svc
+	cards.mu.Lock()
+	card := cards.cards[second]
+	decide := card.decider
+	card.decider = func(approve bool, d controlcard.Decision, at time.Time) error {
+		reply := w.ask("window.status", `{"v":1,"launch":""}`)
+		if reply.OK || reply.Error == nil || reply.Error.Code != clientapi.CodeForbidden {
+			t.Errorf("deciding status did not defer: %s (%+v)", reply.Result, reply.Error)
+		}
+		return decide(approve, d, at)
+	}
+	cards.mu.Unlock()
+	f.approve(second)
+	latest, _ := w.status()
+	if latest.ApprovedCardID != second || latest.PendingID != "" || latest.GrantExpiresAt == nil {
+		t.Fatalf("latest of two live approvals: %+v", latest)
+	}
+
+	// Replay the other read order: status sampled the pending card before
+	// the seat decided and now reads the grant from the settled store.
+	h := f.x.desk.h.(*deskOperations)
+	p := f.x.r.owner()
+	ref := deskcontrol.TargetRef{Target: deskcontrol.Target(w.target)}
+	now, wall := h.replyTime()
+	h.projectStartGrant(&pending, p, f.m.desk.State(p).Conn, ref, now, wall)
+	if pending.ApprovedCardID != second || pending.PendingID != "" || pending.ShortCode != "" || pending.PendingExpiresAt != nil {
+		t.Errorf("crossed reads retained pending evidence: %+v", pending)
 	}
 }

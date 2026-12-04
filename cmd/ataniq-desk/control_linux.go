@@ -227,7 +227,10 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 			}
 		}
 	}
-	if !s.card.Expires.IsZero() && !time.Now().Before(s.card.Expires) {
+	// A refused status can cover a decision claimed before card expiry.
+	// Keep its identity for reconciliation; unread status shows no code.
+	deferredStart := s.status.Outcome == readRefused && s.startCard != "" && s.card.ID == s.startCard
+	if !deferredStart && !s.card.Expires.IsZero() && !time.Now().Before(s.card.Expires) {
 		s.clearCard()
 	}
 	if s.startCard != "" && s.card.ID == "" && !s.status.approves(s.startCard, time.Now()) {

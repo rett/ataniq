@@ -301,7 +301,11 @@ row shows the locked header or suppresses the directory’s `L` action. A pendin
 row has a `pending_id`, `short_code` and `pending_expires_at`. Status projects
 the remaining lifetime of a pending window or start card in the same way.
 The desk refreshes the displayed card’s deadline when the pending ID and code
-match. The ID is empty after the decision. A root break-glass window has no seat request
+match. While the seat commits a start decision, status can temporarily return
+`forbidden`. The desk hides the code and retains the card ID for the next
+read, even if the card expires during that decision. Once approval is visible,
+the approved ID replaces the pending evidence for that card. A different,
+newer pending card can coexist with an older live grant. A root break-glass window has no seat request
 ID, so this broker's status operation is unavailable for that window.
 Root's break-glass window can allow a stop for at most 30 minutes. It
 cannot grant a start.
