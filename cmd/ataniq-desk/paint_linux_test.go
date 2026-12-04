@@ -414,16 +414,36 @@ func TestDeskPaintUnderContinuousInput(t *testing.T) {
 	sigs := make(chan os.Signal)
 	end := make(chan error)
 	done := make(chan error, 1)
-	go func() { done <- terminal.loop(tty, sigs, nil, updates, nil, end) }()
+	keys := make(chan keyMsg)
+	actions := make(chan deskKey, 1)
+	go func() { done <- terminal.loop(tty, sigs, keys, updates, actions, end) }()
 	defer func() { producing.Store(false); close(end); <-done }()
 	prompt := lockScreen()
 	updates <- prompt
 	sigs <- syscall.SIGWINCH
 	advanceAndArm(t, &terminal, advance)(promptDwell)
+	gen := terminal.painted.Load()
 	producing.Store(true)
+	incoming := lockScreen()
+	updates <- incoming
+	<-started
+	// The drain limit leaves one byte readable in the old generation.
+	key, err := terminal.readKey(gen, make([]byte, 1))
+	if err != nil || string(key) != "y" || gen != terminal.painted.Load() {
+		t.Fatalf("key before publication: %q, %v, generation %d (want %d)", key, err, terminal.painted.Load(), gen)
+	}
+	keys <- keyMsg{data: key, generation: gen}
+	sigs <- syscall.SIGWINCH // dispatch has finished
+	select {
+	case k := <-actions:
+		t.Errorf("unfinished paint dispatched key %q", k.key)
+	default:
+	}
+	if !incoming.generation.cancelled.Load() {
+		t.Error("unfinished paint retained the incoming confirmation")
+	}
 	verified := &deskScreen{submitting: make(chan struct{})}
 	updates <- verified
-	<-started
 	select {
 	case sigs <- syscall.SIGTERM:
 	case <-time.After(time.Second):
