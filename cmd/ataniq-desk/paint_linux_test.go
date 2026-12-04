@@ -192,8 +192,15 @@ func TestDeskFitToFitAcrossRead(t *testing.T) {
 func TestDeskRowsOnlyAcrossRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := newArmedDeskPTY(t)
-		if msg := d.readAcrossResize(t, "y", 9, 80); msg.err != nil || len(msg.data) != 0 {
+		msg := d.readAcrossResize(t, "y", 9, 80)
+		if msg.err != nil || len(msg.data) != 0 {
 			t.Fatalf("rows changed across read: key %q, error %v", msg.data, msg.err)
+		}
+		d.keys <- msg
+		synctest.Wait()
+		remaining, _, err := d.terminal.checkDwell()
+		if !d.prompt.promptLive() || d.terminal.prompt.generation != d.prompt.generation || remaining != promptDwell || err != nil {
+			t.Fatalf("rows-only refit: live %v, remaining %v, error %v", d.prompt.promptLive(), remaining, err)
 		}
 	})
 }
