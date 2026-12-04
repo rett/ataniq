@@ -332,7 +332,8 @@ the remaining lifetime of a pending window or start card in the same way.
 For window requests, `window.request` includes `remaining_ns`, and status
 includes `pending_remaining_ns` alongside the pending expiry. Both are
 nonnegative integer nanoseconds. The desk requires this elapsed evidence to
-track an unanswered request across a launch change. The comparison code
+track an unanswered request across a launch change. A matching status on the
+requested launch can shorten that lifetime even after the comparison code disappears. The comparison code
 still uses the wall expiry and requires a matching status.
 The desk refreshes the displayed card’s deadline when the pending ID and code
 match. While the seat commits a start decision, status can temporarily return

@@ -323,3 +323,34 @@ func TestDeskRequestRetirementClock(t *testing.T) {
 		t.Fatal("kept the expired request on launch B")
 	}
 }
+
+func TestDeskShorterDeadlineAfterCodeHidden(t *testing.T) {
+	f := newControlFixture(t)
+	f.ready()
+	f.mu.Lock()
+	f.replyWallOffset = -2 * time.Minute
+	f.mu.Unlock()
+	f.key("w")
+	f.sees(1, "request pending or unknown")
+	if code := f.line(3); code != "" {
+		t.Fatalf("wall-expired comparison code still visible: %q", code)
+	}
+
+	// A subsequent status on the original launch corrects the remaining
+	// lifetime to zero. Mark that reply in the frame before changing rows.
+	f.mu.Lock()
+	f.lateExpiry, f.dialog = true, true
+	f.mu.Unlock()
+	f.sees(testRows-2, "Waiting on a dialog")
+	f.mu.Lock()
+	f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("b", 32)}
+	f.pending, f.dialog = "", false
+	f.mu.Unlock()
+	waitFor(t, "replacement launch status", func() bool {
+		return !strings.Contains(f.line(testRows-2), "Waiting on a dialog")
+	})
+	footer := f.line(testRows)
+	if strings.Contains(footer, "c close window") || !strings.Contains(footer, "w request window") {
+		t.Fatalf("launch B after corrected deadline: %q", footer)
+	}
+}

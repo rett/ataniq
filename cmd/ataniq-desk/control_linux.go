@@ -37,6 +37,7 @@ type deskState struct {
 	// Earliest observed request or card deadline, retained after the code
 	// is cleared so a replacement launch cannot pin selection indefinitely.
 	requestExpires time.Time
+	requestCode    string // matches later status even after the display card is cleared
 
 	// opened is set when a status read showed requestID's window open on
 	// this connection: the request is then answered, not waiting for the
@@ -121,7 +122,7 @@ type deskRPC interface {
 // dropRequest forgets the window request the desk held.
 func (s *deskState) dropRequest() {
 	s.requestID, s.requestTarget, s.requestLaunch, s.opened = "", "", "", false
-	s.requestExpires = time.Time{}
+	s.requestCode, s.requestExpires = "", time.Time{}
 }
 
 func (s *deskState) clearCard() {
@@ -275,6 +276,11 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection, rec
 			if st.WindowLaunch != nil && *st.WindowLaunch == sel.Launch {
 				s.requestLaunch, s.opened = sel.Launch, true
 			}
+		case sel.Launch == s.requestLaunch && st.PendingID == s.requestID && st.ShortCode == s.requestCode && st.PendingRemaining != nil:
+			deadline := received.Add(*st.PendingRemaining)
+			if deadline.Before(s.requestExpires) {
+				s.requestExpires = deadline
+			}
 		case st.WindowLaunch != nil && *st.WindowLaunch != sel.Launch:
 			// The window still holds a different launch. Wait for its rebind or close.
 		case st.PendingID != s.requestID && (s.opened || sel.Launch == s.requestLaunch):
@@ -296,12 +302,6 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection, rec
 	}
 	if s.status.PendingID == s.card.ID && s.status.ShortCode == s.card.Code && s.status.PendingExpiresAt != nil {
 		s.card.Expires = *s.status.PendingExpiresAt
-		if s.card.ID == s.requestID && st.PendingRemaining != nil {
-			deadline := received.Add(*st.PendingRemaining)
-			if deadline.Before(s.requestExpires) {
-				s.requestExpires = deadline
-			}
-		}
 	}
 	if s.status.PendingID != s.card.ID {
 		if s.startCard != "" && s.status.approves(s.startCard, time.Now()) && epoch != 0 {
@@ -352,7 +352,8 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 		s.opened = false
 		// The projection controls code display. Only elapsed time retires a
 		// request on a replacement launch, even if the wall stepped in transit.
-		s.requestID, s.requestExpires = card.ID, received.Add(card.Remaining)
+		s.requestID, s.requestCode = card.ID, card.Code
+		s.requestExpires = received.Add(card.Remaining)
 		s.requestTarget, s.requestLaunch = sel.Target, sel.Launch
 	} else {
 		s.startCard, s.startTarget, s.startLaunch, s.startEpoch = card.ID, sel.Target, sel.Launch, sel.Epoch
