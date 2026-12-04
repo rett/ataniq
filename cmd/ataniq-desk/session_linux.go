@@ -72,6 +72,7 @@ type deskTerminal struct{ painted atomic.Uint64 }
 // the process; a read error (the terminal hung up) is the last message.
 func (t *deskTerminal) readKeys(ctx context.Context, f *os.File) <-chan keyMsg {
 	ch := make(chan keyMsg)
+	fd := int32(f.Fd())
 	go func() {
 		p := ansi.NewParser()
 		pasting := false
@@ -93,7 +94,7 @@ func (t *deskTerminal) readKeys(ctx context.Context, f *os.File) <-chan keyMsg {
 		buf := make([]byte, 256)
 		// Wait for input before sampling the screen. Sampling after Read
 		// could assign a newer paint if the reader was descheduled.
-		fds := []unix.PollFd{{Fd: int32(f.Fd()), Events: unix.POLLIN}}
+		fds := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}}
 		for {
 			_, err := unix.Poll(fds, -1)
 			if err == unix.EINTR {
