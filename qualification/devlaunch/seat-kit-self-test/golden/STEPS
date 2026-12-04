@@ -24,10 +24,14 @@ step daemon-units (root, lead): With the witness and home running and configurat
 step gate-pin (root, lead): Use the daemon's HEX from its journal. Compare the installed line with that journal line.
     $ printf '%s\n' 'HEX' | install -o root -g root -m 0644 /dev/stdin /etc/ataniq-devlaunch-seat/gate.pin
     $ cat /etc/ataniq-devlaunch-seat/gate.pin
-step seat-start (root, lead): First ensure only the owner's proxy can reach port 80. Start the seat and the front socket. Look for 'linking to the seat gate', 'decisions follow the guard' and 'serving on'. Expect ok from /healthz and 'seat gate: listening ... serving pairing, login and the control cards' from the daemon.
-    $ systemctl start ataniq-dev-seat.service ataniq-dev-seat-front.socket
+step front-start (root, lead): Confirm the seat is stopped and restrict the front port to the owner's proxy. Start the front socket alone. Continue only if it is listening on port 80.
+    $ systemctl start ataniq-dev-seat-front.socket
+    $ systemctl status ataniq-dev-seat-front.socket
+step front-access (owner): With the seat still stopped, check TCP connections to the scratch machine's port 80 from two hosts. The proxy must connect and a host outside the proxy must be unable to connect. Stop here if either check fails.
+step seat-start (root, lead): After both checks pass, start the seat. Look for 'linking to the seat gate', 'decisions follow the guard' and 'serving on'. Expect ok from /healthz. Check the daemon's journal for 'serving pairing, login and the control cards'.
+    $ systemctl start ataniq-dev-seat.service
     $ journalctl -b -u ataniq-dev-seat.service -u ataniq-dev-daemon.service
     $ curl --fail --unix-socket /run/ataniq-devlaunch-seat/http.sock 'http://127.0.0.1/healthz'
-step front-check (owner): Open 'https://NAME' on the phone. From another host outside the proxy, confirm that the scratch machine's port 80 does not answer.
+step front-check (owner): Open 'https://NAME' on the phone through the proxy.
 step pair (root, lead): Use an unrecorded terminal. The lead runs admin pair as root. The owner scans the QR and makes the passkey on the phone. Compare all eight words in order. Type yes only when the single credential shown is the one the owner's phone just made. Log only the outcome. Keep the code and QR out of every log.
     $ /usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin pair --config /etc/ataniq-devlaunch/managed.json

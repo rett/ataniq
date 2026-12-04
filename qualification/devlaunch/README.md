@@ -338,16 +338,19 @@ only on the machine, including where the examples quote NAME or HEX.
    checks complete, the lead starts the daemon unit and its two sockets.
    Read the gate's fingerprint in the daemon journal, write it to
    `/etc/ataniq-devlaunch-seat/gate.pin` and compare it with the journal.
-4. **Check the route.** Before the lead starts the seat and its front socket,
-   restrict access to the front port to the owner's reverse proxy. That proxy
+4. **Check the route.** With the seat stopped, restrict access to the front
+   port to the owner's reverse proxy. That proxy
    terminates TLS, preserves Host, Origin and Sec-Fetch-Site, and supplies the
    actual client as the last X-Forwarded-For entry. Allow a read timeout over
    30 seconds and disable buffering for `/api/watch` and `/api/watch/stream`.
    The front passes the TCP stream to the seat's Unix socket using
    `systemd-socket-proxyd`. Every name routed to that port reaches the seat.
-   Check the local `/healthz` response and the journal messages in `STEPS`.
-   The owner opens the origin on the phone and checks from another host
-   outside the proxy that the front port does not answer.
+   Start only the front socket and confirm it is listening on the chosen
+   port. While the seat is still stopped, the owner checks that the proxy
+   can make a TCP connection and a host outside the proxy cannot. Stop if
+   the bind or either access check fails. After both checks pass, the lead
+   starts the seat and checks the local `/healthz` and journal messages in
+   `STEPS`. The owner then opens the HTTPS origin on the phone.
 5. **Pair.** The lead runs `admin pair` as root in an unrecorded terminal.
    The owner scans its QR and makes the passkey on the phone. Log only the
    outcome. Keep the one-time code and QR out of every log. Compare all
