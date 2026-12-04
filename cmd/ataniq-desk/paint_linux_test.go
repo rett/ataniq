@@ -179,6 +179,36 @@ func TestDeskPromptGeometryAcrossRead(t *testing.T) {
 	}
 }
 
+func TestDeskPromptGeometryAtDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		rows, cols uint16
+	}{
+		{"rows", 9, 80},
+		{"columns", 8, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newArmedDeskPTY(t)
+				d.queue(t, "y")
+				msg := d.read()
+				if msg.err != nil || string(msg.data) != "y" {
+					t.Fatalf("armed read: %q, %v", msg.data, msg.err)
+				}
+				// Both sizes fit. Withhold SIGWINCH so only the dispatch
+				// sample can detect the change after the read.
+				resizeDeskPTY(t, d.output, tc.rows, tc.cols)
+				d.keys <- msg
+				synctest.Wait()
+				d.checkNoAction(t)
+				if d.prompt.promptLive() {
+					t.Error("dispatch kept the confirmation after a size mismatch")
+				}
+			})
+		})
+	}
+}
+
 func TestDeskPromptResizeRoundTrip(t *testing.T) {
 	for _, atDispatch := range []bool{false, true} {
 		name := "reader held"
@@ -649,6 +679,11 @@ func TestDeskPaintUnderContinuousInput(t *testing.T) {
 }
 
 func TestDeskRefittedConfirmationDwell(t *testing.T) {
+	t.Run("clipped to fit", func(t *testing.T) { testRefittedConfirmationDwell(t, 30) })
+	t.Run("fit to fit", func(t *testing.T) { testRefittedConfirmationDwell(t, 80) })
+}
+
+func testRefittedConfirmationDwell(t *testing.T, initialCols uint16) {
 	master, tty := openPty(t)
 	restore, err := makeRaw(tty)
 	if err != nil {
@@ -658,13 +693,13 @@ func TestDeskRefittedConfirmationDwell(t *testing.T) {
 	var terminal deskTerminal
 	advance := fakePromptClock(&terminal)
 	terminal.keyboard(tty)
-	prompt := testInputPrompt(t, tty, 30)
+	prompt := testInputPrompt(t, tty, initialCols)
 	if err := terminal.publishPaint(prompt); err != nil {
 		t.Fatal(err)
 	}
 	advanceAndArm(t, &terminal, advance)(promptDwell)
-	resizeDeskPTY(t, tty, 8, 80)
-	prompt.cols, prompt.fits = 80, true // the complete line becomes visible on this write
+	resizeDeskPTY(t, tty, 8, 100)
+	prompt.cols, prompt.fits = 100, true
 	if err := terminal.publishPaint(prompt); err != nil {
 		t.Fatal(err)
 	}
