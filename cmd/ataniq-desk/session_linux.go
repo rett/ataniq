@@ -78,6 +78,7 @@ type keyMsg struct {
 	generation uint64
 	data       []byte
 	err        error
+	quitPrompt *confirmationGeneration // prompt cancelled by this quit read
 }
 
 type deskTerminal struct {
@@ -159,29 +160,33 @@ func (t *deskTerminal) decode(buf []byte) []byte {
 	return nil
 }
 
-func (t *deskTerminal) readKey(gen uint64, buf []byte) ([]byte, error) {
+func (t *deskTerminal) readKey(gen uint64, buf []byte) keyMsg {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if gen != t.painted.Load() {
 		// The paint flushed the previous queue. Poll again before reading
 		// so the first fresh key belongs to the new generation.
-		return nil, unix.EAGAIN
+		return keyMsg{err: unix.EAGAIN}
 	}
 	// Sample before consuming the byte: descheduling after Read must not arm it.
 	readAt := t.now()
 	n, err := t.readInput(buf)
 	if err != nil {
-		return nil, err
+		return keyMsg{err: err}
 	}
 	key, err := t.promptKey(buf[:n])
+	msg := keyMsg{generation: gen, data: key, err: err}
+	if isQuit(key) {
+		msg.quitPrompt = t.prompt.generation
+	}
 	if !t.dwellUntil.IsZero() && !readAt.Before(t.dwellUntil) {
 		// The reader got the lock before the dwell timer. This read and
 		// everything still queued precede arming for confirmation.
 		if err := t.finishDwell(); err != nil {
-			return nil, err
+			return keyMsg{err: err}
 		}
 	}
-	return key, err
+	return msg
 }
 
 // Register a cancellation against the prompt that owned the bytes. Channel
@@ -288,7 +293,7 @@ func (t *deskTerminal) readKeys(ctx context.Context, f *os.File) <-chan keyMsg {
 	return t.pollKeys(ctx, unix.Poll, t.readKey)
 }
 
-func (t *deskTerminal) pollKeys(ctx context.Context, poll func([]unix.PollFd, int) (int, error), read func(uint64, []byte) ([]byte, error)) <-chan keyMsg {
+func (t *deskTerminal) pollKeys(ctx context.Context, poll func([]unix.PollFd, int) (int, error), read func(uint64, []byte) keyMsg) <-chan keyMsg {
 	ch := make(chan keyMsg)
 	go func() {
 		fds := []unix.PollFd{{Fd: t.fd, Events: unix.POLLIN}}
@@ -299,19 +304,19 @@ func (t *deskTerminal) pollKeys(ctx context.Context, poll func([]unix.PollFd, in
 			if err == unix.EINTR {
 				continue
 			}
-			var key []byte
+			msg := keyMsg{err: err}
 			if err == nil {
-				key, err = read(gen, buf)
-				if err == unix.EAGAIN {
+				msg = read(gen, buf)
+				if msg.err == unix.EAGAIN {
 					continue
 				}
 			}
 			select {
-			case ch <- keyMsg{generation: gen, data: key, err: err}:
+			case ch <- msg:
 			case <-ctx.Done():
 				return
 			}
-			if err != nil {
+			if msg.err != nil {
 				return
 			}
 		}
@@ -559,11 +564,15 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if k.err != nil {
 				return nil
 			}
-			if painted == nil || k.generation != t.painted.Load() {
+			if painted == nil {
 				continue
 			}
-			if isQuit(k.data) {
+			samePaint := k.generation == t.painted.Load()
+			if isQuit(k.data) && (samePaint || (k.quitPrompt != nil && k.quitPrompt == s.generation)) {
 				return nil
+			}
+			if !samePaint {
+				continue
 			}
 			key := byte(0)
 			if len(k.data) == 1 {
