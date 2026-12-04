@@ -70,10 +70,18 @@ type armedDeskPTY struct {
 	keys           chan keyMsg
 	sigs           chan os.Signal
 	actions        chan deskKey
+	done           chan struct{}
 	advance        func(time.Duration)
 }
 
 func newArmedDeskPTY(t *testing.T) *armedDeskPTY {
+	t.Helper()
+	d := newDeskPTY(t)
+	advanceAndArm(t, &d.terminal, d.advance)(promptDwell)
+	return d
+}
+
+func newDeskPTY(t *testing.T) *armedDeskPTY {
 	t.Helper()
 	master, input := openPty(t)
 	_, output := openPty(t)
@@ -90,17 +98,16 @@ func newArmedDeskPTY(t *testing.T) *armedDeskPTY {
 	d.terminal.keyboard(input)
 	updates := make(chan *deskScreen)
 	end := make(chan error)
-	done := make(chan error, 1)
-	go func() { done <- d.terminal.loop(output, d.sigs, d.keys, updates, d.actions, end) }()
-	t.Cleanup(func() {
-		close(end)
-		if err := <-done; err != nil {
+	d.done = make(chan struct{})
+	go func() {
+		defer close(d.done)
+		if err := d.terminal.loop(output, d.sigs, d.keys, updates, d.actions, end); err != nil {
 			t.Error(err)
 		}
-	})
+	}()
+	t.Cleanup(func() { close(end); <-d.done })
 	updates <- d.prompt
 	synctest.Wait()
-	advanceAndArm(t, &d.terminal, d.advance)(promptDwell)
 	return d
 }
 
@@ -185,8 +192,83 @@ func TestDeskFitToFitAcrossRead(t *testing.T) {
 func TestDeskRowsOnlyAcrossRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := newArmedDeskPTY(t)
-		if msg := d.readAcrossResize(t, "y", 9, 80); msg.err != nil || len(msg.data) != 0 {
+		msg := d.readAcrossResize(t, "y", 9, 80)
+		if msg.err != nil || len(msg.data) != 0 {
 			t.Fatalf("rows changed across read: key %q, error %v", msg.data, msg.err)
+		}
+		d.keys <- msg
+		synctest.Wait()
+		remaining, _, err := d.terminal.checkDwell()
+		if !d.prompt.promptLive() || d.terminal.prompt.generation != d.prompt.generation || remaining != promptDwell || err != nil {
+			t.Fatalf("rows-only refit: live %v, remaining %v, error %v", d.prompt.promptLive(), remaining, err)
+		}
+	})
+}
+
+func TestDeskResizeReadDuringInitialDwell(t *testing.T) {
+	for _, key := range []string{"n", "q"} {
+		t.Run(key, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newDeskPTY(t)
+				d.advance(promptDwell - time.Millisecond)
+				msg := d.readAcrossResize(t, key, 8, 100)
+				if msg.err != nil || len(msg.data) != 0 || !d.prompt.promptLive() {
+					t.Fatalf("initial dwell: key %q, error %v, live %v", msg.data, msg.err, d.prompt.promptLive())
+				}
+				d.keys <- msg
+				synctest.Wait()
+				p := d.terminal.prompt
+				remaining, _, err := d.terminal.checkDwell()
+				if p.generation != d.prompt.generation || p.cols != 100 || p.resize == 0 ||
+					!d.prompt.promptLive() || d.terminal.cancellable || remaining != promptDwell || err != nil {
+					t.Fatalf("refit during initial dwell: prompt %+v, remaining %v, error %v", p, remaining, err)
+				}
+			})
+		})
+	}
+	t.Run("clipped quit", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			d := newDeskPTY(t)
+			msg := d.readAcrossResize(t, "q", 8, 30)
+			if msg.err != nil || len(msg.data) != 0 || d.prompt.promptLive() {
+				t.Fatalf("clipped during initial dwell: key %q, error %v, live %v", msg.data, msg.err, d.prompt.promptLive())
+			}
+			d.keys <- msg
+			synctest.Wait()
+			if d.terminal.prompt.generation != nil {
+				t.Fatal("clipped quit left the cancelled prompt painted")
+			}
+		})
+	})
+}
+
+func TestDeskCrossedQuitDuringUnfinishedPaint(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newArmedDeskPTY(t)
+		quit := d.readAcrossResize(t, "q", 8, 100)
+		if quit.err != nil || string(quit.data) != "q" || quit.quitPrompt != d.prompt.generation {
+			t.Fatalf("crossed quit: %+v", quit)
+		}
+		// Keep a byte readable at every queue check, so the resize repaint
+		// exhausts its flush limit before the quit reaches dispatch.
+		reads := 0
+		d.terminal.queued = func() (int, error) { return 1, nil }
+		d.terminal.read = func(buf []byte) (int, error) {
+			reads++
+			buf[0] = 'y'
+			return 1, nil
+		}
+		d.sigs <- syscall.SIGWINCH
+		synctest.Wait()
+		if reads == 0 || d.terminal.painted.Load() != quit.generation {
+			t.Fatal("continuous input did not hold the repaint unfinished")
+		}
+		d.keys <- quit
+		synctest.Wait()
+		select {
+		case <-d.done:
+		default:
+			t.Fatal("the unfinished repaint discarded its prompt's quit")
 		}
 	})
 }

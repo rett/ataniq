@@ -1151,6 +1151,13 @@ func testDeskCancelDuringConfirmedReread(t *testing.T, event string) {
 	})
 	f.checkOperations(before)
 	f.sees(testRows-2, "Action cancelled")
+	if event == "resize notice" {
+		f.key("b")
+		f.sees(testRows, "y confirm")
+		f.key("y")
+		waitFor(t, "fresh brake-stop after resize", func() bool { return len(f.effects()) != 0 })
+		f.checkOperations(before, clientapi.OpBrakeStop)
+	}
 }
 
 func TestDeskCancellationBeforeKeyboardDelivery(t *testing.T) {
@@ -1254,6 +1261,7 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 		}
 	}
 	var held keyMsg
+	var flushCancelled chan bool
 	if queuedCancel {
 		holdRead.Store(true)
 		f.key("n")
@@ -1261,6 +1269,23 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 		case <-readWaiting: // poll saw the cancellation; only publishPaint can consume it
 		case <-time.After(time.Second):
 			t.Fatal("missing queued cancellation")
+		}
+		if at == "queued after resize" {
+			// The reader and the verified write are both held. Observe the
+			// flush before the worker can cancel on the revision mismatch.
+			owner, queued := terminal.prompt.generation, terminal.queued
+			if n, err := queued(); err != nil || n != 1 || owner == nil || owner.cancelled.Load() {
+				t.Fatalf("before verified flush: %d bytes, error %v, prompt %v", n, err, owner)
+			}
+			flushCancelled = make(chan bool, 1)
+			terminal.queued = func() (int, error) {
+				n, err := queued()
+				if err == nil && n == 0 {
+					flushCancelled <- terminal.prompt.generation == owner && owner.cancelled.Load()
+					terminal.queued = queued
+				}
+				return n, err
+			}
 		}
 	} else {
 		held = readKey("n")
@@ -1274,6 +1299,14 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	})
 	f.checkOperations(before)
 	if at == "queued after resize" {
+		select {
+		case cancelled := <-flushCancelled:
+			if !cancelled {
+				t.Fatal("verified flush consumed n without cancelling its prompt")
+			}
+		default:
+			t.Fatal("verified flush did not consume the queued n")
+		}
 		if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: testRows, Col: testCols}); err != nil {
 			t.Fatal(err)
 		}
@@ -1386,6 +1419,83 @@ type recordedScreen struct {
 }
 
 func (s *recordedScreen) Fd() uintptr { return s.tty.Fd() }
+
+func TestDeskResizeAtVerifiedPaint(t *testing.T) {
+	for _, event := range []string{"size before paint", "notice during flush", "size across flush read"} {
+		t.Run(event, func(t *testing.T) { testDeskResizeAtVerifiedPaint(t, event) })
+	}
+}
+
+func testDeskResizeAtVerifiedPaint(t *testing.T, event string) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newControlPeer(t)
+		w := f.worker()
+		w.press('b')
+		if w.screen.confirm.Op != clientapi.OpBrakeStop {
+			t.Fatal("missing brake-stop confirmation")
+		}
+		master, tty := openPty(t)
+		restore, err := makeRaw(tty)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer restore()
+		resizeDeskPTY(t, tty, testRows, testCols)
+		var terminal deskTerminal
+		terminal.keyboard(tty)
+		keys := make(chan keyMsg)
+		updates := make(chan *deskScreen)
+		sigs := make(chan os.Signal, 1)
+		end := make(chan error)
+		done := make(chan error, 1)
+		go func() { done <- terminal.loop(&recordedScreen{tty: tty}, sigs, keys, updates, w.keys, end) }()
+		defer func() { close(end); <-done }()
+		updates <- w.screen
+		time.Sleep(promptDwell)
+		synctest.Wait()
+		before := f.requestIndex()
+		keys <- keyMsg{generation: terminal.painted.Load(), data: []byte("y")}
+		verified := <-w.updates
+		if verified.submitting == nil {
+			t.Fatal("worker did not reach the verified paint")
+		}
+		synctest.Wait()
+		switch event {
+		case "size before paint":
+			// With no input or resize notice, only the next paint's
+			// geometry sample can retire the earlier y.
+			resizeDeskPTY(t, tty, testRows, testCols+1)
+		case "notice during flush":
+			queued := terminal.queued
+			terminal.queued = func() (int, error) {
+				terminal.queued = queued
+				sigs <- syscall.SIGWINCH
+				return queued()
+			}
+		case "size across flush read":
+			// A crossed y between fitting sizes leaves its prompt live.
+			// Only the revision observed by this read can retire the old y.
+			if _, err := master.WriteString("y"); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := unix.Poll([]unix.PollFd{{Fd: terminal.fd, Events: unix.POLLIN}}, 1000); n != 1 || err != nil {
+				t.Fatalf("queued y: poll returned %d, %v", n, err)
+			}
+			read := terminal.read
+			terminal.read = func(buf []byte) (int, error) {
+				n, err := read(buf)
+				resizeDeskPTY(t, tty, testRows, testCols+1)
+				return n, err
+			}
+		}
+		updates <- verified
+		w.next()
+		f.checkOperations(before)
+		if !strings.Contains(w.screen.note, "Action cancelled") {
+			t.Fatalf("after verified paint: %q", w.screen.note)
+		}
+	})
+}
 
 // The window expires between two worker reads. Drive the terminal's clock
 // repaint and send the first key from its ordinary footer through dispatch.

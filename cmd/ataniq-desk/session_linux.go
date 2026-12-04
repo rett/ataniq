@@ -130,12 +130,14 @@ func (t *deskTerminal) readInput(buf []byte) ([]byte, int, error) {
 	afterMatch, afterFit := p.sampleOutput()
 	if n > 0 && (!beforeMatch || !afterMatch) {
 		t.resize.Add(1)
-		// Drop the crossed y. Keep its prompt for a fresh dwell only if
-		// it fit at both samples. Other input still cancels its owner.
-		if !p.fits || !beforeFit || !afterFit || len(key) != 1 || key[0] != 'y' {
+		// Clipping dismisses the prompt even during its initial dwell.
+		// While it still fits, cancellation starts only after that dwell.
+		initialDwell := !t.dwellUntil.IsZero() && !t.cancellable
+		yes := len(key) == 1 && key[0] == 'y'
+		if !p.fits || !beforeFit || !afterFit || (!initialDwell && !yes) {
 			p.generation.cancelled.Store(true)
 		}
-		if !isQuit(key) {
+		if initialDwell || !isQuit(key) {
 			return nil, 0, nil
 		}
 	}
@@ -629,11 +631,14 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if k.err != nil {
 				return nil
 			}
+			if isQuit(k.data) && k.quitPrompt != nil && k.quitPrompt == s.generation {
+				return nil
+			}
 			if painted == nil {
 				continue
 			}
 			samePaint := k.generation == t.painted.Load()
-			if isQuit(k.data) && (samePaint || (k.quitPrompt != nil && k.quitPrompt == s.generation)) {
+			if isQuit(k.data) && samePaint {
 				return nil
 			}
 			if !samePaint || (prompt.generation != nil && prompt.resize != t.resize.Load()) {

@@ -207,8 +207,10 @@ print in those prompts (up to 128 ASCII letters, digits, dots, slashes,
 underscores or hyphens). A confirmation must fit completely and its operation must still be available.
 Wait at least 600 ms after the prompt appears before typing. The broker starts
 that interval on its monotonic clock after it finishes writing the prompt and
-flushing input. During the interval it silently drops keys, including `y` and
-quit. Before arming the prompt it also discards input still queued at the terminal. Afterward, `y` confirms and any other key cancels, even during a
+flushing input. While the prompt fits, the desk silently drops all keys during
+this initial wait, including quit and keys read across a resize. Before arming
+the prompt it also discards input still queued at the terminal.
+Afterward, `y` confirms and any other key cancels, even during a
 directory read. Over SSH the broker cannot observe when the client draws a frame.
 The broker samples the output size before and after each key read. If either
 sample differs from the painted size, it drops that `y`. If the full operation
