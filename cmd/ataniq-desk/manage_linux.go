@@ -100,14 +100,27 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 		s.view = nil
 	}
 	defer endView()
+	// Every read reconciles the output stream against its previous binding
+	// before the worker can publish the new row.
+	readOnce := func(read context.Context) error {
+		old := s.selection()
+		err := s.refresh(read, c)
+		now := s.selection()
+		if old.Target != now.Target || old.Launch != now.Launch || !s.can(viewwire.OpViewOpen) {
+			endView()
+		}
+		if err != nil {
+			return errors.Join(errReadFailed, err)
+		}
+		return nil
+	}
 	// A confirmation's pre-submit read can supply the first refusal too.
 	// Retry only the reads, starting with hello on this authenticated parent.
 	refresh := func(err error) error {
-		old := s.selection()
 		read, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		if err == nil {
-			err = s.refresh(read, c)
+			err = readOnce(read)
 		}
 		const maxRetries = 2
 		for retries := 0; errors.Is(err, errStaleDirectory) && retries < maxRetries; retries++ {
@@ -116,11 +129,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			if !publish(read, updates, &deskScreen{deskState: deskState{note: s.note}, waiting: "refreshing directory"}) {
 				return read.Err()
 			}
-			err = s.refresh(read, c)
-		}
-		now := s.selection()
-		if old.Target != now.Target || old.Launch != now.Launch || !s.can(viewwire.OpViewOpen) {
-			endView()
+			err = readOnce(read)
 		}
 		return err
 	}
@@ -153,6 +162,9 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {
+		if !s.promptLive() {
+			s.confirm = desk.Confirmation{}
+		}
 		shown := s
 		if !publish(ctx, updates, &shown) {
 			return nil
@@ -170,12 +182,32 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			if k.screen != &shown {
 				continue
 			}
-			if s.confirm.Op != "" {
+			if s.promptLive() {
 				prompt := s.confirm
 				s.confirm = desk.Confirmation{}
-				if k.key == 'y' && shown.fits(k.rows, k.cols) {
+				if k.key == 'y' && s.can(prompt.Op) && shown.fits(k.rows, k.cols) {
 					call, cancel := context.WithTimeout(ctx, 50*time.Second)
-					err := s.submit(call, c, prompt, outcome)
+					err := readOnce(call)
+					if err == nil {
+						if !shown.generation.cancelled.Load() && s.canSubmit(prompt) {
+							verified := s
+							verified.submitting = true
+							if !publish(call, updates, &verified) {
+								cancel()
+								return call.Err()
+							}
+							if shown.generation.cancelled.Load() {
+								cancel()
+								continue
+							}
+							err = s.submit(call, c, prompt, outcome)
+							if err == nil && prompt.Op == clientapi.OpWindowClose {
+								err = readOnce(call)
+							}
+						} else {
+							s.note = "Selection or permission changed. Action cancelled."
+						}
+					}
 					cancel()
 
 					if e := recoverCall(err); e != nil {
@@ -185,17 +217,10 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 				continue
 			}
 			if k.key == 'j' || k.key == 'k' {
-				if !s.viewAt(time.Now()).Select {
+				if !s.moveSelection(k.key) {
 					continue
 				}
 				endView()
-				s.forgetSelection()
-				if k.key == 'j' {
-					s.index = (s.index + 1) % len(s.rows)
-				} else {
-					s.index = (s.index - 1 + len(s.rows)) % len(s.rows)
-				}
-				s.note = ""
 				if err := refresh(nil); err != nil {
 					return refreshError(err)
 				}
@@ -220,10 +245,12 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 					}
 				case clientapi.OpWindowRequest, clientapi.OpStartRequest:
 					err = s.request(call, c, b.op)
-				default:
-					if revocation(b.op) || confirmable(s.selection()) {
-						s.confirm = desk.Confirmation{Selection: s.selection(), Op: b.op}
+					if err == nil {
+						err = readOnce(call)
 					}
+				default:
+					s.generation = new(confirmationGeneration)
+					s.confirm = desk.Confirmation{Selection: s.selection(), Op: b.op}
 				}
 				cancel()
 				if e := recoverCall(err); e != nil {

@@ -23,7 +23,7 @@ func TestDeskViewTuples(t *testing.T) {
 	ops := []string{viewwire.OpViewOpen, clientapi.OpWindowRequest, clientapi.OpStartRequest, clientapi.OpLeadStart, clientapi.OpLeadStop, clientapi.OpBrakeStop, clientapi.OpWindowClose, clientapi.OpDeskLock}
 	const letters = "vwsSxbcL"
 	status := clientapi.DeskWindowStatus{Target: a.Target, Launch: a.Launch}
-	empty := viewInput{Selected: a, Read: statusRead{status, readOK}, Now: now}
+	empty := viewInput{Confirmable: true, Selected: a, Read: statusRead{status, readOK}, Now: now}
 	held := empty
 	held.RequestID, held.RequestRow = "window", a
 	pending := held
@@ -31,9 +31,13 @@ func TestDeskViewTuples(t *testing.T) {
 	pending.Card = clientapi.DeskCard{ID: "window", Code: "K7Q-4MZ", Expires: later}
 	opened := held
 	opened.Opened = true
+	opened.Read.WindowLaunch = &a.Launch
 	opened.Read.Epoch, opened.Read.OpenedRequest, opened.Read.ExpiresAt = 7, "window", &later
 	approved := opened
+	approved.Read.ApprovedCardID, approved.Read.GrantExpiresAt = "start", &later
 	approved.StartID, approved.StartRow, approved.StartEpoch = "start", a, 7
+	grantExpired := approved
+	grantExpired.Read.GrantExpiresAt = &now
 	start := approved
 	start.Card = clientapi.DeskCard{ID: "start", Code: "R2D-9XK", Expires: later}
 	start.Read.PendingID, start.Read.ShortCode = start.Card.ID, start.Card.Code
@@ -50,12 +54,16 @@ func TestDeskViewTuples(t *testing.T) {
 		{"waiting for read", held, "vbcL", headerUnresolved, false, false},
 		{"seat deciding", pending, "vbcL", headerPending, true, false},
 		{"window open", opened, "vsxbcL", headerOpen, false, true},
+		{"grant deadline", grantExpired, "vxbcL", headerOpen, false, false},
 		{"start approved", approved, "vSxbcL", headerOpen, false, false},
 		{"start pending", start, "vxbcL", headerOpen, true, false},
 	}
 	add := func(name string, in viewInput, keys string, h headerKind, code, nav bool) {
 		cases = append(cases, example{name, in, keys, h, code, nav})
 	}
+	pendingOnly := opened
+	pendingOnly.Read.PendingID = "start"
+	add("status pending after local start card expiry", pendingOnly, "vxbcL", headerOpen, false, false)
 	expired := pending
 	expired.Now = later
 	add("expired pending card", expired, "vbcL", headerUnresolved, false, false)
@@ -136,7 +144,8 @@ func TestDeskViewTuples(t *testing.T) {
 				if in.Waiting {
 					header = headerWaiting
 				}
-				if in.Locked {
+				locked := in.Read.Locked && c.header != headerUnavailable
+				if locked {
 					header, code = headerLocked, false
 				}
 				if got.Header != header || got.Code != code || got.Select != (in.Rows >= 2 && c.navigate) || (got.Epoch != 0) != (header == headerOpen) || (header == headerOpen && got.Epoch != 7) {
@@ -149,7 +158,7 @@ func TestDeskViewTuples(t *testing.T) {
 						offer = slices.Contains(in.DirectoryOps, op)
 					}
 					want := offer && strings.IndexByte(c.keys, key) >= 0
-					if in.Locked && strings.IndexByte("wsSxL", key) >= 0 {
+					if locked && strings.IndexByte("wsSxL", key) >= 0 {
 						want = false
 					}
 					if count < 0 && (key == 'x' || key == 'b') {
@@ -167,7 +176,7 @@ func TestDeskViewTuples(t *testing.T) {
 							for _, mask := range masks {
 								for dir := range 4 {
 									in := c.in
-									in.Locked, in.Waiting, in.Rows = locked, waiting, rows
+									in.Read.Locked, in.Waiting, in.Rows = locked, waiting, rows
 									if count >= 0 {
 										in.DirectoryCount, in.Read.Coordinators = &count, &count
 									}
@@ -187,6 +196,11 @@ func TestDeskViewTuples(t *testing.T) {
 									}
 
 									check(in, count)
+									if count >= 0 && in.Read.Outcome == readOK {
+										different := count + 1
+										in.DirectoryCount = &different
+										check(in, -1)
+									}
 								}
 							}
 						}
@@ -213,8 +227,12 @@ func TestDeskViewEvidenceTuples(t *testing.T) {
 	check := func(in viewInput) {
 		t.Helper()
 		v := deriveView(in)
+		read := in.Selected.Target != "" && in.Read.Target == in.Selected.Target && in.Read.Launch == in.Selected.Launch && in.Read.Outcome == readOK && slices.Contains(in.RowOps, clientapi.OpWindowStatus)
+		if read && in.Read.PendingID != "" && v.Select {
+			t.Fatal("selection moved while status still reports a pending card")
+		}
 		if v.Code || v.Ops.Start || v.Ops.Stop || v.Ops.StartRequest || v.Ops.Request {
-			if in.Locked || in.Selected.Target == "" || in.Read.Target != in.Selected.Target || in.Read.Launch != in.Selected.Launch || in.Read.Outcome != readOK || !slices.Contains(in.RowOps, clientapi.OpWindowStatus) {
+			if in.Read.Locked || in.Selected.Target == "" || in.Read.Target != in.Selected.Target || in.Read.Launch != in.Selected.Launch || in.Read.Outcome != readOK || !slices.Contains(in.RowOps, clientapi.OpWindowStatus) {
 				t.Fatalf("trusted unrelated, unreadable or locked status: %+v -> %+v", in, v)
 			}
 		}
@@ -241,12 +259,12 @@ func TestDeskViewEvidenceTuples(t *testing.T) {
 						for _, card := range []string{"", "window", "start", "foreign"} {
 							for bits := range 256 {
 								st := clientapi.DeskWindowStatus{
-									Target: readRow.Target, Launch: readRow.Launch, OpenedRequest: opening,
-									PendingID: pending, Coordinators: &count, ShortCode: "K7Q-4MZ", ExpiresAt: &later,
+									Target: readRow.Target, Launch: readRow.Launch, ApprovedCardID: "start", GrantExpiresAt: &later, WindowLaunch: &a.Launch, OpenedRequest: opening,
+									Locked: bits&1 != 0, PendingID: pending, Coordinators: &count, ShortCode: "K7Q-4MZ", ExpiresAt: &later,
 								}
 								in := viewInput{
-									Selected: selected, RequestRow: a, StartRow: a, StartEpoch: 7, Rows: 2, RowOps: ops,
-									Read: statusRead{st, outcome}, Now: now, Locked: bits&1 != 0, Opened: bits&2 != 0,
+									Confirmable: true, Selected: selected, RequestRow: a, StartRow: a, StartEpoch: 7, Rows: 2, RowOps: ops,
+									Read: statusRead{st, outcome}, Now: now, Opened: bits&2 != 0,
 								}
 								if bits&4 != 0 {
 									in.RequestID = "window"

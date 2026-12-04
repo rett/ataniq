@@ -10,7 +10,7 @@ import (
 
 func TestDeskRequestAcrossLaunches(t *testing.T) {
 	for _, approved := range []bool{false, true} {
-		name := "denied"
+		name := "pending on original launch"
 		if approved {
 			name = "opened"
 		}
@@ -35,13 +35,39 @@ func TestDeskRequestAcrossLaunches(t *testing.T) {
 				}
 				launch := &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("b", 32)}
 				f.mu.Lock()
+				original := f.row.Launch
+				held := original.ID()
+				f.windowLaunch = &held
 				f.row.Launch = launch
 				if !approved {
-					f.pending = ""
+					f.pending = "" // the replacement row has no pending card
 				}
 				f.mu.Unlock()
 				w.next()
-				if approved {
+				if !approved {
+					if w.screen.requestID != windowID || !w.screen.can(clientapi.OpWindowClose) || w.screen.can(clientapi.OpWindowRequest) || w.observe().code {
+						t.Fatal("replacement launch lost the unresolved request or showed its code")
+					}
+					w.press('j')
+					if w.screen.row().Target != f.row.Target {
+						t.Fatal("replacement launch released selection")
+					}
+					f.mu.Lock()
+					f.row.Launch, f.pending = original, windowID
+					f.mu.Unlock()
+					w.next()
+					w.observe().check(t, "original launch returns", showsPending)
+					f.setWorld(deskWorld{"ended", "readable"})
+					w.next()
+				} else {
+					if w.screen.requestLaunch != original.ID() || !w.screen.can(clientapi.OpWindowClose) || w.screen.can(clientapi.OpLeadStop) {
+						t.Fatal("used or lost the window while it still held the original launch")
+					}
+					f.mu.Lock()
+					rebound := launch.ID()
+					f.windowLaunch = &rebound
+					f.mu.Unlock()
+					w.next()
 					if w.screen.requestLaunch != launch.ID() {
 						t.Error("opening did not rebind to the new launch")
 					}
@@ -59,4 +85,66 @@ func TestDeskRequestAcrossLaunches(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestDeskRebindNeedsHeldLaunch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", true)
+		held := w.screen.requestLaunch
+		f.mu.Lock()
+		f.omitHeldLaunch = true // older peer reports the connection-wide ID
+		f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("c", 32)}
+		f.mu.Unlock()
+		w.next()
+		if w.screen.requestLaunch != held || w.screen.can(clientapi.OpLeadStop) || !w.screen.can(clientapi.OpWindowClose) {
+			t.Fatal("opening ID alone rebound the desk")
+		}
+	})
+}
+
+func TestDeskStartNeedsItsOwnApproval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", true)
+		w.press('s')
+		f.mu.Lock()
+		f.approveOnStatus = true // A is approved between hello and status
+		f.mu.Unlock()
+		w.next()
+		if w.screen.startCard != startID || w.screen.can(clientapi.OpLeadStart) {
+			t.Error("approval between reads was lost or immediately actionable")
+		}
+		f.mu.Lock()
+		f.noRows = true
+		f.mu.Unlock()
+		w.next() // forget the approved card while its grant remains live
+		f.mu.Lock()
+		f.noRows = false
+		f.nextStartID = "cc-" + strings.Repeat("a", 32)
+		f.mu.Unlock()
+		w.next()
+		w.press('s')
+		if w.screen.startCard != f.nextStartID {
+			t.Fatal("missing second pending card")
+		}
+		f.mu.Lock()
+		f.pending = "" // deny B while hello still offers start for A
+		f.mu.Unlock()
+		w.next()
+		if w.screen.startCard != "" || w.screen.can(clientapi.OpLeadStart) {
+			t.Fatal("denied card inherited the first grant")
+		}
+	})
+}
+
+func TestDeskReplacementOpeningRetiresRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", true)
+		f.mu.Lock()
+		f.openingID = strings.Repeat("c", 32)
+		f.mu.Unlock()
+		w.next()
+		if w.screen.requestID != "" || w.screen.can(clientapi.OpWindowClose) {
+			t.Fatal("retained a request superseded by a different opening on the same row")
+		}
+	})
 }

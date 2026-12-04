@@ -16,6 +16,7 @@ import (
 	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadregistry"
 )
 
 func newFirstWindowFixture(t *testing.T) *windowFixture {
@@ -230,4 +231,35 @@ func init() {
 			t.Fatal("first start reached home without its decision")
 		}
 	})
+}
+
+// The registry can advance before the admitted start rebinds its window.
+func TestDeskWindowBeforeRebind(t *testing.T) {
+	f := newWindowFixture(t)
+	_, id := f.requestWindow()
+	f.approveWindow(id)
+	f.x.r.reg = f.m.reg
+	first, err := f.m.reg.Get(mrRole(t, "alpha"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.x.r.outcome("alpha", *first.Intent, leadregistry.OutcomeAbandoned, leadregistry.OutcomeReasonWindowClosed)
+	_, next := f.x.r.launch("alpha")
+	f.launch = "launch/" + string(deskLaunchOf(next.Epoch, next.ID))
+	st, _ := f.status()
+	if st.Epoch != 0 || st.OpenedRequest != "" || st.ExpiresAt != nil {
+		t.Errorf("replacement inherited opening: %+v", st)
+	}
+	peer := f.opsPeer
+	peer.target = ""
+	res := peer.ask("hello", "{}")
+	var hello clientapi.ManagedHelloResult
+	if !res.OK || json.Unmarshal(res.Result, &hello) != nil {
+		t.Fatal(res)
+	}
+	for _, op := range []string{clientapi.OpLeadStop, clientapi.OpStartRequest, clientapi.OpLeadStart} {
+		if slices.Contains(hello.Capabilities[f.target], op) {
+			t.Errorf("replacement offered %s", op)
+		}
+	}
 }

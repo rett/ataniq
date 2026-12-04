@@ -35,6 +35,11 @@ const (
 // The fixture begins after the authenticated greeting. The existing UID
 // cases cover the bytes before it. Both parent and child speak the v2 wire.
 type controlFixture struct {
+	pauseOp      string
+	paused       chan struct{}
+	resume       chan struct{}
+	afterRequest func()
+
 	t                *testing.T
 	master           *os.File
 	screen           *sink
@@ -51,6 +56,9 @@ type controlFixture struct {
 	epoch            uint64
 	pending          string
 	approved         bool
+	approveOnStatus  bool
+	nextStartID      string
+	grantLifetime    time.Duration
 	dialog           bool
 	count            int
 	omitWindowOps    bool
@@ -76,12 +84,15 @@ type controlFixture struct {
 	others []clientapi.DirectoryRow
 	// Extra leads have independent offers and status. By default a row
 	// reports the connection opening just as the daemon does.
-	otherOps    []string
-	otherClosed bool
+	otherOps       []string
+	otherClosed    bool
+	openingID      string // overrides the opening reported by status
+	omitHeldLaunch bool
+	windowLaunch   *string // window reference independent of the listing
 }
 
 func newControlPeer(t *testing.T) *controlFixture {
-	f := &controlFixture{t: t, count: 2, windowLifetime: time.Minute}
+	f := &controlFixture{t: t, count: 2, nextStartID: startID, grantLifetime: 5 * time.Minute, windowLifetime: time.Minute}
 	f.row = clientapi.DirectoryRow{DirectoryTarget: clientapi.DirectoryTarget{Authority: "test-home", ProjectID: "tools", LeadRole: "tools/lead", Generation: 1, BindingID: "binding"}, Launch: &clientapi.DirectoryLaunch{Epoch: 12, Intent: strings.Repeat("a", 32)}}
 	f.row.Target = f.row.DirectoryTarget.ID()
 	return f
@@ -168,6 +179,17 @@ func (f *controlFixture) dial() (net.Conn, error) {
 				return
 			}
 			result := f.result(r)
+			f.mu.Lock()
+			var resume chan struct{}
+			if r.Op == f.pauseOp {
+				resume = f.resume
+				close(f.paused)
+				f.pauseOp = ""
+			}
+			f.mu.Unlock()
+			if resume != nil {
+				<-resume
+			}
 			if _, ok := result.(dropConn); ok {
 				return
 			}
@@ -221,6 +243,9 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	if f.epoch != 0 {
 		ops = append(ops, "lead.stop", "lead.start-request")
 		opened = windowID
+		if f.openingID != "" {
+			opened = f.openingID
+		}
 	}
 	if f.approved {
 		ops = append(ops, "lead.start")
@@ -252,6 +277,9 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	case "view.open":
 		return map[string]any{"v": 1, "token": strings.Repeat("c", 32)}
 	case "window.status":
+		if f.approveOnStatus {
+			f.approveOnStatus, f.approved, f.pending = false, true, ""
+		}
 		if f.badStatus {
 			return map[string]any{"v": 1, "target": "another-target"}
 		}
@@ -277,11 +305,24 @@ func (f *controlFixture) result(r clientapi.Request) any {
 		}
 		status := map[string]any{"v": 1, "target": row.Target, "launch": launch, "window_epoch": epoch, "window_request_id": opened, "pending_id": pending, "dialog_waiting": f.dialog, "coordinator_count": f.count, "locked": f.locked}
 		if epoch != 0 {
+			if !f.omitHeldLaunch {
+				status["window_launch"] = launch
+				if f.windowLaunch != nil && row.Target == f.row.Target {
+					status["window_launch"] = *f.windowLaunch
+					if *f.windowLaunch != launch {
+						status["window_epoch"], status["window_request_id"] = 0, ""
+						return status
+					}
+				}
+			}
 			status["expires_at"] = time.Now().Add(f.windowLifetime)
+		}
+		if f.approved && epoch != 0 && row.Target == f.row.Target {
+			status["approved_card_id"], status["grant_expires_at"] = startID, time.Now().Add(f.grantLifetime)
 		}
 		if pending != "" {
 			code := "K7Q-4MZ"
-			if f.pending == startID {
+			if strings.HasPrefix(f.pending, "cc-") {
 				code = "R2D-9XK"
 			}
 			status["short_code"], status["pending_expires_at"] = code, time.Now().UTC().Add(time.Minute)
@@ -302,10 +343,13 @@ func (f *controlFixture) result(r clientapi.Request) any {
 		}
 		return receipt
 	case "window.request":
+		if f.afterRequest != nil {
+			f.afterRequest()
+		}
 		f.pending = windowID
 		return map[string]any{"request_id": f.pending, "short_code": "K7Q-4MZ", "expires_at": time.Now().UTC().Add(time.Minute)}
 	case "lead.start-request":
-		f.pending = startID
+		f.pending = f.nextStartID
 		return map[string]any{"card_id": f.pending, "short_code": "R2D-9XK", "expires_at": time.Now().UTC().Add(time.Minute)}
 	case "lead.brake-stop", "lead.stop", "lead.start":
 		cmd, err := clientapi.DecodeLeadCommand(r.Op, r.Params)
@@ -479,6 +523,9 @@ func (w *controlWorker) press(key byte) {
 		case w.screen = <-w.updates: // refresh raced the input
 		case w.keys <- deskKey{w.screen, key, testRows, testCols}:
 			w.next()
+			if w.screen.submitting {
+				w.next()
+			}
 			return
 		case <-time.After(5 * time.Second):
 			w.t.Fatal("worker did not read the key")
@@ -888,6 +935,10 @@ func TestDeskForbiddenCommandIsNotRetried(t *testing.T) {
 	w.press('b')
 	before := f.requestIndex()
 	w.keys <- deskKey{w.screen, 'y', testRows, testCols}
+	w.next()
+	if !w.screen.submitting || w.screen.confirm.Op != "" {
+		t.Fatal("missing consumed confirmation before submission")
+	}
 	select {
 	case screen := <-w.updates:
 		t.Fatalf("expected terminal diagnostic, got screen %q", screen.note)
@@ -989,4 +1040,101 @@ func TestDeskBrakeRequiresConsistentStatusCount(t *testing.T) {
 	if state.can(clientapi.OpBrakeStop) {
 		t.Fatal("used directory count when advertised status omitted its count")
 	}
+}
+
+// Pause one reply after the peer has received its request.
+func (f *controlFixture) pauseReply(op string) (<-chan struct{}, func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pauseOp, f.paused, f.resume = op, make(chan struct{}), make(chan struct{})
+	return f.paused, sync.OnceFunc(func() { close(f.resume) })
+}
+
+func TestDeskPublishesBeforeReceipt(t *testing.T) {
+	f := newControlFixture(t)
+	f.request()
+	f.key("b")
+	f.sees(testRows-1, "Brake-stop")
+	paused, resume := f.pauseReply(clientapi.OpBrakeStop)
+	defer resume()
+	f.mu.Lock()
+	f.pending = ""
+	f.mu.Unlock()
+	f.key("y")
+	select {
+	case <-paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing brake command")
+	}
+	waitFor(t, "denial and consumed prompt before receipt", func() bool {
+		return !strings.Contains(f.line(3), "K7Q-4MZ") && !strings.Contains(f.line(testRows), "y confirm") && !strings.Contains(f.line(testRows-1), "Brake-stop")
+	})
+}
+
+func TestDeskPostRequestDetachesPane(t *testing.T) {
+	f := newControlFixture(t)
+	f.ready()
+	f.key("v")
+	f.sees(4, paneText)
+	f.mu.Lock()
+	f.afterRequest = func() { f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("c", 32)} }
+	f.mu.Unlock()
+	f.key("w")
+	f.sees(1, "request pending or unknown")
+	if strings.Contains(f.line(4), paneText) || strings.Contains(f.line(2), "live output") {
+		t.Fatal("replacement launch painted the old pane")
+	}
+}
+
+func TestDeskCancelDuringRefresh(t *testing.T) {
+	f := newControlFixture(t)
+	f.ready()
+	f.key("b")
+	f.sees(testRows, "y confirm")
+	paused, resume := f.pauseReply(clientapi.OpHello)
+	defer resume()
+	select {
+	case <-paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("refresh did not pause")
+	}
+	f.key("n")
+	// Withhold the reply until the terminal itself has consumed the key.
+	waitFor(t, "cancel on the paused refresh", func() bool {
+		return !strings.Contains(f.line(testRows), "y confirm") && strings.Contains(f.line(testRows), "b brake-stop")
+	})
+	before := f.requestIndex()
+	resume()
+	waitFor(t, "refreshed status", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.requests) > before && f.requests[len(f.requests)-1].Op == clientapi.OpWindowStatus
+	})
+	painted := len(f.screen.String())
+	f.key("y")
+	waitFor(t, "repaint after y", func() bool { return len(f.screen.String()) > painted })
+	f.key("L")
+	f.sees(testRows-1, "Lock this desk?")
+	f.checkOperations(before)
+}
+
+func TestDeskPromptAtWindowDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "pending", false)
+		f.mu.Lock()
+		f.windowLifetime = time.Second
+		f.mu.Unlock()
+		f.approveWorkerWindow(w)
+		w.press('x')
+		if !strings.Contains(w.painted(), "y confirm") {
+			t.Fatal("missing live confirmation")
+		}
+		time.Sleep(time.Second)
+		if page := w.painted(); strings.Contains(page, "y confirm") || strings.Contains(page, "Stop tools/lead") {
+			t.Error("offered expired confirmation")
+		}
+		before := f.requestIndex()
+		w.press('y')
+		f.checkOperations(before)
+	})
 }

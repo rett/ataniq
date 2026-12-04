@@ -684,3 +684,23 @@ func TestDeskCloseAfterDenial(t *testing.T) {
 		})
 	}
 }
+
+func TestDeskLockAfterRowDisappears(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newControlPeer(t)
+		f.locked = true
+		w := f.worker()
+		checkLocked(t, w)
+		f.mu.Lock()
+		f.locked, f.noRows = false, true
+		f.mu.Unlock()
+		w.next()
+		if page := w.painted(); strings.Contains(page, "desk locked") || !strings.Contains(page, "L lock desk") {
+			t.Fatal("old row lock suppressed directory lock")
+		}
+		w.press('L')
+		w.press('y')
+		w.next() // reconnected viewer
+		checkRevocation(t, f, clientapi.OpDeskLock, "dir-0")
+	})
+}

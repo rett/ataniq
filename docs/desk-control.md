@@ -35,9 +35,11 @@ expires. So it does while the daemon still reports the request pending after
 the card ran out: the desk keeps the request, offers `c` and no second window
 request until a status read shows the request ended. With a readable row and
 an unresolved request, the header says `request pending or unknown` after the
-card expires. This read can be on any
-launch of the requested target. If the opening is still present on a new
-launch of that target, the desk remembers the new launch.
+card expires. Before the desk has observed the window open, only a read on the requested
+launch can settle its absence. A replacement launch keeps the request pinned
+and withdrawable. Its code returns if the original row again confirms it. If
+the window rebinds, the desk remembers the new launch. A different opening
+on the same row retires the superseded request.
 
 The desk derives what it shows and offers from its whole state in one place:
 the header, whether the comparison code is shown, which of `v`, `w`, `s`, `x`,
@@ -168,12 +170,18 @@ approving there. After raising either kind of card, the desk reads status again.
 It shows the code only when the selected target and launch report the same
 pending card ID and code within the card's lifetime.
 
-The daemon can report the connection's opening ID on every row. The desk shows
+The daemon reports the opening ID and epoch only on the exact launch the window holds.
+The directory can advance before the window rebinds. During that interval
+the desk keeps the close action and withholds window controls. The desk shows
 the open header and offers window controls only on the requested target and
 launch, while the opening has a future deadline. When the deadline arrives,
 `s` and `x` cease to act, even between status reads. A lock also withholds
 `w`, both uses of `s`, and `x`. The view-tier brake keeps its own rules.
-An approved start card pins selection until it is used or forgotten.
+Status names the latest live start grant for the exact window and row in
+`approved_card_id` and `grant_expires_at`. The desk retains a settled card only
+when that ID matches its own. Start confirmation also needs the current
+capability and a live grant deadline. An approved card pins selection until it
+is used or forgotten.
 
 | Key | Action |
 | --- | --- |
@@ -185,8 +193,15 @@ An approved start card pins selection until it is used or forgotten.
 | `y` | Submit the displayed confirmation. Another key cancels it. |
 | `q` | Leave the desk. |
 
-A confirmation must fit completely. The desk re-reads the selection, count,
-epoch and capabilities before submitting. A changed selection cancels a lead
+The desk offers start, stop and brake-stop confirmations only for roles it can
+print in those prompts (up to 128 ASCII letters, digits, dots, slashes,
+underscores or hyphens). A confirmation must fit completely and its operation must still be available.
+Any other key cancels that prompt immediately, even during a directory read.
+A `y` typed for an older screen cannot submit a later confirmation. The desk re-reads the selection, count,
+epoch and capabilities before submitting. It publishes the result of those
+reads and clears the confirmation before waiting for the receipt. Every read,
+including the one after a card request, closes a pane whose target, launch or
+view permission changed. A changed selection cancels a lead
 command. Close and lock apply to the connection and still require the daemon
 to offer the operation.
 If the daemon refuses a directory list because its target changed, the
@@ -271,7 +286,8 @@ checks. An older journal containing a malformed extended target fails to open.
 
 Read `window.status` on the selected target with `v: 1` and the full
 `launch` (empty for a first launch). Its version 1 reply echoes both row
-identifiers. An open seat-approved window carries `window_epoch`, its
+identifiers. For a target in the window, `window_launch` names the launch the
+window actually holds (empty for a first launch). A matching launch carries `window_epoch`, its
 opening `window_request_id` and `expires_at`. The daemon projects the
 remaining idle and absolute times onto the current wall clock and reports
 the earliest of those two times and the signed close. Approval and use must fall within both the elapsed
@@ -279,7 +295,8 @@ absolute limit and the closing time signed on the card. The daemon checks
 the window again before recording a fresh admission and checks the old
 window before committing a renewal. A clock step in
 either direction cannot extend the window. A closed window has epoch zero and an empty opening
-request ID. A locked desk reports `locked: true`. A pending card for the
+request ID. A locked desk reports `locked: true`. Only a readable status for the current
+row shows the locked header or suppresses the directory’s `L` action. A pending card for the
 row has a `pending_id`, `short_code` and `pending_expires_at`. Status projects
 the remaining lifetime of a pending window or start card in the same way.
 The desk refreshes the displayed card’s deadline when the pending ID and code

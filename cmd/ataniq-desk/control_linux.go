@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"ataniq/internal/clientapi"
@@ -18,20 +19,20 @@ import (
 // deskState lives for exactly one parent stream. The seat's opening request
 // must match one made on that stream before the window can be used.
 type deskState struct {
-	rows      []clientapi.DirectoryRow
-	index     int
-	caps      clientapi.TargetCapabilities
-	status    statusRead
-	locked    bool // last lock state reported on this connection
-	requestID string
-	card      clientapi.DeskCard
-	startCard string
-	confirm   desk.Confirmation
-	note      string
+	rows       []clientapi.DirectoryRow
+	index      int
+	caps       clientapi.TargetCapabilities
+	status     statusRead
+	requestID  string
+	card       clientapi.DeskCard
+	startCard  string
+	confirm    desk.Confirmation
+	generation *confirmationGeneration
+	note       string
 
 	// requestTarget and requestLaunch identify the held request after any
-	// observed rebind. A status read of that lead which shows the request neither pending nor
-	// open retires it.
+	// observed rebind. Until the opening is observed, only the requested
+	// launch can establish that the request ended.
 	requestTarget, requestLaunch string
 
 	// opened is set when a status read showed requestID's window open on
@@ -49,6 +50,14 @@ type deskState struct {
 	// connection's window request is live they stand in for a selection that
 	// a vanished row emptied, so the row finds its lead again when it returns.
 	lastTarget, lastLaunch string
+}
+
+// Screens derived from the same prompt share this cancellation flag. A new
+// prompt, even for the same command and selection, gets its own generation.
+type confirmationGeneration struct{ cancelled atomic.Bool }
+
+func (s deskState) promptLive() bool {
+	return s.confirm.Op != "" && s.generation != nil && !s.generation.cancelled.Load()
 }
 
 func (s deskState) row() clientapi.DirectoryRow {
@@ -82,13 +91,13 @@ func (s deskState) viewInput(now time.Time) viewInput {
 	}
 	return viewInput{
 		Selected:       selected,
+		Confirmable:    confirmable(row.LeadRole),
 		Rows:           len(s.rows),
 		StaleFirst:     row.Stale && row.Launch == nil,
 		RowOps:         s.caps[row.Target],
 		DirectoryOps:   s.caps[s.directoryTarget()],
 		DirectoryCount: row.Coordinators,
 		Read:           s.status,
-		Locked:         s.locked,
 		Now:            now,
 		RequestRow:     clientapi.WindowTarget{Target: s.requestTarget, Launch: s.requestLaunch},
 		RequestID:      s.requestID,
@@ -118,7 +127,25 @@ func (s *deskState) clearCard() {
 func (s *deskState) forgetSelection() {
 	s.status = statusRead{}
 	s.confirm = desk.Confirmation{}
-	s.clearCard()
+	if s.requestID == "" || s.card.ID != s.requestID {
+		s.clearCard()
+	}
+}
+
+// moveSelection handles j/k as one state transition, discarding the previous
+// row's facts before the worker reads the new row.
+func (s *deskState) moveSelection(key byte) bool {
+	if !s.viewAt(time.Now()).Select {
+		return false
+	}
+	s.forgetSelection()
+	if key == 'j' {
+		s.index = (s.index + 1) % len(s.rows)
+	} else {
+		s.index = (s.index - 1 + len(s.rows)) % len(s.rows)
+	}
+	s.note = ""
+	return true
 }
 
 // Only a forbidden directory.list signals that hello may have named a
@@ -203,11 +230,11 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	if !s.card.Expires.IsZero() && !time.Now().Before(s.card.Expires) {
 		s.clearCard()
 	}
-	if s.startCard != "" && s.card.ID == "" && !s.offered(clientapi.OpLeadStart) {
+	if s.startCard != "" && s.card.ID == "" && !s.status.approves(s.startCard, time.Now()) {
 		s.clearCard()
 	}
 	if prompt.Op != "" {
-		if s.canSubmit(prompt) {
+		if s.generation != nil && !s.generation.cancelled.Load() && s.canSubmit(prompt) {
 			s.confirm = prompt
 		} else {
 			s.confirm = desk.Confirmation{}
@@ -224,14 +251,17 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 		return err
 	}
 	s.status = statusRead{DeskWindowStatus: st, Outcome: readOK}
-	s.locked = st.Locked
 	// An unrelated read carries no decision about the held request. The
-	// daemon publishes its opening ID connection-wide, even on unrelated rows.
+	// held launch can lag the directory while a start is being rebound.
 	if s.requestID != "" && sel.Target == s.requestTarget {
 		switch {
 		case st.OpenedRequest == s.requestID:
-			s.requestLaunch, s.opened = sel.Launch, true
-		case st.PendingID != s.requestID:
+			if st.WindowLaunch != nil && *st.WindowLaunch == sel.Launch {
+				s.requestLaunch, s.opened = sel.Launch, true
+			}
+		case st.WindowLaunch != nil && *st.WindowLaunch != sel.Launch:
+			// The window still holds a different launch. Wait for its rebind or close.
+		case st.PendingID != s.requestID && (s.opened || sel.Launch == s.requestLaunch):
 			s.dropRequest()
 			s.clearCard()
 		}
@@ -252,7 +282,7 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 		s.card.Expires = *s.status.PendingExpiresAt
 	}
 	if s.status.PendingID != s.card.ID {
-		if s.startCard != "" && s.offered(clientapi.OpLeadStart) && epoch != 0 {
+		if s.startCard != "" && s.status.approves(s.startCard, time.Now()) && epoch != 0 {
 			s.card = clientapi.DeskCard{}
 		} else {
 			s.clearCard()
@@ -302,8 +332,7 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 	} else {
 		s.startCard, s.startTarget, s.startLaunch, s.startEpoch = card.ID, sel.Target, sel.Launch, sel.Epoch
 	}
-	// Confirm the card from the selected row before its code is painted.
-	return s.reread(ctx, c)
+	return nil
 }
 
 // A close or lock reduces access across the connection. A changed row or
@@ -323,22 +352,9 @@ func (s deskState) canSubmit(c desk.Confirmation) bool {
 // confirm.
 var errReadFailed = errors.New("read before the action failed")
 
-// reread is refresh for an action: a failure other than a superseded
-// directory, which the caller retries, is marked as a failed read.
-func (s *deskState) reread(ctx context.Context, c deskRPC) error {
-	err := s.refresh(ctx, c)
-	if err == nil || errors.Is(err, errStaleDirectory) {
-		return err
-	}
-	return errors.Join(errReadFailed, err)
-}
-
-// submit re-reads the facts and capabilities after explicit confirmation.
+// submit uses the worker's refreshed facts and checks time-sensitive permissions
+// again after the verified screen has been published.
 func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmation, outcome *string) error {
-	s.confirm = desk.Confirmation{}
-	if err := s.reread(ctx, c); err != nil {
-		return err
-	}
 	if !s.canSubmit(shown) {
 		s.note = "Selection or permission changed. Action cancelled."
 		return nil
@@ -375,6 +391,6 @@ func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmati
 }
 
 // Only directory identity words may be interpolated in a confirmation.
-func confirmable(s desk.Selection) bool {
-	return s.Role != "" && len(s.Role) <= 128 && strings.Trim(s.Role, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./_-") == ""
+func confirmable(role string) bool {
+	return role != "" && len(role) <= 128 && strings.Trim(role, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789./_-") == ""
 }

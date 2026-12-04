@@ -142,8 +142,9 @@ func bar(dst []byte, row, cols int, text string) []byte {
 // a superseded screen cannot act on a new selection or survive a reconnect.
 type deskScreen struct {
 	deskState
-	view    *View
-	waiting string
+	view       *View
+	waiting    string
+	submitting bool // refreshed screen while waiting for a confirmed command
 }
 type deskKey struct {
 	screen     *deskScreen
@@ -209,14 +210,17 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		}
 	}
 	out = bar(out, 3, cols, cardLine)
-	if info == "" && s.offered(clientapi.OpBrakeStop) && s.selection().Count < 0 {
+	if info == "" && v.NoteCountUnknown {
 		info = "Brake-stop unavailable: coordinator count unknown."
 	}
-	if s.status.DialogWaiting != nil && *s.status.DialogWaiting {
+	if v.NoteDialogWaiting {
 		info = "Waiting on a dialog nobody can answer here."
 	}
 	out = deskgrid.Text(out, rows-2, 1, cols, info)
-	line := s.confirm.Line()
+	line := ""
+	if s.promptLive() && v.Ops.has(s.confirm.Op) {
+		line = s.confirm.Line()
+	}
 	help := "q quit"
 	if v.Select {
 		help = "j/k select   " + help
@@ -237,6 +241,9 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		if len(hints) > 0 {
 			help += "   " + strings.Join(hints, "   ")
 		}
+	}
+	if s.submitting {
+		help = "q quit"
 	}
 	out = bar(out, rows-1, cols, line)
 	return bar(out, rows, cols, help)
@@ -292,7 +299,9 @@ func session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views
 	defer tick.Stop()
 	for {
 		rows, cols := termSize(d.stdout)
-		if _, err := d.stdout.Write(s.paint(rows, cols, time.Now())); err != nil {
+		now := time.Now()
+		displayedPrompt := s.promptLive() && s.viewAt(now).Ops.has(s.confirm.Op) && s.fits(rows, cols)
+		if _, err := d.stdout.Write(s.paint(rows, cols, now)); err != nil {
 			return nil
 		}
 		select {
@@ -308,10 +317,13 @@ func session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views
 			if len(k.data) == 1 {
 				key = k.data[0]
 			}
-			paintedInFull := s.fits(rows, cols)
 			rows, cols = termSize(d.stdout)
-			if key == 'y' && (!paintedInFull || !s.fits(rows, cols)) {
+			if key == 'y' && (!displayedPrompt || !s.fits(rows, cols)) {
 				key = 0
+			}
+			if s.promptLive() && key != 'y' {
+				s.generation.cancelled.Store(true)
+				key = 0 // this key cancels the prompt; it cannot open another
 			}
 			if rows >= 8 && cols >= 24 {
 				select {

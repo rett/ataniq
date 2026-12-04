@@ -24,9 +24,14 @@ type statusRead struct {
 	Outcome readOutcome
 }
 
+func (st statusRead) approves(id string, now time.Time) bool {
+	return st.Outcome == readOK && id != "" && st.ApprovedCardID == id && st.GrantExpiresAt != nil && now.Before(*st.GrantExpiresAt)
+}
+
 type viewInput struct {
 	Selected, RequestRow, StartRow clientapi.WindowTarget
 	RequestID, StartID             string
+	Confirmable                    bool // the selected role can appear in a lead command confirmation
 	StartEpoch                     uint64
 	Opened                         bool // this parent saw the held request open
 	Card                           clientapi.DeskCard
@@ -34,7 +39,7 @@ type viewInput struct {
 	RowOps, DirectoryOps           []string
 	Rows                           int
 	DirectoryCount                 *int
-	Waiting, Locked, StaleFirst    bool
+	Waiting, StaleFirst            bool
 	Now                            time.Time
 }
 
@@ -84,21 +89,21 @@ func (in viewInput) count() int {
 }
 
 func (in viewInput) ownEpoch() uint64 {
-	if in.readable() && in.match(in.RequestRow) == sameRow && in.RequestID != "" && in.Read.OpenedRequest == in.RequestID {
+	if in.readable() && in.match(in.RequestRow) == sameRow && in.RequestID != "" && in.Read.OpenedRequest == in.RequestID &&
+		in.Read.WindowLaunch != nil && *in.Read.WindowLaunch == in.Selected.Launch {
 		return in.Read.Epoch
 	}
 	return 0
 }
 
 // deriveView governs the header, comparison code, key offers and selection
-// at paint and dispatch time. The status epoch is connection-wide. Only
-// the requested row can use it, until the deadline the daemon reported.
+// at paint and dispatch time. Only the exact held launch can use an epoch.
 func deriveView(in viewInput) deskView {
 	st := in.Read
 	readable := in.readable()
 	held := in.RequestID != ""
 	epoch := in.ownEpoch()
-	locked := in.Locked || (readable && st.Locked)
+	locked := readable && st.Locked
 	usable := epoch != 0 && !in.Now.IsZero() && !locked && st.ExpiresAt != nil && in.Now.Before(*st.ExpiresAt)
 	pending := readable && st.PendingID != ""
 	cardHeld := in.Card.ID != ""
@@ -113,18 +118,20 @@ func deriveView(in viewInput) deskView {
 	countKnown := in.count() >= 0
 	offered := func(op string) bool { return slices.Contains(in.RowOps, op) }
 	v := deskView{
-		Code:   code,
-		Select: in.Rows >= 2 && !cardHeld && !startHeld && (!held || in.Opened || epoch != 0) && !pending,
+		Code:              code,
+		NoteCountUnknown:  offered(clientapi.OpBrakeStop) && !countKnown,
+		NoteDialogWaiting: readable && st.DialogWaiting != nil && *st.DialogWaiting,
+		Select:            in.Rows >= 2 && !cardHeld && !startHeld && (!held || in.Opened || epoch != 0) && !pending,
 		Ops: deskOps{
 			View:  launch && offered(viewwire.OpViewOpen),
-			Brake: launch && countKnown && offered(clientapi.OpBrakeStop),
+			Brake: in.Confirmable && launch && countKnown && offered(clientapi.OpBrakeStop),
 			Close: held && slices.Contains(in.DirectoryOps, clientapi.OpWindowClose),
 			Lock:  !locked && slices.Contains(in.DirectoryOps, clientapi.OpDeskLock),
 			Request: readable && !locked && st.Epoch == 0 && st.OpenedRequest == "" && !pending &&
 				!held && !cardHeld && !startHeld && !in.StaleFirst && offered(clientapi.OpWindowRequest),
 			StartRequest: usable && !pending && !cardHeld && !startHeld && offered(clientapi.OpStartRequest),
-			Start:        startHere && !pending && !cardHeld && offered(clientapi.OpLeadStart),
-			Stop:         usable && launch && countKnown && offered(clientapi.OpLeadStop),
+			Start:        in.Confirmable && startHere && st.approves(in.StartID, in.Now) && !pending && !cardHeld && offered(clientapi.OpLeadStart),
+			Stop:         in.Confirmable && usable && launch && countKnown && offered(clientapi.OpLeadStop),
 		},
 	}
 	switch {
@@ -190,9 +197,10 @@ const (
 
 // deskView is deriveView's answer.
 type deskView struct {
-	Header headerKind
-	Epoch  uint64 // of headerOpen
-	Code   bool   // the comparison code line is shown
-	Ops    deskOps
-	Select bool // j and k move the selection
+	NoteCountUnknown, NoteDialogWaiting bool
+	Header                              headerKind
+	Epoch                               uint64 // of headerOpen
+	Code                                bool   // the comparison code line is shown
+	Ops                                 deskOps
+	Select                              bool // j and k move the selection
 }

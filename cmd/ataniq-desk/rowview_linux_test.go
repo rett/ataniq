@@ -95,11 +95,11 @@ func TestDeskStatusEvidence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		_, w := deskStart(t, "open", true)
 		s := w.screen.deskState
-		s.locked = true // decoder refuses this inconsistent combination
+		s.status.Locked = true // decoder refuses this inconsistent combination
 		if v := s.viewAt(time.Now()); v.Ops.StartRequest || v.Ops.Stop {
 			t.Error("locked view offered a window control")
 		}
-		s.locked = false
+		s.status.Locked = false
 		s.index = 1 // selection changed while status and card still refer to A
 		if v := s.viewAt(time.Now()); v.Ops.StartRequest || v.Ops.Stop {
 			t.Error("accepted a status read for another selection")
@@ -191,7 +191,7 @@ func TestDeskViewInputFromSession(t *testing.T) {
 		row := clientapi.WindowTarget{Target: f.row.Target, Launch: f.row.Launch.ID()}
 		now := time.Now()
 		in := w.screen.viewInput(now)
-		if in.Now != now || in.Locked || in.Rows != 2 || in.Selected != row {
+		if in.Now != now || in.Read.Locked || in.Rows != 2 || in.Selected != row {
 			t.Fatalf("selection and clock: %+v", in)
 		}
 		if in.RequestRow != row || in.RequestID != windowID || !in.Opened || in.StartRow != row || in.StartID != startID || in.StartEpoch != 7 || in.Card.ID != startID {
@@ -259,5 +259,75 @@ func TestDeskBreakGlassOnRequestedRow(t *testing.T) {
 		w.press('b')
 		w.press('y')
 		f.checkOperations(before, clientapi.OpBrakeStop)
+	})
+}
+
+func TestDeskConfirmedStopRechecksPermission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", false)
+		w.press('x')
+		before := f.requestIndex()
+		f.mu.Lock()
+		f.windowLifetime = 0 // the reread keeps the same selection, count, card and epoch
+		f.mu.Unlock()
+		w.press('y')
+		f.checkOperations(before)
+		if !strings.Contains(w.screen.note, "cancelled") {
+			t.Fatal("expired permission did not cancel stop")
+		}
+	})
+}
+
+func TestDeskSupersededPromptKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", true)
+		w.press('x')
+		old := w.screen
+		w.press('n')
+		w.press('x')
+		before := f.requestIndex()
+		w.keys <- deskKey{old, 'y', testRows, testCols}
+		w.next()
+		if w.screen.confirm.Op != clientapi.OpLeadStop {
+			t.Fatal("stale key consumed the new confirmation")
+		}
+		f.checkOperations(before)
+	})
+}
+
+func TestDeskMoveForgetsPreviousRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", true)
+		for _, key := range []byte("jk") {
+			state := w.screen.deskState
+			if !state.moveSelection(key) || state.status.Outcome != notRead || state.row().Target != f.others[0].Target || state.requestID != windowID {
+				t.Fatalf("%c retained previous row evidence or lost the window", key)
+			}
+		}
+	})
+}
+
+func TestDeskOffersOnlyConfirmableLeadCommands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newControlPeer(t)
+		f.row.LeadRole = "tools/lead extra"
+		f.row.Target = f.row.DirectoryTarget.ID()
+		w := f.worker()
+		w.press('w')
+		f.approveWorkerWindow(w)
+		w.press('s') // request a card; this step does not interpolate a role
+		f.mu.Lock()
+		f.approved, f.pending = true, ""
+		f.mu.Unlock()
+		w.next()
+		for _, hint := range []string{"b brake-stop", "x stop", "s start"} {
+			if strings.Contains(w.painted(), hint) {
+				t.Errorf("footer offered %s for unconfirmable role", hint)
+			}
+			w.press(hint[0])
+			if w.screen.confirm.Op != "" {
+				t.Fatal("opened unrenderable confirmation")
+			}
+		}
 	})
 }

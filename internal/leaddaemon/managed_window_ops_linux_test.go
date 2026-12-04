@@ -428,6 +428,14 @@ func init() {
 			t.Fatalf("pending start = %+v", s)
 		}
 		f.approve(id)
+		reply := f.p.ask("window.status", `{"v":1,"launch":""}`)
+		var grant struct {
+			ID      string    `json:"approved_card_id"`
+			Expires time.Time `json:"grant_expires_at"`
+		}
+		if json.Unmarshal(reply.Result, &grant) != nil || grant.ID != id || !grant.Expires.Equal(cgStart.Add(startGrantLife)) {
+			t.Errorf("status lacks exact grant and expiry: %s", reply.Result)
+		}
 		if s := status(); s.PendingID != "" || s.ShortCode != "" || s.Epoch != f.epoch {
 			t.Fatalf("approved start = %+v", s)
 		}
