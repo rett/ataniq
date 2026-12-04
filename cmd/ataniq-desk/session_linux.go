@@ -54,13 +54,22 @@ func makeRaw(f *os.File) (func(), error) {
 	return func() { unix.IoctlSetTermios(fd, unix.TCSETS, old) }, nil
 }
 
-// termSize is the terminal's size, or 24 by 80 when it reports none.
-func termSize(f interface{ Fd() uintptr }) (rows, cols int) {
+// Use layout defaults for missing dimensions. A confirmation needs both
+// dimensions from the terminal at paint and dispatch.
+func termSize(f interface{ Fd() uintptr }) (rows, cols int, known bool) {
 	ws, err := unix.IoctlGetWinsize(int(f.Fd()), unix.TIOCGWINSZ)
-	if err != nil || ws.Row == 0 || ws.Col == 0 {
-		return 24, 80
+	if err != nil {
+		return 24, 80, false
 	}
-	return int(ws.Row), int(ws.Col)
+	rows, cols = int(ws.Row), int(ws.Col)
+	known = rows > 0 && cols > 0
+	if rows == 0 {
+		rows = 24
+	}
+	if cols == 0 {
+		cols = 80
+	}
+	return rows, cols, known
 }
 
 // keyMsg is one read of the keyboard, or the error that ended it.
@@ -461,9 +470,9 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
-		rows, cols := termSize(out)
+		rows, cols, known := termSize(out)
 		now := time.Now()
-		if s.promptLive() && (!deskFrameFits(rows, cols) || !s.viewAt(now).Ops.has(s.confirm.Op)) {
+		if s.promptLive() && (!known || !deskFrameFits(rows, cols) || !s.viewAt(now).Ops.has(s.confirm.Op)) {
 			// This frame cannot show the prompt. Dismiss it at paint time.
 			s.generation.cancelled.Store(true)
 		}
@@ -512,8 +521,8 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if len(k.data) == 1 {
 				key = k.data[0]
 			}
-			rows, cols = termSize(out)
-			if key == 'y' && (!prompt.fits || !s.fits(rows, cols)) {
+			rows, cols, known = termSize(out)
+			if key == 'y' && (!known || !prompt.fits || !s.fits(rows, cols)) {
 				key = 0
 			}
 			if s.promptLive() && key != 'y' {

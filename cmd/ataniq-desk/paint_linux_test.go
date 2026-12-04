@@ -197,7 +197,7 @@ func TestDeskVerifiedPaintAcknowledgement(t *testing.T) {
 }
 
 func TestDeskUndrawnPrompt(t *testing.T) {
-	for _, size := range []unix.Winsize{{Row: 7, Col: 80}, {Row: 8, Col: 23}} {
+	for _, size := range []unix.Winsize{{Row: 7, Col: 80}, {Row: 8, Col: 23}, {Row: 7}, {Col: 23}, {Row: 12}, {Col: 100}, {}} {
 		master, tty := openPty(t)
 		restore, err := makeRaw(tty)
 		if err != nil {
@@ -206,6 +206,17 @@ func TestDeskUndrawnPrompt(t *testing.T) {
 		defer restore()
 		if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &size); err != nil {
 			t.Fatal(err)
+		}
+		rows, cols, _ := termSize(tty)
+		wantRows, wantCols := int(size.Row), int(size.Col)
+		if wantRows == 0 {
+			wantRows = 24
+		}
+		if wantCols == 0 {
+			wantCols = 80
+		}
+		if rows != wantRows || cols != wantCols {
+			t.Errorf("reported %dx%d: layout %dx%d, want %dx%d", size.Row, size.Col, rows, cols, wantRows, wantCols)
 		}
 		var terminal deskTerminal
 		advance := fakePromptClock(&terminal)
@@ -228,7 +239,7 @@ func TestDeskUndrawnPrompt(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := terminal.readKey(terminal.painted.Load(), make([]byte, 256)); err != nil {
-			t.Fatal(err)
+			t.Errorf("%dx%d: ordinary key: %v", size.Row, size.Col, err)
 		}
 		if installed || liveBefore {
 			t.Errorf("%dx%d: generation installed %v, prompt live before key %v, after %v",

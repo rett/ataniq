@@ -1424,6 +1424,9 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 	for _, stale := range []string{"y", "n", "q"} {
 		t.Run(stale, func(t *testing.T) {
 			master, tty := openPty(t)
+			if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: testRows, Col: testCols}); err != nil {
+				t.Fatal(err)
+			}
 			restore, err := makeRaw(tty)
 			if err != nil {
 				t.Fatal(err)
