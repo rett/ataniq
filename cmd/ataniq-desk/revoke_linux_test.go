@@ -155,7 +155,7 @@ func init() {
 		}
 		defer r.Close()
 		defer keyboard.Close()
-		keys := readKeys(t.Context(), r)
+		keys := new(deskTerminal).readKeys(t.Context(), r)
 		for _, part := range []string{"\x1b[200~", "c", "y", "L", "y", "\x1b[201~"} {
 			if _, err := keyboard.WriteString(part); err != nil {
 				t.Fatal(err)

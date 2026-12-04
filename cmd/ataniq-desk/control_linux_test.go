@@ -567,7 +567,7 @@ func testPastedStop(t *testing.T) {
 	}
 	defer r.Close()
 	defer keyboard.Close()
-	keys := readKeys(t.Context(), r)
+	keys := new(deskTerminal).readKeys(t.Context(), r)
 	before := f.requestIndex()
 	for _, part := range []string{"\x1b[200~", "x", "y", "\x1b[201~"} {
 		if _, err := keyboard.WriteString(part); err != nil {
@@ -1137,4 +1137,64 @@ func TestDeskPromptAtWindowDeadline(t *testing.T) {
 		w.press('y')
 		f.checkOperations(before)
 	})
+}
+
+func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
+	master, out := openPty(t)
+	newSink(master)
+	input, keyboard, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	defer keyboard.Close()
+	var terminal deskTerminal
+	read := terminal.readKeys(t.Context(), input)
+	keys := make(chan keyMsg)
+	updates := make(chan *deskScreen)
+	actions := make(chan deskKey, 1)
+	sigs := make(chan os.Signal)
+	done := make(chan error, 1)
+	go func() { done <- terminal.loop(out, sigs, keys, updates, actions, nil) }()
+	defer func() { sigs <- syscall.SIGTERM; <-done }()
+	readKey := func(key string) keyMsg {
+		if _, err := keyboard.WriteString(key); err != nil {
+			t.Fatal(err)
+		}
+		k := <-read
+		if string(k.data) != key || k.err != nil {
+			t.Fatalf("keyboard read = %+v", k)
+		}
+		return k
+	}
+	for _, key := range []string{"y", "n"} {
+		updates <- &deskScreen{}
+		sigs <- syscall.SIGWINCH // the ordinary screen has been written
+		earlier := readKey(key)
+		prompt := &deskScreen{}
+		prompt.caps = clientapi.TargetCapabilities{"directory": {clientapi.OpDirectoryList, clientapi.OpDeskLock}}
+		prompt.confirm.Op = clientapi.OpDeskLock
+		prompt.generation = new(confirmationGeneration)
+		updates <- prompt
+		keys <- earlier // dispatch after the new prompt's write
+		sigs <- syscall.SIGWINCH
+		select {
+		case action := <-actions:
+			t.Errorf("earlier %q reached the new prompt as %q", key, action.key)
+		default:
+		}
+		if !prompt.promptLive() {
+			t.Errorf("earlier %q cancelled the new prompt", key)
+		}
+		keys <- readKey("y")
+		sigs <- syscall.SIGWINCH
+		select {
+		case action := <-actions:
+			if action.key != 'y' || action.screen != prompt {
+				t.Errorf("fresh confirmation = %+v", action)
+			}
+		default:
+			t.Error("missing fresh confirmation")
+		}
+	}
 }
