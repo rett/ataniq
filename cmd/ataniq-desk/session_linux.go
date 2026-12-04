@@ -92,8 +92,9 @@ type deskTerminal struct {
 	pasting     bool
 	mouseBytes  int
 	prompt      inputPrompt
-	dwellUntil  time.Time // nonzero until the arming flush completes
-	cancellable bool      // stays true across refits after the initial dwell
+	dwellUntil  time.Time               // nonzero until the arming flush completes
+	cancellable bool                    // stays true across refits after the initial dwell
+	drainedQuit *confirmationGeneration // owner of a decoded quit consumed by a flush
 }
 
 type inputPrompt struct {
@@ -236,7 +237,9 @@ func (t *deskTerminal) drainInput() error {
 		if err != nil {
 			return err
 		}
-		t.promptKey(buf[:n])
+		if key, _ := t.promptKey(buf[:n]); isQuit(key) {
+			t.drainedQuit = t.prompt.generation
+		}
 		batches++
 	}
 	return nil
@@ -256,16 +259,21 @@ func (t *deskTerminal) finishDwell() error {
 }
 
 // Arm an idle prompt at its deadline even when no key wakes the reader.
-func (t *deskTerminal) checkDwell() (time.Duration, error) {
+func (t *deskTerminal) checkDwell() (time.Duration, *confirmationGeneration, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.dwellUntil.IsZero() {
-		return 0, nil
+	var remaining time.Duration
+	var err error
+	if !t.dwellUntil.IsZero() {
+		remaining = t.dwellUntil.Sub(t.now())
+		if remaining <= 0 {
+			err = t.finishDwell()
+			remaining = 0
+		}
 	}
-	if remaining := t.dwellUntil.Sub(t.now()); remaining > 0 {
-		return remaining, nil
-	}
-	return 0, t.finishDwell()
+	quit := t.drainedQuit
+	t.drainedQuit = nil
+	return remaining, quit, err
 }
 
 func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
@@ -546,16 +554,15 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			}
 		}
 		var dwell <-chan time.Time
-		if remaining, err := t.checkDwell(); err != nil {
+		if remaining, quit, err := t.checkDwell(); err != nil {
 			return err
+		} else if quit != nil && quit == s.generation {
+			return nil
 		} else if remaining > 0 {
 			dwell = time.After(remaining)
 		}
 		select {
 		case <-dwell:
-			if _, err := t.checkDwell(); err != nil {
-				return err
-			}
 		case sig := <-sigs:
 			if sig != syscall.SIGWINCH {
 				return nil

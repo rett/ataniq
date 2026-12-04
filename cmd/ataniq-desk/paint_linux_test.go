@@ -33,7 +33,7 @@ func advanceAndArm(t *testing.T, terminal *deskTerminal, advance func(time.Durat
 	return func(d time.Duration) {
 		t.Helper()
 		advance(d)
-		if _, err := terminal.checkDwell(); err != nil {
+		if _, _, err := terminal.checkDwell(); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -568,11 +568,12 @@ func TestDeskRefittedConfirmationDwell(t *testing.T) {
 }
 
 func TestDeskQuitAtRefitDeadline(t *testing.T) {
-	t.Run("same prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, false) })
-	t.Run("new prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, true) })
+	t.Run("same prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, false, false) })
+	t.Run("new prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, true, false) })
+	t.Run("timer first", func(t *testing.T) { testQuitAtRefitDeadline(t, false, true) })
 }
 
-func testQuitAtRefitDeadline(t *testing.T, replacement bool) {
+func testQuitAtRefitDeadline(t *testing.T, replacement, timerFirst bool) {
 	synctest.Test(t, func(t *testing.T) {
 		master, tty := openPty(t)
 		restore, err := makeRaw(tty)
@@ -603,12 +604,29 @@ func testQuitAtRefitDeadline(t *testing.T, replacement bool) {
 		resizeDeskPTY(t, tty, 8, 80)
 		sigs <- syscall.SIGWINCH
 		synctest.Wait()
-		// The reader wins the lock at the refit's deadline.
 		advance(promptDwell)
 		gen := terminal.painted.Load()
 		if _, err := master.WriteString("q"); err != nil {
 			t.Fatal(err)
 		}
+		if timerFirst {
+			fds := []unix.PollFd{{Fd: terminal.fd, Events: unix.POLLIN}}
+			if n, err := unix.Poll(fds, 1000); err != nil || n != 1 {
+				t.Fatalf("queued quit: poll returned %d, %v", n, err)
+			}
+			time.Sleep(promptDwell) // fire the loop timer inside synctest
+			synctest.Wait()
+			if prompt.promptLive() {
+				t.Error("the arming drain did not cancel the prompt")
+			}
+			select {
+			case <-done:
+			default:
+				t.Fatal("the arming drain consumed q but left the desk running")
+			}
+			return
+		}
+		// The reader wins the lock at the refit's deadline.
 		msg := terminal.readKey(gen, make([]byte, 1))
 		if msg.err != nil || string(msg.data) != "q" || prompt.promptLive() {
 			t.Fatalf("refit quit: key %q, error %v, prompt live %v", msg.data, msg.err, prompt.promptLive())
