@@ -8,7 +8,7 @@ step gate-init (root, lead): Make the seat identity once. Save the single printe
     $ runuser -u ataniq-seat-dev -- /usr/lib/ataniq-devlaunch/ataniq-seat gate-init --identity /var/lib/ataniq-devlaunch-seat/identity
 step origin (root, lead): Use the owner's note to replace NAME with the seat's private origin name. Write one line, with no port or trailing slash.
     $ printf '%s\n' 'https://NAME' | install -o root -g root -m 0644 /dev/stdin /etc/ataniq-devlaunch-seat/origin
-step inputs (lead): Add 'seat_gate_address 127.0.0.1:7443', 'seat_origin https://NAME' and 'seat_pin HEX' to the configuration inputs, using the origin file's value and the fingerprint from gate-init. Use the saved daemon export and home pins.
+step inputs (lead): Choose a free gate port at or above the scratch host's net.ipv4.ip_unprivileged_port_start. The daemon account binds the gate. Systemd binds the front port. Add 'seat_gate_address 127.0.0.1:7443', 'seat_origin https://NAME' and 'seat_pin HEX' to the configuration inputs, using the origin file's value and the fingerprint from gate-init. Use the saved daemon export and home pins.
     $ sh qualification/devlaunch/prepare.sh --write 'NEW_OUT' --inputs 'INPUTS' --daemon-export 'EXPORT' --home-pins 'PINS'
 step managed-config (root, lead): Install the new managed.json and seat-pins before starting or restarting the daemon (configuration steps 12 and 13).
     $ install -o root -g root -m 0644 'NEW_OUT/managed.json' /etc/ataniq-devlaunch/managed.json

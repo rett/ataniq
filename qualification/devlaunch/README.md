@@ -298,6 +298,9 @@ seat-kit.sh --self-test write ROOT OUT
 Use the IPv4 loopback address printed by `--dry` for ADDR, with the daemon's
 `seat_gate_address` port. The front defaults to port 80. The two ports must
 differ and each must be a decimal from 1 to 65535 without leading zeroes.
+The daemon account binds the gate itself. Choose a free port at or above
+`net.ipv4.ip_unprivileged_port_start` on the scratch machine. Systemd binds
+the front port.
 Only the lead uses `--write`, on the scratch machine. Other agents use only
 `--dry` or `--self-test`. The preview prints the destinations and steps.
 The self-test compares the units, checksums, steps and refusal cases with

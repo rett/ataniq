@@ -285,7 +285,7 @@ steps() {
   cmd "runuser -u $K_SEAT_USER -- $L_LIB/$K_SEAT_EXE gate-init --identity $K_IDENTITY"
   step origin 'root, lead' "Use the owner's note to replace NAME with the seat's private origin name. Write one line, with no port or trailing slash."
   cmd "printf '%s\\n' 'https://NAME' | install -o root -g root -m 0644 /dev/stdin $K_ORIGIN"
-  step inputs lead "Add 'seat_gate_address $GATE', 'seat_origin https://NAME' and 'seat_pin HEX' to the configuration inputs, using the origin file's value and the fingerprint from gate-init. Use the saved daemon export and home pins."
+  step inputs lead "Choose a free gate port at or above the scratch host's net.ipv4.ip_unprivileged_port_start. The daemon account binds the gate. Systemd binds the front port. Add 'seat_gate_address $GATE', 'seat_origin https://NAME' and 'seat_pin HEX' to the configuration inputs, using the origin file's value and the fingerprint from gate-init. Use the saved daemon export and home pins."
   cmd "sh qualification/devlaunch/prepare.sh --write 'NEW_OUT' --inputs 'INPUTS' --daemon-export 'EXPORT' --home-pins 'PINS'"
   step managed-config 'root, lead' "Install the new managed.json and seat-pins before starting or restarting the daemon (configuration steps 12 and 13)."
   cmd "install -o root -g root -m 0644 'NEW_OUT/managed.json' $L_MANAGED"
