@@ -30,6 +30,9 @@ const (
 	screenOff = "\x1b[?2004l\x1b[0m\x1b[?25h\x1b[?7h\x1b[?1049l"
 )
 
+// promptDwell starts after a newly displayed prompt's write and input flush.
+const promptDwell = 600 * time.Millisecond
+
 // makeRaw puts the terminal of f in raw mode and returns the function that
 // restores it.
 func makeRaw(f *os.File) (func(), error) {
@@ -73,10 +76,12 @@ type deskTerminal struct {
 	input      *os.File
 	fd         int32
 	queued     func() (int, error)
+	now        func() time.Time
 	parser     *ansi.Parser
 	pasting    bool
 	mouseBytes int
 	prompt     inputPrompt
+	armedAt    time.Time
 }
 
 type inputPrompt struct {
@@ -85,6 +90,9 @@ type inputPrompt struct {
 }
 
 func (t *deskTerminal) keyboard(f *os.File) {
+	if t.now == nil {
+		t.now = time.Now
+	}
 	t.input, t.fd = f, int32(f.Fd())
 	t.queued = func() (int, error) { return unix.IoctlGetInt(int(t.fd), unix.TIOCINQ) }
 	t.parser = ansi.NewParser()
@@ -127,21 +135,29 @@ func (t *deskTerminal) readKey(gen uint64, buf []byte) ([]byte, error) {
 		// so the first fresh key belongs to the new generation.
 		return nil, unix.EAGAIN
 	}
+	// Sample before consuming the byte: descheduling after Read must not arm it.
+	readAt := t.now()
 	n, err := t.input.Read(buf)
-	return t.promptKey(buf[:n]), err
+	if err != nil {
+		return nil, err
+	}
+	return t.promptKey(buf[:n], readAt)
 }
 
 // Register a cancellation against the prompt that owned the bytes. Channel
 // delivery may wait until after the worker has finished its reread.
-func (t *deskTerminal) promptKey(buf []byte) []byte {
+func (t *deskTerminal) promptKey(buf []byte, readAt time.Time) ([]byte, error) {
 	key := t.decode(buf)
+	if t.prompt.generation != nil && readAt.Before(t.armedAt) {
+		return nil, unix.EAGAIN // poll again without delivering even a cancellation
+	}
 	if len(buf) > 0 && t.prompt.generation != nil && !(len(key) == 1 && key[0] == 'y' && t.prompt.fits) {
 		t.prompt.generation.cancelled.Store(true)
 		if !isQuit(key) {
-			return nil // a cancelling key cannot also open another action
+			return nil, nil // a cancelling key cannot also open another action
 		}
 	}
-	return key
+	return key, nil
 }
 
 // A tty write can exceed the first readable count. Drain through the old
@@ -162,13 +178,17 @@ func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
 		}
 		empty = 0
 		for queued > 0 {
+			readAt := t.now()
 			n, err := t.input.Read(buf[:min(queued, len(buf))])
 			if err != nil {
 				return err
 			}
-			t.promptKey(buf[:n])
+			t.promptKey(buf[:n], readAt)
 			queued -= n
 		}
+	}
+	if prompt.generation != nil && prompt != t.prompt {
+		t.armedAt = t.now().Add(promptDwell)
 	}
 	t.prompt = prompt
 	t.painted.Add(1)
@@ -364,7 +384,7 @@ var bindings = []struct {
 
 // session keeps terminal hangup and quit responsive during a slow handshake,
 // directory read or start. The worker owns the connections and view lifetimes.
-func session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views) error {
+func (terminal *deskTerminal) session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views) error {
 	restore, err := makeRaw(d.stdin)
 	if err != nil {
 		return err
@@ -373,7 +393,6 @@ func session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views
 	sigs, stop := d.signals()
 	defer stop()
 	ctx, cancel := context.WithCancel(context.Background())
-	var terminal deskTerminal
 	keys := terminal.readKeys(ctx, d.stdin)
 	updates := make(chan *deskScreen)
 	actions := make(chan deskKey)

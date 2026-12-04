@@ -36,12 +36,13 @@ const (
 // The fixture begins after the authenticated greeting. The existing UID
 // cases cover the bytes before it. Both parent and child speak the v2 wire.
 type controlFixture struct {
-	pauseOp      string
-	paused       chan struct{}
-	resume       chan struct{}
-	afterRequest func()
-	viewPeerEOF  chan struct{}
-	signals      chan os.Signal
+	pauseOp       string
+	paused        chan struct{}
+	resume        chan struct{}
+	afterRequest  func()
+	viewPeerEOF   chan struct{}
+	signals       chan os.Signal
+	advancePrompt func(time.Duration)
 
 	t                *testing.T
 	master           *os.File
@@ -119,7 +120,9 @@ func newControlFixture(t *testing.T) *controlFixture {
 	client, _ := f.dial()
 	f.client = client
 	done := make(chan error, 1)
-	go func() { done <- session(d, client, f.dial, views) }()
+	var terminal deskTerminal
+	f.advancePrompt = fakePromptClock(&terminal)
+	go func() { done <- terminal.session(d, client, f.dial, views) }()
 	t.Cleanup(func() {
 		close(f.signals)
 		select {
@@ -425,6 +428,9 @@ func (f *controlFixture) sees(row int, words string) {
 	if f.signals != nil {
 		select {
 		case f.signals <- syscall.SIGWINCH:
+			if f.advancePrompt != nil {
+				f.advancePrompt(promptDwell)
+			}
 		case <-time.After(time.Second):
 			f.t.Fatal("terminal did not finish painting the observed row")
 		}
@@ -1137,6 +1143,7 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	f.master, f.screen = master, newSink(master)
 	w, workerDone := f.startWorker()
 	var terminal deskTerminal
+	f.advancePrompt = fakePromptClock(&terminal)
 	read := terminal.readKeys(t.Context(), tty)
 	keys := make(chan keyMsg)
 	end := make(chan error)
@@ -1378,6 +1385,7 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 			newSink(master)
 			out := &heldWrite{File: tty, started: make(chan struct{}), resume: make(chan struct{}), matches: func(p []byte) bool { return strings.Contains(string(p), "y confirm") }}
 			var terminal deskTerminal
+			advance := fakePromptClock(&terminal)
 			terminal.keyboard(tty)
 			consumed, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
@@ -1457,6 +1465,7 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 			if !prompt.promptLive() {
 				t.Fatalf("earlier %q cancelled the new prompt", stale)
 			}
+			advance(promptDwell)
 			writeKey("y")
 			keys <- <-read
 			sigs <- syscall.SIGWINCH

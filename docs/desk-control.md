@@ -202,7 +202,11 @@ is used or forgotten.
 The desk offers start, stop and brake-stop confirmations only for roles it can
 print in those prompts (up to 128 ASCII letters, digits, dots, slashes,
 underscores or hyphens). A confirmation must fit completely and its operation must still be available.
-Any other key cancels that prompt immediately, even during a directory read.
+Wait at least 600 ms after the prompt appears before typing. The broker starts
+that interval on its monotonic clock after it finishes writing the prompt and
+flushing input. During the interval it silently drops keys, including `y` and
+quit. Afterward, `y` confirms and any other key cancels, even during a
+directory read. Over SSH the broker cannot observe when the client draws a frame.
 After `y`, a cancellation read while the desk rechecks permission still
 cancels the command. Once the refreshed footer shows only `q quit`, the desk
 can send the command and wait for its receipt.

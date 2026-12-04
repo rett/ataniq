@@ -89,7 +89,7 @@ func run(args []string, d *deps) int {
 	}
 	defer conn.Close()
 	d.step("session")
-	if err := session(d, conn, dial, NewViews()); err != nil {
+	if err := new(deskTerminal).session(d, conn, dial, NewViews()); err != nil {
 		say(d, "%v", err)
 		return exitFailed
 	}
