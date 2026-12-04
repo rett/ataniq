@@ -1156,9 +1156,27 @@ func devLaunchDeployMarkers(t *testing.T) [][2]string {
 
 // --- the helper's check -------------------------------------------------------
 
+// GNU ls versions differ in how they display control characters in a pipe.
+// Exercise the literal listing that a marker check can receive.
+func markerLiteralListing(t *testing.T, dir string) {
+	t.Helper()
+	ls, err := shLookPath("ls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ls, filepath.Join(dir, "fixture-ls")); err != nil {
+		t.Fatal(err)
+	}
+	devLaunchDeployWrite(t, filepath.Join(dir, "ls"), []byte(testShebang+"exec fixture-ls --show-control-chars \"$@\"\n"), 0755)
+}
+
 func devLaunchDeployEachMarkerRefuses(t *testing.T) {
 	devLaunchDeployUnprivileged(t)
 	f := devLaunchDeployNewFix(t)
+	if err := os.Remove(filepath.Join(f.tools, "ls")); err != nil {
+		t.Fatal(err)
+	}
+	markerLiteralListing(t, f.tools)
 	devLaunchDeployMakeTree(f)
 	if out, rc := devLaunchDeployHelperRun(f, "check"); rc != 0 || !devLaunchDeployHas(out, "check: ok") {
 		t.Fatalf("a clean tree: exit %d\n%s", rc, out)
@@ -1188,7 +1206,8 @@ func devLaunchDeployEachMarkerRefuses(t *testing.T) {
 			case "file":
 				devLaunchDeployWrite(t, p, []byte("x"), 0o644)
 			case "folder-with-entry":
-				devLaunchDeployWrite(t, filepath.Join(p, "entry"), []byte("x"), 0o644)
+				// Command substitution strips trailing newlines from a literal listing.
+				devLaunchDeployWrite(t, filepath.Join(p, "\n"), []byte("x"), 0o644)
 			case "dangling":
 				if err := os.Symlink(filepath.Join(f.ctl, "nowhere"), p); err != nil {
 					t.Fatal(err)
@@ -2253,6 +2272,10 @@ func devLaunchDeployNoPrivateNames(t *testing.T) {
 				}
 			}
 			for _, m := range ipv4.FindAllString(s, -1) {
+				// The dev seat connects to its daemon on this exact loopback address.
+				if m == "127.0.0.1" && (rel == devSeatScript || strings.HasPrefix(rel, devSeatFixtures+"/")) {
+					continue
+				}
 				ip := net.ParseIP(m)
 				if ip == nil {
 					continue

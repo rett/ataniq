@@ -1,0 +1,7 @@
+[Unit]
+Description=Port for the dev seat's reverse proxy
+
+[Socket]
+ListenStream=80
+Accept=no
+Service=ataniq-dev-seat-front.service

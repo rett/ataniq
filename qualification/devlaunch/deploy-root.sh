@@ -412,7 +412,8 @@ safe_dir() {
 
 do_check() {
   for _m in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
-    if marker_hit "${_m%%:*}" "${_m#*:}"; then refuse production-host "${_m#*:}"; fi
+    # Escape newlines in ls output so command substitution preserves evidence of an entry.
+    if QUOTING_STYLE=escape marker_hit "${_m%%:*}" "${_m#*:}"; then refuse production-host "${_m#*:}"; fi
   done
   if [ ! -e "$L_CONFIG" ] && [ ! -L "$L_CONFIG" ]; then refuse no-dev-config "$(show "$L_CONFIG")"; fi
   if [ ! -e "${L_DIGESTS%/*}" ] && [ ! -L "${L_DIGESTS%/*}" ]; then refuse no-dev-config "$(show "${L_DIGESTS%/*}")"; fi
