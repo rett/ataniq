@@ -85,6 +85,96 @@ func TestDeskUnreadPromptDwell(t *testing.T) {
 	}
 }
 
+func TestDeskPaintAfterStalePoll(t *testing.T) {
+	master, tty := openPty(t)
+	restore, err := makeRaw(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	var terminal deskTerminal
+	terminal.keyboard(tty)
+	woke, release := make(chan struct{}), make(chan struct{})
+	result := make(chan error, 1)
+	var first atomic.Bool
+	first.Store(true)
+	poll := func(fds []unix.PollFd, timeout int) (int, error) {
+		n, err := unix.Poll(fds, timeout)
+		if n > 0 && first.Swap(false) {
+			close(woke)
+			<-release
+		}
+		return n, err
+	}
+	terminal.pollKeys(t.Context(), poll, func(gen uint64, buf []byte) ([]byte, error) {
+		key, err := terminal.readKey(gen, buf)
+		select {
+		case result <- err:
+		default:
+		}
+		return key, err
+	})
+	if _, err := master.WriteString("y"); err != nil {
+		t.Fatal(err)
+	}
+	<-woke
+	if err := terminal.publishPaint(inputPrompt{}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	select {
+	case err := <-result:
+		if err != unix.EAGAIN {
+			t.Fatalf("stale poll read = %v", err)
+		}
+	case <-time.After(time.Second):
+		master.WriteString("n") // release a regressed blocking Read for cleanup
+		t.Fatal("stale poll blocked reading an empty tty")
+	}
+	if err := terminal.publishPaint(inputPrompt{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeskVerifiedPaintAcknowledgement(t *testing.T) {
+	master, tty := openPty(t)
+	newSink(master)
+	var terminal deskTerminal
+	terminal.keyboard(tty)
+	submitting := make(chan struct{})
+	var inspecting, observed atomic.Bool
+	queued := terminal.queued
+	terminal.queued = func() (int, error) {
+		if inspecting.Load() {
+			observed.Store(true)
+			select {
+			case <-submitting:
+				t.Error("worker released before verified input flush")
+			default:
+			}
+		}
+		return queued()
+	}
+	updates := make(chan *deskScreen)
+	sigs := make(chan os.Signal)
+	end := make(chan error)
+	done := make(chan error, 1)
+	go func() { done <- terminal.loop(tty, sigs, nil, updates, nil, end) }()
+	defer func() { close(end); <-done }()
+	sigs <- syscall.SIGWINCH
+	inspecting.Store(true)
+	updates <- &deskScreen{submitting: submitting}
+	sigs <- syscall.SIGWINCH
+	if !observed.Load() {
+		t.Fatal("verified screen skipped publication")
+	}
+	select {
+	case <-submitting:
+	default:
+		t.Fatal("completed verified paint did not release worker")
+	}
+}
+
 func TestDeskUndrawnPrompt(t *testing.T) {
 	for _, size := range []unix.Winsize{{Row: 7, Col: 80}, {Row: 8, Col: 23}} {
 		master, tty := openPty(t)

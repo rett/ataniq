@@ -1124,7 +1124,7 @@ func TestDeskCancelDuringConfirmedReread(t *testing.T) {
 }
 
 func TestDeskCancellationBeforeKeyboardDelivery(t *testing.T) {
-	for _, at := range []string{"during reread", "during submit handoff"} {
+	for _, at := range []string{"during reread", "during submit handoff", "queued at verified paint"} {
 		t.Run(at, func(t *testing.T) { testDeskCancellationBeforeDelivery(t, at) })
 	}
 }
@@ -1144,7 +1144,18 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	w, workerDone := f.startWorker()
 	var terminal deskTerminal
 	f.advancePrompt = fakePromptClock(&terminal)
-	read := terminal.readKeys(t.Context(), tty)
+	terminal.keyboard(tty)
+	var holdRead atomic.Bool
+	readWaiting, readRelease := make(chan struct{}), make(chan struct{})
+	resumeRead := sync.OnceFunc(func() { close(readRelease) })
+	defer resumeRead()
+	read := terminal.pollKeys(t.Context(), unix.Poll, func(gen uint64, buf []byte) ([]byte, error) {
+		if holdRead.Swap(false) {
+			close(readWaiting)
+			<-readRelease
+		}
+		return terminal.readKey(gen, buf)
+	})
 	keys := make(chan keyMsg)
 	end := make(chan error)
 	done := make(chan error, 1)
@@ -1192,7 +1203,7 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	case <-time.After(time.Second):
 		t.Fatal("missing pre-submit reread")
 	}
-	if at == "during submit handoff" {
+	if at != "during reread" {
 		handoff.Store(true)
 		resume()
 		select {
@@ -1201,7 +1212,18 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 			t.Fatal("missing verified screen write")
 		}
 	}
-	held := readKey("n")
+	var held keyMsg
+	if at == "queued at verified paint" {
+		holdRead.Store(true)
+		f.key("n")
+		select {
+		case <-readWaiting: // poll saw the cancellation; only publishPaint can consume it
+		case <-time.After(time.Second):
+			t.Fatal("missing queued cancellation")
+		}
+	} else {
+		held = readKey("n")
+	}
 	// The read has finished. Withhold channel delivery until the terminal
 	// has accepted the worker's update and the worker has settled the action.
 	resumePaint()
@@ -1210,7 +1232,9 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 		return strings.Contains(f.line(testRows-2), "Action cancelled") || len(f.effects()) != 0
 	})
 	f.checkOperations(before)
-	keys <- held
+	if at != "queued at verified paint" {
+		keys <- held
+	}
 	f.sees(testRows-2, "Action cancelled")
 }
 
@@ -1383,13 +1407,21 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 			}
 			defer restore()
 			newSink(master)
-			out := &heldWrite{File: tty, started: make(chan struct{}), resume: make(chan struct{}), matches: func(p []byte) bool { return strings.Contains(string(p), "y confirm") }}
+			actions := make(chan deskKey, 1)
+			afterAction := make(chan struct{})
+			paintedAction := sync.OnceFunc(func() { close(afterAction) })
+			out := &heldWrite{File: tty, started: make(chan struct{}), resume: make(chan struct{}), matches: func(p []byte) bool {
+				if len(actions) > 0 {
+					paintedAction()
+				}
+				return strings.Contains(string(p), "y confirm")
+			}}
 			var terminal deskTerminal
 			advance := fakePromptClock(&terminal)
 			terminal.keyboard(tty)
 			consumed, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
-			read := terminal.pollKeys(t.Context(), func(gen uint64, buf []byte) ([]byte, error) {
+			read := terminal.pollKeys(t.Context(), unix.Poll, func(gen uint64, buf []byte) ([]byte, error) {
 				key, err := terminal.readKey(gen, buf)
 				if err == nil {
 					once.Do(func() { close(consumed); <-release })
@@ -1398,7 +1430,6 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 			})
 			keys := make(chan keyMsg)
 			updates := make(chan *deskScreen)
-			actions := make(chan deskKey, 1)
 			sigs := make(chan os.Signal)
 			end := make(chan error)
 			done := make(chan struct{})
@@ -1468,7 +1499,13 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 			advance(promptDwell)
 			writeKey("y")
 			keys <- <-read
-			sigs <- syscall.SIGWINCH
+			// Wait for the repaint caused by y to select its prompt. An
+			// extra resize here would race the subsequent quit with a redraw.
+			select {
+			case <-afterAction:
+			case <-time.After(time.Second):
+				t.Fatal("missing repaint after confirmation")
+			}
 			select {
 			case k := <-actions:
 				if k.key != 'y' || k.screen != prompt {

@@ -197,17 +197,17 @@ func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
 
 func (t *deskTerminal) readKeys(ctx context.Context, f *os.File) <-chan keyMsg {
 	t.keyboard(f)
-	return t.pollKeys(ctx, t.readKey)
+	return t.pollKeys(ctx, unix.Poll, t.readKey)
 }
 
-func (t *deskTerminal) pollKeys(ctx context.Context, read func(uint64, []byte) ([]byte, error)) <-chan keyMsg {
+func (t *deskTerminal) pollKeys(ctx context.Context, poll func([]unix.PollFd, int) (int, error), read func(uint64, []byte) ([]byte, error)) <-chan keyMsg {
 	ch := make(chan keyMsg)
 	go func() {
 		fds := []unix.PollFd{{Fd: t.fd, Events: unix.POLLIN}}
 		buf := make([]byte, 256)
 		for {
 			gen := t.painted.Load()
-			_, err := unix.Poll(fds, -1)
+			_, err := poll(fds, -1)
 			if err == unix.EINTR {
 				continue
 			}
