@@ -306,7 +306,9 @@ a regular `.devlaunch-seat-kit-sample` marker, both dev folders below it and
 a new OUT under ROOT.
 
 For a write, give an absolute, clean OUT outside the checkout, with an
-existing parent. The kit refuses root, a production marker, a missing dev
+existing parent. Its physical path must also be outside every production
+marker, including an absent marker or an empty marker directory.
+The kit refuses root, a production marker, a missing dev
 configuration or executable folder, or an existing OUT. Exit 0 means success,
 2 means usage or refusal before creating OUT, and 1 means a failed self-test
 or write. A partial OUT is kept for inspection.

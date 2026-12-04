@@ -86,6 +86,11 @@ check_host() {
   while read -r kind path; do
     [ -n "$kind" ] || continue
     if marker_hit "$kind" "$path"; then refuse production-host "$path"; fi
+    # A marker can be absent even when its parent is reached through a link.
+    marker_path=$(realpath -m -- "$ROOT/$path") || refuse out "cannot resolve $path"
+    case $OUT in
+      "$marker_path"|"$marker_path"/*) refuse out "OUT overlaps production marker $path" ;;
+    esac
   done <<MARKERS
 $L_MARKERS
 MARKERS

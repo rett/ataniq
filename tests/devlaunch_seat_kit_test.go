@@ -159,6 +159,38 @@ func TestDevLaunchSeatKitRefusals(t *testing.T) {
 	}
 }
 
+func TestDevLaunchSeatKitOutputAtMarker(t *testing.T) {
+	r := seatKitRoot(t)
+	check := func(out string) {
+		t.Helper()
+		got := seatKitRun(t, devLaunchKitRunOpts{}, 2, "--self-test", "write", r, out)
+		if !strings.HasPrefix(got, "refused: out ") {
+			t.Fatal(got)
+		}
+		if _, err := os.Lstat(out); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("marker destination %s: %v", out, err)
+		}
+	}
+	check(r + "/etc/authority-host")
+	check(r + "/usr/lib/ataniq")
+	if err := os.Mkdir(r+"/usr/lib/ataniq", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("usr/lib/ataniq", r+"/alias"); err != nil {
+		t.Fatal(err)
+	}
+	check(r + "/alias/out")
+	// The marker's own parent can also have a different physical path.
+	if err := os.Mkdir(r+"/etc/ataniq", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../..", r+"/etc/ataniq/launcher"); err != nil {
+		t.Fatal(err)
+	}
+	check(r + "/instances")
+	seatKitRun(t, devLaunchKitRunOpts{}, 0, "--self-test", "write", r, r+"/usr/lib/ataniq-other")
+}
+
 func TestDevLaunchSeatKitPorts(t *testing.T) {
 	// Give a private copy of the renderer different sample arguments. Exercise
 	// the same flag parser and write path as --write without a host write.
