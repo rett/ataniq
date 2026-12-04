@@ -24,6 +24,8 @@ type DeskWindowStatus struct {
 	WindowLaunch     *string    `json:"window_launch,omitempty"`
 	OpenedRequest    string     `json:"window_request_id"`
 	PendingID        string     `json:"pending_id"`
+	ApprovedCardID   string     `json:"approved_card_id,omitempty"`
+	GrantExpiresAt   *time.Time `json:"grant_expires_at,omitempty"`
 	ShortCode        string     `json:"short_code,omitempty"`
 	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
 	PendingExpiresAt *time.Time `json:"pending_expires_at,omitempty"`
@@ -40,7 +42,7 @@ func DecodeDeskWindowStatus(raw json.RawMessage, target, launch string) (DeskWin
 		return DeskWindowStatus{}, ErrBadResponse
 	}
 	names := []string{"v", "target", "launch", "window_epoch", "window_request_id", "pending_id"}
-	for _, name := range []string{"coordinator_count", "dialog_waiting", "short_code", "expires_at", "pending_expires_at", "locked", "window_launch"} {
+	for _, name := range []string{"coordinator_count", "dialog_waiting", "short_code", "expires_at", "pending_expires_at", "locked", "window_launch", "approved_card_id", "grant_expires_at"} {
 		if _, ok := fields[name]; ok {
 			names = append(names, name)
 		}
@@ -51,6 +53,8 @@ func DecodeDeskWindowStatus(raw json.RawMessage, target, launch string) (DeskWin
 		(s.Epoch == 0) != (s.OpenedRequest == "") || (s.OpenedRequest != "" && !controlHex(s.OpenedRequest, 32, 32)) ||
 		(s.WindowLaunch != nil && ((*s.WindowLaunch != "" && !validDirectoryLaunch(*s.WindowLaunch)) || (s.Epoch != 0) != (*s.WindowLaunch == launch))) ||
 		(s.ExpiresAt != nil && (s.Epoch == 0 || s.ExpiresAt.IsZero())) ||
+		(s.ApprovedCardID == "") != (s.GrantExpiresAt == nil) ||
+		(s.GrantExpiresAt != nil && (s.Epoch == 0 || s.GrantExpiresAt.IsZero() || !strings.HasPrefix(s.ApprovedCardID, "cc-") || !controlHex(strings.TrimPrefix(s.ApprovedCardID, "cc-"), 32, 32))) ||
 		(s.PendingID != "" && !controlHex(strings.TrimPrefix(s.PendingID, "cc-"), 32, 32)) ||
 		(s.ShortCode != "" && (s.PendingID == "" || !validDeskCode(s.ShortCode))) ||
 		(s.PendingExpiresAt != nil && (s.PendingID == "" || s.PendingExpiresAt.IsZero())) ||

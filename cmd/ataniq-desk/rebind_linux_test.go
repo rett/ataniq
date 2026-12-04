@@ -101,3 +101,37 @@ func TestDeskRebindNeedsHeldLaunch(t *testing.T) {
 		}
 	})
 }
+
+func TestDeskStartNeedsItsOwnApproval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", true)
+		w.press('s')
+		f.mu.Lock()
+		f.approveOnStatus = true // A is approved between hello and status
+		f.mu.Unlock()
+		w.next()
+		if w.screen.startCard != startID || w.screen.can(clientapi.OpLeadStart) {
+			t.Error("approval between reads was lost or immediately actionable")
+		}
+		f.mu.Lock()
+		f.noRows = true
+		f.mu.Unlock()
+		w.next() // forget the approved card while its grant remains live
+		f.mu.Lock()
+		f.noRows = false
+		f.nextStartID = "cc-" + strings.Repeat("a", 32)
+		f.mu.Unlock()
+		w.next()
+		w.press('s')
+		if w.screen.startCard != f.nextStartID {
+			t.Fatal("missing second pending card")
+		}
+		f.mu.Lock()
+		f.pending = "" // deny B while hello still offers start for A
+		f.mu.Unlock()
+		w.next()
+		if w.screen.startCard != "" || w.screen.can(clientapi.OpLeadStart) {
+			t.Fatal("denied card inherited the first grant")
+		}
+	})
+}

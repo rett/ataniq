@@ -51,6 +51,9 @@ type controlFixture struct {
 	epoch            uint64
 	pending          string
 	approved         bool
+	approveOnStatus  bool
+	nextStartID      string
+	grantLifetime    time.Duration
 	dialog           bool
 	count            int
 	omitWindowOps    bool
@@ -83,7 +86,7 @@ type controlFixture struct {
 }
 
 func newControlPeer(t *testing.T) *controlFixture {
-	f := &controlFixture{t: t, count: 2, windowLifetime: time.Minute}
+	f := &controlFixture{t: t, count: 2, nextStartID: startID, grantLifetime: 5 * time.Minute, windowLifetime: time.Minute}
 	f.row = clientapi.DirectoryRow{DirectoryTarget: clientapi.DirectoryTarget{Authority: "test-home", ProjectID: "tools", LeadRole: "tools/lead", Generation: 1, BindingID: "binding"}, Launch: &clientapi.DirectoryLaunch{Epoch: 12, Intent: strings.Repeat("a", 32)}}
 	f.row.Target = f.row.DirectoryTarget.ID()
 	return f
@@ -254,6 +257,9 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	case "view.open":
 		return map[string]any{"v": 1, "token": strings.Repeat("c", 32)}
 	case "window.status":
+		if f.approveOnStatus {
+			f.approveOnStatus, f.approved, f.pending = false, true, ""
+		}
 		if f.badStatus {
 			return map[string]any{"v": 1, "target": "another-target"}
 		}
@@ -291,9 +297,12 @@ func (f *controlFixture) result(r clientapi.Request) any {
 			}
 			status["expires_at"] = time.Now().Add(f.windowLifetime)
 		}
+		if f.approved && epoch != 0 && row.Target == f.row.Target {
+			status["approved_card_id"], status["grant_expires_at"] = startID, time.Now().Add(f.grantLifetime)
+		}
 		if pending != "" {
 			code := "K7Q-4MZ"
-			if f.pending == startID {
+			if strings.HasPrefix(f.pending, "cc-") {
 				code = "R2D-9XK"
 			}
 			status["short_code"], status["pending_expires_at"] = code, time.Now().UTC().Add(time.Minute)
@@ -317,7 +326,7 @@ func (f *controlFixture) result(r clientapi.Request) any {
 		f.pending = windowID
 		return map[string]any{"request_id": f.pending, "short_code": "K7Q-4MZ", "expires_at": time.Now().UTC().Add(time.Minute)}
 	case "lead.start-request":
-		f.pending = startID
+		f.pending = f.nextStartID
 		return map[string]any{"card_id": f.pending, "short_code": "R2D-9XK", "expires_at": time.Now().UTC().Add(time.Minute)}
 	case "lead.brake-stop", "lead.stop", "lead.start":
 		cmd, err := clientapi.DecodeLeadCommand(r.Op, r.Params)

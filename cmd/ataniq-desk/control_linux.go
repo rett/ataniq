@@ -205,7 +205,7 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	if !s.card.Expires.IsZero() && !time.Now().Before(s.card.Expires) {
 		s.clearCard()
 	}
-	if s.startCard != "" && s.card.ID == "" && !s.offered(clientapi.OpLeadStart) {
+	if s.startCard != "" && s.card.ID == "" && !s.status.approves(s.startCard, time.Now()) {
 		s.clearCard()
 	}
 	if prompt.Op != "" {
@@ -254,7 +254,7 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 		s.card.Expires = *s.status.PendingExpiresAt
 	}
 	if s.status.PendingID != s.card.ID {
-		if s.startCard != "" && s.offered(clientapi.OpLeadStart) && epoch != 0 {
+		if s.startCard != "" && s.status.approves(s.startCard, time.Now()) && epoch != 0 {
 			s.card = clientapi.DeskCard{}
 		} else {
 			s.clearCard()

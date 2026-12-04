@@ -74,15 +74,24 @@ func (a approvedStart) matches(p clientapi.Principal, conn clientapi.ConnID, epo
 	return g.Principal == p && g.Conn == conn && g.Epoch == epoch && g.Target == ref.Target && g.Launch == ref.Launch
 }
 func (s *deskStarts) approved(p clientapi.Principal, conn clientapi.ConnID, epoch uint64, ref deskcontrol.TargetRef) bool {
+	id, _ := s.latestApproval(p, conn, epoch, ref)
+	return id != ""
+}
+
+// Several decisions can still be live. Report the latest matching decision
+// consistently; an older card cannot confer its authority on a newer request.
+func (s *deskStarts) latestApproval(p clientapi.Principal, conn clientapi.ConnID, epoch uint64, ref deskcontrol.TargetRef) (string, approvedStart) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pruneLocked()
-	for _, a := range s.grants {
-		if a.matches(p, conn, epoch, ref) {
-			return true
+	var latest approvedStart
+	var id string
+	for k, a := range s.grants {
+		if a.matches(p, conn, epoch, ref) && (id == "" || a.elapsedDeadline.After(latest.elapsedDeadline) || (a.elapsedDeadline.Equal(latest.elapsedDeadline) && k > id)) {
+			id, latest = k, a
 		}
 	}
-	return false
+	return id, latest
 }
 func (s *deskStarts) take(id string, p clientapi.Principal, conn clientapi.ConnID, req deskcontrol.AdmitRequest) (approvedStart, bool) {
 	s.mu.Lock()

@@ -34,7 +34,10 @@ func TestDeskViewTuples(t *testing.T) {
 	opened.Read.WindowLaunch = &a.Launch
 	opened.Read.Epoch, opened.Read.OpenedRequest, opened.Read.ExpiresAt = 7, "window", &later
 	approved := opened
+	approved.Read.ApprovedCardID, approved.Read.GrantExpiresAt = "start", &later
 	approved.StartID, approved.StartRow, approved.StartEpoch = "start", a, 7
+	grantExpired := approved
+	grantExpired.Read.GrantExpiresAt = &now
 	start := approved
 	start.Card = clientapi.DeskCard{ID: "start", Code: "R2D-9XK", Expires: later}
 	start.Read.PendingID, start.Read.ShortCode = start.Card.ID, start.Card.Code
@@ -51,6 +54,7 @@ func TestDeskViewTuples(t *testing.T) {
 		{"waiting for read", held, "vbcL", headerUnresolved, false, false},
 		{"seat deciding", pending, "vbcL", headerPending, true, false},
 		{"window open", opened, "vsxbcL", headerOpen, false, true},
+		{"grant deadline", grantExpired, "vxbcL", headerOpen, false, false},
 		{"start approved", approved, "vSxbcL", headerOpen, false, false},
 		{"start pending", start, "vxbcL", headerOpen, true, false},
 	}
@@ -242,7 +246,7 @@ func TestDeskViewEvidenceTuples(t *testing.T) {
 						for _, card := range []string{"", "window", "start", "foreign"} {
 							for bits := range 256 {
 								st := clientapi.DeskWindowStatus{
-									Target: readRow.Target, Launch: readRow.Launch, WindowLaunch: &a.Launch, OpenedRequest: opening,
+									Target: readRow.Target, Launch: readRow.Launch, ApprovedCardID: "start", GrantExpiresAt: &later, WindowLaunch: &a.Launch, OpenedRequest: opening,
 									PendingID: pending, Coordinators: &count, ShortCode: "K7Q-4MZ", ExpiresAt: &later,
 								}
 								in := viewInput{

@@ -24,6 +24,10 @@ type statusRead struct {
 	Outcome readOutcome
 }
 
+func (st statusRead) approves(id string, now time.Time) bool {
+	return st.Outcome == readOK && id != "" && st.ApprovedCardID == id && st.GrantExpiresAt != nil && now.Before(*st.GrantExpiresAt)
+}
+
 type viewInput struct {
 	Selected, RequestRow, StartRow clientapi.WindowTarget
 	RequestID, StartID             string
@@ -123,7 +127,7 @@ func deriveView(in viewInput) deskView {
 			Request: readable && !locked && st.Epoch == 0 && st.OpenedRequest == "" && !pending &&
 				!held && !cardHeld && !startHeld && !in.StaleFirst && offered(clientapi.OpWindowRequest),
 			StartRequest: usable && !pending && !cardHeld && !startHeld && offered(clientapi.OpStartRequest),
-			Start:        startHere && !pending && !cardHeld && offered(clientapi.OpLeadStart),
+			Start:        startHere && st.approves(in.StartID, in.Now) && !pending && !cardHeld && offered(clientapi.OpLeadStart),
 			Stop:         usable && launch && countKnown && offered(clientapi.OpLeadStop),
 		},
 	}

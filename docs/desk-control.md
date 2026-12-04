@@ -176,7 +176,11 @@ the open header and offers window controls only on the requested target and
 launch, while the opening has a future deadline. When the deadline arrives,
 `s` and `x` cease to act, even between status reads. A lock also withholds
 `w`, both uses of `s`, and `x`. The view-tier brake keeps its own rules.
-An approved start card pins selection until it is used or forgotten.
+Status names the latest live start grant for the exact window and row in
+`approved_card_id` and `grant_expires_at`. The desk retains a settled card only
+when that ID matches its own. Start confirmation also needs the current
+capability and a live grant deadline. An approved card pins selection until it
+is used or forgotten.
 
 | Key | Action |
 | --- | --- |

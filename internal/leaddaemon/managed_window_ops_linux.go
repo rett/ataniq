@@ -153,6 +153,12 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 			s.PendingID, s.ShortCode, s.PendingExpiresAt = c.ID, c.Code, &expires
 		}
 	}
+	if h.starts != nil && s.Epoch != 0 {
+		if id, a := h.starts.latestApproval(p, conn, s.Epoch, ref); id != "" {
+			expires := wallNow.Add(min(a.expires.Sub(wallNow), a.elapsedDeadline.Sub(now)))
+			s.ApprovedCardID, s.GrantExpiresAt = id, &expires
+		}
+	}
 	return s, nil
 }
 
