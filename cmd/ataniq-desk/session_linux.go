@@ -5,6 +5,7 @@ import (
 	"ataniq/internal/terminalconsole/leadctl/desk"
 	"ataniq/internal/viewwire"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -177,12 +178,14 @@ func (t *deskTerminal) promptKey(buf []byte) ([]byte, error) {
 	return key, nil
 }
 
+var errInputBusy = errors.New("terminal input queue still busy")
+
 // A tty write can exceed the first readable count. Drain through the old
 // prompt and parser until two consecutive checks find the input queue empty.
 // Only this terminal reads the raw tty, and readKey holds the same lock.
 func (t *deskTerminal) drainInput() error {
 	var buf [256]byte
-	for empty := 0; empty < 2; {
+	for empty, batches := 0, 0; empty < 2; {
 		queued, err := t.queued()
 		if err != nil {
 			return err
@@ -191,22 +194,31 @@ func (t *deskTerminal) drainInput() error {
 			empty++
 			continue
 		}
-		empty = 0
-		for queued > 0 {
-			n, err := t.input.Read(buf[:min(queued, len(buf))])
-			if err != nil {
-				return err
+		if batches == 64 {
+			// Leave the observed bytes readable for any poll waiting on mu.
+			// Submission cannot use a prompt whose flush did not finish.
+			if t.prompt.generation != nil {
+				t.prompt.generation.cancelled.Store(true)
 			}
-			t.promptKey(buf[:n])
-			queued -= n
+			t.dwellUntil = time.Time{}
+			return errInputBusy
 		}
+		empty = 0
+		n, err := t.input.Read(buf[:min(queued, len(buf))])
+		if err != nil {
+			return err
+		}
+		t.promptKey(buf[:n])
+		batches++
 	}
 	return nil
 }
 
 // With mu held, retire any poll that might have observed a drained key.
 func (t *deskTerminal) finishDwell() error {
-	if err := t.drainInput(); err != nil {
+	if err := t.drainInput(); err == errInputBusy {
+		return nil // the flush dismissed the prompt
+	} else if err != nil {
 		return err
 	}
 	t.dwellUntil = time.Time{}
@@ -484,13 +496,20 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			return nil
 		}
 		if painted != s || paintedPrompt != prompt {
-			if err := t.publishPaint(prompt); err != nil {
+			switch err := t.publishPaint(prompt); err {
+			case nil:
+				if painted != s && s.submitting != nil {
+					close(s.submitting)
+				}
+				painted, paintedPrompt = s, prompt
+			case errInputBusy:
+				if s.generation != nil {
+					s.generation.cancelled.Store(true)
+				}
+				painted = nil // retry the flush before dispatching or acknowledging
+			default:
 				return err
 			}
-			if painted != s && s.submitting != nil {
-				close(s.submitting)
-			}
-			painted, paintedPrompt = s, prompt
 		}
 		var dwell <-chan time.Time
 		if remaining, err := t.checkDwell(); err != nil {
@@ -511,7 +530,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if k.err != nil {
 				return nil
 			}
-			if k.generation != t.painted.Load() {
+			if painted == nil || k.generation != t.painted.Load() {
 				continue
 			}
 			if isQuit(k.data) {

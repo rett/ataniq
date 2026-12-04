@@ -374,3 +374,68 @@ func TestDeskKeyClockSamplePrecedesRead(t *testing.T) {
 		t.Fatalf("clock samples %d, boundary key %q, %v", samples, key, err)
 	}
 }
+
+func TestDeskPaintUnderContinuousInput(t *testing.T) {
+	master, tty := openPty(t)
+	newSink(master)
+	restore, err := makeRaw(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 8, Col: 80}); err != nil {
+		t.Fatal(err)
+	}
+	var terminal deskTerminal
+	advance := fakePromptClock(&terminal)
+	terminal.keyboard(tty)
+	queued := terminal.queued
+	var producing atomic.Bool
+	started := make(chan struct{}, 1)
+	// Refill the real PTY on every empty observation while the producer
+	// is enabled. A scheduler gap cannot accidentally end the stream.
+	terminal.queued = func() (int, error) {
+		n, err := queued()
+		if n != 0 || err != nil || !producing.Load() {
+			return n, err
+		}
+		if _, err := master.WriteString("y"); err != nil {
+			return 0, err
+		}
+		if _, err := unix.Poll([]unix.PollFd{{Fd: terminal.fd, Events: unix.POLLIN}}, 1000); err != nil {
+			return 0, err
+		}
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		return queued()
+	}
+	updates := make(chan *deskScreen)
+	sigs := make(chan os.Signal)
+	end := make(chan error)
+	done := make(chan error, 1)
+	go func() { done <- terminal.loop(tty, sigs, nil, updates, nil, end) }()
+	defer func() { producing.Store(false); close(end); <-done }()
+	prompt := lockScreen()
+	updates <- prompt
+	sigs <- syscall.SIGWINCH
+	advanceAndArm(t, &terminal, advance)(promptDwell)
+	producing.Store(true)
+	verified := &deskScreen{submitting: make(chan struct{})}
+	updates <- verified
+	<-started
+	select {
+	case sigs <- syscall.SIGTERM:
+	case <-time.After(time.Second):
+		t.Fatal("continuous PTY input held the paint lock across shutdown")
+	}
+	if !prompt.generation.cancelled.Load() {
+		t.Error("an unfinished flush retained the outgoing confirmation")
+	}
+	select {
+	case <-verified.submitting:
+		t.Error("an unfinished flush acknowledged the verified screen")
+	default:
+	}
+}

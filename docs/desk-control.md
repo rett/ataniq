@@ -219,7 +219,8 @@ from the ordinary footer acts on the operation it shows.
 The keyboard reader binds each key, including quit, to the screen the terminal had
 finished writing. When a new screen or prompt is painted, the desk discards
 queued input, checking for an empty queue twice in succession. A cancellation
-in the flush still belongs to the preceding prompt. Type the key after its
+in the flush still belongs to the preceding prompt. If continuous input prevents
+the flush from finishing, the desk cancels the confirmation and retries the flush. Type the key after its
 prompt appears. The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
