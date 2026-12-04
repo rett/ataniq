@@ -1420,7 +1420,13 @@ type recordedScreen struct {
 
 func (s *recordedScreen) Fd() uintptr { return s.tty.Fd() }
 
-func TestDeskSizeChangeBeforeVerifiedPaint(t *testing.T) {
+func TestDeskResizeAtVerifiedPaint(t *testing.T) {
+	for _, event := range []string{"size before paint", "notice during flush", "size across flush read"} {
+		t.Run(event, func(t *testing.T) { testDeskResizeAtVerifiedPaint(t, event) })
+	}
+}
+
+func testDeskResizeAtVerifiedPaint(t *testing.T, event string) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newControlPeer(t)
 		w := f.worker()
@@ -1428,15 +1434,21 @@ func TestDeskSizeChangeBeforeVerifiedPaint(t *testing.T) {
 		if w.screen.confirm.Op != clientapi.OpBrakeStop {
 			t.Fatal("missing brake-stop confirmation")
 		}
-		_, tty := openPty(t)
+		master, tty := openPty(t)
+		restore, err := makeRaw(tty)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer restore()
 		resizeDeskPTY(t, tty, testRows, testCols)
 		var terminal deskTerminal
 		terminal.keyboard(tty)
 		keys := make(chan keyMsg)
 		updates := make(chan *deskScreen)
+		sigs := make(chan os.Signal, 1)
 		end := make(chan error)
 		done := make(chan error, 1)
-		go func() { done <- terminal.loop(&recordedScreen{tty: tty}, nil, keys, updates, w.keys, end) }()
+		go func() { done <- terminal.loop(&recordedScreen{tty: tty}, sigs, keys, updates, w.keys, end) }()
 		defer func() { close(end); <-done }()
 		updates <- w.screen
 		time.Sleep(promptDwell)
@@ -1448,9 +1460,34 @@ func TestDeskSizeChangeBeforeVerifiedPaint(t *testing.T) {
 			t.Fatal("worker did not reach the verified paint")
 		}
 		synctest.Wait()
-		// The verified screen is the next paint. With no input or resize
-		// notice, only its geometry sample can retire the earlier y.
-		resizeDeskPTY(t, tty, testRows, testCols+1)
+		switch event {
+		case "size before paint":
+			// With no input or resize notice, only the next paint's
+			// geometry sample can retire the earlier y.
+			resizeDeskPTY(t, tty, testRows, testCols+1)
+		case "notice during flush":
+			queued := terminal.queued
+			terminal.queued = func() (int, error) {
+				terminal.queued = queued
+				sigs <- syscall.SIGWINCH
+				return queued()
+			}
+		case "size across flush read":
+			// A crossed y between fitting sizes leaves its prompt live.
+			// Only the revision observed by this read can retire the old y.
+			if _, err := master.WriteString("y"); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := unix.Poll([]unix.PollFd{{Fd: terminal.fd, Events: unix.POLLIN}}, 1000); n != 1 || err != nil {
+				t.Fatalf("queued y: poll returned %d, %v", n, err)
+			}
+			read := terminal.read
+			terminal.read = func(buf []byte) (int, error) {
+				n, err := read(buf)
+				resizeDeskPTY(t, tty, testRows, testCols+1)
+				return n, err
+			}
+		}
 		updates <- verified
 		w.next()
 		f.checkOperations(before)
