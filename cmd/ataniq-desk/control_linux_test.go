@@ -1261,6 +1261,7 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 		}
 	}
 	var held keyMsg
+	var flushCancelled chan bool
 	if queuedCancel {
 		holdRead.Store(true)
 		f.key("n")
@@ -1268,6 +1269,23 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 		case <-readWaiting: // poll saw the cancellation; only publishPaint can consume it
 		case <-time.After(time.Second):
 			t.Fatal("missing queued cancellation")
+		}
+		if at == "queued after resize" {
+			// The reader and the verified write are both held. Observe the
+			// flush before the worker can cancel on the revision mismatch.
+			owner, queued := terminal.prompt.generation, terminal.queued
+			if n, err := queued(); err != nil || n != 1 || owner == nil || owner.cancelled.Load() {
+				t.Fatalf("before verified flush: %d bytes, error %v, prompt %v", n, err, owner)
+			}
+			flushCancelled = make(chan bool, 1)
+			terminal.queued = func() (int, error) {
+				n, err := queued()
+				if err == nil && n == 0 {
+					flushCancelled <- terminal.prompt.generation == owner && owner.cancelled.Load()
+					terminal.queued = queued
+				}
+				return n, err
+			}
 		}
 	} else {
 		held = readKey("n")
@@ -1281,6 +1299,14 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	})
 	f.checkOperations(before)
 	if at == "queued after resize" {
+		select {
+		case cancelled := <-flushCancelled:
+			if !cancelled {
+				t.Fatal("verified flush consumed n without cancelling its prompt")
+			}
+		default:
+			t.Fatal("verified flush did not consume the queued n")
+		}
 		if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: testRows, Col: testCols}); err != nil {
 			t.Fatal(err)
 		}
