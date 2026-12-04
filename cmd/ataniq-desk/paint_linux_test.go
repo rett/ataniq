@@ -119,6 +119,45 @@ func (d *armedDeskPTY) read() keyMsg {
 	return d.terminal.readKey(d.terminal.painted.Load(), make([]byte, 1))
 }
 
+// Change the output PTY size between the two geometry samples of a real read.
+func (d *armedDeskPTY) readAcrossResize(t *testing.T, input string, rows, cols uint16) keyMsg {
+	t.Helper()
+	d.queue(t, input)
+	read := d.terminal.read
+	d.terminal.read = func(buf []byte) (int, error) {
+		n, err := read(buf)
+		resizeDeskPTY(t, d.output, rows, cols)
+		return n, err
+	}
+	defer func() { d.terminal.read = read }()
+	return d.terminal.readKey(d.terminal.painted.Load(), make([]byte, len(input)))
+}
+
+func TestDeskRowsOnlyAcrossRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newArmedDeskPTY(t)
+		if msg := d.readAcrossResize(t, "y", 9, 80); msg.err != nil || len(msg.data) != 0 {
+			t.Fatalf("rows changed across read: key %q, error %v", msg.data, msg.err)
+		}
+	})
+}
+
+func TestDeskPasteAcrossDroppedRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newArmedDeskPTY(t)
+		msg := d.readAcrossResize(t, "\x1b[200~", 7, 80)
+		if msg.err != nil || len(msg.data) != 0 {
+			t.Fatalf("crossed paste opener: key %q, error %v", msg.data, msg.err)
+		}
+		d.keys <- msg
+		synctest.Wait()
+		d.queue(t, "q")
+		if msg := d.read(); msg.err != nil || len(msg.data) != 0 {
+			t.Fatalf("pasted q after dropped paste opener: key %q, error %v", msg.data, msg.err)
+		}
+	})
+}
+
 func (d *armedDeskPTY) checkNoAction(t *testing.T) {
 	t.Helper()
 	select {
@@ -163,14 +202,7 @@ func TestDeskPromptGeometryAcrossRead(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				d := newArmedDeskPTY(t)
 				resizeDeskPTY(t, d.output, 8, tc.before)
-				d.queue(t, tc.key)
-				read := d.terminal.read
-				d.terminal.read = func(buf []byte) (int, error) {
-					n, err := read(buf)
-					resizeDeskPTY(t, d.output, 8, tc.after)
-					return n, err
-				}
-				msg := d.read()
+				msg := d.readAcrossResize(t, tc.key, 8, tc.after)
 				if msg.err != nil || len(msg.data) != 0 || d.prompt.promptLive() {
 					t.Fatalf("read across resize returned %q, %v, prompt live %v", msg.data, msg.err, d.prompt.promptLive())
 				}
