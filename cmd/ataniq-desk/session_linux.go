@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -51,7 +52,7 @@ func makeRaw(f *os.File) (func(), error) {
 }
 
 // termSize is the terminal's size, or 24 by 80 when it reports none.
-func termSize(f *os.File) (rows, cols int) {
+func termSize(f interface{ Fd() uintptr }) (rows, cols int) {
 	ws, err := unix.IoctlGetWinsize(int(f.Fd()), unix.TIOCGWINSZ)
 	if err != nil || ws.Row == 0 || ws.Col == 0 {
 		return 24, 80
@@ -66,69 +67,114 @@ type keyMsg struct {
 	err        error
 }
 
-type deskTerminal struct{ painted atomic.Uint64 }
+type deskTerminal struct {
+	painted    atomic.Uint64
+	mu         sync.Mutex // serialize reads of the tty and parser with a paint's input flush
+	input      *os.File
+	fd         int32
+	parser     *ansi.Parser
+	pasting    bool
+	mouseBytes int
+}
 
-// readKeys reads the keyboard until it fails. The reader goroutine ends with
-// the process; a read error (the terminal hung up) is the last message.
+func (t *deskTerminal) keyboard(f *os.File) {
+	t.input, t.fd = f, int32(f.Fd())
+	t.parser = ansi.NewParser()
+	t.parser.SetHandler(ansi.Handler{HandleCsi: func(cmd ansi.Cmd, params ansi.Params) {
+		if cmd == 'M' && len(params) == 0 {
+			t.mouseBytes = 3
+		}
+		if cmd != '~' || len(params) != 1 {
+			return
+		}
+		switch params[0].Param(-1) {
+		case 200:
+			t.pasting = true
+		case 201:
+			t.pasting = false
+		}
+	}})
+}
+
+func (t *deskTerminal) decode(buf []byte) []byte {
+	single := len(buf) == 1 && !t.pasting && t.mouseBytes == 0 && t.parser.State() == parser.GroundState
+	for _, b := range buf {
+		if t.mouseBytes > 0 {
+			t.mouseBytes--
+			continue
+		}
+		t.parser.Advance(b)
+	}
+	if single && !t.pasting && t.parser.State() == parser.GroundState {
+		return []byte{buf[0]}
+	}
+	return nil
+}
+
+func (t *deskTerminal) readKey(gen uint64, buf []byte) ([]byte, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if gen != t.painted.Load() {
+		// The paint flushed the previous queue. Poll again before reading
+		// so the first fresh key belongs to the new generation.
+		return nil, unix.EAGAIN
+	}
+	n, err := t.input.Read(buf)
+	return t.decode(buf[:n]), err
+}
+
+// Flush exactly the bytes queued after the completed write. Feed them to
+// the parser so a paste or mouse sequence crossing the paint stays inert.
+// Only this terminal reads the raw tty, and readKey holds the same lock.
+func (t *deskTerminal) publishPaint() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	queued, err := unix.IoctlGetInt(int(t.fd), unix.TIOCINQ)
+	if err != nil {
+		return err
+	}
+	var buf [256]byte
+	for queued > 0 {
+		n, err := t.input.Read(buf[:min(queued, len(buf))])
+		if err != nil {
+			return err
+		}
+		t.decode(buf[:n])
+		queued -= n
+	}
+	t.painted.Add(1)
+	return nil
+}
+
 func (t *deskTerminal) readKeys(ctx context.Context, f *os.File) <-chan keyMsg {
+	t.keyboard(f)
+	return t.pollKeys(ctx, t.readKey)
+}
+
+func (t *deskTerminal) pollKeys(ctx context.Context, read func(uint64, []byte) ([]byte, error)) <-chan keyMsg {
 	ch := make(chan keyMsg)
-	fd := int32(f.Fd())
 	go func() {
-		p := ansi.NewParser()
-		pasting := false
-		mouseBytes := 0
-		p.SetHandler(ansi.Handler{HandleCsi: func(cmd ansi.Cmd, params ansi.Params) {
-			if cmd == 'M' && len(params) == 0 {
-				mouseBytes = 3
-			}
-			if cmd != '~' || len(params) != 1 {
-				return
-			}
-			switch params[0].Param(-1) {
-			case 200:
-				pasting = true
-			case 201:
-				pasting = false
-			}
-		}})
+		fds := []unix.PollFd{{Fd: t.fd, Events: unix.POLLIN}}
 		buf := make([]byte, 256)
-		// Wait for input before sampling the screen. Sampling after Read
-		// could assign a newer paint if the reader was descheduled.
-		fds := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}}
 		for {
+			gen := t.painted.Load()
 			_, err := unix.Poll(fds, -1)
 			if err == unix.EINTR {
 				continue
 			}
-			gen := t.painted.Load()
-			var n int
+			var key []byte
 			if err == nil {
-				n, err = f.Read(buf)
+				key, err = read(gen, buf)
+				if err == unix.EAGAIN {
+					continue
+				}
 			}
-			if n > 0 {
-				single := n == 1 && !pasting && mouseBytes == 0 && p.State() == parser.GroundState
-				for _, b := range buf[:n] {
-					if mouseBytes > 0 {
-						mouseBytes--
-						continue
-					}
-					p.Advance(b)
-				}
-				var key []byte
-				if single && !pasting && p.State() == parser.GroundState {
-					key = []byte{buf[0]}
-				}
-				select {
-				case ch <- keyMsg{data: key, generation: gen}:
-				case <-ctx.Done():
-					return
-				}
+			select {
+			case ch <- keyMsg{generation: gen, data: key, err: err}:
+			case <-ctx.Done():
+				return
 			}
 			if err != nil {
-				select {
-				case ch <- keyMsg{err: err}:
-				case <-ctx.Done():
-				}
 				return
 			}
 		}
@@ -309,7 +355,12 @@ func session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views
 	return terminal.loop(d.stdout, sigs, keys, updates, actions, ended)
 }
 
-func (t *deskTerminal) loop(out *os.File, sigs <-chan os.Signal, keys <-chan keyMsg, updates <-chan *deskScreen, actions chan<- deskKey, ended <-chan error) error {
+type terminalOutput interface {
+	io.Writer
+	Fd() uintptr
+}
+
+func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-chan keyMsg, updates <-chan *deskScreen, actions chan<- deskKey, ended <-chan error) error {
 	if _, err := io.WriteString(out, screenOn); err != nil {
 		return err
 	}
@@ -334,7 +385,9 @@ func (t *deskTerminal) loop(out *os.File, sigs <-chan os.Signal, keys <-chan key
 		}
 		if painted != s || paintedPrompt != displayedPrompt {
 			painted, paintedPrompt = s, displayedPrompt
-			t.painted.Add(1)
+			if err := t.publishPaint(); err != nil {
+				return err
+			}
 		}
 		select {
 		case sig := <-sigs:

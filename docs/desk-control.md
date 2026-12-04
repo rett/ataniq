@@ -206,7 +206,8 @@ Any other key cancels that prompt immediately, even during a directory read.
 When permission expires, the next paint dismisses the prompt. The first key
 from the ordinary footer acts on the operation it shows.
 The keyboard reader binds each key, including quit, to the screen the terminal had
-finished writing. A queued key cannot confirm or cancel a later prompt. The desk re-reads the selection, count,
+finished writing. When a new screen or prompt is painted, the desk discards
+queued input. Type the key after its prompt appears. The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
 including the one after a card request, closes a pane whose target, launch or

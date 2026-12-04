@@ -1211,6 +1211,8 @@ func TestDeskAdvertisedKeyAfterPromptExpiry(t *testing.T) {
 		}
 		defer out.Close()
 		var terminal deskTerminal
+		_, input := openPty(t)
+		terminal.keyboard(input)
 		keys := make(chan keyMsg)
 		updates := make(chan *deskScreen)
 		sigs := make(chan os.Signal)
@@ -1219,8 +1221,12 @@ func TestDeskAdvertisedKeyAfterPromptExpiry(t *testing.T) {
 		defer func() { sigs <- syscall.SIGTERM; <-done }()
 		updates <- w.screen
 		synctest.Wait()
+		promptGeneration := terminal.painted.Load()
 		time.Sleep(time.Second)
 		synctest.Wait()
+		if terminal.painted.Load() == promptGeneration {
+			t.Fatal("ordinary footer kept the expired prompt generation")
+		}
 		page, err := os.ReadFile(out.Name())
 		if err != nil {
 			t.Fatal(err)
@@ -1237,78 +1243,129 @@ func TestDeskAdvertisedKeyAfterPromptExpiry(t *testing.T) {
 	})
 }
 
+// Hold the first prompt write before any of its bytes reach the terminal.
+type heldPromptWrite struct {
+	*os.File
+	started, resume chan struct{}
+	once            sync.Once
+}
+
+func (w *heldPromptWrite) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "y confirm") {
+		w.once.Do(func() { close(w.started); <-w.resume })
+	}
+	return w.File.Write(p)
+}
+
 func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
-	master, out := openPty(t)
-	newSink(master)
-	input, keyboard, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer input.Close()
-	defer keyboard.Close()
-	var terminal deskTerminal
-	read := terminal.readKeys(t.Context(), input)
-	keys := make(chan keyMsg)
-	updates := make(chan *deskScreen)
-	actions := make(chan deskKey, 1)
-	sigs := make(chan os.Signal)
-	end := make(chan error)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if err := terminal.loop(out, sigs, keys, updates, actions, end); err != nil {
-			t.Error(err)
-		}
-	}()
-	defer func() { close(end); <-done }()
-	readKey := func(key string) keyMsg {
-		if _, err := keyboard.WriteString(key); err != nil {
-			t.Fatal(err)
-		}
-		k := <-read
-		if string(k.data) != key || k.err != nil {
-			t.Fatalf("keyboard read = %+v", k)
-		}
-		return k
-	}
-	for _, key := range []string{"y", "n", "q"} {
-		updates <- &deskScreen{}
-		sigs <- syscall.SIGWINCH // the ordinary screen has been written
-		earlier := readKey(key)
-		prompt := &deskScreen{}
-		prompt.caps = clientapi.TargetCapabilities{"directory": {clientapi.OpDirectoryList, clientapi.OpDeskLock}}
-		prompt.confirm.Op = clientapi.OpDeskLock
-		prompt.generation = new(confirmationGeneration)
-		updates <- prompt
-		keys <- earlier // dispatch after the new prompt's write
-		select {
-		case sigs <- syscall.SIGWINCH:
-		case <-done:
-			t.Fatalf("earlier %q ended the session at the new prompt", key)
-		}
-		select {
-		case action := <-actions:
-			t.Errorf("earlier %q reached the new prompt as %q", key, action.key)
-		default:
-		}
-		if !prompt.promptLive() {
-			t.Errorf("earlier %q cancelled the new prompt", key)
-		}
-		keys <- readKey("y")
-		sigs <- syscall.SIGWINCH
-		select {
-		case action := <-actions:
-			if action.key != 'y' || action.screen != prompt {
-				t.Errorf("fresh confirmation = %+v", action)
+	for _, stale := range []string{"y", "n", "q"} {
+		t.Run(stale, func(t *testing.T) {
+			master, tty := openPty(t)
+			restore, err := makeRaw(tty)
+			if err != nil {
+				t.Fatal(err)
 			}
-		default:
-			t.Error("missing fresh confirmation")
-		}
-	}
-	keys <- readKey("q")
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("fresh quit key did not end the session")
+			defer restore()
+			newSink(master)
+			out := &heldPromptWrite{File: tty, started: make(chan struct{}), resume: make(chan struct{})}
+			var terminal deskTerminal
+			terminal.keyboard(tty)
+			consumed, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			read := terminal.pollKeys(t.Context(), func(gen uint64, buf []byte) ([]byte, error) {
+				key, err := terminal.readKey(gen, buf)
+				if err == nil {
+					once.Do(func() { close(consumed); <-release })
+				}
+				return key, err
+			})
+			keys := make(chan keyMsg)
+			updates := make(chan *deskScreen)
+			actions := make(chan deskKey, 1)
+			sigs := make(chan os.Signal)
+			end := make(chan error)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if err := terminal.loop(out, sigs, keys, updates, actions, end); err != nil {
+					t.Error(err)
+				}
+			}()
+			resumeWrite := sync.OnceFunc(func() { close(out.resume) })
+			resumeRead := sync.OnceFunc(func() { close(release) })
+			defer func() { resumeWrite(); resumeRead(); close(end); <-done }()
+			sigs <- syscall.SIGWINCH
+			earlier := terminal.painted.Load()
+			writeKey := func(key string) {
+				t.Helper()
+				if _, err := master.WriteString(key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeKey(stale)
+			select {
+			case <-consumed:
+			case <-time.After(time.Second):
+				t.Fatal("keyboard did not consume earlier key")
+			}
+			prompt := &deskScreen{}
+			prompt.caps = clientapi.TargetCapabilities{"directory": {clientapi.OpDirectoryList, clientapi.OpDeskLock}}
+			prompt.confirm.Op = clientapi.OpDeskLock
+			prompt.generation = new(confirmationGeneration)
+			updates <- prompt
+			<-out.started
+			if terminal.painted.Load() != earlier {
+				t.Error("published generation before the prompt write completed")
+			}
+			// A second confirmation waits in the kernel while Read is returning
+			// the first key and the prompt write is still blocked.
+			writeKey("y")
+			queued := func() int {
+				n, err := unix.IoctlGetInt(int(tty.Fd()), unix.TIOCINQ)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			waitFor(t, "queued confirmation", func() bool { return queued() == 1 })
+			resumeWrite()
+			sigs <- syscall.SIGWINCH
+			if queued() != 0 {
+				t.Fatal("pre-paint confirmation remained in the tty queue")
+			}
+			resumeRead()
+			keys <- <-read
+			select {
+			case sigs <- syscall.SIGWINCH:
+			case <-done:
+				t.Fatalf("earlier %q ended the session at the new prompt", stale)
+			}
+			select {
+			case k := <-actions:
+				t.Fatalf("earlier %q reached the new prompt as %q", stale, k.key)
+			default:
+			}
+			if !prompt.promptLive() {
+				t.Fatalf("earlier %q cancelled the new prompt", stale)
+			}
+			writeKey("y")
+			keys <- <-read
+			sigs <- syscall.SIGWINCH
+			select {
+			case k := <-actions:
+				if k.key != 'y' || k.screen != prompt {
+					t.Fatalf("fresh confirmation = %+v", k)
+				}
+			default:
+				t.Fatal("missing fresh confirmation")
+			}
+			writeKey("q")
+			keys <- <-read
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("fresh quit did not end the session")
+			}
+		})
 	}
 }
