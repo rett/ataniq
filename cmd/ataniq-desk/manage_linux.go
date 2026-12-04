@@ -100,14 +100,27 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 		s.view = nil
 	}
 	defer endView()
+	// Every read reconciles the output stream against its previous binding
+	// before the worker can publish the new row.
+	readOnce := func(read context.Context) error {
+		old := s.selection()
+		err := s.refresh(read, c)
+		now := s.selection()
+		if old.Target != now.Target || old.Launch != now.Launch || !s.can(viewwire.OpViewOpen) {
+			endView()
+		}
+		if err != nil {
+			return errors.Join(errReadFailed, err)
+		}
+		return nil
+	}
 	// A confirmation's pre-submit read can supply the first refusal too.
 	// Retry only the reads, starting with hello on this authenticated parent.
 	refresh := func(err error) error {
-		old := s.selection()
 		read, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		if err == nil {
-			err = s.refresh(read, c)
+			err = readOnce(read)
 		}
 		const maxRetries = 2
 		for retries := 0; errors.Is(err, errStaleDirectory) && retries < maxRetries; retries++ {
@@ -116,11 +129,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			if !publish(read, updates, &deskScreen{deskState: deskState{note: s.note}, waiting: "refreshing directory"}) {
 				return read.Err()
 			}
-			err = s.refresh(read, c)
-		}
-		now := s.selection()
-		if old.Target != now.Target || old.Launch != now.Launch || !s.can(viewwire.OpViewOpen) {
-			endView()
+			err = readOnce(read)
 		}
 		return err
 	}
@@ -175,7 +184,23 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 				s.confirm = desk.Confirmation{}
 				if k.key == 'y' && shown.fits(k.rows, k.cols) {
 					call, cancel := context.WithTimeout(ctx, 50*time.Second)
-					err := s.submit(call, c, prompt, outcome)
+					err := readOnce(call)
+					if err == nil {
+						if s.canSubmit(prompt) {
+							verified := s
+							verified.submitting = true
+							if !publish(call, updates, &verified) {
+								cancel()
+								return call.Err()
+							}
+							err = s.submit(call, c, prompt, outcome)
+							if err == nil && prompt.Op == clientapi.OpWindowClose {
+								err = readOnce(call)
+							}
+						} else {
+							s.note = "Selection or permission changed. Action cancelled."
+						}
+					}
 					cancel()
 
 					if e := recoverCall(err); e != nil {
@@ -220,6 +245,9 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 					}
 				case clientapi.OpWindowRequest, clientapi.OpStartRequest:
 					err = s.request(call, c, b.op)
+					if err == nil {
+						err = readOnce(call)
+					}
 				default:
 					if revocation(b.op) || confirmable(s.selection()) {
 						s.confirm = desk.Confirmation{Selection: s.selection(), Op: b.op}

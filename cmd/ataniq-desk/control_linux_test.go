@@ -35,6 +35,11 @@ const (
 // The fixture begins after the authenticated greeting. The existing UID
 // cases cover the bytes before it. Both parent and child speak the v2 wire.
 type controlFixture struct {
+	pauseOp      string
+	paused       chan struct{}
+	resume       chan struct{}
+	afterRequest func()
+
 	t                *testing.T
 	master           *os.File
 	screen           *sink
@@ -173,6 +178,17 @@ func (f *controlFixture) dial() (net.Conn, error) {
 				return
 			}
 			result := f.result(r)
+			f.mu.Lock()
+			var resume chan struct{}
+			if r.Op == f.pauseOp {
+				resume = f.resume
+				close(f.paused)
+				f.pauseOp = ""
+			}
+			f.mu.Unlock()
+			if resume != nil {
+				<-resume
+			}
 			if _, ok := result.(dropConn); ok {
 				return
 			}
@@ -323,6 +339,9 @@ func (f *controlFixture) result(r clientapi.Request) any {
 		}
 		return receipt
 	case "window.request":
+		if f.afterRequest != nil {
+			f.afterRequest()
+		}
 		f.pending = windowID
 		return map[string]any{"request_id": f.pending, "short_code": "K7Q-4MZ", "expires_at": time.Now().UTC().Add(time.Minute)}
 	case "lead.start-request":
@@ -500,6 +519,9 @@ func (w *controlWorker) press(key byte) {
 		case w.screen = <-w.updates: // refresh raced the input
 		case w.keys <- deskKey{w.screen, key, testRows, testCols}:
 			w.next()
+			if w.screen.submitting {
+				w.next()
+			}
 			return
 		case <-time.After(5 * time.Second):
 			w.t.Fatal("worker did not read the key")
@@ -909,6 +931,10 @@ func TestDeskForbiddenCommandIsNotRetried(t *testing.T) {
 	w.press('b')
 	before := f.requestIndex()
 	w.keys <- deskKey{w.screen, 'y', testRows, testCols}
+	w.next()
+	if !w.screen.submitting || w.screen.confirm.Op != "" {
+		t.Fatal("missing consumed confirmation before submission")
+	}
 	select {
 	case screen := <-w.updates:
 		t.Fatalf("expected terminal diagnostic, got screen %q", screen.note)
@@ -1009,5 +1035,49 @@ func TestDeskBrakeRequiresConsistentStatusCount(t *testing.T) {
 	state.status.Coordinators = nil
 	if state.can(clientapi.OpBrakeStop) {
 		t.Fatal("used directory count when advertised status omitted its count")
+	}
+}
+
+// Pause one reply after the peer has received its request.
+func (f *controlFixture) pauseReply(op string) (<-chan struct{}, func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pauseOp, f.paused, f.resume = op, make(chan struct{}), make(chan struct{})
+	return f.paused, sync.OnceFunc(func() { close(f.resume) })
+}
+
+func TestDeskPublishesBeforeReceipt(t *testing.T) {
+	f := newControlFixture(t)
+	f.request()
+	f.key("b")
+	f.sees(testRows-1, "Brake-stop")
+	paused, resume := f.pauseReply(clientapi.OpBrakeStop)
+	defer resume()
+	f.mu.Lock()
+	f.pending = ""
+	f.mu.Unlock()
+	f.key("y")
+	select {
+	case <-paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing brake command")
+	}
+	waitFor(t, "denial and consumed prompt before receipt", func() bool {
+		return !strings.Contains(f.line(3), "K7Q-4MZ") && !strings.Contains(f.line(testRows), "y confirm") && !strings.Contains(f.line(testRows-1), "Brake-stop")
+	})
+}
+
+func TestDeskPostRequestDetachesPane(t *testing.T) {
+	f := newControlFixture(t)
+	f.ready()
+	f.key("v")
+	f.sees(4, paneText)
+	f.mu.Lock()
+	f.afterRequest = func() { f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("c", 32)} }
+	f.mu.Unlock()
+	f.key("w")
+	f.sees(1, "request pending or unknown")
+	if strings.Contains(f.line(4), paneText) || strings.Contains(f.line(2), "live output") {
+		t.Fatal("replacement launch painted the old pane")
 	}
 }

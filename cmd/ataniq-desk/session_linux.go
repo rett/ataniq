@@ -142,8 +142,9 @@ func bar(dst []byte, row, cols int, text string) []byte {
 // a superseded screen cannot act on a new selection or survive a reconnect.
 type deskScreen struct {
 	deskState
-	view    *View
-	waiting string
+	view       *View
+	waiting    string
+	submitting bool // refreshed screen while waiting for a confirmed command
 }
 type deskKey struct {
 	screen     *deskScreen
@@ -237,6 +238,9 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		if len(hints) > 0 {
 			help += "   " + strings.Join(hints, "   ")
 		}
+	}
+	if s.submitting {
+		help = "q quit"
 	}
 	out = bar(out, rows-1, cols, line)
 	return bar(out, rows, cols, help)

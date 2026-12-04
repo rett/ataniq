@@ -304,8 +304,7 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 	} else {
 		s.startCard, s.startTarget, s.startLaunch, s.startEpoch = card.ID, sel.Target, sel.Launch, sel.Epoch
 	}
-	// Confirm the card from the selected row before its code is painted.
-	return s.reread(ctx, c)
+	return nil
 }
 
 // A close or lock reduces access across the connection. A changed row or
@@ -325,22 +324,9 @@ func (s deskState) canSubmit(c desk.Confirmation) bool {
 // confirm.
 var errReadFailed = errors.New("read before the action failed")
 
-// reread is refresh for an action: a failure other than a superseded
-// directory, which the caller retries, is marked as a failed read.
-func (s *deskState) reread(ctx context.Context, c deskRPC) error {
-	err := s.refresh(ctx, c)
-	if err == nil || errors.Is(err, errStaleDirectory) {
-		return err
-	}
-	return errors.Join(errReadFailed, err)
-}
-
-// submit re-reads the facts and capabilities after explicit confirmation.
+// submit uses the worker's refreshed facts and checks time-sensitive permissions
+// again after the verified screen has been published.
 func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmation, outcome *string) error {
-	s.confirm = desk.Confirmation{}
-	if err := s.reread(ctx, c); err != nil {
-		return err
-	}
 	if !s.canSubmit(shown) {
 		s.note = "Selection or permission changed. Action cancelled."
 		return nil

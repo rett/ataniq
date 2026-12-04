@@ -193,7 +193,10 @@ is used or forgotten.
 | `q` | Leave the desk. |
 
 A confirmation must fit completely. The desk re-reads the selection, count,
-epoch and capabilities before submitting. A changed selection cancels a lead
+epoch and capabilities before submitting. It publishes the result of those
+reads and clears the confirmation before waiting for the receipt. Every read,
+including the one after a card request, closes a pane whose target, launch or
+view permission changed. A changed selection cancels a lead
 command. Close and lock apply to the connection and still require the daemon
 to offer the operation.
 If the daemon refuses a directory list because its target changed, the
