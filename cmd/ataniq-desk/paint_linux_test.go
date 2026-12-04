@@ -70,6 +70,7 @@ type armedDeskPTY struct {
 	keys           chan keyMsg
 	sigs           chan os.Signal
 	actions        chan deskKey
+	done           chan struct{}
 	advance        func(time.Duration)
 }
 
@@ -90,14 +91,14 @@ func newArmedDeskPTY(t *testing.T) *armedDeskPTY {
 	d.terminal.keyboard(input)
 	updates := make(chan *deskScreen)
 	end := make(chan error)
-	done := make(chan error, 1)
-	go func() { done <- d.terminal.loop(output, d.sigs, d.keys, updates, d.actions, end) }()
-	t.Cleanup(func() {
-		close(end)
-		if err := <-done; err != nil {
+	d.done = make(chan struct{})
+	go func() {
+		defer close(d.done)
+		if err := d.terminal.loop(output, d.sigs, d.keys, updates, d.actions, end); err != nil {
 			t.Error(err)
 		}
-	})
+	}()
+	t.Cleanup(func() { close(end); <-d.done })
 	updates <- d.prompt
 	synctest.Wait()
 	advanceAndArm(t, &d.terminal, d.advance)(promptDwell)
@@ -187,6 +188,37 @@ func TestDeskRowsOnlyAcrossRead(t *testing.T) {
 		d := newArmedDeskPTY(t)
 		if msg := d.readAcrossResize(t, "y", 9, 80); msg.err != nil || len(msg.data) != 0 {
 			t.Fatalf("rows changed across read: key %q, error %v", msg.data, msg.err)
+		}
+	})
+}
+
+func TestDeskCrossedQuitDuringUnfinishedPaint(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newArmedDeskPTY(t)
+		quit := d.readAcrossResize(t, "q", 8, 100)
+		if quit.err != nil || string(quit.data) != "q" || quit.quitPrompt != d.prompt.generation {
+			t.Fatalf("crossed quit: %+v", quit)
+		}
+		// Keep a byte readable at every queue check, so the resize repaint
+		// exhausts its flush limit before the quit reaches dispatch.
+		reads := 0
+		d.terminal.queued = func() (int, error) { return 1, nil }
+		d.terminal.read = func(buf []byte) (int, error) {
+			reads++
+			buf[0] = 'y'
+			return 1, nil
+		}
+		d.sigs <- syscall.SIGWINCH
+		synctest.Wait()
+		if reads == 0 || d.terminal.painted.Load() != quit.generation {
+			t.Fatal("continuous input did not hold the repaint unfinished")
+		}
+		d.keys <- quit
+		synctest.Wait()
+		select {
+		case <-d.done:
+		default:
+			t.Fatal("the unfinished repaint discarded its prompt's quit")
 		}
 	})
 }

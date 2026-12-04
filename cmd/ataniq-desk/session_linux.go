@@ -629,11 +629,14 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if k.err != nil {
 				return nil
 			}
+			if isQuit(k.data) && k.quitPrompt != nil && k.quitPrompt == s.generation {
+				return nil
+			}
 			if painted == nil {
 				continue
 			}
 			samePaint := k.generation == t.painted.Load()
-			if isQuit(k.data) && (samePaint || (k.quitPrompt != nil && k.quitPrompt == s.generation)) {
+			if isQuit(k.data) && samePaint {
 				return nil
 			}
 			if !samePaint || (prompt.generation != nil && prompt.resize != t.resize.Load()) {
