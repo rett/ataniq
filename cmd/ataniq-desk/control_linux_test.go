@@ -1492,7 +1492,16 @@ func testDeskResizeAtVerifiedPaint(t *testing.T, event string) {
 			read := terminal.read
 			terminal.read = func(buf []byte) (int, error) {
 				n, err := read(buf)
+				terminal.read = read
 				resizeDeskPTY(t, tty, rows, testCols+1)
+				// Restore the paint's size after readInput samples the wider
+				// PTY, so the acknowledgement cannot see the change itself.
+				queued := terminal.queued
+				terminal.queued = func() (int, error) {
+					terminal.queued = queued
+					resizeDeskPTY(t, tty, rows, testCols)
+					return queued()
+				}
 				return n, err
 			}
 		}
