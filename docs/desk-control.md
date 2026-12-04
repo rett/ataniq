@@ -224,7 +224,10 @@ permission reread cancels the earlier `y` before the desk sends the command.
 Cancellation stays live after the initial wait, including during a refit or
 permission reread. A single `q`, Ctrl-C or Ctrl-D leaves the desk even when
 a resize crosses the read or the arming flush. Once the refreshed footer
-shows only `q quit`, the desk can send the command and wait for its receipt.
+shows only `q quit`, the desk checks the output size again. If the size is
+unknown or differs from the size used to draw that footer, the desk cancels
+the command before sending it. Otherwise it can send the command and wait
+for its receipt.
 When permission expires, either terminal dimension is unknown, or the terminal shrinks below eight rows or 24 columns,
 the next paint dismisses the prompt. The first key
 from the ordinary footer acts on the operation it shows.

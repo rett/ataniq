@@ -1199,7 +1199,7 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 	end := make(chan error)
 	done := make(chan error, 1)
 	var handoff atomic.Bool
-	out := &heldWrite{File: tty, started: make(chan struct{}), resume: make(chan struct{}), matches: func(page []byte) bool {
+	out := &heldWrite{terminalOutput: tty, started: make(chan struct{}), resume: make(chan struct{}), matches: func(page []byte) bool {
 		return handoff.Load() && strings.Contains(string(page), "q quit") && !strings.Contains(string(page), "y confirm")
 	}}
 	resumePaint := sync.OnceFunc(func() { close(out.resume) })
@@ -1421,7 +1421,7 @@ type recordedScreen struct {
 func (s *recordedScreen) Fd() uintptr { return s.tty.Fd() }
 
 func TestDeskResizeAtVerifiedPaint(t *testing.T) {
-	for _, event := range []string{"size before paint", "notice during flush", "size across flush read"} {
+	for _, event := range []string{"size before paint", "size during write", "notice during flush", "size across flush read"} {
 		t.Run(event, func(t *testing.T) { testDeskResizeAtVerifiedPaint(t, event) })
 	}
 }
@@ -1440,7 +1440,8 @@ func testDeskResizeAtVerifiedPaint(t *testing.T, event string) {
 			t.Fatal(err)
 		}
 		defer restore()
-		resizeDeskPTY(t, tty, testRows, testCols)
+		const rows = 8
+		resizeDeskPTY(t, tty, rows, testCols)
 		var terminal deskTerminal
 		terminal.keyboard(tty)
 		keys := make(chan keyMsg)
@@ -1448,8 +1449,13 @@ func testDeskResizeAtVerifiedPaint(t *testing.T, event string) {
 		sigs := make(chan os.Signal, 1)
 		end := make(chan error)
 		done := make(chan error, 1)
-		go func() { done <- terminal.loop(&recordedScreen{tty: tty}, sigs, keys, updates, w.keys, end) }()
+		hold := false
+		out := &heldWrite{terminalOutput: &recordedScreen{tty: tty}, started: make(chan struct{}), resume: make(chan struct{}),
+			matches: func([]byte) bool { return hold }}
+		go func() { done <- terminal.loop(out, sigs, keys, updates, w.keys, end) }()
 		defer func() { close(end); <-done }()
+		resume := sync.OnceFunc(func() { close(out.resume) })
+		defer resume()
 		updates <- w.screen
 		time.Sleep(promptDwell)
 		synctest.Wait()
@@ -1464,7 +1470,9 @@ func testDeskResizeAtVerifiedPaint(t *testing.T, event string) {
 		case "size before paint":
 			// With no input or resize notice, only the next paint's
 			// geometry sample can retire the earlier y.
-			resizeDeskPTY(t, tty, testRows, testCols+1)
+			resizeDeskPTY(t, tty, rows, testCols+1)
+		case "size during write":
+			hold = true
 		case "notice during flush":
 			queued := terminal.queued
 			terminal.queued = func() (int, error) {
@@ -1484,11 +1492,18 @@ func testDeskResizeAtVerifiedPaint(t *testing.T, event string) {
 			read := terminal.read
 			terminal.read = func(buf []byte) (int, error) {
 				n, err := read(buf)
-				resizeDeskPTY(t, tty, testRows, testCols+1)
+				resizeDeskPTY(t, tty, rows, testCols+1)
 				return n, err
 			}
 		}
 		updates <- verified
+		if hold {
+			<-out.started
+			// Leave the input queue empty and withhold SIGWINCH until the
+			// worker has acted on the acknowledgement.
+			resizeDeskPTY(t, tty, rows-1, testCols)
+			resume()
+		}
 		w.next()
 		f.checkOperations(before)
 		if !strings.Contains(w.screen.note, "Action cancelled") {
@@ -1553,7 +1568,7 @@ func TestDeskAdvertisedKeyAfterPromptExpiry(t *testing.T) {
 
 // Hold a selected write before any of its bytes reach the terminal.
 type heldWrite struct {
-	*os.File
+	terminalOutput
 	started, resume chan struct{}
 	matches         func([]byte) bool
 	once            sync.Once
@@ -1563,7 +1578,7 @@ func (w *heldWrite) Write(p []byte) (int, error) {
 	if w.matches(p) {
 		w.once.Do(func() { close(w.started); <-w.resume })
 	}
-	return w.File.Write(p)
+	return w.terminalOutput.Write(p)
 }
 
 func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
@@ -1582,7 +1597,7 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 			actions := make(chan deskKey, 1)
 			afterAction := make(chan struct{})
 			paintedAction := sync.OnceFunc(func() { close(afterAction) })
-			out := &heldWrite{File: tty, started: make(chan struct{}), resume: make(chan struct{}), matches: func(p []byte) bool {
+			out := &heldWrite{terminalOutput: tty, started: make(chan struct{}), resume: make(chan struct{}), matches: func(p []byte) bool {
 				if len(actions) > 0 {
 					paintedAction()
 				}

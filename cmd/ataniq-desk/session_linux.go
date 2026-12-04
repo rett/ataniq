@@ -594,6 +594,10 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			switch err := t.publishPaint(prompt); err {
 			case nil:
 				if painted != s && s.submitting != nil {
+					endRows, endCols, endKnown := t.size(outputFD)
+					if !endKnown || endRows != rows || endCols != cols {
+						t.resize.Add(1)
+					}
 					if sig, pending := pendingSignal(); pending {
 						if sig != syscall.SIGWINCH {
 							return nil
