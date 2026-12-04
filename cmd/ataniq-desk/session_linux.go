@@ -276,9 +276,15 @@ func (t *deskTerminal) finishDwell() error {
 	} else if err != nil {
 		return err
 	}
+	// Retire polls that saw the drained queue even if this paint cannot arm.
 	t.painted.Add(1)
-	if !t.cancellable && t.prompt.resize != t.resize.Load() {
-		return nil // the refitted prompt must complete its own initial wait
+	if !t.cancellable {
+		if matches, _ := t.prompt.sampleOutput(); !matches {
+			t.resize.Add(1)
+		}
+		if t.prompt.resize != t.resize.Load() {
+			return nil // the refitted prompt must complete its own initial wait
+		}
 	}
 	t.dwellUntil = time.Time{}
 	t.cancellable = true
