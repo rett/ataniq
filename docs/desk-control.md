@@ -202,7 +202,7 @@ underscores or hyphens). A confirmation must fit completely and its operation mu
 Any other key cancels that prompt immediately, even during a directory read.
 When permission expires, the next paint dismisses the prompt. The first key
 from the ordinary footer acts on the operation it shows.
-The keyboard reader binds each action key to the screen the terminal had
+The keyboard reader binds each key, including quit, to the screen the terminal had
 finished writing. A queued key cannot confirm or cancel a later prompt. The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,

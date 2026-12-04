@@ -341,11 +341,14 @@ func (t *deskTerminal) loop(out *os.File, sigs <-chan os.Signal, keys <-chan key
 				return nil
 			}
 		case k := <-keys:
-			if k.err != nil || isQuit(k.data) {
+			if k.err != nil {
 				return nil
 			}
 			if k.generation != t.painted.Load() {
 				continue
+			}
+			if isQuit(k.data) {
+				return nil
 			}
 			key := byte(0)
 			if len(k.data) == 1 {

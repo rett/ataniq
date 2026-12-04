@@ -1240,9 +1240,15 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 	updates := make(chan *deskScreen)
 	actions := make(chan deskKey, 1)
 	sigs := make(chan os.Signal)
-	done := make(chan error, 1)
-	go func() { done <- terminal.loop(out, sigs, keys, updates, actions, nil) }()
-	defer func() { sigs <- syscall.SIGTERM; <-done }()
+	end := make(chan error)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := terminal.loop(out, sigs, keys, updates, actions, end); err != nil {
+			t.Error(err)
+		}
+	}()
+	defer func() { close(end); <-done }()
 	readKey := func(key string) keyMsg {
 		if _, err := keyboard.WriteString(key); err != nil {
 			t.Fatal(err)
@@ -1253,7 +1259,7 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 		}
 		return k
 	}
-	for _, key := range []string{"y", "n"} {
+	for _, key := range []string{"y", "n", "q"} {
 		updates <- &deskScreen{}
 		sigs <- syscall.SIGWINCH // the ordinary screen has been written
 		earlier := readKey(key)
@@ -1263,7 +1269,11 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 		prompt.generation = new(confirmationGeneration)
 		updates <- prompt
 		keys <- earlier // dispatch after the new prompt's write
-		sigs <- syscall.SIGWINCH
+		select {
+		case sigs <- syscall.SIGWINCH:
+		case <-done:
+			t.Fatalf("earlier %q ended the session at the new prompt", key)
+		}
 		select {
 		case action := <-actions:
 			t.Errorf("earlier %q reached the new prompt as %q", key, action.key)
@@ -1282,5 +1292,11 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 		default:
 			t.Error("missing fresh confirmation")
 		}
+	}
+	keys <- readKey("q")
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("fresh quit key did not end the session")
 	}
 }
