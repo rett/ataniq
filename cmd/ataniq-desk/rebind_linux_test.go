@@ -178,3 +178,41 @@ func TestDeskDeferredDecisionAtCardDeadline(t *testing.T) {
 		}
 	})
 }
+
+func TestDeskUnopenedRequestExpiresOnReplacementLaunch(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		name := "original request deadline"
+		if expired {
+			name = "card already expired on original row"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f, w := deskStart(t, "pending", true)
+				deadline := w.screen.card.Expires
+				f.mu.Lock()
+				f.lateExpiry = expired
+				f.mu.Unlock()
+				w.next() // refresh the projection or discard the expired card
+				if expired && w.screen.card.ID != "" {
+					t.Fatal("expected expired card")
+				}
+				f.mu.Lock()
+				f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("b", 32)}
+				f.pending = ""
+				f.mu.Unlock()
+				w.next()
+				if !expired {
+					if w.screen.requestID != windowID {
+						t.Fatal("fresh request dropped on launch change")
+					}
+					time.Sleep(time.Until(deadline))
+					w.next()
+					w.next() // the worker has observed the request deadline
+				}
+				if w.screen.requestID != "" || w.screen.card.ID != "" || w.screen.can(clientapi.OpWindowClose) || !w.screen.can(clientapi.OpWindowRequest) || !w.screen.viewAt(time.Now()).Select {
+					t.Fatal("expired request still pins the replacement launch")
+				}
+			})
+		})
+	}
+}

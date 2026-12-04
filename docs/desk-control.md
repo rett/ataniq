@@ -172,7 +172,10 @@ pending card ID and code within the card's lifetime.
 
 The daemon reports the opening ID and epoch only on the exact launch the window holds.
 The directory can advance before the window rebinds. During that interval
-the desk keeps the close action and withholds window controls. The desk shows
+the desk keeps the close action and withholds window controls. If the desk
+has yet to observe the opening and the row now shows a different launch, it
+releases the selection when the original request or card deadline passes.
+An observed opening follows its own window deadline. The desk shows
 the open header and offers window controls only on the requested target and
 launch, while the opening has a future deadline. When the deadline arrives,
 `s` and `x` cease to act, even between status reads. A lock also withholds
