@@ -379,7 +379,7 @@ var errReadFailed = errors.New("read before the action failed")
 // submit uses the worker's refreshed facts and checks time-sensitive permissions
 // again after the verified screen has been published.
 func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmation, outcome *string) error {
-	if !s.canSubmit(shown) {
+if s.generation.cancelled.Load() || !s.canSubmit(shown) {
 		s.note = "Selection or permission changed. Action cancelled."
 		return nil
 	}

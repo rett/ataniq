@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -522,6 +523,9 @@ func (w *controlWorker) next() {
 	w.t.Helper()
 	select {
 	case w.screen = <-w.updates:
+		if w.screen.submitting != nil {
+			close(w.screen.submitting) // the worker-only fixture accepts this screen
+		}
 	case <-time.After(5 * time.Second):
 		w.t.Fatal("worker did not publish a screen")
 	}
@@ -534,7 +538,7 @@ func (w *controlWorker) press(key byte) {
 		case w.screen = <-w.updates: // refresh raced the input
 		case w.keys <- deskKey{w.screen, key, testRows, testCols}:
 			w.next()
-			if w.screen.submitting {
+			if w.screen.submitting != nil {
 				w.next()
 			}
 			return
@@ -947,7 +951,7 @@ func TestDeskForbiddenCommandIsNotRetried(t *testing.T) {
 	before := f.requestIndex()
 	w.keys <- deskKey{w.screen, 'y', testRows, testCols}
 	w.next()
-	if !w.screen.submitting || w.screen.confirm.Op != "" {
+	if w.screen.submitting == nil || w.screen.confirm.Op != "" {
 		t.Fatal("missing consumed confirmation before submission")
 	}
 	select {
@@ -1103,6 +1107,95 @@ func TestDeskCancelDuringConfirmedReread(t *testing.T) {
 	f.checkOperations(before)
 }
 
+func TestDeskCancellationBeforeKeyboardDelivery(t *testing.T) {
+	for _, at := range []string{"during reread", "during submit handoff"} {
+		t.Run(at, func(t *testing.T) { testDeskCancellationBeforeDelivery(t, at) })
+	}
+}
+
+func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
+	f := newControlPeer(t)
+	master, tty := openPty(t)
+	restore, err := makeRaw(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: testRows, Col: testCols}); err != nil {
+		t.Fatal(err)
+	}
+	f.master, f.screen = master, newSink(master)
+	w, workerDone := f.startWorker()
+	var terminal deskTerminal
+	read := terminal.readKeys(t.Context(), tty)
+	keys := make(chan keyMsg)
+	end := make(chan error)
+	done := make(chan error, 1)
+	var handoff atomic.Bool
+	out := &heldWrite{File: tty, started: make(chan struct{}), resume: make(chan struct{}), matches: func(page []byte) bool {
+		return handoff.Load() && strings.Contains(string(page), "q quit") && !strings.Contains(string(page), "y confirm")
+	}}
+	resumePaint := sync.OnceFunc(func() { close(out.resume) })
+	go func() { done <- terminal.loop(out, nil, keys, w.updates, w.keys, end) }()
+	defer func() {
+		resumePaint()
+		close(end)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+		w.cancel()
+		if err := <-workerDone; err != nil {
+			t.Error(err)
+		}
+	}()
+	readKey := func(key string) keyMsg {
+		t.Helper()
+		f.key(key)
+		select {
+		case k := <-read:
+			if k.err != nil {
+				t.Fatal(k.err)
+			}
+			return k
+		case <-time.After(time.Second):
+			t.Fatalf("missing read of %q", key)
+			return keyMsg{}
+		}
+	}
+	f.ready()
+	keys <- readKey("b")
+	f.sees(testRows, "y confirm")
+	paused, resume := f.pauseReply(clientapi.OpWindowStatus)
+	defer resume()
+	before := f.requestIndex()
+	keys <- readKey("y")
+	select {
+	case <-paused:
+	case <-time.After(time.Second):
+		t.Fatal("missing pre-submit reread")
+	}
+	if at == "during submit handoff" {
+		handoff.Store(true)
+		resume()
+		select {
+		case <-out.started:
+		case <-time.After(time.Second):
+			t.Fatal("missing verified screen write")
+		}
+	}
+	held := readKey("n")
+	// The read has finished. Withhold channel delivery until the terminal
+	// has accepted the worker's update and the worker has settled the action.
+	resumePaint()
+	resume()
+	waitFor(t, "settled reread", func() bool {
+		return strings.Contains(f.line(testRows-2), "Action cancelled") || len(f.effects()) != 0
+	})
+	f.checkOperations(before)
+	keys <- held
+	f.sees(testRows-2, "Action cancelled")
+}
+
 func TestDeskPostRequestViewPermissionRemoved(t *testing.T) {
 	f := newControlFixture(t)
 	f.ready()
@@ -1243,15 +1336,16 @@ func TestDeskAdvertisedKeyAfterPromptExpiry(t *testing.T) {
 	})
 }
 
-// Hold the first prompt write before any of its bytes reach the terminal.
-type heldPromptWrite struct {
+// Hold a selected write before any of its bytes reach the terminal.
+type heldWrite struct {
 	*os.File
 	started, resume chan struct{}
+	matches         func([]byte) bool
 	once            sync.Once
 }
 
-func (w *heldPromptWrite) Write(p []byte) (int, error) {
-	if strings.Contains(string(p), "y confirm") {
+func (w *heldWrite) Write(p []byte) (int, error) {
+	if w.matches(p) {
 		w.once.Do(func() { close(w.started); <-w.resume })
 	}
 	return w.File.Write(p)
@@ -1267,7 +1361,7 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 			}
 			defer restore()
 			newSink(master)
-			out := &heldPromptWrite{File: tty, started: make(chan struct{}), resume: make(chan struct{})}
+			out := &heldWrite{File: tty, started: make(chan struct{}), resume: make(chan struct{}), matches: func(p []byte) bool { return strings.Contains(string(p), "y confirm") }}
 			var terminal deskTerminal
 			terminal.keyboard(tty)
 			consumed, release := make(chan struct{}), make(chan struct{})

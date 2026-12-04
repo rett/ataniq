@@ -75,6 +75,12 @@ type deskTerminal struct {
 	parser     *ansi.Parser
 	pasting    bool
 	mouseBytes int
+	prompt     inputPrompt
+}
+
+type inputPrompt struct {
+	generation *confirmationGeneration
+	fits       bool
 }
 
 func (t *deskTerminal) keyboard(f *os.File) {
@@ -120,13 +126,26 @@ func (t *deskTerminal) readKey(gen uint64, buf []byte) ([]byte, error) {
 		return nil, unix.EAGAIN
 	}
 	n, err := t.input.Read(buf)
-	return t.decode(buf[:n]), err
+	return t.promptKey(buf[:n]), err
+}
+
+// Register a cancellation against the prompt that owned the bytes. Channel
+// delivery may wait until after the worker has finished its reread.
+func (t *deskTerminal) promptKey(buf []byte) []byte {
+	key := t.decode(buf)
+	if len(buf) > 0 && t.prompt.generation != nil && !(len(key) == 1 && key[0] == 'y' && t.prompt.fits) {
+		t.prompt.generation.cancelled.Store(true)
+		if !isQuit(key) {
+			return nil // a cancelling key cannot also open another action
+		}
+	}
+	return key
 }
 
 // Flush exactly the bytes queued after the completed write. Feed them to
 // the parser so a paste or mouse sequence crossing the paint stays inert.
 // Only this terminal reads the raw tty, and readKey holds the same lock.
-func (t *deskTerminal) publishPaint() error {
+func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	queued, err := unix.IoctlGetInt(int(t.fd), unix.TIOCINQ)
@@ -139,9 +158,10 @@ func (t *deskTerminal) publishPaint() error {
 		if err != nil {
 			return err
 		}
-		t.decode(buf[:n])
+		t.promptKey(buf[:n])
 		queued -= n
 	}
+	t.prompt = prompt
 	t.painted.Add(1)
 	return nil
 }
@@ -206,7 +226,7 @@ type deskScreen struct {
 	deskState
 	view       *View
 	waiting    string
-	submitting bool // refreshed screen while waiting for a confirmed command
+	submitting chan struct{} // closed after painting the refreshed screen and retiring its predecessor
 }
 type deskKey struct {
 	screen     *deskScreen
@@ -304,7 +324,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 			help += "   " + strings.Join(hints, "   ")
 		}
 	}
-	if s.submitting {
+	if s.submitting != nil {
 		help = "q quit"
 	}
 	out = bar(out, rows-1, cols, line)
@@ -367,7 +387,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	defer io.WriteString(out, screenOff)
 	s := &deskScreen{waiting: "connecting"}
 	var painted *deskScreen
-	var paintedPrompt bool
+	var paintedPrompt inputPrompt
 	var changed <-chan struct{}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -379,15 +399,21 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			// its generation so the worker accepts the first advertised key.
 			s.generation.cancelled.Store(true)
 		}
-		displayedPrompt := s.promptLive() && s.fits(rows, cols)
+		var prompt inputPrompt
+		if s.promptLive() {
+			prompt = inputPrompt{s.generation, s.fits(rows, cols)}
+		}
 		if _, err := out.Write(s.paint(rows, cols, now)); err != nil {
 			return nil
 		}
-		if painted != s || paintedPrompt != displayedPrompt {
-			painted, paintedPrompt = s, displayedPrompt
-			if err := t.publishPaint(); err != nil {
+		if painted != s || paintedPrompt != prompt {
+			if err := t.publishPaint(prompt); err != nil {
 				return err
 			}
+			if painted != s && s.submitting != nil {
+				close(s.submitting)
+			}
+			painted, paintedPrompt = s, prompt
 		}
 		select {
 		case sig := <-sigs:
@@ -409,7 +435,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				key = k.data[0]
 			}
 			rows, cols = termSize(out)
-			if key == 'y' && (!displayedPrompt || !s.fits(rows, cols)) {
+			if key == 'y' && (!prompt.fits || !s.fits(rows, cols)) {
 				key = 0
 			}
 			if s.promptLive() && key != 'y' {
