@@ -315,7 +315,9 @@ the remaining lifetime of a pending window or start card in the same way.
 The desk refreshes the displayed card’s deadline when the pending ID and code
 match. While the seat commits a start decision, status can temporarily return
 `forbidden`. The desk hides the code and retains the card ID for the next
-read, even if the card expires during that decision. Once approval is visible,
+read, even if the card expires during that decision. A pending reply for the
+same start card that arrives after expiry also preserves its ID for the next
+read. The expired code stays hidden. Once approval is visible,
 the approved ID replaces the pending evidence for that card. A different,
 newer pending card can coexist with an older live grant. A root break-glass window has no seat request
 ID, so this broker's status operation is unavailable for that window.

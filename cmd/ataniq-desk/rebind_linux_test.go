@@ -179,6 +179,27 @@ func TestDeskDeferredDecisionAtCardDeadline(t *testing.T) {
 	})
 }
 
+func TestDeskLatePendingStartDecision(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", false)
+		w.press('s')
+		f.mu.Lock()
+		f.lateExpiry = true
+		f.mu.Unlock()
+		w.next()
+		if w.screen.startCard != startID || w.observe().startCode || w.screen.can(clientapi.OpLeadStart) {
+			t.Fatal("late pending status lost the card identity or exposed an expired offer")
+		}
+		f.mu.Lock()
+		f.pending, f.approved = "", true
+		f.mu.Unlock()
+		w.next()
+		if !w.screen.can(clientapi.OpLeadStart) {
+			t.Fatal("matching live grant could not settle the pending card")
+		}
+	})
+}
+
 func TestDeskUnopenedRequestExpiresOnReplacementLaunch(t *testing.T) {
 	for _, expired := range []bool{false, true} {
 		name := "original request deadline"

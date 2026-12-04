@@ -240,9 +240,12 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	// Keep its identity for reconciliation; unread status shows no code.
 	deferredStart := s.status.Outcome == readRefused && s.startCard != "" && s.card.ID == s.startCard
 	if !deferredStart && !s.card.Expires.IsZero() && !time.Now().Before(s.card.Expires) {
-		s.clearCard()
+		s.card = clientapi.DeskCard{}
 	}
-	if s.startCard != "" && s.card.ID == "" && !s.status.approves(s.startCard, time.Now()) {
+	// A successful pending reply can cross the deadline while the seat
+	// commits approval. Discard the expired code but reconcile the ID.
+	if s.startCard != "" && s.card.ID == "" && s.status.Outcome != readRefused &&
+		s.status.PendingID != s.startCard && !s.status.approves(s.startCard, time.Now()) {
 		s.clearCard()
 	}
 	if prompt.Op != "" {
