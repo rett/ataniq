@@ -83,7 +83,8 @@ type keyMsg struct {
 
 type deskTerminal struct {
 	painted     atomic.Uint64
-	mu          sync.Mutex // serialize reads of the tty and parser with a paint's input flush
+	resize      atomic.Uint64 // geometry changes observed by the reader or paint loop
+	mu          sync.Mutex    // serialize reads of the tty and parser with a paint's input flush
 	read        func([]byte) (int, error)
 	fd          int32
 	queued      func() (int, error)
@@ -102,30 +103,38 @@ type deskTerminal struct {
 type inputPrompt struct {
 	generation *confirmationGeneration
 	fits       bool
+	lineWidth  int
 	outputFD   uintptr
 	rows, cols int
 	resize     uint64 // SIGWINCH can coalesce a resize away and back
 }
 
-func (p inputPrompt) matchesOutput() bool {
+func (p inputPrompt) sampleOutput() (matches, fits bool) {
+	if p.generation == nil {
+		return true, true
+	}
 	rows, cols, known := termSize(p.outputFD)
-	return known && rows == p.rows && cols == p.cols
+	return known && rows == p.rows && cols == p.cols, known && confirmationFits(rows, cols, p.lineWidth)
 }
 
 // Under mu, check the output geometry on both sides of the input read.
 // A later resize cannot make a key from an undrawn layout affirmative.
 func (t *deskTerminal) readInput(buf []byte) ([]byte, int, error) {
 	p := &t.prompt
-	hasPrompt := p.generation != nil
-	matched := !hasPrompt || p.matchesOutput()
+	beforeMatch, beforeFit := p.sampleOutput()
 	n, err := t.read(buf)
 	if err != nil {
 		return nil, 0, err
 	}
 	key := t.decode(buf[:n])
-	if n > 0 && hasPrompt && (!matched || !p.matchesOutput()) {
-		p.generation.cancelled.Store(true)
-		p.fits = false
+	afterMatch, afterFit := p.sampleOutput()
+	if n > 0 && (!beforeMatch || !afterMatch) {
+		t.resize.Add(1)
+		// Drop the crossed y. Keep its prompt for a fresh dwell only if
+		// it fit at both samples. Other input still cancels its owner.
+		if !p.fits || !beforeFit || !afterFit || len(key) != 1 || key[0] != 'y' {
+			p.generation.cancelled.Store(true)
+		}
 		if !isQuit(key) {
 			return nil, 0, nil
 		}
@@ -204,11 +213,14 @@ func (t *deskTerminal) readKey(gen uint64, buf []byte) keyMsg {
 // Register a cancellation against the prompt that owned the bytes. Channel
 // delivery may wait until after the worker has finished its reread.
 func (t *deskTerminal) promptKey(key []byte, n int) ([]byte, error) {
+	if n == 0 {
+		return nil, nil // wake the loop for a read discarded by a resize
+	}
 	yes := len(key) == 1 && key[0] == 'y'
 	if !t.dwellUntil.IsZero() && (!t.cancellable || yes) {
 		return nil, unix.EAGAIN
 	}
-	if n > 0 && t.prompt.generation != nil && !(yes && t.prompt.fits) {
+	if t.prompt.generation != nil && !(yes && t.prompt.fits) {
 		t.prompt.generation.cancelled.Store(true)
 		if !isQuit(key) {
 			return nil, nil // a cancelling key cannot also open another action
@@ -483,7 +495,11 @@ func (s *deskScreen) viewAt(now time.Time) deskView {
 }
 
 func (s *deskScreen) fits(rows, cols int) bool {
-	return deskFrameFits(rows, cols) && len(s.confirm.Line()) <= min(cols, deskgrid.MaxCols)
+	return confirmationFits(rows, cols, len(s.confirm.Line()))
+}
+
+func confirmationFits(rows, cols, width int) bool {
+	return deskFrameFits(rows, cols) && width <= min(cols, deskgrid.MaxCols)
 }
 
 var bindings = []struct {
@@ -538,7 +554,6 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		ticks = tick.C
 	}
 	outputFD := out.Fd()
-	var resize uint64
 	// A resize may be ready alongside a key or the verified screen.
 	pendingSignal := func() (os.Signal, bool) {
 		select {
@@ -549,9 +564,10 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		}
 	}
 	for {
+		resize := t.resize.Load()
 		rows, cols, known := t.size(outputFD)
 		if paintedPrompt.generation != nil && (!known || rows != paintedPrompt.rows || cols != paintedPrompt.cols) {
-			resize++
+			resize = t.resize.Add(1)
 		}
 		now := time.Now()
 		if s.promptLive() && (!known || !deskFrameFits(rows, cols) || !s.viewAt(now).Ops.has(s.confirm.Op)) {
@@ -560,7 +576,11 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		}
 		var prompt inputPrompt
 		if s.promptLive() {
-			prompt = inputPrompt{generation: s.generation, fits: s.fits(rows, cols), outputFD: outputFD, rows: rows, cols: cols, resize: resize}
+			width := len(s.confirm.Line())
+			prompt = inputPrompt{
+				generation: s.generation, fits: confirmationFits(rows, cols, width), lineWidth: width,
+				outputFD: outputFD, rows: rows, cols: cols, resize: resize,
+			}
 		}
 		if _, err := out.Write(s.paint(rows, cols, now)); err != nil {
 			return nil
@@ -573,9 +593,9 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 						if sig != syscall.SIGWINCH {
 							return nil
 						}
-						resize++
+						t.resize.Add(1)
 					}
-					s.submitting <- resize
+					s.submitting <- t.resize.Load()
 				}
 				painted, paintedPrompt = s, prompt
 			case errInputBusy:
@@ -595,13 +615,16 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		} else if remaining > 0 {
 			dwell = time.After(remaining)
 		}
+		if prompt.generation != nil && prompt.resize != t.resize.Load() {
+			continue // the flush observed another resize during this paint
+		}
 		select {
 		case <-dwell:
 		case sig := <-sigs:
 			if sig != syscall.SIGWINCH {
 				return nil
 			}
-			resize++
+			t.resize.Add(1)
 		case k := <-keys:
 			if k.err != nil {
 				return nil
@@ -613,7 +636,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if isQuit(k.data) && (samePaint || (k.quitPrompt != nil && k.quitPrompt == s.generation)) {
 				return nil
 			}
-			if !samePaint {
+			if !samePaint || (prompt.generation != nil && prompt.resize != t.resize.Load()) {
 				continue
 			}
 			key := byte(0)
@@ -628,7 +651,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 					if sig != syscall.SIGWINCH {
 						return nil
 					}
-					resize++
+					t.resize.Add(1)
 					continue
 				}
 				if !known || !prompt.fits || rows != prompt.rows || cols != prompt.cols {

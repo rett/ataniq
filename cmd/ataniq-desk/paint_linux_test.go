@@ -58,7 +58,7 @@ func testInputPrompt(t *testing.T, tty *os.File, cols uint16) inputPrompt {
 	t.Helper()
 	resizeDeskPTY(t, tty, 8, cols)
 	s := lockScreen()
-	return inputPrompt{generation: s.generation, fits: s.fits(8, int(cols)), outputFD: tty.Fd(), rows: 8, cols: int(cols)}
+	return inputPrompt{generation: s.generation, fits: s.fits(8, int(cols)), lineWidth: len(s.confirm.Line()), outputFD: tty.Fd(), rows: 8, cols: int(cols)}
 }
 
 // A reader on one PTY and a lock prompt painted on another. Tests run inside
@@ -131,6 +131,55 @@ func (d *armedDeskPTY) readAcrossResize(t *testing.T, input string, rows, cols u
 	}
 	defer func() { d.terminal.read = read }()
 	return d.terminal.readKey(d.terminal.painted.Load(), make([]byte, len(input)))
+}
+
+func TestDeskFitToFitAcrossRead(t *testing.T) {
+	for _, size := range []string{"wider", "back to painted size"} {
+		t.Run(size, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newArmedDeskPTY(t)
+				msg := d.readAcrossResize(t, "y", 8, 100)
+				if msg.err != nil || len(msg.data) != 0 {
+					t.Fatalf("crossed read: key %q, error %v", msg.data, msg.err)
+				}
+				if size == "back to painted size" {
+					resizeDeskPTY(t, d.output, 8, 80)
+				}
+				d.queue(t, "y") // queued before the refit, so the paint must flush it
+				d.keys <- msg
+				synctest.Wait()
+				select {
+				case k := <-d.actions:
+					t.Fatalf("crossed read dispatched %q", k.key)
+				default:
+				}
+				if n, err := d.terminal.queued(); n != 0 || err != nil {
+					t.Fatalf("after refit: %d bytes queued, error %v", n, err)
+				}
+				d.advance(promptDwell - time.Millisecond)
+				d.queue(t, "y")
+				if msg := d.read(); msg.err != unix.EAGAIN {
+					t.Fatalf("confirmation before refit dwell elapsed: key %q, error %v", msg.data, msg.err)
+				}
+				advanceAndArm(t, &d.terminal, d.advance)(time.Millisecond)
+				d.queue(t, "y")
+				msg = d.read()
+				if msg.err != nil || string(msg.data) != "y" || !d.prompt.promptLive() {
+					t.Fatalf("fresh confirmation after refit: key %q, error %v, live %v", msg.data, msg.err, d.prompt.promptLive())
+				}
+				d.keys <- msg
+				synctest.Wait()
+				select {
+				case k := <-d.actions:
+					if k.key != 'y' || k.screen != d.prompt {
+						t.Fatalf("refitted prompt dispatched %q for screen %p", k.key, k.screen)
+					}
+				default:
+					t.Fatal("refitted prompt did not dispatch the fresh confirmation")
+				}
+			})
+		})
+	}
 }
 
 func TestDeskRowsOnlyAcrossRead(t *testing.T) {
