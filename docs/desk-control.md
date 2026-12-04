@@ -169,7 +169,9 @@ approving there. After raising either kind of card, the desk reads status again.
 It shows the code only when the selected target and launch report the same
 pending card ID and code within the card's lifetime.
 
-The daemon can report the connection's opening ID on every row. The desk shows
+The daemon reports the opening ID and epoch only on the exact launch the window holds.
+The directory can advance before the window rebinds. During that interval
+the desk keeps the close action and withholds window controls. The desk shows
 the open header and offers window controls only on the requested target and
 launch, while the opening has a future deadline. When the deadline arrives,
 `s` and `x` cease to act, even between status reads. A lock also withholds
@@ -272,7 +274,8 @@ checks. An older journal containing a malformed extended target fails to open.
 
 Read `window.status` on the selected target with `v: 1` and the full
 `launch` (empty for a first launch). Its version 1 reply echoes both row
-identifiers. An open seat-approved window carries `window_epoch`, its
+identifiers. For a target in the window, `window_launch` names the launch the
+window actually holds (empty for a first launch). A matching launch carries `window_epoch`, its
 opening `window_request_id` and `expires_at`. The daemon projects the
 remaining idle and absolute times onto the current wall clock and reports
 the earliest of those two times and the signed close. Approval and use must fall within both the elapsed

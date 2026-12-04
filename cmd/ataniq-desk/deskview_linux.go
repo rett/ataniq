@@ -84,15 +84,15 @@ func (in viewInput) count() int {
 }
 
 func (in viewInput) ownEpoch() uint64 {
-	if in.readable() && in.match(in.RequestRow) == sameRow && in.RequestID != "" && in.Read.OpenedRequest == in.RequestID {
+	if in.readable() && in.match(in.RequestRow) == sameRow && in.RequestID != "" && in.Read.OpenedRequest == in.RequestID &&
+		in.Read.WindowLaunch != nil && *in.Read.WindowLaunch == in.Selected.Launch {
 		return in.Read.Epoch
 	}
 	return 0
 }
 
 // deriveView governs the header, comparison code, key offers and selection
-// at paint and dispatch time. The status epoch is connection-wide. Only
-// the requested row can use it, until the deadline the daemon reported.
+// at paint and dispatch time. Only the exact held launch can use an epoch.
 func deriveView(in viewInput) deskView {
 	st := in.Read
 	readable := in.readable()

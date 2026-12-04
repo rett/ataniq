@@ -36,6 +36,8 @@ func TestDeskRequestAcrossLaunches(t *testing.T) {
 				launch := &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("b", 32)}
 				f.mu.Lock()
 				original := f.row.Launch
+				held := original.ID()
+				f.windowLaunch = &held
 				f.row.Launch = launch
 				if !approved {
 					f.pending = "" // the replacement row has no pending card
@@ -58,6 +60,14 @@ func TestDeskRequestAcrossLaunches(t *testing.T) {
 					f.setWorld(deskWorld{"ended", "readable"})
 					w.next()
 				} else {
+					if w.screen.requestLaunch != original.ID() || !w.screen.can(clientapi.OpWindowClose) || w.screen.can(clientapi.OpLeadStop) {
+						t.Fatal("used or lost the window while it still held the original launch")
+					}
+					f.mu.Lock()
+					rebound := launch.ID()
+					f.windowLaunch = &rebound
+					f.mu.Unlock()
+					w.next()
 					if w.screen.requestLaunch != launch.ID() {
 						t.Error("opening did not rebind to the new launch")
 					}
@@ -75,4 +85,19 @@ func TestDeskRequestAcrossLaunches(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestDeskRebindNeedsHeldLaunch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", true)
+		held := w.screen.requestLaunch
+		f.mu.Lock()
+		f.omitHeldLaunch = true // older peer reports the connection-wide ID
+		f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("c", 32)}
+		f.mu.Unlock()
+		w.next()
+		if w.screen.requestLaunch != held || w.screen.can(clientapi.OpLeadStop) || !w.screen.can(clientapi.OpWindowClose) {
+			t.Fatal("opening ID alone rebound the desk")
+		}
+	})
 }

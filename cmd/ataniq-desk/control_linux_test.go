@@ -76,8 +76,10 @@ type controlFixture struct {
 	others []clientapi.DirectoryRow
 	// Extra leads have independent offers and status. By default a row
 	// reports the connection opening just as the daemon does.
-	otherOps    []string
-	otherClosed bool
+	otherOps       []string
+	otherClosed    bool
+	omitHeldLaunch bool
+	windowLaunch   *string // window reference independent of the listing
 }
 
 func newControlPeer(t *testing.T) *controlFixture {
@@ -277,6 +279,16 @@ func (f *controlFixture) result(r clientapi.Request) any {
 		}
 		status := map[string]any{"v": 1, "target": row.Target, "launch": launch, "window_epoch": epoch, "window_request_id": opened, "pending_id": pending, "dialog_waiting": f.dialog, "coordinator_count": f.count, "locked": f.locked}
 		if epoch != 0 {
+			if !f.omitHeldLaunch {
+				status["window_launch"] = launch
+				if f.windowLaunch != nil && row.Target == f.row.Target {
+					status["window_launch"] = *f.windowLaunch
+					if *f.windowLaunch != launch {
+						status["window_epoch"], status["window_request_id"] = 0, ""
+						return status
+					}
+				}
+			}
 			status["expires_at"] = time.Now().Add(f.windowLifetime)
 		}
 		if pending != "" {

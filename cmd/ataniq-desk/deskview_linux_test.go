@@ -31,6 +31,7 @@ func TestDeskViewTuples(t *testing.T) {
 	pending.Card = clientapi.DeskCard{ID: "window", Code: "K7Q-4MZ", Expires: later}
 	opened := held
 	opened.Opened = true
+	opened.Read.WindowLaunch = &a.Launch
 	opened.Read.Epoch, opened.Read.OpenedRequest, opened.Read.ExpiresAt = 7, "window", &later
 	approved := opened
 	approved.StartID, approved.StartRow, approved.StartEpoch = "start", a, 7
@@ -241,7 +242,7 @@ func TestDeskViewEvidenceTuples(t *testing.T) {
 						for _, card := range []string{"", "window", "start", "foreign"} {
 							for bits := range 256 {
 								st := clientapi.DeskWindowStatus{
-									Target: readRow.Target, Launch: readRow.Launch, OpenedRequest: opening,
+									Target: readRow.Target, Launch: readRow.Launch, WindowLaunch: &a.Launch, OpenedRequest: opening,
 									PendingID: pending, Coordinators: &count, ShortCode: "K7Q-4MZ", ExpiresAt: &later,
 								}
 								in := viewInput{

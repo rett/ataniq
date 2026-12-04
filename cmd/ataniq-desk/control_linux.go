@@ -228,12 +228,12 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 	s.status = statusRead{DeskWindowStatus: st, Outcome: readOK}
 	s.locked = st.Locked
 	// An unrelated read carries no decision about the held request. The
-	// daemon publishes its opening ID connection-wide, even on unrelated rows.
+	// held launch can lag the directory while a start is being rebound.
 	if s.requestID != "" && sel.Target == s.requestTarget {
 		switch {
-		case st.OpenedRequest == s.requestID:
+		case st.OpenedRequest == s.requestID && st.WindowLaunch != nil && *st.WindowLaunch == sel.Launch:
 			s.requestLaunch, s.opened = sel.Launch, true
-		case st.PendingID != s.requestID && (s.opened || sel.Launch == s.requestLaunch):
+		case st.OpenedRequest != s.requestID && st.WindowLaunch == nil && st.PendingID != s.requestID && (s.opened || sel.Launch == s.requestLaunch):
 			s.dropRequest()
 			s.clearCard()
 		}

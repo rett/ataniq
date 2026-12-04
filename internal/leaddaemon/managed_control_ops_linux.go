@@ -41,6 +41,10 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 	if !st.HasConn || st.Conn != conn {
 		return caps, nil
 	}
+	var current []deskcontrol.TargetRef
+	if st.Window != nil && !st.Locked {
+		current = h.m.targetsOf(p)
+	}
 	for target, ops := range caps {
 		// Close and lock are connection operations. The directory target
 		// remains addressable even when this desk has no lead rows.
@@ -60,7 +64,7 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 		}
 		if w := st.Window; !st.Locked && w != nil && w.Conn == conn {
 			for _, ref := range w.Targets {
-				if string(ref.Target) != target {
+				if string(ref.Target) != target || !slices.Contains(current, ref) {
 					continue
 				}
 				if h.starts != nil && slices.Contains(w.Ops, deskcontrol.OpStart) {
