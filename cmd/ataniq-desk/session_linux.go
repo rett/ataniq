@@ -84,10 +84,12 @@ type keyMsg struct {
 type deskTerminal struct {
 	painted     atomic.Uint64
 	mu          sync.Mutex // serialize reads of the tty and parser with a paint's input flush
-	input       *os.File
+	read        func([]byte) (int, error)
 	fd          int32
 	queued      func() (int, error)
 	now         func() time.Time
+	size        func(uintptr) (int, int, bool)
+	ticks       <-chan time.Time
 	parser      *ansi.Parser
 	pasting     bool
 	mouseBytes  int
@@ -102,6 +104,7 @@ type inputPrompt struct {
 	fits       bool
 	outputFD   uintptr
 	rows, cols int
+	resize     uint64 // SIGWINCH can coalesce a resize away and back
 }
 
 func (p inputPrompt) matchesOutput() bool {
@@ -115,10 +118,12 @@ func (t *deskTerminal) readInput(buf []byte) (int, error) {
 	p := &t.prompt
 	hasPrompt := p.generation != nil
 	matched := !hasPrompt || p.matchesOutput()
-	n, err := t.input.Read(buf)
+	n, err := t.read(buf)
 	if n > 0 && hasPrompt && (!matched || !p.matchesOutput()) {
 		p.generation.cancelled.Store(true)
 		p.fits = false
+		t.decode(buf[:n]) // preserve paste and escape state while dropping this read
+		return 0, err
 	}
 	return n, err
 }
@@ -127,7 +132,8 @@ func (t *deskTerminal) keyboard(f *os.File) {
 	if t.now == nil {
 		t.now = time.Now
 	}
-	t.input, t.fd = f, int32(f.Fd())
+	t.read, t.fd = f.Read, int32(f.Fd())
+	t.size = termSize
 	t.queued = func() (int, error) { return unix.IoctlGetInt(int(t.fd), unix.TIOCINQ) }
 	t.parser = ansi.NewParser()
 	t.parser.SetHandler(ansi.Handler{HandleCsi: func(cmd ansi.Cmd, params ansi.Params) {
@@ -520,11 +526,16 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	var painted *deskScreen
 	var paintedPrompt inputPrompt
 	var changed <-chan struct{}
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
+	ticks := t.ticks
+	if ticks == nil {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		ticks = tick.C
+	}
 	outputFD := out.Fd()
+	var resize uint64
 	for {
-		rows, cols, known := termSize(outputFD)
+		rows, cols, known := t.size(outputFD)
 		now := time.Now()
 		if s.promptLive() && (!known || !deskFrameFits(rows, cols) || !s.viewAt(now).Ops.has(s.confirm.Op)) {
 			// This frame cannot show the prompt. Dismiss it at paint time.
@@ -532,7 +543,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		}
 		var prompt inputPrompt
 		if s.promptLive() {
-			prompt = inputPrompt{generation: s.generation, fits: s.fits(rows, cols), outputFD: outputFD, rows: rows, cols: cols}
+			prompt = inputPrompt{generation: s.generation, fits: s.fits(rows, cols), outputFD: outputFD, rows: rows, cols: cols, resize: resize}
 		}
 		if _, err := out.Write(s.paint(rows, cols, now)); err != nil {
 			return nil
@@ -567,6 +578,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if sig != syscall.SIGWINCH {
 				return nil
 			}
+			resize++
 		case k := <-keys:
 			if k.err != nil {
 				return nil
@@ -585,9 +597,22 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if len(k.data) == 1 {
 				key = k.data[0]
 			}
-			rows, cols, known = termSize(outputFD)
-			if key == 'y' && (!known || !prompt.fits || rows != prompt.rows || cols != prompt.cols) {
-				key = 0
+			rows, cols, known = t.size(outputFD)
+			if key == 'y' {
+				// Both channels may have been ready. A pending resize
+				// retires this paint even if the dimensions match again.
+				select {
+				case sig := <-sigs:
+					if sig != syscall.SIGWINCH {
+						return nil
+					}
+					resize++
+					continue
+				default:
+				}
+				if !known || !prompt.fits || rows != prompt.rows || cols != prompt.cols {
+					key = 0
+				}
 			}
 			if s.promptLive() && key != 'y' {
 				s.generation.cancelled.Store(true)
@@ -605,7 +630,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				changed = s.view.Updated()
 			}
 		case <-changed:
-		case <-tick.C:
+		case <-ticks:
 		case err := <-ended:
 			return err
 		}
