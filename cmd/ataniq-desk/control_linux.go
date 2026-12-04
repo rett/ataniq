@@ -118,7 +118,9 @@ func (s *deskState) clearCard() {
 func (s *deskState) forgetSelection() {
 	s.status = statusRead{}
 	s.confirm = desk.Confirmation{}
-	s.clearCard()
+	if s.requestID == "" || s.card.ID != s.requestID {
+		s.clearCard()
+	}
 }
 
 // Only a forbidden directory.list signals that hello may have named a
@@ -231,7 +233,7 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 		switch {
 		case st.OpenedRequest == s.requestID:
 			s.requestLaunch, s.opened = sel.Launch, true
-		case st.PendingID != s.requestID:
+		case st.PendingID != s.requestID && (s.opened || sel.Launch == s.requestLaunch):
 			s.dropRequest()
 			s.clearCard()
 		}

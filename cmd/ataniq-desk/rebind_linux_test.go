@@ -10,7 +10,7 @@ import (
 
 func TestDeskRequestAcrossLaunches(t *testing.T) {
 	for _, approved := range []bool{false, true} {
-		name := "denied"
+		name := "pending on original launch"
 		if approved {
 			name = "opened"
 		}
@@ -35,13 +35,29 @@ func TestDeskRequestAcrossLaunches(t *testing.T) {
 				}
 				launch := &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("b", 32)}
 				f.mu.Lock()
+				original := f.row.Launch
 				f.row.Launch = launch
 				if !approved {
-					f.pending = ""
+					f.pending = "" // the replacement row has no pending card
 				}
 				f.mu.Unlock()
 				w.next()
-				if approved {
+				if !approved {
+					if w.screen.requestID != windowID || !w.screen.can(clientapi.OpWindowClose) || w.screen.can(clientapi.OpWindowRequest) || w.observe().code {
+						t.Fatal("replacement launch lost the unresolved request or showed its code")
+					}
+					w.press('j')
+					if w.screen.row().Target != f.row.Target {
+						t.Fatal("replacement launch released selection")
+					}
+					f.mu.Lock()
+					f.row.Launch, f.pending = original, windowID
+					f.mu.Unlock()
+					w.next()
+					w.observe().check(t, "original launch returns", showsPending)
+					f.setWorld(deskWorld{"ended", "readable"})
+					w.next()
+				} else {
 					if w.screen.requestLaunch != launch.ID() {
 						t.Error("opening did not rebind to the new launch")
 					}

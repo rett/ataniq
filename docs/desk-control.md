@@ -35,8 +35,9 @@ expires. So it does while the daemon still reports the request pending after
 the card ran out: the desk keeps the request, offers `c` and no second window
 request until a status read shows the request ended. With a readable row and
 an unresolved request, the header says `request pending or unknown` after the
-card expires. This read can be on any
-launch of the requested target. If the opening is still present on a new
+card expires. Before the desk has observed the window open, only a read on the requested
+launch can settle its absence. A replacement launch keeps the request pinned
+and withdrawable. Its code returns if the original row again confirms it. If the opening is still present on a new
 launch of that target, the desk remembers the new launch.
 
 The desk derives what it shows and offers from its whole state in one place:
