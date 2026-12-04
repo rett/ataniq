@@ -41,6 +41,7 @@ type controlFixture struct {
 	resume       chan struct{}
 	afterRequest func()
 	viewPeerEOF  chan struct{}
+	signals      chan os.Signal
 
 	t                *testing.T
 	master           *os.File
@@ -110,8 +111,8 @@ func newControlFixture(t *testing.T) *controlFixture {
 	f := newControlPeer(t)
 	f.master, f.screen = master, newSink(master)
 	d, _, _ := testDeps(t, slave, slave, nil, 0)
-	sigs := make(chan os.Signal, 1)
-	d.signals = func() (<-chan os.Signal, func()) { return sigs, func() {} }
+	f.signals = make(chan os.Signal)
+	d.signals = func() (<-chan os.Signal, func()) { return f.signals, func() {} }
 	views := NewViews()
 	views.exe = os.Args[0]
 	views.args = []string{"hostile-grid"}
@@ -120,7 +121,7 @@ func newControlFixture(t *testing.T) *controlFixture {
 	done := make(chan error, 1)
 	go func() { done <- session(d, client, f.dial, views) }()
 	t.Cleanup(func() {
-		sigs <- syscall.SIGTERM
+		close(f.signals)
 		select {
 		case <-done:
 		case <-time.After(2 * time.Second):
@@ -419,6 +420,15 @@ var cursorMove = regexp.MustCompile("\x1b\\[[0-9]+;[0-9]+H")
 func (f *controlFixture) sees(row int, words string) {
 	f.t.Helper()
 	waitFor(f.t, fmt.Sprintf("%q on row %d", words, row), func() bool { return strings.Contains(f.line(row), words) })
+	// The master can expose the row before the write and input flush end.
+	// A signal rendezvous waits until the terminal is dispatching again.
+	if f.signals != nil {
+		select {
+		case f.signals <- syscall.SIGWINCH:
+		case <-time.After(time.Second):
+			f.t.Fatal("terminal did not finish painting the observed row")
+		}
+	}
 }
 func (f *controlFixture) key(b string) {
 	f.t.Helper()
@@ -1136,7 +1146,8 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 		return handoff.Load() && strings.Contains(string(page), "q quit") && !strings.Contains(string(page), "y confirm")
 	}}
 	resumePaint := sync.OnceFunc(func() { close(out.resume) })
-	go func() { done <- terminal.loop(out, nil, keys, w.updates, w.keys, end) }()
+	f.signals = make(chan os.Signal)
+	go func() { done <- terminal.loop(out, f.signals, keys, w.updates, w.keys, end) }()
 	defer func() {
 		resumePaint()
 		close(end)
@@ -1250,15 +1261,19 @@ func TestDeskCancelDuringRefresh(t *testing.T) {
 		return !strings.Contains(f.line(testRows), "y confirm") && strings.Contains(f.line(testRows), "b brake-stop")
 	})
 	before := f.requestIndex()
+	// Mark this reply so the test waits for its paint, not an unrelated
+	// terminal redraw while the reread is still in flight.
+	f.mu.Lock()
+	f.dialog = true
+	f.mu.Unlock()
 	resume()
-	waitFor(t, "refreshed status", func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return len(f.requests) > before && f.requests[len(f.requests)-1].Op == clientapi.OpWindowStatus
-	})
-	painted := len(f.screen.String())
+	f.sees(testRows-2, "Waiting on a dialog")
 	f.key("y")
-	waitFor(t, "repaint after y", func() bool { return len(f.screen.String()) > painted })
+	f.mu.Lock()
+	f.dialog = false
+	f.mu.Unlock()
+	waitFor(t, "next refreshed status", func() bool { return !strings.Contains(f.line(testRows-2), "Waiting on a dialog") })
+	f.sees(testRows, "L lock desk")
 	f.key("L")
 	f.sees(testRows-1, "Lock this desk?")
 	f.checkOperations(before)
