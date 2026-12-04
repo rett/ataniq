@@ -37,7 +37,7 @@ const (
 // cases cover the bytes before it. Both parent and child speak the v2 wire.
 type controlFixture struct {
 	pauseOp       string
-	paused        chan struct{}
+	paused        chan any
 	resume        chan struct{}
 	afterRequest  func()
 	viewPeerEOF   chan struct{}
@@ -187,12 +187,12 @@ func (f *controlFixture) dial() (net.Conn, error) {
 			if json.Unmarshal(line, &r) != nil {
 				return
 			}
-			result := f.result(r)
 			f.mu.Lock()
+			result := f.resultLocked(r)
 			var resume chan struct{}
 			if r.Op == f.pauseOp {
 				resume = f.resume
-				close(f.paused)
+				f.paused <- result
 				f.pauseOp = ""
 			}
 			f.mu.Unlock()
@@ -223,9 +223,7 @@ func (f *controlFixture) dial() (net.Conn, error) {
 // instead of answering.
 type dropConn struct{}
 
-func (f *controlFixture) result(r clientapi.Request) any {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *controlFixture) resultLocked(r clientapi.Request) any {
 	f.requests = append(f.requests, r)
 	if r.Op == f.dropOp {
 		f.dropOp = ""
@@ -1082,11 +1080,17 @@ func TestDeskBrakeRequiresConsistentStatusCount(t *testing.T) {
 }
 
 // Pause one reply after the peer has received its request.
-func (f *controlFixture) pauseReply(op string) (<-chan struct{}, func()) {
+func (f *controlFixture) pauseReply(op string) (<-chan any, func()) {
+	return f.pauseReplyWithWallOffset(op, 0)
+}
+
+func (f *controlFixture) pauseReplyWithWallOffset(op string, offset time.Duration) (<-chan any, func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.pauseOp, f.paused, f.resume = op, make(chan struct{}), make(chan struct{})
-	return f.paused, sync.OnceFunc(func() { close(f.resume) })
+	resume := make(chan struct{})
+	f.replyWallOffset = offset
+	f.pauseOp, f.paused, f.resume = op, make(chan any, 1), resume
+	return f.paused, sync.OnceFunc(func() { close(resume) })
 }
 
 func TestDeskPublishesBeforeReceipt(t *testing.T) {

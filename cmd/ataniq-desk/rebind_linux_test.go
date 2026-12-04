@@ -246,16 +246,20 @@ func TestDeskWallStepDuringPendingReply(t *testing.T) {
 			if op == clientapi.OpWindowStatus {
 				f.request()
 			}
-			paused, resume := f.pauseReply(op)
+			paused, resume := f.pauseReplyWithWallOffset(op, -2*time.Minute)
 			defer resume()
-			f.mu.Lock()
-			f.replyWallOffset = -2 * time.Minute
-			f.mu.Unlock()
+			expiry, remaining := "expires_at", "remaining_ns"
 			if op == clientapi.OpWindowRequest {
 				f.key("w")
+			} else {
+				expiry, remaining = "pending_expires_at", "pending_remaining_ns"
 			}
 			select {
-			case <-paused: // reply formed with a minute of elapsed life remaining
+			case result := <-paused:
+				reply := result.(map[string]any)
+				if !reply[expiry].(time.Time).Before(time.Now()) || reply[remaining] != time.Minute {
+					t.Fatalf("expected past projection and one minute remaining, got %v and %v", reply[expiry], reply[remaining])
+				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("peer did not form the pending reply")
 			}
