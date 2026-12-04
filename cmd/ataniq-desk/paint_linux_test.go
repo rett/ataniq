@@ -58,7 +58,7 @@ func testInputPrompt(t *testing.T, tty *os.File, cols uint16) inputPrompt {
 	t.Helper()
 	resizeDeskPTY(t, tty, 8, cols)
 	s := lockScreen()
-	return inputPrompt{generation: s.generation, fits: s.fits(8, int(cols)), outputFD: tty.Fd(), rows: 8, cols: int(cols)}
+	return inputPrompt{generation: s.generation, fits: s.fits(8, int(cols)), lineWidth: len(s.confirm.Line()), outputFD: tty.Fd(), rows: 8, cols: int(cols)}
 }
 
 // A reader on one PTY and a lock prompt painted on another. Tests run inside
@@ -119,6 +119,94 @@ func (d *armedDeskPTY) read() keyMsg {
 	return d.terminal.readKey(d.terminal.painted.Load(), make([]byte, 1))
 }
 
+// Change the output PTY size between the two geometry samples of a real read.
+func (d *armedDeskPTY) readAcrossResize(t *testing.T, input string, rows, cols uint16) keyMsg {
+	t.Helper()
+	d.queue(t, input)
+	read := d.terminal.read
+	d.terminal.read = func(buf []byte) (int, error) {
+		n, err := read(buf)
+		resizeDeskPTY(t, d.output, rows, cols)
+		return n, err
+	}
+	defer func() { d.terminal.read = read }()
+	return d.terminal.readKey(d.terminal.painted.Load(), make([]byte, len(input)))
+}
+
+func TestDeskFitToFitAcrossRead(t *testing.T) {
+	for _, size := range []string{"wider", "back to painted size"} {
+		t.Run(size, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newArmedDeskPTY(t)
+				msg := d.readAcrossResize(t, "y", 8, 100)
+				if msg.err != nil || len(msg.data) != 0 {
+					t.Fatalf("crossed read: key %q, error %v", msg.data, msg.err)
+				}
+				if size == "back to painted size" {
+					resizeDeskPTY(t, d.output, 8, 80)
+				}
+				d.queue(t, "y") // queued before the refit, so the paint must flush it
+				d.keys <- msg
+				synctest.Wait()
+				select {
+				case k := <-d.actions:
+					t.Fatalf("crossed read dispatched %q", k.key)
+				default:
+				}
+				if n, err := d.terminal.queued(); n != 0 || err != nil {
+					t.Fatalf("after refit: %d bytes queued, error %v", n, err)
+				}
+				d.advance(promptDwell - time.Millisecond)
+				d.queue(t, "y")
+				if msg := d.read(); msg.err != unix.EAGAIN {
+					t.Fatalf("confirmation before refit dwell elapsed: key %q, error %v", msg.data, msg.err)
+				}
+				advanceAndArm(t, &d.terminal, d.advance)(time.Millisecond)
+				d.queue(t, "y")
+				msg = d.read()
+				if msg.err != nil || string(msg.data) != "y" || !d.prompt.promptLive() {
+					t.Fatalf("fresh confirmation after refit: key %q, error %v, live %v", msg.data, msg.err, d.prompt.promptLive())
+				}
+				d.keys <- msg
+				synctest.Wait()
+				select {
+				case k := <-d.actions:
+					if k.key != 'y' || k.screen != d.prompt {
+						t.Fatalf("refitted prompt dispatched %q for screen %p", k.key, k.screen)
+					}
+				default:
+					t.Fatal("refitted prompt did not dispatch the fresh confirmation")
+				}
+			})
+		})
+	}
+}
+
+func TestDeskRowsOnlyAcrossRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newArmedDeskPTY(t)
+		if msg := d.readAcrossResize(t, "y", 9, 80); msg.err != nil || len(msg.data) != 0 {
+			t.Fatalf("rows changed across read: key %q, error %v", msg.data, msg.err)
+		}
+	})
+}
+
+func TestDeskPasteAcrossDroppedRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newArmedDeskPTY(t)
+		msg := d.readAcrossResize(t, "\x1b[200~", 7, 80)
+		if msg.err != nil || len(msg.data) != 0 {
+			t.Fatalf("crossed paste opener: key %q, error %v", msg.data, msg.err)
+		}
+		d.keys <- msg
+		synctest.Wait()
+		d.queue(t, "q")
+		if msg := d.read(); msg.err != nil || len(msg.data) != 0 {
+			t.Fatalf("pasted q after dropped paste opener: key %q, error %v", msg.data, msg.err)
+		}
+	})
+}
+
 func (d *armedDeskPTY) checkNoAction(t *testing.T) {
 	t.Helper()
 	select {
@@ -158,20 +246,18 @@ func TestDeskPromptGeometryAcrossRead(t *testing.T) {
 		{"fit to clipped", 80, 30, "y"},
 		{"clipped to fit", 30, 80, "y"},
 		{"quit across resize", 80, 30, "q"},
+		{"interrupt across resize", 80, 30, "\x03"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				d := newArmedDeskPTY(t)
 				resizeDeskPTY(t, d.output, 8, tc.before)
-				d.queue(t, tc.key)
-				read := d.terminal.read
-				d.terminal.read = func(buf []byte) (int, error) {
-					n, err := read(buf)
-					resizeDeskPTY(t, d.output, 8, tc.after)
-					return n, err
+				msg := d.readAcrossResize(t, tc.key, 8, tc.after)
+				var want string
+				if isQuit([]byte(tc.key)) {
+					want = tc.key
 				}
-				msg := d.read()
-				if msg.err != nil || len(msg.data) != 0 || d.prompt.promptLive() {
+				if msg.err != nil || string(msg.data) != want || d.prompt.promptLive() {
 					t.Fatalf("read across resize returned %q, %v, prompt live %v", msg.data, msg.err, d.prompt.promptLive())
 				}
 			})
@@ -378,9 +464,10 @@ func TestDeskPaintAfterStalePoll(t *testing.T) {
 func TestDeskVerifiedPaintAcknowledgement(t *testing.T) {
 	master, tty := openPty(t)
 	newSink(master)
-	var terminal deskTerminal
+	ticks := make(chan time.Time)
+	terminal := deskTerminal{ticks: ticks}
 	terminal.keyboard(tty)
-	submitting := make(chan struct{})
+	submitting := make(chan uint64, 1)
 	var inspecting, observed atomic.Bool
 	queued := terminal.queued
 	terminal.queued = func() (int, error) {
@@ -400,10 +487,10 @@ func TestDeskVerifiedPaintAcknowledgement(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- terminal.loop(tty, sigs, nil, updates, nil, end) }()
 	defer func() { close(end); <-done }()
-	sigs <- syscall.SIGWINCH
+	ticks <- time.Now()
 	inspecting.Store(true)
 	updates <- &deskScreen{submitting: submitting}
-	sigs <- syscall.SIGWINCH
+	ticks <- time.Now()
 	if !observed.Load() {
 		t.Fatal("verified screen skipped publication")
 	}
@@ -661,7 +748,7 @@ func TestDeskPaintUnderContinuousInput(t *testing.T) {
 	if !incoming.generation.cancelled.Load() {
 		t.Error("unfinished paint retained the incoming confirmation")
 	}
-	verified := &deskScreen{submitting: make(chan struct{})}
+	verified := &deskScreen{submitting: make(chan uint64, 1)}
 	updates <- verified
 	select {
 	case sigs <- syscall.SIGTERM:
@@ -720,12 +807,13 @@ func testRefittedConfirmationDwell(t *testing.T, initialCols uint16) {
 }
 
 func TestDeskQuitAtRefitDeadline(t *testing.T) {
-	t.Run("same prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, false, false) })
-	t.Run("new prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, true, false) })
-	t.Run("timer first", func(t *testing.T) { testQuitAtRefitDeadline(t, false, true) })
+	t.Run("same prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, false, false, false) })
+	t.Run("new prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, true, false, false) })
+	t.Run("timer first", func(t *testing.T) { testQuitAtRefitDeadline(t, false, true, false) })
+	t.Run("timer first after size change", func(t *testing.T) { testQuitAtRefitDeadline(t, false, true, true) })
 }
 
-func testQuitAtRefitDeadline(t *testing.T, replacement, timerFirst bool) {
+func testQuitAtRefitDeadline(t *testing.T, replacement, timerFirst, crossed bool) {
 	synctest.Test(t, func(t *testing.T) {
 		master, tty := openPty(t)
 		restore, err := makeRaw(tty)
@@ -762,6 +850,9 @@ func testQuitAtRefitDeadline(t *testing.T, replacement, timerFirst bool) {
 			t.Fatal(err)
 		}
 		if timerFirst {
+			if crossed {
+				resizeDeskPTY(t, tty, 8, 100)
+			}
 			fds := []unix.PollFd{{Fd: terminal.fd, Events: unix.POLLIN}}
 			if n, err := unix.Poll(fds, 1000); err != nil || n != 1 {
 				t.Fatalf("queued quit: poll returned %d, %v", n, err)

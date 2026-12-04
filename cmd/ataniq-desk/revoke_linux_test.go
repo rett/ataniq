@@ -145,7 +145,7 @@ func init() {
 			if page := string(w.screen.paint(testRows, 30, time.Now())); !strings.Contains(page, "Enlarge terminal to confirm") {
 				t.Fatalf("narrow screen: %s", page)
 			}
-			w.keys <- deskKey{w.screen, 'y', testRows, 30}
+			w.keys <- deskKey{w.screen, 'y', testRows, 30, 0}
 			w.next()
 			f.checkOperations(before)
 		}

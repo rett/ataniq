@@ -210,19 +210,19 @@ that interval on its monotonic clock after it finishes writing the prompt and
 flushing input. During the interval it silently drops keys, including `y` and
 quit. Before arming the prompt it also discards input still queued at the terminal. Afterward, `y` confirms and any other key cancels, even during a
 directory read. Over SSH the broker cannot observe when the client draws a frame.
-The broker checks the output terminal's dimensions when it reads a key. If
-they differ from the painted prompt, it cancels that confirmation even if
-the terminal returns to its previous size before processing the key.
-A resize notice also flushes queued input and restarts the 600 ms wait
-for a fitting prompt, even if the terminal has already returned to the
-painted dimensions. A pending resize takes precedence over `y`.
-After `y`, a cancellation read while the desk rechecks permission still
-cancels the command, including after a resize clips the prompt. If the line
-is painted at a new size where it fits, confirmation waits another 600 ms
-while cancellation stays live after the initial dwell. A single `q` at the
-end of that refit interval cancels the prompt and leaves the desk. Once
-the refreshed footer shows only `q quit`, the desk
-can send the command and wait for its receipt.
+The broker samples the output size before and after each key read. If either
+sample differs from the painted size, it drops that `y`. If the full operation
+fit at both samples and permission is still current, the broker repaints it,
+flushes queued input and starts a fresh 600 ms wait. If a sample clips the
+operation, the crossed key dismisses the prompt even if the size recovers.
+A resize notice also flushes queued input and restarts the wait for a fitting
+prompt, including when the terminal has already returned to the painted size.
+A pending resize takes precedence over `y`. A resize observed during the
+permission reread cancels the earlier `y` before the desk sends the command.
+Cancellation stays live after the initial wait, including during a refit or
+permission reread. A single `q`, Ctrl-C or Ctrl-D leaves the desk even when
+a resize crosses the read or the arming flush. Once the refreshed footer
+shows only `q quit`, the desk can send the command and wait for its receipt.
 When permission expires, either terminal dimension is unknown, or the terminal shrinks below eight rows or 24 columns,
 the next paint dismisses the prompt. The first key
 from the ordinary footer acts on the operation it shows.

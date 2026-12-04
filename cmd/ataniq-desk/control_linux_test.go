@@ -550,7 +550,7 @@ func (w *controlWorker) next() {
 	select {
 	case w.screen = <-w.updates:
 		if w.screen.submitting != nil {
-			close(w.screen.submitting) // the worker-only fixture accepts this screen
+			w.screen.submitting <- 0 // the worker-only fixture accepts this screen
 		}
 	case <-time.After(5 * time.Second):
 		w.t.Fatal("worker did not publish a screen")
@@ -562,7 +562,7 @@ func (w *controlWorker) press(key byte) {
 	for {
 		select {
 		case w.screen = <-w.updates: // refresh raced the input
-		case w.keys <- deskKey{w.screen, key, testRows, testCols}:
+		case w.keys <- deskKey{w.screen, key, testRows, testCols, 0}:
 			w.next()
 			if w.screen.submitting != nil {
 				w.next()
@@ -578,7 +578,7 @@ func (w *controlWorker) press(key byte) {
 // the daemon's refusal code, not by publishing another screen.
 func (w *controlWorker) ends(code clientapi.ErrorCode, key byte) {
 	w.t.Helper()
-	w.keys <- deskKey{w.screen, key, testRows, testCols}
+	w.keys <- deskKey{w.screen, key, testRows, testCols, 0}
 	select {
 	case err := <-w.done:
 		w.stopped = true
@@ -975,7 +975,7 @@ func TestDeskForbiddenCommandIsNotRetried(t *testing.T) {
 	w.next()
 	w.press('b')
 	before := f.requestIndex()
-	w.keys <- deskKey{w.screen, 'y', testRows, testCols}
+	w.keys <- deskKey{w.screen, 'y', testRows, testCols, 0}
 	w.next()
 	if w.screen.submitting == nil || w.screen.confirm.Op != "" {
 		t.Fatal("missing consumed confirmation before submission")
@@ -1119,6 +1119,12 @@ func TestDeskPublishesBeforeReceipt(t *testing.T) {
 }
 
 func TestDeskCancelDuringConfirmedReread(t *testing.T) {
+	for _, event := range []string{"cancel key", "resize notice"} {
+		t.Run(event, func(t *testing.T) { testDeskCancelDuringConfirmedReread(t, event) })
+	}
+}
+
+func testDeskCancelDuringConfirmedReread(t *testing.T, event string) {
 	f := newControlFixture(t)
 	f.ready()
 	f.key("b")
@@ -1132,11 +1138,19 @@ func TestDeskCancelDuringConfirmedReread(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("pre-submit read did not reach status")
 	}
-	f.key("n")
-	f.sees(testRows, "b brake-stop")
+	if event == "resize notice" {
+		f.signals <- syscall.SIGWINCH
+		f.ticks <- time.Now() // finish the repaint before the permission reply
+	} else {
+		f.key("n")
+		f.sees(testRows, "b brake-stop")
+	}
 	resume()
-	f.sees(testRows-2, "Action cancelled")
+	waitFor(t, "settled confirmation", func() bool {
+		return strings.Contains(f.line(testRows-2), "Action cancelled") || len(f.effects()) != 0
+	})
 	f.checkOperations(before)
+	f.sees(testRows-2, "Action cancelled")
 }
 
 func TestDeskCancellationBeforeKeyboardDelivery(t *testing.T) {
