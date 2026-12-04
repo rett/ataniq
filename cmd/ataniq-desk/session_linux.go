@@ -72,6 +72,7 @@ type deskTerminal struct {
 	mu         sync.Mutex // serialize reads of the tty and parser with a paint's input flush
 	input      *os.File
 	fd         int32
+	queued     func() (int, error)
 	parser     *ansi.Parser
 	pasting    bool
 	mouseBytes int
@@ -85,6 +86,7 @@ type inputPrompt struct {
 
 func (t *deskTerminal) keyboard(f *os.File) {
 	t.input, t.fd = f, int32(f.Fd())
+	t.queued = func() (int, error) { return unix.IoctlGetInt(int(t.fd), unix.TIOCINQ) }
 	t.parser = ansi.NewParser()
 	t.parser.SetHandler(ansi.Handler{HandleCsi: func(cmd ansi.Cmd, params ansi.Params) {
 		if cmd == 'M' && len(params) == 0 {
@@ -142,24 +144,31 @@ func (t *deskTerminal) promptKey(buf []byte) []byte {
 	return key
 }
 
-// Flush exactly the bytes queued after the completed write. Feed them to
-// the parser so a paste or mouse sequence crossing the paint stays inert.
+// A tty write can exceed the first readable count. Drain through the old
+// prompt and parser until two consecutive checks find the input queue empty.
 // Only this terminal reads the raw tty, and readKey holds the same lock.
 func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	queued, err := unix.IoctlGetInt(int(t.fd), unix.TIOCINQ)
-	if err != nil {
-		return err
-	}
 	var buf [256]byte
-	for queued > 0 {
-		n, err := t.input.Read(buf[:min(queued, len(buf))])
+	for empty := 0; empty < 2; {
+		queued, err := t.queued()
 		if err != nil {
 			return err
 		}
-		t.promptKey(buf[:n])
-		queued -= n
+		if queued == 0 {
+			empty++
+			continue
+		}
+		empty = 0
+		for queued > 0 {
+			n, err := t.input.Read(buf[:min(queued, len(buf))])
+			if err != nil {
+				return err
+			}
+			t.promptKey(buf[:n])
+			queued -= n
+		}
 	}
 	t.prompt = prompt
 	t.painted.Add(1)
