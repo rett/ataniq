@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -91,15 +92,21 @@ func TestDeskRequestAcrossLaunches(t *testing.T) {
 func TestDeskRebindNeedsHeldLaunch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f, w := deskStart(t, "open", true)
-		held := w.screen.requestLaunch
+		before := f.requestIndex()
 		f.mu.Lock()
 		f.omitHeldLaunch = true // older peer reports the connection-wide ID
 		f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 13, Intent: strings.Repeat("c", 32)}
 		f.mu.Unlock()
-		w.next()
-		if w.screen.requestLaunch != held || w.screen.can(clientapi.OpLeadStop) || !w.screen.can(clientapi.OpWindowClose) {
-			t.Fatal("opening ID alone rebound the desk")
+		select {
+		case screen := <-w.updates:
+			t.Fatalf("published ambiguous opening with epoch %d", screen.status.Epoch)
+		case err := <-w.done:
+			w.stopped = true
+			if !errors.Is(err, clientapi.ErrBadResponse) {
+				t.Fatalf("ambiguous opening: %v", err)
+			}
 		}
+		f.checkOperations(before)
 	})
 }
 

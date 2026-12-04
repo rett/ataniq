@@ -289,7 +289,13 @@ Read `window.status` on the selected target with `v: 1` and the full
 `launch` (empty for a first launch). Its version 1 reply echoes both row
 identifiers. For a target in the window, `window_launch` names the launch the
 window actually holds (empty for a first launch). A matching launch carries `window_epoch`, its
-opening `window_request_id` and `expires_at`. The daemon projects the
+opening `window_request_id` and `expires_at`. A grant requires both its ID and
+deadline, an open window with an expiry, and a different ID from any pending
+card. A locked reply must omit `window_launch`. Upgrade the desk and daemon
+together. Both status formats use version 1, so an older daemon's open epoch
+without a held launch is indistinguishable from an incomplete reply. The desk
+ends the connection on either. Closed replies can omit the held launch.
+The daemon projects the
 remaining idle and absolute times onto the current wall clock and reports
 the earliest of those two times and the signed close. Approval and use must fall within both the elapsed
 absolute limit and the closing time signed on the card. The daemon checks

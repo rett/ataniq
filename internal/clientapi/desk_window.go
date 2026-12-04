@@ -51,10 +51,10 @@ func DecodeDeskWindowStatus(raw json.RawMessage, target, launch string) (DeskWin
 	var s DeskWindowStatus
 	if !ok || !strictVersion(fields["v"]) || json.Unmarshal(raw, &s) != nil || s.Target != target || s.Launch != launch ||
 		(s.Epoch == 0) != (s.OpenedRequest == "") || (s.OpenedRequest != "" && !controlHex(s.OpenedRequest, 32, 32)) ||
-		(s.WindowLaunch != nil && ((*s.WindowLaunch != "" && !validDirectoryLaunch(*s.WindowLaunch)) || (s.Epoch != 0) != (*s.WindowLaunch == launch))) ||
+		!s.validWindowLaunch() ||
 		(s.ExpiresAt != nil && (s.Epoch == 0 || s.ExpiresAt.IsZero())) ||
-		(s.ApprovedCardID == "") != (s.GrantExpiresAt == nil) ||
-		(s.GrantExpiresAt != nil && (s.Epoch == 0 || s.GrantExpiresAt.IsZero() || !strings.HasPrefix(s.ApprovedCardID, "cc-") || !controlHex(strings.TrimPrefix(s.ApprovedCardID, "cc-"), 32, 32))) ||
+		(fields["approved_card_id"] != nil) != (s.GrantExpiresAt != nil) ||
+		(s.GrantExpiresAt != nil && (s.ExpiresAt == nil || s.ApprovedCardID == s.PendingID || s.GrantExpiresAt.IsZero() || !strings.HasPrefix(s.ApprovedCardID, "cc-") || !controlHex(strings.TrimPrefix(s.ApprovedCardID, "cc-"), 32, 32))) ||
 		(s.PendingID != "" && !controlHex(strings.TrimPrefix(s.PendingID, "cc-"), 32, 32)) ||
 		(s.ShortCode != "" && (s.PendingID == "" || !validDeskCode(s.ShortCode))) ||
 		(s.PendingExpiresAt != nil && (s.PendingID == "" || s.PendingExpiresAt.IsZero())) ||
@@ -62,6 +62,14 @@ func DecodeDeskWindowStatus(raw json.RawMessage, target, launch string) (DeskWin
 		return DeskWindowStatus{}, ErrBadResponse
 	}
 	return s, nil
+}
+
+func (s DeskWindowStatus) validWindowLaunch() bool {
+	if s.WindowLaunch == nil {
+		return s.Epoch == 0
+	}
+	held := *s.WindowLaunch
+	return !s.Locked && (held == "" || validDirectoryLaunch(held)) && (s.Epoch != 0) == (held == s.Launch)
 }
 
 func validDeskCode(s string) bool {
