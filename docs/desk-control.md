@@ -37,8 +37,9 @@ request until a status read shows the request ended. With a readable row and
 an unresolved request, the header says `request pending or unknown` after the
 card expires. Before the desk has observed the window open, only a read on the requested
 launch can settle its absence. A replacement launch keeps the request pinned
-and withdrawable. Its code returns if the original row again confirms it. If the opening is still present on a new
-launch of that target, the desk remembers the new launch.
+and withdrawable. Its code returns if the original row again confirms it. If
+the window rebinds, the desk remembers the new launch. A different opening
+on the same row retires the superseded request.
 
 The desk derives what it shows and offers from its whole state in one place:
 the header, whether the comparison code is shown, which of `v`, `w`, `s`, `x`,

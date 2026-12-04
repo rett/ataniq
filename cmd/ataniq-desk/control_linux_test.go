@@ -86,6 +86,7 @@ type controlFixture struct {
 	// reports the connection opening just as the daemon does.
 	otherOps       []string
 	otherClosed    bool
+	openingID      string // overrides the opening reported by status
 	omitHeldLaunch bool
 	windowLaunch   *string // window reference independent of the listing
 }
@@ -242,6 +243,9 @@ func (f *controlFixture) result(r clientapi.Request) any {
 	if f.epoch != 0 {
 		ops = append(ops, "lead.stop", "lead.start-request")
 		opened = windowID
+		if f.openingID != "" {
+			opened = f.openingID
+		}
 	}
 	if f.approved {
 		ops = append(ops, "lead.start")

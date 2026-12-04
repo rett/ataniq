@@ -135,3 +135,16 @@ func TestDeskStartNeedsItsOwnApproval(t *testing.T) {
 		}
 	})
 }
+
+func TestDeskReplacementOpeningRetiresRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f, w := deskStart(t, "open", true)
+		f.mu.Lock()
+		f.openingID = strings.Repeat("c", 32)
+		f.mu.Unlock()
+		w.next()
+		if w.screen.requestID != "" || w.screen.can(clientapi.OpWindowClose) {
+			t.Fatal("retained a request superseded by a different opening on the same row")
+		}
+	})
+}

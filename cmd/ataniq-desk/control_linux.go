@@ -31,8 +31,8 @@ type deskState struct {
 	note       string
 
 	// requestTarget and requestLaunch identify the held request after any
-	// observed rebind. A status read of that lead which shows the request neither pending nor
-	// open retires it.
+	// observed rebind. Until the opening is observed, only the requested
+	// launch can establish that the request ended.
 	requestTarget, requestLaunch string
 
 	// opened is set when a status read showed requestID's window open on
@@ -255,9 +255,13 @@ func (s *deskState) readStatus(raw json.RawMessage, sel, old desk.Selection) err
 	// held launch can lag the directory while a start is being rebound.
 	if s.requestID != "" && sel.Target == s.requestTarget {
 		switch {
-		case st.OpenedRequest == s.requestID && st.WindowLaunch != nil && *st.WindowLaunch == sel.Launch:
-			s.requestLaunch, s.opened = sel.Launch, true
-		case st.OpenedRequest != s.requestID && st.WindowLaunch == nil && st.PendingID != s.requestID && (s.opened || sel.Launch == s.requestLaunch):
+		case st.OpenedRequest == s.requestID:
+			if st.WindowLaunch != nil && *st.WindowLaunch == sel.Launch {
+				s.requestLaunch, s.opened = sel.Launch, true
+			}
+		case st.WindowLaunch != nil && *st.WindowLaunch != sel.Launch:
+			// The window still holds a different launch. Wait for its rebind or close.
+		case st.PendingID != s.requestID && (s.opened || sel.Launch == s.requestLaunch):
 			s.dropRequest()
 			s.clearCard()
 		}
