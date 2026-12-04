@@ -314,21 +314,20 @@ func TestDeskDwellQueuedBeforeReader(t *testing.T) {
 	}
 	advance(599 * time.Millisecond)
 	terminal.mu.Lock()
-	if _, err := master.WriteString("y"); err != nil {
+	if _, err := master.WriteString("yy"); err != nil {
 		terminal.mu.Unlock()
 		t.Fatal(err)
 	}
-	fds := []unix.PollFd{{Fd: terminal.fd, Events: unix.POLLIN}}
-	n, err := unix.Poll(fds, 1000)
+	waitFor(t, "both dwell bytes queued", func() bool { n, _ := terminal.queued(); return n == 2 })
 	advance(2 * time.Millisecond)
 	terminal.mu.Unlock()
-	if n != 1 || err != nil {
-		t.Fatalf("early key not readable: %d, %v", n, err)
-	}
 	buf := make([]byte, 256)
-	key, err := terminal.readKey(terminal.painted.Load(), buf)
+	key, err := terminal.readKey(terminal.painted.Load(), buf[:1])
 	if key != nil || err != unix.EAGAIN || prompt.generation.cancelled.Load() {
 		t.Fatalf("key queued at 599ms, read at 601ms: %q, %v", key, err)
+	}
+	if n, err := terminal.queued(); err != nil || n != 0 {
+		t.Fatalf("reader armed with %d queued bytes: %v", n, err)
 	}
 	if _, err := master.WriteString("y"); err != nil {
 		t.Fatal(err)
