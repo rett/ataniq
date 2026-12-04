@@ -197,13 +197,18 @@ func TestDeskPromptGeometryAcrossRead(t *testing.T) {
 		{"fit to clipped", 80, 30, "y"},
 		{"clipped to fit", 30, 80, "y"},
 		{"quit across resize", 80, 30, "q"},
+		{"interrupt across resize", 80, 30, "\x03"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				d := newArmedDeskPTY(t)
 				resizeDeskPTY(t, d.output, 8, tc.before)
 				msg := d.readAcrossResize(t, tc.key, 8, tc.after)
-				if msg.err != nil || len(msg.data) != 0 || d.prompt.promptLive() {
+				var want string
+				if isQuit([]byte(tc.key)) {
+					want = tc.key
+				}
+				if msg.err != nil || string(msg.data) != want || d.prompt.promptLive() {
 					t.Fatalf("read across resize returned %q, %v, prompt live %v", msg.data, msg.err, d.prompt.promptLive())
 				}
 			})
@@ -752,12 +757,13 @@ func testRefittedConfirmationDwell(t *testing.T, initialCols uint16) {
 }
 
 func TestDeskQuitAtRefitDeadline(t *testing.T) {
-	t.Run("same prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, false, false) })
-	t.Run("new prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, true, false) })
-	t.Run("timer first", func(t *testing.T) { testQuitAtRefitDeadline(t, false, true) })
+	t.Run("same prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, false, false, false) })
+	t.Run("new prompt", func(t *testing.T) { testQuitAtRefitDeadline(t, true, false, false) })
+	t.Run("timer first", func(t *testing.T) { testQuitAtRefitDeadline(t, false, true, false) })
+	t.Run("timer first after size change", func(t *testing.T) { testQuitAtRefitDeadline(t, false, true, true) })
 }
 
-func testQuitAtRefitDeadline(t *testing.T, replacement, timerFirst bool) {
+func testQuitAtRefitDeadline(t *testing.T, replacement, timerFirst, crossed bool) {
 	synctest.Test(t, func(t *testing.T) {
 		master, tty := openPty(t)
 		restore, err := makeRaw(tty)
@@ -794,6 +800,9 @@ func testQuitAtRefitDeadline(t *testing.T, replacement, timerFirst bool) {
 			t.Fatal(err)
 		}
 		if timerFirst {
+			if crossed {
+				resizeDeskPTY(t, tty, 8, 100)
+			}
 			fds := []unix.PollFd{{Fd: terminal.fd, Events: unix.POLLIN}}
 			if n, err := unix.Poll(fds, 1000); err != nil || n != 1 {
 				t.Fatalf("queued quit: poll returned %d, %v", n, err)

@@ -219,8 +219,8 @@ painted dimensions. A pending resize takes precedence over `y`.
 After `y`, a cancellation read while the desk rechecks permission still
 cancels the command, including after a resize clips the prompt. If the line
 is painted at a new size where it fits, confirmation waits another 600 ms
-while cancellation stays live after the initial dwell. A single `q` at the
-end of that refit interval cancels the prompt and leaves the desk. Once
+while cancellation stays live after the initial dwell. After the initial wait, a single `q`, Ctrl-C or Ctrl-D leaves the desk
+even if the terminal size changes during the read or the arming flush. Once
 the refreshed footer shows only `q quit`, the desk
 can send the command and wait for its receipt.
 When permission expires, either terminal dimension is unknown, or the terminal shrinks below eight rows or 24 columns,

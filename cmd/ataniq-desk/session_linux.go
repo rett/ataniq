@@ -114,18 +114,23 @@ func (p inputPrompt) matchesOutput() bool {
 
 // Under mu, check the output geometry on both sides of the input read.
 // A later resize cannot make a key from an undrawn layout affirmative.
-func (t *deskTerminal) readInput(buf []byte) (int, error) {
+func (t *deskTerminal) readInput(buf []byte) ([]byte, int, error) {
 	p := &t.prompt
 	hasPrompt := p.generation != nil
 	matched := !hasPrompt || p.matchesOutput()
 	n, err := t.read(buf)
+	if err != nil {
+		return nil, 0, err
+	}
+	key := t.decode(buf[:n])
 	if n > 0 && hasPrompt && (!matched || !p.matchesOutput()) {
 		p.generation.cancelled.Store(true)
 		p.fits = false
-		t.decode(buf[:n]) // preserve paste and escape state while dropping this read
-		return 0, err
+		if !isQuit(key) {
+			return nil, 0, nil
+		}
 	}
-	return n, err
+	return key, n, nil
 }
 
 func (t *deskTerminal) keyboard(f *os.File) {
@@ -177,11 +182,11 @@ func (t *deskTerminal) readKey(gen uint64, buf []byte) keyMsg {
 	}
 	// Sample before consuming the byte: descheduling after Read must not arm it.
 	readAt := t.now()
-	n, err := t.readInput(buf)
+	key, n, err := t.readInput(buf)
 	if err != nil {
 		return keyMsg{err: err}
 	}
-	key, err := t.promptKey(buf[:n])
+	key, err = t.promptKey(key, n)
 	msg := keyMsg{generation: gen, data: key, err: err}
 	if isQuit(key) {
 		msg.quitPrompt = t.prompt.generation
@@ -198,13 +203,12 @@ func (t *deskTerminal) readKey(gen uint64, buf []byte) keyMsg {
 
 // Register a cancellation against the prompt that owned the bytes. Channel
 // delivery may wait until after the worker has finished its reread.
-func (t *deskTerminal) promptKey(buf []byte) ([]byte, error) {
-	key := t.decode(buf)
+func (t *deskTerminal) promptKey(key []byte, n int) ([]byte, error) {
 	yes := len(key) == 1 && key[0] == 'y'
 	if !t.dwellUntil.IsZero() && (!t.cancellable || yes) {
 		return nil, unix.EAGAIN
 	}
-	if len(buf) > 0 && t.prompt.generation != nil && !(yes && t.prompt.fits) {
+	if n > 0 && t.prompt.generation != nil && !(yes && t.prompt.fits) {
 		t.prompt.generation.cancelled.Store(true)
 		if !isQuit(key) {
 			return nil, nil // a cancelling key cannot also open another action
@@ -239,11 +243,11 @@ func (t *deskTerminal) drainInput() error {
 			return errInputBusy
 		}
 		empty = 0
-		n, err := t.readInput(buf[:min(queued, len(buf))])
+		key, n, err := t.readInput(buf[:min(queued, len(buf))])
 		if err != nil {
 			return err
 		}
-		if key, _ := t.promptKey(buf[:n]); isQuit(key) {
+		if key, _ := t.promptKey(key, n); isQuit(key) {
 			t.drainedQuit = t.prompt.generation
 		}
 		batches++
