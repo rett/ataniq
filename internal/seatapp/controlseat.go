@@ -229,7 +229,7 @@ func (a *app) controlAct(w http.ResponseWriter, r *http.Request, s Session) {
 		a.seeOther(w, controlPath, "unavailable")
 		return
 	}
-	req := ControlActRequest{Act: r.PostForm.Get("act"), Principal: r.PostForm.Get("principal")}
+	req := ControlActRequest{Credential: s.Credential, Act: r.PostForm.Get("act"), Principal: r.PostForm.Get("principal")}
 	if !validPrincipal(req.Principal) {
 		a.seeOther(w, controlPath, "failed")
 		return

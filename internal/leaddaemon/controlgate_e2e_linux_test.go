@@ -251,10 +251,10 @@ func init() {
 		if err != nil || card.Code != info.Code || card.Gate != r.gateID.Fingerprint() || card.Window == nil || len(card.Window.Leads) != 2 || card.Ended {
 			t.Fatalf("card %+v %v", card, err)
 		}
-		if _, err := link.ControlAct(dctx, seatapp.ControlActRequest{Act: seatapp.ControlActLock, Principal: cgOther.ClientID}); err != nil {
+		if _, err := link.ControlAct(dctx, seatapp.ControlActRequest{Credential: r.cred, Act: seatapp.ControlActLock, Principal: cgOther.ClientID}); err != nil {
 			t.Fatalf("lock: %v", err)
 		}
-		un, err := link.ControlAct(dctx, seatapp.ControlActRequest{Act: seatapp.ControlActUnlock, Principal: cgOther.ClientID})
+		un, err := link.ControlAct(dctx, seatapp.ControlActRequest{Credential: r.cred, Act: seatapp.ControlActUnlock, Principal: cgOther.ClientID})
 		if err != nil || !ownerwire.ValidControlCardID(un.Card) {
 			t.Fatalf("unlock: %+v %v", un, err)
 		}

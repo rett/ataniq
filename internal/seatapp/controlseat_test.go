@@ -84,10 +84,10 @@ func n4Seat(t *testing.T) {
 
 	t.Run("LockFromSeat", func(t *testing.T) {
 		r, f, s := controlRig(t, openWindowState())
-		form := url.Values{"act": {"lock"}, "principal": {"desk:owner"}, "epoch": {"3"}}
+		form := url.Values{"credential": {"fedcba9876543210"}, "act": {"lock"}, "principal": {"desk:owner"}, "epoch": {"3"}}
 		w := r.postAct(form, s)
 		seeOtherTo(t, "lock", w, "/control/?note=locked")
-		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Act: "lock", Principal: "desk:owner"}) {
+		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Credential: "0123456789abcdef", Act: "lock", Principal: "desk:owner"}) {
 			t.Errorf("acts %+v", got)
 		}
 		// A lock needs the seat's login and no card: no card was read or raised.
@@ -133,7 +133,7 @@ func n4Seat(t *testing.T) {
 	t.Run("CloseFromSeat", func(t *testing.T) {
 		r, f, s := controlRig(t, openWindowState())
 		seeOtherTo(t, "close", r.postAct(url.Values{"act": {"close"}, "principal": {"desk:owner"}, "epoch": {"3"}}, s), "/control/?note=closed")
-		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Act: "close", Principal: "desk:owner", Epoch: 3}) {
+		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Credential: "0123456789abcdef", Act: "close", Principal: "desk:owner", Epoch: 3}) {
 			t.Errorf("acts %+v", got)
 		}
 		// The act names the window it closes: no epoch, a bad one or none at all is no act.
@@ -166,7 +166,7 @@ func n4Seat(t *testing.T) {
 		st := openWindowState()
 		r, f, s := controlRig(t, st)
 		seeOtherTo(t, "brake off", r.postAct(url.Values{"act": {"brake-off"}, "principal": {"desk:owner"}}, s), "/control/?note=brake-off")
-		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Act: "brake-off", Principal: "desk:owner"}) {
+		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Credential: "0123456789abcdef", Act: "brake-off", Principal: "desk:owner"}) {
 			t.Errorf("acts %+v", got)
 		}
 		wantAll(t, "the desk page", r.body(t, "/control/?note=brake-off", s), "The brake was switched off for this desk.")
@@ -204,7 +204,7 @@ func n4Seat(t *testing.T) {
 		f.mu.Unlock()
 		w := r.postAct(url.Values{"act": {"unlock"}, "principal": {"desk:owner"}}, s)
 		seeOtherTo(t, "unlock", w, "/cards/"+ctlUnlockID)
-		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Act: "unlock", Principal: "desk:owner"}) {
+		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Credential: "0123456789abcdef", Act: "unlock", Principal: "desk:owner"}) {
 			t.Errorf("acts %+v", got)
 		}
 		card := r.body(t, "/cards/"+ctlUnlockID, s)

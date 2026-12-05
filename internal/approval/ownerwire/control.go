@@ -481,7 +481,8 @@ func checkSeatControlParams(p *SeatControlParams) error {
 		none(true, false, false, false, false, false, false, false)
 		c.controlCardID(p.Card, "control.card")
 	case ControlVerbAct:
-		none(false, true, false, false, false, false, false, false)
+		none(false, true, false, false, true, false, false, false)
+		c.need(record.IsLowerHex(p.Credential, KeyIDLength), "control.act requires a credential id")
 		switch p.Act {
 		case ControlActClose:
 			c.controlCount(p.Epoch, 1, "control.epoch")

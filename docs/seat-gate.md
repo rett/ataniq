@@ -1305,3 +1305,10 @@ New credential records carry `class: owner`. The historical header permits a
 missing class only for an unbound credential of one of the three passkey
 kinds. Other class or kind combinations invalidate the list. Reading an old
 record does not create enrollment evidence.
+
+For each desk act, the seat sends the display ID of the credential from the
+authenticated browser session. This ID is seat-attested. The daemon checks
+that it belongs to a live owner key of the seat's principal and syncs a
+`seat-act` control journal entry with `seat_key_id` before dispatching the
+act. The entry records authorization. The desk can still refuse a stale act.
+Brake-off uses this session check.

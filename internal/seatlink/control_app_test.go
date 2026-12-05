@@ -91,7 +91,7 @@ func TestControlThroughTheApp(t *testing.T) {
 	r.desk.mu.Lock()
 	acts := append([]ctlAct(nil), r.desk.acts...)
 	r.desk.mu.Unlock()
-	if len(acts) != 1 || acts[0] != (ctlAct{Verb: "act", Act: "close", Principal: "desk:owner", Epoch: 3}) {
+	if len(acts) != 1 || acts[0] != (ctlAct{Credential: DisplayID(r.phone.CredentialID), Verb: "act", Act: "close", Principal: "desk:owner", Epoch: 3}) {
 		t.Errorf("acts %+v", acts)
 	}
 }

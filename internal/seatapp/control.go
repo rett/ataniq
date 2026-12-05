@@ -125,8 +125,8 @@ type ControlCredential struct {
 // ControlAct words, Principal the desk, and Epoch the window epoch of a
 // close.
 type ControlActRequest struct {
-	Act, Principal string
-	Epoch          int
+	Act, Principal, Credential string
+	Epoch                      int
 }
 
 // ControlActResult is the daemon's answer to an act. Card is the id of the

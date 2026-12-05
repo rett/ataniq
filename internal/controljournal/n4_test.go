@@ -102,3 +102,19 @@ func replaceOnce(t *testing.T, s, old, new string) string {
 	}
 	return strings.Replace(s, old, new, 1)
 }
+
+func TestSeatActRecord(t *testing.T) {
+	r := Record{N: 3, At: testAt, Kind: KindSeatAct, Issuer: "desk", ClientID: "desk:owner", Reason: "close", WindowEpoch: 4, SeatKeyID: hex32a[:16]}
+	b, err := Encode(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(b)
+	if err != nil || got.SeatKeyID != r.SeatKeyID {
+		t.Fatalf("%s: %v", b, err)
+	}
+	r.SeatKeyID = ""
+	if _, err := Encode(r); err == nil {
+		t.Fatal("accepted act without credential")
+	}
+}

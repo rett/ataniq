@@ -17,6 +17,7 @@ import (
 	"ataniq/internal/approval/seatauth"
 	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/clientapi"
+	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/seatgate"
 )
@@ -105,6 +106,7 @@ type StartDecider func(approve bool, d controlcard.Decision, decidedAt time.Time
 // ControlCardsConfig is what a [ControlCards] is made of. Every field is
 // required but Counts, Log and Sink.
 type ControlCardsConfig struct {
+	Journal func(controljournal.Record) error
 	// Desk is the desk's control state.
 	Desk ControlDesk
 	// Auth is the seat's authentication: the login and pairing of the gate,
@@ -289,6 +291,8 @@ type heldCard struct {
 // ControlCards is the gate-side control-card service. Make one with
 // [NewControlCards]. It is safe for concurrent use.
 type ControlCards struct {
+	// authority serializes the final key check and effect with key removal.
+	authority sync.Mutex
 	cfg       ControlCardsConfig
 	coder     *controlcard.Coder
 	replyTime func() (elapsed, wall time.Time)
@@ -311,7 +315,7 @@ var _ gatehost.ControlPort = (*ControlCards)(nil)
 // field missing, a gate not of its form, or desks the seat cannot show.
 func NewControlCards(cfg ControlCardsConfig) (*ControlCards, error) {
 	switch {
-	case cfg.Desk == nil, cfg.Auth == nil, cfg.Keys == nil, cfg.Pinned == nil, cfg.Leads == nil, cfg.Now == nil, cfg.Rand == nil:
+	case cfg.Journal == nil, cfg.Desk == nil, cfg.Auth == nil, cfg.Keys == nil, cfg.Pinned == nil, cfg.Leads == nil, cfg.Now == nil, cfg.Rand == nil:
 		return nil, errors.New("control cards: the desk, the authentication, the keys, the pin check, the leads, the clock and the random source are required")
 	case !cfg.Gate.Valid():
 		return nil, errors.New("control cards: the gate's values are not of their form")
@@ -970,7 +974,7 @@ func (s *ControlCards) SeatControl(ctx context.Context, src ownerwire.Source, g 
 		r.Shown = &v
 	case ownerwire.ControlVerbAct:
 		var v ownerwire.SeatControlActed
-		v, err = s.act(p)
+		v, err = s.act(src, p)
 		r.Acted = &v
 	case ownerwire.ControlVerbChallenge:
 		var v ownerwire.SeatControlChallenge
@@ -1076,10 +1080,21 @@ func (s *ControlCards) readNotices(after int64) ownerwire.SeatControlNotices {
 
 // act is the verb act: the seat's own acts on a desk. Each but unlock only
 // reduces what the desk can do; unlock raises the unlock card.
-func (s *ControlCards) act(p ownerwire.SeatControlParams) (ownerwire.SeatControlActed, error) {
+func (s *ControlCards) act(src ownerwire.Source, p ownerwire.SeatControlParams) (ownerwire.SeatControlActed, error) {
+	s.authority.Lock()
+	defer s.authority.Unlock()
+	if _, err := s.cfg.Auth.SeatKey(src.Principal, p.Credential); err != nil {
+		return ownerwire.SeatControlActed{}, err
+	}
 	d, ok := s.desk(p.Principal)
 	if !ok {
 		return ownerwire.SeatControlActed{}, errActDesk
+	}
+	// Persist the authorization before dispatch. The desk may still refuse
+	// a stale act and records its own resulting state changes.
+	if err := s.cfg.Journal(controljournal.Record{Kind: controljournal.KindSeatAct, Issuer: d.Principal.Issuer, ClientID: d.Principal.ClientID,
+		Reason: p.Act, WindowEpoch: uint64(p.Epoch), SeatKeyID: p.Credential}); err != nil {
+		return ownerwire.SeatControlActed{}, err
 	}
 	switch p.Act {
 	case ownerwire.ControlActClose:

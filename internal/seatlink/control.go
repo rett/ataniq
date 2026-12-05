@@ -79,10 +79,11 @@ type (
 		Card string `json:"card"`
 	}
 	ctlAct struct {
-		Verb      string `json:"verb"`
-		Act       string `json:"act"`
-		Principal string `json:"principal"`
-		Epoch     int    `json:"epoch"`
+		Credential string `json:"credential"`
+		Verb       string `json:"verb"`
+		Act        string `json:"act"`
+		Principal  string `json:"principal"`
+		Epoch      int    `json:"epoch"`
 	}
 )
 
@@ -466,7 +467,7 @@ func (d *Daemon) ControlAct(ctx context.Context, a seatapp.ControlActRequest) (s
 	default:
 		return seatapp.ControlActResult{}, errControlCall
 	}
-	if !validCtlWord(a.Principal, 64, ':') {
+	if !record.IsLowerHex(a.Credential, ownerwire.KeyIDLength) || !validCtlWord(a.Principal, 64, ':') {
 		return seatapp.ControlActResult{}, errControlCall
 	}
 	if err := d.controlReady(ctx); err != nil {
@@ -475,7 +476,7 @@ func (d *Daemon) ControlAct(ctx context.Context, a seatapp.ControlActRequest) (s
 	// Whatever the answer, the state is not what the link kept.
 	defer d.forgetControlState()
 	var res ctlActResult
-	if err := d.callControl(ctx, ctlAct{Verb: ctlVerbAct, Act: a.Act, Principal: a.Principal, Epoch: a.Epoch}, &res, controlCodes); err != nil {
+	if err := d.callControl(ctx, ctlAct{Credential: a.Credential, Verb: ctlVerbAct, Act: a.Act, Principal: a.Principal, Epoch: a.Epoch}, &res, controlCodes); err != nil {
 		return seatapp.ControlActResult{}, err
 	}
 	if a.Act == seatapp.ControlActUnlock {

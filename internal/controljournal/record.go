@@ -67,6 +67,7 @@ const (
 	KindBrakeOff      Kind = "brake-off"
 	KindBrake         Kind = "brake"
 
+	KindSeatAct    Kind = "seat-act"
 	KindBreakGlass Kind = "break-glass"
 	KindAdmitted   Kind = "admitted"
 	KindOutcome    Kind = "outcome"
@@ -237,6 +238,7 @@ var specs = func() map[Kind]kindSpec {
 	m := map[Kind]kindSpec{
 		KindHeader:     {req: fFormat | fJournalID},
 		KindRun:        {req: fRunID},
+		KindSeatAct:    {req: fIssuer | fClientID | fSeatKeyID | fReason, opt: fWindowEpoch},
 		KindBreakGlass: {req: fIssuer | fClientID | fConnHash | fWindowEpoch | fTargets | fOps, opt: fRootReason},
 		KindAdmitted: {
 			req: fCommandID | fAdmissionID | fDeskSeq | fIssuer | fClientID | fConnHash | fWindowEpoch | fTarget | fOp | fPayload,
@@ -273,7 +275,7 @@ var v2Specs = map[Kind]kindSpec{
 // IsEvent reports whether k is one of the kinds that [Journal.Event] takes:
 // the 14 desk events and break-glass.
 func IsEvent(k Kind) bool {
-	if k == KindBreakGlass {
+	if k == KindBreakGlass || k == KindSeatAct {
 		return true
 	}
 	for _, d := range DeskKinds() {
@@ -579,6 +581,22 @@ func (r *Record) validate(legacy bool) error {
 	case KindAdmitted:
 		if have&fLaunchID == 0 && r.Op != OpStart {
 			return invalid("admitted: launch_id may be empty only for a start")
+		}
+	case KindSeatAct:
+		if legacy {
+			return invalid("seat-act requires the current journal format")
+		}
+		switch r.Reason {
+		case "close":
+			if r.WindowEpoch == 0 {
+				return invalid("seat close requires a window epoch")
+			}
+		case "lock", "brake-off", "unlock":
+			if r.WindowEpoch != 0 {
+				return invalid("unexpected epoch for seat act")
+			}
+		default:
+			return invalid("unknown seat act")
 		}
 	case KindBreakGlass:
 		if err := r.validateTargetsAndOps(legacy); err != nil {

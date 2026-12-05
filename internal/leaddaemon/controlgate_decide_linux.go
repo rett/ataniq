@@ -174,6 +174,8 @@ func (s *ControlCards) decide(src ownerwire.Source, g ownerwire.Gate, p ownerwir
 // commit claims the card, rechecks the key, and hands the decision to the
 // desk, or to the start's decider, without the service's mutex.
 func (s *ControlCards) commit(src ownerwire.Source, p ownerwire.SeatControlParams, evidence deskcontrol.DecisionEvidence) (ownerwire.SeatControlDecided, error) {
+	s.authority.Lock()
+	defer s.authority.Unlock()
 	credential := evidence.SeatKeyID
 	approve := p.Decision == record.DecisionApprove
 	s.mu.Lock()
