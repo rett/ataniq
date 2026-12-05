@@ -39,7 +39,7 @@
 {{range .}}<li><span class="mono">{{text .ID maxID}}</span> <span class="meta">{{text .Kind maxName}} (claimed by the authenticator, not attested), paired {{when .Paired}}</span>
 {{if .New}}<span class="flag">New passkey, paired since you last looked. If you did not pair it, review it for removal.</span>{{end}}
 <form method="post" action="{{mount}}/control/act">
-<input type="hidden" name="remove_key_id" value="{{.ID}}">
+<input type="hidden" name="remove_key_id" value="{{text .ID maxID}}">
 <button type="submit" name="act" value="key-remove">Review passkey removal</button>
 </form></li>
 {{end}}</ul>

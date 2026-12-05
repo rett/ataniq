@@ -6,7 +6,7 @@
 {{end}}<dl class="facts">
 <dt>Request</dt><dd class="mono">{{text .ID maxControl}}</dd>
 <dt>Home</dt><dd>{{text .HomeName maxControl}} · gate <span class="mono">{{gateShort .Gate}}</span></dd>
-{{if .RemoveKeyID}}<dt>Passkey to remove</dt><dd class="mono">{{.RemoveKeyID}}</dd>
+{{if .RemoveKeyID}}<dt>Passkey to remove</dt><dd class="mono">{{text .RemoveKeyID maxControl}}</dd>
 {{if eq .SeatKeys 1}}<dt>Last owner passkey</dt><dd>Removing this key requires owner recovery. Root cannot pair a replacement.</dd>{{end}}
 {{else}}<dt>Desk</dt><dd>account {{text .Account maxControl}} · principal {{text .Principal maxControl}}{{with .Conn}}<br>desk session opened {{hhmm .Opened}}, {{num .Count}} control {{if eq .Count 1}}connection{{else}}connections{{end}} {{template "reported"}}{{end}}</dd>{{end}}
 <dt>Code</dt><dd><span class="mono">{{text .Code maxControl}}</span> <span class="meta">{{if .RemoveKeyID}}check the passkey ID before approving{{else}}approve only if the console shows the same code{{end}}</span></dd>
