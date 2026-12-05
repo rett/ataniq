@@ -623,7 +623,8 @@ func TestTheCodeIsInTheStartResultAndNowhereElse(t *testing.T) {
 	note("a second confirm", nil, err)
 	view, err := e.svc.Keys(ctx)
 	note("keys", view, err)
-	// A rejection, a replacement and a revocation.
+	// Exercise a fresh gate for rejection and failed first enrollment.
+	enrolled, enrolledKeys := e, keys
 	e, keys = pairEnv(t)
 	c2 := e.mustStart()
 	_, err = e.present(c2, newPhone(t, 2))
@@ -650,21 +651,31 @@ func TestTheCodeIsInTheStartResultAndNowhereElse(t *testing.T) {
 
 	secrets := []string{code, c2, c3, strings.ToLower(code), strings.ToLower(c2)}
 	hay := strings.Join(seen, "\n")
-	hay += "\n" + strings.Join(e.noticed(), "\n")
-	for _, entry := range e.entries("") {
-		hay += "\n" + string(entry.Body) + entry.PendingID + entry.Project
+	for _, world := range []*env{enrolled, e} {
+		hay += "\n" + strings.Join(world.noticed(), "\n")
+		for _, entry := range world.entries("") {
+			hay += "\n" + string(entry.Body) + entry.PendingID + entry.Project
+		}
 	}
-	b, _ := json.Marshal(keys.keys)
-	hay += "\n" + string(b)
-	b, _ = json.Marshal(keys.rejected)
-	hay += "\n" + string(b)
+	for _, store := range []*fakeKeys{enrolledKeys, keys} {
+		b, err := json.Marshal(store.keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hay += "\n" + string(b)
+		b, err = json.Marshal(store.rejected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hay += "\n" + string(b)
+	}
 	for _, s := range secrets {
 		if strings.Contains(hay, s) {
 			t.Errorf("a code is in the answers, the notices, the journal or the list")
 		}
 	}
-	if !strings.Contains(hay, "unverified") {
-		t.Fatal("the test saw nothing")
+	if item.ID != ph.displayID() || item.Kind != credkind.NameUnknown || !strings.Contains(hay, item.ID) {
+		t.Fatal("the captured output did not include the confirmed passkey")
 	}
 }
 
