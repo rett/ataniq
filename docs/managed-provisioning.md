@@ -9,6 +9,11 @@ provisioning's folder code. The files are written by an operator (the
 steps below), and the later work that reads them (the holder, the starter and
 the prepare mode of `ataniq-probe`) is separate.
 
+For a refused dev launch, look in the holder unit's journal for
+`ataniq-holder: dev: the workload said: `. When the first terminal line is a
+managed-start refusal, the holder reports the probe's recognized code, step
+or reason from its first 240 bytes and omits private paths and unknown text.
+
 ## The files
 
 Two folders are fields of the host layout (`internal/hostlayout`), in both

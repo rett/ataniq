@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"go/build"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,6 +17,12 @@ func TestNoDevChecksInRelease(t *testing.T) {
 	// read before any fixture empties them, are nil.
 	release, proof := managedRelease, proofOpensStart
 	t.Run("SeamsAreEmpty", func(t *testing.T) {
+		if observeStartRefusal != nil {
+			t.Error("the workload refusal reader is installed")
+		}
+		if selected, err := build.Default.MatchFile(".", "devlaunch_refusal_linux.go"); err != nil || selected {
+			t.Errorf("release selection of the workload diagnostic: selected=%v err=%v", selected, err)
+		}
 		if release != nil || proof != nil {
 			t.Errorf("the release seam is set %v, the open rule is set %v", release != nil, proof != nil)
 		}
