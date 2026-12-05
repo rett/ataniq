@@ -182,6 +182,28 @@ func (a *Auth) usableKeys() (KeyStore, []seatkeys.StoredKey, error) {
 	return ks, keys, nil
 }
 
+// revokedOnList reports whether the full list, read as history, holds this
+// credential of the principal as revoked. A store that cannot give its history,
+// or a list that cannot be read, says no.
+func (a *Auth) revokedOnList(principal, id string) bool {
+	h, ok := a.cfg.Keys.(interface {
+		Keys() ([]seatkeys.StoredKey, error)
+	})
+	if !ok {
+		return false
+	}
+	all, err := h.Keys()
+	if err != nil {
+		return false
+	}
+	for _, k := range all {
+		if k.ID == id && keyOf(k, principal) && k.Revoked {
+			return true
+		}
+	}
+	return false
+}
+
 // keyOf reports whether a credential on the list belongs to the principal:
 // bound to it, or, for the scratch owner channel, bound to none.
 func keyOf(k seatkeys.StoredKey, principal string) bool {
@@ -197,6 +219,12 @@ func keyOf(k seatkeys.StoredKey, principal string) bool {
 func (a *Auth) SeatKey(principal, id string) (seatkeys.StoredKey, error) {
 	_, keys, err := a.usableKeys()
 	if err != nil {
+		if errors.Is(err, ErrOwnerRecovery) && a.revokedOnList(principal, id) {
+			// Owner recovery has no usable key, but a credential the list
+			// shows as revoked is still told so, so that its session ends.
+			// The answer is a refusal and grants nothing.
+			return seatkeys.StoredKey{}, ErrKeyRevoked
+		}
 		return seatkeys.StoredKey{}, err
 	}
 	for _, k := range keys {

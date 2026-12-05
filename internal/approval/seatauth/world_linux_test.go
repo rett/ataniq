@@ -38,6 +38,9 @@ type fakeKeys struct {
 	failRead, failAdd, failReject, failRaise error
 	// raises counts the counters raised, and added the credentials added.
 	raises, added int
+	// recovery makes the enrollment view answer owner recovery, as the real
+	// list does when no usable owner key is left.
+	recovery bool
 }
 
 func (f *fakeKeys) Keys() ([]seatkeys.StoredKey, error) {
@@ -328,7 +331,15 @@ func holdsNone(t *testing.T, what string, err error, secrets ...string) {
 	}
 }
 
-func (f *fakeKeys) EnrollmentKeys() ([]seatkeys.StoredKey, error)             { return f.Keys() }
+func (f *fakeKeys) EnrollmentKeys() ([]seatkeys.StoredKey, error) {
+	f.mu.Lock()
+	rec := f.recovery
+	f.mu.Unlock()
+	if rec {
+		return nil, seatkeys.ErrOwnerRecovery
+	}
+	return f.Keys()
+}
 func (f *fakeKeys) AddFirstKey(n seatkeys.NewKey) (seatkeys.StoredKey, error) { return f.AddKey(n) }
 
 func (f *fakeKeys) RecordPairRejection(r seatkeys.RejectedPairing) error { return f.AppendRejected(r) }
