@@ -372,6 +372,11 @@ func openKeys(path string, enrollment bool) (_ *KeyFile, err error) {
 		case errors.Is(e, unix.ELOOP):
 			return nil, fmt.Errorf("%w: the file is a symbolic link", ErrNotPrivate)
 		case e != nil:
+			// Some invalid files (including directories) refuse O_RDWR
+			// before lockExisting can check their metadata.
+			if info, statErr := os.Lstat(path); statErr == nil && !privateFile(info) {
+				return nil, fmt.Errorf("%w: the file of keys: %w", ErrNotPrivate, e)
+			}
 			return nil, fmt.Errorf("seatkeys: the file of keys: %w", e)
 		default:
 			f := os.NewFile(uintptr(fd), path)
