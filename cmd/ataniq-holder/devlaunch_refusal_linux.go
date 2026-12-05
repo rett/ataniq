@@ -227,7 +227,7 @@ func devRefusedAt(out holderOut, err error) {
 }
 
 // devRefusedMax bounds the text of the line after its prefix.
-const devRefusedMax = 240
+const devRefusedMax = 720
 
 // validDevStep says a step name is one to 40 bytes of lower-case letters,
 // digits and hyphens.

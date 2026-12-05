@@ -79,8 +79,8 @@ start rule
 # The values the kit fixes for the stand-in. Each says where it comes from.
 K_RUNTIME=claude # internal/leadsandbox/profile Claude: the runtime the stand-in poses as
 K_RUNTIME_VERSION=2.1.325 # RUNTIME_VERSION of qualification/canary/run/canary-prepare.sh, the canary's tested version
-K_NEVER_1=/home # the never-mounted list, first: no bind source can be a person's home
-K_NEVER_2=/root # the never-mounted list, second
+K_NEVER_1=/root # the never-mounted list, first: a person's folder that does not exist inside
+K_NEVER_2=/var/lib # the never-mounted list, second: the hosts' state folders, absent inside. a person's home folder cannot be listed: the sandbox has its own home folder below that name, and assertions 1 and 6 refuse a list that names a path that exists or is mounted inside
 K_MARKER=guard-hook # managed_marker: the guard hook's name, the text the managed settings hold (canary-prepare.sh GUARD_MARKER)
 K_QARGI_INSIDE=/ataniq/qargi # internal/leadsandbox/profile QargiInside
 K_AGENT_INSIDE=/ataniq/agent # internal/leadsandbox/profile AgentInside
