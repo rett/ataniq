@@ -805,9 +805,9 @@ func (h *holder) release() error {
 	if askErr == nil {
 		frame, frameErr = assert.BoundReleaseFrame(assert.ReleaseBinding{RoleEpoch: h.cfg.Tuple.Launch.Epoch, Intent: h.cfg.Tuple.Launch.Intent, Digest: h.pl.Digest}, h.line)
 	}
-	// The last checks, with no wait between them and the write. From the
-	// write on the starter is not watched: its end is the lead's end, which
-	// WaitEnd reports.
+	// Check the peers before handling the decision and draining the canary.
+	// From the write on the starter is not watched: its end is the lead's
+	// end, which WaitEnd reports.
 	select {
 	case <-h.gateDone:
 		return h.gateBeforeRelease()
