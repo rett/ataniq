@@ -223,7 +223,7 @@ func TestTheClaimEndsWithItsPairing(t *testing.T) {
 // did.
 func TestAKeyWithoutClaimsListsAsBefore(t *testing.T) {
 	e, keys := pairEnv(t)
-	keys.seed("0123456789abcdef", true)
+	keys.seedKind("0123456789abcdef", true, "unverified")
 	view, err := e.svc.Keys(context.Background())
 	if err != nil || len(view.Keys) != 1 {
 		t.Fatalf("%+v %v", view, err)

@@ -191,13 +191,15 @@ func TestKeysWrappers(t *testing.T) {
 				t.Errorf("%s is %v, seatkeys's is %v", c.name, c.got, c.want)
 			}
 		}
-		// The five that name a fact of the list are the same values.
+		// The errors that name a fact of the list are the same values.
 		for name, p := range map[string][2]error{
-			"ErrKeysFull":   {ErrKeysFull, seatkeys.ErrKeysFull},
-			"ErrKeyExists":  {ErrKeyExists, seatkeys.ErrKeyExists},
-			"ErrKeyUnknown": {ErrKeyUnknown, seatkeys.ErrKeyUnknown},
-			"ErrHeadBehind": {ErrHeadBehind, seatkeys.ErrHeadBehind},
-			"ErrNoKeys":     {ErrNoKeys, seatkeys.ErrNoKeys},
+			"ErrKeysFull":      {ErrKeysFull, seatkeys.ErrKeysFull},
+			"ErrKeyExists":     {ErrKeyExists, seatkeys.ErrKeyExists},
+			"ErrKeyUnknown":    {ErrKeyUnknown, seatkeys.ErrKeyUnknown},
+			"ErrHeadBehind":    {ErrHeadBehind, seatkeys.ErrHeadBehind},
+			"ErrNoKeys":        {ErrNoKeys, seatkeys.ErrNoKeys},
+			"ErrEnrolled":      {ErrEnrolled, seatkeys.ErrEnrolled},
+			"ErrOwnerRecovery": {ErrOwnerRecovery, seatkeys.ErrOwnerRecovery},
 		} {
 			if p[0] != p[1] {
 				t.Errorf("%s is not seatkeys's value", name)

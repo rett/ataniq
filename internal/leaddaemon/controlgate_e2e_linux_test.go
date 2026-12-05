@@ -374,9 +374,11 @@ func init() {
 		if code != "" {
 			t.Fatal(code)
 		}
-		if err := r.keys.RevokeKeys([]string{cred2}, cgStart); err != nil {
-			t.Fatal(err)
+		remove := r.removalCard(cred2)
+		if got, code := r.decideCard(remove, "approve"); code != "" || got.State != cgApproved {
+			t.Fatalf("signed removal %+v, %s", got, code)
 		}
+
 		if _, code := r.decide(ch.ChallengeID, ref.ID, d, "approve", cgSign(t, phone2, ch.Challenge)); code != ownerwire.CodeKeyRevoked {
 			t.Fatalf("revoked between challenge and decide: %s", code)
 		}
@@ -654,14 +656,7 @@ func init() {
 
 func TestOwnerKeyRemovalDecision(t *testing.T) {
 	r := newCGRig(t)
-	request := func(target string) string {
-		res, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: r.cred, RemoveKeyID: target})
-		if code != "" {
-			t.Fatal(code)
-		}
-		return res.Acted.Card
-	}
-	id := request(r.cred)
+	id := r.removalCard(r.cred)
 	digest := r.digest(id)
 	challenge, code := r.challenge(id, digest, "approve")
 	if code != "" {
@@ -685,17 +680,108 @@ func TestOwnerKeyRemovalDecision(t *testing.T) {
 	}
 
 	_, second := r.pair(cgStart)
-	last := request(r.cred)
-	if res, code := r.decideCard(request(second), "approve"); code != "" || res.State != cgApproved {
+	last := r.removalCard(r.cred)
+	if res, code := r.decideCard(r.removalCard(second), "approve"); code != "" || res.State != cgApproved {
 		t.Fatalf("remove other key: %+v %s", res, code)
 	}
 	if _, code := r.decideCard(last, "approve"); code != "approval-void" {
 		t.Fatalf("stale last-key warning: %s", code)
 	}
-	if res, code := r.decideCard(request(r.cred), "approve"); code != "" || res.State != cgApproved {
+	if res, code := r.decideCard(r.removalCard(r.cred), "approve"); code != "" || res.State != cgApproved {
 		t.Fatalf("remove last: %+v %s", res, code)
 	}
 	if _, err := r.keys.EnrollmentKeys(); !errors.Is(err, seatkeys.ErrOwnerRecovery) {
 		t.Fatalf("after removal: %v", err)
+	}
+}
+
+func (r *cgRig) removalCard(target string) string {
+	r.t.Helper()
+	res, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: r.cred, RemoveKeyID: target})
+	if code != "" {
+		r.t.Fatal(code)
+	}
+	return res.Acted.Card
+}
+
+type cgBeforeDecision struct {
+	ControlDesk
+	before func()
+}
+
+func (d cgBeforeDecision) DecideVerified(id deskcontrol.RequestID, approve bool, e deskcontrol.DecisionEvidence) (deskcontrol.Outcome, error) {
+	d.before()
+	return d.ControlDesk.DecideVerified(id, approve, e)
+}
+
+// Observe the verified removal assertion before it enters commit.
+type cgCounterSignal struct {
+	*seatkeys.KeyFile
+	verified chan struct{}
+}
+
+func (k cgCounterSignal) RaiseCounter(id string, count uint32, at time.Time) error {
+	err := k.KeyFile.RaiseCounter(id, count, at)
+	close(k.verified)
+	return err
+}
+
+func TestSignedRemovalAfterWindowDecision(t *testing.T) {
+	r := newCGRig(t)
+	signal := cgCounterSignal{r.keys, make(chan struct{})}
+	auth, err := seatauth.New(seatauth.Config{Keys: signal, Now: func() (time.Time, time.Time) { n := r.clk.now(); return n, n }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.svc.cfg.Auth = auth
+	r.seatUp()
+	conn, _ := r.connect(cgOwner)
+	_, window := r.raise(cgOwner, conn, "tools")
+	// Use a separate signing key for removal so only its assertion
+	// advances a counter. Remove the key signing the window decision.
+	signer, second := r.pair(cgStart)
+	signer.CounterStep = 1
+	removal := r.removalCard(r.cred)
+	digest := r.digest(removal)
+	ch, code := r.challengeAs(removal, digest, "approve", second)
+	if code != "" {
+		t.Fatal(code)
+	}
+	sig := cgSign(t, signer, ch.Challenge)
+	removed := make(chan string, 1)
+	r.svc.cfg.Desk = cgBeforeDecision{r.desk, func() {
+		if r.svc.authority.TryLock() {
+			r.svc.authority.Unlock()
+			t.Fatal("window decision lost the removal lock before its effect")
+		}
+		go func() {
+			res, code := r.decide(ch.ChallengeID, removal, digest, "approve", sig)
+			if code != "" {
+				removed <- code
+			} else {
+				removed <- res.State
+			}
+		}()
+		select {
+		case <-signal.verified:
+		case result := <-removed:
+			t.Fatalf("removal returned before verification: %s", result)
+		case <-time.After(5 * time.Second):
+			t.Fatal("removal did not reach verification")
+		}
+		keys, err := r.keys.Keys()
+		if err != nil || len(keys) != 2 || keys[0].Revoked {
+			t.Fatalf("removal overtook the window decision: %+v %v", keys, err)
+		}
+	}}
+	if got, code := r.decideCard(window.ID, "approve"); code != "" || got.State != cgApproved {
+		t.Fatalf("window decision %+v %s", got, code)
+	}
+	if got := <-removed; got != cgApproved {
+		t.Fatalf("signed removal: %s", got)
+	}
+	keys, err := r.keys.EnrollmentKeys()
+	if err != nil || len(keys) != 2 || keys[0].ID != r.cred || !keys[0].Revoked || keys[1].Revoked || r.desk.State(cgOwner).Window == nil {
+		t.Fatalf("final keys %+v, %v, window %+v", keys, err, r.desk.State(cgOwner).Window)
 	}
 }

@@ -268,7 +268,7 @@ func TestASeatLoginAnswersTheCredential(t *testing.T) {
 	if err := w.keys.RevokeKeys([]string{k3.ID}, start); err != nil {
 		t.Fatal(err)
 	}
-	w.keys.seed("00000000000000aa", false) // a key of the kind "unverified"
+	w.keys.seedKind("00000000000000aa", false, "unverified")
 	ctx := context.Background()
 
 	lc, err := w.svc.SeatLoginChallenge(ctx, gateSrc, testGate)
@@ -706,12 +706,12 @@ func TestARevokedOrUnknownKeyDecidesNothing(t *testing.T) {
 	wantErr(t, err, ErrKeysUnavailable)
 }
 
-// A revoke and the append have one order. A revoke that returned before the
-// append wins: nothing is appended. A decision appended first stands, and
-// the revoke, which waited for the append, comes after it.
-func TestARevokeAgainstTheAppendInBothOrders(t *testing.T) {
-	t.Run("revoke first", func(t *testing.T) {
+// Scratch rechecks the decision key under the pairing lock. Its console
+// can request removal but cannot commit one.
+func TestScratchAppendRechecksKeyAndSerializesConsoleRefusal(t *testing.T) {
+	t.Run("key revoked before append", func(t *testing.T) {
 		w := newSeatWorld(t)
+		w.pairPhone(nil) // A live owner remains, so the refusal names the revoked key.
 		p := w.card("feature-a")
 		params := w.signed(frame(p, true))
 		w.at["seat-verified"] = func() {
@@ -726,7 +726,7 @@ func TestARevokeAgainstTheAppendInBothOrders(t *testing.T) {
 			t.Fatal("the card was decided")
 		}
 	})
-	t.Run("append first", func(t *testing.T) {
+	t.Run("append before console refusal", func(t *testing.T) {
 		w := newSeatWorld(t)
 		p := w.card("feature-a")
 		params := w.signed(frame(p, true))
@@ -802,6 +802,7 @@ func TestTheKindPolicyHoldsAtChallengeAndDecide(t *testing.T) {
 	wantErr(t, err, ErrKindRefused)
 
 	w.setPolicy()
+	w.pairPhone(nil) // Keep enrollment usable while testing the selected key.
 	w.keys.mu.Lock()
 	w.keys.keys[0].Kind = "unverified"
 	w.keys.mu.Unlock()
