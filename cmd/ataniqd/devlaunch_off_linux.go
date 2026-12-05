@@ -23,6 +23,8 @@ const managedComposes = false
 // devManagedUsage is the dev launch build's paragraph of the usage: none here.
 const devManagedUsage = ""
 
+func (*app) devAdmin([]string) (int, bool) { return 0, false }
+
 // devLaunchManaged is the dev launch build's part of run --managed
 // (devlaunch_linux.go). It is never reached here, since managedComposes is
 // false; it does nothing.

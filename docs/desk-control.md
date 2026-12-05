@@ -489,6 +489,14 @@ and recorded trial launches that the owner intends to stop. The release
 daemon cannot host this sitting. On the scratch dev build, record any
 unavailable step as pending.
 
+Before a project's first live dev start, enroll the project at the home and
+finish the agent kit through the provisioning stamp. As root on the scratch
+machine, run `/usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin define --project NAME`
+once. A fresh verified home snapshot must list this daemon as the holder of
+`managed/NAME`. The command prints `NAME/lead: defined`; repeating it over
+the same row prints `unchanged`. Select that lead at the desk, then use
+`w` for its window and `s` for its start card as below.
+
 1. Log in with an enrolled hardware key from a fresh SSH connection.
    Check the `view tier` header and the selected directory row. Try `v`
    on a recorded launch. Check the live pane if this daemon has released
