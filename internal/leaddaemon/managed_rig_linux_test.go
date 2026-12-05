@@ -634,6 +634,7 @@ type mrHomeGate struct {
 	// bindBodies are the bind requests the fake refused.
 	ledger     *homegate.LedgerHead // optional checkpoint of the fixture rows
 	bindBodies []homegate.BindLaunchBody
+	bindReply  func(homegate.BindLaunchBody) (homegate.Raw, error)
 }
 
 const (
@@ -757,6 +758,9 @@ func (h *mrHomeGate) BindLaunch(_ context.Context, _ homegate.Session, body home
 	defer h.mu.Unlock()
 	h.bindBodies = append(h.bindBodies, body)
 	h.binds.Add(1)
+	if h.bindReply != nil {
+		return h.bindReply(body)
+	}
 	return nil, &homegate.Refusal{Code: homegate.CodeMalformed}
 }
 

@@ -241,6 +241,10 @@ func TestManagedDefine(t *testing.T) {
 			m := composeDeskFixture(t, x)
 			checkHome(t, m)
 			refuse(t, x, m, "sample", "profile-foreign")
+			planner := newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, m.cfg.readInputs, r.id.Authority, m.logf)
+			if _, err := planner.plan("sample", "lead"); err != ErrPlanInvalid || !strings.Contains(x.log.String(), "start plan of sample/lead: refused profile-foreign") {
+				t.Fatalf("planner over replayed profile: %v", err)
+			}
 			if string(journal(t, r)) != modified {
 				t.Fatal("foreign profile overwritten")
 			}

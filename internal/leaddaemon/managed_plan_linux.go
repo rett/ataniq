@@ -18,10 +18,10 @@ import (
 // This file is the planner behind the seam of managed_starter_linux.go
 // (ManagedConfig.Plan): what a start of one managed lead would be, as the
 // start card shows it. It fills the card's start block from three sources
-// and nothing else: the registry (the lead's entry and its current launch),
+// and nothing else: the registry (the requested provider profile and current launch),
 // the home's ledger row as the home client last verified it (the head, and
 // whether the home allows a start), and root's managed inputs file of version
-// 2 (the workspace, the profile digest and the four groups of the card).
+// 2 (the workspace, the definition hash and the four groups of the card).
 //
 // Root's words. The provider, sandbox, egress, definition revision and budget
 // of the card are root's statement in the inputs file, not values this daemon
@@ -179,6 +179,9 @@ func (p *startPlanner) readPlan(project, role string, beforeBind bool) (StartPla
 	if key.Home != p.authority || key.Project != project || key.Role != planRoleWord {
 		return p.refuse(project, role, planLeadUnknown, ErrPlanLeadUnknown)
 	}
+	if e.ProfileLaunchable() != nil {
+		return p.refuse(project, role, "profile-foreign", ErrPlanInvalid)
+	}
 	if e.Intent != nil && e.Intent.Outcome == leadregistry.OutcomePending {
 		return p.refuse(project, role, planLeadRunning, ErrPlanLeadRunning)
 	}
@@ -235,7 +238,7 @@ func (p *startPlanner) readPlan(project, role string, beforeBind bool) (StartPla
 		Key:           controlcard.Key{Home: key.Home, Project: key.Project, Role: key.Role},
 		Head:          controlcard.Head{BindingID: row.BindingID, Generation: strconv.FormatUint(row.Generation, 10)},
 		Role:          lead.String(),
-		ProfileDigest: m.ProfileDigest,
+		ProfileDigest: e.Requested.Digest(),
 		Definition:    controlcard.Definition{Revision: c.Definition.Revision, SHA256: managedprovision.Digest(raw)},
 		Provider: controlcard.Provider{Name: c.Provider.Name, Build: c.Provider.Build, PermissionMode: c.Provider.PermissionMode,
 			Class: c.Provider.Class, RemoteControlOff: c.Provider.RemoteControlOff, WorkspaceHooksOff: c.Provider.WorkspaceHooksOff,
