@@ -79,13 +79,26 @@ func openOwnerKeys(stateDir string) ownerchannel.KeyStore {
 	k, err := ownerjournal.OpenGateKeys(path)
 	if err != nil {
 		ownerNotice("the list of deciding keys cannot be opened, so pairing a phone and the keys are refused: " + leaddaemon.SafeText(err.Error()))
-		return nil
+		return unavailableOwnerKeys{err}
 	}
 	if _, err := k.EnrollmentKeys(); err != nil {
 		ownerNotice("the list of deciding keys cannot be opened for authorization: " + leaddaemon.SafeText(err.Error()))
 	}
 	return k
 }
+
+// A configured scratch gate must still check its keys before publishing a
+// card when opening the list failed. Each operation reports the open error.
+type unavailableOwnerKeys struct{ err error }
+
+func (k unavailableOwnerKeys) EnrollmentKeys() ([]ownerjournal.StoredKey, error) { return nil, k.err }
+func (k unavailableOwnerKeys) Keys() ([]ownerjournal.StoredKey, error)           { return nil, k.err }
+func (k unavailableOwnerKeys) AddFirstKey(ownerjournal.NewKey) (ownerjournal.StoredKey, error) {
+	return ownerjournal.StoredKey{}, k.err
+}
+func (k unavailableOwnerKeys) RecordPairRejection(ownerjournal.RejectedPairing) error { return k.err }
+func (k unavailableOwnerKeys) RaiseCounter(string, uint32, time.Time) error           { return k.err }
+func (unavailableOwnerKeys) Close() error                                             { return nil }
 
 // scratchKindPolicy is the kind policy of the service built on the scratch
 // settings: the settings' "kinds" for their one project (every kind the
@@ -194,9 +207,7 @@ func buildOwnerServiceFrom(stateDir string, load scratchLoad) (leaddaemon.OwnerS
 		},
 	})
 	if err != nil {
-		if keys != nil {
-			_ = keys.Close()
-		}
+		_ = keys.Close()
 		return nil, nil, err
 	}
 	return o.Service, o.Close, nil

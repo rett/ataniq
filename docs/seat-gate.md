@@ -1292,6 +1292,8 @@ trying again later`.
 The first confirmed pairing spends bootstrap for the lifetime of the gate.
 The daemon syncs the `enrolled` record in `keys.log`, then the matching private
 `keys.enrolled` marker in the gate state folder, then the credential.
+If the marker write fails after the record commits, confirmation immediately
+answers `owner-recovery-needed` and directs the owner to recovery.
 An older daemon refuses the list as soon as it contains the enrollment record.
 Both copies identify the enrollment by its random 32-byte ID and time.
 Rejected presentations stay in the separate `pair-rejections.log` and its head.
@@ -1300,9 +1302,11 @@ Root's `pair.code` and `pair.confirm` require a pristine list. After a
 successful pairing they answer `seat-confirm-needed`. A lost marker or list,
 a damaged list, an old list without enrollment evidence, or an enrollment
 without a usable owner key answers `owner-recovery-needed`. In this state
-card authority stops. Root retains stop-only break-glass. The scratch owner channel reports the
-same recovery refusal for an unusable enrollment. The owner must
-recover the gate through the owner's ceremony.
+card authority stops. Root retains stop-only break-glass. The scratch owner
+channel reports the same recovery refusal when the key list is unusable,
+including when a directory replaces `keys.log`. The owner must recover the
+gate through the owner's ceremony. A lock held by another process also
+prevents scratch card publication. Key operations then report `keys-unavailable`.
 
 New credential records carry `class: owner`. A missing class is valid only in a list without an
 `enrolled` record, for an unbound credential of one of the three passkey kinds. Other class or kind combinations invalidate the list. Reading an old

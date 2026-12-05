@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"syscall"
 	"testing"
 
 	"ataniq/internal/approval/credkind"
@@ -70,6 +71,26 @@ func (w *world) start() string {
 		w.t.Fatalf("the code ends at %v, want %v", ends, want)
 	}
 	return code
+}
+
+func TestPairConfirmReportsOwnerRecovery(t *testing.T) {
+	w := newWorld(t)
+	ph := newPhone(t, testGate.RPID, testGate.Origin, nil)
+	src := seatSrc
+	src.Principal = "owner-a"
+	if _, err := w.present(src, ph.params(w.start(), true)); err != nil {
+		t.Fatal(err)
+	}
+	w.keys.failAdd = errors.Join(seatkeys.ErrOwnerRecovery, syscall.ENOSPC)
+	_, err := w.auth.PairConfirm(w.auth.PairStatus().PendingID)
+	if !errors.Is(err, seatauth.ErrOwnerRecovery) || gateCodeOf(t, err) != ownerwire.CodeOwnerRecovery {
+		t.Fatalf("confirmation: %v, want owner-recovery-needed", err)
+	}
+	told := w.told()
+	if len(told) != 1 || told[0].principal != src.Principal || !strings.Contains(told[0].line, "owner recovery") ||
+		strings.Contains(told[0].line, "pair the phone again") {
+		t.Fatalf("confirmation notice: %+v", told)
+	}
 }
 
 func pairRedeemedOnce(t *testing.T) {

@@ -267,8 +267,13 @@ func (a *Auth) PairConfirm(pendingID string) (seatkeys.StoredKey, error) {
 	key.BackupEligible, key.BackupState = claim.BackupEligible, claim.BackupState && claim.BackupEligible
 	stored, err := ks.AddFirstKey(key)
 	if err != nil {
-		a.noticeAbout(principal, "a pairing was confirmed and its credential could not be put on the list of keys; pair the phone again")
-		return seatkeys.StoredKey{}, KeysErr(err)
+		err = KeysErr(err)
+		if errors.Is(err, ErrOwnerRecovery) {
+			a.noticeAbout(principal, "pairing confirmation failed and the gate needs owner recovery")
+		} else {
+			a.noticeAbout(principal, "a pairing was confirmed and its credential could not be put on the list of keys; pair the phone again")
+		}
+		return seatkeys.StoredKey{}, err
 	}
 	return stored, nil
 }
