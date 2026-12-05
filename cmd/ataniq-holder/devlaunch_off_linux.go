@@ -44,3 +44,7 @@ type startRefusal struct{}
 
 func (*startRefusal) install(*session.Config)            {}
 func (*startRefusal) report(holderOut, wire.StartReason) {}
+
+// devRefusedAt is the dev launch build's journal line of a refused start. A
+// build without the dev launch tag has none.
+func devRefusedAt(holderOut, error) {}

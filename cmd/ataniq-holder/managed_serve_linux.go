@@ -347,7 +347,11 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 		case <-serveEnded:
 		case <-sess.Done():
 		}
-		return fault(codeStartRefused, "%s: the managed start was refused; nothing was released", reason).say(out)
+		status := fault(codeStartRefused, "%s: the managed start was refused; nothing was released", reason).say(out)
+		// The optional dev line follows the ordinary one, so a journal with room for
+		// one line still gets the ordinary refusal.
+		devRefusedAt(out, err)
+		return status
 	}
 	refusal = ""
 	if started.Starter != nil {
