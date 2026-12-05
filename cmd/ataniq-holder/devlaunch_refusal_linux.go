@@ -4,8 +4,10 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 
@@ -15,40 +17,86 @@ import (
 	"ataniq/internal/leadsandbox/startwire"
 )
 
-func init() { observeStartRefusal = devStartRefusal }
-
 // The workload's stderr shares the terminal with stdout. Observe its single
 // reader from the handoff, since the line may precede even the first dial.
-// Keep only recognized words once the first line ends. The reporter reads
-// memory after session.Close has drained and joined the reader.
-func devStartRefusal(cfg *session.Config) func(holderOut, wire.StartReason) {
-	const limit = 240
-	var buf []byte
-	var line string
-	var beforeDial bool
-	cfg.ObserveOutputPrefix = func(chunk []byte) bool {
-		chunk = chunk[:min(len(chunk), limit-len(buf))]
-		end := bytes.IndexAny(chunk, "\r\n")
-		if end >= 0 {
-			chunk = chunk[:end]
-		}
-		buf = append(buf, chunk...)
-		if end < 0 && len(buf) < limit {
-			return true
-		}
-		line, beforeDial = devProbeLine(string(buf))
-		clear(buf)
-		buf = nil
+// The reporter runs after session.Close has drained and joined the reader.
+type startRefusal struct{ *refusalLine }
+
+type refusalLine struct {
+	mu         sync.Mutex // serializes the reader with the release decision
+	stopped    bool
+	buf        [240]byte
+	n          int
+	line       string
+	beforeDial bool
+}
+
+func (c *startRefusal) install(cfg *session.Config) {
+	c.refusalLine = new(refusalLine)
+	cfg.ObserveOutputPrefix = c.feed
+}
+
+func (c *refusalLine) feed(chunk []byte) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped {
 		return false
 	}
-	return func(out holderOut, reason wire.StartReason) {
-		if len(buf) != 0 {
-			line, beforeDial = devProbeLine(string(buf))
-		}
-		if line != "" && (beforeDial || reason == wire.StartStarterRefused || reason == wire.StartWorkloadSilent) {
-			out.line("dev: the workload said: %s", line)
-		}
+	chunk = chunk[:min(len(chunk), len(c.buf)-c.n)]
+	end := bytes.IndexAny(chunk, "\r\n")
+	if end >= 0 {
+		chunk = chunk[:end]
 	}
+	c.n += copy(c.buf[c.n:], chunk)
+	if end < 0 && c.n < len(c.buf) {
+		return true
+	}
+	c.line, c.beforeDial = devProbeLine(string(c.buf[:c.n]))
+	clear(c.buf[:c.n])
+	c.n = 0
+	return false
+}
+
+// stop runs before the release decision returns to the gate writer. A PTY
+// read already in progress must see the cutoff before inspecting its bytes.
+func (c *refusalLine) stop() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stopped = true
+	clear(c.buf[:c.n])
+	c.n, c.line, c.beforeDial = 0, "", false
+}
+
+func (c *refusalLine) report(out holderOut, reason wire.StartReason) {
+	if reason == "" {
+		return
+	}
+	if c.n != 0 {
+		c.line, c.beforeDial = devProbeLine(string(c.buf[:c.n]))
+	}
+	if c.line != "" && (c.beforeDial || reason == wire.StartStarterRefused || reason == wire.StartWorkloadSilent) {
+		out.tryDevJournalLine(c.line)
+	}
+}
+
+// The managed holder inherits the journal stream on stderr. Attempt the
+// optional line once, without waiting for socket space during teardown.
+func (out holderOut) tryDevJournalLine(line string) {
+	f, ok := out.w.(*os.File)
+	if !ok {
+		return
+	}
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return
+	}
+	msg := []byte("ataniq-holder: dev: the workload said: " + line + "\n")
+	_ = raw.Control(func(fd uintptr) {
+		_ = unix.Sendmsg(int(fd), msg, nil, nil, unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL)
+	})
 }
 
 // Reconstruct a diagnostic from the probe's vocabulary. A PTY prefix,
