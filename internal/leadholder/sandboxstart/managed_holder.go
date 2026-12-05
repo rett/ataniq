@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -714,17 +715,36 @@ func (h *holder) outside() error {
 		h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartJudged})
 		return nil
 	}
+	why := problemText(problems)
 	for _, r := range full.Results {
 		if r.Number == 10 && r.Status != assert.StatusOK {
-			return refused(wire.StartNotQualified, "assertion 10 is not ok")
+			return refused(wire.StartNotQualified, "assertion 10 is not ok"+why)
 		}
 	}
 	for _, r := range full.Results[:inside] {
 		if r.Status == assert.StatusFailed {
-			return refused(wire.StartInsideFailed, "an inside check failed")
+			return refused(wire.StartInsideFailed, "an inside check failed"+why)
 		}
 	}
-	return refused(wire.StartOutsideFailed, "the outside checks do not allow the start")
+	return refused(wire.StartOutsideFailed, "the outside checks do not allow the start"+why)
+}
+
+// maxProblemText bounds the text of the judgement's problems that a refusal
+// carries.
+const maxProblemText = 480
+
+// problemText is the judgement's problems as the tail of a refusal's text:
+// "; " then the problems joined by "; ", cut to maxProblemText. It is text of
+// the error only; the holder's words and the wire carry the reason alone.
+func problemText(problems []string) string {
+	if len(problems) == 0 {
+		return ""
+	}
+	s := "; " + strings.Join(problems, "; ")
+	if len(s) > maxProblemText {
+		s = s[:maxProblemText]
+	}
+	return s
 }
 
 // release is steps 7 and 8: the judged answer served, start.sock gone, the
