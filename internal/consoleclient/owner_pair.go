@@ -24,6 +24,8 @@ type PairError struct {
 
 // The codes of a [PairError].
 const (
+	PairOwnerRecovery     = ownerwire.CodeOwnerRecovery
+	PairSeatConfirmNeeded = ownerwire.CodeSeatConfirmNeeded
 	PairKeysUnavailable   = "keys-unavailable"
 	PairKeysFull          = "keys-full"
 	PairKeyUnknown        = "key-unknown"
@@ -38,6 +40,8 @@ const (
 
 // pairTexts are the words of each code, in the console's voice.
 var pairTexts = map[string]string{
+	PairOwnerRecovery:     "owner recovery is required",
+	PairSeatConfirmNeeded: "a paired owner passkey must confirm",
 	PairKeysUnavailable:   "the list of deciding keys cannot be used; see the daemon's log",
 	PairKeysFull:          "the list of deciding keys is full",
 	PairKeyUnknown:        "no credential has that id",
@@ -165,10 +169,8 @@ func (o *Owner) Keys() (ownerwire.KeysView, error) {
 	return v, nil
 }
 
-// KeyRevoke revokes one credential and returns the list. The id is a display
-// id or the start of one, of at least four digits, that names exactly one
-// credential; an id the wire package refuses is refused here and nothing is
-// sent.
+// KeyRevoke sends a display ID or unique prefix. A live credential requires
+// a signed key-remove decision on the phone.
 func (o *Owner) KeyRevoke(id string) (ownerwire.KeysView, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -187,8 +189,8 @@ func (o *Owner) KeyRevoke(id string) (ownerwire.KeysView, error) {
 	return v, nil
 }
 
-// KeysOff is "phone off": every credential is revoked, and the list is
-// returned.
+// KeysOff reports the list when every key is revoked and otherwise returns
+// PairSeatConfirmNeeded.
 func (o *Owner) KeysOff() (ownerwire.KeysView, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()

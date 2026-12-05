@@ -118,7 +118,7 @@ const (
 	AdminOwnerRecovery     = ownerwire.CodeOwnerRecovery
 	AdminKeysUnavailable   = "keys-unavailable"
 	AdminKeysFull          = "keys-full"
-	AdminSeatConfirmNeeded = "seat-confirm-needed"
+	AdminSeatConfirmNeeded = ownerwire.CodeSeatConfirmNeeded
 	AdminFailed            = "failed"
 )
 

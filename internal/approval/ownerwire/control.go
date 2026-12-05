@@ -623,3 +623,6 @@ func checkSeatControlNotices(r *SeatControlNotices) error {
 
 // CodeOwnerRecovery refuses authority until owner recovery.
 const CodeOwnerRecovery = "owner-recovery-needed"
+
+// CodeSeatConfirmNeeded refuses bootstrap and console-only key changes after enrollment.
+const CodeSeatConfirmNeeded = "seat-confirm-needed"

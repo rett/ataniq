@@ -216,12 +216,12 @@ func TestEachPairingCodeOfTheDaemonHasItsFixedText(t *testing.T) {
 	}
 	// Every code of the daemon is one the client knows.
 	for _, code := range []string{"keys-unavailable", "keys-full", "key-unknown", "key-ambiguous", "pairing-open",
-		"pairing-none", "pairing-expired", "pairing-changed", "pairing-refused", "credential-invalid"} {
+		"pairing-none", "pairing-expired", "pairing-changed", "pairing-refused", "credential-invalid", "owner-recovery-needed", "seat-confirm-needed"} {
 		if _, ok := pairTexts[code]; !ok {
 			t.Errorf("the code %s has no text", code)
 		}
 	}
-	if len(pairTexts) != 10 {
+	if len(pairTexts) != 12 {
 		t.Errorf("%d texts", len(pairTexts))
 	}
 }
