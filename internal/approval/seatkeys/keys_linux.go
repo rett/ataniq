@@ -758,6 +758,9 @@ func (l *keyList) apply(r *keyRecord, seq int64) error {
 	}
 	switch r.Type {
 	case keyAdded:
+		if l.enrollment.Type == keyEnrolled && r.Class == nil {
+			return keysDamaged("record %d lacks its owner class", seq)
+		}
 		aaguid, aaguidOK := parseAAGUID(r.AAGUID)
 		if len(r.CredentialID) < MinCredentialIDLen || len(r.CredentialID) > MaxCredentialIDLen ||
 			len(r.PublicKey) < 1 || len(r.PublicKey) > maxPublicKeyLen ||

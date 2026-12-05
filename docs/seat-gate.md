@@ -1304,9 +1304,8 @@ card authority stops. Root retains stop-only break-glass. The scratch owner chan
 same recovery refusal for an unusable enrollment. The owner must
 recover the gate through the owner's ceremony.
 
-New credential records carry `class: owner`. The historical header permits a
-missing class only for an unbound credential of one of the three passkey
-kinds. Other class or kind combinations invalidate the list. Reading an old
+New credential records carry `class: owner`. A missing class is valid only in a list without an
+`enrolled` record, for an unbound credential of one of the three passkey kinds. Other class or kind combinations invalidate the list. Reading an old
 record does not create enrollment evidence.
 
 For each desk act, the seat sends the display ID of the credential from the

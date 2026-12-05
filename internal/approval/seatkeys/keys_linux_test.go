@@ -1401,3 +1401,49 @@ func checkInterruptedEnrollment(t *testing.T, path string) {
 		t.Fatalf("pair after interruption: %v", err)
 	}
 }
+
+func TestReplayClasslessKeyAfterEnrollmentIsDamage(t *testing.T) {
+	path := newKeyPath(t)
+	k := mustOpenKeys(t, path)
+	if _, err := k.AddFirstKey(aKey(1)); err != nil {
+		t.Fatal(err)
+	}
+	mustClose2(t, k)
+	lines := logLines(t, fileBytes(t, path))
+	_, raw, _ := bytes.Cut(lines[2], []byte(" "))
+	var added keyRecord
+	if err := keyReader.Unmarshal(raw, "record", &added); err != nil {
+		t.Fatal(err)
+	}
+	added.Class = nil
+	for _, enrolled := range []bool{false, true} {
+		// Rebuild both the chain and head so replay reaches the credential.
+		prefix := lines[0]
+		prev := sha256Of([]byte(keysHeader))
+		added.Seq = 1
+		if enrolled {
+			prefix = bytes.Join(lines[:2], nil)
+			digest, _, _ := bytes.Cut(lines[1], []byte(" "))
+			if _, err := hex.Decode(prev[:], digest); err != nil {
+				t.Fatal(err)
+			}
+			added.Seq = 2
+		}
+		line, sum, err := encodeKeyRecord(prev, added)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copyPath := listFrom(t, bytes.Join([][]byte{prefix, line}, nil), []byte(fmt.Sprintf("%s %d %x\n", keysHeadHeader, added.Seq, sum)))
+		if enrolled {
+			marker := fileBytes(t, filepath.Join(filepath.Dir(path), EnrollmentMarker))
+			if err := os.WriteFile(filepath.Join(filepath.Dir(copyPath), EnrollmentMarker), marker, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := OpenKeys(copyPath); !errors.Is(err, ErrDamaged) {
+				t.Fatalf("classless key after enrollment: %v", err)
+			}
+		} else if keys := mustKeys(t, mustOpenKeys(t, copyPath)); len(keys) != 1 || keys[0].Class != ClassOwner {
+			t.Fatalf("legacy credential: %+v", keys)
+		}
+	}
+}
