@@ -1300,3 +1300,8 @@ a damaged list, an old list without enrollment evidence, or an enrollment
 without a usable owner key answers `owner-recovery-needed`. In this state
 card authority stops. Root retains stop-only break-glass. The owner must
 recover the gate through the owner's ceremony.
+
+New credential records carry `class: owner`. The historical header permits a
+missing class only for an unbound credential of one of the three passkey
+kinds. Other class or kind combinations invalidate the list. Reading an old
+record does not create enrollment evidence.

@@ -159,15 +159,16 @@ const maxCounter = 1<<32 - 1
 // keyRecord is one line of the file after its digest. Every field has its
 // own use for the types that use it, and the others are absent.
 type keyRecord struct {
-	Seq          int64  `json:"seq"`
-	Type         string `json:"type"`
-	At           string `json:"at"`
-	ID           string `json:"id,omitempty"`
-	EnrollmentID string `json:"enrollment_id,omitempty"`
-	Kind         string `json:"kind,omitempty"`
-	CredentialID []byte `json:"credential_id,omitempty"`
-	PublicKey    []byte `json:"public_key,omitempty"`
-	Words        string `json:"words,omitempty"`
+	Class        *string `json:"class,omitempty"`
+	Seq          int64   `json:"seq"`
+	Type         string  `json:"type"`
+	At           string  `json:"at"`
+	ID           string  `json:"id,omitempty"`
+	EnrollmentID string  `json:"enrollment_id,omitempty"`
+	Kind         string  `json:"kind,omitempty"`
+	CredentialID []byte  `json:"credential_id,omitempty"`
+	PublicKey    []byte  `json:"public_key,omitempty"`
+	Words        string  `json:"words,omitempty"`
 	// AAGUID, BackupEligible and BackupState are an added credential's
 	// claims at the pairing, the AAGUID as 32 lower-case hexadecimal digits
 	// and left out when it is all zero. Counter is its sign counter at the
@@ -184,7 +185,11 @@ type keyRecord struct {
 }
 
 // StoredKey is one credential of the list.
+// ClassOwner identifies a credential confirmed for owner authority.
+const ClassOwner = "owner"
+
 type StoredKey struct {
+	Class string
 	// ID is the display id: [KeyDisplayID] of CredentialID.
 	ID string
 	// CredentialID and PublicKey are as the phone made them.
@@ -687,19 +692,12 @@ func formatAAGUID(id [16]byte) string {
 	return hex.EncodeToString(id[:])
 }
 
-func validKind(s string) bool {
-	if len(s) < 1 || len(s) > 32 {
-		return false
+func passkeyKind(kind string) bool {
+	switch kind {
+	case "platform-passkey", "vault-passkey", "passkey":
+		return true
 	}
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case c >= 'a' && c <= 'z':
-		case i > 0 && (c >= '0' && c <= '9' || c == '-'):
-		default:
-			return false
-		}
-	}
-	return true
+	return false
 }
 
 // validWords reports whether s is [FingerprintWords] words of 3 to 6
@@ -741,6 +739,9 @@ func (l *keyList) apply(r *keyRecord, seq int64) error {
 	if err != nil {
 		return keysDamaged("record %d has no time", seq)
 	}
+	if r.Type != keyAdded && r.Class != nil {
+		return keysDamaged("record %d carries a key class", seq)
+	}
 	if r.Type == keyEnrolled {
 		if seq != 1 || !record.IsLowerHex(r.EnrollmentID, 64) || r.ID != "" || r.Kind != "" ||
 			r.Words != "" || r.Principal != "" || r.CredentialID != nil || r.PublicKey != nil || r.hasClaims() {
@@ -760,7 +761,7 @@ func (l *keyList) apply(r *keyRecord, seq int64) error {
 		aaguid, aaguidOK := parseAAGUID(r.AAGUID)
 		if len(r.CredentialID) < MinCredentialIDLen || len(r.CredentialID) > MaxCredentialIDLen ||
 			len(r.PublicKey) < 1 || len(r.PublicKey) > maxPublicKeyLen ||
-			!validKind(r.Kind) || !validWords(r.Words) || !aaguidOK ||
+			!passkeyKind(r.Kind) || (r.Class == nil && r.Principal != "") || (r.Class != nil && *r.Class != ClassOwner) || !validWords(r.Words) || !aaguidOK ||
 			(r.BackupState && !r.BackupEligible) || r.Counter < 0 || r.Counter > maxCounter ||
 			(r.Principal != "" && !record.ValidPrincipalID(r.Principal)) {
 			return keysDamaged("record %d is not a credential", seq)
@@ -776,7 +777,7 @@ func (l *keyList) apply(r *keyRecord, seq int64) error {
 		}
 		l.keys = append(l.keys, StoredKey{
 			ID: r.ID, CredentialID: r.CredentialID, PublicKey: r.PublicKey,
-			Kind: r.Kind, AAGUID: aaguid, BackupEligible: r.BackupEligible, BackupState: r.BackupState,
+			Class: ClassOwner, Kind: r.Kind, AAGUID: aaguid, BackupEligible: r.BackupEligible, BackupState: r.BackupState,
 			Counter: uint32(r.Counter), PairedAt: at, Words: r.Words, Principal: r.Principal,
 		})
 	case keyRevoked:
@@ -1264,18 +1265,18 @@ func (k *KeyFile) AddFirstKey(n NewKey) (StoredKey, error) {
 func (k *KeyFile) addKey(n NewKey, first bool) (StoredKey, error) {
 	if len(n.CredentialID) < MinCredentialIDLen || len(n.CredentialID) > MaxCredentialIDLen ||
 		len(n.PublicKey) < 1 || len(n.PublicKey) > maxPublicKeyLen ||
-		!validKind(n.Kind) || !validWords(n.Words) || !validTime(n.PairedAt) ||
+		!passkeyKind(n.Kind) || !validWords(n.Words) || !validTime(n.PairedAt) ||
 		(n.BackupState && !n.BackupEligible) || (n.Principal != "" && !record.ValidPrincipalID(n.Principal)) {
 		return StoredKey{}, errors.New("seatkeys: the credential is not one a record can hold")
 	}
 	if err := k.usable(); err != nil {
 		return StoredKey{}, err
 	}
-	if first {
+	if first || k.list.enrollment.Type != "" {
 		if err := k.enrollmentLocked(); err != nil {
 			return StoredKey{}, err
 		}
-		if k.list.enrollment.Type != "" {
+		if first && k.list.enrollment.Type != "" {
 			return StoredKey{}, ErrEnrolled
 		}
 	}
@@ -1287,6 +1288,8 @@ func (k *KeyFile) addKey(n NewKey, first bool) (StoredKey, error) {
 		return StoredKey{}, ErrKeysFull
 	}
 	r := k.stamp(keyAdded, n.PairedAt, id, 0)
+	class := ClassOwner
+	r.Class = &class
 	r.Kind, r.Words, r.Principal = n.Kind, n.Words, n.Principal
 	r.AAGUID, r.BackupEligible, r.BackupState, r.Counter = formatAAGUID(n.AAGUID), n.BackupEligible, n.BackupState, int64(n.Counter)
 	r.CredentialID = append([]byte(nil), n.CredentialID...)

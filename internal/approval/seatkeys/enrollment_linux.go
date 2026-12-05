@@ -97,7 +97,7 @@ func (k *KeyFile) enrollmentLocked() error {
 		return ErrOwnerRecovery
 	}
 	for _, key := range k.list.keys {
-		if !key.Revoked && key.Kind != "unverified" {
+		if !key.Revoked && key.Class == ClassOwner && passkeyKind(key.Kind) {
 			return nil
 		}
 	}

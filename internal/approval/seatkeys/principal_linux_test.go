@@ -90,7 +90,7 @@ func TestAKeyOfAPrincipalThatIsNotOneAWritesNothing(t *testing.T) {
 func TestAPrincipalOnAnyRecordButAnAddIsDamage(t *testing.T) {
 	n := aKey(1)
 	id := KeyDisplayID(n.CredentialID)
-	add := keyRecord{Seq: 1, Type: keyAdded, At: "2026-11-20T14:00:00Z", ID: id, Kind: "unverified", CredentialID: n.CredentialID, PublicKey: n.PublicKey, Words: keyWords, Principal: "desk-one"}
+	add := keyRecord{Seq: 1, Type: keyAdded, At: "2026-11-20T14:00:00Z", ID: id, Kind: "passkey", CredentialID: n.CredentialID, PublicKey: n.PublicKey, Words: keyWords, Principal: "desk-one"}
 	for name, recs := range map[string][]keyRecord{
 		"a bad principal on an add":  {func() keyRecord { r := add; r.Principal = "Desk One"; return r }()},
 		"a principal on a revoke":    {add, {Seq: 2, Type: keyRevoked, At: "2026-11-20T15:00:00Z", ID: id, Principal: "desk-one"}},

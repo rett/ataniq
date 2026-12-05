@@ -72,7 +72,7 @@ func (f *fakeKeys) AddKey(n seatkeys.NewKey) (seatkeys.StoredKey, error) {
 	}
 	k := seatkeys.StoredKey{
 		ID: id, CredentialID: bytes.Clone(n.CredentialID), PublicKey: bytes.Clone(n.PublicKey),
-		Kind: n.Kind, AAGUID: n.AAGUID, BackupEligible: n.BackupEligible, BackupState: n.BackupState, Counter: n.Counter,
+		Class: "owner", Kind: n.Kind, AAGUID: n.AAGUID, BackupEligible: n.BackupEligible, BackupState: n.BackupState, Counter: n.Counter,
 		PairedAt: n.PairedAt.Truncate(time.Second), Words: n.Words, Principal: n.Principal,
 	}
 	f.keys = append(f.keys, k)
@@ -275,7 +275,7 @@ func (w *world) filler(kind, principal string) seatkeys.StoredKey {
 		w.t.Fatal(err)
 	}
 	k := seatkeys.StoredKey{
-		ID: seatkeys.KeyDisplayID(id), CredentialID: id, PublicKey: []byte("k"), Kind: kind,
+		ID: seatkeys.KeyDisplayID(id), CredentialID: id, PublicKey: []byte("k"), Class: seatkeys.ClassOwner, Kind: kind,
 		PairedAt: start, Words: words, Principal: principal,
 	}
 	w.keys.put(k)

@@ -204,6 +204,9 @@ func (a *Auth) SeatKey(principal, id string) (seatkeys.StoredKey, error) {
 			if k.Revoked {
 				return seatkeys.StoredKey{}, ErrKeyRevoked
 			}
+			if k.Class != seatkeys.ClassOwner {
+				return seatkeys.StoredKey{}, ErrKindRefused
+			}
 			return k, nil
 		}
 	}

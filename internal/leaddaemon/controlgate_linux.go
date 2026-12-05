@@ -416,7 +416,7 @@ func (s *ControlCards) seatKeys() ([]seatkeys.StoredKey, error) {
 	}
 	var out []seatkeys.StoredKey
 	for _, k := range keys {
-		if !k.Revoked && k.Principal == "" {
+		if !k.Revoked && k.Class == seatkeys.ClassOwner && k.Principal == "" {
 			out = append(out, k)
 		}
 	}
