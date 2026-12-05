@@ -1297,7 +1297,7 @@ text of the gate's, and a code it does not know gets the last line:
 | `approval-expired` | The card's time ran out. |
 | `approval-consumed`, `approval-void`, `previous-epoch`, `decision-invalid` | The card cannot be decided now. Look at it again. |
 | `assertion-invalid` | The phone's answer was not accepted. If this repeats, check the seat at the desk. |
-| `key-revoked`, `key-unknown` | This phone's passkey is no longer paired. Pair it again at the desk. (Every session of that passkey ends.) |
+| `key-revoked`, `key-unknown` | This phone's passkey is no longer paired. Use another paired key or owner recovery. (Every session of that passkey ends.) |
 | `kind-refused` | This project does not take decisions from this kind of passkey. |
 | `decisions_inhibited` (the seat's own, not a gate code) | Decisions are paused on this host. Nothing was sent. |
 | `challenges-full`, `busy`, `rate-limited`, `too-many-refusals` | The desk is busy. Try again in a few minutes. |
