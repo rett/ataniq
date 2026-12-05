@@ -591,7 +591,7 @@ func TestInitLabelOnlyOnFirstInitialization(t *testing.T) {
 }
 
 func TestInstanceRefusalsNameTheirFiles(t *testing.T) {
-	dir := t.TempDir()
+	dir := shortDir(t)
 	state := filepath.Join(dir, "state")
 	key := filepath.Join(state, instanceid.FileName)
 	run := func() (int, string) {
