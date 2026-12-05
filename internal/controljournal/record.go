@@ -167,6 +167,7 @@ type Record struct {
 	DecisionDigest  string
 	AssertionDigest string
 	SeatKeyID       string
+	RemoveKeyID     string
 	Actor           string
 }
 
@@ -206,13 +207,14 @@ const (
 	fAssertionDigest
 	fSeatKeyID
 	fActor
+	fRemoveKeyID
 )
 
 var fieldNames = []string{
 	"format", "journal_id", "run_id", "desk_seq", "command_id", "admission_id", "issuer", "client_id",
 	"conn_hash", "request_id", "window_epoch", "target", "targets", "launch_id", "op", "ops",
 	"payload_digest", "expected_turn", "bound_session", "outcome", "reason", "root_reason",
-	"nonce_digest", "short_code_digest", "card_digest", "idle_limit_ns", "absolute_limit_ns", "request_ttl_ns", "decision_digest", "assertion_digest", "seat_key_id", "actor",
+	"nonce_digest", "short_code_digest", "card_digest", "idle_limit_ns", "absolute_limit_ns", "request_ttl_ns", "decision_digest", "assertion_digest", "seat_key_id", "actor", "remove_key_id",
 }
 
 func (f field) names() string {
@@ -324,6 +326,7 @@ func (r *Record) present() field {
 	set(r.DecisionDigest != "", fDecisionDigest)
 	set(r.AssertionDigest != "", fAssertionDigest)
 	set(r.SeatKeyID != "", fSeatKeyID)
+	set(r.RemoveKeyID != "", fRemoveKeyID)
 	set(r.Actor != "", fActor)
 	return f
 }
@@ -491,6 +494,9 @@ func (r *Record) validate(legacy bool) error {
 	if r.Kind == KindAdmitted && r.Op == OpBrakeStop {
 		sp.req &^= fWindowEpoch
 	}
+	if r.Kind == KindSeatAct && r.Reason == "key-remove" {
+		sp = kindSpec{req: fSeatKeyID | fReason | fRemoveKeyID}
+	}
 	have := r.present()
 	if extra := have &^ (sp.req | sp.opt); extra != 0 {
 		return invalid("%s: field not allowed: %s", r.Kind, extra.names())
@@ -528,6 +534,7 @@ func (r *Record) validate(legacy bool) error {
 		{fRequestTTL, r.RequestTTL > 0},
 		{fDecisionDigest, hexOK(r.DecisionDigest, 64)},
 		{fAssertionDigest, hexOK(r.AssertionDigest, 64)},
+		{fRemoveKeyID, hexOK(r.RemoveKeyID, 16)},
 		{fSeatKeyID, hexOK(r.SeatKeyID, 16)},
 		{fActor, r.Actor == "daemon" || r.Actor == "console" || r.Actor == "seat"},
 	}
@@ -591,7 +598,7 @@ func (r *Record) validate(legacy bool) error {
 			if r.WindowEpoch == 0 {
 				return invalid("seat close requires a window epoch")
 			}
-		case "lock", "brake-off", "unlock":
+		case "lock", "brake-off", "unlock", "key-remove":
 			if r.WindowEpoch != 0 {
 				return invalid("unexpected epoch for seat act")
 			}
@@ -674,6 +681,7 @@ type wire struct {
 	DecisionDigest  string        `json:"decision_digest,omitempty"`
 	AssertionDigest string        `json:"assertion_digest,omitempty"`
 	SeatKeyID       string        `json:"seat_key_id,omitempty"`
+	RemoveKeyID     string        `json:"remove_key_id,omitempty"`
 	Actor           string        `json:"actor,omitempty"`
 }
 
@@ -699,8 +707,8 @@ func (r *Record) wire() wire {
 		RequestTTL:      r.RequestTTL,
 		DecisionDigest:  r.DecisionDigest,
 		AssertionDigest: r.AssertionDigest,
-		SeatKeyID:       r.SeatKeyID,
-		Actor:           r.Actor,
+		SeatKeyID:       r.SeatKeyID, RemoveKeyID: r.RemoveKeyID,
+		Actor: r.Actor,
 	}
 	for _, t := range r.Targets {
 		w.Targets = append(w.Targets, wireTarget{t.Target, t.LaunchID})
@@ -732,8 +740,8 @@ func (w *wire) record() (Record, error) {
 		RequestTTL:      w.RequestTTL,
 		DecisionDigest:  w.DecisionDigest,
 		AssertionDigest: w.AssertionDigest,
-		SeatKeyID:       w.SeatKeyID,
-		Actor:           w.Actor,
+		SeatKeyID:       w.SeatKeyID, RemoveKeyID: w.RemoveKeyID,
+		Actor: w.Actor,
 	}
 	for _, t := range w.Targets {
 		r.Targets = append(r.Targets, TargetLaunch{t.Target, t.LaunchID})

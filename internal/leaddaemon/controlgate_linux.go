@@ -114,7 +114,10 @@ type ControlCardsConfig struct {
 	// of keys it was made with, read for the credentials a state lists and
 	// the number a card shows.
 	Auth *seatauth.Auth
-	Keys seatauth.KeyStore
+	Keys interface {
+		seatauth.KeyStore
+		RemoveOwnerKey(principal, signer, target string, count int, at time.Time) error
+	}
 	// Gate is the gate's own values, held to [ownerwire.Gate.Valid].
 	Gate ownerwire.Gate
 	// Pinned says whether a key fingerprint is pinned now.
@@ -266,10 +269,11 @@ func cgRefusal(code record.Code, detail string) error {
 
 // heldCard is one card the service raised, waiting or ended.
 type heldCard struct {
-	card      controlcard.Card
-	raw       []byte
-	digest    string
-	principal deskcontrol.Principal
+	seatPrincipal string
+	card          controlcard.Card
+	raw           []byte
+	digest        string
+	principal     deskcontrol.Principal
 	// request is a window's or a renewal's request; epoch a renewal's bound
 	// epoch or a start's window epoch.
 	request deskcontrol.RequestID
@@ -413,14 +417,14 @@ func (s *ControlCards) deskOf(p deskcontrol.Principal) (ControlDeskName, bool) {
 
 // seatKeys reads the list and returns its usable credentials of the seat's
 // principal (""), most recently paired first.
-func (s *ControlCards) seatKeys() ([]seatkeys.StoredKey, error) {
+func (s *ControlCards) seatKeys(principal string) ([]seatkeys.StoredKey, error) {
 	keys, err := s.cfg.Keys.EnrollmentKeys()
 	if err != nil {
 		return nil, seatauth.KeysErr(err)
 	}
 	var out []seatkeys.StoredKey
 	for _, k := range keys {
-		if !k.Revoked && k.Class == seatkeys.ClassOwner && k.Principal == "" {
+		if !k.Revoked && k.Class == seatkeys.ClassOwner && k.Principal == principal {
 			out = append(out, k)
 		}
 	}
@@ -453,7 +457,7 @@ func (s *ControlCards) cardID() (string, error) {
 
 // common builds the fields every card has.
 func (s *ControlCards) common(kind, id, code string, d ControlDeskName, now time.Time) (controlcard.Card, error) {
-	keys, err := s.seatKeys()
+	keys, err := s.seatKeys("")
 	if err != nil {
 		return controlcard.Card{}, err
 	}
@@ -745,7 +749,11 @@ func encodeHeldCard(h *heldCard, card controlcard.Card) error {
 func (s *ControlCards) publish(h *heldCard, check func() error) (CardRef, error) {
 	card := h.card
 	s.mu.Lock()
-	if _, err := s.seatKeys(); err != nil {
+	keys, err := s.seatKeys(h.seatPrincipal)
+	if err == nil && len(keys) == 0 {
+		err = seatauth.ErrOwnerRecovery
+	}
+	if err != nil {
 		s.mu.Unlock()
 		return CardRef{}, err
 	}
@@ -966,11 +974,11 @@ func (s *ControlCards) SeatControl(ctx context.Context, src ownerwire.Source, g 
 	switch p.Verb {
 	case ownerwire.ControlVerbState:
 		var v ownerwire.SeatControlState
-		v, err = s.state()
+		v, err = s.state(src.Principal)
 		r.State = &v
 	case ownerwire.ControlVerbShow:
 		var v ownerwire.SeatControlShown
-		v, err = s.show(p.Card)
+		v, err = s.show(src.Principal, p.Card)
 		r.Shown = &v
 	case ownerwire.ControlVerbAct:
 		var v ownerwire.SeatControlActed
@@ -999,7 +1007,7 @@ func (s *ControlCards) SeatControl(ctx context.Context, src ownerwire.Source, g 
 
 // state is the verb state: each desk as the desk holds it, the cards that
 // wait, oldest first, and up to 16 of the most recently paired credentials.
-func (s *ControlCards) state() (ownerwire.SeatControlState, error) {
+func (s *ControlCards) state(principal string) (ownerwire.SeatControlState, error) {
 	out := ownerwire.SeatControlState{Desks: []ownerwire.ControlDesk{}, Pending: []ownerwire.ControlPending{}, Credentials: []ownerwire.ControlCredential{}}
 	for _, d := range s.cfg.Desks {
 		st := s.cfg.Desk.State(d.Principal)
@@ -1010,7 +1018,7 @@ func (s *ControlCards) state() (ownerwire.SeatControlState, error) {
 		}
 		out.Desks = append(out.Desks, cd)
 	}
-	keys, err := s.seatKeys()
+	keys, err := s.seatKeys(principal)
 	if err != nil {
 		return ownerwire.SeatControlState{}, err
 	}
@@ -1023,7 +1031,7 @@ func (s *ControlCards) state() (ownerwire.SeatControlState, error) {
 	evs := s.sweepLocked()
 	var waiting []*heldCard
 	for _, h := range s.cards {
-		if h.state == cgPending {
+		if h.state == cgPending && h.seatPrincipal == principal {
 			waiting = append(waiting, h)
 		}
 	}
@@ -1041,10 +1049,11 @@ func (s *ControlCards) state() (ownerwire.SeatControlState, error) {
 // show is the verb show: the card's canonical bytes, their digest, its
 // expiry and its state. A card the service does not hold (never, no longer,
 // or since a restart) is approval-void.
-func (s *ControlCards) show(id string) (ownerwire.SeatControlShown, error) {
+func (s *ControlCards) show(principal, id string) (ownerwire.SeatControlShown, error) {
 	s.mu.Lock()
 	evs := s.sweepLocked()
 	h, ok := s.cards[id]
+	ok = ok && h.seatPrincipal == principal
 	var out ownerwire.SeatControlShown
 	if ok {
 		out = ownerwire.SeatControlShown{Card: slices.Clone(h.raw), SHA256: h.digest, ExpiresAt: h.replyExpiry(s.replyTime()), State: h.state}
@@ -1085,6 +1094,9 @@ func (s *ControlCards) act(src ownerwire.Source, p ownerwire.SeatControlParams) 
 	defer s.authority.Unlock()
 	if _, err := s.cfg.Auth.SeatKey(src.Principal, p.Credential); err != nil {
 		return ownerwire.SeatControlActed{}, err
+	}
+	if p.Act == ownerwire.ControlActKeyRemove {
+		return s.requestKeyRemoval(src, p)
 	}
 	d, ok := s.desk(p.Principal)
 	if !ok {
@@ -1134,4 +1146,32 @@ func (s *ControlCards) act(src ownerwire.Source, p ownerwire.SeatControlParams) 
 	}
 	s.logf("control cards: the seat's act %s on %s", p.Act, d.Principal.ClientID)
 	return ownerwire.SeatControlActed{}, nil
+}
+
+func (s *ControlCards) requestKeyRemoval(src ownerwire.Source, p ownerwire.SeatControlParams) (ownerwire.SeatControlActed, error) {
+	if _, err := s.cfg.Auth.SeatKey(src.Principal, p.RemoveKeyID); err != nil {
+		return ownerwire.SeatControlActed{}, err
+	}
+	keys, err := s.seatKeys(src.Principal)
+	if err != nil {
+		return ownerwire.SeatControlActed{}, err
+	}
+	id, err := s.cardID()
+	if err != nil {
+		return ownerwire.SeatControlActed{}, err
+	}
+	code, err := s.coder.Next()
+	if err != nil {
+		return ownerwire.SeatControlActed{}, err
+	}
+	now := s.cfg.Now()
+	card := controlcard.Card{Schema: controlcard.Schema, Kind: controlcard.KindKeyRemove, ID: id, Code: code,
+		Home: controlcard.Home{Name: s.cfg.HomeName, Gate: s.cfg.Gate.Instance}, Requested: record.FormatTime(now),
+		SeatKeys: len(keys), RemoveKeyID: p.RemoveKeyID}
+	if err := s.cfg.Journal(controljournal.Record{Kind: controljournal.KindSeatAct, Reason: p.Act, SeatKeyID: p.Credential, RemoveKeyID: p.RemoveKeyID}); err != nil {
+		return ownerwire.SeatControlActed{}, err
+	}
+	h := &heldCard{asked: now, expires: now.Add(cgUnlockLife), seatPrincipal: src.Principal}
+	ref, err := s.store(h, card, func() error { return nil })
+	return ownerwire.SeatControlActed{Card: ref.ID}, err
 }

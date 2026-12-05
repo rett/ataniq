@@ -116,7 +116,7 @@
 </section>
 {{end}}{{if .NewKeys}}<section id="new-keys-notice" class="banner flag" aria-labelledby="new-keys-h">
 <h2 id="new-keys-h">New passkey</h2>
-<p>{{num .NewKeys}} {{if eq .NewKeys 1}}passkey was{{else}}passkeys were{{end}} paired since you last looked. If you did not pair {{if eq .NewKeys 1}}it{{else}}them{{end}}, revoke {{if eq .NewKeys 1}}it{{else}}them{{end}} at the desk. The Desk page lists the paired passkeys.</p>
+<p>{{num .NewKeys}} {{if eq .NewKeys 1}}passkey was{{else}}passkeys were{{end}} paired since you last looked. If you did not pair {{if eq .NewKeys 1}}it{{else}}them{{end}}, review {{if eq .NewKeys 1}}it{{else}}them{{end}} for removal. The Desk page lists the paired passkeys.</p>
 </section>
 {{end}}{{end}}
 

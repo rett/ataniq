@@ -230,11 +230,17 @@ func (a *app) controlAct(w http.ResponseWriter, r *http.Request, s Session) {
 		return
 	}
 	req := ControlActRequest{Credential: s.Credential, Act: r.PostForm.Get("act"), Principal: r.PostForm.Get("principal")}
-	if !validPrincipal(req.Principal) {
+	if req.Act != ControlActKeyRemove && !validPrincipal(req.Principal) {
 		a.seeOther(w, controlPath, "failed")
 		return
 	}
 	switch req.Act {
+	case ControlActKeyRemove:
+		req.RemoveKeyID = r.PostForm.Get("remove_key_id")
+		if !validDisplayID(req.RemoveKeyID) || req.Principal != "" {
+			a.seeOther(w, controlPath, "failed")
+			return
+		}
 	case ControlActClose:
 		n, err := strconv.Atoi(r.PostForm.Get("epoch"))
 		if err != nil || n < 1 || n > maxControlCount || strconv.Itoa(n) != r.PostForm.Get("epoch") {
@@ -272,7 +278,7 @@ func (a *app) controlAct(w http.ResponseWriter, r *http.Request, s Session) {
 		a.seeOther(w, controlPath, "failed")
 		return
 	}
-	if req.Act == ControlActUnlock {
+	if req.Act == ControlActUnlock || req.Act == ControlActKeyRemove {
 		if validControlID(res.Card) {
 			a.seeOther(w, cardHref(res.Card), "")
 			return

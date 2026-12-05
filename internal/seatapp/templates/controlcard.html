@@ -1,13 +1,15 @@
 {{define "title"}}Control card {{text .Card.ID maxID}}{{end}}
 {{define "content"}}
 {{with .Card}}
-<h1>{{if eq .Kind "window"}}Desk control · open a window{{else if eq .Kind "renew"}}Desk control · renew the window{{else if eq .Kind "start"}}Start a lead{{else if eq .Kind "unlock"}}Unlock a desk{{else}}Desk control card{{end}}</h1>
+<h1>{{if eq .Kind "window"}}Desk control · open a window{{else if eq .Kind "renew"}}Desk control · renew the window{{else if eq .Kind "start"}}Start a lead{{else if eq .Kind "unlock"}}Unlock a desk{{else if eq .Kind "key-remove"}}Remove an owner passkey{{else}}Desk control card{{end}}</h1>
 {{if not $.Whole}}<p class="flag" id="cut">Part of this card is too long to show whole on the phone. Approve is not offered for it. Read it at the desk.</p>
 {{end}}<dl class="facts">
 <dt>Request</dt><dd class="mono">{{text .ID maxControl}}</dd>
 <dt>Home</dt><dd>{{text .HomeName maxControl}} · gate <span class="mono">{{gateShort .Gate}}</span></dd>
-<dt>Desk</dt><dd>account {{text .Account maxControl}} · principal {{text .Principal maxControl}}{{with .Conn}}<br>desk session opened {{hhmm .Opened}}, {{num .Count}} control {{if eq .Count 1}}connection{{else}}connections{{end}} {{template "reported"}}{{end}}</dd>
-<dt>Code</dt><dd><span class="mono">{{text .Code maxControl}}</span> <span class="meta">approve only if the console shows the same code</span></dd>
+{{if .RemoveKeyID}}<dt>Passkey to remove</dt><dd class="mono">{{.RemoveKeyID}}</dd>
+{{if eq .SeatKeys 1}}<dt>Last owner passkey</dt><dd>Removing this key requires owner recovery. Root cannot pair a replacement.</dd>{{end}}
+{{else}}<dt>Desk</dt><dd>account {{text .Account maxControl}} · principal {{text .Principal maxControl}}{{with .Conn}}<br>desk session opened {{hhmm .Opened}}, {{num .Count}} control {{if eq .Count 1}}connection{{else}}connections{{end}} {{template "reported"}}{{end}}</dd>{{end}}
+<dt>Code</dt><dd><span class="mono">{{text .Code maxControl}}</span> <span class="meta">{{if .RemoveKeyID}}check the passkey ID before approving{{else}}approve only if the console shows the same code{{end}}</span></dd>
 {{with .Window}}<dt>Leads</dt><dd>{{range .Leads}}{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}} · {{if .Launch}}launch <span class="mono">{{text .Launch maxControl}}</span>{{else}}no launch yet{{end}}<br>{{end}}</dd>
 <dt>Allows</dt><dd>{{opsLine .Ops}}</dd>
 <dt>Closes</dt><dd>after {{span .IdleSeconds}} without an operation that changed a lead, at {{hhmm .ClosesBy}} at the latest ({{span .AbsoluteSeconds}}), or when the ssh session ends</dd>
@@ -39,7 +41,7 @@
 {{end}}{{end}}
 {{if .Decide}}<section id="decide" aria-labelledby="decide-title" data-rp-id="{{.RPID}}" data-card="{{text .Card.ID maxID}}" data-form="{{.Form}}">
 <h2 id="decide-title">Decide on the phone</h2>
-<p>Your phone asks for your face, finger or passcode once for each decision. Approve only if the code above is the one the console shows.</p>
+<p>Your phone asks for your face, finger or passcode once for each decision. {{if .Card.RemoveKeyID}}Approve to remove the passkey shown above.{{else}}Approve only if the code above is the one the console shows.{{end}}</p>
 {{if .Offer.Approve}}<button id="approve" type="button" data-offer="open" hidden disabled>Approve</button>
 {{else}}<p class="note">Approve is not offered: {{text .Offer.ApproveWhy maxLine}}.</p>
 {{end}}{{if .Offer.Deny}}<button id="deny" type="button" class="deny" data-offer="open" hidden>Deny</button>

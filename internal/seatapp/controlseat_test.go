@@ -274,7 +274,7 @@ func TestControlCredentialList(t *testing.T) {
 	page := r.body(t, "/control/", s)
 	wantAll(t, "the desk page", page, "0123456789abcdef", "platform-passkey", "fedcba9876543210",
 		"The desk reports 2 paired passkeys", "(claimed by the authenticator, not attested)",
-		"New passkey, paired since you last looked. If you did not pair it, revoke it at the desk.",
+		"New passkey, paired since you last looked. If you did not pair it, review it for removal.",
 		"&lt;b&gt;roaming&lt;/b&gt;\\u001b[2J")
 	if strings.Count(page, "New passkey, paired since you last looked") != 1 {
 		t.Error("a credential that is not new has the notice, or the new one has none")
@@ -326,4 +326,21 @@ func TestControlDeskLinksTheWaitingCard(t *testing.T) {
 	if m := regexp.MustCompile(`cards/cc-`).FindString(r.body(t, "/control/", s)); m == "" {
 		t.Error("the desk page does not link the waiting card")
 	}
+}
+
+func TestLastOwnerKeyRemovalPage(t *testing.T) {
+	r, f, s := controlRig(t, openWindowState())
+	const id = "cc-remove-1"
+	const target = "fedcba9876543210"
+	f.mu.Lock()
+	f.actRes = ControlActResult{Card: id}
+	f.cards[id] = ControlCard{ID: id, Kind: "key-remove", RemoveKeyID: target, BindingSHA256: ctlDigest('e'), SeatKeys: 1, Expires: r.clock.Now().Add(time.Minute)}
+	f.mu.Unlock()
+	form := url.Values{"act": {"key-remove"}, "remove_key_id": {target}, "credential": {target}}
+	seeOtherTo(t, "review removal", r.postAct(form, s), "/cards/"+id)
+	got := f.askedActs()
+	if len(got) != 1 || got[0].Credential != "0123456789abcdef" || got[0].RemoveKeyID != target {
+		t.Fatalf("acts %+v", got)
+	}
+	wantAll(t, "removal", r.body(t, "/cards/"+id, s), "Remove an owner passkey", target, "Removing this key requires owner recovery", `id="approve"`)
 }

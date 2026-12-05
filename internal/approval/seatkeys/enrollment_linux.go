@@ -1,13 +1,15 @@
 package seatkeys
 
 import (
-	"ataniq/internal/approval/record"
 	"bytes"
 	"errors"
-	"golang.org/x/sys/unix"
 	"io"
 	"os"
 	"path/filepath"
+	"time"
+
+	"ataniq/internal/approval/record"
+	"golang.org/x/sys/unix"
 )
 
 // EnrollmentMarker holds the same canonical record as the first line after the header.
@@ -118,4 +120,28 @@ func (k *KeyFile) RecordPairRejection(r RejectedPairing) error {
 		return err
 	}
 	return errors.Join(audit.AppendRejected(r), audit.Close())
+}
+
+// RemoveOwnerKey commits a verified decision against the current enrollment.
+// Count is signed so that a card cannot unexpectedly remove the last key.
+func (k *KeyFile) RemoveOwnerKey(principal, signer, target string, count int, at time.Time) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if err := k.enrollmentLocked(); err != nil {
+		return err
+	}
+	live := 0
+	signerOK, targetOK := false, false
+	for _, key := range k.list.keys {
+		if key.Revoked || key.Class != ClassOwner || key.Principal != principal {
+			continue
+		}
+		live++
+		signerOK = signerOK || key.ID == signer
+		targetOK = targetOK || key.ID == target
+	}
+	if !signerOK || !targetOK || live != count {
+		return ErrKeyUnknown
+	}
+	return k.commit([]keyRecord{k.stamp(keyRevoked, at, target, 0)})
 }

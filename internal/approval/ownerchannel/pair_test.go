@@ -470,10 +470,10 @@ func TestWhoMayDoWhat(t *testing.T) {
 	if st := e.status(); st.Phase == ownerwire.PairNone {
 		t.Fatalf("a refused call ended the pairing: %+v", st)
 	}
-	if _, err := e.svc.KeyRevoke(context.Background(), src, ownerwire.KeyRevokeParams{ID: "0123"}); err != nil {
+	if _, err := e.svc.KeyRevoke(context.Background(), src, ownerwire.KeyRevokeParams{ID: "0123"}); !errors.Is(err, ErrEnrolled) {
 		t.Fatalf("revoking while away: %v", err)
 	}
-	if _, err := e.svc.KeysOff(context.Background(), src); err != nil {
+	if _, err := e.svc.KeysOff(context.Background(), src); !errors.Is(err, ErrEnrolled) {
 		t.Fatalf("phone off while away: %v", err)
 	}
 	// The reads need no one.
@@ -698,23 +698,9 @@ func TestTheKeyListAndItsRevocations(t *testing.T) {
 		}
 	}
 
-	// A prefix of one id revokes that credential and no other.
-	e.beat()
-	view, err = e.svc.KeyRevoke(ctx, src, ownerwire.KeyRevokeParams{ID: view.Keys[1].ID[:6]})
-	if err != nil {
+	// Identifying the exact credential does not authorize a removal.
+	if _, err = e.svc.KeyRevoke(ctx, src, ownerwire.KeyRevokeParams{ID: view.Keys[1].ID[:6]}); !errors.Is(err, ErrEnrolled) {
 		t.Fatal(err)
-	}
-	if view.Keys[0].Revoked || !view.Keys[1].Revoked || view.Keys[2].Revoked {
-		t.Fatalf("%+v", view)
-	}
-	if _, err := ownerwire.EncodeKeysView(view); err != nil {
-		t.Fatal(err)
-	}
-	// It stays listed, and a second revoke leaves it so and writes nothing.
-	w := keys.writes
-	view, err = e.svc.KeyRevoke(ctx, src, ownerwire.KeyRevokeParams{ID: phones[1].displayID()})
-	if err != nil || !view.Keys[1].Revoked || len(view.Keys) != 3 || keys.writes != w {
-		t.Fatalf("%+v %v (%d writes)", view, err, keys.writes-w)
 	}
 	// An id that names none, and a malformed one, are refused.
 	_, err = e.svc.KeyRevoke(ctx, src, ownerwire.KeyRevokeParams{ID: "0000000000000000"})
@@ -725,23 +711,13 @@ func TestTheKeyListAndItsRevocations(t *testing.T) {
 		_, err = e.svc.KeyRevoke(ctx, src, ownerwire.KeyRevokeParams{ID: id})
 		wantCode(t, err, record.CodeRecordInvalid)
 	}
-	// Phone off revokes the rest, once.
-	view, err = e.svc.KeysOff(ctx, src)
-	if err != nil || len(view.Keys) != 3 {
-		t.Fatalf("%+v %v", view, err)
+	if _, err = e.svc.KeysOff(ctx, src); !errors.Is(err, ErrEnrolled) {
+		t.Fatal(err)
 	}
-	for _, k := range view.Keys {
-		if !k.Revoked {
-			t.Fatalf("a key is left: %+v", k)
-		}
+	if keys.writes != 0 {
+		t.Fatal("desk revoked a key")
 	}
-	w = keys.writes
-	if _, err := e.svc.KeysOff(ctx, src); err != nil || keys.writes != w {
-		t.Fatalf("a second phone off: %v (%d writes)", err, keys.writes-w)
-	}
-	if _, err := e.pairStart(false); !errors.Is(err, ErrEnrolled) {
-		t.Fatalf("pair after revocation: %v", err)
-	}
+
 }
 
 func TestAnIdThatStartsMoreThanOneCredentialNamesNone(t *testing.T) {
@@ -757,15 +733,15 @@ func TestAnIdThatStartsMoreThanOneCredentialNamesNone(t *testing.T) {
 	if keys.writes != 0 {
 		t.Fatal("an ambiguous id revoked something")
 	}
-	view, err := e.svc.KeyRevoke(context.Background(), src, ownerwire.KeyRevokeParams{ID: "aaaa1"})
-	if err != nil || !view.Keys[0].Revoked || view.Keys[1].Revoked || view.Keys[2].Revoked {
-		t.Fatalf("%+v %v", view, err)
+	for _, id := range []string{"aaaa1", "aaaa444455556666"} {
+		if _, err := e.svc.KeyRevoke(context.Background(), src, ownerwire.KeyRevokeParams{ID: id}); !errors.Is(err, ErrEnrolled) {
+			t.Fatal(err)
+		}
 	}
-	// The full id of a credential is one even when its start is shared.
-	view, err = e.svc.KeyRevoke(context.Background(), src, ownerwire.KeyRevokeParams{ID: "aaaa444455556666"})
-	if err != nil || !view.Keys[1].Revoked {
-		t.Fatalf("%+v %v", view, err)
+	if keys.writes != 0 {
+		t.Fatal("desk revoked a key")
 	}
+
 }
 
 func TestAFullListTakesNoMoreAndLeavesTheCredentialPending(t *testing.T) {
@@ -885,15 +861,10 @@ func TestAListThatCannotBeUsedRefusesTheOperations(t *testing.T) {
 		}
 		keys.failAdd = nil
 		keys.seed("aaaaaaaaaaaaaaaa", false)
-		keys.failRevoke = errStoreDown
-		e.beat()
-		if _, err := e.svc.KeyRevoke(ctx, src, ownerwire.KeyRevokeParams{ID: "aaaa"}); !errors.Is(err, ErrKeysUnavailable) {
-			t.Fatalf("%v", err)
+		if _, err := e.svc.KeysOff(ctx, src); !errors.Is(err, ErrEnrolled) {
+			t.Fatal(err)
 		}
-		if _, err := e.svc.KeysOff(ctx, src); !errors.Is(err, ErrKeysUnavailable) {
-			t.Fatalf("%v", err)
-		}
-		keys.failRevoke = nil
+		e, keys = pairEnv(t)
 		e.pairedUp(newPhone(t, 2))
 		keys.failReject = errStoreDown
 		if err := e.reject(); !errors.Is(err, ErrKeysUnavailable) {
@@ -1055,7 +1026,7 @@ func TestThePairingOnTheListInAFile(t *testing.T) {
 		t.Fatalf("after a restart: %+v %v", view, err)
 	}
 	e.beat()
-	if view, err = e.svc.KeysOff(ctx, src); err != nil || !view.Keys[0].Revoked {
+	if _, err = e.svc.KeysOff(ctx, src); !errors.Is(err, ErrEnrolled) {
 		t.Fatalf("%+v %v", view, err)
 	}
 	e.stop()

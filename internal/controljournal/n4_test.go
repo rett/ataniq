@@ -113,6 +113,16 @@ func TestSeatActRecord(t *testing.T) {
 	if err != nil || got.SeatKeyID != r.SeatKeyID {
 		t.Fatalf("%s: %v", b, err)
 	}
+	r.Issuer, r.ClientID, r.WindowEpoch = "", "", 0
+	r.Reason, r.RemoveKeyID = "key-remove", hex32a[16:32]
+	b, err = Encode(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = Decode(b)
+	if err != nil || got.SeatKeyID != r.SeatKeyID || got.RemoveKeyID != r.RemoveKeyID {
+		t.Fatalf("removal record %s: %v", b, err)
+	}
 	r.SeatKeyID = ""
 	if _, err := Encode(r); err == nil {
 		t.Fatal("accepted act without credential")

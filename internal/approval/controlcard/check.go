@@ -35,14 +35,18 @@ func check(card *Card) error {
 	c.need(ValidCode(card.Code), "the code is not two groups of three Crockford base32 characters")
 	c.label(card.Home.Name, "home.name")
 	c.hex(card.Home.Gate, 64, "home.gate")
-	c.need(wordIn(card.Desk.Account, 32, '_'), "desk.account is not 1 to 32 lower-case letters, digits, dashes and underscores")
-	c.need(wordIn(card.Desk.Principal, 64, ':'), "desk.principal is not 1 to 64 lower-case letters, digits, dashes and colons")
+	if card.Kind == KindKeyRemove {
+		c.need(card.Desk == (Desk{}), "key removal has no desk")
+	} else {
+		c.need(wordIn(card.Desk.Account, 32, '_'), "desk.account is not 1 to 32 lower-case letters, digits, dashes and underscores")
+		c.need(wordIn(card.Desk.Principal, 64, ':'), "desk.principal is not 1 to 64 lower-case letters, digits, dashes and colons")
+	}
 	requested := c.time(card.Requested, "requested")
 	c.count(card.SeatKeys, 1, "seat_keys")
 
 	conn := card.Desk.Conn
-	if card.Kind == KindUnlock {
-		c.need(conn == nil, "an unlock has no connection")
+	if card.Kind == KindUnlock || card.Kind == KindKeyRemove {
+		c.need(conn == nil, "this card has no connection")
 	} else {
 		c.need(conn != nil, "the kind needs the desk's connection")
 	}
@@ -55,8 +59,11 @@ func check(card *Card) error {
 		c.count(conn.Count, 1, "desk.conn.count")
 	}
 
+	c.need((card.RemoveKeyID != "") == (card.Kind == KindKeyRemove), "unexpected or missing remove_key_id")
 	var want [4]bool // window, renew, start, unlock
 	switch card.Kind {
+	case KindKeyRemove:
+		c.hex(card.RemoveKeyID, ownerwire.KeyIDLength, "remove_key_id")
 	case KindWindow:
 		want = [4]bool{true, false, false, false}
 	case KindRenew:
@@ -66,7 +73,7 @@ func check(card *Card) error {
 	case KindUnlock:
 		want = [4]bool{false, false, false, true}
 	default:
-		c.need(false, "the kind is not window, renew, start or unlock")
+		c.need(false, "unknown control card kind")
 		return c.result()
 	}
 	have := [4]bool{card.Window != nil, card.Renew != nil, card.Start != nil, card.Unlock != nil}

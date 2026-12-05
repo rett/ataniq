@@ -23,14 +23,6 @@ type KeyStore interface {
 	AddFirstKey(ownerjournal.NewKey) (ownerjournal.StoredKey, error)
 	// Keys returns every credential, in the order they were added.
 	Keys() ([]ownerjournal.StoredKey, error)
-	// AddKey puts a credential on the list.
-	AddKey(n ownerjournal.NewKey) (ownerjournal.StoredKey, error)
-	// RevokeKeys revokes the credentials with these display ids in one
-	// step. One already revoked is left as it is; an id no credential has
-	// refuses the whole call.
-	RevokeKeys(ids []string, at time.Time) error
-	// AppendRejected journals a pairing the owner rejected.
-	AppendRejected(r ownerjournal.RejectedPairing) error
 	// RaiseCounter records the sign counter a verified login or decision
 	// of the credential with this display id reported: the list keeps the
 	// highest seen and never lowers it, and a counter that is not higher

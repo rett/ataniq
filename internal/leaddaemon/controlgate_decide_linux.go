@@ -57,7 +57,7 @@ func (s *ControlCards) challenge(src ownerwire.Source, g ownerwire.Gate, p owner
 	s.mu.Unlock()
 	s.emit(evs)
 	switch {
-	case !ok || (state != cgPending && state != cgExpired):
+	case !ok || src.Principal != h.seatPrincipal || (state != cgPending && state != cgExpired):
 		return ownerwire.SeatControlChallenge{}, cgRefusal(record.CodeApprovalVoid, "no control card of this id waits")
 	case state == cgExpired:
 		return ownerwire.SeatControlChallenge{}, cgRefusal(record.CodeApprovalExpired, "the control card ran out")
@@ -155,7 +155,13 @@ func (s *ControlCards) decide(src ownerwire.Source, g ownerwire.Gate, p ownerwir
 		return ownerwire.SeatControlDecided{}, seatauth.ErrKindRefused
 	}
 	// 5.
-	ch, err := ownerwire.ControlChallenge(g.Instance, p.Card, p.CardSHA256, p.Decision, e.Nonce)
+	s.mu.Lock()
+	h := s.cards[p.Card]
+	s.mu.Unlock()
+	if h == nil || h.digest != p.CardSHA256 || e.Subject != p.Card {
+		return ownerwire.SeatControlDecided{}, seatauth.ErrChallengeStale
+	}
+	ch, err := h.card.Challenge(g.Instance, p.Decision, e.Nonce)
 	if err != nil || subtle.ConstantTimeCompare(ch, e.Challenge) != 1 {
 		return ownerwire.SeatControlDecided{}, seatauth.ErrChallengeStale
 	}
@@ -183,7 +189,7 @@ func (s *ControlCards) commit(src ownerwire.Source, p ownerwire.SeatControlParam
 	h, ok := s.cards[p.Card]
 	var refusal error
 	switch {
-	case !ok || (h.state != cgPending && h.state != cgExpired):
+	case !ok || src.Principal != h.seatPrincipal || (h.state != cgPending && h.state != cgExpired):
 		refusal = cgRefusal(record.CodeApprovalVoid, "the control card does not wait for a decision")
 	case h.state == cgExpired:
 		refusal = cgRefusal(record.CodeApprovalExpired, "the control card ran out")
@@ -215,7 +221,9 @@ func (s *ControlCards) commit(src ownerwire.Source, p ownerwire.SeatControlParam
 	if approve {
 		state = cgApproved
 	}
-	if err != nil {
+	if errors.Is(err, seatkeys.ErrUncertain) {
+		state = "uncertain"
+	} else if err != nil {
 		state = cgVoid
 	}
 	s.mu.Lock()
@@ -223,6 +231,9 @@ func (s *ControlCards) commit(src ownerwire.Source, p ownerwire.SeatControlParam
 	s.mu.Unlock()
 	s.emit([]CardEvent{ev})
 	s.logf("control cards: the %s card %s is %s", h.card.Kind, h.card.ID, state)
+	if errors.Is(err, seatkeys.ErrUncertain) {
+		return ownerwire.SeatControlDecided{}, err
+	}
 	if err != nil {
 		return ownerwire.SeatControlDecided{}, cgRefusal(record.CodeApprovalVoid, "the desk voided the decision")
 	}
@@ -255,6 +266,21 @@ func (s *ControlCards) apply(h *heldCard, approve bool, evidence deskcontrol.Dec
 			verb = "window renewed"
 		}
 		return verb + " for " + cgLeads(n), nil
+	case controlcard.KindKeyRemove:
+		if !approve {
+			return "the passkey stays paired", nil
+		}
+		// Serialize removal with publication of cards that need a live key.
+		s.mu.Lock()
+		err := s.cfg.Keys.RemoveOwnerKey(h.seatPrincipal, evidence.SeatKeyID, h.card.RemoveKeyID, h.card.SeatKeys, s.cfg.Now())
+		s.mu.Unlock()
+		if err != nil {
+			return "", err
+		}
+		if h.card.SeatKeys == 1 {
+			return "the last owner passkey was removed; owner recovery is required", nil
+		}
+		return "the owner passkey was removed", nil
 	case controlcard.KindUnlock:
 		if !approve {
 			return "the unlock was denied; the desk stays locked", nil

@@ -968,9 +968,7 @@ question cards.
 A paired credential has a kind, which is what the phone's authenticator
 claimed: `platform-passkey`, `vault-passkey` or `passkey` (any other authenticator
 identity). The pairing uses attestation `none`, so a kind is a claim and not a
-fact. The desk shows it as "Claimed, not proven". A credential paired without
-the registration data is stored as `unverified`, which is not a kind; it can
-neither log in nor decide.
+fact. The desk shows it as "Claimed, not proven". First enrollment requires registration data for a supported passkey kind.
 
 The accepted-kinds policy is the optional `"kinds"` key of `owner/scratch.json`
 in the state folder: a list of those three names, each at most once. Absent or
@@ -1014,13 +1012,15 @@ The seat cannot reach the gate between the two restarts. If only one of them is
 restarted, the pinned key does not match and the seat cannot connect. Paired
 passkeys are not touched: they are bound to the seat origin, not to the gate key.
 
-**The seat origin.** A new origin is a new relying party, so every credential is
-paired again. Change the origin file on both hosts and restart the daemon, the
-console and the seat.
+**The seat origin.** A new origin is a new relying party. A credential
+bound to the old origin needs the owner’s recovery ceremony before it can be
+replaced for the new origin.
 
-**A scratch owner-channel passkey.** Pair the new credential at the desk. Revoking the old one is an
-operation of the owner connection (`owner.key-revoke`; `owner.keys-off` revokes
-every credential); no console view or command of this tree calls it yet. To cut
+**An owner passkey.** On the phone’s desk control page, select the passkey by
+its display ID and open its removal card. Check the ID and the last-key warning
+before signing. Approve and Deny each require a fresh passkey assertion in the
+`key-remove` domain. Approving removal of the last key enters owner recovery.
+The scratch console’s key operations refuse removal of a live key. To cut
 a seat's reads at once, remove its pin and restart the daemon.
 
 ## Builds with a tag
@@ -1242,7 +1242,7 @@ What the phone shows, by the code the seat's API answers:
 | "That project is not open. ..." or "No such project" | (a page) | The project was finished, discarded, or left for 14 days, or the address is not one of the seat's. | Start a new one from the card list. |
 | "The desk does not take phone logins now." | `login_unavailable` | The gate is read-only: no usable origin file at the daemon. | Fix the origin file, restart the daemon. |
 | "No passkey is paired with the desk yet." | `not_paired` | The key list holds no usable credential. | Pair the phone at the desk. |
-| "The desk did not take this passkey." | `login_refused` | Not paired, revoked, a kind the daemon does not know, or an assertion that did not verify (often a wrong origin on one host). | Pair again at the desk; check the origin on both hosts. |
+| "The desk did not take this passkey." | `login_refused` | Not paired, revoked, a kind the daemon does not know, or an assertion that did not verify (often a wrong origin on one host). | Check the origin on both hosts and use a live paired key. |
 | "The browser refused this site's name for a passkey." | `site_refused` (a browser error) | The origin is not a valid relying party for the phone's browser. | Check the origin and the proxy's name and certificate. |
 | "Set a screen lock on this phone, then try again." | `user_verification_required` | The phone has no screen lock. | Set one. |
 | "Pairing failed.", "Logging in failed.", "Something went wrong." | `failed` | A refusal with no code the page knows, including a 403 from the Host, `Origin` or `Sec-Fetch-Site` rules. | Look in the proxy's log for 403, and check [the reverse proxy](#the-reverse-proxy). |
@@ -1251,7 +1251,7 @@ What the phone shows, by the code the seat's API answers:
 | "The card's time ran out." | `card_expired` | The card expired; a new challenge cannot renew it. | Nothing to do on the phone; see the card at the desk. |
 | "The card cannot be decided now. Look at it again." | `cannot_decide` | Already decided, void or in another state. | Reload the card. |
 | "The phone's answer was not accepted. If this repeats, check the seat at the desk." | `assertion_refused` | The assertion did not verify. | Check the origin on both hosts and the gate key the seat has pinned. |
-| "This phone's passkey is no longer paired. Pair it again at the desk." | `key_revoked` | The key was revoked or is not on the list. Every session logged in with that passkey ends, on every tab and phone. | Pair again at the desk. |
+| "This phone's passkey is no longer paired. Use another paired key or owner recovery." | `key_revoked` | The key was revoked or is not on the list. Every session logged in with that passkey ends, on every tab and phone. | Use another live paired key or the owner’s recovery ceremony. |
 | "This project does not take decisions from this kind of passkey." | `kind_refused` | The `"kinds"` policy excludes the credential's claimed kind. | Change the policy or pair another credential. |
 | "Decision sent. Outcome unknown." | `outcome_unknown` | The answer was lost after the decision was sent. | Tap "Look again" and read the card; never retry blindly. |
 | "The session ended. Log in again." | `session_ended` | Idle 30 minutes, 12 hours, a seat restart, or a logout. | Log in. |
