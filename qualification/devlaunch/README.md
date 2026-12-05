@@ -825,8 +825,12 @@ After the agent kit, root registers the enrolled and stamped project on the
 scratch machine. Run `/usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin define --project NAME`
 on the daemon's root admin socket. A successful request prints `defined`,
 `unchanged` or `updated` beside the role. On `define-refused`, read the
-`managed define` code in the daemon journal. Repeat the command after an
-assignment changes. The registry uses provider `claude` with model and
+`managed define` code in the daemon journal. Each request fetches a signed
+home snapshot after checking the provisioning stamp. The registry remembers
+the accepted ledger checkpoint across projects and daemon restarts, even
+when the command prints `unchanged`. A rollback or conflicting snapshot
+is refused as `stale-ledger`. Repeat the command after an assignment
+changes. The registry uses provider `claude` with model and
 version `standin` as a placeholder. Root's inputs select the actual program.
 At the desk select the row, press `w` for the window and `s` for a start card.
 

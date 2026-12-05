@@ -110,8 +110,11 @@ func (m *managedDaemon) defineManaged(ctx context.Context, project string) (stri
 		if checkpoint.Sequence == 0 || !defineDigest(checkpoint.Digest) {
 			return errors.New("ledger-refused")
 		}
-		a := leadregistry.Assignment{Head: h, PublicDigest: row.PublicDigest, Ledger: leadregistry.LedgerRef{
-			LedgerID: m.cfg.Pins.LedgerID, Sequence: uint64(checkpoint.Sequence), Digest: checkpoint.Digest}}
+		ledger, err := m.reg.SnapshotCheckpoint(uint64(checkpoint.Sequence), checkpoint.Digest, rows)
+		if err != nil {
+			return defineRegistryError(err)
+		}
+		a := leadregistry.Assignment{Head: h, PublicDigest: row.PublicDigest, Ledger: ledger}
 		outcome, err = m.publishDefinition(role, a)
 		return err
 	})
@@ -138,29 +141,32 @@ func (m *managedDaemon) publishDefinition(role leadrole.Role, a leadregistry.Ass
 			return "", errors.New("profile-foreign")
 		}
 		old := e.Assignment
-		if a.Ledger.Sequence < old.Ledger.Sequence || a.Head.Revision < old.Head.Revision ||
-			(a.Ledger.Sequence == old.Ledger.Sequence && a.Ledger.Digest != old.Ledger.Digest) {
-			return "", errors.New("stale-ledger")
-		}
 		sameRow := a.Head == old.Head && a.PublicDigest == old.PublicDigest
-		if !sameRow && (a.Head.Revision == old.Head.Revision || a.Ledger.Sequence == old.Ledger.Sequence) {
-			return "", errors.New("stale-ledger")
-		}
 		if sameRow && e.Manager == leadregistry.ManagerAtaniq && e.Requested == requested {
-			return "unchanged", nil
+			outcome = "unchanged"
+		} else {
+			outcome = "updated"
 		}
-		outcome = "updated"
 	}
-	_, err = m.reg.DefineBound(role, leadregistry.ManagerAtaniq, requested, a)
+	if outcome == "unchanged" {
+		err = m.reg.ConfirmBound(role, a)
+	} else {
+		_, err = m.reg.DefineBound(role, leadregistry.ManagerAtaniq, requested, a)
+	}
+	if err != nil {
+		return "", defineRegistryError(err)
+	}
+	return outcome, nil
+}
+
+func defineRegistryError(err error) error {
 	switch {
-	case err == nil:
-		return outcome, nil
 	case errors.Is(err, leadregistry.ErrTooManyRoles):
-		return "", errors.New("registry-full")
+		return errors.New("registry-full")
 	case errors.Is(err, leadregistry.ErrStaleRevision):
-		return "", errors.New("stale-ledger")
+		return errors.New("stale-ledger")
 	default:
-		return "", errors.New("registry-refused")
+		return errors.New("registry-refused")
 	}
 }
 
