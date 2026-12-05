@@ -2,6 +2,7 @@ package leaddaemon
 
 import (
 	"context"
+	"errors"
 	"go/parser"
 	"go/token"
 	"io"
@@ -414,5 +415,23 @@ func TestRecoveryOnlyOpensStopBreakGlass(t *testing.T) {
 	}
 	if _, word := adOpen(t, s, conn, []string{"stop"}, 5, "owner recovery", "tools"); word != "" {
 		t.Fatalf("stop: %s", word)
+	}
+}
+
+func TestPristineGateCanStillPairAfterCardRefusal(t *testing.T) {
+	r := newCGRig(t)
+	w := adNewPairWorld(t, r)
+	cfg := r.svc.cfg
+	cfg.Keys, cfg.Auth = w.keys, w.auth
+	cards, err := NewControlCards(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cards.common("window", "cc-test", "", cfg.Desks[0], cgStart); !errors.Is(err, ErrCardInvalid) {
+		t.Fatalf("card before pairing: %v", err)
+	}
+	admin, _ := adService(t, r, w, w.auth)
+	if code, word := adPairCode(t, admin, false); word != "" || code.Code == "" {
+		t.Fatalf("first pairing refused: %s", word)
 	}
 }

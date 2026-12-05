@@ -462,7 +462,7 @@ func (s *ControlCards) common(kind, id, code string, d ControlDeskName, now time
 		return controlcard.Card{}, err
 	}
 	if len(keys) == 0 {
-		return controlcard.Card{}, seatauth.ErrOwnerRecovery
+		return controlcard.Card{}, ErrCardInvalid
 	}
 	return controlcard.Card{
 		Schema: controlcard.Schema, Kind: kind, ID: id, Code: code,
@@ -751,7 +751,7 @@ func (s *ControlCards) publish(h *heldCard, check func() error) (CardRef, error)
 	s.mu.Lock()
 	keys, err := s.seatKeys(h.seatPrincipal)
 	if err == nil && len(keys) == 0 {
-		err = seatauth.ErrOwnerRecovery
+		err = ErrCardInvalid
 	}
 	if err != nil {
 		s.mu.Unlock()
