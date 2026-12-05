@@ -1290,8 +1290,9 @@ trying again later`.
 ### First enrollment and owner recovery
 
 The first confirmed pairing spends bootstrap for the lifetime of the gate.
-The daemon syncs a private `keys.enrolled` marker in the gate state folder,
-then the matching `enrolled` record in `keys.log`, then the credential.
+The daemon syncs the `enrolled` record in `keys.log`, then the matching private
+`keys.enrolled` marker in the gate state folder, then the credential.
+An older daemon refuses the list as soon as it contains the enrollment record.
 Both copies identify the enrollment by its random 32-byte ID and time.
 Rejected presentations stay in the separate `pair-rejections.log` and its head.
 
