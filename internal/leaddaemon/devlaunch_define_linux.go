@@ -3,6 +3,7 @@
 package leaddaemon
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -16,7 +17,8 @@ import (
 	"ataniq/internal/managedprovision"
 )
 
-// AdminDefine records one held lead on root's request. It has no launch operation.
+// AdminDefine lets root define the held lead once. The row grants nothing.
+// After define, the desk opens a window and every start needs seat card approval.
 const AdminDefine AdminOp = "devlaunch.define"
 
 var devAdminKinds = []adminKind{{AdminDefine, 0x41}}
@@ -29,13 +31,15 @@ type AdminDefined struct {
 	Outcome string `json:"outcome"`
 }
 
-type devAdminConfig struct{ define func(string) (string, error) }
+type devAdminConfig struct {
+	define func(context.Context, string) (string, error)
+}
 
 func (m *managedDaemon) devAdminConfig() devAdminConfig {
 	return devAdminConfig{define: m.defineManaged}
 }
 
-func (s *Admin) devOperation(op AdminOp, decode func(any) error) (any, error) {
+func (s *Admin) devOperation(ctx context.Context, op AdminOp, decode func(any) error) (any, error) {
 	if op != AdminDefine || s.cfg.define == nil {
 		return nil, refuse(AdminUnknownOp)
 	}
@@ -44,7 +48,7 @@ func (s *Admin) devOperation(op AdminOp, decode func(any) error) (any, error) {
 		s.logf("managed define: refused malformed")
 		return nil, err
 	}
-	outcome, err := s.cfg.define(p.Project)
+	outcome, err := s.cfg.define(ctx, p.Project)
 	if err != nil {
 		// Log only locally chosen codes. The request can contain arbitrary text.
 		s.logf("managed define: refused %s", err.Error())
@@ -60,7 +64,7 @@ func devStandInRequested() leadregistry.Requested {
 		Effort: "none", PermissionMode: "none", AccessMode: "workspace"}
 }
 
-func (m *managedDaemon) defineManaged(project string) (string, error) {
+func (m *managedDaemon) defineManaged(ctx context.Context, project string) (string, error) {
 	role, err := leadrole.Lead(project)
 	if _, reserved := leadrole.ReservedOf(project); hostlayout.Mode != "devlaunch" || err != nil || reserved {
 		return "", errors.New("key-refused")
@@ -88,7 +92,7 @@ func (m *managedDaemon) defineManaged(project string) (string, error) {
 	}
 
 	var outcome string
-	err = m.home.WithHeldLedger(func(checkpoint homegate.LedgerHead, rows map[assignment.Key]assignment.Row) error {
+	err = m.home.WithFreshHeldLedger(ctx, func(checkpoint homegate.LedgerHead, rows map[assignment.Key]assignment.Row) error {
 		key := assignment.Key{Home: m.cfg.Instance.Authority, Project: project, Role: planRoleWord}
 		row, ok := rows[key]
 		if !ok {
@@ -106,8 +110,11 @@ func (m *managedDaemon) defineManaged(project string) (string, error) {
 		if checkpoint.Sequence == 0 || !defineDigest(checkpoint.Digest) {
 			return errors.New("ledger-refused")
 		}
-		a := leadregistry.Assignment{Head: h, PublicDigest: row.PublicDigest, Ledger: leadregistry.LedgerRef{
-			LedgerID: m.cfg.Pins.LedgerID, Sequence: uint64(checkpoint.Sequence), Digest: checkpoint.Digest}}
+		ledger, err := m.reg.SnapshotCheckpoint(uint64(checkpoint.Sequence), checkpoint.Digest, rows)
+		if err != nil {
+			return defineRegistryError(err)
+		}
+		a := leadregistry.Assignment{Head: h, PublicDigest: row.PublicDigest, Ledger: ledger}
 		outcome, err = m.publishDefinition(role, a)
 		return err
 	})
@@ -134,29 +141,32 @@ func (m *managedDaemon) publishDefinition(role leadrole.Role, a leadregistry.Ass
 			return "", errors.New("profile-foreign")
 		}
 		old := e.Assignment
-		if a.Ledger.Sequence < old.Ledger.Sequence || a.Head.Revision < old.Head.Revision ||
-			(a.Ledger.Sequence == old.Ledger.Sequence && a.Ledger.Digest != old.Ledger.Digest) {
-			return "", errors.New("stale-ledger")
-		}
 		sameRow := a.Head == old.Head && a.PublicDigest == old.PublicDigest
-		if !sameRow && (a.Head.Revision == old.Head.Revision || a.Ledger.Sequence == old.Ledger.Sequence) {
-			return "", errors.New("stale-ledger")
-		}
 		if sameRow && e.Manager == leadregistry.ManagerAtaniq && e.Requested == requested {
-			return "unchanged", nil
+			outcome = "unchanged"
+		} else {
+			outcome = "updated"
 		}
-		outcome = "updated"
 	}
-	_, err = m.reg.DefineBound(role, leadregistry.ManagerAtaniq, requested, a)
+	if outcome == "unchanged" {
+		err = m.reg.ConfirmBound(role, a)
+	} else {
+		_, err = m.reg.DefineBound(role, leadregistry.ManagerAtaniq, requested, a)
+	}
+	if err != nil {
+		return "", defineRegistryError(err)
+	}
+	return outcome, nil
+}
+
+func defineRegistryError(err error) error {
 	switch {
-	case err == nil:
-		return outcome, nil
 	case errors.Is(err, leadregistry.ErrTooManyRoles):
-		return "", errors.New("registry-full")
+		return errors.New("registry-full")
 	case errors.Is(err, leadregistry.ErrStaleRevision):
-		return "", errors.New("stale-ledger")
+		return errors.New("stale-ledger")
 	default:
-		return "", errors.New("registry-refused")
+		return errors.New("registry-refused")
 	}
 }
 

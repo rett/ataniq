@@ -14,6 +14,45 @@ import (
 )
 
 func init() {
+	v3("CheckpointFromOlderDefinitions", func(t *testing.T) {
+		g := newV3Rig(t)
+		alpha, beta := lead(t, "alpha"), lead(t, "beta")
+		a := g.assignment("alpha", 7, 2)
+		if _, err := g.r.DefineBound(alpha, ManagerAtaniq, goodProfile(), a); err != nil {
+			t.Fatal(err)
+		}
+		// Older journals admitted a lower checkpoint for a different role.
+		g.define(beta)
+		g.reopen()
+		gamma := lead(t, "gamma")
+		b := g.assignment("gamma", 6, 1)
+		row := func(a Assignment) assignment.Row {
+			return assignment.Row{Head: a.Head, PublicDigest: a.PublicDigest, Holder: assignment.Binding{
+				Kind: "managed", Authority: g.id.Authority, Store: launchrec.DaemonStore, Incarnation: g.id.Incarnation,
+				Conversation: "managed/" + a.Head.Key.Project, ID: a.Head.BindingID}}
+		}
+		rows := map[assignment.Key]assignment.Row{b.Head.Key: row(b)}
+		checkpoint, err := g.r.SnapshotCheckpoint(6, b.Ledger.Digest, rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Ledger = checkpoint
+		if _, err := g.r.DefineBound(gamma, ManagerAtaniq, goodProfile(), b); !errors.Is(err, ErrStaleRevision) {
+			t.Fatalf("first define at 6 below replayed 7: %v", err)
+		}
+		if _, err := g.r.SnapshotCheckpoint(7, a.Ledger.Digest, rows); !errors.Is(err, ErrStaleRevision) {
+			t.Fatalf("older definition missing from the same checkpoint: %v", err)
+		}
+		rows[a.Head.Key] = row(a)
+		b.Ledger, err = g.r.SnapshotCheckpoint(7, a.Ledger.Digest, rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.r.DefineBound(gamma, ManagerAtaniq, goodProfile(), b); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	v3("CatchUpOneNeverSent", func(t *testing.T) {
 		g := newV3Rig(t)
 		a, b := lead(t, "alpha"), lead(t, "beta")

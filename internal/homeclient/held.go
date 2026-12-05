@@ -1,10 +1,33 @@
 package homeclient
 
 import (
+	"context"
+
 	"ataniq/internal/assignment"
 	"ataniq/internal/homegate"
 	"ataniq/internal/homegate/frame"
 )
+
+// WithFreshHeldLedger repeats the authenticated launch check on the open
+// connection. It holds the bind lane from the fetch through use, so another
+// check cannot replace the fetched snapshot before WithHeldLedger locks it.
+func (c *Client) WithFreshHeldLedger(ctx context.Context, use func(homegate.LedgerHead, map[assignment.Key]assignment.Row) error) error {
+	if e := c.acquire(ctx, false); e != nil {
+		return e
+	}
+	defer c.release(false)
+	c.mu.Lock()
+	conn, sess := c.conn, c.session
+	c.mu.Unlock()
+	if conn != nil && !ended(conn) {
+		if err := c.check(ctx, conn, sess); err != nil {
+			return err
+		}
+	}
+	// With no live connection the admission check reports its reason and
+	// never calls use. Only LaunchCheck can connect, under this same lane.
+	return c.WithHeldLedger(use)
+}
 
 // WithHeldLedger admits a read of the last snapshot under the key-less start
 // gate. It orders use of the checkpoint and rows with snapshot replacement.

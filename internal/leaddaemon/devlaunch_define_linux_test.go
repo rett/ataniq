@@ -31,7 +31,13 @@ func provisionSample(t *testing.T, x *mrRun) []byte {
 	rule := managedprovision.Rule{Root: t.TempDir(), Owner: uint32(os.Getuid())}
 	x.cfg.inputsRule = &rule
 	x.cfg.SandboxInputs = "/inputs"
-	dir := filepath.Join(rule.Root, "inputs/sample")
+	provisionDefineProject(t, x, "sample", raw)
+	return raw
+}
+
+func provisionDefineProject(t *testing.T, x *mrRun, project string, raw []byte) {
+	t.Helper()
+	dir := filepath.Join(x.cfg.inputsRule.Root, "inputs", project)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +47,6 @@ func provisionSample(t *testing.T, x *mrRun) []byte {
 	if err := os.WriteFile(filepath.Join(dir, "lead.provisioned"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	return raw
 }
 
 func defineSample(t *testing.T, m *managedDaemon, want string) {
@@ -108,32 +113,94 @@ func TestManagedDefine(t *testing.T) {
 			t.Fatalf("directory: %+v", rows)
 		}
 		entry, err := m.reg.Get(mrRole(t, "sample"))
-		if err != nil || entry.Assignment == nil || entry.Assignment.Head != x.r.head("sample") || entry.Assignment.Ledger.LedgerID != mrLedger || entry.Assignment.Ledger.Sequence != 5 || entry.Assignment.Ledger.Digest != mrHex("9a8b7c6d") || entry.Assignment.PublicDigest != x.home.rows[0].PublicDigest || entry.Requested != devStandInRequested() {
+		if err != nil || entry.Assignment == nil || entry.Assignment.Head != x.r.head("sample") || entry.Assignment.Ledger.LedgerID != mrLedger || entry.Assignment.Ledger.Sequence != 5 || entry.Assignment.Ledger.Digest != mrHex("9a8b7c6d") || entry.Assignment.PublicDigest != x.home.rows[0].PublicDigest {
 			t.Fatalf("defined entry: %+v %v", entry, err)
+		}
+		wantProfile := leadregistry.Requested{
+			Provider: leadregistry.ProviderClaude, Version: "standin", Model: "standin",
+			Effort: "none", PermissionMode: "none", AccessMode: "workspace",
+		}
+		if entry.Requested != wantProfile {
+			t.Fatalf("registered profile = %+v, want %+v", entry.Requested, wantProfile)
 		}
 		before := journal(t, x.r)
 		if bytes.Count(before, []byte(`"kind":"define"`)) != 1 {
 			t.Fatal("expected exactly one define in journal")
 		}
+		defineSample(t, m, "unchanged")
+		if !bytes.Equal(before, journal(t, x.r)) {
+			t.Fatal("an identical definition wrote to the journal")
+		}
 		x.home.mu.Lock()
 		x.home.ledger = &homegate.LedgerHead{Sequence: 6, Digest: mrHex("ba")}
 		x.home.mu.Unlock()
-		if err := m.home.Refresh(context.Background()); err != nil {
-			t.Fatal(err)
-		}
 		defineSample(t, m, "unchanged")
-		if !bytes.Equal(before, journal(t, x.r)) {
-			t.Fatal("ledger-only movement wrote a define")
+		advance := bytes.TrimPrefix(journal(t, x.r), before)
+		if bytes.Count(advance, []byte{'\n'}) != 1 || !bytes.Contains(advance, []byte(`"kind":"ledger-checkpoint"`)) {
+			t.Fatalf("ledger-only movement: %s", advance)
 		}
 		head := x.r.head("sample")
 		head.Revision++
 		x.home.rows[0].Head, _ = frame.Marshal(head, frame.MaxFrame)
-		if err := m.home.Refresh(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		x.home.rows[0].PublicDigest = mrHex("c1")
+		refuse(t, x, m, "sample", "stale-ledger")
+		x.home.ledger = &homegate.LedgerHead{Sequence: 7, Digest: mrHex("cd")}
 		defineSample(t, m, "updated")
 		if bytes.Count(journal(t, x.r), []byte(`"kind":"define"`)) != 2 {
 			t.Fatal("expected one update")
+		}
+	})
+	t.Run("CheckpointAcrossRolesAndRestart", func(t *testing.T) {
+		x, m := setup(t)
+		raw, err := os.ReadFile(filepath.Join(x.cfg.inputsRule.Root, "inputs/sample/lead.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		provisionDefineProject(t, x, "other", bytes.ReplaceAll(raw, []byte("sample"), []byte("other")))
+		other := mrRow(t, x.r, "other")
+		x.home.rows = append(x.home.rows, other)
+		checkHome(t, m)
+		defineSample(t, m, "defined")
+		next := homegate.LedgerHead{Sequence: 6, Digest: mrHex("ba")}
+		x.home.ledger = &next
+		defineSample(t, m, "unchanged")
+		before := journal(t, x.r)
+		m.home.Close()
+		m.reg.Close()
+		m.closeStores()
+		m = composeDeskFixture(t, x)
+		checkHome(t, m)
+
+		x.home.ledger = nil // fixture checkpoint 5
+		refuse(t, x, m, "sample", "stale-ledger")
+		refuse(t, x, m, "other", "stale-ledger")
+		x.home.ledger = &homegate.LedgerHead{Sequence: 6, Digest: mrHex("cf")}
+		refuse(t, x, m, "other", "stale-ledger")
+		x.home.ledger = &next
+		otherHead := x.r.head("other")
+		otherHead.Revision++
+		x.home.rows[1].Head, _ = frame.Marshal(otherHead, frame.MaxFrame)
+		refuse(t, x, m, "other", "stale-ledger")
+		if !bytes.Equal(before, journal(t, x.r)) {
+			t.Fatal("refused checkpoint changed the journal")
+		}
+		// At the identical checkpoint a different project may still be
+		// defined for the first time, even if the home reorders the rows.
+		x.home.rows[1], x.home.rows[0] = x.home.rows[0], other
+		var res AdminDefined
+		if err := adCall(t, m.admin, AdminDefine, AdminDefineParams{"other"}, &res); err != nil || res.Outcome != "defined" {
+			t.Fatalf("first definition of other: %q %v", res.Outcome, err)
+		}
+	})
+	t.Run("ReassignedAfterLaunchCheck", func(t *testing.T) {
+		x, m := setup(t)
+		checkHome(t, m)
+		x.home.mu.Lock()
+		x.home.rows = nil
+		x.home.mu.Unlock()
+		refuse(t, x, m, "sample", "key-refused")
+		if bytes.Contains(journal(t, x.r), []byte(`"kind":"define"`)) {
+			t.Fatal("reassigned row was defined")
 		}
 	})
 	for name, mutate := range map[string]func(*assignment.Head, *assignment.Binding){
