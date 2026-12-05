@@ -113,8 +113,15 @@ func TestManagedDefine(t *testing.T) {
 			t.Fatalf("directory: %+v", rows)
 		}
 		entry, err := m.reg.Get(mrRole(t, "sample"))
-		if err != nil || entry.Assignment == nil || entry.Assignment.Head != x.r.head("sample") || entry.Assignment.Ledger.LedgerID != mrLedger || entry.Assignment.Ledger.Sequence != 5 || entry.Assignment.Ledger.Digest != mrHex("9a8b7c6d") || entry.Assignment.PublicDigest != x.home.rows[0].PublicDigest || entry.Requested != devStandInRequested() {
+		if err != nil || entry.Assignment == nil || entry.Assignment.Head != x.r.head("sample") || entry.Assignment.Ledger.LedgerID != mrLedger || entry.Assignment.Ledger.Sequence != 5 || entry.Assignment.Ledger.Digest != mrHex("9a8b7c6d") || entry.Assignment.PublicDigest != x.home.rows[0].PublicDigest {
 			t.Fatalf("defined entry: %+v %v", entry, err)
+		}
+		wantProfile := leadregistry.Requested{
+			Provider: leadregistry.ProviderClaude, Version: "standin", Model: "standin",
+			Effort: "none", PermissionMode: "none", AccessMode: "workspace",
+		}
+		if entry.Requested != wantProfile {
+			t.Fatalf("registered profile = %+v, want %+v", entry.Requested, wantProfile)
 		}
 		before := journal(t, x.r)
 		if bytes.Count(before, []byte(`"kind":"define"`)) != 1 {
