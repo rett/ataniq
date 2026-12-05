@@ -7,6 +7,8 @@ import (
 
 	"ataniq/internal/activation"
 	"ataniq/internal/leadholder/eventlog"
+	"ataniq/internal/leadholder/session"
+	"ataniq/internal/leadholder/wire"
 )
 
 // devLaunchStamp is the two facts a dev launch build puts on the state file and
@@ -37,3 +39,8 @@ holder unit. This build refuses it before it reads anything, with the code
 managed-tag, exit 2. It starts nothing and writes nothing.
 `
 }
+
+type startRefusal struct{}
+
+func (*startRefusal) install(*session.Config)            {}
+func (*startRefusal) report(holderOut, wire.StartReason) {}

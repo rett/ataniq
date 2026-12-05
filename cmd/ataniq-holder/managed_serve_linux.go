@@ -64,10 +64,6 @@ var managedRelease func(releaseContext) sandboxstart.Releaser
 // dev rule (the proof opens it while the waiver lists pk4-client).
 var proofOpensStart func(activation.Verified) bool
 
-// observeStartRefusal is installed only in a dev launch build. The returned
-// reporter runs after the session's sole terminal reader has stopped.
-var observeStartRefusal func(*session.Config) func(holderOut, holderwire.StartReason)
-
 // releaseContext is what the release seam is given to make its value. It
 // carries no secret.
 type releaseContext struct {
@@ -204,10 +200,8 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 		Role: rec.Role, Epoch: epoch, Build: build.Token(), AdoptedMaster: h.master,
 		Cols: managedCols, Rows: managedRows, RoleLock: path.Join(stateDir, managedRoleLock), StateDir: stateDir, Log: log,
 	}
-	var report func(holderOut, holderwire.StartReason)
-	if observeStartRefusal != nil {
-		report = observeStartRefusal(&scfg)
-	}
+	var capture startRefusal
+	capture.install(&scfg)
 	if d.tweakSession != nil {
 		d.tweakSession(&scfg)
 	}
@@ -219,9 +213,7 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	var refusal holderwire.StartReason
 	defer func() {
 		sess.Close()
-		if report != nil && refusal != "" {
-			report(out, refusal)
-		}
+		capture.report(out, refusal)
 	}()
 
 	link := newStartLink(l.hookFD, l.unit.peer, d.managed.peers, l.act)

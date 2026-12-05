@@ -15,39 +15,45 @@ import (
 	"ataniq/internal/leadsandbox/startwire"
 )
 
-func init() { observeStartRefusal = devStartRefusal }
-
 // The workload's stderr shares the terminal with stdout. Observe its single
 // reader from the handoff, since the line may precede even the first dial.
-// Keep only recognized words once the first line ends. The reporter reads
-// memory after session.Close has drained and joined the reader.
-func devStartRefusal(cfg *session.Config) func(holderOut, wire.StartReason) {
+// The reporter runs after session.Close has drained and joined the reader.
+type startRefusal struct {
+	buf        []byte
+	line       string
+	beforeDial bool
+}
+
+func (c *startRefusal) install(cfg *session.Config) {
+	cfg.ObserveOutputPrefix = c.feed
+}
+
+func (c *startRefusal) feed(chunk []byte) bool {
 	const limit = 240
-	var buf []byte
-	var line string
-	var beforeDial bool
-	cfg.ObserveOutputPrefix = func(chunk []byte) bool {
-		chunk = chunk[:min(len(chunk), limit-len(buf))]
-		end := bytes.IndexAny(chunk, "\r\n")
-		if end >= 0 {
-			chunk = chunk[:end]
-		}
-		buf = append(buf, chunk...)
-		if end < 0 && len(buf) < limit {
-			return true
-		}
-		line, beforeDial = devProbeLine(string(buf))
-		clear(buf)
-		buf = nil
-		return false
+	chunk = chunk[:min(len(chunk), limit-len(c.buf))]
+	end := bytes.IndexAny(chunk, "\r\n")
+	if end >= 0 {
+		chunk = chunk[:end]
 	}
-	return func(out holderOut, reason wire.StartReason) {
-		if len(buf) != 0 {
-			line, beforeDial = devProbeLine(string(buf))
-		}
-		if line != "" && (beforeDial || reason == wire.StartStarterRefused || reason == wire.StartWorkloadSilent) {
-			out.line("dev: the workload said: %s", line)
-		}
+	c.buf = append(c.buf, chunk...)
+	if end < 0 && len(c.buf) < limit {
+		return true
+	}
+	c.line, c.beforeDial = devProbeLine(string(c.buf))
+	clear(c.buf)
+	c.buf = nil
+	return false
+}
+
+func (c *startRefusal) report(out holderOut, reason wire.StartReason) {
+	if reason == "" {
+		return
+	}
+	if len(c.buf) != 0 {
+		c.line, c.beforeDial = devProbeLine(string(c.buf))
+	}
+	if c.line != "" && (c.beforeDial || reason == wire.StartStarterRefused || reason == wire.StartWorkloadSilent) {
+		out.line("dev: the workload said: %s", c.line)
 	}
 }
 

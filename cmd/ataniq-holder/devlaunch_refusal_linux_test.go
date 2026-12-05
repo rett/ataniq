@@ -113,7 +113,8 @@ func TestDevRefusalFirstLine(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var cfg session.Config
-			report := devStartRefusal(&cfg)
+			var capture startRefusal
+			capture.install(&cfg)
 			// Deliver one byte per read, including CRLF as a PTY writes it.
 			for _, b := range []byte(tc.input + "\r\nprivate second line") {
 				if !cfg.ObserveOutputPrefix([]byte{b}) {
@@ -121,7 +122,7 @@ func TestDevRefusalFirstLine(t *testing.T) {
 				}
 			}
 			var out bytes.Buffer
-			report(holderOut{&out}, tc.reason)
+			capture.report(holderOut{&out}, tc.reason)
 			want := tc.want
 			if want != "" {
 				want = "ataniq-holder: dev: the workload said: " + want + "\n"

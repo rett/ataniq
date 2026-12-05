@@ -198,10 +198,7 @@ type Config struct {
 	// TreeMethod is ptyhost.TreeMethodNone. Without it nothing changes.
 	AdoptedMaster *os.File
 
-	// ObserveOutputPrefix receives the first raw PTY chunks on the reader's
-	// goroutine until it returns false. It must return promptly and must not
-	// retain the chunk. Close waits for the last call.
-	ObserveOutputPrefix func([]byte) bool
+	outputPrefixObserver
 
 	// Cols and Rows are the initial size, clamped to MinCols..MaxCols by
 	// MinRows..MaxRows.
@@ -511,7 +508,7 @@ const (
 // readLoop is the one goroutine that reads the PTY.
 func (s *Session) readLoop() {
 	defer close(s.readDone)
-	observe := s.cfg.ObserveOutputPrefix
+	observe := s.cfg.outputPrefixObserver
 	buf := make([]byte, ptyhost.ReadBufferSize)
 	for {
 		n, err := s.host.Read(buf)
@@ -521,9 +518,7 @@ func (s *Session) readLoop() {
 			// on their way to the buffer.
 			s.unapplied.Add(int64(n))
 			s.lastRecv.Store(time.Now().UnixNano())
-			if observe != nil && !observe(buf[:n]) {
-				observe = nil
-			}
+			observe.feed(buf[:n])
 			s.deliver(buf[:n])
 		}
 		if err != nil {
