@@ -122,6 +122,7 @@ var devLaunchTaggedFiles = []string{
 	"cmd/ataniqd/devlaunch_linux.go",
 	"cmd/ataniqd/devlaunch_waiver_linux.go",
 	"cmd/ataniq-holder/devlaunch_linux.go",
+	"cmd/ataniq-holder/devlaunch_refusal_linux.go",
 	"cmd/ataniq-home/devlaunch_linux.go",
 	"cmd/ataniq-launcher/devlaunch_linux.go",
 	"cmd/ataniq-witness/devlaunch_linux.go",
