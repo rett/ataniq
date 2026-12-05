@@ -1429,7 +1429,7 @@ func mrRow(t *testing.T, r *mrRig, project string) homegate.SnapshotRow {
 		t.Fatal(err)
 	}
 	holder, err := frame.Marshal(assignment.Binding{Kind: "managed", Store: launchrec.DaemonStore, ID: "bind-" + project,
-		Authority: r.id.Authority, Incarnation: r.id.Incarnation, Conversation: "conv-0001"}, homeDirectoryMaxField)
+		Authority: r.id.Authority, Incarnation: r.id.Incarnation, Conversation: "managed/" + project}, homeDirectoryMaxField)
 	if err != nil {
 		t.Fatal(err)
 	}

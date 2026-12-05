@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -17,6 +19,7 @@ import (
 	"ataniq/internal/clientapi"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leaddaemon"
+	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
 )
 
@@ -113,6 +116,46 @@ func devLaunchBegin(cfg *leaddaemon.Config, st activation.State) (stop func(), e
 	}, nil
 }
 
+// devAdmin handles the scratch machine's root-only definition command.
+func (a *app) devAdmin(args []string) (int, bool) {
+	if len(args) == 0 || args[0] != "define" {
+		return 0, false
+	}
+	fs := flag.NewFlagSet("admin define", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var project, config string
+	fs.Func("project", "one project name", func(name string) error {
+		if project != "" || !leadrole.ValidProject(name) {
+			return errors.New("one project name required")
+		}
+		project = name
+		return nil
+	})
+	fs.StringVar(&config, "config", "", "managed configuration")
+	err := fs.Parse(args[1:])
+	_, reserved := leadrole.ReservedOf(project)
+	if err != nil || fs.NArg() != 0 || !leadrole.ValidProject(project) || reserved || (config != "" && !managedConfigPath(config)) {
+		_, code := a.adminUsageExit("expected define --project NAME [--config CONFIG]")
+		return code, true
+	}
+	c, code := a.adminClientFor("ataniqd-devlaunch admin define", config, nil)
+	if code >= 0 {
+		return code, true
+	}
+	var result leaddaemon.AdminDefined
+	if code := c.call(leaddaemon.AdminDefine, leaddaemon.AdminDefineParams{Project: project}, &result); code >= 0 {
+		return code, true
+	}
+	switch result.Outcome {
+	case "defined", "updated", "unchanged":
+		fmt.Fprintf(a.stdout, "%s/lead: %s\n", project, result.Outcome)
+		return leaddaemon.ExitOK, true
+	default:
+		fmt.Fprintln(a.stderr, "ataniqd-devlaunch admin define: unknown outcome")
+		return leaddaemon.ExitProtocol, true
+	}
+}
+
 // devLaunchReason is the reason of a state that is not Valid, the word and
 // detail of the refusal that made it.
 func devLaunchReason(st activation.State) string {
@@ -173,6 +216,8 @@ const managedComposes = true
 
 // devManagedUsage is the dev launch build's paragraph of the usage.
 const devManagedUsage = `
+       ataniqd-devlaunch admin define --project NAME [--config CONFIG]
+
 This dev launch build composes run --managed CONFIG, on the scratch machine
 only and never in a release: after the host, sunset and waiver checks it
 serves the daemon socket (hello and status), the inherited desk and root

@@ -122,17 +122,22 @@ func newManagedPlanner(reg planRegistry, startAllowed func(assignment.Key) error
 		rootWords: hostlayout.Mode == "devlaunch"}
 }
 
-// rootInputsReader is the production reader of the inputs file: the path of
+// readInputs reads the project's trusted inputs file: the path of
 // the project's file below the layout's folder, read by root's rule (owner 0,
 // mode 0644 or stricter, no link anywhere).
-func rootInputsReader(dir string) func(leadrole.Role) (managedprovision.Managed, []byte, error) {
-	return func(role leadrole.Role) (managedprovision.Managed, []byte, error) {
-		path, err := managedprovision.PathFor(dir, role)
-		if err != nil {
-			return managedprovision.Managed{}, nil, err
-		}
-		return managedprovision.Read(managedprovision.RootRule(), path)
+func (cfg *ManagedConfig) readInputs(role leadrole.Role) (managedprovision.Managed, []byte, error) {
+	path, err := managedprovision.PathFor(cfg.SandboxInputs, role)
+	if err != nil {
+		return managedprovision.Managed{}, nil, err
 	}
+	return managedprovision.Read(cfg.provisionRule(), path)
+}
+
+func (cfg *ManagedConfig) provisionRule() managedprovision.Rule {
+	if cfg.inputsRule != nil {
+		return *cfg.inputsRule
+	}
+	return managedprovision.RootRule()
 }
 
 // refuse logs the refusal's code and returns err.
@@ -218,16 +223,8 @@ func (p *startPlanner) readPlan(project, role string, beforeBind bool) (StartPla
 	}
 	m, raw, err := p.readInputs(lead)
 	switch {
-	case errors.Is(err, managedprovision.ErrRule):
-		return p.refuse(project, role, planInputsRule, ErrPlanInvalid)
-	case errors.Is(err, managedprovision.ErrKey):
-		return p.refuse(project, role, planInputsKey, ErrPlanInvalid)
-	case errors.Is(err, managedprovision.ErrRole):
-		return p.refuse(project, role, planInputsRole, ErrPlanInvalid)
-	case errors.Is(err, managedprovision.ErrInvalid):
-		return p.refuse(project, role, planInputsInvalid, ErrPlanInvalid)
 	case err != nil:
-		return p.refuse(project, role, planInputsUnreadable, ErrPlanInvalid)
+		return p.refuse(project, role, inputsErrorCode(err), ErrPlanInvalid)
 	case m.Project != project:
 		return p.refuse(project, role, planInputsKey, ErrPlanInvalid)
 	case m.Card == nil:
@@ -253,6 +250,21 @@ func (p *startPlanner) readPlan(project, role string, beforeBind bool) (StartPla
 	// The launch is the desk's form of the row's, which the starter compares
 	// with the registry's current launch and the window's listing.
 	return StartPlan{Project: project, Role: role, Target: deskcontrol.Target(row.Target), Launch: rowLaunch(*row), Start: start}, nil
+}
+
+func inputsErrorCode(err error) string {
+	switch {
+	case errors.Is(err, managedprovision.ErrRule):
+		return planInputsRule
+	case errors.Is(err, managedprovision.ErrKey):
+		return planInputsKey
+	case errors.Is(err, managedprovision.ErrRole):
+		return planInputsRole
+	case errors.Is(err, managedprovision.ErrInvalid):
+		return planInputsInvalid
+	default:
+		return planInputsUnreadable
+	}
 }
 
 // sameLaunch reports whether the directory row's launch is the registry

@@ -30,6 +30,7 @@ import (
 	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homegate/frame"
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/peercred"
 )
 
@@ -485,6 +486,9 @@ func init() {
 	cgCase("AdminHasNoStart", func(t *testing.T) {
 		ops := AdminOps()
 		want := []AdminOp{"break-glass.list", "break-glass.open", "pair.code", "pair.status", "pair.confirm", "pair.reject", "desk.unlock", "desk.brake-off"}
+		if hostlayout.Mode == "devlaunch" {
+			want = append(want, "devlaunch.define")
+		}
 		if !slices.Equal(ops, want) {
 			t.Fatalf("ops %v", ops)
 		}
@@ -608,6 +612,9 @@ func init() {
 				"break-glass.list": 0x10, "break-glass.open": 0x11, "pair.code": 0x20, "pair.status": 0x21,
 				"pair.confirm": 0x22, "pair.reject": 0x23, "desk.unlock": 0x30, "desk.brake-off": 0x31,
 			}
+			if hostlayout.Mode == "devlaunch" {
+				want["devlaunch.define"] = 0x41
+			}
 			if !reflect.DeepEqual(kinds, want) || AdminKindHello != 0x01 || AdminKindOK != 0x80 || AdminKindRefused != 0x81 {
 				t.Fatalf("kinds %v", kinds)
 			}
@@ -615,6 +622,9 @@ func init() {
 				"target-unknown", "start-never", "op-not-built", "minutes", "reason-needed", "reason-invalid",
 				"journal", "desk-unknown", "not-locked", "pairing-open", "no-pairing", "pairing-changed",
 				"pairing-expired", "keys-unavailable", "keys-full", "seat-confirm-needed", "failed"}
+			if hostlayout.Mode == "devlaunch" {
+				words = append(words, "define-refused")
+			}
 			if !slices.Equal(AdminWords(), words) {
 				t.Fatalf("words %v", AdminWords())
 			}
