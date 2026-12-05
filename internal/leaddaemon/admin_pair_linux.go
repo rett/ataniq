@@ -23,7 +23,6 @@ func (s *Admin) pair(op AdminOp, decode func(any) error) (any, error) {
 		if err := decode(&p); err != nil {
 			return nil, err
 		}
-
 		code, ends, err := s.cfg.Pairing.PairStart(p.Replace)
 		if err != nil {
 			return nil, pairRefusal(err)
@@ -41,9 +40,7 @@ func (s *Admin) pair(op AdminOp, decode func(any) error) (any, error) {
 		if err := decode(&p); err != nil {
 			return nil, err
 		}
-		// A credential may have been added since the code was made: the rule
-		// is checked again, and the pending credential stays pending.
-
+		// The store checks bootstrap and commits the key in one locked step.
 		k, err := s.cfg.Pairing.PairConfirm(p.PendingID)
 		if err != nil {
 			return nil, pairRefusal(err)
@@ -77,6 +74,7 @@ func pairRefusal(err error) error {
 		{seatauth.ErrPairingChanged, AdminPairingChanged},
 		{seatauth.ErrPairingExpired, AdminPairingExpired},
 		{seatauth.ErrOwnerRecovery, AdminOwnerRecovery},
+		{seatauth.ErrCredentialInvalid, AdminCredentialInvalid},
 		{seatauth.ErrEnrolled, AdminSeatConfirmNeeded},
 		{seatauth.ErrKeysUnavailable, AdminKeysUnavailable},
 		{seatauth.ErrKeysFull, AdminKeysFull},

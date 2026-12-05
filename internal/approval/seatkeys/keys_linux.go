@@ -793,8 +793,8 @@ func (l *keyList) apply(r *keyRecord, seq int64) error {
 		if r.Kind != "" || len(r.CredentialID) != 0 || len(r.PublicKey) != 0 || !validWords(r.Words) || r.hasClaims() || r.Principal != "" {
 			return keysDamaged("record %d is not a rejected pairing", seq)
 		}
-		if l.rejects+l.counters >= maxSpare {
-			return keysDamaged("the file has more than %d rejected pairings and counter records", maxSpare)
+		if l.rejects+l.counters >= l.spareLimit() {
+			return keysDamaged("the file has more than %d rejected pairings and counter records", l.spareLimit())
 		}
 		l.rejects++
 	case keyCounter:
@@ -806,8 +806,8 @@ func (l *keyList) apply(r *keyRecord, seq int64) error {
 		if i < 0 || l.keys[i].Revoked || r.Counter <= int64(l.keys[i].Counter) {
 			return keysDamaged("record %d raises no counter of a credential on the list", seq)
 		}
-		if l.rejects+l.counters >= maxSpare {
-			return keysDamaged("the file has more than %d rejected pairings and counter records", maxSpare)
+		if l.rejects+l.counters >= l.spareLimit() {
+			return keysDamaged("the file has more than %d rejected pairings and counter records", l.spareLimit())
 		}
 		l.keys[i].Counter = uint32(r.Counter)
 		l.counters++
@@ -929,10 +929,7 @@ func (k *KeyFile) verify() error {
 func (k *KeyFile) Keys() ([]StoredKey, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.keysLocked()
-}
 
-func (k *KeyFile) keysLocked() ([]StoredKey, error) {
 	if err := k.usable(); err != nil {
 		return nil, err
 	}
@@ -941,13 +938,17 @@ func (k *KeyFile) keysLocked() ([]StoredKey, error) {
 			return nil, err
 		}
 	}
+	return k.copyKeys(), nil
+}
+
+func (k *KeyFile) copyKeys() []StoredKey {
 	out := make([]StoredKey, len(k.list.keys))
 	for i, s := range k.list.keys {
 		s.CredentialID = append([]byte(nil), s.CredentialID...)
 		s.PublicKey = append([]byte(nil), s.PublicKey...)
 		out[i] = s
 	}
-	return out, nil
+	return out
 }
 
 // head is what the head file says: the number of records and the digest of the
@@ -1269,9 +1270,6 @@ func (k *KeyFile) addKey(n NewKey, first bool) (StoredKey, error) {
 		(n.BackupState && !n.BackupEligible) || (n.Principal != "" && !record.ValidPrincipalID(n.Principal)) {
 		return StoredKey{}, errors.New("seatkeys: the credential is not one a record can hold")
 	}
-	if err := k.usable(); err != nil {
-		return StoredKey{}, err
-	}
 	if first || k.list.enrollment.Type != "" {
 		if err := k.enrollmentLocked(); err != nil {
 			return StoredKey{}, err
@@ -1279,6 +1277,8 @@ func (k *KeyFile) addKey(n NewKey, first bool) (StoredKey, error) {
 		if first && k.list.enrollment.Type != "" {
 			return StoredKey{}, ErrEnrolled
 		}
+	} else if err := k.usable(); err != nil {
+		return StoredKey{}, err
 	}
 	id := KeyDisplayID(n.CredentialID)
 	switch {
@@ -1358,7 +1358,14 @@ func (k *KeyFile) RevokeKeys(ids []string, at time.Time) error {
 // maxSpare is how many rejected pairings and counter records, together, the
 // file keeps room for; the rest of the record cap is for credentials and their
 // revocations, so that a revocation always has room.
-const maxSpare = MaxKeyRecords - 2*MaxKeys - 1
+const maxSpare = MaxKeyRecords - 2*MaxKeys
+
+func (l *keyList) spareLimit() int {
+	if l.enrollment.Type == keyEnrolled {
+		return maxSpare - 1
+	}
+	return maxSpare
+}
 
 // AppendRejected journals a pairing the owner rejected, with the credential's
 // display id and fingerprint words and no key. It refuses with [ErrKeysFull]
@@ -1373,7 +1380,7 @@ func (k *KeyFile) AppendRejected(r RejectedPairing) error {
 	if err := k.usable(); err != nil {
 		return err
 	}
-	if k.list.rejects+k.list.counters >= maxSpare {
+	if k.list.rejects+k.list.counters >= k.list.spareLimit() {
 		return ErrKeysFull
 	}
 	rec := k.stamp(keyRejected, r.At, r.ID, 0)
@@ -1407,7 +1414,7 @@ func (k *KeyFile) RaiseCounter(id string, counter uint32, at time.Time) error {
 		return ErrKeyUnknown
 	case k.list.keys[i].Revoked || counter <= k.list.keys[i].Counter:
 		return nil
-	case k.list.rejects+k.list.counters >= maxSpare || k.list.records >= MaxKeyRecords:
+	case k.list.rejects+k.list.counters >= k.list.spareLimit() || k.list.records >= MaxKeyRecords:
 		return ErrKeysFull
 	}
 	rec := k.stamp(keyCounter, at, id, 0)

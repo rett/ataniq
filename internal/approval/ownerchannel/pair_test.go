@@ -2,11 +2,7 @@ package ownerchannel
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	crand "crypto/rand"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,6 +19,7 @@ import (
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/approval/seatpair"
+	"ataniq/internal/approval/webauthntest"
 )
 
 // countingRand gives bytes that differ from call to call, so that two codes
@@ -42,28 +39,24 @@ var seatSrc = Source{Surface: SurfaceSeat, Session: "fedcba9876543210"}
 
 // phone is a credential the phone made: its id and its key, as the seat sends
 // them.
-type phone struct{ id, spki []byte }
+type phone struct{ id, spki, registration []byte }
 
 func newPhone(t testing.TB, n byte) phone {
 	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
+	a, err := webauthntest.New(kindRPID, kindOrigin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	spki, err := x509.MarshalPKIXPublicKey(&k.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := make([]byte, 32)
-	if _, err := crand.Read(id); err != nil {
-		t.Fatal(err)
-	}
-	id[0] = n
-	return phone{id: id, spki: spki}
+	a.CredentialID[0] = n
+	return phone{id: a.CredentialID, spki: a.SPKI(), registration: a.RegistrationAuthData()}
 }
 
 func (p phone) params(code string) ownerwire.SeatPairParams {
-	return ownerwire.SeatPairParams{Code: code, CredentialID: p.id, PublicKey: p.spki}
+	out := ownerwire.SeatPairParams{Code: code, CredentialID: p.id, PublicKey: p.spki}
+	if p.registration != nil {
+		out.AuthenticatorData, out.RPID = p.registration, kindRPID
+	}
+	return out
 }
 
 func (p phone) displayID() string {
@@ -233,7 +226,7 @@ func TestAPairingGoesFromTheCodeToAKeyOnTheList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := ownerwire.KeyItem{ID: ph.displayID(), Kind: seatpair.KindUnverified, PairedAt: record.FormatTime(start.Add(2 * time.Minute))}
+	want := ownerwire.KeyItem{ID: ph.displayID(), Kind: credkind.NameUnknown, PairedAt: record.FormatTime(start.Add(2 * time.Minute))}
 	if item != want {
 		t.Fatalf("the key is %+v, want %+v", item, want)
 	}
@@ -253,7 +246,7 @@ func TestAPairingGoesFromTheCodeToAKeyOnTheList(t *testing.T) {
 	// What the store holds is what the phone made, with the words of the desk.
 	stored, _ := keys.Keys()
 	if len(stored) != 1 || string(stored[0].CredentialID) != string(ph.id) || string(stored[0].PublicKey) != string(ph.spki) ||
-		stored[0].Words != got.Words[0]+" "+strings.Join(got.Words[1:], " ") || stored[0].Kind != "unverified" {
+		stored[0].Words != got.Words[0]+" "+strings.Join(got.Words[1:], " ") || stored[0].Kind != credkind.NameUnknown {
 		t.Fatalf("the store holds %+v", stored)
 	}
 	// The code is spent: it brings no second credential, and no second

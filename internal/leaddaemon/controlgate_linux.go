@@ -320,7 +320,7 @@ var _ gatehost.ControlPort = (*ControlCards)(nil)
 func NewControlCards(cfg ControlCardsConfig) (*ControlCards, error) {
 	switch {
 	case cfg.Journal == nil, cfg.Desk == nil, cfg.Auth == nil, cfg.Keys == nil, cfg.Pinned == nil, cfg.Leads == nil, cfg.Now == nil, cfg.Rand == nil:
-		return nil, errors.New("control cards: the desk, the authentication, the keys, the pin check, the leads, the clock and the random source are required")
+		return nil, errors.New("control cards: the journal, the desk, the authentication, the keys, the pin check, the leads, the clock and the random source are required")
 	case !cfg.Gate.Valid():
 		return nil, errors.New("control cards: the gate's values are not of their form")
 	case cfg.HomeName == "":

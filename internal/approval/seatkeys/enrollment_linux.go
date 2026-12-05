@@ -62,7 +62,7 @@ func (k *KeyFile) EnrollmentKeys() ([]StoredKey, error) {
 	if err := k.enrollmentLocked(); err != nil {
 		return nil, err
 	}
-	return k.keysLocked()
+	return k.copyKeys(), nil
 }
 
 func (k *KeyFile) enrollmentLocked() error {

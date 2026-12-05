@@ -221,7 +221,7 @@ func (s *Service) PairPresent(ctx context.Context, src Source, p ownerwire.SeatP
 // deciding keys, and the answer is its row. A credential the seat relayed the
 // registration of is stored with the kind credkind.Register gave it, the
 // AAGUID, the backup flags and its sign counter as the baseline of the highest
-// counter seen; one without is stored with the kind "unverified". The
+// counter seen. Missing registration is refused before first enrollment. The
 // params name the credential the owner compared by its pending id (the one
 // [Service.PairStatus] showed with the words), which is checked, under the
 // pairing's lock and in constant time, against the credential pending now: one

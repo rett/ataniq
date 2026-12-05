@@ -57,7 +57,7 @@ func goldenSequence(t *testing.T, path string) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	// 1. A legacy credential: kind unverified, no claims, no principal.
+	// 1. An unbound owner passkey with no model or backup claims.
 	one, err := k.AddKey(goldenKey(1))
 	step("add 1", err)
 	// 2. A credential with claims.

@@ -21,7 +21,8 @@ const (
 	// ControlDomain opens the bytes of a control challenge: the decision of
 	// the owner on a control card (a desk's window, its renewal, a start or
 	// an unlock), which is not a Qargi decision and not a login.
-	ControlDomain   = "ataniq.seat.control/1"
+	ControlDomain = "ataniq.seat.control/1"
+	// KeyRemoveDomain binds an owner assertion to removal of a passkey.
 	KeyRemoveDomain = "ataniq.seat.key-remove/1"
 )
 
@@ -100,6 +101,7 @@ func ControlChallenge(instance, cardID, cardSHA256, decision string, nonce []byt
 	return controlChallenge(ControlDomain, instance, cardID, cardSHA256, decision, nonce)
 }
 
+// KeyRemoveChallenge draws the key-removal domain challenge over the signed card.
 func KeyRemoveChallenge(instance, cardID, cardSHA256, decision string, nonce []byte) ([]byte, error) {
 	return controlChallenge(KeyRemoveDomain, instance, cardID, cardSHA256, decision, nonce)
 }

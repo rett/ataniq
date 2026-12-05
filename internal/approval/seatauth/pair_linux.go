@@ -218,8 +218,8 @@ func (a *Auth) PairPresent(_ context.Context, src ownerwire.Source, p ownerwire.
 // PairConfirm puts the pending credential on the list of keys and answers its
 // row: the credential the seat relayed the registration of is stored with the
 // kind credkind.Register gave it, the AAGUID, the backup flags and its sign
-// counter as the baseline of the highest counter seen; one without is stored
-// with the kind "unverified". pendingID is the pending id [Auth.PairStatus]
+// counter as the baseline of the highest counter seen. An incomplete registration
+// cannot claim first enrollment. pendingID is the pending id [Auth.PairStatus]
 // showed with the words, which is checked, under the pairing's lock and in
 // constant time, against the credential pending now: one that is not it is
 // [ErrPairingChanged] and nothing changes. It is [ErrNoPairing] when none waits
@@ -260,10 +260,11 @@ func (a *Auth) PairConfirm(pendingID string) (seatkeys.StoredKey, error) {
 	}
 	// The claim is the confirmed credential's: PairPresent kept it with the
 	// credential it made pending, and the pending id named that one.
-	if claim != nil && bytes.Equal(claim.CredentialID, cred.ID) {
-		key.Kind, key.AAGUID, key.Counter = claim.Kind, claim.AAGUID, claim.SignCount
-		key.BackupEligible, key.BackupState = claim.BackupEligible, claim.BackupState && claim.BackupEligible
+	if claim == nil || !bytes.Equal(claim.CredentialID, cred.ID) {
+		return seatkeys.StoredKey{}, ErrCredentialInvalid
 	}
+	key.Kind, key.AAGUID, key.Counter = claim.Kind, claim.AAGUID, claim.SignCount
+	key.BackupEligible, key.BackupState = claim.BackupEligible, claim.BackupState && claim.BackupEligible
 	stored, err := ks.AddFirstKey(key)
 	if err != nil {
 		a.noticeAbout(principal, "a pairing was confirmed and its credential could not be put on the list of keys; pair the phone again")

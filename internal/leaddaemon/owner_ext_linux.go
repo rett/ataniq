@@ -591,6 +591,10 @@ func (x *ownerExt) fail(err error) *clientapi.ErrorBody {
 		return &clientapi.ErrorBody{Code: ownerCodeUnavailable, Message: msgOwnerStopping}
 	case errors.Is(err, ownerchannel.ErrClosed), errors.Is(err, ownerchannel.ErrStopped):
 		return &clientapi.ErrorBody{Code: ownerCodeUnavailable, Message: msgOwnerStopped}
+	case errors.Is(err, ownerchannel.ErrOwnerRecovery):
+		return &clientapi.ErrorBody{Code: ownerwire.CodeOwnerRecovery, Message: "The owner must recover the gate."}
+	case errors.Is(err, ownerchannel.ErrEnrolled):
+		return &clientapi.ErrorBody{Code: AdminSeatConfirmNeeded, Message: "A paired owner passkey must confirm."}
 	case errors.Is(err, ownerchannel.ErrKeysUnavailable):
 		// The cause, which may name a path, is in the log and not in the
 		// answer.

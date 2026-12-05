@@ -71,6 +71,7 @@ phone and open **Desk** to see the desks and pending cards.
 | Window | Match the short code with the fixed row on your desk. Check the home, desk account, leads, launches, permitted operations and deadlines. A lead awaiting its first launch shows “no launch yet”. Approval opens that window on the requesting connection and lets it request the first start, which needs its own seat card. The seat on the authority host needs a release that reads this form. An older seat cannot display the card, so the window stays closed. |
 | Start | Compare the start request's own code. Check the lead and preceding launch, definition, provider, sandbox, egress, workspace and budget. Under the dev waiver, the card displays root's description of the trial. Approve only a trial you intend to start. Approval grants one start under that window, which the desk can confirm. |
 | Unlock | Check which desk was locked and why. Approval lifts that lock and restores its brake. |
+| Key removal | Check the passkey ID. Approving removal of the last paired owner key requires owner recovery. |
 | Renew | The seat can display and decide a replacement window for a specific epoch. The managed desk protocol has no renewal request yet. |
 
 For a desk request, approve only when both the code and the scope match
@@ -1252,7 +1253,7 @@ What the phone shows, by the code the seat's API answers:
 | "The card cannot be decided now. Look at it again." | `cannot_decide` | Already decided, void or in another state. | Reload the card. |
 | "The phone's answer was not accepted. If this repeats, check the seat at the desk." | `assertion_refused` | The assertion did not verify. | Check the origin on both hosts and the gate key the seat has pinned. |
 | "This phone's passkey is no longer paired. Use another paired key or owner recovery." | `key_revoked` | The key was revoked or is not on the list. Every session logged in with that passkey ends, on every tab and phone. | Use another live paired key or the owner’s recovery ceremony. |
-| "This project does not take decisions from this kind of passkey." | `kind_refused` | The `"kinds"` policy excludes the credential's claimed kind. | Change the policy or pair another credential. |
+| "This project does not take decisions from this kind of passkey." | `kind_refused` | The `"kinds"` policy excludes the credential's claimed kind. | Use a paired credential accepted by the policy. |
 | "Decision sent. Outcome unknown." | `outcome_unknown` | The answer was lost after the decision was sent. | Tap "Look again" and read the card; never retry blindly. |
 | "The session ended. Log in again." | `session_ended` | Idle 30 minutes, 12 hours, a seat restart, or a logout. | Log in. |
 | "This is too large to send." | `too_large` | The card or decision does not fit the gate's frame. | Decide at the desk. |
@@ -1298,7 +1299,8 @@ Root's `pair.code` and `pair.confirm` require a pristine list. After a
 successful pairing they answer `seat-confirm-needed`. A lost marker or list,
 a damaged list, an old list without enrollment evidence, or an enrollment
 without a usable owner key answers `owner-recovery-needed`. In this state
-card authority stops. Root retains stop-only break-glass. The owner must
+card authority stops. Root retains stop-only break-glass. The scratch owner channel reports the
+same recovery refusal for an unusable enrollment. The owner must
 recover the gate through the owner's ceremony.
 
 New credential records carry `class: owner`. The historical header permits a

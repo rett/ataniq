@@ -98,24 +98,19 @@ func TestTheKindIsRecordedAtPairing(t *testing.T) {
 	}
 }
 
-// A seat that relays no registration pairs a credential of the kind
-// "unverified", as before, and the status shows no claim.
-func TestAPairingWithoutTheRegistrationIsUnverified(t *testing.T) {
+// Missing registration cannot consume first enrollment.
+func TestEnrollmentNeedsRegistration(t *testing.T) {
 	e, keys := pairEnv(t)
-	e.pairedUp(newPhone(t, 1))
-	if st := e.status(); st.Kind != "" || st.AAGUID != "" || st.BackupEligible || st.BackupState {
-		t.Fatalf("a claim with no registration: %+v", st)
+	ph := newPhone(t, 1)
+	ph.registration = nil
+	e.pairedUp(ph)
+	if _, err := e.confirm(); !errors.Is(err, ErrCredentialInvalid) {
+		t.Fatalf("confirm: %v", err)
 	}
-	item, err := e.confirm()
-	if err != nil {
-		t.Fatal(err)
+	if stored, _ := keys.Keys(); len(stored) != 0 {
+		t.Fatal(stored)
 	}
-	if item.Kind != "unverified" || item.AAGUID != "" || item.BackupEligible {
-		t.Fatalf("%+v", item)
-	}
-	if stored, _ := keys.Keys(); stored[0].Kind != "unverified" || stored[0].Counter != 0 {
-		t.Fatalf("%+v", stored)
-	}
+	e.mustStart()
 }
 
 // A registration that does not hold is refused before the code is looked at:
@@ -187,7 +182,7 @@ func TestTheClaimEndsWithItsPairing(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.pairedUp(newPhone(t, 2))
-	if st := e.status(); st.Kind != "" || st.BackupEligible {
+	if st := e.status(); st.Kind != credkind.NameUnknown || st.BackupEligible {
 		t.Fatalf("after a rejection: %+v", st)
 	}
 
@@ -209,14 +204,14 @@ func TestTheClaimEndsWithItsPairing(t *testing.T) {
 	if _, err := e.present(r.Code, ph); err != nil {
 		t.Fatal(err)
 	}
-	if st := e.status(); st.Kind != "" {
+	if st := e.status(); st.Kind != credkind.NameUnknown {
 		t.Fatalf("after a replacement: %+v", st)
 	}
 	item, err := e.confirm()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if item.Kind != "unverified" || item.ID != ph.displayID() {
+	if item.Kind != credkind.NameUnknown || item.ID != ph.displayID() {
 		t.Fatalf("%+v", item)
 	}
 	if stored, _ := keys.Keys(); len(stored) != 1 || stored[0].AAGUID != ([16]byte{}) {

@@ -4,10 +4,6 @@ package leaddaemon
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
 	"errors"
 	"os"
 	"path/filepath"
@@ -265,6 +261,8 @@ func TestOwnerThePairingErrorsHaveFixedCodes(t *testing.T) {
 		text string
 	}{
 		{"keys unavailable", errors.Join(ownerchannel.ErrKeysUnavailable, errors.New("open /home/someone/secret/keys.log: denied")), "keys-unavailable", msgOwnerKeysUnavailable},
+		{"recovery", ownerchannel.ErrOwnerRecovery, "owner-recovery-needed", "The owner must recover the gate."},
+		{"enrolled", ownerchannel.ErrEnrolled, "seat-confirm-needed", "A paired owner passkey must confirm."},
 		{"keys full", ownerchannel.ErrKeysFull, "keys-full", msgOwnerKeysFull},
 		{"key unknown", ownerchannel.ErrKeyUnknown, "key-unknown", msgOwnerKeyUnknown},
 		{"key ambiguous", ownerchannel.ErrKeyAmbiguous, "key-ambiguous", msgOwnerKeyAmbiguous},
@@ -512,7 +510,7 @@ func realPairService(t *testing.T, state string, keys ownerchannel.KeyStore) *ow
 func realPairRig(t *testing.T, state string, keysPath string) (*ownerRig, *ownerchannel.Service) {
 	t.Helper()
 	var keys ownerchannel.KeyStore
-	if k, err := ownerjournal.OpenKeys(keysPath); err == nil {
+	if k, err := ownerjournal.OpenGateKeys(keysPath); err == nil {
 		keys = k
 	}
 	svc := realPairService(t, state, keys)
@@ -520,23 +518,6 @@ func realPairRig(t *testing.T, state string, keysPath string) (*ownerRig, *owner
 	r.oc.Build = func() (OwnerService, func() error, error) { return svc, svc.Close, nil }
 	r.run = r.e.startDaemon(r.config())
 	return r, svc
-}
-
-func newPhoneKey(t *testing.T) (id, spki []byte) {
-	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	spki, err = x509.MarshalPKIXPublicKey(&k.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id = make([]byte, 32)
-	if _, err := rand.Read(id); err != nil {
-		t.Fatal(err)
-	}
-	return id, spki
 }
 
 func privateState(t *testing.T) string {
@@ -552,10 +533,8 @@ func privateState(t *testing.T) string {
 // real list of keys in a file: the console starts a pairing and gets the code,
 // seat.pair is refused (no seat source), the credential is presented to the
 // service as the seat's call would, with its registration, the console reads
-// the eight words and the claimed kind, confirms, reads the list, revokes by a
-// prefix, and switches the phone off. The list, with the kind and the claims,
-// is still there after the daemon is started again on the same file. A second
-// pairing, without a registration, is of the kind unverified, and is rejected.
+// the eight words and the claimed kind, and confirms. Console re-pairing and
+// removal are refused, and the original credential survives a restart.
 func TestOwnerAPhoneIsPairedEndToEnd(t *testing.T) {
 	state := privateState(t)
 	keysPath := filepath.Join(state, ownerjournal.KeysFileName)
@@ -641,28 +620,8 @@ func TestOwnerAPhoneIsPairedEndToEnd(t *testing.T) {
 		t.Fatalf("%+v %v", keys, err)
 	}
 
-	// A second pairing, rejected.
-	id2, spki2 := newPhoneKey(t)
 	beat()
-	if err := c.Call(ownerCtx(t), ownerwire.OpPairStart, ownerwire.PairStartParams{}, &start); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.PairPresent(context.Background(), ownerchannel.Source{Surface: ownerchannel.SurfaceSeat, Session: ownerSession2},
-		ownerwire.SeatPairParams{Code: start.Code, CredentialID: id2, PublicKey: spki2}); err != nil {
-		t.Fatal(err)
-	}
-	beat()
-	// A fresh value: a decoder leaves a member the answer omits as it was.
-	st = ownerwire.PairStatus{}
-	if err := c.Call(ownerCtx(t), ownerwire.OpPairStatus, nil, &st); err != nil || st.Phase != ownerwire.PairPending || st.Kind != "" {
-		t.Fatalf("%+v %v", st, err)
-	}
-	if err := c.Call(ownerCtx(t), ownerwire.OpPairReject, ownerwire.PairPendingParams{PendingID: st.PendingID}, nil); err != nil {
-		t.Fatalf("pair-reject: %v", err)
-	}
-	if err := c.Call(ownerCtx(t), ownerwire.OpKeys, nil, &keys); err != nil || len(keys.Keys) != 1 {
-		t.Fatalf("%+v %v", keys, err)
-	}
+	wantOwnerCode(t, c.Call(ownerCtx(t), ownerwire.OpPairStart, ownerwire.PairStartParams{}, &start), "seat-confirm-needed")
 
 	// The daemon ends and starts again on the same file: the key is there, and
 	// the pairing that was not finished is not.
@@ -679,21 +638,15 @@ func TestOwnerAPhoneIsPairedEndToEnd(t *testing.T) {
 	if err := c2.Call(ownerCtx(t), ownerwire.OpPairStatus, nil, &st); err != nil || st.Phase != ownerwire.PairNone {
 		t.Fatalf("%+v %v", st, err)
 	}
-	// Revoke by a prefix (no presence needed), then phone off.
-	if err := c2.Call(ownerCtx(t), ownerwire.OpKeyRevoke, ownerwire.KeyRevokeParams{ID: key.ID[:5]}, &after); err != nil || !after.Keys[0].Revoked {
-		t.Fatalf("%+v %v", after, err)
-	}
-	wantOwnerCode(t, c2.Call(ownerCtx(t), ownerwire.OpKeyRevoke, ownerwire.KeyRevokeParams{ID: "0000"}, nil), "key-unknown")
-	if err := c2.Call(ownerCtx(t), ownerwire.OpKeysOff, nil, &after); err != nil || len(after.Keys) != 1 || !after.Keys[0].Revoked {
-		t.Fatalf("%+v %v", after, err)
-	}
+	wantOwnerCode(t, c2.Call(ownerCtx(t), ownerwire.OpKeyRevoke, ownerwire.KeyRevokeParams{ID: key.ID[:5]}, &after), "seat-confirm-needed")
+	wantOwnerCode(t, c2.Call(ownerCtx(t), ownerwire.OpKeysOff, nil, &after), "seat-confirm-needed")
 	if err := r2.run.stop(); err != nil {
 		t.Fatal(err)
 	}
-	// And revoked is revoked after another start.
+	// The refused operations leave the paired key intact across restart.
 	r3, _ := realPairRig(t, state, keysPath)
 	c3 := r3.dial()
-	if err := c3.Call(ownerCtx(t), ownerwire.OpKeys, nil, &after); err != nil || !after.Keys[0].Revoked {
+	if err := c3.Call(ownerCtx(t), ownerwire.OpKeys, nil, &after); err != nil || after.Keys[0].Revoked {
 		t.Fatalf("%+v %v", after, err)
 	}
 }
@@ -726,8 +679,8 @@ func TestOwnerADamagedListOfKeysRefusesTheOperations(t *testing.T) {
 		params any
 	}{"keys", ownerwire.OpKeys, nil}) {
 		err := c.Call(ownerCtx(t), w.op, w.params, nil)
-		ce := wantOwnerCode(t, err, "keys-unavailable")
-		if ce.Message != msgOwnerKeysUnavailable {
+		ce := wantOwnerCode(t, err, "owner-recovery-needed")
+		if ce.Message != "The owner must recover the gate." {
 			t.Errorf("%s: message %q", w.name, ce.Message)
 		}
 	}

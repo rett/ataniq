@@ -124,6 +124,15 @@ func OpenKeys(path string) (*KeyFile, error) {
 	return &KeyFile{f: f}, nil
 }
 
+// OpenGateKeys retains the recovery refusal if enrollment evidence is damaged.
+func OpenGateKeys(path string) (*KeyFile, error) {
+	f, err := seatkeys.OpenGateKeys(path)
+	if err != nil {
+		return nil, keysErr(err)
+	}
+	return &KeyFile{f: f}, nil
+}
+
 // VerifyKeys checks the list in the file at path read only: [seatkeys.VerifyKeys],
 // with its errors that are the journal's own matching the journal's names.
 func VerifyKeys(path string) (KeysSnapshot, error) {

@@ -405,7 +405,7 @@ func pairErrorsHoldNothing(t *testing.T) {
 	w = newWorld(t)
 	w.keys.failAdd = errors.New("the store is down")
 	code = w.start()
-	if _, err := w.present(seatSrc, ph.params(code, false)); err != nil {
+	if _, err := w.present(seatSrc, ph.params(code, true)); err != nil {
 		t.Fatal(err)
 	}
 	_, err = w.auth.PairConfirm(w.auth.PairStatus().PendingID)

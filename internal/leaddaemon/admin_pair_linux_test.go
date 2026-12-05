@@ -21,6 +21,7 @@ import (
 	"ataniq/internal/approval/seatauth"
 	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/approval/webauthntest"
+	"ataniq/internal/deskcontrol"
 	"ataniq/internal/peercred"
 )
 
@@ -343,6 +344,10 @@ func init() {
 				if code, word := adPairCode(t, s, false); word != AdminOwnerRecovery || code.Code != "" {
 					t.Fatalf("code %+v, word %s", code, word)
 				}
+				if word := adWord(adCall(t, s, AdminPairConfirm, AdminPendingParams{PendingID: "abcdabcdabcdabcd"}, &AdminPaired{})); word != AdminOwnerRecovery {
+					t.Fatalf("pair.confirm: %s", word)
+				}
+
 			})
 		}
 		t.Run("a list that cannot be read", func(t *testing.T) {
@@ -391,5 +396,23 @@ func TestFirstPairingConcurrentConfirm(t *testing.T) {
 	keys, err := w.keys.EnrollmentKeys()
 	if err != nil || len(keys) != 1 || !slices.Contains(got, "") || !slices.Contains(got, AdminSeatConfirmNeeded) {
 		t.Fatalf("confirms %v keys %v err %v", got, keys, err)
+	}
+}
+
+func TestRecoveryOnlyOpensStopBreakGlass(t *testing.T) {
+	r := newCGRig(t)
+	desk, connect := adPhaseDesk(t, r, []deskcontrol.Op{deskcontrol.OpStop, deskcontrol.OpSend})
+	cfg := adConfig(r, &adRec{})
+	cfg.Desk = desk
+	s := adNew(t, cfg)
+	conn := connect(cgOwner)
+	if err := r.keys.RevokeKeys([]string{r.cred}, cgStart); err != nil {
+		t.Fatal(err)
+	}
+	if _, word := adOpen(t, s, conn, []string{"send"}, 5, "", "tools"); word != AdminOwnerRecovery {
+		t.Fatalf("send: %s", word)
+	}
+	if _, word := adOpen(t, s, conn, []string{"stop"}, 5, "owner recovery", "tools"); word != "" {
+		t.Fatalf("stop: %s", word)
 	}
 }
