@@ -1094,6 +1094,8 @@ func (a *attempt) cleanup() {
 		var errs []error
 		if a.canary != nil {
 			if a.outsideEv == nil {
+				// RunOutside normally drains before we record the counts.
+				errs = append(errs, a.canary.Drain())
 				a.canaryEv = canaryEvidence(a.canary)
 			}
 			errs = append(errs, a.canary.Close())

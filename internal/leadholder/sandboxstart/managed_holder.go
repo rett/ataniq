@@ -69,7 +69,7 @@ type holderSeams struct {
 	// after the starter's reader started, with its done channel.
 	starterWatched func(done <-chan struct{})
 	// beforeWrite is called once by release, on the sequence's goroutine,
-	// after its last checks and before the release mark and write, with the
+	// after the peer checks and before the final canary drain, with the
 	// gate reader's done channel.
 	beforeWrite func(gateDone <-chan struct{})
 }
@@ -820,6 +820,11 @@ func (h *holder) release() error {
 	}
 	if h.cfg.seams.beforeWrite != nil {
 		h.cfg.seams.beforeWrite(h.gateDone)
+	}
+	// The probe reported before outside, but the release decision can wait.
+	// Check the same listeners once more at the write boundary.
+	if r := assert.CheckCanary(h.canary); r.Status != assert.StatusOK {
+		return refused(wire.StartOutsideFailed, "assertion 3 ("+r.ID+") before release: "+r.Detail)
 	}
 	h.releasing.Store(true)
 	if _, err := h.gate.Write(frame); err != nil {

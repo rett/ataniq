@@ -195,6 +195,20 @@ func TestManagedHolderStart(t *testing.T) {
 		r := newHRig(t)
 		r.released(r.run())
 	})
+	t.Run("CanaryHitBeforeWriteRefusesWithoutFrame", func(t *testing.T) {
+		r := newHRig(t)
+		r.hcfg.seams.beforeWrite = func(<-chan struct{}) {
+			if err := (assert.HostSystem{}).Dial("tcp", r.hh.canary[0].TCP, time.Second); err != nil {
+				t.Error(err)
+			}
+		}
+		_, err := r.run()
+		r.refusedWith(err, wire.StartOutsideFailed, true)
+		r.notReleased()
+		if r.rel.asks != 1 || len(r.frame) != 0 || !strings.Contains(err.Error(), "1 on loopback") {
+			t.Errorf("%d asks, frame %q, error %v", r.rel.asks, r.frame, err)
+		}
+	})
 	t.Run("ReleaseCarriesThisAttemptsBinding", func(t *testing.T) {
 		r := newHRig(t)
 		r.released(r.run())

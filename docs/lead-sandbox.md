@@ -991,10 +991,14 @@ What the checks do and do not show, from the package:
   and classifies the failure. The canary is a loopback TCP listener (a second on
   `::1` when the host has IPv6 loopback) and an abstract socket, which the holder
   owns and which count the connections they accept. After the probe's report the
-  holder settles the canary (one marker connection to each listener, so that
-  everything queued before it is counted) and reads the count. That count is the
+  holder drains each listener's accept queue until the kernel reports it empty.
+  Each accepted or aborted connection counts as a hit. Any hit fails assertion
+  3. An incomplete drain leaves a zero count not-checked. That count is the
   evidence independent of the probe's own judgement, and a timeout is weaker
-  evidence than a refusal and rests on it.
+  evidence than a refusal and rests on it. The managed holder checks the queues
+  again after the release decision, immediately before writing the release
+  frame. A hit or an incomplete check at that point refuses the start with
+  `outside-failed` and the gate receives no release frame.
 - **Assertion 5** accepts the sysctl reading 0 and nothing else when the profile
   names no seccomp filter, because a filter that something else loaded is not
   evidence that `TIOCSTI` is blocked. When a filter is named, the probe requires
