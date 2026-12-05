@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -85,6 +86,12 @@ func (c *refusalLine) report(out holderOut, reason wire.StartReason) {
 // The managed holder inherits the journal stream on stderr. Attempt the
 // optional line once, without waiting for socket space during teardown.
 func (out holderOut) tryDevJournalLine(line string) {
+	out.tryDevJournalText("the workload said: " + line)
+}
+
+// tryDevJournalText sends one optional "ataniq-holder: dev: " line the same
+// way: one non-blocking send, dropped on failure.
+func (out holderOut) tryDevJournalText(text string) {
 	f, ok := out.w.(*os.File)
 	if !ok {
 		return
@@ -93,7 +100,7 @@ func (out holderOut) tryDevJournalLine(line string) {
 	if err != nil {
 		return
 	}
-	msg := []byte("ataniq-holder: dev: the workload said: " + line + "\n")
+	msg := []byte("ataniq-holder: dev: " + text + "\n")
 	_ = raw.Control(func(fd uintptr) {
 		_ = unix.Sendmsg(int(fd), msg, nil, nil, unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL)
 	})
@@ -196,4 +203,95 @@ func devProbeReason(detail string) string {
 		return ": " + reason
 	}
 	return ""
+}
+
+// devRefusedAt journals the step and the error text of a refused managed
+// start, which the holder's words (the reason alone) leave out. The error is
+// the sequence's own text about names of the layout and of the inputs; it is
+// cut to printable ASCII, runs that look like an encoded value are dropped and
+// the line is at most devRefusedMax bytes.
+func devRefusedAt(out holderOut, err error) {
+	var me *sandboxstart.ManagedError
+	if !errors.As(err, &me) {
+		return
+	}
+	step := "?"
+	if slices.Contains(sandboxstart.StepNames(), me.Step) || validDevStep(me.Step) {
+		step = me.Step
+	}
+	text := ""
+	if me.Err != nil {
+		text = me.Err.Error()
+	}
+	out.tryDevJournalText(devRefusedLine(step, text))
+}
+
+// devRefusedMax bounds the text of the line after its prefix.
+const devRefusedMax = 240
+
+// validDevStep says a step name is one to 40 bytes of lower-case letters,
+// digits and hyphens.
+func validDevStep(s string) bool {
+	if len(s) < 1 || len(s) > 40 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// devRefusedLine writes the text of devRefusedAt.
+func devRefusedLine(step, text string) string {
+	text = strings.Map(func(r rune) rune {
+		if r < ' ' || r > '~' {
+			return ' '
+		}
+		return r
+	}, text)
+	text = devCutEncoded(text)
+	if len(text) > devRefusedMax {
+		text = text[:devRefusedMax]
+	}
+	return "refused at " + step + ": " + text
+}
+
+// devCutEncoded replaces every run of 32 or more hexadecimal digits or of 40
+// or more base64 characters with "<cut>".
+func devCutEncoded(s string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(s) {
+		j := i
+		for j < len(s) && isB64(s[j]) {
+			j++
+		}
+		run := s[i:j]
+		switch {
+		case len(run) >= 40, len(run) >= 32 && isHex(run):
+			b.WriteString("<cut>")
+		case j > i:
+			b.WriteString(run)
+		default:
+			b.WriteByte(s[i])
+			j = i + 1
+		}
+		i = j
+	}
+	return b.String()
+}
+
+func isB64(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '='
+}
+
+func isHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
 }
