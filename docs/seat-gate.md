@@ -1290,8 +1290,9 @@ trying again later`.
 ### First enrollment and owner recovery
 
 The first confirmed pairing spends bootstrap for the lifetime of the gate.
-The daemon syncs a private `keys.enrolled` marker in the gate state folder,
-then the matching `enrolled` record in `keys.log`, then the credential.
+The daemon syncs the `enrolled` record in `keys.log`, then the matching private
+`keys.enrolled` marker in the gate state folder, then the credential.
+An older daemon refuses the list as soon as it contains the enrollment record.
 Both copies identify the enrollment by its random 32-byte ID and time.
 Rejected presentations stay in the separate `pair-rejections.log` and its head.
 
@@ -1303,9 +1304,8 @@ card authority stops. Root retains stop-only break-glass. The scratch owner chan
 same recovery refusal for an unusable enrollment. The owner must
 recover the gate through the owner's ceremony.
 
-New credential records carry `class: owner`. The historical header permits a
-missing class only for an unbound credential of one of the three passkey
-kinds. Other class or kind combinations invalidate the list. Reading an old
+New credential records carry `class: owner`. A missing class is valid only in a list without an
+`enrolled` record, for an unbound credential of one of the three passkey kinds. Other class or kind combinations invalidate the list. Reading an old
 record does not create enrollment evidence.
 
 For each desk act, the seat sends the display ID of the credential from the

@@ -754,13 +754,24 @@ func TestAFullListTakesNoMoreAndLeavesTheCredentialPending(t *testing.T) {
 	for i := 0; i < ownerjournal.MaxKeys; i++ {
 		keys.seed(fmt.Sprintf("%016x", i), true)
 	}
-	if _, err := e.confirm(); !errors.Is(err, ErrEnrolled) {
+	if _, err := e.confirm(); !errors.Is(err, ErrOwnerRecovery) {
 		t.Fatalf("confirm: %v", err)
+	}
+	if err := e.reject(); !errors.Is(err, ErrOwnerRecovery) {
+		t.Fatalf("reject: %v", err)
 	}
 	if st := e.status(); st.Phase != ownerwire.PairPending {
 		t.Fatalf("status %+v", st)
 	}
-	// The owner can still reject it, and revoke.
+	// With a live owner on a full list the pending credential can still be rejected.
+	e, keys = pairEnv(t)
+	e.pairedUp(newPhone(t, 1))
+	for i := 0; i < ownerjournal.MaxKeys; i++ {
+		keys.seed(fmt.Sprintf("%016x", i), i != 0)
+	}
+	if _, err := e.confirm(); !errors.Is(err, ErrEnrolled) {
+		t.Fatalf("confirm with live owner: %v", err)
+	}
 	if err := e.reject(); err != nil {
 		t.Fatal(err)
 	}
@@ -1316,6 +1327,12 @@ func TestAListedCredentialIsRefusedWhenItIsPresented(t *testing.T) {
 			ph := newPhone(t, 1)
 			code := e.mustStart()
 			keys.seed(ph.displayID(), revoked)
+			wantKeys := 1
+			if revoked {
+				// Keep a live owner while checking a duplicate revoked credential.
+				wantKeys++
+				keys.seed("0000000000000001", false)
+			}
 			if _, err := e.present(code, ph); !errors.Is(err, ErrCredentialInvalid) {
 				t.Fatalf("a listed credential: %v, want %v", err, ErrCredentialInvalid)
 			}
@@ -1329,7 +1346,7 @@ func TestAListedCredentialIsRefusedWhenItIsPresented(t *testing.T) {
 			if _, err := e.confirm(); !errors.Is(err, ErrEnrolled) {
 				t.Fatalf("a confirm: %v", err)
 			}
-			if len(keys.keys) != 1 || len(keys.rejected) != 0 {
+			if len(keys.keys) != wantKeys || len(keys.rejected) != 0 {
 				t.Fatalf("the list changed: %d keys, %d rejected", len(keys.keys), len(keys.rejected))
 			}
 			// Enrollment is spent.
@@ -1408,5 +1425,37 @@ func TestABurntCodeReadsExpiredAtTheTimeItWasBurntAndTheDeskIsTold(t *testing.T)
 	e.mustStart()
 	if st := e.status(); st.Phase != ownerwire.PairWaiting {
 		t.Fatalf("%+v", st)
+	}
+}
+
+func TestScratchKeyMutationsReportRecovery(t *testing.T) {
+	for _, name := range []string{"all revoked", "missing marker"} {
+		t.Run(name, func(t *testing.T) {
+			e, keys, dir := enrolledEnv(t)
+			ctx := context.Background()
+			view, err := e.svc.Keys(ctx)
+			if err != nil || len(view.Keys) != 1 {
+				t.Fatalf("keys %+v, %v", view, err)
+			}
+			id := view.Keys[0].ID
+			if name == "all revoked" {
+				err = keys.RevokeKeys([]string{id}, start)
+			} else {
+				err = os.Remove(filepath.Join(dir, "keys.enrolled"))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.svc.KeysOff(ctx, src); !errors.Is(err, ErrOwnerRecovery) {
+				t.Errorf("keys-off: %v", err)
+			}
+			if _, err := e.svc.KeyRevoke(ctx, src, ownerwire.KeyRevokeParams{ID: id}); !errors.Is(err, ErrOwnerRecovery) {
+				t.Errorf("key-revoke: %v", err)
+			}
+			after, err := e.svc.Keys(ctx)
+			if err != nil || len(after.Keys) != 1 || after.Keys[0].ID != id || after.Keys[0].Revoked != (name == "all revoked") {
+				t.Fatalf("historical list %+v, %v", after, err)
+			}
+		})
 	}
 }

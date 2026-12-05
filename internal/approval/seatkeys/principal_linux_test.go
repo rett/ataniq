@@ -90,7 +90,8 @@ func TestAKeyOfAPrincipalThatIsNotOneAWritesNothing(t *testing.T) {
 func TestAPrincipalOnAnyRecordButAnAddIsDamage(t *testing.T) {
 	n := aKey(1)
 	id := KeyDisplayID(n.CredentialID)
-	add := keyRecord{Seq: 1, Type: keyAdded, At: "2026-11-20T14:00:00Z", ID: id, Kind: "passkey", CredentialID: n.CredentialID, PublicKey: n.PublicKey, Words: keyWords, Principal: "desk-one"}
+	owner := ClassOwner
+	add := keyRecord{Class: &owner, Seq: 1, Type: keyAdded, At: "2026-11-20T14:00:00Z", ID: id, Kind: "passkey", CredentialID: n.CredentialID, PublicKey: n.PublicKey, Words: keyWords, Principal: "desk-one"}
 	for name, recs := range map[string][]keyRecord{
 		"a bad principal on an add":  {func() keyRecord { r := add; r.Principal = "Desk One"; return r }()},
 		"a principal on a revoke":    {add, {Seq: 2, Type: keyRevoked, At: "2026-11-20T15:00:00Z", ID: id, Principal: "desk-one"}},
@@ -98,22 +99,15 @@ func TestAPrincipalOnAnyRecordButAnAddIsDamage(t *testing.T) {
 		"a principal on a rejection": {{Seq: 1, Type: keyRejected, At: "2026-11-20T14:00:00Z", ID: id, Words: keyWords, Principal: "desk-one"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			path := newKeyPath(t)
-			data := []byte(keysHeader + "\n")
-			prev := sha256Of([]byte(keysHeader))
-			for _, r := range recs {
-				line, sum, err := encodeKeyRecord(prev, r)
-				if err != nil {
-					t.Fatal(err)
-				}
-				data, prev = append(data, line...), sum
+			// Show that changing only the principal makes the chain valid.
+			valid := append([]keyRecord(nil), recs...)
+			last := &valid[len(valid)-1]
+			last.Principal = ""
+			if last.Type == keyAdded {
+				last.Principal = "desk-one"
 			}
-			if err := os.WriteFile(path, data, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(headPathOf(path), []byte(fmt.Sprintf("%s %d %s\n", keysHeadHeader, len(recs), hex.EncodeToString(prev[:]))), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			mustClose2(t, mustOpenKeys(t, writePrincipalRecords(t, valid)))
+			path := writePrincipalRecords(t, recs)
 			k, err := OpenKeys(path)
 			if err == nil {
 				k.Close()
@@ -124,4 +118,25 @@ func TestAPrincipalOnAnyRecordButAnAddIsDamage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func writePrincipalRecords(t *testing.T, recs []keyRecord) string {
+	t.Helper()
+	path := newKeyPath(t)
+	data := []byte(keysHeader + "\n")
+	prev := sha256Of([]byte(keysHeader))
+	for _, r := range recs {
+		line, sum, err := encodeKeyRecord(prev, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, prev = append(data, line...), sum
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(headPathOf(path), []byte(fmt.Sprintf("%s %d %s\n", keysHeadHeader, len(recs), hex.EncodeToString(prev[:]))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

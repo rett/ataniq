@@ -3,12 +3,15 @@ package ownerchannel
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
 	"ataniq/internal/approval/door"
 	"ataniq/internal/approval/ownerjournal"
+	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 )
 
@@ -446,5 +449,34 @@ func TestAFeatureNameOutsideTheGrammarIsRefusedBeforeResolve(t *testing.T) {
 	}
 	if replies := e.mail.repliesFor(req.RequestID); len(replies) != 1 || replies[0].Code != record.CodeFeatureName {
 		t.Errorf("the lead was told %+v", replies)
+	}
+}
+
+func TestRecoveryDuringVerificationRefusesPublication(t *testing.T) {
+	e, _, dir := enrolledEnv(t)
+	e.at["verified"] = func() {
+		if err := os.Remove(filepath.Join(dir, "keys.enrolled")); err != nil {
+			t.Fatal(err)
+		}
+		delete(e.at, "verified")
+	}
+	st := e.submit("feature-a")
+	if st.State != RequestRefused || st.Code != ownerwire.CodeOwnerRecovery || st.PendingID != "" {
+		t.Fatalf("status %+v", st)
+	}
+	if entries, err := e.door.List(context.Background()); err != nil || len(entries) != 0 {
+		t.Fatalf("pending %+v, %v", entries, err)
+	}
+	if n := e.merger.pinCount(); n != 0 {
+		t.Fatalf("%d pins remain", n)
+	}
+	if counts := e.entries(ownerjournal.KindCount); len(counts) != 1 || counts[0].PendingID != "" {
+		t.Fatalf("count %+v", counts)
+	}
+	if replies := e.mail.repliesFor(st.RequestID); len(replies) != 1 || replies[0].Code != st.Code {
+		t.Fatalf("replies %+v", replies)
+	}
+	if again := e.submit("feature-a"); again.Code != st.Code {
+		t.Fatalf("new admission %+v", again)
 	}
 }

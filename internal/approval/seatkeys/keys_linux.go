@@ -758,6 +758,9 @@ func (l *keyList) apply(r *keyRecord, seq int64) error {
 	}
 	switch r.Type {
 	case keyAdded:
+		if l.enrollment.Type == keyEnrolled && r.Class == nil {
+			return keysDamaged("record %d lacks its owner class", seq)
+		}
 		aaguid, aaguidOK := parseAAGUID(r.AAGUID)
 		if len(r.CredentialID) < MinCredentialIDLen || len(r.CredentialID) > MaxCredentialIDLen ||
 			len(r.PublicKey) < 1 || len(r.PublicKey) > maxPublicKeyLen ||
@@ -1160,6 +1163,7 @@ func encodeKeyRecord(prev [sha256.Size]byte, r keyRecord) ([]byte, [sha256.Size]
 // appendHook, when set, is called by write at two points of an append: with
 // "record-synced" once the records are on the disk and the head still counts the
 // earlier number, and with "head-synced" once the head is written and synced.
+// First enrollment also calls it after the marker is synced.
 // Only a test sets it, to look at the files at those points.
 var appendHook func(point string)
 
@@ -1301,11 +1305,15 @@ func (k *KeyFile) addKey(n NewKey, first bool) (StoredKey, error) {
 		}
 		enrolled := k.stamp(keyEnrolled, n.PairedAt, "", 0)
 		enrolled.EnrollmentID = hex.EncodeToString(id[:])
+		// Spend bootstrap in the list first. Older daemons read only the list.
+		if err := k.commit([]keyRecord{enrolled}); err != nil {
+			return StoredKey{}, err
+		}
 		if err := k.writeMarker(enrolled); err != nil {
 			return StoredKey{}, err
 		}
-		if err := k.commit([]keyRecord{enrolled}); err != nil {
-			return StoredKey{}, err
+		if appendHook != nil {
+			appendHook("marker-synced")
 		}
 		r.Seq++
 	}

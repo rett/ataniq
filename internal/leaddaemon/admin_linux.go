@@ -75,6 +75,8 @@ type AdminConfig struct {
 	// writes, read here for the rule of the first credential.
 	Pairing AdminPairing
 	Keys    seatauth.KeyStore
+	// authority serializes privileged desk effects with signed key removal.
+	authority sync.Locker
 	// Journal writes a break-glass record durably; the composition passes
 	// (*controljournal.Journal).Event. It is called with the desk's mutex
 	// held and must not call into the desk.
@@ -122,7 +124,7 @@ const (
 // a list of desks that is not 1 to 8 desks of the seat's grammar, none twice.
 func NewAdmin(cfg AdminConfig) (*Admin, error) {
 	switch {
-	case cfg.Desk == nil, cfg.Targets == nil, cfg.Pairing == nil, cfg.Keys == nil, cfg.Journal == nil,
+	case cfg.Desk == nil, cfg.Targets == nil, cfg.Pairing == nil, cfg.Keys == nil, cfg.authority == nil, cfg.Journal == nil,
 		cfg.SeatUp == nil, cfg.Notice == nil, cfg.Now == nil:
 		return nil, errors.New("admin: a required field is missing")
 	case len(cfg.Desks) < 1 || len(cfg.Desks) > ownerwire.MaxControlDesks:
@@ -373,9 +375,6 @@ func (s *Admin) open(p AdminOpenParams) (AdminOpened, error) {
 	if err != nil {
 		return AdminOpened{}, err
 	}
-	if _, err := s.cfg.Keys.EnrollmentKeys(); err != nil && !slices.Equal(ops, []deskcontrol.Op{deskcontrol.OpStop}) {
-		return AdminOpened{}, refuse(AdminOwnerRecovery)
-	}
 	if !validShortConn(p.Conn) || len(p.Targets) == 0 || len(p.Targets) > controlcard.MaxTargets {
 		return AdminOpened{}, refuse(AdminMalformed)
 	}
@@ -407,6 +406,13 @@ func (s *Admin) open(p AdminOpenParams) (AdminOpened, error) {
 	req := deskcontrol.BreakGlassRequest{
 		Principal: conn.Principal, ConnHash: conn.ConnHash, Targets: targets, Ops: ops,
 		Duration: time.Duration(p.Minutes) * time.Minute,
+	}
+	if !slices.Equal(ops, []deskcontrol.Op{deskcontrol.OpStop}) {
+		s.cfg.authority.Lock()
+		defer s.cfg.authority.Unlock()
+		if _, err := s.cfg.Keys.EnrollmentKeys(); err != nil {
+			return AdminOpened{}, refuse(AdminOwnerRecovery)
+		}
 	}
 	w, err := s.cfg.Desk.BreakGlass(req, func(w deskcontrol.Window) error {
 		rec := controljournal.Record{
@@ -490,9 +496,6 @@ func breakGlassRefusal(err error) error {
 // desk is desk.unlock and desk.brake-off. An unlock raises what a desk may
 // do, so the seat is told; a brake-off only lowers it.
 func (s *Admin) desk(op AdminOp, p AdminDeskParams) (AdminEmpty, error) {
-	if _, err := s.cfg.Keys.EnrollmentKeys(); err != nil {
-		return AdminEmpty{}, refuse(AdminOwnerRecovery)
-	}
 	var principal deskcontrol.Principal
 	found := false
 	for _, d := range s.cfg.Desks {
@@ -502,6 +505,11 @@ func (s *Admin) desk(op AdminOp, p AdminDeskParams) (AdminEmpty, error) {
 	}
 	if !found {
 		return AdminEmpty{}, refuse(AdminDeskUnknown)
+	}
+	s.cfg.authority.Lock()
+	defer s.cfg.authority.Unlock()
+	if _, err := s.cfg.Keys.EnrollmentKeys(); err != nil {
+		return AdminEmpty{}, refuse(AdminOwnerRecovery)
 	}
 	if op == AdminDeskBrakeOff {
 		if err := s.cfg.Desk.BrakeOff(principal); err != nil {

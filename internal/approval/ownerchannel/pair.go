@@ -77,18 +77,14 @@ func (s *Service) keyStore() (KeyStore, error) {
 // error is wrapped so that the log has it and the wire does not.
 func keysErr(err error) error { return mapAuth(seatauth.KeysErr(err)) }
 
-// usableKeys returns the list and its keys, or the error that says it cannot
-// be used. Reading the list is the check that it can be.
-func (s *Service) usableKeys() (KeyStore, []ownerjournal.StoredKey, error) {
+// enrollmentKeys is the authority view used by key mutation requests.
+func (s *Service) enrollmentKeys() ([]ownerjournal.StoredKey, error) {
 	ks, err := s.keyStore()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	keys, err := ks.Keys()
-	if err != nil {
-		return nil, nil, keysErr(err)
-	}
-	return ks, keys, nil
+	keys, err := ks.EnrollmentKeys()
+	return keys, keysErr(err)
 }
 
 func keyItem(k ownerjournal.StoredKey) ownerwire.KeyItem {
@@ -294,9 +290,13 @@ func (s *Service) Keys(ctx context.Context) (ownerwire.KeysView, error) {
 	defer done()
 	s.pmu.Lock()
 	defer s.pmu.Unlock()
-	_, keys, err := s.usableKeys()
+	ks, err := s.keyStore()
 	if err != nil {
 		return ownerwire.KeysView{}, err
+	}
+	keys, err := ks.Keys()
+	if err != nil {
+		return ownerwire.KeysView{}, keysErr(err)
 	}
 	return keysView(keys), nil
 }
@@ -325,7 +325,7 @@ func (s *Service) KeyRevoke(ctx context.Context, src Source, p ownerwire.KeyRevo
 	if _, err := ownerwire.EncodeKeyRevokeParams(p); err != nil {
 		return ownerwire.KeysView{}, refuse(record.CodeRecordInvalid, "the parameters are not valid for this operation")
 	}
-	_, keys, err := s.usableKeys()
+	keys, err := s.enrollmentKeys()
 	if err != nil {
 		return ownerwire.KeysView{}, err
 	}
@@ -360,7 +360,7 @@ func (s *Service) KeysOff(ctx context.Context, src Source) (ownerwire.KeysView, 
 	if err := s.pairGate(src, now, false); err != nil {
 		return ownerwire.KeysView{}, err
 	}
-	_, keys, err := s.usableKeys()
+	keys, err := s.enrollmentKeys()
 	if err != nil {
 		return ownerwire.KeysView{}, err
 	}

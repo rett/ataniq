@@ -1319,24 +1319,131 @@ func TestALeftoverTemporaryHeadIsTakenOver(t *testing.T) {
 	}
 }
 
+// The strict decoder before enrollment knew these record fields.
+type previousKeyRecord struct {
+	Seq            int64  `json:"seq"`
+	Type           string `json:"type"`
+	At             string `json:"at"`
+	ID             string `json:"id"`
+	Kind           string `json:"kind,omitempty"`
+	CredentialID   []byte `json:"credential_id,omitempty"`
+	PublicKey      []byte `json:"public_key,omitempty"`
+	Words          string `json:"words,omitempty"`
+	AAGUID         string `json:"aaguid,omitempty"`
+	BackupEligible bool   `json:"backup_eligible,omitempty"`
+	BackupState    bool   `json:"backup_state,omitempty"`
+	Counter        int64  `json:"counter,omitempty"`
+	Principal      string `json:"principal,omitempty"`
+}
+
 func TestInterruptedEnrollmentNeedsRecovery(t *testing.T) {
-	for _, withRecord := range []bool{false, true} {
-		path := newKeyPath(t)
-		k := mustOpenKeys(t, path)
-		r := k.stamp(keyEnrolled, base, "", 0)
-		r.EnrollmentID = strings.Repeat("ab", 32)
-		if err := k.writeMarker(r); err != nil {
-			t.Fatal(err)
+	path := newKeyPath(t)
+	k := mustOpenKeys(t, path)
+	marker := filepath.Join(filepath.Dir(path), EnrollmentMarker)
+	var points []string
+	appendHook = func(point string) {
+		if point != "marker-synced" && point != "head-synced" {
+			return
 		}
-		if withRecord {
-			if err := k.commit([]keyRecord{r}); err != nil {
+		log := fileBytes(t, path)
+		lines := logLines(t, log)
+		if len(lines) != 2 {
+			return
+		} // Only the enrollment has committed.
+		points = append(points, point)
+		crashed := listFrom(t, log, fileBytes(t, headPathOf(path)))
+		data, err := os.ReadFile(marker)
+		if point == "head-synced" {
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("marker before list commit: %v", err)
+			}
+		} else {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(filepath.Dir(crashed), EnrollmentMarker), data, 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
-		mustClose2(t, k)
-		k = mustOpenKeys(t, path)
-		if _, err := k.AddFirstKey(aClaimedKey(1, 0)); !errors.Is(err, ErrOwnerRecovery) {
-			t.Fatalf("interrupted, record %t: %v", withRecord, err)
+		checkInterruptedEnrollment(t, crashed)
+		_, raw, ok := bytes.Cut(lines[1], []byte(" "))
+		if !ok || !bytes.Contains(raw, []byte(`"enrollment_id"`)) {
+			t.Fatalf("missing enrollment in %s", raw)
+		}
+		if err := keyReader.Unmarshal(raw, "record", &previousKeyRecord{}); err == nil {
+			t.Fatalf("previous reader accepted %s at %s", raw, point)
+		}
+	}
+	defer func() { appendHook = nil }()
+	if _, err := k.AddFirstKey(aClaimedKey(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(points, ",") != "head-synced,marker-synced" {
+		t.Fatalf("crash points %v", points)
+	}
+
+	// A marker beside a pristine list still requires recovery in this reader.
+	empty := newKeyPath(t)
+	mustClose2(t, mustOpenKeys(t, empty))
+	if err := os.WriteFile(filepath.Join(filepath.Dir(empty), EnrollmentMarker), fileBytes(t, marker), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkInterruptedEnrollment(t, empty)
+}
+
+func checkInterruptedEnrollment(t *testing.T, path string) {
+	t.Helper()
+	k := mustOpenKeys(t, path)
+	if _, err := k.EnrollmentKeys(); !errors.Is(err, ErrOwnerRecovery) {
+		t.Fatalf("interrupted enrollment: %v", err)
+	}
+	if _, err := k.AddFirstKey(aClaimedKey(1, 0)); !errors.Is(err, ErrOwnerRecovery) {
+		t.Fatalf("pair after interruption: %v", err)
+	}
+}
+
+func TestReplayClasslessKeyAfterEnrollmentIsDamage(t *testing.T) {
+	path := newKeyPath(t)
+	k := mustOpenKeys(t, path)
+	if _, err := k.AddFirstKey(aKey(1)); err != nil {
+		t.Fatal(err)
+	}
+	mustClose2(t, k)
+	lines := logLines(t, fileBytes(t, path))
+	_, raw, _ := bytes.Cut(lines[2], []byte(" "))
+	var added keyRecord
+	if err := keyReader.Unmarshal(raw, "record", &added); err != nil {
+		t.Fatal(err)
+	}
+	added.Class = nil
+	for _, enrolled := range []bool{false, true} {
+		// Rebuild both the chain and head so replay reaches the credential.
+		prefix := lines[0]
+		prev := sha256Of([]byte(keysHeader))
+		added.Seq = 1
+		if enrolled {
+			prefix = bytes.Join(lines[:2], nil)
+			digest, _, _ := bytes.Cut(lines[1], []byte(" "))
+			if _, err := hex.Decode(prev[:], digest); err != nil {
+				t.Fatal(err)
+			}
+			added.Seq = 2
+		}
+		line, sum, err := encodeKeyRecord(prev, added)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copyPath := listFrom(t, bytes.Join([][]byte{prefix, line}, nil), []byte(fmt.Sprintf("%s %d %x\n", keysHeadHeader, added.Seq, sum)))
+		if enrolled {
+			marker := fileBytes(t, filepath.Join(filepath.Dir(path), EnrollmentMarker))
+			if err := os.WriteFile(filepath.Join(filepath.Dir(copyPath), EnrollmentMarker), marker, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := OpenKeys(copyPath); !errors.Is(err, ErrDamaged) {
+				t.Fatalf("classless key after enrollment: %v", err)
+			}
+		} else if keys := mustKeys(t, mustOpenKeys(t, copyPath)); len(keys) != 1 || keys[0].Class != ClassOwner {
+			t.Fatalf("legacy credential: %+v", keys)
 		}
 	}
 }

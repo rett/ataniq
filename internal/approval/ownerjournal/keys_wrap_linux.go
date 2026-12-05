@@ -14,9 +14,11 @@ import (
 // only calls seatkeys. There is no rule of the list here, and no second copy of
 // one.
 
-// The five errors that name a fact of the list are seatkeys's own values, so
+// The errors that name a fact of the list are seatkeys's own values, so
 // errors.Is finds them under either name.
 var (
+	ErrOwnerRecovery = seatkeys.ErrOwnerRecovery
+	ErrEnrolled      = seatkeys.ErrEnrolled
 	// ErrKeysFull is [seatkeys.ErrKeysFull].
 	ErrKeysFull = seatkeys.ErrKeysFull
 	// ErrKeyExists is [seatkeys.ErrKeyExists].
@@ -61,7 +63,7 @@ const (
 )
 
 // storeSentinels pairs each error of seatkeys that this package's store has a
-// name for with that name. The five that name a fact of the list are the same
+// name for with that name. The errors that name a fact of the list are the same
 // values here and there and need no pair.
 var storeSentinels = []struct{ keys, journal error }{
 	{seatkeys.ErrLocked, ErrLocked},
