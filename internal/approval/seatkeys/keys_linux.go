@@ -1315,7 +1315,7 @@ func (k *KeyFile) addKey(n NewKey, first bool) (StoredKey, error) {
 			return StoredKey{}, err
 		}
 		if err := k.writeMarker(enrolled); err != nil {
-			return StoredKey{}, err
+			return StoredKey{}, errors.Join(ErrOwnerRecovery, err)
 		}
 		if appendHook != nil {
 			appendHook("marker-synced")

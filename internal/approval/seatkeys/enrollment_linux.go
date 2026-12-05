@@ -49,9 +49,8 @@ func (k *KeyFile) writeMarker(r keyRecord) error {
 	}
 	if err != nil {
 		k.broken = true
-		return errors.Join(ErrOwnerRecovery, err)
 	}
-	return nil
+	return err
 }
 
 // EnrollmentKeys returns the credentials for authentication. An empty result

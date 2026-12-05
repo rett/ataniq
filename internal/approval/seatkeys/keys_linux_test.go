@@ -1402,6 +1402,35 @@ func checkInterruptedEnrollment(t *testing.T, path string) {
 	}
 }
 
+func TestMarkerCreationFailureNeedsOwnerRecovery(t *testing.T) {
+	path := newKeyPath(t)
+	k := mustOpenKeys(t, path)
+	marker := filepath.Join(filepath.Dir(path), EnrollmentMarker)
+	// Occupy the marker name after the enrollment record and head are synced.
+	appendHook = func(point string) {
+		if point == "head-synced" {
+			if err := os.Mkdir(marker, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	defer func() { appendHook = nil }()
+	if _, err := k.AddFirstKey(aClaimedKey(1, 0)); !errors.Is(err, ErrOwnerRecovery) || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("marker creation: %v, want owner recovery and file exists", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.EnrollmentKeys(); !errors.Is(err, ErrOwnerRecovery) {
+		t.Fatalf("next read: %v", err)
+	}
+	if keys := mustKeys(t, k); len(keys) != 0 {
+		t.Fatalf("credential added after marker failure: %+v", keys)
+	}
+	mustClose2(t, k)
+	checkInterruptedEnrollment(t, path)
+}
+
 func TestReplayClasslessKeyAfterEnrollmentIsDamage(t *testing.T) {
 	path := newKeyPath(t)
 	k := mustOpenKeys(t, path)
