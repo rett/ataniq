@@ -137,7 +137,11 @@ func TestOwnerChannelTagManagedListeners(t *testing.T) {
 		if _, ok := AdminOpKind("devlaunch.request-start"); ok {
 			t.Fatal("the admin socket still accepts a root start request")
 		}
-		if want := managedAdminOps; !slices.Equal(sorted(listed), sorted(want)) {
+		want := managedAdminOps
+		if hostlayout.Mode == "devlaunch" {
+			want = append(slices.Clone(want), "devlaunch.define")
+		}
+		if !slices.Equal(sorted(listed), sorted(want)) {
 			t.Fatalf("the admin socket's kinds are %v, want %v (layout %s)", listed, want, hostlayout.Mode)
 		}
 		r := newMRRig(t)
@@ -148,7 +152,7 @@ func TestOwnerChannelTagManagedListeners(t *testing.T) {
 			t.Fatal("the composition serves no admin socket")
 		}
 		word := adRefusedWord(t)
-		for _, op := range managedAdminOps {
+		for _, op := range want {
 			kind, _ := AdminOpKind(AdminOp(op))
 			k, body, ok := adRaw(t, m.admin, adFrame(kind, `{"unknown":1}`))
 			if !ok || k == AdminKindRefused && word(k, body, ok) == AdminUnknownOp {

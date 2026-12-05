@@ -36,6 +36,7 @@ import (
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
+	"ataniq/internal/managedprovision"
 	"ataniq/internal/peercred"
 	"ataniq/internal/pidfd"
 	"ataniq/internal/seatgate"
@@ -160,6 +161,8 @@ type ManagedConfig struct {
 	// planner over the registry, the home client, the directory and root's
 	// files in this folder (managed_plan_linux.go); empty, a test wants none.
 	SandboxInputs string
+	// inputsRule replaces root ownership only in tests over a private tree.
+	inputsRule *managedprovision.Rule
 	// Drive and Plan replace the composed drive and the SandboxInputs planner
 	// in tests. Only the composed drive provides launch secrets for views.
 	Drive func(ctx context.Context, g StartGrant, rechecks StartRechecks) error
@@ -858,7 +861,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		rootRecheck: m.cfg.RootRecheck, ctx: ctx, logf: m.logf}
 	planner := managedPlanner{plan: m.cfg.Plan}
 	if planner.plan == nil && m.cfg.SandboxInputs != "" {
-		source := newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, rootInputsReader(m.cfg.SandboxInputs), m.cfg.Instance.Authority, m.logf)
+		source := newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, m.cfg.readInputs, m.cfg.Instance.Authority, m.logf)
 		planner.plan, planner.boundFacts = source.plan, source.boundFacts
 	}
 	if d := m.drive; d != nil {
@@ -953,7 +956,8 @@ func (m *managedDaemon) compose(ctx context.Context) {
 					m.logf("home: owner notices are not queued for the seat: %s", SafeText(err.Error()))
 				}
 				m.admin, err = NewAdmin(AdminConfig{
-					Desk: desk, Desks: desks, Targets: m.targetsOf, Pairing: trust.auth, Keys: trust.keys,
+					devAdminConfig: m.devAdminConfig(),
+					Desk:           desk, Desks: desks, Targets: m.targetsOf, Pairing: trust.auth, Keys: trust.keys,
 					Journal: journal.Event, SeatUp: cards.Reachable, Notice: cards.QueueNotice,
 					Peer: m.cfg.AdminPeer, Greet: m.cfg.AdminGreet, Now: m.Clock.Now, Log: m.logf,
 				})

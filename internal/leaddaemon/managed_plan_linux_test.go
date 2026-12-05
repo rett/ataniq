@@ -65,7 +65,7 @@ func mpEntryOf(project string, gen uint64, in *leadregistry.Intent) leadregistry
 	if err != nil {
 		panic(err)
 	}
-	return leadregistry.Entry{Role: role, Intent: in, Assignment: &leadregistry.Assignment{Head: assignment.Head{
+	return leadregistry.Entry{Role: role, Requested: mrProfile(), Intent: in, Assignment: &leadregistry.Assignment{Head: assignment.Head{
 		BindingID: "bd-" + project, Generation: gen, Phase: assignment.PhaseConfirmed, Revision: 1,
 		Key: assignment.Key{Home: mpAuthority, Project: project, Role: "lead"}}}}
 }
@@ -293,7 +293,7 @@ func TestManagedPlan(t *testing.T) {
 				Head:          controlcard.Head{Generation: "4", BindingID: "bd-tools"},
 				Role:          "tools/lead",
 				Supersedes:    c.sup,
-				ProfileDigest: mpProfile,
+				ProfileDigest: e.Requested.Digest(),
 				Definition:    controlcard.Definition{Revision: "7", SHA256: managedprovision.Digest(w.lastRaw)},
 				Provider: controlcard.Provider{Name: "example", Build: "sample 1.2.3", PermissionMode: "default", Class: "ask",
 					RemoteControlOff: true, WorkspaceHooksOff: true, HookSettingsReadOnly: true},
@@ -326,7 +326,7 @@ func TestManagedPlan(t *testing.T) {
 		}
 		v, err := card.StartValues()
 		want := controlcard.RequestValues{Key: plan.Start.Key, Head: plan.Start.Head, Role: plan.Start.Role,
-			Supersedes: plan.Start.Supersedes, ProfileDigest: mpProfile}
+			Supersedes: plan.Start.Supersedes, ProfileDigest: w.entry.Requested.Digest()}
 		if err != nil || !v.Equal(want) || v.Role != "tools/lead" || v.Key.Role != "lead" || v.Head.Generation != "4" || v.Supersedes == nil {
 			t.Errorf("StartValues = %+v, %v", v, err)
 		}
@@ -403,6 +403,19 @@ func TestManagedPlan(t *testing.T) {
 		}
 	})
 
+	t.Run("ProfileDigestIsRequested", func(t *testing.T) {
+		w := newMPWorld(t)
+		plan, err := w.plan()
+		if err != nil || plan.Start.ProfileDigest != w.entry.Requested.Digest() || plan.Start.ProfileDigest == mpProfile {
+			t.Fatalf("card profile digest %q, requested %q, sandbox %q: %v", plan.Start.ProfileDigest, w.entry.Requested.Digest(), mpProfile, err)
+		}
+	})
+	t.Run("ForeignProfileRefused", func(t *testing.T) {
+		w := newMPWorld(t)
+		w.entry.Requested.Pack = leadregistry.PackRef{Name: "other", ManifestDigest: mpProfile}
+		_, err := w.plan()
+		w.refusedAs("pack-backed profile", err, ErrPlanInvalid, "profile-foreign")
+	})
 	t.Run("CardShowsTheFilesDigest", func(t *testing.T) {
 		w := newMPWorld(t)
 		first, err := w.plan()

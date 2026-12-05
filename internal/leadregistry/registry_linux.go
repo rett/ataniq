@@ -97,6 +97,8 @@ type Registry struct {
 	roles        map[leadrole.Role]Entry
 	// pins is set for a managed registry (version 3) and only then.
 	pins *HomePins
+	// checkpoint is shared by all definitions in this pinned ledger.
+	checkpoint LedgerRef
 	// launchSeq is the highest launch sequence of a recorded binding.
 	launchSeq uint64
 	// disp is the dispatch index of a managed registry, by role.
@@ -569,6 +571,12 @@ func (r *Registry) replayLine(n int, line []byte) error {
 			return &CorruptError{Line: n, Reason: err.Error()}
 		}
 		r.applyInhibit(p)
+	case rec.kind == kindLedgerCheckpoint:
+		a := rec.payload.(*Assignment)
+		if err := r.checkConfirmation(rec.role, *a); err != nil {
+			return &CorruptError{Line: n, Reason: err.Error()}
+		}
+		r.checkpoint = a.Ledger
 	case rec.kind == kindRecovered || rec.kind == kindRecoveryAck:
 		next, err := applyRecovery(r.recovery, rec)
 		if err != nil {

@@ -91,9 +91,10 @@ refusal names the member and never its value.
 ## Root's words on the start card
 
 The daemon of the dev launch build reads the file by the same rule to plan a
-lead's start card. The card shows the file's `card`, `profile_digest` and
-`workspace`, and, as the definition's digest, the SHA-256 of the exact bytes
-read, so the seat signs the digest of root's statement and a changed file
+lead's start card. The card and the home-signed launch record carry the digest
+of the registry's requested provider profile in `profile_digest`. The card
+shows the file's `card` and `workspace`. Its `definition.sha256` covers the
+exact file bytes, including the sandbox profile digest. A changed file
 changes the plan and voids the grant. The card's role is the canonical role
 text, `P/lead`. These are root's statement, not checked values. A release build
 refuses to plan a start from them (`start-facts-unchecked`, before it reads

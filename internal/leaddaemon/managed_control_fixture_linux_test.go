@@ -12,7 +12,9 @@ import (
 func (h *deskOperations) setStartFixture(d *managedDrive) {
 	h.m.cfg.DeskRecheck = h.m.cfg.RootRecheck
 	h.starts.judge = func(StartPlan) error { return nil }
-	h.starts.planner.boundFacts = h.m.cfg.Plan
+	if h.m.cfg.Plan != nil {
+		h.starts.planner.boundFacts = h.m.cfg.Plan
+	}
 	h.starts.drive = d.driveGranted
 }
 

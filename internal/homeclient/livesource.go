@@ -238,6 +238,10 @@ func rowOf(snap *homegate.SnapshotBody, key assignment.Key) (assignment.Row, *Er
 	if found == nil {
 		return assignment.Row{}, fail(ReasonRowMissing, "the snapshot has no row for the key")
 	}
+	return decodeRow(head, *found)
+}
+
+func decodeRow(head assignment.Head, found homegate.SnapshotRow) (assignment.Row, *Error) {
 	var holder assignment.Binding
 	if err := frame.Unmarshal(found.Holder, &holder, frame.MaxFrame); err != nil {
 		return assignment.Row{}, fail(ReasonRowMissing, "the row's holder does not decode")

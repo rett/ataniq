@@ -18,10 +18,10 @@ import (
 // This file is the planner behind the seam of managed_starter_linux.go
 // (ManagedConfig.Plan): what a start of one managed lead would be, as the
 // start card shows it. It fills the card's start block from three sources
-// and nothing else: the registry (the lead's entry and its current launch),
+// and nothing else: the registry (the requested provider profile and current launch),
 // the home's ledger row as the home client last verified it (the head, and
 // whether the home allows a start), and root's managed inputs file of version
-// 2 (the workspace, the profile digest and the four groups of the card).
+// 2 (the workspace, the definition hash and the four groups of the card).
 //
 // Root's words. The provider, sandbox, egress, definition revision and budget
 // of the card are root's statement in the inputs file, not values this daemon
@@ -122,17 +122,22 @@ func newManagedPlanner(reg planRegistry, startAllowed func(assignment.Key) error
 		rootWords: hostlayout.Mode == "devlaunch"}
 }
 
-// rootInputsReader is the production reader of the inputs file: the path of
+// readInputs reads the project's trusted inputs file: the path of
 // the project's file below the layout's folder, read by root's rule (owner 0,
 // mode 0644 or stricter, no link anywhere).
-func rootInputsReader(dir string) func(leadrole.Role) (managedprovision.Managed, []byte, error) {
-	return func(role leadrole.Role) (managedprovision.Managed, []byte, error) {
-		path, err := managedprovision.PathFor(dir, role)
-		if err != nil {
-			return managedprovision.Managed{}, nil, err
-		}
-		return managedprovision.Read(managedprovision.RootRule(), path)
+func (cfg *ManagedConfig) readInputs(role leadrole.Role) (managedprovision.Managed, []byte, error) {
+	path, err := managedprovision.PathFor(cfg.SandboxInputs, role)
+	if err != nil {
+		return managedprovision.Managed{}, nil, err
 	}
+	return managedprovision.Read(cfg.provisionRule(), path)
+}
+
+func (cfg *ManagedConfig) provisionRule() managedprovision.Rule {
+	if cfg.inputsRule != nil {
+		return *cfg.inputsRule
+	}
+	return managedprovision.RootRule()
 }
 
 // refuse logs the refusal's code and returns err.
@@ -173,6 +178,9 @@ func (p *startPlanner) readPlan(project, role string, beforeBind bool) (StartPla
 	key := e.Assignment.Head.Key
 	if key.Home != p.authority || key.Project != project || key.Role != planRoleWord {
 		return p.refuse(project, role, planLeadUnknown, ErrPlanLeadUnknown)
+	}
+	if e.ProfileLaunchable() != nil {
+		return p.refuse(project, role, "profile-foreign", ErrPlanInvalid)
 	}
 	if e.Intent != nil && e.Intent.Outcome == leadregistry.OutcomePending {
 		return p.refuse(project, role, planLeadRunning, ErrPlanLeadRunning)
@@ -218,16 +226,8 @@ func (p *startPlanner) readPlan(project, role string, beforeBind bool) (StartPla
 	}
 	m, raw, err := p.readInputs(lead)
 	switch {
-	case errors.Is(err, managedprovision.ErrRule):
-		return p.refuse(project, role, planInputsRule, ErrPlanInvalid)
-	case errors.Is(err, managedprovision.ErrKey):
-		return p.refuse(project, role, planInputsKey, ErrPlanInvalid)
-	case errors.Is(err, managedprovision.ErrRole):
-		return p.refuse(project, role, planInputsRole, ErrPlanInvalid)
-	case errors.Is(err, managedprovision.ErrInvalid):
-		return p.refuse(project, role, planInputsInvalid, ErrPlanInvalid)
 	case err != nil:
-		return p.refuse(project, role, planInputsUnreadable, ErrPlanInvalid)
+		return p.refuse(project, role, inputsErrorCode(err), ErrPlanInvalid)
 	case m.Project != project:
 		return p.refuse(project, role, planInputsKey, ErrPlanInvalid)
 	case m.Card == nil:
@@ -238,7 +238,7 @@ func (p *startPlanner) readPlan(project, role string, beforeBind bool) (StartPla
 		Key:           controlcard.Key{Home: key.Home, Project: key.Project, Role: key.Role},
 		Head:          controlcard.Head{BindingID: row.BindingID, Generation: strconv.FormatUint(row.Generation, 10)},
 		Role:          lead.String(),
-		ProfileDigest: m.ProfileDigest,
+		ProfileDigest: e.Requested.Digest(),
 		Definition:    controlcard.Definition{Revision: c.Definition.Revision, SHA256: managedprovision.Digest(raw)},
 		Provider: controlcard.Provider{Name: c.Provider.Name, Build: c.Provider.Build, PermissionMode: c.Provider.PermissionMode,
 			Class: c.Provider.Class, RemoteControlOff: c.Provider.RemoteControlOff, WorkspaceHooksOff: c.Provider.WorkspaceHooksOff,
@@ -253,6 +253,21 @@ func (p *startPlanner) readPlan(project, role string, beforeBind bool) (StartPla
 	// The launch is the desk's form of the row's, which the starter compares
 	// with the registry's current launch and the window's listing.
 	return StartPlan{Project: project, Role: role, Target: deskcontrol.Target(row.Target), Launch: rowLaunch(*row), Start: start}, nil
+}
+
+func inputsErrorCode(err error) string {
+	switch {
+	case errors.Is(err, managedprovision.ErrRule):
+		return planInputsRule
+	case errors.Is(err, managedprovision.ErrKey):
+		return planInputsKey
+	case errors.Is(err, managedprovision.ErrRole):
+		return planInputsRole
+	case errors.Is(err, managedprovision.ErrInvalid):
+		return planInputsInvalid
+	default:
+		return planInputsUnreadable
+	}
 }
 
 // sameLaunch reports whether the directory row's launch is the registry

@@ -80,22 +80,11 @@ func newStartFixtureWith(t *testing.T, before func(*mrRun), extraProjects ...str
 		r.define(project)
 	}
 	x := newMRRun(t, r)
-	f := &startFixture{x: x, seat: newCGRig(t), clock: leadunit.NewFakeClock(cgStart)}
-	x.cfg.Clock = f.clock
-	f.registryNow = f.clock.Now
-	open := x.cfg.OpenRegistry
-	x.cfg.OpenRegistry = func(dir string, opts leadregistry.Options, pins leadregistry.HomePins) (*leadregistry.Registry, error) {
-		opts.Now = func() time.Time { return f.registryNow() }
-		return open(dir, opts, pins)
-	}
-	x.cfg.RootRecheck = func(context.Context, StartGrant) error { return nil }
+	f := newStartHarness(t, x)
 	x.home.rows = []homegate.SnapshotRow{mrRow(t, r, "alpha")}
 	for _, project := range extraProjects {
 		x.home.rows = append(x.home.rows, mrRow(t, r, project))
 	}
-	w := &mrWitness{}
-	w.sess.SessionKeyID, w.sess.Fence = x.home.session()
-	x.cfg.Home.Witness = w
 	x.cfg.Plan = func(project, role string) (StartPlan, error) {
 		if f.beforePlan != nil {
 			f.beforePlan()
@@ -111,6 +100,33 @@ func newStartFixtureWith(t *testing.T, before func(*mrRun), extraProjects ...str
 	if before != nil {
 		before(x)
 	}
+	f.compose(t)
+	f.openWindow(t, "alpha")
+	return f
+}
+
+// newStartHarness supplies the same clock, verified home session and desk/seat
+// to tests that seed registry entries and to the first-start test that cannot.
+func newStartHarness(t *testing.T, x *mrRun) *startFixture {
+	t.Helper()
+	f := &startFixture{x: x, seat: newCGRig(t), clock: leadunit.NewFakeClock(cgStart)}
+	x.cfg.Clock = f.clock
+	f.registryNow = f.clock.Now
+	open := x.cfg.OpenRegistry
+	x.cfg.OpenRegistry = func(dir string, opts leadregistry.Options, pins leadregistry.HomePins) (*leadregistry.Registry, error) {
+		opts.Now = func() time.Time { return f.registryNow() }
+		return open(dir, opts, pins)
+	}
+	x.cfg.RootRecheck = func(context.Context, StartGrant) error { return nil }
+	w := &mrWitness{}
+	w.sess.SessionKeyID, w.sess.Fence = x.home.session()
+	x.cfg.Home.Witness = w
+	return f
+}
+
+func (f *startFixture) compose(t *testing.T) {
+	t.Helper()
+	x, r := f.x, f.x.r
 	m := composeDeskFixture(t, x)
 	f.m = m
 	if err := m.home.LaunchCheck(context.Background()); err != nil {
@@ -134,10 +150,16 @@ func newStartFixtureWith(t *testing.T, before func(*mrRun), extraProjects ...str
 	svc.cfg.Desks = []ControlDeskName{{Principal: r.owner(), Account: "desk-account"}}
 	m.cards.Store(svc)
 	f.seat.seatUp()
-	f.p = openOpsPeer(t, x, r.owner())
-	f.epoch = f.window(r.owner())
-	return f
 }
+
+func (f *startFixture) openWindow(t *testing.T, project string) {
+	t.Helper()
+	x, r := f.x, f.x.r
+	f.p = openOpsPeer(t, x, r.owner())
+	f.p.target = string(r.target(project))
+	f.epoch = f.window(r.owner())
+}
+
 func (f *startFixture) window(p clientapi.Principal) uint64 {
 	t := f.p.t
 	st := f.m.desk.State(p)

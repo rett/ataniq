@@ -92,6 +92,8 @@ internal/leadcanary/provision/instructions.go claude codex # Migration: Replace 
 internal/leadcanary/provision/provisiontest/world.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
 internal/leadcanary/scratchconfig.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
 internal/leadcanary/scratchconfig_test.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
+internal/leaddaemon/devlaunch_define_linux.go claude # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
+internal/leaddaemon/devlaunch_define_linux_test.go claude # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
 internal/leaddaemon/helpers_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leaddaemon/managed_rig_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leaddaemon/status_linux_test.go claude fable # Migration: Replace existing runtime-specific test inputs and expectations at cutover.

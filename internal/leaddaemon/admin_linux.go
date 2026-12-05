@@ -33,9 +33,8 @@ import (
 // operation or decides a card, and no port that could.
 //
 // It has no build tag but its _linux suffix: it is the managed path's, in
-// the release build. Nothing wires it into a running daemon yet. A dev launch
-// build adds one root request, in devlaunch_request_linux.go; this file knows
-// it only as the seam run takes for a kind it does not know.
+// the release build. The dev launch build also serves root's request to
+// define a managed lead, through the build-specific devOperation.
 
 // AdminDesk is what the admin service needs of the desk's control state: the
 // methods of a *deskcontrol.Desk it calls, and nothing that starts, admits or
@@ -65,6 +64,7 @@ var _ AdminPairing = (*seatauth.Auth)(nil)
 // AdminConfig is what an [Admin] is made of. Every field is required but
 // Peer, Greet and Log.
 type AdminConfig struct {
+	devAdminConfig
 	// Desk is the desk's control state.
 	Desk AdminDesk
 	// Desks are the host's desks, 1 to 8: the list the control cards use.
@@ -218,7 +218,7 @@ func (s *Admin) ServeConn(ctx context.Context, c net.Conn) {
 	case err != nil:
 		return
 	}
-	result, err := s.run(f)
+	result, err := s.run(ctx, f)
 	s.reply(c, result, err)
 }
 
@@ -248,7 +248,7 @@ func (s *Admin) reply(c net.Conn, result any, err error) {
 }
 
 // run decodes the request's params strictly and runs its operation.
-func (s *Admin) run(f frame.Frame) (any, error) {
+func (s *Admin) run(ctx context.Context, f frame.Frame) (any, error) {
 	op, ok := adminOpOfKind(f.Kind)
 	if !ok {
 		return nil, refuse(AdminUnknownOp)
@@ -278,8 +278,10 @@ func (s *Admin) run(f frame.Frame) (any, error) {
 			return nil, err
 		}
 		return s.desk(op, p)
+	case AdminPairCode, AdminPairConfirm, AdminPairReject, AdminPairStatus:
+		return s.pair(op, decode)
 	}
-	return s.pair(op, decode)
+	return s.devOperation(ctx, op, decode)
 }
 
 // account returns the account of a principal among the desks.

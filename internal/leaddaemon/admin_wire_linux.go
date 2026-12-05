@@ -49,10 +49,12 @@ const (
 
 // adminKinds is the kind of each operation's request, in the order of
 // [AdminOps].
-var adminKinds = []struct {
+type adminKind struct {
 	op   AdminOp
 	kind byte
-}{
+}
+
+var adminKinds = append([]adminKind{
 	{AdminBreakGlassList, 0x10},
 	{AdminBreakGlassOpen, 0x11},
 	{AdminPairCode, 0x20},
@@ -61,9 +63,9 @@ var adminKinds = []struct {
 	{AdminPairReject, 0x23},
 	{AdminDeskUnlock, 0x30},
 	{AdminDeskBrakeOff, 0x31},
-}
+}, devAdminKinds...)
 
-// AdminOps returns the eight operations, in a fixed order.
+// AdminOps returns this build's root operations, in a fixed order.
 func AdminOps() []AdminOp {
 	out := make([]AdminOp, 0, len(adminKinds))
 	for _, k := range adminKinds {
@@ -72,7 +74,7 @@ func AdminOps() []AdminOp {
 	return out
 }
 
-// AdminOpKind returns the frame kind of one of the eight root operations.
+// AdminOpKind returns the request frame kind of a root operation.
 func AdminOpKind(op AdminOp) (byte, bool) {
 	for _, k := range adminKinds {
 		if k.op == op {
@@ -120,12 +122,12 @@ const (
 
 // AdminWords returns the refusal words, in a fixed order.
 func AdminWords() []string {
-	return []string{
+	return append([]string{
 		AdminUnknownOp, AdminMalformed, AdminConnUnknown, AdminConnGone, AdminLocked, AdminWindowOpen,
 		AdminTargetUnknown, AdminStartNever, AdminOpNotBuilt, AdminMinutes, AdminReasonNeeded, AdminReasonInvalid,
 		AdminJournal, AdminDeskUnknown, AdminNotLocked, AdminPairingOpen, AdminNoPairing, AdminPairingChanged,
 		AdminPairingExpired, AdminKeysUnavailable, AdminKeysFull, AdminSeatConfirmNeeded, AdminFailed,
-	}
+	}, devAdminWords...)
 }
 
 // AdminEmpty is the params of an operation that takes none, and the result of

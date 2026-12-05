@@ -112,7 +112,7 @@ NL='
 TAB=$(printf '\t')
 IFS=" $TAB$NL"
 # The names dev.names must hold, each once.
-NAMES_WANT='MODE LIB_DIR CONFIG_DIR PROBE_EXE WORKLOAD_PREFIX LAUNCHER_PROJECTS'
+NAMES_WANT='MODE LIB_DIR CONFIG_DIR DAEMON_EXE PROBE_EXE WORKLOAD_PREFIX LAUNCHER_PROJECTS'
 
 ERR=''
 ROOT=/
@@ -751,10 +751,16 @@ file_table() {
   say "made lead.provisioned -> $D_STAMP root:root 0644"
 }
 
+after_provisioning() {
+  say "After enrollment and the stamp, root runs: $N_LIB_DIR/$N_DAEMON_EXE admin define --project $S_PROJECT"
+  say "Select the lead at the desk, press w for its window, then s for its start card."
+}
+
 do_dry() {
   set_placeholders
   all_steps
   file_table
+  after_provisioning
   say 'dry: nothing was written, installed or started'
 }
 
@@ -894,6 +900,7 @@ do_write() {
     failed 'SHA256SUMS or STEPS could not be written'
   fi
   say "$S_STEPS"
+  after_provisioning
   say 'write: ok'
 }
 

@@ -362,7 +362,7 @@ only on the machine, including where the examples quote NAME or HEX.
    eight words in order.
    The yes is typed once exactly one credential is shown and it is the one
    the owner's phone just made. The first live lead then requires the separate
-   desk setup, an approved desk window and a start card.
+   desk setup, the root definition after provisioning described below, an approved desk window and a start card.
 
 ## The configuration kit
 
@@ -820,6 +820,19 @@ step exited 0, and a later re-provision starts by root removing it.
 | `prepare` | root, lead | `ataniq-probe --managed-prepare --inputs INPUTS` as the workload user in the workspace; it must print one line and exit 0 |
 | `stamp` | root, lead | the stamp `lead.provisioned` |
 | `start` | rule | no step starts a unit, a holder or a lead; every start needs the seat decision |
+
+After the agent kit, root registers the enrolled and stamped project on the
+scratch machine. Run `/usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin define --project NAME`
+on the daemon's root admin socket. A successful request prints `defined`,
+`unchanged` or `updated` beside the role. On `define-refused`, read the
+`managed define` code in the daemon journal. Each request fetches a signed
+home snapshot after checking the provisioning stamp. The registry remembers
+the accepted ledger checkpoint across projects and daemon restarts, even
+when the command prints `unchanged`. A rollback or conflicting snapshot
+is refused as `stale-ledger`. Repeat the command after an assignment
+changes. The registry uses provider `claude` with model and
+version `standin` as a placeholder. Root's inputs select the actual program.
+At the desk select the row, press `w` for the window and `s` for a start card.
 
 The command that runs as the workload user starts with `runuser -u WORKLOAD --
 env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1

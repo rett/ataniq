@@ -103,6 +103,9 @@ func (a *app) adminCmd(args []string) int {
 		fmt.Fprintf(a.stderr, "ataniqd admin: a build with the tag %s never runs managed; nothing was read\n", strings.Join(tags, " and "))
 		return leaddaemon.ExitUsage
 	}
+	if rc, handled := a.devAdmin(args); handled {
+		return rc
+	}
 	req, code := a.adminParse(args)
 	if code >= 0 {
 		return code
