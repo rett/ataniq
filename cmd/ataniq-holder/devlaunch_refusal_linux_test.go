@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -21,6 +22,7 @@ import (
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadsandbox/assert"
 )
 
 const testProbeDiagnostic = "ataniq-probe: managed-start: inputs-refused (step workspace-lock)"
@@ -45,10 +47,30 @@ func TestDevHolderReportsWorkloadRefusal(t *testing.T) {
 	})
 }
 
-func testDevWorkloadRefusal(t *testing.T, line string, beforeConnection, fullJournal bool) {
+func devDiagnosticRig(t *testing.T, journal *os.File) *srig {
 	t.Helper()
 	r := newSRig(t, newMFix(t))
+	// This test exercises the terminal and the handoff. No peer needs to
+	// connect to start.sock for the injected start sequence.
+	tweak := r.tweak
+	r.tweak = func(d *deps) {
+		tweak(d)
+		d.stderr = journal
+		d.managed.listen = func(string, string, hookport.Managed) (net.Listener, error) {
+			return &net.UnixListener{}, nil
+		}
+		d.managed.gateStat = func(_ int, _ string, st *unix.Stat_t) error {
+			st.Mode = unix.S_IFSOCK
+			return nil
+		}
+	}
+	return r
+}
+
+func testDevWorkloadRefusal(t *testing.T, line string, beforeConnection, fullJournal bool) {
+	t.Helper()
 	journal, reader := journalPair(t)
+	r := devDiagnosticRig(t, journal)
 	reason := "starter-refused: the managed start was refused; nothing was released"
 	if beforeConnection {
 		reason = "stopped: the terminal ended before the start; nothing was started"
@@ -77,20 +99,6 @@ func testDevWorkloadRefusal(t *testing.T, line string, beforeConnection, fullJou
 			t.Fatal(err)
 		}
 		padding = strings.Repeat(string(packet), sent-1)
-	}
-	// This test exercises the terminal and the handoff. No peer needs to
-	// connect to start.sock for the injected start refusal.
-	tweak := r.tweak
-	r.tweak = func(d *deps) {
-		tweak(d)
-		d.stderr = journal
-		d.managed.listen = func(string, string, hookport.Managed) (net.Listener, error) {
-			return &net.UnixListener{}, nil
-		}
-		d.managed.gateStat = func(_ int, _ string, st *unix.Stat_t) error {
-			st.Mode = unix.S_IFSOCK
-			return nil
-		}
 	}
 	exited := make(chan struct{})
 	r.start = func(_ *srig, _ context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
@@ -122,6 +130,88 @@ func testDevWorkloadRefusal(t *testing.T, line string, beforeConnection, fullJou
 	}
 	if got := strings.TrimPrefix(readJournal(t, journal, reader), padding); got != want {
 		t.Fatalf("holder stderr %q, want %q", got, want)
+	}
+}
+
+// Keep RunHolder in progress after its release decision, as it can be
+// while awaiting the gate's EOF. The application can already write then.
+func TestDevRefusalCaptureStopsAtRelease(t *testing.T) {
+	for _, pre := range []string{"", "partial probe line"} {
+		t.Run(fmt.Sprintf("prefix-%d", len(pre)), func(t *testing.T) {
+			w, reader := journalPair(t)
+			r := devDiagnosticRig(t, w)
+			setOwnExe(t, devHolderExe(), nil)
+			managedRelease = devManagedRelease
+			released := make(chan error, 1)
+			finish := make(chan struct{})
+
+			r.start = func(_ *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+				r.config().StatusServed(wire.StartJudged)
+				err := cfg.Release.Release(ctx, devRequest(assert.StatusOK, ""))
+				released <- err
+				select {
+				case <-finish:
+				case <-t.Context().Done():
+				}
+				return sandboxstart.HolderStarted{}, err
+			}
+			r.serving()
+			chunks := make(chan string, 64)
+			unsub, err := r.config().Session.Subscribe(func(_ uint64, b []byte) { chunks <- string(b) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unsub()
+			relay := func(payload string) {
+				t.Helper()
+				if _, err := io.WriteString(r.slave, payload); err != nil {
+					t.Fatal(err)
+				}
+				var got string
+				timeout := time.After(5 * time.Second)
+				for len(got) < len(payload) {
+					select {
+					case b := <-chunks:
+						got += b
+					case <-timeout:
+						t.Fatalf("relay delivered %q, want %q", got, payload)
+					}
+				}
+				if got != payload {
+					t.Fatalf("relay delivered %q, want %q", got, payload)
+				}
+			}
+			if pre != "" {
+				relay(pre)
+			}
+			r.open(serve.ProvenAgreement)
+			select {
+			case err := <-released:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("release decision did not return")
+			}
+			relay("first application bytes without a newline")
+			// Inspect the very capture installed on the handed PTY while the
+			// session is still running, before teardown can clear anything.
+			c := r.ranWith().Release.(*devRelease).capture
+			c.mu.Lock()
+			empty := c.stopped && c.n == 0 && c.line == "" && !c.beforeDial && c.buf == [240]byte{}
+			c.mu.Unlock()
+			if !empty {
+				t.Error("capture still active or holding terminal bytes after release")
+			}
+			close(finish)
+			r.signal(unix.SIGTERM)
+			if code := r.ended(); code != exitOK {
+				t.Errorf("holder exit %d, want %d", code, exitOK)
+			}
+			if got := readJournal(t, w, reader); got != "" {
+				t.Errorf("successful holder wrote %q", got)
+			}
+		})
 	}
 }
 

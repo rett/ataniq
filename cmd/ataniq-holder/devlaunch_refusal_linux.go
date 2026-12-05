@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/sys/unix"
 
@@ -19,39 +20,62 @@ import (
 // The workload's stderr shares the terminal with stdout. Observe its single
 // reader from the handoff, since the line may precede even the first dial.
 // The reporter runs after session.Close has drained and joined the reader.
-type startRefusal struct {
-	buf        []byte
+type startRefusal struct{ *refusalLine }
+
+type refusalLine struct {
+	mu         sync.Mutex // serializes the reader with the release decision
+	stopped    bool
+	buf        [240]byte
+	n          int
 	line       string
 	beforeDial bool
 }
 
 func (c *startRefusal) install(cfg *session.Config) {
+	c.refusalLine = new(refusalLine)
 	cfg.ObserveOutputPrefix = c.feed
 }
 
-func (c *startRefusal) feed(chunk []byte) bool {
-	const limit = 240
-	chunk = chunk[:min(len(chunk), limit-len(c.buf))]
+func (c *refusalLine) feed(chunk []byte) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped {
+		return false
+	}
+	chunk = chunk[:min(len(chunk), len(c.buf)-c.n)]
 	end := bytes.IndexAny(chunk, "\r\n")
 	if end >= 0 {
 		chunk = chunk[:end]
 	}
-	c.buf = append(c.buf, chunk...)
-	if end < 0 && len(c.buf) < limit {
+	c.n += copy(c.buf[c.n:], chunk)
+	if end < 0 && c.n < len(c.buf) {
 		return true
 	}
-	c.line, c.beforeDial = devProbeLine(string(c.buf))
-	clear(c.buf)
-	c.buf = nil
+	c.line, c.beforeDial = devProbeLine(string(c.buf[:c.n]))
+	clear(c.buf[:c.n])
+	c.n = 0
 	return false
 }
 
-func (c *startRefusal) report(out holderOut, reason wire.StartReason) {
+// stop runs before the release decision returns to the gate writer. A PTY
+// read already in progress must see the cutoff before inspecting its bytes.
+func (c *refusalLine) stop() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stopped = true
+	clear(c.buf[:c.n])
+	c.n, c.line, c.beforeDial = 0, "", false
+}
+
+func (c *refusalLine) report(out holderOut, reason wire.StartReason) {
 	if reason == "" {
 		return
 	}
-	if len(c.buf) != 0 {
-		c.line, c.beforeDial = devProbeLine(string(c.buf))
+	if c.n != 0 {
+		c.line, c.beforeDial = devProbeLine(string(c.buf[:c.n]))
 	}
 	if c.line != "" && (c.beforeDial || reason == wire.StartStarterRefused || reason == wire.StartWorkloadSilent) {
 		out.tryDevJournalLine(c.line)

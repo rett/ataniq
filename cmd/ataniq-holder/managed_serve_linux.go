@@ -67,6 +67,7 @@ var proofOpensStart func(activation.Verified) bool
 // releaseContext is what the release seam is given to make its value. It
 // carries no secret.
 type releaseContext struct {
+	capture    startRefusal
 	Record     launchrec.Verified
 	Activation activation.Verified
 	// HostRoot is the managed root, "/" in production.
@@ -190,18 +191,18 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	if hostRoot == "" {
 		hostRoot = "/"
 	}
-	rel := managedRelease(releaseContext{Record: rec, Activation: l.act, HostRoot: hostRoot, Log: log, JudgedServed: status.JudgedServed,
-		Load: d.managed.activation})
-	if nilRelease(rel) {
-		return notReady(rec).say(out)
-	}
-
 	scfg := session.Config{
 		Role: rec.Role, Epoch: epoch, Build: build.Token(), AdoptedMaster: h.master,
 		Cols: managedCols, Rows: managedRows, RoleLock: path.Join(stateDir, managedRoleLock), StateDir: stateDir, Log: log,
 	}
 	var capture startRefusal
 	capture.install(&scfg)
+	rel := managedRelease(releaseContext{Record: rec, Activation: l.act, HostRoot: hostRoot, Log: log, JudgedServed: status.JudgedServed,
+		Load: d.managed.activation, capture: capture})
+	if nilRelease(rel) {
+		return notReady(rec).say(out)
+	}
+
 	if d.tweakSession != nil {
 		d.tweakSession(&scfg)
 	}
