@@ -1,0 +1,1 @@
+- The phone accepts only the three supported passkey kinds for a login.

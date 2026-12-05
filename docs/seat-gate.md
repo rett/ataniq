@@ -433,7 +433,8 @@ minutes from all sources together.
 
 ## Login and decisions
 
-**Login.** Open `https://seat.example/login/` and tap "Log in with your
+**Login.** The seat starts sessions only for the credential kinds
+`platform-passkey`, `vault-passkey` and `passkey`. Open `https://seat.example/login/` and tap "Log in with your
 passkey". Only a paired passkey is offered. The phone asks for user
 verification each time. A login decides nothing; it starts a session in the
 `__Host-seat` cookie (Secure, HttpOnly, SameSite=Strict) that ends after 30
