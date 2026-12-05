@@ -997,8 +997,10 @@ What the checks do and do not show, from the package:
   evidence independent of the probe's own judgement, and a timeout is weaker
   evidence than a refusal and rests on it. The managed holder checks the queues
   again after the release decision, immediately before writing the release
-  frame. A hit or an incomplete check at that point refuses the start with
-  `outside-failed` and the gate receives no release frame.
+  frame. A hit observed by either check refuses the start. A connection that
+  arrives after a listener's last empty read is not counted before the frame.
+  An incomplete final check also refuses the start with `outside-failed`, and
+  the gate receives no release frame.
 - **Assertion 5** accepts the sysctl reading 0 and nothing else when the profile
   names no seccomp filter, because a filter that something else loaded is not
   evidence that `TIOCSTI` is blocked. When a filter is named, the probe requires
