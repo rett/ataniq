@@ -3,6 +3,7 @@
 package leaddaemon
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -16,7 +17,8 @@ import (
 	"ataniq/internal/managedprovision"
 )
 
-// AdminDefine records one held lead on root's request. It has no launch operation.
+// AdminDefine lets root define the held lead once. The row grants nothing.
+// After define, the desk opens a window and every start needs seat card approval.
 const AdminDefine AdminOp = "devlaunch.define"
 
 var devAdminKinds = []adminKind{{AdminDefine, 0x41}}
@@ -29,13 +31,15 @@ type AdminDefined struct {
 	Outcome string `json:"outcome"`
 }
 
-type devAdminConfig struct{ define func(string) (string, error) }
+type devAdminConfig struct {
+	define func(context.Context, string) (string, error)
+}
 
 func (m *managedDaemon) devAdminConfig() devAdminConfig {
 	return devAdminConfig{define: m.defineManaged}
 }
 
-func (s *Admin) devOperation(op AdminOp, decode func(any) error) (any, error) {
+func (s *Admin) devOperation(ctx context.Context, op AdminOp, decode func(any) error) (any, error) {
 	if op != AdminDefine || s.cfg.define == nil {
 		return nil, refuse(AdminUnknownOp)
 	}
@@ -44,7 +48,7 @@ func (s *Admin) devOperation(op AdminOp, decode func(any) error) (any, error) {
 		s.logf("managed define: refused malformed")
 		return nil, err
 	}
-	outcome, err := s.cfg.define(p.Project)
+	outcome, err := s.cfg.define(ctx, p.Project)
 	if err != nil {
 		// Log only locally chosen codes. The request can contain arbitrary text.
 		s.logf("managed define: refused %s", err.Error())
@@ -60,7 +64,7 @@ func devStandInRequested() leadregistry.Requested {
 		Effort: "none", PermissionMode: "none", AccessMode: "workspace"}
 }
 
-func (m *managedDaemon) defineManaged(project string) (string, error) {
+func (m *managedDaemon) defineManaged(ctx context.Context, project string) (string, error) {
 	role, err := leadrole.Lead(project)
 	if _, reserved := leadrole.ReservedOf(project); hostlayout.Mode != "devlaunch" || err != nil || reserved {
 		return "", errors.New("key-refused")
@@ -88,7 +92,7 @@ func (m *managedDaemon) defineManaged(project string) (string, error) {
 	}
 
 	var outcome string
-	err = m.home.WithHeldLedger(func(checkpoint homegate.LedgerHead, rows map[assignment.Key]assignment.Row) error {
+	err = m.home.WithFreshHeldLedger(ctx, func(checkpoint homegate.LedgerHead, rows map[assignment.Key]assignment.Row) error {
 		key := assignment.Key{Home: m.cfg.Instance.Authority, Project: project, Role: planRoleWord}
 		row, ok := rows[key]
 		if !ok {

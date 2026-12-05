@@ -136,6 +136,17 @@ func TestManagedDefine(t *testing.T) {
 			t.Fatal("expected one update")
 		}
 	})
+	t.Run("ReassignedAfterLaunchCheck", func(t *testing.T) {
+		x, m := setup(t)
+		checkHome(t, m)
+		x.home.mu.Lock()
+		x.home.rows = nil
+		x.home.mu.Unlock()
+		refuse(t, x, m, "sample", "key-refused")
+		if bytes.Contains(journal(t, x.r), []byte(`"kind":"define"`)) {
+			t.Fatal("reassigned row was defined")
+		}
+	})
 	for name, mutate := range map[string]func(*assignment.Head, *assignment.Binding){
 		"WrongProject":      func(h *assignment.Head, b *assignment.Binding) { h.Key.Project = "other" },
 		"Coordinator":       func(h *assignment.Head, b *assignment.Binding) { h.Key.Role = "coordinator" },

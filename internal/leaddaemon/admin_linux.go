@@ -218,7 +218,7 @@ func (s *Admin) ServeConn(ctx context.Context, c net.Conn) {
 	case err != nil:
 		return
 	}
-	result, err := s.run(f)
+	result, err := s.run(ctx, f)
 	s.reply(c, result, err)
 }
 
@@ -248,7 +248,7 @@ func (s *Admin) reply(c net.Conn, result any, err error) {
 }
 
 // run decodes the request's params strictly and runs its operation.
-func (s *Admin) run(f frame.Frame) (any, error) {
+func (s *Admin) run(ctx context.Context, f frame.Frame) (any, error) {
 	op, ok := adminOpOfKind(f.Kind)
 	if !ok {
 		return nil, refuse(AdminUnknownOp)
@@ -281,7 +281,7 @@ func (s *Admin) run(f frame.Frame) (any, error) {
 	case AdminPairCode, AdminPairConfirm, AdminPairReject, AdminPairStatus:
 		return s.pair(op, decode)
 	}
-	return s.devOperation(op, decode)
+	return s.devOperation(ctx, op, decode)
 }
 
 // account returns the account of a principal among the desks.
