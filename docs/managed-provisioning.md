@@ -13,6 +13,8 @@ For a refused dev launch, look in the holder unit's journal for
 `ataniq-holder: dev: the workload said: `. When the first terminal line is a
 managed-start refusal, the holder reports the probe's recognized code, step
 or reason from its first 240 bytes and omits private paths and unknown text.
+The holder sends this extra line once. If the journal cannot accept it
+immediately, the holder exits with its usual refusal status.
 
 ## The files
 

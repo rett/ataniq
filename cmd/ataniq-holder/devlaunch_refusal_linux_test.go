@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -34,21 +35,55 @@ func TestDevRefusingWorkload(t *testing.T) {
 
 func TestDevHolderReportsWorkloadRefusal(t *testing.T) {
 	t.Run("starter refused", func(t *testing.T) {
-		testDevWorkloadRefusal(t, testProbeDiagnostic, false)
+		testDevWorkloadRefusal(t, testProbeDiagnostic, false, false)
 	})
 	t.Run("exited before connection", func(t *testing.T) {
-		testDevWorkloadRefusal(t, "ataniq-probe: managed-start: start-peer: nothing listens on the start socket", true)
+		testDevWorkloadRefusal(t, "ataniq-probe: managed-start: start-peer: nothing listens on the start socket", true, false)
+	})
+	t.Run("full journal", func(t *testing.T) {
+		testDevWorkloadRefusal(t, testProbeDiagnostic, false, true)
 	})
 }
 
-func testDevWorkloadRefusal(t *testing.T, line string, beforeConnection bool) {
+func testDevWorkloadRefusal(t *testing.T, line string, beforeConnection, fullJournal bool) {
 	t.Helper()
 	r := newSRig(t, newMFix(t))
+	journal, reader := journalPair(t)
+	reason := "starter-refused: the managed start was refused; nothing was released"
+	if beforeConnection {
+		reason = "stopped: the terminal ended before the start; nothing was started"
+	}
+	ordinary := "ataniq-holder: refused: start-refused: " + reason + "\n"
+	var padding string
+	if fullJournal {
+		// Fill with individual sends the size of the ordinary refusal. Free
+		// exactly one send for that refusal. Leave the peer idle until exit.
+		packet := bytes.Repeat([]byte{'x'}, len(ordinary))
+		var sent int
+		for {
+			err := unix.Sendmsg(int(journal.Fd()), packet, nil, nil, unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL)
+			if errors.Is(err, unix.EAGAIN) {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent++
+		}
+		if sent == 0 {
+			t.Fatal("journal had no room for the ordinary refusal")
+		}
+		if _, err := io.ReadFull(reader, packet); err != nil {
+			t.Fatal(err)
+		}
+		padding = strings.Repeat(string(packet), sent-1)
+	}
 	// This test exercises the terminal and the handoff. No peer needs to
 	// connect to start.sock for the injected start refusal.
 	tweak := r.tweak
 	r.tweak = func(d *deps) {
 		tweak(d)
+		d.stderr = journal
 		d.managed.listen = func(string, string, hookport.Managed) (net.Listener, error) {
 			return &net.UnixListener{}, nil
 		}
@@ -75,19 +110,43 @@ func testDevWorkloadRefusal(t *testing.T, line string, beforeConnection bool) {
 	if !errors.As(err, &exit) || exit.ExitCode() != 98 {
 		t.Fatalf("workload exit: %v", err)
 	}
-	reason := "starter-refused: the managed start was refused; nothing was released"
 	if beforeConnection {
 		r.slave.Close() // the session sees the hangup while awaiting proof
-		reason = "stopped: the terminal ended before the start; nothing was started"
 	}
 	if got := r.ended(); got != exitRefuse {
 		t.Fatalf("holder exit %d", got)
 	}
-	want := "ataniq-holder: refused: start-refused: " + reason + "\n" +
-		"ataniq-holder: dev: the workload said: " + line + "\n"
-	if got := r.stderr(); got != want {
+	want := ordinary
+	if !fullJournal {
+		want += "ataniq-holder: dev: the workload said: " + line + "\n"
+	}
+	if got := strings.TrimPrefix(readJournal(t, journal, reader), padding); got != want {
 		t.Fatalf("holder stderr %q, want %q", got, want)
 	}
+}
+
+func journalPair(t *testing.T) (*os.File, *os.File) {
+	t.Helper()
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := os.NewFile(uintptr(fds[0]), "holder stderr")
+	r := os.NewFile(uintptr(fds[1]), "journal reader")
+	t.Cleanup(func() { r.Close(); w.Close() })
+	return w, r
+}
+
+func readJournal(t *testing.T, w, r *os.File) string {
+	t.Helper()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func TestDevRefusalFirstLine(t *testing.T) {
@@ -121,14 +180,14 @@ func TestDevRefusalFirstLine(t *testing.T) {
 					break
 				}
 			}
-			var out bytes.Buffer
-			capture.report(holderOut{&out}, tc.reason)
+			w, r := journalPair(t)
+			capture.report(holderOut{w}, tc.reason)
 			want := tc.want
 			if want != "" {
 				want = "ataniq-holder: dev: the workload said: " + want + "\n"
 			}
-			if out.String() != want {
-				t.Errorf("holder stderr %q, want %q", out.String(), want)
+			if got := readJournal(t, w, r); got != want {
+				t.Errorf("holder stderr %q, want %q", got, want)
 			}
 		})
 	}

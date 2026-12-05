@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"slices"
 	"strings"
 
@@ -53,8 +54,25 @@ func (c *startRefusal) report(out holderOut, reason wire.StartReason) {
 		c.line, c.beforeDial = devProbeLine(string(c.buf))
 	}
 	if c.line != "" && (c.beforeDial || reason == wire.StartStarterRefused || reason == wire.StartWorkloadSilent) {
-		out.line("dev: the workload said: %s", c.line)
+		out.tryDevJournalLine(c.line)
 	}
+}
+
+// The managed holder inherits the journal stream on stderr. Attempt the
+// optional line once, without waiting for socket space during teardown.
+func (out holderOut) tryDevJournalLine(line string) {
+	f, ok := out.w.(*os.File)
+	if !ok {
+		return
+	}
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return
+	}
+	msg := []byte("ataniq-holder: dev: the workload said: " + line + "\n")
+	_ = raw.Control(func(fd uintptr) {
+		_ = unix.Sendmsg(int(fd), msg, nil, nil, unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL)
+	})
 }
 
 // Reconstruct a diagnostic from the probe's vocabulary. A PTY prefix,
