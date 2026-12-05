@@ -942,7 +942,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			cardDesk, cardDesks, attach = m.cfg.Cards(desk, slicesClone(desks))
 		}
 		cards, err = NewControlCards(ControlCardsConfig{
-			Desk: cardDesk, Auth: trust.auth, Keys: trust.keys, Gate: trust.gate, Pinned: trust.pinned,
+			Journal: journal.Event, Desk: cardDesk, Auth: trust.auth, Keys: trust.keys, Gate: trust.gate, Pinned: trust.pinned,
 			HomeName: m.cfg.HomeName, Desks: cardDesks, Leads: managedLeads{m}, Now: m.Clock.Now, Rand: m.cfg.Rand,
 			Log: m.logf, Sink: m.cardEvent,
 		})
@@ -1119,7 +1119,7 @@ func (m *managedDaemon) seatTrust() *seatTrustSource {
 	if made {
 		m.logf("seat gate: made the gate's identity, key fingerprint %s; pin it on the seat", id.Fingerprint())
 	}
-	keys, err := seatkeys.OpenKeys(filepath.Join(c.GateDir, managedKeysFile))
+	keys, err := seatkeys.OpenGateKeys(filepath.Join(c.GateDir, managedKeysFile))
 	if err != nil {
 		m.logf("seat gate: off: the seat's key list does not open: %s", SafeText(err.Error()))
 		return nil

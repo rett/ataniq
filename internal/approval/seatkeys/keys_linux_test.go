@@ -46,7 +46,7 @@ func aKey(n int) NewKey {
 	return NewKey{
 		CredentialID: bytes.Repeat([]byte{byte(n), byte(n >> 8), 0x41}, 12),
 		PublicKey:    bytes.Repeat([]byte{byte(n), 0x30}, 45),
-		Kind:         "unverified",
+		Kind:         "passkey",
 		PairedAt:     base.Add(time.Duration(n) * time.Minute),
 		Words:        keyWords,
 	}
@@ -124,7 +124,7 @@ func TestAKeyAddedIsThereAfterARestart(t *testing.T) {
 		got := keys[i]
 		a := aKey(i + 1)
 		if got.ID != want.ID || !bytes.Equal(got.CredentialID, a.CredentialID) || !bytes.Equal(got.PublicKey, a.PublicKey) ||
-			got.Kind != "unverified" || !got.PairedAt.Equal(a.PairedAt) || got.Words != keyWords || got.Revoked || !got.RevokedAt.IsZero() {
+			got.Kind != "passkey" || !got.PairedAt.Equal(a.PairedAt) || got.Words != keyWords || got.Revoked || !got.RevokedAt.IsZero() {
 			t.Errorf("key %d is %+v", i, got)
 		}
 	}
@@ -453,7 +453,7 @@ func TestARecordAgainstTheRulesOfTheListIsDamage(t *testing.T) {
 	}
 	n := aKey(1)
 	id := KeyDisplayID(n.CredentialID)
-	add := keyRecord{Seq: 1, Type: keyAdded, At: "2026-11-20T14:00:00Z", ID: id, Kind: "unverified", CredentialID: n.CredentialID, PublicKey: n.PublicKey, Words: keyWords}
+	add := keyRecord{Seq: 1, Type: keyAdded, At: "2026-11-20T14:00:00Z", ID: id, Kind: "passkey", CredentialID: n.CredentialID, PublicKey: n.PublicKey, Words: keyWords}
 	with := func(r keyRecord, edit func(*keyRecord)) keyRecord { edit(&r); return r }
 	revoke := keyRecord{Seq: 2, Type: keyRevoked, At: "2026-11-20T15:00:00Z", ID: id}
 	// The one lawful list opens.
@@ -489,7 +489,7 @@ func TestARecordAgainstTheRulesOfTheListIsDamage(t *testing.T) {
 		"an add with no words":          {with(add, func(r *keyRecord) { r.Words = "" })},
 		"an add with the old six words": {with(add, func(r *keyRecord) { r.Words = "acorn bridge cedar delta ember falcon" })},
 		"a rejection with a key":        {{Seq: 1, Type: keyRejected, At: "2026-11-20T14:00:00Z", ID: id, Words: keyWords, PublicKey: n.PublicKey}},
-		"a rejection with a kind":       {{Seq: 1, Type: keyRejected, At: "2026-11-20T14:00:00Z", ID: id, Words: keyWords, Kind: "unverified"}},
+		"a rejection with a kind":       {{Seq: 1, Type: keyRejected, At: "2026-11-20T14:00:00Z", ID: id, Words: keyWords, Kind: "passkey"}},
 		"a rejection with no words":     {{Seq: 1, Type: keyRejected, At: "2026-11-20T14:00:00Z", ID: id}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -516,7 +516,7 @@ func TestMoreCredentialsThanTheListHoldsIsDamage(t *testing.T) {
 	for i := 0; i <= MaxKeys; i++ {
 		n := aKey(i)
 		r := keyRecord{Seq: int64(i + 1), Type: keyAdded, At: "2026-11-20T14:00:00Z", ID: KeyDisplayID(n.CredentialID),
-			Kind: "unverified", CredentialID: n.CredentialID, PublicKey: n.PublicKey, Words: keyWords}
+			Kind: "passkey", CredentialID: n.CredentialID, PublicKey: n.PublicKey, Words: keyWords}
 		line, sum, err := encodeKeyRecord(prev, r)
 		if err != nil {
 			t.Fatal(err)
@@ -1316,5 +1316,27 @@ func TestALeftoverTemporaryHeadIsTakenOver(t *testing.T) {
 	k = mustOpenKeys(t, path)
 	if keys := mustKeys(t, k); len(keys) != 2 {
 		t.Fatalf("%d keys, want 2", len(keys))
+	}
+}
+
+func TestInterruptedEnrollmentNeedsRecovery(t *testing.T) {
+	for _, withRecord := range []bool{false, true} {
+		path := newKeyPath(t)
+		k := mustOpenKeys(t, path)
+		r := k.stamp(keyEnrolled, base, "", 0)
+		r.EnrollmentID = strings.Repeat("ab", 32)
+		if err := k.writeMarker(r); err != nil {
+			t.Fatal(err)
+		}
+		if withRecord {
+			if err := k.commit([]keyRecord{r}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mustClose2(t, k)
+		k = mustOpenKeys(t, path)
+		if _, err := k.AddFirstKey(aClaimedKey(1, 0)); !errors.Is(err, ErrOwnerRecovery) {
+			t.Fatalf("interrupted, record %t: %v", withRecord, err)
+		}
 	}
 }

@@ -72,17 +72,17 @@ func checkOwnerSettings(stateDir string, load scratchLoad, getenv func(string) s
 
 // openOwnerKeys opens the list of the owner's deciding keys, the file
 // keys.log in the owner folder, and returns it for the service, which closes it.
-// A list that cannot be opened (damaged, not private, held by another process)
-// is no list: the daemon still serves the approvals, its pairing and key
-// operations answer keys-unavailable, and the notice says why once. The file is
-// never repaired or started over, so a damaged list is never taken for an empty
-// one.
+// Damaged enrollment keeps a refusing store, so pairing can report owner
+// recovery. A lock or other open failure reports keys-unavailable.
 func openOwnerKeys(stateDir string) ownerchannel.KeyStore {
 	path := filepath.Join(stateDir, hostadapter.OwnerDirName, ownerjournal.KeysFileName)
-	k, err := ownerjournal.OpenKeys(path)
+	k, err := ownerjournal.OpenGateKeys(path)
 	if err != nil {
 		ownerNotice("the list of deciding keys cannot be opened, so pairing a phone and the keys are refused: " + leaddaemon.SafeText(err.Error()))
 		return nil
+	}
+	if _, err := k.EnrollmentKeys(); err != nil {
+		ownerNotice("the list of deciding keys cannot be opened for authorization: " + leaddaemon.SafeText(err.Error()))
 	}
 	return k
 }

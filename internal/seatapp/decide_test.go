@@ -1164,7 +1164,7 @@ func TestSeatDecideWords(t *testing.T) {
 		{ErrChallengeDiffers, 502, "challenge_differs", sayDiffers},
 		{&NotAllowedError{Reason: "1 flagged path is not signed off"}, 409, "not_allowed", "This cannot be sent: 1 flagged path is not signed off."},
 		{errors.New("a text <i>of the daemon</i>"), 502, "failed", "Something went wrong. Look at the card again."},
-		{ErrKeyRevoked, 403, "key_revoked", "This phone's passkey is no longer paired. Pair it again at the desk."},
+		{ErrKeyRevoked, 403, "key_revoked", "This phone's passkey is no longer paired. Use another paired key or owner recovery."},
 	} {
 		for _, route := range []string{"/api/decide-challenge", "/api/decide"} {
 			if route == "/api/decide" && errors.Is(tc.err, ErrChallengeDiffers) {
@@ -1517,7 +1517,7 @@ func TestSeatDecideRevokedEndsEveryLoginOfTheKey(t *testing.T) {
 	waitTimers(t, ft, 3) // the life, the heartbeat and the session's end
 	r.openCard(t, a)
 	r.daemon.decideChErr = ErrKeyRevoked
-	wantFailure(t, "revoked", r.tap(approveBody, a), 403, "key_revoked", "This phone's passkey is no longer paired. Pair it again at the desk.")
+	wantFailure(t, "revoked", r.tap(approveBody, a), 403, "key_revoked", "This phone's passkey is no longer paired. Use another paired key or owner recovery.")
 	within(t, held, waitBound)
 	r.waitStreams(t, 0)
 	for name, ck := range map[string]*http.Cookie{"a": a, "b": b} {

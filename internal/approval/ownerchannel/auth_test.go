@@ -73,6 +73,8 @@ func TestSeatAuthAdapter(t *testing.T) {
 	// pairs is every error of the leaf, by its name, with the error of this
 	// package it stands for.
 	pairs := map[string]struct{ leaf, svc error }{
+		"ErrOwnerRecovery":     {seatauth.ErrOwnerRecovery, ErrOwnerRecovery},
+		"ErrEnrolled":          {seatauth.ErrEnrolled, ErrEnrolled},
 		"ErrKeysUnavailable":   {seatauth.ErrKeysUnavailable, ErrKeysUnavailable},
 		"ErrKeysFull":          {seatauth.ErrKeysFull, ErrKeysFull},
 		"ErrKeyUnknown":        {seatauth.ErrKeyUnknown, ErrKeyUnknown},

@@ -2,6 +2,7 @@ package leaddaemon
 
 import (
 	"context"
+	"errors"
 	"go/parser"
 	"go/token"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"ataniq/internal/approval/seatauth"
 	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/approval/webauthntest"
+	"ataniq/internal/deskcontrol"
 	"ataniq/internal/peercred"
 )
 
@@ -143,7 +145,7 @@ func adAddKey(t *testing.T, keys *seatkeys.KeyFile, kind string, at time.Time) s
 	if kind == "" {
 		kind = c.Kind
 	}
-	k, err := keys.AddKey(seatkeys.NewKey{CredentialID: c.CredentialID, PublicKey: c.SPKI, Kind: kind, PairedAt: at, Words: cgWords})
+	k, err := keys.AddFirstKey(seatkeys.NewKey{CredentialID: c.CredentialID, PublicKey: c.SPKI, Kind: kind, PairedAt: at, Words: cgWords})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +286,7 @@ func init() {
 					t.Fatalf("pair.code: %s", word)
 				}
 			}
-			if pairing.starts != 0 {
+			if pairing.starts != 2 {
 				t.Fatalf("%d PairStart calls", pairing.starts)
 			}
 		})
@@ -303,8 +305,8 @@ func init() {
 			if word := adWord(adCall(t, s, AdminPairConfirm, AdminPendingParams{PendingID: st.PendingID}, &AdminPaired{})); word != AdminSeatConfirmNeeded {
 				t.Fatalf("pair.confirm: %s", word)
 			}
-			if pairing.cfs != 0 {
-				t.Fatal("PairConfirm was called")
+			if pairing.cfs != 1 {
+				t.Fatal("PairConfirm did not check enrollment")
 			}
 			if keys, _ := w.keys.Keys(); len(keys) != 1 {
 				t.Fatalf("%d keys", len(keys))
@@ -320,29 +322,35 @@ func init() {
 				t.Fatalf("a second reject: %s", word)
 			}
 		})
-		t.Run("only revoked or unverified credentials listed", func(t *testing.T) {
-			r := newCGRig(t)
-			w := adNewPairWorld(t, r)
-			adAddKey(t, w.keys, "unverified", cgStart.Add(-time.Hour))
-			gone := adAddKey(t, w.keys, "", cgStart.Add(-time.Hour))
-			if err := w.keys.RevokeKeys([]string{gone.ID}, cgStart.Add(-time.Minute)); err != nil {
-				t.Fatal(err)
-			}
-			s, _ := adService(t, r, w, w.auth)
-			code, word := adPairCode(t, s, false)
-			if word != "" {
-				t.Fatalf("pair.code: %s", word)
-			}
-			adPhone(t, w.auth, code.Code)
-			st := adPairStatus(t, s)
-			var paired AdminPaired
-			if err := adCall(t, s, AdminPairConfirm, AdminPendingParams{PendingID: st.PendingID}, &paired); err != nil {
-				t.Fatalf("pair.confirm: %v", err)
-			}
-			if keys, _ := w.keys.Keys(); len(keys) != 3 {
-				t.Fatalf("%d keys", len(keys))
-			}
-		})
+		for _, damage := range []string{"revoked", "missing list", "missing marker", "damaged list"} {
+			t.Run(damage, func(t *testing.T) {
+				r := newCGRig(t)
+				w := adNewPairWorld(t, r)
+				gone := adAddKey(t, w.keys, "platform-passkey", cgStart)
+				var err error
+				switch damage {
+				case "revoked":
+					err = w.keys.RevokeKeys([]string{gone.ID}, cgStart)
+				case "missing list":
+					err = os.Remove(w.path)
+				case "missing marker":
+					err = os.Remove(filepath.Join(filepath.Dir(w.path), seatkeys.EnrollmentMarker))
+				case "damaged list":
+					err = os.Truncate(w.path, 9)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				s, _ := adService(t, r, w, w.auth)
+				if code, word := adPairCode(t, s, false); word != AdminOwnerRecovery || code.Code != "" {
+					t.Fatalf("code %+v, word %s", code, word)
+				}
+				if word := adWord(adCall(t, s, AdminPairConfirm, AdminPendingParams{PendingID: "abcdabcdabcdabcd"}, &AdminPaired{})); word != AdminOwnerRecovery {
+					t.Fatalf("pair.confirm: %s", word)
+				}
+
+			})
+		}
 		t.Run("a list that cannot be read", func(t *testing.T) {
 			r := newCGRig(t)
 			w := adNewPairWorld(t, r)
@@ -355,4 +363,75 @@ func init() {
 			}
 		})
 	})
+}
+
+// Two pairing sessions can both reach the words before either owner confirms.
+// The store, shared by both, must give bootstrap to exactly one of them.
+func TestFirstPairingConcurrentConfirm(t *testing.T) {
+	r := newCGRig(t)
+	w := adNewPairWorld(t, r)
+	other, err := seatauth.New(seatauth.Config{Keys: w.keys, Now: func() (time.Time, time.Time) { return cgStart, cgStart }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var confirms []func() string
+	for _, auth := range []*seatauth.Auth{w.auth, other} {
+		s, _ := adService(t, r, w, auth)
+		code, word := adPairCode(t, s, false)
+		if word != "" {
+			t.Fatal(word)
+		}
+		adPhone(t, auth, code.Code)
+		id := adPairStatus(t, s).PendingID
+		confirms = append(confirms, func() string {
+			return adWord(adCall(t, s, AdminPairConfirm, AdminPendingParams{PendingID: id}, &AdminPaired{}))
+		})
+	}
+	start := make(chan struct{})
+	results := make(chan string, 2)
+	for _, confirm := range confirms {
+		go func() { <-start; results <- confirm() }()
+	}
+	close(start)
+	got := []string{<-results, <-results}
+	keys, err := w.keys.EnrollmentKeys()
+	if err != nil || len(keys) != 1 || !slices.Contains(got, "") || !slices.Contains(got, AdminSeatConfirmNeeded) {
+		t.Fatalf("confirms %v keys %v err %v", got, keys, err)
+	}
+}
+
+func TestRecoveryOnlyOpensStopBreakGlass(t *testing.T) {
+	r := newCGRig(t)
+	desk, connect := adPhaseDesk(t, r, []deskcontrol.Op{deskcontrol.OpStop, deskcontrol.OpSend})
+	cfg := adConfig(r, &adRec{})
+	cfg.Desk = desk
+	s := adNew(t, cfg)
+	conn := connect(cgOwner)
+	if err := r.keys.RevokeKeys([]string{r.cred}, cgStart); err != nil {
+		t.Fatal(err)
+	}
+	if _, word := adOpen(t, s, conn, []string{"send"}, 5, "", "tools"); word != AdminOwnerRecovery {
+		t.Fatalf("send: %s", word)
+	}
+	if _, word := adOpen(t, s, conn, []string{"stop"}, 5, "owner recovery", "tools"); word != "" {
+		t.Fatalf("stop: %s", word)
+	}
+}
+
+func TestPristineGateCanStillPairAfterCardRefusal(t *testing.T) {
+	r := newCGRig(t)
+	w := adNewPairWorld(t, r)
+	cfg := r.svc.cfg
+	cfg.Keys, cfg.Auth = w.keys, w.auth
+	cards, err := NewControlCards(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cards.common("window", "cc-test", "", cfg.Desks[0], cgStart); !errors.Is(err, ErrCardInvalid) {
+		t.Fatalf("card before pairing: %v", err)
+	}
+	admin, _ := adService(t, r, w, w.auth)
+	if code, word := adPairCode(t, admin, false); word != "" || code.Code == "" {
+		t.Fatalf("first pairing refused: %s", word)
+	}
 }

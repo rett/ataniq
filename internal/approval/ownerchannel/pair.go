@@ -22,6 +22,8 @@ const SurfaceSeat = ownerwire.SurfaceSeat
 // daemon gives each a fixed code of its own. A refusal of the owner connection
 // proper (not-decider, owner-away, record-invalid) is a [*record.Error].
 var (
+	ErrOwnerRecovery = gateErr("ownerchannel: owner-recovery-needed")
+	ErrEnrolled      = gateErr("ownerchannel: seat-confirm-needed")
 	// ErrKeysUnavailable says the list of keys cannot be used: there is no
 	// store, or it is damaged, not private, or stopped after a failed write.
 	// Nothing is added to a list that cannot be read, and an unreadable list
@@ -219,7 +221,7 @@ func (s *Service) PairPresent(ctx context.Context, src Source, p ownerwire.SeatP
 // deciding keys, and the answer is its row. A credential the seat relayed the
 // registration of is stored with the kind credkind.Register gave it, the
 // AAGUID, the backup flags and its sign counter as the baseline of the highest
-// counter seen; one without is stored with the kind "unverified". The
+// counter seen. Missing registration is refused before first enrollment. The
 // params name the credential the owner compared by its pending id (the one
 // [Service.PairStatus] showed with the words), which is checked, under the
 // pairing's lock and in constant time, against the credential pending now: one
@@ -299,11 +301,7 @@ func (s *Service) Keys(ctx context.Context) (ownerwire.KeysView, error) {
 	return keysView(keys), nil
 }
 
-// KeyRevoke revokes one credential (owner.key-revoke) and returns the list.
-// The id is a display id or the start of one, and must name exactly one
-// credential: [ErrKeyUnknown] when none, [ErrKeyAmbiguous] when more than one.
-// A credential already revoked is left as it is. It needs the decider, and not
-// the owner's presence: it only lowers.
+// KeyRevoke refuses removal of a live key on the console connection.
 func (s *Service) KeyRevoke(ctx context.Context, src Source, p ownerwire.KeyRevokeParams) (ownerwire.KeysView, error) {
 	_, done, err := s.begin(ctx)
 	if err != nil {
@@ -327,31 +325,29 @@ func (s *Service) KeyRevoke(ctx context.Context, src Source, p ownerwire.KeyRevo
 	if _, err := ownerwire.EncodeKeyRevokeParams(p); err != nil {
 		return ownerwire.KeysView{}, refuse(record.CodeRecordInvalid, "the parameters are not valid for this operation")
 	}
-	ks, keys, err := s.usableKeys()
+	_, keys, err := s.usableKeys()
 	if err != nil {
 		return ownerwire.KeysView{}, err
 	}
-	match := ""
+	var match *ownerjournal.StoredKey
 	for _, k := range keys {
 		if strings.HasPrefix(k.ID, p.ID) {
-			if match != "" {
+			if match != nil {
 				return ownerwire.KeysView{}, ErrKeyAmbiguous
 			}
-			match = k.ID
+			match = &k
 		}
 	}
-	if match == "" {
+	if match == nil {
 		return ownerwire.KeysView{}, ErrKeyUnknown
 	}
-	if err := ks.RevokeKeys([]string{match}, now); err != nil {
-		return ownerwire.KeysView{}, keysErr(err)
+	if !match.Revoked {
+		return ownerwire.KeysView{}, ErrEnrolled
 	}
-	return s.reread(ks)
+	return keysView(keys), nil
 }
 
-// KeysOff is "phone off" (owner.keys-off): every credential is revoked, in one
-// step, and the list is returned. It needs the decider, and not the owner's
-// presence.
+// KeysOff requires a signed removal card for each live key.
 func (s *Service) KeysOff(ctx context.Context, src Source) (ownerwire.KeysView, error) {
 	_, done, err := s.begin(ctx)
 	if err != nil {
@@ -364,29 +360,14 @@ func (s *Service) KeysOff(ctx context.Context, src Source) (ownerwire.KeysView, 
 	if err := s.pairGate(src, now, false); err != nil {
 		return ownerwire.KeysView{}, err
 	}
-	ks, keys, err := s.usableKeys()
+	_, keys, err := s.usableKeys()
 	if err != nil {
 		return ownerwire.KeysView{}, err
 	}
-	var ids []string
 	for _, k := range keys {
 		if !k.Revoked {
-			ids = append(ids, k.ID)
+			return ownerwire.KeysView{}, ErrEnrolled
 		}
-	}
-	if len(ids) > 0 {
-		if err := ks.RevokeKeys(ids, now); err != nil {
-			return ownerwire.KeysView{}, keysErr(err)
-		}
-	}
-	return s.reread(ks)
-}
-
-// reread returns the list as the store has it now.
-func (s *Service) reread(ks KeyStore) (ownerwire.KeysView, error) {
-	keys, err := ks.Keys()
-	if err != nil {
-		return ownerwire.KeysView{}, keysErr(err)
 	}
 	return keysView(keys), nil
 }

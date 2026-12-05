@@ -75,6 +75,9 @@ func (c Card) Challenge(instance, decision string, nonce []byte) ([]byte, error)
 	if instance != c.Home.Gate {
 		return nil, &record.Error{Code: record.CodeRecordInvalid, Detail: "the instance is not the gate the card names"}
 	}
+	if c.Kind == KindKeyRemove {
+		return ownerwire.KeyRemoveChallenge(instance, c.ID, digest, decision, nonce)
+	}
 	return ownerwire.ControlChallenge(instance, c.ID, digest, decision, nonce)
 }
 

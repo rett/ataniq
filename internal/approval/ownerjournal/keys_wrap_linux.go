@@ -124,6 +124,15 @@ func OpenKeys(path string) (*KeyFile, error) {
 	return &KeyFile{f: f}, nil
 }
 
+// OpenGateKeys retains the recovery refusal if enrollment evidence is damaged.
+func OpenGateKeys(path string) (*KeyFile, error) {
+	f, err := seatkeys.OpenGateKeys(path)
+	if err != nil {
+		return nil, keysErr(err)
+	}
+	return &KeyFile{f: f}, nil
+}
+
 // VerifyKeys checks the list in the file at path read only: [seatkeys.VerifyKeys],
 // with its errors that are the journal's own matching the journal's names.
 func VerifyKeys(path string) (KeysSnapshot, error) {
@@ -160,3 +169,16 @@ func (k *KeyFile) RaiseCounter(id string, counter uint32, at time.Time) error {
 
 // Close is [seatkeys.KeyFile.Close].
 func (k *KeyFile) Close() error { return keysErr(k.f.Close()) }
+
+func (k *KeyFile) AddFirstKey(n NewKey) (StoredKey, error) {
+	s, err := k.f.AddFirstKey(n)
+	return s, keysErr(err)
+}
+func (k *KeyFile) EnrollmentKeys() ([]StoredKey, error) {
+	s, err := k.f.EnrollmentKeys()
+	return s, keysErr(err)
+}
+
+func (k *KeyFile) RecordPairRejection(r RejectedPairing) error {
+	return keysErr(k.f.RecordPairRejection(r))
+}

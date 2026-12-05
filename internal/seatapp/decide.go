@@ -388,7 +388,7 @@ const (
 	sayExpired     = "The card's time ran out."
 	sayCannot      = "The card cannot be decided now. Look at it again."
 	sayAssertion   = "The phone's answer was not accepted. If this repeats, check the seat at the desk."
-	sayRevoked     = "This phone's passkey is no longer paired. Pair it again at the desk."
+	sayRevoked     = "This phone's passkey is no longer paired. Use another paired key or owner recovery."
 	sayKind        = "This project does not take decisions from this kind of passkey."
 	sayBusy        = "The desk is busy. Try again in a few minutes."
 	sayFailed      = "Something went wrong. Look at the card again."

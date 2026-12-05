@@ -59,6 +59,8 @@ var gateWords = []struct {
 }{
 	{ErrClosed, gatehost.CodeUnavailable},
 	{ErrStopped, gatehost.CodeUnavailable},
+	{ErrOwnerRecovery, "owner-recovery-needed"},
+	{ErrEnrolled, ownerwire.CodeSeatConfirmNeeded},
 	{ErrKeysUnavailable, gatehost.CodeKeysUnavailable},
 	{ErrKeysFull, gatehost.CodeKeysFull},
 	{ErrKeyUnknown, gatehost.CodeKeyUnknown},

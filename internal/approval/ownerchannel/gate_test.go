@@ -77,6 +77,8 @@ func exportedSentinels() map[string]error {
 		"ErrKeyRevoked":        ErrKeyRevoked,
 		"ErrKeyUnknown":        ErrKeyUnknown,
 		"ErrKeysFull":          ErrKeysFull,
+		"ErrOwnerRecovery":     ErrOwnerRecovery,
+		"ErrEnrolled":          ErrEnrolled,
 		"ErrKeysUnavailable":   ErrKeysUnavailable,
 		"ErrKindRefused":       ErrKindRefused,
 		"ErrNoPairing":         ErrNoPairing,
@@ -103,6 +105,8 @@ func exportedSentinels() map[string]error {
 var gateGolden = []struct{ name, word string }{
 	{"ErrClosed", "unavailable"},
 	{"ErrStopped", "unavailable"},
+	{"ErrOwnerRecovery", "owner-recovery-needed"},
+	{"ErrEnrolled", "seat-confirm-needed"},
 	{"ErrKeysUnavailable", "keys-unavailable"},
 	{"ErrKeysFull", "keys-full"},
 	{"ErrKeyUnknown", "key-unknown"},
@@ -141,6 +145,8 @@ var gateUnworded = []string{
 var textGolden = map[string]string{
 	"ErrClosed":            "ownerchannel: the service is closed",
 	"ErrStopped":           "ownerchannel: the service stopped",
+	"ErrOwnerRecovery":     "ownerchannel: owner-recovery-needed",
+	"ErrEnrolled":          "ownerchannel: seat-confirm-needed",
 	"ErrKeysUnavailable":   "ownerchannel: the list of deciding keys cannot be used",
 	"ErrKeysFull":          "ownerchannel: the list of deciding keys is full",
 	"ErrKeyUnknown":        "ownerchannel: no credential has this id",
@@ -167,8 +173,8 @@ var textGolden = map[string]string{
 func TestGateAdapter(t *testing.T) {
 	sentinels := exportedSentinels()
 	t.Run("EveryCodeMapped", func(t *testing.T) {
-		if len(gateGolden) != 22 {
-			t.Fatalf("the golden list holds %d sentinels, want 22", len(gateGolden))
+		if len(gateGolden) != 24 {
+			t.Fatalf("the golden list holds %d sentinels, want 24", len(gateGolden))
 		}
 		for _, g := range gateGolden {
 			err, ok := sentinels[g.name]

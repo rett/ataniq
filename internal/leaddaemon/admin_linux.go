@@ -373,6 +373,9 @@ func (s *Admin) open(p AdminOpenParams) (AdminOpened, error) {
 	if err != nil {
 		return AdminOpened{}, err
 	}
+	if _, err := s.cfg.Keys.EnrollmentKeys(); err != nil && !slices.Equal(ops, []deskcontrol.Op{deskcontrol.OpStop}) {
+		return AdminOpened{}, refuse(AdminOwnerRecovery)
+	}
 	if !validShortConn(p.Conn) || len(p.Targets) == 0 || len(p.Targets) > controlcard.MaxTargets {
 		return AdminOpened{}, refuse(AdminMalformed)
 	}
@@ -487,6 +490,9 @@ func breakGlassRefusal(err error) error {
 // desk is desk.unlock and desk.brake-off. An unlock raises what a desk may
 // do, so the seat is told; a brake-off only lowers it.
 func (s *Admin) desk(op AdminOp, p AdminDeskParams) (AdminEmpty, error) {
+	if _, err := s.cfg.Keys.EnrollmentKeys(); err != nil {
+		return AdminEmpty{}, refuse(AdminOwnerRecovery)
+	}
 	var principal deskcontrol.Principal
 	found := false
 	for _, d := range s.cfg.Desks {

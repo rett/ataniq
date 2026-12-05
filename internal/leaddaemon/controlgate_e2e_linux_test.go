@@ -17,6 +17,7 @@ import (
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/approval/seatauth"
+	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/approval/webauthntest"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/seatapp"
@@ -251,10 +252,10 @@ func init() {
 		if err != nil || card.Code != info.Code || card.Gate != r.gateID.Fingerprint() || card.Window == nil || len(card.Window.Leads) != 2 || card.Ended {
 			t.Fatalf("card %+v %v", card, err)
 		}
-		if _, err := link.ControlAct(dctx, seatapp.ControlActRequest{Act: seatapp.ControlActLock, Principal: cgOther.ClientID}); err != nil {
+		if _, err := link.ControlAct(dctx, seatapp.ControlActRequest{Credential: r.cred, Act: seatapp.ControlActLock, Principal: cgOther.ClientID}); err != nil {
 			t.Fatalf("lock: %v", err)
 		}
-		un, err := link.ControlAct(dctx, seatapp.ControlActRequest{Act: seatapp.ControlActUnlock, Principal: cgOther.ClientID})
+		un, err := link.ControlAct(dctx, seatapp.ControlActRequest{Credential: r.cred, Act: seatapp.ControlActUnlock, Principal: cgOther.ClientID})
 		if err != nil || !ownerwire.ValidControlCardID(un.Card) {
 			t.Fatalf("unlock: %+v %v", un, err)
 		}
@@ -649,4 +650,52 @@ func init() {
 			}
 		}
 	})
+}
+
+func TestOwnerKeyRemovalDecision(t *testing.T) {
+	r := newCGRig(t)
+	request := func(target string) string {
+		res, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: r.cred, RemoveKeyID: target})
+		if code != "" {
+			t.Fatal(code)
+		}
+		return res.Acted.Card
+	}
+	id := request(r.cred)
+	digest := r.digest(id)
+	challenge, code := r.challenge(id, digest, "approve")
+	if code != "" {
+		t.Fatal(code)
+	}
+	other, err := ownerwire.ControlChallenge(r.gate.Instance, id, digest, "approve", challenge.Nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(other, challenge.Challenge) {
+		t.Fatal("ordinary control domain reused")
+	}
+	if _, code = r.decide(challenge.ChallengeID, id, digest, "approve", cgSign(t, r.phone, other)); code != "assertion-invalid" {
+		t.Fatalf("control-domain assertion: %s", code)
+	}
+	if res, code := r.decideCard(id, "deny"); code != "" || res.State != cgDenied {
+		t.Fatalf("deny %+v %s", res, code)
+	}
+	if keys, err := r.keys.EnrollmentKeys(); err != nil || len(keys) != 1 || keys[0].Revoked {
+		t.Fatalf("after deny: %+v %v", keys, err)
+	}
+
+	_, second := r.pair(cgStart)
+	last := request(r.cred)
+	if res, code := r.decideCard(request(second), "approve"); code != "" || res.State != cgApproved {
+		t.Fatalf("remove other key: %+v %s", res, code)
+	}
+	if _, code := r.decideCard(last, "approve"); code != "approval-void" {
+		t.Fatalf("stale last-key warning: %s", code)
+	}
+	if res, code := r.decideCard(request(r.cred), "approve"); code != "" || res.State != cgApproved {
+		t.Fatalf("remove last: %+v %s", res, code)
+	}
+	if _, err := r.keys.EnrollmentKeys(); !errors.Is(err, seatkeys.ErrOwnerRecovery) {
+		t.Fatalf("after removal: %v", err)
+	}
 }

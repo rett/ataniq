@@ -2781,11 +2781,11 @@ func TestCanaryTagImportGraphCheck(t *testing.T) {
 }
 
 // goListIn runs go list in a folder that holds a module of its own, with the
-// same offline environment as the listings of the repository, and without a
-// tag. Unlike goListOnce it is not kept: the tree is a sample.
+// same offline environment as the listings of the repository. The sample
+// has no revision of its own, so omit VCS stamping.
 func goListIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(canaryGoTool(t), append([]string{"list"}, args...)...)
+	cmd := exec.Command(canaryGoTool(t), append([]string{"list", "-buildvcs=false"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = canaryGoEnv()
 	var stderr bytes.Buffer

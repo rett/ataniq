@@ -71,6 +71,7 @@ phone and open **Desk** to see the desks and pending cards.
 | Window | Match the short code with the fixed row on your desk. Check the home, desk account, leads, launches, permitted operations and deadlines. A lead awaiting its first launch shows “no launch yet”. Approval opens that window on the requesting connection and lets it request the first start, which needs its own seat card. The seat on the authority host needs a release that reads this form. An older seat cannot display the card, so the window stays closed. |
 | Start | Compare the start request's own code. Check the lead and preceding launch, definition, provider, sandbox, egress, workspace and budget. Under the dev waiver, the card displays root's description of the trial. Approve only a trial you intend to start. Approval grants one start under that window, which the desk can confirm. |
 | Unlock | Check which desk was locked and why. Approval lifts that lock and restores its brake. |
+| Key removal | Check the passkey ID. Approving removal of the last paired owner key requires owner recovery. |
 | Renew | The seat can display and decide a replacement window for a specific epoch. The managed desk protocol has no renewal request yet. |
 
 For a desk request, approve only when both the code and the scope match
@@ -433,7 +434,8 @@ minutes from all sources together.
 
 ## Login and decisions
 
-**Login.** Open `https://seat.example/login/` and tap "Log in with your
+**Login.** The seat starts sessions only for the credential kinds
+`platform-passkey`, `vault-passkey` and `passkey`. Open `https://seat.example/login/` and tap "Log in with your
 passkey". Only a paired passkey is offered. The phone asks for user
 verification each time. A login decides nothing; it starts a session in the
 `__Host-seat` cookie (Secure, HttpOnly, SameSite=Strict) that ends after 30
@@ -967,9 +969,7 @@ question cards.
 A paired credential has a kind, which is what the phone's authenticator
 claimed: `platform-passkey`, `vault-passkey` or `passkey` (any other authenticator
 identity). The pairing uses attestation `none`, so a kind is a claim and not a
-fact. The desk shows it as "Claimed, not proven". A credential paired without
-the registration data is stored as `unverified`, which is not a kind; it can
-neither log in nor decide.
+fact. The desk shows it as "Claimed, not proven". First enrollment requires registration data for a supported passkey kind.
 
 The accepted-kinds policy is the optional `"kinds"` key of `owner/scratch.json`
 in the state folder: a list of those three names, each at most once. Absent or
@@ -1013,13 +1013,15 @@ The seat cannot reach the gate between the two restarts. If only one of them is
 restarted, the pinned key does not match and the seat cannot connect. Paired
 passkeys are not touched: they are bound to the seat origin, not to the gate key.
 
-**The seat origin.** A new origin is a new relying party, so every credential is
-paired again. Change the origin file on both hosts and restart the daemon, the
-console and the seat.
+**The seat origin.** A new origin is a new relying party. A credential
+bound to the old origin needs the owner’s recovery ceremony before it can be
+replaced for the new origin.
 
-**A scratch owner-channel passkey.** Pair the new credential at the desk. Revoking the old one is an
-operation of the owner connection (`owner.key-revoke`; `owner.keys-off` revokes
-every credential); no console view or command of this tree calls it yet. To cut
+**An owner passkey.** On the phone’s desk control page, select the passkey by
+its display ID and open its removal card. Check the ID and the last-key warning
+before signing. Approve and Deny each require a fresh passkey assertion in the
+`key-remove` domain. Approving removal of the last key enters owner recovery.
+The scratch console’s key operations refuse removal of a live key. To cut
 a seat's reads at once, remove its pin and restart the daemon.
 
 ## Builds with a tag
@@ -1241,7 +1243,7 @@ What the phone shows, by the code the seat's API answers:
 | "That project is not open. ..." or "No such project" | (a page) | The project was finished, discarded, or left for 14 days, or the address is not one of the seat's. | Start a new one from the card list. |
 | "The desk does not take phone logins now." | `login_unavailable` | The gate is read-only: no usable origin file at the daemon. | Fix the origin file, restart the daemon. |
 | "No passkey is paired with the desk yet." | `not_paired` | The key list holds no usable credential. | Pair the phone at the desk. |
-| "The desk did not take this passkey." | `login_refused` | Not paired, revoked, a kind the daemon does not know, or an assertion that did not verify (often a wrong origin on one host). | Pair again at the desk; check the origin on both hosts. |
+| "The desk did not take this passkey." | `login_refused` | Not paired, revoked, a kind the daemon does not know, or an assertion that did not verify (often a wrong origin on one host). | Check the origin on both hosts and use a live paired key. |
 | "The browser refused this site's name for a passkey." | `site_refused` (a browser error) | The origin is not a valid relying party for the phone's browser. | Check the origin and the proxy's name and certificate. |
 | "Set a screen lock on this phone, then try again." | `user_verification_required` | The phone has no screen lock. | Set one. |
 | "Pairing failed.", "Logging in failed.", "Something went wrong." | `failed` | A refusal with no code the page knows, including a 403 from the Host, `Origin` or `Sec-Fetch-Site` rules. | Look in the proxy's log for 403, and check [the reverse proxy](#the-reverse-proxy). |
@@ -1250,8 +1252,8 @@ What the phone shows, by the code the seat's API answers:
 | "The card's time ran out." | `card_expired` | The card expired; a new challenge cannot renew it. | Nothing to do on the phone; see the card at the desk. |
 | "The card cannot be decided now. Look at it again." | `cannot_decide` | Already decided, void or in another state. | Reload the card. |
 | "The phone's answer was not accepted. If this repeats, check the seat at the desk." | `assertion_refused` | The assertion did not verify. | Check the origin on both hosts and the gate key the seat has pinned. |
-| "This phone's passkey is no longer paired. Pair it again at the desk." | `key_revoked` | The key was revoked or is not on the list. Every session logged in with that passkey ends, on every tab and phone. | Pair again at the desk. |
-| "This project does not take decisions from this kind of passkey." | `kind_refused` | The `"kinds"` policy excludes the credential's claimed kind. | Change the policy or pair another credential. |
+| "This phone's passkey is no longer paired. Use another paired key or owner recovery." | `key_revoked` | The gate reported `key-revoked` or `key-unknown` for the decision. Every session logged in with that passkey ends, on every tab and phone. | Use another live paired owner key. If none is usable, follow the owner’s recovery ceremony. |
+| "This project does not take decisions from this kind of passkey." | `kind_refused` | The `"kinds"` policy excludes the credential's claimed kind. | Use a paired credential accepted by the policy. |
 | "Decision sent. Outcome unknown." | `outcome_unknown` | The answer was lost after the decision was sent. | Tap "Look again" and read the card; never retry blindly. |
 | "The session ended. Log in again." | `session_ended` | Idle 30 minutes, 12 hours, a seat restart, or a logout. | Log in. |
 | "This is too large to send." | `too_large` | The card or decision does not fit the gate's frame. | Decide at the desk. |
@@ -1284,3 +1286,31 @@ trying again later`.
 | The switch to a release with the notifier ended `ok`, but `systemctl status ataniq-seat-notify.service` says `activating (auto-restart)` and `send-test` says the notifier is not reachable | The notifier exits at its start and systemd restarts it every 5 seconds. The unit is `Type=simple`, so the switch's restart succeeds and its health check, which is the seat's, does not look at the notifier. A missing or unsafe key, a subscriptions file that is not as the command writes it, an unknown `--seat-user` or a bad subject. | Read `journalctl -u ataniq-seat-notify.service`, fix what it names, `systemctl restart ataniq-seat-notify.service`. See [the README](../deploy/authority-host/README.md#a-notifier-that-cannot-start). |
 | Nothing arrives, `send-test` works, and cards wait | The rules did not call for a notice: a page of the seat polled in the last minute, or showed the cards that wait; the count did not rise above what was last told, or came back after a dip within 2 minutes; 30 calls were answered in the 24 hours; the last call failed lately (the wait grows to 30 minutes while the notifier fails); or the seat is not live (the gate does not list `watch`, or the link is down). | See [When a notice is sent](#when-a-notice-is-sent). Close the seat's pages on the phone, wait a minute, and bring a new request to the desk. |
 | The notice reads "Cards are waiting" with no count | The push was not `{"n":N}` with N from 0 to 999 as the service worker reads it, so the worker shows its plain text. The notifier and the worker the phone holds do not agree, or the push did not come from this notifier. | Make sure the seat and the notifier are of one release. The phone's browser checks the service worker for a change when it starts it. |
+
+### First enrollment and owner recovery
+
+The first confirmed pairing spends bootstrap for the lifetime of the gate.
+The daemon syncs a private `keys.enrolled` marker in the gate state folder,
+then the matching `enrolled` record in `keys.log`, then the credential.
+Both copies identify the enrollment by its random 32-byte ID and time.
+Rejected presentations stay in the separate `pair-rejections.log` and its head.
+
+Root's `pair.code` and `pair.confirm` require a pristine list. After a
+successful pairing they answer `seat-confirm-needed`. A lost marker or list,
+a damaged list, an old list without enrollment evidence, or an enrollment
+without a usable owner key answers `owner-recovery-needed`. In this state
+card authority stops. Root retains stop-only break-glass. The scratch owner channel reports the
+same recovery refusal for an unusable enrollment. The owner must
+recover the gate through the owner's ceremony.
+
+New credential records carry `class: owner`. The historical header permits a
+missing class only for an unbound credential of one of the three passkey
+kinds. Other class or kind combinations invalidate the list. Reading an old
+record does not create enrollment evidence.
+
+For each desk act, the seat sends the display ID of the credential from the
+authenticated browser session. This ID is seat-attested. The daemon checks
+that it belongs to a live owner key of the seat's principal and syncs a
+`seat-act` control journal entry with `seat_key_id` before dispatching the
+act. The entry records authorization. The desk can still refuse a stale act.
+Brake-off uses this session check.

@@ -22,6 +22,8 @@ const (
 	// the owner on a control card (a desk's window, its renewal, a start or
 	// an unlock), which is not a Qargi decision and not a login.
 	ControlDomain = "ataniq.seat.control/1"
+	// KeyRemoveDomain binds an owner assertion to removal of a passkey.
+	KeyRemoveDomain = "ataniq.seat.key-remove/1"
 )
 
 // ControlCardIDPrefix opens the id of a control card, as "ap-" opens the id
@@ -96,6 +98,15 @@ func DecisionChallenge(instance string, f DecisionFrame, nonce []byte) ([]byte, 
 // decision-invalid, as [CheckDecisionFrame] does, and an instance or a nonce
 // of another form record-invalid.
 func ControlChallenge(instance, cardID, cardSHA256, decision string, nonce []byte) ([]byte, error) {
+	return controlChallenge(ControlDomain, instance, cardID, cardSHA256, decision, nonce)
+}
+
+// KeyRemoveChallenge draws the key-removal domain challenge over the signed card.
+func KeyRemoveChallenge(instance, cardID, cardSHA256, decision string, nonce []byte) ([]byte, error) {
+	return controlChallenge(KeyRemoveDomain, instance, cardID, cardSHA256, decision, nonce)
+}
+
+func controlChallenge(domain, instance, cardID, cardSHA256, decision string, nonce []byte) ([]byte, error) {
 	c := &checker{invalid: record.CodeDecisionInvalid}
 	c.need(ValidControlCardID(cardID), "the id is not cc- and 1 to 48 lower-case letters, digits and dashes")
 	c.sha256(cardSHA256, "the card digest")
@@ -107,7 +118,7 @@ func ControlChallenge(instance, cardID, cardSHA256, decision string, nonce []byt
 		return nil, err
 	}
 	h := sha256.New()
-	h.Write([]byte(ControlDomain))
+	h.Write([]byte(domain))
 	for _, field := range []string{instance, cardID, cardSHA256, decision} {
 		framed(h, []byte(field))
 	}

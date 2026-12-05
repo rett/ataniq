@@ -688,7 +688,7 @@ func TestARevokedOrUnknownKeyDecidesNothing(t *testing.T) {
 
 	// Revoked between challenge and decide.
 	params = w.signed(frame(p, true))
-	if _, err := w.svc.KeyRevoke(ctx, src, ownerwire.KeyRevokeParams{ID: w.key.ID}); err != nil {
+	if err := w.keys.RevokeKeys([]string{w.key.ID}, start); err != nil {
 		t.Fatal(err)
 	}
 	_, err = w.decide(gateSrc, params)
@@ -715,7 +715,7 @@ func TestARevokeAgainstTheAppendInBothOrders(t *testing.T) {
 		p := w.card("feature-a")
 		params := w.signed(frame(p, true))
 		w.at["seat-verified"] = func() {
-			if _, err := w.svc.KeyRevoke(context.Background(), src, ownerwire.KeyRevokeParams{ID: w.key.ID}); err != nil {
+			if err := w.keys.RevokeKeys([]string{w.key.ID}, start); err != nil {
 				t.Errorf("KeyRevoke: %v", err)
 			}
 		}
@@ -770,13 +770,13 @@ func TestARevokeAgainstTheAppendInBothOrders(t *testing.T) {
 		if doneBeforeAppend {
 			t.Fatal("the revoke returned while the append held the revocation lock")
 		}
-		if err := <-revoked; err != nil {
+		if err := <-revoked; !errors.Is(err, ErrEnrolled) {
 			t.Fatal(err)
 		}
 		if !decidedFirst {
 			t.Fatal("the revoke took the lock before the decision was appended")
 		}
-		if k, err := w.svc.seatKey("", w.key.ID); !errors.Is(err, ErrKeyRevoked) {
+		if k, err := w.svc.seatKey("", w.key.ID); err != nil || k.Revoked {
 			t.Fatalf("the key after the revoke: %+v %v", k, err)
 		}
 	})

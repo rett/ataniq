@@ -13,7 +13,8 @@ const (
 	// KindStart asks to start one lead, under an open window.
 	KindStart = "start"
 	// KindUnlock asks to unlock a locked desk and bring its brake back.
-	KindUnlock = "unlock"
+	KindUnlock    = "unlock"
+	KindKeyRemove = "key-remove"
 )
 
 // The operations a window may allow, in the one order a card lists them.
@@ -88,7 +89,8 @@ type Card struct {
 	// Start is the start block, for a start.
 	Start *Start `json:"start,omitempty"`
 	// Unlock is the unlock block, for an unlock.
-	Unlock *Unlock `json:"unlock,omitempty"`
+	Unlock      *Unlock `json:"unlock,omitempty"`
+	RemoveKeyID string  `json:"remove_key_id,omitempty"`
 }
 
 // Home names the home a card is for, and the gate that raised it.

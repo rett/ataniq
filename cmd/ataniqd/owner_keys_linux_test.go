@@ -88,8 +88,8 @@ func TestTheBuilderGivesTheServiceTheListOfKeys(t *testing.T) {
 		t.Fatalf("the list is still held after the close: %v", err)
 	}
 	// What a key put there is back at the next build.
-	if _, err := k.AddKey(ownerjournal.NewKey{
-		CredentialID: []byte(strings.Repeat("c", 16)), PublicKey: []byte("k"), Kind: "unverified",
+	if _, err := k.AddFirstKey(ownerjournal.NewKey{
+		CredentialID: []byte(strings.Repeat("c", 16)), PublicKey: []byte("k"), Kind: "platform-passkey",
 		PairedAt: time.Date(2026, 11, 20, 14, 0, 0, 0, time.UTC), Words: keyWords(),
 	}); err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestTheBuilderGivesTheServiceTheListOfKeys(t *testing.T) {
 	}
 	defer closer()
 	view, err = svc.(keyOps).Keys(context.Background())
-	if err != nil || len(view.Keys) != 1 || view.Keys[0].Kind != "unverified" {
+	if err != nil || len(view.Keys) != 1 || view.Keys[0].Kind != "platform-passkey" {
 		t.Fatalf("Keys after a build = %+v, %v", view, err)
 	}
 	if n := notes(); n != "" {
@@ -161,8 +161,8 @@ func TestTheBuilderGivesTheServiceNoListWhenTheFileCannotBeOpened(t *testing.T) 
 				t.Fatalf("List: %v", err)
 			}
 			// The keys are refused, and the status, which needs no list, is not.
-			if _, err := svc.(keyOps).Keys(context.Background()); !errors.Is(err, ownerchannel.ErrKeysUnavailable) {
-				t.Fatalf("Keys: %v, want %v", err, ownerchannel.ErrKeysUnavailable)
+			if _, err := svc.(keyOps).Keys(context.Background()); !errors.Is(err, ownerchannel.ErrOwnerRecovery) {
+				t.Fatalf("Keys: %v, want %v", err, ownerchannel.ErrOwnerRecovery)
 			}
 			if st, err := svc.(keyOps).PairStatus(context.Background()); err != nil || st.Phase != ownerwire.PairNone {
 				t.Fatalf("PairStatus: %+v, %v", st, err)

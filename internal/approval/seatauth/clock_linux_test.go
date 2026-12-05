@@ -72,3 +72,8 @@ func TestThePairingKeepsTheMonotonicReadingOfTheClock(t *testing.T) {
 		t.Fatalf("expires at %q, want %q", st.ExpiresAt, want)
 	}
 }
+
+func (f *memKeys) EnrollmentKeys() ([]seatkeys.StoredKey, error)             { return f.Keys() }
+func (f *memKeys) AddFirstKey(n seatkeys.NewKey) (seatkeys.StoredKey, error) { return f.AddKey(n) }
+
+func (f *memKeys) RecordPairRejection(r seatkeys.RejectedPairing) error { return f.AppendRejected(r) }
