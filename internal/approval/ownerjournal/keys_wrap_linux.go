@@ -160,3 +160,16 @@ func (k *KeyFile) RaiseCounter(id string, counter uint32, at time.Time) error {
 
 // Close is [seatkeys.KeyFile.Close].
 func (k *KeyFile) Close() error { return keysErr(k.f.Close()) }
+
+func (k *KeyFile) AddFirstKey(n NewKey) (StoredKey, error) {
+	s, err := k.f.AddFirstKey(n)
+	return s, keysErr(err)
+}
+func (k *KeyFile) EnrollmentKeys() ([]StoredKey, error) {
+	s, err := k.f.EnrollmentKeys()
+	return s, keysErr(err)
+}
+
+func (k *KeyFile) RecordPairRejection(r RejectedPairing) error {
+	return keysErr(k.f.RecordPairRejection(r))
+}

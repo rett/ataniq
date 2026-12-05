@@ -61,6 +61,8 @@ const (
 // the service's can carry, is answered failed.
 var serviceWords = map[string]bool{
 	CodeUnavailable:                true,
+	"seat-confirm-needed":          true,
+	ownerwire.CodeOwnerRecovery:    true,
 	CodeKeysUnavailable:            true,
 	CodeKeysFull:                   true,
 	CodeKeyUnknown:                 true,

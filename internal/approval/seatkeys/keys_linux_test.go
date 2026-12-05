@@ -1318,3 +1318,25 @@ func TestALeftoverTemporaryHeadIsTakenOver(t *testing.T) {
 		t.Fatalf("%d keys, want 2", len(keys))
 	}
 }
+
+func TestInterruptedEnrollmentNeedsRecovery(t *testing.T) {
+	for _, withRecord := range []bool{false, true} {
+		path := newKeyPath(t)
+		k := mustOpenKeys(t, path)
+		r := k.stamp(keyEnrolled, base, "", 0)
+		r.EnrollmentID = strings.Repeat("ab", 32)
+		if err := k.writeMarker(r); err != nil {
+			t.Fatal(err)
+		}
+		if withRecord {
+			if err := k.commit([]keyRecord{r}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mustClose2(t, k)
+		k = mustOpenKeys(t, path)
+		if _, err := k.AddFirstKey(aClaimedKey(1, 0)); !errors.Is(err, ErrOwnerRecovery) {
+			t.Fatalf("interrupted, record %t: %v", withRecord, err)
+		}
+	}
+}

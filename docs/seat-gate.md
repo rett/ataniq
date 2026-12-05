@@ -1285,3 +1285,18 @@ trying again later`.
 | The switch to a release with the notifier ended `ok`, but `systemctl status ataniq-seat-notify.service` says `activating (auto-restart)` and `send-test` says the notifier is not reachable | The notifier exits at its start and systemd restarts it every 5 seconds. The unit is `Type=simple`, so the switch's restart succeeds and its health check, which is the seat's, does not look at the notifier. A missing or unsafe key, a subscriptions file that is not as the command writes it, an unknown `--seat-user` or a bad subject. | Read `journalctl -u ataniq-seat-notify.service`, fix what it names, `systemctl restart ataniq-seat-notify.service`. See [the README](../deploy/authority-host/README.md#a-notifier-that-cannot-start). |
 | Nothing arrives, `send-test` works, and cards wait | The rules did not call for a notice: a page of the seat polled in the last minute, or showed the cards that wait; the count did not rise above what was last told, or came back after a dip within 2 minutes; 30 calls were answered in the 24 hours; the last call failed lately (the wait grows to 30 minutes while the notifier fails); or the seat is not live (the gate does not list `watch`, or the link is down). | See [When a notice is sent](#when-a-notice-is-sent). Close the seat's pages on the phone, wait a minute, and bring a new request to the desk. |
 | The notice reads "Cards are waiting" with no count | The push was not `{"n":N}` with N from 0 to 999 as the service worker reads it, so the worker shows its plain text. The notifier and the worker the phone holds do not agree, or the push did not come from this notifier. | Make sure the seat and the notifier are of one release. The phone's browser checks the service worker for a change when it starts it. |
+
+### First enrollment and owner recovery
+
+The first confirmed pairing spends bootstrap for the lifetime of the gate.
+The daemon syncs a private `keys.enrolled` marker in the gate state folder,
+then the matching `enrolled` record in `keys.log`, then the credential.
+Both copies identify the enrollment by its random 32-byte ID and time.
+Rejected presentations stay in the separate `pair-rejections.log` and its head.
+
+Root's `pair.code` and `pair.confirm` require a pristine list. After a
+successful pairing they answer `seat-confirm-needed`. A lost marker or list,
+a damaged list, an old list without enrollment evidence, or an enrollment
+without a usable owner key answers `owner-recovery-needed`. In this state
+card authority stops. Root retains stop-only break-glass. The owner must
+recover the gate through the owner's ceremony.

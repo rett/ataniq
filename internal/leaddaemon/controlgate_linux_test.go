@@ -427,7 +427,11 @@ func (r *cgRig) pair(at time.Time) (*webauthntest.Authenticator, string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	k, err := r.keys.AddKey(seatkeys.NewKey{CredentialID: c.CredentialID, PublicKey: c.SPKI, Kind: c.Kind, AAGUID: c.AAGUID,
+	add := r.keys.AddKey
+	if rows, err := r.keys.EnrollmentKeys(); err == nil && len(rows) == 0 {
+		add = r.keys.AddFirstKey
+	}
+	k, err := add(seatkeys.NewKey{CredentialID: c.CredentialID, PublicKey: c.SPKI, Kind: c.Kind, AAGUID: c.AAGUID,
 		BackupEligible: c.BackupEligible, BackupState: c.BackupState, Counter: c.SignCount, PairedAt: at, Words: cgWords})
 	if err != nil {
 		r.t.Fatal(err)

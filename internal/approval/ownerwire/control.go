@@ -608,3 +608,6 @@ func checkSeatControlNotices(r *SeatControlNotices) error {
 	}
 	return c.result()
 }
+
+// CodeOwnerRecovery refuses authority until owner recovery.
+const CodeOwnerRecovery = "owner-recovery-needed"

@@ -25,11 +25,11 @@ import (
 // it [ErrKeysUnavailable].
 type KeyStore interface {
 	// Keys returns every credential, in the order they were added.
-	Keys() ([]seatkeys.StoredKey, error)
+	EnrollmentKeys() ([]seatkeys.StoredKey, error)
 	// AddKey puts a credential on the list.
-	AddKey(n seatkeys.NewKey) (seatkeys.StoredKey, error)
+	AddFirstKey(n seatkeys.NewKey) (seatkeys.StoredKey, error)
 	// AppendRejected journals a pairing the owner rejected.
-	AppendRejected(r seatkeys.RejectedPairing) error
+	RecordPairRejection(r seatkeys.RejectedPairing) error
 	// RaiseCounter records the sign counter a verified login or decision of
 	// the credential with this display id reported: the list keeps the highest
 	// seen and never lowers it, and a counter that is not higher writes
@@ -146,6 +146,10 @@ func KeysErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, seatkeys.ErrOwnerRecovery):
+		return ErrOwnerRecovery
+	case errors.Is(err, seatkeys.ErrEnrolled):
+		return ErrEnrolled
 	case errors.Is(err, seatkeys.ErrKeysFull):
 		return ErrKeysFull
 	case errors.Is(err, seatkeys.ErrKeyUnknown):
@@ -171,7 +175,7 @@ func (a *Auth) usableKeys() (KeyStore, []seatkeys.StoredKey, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	keys, err := ks.Keys()
+	keys, err := ks.EnrollmentKeys()
 	if err != nil {
 		return nil, nil, KeysErr(err)
 	}
@@ -251,7 +255,7 @@ func (a *Auth) Verified(k seatkeys.StoredKey, res credkind.Result, session strin
 	defer a.cmu.Unlock()
 	stored := k.Counter
 	if a.cfg.Keys != nil {
-		if keys, err := a.cfg.Keys.Keys(); err == nil {
+		if keys, err := a.cfg.Keys.EnrollmentKeys(); err == nil {
 			for _, fresh := range keys {
 				if fresh.ID == k.ID && fresh.Counter > stored {
 					stored = fresh.Counter

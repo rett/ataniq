@@ -91,6 +91,7 @@ var adminExplain = map[string]string{
 	leaddaemon.AdminNoPairing:         "no credential waits to be confirmed",
 	leaddaemon.AdminPairingChanged:    "the pending credential changed; nothing was confirmed",
 	leaddaemon.AdminPairingExpired:    "the pending credential expired; nothing was paired",
+	leaddaemon.AdminOwnerRecovery:     "owner recovery needed; root cannot pair a replacement",
 	leaddaemon.AdminKeysUnavailable:   "the list of seat keys cannot be used",
 	leaddaemon.AdminKeysFull:          "the list of seat keys is full",
 	leaddaemon.AdminSeatConfirmNeeded: "a seat credential is paired already: a further one needs the seat's confirmation, and root alone pairs only the first",

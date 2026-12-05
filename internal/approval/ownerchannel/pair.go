@@ -22,6 +22,12 @@ const SurfaceSeat = ownerwire.SurfaceSeat
 // daemon gives each a fixed code of its own. A refusal of the owner connection
 // proper (not-decider, owner-away, record-invalid) is a [*record.Error].
 var (
+	ErrOwnerRecovery = gateErr("ownerchannel: owner-recovery-needed")
+)
+var (
+	ErrEnrolled = gateErr("ownerchannel: seat-confirm-needed")
+)
+var (
 	// ErrKeysUnavailable says the list of keys cannot be used: there is no
 	// store, or it is damaged, not private, or stopped after a failed write.
 	// Nothing is added to a list that cannot be read, and an unreadable list

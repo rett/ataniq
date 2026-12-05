@@ -1119,7 +1119,7 @@ func (m *managedDaemon) seatTrust() *seatTrustSource {
 	if made {
 		m.logf("seat gate: made the gate's identity, key fingerprint %s; pin it on the seat", id.Fingerprint())
 	}
-	keys, err := seatkeys.OpenKeys(filepath.Join(c.GateDir, managedKeysFile))
+	keys, err := seatkeys.OpenGateKeys(filepath.Join(c.GateDir, managedKeysFile))
 	if err != nil {
 		m.logf("seat gate: off: the seat's key list does not open: %s", SafeText(err.Error()))
 		return nil

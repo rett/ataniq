@@ -261,8 +261,8 @@ func TestAPairingGoesFromTheCodeToAKeyOnTheList(t *testing.T) {
 	if _, err := e.present(r.Code, newPhone(t, 2)); !errors.Is(err, ErrPairRefused) {
 		t.Fatalf("the code again: %v, want %v", err, ErrPairRefused)
 	}
-	if _, err := e.confirm(); !errors.Is(err, ErrNoPairing) {
-		t.Fatalf("a second confirm: %v, want %v", err, ErrNoPairing)
+	if _, err := e.confirm(); !errors.Is(err, ErrEnrolled) {
+		t.Fatalf("a second confirm: %v", err)
 	}
 	// The owner journal records nothing of a pairing.
 	if kinds := e.kinds(); len(kinds) != 0 {
@@ -631,6 +631,7 @@ func TestTheCodeIsInTheStartResultAndNowhereElse(t *testing.T) {
 	view, err := e.svc.Keys(ctx)
 	note("keys", view, err)
 	// A rejection, a replacement and a revocation.
+	e, keys = pairEnv(t)
 	c2 := e.mustStart()
 	_, err = e.present(c2, newPhone(t, 2))
 	note("the second presentation", nil, err)
@@ -685,11 +686,7 @@ func TestTheKeyListAndItsRevocations(t *testing.T) {
 	ctx := context.Background()
 	phones := []phone{newPhone(t, 1), newPhone(t, 2), newPhone(t, 3)}
 	for _, p := range phones {
-		e.pairedUp(p)
-		if _, err := e.confirm(); err != nil {
-			t.Fatal(err)
-		}
-		e.advance(time.Minute)
+		keys.seed(p.displayID(), false)
 	}
 	view, err := e.svc.Keys(ctx)
 	if err != nil || len(view.Keys) != 3 {
@@ -742,20 +739,8 @@ func TestTheKeyListAndItsRevocations(t *testing.T) {
 	if _, err := e.svc.KeysOff(ctx, src); err != nil || keys.writes != w {
 		t.Fatalf("a second phone off: %v (%d writes)", err, keys.writes-w)
 	}
-	// A revoked credential is never good again: pairing the same credential
-	// does not undo it, and a new one is a new key.
-	code := e.mustStart()
-	if _, err := e.present(code, phones[0]); !errors.Is(err, ErrCredentialInvalid) {
-		t.Fatalf("pairing a revoked credential again: %v", err)
-	}
-	e.pairedUp(newPhone(t, 4))
-	item, err := e.confirm()
-	if err != nil || item.Revoked {
-		t.Fatalf("%+v %v", item, err)
-	}
-	view, _ = e.svc.Keys(ctx)
-	if len(view.Keys) != 4 || !view.Keys[0].Revoked || view.Keys[3].Revoked {
-		t.Fatalf("%+v", view)
+	if _, err := e.pairStart(false); !errors.Is(err, ErrEnrolled) {
+		t.Fatalf("pair after revocation: %v", err)
 	}
 }
 
@@ -785,15 +770,15 @@ func TestAnIdThatStartsMoreThanOneCredentialNamesNone(t *testing.T) {
 
 func TestAFullListTakesNoMoreAndLeavesTheCredentialPending(t *testing.T) {
 	e, keys := pairEnv(t)
+	e.pairedUp(newPhone(t, 1))
 	for i := 0; i < ownerjournal.MaxKeys; i++ {
 		keys.seed(fmt.Sprintf("%016x", i), true)
 	}
-	e.pairedUp(newPhone(t, 1))
-	if _, err := e.confirm(); !errors.Is(err, ErrKeysFull) {
-		t.Fatalf("%v, want %v", err, ErrKeysFull)
+	if _, err := e.confirm(); !errors.Is(err, ErrEnrolled) {
+		t.Fatalf("confirm: %v", err)
 	}
 	if st := e.status(); st.Phase != ownerwire.PairPending {
-		t.Fatalf("a refused confirm ended the pairing: %+v", st)
+		t.Fatalf("status %+v", st)
 	}
 	// The owner can still reject it, and revoke.
 	if err := e.reject(); err != nil {
@@ -1012,7 +997,7 @@ func TestConfirmsRacingMakeOneKey(t *testing.T) {
 			switch {
 			case err == nil:
 				ok++
-			case errors.Is(err, ErrNoPairing):
+			case errors.Is(err, ErrEnrolled):
 				none++
 			default:
 				t.Error(err)
@@ -1045,21 +1030,28 @@ func TestThePairingOnTheListInAFile(t *testing.T) {
 	e := newEnv(t)
 	e.keys, e.pairRand = open(), &countingRand{}
 	e.start()
-	a, b := newPhone(t, 1), newPhone(t, 2)
-	e.pairedUp(a)
-	if _, err := e.confirm(); err != nil {
-		t.Fatal(err)
-	}
-	e.pairedUp(b)
+	a := authenticator(t)
+	e.pairedUp(newPhone(t, 2))
 	if err := e.reject(); err != nil {
 		t.Fatal(err)
+	}
+	code := e.mustStart()
+	if _, err := e.svc.PairPresent(ctx, seatSrc, registered(code, a)); err != nil {
+		t.Fatal(err)
+	}
+	item, err := e.confirm()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.pairStart(false); !errors.Is(err, ErrEnrolled) {
+		t.Fatalf("second code: %v", err)
 	}
 	e.stop()
 
 	e.keys = open()
 	e.start()
 	view, err := e.svc.Keys(ctx)
-	if err != nil || len(view.Keys) != 1 || view.Keys[0].ID != a.displayID() || view.Keys[0].Revoked {
+	if err != nil || len(view.Keys) != 1 || view.Keys[0].ID != item.ID || view.Keys[0].Revoked {
 		t.Fatalf("after a restart: %+v %v", view, err)
 	}
 	e.beat()
@@ -1347,8 +1339,8 @@ func TestAListedCredentialIsRefusedWhenItIsPresented(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e, keys := pairEnv(t)
 			ph := newPhone(t, 1)
-			keys.seed(ph.displayID(), revoked)
 			code := e.mustStart()
+			keys.seed(ph.displayID(), revoked)
 			if _, err := e.present(code, ph); !errors.Is(err, ErrCredentialInvalid) {
 				t.Fatalf("a listed credential: %v, want %v", err, ErrCredentialInvalid)
 			}
@@ -1359,14 +1351,14 @@ func TestAListedCredentialIsRefusedWhenItIsPresented(t *testing.T) {
 			if _, err := e.present(code, newPhone(t, 2)); !errors.Is(err, ErrPairRefused) {
 				t.Fatalf("the code after it: %v, want %v", err, ErrPairRefused)
 			}
-			if _, err := e.confirm(); !errors.Is(err, ErrNoPairing) {
-				t.Fatalf("a confirm: %v, want %v", err, ErrNoPairing)
+			if _, err := e.confirm(); !errors.Is(err, ErrEnrolled) {
+				t.Fatalf("a confirm: %v", err)
 			}
 			if len(keys.keys) != 1 || len(keys.rejected) != 0 {
 				t.Fatalf("the list changed: %d keys, %d rejected", len(keys.keys), len(keys.rejected))
 			}
-			// And a new pairing with another phone goes through.
-			if _, err := e.pairStart(false); err != nil {
+			// Enrollment is spent.
+			if _, err := e.pairStart(false); !errors.Is(err, ErrEnrolled) {
 				t.Fatal(err)
 			}
 		})
@@ -1379,8 +1371,8 @@ func TestAListedCredentialIsRefusedWhenItIsPresented(t *testing.T) {
 func TestAListedCredentialWithAWrongCodeIsAWrongCode(t *testing.T) {
 	e, keys := pairEnv(t)
 	ph := newPhone(t, 1)
-	keys.seed(ph.displayID(), false)
 	code := e.mustStart()
+	keys.seed(ph.displayID(), false)
 	for i := 0; i < seatpair.MaxTries-1; i++ {
 		if _, err := e.present("00000000000000000000", ph); !errors.Is(err, ErrPairRefused) {
 			t.Fatalf("a wrong code with a listed credential: %v, want %v", err, ErrPairRefused)

@@ -410,7 +410,7 @@ func (s *ControlCards) deskOf(p deskcontrol.Principal) (ControlDeskName, bool) {
 // seatKeys reads the list and returns its usable credentials of the seat's
 // principal (""), most recently paired first.
 func (s *ControlCards) seatKeys() ([]seatkeys.StoredKey, error) {
-	keys, err := s.cfg.Keys.Keys()
+	keys, err := s.cfg.Keys.EnrollmentKeys()
 	if err != nil {
 		return nil, seatauth.KeysErr(err)
 	}
@@ -452,6 +452,9 @@ func (s *ControlCards) common(kind, id, code string, d ControlDeskName, now time
 	keys, err := s.seatKeys()
 	if err != nil {
 		return controlcard.Card{}, err
+	}
+	if len(keys) == 0 {
+		return controlcard.Card{}, seatauth.ErrOwnerRecovery
 	}
 	return controlcard.Card{
 		Schema: controlcard.Schema, Kind: kind, ID: id, Code: code,
@@ -738,6 +741,10 @@ func encodeHeldCard(h *heldCard, card controlcard.Card) error {
 func (s *ControlCards) publish(h *heldCard, check func() error) (CardRef, error) {
 	card := h.card
 	s.mu.Lock()
+	if _, err := s.seatKeys(); err != nil {
+		s.mu.Unlock()
+		return CardRef{}, err
+	}
 	evs := s.sweepLocked()
 	if err := check(); err != nil {
 		s.mu.Unlock()

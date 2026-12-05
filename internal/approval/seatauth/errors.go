@@ -23,6 +23,8 @@ import (
 // package credkind, an error of the list of keys or another fixed error of
 // this package, and its text is the sentinel's, a colon and the cause's.
 var (
+	ErrOwnerRecovery = wordErr("seatauth: owner recovery needed", ownerwire.CodeOwnerRecovery)
+	ErrEnrolled      = wordErr("seatauth: first enrollment already completed", "seat-confirm-needed")
 	// ErrKeysUnavailable says the list of keys cannot be used: there is no
 	// store, or it is damaged, not private, or stopped after a failed write.
 	// Nothing is added to a list that cannot be read, and an unreadable list

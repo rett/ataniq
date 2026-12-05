@@ -373,6 +373,9 @@ func (s *Admin) open(p AdminOpenParams) (AdminOpened, error) {
 	if err != nil {
 		return AdminOpened{}, err
 	}
+	if _, err := s.cfg.Keys.EnrollmentKeys(); err != nil && !slices.Equal(ops, []deskcontrol.Op{deskcontrol.OpStop}) {
+		return AdminOpened{}, refuse(AdminOwnerRecovery)
+	}
 	if !validShortConn(p.Conn) || len(p.Targets) == 0 || len(p.Targets) > controlcard.MaxTargets {
 		return AdminOpened{}, refuse(AdminMalformed)
 	}

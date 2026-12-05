@@ -114,6 +114,7 @@ const (
 	AdminNoPairing         = "no-pairing"
 	AdminPairingChanged    = "pairing-changed"
 	AdminPairingExpired    = "pairing-expired"
+	AdminOwnerRecovery     = ownerwire.CodeOwnerRecovery
 	AdminKeysUnavailable   = "keys-unavailable"
 	AdminKeysFull          = "keys-full"
 	AdminSeatConfirmNeeded = "seat-confirm-needed"
@@ -126,7 +127,7 @@ func AdminWords() []string {
 		AdminUnknownOp, AdminMalformed, AdminConnUnknown, AdminConnGone, AdminLocked, AdminWindowOpen,
 		AdminTargetUnknown, AdminStartNever, AdminOpNotBuilt, AdminMinutes, AdminReasonNeeded, AdminReasonInvalid,
 		AdminJournal, AdminDeskUnknown, AdminNotLocked, AdminPairingOpen, AdminNoPairing, AdminPairingChanged,
-		AdminPairingExpired, AdminKeysUnavailable, AdminKeysFull, AdminSeatConfirmNeeded, AdminFailed,
+		AdminPairingExpired, AdminOwnerRecovery, AdminKeysUnavailable, AdminKeysFull, AdminSeatConfirmNeeded, AdminFailed,
 	}, devAdminWords...)
 }
 

@@ -60,8 +60,12 @@ func (a *Auth) PairStart(replace bool) (code string, ends time.Time, err error) 
 	a.pmu.Lock()
 	defer a.pmu.Unlock()
 	mono, now := a.cfg.Now()
-	if _, _, err := a.usableKeys(); err != nil {
+	_, keysForStart, err := a.usableKeys()
+	if err != nil {
 		return "", time.Time{}, err
+	}
+	if len(keysForStart) != 0 {
+		return "", time.Time{}, ErrEnrolled
 	}
 	a.pr.at = mono
 	code, err = a.pr.p.Start(replace)
@@ -232,8 +236,8 @@ func (a *Auth) PairConfirm(pendingID string) (seatkeys.StoredKey, error) {
 	if err != nil {
 		return seatkeys.StoredKey{}, err
 	}
-	if len(keys) >= seatkeys.MaxKeys {
-		return seatkeys.StoredKey{}, ErrKeysFull
+	if len(keys) != 0 {
+		return seatkeys.StoredKey{}, ErrEnrolled
 	}
 	cred, err := a.pr.p.Confirm(mono, pendingID)
 	switch {
@@ -260,7 +264,7 @@ func (a *Auth) PairConfirm(pendingID string) (seatkeys.StoredKey, error) {
 		key.Kind, key.AAGUID, key.Counter = claim.Kind, claim.AAGUID, claim.SignCount
 		key.BackupEligible, key.BackupState = claim.BackupEligible, claim.BackupState && claim.BackupEligible
 	}
-	stored, err := ks.AddKey(key)
+	stored, err := ks.AddFirstKey(key)
 	if err != nil {
 		a.noticeAbout(principal, "a pairing was confirmed and its credential could not be put on the list of keys; pair the phone again")
 		return seatkeys.StoredKey{}, KeysErr(err)
@@ -315,7 +319,7 @@ func (a *Auth) PairReject(pendingID string) error {
 	}
 	a.pr.live = false
 	a.pr.drop()
-	if err := ks.AppendRejected(seatkeys.RejectedPairing{ID: id, Words: strings.Join(fp[:], " "), At: now}); err != nil {
+	if err := ks.RecordPairRejection(seatkeys.RejectedPairing{ID: id, Words: strings.Join(fp[:], " "), At: now}); err != nil {
 		a.notice("a rejected pairing could not be journaled")
 		return KeysErr(err)
 	}

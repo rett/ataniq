@@ -327,3 +327,8 @@ func holdsNone(t *testing.T, what string, err error, secrets ...string) {
 		}
 	}
 }
+
+func (f *fakeKeys) EnrollmentKeys() ([]seatkeys.StoredKey, error)             { return f.Keys() }
+func (f *fakeKeys) AddFirstKey(n seatkeys.NewKey) (seatkeys.StoredKey, error) { return f.AddKey(n) }
+
+func (f *fakeKeys) RecordPairRejection(r seatkeys.RejectedPairing) error { return f.AppendRejected(r) }

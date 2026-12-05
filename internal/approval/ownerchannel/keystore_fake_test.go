@@ -147,3 +147,12 @@ func (f *fakeKeys) seed(id string, revoked bool) {
 }
 
 var errStoreDown = errors.New("the store is down at /private/path/keys.log")
+
+func (f *fakeKeys) EnrollmentKeys() ([]ownerjournal.StoredKey, error) { return f.Keys() }
+func (f *fakeKeys) AddFirstKey(n ownerjournal.NewKey) (ownerjournal.StoredKey, error) {
+	return f.AddKey(n)
+}
+
+func (f *fakeKeys) RecordPairRejection(r ownerjournal.RejectedPairing) error {
+	return f.AppendRejected(r)
+}

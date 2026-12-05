@@ -1,1 +1,3 @@
 - The phone accepts only the three supported passkey kinds for a login.
+  First pairing now records durable enrollment. Losing the last owner key or
+  either copy of the enrollment evidence requires owner recovery.

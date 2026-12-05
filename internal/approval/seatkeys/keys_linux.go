@@ -2,6 +2,7 @@ package seatkeys
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -145,6 +146,7 @@ const (
 
 // The types of a record of the file.
 const (
+	keyEnrolled = "enrolled"
 	keyAdded    = "added"
 	keyRevoked  = "revoked"
 	keyRejected = "rejected"
@@ -160,7 +162,8 @@ type keyRecord struct {
 	Seq          int64  `json:"seq"`
 	Type         string `json:"type"`
 	At           string `json:"at"`
-	ID           string `json:"id"`
+	ID           string `json:"id,omitempty"`
+	EnrollmentID string `json:"enrollment_id,omitempty"`
 	Kind         string `json:"kind,omitempty"`
 	CredentialID []byte `json:"credential_id,omitempty"`
 	PublicKey    []byte `json:"public_key,omitempty"`
@@ -309,10 +312,11 @@ func stampOf(info os.FileInfo) fileStamp {
 // rejected pairings and counter records there are. It is a value that can be
 // copied to try a record on before it is written.
 type keyList struct {
-	records  int
-	keys     []StoredKey
-	rejects  int
-	counters int
+	enrollment keyRecord
+	records    int
+	keys       []StoredKey
+	rejects    int
+	counters   int
 }
 
 // clone returns a copy that can be changed without changing the list.
@@ -329,7 +333,9 @@ func (l keyList) clone() keyList {
 // is refused at once ([ErrLocked]); a file that is empty, cut short, of another
 // kind, or with a record that is changed, missing, out of order or against the
 // rules of the list is refused with [ErrDamaged] and left as it is.
-func OpenKeys(path string) (_ *KeyFile, err error) {
+func OpenKeys(path string) (*KeyFile, error) { return openKeys(path, true) }
+
+func openKeys(path string, enrollment bool) (_ *KeyFile, err error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsRune(path, 0) {
 		return nil, errors.New("seatkeys: the path must be absolute and clean")
 	}
@@ -347,6 +353,9 @@ func OpenKeys(path string) (_ *KeyFile, err error) {
 		fd, e := unix.Openat(int(k.dir.Fd()), base, unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 		switch {
 		case errors.Is(e, unix.ENOENT):
+			if _, err := os.Lstat(filepath.Join(filepath.Dir(path), EnrollmentMarker)); enrollment && !errors.Is(err, os.ErrNotExist) {
+				return nil, ErrOwnerRecovery
+			}
 			f, e := k.create()
 			if errors.Is(e, errRetry) {
 				continue
@@ -732,7 +741,15 @@ func (l *keyList) apply(r *keyRecord, seq int64) error {
 	if err != nil {
 		return keysDamaged("record %d has no time", seq)
 	}
-	if !record.IsLowerHex(r.ID, DisplayIDLength) {
+	if r.Type == keyEnrolled {
+		if seq != 1 || !record.IsLowerHex(r.EnrollmentID, 64) || r.ID != "" || r.Kind != "" ||
+			r.Words != "" || r.Principal != "" || r.CredentialID != nil || r.PublicKey != nil || r.hasClaims() {
+			return keysDamaged("invalid enrollment record")
+		}
+		l.enrollment = *r
+		return nil
+	}
+	if r.EnrollmentID != "" || !record.IsLowerHex(r.ID, DisplayIDLength) {
 		return keysDamaged("record %d has no display id", seq)
 	}
 	if l.records+1 > MaxKeyRecords {
@@ -911,6 +928,10 @@ func (k *KeyFile) verify() error {
 func (k *KeyFile) Keys() ([]StoredKey, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	return k.keysLocked()
+}
+
+func (k *KeyFile) keysLocked() ([]StoredKey, error) {
 	if err := k.usable(); err != nil {
 		return nil, err
 	}
@@ -1228,16 +1249,35 @@ func (k *KeyFile) commit(rs []keyRecord) error {
 // and one whose id, key, kind or words are not of the form a record holds. The
 // record is on the disk when it returns.
 func (k *KeyFile) AddKey(n NewKey) (StoredKey, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.addKey(n, false)
+}
+
+// AddFirstKey claims the empty list for its first confirmed pairing.
+func (k *KeyFile) AddFirstKey(n NewKey) (StoredKey, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.addKey(n, true)
+}
+
+func (k *KeyFile) addKey(n NewKey, first bool) (StoredKey, error) {
 	if len(n.CredentialID) < MinCredentialIDLen || len(n.CredentialID) > MaxCredentialIDLen ||
 		len(n.PublicKey) < 1 || len(n.PublicKey) > maxPublicKeyLen ||
 		!validKind(n.Kind) || !validWords(n.Words) || !validTime(n.PairedAt) ||
 		(n.BackupState && !n.BackupEligible) || (n.Principal != "" && !record.ValidPrincipalID(n.Principal)) {
 		return StoredKey{}, errors.New("seatkeys: the credential is not one a record can hold")
 	}
-	k.mu.Lock()
-	defer k.mu.Unlock()
 	if err := k.usable(); err != nil {
 		return StoredKey{}, err
+	}
+	if first {
+		if err := k.enrollmentLocked(); err != nil {
+			return StoredKey{}, err
+		}
+		if k.list.enrollment.Type != "" {
+			return StoredKey{}, ErrEnrolled
+		}
 	}
 	id := KeyDisplayID(n.CredentialID)
 	switch {
@@ -1251,6 +1291,21 @@ func (k *KeyFile) AddKey(n NewKey) (StoredKey, error) {
 	r.AAGUID, r.BackupEligible, r.BackupState, r.Counter = formatAAGUID(n.AAGUID), n.BackupEligible, n.BackupState, int64(n.Counter)
 	r.CredentialID = append([]byte(nil), n.CredentialID...)
 	r.PublicKey = append([]byte(nil), n.PublicKey...)
+	if first {
+		var id [32]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return StoredKey{}, err
+		}
+		enrolled := k.stamp(keyEnrolled, n.PairedAt, "", 0)
+		enrolled.EnrollmentID = hex.EncodeToString(id[:])
+		if err := k.writeMarker(enrolled); err != nil {
+			return StoredKey{}, err
+		}
+		if err := k.commit([]keyRecord{enrolled}); err != nil {
+			return StoredKey{}, err
+		}
+		r.Seq++
+	}
 	if err := k.commit([]keyRecord{r}); err != nil {
 		return StoredKey{}, err
 	}
@@ -1300,7 +1355,7 @@ func (k *KeyFile) RevokeKeys(ids []string, at time.Time) error {
 // maxSpare is how many rejected pairings and counter records, together, the
 // file keeps room for; the rest of the record cap is for credentials and their
 // revocations, so that a revocation always has room.
-const maxSpare = MaxKeyRecords - 2*MaxKeys
+const maxSpare = MaxKeyRecords - 2*MaxKeys - 1
 
 // AppendRejected journals a pairing the owner rejected, with the credential's
 // display id and fingerprint words and no key. It refuses with [ErrKeysFull]

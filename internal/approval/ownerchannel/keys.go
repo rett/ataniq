@@ -18,6 +18,9 @@ import (
 // [ownerjournal.ErrKeyUnknown]) means the list cannot be used, and the
 // service answers it [ErrKeysUnavailable].
 type KeyStore interface {
+	RecordPairRejection(ownerjournal.RejectedPairing) error
+	EnrollmentKeys() ([]ownerjournal.StoredKey, error)
+	AddFirstKey(ownerjournal.NewKey) (ownerjournal.StoredKey, error)
 	// Keys returns every credential, in the order they were added.
 	Keys() ([]ownerjournal.StoredKey, error)
 	// AddKey puts a credential on the list.
