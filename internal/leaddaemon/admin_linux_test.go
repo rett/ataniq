@@ -621,7 +621,7 @@ func init() {
 			words := []string{"unknown-op", "malformed", "conn-unknown", "conn-gone", "locked", "window-open",
 				"target-unknown", "start-never", "op-not-built", "minutes", "reason-needed", "reason-invalid",
 				"journal", "desk-unknown", "not-locked", "pairing-open", "no-pairing", "pairing-changed",
-				"pairing-expired", "keys-unavailable", "keys-full", "seat-confirm-needed", "failed"}
+				"pairing-expired", "credential-invalid", "owner-recovery-needed", "keys-unavailable", "keys-full", "seat-confirm-needed", "failed"}
 			if hostlayout.Mode == "devlaunch" {
 				words = append(words, "define-refused")
 			}
