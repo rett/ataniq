@@ -1410,3 +1410,35 @@ func TestABurntCodeReadsExpiredAtTheTimeItWasBurntAndTheDeskIsTold(t *testing.T)
 		t.Fatalf("%+v", st)
 	}
 }
+
+func TestScratchKeyMutationsReportRecovery(t *testing.T) {
+	for _, name := range []string{"all revoked", "missing marker"} {
+		t.Run(name, func(t *testing.T) {
+			e, keys, dir := enrolledEnv(t)
+			ctx := context.Background()
+			view, err := e.svc.Keys(ctx)
+			if err != nil || len(view.Keys) != 1 {
+				t.Fatalf("keys %+v, %v", view, err)
+			}
+			id := view.Keys[0].ID
+			if name == "all revoked" {
+				err = keys.RevokeKeys([]string{id}, start)
+			} else {
+				err = os.Remove(filepath.Join(dir, "keys.enrolled"))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.svc.KeysOff(ctx, src); !errors.Is(err, ErrOwnerRecovery) {
+				t.Errorf("keys-off: %v", err)
+			}
+			if _, err := e.svc.KeyRevoke(ctx, src, ownerwire.KeyRevokeParams{ID: id}); !errors.Is(err, ErrOwnerRecovery) {
+				t.Errorf("key-revoke: %v", err)
+			}
+			after, err := e.svc.Keys(ctx)
+			if err != nil || len(after.Keys) != 1 || after.Keys[0].ID != id || after.Keys[0].Revoked != (name == "all revoked") {
+				t.Fatalf("historical list %+v, %v", after, err)
+			}
+		})
+	}
+}
