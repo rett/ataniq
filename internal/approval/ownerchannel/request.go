@@ -9,6 +9,7 @@ import (
 	"ataniq/internal/approval/door"
 	"ataniq/internal/approval/limits"
 	"ataniq/internal/approval/ownerjournal"
+	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 )
 
@@ -246,7 +247,7 @@ func (f *flow) build(ctx context.Context) (RequestStatus, error) {
 		return f.failed(ctx, err, "the host could not read the target's tip")
 	}
 
-	rec, err := s.cfg.Door.Plan(ctx, door.PlanInput{
+	rec, err := s.plan(ctx, door.PlanInput{
 		Request:      door.RecordOf(f.in.Request),
 		Note:         f.in.Note,
 		TargetRef:    res.TargetRef,
@@ -286,6 +287,22 @@ func (f *flow) build(ctx context.Context) (RequestStatus, error) {
 	f.status = RequestStatus{RequestID: f.req.RequestID, State: RequestPending, PendingID: p.ID}
 	s.setStatus(f.status)
 	return f.status, nil
+}
+
+// plan checks enrollment after verification, under the lock for key changes.
+// A refusal here ends the admission and releases its merge pin in build.
+func (s *Service) plan(ctx context.Context, in door.PlanInput) (door.Record, error) {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	if s.cfg.Keys != nil {
+		if _, err := s.cfg.Keys.EnrollmentKeys(); err != nil {
+			if errors.Is(keysErr(err), ErrOwnerRecovery) {
+				return door.Record{}, &record.Error{Code: ownerwire.CodeOwnerRecovery, Detail: "owner recovery is needed before a card can be raised"}
+			}
+			return door.Record{}, &record.Error{Code: record.CodeRequestInvalid, Detail: "the host could not read the deciding keys"}
+		}
+	}
+	return s.cfg.Door.Plan(ctx, in)
 }
 
 // leadCodes is the closed set of codes an intake refusal may carry to the
