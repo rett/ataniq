@@ -91,16 +91,16 @@ The owner's ruling of 2026-12-05 sets the following direction. It is not built
 yet. How project-bound supervisors relate to the cross-project supervisory role
 in [roles and authority](design/roles-and-authority.md) is not yet settled.
 
-Ataniq will define and change persistent supervisors. Each supervisor it manages
-is bound to one Qargi project and that project's skillset, and dispatches
-Qargi's short-lived members. Qargi
-keeps tasks, skills, review and gates. Ataniq may also define and change other
-agents with custom skillsets for any project, including work beyond code.
+Ataniq manages persistent supervisors. Each supervisor it manages is bound to
+one Qargi project and that project's skillset, and dispatches Qargi's
+short-lived members. Qargi keeps tasks, skills, review and gates. Ataniq may
+also define and change other agents with custom skillsets for any project,
+including work beyond code.
 
 To create an agent, a request comes first. Qargi then seals the skillset, and
 Ataniq defines the agent from the pinned hashes. One seat card shows the
-definition and hashes; each start gets its own card. A managed lead
-reaches Qargi's gates through a narrow request channel on the host side.
+definition and hashes; each start gets its own card. A managed lead reaches
+Qargi's gates through a narrow request channel on the host side.
 
 The creation proof comes before migration of the existing leads. It is one
 scratch supervisor made from one sealed skill, with a tamper refusal and a

@@ -57,7 +57,7 @@ release steps, subject to the conditions in the row and source. Scratch only
 means available only for scratch or development use, in a build or with a
 program that no release ships as a supported capability; each row names its
 build tag, if any. Library means shipped code exercised through tests as a
-foundation, not an owner capability. Proposed means planned or ruled but not yet available
-as the capability named. A row moves only when its source changes.
+foundation, not an owner capability. Proposed means planned or ruled but not
+yet available as the capability named. A row moves only when its source changes.
 
 Open questions: the audience, the scope line, memory, scheduling, and a Qargi guard freeze.
