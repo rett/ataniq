@@ -811,9 +811,9 @@ step exited 0, and a later re-provision starts by root removing it.
 | Step | Who | Text names |
 |---|---|---|
 | `after` | rule | what comes first: the configuration kit's `project` and `files` steps, a deploy that installed the probe, `make canary-build` |
-| `workspace` | root, lead | the workspace (mode 0700, the workload user's) and `state`, `run`, `state/mirrors`, `state/leads`, `state/leads/lead` |
+| `workspace` | root, lead | the workspace (mode 0700, the workload user's) and its private folders `state`, `run`, `state/mirrors`, `state/leads/lead`, `state/mailbox/lead` and `state/pub/PROJECT`, with their parents |
 | `mirror` | root, lead | `git clone --mirror` of `--upstream` as the workload user, then `remote remove origin` |
-| `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox |
+| `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox, and an empty `.git/info/exclude` created as the workload user for prepare |
 | `agent` | root, lead | the agents folder, the stand-in, the guard hook and the pasta copy, root-owned and read-only |
 | `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
 | `check` | lead | the installed files' hashes against `OUT/SHA256SUMS`, and their owners and modes |
