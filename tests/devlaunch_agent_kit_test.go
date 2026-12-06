@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"ataniq/internal/leadsandbox/profile"
 )
 
 // The dev agent kit (qualification/devlaunch/agent-kit.sh): it renders root's
@@ -301,7 +303,7 @@ func dlakWant(t *testing.T, v dlakVals) map[string][]string {
 		"workspace": {
 			"mkdir -m 0700 -- " + v.ws,
 			"chown -- " + v.uid + ":" + v.gid + " " + v.ws,
-			w + " mkdir state run state/mirrors state/leads state/leads/lead",
+			w + " mkdir state run state/mirrors state/leads state/leads/lead state/mailbox state/mailbox/lead state/pub state/pub/" + v.project,
 		},
 		"mirror": {
 			w + " git clone --mirror --no-hardlinks --template= -- " + v.upstream + " state/mirrors/" + v.project + ".git",
@@ -310,6 +312,8 @@ func dlakWant(t *testing.T, v dlakVals) map[string][]string {
 		"clone": {
 			w + " git clone --no-hardlinks --template= --branch " + v.branch + " -- state/mirrors/" + v.project + ".git state/leads/lead/tree",
 			w + " git -C state/leads/lead/tree remote set-url origin " + c.mirrorInside + "/" + v.project + ".git",
+			w + " mkdir state/leads/lead/tree/.git/info",
+			w + " touch state/leads/lead/tree/.git/info/exclude",
 		},
 		"agent": {
 			"install -d -o root -g root -m 0755 " + c.agents + " " + c.agents + "/standin " + c.agents + "/qargi-standin " + c.agents + "/tools",
@@ -605,6 +609,7 @@ func TestDevLaunchAgentKit(t *testing.T) {
 		{"DryPrintsEveryStepAndRunsNothing", dlakDry},
 		{"SelfTestComputesOnly", dlakSelfTest},
 		{"InputsFileIsTheDraftGolden", dlakInputsGolden},
+		{"RequiredStateBindSources", dlakRequiredStateBindSources},
 		{"LiveProviderHostRequired", dlakProviderRequired},
 		{"ReservedProviderHostRefusedForALiveFile", dlakReservedHost},
 		{"GoldenKeepsAReservedHost", dlakGoldenReservedHost},
@@ -972,6 +977,75 @@ func dlakDeployRootUntouched(t *testing.T) {
 
 // dlakGoldenSteps are the steps of the golden STEPS file.
 func dlakGoldenSteps(t *testing.T) []dlakStep { return dlakSteps(dlakGolden(t, "STEPS")) }
+
+// Check the printed commands against the bind table the golden lead needs.
+// The mirror comes from git clone and prepare copies the protected git paths.
+// Every other required read-only state source must be made by the workload user.
+func dlakRequiredStateBindSources(t *testing.T) {
+	var lead struct {
+		Workspace string
+		Inputs    struct {
+			Project                        string
+			Role                           string `json:"layout_role"`
+			StateRoot                      string `json:"state_root"`
+			RuntimeRoot                    string `json:"runtime_root"`
+			Runtime                        profile.Runtime
+			RuntimeVersion                 string `json:"runtime_version"`
+			Executables, Sources, Terminal map[string]string
+			NeverMounted                   []string `json:"never_mounted"`
+		}
+	}
+	if err := json.Unmarshal([]byte(dlakGolden(t, "lead.json")), &lead); err != nil {
+		t.Fatal(err)
+	}
+	in := lead.Inputs
+	src := in.Sources
+	bound := filepath.Join(in.RuntimeRoot, "leads", in.Role, "bound")
+	p := profile.Inputs{
+		StateRoot: in.StateRoot, Role: in.Role, Project: in.Project,
+		Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Identity: profile.IdentityRoot,
+		AgentInstall: src["agent_install"], ProbeBinary: in.Executables["probe"],
+		SpecDir: filepath.Join(bound, "spec"), ResolvConf: filepath.Join(bound, "resolv.conf"),
+		ManagedSettings: src["managed_settings"], ManagedSettingsSHA256: src["managed_settings_sha256"],
+		LeadSkills: src["lead_skills"], InstructionFile: src["instruction_file"], GitIdentityDir: src["git_identity_dir"],
+		QargiInstall: src["qargi_install"], QargiRecordsInside: src["qargi_records_inside"],
+		AssignmentDir: src["assignment_dir"], ProjectionDir: src["projection_dir"],
+		Term: in.Terminal["term"], NeverMounted: in.NeverMounted,
+	}
+	p.GitMeta = p.Layout().GitMeta()
+	binds, err := p.Binds()
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := map[string]bool{}
+	for _, rel := range profile.GitReadOnlyRel() {
+		made[profile.GitMetaSource(p.GitMeta, rel)] = true
+	}
+	for _, step := range dlakGoldenSteps(t) {
+		if step.id == "prepare" {
+			break
+		}
+		for _, cmd := range step.cmds {
+			args, ok := strings.CutPrefix(cmd, dlakW(dlakSampleVals)+" ")
+			if !ok {
+				continue
+			}
+			if paths, ok := strings.CutPrefix(args, "mkdir "); ok {
+				for _, dir := range strings.Fields(paths) {
+					made[filepath.Join(lead.Workspace, dir)] = true
+				}
+			} else if strings.HasPrefix(args, "git clone --mirror ") {
+				fields := strings.Fields(args)
+				made[filepath.Join(lead.Workspace, fields[len(fields)-1])] = true
+			}
+		}
+	}
+	for _, b := range binds {
+		if b.Kind == profile.KindRoBind && !b.Optional && dlakUnder(b.Source, in.StateRoot) && !made[b.Source] {
+			t.Errorf("no provisioning step creates the required %s bind source %s", b.SourceRole, b.Source)
+		}
+	}
+}
 
 func dlakLock(t *testing.T) {
 	c := dlakConstsOf(t)
@@ -1540,7 +1614,7 @@ func dlakFixedValues(t *testing.T) {
 	}
 	mirror := dlakGoConst(t, "internal/leadsandbox/profile/inside.go", "MirrorRootInside") + "/" + dlakSample + ".git"
 	clone := dlakStepByID(dlakGoldenSteps(t), "clone")
-	if len(clone.cmds) != 2 || !strings.HasSuffix(clone.cmds[1], " origin "+mirror) {
+	if len(clone.cmds) != 4 || !strings.HasSuffix(clone.cmds[1], " origin "+mirror) {
 		t.Errorf("the clone step's remote is not %s: %q", mirror, clone.cmds)
 	}
 	if golden.Inputs.Runtime != dlakFirstRuntime(t) {

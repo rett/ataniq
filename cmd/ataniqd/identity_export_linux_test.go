@@ -10,12 +10,87 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"ataniq/internal/instanceid"
 	"ataniq/internal/leaddaemon"
 	"ataniq/internal/leadregistry"
 )
+
+func TestConcurrentManagedInitWithLabels(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	labels := []string{"first", "second"}
+	codes := make([]int, len(labels))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, label := range labels {
+		app := newTestApp(t, nil)
+		wg.Go(func() {
+			<-start
+			codes[i] = app.run([]string{"init", "--managed", "--state-dir", state, "--label", label})
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	winner := 0
+	if codes[1] == leaddaemon.ExitOK {
+		winner = 1
+	}
+	if codes[winner] != leaddaemon.ExitOK || codes[1-winner] != leaddaemon.ExitState {
+		t.Fatalf("concurrent init exits %v, want one success and one state error", codes)
+	}
+	view, err := instanceid.LoadPublic(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Label != labels[winner] {
+		t.Errorf("stored label %q, want winner's label %q", view.Label, labels[winner])
+	}
+	if _, err := os.Lstat(journalPath(state)); !os.IsNotExist(err) {
+		t.Errorf("expected no journal after managed init, got %v", err)
+	}
+}
+
+func TestIdentityExportAfterManagedInit(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	args := []string{"init", "--managed", "--state-dir", state}
+	app := newTestApp(t, nil)
+	if code := app.run(append(args, "--restored")); code != leaddaemon.ExitUsage {
+		t.Fatalf("managed restore: exit %d, %s", code, app.err.String())
+	}
+	app = newTestApp(t, nil)
+	if code := app.run(append(args, "--label", "sample")); code != leaddaemon.ExitOK {
+		t.Fatalf("managed init: exit %d, %s", code, app.err.String())
+	}
+	view, err := instanceid.LoadPublic(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "authority=" + view.Authority + "\nincarnation=" + view.Incarnation + "\nlabel=sample\njournal=none\n"
+	if app.out.String() != want {
+		t.Fatalf("init output %q, want %q", app.out.String(), want)
+	}
+	app = newTestApp(t, nil)
+	if code := app.run(args); code != leaddaemon.ExitOK || app.out.String() != want {
+		t.Fatalf("repeat init: exit %d, stdout %q, stderr %q", code, app.out.String(), app.err.String())
+	}
+	app = newTestApp(t, nil)
+	if code := app.run([]string{"identity", "export", "--state-dir", state}); code != leaddaemon.ExitOK {
+		t.Fatalf("export: exit %d, %s", code, app.err.String())
+	}
+	var pin daemonPin
+	if err := json.Unmarshal(app.out.Bytes(), &pin); err != nil {
+		t.Fatal(err)
+	}
+	if pin != (daemonPin{Version: 1, Authority: view.Authority, Incarnation: view.Incarnation, Store: daemonStore, PublicKey: hex.EncodeToString(view.PublicKey)}) {
+		t.Fatalf("exported pin %+v", pin)
+	}
+	if _, err := os.Lstat(journalPath(state)); !os.IsNotExist(err) {
+		t.Fatalf("expected no journal after managed init and export, got %v", err)
+	}
+}
 
 func TestIdentityExport(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "state")

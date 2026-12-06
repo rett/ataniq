@@ -2117,6 +2117,12 @@ func svcInstallDryPrintsEveryStep(t *testing.T) {
 			if len(p.after) == 0 || p.after[0] != "== by hand, for the owner" {
 				t.Errorf("%s %s: no owner's steps after the digest: %q", m.names, phase, p.after)
 			}
+			if phase == "base" || phase == "trust" {
+				initCmd := v["LIB_DIR"] + "/" + v["DAEMON_EXE"] + " init --managed --state-dir " + v["DAEMON_STATE"]
+				if !strings.Contains(strings.Join(p.after, "\n"), initCmd) {
+					t.Errorf("%s %s: owner's steps omit %q", m.names, phase, initCmd)
+				}
+			}
 			var want [][3]string
 			if phase == "trust" {
 				want = append(want, [3]string{"trust.manifest", release + "/MANIFEST", ""}, [3]string{"trust.traverse", "folders", ""})
@@ -3075,14 +3081,14 @@ func svcInstallGuides(t *testing.T) {
 	}
 	text := string(guide)
 	for _, w := range []string{"--phase base", "--phase trust", "--phase instance", "--phase project", "--phase files",
-		"--confirm", "--dry", "--self-test", "--run", "release.names", "dev.names", "init --state-dir", "identity export",
+		"--confirm", "--dry", "--self-test", "--run", "release.names", "dev.names", "init --managed --state-dir", "identity export",
 		"systemctl daemon-reload", "svc-users.sh --check", "desk-kit.sh --check", "deploy/ai-host/desk/README.md",
 		"../../../docs/home.md#managed-serving"} {
 		if !strings.Contains(text, w) {
 			t.Errorf("INSTALL.md does not say %s", w)
 		}
 	}
-	order := []string{"--phase base", "--phase trust", "init --state-dir", "--phase instance", "Managed serving", "--phase project", "--phase files", "systemctl enable"}
+	order := []string{"--phase base", "--phase trust", "init --managed --state-dir", "--phase instance", "Managed serving", "--phase project", "--phase files", "systemctl enable"}
 	steps := text[strings.Index(text, "## The phases, in order"):]
 	last := -1
 	for _, w := range order {

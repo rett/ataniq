@@ -10,8 +10,13 @@ Federation does not require a central instance or a shared provider.
 
 ## Instance identity
 
-Before the first run, use `ataniqd init --state-dir DIR [--label TEXT]` as the
-daemon user. Then, while the daemon is stopped, enroll each project with
+Before the first run, initialize the state root as the daemon user. For a
+managed root, run `ataniqd init --managed --state-dir DIR`. This prepares the
+identity. The first managed start creates the version 3 journal with the home
+pins.
+
+For an ordinary or scratch root, run `ataniqd init --state-dir DIR`. Then,
+while the daemon is stopped, enroll each project with
 `ataniqd project-home --state-dir DIR --home self PROJECT` on its chosen home.
 Use that instance's full authority ID in place of `self` on each executor.
 
@@ -23,7 +28,8 @@ encoding SHA-256 over the ASCII bytes of `ataniq-instance-authority/1` immediate
 store incarnation is an independent random 16-byte value kept in the
 private file `DIR/store.incarnation` and displayed as 32 lowercase
 hexadecimal digits. Recreating and initializing the root generates
-both values afresh. The optional label is for display only.
+both values afresh. Either init command accepts an optional display label
+(`--label TEXT`) on the first init.
 
 For an existing scratch root, stop the daemon and run the same init command
 with the configuration's `state_root`. Before creating a key, init replays
@@ -64,7 +70,7 @@ bytes in that file.
 | --- | --- |
 | `instance.key` | `ataniq-instance-key/2`, 32-byte Ed25519 seed, optional UTF-8 display label (up to 128 bytes), checksum. Its public key determines the authority. |
 | `store.incarnation` | `ataniq-store-incarnation/1`, 16 random bytes, checksum. Restore replaces this file. |
-| `registry/registry.jsonl` | Active journal in the private `registry/` directory. Its v2 header binds the authority and incarnation. The daemon locks this file and replays the hash-chained records that follow. |
+| `registry/registry.jsonl` | Active journal in the private `registry/` directory. Its header binds the authority and incarnation. The managed header (version 3) also binds the home pins. The daemon locks this file and replays the hash-chained records that follow. |
 | `registry/registry.jsonl.v1` | Private, byte-for-byte v1 backup saved during migration. Keep it offline with the old root when restoring. |
 | `daemon.lock` | Daemon singleton lock, also held during restore. Its PID text is a hint about the holder. |
 
@@ -94,10 +100,14 @@ changing the incarnation. Move the journal offline first, or explicitly use
 `--restored --leave-old-journal` to acknowledge that the old journal will
 remain in place and fail its binding check. Both run and scratch
 `run --check` report exit 14 for that journal. Retain it
-offline for recovery and move it out of the registry directory before
-running ordinary `ataniqd init --state-dir DIR` to bind a **new, empty**
-registry. Reconcile the old lead history and enroll each project in the new
-registry before resuming work. Only the lead registry carries this binding today.
+offline for recovery and move it out of the registry directory.
+
+For a managed root, run `ataniqd init --managed --state-dir DIR` with the
+restored identity. The first managed start creates the version 3 journal with
+the home pins. For an ordinary or scratch root, run
+`ataniqd init --state-dir DIR` to bind a **new, empty** registry and enroll
+each project in it. Reconcile the old lead history before resuming work.
+Only the lead registry carries this binding today.
 
 ### Sandbox identity
 
@@ -135,8 +145,9 @@ home), claiming the local authority prints a warning and requires
 The executor-only rule and its `project-home-foreign` refusal are spelled out
 in the [scratch lead instructions](../internal/leadcanary/provision/instructions.go).
 
-For a new or existing root, run both commands as the daemon user while the
-daemon is stopped. Use the same state directory for both.
+For a new or existing ordinary or scratch root, run both commands as the
+daemon user while the daemon is stopped. Use the same state directory for
+both. A managed project is enrolled at its home.
 
 ```sh
 ataniqd init --state-dir DIR
