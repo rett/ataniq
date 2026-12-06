@@ -6,10 +6,13 @@ As of 2026-12-05, reflecting release 0.0.19.
 | --- | --- | --- |
 | Deterministic dispatch coordinator with fake boundaries | Library | [README maturity](../README.md#maturity) |
 | Guarded SQLite journal; production durability unqualified | Library | [README maturity](../README.md#maturity) |
+| Linux/amd64 SQLite default-VFS settlement harness; qualification needs the strict host gate | Scratch only | [Settlement guide](../qualification/sqlitesettlement/README.md) |
+| Static Linux/amd64 host observations and opt-in lead-mirror template checks | Scratch only | [Host observations](qualification-host.md), [mirror harness](qualification-lead-mirror.md) |
 | Typed command contracts and codecs | Library | [Application contracts](design/application-contracts.md) |
 | Encrypted cursor codec | Library | [README maturity](../README.md#maturity) |
 | Controller-handoff model and independent verifier; bounded synthetic results only | Library | [Controller qualification](../qualification/controllerhandoff/README.md) |
 | Codex mock tests; live attachment unqualified | Library | [Codex qualification](qualification-codex.md) |
+| Production orchestration service, runner, authenticated durable admission and provider execution | Proposed | [README maturity](../README.md#maturity) |
 | Released CLI | Proposed | [README maturity](../README.md#maturity) |
 | Released console | Proposed | [Console guide](terminal-console.md) |
 | Console `--demo`, `--attach` live scratch holder, and `--daemon DIR` read-only daemon view | Scratch only, untagged, provisional | [Console guide](terminal-console.md) |
@@ -19,11 +22,14 @@ As of 2026-12-05, reflecting release 0.0.19.
 | Managed dev launch with waiver and seat approval, `ataniq_devlaunch`, unqualified | Scratch only | [Daemon guide](lead-daemon.md) |
 | Owner channel and seat gate with stand-in door, `ataniq_ownerchannel`, unqualified | Scratch only | [Seat gate](seat-gate.md) |
 | Seat pairing and managed desk cards on the dev launch gate, `ataniq_devlaunch`, provisional | Scratch only | [Seat gate](seat-gate.md) |
+| Phone view of desk-enabled scratch lead replies, `ataniq_ownerchannel` and `ataniq_canary` | Scratch only | [Seat gate](seat-gate.md#leads) |
 | Desk broker binary (`ataniq-desk`), untagged | Release | [Desk guide](desk-control.md) |
 | Managed desk directory, control windows and live view, served only by the `ataniq_devlaunch` daemon | Scratch only | [Desk guide](desk-control.md) |
+| Exact-launch desk stop and rate-limited brake, `ataniq_devlaunch` daemon | Scratch only | [Managed lead stops](desk-control.md#managed-lead-stops) |
 | Untagged release seat and optional notifier; managed gate needs the dev daemon | Release | [Seat gate](seat-gate.md) |
 | Seat decision journal and verifier; journal configured for control cards | Release | [Release 0.0.18](../CHANGELOG.md#0018---2026-12-01) |
 | Witness phone notices through configured notifier; auto-reclaim requires a ready notice path | Release | [Release 0.0.19](../CHANGELOG.md#0019---2026-12-04) |
+| Draft and check a managed activation record and compare the home's reading | Release | [Release 0.0.18](../CHANGELOG.md#0018---2026-12-01) |
 | Managed home gate for an enrolled daemon; launch records require a fresh witness view and valid activation | Release | [Release 0.0.18](../CHANGELOG.md#0018---2026-12-01) |
 | Project enrollment at the home for an enrolled daemon; witness session and owner acknowledgement as needed | Release | [Release 0.0.19](../CHANGELOG.md#0019---2026-12-04) |
 | Authority host release pull and switch, with owner steps | Release | [Pull guide](../deploy/authority-host/DEPLOY.md) |
@@ -33,11 +39,15 @@ As of 2026-12-05, reflecting release 0.0.19.
 | AI host service-user install kit, applied by the owner | Release | [Install guide](../deploy/ai-host/svc-users/INSTALL.md) |
 | Provisional scratch lead holder and attach client | Scratch only, untagged, provisional | [Holder guide](lead-holder.md) |
 | Qualified managed lead holder and attach path | Proposed | [Holder guide](lead-holder.md) |
-| Lead sandbox profile, launch-plan generator, assertions, probe and opt-in harness, each unqualified | Scratch only, untagged | [Sandbox guide](lead-sandbox.md) |
+| Lead sandbox profile, launch-plan generator and assertions, unqualified | Library | [Sandbox guide](lead-sandbox.md) |
+| Opt-in lead sandbox qualification harness, unqualified | Scratch only, untagged | [Sandbox guide](lead-sandbox.md) |
+| Managed probe preparation of a lead's folders and mount points, a root step typed by the owner | Release | [Managed provisioning](managed-provisioning.md#who-makes-the-files-and-in-what-order) |
 | Qualified lead sandbox | Proposed | [Sandbox guide](lead-sandbox.md) |
-| Fenced message injection library, unqualified; used by canary builds | Scratch only, untagged | [Injection guide](lead-injection.md) |
+| Fenced message injection library, tested with recorded screens | Library | [Injection guide](lead-injection.md) |
+| Fenced message delivery by a scratch holder, `ataniq_canary`, unqualified | Scratch only | [Injection guide](lead-injection.md) |
 | Owner's manual intake, provisional and unqualified | Scratch only, untagged | [Intake guide](lead-intake.md) |
 | Dev agent and configuration kits | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
+| Deploy dev binaries to the scratch machine and update their pins | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
 | Dev unit-proof harness; host proof is separate | Scratch only | [Release 0.0.19](../CHANGELOG.md#0019---2026-12-04) |
 | Waiver-use audit, `ataniq_devlaunch`, root only | Scratch only | [Release 0.0.19](../CHANGELOG.md#0019---2026-12-04) |
 | Dev witness build, `ataniq_devlaunch`; keys, slot and certificate are the owner's | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
@@ -60,4 +70,5 @@ build tag, if any. Library means shipped code exercised through tests as a
 foundation, not an owner capability. Proposed means planned or ruled but not
 yet available as the capability named. A row moves only when its source changes.
 
-Open questions: the audience, the scope line, memory, scheduling, and a Qargi guard freeze.
+Open questions: the audience, the scope line, where the new agents' memory and
+scheduling live, and whether Qargi freezes its guard.

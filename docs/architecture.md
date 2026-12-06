@@ -111,7 +111,8 @@ skillset. The owner approves a signed envelope once per profile. Launches inside
 it need no further tap; anything outside it asks on the seat. Qargi picks the
 skills from sealed skills, and Ataniq accepts only hashes in the envelope.
 
-Undecided: the audience, the scope line, memory, scheduling, and a Qargi guard freeze.
+Still undecided: the audience, the scope line, where the new agents' memory
+and scheduling live, and whether Qargi freezes its guard.
 See [the maturity table](maturity.md).
 
 ## Authentication and authority

@@ -2,9 +2,9 @@
 
 Ataniq is a planned orchestration service for managing projects, agents, tools,
 and local or remote sessions through extensible feature packs. The owner's
-ruling of 2026-12-05 directs Ataniq to manage persistent supervisors bound to
-Qargi projects and skillsets, dispatching Qargi's short-lived members. Qargi
-keeps tasks, skills, review and gates. Ataniq may define and change other agents
+ruling of 2026-12-05 directs Ataniq to manage persistent supervisors. Each is
+bound to a Qargi project and its skillset and dispatches Qargi's short-lived
+members. Qargi keeps tasks, skills, review and gates. Ataniq may define and change other agents
 and host fenced short-lived task agents with signed Qargi skillsets and
 owner-approved profile envelopes. This direction is not built yet.
 [The maturity table](docs/maturity.md) says what works today.
