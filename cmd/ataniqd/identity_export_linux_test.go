@@ -10,12 +10,48 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"ataniq/internal/instanceid"
 	"ataniq/internal/leaddaemon"
 	"ataniq/internal/leadregistry"
 )
+
+func TestConcurrentManagedInitWithLabels(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	labels := []string{"first", "second"}
+	codes := make([]int, len(labels))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, label := range labels {
+		app := newTestApp(t, nil)
+		wg.Go(func() {
+			<-start
+			codes[i] = app.run([]string{"init", "--managed", "--state-dir", state, "--label", label})
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	winner := 0
+	if codes[1] == leaddaemon.ExitOK {
+		winner = 1
+	}
+	if codes[winner] != leaddaemon.ExitOK || codes[1-winner] != leaddaemon.ExitState {
+		t.Fatalf("concurrent init exits %v, want one success and one state error", codes)
+	}
+	view, err := instanceid.LoadPublic(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Label != labels[winner] {
+		t.Errorf("stored label %q, want winner's label %q", view.Label, labels[winner])
+	}
+	if _, err := os.Lstat(journalPath(state)); !os.IsNotExist(err) {
+		t.Errorf("expected no journal after managed init, got %v", err)
+	}
+}
 
 func TestIdentityExportAfterManagedInit(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state")
