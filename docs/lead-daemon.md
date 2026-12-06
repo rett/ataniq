@@ -207,7 +207,7 @@ file, not the daemon lock.
 Before the first start, initialize the state root as the daemon user with the
 daemon stopped. Record the authority and incarnation printed by `init`. For the
 default root, `init` can omit `--state-dir`. See the
-[identity and restore procedure](federation.md#instance-identity).
+[identity and restore procedure for managed, ordinary and scratch roots](federation.md#instance-identity).
 
 For a managed root, use `ataniqd init --managed --state-dir DIR`
 so the daemon can create its version 3 journal with the home pins at first start.
