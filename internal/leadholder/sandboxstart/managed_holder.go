@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -62,15 +63,19 @@ type HolderConfig struct {
 
 // holderSeams are the hooks the package's tests use to wait on the readers
 // at an instant no outside step shows. Every member is nil in every build, no
-// non-test file sets one, and each carries a channel or nothing at all.
+// non-test file sets one.
 type holderSeams struct {
 	// starterWatched is called once, on the sequence's goroutine, right
 	// after the starter's reader started, with its done channel.
 	starterWatched func(done <-chan struct{})
 	// beforeWrite is called once by release, on the sequence's goroutine,
-	// after its last checks and before the release mark and write, with the
+	// after the peer checks and before the final canary drain, with the
 	// gate reader's done channel.
 	beforeWrite func(gateDone <-chan struct{})
+	// drain wraps the final canary check in tests; afterChecks marks the
+	// remaining instant between the peer checks and the release write.
+	drain       func(func() assert.Result) assert.Result
+	afterChecks func(gateDone <-chan struct{})
 }
 
 // ManagedError is a refused managed start: the reason the holder set, the step
@@ -714,17 +719,36 @@ func (h *holder) outside() error {
 		h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartJudged})
 		return nil
 	}
+	why := problemText(problems)
 	for _, r := range full.Results {
 		if r.Number == 10 && r.Status != assert.StatusOK {
-			return refused(wire.StartNotQualified, "assertion 10 is not ok")
+			return refused(wire.StartNotQualified, "assertion 10 is not ok"+why)
 		}
 	}
 	for _, r := range full.Results[:inside] {
 		if r.Status == assert.StatusFailed {
-			return refused(wire.StartInsideFailed, "an inside check failed")
+			return refused(wire.StartInsideFailed, "an inside check failed"+why)
 		}
 	}
-	return refused(wire.StartOutsideFailed, "the outside checks do not allow the start")
+	return refused(wire.StartOutsideFailed, "the outside checks do not allow the start"+why)
+}
+
+// maxProblemText bounds the text of the judgement's problems that a refusal
+// carries.
+const maxProblemText = 480
+
+// problemText is the judgement's problems as the tail of a refusal's text:
+// "; " then the problems joined by "; ", cut to maxProblemText. It is text of
+// the error only; the holder's words and the wire carry the reason alone.
+func problemText(problems []string) string {
+	if len(problems) == 0 {
+		return ""
+	}
+	s := "; " + strings.Join(problems, "; ")
+	if len(s) > maxProblemText {
+		s = s[:maxProblemText]
+	}
+	return s
 }
 
 // release is steps 7 and 8: the judged answer served, start.sock gone, the
@@ -781,9 +805,9 @@ func (h *holder) release() error {
 	if askErr == nil {
 		frame, frameErr = assert.BoundReleaseFrame(assert.ReleaseBinding{RoleEpoch: h.cfg.Tuple.Launch.Epoch, Intent: h.cfg.Tuple.Launch.Intent, Digest: h.pl.Digest}, h.line)
 	}
-	// The last checks, with no wait between them and the write. From the
-	// write on the starter is not watched: its end is the lead's end, which
-	// WaitEnd reports.
+	// Check the peers before handling the decision and draining the canary.
+	// From the write on the starter is not watched: its end is the lead's
+	// end, which WaitEnd reports.
 	select {
 	case <-h.gateDone:
 		return h.gateBeforeRelease()
@@ -800,6 +824,29 @@ func (h *holder) release() error {
 	}
 	if h.cfg.seams.beforeWrite != nil {
 		h.cfg.seams.beforeWrite(h.gateDone)
+	}
+	// The probe reported before outside, but the release decision can wait.
+	// Check the same listeners once more at the write boundary.
+	check := func() assert.Result { return assert.CheckCanary(h.canary) }
+	var r assert.Result
+	if h.cfg.seams.drain != nil {
+		r = h.cfg.seams.drain(check)
+	} else {
+		r = check()
+	}
+	if r.Status != assert.StatusOK {
+		return refused(wire.StartOutsideFailed, "assertion 3 ("+r.ID+") before release: "+r.Detail)
+	}
+	select {
+	case <-h.gateDone:
+		return h.gateBeforeRelease()
+	default:
+	}
+	if err := h.starterCheck(); err != nil {
+		return err
+	}
+	if h.cfg.seams.afterChecks != nil {
+		h.cfg.seams.afterChecks(h.gateDone)
 	}
 	h.releasing.Store(true)
 	if _, err := h.gate.Write(frame); err != nil {

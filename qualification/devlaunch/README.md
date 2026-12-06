@@ -684,7 +684,7 @@ Every start still needs the seat decision.
 It takes what it renders from the configuration kit's `projects` file, the
 stand-in that `make canary-build` builds (`build/canary/ataniq-canary-standin`,
 or the file `--standin` names), the arguments below and its own constants (the
-runtime and its tested version, the never-mounted list `/home` and `/root`, the
+runtime and its tested version, the never-mounted list `/root` and `/var/lib` (paths that do not exist inside the sandbox; a person's home folder cannot be listed, because the sandbox has its own home folder below that name), the
 guard hook, and the profile digest of the golden, which a test of
 `internal/leadholder/sandboxstart` holds to what the holder computes). The
 inputs file is a version 2 file that carries root's words for the start card

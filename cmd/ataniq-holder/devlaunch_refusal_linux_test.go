@@ -126,6 +126,11 @@ func testDevWorkloadRefusal(t *testing.T, line string, beforeConnection, fullJou
 	}
 	want := ordinary
 	if !fullJournal {
+		// The ordinary line first; then the failing step and error of the
+		// managed error (the fake start's own), then the workload's line.
+		if !beforeConnection { // a stop before the start has no managed error
+			want += "ataniq-holder: dev: refused at test: refused by the test\n"
+		}
 		want += "ataniq-holder: dev: the workload said: " + line + "\n"
 	}
 	if got := strings.TrimPrefix(readJournal(t, journal, reader), padding); got != want {

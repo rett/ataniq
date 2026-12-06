@@ -589,7 +589,9 @@ func (h *hHost) HostRows(pin profile.Inputs) (map[string]string, map[string]bool
 }
 func (h *hHost) NewCanary() (*assert.Canary, error) {
 	c, err := assert.NewCanary()
-	h.canary = append(h.canary, c)
+	if err == nil {
+		h.canary = append(h.canary, c)
+	}
 	return c, err
 }
 func (h *hHost) Assert() assert.System { return hAssert{h.sys.assertSys, h.log} }
