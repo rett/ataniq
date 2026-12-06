@@ -538,7 +538,7 @@ owner's enrollment and are listed in
 | `one-time` | root, owner | the deploy kit's one-time steps, above, and the root shell the owner gives the lead on this machine only; no command |
 | `deploy` | lead | `deploy.sh --run HOST` |
 | `base` | root, lead | `INSTALL --phase base`, the plan read, `--confirm HEX`, `systemctl daemon-reload` |
-| `daemon-init` | root, lead | `init` as the daemon account |
+| `daemon-init` | root, lead | `init --managed` as the daemon account |
 | `daemon-export` | root, lead | `identity export`, saved as `EXPORT` (a new file of the lead's, outside the checkout) |
 | `instance` | root, lead | `--phase instance --instance INST16`, `--confirm HEX`, `systemctl daemon-reload` |
 | `project` | root, lead | `--phase project --number NN`, `--confirm HEX`, once per project: before `write-home`, because the projects file needs the accounts it makes |

@@ -135,6 +135,7 @@ The command is Linux only. On another platform it prints that and exits 1.
 ### Commands and flags
 
 ```text
+ataniqd init --managed [--state-dir DIR] [--label TEXT]
 ataniqd init [--state-dir DIR] [--label TEXT | --restored [--leave-old-journal]]
 ataniqd project-home --state-dir DIR --home self|AUTHORITY PROJECT
 ataniqd identity export [--state-dir DIR]
@@ -203,13 +204,20 @@ file, not the daemon lock.
 
 ### Start-up order
 
-Before the first start on a new or existing root, stop the daemon, run
-`ataniqd init --state-dir DIR` as the daemon user and record the authority
-and incarnation. For scratch and canary, use the config's `state_root`
-after provisioning its marker. For the default root, `init` can omit
-`--state-dir`. See the [identity and restore procedure](federation.md#instance-identity).
+Before the first start, initialize the state root as the daemon user with the
+daemon stopped. Record the authority and incarnation printed by `init`. For the
+default root, `init` can omit `--state-dir`. See the
+[identity and restore procedure](federation.md#instance-identity).
 
-While the daemon is still stopped, run
+For a managed root, use `ataniqd init --managed --state-dir DIR`
+so the daemon can create its version 3 journal with the home pins at first start.
+Managed init reports `journal=none` when the journal is absent and
+`journal=existing` for an empty file or this instance's version 3 journal.
+It refuses a version 1 or 2 journal and preserves its contents.
+
+For an ordinary, scratch or canary root, use `ataniqd init --state-dir DIR`.
+For scratch and canary, use the config's `state_root` after provisioning its
+marker. While the daemon is still stopped, run
 `ataniqd project-home --state-dir DIR --home self PROJECT` for each project
 whose lead belongs here. Pass the same state directory explicitly, and use
 the home instance's authority ID on an executor. See
