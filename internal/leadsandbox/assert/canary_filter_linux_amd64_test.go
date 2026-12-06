@@ -66,8 +66,9 @@ func filteredCanaryChild(t *testing.T) {
 		Walk: StartWalk{Made: true, PreviousStopped: true}, Records: fakeRecords{rec: record},
 		Managed: &ManagedUnit{OwnCgroup: "/sample.slice/holder.service", HolderUnit: "holder.service", Slice: "sample.slice", WorkspaceLockHeld: true},
 	}
+	outside := RunOutside(in)
 	direct := CheckCanary(c)
-	if err := enc.Encode(append([]Result{direct}, RunOutside(in)...)); err != nil {
+	if err := enc.Encode(append([]Result{direct}, outside...)); err != nil {
 		t.Fatal(err)
 	}
 }

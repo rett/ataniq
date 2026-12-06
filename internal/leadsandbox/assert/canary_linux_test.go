@@ -304,3 +304,20 @@ func TestCanaryDrainRefusals(t *testing.T) {
 		t.Errorf("drain after Close: %v, stopped %v", err, c.Stopped())
 	}
 }
+
+func TestCanaryQueueDrainTimeout(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	defer write.Close()
+	c := &Canary{}
+	q := canaryQueue{read, &c.tcpHits}
+	err = q.drain(time.Now().Add(time.Millisecond), func(int, int) (int, unix.Sockaddr, error) {
+		return -1, nil, unix.EINTR
+	})
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("interrupted drain: %v", err)
+	}
+}

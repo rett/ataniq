@@ -209,6 +209,35 @@ func TestManagedHolderStart(t *testing.T) {
 			t.Errorf("%d asks, frame %q, error %v", r.rel.asks, r.frame, err)
 		}
 	})
+	for _, peer := range []string{"gate", "starter"} {
+		t.Run("PeerEndsDuringFinalDrain/"+peer, func(t *testing.T) {
+			r := newHRig(t)
+			var gateDone, starterDone <-chan struct{}
+			r.hcfg.seams.starterWatched = func(done <-chan struct{}) { starterDone = done }
+			r.hcfg.seams.beforeWrite = func(done <-chan struct{}) { gateDone = done }
+			r.hcfg.seams.drain = func(check func() assert.Result) assert.Result {
+				if peer == "gate" {
+					r.gatePeer.CloseWrite()
+					if !within(gateDone) {
+						t.Error("gate reader did not end")
+					}
+				} else {
+					r.starter.Close()
+					if !within(starterDone) {
+						t.Error("starter reader did not end")
+					}
+				}
+				return check()
+			}
+			_, err := r.run()
+			reason := wire.StartGateNoise
+			if peer == "starter" {
+				reason = wire.StartWorkloadSilent
+			}
+			r.refusedWith(err, reason, true)
+			r.notReleased()
+		})
+	}
 	t.Run("ReleaseCarriesThisAttemptsBinding", func(t *testing.T) {
 		r := newHRig(t)
 		r.released(r.run())
@@ -269,7 +298,7 @@ func TestManagedHolderStart(t *testing.T) {
 		// completed before the mark, so its end is not the gate's end after
 		// the release, however the wait after the write finds it.
 		r := newHRig(t)
-		r.hcfg.seams.beforeWrite = func(gateDone <-chan struct{}) {
+		r.hcfg.seams.afterChecks = func(gateDone <-chan struct{}) {
 			r.gatePeer.CloseWrite()
 			if !within(gateDone) {
 				t.Error("the gate reader did not end")
