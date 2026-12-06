@@ -151,6 +151,9 @@ func Read(r Rule, inputsPath string) (Managed, []byte, error) {
 		return Managed{}, nil, ruleErr("the inputs file cannot be read within its size bound")
 	}
 	m, err := Decode(raw)
+	if err == nil && m.Skills != nil && path.Dir(m.Skills.ManifestPath) != path.Dir(inputsPath) {
+		err = invalid("skills manifest is not beside the inputs file")
+	}
 	if err == nil && m.Project != project {
 		err = ErrKey
 	}
