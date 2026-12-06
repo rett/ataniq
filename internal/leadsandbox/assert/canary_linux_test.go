@@ -314,10 +314,15 @@ func TestCanaryQueueDrainTimeout(t *testing.T) {
 	defer write.Close()
 	c := &Canary{}
 	q := canaryQueue{read, &c.tcpHits}
-	err = q.drain(time.Now().Add(time.Millisecond), func(int, int) (int, unix.Sockaddr, error) {
+	calls := 0
+	err = q.drain(time.Now().Add(50*time.Millisecond), func(int, int) (int, unix.Sockaddr, error) {
+		calls++
 		return -1, nil, unix.EINTR
 	})
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("interrupted drain: %v", err)
+	}
+	if calls < 2 {
+		t.Fatalf("an interrupted accept was retried %d times, want at least 2", calls)
 	}
 }
