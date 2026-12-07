@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"ataniq/internal/hostlayout"
 	"ataniq/internal/managedprovision"
 	"golang.org/x/sys/unix"
 )
@@ -70,7 +69,7 @@ func TestSkillsTampering(t *testing.T) {
 			case "owner":
 				rule.Owner++
 			}
-			err = VerifySkills(rule, in, pins)
+			err = VerifySkills(rule, in, pins, false)
 			if (err == nil) != (tc == "valid") {
 				t.Fatalf("VerifySkills: %v", err)
 			}
@@ -79,8 +78,10 @@ func TestSkillsTampering(t *testing.T) {
 }
 
 func TestSkillsUnpinned(t *testing.T) {
-	err := VerifySkills(managedprovision.Rule{}, Inputs{}, nil)
-	if (err == nil) != (hostlayout.Mode == "devlaunch") {
-		t.Fatalf("unpinned: %v", err)
+	for _, allow := range []bool{false, true} {
+		err := VerifySkills(managedprovision.Rule{}, Inputs{}, nil, allow)
+		if (err == nil) != allow {
+			t.Fatalf("allow unpinned %v: %v", allow, err)
+		}
 	}
 }

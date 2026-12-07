@@ -9,7 +9,6 @@ import (
 	"path"
 	"strings"
 
-	"ataniq/internal/hostlayout"
 	"ataniq/internal/managedprovision"
 	"golang.org/x/sys/unix"
 )
@@ -21,10 +20,10 @@ const maxSkillDepth = 32
 // frame. Directory enumeration needs getdents; placing it before the filter
 // avoids depending on the filter's syscall allowance. The trusted owner alone
 // can change the tree after this check.
-func VerifySkills(rule managedprovision.Rule, in Inputs, pins *managedprovision.Skills) error {
+func VerifySkills(rule managedprovision.Rule, in Inputs, pins *managedprovision.Skills, allowUnpinned bool) error {
 	bad := func() error { return fmt.Errorf("skills digest refused") }
 	if pins == nil {
-		if hostlayout.Mode == "devlaunch" {
+		if allowUnpinned {
 			return nil
 		}
 		return bad()
