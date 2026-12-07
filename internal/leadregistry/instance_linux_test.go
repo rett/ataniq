@@ -12,6 +12,99 @@ import (
 	"ataniq/internal/leadrole"
 )
 
+func TestInitManagedInstance(t *testing.T) {
+	for _, initial := range []string{"none", "empty"} {
+		t.Run(initial, func(t *testing.T) {
+			root, err := instanceid.OpenRoot(filepath.Join(t.TempDir(), "state"), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			dir := filepath.Join(root.Name(), DirName)
+			wantJournal := "none"
+			if initial == "empty" {
+				putJournal(t, dir, nil)
+				wantJournal = "existing"
+			}
+			res, err := InitManagedInstanceAt(root, "sample")
+			if err != nil || res.Journal != wantJournal || res.Label != "sample" {
+				t.Fatalf("first init: %+v, %v", res, err)
+			}
+			if again, err := InitManagedInstanceAt(root, ""); err != nil || again != res {
+				t.Fatalf("second init: %+v, %v; want %+v", again, err, res)
+			}
+			if initial == "empty" {
+				wantUntouched(t, dir, nil, 0600)
+			} else if _, err := os.Lstat(filepath.Join(dir, FileName)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected no journal before the first start, got %v", err)
+			}
+
+			r, err := OpenManaged(dir, Options{}, v3Pins())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := InitManagedInstanceAt(root, ""); !errors.Is(err, ErrLocked) {
+				t.Errorf("init with a running daemon: %v", err)
+			}
+			if err := r.Close(); err != nil {
+				t.Fatal(err)
+			}
+			h := frozenHeaderOf(t, dir)
+			if h.Version != 3 || h.Authority != res.Authority || h.Incarnation != res.Incarnation {
+				t.Fatalf("first start wrote header %+v for %+v", h, res.Binding)
+			}
+			data, mode := fileState(t, dir)
+			again, err := InitManagedInstanceAt(root, "")
+			if err != nil || again.Identity != res.Identity || again.Journal != "existing" {
+				t.Fatalf("init after first start: %+v, %v", again, err)
+			}
+			wantUntouched(t, dir, data, mode)
+		})
+	}
+}
+
+func TestInitManagedRefusesOtherJournals(t *testing.T) {
+	v1, _ := readV1Base(t)
+	v2Dir, _ := instanceRegistry(t)
+	v2, _ := fileState(t, v2Dir)
+	managed := newV3Rig(t)
+	for name, data := range map[string][]byte{
+		"version 1 with records": v1,
+		"version 2 header":       v2,
+		"foreign version 3":      managed.journal(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, err := instanceid.OpenRoot(filepath.Join(t.TempDir(), "state"), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			dir := filepath.Join(root.Name(), DirName)
+			putJournal(t, dir, data)
+			if name == "foreign version 3" {
+				if _, err := instanceid.InitAt(root, ""); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := InitManagedInstanceAt(root, ""); !errors.Is(err, ErrForeignInstance) {
+					t.Fatalf("foreign journal: %v", err)
+				}
+			} else {
+				_, err := InitManagedInstanceAt(root, "")
+				if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, FileName)) ||
+					!strings.Contains(err.Error(), "managed daemon cannot use") || !strings.Contains(err.Error(), "nothing was changed") {
+					t.Fatalf("scratch journal refusal: %v", err)
+				}
+				for _, file := range []string{instanceid.FileName, instanceid.IncarnationFile} {
+					if _, err := os.Lstat(filepath.Join(root.Name(), file)); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("expected no %s after refusal, got %v", file, err)
+					}
+				}
+			}
+			wantUntouched(t, dir, data, 0600)
+		})
+	}
+}
+
 func TestInitBindsLegacyJournal(t *testing.T) {
 	data, _ := readV1Base(t)
 	dir := writeJournal(t, data)

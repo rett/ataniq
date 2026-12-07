@@ -538,7 +538,7 @@ owner's enrollment and are listed in
 | `one-time` | root, owner | the deploy kit's one-time steps, above, and the root shell the owner gives the lead on this machine only; no command |
 | `deploy` | lead | `deploy.sh --run HOST` |
 | `base` | root, lead | `INSTALL --phase base`, the plan read, `--confirm HEX`, `systemctl daemon-reload` |
-| `daemon-init` | root, lead | `init` as the daemon account |
+| `daemon-init` | root, lead | `init --managed` as the daemon account |
 | `daemon-export` | root, lead | `identity export`, saved as `EXPORT` (a new file of the lead's, outside the checkout) |
 | `instance` | root, lead | `--phase instance --instance INST16`, `--confirm HEX`, `systemctl daemon-reload` |
 | `project` | root, lead | `--phase project --number NN`, `--confirm HEX`, once per project: before `write-home`, because the projects file needs the accounts it makes |
@@ -811,9 +811,9 @@ step exited 0, and a later re-provision starts by root removing it.
 | Step | Who | Text names |
 |---|---|---|
 | `after` | rule | what comes first: the configuration kit's `project` and `files` steps, a deploy that installed the probe, `make canary-build` |
-| `workspace` | root, lead | the workspace (mode 0700, the workload user's) and `state`, `run`, `state/mirrors`, `state/leads`, `state/leads/lead` |
+| `workspace` | root, lead | the workspace (mode 0700, the workload user's) and its private folders `state`, `run`, `state/mirrors`, `state/leads/lead`, `state/mailbox/lead` and `state/pub/PROJECT`, with their parents |
 | `mirror` | root, lead | `git clone --mirror` of `--upstream` as the workload user, then `remote remove origin` |
-| `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox |
+| `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox, and an empty `.git/info/exclude` created as the workload user for prepare |
 | `agent` | root, lead | the agents folder, the stand-in, the guard hook and the pasta copy, root-owned and read-only |
 | `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
 | `check` | lead | the installed files' hashes against `OUT/SHA256SUMS`, and their owners and modes |

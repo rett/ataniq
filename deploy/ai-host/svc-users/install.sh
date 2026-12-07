@@ -1918,7 +1918,7 @@ next_base() {
 }
 
 next_init() {
-  say "- As the account $N_DAEMON_USER, make the daemon's state: $N_LIB_DIR/$N_DAEMON_EXE init --state-dir $N_DAEMON_STATE"
+  say "- As the account $N_DAEMON_USER, make the daemon's state: $N_LIB_DIR/$N_DAEMON_EXE init --managed --state-dir $N_DAEMON_STATE"
   say "- As the account $N_DAEMON_USER, read its identity: $N_LIB_DIR/$N_DAEMON_EXE identity export --state-dir $N_DAEMON_STATE (the first 16 hex digits of its authority are the instance, INST16)."
   say "- Then phase instance: $ME --run --names FILE --phase instance --instance INST16"
 }
