@@ -17,6 +17,7 @@ import (
 	"ataniq/internal/assignment"
 	"ataniq/internal/homegate"
 	"ataniq/internal/homegate/frame"
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/managedprovision"
 )
@@ -30,14 +31,14 @@ func provisionSample(t *testing.T, x *mrRun) []byte {
 	}
 	rule := managedprovision.Rule{Root: t.TempDir(), Owner: uint32(os.Getuid())}
 	x.cfg.inputsRule = &rule
-	x.cfg.SandboxInputs = "/inputs"
+	x.cfg.SandboxInputs = hostlayout.Current().SandboxInputs
 	provisionDefineProject(t, x, "sample", raw)
 	return raw
 }
 
 func provisionDefineProject(t *testing.T, x *mrRun, project string, raw []byte) {
 	t.Helper()
-	dir := filepath.Join(x.cfg.inputsRule.Root, "inputs", project)
+	dir := filepath.Join(x.cfg.inputsRule.Root, x.cfg.SandboxInputs, project)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +153,7 @@ func TestManagedDefine(t *testing.T) {
 	})
 	t.Run("CheckpointAcrossRolesAndRestart", func(t *testing.T) {
 		x, m := setup(t)
-		raw, err := os.ReadFile(filepath.Join(x.cfg.inputsRule.Root, "inputs/sample/lead.json"))
+		raw, err := os.ReadFile(filepath.Join(x.cfg.inputsRule.Root, x.cfg.SandboxInputs, "sample", "lead.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -247,7 +248,7 @@ func TestManagedDefine(t *testing.T) {
 		x, m := setup(t)
 		checkHome(t, m)
 		refuse(t, x, m, "/secret/name", "key-refused")
-		path := filepath.Join(x.cfg.inputsRule.Root, "inputs/sample")
+		path := filepath.Join(x.cfg.inputsRule.Root, x.cfg.SandboxInputs, "sample")
 		if err := os.Remove(filepath.Join(path, "lead.provisioned")); err != nil {
 			t.Fatal(err)
 		}

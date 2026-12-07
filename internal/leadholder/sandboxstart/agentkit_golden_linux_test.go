@@ -4,6 +4,7 @@ package sandboxstart
 
 import (
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,6 +44,16 @@ func TestAgentKitGolden(t *testing.T) {
 		}
 		if in.StateRoot != m.Workspace+"/state" || in.RuntimeRoot != m.Workspace+"/run" {
 			t.Errorf("roots %q %q are not the workspace's state and run folders", in.StateRoot, in.RuntimeRoot)
+		}
+		dir := "/etc/ataniq-devlaunch/sandbox-inputs/" + m.Project
+		if m.Skills == nil || m.Skills.ManifestPath != path.Join(dir, "lead.skills.json") {
+			t.Fatal("expected a pinned skill manifest beside lead.json")
+		}
+		if got, want := in.Sources.LeadSkills, path.Join(dir, "lead.d/skills/sets", m.Skills.ManifestSHA256); got != want {
+			t.Errorf("lead_skills = %q, want %q", got, want)
+		}
+		if got, want := in.Sources.InstructionFile, path.Join(dir, "lead.d/instructions.md"); got != want {
+			t.Errorf("instruction_file = %q, want %q", got, want)
 		}
 		e := in.Executables
 		if e.Pasta == e.Bwrap || e.Pasta == e.Probe || e.Bwrap == e.Probe || e.Pasta == "" || e.Bwrap == "" || e.Probe == "" {
