@@ -418,6 +418,12 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | `/coord` | `<state>/pub/<project>`, what the project's coordinators publish | read-only |
 | `/ataniq/assignment`, `/ataniq/projection` | folders written outside the sandbox | read-only |
 
+The dev agent kit's version 3 managed inputs bind the skills folder from
+`lead.d/skills/sets/<manifest SHA-256>/`. The manifest sits beside `lead.json`.
+Before release, the holder checks its hash, the per-pack pins, the files and
+their executable bits in the set, and the separate instruction-file hash.
+See [the agent kit](../qualification/devlaunch/README.md#the-agent-kit).
+
 The managed-settings path is fixed for claude, `/etc/claude-code/managed-settings.json`.
 The design names no path for codex's managed configuration, so for codex the
 caller gives the path (it must lie under `/etc`), and the golden file uses an
