@@ -166,6 +166,17 @@ func (c *checker) start(s *Start, requested time.Time) {
 	c.counter(s.Sandbox.EgressRevision, "start.sandbox.egress_revision")
 	c.label(s.Workspace, "start.workspace")
 	c.label(s.Budget, "start.budget")
+	if sk := s.Skills; sk != nil {
+		c.hex(sk.InstructionSHA256, 64, "start.skills.instruction_sha256")
+		c.need(sk.Packs != nil && len(sk.Packs) <= MaxSkillRows, "start.skills.packs is invalid")
+		c.need(sk.More >= 0 && sk.More <= 256 && (sk.More == 0 || len(sk.Packs) == MaxSkillRows) && len(sk.Packs)+sk.More <= 256, "start.skills.more is invalid")
+		prev := ""
+		for _, p := range sk.Packs {
+			c.need(wordIn(p.Name, 32, 0) && p.Name > prev && p.Name[0] != '-' && p.Name[len(p.Name)-1] != '-', "start.skills pack name is invalid")
+			c.hex(p.SHA256, 64, "start.skills.pack.sha256")
+			prev = p.Name
+		}
+	}
 }
 
 func (c *checker) unlock(u *Unlock, requested time.Time) {
