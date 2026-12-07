@@ -1,0 +1,68 @@
+package managedprovision
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestSkillsV3(t *testing.T) {
+	files := []SkillFile{{Path: "SKILL.md", SHA256: sampleProfile}, {Path: "bin/run", SHA256: sampleProfile, Exec: true}}
+	digest, err := PackDigest(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := EncodeManifest(SkillManifest{Packs: []ManifestPack{{Name: "example", Files: files}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = DecodeManifest(manifest); err != nil {
+		t.Fatal(err)
+	}
+	v2, err := cardDraft(cardSample())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Decode(v2)
+	if err != nil || m.Skills != nil {
+		t.Fatalf("v2 skills: %v, %v", m.Skills, err)
+	}
+	m.Skills = &Skills{ManifestPath: "/srv/sample/skills.json", ManifestSHA256: Digest(manifest), InstructionSHA256: sampleProfile, Packs: []SkillPack{{Name: "example", SHA256: digest, Files: 2, Exec: 1, QargiApproval: "0123456789abcdef"}}}
+	raw, err := Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := Encode(decoded)
+	if err != nil || !bytes.Equal(raw, again) {
+		t.Fatalf("round trip: %v", err)
+	}
+	for name, bad := range map[string][]byte{
+		"short hash":     bytes.Replace(raw, []byte(digest), []byte("abcd"), 1),
+		"unknown member": bytes.Replace(raw, []byte(`"skills":{`), []byte(`"skills":{"unknown":1,`), 1),
+		"oversize":       append(bytes.Clone(raw), bytes.Repeat([]byte(" "), MaxBytes)...),
+		"path escape":    bytes.Replace(raw, []byte("/srv/sample/skills.json"), []byte("/srv/sample/../skills.json"), 1),
+	} {
+		if _, err := Decode(bad); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	m.Skills.Packs = append(m.Skills.Packs, m.Skills.Packs[0])
+	if _, err := Encode(m); !errors.Is(err, ErrInvalid) {
+		t.Errorf("duplicate pack: %v", err)
+	}
+	for name, bad := range map[string][]byte{
+		"escape":     bytes.Replace(manifest, []byte("bin/run"), []byte("../run"), 1),
+		"unknown":    bytes.Replace(manifest, []byte(`"exec":true`), []byte(`"exec":true,"unknown":1`), 1),
+		"short hash": bytes.Replace(manifest, []byte(sampleProfile), []byte("abcd"), 1),
+		"oversize":   []byte(strings.Repeat(" ", MaxManifestBytes+1)),
+	} {
+		if _, err := DecodeManifest(bad); !errors.Is(err, ErrInvalid) {
+			t.Errorf("manifest %s: %v", name, err)
+		}
+	}
+}
