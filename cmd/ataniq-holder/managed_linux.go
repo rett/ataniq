@@ -179,6 +179,7 @@ const (
 	codeProjectsFile  = "projects-file"
 	codeSandboxInputs = "sandbox-inputs"
 	codeAgentDigest   = "agent-digest"
+	codeSkillsDigest  = "skills-digest"
 	codeHookFolder    = "hook-folder"
 
 	// codeManagedSetup refuses a step after the handoff and before serving;
@@ -922,6 +923,9 @@ func checkSandboxInputs(m managedDeps, lay hostlayout.Layout, rec launchrec.Veri
 	}
 	if in.mi, err = sandboxstart.JudgeManaged(file, raw, rec.Tuple()); err != nil {
 		return bad(codeSandboxInputs, "the start sequence's judge refuses the file for the launch")
+	}
+	if err := sandboxstart.VerifySkills(in.rule, in.mi.Inputs, file.Skills); err != nil {
+		return bad(codeSkillsDigest, "skills or instructions do not match their pins")
 	}
 	in.host = holderHost(m, in.rule)
 	if _, err := in.host.CheckSources(in.mi.Inputs, in.mi.AgentHostPath, in.mi.AgentSHA256); err != nil {

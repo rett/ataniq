@@ -1083,7 +1083,7 @@ func TestManagedHolder(t *testing.T) {
 			{"inputs workspace", func(f *mfix) {
 				f.writeProjects(func(l []string) []string { l[1] = strings.Replace(l[1], testWorkspace, "/srv/demo/other", 1); return l })
 			}},
-			{"inputs of another project", func(f *mfix) { f.writeFile(f.inputs, f.draftInputs("other", nil), 0o644) }},
+			{"inputs of another project", func(f *mfix) { f.writeInputsFile(f.inputsRel, "other", nil) }},
 			{"inputs source", func(f *mfix) { os.Chmod(f.settings, 0o664) }},
 			{"agent digest", func(f *mfix) { f.flipByte(f.agent) }},
 			{"hook folder entry", func(f *mfix) { f.writeFile(filepath.Join(f.hookDir, "start.sock"), nil, 0o600) }},
@@ -1309,6 +1309,19 @@ func managedReadOnlyCases(t *testing.T) {
 		})
 	})
 
+	t.Run("UnpinnedCardInputs", func(t *testing.T) {
+		f := newMFix(t)
+		if f.underTag(f.lineArgs()...) {
+			return
+		}
+		f.writeInputs(func(_ map[string]any, m *managedprovision.Managed) { m.Skills = nil })
+		if hostlayout.Mode == "devlaunch" {
+			f.expect(codeNotReady, managedNotReadyText)
+		} else {
+			f.expect(codeSkillsDigest, "skills or instructions do not match their pins")
+		}
+	})
+
 	t.Run("SandboxInputsNotRootOwnedRefused", func(t *testing.T) {
 		expectEach(t, codeSandboxInputs, "root's sandbox inputs of the role", []mcase{
 			{"mode 0664", func(f *mfix) { os.Chmod(f.inputs, 0o664) }},
@@ -1352,10 +1365,10 @@ func managedReadOnlyCases(t *testing.T) {
 			{"another project's file at its own path", func(f *mfix) {
 				p := hostJoin(f.root, otherPath)
 				mkdirs(f.t, f.root, filepath.Dir(p))
-				f.writeFile(p, f.draftInputs("other", nil), 0o644)
+				f.writeInputsFile(otherPath, "other", nil)
 				os.Remove(f.inputs)
 			}},
-			{"another project's file at this path", func(f *mfix) { f.writeFile(f.inputs, f.draftInputs("other", nil), 0o644) }},
+			{"another project's file at this path", func(f *mfix) { f.writeInputsFile(f.inputsRel, "other", nil) }},
 			{"the workspace not the projects file's", func(f *mfix) {
 				f.writeProjects(func(l []string) []string { l[1] = strings.Replace(l[1], testWorkspace, "/srv/demo/other", 1); return l })
 			}},
