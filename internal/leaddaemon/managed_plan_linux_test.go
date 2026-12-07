@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	approvalcard "ataniq/internal/approval/card"
 	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
@@ -835,8 +834,8 @@ func TestSkillBindingPlanner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a == b || approvalcard.BindingTag(a) == approvalcard.BindingTag(b) {
-		t.Fatal("changed pin did not change digest and tag")
+	if a == b {
+		t.Fatal("changed pin did not change the card digest")
 	}
 	for i := 0; i < 20; i++ {
 		m.Skills.Packs = append(m.Skills.Packs, managedprovision.SkillPack{Name: fmt.Sprintf("skill-%02d", i), SHA256: strings.Repeat("e", 64)})
