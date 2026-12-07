@@ -353,7 +353,9 @@ func TestN4(t *testing.T) {
 	// the cards of the design is a field.
 	t.Run("CardFieldsComplete", func(t *testing.T) {
 		exercised := map[string]bool{}
-		for kind, c := range samples() {
+		all := samples()
+		all["start-skills"] = sampleStartSkills()
+		for kind, c := range all {
 			orig := recordBytes(t, c)
 			n := leafCount(reflect.ValueOf(&c).Elem())
 			for i := 0; i < n; i++ {
