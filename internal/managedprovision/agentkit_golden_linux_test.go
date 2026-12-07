@@ -80,7 +80,7 @@ func TestAgentKitGolden(t *testing.T) {
 		skill := read(filepath.Join("skills/sets", pins.ManifestSHA256, "standin/SKILL.md"))
 		digests := func(content []byte) (managedprovision.SkillPack, []byte) {
 			t.Helper()
-			files := []managedprovision.SkillFile{{Path: "SKILL.md", SHA256: managedprovision.Digest(content)}}
+			files := []managedprovision.SkillFile{{Path: "SKILL.md", SHA256: managedprovision.Digest(content), Size: int64(len(content))}}
 			digest, err := managedprovision.PackDigest(files)
 			if err != nil {
 				t.Fatal(err)

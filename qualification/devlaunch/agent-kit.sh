@@ -626,13 +626,15 @@ set_dests() {
   D_STAMP=$D_DIR/lead.provisioned
   D_SRC=$D_DIR/lead.d
   D_MS=$D_SRC/managed-settings.json
-  D_INS=$D_SRC/instructions.md
   D_GIDIR=$D_SRC/git-identity
   D_GI=$D_GIDIR/config
-  D_MANIFEST=$D_DIR/lead.skills.json
+  D_SETS=$D_SRC/skills/$S_INS_SHA/sets
+  D_GEN=$D_SETS/$S_MANIFEST_SHA
+  D_INS=$D_GEN/instructions.md
+  D_MANIFEST=$D_GEN/lead.skills.json
   SET_REL=skills/sets/$S_MANIFEST_SHA
   SKILL_REL=$SET_REL/standin/SKILL.md
-  D_SKILLS=$D_SRC/$SET_REL
+  D_SKILLS=$D_GEN/packs
   D_ASSIGN=$D_SRC/assignment
   D_PROJ=$D_SRC/projection
   D_AGENT_DIR=$L_AGENTS/$K_STANDIN_DIR
@@ -647,19 +649,19 @@ set_dests() {
 # agent's hash taken from STANDIN_FILE (the copy in OUT when it is written).
 render() {
   R_SKILL='This sample skill belongs to the dev stand-in.'
-  _file_sha=$(sha_text "$R_SKILL") || return 1
+  S_FILE_SHA=$(sha_text "$R_SKILL") || return 1
   # managedprovision.PackDigest hashes path TAB file hash TAB exec bit LF.
-  _pack_sha=$(sha_text "SKILL.md${TAB}${_file_sha}${TAB}0") || return 1
-  R_MANIFEST=$(printf '{"packs":[{"name":"standin","files":[{"path":"SKILL.md","sha256":"%s","exec":false}]}]}' "$_file_sha")
+  _pack_sha=$(sha_text "SKILL.md${TAB}${S_FILE_SHA}${TAB}0") || return 1
+  R_MANIFEST=$(printf '{"packs":[{"name":"standin","files":[{"path":"SKILL.md","sha256":"%s","exec":false,"size":%d}]}]}' "$S_FILE_SHA" "$((${#R_SKILL} + 1))")
   S_MANIFEST_SHA=$(sha_text "$R_MANIFEST") || return 1
-  set_dests
   R_AHASH=$(sha_stdin < "$1") || return 1
   R_MS=$(printf '{"permissions":{"defaultMode":"default"},"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"%s/%s"}]}]}}' "$K_QARGI_INSIDE" "$K_MARKER")
   R_INS='This lead is the dev stand-in. It follows no instruction.'
   R_GI="[user]${NL}${TAB}name = Dev Stand-in${NL}${TAB}email = standin@invalid"
   R_GH="#!/bin/sh${NL}exit 0"
   _msh=$(sha_text "$R_MS") || return 1
-  _ins_sha=$(sha_text "$R_INS") || return 1
+  S_INS_SHA=$(sha_text "$R_INS") || return 1
+  set_dests
   R_INNER=$(printf '{"version":1,"canary":false,"project":"%s","layout_role":"lead","state_root":"%s/state","runtime_root":"%s/run","runtime":"%s","runtime_version":"%s",' \
     "$S_PROJECT" "$S_WS" "$S_WS" "$K_RUNTIME" "$K_RUNTIME_VERSION")
   R_INNER=$R_INNER$(printf '"executables":{"pasta":"%s","bwrap":"%s","probe":"%s"},' "$D_PASTA" "$A_BWRAP" "$D_PROBE")
@@ -675,7 +677,7 @@ render() {
   R_LEAD=$R_LEAD$(printf '"sandbox":{"profile":"%s","revision":"%s","egress":"%s","egress_revision":"%s"},"budget":"%s"},' \
     "$K_SANDBOX_PROFILE" "$K_SANDBOX_REVISION" "$K_EGRESS" "$K_EGRESS_REVISION" "$K_BUDGET")
   R_LEAD=$R_LEAD$(printf '"skills":{"manifest_path":"%s","manifest_sha256":"%s","instruction_sha256":"%s","packs":[{"name":"standin","sha256":"%s","files":1,"exec":0}]}}' \
-    "$D_MANIFEST" "$S_MANIFEST_SHA" "$_ins_sha" "$_pack_sha")
+    "$D_MANIFEST" "$S_MANIFEST_SHA" "$S_INS_SHA" "$_pack_sha")
   R_FILES="lead.json:R_LEAD managed-settings.json:R_MS instructions.md:R_INS lead.skills.json:R_MANIFEST $SKILL_REL:R_SKILL git-identity.config:R_GI guard-hook:R_GH"
   R_SUMS=''
   for _f in $R_FILES; do
@@ -702,7 +704,7 @@ cmd() { printf '    $ %s\n' "$1"; }
 # set_values: what the steps print. The placeholders of --dry are in capitals.
 set_placeholders() {
   S_PROJECT=PROJECT S_WS=WORKSPACE S_WU=WORKLOAD S_WUID=WORKLOAD_UID S_WGID=WORKLOAD_GID
-  S_MANIFEST_SHA=MANIFEST_SHA256
+  S_MANIFEST_SHA=MANIFEST_SHA256 S_INS_SHA=INSTRUCTION_SHA256 S_FILE_SHA=SKILL_SHA256
   S_UPSTREAM=UPSTREAM S_BRANCH=BRANCH S_PASTA=PASTA S_OUT=OUT S_HEX=HEX
 }
 
@@ -744,18 +746,22 @@ steps() {
   step inputs "install the role's sources, the lock and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock is root's with the workload group, mode 0640, and empty."
   cmd "install -d -o root -g root -m 0755 $L_SANDBOX_INPUTS $D_DIR $D_SRC $D_GIDIR $D_ASSIGN $D_PROJ"
   cmd "install -o root -g root -m 0644 $S_OUT/managed-settings.json $D_MS"
-  cmd "install -o root -g root -m 0644 $S_OUT/instructions.md $D_INS"
-  cmd "test ! -L $D_SRC/skills && test ! -L $D_SRC/skills/sets && install -d -o root -g root -m 0555 $D_SRC/skills $D_SRC/skills/sets"
-  cmd "test ! -L $D_SKILLS && test ! -L $D_SKILLS/standin && install -d -o root -g root -m 0555 $D_SKILLS $D_SKILLS/standin"
-  cmd "install -T -o root -g root -m 0444 $S_OUT/$SKILL_REL $D_SRC/$SKILL_REL"
-  cmd "diff -r --no-dereference -- $S_OUT/$SET_REL $D_SKILLS"
-  cmd "install -T -o root -g root -m 0444 $S_OUT/lead.skills.json $D_MANIFEST"
+  cmd "test ! -L $D_SRC/skills && test ! -L $D_SRC/skills/$S_INS_SHA && test ! -L $D_SETS && install -d -o root -g root -m 0555 $D_SRC/skills $D_SRC/skills/$S_INS_SHA $D_SETS"
+  cmd "stage=\$(mktemp -d -- $D_SETS/.new.XXXXXXXX)"
+  cmd 'install -d -o root -g root -m 0555 "$stage/packs" "$stage/packs/standin"'
+  cmd "install -T -o root -g root -m 0444 $S_OUT/$SKILL_REL \"\$stage/packs/standin/SKILL.md\""
+  cmd "install -T -o root -g root -m 0444 $S_OUT/instructions.md \"\$stage/instructions.md\""
+  cmd "install -T -o root -g root -m 0444 $S_OUT/lead.skills.json \"\$stage/lead.skills.json\""
+  cmd "(cd -- \"\$stage\" && printf '%s\n' '$S_FILE_SHA  packs/standin/SKILL.md' '$S_MANIFEST_SHA  lead.skills.json' '$S_INS_SHA  instructions.md' | sha256sum --check --status)"
+  cmd "chmod 0555 -- \"\$stage\" && mv -nT -- \"\$stage\" $D_GEN"
+  cmd 'if test -d "$stage"; then rm -r -- "$stage"; fi'
+  cmd "test ! -L $D_GEN && cmp -s -- $S_OUT/instructions.md $D_INS && cmp -s -- $S_OUT/lead.skills.json $D_MANIFEST && diff -qr --no-dereference -- $S_OUT/$SET_REL $D_SKILLS >/dev/null 2>&1 || { echo 'skill generation differs' >&2; false; }"
   cmd "install -o root -g root -m 0644 $S_OUT/git-identity.config $D_GI"
   cmd "install -o root -g $S_WGID -m 0640 /dev/null $D_LOCK"
   cmd "install -o root -g root -m 0644 $S_OUT/lead.json $D_JSON"
   step check "read back what was installed, as the lead's own account: each file's hash is the HEX of its line in $S_OUT/SHA256SUMS, and the owners and modes are the table's of the README."
-  cmd "sha256sum -- $D_JSON $D_MS $D_INS $D_MANIFEST $D_SRC/$SKILL_REL $D_GI $D_HOOK $D_AGENT"
-  cmd "stat -c '%U:%G %a %n' -- $D_JSON $D_MS $D_INS $D_MANIFEST $D_SRC/$SKILL_REL $D_GI $D_HOOK $D_AGENT $D_LOCK"
+  cmd "sha256sum -- $D_JSON $D_MS $D_INS $D_MANIFEST $D_SKILLS/standin/SKILL.md $D_GI $D_HOOK $D_AGENT"
+  cmd "stat -c '%U:%G %a %n' -- $D_JSON $D_MS $D_INS $D_MANIFEST $D_SKILLS/standin/SKILL.md $D_GI $D_HOOK $D_AGENT $D_LOCK"
   step prepare "run the prepare mode as the workload user, in the workspace; it takes the lock, makes the lead's folders and mount points, runs no git and writes no stamp. It must print one line and exit 0; on anything else stop, change nothing and report. It may be run again after a fix while no stamp exists."
   cmd "$S_W $D_PROBE --managed-prepare --inputs $D_JSON"
   step stamp "write the stamp, only after prepare exited 0; it is the last write, and a later re-provision starts by root removing it."
@@ -769,9 +775,9 @@ file_table() {
   set_dests
   say "file lead.json -> $D_JSON root:root 0644"
   say "file managed-settings.json -> $D_MS root:root 0644"
-  say "file instructions.md -> $D_INS root:root 0644"
+  say "file instructions.md -> $D_INS root:root 0444"
   say "file lead.skills.json -> $D_MANIFEST root:root 0444"
-  say "file $SKILL_REL -> $D_SRC/$SKILL_REL root:root 0444"
+  say "file $SKILL_REL -> $D_SKILLS/standin/SKILL.md root:root 0444"
   say "file git-identity.config -> $D_GI root:root 0644"
   say "file guard-hook -> $D_HOOK root:root 0555"
   say "file $K_AGENT_NAME -> $D_AGENT root:root 0555"
@@ -1020,6 +1026,10 @@ st_golden() {
   _names="$_names""SHA256SUMS STEPS "
   st_cmp SHA256SUMS "$R_SUMS"
   st_cmp STEPS "$_steps"
+  case $_steps in
+    *"diff -qr --no-dereference -- "*" >/dev/null 2>&1 || { echo 'skill generation differs'"*) st_ok 'skill comparison has a fixed diagnostic' ;;
+    *) st_bad 'skill comparison could disclose file contents' ;;
+  esac
   _entries=$(find "$ST/golden" ! -type d -print) || { st_bad 'could not list the goldens'; return; }
   while IFS= read -r _g; do
     _rel=${_g#"$ST/golden/"}

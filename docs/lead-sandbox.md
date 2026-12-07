@@ -418,10 +418,19 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | `/coord` | `<state>/pub/<project>`, what the project's coordinators publish | read-only |
 | `/ataniq/assignment`, `/ataniq/projection` | folders written outside the sandbox | read-only |
 
-The dev agent kit's version 3 managed inputs bind the skills folder from
-`lead.d/skills/sets/<manifest SHA-256>/`. The manifest sits beside `lead.json`.
-Before release, the holder checks its hash, the per-pack pins, the files and
-their executable bits in the set, and the separate instruction-file hash.
+For pinned version 3 managed inputs, the holder verifies the root-owned
+generation at `lead.d/skills/<instruction SHA-256>/sets/<manifest SHA-256>/`.
+Only its `packs/` directory and `instructions.md` are mounted. Their sibling
+`lead.skills.json` declares every pack and file, including each file's size
+in bytes. A pack must have a directory even when it is empty. Other
+directories must lead to a declared file. Hashing is limited to 16 MiB per
+skill file and 256 MiB of skill file contents per start. Reprovision older
+pinned inputs with the current kit before starting the lead.
+
+The probe reopens the checked sources as path descriptors for bubblewrap
+without receiving the manifest or hashing the mounted contents again.
+Between verification and binding, integrity relies on root leaving published
+generations intact and provisioning changed content in a new generation.
 See [the agent kit](../qualification/devlaunch/README.md#the-agent-kit).
 
 The managed-settings path is fixed for claude, `/etc/claude-code/managed-settings.json`.

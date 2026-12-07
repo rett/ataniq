@@ -46,13 +46,17 @@ func TestAgentKitGolden(t *testing.T) {
 			t.Errorf("roots %q %q are not the workspace's state and run folders", in.StateRoot, in.RuntimeRoot)
 		}
 		dir := "/etc/ataniq-devlaunch/sandbox-inputs/" + m.Project
-		if m.Skills == nil || m.Skills.ManifestPath != path.Join(dir, "lead.skills.json") {
-			t.Fatal("expected a pinned skill manifest beside lead.json")
+		if m.Skills == nil {
+			t.Fatal("missing skills")
 		}
-		if got, want := in.Sources.LeadSkills, path.Join(dir, "lead.d/skills/sets", m.Skills.ManifestSHA256); got != want {
+		gen := path.Join(dir, "lead.d/skills", m.Skills.InstructionSHA256, "sets", m.Skills.ManifestSHA256)
+		if m.Skills.ManifestPath != path.Join(gen, "lead.skills.json") {
+			t.Fatal("manifest outside generation")
+		}
+		if got, want := in.Sources.LeadSkills, path.Join(gen, "packs"); got != want {
 			t.Errorf("lead_skills = %q, want %q", got, want)
 		}
-		if got, want := in.Sources.InstructionFile, path.Join(dir, "lead.d/instructions.md"); got != want {
+		if got, want := in.Sources.InstructionFile, path.Join(gen, "instructions.md"); got != want {
 			t.Errorf("instruction_file = %q, want %q", got, want)
 		}
 		e := in.Executables

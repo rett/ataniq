@@ -807,8 +807,9 @@ func TestSkillBindingPlanner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.Skills = &managedprovision.Skills{ManifestPath: "/inputs/tools/skills.json", ManifestSHA256: strings.Repeat("a", 64), InstructionSHA256: strings.Repeat("b", 64), Packs: []managedprovision.SkillPack{{Name: "sample", SHA256: strings.Repeat("c", 64)}}}
+	m.Skills = &managedprovision.Skills{ManifestSHA256: strings.Repeat("a", 64), InstructionSHA256: strings.Repeat("b", 64), Packs: []managedprovision.SkillPack{{Name: "sample", SHA256: strings.Repeat("c", 64)}}}
 	write := func() {
+		m.Skills.ManifestPath = "/inputs/tools/lead.d/skills/" + m.Skills.InstructionSHA256 + "/sets/" + m.Skills.ManifestSHA256 + "/lead.skills.json"
 		raw, err := managedprovision.Encode(m)
 		if err != nil {
 			t.Fatal(err)
