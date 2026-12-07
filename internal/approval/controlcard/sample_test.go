@@ -1,6 +1,7 @@
 package controlcard
 
 import (
+	"fmt"
 	"strings"
 )
 
@@ -108,4 +109,20 @@ func sampleUnlock() Card {
 
 func samples() map[string]Card {
 	return map[string]Card{KindWindow: sampleWindow(), KindRenew: sampleRenew(), KindStart: sampleStart(), KindUnlock: sampleUnlock()}
+}
+
+func sampleSkills() *Skills {
+	packs := make([]SkillPack, MaxSkillRows)
+	for i := range packs {
+		packs[i] = SkillPack{Name: fmt.Sprintf("pack-%02d", i), SHA256: hexRun("b8", 32)}
+	}
+	return &Skills{InstructionSHA256: hexRun("a7", 32), Packs: packs, More: 1}
+}
+
+// sampleStartSkills is the start sample with the skills pins shown; the golden
+// vectors keep the pinless start card.
+func sampleStartSkills() Card {
+	c := sampleStart()
+	c.Start.Skills = sampleSkills()
+	return c
 }

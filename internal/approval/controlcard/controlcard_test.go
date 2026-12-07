@@ -353,7 +353,9 @@ func TestN4(t *testing.T) {
 	// the cards of the design is a field.
 	t.Run("CardFieldsComplete", func(t *testing.T) {
 		exercised := map[string]bool{}
-		for kind, c := range samples() {
+		all := samples()
+		all["start-skills"] = sampleStartSkills()
+		for kind, c := range all {
 			orig := recordBytes(t, c)
 			n := leafCount(reflect.ValueOf(&c).Elem())
 			for i := 0; i < n; i++ {
@@ -1021,4 +1023,23 @@ func assertionOf(t testing.TB, a *webauthntest.Authenticator, challenge []byte) 
 
 func expect(challenge []byte) credkind.Expect {
 	return credkind.Expect{Challenge: challenge, Origin: origin, RPID: rpID}
+}
+
+func TestSkillBindingCodec(t *testing.T) {
+	c := sampleStart()
+	c.Start.Skills = &Skills{InstructionSHA256: strings.Repeat("a", 64), Packs: []SkillPack{{Name: "sample", SHA256: strings.Repeat("b", 64)}}}
+	raw := mustEncode(t, c)
+	decoded := mustDecode(t, raw)
+	if !reflect.DeepEqual(c, decoded) {
+		t.Fatalf("round trip: %+v", decoded.Start.Skills)
+	}
+	d := mustDigest(t, c)
+	c.Start.Skills.Packs[0].SHA256 = strings.Repeat("c", 64)
+	if mustDigest(t, c) == d {
+		t.Fatal("pack hash not bound")
+	}
+	c.Start.Skills.Packs[0].Name = ""
+	if _, err := Encode(c); err == nil {
+		t.Fatal("empty pack name accepted")
+	}
 }

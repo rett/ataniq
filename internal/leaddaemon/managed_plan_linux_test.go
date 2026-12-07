@@ -791,3 +791,65 @@ func mpComposedWithoutFolder(t *testing.T) {
 		t.Fatalf("a plan with no folder and no planner: %v", err)
 	}
 }
+
+func TestSkillBindingPlanner(t *testing.T) {
+	w := newMPWorld(t)
+	unpinned, err := w.plan()
+	if err != nil || unpinned.Start.Skills != nil {
+		t.Fatalf("unpinned: %v", err)
+	}
+	w.p.rootWords = false
+	if _, err := w.plan(); !errors.Is(err, ErrStartFactsUnchecked) {
+		t.Fatalf("release: %v", err)
+	}
+	w.p.rootWords = true
+	m, err := managedprovision.Decode(mpFile(t, "tools", mpWorkspace, mpCard()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Skills = &managedprovision.Skills{ManifestPath: "/inputs/tools/skills.json", ManifestSHA256: strings.Repeat("a", 64), InstructionSHA256: strings.Repeat("b", 64), Packs: []managedprovision.SkillPack{{Name: "sample", SHA256: strings.Repeat("c", 64)}}}
+	write := func() {
+		raw, err := managedprovision.Encode(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.put("tools", raw, 0644)
+	}
+	write()
+	first, err := w.plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := controlcard.Digest(mpCardLiteral(first.Start))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Skills.Packs[0].SHA256 = strings.Repeat("d", 64)
+	write()
+	second, err := w.plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := controlcard.Digest(mpCardLiteral(second.Start))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a == b {
+		t.Fatal("changed pin did not change the card digest")
+	}
+	for i := 0; i < 20; i++ {
+		m.Skills.Packs = append(m.Skills.Packs, managedprovision.SkillPack{Name: fmt.Sprintf("skill-%02d", i), SHA256: strings.Repeat("e", 64)})
+	}
+	write()
+	long, err := w.plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(long.Start.Skills.Packs) != controlcard.MaxSkillRows || long.Start.Skills.More != 5 {
+		t.Fatalf("bounded list: %+v", long.Start.Skills)
+	}
+	raw, err := controlcard.Encode(mpCardLiteral(long.Start))
+	if err != nil || len(raw) > controlcard.MaxCardBytes {
+		t.Fatalf("card: %d %v", len(raw), err)
+	}
+}
