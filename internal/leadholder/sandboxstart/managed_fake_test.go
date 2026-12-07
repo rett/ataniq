@@ -650,8 +650,8 @@ func newHRig(t *testing.T) *hRig {
 	launchDir, _ := LaunchFolderOf(r.hook)
 	unit, _ := r.tup.UnitName(unitid.Holder)
 	r.hcfg = HolderConfig{
-		Tuple: r.tup, InputsPath: rigInputs, Workspace: r.ws, LaunchFolder: launchDir, HookFolder: r.hook,
-		Rule: r.cfg.Rule, Host: r.hh, Link: r.link, Status: r.status,
+		Tuple: r.tup, InputsRaw: r.raw, Workspace: r.ws, LaunchFolder: launchDir, HookFolder: r.hook,
+		Host: r.hh, Link: r.link, Status: r.status,
 		Unit:    assert.ManagedUnit{OwnCgroup: "/system.slice/ataniq-sample.slice/" + unit, HolderUnit: unit, Slice: "ataniq-sample.slice"},
 		Records: &fakeRecords{s: r.host.fakeSystem}, Release: r.rel, After: r.clock.after,
 	}
