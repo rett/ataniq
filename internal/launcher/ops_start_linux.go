@@ -7,6 +7,9 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
 	"ataniq/internal/assignment/launchrec"
@@ -14,6 +17,7 @@ import (
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/launchhandoff"
+	holderwire "ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/unitid"
 )
@@ -161,12 +165,10 @@ func parsePtraceScope(b []byte) (int, bool) {
 // ready message. A test lowers it.
 var readyWait = launchhandoff.ReadyTimeout
 
-// handoffWait is the continuation of a start-holder that answered OK: the
-// launcher's end of the pair, the pseudo-terminal master's duplicate and the
-// launch's secret, and nothing else. The server runs it after it released its
-// mutex and before it writes the reply, so it reads and writes nothing the
-// mutex guards: not the consumed record, not the held slaves, not another
-// launch.
+// handoffWait listens for the first message of a holder that may have started.
+// For a successful submission it holds the launcher's end of the pair, the
+// pseudo-terminal master's duplicate and the launch's secret. The server runs
+// it outside its mutex before it writes the reply.
 type handoffWait struct {
 	end    *os.File
 	master *os.File
@@ -177,21 +179,49 @@ type handoffWait struct {
 // came and is well formed, sends the one handoff. Whatever happened, it then
 // closes the end and the master and zeroes the secret. The wait ends early when
 // ctx ends, or when the holder's end closes (a stop of the launch may be served
-// meanwhile). The answer of the start does not depend on it.
-func (w *handoffWait) run(ctx context.Context) {
+// meanwhile). A well-formed refusal identifies this holder's failed preflight.
+func (w *handoffWait) run(ctx context.Context) *Refusal {
 	stop := context.AfterFunc(ctx, func() { w.end.Close() })
 	defer stop()
 	defer w.drop()
-	if launchhandoff.AwaitReady(w.end, readyWait) != nil {
-		return
+	if err := w.end.SetReadDeadline(time.Now().Add(readyWait)); err != nil {
+		return nil
 	}
-	launchhandoff.SendHandoff(w.end, &w.secret, w.master)
+	raw, err := w.end.SyscallConn()
+	if err != nil {
+		return nil
+	}
+	var packet [3]byte
+	var n, flags int
+	var recvErr error
+	// Both message kinds carry data only. With no control buffer the
+	// kernel discards rights and signals MSG_CTRUNC if any were offered.
+	err = raw.Read(func(fd uintptr) bool {
+		for {
+			n, _, flags, _, recvErr = unix.Recvmsg(int(fd), packet[:], nil, unix.MSG_DONTWAIT)
+			if recvErr != unix.EINTR {
+				return recvErr != unix.EAGAIN
+			}
+		}
+	})
+	if err != nil || recvErr != nil || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
+		return nil
+	}
+	if code := holderwire.ReadPreflightPacket(packet[:n]); code != "" {
+		return refuse(brokerwire.CodeHolderRefused, "%s", code)
+	}
+	if w.master != nil && n == launchhandoff.ReadySize && packet[0] == launchhandoff.Version && packet[1] == launchhandoff.CodeReady {
+		launchhandoff.SendHandoff(w.end, &w.secret, w.master)
+	}
+	return nil
 }
 
-// drop closes the end and the master and zeroes the secret.
+// drop closes the end and any master and zeroes the secret.
 func (w *handoffWait) drop() {
 	w.end.Close()
-	w.master.Close()
+	if w.master != nil {
+		w.master.Close()
+	}
 	clear(w.secret[:])
 }
 
@@ -417,8 +447,13 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartHolderRequest) (*brokerwire.O
 	if ref != nil {
 		// A refused or lost start hands nothing over: a holder that may have
 		// started gets no secret and exits with launch-handoff.
-		end.Close()
 		hand.Close()
+		if ref.Code == brokerwire.CodeStartLost {
+			// A fast refusal can precede the manager's first observation.
+			// Listen for it even here, with neither secret nor master.
+			return ok, ref, &handoffWait{end: end}
+		}
+		end.Close()
 		return ok, ref, nil
 	}
 	return ok, nil, &handoffWait{end: end, master: hand, secret: secret}

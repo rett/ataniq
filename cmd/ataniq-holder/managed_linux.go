@@ -11,7 +11,7 @@ package main
 // descriptor, no signed go). So the managed mode reads and checks, and then
 // ends in a refusal, managed-not-ready, exit 2, in the untagged build. Up to that
 // refusal it takes no role lock, writes no state file or event log, makes no
-// socket, opens no session, sends nothing to the launcher, runs no sandbox
+// socket, opens no session, sends only its refusal on the inherited carrier, runs no sandbox
 // start sequence and executes nothing. The canary build refuses the line
 // before it reads anything (managed-tag); the dev launch build fills the
 // release seam in devlaunch_linux.go and goes on past step 13.
@@ -210,6 +210,8 @@ type managedConfig struct {
 // managedDeps are the seams of the managed mode. The zero value is the real
 // host. No flag, environment variable or file selects any of them.
 type managedDeps struct {
+	// refusalFD is the pre-handoff carrier (standard input, or a test pair).
+	refusalFD int
 	// openWait, when set, is called once after the service's goroutine
 	// started and before the open select, with the channel that closes
 	// when the service ended. Tests only: it makes the select's tie
@@ -386,63 +388,72 @@ func fault(code, format string, args ...any) *managedFault {
 // runManaged is the managed mode. It returns the exit status, 2, after one
 // line on stderr.
 func runManaged(m managedConfig, d deps, out holderOut) int {
-	if bad := makeNotDumpable(d.managed); bad != nil {
+	refuse := func(bad *managedFault) int {
+		// The inherited carrier still belongs to this launch. Report only the
+		// closed code, once, without waiting or changing the refusal exit.
+		packet := holderwire.PreflightPacket(bad.code)
+		_ = unix.Sendmsg(d.managed.refusalFD, packet[:], nil, nil, unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL)
 		return bad.say(out)
+	}
+	if bad := makeNotDumpable(d.managed); bad != nil {
+		return refuse(bad)
 	}
 	lay := hostlayout.Current()
 	place, bad := placeOf(m.launchDir, d.managed.root, lay)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	act, bad := installedActivation(d.managed)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	inst, bad := readInstanceFile(d.managed.root, lay, place.inst16)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	rec, bad := readLaunchRecord(d.managed.root, lay, place, inst, d)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	if bad := bindLaunch(place, rec, act); bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	if bad := checkBuilds(d.managed.root, lay, act.Record.Builds); bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	if bad := checkLeadRole(rec); bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	proj, bad := readProjectsFile(d.managed.root, lay, rec.Key.Project)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	unit, bad := checkOwnUnit(d.procRoot, lay, place, rec, proj)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	in, bad := checkSandboxInputs(d.managed, lay, place, rec, act, proj)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	hookFD, hookPath, bad := openHookFolder(d.managed.root, lay, place)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	defer unix.Close(hookFD)
 	if bad := checkStateFolder(d.managed.root, lay, place); bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	// Every check passed. The seam is empty but in the dev launch build: nothing
 	// has been sent to the launcher and no socket exists.
 	if managedRelease == nil {
-		return notReady(rec).say(out)
+		return refuse(notReady(rec))
 	}
 	h, bad := takeHandoff(d)
 	if bad != nil {
-		return bad.say(out)
+		// Before the carrier was taken (e.g. a ptrace-floor refusal),
+		// descriptor zero still reaches the launcher.
+		return refuse(bad)
 	}
 	return serveManaged(managedLaunch{
 		root: d.managed.root, lay: lay, place: place, act: act, rec: rec, proj: proj, unit: unit, in: in,

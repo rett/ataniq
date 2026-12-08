@@ -309,13 +309,14 @@ func (r *mrRig) homeConfig() homeclient.Config {
 // not loaded, and refuses every other request with unavailable, and counts the
 // requests by kind. down makes every dial fail.
 type mrBroker struct {
-	mu         sync.Mutex
-	consumed   map[string]bool
-	absent     map[string]bool
-	down       bool
-	kinds      map[byte]int
-	asked      []string
-	definition []byte // the envelope received in the last holder start
+	holderRefusal string // optional preflight refusal detail
+	mu            sync.Mutex
+	consumed      map[string]bool
+	absent        map[string]bool
+	down          bool
+	kinds         map[byte]int
+	asked         []string
+	definition    []byte // the envelope received in the last holder start
 }
 
 func newMRBroker() *mrBroker {
@@ -376,7 +377,12 @@ func (b *mrBroker) serve(s net.Conn) {
 	if h, ok := req.(*brokerwire.StartHolderRequest); ok {
 		b.mu.Lock()
 		b.definition = bytes.Clone(h.Definition)
+		detail := b.holderRefusal
 		b.mu.Unlock()
+		if detail != "" {
+			brokerwire.WriteRefused(s, brokerwire.Refused{Seq: seq, Code: brokerwire.CodeHolderRefused, Detail: detail})
+			return
+		}
 	}
 	if cr, ok := req.(*brokerwire.ConsumedRequest); ok {
 		b.mu.Lock()

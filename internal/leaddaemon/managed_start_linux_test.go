@@ -144,8 +144,21 @@ func (l *dvLife) StartBound(ctx context.Context, req leadlifecycle.BoundStart) (
 		x.r.reg.Close()
 		return leadregistry.Entry{}, l.lostBeforeHandle
 	}
-	if _, err := x.funcs.Launch(line); err != nil {
+	h, err := x.funcs.Launch(line)
+	if err != nil {
 		return leadregistry.Entry{}, fmt.Errorf("%w: the handle: %w", leadlifecycle.ErrStartFailed, err)
+	}
+	if x.broker.holderRefusal != "" {
+		rec, err := launchrec.Decode(line)
+		if err != nil {
+			x.t.Fatal(err)
+		}
+		_, err = h.Start(ctx, leadunit.Spec{Unit: rec.Unit.Name})
+		if !errors.Is(err, leadlifecycle.ErrHolderPreflight) {
+			x.t.Fatalf("holder refusal reached the lifecycle as %v", err)
+		}
+		e, _ := x.r.reg.Get(x.role)
+		return e, errors.Join(leadlifecycle.ErrLaunchUncertain, err) // awaiting a proven close
 	}
 	if l.lostReg != nil {
 		var e leadregistry.Entry
@@ -431,6 +444,35 @@ func (x *dvRig) wantClosed(res DriveResult) {
 	}
 	if x.d.closer.holds(x.role) {
 		x.t.Fatal("a closed role is still held")
+	}
+}
+
+func TestManagedHolderPreflightRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name, detail, result, reason string
+		change                       func(*leadlifecycle.CloseResult)
+	}{
+		{"known", "skills-digest", resultNotDone, "holder-preflight-refused-skills-digest", nil},
+		{"unknown", "unrecognized detail", resultNotDone, wire.PreflightRefused, nil},
+		{"no report", "", resultUncertain, codeDriveLaunchUncertain, nil},
+		{"uncertain close", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Uncertain = true }},
+		{"holder open", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Holder.Closed = "" }},
+		{"workload sent", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Workload.Sent = true }},
+		{"stop unproven", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Stopped = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newDVRig(t)
+			x.broker.holderRefusal = tc.detail
+			x.life.boundAfter = leadlifecycle.ErrLaunchUncertain
+			if tc.change != nil {
+				tc.change(&x.life.closeRes)
+			}
+			got := x.drive()
+			wantResult(t, got, tc.result, tc.reason)
+			if x.life.count("close") != 1 || x.life.count("workload") != 0 {
+				t.Fatal("refused holder should close without a workload start")
+			}
+		})
 	}
 }
 
