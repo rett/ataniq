@@ -80,7 +80,7 @@ var svcUsersCases = []svcUsersCase{
 	{"BrokerSocketMode", "BrokerSocketMode", false, []string{"broker-socket-mode"}},
 	{"AdminSocketMode", "AdminSocketMode", false, []string{"admin-socket-mode"}},
 	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-wrong-mode", "desk-socket-unit-indented-listen", "desk-socket-unit-tab-indented-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name", "desk-socket-dropin", "desk-socket-shadow-copy"}},
-	{"LaunchFolderNotRootOwned", "LaunchFolderNotRootOwned", false, []string{"launch-folder-not-root-owned", "launch-record-wrong-mode", "launch-record-not-holder-group", "launch-ctl-not-setgid", "launch-ctl-not-holder-owned", "launch-hook-wrong-group"}},
+	{"LaunchFolderNotRootOwned", "LaunchFolderNotRootOwned", false, []string{"launch-folder-not-root-owned", "launch-record-wrong-mode", "launch-definition-wrong-mode", "launch-record-not-holder-group", "launch-ctl-not-setgid", "launch-ctl-not-holder-owned", "launch-hook-wrong-group"}},
 	{"UnexpectedLaunchEntry", "UnexpectedLaunchEntry", false, []string{"unexpected-launch-entry", "unexpected-hook-entry", "unexpected-launch-file"}},
 	{"SecondInstanceStops", "SecondInstanceStops", true, []string{"second-instance"}},
 	{"AbsentSocketRequired", "AbsentSocketIsNoteUnlessRequired", true, []string{"absent-socket-required"}},

@@ -82,7 +82,7 @@ func TestBrokerwireRefusesWrongShapes(t *testing.T) {
 	}
 	bad := map[string]Request{
 		"empty line":    &StartRequest{Seq: 1},
-		"zero secret":   &StartHolderRequest{Seq: 1, Line: "x"},
+		"zero secret":   &StartHolderRequest{Seq: 1, Line: "x", Definition: testDefinition()},
 		"holder line":   &StartHolderRequest{Seq: 1, HolderSecret: testSecret(), Definition: testDefinition()},
 		"LF in line":    &StartRequest{Seq: 1, Line: "a\nb"},
 		"long line":     &StartRequest{Seq: 1, Line: strings.Repeat("x", MaxLine+1)},
@@ -235,7 +235,6 @@ func TestBrokerwireApprovedDefinition(t *testing.T) {
 		"short":        func(b []byte) []byte { return b[:32] },
 		"mismatch":     func(b []byte) []byte { b[1] ^= 1; return b },
 		"missing card": func(b []byte) []byte { return b[:33] },
-		"over bound":   func(b []byte) []byte { return append(b, make([]byte, definition.MaxSize)...) },
 	} {
 		req.Definition = mutate(testDefinition())
 		body, err := frame.Marshal(req, frame.MaxFrame)
@@ -244,6 +243,23 @@ func TestBrokerwireApprovedDefinition(t *testing.T) {
 		}
 		if _, err := DecodeRequest(KindStartHolder, body); !errors.Is(err, frame.ErrMalformed) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// JSON whitespace keeps the same start card parseable at both lengths.
+	for _, size := range []int{definition.MaxSize, definition.MaxSize + 1} {
+		b := testDefinition()
+		req.Definition = append(b, bytes.Repeat([]byte(" "), size-len(b))...)
+		body, err := frame.Marshal(req, frame.MaxFrame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = DecodeRequest(KindStartHolder, body)
+		if size == definition.MaxSize && err != nil {
+			t.Errorf("definition at the limit: %v", err)
+		}
+		if size > definition.MaxSize && !errors.Is(err, frame.ErrMalformed) {
+			t.Errorf("definition one byte over the limit: %v", err)
 		}
 	}
 }
