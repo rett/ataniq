@@ -1737,18 +1737,21 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 func TestDeskPaintRefusalReceipt(t *testing.T) {
 	const id = "0123456789abcdef0123456789abcdef"
 	const result = "lead.start: refused: skills-digest"
-	const receipt = result + " (" + id + ")"
-	s := deskScreen{deskState: deskState{note: receipt}}
+	const suffix = " (" + id + ")"
+	const withDetail = "lead.start: refused (preflight)"
 	for _, tc := range []struct {
-		cols int
-		want []string // broker rows ending immediately above the confirmation
+		result string
+		cols   int
+		want   []string // broker rows ending immediately above the confirmation
 	}{
-		{len(receipt), []string{receipt}},
-		{60, []string{result, id}},
-		{32, []string{id}},
-		{24, []string{id[:24], id[24:]}},
+		{result, len(result + suffix), []string{result + suffix}},
+		{result, 60, []string{result, id}},
+		{result, 32, []string{id}},
+		{result, 24, []string{id[:24], id[24:]}},
+		{withDetail, 32, []string{withDetail, id}},
 	} {
 		const rows = 24
+		s := deskScreen{deskState: deskState{note: tc.result + suffix}}
 		out := s.paint(rows, tc.cols, time.Now())
 		for i, want := range tc.want {
 			row := rows - 1 - len(tc.want) + i

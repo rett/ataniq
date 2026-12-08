@@ -181,10 +181,6 @@ func (c *launchCloser) try(ctx context.Context, role leadrole.Role) (leadlifecyc
 	c.mu.Lock()
 	p := c.pending[role]
 	c.mu.Unlock()
-	return c.tryPending(ctx, role, p)
-}
-
-func (c *launchCloser) tryPending(ctx context.Context, role leadrole.Role, p *pendingClose) (leadlifecycle.CloseResult, error) {
 	if p == nil {
 		return leadlifecycle.CloseResult{}, nil
 	}
@@ -193,8 +189,23 @@ func (c *launchCloser) tryPending(ctx context.Context, role leadrole.Role, p *pe
 			return leadlifecycle.CloseResult{}, nil
 		}
 	}
+	// A drive may hold the attempt until onStop cancels it. Leave that
+	// close to its owner so the loop can reach onStop.
+	if !p.attempt.TryLock() {
+		return leadlifecycle.CloseResult{Uncertain: true}, nil
+	}
+	defer p.attempt.Unlock()
+	return c.closeLocked(ctx, role, p)
+}
+
+// The drive waits for a racing retry so it can use that attempt's proof.
+func (c *launchCloser) tryPending(ctx context.Context, role leadrole.Role, p *pendingClose) (leadlifecycle.CloseResult, error) {
 	p.attempt.Lock()
 	defer p.attempt.Unlock()
+	return c.closeLocked(ctx, role, p)
+}
+
+func (c *launchCloser) closeLocked(ctx context.Context, role leadrole.Role, p *pendingClose) (leadlifecycle.CloseResult, error) {
 	if p.proof != nil {
 		return *p.proof, nil
 	}

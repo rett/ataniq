@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"ataniq/internal/activation"
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/hostlayout"
@@ -845,6 +847,43 @@ func init() {
 				rg.refusedLine("start-holder", started{rec: rec}, ref.Code, ref.Detail)
 				if got := rg.tree.usesKinds(); got != "waiver-seen,start,refused" {
 					t.Fatalf("waiver-uses kinds = %s", got)
+				}
+			})
+		}
+	})
+
+	addCase("waiver-uses", "TrustChangedDuringHolderWait", func(t *testing.T) {
+		for _, tc := range []struct{ key, value string }{
+			{"incarnation", hexOf('c', 32)},
+			{"daemon-uid", "4601"},
+			{"home-key", "invalid"},
+		} {
+			t.Run(tc.key, func(t *testing.T) {
+				rg := newRig(t)
+				rg.setPlay(playSilent)
+				line, rec := testRecord(t, recOpts{act: rg.actSpec})
+				started := rg.holderStarted()
+				reply := rg.pendingStart(line)
+				within(t, started, "the holder's start")
+				// A second connection can answer only once the handoff
+				// has released the server mutex.
+				rg.mustOK(rg.consumed(rec.Unit.Name))
+				rg.tree.writeInstance(rg.tree.instanceWith(tc.key, tc.value))
+				packet := holderwire.PreflightPacket("skills-digest")
+				if err := unix.Sendmsg(rg.holder(0).fd, packet[:], nil, nil, unix.MSG_NOSIGNAL); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case r := <-reply:
+					if r.err != nil {
+						t.Fatal(r.err)
+					}
+					rg.mustRefuse(r.ok, r.ref, brokerwire.CodeHolderRefused)
+				case <-time.After(10 * time.Second):
+					t.Fatal("the holder refusal did not reach the caller")
+				}
+				if got := rg.tree.usesKinds(); got != "waiver-seen,start" {
+					t.Errorf("waiver-uses after trust changed: %s", got)
 				}
 			})
 		}
