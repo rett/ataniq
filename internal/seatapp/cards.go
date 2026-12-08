@@ -381,7 +381,7 @@ type (
 // It answers the problem and returns false when the bound is met.
 func (a *app) read(w http.ResponseWriter, r *http.Request, s Session) (context.Context, context.CancelFunc, bool) {
 	if !a.reads.allow(s.Credential, a.cfg.Now()) {
-		a.cardReadProblem(w, r, problemTooMany)
+		a.pageReadProblem(w, r, problemTooMany)
 		return nil, nil, false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), daemonTimeout)
@@ -400,7 +400,7 @@ func (a *app) cardList(w http.ResponseWriter, r *http.Request, s Session) {
 	wp := a.watchVersion()
 	l, err := a.cfg.Daemon.List(ctx)
 	if err != nil {
-		a.cardReadProblem(w, r, readProblem(err))
+		a.pageReadProblem(w, r, readProblem(err))
 		return
 	}
 	d := cardsData{Title: pageTitles["cards"], Now: a.cfg.Now(), Listing: l, Watch: wp, Push: a.push != nil}
@@ -412,12 +412,17 @@ func (a *app) cardList(w http.ResponseWriter, r *http.Request, s Session) {
 	a.render(w, "cards", http.StatusOK, d)
 }
 
-// A failed card list keeps the links to the other sections of its gate.
-// Rendering the links needs no further read, even at the rate limit.
-func (a *app) cardReadProblem(w http.ResponseWriter, r *http.Request, p problem) {
+// A failed card list or rate-limited Leads page keeps its gate's links
+// without reading the daemon for a banner.
+func (a *app) pageReadProblem(w http.ResponseWriter, r *http.Request, p problem) {
 	d := p.view(r)
-	if r.Pattern == "GET /cards/{$}" && a.mount == "" && a.cfg.GateOffers != nil {
-		d.Nav = a.cfg.GateOffers().links(navCards)
+	if a.mount == "" && a.cfg.GateOffers != nil {
+		switch r.Pattern {
+		case "GET /cards/{$}":
+			d.Nav = a.cfg.GateOffers().links(navCards)
+		case "GET /leads/{$}", "GET /leads/{kind}/{key}":
+			d.Nav = a.cfg.GateOffers().links(navLeads)
+		}
 	}
 	a.render(w, "problem", p.status, d)
 }

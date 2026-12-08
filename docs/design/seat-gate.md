@@ -1324,7 +1324,7 @@ project page (a round, the summary, a change, the discard step, the finished
 brief), the plan page and both lead chat pages. It is `<nav aria-label="Main">` in the page's
 header, a list of plain links and nothing else (no button, no form, no
 script): "Cards" (`/cards/`) and, while new projects are offered,
-"Projects" (`/projects/`). On a single pinned gate, `chat` adds "Leads"
+"Projects" (`/projects/`). With `--gate`, `chat` adds "Leads"
 (`/leads/`), and `control` adds "Desk" (`/control/`). The current section carries
 `aria-current="page"`, exactly one on the page: "Cards" on the card list, a
 Card page and a path page, "Projects" on the project pages and the plan
@@ -1339,14 +1339,15 @@ logout control: the logout button stays on the pages that had it, and the plan
 page keeps no script, no form and no button, its two links and the
 navigation's.
 
-With one pinned gate, the last completed hello supplies all three optional
+With `--gate`, the last completed hello supplies all three optional
 links, including "Projects" for `genesis`. A disconnect preserves those
 offers until the next hello replaces them. Before the first hello, the seat
 shows the Desk link alone beside Cards. Login also follows the control offer.
 It checks again after 200 milliseconds if the offer is unknown and opens
 Desk if the first hello is still pending. Desk and its banner require a live
 offer. A gate offering control can omit `read`, so a failed authenticated
-card-list read keeps the navigation.
+card-list read keeps the navigation. The Leads pages also keep these links
+when the phone reaches its read limit for Leads.
 
 On other ports "Projects" follows the card list's "New projects" part.
 The card list shows it when its `list` call says the interview is offered; a
