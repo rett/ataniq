@@ -23,7 +23,7 @@ import (
 )
 
 // The dev agent kit (qualification/devlaunch/agent-kit.sh): it renders root's
-// managed inputs file (version 2), its sources and a copy of the stand-in, and
+// managed inputs file (version 3), its sources and a copy of the stand-in, and
 // prints the root steps that provision a managed lead. These tests run its
 // modes with a PATH that holds nothing but failing recording stubs of every
 // program the kit must not run and recording wrappers of the plain tools, run
@@ -47,11 +47,19 @@ var dlakForbidden = strings.Fields("git runuser install chown chgrp systemctl sy
 
 // dlakExtras are plain tools the kit does not use: a wrapper records a call of
 // each, so that a call outside TOOLS shows.
-var dlakExtras = strings.Fields("date base64 rm head tail grep sort uniq cut tee dirname basename ln mv touch find readlink realpath xxd od basenc cmp diff expr")
+var dlakExtras = strings.Fields("date base64 rm head tail grep sort uniq cut tee dirname basename ln mv touch readlink realpath xxd od basenc cmp diff expr")
 
 // dlakFiles are the files of the file table that the kit renders, in its
 // order.
-var dlakFiles = []string{"lead.json", "managed-settings.json", "instructions.md", "git-identity.config", "guard-hook", "ataniq-canary-standin"}
+func dlakFiles(manifestSHA string) []string {
+	return []string{"lead.json", "managed-settings.json", "instructions.md", "lead.skills.json",
+		"skills/sets/" + manifestSHA + "/standin/SKILL.md", "git-identity.config", "guard-hook", "ataniq-canary-standin"}
+}
+
+func dlakGoldenFiles(t *testing.T) []string {
+	t.Helper()
+	return dlakFiles(dlakSha(dlakRead(t, dlakSamples+"/golden/lead.skills.json")))
+}
 
 // dlakWho is the table of the steps of the brief: the ids in order and who
 // types each.
@@ -297,7 +305,13 @@ func dlakWant(t *testing.T, v dlakVals) map[string][]string {
 	src := d + "/lead.d"
 	hook := c.agents + "/qargi-standin/guard-hook"
 	agent := c.agents + "/standin/ataniq-canary-standin"
-	six := strings.Join([]string{d + "/lead.json", src + "/managed-settings.json", src + "/instructions.md", src + "/git-identity/config", hook, agent}, " ")
+	insTree := src + "/skills/INSTRUCTION_SHA256"
+	sets := insTree + "/sets"
+	set := sets + "/MANIFEST_SHA256"
+	packs := set + "/packs"
+	skill := packs + "/standin/SKILL.md"
+	manifest := set + "/lead.skills.json"
+	files := strings.Join([]string{d + "/lead.json", src + "/managed-settings.json", set + "/instructions.md", manifest, skill, src + "/git-identity/config", hook, agent}, " ")
 	return map[string][]string{
 		"after": nil,
 		"workspace": {
@@ -322,16 +336,25 @@ func dlakWant(t *testing.T, v dlakVals) map[string][]string {
 			"install -o root -g root -m 0555 " + v.pasta + " " + c.agents + "/tools/pasta",
 		},
 		"inputs": {
-			"install -d -o root -g root -m 0755 " + c.inputs + " " + d + " " + src + " " + src + "/git-identity " + src + "/skills " + src + "/assignment " + src + "/projection",
+			"install -d -o root -g root -m 0755 " + c.inputs + " " + d + " " + src + " " + src + "/git-identity " + src + "/assignment " + src + "/projection",
 			"install -o root -g root -m 0644 " + v.out + "/managed-settings.json " + src + "/managed-settings.json",
-			"install -o root -g root -m 0644 " + v.out + "/instructions.md " + src + "/instructions.md",
+			"test ! -L " + src + "/skills && test ! -L " + insTree + " && test ! -L " + sets + " && install -d -o root -g root -m 0555 " + src + "/skills " + insTree + " " + sets,
+			"stage=$(mktemp -d -- " + sets + "/.new.XXXXXXXX)",
+			`install -d -o root -g root -m 0555 "$stage/packs" "$stage/packs/standin"`,
+			"install -T -o root -g root -m 0444 " + v.out + `/skills/sets/MANIFEST_SHA256/standin/SKILL.md "$stage/packs/standin/SKILL.md"`,
+			"install -T -o root -g root -m 0444 " + v.out + `/instructions.md "$stage/instructions.md"`,
+			"install -T -o root -g root -m 0444 " + v.out + `/lead.skills.json "$stage/lead.skills.json"`,
+			`(cd -- "$stage" && printf '%s\n' 'SKILL_SHA256  packs/standin/SKILL.md' 'MANIFEST_SHA256  lead.skills.json' 'INSTRUCTION_SHA256  instructions.md' | sha256sum --check --status)`,
+			`chmod 0555 -- "$stage" && mv -nT -- "$stage" ` + set,
+			`if test -d "$stage"; then rm -r -- "$stage"; fi`,
+			"test ! -L " + set + " && cmp -s -- " + v.out + "/instructions.md " + set + "/instructions.md && cmp -s -- " + v.out + "/lead.skills.json " + manifest + " && diff -qr --no-dereference -- " + v.out + "/skills/sets/MANIFEST_SHA256 " + packs + " >/dev/null 2>&1 || { echo 'skill generation differs' >&2; false; }",
 			"install -o root -g root -m 0644 " + v.out + "/git-identity.config " + src + "/git-identity/config",
 			"install -o root -g " + v.gid + " -m 0640 /dev/null " + d + "/lead.lock",
 			"install -o root -g root -m 0644 " + v.out + "/lead.json " + d + "/lead.json",
 		},
 		"check": {
-			"sha256sum -- " + six,
-			"stat -c '%U:%G %a %n' -- " + six + " " + d + "/lead.lock",
+			"sha256sum -- " + files,
+			"stat -c '%U:%G %a %n' -- " + files + " " + d + "/lead.lock",
 		},
 		"prepare": {w + " " + c.probe + " --managed-prepare --inputs " + d + "/lead.json"},
 		"stamp":   {"install -o root -g root -m 0644 /dev/null " + d + "/lead.provisioned"},
@@ -654,7 +677,9 @@ func dlakDry(t *testing.T) {
 	for _, want := range []string{
 		"file lead.json -> " + d + "/lead.json root:root 0644",
 		"file managed-settings.json -> " + d + "/lead.d/managed-settings.json root:root 0644",
-		"file instructions.md -> " + d + "/lead.d/instructions.md root:root 0644",
+		"file instructions.md -> " + d + "/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/instructions.md root:root 0444",
+		"file lead.skills.json -> " + d + "/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/lead.skills.json root:root 0444",
+		"file skills/sets/MANIFEST_SHA256/standin/SKILL.md -> " + d + "/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/packs/standin/SKILL.md root:root 0444",
 		"file git-identity.config -> " + d + "/lead.d/git-identity/config root:root 0644",
 		"file guard-hook -> " + c.agents + "/qargi-standin/guard-hook root:root 0555",
 		"file ataniq-canary-standin -> " + c.agents + "/standin/ataniq-canary-standin root:root 0555",
@@ -720,12 +745,13 @@ func dlakInputsGolden(t *testing.T) {
 	if !strings.HasSuffix(text, "write: ok\n") {
 		t.Errorf("the sample write does not end with write: ok")
 	}
-	for _, f := range dlakFiles {
+	files := dlakGoldenFiles(t)
+	for _, f := range files {
 		if !strings.Contains(text, "wrote "+f+" sha256 ") {
 			t.Errorf("the sample write does not say it wrote %s", f)
 		}
 	}
-	for _, f := range dlakFiles[:5] {
+	for _, f := range files[:len(files)-1] {
 		got, err := os.ReadFile(filepath.Join(out, f))
 		if err != nil {
 			t.Fatal(err)
@@ -741,7 +767,7 @@ func dlakInputsGolden(t *testing.T) {
 	if bytes.Count(lead, []byte("\n")) != 1 || !bytes.HasSuffix(lead, []byte("}\n")) {
 		t.Errorf("lead.json is not one line with one final LF")
 	}
-	for _, want := range []string{`"version":2`, `"canary":false`} {
+	for _, want := range []string{`"version":3`, `"canary":false`} {
 		if !bytes.Contains(lead, []byte(want)) {
 			t.Errorf("lead.json lacks %s", want)
 		}
@@ -762,8 +788,8 @@ func dlakInputsGolden(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !slices.Equal(keys, strings.Fields("version project layout_role workspace inputs agent profile_digest card")) {
-		t.Errorf("the members of lead.json are %v, with the card last", keys)
+	if !slices.Equal(keys, strings.Fields("version project layout_role workspace inputs agent profile_digest card skills")) {
+		t.Errorf("the members of lead.json are %v, want the card followed by the skills pins", keys)
 	}
 	digest := regexp.MustCompile(`(?m)^K_PROFILE_DIGEST=([0-9a-f]{64})$`).FindStringSubmatch(string(dlakRead(t, dlakScript)))
 	if digest == nil || !bytes.Contains(lead, []byte(`"profile_digest":"`+digest[1]+`","card":`)) {
@@ -774,7 +800,7 @@ func dlakInputsGolden(t *testing.T) {
 		t.Errorf("OUT/ataniq-canary-standin is not the sample's stand-in: %v", err)
 	}
 	var sums strings.Builder
-	for _, f := range dlakFiles {
+	for _, f := range files {
 		b, err := os.ReadFile(filepath.Join(out, f))
 		if err != nil {
 			t.Fatal(err)
@@ -788,8 +814,8 @@ func dlakInputsGolden(t *testing.T) {
 	if strings.ReplaceAll(string(steps), out, "OUT") != dlakGolden(t, "STEPS") {
 		t.Errorf("STEPS differs from its golden")
 	}
-	for _, f := range append(slices.Clone(dlakFiles), "SHA256SUMS", "STEPS") {
-		if info, err := os.Stat(filepath.Join(out, f)); err != nil || info.Mode().Perm() != 0o600 {
+	for _, f := range append(files, "SHA256SUMS", "STEPS") {
+		if info, err := os.Lstat(filepath.Join(out, f)); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
 			t.Errorf("OUT/%s is not mode 0600: %v %v", f, info, err)
 		}
 	}
@@ -1475,7 +1501,7 @@ func dlakPhysicalOutPrintable(t *testing.T) {
 		t.Fatalf("OUT through a link to a plain folder: exit %d: %s", code, text)
 	}
 	p.noStubCalled(t, "OUT through a link to a plain folder")
-	for _, f := range append(slices.Clone(dlakFiles), "SHA256SUMS", "STEPS") {
+	for _, f := range append(dlakGoldenFiles(t), "SHA256SUMS", "STEPS") {
 		if _, err := os.Stat(filepath.Join(r, "plain", "out", f)); err != nil {
 			t.Errorf("OUT through a link to a plain folder: %v", err)
 		}
@@ -1667,12 +1693,12 @@ func dlakReadmeSection(t *testing.T) {
 			t.Errorf("the section does not name %s", p)
 		}
 	}
-	for _, f := range dlakFiles {
+	for _, f := range dlakFiles("MANIFEST_SHA256") {
 		if !strings.Contains(section, "| `"+f+"` |") {
 			t.Errorf("the file table does not list %s", f)
 		}
 	}
-	for _, m := range []string{"0644", "0555", "0640", "0600", "0700"} {
+	for _, m := range []string{"0444", "0644", "0555", "0640", "0600", "0700"} {
 		if !strings.Contains(section, m) {
 			t.Errorf("the section does not name the mode %s", m)
 		}

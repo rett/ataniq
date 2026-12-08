@@ -17,6 +17,7 @@ import (
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/launcher/brokerwire"
+	"ataniq/internal/launchhandoff/definition"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/peercred"
 	"ataniq/internal/unitid"
@@ -290,12 +291,22 @@ func (rg *rig) callErr(kind byte, req brokerwire.Request) (*brokerwire.OK, *brok
 	return ok, ref, nil
 }
 
+func rigDefinition() []byte {
+	digest := "123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"
+	card := `{"kind":"start","schema":"ataniq.control-card/1","start":{"definition":{"sha256":"` + digest + `"}}}`
+	approval, err := definition.Encode(digest, card)
+	if err != nil {
+		panic(err)
+	}
+	return approval
+}
+
 // rigSecret is the launch secret every start-holder of the rig carries: a
 // marker of 32 obvious test bytes, which a test searches every output for.
 var rigSecret = brokerwire.HolderSecret(bytes.Repeat([]byte{0x5a}, 32))
 
 func (rg *rig) startHolder(line string) (*brokerwire.OK, *brokerwire.Refused) {
-	return rg.call(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: rg.next(), Line: line, HolderSecret: rigSecret})
+	return rg.call(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: rg.next(), Line: line, HolderSecret: rigSecret, Definition: rigDefinition()})
 }
 
 func (rg *rig) startWorkload(line string) (*brokerwire.OK, *brokerwire.Refused) {

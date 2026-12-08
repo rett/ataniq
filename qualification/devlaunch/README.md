@@ -687,7 +687,7 @@ or the file `--standin` names), the arguments below and its own constants (the
 runtime and its tested version, the never-mounted list `/root` and `/var/lib` (paths that do not exist inside the sandbox; a person's home folder cannot be listed, because the sandbox has its own home folder below that name), the
 guard hook, and the profile digest of the golden, which a test of
 `internal/leadholder/sandboxstart` holds to what the holder computes). The
-inputs file is a version 2 file that carries root's words for the start card
+version 3 inputs file pins the lead's skills and instructions and carries root's words for the start card
 (owner ruling O-pk4): the provider `standin` with the stand-in's hash as its
 build, the permission mode `none`, the class `stand-in`, the three launch rules
 true, the sandbox profile `ataniq lead sandbox` at the profile's revision, the
@@ -775,21 +775,43 @@ inputs is an absolute clean path of letters, digits and `. _ + - /`.
 Each file is rendered whole or not at all. In `OUT` each is mode 0600 and
 `OUT` is mode 0700; the destinations, owners and modes below are those the
 steps install them with. The kit installs none of them. `lead.json` is the
-canonical form `managedprovision` writes and `sandboxstart` judges: one line,
-version 2, the inner inputs with `canary` false, and the `card` member last.
+canonical version 3 file that `managedprovision` writes and `sandboxstart`
+judges. Its inner inputs have `canary` false. After `card`, the `skills`
+member names and hashes the manifest in the generation, hashes the bytes
+of `instructions.md`, and pins the `standin` pack (one file, zero executables).
+`MANIFEST_SHA256` below is the full lowercase SHA-256 of the compact JSON
+manifest including its final LF. The kit uses that digest to name the set
+directory in `OUT`. On the host the generation is
+`lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256`, relative to
+`lead.json`. Both digests cover the exact file bytes including the final LF.
+
+For this pack the kit hashes the path `SKILL.md`, a tab, the file's lowercase
+SHA-256, a tab, the exec bit `0`, and a final LF. Changing one byte in the
+sample skill changes its file hash, pack pin, manifest hash and set directory.
+The golden test recomputes the pack and manifest with the Go reader's format.
 
 | File | Destination | Owner, mode |
 |---|---|---|
 | `lead.json` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.json` | `root:root` 0644 |
 | `managed-settings.json` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/managed-settings.json` | `root:root` 0644 |
-| `instructions.md` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/instructions.md` | `root:root` 0644 |
+| `instructions.md` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/instructions.md` | `root:root` 0444 |
+| `lead.skills.json` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/lead.skills.json` | `root:root` 0444 |
+| `skills/sets/MANIFEST_SHA256/standin/SKILL.md` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/packs/standin/SKILL.md` | `root:root` 0444 |
 | `git-identity.config` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/git-identity/config` | `root:root` 0644 |
 | `guard-hook` | `/usr/lib/ataniq-devlaunch-agents/qargi-standin/guard-hook` | `root:root` 0555 |
 | `ataniq-canary-standin` | `/usr/lib/ataniq-devlaunch-agents/standin/ataniq-canary-standin` | `root:root` 0555 |
 
+The `inputs` step creates the skill directories as `root:root` mode 0555.
+Root stages the named files in a private directory and checks their hashes,
+then publishes the directory without replacing an existing generation. A retry
+compares the existing files quietly. A mismatch prints `skill generation
+differs` and the operator stops before installing the inputs. An interrupted
+stage can leave an unpublished `.new.*` directory. The holder verifies the
+installed bytes, ownership and directory membership before every pinned start.
+
 The steps also make, and the kit does not render: the folders of the sandbox
 inputs (`PROJECT`, `lead.d`, `lead.d/git-identity` and the empty
-`lead.d/skills`, `lead.d/assignment` and `lead.d/projection`), the agents
+`lead.d/assignment` and `lead.d/projection`), the agents
 folder with `standin`, `qargi-standin` and `tools` (all `root:root` 0755),
 `tools/pasta` (`root:root` 0555), the lock `lead.lock` (`root`, the workload
 user's group, 0640, empty) and the stamp `lead.provisioned` (`root:root` 0644,

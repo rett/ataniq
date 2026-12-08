@@ -791,3 +791,62 @@ func mpComposedWithoutFolder(t *testing.T) {
 		t.Fatalf("a plan with no folder and no planner: %v", err)
 	}
 }
+
+func TestSkillBindingPlanner(t *testing.T) {
+	w := newMPWorld(t)
+	unpinned, err := w.plan()
+	if err != nil || unpinned.Start.Skills != nil {
+		t.Fatalf("unpinned: %v", err)
+	}
+	w.p.rootWords = false
+	if _, err := w.plan(); !errors.Is(err, ErrStartFactsUnchecked) {
+		t.Fatalf("release: %v", err)
+	}
+	w.p.rootWords = true
+	m, err := managedprovision.Decode(mpFile(t, "tools", mpWorkspace, mpCard()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Skills = &managedprovision.Skills{ManifestSHA256: strings.Repeat("a", 64), InstructionSHA256: strings.Repeat("b", 64), Packs: []managedprovision.SkillPack{{Name: "sample", SHA256: strings.Repeat("c", 64)}}}
+	write := func() {
+		m.Skills.ManifestPath = "/inputs/tools/lead.d/skills/" + m.Skills.InstructionSHA256 + "/sets/" + m.Skills.ManifestSHA256 + "/lead.skills.json"
+		raw, err := managedprovision.Encode(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.put("tools", raw, 0644)
+	}
+	for i := 0; i < controlcard.MaxSkillRows; i++ {
+		m.Skills.Packs = append(m.Skills.Packs, managedprovision.SkillPack{Name: fmt.Sprintf("skill-%02d", i), SHA256: strings.Repeat("e", 64)})
+	}
+	write()
+	first, err := w.plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := controlcard.Digest(mpCardLiteral(first.Start))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Skills.Packs[controlcard.MaxSkillRows].SHA256 = strings.Repeat("d", 64)
+	write()
+	second, err := w.plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := controlcard.Digest(mpCardLiteral(second.Start))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Start.Skills.More != 1 || len(first.Start.Skills.Packs) != controlcard.MaxSkillRows ||
+		!reflect.DeepEqual(first.Start.Skills, second.Start.Skills) {
+		t.Fatal("expected the same 16 visible rows and one omitted pack")
+	}
+	if a == b || first.Start.Definition.SHA256 == second.Start.Definition.SHA256 {
+		t.Fatal("changing only the omitted pack must change the definition and card digests")
+	}
+	raw, err := controlcard.Encode(mpCardLiteral(second.Start))
+	if err != nil || len(raw) > controlcard.MaxCardBytes {
+		t.Fatalf("card: %d %v", len(raw), err)
+	}
+}

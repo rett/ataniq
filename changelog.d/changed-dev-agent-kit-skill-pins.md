@@ -1,0 +1,1 @@
+- The dev agent kit now renders version 3 managed inputs that pin the stand-in skill pack and the lead's instruction file. Its printed provisioning steps install the read-only skill set and manifest.

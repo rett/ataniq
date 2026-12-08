@@ -247,6 +247,17 @@ func (p *startPlanner) readPlan(project, role string, beforeBind bool) (StartPla
 		Workspace: m.Workspace,
 		Budget:    c.Budget,
 	}
+	if m.Skills != nil {
+		skills := &controlcard.Skills{InstructionSHA256: m.Skills.InstructionSHA256, Packs: make([]controlcard.SkillPack, 0)}
+		for i, pack := range m.Skills.Packs {
+			if i == controlcard.MaxSkillRows {
+				skills.More = len(m.Skills.Packs) - i
+				break
+			}
+			skills.Packs = append(skills.Packs, controlcard.SkillPack{Name: pack.Name, SHA256: pack.SHA256})
+		}
+		start.Skills = skills
+	}
 	if in := e.Intent; in != nil {
 		start.Supersedes = &controlcard.Supersedes{RoleEpoch: strconv.FormatUint(in.Epoch, 10), Intent: in.ID, Outcome: string(in.Outcome)}
 	}

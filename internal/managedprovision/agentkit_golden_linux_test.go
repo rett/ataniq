@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ import (
 // agentKitGolden is the managed inputs file the dev agent kit renders for its
 // sample project (qualification/devlaunch/agent-kit.sh). This package reads it
 // as the code that reads root's file on the host does: the kit's output must be
-// a version 2 file in the form this package writes.
+// a version 3 file in the form this package writes.
 const agentKitGolden = "../../qualification/devlaunch/agent-kit-self-test/golden/lead.json"
 
 func readAgentKitGolden(t *testing.T) []byte {
@@ -28,17 +29,17 @@ func readAgentKitGolden(t *testing.T) []byte {
 }
 
 func TestAgentKitGolden(t *testing.T) {
-	t.Run("IsVersionTwo", func(t *testing.T) {
+	t.Run("IsVersionThree", func(t *testing.T) {
 		raw := readAgentKitGolden(t)
 		m, err := managedprovision.Decode(raw)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if m.Card == nil {
-			t.Fatal("the golden has no card: it is not a version 2 file")
+		if m.Card == nil || m.Skills == nil {
+			t.Fatal("expected a card and skills pins")
 		}
-		if !bytes.HasPrefix(raw, []byte(`{"version":2,`)) {
-			t.Errorf("the golden does not start with version 2")
+		if !bytes.HasPrefix(raw, []byte(`{"version":3,`)) {
+			t.Errorf("the golden does not start with version 3")
 		}
 		var c bytes.Buffer
 		if len(m.Inputs) == 0 || m.Inputs[0] != '{' || json.Compact(&c, m.Inputs) != nil || !bytes.Equal(c.Bytes(), m.Inputs) {
@@ -53,21 +54,55 @@ func TestAgentKitGolden(t *testing.T) {
 		}
 	})
 
-	t.Run("IsTheDraftOfItsValues", func(t *testing.T) {
-		raw := readAgentKitGolden(t)
-		m, err := managedprovision.Decode(raw)
-		if err != nil {
-			t.Fatal(err)
+	t.Run("PinsRenderedBytes", func(t *testing.T) {
+		m, err := managedprovision.Decode(readAgentKitGolden(t))
+		if err != nil || m.Skills == nil || len(m.Skills.Packs) != 1 {
+			t.Fatalf("expected one pinned pack: %+v, %v", m.Skills, err)
 		}
-		if m.Card == nil {
-			t.Fatal("no card")
+		read := func(name string) []byte {
+			t.Helper()
+			b, err := os.ReadFile(filepath.Join(filepath.Dir(agentKitGolden), name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
 		}
-		draft, err := managedprovision.DraftCard(m.Project, m.Workspace, m.Inputs, m.Agent, m.ProfileDigest, *m.Card)
-		if err != nil {
-			t.Fatal(err)
+		pins := m.Skills
+		raw := read("lead.skills.json")
+		if got := managedprovision.Digest(raw); got != pins.ManifestSHA256 {
+			t.Fatalf("manifest SHA-256 = %s, pinned %s", got, pins.ManifestSHA256)
 		}
-		if !bytes.Equal(draft, raw) {
-			t.Errorf("DraftCard of the golden's own values is not the golden")
+		if got := managedprovision.Digest(read("instructions.md")); got != pins.InstructionSHA256 {
+			t.Errorf("instruction SHA-256 = %s, pinned %s", got, pins.InstructionSHA256)
+		}
+
+		// Derive both pins from the actual skill bytes using the Go writers.
+		skill := read(filepath.Join("skills/sets", pins.ManifestSHA256, "standin/SKILL.md"))
+		digests := func(content []byte) (managedprovision.SkillPack, []byte) {
+			t.Helper()
+			files := []managedprovision.SkillFile{{Path: "SKILL.md", SHA256: managedprovision.Digest(content), Size: int64(len(content))}}
+			digest, err := managedprovision.PackDigest(files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pack := managedprovision.ManifestPack{Name: "standin", Files: files}
+			manifest, err := managedprovision.EncodeManifest(managedprovision.SkillManifest{Packs: []managedprovision.ManifestPack{pack}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return managedprovision.SkillPack{Name: pack.Name, SHA256: digest, Files: 1}, manifest
+		}
+		pack, manifest := digests(skill)
+		if pack != pins.Packs[0] || !bytes.Equal(manifest, raw) {
+			t.Fatalf("Go computed pack %+v and manifest %s, kit rendered %+v and %s", pack, manifest, pins.Packs[0], raw)
+		}
+		if len(skill) == 0 {
+			t.Fatal("expected a non-empty skill file")
+		}
+		skill[0] ^= 1
+		changedPack, changedManifest := digests(skill)
+		if changedPack.SHA256 == pins.Packs[0].SHA256 || managedprovision.Digest(changedManifest) == pins.ManifestSHA256 {
+			t.Error("changing one skill byte must change both the pack and manifest hashes")
 		}
 	})
 

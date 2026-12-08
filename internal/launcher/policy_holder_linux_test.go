@@ -17,6 +17,7 @@ import (
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/launcher/brokerwire"
+	"ataniq/internal/launchhandoff/definition"
 	holderwire "ataniq/internal/leadholder/wire"
 )
 
@@ -134,7 +135,7 @@ func init() {
 				t.Fatal(err)
 			}
 			os.Chmod(rg.tree.abs(rg.tree.lay.LauncherProjects), 0o666)
-			_, ref, err := s.call(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: 2, Line: line, HolderSecret: rigSecret})
+			_, ref, err := s.call(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: 2, Line: line, HolderSecret: rigSecret, Definition: rigDefinition()})
 			if err != nil || ref == nil || ref.Code != brokerwire.CodeTrustRoot {
 				t.Fatalf("%+v %v", ref, err)
 			}
@@ -214,7 +215,7 @@ func init() {
 				c.change(rg)
 				line, rec := testRecord(t, recOpts{})
 				before := rg.snap()
-				_, ref, err := s.call(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: 2, Line: line, HolderSecret: rigSecret})
+				_, ref, err := s.call(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: 2, Line: line, HolderSecret: rigSecret, Definition: rigDefinition()})
 				if err != nil || ref == nil || ref.Code != c.codes[0] {
 					t.Fatalf("%+v %v", ref, err)
 				}
@@ -515,6 +516,9 @@ func init() {
 		if m := mode(filepath.Join(launch, "launch.record")); !m.IsRegular() || m.Perm() != 0o440 {
 			t.Errorf("launch.record %v", m)
 		}
+		if got := readFile(t, filepath.Join(launch, definition.FileName)); got != string(rigDefinition()) {
+			t.Error("holder launch folder did not receive the exact request envelope")
+		}
 		peerBytes, err := os.ReadFile(filepath.Join(launch, "peer"))
 		if err != nil {
 			t.Fatal(err)
@@ -531,7 +535,7 @@ func init() {
 			calls = append(calls, [2]int{c.uid, c.gid})
 		}
 		want := [][2]int{
-			{os.Geteuid(), -1}, {os.Geteuid(), tHolderUID}, {os.Geteuid(), tHolderUID},
+			{os.Geteuid(), -1}, {os.Geteuid(), tHolderUID}, {os.Geteuid(), tHolderUID}, {os.Geteuid(), tHolderUID},
 			{tHolderUID, tDaemonGID}, {tHolderUID, tHolderUID}, {tHolderUID, tWorkloadUID}, {tWorkloadUID, tWorkloadUID},
 		}
 		if !reflect.DeepEqual(calls, want) {

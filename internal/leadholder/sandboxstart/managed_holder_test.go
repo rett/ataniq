@@ -16,7 +16,20 @@ import (
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/startwire"
+	"ataniq/internal/managedprovision"
 )
+
+func TestHolderInputsSnapshot(t *testing.T) {
+	r := newHRig(t)
+	writeFile(t, r.root+rigInputs, []byte("replacement"), 0644)
+	h := holder{cfg: r.hcfg}
+	if err := h.validate(); err != nil {
+		t.Fatal(err)
+	}
+	if h.mi.SHA256 != managedprovision.Digest(r.raw) {
+		t.Fatal("workload digest differs from the pre-filter inputs")
+	}
+}
 
 // refusedWith checks a refusal: the reason in the error and in the last
 // status, no release asked and none written, and both connections and

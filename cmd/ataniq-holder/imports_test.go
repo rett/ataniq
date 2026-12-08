@@ -57,6 +57,8 @@ var scratchRepoDeps = []string{
 	"ataniq/internal/terminalconsole/sessionpane",
 	"ataniq/internal/unitid", // the managed command line checks the launch folder's stem as a holder unit name (managed_linux.go).
 	"ataniq/packs/holder",    // D35: the command registers the built-in holder parts for its hello.
+
+	"ataniq/internal/launchhandoff/definition", // the approved definition of a managed start
 }
 
 // forbiddenRepoDep says why a package of this repository may never be a
