@@ -423,3 +423,26 @@ func TestLastOwnerKeyRemovalPage(t *testing.T) {
 	}
 	wantAll(t, "removal", r.body(t, "/cards/"+id, s), "Remove an owner passkey", target, "Removing this key requires owner recovery", `id="approve"`)
 }
+
+func TestControlActRevocationEndsLogins(t *testing.T) {
+	r, f, s := controlRig(t, openWindowState())
+	second := r.login(t)
+	f.actErr = ErrControlStale
+	form := url.Values{"act": {"key-remove"}, "remove_key_id": {"fedcba9876543210"}}
+	seeOtherTo(t, "unavailable target", r.postAct(form, s), "/control/?note=target-unavailable")
+	for _, cookie := range []*http.Cookie{s, second} {
+		if _, ok := r.sessionOf(cookie.Value); !ok {
+			t.Fatal("target refusal ended a caller session")
+		}
+	}
+	f.actErr = ErrKeyRevoked
+	w := r.postAct(url.Values{"act": {"lock"}, "principal": {"desk:owner"}}, s)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "Use another paired key or owner recovery.") {
+		t.Errorf("revoked caller: HTTP %d %s", w.Code, w.Body)
+	}
+	for _, cookie := range []*http.Cookie{s, second} {
+		if _, ok := r.sessionOf(cookie.Value); ok {
+			t.Fatal("revoked caller can still read")
+		}
+	}
+}

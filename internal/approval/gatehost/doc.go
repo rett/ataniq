@@ -229,11 +229,12 @@
 // answered failed and logged, so that only words from this list reach a seat.
 //
 // The control port's refusals are told as the service's words and the record
-// refusals above, and as the three words of seat.control alone (controlWords):
+// refusals above, and as the words of seat.control alone (controlWords):
 // window-changed (a close named another epoch than the open window's),
 // not-locked (an unlock of a desk that is neither locked nor without its
 // brake) and unknown-desk (an act on a principal that is not one of the
-// host's desks). Any other word is answered failed.
+// host's desks), or removal-target-unavailable (the named key is no longer
+// available for removal). Any other word is answered failed.
 //
 // The chat port's refusals are told as the three words of seat.chat:
 // chat-off (a lead whose switch is off), chat-unknown-lead (a lead the port

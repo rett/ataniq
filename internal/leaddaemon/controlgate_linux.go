@@ -258,6 +258,7 @@ func (e *cgWordError) GateCode() string { return e.word }
 var (
 	errWindowChanged = &cgWordError{"control cards: the window is not at that epoch", ownerwire.CodeWindowChanged}
 	errNotLocked     = &cgWordError{"control cards: the desk is neither locked nor without its brake", ownerwire.CodeNotLocked}
+	errRemovalTarget = &cgWordError{"control cards: the removal target is unavailable", ownerwire.CodeRemovalTargetUnavailable}
 	errActDesk       = &cgWordError{"control cards: the principal is not one of the desks", ownerwire.CodeUnknownDesk}
 	errLockUnnamed   = errors.New("control cards: the lock of the desk has no name or time a card can show")
 )
@@ -1150,6 +1151,9 @@ func (s *ControlCards) act(src ownerwire.Source, p ownerwire.SeatControlParams) 
 
 func (s *ControlCards) requestKeyRemoval(src ownerwire.Source, p ownerwire.SeatControlParams) (ownerwire.SeatControlActed, error) {
 	if _, err := s.cfg.Auth.SeatKey(src.Principal, p.RemoveKeyID); err != nil {
+		if errors.Is(err, seatauth.ErrKeyRevoked) || errors.Is(err, seatauth.ErrKeyUnknown) {
+			return ownerwire.SeatControlActed{}, errRemovalTarget
+		}
 		return ownerwire.SeatControlActed{}, err
 	}
 	keys, err := s.seatKeys(src.Principal)

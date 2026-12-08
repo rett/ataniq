@@ -636,3 +636,23 @@ func TestSkillBindingView(t *testing.T) {
 		t.Fatalf("view: %+v", v.Start)
 	}
 }
+
+func TestControlActRevocationResponse(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		req  seatapp.ControlActRequest
+		want error
+	}{
+		{"key-revoked", seatapp.ControlActRequest{Act: "lock", Principal: "desk:owner"}, seatapp.ErrKeyRevoked},
+		{"removal-target-unavailable", seatapp.ControlActRequest{Act: "key-remove", RemoveKeyID: "fedcba9876543210"}, seatapp.ErrControlStale},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			desk := &controlDesk{actCode: tc.code}
+			link, _ := pipeLink(t, newIdentity(t, "seat"), []string{CapControl}, desk.handle)
+			tc.req.Credential = "0123456789abcdef"
+			if _, err := link.ControlAct(t.Context(), tc.req); !errors.Is(err, tc.want) {
+				t.Fatalf("act: %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
