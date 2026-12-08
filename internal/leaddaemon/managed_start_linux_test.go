@@ -3,6 +3,7 @@ package leaddaemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -25,6 +26,7 @@ import (
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/launcher/client"
+	"ataniq/internal/launchhandoff/definition"
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadlifecycle"
@@ -121,7 +123,11 @@ func (l *dvLife) StartBound(ctx context.Context, req leadlifecycle.BoundStart) (
 			return leadregistry.Entry{}, fmt.Errorf("%w: %w", leadlifecycle.ErrRecheck, err)
 		}
 	}
-	line, in := x.r.launch(dvProject)
+	var decision launchrec.Decision
+	if err := json.Unmarshal(req.Decision, &decision); err != nil {
+		x.t.Fatal(err)
+	}
+	line, in := x.r.launch(dvProject, func(r *launchrec.Record) { r.Decision = &decision })
 	x.line = line
 	b, err := bindingOf(line)
 	if err != nil {
@@ -1105,7 +1111,15 @@ func TestManagedStartDrive(t *testing.T) {
 
 	t.Run("SecretDrawnOnlyForTheDrivensStart", func(t *testing.T) {
 		x := newDVRig(t)
-		line := x.r.record(dvProject)
+		g := x.grant()
+		line := x.r.record(dvProject, func(r *launchrec.Record) {
+			r.Decision = &launchrec.Decision{CardID: g.Decision.CardID, CardSHA256: g.Decision.CardSHA256, Kind: g.Decision.Kind, DecidedAt: g.Decision.DecidedAt}
+		})
+		approval, err := definition.Encode(g.Start.Definition.SHA256, g.ApprovedCard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		arm := armedStart{cardSHA256: g.Decision.CardSHA256, definition: approval}
 		for i := 0; i < 3; i++ {
 			if _, err := x.funcs.Launch(line); err != nil {
 				t.Fatal(err)
@@ -1114,7 +1128,15 @@ func TestManagedStartDrive(t *testing.T) {
 		if d, _, _ := x.secrets.counts(); d != 0 {
 			t.Fatalf("%d draws for handles of no armed start", d)
 		}
-		x.d.arm(x.role.String())
+		x.d.arm(x.role.String(), arm)
+		// A stale handle of the same role cannot consume this approval.
+		stale := x.r.record(dvProject)
+		if _, err := x.funcs.Launch(stale); err != nil {
+			t.Fatal(err)
+		}
+		if draws, _, _ := x.secrets.counts(); draws != 0 {
+			t.Fatal("stale record consumed the arm")
+		}
 		for i := 0; i < 3; i++ {
 			if _, err := x.funcs.Launch(line); err != nil {
 				t.Fatal(err)
@@ -1123,7 +1145,7 @@ func TestManagedStartDrive(t *testing.T) {
 		if d, _, _ := x.secrets.counts(); d != 1 {
 			t.Fatalf("%d draws, want one for the armed start", d)
 		}
-		x.d.arm("other/lead")
+		x.d.arm("other/lead", arm)
 		x.d.disarm("other/lead")
 		x.funcs.Launch(line)
 		if d, _, _ := x.secrets.counts(); d != 1 {

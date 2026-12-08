@@ -6,7 +6,11 @@
 // start-holder: it keeps one end and passes the other as the standard input of
 // the holder's unit. Nothing is queued on it before the start.
 //
-// Two messages cross, in this order:
+// The approved definition reaches the holder before it sends ready. The v2
+// broker start request carries it to the root launcher, which copies it into the
+// launch folder (see the definition subpackage).
+//
+// Two messages cross the socket pair, in this order:
 //
 //  1. Ready, from the holder to the launcher: exactly two bytes, [Version] and
 //     [CodeReady], with no descriptor. A holder sends it only after it made

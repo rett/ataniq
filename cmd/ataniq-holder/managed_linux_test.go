@@ -23,6 +23,7 @@ import (
 	"ataniq/internal/activation"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/hostlayout"
+	"ataniq/internal/launchhandoff/definition"
 	"ataniq/internal/leadholder/eventlog"
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
@@ -545,7 +546,7 @@ func TestManagedHolder(t *testing.T) {
 		// change: the rules judge any stat.
 		t.Run("the judges", func(t *testing.T) {
 			ok := unix.Stat_t{Mode: unix.S_IFREG | 0o440, Uid: 5, Gid: 7, Nlink: 1, Size: 100}
-			if rule := judgeRecordCopy(&ok, 5, 7); rule != "" {
+			if rule := judgeLaunchCopy(&ok, 5, 7, launchrec.MaxRecordBytes+1); rule != "" {
 				t.Fatalf("a good record copy is refused: %s", rule)
 			}
 			for name, mod := range map[string]func(*unix.Stat_t){
@@ -560,11 +561,11 @@ func TestManagedHolder(t *testing.T) {
 			} {
 				st := ok
 				mod(&st)
-				if judgeRecordCopy(&st, 5, 7) == "" {
+				if judgeLaunchCopy(&st, 5, 7, launchrec.MaxRecordBytes+1) == "" {
 					t.Errorf("%s is not refused", name)
 				}
 			}
-			if judgeRecordCopy(&unix.Stat_t{Mode: unix.S_IFREG | 0o440, Uid: 5, Gid: 7, Nlink: 1, Size: launchrec.MaxRecordBytes + 1}, 5, 7) != "" {
+			if judgeLaunchCopy(&unix.Stat_t{Mode: unix.S_IFREG | 0o440, Uid: 5, Gid: 7, Nlink: 1, Size: launchrec.MaxRecordBytes + 1}, 5, 7, launchrec.MaxRecordBytes+1) != "" {
 				t.Error("a record and its LF is refused")
 			}
 			dir := unix.Stat_t{Mode: unix.S_IFDIR | 0o755, Uid: 5}
@@ -1206,7 +1207,7 @@ func TestManagedReadOnlyChecks(t *testing.T) {
 		t.Errorf("the own unit reads as %+v", u)
 	}
 	act := *f.act.Verified
-	in, bad := checkSandboxInputs(f.deps().managed, lay, rec, act, p)
+	in, bad := checkSandboxInputs(f.deps().managed, lay, place, rec, act, p)
 	if bad != nil {
 		t.Fatalf("the inputs are refused: %v", bad)
 	}
@@ -1309,12 +1310,60 @@ func managedReadOnlyCases(t *testing.T) {
 		})
 	})
 
+	t.Run("ApprovedDefinition", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			replace func(*mfix)
+		}{
+			{"reprovision after bind", func(f *mfix) {
+				f.skillSuffix = "second generation"
+				f.writeInputs(nil)
+			}},
+			{"missing envelope", func(f *mfix) {
+				if err := os.Remove(filepath.Join(f.dir, definition.FileName)); err != nil {
+					f.t.Fatal(err)
+				}
+			}},
+			{"zero digest", func(f *mfix) {
+				p := filepath.Join(f.dir, definition.FileName)
+				b, err := os.ReadFile(p)
+				if err != nil {
+					f.t.Fatal(err)
+				}
+				clear(b[1:33])
+				f.writeFile(p, b, 0o440)
+			}},
+			{"launcher substitutes both inputs and approval", func(f *mfix) {
+				signed := bytes.Clone(f.line)
+				f.skillSuffix = "substituted generation"
+				f.writeInputs(nil)
+				f.approveInputs()
+				f.writeRecord(signed)
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newMFix(t)
+				if f.underTag(f.lineArgs()...) {
+					return
+				}
+				tc.replace(f)
+				line := f.refusedWith(codeSandboxInputs, f.lineArgs()...)
+				if line != "ataniq-holder: refused: sandbox-inputs: root's sandbox inputs of the role: the approved definition cannot be verified\n" {
+					t.Fatalf("unexpected refusal %q", line)
+				}
+				f.approveInputs()
+				f.expect(codeNotReady, managedNotReadyText)
+			})
+		}
+	})
+
 	t.Run("UnpinnedCardInputs", func(t *testing.T) {
 		f := newMFix(t)
 		if f.underTag(f.lineArgs()...) {
 			return
 		}
 		f.writeInputs(func(_ map[string]any, m *managedprovision.Managed) { m.Skills = nil })
+		f.approveInputs()
 		if hostlayout.Mode == "devlaunch" {
 			f.expect(codeNotReady, managedNotReadyText)
 		} else {

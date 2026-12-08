@@ -325,7 +325,7 @@ type startReply struct {
 }
 
 func (rg *rig) pendingStart(line string) <-chan startReply {
-	req := &brokerwire.StartHolderRequest{Seq: rg.next(), Line: line, HolderSecret: rigSecret}
+	req := &brokerwire.StartHolderRequest{Seq: rg.next(), Line: line, HolderSecret: rigSecret, Definition: rigDefinition()}
 	done := make(chan startReply, 1)
 	go func() {
 		ok, ref, err := rg.callErr(brokerwire.KindStartHolder, req)
@@ -517,7 +517,7 @@ func init() {
 			}
 			return ok, ref
 		}
-		ok, ref := do(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: rg.next(), Line: line, HolderSecret: rigSecret})
+		ok, ref := do(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: rg.next(), Line: line, HolderSecret: rigSecret, Definition: rigDefinition()})
 		hst := rg.mustOK(ok, ref).State
 		rg.mustOK(do(brokerwire.KindStartWorkload, &brokerwire.StartRequest{Seq: rg.next(), Line: line}))
 		_, ref = do(brokerwire.KindRetire, &brokerwire.StartRequest{Seq: rg.next(), Line: line})
@@ -582,7 +582,7 @@ func init() {
 			noSecret(t, what+": the detail", []byte(ref.Detail))
 		}
 		good := func(t *testing.T, line string) []byte {
-			b, err := frame.Marshal(&brokerwire.StartHolderRequest{Seq: 1, Line: line, HolderSecret: rigSecret}, frame.MaxFrame)
+			b, err := frame.Marshal(&brokerwire.StartHolderRequest{Seq: 1, Line: line, HolderSecret: rigSecret, Definition: rigDefinition()}, frame.MaxFrame)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -591,7 +591,7 @@ func init() {
 		t.Run("malformed body", func(t *testing.T) {
 			rg := newRig(t)
 			line, _ := testRecord(t, recOpts{})
-			b, _ := frame.Marshal(map[string]any{"seq": "1", "line": line, "holder_secret": rigSecret, "zzz": "1"}, frame.MaxFrame)
+			b, _ := frame.Marshal(map[string]any{"seq": "1", "line": line, "holder_secret": rigSecret, "definition": rigDefinition(), "zzz": "1"}, frame.MaxFrame)
 			check(t, rg, "an unknown member", b, brokerwire.CodeMalformed)
 			check(t, rg, "trailing bytes", append(good(t, line), ' '), brokerwire.CodeMalformed)
 		})

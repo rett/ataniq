@@ -9,12 +9,14 @@ import (
 	"time"
 
 	"ataniq/internal/homegate/frame"
+	"ataniq/internal/launchhandoff/definition"
 )
 
 // The request kinds, one byte each.
 const (
-	// KindStartHolder starts the holder unit of a launch.
-	KindStartHolder byte = 1
+	// KindStartHolder starts the holder unit with the v2 approved definition.
+	// The v1 kind (1) is retired.
+	KindStartHolder byte = 11
 	// KindStartWorkload starts the workload unit of a launch.
 	KindStartWorkload byte = 2
 	// KindInspect inspects one unit of a launch.
@@ -306,12 +308,13 @@ func (s *HolderSecret) IsZero() bool {
 }
 
 // StartHolderRequest is the body of KindStartHolder: the signed launch record
-// line and the launch's secret, which the launcher hands to the holder and to
-// nothing else. No reply carries the secret.
+// line, the launch secret and the v2 definition envelope. Only the envelope
+// is copied to start.definition. No reply carries the secret.
 type StartHolderRequest struct {
 	Seq          frame.Counter `json:"seq"`
 	Line         string        `json:"line"`
 	HolderSecret HolderSecret  `json:"holder_secret"`
+	Definition   []byte        `json:"definition"`
 }
 
 // NameRequest is the body of KindInspect, KindObserve and KindFence: the line
@@ -413,13 +416,16 @@ func checkRecorded(inv, cg, cgid string) error {
 // Validate checks the line.
 func (r *StartRequest) Validate() error { return checkLine(r.Line) }
 
-// Validate checks the line, and that the secret is not all zero.
+// Validate checks the line, the nonzero secret and the required definition envelope.
 func (r *StartHolderRequest) Validate() error {
 	if err := checkLine(r.Line); err != nil {
 		return err
 	}
 	if r.HolderSecret.IsZero() {
 		return invalid("holder_secret is all zero")
+	}
+	if _, err := definition.Parse(r.Definition); err != nil {
+		return invalid("invalid approved definition")
 	}
 	return nil
 }

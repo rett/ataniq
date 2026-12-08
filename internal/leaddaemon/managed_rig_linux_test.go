@@ -225,9 +225,9 @@ func (r *mrRig) record(project string, mods ...func(*launchrec.Record)) []byte {
 
 // launch records the home's next record of project in the registry and
 // returns the line and its intent.
-func (r *mrRig) launch(project string) ([]byte, leadregistry.Intent) {
+func (r *mrRig) launch(project string, mods ...func(*launchrec.Record)) ([]byte, leadregistry.Intent) {
 	r.t.Helper()
-	line := r.record(project)
+	line := r.record(project, mods...)
 	in, err := r.reg.BeginLaunchBound(mrRole(r.t, project), line)
 	if err != nil {
 		r.t.Fatalf("BeginLaunchBound(%s): %v", project, err)
@@ -309,12 +309,13 @@ func (r *mrRig) homeConfig() homeclient.Config {
 // not loaded, and refuses every other request with unavailable, and counts the
 // requests by kind. down makes every dial fail.
 type mrBroker struct {
-	mu       sync.Mutex
-	consumed map[string]bool
-	absent   map[string]bool
-	down     bool
-	kinds    map[byte]int
-	asked    []string
+	mu         sync.Mutex
+	consumed   map[string]bool
+	absent     map[string]bool
+	down       bool
+	kinds      map[byte]int
+	asked      []string
+	definition []byte // the envelope received in the last holder start
 }
 
 func newMRBroker() *mrBroker {
@@ -372,6 +373,11 @@ func (b *mrBroker) serve(s net.Conn) {
 		return
 	}
 	seq := frame.Counter(req.RequestSeq())
+	if h, ok := req.(*brokerwire.StartHolderRequest); ok {
+		b.mu.Lock()
+		b.definition = bytes.Clone(h.Definition)
+		b.mu.Unlock()
+	}
 	if cr, ok := req.(*brokerwire.ConsumedRequest); ok {
 		b.mu.Lock()
 		b.asked = append(b.asked, cr.Name)
