@@ -460,7 +460,8 @@ The link of the part you are in is bold, has a
 bar under it and is announced as the current page. With a keyboard, the first
 Tab reaches "Skip to content", which jumps past the links to the page. The
 status, pairing and login pages have no such row. If the pinned gate cannot
-list cards, the error page keeps the links. The row has no Log
+list cards, the error page keeps the links. With `--gate`, you can also use
+these links when you reach the read limit on a Leads page. The row has no Log
 out: Log out stays at the foot of the pages that had it (the plan page has
 none, as before).
 

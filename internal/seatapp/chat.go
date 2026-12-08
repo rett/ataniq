@@ -170,7 +170,7 @@ func (a *app) chatPage(w http.ResponseWriter, r *http.Request, s Session) {
 		return
 	}
 	if !a.chats.allow(s.Credential, a.cfg.Now()) {
-		a.problem(w, r, problemTooMany)
+		a.pageReadProblem(w, r, problemTooMany)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), daemonTimeout)
