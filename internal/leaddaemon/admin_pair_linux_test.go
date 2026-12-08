@@ -14,10 +14,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"ataniq/internal/approval/credkind"
+	"ataniq/internal/approval/gatehost"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/seatauth"
 	"ataniq/internal/approval/seatkeys"
@@ -114,7 +116,7 @@ func adService(t *testing.T, r *cgRig, w *adPairWorld, pairing AdminPairing) (*A
 
 // adPhone presents a new passkey to the seat's pairing with the code, as the
 // seat's seat.pair does, and returns the phone.
-func adPhone(t *testing.T, auth *seatauth.Auth, code string) *webauthntest.Authenticator {
+func adPhone(t *testing.T, auth gatehost.PairPort, code string) *webauthntest.Authenticator {
 	t.Helper()
 	a, err := webauthntest.New(cgRPID, cgOrigin)
 	if err != nil {
@@ -127,6 +129,25 @@ func adPhone(t *testing.T, auth *seatauth.Auth, code string) *webauthntest.Authe
 		t.Fatalf("PairPresent: %v", err)
 	}
 	return a
+}
+
+// A marker that cannot be opened with O_NOFOLLOW must keep its cause through
+// confirmation. Match the entire log line so it can contain no pairing data.
+func adTestMarkerRefusal(t *testing.T, dir, prefix string, confirm func() string) {
+	t.Helper()
+	marker := filepath.Join(dir, seatkeys.EnrollmentMarker)
+	if err := os.Symlink("unreadable-marker", marker); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Remove(marker); err != nil {
+			t.Error(err)
+		}
+	})
+	want := prefix + SafeText(errors.Join(seatkeys.ErrOwnerRecovery, syscall.ELOOP).Error())
+	if !slices.Contains(strings.Split(confirm(), "\n"), want) {
+		t.Errorf("missing confirmation log line %q", want)
+	}
 }
 
 // adAddKey puts a credential of the kind on the list, as an earlier pairing
@@ -246,6 +267,14 @@ func init() {
 			t.Fatalf("another pending id: %s", word)
 		}
 		var paired AdminPaired
+		t.Run("marker open failure", func(t *testing.T) {
+			adTestMarkerRefusal(t, filepath.Dir(w.path), "admin: pair confirm: "+seatauth.ErrOwnerRecovery.Error()+": ", func() string {
+				if word := adWord(adCall(t, s, AdminPairConfirm, AdminPendingParams{PendingID: st.PendingID}, &paired)); word != AdminOwnerRecovery {
+					t.Fatalf("pair.confirm: %s", word)
+				}
+				return rec.logText()
+			})
+		})
 		if err := adCall(t, s, AdminPairConfirm, AdminPendingParams{PendingID: st.PendingID}, &paired); err != nil {
 			t.Fatalf("pair.confirm: %v", err)
 		}

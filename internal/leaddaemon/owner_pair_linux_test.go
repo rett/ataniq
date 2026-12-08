@@ -699,6 +699,41 @@ func TestOwnerADamagedListOfKeysRefusesTheOperations(t *testing.T) {
 	}
 }
 
+func TestOwnerPairConfirmLogsMarkerFailure(t *testing.T) {
+	state := privateState(t)
+	keys, err := ownerjournal.OpenKeys(filepath.Join(state, ownerjournal.KeysFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := realPairService(t, state, keys)
+	defer svc.Close()
+	src := ownerchannel.Source{Surface: ownerSurface, Session: ownerSession, Decider: true}
+	if err := svc.Beat(src); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := svc.PairStart(t.Context(), src, ownerwire.PairStartParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adPhone(t, svc, offer.Code)
+	st, err := svc.PairStatus(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &adRec{}
+	x := &ownerExt{oc: &OwnerChannel{Log: rec.log}}
+	adTestMarkerRefusal(t, state, "owner channel: owner recovery: "+ownerchannel.ErrOwnerRecovery.Error()+": ", func() string {
+		_, err := svc.PairConfirm(t.Context(), src, ownerwire.PairPendingParams{PendingID: st.PendingID})
+		if !errors.Is(err, ownerchannel.ErrOwnerRecovery) {
+			t.Fatalf("pair confirmation: %v", err)
+		}
+		if reply := x.fail(err); reply.Code != ownerwire.CodeOwnerRecovery || reply.Message != ownerwire.OwnerRecovery {
+			t.Fatalf("owner recovery reply: %+v", reply)
+		}
+		return rec.logText()
+	})
+}
+
 func TestOwnerFirstCredentialFailure(t *testing.T) {
 	rec := &adRec{}
 	x := &ownerExt{oc: &OwnerChannel{Log: rec.log}}
