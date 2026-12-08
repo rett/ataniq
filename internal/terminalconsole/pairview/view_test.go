@@ -7,6 +7,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"ataniq/internal/approval/ownerwire"
+	"ataniq/internal/consoleclient"
+
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -1072,8 +1075,6 @@ func (r testPairRefusal) Error() string                    { return secretError 
 func (r testPairRefusal) PairingRefusal() (string, string) { return r.code, r.text }
 
 func TestConfirmRefusalScreens(t *testing.T) {
-	const uncertain = "First pairing is closed. Restart the daemon to reopen the key list. Try the paired passkey at login. Use owner recovery if no usable owner key remains."
-	const recovery = "The owner must recover the gate."
 	for _, tc := range []struct {
 		name    string
 		err     error
@@ -1081,11 +1082,12 @@ func TestConfirmRefusalScreens(t *testing.T) {
 		want    string
 		restart bool
 	}{
-		{"expired at deadline", testPairRefusal{"pairing-expired", secretError}, None, msgExpired, true},
-		{"no pairing", testPairRefusal{"pairing-none", secretError}, None, msgGone, true},
+		{"expired at deadline", &consoleclient.PairError{Code: consoleclient.PairPairingExpired}, None, msgExpired, true},
+		{"no pairing", &consoleclient.PairError{Code: consoleclient.PairPairingNone}, None, msgGone, true},
 		{"success with lost reply", errBackend, None, msgGone, true},
-		{"uncertain first credential", testPairRefusal{"owner-recovery-needed", uncertain}, None, uncertain, false},
-		{"other recovery", testPairRefusal{"owner-recovery-needed", recovery}, Pending, recovery, false},
+		{"uncertain first credential", &consoleclient.PairError{Code: consoleclient.PairOwnerRecovery, CredentialUncertain: true}, None, ownerwire.FirstCredentialRecovery, false},
+		{"other recovery", &consoleclient.PairError{Code: consoleclient.PairOwnerRecovery}, Pending, ownerwire.OwnerRecovery, false},
+		{"missing guidance", testPairRefusal{consoleclient.PairOwnerRecovery, ""}, Pending, ownerwire.OwnerRecovery, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := &fakeBackend{}
@@ -1095,7 +1097,11 @@ func TestConfirmRefusalScreens(t *testing.T) {
 			r.press("c")
 			r.now = b.state.ExpiresAt
 			b.confErr, b.state.Phase = tc.err, tc.phase
+			reads := b.count("status")
 			r.press("y")
+			if tc.err != errBackend && b.count("status") != reads {
+				t.Fatal("requested status after a definitive refusal")
+			}
 			r.see(160, 24, tc.want)
 			r.notSee(160, 24, "1 lemon", "Paired.", secretError)
 			if tc.restart {
