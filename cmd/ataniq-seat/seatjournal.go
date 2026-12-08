@@ -201,6 +201,7 @@ var refusedCodes = map[string]bool{
 	"challenge-stale": true, "card-changed": true, "card-expired": true, "cannot-decide": true,
 	"assertion-refused": true, "key-revoked": true, "kind-refused": true, "busy": true,
 	"not-offered": true, "unavailable": true, "too-large": true, "control-stale": true, "no-card": true,
+	ownerwire.CodeRemovalTargetUnavailable: true,
 }
 
 // unknownCodes are the fixed codes of an unknown outcome or act: the call

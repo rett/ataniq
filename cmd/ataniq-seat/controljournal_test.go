@@ -1179,3 +1179,22 @@ func TestKeyRemovalThroughSeatJournal(t *testing.T) {
 		})
 	}
 }
+
+func TestRemovalTargetUnavailableJournalReplay(t *testing.T) {
+	r := newRig(t)
+	r.inner.actErr = seatapp.ErrRemovalTargetUnavailable
+	const target = "fedcba9876543210"
+	req := seatapp.ControlActRequest{Act: seatapp.ControlActKeyRemove, RemoveKeyID: target, Credential: testKeyID}
+	if _, err := r.g.ControlAct(t.Context(), req); !errors.Is(err, seatapp.ErrControlStale) {
+		t.Fatalf("removal refusal: %v", err)
+	}
+	r.j.Close()
+	reopened := mustOpen(t, r.dir, journalOptions{})
+	if reopened.st.acts != 1 {
+		t.Fatalf("replayed %d acts", reopened.st.acts)
+	}
+	rec := r.records()[1]
+	if rec["result"] != "refused" || rec["code"] != "removal-target-unavailable" || rec["remove_key_id"] != target {
+		t.Fatalf("removal act: %v", rec)
+	}
+}

@@ -3,6 +3,7 @@ package seatapp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -74,6 +75,10 @@ type Control interface {
 // as the page showed it: the window closed, or another one opened. Nothing
 // was done.
 var ErrControlStale = errors.New("seatapp: the window or the desk changed")
+
+// ErrRemovalTargetUnavailable says the target of a key removal is no longer
+// available. It is a stale act and leaves the caller's sessions usable.
+var ErrRemovalTargetUnavailable = fmt.Errorf("%w: removal target unavailable", ErrControlStale)
 
 // ControlState is where the desk control stands, as the daemon reports it.
 type ControlState struct {

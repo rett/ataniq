@@ -644,7 +644,7 @@ func TestControlActRevocationResponse(t *testing.T) {
 		want error
 	}{
 		{"key-revoked", seatapp.ControlActRequest{Act: "lock", Principal: "desk:owner"}, seatapp.ErrKeyRevoked},
-		{"removal-target-unavailable", seatapp.ControlActRequest{Act: "key-remove", RemoveKeyID: "fedcba9876543210"}, seatapp.ErrControlStale},
+		{"removal-target-unavailable", seatapp.ControlActRequest{Act: "key-remove", RemoveKeyID: "fedcba9876543210"}, seatapp.ErrRemovalTargetUnavailable},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			desk := &controlDesk{actCode: tc.code}
