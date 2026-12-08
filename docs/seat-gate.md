@@ -64,8 +64,10 @@ owner channel.
 **Decide a control card.** On the seat, configure `--seat-journal DIR`
 with an absolute folder for the journal. The seat must record the displayed
 card and decision before it can relay a control decision. Log in on the
-phone. With one managed gate, login opens **Desk**, which lists the desks
-and pending control cards.
+phone. With `--gate`, login opens **Desk** when the gate offers control.
+Desk lists the desks and pending control cards. With `--gate-entry`, login
+opens **Cards**, even for one named entry. Open `/g/FINGERPRINT/control/`
+to see that gate's Desk.
 
 | Card | What to check before approving |
 | --- | --- |
@@ -439,17 +441,18 @@ passkey". Only a paired passkey is offered. The phone asks for user
 verification each time. A login decides nothing; it starts a session in the
 `__Host-seat` cookie (Secure, HttpOnly, SameSite=Strict) that ends after 30
 minutes idle, 12 hours at most, at logout, or when the seat restarts.
-With one pinned gate, login opens **Desk** (`/control/`) if the gate's last
+With `--gate`, login opens **Desk** (`/control/`) if the gate's last
 hello offered control. Otherwise it opens **Cards** (`/cards/`). If the
 first hello is still pending, the seat waits briefly and checks again.
 If there is still no answer, it opens Desk, where availability is checked.
+With `--gate-entry`, login always opens that entry's **Cards**.
 
 **Cards.** Select **Cards** to see the waiting cards and open a card's page.
 The scratch owner-channel cards carry the STAND-IN banner. The card list and the Card page update
 by themselves, see [Live refresh](#live-refresh).
 
 **Moving between pages.** Every page behind the login has a short row of links
-at the top. With one pinned gate, its last hello determines which links
+at the top. With `--gate`, the last hello determines which links
 appear beside **Cards**. Control adds **Desk**, new projects add **Projects**,
 and chat adds **Leads**. If the gate disconnects, those links stay until
 the next hello updates them. Before the first hello, **Desk** is visible.
