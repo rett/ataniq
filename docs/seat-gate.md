@@ -1327,11 +1327,10 @@ gate through the owner's ceremony. A lock held by another process also
 prevents scratch card publication. Key operations then report `keys-unavailable`.
 
 The scratch-machine deploy helper checks the staged daemon's help for the
-rollback command. For a candidate that lacks it, the helper stops the
-running daemon and its active activation sockets, then runs the installed
-daemon's check as the dev daemon user. A failed check leaves the binaries
-and pins in place. The helper restores the units it stopped after a refusal
-or a successful install.
+rollback command. It refuses a candidate that lacks it with
+`refused: legacy-rollback` while the gate folder holds `keys.log` or
+`keys.enrolled`, before anything is renamed. It stops, runs and restores no
+unit for this check. Without either file the candidate deploys as usual.
 
 For a manual rollback to a daemon that predates enrollment checks, stop
 the service and prevent socket activation throughout the replacement. As

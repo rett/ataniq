@@ -24,8 +24,7 @@
 # or query-failed-after (it works before the renames and fails after them);
 # the first line of a unit decides, and a unit with no line is one systemd does
 # not know (not-found inactive). The simulated query goes through the same
-# unit_parse as the real one. A separate stop-failed or start-failed line
-# simulates failure of the corresponding unit operation.
+# unit_parse as the real one.
 #
 # check refuses a host that shows any production marker of internal/hostlayout
 # (the list below is CheckHost's, in its order), a host without the dev
