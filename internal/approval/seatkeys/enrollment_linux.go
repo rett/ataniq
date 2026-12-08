@@ -84,12 +84,15 @@ func (k *KeyFile) enrollmentLocked() error {
 		return nil
 	}
 	if err != nil {
-		return ErrOwnerRecovery
+		return errors.Join(ErrOwnerRecovery, err)
 	}
 	f := os.NewFile(uintptr(fd), EnrollmentMarker)
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !privateFile(info) || k.list.enrollment.Type != keyEnrolled {
+	if err != nil {
+		return errors.Join(ErrOwnerRecovery, err)
+	}
+	if !privateFile(info) || k.list.enrollment.Type != keyEnrolled {
 		return ErrOwnerRecovery
 	}
 	want, err := record.Marshal(&k.list.enrollment, "record")
@@ -97,7 +100,10 @@ func (k *KeyFile) enrollmentLocked() error {
 		return err
 	}
 	b, err := io.ReadAll(io.LimitReader(f, int64(len(want)+1)))
-	if err != nil || !bytes.Equal(b, want) {
+	if err != nil {
+		return errors.Join(ErrOwnerRecovery, err)
+	}
+	if !bytes.Equal(b, want) {
 		return ErrOwnerRecovery
 	}
 	for _, key := range k.list.keys {

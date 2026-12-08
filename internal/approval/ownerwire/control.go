@@ -627,7 +627,7 @@ func checkSeatControlNotices(r *SeatControlNotices) error {
 const CodeOwnerRecovery = "owner-recovery-needed"
 
 // OwnerRecovery is the ordinary guidance for a pairing recovery refusal.
-const OwnerRecovery = "The owner must recover the gate."
+const OwnerRecovery = "The owner must recover the gate. Root cannot pair a replacement."
 
 // FirstCredentialRecovery is the fixed owner-channel detail that distinguishes
 // an uncertain first credential append from other owner recovery refusals.

@@ -262,7 +262,7 @@ func TestOwnerThePairingErrorsHaveFixedCodes(t *testing.T) {
 		text string
 	}{
 		{"keys unavailable", errors.Join(ownerchannel.ErrKeysUnavailable, errors.New("open /home/someone/secret/keys.log: denied")), "keys-unavailable", msgOwnerKeysUnavailable},
-		{"recovery", ownerchannel.ErrOwnerRecovery, "owner-recovery-needed", "The owner must recover the gate."},
+		{"recovery", ownerchannel.ErrOwnerRecovery, "owner-recovery-needed", ownerwire.OwnerRecovery},
 		{"enrolled", ownerchannel.ErrEnrolled, "seat-confirm-needed", "A paired owner passkey must confirm."},
 		{"keys full", ownerchannel.ErrKeysFull, "keys-full", msgOwnerKeysFull},
 		{"key unknown", ownerchannel.ErrKeyUnknown, "key-unknown", msgOwnerKeyUnknown},
@@ -681,7 +681,7 @@ func TestOwnerADamagedListOfKeysRefusesTheOperations(t *testing.T) {
 	}{"keys", ownerwire.OpKeys, nil}) {
 		err := c.Call(ownerCtx(t), w.op, w.params, nil)
 		ce := wantOwnerCode(t, err, "owner-recovery-needed")
-		if ce.Message != "The owner must recover the gate." {
+		if ce.Message != ownerwire.OwnerRecovery {
 			t.Errorf("%s: message %q", w.name, ce.Message)
 		}
 	}
@@ -699,6 +699,41 @@ func TestOwnerADamagedListOfKeysRefusesTheOperations(t *testing.T) {
 	}
 }
 
+func TestOwnerPairConfirmLogsMarkerFailure(t *testing.T) {
+	state := privateState(t)
+	keys, err := ownerjournal.OpenKeys(filepath.Join(state, ownerjournal.KeysFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := realPairService(t, state, keys)
+	defer svc.Close()
+	src := ownerchannel.Source{Surface: ownerSurface, Session: ownerSession, Decider: true}
+	if err := svc.Beat(src); err != nil {
+		t.Fatal(err)
+	}
+	offer, err := svc.PairStart(t.Context(), src, ownerwire.PairStartParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adPhone(t, svc, offer.Code)
+	st, err := svc.PairStatus(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &adRec{}
+	x := &ownerExt{oc: &OwnerChannel{Log: rec.log}}
+	adTestMarkerRefusal(t, state, "owner channel: owner recovery: "+ownerchannel.ErrOwnerRecovery.Error()+": ", func() string {
+		_, err := svc.PairConfirm(t.Context(), src, ownerwire.PairPendingParams{PendingID: st.PendingID})
+		if !errors.Is(err, ownerchannel.ErrOwnerRecovery) {
+			t.Fatalf("pair confirmation: %v", err)
+		}
+		if reply := x.fail(err); reply.Code != ownerwire.CodeOwnerRecovery || reply.Message != ownerwire.OwnerRecovery {
+			t.Fatalf("owner recovery reply: %+v", reply)
+		}
+		return rec.logText()
+	})
+}
+
 func TestOwnerFirstCredentialFailure(t *testing.T) {
 	rec := &adRec{}
 	x := &ownerExt{oc: &OwnerChannel{Log: rec.log}}
@@ -708,8 +743,8 @@ func TestOwnerFirstCredentialFailure(t *testing.T) {
 		message string
 	}{
 		{"sync first credential: disk full", errors.Join(seatkeys.ErrFirstCredentialUncertain, seatkeys.ErrUncertain), FirstCredentialRecovery},
-		{"write enrollment marker: disk full", nil, "The owner must recover the gate."},
-		{"commit first credential: read only", nil, "The owner must recover the gate."},
+		{"write enrollment marker: disk full", nil, ownerwire.OwnerRecovery},
+		{"commit first credential: read only", nil, ownerwire.OwnerRecovery},
 	} {
 		answer := x.fail(errors.Join(ownerchannel.ErrOwnerRecovery, tc.err, errors.New(tc.cause)))
 		if answer.Code != ownerwire.CodeOwnerRecovery || answer.Message != tc.message {

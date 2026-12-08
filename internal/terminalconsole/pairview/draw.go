@@ -1,6 +1,7 @@
 package pairview
 
 import (
+	"cmp"
 	"image/color"
 	"strconv"
 	"strings"
@@ -309,7 +310,7 @@ func (m *Model) textLines(w int) []dline {
 		add(lText, "Checking whether a credential is still pending...")
 		m.noteLine(&ls, w)
 	case scRecovery:
-		add(lWarn, m.note)
+		add(lWarn, cmp.Or(m.note, "The owner must recover the gate. Root cannot pair a replacement."))
 		blank()
 		add(lDim, "Esc: close")
 	case scFailed:
