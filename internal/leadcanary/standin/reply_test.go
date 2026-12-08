@@ -46,6 +46,10 @@ func listNames(t testing.TB, dir string) []string {
 func pasteAndWaitForCommit(t *testing.T, r testRepo, run *standinRun, token string) {
 	t.Helper()
 	before := r.head(t)
+	// The stand-in turns on bracketed paste once its terminal is raw. Until
+	// then the terminal's own line discipline reads the paste, and the Enter
+	// can be lost before the stand-in reads it.
+	run.pty.waitFor(t, 0, "\x1b[?2004h")
 	run.pty.send(t, pasteOf(TokenPrefix+token)+"\r")
 	waitUntil(t, "the commit", func() bool { return r.head(t) != before })
 }
