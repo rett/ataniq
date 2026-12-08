@@ -57,15 +57,15 @@ const (
 // projectsNav is the navigation of a project page: the page exists only
 // while the interview is offered, so its link is shown.
 func (a *app) projectsNav() *navView {
-	return a.newNav(navProjects, true, a.chatOffered())
+	return a.newNav(navProjects, true)
 }
 
 // cardsNav is the navigation of a Card page and of a page of a card's path
 // list. Those pages ask the daemon nothing of the interview, so the
-// "Projects" link follows the card list's last answer (see listProjects);
-// the card list itself uses its own.
+// "Projects" link follows the pinned gate's hello or, on ports without
+// that information, the card list's last answer (see listProjects).
 func (a *app) cardsNav() *navView {
-	return a.newNav(navCards, a.projectsOffered.Load(), a.chatOffered())
+	return a.newNav(navCards, a.projectsOffered.Load())
 }
 
 // pageNames are the pages, one template file each; each defines "content"

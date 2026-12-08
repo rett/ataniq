@@ -231,7 +231,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ataniq/internal/approval/ownerwire"
@@ -300,6 +302,9 @@ type Daemon struct {
 	// pin is the gate key's fingerprint, from which the link recomputes a
 	// login challenge; empty when the link was made without it.
 	pin string
+	// A connected client with an empty capability list also returns nil
+	// from Caps. Remember an observed hello across a later disconnect.
+	sawHello atomic.Bool
 	// reviews are the review digests of the cards the link showed.
 	reviews reviews
 	// shown are the cards the link showed, from which a decision is built.
@@ -323,6 +328,20 @@ type Daemon struct {
 	w       *watcher
 	wclosed bool
 	wt      watchTimes
+}
+
+// GateOffers reads the client's last completed hello for page navigation.
+// A disconnect preserves its capabilities. A new hello replaces them all.
+func (d *Daemon) GateOffers() seatapp.GateOffers {
+	_, connected := d.c.Connected()
+	caps := d.c.Caps()
+	if connected || caps != nil {
+		d.sawHello.Store(true)
+	}
+	return seatapp.GateOffers{
+		Known: d.sawHello.Load(), Control: slices.Contains(caps, CapControl),
+		Projects: slices.Contains(caps, CapGenesis), Leads: slices.Contains(caps, CapChat),
+	}
 }
 
 // The link keeps room for the decision of each challenge it draws, so it

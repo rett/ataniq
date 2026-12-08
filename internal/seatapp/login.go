@@ -293,7 +293,33 @@ func (a *app) loginPost(w http.ResponseWriter, r *http.Request) {
 	a.sess.end(cookieValue(r, SessionCookie+a.cookieSuffix))
 	a.sess.add(k, Session{Credential: res.Credential, CredentialID: res.CredentialID, Kind: res.Kind})
 	setCookie(w, SessionCookie+a.cookieSuffix, value, 0)
-	writeJSON(w, http.StatusOK, map[string]string{"next": afterLogin})
+	writeJSON(w, http.StatusOK, map[string]string{"next": a.afterLogin(r.Context())})
+}
+
+func (a *app) afterLogin(ctx context.Context) string {
+	if a.mount != "" {
+		return cardsPath
+	}
+	if a.cfg.GateOffers == nil {
+		if a.controlOffered() {
+			return controlPath
+		}
+		return cardsPath
+	}
+	offers := a.cfg.GateOffers()
+	if !offers.Known {
+		// Give the first hello a short grace period. A normal gate-backed
+		// login has already received one, even if the link has since dropped.
+		select {
+		case <-time.After(200 * time.Millisecond):
+		case <-ctx.Done():
+		}
+		offers = a.cfg.GateOffers()
+	}
+	if offers.showDesk() {
+		return controlPath
+	}
+	return cardsPath
 }
 
 // logout answers POST /api/logout: the session ends, server-side and in the
