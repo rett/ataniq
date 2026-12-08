@@ -457,6 +457,11 @@ func TestManagedHolderPreflightRefusal(t *testing.T) {
 		{"no report", "", resultUncertain, codeDriveLaunchUncertain, nil},
 		{"uncertain close", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Uncertain = true }},
 		{"holder open", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Holder.Closed = "" }},
+		// Change one fact at a time. In particular, Closed treats an
+		// unconsumed name as settled, even if other fields claim a send.
+		{"holder unconsumed", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Holder.Consumed = false }},
+		{"holder unsent", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Holder.Sent = false }},
+		{"workload unconsumed", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Workload.Consumed = false }},
 		{"workload sent", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Workload.Sent = true }},
 		{"stop unproven", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Stopped = false }},
 	} {
