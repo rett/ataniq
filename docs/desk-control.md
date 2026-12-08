@@ -471,7 +471,10 @@ When the holder reports a preflight refusal on its launch socket and the
 daemon proves the holder stopped and the workload was never sent, the desk
 shows `lead.start: refused: skills-digest (COMMAND_ID)` for a skills digest
 mismatch. When the receipt is wider than the desk, the command ID appears
-below the result so all its digits are visible. The receipt records `not-done`
+below the result so all its digits are visible. If the daemon refuses the
+submitted command with an error such as `command-conflict`, the live desk
+also shows the submitted command ID with that refusal. The receipt for a
+holder preflight refusal records `not-done`
 with reason
 `holder-preflight-refused-skills-digest`. An unrecognized refusal code displays as
 `refused`. Request a new card to try again after correcting the cause.
