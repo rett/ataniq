@@ -852,6 +852,27 @@ func init() {
 		}
 	})
 
+	addCase("waiver-uses", "TrustChangedDuringRefusalExpiry", func(t *testing.T) {
+		rg := newRig(t)
+		packet := holderwire.PreflightPacket("skills-digest")
+		rg.setPlay(holderPlay{send: packet[:], hangUp: true})
+		line, _ := testRecord(t, recOpts{act: rg.actSpec})
+		rg.units.onStart = func(leadunit.Spec) { rg.useClock(fixtureNotAfter) }
+		// The expiry stop runs after the holder has replied, before its
+		// refusal is audited. Root replaces the incarnation during that stop.
+		rg.units.onSignal = func(string) {
+			rg.tree.writeInstance(rg.tree.instanceWith("incarnation", hexOf('c', 32)))
+		}
+		ok, ref := rg.startHolder(line)
+		rg.mustRefuse(ok, ref, brokerwire.CodeHolderRefused)
+		if ref.Detail != "skills-digest" {
+			t.Fatalf("reply detail = %q", ref.Detail)
+		}
+		if got := rg.tree.usesKinds(); got != "waiver-seen,start,stop,expired" {
+			t.Fatalf("waiver-uses after trust changed during expiry: %s", got)
+		}
+	})
+
 	addCase("waiver-uses", "TrustChangedDuringHolderWait", func(t *testing.T) {
 		for _, tc := range []struct{ key, value string }{
 			{"incarnation", hexOf('c', 32)},

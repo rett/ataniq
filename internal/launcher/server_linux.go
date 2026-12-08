@@ -273,11 +273,6 @@ func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req broke
 			if reported != nil {
 				ok, ref = nil, reported
 			}
-			if ref != nil && s.uses != nil {
-				// The refusal is the operation's reply. Its audit line
-				// needs current trust; a failed read leaves inst nil.
-				rc.tr, rc.inst, _ = s.requestTrust(id)
-			}
 		}
 	case brokerwire.KindStartWorkload:
 		ok, ref = rc.startWorkload(req.(*brokerwire.StartRequest))
@@ -286,7 +281,7 @@ func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req broke
 	default:
 		ok, ref = rc.stop(kind, req)
 	}
-	s.uses.note(rc, kind, req, ok, ref)
+	s.uses.note(rc, id, kind, req, ref)
 	return ok, ref, false
 }
 

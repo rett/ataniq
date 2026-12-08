@@ -1734,6 +1734,25 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 	}
 }
 
+func TestDeskLiveRefusalShowsSubmittedCommandID(t *testing.T) {
+	f := newControlPeer(t)
+	f.refuseOp, f.refuseCode = clientapi.OpBrakeStop, "command-conflict"
+	w := f.worker()
+	w.press('b')
+	w.press('y')
+	req := f.operation(clientapi.OpBrakeStop)
+	cmd, err := clientapi.DecodeLeadCommand(req.Op, req.Params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const cols = 60
+	page := w.screen.paint(testRows, cols, time.Now())
+	if !bytes.Contains(page, []byte("command-conflict")) ||
+		!bytes.Contains(page, deskgrid.Text(nil, testRows-2, 1, cols, cmd.CommandID)) {
+		t.Fatalf("live refusal did not show command %s: note %q", cmd.CommandID, w.screen.note)
+	}
+}
+
 func TestDeskPaintRefusalReceipt(t *testing.T) {
 	const id = "0123456789abcdef0123456789abcdef"
 	const result = "lead.start: refused: skills-digest"
