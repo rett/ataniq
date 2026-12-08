@@ -1112,6 +1112,10 @@ func TestManagedStartDrive(t *testing.T) {
 	t.Run("SecretDrawnOnlyForTheDrivensStart", func(t *testing.T) {
 		x := newDVRig(t)
 		g := x.grant()
+		stale := x.r.record(dvProject, func(r *launchrec.Record) {
+			r.Decision = &launchrec.Decision{CardID: "cc-card-8", CardSHA256: mrHex("12345678"),
+				Kind: g.Decision.Kind, DecidedAt: "2026-03-04T05:06:06Z"}
+		})
 		line := x.r.record(dvProject, func(r *launchrec.Record) {
 			r.Decision = &launchrec.Decision{CardID: g.Decision.CardID, CardSHA256: g.Decision.CardSHA256, Kind: g.Decision.Kind, DecidedAt: g.Decision.DecidedAt}
 		})
@@ -1129,8 +1133,7 @@ func TestManagedStartDrive(t *testing.T) {
 			t.Fatalf("%d draws for handles of no armed start", d)
 		}
 		x.d.arm(x.role.String(), arm)
-		// A stale handle of the same role cannot consume this approval.
-		stale := x.r.record(dvProject)
+		// The same role's earlier approved card cannot consume this approval.
 		if _, err := x.funcs.Launch(stale); err != nil {
 			t.Fatal(err)
 		}
