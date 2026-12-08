@@ -956,7 +956,7 @@ func (u *usesStore) note(rc *reqCtx, kind byte, req brokerwire.Request, ok *brok
 	u.expire(rc.ctx, rc.s)
 	switch kind {
 	case brokerwire.KindStartHolder:
-		if ref != nil {
+		if ref != nil && rc.inst != nil {
 			u.refused(rc, usesOpStartHolder, req.(*brokerwire.StartHolderRequest).Line, ref)
 		}
 	case brokerwire.KindStartWorkload:

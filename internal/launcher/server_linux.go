@@ -228,6 +228,20 @@ type reqCtx struct {
 	peer peercred.Peer
 }
 
+// requestTrust returns a nil instance if the current trust root no longer
+// identifies the connection's peer as this instance's daemon.
+func (s *Server) requestTrust(id *connIdent) (*trustRoot, *instanceConf, error) {
+	tr, err := loadTrust(s.cfg.Root, s.cfg.Layout)
+	if err != nil {
+		return nil, nil, err
+	}
+	inst := tr.instances[id.inst16]
+	if inst == nil || inst.DaemonUID != id.uid || inst.DaemonCgroup != id.cgroup {
+		return tr, nil, nil
+	}
+	return tr, inst, nil
+}
+
 // handle serves one request and audits its final reply under the server's
 // mutex. Only the holder handoff waits outside the mutex. drop is true when
 // root's files no longer name the peer as the instance's daemon.
@@ -237,12 +251,11 @@ func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req broke
 	op, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
 	defer cancel()
 
-	tr, err := loadTrust(s.cfg.Root, s.cfg.Layout)
+	tr, inst, err := s.requestTrust(id)
 	if err != nil {
 		return nil, trustRefusal(err), false
 	}
-	inst := tr.instances[id.inst16]
-	if inst == nil || inst.DaemonUID != id.uid || inst.DaemonCgroup != id.cgroup {
+	if inst == nil {
 		return nil, nil, true
 	}
 	rc := &reqCtx{s: s, cfg: &s.cfg, ctx: op, tr: tr, inst: inst, peer: id.peer}
@@ -259,6 +272,11 @@ func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req broke
 			s.mu.Lock()
 			if reported != nil {
 				ok, ref = nil, reported
+			}
+			if ref != nil && s.uses != nil {
+				// The refusal is the operation's reply. Its audit line
+				// needs current trust; a failed read leaves inst nil.
+				rc.tr, rc.inst, _ = s.requestTrust(id)
 			}
 		}
 	case brokerwire.KindStartWorkload:
