@@ -77,6 +77,7 @@ start rule
 '
 
 # The values the kit fixes for the stand-in. Each says where it comes from.
+K_LAYOUT_ROLE=lead # the managed lead's layout role
 K_RUNTIME=claude # internal/leadsandbox/profile Claude: the runtime the stand-in poses as
 K_RUNTIME_VERSION=2.1.325 # RUNTIME_VERSION of qualification/canary/run/canary-prepare.sh, the canary's tested version
 K_NEVER_1=/root # the never-mounted list, first: a person's folder that does not exist inside
@@ -662,14 +663,14 @@ render() {
   _msh=$(sha_text "$R_MS") || return 1
   S_INS_SHA=$(sha_text "$R_INS") || return 1
   set_dests
-  R_INNER=$(printf '{"version":1,"canary":false,"project":"%s","layout_role":"lead","state_root":"%s/state","runtime_root":"%s/run","runtime":"%s","runtime_version":"%s",' \
-    "$S_PROJECT" "$S_WS" "$S_WS" "$K_RUNTIME" "$K_RUNTIME_VERSION")
+  R_INNER=$(printf '{"version":1,"canary":false,"project":"%s","layout_role":"%s","state_root":"%s/state","runtime_root":"%s/run","runtime":"%s","runtime_version":"%s",' \
+    "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$S_WS" "$K_RUNTIME" "$K_RUNTIME_VERSION")
   R_INNER=$R_INNER$(printf '"executables":{"pasta":"%s","bwrap":"%s","probe":"%s"},' "$D_PASTA" "$A_BWRAP" "$D_PROBE")
   R_INNER=$R_INNER$(printf '"sources":{"agent_install":"%s","managed_settings":"%s","managed_settings_sha256":"%s","managed_marker":"%s","lead_skills":"%s","instruction_file":"%s","git_identity_dir":"%s","qargi_install":"%s","qargi_records_inside":"%s","assignment_dir":"%s","projection_dir":"%s"},' \
     "$D_AGENT_DIR" "$D_MS" "$_msh" "$K_MARKER" "$D_SKILLS" "$D_INS" "$D_GIDIR" "$D_HOOK_DIR" "$K_RECORDS_INSIDE" "$D_ASSIGN" "$D_PROJ")
   R_INNER=$R_INNER$(printf '"never_mounted":["%s","%s"],"provider_host":"%s","terminal":{"term":"%s"},"time_limit_seconds":%s}' \
     "$K_NEVER_1" "$K_NEVER_2" "$A_PROVIDER" "$K_TERM" "$K_TIME_LIMIT")
-  R_LEAD=$(printf '{"version":3,"project":"%s","layout_role":"lead","workspace":"%s","inputs":%s,' "$S_PROJECT" "$S_WS" "$R_INNER")
+  R_LEAD=$(printf '{"version":3,"project":"%s","layout_role":"%s","workspace":"%s","inputs":%s,' "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$R_INNER")
   R_LEAD=$R_LEAD$(printf '"agent":{"argv":["%s/%s"],"host_path":"%s","sha256":"%s","env":[]},"profile_digest":"%s",' \
     "$K_AGENT_INSIDE" "$K_AGENT_NAME" "$D_AGENT" "$R_AHASH" "$K_PROFILE_DIGEST")
   R_LEAD=$R_LEAD$(printf '"card":{"definition":{"revision":"%s"},"provider":{"name":"%s","build":"%s sha256:%s","permission_mode":"%s","class":"%s","remote_control_off":true,"workspace_hooks_off":true,"hook_settings_read_only":true},' \
@@ -728,16 +729,18 @@ all_steps() {
 # steps: every line is a call of step or cmd, or its continuation.
 steps() {
   step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; build the stand-in with make canary-build before --write. Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
-  step workspace "make the workspace folder of the workload user, mode 0700, and in it state, run, the mirror folder and the lead's folder; the folder is the workload user's, the one the prepare mode runs in."
+  step workspace "make the workspace folder of the workload user, mode 0700, and in it state, run, the mirror folder, the lead's folder and mailbox, and the project's published folder."
   cmd "mkdir -m 0700 -- $S_WS"
   cmd "chown -- $S_WUID:$S_WGID $S_WS"
-  cmd "$S_W mkdir state run state/mirrors state/leads state/leads/lead"
+  cmd "$S_W mkdir state run state/mirrors state/leads state/leads/$K_LAYOUT_ROLE state/mailbox state/mailbox/$K_LAYOUT_ROLE state/pub state/pub/$S_PROJECT"
   step mirror "clone the disposable mirror project into the exchange mirror as the workload user, then drop its remote, so that the mirror names no host path. $S_UPSTREAM must be readable by the workload user."
   cmd "$S_W git clone --mirror --no-hardlinks --template= -- $S_UPSTREAM state/mirrors/$S_PROJECT.git"
   cmd "$S_W git -C state/mirrors/$S_PROJECT.git remote remove origin"
-  step clone "clone the lead's own tree from the mirror as the workload user, on the branch $S_BRANCH, and point its remote at the mirror's place inside the sandbox ($K_MIRROR_INSIDE/$S_PROJECT.git). No managed process runs git."
-  cmd "$S_W git clone --no-hardlinks --template= --branch $S_BRANCH -- state/mirrors/$S_PROJECT.git state/leads/lead/tree"
-  cmd "$S_W git -C state/leads/lead/tree remote set-url origin $K_MIRROR_INSIDE/$S_PROJECT.git"
+  step clone "clone the lead's own tree from the mirror as the workload user, on the branch $S_BRANCH, and point its remote at the mirror's place inside the sandbox ($K_MIRROR_INSIDE/$S_PROJECT.git). Create the empty .git/info/exclude file that prepare needs."
+  cmd "$S_W git clone --no-hardlinks --template= --branch $S_BRANCH -- state/mirrors/$S_PROJECT.git state/leads/$K_LAYOUT_ROLE/tree"
+  cmd "$S_W git -C state/leads/$K_LAYOUT_ROLE/tree remote set-url origin $K_MIRROR_INSIDE/$S_PROJECT.git"
+  cmd "$S_W mkdir state/leads/$K_LAYOUT_ROLE/tree/.git/info"
+  cmd "$S_W touch state/leads/$K_LAYOUT_ROLE/tree/.git/info/exclude"
   step agent "install the agent's copy: the stand-in, the guard hook and a copy of the file the pasta path leads to, named pasta, root-owned and read-only, below $L_AGENTS and outside $N_LIB_DIR."
   cmd "install -d -o root -g root -m 0755 $L_AGENTS $D_AGENT_DIR $D_HOOK_DIR $D_TOOLS"
   cmd "install -o root -g root -m 0555 $S_OUT/$K_AGENT_NAME $D_AGENT"

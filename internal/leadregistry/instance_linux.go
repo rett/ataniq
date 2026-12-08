@@ -77,7 +77,7 @@ func (r *Registry) matchHeader(h *headerPayload) error {
 // ReadHeaderAt reads the existing registry header without locking or repairing
 // the journal. A missing or empty journal has no header. V1 has a zero binding.
 func ReadHeaderAt(root *os.File) (*instanceid.Binding, error) {
-	f, err := openJournalReadOnly(root)
+	f, err := openJournalReadOnly(root, false)
 	if err != nil || f == nil {
 		return nil, err
 	}
@@ -91,7 +91,7 @@ func ReadHeaderAt(root *os.File) (*instanceid.Binding, error) {
 }
 
 // openJournalReadOnly returns nil for an absent journal.
-func openJournalReadOnly(root *os.File) (*os.File, error) {
+func openJournalReadOnly(root *os.File, lock bool) (*os.File, error) {
 	dir, err := unix.Openat(int(root.Fd()), DirName, unix.O_RDONLY|dirFlags|unix.O_NOFOLLOW, 0)
 	if err == unix.ENOENT {
 		return nil, nil
@@ -112,6 +112,12 @@ func openJournalReadOnly(root *os.File) (*os.File, error) {
 		return nil, err
 	}
 	f := os.NewFile(uintptr(fd), filepath.Join(path, FileName))
+	if lock {
+		if err := lockJournal(fd, f.Name()); err != nil {
+			f.Close()
+			return nil, err
+		}
+	}
 	if err := checkJournalFile(dir, fd, f.Name()); err != nil {
 		f.Close()
 		return nil, err
@@ -125,7 +131,7 @@ func openJournalReadOnly(root *os.File) (*os.File, error) {
 // or repair.
 func ReadMissingHomesAt(root *os.File, binding instanceid.Binding, configured []leadrole.Role) ([]string, error) {
 	r := &Registry{binding: binding, homes: make(map[string]ProjectAssignment), roles: make(map[leadrole.Role]Entry)}
-	f, err := openJournalReadOnly(root)
+	f, err := openJournalReadOnly(root, false)
 	if err != nil {
 		return nil, err
 	}
@@ -173,11 +179,50 @@ func InitInstance(stateDir, registryName, label string) (instanceid.Identity, er
 	return result.Identity, err
 }
 
-// InitResult describes the journal that ordinary init left in place.
+// InitResult describes the identity and journal after initialization.
 type InitResult struct {
 	instanceid.Identity
-	Journal string // "created", "migrated" or "existing"
+	Journal string // "none", "created", "migrated" or "existing"
 	Records uint64 // complete records migrated after the v1 header
+}
+
+// InitManagedInstanceAt initializes the identity under the caller's root lock.
+// Only OpenManaged has the home pins needed to create the journal.
+func InitManagedInstanceAt(root *os.File, label string) (InitResult, error) {
+	f, err := openJournalReadOnly(root, true)
+	if err != nil {
+		return InitResult{}, err
+	}
+	journal := "none"
+	if f != nil {
+		defer f.Close()
+		journal = "existing"
+		header, _, size, err := readInitHeader(bufio.NewReaderSize(f, MaxLineBytes+1))
+		if err != nil {
+			return InitResult{}, err
+		}
+		if size != 0 {
+			h := header.payload.(*headerPayload)
+			if h.Version != managedFormatVersion {
+				return InitResult{}, &os.PathError{Op: "init", Path: f.Name(),
+					Err: fmt.Errorf("the managed daemon cannot use a version %d journal; nothing was changed", h.Version)}
+			}
+			return existingInstance(root, h)
+		}
+	}
+	id, err := instanceid.InitAt(root, label)
+	return InitResult{Identity: id, Journal: journal}, err
+}
+
+func existingInstance(root *os.File, h *headerPayload) (InitResult, error) {
+	id, err := instanceid.LoadAt(int(root.Fd()))
+	if err != nil {
+		return InitResult{}, err
+	}
+	if err := h.match(id.Binding); err != nil {
+		return InitResult{}, err
+	}
+	return InitResult{Identity: id, Journal: "existing"}, nil
 }
 
 // InitInstanceAt uses the state directory already pinned by the initializer.
@@ -212,14 +257,11 @@ func InitInstanceAt(root *os.File, registryName, label string) (InitResult, erro
 		if h.Version >= boundFormatVersion {
 			// A version 3 journal is never migrated or rewritten here: it is
 			// either this root's, or another instance's.
-			id, err := instanceid.LoadAt(int(root.Fd()))
+			existing, err := existingInstance(root, h)
 			if err != nil {
 				return zero, err
 			}
-			if err := h.match(id.Binding); err != nil {
-				return zero, err
-			}
-			return InitResult{Identity: id, Journal: "existing"}, syncFD(fd)
+			return existing, syncFD(fd)
 		}
 		// Validate before publishing either identity file. Keep this same
 		// descriptor locked through replacement, including the second read.

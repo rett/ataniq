@@ -1844,7 +1844,7 @@ func devLaunchKitStepsQuoteEveryPath(t *testing.T) {
 		}
 		for _, r := range []run{
 			{"home-config", "install", 0, []string{"-o", "root", "-g", "root", "-m", "0644", filepath.Join(out, "home-config.json"), names["HOME_CONFIG"]}},
-			{"daemon-init", "runuser", 0, []string{"-u", names["DAEMON_USER"], "--", lib + names["DAEMON_EXE"], "init", "--state-dir", names["DAEMON_STATE"]}},
+			{"daemon-init", "runuser", 0, []string{"-u", names["DAEMON_USER"], "--", lib + names["DAEMON_EXE"], "init", "--managed", "--state-dir", names["DAEMON_STATE"]}},
 			{"daemon-export", "runuser", 0, []string{"-u", names["DAEMON_USER"], "--", lib + names["DAEMON_EXE"], "identity", "export", "--state-dir", names["DAEMON_STATE"]}},
 			{"home-init", "runuser", 0, []string{"-u", names["HOME_USER"], "--", lib + names["HOME_EXE"], "identity-init", "--config", names["HOME_CONFIG"]}},
 			{"home-init", "runuser", 1, []string{"-u", names["HOME_USER"], "--", lib + names["HOME_EXE"], "pins", "--config", names["HOME_CONFIG"]}},

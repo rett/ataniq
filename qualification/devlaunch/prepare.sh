@@ -876,7 +876,7 @@ step base "INSTALL and NAMES are root's own copies of install.sh and dev.names o
   "/bin/sh INSTALL --run --names NAMES --phase base --confirm HEX" \
   "systemctl daemon-reload"
 step daemon-init "as the daemon account: the daemon makes its state." \
-  "runuser -u $(shq "$N_DAEMON_USER") -- $(shq "$N_LIB_DIR/$N_DAEMON_EXE") init --state-dir $(shq "$N_DAEMON_STATE")"
+  "runuser -u $(shq "$N_DAEMON_USER") -- $(shq "$N_LIB_DIR/$N_DAEMON_EXE") init --managed --state-dir $(shq "$N_DAEMON_STATE")"
 step daemon-export "as the daemon account: the lead saves the one line it prints, with its LF, as $(shq "$S_EXPORT"), a new file of the lead's own, outside the checkout; INST16 is the first 16 hex digits of its authority." \
   "runuser -u $(shq "$N_DAEMON_USER") -- $(shq "$N_LIB_DIR/$N_DAEMON_EXE") identity export --state-dir $(shq "$N_DAEMON_STATE")"
 step instance "as base: the plan, its digest, then the unit files." \
