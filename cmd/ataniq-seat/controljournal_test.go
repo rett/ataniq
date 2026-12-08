@@ -1130,3 +1130,52 @@ func (p *everyPort) Watch() seatlink.WatchState {
 func (p *everyPort) WatchChanged() <-chan struct{}    { return p.ch }
 func (p *everyPort) ChatHint() seatapp.ChatHint       { return seatapp.ChatHint{Live: true, Cursor: 9} }
 func (p *everyPort) ChatHintChanged() <-chan struct{} { return p.ch }
+
+func TestKeyRemovalThroughSeatJournal(t *testing.T) {
+	for _, decision := range []string{record.DecisionApprove, record.DecisionDeny} {
+		t.Run(decision, func(t *testing.T) {
+			r := newRig(t)
+			g := golden(t, controlcard.KindUnlock)
+			const target = "1234567890abcdef"
+			g.card.Kind, g.card.RemoveKeyID = controlcard.KindKeyRemove, target
+			g.card.Desk, g.card.Unlock = controlcard.Desk{}, nil
+			b, err := controlcard.Encode(g.card)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.bytes, g.sha = b, record.Digest(b)
+			r.inner.actRes.Card = g.card.ID
+			act := seatapp.ControlActRequest{Act: seatapp.ControlActKeyRemove, RemoveKeyID: target, Credential: testKeyID}
+			if _, err := r.g.ControlAct(context.Background(), act); err != nil {
+				t.Fatal(err)
+			}
+			r.inner.decideRes.State = "approved"
+			if decision == record.DecisionDeny {
+				r.inner.decideRes.State = "denied"
+			}
+			if _, err := r.decide(g, decision == record.DecisionApprove); err != nil {
+				t.Fatal(err)
+			}
+			if _, relayed, _ := r.inner.counts(); relayed != 1 {
+				t.Fatal("decision did not reach the link")
+			}
+			if err := r.j.Close(); err != nil {
+				t.Fatal(err)
+			}
+			j := mustOpen(t, r.dir, journalOptions{})
+			if j.st.acts != 1 || j.st.approves+j.st.denies != 1 || len(j.uncertainSeqs()) != 0 {
+				t.Fatalf("replayed chain: %+v", j.st)
+			}
+			recs := r.records()
+			if len(recs) != 4 {
+				t.Fatalf("got %d records", len(recs))
+			}
+			a, d, o := recs[1], recs[2], recs[3]
+			if a["act"] != act.Act || a["remove_key_id"] != target || a["principal"] != "" || a["card_id"] != g.card.ID || a["result"] != jrReported ||
+				d["card_kind"] != g.card.Kind || d["card_sha256"] != g.sha || d["decision"] != decision || d["key_id"] != testKeyID ||
+				o["ref"] != d["seq"] || o["state"] != r.inner.decideRes.State {
+				t.Fatalf("unexpected removal records: %v", recs)
+			}
+		})
+	}
+}

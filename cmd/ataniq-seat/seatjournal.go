@@ -147,17 +147,18 @@ type (
 		State  string `json:"state,omitempty"`
 	}
 	jAct struct {
-		Act       string `json:"act"`
-		At        string `json:"at"`
-		CardID    string `json:"card_id,omitempty"`
-		Code      string `json:"code,omitempty"`
-		Epoch     int    `json:"epoch,omitempty"`
-		Gate      string `json:"gate"`
-		Kind      string `json:"kind"`
-		Principal string `json:"principal"`
-		Prev      string `json:"prev"`
-		Result    string `json:"result"`
-		Seq       int    `json:"seq"`
+		Act         string `json:"act"`
+		At          string `json:"at"`
+		CardID      string `json:"card_id,omitempty"`
+		Code        string `json:"code,omitempty"`
+		Epoch       int    `json:"epoch,omitempty"`
+		Gate        string `json:"gate"`
+		Kind        string `json:"kind"`
+		Principal   string `json:"principal"`
+		RemoveKeyID string `json:"remove_key_id,omitempty"`
+		Prev        string `json:"prev"`
+		Result      string `json:"result"`
+		Seq         int    `json:"seq"`
 	}
 	jTorn struct {
 		At   string `json:"at"`
@@ -238,7 +239,7 @@ func principalWord(s string) bool {
 
 func cardKindWord(s string) bool {
 	switch s {
-	case controlcard.KindWindow, controlcard.KindRenew, controlcard.KindStart, controlcard.KindUnlock:
+	case controlcard.KindWindow, controlcard.KindRenew, controlcard.KindStart, controlcard.KindUnlock, controlcard.KindKeyRemove:
 		return true
 	}
 	return false
@@ -246,7 +247,7 @@ func cardKindWord(s string) bool {
 
 func actWord(s string) bool {
 	switch s {
-	case "close", "lock", "brake-off", "unlock":
+	case "close", "lock", "brake-off", "unlock", controlcard.KindKeyRemove:
 		return true
 	}
 	return false
@@ -404,7 +405,14 @@ func (c *chain) outcomeOK(r *jOutcome) bool {
 }
 
 func actOK(r *jAct) bool {
-	if !record.IsLowerHex(r.Gate, 64) || !actWord(r.Act) || !principalWord(r.Principal) || !resultCode(r.Result, r.Code) {
+	if !record.IsLowerHex(r.Gate, 64) || !actWord(r.Act) || !resultCode(r.Result, r.Code) {
+		return false
+	}
+	if r.Act == controlcard.KindKeyRemove {
+		if r.Principal != "" || !record.IsLowerHex(r.RemoveKeyID, ownerwire.KeyIDLength) {
+			return false
+		}
+	} else if !principalWord(r.Principal) || r.RemoveKeyID != "" {
 		return false
 	}
 	if r.Act == "close" {
@@ -414,7 +422,7 @@ func actOK(r *jAct) bool {
 	} else if r.Epoch != 0 {
 		return false
 	}
-	if r.Act == "unlock" && r.Result == jrReported {
+	if (r.Act == "unlock" || r.Act == controlcard.KindKeyRemove) && r.Result == jrReported {
 		return ownerwire.ValidControlCardID(r.CardID)
 	}
 	return r.CardID == ""
