@@ -86,8 +86,8 @@
 #   startline UNIT ok|missing|not-restarted
 #   install: ok
 #   refused: CODE DETAIL        exit 2, nothing was renamed into place
-#   failed: DETAIL              exit 1 after a rename; a restore failure after
-#                               a refusal is reported separately and keeps exit 2
+#   failed: DETAIL              exit 1 after a rename. A restore failure after
+#                               a refusal or signal before any rename keeps exit 2.
 # A signal exits 2 before the first rename and 1 from it on.
 # CODE is one of production-host, no-dev-config, no-dev-libdir, unsafe-dir,
 # unsafe-file, not-sudo, stage, manifest, build-info, waiver, unit-state, busy,
@@ -784,7 +784,11 @@ do_install() {
     eval "_b=\$B_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')"
     restored=0
     if [ "$_u" = "$L_DAEMON_UNIT" ] && [ -n "$STOPPED_UNITS" ]; then
-      restore_units || failed "cannot restore $STOPPED_UNITS"
+      if ! restore_units; then
+        units=$STOPPED_UNITS
+        STOPPED_UNITS=''
+        failed "could not restore $units"
+      fi
       restored=1
     fi
     _act=not-active
@@ -1060,12 +1064,16 @@ self_test_all() {
     st_has "unit $K_SEAT_UNIT active active would-restart"; } || st_fail "an install: $OUT"
   st_ok 'an install passes, installs the dev witness without a unit line, and pins the digests (nine lines, the seat last) and the waiver (no seat)'
 
-  for trial in denied restore-failed stop-failed help-error help-timeout pristine aware inactive; do
+  for trial in denied restore-failed stop-failed help-error help-timeout pristine install-restore-failed aware inactive; do
     st_tree "$trial"
     base=$STDIR/$trial
     installed=$base/root$L_LIB/$L_DAEMON_EXE
+    case $trial in
+      pristine | install-restore-failed | inactive) check_rc=0 ;;
+      *) check_rc=1 ;;
+    esac
     printf '#!/bin/sh\n[ "$*" = "check-legacy-rollback --managed %s" ] || exit 2\necho checked > "%s"\nexit %s\n' \
-      "$base/root$L_MANAGED" "$base/checked" "$(if [ "$trial" = pristine ] || [ "$trial" = inactive ]; then echo 0; else echo 1; fi)" > "$installed"
+      "$base/root$L_MANAGED" "$base/checked" "$check_rc" > "$installed"
     chmod 0755 "$installed"
     oldhash=$(sha256sum < "$installed")
     candidate=$base/stage/$L_DAEMON_EXE
@@ -1092,7 +1100,7 @@ self_test_all() {
     printf '%s loaded active\n' "$K_DESK_SOCKET" "$K_ADMIN_SOCKET" >> "$base/units"
     case $trial in
       inactive) : > "$base/units" ;;
-      restore-failed) say start-failed >> "$base/units" ;;
+      restore-failed | install-restore-failed) say start-failed >> "$base/units" ;;
       stop-failed) say stop-failed >> "$base/units" ;;
     esac
     PATH="$base/bin:$PATH" st_run "$trial" install "$base/units"
@@ -1113,6 +1121,10 @@ self_test_all() {
       pristine)
         { [ "$RC" = 0 ] && [ -f "$base/checked" ] && st_has "would stop $stopped" && st_has "would start $stopped" &&
           [ "$(sha256sum < "$installed")" = "$(sha256sum < "$base/stage/$L_DAEMON_EXE")" ]; } || st_fail "pristine rollback: $OUT" ;;
+      install-restore-failed)
+        { [ "$RC" = 1 ] && st_has 'pin digests written' &&
+          [ "$(printf '%s\n' "$OUT" | grep -Fxc "would start $stopped")" = 1 ] &&
+          [ "$(printf '%s\n' "$OUT" | grep -Fxc "failed: could not restore $stopped")" = 1 ]; } || st_fail "restore after install: $OUT" ;;
       aware)
         { [ "$RC" = 0 ] && [ ! -e "$base/checked" ] && ! st_has "would stop $stopped"; } || st_fail "aware install: $OUT" ;;
       inactive)
