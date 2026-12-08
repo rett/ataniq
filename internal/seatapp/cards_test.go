@@ -1,6 +1,7 @@
 package seatapp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -456,6 +458,36 @@ func TestSeatLoginLanding(t *testing.T) {
 			if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"next":"`+tc.want+`"}` || reads != len(tc.hellos) {
 				t.Errorf("login: %d %s after %d offer checks", w.Code, w.Body, reads)
 			}
+		})
+	}
+}
+
+func TestSeatLoginHelloGrace(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+		wait   time.Duration
+	}{
+		{"timeout", false, 200 * time.Millisecond},
+		{"request canceled", true, 20 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.cancel {
+					time.AfterFunc(tc.wait, cancel)
+				}
+				start := time.Now()
+				var checks []time.Duration
+				a := &app{cfg: Config{GateOffers: func() GateOffers {
+					checks = append(checks, time.Since(start))
+					return GateOffers{}
+				}}}
+				if got := a.afterLogin(ctx); got != controlPath || len(checks) != 2 || checks[0] != 0 || checks[1] != tc.wait {
+					t.Errorf("landing %q, hello checks at %v; want Desk with checks at 0 and %v", got, checks, tc.wait)
+				}
+			})
 		})
 	}
 }
