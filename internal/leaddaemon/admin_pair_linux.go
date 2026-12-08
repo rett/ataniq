@@ -66,9 +66,9 @@ func (s *Admin) pair(op AdminOp, decode func(any) error) (any, error) {
 // errors whose gate codes name a fact of the pairing or of the list map to
 // the admin words; any other is failed.
 func (s *Admin) pairRefusal(op AdminOp, err error) error {
-	if op == AdminPairConfirm && errors.Is(err, seatkeys.ErrFirstCredentialUncertain) {
-		s.logf("admin: first credential write: %s", SafeText(err.Error()))
-		return &adminRefused{word: AdminOwnerRecovery, credentialUncertain: true}
+	if op == AdminPairConfirm && errors.Is(err, seatauth.ErrOwnerRecovery) {
+		s.logf("admin: pair confirm: %s", SafeText(err.Error()))
+		return &adminRefused{word: AdminOwnerRecovery, credentialUncertain: errors.Is(err, seatkeys.ErrFirstCredentialUncertain)}
 	}
 	for _, m := range []struct {
 		err  error
