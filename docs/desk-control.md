@@ -467,6 +467,14 @@ becomes writable. Once any part of the bind has been sent, the daemon looks up
 the same request ID to recover a lost reply. Repeat the
 identical command to read its receipt and any verified launch ID.
 
+When the holder reports a preflight refusal on its launch socket and the
+daemon proves the holder stopped and the workload was never sent, the desk
+shows `lead.start: refused: skills-digest (COMMAND_ID)` for a skills digest
+mismatch. The receipt records `not-done` with reason
+`holder-preflight-refused-skills-digest`. An unrecognized refusal code displays as
+`refused`. Request a new card to try again after correcting the cause.
+An unproven refusal leaves the start uncertain.
+
 While its waiver lists `pk4-client`, the dev daemon raises the seat's
 start card from root's words in the managed inputs file. The file's digest
 binds those words to the card. They are root's statement about the launch

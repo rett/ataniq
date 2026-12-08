@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"ataniq/internal/clientapi"
+	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/terminalconsole/leadctl/desk"
 )
 
@@ -411,9 +412,25 @@ func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmati
 	if err != nil {
 		return err
 	}
-	s.note = fmt.Sprintf("%s: %s (%s)", shown.Op, receipt.Result, id)
+	s.note = fmt.Sprintf("%s: %s (%s)", shown.Op, deskReceiptResult(shown.Op, receipt), id)
 	*outcome = s.note
 	return nil
+}
+
+// deskReceiptResult displays only refusal words the desk knows.
+func deskReceiptResult(op string, receipt clientapi.LeadReceipt) string {
+	if op == clientapi.OpLeadStart && receipt.Result == "not-done" {
+		if receipt.Reason == wire.PreflightRefused {
+			return "refused"
+		}
+		if suffix, ok := strings.CutPrefix(receipt.Reason, wire.PreflightRefused+"-"); ok {
+			if code := wire.PreflightCode(suffix); code != wire.PreflightRefused {
+				return "refused: " + code
+			}
+			return "refused"
+		}
+	}
+	return receipt.Result
 }
 
 // Only directory identity words may be interpolated in a confirmation.

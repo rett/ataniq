@@ -1733,3 +1733,19 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 		})
 	}
 }
+
+func TestDeskHolderRefusal(t *testing.T) {
+	for _, tc := range []struct{ result, reason, shown string }{
+		{"not-done", "holder-preflight-refused-skills-digest", "refused: skills-digest"},
+		{"not-done", "holder-preflight-refused", "refused"},
+		{"not-done", "holder-refused", "not-done"},
+		{"not-done", "holder-preflight-refused-unknown text", "refused"},
+		{"uncertain", "holder-preflight-refused-skills-digest", "uncertain"},
+		{"not-done", "launch-changed", "not-done"},
+	} {
+		got := deskReceiptResult(clientapi.OpLeadStart, clientapi.LeadReceipt{Result: tc.result, Reason: tc.reason})
+		if got != tc.shown {
+			t.Errorf("display for %q %q = %q, want %q", tc.result, tc.reason, got, tc.shown)
+		}
+	}
+}

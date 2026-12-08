@@ -66,12 +66,13 @@
 // the holder in one message on the socket pair, with the master, and only
 // after the holder sent a well-formed ready message, which it sends once it
 // made itself non-dumpable. Only a start that answered OK hands anything
-// over; after a refused or lost start the launcher closes its end and the
-// master and sends nothing. The wait for ready lasts at most
+// over; after a possibly delivered start with a lost observation the launcher
+// discards the master and listens only for a refusal. The wait for ready lasts at most
 // launchhandoff.ReadyTimeout and runs outside the server's mutex, after the
 // locked part of start-holder and before its reply: only that reply waits, and
 // a stop, fence or retire of the same launch may be served meanwhile. The
-// answer of start-holder does not depend on it. The launcher holds the secret
+// holder can answer with a preflight refusal on its own carrier, which the
+// launcher returns as holder-refused. The launcher holds the secret
 // only during that wait and zeroes it after; no answer, refusal detail, file,
 // record line, unit spec or formatted value holds it.
 //

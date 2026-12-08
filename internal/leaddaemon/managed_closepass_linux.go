@@ -72,14 +72,16 @@ func (c *launchCloser) holds(role leadrole.Role) bool {
 }
 
 // pend puts the role's launch in the set, to be closed by the loop.
-func (c *launchCloser) pend(role leadrole.Role, launch assignment.LaunchID, rule leadlifecycle.RetireRule, why string) {
+func (c *launchCloser) pend(role leadrole.Role, launch assignment.LaunchID, rule leadlifecycle.RetireRule, why string) *pendingClose {
+	p := &pendingClose{launch: launch, rule: rule, why: why}
 	c.mu.Lock()
-	c.pending[role] = &pendingClose{launch: launch, rule: rule, why: why}
+	c.pending[role] = p
 	c.mu.Unlock()
 	select {
 	case c.kick <- struct{}{}:
 	default:
 	}
+	return p
 }
 
 // pendUnnamed puts the role in the set with no launch yet: the registry could
@@ -163,8 +165,10 @@ func closeCode(res leadlifecycle.CloseResult, err error) string {
 // open (or the launch is no longer the role's: then there is nothing of it to
 // close here); otherwise the loop tries again.
 func (c *launchCloser) closeNow(ctx context.Context, role leadrole.Role, launch assignment.LaunchID, rule leadlifecycle.RetireRule, why string) (leadlifecycle.CloseResult, error) {
-	c.pend(role, launch, rule, why)
-	return c.try(ctx, role)
+	// The drive needs proof for this exact launch even if the retry loop
+	// races this call and the role becomes startable again.
+	p := c.pend(role, launch, rule, why)
+	return c.tryPending(ctx, role, p)
 }
 
 // try is one close of the role's pending launch.
@@ -172,6 +176,10 @@ func (c *launchCloser) try(ctx context.Context, role leadrole.Role) (leadlifecyc
 	c.mu.Lock()
 	p := c.pending[role]
 	c.mu.Unlock()
+	return c.tryPending(ctx, role, p)
+}
+
+func (c *launchCloser) tryPending(ctx context.Context, role leadrole.Role, p *pendingClose) (leadlifecycle.CloseResult, error) {
 	if p == nil {
 		return leadlifecycle.CloseResult{}, nil
 	}

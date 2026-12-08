@@ -172,7 +172,9 @@ func (s *Server) ServeConn(ctx context.Context, conn net.Conn) {
 		ok, ref, drop, wait := s.handle(ctx, id, f.Kind, req)
 		if wait != nil {
 			// Outside the lock, before the reply: only this request waits.
-			wait.run(ctx)
+			if reported := wait.run(ctx); reported != nil {
+				ok, ref = nil, reported
+			}
 		}
 		if drop {
 			return
