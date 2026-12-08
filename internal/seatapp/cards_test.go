@@ -340,7 +340,9 @@ func TestSeatPathsPage(t *testing.T) {
 // bounded, 20 a minute, so that one phone cannot spend the gate's rate; a
 // read past the bound asks the daemon nothing.
 func TestSeatReadsAreBounded(t *testing.T) {
-	r := newRig(t)
+	r := newRig(t, withControl(&fakeControl{offered: true, state: openWindowState()}), func(c *Config) {
+		c.GateOffers = func() GateOffers { return GateOffers{Known: true, Control: true, Leads: true} }
+	})
 	s := r.login(t)
 	other := r.login(t) // another session of the same credential
 	for i := 0; i < readRequests; i++ {
@@ -357,6 +359,15 @@ func TestSeatReadsAreBounded(t *testing.T) {
 		t.Errorf("past the bound: %d", w.Code)
 	}
 	checkProblemLinks(t, w.Body.String(), true)
+	w = r.getWith(cardsPath, s)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited list: HTTP %d", w.Code)
+	}
+	page := w.Body.String()
+	wantAll(t, "rate-limited list", page, `id="nav-control"`, `id="nav-leads"`, `aria-current="page"`, `id="retry"`)
+	if strings.Contains(page, `id="control-banner"`) || strings.Contains(page, `id="nav-projects"`) {
+		t.Error("rate-limited list showed a banner or an unoffered section")
+	}
 	if n := r.daemon.readCount(); n != readRequests {
 		t.Errorf("the daemon was asked %d reads", n)
 	}
