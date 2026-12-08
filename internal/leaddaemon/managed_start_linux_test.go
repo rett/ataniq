@@ -63,6 +63,8 @@ type dvLife struct {
 	workErr              error
 	closeRes             leadlifecycle.CloseResult
 	closeErr             error
+	// When set, CloseLaunch signals entry and waits for cancellation.
+	closeStarted chan struct{}
 	// afterWorkload is the registry's revision once the workload was
 	// observed.
 	afterWorkload uint64
@@ -203,6 +205,11 @@ func (l *dvLife) StartWorkload(ctx context.Context, role leadrole.Role, launch a
 
 func (l *dvLife) CloseLaunch(ctx context.Context, role leadrole.Role, launch assignment.LaunchID, opt leadlifecycle.CloseOptions) (leadlifecycle.CloseResult, error) {
 	l.log(dvCall{op: "close", launch: launch, rule: opt.Retire})
+	if l.closeStarted != nil {
+		l.closeStarted <- struct{}{}
+		<-ctx.Done()
+		return leadlifecycle.CloseResult{}, ctx.Err()
+	}
 	if rec, err := launchrec.Decode(l.x.line); err == nil {
 		l.x.secrets.t.mu.Lock()
 		h := l.x.secrets.t.entries[rec.Unit.Name]
@@ -478,6 +485,46 @@ func TestManagedHolderPreflightRefusal(t *testing.T) {
 				t.Fatal("refused holder should close without a workload start")
 			}
 		})
+	}
+}
+
+func TestShutdownDuringDriveClose(t *testing.T) {
+	x := newDVRig(t)
+	x.broker.holderRefusal = "skills-digest"
+	x.life.closeStarted = make(chan struct{}, 1)
+	caller, cancelCaller := context.WithCancel(t.Context())
+	defer cancelCaller()
+	g := x.grant()
+	result := make(chan DriveResult, 1)
+	go func() { result <- x.d.Drive(caller, g, x.rechecks(g)) }()
+	select {
+	case <-x.life.closeStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the drive did not reach CloseLaunch")
+	}
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); x.d.closer.run(ctx) }()
+	wait, cancelWait := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelWait()
+	if err := x.clock.BlockUntil(wait, 1); err != nil {
+		t.Fatal("the retry pass did not finish while the drive held the close")
+	}
+	stop()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("daemon stop did not cancel and join the closing drive")
+	}
+	wantResult(t, <-result, resultUncertain, codeDriveLaunchUncertain)
+	e, err := x.r.reg.Get(x.role)
+	if err != nil || e.Intent == nil || e.Intent.Outcome != leadregistry.OutcomePending {
+		t.Fatalf("unfinished close changed the launch outcome: %+v, %v", e.Intent, err)
+	}
+	if !x.d.closer.holds(x.role) || x.life.count("close") != 1 {
+		t.Fatal("the unfinished close must remain pending after its single attempt")
 	}
 }
 
