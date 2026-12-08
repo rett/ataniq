@@ -1074,6 +1074,28 @@ type testPairRefusal struct{ code, text string }
 func (r testPairRefusal) Error() string                    { return secretError }
 func (r testPairRefusal) PairingRefusal() (string, string) { return r.code, r.text }
 
+func TestStartRefusalGuidance(t *testing.T) {
+	for _, tc := range []struct {
+		code, want string
+	}{
+		{consoleclient.PairSeatConfirmNeeded, "A paired owner passkey must confirm."},
+		{consoleclient.PairOwnerRecovery, ownerwire.OwnerRecovery},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			b := &fakeBackend{startErr: &consoleclient.PairError{Code: tc.code}}
+			r := newRig(t, b, testOrigin, 100, 24)
+			r.init()
+			r.press("enter")
+			r.see(100, 24, tc.want, "Esc: close")
+			r.notSee(100, 24, errStart, "Enter: try again", "Enter: new code")
+			r.press("enter")
+			if b.count("start") != 1 {
+				t.Fatal("retried a refused pairing start")
+			}
+		})
+	}
+}
+
 func TestConfirmRefusalScreens(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
