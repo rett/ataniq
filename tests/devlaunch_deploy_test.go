@@ -1993,7 +1993,7 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 			}
 			for _, m := range regexp.MustCompile(`systemctl(\s+\S+)?`).FindAllStringSubmatch(line, -1) {
 				if s == devLaunchDeployHelper && (strings.TrimSpace(line) == `systemctl start $STOPPED_UNITS || return 1` ||
-					strings.TrimSpace(line) == `systemctl stop "$@" || refuse unit-state "cannot stop $STOPPED_UNITS"`) {
+					strings.TrimSpace(line) == `systemctl stop "$@"`) {
 					continue
 				}
 				if w := strings.TrimSpace(m[1]); w != "show" && w != "try-restart" {

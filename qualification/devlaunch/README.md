@@ -30,7 +30,8 @@ waiver's `builds`. Its keys, its slot and its certificate are the owner's.
 For the release seat's account, units, guard, origin and pins, follow the
 steps printed by `seat-kit.sh` in [The seat kit](#the-seat-kit).
 
-The deploy kit deploys no console and starts no witness. It restarts only units that were running when the deploy began. It never
+The deploy kit deploys no console and starts no witness. It creates and enables no unit and starts only units that were running when
+the deploy began. It never
 installs a first waiver, never changes a member of the waiver but the six
 hashes of `builds` and its epoch, and never touches the production pins file.
 It never runs on a host that shows a production marker, and every start still
@@ -104,14 +105,15 @@ As root, on the scratch machine only:
    `deploy.sh` meets an old helper as `helper-mismatch`, before any build.
 
 Before replacing any binary, the installed helper checks the staged daemon's
-`--help` as the lead. If the candidate advertises
+`--help` as the lead. If the probe succeeds and the candidate advertises
 `ataniqd check-legacy-rollback --managed CONFIG`, deployment continues.
 Otherwise the helper stops the running dev daemon and its active desk and
 admin activation sockets. It runs the **installed** daemon's
 `check-legacy-rollback --managed /etc/ataniq-devlaunch/managed.json` as
 the dev daemon account. Only exit 0 permits installation. On refusal the
-helper keeps the installed binaries and pins and restores the units it
-stopped. On success it restores those units after replacing the binaries
+helper keeps the installed binaries and pins and attempts to restart the
+previously active units. If a restart fails, it reports that failure after
+the refusal and still exits 2. On success it restores those units after replacing the binaries
 and pins. Install this version of the root helper before deploying an older
 revision.
 
@@ -238,6 +240,7 @@ One item per line, exactly:
 - `startline ataniq-dev-launcher.service ok|missing|not-restarted`;
 - `install: ok`;
 - `refused: CODE DETAIL`, exit 2: nothing was renamed into place;
+- `failed: could not restore UNITS` after a refusal keeps exit 2;
 - `failed: DETAIL`, exit 1: after a rename. One of them is
   `failed: unit-state UNIT the state query failed after the restarts` (or
   `the state query was incomplete after the restarts`): the helper reads each

@@ -24,7 +24,8 @@
 # or query-failed-after (it works before the renames and fails after them);
 # the first line of a unit decides, and a unit with no line is one systemd does
 # not know (not-found inactive). The simulated query goes through the same
-# unit_parse as the real one.
+# unit_parse as the real one. A separate stop-failed or start-failed line
+# simulates failure of the corresponding unit operation.
 #
 # check refuses a host that shows any production marker of internal/hostlayout
 # (the list below is CheckHost's, in its order), a host without the dev
@@ -60,8 +61,9 @@
 # activation sockets stopped. Only previously active units are restored. Every start still needs the
 # seat decision.
 #
-# The state of each of the four units is read once before the first rename and
-# once after the restarts, by one query (systemctl show of LoadState and
+# The state of each of the four services is read before the first rename and
+# after the restarts. A legacy candidate also requires one read of each of the
+# two activation sockets before stopping active units. Each read uses one query (systemctl show of LoadState and
 # ActiveState) whose exit status and output are both judged: a query that
 # failed, was cut short or said anything outside the known states is never
 # taken for a unit that is not there. Before the renames, a failed or
@@ -84,7 +86,8 @@
 #   startline UNIT ok|missing|not-restarted
 #   install: ok
 #   refused: CODE DETAIL        exit 2, nothing was renamed into place
-#   failed: DETAIL              exit 1, after a rename
+#   failed: DETAIL              exit 1 after a rename; a restore failure after
+#                               a refusal is reported separately and keeps exit 2
 # A signal exits 2 before the first rename and 1 from it on.
 # CODE is one of production-host, no-dev-config, no-dev-libdir, unsafe-dir,
 # unsafe-file, not-sudo, stage, manifest, build-info, waiver, unit-state, busy,
@@ -171,6 +174,7 @@ restore_units() {
   [ -n "$STOPPED_UNITS" ] || return 0
   if [ "$SELFTEST" = 1 ]; then
     say "would start $STOPPED_UNITS"
+    if grep -qx start-failed "$UNITS_FILE"; then return 1; fi
   else
     # Fixed unit names separated by spaces, with pathname expansion disabled.
     # shellcheck disable=SC2086
@@ -178,19 +182,21 @@ restore_units() {
   fi
   STOPPED_UNITS=''
 }
+# Invoked by the EXIT trap on success, refusal, failure and signal.
+# shellcheck disable=SC2329
 cleanup() {
   for _f in $TMPS; do rm -f -- "$_f"; done
   TMPS=''
   [ -z "$STDIR" ] || rm -rf -- "$STDIR"
   STDIR=''
-  restore_units || { say "failed: could not restore $STOPPED_UNITS"; exit 1; }
+  restore_units || say "failed: could not restore $STOPPED_UNITS"
 }
 trap cleanup EXIT
-trap 'cleanup; exit $SIG_RC' HUP INT TERM
+trap 'exit "$SIG_RC"' HUP INT TERM
 # refuse CODE DETAIL: nothing was renamed; every temporary file goes.
-refuse() { cleanup; say "refused: $*"; exit 2; }
+refuse() { say "refused: $*"; exit 2; }
 # failed DETAIL: something was renamed into place already.
-failed() { cleanup; say "failed: $*"; exit 1; }
+failed() { say "failed: $*"; exit 1; }
 usage() { say "refused: usage $ME check|install, or $ME --self-test [--root DIR --stage DIR [--units FILE] [--journal FILE] check|install]"; exit 2; }
 # show PATH: the path as the host names it, without the self-test's root.
 show() { _s=${1#"$ROOT"}; printf '%s' "${_s:-/}"; }
@@ -555,6 +561,15 @@ check_rollback() (
   fi
 )
 
+stop_units() {
+  if [ "$SELFTEST" = 1 ]; then
+    say "would stop $STOPPED_UNITS"
+    ! grep -qx stop-failed "$UNITS_FILE"
+  else
+    systemctl stop "$@"
+  fi
+}
+
 legacy_preflight() {
   # Keep socket activation from racing the check and the renames. Capture
   # the full restore set before stopping any of it.
@@ -573,11 +588,7 @@ legacy_preflight() {
   fi
   STOPPED_UNITS="$*"
   if [ "$#" -gt 0 ]; then
-    if [ "$SELFTEST" = 1 ]; then
-      say "would stop $STOPPED_UNITS"
-    else
-      systemctl stop "$@" || refuse unit-state "cannot stop $STOPPED_UNITS"
-    fi
+    stop_units "$@" || refuse unit-state "cannot stop $STOPPED_UNITS"
   fi
   check_rollback </dev/null >/dev/null 9<&- || refuse legacy-rollback "installed daemon did not verify pristine enrollment"
 }
@@ -716,9 +727,6 @@ do_install() {
     if [ "$SELFTEST" = 0 ]; then chown root:root -- "$NEW_W" || refuse waiver "cannot set the owner of the new waiver"; fi
   fi
 
-  # The units, before: the last step before the first rename, so that the
-  # window between this read and the restarts is the smallest. A state the
-  # query could not give, and one that is not settled, refuse.
   aware=0
   help=$(mktemp "$L_LIB/.help.XXXXXX") || refuse stage "cannot capture the candidate usage"
   addtmp "$help"
@@ -727,6 +735,8 @@ do_install() {
     aware=1
   fi
   rm -f -- "$help" || refuse stage "cannot remove the candidate usage"
+  # Record the settled service states before any stop or rename. For a legacy
+  # candidate the socket reads, stop and rollback check follow this snapshot.
   UNIT_PHASE=before
   for _u in $UNITS_ORDER; do
     _s=$(unit_state "$_u")
@@ -1050,7 +1060,7 @@ self_test_all() {
     st_has "unit $K_SEAT_UNIT active active would-restart"; } || st_fail "an install: $OUT"
   st_ok 'an install passes, installs the dev witness without a unit line, and pins the digests (nine lines, the seat last) and the waiver (no seat)'
 
-  for trial in denied pristine aware inactive; do
+  for trial in denied restore-failed stop-failed help-error help-timeout pristine aware inactive; do
     st_tree "$trial"
     base=$STDIR/$trial
     installed=$base/root$L_LIB/$L_DAEMON_EXE
@@ -1058,22 +1068,48 @@ self_test_all() {
       "$base/root$L_MANAGED" "$base/checked" "$(if [ "$trial" = pristine ] || [ "$trial" = inactive ]; then echo 0; else echo 1; fi)" > "$installed"
     chmod 0755 "$installed"
     oldhash=$(sha256sum < "$installed")
+    candidate=$base/stage/$L_DAEMON_EXE
+    case $trial in
+      aware) ;;
+      help-error | help-timeout)
+        # Both probes print the expected synopsis before they fail.
+        action='exit 1'
+        if [ "$trial" = help-timeout ]; then
+          action='exec sleep 60'
+          # Exercise the real timeout with a short deadline in this sample.
+          mkdir "$base/bin"
+          printf '#!/bin/sh\nshift\nexec "%s" 1 "$@"\n' "$(command -v timeout)" > "$base/bin/timeout"
+          chmod 0755 "$base/bin/timeout"
+        fi
+        sed "/--help/s/exit 0/$action/" "$candidate" > "$base/legacy" ;;
+      *) sed '/--help/d' "$candidate" > "$base/legacy" ;;
+    esac
     if [ "$trial" != aware ]; then
-      sed '/--help/d' "$base/stage/$L_DAEMON_EXE" > "$base/legacy"
-      mv "$base/legacy" "$base/stage/$L_DAEMON_EXE"
+      mv "$base/legacy" "$candidate"
       st_manifest "$trial"
     fi
     cp "$STDIR/units" "$base/units"
     printf '%s loaded active\n' "$K_DESK_SOCKET" "$K_ADMIN_SOCKET" >> "$base/units"
-    if [ "$trial" = inactive ]; then : > "$base/units"; fi
-    st_run "$trial" install "$base/units"
+    case $trial in
+      inactive) : > "$base/units" ;;
+      restore-failed) say start-failed >> "$base/units" ;;
+      stop-failed) say stop-failed >> "$base/units" ;;
+    esac
+    PATH="$base/bin:$PATH" st_run "$trial" install "$base/units"
     stopped="$K_DESK_SOCKET $K_ADMIN_SOCKET $L_DAEMON_UNIT"
     case $trial in
-      denied)
+      denied | restore-failed | help-error | help-timeout)
         { [ "$RC" = 2 ] && [ -f "$base/checked" ] && st_has "would stop $stopped" && st_has "would start $stopped" &&
           st_has "refused: legacy-rollback installed daemon did not verify pristine enrollment" &&
           [ "$(ls -A "$base/root$L_LIB")" = "$L_DAEMON_EXE" ] && [ "$(sha256sum < "$installed")" = "$oldhash" ] &&
-          [ ! -e "$base/root$L_DIGESTS" ]; } || st_fail "denied rollback: $OUT" ;;
+          [ ! -e "$base/root$L_DIGESTS" ]; } || st_fail "$trial rollback (exit $RC): $OUT"
+        if [ "$trial" = restore-failed ]; then
+          st_has "refused: legacy-rollback installed daemon did not verify pristine enrollment${NL}would start $stopped${NL}failed: could not restore $stopped" || st_fail "restore after refusal: $OUT"
+        fi ;;
+      stop-failed)
+        { [ "$RC" = 2 ] && [ ! -e "$base/checked" ] && st_has "refused: unit-state cannot stop $stopped" &&
+          st_has "would start $stopped" && [ "$(sha256sum < "$installed")" = "$oldhash" ] &&
+          [ ! -e "$base/root$L_DIGESTS" ]; } || st_fail "stop before check: $OUT" ;;
       pristine)
         { [ "$RC" = 0 ] && [ -f "$base/checked" ] && st_has "would stop $stopped" && st_has "would start $stopped" &&
           [ "$(sha256sum < "$installed")" = "$(sha256sum < "$base/stage/$L_DAEMON_EXE")" ]; } || st_fail "pristine rollback: $OUT" ;;
