@@ -24,8 +24,8 @@ var instanceID = regexp.MustCompile("^[0-9a-f]{64}$")
 // OpenGates mounts independent seat apps at /g/{fingerprint}/ and serves
 // their combined directories. Each gate authenticates its own browser session.
 func OpenGates(cfg Config, gates []Gate) (*App, error) {
-	if len(gates) == 0 || cfg.Daemon != nil || cfg.Notifier != nil {
-		return nil, errors.New("seatapp: a gate directory needs gates and no default daemon or notifier")
+	if len(gates) == 0 || cfg.Daemon != nil || cfg.Notifier != nil || cfg.GateOffers != nil {
+		return nil, errors.New("seatapp: a gate directory needs gates and no default daemon, notifier or gate offers")
 	}
 	d := &gateDirectory{}
 	names := map[string]bool{}

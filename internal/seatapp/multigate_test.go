@@ -101,6 +101,13 @@ func TestMultiGateInstanceDirectory(t *testing.T) {
 func TestMultiGateRefusesAmbiguousConfiguration(t *testing.T) {
 	a := Gate{"one", strings.Repeat("a", 64), &fakeDaemon{}}
 	b := Gate{"two", strings.Repeat("b", 64), &fakeDaemon{}}
+	cfg := Config{Origin: testOrigin, RPID: testRPID, GateOffers: func() GateOffers {
+		return GateOffers{Known: true, Control: true}
+	}}
+	if h, err := OpenGates(cfg, []Gate{a, b}); err == nil {
+		h.Close()
+		t.Error("accepted a single gate's offers for a directory")
+	}
 	for _, gates := range [][]Gate{nil, {a, a}, {a, {a.Name, b.Instance, b.Daemon}}, {a, {b.Name, a.Instance, b.Daemon}}, {{"../gate", a.Instance, a.Daemon}}, {{a.Name, "short", a.Daemon}}, {{a.Name, a.Instance, nil}}} {
 		if _, err := OpenGates(Config{Origin: testOrigin, RPID: testRPID}, gates); err == nil {
 			t.Errorf("accepted %v", gates)
