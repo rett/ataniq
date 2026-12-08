@@ -26,6 +26,7 @@ import (
 	"ataniq/internal/assignment/launchrec"
 	awire "ataniq/internal/assignment/wire"
 	"ataniq/internal/hostlayout"
+	"ataniq/internal/launchhandoff/definition"
 	"ataniq/internal/leadholder/buildid"
 	"ataniq/internal/leadholder/hookport"
 	"ataniq/internal/leadholder/sandboxstart"
@@ -442,6 +443,7 @@ type mfix struct {
 	// test root, and inputsRel the layout path the holder computes; agent
 	// is the agent's file and settings the managed settings below the root.
 	inputs, inputsRel, agent, settings string
+	skillSuffix                        string // selects another valid provisioned skill generation
 	// hookDir is the launch's hook folder: empty, mode 02750.
 	hookDir string
 	// base is the launch record as the fixture seals it, with no signature,
@@ -492,8 +494,6 @@ func newMFixIn(t *testing.T, h *mhost) *mfix {
 	f.writeFile(f.hook, testHookBytes, 0o755)
 	f.writeInstanceFile(nil)
 	f.writeFile(filepath.Join(h.root, "proc", "sys", "kernel", "random", "boot_id"), []byte(testBootID+"\n"), 0o644)
-	f.line = f.seal(nil, testHomeKey())
-	f.writeRecord(f.line)
 	f.stateDir = filepath.Join(f.dir, stateFolderName)
 	mkdirMode(t, f.stateDir, 0o700)
 	h.boot = f.base.IssuedBoottimeNS
@@ -510,6 +510,7 @@ func newMFixIn(t *testing.T, h *mhost) *mfix {
 	mkdirs(t, h.root, filepath.Dir(f.scope))
 	f.writeFile(f.scope, []byte("2\n"), 0o644)
 	f.writeInputs(nil)
+	f.approveInputs()
 	f.hookDir = hostJoin(h.root, lay.InstanceRun, f.inst16, hooksFolder, f.stem)
 	mkdirs(t, h.root, filepath.Dir(f.hookDir))
 	mkdirMode(t, f.hookDir, os.ModeSetgid|0o750)
@@ -564,10 +565,10 @@ var (
 	testSettingsBytes = []byte("{\"obvious\":\"test bytes\"}\n")
 )
 
-// goldenInputs reads managedprovision's golden managed inputs file.
+// goldenInputs reads the managed inputs golden with a start card.
 func goldenInputs(t *testing.T) managedprovision.Managed {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "managedprovision", "testdata", "inputs.golden"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "managedprovision", "testdata", "inputs-card.golden"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -578,11 +579,9 @@ func goldenInputs(t *testing.T) managedprovision.Managed {
 	return m
 }
 
-// draftInputs is the fixture's managed inputs file for the project: the inner
-// object of the golden for the project and the workspace, with the probe the
-// layout's and the digests of the fixture's files, after edit changed the
-// inner object (decoded) and the file.
-func (f *mfix) draftInputs(project string, edit func(inner map[string]any, m *managedprovision.Managed)) []byte {
+// writeInputsFile writes the project's inputs at inputsPath in the test host,
+// with a versioned skill generation and the pinned files at their declared sources.
+func (f *mfix) writeInputsFile(inputsPath, project string, edit func(inner map[string]any, m *managedprovision.Managed)) managedprovision.Managed {
 	f.t.Helper()
 	lay := hostlayout.Current()
 	g := goldenInputs(f.t)
@@ -593,11 +592,14 @@ func (f *mfix) draftInputs(project string, edit func(inner map[string]any, m *ma
 		f.t.Fatal(err)
 	}
 	obj["executables"].(map[string]any)["probe"] = path.Join(lay.LibDir, lay.ProbeExe)
-	obj["sources"].(map[string]any)["managed_settings_sha256"] = sha256Hex(testSettingsBytes)
+	sources := obj["sources"].(map[string]any)
+	sources["managed_settings_sha256"] = sha256Hex(testSettingsBytes)
 	m := managedprovision.Managed{
 		Project: project, LayoutRole: managedprovision.LayoutRoleLead, Workspace: testWorkspace,
 		Agent:         managedprovision.Agent{Argv: g.Agent.Argv, HostPath: g.Agent.HostPath, SHA256: sha256Hex(testAgentBytes), Env: g.Agent.Env},
 		ProfileDigest: hexOf('6', 64),
+		Card:          g.Card,
+		Skills:        f.writeSkills(path.Dir(inputsPath), sources),
 	}
 	if edit != nil {
 		edit(obj, &m)
@@ -606,11 +608,64 @@ func (f *mfix) draftInputs(project string, edit func(inner map[string]any, m *ma
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	raw, err := managedprovision.Draft(m.Project, m.Workspace, b, m.Agent, m.ProfileDigest)
+	m.Inputs = b
+	raw, err := managedprovision.Encode(m)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return raw
+	f.writeFile(hostJoin(f.root, inputsPath), raw, 0o644)
+	return m
+}
+
+func (f *mfix) writeSkills(inputsDir string, sources map[string]any) *managedprovision.Skills {
+	f.t.Helper()
+	skill := []byte("obvious test bytes: the skill\n" + f.skillSuffix)
+	instruction := []byte("obvious test bytes: the instructions\n")
+	pack := managedprovision.ManifestPack{Name: "example", Files: []managedprovision.SkillFile{
+		{Path: "SKILL.md", SHA256: managedprovision.Digest(skill), Size: int64(len(skill))},
+	}}
+	digest, err := managedprovision.PackDigest(pack.Files)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	manifest, err := managedprovision.EncodeManifest(managedprovision.SkillManifest{Packs: []managedprovision.ManifestPack{pack}})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	gen := path.Join(inputsDir, "lead.d/skills", managedprovision.Digest(instruction), "sets", managedprovision.Digest(manifest))
+	manifestPath := path.Join(gen, "lead.skills.json")
+	skillsDir, instructionPath := path.Join(gen, "packs"), path.Join(gen, "instructions.md")
+	sources["lead_skills"], sources["instruction_file"] = skillsDir, instructionPath
+	packDir := hostJoin(f.root, skillsDir, pack.Name)
+	mkdirs(f.t, f.root, packDir)
+	f.writeFile(filepath.Join(packDir, pack.Files[0].Path), skill, 0o644)
+	mkdirs(f.t, f.root, hostJoin(f.root, path.Dir(instructionPath)))
+	f.writeFile(hostJoin(f.root, instructionPath), instruction, 0o644)
+	f.writeFile(hostJoin(f.root, manifestPath), manifest, 0o644)
+	return &managedprovision.Skills{
+		ManifestPath: manifestPath, ManifestSHA256: managedprovision.Digest(manifest),
+		InstructionSHA256: managedprovision.Digest(instruction),
+		Packs:             []managedprovision.SkillPack{{Name: pack.Name, SHA256: digest, Files: len(pack.Files)}},
+	}
+}
+
+// approveInputs models bind: the home signs the hash of the approved card,
+// and the launcher copies the exact envelope from the start request.
+func (f *mfix) approveInputs() {
+	raw, err := os.ReadFile(f.inputs)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	digest := managedprovision.Digest(raw)
+	card := `{"kind":"start","schema":"ataniq.control-card/1","start":{"definition":{"sha256":"` + digest + `"}}}`
+	approval, err := definition.Encode(digest, card)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.base.Decision.CardSHA256 = managedprovision.Digest([]byte(card))
+	f.line = f.seal(nil, testHomeKey())
+	f.writeRecord(f.line)
+	f.writeFile(filepath.Join(f.dir, definition.FileName), approval, 0o440)
 }
 
 // writeInputs writes root's inputs file of the fixture's role at the layout's
@@ -619,11 +674,6 @@ func (f *mfix) draftInputs(project string, edit func(inner map[string]any, m *ma
 func (f *mfix) writeInputs(edit func(inner map[string]any, m *managedprovision.Managed)) {
 	f.t.Helper()
 	lay := hostlayout.Current()
-	raw := f.draftInputs("demo", edit)
-	m, err := managedprovision.Decode(raw)
-	if err != nil {
-		f.t.Fatal(err)
-	}
 	role, err := leadrole.Lead("demo")
 	if err != nil {
 		f.t.Fatal(err)
@@ -633,7 +683,7 @@ func (f *mfix) writeInputs(edit func(inner map[string]any, m *managedprovision.M
 	}
 	f.inputs = hostJoin(f.root, f.inputsRel)
 	mkdirs(f.t, f.root, filepath.Dir(f.inputs))
-	f.writeFile(f.inputs, raw, 0o644)
+	m := f.writeInputsFile(f.inputsRel, "demo", edit)
 	var in struct {
 		Executables map[string]string `json:"executables"`
 		Sources     map[string]any    `json:"sources"`
@@ -641,15 +691,12 @@ func (f *mfix) writeInputs(edit func(inner map[string]any, m *managedprovision.M
 	if err := json.Unmarshal(m.Inputs, &in); err != nil {
 		f.t.Fatal(err)
 	}
-	for _, k := range []string{"agent_install", "lead_skills", "git_identity_dir", "qargi_install", "assignment_dir", "projection_dir"} {
+	for _, k := range []string{"agent_install", "git_identity_dir", "qargi_install", "assignment_dir", "projection_dir"} {
 		mkdirs(f.t, f.root, hostJoin(f.root, in.Sources[k].(string)))
 	}
 	f.settings = hostJoin(f.root, in.Sources["managed_settings"].(string))
 	mkdirs(f.t, f.root, filepath.Dir(f.settings))
 	f.writeFile(f.settings, testSettingsBytes, 0o644)
-	instr := hostJoin(f.root, in.Sources["instruction_file"].(string))
-	mkdirs(f.t, f.root, filepath.Dir(instr))
-	f.writeFile(instr, []byte("obvious test bytes: the instructions\n"), 0o644)
 	for _, k := range []string{"pasta", "bwrap"} {
 		p := hostJoin(f.root, in.Executables[k])
 		mkdirs(f.t, f.root, filepath.Dir(p))

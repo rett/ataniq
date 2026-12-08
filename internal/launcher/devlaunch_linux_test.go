@@ -22,6 +22,7 @@ import (
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/launcher/brokerwire"
+	holderwire "ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadunit"
 )
 
@@ -823,6 +824,29 @@ func init() {
 		}
 		if got := rg.tree.usesKinds(); got != "waiver-seen,start,start,stop,stop" {
 			t.Errorf("kinds %s", got)
+		}
+	})
+
+	addCase("waiver-uses", "HolderPreflightRefusal", func(t *testing.T) {
+		for _, observation := range []string{"observed", "lost"} {
+			t.Run(observation, func(t *testing.T) {
+				rg := newRig(t)
+				packet := holderwire.PreflightPacket("skills-digest")
+				rg.setPlay(holderPlay{send: packet[:], hangUp: true})
+				line, rec := testRecord(t, recOpts{act: rg.actSpec})
+				if observation == "lost" {
+					rg.fake.LoseNextStartReply(rec.Unit.Name)
+				}
+				ok, ref := rg.startHolder(line)
+				rg.mustRefuse(ok, ref, brokerwire.CodeHolderRefused)
+				if ref.Detail != "skills-digest" {
+					t.Fatalf("reply detail = %q", ref.Detail)
+				}
+				rg.refusedLine("start-holder", started{rec: rec}, ref.Code, ref.Detail)
+				if got := rg.tree.usesKinds(); got != "waiver-seen,start,refused" {
+					t.Fatalf("waiver-uses kinds = %s", got)
+				}
+			})
 		}
 	})
 

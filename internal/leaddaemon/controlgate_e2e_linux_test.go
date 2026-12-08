@@ -479,6 +479,57 @@ func init() {
 		}
 	})
 
+	cgCase("TruncatedStartSkills", func(t *testing.T) {
+		r := newCGRig(t)
+		r.seatUp()
+		conn, epoch := r.openWindow(cgOwner, "tools")
+		start := cgStartBlock()
+		start.Skills = &controlcard.Skills{InstructionSHA256: strings.Repeat("a", 64), More: 1}
+		for i := 0; i < controlcard.MaxSkillRows; i++ {
+			start.Skills.Packs = append(start.Skills.Packs, controlcard.SkillPack{Name: fmt.Sprintf("pack-%02d", i), SHA256: strings.Repeat("b", 64)})
+		}
+		var decisions []bool
+		ref, err := r.svc.RaiseStart(cgOwner, conn, epoch, cgNonce, start, func(approve bool, _ controlcard.Decision, _ time.Time) error {
+			decisions = append(decisions, approve)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := r.digest(ref.ID)
+		if _, code := r.challenge(ref.ID, digest, "approve"); code != "decision-invalid" {
+			t.Fatalf("approval challenge: %q", code)
+		}
+		store := r.auth.Store()
+		if store.Len(seatauth.KindDecision) != 0 {
+			t.Fatal("approval challenge issued")
+		}
+		// Give the phone an otherwise valid outstanding approval challenge to
+		// exercise commit independently of challenge issuance.
+		nonce, err := store.DrawNonce(ownerwire.NonceBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch, err := ownerwire.ControlChallenge(r.gate.Instance, ref.ID, digest, "approve", nonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := &seatauth.Entry{Kind: seatauth.KindDecision, Session: r.seatID.Fingerprint()[:16], Nonce: nonce, Challenge: ch,
+			Ends: cgStart.Add(time.Minute), EndsWall: cgStart.Add(time.Minute), Credential: r.cred, Subject: ref.ID}
+		if err := store.Add(e, cgStart); err != nil {
+			t.Fatal(err)
+		}
+		if _, code := r.decide(e.ID, ref.ID, digest, "approve", cgSign(t, r.phone, ch)); code != "decision-invalid" {
+			t.Fatalf("signed approval: %q", code)
+		}
+		if len(decisions) != 0 || r.showState(ref.ID) != cgPending {
+			t.Fatal("approval changed the pending card")
+		}
+		if out, code := r.decideCard(ref.ID, "deny"); code != "" || out.State != cgDenied || !slices.Equal(decisions, []bool{false}) {
+			t.Fatalf("deny: %+v %s, decisions %v", out, code, decisions)
+		}
+	})
+
 	// A start card's decision calls back its decider once, with the decision
 	// member a launch record rests on; an error of the decider is a void.
 	cgCase("StartCardDecides", func(t *testing.T) {

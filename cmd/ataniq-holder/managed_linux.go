@@ -11,7 +11,7 @@ package main
 // descriptor, no signed go). So the managed mode reads and checks, and then
 // ends in a refusal, managed-not-ready, exit 2, in the untagged build. Up to that
 // refusal it takes no role lock, writes no state file or event log, makes no
-// socket, opens no session, sends nothing to the launcher, runs no sandbox
+// socket, opens no session, sends only its refusal on the inherited carrier, runs no sandbox
 // start sequence and executes nothing. The canary build refuses the line
 // before it reads anything (managed-tag); the dev launch build fills the
 // release seam in devlaunch_linux.go and goes on past step 13.
@@ -100,6 +100,7 @@ import (
 	"ataniq/internal/assignment/launchrec"
 	awire "ataniq/internal/assignment/wire"
 	"ataniq/internal/hostlayout"
+	"ataniq/internal/launchhandoff/definition"
 	"ataniq/internal/leadholder/hookport"
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/serve"
@@ -179,6 +180,7 @@ const (
 	codeProjectsFile  = "projects-file"
 	codeSandboxInputs = "sandbox-inputs"
 	codeAgentDigest   = "agent-digest"
+	codeSkillsDigest  = "skills-digest"
 	codeHookFolder    = "hook-folder"
 
 	// codeManagedSetup refuses a step after the handoff and before serving;
@@ -208,6 +210,8 @@ type managedConfig struct {
 // managedDeps are the seams of the managed mode. The zero value is the real
 // host. No flag, environment variable or file selects any of them.
 type managedDeps struct {
+	// refusalFD is the pre-handoff carrier (standard input, or a test pair).
+	refusalFD int
 	// openWait, when set, is called once after the service's goroutine
 	// started and before the open select, with the channel that closes
 	// when the service ended. Tests only: it makes the select's tie
@@ -384,63 +388,72 @@ func fault(code, format string, args ...any) *managedFault {
 // runManaged is the managed mode. It returns the exit status, 2, after one
 // line on stderr.
 func runManaged(m managedConfig, d deps, out holderOut) int {
-	if bad := makeNotDumpable(d.managed); bad != nil {
+	refuse := func(bad *managedFault) int {
+		// The inherited carrier still belongs to this launch. Report only the
+		// closed code, once, without waiting or changing the refusal exit.
+		packet := holderwire.PreflightPacket(bad.code)
+		_ = unix.Sendmsg(d.managed.refusalFD, packet[:], nil, nil, unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL)
 		return bad.say(out)
+	}
+	if bad := makeNotDumpable(d.managed); bad != nil {
+		return refuse(bad)
 	}
 	lay := hostlayout.Current()
 	place, bad := placeOf(m.launchDir, d.managed.root, lay)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	act, bad := installedActivation(d.managed)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	inst, bad := readInstanceFile(d.managed.root, lay, place.inst16)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	rec, bad := readLaunchRecord(d.managed.root, lay, place, inst, d)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	if bad := bindLaunch(place, rec, act); bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	if bad := checkBuilds(d.managed.root, lay, act.Record.Builds); bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	if bad := checkLeadRole(rec); bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	proj, bad := readProjectsFile(d.managed.root, lay, rec.Key.Project)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	unit, bad := checkOwnUnit(d.procRoot, lay, place, rec, proj)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
-	in, bad := checkSandboxInputs(d.managed, lay, rec, act, proj)
+	in, bad := checkSandboxInputs(d.managed, lay, place, rec, act, proj)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	hookFD, hookPath, bad := openHookFolder(d.managed.root, lay, place)
 	if bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	defer unix.Close(hookFD)
 	if bad := checkStateFolder(d.managed.root, lay, place); bad != nil {
-		return bad.say(out)
+		return refuse(bad)
 	}
 	// Every check passed. The seam is empty but in the dev launch build: nothing
 	// has been sent to the launcher and no socket exists.
 	if managedRelease == nil {
-		return notReady(rec).say(out)
+		return refuse(notReady(rec))
 	}
 	h, bad := takeHandoff(d)
 	if bad != nil {
-		return bad.say(out)
+		// Before the carrier was taken (e.g. a ptrace-floor refusal),
+		// descriptor zero still reaches the launcher.
+		return refuse(bad)
 	}
 	return serveManaged(managedLaunch{
 		root: d.managed.root, lay: lay, place: place, act: act, rec: rec, proj: proj, unit: unit, in: in,
@@ -642,10 +655,10 @@ func readLaunchRecord(root string, lay hostlayout.Layout, place launchPlace, ins
 	if rule != "" {
 		return launchrec.Verified{}, fault(codeLaunchRecord, "the launch folder or its record copy: %s", rule)
 	}
-	line, bad := readRecordCopy(dfd)
+	line, rule := readLaunchCopy(dfd, recordFile, launchrec.MaxRecordBytes+1)
 	unix.Close(dfd)
-	if bad != nil {
-		return launchrec.Verified{}, bad
+	if rule != "" {
+		return launchrec.Verified{}, fault(codeLaunchRecord, "the launch folder or its record copy: %s", rule)
 	}
 	bootID, err := readBootID(d.procRoot)
 	if err != nil {
@@ -706,32 +719,28 @@ func openLaunchFolder(root string, lay hostlayout.Layout, place launchPlace) (in
 	return dfd, ""
 }
 
-// readRecordCopy reads launch.record in the launch folder, given by the
-// descriptor of the trust walk, which it does not close: the file below it
-// regular, of the trusted owner, in the holder's own group, mode exactly 0440,
-// one link, at most one record and its LF.
-func readRecordCopy(dfd int) ([]byte, *managedFault) {
-	bad := func(rule string) ([]byte, *managedFault) {
-		return nil, fault(codeLaunchRecord, "the launch folder or its record copy: %s", rule)
-	}
-	fd, err := unix.Openat(dfd, recordFile, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+// readLaunchCopy reads a single bounded, root-written file in the verified
+// launch folder. Both the signed record and the approved definition use the
+// same owner, group, mode, link and descriptor checks.
+func readLaunchCopy(dfd int, name string, limit int64) ([]byte, string) {
+	fd, err := unix.Openat(dfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return bad("the record copy cannot be opened (missing, or a link)")
+		return nil, "the record copy cannot be opened (missing, or a link)"
 	}
-	f := os.NewFile(uintptr(fd), "record")
+	f := os.NewFile(uintptr(fd), name)
 	defer f.Close()
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
-		return bad("the record copy cannot be inspected")
+		return nil, "the record copy cannot be inspected"
 	}
-	if rule := judgeRecordCopy(&st, managedOwner, uint32(os.Getegid())); rule != "" {
-		return bad(rule)
+	if rule := judgeLaunchCopy(&st, managedOwner, uint32(os.Getegid()), limit); rule != "" {
+		return nil, rule
 	}
-	b, err := io.ReadAll(io.LimitReader(f, launchrec.MaxRecordBytes+2))
-	if err != nil || len(b) > launchrec.MaxRecordBytes+1 {
-		return bad("the record copy cannot be read within its size bound")
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(b)) > limit {
+		return nil, "the record copy cannot be read within its size bound"
 	}
-	return b, nil
+	return b, ""
 }
 
 // readBootID reads the current boot's identity below procRoot ("/proc" when
@@ -892,12 +901,13 @@ type rootInputs struct {
 // inputs and the record's role (managedprovision.PathFor): never a flag, never
 // the starter's word (N7 4.1, "One active path"). The file is read by the
 // root-owned rule; its workspace must be the projects file's; the start
-// sequence's judge must take it for the record's tuple; the agent and every
-// root-owned source it names must pass the holder's host checks; and when the
+// sequence's judge must take it for the record's tuple; its digest must be
+// the definition in the approved card bound by the signed record. The agent
+// and every root-owned source it names must pass the holder's host checks. When the
 // installed activation record lists profile digests, the file's must be one of
 // them (N7 4.1, the agent pin). No content, path or value of the file is in a
 // refusal.
-func checkSandboxInputs(m managedDeps, lay hostlayout.Layout, rec launchrec.Verified, act activation.Verified, p projectLine) (rootInputs, *managedFault) {
+func checkSandboxInputs(m managedDeps, lay hostlayout.Layout, place launchPlace, rec launchrec.Verified, act activation.Verified, p projectLine) (rootInputs, *managedFault) {
 	bad := func(code, rule string) (rootInputs, *managedFault) {
 		return rootInputs{}, fault(code, "root's sandbox inputs of the role: %s", rule)
 	}
@@ -923,6 +933,14 @@ func checkSandboxInputs(m managedDeps, lay hostlayout.Layout, rec launchrec.Veri
 	if in.mi, err = sandboxstart.JudgeManaged(file, raw, rec.Tuple()); err != nil {
 		return bad(codeSandboxInputs, "the start sequence's judge refuses the file for the launch")
 	}
+	// JudgeManaged hashes raw with managedprovision.Digest, the planner's
+	// function. All subsequent skill checks use the file decoded from raw.
+	if !approvedInputs(m.root, lay, place, rec, in.mi.SHA256) {
+		return bad(codeSandboxInputs, "the approved definition cannot be verified")
+	}
+	if err := sandboxstart.VerifySkills(in.rule, in.mi.Inputs, file.Skills, hostlayout.Mode == "devlaunch"); err != nil {
+		return bad(codeSkillsDigest, "skills or instructions do not match their pins")
+	}
 	in.host = holderHost(m, in.rule)
 	if _, err := in.host.CheckSources(in.mi.Inputs, in.mi.AgentHostPath, in.mi.AgentSHA256); err != nil {
 		if errors.Is(err, sandboxstart.ErrAgentDigest) {
@@ -934,6 +952,26 @@ func checkSandboxInputs(m managedDeps, lay hostlayout.Layout, rec launchrec.Veri
 		return bad(codeAgentDigest, "the file's profile digest is not one the installed activation record lists")
 	}
 	return in, nil
+}
+
+// approvedInputs authenticates the launcher's copy with the verified record
+// and compares it to this read of root's inputs. No card or file content is
+// returned in a refusal.
+func approvedInputs(root string, lay hostlayout.Layout, place launchPlace, rec launchrec.Verified, actual string) bool {
+	if rec.Decision == nil {
+		return false
+	}
+	dfd, rule := openLaunchFolder(root, lay, place)
+	if rule != "" {
+		return false
+	}
+	defer unix.Close(dfd)
+	approval, rule := readLaunchCopy(dfd, definition.FileName, definition.MaxSize)
+	if rule != "" {
+		return false
+	}
+	digest, err := definition.Verify(approval, rec.Decision.CardSHA256)
+	return err == nil && digest == actual
 }
 
 // hooksFolder is the folder of the hook folders below the instance's run
@@ -1250,10 +1288,10 @@ func judgeLaunchFolder(st *unix.Stat_t, owner uint32) string {
 	return ""
 }
 
-// judgeRecordCopy is the rule for launch.record: a regular file of the trusted
+// judgeLaunchCopy is the rule for launch.record: a regular file of the trusted
 // owner, in the holder's own group, mode exactly 0440, one link, at most one
 // record and its LF.
-func judgeRecordCopy(st *unix.Stat_t, owner, group uint32) string {
+func judgeLaunchCopy(st *unix.Stat_t, owner, group uint32, limit int64) string {
 	switch {
 	case st.Mode&unix.S_IFMT != unix.S_IFREG:
 		return "the record copy is not a regular file"
@@ -1265,7 +1303,7 @@ func judgeRecordCopy(st *unix.Stat_t, owner, group uint32) string {
 		return "the record copy's mode is not 0440"
 	case st.Nlink != 1:
 		return "the record copy has more than one link"
-	case st.Size < 1 || st.Size > launchrec.MaxRecordBytes+1:
+	case st.Size < 1 || st.Size > limit:
 		return "the record copy is empty or over its size bound"
 	}
 	return ""

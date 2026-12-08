@@ -36,6 +36,13 @@ func cgDecisionValid(s string) bool {
 	return s == record.DecisionApprove || s == record.DecisionDeny
 }
 
+// A start whose complete skills list cannot be displayed can only be denied.
+func cgTruncatedApproval(card controlcard.Card, decision string) bool {
+	return decision == record.DecisionApprove && card.Start != nil && card.Start.Skills != nil && card.Start.Skills.More > 0
+}
+
+var errSkillsTruncated = cgRefusal(record.CodeDecisionInvalid, "skills-truncated")
+
 // challenge is the verb challenge: for a card that waits, at its digest, a
 // decision of approve or deny, and a usable credential of the seat, it draws
 // the control challenge ([controlcard.Card.Challenge]) of the gate's
@@ -65,6 +72,8 @@ func (s *ControlCards) challenge(src ownerwire.Source, g ownerwire.Gate, p owner
 		return ownerwire.SeatControlChallenge{}, cgRefusal(record.CodeBindingMismatch, "the digest is not the card's")
 	case !cgDecisionValid(p.Decision):
 		return ownerwire.SeatControlChallenge{}, cgRefusal(record.CodeDecisionInvalid, "the decision is neither approve nor deny")
+	case cgTruncatedApproval(card, p.Decision):
+		return ownerwire.SeatControlChallenge{}, errSkillsTruncated
 	}
 	k, err := s.cfg.Auth.SeatKey(src.Principal, p.Credential)
 	if err != nil {
@@ -195,6 +204,8 @@ func (s *ControlCards) commit(src ownerwire.Source, p ownerwire.SeatControlParam
 		refusal = cgRefusal(record.CodeApprovalExpired, "the control card ran out")
 	case h.digest != p.CardSHA256:
 		refusal = cgRefusal(record.CodeApprovalVoid, "the control card is not the one decided")
+	case cgTruncatedApproval(h.card, p.Decision):
+		refusal = errSkillsTruncated
 	default:
 		h.state = cgDeciding
 	}

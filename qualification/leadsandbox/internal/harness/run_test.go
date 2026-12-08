@@ -656,7 +656,14 @@ func TestRecheckStopsARunWhoseSourceMoved(t *testing.T) {
 			return base(p)
 		}
 		made := o.NewCanary
-		o.NewCanary = func() (*assert.Canary, error) { moved = true; return made() }
+		o.NewCanary = func() (*assert.Canary, error) {
+			moved = true
+			c, err := made()
+			if err == nil {
+				err = (assert.HostSystem{}).Dial("unix", "@"+c.Abstract, time.Second)
+			}
+			return c, err
+		}
 	})
 	mustNoErr(t, r)
 	wantStep(t, r.out, harness.StepRecheck, harness.StepFailed)
@@ -665,6 +672,9 @@ func TestRecheckStopsARunWhoseSourceMoved(t *testing.T) {
 	}
 	wantStep(t, r.out, harness.StepLaunch, harness.StepSkipped)
 	wantStep(t, r.out, harness.StepCleanup, harness.StepOK)
+	if ev := r.out.Summary.Canary; ev.AbstractHits != 1 || ev.AcceptErrors != 0 || ev.Stopped {
+		t.Errorf("cleanup evidence for a queued connection: %+v", ev)
+	}
 	if r.fake.Launches() != 0 || !r.canary.Stopped() {
 		t.Errorf("launches %d, canary stopped %v", r.fake.Launches(), r.canary.Stopped())
 	}

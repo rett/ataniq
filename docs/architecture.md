@@ -85,6 +85,36 @@ library, and the owner still runs the intake by hand, as
 [the canary slice guide](canary-slice.md) describes: it is not a qualification
 and not the week-long canary lead, and release builds do not contain it.
 
+## Qargi and Ataniq
+
+The owner's ruling of 2026-12-05 sets the following direction. It is not built
+yet. How project-bound supervisors relate to the cross-project supervisory role
+in [roles and authority](design/roles-and-authority.md) is not yet settled.
+
+Ataniq manages persistent supervisors. Each supervisor it manages is bound to
+one Qargi project and that project's skillset, and dispatches Qargi's
+short-lived members. Qargi keeps tasks, skills, review and gates. Ataniq may
+also define and change other agents with custom skillsets for any project,
+including work beyond code.
+
+To create an agent, a request comes first. Qargi then seals the skillset, and
+Ataniq defines the agent from the pinned hashes. One seat card shows the
+definition and hashes; each start gets its own card. A managed lead reaches
+Qargi's gates through a narrow request channel on the host side.
+
+The creation proof comes before migration of the existing leads. It is one
+scratch supervisor made from one sealed skill, with a tamper refusal and a
+retire step.
+
+Ataniq may also host fenced short-lived task agents, each with a signed Qargi
+skillset. The owner approves a signed envelope once per profile. Launches inside
+it need no further tap; anything outside it asks on the seat. Qargi picks the
+skills from sealed skills, and Ataniq accepts only hashes in the envelope.
+
+Still undecided: the audience, the scope line, where the new agents' memory
+and scheduling live, and whether Qargi freezes its guard.
+See [the maturity table](maturity.md).
+
 ## Authentication and authority
 
 Remote MCP access uses OAuth protected-resource discovery and scoped token

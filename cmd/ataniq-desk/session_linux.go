@@ -400,6 +400,20 @@ type deskKey struct {
 
 func deskFrameFits(rows, cols int) bool { return rows >= 8 && cols >= 24 }
 
+// A receipt ends with the broker's hexadecimal command ID. Keep the ID
+// together when it fits on a row, including after a terminal resize.
+func noteRows(note string, cols int) []string {
+	result, tail, _ := strings.Cut(note, " (")
+	id, closed := strings.CutSuffix(tail, ")")
+	if !closed || len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" || deskgrid.TextWidth(note) <= cols {
+		return []string{note}
+	}
+	if len(id) > cols {
+		return []string{result, id[:cols], id[cols:]}
+	}
+	return []string{result, id}
+}
+
 func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	if !deskFrameFits(rows, cols) {
 		return deskgrid.Text([]byte("\x1b[2J"), 1, 1, min(cols, 9999), "terminal too small")
@@ -447,7 +461,15 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 			info = s.view.State()
 		}
 	}
-	out := deskgrid.Draw(nil, deskgrid.Rect{Row: 4, Col: 1, Rows: rows - 6, Cols: cols}, grid)
+	if info == "" && v.NoteCountUnknown {
+		info = "Brake-stop unavailable: coordinator count unknown."
+	}
+	if v.NoteDialogWaiting {
+		info = "Waiting on a dialog nobody can answer here."
+	}
+	notes := noteRows(info, cols)
+	firstNote := rows - 1 - len(notes)
+	out := deskgrid.Draw(nil, deskgrid.Rect{Row: 4, Col: 1, Rows: firstNote - 4, Cols: cols}, grid)
 	out = bar(out, 1, cols, header)
 	out = deskgrid.Text(out, 2, 1, cols, label)
 	cardLine := ""
@@ -458,13 +480,9 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		}
 	}
 	out = bar(out, 3, cols, cardLine)
-	if info == "" && v.NoteCountUnknown {
-		info = "Brake-stop unavailable: coordinator count unknown."
+	for i, note := range notes {
+		out = deskgrid.Text(out, firstNote+i, 1, cols, note)
 	}
-	if v.NoteDialogWaiting {
-		info = "Waiting on a dialog nobody can answer here."
-	}
-	out = deskgrid.Text(out, rows-2, 1, cols, info)
 	line := ""
 	if s.promptLive() && v.Ops.has(s.confirm.Op) {
 		line = s.confirm.Line()

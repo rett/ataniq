@@ -3,6 +3,7 @@ package leaddaemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -25,6 +26,7 @@ import (
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/launcher/client"
+	"ataniq/internal/launchhandoff/definition"
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadlifecycle"
@@ -121,7 +123,11 @@ func (l *dvLife) StartBound(ctx context.Context, req leadlifecycle.BoundStart) (
 			return leadregistry.Entry{}, fmt.Errorf("%w: %w", leadlifecycle.ErrRecheck, err)
 		}
 	}
-	line, in := x.r.launch(dvProject)
+	var decision launchrec.Decision
+	if err := json.Unmarshal(req.Decision, &decision); err != nil {
+		x.t.Fatal(err)
+	}
+	line, in := x.r.launch(dvProject, func(r *launchrec.Record) { r.Decision = &decision })
 	x.line = line
 	b, err := bindingOf(line)
 	if err != nil {
@@ -138,8 +144,21 @@ func (l *dvLife) StartBound(ctx context.Context, req leadlifecycle.BoundStart) (
 		x.r.reg.Close()
 		return leadregistry.Entry{}, l.lostBeforeHandle
 	}
-	if _, err := x.funcs.Launch(line); err != nil {
+	h, err := x.funcs.Launch(line)
+	if err != nil {
 		return leadregistry.Entry{}, fmt.Errorf("%w: the handle: %w", leadlifecycle.ErrStartFailed, err)
+	}
+	if x.broker.holderRefusal != "" {
+		rec, err := launchrec.Decode(line)
+		if err != nil {
+			x.t.Fatal(err)
+		}
+		_, err = h.Start(ctx, leadunit.Spec{Unit: rec.Unit.Name})
+		if !errors.Is(err, leadlifecycle.ErrHolderPreflight) {
+			x.t.Fatalf("holder refusal reached the lifecycle as %v", err)
+		}
+		e, _ := x.r.reg.Get(x.role)
+		return e, errors.Join(leadlifecycle.ErrLaunchUncertain, err) // awaiting a proven close
 	}
 	if l.lostReg != nil {
 		var e leadregistry.Entry
@@ -425,6 +444,40 @@ func (x *dvRig) wantClosed(res DriveResult) {
 	}
 	if x.d.closer.holds(x.role) {
 		x.t.Fatal("a closed role is still held")
+	}
+}
+
+func TestManagedHolderPreflightRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name, detail, result, reason string
+		change                       func(*leadlifecycle.CloseResult)
+	}{
+		{"known", "skills-digest", resultNotDone, "holder-preflight-refused-skills-digest", nil},
+		{"unknown", "unrecognized detail", resultNotDone, wire.PreflightRefused, nil},
+		{"no report", "", resultUncertain, codeDriveLaunchUncertain, nil},
+		{"uncertain close", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Uncertain = true }},
+		{"holder open", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Holder.Closed = "" }},
+		// Change one fact at a time. In particular, Closed treats an
+		// unconsumed name as settled, even if other fields claim a send.
+		{"holder unconsumed", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Holder.Consumed = false }},
+		{"holder unsent", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Holder.Sent = false }},
+		{"workload unconsumed", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Workload.Consumed = false }},
+		{"workload sent", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Workload.Sent = true }},
+		{"stop unproven", "skills-digest", resultUncertain, codeDriveLaunchUncertain, func(r *leadlifecycle.CloseResult) { r.Stopped = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newDVRig(t)
+			x.broker.holderRefusal = tc.detail
+			x.life.boundAfter = leadlifecycle.ErrLaunchUncertain
+			if tc.change != nil {
+				tc.change(&x.life.closeRes)
+			}
+			got := x.drive()
+			wantResult(t, got, tc.result, tc.reason)
+			if x.life.count("close") != 1 || x.life.count("workload") != 0 {
+				t.Fatal("refused holder should close without a workload start")
+			}
+		})
 	}
 }
 
@@ -1105,7 +1158,19 @@ func TestManagedStartDrive(t *testing.T) {
 
 	t.Run("SecretDrawnOnlyForTheDrivensStart", func(t *testing.T) {
 		x := newDVRig(t)
-		line := x.r.record(dvProject)
+		g := x.grant()
+		stale := x.r.record(dvProject, func(r *launchrec.Record) {
+			r.Decision = &launchrec.Decision{CardID: "cc-card-8", CardSHA256: mrHex("12345678"),
+				Kind: g.Decision.Kind, DecidedAt: "2026-03-04T05:06:06Z"}
+		})
+		line := x.r.record(dvProject, func(r *launchrec.Record) {
+			r.Decision = &launchrec.Decision{CardID: g.Decision.CardID, CardSHA256: g.Decision.CardSHA256, Kind: g.Decision.Kind, DecidedAt: g.Decision.DecidedAt}
+		})
+		approval, err := definition.Encode(g.Start.Definition.SHA256, g.ApprovedCard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		arm := armedStart{cardSHA256: g.Decision.CardSHA256, definition: approval}
 		for i := 0; i < 3; i++ {
 			if _, err := x.funcs.Launch(line); err != nil {
 				t.Fatal(err)
@@ -1114,7 +1179,14 @@ func TestManagedStartDrive(t *testing.T) {
 		if d, _, _ := x.secrets.counts(); d != 0 {
 			t.Fatalf("%d draws for handles of no armed start", d)
 		}
-		x.d.arm(x.role.String())
+		x.d.arm(x.role.String(), arm)
+		// The same role's earlier approved card cannot consume this approval.
+		if _, err := x.funcs.Launch(stale); err != nil {
+			t.Fatal(err)
+		}
+		if draws, _, _ := x.secrets.counts(); draws != 0 {
+			t.Fatal("stale record consumed the arm")
+		}
 		for i := 0; i < 3; i++ {
 			if _, err := x.funcs.Launch(line); err != nil {
 				t.Fatal(err)
@@ -1123,7 +1195,7 @@ func TestManagedStartDrive(t *testing.T) {
 		if d, _, _ := x.secrets.counts(); d != 1 {
 			t.Fatalf("%d draws, want one for the armed start", d)
 		}
-		x.d.arm("other/lead")
+		x.d.arm("other/lead", arm)
 		x.d.disarm("other/lead")
 		x.funcs.Launch(line)
 		if d, _, _ := x.secrets.counts(); d != 1 {

@@ -418,6 +418,31 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | `/coord` | `<state>/pub/<project>`, what the project's coordinators publish | read-only |
 | `/ataniq/assignment`, `/ataniq/projection` | folders written outside the sandbox | read-only |
 
+Each managed start binds the exact bytes of `lead.json` to the owner's seat
+decision. The daemon sends the approved definition SHA-256 and the canonical
+card in the version 2 holder start request. The launcher copies them into
+`start.definition` beside `launch.record`, owned by root and readable by the
+holder's group (0440). At step 10 the holder verifies the card against the
+home-signed record, then compares the approved digest with the bytes it uses
+to judge the inputs and verify skills. A missing approval or a different
+definition refuses the start with `sandbox-inputs` in both release and dev
+builds. Reprovisioning after approval requires a new start card.
+
+For pinned version 3 managed inputs, the holder verifies the root-owned
+generation at `lead.d/skills/<instruction SHA-256>/sets/<manifest SHA-256>/`.
+Only its `packs/` directory and `instructions.md` are mounted. Their sibling
+`lead.skills.json` declares every pack and file, including each file's size
+in bytes. A pack must have a directory even when it is empty. Other
+directories must lead to a declared file. Hashing is limited to 16 MiB per
+skill file and 256 MiB of skill file contents per start. Reprovision older
+pinned inputs with the current kit before starting the lead.
+
+The probe reopens the checked sources as path descriptors for bubblewrap
+without receiving the manifest or hashing the mounted contents again.
+Between verification and binding, integrity relies on root leaving published
+generations intact and provisioning changed content in a new generation.
+See [the agent kit](../qualification/devlaunch/README.md#the-agent-kit).
+
 The managed-settings path is fixed for claude, `/etc/claude-code/managed-settings.json`.
 The design names no path for codex's managed configuration, so for codex the
 caller gives the path (it must lie under `/etc`), and the golden file uses an
@@ -991,10 +1016,16 @@ What the checks do and do not show, from the package:
   and classifies the failure. The canary is a loopback TCP listener (a second on
   `::1` when the host has IPv6 loopback) and an abstract socket, which the holder
   owns and which count the connections they accept. After the probe's report the
-  holder settles the canary (one marker connection to each listener, so that
-  everything queued before it is counted) and reads the count. That count is the
+  holder drains each listener's accept queue until the kernel reports it empty.
+  Each accepted or aborted connection counts as a hit. Any hit fails assertion
+  3. An incomplete drain leaves a zero count not-checked. That count is the
   evidence independent of the probe's own judgement, and a timeout is weaker
-  evidence than a refusal and rests on it.
+  evidence than a refusal and rests on it. The managed holder checks the queues
+  again after the release decision, immediately before writing the release
+  frame. A hit observed by either check refuses the start. A connection that
+  arrives after a listener's last empty read is not counted before the frame.
+  An incomplete final check also refuses the start with `outside-failed`, and
+  the gate receives no release frame.
 - **Assertion 5** accepts the sysctl reading 0 and nothing else when the profile
   names no seccomp filter, because a filter that something else loaded is not
   evidence that `TIOCSTI` is blocked. When a filter is named, the probe requires

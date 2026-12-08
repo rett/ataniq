@@ -439,6 +439,14 @@ func viewOfControl(c controlcard.Card, digest string, expires time.Time, state s
 			Sandbox:              s.Sandbox.Profile, SandboxRevision: s.Sandbox.Revision, Egress: s.Sandbox.Egress, EgressRevision: s.Sandbox.EgressRevision,
 			Workspace: s.Workspace, Budget: s.Budget,
 		}
+		if sk := s.Skills; sk != nil {
+			vs.SkillsPinned = true
+			vs.InstructionSHA256 = sk.InstructionSHA256
+			vs.SkillsMore = sk.More
+			for _, p := range sk.Packs {
+				vs.Skills = append(vs.Skills, seatapp.ControlSkillPack{Name: p.Name, SHA256: p.SHA256})
+			}
+		}
 		if sup := s.Supersedes; sup != nil {
 			vs.Supersedes = controlcard.Launch{RoleEpoch: sup.RoleEpoch, Intent: sup.Intent}.Short()
 			vs.Outcome = sup.Outcome

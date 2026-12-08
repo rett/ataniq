@@ -27,6 +27,7 @@ import (
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/launcher/client"
+	"ataniq/internal/launchhandoff/definition"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadregistry"
@@ -171,7 +172,7 @@ type managedDrive struct {
 	closer  *launchCloser
 
 	mu      sync.Mutex
-	armed   map[string]bool
+	armed   map[string]armedStart
 	refused map[string]string
 	// drawn is the launch whose handle took a role's arm: the line the bound
 	// start handed the launcher with this drive's secret.
@@ -182,6 +183,12 @@ type managedDrive struct {
 	nextRun  uint64
 	stopping bool
 	drives   sync.WaitGroup
+}
+
+// armedStart belongs only to the record that names the approved card.
+type armedStart struct {
+	cardSHA256 string
+	definition []byte
 }
 
 // drawnLaunch is the launch and holder of a line whose handle took an arm.
@@ -216,7 +223,7 @@ func newManagedDrive(d *managedDrive) *managedDrive {
 	if d.closer.onStop == nil {
 		d.closer.onStop = d.stopDrives
 	}
-	d.armed, d.refused, d.drawn = map[string]bool{}, map[string]string{}, map[string]drawnLaunch{}
+	d.armed, d.refused, d.drawn = map[string]armedStart{}, map[string]string{}, map[string]drawnLaunch{}
 	d.running = map[uint64]context.CancelFunc{}
 	return d
 }
@@ -478,9 +485,9 @@ func launchCodeOf(err error) (string, bool) {
 }
 
 // arm marks the role for one secret draw by the launcher closure.
-func (d *managedDrive) arm(role string) {
+func (d *managedDrive) arm(role string, start armedStart) {
 	d.mu.Lock()
-	d.armed[role] = true
+	d.armed[role] = start
 	d.mu.Unlock()
 }
 
@@ -492,14 +499,15 @@ func (d *managedDrive) disarm(role string) {
 }
 
 // takeArm takes the role's arm, once.
-func (d *managedDrive) takeArm(role string) bool {
+func (d *managedDrive) takeArm(rec launchrec.Record) (armedStart, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if !d.armed[role] {
-		return false
+	start, ok := d.armed[rec.Role]
+	if !ok || rec.Decision == nil || rec.Decision.CardSHA256 != start.cardSHA256 {
+		return armedStart{}, false
 	}
-	delete(d.armed, role)
-	return true
+	delete(d.armed, rec.Role)
+	return start, true
 }
 
 // noteDrawn keeps the launch of the line whose handle took the role's arm.
@@ -545,8 +553,18 @@ type driveLaunch struct {
 func (l *driveLaunch) Start(ctx context.Context, spec leadunit.Spec) (leadunit.State, error) {
 	st, err := l.Launch.Start(ctx, spec)
 	var r *client.Refusal
-	if errors.As(err, &r) && spec.Unit == l.Holder() && isCode(r.Code) {
-		l.d.noteRefusal(spec.Unit, r.Code)
+	if errors.As(err, &r) && spec.Unit == l.Holder() {
+		switch r.Code {
+		case brokerwire.CodePtraceScope:
+			l.d.noteRefusal(spec.Unit, codePtraceScope)
+		case brokerwire.CodeHolderRefused:
+			reason := wire.PreflightRefused
+			if code := wire.PreflightCode(r.Detail); code != wire.PreflightRefused {
+				reason += "-" + code
+			}
+			l.d.noteRefusal(spec.Unit, reason)
+			return st, leadlifecycle.ErrHolderPreflight
+		}
 	}
 	return st, err
 }
@@ -608,7 +626,8 @@ func (d *managedDrive) launchHandle(c *client.Client, line []byte) (*client.Laun
 	if err != nil {
 		return nil, err
 	}
-	if !d.takeArm(rec.Role) {
+	start, armed := d.takeArm(rec)
+	if !armed {
 		return c.Launch(line)
 	}
 	d.noteDrawn(rec.Role, drawnLaunch{launch: assignment.LaunchID{Epoch: rec.RoleEpoch, Intent: rec.LaunchIntent}, holder: rec.Unit.Name})
@@ -619,7 +638,7 @@ func (d *managedDrive) launchHandle(c *client.Client, line []byte) (*client.Laun
 	var hs brokerwire.HolderSecret
 	copy(hs[:], s)
 	clear(s)
-	return c.LaunchWithSecret(line, hs)
+	return c.LaunchWithSecret(line, hs, start.definition)
 }
 
 // driveRun is one drive's state.
@@ -632,6 +651,8 @@ type driveRun struct {
 	dial   holderDialer
 	res    DriveResult
 	judged bool
+	// A final refusal from this launch's private carrier, pending close proof.
+	preflightRefusal string
 	// writes counts the writes begun on the status call's connection.
 	writes *atomic.Int64
 }
@@ -762,7 +783,16 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks, adm *deskco
 		bindAttempted = true
 		return nil
 	}
-	d.arm(r.role.String())
+	approval, err := definition.Encode(g.Start.Definition.SHA256, g.ApprovedCard)
+	if err != nil {
+		r.end(resultNotDone, codeDriveLaunchRefused)
+		return false
+	}
+	if _, err := definition.Verify(approval, g.Decision.CardSHA256); err != nil {
+		r.end(resultNotDone, codeDriveLaunchRefused)
+		return false
+	}
+	d.arm(r.role.String(), armedStart{cardSHA256: g.Decision.CardSHA256, definition: approval})
 	e, err = d.life.StartBound(ctx, leadlifecycle.BoundStart{
 		Role: r.role, RequestID: id, Decision: decision,
 		Holder: holder, CheckBind: checkBind, BeforeBind: beforeBind, AfterBind: after,
@@ -841,6 +871,9 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks, adm *deskco
 			return false
 		}
 	case errors.Is(err, leadlifecycle.ErrLaunchUncertain):
+		if errors.Is(err, leadlifecycle.ErrHolderPreflight) && wasDrawn && r.launch == drawn.launch && r.holder == drawn.holder {
+			r.preflightRefusal = refusal
+		}
 		r.end(resultUncertain, codeDriveLaunchUncertain)
 	case errors.Is(err, homeclient.ErrBindDeadline):
 		r.end(resultNotDone, string(leadregistry.OutcomeReasonLaunchChanged))
@@ -1120,12 +1153,19 @@ func (r *driveRun) closeAfter(ctx context.Context) {
 		r.logf("the last start status read was %s", r.res.LastPhase)
 	}
 	if r.launch.Intent != "" {
-		res, err := d.closer.closeNow(ctx, r.role, r.launch, leadlifecycle.RetireWhenClosed, r.res.Reason)
+		why := r.res.Reason
+		if r.preflightRefusal != "" {
+			why = r.preflightRefusal
+		}
+		res, err := d.closer.closeNow(ctx, r.role, r.launch, leadlifecycle.RetireWhenClosed, why)
 		if err != nil || res.Uncertain || res.StillOpen || !res.Closed() {
 			if res.StillOpen {
 				r.logf("still-open")
 			}
 			r.res.Result = resultUncertain
+		} else if r.preflightRefusal != "" && res.Stopped && res.Holder.Consumed && res.Holder.Sent &&
+			res.Workload.Consumed && !res.Workload.Sent {
+			r.res.Result, r.res.Reason = resultNotDone, r.preflightRefusal
 		}
 	}
 	if r.holder != "" {

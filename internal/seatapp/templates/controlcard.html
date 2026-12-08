@@ -25,6 +25,7 @@
 <dt>Definition</dt><dd>revision {{text .DefinitionRevision maxControl}} · sha256 <span class="mono">{{digestShort .DefinitionSHA256}}</span></dd>
 <dt>Provider</dt><dd>{{text .Provider maxControl}} · build {{text .Build maxControl}} · permission mode {{text .PermissionMode maxControl}} (class {{text .Class maxControl}})<br>remote control {{if .RemoteControlOff}}off{{else}}ON{{end}} · workspace hooks {{if .WorkspaceHooksOff}}off{{else}}ON{{end}} · hook settings {{if .HookSettingsReadOnly}}read-only{{else}}WRITABLE{{end}}</dd>
 <dt>Sandbox</dt><dd>profile {{text .Sandbox maxControl}} rev {{text .SandboxRevision maxControl}} · egress {{text .Egress maxControl}} rev {{text .EgressRevision maxControl}}</dd>
+<dt>Skills</dt><dd>{{if .SkillsPinned}}{{range .Skills}}Skill {{text .Name maxControl}}: <span class="mono">{{headDigits .SHA256 12}}</span><br>{{else}}no packs<br>{{end}}{{if .SkillsMore}}+{{num .SkillsMore}} more<br>{{end}}Instruction file: <span class="mono">{{headDigits .InstructionSHA256 12}}</span>{{else}}not pinned{{end}}</dd>
 <dt>Workspace</dt><dd>{{text .Workspace maxControl}}</dd>
 <dt>Budget</dt><dd>{{text .Budget maxControl}}</dd>
 <dt>Profile</dt><dd class="mono">{{digestShort .ProfileDigest}}</dd>

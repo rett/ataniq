@@ -159,7 +159,7 @@ func TestSeatLoginMakesASession(t *testing.T) {
 	}
 
 	w = r.postWith("/api/login", assertionBody(), lc)
-	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"next":"`+afterLogin+`"}` {
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"next":"/cards/"}` {
 		t.Fatalf("login: %d %s", w.Code, w.Body)
 	}
 	if got := r.daemon.logins; len(got) != 1 || got[0].ChallengeID != "0000000000000001" ||
@@ -549,6 +549,7 @@ func TestSeatLoginPage(t *testing.T) {
 		"/api/login-challenge", "/api/login", "allowCredentials", `userVerification: "required"`, "timeout: 120000",
 		`credentials: "same-origin"`, `referrerPolicy: "strict-origin"`, `referrer: ""`, "rpId: root.dataset.rpId",
 		"credential_id", "client_data_json", "authenticator_data", "signature",
+		`out.next !== "/cards/" && out.next !== "/control/"`,
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("the script lacks %q", want)

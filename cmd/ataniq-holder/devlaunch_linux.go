@@ -160,6 +160,7 @@ type devEventLog interface {
 // wait, starts nothing, touches no socket and writes no frame: the sequence
 // writes the one frame after a nil.
 type devRelease struct {
+	capture  startRefusal
 	rec      launchrec.Verified
 	act      activation.Verified
 	hostRoot string
@@ -184,7 +185,7 @@ func devManagedRelease(rc releaseContext) sandboxstart.Releaser {
 	if load == nil {
 		load = activation.Load
 	}
-	return &devRelease{rec: rc.Record, act: rc.Activation, hostRoot: rc.HostRoot, load: load, log: rc.Log,
+	return &devRelease{capture: rc.capture, rec: rc.Record, act: rc.Activation, hostRoot: rc.HostRoot, load: load, log: rc.Log,
 		judged: rc.JudgedServed, recheck: devJudgedRecheck}
 }
 
@@ -243,6 +244,7 @@ func (d *devRelease) Release(ctx context.Context, req sandboxstart.ReleaseReques
 	}) != nil {
 		return devRefused("the event line cannot be written")
 	}
+	d.capture.stop()
 	return nil
 }
 

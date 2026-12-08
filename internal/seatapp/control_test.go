@@ -477,3 +477,32 @@ func TestControlCardPageProblems(t *testing.T) {
 		}
 	}
 }
+
+func TestSkillBindingSeat(t *testing.T) {
+	r, f, session := controlRig(t, openWindowState())
+	c := startCard()
+	f.cards[ctlStartID] = c
+	page := r.body(t, "/cards/"+ctlStartID, session)
+	wantAll(t, "unpinned", page, "<dt>Skills</dt><dd>not pinned")
+	c.Start.SkillsPinned = true
+	c.Start.InstructionSHA256 = strings.Repeat("a", 64)
+	c.Start.Skills = []ControlSkillPack{{Name: "sample", SHA256: strings.Repeat("b", 64)}}
+	f.cards[ctlStartID] = c
+	page = r.body(t, "/cards/"+ctlStartID, session)
+	wantAll(t, "pins", page, "Skill sample:", "bbbbbbbbbbbb", "Instruction file:", "aaaaaaaaaaaa")
+	if !c.Whole() {
+		t.Fatal("complete skills list withheld")
+	}
+	c.Start.SkillsMore = 1
+	f.cards[ctlStartID] = c
+	page = r.body(t, "/cards/"+ctlStartID, session)
+	wantAll(t, "bounded", page, "+1 more", "Approve is not offered")
+	if c.Whole() {
+		t.Fatal("omitted skills permitted approval")
+	}
+	body := `{"card":"` + ctlStartID + `","action":"approve","signed_off":[],"reason":""}`
+	wantFailure(t, "approval of omitted skills", r.tap(body, session), 409, "not_allowed", sayNotAllowed+reasonControlCut+".")
+	if calls, _ := r.daemon.decideCounts(); calls != 0 {
+		t.Fatal("seat requested an approval challenge")
+	}
+}

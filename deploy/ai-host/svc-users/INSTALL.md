@@ -129,9 +129,9 @@ Do each as root, from your installed copy, with the names file of the host.
    above each file it writes; it installs each into the trust root, checks its
    hash there, and writes the digest file with the exact text of `MANIFEST`.
 3. **The daemon's state.** As the daemon account, run the installed daemon's
-   `init --state-dir` with the daemon's state folder of the names file, then its
-   `identity export --state-dir` with the same folder. The first 16 hex digits
-   of the authority it prints are the instance, `INST16`.
+   `init --managed --state-dir` with the daemon's state folder from the names
+   file, then its `identity export --state-dir` with the same folder. The first
+   16 hex digits of the authority it prints are the instance, `INST16`.
 4. **Instance.** `install.sh --run --names FILE --phase instance --instance INST16`
    and `--confirm`. It checks that the accounts and groups of phase base are
    there, then writes the instance's `tmpfiles.d` file and its run folders, the

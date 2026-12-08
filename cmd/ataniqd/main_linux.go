@@ -34,6 +34,7 @@ const projectHomeUsage = "ataniqd project-home --state-dir DIR --home self|AUTHO
 
 const baseUsage = `usage: ataniqd run [--state-dir DIR] [--runtime-dir DIR]
        ataniqd run --managed CONFIG
+       ataniqd init --managed [--state-dir DIR] [--label TEXT]
        ataniqd init [--state-dir DIR] [--label TEXT | --restored [--leave-old-journal]]
        ` + projectHomeUsage + `
        ` + identityUsage + `
@@ -50,7 +51,8 @@ The release build refuses run --managed CONFIG with managed-not-ready (exit
 composes it on the scratch machine only. Other run flags or an invalid CONFIG
 are refused at exit 2.
 
-  init     initialize the state root and bind its registry to this instance
+  init     initialize the state root and its instance identity
+           --managed          leave journal creation to the first managed start
            --label TEXT       optional display label on first initialization
            --restored         give a restored key a new store incarnation
            --leave-old-journal  acknowledge the old journal will be unusable

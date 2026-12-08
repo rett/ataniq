@@ -325,7 +325,7 @@ type startReply struct {
 }
 
 func (rg *rig) pendingStart(line string) <-chan startReply {
-	req := &brokerwire.StartHolderRequest{Seq: rg.next(), Line: line, HolderSecret: rigSecret}
+	req := &brokerwire.StartHolderRequest{Seq: rg.next(), Line: line, HolderSecret: rigSecret, Definition: rigDefinition()}
 	done := make(chan startReply, 1)
 	go func() {
 		ok, ref, err := rg.callErr(brokerwire.KindStartHolder, req)
@@ -369,16 +369,40 @@ func init() {
 		}
 	})
 
+	addCase("policy", "HolderPreflightRefusal", func(t *testing.T) {
+		for _, lost := range []bool{false, true} {
+			for _, code := range []string{"skills-digest", holderwire.PreflightRefused} {
+				rg := newRig(t)
+				packet := holderwire.PreflightPacket(code)
+				if code == holderwire.PreflightRefused {
+					packet[2] = 255 // a newer holder's code
+				}
+				rg.setPlay(holderPlay{send: packet[:], hangUp: true})
+				line, rec := testRecord(t, recOpts{act: rg.actSpec})
+				if lost {
+					rg.fake.LoseNextStartReply(rec.Unit.Name)
+				}
+				ok, ref := rg.startHolder(line)
+				rg.mustRefuse(ok, ref, brokerwire.CodeHolderRefused)
+				if ref.Detail != code || len(rg.holder(0).wait(t)) != 0 {
+					t.Fatalf("refusal %+v or an unexpected handoff", ref)
+				}
+			}
+		}
+	})
+
 	addCase("policy", "NoReadyNoSecret", func(t *testing.T) {
 		lowerReadyWait(t, 100*time.Millisecond)
 		for what, p := range map[string]holderPlay{
-			"a 1-byte ready":            {send: []byte{launchhandoff.Version}},
-			"a 3-byte ready":            {send: []byte{launchhandoff.Version, launchhandoff.CodeReady, 0}},
-			"a ready of version 2":      {send: []byte{2, launchhandoff.CodeReady}},
-			"a ready of another code":   {send: []byte{launchhandoff.Version, 2}},
-			"a ready with a descriptor": {send: []byte{launchhandoff.Version, launchhandoff.CodeReady}, right: true},
-			"nothing":                   playSilent,
-			"its end closed":            {hangUp: true},
+			"a 1-byte ready":              {send: []byte{launchhandoff.Version}},
+			"a 3-byte ready":              {send: []byte{launchhandoff.Version, launchhandoff.CodeReady, 0}},
+			"a ready of version 2":        {send: []byte{2, launchhandoff.CodeReady}},
+			"a ready of another code":     {send: []byte{launchhandoff.Version, 2}},
+			"a refusal with a descriptor": {send: []byte{1, 2, 13}, right: true},
+			"a truncated refusal":         {send: []byte{1, 2, 13, 0}},
+			"a ready with a descriptor":   {send: []byte{launchhandoff.Version, launchhandoff.CodeReady}, right: true},
+			"nothing":                     playSilent,
+			"its end closed":              {hangUp: true},
 		} {
 			rg := newRig(t)
 			rg.setPlay(p)
@@ -517,7 +541,7 @@ func init() {
 			}
 			return ok, ref
 		}
-		ok, ref := do(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: rg.next(), Line: line, HolderSecret: rigSecret})
+		ok, ref := do(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{Seq: rg.next(), Line: line, HolderSecret: rigSecret, Definition: rigDefinition()})
 		hst := rg.mustOK(ok, ref).State
 		rg.mustOK(do(brokerwire.KindStartWorkload, &brokerwire.StartRequest{Seq: rg.next(), Line: line}))
 		_, ref = do(brokerwire.KindRetire, &brokerwire.StartRequest{Seq: rg.next(), Line: line})
@@ -582,7 +606,7 @@ func init() {
 			noSecret(t, what+": the detail", []byte(ref.Detail))
 		}
 		good := func(t *testing.T, line string) []byte {
-			b, err := frame.Marshal(&brokerwire.StartHolderRequest{Seq: 1, Line: line, HolderSecret: rigSecret}, frame.MaxFrame)
+			b, err := frame.Marshal(&brokerwire.StartHolderRequest{Seq: 1, Line: line, HolderSecret: rigSecret, Definition: rigDefinition()}, frame.MaxFrame)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -591,7 +615,7 @@ func init() {
 		t.Run("malformed body", func(t *testing.T) {
 			rg := newRig(t)
 			line, _ := testRecord(t, recOpts{})
-			b, _ := frame.Marshal(map[string]any{"seq": "1", "line": line, "holder_secret": rigSecret, "zzz": "1"}, frame.MaxFrame)
+			b, _ := frame.Marshal(map[string]any{"seq": "1", "line": line, "holder_secret": rigSecret, "definition": rigDefinition(), "zzz": "1"}, frame.MaxFrame)
 			check(t, rg, "an unknown member", b, brokerwire.CodeMalformed)
 			check(t, rg, "trailing bytes", append(good(t, line), ' '), brokerwire.CodeMalformed)
 		})

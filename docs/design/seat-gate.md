@@ -1324,8 +1324,8 @@ project page (a round, the summary, a change, the discard step, the finished
 brief), the plan page and both lead chat pages. It is `<nav aria-label="Main">` in the page's
 header, a list of plain links and nothing else (no button, no form, no
 script): "Cards" (`/cards/`) and, while new projects are offered,
-"Projects" (`/projects/`). A connected gate offering `chat` adds "Leads"
-(`/leads/`) after those links, using only the negotiated hello. The current section carries
+"Projects" (`/projects/`). With `--gate`, `chat` adds "Leads"
+(`/leads/`), and `control` adds "Desk" (`/control/`). The current section carries
 `aria-current="page"`, exactly one on the page: "Cards" on the card list, a
 Card page and a path page, "Projects" on the project pages and the plan
 page, and "Leads" on the directory and conversation. A "Skip to content" link comes first in
@@ -1339,13 +1339,23 @@ logout control: the logout button stays on the pages that had it, and the plan
 page keeps no script, no form and no button, its two links and the
 navigation's.
 
-"Projects" is shown on the condition of the card list's "New projects" part.
+With `--gate`, the last completed hello supplies all three optional
+links, including "Projects" for `genesis`. A disconnect preserves those
+offers until the next hello replaces them. Before the first hello, the seat
+shows the Desk link alone beside Cards. Login also follows the control offer.
+It checks again after 200 milliseconds if the offer is unknown and opens
+Desk if the first hello is still pending. Desk and its banner require a live
+offer. A gate offering control can omit `read`, so a failed authenticated
+card-list read keeps the navigation. The Leads pages also keep these links
+when the phone reaches its read limit for Leads.
+
+On other ports "Projects" follows the card list's "New projects" part.
 The card list shows it when its `list` call says the interview is offered; a
 project page is made only when it is, so it always shows it; a Card page and a
 path page ask the daemon nothing of the interview and show it by the card
 list's last answer, which the seat keeps in memory (a restart forgets it, and
 ends every session with it). So no page makes a call of the gate for the
-navigation. A public page (the status page, pairing, login) and a problem page
+navigation. A public page (the status page, pairing, login) and other problem pages
 have no navigation, no skip link and no `aria-current`: they are made without
 a session, or without knowing of one, and every problem page links back to the cards. A retryable GET
 (busy, unreachable, a card or a conversation changed during the read, or

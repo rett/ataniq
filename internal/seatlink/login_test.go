@@ -308,6 +308,40 @@ func loginJSON(as webauthntest.Assertion) string {
 	return string(body)
 }
 
+// The managed control gate offers login and control but cannot list cards.
+// Even its error response to the authenticated list keeps a way to the Desk.
+func TestControlGateLoginAndCards(t *testing.T) {
+	desk := newFakeDesk("")
+	link, client := pipeLink(t, newIdentity(t, "seat"), []string{CapPair, CapLogin, CapControl}, desk.handle)
+	desk.instance = link.pin
+	phone, err := webauthntest.New(seatRPID, seatOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desk.pair(t, phone)
+	h, err := seatapp.New(seatapp.Config{Origin: seatOrigin, RPID: seatRPID, Daemon: link, GateOffers: link.GateOffers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newBrowser(h)
+	if w := b.loginWith(t, phone); w.Code != 200 || said(t, w)["next"] != "/control/" {
+		t.Fatalf("login: %d %s", w.Code, w.Body)
+	}
+	checkCards := func(wantMessage string) {
+		t.Helper()
+		w := b.do("GET", "/cards/", "")
+		if w.Code != 503 || !strings.Contains(w.Body.String(), wantMessage) ||
+			!strings.Contains(w.Body.String(), `id="nav-control" href="/control/"`) || strings.Contains(w.Body.String(), `id="control-banner"`) {
+			t.Fatalf("card list: %d %s", w.Code, w.Body)
+		}
+	}
+	checkCards("Cards are not offered")
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	checkCards("The desk cannot be reached")
+}
+
 // TestSeatLinkLoginWithASoftwareAuthenticator: the whole login, from the
 // seat app through the link and the gate to a desk that verifies with the
 // daemon's verifier, with a software authenticator in the phone's place.

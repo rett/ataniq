@@ -628,3 +628,11 @@ func TestControlCardIsBuiltOnlyFromWhatItChecks(t *testing.T) {
 		t.Errorf("an approved card: %+v", c)
 	}
 }
+
+func TestSkillBindingView(t *testing.T) {
+	c := controlcard.Card{Start: &controlcard.Start{Skills: &controlcard.Skills{InstructionSHA256: strings.Repeat("a", 64), Packs: []controlcard.SkillPack{{Name: "sample", SHA256: strings.Repeat("b", 64)}}, More: 2}}}
+	v := viewOfControl(c, "", time.Time{}, "pending")
+	if !v.Start.SkillsPinned || v.Start.SkillsMore != 2 || v.Start.InstructionSHA256 != strings.Repeat("a", 64) || len(v.Start.Skills) != 1 || v.Start.Skills[0].Name != "sample" || v.Start.Skills[0].SHA256 != strings.Repeat("b", 64) {
+		t.Fatalf("view: %+v", v.Start)
+	}
+}

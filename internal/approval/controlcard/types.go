@@ -271,6 +271,20 @@ type Sandbox struct {
 	EgressRevision string `json:"egress_revision"`
 }
 
+// Skills holds the bounded display of the pins in the managed inputs file.
+// Definition.SHA256 binds the complete list, including any omitted rows.
+type Skills struct {
+	InstructionSHA256 string      `json:"instruction_sha256"`
+	Packs             []SkillPack `json:"packs"`
+	More              int         `json:"more"`
+}
+type SkillPack struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+}
+
+const MaxSkillRows = 16
+
 // Start is the start block: one lead to start, under the open window.
 type Start struct {
 	// WindowOpened and WindowEpoch name the window the start is under.
@@ -288,6 +302,7 @@ type Start struct {
 	Sandbox    Sandbox    `json:"sandbox"`
 	Workspace  string     `json:"workspace"`
 	Budget     string     `json:"budget"`
+	Skills     *Skills    `json:"skills,omitempty"`
 }
 
 // Unlock is the unlock block: why the desk is locked.

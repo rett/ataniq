@@ -242,7 +242,13 @@ type ControlStartCard struct {
 	// The sandbox profile and the egress policy with their revisions.
 	Sandbox, SandboxRevision, Egress, EgressRevision string
 	Workspace, Budget                                string
+	SkillsPinned                                     bool
+	InstructionSHA256                                string
+	Skills                                           []ControlSkillPack
+	SkillsMore                                       int
 }
+
+type ControlSkillPack struct{ Name, SHA256 string }
 
 // ControlUnlockCard is the unlock block.
 type ControlUnlockCard struct {
@@ -273,7 +279,10 @@ func (c ControlCard) strs() []string {
 	if s := c.Start; s != nil {
 		out = append(out, s.Project, s.Role, s.Authority, s.Supersedes, s.Outcome, s.Generation, s.BindingID, s.ProfileDigest,
 			s.DefinitionRevision, s.DefinitionSHA256, s.Provider, s.Build, s.PermissionMode, s.Class,
-			s.Sandbox, s.SandboxRevision, s.Egress, s.EgressRevision, s.Workspace, s.Budget)
+			s.Sandbox, s.SandboxRevision, s.Egress, s.EgressRevision, s.Workspace, s.Budget, s.InstructionSHA256)
+		for _, p := range s.Skills {
+			out = append(out, p.Name, p.SHA256)
+		}
 	}
 	if u := c.Unlock; u != nil {
 		out = append(out, u.LockedBy)
@@ -286,7 +295,7 @@ func (c ControlCard) strs() []string {
 // and the port cut nothing. Approve is not offered for a card that is not
 // whole, since the owner would sign what the phone did not show.
 func (c ControlCard) Whole() bool {
-	if c.Cut {
+	if c.Cut || (c.Start != nil && (c.Start.SkillsMore != 0 || len(c.Start.Skills) > maxControlRows)) {
 		return false
 	}
 	for _, s := range c.strs() {

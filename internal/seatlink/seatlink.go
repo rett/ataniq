@@ -231,6 +231,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -323,6 +324,16 @@ type Daemon struct {
 	w       *watcher
 	wclosed bool
 	wt      watchTimes
+}
+
+// GateOffers reads the client's last completed hello for page navigation.
+// A disconnect preserves its capabilities. A new hello replaces them all.
+func (d *Daemon) GateOffers() seatapp.GateOffers {
+	caps := d.c.Caps()
+	return seatapp.GateOffers{
+		Known: caps != nil, Control: slices.Contains(caps, CapControl),
+		Projects: slices.Contains(caps, CapGenesis), Leads: slices.Contains(caps, CapChat),
+	}
 }
 
 // The link keeps room for the decision of each challenge it draws, so it

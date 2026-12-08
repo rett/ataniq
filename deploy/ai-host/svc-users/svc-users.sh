@@ -177,7 +177,7 @@ KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as
 36|finding|BrokerSocketMode|the broker socket of the launcher is not a socket of root with group ataniq-launch and mode 0660. Check its folder and the unit ataniq-launcher.socket, and have the system manager make the socket again.
 37|finding|AdminSocketMode|the root admin socket is not a socket of root:root with mode 0600. Check its unit, and have the system manager make the socket again.
 38|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with group ataniq-desk and mode 0660, or a drop-in folder or a shadowing copy of ataniqd-desk.socket or ataniq-launcher.socket stands in a unit path, or the unit ataniqd-desk.socket is missing or does not set ListenStream to the desk path, SocketUser to root, SocketGroup to ataniq-desk, SocketMode to 0660 and FileDescriptorName to ataniq-desk. Fix the unit as root, and have the system manager make the socket again.
-39|finding|LaunchFolderNotRootOwned|a launch folder is not as the launcher makes it: the folder is root:root 0755, launch.record and peer are root-owned 0440 with a holder group, ctl belongs to a holder with group ataniqd and mode 2750, and the hook folder belongs to a holder with its workload group and mode 2750. Nothing of a launch is the holder to replace: stop the launch, and have root retire its folders.
+39|finding|LaunchFolderNotRootOwned|a launch folder is not as the launcher makes it: the folder is root:root 0755, launch.record, start.definition and peer are regular files, root-owned 0440 with a holder group, ctl belongs to a holder with group ataniqd and mode 2750, state belongs to a holder with its own group and mode 0700, and the hook folder belongs to a holder with its workload group and mode 2750. Nothing of a launch is the holder to replace: stop the launch, and have root retire its folders.
 40|finding|UnexpectedLaunchEntry|an entry under holder or hook, or in a launch folder, is none the launcher makes. Look at it as root, and remove it.
 41|finding|M2UnitFileOnDisk|a unit file, or a drop-in folder, named ataniq-m2-... stands in a system unit search path (or among the transient units, and is not one the launcher made). The launcher starts these names only as transient units it makes itself, so a file on disk gives another way to start one. Read it as root, and remove it.
 42|finding|M2PrefixDropIn|a prefix drop-in folder (ataniq-.service.d, or ataniq-...-.service.d such as ataniq-m2-.service.d) stands in a unit search path. It would add settings to every unit whose name starts so. Read it as root, and remove it.
@@ -1114,7 +1114,7 @@ judge_paths() {
       }
       endsection()
       # The launch folders, section 3.5.
-      section("each launch folder is root\047s, its record and peer files are root\047s and group-readable by a holder, and its sockets\047 folders are the holder\047s")
+      section("each launch folder is root\047s, its record, definition and peer files are root\047s and group-readable by a holder, and its socket and state folders are the holder\047s")
       if (instok) {
         hp = rd "/holder/"
         kp = rd "/hook/"
@@ -1133,7 +1133,7 @@ judge_paths() {
               n = substr(rest, index(rest, "/") + 1)
               if (index(n, "/") > 0) continue
               if (!stem(substr(rest, 1, index(rest, "/") - 1))) continue
-              if (n == "launch.record" || n == "peer") {
+              if (n == "launch.record" || n == "start.definition" || n == "peer") {
                 q = exact(p, "f", 0, "", "0440")
                 if (q == "" && !(sg[p] in holdergid)) q = "has the group " who(sg[p]) ", which is not a holder\047s group"
                 if (q != "") finding("LaunchFolderNotRootOwned", p " " q)
@@ -1142,7 +1142,13 @@ judge_paths() {
                 q = exact(p, "d", "", dgid, "2750")
                 if (q == "" && !(su[p] in holderuid)) q = "is owned by uid " su[p] ", which is not a holder account"
                 if (q != "") finding("LaunchFolderNotRootOwned", p " " q)
-              } else finding("UnexpectedLaunchEntry", p " is not a file of a launch folder (launch.record, peer, ctl)")
+              } else if (n == "state") {
+                hn = (su[p] in holderuid) ? holderuid[su[p]] : ""
+                if (hn == "") q = "is owned by uid " su[p] ", which is not a holder account"
+                else if (!(hn in ggid)) q = "belongs to " hn ", whose group does not exist"
+                else q = exact(p, "d", "", ggid[hn], "0700")
+                if (q != "") finding("LaunchFolderNotRootOwned", p " " q)
+              } else finding("UnexpectedLaunchEntry", p " is not an entry of a launch folder (launch.record, start.definition, peer, ctl, state)")
             }
           } else if (index(p, kp) == 1) {
             rest = substr(p, length(kp) + 1)
