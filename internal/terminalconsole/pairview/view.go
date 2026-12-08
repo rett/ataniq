@@ -149,7 +149,7 @@ const (
 // Action is what Update returns.
 type Action struct{ Kind Kind }
 
-// The view's own words. Only a coded owner recovery uses the backend's
+// The view's own words. Only a coded refusal uses the backend's
 // fixed guidance, cleaned before display.
 const (
 	title            = "PAIR A PHONE"
@@ -194,7 +194,8 @@ const (
 	scConfirm                       // the second question
 	scConfirming                    // PairConfirm is out
 	scCheckingConfirm               // reading fresh status after a failed confirmation
-	scRecovery                      // the daemon refused confirmation with recovery guidance
+	scUnknown                       // the confirm reply was lost and the pairing is now closed
+	scRecovery                      // a refused start or confirmation needs the owner's attention
 	scRejecting                     // PairReject is out
 	scPaired                        // done
 	scExpired                       // the code ran out
@@ -478,7 +479,13 @@ func (m *Model) onStarted(v startedMsg) tea.Cmd {
 	}
 	m.awaitStart = 0
 	if v.err != nil {
-		m.screen, m.note = scFailed, errStart
+		switch code, guidance := pairingRefusal(v.err); code {
+		case "seat-confirm-needed", "owner-recovery-needed":
+			m.end(scRecovery)
+			m.note = guidance
+		default:
+			m.screen, m.note = scFailed, errStart
+		}
 		return nil
 	}
 	rows, rowsMin, err := m.draw(v.offer.Code)
@@ -581,7 +588,11 @@ func (m *Model) onStatus(v statusMsg) tea.Cmd {
 		m.end(scExpired)
 		return nil
 	case None:
-		m.end(scGone)
+		if m.screen == scCheckingConfirm {
+			m.end(scUnknown)
+		} else {
+			m.end(scGone)
+		}
 		return nil
 	default:
 		m.note = errPoll
@@ -652,6 +663,21 @@ func (m *Model) setWords(in [WordCount]string, id, claim string) {
 	}
 }
 
+func pairingRefusal(err error) (code, guidance string) {
+	var refusal interface {
+		PairingRefusal() (code, guidance string)
+	}
+	if !errors.As(err, &refusal) {
+		return "", ""
+	}
+	code, guidance = refusal.PairingRefusal()
+	guidance = cleanText(guidance, 256)
+	if code == "seat-confirm-needed" && guidance == "" {
+		guidance = "A paired owner passkey must confirm."
+	}
+	return code, guidance
+}
+
 func (m *Model) onConfirmed(v confirmedMsg) tea.Cmd {
 	if v.gen != m.gen || v.seq != m.awaitConfirm || m.screen != scConfirming {
 		return nil
@@ -659,23 +685,17 @@ func (m *Model) onConfirmed(v confirmedMsg) tea.Cmd {
 	m.awaitConfirm = 0
 	m.gen++ // Discard status reads from before this confirmation.
 	if v.err != nil {
-		var refusal interface {
-			PairingRefusal() (code, guidance string)
-		}
-		if errors.As(v.err, &refusal) {
-			code, guidance := refusal.PairingRefusal()
-			switch code {
-			case "pairing-expired":
-				m.end(scExpired)
-				return nil
-			case "pairing-none":
-				m.end(scGone)
-				return nil
-			case "owner-recovery-needed":
-				m.end(scRecovery)
-				m.note = cleanText(guidance, 256)
-				return nil
-			}
+		switch code, guidance := pairingRefusal(v.err); code {
+		case "pairing-expired":
+			m.end(scExpired)
+			return nil
+		case "pairing-none":
+			m.end(scGone)
+			return nil
+		case "owner-recovery-needed":
+			m.end(scRecovery)
+			m.note = guidance
+			return nil
 		}
 		// The call may have succeeded. Read fresh status before offering
 		// any action, even if the connection must be made again.

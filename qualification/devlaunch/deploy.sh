@@ -50,8 +50,8 @@
 #  8. empties the stage, best effort;
 #  9. prints the commit, HOST, the nine hashes and what is now pinned.
 # The kit configures nothing of the seat (no unit file, account, origin, gate
-# entry, pin, decision-guard folder or TLS front) and checks a legacy rollback
-# with the installed daemon. Every start still needs the seat decision.
+# entry, pin, decision-guard folder or TLS front) and refuses a legacy daemon while
+# the gate holds keys.log or keys.enrolled. Every start still needs the seat decision.
 #
 # Exit status: 0 deployed and the smoke check passed; 1 something was
 # installed and a later step or the smoke check failed (smoke: DETAIL); 2
@@ -81,10 +81,7 @@ L_HOOK_EXE=ataniq-hook # hostlayout dev HookExe
 L_DESK_EXE=ataniq-desk # hostlayout dev DeskExe
 L_WITNESS_EXE=ataniq-witness-devlaunch # hostlayout dev WitnessExe
 L_DAEMON_UNIT=ataniq-dev-daemon.service # hostlayout dev DaemonUnit
-L_DAEMON_USER=ataniqd-dev # hostlayout dev DaemonUser
-L_MANAGED=/etc/ataniq-devlaunch/managed.json # hostlayout dev ManagedConfig
-K_DESK_SOCKET=ataniq-dev-desk.socket # kit
-K_ADMIN_SOCKET=ataniq-dev-admin.socket # kit
+K_DAEMON_STATE=/var/lib/ataniq-devlaunch-daemon # kit
 L_HOME_UNIT=ataniq-dev-home.service # hostlayout dev HomeUnit
 L_LAUNCHER_UNIT=ataniq-dev-launcher.service # hostlayout dev LauncherUnit
 L_START_WORDS='DEV LAUNCH MODE' # hostlayout dev StartLine
@@ -300,10 +297,10 @@ judge_preflight() {
 
 # judge_install RC HELPER-HASH HASHES REPLY: the install reply against the
 # helper's grammar; prints "ok written", "ok absent", the helper's refusal
-# and any restore failure (exit 2 of the helper) or "smoke: DETAIL". The
-# action of a unit line must follow from its state before: a unit that was
-# active was restarted, and one that was inactive or failed was left as it was
-# (not-active or not-installed); any other state before, and any other action, is a smoke
+# line (exit 2 of the helper) or "smoke: DETAIL". The action of a unit line
+# must follow from its state before: a unit that was active was restarted, and
+# one that was inactive or failed was left as it was (not-active or
+# not-installed); any other state before, and any other action, is a smoke
 # failure. A unit that was not running before the install must not be running,
 # starting, reloading or stopping after it: it may have been started on the
 # old executable between the helper's read and its renames.
@@ -316,7 +313,6 @@ judge_install() {
     }
     { n++; last = $0
       if (ref == "" && index($0, "refused: ") == 1) ref = $0
-      if (index($0, "failed: could not restore ") == 1) restore = $0
       if ($1 == "helper-sha256") { if (NF != 2 || $2 != hsha) err = err "; the helper is not the one of the preflight" }
       else if ($0 == "check: ok" || $0 == "install: ok") { }
       else if ($1 == "installed" && NF == 3 && ($2 in want)) { got[$2]++; if ($3 != want[$2]) err = err "; " $2 " was installed with another hash" }
@@ -333,11 +329,7 @@ judge_install() {
       else err = err "; an unexpected line: " $0
     }
     END {
-      if (rc == 2 && ref != "") {
-        print ref
-        if (restore != "") print restore
-        exit
-      }
+      if (rc == 2 && ref != "") { print ref; exit }
       if (rc != 0) err = err "; the helper exited " rc
       for (i = 1; i <= nn; i++) if (got[nm[i]] != 1) err = err "; not exactly one installed line for " nm[i]
       if (pd != 1) err = err "; not exactly one pin digests written"
@@ -502,9 +494,6 @@ self_test() {
   done
   _r="refused: unit-state $K_SEAT_UNIT the state query failed"
   st_case "$(judge_install 2 "$_s" "$_hs" "helper-sha256 $_s${NL}check: ok${NL}$_r")" "$_r" 'a unit-state refusal of the helper, printed as it is'
-  _r='refused: legacy-rollback installed daemon did not verify pristine enrollment'
-  _restore="failed: could not restore $K_DESK_SOCKET $K_ADMIN_SOCKET $L_DAEMON_UNIT"
-  st_case "$(judge_install 2 "$_s" "$_hs" "helper-sha256 $_s${NL}check: ok${NL}$_r${NL}$_restore")" "$_r${NL}$_restore" 'a rollback refusal with its restore failure'
 
   say "self-test: ok, $ST_N cases"
 }

@@ -732,7 +732,9 @@ the view until Esc closes it, Ctrl+C aside, which quits.
    pairing in a few lines and offers Enter to start. A pairing that is already
    waiting for its phone cannot show its code a second time, so the view says so
    and offers Enter for a new code, which ends the open one. A pairing whose
-   eight words are waiting for you is shown at once.
+   eight words are waiting for you is shown at once. If the daemon refuses a
+   start because enrollment is closed, the view tells you whether a paired
+   owner passkey must confirm or the gate requires owner recovery.
 2. Enter asks the daemon for a one-time code and draws a QR code that holds the
    app's address with `/pair/#` and the code (the code is in the fragment, so
    it is never in a proxy log), with the seconds the code has left. The code is
@@ -780,8 +782,10 @@ the view until Esc closes it, Ctrl+C aside, which quits.
    waits does not cancel the pairing on the daemon: the code ends by itself when
    it expires. A code that expired, or a pairing the daemon no longer holds, says
    so and offers Enter for a new code. If a confirmation reply is lost, the
-   console reads fresh status before offering another action. A confirmation
-   that needs owner recovery shows the daemon's fixed guidance. Only an
+   console reads fresh status. If no pairing is open, the outcome is unknown.
+   Check the paired passkeys on the seat control page or in the owner key list
+   before taking another action. A confirmation that needs owner recovery
+   shows the daemon's fixed guidance. Only an
    uncertain first credential write calls for restarting the daemon and
    trying the paired passkey at login.
 

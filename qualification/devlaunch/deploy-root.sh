@@ -56,14 +56,11 @@
 # the launcher's start line in its journal. It never installs a first waiver,
 # never changes another member of the waiver, never names the production pins
 # file, configures nothing of the seat (no unit file, account, origin, gate
-# entry, pin, decision-guard folder or TLS front). A legacy candidate requires
-# the installed daemon to verify pristine enrollment with its service and
-# activation sockets stopped. Only previously active units are restored. Every start still needs the
-# seat decision.
+# entry, pin, decision-guard folder or TLS front). A legacy candidate is refused if the
+# gate holds keys.log or keys.enrolled. Every start still needs the seat decision.
 #
 # The state of each of the four services is read before the first rename and
-# after the restarts. A legacy candidate also requires one read of each of the
-# two activation sockets before stopping active units. Each read uses one query (systemctl show of LoadState and
+# after the restarts. Each read uses one query (systemctl show of LoadState and
 # ActiveState) whose exit status and output are both judged: a query that
 # failed, was cut short or said anything outside the known states is never
 # taken for a unit that is not there. Before the renames, a failed or
@@ -86,12 +83,11 @@
 #   startline UNIT ok|missing|not-restarted
 #   install: ok
 #   refused: CODE DETAIL        exit 2, nothing was renamed into place
-#   failed: DETAIL              exit 1 after a rename. A restore failure after
-#                               a refusal or signal before any rename keeps exit 2.
+#   failed: DETAIL              exit 1 after a rename.
 # A signal exits 2 before the first rename and 1 from it on.
 # CODE is one of production-host, no-dev-config, no-dev-libdir, unsafe-dir,
 # unsafe-file, not-sudo, stage, manifest, build-info, waiver, unit-state, busy,
-# legacy-rollback, usage, self-test-as-root. POSIX sh only.
+# legacy-rollback, interrupted, usage, self-test-as-root. POSIX sh only.
 
 # shellcheck disable=SC2034  # deploy.sh carries the same names block; not every name is used in both
 export LC_ALL=C
@@ -116,10 +112,7 @@ L_HOOK_EXE=ataniq-hook # hostlayout dev HookExe
 L_DESK_EXE=ataniq-desk # hostlayout dev DeskExe
 L_WITNESS_EXE=ataniq-witness-devlaunch # hostlayout dev WitnessExe
 L_DAEMON_UNIT=ataniq-dev-daemon.service # hostlayout dev DaemonUnit
-L_DAEMON_USER=ataniqd-dev # hostlayout dev DaemonUser
-L_MANAGED=/etc/ataniq-devlaunch/managed.json # hostlayout dev ManagedConfig
-K_DESK_SOCKET=ataniq-dev-desk.socket # kit
-K_ADMIN_SOCKET=ataniq-dev-admin.socket # kit
+K_DAEMON_STATE=/var/lib/ataniq-devlaunch-daemon # kit
 L_HOME_UNIT=ataniq-dev-home.service # hostlayout dev HomeUnit
 L_LAUNCHER_UNIT=ataniq-dev-launcher.service # hostlayout dev LauncherUnit
 L_START_WORDS='DEV LAUNCH MODE' # hostlayout dev StartLine
@@ -161,27 +154,13 @@ STAGE_MAX=268435456 MANIFEST_MAX=4096 DIGESTS_MAX=65536 WAIVER_MAX=16384
 ME=deploy-root.sh
 MODE='' SELFTEST=0 ROOT='' STAGE='' UNITS_FILE='' JOURNAL_FILE='' OWNER='' STAGE_OWNER=''
 TMPS='' STDIR=''
-# The exit status of a signal: 2 until the first rename, 1 from it on.
-SIG_RC=2
-STOPPED_UNITS=''
+# The first temporary executable disappears at the first installation rename.
+first_copy=''
 # Which read of the units' states is under way, for the self-test's
 # query-failed-after: before the renames, or after the restarts.
 UNIT_PHASE=before
 
 say() { printf '%s\n' "$@"; }
-# Restore only the units that were active when the rollback check began.
-restore_units() {
-  [ -n "$STOPPED_UNITS" ] || return 0
-  if [ "$SELFTEST" = 1 ]; then
-    say "would start $STOPPED_UNITS"
-    if grep -qx start-failed "$UNITS_FILE"; then return 1; fi
-  else
-    # Fixed unit names separated by spaces, with pathname expansion disabled.
-    # shellcheck disable=SC2086
-    systemctl start $STOPPED_UNITS || return 1
-  fi
-  STOPPED_UNITS=''
-}
 # Invoked by the EXIT trap on success, refusal, failure and signal.
 # shellcheck disable=SC2329
 cleanup() {
@@ -189,14 +168,19 @@ cleanup() {
   TMPS=''
   [ -z "$STDIR" ] || rm -rf -- "$STDIR"
   STDIR=''
-  restore_units || say "failed: could not restore $STOPPED_UNITS"
 }
-trap cleanup EXIT
-trap 'exit "$SIG_RC"' HUP INT TERM
+# Invoked by the signal trap.
+# shellcheck disable=SC2329
+interrupted() {
+  if [ -z "$first_copy" ] || [ -e "$first_copy" ]; then refuse interrupted "before installation"; fi
+  failed "interrupted during installation"
+}
 # refuse CODE DETAIL: nothing was renamed; every temporary file goes.
 refuse() { say "refused: $*"; exit 2; }
 # failed DETAIL: something was renamed into place already.
 failed() { say "failed: $*"; exit 1; }
+trap cleanup EXIT
+trap 'interrupted' HUP INT TERM
 usage() { say "refused: usage $ME check|install, or $ME --self-test [--root DIR --stage DIR [--units FILE] [--journal FILE] check|install]"; exit 2; }
 # show PATH: the path as the host names it, without the self-test's root.
 show() { _s=${1#"$ROOT"}; printf '%s' "${_s:-/}"; }
@@ -545,52 +529,32 @@ set_builds_self() (
 # the command synopsis printed by enrollment-aware builds, including round 4.
 candidate_help() (
   if [ "$SELFTEST" = 1 ]; then
-    timeout 30 "$T_1" --help
+    timeout --kill-after=5 30 "$T_1" --help
   else
-    cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout 30 setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --no-new-privs -- "$T_1" --help
+    cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout --kill-after=5 30 setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --no-new-privs -- "$T_1" --help
   fi
 )
 
-check_rollback() (
-  if [ "$SELFTEST" = 1 ]; then
-    timeout 30 "$L_LIB/$L_DAEMON_EXE" check-legacy-rollback --managed "$ROOT$L_MANAGED"
-  else
-    uid=$(id -u "$L_DAEMON_USER") && gid=$(id -g "$L_DAEMON_USER") || exit 1
-    [ "$uid" -gt 0 ] && [ "$gid" -gt 0 ] || exit 1
-    cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout 30 setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs -- "$L_LIB/$L_DAEMON_EXE" check-legacy-rollback --managed "$L_MANAGED"
-  fi
-)
-
-stop_units() {
-  if [ "$SELFTEST" = 1 ]; then
-    say "would stop $STOPPED_UNITS"
-    ! grep -qx stop-failed "$UNITS_FILE"
-  else
-    systemctl stop "$@"
-  fi
-}
-
-legacy_preflight() {
-  # Keep socket activation from racing the check and the renames. Capture
-  # the full restore set before stopping any of it.
-  set --
-  for sock in "$K_DESK_SOCKET" "$K_ADMIN_SOCKET"; do
-    state=$(unit_state "$sock") || refuse unit-state "cannot query $sock"
-    case $state in
-      'loaded active') set -- "$@" "$sock" ;;
-      *' inactive' | *' failed') ;;
-      *) refuse unit-state "$sock is $state" ;;
-    esac
+# The scratch kit fixes state_dir in dev.names. Its ancestors are system
+# directories. Check them in order before looking into the daemon's state.
+check_legacy_gate() {
+  for dir in var var/lib "${K_DAEMON_STATE#/}"; do
+    marker_hit file "$dir" || return 0
+    if [ -L "$ROOT/$dir" ] || [ ! -d "$ROOT/$dir" ]; then
+      refuse legacy-rollback "cannot check the gate state folder"
+    fi
   done
-  if [ "$daemon_before" = 'loaded active' ]; then
-    [ "$#" = 2 ] || refuse unit-state "the active daemon requires both sockets"
-    set -- "$@" "$L_DAEMON_UNIT"
-  fi
-  STOPPED_UNITS="$*"
-  if [ "$#" -gt 0 ]; then
-    stop_units "$@" || refuse unit-state "cannot stop $STOPPED_UNITS"
-  fi
-  check_rollback </dev/null >/dev/null 9<&- || refuse legacy-rollback "installed daemon did not verify pristine enrollment"
+  marker_hit file "${K_DAEMON_STATE#/}/gate" || return 0
+  # The daemon owns the gate entry. find -P checks it and its immediate
+  # children without following links, including a dangling enrollment marker.
+  entry=$(cd "$ROOT$K_DAEMON_STATE" && find -P gate -maxdepth 1 \
+    \( -path gate ! -type d -o -name keys.log -o -name keys.enrolled \) -print -quit) ||
+    refuse legacy-rollback "cannot check the gate state folder"
+  case $entry in
+    '') ;;
+    gate) refuse legacy-rollback "cannot check the gate state folder" ;;
+    *) refuse legacy-rollback "the seat gate holds ${entry##*/}" ;;
+  esac
 }
 
 do_install() {
@@ -727,16 +691,7 @@ do_install() {
     if [ "$SELFTEST" = 0 ]; then chown root:root -- "$NEW_W" || refuse waiver "cannot set the owner of the new waiver"; fi
   fi
 
-  aware=0
-  help=$(mktemp "$L_LIB/.help.XXXXXX") || refuse stage "cannot capture the candidate usage"
-  addtmp "$help"
-  if (ulimit -f 128 && candidate_help) </dev/null > "$help" 2>/dev/null 9<&- &&
-     grep -Eq '^[[:space:]]*ataniqd check-legacy-rollback --managed CONFIG$' "$help"; then
-    aware=1
-  fi
-  rm -f -- "$help" || refuse stage "cannot remove the candidate usage"
-  # Record the settled service states before any stop or rename. For a legacy
-  # candidate the socket reads, stop and rollback check follow this snapshot.
+  # Record the settled service states before the renames.
   UNIT_PHASE=before
   for _u in $UNITS_ORDER; do
     _s=$(unit_state "$_u")
@@ -747,15 +702,19 @@ do_install() {
       'loaded active' | *' inactive' | *' failed') ;;
       *) refuse unit-state "$_u is $_s; deploy again when it has settled" ;;
     esac
-    if [ "$_u" = "$L_DAEMON_UNIT" ]; then daemon_before=$_s; fi
     eval "B_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')=\$_s"
   done
 
-  [ "$aware" = 1 ] || legacy_preflight
+  help=$(mktemp "$L_LIB/.help.XXXXXX") || refuse stage "cannot capture the candidate usage"
+  addtmp "$help"
+  if ! (ulimit -f 128 && candidate_help) </dev/null > "$help" 2>/dev/null 9<&- ||
+     ! grep -Eq '^[[:space:]]*ataniqd check-legacy-rollback --managed CONFIG$' "$help"; then
+    check_legacy_gate
+  fi
+  rm -f -- "$help" || refuse stage "cannot remove the candidate usage"
 
   # Renames, in order: same file system, so a running process keeps its inode.
-  # From here on something may be in place: a signal exits 1.
-  SIG_RC=1
+  first_copy=$T_1
   _i=0
   for _n in $EXES; do
     _i=$((_i + 1))
@@ -782,15 +741,6 @@ do_install() {
   LAUNCHER_DONE=0
   for _u in $UNITS_ORDER; do
     eval "_b=\$B_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')"
-    restored=0
-    if [ "$_u" = "$L_DAEMON_UNIT" ] && [ -n "$STOPPED_UNITS" ]; then
-      if ! restore_units; then
-        units=$STOPPED_UNITS
-        STOPPED_UNITS=''
-        failed "could not restore $units"
-      fi
-      restored=1
-    fi
     _act=not-active
     case $_b in
       'loaded active')
@@ -801,9 +751,7 @@ do_install() {
             T0=$(date +%s.%N) || failed "cannot read the clock"
             T0=${T0%???}
           fi
-          if [ "$restored" = 0 ]; then
-            systemctl try-restart "$_u" || failed "restart of $_u"
-          fi
+          systemctl try-restart "$_u" || failed "restart of $_u"
           _act=restarted
         fi
         [ "$_u" != "$L_LAUNCHER_UNIT" ] || LAUNCHER_DONE=1 ;;
@@ -1064,71 +1012,63 @@ self_test_all() {
     st_has "unit $K_SEAT_UNIT active active would-restart"; } || st_fail "an install: $OUT"
   st_ok 'an install passes, installs the dev witness without a unit line, and pins the digests (nine lines, the seat last) and the waiver (no seat)'
 
-  for trial in denied restore-failed stop-failed help-error help-timeout pristine install-restore-failed aware inactive; do
+  for trial in keys marker dangling gate-link pristine aware help-error help-timeout; do
     st_tree "$trial"
     base=$STDIR/$trial
-    installed=$base/root$L_LIB/$L_DAEMON_EXE
+    gate=$base/root$K_DAEMON_STATE/gate
+    mkdir -p "$gate"
     case $trial in
-      pristine | install-restore-failed | inactive) check_rc=0 ;;
-      *) check_rc=1 ;;
+      pristine) ;;
+      marker) : > "$gate/keys.enrolled" ;;
+      dangling) ln -s missing "$gate/keys.log" ;;
+      gate-link) mv "$gate" "$base/other"; ln -s "$base/other" "$gate" ;;
+      *) : > "$gate/keys.log" ;;
     esac
-    printf '#!/bin/sh\n[ "$*" = "check-legacy-rollback --managed %s" ] || exit 2\necho checked > "%s"\nexit %s\n' \
-      "$base/root$L_MANAGED" "$base/checked" "$check_rc" > "$installed"
-    chmod 0755 "$installed"
-    oldhash=$(sha256sum < "$installed")
     candidate=$base/stage/$L_DAEMON_EXE
     case $trial in
       aware) ;;
-      help-error | help-timeout)
-        # Both probes print the expected synopsis before they fail.
-        action='exit 1'
-        if [ "$trial" = help-timeout ]; then
-          action='exec sleep 60'
-          # Exercise the real timeout with a short deadline in this sample.
-          mkdir "$base/bin"
-          printf '#!/bin/sh\nshift\nexec "%s" 1 "$@"\n' "$(command -v timeout)" > "$base/bin/timeout"
-          chmod 0755 "$base/bin/timeout"
-        fi
-        sed "/--help/s/exit 0/$action/" "$candidate" > "$base/legacy" ;;
-      *) sed '/--help/d' "$candidate" > "$base/legacy" ;;
+      help-error) sed '/--help/s/exit 0/exit 1/' "$candidate" > "$base/candidate" ;;
+      help-timeout)
+        sed "/--help/s/exit 0/trap '' TERM; exec sleep 60/" "$candidate" > "$base/candidate"
+        # Shorten the real deadlines only for the expected probe invocation.
+        mkdir "$base/bin"
+        real_timeout=$(command -v timeout)
+        cat > "$base/bin/timeout" <<EOF
+#!/bin/sh
+[ "\$1 \$2" = "--kill-after=5 30" ] || exec "$real_timeout" "\$@"
+shift 2
+command "$real_timeout" --kill-after=1 1 "\$@"
+rc=\$?
+echo "\$rc" > "$base/timeout-status"
+exit "\$rc"
+EOF
+        chmod 0755 "$base/bin/timeout" ;;
+      *) sed '/--help/d' "$candidate" > "$base/candidate" ;;
     esac
     if [ "$trial" != aware ]; then
-      mv "$base/legacy" "$candidate"
+      mv "$base/candidate" "$candidate"
       st_manifest "$trial"
     fi
-    cp "$STDIR/units" "$base/units"
-    printf '%s loaded active\n' "$K_DESK_SOCKET" "$K_ADMIN_SOCKET" >> "$base/units"
+    st_old 3 > "$base/old"
+    cat "$base/old" > "$STDIR/$trial/root$L_WAIVER"
+    st_new "$trial" 4 > "$base/out"
+    PATH="$base/bin:$PATH" st_run "$trial" install
     case $trial in
-      inactive) : > "$base/units" ;;
-      restore-failed | install-restore-failed) say start-failed >> "$base/units" ;;
-      stop-failed) say stop-failed >> "$base/units" ;;
-    esac
-    PATH="$base/bin:$PATH" st_run "$trial" install "$base/units"
-    stopped="$K_DESK_SOCKET $K_ADMIN_SOCKET $L_DAEMON_UNIT"
-    case $trial in
-      denied | restore-failed | help-error | help-timeout)
-        { [ "$RC" = 2 ] && [ -f "$base/checked" ] && st_has "would stop $stopped" && st_has "would start $stopped" &&
-          st_has "refused: legacy-rollback installed daemon did not verify pristine enrollment" &&
-          [ "$(ls -A "$base/root$L_LIB")" = "$L_DAEMON_EXE" ] && [ "$(sha256sum < "$installed")" = "$oldhash" ] &&
-          [ ! -e "$base/root$L_DIGESTS" ]; } || st_fail "$trial rollback (exit $RC): $OUT"
-        if [ "$trial" = restore-failed ]; then
-          st_has "refused: legacy-rollback installed daemon did not verify pristine enrollment${NL}would start $stopped${NL}failed: could not restore $stopped" || st_fail "restore after refusal: $OUT"
+      pristine | aware)
+        { [ "$RC" = 0 ] && st_has 'install: ok' &&
+          [ "$(sha256sum < "$base/root$L_LIB/$L_DAEMON_EXE")" = "$(sha256sum < "$candidate")" ]; } ||
+          st_fail "$trial install (exit $RC): $OUT" ;;
+      *)
+        case $trial in
+          marker) detail='the seat gate holds keys.enrolled' ;;
+          gate-link) detail='cannot check the gate state folder' ;;
+          *) detail='the seat gate holds keys.log' ;;
+        esac
+        { [ "$RC" = 2 ] && st_has "refused: legacy-rollback $detail" && st_untouched "$trial"; } ||
+          st_fail "$trial rollback (exit $RC): $OUT"
+        if [ "$trial" = help-timeout ]; then
+          [ "$(cat "$base/timeout-status")" = 137 ] || st_fail "probe did not require KILL"
         fi ;;
-      stop-failed)
-        { [ "$RC" = 2 ] && [ ! -e "$base/checked" ] && st_has "refused: unit-state cannot stop $stopped" &&
-          st_has "would start $stopped" && [ "$(sha256sum < "$installed")" = "$oldhash" ] &&
-          [ ! -e "$base/root$L_DIGESTS" ]; } || st_fail "stop before check: $OUT" ;;
-      pristine)
-        { [ "$RC" = 0 ] && [ -f "$base/checked" ] && st_has "would stop $stopped" && st_has "would start $stopped" &&
-          [ "$(sha256sum < "$installed")" = "$(sha256sum < "$base/stage/$L_DAEMON_EXE")" ]; } || st_fail "pristine rollback: $OUT" ;;
-      install-restore-failed)
-        { [ "$RC" = 1 ] && st_has 'pin digests written' &&
-          [ "$(printf '%s\n' "$OUT" | grep -Fxc "would start $stopped")" = 1 ] &&
-          [ "$(printf '%s\n' "$OUT" | grep -Fxc "failed: could not restore $stopped")" = 1 ]; } || st_fail "restore after install: $OUT" ;;
-      aware)
-        { [ "$RC" = 0 ] && [ ! -e "$base/checked" ] && ! st_has "would stop $stopped"; } || st_fail "aware install: $OUT" ;;
-      inactive)
-        { [ "$RC" = 0 ] && [ -f "$base/checked" ] && ! printf '%s\n' "$OUT" | grep -Eq '^would (start|stop) '; } || st_fail "inactive rollback: $OUT" ;;
     esac
     st_ok "legacy rollback: $trial"
   done
