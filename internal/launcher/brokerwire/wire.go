@@ -181,6 +181,9 @@ const (
 	// is below 2 or cannot be read. At start-holder no name was consumed; at
 	// start-workload no start was sent.
 	CodePtraceScope = "ptrace-scope"
+	// CodeHolderRefused means the holder returned a preflight refusal on
+	// this start's carrier. Its unit was sent and still has to be closed.
+	CodeHolderRefused = "holder-refused"
 )
 
 // Codes returns the refusal codes, in the order of the list above.
@@ -194,7 +197,7 @@ func Codes() []string {
 		CodeOpenPredecessor, CodeParentNotLive, CodeNotNewest, CodeWorkloadSent, CodeHolderNotLive,
 		CodeGoFilePresent, CodeFolderExists, CodePtyLost, CodeRecordRollback, CodeNotConsumed, CodeNotSent,
 		CodeNotObserved, CodeInvocationChanged, CodeUnbound, CodeNotLoaded, CodeStillOpen, CodeUnavailable,
-		CodeStartLost, CodePartialSignal, CodePtraceScope,
+		CodeStartLost, CodePartialSignal, CodePtraceScope, CodeHolderRefused,
 	}
 }
 

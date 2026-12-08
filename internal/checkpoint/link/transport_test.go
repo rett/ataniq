@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ataniq/internal/assignment"
@@ -442,27 +443,39 @@ func TestCancelAfterCommit(t *testing.T) {
 }
 
 func TestReconnectAfterRestart(t *testing.T) {
-	f := newFixture(t, "witness")
-	e, r := f.listener(t)
-	stop := startPolling(t, f.s, r, memoryWitness{f.w})
-	f.enroll(t, f.w.Administration())
-	c, err := e.Connect(t.Context(), f.slot, f.home, f.session)
-	must(t, err)
-	stop()
-	read := make(chan error, 1)
-	go func() {
-		_, err := c.Read(t.Context(), cp.ReadRequest{Slot: f.slot, Challenge: cp.ID{3}, ReceiptID: cp.ID{1}})
-		read <- err
-	}()
-	restarted, err := NewServer(f.id, f.pin, r, f.slot)
-	must(t, err)
-	startPolling(t, restarted, r, memoryWitness{f.w})
-	select {
-	case err := <-read:
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t, "witness")
+		home := identity(t, "home")
+		e := endpointFor(t, home, f.id, f)
+		r := serveNetwork(t, "pipe", e.Serve)
+		r.ServerPin = home.Fingerprint()
+		stop := startPolling(t, f.s, r, memoryWitness{f.w})
+		f.enroll(t, f.w.Administration())
+		c, err := e.Connect(t.Context(), f.slot, f.home, f.session)
 		must(t, err)
-	case <-time.After(3 * time.Second):
-		t.Fatal("read did not survive witness restart")
-	}
+		stop()
+		// Poll has returned, but the home may still be handling its last
+		// poll. Let that worker finish before offering a new request.
+		synctest.Wait()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		read := make(chan error, 1)
+		go func() {
+			_, err := c.Read(ctx, cp.ReadRequest{Slot: f.slot, Challenge: cp.ID{3}, ReceiptID: cp.ID{1}})
+			read <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-read:
+			t.Fatalf("read returned before the witness restarted: %v", err)
+		default:
+		}
+		restarted, err := NewServer(f.id, f.pin, r, f.slot)
+		must(t, err)
+		startPolling(t, restarted, r, memoryWitness{f.w})
+		must(t, <-read)
+	})
 }
 
 func TestEscapedIdentifiersFit(t *testing.T) {

@@ -544,6 +544,11 @@ func (c *Controller) startHolder(ctx context.Context, run *boundRun) dispatch.St
 	switch {
 	case err == nil:
 		return c.startObserved(ctx, run, h, ent, st)
+	case errors.Is(err, ErrHolderPreflight):
+		run.entry, run.err = c.launchUnknown(role, "holder-preflight-refused",
+			"the holder reported a preflight refusal; close the launch to prove it stopped", nil)
+		run.err = errors.Join(run.err, ErrHolderPreflight)
+		return dispatch.StartUnknown
 	case errors.Is(err, leadunit.ErrReplyLost):
 		// Unknown is stored before the reply: nothing is called again.
 		run.entry, run.err = c.launchUnknown(role, "launch-reply-lost",

@@ -369,16 +369,40 @@ func init() {
 		}
 	})
 
+	addCase("policy", "HolderPreflightRefusal", func(t *testing.T) {
+		for _, lost := range []bool{false, true} {
+			for _, code := range []string{"skills-digest", holderwire.PreflightRefused} {
+				rg := newRig(t)
+				packet := holderwire.PreflightPacket(code)
+				if code == holderwire.PreflightRefused {
+					packet[2] = 255 // a newer holder's code
+				}
+				rg.setPlay(holderPlay{send: packet[:], hangUp: true})
+				line, rec := testRecord(t, recOpts{act: rg.actSpec})
+				if lost {
+					rg.fake.LoseNextStartReply(rec.Unit.Name)
+				}
+				ok, ref := rg.startHolder(line)
+				rg.mustRefuse(ok, ref, brokerwire.CodeHolderRefused)
+				if ref.Detail != code || len(rg.holder(0).wait(t)) != 0 {
+					t.Fatalf("refusal %+v or an unexpected handoff", ref)
+				}
+			}
+		}
+	})
+
 	addCase("policy", "NoReadyNoSecret", func(t *testing.T) {
 		lowerReadyWait(t, 100*time.Millisecond)
 		for what, p := range map[string]holderPlay{
-			"a 1-byte ready":            {send: []byte{launchhandoff.Version}},
-			"a 3-byte ready":            {send: []byte{launchhandoff.Version, launchhandoff.CodeReady, 0}},
-			"a ready of version 2":      {send: []byte{2, launchhandoff.CodeReady}},
-			"a ready of another code":   {send: []byte{launchhandoff.Version, 2}},
-			"a ready with a descriptor": {send: []byte{launchhandoff.Version, launchhandoff.CodeReady}, right: true},
-			"nothing":                   playSilent,
-			"its end closed":            {hangUp: true},
+			"a 1-byte ready":              {send: []byte{launchhandoff.Version}},
+			"a 3-byte ready":              {send: []byte{launchhandoff.Version, launchhandoff.CodeReady, 0}},
+			"a ready of version 2":        {send: []byte{2, launchhandoff.CodeReady}},
+			"a ready of another code":     {send: []byte{launchhandoff.Version, 2}},
+			"a refusal with a descriptor": {send: []byte{1, 2, 13}, right: true},
+			"a truncated refusal":         {send: []byte{1, 2, 13, 0}},
+			"a ready with a descriptor":   {send: []byte{launchhandoff.Version, launchhandoff.CodeReady}, right: true},
+			"nothing":                     playSilent,
+			"its end closed":              {hangUp: true},
 		} {
 			rg := newRig(t)
 			rg.setPlay(p)

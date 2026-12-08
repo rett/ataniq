@@ -27,6 +27,7 @@ import (
 	"ataniq/internal/leadholder/eventlog"
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
+	holderwire "ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/managedprovision"
 )
@@ -1364,10 +1365,20 @@ func managedReadOnlyCases(t *testing.T) {
 		}
 		f.writeInputs(func(_ map[string]any, m *managedprovision.Managed) { m.Skills = nil })
 		f.approveInputs()
+		rig := newCarrierRig(t)
+		f.tweak = func(d *deps) { d.managed.refusalFD = int(rig.holder.Fd()) }
+		code := codeSkillsDigest
 		if hostlayout.Mode == "devlaunch" {
-			f.expect(codeNotReady, managedNotReadyText)
+			code = codeNotReady
+			f.expect(code, managedNotReadyText)
 		} else {
-			f.expect(codeSkillsDigest, "skills or instructions do not match their pins")
+			f.expect(code, "skills or instructions do not match their pins")
+		}
+		rig.closeHolder()
+		var packet [64]byte
+		n, err := rig.launcher.Read(packet[:])
+		if err != nil || holderwire.ReadPreflightPacket(packet[:n]) != code {
+			t.Fatalf("preflight refusal %x, %v; want %s", packet[:n], err, code)
 		}
 	})
 

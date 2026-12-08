@@ -553,8 +553,18 @@ type driveLaunch struct {
 func (l *driveLaunch) Start(ctx context.Context, spec leadunit.Spec) (leadunit.State, error) {
 	st, err := l.Launch.Start(ctx, spec)
 	var r *client.Refusal
-	if errors.As(err, &r) && spec.Unit == l.Holder() && isCode(r.Code) {
-		l.d.noteRefusal(spec.Unit, r.Code)
+	if errors.As(err, &r) && spec.Unit == l.Holder() {
+		switch r.Code {
+		case brokerwire.CodePtraceScope:
+			l.d.noteRefusal(spec.Unit, codePtraceScope)
+		case brokerwire.CodeHolderRefused:
+			reason := wire.PreflightRefused
+			if code := wire.PreflightCode(r.Detail); code != wire.PreflightRefused {
+				reason += "-" + code
+			}
+			l.d.noteRefusal(spec.Unit, reason)
+			return st, leadlifecycle.ErrHolderPreflight
+		}
 	}
 	return st, err
 }
@@ -641,6 +651,8 @@ type driveRun struct {
 	dial   holderDialer
 	res    DriveResult
 	judged bool
+	// A final refusal from this launch's private carrier, pending close proof.
+	preflightRefusal string
 	// writes counts the writes begun on the status call's connection.
 	writes *atomic.Int64
 }
@@ -859,6 +871,9 @@ func (r *driveRun) bind(ctx context.Context, rechecks StartRechecks, adm *deskco
 			return false
 		}
 	case errors.Is(err, leadlifecycle.ErrLaunchUncertain):
+		if errors.Is(err, leadlifecycle.ErrHolderPreflight) && wasDrawn && r.launch == drawn.launch && r.holder == drawn.holder {
+			r.preflightRefusal = refusal
+		}
 		r.end(resultUncertain, codeDriveLaunchUncertain)
 	case errors.Is(err, homeclient.ErrBindDeadline):
 		r.end(resultNotDone, string(leadregistry.OutcomeReasonLaunchChanged))
@@ -1138,12 +1153,19 @@ func (r *driveRun) closeAfter(ctx context.Context) {
 		r.logf("the last start status read was %s", r.res.LastPhase)
 	}
 	if r.launch.Intent != "" {
-		res, err := d.closer.closeNow(ctx, r.role, r.launch, leadlifecycle.RetireWhenClosed, r.res.Reason)
+		why := r.res.Reason
+		if r.preflightRefusal != "" {
+			why = r.preflightRefusal
+		}
+		res, err := d.closer.closeNow(ctx, r.role, r.launch, leadlifecycle.RetireWhenClosed, why)
 		if err != nil || res.Uncertain || res.StillOpen || !res.Closed() {
 			if res.StillOpen {
 				r.logf("still-open")
 			}
 			r.res.Result = resultUncertain
+		} else if r.preflightRefusal != "" && res.Stopped && res.Holder.Consumed && res.Holder.Sent &&
+			res.Workload.Consumed && !res.Workload.Sent {
+			r.res.Result, r.res.Reason = resultNotDone, r.preflightRefusal
 		}
 	}
 	if r.holder != "" {
