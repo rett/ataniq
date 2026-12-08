@@ -1491,3 +1491,30 @@ func homeCode(err error) string {
 	}
 	return "error"
 }
+
+// CheckLegacyRollback checks the stopped daemon's gate before replacing it with
+// a binary that trusts an empty key list for first pairing. The caller keeps
+// the service stopped until the replacement. Never open or repair the store.
+func CheckLegacyRollback(state string) error {
+	lock, err := leadlock.Acquire(leadlock.DaemonPath(state))
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	dir := filepath.Join(state, SeatGateDirName)
+	list, err := seatkeys.VerifyKeys(filepath.Join(dir, managedKeysFile))
+	if err != nil {
+		return fmt.Errorf("cannot verify the key list for legacy rollback: %w", err)
+	}
+	if list.Records != 0 {
+		return errors.New("legacy rollback refused: the gate has key history; use an enrollment-aware daemon")
+	}
+	_, err = os.Lstat(filepath.Join(dir, seatkeys.EnrollmentMarker))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errors.New("owner-recovery-needed: enrollment marker with an empty key list; keep the enrollment-aware daemon for owner recovery")
+}

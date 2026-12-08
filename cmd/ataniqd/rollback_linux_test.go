@@ -1,0 +1,53 @@
+package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"ataniq/internal/leaddaemon"
+	"ataniq/internal/leadlock"
+)
+
+func TestManagedLegacyRollback(t *testing.T) {
+	r := newRunRig(t)
+	args := []string{"check-legacy-rollback", "--managed", "/managed.conf"}
+	dir := filepath.Join(r.cfg.StateDir, leaddaemon.SeatGateDirName)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const header = "ataniq-ownerkeys 1"
+	head := fmt.Sprintf("ataniq-ownerkeys-head 1 0 %x\n", sha256.Sum256([]byte(header)))
+	for file, data := range map[string]string{"keys.log": header + "\n", "keys.head": head} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := r.run(args); code != 0 {
+		t.Fatalf("pristine rollback: %d, %s", code, r.err.String())
+	}
+
+	lock, err := leadlock.Acquire(leadlock.DaemonPath(r.cfg.StateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := r.run(args); code == 0 {
+		t.Fatal("passed with daemon running")
+	}
+	if err := lock.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	// An interrupted marker-first writer left the original empty list and head.
+	marker := `{"at":"2026-01-01T00:00:00Z","enrollment_id":"` + strings.Repeat("a", 64) + `","seq":1,"type":"enrolled"}`
+	if err := os.WriteFile(filepath.Join(dir, "keys.enrolled"), []byte(marker), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r.err.Reset()
+	if code := r.run(args); code == 0 || !strings.Contains(r.err.String(), "owner-recovery-needed") {
+		t.Fatalf("marker-only rollback: %d, %s", code, r.err.String())
+	}
+}

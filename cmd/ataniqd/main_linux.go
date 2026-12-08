@@ -34,6 +34,7 @@ const projectHomeUsage = "ataniqd project-home --state-dir DIR --home self|AUTHO
 
 const baseUsage = `usage: ataniqd run [--state-dir DIR] [--runtime-dir DIR]
        ataniqd run --managed CONFIG
+       ataniqd check-legacy-rollback --managed CONFIG
        ataniqd init --managed [--state-dir DIR] [--label TEXT]
        ataniqd init [--state-dir DIR] [--label TEXT | --restored [--leave-old-journal]]
        ` + projectHomeUsage + `
@@ -51,6 +52,8 @@ The release build refuses run --managed CONFIG with managed-not-ready (exit
 composes it on the scratch machine only. Other run flags or an invalid CONFIG
 are refused at exit 2.
 
+  check-legacy-rollback   check a stopped managed gate before installing a daemon
+                          that predates enrollment checks (0 only for a pristine list)
   init     initialize the state root and its instance identity
            --managed          leave journal creation to the first managed start
            --label TEXT       optional display label on first initialization
@@ -180,6 +183,12 @@ func (a *app) run(args []string) int {
 		return leaddaemon.ExitUsage
 	}
 	switch args[0] {
+	case "check-legacy-rollback":
+		if len(args) != 3 || args[1] != "--managed" || !managedConfigPath(args[2]) {
+			fmt.Fprint(a.stderr, usageText())
+			return leaddaemon.ExitUsage
+		}
+		return a.checkLegacyRollback(args[2])
 	case "init":
 		return a.initCmd(args[1:])
 	case "project-home":
