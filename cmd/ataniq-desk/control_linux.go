@@ -405,6 +405,8 @@ func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmati
 		var refused *clientapi.Error
 		if errors.As(err, &refused) {
 			*outcome = refused.Error() + " (" + id + ")"
+			s.note = *outcome
+			return nil
 		}
 		return err
 	}

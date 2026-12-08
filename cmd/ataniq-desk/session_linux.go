@@ -403,8 +403,12 @@ func deskFrameFits(rows, cols int) bool { return rows >= 8 && cols >= 24 }
 // A receipt ends with the broker's hexadecimal command ID. Keep the ID
 // together when it fits on a row, including after a terminal resize.
 func noteRows(note string, cols int) []string {
-	result, tail, _ := strings.Cut(note, " (")
-	id, closed := strings.CutSuffix(tail, ")")
+	split := strings.LastIndex(note, " (")
+	if split < 0 {
+		return []string{note}
+	}
+	result := note[:split]
+	id, closed := strings.CutSuffix(note[split+2:], ")")
 	if !closed || len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" || deskgrid.TextWidth(note) <= cols {
 		return []string{note}
 	}
@@ -442,8 +446,8 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		// connection-wide close.
 		header += "   window status unavailable"
 	}
-	// All lead cells are confined to rows 4..rows-3. Every other row is
-	// broker-owned and is painted after the pane.
+	// Lead cells occupy rows 4 through the row before the first note.
+	// Every other row is broker-owned and is painted after the pane.
 	var grid *deskgrid.Grid
 	label := "No lead selected"
 	if r := s.row(); r.Target != "" {

@@ -1158,12 +1158,12 @@ func (r *driveRun) closeAfter(ctx context.Context) {
 			why = r.preflightRefusal
 		}
 		res, err := d.closer.closeNow(ctx, r.role, r.launch, leadlifecycle.RetireWhenClosed, why)
-		if err != nil || res.Uncertain || res.StillOpen || !res.Closed() {
+		if closeCode(res, err) != "" {
 			if res.StillOpen {
 				r.logf("still-open")
 			}
 			r.res.Result = resultUncertain
-		} else if r.preflightRefusal != "" && res.Stopped && res.Holder.Consumed && res.Holder.Sent &&
+		} else if r.preflightRefusal != "" && res.Holder.Consumed && res.Holder.Sent &&
 			res.Workload.Consumed && !res.Workload.Sent {
 			r.res.Result, r.res.Reason = resultNotDone, r.preflightRefusal
 		}
