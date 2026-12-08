@@ -190,9 +190,6 @@ func (d *Daemon) Login(ctx context.Context, r seatapp.LoginRequest) (seatapp.Log
 	if err := d.c.Call(ctx, OpLogin, json.RawMessage(params), &raw); err != nil {
 		return seatapp.LoginResult{}, mapCall(ctx, OpLogin, err, loginCodes)
 	}
-	// An authenticated page always has at least this hello, even if a
-	// reconnect advertises an empty list before the page reads its offers.
-	d.sawHello.Store(true)
 	// The wire's decoder checks the kind word and that the display id is
 	// the raw id's; the answer must name the credential that signed.
 	var probe ownerwire.SeatLoginResult

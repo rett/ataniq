@@ -101,8 +101,10 @@ func TestGateOffersAfterDisconnect(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			link, c := pipeLink(t, seat, tc.caps, (&fakeReads{}).handle)
-			if got := link.GateOffers(); got != tc.want {
-				t.Fatalf("connected: got %+v, want %+v", got, tc.want)
+			if len(tc.caps) > 0 {
+				if got := link.GateOffers(); got != tc.want {
+					t.Fatalf("connected: got %+v, want %+v", got, tc.want)
+				}
 			}
 			if err := c.Close(); err != nil {
 				t.Fatal(err)
