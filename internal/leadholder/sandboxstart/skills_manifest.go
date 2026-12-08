@@ -183,9 +183,20 @@ func checkSkillFile(f *os.File, st unix.Stat_t, owner uint32, row managedprovisi
 		return false
 	}
 	*remaining -= st.Size
-	h := sha256.New()
-	n, err := io.CopyBuffer(h, io.LimitReader(f, st.Size), buffer)
+	if !skillContentMatches(f, row, buffer) {
+		return false
+	}
 	var after unix.Stat_t
-	return err == nil && n == st.Size && unix.Fstat(int(f.Fd()), &after) == nil &&
-		after.Size == n && hex.EncodeToString(h.Sum(nil)) == row.SHA256
+	return unix.Fstat(int(f.Fd()), &after) == nil && after.Size == st.Size
+}
+
+func skillContentMatches(r io.Reader, row managedprovision.SkillFile, buffer []byte) bool {
+	h := sha256.New()
+	n, err := io.CopyBuffer(h, io.LimitReader(r, row.Size), buffer)
+	if err != nil || n != row.Size {
+		return false
+	}
+	// Some regular files return data beyond the size they report to fstat.
+	extra, err := r.Read(buffer[:1])
+	return extra == 0 && err == io.EOF && hex.EncodeToString(h.Sum(nil)) == row.SHA256
 }

@@ -3,6 +3,8 @@
 package sandboxstart
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,15 +51,10 @@ func (f skillFixture) path(name string) string { return filepath.Join(f.rule.Roo
 func (f skillFixture) verify() error           { return VerifySkills(f.rule, f.in, f.pins, false) }
 
 func TestSkillsTampering(t *testing.T) {
-	for _, tc := range []string{"valid", "modified", "added", "removed", "exec", "symlink", "stale hash", "oversize", "non-regular", "instruction", "path escape", "hard link", "writable", "extra directory", "mutable skills", "mutable instructions", "moved manifest"} {
+	for _, tc := range []string{"valid", "modified", "added", "removed", "exec", "symlink", "stale hash", "non-regular", "instruction", "path escape", "hard link", "writable", "extra directory", "mutable skills", "mutable instructions", "moved manifest"} {
 		t.Run(tc, func(t *testing.T) {
 			content := []byte("content")
-			size := int64(len(content))
-			if tc == "oversize" {
-				content = make([]byte, managedprovision.MaxSkillFileBytes+1)
-				size = managedprovision.MaxSkillFileBytes
-			}
-			rows := []managedprovision.SkillFile{{Path: "sub/file", SHA256: managedprovision.Digest(content), Size: size}}
+			rows := []managedprovision.SkillFile{{Path: "sub/file", SHA256: managedprovision.Digest(content), Size: int64(len(content))}}
 			f := newSkillFixture(t, []managedprovision.ManifestPack{{Name: "pack", Files: rows}})
 			root := f.path(f.in.Sources.LeadSkills)
 			file := filepath.Join(root, "pack/sub/file")
@@ -80,7 +77,13 @@ func TestSkillsTampering(t *testing.T) {
 				skillCheck(t, os.Remove(file))
 				skillCheck(t, os.Symlink(dest, file))
 			case "stale hash":
+				old := filepath.Dir(f.pins.ManifestPath)
 				f.pins.ManifestSHA256 = managedprovision.Digest([]byte("stale"))
+				gen := filepath.Join(filepath.Dir(old), f.pins.ManifestSHA256)
+				skillCheck(t, os.Rename(f.path(old), f.path(gen)))
+				f.pins.ManifestPath = filepath.Join(gen, "lead.skills.json")
+				f.in.Sources.LeadSkills = filepath.Join(gen, "packs")
+				f.in.Sources.InstructionFile = filepath.Join(gen, "instructions.md")
 			case "non-regular":
 				skillCheck(t, os.Remove(file))
 				skillCheck(t, unix.Mkfifo(file, 0600))
@@ -107,6 +110,45 @@ func TestSkillsTampering(t *testing.T) {
 				t.Fatalf("verify: %v", err)
 			}
 		})
+	}
+}
+
+func TestSkillReportedSize(t *testing.T) {
+	empty := managedprovision.SkillFile{Size: 0, SHA256: managedprovision.Digest(nil)}
+	buf := make([]byte, 32)
+	if !skillContentMatches(bytes.NewReader(nil), empty, buf) {
+		t.Fatal("refused an empty file")
+	}
+	if skillContentMatches(bytes.NewReader([]byte("x")), empty, buf) {
+		t.Fatal("accepted data beyond the reported size")
+	}
+}
+
+func TestSkillFileSizeLimit(t *testing.T) {
+	const limit = 16 << 20
+	for _, size := range []int{limit, limit + 1} {
+		data := make([]byte, size)
+		row := managedprovision.SkillFile{Path: "file", SHA256: managedprovision.Digest(data), Size: int64(size)}
+		pack := managedprovision.ManifestPack{Name: "pack", Files: []managedprovision.SkillFile{row}}
+		raw, err := json.Marshal(managedprovision.SkillManifest{Packs: []managedprovision.ManifestPack{pack}})
+		skillCheck(t, err)
+		_, err = managedprovision.DecodeManifest(append(raw, '\n'))
+		if (err == nil) != (size == limit) {
+			t.Errorf("decode manifest with file size %d: %v", size, err)
+		}
+
+		name := filepath.Join(t.TempDir(), "file")
+		skillCheck(t, os.WriteFile(name, data, 0644))
+		file, err := os.Open(name)
+		skillCheck(t, err)
+		var st unix.Stat_t
+		skillCheck(t, unix.Fstat(int(file.Fd()), &st))
+		remaining := int64(managedprovision.MaxSkillTotalBytes)
+		ok := checkSkillFile(file, st, uint32(os.Getuid()), row, &remaining, make([]byte, 32<<10))
+		skillCheck(t, file.Close())
+		if ok != (size == limit) {
+			t.Errorf("file size %d: accepted %v", size, ok)
+		}
 	}
 }
 
