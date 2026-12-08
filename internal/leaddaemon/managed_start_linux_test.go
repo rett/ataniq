@@ -488,6 +488,36 @@ func TestManagedHolderPreflightRefusal(t *testing.T) {
 	}
 }
 
+func TestDriveRetriesSettledNamesUntilStopProven(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		stopped, uncertain bool
+	}{
+		{"unproven stop", false, true},
+		{"missing stop proof", false, false},
+		{"uncertain close", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newDVRig(t)
+			x.life.closeRes.Stopped, x.life.closeRes.Uncertain = tc.stopped, tc.uncertain
+			res := x.drive()
+			wantResult(t, res, resultUncertain, codeSpecMissing)
+			if !x.d.closer.holds(x.role) {
+				t.Fatal("settled names released the role without stop proof")
+			}
+			x.life.closeRes = dvClosed
+			got, err := x.d.closer.try(t.Context(), x.role)
+			if err != nil || got != dvClosed || x.d.closer.holds(x.role) {
+				t.Fatalf("retry returned %+v, %v, held %t", got, err, x.d.closer.holds(x.role))
+			}
+			launch := assignment.LaunchID(res.Launch)
+			if calls := x.life.closes(); len(calls) != 2 || calls[0].launch != launch || calls[1].launch != launch {
+				t.Fatalf("want two closes of launch %+v, got %+v", res.Launch, calls)
+			}
+		})
+	}
+}
+
 func TestShutdownDuringDriveClose(t *testing.T) {
 	x := newDVRig(t)
 	x.broker.holderRefusal = "skills-digest"

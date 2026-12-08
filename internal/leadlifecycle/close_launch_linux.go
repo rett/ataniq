@@ -61,7 +61,7 @@ type CloseResult struct {
 }
 
 // Closed says whether both names hold nothing open at the launcher and no
-// sent name stays open: the restart pass is done with the launch.
+// sent name stays open. Stop proof is reported separately in Stopped.
 func (r CloseResult) Closed() bool {
 	return r.Holder.settled() && r.Workload.settled() && !r.StillOpen
 }
