@@ -201,7 +201,7 @@ func (a *app) chatPage(w http.ResponseWriter, r *http.Request, s Session) {
 	// link was replaced between the two) is not this page's: the page is
 	// not live. The read below must come from the directory's connection.
 	lw = lw.boundTo(list.Connection)
-	data := leadsData{pageData: pageData{Title: pageTitles["leads"], Nav: a.newNav(navLeads, a.projectsOffered.Load(), true)}, Watch: lw}
+	data := leadsData{pageData: pageData{Title: pageTitles["leads"]}, Watch: lw}
 	if list.StandIn {
 		data.Sample = &chatTrial
 	}
@@ -215,7 +215,7 @@ func (a *app) chatPage(w http.ResponseWriter, r *http.Request, s Session) {
 		}
 	}
 	if lead == "" {
-		if a.chatLive(w, r, p, ctx, list.StandIn) {
+		if data.Nav = a.chatNav(w, r, p, ctx, list.StandIn); data.Nav != nil {
 			a.render(w, "leads", http.StatusOK, data)
 		}
 		return
@@ -293,7 +293,8 @@ func (a *app) chatPage(w http.ResponseWriter, r *http.Request, s Session) {
 	}
 	old, seen := h.byLead[lead]
 	d, visit := conversation(data, row, read, after, old, seen)
-	if a.chatLive(w, r, p, ctx, list.StandIn) && a.render(w, "conversation", http.StatusOK, d) {
+	d.Nav = a.chatNav(w, r, p, ctx, list.StandIn)
+	if d.Nav != nil && a.render(w, "conversation", http.StatusOK, d) {
 		h.byLead[lead] = visit
 	}
 }
@@ -323,13 +324,18 @@ func newestAfter(v ChatView) int64 {
 	return v.Entries[len(v.Entries)-1].Seq
 }
 
-func (a *app) chatLive(w http.ResponseWriter, r *http.Request, p Chat, ctx context.Context, standIn bool) bool {
+func (a *app) chatNav(w http.ResponseWriter, r *http.Request, p Chat, ctx context.Context, standIn bool) *navView {
+	nav := a.newNav(navLeads, a.projectsOffered.Load())
 	_, _, ok := a.sess.look(cookieValue(r, SessionCookie+a.cookieSuffix))
 	if !ok || !p.ChatOffered() || ctx.Err() != nil {
 		a.problemBanner(w, r, problemUnavailable, ok && standIn)
-		return false
+		return nil
 	}
-	return true
+	if !nav.Leads {
+		a.problemBanner(w, r, problemChatNotOffered, standIn)
+		return nil
+	}
+	return nav
 }
 
 // conversation makes a page of a read after the cursor after. Show earlier

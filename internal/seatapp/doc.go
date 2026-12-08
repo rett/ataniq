@@ -174,7 +174,10 @@
 //
 // # Sessions
 //
-// A login the daemon accepts starts a session. Its cookie, [SessionCookie],
+// A login the daemon accepts starts a session. With one pinned gate, the
+// phone opens Desk if the last hello offered control and Cards otherwise.
+// Before the first hello, login waits briefly and checks again. If it is
+// still unknown, the phone opens Desk. The session cookie, [SessionCookie],
 // holds a 256-bit random value the app draws at the login, never one the
 // browser brought: a session cookie that came with the login request is ended
 // first, so a value planted before the login is never a session (session
@@ -392,8 +395,8 @@
 // credentials, each with what its authenticator claims (nothing is attested).
 // The state the banner shows is kept 5 seconds, so the gate is not asked for
 // each page; an act drops it. The acts of one credential are limited to 12 a
-// minute. The "Desk" link of the navigation is shown while the gate offers
-// control.
+// minute. A pinned gate's last hello determines the "Desk" link. Before
+// the first hello the link is shown. The banner requires a live offer.
 //
 // # Text nobody on the owner's side wrote
 //
@@ -421,9 +424,11 @@
 // ("Cards", and "Projects" while new projects are offered) with
 // aria-current on the link of the page's own section, then the content in
 // <main id="content">. It is a page's navView; the public pages and the
-// problem pages have none. The Card page and the path pages ask the daemon
-// nothing of the interview: they show "Projects" by the card list's last
-// answer. The navigation holds no button, form or script, so it adds no
+// problem pages have none, except when a single pinned gate cannot list
+// cards for a session. For that gate the section links use its last hello
+// across disconnects. Other ports use the card list's last interview
+// answer for the "Projects" link on a Card or path page.
+// The navigation holds no button, form or script, so it adds no
 // logout control: the plan page keeps no script and no button. nav_test.go
 // holds every page to it. On a phone it is a bar at the top, in the page's
 // flow. The layout gives the body of those pages the class nav-page, and on

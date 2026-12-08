@@ -1,6 +1,7 @@
 package seatapp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -340,7 +342,9 @@ func TestSeatPathsPage(t *testing.T) {
 // bounded, 20 a minute, so that one phone cannot spend the gate's rate; a
 // read past the bound asks the daemon nothing.
 func TestSeatReadsAreBounded(t *testing.T) {
-	r := newRig(t)
+	r := newRig(t, withControl(&fakeControl{offered: true, state: openWindowState()}), func(c *Config) {
+		c.GateOffers = func() GateOffers { return GateOffers{Known: true, Control: true, Leads: true} }
+	})
 	s := r.login(t)
 	other := r.login(t) // another session of the same credential
 	for i := 0; i < readRequests; i++ {
@@ -357,6 +361,15 @@ func TestSeatReadsAreBounded(t *testing.T) {
 		t.Errorf("past the bound: %d", w.Code)
 	}
 	checkProblemLinks(t, w.Body.String(), true)
+	w = r.getWith(cardsPath, s)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate-limited list: HTTP %d", w.Code)
+	}
+	page := w.Body.String()
+	wantAll(t, "rate-limited list", page, `id="nav-control"`, `id="nav-leads"`, `aria-current="page"`, `id="retry"`)
+	if strings.Contains(page, `id="control-banner"`) || strings.Contains(page, `id="nav-projects"`) {
+		t.Error("rate-limited list showed a banner or an unoffered section")
+	}
 	if n := r.daemon.readCount(); n != readRequests {
 		t.Errorf("the daemon was asked %d reads", n)
 	}
@@ -412,13 +425,70 @@ func TestSeatCardPagesShow(t *testing.T) {
 	}
 }
 
-// TestSeatLoginGoesToTheCards: a login sends the phone to the card list.
-func TestSeatLoginGoesToTheCards(t *testing.T) {
-	r := newRig(t)
-	lc := r.startLogin(t)
-	w := r.postWith("/api/login", assertionBody(), lc)
-	if strings.TrimSpace(w.Body.String()) != `{"next":"/cards/"}` {
-		t.Errorf("login answer %s", w.Body)
+func TestSeatLoginLanding(t *testing.T) {
+	desk := GateOffers{Known: true, Control: true}
+	cards := GateOffers{Known: true}
+	for _, tc := range []struct {
+		name   string
+		hellos []GateOffers
+		want   string
+	}{
+		{"no gate", nil, cardsPath},
+		{"control offered", []GateOffers{desk}, controlPath},
+		{"no control", []GateOffers{cards}, cardsPath},
+		{"first hello offers control", []GateOffers{{}, desk}, controlPath},
+		{"first hello omits control", []GateOffers{{}, cards}, cardsPath},
+		{"still awaiting hello", []GateOffers{{}, {}}, controlPath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			r := newRig(t, func(c *Config) {
+				if tc.hellos != nil {
+					c.GateOffers = func() GateOffers {
+						if reads == len(tc.hellos) {
+							t.Fatal("unexpected extra check of the offer")
+						}
+						o := tc.hellos[reads]
+						reads++
+						return o
+					}
+				}
+			})
+			w := r.postWith("/api/login", assertionBody(), r.startLogin(t))
+			if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"next":"`+tc.want+`"}` || reads != len(tc.hellos) {
+				t.Errorf("login: %d %s after %d offer checks", w.Code, w.Body, reads)
+			}
+		})
+	}
+}
+
+func TestSeatLoginHelloGrace(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+		wait   time.Duration
+	}{
+		{"timeout", false, 200 * time.Millisecond},
+		{"request canceled", true, 20 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.cancel {
+					time.AfterFunc(tc.wait, cancel)
+				}
+				start := time.Now()
+				var checks []time.Duration
+				a := &app{cfg: Config{GateOffers: func() GateOffers {
+					checks = append(checks, time.Since(start))
+					return GateOffers{}
+				}}}
+				if got := a.afterLogin(ctx); got != controlPath || len(checks) != 2 || checks[0] != 0 || checks[1] != tc.wait {
+					t.Errorf("landing %q, hello checks at %v; want Desk with checks at 0 and %v", got, checks, tc.wait)
+				}
+			})
+		})
 	}
 }
 

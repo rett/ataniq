@@ -64,7 +64,10 @@ owner channel.
 **Decide a control card.** On the seat, configure `--seat-journal DIR`
 with an absolute folder for the journal. The seat must record the displayed
 card and decision before it can relay a control decision. Log in on the
-phone and open **Desk** to see the desks and pending cards.
+phone. With `--gate`, login opens **Desk** when the gate offers control.
+Desk lists the desks and pending control cards. With `--gate-entry`, login
+opens **Cards**, even for one named entry. Open `/g/FINGERPRINT/control/`
+to see that gate's Desk.
 
 | Card | What to check before approving |
 | --- | --- |
@@ -438,22 +441,28 @@ passkey". Only a paired passkey is offered. The phone asks for user
 verification each time. A login decides nothing; it starts a session in the
 `__Host-seat` cookie (Secure, HttpOnly, SameSite=Strict) that ends after 30
 minutes idle, 12 hours at most, at logout, or when the seat restarts.
+With `--gate`, login opens **Desk** (`/control/`) if the gate's last
+hello offered control. Otherwise it opens **Cards** (`/cards/`). If the
+first hello is still pending, the seat waits briefly and checks again.
+If there is still no answer, it opens Desk, where availability is checked.
+With `--gate-entry`, login always opens that entry's **Cards**.
 
-**Cards.** After the login the phone shows the waiting cards (`/cards/`) and each
-card's page. The scratch owner-channel cards carry the STAND-IN banner. The card list and the Card page update
+**Cards.** Select **Cards** to see the waiting cards and open a card's page.
+The scratch owner-channel cards carry the STAND-IN banner. The card list and the Card page update
 by themselves, see [Live refresh](#live-refresh).
 
 **Moving between pages.** Every page behind the login has a short row of links
-at the top: "Cards", and "Projects" when the desk runs new projects (see
-[New projects](#new-projects)). When the connected desk offers chat, "Leads"
-appears after the other links. The link of the part you are in is bold, has a
+at the top. With `--gate`, the last hello determines which links
+appear beside **Cards**. Control adds **Desk**, new projects add **Projects**,
+and chat adds **Leads**. If the gate disconnects, those links stay until
+the next hello updates them. Before the first hello, **Desk** is visible.
+The link of the part you are in is bold, has a
 bar under it and is announced as the current page. With a keyboard, the first
 Tab reaches "Skip to content", which jumps past the links to the page. The
-status, pairing, login and error pages have no such row. The row has no Log
+status, pairing and login pages have no such row. If the pinned gate cannot
+list cards, the error page keeps the links. The row has no Log
 out: Log out stays at the foot of the pages that had it (the plan page has
-none, as before). A card's page and its path pages show "Projects" by what the
-card list last learnt, so the link may be missing for a moment after the desk
-starts offering new projects; open the card list once and it is there.
+none, as before).
 
 **On a computer.** In a browser window at least about 960 pixels wide (60rem at
 the default text size), the row of links becomes a column on the left that
@@ -896,7 +905,7 @@ asks it to), and a newer notice replaces an older one not yet delivered.
    section says "Open this page from the Home Screen app to turn on notices." and
    has no button.
 3. In the Home Screen app, open the card list. If it shows the login page, log in
-   there.
+   there, then select **Cards** if login opened Desk.
 4. Tap **Enable notices** and allow the phone's prompt. The status line says
    "Working." and then "Notices are on."; the button becomes **Stop notices**.
    The permission is asked only by that tap.
@@ -942,8 +951,8 @@ work. With a phone subscribed, the phone shows "3 waiting". A test spends from
 the notifier's 30 pushes an hour. The second test is real: close the seat's pages
 on the phone, wait a minute, and bring a request to the desk; the notice follows
 within about 30 seconds, the interval at which the daemon looks at its door. A
-notice never asks for a decision: tap it, log in if asked, and the card list
-is there.
+notice opens the card list. If it asks you to log in and login opens Desk,
+select **Cards**.
 
 ### What a notice costs in privacy, and what a taken-over host can do
 

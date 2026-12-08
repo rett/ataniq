@@ -22,6 +22,85 @@ func (f *fakeControl) stateReads() int {
 	return f.states
 }
 
+func TestSingleGateCardsNavigation(t *testing.T) {
+	var offers GateOffers
+	control := &fakeControl{state: openWindowState()}
+	r := newRig(t, withControl(control), func(c *Config) {
+		c.GateOffers = func() GateOffers { return offers }
+	})
+	s := r.login(t)
+	check := func(name string, status int, desk, projects, leads, banner bool) {
+		t.Helper()
+		w := r.getWith(cardsPath, s)
+		if w.Code != status {
+			t.Errorf("%s: HTTP %d, want %d", name, w.Code, status)
+		}
+		page := w.Body.String()
+		for id, want := range map[string]bool{
+			"nav-control": desk, "nav-projects": projects, "nav-leads": leads, "control-banner": banner,
+		} {
+			if got := strings.Contains(page, `id="`+id+`"`); got != want {
+				t.Errorf("%s: %s present = %t, want %t", name, id, got, want)
+			}
+		}
+	}
+	r.daemon.readErr = ErrDaemonUnavailable
+	check("awaiting first hello", 503, true, false, false, false)
+	offers = GateOffers{Known: true, Control: true, Projects: true, Leads: true}
+	control.offered = true
+	r.daemon.readErr = nil
+	check("connected", 200, true, true, true, true)
+	control.offered = false
+	check("link lost after the list read", 200, true, true, true, false)
+	r.daemon.readErr = ErrDaemonUnavailable
+	check("link lost before the list read", 503, true, true, true, false)
+	if w := r.getWith(controlPath, s); w.Code != problemNotOffered.status || !strings.Contains(w.Body.String(), problemNotOffered.message) {
+		t.Errorf("offline Desk: %d %s", w.Code, w.Body)
+	}
+	r.daemon.readErr = nil
+	offers = GateOffers{Known: true, Leads: true}
+	check("new hello offers chat alone", 200, false, false, true, false)
+}
+
+func TestSectionPageAfterOfferIsWithdrawn(t *testing.T) {
+	thread := projectsPath + testThread
+	for _, tc := range []struct {
+		path string
+		want problem
+	}{
+		{projectsPath, problemGenesisNotOffered},
+		{thread, problemGenesisNotOffered},
+		{thread + "/change/kind", problemGenesisNotOffered},
+		{thread + "/discard", problemGenesisNotOffered},
+		{thread + "/plan", problemGenesisNotOffered},
+		{"/leads/", problemChatNotOffered},
+		{"/leads/daemon/alpha?after=4", problemChatNotOffered},
+		{controlPath, problemNotOffered},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			offers := GateOffers{Known: true, Control: true, Projects: true, Leads: true}
+			withdraw := func() { offers = GateOffers{Known: true} }
+			chat := sampleChat()
+			r := newRig(t, withGenesis(&fakeGenesis{}), withChat(chat), withControl(&fakeControl{offered: true}),
+				func(c *Config) { c.GateOffers = func() GateOffers { return offers } })
+			s := r.login(t)
+			w := r.getWith(tc.path, s)
+			if w.Code != http.StatusOK || strings.Count(w.Body.String(), `aria-current="page"`) != 1 {
+				t.Fatalf("offered section: HTTP %d, want a page with one current link", w.Code)
+			}
+			if tc.path == "/leads/daemon/alpha?after=4" {
+				chat.onRead = withdraw
+			} else {
+				withdraw()
+			}
+			w = r.getWith(tc.path, s)
+			if w.Code != tc.want.status || !strings.Contains(w.Body.String(), tc.want.message) {
+				t.Errorf("HTTP %d, want %d with %q", w.Code, tc.want.status, tc.want.message)
+			}
+		})
+	}
+}
+
 // postAct posts the desk page's form of an act.
 func (r *rig) postAct(form url.Values, cookies ...*http.Cookie) *httptest.ResponseRecorder {
 	return r.postForm("/control/act", form, cookies...)
