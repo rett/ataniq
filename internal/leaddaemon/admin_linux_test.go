@@ -1291,3 +1291,48 @@ func TestAdminEffectAfterSignedLastKeyRemoval(t *testing.T) {
 		})
 	}
 }
+
+// Inspect the same mutex signed control cards use at the point the admin
+// handler calls each desk effect.
+type adInspectEffect struct {
+	AdminDesk
+	inspect func(AdminOp)
+}
+
+func (d adInspectEffect) BreakGlass(req deskcontrol.BreakGlassRequest, log func(deskcontrol.Window) error) (deskcontrol.Window, error) {
+	d.inspect(AdminBreakGlassOpen)
+	return d.AdminDesk.BreakGlass(req, log)
+}
+
+func (d adInspectEffect) Unlock(p deskcontrol.Principal) error {
+	d.inspect(AdminDeskUnlock)
+	return d.AdminDesk.Unlock(p)
+}
+
+func TestAdminDeskEffectsHoldControlAuthority(t *testing.T) {
+	r := newCGRig(t)
+	desk, connect := adPhaseDesk(t, r, []deskcontrol.Op{deskcontrol.OpSend})
+	conn := connect(cgOwner)
+	if err := desk.LockFromSeat(cgOther); err != nil {
+		t.Fatal(err)
+	}
+	cfg := adConfig(r, &adRec{})
+	var effects []AdminOp
+	cfg.Desk = adInspectEffect{desk, func(op AdminOp) {
+		effects = append(effects, op)
+		if r.svc.authority.TryLock() {
+			r.svc.authority.Unlock()
+			t.Errorf("%s reached the desk without the control-card authority lock", op)
+		}
+	}}
+	s := adNew(t, cfg)
+	if _, word := adOpen(t, s, conn, []string{"send"}, 5, "owner request", "tools"); word != "" {
+		t.Fatalf("break-glass: %s", word)
+	}
+	if err := adCall(t, s, AdminDeskUnlock, AdminDeskParams{Account: adDesks[1].Account}, &AdminEmpty{}); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+	if !slices.Equal(effects, []AdminOp{AdminBreakGlassOpen, AdminDeskUnlock}) {
+		t.Fatalf("desk effects: %v", effects)
+	}
+}

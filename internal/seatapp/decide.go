@@ -515,10 +515,14 @@ func (a *app) decideSession(w http.ResponseWriter, r *http.Request) (Session, bo
 // with it.
 func (a *app) failDecide(w http.ResponseWriter, s Session, e decideError) {
 	if e == errDecideRevoked {
-		a.sess.endCredential(s.CredentialID)
-		clearCookie(w, SessionCookie+a.cookieSuffix)
+		a.endRevokedSessions(w, s)
 	}
 	writeDecideError(w, e)
+}
+
+func (a *app) endRevokedSessions(w http.ResponseWriter, s Session) {
+	a.sess.endCredential(s.CredentialID)
+	clearCookie(w, SessionCookie+a.cookieSuffix)
 }
 
 // decideChallengeBody is the body of POST /api/decide-challenge: the card,

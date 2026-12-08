@@ -86,6 +86,8 @@ const (
 	// CodeUnknownDesk answers an act on a principal that is not one of the
 	// host's desks.
 	CodeUnknownDesk = "unknown-desk"
+	// CodeRemovalTargetUnavailable says the named key cannot be removed.
+	CodeRemovalTargetUnavailable = "removal-target-unavailable"
 )
 
 // The bounds of seat.control: the seat's caps, which it holds again on what

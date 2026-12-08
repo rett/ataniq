@@ -1304,6 +1304,11 @@ The daemon syncs the `enrolled` record in `keys.log`, then the matching private
 `keys.enrolled` marker in the gate state folder, then the credential.
 If the marker write fails after the record commits, confirmation immediately
 answers `owner-recovery-needed` and directs the owner to recovery.
+If the first credential append fails after the enrollment record and marker
+have synced, bootstrap is spent. An uncertain append can leave the
+credential on disk even when confirmation reports failure. Reopen the
+store and reconcile the list before acting. If a usable owner key
+persisted, use it. Otherwise follow owner recovery.
 An older daemon refuses the list as soon as it contains the enrollment record.
 Both copies identify the enrollment by its random 32-byte ID and time.
 Rejected presentations stay in the separate `pair-rejections.log` and its head.
@@ -1317,6 +1322,18 @@ channel reports the same recovery refusal when the key list is unusable,
 including when a directory replaces `keys.log`. The owner must recover the
 gate through the owner's ceremony. A lock held by another process also
 prevents scratch card publication. Key operations then report `keys-unavailable`.
+
+Before rolling a managed instance back to a daemon that predates enrollment
+checks, stop the service and keep it stopped throughout the replacement. As
+the configured daemon user, run the **installed enrollment-aware binary**
+with `ataniqd check-legacy-rollback --managed CONFIG` against the same
+absolute configuration path the service uses. Proceed only on exit 0. The
+check takes the daemon lock and requires a verified, empty list and head
+with no marker. A marker beside an empty list can survive an interrupted
+first pairing by an earlier writer. A legacy daemon would offer first
+pairing again. On `owner-recovery-needed`, retain the enrollment-aware
+binary and recover with the owner. A missing check or any other refusal
+also stops the rollback. Preserve the gate files for reconciliation.
 
 New credential records carry `class: owner`. A missing class is valid only in a list without an
 `enrolled` record, for an unbound credential of one of the three passkey kinds. Other class or kind combinations invalidate the list. Reading an old

@@ -93,6 +93,23 @@ func TestPairConfirmReportsOwnerRecovery(t *testing.T) {
 	}
 }
 
+func TestPairConfirmUncertainCredential(t *testing.T) {
+	w := newWorld(t)
+	ph := newPhone(t, testGate.RPID, testGate.Origin, nil)
+	if _, err := w.present(seatSrc, ph.params(w.start(), true)); err != nil {
+		t.Fatal(err)
+	}
+	w.keys.failAdd = errors.Join(seatkeys.ErrOwnerRecovery, seatkeys.ErrUncertain, syscall.ENOSPC)
+	_, err := w.auth.PairConfirm(w.auth.PairStatus().PendingID)
+	if !errors.Is(err, syscall.ENOSPC) || !errors.Is(err, seatkeys.ErrUncertain) || gateCodeOf(t, err) != ownerwire.CodeOwnerRecovery {
+		t.Errorf("confirmation error: %v", err)
+	}
+	told := w.told()
+	if len(told) != 1 || !strings.Contains(told[0].line, "bootstrap is spent") || !strings.Contains(told[0].line, "reopen and reconcile") {
+		t.Fatalf("notice: %+v", told)
+	}
+}
+
 func pairRedeemedOnce(t *testing.T) {
 	w := newWorld(t)
 	lead := seatSrc

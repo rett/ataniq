@@ -146,8 +146,10 @@ func KeysErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, seatkeys.ErrOwnerRecovery):
+	case err == seatkeys.ErrOwnerRecovery:
 		return ErrOwnerRecovery
+	case errors.Is(err, seatkeys.ErrOwnerRecovery):
+		return fmt.Errorf("%w: %w", ErrOwnerRecovery, err)
 	case errors.Is(err, seatkeys.ErrEnrolled):
 		return ErrEnrolled
 	case errors.Is(err, seatkeys.ErrKeysFull):

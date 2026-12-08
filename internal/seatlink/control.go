@@ -155,13 +155,15 @@ var errControlCall = errors.New("seatlink: the control call is not of the wire's
 // controlCodes are the codes of the gate that seat.control maps to the app's
 // errors, on the reads and the acts.
 var controlCodes = map[string]error{
-	"window-changed":         seatapp.ErrControlStale,
-	codeApprovalVoid:         seatapp.ErrNoCard,
-	seatgate.CodeTooLarge:    seatapp.ErrTooLarge,
-	codeUnknownOp:            seatapp.ErrNotOffered,
-	seatgate.CodeRateLimited: seatapp.ErrBusy,
-	seatgate.CodeBusy:        seatapp.ErrBusy,
-	codeTooManyRefusals:      seatapp.ErrBusy,
+	ownerwire.CodeKeyRevoked:               seatapp.ErrKeyRevoked,
+	ownerwire.CodeRemovalTargetUnavailable: seatapp.ErrControlStale,
+	ownerwire.CodeWindowChanged:            seatapp.ErrControlStale,
+	codeApprovalVoid:                       seatapp.ErrNoCard,
+	seatgate.CodeTooLarge:                  seatapp.ErrTooLarge,
+	codeUnknownOp:                          seatapp.ErrNotOffered,
+	seatgate.CodeRateLimited:               seatapp.ErrBusy,
+	seatgate.CodeBusy:                      seatapp.ErrBusy,
+	codeTooManyRefusals:                    seatapp.ErrBusy,
 }
 
 // shownControl is a control card the link showed, kept so that a decision is

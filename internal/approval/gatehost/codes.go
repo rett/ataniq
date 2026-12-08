@@ -90,9 +90,10 @@ var serviceWords = map[string]bool{
 // principal that is not one of the host's desks. The set is closed: a word
 // outside it, and outside the service's, is answered failed.
 var controlWords = map[string]bool{
-	ownerwire.CodeWindowChanged: true,
-	ownerwire.CodeNotLocked:     true,
-	ownerwire.CodeUnknownDesk:   true,
+	ownerwire.CodeWindowChanged:            true,
+	ownerwire.CodeNotLocked:                true,
+	ownerwire.CodeUnknownDesk:              true,
+	ownerwire.CodeRemovalTargetUnavailable: true,
 }
 
 // errServiceWord is the cause logged for an error of the service that carries

@@ -329,7 +329,9 @@ func (c adminClient) call(op leaddaemon.AdminOp, params, result any) int {
 		return -1
 	case errors.As(err, &refused):
 		fmt.Fprintf(c.a.stderr, "%s: refused: %s\n", c.name, refused.Word)
-		if why, ok := adminWhy(refused.Word); ok {
+		if op == leaddaemon.AdminPairConfirm && refused.Word == leaddaemon.AdminOwnerRecovery {
+			fmt.Fprintln(c.a.stderr, "First pairing is closed. The owner must reopen and reconcile the key list. Use owner recovery if no usable owner key remains.")
+		} else if why, ok := adminWhy(refused.Word); ok {
 			fmt.Fprintln(c.a.stderr, why)
 		}
 		return exitAdminRefused

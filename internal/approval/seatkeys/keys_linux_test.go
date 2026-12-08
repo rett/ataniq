@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -1475,4 +1476,30 @@ func TestReplayClasslessKeyAfterEnrollmentIsDamage(t *testing.T) {
 			t.Fatalf("legacy credential: %+v", keys)
 		}
 	}
+}
+
+func TestFirstCredentialAppendFailure(t *testing.T) {
+	path := newKeyPath(t)
+	k := mustOpenKeys(t, path)
+	// Keep the writer and its lock, but make WriteAt on the first credential
+	// fail on the actual list after the enrollment and marker have synced.
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	writer := k.file
+	appendHook = func(point string) {
+		if point == "marker-synced" {
+			k.file = reader
+		}
+	}
+	defer func() { appendHook = nil }()
+	_, err = k.AddFirstKey(aClaimedKey(1, 0))
+	k.file = writer
+	if !errors.Is(err, ErrOwnerRecovery) || !errors.Is(err, ErrUncertain) || !errors.Is(err, syscall.EBADF) {
+		t.Errorf("first credential write: %v", err)
+	}
+	mustClose2(t, k)
+	checkInterruptedEnrollment(t, path)
 }

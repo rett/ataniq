@@ -735,6 +735,9 @@ func TestOwnerKeyRemovalDecision(t *testing.T) {
 	if res, code := r.decideCard(r.removalCard(second), "approve"); code != "" || res.State != cgApproved {
 		t.Fatalf("remove other key: %+v %s", res, code)
 	}
+	if _, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: r.cred, RemoveKeyID: second}); code != "removal-target-unavailable" {
+		t.Fatalf("live caller, revoked target: %s", code)
+	}
 	if _, code := r.decideCard(last, "approve"); code != "approval-void" {
 		t.Fatalf("stale last-key warning: %s", code)
 	}
@@ -744,6 +747,10 @@ func TestOwnerKeyRemovalDecision(t *testing.T) {
 	if _, err := r.keys.EnrollmentKeys(); !errors.Is(err, seatkeys.ErrOwnerRecovery) {
 		t.Fatalf("after removal: %v", err)
 	}
+	if _, code := r.act(ownerwire.ControlActLock, cgOwner, 0); code != ownerwire.CodeKeyRevoked {
+		t.Fatalf("revoked caller in recovery: %s", code)
+	}
+
 }
 
 func (r *cgRig) removalCard(target string) string {
