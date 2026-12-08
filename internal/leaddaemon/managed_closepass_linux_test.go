@@ -52,6 +52,31 @@ func (l *rpLife) closed() []rpCall {
 	return append([]rpCall(nil), l.calls...)
 }
 
+func TestDriveKeepsRetryLoopCloseProof(t *testing.T) {
+	ctx := context.Background()
+	role := mrRole(t, "alpha")
+	life := &rpLife{}
+	c := newLaunchCloser(life, leadunit.NewFakeClock(dtT0), t.Logf)
+	old := assignment.LaunchID{Epoch: 1, Intent: "first"}
+	p := c.pend(role, old, leadlifecycle.RetireWhenClosed, "failed-start")
+	// The retry loop gets the first turn after pend wakes it.
+	if res, err := c.try(ctx, role); err != nil || res != dvClosed || c.holds(role) {
+		t.Fatalf("retry close = %+v, %v, held %t", res, err, c.holds(role))
+	}
+	life.errs = []error{leadunit.ErrUnavailable}
+	next := assignment.LaunchID{Epoch: 2, Intent: "next"}
+	c.pend(role, next, leadlifecycle.RetireWhenClosed, "failed-start")
+	if res, err := c.tryPending(ctx, role, p); err != nil || res != dvClosed {
+		t.Fatalf("drive lost the first launch's close proof: %+v, %v", res, err)
+	}
+	if _, err := c.try(ctx, role); !errors.Is(err, leadunit.ErrUnavailable) || !c.holds(role) {
+		t.Fatalf("next launch close = %v, held %t", err, c.holds(role))
+	}
+	if calls := life.closed(); len(calls) != 2 || calls[0].launch != old || calls[1].launch != next {
+		t.Fatalf("want one close per launch, got %+v", calls)
+	}
+}
+
 // rpRig is a registry with launches in every state the pass reads, and a
 // closer over the fake lifecycle.
 type rpRig struct {

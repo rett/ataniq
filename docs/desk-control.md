@@ -473,6 +473,7 @@ shows `lead.start: refused: skills-digest (COMMAND_ID)` for a skills digest
 mismatch. The receipt records `not-done` with reason
 `holder-preflight-refused-skills-digest`. An unrecognized refusal code displays as
 `refused`. Request a new card to try again after correcting the cause.
+The drive can use proof from the daemon's close retry for the same launch.
 An unproven refusal leaves the start uncertain.
 
 While its waiver lists `pk4-client`, the dev daemon raises the seat's
