@@ -249,9 +249,10 @@ the socket does) and set `ListenStream` to the desk path, `SocketUser=root`,
 `FileDescriptorName=ataniq-desk`.
 
 Each launch folder is checked when present. `holder/STEM` (STEM is `ataniq-m2-`
-and 32 hex digits) is `root:root` 0755; in it `launch.record` and `peer` are
-root-owned with mode 0440 and a holder's group, and `ctl/` belongs to a holder,
-with group `ataniqd` and mode 2750; `hook/STEM` belongs to a holder, with that
+and 32 hex digits) is `root:root` 0755. The regular files `launch.record`,
+`start.definition` and `peer` are root-owned with mode 0440 and a holder's group.
+`ctl/` belongs to a holder, with group `ataniqd` and mode 2750.
+`hook/STEM` belongs to a holder, with that
 project's workload group and mode 2750. Any other name under `holder/` or
 `hook/`, or in a launch folder, is a finding.
 
@@ -477,15 +478,16 @@ manager make the socket again. A socket the daemon made itself is refused by the
 daemon too: it serves desk only on the descriptor the system manager passes.
 
 **39. LaunchFolderNotRootOwned.** A launch folder is not as the launcher makes it.
-The folder is `root:root` 0755; `launch.record` and `peer` are root-owned, mode
-0440, with a holder's group; `ctl` belongs to a holder, with group `ataniqd` and
+The folder is `root:root` 0755. The regular files `launch.record`,
+`start.definition` and `peer` are root-owned, mode 0440, with a holder's group.
+`ctl` belongs to a holder, with group `ataniqd` and
 mode 2750; the hook folder belongs to a holder, with that project's workload group
 and mode 2750. Nothing of a launch is the holder's to replace, so stop the launch
 and have root retire its folders.
 
 **40. UnexpectedLaunchEntry.** An entry under `holder/` or `hook/`, or in a launch
 folder, is none the launcher makes (a name that is not `ataniq-m2-` and 32 hex
-digits, or a file that is not `launch.record`, `peer` or `ctl`). Look at it as
+digits, or a file that is not `launch.record`, `start.definition`, `peer` or `ctl`). Look at it as
 root, and remove it.
 
 **41. M2UnitFileOnDisk.** A unit file, or a drop-in folder, named `ataniq-m2-...`
