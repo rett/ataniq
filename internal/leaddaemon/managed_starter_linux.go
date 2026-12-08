@@ -112,6 +112,8 @@ type StartGrant struct {
 	Role    string
 	// Start is the card's start block.
 	Start controlcard.Start
+	// ApprovedCard is the canonical card whose digest Decision carries.
+	ApprovedCard string
 	// Approve is the owner's answer, and Decision the decision member the
 	// launch record rests on.
 	Approve  bool

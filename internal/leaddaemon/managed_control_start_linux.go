@@ -188,13 +188,13 @@ func (h *deskOperations) requestStart(p clientapi.Principal, conn clientapi.Conn
 			cards.mu.Unlock()
 			return ErrCardInvalid
 		}
-		card := held.card
+		card, canonical := held.card, string(held.raw)
 		cards.mu.Unlock()
 		at, err := record.ParseTime(dec.DecidedAt)
 		if err != nil || card.Start == nil || dec.Kind != controlcard.DecisionKindSeatStart {
 			return ErrCardInvalid
 		}
-		g.Approve, g.Decision, g.Start = true, dec, *card.Start
+		g.Approve, g.Decision, g.Start, g.ApprovedCard = true, dec, *card.Start, canonical
 		if !h.m.starter.registryHolds(g) {
 			return ErrCardInvalid
 		}

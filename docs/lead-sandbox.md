@@ -418,6 +418,16 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | `/coord` | `<state>/pub/<project>`, what the project's coordinators publish | read-only |
 | `/ataniq/assignment`, `/ataniq/projection` | folders written outside the sandbox | read-only |
 
+Each managed start binds the exact bytes of `lead.json` to the owner's seat
+decision. The daemon sends the approved definition SHA-256 and the canonical
+card in the version 2 holder start request. The launcher copies them into
+`start.definition` beside `launch.record`, owned by root and readable by the
+holder's group (0440). At step 10 the holder verifies the card against the
+home-signed record, then compares the approved digest with the bytes it uses
+to judge the inputs and verify skills. A missing approval or a different
+definition refuses the start with `sandbox-inputs` in both release and dev
+builds. Reprovisioning after approval requires a new start card.
+
 For pinned version 3 managed inputs, the holder verifies the root-owned
 generation at `lead.d/skills/<instruction SHA-256>/sets/<manifest SHA-256>/`.
 Only its `packs/` directory and `instructions.md` are mounted. Their sibling

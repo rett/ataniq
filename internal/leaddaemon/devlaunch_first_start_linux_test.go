@@ -13,6 +13,7 @@ import (
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/homegate"
 	"ataniq/internal/homegate/frame"
+	"ataniq/internal/launchhandoff/definition"
 	"ataniq/internal/managedprovision"
 )
 
@@ -53,6 +54,11 @@ func TestManagedFirstStartRealDigests(t *testing.T) {
 		return bytes.TrimSuffix(line, []byte("\n")), nil
 	}
 	f.compose(t)
+	// Exercise the actual armed start-handle factory through to the broker.
+	f.drive.life, err = managedController(f.m.reg, f.drive.launcherFuncs(f.m.launch), f.home, mrAccept{}, f.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := f.m.rowsOf(r.owner()); len(got) != 0 {
 		t.Fatalf("directory before root define: %+v", got)
 	}
@@ -96,5 +102,12 @@ func TestManagedFirstStartRealDigests(t *testing.T) {
 	signed, err := launchrec.Decode(entry.Intent.Binding)
 	if err != nil || signed.ProfileDigest != want || signed.Decision == nil || signed.Decision.CardSHA256 != f.seat.digest(id) {
 		t.Fatalf("wrong signed launch: %v", err)
+	}
+	x.broker.mu.Lock()
+	received := bytes.Clone(x.broker.definition)
+	x.broker.mu.Unlock()
+	digest, err := definition.Verify(received, signed.Decision.CardSHA256)
+	if err != nil || digest != managedprovision.Digest(raw) {
+		t.Fatalf("broker did not receive the seat-approved definition: %v", err)
 	}
 }

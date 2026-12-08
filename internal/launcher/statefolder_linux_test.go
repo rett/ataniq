@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"ataniq/internal/launchhandoff/definition"
 	"os"
 	"path/filepath"
 	"testing"
@@ -31,7 +32,7 @@ func init() {
 		// holder's user and group, after ctl/ and before the hook folder.
 		stem := filepath.Base(launch)
 		want := []chownCall{
-			{stem, os.Geteuid(), -1}, {recordFileName, os.Geteuid(), tHolderUID}, {holderwire.PeerFileName, os.Geteuid(), tHolderUID},
+			{stem, os.Geteuid(), -1}, {recordFileName, os.Geteuid(), tHolderUID}, {definition.FileName, os.Geteuid(), tHolderUID}, {holderwire.PeerFileName, os.Geteuid(), tHolderUID},
 			{holderwire.ControlFolderName, tHolderUID, tDaemonGID}, {holderStateFolderName, tHolderUID, tHolderUID},
 			{stem, tHolderUID, tWorkloadUID},
 		}

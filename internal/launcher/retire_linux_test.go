@@ -156,7 +156,7 @@ func TestLaunchFoldersRetire(t *testing.T) {
 	made := func(t *testing.T) (*tree, *launchFolders) {
 		t.Helper()
 		tr, lf, _ := folderRig(t)
-		if err := lf.make([]byte("line\n")); err != nil {
+		if err := lf.make([]byte("line\n"), rigDefinition()); err != nil {
 			t.Fatal(err)
 		}
 		return tr, lf

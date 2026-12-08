@@ -38,7 +38,7 @@ func init() {
 		inv, cg := strings.Repeat("a", 32), "/system.slice/x.service"
 		// Each request is the bytes of its canonical form, and round trips.
 		reqs := map[byte]brokerwire.Request{
-			brokerwire.KindStartHolder:   &brokerwire.StartHolderRequest{Seq: 1, Line: line, HolderSecret: rigSecret},
+			brokerwire.KindStartHolder:   &brokerwire.StartHolderRequest{Seq: 1, Line: line, HolderSecret: rigSecret, Definition: rigDefinition()},
 			brokerwire.KindStartWorkload: &brokerwire.StartRequest{Seq: 2, Line: line},
 			brokerwire.KindRetire:        &brokerwire.StartRequest{Seq: 3, Line: line},
 			brokerwire.KindInspect:       &brokerwire.NameRequest{Seq: 4, Line: line, Name: name},
@@ -218,13 +218,13 @@ func init() {
 		t.Helper()
 		rg := newRig(t)
 		line, rec := testRecord(t, recOpts{})
-		base, err := frame.Marshal(map[string]any{"seq": "1", "line": line}, frame.MaxFrame)
+		base, err := frame.Marshal(map[string]any{"definition": rigDefinition(), "seq": "1", "line": line}, frame.MaxFrame)
 		if err != nil {
 			t.Fatal(err)
 		}
 		body := base
 		if v != "" {
-			body = append([]byte(`{"holder_secret":`+v+`,`), base[1:]...)
+			body = bytes.Replace(base, []byte(`,"line":`), []byte(`,"holder_secret":`+v+`,"line":`), 1)
 		}
 		rg.act.forbid = func() { t.Errorf("%s: the activation record was read", what) }
 		before := rg.snap()
@@ -259,7 +259,7 @@ func init() {
 
 	addCase("wire", "UnknownKindRefused", func(t *testing.T) {
 		rg := newRig(t)
-		for _, kind := range []byte{0, 10, 50, 127, 0x80, 0x81, 255} {
+		for _, kind := range []byte{0, 1, 10, 50, 127, 0x80, 0x81, 255} {
 			body, _ := frame.Marshal(map[string]any{"seq": "1"}, frame.MaxFrame)
 			c1, c2 := net.Pipe()
 			done := make(chan struct{})

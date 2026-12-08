@@ -26,6 +26,7 @@ import (
 	"ataniq/internal/assignment/launchrec"
 	awire "ataniq/internal/assignment/wire"
 	"ataniq/internal/hostlayout"
+	"ataniq/internal/launchhandoff/definition"
 	"ataniq/internal/leadholder/buildid"
 	"ataniq/internal/leadholder/hookport"
 	"ataniq/internal/leadholder/sandboxstart"
@@ -442,6 +443,7 @@ type mfix struct {
 	// test root, and inputsRel the layout path the holder computes; agent
 	// is the agent's file and settings the managed settings below the root.
 	inputs, inputsRel, agent, settings string
+	skillSuffix                        string // selects another valid provisioned skill generation
 	// hookDir is the launch's hook folder: empty, mode 02750.
 	hookDir string
 	// base is the launch record as the fixture seals it, with no signature,
@@ -492,8 +494,6 @@ func newMFixIn(t *testing.T, h *mhost) *mfix {
 	f.writeFile(f.hook, testHookBytes, 0o755)
 	f.writeInstanceFile(nil)
 	f.writeFile(filepath.Join(h.root, "proc", "sys", "kernel", "random", "boot_id"), []byte(testBootID+"\n"), 0o644)
-	f.line = f.seal(nil, testHomeKey())
-	f.writeRecord(f.line)
 	f.stateDir = filepath.Join(f.dir, stateFolderName)
 	mkdirMode(t, f.stateDir, 0o700)
 	h.boot = f.base.IssuedBoottimeNS
@@ -510,6 +510,7 @@ func newMFixIn(t *testing.T, h *mhost) *mfix {
 	mkdirs(t, h.root, filepath.Dir(f.scope))
 	f.writeFile(f.scope, []byte("2\n"), 0o644)
 	f.writeInputs(nil)
+	f.approveInputs()
 	f.hookDir = hostJoin(h.root, lay.InstanceRun, f.inst16, hooksFolder, f.stem)
 	mkdirs(t, h.root, filepath.Dir(f.hookDir))
 	mkdirMode(t, f.hookDir, os.ModeSetgid|0o750)
@@ -618,7 +619,7 @@ func (f *mfix) writeInputsFile(inputsPath, project string, edit func(inner map[s
 
 func (f *mfix) writeSkills(inputsDir string, sources map[string]any) *managedprovision.Skills {
 	f.t.Helper()
-	skill := []byte("obvious test bytes: the skill\n")
+	skill := []byte("obvious test bytes: the skill\n" + f.skillSuffix)
 	instruction := []byte("obvious test bytes: the instructions\n")
 	pack := managedprovision.ManifestPack{Name: "example", Files: []managedprovision.SkillFile{
 		{Path: "SKILL.md", SHA256: managedprovision.Digest(skill), Size: int64(len(skill))},
@@ -646,6 +647,25 @@ func (f *mfix) writeSkills(inputsDir string, sources map[string]any) *managedpro
 		InstructionSHA256: managedprovision.Digest(instruction),
 		Packs:             []managedprovision.SkillPack{{Name: pack.Name, SHA256: digest, Files: len(pack.Files)}},
 	}
+}
+
+// approveInputs models bind: the home signs the hash of the approved card,
+// and the launcher copies the exact envelope from the start request.
+func (f *mfix) approveInputs() {
+	raw, err := os.ReadFile(f.inputs)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	digest := managedprovision.Digest(raw)
+	card := `{"kind":"start","schema":"ataniq.control-card/1","start":{"definition":{"sha256":"` + digest + `"}}}`
+	approval, err := definition.Encode(digest, card)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.base.Decision.CardSHA256 = managedprovision.Digest([]byte(card))
+	f.line = f.seal(nil, testHomeKey())
+	f.writeRecord(f.line)
+	f.writeFile(filepath.Join(f.dir, definition.FileName), approval, 0o440)
 }
 
 // writeInputs writes root's inputs file of the fixture's role at the layout's

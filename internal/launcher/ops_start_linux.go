@@ -356,7 +356,7 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartHolderRequest) (*brokerwire.O
 	}
 
 	// 8. The folders, the PTY and the go-file.
-	if err := folders.make(v.Line); err != nil {
+	if err := folders.make(v.Line, req.Definition); err != nil {
 		return nil, rc.abortStart(v, folders, nil, nil, false, "the launch folders cannot be made"), nil
 	}
 	master, slave, err := rc.cfg.PTY()

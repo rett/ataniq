@@ -26,7 +26,7 @@ func init() {
 		holder := rec.Unit.Name
 		// The holder has a second process, which the partial TERM misses.
 		rg.fake.SetProcs(holder, leadunit.ProcScript{}, leadunit.ProcScript{Behavior: leadunit.IgnoreTerm})
-		l, err := rg.client().LaunchWithSecret([]byte(line), rigSecret)
+		l, err := rg.client().LaunchWithSecret([]byte(line), rigSecret, rigDefinition())
 		if err != nil {
 			t.Fatal(err)
 		}

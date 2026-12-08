@@ -22,6 +22,7 @@ import (
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/launcher/client"
+	"ataniq/internal/launchhandoff/definition"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/peercred"
 	"ataniq/internal/unitid"
@@ -156,6 +157,16 @@ func stateBody(unit string, loaded bool) *brokerwire.StateBody {
 }
 
 // testSecret is the marker secret: 32 obvious test bytes.
+func testDefinition() []byte {
+	digest := "123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"
+	card := `{"kind":"start","schema":"ataniq.control-card/1","start":{"definition":{"sha256":"` + digest + `"}}}`
+	approval, err := definition.Encode(digest, card)
+	if err != nil {
+		panic(err)
+	}
+	return approval
+}
+
 func testSecret() brokerwire.HolderSecret {
 	return brokerwire.HolderSecret(bytes.Repeat([]byte{0x5a}, 32))
 }
@@ -206,7 +217,7 @@ func TestLauncherClient(t *testing.T) {
 				t.Fatalf("Launch: %v", err)
 			}
 		}
-		l, err := c.LaunchWithSecret([]byte(line), testSecret())
+		l, err := c.LaunchWithSecret([]byte(line), testSecret(), testDefinition())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -222,7 +233,7 @@ func TestLauncherClient(t *testing.T) {
 			t.Fatalf("Start: %+v %v", st, err)
 		}
 		g := s.last()
-		want, _ := frame.Marshal(&brokerwire.StartHolderRequest{Seq: frame.Counter(g.req.RequestSeq()), Line: recLine, HolderSecret: testSecret()}, frame.MaxFrame)
+		want, _ := frame.Marshal(&brokerwire.StartHolderRequest{Seq: frame.Counter(g.req.RequestSeq()), Line: recLine, HolderSecret: testSecret(), Definition: testDefinition()}, frame.MaxFrame)
 		if g.kind != brokerwire.KindStartHolder || !bytes.Equal(g.body, want) {
 			t.Errorf("start-holder body %s, want %s", g.body, want)
 		}
@@ -313,7 +324,7 @@ func TestLauncherClient(t *testing.T) {
 			}
 			return err
 		}
-		l, err := c.LaunchWithSecret([]byte(line), testSecret())
+		l, err := c.LaunchWithSecret([]byte(line), testSecret(), testDefinition())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -375,7 +386,7 @@ func TestLauncherClient(t *testing.T) {
 		again("after an answer", l)
 		for what, m := range map[string]int32{"after a refusal": refuseStart, "after a dropped connection": dropStart} {
 			mode.Store(m)
-			l, err := c.LaunchWithSecret([]byte(line), testSecret())
+			l, err := c.LaunchWithSecret([]byte(line), testSecret(), testDefinition())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -395,11 +406,11 @@ func TestLauncherClient(t *testing.T) {
 			t.Errorf("a handle without a secret: the workload start: %v", err)
 		}
 		// An all-zero secret is refused.
-		if _, err := c.LaunchWithSecret([]byte(line), brokerwire.HolderSecret{}); note(err) == nil {
+		if _, err := c.LaunchWithSecret([]byte(line), brokerwire.HolderSecret{}, testDefinition()); note(err) == nil {
 			t.Error("an all-zero secret was taken")
 		}
 		// A handle that holds the secret never prints it.
-		held, err := c.LaunchWithSecret([]byte(line), testSecret())
+		held, err := c.LaunchWithSecret([]byte(line), testSecret(), testDefinition())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -494,7 +505,7 @@ func TestLauncherClient(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		l, err := c.LaunchWithSecret([]byte(line), testSecret())
+		l, err := c.LaunchWithSecret([]byte(line), testSecret(), testDefinition())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -532,7 +543,7 @@ func TestLauncherClient(t *testing.T) {
 		// Each holder start sends the secret once: it takes a fresh handle.
 		fresh := func() *client.Launch {
 			t.Helper()
-			l, err := c.LaunchWithSecret([]byte(line), testSecret())
+			l, err := c.LaunchWithSecret([]byte(line), testSecret(), testDefinition())
 			if err != nil {
 				t.Fatal(err)
 			}
