@@ -475,6 +475,8 @@ mismatch. The receipt records `not-done` with reason
 `refused`. Request a new card to try again after correcting the cause.
 The drive can use proof from the daemon's close retry for the same launch.
 An unproven refusal leaves the start uncertain.
+For a signed start, the dev launcher's waiver-uses record gives the broker's
+final refusal code and detail, including a refusal reported by the holder.
 
 While its waiver lists `pk4-client`, the dev daemon raises the seat's
 start card from root's words in the managed inputs file. The file's digest
