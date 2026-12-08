@@ -217,7 +217,7 @@ func (a *Auth) PairPresent(_ context.Context, src ownerwire.Source, p ownerwire.
 
 // FirstCredentialRecovery is the guidance after an uncertain first credential
 // append. A restart reopens the list and reconciles a lagging head.
-const FirstCredentialRecovery = "First pairing is closed. Restart the daemon to reopen the key list. Try the paired passkey at login. Use owner recovery if no usable owner key remains."
+const FirstCredentialRecovery = ownerwire.FirstCredentialRecovery
 
 // PairConfirm puts the pending credential on the list of keys and answers its
 // row: the credential the seat relayed the registration of is stored with the

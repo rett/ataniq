@@ -318,3 +318,26 @@ func TestThePairingCallsAfterCloseAndWithNoChannel(t *testing.T) {
 		t.Fatalf("%v", f.sent())
 	}
 }
+
+func TestFirstCredentialRecoveryDetail(t *testing.T) {
+	for _, tc := range []struct {
+		op     string
+		code   clientapi.ErrorCode
+		detail string
+		want   string
+	}{
+		{ownerwire.OpPairConfirm, PairOwnerRecovery, ownerwire.FirstCredentialRecovery, ownerwire.FirstCredentialRecovery},
+		{ownerwire.OpPairConfirm, PairOwnerRecovery, "unexpected detail", ownerwire.OwnerRecovery},
+		{ownerwire.OpPairStart, PairOwnerRecovery, ownerwire.FirstCredentialRecovery, ownerwire.OwnerRecovery},
+		{ownerwire.OpPairConfirm, PairPairingExpired, ownerwire.FirstCredentialRecovery, ""},
+	} {
+		err := mapError(tc.op, &clientapi.Error{Code: tc.code, Message: tc.detail})
+		var refusal *PairError
+		if !errors.As(err, &refusal) {
+			t.Fatalf("refusal: %v", err)
+		}
+		if code, guidance := refusal.PairingRefusal(); code != string(tc.code) || guidance != tc.want {
+			t.Errorf("%s: %s %q, want %s %q", tc.op, code, guidance, tc.code, tc.want)
+		}
+	}
+}

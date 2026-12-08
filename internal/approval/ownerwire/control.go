@@ -626,5 +626,12 @@ func checkSeatControlNotices(r *SeatControlNotices) error {
 // CodeOwnerRecovery refuses authority until owner recovery.
 const CodeOwnerRecovery = "owner-recovery-needed"
 
+// OwnerRecovery is the ordinary guidance for a pairing recovery refusal.
+const OwnerRecovery = "The owner must recover the gate."
+
+// FirstCredentialRecovery is the fixed owner-channel detail that distinguishes
+// an uncertain first credential append from other owner recovery refusals.
+const FirstCredentialRecovery = "First pairing is closed. Restart the daemon to reopen the key list. Try the paired passkey at login. Use owner recovery if no usable owner key remains."
+
 // CodeSeatConfirmNeeded refuses bootstrap and console-only key changes after enrollment.
 const CodeSeatConfirmNeeded = "seat-confirm-needed"

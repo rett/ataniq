@@ -597,7 +597,7 @@ func (x *ownerExt) fail(err error) *clientapi.ErrorBody {
 		if errors.Is(err, seatkeys.ErrFirstCredentialUncertain) {
 			return &clientapi.ErrorBody{Code: ownerwire.CodeOwnerRecovery, Message: FirstCredentialRecovery}
 		}
-		return &clientapi.ErrorBody{Code: ownerwire.CodeOwnerRecovery, Message: "The owner must recover the gate."}
+		return &clientapi.ErrorBody{Code: ownerwire.CodeOwnerRecovery, Message: ownerwire.OwnerRecovery}
 	case errors.Is(err, ownerchannel.ErrEnrolled):
 		return &clientapi.ErrorBody{Code: AdminSeatConfirmNeeded, Message: "A paired owner passkey must confirm."}
 	case errors.Is(err, ownerchannel.ErrKeysUnavailable):

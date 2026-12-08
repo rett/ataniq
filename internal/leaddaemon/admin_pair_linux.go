@@ -3,6 +3,7 @@ package leaddaemon
 import (
 	"errors"
 
+	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/approval/seatauth"
 	"ataniq/internal/approval/seatkeys"
@@ -93,3 +94,6 @@ func (s *Admin) pairRefusal(op AdminOp, err error) error {
 
 // FirstCredentialRecovery is the fixed guidance for the admin and owner replies.
 const FirstCredentialRecovery = seatauth.FirstCredentialRecovery
+
+// PairOwnerRecovery is the ordinary guidance for an owner recovery at confirm.
+const PairOwnerRecovery = ownerwire.OwnerRecovery

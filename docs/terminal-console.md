@@ -779,7 +779,11 @@ the view until Esc closes it, Ctrl+C aside, which quits.
 5. Esc closes the view at any time and confirms nothing. Closing while the code
    waits does not cancel the pairing on the daemon: the code ends by itself when
    it expires. A code that expired, or a pairing the daemon no longer holds, says
-   so and offers Enter for a new code.
+   so and offers Enter for a new code. If a confirmation reply is lost, the
+   console reads fresh status before offering another action. A confirmation
+   that needs owner recovery shows the daemon's fixed guidance. Only an
+   uncertain first credential write calls for restarting the daemon and
+   trying the paired passkey at login.
 
 ### The approval app's address
 

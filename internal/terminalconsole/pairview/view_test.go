@@ -1065,21 +1065,79 @@ func TestEightWordsLayInColumnsByWidth(t *testing.T) {
 	}
 }
 
-func TestSpentBootstrapEndsConfirmation(t *testing.T) {
+// A refusal from the pairing backend carries the daemon's code and fixed text.
+type testPairRefusal struct{ code, text string }
+
+func (r testPairRefusal) Error() string                    { return secretError }
+func (r testPairRefusal) PairingRefusal() (string, string) { return r.code, r.text }
+
+func TestConfirmRefusalScreens(t *testing.T) {
+	const uncertain = "First pairing is closed. Restart the daemon to reopen the key list. Try the paired passkey at login. Use owner recovery if no usable owner key remains."
+	const recovery = "The owner must recover the gate."
+	for _, tc := range []struct {
+		name    string
+		err     error
+		phase   Phase
+		want    string
+		restart bool
+	}{
+		{"expired at deadline", testPairRefusal{"pairing-expired", secretError}, None, msgExpired, true},
+		{"no pairing", testPairRefusal{"pairing-none", secretError}, None, msgGone, true},
+		{"success with lost reply", errBackend, None, msgGone, true},
+		{"uncertain first credential", testPairRefusal{"owner-recovery-needed", uncertain}, None, uncertain, false},
+		{"other recovery", testPairRefusal{"owner-recovery-needed", recovery}, Pending, recovery, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &fakeBackend{}
+			r := newRig(t, b, testOrigin, 160, 24)
+			r.start()
+			r.pending()
+			r.press("c")
+			r.now = b.state.ExpiresAt
+			b.confErr, b.state.Phase = tc.err, tc.phase
+			r.press("y")
+			r.see(160, 24, tc.want)
+			r.notSee(160, 24, "1 lemon", "Paired.", secretError)
+			if tc.restart {
+				r.see(160, 24, "Enter: new code")
+				r.notSee(160, 24, "Restart the daemon")
+				r.press("enter")
+				if b.count("start") != 2 {
+					t.Fatal("new code was not requested")
+				}
+			} else {
+				for _, key := range []string{"enter", "c", "y", "x"} {
+					r.press(key)
+				}
+				r.see(160, 24, tc.want, "Esc: close")
+				if b.count("start") != 1 || b.count("confirm") != 1 {
+					t.Fatal("retried a pairing write")
+				}
+			}
+		})
+	}
+}
+
+func TestLostConfirmReplyWaitsForFreshStatus(t *testing.T) {
 	b := &fakeBackend{}
 	r := newRig(t, b, testOrigin, 80, 24)
 	r.start()
 	r.pending()
+	stale := r.m.statusCmd()()
 	r.press("c")
 	r.now = r.now.Add(time.Second)
-	b.confErr, b.state = errBackend, State{Phase: None}
+	b.confErr, b.statErr = errBackend, errBackend
 	r.press("y")
-	r.see(80, 24, "Restart the daemon", "Use owner recovery")
-	for _, key := range []string{"enter", "c", "y", "x"} {
-		r.press(key)
-		if r.m.screen != scReconcile {
-			t.Fatalf("%s reopened pairing", key)
-		}
+	r.send(stale)
+	r.see(80, 24, errPoll)
+	r.notSee(80, 24, "1 lemon", "Restart the daemon", "Enter: new code")
+	b.statErr, b.state = nil, State{Phase: None}
+	// A tick queued before the confirmation may arrive before the new one.
+	for i := 0; i < 2 && r.m.screen == scCheckingConfirm; i++ {
+		r.fire()
 	}
-	r.notSee(80, 24, "1 lemon", "try again", secretError)
+	r.see(80, 24, msgGone, "Enter: new code")
+	if b.count("confirm") != 1 {
+		t.Fatal("retried a confirmation after a lost reply")
+	}
 }
