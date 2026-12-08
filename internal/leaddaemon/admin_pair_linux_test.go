@@ -436,22 +436,27 @@ func TestPristineGateCanStillPairAfterCardRefusal(t *testing.T) {
 	}
 }
 
-func TestPairRefusalLogsUncertainFirstCredential(t *testing.T) {
+func TestPairRefusalLogsFirstCredentialFailure(t *testing.T) {
 	r := newCGRig(t)
 	w := adNewPairWorld(t, r)
 	s, rec := adService(t, r, w, w.auth)
-	err := errors.Join(seatauth.ErrOwnerRecovery, seatkeys.ErrFirstCredentialUncertain, seatkeys.ErrUncertain, errors.New("sync first credential: disk full"))
-	var refused *adminRefused
-	if !errors.As(s.pairRefusal(AdminPairConfirm, err), &refused) || refused.word != AdminOwnerRecovery || !refused.credentialUncertain {
-		t.Fatalf("first credential refusal: %+v", refused)
-	}
-	// Reading a store left broken by an earlier write also carries
-	// ErrUncertain. This confirmation has not attempted a credential write.
-	earlier := errors.Join(seatauth.ErrOwnerRecovery, seatkeys.ErrUncertain)
-	if !errors.As(s.pairRefusal(AdminPairConfirm, earlier), &refused) || refused.credentialUncertain {
-		t.Fatalf("earlier store failure misreported: %+v", refused)
-	}
-	if !strings.Contains(strings.Join(rec.logs, "\n"), "sync first credential: disk full") {
-		t.Fatalf("missing write cause: %v", rec.logs)
+	for _, tc := range []struct {
+		cause     string
+		err       error
+		uncertain bool
+	}{
+		{"sync first credential: disk full", errors.Join(seatkeys.ErrFirstCredentialUncertain, seatkeys.ErrUncertain), true},
+		{"write enrollment marker: disk full", nil, false},
+		{"commit first credential: read only", nil, false},
+		{"earlier store failure", seatkeys.ErrUncertain, false},
+	} {
+		err := errors.Join(seatauth.ErrOwnerRecovery, tc.err, errors.New(tc.cause))
+		var refused *adminRefused
+		if !errors.As(s.pairRefusal(AdminPairConfirm, err), &refused) || refused.word != AdminOwnerRecovery || refused.credentialUncertain != tc.uncertain {
+			t.Errorf("%s: refusal %+v", tc.cause, refused)
+		}
+		if !strings.Contains(strings.Join(rec.logs, "\n"), tc.cause) {
+			t.Errorf("missing cause %q in %v", tc.cause, rec.logs)
+		}
 	}
 }

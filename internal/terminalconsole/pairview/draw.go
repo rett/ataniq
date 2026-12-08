@@ -307,8 +307,9 @@ func (m *Model) textLines(w int) []dline {
 		add(lDim, "Enter: new code   Esc: close")
 	case scCheckingConfirm:
 		add(lText, "Checking whether a credential is still pending...")
-	case scReconcile:
-		add(lWarn, "Confirmation did not complete. Restart the daemon to reopen the key list. Try the paired passkey at login. Use owner recovery if no usable owner key remains.")
+		m.noteLine(&ls, w)
+	case scRecovery:
+		add(lWarn, m.note)
 		blank()
 		add(lDim, "Esc: close")
 	case scFailed:

@@ -2,6 +2,7 @@ package pairview
 
 import (
 	"context"
+	"errors"
 	"image/color"
 	"strings"
 	"time"
@@ -148,8 +149,8 @@ const (
 // Action is what Update returns.
 type Action struct{ Kind Kind }
 
-// The view's own words. The text of a backend's error is never drawn: one of
-// these stands for it.
+// The view's own words. Only a coded owner recovery uses the backend's
+// fixed guidance, cleaned before display.
 const (
 	title            = "PAIR A PHONE"
 	noOrigin         = "pairing origin not configured"
@@ -193,7 +194,7 @@ const (
 	scConfirm                       // the second question
 	scConfirming                    // PairConfirm is out
 	scCheckingConfirm               // reading fresh status after a failed confirmation
-	scReconcile                     // confirmation ended or its outcome cannot be read
+	scRecovery                      // the daemon refused confirmation with recovery guidance
 	scRejecting                     // PairReject is out
 	scPaired                        // done
 	scExpired                       // the code ran out
@@ -423,7 +424,7 @@ func (m *Model) rejectCmd() tea.Cmd {
 // every Options.Poll while it does.
 func (m *Model) polling() bool {
 	switch m.screen {
-	case scWaiting, scOpen, scPending, scConfirm:
+	case scWaiting, scOpen, scPending, scConfirm, scCheckingConfirm:
 		return true
 	}
 	return false
@@ -534,16 +535,6 @@ func (m *Model) onStatus(v statusMsg) tea.Cmd {
 		return nil
 	}
 	m.awaitStatus = 0
-	if m.screen == scCheckingConfirm {
-		if v.err != nil || v.st.Phase != Pending {
-			m.end(scReconcile)
-			return nil
-		}
-		m.expires = v.st.ExpiresAt
-		m.note = errConfirm
-		m.setWords(v.st.Words, v.st.PendingID, claimLine(v.st))
-		return m.poller()
-	}
 	if m.opening {
 		m.opening = false
 		return m.onOpening(v)
@@ -574,11 +565,14 @@ func (m *Model) onStatus(v statusMsg) tea.Cmd {
 				m.end(scExpired)
 				return nil
 			}
-		case scPending, scConfirm:
+		case scPending, scConfirm, scCheckingConfirm:
 			// The daemon's pairing is another one: the words are not its.
 			m.screen, m.rows, m.rowsMin = scOpen, nil, nil
 		}
 	case Pending:
+		if m.screen == scCheckingConfirm {
+			m.note = errConfirm
+		}
 		if !st.ExpiresAt.IsZero() {
 			m.expires = st.ExpiresAt
 		}
@@ -663,14 +657,32 @@ func (m *Model) onConfirmed(v confirmedMsg) tea.Cmd {
 		return nil
 	}
 	m.awaitConfirm = 0
+	m.gen++ // Discard status reads from before this confirmation.
 	if v.err != nil {
-		// Discard earlier status reads. Only a new pending presentation
-		// from the daemon can put the confirmation controls back.
-		m.gen++
+		var refusal interface {
+			PairingRefusal() (code, guidance string)
+		}
+		if errors.As(v.err, &refusal) {
+			code, guidance := refusal.PairingRefusal()
+			switch code {
+			case "pairing-expired":
+				m.end(scExpired)
+				return nil
+			case "pairing-none":
+				m.end(scGone)
+				return nil
+			case "owner-recovery-needed":
+				m.end(scRecovery)
+				m.note = cleanText(guidance, 256)
+				return nil
+			}
+		}
+		// The call may have succeeded. Read fresh status before offering
+		// any action, even if the connection must be made again.
 		m.end(scCheckingConfirm)
+		m.cycle = true
 		return m.statusCmd()
 	}
-	m.gen++
 	m.end(scPaired)
 	m.id = cleanText(v.p.ID, maxIDCells)
 	m.kind = cleanText(v.p.Kind, 32)

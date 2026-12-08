@@ -20,6 +20,9 @@ import (
 type PairError struct {
 	// Code is the daemon's code: one of the Pair* constants below.
 	Code string
+	// CredentialUncertain is set only when confirming the first credential
+	// received the daemon's specific uncertain-write guidance.
+	CredentialUncertain bool
 }
 
 // The codes of a [PairError].
@@ -56,6 +59,17 @@ var pairTexts = map[string]string{
 
 // Error returns the fixed text of the code.
 func (e *PairError) Error() string { return pairTexts[e.Code] }
+
+// PairingRefusal returns the refusal code and fixed recovery guidance for the view.
+func (e *PairError) PairingRefusal() (code, guidance string) {
+	if e.Code != PairOwnerRecovery {
+		return e.Code, ""
+	}
+	if e.CredentialUncertain {
+		return e.Code, ownerwire.FirstCredentialRecovery
+	}
+	return e.Code, ownerwire.OwnerRecovery
+}
 
 func init() {
 	for code := range pairTexts {

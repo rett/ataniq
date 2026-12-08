@@ -3,6 +3,7 @@ package leaddaemon
 import (
 	"errors"
 
+	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/approval/seatauth"
 	"ataniq/internal/approval/seatkeys"
@@ -66,9 +67,9 @@ func (s *Admin) pair(op AdminOp, decode func(any) error) (any, error) {
 // errors whose gate codes name a fact of the pairing or of the list map to
 // the admin words; any other is failed.
 func (s *Admin) pairRefusal(op AdminOp, err error) error {
-	if op == AdminPairConfirm && errors.Is(err, seatkeys.ErrFirstCredentialUncertain) {
-		s.logf("admin: first credential write: %s", SafeText(err.Error()))
-		return &adminRefused{word: AdminOwnerRecovery, credentialUncertain: true}
+	if op == AdminPairConfirm && errors.Is(err, seatauth.ErrOwnerRecovery) {
+		s.logf("admin: pair confirm: %s", SafeText(err.Error()))
+		return &adminRefused{word: AdminOwnerRecovery, credentialUncertain: errors.Is(err, seatkeys.ErrFirstCredentialUncertain)}
 	}
 	for _, m := range []struct {
 		err  error
@@ -93,3 +94,6 @@ func (s *Admin) pairRefusal(op AdminOp, err error) error {
 
 // FirstCredentialRecovery is the fixed guidance for the admin and owner replies.
 const FirstCredentialRecovery = seatauth.FirstCredentialRecovery
+
+// PairOwnerRecovery is the ordinary guidance for an owner recovery at confirm.
+const PairOwnerRecovery = ownerwire.OwnerRecovery

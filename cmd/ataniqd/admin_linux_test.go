@@ -594,7 +594,7 @@ notice queued for the seat
 		admPairing(w)
 		w.input = "yes\n"
 		w.daemon.reply[leaddaemon.AdminPairConfirm] = admRefuse(leaddaemon.AdminOwnerRecovery)
-		if code, _, errText := w.run(t, "pair"); code != 3 || !strings.Contains(errText, "owner recovery needed") || strings.Contains(errText, "First pairing is closed") {
+		if code, _, errText := w.run(t, "pair"); code != 3 || !strings.Contains(errText, leaddaemon.PairOwnerRecovery) || strings.Contains(errText, "First pairing is closed") {
 			t.Fatalf("owner recovery at confirmation: %d %q", code, errText)
 		}
 		w = admSetup(t)

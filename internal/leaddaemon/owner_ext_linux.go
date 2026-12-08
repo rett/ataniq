@@ -593,11 +593,11 @@ func (x *ownerExt) fail(err error) *clientapi.ErrorBody {
 	case errors.Is(err, ownerchannel.ErrClosed), errors.Is(err, ownerchannel.ErrStopped):
 		return &clientapi.ErrorBody{Code: ownerCodeUnavailable, Message: msgOwnerStopped}
 	case errors.Is(err, ownerchannel.ErrOwnerRecovery):
+		x.oc.logf("owner channel: owner recovery: %s", SafeText(err.Error()))
 		if errors.Is(err, seatkeys.ErrFirstCredentialUncertain) {
-			x.oc.logf("owner channel: first credential write: %s", SafeText(err.Error()))
 			return &clientapi.ErrorBody{Code: ownerwire.CodeOwnerRecovery, Message: FirstCredentialRecovery}
 		}
-		return &clientapi.ErrorBody{Code: ownerwire.CodeOwnerRecovery, Message: "The owner must recover the gate."}
+		return &clientapi.ErrorBody{Code: ownerwire.CodeOwnerRecovery, Message: ownerwire.OwnerRecovery}
 	case errors.Is(err, ownerchannel.ErrEnrolled):
 		return &clientapi.ErrorBody{Code: AdminSeatConfirmNeeded, Message: "A paired owner passkey must confirm."}
 	case errors.Is(err, ownerchannel.ErrKeysUnavailable):

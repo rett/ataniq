@@ -699,15 +699,24 @@ func TestOwnerADamagedListOfKeysRefusesTheOperations(t *testing.T) {
 	}
 }
 
-func TestOwnerUncertainFirstCredential(t *testing.T) {
+func TestOwnerFirstCredentialFailure(t *testing.T) {
 	rec := &adRec{}
 	x := &ownerExt{oc: &OwnerChannel{Log: rec.log}}
-	err := errors.Join(ownerchannel.ErrOwnerRecovery, seatkeys.ErrFirstCredentialUncertain, seatkeys.ErrUncertain, errors.New("sync first credential: disk full"))
-	answer := x.fail(err)
-	if answer.Code != ownerwire.CodeOwnerRecovery || answer.Message != FirstCredentialRecovery {
-		t.Fatalf("owner reply: %+v", answer)
-	}
-	if !strings.Contains(strings.Join(rec.logs, "\n"), "sync first credential: disk full") {
-		t.Fatalf("missing write cause: %v", rec.logs)
+	for _, tc := range []struct {
+		cause   string
+		err     error
+		message string
+	}{
+		{"sync first credential: disk full", errors.Join(seatkeys.ErrFirstCredentialUncertain, seatkeys.ErrUncertain), FirstCredentialRecovery},
+		{"write enrollment marker: disk full", nil, "The owner must recover the gate."},
+		{"commit first credential: read only", nil, "The owner must recover the gate."},
+	} {
+		answer := x.fail(errors.Join(ownerchannel.ErrOwnerRecovery, tc.err, errors.New(tc.cause)))
+		if answer.Code != ownerwire.CodeOwnerRecovery || answer.Message != tc.message {
+			t.Errorf("%s: owner reply %+v", tc.cause, answer)
+		}
+		if !strings.Contains(strings.Join(rec.logs, "\n"), tc.cause) {
+			t.Errorf("missing cause %q in %v", tc.cause, rec.logs)
+		}
 	}
 }

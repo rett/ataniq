@@ -67,10 +67,20 @@ func TestManagedLegacyRollback(t *testing.T) {
 	}
 
 	r.cfg.StateDir = filepath.Join(r.base, "absent")
-	if code := r.run(args); code == 0 {
-		t.Fatal("missing state passed")
+	checkMissing := func() {
+		t.Helper()
+		r.err.Reset()
+		code := r.run(args)
+		if code != leaddaemon.ExitConfig || !strings.Contains(r.err.String(), "Keep the installed daemon") || strings.Contains(r.err.String(), "ataniqd init") {
+			t.Fatalf("missing rollback state: exit %d, %s", code, r.err.String())
+		}
 	}
+	checkMissing()
 	if _, err := os.Lstat(r.cfg.StateDir); !os.IsNotExist(err) {
 		t.Fatalf("check created the state folder: %v", err)
 	}
+	if err := os.Mkdir(r.cfg.StateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	checkMissing()
 }

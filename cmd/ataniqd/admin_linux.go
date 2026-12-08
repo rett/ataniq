@@ -331,6 +331,8 @@ func (c adminClient) call(op leaddaemon.AdminOp, params, result any) int {
 		fmt.Fprintf(c.a.stderr, "%s: refused: %s\n", c.name, refused.Word)
 		if refused.CredentialUncertain {
 			fmt.Fprintln(c.a.stderr, leaddaemon.FirstCredentialRecovery)
+		} else if op == leaddaemon.AdminPairConfirm && refused.Word == leaddaemon.AdminOwnerRecovery {
+			fmt.Fprintln(c.a.stderr, leaddaemon.PairOwnerRecovery)
 		} else if why, ok := adminWhy(refused.Word); ok {
 			fmt.Fprintln(c.a.stderr, why)
 		}

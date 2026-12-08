@@ -302,6 +302,9 @@ func (a *app) checkLegacyRollback(path string) int {
 	}
 	if err == nil {
 		err = a.requireManagedInstance(leaddaemon.Config{StateDir: c.StateDir, RuntimeDir: c.RuntimeDir}, c.Instance)
+		if errors.Is(err, instanceid.ErrMissing) {
+			err = fmt.Errorf("%s: %w. Keep the installed daemon and verify the configured state directory before rollback", c.StateDir, instanceid.ErrMissing)
+		}
 	}
 	if err == nil {
 		err = leaddaemon.CheckLegacyRollback(c.StateDir)
