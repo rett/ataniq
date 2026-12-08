@@ -619,6 +619,9 @@ func run(ctx context.Context, args []string, errout io.Writer, ready func(net.Ad
 		ClientAddrHeader: o.clientAddrHeader,
 		Logf:             logf,
 	}
+	if len(clients) == 1 && len(gates) == 0 {
+		cfg.GateOffers = clients[0].link.GateOffers
+	}
 	if o.notifySocket != "" {
 		// The notifier is a separate unit: this command dials its socket,
 		// once for each call, and tells it a count.

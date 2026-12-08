@@ -13,7 +13,8 @@ func TestMultiGateInstanceDirectory(t *testing.T) {
 	}
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	x, y := host(left), host(right)
-	h, err := OpenGates(Config{Origin: testOrigin, RPID: testRPID}, []Gate{{"second", b, y}, {"first", a, x}})
+	second := controlDaemon{y, &fakeControl{offered: true}}
+	h, err := OpenGates(Config{Origin: testOrigin, RPID: testRPID}, []Gate{{"second", b, second}, {"first", a, x}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +30,7 @@ func TestMultiGateInstanceDirectory(t *testing.T) {
 		}
 		w = r.postWith(mount+"/api/login", assertionBody(), c)
 		s := cookieOf(w, SessionCookie+"-"+id)
-		if s == nil {
+		if s == nil || strings.TrimSpace(w.Body.String()) != `{"next":"/cards/"}` {
 			t.Fatalf("login: %d %s", w.Code, w.Body)
 		}
 		checkCookieFlags(t, "instance login", s)

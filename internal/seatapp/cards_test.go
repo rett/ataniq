@@ -412,13 +412,40 @@ func TestSeatCardPagesShow(t *testing.T) {
 	}
 }
 
-// TestSeatLoginGoesToTheCards: a login sends the phone to the card list.
-func TestSeatLoginGoesToTheCards(t *testing.T) {
-	r := newRig(t)
-	lc := r.startLogin(t)
-	w := r.postWith("/api/login", assertionBody(), lc)
-	if strings.TrimSpace(w.Body.String()) != `{"next":"/cards/"}` {
-		t.Errorf("login answer %s", w.Body)
+func TestSeatLoginLanding(t *testing.T) {
+	desk := GateOffers{Known: true, Control: true}
+	cards := GateOffers{Known: true}
+	for _, tc := range []struct {
+		name   string
+		hellos []GateOffers
+		want   string
+	}{
+		{"no gate", nil, cardsPath},
+		{"control offered", []GateOffers{desk}, controlPath},
+		{"no control", []GateOffers{cards}, cardsPath},
+		{"first hello offers control", []GateOffers{{}, desk}, controlPath},
+		{"first hello omits control", []GateOffers{{}, cards}, cardsPath},
+		{"still awaiting hello", []GateOffers{{}, {}}, controlPath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			r := newRig(t, func(c *Config) {
+				if tc.hellos != nil {
+					c.GateOffers = func() GateOffers {
+						if reads == len(tc.hellos) {
+							t.Fatal("unexpected extra check of the offer")
+						}
+						o := tc.hellos[reads]
+						reads++
+						return o
+					}
+				}
+			})
+			w := r.postWith("/api/login", assertionBody(), r.startLogin(t))
+			if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"next":"`+tc.want+`"}` || reads != len(tc.hellos) {
+				t.Errorf("login: %d %s after %d offer checks", w.Code, w.Body, reads)
+			}
+		})
 	}
 }
 

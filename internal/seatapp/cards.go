@@ -365,8 +365,7 @@ type (
 		Prev, Next, Back string
 		Nav              *navView
 	}
-	// problemData has no navigation (Nav is nil): a problem page is made
-	// without knowing whether a session asked for it.
+	// Only a failed list read on the single pinned gate carries navigation.
 	problemData struct {
 		Title   string
 		Message string
@@ -401,7 +400,14 @@ func (a *app) cardList(w http.ResponseWriter, r *http.Request, s Session) {
 	wp := a.watchVersion()
 	l, err := a.cfg.Daemon.List(ctx)
 	if err != nil {
-		a.problem(w, r, readProblem(err))
+		p := readProblem(err)
+		d := p.view(r)
+		if a.cfg.GateOffers != nil {
+			// A control-only gate can serve the Desk even when it cannot
+			// list cards. Keep the way there on the authenticated response.
+			d.Nav = a.cfg.GateOffers().links(navCards)
+		}
+		a.render(w, "problem", p.status, d)
 		return
 	}
 	d := cardsData{Title: pageTitles["cards"], Now: a.cfg.Now(), Listing: l, Watch: wp, Push: a.push != nil}
@@ -409,7 +415,7 @@ func (a *app) cardList(w http.ResponseWriter, r *http.Request, s Session) {
 	// cannot be read leaves the start offered and says so.
 	d.Projects, d.Genesis = a.listProjects(ctx)
 	a.projectsOffered.Store(d.Genesis)
-	d.Nav = a.newNav(navCards, d.Genesis, a.chatOffered())
+	d.Nav = a.newNav(navCards, d.Genesis)
 	a.render(w, "cards", http.StatusOK, d)
 }
 
@@ -529,6 +535,12 @@ func (a *app) problem(w http.ResponseWriter, r *http.Request, p problem) {
 }
 
 func (a *app) problemBanner(w http.ResponseWriter, r *http.Request, p problem, standIn bool) {
+	d := p.view(r)
+	d.StandIn = standIn
+	a.render(w, "problem", p.status, d)
+}
+
+func (p problem) view(r *http.Request) problemData {
 	retry := r.Method == http.MethodGet && (p == problemChanged || p == problemChatChanged || p == problemBusy || p == problemUnavailable || p.status == http.StatusTooManyRequests)
-	a.render(w, "problem", p.status, problemData{Title: p.title, Message: p.message, Retry: retry, StandIn: standIn})
+	return problemData{Title: p.title, Message: p.message, Retry: retry}
 }

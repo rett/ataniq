@@ -31,7 +31,7 @@ func (p *gatePipe) Accept() (net.Conn, error) {
 func (p *gatePipe) Addr() net.Addr { return p.LocalAddr() }
 func (p *gatePipe) Close() error   { p.once.Do(func() { close(p.closed) }); return nil }
 
-func pipeLink(t *testing.T, seat seatgate.Identity, h seatgate.HandlerFunc) (*Daemon, *seatgate.Client) {
+func pipeLink(t *testing.T, seat seatgate.Identity, caps []string, h seatgate.HandlerFunc) (*Daemon, *seatgate.Client) {
 	t.Helper()
 	id := newIdentity(t, "gate")
 	server, client := net.Pipe()
@@ -39,7 +39,7 @@ func pipeLink(t *testing.T, seat seatgate.Identity, h seatgate.HandlerFunc) (*Da
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- seatgate.Serve(ctx, ln, seatgate.ServerConfig{TLS: seatgate.ServerTLS(id, []string{seat.Fingerprint()}), Caps: []string{CapRead, CapGenesis}}, h)
+		done <- seatgate.Serve(ctx, ln, seatgate.ServerConfig{TLS: seatgate.ServerTLS(id, []string{seat.Fingerprint()}), Caps: caps}, h)
 	}()
 	t.Cleanup(func() {
 		stop()
@@ -67,8 +67,9 @@ func TestOfflineGateLeavesOtherInstanceReadable(t *testing.T) {
 	seat := newIdentity(t, "seat")
 	p, b := vector(t)
 	f := &fakeReads{pending: p, bytes: b}
-	first, c := pipeLink(t, seat, f.handle)
-	second, _ := pipeLink(t, seat, f.handle)
+	caps := []string{CapRead, CapGenesis}
+	first, c := pipeLink(t, seat, caps, f.handle)
+	second, _ := pipeLink(t, seat, caps, f.handle)
 	for _, link := range []*Daemon{first, second} {
 		l, err := link.List(t.Context())
 		if err != nil || len(l.Pending) != 1 || l.Pending[0].Project != p.Binding.Project || l.Pending[0].ID != p.ID {
@@ -84,5 +85,31 @@ func TestOfflineGateLeavesOtherInstanceReadable(t *testing.T) {
 	}
 	if _, err := second.Show(t.Context(), p.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGateOffersAfterDisconnect(t *testing.T) {
+	seat := newIdentity(t, "seat")
+	for _, tc := range []struct {
+		name string
+		caps []string
+		want seatapp.GateOffers
+	}{
+		{"all links", []string{CapControl, CapGenesis, CapChat}, seatapp.GateOffers{Known: true, Control: true, Projects: true, Leads: true}},
+		{"projects only", []string{CapGenesis}, seatapp.GateOffers{Known: true, Projects: true}},
+		{"empty hello", []string{}, seatapp.GateOffers{Known: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			link, c := pipeLink(t, seat, tc.caps, (&fakeReads{}).handle)
+			if got := link.GateOffers(); got != tc.want {
+				t.Fatalf("connected: got %+v, want %+v", got, tc.want)
+			}
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if got := link.GateOffers(); got != tc.want || link.ControlOffered() || link.ChatOffered() {
+				t.Errorf("disconnected: got %+v, live control %t, live chat %t", got, link.ControlOffered(), link.ChatOffered())
+			}
+		})
 	}
 }

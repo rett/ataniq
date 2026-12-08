@@ -144,10 +144,31 @@ func (a *app) banner() *controlBanner {
 	return &b
 }
 
+// GateOffers is the last hello of a single pinned gate. These flags select
+// links only. Each page and act still checks its own live port.
+type GateOffers struct {
+	Known, Control, Projects, Leads bool
+}
+
+func (o GateOffers) showDesk() bool { return !o.Known || o.Control }
+
+func (o GateOffers) links(current string) *navView {
+	return &navView{Current: current, Control: o.showDesk(), Projects: o.Projects, Leads: o.Leads}
+}
+
 // newNav is a page's navigation: its section, the offers learned so far,
 // and the banner of an open control window.
-func (a *app) newNav(current string, projects, leads bool) *navView {
-	return &navView{Current: current, Projects: projects, Leads: leads, Control: a.controlOffered(), Banner: a.banner()}
+func (a *app) newNav(current string, projects bool) *navView {
+	if a.cfg.GateOffers != nil {
+		offers := a.cfg.GateOffers()
+		nav := offers.links(current)
+		if offers.Known && offers.Control {
+			nav.Banner = a.banner()
+		}
+		return nav
+	}
+	return &navView{Current: current, Projects: projects, Leads: current == navLeads || a.chatOffered(),
+		Control: current == navControl || a.controlOffered(), Banner: a.banner()}
 }
 
 // controlData is the data of the desk page.
@@ -204,8 +225,8 @@ func (a *app) controlPage(w http.ResponseWriter, r *http.Request, s Session) {
 	st.Desks = capRows(desks, maxControlDesks)
 	st.Pending = capRows(st.Pending, maxControlPending)
 	st.Credentials = capRows(st.Credentials, maxControlKeys)
-	d := controlData{Title: pageTitles["control"], Now: a.cfg.Now(), State: st, Nav: &navView{Current: navControl, Projects: a.projectsOffered.Load(),
-		Leads: a.chatOffered(), Control: true, Banner: a.banner()}}
+	d := controlData{Title: pageTitles["control"], Now: a.cfg.Now(), State: st,
+		Nav: a.newNav(navControl, a.projectsOffered.Load())}
 	if n, ok := controlNotes[r.URL.Query().Get("note")]; ok {
 		d.Note = n
 	}
