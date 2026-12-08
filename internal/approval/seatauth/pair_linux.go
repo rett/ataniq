@@ -268,9 +268,14 @@ func (a *Auth) PairConfirm(pendingID string) (seatkeys.StoredKey, error) {
 	stored, err := ks.AddFirstKey(key)
 	if err != nil {
 		err = KeysErr(err)
-		if errors.Is(err, ErrOwnerRecovery) {
+		switch {
+		case errors.Is(err, ErrOwnerRecovery) && errors.Is(err, seatkeys.ErrUncertain):
+			a.noticeAbout(principal, "bootstrap is spent; reopen and reconcile the key list to see whether the credential was stored; use owner recovery if no usable owner key remains")
+		case errors.Is(err, ErrOwnerRecovery):
 			a.noticeAbout(principal, "pairing confirmation failed and the gate needs owner recovery")
-		} else {
+		case errors.Is(err, seatkeys.ErrUncertain):
+			a.noticeAbout(principal, "the enrollment write is uncertain; reopen and reconcile the key list before taking another action")
+		default:
 			a.noticeAbout(principal, "a pairing was confirmed and its credential could not be put on the list of keys; pair the phone again")
 		}
 		return seatkeys.StoredKey{}, err

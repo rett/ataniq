@@ -1304,6 +1304,11 @@ The daemon syncs the `enrolled` record in `keys.log`, then the matching private
 `keys.enrolled` marker in the gate state folder, then the credential.
 If the marker write fails after the record commits, confirmation immediately
 answers `owner-recovery-needed` and directs the owner to recovery.
+If the first credential append fails after the enrollment record and marker
+have synced, bootstrap is spent. An uncertain append can leave the
+credential on disk even when confirmation reports failure. Reopen the
+store and reconcile the list before acting. If a usable owner key
+persisted, use it. Otherwise follow owner recovery.
 An older daemon refuses the list as soon as it contains the enrollment record.
 Both copies identify the enrollment by its random 32-byte ID and time.
 Rejected presentations stay in the separate `pair-rejections.log` and its head.

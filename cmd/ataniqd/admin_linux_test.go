@@ -591,6 +591,13 @@ notice queued for the seat
 			t.Fatalf("seat-confirm-needed at the confirm: %d %q", code, errText)
 		}
 		w = admSetup(t)
+		admPairing(w)
+		w.input = "yes\n"
+		w.daemon.reply[leaddaemon.AdminPairConfirm] = admRefuse(leaddaemon.AdminOwnerRecovery)
+		if code, _, errText := w.run(t, "pair"); code != 3 || !strings.Contains(errText, "reopen and reconcile") {
+			t.Fatalf("owner recovery at confirmation: %d %q", code, errText)
+		}
+		w = admSetup(t)
 		w.daemon.reply[leaddaemon.AdminPairCode] = admRefuse(leaddaemon.AdminSeatConfirmNeeded)
 		if code, out, _ := w.run(t, "pair"); code != 3 || out != "" || len(w.daemon.requests()) != 1 {
 			t.Fatalf("seat-confirm-needed at the code: %d %q", code, out)
