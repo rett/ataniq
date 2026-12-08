@@ -53,7 +53,9 @@ composes it on the scratch machine only. Other run flags or an invalid CONFIG
 are refused at exit 2.
 
   check-legacy-rollback   check a stopped managed gate before installing a daemon
-                          that predates enrollment checks (0 only for a pristine list)
+                          that predates enrollment checks (0 only for a pristine list).
+                          Runs even in builds that refuse managed mode. Requires an
+                          existing state folder and daemon lock and writes neither.
   init     initialize the state root and its instance identity
            --managed          leave journal creation to the first managed start
            --label TEXT       optional display label on first initialization

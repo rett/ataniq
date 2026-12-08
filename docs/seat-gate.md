@@ -1328,7 +1328,8 @@ checks, stop the service and keep it stopped throughout the replacement. As
 the configured daemon user, run the **installed enrollment-aware binary**
 with `ataniqd check-legacy-rollback --managed CONFIG` against the same
 absolute configuration path the service uses. Proceed only on exit 0. The
-check takes the daemon lock and requires a verified, empty list and head
+check also runs in builds that refuse managed mode. It refuses a missing
+state folder or daemon lock, leaves the lock file untouched, and requires a verified, empty list and head
 with no marker. A marker beside an empty list can survive an interrupted
 first pairing by an earlier writer. A legacy daemon would offer first
 pairing again. On `owner-recovery-needed`, retain the enrollment-aware

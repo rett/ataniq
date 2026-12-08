@@ -1496,11 +1496,27 @@ func homeCode(err error) string {
 // a binary that trusts an empty key list for first pairing. The caller keeps
 // the service stopped until the replacement. Never open or repair the store.
 func CheckLegacyRollback(state string) error {
-	lock, err := leadlock.Acquire(leadlock.DaemonPath(state))
+	path := leadlock.DaemonPath(state)
+	lock, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
 	if err != nil {
+		return fmt.Errorf("legacy rollback requires the existing daemon lock: %w", err)
+	}
+	defer lock.Close()
+	var st unix.Stat_t
+	fd := int(lock.Fd())
+	if err := unix.Fstat(fd, &st); err != nil {
 		return err
 	}
-	defer lock.Release()
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Uid != uint32(os.Geteuid()) || st.Mode&07777&^0600 != 0 {
+		return fmt.Errorf("%w: %s", leadlock.ErrUnsafeFile, path)
+	}
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return fmt.Errorf("legacy rollback cannot lock %s: %w", path, err)
+	}
+	var now unix.Stat_t
+	if err := unix.Lstat(path, &now); err != nil || now.Dev != st.Dev || now.Ino != st.Ino {
+		return fmt.Errorf("%w: %s", leadlock.ErrReplaced, path)
+	}
 	dir := filepath.Join(state, SeatGateDirName)
 	list, err := seatkeys.VerifyKeys(filepath.Join(dir, managedKeysFile))
 	if err != nil {
