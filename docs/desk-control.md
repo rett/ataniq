@@ -470,10 +470,15 @@ identical command to read its receipt and any verified launch ID.
 When the holder reports a preflight refusal on its launch socket and the
 daemon proves the holder stopped and the workload was never sent, the desk
 shows `lead.start: refused: skills-digest (COMMAND_ID)` for a skills digest
-mismatch. The receipt records `not-done` with reason
+mismatch. When the receipt is wider than the desk, the command ID appears
+below the result so all its digits are visible. The receipt records `not-done`
+with reason
 `holder-preflight-refused-skills-digest`. An unrecognized refusal code displays as
 `refused`. Request a new card to try again after correcting the cause.
+The drive can use proof from the daemon's close retry for the same launch.
 An unproven refusal leaves the start uncertain.
+For a signed start, the dev launcher's waiver-uses record gives the broker's
+final refusal code and detail, including a refusal reported by the holder.
 
 While its waiver lists `pk4-client`, the dev daemon raises the seat's
 start card from root's words in the managed inputs file. The file's digest

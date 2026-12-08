@@ -31,6 +31,11 @@ type closeLife interface {
 
 // pendingClose is a role's launch still to be closed.
 type pendingClose struct {
+	// The drive and retry loop share one attempt at a time. A proven close
+	// stays with this launch even after its role leaves the pending set.
+	attempt sync.Mutex
+	proof   *leadlifecycle.CloseResult
+
 	launch assignment.LaunchID
 	rule   leadlifecycle.RetireRule
 	why    string
@@ -188,7 +193,15 @@ func (c *launchCloser) tryPending(ctx context.Context, role leadrole.Role, p *pe
 			return leadlifecycle.CloseResult{}, nil
 		}
 	}
+	p.attempt.Lock()
+	defer p.attempt.Unlock()
+	if p.proof != nil {
+		return *p.proof, nil
+	}
 	res, err := c.life.CloseLaunch(ctx, role, p.launch, leadlifecycle.CloseOptions{Retire: p.rule})
+	if err == nil && res.Stopped && res.Closed() && !res.Uncertain {
+		p.proof = &res
+	}
 	code := closeCode(res, err)
 	if code == "" || errors.Is(err, leadlifecycle.ErrLaunchMismatch) {
 		c.mu.Lock()
