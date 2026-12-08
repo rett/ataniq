@@ -429,6 +429,7 @@ func devLaunchDeployInstallReply(f *devLaunchDeployFix, waiverLine string) strin
 // tags line comes after its exit.
 func devLaunchDeployDaemonScript(f *devLaunchDeployFix) string {
 	return strings.NewReplacer("CTL", f.ctl).Replace(shStub(`#!/bin/sh
+if [ "$1" = --help ]; then echo "ataniqd check-legacy-rollback --managed CONFIG"; exit 0; fi
 printf '%s\n' "$@" > 'CTL/argv'
 cat > 'CTL/stdin'
 cat 'CTL/out'
@@ -812,7 +813,7 @@ func devLaunchDeploySelfTestComputesOnly(t *testing.T) {
 	for _, c := range []struct {
 		script string
 		min    int
-	}{{devLaunchDeployKit, 45}, {devLaunchDeployHelper, 38}} {
+	}{{devLaunchDeployKit, 45}, {devLaunchDeployHelper, 42}} {
 		f := devLaunchDeployNewFix(t)
 		script := filepath.Join(root(t), c.script)
 		if c.script == devLaunchDeployHelper {
@@ -971,6 +972,10 @@ func devLaunchDeployWantBlock(t *testing.T, n devLaunchDeployNames) []string {
 		row("L_DESK_EXE", "DeskExe"),
 		row("L_WITNESS_EXE", "WitnessExe"),
 		row("L_DAEMON_UNIT", "DaemonUnit"),
+		row("L_DAEMON_USER", "DaemonUser"),
+		row("L_MANAGED", "ManagedConfig"),
+		"K_DESK_SOCKET=ataniq-dev-desk.socket # kit",
+		"K_ADMIN_SOCKET=ataniq-dev-admin.socket # kit",
 		row("L_HOME_UNIT", "HomeUnit"),
 		row("L_LAUNCHER_UNIT", "LauncherUnit"),
 		"L_START_WORDS='" + n.startWords + "' # hostlayout dev StartLine",
@@ -1732,6 +1737,7 @@ func devLaunchDeployWaiverRewriteChecked(t *testing.T) {
 		devLaunchDeployMakeTree(f)
 		live := devLaunchDeployInRoot(f, f.n.waiver)
 		devLaunchDeploySetExe(f, n.exes[0], devLaunchDeployGoodBody(n, n.exes[0], strings.NewReplacer("CTL", f.ctl, "LIVE", live).Replace(shStub(`#!/bin/sh
+if [ "$1" = --help ]; then echo "ataniqd check-legacy-rollback --managed CONFIG"; exit 0; fi
 cat 'CTL/out'
 ( i=0
   while [ "$i" -lt 20 ] && [ "$(cat 'LIVE')" != "$(cat 'CTL/out')" ]; do sleep 1; i=$((i + 1)); done
@@ -1986,6 +1992,10 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 				continue
 			}
 			for _, m := range regexp.MustCompile(`systemctl(\s+\S+)?`).FindAllStringSubmatch(line, -1) {
+				if s == devLaunchDeployHelper && (strings.TrimSpace(line) == `systemctl start $STOPPED_UNITS || return 1` ||
+					strings.TrimSpace(line) == `systemctl stop "$@" || refuse unit-state "cannot stop $STOPPED_UNITS"`) {
+					continue
+				}
 				if w := strings.TrimSpace(m[1]); w != "show" && w != "try-restart" {
 					t.Errorf("%s:%d runs systemctl %s: %s", s, i+1, w, line)
 				}
@@ -2829,6 +2839,9 @@ func devLaunchDeploySeatNeverRun(t *testing.T) {
 	// The kit configures nothing of the seat, and starts no unit.
 	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {
 		for _, l := range devLaunchDeployCodeLines(t, s) {
+			if s == devLaunchDeployHelper && strings.TrimSpace(l) == `systemctl start $STOPPED_UNITS || return 1` {
+				continue
+			}
 			if regexp.MustCompile(`--decision-guard|--origin|--gate|seat-pins|useradd|groupadd|systemctl\s+(start|enable|restart|daemon-reload)`).MatchString(l) {
 				t.Errorf("%s configures or starts something of the seat: %s", s, l)
 			}

@@ -1323,8 +1323,15 @@ including when a directory replaces `keys.log`. The owner must recover the
 gate through the owner's ceremony. A lock held by another process also
 prevents scratch card publication. Key operations then report `keys-unavailable`.
 
-Before rolling a managed instance back to a daemon that predates enrollment
-checks, stop the service and keep it stopped throughout the replacement. As
+The scratch-machine deploy helper checks the staged daemon's help for the
+rollback command. For a candidate that lacks it, the helper stops the
+running daemon and its active activation sockets, then runs the installed
+daemon's check as the dev daemon user. A failed check leaves the binaries
+and pins in place. The helper restores the units it stopped after a refusal
+or a successful install.
+
+For a manual rollback to a daemon that predates enrollment checks, stop
+the service and prevent socket activation throughout the replacement. As
 the configured daemon user, run the **installed enrollment-aware binary**
 with `ataniqd check-legacy-rollback --managed CONFIG` against the same
 absolute configuration path the service uses. Proceed only on exit 0. The

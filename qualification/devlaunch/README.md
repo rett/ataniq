@@ -30,9 +30,7 @@ waiver's `builds`. Its keys, its slot and its certificate are the owner's.
 For the release seat's account, units, guard, origin and pins, follow the
 steps printed by `seat-kit.sh` in [The seat kit](#the-seat-kit).
 
-The deploy kit deploys no console and starts no witness. It runs no
-executable it installs. It
-creates, enables or starts no unit: a stopped unit stays stopped. It never
+The deploy kit deploys no console and starts no witness. It restarts only units that were running when the deploy began. It never
 installs a first waiver, never changes a member of the waiver but the six
 hashes of `builds` and its epoch, and never touches the production pins file.
 It never runs on a host that shows a production marker, and every start still
@@ -104,6 +102,18 @@ As root, on the scratch machine only:
    installed helper matches the working tree's. A change to the helper, such
    as the seat's, needs this reinstall before the next deploy: a new
    `deploy.sh` meets an old helper as `helper-mismatch`, before any build.
+
+Before replacing any binary, the installed helper checks the staged daemon's
+`--help` as the lead. If the candidate advertises
+`ataniqd check-legacy-rollback --managed CONFIG`, deployment continues.
+Otherwise the helper stops the running dev daemon and its active desk and
+admin activation sockets. It runs the **installed** daemon's
+`check-legacy-rollback --managed /etc/ataniq-devlaunch/managed.json` as
+the dev daemon account. Only exit 0 permits installation. On refusal the
+helper keeps the installed binaries and pins and restores the units it
+stopped. On success it restores those units after replacing the binaries
+and pins. Install this version of the root helper before deploying an older
+revision.
 
 ## After each deploy
 
@@ -256,6 +266,7 @@ The helper's refusal codes:
 - `waiver`: `set-builds` failed, timed out or printed nothing, its output
   changed more than it may (`waiver changed`), or the epoch is the largest
   (`waiver epoch-max`);
+- `legacy-rollback`: the installed daemon could not verify pristine enrollment.
 - `unit-state`: the state of one of the four units could not be read as
   systemd gives it, or the unit is changing state. The helper reads each
   unit's state with one query of `LoadState` and `ActiveState`, and judges its
