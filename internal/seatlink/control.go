@@ -41,6 +41,8 @@ import (
 // from its memory in between, and the read, the act and the show calls take
 // the reads' room; the codes:
 //
+//	key-revoked, key-unknown                    seatapp.ErrKeyRevoked
+//	removal-target-unavailable                  seatapp.ErrRemovalTargetUnavailable
 //	window-changed                              seatapp.ErrControlStale
 //	approval-void                               seatapp.ErrNoCard
 //	unknown-op                                  seatapp.ErrNotOffered

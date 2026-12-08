@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -637,12 +638,29 @@ func TestSkillBindingView(t *testing.T) {
 	}
 }
 
+func TestControlCredentialRefusalDocs(t *testing.T) {
+	src, err := os.ReadFile("control.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, _, _ := strings.Cut(string(src), "const (")
+	for _, row := range []string{
+		"key-revoked, key-unknown seatapp.ErrKeyRevoked",
+		"removal-target-unavailable seatapp.ErrRemovalTargetUnavailable",
+	} {
+		if !strings.Contains(strings.Join(strings.Fields(table), " "), row) {
+			t.Errorf("credential refusal table is missing %q", row)
+		}
+	}
+}
+
 func TestControlActRevocationResponse(t *testing.T) {
 	for _, tc := range []struct {
 		code string
 		req  seatapp.ControlActRequest
 		want error
 	}{
+		{"key-unknown", seatapp.ControlActRequest{Act: "lock", Principal: "desk:owner"}, seatapp.ErrKeyRevoked},
 		{"key-revoked", seatapp.ControlActRequest{Act: "lock", Principal: "desk:owner"}, seatapp.ErrKeyRevoked},
 		{"removal-target-unavailable", seatapp.ControlActRequest{Act: "key-remove", RemoveKeyID: "fedcba9876543210"}, seatapp.ErrRemovalTargetUnavailable},
 	} {
