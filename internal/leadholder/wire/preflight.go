@@ -1,7 +1,5 @@
 package wire
 
-import "slices"
-
 // PreflightRefused is the generic word for a holder's pre-handoff refusal.
 const PreflightRefused = "holder-preflight-refused"
 
@@ -16,16 +14,27 @@ var preflightCodes = [...]string{
 
 // PreflightCode looks up a refusal at a trust boundary.
 func PreflightCode(code string) string {
-	if slices.Contains(preflightCodes[:], code) {
+	if preflightIndex(code) >= 0 {
 		return code
 	}
 	return PreflightRefused
 }
 
+// preflightIndex is the code's position in preflightCodes, or -1. A loop
+// keeps the package's fixed import set (inject_hold_test.go).
+func preflightIndex(code string) int {
+	for i, c := range preflightCodes {
+		if c == code {
+			return i
+		}
+	}
+	return -1
+}
+
 // PreflightPacket encodes the holder's final decision before handoff.
 // The three bytes distinguish it from the two-byte ready message.
 func PreflightPacket(code string) [3]byte {
-	index := slices.Index(preflightCodes[:], code)
+	index := preflightIndex(code)
 	return [3]byte{1, 2, byte(max(index, 0))}
 }
 
