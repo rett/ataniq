@@ -227,6 +227,10 @@ func (a *app) controlPage(w http.ResponseWriter, r *http.Request, s Session) {
 	st.Credentials = capRows(st.Credentials, maxControlKeys)
 	d := controlData{Title: pageTitles["control"], Now: a.cfg.Now(), State: st,
 		Nav: a.newNav(navControl, a.projectsOffered.Load())}
+	if !d.Nav.Control {
+		a.problem(w, r, problemNotOffered)
+		return
+	}
 	if n, ok := controlNotes[r.URL.Query().Get("note")]; ok {
 		d.Note = n
 	}

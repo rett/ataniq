@@ -54,10 +54,15 @@ const (
 	navControl  = "control"
 )
 
-// projectsNav is the navigation of a project page: the page exists only
-// while the interview is offered, so its link is shown.
-func (a *app) projectsNav() *navView {
-	return a.newNav(navProjects, true)
+// projectsNav answers the unavailable page if the hello withdrew the
+// interview since the page's read. Otherwise the same snapshot marks Projects.
+func (a *app) projectsNav(w http.ResponseWriter, r *http.Request) *navView {
+	nav := a.newNav(navProjects, true)
+	if !nav.Projects {
+		a.problem(w, r, problemGenesisNotOffered)
+		return nil
+	}
+	return nav
 }
 
 // cardsNav is the navigation of a Card page and of a page of a card's path
