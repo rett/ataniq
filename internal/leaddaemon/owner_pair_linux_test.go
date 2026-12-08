@@ -262,7 +262,7 @@ func TestOwnerThePairingErrorsHaveFixedCodes(t *testing.T) {
 		text string
 	}{
 		{"keys unavailable", errors.Join(ownerchannel.ErrKeysUnavailable, errors.New("open /home/someone/secret/keys.log: denied")), "keys-unavailable", msgOwnerKeysUnavailable},
-		{"recovery", ownerchannel.ErrOwnerRecovery, "owner-recovery-needed", "The owner must recover the gate."},
+		{"recovery", ownerchannel.ErrOwnerRecovery, "owner-recovery-needed", ownerwire.OwnerRecovery},
 		{"enrolled", ownerchannel.ErrEnrolled, "seat-confirm-needed", "A paired owner passkey must confirm."},
 		{"keys full", ownerchannel.ErrKeysFull, "keys-full", msgOwnerKeysFull},
 		{"key unknown", ownerchannel.ErrKeyUnknown, "key-unknown", msgOwnerKeyUnknown},
@@ -681,7 +681,7 @@ func TestOwnerADamagedListOfKeysRefusesTheOperations(t *testing.T) {
 	}{"keys", ownerwire.OpKeys, nil}) {
 		err := c.Call(ownerCtx(t), w.op, w.params, nil)
 		ce := wantOwnerCode(t, err, "owner-recovery-needed")
-		if ce.Message != "The owner must recover the gate." {
+		if ce.Message != ownerwire.OwnerRecovery {
 			t.Errorf("%s: message %q", w.name, ce.Message)
 		}
 	}
@@ -743,8 +743,8 @@ func TestOwnerFirstCredentialFailure(t *testing.T) {
 		message string
 	}{
 		{"sync first credential: disk full", errors.Join(seatkeys.ErrFirstCredentialUncertain, seatkeys.ErrUncertain), FirstCredentialRecovery},
-		{"write enrollment marker: disk full", nil, "The owner must recover the gate."},
-		{"commit first credential: read only", nil, "The owner must recover the gate."},
+		{"write enrollment marker: disk full", nil, ownerwire.OwnerRecovery},
+		{"commit first credential: read only", nil, ownerwire.OwnerRecovery},
 	} {
 		answer := x.fail(errors.Join(ownerchannel.ErrOwnerRecovery, tc.err, errors.New(tc.cause)))
 		if answer.Code != ownerwire.CodeOwnerRecovery || answer.Message != tc.message {

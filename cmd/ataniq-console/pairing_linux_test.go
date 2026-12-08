@@ -231,7 +231,7 @@ func TestConfirmRefusalCarriesRecoveryGuidance(t *testing.T) {
 	a := newPairAdapter(newTestOwner(t, d.dir))
 	for _, tc := range []struct{ detail, want string }{
 		{seatauth.FirstCredentialRecovery, seatauth.FirstCredentialRecovery},
-		{"write failed at a private path", "The owner must recover the gate."},
+		{"write failed at a private path", ownerwire.OwnerRecovery},
 	} {
 		d.set(func(d *pairDaemon) { d.refuse, d.refusalText = ownerwire.CodeOwnerRecovery, tc.detail })
 		_, err := a.PairConfirm(t.Context(), pendingID)
