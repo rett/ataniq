@@ -1306,9 +1306,12 @@ If the marker write fails after the record commits, confirmation immediately
 answers `owner-recovery-needed` and directs the owner to recovery.
 If the first credential append fails after the enrollment record and marker
 have synced, bootstrap is spent. An uncertain append can leave the
-credential on disk even when confirmation reports failure. Reopen the
-store and reconcile the list before acting. If a usable owner key
-persisted, use it. Otherwise follow owner recovery.
+credential on disk even when confirmation reports failure. Restart the
+daemon so it reopens the key list and reconciles its head. Try the paired
+passkey at login. On a managed seat, Desk lists the **Paired passkeys**.
+On the scratch owner channel, `owner.keys` lists the keys. Use owner
+recovery if no usable owner key remains. The daemon log records the write
+error.
 An older daemon refuses the list as soon as it contains the enrollment record.
 Both copies identify the enrollment by its random 32-byte ID and time.
 Rejected presentations stay in the separate `pair-rejections.log` and its head.

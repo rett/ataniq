@@ -16,8 +16,11 @@ import (
 const EnrollmentMarker = "keys.enrolled"
 
 var (
-	ErrOwnerRecovery = errors.New("seatkeys: owner recovery needed")
-	ErrEnrolled      = errors.New("seatkeys: first enrollment already completed")
+	// ErrFirstCredentialUncertain identifies the credential append after the
+	// enrollment and marker synced, including when a later head update failed.
+	ErrFirstCredentialUncertain = errors.New("seatkeys: first credential commit uncertain")
+	ErrOwnerRecovery            = errors.New("seatkeys: owner recovery needed")
+	ErrEnrolled                 = errors.New("seatkeys: first enrollment already completed")
 )
 
 // OpenGateKeys retains a refusing store on damage so the daemon can serve

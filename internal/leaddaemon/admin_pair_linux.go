@@ -5,6 +5,7 @@ import (
 
 	"ataniq/internal/approval/record"
 	"ataniq/internal/approval/seatauth"
+	"ataniq/internal/approval/seatkeys"
 )
 
 // This file is root's side of the pairing of the first seat credential (N4
@@ -25,7 +26,7 @@ func (s *Admin) pair(op AdminOp, decode func(any) error) (any, error) {
 		}
 		code, ends, err := s.cfg.Pairing.PairStart(p.Replace)
 		if err != nil {
-			return nil, pairRefusal(err)
+			return nil, s.pairRefusal(op, err)
 		}
 		s.logf("admin: a pairing code was made")
 		return AdminPairCodeResult{Code: code, ExpiresAt: record.FormatTime(ends)}, nil
@@ -43,7 +44,7 @@ func (s *Admin) pair(op AdminOp, decode func(any) error) (any, error) {
 		// The store checks bootstrap and commits the key in one locked step.
 		k, err := s.cfg.Pairing.PairConfirm(p.PendingID)
 		if err != nil {
-			return nil, pairRefusal(err)
+			return nil, s.pairRefusal(op, err)
 		}
 		s.logf("admin: paired the credential %s", k.ID)
 		return AdminPaired{ID: k.ID, Words: k.Words, Kind: k.Kind}, nil
@@ -53,7 +54,7 @@ func (s *Admin) pair(op AdminOp, decode func(any) error) (any, error) {
 			return nil, err
 		}
 		if err := s.cfg.Pairing.PairReject(p.PendingID); err != nil {
-			return nil, pairRefusal(err)
+			return nil, s.pairRefusal(op, err)
 		}
 		s.logf("admin: rejected the pending credential")
 		return AdminEmpty{}, nil
@@ -64,7 +65,11 @@ func (s *Admin) pair(op AdminOp, decode func(any) error) (any, error) {
 // pairRefusal is the word of an error of the seat's authentication: the
 // errors whose gate codes name a fact of the pairing or of the list map to
 // the admin words; any other is failed.
-func pairRefusal(err error) error {
+func (s *Admin) pairRefusal(op AdminOp, err error) error {
+	if op == AdminPairConfirm && errors.Is(err, seatkeys.ErrFirstCredentialUncertain) {
+		s.logf("admin: first credential write: %s", SafeText(err.Error()))
+		return &adminRefused{word: AdminOwnerRecovery, credentialUncertain: true}
+	}
 	for _, m := range []struct {
 		err  error
 		word string
@@ -85,3 +90,6 @@ func pairRefusal(err error) error {
 	}
 	return err
 }
+
+// FirstCredentialRecovery is the fixed guidance for the admin and owner replies.
+const FirstCredentialRecovery = seatauth.FirstCredentialRecovery

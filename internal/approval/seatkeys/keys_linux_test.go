@@ -1497,9 +1497,42 @@ func TestFirstCredentialAppendFailure(t *testing.T) {
 	defer func() { appendHook = nil }()
 	_, err = k.AddFirstKey(aClaimedKey(1, 0))
 	k.file = writer
-	if !errors.Is(err, ErrOwnerRecovery) || !errors.Is(err, ErrUncertain) || !errors.Is(err, syscall.EBADF) {
+	if !errors.Is(err, ErrOwnerRecovery) || !errors.Is(err, ErrUncertain) || !errors.Is(err, ErrFirstCredentialUncertain) || !errors.Is(err, syscall.EBADF) {
 		t.Errorf("first credential write: %v", err)
 	}
 	mustClose2(t, k)
 	checkInterruptedEnrollment(t, path)
+}
+
+func TestFirstCredentialPersistsAfterHeadWriteFails(t *testing.T) {
+	path := newKeyPath(t)
+	k := mustOpenKeys(t, path)
+	dir := k.dir
+	// writeHead uses openat. Give it a non-directory descriptor once the
+	// credential has synced, leaving the verified enrollment head in place.
+	markerSynced := false
+	appendHook = func(point string) {
+		if point == "marker-synced" {
+			markerSynced = true
+		}
+		if markerSynced && point == "record-synced" {
+			k.dir = k.file
+		}
+	}
+	defer func() { appendHook = nil }()
+	n := aClaimedKey(1, 0)
+	_, err := k.AddFirstKey(n)
+	k.dir, appendHook = dir, nil
+	if !errors.Is(err, ErrOwnerRecovery) || !errors.Is(err, ErrUncertain) || !errors.Is(err, ErrFirstCredentialUncertain) || !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("first credential head write: %v", err)
+	}
+	mustClose2(t, k)
+	reopened := mustOpenKeys(t, path)
+	keys, err := reopened.EnrollmentKeys()
+	if err != nil || len(keys) != 1 || keys[0].ID != KeyDisplayID(n.CredentialID) || keys[0].Class != ClassOwner || keys[0].Revoked || !bytes.Equal(keys[0].PublicKey, n.PublicKey) {
+		t.Fatalf("reopened enrollment: %+v, %v", keys, err)
+	}
+	if _, err := reopened.AddFirstKey(n); !errors.Is(err, ErrEnrolled) {
+		t.Fatalf("bootstrap reopened: %v", err)
+	}
 }
