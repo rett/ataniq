@@ -269,6 +269,7 @@ func TestOnlyRefusalsOfWhatThePeerSentCount(t *testing.T) {
 func TestEveryCodeIsClassed(t *testing.T) {
 	own := map[string]bool{
 		CodeUnavailable: true, CodeDeadline: true, CodeFailed: true, CodeDoorUnavailable: true,
+		ownerwire.CodeOwnerRecovery: true, ownerwire.CodeSeatConfirmNeeded: true,
 		CodeJournalReopened: true, CodeKeysUnavailable: true, CodeKeysFull: true,
 	}
 	normal := map[string]bool{

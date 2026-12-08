@@ -51,6 +51,7 @@ const (
 // on seat.challenge and seat.decide alike, with the app's error for each.
 // After any of them nothing was decided.
 var refusalCodes = map[string]error{
+	ownerwire.CodeOwnerRecovery:    seatapp.ErrCannotDecide,
 	ownerwire.CodeChallengeStale:   seatapp.ErrChallengeStale,
 	codeBindingMismatch:            seatapp.ErrCardChanged,
 	codeReviewChanged:              seatapp.ErrCardChanged,

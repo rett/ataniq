@@ -114,9 +114,11 @@ const (
 	AdminNoPairing         = "no-pairing"
 	AdminPairingChanged    = "pairing-changed"
 	AdminPairingExpired    = "pairing-expired"
+	AdminCredentialInvalid = "credential-invalid"
+	AdminOwnerRecovery     = ownerwire.CodeOwnerRecovery
 	AdminKeysUnavailable   = "keys-unavailable"
 	AdminKeysFull          = "keys-full"
-	AdminSeatConfirmNeeded = "seat-confirm-needed"
+	AdminSeatConfirmNeeded = ownerwire.CodeSeatConfirmNeeded
 	AdminFailed            = "failed"
 )
 
@@ -126,7 +128,7 @@ func AdminWords() []string {
 		AdminUnknownOp, AdminMalformed, AdminConnUnknown, AdminConnGone, AdminLocked, AdminWindowOpen,
 		AdminTargetUnknown, AdminStartNever, AdminOpNotBuilt, AdminMinutes, AdminReasonNeeded, AdminReasonInvalid,
 		AdminJournal, AdminDeskUnknown, AdminNotLocked, AdminPairingOpen, AdminNoPairing, AdminPairingChanged,
-		AdminPairingExpired, AdminKeysUnavailable, AdminKeysFull, AdminSeatConfirmNeeded, AdminFailed,
+		AdminPairingExpired, AdminCredentialInvalid, AdminOwnerRecovery, AdminKeysUnavailable, AdminKeysFull, AdminSeatConfirmNeeded, AdminFailed,
 	}, devAdminWords...)
 }
 
@@ -141,7 +143,8 @@ type adminHelloBody struct {
 
 // adminRefusal is the body of a refused reply.
 type adminRefusal struct {
-	Code string `json:"code"`
+	CredentialUncertain bool   `json:"credential_uncertain,omitempty"`
+	Code                string `json:"code"`
 }
 
 // AdminTarget is a lead at its launch.
@@ -266,7 +269,10 @@ var ErrAdminProtocol = errors.New("admin: not the daemon's admin protocol")
 
 // AdminRefusedError is a reply that refused the request with a word of the
 // closed set.
-type AdminRefusedError struct{ Word string }
+type AdminRefusedError struct {
+	Word                string
+	CredentialUncertain bool
+}
 
 func (e *AdminRefusedError) Error() string { return "admin: refused: " + e.Word }
 
@@ -342,7 +348,10 @@ func AdminCall(ctx context.Context, conn net.Conn, op AdminOp, params, result an
 		if err := frame.Unmarshal(f.Body, &r, adminBodyMax); err != nil || !slices.Contains(AdminWords(), r.Code) {
 			return fmt.Errorf("%w: the refusal is not one of the words", ErrAdminProtocol)
 		}
-		return &AdminRefusedError{Word: r.Code}
+		if r.CredentialUncertain && (op != AdminPairConfirm || r.Code != AdminOwnerRecovery) {
+			return fmt.Errorf("%w: unexpected uncertain credential", ErrAdminProtocol)
+		}
+		return &AdminRefusedError{Word: r.Code, CredentialUncertain: r.CredentialUncertain}
 	}
 	return fmt.Errorf("%w: a reply of kind %#02x", ErrAdminProtocol, f.Kind)
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"syscall"
 	"testing"
 
 	"ataniq/internal/approval/credkind"
@@ -72,6 +73,43 @@ func (w *world) start() string {
 	return code
 }
 
+func TestPairConfirmReportsOwnerRecovery(t *testing.T) {
+	w := newWorld(t)
+	ph := newPhone(t, testGate.RPID, testGate.Origin, nil)
+	src := seatSrc
+	src.Principal = "owner-a"
+	if _, err := w.present(src, ph.params(w.start(), true)); err != nil {
+		t.Fatal(err)
+	}
+	w.keys.failAdd = errors.Join(seatkeys.ErrOwnerRecovery, syscall.ENOSPC)
+	_, err := w.auth.PairConfirm(w.auth.PairStatus().PendingID)
+	if !errors.Is(err, seatauth.ErrOwnerRecovery) || gateCodeOf(t, err) != ownerwire.CodeOwnerRecovery {
+		t.Fatalf("confirmation: %v, want owner-recovery-needed", err)
+	}
+	told := w.told()
+	if len(told) != 1 || told[0].principal != src.Principal || !strings.Contains(told[0].line, "owner recovery") ||
+		strings.Contains(told[0].line, "pair the phone again") {
+		t.Fatalf("confirmation notice: %+v", told)
+	}
+}
+
+func TestPairConfirmUncertainCredential(t *testing.T) {
+	w := newWorld(t)
+	ph := newPhone(t, testGate.RPID, testGate.Origin, nil)
+	if _, err := w.present(seatSrc, ph.params(w.start(), true)); err != nil {
+		t.Fatal(err)
+	}
+	w.keys.failAdd = errors.Join(seatkeys.ErrOwnerRecovery, seatkeys.ErrFirstCredentialUncertain, seatkeys.ErrUncertain, syscall.ENOSPC)
+	_, err := w.auth.PairConfirm(w.auth.PairStatus().PendingID)
+	if !errors.Is(err, syscall.ENOSPC) || !errors.Is(err, seatkeys.ErrUncertain) || gateCodeOf(t, err) != ownerwire.CodeOwnerRecovery {
+		t.Errorf("confirmation error: %v", err)
+	}
+	told := w.told()
+	if len(told) != 1 || told[0].line != seatauth.FirstCredentialRecovery {
+		t.Fatalf("notice: %+v", told)
+	}
+}
+
 func pairRedeemedOnce(t *testing.T) {
 	w := newWorld(t)
 	lead := seatSrc
@@ -136,9 +174,10 @@ func pairRedeemedOnce(t *testing.T) {
 	}
 	// A second confirm has nothing to confirm; one with another pending id is
 	// not the credential pending.
-	if _, err := w.auth.PairConfirm(st.PendingID); !errors.Is(err, seatauth.ErrNoPairing) {
+	if _, err := w.auth.PairConfirm(st.PendingID); !errors.Is(err, seatauth.ErrEnrolled) {
 		t.Fatalf("a second confirm: %v", err)
 	}
+	w = newWorld(t)
 	code = w.start()
 	if _, err := w.present(seatSrc, other.params(code, true)); err != nil {
 		t.Fatal(err)
@@ -146,7 +185,7 @@ func pairRedeemedOnce(t *testing.T) {
 	if _, err := w.auth.PairConfirm(st.PendingID); !errors.Is(err, seatauth.ErrPairingChanged) {
 		t.Fatalf("a confirm of another pending id: %v", err)
 	}
-	if w.keys.added != 1 {
+	if w.keys.added != 0 {
 		t.Fatal("a confirm of another pending id added a key")
 	}
 
@@ -212,8 +251,8 @@ func pairRedeemedOnce(t *testing.T) {
 	// A credential that is on the list already is refused after the code was
 	// right, and the pairing ends.
 	w = newWorld(t)
-	listed, key := w.pair("", nil)
 	code = w.start()
+	listed, key := w.pair("", nil)
 	if _, err := w.present(seatSrc, phone{a: listed}.params(wrongOf(code, 0), false)); !errors.Is(err, seatauth.ErrPairRefused) {
 		t.Fatalf("a listed credential with a wrong code: %v, want the code's refusal", err)
 	}
@@ -372,8 +411,8 @@ func servesGatePorts(t *testing.T) {
 // credential id, the key or what the seat gave as reason.
 func pairErrorsHoldNothing(t *testing.T) {
 	w := newWorld(t)
-	listed, _ := w.pair("", nil)
 	code := w.start()
+	listed, _ := w.pair("", nil)
 	ph := newPhone(t, testGate.RPID, testGate.Origin, nil)
 	secrets := func(p ownerwire.SeatPairParams) []string {
 		return []string{p.Code, hexOf(p.CredentialID), b64(p.CredentialID), hexOf(p.PublicKey), b64(p.PublicKey), hexOf(p.AuthenticatorData), p.RPID}
@@ -401,10 +440,10 @@ func pairErrorsHoldNothing(t *testing.T) {
 	w.keys.failRead = errors.New("the store is down")
 	_, err = w.present(seatSrc, ph.params(code, false))
 	holdsNone(t, "a list that cannot be read", err, append(secrets(ph.params(code, false)), code)...)
-	w.keys.failRead = nil
+	w = newWorld(t)
 	w.keys.failAdd = errors.New("the store is down")
 	code = w.start()
-	if _, err := w.present(seatSrc, ph.params(code, false)); err != nil {
+	if _, err := w.present(seatSrc, ph.params(code, true)); err != nil {
 		t.Fatal(err)
 	}
 	_, err = w.auth.PairConfirm(w.auth.PairStatus().PendingID)

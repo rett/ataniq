@@ -237,6 +237,12 @@ func (s *Service) decisionRecord(pending record.Pending, f ownerwire.DecisionFra
 // and a decision appended first stands.
 func (s *Service) underKey(conf confirmation, write func()) error {
 	if conf.recheck == nil {
+		// The scratch console shares the enrollment recovery gate.
+		if s.cfg.Keys != nil {
+			if _, err := s.cfg.Keys.EnrollmentKeys(); err != nil {
+				return keysErr(err)
+			}
+		}
 		write()
 		return nil
 	}

@@ -1077,8 +1077,11 @@ func TestSeatDecideE2EStaleBinding(t *testing.T) {
 // ends. A decision appended before the revoke stands.
 func TestSeatDecideE2ERevoked(t *testing.T) {
 	revoke := func(w *decideWorld, item ownerwire.KeyItem) {
-		if _, err := w.svc.KeyRevoke(context.Background(), pairDesk, ownerwire.KeyRevokeParams{ID: item.ID}); err != nil {
-			w.t.Errorf("KeyRevoke: %v", err)
+		// The console no longer removes an owner key (that takes the owner's
+		// signed removal card); the key file's own revoke stands in for any
+		// path that revokes one.
+		if err := w.keyFile.RevokeKeys([]string{item.ID}, time.Now()); err != nil {
+			w.t.Errorf("RevokeKeys: %v", err)
 		}
 	}
 	refused := func(t *testing.T, w *decideWorld, s *decSeat, sess *http.Cookie, card string, res reply) {

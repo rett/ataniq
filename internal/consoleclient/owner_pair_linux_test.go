@@ -216,12 +216,12 @@ func TestEachPairingCodeOfTheDaemonHasItsFixedText(t *testing.T) {
 	}
 	// Every code of the daemon is one the client knows.
 	for _, code := range []string{"keys-unavailable", "keys-full", "key-unknown", "key-ambiguous", "pairing-open",
-		"pairing-none", "pairing-expired", "pairing-changed", "pairing-refused", "credential-invalid"} {
+		"pairing-none", "pairing-expired", "pairing-changed", "pairing-refused", "credential-invalid", "owner-recovery-needed", "seat-confirm-needed"} {
 		if _, ok := pairTexts[code]; !ok {
 			t.Errorf("the code %s has no text", code)
 		}
 	}
-	if len(pairTexts) != 10 {
+	if len(pairTexts) != 12 {
 		t.Errorf("%d texts", len(pairTexts))
 	}
 }
@@ -316,5 +316,28 @@ func TestThePairingCallsAfterCloseAndWithNoChannel(t *testing.T) {
 	}
 	if len(f.sent()) != 0 {
 		t.Fatalf("%v", f.sent())
+	}
+}
+
+func TestFirstCredentialRecoveryDetail(t *testing.T) {
+	for _, tc := range []struct {
+		op     string
+		code   clientapi.ErrorCode
+		detail string
+		want   string
+	}{
+		{ownerwire.OpPairConfirm, PairOwnerRecovery, ownerwire.FirstCredentialRecovery, ownerwire.FirstCredentialRecovery},
+		{ownerwire.OpPairConfirm, PairOwnerRecovery, "unexpected detail", ownerwire.OwnerRecovery},
+		{ownerwire.OpPairStart, PairOwnerRecovery, ownerwire.FirstCredentialRecovery, ownerwire.OwnerRecovery},
+		{ownerwire.OpPairConfirm, PairPairingExpired, ownerwire.FirstCredentialRecovery, ""},
+	} {
+		err := mapError(tc.op, &clientapi.Error{Code: tc.code, Message: tc.detail})
+		var refusal *PairError
+		if !errors.As(err, &refusal) {
+			t.Fatalf("refusal: %v", err)
+		}
+		if code, guidance := refusal.PairingRefusal(); code != string(tc.code) || guidance != tc.want {
+			t.Errorf("%s: %s %q, want %s %q", tc.op, code, guidance, tc.code, tc.want)
+		}
 	}
 }

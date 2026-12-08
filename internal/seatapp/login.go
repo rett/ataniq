@@ -279,7 +279,13 @@ func (a *app) loginPost(w http.ResponseWriter, r *http.Request) {
 		writeError(w, loginError(err))
 		return
 	}
-	if !validDisplayID(res.Credential) || len(res.CredentialID) < minCredentialID || len(res.CredentialID) > maxCredentialID || res.Kind == "" {
+	if !validDisplayID(res.Credential) || len(res.CredentialID) < minCredentialID || len(res.CredentialID) > maxCredentialID {
+		writeError(w, errDaemon)
+		return
+	}
+	switch res.Kind {
+	case "platform-passkey", "vault-passkey", "passkey":
+	default:
 		writeError(w, errDaemon)
 		return
 	}

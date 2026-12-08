@@ -31,6 +31,7 @@ import (
 	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/approval/webauthntest"
 	"ataniq/internal/clientapi"
+	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/seatgate"
 )
@@ -210,6 +211,7 @@ type cgRig struct {
 	mu      sync.Mutex
 	cardEvs []CardEvent
 	deskEvs []deskcontrol.Event
+	acts    []controljournal.Record
 	ended   []deskcontrol.ConnID
 	logs    []string
 	views   map[deskcontrol.Principal][]*cgPeer
@@ -276,7 +278,12 @@ func newCGRig(t *testing.T) *cgRig {
 	r.auth = auth
 	r.phone, r.cred = r.pair(cgStart.Add(-48 * time.Hour))
 	svc, err := NewControlCards(ControlCardsConfig{
-		Desk: desk, Auth: auth, Keys: keys, Gate: r.gate, HomeName: cgHome,
+		Journal: func(rec controljournal.Record) error {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.acts = append(r.acts, rec)
+			return nil
+		}, Desk: desk, Auth: auth, Keys: keys, Gate: r.gate, HomeName: cgHome,
 		Pinned: func(fp string) bool { return fp == r.seatID.Fingerprint() },
 		Desks:  []ControlDeskName{{Principal: cgOwner, Account: "ataniq-desk-owner"}, {Principal: cgOther, Account: "ataniq_desk_other"}},
 		Leads:  cgNames{}, Counts: r.counts, Now: r.clk.now, Rand: mrand.NewChaCha8([32]byte{9}),
@@ -427,7 +434,11 @@ func (r *cgRig) pair(at time.Time) (*webauthntest.Authenticator, string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	k, err := r.keys.AddKey(seatkeys.NewKey{CredentialID: c.CredentialID, PublicKey: c.SPKI, Kind: c.Kind, AAGUID: c.AAGUID,
+	add := r.keys.AddKey
+	if rows, err := r.keys.EnrollmentKeys(); err == nil && len(rows) == 0 {
+		add = r.keys.AddFirstKey
+	}
+	k, err := add(seatkeys.NewKey{CredentialID: c.CredentialID, PublicKey: c.SPKI, Kind: c.Kind, AAGUID: c.AAGUID,
 		BackupEligible: c.BackupEligible, BackupState: c.BackupState, Counter: c.SignCount, PairedAt: at, Words: cgWords})
 	if err != nil {
 		r.t.Fatal(err)
@@ -519,7 +530,7 @@ func (r *cgRig) showState(id string) string {
 
 func (r *cgRig) act(act string, p deskcontrol.Principal, epoch int) (string, string) {
 	r.t.Helper()
-	res, code := r.call(ownerwire.SeatControlParams{Verb: ownerwire.ControlVerbAct, Act: act, Principal: p.ClientID, Epoch: epoch})
+	res, code := r.call(ownerwire.SeatControlParams{Verb: ownerwire.ControlVerbAct, Credential: r.cred, Act: act, Principal: p.ClientID, Epoch: epoch})
 	if code != "" {
 		return "", code
 	}
@@ -1204,3 +1215,28 @@ type cgAddr struct{}
 
 func (cgAddr) Network() string { return "pipe" }
 func (cgAddr) String() string  { return "pipe" }
+
+func TestSeatActNeedsLiveCredential(t *testing.T) {
+	r := newCGRig(t)
+	_, revoked := r.pair(cgStart)
+	if err := r.keys.RevokeKeys([]string{revoked}, cgStart); err != nil {
+		t.Fatal(err)
+	}
+	for credential, want := range map[string]string{"": "bad-params", revoked: "key-revoked", "aabbccdd11223344": "key-unknown"} {
+		params := map[string]string{"verb": "act", "principal": cgOwner.ClientID, "act": "lock"}
+		if credential != "" {
+			params["credential"] = credential
+		}
+		b, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, code := r.callRaw("act", b)
+		if code != want || r.desk.State(cgOwner).Locked || len(r.acts) != 0 {
+			t.Fatalf("credential %q: %s, want %s", credential, code, want)
+		}
+	}
+	if _, code := r.act("lock", cgOwner, 0); code != "" || !r.desk.State(cgOwner).Locked || len(r.acts) != 1 || r.acts[0].SeatKeyID != r.cred {
+		t.Fatalf("owner act: %s, journal %+v", code, r.acts)
+	}
+}

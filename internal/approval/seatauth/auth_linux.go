@@ -25,11 +25,11 @@ import (
 // it [ErrKeysUnavailable].
 type KeyStore interface {
 	// Keys returns every credential, in the order they were added.
-	Keys() ([]seatkeys.StoredKey, error)
+	EnrollmentKeys() ([]seatkeys.StoredKey, error)
 	// AddKey puts a credential on the list.
-	AddKey(n seatkeys.NewKey) (seatkeys.StoredKey, error)
+	AddFirstKey(n seatkeys.NewKey) (seatkeys.StoredKey, error)
 	// AppendRejected journals a pairing the owner rejected.
-	AppendRejected(r seatkeys.RejectedPairing) error
+	RecordPairRejection(r seatkeys.RejectedPairing) error
 	// RaiseCounter records the sign counter a verified login or decision of
 	// the credential with this display id reported: the list keeps the highest
 	// seen and never lowers it, and a counter that is not higher writes
@@ -146,6 +146,12 @@ func KeysErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case err == seatkeys.ErrOwnerRecovery:
+		return ErrOwnerRecovery
+	case errors.Is(err, seatkeys.ErrOwnerRecovery):
+		return fmt.Errorf("%w: %w", ErrOwnerRecovery, err)
+	case errors.Is(err, seatkeys.ErrEnrolled):
+		return ErrEnrolled
 	case errors.Is(err, seatkeys.ErrKeysFull):
 		return ErrKeysFull
 	case errors.Is(err, seatkeys.ErrKeyUnknown):
@@ -171,11 +177,33 @@ func (a *Auth) usableKeys() (KeyStore, []seatkeys.StoredKey, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	keys, err := ks.Keys()
+	keys, err := ks.EnrollmentKeys()
 	if err != nil {
 		return nil, nil, KeysErr(err)
 	}
 	return ks, keys, nil
+}
+
+// revokedOnList reports whether the full list, read as history, holds this
+// credential of the principal as revoked. A store that cannot give its history,
+// or a list that cannot be read, says no.
+func (a *Auth) revokedOnList(principal, id string) bool {
+	h, ok := a.cfg.Keys.(interface {
+		Keys() ([]seatkeys.StoredKey, error)
+	})
+	if !ok {
+		return false
+	}
+	all, err := h.Keys()
+	if err != nil {
+		return false
+	}
+	for _, k := range all {
+		if k.ID == id && keyOf(k, principal) && k.Revoked {
+			return true
+		}
+	}
+	return false
 }
 
 // keyOf reports whether a credential on the list belongs to the principal:
@@ -193,12 +221,21 @@ func keyOf(k seatkeys.StoredKey, principal string) bool {
 func (a *Auth) SeatKey(principal, id string) (seatkeys.StoredKey, error) {
 	_, keys, err := a.usableKeys()
 	if err != nil {
+		if errors.Is(err, ErrOwnerRecovery) && a.revokedOnList(principal, id) {
+			// Owner recovery has no usable key, but a credential the list
+			// shows as revoked is still told so, so that its session ends.
+			// The answer is a refusal and grants nothing.
+			return seatkeys.StoredKey{}, ErrKeyRevoked
+		}
 		return seatkeys.StoredKey{}, err
 	}
 	for _, k := range keys {
 		if k.ID == id && keyOf(k, principal) {
 			if k.Revoked {
 				return seatkeys.StoredKey{}, ErrKeyRevoked
+			}
+			if k.Class != seatkeys.ClassOwner {
+				return seatkeys.StoredKey{}, ErrKindRefused
 			}
 			return k, nil
 		}
@@ -251,7 +288,7 @@ func (a *Auth) Verified(k seatkeys.StoredKey, res credkind.Result, session strin
 	defer a.cmu.Unlock()
 	stored := k.Counter
 	if a.cfg.Keys != nil {
-		if keys, err := a.cfg.Keys.Keys(); err == nil {
+		if keys, err := a.cfg.Keys.EnrollmentKeys(); err == nil {
 			for _, fresh := range keys {
 				if fresh.ID == k.ID && fresh.Counter > stored {
 					stored = fresh.Counter

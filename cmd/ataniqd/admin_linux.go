@@ -91,6 +91,8 @@ var adminExplain = map[string]string{
 	leaddaemon.AdminNoPairing:         "no credential waits to be confirmed",
 	leaddaemon.AdminPairingChanged:    "the pending credential changed; nothing was confirmed",
 	leaddaemon.AdminPairingExpired:    "the pending credential expired; nothing was paired",
+	leaddaemon.AdminCredentialInvalid: "the credential needs a valid passkey registration",
+	leaddaemon.AdminOwnerRecovery:     "owner recovery needed; root cannot pair a replacement",
 	leaddaemon.AdminKeysUnavailable:   "the list of seat keys cannot be used",
 	leaddaemon.AdminKeysFull:          "the list of seat keys is full",
 	leaddaemon.AdminSeatConfirmNeeded: "a seat credential is paired already: a further one needs the seat's confirmation, and root alone pairs only the first",
@@ -327,7 +329,11 @@ func (c adminClient) call(op leaddaemon.AdminOp, params, result any) int {
 		return -1
 	case errors.As(err, &refused):
 		fmt.Fprintf(c.a.stderr, "%s: refused: %s\n", c.name, refused.Word)
-		if why, ok := adminWhy(refused.Word); ok {
+		if refused.CredentialUncertain {
+			fmt.Fprintln(c.a.stderr, leaddaemon.FirstCredentialRecovery)
+		} else if op == leaddaemon.AdminPairConfirm && refused.Word == leaddaemon.AdminOwnerRecovery {
+			fmt.Fprintln(c.a.stderr, leaddaemon.PairOwnerRecovery)
+		} else if why, ok := adminWhy(refused.Word); ok {
 			fmt.Fprintln(c.a.stderr, why)
 		}
 		return exitAdminRefused

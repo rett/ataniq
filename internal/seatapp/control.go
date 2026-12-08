@@ -3,6 +3,7 @@ package seatapp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -27,10 +28,11 @@ const (
 // "unlock" raises the unlock card, which the owner then decides like any
 // control card.
 const (
-	ControlActClose    = "close"
-	ControlActLock     = "lock"
-	ControlActBrakeOff = "brake-off"
-	ControlActUnlock   = "unlock"
+	ControlActClose     = "close"
+	ControlActLock      = "lock"
+	ControlActBrakeOff  = "brake-off"
+	ControlActUnlock    = "unlock"
+	ControlActKeyRemove = "key-remove"
 )
 
 // maxControl is the most characters of any one text of a control card the
@@ -73,6 +75,10 @@ type Control interface {
 // as the page showed it: the window closed, or another one opened. Nothing
 // was done.
 var ErrControlStale = errors.New("seatapp: the window or the desk changed")
+
+// ErrRemovalTargetUnavailable says the target of a key removal is no longer
+// available. It is a stale act and leaves the caller's sessions usable.
+var ErrRemovalTargetUnavailable = fmt.Errorf("%w: removal target unavailable", ErrControlStale)
 
 // ControlState is where the desk control stands, as the daemon reports it.
 type ControlState struct {
@@ -125,8 +131,8 @@ type ControlCredential struct {
 // ControlAct words, Principal the desk, and Epoch the window epoch of a
 // close.
 type ControlActRequest struct {
-	Act, Principal string
-	Epoch          int
+	Act, Principal, Credential, RemoveKeyID string
+	Epoch                                   int
 }
 
 // ControlActResult is the daemon's answer to an act. Card is the id of the
@@ -160,7 +166,8 @@ type ControlCard struct {
 	// Conn is the control connection of the request, nil for an unlock.
 	Conn *ControlConn
 	// SeatKeys is the number of paired credentials, as the card says.
-	SeatKeys int
+	SeatKeys    int
+	RemoveKeyID string
 	// Window is the window block of a window and a renewal, Renew the
 	// renewal's, Start the start's, Unlock the unlock's.
 	Window *ControlWindowCard
@@ -261,7 +268,7 @@ type ControlUnlockCard struct {
 // strs are the texts of the card the page shows, for the check that every
 // one of them fits.
 func (c ControlCard) strs() []string {
-	out := []string{c.ID, c.Kind, c.Code, c.State, c.HomeName, c.Gate, c.Account, c.Principal}
+	out := []string{c.ID, c.Kind, c.Code, c.State, c.HomeName, c.Gate, c.Account, c.Principal, c.RemoveKeyID}
 	if w := c.Window; w != nil {
 		out = append(out, w.Ops...)
 		out = append(out, w.LastClosedReason)

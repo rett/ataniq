@@ -70,7 +70,8 @@ const (
 	ControlActBrakeOff = "brake-off"
 	// ControlActUnlock raises the unlock card of a locked desk, or one whose
 	// brake is off.
-	ControlActUnlock = "unlock"
+	ControlActUnlock    = "unlock"
+	ControlActKeyRemove = "key-remove"
 )
 
 // The gate's words that only seat.control answers. Each is of the grammar of a
@@ -85,6 +86,8 @@ const (
 	// CodeUnknownDesk answers an act on a principal that is not one of the
 	// host's desks.
 	CodeUnknownDesk = "unknown-desk"
+	// CodeRemovalTargetUnavailable says the named key cannot be removed.
+	CodeRemovalTargetUnavailable = "removal-target-unavailable"
 )
 
 // The bounds of seat.control: the seat's caps, which it holds again on what
@@ -145,9 +148,10 @@ type SeatControlParams struct {
 	// Act, Principal and Epoch are an act's: the act, the desk's principal
 	// (1 to 64 lower-case letters, digits, dashes and colons) and, for a
 	// close, the epoch of the window it closes (1 to [MaxControlCount]).
-	Act       string `json:"act,omitempty"`
-	Principal string `json:"principal,omitempty"`
-	Epoch     int    `json:"epoch,omitempty"`
+	RemoveKeyID string `json:"remove_key_id,omitempty"`
+	Act         string `json:"act,omitempty"`
+	Principal   string `json:"principal,omitempty"`
+	Epoch       int    `json:"epoch,omitempty"`
 	// CardSHA256 is the digest of the card's canonical bytes, and Decision
 	// approve or deny, for challenge and decide.
 	CardSHA256 string `json:"card_sha256,omitempty"`
@@ -463,6 +467,7 @@ func (c *checker) controlName(s, where string) {
 
 func checkSeatControlParams(p *SeatControlParams) error {
 	c := &checker{invalid: record.CodeRecordInvalid}
+	c.need((p.Verb == ControlVerbAct && p.Act == ControlActKeyRemove) || p.RemoveKeyID == "", "unexpected remove_key_id")
 	// none says that only the members a verb names are given.
 	none := func(card, act, digest, decision, credential, challenge, assertion, after bool) {
 		c.need(card || p.Card == "", "control.card is given for a "+p.Verb)
@@ -481,8 +486,11 @@ func checkSeatControlParams(p *SeatControlParams) error {
 		none(true, false, false, false, false, false, false, false)
 		c.controlCardID(p.Card, "control.card")
 	case ControlVerbAct:
-		none(false, true, false, false, false, false, false, false)
+		none(false, true, false, false, true, false, false, false)
+		c.need(record.IsLowerHex(p.Credential, KeyIDLength), "control.act requires a credential id")
 		switch p.Act {
+		case ControlActKeyRemove:
+			c.need(record.IsLowerHex(p.RemoveKeyID, KeyIDLength) && p.Principal == "" && p.Epoch == 0, "invalid key removal request")
 		case ControlActClose:
 			c.controlCount(p.Epoch, 1, "control.epoch")
 		case ControlActLock, ControlActBrakeOff, ControlActUnlock:
@@ -490,7 +498,9 @@ func checkSeatControlParams(p *SeatControlParams) error {
 		default:
 			c.need(false, "control.act is not close, lock, brake-off or unlock")
 		}
-		c.controlPrincipal(p.Principal, "control.principal")
+		if p.Act != ControlActKeyRemove {
+			c.controlPrincipal(p.Principal, "control.principal")
+		}
 	case ControlVerbChallenge:
 		none(true, false, true, true, true, false, false, false)
 		c.controlCardID(p.Card, "control.card")
@@ -542,7 +552,11 @@ func checkSeatControlState(r *SeatControlState) error {
 		p, at := &r.Pending[i], "control.pending["+strconv.Itoa(i)+"]"
 		c.controlCardID(p.ID, at+".id")
 		c.controlWord(p.Kind, MaxControlWord, 0, at+".kind")
-		c.controlPrincipal(p.Principal, at+".principal")
+		if p.Kind == "key-remove" {
+			c.need(p.Principal == "", "key removal names a desk")
+		} else {
+			c.controlPrincipal(p.Principal, at+".principal")
+		}
 		c.time(p.Asked, at+".asked")
 		c.time(p.ExpiresAt, at+".expires_at")
 	}
@@ -608,3 +622,16 @@ func checkSeatControlNotices(r *SeatControlNotices) error {
 	}
 	return c.result()
 }
+
+// CodeOwnerRecovery refuses authority until owner recovery.
+const CodeOwnerRecovery = "owner-recovery-needed"
+
+// OwnerRecovery is the ordinary guidance for a pairing recovery refusal.
+const OwnerRecovery = "The owner must recover the gate. Root cannot pair a replacement."
+
+// FirstCredentialRecovery is the fixed owner-channel detail that distinguishes
+// an uncertain first credential append from other owner recovery refusals.
+const FirstCredentialRecovery = "First pairing is closed. Restart the daemon to reopen the key list. Try the paired passkey at login. Use owner recovery if no usable owner key remains."
+
+// CodeSeatConfirmNeeded refuses bootstrap and console-only key changes after enrollment.
+const CodeSeatConfirmNeeded = "seat-confirm-needed"

@@ -1,6 +1,7 @@
 package pairview
 
 import (
+	"cmp"
 	"image/color"
 	"strconv"
 	"strings"
@@ -305,6 +306,19 @@ func (m *Model) textLines(w int) []dline {
 		add(lText, msg)
 		blank()
 		add(lDim, "Enter: new code   Esc: close")
+	case scCheckingConfirm:
+		add(lText, "Checking whether a credential is still pending...")
+		m.noteLine(&ls, w)
+	case scUnknown:
+		add(lWarn, "Pairing outcome unknown.")
+		add(lText, "Before doing anything else, check the paired passkeys.")
+		add(lText, "Use the seat control page or the owner key list.")
+		blank()
+		add(lDim, "Esc: close")
+	case scRecovery:
+		add(lWarn, cmp.Or(m.note, "The owner must recover the gate. Root cannot pair a replacement."))
+		blank()
+		add(lDim, "Esc: close")
 	case scFailed:
 		add(lWarn, m.note)
 		blank()

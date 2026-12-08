@@ -75,6 +75,8 @@ type AdminConfig struct {
 	// writes, read here for the rule of the first credential.
 	Pairing AdminPairing
 	Keys    seatauth.KeyStore
+	// authority serializes privileged desk effects with signed key removal.
+	authority sync.Locker
 	// Journal writes a break-glass record durably; the composition passes
 	// (*controljournal.Journal).Event. It is called with the desk's mutex
 	// held and must not call into the desk.
@@ -122,7 +124,7 @@ const (
 // a list of desks that is not 1 to 8 desks of the seat's grammar, none twice.
 func NewAdmin(cfg AdminConfig) (*Admin, error) {
 	switch {
-	case cfg.Desk == nil, cfg.Targets == nil, cfg.Pairing == nil, cfg.Keys == nil, cfg.Journal == nil,
+	case cfg.Desk == nil, cfg.Targets == nil, cfg.Pairing == nil, cfg.Keys == nil, cfg.authority == nil, cfg.Journal == nil,
 		cfg.SeatUp == nil, cfg.Notice == nil, cfg.Now == nil:
 		return nil, errors.New("admin: a required field is missing")
 	case len(cfg.Desks) < 1 || len(cfg.Desks) > ownerwire.MaxControlDesks:
@@ -223,7 +225,10 @@ func (s *Admin) ServeConn(ctx context.Context, c net.Conn) {
 }
 
 // adminRefused is a refusal of an operation, with its word.
-type adminRefused struct{ word string }
+type adminRefused struct {
+	word                string
+	credentialUncertain bool
+}
 
 func (e *adminRefused) Error() string { return "admin: refused: " + e.word }
 
@@ -244,7 +249,7 @@ func (s *Admin) reply(c net.Conn, result any, err error) {
 		s.logf("admin: failed: %s", SafeText(err.Error()))
 		r = &adminRefused{word: AdminFailed}
 	}
-	_ = frame.WriteValue(c, AdminKindRefused, adminRefusal{Code: r.word}, frame.MaxFrame)
+	_ = frame.WriteValue(c, AdminKindRefused, adminRefusal{Code: r.word, CredentialUncertain: r.credentialUncertain}, frame.MaxFrame)
 }
 
 // run decodes the request's params strictly and runs its operation.
@@ -405,6 +410,13 @@ func (s *Admin) open(p AdminOpenParams) (AdminOpened, error) {
 		Principal: conn.Principal, ConnHash: conn.ConnHash, Targets: targets, Ops: ops,
 		Duration: time.Duration(p.Minutes) * time.Minute,
 	}
+	if !slices.Equal(ops, []deskcontrol.Op{deskcontrol.OpStop}) {
+		s.cfg.authority.Lock()
+		defer s.cfg.authority.Unlock()
+		if _, err := s.cfg.Keys.EnrollmentKeys(); err != nil {
+			return AdminOpened{}, refuse(AdminOwnerRecovery)
+		}
+	}
 	w, err := s.cfg.Desk.BreakGlass(req, func(w deskcontrol.Window) error {
 		rec := controljournal.Record{
 			Kind: controljournal.KindBreakGlass, Issuer: w.Principal.Issuer, ClientID: w.Principal.ClientID,
@@ -496,6 +508,11 @@ func (s *Admin) desk(op AdminOp, p AdminDeskParams) (AdminEmpty, error) {
 	}
 	if !found {
 		return AdminEmpty{}, refuse(AdminDeskUnknown)
+	}
+	s.cfg.authority.Lock()
+	defer s.cfg.authority.Unlock()
+	if _, err := s.cfg.Keys.EnrollmentKeys(); err != nil {
+		return AdminEmpty{}, refuse(AdminOwnerRecovery)
 	}
 	if op == AdminDeskBrakeOff {
 		if err := s.cfg.Desk.BrakeOff(principal); err != nil {

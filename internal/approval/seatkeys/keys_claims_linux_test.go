@@ -66,7 +66,7 @@ func TestTheClaimsOfAPairingAreKeptAndReadBack(t *testing.T) {
 			t.Fatalf("%s: the claimed key reads %+v", when, c)
 		}
 		p := keys[1]
-		if p.Kind != "unverified" || p.AAGUID != ([16]byte{}) || p.BackupEligible || p.BackupState || p.Counter != 0 {
+		if p.Kind != "passkey" || p.AAGUID != ([16]byte{}) || p.BackupEligible || p.BackupState || p.Counter != 0 {
 			t.Fatalf("%s: the key without claims reads %+v", when, p)
 		}
 	}
@@ -92,35 +92,42 @@ func TestTheClaimsOfAPairingAreKeptAndReadBack(t *testing.T) {
 }
 
 // A list written before the claims were kept has added records without them.
-// It opens, reads as credentials of the kind "unverified" with no claims, and
-// keeps its revocations: nothing is migrated.
-func TestAListWithoutClaimsReadsAsUnverifiedAndKeepsItsRevocations(t *testing.T) {
-	n1, n2 := aKey(1), aKey(2)
-	id1, id2 := KeyDisplayID(n1.CredentialID), KeyDisplayID(n2.CredentialID)
-	path, data := writeKeyList(t,
-		keyRecord{Seq: 1, Type: keyAdded, At: "2026-11-20T14:00:00Z", ID: id1, Kind: "unverified", CredentialID: n1.CredentialID, PublicKey: n1.PublicKey, Words: keyWords},
-		keyRecord{Seq: 2, Type: keyAdded, At: "2026-11-20T14:01:00Z", ID: id2, Kind: "unverified", CredentialID: n2.CredentialID, PublicKey: n2.PublicKey, Words: keyWords},
-		keyRecord{Seq: 3, Type: keyRevoked, At: "2026-11-20T15:00:00Z", ID: id1},
-	)
-	k := mustOpenKeys(t, path)
-	keys := mustKeys(t, k)
-	if len(keys) != 2 || !keys[0].Revoked || keys[1].Revoked {
-		t.Fatalf("the revocation was not kept: %+v", keys)
-	}
-	for _, s := range keys {
-		if s.Kind != "unverified" || s.AAGUID != ([16]byte{}) || s.BackupEligible || s.BackupState || s.Counter != 0 {
-			t.Fatalf("a key without claims reads %+v", s)
+// The current header identifies a legacy owner only for the three passkey
+// kinds and an empty principal. Unrecognized classes damage the whole list.
+func TestKeyClassReplay(t *testing.T) {
+	n := aKey(1)
+	owner, unknown, empty := ClassOwner, "automation", ""
+	for _, tc := range []struct {
+		kind, principal string
+		class           *string
+		good            bool
+	}{
+		{"platform-passkey", "", nil, true}, {"vault-passkey", "", nil, true}, {"passkey", "", nil, true},
+		{"unverified", "", nil, false}, {"passkey", "lead-a", nil, false},
+		{"platform-passkey", "", &unknown, false}, {"passkey", "", &empty, false},
+		{"passkey", "lead-a", &owner, true}, {"unverified", "", &owner, false},
+	} {
+		path, b := writeKeyList(t, keyRecord{Seq: 1, Type: keyAdded, At: "2026-11-20T14:00:00Z", ID: KeyDisplayID(n.CredentialID), Kind: tc.kind, Principal: tc.principal, Class: tc.class, CredentialID: n.CredentialID, PublicKey: n.PublicKey, Words: n.Words})
+		k, err := OpenKeys(path)
+		if !tc.good {
+			if !errors.Is(err, ErrDamaged) {
+				t.Fatalf("accepted %+v: %v", tc, err)
+			}
+			continue
 		}
-	}
-	if !bytes.Equal(fileBytes(t, path), data) {
-		t.Fatal("opening the list changed it")
-	}
-	// A credential with claims is added to it beside the old ones.
-	if _, err := k.AddKey(aClaimedKey(3, 0)); err != nil {
-		t.Fatal(err)
-	}
-	if keys := mustKeys(t, k); len(keys) != 3 || !keys[0].Revoked || keys[2].Kind != "vault-passkey" {
-		t.Fatalf("%+v", keys)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rows := mustKeys(t, k); len(rows) != 1 || rows[0].Class != ClassOwner {
+			t.Fatalf("keys %+v", rows)
+		}
+		if _, err = k.EnrollmentKeys(); !errors.Is(err, ErrOwnerRecovery) {
+			t.Fatalf("migrated old list: %v", err)
+		}
+		mustClose2(t, k)
+		if !bytes.Equal(fileBytes(t, path), b) {
+			t.Fatal("old file changed")
+		}
 	}
 }
 

@@ -49,7 +49,7 @@ const (
 )
 
 // serviceWords are the words an error of the service may carry to be
-// answered as they are: the twenty codes of the service's own errors, and
+// answered as they are: the codes of the service's own errors, and
 // no other. An error carries its word in a method
 //
 //	GateCode() string
@@ -60,26 +60,28 @@ const (
 // set is closed here, so a word outside it, which only an error that is not
 // the service's can carry, is answered failed.
 var serviceWords = map[string]bool{
-	CodeUnavailable:                true,
-	CodeKeysUnavailable:            true,
-	CodeKeysFull:                   true,
-	CodeKeyUnknown:                 true,
-	CodeKeyAmbiguous:               true,
-	CodePairingOpen:                true,
-	CodePairingNone:                true,
-	CodePairingExpired:             true,
-	CodePairingChanged:             true,
-	CodePairingRefused:             true,
-	CodeCredentialInvalid:          true,
-	CodeDoorUnavailable:            true,
-	CodeJournalReopened:            true,
-	CodeBadParams:                  true,
-	ownerwire.CodeChallengeStale:   true,
-	ownerwire.CodeChallengesFull:   true,
-	ownerwire.CodeAssertionInvalid: true,
-	ownerwire.CodeKeyRevoked:       true,
-	ownerwire.CodeKindRefused:      true,
-	ownerwire.CodeWaitFull:         true,
+	CodeUnavailable:                 true,
+	ownerwire.CodeSeatConfirmNeeded: true,
+	ownerwire.CodeOwnerRecovery:     true,
+	CodeKeysUnavailable:             true,
+	CodeKeysFull:                    true,
+	CodeKeyUnknown:                  true,
+	CodeKeyAmbiguous:                true,
+	CodePairingOpen:                 true,
+	CodePairingNone:                 true,
+	CodePairingExpired:              true,
+	CodePairingChanged:              true,
+	CodePairingRefused:              true,
+	CodeCredentialInvalid:           true,
+	CodeDoorUnavailable:             true,
+	CodeJournalReopened:             true,
+	CodeBadParams:                   true,
+	ownerwire.CodeChallengeStale:    true,
+	ownerwire.CodeChallengesFull:    true,
+	ownerwire.CodeAssertionInvalid:  true,
+	ownerwire.CodeKeyRevoked:        true,
+	ownerwire.CodeKindRefused:       true,
+	ownerwire.CodeWaitFull:          true,
 }
 
 // controlWords are the words only seat.control answers (control.go), beside the service's
@@ -88,9 +90,10 @@ var serviceWords = map[string]bool{
 // principal that is not one of the host's desks. The set is closed: a word
 // outside it, and outside the service's, is answered failed.
 var controlWords = map[string]bool{
-	ownerwire.CodeWindowChanged: true,
-	ownerwire.CodeNotLocked:     true,
-	ownerwire.CodeUnknownDesk:   true,
+	ownerwire.CodeWindowChanged:            true,
+	ownerwire.CodeNotLocked:                true,
+	ownerwire.CodeUnknownDesk:              true,
+	ownerwire.CodeRemovalTargetUnavailable: true,
 }
 
 // errServiceWord is the cause logged for an error of the service that carries

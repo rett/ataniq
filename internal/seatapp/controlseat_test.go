@@ -163,10 +163,10 @@ func n4Seat(t *testing.T) {
 
 	t.Run("LockFromSeat", func(t *testing.T) {
 		r, f, s := controlRig(t, openWindowState())
-		form := url.Values{"act": {"lock"}, "principal": {"desk:owner"}, "epoch": {"3"}}
+		form := url.Values{"credential": {"fedcba9876543210"}, "act": {"lock"}, "principal": {"desk:owner"}, "epoch": {"3"}}
 		w := r.postAct(form, s)
 		seeOtherTo(t, "lock", w, "/control/?note=locked")
-		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Act: "lock", Principal: "desk:owner"}) {
+		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Credential: "0123456789abcdef", Act: "lock", Principal: "desk:owner"}) {
 			t.Errorf("acts %+v", got)
 		}
 		// A lock needs the seat's login and no card: no card was read or raised.
@@ -212,7 +212,7 @@ func n4Seat(t *testing.T) {
 	t.Run("CloseFromSeat", func(t *testing.T) {
 		r, f, s := controlRig(t, openWindowState())
 		seeOtherTo(t, "close", r.postAct(url.Values{"act": {"close"}, "principal": {"desk:owner"}, "epoch": {"3"}}, s), "/control/?note=closed")
-		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Act: "close", Principal: "desk:owner", Epoch: 3}) {
+		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Credential: "0123456789abcdef", Act: "close", Principal: "desk:owner", Epoch: 3}) {
 			t.Errorf("acts %+v", got)
 		}
 		// The act names the window it closes: no epoch, a bad one or none at all is no act.
@@ -245,7 +245,7 @@ func n4Seat(t *testing.T) {
 		st := openWindowState()
 		r, f, s := controlRig(t, st)
 		seeOtherTo(t, "brake off", r.postAct(url.Values{"act": {"brake-off"}, "principal": {"desk:owner"}}, s), "/control/?note=brake-off")
-		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Act: "brake-off", Principal: "desk:owner"}) {
+		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Credential: "0123456789abcdef", Act: "brake-off", Principal: "desk:owner"}) {
 			t.Errorf("acts %+v", got)
 		}
 		wantAll(t, "the desk page", r.body(t, "/control/?note=brake-off", s), "The brake was switched off for this desk.")
@@ -283,7 +283,7 @@ func n4Seat(t *testing.T) {
 		f.mu.Unlock()
 		w := r.postAct(url.Values{"act": {"unlock"}, "principal": {"desk:owner"}}, s)
 		seeOtherTo(t, "unlock", w, "/cards/"+ctlUnlockID)
-		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Act: "unlock", Principal: "desk:owner"}) {
+		if got := f.askedActs(); len(got) != 1 || got[0] != (ControlActRequest{Credential: "0123456789abcdef", Act: "unlock", Principal: "desk:owner"}) {
 			t.Errorf("acts %+v", got)
 		}
 		card := r.body(t, "/cards/"+ctlUnlockID, s)
@@ -353,7 +353,7 @@ func TestControlCredentialList(t *testing.T) {
 	page := r.body(t, "/control/", s)
 	wantAll(t, "the desk page", page, "0123456789abcdef", "platform-passkey", "fedcba9876543210",
 		"The desk reports 2 paired passkeys", "(claimed by the authenticator, not attested)",
-		"New passkey, paired since you last looked. If you did not pair it, revoke it at the desk.",
+		"New passkey, paired since you last looked. If you did not pair it, review it for removal.",
 		"&lt;b&gt;roaming&lt;/b&gt;\\u001b[2J")
 	if strings.Count(page, "New passkey, paired since you last looked") != 1 {
 		t.Error("a credential that is not new has the notice, or the new one has none")
@@ -404,5 +404,45 @@ func TestControlDeskLinksTheWaitingCard(t *testing.T) {
 	r, _, s := controlRig(t, openWindowState())
 	if m := regexp.MustCompile(`cards/cc-`).FindString(r.body(t, "/control/", s)); m == "" {
 		t.Error("the desk page does not link the waiting card")
+	}
+}
+
+func TestLastOwnerKeyRemovalPage(t *testing.T) {
+	r, f, s := controlRig(t, openWindowState())
+	const id = "cc-remove-1"
+	const target = "fedcba9876543210"
+	f.mu.Lock()
+	f.actRes = ControlActResult{Card: id}
+	f.cards[id] = ControlCard{ID: id, Kind: "key-remove", RemoveKeyID: target, BindingSHA256: ctlDigest('e'), SeatKeys: 1, Expires: r.clock.Now().Add(time.Minute)}
+	f.mu.Unlock()
+	form := url.Values{"act": {"key-remove"}, "remove_key_id": {target}, "credential": {target}}
+	seeOtherTo(t, "review removal", r.postAct(form, s), "/cards/"+id)
+	got := f.askedActs()
+	if len(got) != 1 || got[0].Credential != "0123456789abcdef" || got[0].RemoveKeyID != target {
+		t.Fatalf("acts %+v", got)
+	}
+	wantAll(t, "removal", r.body(t, "/cards/"+id, s), "Remove an owner passkey", target, "Removing this key requires owner recovery", `id="approve"`)
+}
+
+func TestControlActRevocationEndsLogins(t *testing.T) {
+	r, f, s := controlRig(t, openWindowState())
+	second := r.login(t)
+	f.actErr = ErrControlStale
+	form := url.Values{"act": {"key-remove"}, "remove_key_id": {"fedcba9876543210"}}
+	seeOtherTo(t, "unavailable target", r.postAct(form, s), "/control/?note=target-unavailable")
+	for _, cookie := range []*http.Cookie{s, second} {
+		if _, ok := r.sessionOf(cookie.Value); !ok {
+			t.Fatal("target refusal ended a caller session")
+		}
+	}
+	f.actErr = ErrKeyRevoked
+	w := r.postAct(url.Values{"act": {"lock"}, "principal": {"desk:owner"}}, s)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "Use another paired key or owner recovery.") {
+		t.Errorf("revoked caller: HTTP %d %s", w.Code, w.Body)
+	}
+	for _, cookie := range []*http.Cookie{s, second} {
+		if _, ok := r.sessionOf(cookie.Value); ok {
+			t.Fatal("revoked caller can still read")
+		}
 	}
 }

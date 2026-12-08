@@ -388,7 +388,7 @@ const (
 	sayExpired     = "The card's time ran out."
 	sayCannot      = "The card cannot be decided now. Look at it again."
 	sayAssertion   = "The phone's answer was not accepted. If this repeats, check the seat at the desk."
-	sayRevoked     = "This phone's passkey is no longer paired. Pair it again at the desk."
+	sayRevoked     = "This phone's passkey is no longer paired. Use another paired key or owner recovery."
 	sayKind        = "This project does not take decisions from this kind of passkey."
 	sayBusy        = "The desk is busy. Try again in a few minutes."
 	sayFailed      = "Something went wrong. Look at the card again."
@@ -515,10 +515,14 @@ func (a *app) decideSession(w http.ResponseWriter, r *http.Request) (Session, bo
 // with it.
 func (a *app) failDecide(w http.ResponseWriter, s Session, e decideError) {
 	if e == errDecideRevoked {
-		a.sess.endCredential(s.CredentialID)
-		clearCookie(w, SessionCookie+a.cookieSuffix)
+		a.endRevokedSessions(w, s)
 	}
 	writeDecideError(w, e)
+}
+
+func (a *app) endRevokedSessions(w http.ResponseWriter, s Session) {
+	a.sess.endCredential(s.CredentialID)
+	clearCookie(w, SessionCookie+a.cookieSuffix)
 }
 
 // decideChallengeBody is the body of POST /api/decide-challenge: the card,

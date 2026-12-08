@@ -511,7 +511,7 @@ func TestScratchSeatTakesThePhoneTrialsStateFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := keys.AddKey(ownerjournal.NewKey{
+	if _, err := keys.AddFirstKey(ownerjournal.NewKey{
 		CredentialID: credID, PublicKey: []byte("k"), Kind: "platform-passkey",
 		PairedAt: time.Date(2026, 11, 20, 14, 0, 0, 0, time.UTC), Words: keyWords(),
 	}); err != nil {

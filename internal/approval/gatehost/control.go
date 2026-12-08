@@ -37,9 +37,9 @@ const CapControl = "control"
 //
 // through [errors.As] (challenge-stale, challenges-full, assertion-invalid,
 // key-unknown, key-revoked, kind-refused, keys-unavailable, bad-params and the
-// rest of [serviceWords]); or one that carries one of the three words of
+// rest of [serviceWords]); or one that carries one of the words of
 // seat.control alone ([ownerwire.CodeWindowChanged],
-// [ownerwire.CodeNotLocked], [ownerwire.CodeUnknownDesk]). Any other word or
+// [ownerwire.CodeNotLocked], [ownerwire.CodeUnknownDesk], [ownerwire.CodeRemovalTargetUnavailable]). Any other word or
 // error is answered failed and logged, as are a cancelled call (unavailable)
 // and an expired one (deadline-exceeded).
 type ControlPort interface {

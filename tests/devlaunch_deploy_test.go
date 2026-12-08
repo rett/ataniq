@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"math/big"
 	"net"
 	"os"
@@ -47,7 +48,7 @@ const (
 
 // devLaunchDeployPlainTools are the plain tools the scripts use, linked into
 // every test's PATH folder.
-var devLaunchDeployPlainTools = strings.Fields("sh cat grep sed awk tr sort cut head tail wc mktemp rm mkdir cp mv chmod ln ls stat tar sha256sum flock getent date sleep dirname basename id env timeout od")
+var devLaunchDeployPlainTools = strings.Fields("sh cat grep sed awk tr sort cut head tail wc mktemp rm mkdir cp mv chmod ln ls stat tar sha256sum flock getent date sleep dirname basename id env timeout od find")
 
 // devLaunchDeployNames are the values of internal/hostlayout's dev column the
 // kit uses, read with go/parser.
@@ -429,6 +430,7 @@ func devLaunchDeployInstallReply(f *devLaunchDeployFix, waiverLine string) strin
 // tags line comes after its exit.
 func devLaunchDeployDaemonScript(f *devLaunchDeployFix) string {
 	return strings.NewReplacer("CTL", f.ctl).Replace(shStub(`#!/bin/sh
+if [ "$1" = --help ]; then echo "ataniqd check-legacy-rollback --managed CONFIG"; exit 0; fi
 printf '%s\n' "$@" > 'CTL/argv'
 cat > 'CTL/stdin'
 cat 'CTL/out'
@@ -641,6 +643,7 @@ func TestDevLaunchDeploy(t *testing.T) {
 		{"RestartsOnlyInstalledUnits", devLaunchDeployRestartsOnlyInstalledUnits},
 		{"OneDeployAtATime", devLaunchDeployOneDeployAtATime},
 		{"SmokeChecks", devLaunchDeploySmokeChecks},
+		{"InterruptedBeforeInstall", devLaunchDeployInterruptedBeforeInstall},
 		{"ReadmeSudoRule", devLaunchDeployReadmeSudoRule},
 		{"AgentRule", devLaunchDeployAgentRule},
 		{"NoPrivateNames", devLaunchDeployNoPrivateNames},
@@ -812,7 +815,7 @@ func devLaunchDeploySelfTestComputesOnly(t *testing.T) {
 	for _, c := range []struct {
 		script string
 		min    int
-	}{{devLaunchDeployKit, 45}, {devLaunchDeployHelper, 38}} {
+	}{{devLaunchDeployKit, 45}, {devLaunchDeployHelper, 42}} {
 		f := devLaunchDeployNewFix(t)
 		script := filepath.Join(root(t), c.script)
 		if c.script == devLaunchDeployHelper {
@@ -971,6 +974,7 @@ func devLaunchDeployWantBlock(t *testing.T, n devLaunchDeployNames) []string {
 		row("L_DESK_EXE", "DeskExe"),
 		row("L_WITNESS_EXE", "WitnessExe"),
 		row("L_DAEMON_UNIT", "DaemonUnit"),
+		"K_DAEMON_STATE=" + svcInstallValues(t, "dev.names")["DAEMON_STATE"] + " # kit",
 		row("L_HOME_UNIT", "HomeUnit"),
 		row("L_LAUNCHER_UNIT", "LauncherUnit"),
 		"L_START_WORDS='" + n.startWords + "' # hostlayout dev StartLine",
@@ -1732,6 +1736,7 @@ func devLaunchDeployWaiverRewriteChecked(t *testing.T) {
 		devLaunchDeployMakeTree(f)
 		live := devLaunchDeployInRoot(f, f.n.waiver)
 		devLaunchDeploySetExe(f, n.exes[0], devLaunchDeployGoodBody(n, n.exes[0], strings.NewReplacer("CTL", f.ctl, "LIVE", live).Replace(shStub(`#!/bin/sh
+if [ "$1" = --help ]; then echo "ataniqd check-legacy-rollback --managed CONFIG"; exit 0; fi
 cat 'CTL/out'
 ( i=0
   while [ "$i" -lt 20 ] && [ "$(cat 'LIVE')" != "$(cat 'CTL/out')" ]; do sleep 1; i=$((i + 1)); done
@@ -2137,6 +2142,32 @@ func devLaunchDeploySmokeChecks(t *testing.T) {
 	}
 }
 
+// Deliver TERM at the first rename, before mv has changed the destination.
+// Feed the actual helper reply and status through the caller's install step.
+func devLaunchDeployInterruptedBeforeInstall(t *testing.T) {
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	before := devLaunchDeploySnapshot(t, f.rootDir)
+	if err := os.Remove(filepath.Join(f.tools, "mv")); err != nil {
+		t.Fatal(err)
+	}
+	devLaunchDeployStub(f, "mv", "kill -TERM \"$PPID\"\nexit 1\n")
+	reply, rc := devLaunchDeployHelperRun(f, "install")
+	const refusal = "refused: interrupted before installation"
+	if rc != 2 || !devLaunchDeployHas(reply, refusal) || !maps.Equal(before, devLaunchDeploySnapshot(t, f.rootDir)) {
+		t.Fatalf("interrupted install: exit %d, want 2, refusal and untouched tree\n%s", rc, reply)
+	}
+
+	caller := devLaunchDeployNewFix(t)
+	devLaunchDeployPreflightOK(caller)
+	devLaunchDeployCtlFile(caller, "install.out", reply)
+	devLaunchDeployCtlFile(caller, "install.rc", strconv.Itoa(rc))
+	out, rc := devLaunchDeployRunKit(caller, "--run", "scratch")
+	if rc != 2 || !devLaunchDeployHas(out, refusal) || strings.Contains(out, "step 9") {
+		t.Errorf("caller: exit %d, want 2, refusal and no summary\n%s", rc, out)
+	}
+}
+
 // --- the documents -------------------------------------------------------------------
 
 func devLaunchDeployReadmeSudoRule(t *testing.T) {
@@ -2157,6 +2188,8 @@ func devLaunchDeployReadmeSudoRule(t *testing.T) {
 		"- 1: something was installed",
 		"- 2: refused before any install",
 		"epoch-max",
+		"refused: legacy-rollback",
+		"creates, enables and starts no unit",
 		devLaunchDeploySeatUnit,
 		"the release `" + devLaunchDeploySeatExe + "`",
 		"nine",
@@ -2185,6 +2218,8 @@ func devLaunchDeployAgentRule(t *testing.T) {
 			"HOST is always an argument",
 			"no host name is in the repository",
 			"rewrites only the launcher's digests and the `builds` member of the dev waiver",
+			"refused: legacy-rollback",
+			"creates, enables and starts no unit",
 			"every start still needs the seat decision",
 			"only with `--dry` or `--self-test`",
 			"`qualification/devlaunch/deploy-root.sh` only with `--self-test`",

@@ -17,7 +17,7 @@ import (
 // goldenDir holds the golden files of the file's bytes. They were made from the
 // code as it was in package ownerjournal, before the file moved here, and are
 // never changed: a change of a byte they hold is a change of the file format.
-const goldenDir = "testdata/golden"
+const goldenDir = "testdata/owner"
 
 // goldenAt is a fixed time, n minutes after the first.
 func goldenAt(n int) time.Time {
@@ -32,7 +32,7 @@ func goldenKey(n int) NewKey {
 	return NewKey{
 		CredentialID: bytes.Repeat([]byte{byte(n), 0x41, 0x42, 0x43}, 6),
 		PublicKey:    bytes.Repeat([]byte{byte(n), 0x30, 0x31}, 30),
-		Kind:         "unverified",
+		Kind:         "passkey",
 		PairedAt:     goldenAt(n),
 		Words:        "acorn bridge cedar delta ember falcon garden harbor",
 	}
@@ -57,7 +57,7 @@ func goldenSequence(t *testing.T, path string) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	// 1. A legacy credential: kind unverified, no claims, no principal.
+	// 1. An unbound owner passkey with no model or backup claims.
 	one, err := k.AddKey(goldenKey(1))
 	step("add 1", err)
 	// 2. A credential with claims.
@@ -111,15 +111,15 @@ func listFrom(t *testing.T, log, head []byte) string {
 func goldenKeys() []StoredKey {
 	stored := func(n int, kind string) StoredKey {
 		k := goldenKey(n)
-		return StoredKey{ID: KeyDisplayID(k.CredentialID), CredentialID: k.CredentialID, PublicKey: k.PublicKey, Kind: kind, PairedAt: k.PairedAt, Words: k.Words}
+		return StoredKey{Class: ClassOwner, ID: KeyDisplayID(k.CredentialID), CredentialID: k.CredentialID, PublicKey: k.PublicKey, Kind: kind, PairedAt: k.PairedAt, Words: k.Words}
 	}
-	one := stored(1, "unverified")
+	one := stored(1, "passkey")
 	one.Revoked, one.RevokedAt = true, goldenAt(12)
 	two := stored(2, "vault-passkey")
 	two.AAGUID, two.BackupEligible, two.BackupState, two.Counter = goldenAAGUID, true, true, 9
-	three := stored(3, "unverified")
+	three := stored(3, "passkey")
 	three.Principal, three.Revoked, three.RevokedAt = "desk-one", true, goldenAt(13)
-	four := stored(4, "unverified")
+	four := stored(4, "passkey")
 	four.Revoked, four.RevokedAt = true, goldenAt(13)
 	return []StoredKey{one, two, three, four}
 }

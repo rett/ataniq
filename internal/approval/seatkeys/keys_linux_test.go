@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -46,7 +47,7 @@ func aKey(n int) NewKey {
 	return NewKey{
 		CredentialID: bytes.Repeat([]byte{byte(n), byte(n >> 8), 0x41}, 12),
 		PublicKey:    bytes.Repeat([]byte{byte(n), 0x30}, 45),
-		Kind:         "unverified",
+		Kind:         "passkey",
 		PairedAt:     base.Add(time.Duration(n) * time.Minute),
 		Words:        keyWords,
 	}
@@ -124,7 +125,7 @@ func TestAKeyAddedIsThereAfterARestart(t *testing.T) {
 		got := keys[i]
 		a := aKey(i + 1)
 		if got.ID != want.ID || !bytes.Equal(got.CredentialID, a.CredentialID) || !bytes.Equal(got.PublicKey, a.PublicKey) ||
-			got.Kind != "unverified" || !got.PairedAt.Equal(a.PairedAt) || got.Words != keyWords || got.Revoked || !got.RevokedAt.IsZero() {
+			got.Kind != "passkey" || !got.PairedAt.Equal(a.PairedAt) || got.Words != keyWords || got.Revoked || !got.RevokedAt.IsZero() {
 			t.Errorf("key %d is %+v", i, got)
 		}
 	}
@@ -453,7 +454,7 @@ func TestARecordAgainstTheRulesOfTheListIsDamage(t *testing.T) {
 	}
 	n := aKey(1)
 	id := KeyDisplayID(n.CredentialID)
-	add := keyRecord{Seq: 1, Type: keyAdded, At: "2026-11-20T14:00:00Z", ID: id, Kind: "unverified", CredentialID: n.CredentialID, PublicKey: n.PublicKey, Words: keyWords}
+	add := keyRecord{Seq: 1, Type: keyAdded, At: "2026-11-20T14:00:00Z", ID: id, Kind: "passkey", CredentialID: n.CredentialID, PublicKey: n.PublicKey, Words: keyWords}
 	with := func(r keyRecord, edit func(*keyRecord)) keyRecord { edit(&r); return r }
 	revoke := keyRecord{Seq: 2, Type: keyRevoked, At: "2026-11-20T15:00:00Z", ID: id}
 	// The one lawful list opens.
@@ -489,7 +490,7 @@ func TestARecordAgainstTheRulesOfTheListIsDamage(t *testing.T) {
 		"an add with no words":          {with(add, func(r *keyRecord) { r.Words = "" })},
 		"an add with the old six words": {with(add, func(r *keyRecord) { r.Words = "acorn bridge cedar delta ember falcon" })},
 		"a rejection with a key":        {{Seq: 1, Type: keyRejected, At: "2026-11-20T14:00:00Z", ID: id, Words: keyWords, PublicKey: n.PublicKey}},
-		"a rejection with a kind":       {{Seq: 1, Type: keyRejected, At: "2026-11-20T14:00:00Z", ID: id, Words: keyWords, Kind: "unverified"}},
+		"a rejection with a kind":       {{Seq: 1, Type: keyRejected, At: "2026-11-20T14:00:00Z", ID: id, Words: keyWords, Kind: "passkey"}},
 		"a rejection with no words":     {{Seq: 1, Type: keyRejected, At: "2026-11-20T14:00:00Z", ID: id}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -516,7 +517,7 @@ func TestMoreCredentialsThanTheListHoldsIsDamage(t *testing.T) {
 	for i := 0; i <= MaxKeys; i++ {
 		n := aKey(i)
 		r := keyRecord{Seq: int64(i + 1), Type: keyAdded, At: "2026-11-20T14:00:00Z", ID: KeyDisplayID(n.CredentialID),
-			Kind: "unverified", CredentialID: n.CredentialID, PublicKey: n.PublicKey, Words: keyWords}
+			Kind: "passkey", CredentialID: n.CredentialID, PublicKey: n.PublicKey, Words: keyWords}
 		line, sum, err := encodeKeyRecord(prev, r)
 		if err != nil {
 			t.Fatal(err)
@@ -1316,5 +1317,222 @@ func TestALeftoverTemporaryHeadIsTakenOver(t *testing.T) {
 	k = mustOpenKeys(t, path)
 	if keys := mustKeys(t, k); len(keys) != 2 {
 		t.Fatalf("%d keys, want 2", len(keys))
+	}
+}
+
+// The strict decoder before enrollment knew these record fields.
+type previousKeyRecord struct {
+	Seq            int64  `json:"seq"`
+	Type           string `json:"type"`
+	At             string `json:"at"`
+	ID             string `json:"id"`
+	Kind           string `json:"kind,omitempty"`
+	CredentialID   []byte `json:"credential_id,omitempty"`
+	PublicKey      []byte `json:"public_key,omitempty"`
+	Words          string `json:"words,omitempty"`
+	AAGUID         string `json:"aaguid,omitempty"`
+	BackupEligible bool   `json:"backup_eligible,omitempty"`
+	BackupState    bool   `json:"backup_state,omitempty"`
+	Counter        int64  `json:"counter,omitempty"`
+	Principal      string `json:"principal,omitempty"`
+}
+
+func TestInterruptedEnrollmentNeedsRecovery(t *testing.T) {
+	path := newKeyPath(t)
+	k := mustOpenKeys(t, path)
+	marker := filepath.Join(filepath.Dir(path), EnrollmentMarker)
+	var points []string
+	appendHook = func(point string) {
+		if point != "marker-synced" && point != "head-synced" {
+			return
+		}
+		log := fileBytes(t, path)
+		lines := logLines(t, log)
+		if len(lines) != 2 {
+			return
+		} // Only the enrollment has committed.
+		points = append(points, point)
+		crashed := listFrom(t, log, fileBytes(t, headPathOf(path)))
+		data, err := os.ReadFile(marker)
+		if point == "head-synced" {
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("marker before list commit: %v", err)
+			}
+		} else {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(filepath.Dir(crashed), EnrollmentMarker), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		checkInterruptedEnrollment(t, crashed)
+		_, raw, ok := bytes.Cut(lines[1], []byte(" "))
+		if !ok || !bytes.Contains(raw, []byte(`"enrollment_id"`)) {
+			t.Fatalf("missing enrollment in %s", raw)
+		}
+		if err := keyReader.Unmarshal(raw, "record", &previousKeyRecord{}); err == nil {
+			t.Fatalf("previous reader accepted %s at %s", raw, point)
+		}
+	}
+	defer func() { appendHook = nil }()
+	if _, err := k.AddFirstKey(aClaimedKey(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(points, ",") != "head-synced,marker-synced" {
+		t.Fatalf("crash points %v", points)
+	}
+
+	// A marker beside a pristine list still requires recovery in this reader.
+	empty := newKeyPath(t)
+	mustClose2(t, mustOpenKeys(t, empty))
+	if err := os.WriteFile(filepath.Join(filepath.Dir(empty), EnrollmentMarker), fileBytes(t, marker), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkInterruptedEnrollment(t, empty)
+}
+
+func checkInterruptedEnrollment(t *testing.T, path string) {
+	t.Helper()
+	k := mustOpenKeys(t, path)
+	if _, err := k.EnrollmentKeys(); !errors.Is(err, ErrOwnerRecovery) {
+		t.Fatalf("interrupted enrollment: %v", err)
+	}
+	if _, err := k.AddFirstKey(aClaimedKey(1, 0)); !errors.Is(err, ErrOwnerRecovery) {
+		t.Fatalf("pair after interruption: %v", err)
+	}
+}
+
+func TestMarkerCreationFailureNeedsOwnerRecovery(t *testing.T) {
+	path := newKeyPath(t)
+	k := mustOpenKeys(t, path)
+	marker := filepath.Join(filepath.Dir(path), EnrollmentMarker)
+	// Occupy the marker name after the enrollment record and head are synced.
+	appendHook = func(point string) {
+		if point == "head-synced" {
+			if err := os.Mkdir(marker, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	defer func() { appendHook = nil }()
+	if _, err := k.AddFirstKey(aClaimedKey(1, 0)); !errors.Is(err, ErrOwnerRecovery) || !errors.Is(err, os.ErrExist) {
+		t.Fatalf("marker creation: %v, want owner recovery and file exists", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.EnrollmentKeys(); !errors.Is(err, ErrOwnerRecovery) {
+		t.Fatalf("next read: %v", err)
+	}
+	if keys := mustKeys(t, k); len(keys) != 0 {
+		t.Fatalf("credential added after marker failure: %+v", keys)
+	}
+	mustClose2(t, k)
+	checkInterruptedEnrollment(t, path)
+}
+
+func TestReplayClasslessKeyAfterEnrollmentIsDamage(t *testing.T) {
+	path := newKeyPath(t)
+	k := mustOpenKeys(t, path)
+	if _, err := k.AddFirstKey(aKey(1)); err != nil {
+		t.Fatal(err)
+	}
+	mustClose2(t, k)
+	lines := logLines(t, fileBytes(t, path))
+	_, raw, _ := bytes.Cut(lines[2], []byte(" "))
+	var added keyRecord
+	if err := keyReader.Unmarshal(raw, "record", &added); err != nil {
+		t.Fatal(err)
+	}
+	added.Class = nil
+	for _, enrolled := range []bool{false, true} {
+		// Rebuild both the chain and head so replay reaches the credential.
+		prefix := lines[0]
+		prev := sha256Of([]byte(keysHeader))
+		added.Seq = 1
+		if enrolled {
+			prefix = bytes.Join(lines[:2], nil)
+			digest, _, _ := bytes.Cut(lines[1], []byte(" "))
+			if _, err := hex.Decode(prev[:], digest); err != nil {
+				t.Fatal(err)
+			}
+			added.Seq = 2
+		}
+		line, sum, err := encodeKeyRecord(prev, added)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copyPath := listFrom(t, bytes.Join([][]byte{prefix, line}, nil), []byte(fmt.Sprintf("%s %d %x\n", keysHeadHeader, added.Seq, sum)))
+		if enrolled {
+			marker := fileBytes(t, filepath.Join(filepath.Dir(path), EnrollmentMarker))
+			if err := os.WriteFile(filepath.Join(filepath.Dir(copyPath), EnrollmentMarker), marker, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := OpenKeys(copyPath); !errors.Is(err, ErrDamaged) {
+				t.Fatalf("classless key after enrollment: %v", err)
+			}
+		} else if keys := mustKeys(t, mustOpenKeys(t, copyPath)); len(keys) != 1 || keys[0].Class != ClassOwner {
+			t.Fatalf("legacy credential: %+v", keys)
+		}
+	}
+}
+
+func TestFirstCredentialAppendFailure(t *testing.T) {
+	path := newKeyPath(t)
+	k := mustOpenKeys(t, path)
+	// Keep the writer and its lock, but make WriteAt on the first credential
+	// fail on the actual list after the enrollment and marker have synced.
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	writer := k.file
+	appendHook = func(point string) {
+		if point == "marker-synced" {
+			k.file = reader
+		}
+	}
+	defer func() { appendHook = nil }()
+	_, err = k.AddFirstKey(aClaimedKey(1, 0))
+	k.file = writer
+	if !errors.Is(err, ErrOwnerRecovery) || !errors.Is(err, ErrUncertain) || !errors.Is(err, ErrFirstCredentialUncertain) || !errors.Is(err, syscall.EBADF) {
+		t.Errorf("first credential write: %v", err)
+	}
+	mustClose2(t, k)
+	checkInterruptedEnrollment(t, path)
+}
+
+func TestFirstCredentialPersistsAfterHeadWriteFails(t *testing.T) {
+	path := newKeyPath(t)
+	k := mustOpenKeys(t, path)
+	dir := k.dir
+	// writeHead uses openat. Give it a non-directory descriptor once the
+	// credential has synced, leaving the verified enrollment head in place.
+	markerSynced := false
+	appendHook = func(point string) {
+		if point == "marker-synced" {
+			markerSynced = true
+		}
+		if markerSynced && point == "record-synced" {
+			k.dir = k.file
+		}
+	}
+	defer func() { appendHook = nil }()
+	n := aClaimedKey(1, 0)
+	_, err := k.AddFirstKey(n)
+	k.dir, appendHook = dir, nil
+	if !errors.Is(err, ErrOwnerRecovery) || !errors.Is(err, ErrUncertain) || !errors.Is(err, ErrFirstCredentialUncertain) || !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("first credential head write: %v", err)
+	}
+	mustClose2(t, k)
+	reopened := mustOpenKeys(t, path)
+	keys, err := reopened.EnrollmentKeys()
+	if err != nil || len(keys) != 1 || keys[0].ID != KeyDisplayID(n.CredentialID) || keys[0].Class != ClassOwner || keys[0].Revoked || !bytes.Equal(keys[0].PublicKey, n.PublicKey) {
+		t.Fatalf("reopened enrollment: %+v, %v", keys, err)
+	}
+	if _, err := reopened.AddFirstKey(n); !errors.Is(err, ErrEnrolled) {
+		t.Fatalf("bootstrap reopened: %v", err)
 	}
 }

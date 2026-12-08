@@ -50,8 +50,8 @@
 #  8. empties the stage, best effort;
 #  9. prints the commit, HOST, the nine hashes and what is now pinned.
 # The kit configures nothing of the seat (no unit file, account, origin, gate
-# entry, pin, decision-guard folder or TLS front) and runs no executable it
-# installs. Every start still needs the seat decision.
+# entry, pin, decision-guard folder or TLS front) and refuses a legacy daemon while
+# the gate holds keys.log or keys.enrolled. Every start still needs the seat decision.
 #
 # Exit status: 0 deployed and the smoke check passed; 1 something was
 # installed and a later step or the smoke check failed (smoke: DETAIL); 2
@@ -81,6 +81,7 @@ L_HOOK_EXE=ataniq-hook # hostlayout dev HookExe
 L_DESK_EXE=ataniq-desk # hostlayout dev DeskExe
 L_WITNESS_EXE=ataniq-witness-devlaunch # hostlayout dev WitnessExe
 L_DAEMON_UNIT=ataniq-dev-daemon.service # hostlayout dev DaemonUnit
+K_DAEMON_STATE=/var/lib/ataniq-devlaunch-daemon # kit
 L_HOME_UNIT=ataniq-dev-home.service # hostlayout dev HomeUnit
 L_LAUNCHER_UNIT=ataniq-dev-launcher.service # hostlayout dev LauncherUnit
 L_START_WORDS='DEV LAUNCH MODE' # hostlayout dev StartLine

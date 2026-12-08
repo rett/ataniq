@@ -11,7 +11,7 @@ import (
 // goldenDir is the folder of the golden files of the key file's bytes. They
 // belong to package seatkeys, where the key file lives; this test holds that the
 // journal's names write the same bytes.
-const goldenDir = "../seatkeys/testdata/golden"
+const goldenDir = "../seatkeys/testdata/owner"
 
 // goldenAt is a fixed time, n minutes after the first.
 func goldenAt(n int) time.Time {
@@ -23,7 +23,7 @@ func goldenKey(n int) NewKey {
 	return NewKey{
 		CredentialID: bytes.Repeat([]byte{byte(n), 0x41, 0x42, 0x43}, 6),
 		PublicKey:    bytes.Repeat([]byte{byte(n), 0x30, 0x31}, 30),
-		Kind:         "unverified",
+		Kind:         "passkey",
 		PairedAt:     goldenAt(n),
 		Words:        "acorn bridge cedar delta ember falcon garden harbor",
 	}
@@ -48,7 +48,7 @@ func goldenSequence(t *testing.T, path string) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	// 1. A legacy credential: kind unverified, no claims, no principal.
+	// 1. An unbound owner passkey with no model or backup claims.
 	one, err := k.AddKey(goldenKey(1))
 	step("add 1", err)
 	// 2. A credential with claims.

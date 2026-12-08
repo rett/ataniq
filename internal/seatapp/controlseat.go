@@ -184,14 +184,15 @@ type controlData struct {
 // controlNotes are the fixed words the desk page shows after an act, by the
 // note the redirect carries.
 var controlNotes = map[string]string{
-	"closed":      "The window was closed.",
-	"locked":      "The desk was locked. Its connections were ended.",
-	"brake-off":   "The brake was switched off for this desk.",
-	"stale":       "The window had changed. Nothing was done. Look at the desk again.",
-	"busy":        "The desk is busy. Try again in a minute.",
-	"unavailable": "The desk cannot be reached. Nothing was done.",
-	"failed":      "That could not be done. Look at the desk again.",
-	"too-many":    "Too many acts in a minute. Wait a minute, then try again.",
+	"closed":             "The window was closed.",
+	"locked":             "The desk was locked. Its connections were ended.",
+	"brake-off":          "The brake was switched off for this desk.",
+	"target-unavailable": "That passkey is no longer available for removal.",
+	"stale":              "The window had changed. Nothing was done. Look at the desk again.",
+	"busy":               "The desk is busy. Try again in a minute.",
+	"unavailable":        "The desk cannot be reached. Nothing was done.",
+	"failed":             "That could not be done. Look at the desk again.",
+	"too-many":           "Too many acts in a minute. Wait a minute, then try again.",
 }
 
 // controlPage answers GET /control/: the desks and their windows, the control
@@ -254,12 +255,18 @@ func (a *app) controlAct(w http.ResponseWriter, r *http.Request, s Session) {
 		a.seeOther(w, controlPath, "unavailable")
 		return
 	}
-	req := ControlActRequest{Act: r.PostForm.Get("act"), Principal: r.PostForm.Get("principal")}
-	if !validPrincipal(req.Principal) {
+	req := ControlActRequest{Credential: s.Credential, Act: r.PostForm.Get("act"), Principal: r.PostForm.Get("principal")}
+	if req.Act != ControlActKeyRemove && !validPrincipal(req.Principal) {
 		a.seeOther(w, controlPath, "failed")
 		return
 	}
 	switch req.Act {
+	case ControlActKeyRemove:
+		req.RemoveKeyID = r.PostForm.Get("remove_key_id")
+		if !validDisplayID(req.RemoveKeyID) || req.Principal != "" {
+			a.seeOther(w, controlPath, "failed")
+			return
+		}
 	case ControlActClose:
 		n, err := strconv.Atoi(r.PostForm.Get("epoch"))
 		if err != nil || n < 1 || n > maxControlCount || strconv.Itoa(n) != r.PostForm.Get("epoch") {
@@ -284,6 +291,13 @@ func (a *app) controlAct(w http.ResponseWriter, r *http.Request, s Session) {
 	a.controlForget()
 	switch {
 	case err == nil:
+	case errors.Is(err, ErrKeyRevoked):
+		a.endRevokedSessions(w, s)
+		a.problem(w, r, problem{http.StatusForbidden, "Passkey revoked", sayRevoked})
+		return
+	case errors.Is(err, ErrControlStale) && req.Act == ControlActKeyRemove:
+		a.seeOther(w, controlPath, "target-unavailable")
+		return
 	case errors.Is(err, ErrControlStale):
 		a.seeOther(w, controlPath, "stale")
 		return
@@ -297,7 +311,7 @@ func (a *app) controlAct(w http.ResponseWriter, r *http.Request, s Session) {
 		a.seeOther(w, controlPath, "failed")
 		return
 	}
-	if req.Act == ControlActUnlock {
+	if req.Act == ControlActUnlock || req.Act == ControlActKeyRemove {
 		if validControlID(res.Card) {
 			a.seeOther(w, cardHref(res.Card), "")
 			return

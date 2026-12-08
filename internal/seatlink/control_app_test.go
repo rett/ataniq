@@ -2,11 +2,13 @@ package seatlink
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"ataniq/internal/approval/webauthntest"
 	"ataniq/internal/seatapp"
 )
 
@@ -91,7 +93,42 @@ func TestControlThroughTheApp(t *testing.T) {
 	r.desk.mu.Lock()
 	acts := append([]ctlAct(nil), r.desk.acts...)
 	r.desk.mu.Unlock()
-	if len(acts) != 1 || acts[0] != (ctlAct{Verb: "act", Act: "close", Principal: "desk:owner", Epoch: 3}) {
+	if len(acts) != 1 || acts[0] != (ctlAct{Credential: DisplayID(r.phone.CredentialID), Verb: "act", Act: "close", Principal: "desk:owner", Epoch: 3}) {
 		t.Errorf("acts %+v", acts)
+	}
+}
+
+func TestControlActRemovedCallerEndsSessions(t *testing.T) {
+	for _, code := range []string{"key-unknown", "key-revoked"} {
+		t.Run(code, func(t *testing.T) {
+			login := newFakeDesk("")
+			desk := &controlDesk{actCode: code, other: (&decisionDesk{login: login}).other}
+			link, _ := pipeLink(t, newIdentity(t, "seat"), []string{CapLogin, CapControl}, desk.handle)
+			login.instance = link.pin
+			phone, err := webauthntest.New(seatRPID, seatOrigin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			login.pair(t, phone)
+			h, err := seatapp.New(seatapp.Config{Origin: seatOrigin, RPID: seatRPID, Daemon: link})
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, second := newBrowser(h), newBrowser(h)
+			for _, b := range []*browser{first, second} {
+				if w := b.loginWith(t, phone); w.Code != http.StatusOK {
+					t.Fatalf("login: %d %s", w.Code, w.Body)
+				}
+			}
+			w := first.postForm("/control/act", url.Values{"act": {"lock"}, "principal": {"desk:owner"}})
+			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "Use another paired key or owner recovery.") {
+				t.Fatalf("removed caller: %d %s", w.Code, w.Body)
+			}
+			for _, b := range []*browser{first, second} {
+				if w := b.do("GET", "/control/", ""); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login/" {
+					t.Fatalf("session survived: %d %s", w.Code, w.Body)
+				}
+			}
+		})
 	}
 }

@@ -408,6 +408,7 @@ func TestSeatLoginErrors(t *testing.T) {
 	for name, mod := range map[string]func(*fakeDaemon){
 		"display id":     func(d *fakeDaemon) { d.loginRes.Credential = "0123456789ABCDEF" },
 		"short id":       func(d *fakeDaemon) { d.loginRes.CredentialID = []byte{1} },
+		"unknown kind":   func(d *fakeDaemon) { d.loginRes.Kind = "dev-signer" },
 		"no kind":        func(d *fakeDaemon) { d.loginRes.Kind = "" },
 		"short ch":       func(d *fakeDaemon) { d.loginCh.Challenge = d.loginCh.Challenge[:31] },
 		"short allow id": func(d *fakeDaemon) { d.loginCh.Allow = [][]byte{{1, 2, 3}} },

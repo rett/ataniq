@@ -133,7 +133,8 @@ func adTargets(rows *cgRows) func(deskcontrol.Principal) []deskcontrol.TargetRef
 func adConfig(r *cgRig, rec *adRec) AdminConfig {
 	rec.fwd = r.svc.QueueNotice
 	return AdminConfig{
-		Desk: r.desk, Desks: adDesks, Targets: adTargets(r.rows), Pairing: r.auth, Keys: r.keys,
+		authority: &r.svc.authority,
+		Desk:      r.desk, Desks: adDesks, Targets: adTargets(r.rows), Pairing: r.auth, Keys: r.keys,
 		Journal: rec.journal, SeatUp: r.svc.Reachable, Notice: rec.notice,
 		Peer: &peercred.Fake{Cred: peercred.Cred{UID: 0, PID: 1}}, Greet: rec.greet, Now: r.clk.now, Log: rec.log,
 	}
@@ -471,9 +472,10 @@ func init() {
 			"an account twice": func(c *AdminConfig) {
 				c.Desks = []ControlDeskName{adDesks[0], {Principal: cgOther, Account: adDesks[0].Account}}
 			},
-			"a bad account":   func(c *AdminConfig) { c.Desks = []ControlDeskName{{Principal: cgOwner, Account: "a b"}} },
-			"no journal":      func(c *AdminConfig) { c.Journal = nil },
-			"no desk control": func(c *AdminConfig) { c.Desk = nil },
+			"a bad account":     func(c *AdminConfig) { c.Desks = []ControlDeskName{{Principal: cgOwner, Account: "a b"}} },
+			"no authority lock": func(c *AdminConfig) { c.authority = nil },
+			"no journal":        func(c *AdminConfig) { c.Journal = nil },
+			"no desk control":   func(c *AdminConfig) { c.Desk = nil },
 		} {
 			c := good
 			mut(&c)
@@ -621,7 +623,7 @@ func init() {
 			words := []string{"unknown-op", "malformed", "conn-unknown", "conn-gone", "locked", "window-open",
 				"target-unknown", "start-never", "op-not-built", "minutes", "reason-needed", "reason-invalid",
 				"journal", "desk-unknown", "not-locked", "pairing-open", "no-pairing", "pairing-changed",
-				"pairing-expired", "keys-unavailable", "keys-full", "seat-confirm-needed", "failed"}
+				"pairing-expired", "credential-invalid", "owner-recovery-needed", "keys-unavailable", "keys-full", "seat-confirm-needed", "failed"}
 			if hostlayout.Mode == "devlaunch" {
 				words = append(words, "define-refused")
 			}
@@ -1242,3 +1244,95 @@ func (l *adListener) Close() error {
 }
 
 func (l *adListener) Addr() net.Addr { return &net.UnixAddr{Name: "admin", Net: "unix"} }
+
+// adBeforeLock lets a signed removal commit just as the admin request reaches
+// the shared authority lock, after its arguments and desk have been resolved.
+type adBeforeLock struct {
+	sync.Locker
+	before func()
+}
+
+func (l adBeforeLock) Lock() { l.before(); l.Locker.Lock() }
+
+func TestAdminEffectAfterSignedLastKeyRemoval(t *testing.T) {
+	for _, op := range []AdminOp{AdminBreakGlassOpen, AdminDeskUnlock} {
+		t.Run(string(op), func(t *testing.T) {
+			r := newCGRig(t)
+			desk, connect := adPhaseDesk(t, r, []deskcontrol.Op{deskcontrol.OpSend, deskcontrol.OpStop})
+			conn := connect(cgOwner)
+			if err := desk.LockFromSeat(cgOther); err != nil {
+				t.Fatal(err)
+			}
+			rec := &adRec{}
+			cfg := adConfig(r, rec)
+			cfg.Desk = desk
+			card, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: r.cred, RemoveKeyID: r.cred})
+			if code != "" {
+				t.Fatal(code)
+			}
+			cfg.authority = adBeforeLock{Locker: cfg.authority, before: func() {
+				if got, code := r.decideCard(card.Acted.Card, "approve"); code != "" || got.State != cgApproved {
+					t.Errorf("removal %+v, %s", got, code)
+				}
+			}}
+			s := adNew(t, cfg)
+			var word string
+			if op == AdminDeskUnlock {
+				word = adWord(adCall(t, s, op, AdminDeskParams{Account: adDesks[1].Account}, &AdminEmpty{}))
+			} else {
+				_, word = adOpen(t, s, conn, []string{"send"}, 5, "owner request", "tools")
+			}
+			if word != AdminOwnerRecovery || desk.State(cgOwner).Window != nil || !desk.State(cgOther).Locked || len(rec.records())+len(rec.noticeList()) != 0 {
+				t.Fatalf("after removal: reply %q, owner %+v, other %+v, records %v, notices %v", word, desk.State(cgOwner), desk.State(cgOther), rec.records(), rec.noticeList())
+			}
+			if _, word = adOpen(t, s, conn, []string{"stop"}, 5, "owner recovery", "tools"); word != "" {
+				t.Fatalf("stop: %s", word)
+			}
+		})
+	}
+}
+
+// Inspect the same mutex signed control cards use at the point the admin
+// handler calls each desk effect.
+type adInspectEffect struct {
+	AdminDesk
+	inspect func(AdminOp)
+}
+
+func (d adInspectEffect) BreakGlass(req deskcontrol.BreakGlassRequest, log func(deskcontrol.Window) error) (deskcontrol.Window, error) {
+	d.inspect(AdminBreakGlassOpen)
+	return d.AdminDesk.BreakGlass(req, log)
+}
+
+func (d adInspectEffect) Unlock(p deskcontrol.Principal) error {
+	d.inspect(AdminDeskUnlock)
+	return d.AdminDesk.Unlock(p)
+}
+
+func TestAdminDeskEffectsHoldControlAuthority(t *testing.T) {
+	r := newCGRig(t)
+	desk, connect := adPhaseDesk(t, r, []deskcontrol.Op{deskcontrol.OpSend})
+	conn := connect(cgOwner)
+	if err := desk.LockFromSeat(cgOther); err != nil {
+		t.Fatal(err)
+	}
+	cfg := adConfig(r, &adRec{})
+	var effects []AdminOp
+	cfg.Desk = adInspectEffect{desk, func(op AdminOp) {
+		effects = append(effects, op)
+		if r.svc.authority.TryLock() {
+			r.svc.authority.Unlock()
+			t.Errorf("%s reached the desk without the control-card authority lock", op)
+		}
+	}}
+	s := adNew(t, cfg)
+	if _, word := adOpen(t, s, conn, []string{"send"}, 5, "owner request", "tools"); word != "" {
+		t.Fatalf("break-glass: %s", word)
+	}
+	if err := adCall(t, s, AdminDeskUnlock, AdminDeskParams{Account: adDesks[1].Account}, &AdminEmpty{}); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+	if !slices.Equal(effects, []AdminOp{AdminBreakGlassOpen, AdminDeskUnlock}) {
+		t.Fatalf("desk effects: %v", effects)
+	}
+}

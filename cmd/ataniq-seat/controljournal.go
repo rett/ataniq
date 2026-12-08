@@ -263,6 +263,7 @@ var refusedErrors = []struct {
 	{seatapp.ErrNotOffered, "not-offered"},
 	{seatapp.ErrDaemonUnavailable, "unavailable"},
 	{seatapp.ErrTooLarge, "too-large"},
+	{seatapp.ErrRemovalTargetUnavailable, ownerwire.CodeRemovalTargetUnavailable},
 	{seatapp.ErrControlStale, "control-stale"},
 	{seatapp.ErrNoCard, "no-card"},
 }
@@ -290,15 +291,12 @@ func (h *controlHook) act(a seatapp.ControlActRequest, res seatapp.ControlActRes
 	if h == nil || h.j.status() != "" {
 		return
 	}
-	rec := &jAct{Kind: jkAct, Gate: h.gate, Act: a.Act, Principal: a.Principal}
-	if a.Act == seatapp.ControlActClose {
-		rec.Epoch = a.Epoch
-	}
+	rec := &jAct{Kind: jkAct, Gate: h.gate, Act: a.Act, Principal: a.Principal, Epoch: a.Epoch, RemoveKeyID: a.RemoveKeyID}
 	if err != nil {
 		rec.Result, rec.Code = resultOfError(err)
 	} else {
 		rec.Result = jrReported
-		if a.Act == seatapp.ControlActUnlock {
+		if a.Act == seatapp.ControlActUnlock || a.Act == seatapp.ControlActKeyRemove {
 			if ownerwire.ValidControlCardID(res.Card) {
 				rec.CardID = res.Card
 			} else {

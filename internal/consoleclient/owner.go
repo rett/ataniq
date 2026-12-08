@@ -259,7 +259,7 @@ func (o *Owner) connect() (*ownerConn, error) {
 	}
 	var raw json.RawMessage
 	if err := c.Call(ctx, ownerwire.OpDecider, json.RawMessage(params), &raw); err != nil {
-		return fail(mapError(err))
+		return fail(mapError(ownerwire.OpDecider, err))
 	}
 	res, err := ownerwire.DecodeDeciderResult(raw)
 	if err != nil {
@@ -310,7 +310,7 @@ func (o *Owner) call(op string, params any) (json.RawMessage, error) {
 	} else {
 		o.drop()
 	}
-	return nil, mapError(err)
+	return nil, mapError(op, err)
 }
 
 // ask makes the connection when there is none and sends one request on it.
@@ -374,11 +374,12 @@ func init() {
 // cleaned, because the limit's rules write it from numbers and the owner needs
 // it, and every other code carries no text. Everything else becomes an
 // *Unavailable, with the state [Read] would have given it.
-func mapError(err error) error {
+func mapError(op string, err error) error {
 	var e *clientapi.Error
 	if errors.As(err, &e) {
 		if code, ok := pairCodes[e.Code]; ok {
-			return &PairError{Code: code}
+			return &PairError{Code: code, CredentialUncertain: op == ownerwire.OpPairConfirm &&
+				code == PairOwnerRecovery && e.Message == ownerwire.FirstCredentialRecovery}
 		}
 		if code, ok := refusalCodes[e.Code]; ok {
 			detail := ""
