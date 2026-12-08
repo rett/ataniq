@@ -26,8 +26,23 @@ func TestManagedLegacyRollback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	lockPath := leadlock.DaemonPath(r.cfg.StateDir)
+	if code := r.run(args); code == 0 || !strings.Contains(r.err.String(), "requires the existing daemon lock") {
+		t.Fatalf("missing lock: %d, %s", code, r.err.String())
+	}
+	if _, err := os.Lstat(lockPath); !os.IsNotExist(err) {
+		t.Fatalf("check created the lock: %v", err)
+	}
+	const hint = "12345\n"
+	if err := os.WriteFile(lockPath, []byte(hint), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if code := r.run(args); code != 0 {
 		t.Fatalf("pristine rollback: %d, %s", code, r.err.String())
+	}
+
+	if got, err := os.ReadFile(lockPath); err != nil || string(got) != hint {
+		t.Fatalf("check changed the lock: %q, %v", got, err)
 	}
 
 	lock, err := leadlock.Acquire(leadlock.DaemonPath(r.cfg.StateDir))
@@ -49,5 +64,13 @@ func TestManagedLegacyRollback(t *testing.T) {
 	r.err.Reset()
 	if code := r.run(args); code == 0 || !strings.Contains(r.err.String(), "owner-recovery-needed") {
 		t.Fatalf("marker-only rollback: %d, %s", code, r.err.String())
+	}
+
+	r.cfg.StateDir = filepath.Join(r.base, "absent")
+	if code := r.run(args); code == 0 {
+		t.Fatal("missing state passed")
+	}
+	if _, err := os.Lstat(r.cfg.StateDir); !os.IsNotExist(err) {
+		t.Fatalf("check created the state folder: %v", err)
 	}
 }

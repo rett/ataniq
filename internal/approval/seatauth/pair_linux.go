@@ -215,6 +215,10 @@ func (a *Auth) PairPresent(_ context.Context, src ownerwire.Source, p ownerwire.
 	return ownerwire.SeatPairResult{Words: append([]string(nil), fp[:]...)}, nil
 }
 
+// FirstCredentialRecovery is the guidance after an uncertain first credential
+// append. A restart reopens the list and reconciles a lagging head.
+const FirstCredentialRecovery = "First pairing is closed. Restart the daemon to reopen the key list. Try the paired passkey at login. Use owner recovery if no usable owner key remains."
+
 // PairConfirm puts the pending credential on the list of keys and answers its
 // row: the credential the seat relayed the registration of is stored with the
 // kind credkind.Register gave it, the AAGUID, the backup flags and its sign
@@ -269,8 +273,8 @@ func (a *Auth) PairConfirm(pendingID string) (seatkeys.StoredKey, error) {
 	if err != nil {
 		err = KeysErr(err)
 		switch {
-		case errors.Is(err, ErrOwnerRecovery) && errors.Is(err, seatkeys.ErrUncertain):
-			a.noticeAbout(principal, "bootstrap is spent; reopen and reconcile the key list to see whether the credential was stored; use owner recovery if no usable owner key remains")
+		case errors.Is(err, seatkeys.ErrFirstCredentialUncertain):
+			a.noticeAbout(principal, FirstCredentialRecovery)
 		case errors.Is(err, ErrOwnerRecovery):
 			a.noticeAbout(principal, "pairing confirmation failed and the gate needs owner recovery")
 		case errors.Is(err, seatkeys.ErrUncertain):

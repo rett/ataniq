@@ -12,6 +12,7 @@ import (
 	"ataniq/internal/approval/ownerchannel"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
+	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/clientapi"
 )
 
@@ -592,6 +593,10 @@ func (x *ownerExt) fail(err error) *clientapi.ErrorBody {
 	case errors.Is(err, ownerchannel.ErrClosed), errors.Is(err, ownerchannel.ErrStopped):
 		return &clientapi.ErrorBody{Code: ownerCodeUnavailable, Message: msgOwnerStopped}
 	case errors.Is(err, ownerchannel.ErrOwnerRecovery):
+		if errors.Is(err, seatkeys.ErrFirstCredentialUncertain) {
+			x.oc.logf("owner channel: first credential write: %s", SafeText(err.Error()))
+			return &clientapi.ErrorBody{Code: ownerwire.CodeOwnerRecovery, Message: FirstCredentialRecovery}
+		}
 		return &clientapi.ErrorBody{Code: ownerwire.CodeOwnerRecovery, Message: "The owner must recover the gate."}
 	case errors.Is(err, ownerchannel.ErrEnrolled):
 		return &clientapi.ErrorBody{Code: AdminSeatConfirmNeeded, Message: "A paired owner passkey must confirm."}

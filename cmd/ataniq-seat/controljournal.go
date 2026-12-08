@@ -263,6 +263,7 @@ var refusedErrors = []struct {
 	{seatapp.ErrNotOffered, "not-offered"},
 	{seatapp.ErrDaemonUnavailable, "unavailable"},
 	{seatapp.ErrTooLarge, "too-large"},
+	{seatapp.ErrRemovalTargetUnavailable, ownerwire.CodeRemovalTargetUnavailable},
 	{seatapp.ErrControlStale, "control-stale"},
 	{seatapp.ErrNoCard, "no-card"},
 }

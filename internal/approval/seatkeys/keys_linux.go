@@ -1323,6 +1323,9 @@ func (k *KeyFile) addKey(n NewKey, first bool) (StoredKey, error) {
 		r.Seq++
 	}
 	if err := k.commit([]keyRecord{r}); err != nil {
+		if first && errors.Is(err, ErrUncertain) {
+			return StoredKey{}, errors.Join(ErrOwnerRecovery, ErrFirstCredentialUncertain, err)
+		}
 		if first {
 			return StoredKey{}, errors.Join(ErrOwnerRecovery, err)
 		}

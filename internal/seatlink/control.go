@@ -156,7 +156,8 @@ var errControlCall = errors.New("seatlink: the control call is not of the wire's
 // errors, on the reads and the acts.
 var controlCodes = map[string]error{
 	ownerwire.CodeKeyRevoked:               seatapp.ErrKeyRevoked,
-	ownerwire.CodeRemovalTargetUnavailable: seatapp.ErrControlStale,
+	codeKeyUnknown:                         seatapp.ErrKeyRevoked,
+	ownerwire.CodeRemovalTargetUnavailable: seatapp.ErrRemovalTargetUnavailable,
 	ownerwire.CodeWindowChanged:            seatapp.ErrControlStale,
 	codeApprovalVoid:                       seatapp.ErrNoCard,
 	seatgate.CodeTooLarge:                  seatapp.ErrTooLarge,

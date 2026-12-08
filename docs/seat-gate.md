@@ -1306,9 +1306,12 @@ If the marker write fails after the record commits, confirmation immediately
 answers `owner-recovery-needed` and directs the owner to recovery.
 If the first credential append fails after the enrollment record and marker
 have synced, bootstrap is spent. An uncertain append can leave the
-credential on disk even when confirmation reports failure. Reopen the
-store and reconcile the list before acting. If a usable owner key
-persisted, use it. Otherwise follow owner recovery.
+credential on disk even when confirmation reports failure. Restart the
+daemon so it reopens the key list and reconciles its head. Try the paired
+passkey at login. On a managed seat, Desk lists the **Paired passkeys**.
+On the scratch owner channel, `owner.keys` lists the keys. Use owner
+recovery if no usable owner key remains. The daemon log records the write
+error.
 An older daemon refuses the list as soon as it contains the enrollment record.
 Both copies identify the enrollment by its random 32-byte ID and time.
 Rejected presentations stay in the separate `pair-rejections.log` and its head.
@@ -1323,12 +1326,20 @@ including when a directory replaces `keys.log`. The owner must recover the
 gate through the owner's ceremony. A lock held by another process also
 prevents scratch card publication. Key operations then report `keys-unavailable`.
 
-Before rolling a managed instance back to a daemon that predates enrollment
-checks, stop the service and keep it stopped throughout the replacement. As
+The scratch-machine deploy helper checks the staged daemon's help for the
+rollback command. For a candidate that lacks it, the helper stops the
+running daemon and its active activation sockets, then runs the installed
+daemon's check as the dev daemon user. A failed check leaves the binaries
+and pins in place. The helper restores the units it stopped after a refusal
+or a successful install.
+
+For a manual rollback to a daemon that predates enrollment checks, stop
+the service and prevent socket activation throughout the replacement. As
 the configured daemon user, run the **installed enrollment-aware binary**
 with `ataniqd check-legacy-rollback --managed CONFIG` against the same
 absolute configuration path the service uses. Proceed only on exit 0. The
-check takes the daemon lock and requires a verified, empty list and head
+check also runs in builds that refuse managed mode. It refuses a missing
+state folder or daemon lock, leaves the lock file untouched, and requires a verified, empty list and head
 with no marker. A marker beside an empty list can survive an interrupted
 first pairing by an earlier writer. A legacy daemon would offer first
 pairing again. On `owner-recovery-needed`, retain the enrollment-aware

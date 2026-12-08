@@ -17,6 +17,7 @@ import (
 	"ataniq/internal/approval/ownerjournal"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
+	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/approval/webauthntest"
 	"ataniq/internal/clientapi"
 )
@@ -695,5 +696,18 @@ func TestOwnerADamagedListOfKeysRefusesTheOperations(t *testing.T) {
 	}
 	if after, _ := os.ReadFile(keysPath); string(after) != string(before) {
 		t.Fatal("the damaged file was changed")
+	}
+}
+
+func TestOwnerUncertainFirstCredential(t *testing.T) {
+	rec := &adRec{}
+	x := &ownerExt{oc: &OwnerChannel{Log: rec.log}}
+	err := errors.Join(ownerchannel.ErrOwnerRecovery, seatkeys.ErrFirstCredentialUncertain, seatkeys.ErrUncertain, errors.New("sync first credential: disk full"))
+	answer := x.fail(err)
+	if answer.Code != ownerwire.CodeOwnerRecovery || answer.Message != FirstCredentialRecovery {
+		t.Fatalf("owner reply: %+v", answer)
+	}
+	if !strings.Contains(strings.Join(rec.logs, "\n"), "sync first credential: disk full") {
+		t.Fatalf("missing write cause: %v", rec.logs)
 	}
 }

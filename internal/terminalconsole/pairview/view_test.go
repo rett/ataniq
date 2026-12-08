@@ -1064,3 +1064,22 @@ func TestEightWordsLayInColumnsByWidth(t *testing.T) {
 		t.Errorf("the layouts of 4, 2 and 1 columns need a count they divide: %d", WordCount)
 	}
 }
+
+func TestSpentBootstrapEndsConfirmation(t *testing.T) {
+	b := &fakeBackend{}
+	r := newRig(t, b, testOrigin, 80, 24)
+	r.start()
+	r.pending()
+	r.press("c")
+	r.now = r.now.Add(time.Second)
+	b.confErr, b.state = errBackend, State{Phase: None}
+	r.press("y")
+	r.see(80, 24, "Restart the daemon", "Use owner recovery")
+	for _, key := range []string{"enter", "c", "y", "x"} {
+		r.press(key)
+		if r.m.screen != scReconcile {
+			t.Fatalf("%s reopened pairing", key)
+		}
+	}
+	r.notSee(80, 24, "1 lemon", "try again", secretError)
+}

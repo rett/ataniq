@@ -185,18 +185,20 @@ const (
 type screen int
 
 const (
-	scIdle       screen = iota // explains, Enter starts
-	scStarting                 // PairStart is out
-	scWaiting                  // the QR is drawn
-	scOpen                     // a pairing is open that this view has no code for
-	scPending                  // the words wait for the owner
-	scConfirm                  // the second question
-	scConfirming               // PairConfirm is out
-	scRejecting                // PairReject is out
-	scPaired                   // done
-	scExpired                  // the code ran out
-	scGone                     // the daemon has no pairing
-	scFailed                   // a start or a code that could not be used
+	scIdle            screen = iota // explains, Enter starts
+	scStarting                      // PairStart is out
+	scWaiting                       // the QR is drawn
+	scOpen                          // a pairing is open that this view has no code for
+	scPending                       // the words wait for the owner
+	scConfirm                       // the second question
+	scConfirming                    // PairConfirm is out
+	scCheckingConfirm               // reading fresh status after a failed confirmation
+	scReconcile                     // confirmation ended or its outcome cannot be read
+	scRejecting                     // PairReject is out
+	scPaired                        // done
+	scExpired                       // the code ran out
+	scGone                          // the daemon has no pairing
+	scFailed                        // a start or a code that could not be used
 )
 
 // Model is the screen. Make one with New, start it with Init, tell it its
@@ -345,8 +347,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Cmd, Action) {
 		}
 	case confirmedMsg:
 		if v.owner == m {
-			m.onConfirmed(v)
-			return m.poller(), Action{}
+			return m.onConfirmed(v), Action{}
 		}
 	case rejectedMsg:
 		if v.owner == m {
@@ -533,6 +534,16 @@ func (m *Model) onStatus(v statusMsg) tea.Cmd {
 		return nil
 	}
 	m.awaitStatus = 0
+	if m.screen == scCheckingConfirm {
+		if v.err != nil || v.st.Phase != Pending {
+			m.end(scReconcile)
+			return nil
+		}
+		m.expires = v.st.ExpiresAt
+		m.note = errConfirm
+		m.setWords(v.st.Words, v.st.PendingID, claimLine(v.st))
+		return m.poller()
+	}
 	if m.opening {
 		m.opening = false
 		return m.onOpening(v)
@@ -647,19 +658,23 @@ func (m *Model) setWords(in [WordCount]string, id, claim string) {
 	}
 }
 
-func (m *Model) onConfirmed(v confirmedMsg) {
+func (m *Model) onConfirmed(v confirmedMsg) tea.Cmd {
 	if v.gen != m.gen || v.seq != m.awaitConfirm || m.screen != scConfirming {
-		return
+		return nil
 	}
 	m.awaitConfirm = 0
 	if v.err != nil {
-		m.screen, m.note = scPending, errConfirm
-		return
+		// Discard earlier status reads. Only a new pending presentation
+		// from the daemon can put the confirmation controls back.
+		m.gen++
+		m.end(scCheckingConfirm)
+		return m.statusCmd()
 	}
 	m.gen++
 	m.end(scPaired)
 	m.id = cleanText(v.p.ID, maxIDCells)
 	m.kind = cleanText(v.p.Kind, 32)
+	return nil
 }
 
 func (m *Model) onRejected(v rejectedMsg) {

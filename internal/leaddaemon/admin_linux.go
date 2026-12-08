@@ -225,7 +225,10 @@ func (s *Admin) ServeConn(ctx context.Context, c net.Conn) {
 }
 
 // adminRefused is a refusal of an operation, with its word.
-type adminRefused struct{ word string }
+type adminRefused struct {
+	word                string
+	credentialUncertain bool
+}
 
 func (e *adminRefused) Error() string { return "admin: refused: " + e.word }
 
@@ -246,7 +249,7 @@ func (s *Admin) reply(c net.Conn, result any, err error) {
 		s.logf("admin: failed: %s", SafeText(err.Error()))
 		r = &adminRefused{word: AdminFailed}
 	}
-	_ = frame.WriteValue(c, AdminKindRefused, adminRefusal{Code: r.word}, frame.MaxFrame)
+	_ = frame.WriteValue(c, AdminKindRefused, adminRefusal{Code: r.word, CredentialUncertain: r.credentialUncertain}, frame.MaxFrame)
 }
 
 // run decodes the request's params strictly and runs its operation.

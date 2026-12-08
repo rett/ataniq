@@ -99,13 +99,13 @@ func TestPairConfirmUncertainCredential(t *testing.T) {
 	if _, err := w.present(seatSrc, ph.params(w.start(), true)); err != nil {
 		t.Fatal(err)
 	}
-	w.keys.failAdd = errors.Join(seatkeys.ErrOwnerRecovery, seatkeys.ErrUncertain, syscall.ENOSPC)
+	w.keys.failAdd = errors.Join(seatkeys.ErrOwnerRecovery, seatkeys.ErrFirstCredentialUncertain, seatkeys.ErrUncertain, syscall.ENOSPC)
 	_, err := w.auth.PairConfirm(w.auth.PairStatus().PendingID)
 	if !errors.Is(err, syscall.ENOSPC) || !errors.Is(err, seatkeys.ErrUncertain) || gateCodeOf(t, err) != ownerwire.CodeOwnerRecovery {
 		t.Errorf("confirmation error: %v", err)
 	}
 	told := w.told()
-	if len(told) != 1 || !strings.Contains(told[0].line, "bootstrap is spent") || !strings.Contains(told[0].line, "reopen and reconcile") {
+	if len(told) != 1 || told[0].line != seatauth.FirstCredentialRecovery {
 		t.Fatalf("notice: %+v", told)
 	}
 }
