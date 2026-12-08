@@ -500,4 +500,9 @@ func TestSkillBindingSeat(t *testing.T) {
 	if c.Whole() {
 		t.Fatal("omitted skills permitted approval")
 	}
+	body := `{"card":"` + ctlStartID + `","action":"approve","signed_off":[],"reason":""}`
+	wantFailure(t, "approval of omitted skills", r.tap(body, session), 409, "not_allowed", sayNotAllowed+reasonControlCut+".")
+	if calls, _ := r.daemon.decideCounts(); calls != 0 {
+		t.Fatal("seat requested an approval challenge")
+	}
 }

@@ -303,11 +303,13 @@ func dlakWant(t *testing.T, v dlakVals) map[string][]string {
 	src := d + "/lead.d"
 	hook := c.agents + "/qargi-standin/guard-hook"
 	agent := c.agents + "/standin/ataniq-canary-standin"
-	sets := src + "/skills/sets"
+	insTree := src + "/skills/INSTRUCTION_SHA256"
+	sets := insTree + "/sets"
 	set := sets + "/MANIFEST_SHA256"
-	skill := set + "/standin/SKILL.md"
-	manifest := d + "/lead.skills.json"
-	files := strings.Join([]string{d + "/lead.json", src + "/managed-settings.json", src + "/instructions.md", manifest, skill, src + "/git-identity/config", hook, agent}, " ")
+	packs := set + "/packs"
+	skill := packs + "/standin/SKILL.md"
+	manifest := set + "/lead.skills.json"
+	files := strings.Join([]string{d + "/lead.json", src + "/managed-settings.json", set + "/instructions.md", manifest, skill, src + "/git-identity/config", hook, agent}, " ")
 	return map[string][]string{
 		"after": nil,
 		"workspace": {
@@ -332,12 +334,16 @@ func dlakWant(t *testing.T, v dlakVals) map[string][]string {
 		"inputs": {
 			"install -d -o root -g root -m 0755 " + c.inputs + " " + d + " " + src + " " + src + "/git-identity " + src + "/assignment " + src + "/projection",
 			"install -o root -g root -m 0644 " + v.out + "/managed-settings.json " + src + "/managed-settings.json",
-			"install -o root -g root -m 0644 " + v.out + "/instructions.md " + src + "/instructions.md",
-			"test ! -L " + src + "/skills && test ! -L " + sets + " && install -d -o root -g root -m 0555 " + src + "/skills " + sets,
-			"test ! -L " + set + " && test ! -L " + set + "/standin && install -d -o root -g root -m 0555 " + set + " " + set + "/standin",
-			"install -T -o root -g root -m 0444 " + v.out + "/skills/sets/MANIFEST_SHA256/standin/SKILL.md " + skill,
-			"diff -r --no-dereference -- " + v.out + "/skills/sets/MANIFEST_SHA256 " + set,
-			"install -T -o root -g root -m 0444 " + v.out + "/lead.skills.json " + manifest,
+			"test ! -L " + src + "/skills && test ! -L " + insTree + " && test ! -L " + sets + " && install -d -o root -g root -m 0555 " + src + "/skills " + insTree + " " + sets,
+			"stage=$(mktemp -d -- " + sets + "/.new.XXXXXXXX)",
+			`install -d -o root -g root -m 0555 "$stage/packs" "$stage/packs/standin"`,
+			"install -T -o root -g root -m 0444 " + v.out + `/skills/sets/MANIFEST_SHA256/standin/SKILL.md "$stage/packs/standin/SKILL.md"`,
+			"install -T -o root -g root -m 0444 " + v.out + `/instructions.md "$stage/instructions.md"`,
+			"install -T -o root -g root -m 0444 " + v.out + `/lead.skills.json "$stage/lead.skills.json"`,
+			`(cd -- "$stage" && printf '%s\n' 'SKILL_SHA256  packs/standin/SKILL.md' 'MANIFEST_SHA256  lead.skills.json' 'INSTRUCTION_SHA256  instructions.md' | sha256sum --check --status)`,
+			`chmod 0555 -- "$stage" && mv -nT -- "$stage" ` + set,
+			`if test -d "$stage"; then rm -r -- "$stage"; fi`,
+			"test ! -L " + set + " && cmp -s -- " + v.out + "/instructions.md " + set + "/instructions.md && cmp -s -- " + v.out + "/lead.skills.json " + manifest + " && diff -qr --no-dereference -- " + v.out + "/skills/sets/MANIFEST_SHA256 " + packs + " >/dev/null 2>&1 || { echo 'skill generation differs' >&2; false; }",
 			"install -o root -g root -m 0644 " + v.out + "/git-identity.config " + src + "/git-identity/config",
 			"install -o root -g " + v.gid + " -m 0640 /dev/null " + d + "/lead.lock",
 			"install -o root -g root -m 0644 " + v.out + "/lead.json " + d + "/lead.json",
@@ -666,9 +672,9 @@ func dlakDry(t *testing.T) {
 	for _, want := range []string{
 		"file lead.json -> " + d + "/lead.json root:root 0644",
 		"file managed-settings.json -> " + d + "/lead.d/managed-settings.json root:root 0644",
-		"file instructions.md -> " + d + "/lead.d/instructions.md root:root 0644",
-		"file lead.skills.json -> " + d + "/lead.skills.json root:root 0444",
-		"file skills/sets/MANIFEST_SHA256/standin/SKILL.md -> " + d + "/lead.d/skills/sets/MANIFEST_SHA256/standin/SKILL.md root:root 0444",
+		"file instructions.md -> " + d + "/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/instructions.md root:root 0444",
+		"file lead.skills.json -> " + d + "/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/lead.skills.json root:root 0444",
+		"file skills/sets/MANIFEST_SHA256/standin/SKILL.md -> " + d + "/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/packs/standin/SKILL.md root:root 0444",
 		"file git-identity.config -> " + d + "/lead.d/git-identity/config root:root 0644",
 		"file guard-hook -> " + c.agents + "/qargi-standin/guard-hook root:root 0555",
 		"file ataniq-canary-standin -> " + c.agents + "/standin/ataniq-canary-standin root:root 0555",

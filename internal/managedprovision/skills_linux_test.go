@@ -2,7 +2,9 @@ package managedprovision
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -64,5 +66,28 @@ func TestSkillsV3(t *testing.T) {
 		if _, err := DecodeManifest(bad); !errors.Is(err, ErrInvalid) {
 			t.Errorf("manifest %s: %v", name, err)
 		}
+	}
+}
+
+func TestManifestTotalSkillBytes(t *testing.T) {
+	files := []SkillFile{}
+	for i := 0; i < MaxSkillTotalBytes/MaxSkillFileBytes; i++ {
+		files = append(files, SkillFile{Path: fmt.Sprintf("%02d", i), Size: MaxSkillFileBytes, SHA256: sampleProfile})
+	}
+	m := SkillManifest{Packs: []ManifestPack{{Name: "a", Files: files}, {Name: "b", Files: []SkillFile{{Path: "empty", SHA256: sampleProfile}}}}}
+	raw, err := EncodeManifest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeManifest(raw); err != nil {
+		t.Fatal(err)
+	}
+	m.Packs[1].Files[0].Size++
+	raw, err = json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeManifest(append(raw, '\n')); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("one byte over budget: %v", err)
 	}
 }

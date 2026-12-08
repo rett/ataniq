@@ -38,17 +38,17 @@ type HolderStatus interface {
 }
 
 // HolderConfig is what the holder's command gives RunHolder: the verified
-// record's tuple, the inputs path it computed from its layout and the record,
+// record's tuple, the exact inputs bytes it checked before installing the filter,
 // the workspace of the launcher's projects file, the launch and hook folders,
-// the read rule (RootRule in production), the host-only seam, start.sock, the
+// the host-only seam, start.sock, the
 // status, the unit facts of assertion 9 (WorkspaceLockHeld is filled from
 // ready), the qualification records, the release seam and the clock (nil is
 // time.After).
 type HolderConfig struct {
 	Tuple                    unitid.Tuple
-	InputsPath, Workspace    string
+	InputsRaw                []byte
+	Workspace                string
 	LaunchFolder, HookFolder string
-	Rule                     managedprovision.Rule
 	Host                     HolderHost
 	Link                     StartLink
 	Status                   HolderStatus
@@ -335,7 +335,8 @@ func (h *holder) validate() error {
 	inputsErr := func(err error) error {
 		return &refusal{wire.StartNotQualified, errors.Join(ErrSandboxInputs, err)}
 	}
-	m, raw, err := managedprovision.Read(h.cfg.Rule, h.cfg.InputsPath)
+	raw := h.cfg.InputsRaw
+	m, err := managedprovision.Decode(raw)
 	switch {
 	case err != nil:
 		return inputsErr(err)

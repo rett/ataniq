@@ -9,7 +9,7 @@ import (
 )
 
 // Skills pins the manifest and instruction file in a version 3 inputs file.
-// ManifestPath is an absolute path beside the inputs file. Packs are sorted
+// ManifestPath names the manifest in the immutable generation. Packs are sorted
 // by name. QargiApproval is an optional 16-digit display value, not a pin.
 type Skills struct {
 	ManifestPath      string      `json:"manifest_path"`
@@ -34,6 +34,7 @@ type SkillFile struct {
 	Path   string `json:"path"`
 	SHA256 string `json:"sha256"`
 	Exec   bool   `json:"exec"`
+	Size   int64  `json:"size"`
 }
 
 // ManifestPack is a named pack and its complete, sorted file list.
@@ -48,6 +49,8 @@ type SkillManifest struct {
 }
 
 const MaxSkillPacks = 256
+const MaxSkillFileBytes = 16 << 20
+const MaxSkillTotalBytes = 256 << 20
 const MaxSkillFiles = 4096
 const MaxManifestBytes = 1 << 20
 
@@ -73,7 +76,7 @@ func validateFiles(files []SkillFile) error {
 	}
 	prev := ""
 	for _, f := range files {
-		if len(f.Path) == 0 || len(f.Path) > 4096 || !printable(f.Path) || path.IsAbs(f.Path) || path.Clean(f.Path) != f.Path || f.Path == "." || f.Path == ".." || strings.HasPrefix(f.Path, "../") || f.Path <= prev || !lowerHex64(f.SHA256) {
+		if f.Size < 0 || f.Size > MaxSkillFileBytes || len(f.Path) == 0 || len(f.Path) > 4096 || !printable(f.Path) || path.IsAbs(f.Path) || path.Clean(f.Path) != f.Path || f.Path == "." || f.Path == ".." || strings.HasPrefix(f.Path, "../") || f.Path <= prev || !lowerHex64(f.SHA256) {
 			return invalid("manifest file row is invalid or not sorted")
 		}
 		prev = f.Path
@@ -104,12 +107,19 @@ func EncodeManifest(m SkillManifest) ([]byte, error) {
 		return nil, invalid("manifest pack list is invalid")
 	}
 	prev, total := "", 0
+	var totalBytes int64
 	for _, p := range m.Packs {
 		if !validPackName(p.Name) || p.Name <= prev {
 			return nil, invalid("manifest packs are invalid or not sorted")
 		}
 		if err := validateFiles(p.Files); err != nil {
 			return nil, err
+		}
+		for _, f := range p.Files {
+			totalBytes += f.Size
+		}
+		if totalBytes > MaxSkillTotalBytes {
+			return nil, invalid("manifest exceeds the total skill byte limit")
 		}
 		total += len(p.Files)
 		if total > MaxSkillFiles {

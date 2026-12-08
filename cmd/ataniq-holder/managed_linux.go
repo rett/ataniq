@@ -924,7 +924,7 @@ func checkSandboxInputs(m managedDeps, lay hostlayout.Layout, rec launchrec.Veri
 	if in.mi, err = sandboxstart.JudgeManaged(file, raw, rec.Tuple()); err != nil {
 		return bad(codeSandboxInputs, "the start sequence's judge refuses the file for the launch")
 	}
-	if err := sandboxstart.VerifySkills(in.rule, in.mi.Inputs, file.Skills); err != nil {
+	if err := sandboxstart.VerifySkills(in.rule, in.mi.Inputs, file.Skills, hostlayout.Mode == "devlaunch"); err != nil {
 		return bad(codeSkillsDigest, "skills or instructions do not match their pins")
 	}
 	in.host = holderHost(m, in.rule)

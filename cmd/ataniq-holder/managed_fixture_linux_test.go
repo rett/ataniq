@@ -579,7 +579,7 @@ func goldenInputs(t *testing.T) managedprovision.Managed {
 }
 
 // writeInputsFile writes the project's inputs at inputsPath in the test host,
-// with a manifest beside it and the pinned files at their declared sources.
+// with a versioned skill generation and the pinned files at their declared sources.
 func (f *mfix) writeInputsFile(inputsPath, project string, edit func(inner map[string]any, m *managedprovision.Managed)) managedprovision.Managed {
 	f.t.Helper()
 	lay := hostlayout.Current()
@@ -598,7 +598,7 @@ func (f *mfix) writeInputsFile(inputsPath, project string, edit func(inner map[s
 		Agent:         managedprovision.Agent{Argv: g.Agent.Argv, HostPath: g.Agent.HostPath, SHA256: sha256Hex(testAgentBytes), Env: g.Agent.Env},
 		ProfileDigest: hexOf('6', 64),
 		Card:          g.Card,
-		Skills:        f.writeSkills(path.Dir(inputsPath), sources["lead_skills"].(string), sources["instruction_file"].(string)),
+		Skills:        f.writeSkills(path.Dir(inputsPath), sources),
 	}
 	if edit != nil {
 		edit(obj, &m)
@@ -616,12 +616,12 @@ func (f *mfix) writeInputsFile(inputsPath, project string, edit func(inner map[s
 	return m
 }
 
-func (f *mfix) writeSkills(inputsDir, skillsDir, instructionPath string) *managedprovision.Skills {
+func (f *mfix) writeSkills(inputsDir string, sources map[string]any) *managedprovision.Skills {
 	f.t.Helper()
 	skill := []byte("obvious test bytes: the skill\n")
 	instruction := []byte("obvious test bytes: the instructions\n")
 	pack := managedprovision.ManifestPack{Name: "example", Files: []managedprovision.SkillFile{
-		{Path: "SKILL.md", SHA256: managedprovision.Digest(skill)},
+		{Path: "SKILL.md", SHA256: managedprovision.Digest(skill), Size: int64(len(skill))},
 	}}
 	digest, err := managedprovision.PackDigest(pack.Files)
 	if err != nil {
@@ -631,7 +631,10 @@ func (f *mfix) writeSkills(inputsDir, skillsDir, instructionPath string) *manage
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	manifestPath := path.Join(inputsDir, "skills.json")
+	gen := path.Join(inputsDir, "lead.d/skills", managedprovision.Digest(instruction), "sets", managedprovision.Digest(manifest))
+	manifestPath := path.Join(gen, "lead.skills.json")
+	skillsDir, instructionPath := path.Join(gen, "packs"), path.Join(gen, "instructions.md")
+	sources["lead_skills"], sources["instruction_file"] = skillsDir, instructionPath
 	packDir := hostJoin(f.root, skillsDir, pack.Name)
 	mkdirs(f.t, f.root, packDir)
 	f.writeFile(filepath.Join(packDir, pack.Files[0].Path), skill, 0o644)

@@ -1373,17 +1373,22 @@ func managedReadOnlyCases(t *testing.T) {
 				f.writeProjects(func(l []string) []string { l[1] = strings.Replace(l[1], testWorkspace, "/srv/demo/other", 1); return l })
 			}},
 		})
-		// Past the release seam, the start sequence is given the same path.
+		// Reprovisioning after preflight cannot change the start sequence's bytes.
 		t.Run("the start is given it", func(t *testing.T) {
 			f := newMFix(t)
 			if f.underTag(f.lineArgs()...) {
 				return
 			}
+			checked, err := os.ReadFile(f.inputs)
+			if err != nil {
+				t.Fatal(err)
+			}
 			r := newSRig(t, f)
 			r.serving()
+			f.writeFile(f.inputs, []byte("replacement"), 0o644)
 			r.open(serve.ProvenAgreement)
 			r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
-			if got := r.ranWith(); got == nil || got.InputsPath != want || got.Rule.Root != f.root {
+			if got := r.ranWith(); got == nil || !bytes.Equal(got.InputsRaw, checked) {
 				t.Errorf("RunHolder was given %+v", got)
 			}
 		})

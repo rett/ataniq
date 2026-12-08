@@ -322,8 +322,8 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 		runHolder = sandboxstart.RunHolder
 	}
 	started, err := runHolder(ctx, sandboxstart.HolderConfig{
-		Tuple: rec.Tuple(), InputsPath: l.in.path, Workspace: l.proj.workspace,
-		LaunchFolder: launchDir, HookFolder: l.hookPath, Rule: l.in.rule, Host: host, Link: link, Status: status,
+		Tuple: rec.Tuple(), InputsRaw: l.in.mi.Raw, Workspace: l.proj.workspace,
+		LaunchFolder: launchDir, HookFolder: l.hookPath, Host: host, Link: link, Status: status,
 		Unit:    assert.ManagedUnit{OwnCgroup: l.unit.cgroup, HolderUnit: rec.HolderUnit, Slice: l.unit.slice},
 		Release: rel,
 	})
