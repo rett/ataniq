@@ -1084,7 +1084,7 @@ func TestConfirmRefusalScreens(t *testing.T) {
 	}{
 		{"expired at deadline", &consoleclient.PairError{Code: consoleclient.PairPairingExpired}, None, msgExpired, true},
 		{"no pairing", &consoleclient.PairError{Code: consoleclient.PairPairingNone}, None, msgGone, true},
-		{"success with lost reply", errBackend, None, msgGone, true},
+		{"success with lost reply", errBackend, None, "Pairing outcome unknown.", false},
 		{"uncertain first credential", &consoleclient.PairError{Code: consoleclient.PairOwnerRecovery, CredentialUncertain: true}, None, ownerwire.FirstCredentialRecovery, false},
 		{"other recovery", &consoleclient.PairError{Code: consoleclient.PairOwnerRecovery}, Pending, ownerwire.OwnerRecovery, false},
 		{"missing guidance", testPairRefusal{consoleclient.PairOwnerRecovery, ""}, Pending, ownerwire.OwnerRecovery, false},
@@ -1112,6 +1112,7 @@ func TestConfirmRefusalScreens(t *testing.T) {
 					t.Fatal("new code was not requested")
 				}
 			} else {
+				r.notSee(160, 24, "Enter: new code", "Enter: try again")
 				for _, key := range []string{"enter", "c", "y", "x"} {
 					r.press(key)
 				}
@@ -1142,8 +1143,10 @@ func TestLostConfirmReplyWaitsForFreshStatus(t *testing.T) {
 	for i := 0; i < 2 && r.m.screen == scCheckingConfirm; i++ {
 		r.fire()
 	}
-	r.see(80, 24, msgGone, "Enter: new code")
-	if b.count("confirm") != 1 {
-		t.Fatal("retried a confirmation after a lost reply")
+	r.see(80, 24, "Pairing outcome unknown.", "check the paired passkeys", "seat control page", "owner key list", "Esc: close")
+	r.notSee(80, 24, msgGone, "Enter: new code")
+	r.press("enter")
+	if b.count("start") != 1 || b.count("confirm") != 1 {
+		t.Fatal("retried a pairing write after a lost reply")
 	}
 }

@@ -194,6 +194,7 @@ const (
 	scConfirm                       // the second question
 	scConfirming                    // PairConfirm is out
 	scCheckingConfirm               // reading fresh status after a failed confirmation
+	scUnknown                       // the confirm reply was lost and the pairing is now closed
 	scRecovery                      // the daemon refused confirmation with recovery guidance
 	scRejecting                     // PairReject is out
 	scPaired                        // done
@@ -581,7 +582,11 @@ func (m *Model) onStatus(v statusMsg) tea.Cmd {
 		m.end(scExpired)
 		return nil
 	case None:
-		m.end(scGone)
+		if m.screen == scCheckingConfirm {
+			m.end(scUnknown)
+		} else {
+			m.end(scGone)
+		}
 		return nil
 	default:
 		m.note = errPoll

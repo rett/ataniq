@@ -780,8 +780,10 @@ the view until Esc closes it, Ctrl+C aside, which quits.
    waits does not cancel the pairing on the daemon: the code ends by itself when
    it expires. A code that expired, or a pairing the daemon no longer holds, says
    so and offers Enter for a new code. If a confirmation reply is lost, the
-   console reads fresh status before offering another action. A confirmation
-   that needs owner recovery shows the daemon's fixed guidance. Only an
+   console reads fresh status. If no pairing is open, the outcome is unknown.
+   Check the paired passkeys on the seat control page or in the owner key list
+   before taking another action. A confirmation that needs owner recovery
+   shows the daemon's fixed guidance. Only an
    uncertain first credential write calls for restarting the daemon and
    trying the paired passkey at login.
 
