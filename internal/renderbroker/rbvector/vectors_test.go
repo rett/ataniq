@@ -3,6 +3,7 @@ package rbvector
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -151,6 +152,8 @@ func TestVectors(t *testing.T) {
 			}
 			_, listed := fail[name]
 			switch {
+			case errors.Is(err, ErrHarness):
+				t.Fatal(err)
 			case err == nil && listed:
 				t.Fatal("case now passes: remove it from expected_fail.txt")
 			case err != nil && !listed:

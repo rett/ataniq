@@ -509,6 +509,10 @@ func TestDomains(t *testing.T) {
 			t.Fatal("restored an unknown snapshot")
 		}
 	})
+
+	t.Run("harness", func(t *testing.T) {
+		testHarness(t, sample)
+	})
 }
 
 func fieldsOf(names string) fields {
@@ -517,4 +521,115 @@ func fieldsOf(names string) fields {
 		f[name] = damageValue
 	}
 	return f
+}
+
+// domainBroker writes the sample domains on its first operation and records
+// the domains every operation and startup finds.
+type domainBroker struct {
+	nullBroker
+	f     *Fakes
+	write Domains
+	seen  *[]Domains
+}
+
+func (b *domainBroker) Operator(Object) Reply {
+	*b.seen = append(*b.seen, *b.f.Domains)
+	if b.write != (Domains{}) {
+		*b.f.Domains, b.write = b.write, Domains{}
+	}
+	return emptyReply("ok")
+}
+
+func (b *domainBroker) Restart() Reply {
+	*b.seen = append(*b.seen, *b.f.Domains)
+	return emptyReply("ok")
+}
+
+// testHarness drives snapshot, damage, restart (restore and damage) and
+// rebuild through RunBroker and checks the domains the broker finds.
+func testHarness(t *testing.T, sample Domains) {
+	c := loadCase(t, "01-valid-request", filepath.Join(vectors, "flux-3-1/01-valid-request.json"))
+	ok := maps.Clone(c.Answers[0])
+	ok["answer"] = "ok"
+	event := func(kind, params string) Event {
+		return Event{Kind: kind, Now: c.Events[0].Now, Params: mustParse(t, params)}
+	}
+	operator := event("operator", `{"key_entries": {}}`)
+	c.Events = []Event{
+		event("snapshot", `{"name": "empty"}`),
+		operator, // writes the sample domains
+		event("snapshot", `{"name": "sample"}`),
+		event("damage", `{"corrupt": {"envelope_id": "renv-e", "counter": "settled", "delta": 1}}`),
+		operator,
+		event("restart", `{"restore": "empty", "drop_witness": "renv-f"}`),
+		event("restart", `{"restore": "sample"}`),
+		event("rebuild", `{}`),
+		operator,
+		event("restart", `{}`),
+	}
+	c.Answers = nil
+	for range c.Events {
+		c.Answers = append(c.Answers, ok)
+	}
+	run := func() ([]Domains, []Object, error) {
+		var seen []Domains
+		var configs []Object
+		write := sample
+		err := RunBroker(c, func(config Object, _ []string, f *Fakes) Broker {
+			configs = append(configs, config)
+			b := &domainBroker{f: f, write: write, seen: &seen}
+			write = Domains{}
+			return b
+		})
+		return seen, configs, err
+	}
+	seen, configs, err := run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := NewDomains(c.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	corrupted, err := Inject(sample, "corrupt", mustParse(t, `{"envelope_id": "renv-e", "counter": "settled", "delta": 1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unwitnessed, err := Inject(corrupted, "drop_witness", "renv-f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Domains{
+		fresh,                               // first operation
+		corrupted,                           // after the damage event
+		{fresh.Store, unwitnessed.Witness},  // restore of the empty store with the current witness
+		{sample.Store, unwitnessed.Witness}, // restore of the sample store
+		{sample.Store, unwitnessed.Witness}, // rebuild: a new process on the same bytes
+		{sample.Store, unwitnessed.Witness}, // its first operation
+		{sample.Store, unwitnessed.Witness}, // restart without restore or damage
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("broker saw %d operations, want %d", len(seen), len(want))
+	}
+	for i := range want {
+		if seen[i] != want[i] {
+			t.Errorf("operation %d found other domains", i)
+		}
+	}
+	if len(configs) != 2 || !maps.EqualFunc(configs[1], sample.Store.Config(), func(a, b any) bool {
+		return compareObjects(Object{"v": a}, Object{"v": b}) == nil
+	}) {
+		t.Fatal("rebuild did not read the configuration from the store")
+	}
+
+	// A harness error is never an expected conformance failure.
+	for _, bad := range []Event{
+		event("restart", `{"restore": "unknown"}`),
+		event("damage", `{"drop_envelope": "absent"}`),
+	} {
+		c.Events[9] = bad
+		if _, _, err := run(); !errors.Is(err, ErrHarness) {
+			t.Errorf("%s: %v", bad.Kind, err)
+		}
+	}
 }

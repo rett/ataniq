@@ -171,7 +171,11 @@ func copyString(s *string) *string {
 	return &v
 }
 
+// Fakes are the simulated process environment. Domains is the durable disk:
+// the store and witness the broker reads and writes, which the driver also
+// snapshots, damages and rebuilds from.
 type Fakes struct {
+	Domains   *Domains
 	Clock     Clock
 	Transport Transport
 	Signer    rbrecord.Signer
