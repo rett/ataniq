@@ -175,52 +175,13 @@ func svcUsersSource(t *testing.T) {
 	}
 }
 
-// The agent rule: the agent instruction files name the script, say an agent
-// runs it only with --self-test and never with --check, and name the targeted
-// check; AGENTS.md links the README.
 func svcUsersAgentRule(t *testing.T) {
-	for _, name := range aiHostInstructionFiles() {
-		data, err := os.ReadFile(filepath.Join(root(t), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := string(data)
-		for _, want := range []string{
-			"`deploy/ai-host/svc-users/svc-users.sh`",
-			"read-only check",
-			"creates, changes and starts nothing",
-			"run only by the owner's hand, as root, at sitting S5",
-			"an agent runs it only with `--self-test`, never with `--check` (it reads `/etc/shadow` as root)",
-			"the Go tests of `./tests/`",
-			"run `--check` only where it is refused on its arguments",
-			"`sh scripts/go-tool.sh test ./tests/ -run AiHostSvcUsers`",
-		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s does not say: %s", name, want)
-			}
-		}
-		line := text[strings.Index(text, "`deploy/ai-host/svc-users/svc-users.sh`"):]
-		line, _, _ = strings.Cut(line, "\n")
-		if strings.Contains(line, "ap14-level1") {
-			t.Errorf("%s: the rule of the kit shares its line with another kit's", name)
-		}
-	}
-	agents, err := os.ReadFile(filepath.Join(root(t), "AGENTS.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(agents), "(deploy/ai-host/svc-users/README.md)") {
-		t.Error("AGENTS.md does not link the kit's README")
-	}
-	// The AP14 bullet keeps its own line, which TestAiHostAP14AgentRule scans.
-	for _, name := range aiHostInstructionFiles() {
-		data, _ := os.ReadFile(filepath.Join(root(t), name))
-		for _, l := range strings.Split(string(data), "\n") {
-			if strings.Contains(l, "svc-users") && strings.Contains(l, "ap14-level1") {
-				t.Errorf("%s: a line names both kits", name)
-			}
-		}
-	}
+	row := instructionRow(t, "deploy/ai-host/svc-users/svc-users.sh")
+	requirePhrases(t, row, "`--self-test` only, unprivileged", "Go tests", "run `--check` only where its arguments are refused",
+		"Owner by hand as root", "read-only check",
+		"--fixtures DIR", "--tree DIR", "AI host sitting S5", "`/etc/shadow` as root", "creates, changes and starts nothing",
+		"`./tests/ -run AiHostSvcUsers`", "(deploy/ai-host/svc-users/README.md)")
+	separateInstructionLines(t, "svc-users", "ap14-level1")
 }
 
 // No file of the kit names a real host, user or home path: no home folder, no

@@ -9,46 +9,14 @@ import (
 	"testing"
 )
 
-// The agent rule: AGENTS.md and CLAUDE.md say exactly what agents run: the
-// script only with --self-test, never --check, which runs sudo as root, and
-// the Go tests, which run --check only where it is refused; AGENTS.md links
-// the README, which has the owner's steps for every change.
 func TestAiHostAP14AgentRule(t *testing.T) {
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		data, err := os.ReadFile(filepath.Join(root(t), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := string(data)
-		for _, want := range []string{
-			"`deploy/ai-host/ap14-level1.sh`",
-			"is a read-only check",
-			"run only by the owner's hand, as root",
-			"an agent runs it only with `--self-test`, never with `--check` (it runs sudo as root)",
-			"the Go tests of `./tests/`",
-			"run `--check` only where it is refused on its arguments",
-		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s does not say: %s", name, want)
-			}
-		}
-		// The rule, from its first naming of the script to the end of its
-		// line, names none of the modes that wrote files.
-		rule := text[strings.Index(text, "`deploy/ai-host/ap14-level1.sh`"):]
-		rule, _, _ = strings.Cut(rule, "\n")
-		for _, bad := range []string{"--apply", "--verify", "--dry", "writes a sudoers drop-in"} {
-			if strings.Contains(rule, bad) {
-				t.Errorf("%s still says %s of ap14-level1.sh", name, bad)
-			}
-		}
-	}
-	agents, err := os.ReadFile(filepath.Join(root(t), "AGENTS.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(agents), "(deploy/ai-host/README.md)") || !strings.Contains(string(agents), "-run AiHost") {
-		t.Error("AGENTS.md does not link the README or name the targeted check")
-	}
+	requireInstructionImport(t, "CLAUDE.md")
+	row := instructionRow(t, "deploy/ai-host/ap14-level1.sh")
+	requirePhrases(t, row, "`--self-test` only, unprivileged", "Go tests", "run `--check` only where its arguments are refused",
+		"Owner by hand as root", "read-only check",
+		"--fixtures DIR --user NAME", "--register-tree DIR", "AI host sitting A", "runs sudo as root",
+		"makes every change by hand", "`./tests/ -run AiHost`", "(deploy/ai-host/README.md)")
+	forbidPhrases(t, row, "--apply", "--verify", "--dry", "writes a sudoers drop-in")
 	readme, err := os.ReadFile(filepath.Join(root(t), ap14Dir, "README.md"))
 	if err != nil {
 		t.Fatal(err)

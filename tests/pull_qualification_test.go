@@ -7,8 +7,7 @@ package tests
 // refused (not as root). They hold the unit the script copies from the pull
 // helper to the line the helper's --self-test prints, its netproof and
 // ah-fetch commands to the shipped verb and helper, the texts its checks wait
-// for to the code that prints them, and the agent rule to AGENTS.md and
-// CLAUDE.md.
+// for to the code that prints them, and the agent rule to AGENTS.md.
 
 import (
 	"bytes"
@@ -683,24 +682,12 @@ func pqFlat(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// The agent rule: AGENTS.md and CLAUDE.md say that the script is the
-// owner's, that an agent runs only --dry and --self-test, never --run, and
-// name the targeted check; the script's header and the README say the same.
 func TestPullQualifAgentRule(t *testing.T) {
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		text := string(mustRead(t, filepath.Join(root(t), name)))
-		for _, want := range []string{
-			"`qualification/pull-deploy/qualify.sh`",
-			"It is run only by the owner's hand, as root, never on the authority host: an agent runs it only with `--dry` or `--self-test`, never with `--run`.",
-			"`--dry` prints every step",
-			"The targeted check is `sh scripts/go-tool.sh test ./tests/ -run PullQualif` after doctor.",
-			"(qualification/pull-deploy/README.md)",
-		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s does not say: %s", name, want)
-			}
-		}
-	}
+	requireInstructionImport(t, "CLAUDE.md")
+	row := instructionRow(t, "qualification/pull-deploy/qualify.sh")
+	requirePhrases(t, row, "`--dry` or `--self-test` only", "Dry prints every step and runs nothing",
+		"Only the owner by hand as root on a throwaway scratch machine, never on the authority host",
+		"`./tests/ -run PullQualif`", "(qualification/pull-deploy/README.md)")
 	for file, want := range map[string]string{
 		pqScript: "An agent runs this script only with --dry or --self-test, never with --run.",
 		pqReadme: "An agent runs `qualify.sh` only with `--dry` or `--self-test`, never with `--run`.",

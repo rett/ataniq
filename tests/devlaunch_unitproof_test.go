@@ -9,7 +9,7 @@ package tests
 // them (the start call to the manager's own argument builder, the chain to
 // the plan's literal lists, the modes and wire constants to the launcher, the
 // handoff and the gate), the script to its fail-closed rules, and the agent
-// rule to the two instruction files. The file imports only the standard
+// rule to the shared root instructions. The file imports only the standard
 // library and reads the Go sources with go/parser.
 
 import (
@@ -2094,46 +2094,16 @@ func devLaunchUnitProofChain(t *testing.T) {
 
 // --- the agent rule -------------------------------------------------------------
 
-// In each instruction file exactly one line names the script and says who runs
-// what; the line names no other kit's script.
 func devLaunchUnitProofAgentRule(t *testing.T) {
-	both := []string{
-		"`qualification/devlaunch/unitproof.sh`",
-		"its `--run` is the lead's to run, as root, on the scratch machine only, never on the authority host or the AI host",
-		"each run logged to the drafts",
-		"any other agent runs it only with `--dry` or `--self-test`",
-		"starts only its own transient units",
-		"no managed lead",
-		"`sh scripts/go-tool.sh test ./tests/ -run DevLaunchUnitProof`",
+	row := instructionRow(t, "qualification/devlaunch/unitproof.sh")
+	if strings.Count(agentInstructions(t), "unitproof.sh") != 1 {
+		t.Error("keep the unitproof.sh rule in its one row")
 	}
-	agentsOnly := []string{"`python3`", "pasta", "bubblewrap", "explicit owner-only inputs"}
-	others := []string{"deploy.sh", "deploy-root.sh", "prepare.sh", "agent-kit.sh", "qualify.sh", "svc-users.sh", "desk-kit.sh", "ap14-level1.sh", "install.sh", "canary-run.sh", "netcheck.sh"}
-	for _, name := range aiHostInstructionFiles() {
-		var lines []string
-		for _, l := range strings.Split(string(mustRead(t, filepath.Join(root(t), name))), "\n") {
-			if strings.Contains(l, "unitproof.sh") {
-				lines = append(lines, l)
-			}
-		}
-		if len(lines) != 1 {
-			t.Errorf("%s: %d lines name unitproof.sh, want 1", name, len(lines))
-			continue
-		}
-		want := both
-		if name == "AGENTS.md" {
-			want = append(append([]string{}, both...), agentsOnly...)
-		}
-		for _, w := range want {
-			if !strings.Contains(lines[0], w) {
-				t.Errorf("%s: the line does not say %s", name, w)
-			}
-		}
-		for _, o := range others {
-			if strings.Contains(lines[0], o) {
-				t.Errorf("%s: the line names %s", name, o)
-			}
-		}
-	}
+	requirePhrases(t, row, "`--dry` or `--self-test` only",
+		"Lead alone runs `--run` as root on the scratch machine only, never on the authority host or the AI host, each run logged to the drafts",
+		"Only its own transient units, no managed lead", "Python 3.9+, pasta, bubblewrap and busctl are owner-only run inputs",
+		"`./tests/ -run DevLaunchUnitProof`")
+	forbidPhrases(t, row, "deploy.sh", "deploy-root.sh", "prepare.sh", "agent-kit.sh", "qualify.sh", "svc-users.sh", "desk-kit.sh", "ap14-level1.sh", "install.sh", "canary-run.sh", "netcheck.sh")
 }
 
 // A results folder this run did not make is never written by cleanup. --run

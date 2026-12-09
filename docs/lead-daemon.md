@@ -396,6 +396,11 @@ too. Managed mode never runs as root, and runs only as `daemon_uid`.
 
 ### The activation record
 
+`make managed-build` places all six release executables in `build/managed/`
+under their release names, each built from its corresponding `cmd/` package.
+The probe and hook run inside the sandbox and are static Linux/amd64 binaries.
+The record identifies each executable by SHA-256.
+
 Managed mode stays off until the owner signs a managed activation record for
 this host. The record, its signature and its signer pin are at fixed root-owned
 paths of the build's layout, never named by a flag or by the config: in a

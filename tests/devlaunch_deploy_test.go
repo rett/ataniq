@@ -2210,43 +2210,18 @@ func devLaunchDeployReadmeSudoRule(t *testing.T) {
 }
 
 func devLaunchDeployAgentRule(t *testing.T) {
-	for _, name := range aiHostInstructionFiles() {
-		text := string(devLaunchDeployRead(t, filepath.Join(root(t), name)))
-		for _, want := range []string{
-			"`qualification/devlaunch/deploy.sh`",
-			"is the lead's to run, on the scratch machine only, never on the authority host or the AI host",
-			"HOST is always an argument",
-			"no host name is in the repository",
-			"rewrites only the launcher's digests and the `builds` member of the dev waiver",
-			"refused: legacy-rollback",
-			"creates, enables and starts no unit",
-			"every start still needs the seat decision",
-			"only with `--dry` or `--self-test`",
-			"`qualification/devlaunch/deploy-root.sh` only with `--self-test`",
-		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s does not say: %s", name, want)
-			}
-		}
-		if strings.Contains(text, "writes neither the waiver") {
-			t.Errorf("%s says the kit writes neither the waiver", name)
-		}
-		for i, l := range strings.Split(text, "\n") {
-			if strings.Contains(l, "qualification/devlaunch/deploy.sh") {
-				for _, other := range []string{"qualify.sh", "canary-run.sh", "canary-prepare.sh", "canary-reset.sh", "prepare.sh --", "ap14-level1.sh", "svc-users.sh", "desk-kit.sh"} {
-					if strings.Contains(l, other) {
-						t.Errorf("%s:%d names this kit's deploy.sh and another kit's %s", name, i+1, other)
-					}
-				}
-			}
-		}
-	}
-	agents := string(devLaunchDeployRead(t, filepath.Join(root(t), "AGENTS.md")))
-	for _, want := range []string{"(qualification/devlaunch/README.md)", "-run DevLaunchDeploy", "only as the lead's user, never as root"} {
-		if !strings.Contains(agents, want) {
-			t.Errorf("AGENTS.md does not say: %s", want)
-		}
-	}
+	row := instructionRow(t, "qualification/devlaunch/deploy.sh")
+	requirePhrases(t, row, "`--dry` or `--self-test` only",
+		"Lead alone runs `--run HOST` on the scratch machine only, never on the authority host or the AI host",
+		"HOST is always an argument", "Keep host names out of the repository", "Every start needs the seat decision",
+		"(qualification/devlaunch/README.md)", "`./tests/ -run DevLaunchDeploy`")
+	forbidPhrases(t, row, "qualify.sh", "canary-run.sh", "canary-prepare.sh", "canary-reset.sh", "prepare.sh --", "ap14-level1.sh", "svc-users.sh", "desk-kit.sh")
+	helper := instructionRow(t, "qualification/devlaunch/deploy-root.sh")
+	requirePhrases(t, helper, "`--self-test` only", "Owner installs", "his sudo rule", "Rewrite only the launcher's digests and the waiver's builds and epoch (+1)",
+		"Restart only running dev service units", "Create, enable and start no unit", "refused: legacy-rollback")
+	rules := agentInstructions(t)
+	requirePhrases(t, rules, "`ataniqd activation set-builds` only as the lead's user, never as root")
+	forbidPhrases(t, rules, "writes neither the waiver")
 }
 
 // No file of the kit names a real host, user, home path or address.

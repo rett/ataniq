@@ -1193,66 +1193,23 @@ func dlakStamp(t *testing.T) {
 	}
 }
 
-// dlakKitLine is the one line of an instruction file that names the kit.
-func dlakKitLine(t *testing.T, name string) string {
-	t.Helper()
-	var hits []string
-	for _, line := range strings.Split(string(dlakRead(t, name)), "\n") {
-		if strings.Contains(line, "qualification/devlaunch/agent-kit.sh") {
-			hits = append(hits, line)
-		}
-	}
-	if len(hits) != 1 {
-		t.Fatalf("%s: %d lines name qualification/devlaunch/agent-kit.sh, want 1", name, len(hits))
-	}
-	return hits[0]
-}
-
 func dlakDocSafeModes(t *testing.T) {
-	others := strings.Fields("deploy.sh deploy-root.sh prepare.sh unitproof.sh install.sh canary-prepare.sh canary-run.sh canary-reset.sh qualify.sh ap14-level1.sh svc-users.sh desk-kit.sh scratch-seat")
-	for _, name := range aiHostInstructionFiles() {
-		line := dlakKitLine(t, name)
-		for _, want := range []string{
-			"only with `--dry` or `--self-test`",
-			"its `--write` is the lead's to run, on the scratch machine only, never on the authority host or the AI host",
-			"make canary-build",
-			"-run DevLaunchAgentKit",
-			"every start still needs the seat decision",
-			"never runs as root",
-		} {
-			if !strings.Contains(line, want) {
-				t.Errorf("%s: the line does not say: %s", name, want)
-			}
-		}
-		for _, o := range others {
-			if strings.Contains(line, o) {
-				t.Errorf("%s: the line names %s", name, o)
-			}
-		}
-		if name == "AGENTS.md" {
-			if !strings.Contains(line, "(qualification/devlaunch/README.md#the-agent-kit)") {
-				t.Errorf("AGENTS.md: the line has no link to #the-agent-kit")
-			}
-		} else if strings.Contains(line, "](qualification/devlaunch/README.md") {
-			t.Errorf("%s: the line has a link", name)
-		}
-	}
+	row := instructionRow(t, "qualification/devlaunch/agent-kit.sh")
+	requirePhrases(t, row, "`--dry` or `--self-test` only, never as root",
+		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host",
+		"Every start needs the seat decision", "`./tests/ -run DevLaunchAgentKit`", "(qualification/devlaunch/README.md#the-agent-kit)")
+	forbidPhrases(t, row, strings.Fields("deploy.sh deploy-root.sh prepare.sh unitproof.sh install.sh canary-prepare.sh canary-run.sh canary-reset.sh qualify.sh ap14-level1.sh svc-users.sh desk-kit.sh scratch-seat")...)
+	requirePhrases(t, string(dlakRead(t, dlakReadme)), "stand-in that `make canary-build` builds")
 }
 
 func dlakDocWho(t *testing.T) {
 	const who = "on the scratch machine they are the lead's, each logged; on every other host they are the owner's hand, as root"
 	const outside = "outside those printed steps no agent runs the prepare mode on a host"
-	for _, name := range aiHostInstructionFiles() {
-		line := dlakKitLine(t, name)
-		for _, want := range []string{"`ataniq-probe --managed-prepare`", who, outside} {
-			if !strings.Contains(line, want) {
-				t.Errorf("%s: the line does not say: %s", name, want)
-			}
-		}
-		if strings.Contains(strings.ToLower(line), "never by an agent") {
-			t.Errorf("%s: the line says never by an agent", name)
-		}
-	}
+	row := instructionRow(t, "qualification/devlaunch/agent-kit.sh")
+	requirePhrases(t, row, "The lead types the printed root steps on scratch, each logged",
+		"On every other host only the owner types them by hand as root", "`ataniq-probe --managed-prepare` as the workload user",
+		"Outside those printed steps no agent runs the prepare mode on a host")
+	forbidPhrases(t, strings.ToLower(row), "never by an agent")
 	readme := string(dlakRead(t, dlakReadme))
 	i := strings.Index(readme, "\n## The agent kit\n")
 	if i < 0 {
