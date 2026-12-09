@@ -437,6 +437,19 @@ directories must lead to a declared file. Hashing is limited to 16 MiB per
 skill file and 256 MiB of skill file contents per start. Reprovision older
 pinned inputs with the current kit before starting the lead.
 
+Ataniq and Qargi call the pack digest rule `skill-manifest/1`. The digest
+is the SHA-256 of one row per regular file, concatenated in bytewise order
+of the paths relative to the pack root.
+Each row is `path TAB lowercase-sha256 TAB exec LF`, with literal tab and LF
+bytes. The hash in the row covers the file contents. The exec field is `1`
+if any execute bit in the stored file mode is set and `0` otherwise. An
+empty pack hashes zero bytes. The walk refuses symbolic links and special files.
+Paths use printable ASCII (0x20–0x7e) excluding `"`, `\`, `<`, `>` and `&`.
+Each path has at most 32 slash-separated segments, including the file name.
+Each segment must be nonempty and differ from `.` and `..`. Within a pack,
+no two paths or path prefixes are equal under ASCII case folding, and no path
+is both a file and a directory.
+
 The probe reopens the checked sources as path descriptors for bubblewrap
 without receiving the manifest or hashing the mounted contents again.
 Between verification and binding, integrity relies on root leaving published

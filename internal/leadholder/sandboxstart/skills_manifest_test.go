@@ -42,7 +42,13 @@ func newSkillFixture(t *testing.T, packs []managedprovision.ManifestPack) skillF
 	for _, pack := range packs {
 		digest, err := managedprovision.PackDigest(pack.Files)
 		skillCheck(t, err)
-		p.Packs = append(p.Packs, managedprovision.SkillPack{Name: pack.Name, SHA256: digest, Files: len(pack.Files)})
+		pin := managedprovision.SkillPack{Name: pack.Name, SHA256: digest, Files: len(pack.Files)}
+		for _, row := range pack.Files {
+			if row.Exec {
+				pin.Exec++
+			}
+		}
+		p.Packs = append(p.Packs, pin)
 	}
 	return f
 }
@@ -54,6 +60,9 @@ func TestSkillsTampering(t *testing.T) {
 	for _, tc := range []string{"valid", "modified", "added", "removed", "exec", "symlink", "stale hash", "non-regular", "instruction", "path escape", "hard link", "writable", "extra directory", "mutable skills", "mutable instructions", "moved manifest"} {
 		t.Run(tc, func(t *testing.T) {
 			content := []byte("content")
+			if tc == "non-regular" {
+				content = nil // A nonblocking FIFO without a writer also reads as empty.
+			}
 			rows := []managedprovision.SkillFile{{Path: "sub/file", SHA256: managedprovision.Digest(content), Size: int64(len(content))}}
 			f := newSkillFixture(t, []managedprovision.ManifestPack{{Name: "pack", Files: rows}})
 			root := f.path(f.in.Sources.LeadSkills)
@@ -69,13 +78,14 @@ func TestSkillsTampering(t *testing.T) {
 				skillCheck(t, os.Remove(file))
 			case "exec":
 				skillCheck(t, os.Chmod(file, 0755))
-			case "symlink", "path escape":
-				dest := f.in.Sources.InstructionFile
-				if tc == "path escape" {
-					dest = "../../../instructions.md"
-				}
-				skillCheck(t, os.Remove(file))
+			case "symlink":
+				// Following the link would give the exact content and mode in the manifest.
+				dest := f.path("/target")
+				skillCheck(t, os.Rename(file, dest))
 				skillCheck(t, os.Symlink(dest, file))
+			case "path escape":
+				skillCheck(t, os.Remove(file))
+				skillCheck(t, os.Symlink("../../../instructions.md", file))
 			case "stale hash":
 				old := filepath.Dir(f.pins.ManifestPath)
 				f.pins.ManifestSHA256 = managedprovision.Digest([]byte("stale"))
@@ -111,6 +121,18 @@ func TestSkillsTampering(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSkillExecFromStoredMode(t *testing.T) {
+	row := managedprovision.SkillFile{Path: "run", SHA256: managedprovision.Digest(nil), Exec: true}
+	f := newSkillFixture(t, []managedprovision.ManifestPack{{Name: "pack", Files: []managedprovision.SkillFile{row}}})
+	dir := filepath.Join(f.path(f.in.Sources.LeadSkills), "pack")
+	skillCheck(t, os.Mkdir(dir, 0755))
+	file := filepath.Join(dir, row.Path)
+	skillCheck(t, os.WriteFile(file, nil, 0600))
+	// The test user owns the file. Only the "other" execute bit is set.
+	skillCheck(t, os.Chmod(file, 0601))
+	skillCheck(t, f.verify())
 }
 
 func TestSkillReportedSize(t *testing.T) {

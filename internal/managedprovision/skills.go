@@ -19,7 +19,7 @@ type Skills struct {
 }
 
 // SkillPack identifies a pack's content and the number of files and executable
-// files in it. SHA256 is over the sorted file rows in PackDigest's format.
+// files in it. SHA256 is the skill-manifest/1 digest computed by PackDigest.
 type SkillPack struct {
 	Name          string `json:"name"`
 	SHA256        string `json:"sha256"`
@@ -29,7 +29,7 @@ type SkillPack struct {
 }
 
 // SkillFile is a regular file relative to its pack, with its full hash and
-// executable bit. Rows in a manifest are sorted by path.
+// executable flag, which is true if any stored execute bit is set.
 type SkillFile struct {
 	Path   string `json:"path"`
 	SHA256 string `json:"sha256"`
@@ -48,10 +48,14 @@ type SkillManifest struct {
 	Packs []ManifestPack `json:"packs"`
 }
 
+// SkillManifestRule names the pack content digest shared with Qargi.
+const SkillManifestRule = "skill-manifest/1"
+
 const MaxSkillPacks = 256
 const MaxSkillFileBytes = 16 << 20
 const MaxSkillTotalBytes = 256 << 20
 const MaxSkillFiles = 4096
+const MaxSkillDepth = 32
 const MaxManifestBytes = 1 << 20
 
 func validPackName(s string) bool { return cardWord(s) && s[0] != '-' && s[len(s)-1] != '-' }
@@ -75,17 +79,42 @@ func validateFiles(files []SkillFile) error {
 		return invalid("manifest file list is invalid")
 	}
 	prev := ""
+	type pathEntry struct {
+		spelling string
+		isFile   bool
+	}
+	seen := make(map[string]pathEntry, len(files))
 	for _, f := range files {
 		if f.Size < 0 || f.Size > MaxSkillFileBytes || len(f.Path) == 0 || len(f.Path) > 4096 || !printable(f.Path) || path.IsAbs(f.Path) || path.Clean(f.Path) != f.Path || f.Path == "." || f.Path == ".." || strings.HasPrefix(f.Path, "../") || f.Path <= prev || !lowerHex64(f.SHA256) {
 			return invalid("manifest file row is invalid or not sorted")
+		}
+		if strings.Count(f.Path, "/")+1 > MaxSkillDepth {
+			return invalid("manifest file path exceeds the depth limit")
+		}
+		// printable restricts paths to ASCII, so folding preserves prefix lengths.
+		folded := strings.ToLower(f.Path)
+		for p := f.Path; p != "."; p = path.Dir(p) {
+			key := folded[:len(p)]
+			entry := pathEntry{spelling: p, isFile: p == f.Path}
+			if prior, ok := seen[key]; ok {
+				if prior != entry {
+					return invalid("manifest paths conflict in case or file type")
+				}
+				break // This directory and its ancestors are already recorded.
+			}
+			seen[key] = entry
 		}
 		prev = f.Path
 	}
 	return nil
 }
 
-// PackDigest hashes sorted lines of path, hash and exec bit separated by tabs;
-// the bit is 0 or 1 and each row ends in LF. An empty pack hashes empty bytes.
+// PackDigest computes skill-manifest/1. Files must be sorted by relative path
+// bytes, with at most 32 segments per path. Within a pack, no two paths or
+// path prefixes are equal under ASCII case folding, and no path is both a file
+// and a directory. Each row is the original path,
+// a tab, the lowercase SHA-256 of the file, a tab, and the stored execute flag
+// (0 or 1) followed by LF. An empty pack hashes empty bytes.
 func PackDigest(files []SkillFile) (string, error) {
 	if err := validateFiles(files); err != nil {
 		return "", err
