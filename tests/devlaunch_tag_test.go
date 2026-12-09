@@ -2670,41 +2670,20 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 		}
 	})
 
-	// Both instruction files say what the two targets do, and AGENTS.md
-	// names the witness among the executables the build target makes.
 	t.Run("Instructions", func(t *testing.T) {
-		both := []string{
-			"`make devlaunch-build` is the one target that builds binaries with the `ataniq_devlaunch` tag",
-			"`build/devlaunch/`",
-			"`make test-devlaunch`",
-			"no release and no CI job uses it",
-			"an agent never runs a file of `build/devlaunch/`",
+		requireInstructionImport(t, "CLAUDE.md")
+		row := instructionRow(t, "make devlaunch-build")
+		requirePhrases(t, row, "Sole build with the dev tag", "`build/devlaunch/`", "No release, CI job or other target uses or depends on it",
+			"The deploy kit installs the dev witness with the others. The witness has no unit and is never started",
+			"Its keys, slot and certificate are the owner's", "daemon, holder, launcher, home and witness", "`./tests/ -run 'DevLaunchTag\\|DevLaunchBuild'`")
+		rules := agentInstructions(t)
+		requirePhrases(t, rules, "An agent never runs a file of `build/devlaunch/`",
+			"The `ataniq_devlaunch` tag is for the scratch machine only", "Never pair it with the canary or owner channel tag",
 			"While dev-tagged code exists the whole suite is `make test`, `make test-canary`, `make test-ownerchannel` and `make test-devlaunch`",
-			"CI runs it as its fourth job, naming the target and never the tag",
-		}
-		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-			data, err := os.ReadFile(filepath.Join(root(t), name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			wants := both
-			if name == "AGENTS.md" {
-				wants = append(slices.Clone(both), "`sh scripts/go-tool.sh test ./tests/ -run 'DevLaunchTag|DevLaunchBuild'`", "`ataniq-witness-devlaunch`", "`cmd/ataniq-witness`")
-			}
-			for _, want := range wants {
-				if !strings.Contains(string(data), want) {
-					t.Errorf("%s does not hold %q", name, want)
-				}
-			}
-			if strings.Contains(string(data), "The dev witness is not built") {
-				t.Errorf("%s still says the dev witness is not built", name)
-			}
-			for _, stale := range []string{"no CI job runs it yet", "CI does not run it yet"} {
-				if strings.Contains(string(data), stale) {
-					t.Errorf("%s still says %q", name, stale)
-				}
-			}
-		}
+			"CI runs it as its fourth job, naming the target and never the tag")
+		guide := readFile(t, filepath.Join(root(t), "qualification/devlaunch/README.md"))
+		requirePhrases(t, guide, "`ataniq-witness-devlaunch`", "`cmd/ataniq-witness`")
+		forbidPhrases(t, rules, "The dev witness is not built", "no CI job runs it yet", "CI does not run it yet")
 	})
 }
 

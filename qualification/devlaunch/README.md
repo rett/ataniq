@@ -20,6 +20,11 @@ talks to. The seat is pinned in the launcher's digests with the others and
 is not in the waiver's `builds`. The kit try-restarts the dev seat's unit,
 `ataniq-dev-seat.service`, only when that unit is already running.
 
+The dev build selects the dev layout in `internal/hostlayout` and the waiver
+profile in `internal/activation`. It builds the daemon, holder, launcher and
+home from their respective `cmd/` directories. The witness from
+`cmd/ataniq-witness` joined the kit after release 0.0.18, which refuses dev builds.
+
 The dev witness, built with the dev launch tag by `make devlaunch-build` as
 `ataniq-witness-devlaunch`, is one of the nine executables the kit installs,
 with the same mode and owner as the others, and its hash is in the launcher's
@@ -374,6 +379,22 @@ only on the machine, including where the examples quote NAME or HEX.
    The yes is typed once exactly one credential is shown and it is the one
    the owner's phone just made. The first live lead then requires the separate
    desk setup, the root definition after provisioning described below, an approved desk window and a start card.
+
+## Unit proof
+
+`unitproof.sh` checks system-manager and kernel behavior on the scratch machine.
+It exercises a go-file condition, including a failed condition skipping
+`ExecStart` and a job processed after the fence. It checks that `BindsTo`
+never runs a holder twice and that the workload stops with its holder.
+It tests the ptrace floor and hands a socket to the holder on standard input.
+
+One rehearsal goes through pasta, the installed dev probe's pass-through step
+and bubblewrap. It checks the gate connection and peer, the hook folder's group,
+end of file on the gate, the terminal relinquished and reacquired inside, relay
+and hangup. The proof writes no unit file. It stops and removes its own
+`ataniq-unitproof-RUNID-*` units. Dry mode prints the steps without running
+them. The self-test computes on samples and starts nothing. See the
+[run permissions and targeted check](../../AGENTS.md#builds-and-host-permissions).
 
 ## The configuration kit
 

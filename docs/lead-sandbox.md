@@ -988,6 +988,13 @@ terminal when there is one is exit 98.
 
 ## The start-up assertions
 
+The holder's start sequence lives in `internal/leadholder/sandboxstart`.
+Its untagged importer, `cmd/ataniq-probe`, runs the workload half and the
+managed prepare step. Only `canary_linux.go` and the canary-mode tests need
+the canary tag. That file handles the canary root check, layout-role rule
+and exception to assertion 10. Its counterpart `canary_off_linux.go`
+rejects canary inputs before any step and excuses no assertion.
+
 The eleven assertions of the design (revision 4, section 3.8) are the table in
 `assert`. The design lists the eleventh between 7 and 8; the table keeps its
 number, and it comes last. The probe makes the inside half of each that has one

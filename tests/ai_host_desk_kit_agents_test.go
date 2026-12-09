@@ -234,70 +234,19 @@ func deskKitSource(t *testing.T) {
 	}
 }
 
-// aiHostInstructionFiles names the repository's two agent instruction files.
-// The second name is built from parts: packs/all's boundary-word guard refuses
-// the runtime's own name in any Go file, and every AI-host kit test reads the
-// list from here.
-func aiHostInstructionFiles() []string {
-	return []string{"AGENTS.md", "CLAU" + "DE.md"}
-}
-
-// TestAiHostInstructionFiles keeps the list whole: both files exist at the
-// repository root, so a rule check over them cannot pass over a missing file.
-func TestAiHostInstructionFiles(t *testing.T) {
-	names := aiHostInstructionFiles()
-	if len(names) != 2 || names[0] != "AGENTS.md" || strings.ToLower(names[1]) != "cl"+"aude.md" {
-		t.Fatalf("instruction files = %q", names)
-	}
-	for _, name := range names {
-		if info, err := os.Stat(filepath.Join(root(t), name)); err != nil || !info.Mode().IsRegular() {
-			t.Errorf("%s is not a regular file at the root: %v", name, err)
-		}
-	}
-}
-
-// The agent rule: the agent instruction files name the script, say an agent
-// runs it only with --self-test and never with --check, and name the targeted
-// check; AGENTS.md links the README.
 func deskKitAgentRule(t *testing.T) {
-	for _, name := range aiHostInstructionFiles() {
-		data, err := os.ReadFile(filepath.Join(root(t), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := string(data)
-		for _, want := range []string{
-			"`deploy/ai-host/desk/desk-kit.sh`",
-			"read-only check",
-			"creates, changes and starts nothing",
-			"run only by the owner's hand, as root, at sitting S5",
-			"an agent runs it only with `--self-test`, never with `--check` (it runs as root, reads `/etc/shadow` and runs `sshd -T`)",
-			"the Go tests of `./tests/`",
-			"run `--check` only where it is refused on its arguments",
-			"`sh scripts/go-tool.sh test ./tests/ -run DeskKit`",
-		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s does not say: %s", name, want)
-			}
-		}
-		line := text[strings.Index(text, "`deploy/ai-host/desk/desk-kit.sh`"):]
-		line, _, _ = strings.Cut(line, "\n")
-		if strings.Contains(line, "ap14-level1") || strings.Contains(line, "svc-users") {
-			t.Errorf("%s: the rule of the kit shares its line with another kit's", name)
-		}
-		for _, l := range strings.Split(text, "\n") {
-			if strings.Contains(l, "desk-kit.sh") && (strings.Contains(l, "ap14-level1") || strings.Contains(l, "svc-users.sh")) {
-				t.Errorf("%s: a line names this kit and another", name)
-			}
-		}
-	}
-	agents, err := os.ReadFile(filepath.Join(root(t), "AGENTS.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(agents), "(deploy/ai-host/desk/README.md)") {
-		t.Error("AGENTS.md does not link the kit's README")
-	}
+	row := instructionRow(t, "deploy/ai-host/desk/desk-kit.sh")
+	requireAgentModeDeclaration(t, row, "`--self-test` only, unprivileged")
+	requirePhrases(t, row, "The self-test reads fixtures in place, runs no host collector or sshd and writes nothing",
+		"Go tests use only fixture cases and temporary trees and run `--check` only where its arguments are refused",
+		"Owner by hand as root", "read-only check",
+		"--fixtures DIR", "--tree DIR", "AI host sitting S5 and again after the hardware-key sitting",
+		"The read-only check reads `/etc/shadow` as root",
+		"Under `--check` the only program it runs beyond the listing tools is `sshd -T -C`, sshd's read-only test mode",
+		"creates, changes and starts nothing", "It runs no `systemctl`, `busctl`, `systemd-run`, `loginctl`, `sudo`, `su`, `runuser`, `ssh`, `ssh-keygen`, `sysctl` or `crontab` in any mode",
+		"`./tests/ -run DeskKit`", "(deploy/ai-host/desk/README.md)")
+	forbidPhrases(t, row, "ap14-level1", "svc-users")
+	separateInstructionLines(t, "desk-kit.sh", "ap14-level1", "svc-users.sh")
 }
 
 // No file of the kit names a real host, user or home path: no home folder, no

@@ -16,6 +16,9 @@ slices, the launcher's instance and projects files, and, with the release
 names only, the trust root's seven executables and their digest file, from a
 release manifest.
 
+The install host supplies `useradd`, `groupadd`, `install`, `systemd-tmpfiles`
+and `sysctl` for these phases. The fixture tests need none of them.
+
 What it never does: it never starts, stops, restarts, enables, disables, masks
 or reloads a unit, and never runs `systemctl`, `busctl`, `systemd-run`,
 `loginctl`, `sudo`, `su`, `runuser`, `ssh`, `kill`, `userdel`, `groupdel`,
