@@ -19,7 +19,7 @@ type Skills struct {
 }
 
 // SkillPack identifies a pack's content and the number of files and executable
-// files in it. SHA256 is over the sorted file rows in PackDigest's format.
+// files in it. SHA256 is the skill-manifest/1 digest computed by PackDigest.
 type SkillPack struct {
 	Name          string `json:"name"`
 	SHA256        string `json:"sha256"`
@@ -29,7 +29,7 @@ type SkillPack struct {
 }
 
 // SkillFile is a regular file relative to its pack, with its full hash and
-// executable bit. Rows in a manifest are sorted by path.
+// executable flag, which is true if any stored execute bit is set.
 type SkillFile struct {
 	Path   string `json:"path"`
 	SHA256 string `json:"sha256"`
@@ -47,6 +47,9 @@ type ManifestPack struct {
 type SkillManifest struct {
 	Packs []ManifestPack `json:"packs"`
 }
+
+// SkillManifestRule names the pack content digest shared with Qargi.
+const SkillManifestRule = "skill-manifest/1"
 
 const MaxSkillPacks = 256
 const MaxSkillFileBytes = 16 << 20
@@ -75,17 +78,26 @@ func validateFiles(files []SkillFile) error {
 		return invalid("manifest file list is invalid")
 	}
 	prev := ""
+	seen := make(map[string]bool, len(files))
 	for _, f := range files {
 		if f.Size < 0 || f.Size > MaxSkillFileBytes || len(f.Path) == 0 || len(f.Path) > 4096 || !printable(f.Path) || path.IsAbs(f.Path) || path.Clean(f.Path) != f.Path || f.Path == "." || f.Path == ".." || strings.HasPrefix(f.Path, "../") || f.Path <= prev || !lowerHex64(f.SHA256) {
 			return invalid("manifest file row is invalid or not sorted")
 		}
+		// printable has already restricted the path to ASCII.
+		folded := strings.ToLower(f.Path)
+		if seen[folded] {
+			return invalid("manifest file paths differ only by case")
+		}
+		seen[folded] = true
 		prev = f.Path
 	}
 	return nil
 }
 
-// PackDigest hashes sorted lines of path, hash and exec bit separated by tabs;
-// the bit is 0 or 1 and each row ends in LF. An empty pack hashes empty bytes.
+// PackDigest computes skill-manifest/1. Files must be sorted by relative path
+// bytes and unique ignoring ASCII letter case. Each row is the original path,
+// a tab, the lowercase SHA-256 of the file, a tab, and the stored execute flag
+// (0 or 1) followed by LF. An empty pack hashes empty bytes.
 func PackDigest(files []SkillFile) (string, error) {
 	if err := validateFiles(files); err != nil {
 		return "", err

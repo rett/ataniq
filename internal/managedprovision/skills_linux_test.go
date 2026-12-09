@@ -69,6 +69,33 @@ func TestSkillsV3(t *testing.T) {
 	}
 }
 
+func TestSkillManifestRefusesAmbiguousPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		paths []string
+	}{
+		{"case collision", []string{"Docs/SKILL.md", "README", "docs/skill.md"}},
+		{"line feed", []string{"docs/one\ntwo"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var files []SkillFile
+			for _, p := range tc.paths {
+				files = append(files, SkillFile{Path: p, SHA256: sampleProfile})
+			}
+			if _, err := PackDigest(files); !errors.Is(err, ErrInvalid) {
+				t.Errorf("PackDigest: %v", err)
+			}
+			raw, err := json.Marshal(SkillManifest{Packs: []ManifestPack{{Name: "pack", Files: files}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DecodeManifest(append(raw, '\n')); !errors.Is(err, ErrInvalid) {
+				t.Errorf("DecodeManifest: %v", err)
+			}
+		})
+	}
+}
+
 func TestManifestTotalSkillBytes(t *testing.T) {
 	files := []SkillFile{}
 	for i := 0; i < MaxSkillTotalBytes/MaxSkillFileBytes; i++ {

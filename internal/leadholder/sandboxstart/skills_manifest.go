@@ -19,10 +19,11 @@ var errSkillsDigest = errors.New("skills digest refused")
 
 const maxSkillDepth = 32
 
-// VerifySkills runs in the holder's pre-filter inputs check, before the release
-// frame. Directory enumeration needs getdents; placing it before the filter
-// avoids depending on the filter's syscall allowance. The trusted owner alone
-// can change the tree after this check.
+// VerifySkills checks skill-manifest/1 pack digests against the pinned tree,
+// refusing symbolic links and special files and reading execute bits from the
+// opened files' modes. It runs before the release frame in the holder's
+// pre-filter inputs check because directory enumeration needs getdents.
+// The trusted owner alone can change the tree after this check.
 func VerifySkills(rule managedprovision.Rule, in Inputs, pins *managedprovision.Skills, allowUnpinned bool) error {
 	if pins == nil {
 		if allowUnpinned {
