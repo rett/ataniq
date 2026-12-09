@@ -96,19 +96,34 @@ func TestLayout(t *testing.T) {
 			InstanceRun:        "/run/ataniq",
 			DeskState:          "/var/lib/ataniq-desk",
 			WitnessGuard:       "/var/lib/authority-host",
-			SandboxInputs:      "/etc/ataniq/sandbox-inputs",
-			AgentsDir:          "/usr/lib/ataniq-agents",
-			DaemonExe:          "ataniqd",
-			HomeExe:            "ataniq-home",
-			LauncherExe:        "ataniq-launcher",
-			HolderExe:          "ataniq-holder",
-			WitnessExe:         "ataniq-witness",
-			ProbeExe:           "ataniq-probe",
-			HookExe:            "ataniq-hook",
-			DeskExe:            "ataniq-desk",
-			DaemonUser:         "ataniqd",
-			HomeUser:           "ataniq-home",
-			WitnessUser:        "ataniq-witness",
+
+			RenderStateDir:         "/var/lib/ataniq-render",
+			RenderSocketDir:        "/run/ataniq-render",
+			RenderWitnessStateDir:  "/var/lib/ataniq-render-witness",
+			RenderWitnessSocketDir: "/run/ataniq-render-witness",
+			RenderSignersPath:      "/etc/ataniq/render-signers",
+
+			SandboxInputs: "/etc/ataniq/sandbox-inputs",
+			AgentsDir:     "/usr/lib/ataniq-agents",
+			DaemonExe:     "ataniqd",
+			HomeExe:       "ataniq-home",
+			LauncherExe:   "ataniq-launcher",
+			HolderExe:     "ataniq-holder",
+			WitnessExe:    "ataniq-witness",
+
+			RenderExe:        "ataniq-render",
+			RenderWitnessExe: "ataniq-render-witness",
+
+			ProbeExe:    "ataniq-probe",
+			HookExe:     "ataniq-hook",
+			DeskExe:     "ataniq-desk",
+			DaemonUser:  "ataniqd",
+			HomeUser:    "ataniq-home",
+			WitnessUser: "ataniq-witness",
+
+			RenderUser:        "ataniq-render",
+			RenderWitnessUser: "ataniq-render-witness",
+
 			HolderUserPrefix:   "ataniq-h",
 			WorkloadUserPrefix: "ataniq-w",
 			DeskUser:           "ataniq-desk-owner",
@@ -122,6 +137,11 @@ func TestLayout(t *testing.T) {
 			HomeUnit:           "ataniq-home.service",
 			LauncherUnit:       "ataniq-launcher.service",
 			LauncherSocket:     "ataniq-launcher.socket",
+
+			RenderUnit:              "ataniq-render.service",
+			RenderSocketUnit:        "ataniq-render.socket",
+			RenderWitnessUnit:       "ataniq-render-witness.service",
+			RenderWitnessSocketUnit: "ataniq-render-witness.socket",
 		}
 		if got := Current(); got != want {
 			t.Errorf("Current() = %+v, want %+v", got, want)
@@ -179,30 +199,19 @@ func TestLayout(t *testing.T) {
 
 	t.Run("ServiceUnitsNotOneUse", func(t *testing.T) {
 		l := Current()
-		units := map[string]string{
-			"DaemonUnit":     l.DaemonUnit,
-			"HomeUnit":       l.HomeUnit,
-			"LauncherUnit":   l.LauncherUnit,
-			"LauncherSocket": l.LauncherSocket,
-			"WitnessUnit":    l.WitnessUnit,
-		}
+		units := unitFields(l)
 		for name, v := range units {
 			if _, _, err := unitid.ParseName(v); err == nil {
 				t.Errorf("%s %q parses as a one-use unit name", name, v)
 			}
-		}
-		// systemd pairs a socket with the service of the same name.
-		if want := strings.TrimSuffix(l.LauncherUnit, ".service") + ".socket"; !strings.HasSuffix(l.LauncherUnit, ".service") || l.LauncherSocket != want {
-			t.Errorf("LauncherSocket = %q, LauncherUnit = %q: want the socket %q of the service", l.LauncherSocket, l.LauncherUnit, want)
 		}
 		slice, err := l.Slice("0123456789abcdef")
 		if err != nil {
 			t.Fatal(err)
 		}
 		devPrefix := devUnitPrefix(t)
-		for _, name := range []string{"DaemonUnit", "HomeUnit", "LauncherUnit", "LauncherSocket"} {
-			v := units[name]
-			if v == slice || v == l.WitnessUnit {
+		for name, v := range units {
+			if v == slice || (name != "WitnessUnit" && v == l.WitnessUnit) {
 				t.Errorf("%s %q equals the slice or the witness unit", name, v)
 			}
 			if strings.HasPrefix(v, l.UnitPrefix) || strings.HasPrefix(v, devPrefix) {

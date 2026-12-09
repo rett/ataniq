@@ -88,3 +88,18 @@ func TestSockets(t *testing.T) {
 		}
 	})
 }
+
+// Systemd pairs each socket with the service of the same name in both layouts.
+func TestHostLayoutSocketUnits(t *testing.T) {
+	l := Current()
+	for _, pair := range []struct{ service, socket string }{
+		{l.LauncherUnit, l.LauncherSocket},
+		{l.RenderUnit, l.RenderSocketUnit},
+		{l.RenderWitnessUnit, l.RenderWitnessSocketUnit},
+	} {
+		stem, ok := strings.CutSuffix(pair.service, ".service")
+		if !ok || pair.socket != stem+".socket" {
+			t.Errorf("service %q and socket %q do not pair", pair.service, pair.socket)
+		}
+	}
+}

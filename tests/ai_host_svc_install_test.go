@@ -57,15 +57,24 @@ var svcInstallKeys = []svcInstallKey{
 	{"LAUNCHER_SOCK", "LauncherSock", "path"},
 	{"HOME_GATE", "HomeGate", "path"},
 	{"INSTANCE_RUN", "InstanceRun", "path"},
+	{"RENDER_STATE", "RenderStateDir", "path"},
+	{"RENDER_RUN", "RenderSocketDir", "path"},
+	{"RENDER_WITNESS_STATE", "RenderWitnessStateDir", "path"},
+	{"RENDER_WITNESS_RUN", "RenderWitnessSocketDir", "path"},
+	{"RENDER_SIGNERS", "RenderSignersPath", "path"},
 	{"DAEMON_EXE", "DaemonExe", "exe"},
 	{"HOME_EXE", "HomeExe", "exe"},
 	{"LAUNCHER_EXE", "LauncherExe", "exe"},
 	{"HOLDER_EXE", "HolderExe", "exe"},
+	{"RENDER_EXE", "RenderExe", "exe"},
+	{"RENDER_WITNESS_EXE", "RenderWitnessExe", "exe"},
 	{"PROBE_EXE", "ProbeExe", "exe"},
 	{"HOOK_EXE", "HookExe", "exe"},
 	{"DESK_EXE", "DeskExe", "exe"},
 	{"DAEMON_USER", "DaemonUser", "account"},
 	{"HOME_USER", "HomeUser", "account"},
+	{"RENDER_USER", "RenderUser", "account"},
+	{"RENDER_WITNESS_USER", "RenderWitnessUser", "account"},
 	{"HOLDER_PREFIX", "HolderUserPrefix", "prefix"},
 	{"WORKLOAD_PREFIX", "WorkloadUserPrefix", "prefix"},
 	{"DESK_USER", "DeskUser", "account"},
@@ -77,6 +86,10 @@ var svcInstallKeys = []svcInstallKey{
 	{"HOME_UNIT", "HomeUnit", "service"},
 	{"LAUNCHER_UNIT", "LauncherUnit", "service"},
 	{"LAUNCHER_SOCKET", "LauncherSocket", "socket"},
+	{"RENDER_UNIT", "RenderUnit", "service"},
+	{"RENDER_SOCKET_UNIT", "RenderSocketUnit", "socket"},
+	{"RENDER_WITNESS_UNIT", "RenderWitnessUnit", "service"},
+	{"RENDER_WITNESS_SOCKET_UNIT", "RenderWitnessSocketUnit", "socket"},
 	{"DESK_SOCKET_UNIT", "", "socket"},
 	{"ADMIN_SOCKET_UNIT", "", "socket"},
 	{"DAEMON_STATE", "", "path"},
@@ -241,6 +254,7 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("SocketNamesAgreeWithCode", svcInstallSocketNames)
 	t.Run("HostRulesFromHostLayout", svcInstallHostRules)
 	t.Run("NamesFileRefusals", svcInstallNamesFileRefusals)
+	t.Run("RenderNamesBad", svcInstallRenderNamesBad)
 	t.Run("SelfTestPasses", svcInstallSelfTestPasses)
 	t.Run("SelfTestRefusesRoot", svcInstallSelfTestRefusesRoot)
 	t.Run("SelfTestCatchesDrift", svcInstallSelfTestCatchesDrift)
@@ -796,6 +810,37 @@ func svcInstallNamesFileRefusals(t *testing.T) {
 		out, code := svcInstallRun(t, "--dry", "--names", filepath.Join(dir, c, "names"), "--phase", "base")
 		if code != 2 || out != string(expected) || strings.Contains(out, "\nstep ") || strings.HasPrefix(out, "step ") {
 			t.Errorf("%s: exit %d, output\n%s\nwant exit 2 and\n%s", c, code, out, expected)
+		}
+	}
+}
+
+// Mutate complete names files so each case fails on the render key alone.
+func svcInstallRenderNamesBad(t *testing.T) {
+	release := string(mustRead(t, svcInstallNames(t, "release.names")))
+	dev := string(mustRead(t, svcInstallNames(t, "dev.names")))
+	relValues := svcInstallValues(t, "release.names")
+	devValues := svcInstallValues(t, "dev.names")
+	for _, k := range svcInstallKeys {
+		if !strings.HasPrefix(k.name, "RENDER_") {
+			continue
+		}
+		line := func(v string) string { return k.name + " " + v + " # hostlayout " + k.field + "\n" }
+		r, d := line(relValues[k.name]), line(devValues[k.name])
+		for _, tc := range []struct{ name, data, reason string }{
+			{"missing", strings.Replace(release, r, "", 1), "no entry for key " + k.name},
+			{"duplicate", dev + d, fmt.Sprintf("line %d: key %s appears twice", strings.Count(dev, "\n")+1, k.name)},
+			{"release-in-dev", strings.Replace(dev, d, r, 1), k.name + " does not match MODE devlaunch"},
+			{"dev-in-release", strings.Replace(release, r, d, 1), k.name + " does not match MODE release"},
+		} {
+			t.Run(k.name+"/"+tc.name, func(t *testing.T) {
+				names := filepath.Join(t.TempDir(), "names")
+				svcInstallWrite(t, names, tc.data)
+				out, code := svcInstallRun(t, "--dry", "--names", names, "--phase", "base")
+				want := "install.sh: refused: names file: " + tc.reason + "\n"
+				if code != 2 || out != want {
+					t.Errorf("exit %d, output %q, want exit 2 and %q", code, out, want)
+				}
+			})
 		}
 	}
 }

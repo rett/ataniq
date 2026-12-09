@@ -52,21 +52,36 @@ var dev = Layout{
 	InstanceRun:        "/run/ataniq-devlaunch-instance",
 	DeskState:          "/var/lib/ataniq-devlaunch-desk",
 	WitnessGuard:       "/var/lib/ataniq-devlaunch-witness",
-	SandboxInputs:      "/etc/ataniq-devlaunch/sandbox-inputs",
-	AgentsDir:          "/usr/lib/ataniq-devlaunch-agents",
+
+	RenderStateDir:         "/var/lib/ataniq-devlaunch-render",
+	RenderSocketDir:        "/run/ataniq-devlaunch-render",
+	RenderWitnessStateDir:  "/var/lib/ataniq-devlaunch-render-witness",
+	RenderWitnessSocketDir: "/run/ataniq-devlaunch-render-witness",
+	RenderSignersPath:      "/etc/ataniq-devlaunch/render-signers",
+
+	SandboxInputs: "/etc/ataniq-devlaunch/sandbox-inputs",
+	AgentsDir:     "/usr/lib/ataniq-devlaunch-agents",
 
 	DaemonExe:   "ataniqd-devlaunch",
 	HomeExe:     "ataniq-home-devlaunch",
 	LauncherExe: "ataniq-launcher-devlaunch",
 	HolderExe:   "ataniq-holder-devlaunch",
 	WitnessExe:  "ataniq-witness-devlaunch",
-	ProbeExe:    "ataniq-probe",
-	HookExe:     "ataniq-hook",
-	DeskExe:     "ataniq-desk",
 
-	DaemonUser:         "ataniqd-dev",
-	HomeUser:           "ataniq-home-dev",
-	WitnessUser:        "ataniq-witness-dev",
+	RenderExe:        "ataniq-render-devlaunch",
+	RenderWitnessExe: "ataniq-render-witness-devlaunch",
+
+	ProbeExe: "ataniq-probe",
+	HookExe:  "ataniq-hook",
+	DeskExe:  "ataniq-desk",
+
+	DaemonUser:  "ataniqd-dev",
+	HomeUser:    "ataniq-home-dev",
+	WitnessUser: "ataniq-witness-dev",
+
+	RenderUser:        "ataniq-render-dev",
+	RenderWitnessUser: "ataniq-render-witness-dev",
+
 	HolderUserPrefix:   "ataniq-dev-h",
 	WorkloadUserPrefix: "ataniq-dev-w",
 	DeskUser:           "ataniq-desk-owner-dev",
@@ -83,6 +98,11 @@ var dev = Layout{
 	HomeUnit:       "ataniq-dev-home.service",
 	LauncherUnit:   "ataniq-dev-launcher.service",
 	LauncherSocket: "ataniq-dev-launcher.socket",
+
+	RenderUnit:              "ataniq-dev-render.service",
+	RenderSocketUnit:        "ataniq-dev-render.socket",
+	RenderWitnessUnit:       "ataniq-dev-render-witness.service",
+	RenderWitnessSocketUnit: "ataniq-dev-render-witness.socket",
 }
 
 // Current returns the build's table: the dev values.
