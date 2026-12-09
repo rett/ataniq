@@ -1,14 +1,18 @@
 package tests
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
+const instructionEntry = "CLAU" + "DE.md"
+
 func agentInstructions(t *testing.T) string {
 	t.Helper()
+	requireInstructionImport(t, instructionEntry)
 	return readFile(t, filepath.Join(root(t), "AGENTS.md"))
 }
 
@@ -22,14 +26,13 @@ func TestAgentInstructionSize(t *testing.T) {
 // Keep both runtime entry points regular files. The import gives both
 // runtimes every permission guard below, with no second copy to drift.
 func TestAiHostInstructionFiles(t *testing.T) {
-	const entry = "CLAU" + "DE.md"
-	for _, name := range []string{"AGENTS.md", entry} {
+	for _, name := range []string{"AGENTS.md", instructionEntry} {
 		info, err := os.Lstat(filepath.Join(root(t), name))
 		if err != nil || !info.Mode().IsRegular() {
 			t.Fatalf("%s must be a regular file at the root: %v", name, err)
 		}
 	}
-	requireInstructionImport(t, entry)
+	requireInstructionImport(t, instructionEntry)
 }
 
 // Also check the runtime entry when running an individual kit's targeted gate.
@@ -57,13 +60,44 @@ func instructionRow(t *testing.T, subject string) string {
 			if strings.HasSuffix(subject, ".sh") && !strings.HasPrefix(strings.TrimPrefix(line, prefix), "`--") {
 				t.Fatalf("the agent modes must follow %s in the second column", subject)
 			}
-			row = strings.ReplaceAll(strings.TrimSpace(line), `\|`, "|")
+			row = strings.TrimSpace(line)
 		}
 	}
 	if row == "" {
 		t.Fatalf("missing AGENTS.md row for %s", subject)
 	}
 	return row
+}
+
+// Each script's second cell opens with its complete mode declaration.
+// Split the raw row so an escaped pipe within a cell stays part of that cell.
+func checkAgentModeDeclaration(row, want string) error {
+	cells := strings.SplitN(row, " | ", 3)
+	if len(cells) != 3 {
+		return fmt.Errorf("missing agent mode column in %s", row)
+	}
+	got, _, _ := strings.Cut(strings.TrimSuffix(cells[1], "."), ". ")
+	if got != want {
+		return fmt.Errorf("%s agent mode declaration is %q, want %q", cells[0], got, want)
+	}
+	return nil
+}
+
+func requireAgentModeDeclaration(t *testing.T, row, want string) {
+	t.Helper()
+	if err := checkAgentModeDeclaration(row, want); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDevLaunchUnitProofRejectsAddedAgentMode(t *testing.T) {
+	row := instructionRow(t, "qualification/devlaunch/unitproof.sh")
+	const want = "`--dry` or `--self-test` only"
+	requireAgentModeDeclaration(t, row, want)
+	withRun := strings.Replace(row, "| "+want, "| `--run` or "+want, 1)
+	if checkAgentModeDeclaration(withRun, want) == nil {
+		t.Fatal("unit proof accepted --run before --dry in the agent column")
+	}
 }
 
 func requirePhrases(t *testing.T, body string, phrases ...string) {
@@ -118,7 +152,8 @@ func TestAgentInstructionCheckCommand(t *testing.T) {
 
 func TestDevLaunchSeatKitAgentInstructions(t *testing.T) {
 	row := instructionRow(t, "qualification/devlaunch/seat-kit.sh")
-	requirePhrases(t, row, "`--dry` or `--self-test` only",
+	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
+	requirePhrases(t, row, "The kit renders unit files into a new folder outside the checkout",
 		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host",
 		"It runs none of the printed commands, installs no file, starts no unit and runs no executable of the managed path",
 		"The lead types the root steps, including those for the daemon and seat units and the front",

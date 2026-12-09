@@ -685,7 +685,10 @@ func pqFlat(s string) string {
 func TestPullQualifAgentRule(t *testing.T) {
 	requireInstructionImport(t, "CLAUDE.md")
 	row := instructionRow(t, "qualification/pull-deploy/qualify.sh")
-	requirePhrases(t, row, "`--dry` or `--self-test` only", "Dry prints every step and runs nothing",
+	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
+	requirePhrases(t, row,
+		"On exit the script removes what it made",
+		"Dry prints every step and runs nothing",
 		"Self-test computes and prints and runs nothing",
 		"Only the owner by hand as root on a throwaway scratch machine, never on the authority host",
 		"Its `--run` creates transient units, a slice, a user, a network link, an sshd and the authority host's layout, and switches the scratch machine to a test release",

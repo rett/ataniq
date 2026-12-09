@@ -2211,13 +2211,17 @@ func devLaunchDeployReadmeSudoRule(t *testing.T) {
 
 func devLaunchDeployAgentRule(t *testing.T) {
 	row := instructionRow(t, "qualification/devlaunch/deploy.sh")
-	requirePhrases(t, row, "`--dry` or `--self-test` only",
+	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
+	requirePhrases(t, row,
 		"Lead alone runs `--run HOST` on the scratch machine only, never on the authority host or the AI host",
 		"HOST is always an argument", "Keep host names out of the repository", "Every start needs the seat decision",
 		"(qualification/devlaunch/README.md)", "`./tests/ -run DevLaunchDeploy`")
 	forbidPhrases(t, row, "qualify.sh", "canary-run.sh", "canary-prepare.sh", "canary-reset.sh", "prepare.sh --", "ap14-level1.sh", "svc-users.sh", "desk-kit.sh")
 	helper := instructionRow(t, "qualification/devlaunch/deploy-root.sh")
-	requirePhrases(t, helper, "`--self-test` only, on sample trees in tests",
+	requireAgentModeDeclaration(t, helper, "`--self-test` only")
+	requirePhrases(t, helper, "The standalone self-test makes its own sample trees",
+		"Go tests exercise the helper only in self-test mode on sample trees",
+		"It derives the launcher and waiver hashes from the binaries it installed",
 		"Other modes run only through the lead's `deploy.sh --run`, which invokes the owner-installed copy at `/usr/lib/ataniq-devlaunch/ataniq-devlaunch-deploy` as root through the owner's sudo rule on the scratch machine only, never on the authority host or the AI host",
 		"The helper refuses production markers or missing dev folders",
 		"It installs the witness with the same mode and owner as the other binaries and includes its hash in the digests and summary",

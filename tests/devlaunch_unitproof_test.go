@@ -2099,7 +2099,10 @@ func devLaunchUnitProofAgentRule(t *testing.T) {
 	if strings.Count(agentInstructions(t), "unitproof.sh") != 1 {
 		t.Error("keep the unitproof.sh rule in its one row")
 	}
-	requirePhrases(t, row, "`--dry` or `--self-test` only",
+	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
+	requirePhrases(t, row,
+		"Dry prints every step and runs nothing",
+		"Self-test computes on samples and starts nothing",
 		"Lead alone runs `--run` as root on the scratch machine only, never on the authority host or the AI host, each run logged to the drafts",
 		"The script refuses production markers, a missing dev config folder or any managed unit loaded",
 		"It starts only its own transient units (`ataniq-unitproof-RUNID-*`), starts no managed lead, writes no unit file, and stops and removes what it made",

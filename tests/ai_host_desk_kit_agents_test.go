@@ -236,7 +236,9 @@ func deskKitSource(t *testing.T) {
 
 func deskKitAgentRule(t *testing.T) {
 	row := instructionRow(t, "deploy/ai-host/desk/desk-kit.sh")
-	requirePhrases(t, row, "`--self-test` only, unprivileged", "Go tests", "run `--check` only where its arguments are refused",
+	requireAgentModeDeclaration(t, row, "`--self-test` only, unprivileged")
+	requirePhrases(t, row, "The self-test reads fixtures in place, runs no host collector or sshd and writes nothing",
+		"Go tests use only fixture cases and temporary trees and run `--check` only where its arguments are refused",
 		"Owner by hand as root", "read-only check",
 		"--fixtures DIR", "--tree DIR", "AI host sitting S5 and again after the hardware-key sitting",
 		"The read-only check reads `/etc/shadow` as root",

@@ -1528,12 +1528,17 @@ func TestScratchSeatProofRunbookShellIsSafe(t *testing.T) {
 
 func TestScratchSeatPrepareAgentRule(t *testing.T) {
 	row := instructionRow(t, "qualification/scratch-seat/prepare.sh")
-	requirePhrases(t, row, "`--dry` or `--self-test` only",
+	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
+	requirePhrases(t, row,
+		"Status reads the trial's state through the daemon check, which binds, locks and starts nothing",
 		"Owner alone runs `--write`, `--status` (also with `--record`) and the `ROOT/netcheck.sh` that `--write` writes")
 	rules := agentInstructions(t)
 	requirePhrases(t, rules, "The scratch-seat proof's generated network check is also the owner's alone.")
 	prepare := instructionRow(t, "qualification/canary/run/canary-prepare.sh")
-	if strings.Index(rules, prepare) >= strings.Index(rules, "| `qualification/scratch-seat/prepare.sh`") {
+	requireAgentModeDeclaration(t, prepare, "`--dry` or `--self-test` only")
+	canary := strings.Index(rules, "\n| `qualification/canary/run/canary-prepare.sh` | ")
+	scratch := strings.Index(rules, "\n| `qualification/scratch-seat/prepare.sh` | ")
+	if canary < 0 || scratch < 0 || canary >= scratch {
 		t.Error("the scratch-seat rule must follow the canary prepare rule")
 	}
 	forbidPhrases(t, rules, "--swap-in", "--swap-out", "--record-trial")
@@ -1542,7 +1547,8 @@ func TestScratchSeatPrepareAgentRule(t *testing.T) {
 		"`sh scripts/go-tool.sh test -tags ataniq_canary -run BindTable ./internal/leadholder/sandboxstart/`",
 		"`sh scripts/go-tool.sh test -tags ataniq_ownerchannel -run 'TheScratchSettings|VerifyKeys' ./internal/approval/hostadapter/ ./internal/approval/ownerjournal/`"}
 	for _, want := range checks {
-		if !strings.Contains(row, strings.Replace(want, "sh scripts/go-tool.sh test ", "", 1)) {
+		command := strings.Replace(want, "sh scripts/go-tool.sh test ", "", 1)
+		if !strings.Contains(row, strings.ReplaceAll(command, "|", `\|`)) {
 			t.Errorf("AGENTS.md does not name the targeted check %s", want)
 		}
 	}

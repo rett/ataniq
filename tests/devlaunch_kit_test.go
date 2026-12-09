@@ -2216,7 +2216,9 @@ func devLaunchKitReadmeSection(t *testing.T) {
 
 func devLaunchKitAgentRule(t *testing.T) {
 	row := instructionRow(t, "qualification/devlaunch/prepare.sh")
-	requirePhrases(t, row, "`--dry` or `--self-test` only, never as root",
+	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only, never as root")
+	requirePhrases(t, row,
+		"It writes into a new folder outside the checkout",
 		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host",
 		"The kit refuses a production marker of `internal/hostlayout` or a missing dev config folder",
 		"The kit never runs as root and runs none of the printed steps",

@@ -177,7 +177,9 @@ func svcUsersSource(t *testing.T) {
 
 func svcUsersAgentRule(t *testing.T) {
 	row := instructionRow(t, "deploy/ai-host/svc-users/svc-users.sh")
-	requirePhrases(t, row, "`--self-test` only, unprivileged", "Go tests", "run `--check` only where its arguments are refused",
+	requireAgentModeDeclaration(t, row, "`--self-test` only, unprivileged")
+	requirePhrases(t, row, "The self-test reads fixtures in place, runs no host collector and writes nothing",
+		"Go tests use only fixture cases and temporary trees and run `--check` only where its arguments are refused",
 		"Owner by hand as root", "read-only check",
 		"It runs no `systemctl`, `busctl`, `systemd-run`, `loginctl`, `sudo`, `su` or `runuser` in any mode",
 		"--fixtures DIR", "--tree DIR", "AI host sitting S5", "`/etc/shadow` as root", "creates, changes and starts nothing",
