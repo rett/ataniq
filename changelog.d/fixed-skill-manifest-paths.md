@@ -1,2 +1,3 @@
-- Refuse skill packs with file paths that differ only by ASCII letter case
-  when computing the pack digest or verifying a managed start.
+- Refuse skill packs with inconsistent ASCII letter case in file or directory
+  names, paths used as both files and directories, or paths deeper than 32
+  segments when computing a digest, writing a manifest or verifying a start.

@@ -75,6 +75,12 @@ func TestSkillManifestRefusesAmbiguousPaths(t *testing.T) {
 		paths []string
 	}{
 		{"case collision", []string{"Docs/SKILL.md", "README", "docs/skill.md"}},
+		{"directory case collision", []string{"Docs/a", "docs/b"}},
+		{"ancestor case collision", []string{"Docs/sub/a", "docs/other/b"}},
+		{"file and directory", []string{"a", "a/b"}},
+		{"file and folded directory", []string{"A", "a/x"}},
+		{"directory and folded file", []string{"A/x", "a"}},
+		{"33 segments", []string{strings.Repeat("d/", 32) + "file"}},
 		{"line feed", []string{"docs/one\ntwo"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -85,7 +91,11 @@ func TestSkillManifestRefusesAmbiguousPaths(t *testing.T) {
 			if _, err := PackDigest(files); !errors.Is(err, ErrInvalid) {
 				t.Errorf("PackDigest: %v", err)
 			}
-			raw, err := json.Marshal(SkillManifest{Packs: []ManifestPack{{Name: "pack", Files: files}}})
+			m := SkillManifest{Packs: []ManifestPack{{Name: "pack", Files: files}}}
+			if _, err := EncodeManifest(m); !errors.Is(err, ErrInvalid) {
+				t.Errorf("EncodeManifest: %v", err)
+			}
+			raw, err := json.Marshal(m)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -93,6 +103,21 @@ func TestSkillManifestRefusesAmbiguousPaths(t *testing.T) {
 				t.Errorf("DecodeManifest: %v", err)
 			}
 		})
+	}
+}
+
+func TestSkillManifestSharedDirectoryAtDepthLimit(t *testing.T) {
+	dir := strings.Repeat("D/", 31)
+	files := []SkillFile{{Path: dir + "a", SHA256: sampleProfile}, {Path: dir + "b", SHA256: sampleProfile}}
+	if _, err := PackDigest(files); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := EncodeManifest(SkillManifest{Packs: []ManifestPack{{Name: "pack", Files: files}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeManifest(raw); err != nil {
+		t.Fatal(err)
 	}
 }
 

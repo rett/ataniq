@@ -17,8 +17,6 @@ import (
 
 var errSkillsDigest = errors.New("skills digest refused")
 
-const maxSkillDepth = 32
-
 // VerifySkills checks skill-manifest/1 pack digests against the pinned tree,
 // refusing symbolic links and special files and reading execute bits from the
 // opened files' modes. It runs before the release frame in the holder's
@@ -70,9 +68,6 @@ func VerifySkills(rule managedprovision.Rule, in Inputs, pins *managedprovision.
 		digest, err := managedprovision.PackDigest(pack.Files)
 		exec := 0
 		for _, f := range pack.Files {
-			if strings.Count(f.Path, "/")+1 > maxSkillDepth {
-				return errSkillsDigest
-			}
 			if f.Exec {
 				exec++
 			}
@@ -101,7 +96,7 @@ func VerifySkills(rule managedprovision.Rule, in Inputs, pins *managedprovision.
 	var walk func(*os.File, string, int) error
 	walk = func(dir *os.File, prefix string, depth int) error {
 		var st unix.Stat_t
-		if depth > maxSkillDepth || unix.Fstat(int(dir.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != rule.Owner || st.Mode&022 != 0 {
+		if depth > managedprovision.MaxSkillDepth || unix.Fstat(int(dir.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != rule.Owner || st.Mode&022 != 0 {
 			return errSkillsDigest
 		}
 		for {
