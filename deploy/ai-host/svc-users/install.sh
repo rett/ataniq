@@ -20,9 +20,11 @@
 #                install-self-test/golden/, runs the names parser on each case
 #                of install-self-test/names-bad/, judges each account case of
 #                install-self-test/accounts/ and each folder-chain case of
-#                install-self-test/chains/, and builds the plan of each
-#                phase. It reads only the kit's own files, in place, runs
-#                nothing on the host and writes nothing.
+#                install-self-test/chains/, builds the plan of each phase
+#                and compares the render broker's account and folder steps of
+#                the base plan with install-self-test/render-plan/. It reads
+#                only the kit's own files, in place, runs nothing on the host
+#                and writes nothing.
 #   --dry        any user. Prints the plan of one phase and its SHA-256. It
 #                reads only the names file, the files named on its command
 #                line and whether the login shells it chooses from exist, and
@@ -457,6 +459,8 @@ load_names() {
       LAUNCHER_SOCK) N_LAUNCHER_SOCK=$_v ;;
       HOME_GATE) N_HOME_GATE=$_v ;;
       INSTANCE_RUN) N_INSTANCE_RUN=$_v ;;
+      RENDER_STATE) N_RENDER_STATE=$_v ;;
+      RENDER_WITNESS_STATE) N_RENDER_WITNESS_STATE=$_v ;;
       DAEMON_EXE) N_DAEMON_EXE=$_v ;;
       HOME_EXE) N_HOME_EXE=$_v ;;
       LAUNCHER_EXE) N_LAUNCHER_EXE=$_v ;;
@@ -466,6 +470,8 @@ load_names() {
       DESK_EXE) N_DESK_EXE=$_v ;;
       DAEMON_USER) N_DAEMON_USER=$_v ;;
       HOME_USER) N_HOME_USER=$_v ;;
+      RENDER_USER) N_RENDER_USER=$_v ;;
+      RENDER_WITNESS_USER) N_RENDER_WITNESS_USER=$_v ;;
       HOLDER_PREFIX) N_HOLDER_PREFIX=$_v ;;
       WORKLOAD_PREFIX) N_WORKLOAD_PREFIX=$_v ;;
       DESK_USER) N_DESK_USER=$_v ;;
@@ -1708,6 +1714,8 @@ plan_base() {
   group_step base.group.desk "$N_DESK_GROUP" '*'
   account_step base.account.home "$N_HOME_USER"
   account_step base.account.daemon "$N_DAEMON_USER" "$N_HOMEGATE_GROUP,$N_LAUNCH_GROUP"
+  account_step base.account.render "$N_RENDER_USER"
+  account_step base.account.render-witness "$N_RENDER_WITNESS_USER"
   folder_step base.folder.lib "$N_LIB_DIR" root root 0755
   folder_step base.folder.config "$N_CONFIG_DIR" root root 0755
   folder_step base.folder.launcher-config "$LAUNCHER_CONFIG" root root 0755
@@ -1717,6 +1725,8 @@ plan_base() {
   folder_step base.folder.home-state "$N_HOME_ROOT/state" "$N_HOME_USER" "$N_HOME_USER" 0700
   folder_step base.folder.home-records "$N_HOME_RECORDS" "$N_HOME_USER" "$N_HOME_USER" 0700
   folder_step base.folder.daemon-state "$N_DAEMON_STATE" "$N_DAEMON_USER" "$N_DAEMON_USER" 0700
+  folder_step base.folder.render-state "$N_RENDER_STATE" "$N_RENDER_USER" "$N_RENDER_USER" 0700
+  folder_step base.folder.render-witness-state "$N_RENDER_WITNESS_STATE" "$N_RENDER_WITNESS_USER" "$N_RENDER_WITNESS_USER" 0700
   SID=base.traverse
   if [ "$RUN" = 1 ]; then
     traverse 'the launcher and the holder walk it' "$N_LIB_DIR" 0
@@ -2169,6 +2179,26 @@ st_chains() {
   set -f
 }
 
+# st_render_plan MODE compares the render broker's steps of the base plan just
+# built (each step whose ID starts base.account.render or base.folder.render,
+# with its lines) with install-self-test/render-plan/MODE.txt. The login shell
+# the host offers is written @nologin@, so the golden holds on any host.
+st_render_plan() {
+  _g=$KIT/install-self-test/render-plan/$1.txt
+  PROG=
+  a '/^step / { keep = ($2 ~ /^base\.(account|folder)\.render/) }'
+  a '!keep { next }'
+  a '{ i = index($0, " --shell " shell " ") }'
+  a 'i > 0 { $0 = substr($0, 1, i - 1) " --shell @nologin@ " substr($0, i + length(shell) + 10) }'
+  a '{ print }'
+  _steps=$(printf '%s' "$PLAN" | awk -v shell="$SHELL_LOGIN" "$PROG")
+  if st_read "$_g" && [ "$RB" = "$_steps$NL" ]; then
+    st_ok "render plan $1"
+  else
+    st_bad "$_g: missing, a link, or differs from the render account and folder steps of the plan"
+  fi
+}
+
 self_test() {
   case $0 in
     */*) KIT=${0%/*} ;;
@@ -2200,6 +2230,7 @@ self_test() {
     NUMBER=$SAMPLE_NUMBER
     for PHASE in base project instance; do
       build_plan
+      [ "$PHASE" != base ] || st_render_plan "$_m"
       st_ok "plan $_m $PHASE"
     done
     if trust_gate; then

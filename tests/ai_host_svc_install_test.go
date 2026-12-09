@@ -1555,7 +1555,8 @@ func svcInstallCopyKit(t *testing.T) string {
 }
 
 // The self-test fails, naming the file, on one changed golden byte, on an
-// extra golden file and on a changed expected.txt.
+// extra golden file, on a changed expected.txt and on a changed render plan
+// step.
 func svcInstallSelfTestCatchesDrift(t *testing.T) {
 	svcUsersUnprivileged(t)
 	for _, c := range []struct {
@@ -1581,6 +1582,13 @@ func svcInstallSelfTestCatchesDrift(t *testing.T) {
 		}},
 		{"chain expected.txt", "chains/dest-writable-lib/expected.txt", func(p string) error {
 			return os.WriteFile(p, []byte("ok\n"), 0o644)
+		}},
+		{"render plan", "render-plan/dev.txt", func(p string) error {
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(p, bytes.Replace(data, []byte("-m 0700"), []byte("-m 0750"), 1), 0o644)
 		}},
 	} {
 		script := svcInstallCopyKit(t)
@@ -2069,6 +2077,7 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 	hu, du := v["HOME_USER"], v["DAEMON_USER"]
 	switch phase {
 	case "base":
+		render, witness := v["RENDER_USER"], v["RENDER_WITNESS_USER"]
 		return [][3]string{
 			{"base.preflight", "host", ""},
 			{"base.group.homegate", v["HOMEGATE_GROUP"], "groupadd --system " + v["HOMEGATE_GROUP"]},
@@ -2076,6 +2085,8 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 			{"base.group.desk", v["DESK_GROUP"], "groupadd --system " + v["DESK_GROUP"]},
 			{"base.account.home", hu, useradd + hu},
 			{"base.account.daemon", du, strings.Replace(useradd, "--shell "+sh+" ", "--shell "+sh+" --groups "+v["HOMEGATE_GROUP"]+","+v["LAUNCH_GROUP"]+" ", 1) + du},
+			{"base.account.render", render, useradd + render},
+			{"base.account.render-witness", witness, useradd + witness},
 			{"base.folder.lib", v["LIB_DIR"], dir(v["LIB_DIR"], "root", "root", "0755")},
 			{"base.folder.config", v["CONFIG_DIR"], dir(v["CONFIG_DIR"], "root", "root", "0755")},
 			{"base.folder.launcher-config", filepath.Dir(v["LAUNCHER_DIGESTS"]), dir(filepath.Dir(v["LAUNCHER_DIGESTS"]), "root", "root", "0755")},
@@ -2085,6 +2096,8 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 			{"base.folder.home-state", v["HOME_ROOT"] + "/state", dir(v["HOME_ROOT"]+"/state", hu, hu, "0700")},
 			{"base.folder.home-records", v["HOME_RECORDS"], dir(v["HOME_RECORDS"], hu, hu, "0700")},
 			{"base.folder.daemon-state", v["DAEMON_STATE"], dir(v["DAEMON_STATE"], du, du, "0700")},
+			{"base.folder.render-state", v["RENDER_STATE"], dir(v["RENDER_STATE"], render, render, "0700")},
+			{"base.folder.render-witness-state", v["RENDER_WITNESS_STATE"], dir(v["RENDER_WITNESS_STATE"], witness, witness, "0700")},
 			{"base.traverse", "folders", ""},
 			{"base.file.tmpfiles", tmp, ""},
 			{"base.tmpfiles", tmp, "systemd-tmpfiles --create " + tmp},
