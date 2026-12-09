@@ -260,15 +260,24 @@ key LAUNCHER_PROJECTS:LauncherProjects:path
 key LAUNCHER_SOCK:LauncherSock:path
 key HOME_GATE:HomeGate:path
 key INSTANCE_RUN:InstanceRun:path
+key RENDER_STATE:RenderStateDir:path
+key RENDER_RUN:RenderSocketDir:path
+key RENDER_WITNESS_STATE:RenderWitnessStateDir:path
+key RENDER_WITNESS_RUN:RenderWitnessSocketDir:path
+key RENDER_SIGNERS:RenderSignersPath:path
 key DAEMON_EXE:DaemonExe:exe
 key HOME_EXE:HomeExe:exe
 key LAUNCHER_EXE:LauncherExe:exe
 key HOLDER_EXE:HolderExe:exe
+key RENDER_EXE:RenderExe:exe
+key RENDER_WITNESS_EXE:RenderWitnessExe:exe
 key PROBE_EXE:ProbeExe:exe
 key HOOK_EXE:HookExe:exe
 key DESK_EXE:DeskExe:exe
 key DAEMON_USER:DaemonUser:account
 key HOME_USER:HomeUser:account
+key RENDER_USER:RenderUser:account
+key RENDER_WITNESS_USER:RenderWitnessUser:account
 key HOLDER_PREFIX:HolderUserPrefix:prefix
 key WORKLOAD_PREFIX:WorkloadUserPrefix:prefix
 key DESK_USER:DeskUser:account
@@ -280,6 +289,10 @@ key DAEMON_UNIT:DaemonUnit:service
 key HOME_UNIT:HomeUnit:service
 key LAUNCHER_UNIT:LauncherUnit:service
 key LAUNCHER_SOCKET:LauncherSocket:socket
+key RENDER_UNIT:RenderUnit:service
+key RENDER_SOCKET_UNIT:RenderSocketUnit:socket
+key RENDER_WITNESS_UNIT:RenderWitnessUnit:service
+key RENDER_WITNESS_SOCKET_UNIT:RenderWitnessSocketUnit:socket
 key DESK_SOCKET_UNIT:-:socket
 key ADMIN_SOCKET_UNIT:-:socket
 key DAEMON_STATE:-:path
@@ -350,6 +363,13 @@ prog_names() {
   a 'END {'
   a '  if (bad) exit'
   a '  for (i = 1; i <= nk; i++) if (!(order[i] in val)) { print "ERR no entry for key " order[i]; exit }'
+  # MODE may appear anywhere in the file. Check the render names after parsing it.
+  a '  for (i = 1; i <= nk; i++) {'
+  a '    k = order[i]'
+  a '    if (k ~ /^RENDER_/ && (val[k] ~ /-dev(launch)?([-./]|$)/) != (val["MODE"] == "devlaunch")) {'
+  a '      print "ERR " k " does not match MODE " val["MODE"]; exit'
+  a '    }'
+  a '  }'
   a '  for (i = 1; i <= nk; i++) print order[i] " " val[order[i]]'
   a '}'
 }

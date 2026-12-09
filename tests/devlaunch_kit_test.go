@@ -390,6 +390,7 @@ func TestDevLaunchKit(t *testing.T) {
 		{"NoDevConfigRefused", devLaunchKitNoDevConfig},
 		{"MarkerListIsHostlayouts", devLaunchKitMarkerList},
 		{"NamesFromHostlayout", devLaunchKitNamesFromHostlayout},
+		{"RenderNamesBad", devLaunchKitRenderNamesBad},
 		{"SampleWriteIsTheGoldens", devLaunchKitSampleWrite},
 		{"SkipsWhatItCannotRender", devLaunchKitSkips},
 		{"InstanceFileNeedsTheLogID", devLaunchKitNeedsLogID},
@@ -954,6 +955,27 @@ func devLaunchKitMarkerList(t *testing.T) {
 	}
 	if !strings.Contains(script, "# markers: hostlayout dev CheckHost, in its order\nL_MARKERS='\n") {
 		t.Error("the marker block has not its source comment")
+	}
+}
+
+func devLaunchKitRenderNamesBad(t *testing.T) {
+	tree := devLaunchKitTree(t)
+	names := filepath.Join(tree, devLaunchKitNames)
+	original := string(mustRead(t, names))
+	line := "RENDER_WITNESS_USER ataniq-render-witness-dev # hostlayout RenderWitnessUser\n"
+	for _, tc := range []struct{ name, data, reason string }{
+		{"missing", strings.Replace(original, line, "", 1), "the name RENDER_WITNESS_USER is missing"},
+		{"duplicate", original + line, "a name appears twice"},
+		{"release-in-dev", strings.Replace(original, line, strings.Replace(line, "-dev ", " ", 1), 1), "RENDER_WITNESS_USER does not match MODE devlaunch"},
+		{"unknown", original + "EXTRA value # kit\n", "unknown name EXTRA"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svcInstallWrite(t, names, tc.data)
+			out, code := devLaunchKitRun(t, devLaunchKitRunOpts{script: filepath.Join(tree, devLaunchKitScript)}, "--dry")
+			if code != 2 || !strings.HasPrefix(out, "refused: names ") || !strings.HasSuffix(out, tc.reason+"\n") {
+				t.Errorf("exit %d, output %q, want names refusal for %q", code, out, tc.reason)
+			}
+		})
 	}
 }
 

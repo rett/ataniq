@@ -43,6 +43,17 @@ func stringFields(l Layout) map[string]string {
 	return out
 }
 
+// unitFields returns the named service and socket units of the layout.
+func unitFields(l Layout) map[string]string {
+	units := map[string]string{}
+	for name, value := range stringFields(l) {
+		if strings.HasSuffix(name, "Unit") || name == "LauncherSocket" {
+			units[name] = value
+		}
+	}
+	return units
+}
+
 // headerLines returns the lines of a Go file before its package clause.
 func headerLines(src string) []string {
 	var out []string
