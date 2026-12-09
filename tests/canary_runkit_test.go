@@ -321,7 +321,8 @@ func TestCanaryRunKitInstructionLines(t *testing.T) {
 		requirePhrases(t, guide, "`"+binary+"`")
 	}
 	run := instructionRow(t, canaryRunScript)
-	requirePhrases(t, run, "`--dry` or `--self-test` only", "Dry prints every step and starts nothing", "Owner by hand with the lead present",
+	requireAgentModeDeclaration(t, run, "`--dry` or `--self-test` only")
+	requirePhrases(t, run, "Dry prints every step and starts nothing", "Owner by hand with the lead present",
 		"`./tests/ -run CanaryRunKit`", "(qualification/canary/run/README.md#run)")
 	rules := agentInstructions(t)
 	requirePhrases(t, rules, "Build targets run doctor and start nothing", "Never run `canary-run.sh` without `--dry` or `--self-test`")
@@ -340,10 +341,14 @@ func TestCanaryRunKitInstructionLines(t *testing.T) {
 			t.Errorf("%s does not name make scratch-seat-build", name)
 		}
 	}
-	requirePhrases(t, instructionRow(t, "qualification/canary/run/canary-reset.sh"), "`--dry` or `--self-test` only",
+	reset := instructionRow(t, "qualification/canary/run/canary-reset.sh")
+	requireAgentModeDeclaration(t, reset, "`--dry` or `--self-test` only")
+	requirePhrases(t, reset,
 		"In any form but `--dry` or `--self-test`, the reset is run only by the owner's hand, never by an agent and never with its word typed for the owner",
 		"It deletes the prepared root's state and runtime directories after the owner types the word")
-	requirePhrases(t, instructionRow(t, "qualification/canary/run/canary-prepare.sh"), "`--dry` or `--self-test` only",
+	prepare := instructionRow(t, "qualification/canary/run/canary-prepare.sh")
+	requireAgentModeDeclaration(t, prepare, "`--dry` or `--self-test` only")
+	requirePhrases(t, prepare,
 		"Owner prepares the run under the cache folder")
 	if _, err := os.Stat(filepath.Join(root(t), "qualification/canary/run/README.md")); err != nil {
 		t.Error(err)

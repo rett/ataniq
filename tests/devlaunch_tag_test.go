@@ -2675,7 +2675,7 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 		row := instructionRow(t, "make devlaunch-build")
 		requirePhrases(t, row, "Sole build with the dev tag", "`build/devlaunch/`", "No release, CI job or other target uses or depends on it",
 			"The deploy kit installs the dev witness with the others. The witness has no unit and is never started",
-			"Its keys, slot and certificate are the owner's", "daemon, holder, launcher, home and witness", "`./tests/ -run 'DevLaunchTag|DevLaunchBuild'`")
+			"Its keys, slot and certificate are the owner's", "daemon, holder, launcher, home and witness", "`./tests/ -run 'DevLaunchTag\\|DevLaunchBuild'`")
 		rules := agentInstructions(t)
 		requirePhrases(t, rules, "An agent never runs a file of `build/devlaunch/`",
 			"The `ataniq_devlaunch` tag is for the scratch machine only", "Never pair it with the canary or owner channel tag",
