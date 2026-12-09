@@ -1,0 +1,2171 @@
+{
+  "case": "58-rate-limit",
+  "expected": {
+    "answers": [
+      {
+        "ack": null,
+        "answer": "qualified",
+        "code": null,
+        "envelope_state": null,
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": {
+          "broker_key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "envelope_state": "open",
+          "format": "render-registration/1",
+          "head": null,
+          "owner": {
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "principal": "owner@test.invalid"
+          },
+          "pack": {
+            "name": "flux-3-1",
+            "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "registered_at": "2026-12-09T09:00:00Z",
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+            "value": "rDS12VpIcKR19nZIiBXVifo8cBx9dmmS9KTdsEdYgkeAGvstaPGCg0+N3qYr5r11FvIkZEE6La2hCKZzLmfUBA=="
+          },
+          "time": "2026-12-09T09:00:00Z"
+        },
+        "answer": "ack",
+        "code": null,
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "ENVELOPE_EXPIRED",
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": "att-0058-0",
+            "broker_version": "0.0.0-draft3",
+            "code": "ENVELOPE_EXPIRED",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "open",
+            "format": "render-receipt/1",
+            "intent_id": "intent-0058-0",
+            "key_label": null,
+            "kind": "attempt",
+            "model": "flux-3.1-quality",
+            "output_slots": [
+              "intent-0058-0-image-1"
+            ],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": {
+              "generator": {
+                "name": "flux-3-1",
+                "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+              },
+              "medium": {
+                "name": "illustration",
+                "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+                "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+              }
+            },
+            "previous_sha256": null,
+            "provider": null,
+            "request": {
+              "declared_sha256": "sha256:f43fcb40d19b714a1152188fc6e8e37e9f7253ec58dfe5559773c708349d61c4",
+              "launch_sha256": "sha256:8d7f3ce5b5ad6aa53855445945f1e414a2bd708c3d4066d84c6bce0660c9c683",
+              "sha256": "sha256:f43fcb40d19b714a1152188fc6e8e37e9f7253ec58dfe5559773c708349d61c4"
+            },
+            "sequence": 1,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "DRA4i9Qgvkjt3ZIJSzBrAmwBKw7Kvx1+XumiNoolrtByn71GGAgq8Hzrb7hahp7hSHOcwDAgUX0/8ziohsQ9BA=="
+            },
+            "status": "refused",
+            "stop_detail": null,
+            "terms": null,
+            "time": "2026-12-15T00:00:00Z",
+            "units": {
+              "declared": 1,
+              "derived": 1,
+              "overrun": 0,
+              "reserved": 0,
+              "settled": 0,
+              "unit": "image"
+            },
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "ENVELOPE_EXPIRED",
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": "att-0058-1",
+            "broker_version": "0.0.0-draft3",
+            "code": "ENVELOPE_EXPIRED",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "open",
+            "format": "render-receipt/1",
+            "intent_id": "intent-0058-1",
+            "key_label": null,
+            "kind": "attempt",
+            "model": "flux-3.1-quality",
+            "output_slots": [
+              "intent-0058-1-image-1"
+            ],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": {
+              "generator": {
+                "name": "flux-3-1",
+                "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+              },
+              "medium": {
+                "name": "illustration",
+                "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+                "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+              }
+            },
+            "previous_sha256": "sha256:36dc228e8c52b443b079f5ec4e55f58062ef689512c89daa6803812d59b2ddb3",
+            "provider": null,
+            "request": {
+              "declared_sha256": "sha256:d5ef89a76d96a83306b25d624f8a696fccf2c57b16fc0c4dd0396abf632d0add",
+              "launch_sha256": "sha256:8ff104b21df44f5718acdc4ea9c23dcd44f7797bc30c16a9de308d1ef7d1decc",
+              "sha256": "sha256:d5ef89a76d96a83306b25d624f8a696fccf2c57b16fc0c4dd0396abf632d0add"
+            },
+            "sequence": 2,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "xdWCUlBaHmzDSyzarOTaLmGpesLVE4kKYkPKL+Vbp74UeEPuB3HMWvJjNuA3XBWoDX/VqEXt58gHmA0Nl6T/Cw=="
+            },
+            "status": "refused",
+            "stop_detail": null,
+            "terms": null,
+            "time": "2026-12-15T00:00:00Z",
+            "units": {
+              "declared": 1,
+              "derived": 1,
+              "overrun": 0,
+              "reserved": 0,
+              "settled": 0,
+              "unit": "image"
+            },
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "ENVELOPE_EXPIRED",
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": "att-0058-2",
+            "broker_version": "0.0.0-draft3",
+            "code": "ENVELOPE_EXPIRED",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "open",
+            "format": "render-receipt/1",
+            "intent_id": "intent-0058-2",
+            "key_label": null,
+            "kind": "attempt",
+            "model": "flux-3.1-quality",
+            "output_slots": [
+              "intent-0058-2-image-1"
+            ],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": {
+              "generator": {
+                "name": "flux-3-1",
+                "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+              },
+              "medium": {
+                "name": "illustration",
+                "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+                "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+              }
+            },
+            "previous_sha256": "sha256:ad433a0efcb3012448b80c8848ffdc97786a70c691e437141667acb268440094",
+            "provider": null,
+            "request": {
+              "declared_sha256": "sha256:7b2e482cec77b7015a2d9defdf5e8ad9f9663b51c36a3ad02f0747b5a42cafad",
+              "launch_sha256": "sha256:0d4205407e6e35ec31be76f87a1978b548767822e54bb7dd1288023854bcdb59",
+              "sha256": "sha256:7b2e482cec77b7015a2d9defdf5e8ad9f9663b51c36a3ad02f0747b5a42cafad"
+            },
+            "sequence": 3,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "TLhVjtQPKovCsoAbviRwtYZ3HOEw7uqLy3LQXKg1oj32NV+HIKzLUq1ZQehIFPzTpJcrH8EyhBHsdiSr15YACA=="
+            },
+            "status": "refused",
+            "stop_detail": null,
+            "terms": null,
+            "time": "2026-12-15T00:00:00Z",
+            "units": {
+              "declared": 1,
+              "derived": 1,
+              "overrun": 0,
+              "reserved": 0,
+              "settled": 0,
+              "unit": "image"
+            },
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "ENVELOPE_EXPIRED",
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": "att-0058-3",
+            "broker_version": "0.0.0-draft3",
+            "code": "ENVELOPE_EXPIRED",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "open",
+            "format": "render-receipt/1",
+            "intent_id": "intent-0058-3",
+            "key_label": null,
+            "kind": "attempt",
+            "model": "flux-3.1-quality",
+            "output_slots": [
+              "intent-0058-3-image-1"
+            ],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": {
+              "generator": {
+                "name": "flux-3-1",
+                "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+              },
+              "medium": {
+                "name": "illustration",
+                "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+                "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+              }
+            },
+            "previous_sha256": "sha256:4ee437e98e6405ab615840949120b8c2d86801cecfd250f045f5faab40fe8e4b",
+            "provider": null,
+            "request": {
+              "declared_sha256": "sha256:4ef3cd1f3e2f10a9d68f3d3e7248b620eaca68f064d5b80658e9418211a5cb0c",
+              "launch_sha256": "sha256:38b21d8c37fe3f1a1f8c5158a42baf00c0893ba6bcce865aa7ff525273431c99",
+              "sha256": "sha256:4ef3cd1f3e2f10a9d68f3d3e7248b620eaca68f064d5b80658e9418211a5cb0c"
+            },
+            "sequence": 4,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "dmFQRokhIvMBp1NiK0GdXTLDWJW451D8gIdFuk3Zn9LEW8rzkxu32OAkxerV//H91EGyIEBJbI5z/KK/FuHkDA=="
+            },
+            "status": "refused",
+            "stop_detail": null,
+            "terms": null,
+            "time": "2026-12-15T00:00:00Z",
+            "units": {
+              "declared": 1,
+              "derived": 1,
+              "overrun": 0,
+              "reserved": 0,
+              "settled": 0,
+              "unit": "image"
+            },
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "ENVELOPE_EXPIRED",
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": "att-0058-4",
+            "broker_version": "0.0.0-draft3",
+            "code": "ENVELOPE_EXPIRED",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "open",
+            "format": "render-receipt/1",
+            "intent_id": "intent-0058-4",
+            "key_label": null,
+            "kind": "attempt",
+            "model": "flux-3.1-quality",
+            "output_slots": [
+              "intent-0058-4-image-1"
+            ],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": {
+              "generator": {
+                "name": "flux-3-1",
+                "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+              },
+              "medium": {
+                "name": "illustration",
+                "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+                "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+              }
+            },
+            "previous_sha256": "sha256:214b91e835d9b1379c15bda14fad2927c7a3441af3e4065a94804989bb5d8c05",
+            "provider": null,
+            "request": {
+              "declared_sha256": "sha256:6f8708e0645bf5f817d1e5dc19bdec09b6792788dfb25adb8af00e924cb2b47c",
+              "launch_sha256": "sha256:e22a4473dc76b2c444fb348266991cb289b97b822663f04f18008df76b591558",
+              "sha256": "sha256:6f8708e0645bf5f817d1e5dc19bdec09b6792788dfb25adb8af00e924cb2b47c"
+            },
+            "sequence": 5,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "NiDCsUakCl9oIyrWiElSn7Wo0fnsCcZ3u2xLBovC9/RjUGj5XLiA+RpPZEt0PouSfWmdUnkT52SEya4unPKvCQ=="
+            },
+            "status": "refused",
+            "stop_detail": null,
+            "terms": null,
+            "time": "2026-12-15T00:00:00Z",
+            "units": {
+              "declared": 1,
+              "derived": 1,
+              "overrun": 0,
+              "reserved": 0,
+              "settled": 0,
+              "unit": "image"
+            },
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "ENVELOPE_EXPIRED",
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": "att-0058-5",
+            "broker_version": "0.0.0-draft3",
+            "code": "ENVELOPE_EXPIRED",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "open",
+            "format": "render-receipt/1",
+            "intent_id": "intent-0058-5",
+            "key_label": null,
+            "kind": "attempt",
+            "model": "flux-3.1-quality",
+            "output_slots": [
+              "intent-0058-5-image-1"
+            ],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": {
+              "generator": {
+                "name": "flux-3-1",
+                "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+              },
+              "medium": {
+                "name": "illustration",
+                "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+                "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+              }
+            },
+            "previous_sha256": "sha256:e19e776ee548867b3facd39e534c98fb62fe777dd3ebefc23d989097033fc6dd",
+            "provider": null,
+            "request": {
+              "declared_sha256": "sha256:2752609c2b54d0805d5ba6fac9f65ef23f1821b7060adb0e93d2c3b7eaed4f5a",
+              "launch_sha256": "sha256:9bfafe476943dff384cc54d580f18355d2af83903f2483cdfef428c9d3dcdbad",
+              "sha256": "sha256:2752609c2b54d0805d5ba6fac9f65ef23f1821b7060adb0e93d2c3b7eaed4f5a"
+            },
+            "sequence": 6,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "aXCF8/E7Nk26tryybshrMv31lJsuWH7kKVL+/qHEuXzCcomGeNEu3WZHgSe5ekkEtoLlHzcI+3xdGIxvmFjPAA=="
+            },
+            "status": "refused",
+            "stop_detail": null,
+            "terms": null,
+            "time": "2026-12-15T00:00:00Z",
+            "units": {
+              "declared": 1,
+              "derived": 1,
+              "overrun": 0,
+              "reserved": 0,
+              "settled": 0,
+              "unit": "image"
+            },
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "ENVELOPE_EXPIRED",
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": "att-0058-6",
+            "broker_version": "0.0.0-draft3",
+            "code": "ENVELOPE_EXPIRED",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "open",
+            "format": "render-receipt/1",
+            "intent_id": "intent-0058-6",
+            "key_label": null,
+            "kind": "attempt",
+            "model": "flux-3.1-quality",
+            "output_slots": [
+              "intent-0058-6-image-1"
+            ],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": {
+              "generator": {
+                "name": "flux-3-1",
+                "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+              },
+              "medium": {
+                "name": "illustration",
+                "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+                "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+              }
+            },
+            "previous_sha256": "sha256:b463a5a0e42c6a076012f5f9134ba498199df34b4766954beb6ab373611a4b32",
+            "provider": null,
+            "request": {
+              "declared_sha256": "sha256:bf200c022d8b1d3aa4019de5e494fb741983a6732f26b3bbcc768cdf60ec4267",
+              "launch_sha256": "sha256:934e06b046dc7bb0cdbf69cfc1d1df9e8b17ec6783386e068d79ebd826c549e8",
+              "sha256": "sha256:bf200c022d8b1d3aa4019de5e494fb741983a6732f26b3bbcc768cdf60ec4267"
+            },
+            "sequence": 7,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "SuP9alWQVbZc6GkVzi0z0KLEFpDtuk62/sNR5asLVr81YvgUB8WjnqvcaeBUXSFKxKG+Ip4SUGI3hAYbanGYDQ=="
+            },
+            "status": "refused",
+            "stop_detail": null,
+            "terms": null,
+            "time": "2026-12-15T00:00:00Z",
+            "units": {
+              "declared": 1,
+              "derived": 1,
+              "overrun": 0,
+              "reserved": 0,
+              "settled": 0,
+              "unit": "image"
+            },
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "ENVELOPE_EXPIRED",
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": "att-0058-7",
+            "broker_version": "0.0.0-draft3",
+            "code": "ENVELOPE_EXPIRED",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "open",
+            "format": "render-receipt/1",
+            "intent_id": "intent-0058-7",
+            "key_label": null,
+            "kind": "attempt",
+            "model": "flux-3.1-quality",
+            "output_slots": [
+              "intent-0058-7-image-1"
+            ],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": {
+              "generator": {
+                "name": "flux-3-1",
+                "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+              },
+              "medium": {
+                "name": "illustration",
+                "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+                "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+              }
+            },
+            "previous_sha256": "sha256:fa238d7ac6f9903622847ce18a577082f0b7adb4e65ed758cf3e93bf994711a6",
+            "provider": null,
+            "request": {
+              "declared_sha256": "sha256:93cf5b25967b5aaa7885a022b093b244dc1e480a3ae862efccb630e4a0ea72cb",
+              "launch_sha256": "sha256:ea3035f88e97255f747364b8c8449b8ffb7c29c7e2f96e55701a7f0b0de4b81d",
+              "sha256": "sha256:93cf5b25967b5aaa7885a022b093b244dc1e480a3ae862efccb630e4a0ea72cb"
+            },
+            "sequence": 8,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "7euOVKwMRdbCji/TNWuqurCZF51Cv692Q0UjAeoSKRrdRCr4wMB2ItB0WBmeM/f9nevU2v68cic0Y6gYgdXSDQ=="
+            },
+            "status": "refused",
+            "stop_detail": null,
+            "terms": null,
+            "time": "2026-12-15T00:00:00Z",
+            "units": {
+              "declared": 1,
+              "derived": 1,
+              "overrun": 0,
+              "reserved": 0,
+              "settled": 0,
+              "unit": "image"
+            },
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "ENVELOPE_EXPIRED",
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": "att-0058-8",
+            "broker_version": "0.0.0-draft3",
+            "code": "ENVELOPE_EXPIRED",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "open",
+            "format": "render-receipt/1",
+            "intent_id": "intent-0058-8",
+            "key_label": null,
+            "kind": "attempt",
+            "model": "flux-3.1-quality",
+            "output_slots": [
+              "intent-0058-8-image-1"
+            ],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": {
+              "generator": {
+                "name": "flux-3-1",
+                "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+              },
+              "medium": {
+                "name": "illustration",
+                "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+                "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+              }
+            },
+            "previous_sha256": "sha256:9262f815f684bd50644315715e4d3f25ff225cb98a3b09d0622e2377fffd7574",
+            "provider": null,
+            "request": {
+              "declared_sha256": "sha256:28b5b8363ecf4c18d237b4b19b690db7d7ed1e49bbdfc4f54105a86673116924",
+              "launch_sha256": "sha256:0ef2ca680d936a83b5929e00add69ca67656c913afe65b7d61d6fcb62f0c0ce8",
+              "sha256": "sha256:28b5b8363ecf4c18d237b4b19b690db7d7ed1e49bbdfc4f54105a86673116924"
+            },
+            "sequence": 9,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "wsDo8QXfnU9LQP4F7UnpbThShKEJ+Gc+hCSqZm6I7RAr2FblxCpKCu2INfmKBopne5UvpTCIRyK8CKBxUb/HAg=="
+            },
+            "status": "refused",
+            "stop_detail": null,
+            "terms": null,
+            "time": "2026-12-15T00:00:00Z",
+            "units": {
+              "declared": 1,
+              "derived": 1,
+              "overrun": 0,
+              "reserved": 0,
+              "settled": 0,
+              "unit": "image"
+            },
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "ENVELOPE_EXPIRED",
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": "att-0058-9",
+            "broker_version": "0.0.0-draft3",
+            "code": "ENVELOPE_EXPIRED",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "open",
+            "format": "render-receipt/1",
+            "intent_id": "intent-0058-9",
+            "key_label": null,
+            "kind": "attempt",
+            "model": "flux-3.1-quality",
+            "output_slots": [
+              "intent-0058-9-image-1"
+            ],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": {
+              "generator": {
+                "name": "flux-3-1",
+                "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+              },
+              "medium": {
+                "name": "illustration",
+                "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+                "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+              }
+            },
+            "previous_sha256": "sha256:e6f15cafe3b9d35c5e7285cb9c81d52334610eb1dc6283c35bbdbcc231ee0db0",
+            "provider": null,
+            "request": {
+              "declared_sha256": "sha256:227fdad3f2505f2f99039880c885e0d3085cc904e7998ce259669af358bd2c46",
+              "launch_sha256": "sha256:6caa5bc56c015ae3efebbc15578e09f9ce93530aaa6cb7c6dd3365a4e8c11ef0",
+              "sha256": "sha256:227fdad3f2505f2f99039880c885e0d3085cc904e7998ce259669af358bd2c46"
+            },
+            "sequence": 10,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "3ffzKjZneUEt66ea+kuh3ngC/cSej2zVQA70ncx2RaGpmFjENNUdHrc6h2Bc6JHOgUMKHl4cl97CT1fhyC8ECw=="
+            },
+            "status": "refused",
+            "stop_detail": null,
+            "terms": null,
+            "time": "2026-12-15T00:00:00Z",
+            "units": {
+              "declared": 1,
+              "derived": 1,
+              "overrun": 0,
+              "reserved": 0,
+              "settled": 0,
+              "unit": "image"
+            },
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "error",
+        "code": "RATE_LIMITED",
+        "envelope_state": null,
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "BOUND_REFERENCES",
+        "envelope_state": "stopped",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": "att-0058-x",
+            "broker_version": "0.0.0-draft3",
+            "code": "BOUND_REFERENCES",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "stopped",
+            "format": "render-receipt/1",
+            "intent_id": "intent-0058-x",
+            "key_label": null,
+            "kind": "attempt",
+            "model": "flux-3.1-quality",
+            "output_slots": [
+              "intent-0058-x-image-1"
+            ],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": {
+              "generator": {
+                "name": "flux-3-1",
+                "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+              },
+              "medium": {
+                "name": "illustration",
+                "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+                "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+              }
+            },
+            "previous_sha256": "sha256:fcfa089e5f250155be560eb7b9b1bd653c185f391f5c9bca24375eb952df7099",
+            "provider": null,
+            "request": {
+              "declared_sha256": "sha256:aa1c9024f004accad57efa01dd0d3aa46b5bba7ab0d57b9bc061d713248ad727",
+              "launch_sha256": "sha256:49c86b5e47da937da602c266b2d838217d7f3821158ad17c660399c9f7e24542",
+              "sha256": "sha256:aa1c9024f004accad57efa01dd0d3aa46b5bba7ab0d57b9bc061d713248ad727"
+            },
+            "sequence": 11,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "957ypcPajT0LVUSc2nrkpAvKFsElFMhAhMcjnAgz+HNkcYyt72blA8j3RSPKHInDUT440NtvlzMUlZUP5f/GAg=="
+            },
+            "status": "refused",
+            "stop_detail": null,
+            "terms": null,
+            "time": "2026-12-15T00:00:00Z",
+            "units": {
+              "declared": 1,
+              "derived": null,
+              "overrun": 0,
+              "reserved": 0,
+              "settled": 0,
+              "unit": "image"
+            },
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "stored",
+        "code": "ATTEMPT_REPLAY",
+        "envelope_state": "stopped",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": [
+          1
+        ]
+      }
+    ]
+  },
+  "inputs": {
+    "broker": {
+      "installed_packs": {
+        "flux-3-1": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326",
+        "flux-3-1-bp": "sha256:be23cce1c3966d8a8a7a12b0b37108913a9a8f7f5ff088fde24d121089433100",
+        "flux-3-1-empty": "sha256:09919586b20e31a855d29a8ec32c0d0ff10429fc873f0d9e35d838b6c7c7f69c",
+        "flux-3-1-huge": "sha256:979fc6db13ef6b9bc3115ba2cab652d511c44dace71c379cd9b1ab095190aab0",
+        "flux-3-1-mp": "sha256:76561af3626100af88bd96759aa7a6b739a1bc5e04b7c561710176e09c1ce2ee",
+        "flux-3-1-next": "sha256:a5a0c59ba8ed4572040bf98e018254b0505fd43cb7a79c0134d4c8da27a4efa0",
+        "flux-3-1-ns": "sha256:d053be853a11f5521720331390cca625212babff2f65fecf7b05b1bb4fb8951f",
+        "flux-3-1-rp": "sha256:fc7ce6d1995693a4215d011f1332774c970bd3a6776f7b32c4a4357f5c52dc4d",
+        "flux-3-1-unref": "sha256:ef2bcd6a2f471d5721df615ef6191ebe16dd50864142e48918cdc1ff85c68a21"
+      },
+      "key_entries": {
+        "flux-autotopup-test": {
+          "auto_top_up": true,
+          "kind": "api-key",
+          "prepaid": true,
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        },
+        "flux-prepaid-test": {
+          "auto_top_up": false,
+          "kind": "api-key",
+          "prepaid": true,
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        },
+        "flux-subscription-test": {
+          "auto_top_up": false,
+          "kind": "subscription",
+          "prepaid": false,
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        }
+      },
+      "limits": {
+        "decision_burst": 10,
+        "decisions_per_minute": 60,
+        "evidence_bytes_per_envelope": 1048576,
+        "future_skew_seconds": 60,
+        "history_page": 100,
+        "launch_freshness_seconds": 300,
+        "max_envelope_lifetime_seconds": 604800,
+        "max_receipts_per_envelope": 4096,
+        "output_bytes_per_envelope": 268435456,
+        "receipt_reserve": 64,
+        "trial_max_calls": 4,
+        "trial_max_units": 4
+      },
+      "owner_pin": {
+        "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+        "principal": "owner@test.invalid"
+      },
+      "version": "0.0.0-draft3"
+    },
+    "events": [
+      {
+        "kind": "qualify",
+        "now": "2026-12-09T08:30:00Z",
+        "record": {
+          "evidence": [
+            {
+              "dated": "2026-12-08",
+              "kind": "trial-receipt",
+              "reference": "FIXTURE owner-capped prepaid trial 1",
+              "sha256": "sha256:f3c8da2aeaf47cd8d67961ae4def1c4e3fb76ae488a448d11d3aaa0aaf045395"
+            }
+          ],
+          "facts": [
+            "model-id",
+            "request-schema",
+            "billing-rule",
+            "references-billing",
+            "tiers",
+            "response-mapping",
+            "zero-charge-outcomes",
+            "recovery-non-billable",
+            "origins"
+          ],
+          "format": "render-qualify/1",
+          "issued_at": "2026-12-08T08:00:00Z",
+          "model": "flux-3.1-quality",
+          "origins": {
+            "download": [
+              "download-1.test.invalid",
+              "download-2.test.invalid"
+            ],
+            "poll": [
+              "api-eu.test.invalid",
+              "api.bfl.ai"
+            ],
+            "submit": [
+              "api-eu.test.invalid",
+              "api.bfl.ai"
+            ]
+          },
+          "pack": {
+            "name": "flux-3-1",
+            "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "signature": {
+            "alg": "sshsig",
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "namespace": "render-qualify",
+            "principal": "owner@test.invalid",
+            "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgLAPzJ8e8fRRaEz79xOm4++fQfU\npmZsxUq3Q3plXABPYAAAAOcmVuZGVyLXF1YWxpZnkAAAAAAAAABnNoYTUxMgAAAFMAAAAL\nc3NoLWVkMjU1MTkAAABANJyOoQ+obVo7Ua3boJXNBf/BHovJYYTGUZjOoEnbuPeHAsKUzO\niDEyqiYNnoxtfeqwTJfXNGjYEx50EpwbalBw==\n-----END SSH SIGNATURE-----\n"
+          },
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        }
+      },
+      {
+        "kind": "register",
+        "now": "2026-12-09T09:00:00Z",
+        "record": {
+          "bounds": {
+            "max_images_per_call": 4,
+            "max_mp_tier": 2,
+            "max_reference_images": 4,
+            "output_formats": [
+              "jpeg",
+              "png"
+            ]
+          },
+          "broker_key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+          "caps": {
+            "aggregate_units": 8,
+            "max_calls": 10,
+            "per_call_units": 4
+          },
+          "ceiling": {
+            "kind": "prepaid-balance"
+          },
+          "credential": {
+            "kind": "api-key",
+            "label": "flux-prepaid-test",
+            "prepaid": {
+              "auto_top_up": false,
+              "declared": true,
+              "source": "owner-declared"
+            }
+          },
+          "estimate": {
+            "as_of": "2026-12-08",
+            "currency": "USD",
+            "estimate_only": true,
+            "per_unit": "0.030"
+          },
+          "expires_at": "2026-12-15T00:00:00Z",
+          "format": "render-envelope/1",
+          "gate_key": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "public": "xk1WGrUDbHQMqGmZJ86DIjV9YJe5wGYJRJiSS//LCBQ="
+          },
+          "generator": {
+            "model": "flux-3.1-quality",
+            "operation": "submit-poll-fetch/1",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "hosts": {
+            "download": [
+              "download-1.test.invalid"
+            ],
+            "poll": [
+              "api.bfl.ai"
+            ],
+            "submit": [
+              "api.bfl.ai"
+            ]
+          },
+          "id": "renv-test-0001",
+          "issued_at": "2026-12-08T09:00:00Z",
+          "not_before": "2026-12-08T00:00:00Z",
+          "predecessor": null,
+          "purpose": "ordinary",
+          "signature": {
+            "alg": "sshsig",
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "namespace": "render-envelope",
+            "principal": "owner@test.invalid",
+            "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgLAPzJ8e8fRRaEz79xOm4++fQfU\npmZsxUq3Q3plXABPYAAAAPcmVuZGVyLWVudmVsb3BlAAAAAAAAAAZzaGE1MTIAAABTAAAA\nC3NzaC1lZDI1NTE5AAAAQFXSX5yr1FwksygJLIM2N5qxjTfgXyoL3XPKYiJZp3M9L5Q66z\nJpBx+l2YHetBK03RPD7mw0PKWkVmonrSLrXAE=\n-----END SSH SIGNATURE-----\n"
+          },
+          "unit": "image",
+          "work_item": "work-item-0001"
+        }
+      },
+      {
+        "kind": "launch",
+        "now": "2026-12-15T00:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0058-0",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0058-0",
+          "issued_at": "2026-12-15T00:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0058-0-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 580,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:f43fcb40d19b714a1152188fc6e8e37e9f7253ec58dfe5559773c708349d61c4"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "6E0Zkt55mZtF6yyKxaVOijuF70hzGHd2dGgYOhBKXm2g7V+FOOCVAKpejPCMhpJZV5cA3vKXmKWnRTBK2WkNCQ=="
+          }
+        }
+      },
+      {
+        "kind": "launch",
+        "now": "2026-12-15T00:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0058-1",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0058-1",
+          "issued_at": "2026-12-15T00:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0058-1-image-1"
+            }
+          ],
+          "prior_receipt": {
+            "sequence": 1,
+            "sha256": "sha256:36dc228e8c52b443b079f5ec4e55f58062ef689512c89daa6803812d59b2ddb3"
+          },
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 581,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:d5ef89a76d96a83306b25d624f8a696fccf2c57b16fc0c4dd0396abf632d0add"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "l6zhUwqv0TUF9U0UZtDC3O+LAS4ocHnyMRLl9mVQYnLPqlU5YfjWh4dU1cQEMejNssciGPbC3zKAQQeP9mxiAw=="
+          }
+        }
+      },
+      {
+        "kind": "launch",
+        "now": "2026-12-15T00:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0058-2",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0058-2",
+          "issued_at": "2026-12-15T00:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0058-2-image-1"
+            }
+          ],
+          "prior_receipt": {
+            "sequence": 2,
+            "sha256": "sha256:ad433a0efcb3012448b80c8848ffdc97786a70c691e437141667acb268440094"
+          },
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 582,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:7b2e482cec77b7015a2d9defdf5e8ad9f9663b51c36a3ad02f0747b5a42cafad"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "6BQi3h9vwG5UxXgBvUbDLD3xxl+RWPMeiJfl3FAIKuoduaSe+uB5lbNFFi/FgEO54KHscgHXKN9U38FupkezBQ=="
+          }
+        }
+      },
+      {
+        "kind": "launch",
+        "now": "2026-12-15T00:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0058-3",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0058-3",
+          "issued_at": "2026-12-15T00:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0058-3-image-1"
+            }
+          ],
+          "prior_receipt": {
+            "sequence": 3,
+            "sha256": "sha256:4ee437e98e6405ab615840949120b8c2d86801cecfd250f045f5faab40fe8e4b"
+          },
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 583,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:4ef3cd1f3e2f10a9d68f3d3e7248b620eaca68f064d5b80658e9418211a5cb0c"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "UN1/cmz4HU3XbpEGsYF1J0RgOL9TzAejsaVHwapTEyYwU7QaBUEgxymK0I4PcdJEeHRitHprrrpr+FP9grewDA=="
+          }
+        }
+      },
+      {
+        "kind": "launch",
+        "now": "2026-12-15T00:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0058-4",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0058-4",
+          "issued_at": "2026-12-15T00:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0058-4-image-1"
+            }
+          ],
+          "prior_receipt": {
+            "sequence": 4,
+            "sha256": "sha256:214b91e835d9b1379c15bda14fad2927c7a3441af3e4065a94804989bb5d8c05"
+          },
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 584,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:6f8708e0645bf5f817d1e5dc19bdec09b6792788dfb25adb8af00e924cb2b47c"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "rk/snuRBrkm6Mif+FQg9xasS2hgk+wM20GgU1nE2RZblVnxf7gVu5mqRYNvPzUmo7MrZVSXf2RHi01Av+R1MBA=="
+          }
+        }
+      },
+      {
+        "kind": "launch",
+        "now": "2026-12-15T00:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0058-5",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0058-5",
+          "issued_at": "2026-12-15T00:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0058-5-image-1"
+            }
+          ],
+          "prior_receipt": {
+            "sequence": 5,
+            "sha256": "sha256:e19e776ee548867b3facd39e534c98fb62fe777dd3ebefc23d989097033fc6dd"
+          },
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 585,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:2752609c2b54d0805d5ba6fac9f65ef23f1821b7060adb0e93d2c3b7eaed4f5a"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "PzLnAMW/h2Tu2Ru2FmTiNfN/3Bk2kUXpGmyL++PlbLaBD+KYNnEkmd6gvR2LMd6Br1ZAKoC8J5Gsa7I+y0XkBA=="
+          }
+        }
+      },
+      {
+        "kind": "launch",
+        "now": "2026-12-15T00:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0058-6",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0058-6",
+          "issued_at": "2026-12-15T00:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0058-6-image-1"
+            }
+          ],
+          "prior_receipt": {
+            "sequence": 6,
+            "sha256": "sha256:b463a5a0e42c6a076012f5f9134ba498199df34b4766954beb6ab373611a4b32"
+          },
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 586,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:bf200c022d8b1d3aa4019de5e494fb741983a6732f26b3bbcc768cdf60ec4267"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "HXrs2CcBjOMMeRBIN/gXIp9g2FogpFLyUiR0uJK1HPsj5DtfwQiL+/JzeCpAlrnANaCtwW4fbepZZ/bJcbDiAw=="
+          }
+        }
+      },
+      {
+        "kind": "launch",
+        "now": "2026-12-15T00:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0058-7",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0058-7",
+          "issued_at": "2026-12-15T00:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0058-7-image-1"
+            }
+          ],
+          "prior_receipt": {
+            "sequence": 7,
+            "sha256": "sha256:fa238d7ac6f9903622847ce18a577082f0b7adb4e65ed758cf3e93bf994711a6"
+          },
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 587,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:93cf5b25967b5aaa7885a022b093b244dc1e480a3ae862efccb630e4a0ea72cb"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "ubaZ0thwJWWRInyG0SmwqN/JgEZkvML5zjuPz7wKuYHKGUu5nncjTbu4LOQnkNScnlUOpZq2yxvvS6ZmivzyDg=="
+          }
+        }
+      },
+      {
+        "kind": "launch",
+        "now": "2026-12-15T00:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0058-8",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0058-8",
+          "issued_at": "2026-12-15T00:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0058-8-image-1"
+            }
+          ],
+          "prior_receipt": {
+            "sequence": 8,
+            "sha256": "sha256:9262f815f684bd50644315715e4d3f25ff225cb98a3b09d0622e2377fffd7574"
+          },
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 588,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:28b5b8363ecf4c18d237b4b19b690db7d7ed1e49bbdfc4f54105a86673116924"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "eX5+GanZqYhxjnaraMYNKJuQvaDYFmjRFL2/AGEhPtlVE/eL+0O5WKwmu6Rs0754Jz2CzqvLgxTOfHbaL1HQAQ=="
+          }
+        }
+      },
+      {
+        "kind": "launch",
+        "now": "2026-12-15T00:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0058-9",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0058-9",
+          "issued_at": "2026-12-15T00:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0058-9-image-1"
+            }
+          ],
+          "prior_receipt": {
+            "sequence": 9,
+            "sha256": "sha256:e6f15cafe3b9d35c5e7285cb9c81d52334610eb1dc6283c35bbdbcc231ee0db0"
+          },
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 589,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:227fdad3f2505f2f99039880c885e0d3085cc904e7998ce259669af358bd2c46"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "M7unZbqJhmgqV7KhWwt/gADkpw229GBE/+LoNv44YmhEM0iAWFlLcz8r2ZRanpxGDxv33axaRTv36s0qDxH1CQ=="
+          }
+        }
+      },
+      {
+        "kind": "launch",
+        "now": "2026-12-15T00:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0058-10",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0058-10",
+          "issued_at": "2026-12-15T00:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0058-10-image-1"
+            }
+          ],
+          "prior_receipt": {
+            "sequence": 10,
+            "sha256": "sha256:fcfa089e5f250155be560eb7b9b1bd653c185f391f5c9bca24375eb952df7099"
+          },
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 590,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:527ab2a8e2a98380fbae82f1c724369b703627a5f6d5731318a7fff8be159071"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "TXm7o68hi9O9Kfg3izeTW4BhLBpNzoxYEXhswBIpi7+r6yClUBDnaHHHIZB+ZE96P4+4ESAzyMxJPdoYAT9EBw=="
+          }
+        }
+      },
+      {
+        "kind": "launch",
+        "now": "2026-12-15T00:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0058-x",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0058-x",
+          "issued_at": "2026-12-15T00:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0058-x-image-1"
+            }
+          ],
+          "prior_receipt": {
+            "sequence": 10,
+            "sha256": "sha256:fcfa089e5f250155be560eb7b9b1bd653c185f391f5c9bca24375eb952df7099"
+          },
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                },
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0y",
+                  "media_type": "image/png",
+                  "sha256": "sha256:8113338a78d0cdb6f744011fcac2aa52c53a7da0ebece1f52310168619dfa6ea"
+                },
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0z",
+                  "media_type": "image/png",
+                  "sha256": "sha256:24f2c768f7566c1659feed4a701d3aa48f890fb0efdd4eaca9ab1e9c15c33340"
+                },
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi00",
+                  "media_type": "image/png",
+                  "sha256": "sha256:212b97bfa777314095006dfdfe098c7268b9a0ff48e58dc3cb861373c7b2bd06"
+                },
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi01",
+                  "media_type": "image/png",
+                  "sha256": "sha256:2bd40cea94fa38e65cf72c1ffaeb5a91557809500b1964accdf4a5a39f9e4459"
+                }
+              ],
+              "seed": 7,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:aa1c9024f004accad57efa01dd0d3aa46b5bba7ab0d57b9bc061d713248ad727"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "km0DGrjId9GyfL05EaY6Ou2vPYy/nJXB6LTxlHGBJxe9lGXI8uPGxVJn1b7OE6oWVWk1qZOhQ2sP7xzzQda4Dw=="
+          }
+        }
+      },
+      {
+        "kind": "launch",
+        "now": "2026-12-15T00:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0058-0",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0058-0",
+          "issued_at": "2026-12-15T00:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0058-0-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 580,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:f43fcb40d19b714a1152188fc6e8e37e9f7253ec58dfe5559773c708349d61c4"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "6E0Zkt55mZtF6yyKxaVOijuF70hzGHd2dGgYOhBKXm2g7V+FOOCVAKpejPCMhpJZV5cA3vKXmKWnRTBK2WkNCQ=="
+          }
+        }
+      }
+    ],
+    "pack_dirs": [
+      "pack-bad-param",
+      "pack-empty-domain",
+      "pack-fixture",
+      "pack-huge-domain",
+      "pack-missing-param",
+      "pack-numeric-states",
+      "pack-ready-pending",
+      "pack-unlisted-reference",
+      "pack-unsupported"
+    ]
+  },
+  "side": "broker",
+  "title": "11 conforming decisions in one second: 10 receipts, then RATE_LIMITED; a contradiction still stops; an exact replay is still answered.",
+  "vector": "render-broker-vector/16"
+}

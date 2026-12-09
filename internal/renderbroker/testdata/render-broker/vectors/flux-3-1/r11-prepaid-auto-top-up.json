@@ -1,0 +1,252 @@
+{
+  "case": "r11-prepaid-auto-top-up",
+  "expected": {
+    "answers": [
+      {
+        "ack": null,
+        "answer": "qualified",
+        "code": null,
+        "envelope_state": null,
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "error",
+        "code": "PREPAID_POLICY",
+        "envelope_state": null,
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      }
+    ]
+  },
+  "inputs": {
+    "broker": {
+      "installed_packs": {
+        "flux-3-1": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326",
+        "flux-3-1-bp": "sha256:be23cce1c3966d8a8a7a12b0b37108913a9a8f7f5ff088fde24d121089433100",
+        "flux-3-1-empty": "sha256:09919586b20e31a855d29a8ec32c0d0ff10429fc873f0d9e35d838b6c7c7f69c",
+        "flux-3-1-huge": "sha256:979fc6db13ef6b9bc3115ba2cab652d511c44dace71c379cd9b1ab095190aab0",
+        "flux-3-1-mp": "sha256:76561af3626100af88bd96759aa7a6b739a1bc5e04b7c561710176e09c1ce2ee",
+        "flux-3-1-next": "sha256:a5a0c59ba8ed4572040bf98e018254b0505fd43cb7a79c0134d4c8da27a4efa0",
+        "flux-3-1-ns": "sha256:d053be853a11f5521720331390cca625212babff2f65fecf7b05b1bb4fb8951f",
+        "flux-3-1-rp": "sha256:fc7ce6d1995693a4215d011f1332774c970bd3a6776f7b32c4a4357f5c52dc4d",
+        "flux-3-1-unref": "sha256:ef2bcd6a2f471d5721df615ef6191ebe16dd50864142e48918cdc1ff85c68a21"
+      },
+      "key_entries": {
+        "flux-autotopup-test": {
+          "auto_top_up": true,
+          "kind": "api-key",
+          "prepaid": true,
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        },
+        "flux-prepaid-test": {
+          "auto_top_up": false,
+          "kind": "api-key",
+          "prepaid": true,
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        },
+        "flux-subscription-test": {
+          "auto_top_up": false,
+          "kind": "subscription",
+          "prepaid": false,
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        }
+      },
+      "limits": {
+        "decision_burst": 10,
+        "decisions_per_minute": 60,
+        "evidence_bytes_per_envelope": 1048576,
+        "future_skew_seconds": 60,
+        "history_page": 100,
+        "launch_freshness_seconds": 300,
+        "max_envelope_lifetime_seconds": 604800,
+        "max_receipts_per_envelope": 4096,
+        "output_bytes_per_envelope": 268435456,
+        "receipt_reserve": 64,
+        "trial_max_calls": 4,
+        "trial_max_units": 4
+      },
+      "owner_pin": {
+        "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+        "principal": "owner@test.invalid"
+      },
+      "version": "0.0.0-draft3"
+    },
+    "events": [
+      {
+        "kind": "qualify",
+        "now": "2026-12-09T08:30:00Z",
+        "record": {
+          "evidence": [
+            {
+              "dated": "2026-12-08",
+              "kind": "trial-receipt",
+              "reference": "FIXTURE owner-capped prepaid trial 1",
+              "sha256": "sha256:f3c8da2aeaf47cd8d67961ae4def1c4e3fb76ae488a448d11d3aaa0aaf045395"
+            }
+          ],
+          "facts": [
+            "model-id",
+            "request-schema",
+            "billing-rule",
+            "references-billing",
+            "tiers",
+            "response-mapping",
+            "zero-charge-outcomes",
+            "recovery-non-billable",
+            "origins"
+          ],
+          "format": "render-qualify/1",
+          "issued_at": "2026-12-08T08:00:00Z",
+          "model": "flux-3.1-quality",
+          "origins": {
+            "download": [
+              "download-1.test.invalid",
+              "download-2.test.invalid"
+            ],
+            "poll": [
+              "api-eu.test.invalid",
+              "api.bfl.ai"
+            ],
+            "submit": [
+              "api-eu.test.invalid",
+              "api.bfl.ai"
+            ]
+          },
+          "pack": {
+            "name": "flux-3-1",
+            "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "signature": {
+            "alg": "sshsig",
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "namespace": "render-qualify",
+            "principal": "owner@test.invalid",
+            "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgLAPzJ8e8fRRaEz79xOm4++fQfU\npmZsxUq3Q3plXABPYAAAAOcmVuZGVyLXF1YWxpZnkAAAAAAAAABnNoYTUxMgAAAFMAAAAL\nc3NoLWVkMjU1MTkAAABANJyOoQ+obVo7Ua3boJXNBf/BHovJYYTGUZjOoEnbuPeHAsKUzO\niDEyqiYNnoxtfeqwTJfXNGjYEx50EpwbalBw==\n-----END SSH SIGNATURE-----\n"
+          },
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        }
+      },
+      {
+        "kind": "register",
+        "now": "2026-12-09T09:00:00Z",
+        "record": {
+          "bounds": {
+            "max_images_per_call": 4,
+            "max_mp_tier": 2,
+            "max_reference_images": 4,
+            "output_formats": [
+              "jpeg",
+              "png"
+            ]
+          },
+          "broker_key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+          "caps": {
+            "aggregate_units": 8,
+            "max_calls": 10,
+            "per_call_units": 4
+          },
+          "ceiling": {
+            "kind": "prepaid-balance"
+          },
+          "credential": {
+            "kind": "api-key",
+            "label": "flux-prepaid-test",
+            "prepaid": {
+              "auto_top_up": true,
+              "declared": true,
+              "source": "owner-declared"
+            }
+          },
+          "estimate": {
+            "as_of": "2026-12-08",
+            "currency": "USD",
+            "estimate_only": true,
+            "per_unit": "0.030"
+          },
+          "expires_at": "2026-12-15T00:00:00Z",
+          "format": "render-envelope/1",
+          "gate_key": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "public": "xk1WGrUDbHQMqGmZJ86DIjV9YJe5wGYJRJiSS//LCBQ="
+          },
+          "generator": {
+            "model": "flux-3.1-quality",
+            "operation": "submit-poll-fetch/1",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "hosts": {
+            "download": [
+              "download-1.test.invalid"
+            ],
+            "poll": [
+              "api.bfl.ai"
+            ],
+            "submit": [
+              "api.bfl.ai"
+            ]
+          },
+          "id": "renv-test-0001",
+          "issued_at": "2026-12-08T09:00:00Z",
+          "not_before": "2026-12-08T00:00:00Z",
+          "predecessor": null,
+          "purpose": "ordinary",
+          "signature": {
+            "alg": "sshsig",
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "namespace": "render-envelope",
+            "principal": "owner@test.invalid",
+            "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgLAPzJ8e8fRRaEz79xOm4++fQfU\npmZsxUq3Q3plXABPYAAAAPcmVuZGVyLWVudmVsb3BlAAAAAAAAAAZzaGE1MTIAAABTAAAA\nC3NzaC1lZDI1NTE5AAAAQKdXVDGm1iXJl+sPnzoRiIavZzdTLDw5F4jyeuyc2RzVMt1/dJ\nzJwDdmRhCAaPkftnvXa+XYEh+bk3dOqcbZDQs=\n-----END SSH SIGNATURE-----\n"
+          },
+          "unit": "image",
+          "work_item": "work-item-0001"
+        }
+      }
+    ],
+    "pack_dirs": [
+      "pack-bad-param",
+      "pack-empty-domain",
+      "pack-fixture",
+      "pack-huge-domain",
+      "pack-missing-param",
+      "pack-numeric-states",
+      "pack-ready-pending",
+      "pack-unlisted-reference",
+      "pack-unsupported"
+    ]
+  },
+  "side": "broker",
+  "title": "The owner's signed declaration says auto top-up is on.",
+  "vector": "render-broker-vector/16"
+}
