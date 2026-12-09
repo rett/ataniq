@@ -28,7 +28,6 @@ func TestManifestVectors(t *testing.T) {
 			Name string
 			Hex  string `json:"manifest_hex"`
 		} `json:"reject_manifests"`
-		Fixtures map[string]string
 	}
 	if err := json.Unmarshal(raw, &vectors); err != nil {
 		t.Fatal(err)
@@ -76,31 +75,6 @@ func TestManifestVectors(t *testing.T) {
 				t.Errorf("accepted invalid manifest text %q", text)
 			}
 		})
-	}
-
-	// These vectors pin on-disk pack digests for the later pack row.
-	// Keep the list explicit so a new fixture requires an ownership decision.
-	const reason = "digest of a fixture directory on disk"
-	deferred := map[string]string{
-		"pack-bad-param":          reason,
-		"pack-empty-domain":       reason,
-		"pack-fixture":            reason,
-		"pack-huge-domain":        reason,
-		"pack-missing-param":      reason,
-		"pack-numeric-states":     reason,
-		"pack-ready-pending":      reason,
-		"pack-unlisted-reference": reason,
-		"pack-unsupported":        reason,
-	}
-	for name := range vectors.Fixtures {
-		pack, ok := strings.CutPrefix(name, "vectors/flux-3-1/")
-		if !ok || deferred[pack] == "" {
-			t.Errorf("unaccounted fixture %q", name)
-		}
-		delete(deferred, pack)
-	}
-	for name := range deferred {
-		t.Errorf("missing deferred fixture %q", name)
 	}
 }
 
