@@ -765,7 +765,7 @@ func TestManagedBuildTarget(t *testing.T) {
 		row := instructionRow(t, "make managed-build")
 		requirePhrases(t, row, "`build/managed/`", "with no build tag", "No CI job uses it yet", "`./tests/ -run 'ManagedBuild|CanaryTag|OwnerChannelTag'`")
 		rules := agentInstructions(t)
-		requirePhrases(t, rules, "An agent never runs a file of `build/managed/`")
+		requirePhrases(t, rules, "An agent never runs a file of `build/managed/`. Managed commands run only on an AI host, installed by root.")
 		for line := range strings.Lines(rules) {
 			if strings.Contains(line, managedBuildTarget) {
 				forbidPhrases(t, line, canaryTag, ownerTag, managedBuildDevTag)

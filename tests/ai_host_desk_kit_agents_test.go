@@ -239,7 +239,9 @@ func deskKitAgentRule(t *testing.T) {
 	requirePhrases(t, row, "`--self-test` only, unprivileged", "Go tests", "run `--check` only where its arguments are refused",
 		"Owner by hand as root", "read-only check",
 		"--fixtures DIR", "--tree DIR", "AI host sitting S5 and again after the hardware-key sitting",
-		"`/etc/shadow` and runs `sshd -T` as root", "creates, changes and starts nothing",
+		"The read-only check reads `/etc/shadow` as root",
+		"Under `--check` the only program it runs beyond the listing tools is `sshd -T -C`, sshd's read-only test mode",
+		"creates, changes and starts nothing", "It runs no `systemctl`, `busctl`, `systemd-run`, `loginctl`, `sudo`, `su`, `runuser`, `ssh`, `ssh-keygen`, `sysctl` or `crontab` in any mode",
 		"`./tests/ -run DeskKit`", "(deploy/ai-host/desk/README.md)")
 	forbidPhrases(t, row, "ap14-level1", "svc-users")
 	separateInstructionLines(t, "desk-kit.sh", "ap14-level1", "svc-users.sh")

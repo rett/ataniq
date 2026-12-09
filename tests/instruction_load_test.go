@@ -96,14 +96,31 @@ func separateInstructionLines(t *testing.T, name string, others ...string) {
 }
 
 func TestAgentInstructionCheckCommand(t *testing.T) {
-	requirePhrases(t, agentInstructions(t), "arguments to `sh scripts/go-tool.sh test` after doctor",
-		"The Go test exceptions below apply to `./tests/` only, in the stated fixture, stub and refusal cases")
+	const header = "| Script or target | What an agent may run | Who runs every other mode, and where | Targeted check | Guide |"
+	_, permissions, found := strings.Cut(agentInstructions(t), "\n## Builds and host permissions\n")
+	if !found {
+		t.Fatal("missing Builds and host permissions section in AGENTS.md")
+	}
+	permissions, _, _ = strings.Cut(permissions, "\n## ")
+	preface, _, found := strings.Cut(permissions, "\n"+header+"\n| --- | --- | --- | --- | --- |\n")
+	if !found {
+		t.Fatalf("missing permissions table header %q in AGENTS.md", header)
+	}
+	requirePhrases(t, preface,
+		"\nRun scripts with `sh`, only in the agent modes listed. "+
+			"A lead exception applies only to its mode, user and host. "+
+			"Dev exceptions are for the scratch machine only, never on the authority host or the AI host.",
+		". Ordinary tests never launch services or namespaces. "+
+			"The Go test exceptions below apply to `./tests/` only, in the stated fixture, stub and refusal cases.\n",
+		"arguments to `sh scripts/go-tool.sh test` after doctor.",
+		"In a table command, type each `\\|` as a plain `|` for Go regexp alternation.")
 }
 
 func TestDevLaunchSeatKitAgentInstructions(t *testing.T) {
 	row := instructionRow(t, "qualification/devlaunch/seat-kit.sh")
 	requirePhrases(t, row, "`--dry` or `--self-test` only",
 		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host",
-		"The lead types the root steps for the daemon and seat units and the front",
+		"It runs none of the printed commands, installs no file, starts no unit and runs no executable of the managed path",
+		"The lead types the root steps, including those for the daemon and seat units and the front",
 		"the lead runs the root admin command and the owner makes the passkey on the phone")
 }

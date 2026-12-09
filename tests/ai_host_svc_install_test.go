@@ -2917,6 +2917,9 @@ func svcInstallAgentRule(t *testing.T) {
 	row := instructionRow(t, "deploy/ai-host/svc-users/install.sh")
 	requirePhrases(t, row, "`--dry` or `--self-test` only", "Go tests run `--run` only where refused",
 		"never starts, stops, enables or reloads a unit",
+		"It runs no `systemctl`, `busctl`, `systemd-run`, `loginctl`, `sudo`, `su`, `runuser` or `ssh` and no executable of the managed path in any mode",
+		"The kit checks that root owns the script and every input, prints the plan and its digest, and applies only with `--confirm` of that digest",
+		"It refuses production markers with dev names and dev hosts with release names",
 		"With the release names file, only the owner runs `--run` by hand as root at sitting S5 on an AI host",
 		"With the dev names file, the lead runs `--run` as root on the scratch machine only, never on the authority host or the AI host and never with the release names file, each run logged",
 		"Every other `--run` is the owner's", "`./tests/ -run AiHostSvcInstall`", "(deploy/ai-host/svc-users/INSTALL.md)")

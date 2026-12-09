@@ -1197,6 +1197,10 @@ func dlakDocSafeModes(t *testing.T) {
 	row := instructionRow(t, "qualification/devlaunch/agent-kit.sh")
 	requirePhrases(t, row, "`--dry` or `--self-test` only, never as root",
 		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host",
+		"The kit refuses a production marker of `internal/hostlayout` or missing dev folders or probe",
+		"The kit never runs as root and runs none of the printed steps",
+		"It installs no file, writes no unit file, starts no unit and runs no executable of the managed path",
+		"It never runs `git`, `runuser` or `install` itself",
 		"Every start needs the seat decision", "`./tests/ -run DevLaunchAgentKit`", "(qualification/devlaunch/README.md#the-agent-kit)")
 	forbidPhrases(t, row, strings.Fields("deploy.sh deploy-root.sh prepare.sh unitproof.sh install.sh canary-prepare.sh canary-run.sh canary-reset.sh qualify.sh ap14-level1.sh svc-users.sh desk-kit.sh scratch-seat")...)
 	requirePhrases(t, string(dlakRead(t, dlakReadme)), "stand-in that `make canary-build` builds")
@@ -1207,7 +1211,7 @@ func dlakDocWho(t *testing.T) {
 	const outside = "outside those printed steps no agent runs the prepare mode on a host"
 	row := instructionRow(t, "qualification/devlaunch/agent-kit.sh")
 	requirePhrases(t, row, "The lead types the printed root steps on scratch, each logged",
-		"On every other host only the owner types them by hand as root", "`ataniq-probe --managed-prepare` as the workload user",
+		"On every other host only the owner types them by hand as root", "The printed steps run `ataniq-probe --managed-prepare` as the workload user",
 		"Outside those printed steps no agent runs the prepare mode on a host")
 	forbidPhrases(t, strings.ToLower(row), "never by an agent")
 	readme := string(dlakRead(t, dlakReadme))
