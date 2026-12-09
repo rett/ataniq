@@ -93,6 +93,10 @@ func TestAgentKitGolden(t *testing.T) {
 			return managedprovision.SkillPack{Name: pack.Name, SHA256: digest, Files: 1}, manifest
 		}
 		pack, manifest := digests(skill)
+		const standinDigest = "0a64f59e5e0ea89368d78ec444454a87db14a1ee34da0423eb9ff3fabd3a0917"
+		if pack.SHA256 != standinDigest {
+			t.Errorf("stand-in pack digest = %s, want %s", pack.SHA256, standinDigest)
+		}
 		if pack != pins.Packs[0] || !bytes.Equal(manifest, raw) {
 			t.Fatalf("Go computed pack %+v and manifest %s, kit rendered %+v and %s", pack, manifest, pins.Packs[0], raw)
 		}
