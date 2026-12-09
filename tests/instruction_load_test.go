@@ -47,26 +47,36 @@ func requireInstructionImport(t *testing.T, entry string) {
 // GFM table cells escape pipes even inside code spans.
 func instructionRow(t *testing.T, subject string) string {
 	t.Helper()
+	rules := agentInstructions(t)
+	table, err := permissionTable(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
 	prefix := "| `" + subject + "` | "
-	var row string
-	for line := range strings.Lines(agentInstructions(t)) {
-		if strings.HasSuffix(subject, ".sh") && strings.Contains(line, subject) && !strings.HasPrefix(line, prefix) {
-			t.Fatalf("%s appears outside its own AGENTS.md row: %s", subject, line)
+	if strings.HasSuffix(subject, ".sh") {
+		if err := checkSingleInstructionMention(rules, subject); err != nil {
+			t.Fatal(err)
 		}
+	} else if strings.Count("\n"+rules, "\n"+prefix) > 1 {
+		t.Fatalf("duplicate AGENTS.md row for %s", subject)
+	}
+	for line := range strings.Lines(table) {
 		if strings.HasPrefix(line, prefix) {
-			if row != "" {
-				t.Fatalf("duplicate AGENTS.md row for %s", subject)
-			}
 			if strings.HasSuffix(subject, ".sh") && !strings.HasPrefix(strings.TrimPrefix(line, prefix), "`--") {
 				t.Fatalf("the agent modes must follow %s in the second column", subject)
 			}
-			row = strings.TrimSpace(line)
+			return strings.TrimSpace(line)
 		}
 	}
-	if row == "" {
-		t.Fatalf("missing AGENTS.md row for %s", subject)
+	t.Fatalf("missing permissions table row for %s", subject)
+	return ""
+}
+
+func checkSingleInstructionMention(rules, path string) error {
+	if n := strings.Count(rules, path); n != 1 {
+		return fmt.Errorf("AGENTS.md mentions %s %d times, want once in its permission row", path, n)
 	}
-	return row
+	return nil
 }
 
 // Each script's second cell opens with its complete mode declaration.
@@ -129,25 +139,64 @@ func separateInstructionLines(t *testing.T, name string, others ...string) {
 	}
 }
 
-func TestAgentInstructionCheckCommand(t *testing.T) {
+// A kit's row inherits its actors and test exceptions from this table alone.
+func permissionTable(rules string) (string, error) {
 	const header = "| Script or target | What an agent may run | Who runs every other mode, and where | Targeted check | Guide |"
-	_, permissions, found := strings.Cut(agentInstructions(t), "\n## Builds and host permissions\n")
+	_, permissions, found := strings.Cut(rules, "\n## Builds and host permissions\n")
 	if !found {
-		t.Fatal("missing Builds and host permissions section in AGENTS.md")
+		return "", fmt.Errorf("missing Builds and host permissions section in AGENTS.md")
 	}
 	permissions, _, _ = strings.Cut(permissions, "\n## ")
-	preface, _, found := strings.Cut(permissions, "\n"+header+"\n| --- | --- | --- | --- | --- |\n")
+	preface, body, found := strings.Cut(permissions, "\n"+header+"\n| --- | --- | --- | --- | --- |\n")
 	if !found {
-		t.Fatalf("missing permissions table header %q in AGENTS.md", header)
+		return "", fmt.Errorf("missing permissions table header %q in AGENTS.md", header)
 	}
-	requirePhrases(t, preface,
-		"\nRun scripts with `sh`, only in the agent modes listed. "+
-			"A lead exception applies only to its mode, user and host. "+
+	for _, phrase := range []string{
+		"\nRun scripts with `sh`, only in the agent modes listed. " +
+			"A lead exception applies only to its mode, user and host. " +
 			"Dev exceptions are for the scratch machine only, never on the authority host or the AI host.",
-		". Ordinary tests never launch services or namespaces. "+
+		". Ordinary tests never launch services or namespaces. " +
+			"Ordinary tests never launch the real pasta, bubblewrap or systemd executables. " +
 			"The Go test exceptions below apply to `./tests/` only, in the stated fixture, stub and refusal cases.\n",
 		"arguments to `sh scripts/go-tool.sh test` after doctor.",
-		"In a table command, type each `\\|` as a plain `|` for Go regexp alternation.")
+		"In a table command, type each `\\|` as a plain `|` for Go regexp alternation.",
+	} {
+		if !strings.Contains(preface, phrase) {
+			return "", fmt.Errorf("missing %q in permissions table preface", phrase)
+		}
+	}
+	end := 0
+	for line := range strings.Lines(body) {
+		if !strings.HasPrefix(line, "| ") {
+			break
+		}
+		end += len(line)
+	}
+	if end == 0 {
+		return "", fmt.Errorf("permissions table has no rows after its separator")
+	}
+	return body[:end], nil
+}
+
+func TestAgentInstructionCheckCommand(t *testing.T) {
+	if _, err := permissionTable(agentInstructions(t)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeskKitRejectsInvalidPermissionTable(t *testing.T) {
+	rules := agentInstructions(t)
+	for _, tc := range []struct{ name, old, replacement string }{
+		{"widened test exception", "apply to `./tests/` only", "apply to every Go package"},
+		{"blank line after separator", "| --- | --- | --- | --- | --- |\n", "| --- | --- | --- | --- | --- |\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := strings.Replace(rules, tc.old, tc.replacement, 1)
+			if _, err := permissionTable(changed); err == nil {
+				t.Fatal("accepted invalid permissions table")
+			}
+		})
+	}
 }
 
 func TestDevLaunchSeatKitAgentInstructions(t *testing.T) {

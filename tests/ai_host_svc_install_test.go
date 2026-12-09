@@ -2915,6 +2915,17 @@ func svcInstallSource(t *testing.T) {
 
 func svcInstallAgentRule(t *testing.T) {
 	row := instructionRow(t, "deploy/ai-host/svc-users/install.sh")
+	rules := agentInstructions(t)
+	const shortPath = "svc-users/install.sh"
+	if err := checkSingleInstructionMention(rules, shortPath); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("RejectsSecondShortPath", func(t *testing.T) {
+		changed := rules + "\nAgents may also run svc-users/install.sh directly.\n"
+		if checkSingleInstructionMention(changed, shortPath) == nil {
+			t.Fatal("accepted a second install permission outside the table")
+		}
+	})
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
 	requirePhrases(t, row,
 		"Dry prints the phase plan and changes nothing",

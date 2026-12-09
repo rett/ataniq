@@ -312,13 +312,30 @@ func TestCanaryRunKitMakefileTarget(t *testing.T) {
 	}
 }
 
+func canaryBuildOutputParagraph(t *testing.T, guide string) string {
+	t.Helper()
+	_, build, ok := strings.Cut(guide, "\n## Build\n")
+	if !ok {
+		t.Fatal("missing Build section in the canary guide")
+	}
+	build, _, _ = strings.Cut(build, "\n## ")
+	for paragraph := range strings.SplitSeq(build, "\n\n") {
+		if strings.HasPrefix(paragraph, "This runs doctor and builds, with the canary build tag, into `build/canary/`") {
+			return paragraph
+		}
+	}
+	t.Fatal("missing build output paragraph in the canary guide")
+	return ""
+}
+
 func TestCanaryRunKitInstructionLines(t *testing.T) {
 	build := instructionRow(t, "make canary-build")
 	requirePhrases(t, build, "Sole build with the `"+canaryTag+"` tag alone", "`build/canary/`",
 		"(qualification/canary/run/README.md#build)", "`./tests/ -run CanaryRunKit`")
 	guide := readFile(t, filepath.Join(root(t), "qualification/canary/run/README.md"))
+	outputs := canaryBuildOutputParagraph(t, guide)
 	for _, binary := range canaryRunBinaries {
-		requirePhrases(t, guide, "`"+binary+"`")
+		requirePhrases(t, outputs, "`"+binary+"`")
 	}
 	run := instructionRow(t, canaryRunScript)
 	requireAgentModeDeclaration(t, run, "`--dry` or `--self-test` only")
