@@ -1530,6 +1530,7 @@ func TestScratchSeatPrepareAgentRule(t *testing.T) {
 	row := instructionRow(t, "qualification/scratch-seat/prepare.sh")
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
 	requirePhrases(t, row,
+		"`--write` writes only in the proof's own folder",
 		"Status reads the trial's state through the daemon check, which binds, locks and starts nothing",
 		"Owner alone runs `--write`, `--status` (also with `--record`) and the `ROOT/netcheck.sh` that `--write` writes")
 	rules := agentInstructions(t)

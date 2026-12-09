@@ -2214,6 +2214,7 @@ func devLaunchDeployAgentRule(t *testing.T) {
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
 	requirePhrases(t, row,
 		"Lead alone runs `--run HOST` on the scratch machine only, never on the authority host or the AI host",
+		"It copies the nine executables and their manifest into the lead's stage folder on HOST",
 		"HOST is always an argument", "Keep host names out of the repository", "Every start needs the seat decision",
 		"(qualification/devlaunch/README.md)", "`./tests/ -run DevLaunchDeploy`")
 	forbidPhrases(t, row, "qualify.sh", "canary-run.sh", "canary-prepare.sh", "canary-reset.sh", "prepare.sh --", "ap14-level1.sh", "svc-users.sh", "desk-kit.sh")
@@ -2224,6 +2225,7 @@ func devLaunchDeployAgentRule(t *testing.T) {
 		"It derives the launcher and waiver hashes from the binaries it installed",
 		"Other modes run only through the lead's `deploy.sh --run`, which invokes the owner-installed copy at `/usr/lib/ataniq-devlaunch/ataniq-devlaunch-deploy` as root through the owner's sudo rule on the scratch machine only, never on the authority host or the AI host",
 		"The helper refuses production markers or missing dev folders",
+		"The helper installs the nine executables into `/usr/lib/ataniq-devlaunch/`",
 		"It installs the witness with the same mode and owner as the other binaries and includes its hash in the digests and summary",
 		"It never queries, restarts, enables or starts a unit for the witness",
 		"The helper rewrites only the launcher's digests and the dev waiver's `builds` and epoch (+1), never production pins",

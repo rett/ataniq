@@ -17,6 +17,7 @@ func TestAiHostAP14AgentRule(t *testing.T) {
 		"The self-test reads fixtures in place and writes nothing", "The self-test and the Go tests never run sudo",
 		"Owner by hand as root", "read-only check",
 		"--fixtures DIR --user NAME", "--register-tree DIR", "AI host sitting A", "runs `sudo -n -l -U NAME` as root and judges only the listing sudo prints",
+		"It checks the root-owned standing-grants register `/etc/ataniq/grants` by stat rules alone",
 		"makes every change by hand", "`./tests/ -run AiHost`", "(deploy/ai-host/README.md)")
 	forbidPhrases(t, row, "--apply", "--verify", "--dry", "writes a sudoers drop-in")
 	readme, err := os.ReadFile(filepath.Join(root(t), ap14Dir, "README.md"))
