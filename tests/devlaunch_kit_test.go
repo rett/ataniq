@@ -2215,54 +2215,15 @@ func devLaunchKitReadmeSection(t *testing.T) {
 }
 
 func devLaunchKitAgentRule(t *testing.T) {
-	phrases := []string{
-		"`qualification/devlaunch/prepare.sh`",
-		"its `--write` is the lead's to run, on the scratch machine only, never on the authority host or the AI host",
-		"any other agent runs it only with `--dry` or `--self-test`",
-		"the waiver, the production pins file, seat pairing and teardown stay the owner's, and so do the dev witness's keys",
-		"the targeted check is `sh scripts/go-tool.sh test ./tests/ -run DevLaunchKit` after doctor",
-		"every start still needs the seat decision",
-	}
-	agentsOnly := []string{"`ataniqd identity export`", "`ataniq-home pins`", "outside the checkout", "never runs as root"}
-	others := []string{"deploy.sh", "deploy-root.sh", "unitproof.sh", "agent-kit.sh", "install.sh", "canary-prepare.sh", "scratch-seat/prepare.sh"}
-	for _, name := range aiHostInstructionFiles() {
-		text := string(devLaunchKitRead(t, name))
-		var hits []string
-		for _, line := range strings.Split(text, "\n") {
-			if strings.Contains(line, "qualification/devlaunch/prepare.sh") {
-				hits = append(hits, line)
-			}
-		}
-		if len(hits) != 1 {
-			t.Errorf("%s: %d lines name qualification/devlaunch/prepare.sh, want 1", name, len(hits))
-			continue
-		}
-		for _, p := range phrases {
-			if !strings.Contains(hits[0], p) {
-				t.Errorf("%s: the line does not say: %s", name, p)
-			}
-		}
-		for _, o := range others {
-			if strings.Contains(hits[0], o) {
-				t.Errorf("%s: the line names %s", name, o)
-			}
-		}
-		if strings.Contains(hits[0], "writes neither the waiver") {
-			t.Errorf("%s: the line says the kit writes neither the waiver", name)
-		}
-		if name == "AGENTS.md" {
-			if !strings.Contains(hits[0], "[the kit's guide](qualification/devlaunch/README.md#the-configuration-kit)") {
-				t.Errorf("AGENTS.md: the line lacks the link")
-			}
-			for _, p := range agentsOnly {
-				if !strings.Contains(hits[0], p) {
-					t.Errorf("AGENTS.md: the line does not say: %s", p)
-				}
-			}
-		} else if strings.Contains(hits[0], "](qualification/devlaunch/README.md") {
-			t.Errorf("%s: the line has a link", name)
-		}
-	}
+	row := instructionRow(t, "qualification/devlaunch/prepare.sh")
+	requirePhrases(t, row, "`--dry` or `--self-test` only, never as root",
+		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host",
+		"The waiver, production pins file, seat pairing and teardown stay the owner's, as do the dev witness's keys",
+		"Every start needs the seat decision", "`./tests/ -run DevLaunchKit`",
+		"(qualification/devlaunch/README.md#the-configuration-kit)")
+	forbidPhrases(t, row, "deploy.sh", "deploy-root.sh", "unitproof.sh", "agent-kit.sh", "install.sh", "canary-prepare.sh", "scratch-seat/prepare.sh", "writes neither the waiver")
+	guide := string(devLaunchKitRead(t, "qualification/devlaunch/README.md"))
+	requirePhrases(t, guide, "`ataniqd identity export`", "`ataniq-home pins`", "outside the checkout")
 }
 
 // devLaunchKitNoPrivateNames is the folder walk's rules of the deploy kit's test

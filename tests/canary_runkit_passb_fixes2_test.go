@@ -238,15 +238,8 @@ func TestCanaryRunKitNetcheckResolvAndOwnerOnly(t *testing.T) {
 	if strings.Contains(s, "[ -r \"$RESOLV\" ] || RESOLV=/etc/resolv.conf") {
 		t.Error("netcheck.sh.in still binds the upstream file whenever it is readable")
 	}
-	for _, f := range []string{"AGENTS.md", "CLAUDE.md"} {
-		d, err := os.ReadFile(filepath.Join(root(t), f))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(d), "`ROOT/netcheck.sh` (written by `canary-prepare.sh --pass B`) starts pasta, bubblewrap and a throwaway user unit and makes four unauthenticated requests, and is run only by the owner's hand, never by an agent") {
-			t.Errorf("%s does not name netcheck.sh as owner-only", f)
-		}
-	}
+	requirePhrases(t, agentInstructions(t),
+		"`ROOT/netcheck.sh` (written by `canary-prepare.sh --pass B`) starts pasta, bubblewrap and a throwaway user unit and makes four unauthenticated requests, and is run only by the owner's hand, never by an agent")
 }
 
 // F7: the README and the slice guide do not say that show leaves out the

@@ -2913,58 +2913,15 @@ func svcInstallSource(t *testing.T) {
 
 // --- the agent rule and the guides ------------------------------------------------------
 
-// The agent instruction files name the kit on one line each, and that line says
-// who runs it and how: the owner with the release names, the lead on the
-// scratch machine with the dev names, every other agent only --dry and
-// --self-test. The check is on the line, not on the file: other kits' lines
-// rightly say "an agent runs it only with". AGENTS.md links the guide; the
-// line of the kit names no other kit's script.
 func svcInstallAgentRule(t *testing.T) {
-	for _, name := range aiHostInstructionFiles() {
-		data, err := os.ReadFile(filepath.Join(root(t), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var lines []string
-		for _, l := range strings.Split(string(data), "\n") {
-			if strings.Contains(l, "svc-users/install.sh") {
-				lines = append(lines, l)
-			}
-		}
-		if len(lines) != 1 {
-			t.Errorf("%s: %d lines name the install kit, want 1", name, len(lines))
-			continue
-		}
-		line := lines[0]
-		for _, want := range []string{
-			"`deploy/ai-host/svc-users/install.sh`",
-			"the release names file its `--run` is run only by the owner's hand, as root",
-			"the dev names file its `--run` is the lead's to run, as root, on the scratch machine only, never on the authority host or the AI host and never with the release names file, each run logged",
-			"every other `--run` is the owner's",
-			"other agent runs it only with `--dry` or `--self-test`, never with `--run`",
-			"never starts, stops, enables or reloads a unit",
-			"`sh scripts/go-tool.sh test ./tests/ -run AiHostSvcInstall`",
-		} {
-			if !strings.Contains(line, want) {
-				t.Errorf("%s: the line of the install kit does not say: %s", name, want)
-			}
-		}
-		for _, refused := range []string{
-			"it is run only by the owner's hand", "an agent runs it only with", "never by an agent",
-			"prepare.sh", "deploy.sh", "witness", "ap14-level1", "svc-users.sh", "desk-kit.sh",
-		} {
-			if strings.Contains(line, refused) {
-				t.Errorf("%s: the line of the install kit holds %q", name, refused)
-			}
-		}
-	}
-	agents, err := os.ReadFile(filepath.Join(root(t), "AGENTS.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(agents), "(deploy/ai-host/svc-users/INSTALL.md)") {
-		t.Error("AGENTS.md does not link the kit's guide")
-	}
+	row := instructionRow(t, "deploy/ai-host/svc-users/install.sh")
+	requirePhrases(t, row, "`--dry` or `--self-test` only", "Go tests run `--run` only where refused",
+		"never starts, stops, enables or reloads a unit",
+		"With the release names file, only the owner runs `--run` by hand as root at sitting S5 on an AI host",
+		"With the dev names file, the lead runs `--run` as root on the scratch machine only, never on the authority host or the AI host and never with the release names file, each run logged",
+		"Every other `--run` is the owner's", "`./tests/ -run AiHostSvcInstall`", "(deploy/ai-host/svc-users/INSTALL.md)")
+	forbidPhrases(t, row, "it is run only by the owner's hand", "an agent runs it only with", "never by an agent",
+		"prepare.sh", "deploy.sh", "witness", "ap14-level1", "svc-users.sh", "desk-kit.sh")
 }
 
 // svcInstallFlatSection returns the lines of the "## TITLE" section of a

@@ -1526,40 +1526,22 @@ func TestScratchSeatProofRunbookShellIsSafe(t *testing.T) {
 	}
 }
 
-// AGENTS.md and CLAUDE.md say, next to the canary prepare's rule, that an
-// agent runs the scratch seat prepare script only with --dry or --self-test
-// and that its other modes and its network check are the owner's.
 func TestScratchSeatPrepareAgentRule(t *testing.T) {
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		data, err := os.ReadFile(filepath.Join(root(t), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := string(data)
-		for _, want := range []string{
-			"`qualification/scratch-seat/prepare.sh`", "only with `--dry` or `--self-test`",
-			"its `--write` and `--status` are the owner's", "the `ROOT/netcheck.sh` its `--write` writes",
-		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s does not say %q", name, want)
-			}
-		}
-		if i, j := strings.Index(text, "canary-prepare.sh` only with"), strings.Index(text, "`qualification/scratch-seat/prepare.sh`"); name == "CLAUDE.md" && (i < 0 || j < i) {
-			t.Errorf("%s does not put the rule after the canary prepare's", name)
-		}
-		for _, stale := range []string{"--swap-in", "--swap-out", "--record-trial"} {
-			if strings.Contains(text, stale) {
-				t.Errorf("%s still names %s", name, stale)
-			}
-		}
+	row := instructionRow(t, "qualification/scratch-seat/prepare.sh")
+	requirePhrases(t, row, "`--dry` or `--self-test` only",
+		"Owner alone runs `--write`, `--status` (also with `--record`) and the `ROOT/netcheck.sh` that `--write` writes")
+	rules := agentInstructions(t)
+	prepare := instructionRow(t, "qualification/canary/run/canary-prepare.sh")
+	if strings.Index(rules, prepare) >= strings.Index(rules, "| `qualification/scratch-seat/prepare.sh`") {
+		t.Error("the scratch-seat rule must follow the canary prepare rule")
 	}
-	agents := string(mustRead(t, filepath.Join(root(t), "AGENTS.md")))
+	forbidPhrases(t, rules, "--swap-in", "--swap-out", "--record-trial")
 	checks := []string{"`sh scripts/go-tool.sh test ./tests/ -run ScratchSeat`",
 		"`sh scripts/go-tool.sh test -tags ataniq_ownerchannel,ataniq_canary -run 'ScratchSeat|OwnerSettings|KeysCheck|ScratchLeadReach' ./cmd/ataniqd/ ./internal/leaddaemon/`",
 		"`sh scripts/go-tool.sh test -tags ataniq_canary -run BindTable ./internal/leadholder/sandboxstart/`",
 		"`sh scripts/go-tool.sh test -tags ataniq_ownerchannel -run 'TheScratchSettings|VerifyKeys' ./internal/approval/hostadapter/ ./internal/approval/ownerjournal/`"}
 	for _, want := range checks {
-		if !strings.Contains(agents, want) {
+		if !strings.Contains(row, strings.Replace(want, "sh scripts/go-tool.sh test ", "", 1)) {
 			t.Errorf("AGENTS.md does not name the targeted check %s", want)
 		}
 	}

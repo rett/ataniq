@@ -313,61 +313,23 @@ func TestCanaryRunKitMakefileTarget(t *testing.T) {
 }
 
 func TestCanaryRunKitInstructionLines(t *testing.T) {
-	agents, err := os.ReadFile(filepath.Join(root(t), "AGENTS.md"))
-	if err != nil {
-		t.Fatal(err)
+	build := instructionRow(t, "make canary-build")
+	requirePhrases(t, build, "Sole build with the `"+canaryTag+"` tag alone", "`build/canary/`",
+		"(qualification/canary/run/README.md#build)", "`./tests/ -run CanaryRunKit`")
+	guide := readFile(t, filepath.Join(root(t), "qualification/canary/run/README.md"))
+	for _, binary := range canaryRunBinaries {
+		requirePhrases(t, guide, "`"+binary+"`")
 	}
-	var kit string
-	for _, l := range strings.Split(string(agents), "\n") {
-		if strings.HasPrefix(l, "- Canary run kit: ") {
-			kit = l
-		}
-	}
-	if kit == "" {
-		t.Fatal("AGENTS.md has no item \"- Canary run kit: \"")
-	}
-	for _, want := range append([]string{
-		"`make canary-build`", "`" + canaryTag + "`", "`build/canary/`", "`" + canaryRunScript + "`",
-		"`--dry`", "starts nothing", "only by the owner's hand",
-		"`sh scripts/go-tool.sh test ./tests/ -run CanaryRunKit`", "(qualification/canary/run/README.md)",
-	}, canaryRunBinaries...) {
-		if !strings.Contains(kit, want) {
-			t.Errorf("the run kit item of AGENTS.md does not say %s", want)
-		}
-	}
-	// Three targets build with a tag, each the one for its tags: the run kit
-	// with the canary tag alone, the owner's daemon with the owner channel's tag
-	// alone, and the daemon for real scratch leads with the seat gate with both.
-	const oneTarget = "`make canary-build` is the one target that builds binaries with the canary tag"
-	oneTargets := []string{
-		oneTarget + " alone",
-		"`make ownerchannel-build` is the one target that builds a binary with that tag alone",
-		"`make scratch-seat-build` is the one target that builds the daemon with both tags",
-	}
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		data, err := os.ReadFile(filepath.Join(root(t), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(data), "no other target builds with the tag") {
-			t.Errorf("%s still says that no other target builds with the tag", name)
-		}
-		if strings.Contains(string(data), "no other target builds the pair") {
-			t.Errorf("%s still says that no other target builds the pair of tags", name)
-		}
-		if !strings.Contains(string(data), oneTarget) {
-			t.Errorf("%s does not say: %s", name, oneTarget)
-		}
-		for _, want := range oneTargets {
-			if !strings.Contains(string(data), want) {
-				t.Errorf("%s does not say: %s", name, want)
-			}
-		}
-		// The pair's build is for the owner's own trial and no release's.
-		if !regexp.MustCompile("`make scratch-seat-build` is the one target that builds the daemon with both tags[^.]*`build/scratch-seat/`[^.]*for the owner's own trial of real scratch leads with the seat gate[^.]*no release and no CI job uses it").Match(data) {
-			t.Errorf("%s does not say that make scratch-seat-build builds into build/scratch-seat/ for the owner's own trial and that no release and no CI job uses it", name)
-		}
-	}
+	run := instructionRow(t, canaryRunScript)
+	requirePhrases(t, run, "`--dry` or `--self-test` only", "Dry prints every step and starts nothing", "Owner by hand with the lead present",
+		"`./tests/ -run CanaryRunKit`", "(qualification/canary/run/README.md#run)")
+	rules := agentInstructions(t)
+	requirePhrases(t, rules, "Build targets run doctor and start nothing", "Never run `canary-run.sh` without `--dry` or `--self-test`")
+	forbidPhrases(t, rules, "no other target builds with the tag", "no other target builds the pair")
+	requirePhrases(t, instructionRow(t, "make ownerchannel-build"), "Sole build with the `"+ownerTag+"` tag alone")
+	requirePhrases(t, instructionRow(t, "make scratch-seat-build"), "Sole build with both owner and canary tags",
+		"Only the daemon, into `build/scratch-seat/`", "Owner's own trial of real scratch leads with the seat gate",
+		"No release, CI job or other target uses or depends on it")
 	// The guides that name the builds with a tag name the pair's build too.
 	for _, name := range []string{"README.md", "docs/lead-daemon.md", "docs/seat-gate.md"} {
 		data, err := os.ReadFile(filepath.Join(root(t), name))
@@ -378,24 +340,10 @@ func TestCanaryRunKitInstructionLines(t *testing.T) {
 			t.Errorf("%s does not name make scratch-seat-build", name)
 		}
 	}
-	// The two helpers are fenced too: the reset deletes after a typed word, the
-	// prepare writes under the cache folder.
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		data, err := os.ReadFile(filepath.Join(root(t), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, want := range []string{
-			"`qualification/canary/run/canary-reset.sh` also deletes directories",
-			"only by the owner's hand, never by an agent",
-			"`--dry` and `--self-test`",
-			"`qualification/canary/run/canary-prepare.sh`",
-		} {
-			if !strings.Contains(string(data), want) {
-				t.Errorf("%s does not say: %s", name, want)
-			}
-		}
-	}
+	requirePhrases(t, instructionRow(t, "qualification/canary/run/canary-reset.sh"), "`--dry` or `--self-test` only",
+		"Deletes the prepared root's state and runtime directories after the owner types the word")
+	requirePhrases(t, rules, "only by the owner's hand, never by an agent and never with its word typed for the owner")
+	requirePhrases(t, instructionRow(t, "qualification/canary/run/canary-prepare.sh"), "`--dry` or `--self-test` only")
 	if _, err := os.Stat(filepath.Join(root(t), "qualification/canary/run/README.md")); err != nil {
 		t.Error(err)
 	}

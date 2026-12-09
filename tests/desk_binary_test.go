@@ -237,15 +237,9 @@ func TestDeskBuild(t *testing.T) {
 	if !phony {
 		t.Error("desk-build must be phony")
 	}
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		data, err := os.ReadFile(filepath.Join(root(t), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(data), "`make desk-build`") || !strings.Contains(string(data), "`build/desk/`") || !strings.Contains(string(data), "docs/desk-control.md") {
-			t.Errorf("%s must name the desk build target, its output directory and the guide", name)
-		}
-	}
+	requireInstructionImport(t, "CLAUDE.md")
+	requirePhrases(t, instructionRow(t, "make desk-build"), "`build/desk/`", "(docs/desk-control.md)")
+	requirePhrases(t, agentInstructions(t), "An agent never runs the built desk binary")
 }
 
 // Doctor names the desk binary among what it checks.

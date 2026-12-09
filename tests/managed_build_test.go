@@ -30,7 +30,7 @@ package tests
 //  6. StaticProbeAndHook: the probe and the hook are static for Linux/amd64,
 //     no other command is, and each command is built with the flags of the
 //     target that builds it today;
-//  7. Instructions: both instruction files describe the target.
+//  7. Instructions: the shared root rules describe the target.
 
 import (
 	"fmt"
@@ -761,47 +761,14 @@ func TestManagedBuildTarget(t *testing.T) {
 		}
 	})
 
-	// Both instruction files say what the target does and that no agent runs
-	// what it builds, and neither line that names it names a build tag.
 	t.Run("Instructions", func(t *testing.T) {
-		both := []string{
-			"`make managed-build`",
-			"`build/managed/`",
-			"with no build tag",
-			"no CI job uses it yet",
-			"an agent never runs a file of `build/managed/`",
-		}
-		for _, name := range aiHostInstructionFiles() {
-			b, err := os.ReadFile(filepath.Join(root(t), name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			text := string(b)
-			for _, want := range both {
-				if !strings.Contains(text, want) {
-					t.Errorf("%s does not hold %q", name, want)
-				}
-			}
-			if name == "AGENTS.md" {
-				const check = "`sh scripts/go-tool.sh test ./tests/ -run 'ManagedBuild|CanaryTag|OwnerChannelTag'`"
-				if !strings.Contains(text, check) {
-					t.Errorf("%s does not hold %q", name, check)
-				}
-			}
-			named := 0
-			for _, line := range strings.Split(text, "\n") {
-				if !strings.Contains(line, managedBuildTarget) {
-					continue
-				}
-				named++
-				for _, tag := range []string{canaryTag, ownerTag, managedBuildDevTag} {
-					if strings.Contains(line, tag) {
-						t.Errorf("%s: a line that names %s names %s", name, managedBuildTarget, tag)
-					}
-				}
-			}
-			if named == 0 {
-				t.Errorf("%s has no line that names %s", name, managedBuildTarget)
+		row := instructionRow(t, "make managed-build")
+		requirePhrases(t, row, "`build/managed/`", "with no build tag", "No CI job uses it yet", "`./tests/ -run 'ManagedBuild|CanaryTag|OwnerChannelTag'`")
+		rules := agentInstructions(t)
+		requirePhrases(t, rules, "An agent never runs a file of `build/managed/`")
+		for line := range strings.Lines(rules) {
+			if strings.Contains(line, managedBuildTarget) {
+				forbidPhrases(t, line, canaryTag, ownerTag, managedBuildDevTag)
 			}
 		}
 	})

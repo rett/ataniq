@@ -424,13 +424,6 @@ func TestHomeBuild(t *testing.T) {
 	if !phony {
 		t.Error("home-build must be phony")
 	}
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		data, err := os.ReadFile(filepath.Join(root(t), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(data), "`make home-build`") || !strings.Contains(string(data), "`build/home/`") {
-			t.Errorf("%s must name the home build target and output directory", name)
-		}
-	}
+	requireInstructionImport(t, "CLAUDE.md")
+	requirePhrases(t, instructionRow(t, "make home-build"), "`build/home/`")
 }

@@ -1585,39 +1585,13 @@ func TestOwnerChannelTagScratchSeatDryRun(t *testing.T) {
 	}
 }
 
-// The instructions say what the target does, in both files that list the
-// targets.
 func TestOwnerChannelTagInstructions(t *testing.T) {
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		data, err := os.ReadFile(filepath.Join(root(t), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, want := range []string{"make test-ownerchannel", ownerTag, "make test-canary", "make ownerchannel-build", "build/owner/", "make scratch-seat-build", "build/scratch-seat/"} {
-			if !strings.Contains(string(data), want) {
-				t.Errorf("%s does not mention %s", name, want)
-			}
-		}
-	}
-	agents, err := os.ReadFile(filepath.Join(root(t), "AGENTS.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(agents), "OwnerChannelTag") {
-		t.Error("AGENTS.md does not name the targeted check of the tag")
-	}
-	// No instruction still says that no target builds a binary with the tag.
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		data, err := os.ReadFile(filepath.Join(root(t), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, stale := range []string{"no target builds a binary with it", "no target builds a binary with the tag"} {
-			if strings.Contains(string(data), stale) {
-				t.Errorf("%s still says %q", name, stale)
-			}
-		}
-	}
+	requireInstructionImport(t, "CLAUDE.md")
+	rules := agentInstructions(t)
+	requirePhrases(t, rules, "make test-ownerchannel", ownerTag, "make test-canary")
+	requirePhrases(t, instructionRow(t, "make ownerchannel-build"), "build/owner/", "OwnerChannelTag")
+	requirePhrases(t, instructionRow(t, "make scratch-seat-build"), "build/scratch-seat/", "OwnerChannelTag")
+	forbidPhrases(t, rules, "no target builds a binary with it", "no target builds a binary with the tag")
 }
 
 // make test-ownerchannel runs doctor, then two runs of the tests, each over
