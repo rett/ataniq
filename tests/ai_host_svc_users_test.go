@@ -47,10 +47,10 @@ var svcUsersCases = []svcUsersCase{
 	{"UIDInDynamicRange", "UIDInDynamicRange", false, []string{"uid-in-dynamic-range"}},
 	{"UIDOutsideSystemRange", "UIDOutsideSystemRange", false, []string{"uid-outside-system-range"}},
 	{"SubuidOverlap", "SubuidOverlap", false, []string{"subuid-overlap", "subgid-overlap"}},
-	{"ServiceAccountHasShell", "ServiceAccountHasShell", false, []string{"service-account-has-shell"}},
-	{"ServiceAccountHasPassword", "ServiceAccountHasPassword", false, []string{"service-account-has-password", "service-account-has-password-missing"}},
+	{"ServiceAccountHasShell", "ServiceAccountHasShell", false, []string{"service-account-has-shell", "render-witness-has-shell"}},
+	{"ServiceAccountHasPassword", "ServiceAccountHasPassword", false, []string{"service-account-has-password", "service-account-has-password-missing", "render-has-password"}},
 	{"LingerOn", "LingerOn", false, []string{"linger-on"}},
-	{"ServiceAccountMissing", "ServiceAccountMissing", false, []string{"service-account-missing"}},
+	{"ServiceAccountMissing", "ServiceAccountMissing", false, []string{"service-account-missing", "render-accounts-missing"}},
 	{"HolderWithoutWorkload", "HolderWithoutWorkload", false, []string{"holder-without-workload"}},
 	{"UnknownServiceAccount", "UnknownServiceAccount", false, []string{"unknown-service-account"}},
 	{"PrimaryGroupNotOwn", "PrimaryGroupNotOwn", false, []string{"primary-group-not-own"}},
@@ -60,10 +60,10 @@ var svcUsersCases = []svcUsersCase{
 	{"DaemonInHolderGroup", "DaemonInHolderGroup", false, []string{"daemon-in-holder-group"}},
 	{"HolderInWorkloadGroup", "HolderInWorkloadGroup", false, []string{"holder-in-workload-group"}},
 	{"HomegateExtraMember", "HomegateExtraMember", false, []string{"homegate-extra-member"}},
-	{"LaunchGroupExtraMember", "LaunchGroupExtraMember", false, []string{"launch-group-extra-member"}},
+	{"LaunchGroupExtraMember", "LaunchGroupExtraMember", false, []string{"launch-group-extra-member", "render-in-launch-group"}},
 	{"ServiceAccountInSudoGroup", "ServiceAccountInSudoGroup", false, []string{"service-account-in-sudo-group"}},
-	{"ServiceGroupExtraMember", "ServiceGroupExtraMember", false, []string{"service-group-extra-member", "desk-own-group-extra-member"}},
-	{"ServiceAccountExtraGroups", "ServiceAccountExtraGroups", false, []string{"service-account-extra-groups"}},
+	{"ServiceGroupExtraMember", "ServiceGroupExtraMember", false, []string{"service-group-extra-member", "desk-own-group-extra-member", "render-in-witness-group"}},
+	{"ServiceAccountExtraGroups", "ServiceAccountExtraGroups", false, []string{"service-account-extra-groups", "render-witness-extra-group"}},
 	{"WritableTrustRoot", "WritableTrustRoot", false, []string{"writable-trust-root", "trust-root-not-root-owned", "trust-root-setuid", "etc-launcher-file-writable"}},
 	{"SymlinkedTrustRoot", "SymlinkedTrustRoot", false, []string{"symlinked-trust-root"}},
 	{"AncestorWritable", "AncestorWritable", false, []string{"ancestor-writable"}},
@@ -74,7 +74,7 @@ var svcUsersCases = []svcUsersCase{
 	{"LauncherStateNotPrivate", "LauncherStateNotPrivate", false, []string{"launcher-state-not-private"}},
 	{"RuntimeParentWritable", "RuntimeParentWritable", false, []string{"runtime-parent-writable", "runtime-parent-link"}},
 	{"GateFolderNotSetgid", "GateFolderNotSetgid", false, []string{"gate-folder-not-setgid"}},
-	{"BrokerFolderMode", "BrokerFolderMode", false, []string{"broker-folder-mode"}},
+	{"BrokerFolderMode", "BrokerFolderMode", false, []string{"broker-folder-mode", "render-passwd-home", "render-state-not-private", "render-state-missing"}},
 	{"DeskFolderMode", "DeskFolderMode", false, []string{"desk-folder-mode"}},
 	{"GateSocketMode", "GateSocketMode", false, []string{"gate-socket-mode"}},
 	{"BrokerSocketMode", "BrokerSocketMode", false, []string{"broker-socket-mode"}},
@@ -91,7 +91,7 @@ var svcUsersCases = []svcUsersCase{
 	{"YamaBelowTwo", "YamaBelowTwo", false, []string{"yama-below-two", "yama-missing"}},
 	{"PolkitUnjudgedRuleStops", "PolkitUnjudgedRuleStops", true, []string{"polkit-unjudged-rule", "polkit-read-other-digest"}},
 	{"ListingLineUnparsed", "ListingLineUnparsed", true, []string{"unparsed-line"}},
-	{"ListingRecordMissing", "ListingRecordMissing", true, []string{"record-missing"}},
+	{"ListingRecordMissing", "ListingRecordMissing", true, []string{"record-missing", "render-state-record-missing"}},
 	{"DuplicateName", "DuplicateName", true, []string{"duplicate-name"}},
 	{"UnreadableInput", "UnreadableInput", true, []string{"unreadable-input", "desk-socket-unit-unreadable-line"}},
 	{"BadEntryName", "BadEntryName", true, []string{"bad-entry-name"}},
@@ -783,6 +783,8 @@ func (tr *svcUsersTree) fill() {
 		"agent:x:1000:1000:Private Person,,,:/home/someone:/bin/bash\n"+
 		"ataniq-home:x:990:990:the home:/var/lib/ataniq-home:/usr/bin/nologin\n"+
 		"ataniqd:x:989:989::/var/lib/ataniqd:/usr/bin/nologin\n"+
+		"ataniq-render:x:982:982::/:/usr/bin/nologin\n"+
+		"ataniq-render-witness:x:981:981::/home/someone:/usr/bin/nologin\n"+
 		"ataniq-h01:x:988:988::/nonexistent:/usr/bin/nologin\n"+
 		"ataniq-w01:x:987:987::/nonexistent:/usr/bin/nologin\n", 0o644)
 	tr.file("etc/shadow", "root:"+svcUsersFakeHash+"x:19000:0:99999:7:::\n"+
@@ -914,6 +916,7 @@ func svcUsersTreeListing(t *testing.T) {
 		"/run/ataniq/" + svcUsersInst + "/admin.sock", "/run/ataniq/" + svcUsersInst + "/holder/" + svcUsersStem + "/ctl",
 		"/run/ataniq/" + svcUsersInst + "/holder/" + svcUsersStem + "/peer", "/run/ataniq/" + svcUsersInst + "/hook/" + svcUsersStem,
 		"/etc/ataniq/desks", "/etc/ataniq/roster-anchor", "/var/lib/ataniq-launcher", "/etc/systemd/system/ataniqd-desk.socket",
+		"/var/lib/ataniq-render", "/var/lib/ataniq-render-witness",
 	} {
 		if !paths[p] {
 			t.Errorf("no stat record for %s", p)
@@ -928,6 +931,9 @@ func svcUsersTreeListing(t *testing.T) {
 		"instance "+svcUsersInst,
 		"passwd root:0:0:/bin/bash",
 		"passwd ataniq-h01:988:988:/usr/bin/nologin",
+		"passwd ataniq-render:982:982:/usr/bin/nologin",
+		"passwd ataniq-render-witness:981:981:/usr/bin/nologin",
+		"pwhome ataniq-render root", "pwhome ataniq-render-witness other",
 		"pwclass ataniq-home hash", "pwclass ataniqd star", "pwclass ataniq-h01 hash", "pwclass ataniq-w01 bang",
 		"group ataniq-launch:984:ataniqd,ataniq-h01",
 		"subuid agent:100000:65536", "subgid agent:100000:65536",

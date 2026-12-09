@@ -1,0 +1,2 @@
+- passwd ataniq-render-witness:981:981:/usr/bin/nologin
++ passwd ataniq-render-witness:981:981:/bin/sh

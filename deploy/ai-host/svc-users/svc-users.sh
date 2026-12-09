@@ -147,7 +147,7 @@ KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as
 6|finding|ServiceAccountHasShell|a service account has a login shell. Set its shell to nologin, so nothing can log in as it.
 7|finding|ServiceAccountHasPassword|a service account has a password field that is neither * nor ! (a hash, an empty field, or no shadow entry at all). Lock it, so no password can ever open it.
 8|finding|LingerOn|a service account is set to linger, so systemd keeps a user manager of its own running. Turn lingering off for it.
-9|finding|ServiceAccountMissing|ataniq-home or ataniqd does not exist. Create the account, as the install steps say.
+9|finding|ServiceAccountMissing|ataniq-home, ataniqd, ataniq-render or ataniq-render-witness does not exist. Create the account, as the install steps say.
 10|finding|HolderWithoutWorkload|a project has a holder account without its workload account, or the reverse (the two numbers NN pair them). Create the missing one, or remove the other.
 11|finding|UnknownServiceAccount|an account has a name that starts with ataniq and is none of the accounts of this layout. Remove it, or rename it, so every account of the prefix is accounted for.
 12|finding|PrimaryGroupNotOwn|a service account'\''s primary group is not its own group of the same name. Make the account'\''s primary group its own.
@@ -159,7 +159,7 @@ KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as
 18|finding|HomegateExtraMember|an account other than ataniqd is in ataniq-homegate. Take it out of that group.
 19|finding|LaunchGroupExtraMember|an account other than ataniqd is in ataniq-launch. Take it out of that group.
 20|finding|ServiceAccountInSudoGroup|a service or desk account is in wheel, sudo or admin. Take it out of that group.
-21|finding|ServiceGroupExtraMember|an account other than the owner is a member of the group of ataniq-home, of the daemon, of a holder or of a workload, or of the own group of a desk account. Take it out of that group.
+21|finding|ServiceGroupExtraMember|an account other than the owner is a member of the group of ataniq-home, of the daemon, of ataniq-render, of ataniq-render-witness, of a holder or of a workload, or of the own group of a desk account. Take it out of that group.
 22|finding|ServiceAccountExtraGroups|a service or desk account is a member of a group that the layout does not give it. Take it out of that group: the daemon has exactly ataniq-homegate and ataniq-launch, the others none.
 23|finding|WritableTrustRoot|a folder or file of the trust root (/usr/lib/ataniq, and /etc/ataniq with the files of the launcher below it) is not root:root, or can be written by its group or by others, or is a file with a setuid or setgid bit. Make it root:root again with no write access for group or others; a file the check names that does not belong there goes.
 24|finding|SymlinkedTrustRoot|a link stands in the trust root. Replace it by the real file or folder, owned by root, and remove the link.
@@ -171,7 +171,7 @@ KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as
 30|finding|LauncherStateNotPrivate|/var/lib/ataniq-launcher or /run/ataniq-launcher is not a folder owned by root with mode 0700. Set it right in place; the launcher makes both when it first starts.
 31|finding|RuntimeParentWritable|/run/ataniq, the folder of the instance under it, or its holder or hook folder is missing, is a link, or is not root:root with mode 0755. Make it so, as the tmpfiles.d rules of the install say.
 32|finding|GateFolderNotSetgid|/run/ataniq-home is missing or is not owned by ataniq-home with group ataniq-homegate and mode 2750. The setgid bit is what gives the gate socket the gate group, so that the daemon can connect. Make it so, as the install says.
-33|finding|BrokerFolderMode|/run/ataniq-launcher-sock is missing or is not owned by root with group ataniq-launch and mode 0750. Make it so.
+33|finding|BrokerFolderMode|/run/ataniq-launcher-sock is missing or is not owned by root with group ataniq-launch and mode 0750; or the state folder of the render broker or of its witness (/var/lib/ataniq-render, /var/lib/ataniq-render-witness) is missing or is not owned by that account and its own group with mode 0700; or the passwd home of either account is not /. Make it so, as the install says.
 34|finding|DeskFolderMode|the desk folder under /run/ataniq is missing or is not owned by root with group ataniq-desk and mode 0750. Make it so.
 35|finding|GateSocketMode|the gate socket of the home is not a socket with mode 0660 and group ataniq-homegate. Check the setgid bit of its folder first, then have the home make the socket again.
 36|finding|BrokerSocketMode|the broker socket of the launcher is not a socket of root with group ataniq-launch and mode 0660. Check its folder and the unit ataniq-launcher.socket, and have the system manager make the socket again.
@@ -185,7 +185,7 @@ KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as
 44|finding|PolkitManageUnitsGrant|a polkit rule file names an Ataniq account or group, whether or not it mentions org.freedesktop.systemd1 (a rule or an Action=* entry for the account grants every action, manage-units included). A rule that grants manage-units to a service or desk account lets it start units without root. Read the file as root, and remove the grant or the file.
 45|finding|YamaBelowTwo|kernel.yama.ptrace_scope is below 2, or Yama is not in the kernel. At 0 or 1 a process can read the memory of another process of its user. Set it to 2 in a sysctl.d file, as the install says, after checking that nothing of the home, the daemon and the launcher needs an unprivileged ptrace.
 46|stop|ListingLineUnparsed|a line of the listing has a shape this check does not know, so it could not read the host whole. Read the line it names, and run the check again from a copy of this script that you have compared with the reviewed hash.
-47|stop|ListingRecordMissing|the listing lacks a record every host has (one instance record, one yama record), or is empty. Run the check again from a copy of this script that you have compared with the reviewed hash.
+47|stop|ListingRecordMissing|the listing lacks a record every host has (one instance record, one yama record, a stat record of each render state folder), or is empty. Run the check again from a copy of this script that you have compared with the reviewed hash.
 48|stop|DuplicateName|a name is twice in /etc/passwd or in /etc/group, so what each record says is ambiguous. Make every name appear once.
 49|stop|UnreadableInput|the check could not read or list a path or a file it needs, or could not parse a line of /etc/passwd, /etc/group, /etc/subuid or /etc/subgid. Run it as root, and fix the path or the line it names.
 50|stop|BadEntryName|a folder holds an entry whose name has a blank or a character that cannot be printed, which this check cannot list safely. Look at the folder as root, and remove or rename the entry.
@@ -213,6 +213,9 @@ kind_steps() {
 #   passwd NAME:UID:GID:SHELL     every line of /etc/passwd
 #   pwclass NAME CLASS            of each ataniq* account: star, bang, empty,
 #                                 hash or missing (never the field itself)
+#   pwhome NAME root|other        of ataniq-render and ataniq-render-witness:
+#                                 root when the passwd home is /, which the
+#                                 install sets (never the home itself)
 #   group NAME:GID:MEMBERS        every line of /etc/group
 #   subuid NAME:START:COUNT       every line of /etc/subuid (and subgid)
 #   logindefs KEY N               SYS_UID_MIN and SYS_UID_MAX of login.defs
@@ -331,6 +334,15 @@ rec_passwd() {
   ' "$RT/etc/passwd"
 }
 
+# rec_pwhome prints whether the passwd home of each render account is / (root)
+# or another folder (other). The home itself is never printed.
+rec_pwhome() {
+  [ -r "$RT/etc/passwd" ] || return 0
+  awk -F: '
+    NF == 7 && ($1 == "ataniq-render" || $1 == "ataniq-render-witness") { print "pwhome " $1 " " ($6 == "/" ? "root" : "other") }
+  ' "$RT/etc/passwd"
+}
+
 # rec_pwclass prints the class of the password field of each ataniq* account:
 # star, bang (!, !! or !*), empty, hash (anything else, a locked hash too), or
 # missing (no shadow entry or no readable shadow). The field itself is never
@@ -429,6 +441,7 @@ paths_list() {
   printf '%s\n' /usr/lib/ataniq /etc/ataniq /etc/ataniq/launcher /etc/ataniq/launcher/instances \
     /etc/ataniq/launcher/digests /etc/ataniq/desks /etc/ataniq/roster-anchor /etc/ataniq/ceilings \
     /etc/ataniq/roster-deny /var/lib/ataniq-launcher /run/ataniq-launcher \
+    /var/lib/ataniq-render /var/lib/ataniq-render-witness \
     /etc/systemd/system/ataniqd-desk.socket /run/ataniq-home /run/ataniq-home/gate.sock \
     /run/ataniq-launcher-sock /run/ataniq-launcher-sock/broker.sock /run/ataniq
   tf_find /usr/lib/ataniq 8 | awk -F'\t' '/^badname / || /^badline / { print; next } { print "/usr/lib/ataniq/" $2 }'
@@ -663,6 +676,7 @@ host_list() {
   rec_instance
   rec_passwd
   rec_pwclass
+  rec_pwhome
   rec_group
   rec_sub /etc/subuid subuid
   rec_sub /etc/subgid subgid
@@ -705,6 +719,7 @@ judge_syntax() {
         if (ok) seenp[f[1]] = 1
       }
       else if (w == "pwclass") ok = NF == 3 && $3 ~ /^(star|bang|empty|hash|missing)$/
+      else if (w == "pwhome") ok = NF == 3 && ($2 == "ataniq-render" || $2 == "ataniq-render-witness") && $3 ~ /^(root|other)$/
       else if (w == "group") {
         ok = NF == 2 && split($2, f, ":") == 3 && f[1] != "" && isnum(f[2])
         if (ok && (f[1] in seeng)) stop("DuplicateName", f[1] " is twice in /etc/group")
@@ -777,13 +792,14 @@ judge_accounts() {
     function acclass(n) {
       if (n == "ataniq-home") return "home"
       if (n == "ataniqd") return "daemon"
+      if (n == "ataniq-render" || n == "ataniq-render-witness") return "render"
       if (n ~ /^ataniq-h[0-9][0-9]$/) return "holder"
       if (n ~ /^ataniq-w[0-9][0-9]$/) return "workload"
       if (n ~ /^ataniq-desk-./) return "desk"
       if (n ~ /^ataniq/) return "unknown"
       return ""
     }
-    function service(c) { return c == "home" || c == "daemon" || c == "holder" || c == "workload" }
+    function service(c) { return c == "home" || c == "daemon" || c == "render" || c == "holder" || c == "workload" }
     function gclass(g) {
       if (g == "ataniq-homegate") return "homegate"
       if (g == "ataniq-launch") return "launch"
@@ -791,6 +807,7 @@ judge_accounts() {
       if (g == "wheel" || g == "sudo" || g == "admin") return "sudo"
       if (g == "ataniqd") return "daemon"
       if (g == "ataniq-home") return "home"
+      if (g == "ataniq-render" || g == "ataniq-render-witness") return "render"
       if (g ~ /^ataniq-h[0-9][0-9]$/) return "holder"
       if (g ~ /^ataniq-w[0-9][0-9]$/) return "workload"
       if (g ~ /^ataniq-desk-./) return "deskown"
@@ -817,6 +834,7 @@ judge_accounts() {
     /^[ \t]*$/ || /^#/ { next }
     $1 == "passwd" { split($2, f, ":"); npw++; pname[npw] = f[1]; puid[f[1]] = f[2] + 0; pgid[f[1]] = f[3] + 0; pshell[f[1]] = f[4]; next }
     $1 == "pwclass" { pwc[$2] = $3; next }
+    $1 == "pwhome" { phome[$2] = $3; next }
     $1 == "group" { split($2, f, ":"); ngr++; gname[ngr] = f[1]; ggid[f[1]] = f[2] + 0; gmem[f[1]] = f[3]; next }
     $1 == "subuid" { split($2, f, ":"); nsu++; su_lo[nsu] = f[2] + 0; su_hi[nsu] = f[2] + f[3] - 1; next }
     $1 == "subgid" { split($2, f, ":"); nsg++; sg_lo[nsg] = f[2] + 0; sg_hi[nsg] = f[2] + f[3] - 1; next }
@@ -827,8 +845,7 @@ judge_accounts() {
         n = pname[i]
         c = acclass(n)
         if (c == "unknown") finding("UnknownServiceAccount", n " is an account of the ataniq prefix that this layout does not have")
-        if (c == "home") hashome = 1
-        if (c == "daemon") hasdaemon = 1
+        if (c == "render" && phome[n] != "root") finding("BrokerFolderMode", n "\047s passwd home is not /, which the install sets")
         if (c == "holder") { nh++; holder[substr(n, 9, 2)] = n }
         if (c == "workload") { nw++; workload[substr(n, 9, 2)] = n }
         if (!service(c)) continue
@@ -850,8 +867,8 @@ judge_accounts() {
         if (n in lingered) finding("LingerOn", n " is set to linger")
         if (!(n in ggid) || ggid[n] != gid) finding("PrimaryGroupNotOwn", n "\047s primary group number " gid " is not the number of its own group " n)
       }
-      if (!hashome) finding("ServiceAccountMissing", "the account ataniq-home does not exist")
-      if (!hasdaemon) finding("ServiceAccountMissing", "the account ataniqd does not exist")
+      nfixed = split("ataniq-home ataniqd ataniq-render ataniq-render-witness", fixed, " ")
+      for (i = 1; i <= nfixed; i++) if (!(fixed[i] in puid)) finding("ServiceAccountMissing", "the account " fixed[i] " does not exist")
       for (i = 1; i <= npw; i++) {
         n = pname[i]
         c = acclass(n)
@@ -885,7 +902,7 @@ judge_accounts() {
             else finding("ServiceGroupExtraMember", m " is in the group " g ", which belongs to the account of that name")
           }
           else if (gc == "sudo") { if (service(mc) || mc == "desk") finding("ServiceAccountInSudoGroup", m " is in the group " g) }
-          else if (gc == "daemon" || gc == "home" || gc == "holder" || gc == "workload") {
+          else if (service(gc)) {
             if (m == g) continue
             if (m == "ataniqd" && (gc == "holder" || gc == "workload")) finding("DaemonInHolderGroup", "ataniqd is in the group " g)
             else if (mc == "holder" && (gc == "workload" || gc == "daemon")) finding("HolderInWorkloadGroup", m " is in the group " g)
@@ -900,7 +917,7 @@ judge_accounts() {
           }
         }
       }
-      if (hasdaemon) {
+      if ("ataniqd" in puid) {
         for (k = 1; k <= 2; k++) {
           g = (k == 1) ? "ataniq-homegate" : "ataniq-launch"
           if (!(g in ggid)) finding("DaemonGroupMissing", "the group " g " does not exist")
@@ -908,7 +925,7 @@ judge_accounts() {
         }
       }
       if (!("ataniq-desk" in ggid)) finding("DeskGroupMissing", "the group ataniq-desk does not exist")
-      if (!nfind) print "check: " (hashome + hasdaemon) " fixed service accounts and " nh " holder and " nw " workload accounts: unique numbers in the system range, outside the dynamic and subuid ranges, locked, no shell, not lingering; the shared groups hold only their members"
+      if (!nfind) print "check: " nfixed " fixed service accounts and " nh " holder and " nw " workload accounts: unique numbers in the system range, outside the dynamic and subuid ranges, locked, no shell, not lingering; the shared groups hold only their members"
       print "#meta"
       for (k in kinds) print "#kind " k
       print "#tally " nfind + 0 " 0"
@@ -1031,6 +1048,17 @@ judge_paths() {
         }
       }
       endsection()
+      section("the render broker and witness each own their state folder with their own group and mode 0700")
+      nr = split("ataniq-render ataniq-render-witness", render, " ")
+      for (i = 1; i <= nr; i++) {
+        n = render[i]
+        p = "/var/lib/" n
+        if (!(p in sk)) stop("ListingRecordMissing", "the listing has no stat record for " p)
+        else folder(p, "BrokerFolderMode", ((n in puid) ? puid[n] : ""), gidname(n), "0700")
+        # Without the account or its group the owner was not judged: no check line.
+        if (here(p) && (n in puid) && (n in ggid)) nrok++
+      }
+      if (nrok == nr) endsection()
       # The digests of section 3.2.
       section("the seven pinned executables of /usr/lib/ataniq have the digests the digest file pins, and nothing else is there or pinned")
       nreq = split("ataniqd ataniq-home ataniq-launcher ataniq-holder ataniq-probe ataniq-hook ataniq-desk", req, " ")
