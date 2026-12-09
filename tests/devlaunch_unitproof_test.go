@@ -2101,7 +2101,9 @@ func devLaunchUnitProofAgentRule(t *testing.T) {
 	}
 	requirePhrases(t, row, "`--dry` or `--self-test` only",
 		"Lead alone runs `--run` as root on the scratch machine only, never on the authority host or the AI host, each run logged to the drafts",
-		"Only its own transient units, no managed lead", "Python 3.9+, pasta, bubblewrap and busctl are owner-only run inputs",
+		"The script refuses production markers, a missing dev config folder or any managed unit loaded",
+		"It starts only its own transient units (`ataniq-unitproof-RUNID-*`), starts no managed lead, writes no unit file, and stops and removes what it made",
+		"Python 3.9+, pasta, bubblewrap and busctl are owner-only run inputs",
 		"`./tests/ -run DevLaunchUnitProof`")
 	forbidPhrases(t, row, "deploy.sh", "deploy-root.sh", "prepare.sh", "agent-kit.sh", "qualify.sh", "svc-users.sh", "desk-kit.sh", "ap14-level1.sh", "install.sh", "canary-run.sh", "netcheck.sh")
 }

@@ -1531,6 +1531,7 @@ func TestScratchSeatPrepareAgentRule(t *testing.T) {
 	requirePhrases(t, row, "`--dry` or `--self-test` only",
 		"Owner alone runs `--write`, `--status` (also with `--record`) and the `ROOT/netcheck.sh` that `--write` writes")
 	rules := agentInstructions(t)
+	requirePhrases(t, rules, "The scratch-seat proof's generated network check is also the owner's alone.")
 	prepare := instructionRow(t, "qualification/canary/run/canary-prepare.sh")
 	if strings.Index(rules, prepare) >= strings.Index(rules, "| `qualification/scratch-seat/prepare.sh`") {
 		t.Error("the scratch-seat rule must follow the canary prepare rule")

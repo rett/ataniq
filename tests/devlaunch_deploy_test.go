@@ -2217,8 +2217,14 @@ func devLaunchDeployAgentRule(t *testing.T) {
 		"(qualification/devlaunch/README.md)", "`./tests/ -run DevLaunchDeploy`")
 	forbidPhrases(t, row, "qualify.sh", "canary-run.sh", "canary-prepare.sh", "canary-reset.sh", "prepare.sh --", "ap14-level1.sh", "svc-users.sh", "desk-kit.sh")
 	helper := instructionRow(t, "qualification/devlaunch/deploy-root.sh")
-	requirePhrases(t, helper, "`--self-test` only", "Owner installs", "his sudo rule", "Rewrite only the launcher's digests and the waiver's builds and epoch (+1)",
-		"Restart only running dev service units", "Create, enable and start no unit", "refused: legacy-rollback")
+	requirePhrases(t, helper, "`--self-test` only, on sample trees in tests",
+		"Other modes run only through the lead's `deploy.sh --run`, which invokes the owner-installed copy at `/usr/lib/ataniq-devlaunch/ataniq-devlaunch-deploy` as root through the owner's sudo rule on the scratch machine only, never on the authority host or the AI host",
+		"The helper refuses production markers or missing dev folders",
+		"It installs the witness with the same mode and owner as the other binaries and includes its hash in the digests and summary",
+		"It never queries, restarts, enables or starts a unit for the witness",
+		"The helper rewrites only the launcher's digests and the dev waiver's `builds` and epoch (+1), never production pins",
+		"It restarts only running dev service units", "It creates, enables and starts no unit",
+		"It refuses with `refused: legacy-rollback` if the candidate help probe fails or omits the rollback check while the gate holds `keys.log` or `keys.enrolled`")
 	rules := agentInstructions(t)
 	requirePhrases(t, rules, "`ataniqd activation set-builds` only as the lead's user, never as root")
 	forbidPhrases(t, rules, "writes neither the waiver")
