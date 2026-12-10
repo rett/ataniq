@@ -128,6 +128,14 @@ Read the line from the journal after the first start; it is not printed again.
 The key is made before the broker looks for the owner pin, so the line is
 printed even when that first start then stops because the pin file is missing.
 
+The broker makes the key only for a new broker, whose store and witness are
+both empty, and so only once it has reached its witness. When the key file is
+missing but the store or the witness holds state, the broker refuses to start
+(`refused: the instance key is missing while the store holds state; the owner
+restores it`, or the same about the witness) and makes no key: it never starts
+under a new identity that Qargi has not pinned. Only the owner restores
+`broker.key` and decides what follows.
+
 **The owner pin.** `/etc/ataniq/render-signers` names the one owner key that
 may sign the five owner records. It is one key line, and no other line but
 blank ones and comments:
@@ -233,10 +241,10 @@ The kit's units are installed and never enabled or started. The witness is
 started by its socket and the broker by its own, and the broker's unit requires
 the witness's socket. `ataniq-render serve` takes every name from the host
 layout and stops at the first failure with the reason in the journal, in this
-order: the account, the instance key and the owner pin, the store and the
-witness (a new broker saves the witness's first document and then the first
-store), the packs and the credential store, the gate peers file and the
-sockets, and the broker's startup, which must leave it up. The broker logs what its startup
+order: the account, the store and the witness, the instance key and the owner
+pin (a new broker makes its key and saves the witness's first document and
+then the first store), the packs and the credential store, the gate peers file
+and the sockets, and the broker's startup, which must leave it up. The broker logs what its startup
 did (it recovers, quarantines or fences an envelope that disagrees with the
 witness). On `SIGTERM` it
 stops accepting, lets the exchanges in flight run for a grace period, closes

@@ -606,6 +606,91 @@ func TestMissingWitnessKeepsBrokerDown(t *testing.T) {
 	})
 }
 
+// The instance key is made only for a new broker. A broker whose key file
+// is missing while its store or its witness holds state is refused before
+// it serves, makes no key and prints no pin text: it never starts under a
+// new identity that Qargi has not pinned. A first start without its witness
+// makes no key either, since it cannot tell the witness is empty.
+func TestMissingKeyWithStateRefuses(t *testing.T) {
+	keyPath := func(l hostlayout.Layout) string { return filepath.Join(l.RenderStateDir, hostkey.KeyFile) }
+	// started makes a broker with state and stops it.
+	started := func(t *testing.T) (hostlayout.Layout, *fakeHost) {
+		t.Helper()
+		l := layoutIn(t)
+		h := goodHost(t, l)
+		startWitness(t, l, h)
+		b := start(t, h, l, options{})
+		b.serving(t)
+		if code := b.stop(t); code != 0 {
+			t.Fatalf("exit %d:\n%s", code, b.stderr.String())
+		}
+		return l, h
+	}
+	noKey := func(t *testing.T, l hostlayout.Layout, out string) {
+		t.Helper()
+		if _, err := os.Lstat(keyPath(l)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a refused start made a key: %v", err)
+		}
+		if strings.Contains(out, "broker_key_id") || strings.Contains(out, "generation") {
+			t.Errorf("a refused start printed the pin text or ran the startup:\n%s", out)
+		}
+	}
+	t.Run("the store holds state", func(t *testing.T) {
+		l, h := started(t)
+		if err := os.Remove(keyPath(l)); err != nil {
+			t.Fatal(err)
+		}
+		h.gateTaken = false
+		code, out := runRefused(t, h, l)
+		if code != 1 || !strings.Contains(out, "refused: the instance key is missing while the store holds state; the owner restores it") {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		noKey(t, l, out)
+		if h.taken() {
+			t.Error("a refused start took the gate socket")
+		}
+	})
+	t.Run("the witness holds state", func(t *testing.T) {
+		l, h := started(t)
+		if err := os.Remove(keyPath(l)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(filepath.Join(l.RenderStateDir, "store")); err != nil {
+			t.Fatal(err)
+		}
+		code, out := runRefused(t, h, l)
+		if code != 1 || !strings.Contains(out, "refused: the instance key is missing while the witness holds state; the owner restores it") {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		noKey(t, l, out)
+	})
+	t.Run("no witness on a first start", func(t *testing.T) {
+		l := layoutIn(t)
+		h := goodHost(t, l)
+		code, out := runRefused(t, h, l)
+		if code != 1 || !strings.Contains(out, "the witness: witnessd: connect to the witness") {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		noKey(t, l, out)
+	})
+	t.Run("the key on file is kept", func(t *testing.T) {
+		l, h := started(t)
+		before, err := os.ReadFile(keyPath(l))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := start(t, h, l, options{})
+		b.serving(t)
+		if code := b.stop(t); code != 0 {
+			t.Fatalf("exit %d:\n%s", code, b.stderr.String())
+		}
+		after, err := os.ReadFile(keyPath(l))
+		if err != nil || !bytes.Equal(before, after) || strings.Contains(b.stderr.String(), "broker_key_id") {
+			t.Fatalf("the key changed or its pin text was printed again: %v\n%s", err, b.stderr.String())
+		}
+	})
+}
+
 // The broker refuses root, any account but its own and a witness account
 // that is root, before it makes or opens anything in its state folder.
 func TestRefusesAccounts(t *testing.T) {
@@ -687,11 +772,15 @@ func TestLostStoreRefuses(t *testing.T) {
 
 // A start that stopped between the witness's first document and the first
 // store finishes on the next start: the witness holds exactly the first
-// document, so only the store is saved.
+// document, so only the store is saved. That start had made the instance key
+// before it saved anything, as every first start does.
 func TestFirstStartResumes(t *testing.T) {
 	l := layoutIn(t)
 	h := goodHost(t, l)
 	startWitness(t, l, h)
+	if _, created, err := hostkey.LoadOrCreate(l.RenderStateDir); err != nil || !created {
+		t.Fatalf("the first start's key: created %v, %v", created, err)
+	}
 	anchor, err := witnessd.OpenAnchor(l.RenderStateDir)
 	if err != nil {
 		t.Fatal(err)

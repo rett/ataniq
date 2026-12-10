@@ -13,15 +13,17 @@
 //     broker in the dev folder and a start past the dev sunset
 //     (devlaunch_linux.go); the release build has no such check;
 //  1. it refuses to run as root or as any account but RenderUser;
-//  2. it loads the instance key from RenderStateDir, creating it on the
-//     first start, and then prints the pin text once (hostkey); it loads the
-//     owner pin from RenderSignersPath;
-//  3. it opens the store in RenderStateDir (diskstore) and the witness
+//  2. it opens the store in RenderStateDir (diskstore) and the witness
 //     client on the witness's socket in RenderWitnessSocketDir, anchored in
-//     RenderStateDir (witnessd). An empty store on an empty witness is a new
-//     broker: the witness's first document and then the first store are
-//     saved, with the owner pin and the initial limits of section 9. The
-//     store's owner_pin must be the pin of the signers file (Pin.Check);
+//     RenderStateDir (witnessd);
+//  3. it loads the instance key from RenderStateDir (hostkey). It makes the
+//     key, and then prints the pin text once, only for a new broker, an
+//     empty store on an empty witness; with no key file beside a store or a
+//     witness that holds state it refuses, and the owner restores the key.
+//     It loads the owner pin from RenderSignersPath. For a new broker the
+//     witness's first document and then the first store are saved, with the
+//     owner pin and the initial limits of section 9. The store's owner_pin
+//     must be the pin of the signers file (Pin.Check);
 //  4. it loads the packs from RenderPacksDir (packfs) and opens the
 //     credential store in RenderStateDir (credstore), which must pass its
 //     checks, every key file on it included; the transport is the real one
@@ -49,10 +51,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/signal"
 	"os/user"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -296,20 +300,7 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 		return err
 	}
 
-	// 2. The instance key and the owner pin.
-	key, created, err := hostkey.LoadOrCreate(l.RenderStateDir)
-	if err != nil {
-		return fmt.Errorf("the instance key in %s: %w", l.RenderStateDir, err)
-	}
-	if created {
-		fmt.Fprintf(stderr, "ataniq-render: made the broker's instance key; pin it on qargi's side as broker_key_id:\n%s", key.PinText())
-	}
-	pin, err := h.LoadPin(l.RenderSignersPath)
-	if err != nil {
-		return fmt.Errorf("the owner pin %s: %w", l.RenderSignersPath, err)
-	}
-
-	// 3. The store and the witness.
+	// 2. The store and the witness.
 	store, err := diskstore.OpenStore(l.RenderStateDir)
 	if err != nil {
 		return fmt.Errorf("the store in %s: %w", l.RenderStateDir, err)
@@ -323,6 +314,16 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 		WitnessUID: acct.witness, Anchor: anchor, Timeout: o.WitnessTimeout})
 	if err != nil {
 		return err
+	}
+
+	// 3. The instance key, the owner pin and the domains.
+	key, err := instanceKey(stderr, l.RenderStateDir, store, witness)
+	if err != nil {
+		return err
+	}
+	pin, err := h.LoadPin(l.RenderSignersPath)
+	if err != nil {
+		return fmt.Errorf("the owner pin %s: %w", l.RenderSignersPath, err)
 	}
 	config, err := openDomains(store, witness, pin, logf)
 	if err != nil {
@@ -400,6 +401,55 @@ func closeLogged(logf func(string, ...any), what string, close func() error) {
 	if err := close(); err != nil {
 		logf("%s did not close: %v", what, err)
 	}
+}
+
+// instanceKey loads the broker's instance key from dir, and makes it only for
+// a new broker: one whose store and witness are both empty. A broker whose
+// store or witness holds state and whose key file is missing is refused, so
+// it never starts under a new identity that Qargi has not pinned; the owner
+// restores the key. A key file that is there is loaded and checked by
+// hostkey whatever the domains hold. The store's lock, which the caller
+// holds, keeps another start from making a key meanwhile. On creation it
+// prints the pin text once to stderr.
+func instanceKey(stderr io.Writer, dir string, store *diskstore.Store, witness rbstate.Witness) (*hostkey.Key, error) {
+	_, err := os.Lstat(filepath.Join(dir, hostkey.KeyFile))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := checkNewBroker(store, witness); err != nil {
+			return nil, err
+		}
+	case err != nil:
+		return nil, fmt.Errorf("the instance key in %s: %w", dir, err)
+	}
+	key, created, err := hostkey.LoadOrCreate(dir)
+	if err != nil {
+		return nil, fmt.Errorf("the instance key in %s: %w", dir, err)
+	}
+	if created {
+		fmt.Fprintf(stderr, "ataniq-render: made the broker's instance key; pin it on qargi's side as broker_key_id:\n%s", key.PinText())
+	}
+	return key, nil
+}
+
+// checkNewBroker answers nil when the store and the witness are both empty,
+// a new broker's, and the refusal otherwise. The witness is asked only when
+// the store is empty.
+func checkNewBroker(store *diskstore.Store, witness rbstate.Witness) error {
+	_, err := store.LoadStore()
+	switch {
+	case err == nil:
+		return errors.New("refused: the instance key is missing while the store holds state; the owner restores it")
+	case !errors.Is(err, diskstore.ErrEmpty):
+		return fmt.Errorf("the store: %w", err)
+	}
+	_, err = witness.LoadWitness()
+	switch {
+	case err == nil:
+		return errors.New("refused: the instance key is missing while the witness holds state; the owner restores it")
+	case !errors.Is(err, witnessd.ErrEmpty):
+		return fmt.Errorf("the witness: %w", err)
+	}
+	return nil
 }
 
 // openDomains returns the store's configuration. An empty store is a new
