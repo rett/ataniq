@@ -365,10 +365,10 @@ func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now strin
 	if err := b.fence(); err != nil {
 		return err
 	}
-	b.witnessed(w.LastTime)
 	if err := b.deps.Witness.SaveWitness(witness); err != nil {
 		return b.halt(err)
 	}
+	b.witnessed(w.LastTime)
 	b.checkpoint(AfterPrepare)
 	if err := b.deps.Store.SaveStore(store); err != nil {
 		return b.halt(err)

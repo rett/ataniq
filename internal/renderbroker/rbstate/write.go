@@ -158,12 +158,13 @@ func (b *Broker) fence() error {
 // threeSteps saves the prepared witness, the store and the committed
 // witness, each save a crash boundary, the witnesses with the clock floor
 // last. Once the first save is sent, any failure takes the broker down
-// (halt).
+// (halt). The floor this process knows is raised to last once the witness
+// took the prepared save, never before (witnessed).
 func (b *Broker) threeSteps(last *string, prepared, store, committed []byte) error {
-	b.witnessed(last)
 	if err := b.deps.Witness.SaveWitness(prepared); err != nil {
 		return b.halt(err)
 	}
+	b.witnessed(last)
 	b.checkpoint(AfterPrepare)
 	if err := b.deps.Store.SaveStore(store); err != nil {
 		return b.halt(err)

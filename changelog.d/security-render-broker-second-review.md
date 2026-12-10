@@ -38,4 +38,7 @@
   key entry stops reading standard input before it returns, so a line typed
   afterwards is no longer taken by the interrupted command. A write the
   broker makes once it is down answers `BROKER_DOWN` first, never
-  `CLOCK_ROLLBACK` or another refusal of the write itself.
+  `CLOCK_ROLLBACK` or another refusal of the write itself. A request to the
+  provider is judged against the clock floor the witness has taken, so a
+  write still on its way to the witness, or one that failed, no longer gets
+  a request refused with `CLOCK_ROLLBACK`.

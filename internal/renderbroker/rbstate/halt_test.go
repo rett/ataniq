@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"testing"
+	"time"
 
 	"ataniq/internal/renderbroker/rbrecord"
 )
@@ -269,4 +270,87 @@ func TestWriteFailureTakesBrokerDown(t *testing.T) {
 			}
 		}
 	}
+}
+
+// heldSave is a Witness whose next save waits until it is let go and then
+// fails, applying nothing: a save that is out while the broker runs and is
+// then lost before the witness took it.
+type heldSave struct {
+	Witness
+	out, letGo chan struct{}
+}
+
+func (w heldSave) SaveWitness([]byte) error {
+	close(w.out)
+	<-w.letGo
+	return errSave
+}
+
+// knownFloor is the clock floor the process holds.
+func (b *Broker) knownFloor() (time.Time, bool) {
+	b.state.Lock()
+	defer b.state.Unlock()
+	return b.floor, b.hasFloor
+}
+
+// Item 3 of the third review: the floor a process holds was raised before a
+// witness save was sent. While a save at 10:04 was out, a request reading
+// 10:02 was refused CLOCK_ROLLBACK although the witness's floor was 10:00,
+// and when the save then failed the process had refused against a time the
+// witness never held. The floor is now raised only once the witness took a
+// save: a save that is out, or that failed, moves nothing.
+func TestFloorRaisedOnlyBySavesTheWitnessTook(t *testing.T) {
+	e := newAdmitEnv(t, nil)
+	floor, ok := e.b.knownFloor()
+	if !ok || !floor.Equal(mustTime(t, "2026-12-09T10:00:00Z")) {
+		t.Fatalf("fixture floor %v %v, want 10:00", floor, ok)
+	}
+	e.tick("2026-12-09T10:02:00Z")
+	held := heldSave{e.m, make(chan struct{}), make(chan struct{})}
+	e.b.deps.Witness = held
+	done := make(chan error, 1)
+	go func() {
+		done <- e.b.CommitGlobal("2026-12-09T10:04:00Z", func(*StoreDoc, *WitnessDoc) error { return nil })
+	}()
+	<-held.out
+	reading, err := e.b.sendClock()
+	got, _ := e.b.knownFloor()
+	close(held.letGo)
+	if err := <-done; !errors.Is(err, errSave) || !e.b.Down() {
+		t.Fatalf("the held save answered %v with the broker down %v, want the save failure and down", err, e.b.Down())
+	}
+	if err != nil {
+		t.Fatalf("a request reading %s while the save of 10:04 was out answered %v; the witness's floor is 10:00", reading, err)
+	}
+	if !got.Equal(floor) {
+		t.Fatalf("the floor moved to %v while the save was out", got)
+	}
+	if got, _ := e.b.knownFloor(); !got.Equal(floor) {
+		t.Fatalf("the failed save moved the floor to %v", got)
+	}
+	// The witness took nothing: a restart at 10:02 finds its floor at 10:00.
+	e.b.deps.Witness = e.m
+	if a := e.b.Restart(); a.Kind != "recovered" || e.b.Down() {
+		t.Fatalf("the restart answered %s %q (%v)", a.Kind, code(a), a.Err)
+	}
+	if _, err := e.b.sendClock(); err != nil {
+		t.Fatalf("a request after the restart answered %v", err)
+	}
+	// A save the witness took raises it.
+	e.tick("2026-12-09T10:03:00Z")
+	if err := e.b.CommitGlobal(e.m.now, func(*StoreDoc, *WitnessDoc) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.b.knownFloor(); !got.Equal(mustTime(t, "2026-12-09T10:03:00Z")) {
+		t.Fatalf("a save the witness took left the floor at %v, want 10:03", got)
+	}
+}
+
+func mustTime(t *testing.T, s string) time.Time {
+	t.Helper()
+	at, err := ParseTime(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
 }

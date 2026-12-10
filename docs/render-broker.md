@@ -401,7 +401,9 @@ answers `BROKER_DOWN`, and the next start books that attempt
 to the provider (the submit, every poll and every fetch) reads the clock just
 before it is sent and compares that reading with the witness's clock floor,
 the one floor for every envelope, which another envelope's write may have
-raised while the operation ran. The request's time limit is what remains of
+raised while the operation ran. A write raises it once the witness has taken
+the write: a write still on its way to the witness, or one that failed, does
+not. The request's time limit is what remains of
 the operation's wall clock at that same reading. A reading behind the floor
 sends nothing: before the operation's first request it answers
 `CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as

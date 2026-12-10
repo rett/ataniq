@@ -130,8 +130,8 @@ type Broker struct {
 	deferred bool
 	handles  handles
 	// floor is the witnessed clock floor, the witness's last_time, as this
-	// process last read or wrote it (witnessed); hasFloor is false while
-	// the witness holds none. Each request of the provider operation is
+	// process last read it or last saved it with a save the witness took
+	// (witnessed); hasFloor is false while the witness holds none. Each request of the provider operation is
 	// checked against it (sendClock), never against the store's copy.
 	floor    time.Time
 	hasFloor bool
@@ -181,11 +181,13 @@ func (b *Broker) load() (view, error) {
 }
 
 // witnessed raises the floor this process knows to last, the witness's
-// last_time as just read, or as a witness save about to be sent carries it.
-// It is raised before the save is sent, so no request goes out below a
-// floor the witness may already hold; a save that fails takes the broker
-// down (halt) in any case. The known floor never goes down but at a
-// startup (resetFloor).
+// last_time as just read, or as a witness save that succeeded carries it.
+// It is raised only once the witness took the save: a save still out, or
+// one that failed, leaves the floor where the witness last confirmed it, so
+// no request is refused against a time the witness may never hold. A save
+// that fails takes the broker down (halt), and every request then answers
+// errDown before it looks at the floor. The known floor never goes down but
+// at a startup (resetFloor).
 func (b *Broker) witnessed(last *string) {
 	if last == nil {
 		return
@@ -362,12 +364,13 @@ func (b *Broker) saveDomains(s *StoreDoc, w *WitnessDoc) error {
 
 // saveDomainsWire saves the encoded witness, with the clock floor last, and
 // then the encoded store. Once the witness save is sent, any failure takes
-// the broker down (halt).
+// the broker down (halt); the floor this process knows is raised to last
+// only once the witness took the save (witnessed).
 func (b *Broker) saveDomainsWire(last *string, witness, store []byte) error {
-	b.witnessed(last)
 	if err := b.deps.Witness.SaveWitness(witness); err != nil {
 		return b.halt(err)
 	}
+	b.witnessed(last)
 	if err := b.deps.Store.SaveStore(store); err != nil {
 		return b.halt(err)
 	}
@@ -469,6 +472,9 @@ func (b *Broker) saveWitness(w *WitnessDoc) error {
 	if err != nil {
 		return err
 	}
+	if err := b.deps.Witness.SaveWitness(wire); err != nil {
+		return err
+	}
 	b.witnessed(w.LastTime)
-	return b.deps.Witness.SaveWitness(wire)
+	return nil
 }
