@@ -19,6 +19,7 @@ import (
 	"ataniq/internal/peercred"
 	"ataniq/internal/renderbroker/ipc"
 	"ataniq/internal/renderbroker/rbjson"
+	"ataniq/internal/renderbroker/rbrecord"
 	"ataniq/internal/renderbroker/rbstate"
 )
 
@@ -465,9 +466,13 @@ func ShownJobID(id string) string {
 	return id
 }
 
-// jobAnswerMembers are the members of a job lookup's answer, exactly.
-var jobAnswerMembers = []string{"attempt_id", "audit_sequence", "envelope_sha256", "job_id", "job_ref", "key_label",
-	"recorded", "terms", "vendor"}
+// jobAnswerMembers are the members of a job lookup's answer, exactly, and
+// termsMembers those of its terms.
+var (
+	jobAnswerMembers = []string{"attempt_id", "audit_sequence", "envelope_sha256", "job_id", "job_ref", "key_label",
+		"recorded", "terms", "vendor"}
+	termsMembers = []string{"declared_on", "plan_tier", "source", "url"}
+)
 
 // Lookup sends an owner-signed render-job-lookup/1 record unchanged and
 // answers the broker's answer with its lookup decoded. The answer is a
@@ -483,27 +488,67 @@ func (c *Client) Lookup(ctx context.Context, record []byte) (JobAnswer, rbstate.
 }
 
 // DecodeJobAnswer decodes the lookup member of a lookup answer strictly: the
-// wire rules, exactly its members, each of its type.
+// wire rules, and at every level exactly its members, named as the
+// specification names them (no other case), each of its type: strings, a job
+// reference and a job id that are a string or null, a boolean, an integer,
+// and terms that are an object of four strings, never null.
 func DecodeJobAnswer(raw []byte) (JobAnswer, error) {
 	obj, err := rbjson.Parse(raw)
 	if err != nil {
 		return JobAnswer{}, fmt.Errorf("%w: the lookup does not parse", ErrReply)
 	}
-	if len(obj) != len(jobAnswerMembers) {
-		return JobAnswer{}, fmt.Errorf("%w: the lookup's members are unknown or missing", ErrReply)
+	if err := exactMembers(obj, jobAnswerMembers); err != nil {
+		return JobAnswer{}, fmt.Errorf("%w: the lookup %s", ErrReply, err)
 	}
-	for _, name := range jobAnswerMembers {
-		if _, ok := obj[name]; !ok {
-			return JobAnswer{}, fmt.Errorf("%w: the lookup has no %s", ErrReply, name)
+	terms, ok := obj["terms"].(map[string]any)
+	if !ok {
+		return JobAnswer{}, fmt.Errorf("%w: the lookup's terms are not an object", ErrReply)
+	}
+	if err := exactMembers(terms, termsMembers); err != nil {
+		return JobAnswer{}, fmt.Errorf("%w: the lookup's terms %s", ErrReply, err)
+	}
+	typed := true
+	str := func(o map[string]any, name string) string {
+		s, ok := o[name].(string)
+		typed = typed && ok
+		return s
+	}
+	orNull := func(name string) *string {
+		switch v := obj[name].(type) {
+		case nil:
+			return nil
+		case string:
+			return &v
 		}
+		typed = false
+		return nil
 	}
-	var j JobAnswer
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&j); err != nil {
+	j := JobAnswer{
+		EnvelopeSHA256: str(obj, "envelope_sha256"), AttemptID: str(obj, "attempt_id"),
+		JobRef: orNull("job_ref"), JobID: orNull("job_id"), Vendor: str(obj, "vendor"), KeyLabel: str(obj, "key_label"),
+		Terms: rbrecord.ReceiptTerms{URL: str(terms, "url"), PlanTier: str(terms, "plan_tier"),
+			Source: str(terms, "source"), DeclaredOn: rbrecord.Date(str(terms, "declared_on"))},
+	}
+	recorded, ok1 := obj["recorded"].(bool)
+	sequence, ok2 := obj["audit_sequence"].(int64)
+	if !typed || !ok1 || !ok2 {
 		return JobAnswer{}, fmt.Errorf("%w: the lookup's members are not of their types", ErrReply)
 	}
+	j.Recorded, j.AuditSequence = recorded, sequence
 	return j, nil
+}
+
+// exactMembers refuses an object whose member names are not exactly names.
+func exactMembers(obj map[string]any, names []string) error {
+	for _, name := range names {
+		if _, ok := obj[name]; !ok {
+			return fmt.Errorf("has no %s", name)
+		}
+	}
+	if len(obj) != len(names) {
+		return errors.New("has members that are not its own")
+	}
+	return nil
 }
 
 // PageSigner answers the exact bytes of a gate-signed render-receipts/1
@@ -572,7 +617,8 @@ func (c *Client) Ledger(ctx context.Context, from int64, sign PageSigner) (Ledge
 
 // continues checks that a, the page asked from sequence from, continues the
 // ledger: one receipt for each returned sequence, the sequences from from
-// one after another, and a next sequence, when set, one after the last.
+// one after another, each receipt naming its own place's sequence as its
+// sequence member, and a next sequence, when set, one after the last.
 func continues(a rbstate.Answer, from int64) error {
 	if len(a.History) != len(a.Returned) {
 		return fmt.Errorf("%w: a page returns %d sequences and %d receipts", ErrLedger, len(a.Returned), len(a.History))
@@ -580,6 +626,14 @@ func continues(a rbstate.Answer, from int64) error {
 	for i, s := range a.Returned {
 		if s != from+int64(i) {
 			return fmt.Errorf("%w: a page from sequence %d returns sequence %d in place %d", ErrLedger, from, s, i+1)
+		}
+		r, err := rbjson.Parse(a.History[i])
+		if err != nil {
+			return fmt.Errorf("%w: the receipt in place %d of a page does not parse", ErrLedger, i+1)
+		}
+		if own, ok := r["sequence"].(int64); !ok || own != s {
+			return fmt.Errorf("%w: the receipt in place %d of a page from sequence %d is not receipt %d", ErrLedger,
+				i+1, from, s)
 		}
 	}
 	if a.NextSequence != nil {

@@ -535,6 +535,12 @@ func TestLedger(t *testing.T) {
 			n := from
 			a.NextSequence = &n
 		},
+		// The second-model review: the returned list was checked, the
+		// receipts in its places were not.
+		"receipts swapped": func(from int64, a *rbstate.Answer) { a.History[0], a.History[1] = a.History[1], a.History[0] },
+		"another receipt":  func(from int64, a *rbstate.Answer) { a.History[2] = receipt(from + 50) },
+		"no sequence":      func(from int64, a *rbstate.Answer) { a.History[0] = json.RawMessage(`{"format":"render-receipt/1"}`) },
+		"not a receipt":    func(from int64, a *rbstate.Answer) { a.History[0] = json.RawMessage(`[1]`) },
 	} {
 		bad := newClient(t, serve(t, serverConfig(&fakeBroker{answer: pages(250, 100, change)}, nil), ipc.Gate), ipc.Gate)
 		if _, err := bad.Ledger(t.Context(), 1, sign); !errors.Is(err, ErrLedger) {
@@ -594,11 +600,34 @@ func TestLookup(t *testing.T) {
 	if j.JobID == nil || ShownJobID(*j.JobID) != "j" {
 		t.Fatalf("the lookup's job id is %v", j.JobID)
 	}
+	if j.JobRef == nil || *j.JobRef != jobRef || j.AttemptID != "a-1" || j.EnvelopeSHA256 != "sha256:00" ||
+		j.Terms.PlanTier != "prepaid-credits" || j.Terms.Source != "owner-declared" || j.Terms.DeclaredOn != "2026-01-02" ||
+		j.Terms.URL != "https://terms.example/t" {
+		t.Fatalf("lookup %+v", j)
+	}
+	unrecorded := strings.Replace(strings.Replace(good, `"job_id":"j"`, `"job_id":null`, 1), `"job_ref":"`+jobRef+`"`,
+		`"job_ref":null`, 1)
+	if j, err := DecodeJobAnswer([]byte(unrecorded)); err != nil || j.JobID != nil || j.JobRef != nil {
+		t.Fatalf("a lookup with no job: %+v, %v", j, err)
+	}
+	terms := good[strings.Index(good, `"terms":{`):strings.Index(good, `,"vendor"`)]
 	for name, bad := range map[string]string{
 		"extra member":   strings.Replace(good, `"vendor"`, `"url":"x","vendor"`, 1),
 		"missing member": strings.Replace(good, `"recorded":true,`, ``, 1),
 		"wrong type":     strings.Replace(good, `"audit_sequence":7`, `"audit_sequence":"7"`, 1),
 		"not json":       `{"attempt_id":`,
+		// The second-model review: the members of the terms were not
+		// checked, and names matched in any case.
+		"null terms":           strings.Replace(good, terms, `"terms":null`, 1),
+		"terms not an object":  strings.Replace(good, terms, `"terms":"x"`, 1),
+		"mis-cased terms":      strings.Replace(good, `"plan_tier"`, `"PLAN_TIER"`, 1),
+		"extra terms member":   strings.Replace(good, `"source":`, `"note":"x","source":`, 1),
+		"missing terms member": strings.Replace(good, `"source":"owner-declared",`, ``, 1),
+		"terms member type":    strings.Replace(good, `"declared_on":"2026-01-02"`, `"declared_on":20260102`, 1),
+		"mis-cased member":     strings.Replace(good, `"vendor"`, `"Vendor"`, 1),
+		"null vendor":          strings.Replace(good, `"vendor":"Image Vendor"`, `"vendor":null`, 1),
+		"job id not a string":  strings.Replace(good, `"job_id":"j"`, `"job_id":7`, 1),
+		"recorded not boolean": strings.Replace(good, `"recorded":true`, `"recorded":"true"`, 1),
 	} {
 		lookup = bad
 		if _, _, err := c.Lookup(t.Context(), []byte("{}")); !errors.Is(err, ErrReply) {
