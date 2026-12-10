@@ -649,6 +649,9 @@ r_launcher() {
 # other socket units of the kit, its socket sets no DirectoryMode=: the base
 # tmpfiles.d file makes its folder (root and the gate group, 0750) before the
 # socket can be started, and systemd's own folder would be root's alone.
+# The broker's address families are those its transport opens
+# (AddressFamilies in internal/renderbroker/transport): AF_NETLINK reads the
+# host's own addresses, which the dial-time check refuses.
 r_render_socket() {
   T=
   tx '[Unit]'
@@ -711,7 +714,7 @@ r_render() {
   tx 'PrivateTmp=yes'
   tx "StateDirectory=${N_RENDER_STATE##*/}"
   tx 'StateDirectoryMode=0700'
-  tx 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6'
+  tx 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK'
   tx "IPAddressDeny=$RENDER_DENY"
 }
 

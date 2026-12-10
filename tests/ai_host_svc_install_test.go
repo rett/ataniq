@@ -277,6 +277,7 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("RenderSocketFoldersFromTmpfiles", svcInstallRenderSocketFolders)
 	t.Run("RenderPacksFolderRootOwned", svcInstallRenderPacksFolder)
 	t.Run("RenderOperatorSocketIsRoots", svcInstallRenderOperatorSocket)
+	t.Run("RenderFamiliesAreTheTransports", svcInstallRenderFamilies)
 	t.Run("RenderGatePeersFileIsTheOwners", svcInstallRenderGatePeers)
 	t.Run("DeskSocketPassesSvcUsers", svcInstallDeskSocketPasses)
 	t.Run("DryPrintsEveryStep", svcInstallDryPrintsEveryStep)
@@ -1735,7 +1736,7 @@ func svcInstallUnitGoldens(t *testing.T) {
 				"Sockets=" + v["RENDER_SOCKET_UNIT"] + " " + v["RENDER_OPERATOR_SOCKET_UNIT"],
 				"NoNewPrivileges=yes", "Restart=no", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes",
 				"StateDirectory=" + filepath.Base(v["RENDER_STATE"]), "StateDirectoryMode=0700",
-				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
 				"IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7"},
 			v["RENDER_WITNESS_SOCKET_UNIT"]: {"ListenStream=" + v["RENDER_WITNESS_RUN"] + "/witness.sock",
 				"SocketUser=" + v["RENDER_WITNESS_USER"], "SocketGroup=" + v["RENDER_USER"], "SocketMode=0660",
@@ -2070,6 +2071,44 @@ func svcInstallRenderPacksFolder(t *testing.T) {
 			if strings.Contains(text, packs) {
 				t.Errorf("%s: the golden %s names the packs folder %s", m.golden, name, packs)
 			}
+		}
+	}
+}
+
+// The render broker's unit allows exactly the address families its transport
+// opens (AddressFamilies in internal/renderbroker/transport, read with
+// go/parser): the resolver's socket, the provider connections and the
+// netlink read of the host's own addresses, without which the dial-time
+// check refuses every address. The witness keeps AF_UNIX alone.
+func svcInstallRenderFamilies(t *testing.T) {
+	want := strings.Fields(svcInstallGoConst(t, "internal/renderbroker/transport/address.go", "AddressFamilies"))
+	sort.Strings(want)
+	for _, fam := range []string{"AF_UNIX", "AF_INET", "AF_INET6", "AF_NETLINK"} {
+		if !slices.Contains(want, fam) {
+			t.Errorf("the transport's AddressFamilies %q lack %s", want, fam)
+		}
+	}
+	families := func(text string) [][]string {
+		var out [][]string
+		for _, l := range svcInstallUnitLines(text) {
+			if k, val, ok := strings.Cut(l, "="); ok && k == "RestrictAddressFamilies" {
+				f := strings.Fields(val)
+				sort.Strings(f)
+				out = append(out, f)
+			}
+		}
+		return out
+	}
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		golden := svcInstallGolden(t, m.golden)
+		unit := v["RENDER_UNIT"]
+		if have := families(golden["etc/systemd/system/"+unit]); len(have) != 1 || !slices.Equal(have[0], want) {
+			t.Errorf("%s/%s restricts address families to %q, the transport opens %q", m.golden, unit, have, want)
+		}
+		witness := v["RENDER_WITNESS_UNIT"]
+		if have := families(golden["etc/systemd/system/"+witness]); len(have) != 1 || !slices.Equal(have[0], []string{"AF_UNIX"}) {
+			t.Errorf("%s/%s restricts address families to %q, want AF_UNIX alone", m.golden, witness, have)
 		}
 	}
 }

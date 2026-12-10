@@ -76,7 +76,17 @@ func globalUnicast(a netip.Addr) bool {
 	return true
 }
 
-// interfaceAddrs answers the addresses of this host's own interfaces.
+// AddressFamilies are the socket address families the transport opens, in
+// the words of a systemd unit's RestrictAddressFamilies=: AF_UNIX for the
+// resolver's Varlink socket (resolve.go), AF_INET and AF_INET6 for the
+// provider connections (dial), and AF_NETLINK for the host's own addresses
+// (interfaceAddrs reads them through a netlink route socket at each dial).
+// The render broker's unit allows exactly these; without AF_NETLINK the
+// own-address read fails and destination refuses every address.
+const AddressFamilies = "AF_UNIX AF_INET AF_INET6 AF_NETLINK"
+
+// interfaceAddrs answers the addresses of this host's own interfaces. It
+// opens an AF_NETLINK socket (AddressFamilies).
 func interfaceAddrs() ([]netip.Addr, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
