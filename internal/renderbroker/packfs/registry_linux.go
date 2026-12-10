@@ -26,12 +26,17 @@ type Registry struct {
 	byName   map[string]*Pack
 }
 
-// LoadRegistry loads every pack of the packs folder dir. The folder is
-// acquired without following a link and must carry no group or world write
-// bit; every entry must be a pack directory that loads, and no two packs may
-// share a digest. Any refusal refuses the whole folder. A missing folder is
-// an error that wraps fs.ErrNotExist.
-func LoadRegistry(dir string) (*Registry, error) {
+// LoadRegistry loads every pack of the packs folder dir, the loader of the
+// service. The folder is acquired without following a link and must be
+// root's, with no group or world write bit; every entry must be a pack
+// directory that loads, root's like every entry of the pack, and no two packs
+// may share a digest. Any refusal refuses the whole folder. A missing folder
+// is an error that wraps fs.ErrNotExist.
+func LoadRegistry(dir string) (*Registry, error) { return Options{}.LoadRegistry(dir) }
+
+// LoadRegistry loads the packs folder dir as the package LoadRegistry does
+// but with o's owner.
+func (o Options) LoadRegistry(dir string) (*Registry, error) {
 	fd, st, err := openRoot(dir)
 	if err != nil {
 		var e *Error
@@ -42,7 +47,7 @@ func LoadRegistry(dir string) (*Registry, error) {
 	}
 	folder := os.NewFile(uintptr(fd), dir)
 	defer folder.Close()
-	if err := checkMode(st, dir); err != nil {
+	if err := o.check(st, dir); err != nil {
 		return nil, err
 	}
 	names, err := folder.Readdirnames(-1)
@@ -60,7 +65,7 @@ func LoadRegistry(dir string) (*Registry, error) {
 			syscall.Close(pfd)
 			return nil, refuse(CodeOutsideRoot, name, errors.New("on another device than the packs folder"))
 		}
-		p, err := load(pfd, pst, name)
+		p, err := o.load(pfd, pst, name)
 		if err != nil {
 			var e *Error
 			if errors.As(err, &e) {

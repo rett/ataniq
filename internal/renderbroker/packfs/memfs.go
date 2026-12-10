@@ -24,6 +24,12 @@ const (
 	// CodeMode is an entry with a group or world write bit or a setuid,
 	// setgid or sticky bit.
 	CodeMode = "MODE"
+	// CodeOwner is the packs folder, a pack root or an entry that another
+	// uid than root (the walk's Options.Owner) owns.
+	CodeOwner = "OWNER"
+	// CodeHardLink is a regular file with more than one link: its bytes can
+	// be changed through a name outside the walk.
+	CodeHardLink = "HARD_LINK"
 	// CodeChanged is an entry whose open handle does not match its listing.
 	CodeChanged = "CHANGED"
 	// CodeOutsideRoot is an entry on another device than its root.

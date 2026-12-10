@@ -228,7 +228,8 @@ func (b broker) Import(envelopeID string, receipts []rbvector.Object) rbvector.R
 }
 
 // installPacks copies the vectors' pack directories into the packs folder
-// of state at modes 0644 and 0755 and loads them through packfs.
+// of state at modes 0644 and 0755 and loads them through packfs, owned by
+// the test's uid.
 func installPacks(t *testing.T, state string) map[string]fs.FS {
 	t.Helper()
 	folder := filepath.Join(state, packfs.DirName)
@@ -264,7 +265,8 @@ func installPacks(t *testing.T, state string) map[string]fs.FS {
 		}
 	}
 	must(t, os.Chmod(folder, 0o755))
-	r, err := packfs.LoadRegistry(folder)
+	// The broker loads root's packs; the test's are its own uid's.
+	r, err := packfs.Options{Owner: uint32(os.Getuid())}.LoadRegistry(folder)
 	if err != nil {
 		t.Fatal(err)
 	}

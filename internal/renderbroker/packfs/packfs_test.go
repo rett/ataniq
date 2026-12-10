@@ -21,6 +21,10 @@ import (
 
 const vectorRoot = "../testdata/render-broker/vectors"
 
+// testOpts is the walk of the tests: the packs they make in temporary
+// folders are the test's own uid's, where the service requires root's.
+var testOpts = Options{Owner: uint32(os.Getuid())}
+
 // put writes a regular file at mode, making its parents at 0755.
 func put(t *testing.T, path string, data []byte, mode os.FileMode) {
 	t.Helper()
@@ -137,7 +141,7 @@ func TestLoadSkillManifestVectors(t *testing.T) {
 			if err := os.Chmod(real, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			p, err := Load(root)
+			p, err := testOpts.Load(root)
 			if c.Refused != "" {
 				wantCode(t, err, c.Refused)
 				return
@@ -219,7 +223,7 @@ func TestRegistryFixturePacks(t *testing.T) {
 	for name := range want {
 		copyPack(t, filepath.Join(vectorRoot, "flux-3-1", name), filepath.Join(folder, name))
 	}
-	r, err := LoadRegistry(folder)
+	r, err := testOpts.LoadRegistry(folder)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +258,7 @@ func TestRegistryFixturePacks(t *testing.T) {
 
 func TestLoadGoodPack(t *testing.T) {
 	root := goodPack(t)
-	p, err := Load(root)
+	p, err := testOpts.Load(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,23 +292,23 @@ func TestLoadGoodPack(t *testing.T) {
 // "." components, loads the same pack; a ".." component is refused.
 func TestLoadRootSpelling(t *testing.T) {
 	root := goodPack(t)
-	want, err := Load(root)
+	want, err := testOpts.Load(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(filepath.Dir(root))
 	for _, spelling := range []string{"pack", "./pack/", "pack//", ".//pack"} {
-		p, err := Load(spelling)
+		p, err := testOpts.Load(spelling)
 		if err != nil || p.Digest != want.Digest {
 			t.Fatalf("%q: %v %v", spelling, p, err)
 		}
 	}
 	t.Chdir(root)
-	if p, err := Load("."); err != nil || p.Digest != want.Digest {
+	if p, err := testOpts.Load("."); err != nil || p.Digest != want.Digest {
 		t.Fatalf(".: %v %v", p, err)
 	}
 	for _, spelling := range []string{"", "../pack", "x/../pack"} {
-		_, err := Load(spelling)
+		_, err := testOpts.Load(spelling)
 		wantCode(t, err, CodeRootInvalid)
 	}
 }
@@ -374,6 +378,14 @@ func TestLoadRefusals(t *testing.T) {
 			must(t, os.Chmod(root, 0o775))
 			return root
 		}},
+		"hard link in the pack": {CodeHardLink, func(t *testing.T, root string) string {
+			must(t, os.Link(filepath.Join(root, "generator.json"), filepath.Join(root, "checks", "again.json")))
+			return root
+		}},
+		"hard link out of the pack": {CodeHardLink, func(t *testing.T, root string) string {
+			must(t, os.Link(filepath.Join(root, "checks", "size.sh"), filepath.Join(filepath.Dir(root), "outside.sh")))
+			return root
+		}},
 		"setuid file": {CodeMode, func(t *testing.T, root string) string {
 			must(t, os.Chmod(filepath.Join(root, "checks", "size.sh"), 0o755|os.ModeSetuid))
 			return root
@@ -397,7 +409,7 @@ func TestLoadRefusals(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			root := c.make(t, goodPack(t))
-			p, err := Load(root)
+			p, err := testOpts.Load(root)
 			if p != nil {
 				t.Fatalf("loaded %v", p)
 			}
@@ -421,7 +433,7 @@ func TestLoadLimits(t *testing.T) {
 	must(t, err)
 	must(t, f.Truncate(MaxFileBytes+1))
 	must(t, f.Close())
-	_, err = Load(root)
+	_, err = testOpts.Load(root)
 	wantCode(t, err, CodeTooLarge)
 
 	root = goodPack(t)
@@ -430,7 +442,7 @@ func TestLoadLimits(t *testing.T) {
 		deep = filepath.Join(deep, "d")
 	}
 	put(t, filepath.Join(deep, "leaf"), []byte("x\n"), 0o644)
-	_, err = Load(root)
+	_, err = testOpts.Load(root)
 	wantCode(t, err, CodePathTooDeep)
 }
 
@@ -462,6 +474,12 @@ func TestRegistryRefusals(t *testing.T) {
 			must(t, os.Symlink(dir, link))
 			return link
 		}},
+		"a hard link between packs": {CodeHardLink, func(t *testing.T, dir string) string {
+			copyPack(t, goodPack(t), filepath.Join(dir, "two"))
+			must(t, os.Remove(filepath.Join(dir, "two", "generator.json")))
+			must(t, os.Link(filepath.Join(dir, "one", "generator.json"), filepath.Join(dir, "two", "generator.json")))
+			return dir
+		}},
 		"group-writable folder": {CodeMode, func(t *testing.T, dir string) string {
 			must(t, os.Chmod(dir, 0o775))
 			return dir
@@ -473,7 +491,7 @@ func TestRegistryRefusals(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			r, err := LoadRegistry(c.make(t, folder(t)))
+			r, err := testOpts.LoadRegistry(c.make(t, folder(t)))
 			if r != nil {
 				t.Fatalf("loaded %v", r)
 			}
@@ -483,14 +501,14 @@ func TestRegistryRefusals(t *testing.T) {
 	t.Run("the refused pack is named", func(t *testing.T) {
 		dir := folder(t)
 		must(t, syscall.Mkfifo(filepath.Join(dir, "one", "pipe"), 0o644))
-		_, err := LoadRegistry(dir)
+		_, err := testOpts.LoadRegistry(dir)
 		var e *Error
 		if !errors.As(err, &e) || e.Path != "one/pipe" {
 			t.Fatalf("got %v", err)
 		}
 	})
 	t.Run("missing folder", func(t *testing.T) {
-		_, err := LoadRegistry(filepath.Join(t.TempDir(), "absent"))
+		_, err := testOpts.LoadRegistry(filepath.Join(t.TempDir(), "absent"))
 		if !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("got %v", err)
 		}
@@ -498,7 +516,7 @@ func TestRegistryRefusals(t *testing.T) {
 	t.Run("empty folder", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), DirName)
 		mkdir(t, dir)
-		r, err := LoadRegistry(dir)
+		r, err := testOpts.LoadRegistry(dir)
 		if err != nil || len(r.Digests()) != 0 || len(r.FS()) != 0 {
 			t.Fatalf("%v %v", r, err)
 		}
@@ -527,6 +545,7 @@ func TestReopenChanged(t *testing.T) {
 		"inode":  func(st *syscall.Stat_t) { st.Ino++ },
 		"device": func(st *syscall.Stat_t) { st.Dev++ },
 		"mode":   func(st *syscall.Stat_t) { st.Mode ^= 0o100 },
+		"owner":  func(st *syscall.Stat_t) { st.Uid++ },
 	} {
 		other := listed
 		change(&other)
@@ -534,5 +553,75 @@ func TestReopenChanged(t *testing.T) {
 		if CodeOf(err) != CodeChanged {
 			t.Fatalf("%s: got %v", name, err)
 		}
+	}
+}
+
+// The service's loaders require root: a folder, pack or entry of any other uid
+// is refused, the folder or root first, and the code names the owner rule.
+// The tests make their trees as their own uid, which is never root here.
+func TestOwner(t *testing.T) {
+	uid := uint32(os.Getuid())
+	if uid == 0 {
+		t.Skip("the test needs a tree owned by a uid other than root")
+	}
+	root := goodPack(t)
+	for name, load := range map[string]func() error{
+		"Load":                 func() error { _, err := Load(root); return err },
+		"Options{}.Load":       func() error { _, err := Options{}.Load(root); return err },
+		"another owner's Load": func() error { _, err := Options{Owner: uid + 1}.Load(root); return err },
+	} {
+		err := load()
+		wantCode(t, err, CodeOwner)
+		var e *Error
+		if !errors.As(err, &e) || e.Path != "." {
+			t.Fatalf("%s: got %v, want the refusal at the root", name, err)
+		}
+	}
+
+	dir := filepath.Join(t.TempDir(), "packs")
+	copyPack(t, root, filepath.Join(dir, "one"))
+	must(t, os.Chmod(dir, 0o755))
+	r, err := LoadRegistry(dir)
+	if r != nil {
+		t.Fatalf("loaded %v", r)
+	}
+	wantCode(t, err, CodeOwner)
+	var e *Error
+	if !errors.As(err, &e) || e.Path != dir {
+		t.Fatalf("got %v, want the refusal at the folder", err)
+	}
+	if _, err := testOpts.LoadRegistry(dir); err != nil {
+		t.Fatalf("the test's own uid: %v", err)
+	}
+}
+
+// An entry below a root of the right owner is judged on its own: another
+// owner refuses it, named by its path, before its mode.
+func TestCheckEntryOwner(t *testing.T) {
+	o := Options{Owner: 0}
+	var st syscall.Stat_t
+	st.Mode = syscall.S_IFREG | 0o666
+	st.Nlink = 1
+	st.Uid = 1000
+	err := o.check(st, "checks/size.sh")
+	wantCode(t, err, CodeOwner)
+	var e *Error
+	if !errors.As(err, &e) || e.Path != "checks/size.sh" {
+		t.Fatalf("got %v", err)
+	}
+	st.Uid = 0
+	wantCode(t, o.check(st, "x"), CodeMode)
+	st.Mode = syscall.S_IFREG | 0o644
+	st.Nlink = 2
+	wantCode(t, o.check(st, "x"), CodeHardLink)
+	st.Nlink = 1
+	if err := o.check(st, "x"); err != nil {
+		t.Fatal(err)
+	}
+	// A directory has a link per subdirectory: only a file's count counts.
+	st.Mode = syscall.S_IFDIR | 0o755
+	st.Nlink = 5
+	if err := o.check(st, "d"); err != nil {
+		t.Fatal(err)
 	}
 }
