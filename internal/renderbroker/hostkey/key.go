@@ -52,6 +52,14 @@ func loadOrCreate(dir string, uid uint32) (*Key, bool, error) {
 	if err := checkKeyDir(dir, uid); err != nil {
 		return nil, false, err
 	}
+	// Two starts may overlap. The lock makes the second wait until the
+	// first has created the key, so it loads that key and reports created
+	// false, and neither removes or links the other's temporary name.
+	unlock, err := lockKeyDir(dir, uid)
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
 	// A crash while creating can leave the temporary name, alone or linked
 	// to the key file. The folder is the broker's own, so remove it.
 	if err := os.Remove(filepath.Join(dir, tempKeyFile)); err == nil {
@@ -84,6 +92,44 @@ func checkKeyDir(dir string, uid uint32) error {
 		return refuse(ErrUntrusted, "key folder", "no owner in its status")
 	}
 	return trustKeyDir(st, uid)
+}
+
+// lockKeyDir takes an exclusive flock on the key folder itself, waiting for
+// another start that holds it, and returns the call that drops it. The
+// folder opened is checked again as checkKeyDir checks it, so the lock is on
+// the trusted folder and no name in it is made for the lock.
+func lockKeyDir(dir string, uid uint32) (unlock func(), err error) {
+	d, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, refuse(ErrUntrusted, "key folder", "not openable for the lock")
+	}
+	defer func() {
+		if err != nil {
+			d.Close()
+		}
+	}()
+	fi, err := d.Stat()
+	if err != nil {
+		return nil, refuse(ErrUntrusted, "key folder", "no status")
+	}
+	st, ok := statOf(fi)
+	if !ok {
+		return nil, refuse(ErrUntrusted, "key folder", "no owner in its status")
+	}
+	if err := trustKeyDir(st, uid); err != nil {
+		return nil, err
+	}
+	for {
+		err = syscall.Flock(int(d.Fd()), syscall.LOCK_EX)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		return nil, refuse(ErrUntrusted, "key folder", "not lockable: %v", err)
+	}
+	// Closing the folder drops the lock.
+	return func() { d.Close() }, nil
 }
 
 func trustKeyDir(st stat, uid uint32) error {
@@ -140,8 +186,9 @@ func newKey(seed []byte) *Key {
 }
 
 // createKey writes a fresh seed under the temporary name, makes it durable
-// and links it to KeyFile. link(2) never replaces an existing name, so a key
-// that appeared meanwhile wins and is loaded instead.
+// and links it to KeyFile. The caller holds the folder lock. link(2) never
+// replaces an existing name, so a key that appeared meanwhile wins and is
+// loaded instead.
 func createKey(dir string, uid uint32) (*Key, bool, error) {
 	seed := make([]byte, ed25519.SeedSize)
 	if _, err := rand.Read(seed); err != nil {
@@ -151,6 +198,9 @@ func createKey(dir string, uid uint32) (*Key, bool, error) {
 	if err := writeSeed(tmp, seed); err != nil {
 		os.Remove(tmp)
 		return nil, false, refuse(ErrUntrusted, "key file", "not creatable: %v", err)
+	}
+	if createHook != nil {
+		createHook()
 	}
 	linkErr := os.Link(tmp, filepath.Join(dir, KeyFile))
 	removeErr := os.Remove(tmp)
@@ -170,6 +220,10 @@ func createKey(dir string, uid uint32) (*Key, bool, error) {
 	created := linkErr == nil && bytes.Equal(k.priv.Seed(), seed)
 	return k, created, nil
 }
+
+// createHook, when set, is called once the new seed is written under the
+// temporary name and before it is linked. It is nil outside the tests.
+var createHook func()
 
 func writeSeed(path string, seed []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
