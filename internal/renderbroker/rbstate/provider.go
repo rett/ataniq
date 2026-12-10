@@ -172,14 +172,28 @@ func (o *operation) ready(p *polled) Answer {
 // fetchAndSettle fetches every slot that has an allowed result address,
 // storing each output as it comes (T-fetched), and settles.
 func (o *operation) fetchAndSettle() Answer {
+	findings, answered, ok := o.fetchMissing()
+	if !ok {
+		return answered
+	}
+	return o.settle(findings)
+}
+
+// fetchMissing fetches every slot that has an allowed result address and no
+// stored output yet, storing each output as it comes (T-fetched), and
+// answers the ready-evidence and fetch findings in slot order. A write that
+// fails ends the operation with its answer (ok false).
+func (o *operation) fetchMissing() (findings []rbrecord.Code, answered Answer, ok bool) {
 	a := o.a
-	var findings []rbrecord.Code
 	if len(a.ResultURLs) != len(a.Slots) {
 		findings = append(findings, rbrecord.OutputCountMismatch)
 	}
 	for i, slot := range a.Slots {
 		if i >= len(a.ResultURLs) {
 			break
+		}
+		if _, stored := a.Outputs[slot]; stored {
+			continue
 		}
 		address := a.ResultURLs[i]
 		if !ResultHostAllowed(address, o.env.Hosts.Download, o.pack.DownloadHosts) {
@@ -194,10 +208,10 @@ func (o *operation) fetchAndSettle() Answer {
 		}
 		a.Outputs[slot] = *stored
 		if answered, ok := o.record(); !ok {
-			return answered
+			return nil, answered, false
 		}
 	}
-	return o.settle(findings)
+	return findings, Answer{}, true
 }
 
 // settle is the settlement of section 8 from the ready readings, in one
@@ -208,13 +222,7 @@ func (o *operation) settle(findings []rbrecord.Code) Answer {
 		Derived: a.Shape.Derived, References: a.Shape.References, Format: a.Shape.Format}
 	s := o.pack.Rules.Settle(shape, a.Readings, int64(e.Counters.Settled), a.EvidenceExhausted)
 	status, code := ReadyOutcome(s, findings)
-	outputs := make([]rbrecord.PublishedOutput, 0, len(a.Slots))
-	for _, slot := range a.Slots {
-		if out, ok := a.Outputs[slot]; ok {
-			outputs = append(outputs, rbrecord.PublishedOutput{Slot: rbrecord.Identifier(slot),
-				SHA256: rbrecord.Digest(out.SHA256), MediaType: out.MediaType, Size: rbrecord.Count(out.Size)})
-		}
-	}
+	outputs := storedOutputs(a)
 	r := attemptReceipt(o.env, a, o.pack.Exchange.CostPath)
 	r.Status, r.Outputs = &status, outputs
 	r.Delivery = ptrTo(Delivery(len(outputs), len(a.Slots)))
@@ -356,6 +364,19 @@ func (o *operation) read(phase string, members map[string]json.RawMessage) {
 // AfterRecord is the crash boundary just after a provider answer is
 // recorded durably.
 const AfterRecord = "after-record"
+
+// storedOutputs are the outputs stored for the attempt a, in slot order: what
+// its next receipt publishes.
+func storedOutputs(a *Attempt) []rbrecord.PublishedOutput {
+	outputs := make([]rbrecord.PublishedOutput, 0, len(a.Slots))
+	for _, slot := range a.Slots {
+		if out, ok := a.Outputs[slot]; ok {
+			outputs = append(outputs, rbrecord.PublishedOutput{Slot: rbrecord.Identifier(slot),
+				SHA256: rbrecord.Digest(out.SHA256), MediaType: out.MediaType, Size: rbrecord.Count(out.Size)})
+		}
+	}
+	return outputs
+}
 
 // attemptReceipt is the attempt receipt of a as it stands: its identity,
 // digests, packs, model and slots, its provider facts (the job reference
