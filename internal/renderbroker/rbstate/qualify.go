@@ -176,12 +176,19 @@ func within(list, allowed []string) bool {
 }
 
 // Pack is an installed, supported generator pack: its executable rules and
-// the model ids and hosts its generator.json declares.
+// the model ids and hosts its generator.json declares, with the operation,
+// enforced unit and limits an envelope must lie within (section 5 step 11).
 type Pack struct {
 	Rules         *rbpack.Rules
 	Models        []string
 	Hosts         []string
 	DownloadHosts []string
+	Operation     string
+	Unit          string
+	MaxPerRequest int64
+	MaxMPTier     int64
+	MaxReferences int64
+	OutputFormats []string
 }
 
 // InstalledPack resolves the pack config installs under name with digest:
@@ -271,6 +278,15 @@ func loadPack(fsys fs.FS) (*Pack, error) {
 	service, _ := root["service"].(map[string]any)
 	p.Hosts = stringList(service["hosts"])
 	p.DownloadHosts = stringList(service["download_hosts"])
+	operation, _ := root["operation"].(map[string]any)
+	p.Operation, _ = operation["kind"].(string)
+	units, _ := root["units"].(map[string]any)
+	p.Unit, _ = units["enforced"].(string)
+	p.MaxPerRequest, _ = units["max_per_request"].(int64)
+	limits, _ := root["limits"].(map[string]any)
+	p.MaxMPTier, _ = limits["max_mp_tier"].(int64)
+	p.MaxReferences, _ = limits["max_references"].(int64)
+	p.OutputFormats = stringList(limits["output_formats"])
 	return p, nil
 }
 

@@ -722,8 +722,7 @@ func TestStateNotImplemented(t *testing.T) {
 	m := newMemory(t)
 	b := New(m.deps())
 	ops := map[string]func() Answer{
-		"register": func() Answer { return b.Register(nil) },
-		"launch":   func() Answer { return b.Launch(nil, false) }, "status": func() Answer { return b.Status(nil, true) },
+		"launch": func() Answer { return b.Launch(nil, false) }, "status": func() Answer { return b.Status(nil, true) },
 		"receipts": func() Answer { return b.Receipts(nil) }, "output": func() Answer { return b.Output(nil) },
 		"stop": func() Answer { return b.Stop(nil) }, "reconcile": func() Answer { return b.Reconcile(nil) },
 		"lookup": func() Answer { return b.JobLookup(nil) }, "import": func() Answer { return b.Import("renv-a", nil) },
