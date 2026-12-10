@@ -49,12 +49,19 @@ func tail(e *Entry) int64 {
 // seconds after its ready time. Without a lifetime (the pack is not loaded)
 // the reservation counts in full.
 func expiredPublication(a *Attempt, lifetime *int64, now string) bool {
-	if a.PubPending == nil || !*a.PubPending || a.ReadyAt == nil || lifetime == nil {
+	return a.PubPending != nil && *a.PubPending && lifetime != nil && resultExpired(a, *lifetime, now)
+}
+
+// resultExpired tells whether the attempt's result has expired at now:
+// lifetime seconds or more after its ready time. An attempt with no ready
+// time has no result to expire.
+func resultExpired(a *Attempt, lifetime int64, now string) bool {
+	if a.ReadyAt == nil {
 		return false
 	}
 	ready, err1 := ParseTime(*a.ReadyAt)
 	at, err2 := ParseTime(now)
-	return err1 == nil && err2 == nil && int64(at.Sub(ready)/time.Second) >= *lifetime
+	return err1 == nil && err2 == nil && int64(at.Sub(ready)/time.Second) >= lifetime
 }
 
 // reservedSlots sums the completion slots the entry's attempts still hold
