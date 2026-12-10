@@ -614,3 +614,25 @@ func TestAdvancingClockIsNeverBehindTheFloor(t *testing.T) {
 		}
 	})
 }
+
+// Item 2 of the third review: the timeout of a request was the deadline less
+// that request's own reading. When the clock was corrected back between the
+// recheck and the submit (a legal reading, above the floor), a 60 s launch
+// handed the transport 180 s. The deadline is fixed once from the
+// operation's first reading, and each request gets the deadline less the
+// latest reading the operation took, so a correction back never lengthens
+// it.
+func TestClockCorrectionNeverLengthensTheWallClock(t *testing.T) {
+	e := newAdmitEnv(t, nil)
+	e.admitted(t, e.send(t, "att-1", "intent-1", withWallClock(60), true))
+	// The recheck starts the 60 s wall clock at 10:04; during its key check
+	// the clock is corrected back to 10:02, past the floor of 10:00.
+	e.tick("2026-12-09T10:04:00Z")
+	e.b.deps.Transport = slowKeyCheck{e.m.transport, func() { e.tick("2026-12-09T10:02:00Z") }}
+	e.m.transport.script(step{err: ErrConnectionLost})
+	e.provided(t, e.execute("att-1"), 1, rbrecord.ProviderNoAnswer, "uncertain", "open")
+	sends(t, e.m.transport, "submit")
+	if got := e.m.transport.sent[0].Timeout; got != time.Minute {
+		t.Fatalf("the submit went out with a timeout of %v, want the 1m0s the launch allows", got)
+	}
+}

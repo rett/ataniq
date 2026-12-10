@@ -132,7 +132,7 @@ func (b *Broker) resumed(s *StoreDoc, d Deferred, e *Entry, a *Attempt, now stri
 		deadline = start.Add(recoveryWallClock)
 	}
 	return &operation{b: b, config: s.Config, id: d.Envelope, env: env, e: e, before: before, a: a, pack: pack,
-		deadline: deadline, qualified: zeroChargeQualified(s, a)}, ""
+		deadline: deadline, latest: start, qualified: zeroChargeQualified(s, a)}, ""
 }
 
 // resume continues an operation paused inside T-ready at revision observed:

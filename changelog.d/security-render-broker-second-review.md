@@ -45,4 +45,7 @@
   each check of the clock floor and for each write only under the lock that
   orders its writes, so a clock moving forward no longer answers
   `CLOCK_ROLLBACK`, or takes the broker down after an accepted job, when
-  another envelope's write lands between the reading and its use.
+  another envelope's write lands between the reading and its use. The time
+  limit a request to the provider carries is measured from the latest clock
+  reading of the operation, so a clock corrected back no longer gives a
+  request more than the launch's `wall_clock_seconds`.
