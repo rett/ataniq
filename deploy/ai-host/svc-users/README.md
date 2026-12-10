@@ -210,6 +210,36 @@ is judged only when the account and its group exist, so a missing account shows
 up as its own finding first (step 9). The passwd home of each render account is
 judged too: it must be `/`. All of these are step 33.
 
+### The render broker's units, gate group and run folders (not judged yet)
+
+Phase base of `install.sh` also installs the four render units, makes the
+render gate group and writes the two render run folders into its `tmpfiles.d`
+file ([INSTALL.md](INSTALL.md), "The render broker's units"):
+
+- `ataniq-render.socket` and `ataniq-render.service`, the broker: `render.sock`
+  in `/run/ataniq-render`, `root:ataniq-render-gate` 0660;
+- `ataniq-render-witness.socket` and `ataniq-render-witness.service`, its
+  witness: `witness.sock` in `/run/ataniq-render-witness`,
+  `ataniq-render-witness:ataniq-render` 0660.
+
+The kit installs them and never starts or enables them; they stay disabled and
+stopped until a reviewed release installs `ataniq-render` and
+`ataniq-render-witness` in `/usr/lib/ataniq`.
+
+`ataniq-render-gate` is the group that may connect to the broker's socket. It
+has no member yet: a later change decides who joins it. Until then a service or
+desk account in it is refused as in any other group (ServiceAccountExtraGroups,
+step 22).
+
+The run folders come from `tmpfiles.d`, not from the socket units (neither sets
+`DirectoryMode=`): `/run/ataniq-render` is `root:ataniq-render-gate` 0750, so
+only the gate group's members (and root) reach the broker's socket, and
+`/run/ataniq-render-witness` is `root:ataniq-render` 0750, so only the broker's
+account (and root) reaches the witness's.
+
+This check does not judge the render units, the gate group's members, these
+two run folders or their sockets yet.
+
 ### The trust root and its files (section 3.2)
 
 `/usr/lib/ataniq` holds the pinned executables (`ataniqd`, `ataniq-home`,

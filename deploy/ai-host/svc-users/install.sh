@@ -634,7 +634,10 @@ r_launcher() {
 
 # The render broker: one per host, activated by its socket, which only root
 # and the render gate group may connect to. It runs as its own account, reaches
-# the internet and nothing local, and writes only its state folder.
+# the internet and nothing local, and writes only its state folder. Like the
+# other socket units of the kit, its socket sets no DirectoryMode=: the base
+# tmpfiles.d file makes its folder (root and the gate group, 0750) before the
+# socket can be started, and systemd's own folder would be root's alone.
 r_render_socket() {
   T=
   tx '[Unit]'
@@ -645,7 +648,6 @@ r_render_socket() {
   tx 'SocketUser=root'
   tx "SocketGroup=$N_RENDER_GATE_GROUP"
   tx 'SocketMode=0660'
-  tx 'DirectoryMode=0750'
   tx "FileDescriptorName=$FD_RENDER"
   tx 'Accept=no'
   tx "Service=$N_RENDER_UNIT"
@@ -678,8 +680,9 @@ r_render() {
 }
 
 # The render witness: it holds the broker's generation counter, and only the
-# broker's account (by its own group) may connect to its socket. It has no
-# network at all.
+# broker's account (by its own group) may connect to its socket, whose folder
+# the base tmpfiles.d file makes (root and the broker's own group, 0750). It
+# has no network at all.
 r_render_witness_socket() {
   T=
   tx '[Unit]'
@@ -690,7 +693,6 @@ r_render_witness_socket() {
   tx "SocketUser=$N_RENDER_WITNESS_USER"
   tx "SocketGroup=$N_RENDER_USER"
   tx 'SocketMode=0660'
-  tx 'DirectoryMode=0750'
   tx "FileDescriptorName=$FD_RENDER_WITNESS"
   tx 'Accept=no'
   tx "Service=$N_RENDER_WITNESS_UNIT"
@@ -772,6 +774,8 @@ r_tmpfiles_base() {
   tx "d $N_LAUNCHER_SOCK 0750 root $N_LAUNCH_GROUP -"
   tx "d $N_INSTANCE_RUN 0755 root root -"
   tx "d $N_DAEMON_RUN 0700 $N_DAEMON_USER $N_DAEMON_USER -"
+  tx "d $N_RENDER_RUN 0750 root $N_RENDER_GATE_GROUP -"
+  tx "d $N_RENDER_WITNESS_RUN 0750 root $N_RENDER_USER -"
 }
 
 r_tmpfiles_inst() {

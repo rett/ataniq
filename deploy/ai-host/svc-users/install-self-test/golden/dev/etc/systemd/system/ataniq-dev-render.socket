@@ -6,7 +6,6 @@ ListenStream=/run/ataniq-devlaunch-render/render.sock
 SocketUser=root
 SocketGroup=ataniq-render-gate-dev
 SocketMode=0660
-DirectoryMode=0750
 FileDescriptorName=ataniq-render
 Accept=no
 Service=ataniq-dev-render.service

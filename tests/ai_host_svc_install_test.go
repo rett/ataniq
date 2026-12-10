@@ -270,6 +270,7 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("TmpfilesGolden", svcInstallTmpfilesGolden)
 	t.Run("GateFolderSetgidInTmpfiles", svcInstallGateSetgid)
 	t.Run("TmpfilesAgreesWithSvcUsers", svcInstallTmpfilesAgree)
+	t.Run("RenderSocketFoldersFromTmpfiles", svcInstallRenderSocketFolders)
 	t.Run("DeskSocketPassesSvcUsers", svcInstallDeskSocketPasses)
 	t.Run("DryPrintsEveryStep", svcInstallDryPrintsEveryStep)
 	t.Run("NoStartInDry", svcInstallNoStartInDry)
@@ -1711,7 +1712,7 @@ func svcInstallUnitGoldens(t *testing.T) {
 				"SocketUser=root", "SocketGroup=root", "SocketMode=0600", "FileDescriptorName=ataniq-admin",
 				"Service=" + v["DAEMON_UNIT"], "WantedBy=sockets.target"},
 			v["RENDER_SOCKET_UNIT"]: {"ListenStream=" + v["RENDER_RUN"] + "/render.sock", "SocketUser=root",
-				"SocketGroup=" + v["RENDER_GATE_GROUP"], "SocketMode=0660", "DirectoryMode=0750", "Accept=no",
+				"SocketGroup=" + v["RENDER_GATE_GROUP"], "SocketMode=0660", "Accept=no",
 				"FileDescriptorName=ataniq-render", "Service=" + v["RENDER_UNIT"], "WantedBy=sockets.target"},
 			v["RENDER_UNIT"]: {"Type=exec", "User=" + v["RENDER_USER"], "Group=" + v["RENDER_USER"],
 				"ExecStart=" + v["LIB_DIR"] + "/" + v["RENDER_EXE"] + " serve",
@@ -1723,7 +1724,7 @@ func svcInstallUnitGoldens(t *testing.T) {
 				"IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7"},
 			v["RENDER_WITNESS_SOCKET_UNIT"]: {"ListenStream=" + v["RENDER_WITNESS_RUN"] + "/witness.sock",
 				"SocketUser=" + v["RENDER_WITNESS_USER"], "SocketGroup=" + v["RENDER_USER"], "SocketMode=0660",
-				"DirectoryMode=0750", "Accept=no", "Service=" + v["RENDER_WITNESS_UNIT"], "WantedBy=sockets.target"},
+				"Accept=no", "Service=" + v["RENDER_WITNESS_UNIT"], "WantedBy=sockets.target"},
 			v["RENDER_WITNESS_UNIT"]: {"Type=exec", "User=" + v["RENDER_WITNESS_USER"], "Group=" + v["RENDER_WITNESS_USER"],
 				"ExecStart=" + v["LIB_DIR"] + "/" + v["RENDER_WITNESS_EXE"] + " serve",
 				"Requires=" + v["RENDER_WITNESS_SOCKET_UNIT"], "After=" + v["RENDER_WITNESS_SOCKET_UNIT"],
@@ -1778,6 +1779,11 @@ func svcInstallUnitGoldens(t *testing.T) {
 					if counts[k] != 1 {
 						t.Errorf("%s/%s has %d lines %s, want 1", m.golden, p, counts[k], k)
 					}
+				}
+				// The base or instance tmpfiles.d file makes every socket's
+				// folder; systemd's own folder would be root:root.
+				if counts["DirectoryMode"] != 0 {
+					t.Errorf("%s/%s sets DirectoryMode: its folder is a tmpfiles line", m.golden, p)
 				}
 			}
 		}
@@ -1881,6 +1887,8 @@ func svcInstallTmpfilesWant(v map[string]string) (base, inst []string) {
 		"d " + v["LAUNCHER_SOCK"] + " 0750 root " + v["LAUNCH_GROUP"] + " -",
 		"d " + v["INSTANCE_RUN"] + " 0755 root root -",
 		"d " + v["DAEMON_RUN"] + " 0700 " + v["DAEMON_USER"] + " " + v["DAEMON_USER"] + " -",
+		"d " + v["RENDER_RUN"] + " 0750 root " + v["RENDER_GATE_GROUP"] + " -",
+		"d " + v["RENDER_WITNESS_RUN"] + " 0750 root " + v["RENDER_USER"] + " -",
 	}
 	inst = []string{
 		"# Ataniq managed layout: run folders of instance " + svcUsersInst + " (install.sh, phase instance)",
@@ -1923,6 +1931,60 @@ func svcInstallTmpfilesGolden(t *testing.T) {
 	}
 }
 
+// In each mode the folder of each render socket unit's ListenStream is made by
+// a line of the base tmpfiles file, root's with mode 0750 and the group that
+// may reach the socket: the render gate group for the broker's socket, the
+// broker account's own group for the witness's. The socket unit sets no
+// DirectoryMode, so nothing else makes the folder; systemd's would be
+// root:root and shut out both the gate clients and the broker.
+func svcInstallRenderSocketFolders(t *testing.T) {
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		golden := svcInstallGolden(t, m.golden)
+		base, _ := svcInstallTmpfiles(t, m.golden, v)
+		lines := map[string][]string{}
+		for _, l := range base {
+			if sm := svcInstallTmpfilesLine.FindStringSubmatch(l); sm != nil {
+				if _, dup := lines[sm[1]]; dup {
+					t.Errorf("%s: the base tmpfiles name %s twice", m.golden, sm[1])
+				}
+				lines[sm[1]] = sm[2:]
+			}
+		}
+		for _, c := range []struct{ unit, sock, group string }{
+			{v["RENDER_SOCKET_UNIT"], "render.sock", v["RENDER_GATE_GROUP"]},
+			{v["RENDER_WITNESS_SOCKET_UNIT"], "witness.sock", v["RENDER_USER"]},
+		} {
+			text, ok := golden["etc/systemd/system/"+c.unit]
+			if !ok {
+				t.Errorf("%s: no golden unit %s", m.golden, c.unit)
+				continue
+			}
+			var listen []string
+			for _, l := range svcInstallUnitLines(text) {
+				if k, val, ok := strings.Cut(l, "="); ok && k == "ListenStream" {
+					listen = append(listen, val)
+				}
+				if strings.HasPrefix(l, "DirectoryMode=") {
+					t.Errorf("%s/%s sets %s", m.golden, c.unit, l)
+				}
+			}
+			if len(listen) != 1 || filepath.Base(listen[0]) != c.sock || !filepath.IsAbs(listen[0]) {
+				t.Errorf("%s/%s listens on %q, want one absolute path ending in %s", m.golden, c.unit, listen, c.sock)
+				continue
+			}
+			dir := filepath.Dir(listen[0])
+			got, ok := lines[dir]
+			want := []string{"0750", "root", c.group}
+			if !ok {
+				t.Errorf("%s: the base tmpfiles make no folder %s for %s", m.golden, dir, c.unit)
+			} else if !slices.Equal(got, want) {
+				t.Errorf("%s: the base tmpfiles make %s as %q, want %q", m.golden, dir, got, want)
+			}
+		}
+	}
+}
+
 // The gate folder is setgid in the base tmpfiles of each mode, and no other
 // folder is.
 func svcInstallGateSetgid(t *testing.T) {
@@ -1946,7 +2008,8 @@ func svcInstallGateSetgid(t *testing.T) {
 }
 
 // The release tmpfiles lines agree with the clean listing svc-users.sh judges:
-// each folder (but the daemon's run folder) has a stat record with the mode,
+// each folder (but the daemon's and the render units' run folders, which
+// svc-users.sh does not judge) has a stat record with the mode,
 // owner and group of the line, and each folder of the listing at the gate, the
 // broker folder and the instance down to desk, holder and hook has a line.
 func svcInstallTmpfilesAgree(t *testing.T) {
@@ -1981,7 +2044,7 @@ func svcInstallTmpfilesAgree(t *testing.T) {
 			continue
 		}
 		lines[sm[1]] = true
-		if sm[1] == v["DAEMON_RUN"] {
+		if sm[1] == v["DAEMON_RUN"] || sm[1] == v["RENDER_RUN"] || sm[1] == v["RENDER_WITNESS_RUN"] {
 			continue
 		}
 		r, ok := stats[sm[1]]

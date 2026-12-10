@@ -8,12 +8,14 @@ plan first: every step with its exact command and the whole text of every file
 it would write. It changes the host only when you run it again as root with
 the digest of the plan you read.
 
-What it makes: the access groups and the service accounts (the render broker's
-and its witness's included), the persistent folders (each render account's state
-folder too), a `tmpfiles.d` file for the run folders and a `sysctl.d` file for
-Yama, the unit files of the home, the daemon and the launcher (with the
-launcher's broker socket, the desk socket and the root admin socket), the two
-slices, the launcher's instance and projects files, and, with the release
+What it makes: the access groups (the render gate group included) and the
+service accounts (the render broker's and its witness's included), the
+persistent folders (each render account's state folder too), a `tmpfiles.d`
+file for the run folders (the two render socket folders too) and a `sysctl.d`
+file for Yama, the unit files of the home, the daemon and the launcher (with the
+launcher's broker socket, the desk socket and the root admin socket), the four
+units of the render broker and its witness (see "The render broker's units"),
+the two slices, the launcher's instance and projects files, and, with the release
 names only, the trust root's seven executables and their digest file, from a
 release manifest.
 
@@ -110,15 +112,18 @@ Do each as root, from your installed copy, with the names file of the host.
    a host that holds `/etc/ataniq-devlaunch` (a host set up for a dev launch) or
    a marker of the authority host, where the managed layout never goes; with the
    dev names it refuses a production marker, a missing dev deploy kit folder, and
-   a folder on the way to a marker that others cannot search. It makes the three
-   groups, the home and daemon accounts (locked system accounts with a nologin
+   a folder on the way to a marker that others cannot search. It makes the four
+   groups (the gate, launch, desk and render gate groups; the render gate
+   group with no member), the home and daemon accounts (locked system accounts with a nologin
    shell, the daemon in the gate and launch groups only), the render broker's
    and the render witness's accounts (locked system accounts of their own, each
    with its own group only, the home `/`, no home folder and a nologin shell),
    the folders (the state folder of each render account, under `/var/lib`, owned
    by that account and its own group with mode 0700), the
-   `tmpfiles.d` file and its run folders, the Yama file (`sysctl -p`), the top
-   slice, and the units of the home and the launcher. An account or group that
+   `tmpfiles.d` file and its run folders (the render broker's and the render
+   witness's socket folders among them), the Yama file (`sysctl -p`), the top
+   slice, the units of the home and the launcher, and the render broker's and
+   the render witness's socket and service units. An account or group that
    is already there counts as `already` only when its numbers are its own: its
    user number is not 0, is outside systemd's dynamic range (61184 to 65519) and
    is no other account's, its group number is not 0 and is no other group's, no
@@ -175,6 +180,8 @@ Do each as root, from your installed copy, with the names file of the host.
    home unit. Leave the desk socket, the admin socket and the daemon's unit
    disabled until the daemon's managed run exists: today `run --managed` ends in
    `managed-not-ready`, and a connection to either socket starts the daemon.
+   Leave the four render units disabled and stopped too: no release installs
+   their executables yet (see "The render broker's units").
 9. **Check.** With the release names, run the read-only checks
    `svc-users.sh --check` and `desk-kit.sh --check` as their READMEs say. The
    kit does not check the password field of an account, the `/etc/subuid` and
@@ -193,6 +200,56 @@ section and `CPUQuota=` and `MemoryMax=` lines, then `systemctl daemon-reload`.
 **Yama.** Phase base sets `kernel.yama.ptrace_scope` to 2 in a file of
 `sysctl.d`. With the dev names that holds for the whole scratch machine too: a
 debugger there then needs root.
+
+## The render broker's units
+
+The render broker holds the generator keys and serves the gates of the managed
+leads through one socket per host; its witness holds the broker's generation
+counter and serves the broker alone. Phase base writes four units for them,
+each named in the names file:
+
+- the broker's socket (`RENDER_SOCKET_UNIT`, `ataniq-render.socket` with the
+  release names): `render.sock` in the broker's run folder (`RENDER_RUN`),
+  owned by root with the render gate group and mode 0660;
+- the broker (`RENDER_UNIT`, `ataniq-render.service`): its own account, started
+  by its socket and requiring the witness's socket; it may reach the internet
+  but no local, link-local, multicast or private address, and writes only its
+  state folder;
+- the witness's socket (`RENDER_WITNESS_SOCKET_UNIT`,
+  `ataniq-render-witness.socket`): `witness.sock` in the witness's run folder
+  (`RENDER_WITNESS_RUN`), owned by the witness account with the broker
+  account's own group and mode 0660;
+- the witness (`RENDER_WITNESS_UNIT`, `ataniq-render-witness.service`): its own
+  account, started by its socket, with no network at all, writing only its
+  state folder.
+
+The kit installs these units and never starts or enables them. Leave all four
+disabled and stopped until a reviewed release installs the broker's and the
+witness's executables (`RENDER_EXE` and `RENDER_WITNESS_EXE` in the trust
+root): until then a start fails on a missing executable. The next steps of
+phase base say so too.
+
+**The render gate group** (`RENDER_GATE_GROUP`, `ataniq-render-gate` with the
+release names) is the group that may connect to the broker's socket. Phase base
+makes it with no member, and a group of that name that already has a member is
+`different`. A later change decides who joins it; until then add no one.
+
+**The two run folders** come from the base `tmpfiles.d` file, like the other
+run folders, so each exists with its owner, group and mode before its socket can
+start:
+
+- the broker's (`RENDER_RUN`, `/run/ataniq-render` with the release names):
+  root, the render gate group, 0750. Only root and the gate group's members can
+  reach `render.sock`.
+- the witness's (`RENDER_WITNESS_RUN`, `/run/ataniq-render-witness`): root, the
+  render broker account's own group, 0750. Only root and the broker's account
+  can reach `witness.sock`.
+
+Neither render socket unit sets `DirectoryMode=`, like every other socket unit
+of the kit: the folder is the `tmpfiles.d` line's. A folder systemd made for the
+socket would be `root:root`, which would shut the broker out of the witness's
+folder and the gate group out of the broker's. `svc-users.sh --check` does not
+judge the render units, the gate group's members or these two run folders yet.
 
 ## Upgrades are not this kit's
 
