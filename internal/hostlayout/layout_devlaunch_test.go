@@ -89,6 +89,7 @@ func TestDevLayout(t *testing.T) {
 			RenderWitnessSocketDir: "/run/ataniq-devlaunch-render-witness",
 			RenderSignersPath:      "/etc/ataniq-devlaunch/render-signers",
 			RenderPacksDir:         "/etc/ataniq-devlaunch/render-packs",
+			RenderGatePeersPath:    "/etc/ataniq-devlaunch/render-gate-peers",
 
 			SandboxInputs: "/etc/ataniq-devlaunch/sandbox-inputs",
 			AgentsDir:     "/usr/lib/ataniq-devlaunch-agents",
@@ -162,6 +163,20 @@ func TestDevLayout(t *testing.T) {
 	t.Run("RenderSignersUnderDevConfigDir", func(t *testing.T) {
 		if !under(dev.RenderSignersPath, DevResidue()) {
 			t.Errorf("RenderSignersPath %q is outside %q", dev.RenderSignersPath, DevResidue())
+		}
+	})
+
+	t.Run("RenderGatePeersInDevConfigDir", func(t *testing.T) {
+		if dev.RenderGatePeersPath == dev.ConfigDir || !under(dev.RenderGatePeersPath, dev.ConfigDir) || !under(dev.RenderGatePeersPath, DevResidue()) {
+			t.Errorf("RenderGatePeersPath %q is not below the dev ConfigDir %q", dev.RenderGatePeersPath, dev.ConfigDir)
+		}
+		for name, v := range stringFields(dev) {
+			if name == "RenderGatePeersPath" || name == "ConfigDir" || !strings.HasPrefix(v, "/") {
+				continue
+			}
+			if under(v, dev.RenderGatePeersPath) || under(dev.RenderGatePeersPath, v) {
+				t.Errorf("RenderGatePeersPath %q and %s %q are equal or one is below the other", dev.RenderGatePeersPath, name, v)
+			}
 		}
 	})
 

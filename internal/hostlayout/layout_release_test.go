@@ -103,6 +103,7 @@ func TestLayout(t *testing.T) {
 			RenderWitnessSocketDir: "/run/ataniq-render-witness",
 			RenderSignersPath:      "/etc/ataniq/render-signers",
 			RenderPacksDir:         "/etc/ataniq/render-packs",
+			RenderGatePeersPath:    "/etc/ataniq/render-gate-peers",
 
 			SandboxInputs: "/etc/ataniq/sandbox-inputs",
 			AgentsDir:     "/usr/lib/ataniq-agents",
@@ -255,6 +256,24 @@ func TestLayout(t *testing.T) {
 			}
 			if belowPath(v, l.RenderPacksDir) || belowPath(l.RenderPacksDir, v) {
 				t.Errorf("RenderPacksDir %q and %s %q are equal or one is below the other", l.RenderPacksDir, name, v)
+			}
+		}
+	})
+
+	// The gate peers decide who reaches the broker's gate: the file is
+	// root's configuration in ConfigDir, never in or above a folder of the
+	// layout, and no other name of the layout lies in it.
+	t.Run("RenderGatePeersInConfigDir", func(t *testing.T) {
+		l := Current()
+		if l.RenderGatePeersPath == l.ConfigDir || !belowPath(l.RenderGatePeersPath, l.ConfigDir) {
+			t.Errorf("RenderGatePeersPath %q is not below ConfigDir %q", l.RenderGatePeersPath, l.ConfigDir)
+		}
+		for name, v := range stringFields(l) {
+			if name == "RenderGatePeersPath" || name == "ConfigDir" || !strings.HasPrefix(v, "/") {
+				continue
+			}
+			if belowPath(v, l.RenderGatePeersPath) || belowPath(l.RenderGatePeersPath, v) {
+				t.Errorf("RenderGatePeersPath %q and %s %q are equal or one is below the other", l.RenderGatePeersPath, name, v)
 			}
 		}
 	})

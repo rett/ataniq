@@ -32,6 +32,7 @@ var production = Layout{
 	RenderWitnessSocketDir: "/run/ataniq-render-witness",
 	RenderSignersPath:      "/etc/ataniq/render-signers",
 	RenderPacksDir:         "/etc/ataniq/render-packs",
+	RenderGatePeersPath:    "/etc/ataniq/render-gate-peers",
 
 	SandboxInputs: "/etc/ataniq/sandbox-inputs",
 	AgentsDir:     "/usr/lib/ataniq-agents",
