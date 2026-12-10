@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,11 +15,15 @@ import (
 
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/peeradmit"
+	"ataniq/internal/renderbroker/credstore"
 	"ataniq/internal/renderbroker/diskstore"
 	"ataniq/internal/renderbroker/hostkey"
 	"ataniq/internal/renderbroker/ipc"
 	"ataniq/internal/renderbroker/packfs"
+	"ataniq/internal/renderbroker/rbjson"
 	"ataniq/internal/renderbroker/rbrecord"
+	"ataniq/internal/renderbroker/rbstate"
+	"ataniq/internal/renderbroker/rbvector"
 	"ataniq/internal/renderbroker/witnessd"
 )
 
@@ -974,5 +979,135 @@ func TestOperatorSocketMatchesUnit(t *testing.T) {
 		if !strings.Contains(string(text), want+"\n") {
 			t.Errorf("%s does not hold %q:\n%s", unit, want, text)
 		}
+	}
+}
+
+// vectorDir holds the vector cases and their pack directories.
+const vectorDir = "../../internal/renderbroker/testdata/render-broker/vectors/flux-3-1"
+
+// vectorCase parses the vector case in vectorDir named name.
+func vectorCase(t *testing.T, name string) *rbvector.Case {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(vectorDir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := rbvector.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// memDomains holds a broker's two durable domains in memory, and passes
+// every crash boundary.
+type memDomains struct{ store, witness []byte }
+
+func (m *memDomains) LoadStore() ([]byte, error)    { return bytes.Clone(m.store), nil }
+func (m *memDomains) SaveStore(wire []byte) error   { m.store = bytes.Clone(wire); return nil }
+func (m *memDomains) LoadWitness() ([]byte, error)  { return bytes.Clone(m.witness), nil }
+func (m *memDomains) SaveWitness(wire []byte) error { m.witness = bytes.Clone(wire); return nil }
+func (m *memDomains) Checkpoint(string)             {}
+
+// eventClock is the time of the vector event being run.
+type eventClock struct{ now string }
+
+func (c *eventClock) Now() string { return c.now }
+
+// The service's transport is a key holder, so admission asks it whether a key
+// is on file. Before, the late-set transport the service hands the core
+// forwarded the send alone: the core took it for one that holds every key,
+// admitted every launch and only the send found no key. With no key file in
+// the credential store, the transport the service selects and wraps holds no
+// key, and a launch the vector admits with a key on file is refused at
+// admission: CREDENTIAL_POLICY, nothing reserved or sent.
+func TestNoKeyFileRefusesAdmission(t *testing.T) {
+	via := &lateTransport{}
+	if via.HoldsKey("image-prepaid") {
+		t.Fatal("the late transport holds a key before its transport is set")
+	}
+	if _, err := via.Send(rbstate.Request{Op: "submit"}); !errors.Is(err, rbstate.ErrNotSent) {
+		t.Fatalf("a send before the transport is set: %v", err)
+	}
+
+	c := vectorCase(t, "01-valid-request.json")
+	d, err := rbvector.NewDomains(c.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := &memDomains{store: d.Store.Bytes(), witness: d.Witness.Bytes()}
+	packs := map[string]fs.FS{}
+	for _, dir := range c.PackDirs {
+		packs[dir] = os.DirFS(filepath.Join(vectorDir, dir))
+	}
+	clock := &eventClock{}
+	b := rbstate.New(rbstate.Deps{Store: mem, Witness: mem, Clock: clock, Signer: rbvector.VectorSigner(),
+		Boundary: mem, Packs: packs, Transport: via})
+
+	// The transport the service selects over an empty credential store.
+	state := t.TempDir()
+	if err := os.Chmod(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	creds, err := credstore.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer creds.Close()
+	packsDir := filepath.Join(t.TempDir(), "render-packs")
+	if err := os.Mkdir(packsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(packsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := packfs.Options{Owner: uint32(os.Geteuid())}.LoadRegistry(packsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if via.t, err = selectTransport(b, registry, creds, func(string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := via.t.(noCredential); !ok {
+		t.Fatalf("the transport over an empty store is %T", via.t)
+	}
+
+	var launched *rbstate.Answer
+	for _, e := range c.Events {
+		clock.now = e.Now
+		record, _ := e.Params["record"].(rbvector.Object)
+		switch e.Kind {
+		case "qualify":
+			if a := b.Qualify(mustJSON(t, record)); a.Kind != "qualified" {
+				t.Fatalf("qualify answered %s %v", a.Kind, a.Err)
+			}
+		case "register":
+			if a := b.Register(mustJSON(t, record)); a.Kind != "ack" {
+				t.Fatalf("register answered %s %v", a.Kind, a.Err)
+			}
+		case "launch":
+			deferred, _ := e.Params["defer"].(bool)
+			a := b.Launch(mustJSON(t, record), deferred)
+			launched = &a
+		}
+		if launched != nil {
+			break
+		}
+	}
+	if launched == nil {
+		t.Fatal("the vector launches nothing")
+	}
+	a := *launched
+	if a.Kind != "receipt" || a.Code == nil || *a.Code != rbrecord.CredentialPolicy || len(a.Receipts) != 1 {
+		t.Fatalf("the launch answered %s %v (%v)", a.Kind, a.Code, a.Err)
+	}
+	receipt, err := rbjson.Parse(a.Receipts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage, _ := receipt["usage"].(map[string]any)
+	if receipt["status"] != "unsupported" || usage["source"] != "none" || receipt["key_label"] != nil {
+		t.Fatalf("the refusal is not one before admission: status %v, usage %v, key label %v",
+			receipt["status"], usage["source"], receipt["key_label"])
 	}
 }
