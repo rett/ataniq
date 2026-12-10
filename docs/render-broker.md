@@ -260,7 +260,7 @@ this is what they mean here.
 - No release target builds the pair. `make devlaunch-build` does, into
   `build/devlaunch/`, for the scratch machine only, and an agent may run that
   build. The lead alone deploys the dev build there with
-  `qualification/devlaunch/deploy.sh` ([deploy kit](../qualification/devlaunch/README.md)).
+  the dev deploy kit in `qualification/devlaunch/` ([deploy kit](../qualification/devlaunch/README.md)).
   The deploy kit installs the two executables and pins their hashes; it never
   enables or starts a unit, and restarts a dev unit only when it was already
   running.

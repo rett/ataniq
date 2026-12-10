@@ -1079,7 +1079,9 @@ func devLaunchUnitProofConditionWords(t *testing.T) []string {
 	for _, p := range devLaunchUnitProofPairs(t, "internal/leadunit/bound.go", "ManagedProperties") {
 		names = append(names, p[0])
 	}
-	if strings.Join(names, " ") != "User Group Slice ConditionPathExists" {
+	// SupplementaryGroups is appended only for a workload whose root inputs
+	// opt in to the render gate; the unit proof's starts never set it.
+	if strings.Join(names, " ") != "User Group Slice ConditionPathExists SupplementaryGroups" {
 		t.Fatalf("ManagedProperties = %q", names)
 	}
 	return out

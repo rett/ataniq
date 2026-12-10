@@ -112,3 +112,10 @@ func containsSub(list []string, sub string) bool {
 	}
 	return false
 }
+
+// gateRuntime and gateGolden are the runtime and its pinned digest that the
+// render gate tests use where one runtime stands for all.
+var (
+	gateRuntime = Claude
+	gateGolden  = goldenClaude
+)
