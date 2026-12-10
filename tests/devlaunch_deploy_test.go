@@ -2283,7 +2283,10 @@ func devLaunchDeployReadmeSudoRule(t *testing.T) {
 		"creates, enables and starts no unit",
 		devLaunchDeploySeatUnit,
 		"the release `" + devLaunchDeploySeatExe + "`",
-		"nine",
+		"eleven",
+		"--ataniq-render HEX",
+		"--ataniq-render-witness HEX",
+		"`sources.render_gate_dir`",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("the README does not say: %s", want)

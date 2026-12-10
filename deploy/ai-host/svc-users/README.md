@@ -200,8 +200,8 @@ that group. The check refuses:
   beside their own;
 - a missing `ataniq-render-gate` (RenderGateGroupMissing), and any member of it
   at all, a service account or any other (RenderGateExtraMember): the group
-  that may reach the render broker's gate socket has no member until the owner
-  decides who reaches the gate.
+  that may reach the render broker's gate socket has no member, ever: a
+  workload gets it per start, not by membership.
 
 ### The state folders of the render broker and its witness
 
@@ -235,9 +235,11 @@ stopped until a reviewed release installs `ataniq-render` and
 `ataniq-render-witness` in `/usr/lib/ataniq`.
 
 `ataniq-render-gate` is the group that may connect to the broker's socket. It
-has no member yet: a later change decides who joins it. The check refuses a
-missing group (step 54) and any member of it, a service account or any other
-(step 55).
+has no member, and no one joins it: a workload gets it as one supplementary
+group at each start, from the launcher, only when its managed inputs file
+names `sources.render_gate_dir`, and the gate peers file still decides who the
+broker admits. The check refuses a missing group (step 54) and any member of
+it, a service account or any other (step 55).
 
 The run folders come from `tmpfiles.d`, not from the socket units (neither sets
 `DirectoryMode=`): `/run/ataniq-render` is `root:ataniq-render-gate` 0750, so
