@@ -1,7 +1,10 @@
 package rbstate
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 
 	"ataniq/internal/renderbroker/rbrecord"
@@ -143,4 +146,131 @@ func TestExecuteAfterTheWallClockWasTaken(t *testing.T) {
 			t.Fatal("the refused admission still holds its wall clock")
 		}
 	})
+}
+
+// clockFunc is a Clock that answers what its function does.
+type clockFunc func() string
+
+func (c clockFunc) Now() string { return c() }
+
+// Finding 1 of the second-model review: begin checks the down state once, at
+// the start of an operation, so an execution past that check reached the
+// Transport after another operation had halted the broker. Send checks it
+// again as the last step before the Transport: an execution paused at its
+// first clock reading while a halt comes sends nothing, writes nothing and
+// answers BROKER_DOWN.
+func TestNoSendAfterConcurrentHalt(t *testing.T) {
+	e := newAdmitEnv(t, nil)
+	e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+	e.tick("2026-12-09T10:01:00Z")
+	entered, proceed := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	e.b.deps.Clock = clockFunc(func() string {
+		first.Do(func() {
+			close(entered)
+			<-proceed
+		})
+		return e.m.now
+	})
+	e.m.transport.script(submitted("job-1"))
+	before := e.domains()
+	done := make(chan Answer, 1)
+	go func() { done <- e.execute("att-1") }()
+	<-entered
+	e.b.halt(errLoad)
+	close(proceed)
+	a := <-done
+	if code(a) != rbrecord.BrokerDown || !errors.Is(a.Err, errDown) || !e.b.Down() {
+		t.Fatalf("the execution answered %s %q (%v) with the broker down %v, want BROKER_DOWN, nothing sent",
+			a.Kind, code(a), a.Err, e.b.Down())
+	}
+	if len(e.m.transport.sent) != 0 {
+		t.Fatalf("%d requests reached the Transport after the halt", len(e.m.transport.sent))
+	}
+	if !bytes.Equal(before, e.domains()) {
+		t.Fatal("the execution wrote after the halt")
+	}
+}
+
+// Finding 2 of the second-model review: Execute checked its clock reading
+// against the witnessed floor, and the send read the clock again and sent at
+// that second reading unchecked. The recheck and the submit now use one
+// reading, checked against the reading Execute checked: one behind it is
+// CLOCK_ROLLBACK before anything is sent or written, and the admission stays
+// this process's to send. A later request is checked the same way against
+// the floor the operation last wrote; once a request went out, one behind it
+// takes the broker down.
+func TestNoSendBehindTheFloor(t *testing.T) {
+	t.Run("the submit", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.tick("2026-12-09T10:02:00Z")
+		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		reads := 0
+		e.b.deps.Clock = clockFunc(func() string {
+			reads++
+			if reads == 1 {
+				return "2026-12-09T10:02:01Z"
+			}
+			return "2026-12-09T10:01:59Z"
+		})
+		e.m.transport.script()
+		a := e.unchanged(t, func() Answer { return e.execute("att-1") })
+		want(t, a, "error", rbrecord.ClockRollback)
+		sends(t, e.m.transport)
+		if e.b.Down() {
+			t.Fatal("a refusal before the send took the broker down")
+		}
+		// The clock back past the floor, the same admission is sent.
+		e.b.deps.Clock = e.m
+		e.tick("2026-12-09T10:02:05Z")
+		e.reachesSend(t, "att-1", 1)
+	})
+
+	t.Run("a poll after T-accept", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		e.tick("2026-12-09T10:01:00Z")
+		// T-accept is written at 10:03; the clock then reads 10:02:30
+		// for the poll.
+		accepted := submitted("job-1")
+		accepted.at = "2026-12-09T10:03:00Z"
+		e.m.transport.script(accepted)
+		e.m.onCheckpoint = func(point string) {
+			if point == AfterRecord {
+				e.m.now = "2026-12-09T10:02:30Z"
+			}
+		}
+		a := e.execute("att-1")
+		if code(a) != rbrecord.BrokerDown || !errors.Is(a.Err, ErrClockRollback) || !e.b.Down() {
+			t.Fatalf("the poll behind the floor answered %s %q (%v) with the broker down %v, want BROKER_DOWN and down",
+				a.Kind, code(a), a.Err, e.b.Down())
+		}
+		sends(t, e.m.transport, "submit")
+		if got := e.attempt(t, "att-1"); got.Phase != PhaseAccepted || got.Reserved != 1 {
+			t.Fatalf("attempt after the refused poll %+v", got)
+		}
+	})
+}
+
+// Finding 3 of the second-model review: when the Transport answered that no
+// key is on file, the refusal at send it wrote bypassed the operation's
+// failed path, so a write that failed answered BROKER_DOWN with the broker
+// still serving, and a later execution could act on the attempt. That write
+// follows a request given to the Transport, so it takes the broker down as
+// every other write of the operation does; a startup decides the attempt.
+func TestFailedMissingKeyRefusalTakesBrokerDown(t *testing.T) {
+	e := newAdmitEnv(t, nil)
+	e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+	e.tick("2026-12-09T10:01:00Z")
+	e.m.transport.script(step{err: fmt.Errorf("transport refusal: %w", ErrNoKey), then: func() { e.m.loadErr = errLoad }})
+	a := e.execute("att-1")
+	e.m.loadErr = nil
+	if !errors.Is(a.Err, errLoad) {
+		t.Fatalf("the answer carries %v, want the load failure", a.Err)
+	}
+	e.downAfterSend(t, a, "att-1")
+	sends(t, e.m.transport, "submit")
+	// Down, the broker executes nothing more.
+	want(t, e.unchanged(t, func() Answer { return e.execute("att-1") }), "error", rbrecord.BrokerDown)
+	e.restartUnknown(t, "att-1")
 }

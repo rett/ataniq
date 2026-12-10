@@ -72,13 +72,19 @@ func validKey(key []byte) bool {
 // keyFrom reads one line from in, the key. When in is a terminal, it prints
 // a prompt to prompt, turns the terminal's echo off for the read and turns it
 // back on after it, whatever ends the read; an interruption (ctx) ends it at
-// once. A line ends at a newline (dropped, with a carriage return before it)
-// or at the end of the input; one longer than the longest key is refused,
-// without its bytes.
+// once. A file whose terminal settings cannot be read is read only when it is
+// clearly not a terminal (notTerminal); otherwise nothing is read, since the
+// key would be read with the echo on. A line ends at a newline (dropped, with
+// a carriage return before it) or at the end of the input; one longer than
+// the longest key is refused, without its bytes.
 func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) ([]byte, error) {
 	if f, ok := in.(*os.File); ok {
 		fd := int(f.Fd())
-		if saved, err := termios(fd); err == nil {
+		saved, err := getTermios(fd)
+		if err != nil && !notTerminal(fd, err) {
+			return nil, fmt.Errorf("refused: standard input may be a terminal whose echo cannot be turned off (%v); nothing was read", err)
+		}
+		if err == nil {
 			quiet := saved
 			quiet.Lflag &^= syscall.ECHO | syscall.ECHOE | syscall.ECHOK | syscall.ECHONL
 			if err := setTermios(fd, &quiet); err != nil {
@@ -147,6 +153,29 @@ func readLine(in io.Reader, max int) ([]byte, error) {
 		return nil, errors.New("refused: no key on standard input; nothing was sent")
 	}
 	return buf, nil
+}
+
+// getTermios reads the terminal settings keyFrom judges; a test replaces it.
+var getTermios = termios
+
+// notTerminal tells whether fd, whose terminal settings could not be read
+// (err), is clearly not a terminal: the query failed with ENOTTY, the
+// kernel's answer for a file that is no terminal, and fd is a regular file, a
+// pipe or a socket, which no terminal is. Any other failure, or a character
+// device, may be a terminal.
+func notTerminal(fd int, err error) bool {
+	if !errors.Is(err, syscall.ENOTTY) {
+		return false
+	}
+	var st syscall.Stat_t
+	if syscall.Fstat(fd, &st) != nil {
+		return false
+	}
+	switch st.Mode & syscall.S_IFMT {
+	case syscall.S_IFREG, syscall.S_IFIFO, syscall.S_IFSOCK:
+		return true
+	}
+	return false
 }
 
 // termios reads fd's terminal settings; it fails when fd is not a terminal.

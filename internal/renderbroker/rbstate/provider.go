@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"ataniq/internal/renderbroker/rbjson"
@@ -113,19 +114,33 @@ type operation struct {
 	// sent is set once the operation has given the Transport a request:
 	// from then on a write that fails takes the broker down (failed).
 	sent bool
+	// at is a clock reading the next request is sent at, already checked
+	// against floor; "" reads the clock again.
+	at string
+	// floor is the latest clock reading the operation checked against the
+	// witnessed clock floor, or wrote as the floor: no request is sent at
+	// an earlier reading (send).
+	floor string
 }
 
 // sendAttempt runs the send-time recheck and then the provider operation of
 // the admitted attempt a of entry e, whose summary as committed is before,
-// with a wall clock of wallClock seconds. On the first recheck failure
-// nothing is sent and the admission is refused at send. An admission whose
-// wall clock this process no longer holds (0) is not its own to send
-// (STALE_OPERATION), and without a Transport nothing can be sent
-// (BROKER_DOWN); either changes nothing. Otherwise the operation takes the
-// wall clock a deferred admission kept (takeWallClock) before it sends, so
-// no later execution sends or refuses the attempt again.
-func (b *Broker) sendAttempt(s *StoreDoc, id string, e *Entry, before Summary, env *rbrecord.Envelope, a *Attempt, wallClock int64) Answer {
+// with a wall clock of wallClock seconds. checked is the clock reading the
+// caller checked against the witnessed clock floor, or wrote as the floor.
+// The recheck and the submit use one clock reading, and one earlier than
+// checked is CLOCK_ROLLBACK, which changes nothing and sends nothing. On the
+// first recheck failure nothing is sent and the admission is refused at
+// send. An admission whose wall clock this process no longer holds (0) is
+// not its own to send (STALE_OPERATION), and without a Transport nothing can
+// be sent (BROKER_DOWN); either changes nothing. Otherwise the operation
+// takes the wall clock a deferred admission kept (takeWallClock) before it
+// sends, so no later execution sends or refuses the attempt again.
+func (b *Broker) sendAttempt(s *StoreDoc, id string, e *Entry, before Summary, env *rbrecord.Envelope, a *Attempt,
+	wallClock int64, checked string) Answer {
 	now := b.now()
+	if earlier(now, checked) {
+		return Refuse(rbrecord.ClockRollback)
+	}
 	if v := b.sendRecheck(s, e, env, a, now); v != nil {
 		return b.refuseAtSend(s.Config, id, now, e, before, env, a, v)
 	}
@@ -142,7 +157,8 @@ func (b *Broker) sendAttempt(s *StoreDoc, id string, e *Entry, before Summary, e
 		return Refuse(rbrecord.StoreStale) // unreachable: the recheck loaded it
 	}
 	o := &operation{b: b, config: s.Config, id: id, env: env, e: e, before: before, a: a, pack: pack,
-		deadline: start.Add(time.Duration(wallClock) * time.Second), qualified: zeroChargeQualified(s, a)}
+		deadline: start.Add(time.Duration(wallClock) * time.Second), qualified: zeroChargeQualified(s, a),
+		at: now, floor: now}
 	return o.run()
 }
 
@@ -155,11 +171,20 @@ func (o *operation) run() Answer {
 	}
 	resp, err := o.send(Request{Op: "submit", Method: "POST", URL: a.Origin + o.pack.SubmitPath,
 		AuthHeader: &x.SubmitAuth, ContentType: ptrTo("application/json"), Body: body, MaxBytes: maxAnswerBytes})
+	if answered, unsent := o.unsent(err); unsent {
+		return answered
+	}
 	if errors.Is(err, ErrNoKey) {
 		// The key went between the recheck and the send, and nothing was
-		// sent: the refusal at send of the key entry (P4).
-		return o.b.refuseAtSend(o.config, o.id, o.b.now(), o.e, o.before, o.env, a,
+		// sent: the refusal at send of the key entry (P4). The request was
+		// given to the Transport, so a write of it that fails takes the
+		// broker down, as every write of the operation does from then on.
+		answered, err := o.b.writeSendRefusal(o.config, o.id, o.b.now(), o.e, o.before, o.env, a,
 			unsupportedWith(rbrecord.CredentialPolicy, a.Derived))
+		if err != nil {
+			return o.failed(err)
+		}
+		return answered
 	}
 	out, acc := JudgeSubmit(resp, err, x, func(status int, members map[string]json.RawMessage) bool {
 		return o.pack.Rules.ZeroCharge(o.qualified, status, members)
@@ -231,6 +256,9 @@ func (o *operation) fetchMissing() (findings []rbrecord.Code, answered Answer, o
 			continue
 		}
 		resp, err := o.send(Request{Op: "fetch", Method: "GET", URL: address, MaxBytes: o.pack.MaxOutputBytes})
+		if answered, unsent := o.unsent(err); unsent {
+			return nil, answered, false
+		}
 		code, stored := JudgeFetch(resp, err, a.SlotTypes[slot], o.pack.MaxOutputBytes)
 		if stored == nil {
 			findings = append(findings, code)
@@ -370,6 +398,7 @@ func (o *operation) commit(now string) error {
 	if err := o.b.commitEntry(o.id, now, o.before, o.e); err != nil {
 		return err
 	}
+	o.floor = now
 	before, err := Summarize(o.id, o.e)
 	if err != nil {
 		return err
@@ -379,9 +408,27 @@ func (o *operation) commit(now string) error {
 }
 
 // send sends one request with what remains of the wall clock, and sends
-// nothing once it has run out.
+// nothing once it has run out. It reads the clock once for the request (or
+// takes the reading at, which the caller checked), and sends nothing at a
+// reading earlier than the floor the operation last checked or wrote
+// (errBehindFloor): the witnessed floor is never behind the reading a
+// request goes out at. It sends nothing either once the broker is down
+// (errDown): another operation's halt, or a crash, may have come while this
+// one ran, since begin checks the down state only at its start. The check
+// reads the down state under the lock that halt and Crash take to set it,
+// as the last step before the Transport is given the request, so a halt
+// recorded before it stops the send, and one recorded after it comes after
+// the send began.
 func (o *operation) send(r Request) (Response, error) {
-	now, err := ParseTime(o.b.now())
+	reading := o.at
+	o.at = ""
+	if reading == "" {
+		reading = o.b.now()
+	}
+	if earlier(reading, o.floor) {
+		return Response{}, errBehindFloor
+	}
+	now, err := ParseTime(reading)
 	if err != nil || !now.Before(o.deadline) {
 		return Response{}, ErrWallClock
 	}
@@ -389,8 +436,45 @@ func (o *operation) send(r Request) (Response, error) {
 	if r.AuthHeader == nil {
 		r.KeyLabel = ""
 	}
+	if o.b.Down() {
+		return Response{}, errDown
+	}
 	o.sent = true
 	return o.b.deps.Transport.Send(r)
+}
+
+var (
+	// errDown is a request the operation did not give the Transport
+	// because the broker went down after the operation began.
+	errDown = errors.New("rbstate: the broker went down while the operation ran; the request was not sent")
+	// errBehindFloor is a request the operation did not give the Transport
+	// because the clock read earlier than the floor it last checked or
+	// wrote.
+	errBehindFloor = fmt.Errorf("%w: the clock is behind the operation's floor; the request was not sent", ErrClockRollback)
+)
+
+// unsent answers a request send did not give the Transport, and ok false for
+// any other result. A broker that went down (errDown) answers BROKER_DOWN
+// and the operation writes nothing: only a startup decides what the domains
+// hold. A clock behind the floor (errBehindFloor) ends the operation as a
+// write behind the floor does (failed): CLOCK_ROLLBACK with nothing written
+// before the operation's first request, and the broker taken down after it.
+func (o *operation) unsent(err error) (Answer, bool) {
+	switch {
+	case errors.Is(err, errDown):
+		return failed(err), true
+	case errors.Is(err, errBehindFloor):
+		return o.failed(err), true
+	}
+	return Answer{}, false
+}
+
+// earlier tells whether the clock reading now is earlier than the reading
+// floor, or either is not a time.
+func earlier(now, floor string) bool {
+	t, err1 := ParseTime(now)
+	f, err2 := ParseTime(floor)
+	return err1 != nil || err2 != nil || t.Before(f)
 }
 
 // read records the usage readings of an answer in phase against the

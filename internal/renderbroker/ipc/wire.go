@@ -201,8 +201,9 @@ var ErrNotHere = errors.New("ipc: the kind is not served on this socket")
 
 // ReadFrame reads one frame from c whose body is at most max bytes. It waits
 // at most idle for the first byte and, once a byte has arrived, at most
-// started for the rest of the frame (no limit for a zero duration). It
-// leaves a read deadline on c.
+// started for the rest of the frame (no limit for a zero duration): the
+// first byte starts a new wait. It leaves a read deadline on c. A reader
+// bound by one overall time limit uses ReadFrameBy.
 func ReadFrame(c net.Conn, max int, idle, started time.Duration) ([]byte, error) {
 	deadline := func(d time.Duration) {
 		if d > 0 {
@@ -213,6 +214,14 @@ func ReadFrame(c net.Conn, max int, idle, started time.Duration) ([]byte, error)
 	}
 	deadline(idle)
 	return readFrame(c, max, func() { deadline(started) })
+}
+
+// ReadFrameBy reads one frame from c whose body is at most max bytes, all of
+// it by deadline: the first byte does not start a new wait. It leaves the
+// read deadline on c.
+func ReadFrameBy(c net.Conn, max int, deadline time.Time) ([]byte, error) {
+	c.SetReadDeadline(deadline)
+	return readFrame(c, max, nil)
 }
 
 func readFrame(r io.Reader, max int, begun func()) ([]byte, error) {

@@ -19,6 +19,7 @@ import (
 	"ataniq/internal/peercred"
 	"ataniq/internal/renderbroker/ipc"
 	"ataniq/internal/renderbroker/rbjson"
+	"ataniq/internal/renderbroker/rbrecord"
 	"ataniq/internal/renderbroker/rbstate"
 )
 
@@ -216,11 +217,12 @@ func (c *Client) exchange(ctx context.Context, body []byte) (ipc.Reply, error) {
 		return ipc.Reply{}, failed("send the request", err)
 	}
 
-	left := time.Until(deadline)
-	if left <= 0 {
+	if !time.Now().Before(deadline) {
 		return ipc.Reply{}, fmt.Errorf("client: read the reply: no answer within the time limit")
 	}
-	reply, err := ipc.ReadFrame(conn, c.cfg.MaxReply, left, left)
+	// The whole reply by the exchange's deadline: its first byte does not
+	// start a new wait.
+	reply, err := ipc.ReadFrameBy(conn, c.cfg.MaxReply, deadline)
 	switch {
 	case errors.Is(err, ipc.ErrTooLarge):
 		return ipc.Reply{}, fmt.Errorf("%w: the reply is over %d bytes", ErrReply, c.cfg.MaxReply)
@@ -256,26 +258,31 @@ func closedEarly(err error) bool {
 // endedErr is the text of peercred's error for a stream that ended early.
 var endedErr = regexp.MustCompile(`^peercred: the stream ended after [0-9]+ of [0-9]+ bytes$`)
 
-// codePattern is the form of a code that the client reports: the codes of
-// formats.md section 10 and the server's own refusal codes.
-var codePattern = regexp.MustCompile(`^[A-Z][A-Z_]{2,39}$`)
+// serverCodes are the server's own refusal codes (package ipc), which the
+// client reports beside the codes of formats.md section 10.
+var serverCodes = []string{ipc.RefusedMalformed, ipc.RefusedTooLarge, ipc.RefusedNotHere, ipc.RefusedBinding,
+	ipc.RefusedReplyTooLarge, ipc.RefusedKeyLabel, ipc.RefusedKeyInvalid, ipc.RefusedKeyStore, ipc.RefusedKeyNoStore}
 
-// kindPattern is the form of an answer's kind that the client reports.
-var kindPattern = regexp.MustCompile(`^[a-z][a-z_]{0,31}$`)
+// answerKinds are the kinds of the broker's answers: those of formats.md
+// section 14 (expected.answers) but the test driver's crash, the kind of an
+// enter_key answer among them.
+var answerKinds = []string{"qualified", "ack", "admitted", "pending", "polling", "receipt", "stored", "history",
+	"output", "lookup", "error", "recovered", "ok", "restored", ipc.AnswerKeyEntered}
 
-// ShownCode is code when it is of the form of a code, and "" otherwise, so
-// no other text of the server is shown in its place.
+// ShownCode is code when it is a code of formats.md section 10 or one of the
+// server's own refusal codes, and "" otherwise, so no other text of the
+// server is shown in its place.
 func ShownCode(code string) string {
-	if codePattern.MatchString(code) {
+	if rbrecord.Code(code).Listed() || slices.Contains(serverCodes, code) {
 		return code
 	}
 	return ""
 }
 
-// ShownKind is an answer's kind when it is of the form of one, and ""
-// otherwise.
+// ShownKind is an answer's kind when it is one the broker answers
+// (answerKinds), and "" otherwise.
 func ShownKind(kind string) string {
-	if kindPattern.MatchString(kind) {
+	if slices.Contains(answerKinds, kind) {
 		return kind
 	}
 	return ""
@@ -364,36 +371,38 @@ func (c *Client) SendRecord(ctx context.Context, kind ipc.Kind, record []byte) (
 
 // ReadRecordFile reads the record file at path as it is, without trimming a
 // byte: a regular file, not a link, of 1 to MaxRecordFile bytes. A FIFO or a
-// device is refused without a read that could block.
+// device is refused without a read that could block. No error holds path:
+// what was typed in a file's place may be anything pasted there, such as a
+// signed URL, and the caller names the argument instead.
 func ReadRecordFile(path string) ([]byte, error) {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
-			return nil, fmt.Errorf("client: the record file %s is a symbolic link", path)
+			return nil, errors.New("client: the record file is a symbolic link")
 		}
-		return nil, fmt.Errorf("client: the record file: %w", &os.PathError{Op: "open", Path: path, Err: err})
+		return nil, fmt.Errorf("client: the record file does not open: %w", err)
 	}
-	f := os.NewFile(uintptr(fd), path)
+	f := os.NewFile(uintptr(fd), "the record file")
 	defer f.Close()
 	st, err := f.Stat()
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("client: the record file: %w", err)
 	case !st.Mode().IsRegular():
-		return nil, fmt.Errorf("client: the record file %s is not a regular file", path)
+		return nil, errors.New("client: the record file is not a regular file")
 	case st.Size() == 0:
-		return nil, fmt.Errorf("client: the record file %s is empty", path)
+		return nil, errors.New("client: the record file is empty")
 	case st.Size() > MaxRecordFile:
-		return nil, fmt.Errorf("%w: the record file %s is over %d bytes", ErrTooLarge, path, MaxRecordFile)
+		return nil, fmt.Errorf("%w: the record file is over %d bytes", ErrTooLarge, MaxRecordFile)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, MaxRecordFile+1))
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("client: the record file: %w", err)
 	case len(data) == 0:
-		return nil, fmt.Errorf("client: the record file %s is empty", path)
+		return nil, errors.New("client: the record file is empty")
 	case len(data) > MaxRecordFile:
-		return nil, fmt.Errorf("%w: the record file %s is over %d bytes", ErrTooLarge, path, MaxRecordFile)
+		return nil, fmt.Errorf("%w: the record file is over %d bytes", ErrTooLarge, MaxRecordFile)
 	}
 	return data, nil
 }
@@ -465,9 +474,13 @@ func ShownJobID(id string) string {
 	return id
 }
 
-// jobAnswerMembers are the members of a job lookup's answer, exactly.
-var jobAnswerMembers = []string{"attempt_id", "audit_sequence", "envelope_sha256", "job_id", "job_ref", "key_label",
-	"recorded", "terms", "vendor"}
+// jobAnswerMembers are the members of a job lookup's answer, exactly, and
+// termsMembers those of its terms.
+var (
+	jobAnswerMembers = []string{"attempt_id", "audit_sequence", "envelope_sha256", "job_id", "job_ref", "key_label",
+		"recorded", "terms", "vendor"}
+	termsMembers = []string{"declared_on", "plan_tier", "source", "url"}
+)
 
 // Lookup sends an owner-signed render-job-lookup/1 record unchanged and
 // answers the broker's answer with its lookup decoded. The answer is a
@@ -483,27 +496,67 @@ func (c *Client) Lookup(ctx context.Context, record []byte) (JobAnswer, rbstate.
 }
 
 // DecodeJobAnswer decodes the lookup member of a lookup answer strictly: the
-// wire rules, exactly its members, each of its type.
+// wire rules, and at every level exactly its members, named as the
+// specification names them (no other case), each of its type: strings, a job
+// reference and a job id that are a string or null, a boolean, an integer,
+// and terms that are an object of four strings, never null.
 func DecodeJobAnswer(raw []byte) (JobAnswer, error) {
 	obj, err := rbjson.Parse(raw)
 	if err != nil {
 		return JobAnswer{}, fmt.Errorf("%w: the lookup does not parse", ErrReply)
 	}
-	if len(obj) != len(jobAnswerMembers) {
-		return JobAnswer{}, fmt.Errorf("%w: the lookup's members are unknown or missing", ErrReply)
+	if err := exactMembers(obj, jobAnswerMembers); err != nil {
+		return JobAnswer{}, fmt.Errorf("%w: the lookup %s", ErrReply, err)
 	}
-	for _, name := range jobAnswerMembers {
-		if _, ok := obj[name]; !ok {
-			return JobAnswer{}, fmt.Errorf("%w: the lookup has no %s", ErrReply, name)
+	terms, ok := obj["terms"].(map[string]any)
+	if !ok {
+		return JobAnswer{}, fmt.Errorf("%w: the lookup's terms are not an object", ErrReply)
+	}
+	if err := exactMembers(terms, termsMembers); err != nil {
+		return JobAnswer{}, fmt.Errorf("%w: the lookup's terms %s", ErrReply, err)
+	}
+	typed := true
+	str := func(o map[string]any, name string) string {
+		s, ok := o[name].(string)
+		typed = typed && ok
+		return s
+	}
+	orNull := func(name string) *string {
+		switch v := obj[name].(type) {
+		case nil:
+			return nil
+		case string:
+			return &v
 		}
+		typed = false
+		return nil
 	}
-	var j JobAnswer
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&j); err != nil {
+	j := JobAnswer{
+		EnvelopeSHA256: str(obj, "envelope_sha256"), AttemptID: str(obj, "attempt_id"),
+		JobRef: orNull("job_ref"), JobID: orNull("job_id"), Vendor: str(obj, "vendor"), KeyLabel: str(obj, "key_label"),
+		Terms: rbrecord.ReceiptTerms{URL: str(terms, "url"), PlanTier: str(terms, "plan_tier"),
+			Source: str(terms, "source"), DeclaredOn: rbrecord.Date(str(terms, "declared_on"))},
+	}
+	recorded, ok1 := obj["recorded"].(bool)
+	sequence, ok2 := obj["audit_sequence"].(int64)
+	if !typed || !ok1 || !ok2 {
 		return JobAnswer{}, fmt.Errorf("%w: the lookup's members are not of their types", ErrReply)
 	}
+	j.Recorded, j.AuditSequence = recorded, sequence
 	return j, nil
+}
+
+// exactMembers refuses an object whose member names are not exactly names.
+func exactMembers(obj map[string]any, names []string) error {
+	for _, name := range names {
+		if _, ok := obj[name]; !ok {
+			return fmt.Errorf("has no %s", name)
+		}
+	}
+	if len(obj) != len(names) {
+		return errors.New("has members that are not its own")
+	}
+	return nil
 }
 
 // PageSigner answers the exact bytes of a gate-signed render-receipts/1
@@ -572,7 +625,8 @@ func (c *Client) Ledger(ctx context.Context, from int64, sign PageSigner) (Ledge
 
 // continues checks that a, the page asked from sequence from, continues the
 // ledger: one receipt for each returned sequence, the sequences from from
-// one after another, and a next sequence, when set, one after the last.
+// one after another, each receipt naming its own place's sequence as its
+// sequence member, and a next sequence, when set, one after the last.
 func continues(a rbstate.Answer, from int64) error {
 	if len(a.History) != len(a.Returned) {
 		return fmt.Errorf("%w: a page returns %d sequences and %d receipts", ErrLedger, len(a.Returned), len(a.History))
@@ -580,6 +634,14 @@ func continues(a rbstate.Answer, from int64) error {
 	for i, s := range a.Returned {
 		if s != from+int64(i) {
 			return fmt.Errorf("%w: a page from sequence %d returns sequence %d in place %d", ErrLedger, from, s, i+1)
+		}
+		r, err := rbjson.Parse(a.History[i])
+		if err != nil {
+			return fmt.Errorf("%w: the receipt in place %d of a page does not parse", ErrLedger, i+1)
+		}
+		if own, ok := r["sequence"].(int64); !ok || own != s {
+			return fmt.Errorf("%w: the receipt in place %d of a page from sequence %d is not receipt %d", ErrLedger,
+				i+1, from, s)
 		}
 	}
 	if a.NextSequence != nil {

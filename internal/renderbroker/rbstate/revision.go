@@ -103,7 +103,10 @@ func (b *Broker) Complete(handle string) Answer {
 }
 
 // resumed is the operation a deferred operation d continues on the attempt
-// a of entry e at now, with the wall clock d names or a new one.
+// a of entry e at now, with the wall clock d names or a new one. now is the
+// clock reading the caller checked against the witnessed clock floor (Gate):
+// the operation's first request goes out at it, and no request at an
+// earlier one.
 func (b *Broker) resumed(s *StoreDoc, d Deferred, e *Entry, a *Attempt, now string) (*operation, rbrecord.Code) {
 	env, _, err := ParseEnvelope(e.Envelope)
 	if err != nil {
@@ -129,7 +132,7 @@ func (b *Broker) resumed(s *StoreDoc, d Deferred, e *Entry, a *Attempt, now stri
 		deadline = start.Add(recoveryWallClock)
 	}
 	return &operation{b: b, config: s.Config, id: d.Envelope, env: env, e: e, before: before, a: a, pack: pack,
-		deadline: deadline, qualified: zeroChargeQualified(s, a)}, ""
+		deadline: deadline, qualified: zeroChargeQualified(s, a), at: now, floor: now}, ""
 }
 
 // resume continues an operation paused inside T-ready at revision observed:
@@ -165,6 +168,9 @@ func (o *operation) poll(job string, observed int64) Answer {
 	for {
 		resp, err := o.send(Request{Op: "poll", Method: "GET", URL: address, AuthHeader: &x.PollAuth,
 			MaxBytes: maxAnswerBytes})
+		if answered, unsent := o.unsent(err); unsent {
+			return answered
+		}
 		if a.Rev != observed {
 			return o.lostRace()
 		}

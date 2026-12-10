@@ -2122,7 +2122,8 @@ func svcInstallRenderFamilies(t *testing.T) {
 // root's and lets others search it (the broker checks the socket by its
 // path) but never list or write it. The base phase installs the unit like
 // the other render units and its next steps leave it disabled and stopped
-// and say how a provider key enters: never a start or an enable.
+// and say how a provider key enters, naming the command that sends it (the
+// installed render executable's key enter): never a start or an enable.
 func svcInstallRenderOperatorSocket(t *testing.T) {
 	for _, m := range svcInstallModes {
 		v := svcInstallValues(t, m.names)
@@ -2170,7 +2171,8 @@ func svcInstallRenderOperatorSocket(t *testing.T) {
 			if strings.Contains(l, "Leave the render broker's units disabled and stopped") && strings.Contains(l, unit+",") {
 				left = true
 			}
-			if strings.Contains(l, v["RENDER_OPERATOR_RUN"]+"/operator.sock") && strings.Contains(l, "enter_key") && strings.Contains(l, "no command sends one yet") {
+			if strings.Contains(l, v["RENDER_OPERATOR_RUN"]+"/operator.sock") && strings.Contains(l, "enter_key") &&
+				strings.Contains(l, v["LIB_DIR"]+"/"+v["RENDER_EXE"]+" key enter LABEL") && !strings.Contains(l, "no command sends one") {
 				key = true
 			}
 			if strings.Contains(l, "enable") && strings.Contains(l, unit) && !strings.Contains(l, "Leave") {

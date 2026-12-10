@@ -598,19 +598,47 @@ func selectTransport(b *rbstate.Broker, registry *packfs.Registry, creds transpo
 }
 
 // noCredential is the transport while no owner-entered key is on file: it
-// sends nothing and answers as the real transport does for a label with no
-// key.
+// sends nothing, answers as the real transport does for a label with no
+// key, and holds no key, so admission and the send-time recheck refuse
+// CREDENTIAL_POLICY (rbstate.KeyHolder).
 type noCredential struct{}
 
 func (noCredential) Send(rbstate.Request) (rbstate.Response, error) {
 	return rbstate.Response{}, transport.ErrNoCredential
 }
 
+// HoldsKey answers false: no key is on file.
+func (noCredential) HoldsKey(string) bool { return false }
+
 // lateTransport is the broker's transport, set once the broker can name its
-// packs' hosts and before its startup, which may poll.
+// packs' hosts and before its startup, which may poll. It is a
+// rbstate.KeyHolder whatever it holds, so that the core asks it about every
+// key: it forwards the question to the transport it holds, holds no key while
+// it holds none, and holds every key for a transport that is not a KeyHolder
+// (one that uses no key, as the core treats it).
 type lateTransport struct{ t rbstate.Transport }
 
-func (l *lateTransport) Send(r rbstate.Request) (rbstate.Response, error) { return l.t.Send(r) }
+var _ rbstate.KeyHolder = (*lateTransport)(nil)
+
+func (l *lateTransport) Send(r rbstate.Request) (rbstate.Response, error) {
+	if l.t == nil {
+		return rbstate.Response{}, errNoTransport
+	}
+	return l.t.Send(r)
+}
+
+// HoldsKey tells whether the transport held holds a key under label.
+func (l *lateTransport) HoldsKey(label string) bool {
+	if l.t == nil {
+		return false
+	}
+	h, ok := l.t.(rbstate.KeyHolder)
+	return !ok || h.HoldsKey(label)
+}
+
+// errNoTransport is a request before the broker's transport was set:
+// nothing is sent.
+var errNoTransport = fmt.Errorf("%w: the broker's transport is not set yet", rbstate.ErrNotSent)
 
 // clock is the broker's clock, in UTC seconds.
 type clock struct{ now func() time.Time }
