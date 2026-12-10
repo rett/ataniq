@@ -362,6 +362,8 @@ already locked by another reader or with character echo already off.
 Before prompting or reading, key entry verifies that character echo and
 newline echo are both off. When restoring echo, it retries an interrupted settings query. If
 the terminal settings remain unreadable, it uses the settings saved at entry.
+It retries an interrupted restore write. If restoration fails, the command reports
+the error and discards the key before sending.
 
 **Receipts.** `render-receipts/1` is a gate request: the gate's key signs
 it, and only a gate peer reaches the gate socket, so `receipts` runs as a gate

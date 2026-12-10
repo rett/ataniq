@@ -117,3 +117,36 @@ func TestPrivateInputRefusesPTYMaster(t *testing.T) {
 		t.Fatalf("master refusal: %v", err)
 	}
 }
+
+func TestKeyEntryRestoreWrite(t *testing.T) {
+	for _, failure := range []syscall.Errno{syscall.EINTR, syscall.EIO} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			master, terminal := openPTY(t)
+			if _, err := master.WriteString("sample\n"); err != nil {
+				t.Fatal(err)
+			}
+			writes := 0
+			putTermios = func(fd int, attrs *syscall.Termios) error {
+				if attrs.Lflag&syscall.ECHO != 0 {
+					writes++
+					if writes == 1 || failure != syscall.EINTR {
+						return failure
+					}
+				}
+				return setTermios(fd, attrs)
+			}
+			t.Cleanup(func() { putTermios = setTermios })
+			got, err := keyFrom(t.Context(), terminal, io.Discard, "sample")
+			if failure == syscall.EIO {
+				if got != nil || !errors.Is(err, failure) || !strings.Contains(err.Error(), "restore terminal echo") {
+					t.Fatalf("restore failure returned %d bytes, %v", len(got), err)
+				}
+				return
+			}
+			after, queryErr := termios(int(terminal.Fd()))
+			if err != nil || queryErr != nil || after.Lflag&syscall.ECHO == 0 || string(got) != "sample" || writes != 2 {
+				t.Fatalf("restore after interruption: %d writes, echo flags %#x, %v / %v", writes, after.Lflag, err, queryErr)
+			}
+		})
+	}
+}

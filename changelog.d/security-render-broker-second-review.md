@@ -72,3 +72,4 @@
   Polls report PROVIDER_TIMEOUT when their budget expires during credential lookup or the provider exchange.
   Key entry reads regular files directly so each read advances the caller's shared file position.
   Key entry refuses a PTY master before reopening standard input.
+  Key entry retries an interrupted restore write and discards the key if it cannot restore terminal echo.

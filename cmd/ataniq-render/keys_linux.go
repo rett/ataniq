@@ -110,7 +110,7 @@ func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) 
 	return key, readErr
 }
 
-func keyFromFD(ctx context.Context, source int, prompt io.Writer, label string) ([]byte, error) {
+func keyFromFD(ctx context.Context, source int, prompt io.Writer, label string) (key []byte, err error) {
 	var st syscall.Stat_t
 	if err := syscall.Fstat(source, &st); err != nil {
 		return nil, err
@@ -150,7 +150,13 @@ func keyFromFD(ctx context.Context, source int, prompt io.Writer, label string) 
 		if err := putTermios(fd, &quiet); err != nil {
 			return nil, fmt.Errorf("the terminal's echo could not be turned off: %v; nothing was read", err)
 		}
-		defer restoreEcho(fd, saved)
+		defer func() {
+			if restoreErr := restoreEcho(fd, saved); restoreErr != nil {
+				clear(key)
+				key = nil
+				err = errors.Join(err, fmt.Errorf("could not restore terminal echo: %w", restoreErr))
+			}
+		}()
 		if set, err := getTermios(fd); err != nil || set.Lflag&(syscall.ECHO|syscall.ECHONL) != 0 {
 			return nil, errors.New("refused: the terminal's echo is still on after it was turned off; nothing was read")
 		}
@@ -168,9 +174,9 @@ const echoBits = syscall.ECHO | syscall.ECHOE | syscall.ECHOK | syscall.ECHONL
 // that were set in saved, on the terminal's settings as they are now, so a
 // change another program made to them while the key was read stays. When
 // interrupted, retry the query before falling back to the entry settings.
-func restoreEcho(fd int, saved syscall.Termios) {
+func restoreEcho(fd int, saved syscall.Termios) error {
 	if saved.Lflag&echoBits == 0 {
-		return
+		return nil
 	}
 	current, err := getTermios(fd)
 	for retries := 0; retries < 2 && errors.Is(err, syscall.EINTR); retries++ {
@@ -180,7 +186,11 @@ func restoreEcho(fd int, saved syscall.Termios) {
 		current = saved
 	}
 	current.Lflag |= saved.Lflag & echoBits
-	putTermios(fd, &current)
+	err = putTermios(fd, &current)
+	for retries := 0; retries < 2 && errors.Is(err, syscall.EINTR); retries++ {
+		err = putTermios(fd, &current)
+	}
+	return err
 }
 
 // errInterrupted ends a key entry an interruption stopped.
