@@ -93,7 +93,7 @@ func (b *Broker) Execute(envelopeID, attemptID string) Answer {
 	if err != nil {
 		return Refuse(rbrecord.StoreStale)
 	}
-	return b.sendAttempt(v.Store, envelopeID, e, before, env, a, wallClock, now)
+	return b.sendAttempt(v.Store, envelopeID, e, before, env, a, wallClock)
 }
 
 // pendingAdmission tells whether an attempt is an admission of this process

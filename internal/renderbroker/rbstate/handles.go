@@ -28,25 +28,26 @@ type Deferred struct {
 type handles struct {
 	next int64
 	open map[string]Deferred
-	// clocks holds the wall clock, in seconds, of each deferred admission
-	// of this process that nothing has executed yet, by envelope and
-	// attempt id. Only this process may execute it, so the launch's
+	// clocks holds the wall clock, in seconds, of each admission of this
+	// process, deferred or immediate, that nothing has sent or decided yet,
+	// by envelope and attempt id. Only this process may execute it, so the launch's
 	// operation.wall_clock_seconds needs no durable field.
 	clocks map[[2]string]int64
 }
 
 func (h *handles) reset() { *h = handles{open: map[string]Deferred{}, clocks: map[[2]string]int64{}} }
 
-// keepWallClock keeps the wall clock of a deferred admission for Execute.
+// keepWallClock keeps the wall clock of an admission for its operation and
+// for Execute.
 func (b *Broker) keepWallClock(envelopeID, attemptID string, seconds int64) {
 	b.state.Lock()
 	defer b.state.Unlock()
 	b.handles.clocks[[2]string{envelopeID, attemptID}] = seconds
 }
 
-// heldWallClock returns the wall clock a deferred admission of this process
-// was launched with while this process still holds it: from its admission
-// until its send or its refusal at send takes it (takeWallClock).
+// heldWallClock returns the wall clock an admission of this process was
+// launched with while this process still holds it: from its admission until
+// its submit, an outcome or its refusal at send takes it (takeWallClock).
 func (b *Broker) heldWallClock(envelopeID, attemptID string) (int64, bool) {
 	b.state.Lock()
 	defer b.state.Unlock()
@@ -54,8 +55,8 @@ func (b *Broker) heldWallClock(envelopeID, attemptID string) (int64, bool) {
 	return seconds, ok
 }
 
-// takeWallClock returns the wall clock a deferred admission of this process
-// was launched with, once.
+// takeWallClock returns the wall clock an admission of this process was
+// launched with, once.
 func (b *Broker) takeWallClock(envelopeID, attemptID string) (int64, bool) {
 	b.state.Lock()
 	defer b.state.Unlock()

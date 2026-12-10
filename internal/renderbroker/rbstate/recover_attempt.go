@@ -163,5 +163,5 @@ func (b *Broker) commitStartup(s *StoreDoc, w *WitnessDoc, now string, r startup
 	if err != nil {
 		return err
 	}
-	return b.threeSteps(prepared, store, committed)
+	return b.threeSteps(w.LastTime, prepared, store, committed)
 }

@@ -20,3 +20,20 @@
   broker's. The service-account kit's base
   phase next steps name `key enter LABEL` of the installed render executable
   as the way a provider key enters, in place of saying no command sends one.
+  Each request the broker sends to the provider now reads the clock just
+  before it goes out and is checked against the witness's clock floor, and
+  the submit's time limit and the envelope's validity window are judged at
+  that same reading: an envelope that expires while the send-time recheck
+  runs is refused at send with `ENVELOPE_EXPIRED`, and nothing is sent.
+  Once the broker is down, every write is refused as well: an operation
+  whose request was out when the broker went down records no receipt for
+  the answer and answers `BROKER_DOWN`, and the next start books the attempt
+  `RESTART_OUTCOME_UNKNOWN`. An immediate launch whose submit is refused
+  with `CLOCK_ROLLBACK` after its admission committed can be executed once
+  the clock recovers, as a deferred one can, instead of answering
+  `STALE_OPERATION` until a restart. `ataniq-render key enter` reads the
+  terminal's settings back after turning the echo off and, when the echo is
+  still on, puts the terminal back and refuses with `refused: the terminal's
+  echo is still on after it was turned off`, reading nothing. An interrupted
+  key entry stops reading standard input before it returns, so a line typed
+  afterwards is no longer taken by the interrupted command.

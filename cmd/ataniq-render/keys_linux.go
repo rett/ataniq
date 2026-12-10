@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"ataniq/internal/renderbroker/client"
@@ -72,12 +73,22 @@ func validKey(key []byte) bool {
 // keyFrom reads one line from in, the key. When in is a terminal, it prints
 // a prompt to prompt, turns the terminal's echo off for the read and turns it
 // back on after it, whatever ends the read; an interruption (ctx) ends it at
-// once. A file whose terminal settings cannot be read is read only when it is
-// clearly not a terminal (notTerminal); otherwise nothing is read, since the
-// key would be read with the echo on. A line ends at a newline (dropped, with
+// once. The echo counts as off only once the terminal's settings, read back
+// after they were set, say so: a terminal that took the change without
+// applying it is put back as it was and nothing is read. A file whose
+// terminal settings cannot be read is read only when it is clearly not a
+// terminal (notTerminal); otherwise nothing is read, since the key would be
+// read with the echo on. A line ends at a newline (dropped, with
 // a carriage return before it) or at the end of the input; one longer than
 // the longest key is refused, without its bytes.
+//
+// The key is read on the calling goroutine, so no byte is read after keyFrom
+// returns and the echo is turned back on only once the reads have stopped. A
+// file is read through fileReader, which waits for input in slices and sees
+// an interruption between them; any other reader (a test's) is read as it
+// is, and an interruption is seen between its bytes.
 func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) ([]byte, error) {
+	src := io.Reader(ctxReader{ctx, in})
 	if f, ok := in.(*os.File); ok {
 		fd := int(f.Fd())
 		saved, err := getTermios(fd)
@@ -87,32 +98,99 @@ func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) 
 		if err == nil {
 			quiet := saved
 			quiet.Lflag &^= syscall.ECHO | syscall.ECHOE | syscall.ECHOK | syscall.ECHONL
-			if err := setTermios(fd, &quiet); err != nil {
+			if err := putTermios(fd, &quiet); err != nil {
 				return nil, fmt.Errorf("the terminal's echo could not be turned off: %v; nothing was read", err)
 			}
-			defer func() {
-				setTermios(fd, &saved)
-				fmt.Fprintln(prompt)
-			}()
+			defer putTermios(fd, &saved)
+			if set, err := getTermios(fd); err != nil || set.Lflag&syscall.ECHO != 0 {
+				return nil, errors.New("refused: the terminal's echo is still on after it was turned off; nothing was read")
+			}
+			defer fmt.Fprintln(prompt)
 			fmt.Fprintf(prompt, "the provider key for %s (not shown): ", label)
 		}
+		src = fileReader{ctx, fd}
 	}
-	type line struct {
-		key []byte
-		err error
+	return readLine(src, credstore.MaxKeyBytes)
+}
+
+// errInterrupted ends a key entry an interruption stopped.
+var errInterrupted = errors.New("interrupted: nothing was sent")
+
+// ctxReader reads in as it is, answering errInterrupted once ctx is done.
+type ctxReader struct {
+	ctx context.Context
+	in  io.Reader
+}
+
+func (r ctxReader) Read(p []byte) (int, error) {
+	if r.ctx.Err() != nil {
+		return 0, errInterrupted
 	}
-	done := make(chan line, 1)
-	go func() {
-		key, err := readLine(in, credstore.MaxKeyBytes)
-		done <- line{key, err}
-	}()
-	select {
-	case l := <-done:
-		return l.key, l.err
-	case <-ctx.Done():
-		go func() { clear((<-done).key) }()
-		return nil, errors.New("interrupted: nothing was sent")
+	return r.in.Read(p)
+}
+
+// pollSlice is how long fileReader waits for input before it looks at the
+// interruption again.
+const pollSlice = 50 * time.Millisecond
+
+// fileReader reads the descriptor fd at most a byte at a time on the calling
+// goroutine. It waits until fd is readable (ppoll) in slices of pollSlice and
+// answers errInterrupted, reading nothing, once ctx is done: no read of it is
+// left blocked when it returns.
+type fileReader struct {
+	ctx context.Context
+	fd  int
+}
+
+func (r fileReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
 	}
+	for {
+		if r.ctx.Err() != nil {
+			return 0, errInterrupted
+		}
+		ready, err := readable(r.fd, pollSlice)
+		if err != nil {
+			return 0, err
+		}
+		if !ready || r.ctx.Err() != nil {
+			continue
+		}
+		n, err := syscall.Read(r.fd, p[:1])
+		switch {
+		case errors.Is(err, syscall.EINTR), errors.Is(err, syscall.EAGAIN):
+			continue
+		case err != nil:
+			return 0, err
+		case n == 0:
+			return 0, io.EOF
+		}
+		return n, nil
+	}
+}
+
+// pollIn is poll(2)'s POLLIN.
+const pollIn = 0x1
+
+// readable waits up to d for fd to be readable, or to report the end of its
+// input or an error, which a read then answers; an interrupted wait is not
+// ready.
+func readable(fd int, d time.Duration) (bool, error) {
+	p := struct {
+		fd      int32
+		events  int16
+		revents int16
+	}{fd: int32(fd), events: pollIn}
+	ts := syscall.NsecToTimespec(int64(d))
+	n, _, errno := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&p)), 1, uintptr(unsafe.Pointer(&ts)), 0, 0, 0)
+	switch errno {
+	case 0:
+		return n > 0, nil
+	case syscall.EINTR:
+		return false, nil
+	}
+	return false, errno
 }
 
 // readLine reads in a byte at a time up to a newline or the end of the
@@ -141,6 +219,9 @@ func readLine(in io.Reader, max int) ([]byte, error) {
 		if err != nil {
 			clear(buf)
 			b[0] = 0
+			if errors.Is(err, errInterrupted) {
+				return nil, errInterrupted
+			}
 			return nil, fmt.Errorf("the key could not be read from standard input: %v", err)
 		}
 	}
@@ -155,8 +236,12 @@ func readLine(in io.Reader, max int) ([]byte, error) {
 	return buf, nil
 }
 
-// getTermios reads the terminal settings keyFrom judges; a test replaces it.
-var getTermios = termios
+// getTermios reads the terminal settings keyFrom judges, and putTermios
+// sets them; a test replaces either.
+var (
+	getTermios = termios
+	putTermios = setTermios
+)
 
 // notTerminal tells whether fd, whose terminal settings could not be read
 // (err), is clearly not a terminal: the query failed with ENOTTY, the

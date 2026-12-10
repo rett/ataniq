@@ -277,7 +277,7 @@ connect.
 
 | Command | Socket | What it does |
 | --- | --- | --- |
-| `ataniq-render key enter LABEL` | Operator | Reads the provider key from standard input and sends it under `LABEL`. On a terminal it turns the echo off while it reads. It never takes the key from an argument. |
+| `ataniq-render key enter LABEL` | Operator | Reads the provider key from standard input and sends it under `LABEL`. On a terminal it turns the echo off while it reads, and reads nothing unless the terminal's settings, read back, show the echo off. It never takes the key from an argument. |
 | `ataniq-render key list` | None | Prints the labels of the keys on file, one per line, from the `credentials` folder of the state folder. It never opens a key file and never creates the folder. |
 | `ataniq-render operator FILE` | Operator | Sends an operator change. |
 | `ataniq-render register FILE` | Operator | Sends a signed `render-envelope/1` and prints the answer's kind, the envelope state and the registration (the file's envelope id and the ledger head). |
@@ -391,7 +391,26 @@ request may have reached the provider and a refusal would release the units of
 a call it received. Only the next start decides that attempt, from durable
 evidence, as an uncertain outcome (`RESTART_OUTCOME_UNKNOWN` or
 `RESTART_AFTER_ACCEPT`) with its reservation kept. A failure before the send
-keeps its own answer and the broker keeps serving.
+keeps its own answer and the broker keeps serving. A halt stops writes as well
+as requests: an operation whose request was out when another operation halted
+the broker writes nothing of the answer (no receipt, no counter change) and
+answers `BROKER_DOWN`, and the next start books that attempt
+`RESTART_OUTCOME_UNKNOWN`.
+
+**Every request is checked against the witnessed clock floor.** Each request
+to the provider (the submit, every poll and every fetch) reads the clock just
+before it is sent and compares that reading with the witness's clock floor,
+the one floor for every envelope, which another envelope's write may have
+raised while the operation ran. The request's time limit is what remains of
+the operation's wall clock at that same reading. A reading behind the floor
+sends nothing: before the operation's first request it answers
+`CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
+above. A launch refused this way stays admitted to this process, the
+immediate as well as the deferred: once the clock is past the floor, an
+execute request on that attempt sends it, or refuses it at send. The submit also judges the envelope's validity window at its own
+reading, after the send-time recheck's slower steps (the key check, the pack
+load): an envelope that expired while they ran is refused at send with
+`ENVELOPE_EXPIRED`, and nothing is sent.
 
 **Stopping in an emergency.** Stop the gate and operator sockets first, then
 the service, then remove the key and revoke it at the provider:

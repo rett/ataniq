@@ -974,6 +974,68 @@ func TestKeyEnterInterrupted(t *testing.T) {
 	}
 }
 
+// The third review: an interrupted key enter returned while its reader was
+// still blocked on standard input, so the reader took the next line typed,
+// and the echo was turned back on while it still read. The key is now read
+// on the calling goroutine: once keyFrom returns, nothing reads the input,
+// and a line typed after the interruption stays for whoever reads next.
+func TestKeyEnterInterruptedReadsNothingAfter(t *testing.T) {
+	const later = "typed later\n"
+	pending := func(t *testing.T, f *os.File) int {
+		t.Helper()
+		var n int32
+		if err := ioctl(f.Fd(), syscall.TIOCINQ, unsafe.Pointer(&n)); err != nil {
+			t.Fatal(err)
+		}
+		return int(n)
+	}
+	interrupted := func(t *testing.T, in *os.File) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(100*time.Millisecond, cancel)
+		key, err := keyFrom(ctx, in, io.Discard, "sample")
+		if key != nil || err == nil || err.Error() != "interrupted: nothing was sent" {
+			t.Fatalf("keyFrom answered %d bytes and %v, want the interruption", len(key), err)
+		}
+	}
+
+	t.Run("a terminal", func(t *testing.T) {
+		master, terminal := openPTY(t)
+		fd := int(terminal.Fd())
+		saved, err := termios(fd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		interrupted(t, terminal)
+		if after, err := termios(fd); err != nil || after.Lflag != saved.Lflag {
+			t.Fatalf("the terminal's local modes are %#o, were %#o (%v)", after.Lflag, saved.Lflag, err)
+		}
+		if _, err := master.Write([]byte(later)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(200 * time.Millisecond)
+		if n := pending(t, terminal); n != len(later) {
+			t.Fatalf("%d bytes of the line typed after the interruption wait to be read, want %d", n, len(later))
+		}
+	})
+
+	t.Run("a pipe", func(t *testing.T) {
+		in, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { in.Close(); w.Close() })
+		interrupted(t, in)
+		if _, err := w.WriteString(later); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(200 * time.Millisecond)
+		if n := pending(t, in); n != len(later) {
+			t.Fatalf("%d bytes written after the interruption wait to be read, want %d", n, len(later))
+		}
+	})
+}
+
 // The second-model review: a standard input whose terminal settings could
 // not be read was read as a file is, so a terminal whose query failed took
 // the key with its echo on. key enter now reads such an input only when it
@@ -1033,6 +1095,50 @@ func TestKeyEnterUnknownTerminal(t *testing.T) {
 				t.Fatal("a key was sent")
 			}
 		})
+	}
+}
+
+// The third review: key enter set the terminal's settings with the echo off
+// and read the key without looking whether the change took. It now reads the
+// settings back: a terminal still echoing is put back as it was, and nothing
+// is read or sent.
+func TestKeyEnterEchoStillOn(t *testing.T) {
+	in, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { in.Close() })
+	if _, err := w.WriteString(plantedKey + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	// A terminal that takes every change and keeps echoing.
+	echoing := syscall.Termios{Lflag: syscall.ECHO | syscall.ICANON}
+	var set []syscall.Termios
+	getTermios = func(int) (syscall.Termios, error) { return echoing, nil }
+	putTermios = func(_ int, t *syscall.Termios) error {
+		set = append(set, *t)
+		return nil
+	}
+	t.Cleanup(func() { getTermios, putTermios = termios, setTermios })
+	c := newCLI(t)
+	var out, errs bytes.Buffer
+	code := operate(t.Context(), []string{"key", "enter", "image-prepaid"}, streams{stdin: in, stdout: &out, stderr: &errs},
+		c.h, c.l, cliOptions{})
+	noLeak(t, "key enter", out.String(), errs.String())
+	if code != 1 || out.Len() != 0 || !strings.Contains(errs.String(), "refused: the terminal's echo is still on") ||
+		strings.Contains(errs.String(), "(not shown)") {
+		t.Fatalf("exit %d, %q %q", code, out.String(), errs.String())
+	}
+	if held := c.keys.held(); len(held) != 0 {
+		t.Fatal("a key was sent")
+	}
+	if len(set) != 2 || set[0].Lflag&syscall.ECHO != 0 || set[1] != echoing {
+		t.Fatalf("the settings set were %+v, want the echo off and then the terminal as it was", set)
+	}
+	rest, err := io.ReadAll(in)
+	if err != nil || string(rest) != plantedKey+"\n" {
+		t.Fatal("the input was read")
 	}
 }
 
