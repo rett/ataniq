@@ -1,22 +1,11 @@
 package rbstate
 
-// The operations of formats.md section 14. Each one answers BROKER_DOWN while
-// the broker is down. Every operation except Qualify (qualify.go), Operator
-// (operator.go), Register (register.go, but for its successor checks),
-// Launch (admit.go), Execute (execute.go), Complete (revision.go), Status
+// The operations of formats.md section 14, each in its own file: Qualify
+// (qualify.go), Operator (operator.go), Register (register.go), Launch
+// (admit.go), Execute (execute.go), Complete (revision.go), Status
 // (status.go), Receipts and Output (read.go), Stop (stop.go), Reconcile
-// (reconcile.go), JobLookup (lookup.go) and Import (import.go) belongs to a
-// later row and answers NotImplemented, so its cases keep failing until that
-// row lands.
-
-// Release applies render-release/1 (section 7.4).
-func (b *Broker) Release(record []byte) Answer { return b.unimplemented("release") }
-
-func (b *Broker) unimplemented(op string) Answer {
-	end, refused := b.begin()
-	if refused != nil {
-		return *refused
-	}
-	defer end()
-	return notImplemented(op)
-}
+// (reconcile.go), JobLookup (lookup.go), Import (import.go), Release
+// (release.go) and Restart (broker.go). Each one answers BROKER_DOWN while
+// the broker is down. What a later row builds (parts of Register, the
+// per-envelope startup checks and recovery of Restart) answers
+// NotImplemented, so its cases keep failing until that row lands.

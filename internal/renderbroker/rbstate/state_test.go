@@ -738,30 +738,16 @@ func TestStateComplete(t *testing.T) {
 	}
 }
 
+// What a later row builds answers NOT_IMPLEMENTED: an unsigned error that is
+// not a section 10 code, so no vector answer can match it.
 func TestStateNotImplemented(t *testing.T) {
-	m := newMemory(t)
-	b := New(m.deps())
-	ops := map[string]func() Answer{
-		"release": func() Answer { return b.Release(nil) },
+	a := notImplemented("startup checks")
+	if a.Kind != "error" || code(a) != NotImplemented || !errors.Is(a.Err, ErrNotImplemented) ||
+		!strings.Contains(a.Err.Error(), "startup checks") {
+		t.Errorf("%+v", a)
 	}
-	before := slices.Concat(m.store, m.witness)
-	for name, op := range ops {
-		a := op()
-		if a.Kind != "error" || code(a) != NotImplemented || !errors.Is(a.Err, ErrNotImplemented) || !strings.Contains(a.Err.Error(), name) {
-			t.Errorf("%s: %+v", name, a)
-		}
-		if a.Receipts == nil || a.Returned == nil || len(a.Receipts)+len(a.Returned) > 0 {
-			t.Errorf("%s: an unsigned answer carries empty receipts and returned", name)
-		}
-	}
-	if !bytes.Equal(before, slices.Concat(m.store, m.witness)) {
-		t.Fatal("an unimplemented operation wrote")
-	}
-	b.Crash()
-	for name, op := range ops {
-		if a := op(); code(a) != rbrecord.BrokerDown {
-			t.Errorf("%s after a crash: %q", name, code(a))
-		}
+	if a.Receipts == nil || a.Returned == nil || len(a.Receipts)+len(a.Returned) > 0 {
+		t.Error("an unsigned answer carries empty receipts and returned")
 	}
 	if NotImplemented.Listed() {
 		t.Fatal("NOT_IMPLEMENTED is a section 10 code")
