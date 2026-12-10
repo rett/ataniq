@@ -20,8 +20,9 @@
 //     store's owner_pin must be the pin of the signers file (Pin.Check);
 //  4. it loads the packs from RenderPacksDir (packfs) and opens the
 //     credential store in RenderStateDir (credstore), which must pass its
-//     checks; the transport is the real one once a key is on file and one
-//     that sends nothing otherwise (transport.Select). A dev launch build
+//     checks, every key file on it included; the transport is the real one
+//     once a key is on file and one that sends nothing otherwise
+//     (transport.Select). A dev launch build
 //     whose stand-in switch is on sends to the stand-in provider instead
 //     (devlaunch_linux.go); the release build has no switch;
 //  5. it reads the gate peers file RenderGatePeersPath (gatepeers_linux.go)
@@ -325,7 +326,7 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 		return fmt.Errorf("refused: the credential store in %s: %w", l.RenderStateDir, err)
 	}
 	defer closeLogged(logf, "the credential store", creds.Close)
-	if _, err := creds.Labels(); err != nil {
+	if err := checkCredentials(creds); err != nil {
 		return fmt.Errorf("refused: the credential store in %s: %w", l.RenderStateDir, err)
 	}
 
@@ -435,6 +436,27 @@ func openDomains(store *diskstore.Store, witness rbstate.Witness, pin hostkey.Pi
 	}
 	logf("made the first store, owner pin %s %s", pin.Owner.Principal, pin.Owner.KeyID)
 	return config, nil
+}
+
+// checkCredentials checks every key file of the credential store as a send
+// would read it (credstore Check): its type, owner, mode, link count, size
+// and content. transport.Select asks only whether a usable key is on file
+// (Entered), which passes over a key file that fails its checks, so without
+// this check such a file would start the broker on the transport that sends
+// nothing and log that no key is on file. The store's no-key answer, a key
+// file removed since the listing, is no failure. The error names the label,
+// never a key byte.
+func checkCredentials(creds *credstore.Store) error {
+	labels, err := creds.Labels()
+	if err != nil {
+		return err
+	}
+	for _, label := range labels {
+		if err := creds.Check(label); err != nil && !errors.Is(err, credstore.ErrNoKey) {
+			return fmt.Errorf("the key under %s: %w", label, err)
+		}
+	}
+	return nil
 }
 
 // gatePeers reads the gate peers file and resolves each peer's user.
