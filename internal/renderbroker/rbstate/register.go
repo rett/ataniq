@@ -323,11 +323,19 @@ func withinPack(env *rbrecord.Envelope, p *Pack) bool {
 }
 
 // qualified tells whether a stored qualification record qualifies an
-// ordinary envelope: it verifies under the store's configuration (stored
-// records are re-verified at every use), names the envelope's pack digest
-// and model, lists every fact, covers each of its host lists, and carries
-// the terms URL and plan tier of the key on file.
+// ordinary envelope (Covering).
 func (b *Broker) qualified(s *StoreDoc, env *rbrecord.Envelope, key KeyEntry) bool {
+	_, ok := b.Covering(s, env, key)
+	return ok
+}
+
+// Covering returns the digest of the first stored qualification record, in
+// digest order, that qualifies an ordinary envelope under the key entry: it
+// verifies under the store's configuration (stored records are re-verified
+// at every use), names the envelope's pack digest and model, lists every
+// fact, covers each of its host lists, and carries the terms URL and plan
+// tier of the key entry. Registration and admission decide by it.
+func (b *Broker) Covering(s *StoreDoc, env *rbrecord.Envelope, key KeyEntry) (string, bool) {
 	for _, digest := range slices.Sorted(maps.Keys(s.Qualifications)) {
 		q, wire, err := ParseQualification(s.Qualifications[digest])
 		if err != nil || b.VerifyQualification(s.Config, q, wire) != "" {
@@ -337,10 +345,10 @@ func (b *Broker) qualified(s *StoreDoc, env *rbrecord.Envelope, key KeyEntry) bo
 			within(qualificationFacts, q.Facts) && within(env.Hosts.Submit, q.Origins.Submit) &&
 			within(env.Hosts.Poll, q.Origins.Poll) && within(env.Hosts.Download, q.Origins.Download) &&
 			q.Terms.URL == key.Terms.URL && q.Terms.PlanTier == key.Terms.PlanTier {
-			return true
+			return digest, true
 		}
 	}
-	return false
+	return "", false
 }
 
 // lifetimeHolds checks step 13: 0 < expires_at - not_before <= the

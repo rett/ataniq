@@ -6,13 +6,10 @@ import "ataniq/internal/renderbroker/rbrecord"
 // the broker is down. The state core implements the prefix of the deferred
 // paths it owns (the handle, the slot-key lookup, the attempt's generation
 // and the witness gate); everything past that, and every other operation
-// except Qualify (qualify.go), Operator (operator.go) and Register
-// (register.go, but for its successor checks), belongs to a later
-// row and answers NotImplemented, so its cases keep failing until that row
-// lands.
-
-// Launch admits and runs, or with deferred only admits, a launch (section 6).
-func (b *Broker) Launch(record []byte, deferred bool) Answer { return b.unimplemented("launch") }
+// except Qualify (qualify.go), Operator (operator.go), Register
+// (register.go, but for its successor checks) and Launch admission
+// (admit.go, up to execution), belongs to a later row and answers
+// NotImplemented, so its cases keep failing until that row lands.
 
 // Status answers render-status/1; with deferred it starts a poll and returns
 // its handle (section 9).

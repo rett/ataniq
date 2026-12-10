@@ -177,7 +177,10 @@ func within(list, allowed []string) bool {
 
 // Pack is an installed, supported generator pack: its executable rules and
 // the model ids and hosts its generator.json declares, with the operation,
-// enforced unit and limits an envelope must lie within (section 5 step 11).
+// enforced unit and limits an envelope must lie within (section 5 step 11),
+// and the facts admission reads (section 6): the submit path, the media type
+// of each output format, the output bytes reserved per image and the result
+// lifetime.
 type Pack struct {
 	Rules         *rbpack.Rules
 	Models        []string
@@ -189,6 +192,11 @@ type Pack struct {
 	MaxMPTier     int64
 	MaxReferences int64
 	OutputFormats []string
+
+	SubmitPath            string
+	MediaTypes            map[string]string
+	MaxOutputBytes        int64
+	ResultLifetimeSeconds int64
 }
 
 // InstalledPack resolves the pack config installs under name with digest:
@@ -203,6 +211,13 @@ func (b *Broker) InstalledPack(config Config, name, digest string) (*Pack, rbrec
 	if installed, ok := config.InstalledPacks[name]; !ok || installed != digest {
 		return nil, rbrecord.PackNotInstalled
 	}
+	return b.LoadedPack(digest)
+}
+
+// LoadedPack resolves the pack directory with the skill-manifest/1 digest,
+// whatever the configuration installs: PACK_NOT_INSTALLED when no directory
+// has it and PACK_UNSUPPORTED unless its rules are supported.
+func (b *Broker) LoadedPack(digest string) (*Pack, rbrecord.Code) {
 	for _, dir := range slices.Sorted(maps.Keys(b.deps.Packs)) {
 		fsys := b.deps.Packs[dir]
 		if d, err := ManifestDigest(dir, fsys); err != nil || d != digest {
@@ -287,6 +302,16 @@ func loadPack(fsys fs.FS) (*Pack, error) {
 	p.MaxMPTier, _ = limits["max_mp_tier"].(int64)
 	p.MaxReferences, _ = limits["max_references"].(int64)
 	p.OutputFormats = stringList(limits["output_formats"])
+	p.MaxOutputBytes, _ = limits["max_output_bytes"].(int64)
+	p.ResultLifetimeSeconds, _ = limits["result_lifetime_seconds"].(int64)
+	p.MediaTypes = map[string]string{}
+	mediaTypes, _ := limits["media_types"].(map[string]any)
+	for format, media := range mediaTypes {
+		p.MediaTypes[format], _ = media.(string)
+	}
+	transport, _ := root["transport"].(map[string]any)
+	submit, _ := transport["submit"].(map[string]any)
+	p.SubmitPath, _ = submit["path"].(string)
 	return p, nil
 }
 

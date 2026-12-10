@@ -1,18 +1,11 @@
 # Remove a case when its complete vector first passes.
 01-valid-request
 01b-nan-in-ready
-02-too-many-images
-02b-images-over-envelope
-03-size-tier-too-large
-04-per-call-cap
-05-declared-below-derived
 06-replayed-attempt-id
 07-intent-open
 07b-damage-intent-index
 08-receipt-sequence-gap
-10-envelope-expired
 11-expired-envelope-poll-continues
-12-submit-host-not-allowed
 13-download-host-not-allowed
 14-timeout-then-poll
 14b-unchanged-poll
@@ -31,9 +24,6 @@
 19c-usage-exponent
 19d-usage-string
 19e-malformed-poll
-20-pack-hash-mismatch
-21-launch-wrong-key
-22-request-digest-mismatch
 23-race-last-call
 23b-in-flight-reads
 23r-restart-after-cap-refusal
@@ -93,7 +83,6 @@
 38-key-entry-rotation
 38b-key-policy-restore
 38b-rotation-new-launch
-38c-forged-qualification-operator
 39-owner-reconciliation
 39b-reconcile-no-repeat
 39c-stale-reopening
@@ -113,19 +102,14 @@
 44d-notice-binding-restore
 46-output-and-history-reads
 46b-misbound-reads
-47-stale-launch
 48-clock-rollback
-50-malformed-launches
 51-status-catch-up-and-fork
 51b-status-older-attempt-order
-52-admission-credential-policy
 54-second-submit-host
 55-job-id-encoding
 55b-lone-surrogate-job-id
 55c-non-scalar-job-id
 56-mixed-intent-open-and-bad-host
-57-mixed-expired-and-out-of-bounds
-58-rate-limit
 59-restart-stale-counters
 59aa-damage-index-boolean
 59ab-damage-plan-emptied
@@ -169,7 +153,6 @@
 60g-release-lost-admissions
 61-owner-job-lookup
 61c-lookup-damaged-job-id
-62-malformed-nested-reference
 63-receipt-cap
 63b-owner-at-cap-minus-two
 63c-deferred-settlement-after-terminal
@@ -227,7 +210,6 @@
 70f-deferred-revoked
 71b-successor-after-rotation
 71c-owner-paths-after-rotation
-72-trial-pack-uninstalled
 72c-stale-qualification-bytes
 q01-duplicate-is-idempotent
 q02-fork
