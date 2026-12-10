@@ -82,7 +82,8 @@ func checkGenesis(next *rbstate.WitnessDoc) error {
 // an amendment never lowers it. Beyond the clock floor and the audit
 // sequence, every witnessed envelope is held to the rules of checkEntry and
 // every envelope the change witnesses for the first time to those of
-// checkNew. The rules are those of rbstate's writes (the package comment
+// checkNew, and every successor the change binds to those of checkBindings.
+// The rules are those of rbstate's writes (the package comment
 // lists them with the write each allowed change comes from).
 func checkChange(cur, next *rbstate.WitnessDoc) error {
 	if cur.LastTime != nil && (next.LastTime == nil || rbstate.Behind(cur, *next.LastTime)) {
@@ -111,7 +112,7 @@ func checkChange(cur, next *rbstate.WitnessDoc) error {
 			return err
 		}
 	}
-	return nil
+	return checkBindings(cur, next)
 }
 
 // checkEntry holds the witnessed envelope id, cwe in cur, to the changes
@@ -142,9 +143,12 @@ func checkChange(cur, next *rbstate.WitnessDoc) error {
 //     the startup's (startup.go quarantine);
 //   - a pending release is recorded only on a quarantined envelope with its
 //     summaries unchanged and a final summary that holds as a successor of
-//     the current one (the release's phase 1); it is then cleared,
-//     completed or dropped (resolvePending), and never replaced;
-//   - a retirement is kept (checkRetirement).
+//     the current one, has a new receipt (its OWNER_RELEASED) and records
+//     the release's plan under its owner record, which no witnessed summary
+//     has planned (the release's phase 1, releasePlanned); it is then
+//     cleared, completed or dropped (resolvePending), and never replaced;
+//   - a retirement is kept (checkRetirement), and a new one binds a
+//     successor as commitSuccessor does (checkBindings).
 func checkEntry(cur, next *rbstate.WitnessDoc, id string, cwe, nwe *rbstate.WitnessEntry) error {
 	refuse := func(format string, a ...any) error {
 		return history("envelope %s: %s", id, fmt.Sprintf(format, a...))
@@ -227,6 +231,9 @@ func checkEntry(cur, next *rbstate.WitnessDoc, id string, cwe, nwe *rbstate.Witn
 		if err := successor(last, &final.Summary); err != nil {
 			return refuse("the pending release's final summary: %v", err)
 		}
+		if err := releasePlanned(cwe.Current, last, nwe.PendingRelease, &final.Summary); err != nil {
+			return refuse("the pending release's final summary: %v", err)
+		}
 	case cwe.PendingRelease != nil && nwe.PendingRelease != nil && !sameJSON(cwe.PendingRelease, nwe.PendingRelease):
 		return refuse("its pending release would be replaced")
 	}
@@ -300,6 +307,66 @@ func checkRetirement(cur, next *rbstate.WitnessDoc, id string, was, now *string)
 	}
 	if ow := next.Envelopes[old]; ow == nil || ow.Retired == nil || *ow.Retired != by {
 		return history("envelope %s: its successor %s would be replaced by %s without being retired by it", id, old, by)
+	}
+	return nil
+}
+
+// checkBindings holds each successor the change binds, an id that a
+// retirement names anew, to the one write that binds one, commitSuccessor
+// after rbstate's checkSuccessor (successor.go): it retires exactly one
+// predecessor, which the witness holds with a summary, quarantines and
+// holds no pending release for, before and after the change; and besides
+// it at most one envelope, the stranded successor the predecessor was bound
+// to, which it replaces (vector 66i). An envelope that is stranded in cur
+// and was the binding of another envelope the successor retires is that
+// replaced successor; every other envelope it retires is a predecessor.
+func checkBindings(cur, next *rbstate.WitnessDoc) error {
+	retires := map[string][]string{}
+	for _, id := range slices.Sorted(maps.Keys(next.Envelopes)) {
+		now := next.Envelopes[id].Retired
+		if now == nil {
+			continue
+		}
+		if cwe := cur.Envelopes[id]; cwe != nil && cwe.Retired != nil && *cwe.Retired == *now {
+			continue
+		}
+		retires[*now] = append(retires[*now], id)
+	}
+	for _, by := range slices.Sorted(maps.Keys(retires)) {
+		ids := retires[by]
+		replaced := func(id string) bool {
+			if !stranded(cur, id) {
+				return false
+			}
+			for _, other := range ids {
+				if cwe := cur.Envelopes[other]; cwe != nil && cwe.Retired != nil && *cwe.Retired == id {
+					return true
+				}
+			}
+			return false
+		}
+		var predecessors []string
+		for _, id := range ids {
+			if !replaced(id) {
+				predecessors = append(predecessors, id)
+			}
+		}
+		if len(predecessors) != 1 {
+			return history("successor %s would retire %d predecessors (%v), not one", by, len(predecessors), predecessors)
+		}
+		pid := predecessors[0]
+		cwe, nwe := cur.Envelopes[pid], next.Envelopes[pid]
+		switch {
+		case cwe == nil || cwe.Current == nil:
+			return history("envelope %s: it would be retired by %s with no witnessed summary", pid, by)
+		case cwe.Quarantine == nil || nwe.Quarantine == nil:
+			return history("envelope %s: it would be retired by %s while the witness does not quarantine it", pid, by)
+		case cwe.PendingRelease != nil || nwe.PendingRelease != nil:
+			return history("envelope %s: it would be retired by %s while a release is pending on it", pid, by)
+		}
+		if len(ids) > 2 {
+			return history("successor %s would retire %d envelopes: a predecessor and at most its stranded successor", by, len(ids))
+		}
 	}
 	return nil
 }
@@ -409,6 +476,31 @@ func headName(s *rbstate.Summary) string {
 		return "no receipt"
 	}
 	return fmt.Sprintf("receipt %d", s.Head.Sequence)
+}
+
+// releasePlanned tells why final, the final summary of the pending release
+// pr recorded over the current summary current and the last committed one
+// last, is not one rbstate's release plans, nil when it is: the release
+// appends its OWNER_RELEASED receipt, so the head rises past both, and it
+// records Plans[owner_record] = plan_digest, under an owner record neither
+// summary has planned (a record whose plan is witnessed replays and writes
+// nothing).
+func releasePlanned(current, last *rbstate.Summary, pr *rbstate.PendingRelease, final *rbstate.Summary) error {
+	for _, base := range []*rbstate.Summary{current, last} {
+		if base == nil {
+			continue
+		}
+		if final.Head == nil || (base.Head != nil && final.Head.Sequence <= base.Head.Sequence) {
+			return errors.New("it has no new receipt: a release appends its OWNER_RELEASED receipt")
+		}
+		if _, ok := base.Plans[pr.OwnerRecord]; ok {
+			return fmt.Errorf("the owner record %s already has a witnessed plan", pr.OwnerRecord)
+		}
+	}
+	if plan, ok := final.Plans[pr.OwnerRecord]; !ok || plan != pr.PlanDigest {
+		return fmt.Errorf("it does not record the plan %s under the owner record %s", pr.PlanDigest, pr.OwnerRecord)
+	}
+	return nil
 }
 
 // pendingFinal reads the final state a pending release commits to.

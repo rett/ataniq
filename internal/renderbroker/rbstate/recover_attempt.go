@@ -163,13 +163,5 @@ func (b *Broker) commitStartup(s *StoreDoc, w *WitnessDoc, now string, r startup
 	if err != nil {
 		return err
 	}
-	if err := b.deps.Witness.SaveWitness(prepared); err != nil {
-		return err
-	}
-	b.checkpoint(AfterPrepare)
-	if err := b.deps.Store.SaveStore(store); err != nil {
-		return err
-	}
-	b.checkpoint(AfterStore)
-	return b.deps.Witness.SaveWitness(committed)
+	return b.threeSteps(prepared, store, committed)
 }

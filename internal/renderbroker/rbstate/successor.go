@@ -311,7 +311,8 @@ func withinRemaining(successor, predecessor rbrecord.Caps, spent rbrecord.Counte
 // domain already holds the id, or the predecessor's binding is no longer
 // the one the checks read. A crash between the two writes (AfterPrepare)
 // leaves the successor witnessed and unused with no store entry: stranded,
-// so the owner's exit stays open.
+// so the owner's exit stays open. A save that fails, or whose answer is
+// lost, takes the broker down (halt), as that crash does.
 func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now string) error {
 	b.domains.Lock()
 	defer b.domains.Unlock()
@@ -358,8 +359,11 @@ func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now strin
 		return err
 	}
 	if err := b.deps.Witness.SaveWitness(witness); err != nil {
-		return err
+		return b.halt(err)
 	}
 	b.checkpoint(AfterPrepare)
-	return b.deps.Store.SaveStore(store)
+	if err := b.deps.Store.SaveStore(store); err != nil {
+		return b.halt(err)
+	}
+	return nil
 }

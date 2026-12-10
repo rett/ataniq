@@ -74,6 +74,12 @@ func changed(s *rbstate.Summary, change func(*rbstate.Summary)) *rbstate.Summary
 	return &c
 }
 
+// planned is a copy of s that records pendingOf's plan under its owner
+// record, as a release's final summary does.
+func planned(s *rbstate.Summary) *rbstate.Summary {
+	return changed(s, func(s *rbstate.Summary) { s.Plans[hash("owner record")] = hash("plan") })
+}
+
 // pendingOf is a pending release whose planned final summary is final.
 func pendingOf(t *testing.T, final *rbstate.Summary) *rbstate.PendingRelease {
 	t.Helper()

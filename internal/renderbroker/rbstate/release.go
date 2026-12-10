@@ -425,6 +425,10 @@ func cloneEntry(e *Entry) (*Entry, error) {
 //  2. the store commits the candidate entry, its copies cleared, at now;
 //  3. the witness records the final summary, committed, keeping the summary
 //     before it as previous, and clears the quarantine.
+//
+// A save that fails from phase 1 on, or whose answer is lost, takes the
+// broker down (threeSteps): only a startup resolves the pending release
+// (resolvePending).
 func (b *Broker) commitRelease(id, now string, e *Entry, we *WitnessEntry, p *releasePlan) error {
 	b.domains.Lock()
 	defer b.domains.Unlock()
@@ -471,15 +475,7 @@ func (b *Broker) commitRelease(id, now string, e *Entry, we *WitnessEntry, p *re
 	if err != nil {
 		return err
 	}
-	if err := b.deps.Witness.SaveWitness(prepared); err != nil {
-		return err
-	}
-	b.checkpoint(AfterPrepare)
-	if err := b.deps.Store.SaveStore(store); err != nil {
-		return err
-	}
-	b.checkpoint(AfterStore)
-	return b.deps.Witness.SaveWitness(committed)
+	return b.threeSteps(prepared, store, committed)
 }
 
 // ReleaseState is a state a pending release commits to in the witness
