@@ -81,7 +81,8 @@ func (b *Broker) Release(record []byte) Answer {
 	}
 	id := string(r.Envelope.ID)
 	defer b.Serialize(id)()
-	now := b.now()
+	now, unlock := b.clocked()
+	defer unlock()
 	v, err := b.load()
 	if err != nil {
 		return failed(err)
@@ -430,8 +431,12 @@ func cloneEntry(e *Entry) (*Entry, error) {
 // broker down (threeSteps): only a startup resolves the pending release
 // (resolvePending).
 func (b *Broker) commitRelease(id, now string, e *Entry, we *WitnessEntry, p *releasePlan) error {
-	b.domains.Lock()
-	defer b.domains.Unlock()
+	if err := b.fence(); err != nil {
+		return err
+	}
+	if err := b.ordered(); err != nil {
+		return err
+	}
 	v, err := b.load()
 	if err != nil {
 		return err

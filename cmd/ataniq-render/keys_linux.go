@@ -78,15 +78,18 @@ func validKey(key []byte) bool {
 // applying it is put back as it was and nothing is read. A file whose
 // terminal settings cannot be read is read only when it is clearly not a
 // terminal (notTerminal); otherwise nothing is read, since the key would be
-// read with the echo on. A line ends at a newline (dropped, with
-// a carriage return before it) or at the end of the input; one longer than
-// the longest key is refused, without its bytes.
+// read with the echo on. When it turns the echo back on, it changes only
+// the echo bits it turned off, on the settings as they are then
+// (restoreEcho). A line ends at a newline (dropped, with a carriage return
+// before it) or at the end of the input; one longer than the longest key is
+// refused, without its bytes.
 //
 // The key is read on the calling goroutine, so no byte is read after keyFrom
 // returns and the echo is turned back on only once the reads have stopped. A
 // file is read through fileReader, which waits for input in slices and sees
-// an interruption between them; any other reader (a test's) is read as it
-// is, and an interruption is seen between its bytes.
+// an interruption between them, with its reads made non-blocking for the
+// entry (nonblocking); any other reader (a test's) is read as it is, and an
+// interruption is seen between its bytes.
 func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) ([]byte, error) {
 	src := io.Reader(ctxReader{ctx, in})
 	if f, ok := in.(*os.File); ok {
@@ -97,20 +100,44 @@ func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) 
 		}
 		if err == nil {
 			quiet := saved
-			quiet.Lflag &^= syscall.ECHO | syscall.ECHOE | syscall.ECHOK | syscall.ECHONL
+			quiet.Lflag &^= echoBits
 			if err := putTermios(fd, &quiet); err != nil {
 				return nil, fmt.Errorf("the terminal's echo could not be turned off: %v; nothing was read", err)
 			}
-			defer putTermios(fd, &saved)
+			defer restoreEcho(fd, saved)
 			if set, err := getTermios(fd); err != nil || set.Lflag&syscall.ECHO != 0 {
 				return nil, errors.New("refused: the terminal's echo is still on after it was turned off; nothing was read")
 			}
 			defer fmt.Fprintln(prompt)
 			fmt.Fprintf(prompt, "the provider key for %s (not shown): ", label)
 		}
+		restore, err := nonblocking(fd)
+		if err != nil {
+			return nil, fmt.Errorf("standard input could not be read without blocking (%v); nothing was read", err)
+		}
+		defer restore()
 		src = fileReader{ctx, fd}
 	}
 	return readLine(src, credstore.MaxKeyBytes)
+}
+
+// echoBits are the local modes key entry clears for the read: the echo of
+// what is typed, of erase and kill, and of the newline.
+const echoBits = syscall.ECHO | syscall.ECHOE | syscall.ECHOK | syscall.ECHONL
+
+// restoreEcho turns back on the echo bits key entry cleared, the echoBits
+// that were set in saved, on the terminal's settings as they are now, so a
+// change another program made to them while the key was read stays. When
+// the settings cannot be read, it puts back saved, the settings key entry
+// found, so that the echo comes back in any case.
+func restoreEcho(fd int, saved syscall.Termios) {
+	current, err := getTermios(fd)
+	if err != nil {
+		putTermios(fd, &saved)
+		return
+	}
+	current.Lflag |= saved.Lflag & echoBits
+	putTermios(fd, &current)
 }
 
 // errInterrupted ends a key entry an interruption stopped.
@@ -136,7 +163,10 @@ const pollSlice = 50 * time.Millisecond
 // fileReader reads the descriptor fd at most a byte at a time on the calling
 // goroutine. It waits until fd is readable (ppoll) in slices of pollSlice and
 // answers errInterrupted, reading nothing, once ctx is done: no read of it is
-// left blocked when it returns.
+// left blocked when it returns. Its reads never block: fd is non-blocking
+// (nonblocking), so when another reader of the same input took the byte
+// ppoll reported, the read answers EAGAIN and the wait, with its look at the
+// interruption, starts again.
 type fileReader struct {
 	ctx context.Context
 	fd  int
@@ -168,6 +198,39 @@ func (r fileReader) Read(p []byte) (int, error) {
 		}
 		return n, nil
 	}
+}
+
+// nonblocking sets O_NONBLOCK on fd for the key entry, so that a read made
+// after ppoll reported input never waits: another reader may have taken it
+// first. The flag belongs to the open file description, which other
+// processes holding the same input share (a duplicate of fd would share it
+// too); restore clears it again, and only it, on the status flags as they
+// are then. When fd was non-blocking already, nothing is changed.
+func nonblocking(fd int) (restore func(), err error) {
+	flags, err := fcntl(fd, syscall.F_GETFL, 0)
+	if err != nil {
+		return nil, err
+	}
+	if flags&syscall.O_NONBLOCK != 0 {
+		return func() {}, nil
+	}
+	if _, err := fcntl(fd, syscall.F_SETFL, flags|syscall.O_NONBLOCK); err != nil {
+		return nil, err
+	}
+	return func() {
+		if now, err := fcntl(fd, syscall.F_GETFL, 0); err == nil {
+			fcntl(fd, syscall.F_SETFL, now&^syscall.O_NONBLOCK)
+		}
+	}, nil
+}
+
+// fcntl is fcntl(2) with an integer argument.
+func fcntl(fd, cmd, arg int) (int, error) {
+	r, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), uintptr(cmd), uintptr(arg))
+	if errno != 0 {
+		return 0, errno
+	}
+	return int(r), nil
 }
 
 // pollIn is poll(2)'s POLLIN.

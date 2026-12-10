@@ -43,7 +43,8 @@ func (b *Broker) Import(envelopeID string, receipts [][]byte) Answer {
 		presented = append(presented, c)
 	}
 	defer b.Serialize(envelopeID)()
-	now := b.now()
+	now, unlock := b.clocked()
+	defer unlock()
 	v, err := b.load()
 	if err != nil {
 		return failed(err)

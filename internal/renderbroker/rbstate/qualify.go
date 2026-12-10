@@ -83,7 +83,8 @@ func (b *Broker) Qualify(record []byte) Answer {
 		return Refuse(rbrecord.Malformed)
 	}
 	var restored bool
-	err = b.CommitGlobal(b.now(), func(s *StoreDoc, w *WitnessDoc) error {
+	now, unlock := b.clocked()
+	err = b.CommitGlobal(now, func(s *StoreDoc, w *WitnessDoc) error {
 		if PolicyAgrees(s, w) {
 			if code := b.VerifyQualification(s.Config, q, wire); code != "" {
 				return refusal(code)
@@ -99,6 +100,7 @@ func (b *Broker) Qualify(record []byte) Answer {
 		restored = restored && PolicyAgrees(s, w)
 		return nil
 	})
+	unlock()
 	if err != nil {
 		return refusedBy(err)
 	}

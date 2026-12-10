@@ -73,6 +73,8 @@ func (b *Broker) Complete(handle string) Answer {
 	}
 	b.Close(handle)
 	defer b.Serialize(d.Envelope)()
+	now, unlock := b.clocked()
+	defer unlock()
 	v, err := b.load()
 	if err != nil {
 		return failed(err)
@@ -85,7 +87,6 @@ func (b *Broker) Complete(handle string) Answer {
 	if !ok || err != nil {
 		return Refuse(rbrecord.StoreStale)
 	}
-	now := b.now()
 	if code := Gate(v.Store, v.Witness, d.Envelope, now); code != "" {
 		return Refuse(code)
 	}
@@ -131,7 +132,7 @@ func (b *Broker) resumed(s *StoreDoc, d Deferred, e *Entry, a *Attempt, now stri
 		deadline = start.Add(recoveryWallClock)
 	}
 	return &operation{b: b, config: s.Config, id: d.Envelope, env: env, e: e, before: before, a: a, pack: pack,
-		deadline: deadline, qualified: zeroChargeQualified(s, a)}, ""
+		deadline: deadline, latest: start, qualified: zeroChargeQualified(s, a)}, ""
 }
 
 // resume continues an operation paused inside T-ready at revision observed:

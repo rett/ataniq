@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -1036,6 +1037,71 @@ func TestKeyEnterInterruptedReadsNothingAfter(t *testing.T) {
 	})
 }
 
+// takenAfterReady is a context whose second look at the interruption,
+// fileReader's look once ppoll reported input, lets another reader take
+// that input and the interruption come before it answers: it answers what
+// it found before them, not interrupted.
+type takenAfterReady struct {
+	context.Context
+	looks        int
+	ready, taken chan struct{}
+}
+
+func (c *takenAfterReady) Err() error {
+	err := c.Context.Err()
+	if c.looks++; c.looks == 2 {
+		close(c.ready)
+		<-c.taken
+	}
+	return err
+}
+
+// Item 4 of the third review: after ppoll reported input, fileReader read
+// with a blocking read. When another reader of the same input took the byte
+// first, the read waited for the next one past the interruption, until more
+// input came or the writer closed. Its reads are now non-blocking: such a
+// read answers EAGAIN, and the interruption is seen within one poll slice.
+func TestKeyEnterInterruptedAfterInputWasTaken(t *testing.T) {
+	in, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { in.Close(); w.Close() })
+	if _, err := w.WriteString("x"); err != nil {
+		t.Fatal(err)
+	}
+	fd := int(in.Fd())
+	base, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx := &takenAfterReady{Context: base, ready: make(chan struct{}), taken: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := keyFrom(ctx, in, io.Discard, "sample")
+		done <- err
+	}()
+	<-ctx.ready
+	var b [1]byte
+	if _, err := syscall.Read(fd, b[:]); err != nil {
+		t.Fatalf("the other reader could not take the byte: %v", err)
+	}
+	cancel()
+	close(ctx.taken)
+	select {
+	case err := <-done:
+		if !errors.Is(err, errInterrupted) {
+			t.Fatalf("keyFrom answered %v, want the interruption", err)
+		}
+	case <-time.After(20 * pollSlice):
+		w.Close()
+		<-done
+		t.Fatal("the interrupted key entry stayed blocked in its read until the writer closed")
+	}
+	flags, err := fcntl(fd, syscall.F_GETFL, 0)
+	if err != nil || flags&syscall.O_NONBLOCK != 0 {
+		t.Fatalf("standard input was left non-blocking (flags %#o, %v)", flags, err)
+	}
+}
+
 // The second-model review: a standard input whose terminal settings could
 // not be read was read as a file is, so a terminal whose query failed took
 // the key with its echo on. key enter now reads such an input only when it
@@ -1139,6 +1205,49 @@ func TestKeyEnterEchoStillOn(t *testing.T) {
 	rest, err := io.ReadAll(in)
 	if err != nil || string(rest) != plantedKey+"\n" {
 		t.Fatal("the input was read")
+	}
+}
+
+// Item 6 of the third review: key entry turned the echo back on by putting
+// back the whole of the settings it found, so a change another program made
+// to the terminal while the key was read was undone. It now reads the
+// settings as they are and turns back on only the echo bits it cleared.
+func TestKeyEnterRestoresOnlyTheEcho(t *testing.T) {
+	in, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { in.Close(); w.Close() })
+	if _, err := w.WriteString(plantedKey + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	// The terminal echoes, but not the kill character; while the key is
+	// read, another program turns on input translation and turns off
+	// canonical mode.
+	current := syscall.Termios{Lflag: syscall.ECHO | syscall.ECHOE | syscall.ICANON}
+	puts := 0
+	getTermios = func(int) (syscall.Termios, error) { return current, nil }
+	putTermios = func(_ int, t *syscall.Termios) error {
+		current = *t
+		if puts++; puts == 1 {
+			current.Iflag |= syscall.ICRNL
+			current.Lflag &^= syscall.ICANON
+		}
+		return nil
+	}
+	t.Cleanup(func() { getTermios, putTermios = termios, setTermios })
+	key, err := keyFrom(t.Context(), in, io.Discard, "sample")
+	if err != nil || string(key) != plantedKey {
+		t.Fatalf("keyFrom answered %d bytes and %v", len(key), err)
+	}
+	if puts != 2 {
+		t.Fatalf("the settings were set %d times, want twice", puts)
+	}
+	if want := uint32(syscall.ECHO | syscall.ECHOE); current.Lflag&(syscall.ECHO|syscall.ECHOE|syscall.ECHOK|syscall.ECHONL) != want {
+		t.Fatalf("the echo bits after the entry are %#o, want %#o, as before it", current.Lflag, want)
+	}
+	if current.Iflag&syscall.ICRNL == 0 || current.Lflag&syscall.ICANON != 0 {
+		t.Fatalf("the other program's change was undone: input modes %#o, local modes %#o", current.Iflag, current.Lflag)
 	}
 }
 

@@ -84,7 +84,8 @@ func (b *Broker) JobLookup(record []byte) Answer {
 	}
 	id := string(r.Envelope.ID)
 	defer b.Serialize(id)()
-	now := b.now()
+	now, unlock := b.clocked()
+	defer unlock()
 	v, err := b.load()
 	if err != nil {
 		return failed(err)

@@ -60,7 +60,8 @@ func (b *Broker) Execute(envelopeID, attemptID string) Answer {
 	}
 	defer end()
 	defer b.Serialize(envelopeID)()
-	now := b.now()
+	now, unlock := b.clocked()
+	defer unlock()
 	v, err := b.load()
 	if err != nil {
 		return failed(err)

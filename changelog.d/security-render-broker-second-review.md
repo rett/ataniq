@@ -36,4 +36,21 @@
   still on, puts the terminal back and refuses with `refused: the terminal's
   echo is still on after it was turned off`, reading nothing. An interrupted
   key entry stops reading standard input before it returns, so a line typed
-  afterwards is no longer taken by the interrupted command.
+  afterwards is no longer taken by the interrupted command. A write the
+  broker makes once it is down answers `BROKER_DOWN` first, never
+  `CLOCK_ROLLBACK` or another refusal of the write itself. A request to the
+  provider is judged against the clock floor the witness has taken, so a
+  write still on its way to the witness, or one that failed, no longer gets
+  a request refused with `CLOCK_ROLLBACK`. The broker reads the clock for
+  each check of the clock floor and for each write only under the lock that
+  orders its writes, so a clock moving forward no longer answers
+  `CLOCK_ROLLBACK`, or takes the broker down after an accepted job, when
+  another envelope's write lands between the reading and its use. The time
+  limit a request to the provider carries is measured from the latest clock
+  reading of the operation, so a clock corrected back no longer gives a
+  request more than the launch's `wall_clock_seconds`. Key entry with
+  `ataniq-render key enter` reads standard input without blocking, so an
+  interruption ends the entry even when another program took the input it
+  was about to read. When it turns the echo back on, it changes only the
+  echo settings it turned off, so another change made to the terminal while
+  the key was typed stays.

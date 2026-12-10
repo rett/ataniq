@@ -27,10 +27,13 @@ import (
 // both download lists, with no credential. The Transport follows no
 // redirect, retries nothing and keeps no cookie: a 3xx comes back as it is
 // and is REDIRECT_REFUSED. Every request carries what remains of the
-// operation's wall clock, operation.wall_clock_seconds from the start of the
-// operation, by a clock reading taken for that request alone (sendClock); a
-// poll that finds it spent sends nothing and is PROVIDER_TIMEOUT. No request
-// goes out at a reading behind the witnessed clock floor.
+// operation's wall clock: the deadline is fixed once, operation.
+// wall_clock_seconds after the operation's first reading, and each request
+// is given the deadline less the latest reading the operation has taken, its
+// own reading for that request included (sendClock), so a clock corrected
+// back never lengthens it; a poll that finds it spent sends nothing and is
+// PROVIDER_TIMEOUT. No request goes out at a reading behind the witnessed
+// clock floor.
 //
 // What the provider answers is recorded durably before the operation acts
 // on it, each through the three-step write and followed by the after-record
@@ -109,6 +112,10 @@ type operation struct {
 	a        *Attempt
 	pack     *Pack
 	deadline time.Time
+	// latest is the latest clock reading the operation has taken, from its
+	// first: what remains of its wall clock is measured from it, never from
+	// an earlier reading.
+	latest time.Time
 	// qualified tells whether the attempt's own qualification establishes
 	// its zero-charge outcomes (section 4.2): a trial never does.
 	qualified bool
@@ -150,7 +157,7 @@ func (b *Broker) sendAttempt(s *StoreDoc, id string, e *Entry, before Summary, e
 		return Refuse(rbrecord.StoreStale) // unreachable: the recheck loaded it
 	}
 	o := &operation{b: b, config: s.Config, id: id, env: env, e: e, before: before, a: a, pack: pack,
-		deadline: start.Add(time.Duration(wallClock) * time.Second), qualified: zeroChargeQualified(s, a)}
+		deadline: start.Add(time.Duration(wallClock) * time.Second), latest: start, qualified: zeroChargeQualified(s, a)}
 	return o.run()
 }
 
@@ -409,11 +416,19 @@ func (o *operation) commit(now string) error {
 
 // send sends one request with what remains of the wall clock, and sends
 // nothing once it has run out. It reads the clock afresh for each request,
-// just before it is sent (sendClock), and the request's timeout is what
-// remains at that reading. A reading behind the witnessed clock floor sends
-// nothing (errBehindFloor): the floor is the witness's, global to every
-// envelope, so another operation's write that raised it while this one ran
-// counts, and a reading this operation saved or wrote never does. It sends
+// just before it is sent (sendClock), and the request's timeout is the
+// deadline less the later of that reading and the latest the operation took
+// before it: a reading behind an earlier one, legal while it is not behind
+// the floor, never gives a request more than the wall clock that remained
+// (at most operation.wall_clock_seconds), and the window check below still
+// judges the submit at its own reading. A reading behind the witnessed
+// clock floor sends nothing (errBehindFloor): the floor is the witness's,
+// global to every envelope, so another operation's write that raised it
+// while this one ran counts, and a reading this operation saved or wrote
+// never does. The operation holds the write lock for the checks (clocked)
+// and lets it go only while the Transport has the request (outside), so
+// other envelopes write meanwhile and every later reading of the operation
+// is taken after their writes. It sends
 // nothing either once the broker is down (errDown): another operation's
 // halt, or a crash, may have come while this one ran, since begin checks the
 // down state only at its start. Both are read under the lock that halt and
@@ -432,7 +447,14 @@ func (o *operation) send(r Request) (Response, error) {
 		return Response{}, &windowClosed{at: reading}
 	}
 	now, err := ParseTime(reading)
-	if err != nil || !now.Before(o.deadline) {
+	if err != nil {
+		return Response{}, ErrWallClock
+	}
+	if now.Before(o.latest) {
+		now = o.latest
+	}
+	o.latest = now
+	if !now.Before(o.deadline) {
 		return Response{}, ErrWallClock
 	}
 	r.KeyLabel, r.Timeout = o.a.Snapshot.KeyLabel, o.deadline.Sub(now)
@@ -443,7 +465,9 @@ func (o *operation) send(r Request) (Response, error) {
 		o.b.takeWallClock(o.id, o.a.AttemptID)
 	}
 	o.sent = true
-	return o.b.deps.Transport.Send(r)
+	var resp Response
+	o.b.outside(func() { resp, err = o.b.deps.Transport.Send(r) })
+	return resp, err
 }
 
 var (

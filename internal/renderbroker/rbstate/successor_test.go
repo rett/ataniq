@@ -495,7 +495,7 @@ func crashAt(t *testing.T, e *admitEnv, id string, f func(*Entry)) {
 				t.Fatal("no crash at the prepare boundary")
 			}
 		}()
-		_ = e.b.CommitEnvelope(id, e.m.now, func(s *StoreDoc, _ *WitnessDoc) error {
+		_ = e.b.envelopeAt(id, e.m.now, func(s *StoreDoc, _ *WitnessDoc) error {
 			f(s.Envelopes[id])
 			return nil
 		})

@@ -89,11 +89,16 @@ type handover struct {
 }
 
 // registerSuccessor runs registration step 14 for the new envelope env, its
-// canonical record wire with digest, at now, after steps 1 to 13 passed.
-// The caller holds the new id's lock. It takes the predecessor's lock once
-// the predecessor is witnessed: a witnessed id never reaches this step as a
-// new id, so no registration holds that lock while it waits for another.
-func (b *Broker) registerSuccessor(env *rbrecord.Envelope, wire []byte, digest, now string) Answer {
+// canonical record wire with digest, after steps 1 to 13 passed. The caller
+// holds the new id's lock and the write lock (clocked). It takes the
+// predecessor's lock once the predecessor is witnessed: a witnessed id never
+// reaches this step as a new id, so no registration holds that lock while it
+// waits for another. It lets the write lock go while it waits for that lock
+// (outside), which keeps the lock order, and then reads the clock again
+// under the write lock and runs steps 3 and 6 to 13 again at that reading on
+// the domains as they are then: the wait may be long, and another
+// envelope's write may have raised the floor meanwhile.
+func (b *Broker) registerSuccessor(env *rbrecord.Envelope, wire []byte, digest string) Answer {
 	id, pid := string(env.ID), string(env.Predecessor.ID)
 	v, err := b.load()
 	if err != nil {
@@ -102,11 +107,20 @@ func (b *Broker) registerSuccessor(env *rbrecord.Envelope, wire []byte, digest, 
 	if we := v.Witness.Envelopes[pid]; we == nil || we.Current == nil {
 		return Refuse(rbrecord.SuccessorUnverifiable)
 	}
-	defer b.Serialize(pid)()
+	var unlockPredecessor func()
+	b.outside(func() { unlockPredecessor = b.Serialize(pid) })
+	defer unlockPredecessor()
+	now := b.now()
 	if v, err = b.load(); err != nil {
 		return failed(err)
 	}
 	s, w := v.Store, v.Witness
+	if Behind(w, now) {
+		return Refuse(rbrecord.ClockRollback)
+	}
+	if code := b.admissible(s, env, now); code != "" {
+		return Refuse(code)
+	}
 	h, refused := b.checkSuccessor(s, w, env)
 	if refused != nil {
 		return *refused
@@ -315,8 +329,12 @@ func withinRemaining(successor, predecessor rbrecord.Caps, spent rbrecord.Counte
 // lost, takes the broker down (halt), as that crash does. A broker that is
 // down writes nothing (fence).
 func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now string) error {
-	b.domains.Lock()
-	defer b.domains.Unlock()
+	if err := b.fence(); err != nil {
+		return err
+	}
+	if err := b.ordered(); err != nil {
+		return err
+	}
 	v, err := b.load()
 	if err != nil {
 		return err
@@ -362,10 +380,10 @@ func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now strin
 	if err := b.fence(); err != nil {
 		return err
 	}
-	b.witnessed(w.LastTime)
 	if err := b.deps.Witness.SaveWitness(witness); err != nil {
 		return b.halt(err)
 	}
+	b.witnessed(w.LastTime)
 	b.checkpoint(AfterPrepare)
 	if err := b.deps.Store.SaveStore(store); err != nil {
 		return b.halt(err)

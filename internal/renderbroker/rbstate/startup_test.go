@@ -68,7 +68,7 @@ func (e *admitEnv) crashWrite(t *testing.T, point string, f func(*Entry)) {
 	t.Helper()
 	e.m.crashAt = point
 	crashed(t, func() {
-		_ = e.b.CommitEnvelope("renv-a", e.m.now, func(s *StoreDoc, _ *WitnessDoc) error {
+		_ = e.b.envelopeAt("renv-a", e.m.now, func(s *StoreDoc, _ *WitnessDoc) error {
 			f(s.Envelopes["renv-a"])
 			return nil
 		})

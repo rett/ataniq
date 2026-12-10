@@ -277,7 +277,7 @@ connect.
 
 | Command | Socket | What it does |
 | --- | --- | --- |
-| `ataniq-render key enter LABEL` | Operator | Reads the provider key from standard input and sends it under `LABEL`. On a terminal it turns the echo off while it reads, and reads nothing unless the terminal's settings, read back, show the echo off. It never takes the key from an argument. |
+| `ataniq-render key enter LABEL` | Operator | Reads the provider key from standard input and sends it under `LABEL`. On a terminal it turns the echo off while it reads, and reads nothing unless the terminal's settings, read back, show the echo off. Afterwards it turns back on only the echo settings it turned off, keeping any other change made to the terminal meanwhile. It never takes the key from an argument. |
 | `ataniq-render key list` | None | Prints the labels of the keys on file, one per line, from the `credentials` folder of the state folder. It never opens a key file and never creates the folder. |
 | `ataniq-render operator FILE` | Operator | Sends an operator change. |
 | `ataniq-render register FILE` | Operator | Sends a signed `render-envelope/1` and prints the answer's kind, the envelope state and the registration (the file's envelope id and the ledger head). |
@@ -347,7 +347,10 @@ account, go to standard error with exit 1.
 sends anything, and clears its copy once sent. The key never reaches an
 argument, an output, an error or a log line. A label that is not an identifier
 is refused without being printed, since it may be a key typed in the wrong
-place. Restart the broker after the first key enters.
+place. Standard input is read without blocking while the key is entered, so an
+interruption (Ctrl-C) ends the entry within a twentieth of a second even when
+another program reads the same input; the setting is put back before the
+command returns. Restart the broker after the first key enters.
 
 **Receipts.** `render-receipts/1` is a gate request: the gate's key signs
 it, and only a gate peer reaches the gate socket, so `receipts` runs as a gate
@@ -401,8 +404,19 @@ answers `BROKER_DOWN`, and the next start books that attempt
 to the provider (the submit, every poll and every fetch) reads the clock just
 before it is sent and compares that reading with the witness's clock floor,
 the one floor for every envelope, which another envelope's write may have
-raised while the operation ran. The request's time limit is what remains of
-the operation's wall clock at that same reading. A reading behind the floor
+raised while the operation ran. A write raises it once the witness has taken
+the write: a write still on its way to the witness, or one that failed, does
+not. The writes are ordered by one write lock: an operation reads the clock
+for its checks and for each of its writes only once it holds that lock, and
+lets it go only while a provider request is out, so another envelope's write
+can never raise the floor between a reading and the check or the write that
+uses it. A clock that moves forward is therefore never behind the floor; only
+a clock that really moved back answers `CLOCK_ROLLBACK`, or takes the broker
+down after a request went out. The request's time limit is what remains of
+the operation's wall clock: the end is fixed once, `wall_clock_seconds` after
+the operation's first reading, and the limit is measured from the latest
+reading the operation has taken, so a clock corrected back never lengthens
+it. A reading behind the floor
 sends nothing: before the operation's first request it answers
 `CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
 above. A launch refused this way stays admitted to this process, the
@@ -462,7 +476,11 @@ reason to rely on it for more than the scratch machine.
   `wall_clock_seconds`, at most 3600 s. An operator command on the same
   envelope (`register`, `reconcile`, `release`, `lookup`) and a receipts read
   wait for the lock, so a waiting operator command stalls until the operation
-  ends. Other envelopes are not held.
+  ends. Other envelopes are not held across a provider request, but every
+  operation that writes holds the broker's one write lock while it checks and
+  writes (the clock floor under [starting and stopping](#starting-and-stopping)),
+  so a slow key check or a slow save on one envelope delays the checks and
+  writes of the others.
 - **The witness document is capped at 32 MiB, and envelopes are never
   removed.** The witness refuses a document over 32 MiB and refuses a change
   that removes a witnessed envelope. An envelope that expired or was retired

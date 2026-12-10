@@ -120,7 +120,7 @@ func (e *registerEnv) change(t *testing.T, f func(s *StoreDoc, w *WitnessDoc)) {
 // store and the witness still agree.
 func (e *registerEnv) commit(t *testing.T, id string, f func(*Entry)) {
 	t.Helper()
-	if err := e.b.CommitEnvelope(id, e.m.now, func(s *StoreDoc, _ *WitnessDoc) error {
+	if err := e.b.envelopeAt(id, e.m.now, func(s *StoreDoc, _ *WitnessDoc) error {
 		f(s.Envelopes[id])
 		return nil
 	}); err != nil {
