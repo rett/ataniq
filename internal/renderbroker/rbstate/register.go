@@ -82,12 +82,12 @@ const (
 )
 
 // Register registers an envelope (section 5).
-func (b *Broker) Register(record []byte) Answer {
+func (b *Broker) Register(record []byte) (result Answer) {
 	end, down := b.begin()
 	if down != nil {
 		return *down
 	}
-	defer end()
+	defer end(&result)
 	env, wire, err := ParseEnvelope(record)
 	if err != nil {
 		return Refuse(rbrecord.Malformed)
@@ -101,7 +101,17 @@ func (b *Broker) Register(record []byte) Answer {
 		return Refuse(rbrecord.Malformed)
 	}
 	id := string(env.ID)
-	defer b.Serialize(id)()
+	// Take both envelope locks in id order before domains, even when two
+	// concurrent registrations name each other as predecessor.
+	first, second := id, ""
+	if env.Predecessor != nil && string(env.Predecessor.ID) != id {
+		pid := string(env.Predecessor.ID)
+		first, second = min(id, pid), max(id, pid)
+	}
+	defer b.Serialize(first)()
+	if second != "" {
+		defer b.Serialize(second)()
+	}
 	now, unlock := b.clocked()
 	defer unlock()
 	v, err := b.load()
@@ -146,7 +156,7 @@ func (b *Broker) Register(record []byte) Answer {
 	}
 	// Step 14.
 	if env.Predecessor != nil {
-		return b.registerSuccessor(env, wire, digest)
+		return b.registerSuccessor(s, w, env, wire, digest, now)
 	}
 
 	entry := newEntry(wire, digest, s.Config, now)

@@ -67,3 +67,4 @@
   The terminal read-back must show both character echo and newline echo
   off before key entry prompts or reads a byte.
   Key entry locks the terminal through echo restoration and refuses entry when echo is already off.
+  Requests queued when the broker halts return BROKER_DOWN without issuing a handle or serving receipts.

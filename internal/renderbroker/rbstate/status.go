@@ -58,12 +58,12 @@ import (
 
 // Status answers render-status/1; with deferred it starts a poll and returns
 // its handle.
-func (b *Broker) Status(record []byte, deferred bool) Answer {
+func (b *Broker) Status(record []byte, deferred bool) (result Answer) {
 	end, down := b.begin()
 	if down != nil {
 		return *down
 	}
-	defer end()
+	defer end(&result)
 	req, wire, digest, err := parseGate[*rbrecord.Status](record)
 	if err != nil {
 		return Refuse(rbrecord.Malformed)

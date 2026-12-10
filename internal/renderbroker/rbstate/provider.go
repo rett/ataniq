@@ -469,6 +469,9 @@ func (o *operation) send(r Request) (Response, error) {
 	o.sent = true
 	var resp Response
 	o.b.outside(func() { resp, err = o.b.deps.Transport.Send(r) })
+	if o.b.Down() {
+		return Response{}, errDown
+	}
 	return resp, err
 }
 

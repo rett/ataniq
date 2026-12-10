@@ -61,12 +61,12 @@ const recoveryWallClock = 3600 * time.Second
 //     its fetch and settlement (resume); a poll of an uncertain attempt's
 //     job polls it (recoverPoll). A handle of any other phase continues no
 //     operation: STALE_OPERATION.
-func (b *Broker) Complete(handle string) Answer {
+func (b *Broker) Complete(handle string) (result Answer) {
 	end, refused := b.begin()
 	if refused != nil {
 		return *refused
 	}
-	defer end()
+	defer end(&result)
 	d, code := b.lookupHandle(handle, true)
 	if code != "" {
 		return Refuse(code)
@@ -174,11 +174,6 @@ func (o *operation) poll(job string, observed int64) Answer {
 	for {
 		resp, err := o.send(Request{Op: "poll", Method: "GET", URL: address, AuthHeader: &x.PollAuth,
 			MaxBytes: maxAnswerBytes})
-		// Send released domains. Check again before using even a result
-		// that needs no write, such as a repeated timeout or a lost race.
-		if o.b.Down() {
-			return failed(errDown)
-		}
 		if answered, unsent := o.unsent(err); unsent {
 			return answered
 		}

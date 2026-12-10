@@ -58,12 +58,12 @@ const reconcileNamespace = "render-reconcile"
 const maxSafe = 1<<53 - 1
 
 // Reconcile applies render-reconcile/1 (section 9).
-func (b *Broker) Reconcile(record []byte) Answer {
+func (b *Broker) Reconcile(record []byte) (result Answer) {
 	end, down := b.begin()
 	if down != nil {
 		return *down
 	}
-	defer end()
+	defer end(&result)
 	r, wire, err := ParseReconcile(record)
 	if err != nil {
 		return Refuse(rbrecord.Malformed)

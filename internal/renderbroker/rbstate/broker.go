@@ -173,7 +173,16 @@ type view struct {
 	Witness *WitnessDoc
 }
 
+// load rechecks the halt fence after a request acquires its locks.
 func (b *Broker) load() (view, error) {
+	if b.Down() {
+		return view{}, errDown
+	}
+	return b.loadDomains()
+}
+
+// Startup reads the durable domains while the broker is down.
+func (b *Broker) loadDomains() (view, error) {
 	sw, err := b.deps.Store.LoadStore()
 	if err != nil {
 		return view{}, err
@@ -266,8 +275,7 @@ func (b *Broker) clocked() (now string, unlock func()) {
 	return b.now(), b.domains.Unlock
 }
 
-// outside runs f, a provider request or the wait for a second envelope's
-// lock, without the write lock its caller holds (clocked), and takes the
+// outside runs a provider request without the write lock and takes the
 // lock back before it returns, also when f panics (a crash). Another
 // envelope may write meanwhile, so the caller reads the clock again for
 // what it writes next.
@@ -311,14 +319,20 @@ func (b *Broker) Down() bool {
 
 // begin starts an operation: it holds off a startup until the operation
 // ends, and answers BROKER_DOWN while the broker is down.
-func (b *Broker) begin() (end func(), refused *Answer) {
+func (b *Broker) begin() (end func(*Answer), refused *Answer) {
 	b.ops.RLock()
 	if b.Down() {
 		b.ops.RUnlock()
 		a := Refuse(rbrecord.BrokerDown)
 		return nil, &a
 	}
-	return b.ops.RUnlock, nil
+	return func(result *Answer) {
+		// A halt during parsing or a read also fences the outgoing answer.
+		if b.Down() && (result.Code == nil || *result.Code != rbrecord.BrokerDown) {
+			*result = Refuse(rbrecord.BrokerDown)
+		}
+		b.ops.RUnlock()
+	}, nil
 }
 
 // Serialize holds the lock of one envelope; it returns the unlock.
@@ -363,7 +377,7 @@ func (b *Broker) Restart() Answer {
 
 	now, unlock := b.clocked()
 	defer unlock()
-	v, err := b.load()
+	v, err := b.loadDomains()
 	if err != nil {
 		return failed(err)
 	}

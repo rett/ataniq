@@ -354,3 +354,30 @@ func mustTime(t *testing.T, s string) time.Time {
 	}
 	return at
 }
+
+func TestQueuedStatusRefusesAfterHalt(t *testing.T) {
+	e := newAdmitEnv(t, nil)
+	timedOut(t, e, "job-1")
+	wire := e.gateRequest(t, "render-status/1", map[string]any{"attempt_id": "att-1", "known_head": nil})
+	envelope := e.b.envelopes.locks["renv-a"]
+	e.b.domains.Lock()
+	done := make(chan Answer, 1)
+	go func() { done <- e.b.Status(wire, true) }()
+	// The envelope lock proves Status passed begin and is queued on domains.
+	deadline := time.Now().Add(5 * time.Second)
+	for envelope.TryLock() {
+		envelope.Unlock()
+		if time.Now().After(deadline) {
+			e.b.domains.Unlock()
+			t.Fatal("status did not acquire the envelope")
+		}
+		runtime.Gosched()
+	}
+	e.b.halt(errSave)
+	e.b.domains.Unlock()
+	a := <-done
+	want(t, a, "error", rbrecord.BrokerDown)
+	if a.Handle != nil || len(a.Returned) != 0 || len(e.b.handles.open) != 0 {
+		t.Fatal("queued status issued a handle or returned history after halt")
+	}
+}

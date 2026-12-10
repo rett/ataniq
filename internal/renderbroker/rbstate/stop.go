@@ -36,12 +36,12 @@ import (
 // RECEIPT_CAP_REACHED instead, and after it RECEIPT_LIMIT (section 9).
 
 // Stop answers render-stop/1.
-func (b *Broker) Stop(record []byte) Answer {
+func (b *Broker) Stop(record []byte) (result Answer) {
 	end, down := b.begin()
 	if down != nil {
 		return *down
 	}
-	defer end()
+	defer end(&result)
 	req, wire, digest, err := parseGate[*rbrecord.Stop](record)
 	if err != nil {
 		return Refuse(rbrecord.Malformed)
