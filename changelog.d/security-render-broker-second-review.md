@@ -34,4 +34,6 @@
   `STALE_OPERATION` until a restart. `ataniq-render key enter` reads the
   terminal's settings back after turning the echo off and, when the echo is
   still on, puts the terminal back and refuses with `refused: the terminal's
-  echo is still on after it was turned off`, reading nothing.
+  echo is still on after it was turned off`, reading nothing. An interrupted
+  key entry stops reading standard input before it returns, so a line typed
+  afterwards is no longer taken by the interrupted command.
