@@ -87,7 +87,7 @@ func validKey(key []byte) bool {
 // The key is read on the calling goroutine, so no byte is read after keyFrom
 // returns and the echo is turned back on only once the reads have stopped. A
 // file is read through fileReader, which waits for input in slices and sees
-// an interruption between them, on a private non-blocking description.
+// an interruption between them. Streams use a private non-blocking description.
 // Other readers (tests) see the interruption between bytes.
 func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) ([]byte, error) {
 	f, ok := in.(*os.File)
@@ -111,6 +111,15 @@ func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) 
 }
 
 func keyFromFD(ctx context.Context, source int, prompt io.Writer, label string) ([]byte, error) {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(source, &st); err != nil {
+		return nil, err
+	}
+	if st.Mode&syscall.S_IFMT == syscall.S_IFREG {
+		// Read on the caller's description so each read advances its
+		// shared position, including when another reader takes a byte.
+		return readLine(fileReader{ctx, source}, credstore.MaxKeyBytes)
+	}
 	fd, err := privateInput(source)
 	if err != nil {
 		return nil, fmt.Errorf("refused: could not open private non-blocking standard input (%v); nothing was read", err)
@@ -148,33 +157,7 @@ func keyFromFD(ctx context.Context, source int, prompt io.Writer, label string) 
 		defer fmt.Fprintln(prompt)
 		fmt.Fprintf(prompt, "the provider key for %s (not shown): ", label)
 	}
-	reader := fileReader{ctx, fd}
-	var st syscall.Stat_t
-	if err := syscall.Fstat(fd, &st); err != nil {
-		return nil, err
-	}
-	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
-		return readLine(reader, credstore.MaxKeyBytes)
-	}
-	// Reopening a regular file starts at zero. Read at the caller's
-	// position and advance it by the bytes consumed, including the newline.
-	start, err := syscall.Seek(source, 0, io.SeekCurrent)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := syscall.Seek(fd, start, io.SeekStart); err != nil {
-		return nil, err
-	}
-	key, readErr := readLine(reader, credstore.MaxKeyBytes)
-	end, err := syscall.Seek(fd, 0, io.SeekCurrent)
-	if err == nil {
-		_, err = syscall.Seek(source, end-start, io.SeekCurrent)
-	}
-	if err != nil {
-		clear(key)
-		return nil, err
-	}
-	return key, readErr
+	return readLine(fileReader{ctx, fd}, credstore.MaxKeyBytes)
 }
 
 // echoBits are the local modes key entry clears for the read: the echo of
@@ -223,7 +206,7 @@ const pollSlice = 50 * time.Millisecond
 // fileReader reads the descriptor fd at most a byte at a time on the calling
 // goroutine. It waits until fd is readable (ppoll) in slices of pollSlice and
 // answers errInterrupted, reading nothing, once ctx is done: no read of it is
-// left blocked when it returns. Its reads never block: fd is non-blocking
+// left blocked when it returns. For streams, fd is non-blocking
 // (privateInput), so when another reader of the same input took the byte
 // ppoll reported, the read answers EAGAIN and the wait, with its look at the
 // interruption, starts again.

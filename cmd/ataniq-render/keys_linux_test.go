@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
+	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 )
@@ -56,5 +59,49 @@ func TestTerminalKeyEntryExclusive(t *testing.T) {
 	got, err := keyFrom(t.Context(), terminal, io.Discard, "sample")
 	if err != nil || string(got) != "sample" {
 		t.Fatalf("entry after release: %d bytes, %v", len(got), err)
+	}
+}
+
+type sharedOffsetContext struct {
+	context.Context
+	once    sync.Once
+	consume func()
+}
+
+func (c *sharedOffsetContext) Err() error {
+	c.once.Do(c.consume)
+	return c.Context.Err()
+}
+
+func TestKeyReadsSharedFileOffset(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "input")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString("first\nsecond\nthird\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := syscall.Dup(int(f.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := os.NewFile(uintptr(fd), "shared")
+	defer other.Close()
+	ctx := &sharedOffsetContext{Context: t.Context(), consume: func() {
+		var first [6]byte
+		if _, err := io.ReadFull(other, first[:]); err != nil || string(first[:]) != "first\n" {
+			t.Fatal("other reader missed the first line", err)
+		}
+	}}
+	got, err := keyFrom(ctx, f, io.Discard, "sample")
+	if err != nil || string(got) != "second" {
+		t.Fatalf("key reader missed the second line: %v", err)
+	}
+	if tail, err := io.ReadAll(other); err != nil || string(tail) != "third\n" {
+		t.Fatal("shared offset missed the third line", err)
 	}
 }

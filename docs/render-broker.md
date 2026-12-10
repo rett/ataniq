@@ -350,8 +350,9 @@ argument, an output, an error or a log line. A label that is not an identifier
 is refused without being printed, since it may be a key typed in the wrong
 place. Standard input is read without blocking while the key is entered, so an
 interruption (Ctrl-C) ends the entry within a twentieth of a second even when
-another program reads the same input. The command opens a private
-non-blocking description through `/proc/self/fd` and leaves the caller's
+another program reads the same input. Regular files are read at the shared
+file position, which advances with each byte read. For streams, the command opens
+a private non-blocking description through `/proc/self/fd` and leaves the caller's
 file flags intact. A descriptor that cannot be reopened this way, including
 a socket, is refused before reading. Restart the broker after the first key enters.
 

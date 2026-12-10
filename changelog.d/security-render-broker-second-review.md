@@ -70,3 +70,4 @@
   Requests queued when the broker halts return BROKER_DOWN without issuing a handle or serving receipts.
   A paused completion keeps its handle across a clock rollback before work begins.
   Polls report PROVIDER_TIMEOUT when their budget expires during credential lookup or the provider exchange.
+  Key entry reads regular files directly so each read advances the caller's shared file position.
