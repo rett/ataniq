@@ -633,6 +633,7 @@ func TestDevLaunchAgentKit(t *testing.T) {
 		{"SelfTestComputesOnly", dlakSelfTest},
 		{"InputsFileIsTheDraftGolden", dlakInputsGolden},
 		{"RequiredStateBindSources", dlakRequiredStateBindSources},
+		{"RenderGateDirIsTheDevGateFolder", dlakRenderGateDir},
 		{"LiveProviderHostRequired", dlakProviderRequired},
 		{"ReservedProviderHostRefusedForALiveFile", dlakReservedHost},
 		{"GoldenKeepsAReservedHost", dlakGoldenReservedHost},
@@ -856,6 +857,43 @@ func dlakGoldenReservedHost(t *testing.T) {
 	r := dlakRoot(t, "", dlakRootOpts{})
 	if text, code, _ := dlakSampleRun(t, "", r, filepath.Join(r, "out")); code != 0 {
 		t.Errorf("the sample write does not take it: exit %d:\n%s", code, text)
+	}
+}
+
+// The managed inputs file the kit renders names the render gate folder: its
+// sources.render_gate_dir is dev.names' RENDER_RUN, the dev column's
+// RenderSocketDir, the folder the holder of a managed start pins it to, and
+// the kit reads that name from dev.names, never from a constant of its own.
+// The profile digest the kit pins is the one with that row, which
+// internal/leadholder/sandboxstart holds to ProfileDigest.
+func dlakRenderGateDir(t *testing.T) {
+	dlakUnprivileged(t)
+	var lead struct {
+		Inputs struct {
+			Canary  bool              `json:"canary"`
+			Sources map[string]string `json:"sources"`
+		} `json:"inputs"`
+	}
+	if err := json.Unmarshal([]byte(dlakGolden(t, "lead.json")), &lead); err != nil {
+		t.Fatal(err)
+	}
+	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
+	got, ok := lead.Inputs.Sources["render_gate_dir"]
+	if !ok || got == "" || got != dlakNameMap(t)["RENDER_RUN"] || got != dev["RenderSocketDir"] {
+		t.Errorf("the golden's render_gate_dir is %q (present %v), want dev.names RENDER_RUN %q, the dev RenderSocketDir %q", got, ok, dlakNameMap(t)["RENDER_RUN"], dev["RenderSocketDir"])
+	}
+	if lead.Inputs.Canary {
+		t.Errorf("the golden is a canary's file, which may not name the render gate")
+	}
+	script := string(dlakRead(t, dlakScript))
+	if !slices.Contains(strings.Fields(dlakQuoted(t, script, "NAMES_WANT")), "RENDER_RUN") {
+		t.Errorf("the kit's NAMES_WANT lacks RENDER_RUN")
+	}
+	if strings.Contains(script, dev["RenderSocketDir"]) {
+		t.Errorf("the kit holds the gate folder %s as a constant of its own", dev["RenderSocketDir"])
+	}
+	if !strings.Contains(script, `"render_gate_dir":"%s"`) || !strings.Contains(script, `"$N_RENDER_RUN")`) {
+		t.Errorf("the kit does not render render_gate_dir from N_RENDER_RUN")
 	}
 }
 
