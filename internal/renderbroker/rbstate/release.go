@@ -347,22 +347,16 @@ func (x *release) plan(l ledger, derived rbrecord.Counters, stops []Stop) (*rele
 	receipts = append(receipts, receipt)
 	releaseAt := int64(len(cand.Receipts))
 	cand.Reconciles[x.digest] = Valid(releaseAt)
-	r := &recovery{b: x.b, config: x.config, now: x.now, e: cand, lifetime: lifetime}
+	recovered, err := x.b.recoverAll(x.config, x.now, cand, lifetime, captured)
+	switch {
+	case receiptLimit(err):
+		return nil, err
+	case err != nil:
+		return nil, refusal(rbrecord.ReleaseStale)
+	}
+	receipts = append(receipts, recovered...)
 	attempts := make([]json.RawMessage, 0, len(captured))
 	for _, ob := range captured {
-		a, _, err := cand.Attempt(ob.AttemptID)
-		if err != nil || a == nil || a.Rev != ob.Rev || a.Phase != ob.Phase {
-			return nil, refusal(rbrecord.ReleaseStale)
-		}
-		recovered, err := r.attempt(a)
-		var refused refusal
-		switch {
-		case errors.As(err, &refused) && rbrecord.Code(refused) == rbrecord.ReceiptLimit:
-			return nil, err
-		case err != nil:
-			return nil, refusal(rbrecord.ReleaseStale)
-		}
-		receipts = append(receipts, recovered...)
 		wire, err := canonical(ob)
 		if err != nil {
 			return nil, refusal(rbrecord.ReleaseStale)

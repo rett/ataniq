@@ -1,16 +1,4 @@
 # Remove a case when its complete vector first passes.
-23r-restart-after-cap-refusal
-24g-stale-deferred-operations
-25-restart-after-admission
-26-restart-after-send
-27-restart-after-accept
-28-restart-after-fetch
-36b-partial-delivery-crash
-37b-refetch-crash
-59k-startup-clock-rollback
-69d-policy-exit-recovery
-69p-exit-behind-floor
-69q-admission-after-store-crash
 q01-duplicate-is-idempotent
 q02-fork
 q03-missed-reply-filled

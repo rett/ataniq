@@ -225,11 +225,13 @@ func (b *Broker) Crash() {
 //     fenced is recomputed, and the answer is recovered STORE_STALE;
 //  4. otherwise it runs the per-envelope checks and recovery, which also
 //     rewrite the copies and fenced (startupChecks, startup.go);
-//  5. it writes the witness and then the store.
+//  5. it writes the witness and then the store, in the three steps of a
+//     write when recovery appended receipts (commitStartup,
+//     recover_attempt.go).
 //
-// It answers recovered, with code QUARANTINED when an envelope is left
-// fenced or frozen. A startup that cannot finish writes nothing beyond the
-// generation and serves nothing.
+// It answers recovered, with the recovery receipts it appended, and with
+// code QUARANTINED when an envelope is left fenced or frozen. A startup that
+// cannot finish writes nothing beyond the generation and serves nothing.
 func (b *Broker) Restart() Answer {
 	b.ops.Lock()
 	defer b.ops.Unlock()
@@ -256,22 +258,23 @@ func (b *Broker) Restart() Answer {
 		return Refuse(rbrecord.ClockRollback)
 	}
 	agrees := PolicyAgrees(v.Store, v.Witness)
-	frozen := false
+	var r startupResult
 	if agrees {
-		if frozen, err = b.startupChecks(v.Store, v.Witness); err != nil {
+		if r, err = b.startupChecks(v.Store, v.Witness, now); err != nil {
 			return unbuilt(err)
 		}
 	} else {
 		RewriteCopies(v.Store, v.Witness)
 	}
-	if err := b.saveDomains(v.Store, v.Witness); err != nil {
+	if err := b.commitStartup(v.Store, v.Witness, now, r); err != nil {
 		return failed(err)
 	}
 	a := answer("recovered")
+	a.Receipts = append(a.Receipts, r.receipts...)
 	switch {
 	case !agrees:
 		a.Code = ptrTo(rbrecord.StoreStale)
-	case frozen:
+	case r.frozen:
 		a.Code = ptrTo(rbrecord.Quarantined)
 	}
 	b.state.Lock()
@@ -323,20 +326,23 @@ func (b *Broker) beginPolicy() (end func(), refused *Answer) {
 
 // resume finishes a policy step that restored agreement (section 1). When a
 // startup deferred its per-envelope checks and recovery, they run now, in the
-// same operation and after its clock check, and their decisions are written;
-// ok is answered once they complete. A broker that cannot finish them
-// serves nothing, as a startup that cannot. The caller holds the operation
-// lock alone (beginPolicy).
+// same operation and after its clock check, at the step's clock, and their
+// decisions are written (commitStartup); ok is answered once they complete,
+// carrying the recovery receipts they appended (vectors 69d, 69p). A broker
+// that cannot finish them serves nothing, as a startup that cannot. The
+// caller holds the operation lock alone (beginPolicy).
 func (b *Broker) resume(ok Answer) Answer {
 	if !b.Deferred() {
 		return ok
 	}
 	b.domains.Lock()
 	defer b.domains.Unlock()
+	now := b.now()
 	v, err := b.load()
+	var r startupResult
 	if err == nil {
-		if _, err = b.startupChecks(v.Store, v.Witness); err == nil {
-			err = b.saveDomains(v.Store, v.Witness)
+		if r, err = b.startupChecks(v.Store, v.Witness, now); err == nil {
+			err = b.commitStartup(v.Store, v.Witness, now, r)
 		}
 	}
 	b.state.Lock()
@@ -346,6 +352,7 @@ func (b *Broker) resume(ok Answer) Answer {
 		b.down = true
 		return unbuilt(err)
 	}
+	ok.Receipts = append(ok.Receipts, r.receipts...)
 	return ok
 }
 
