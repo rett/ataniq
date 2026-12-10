@@ -44,6 +44,9 @@ const (
 	plantedURL  = "https://planted.example/v1/result?sig=Zq81"
 	plantedPoll = "http://10.9.8.7:8080/poll/a1b2c3"
 	plantedHost = "api.planted.example"
+	// plantedJobID is the plain job id of a planted lookup: the one provider
+	// value a lookup shows.
+	plantedJobID = "job-77f1"
 )
 
 // leakMarks are the text whose presence in any output is a leak.
@@ -258,7 +261,7 @@ func plantedReceipt(t *testing.T, sequence int64, v string) json.RawMessage {
 
 // plantedAnswer is an answer of kind whose every string is v: its code,
 // state and handle, the acknowledgement, the receipts, the history, the
-// output and the lookup.
+// output and the lookup, whose job id alone is the plain plantedJobID.
 func plantedAnswer(t *testing.T, kind, v string) rbstate.Answer {
 	code := rbrecord.Code(v)
 	a := answerOf(kind)
@@ -271,7 +274,7 @@ func plantedAnswer(t *testing.T, kind, v string) rbstate.Answer {
 	a.History = []json.RawMessage{plantedReceipt(t, 1, v), plantedReceipt(t, 2, v)}
 	a.Returned = []int64{1, 2}
 	a.Output = json.RawMessage(v)
-	a.Lookup = mustJSON(t, map[string]any{"envelope_sha256": v, "attempt_id": v, "job_ref": v, "job_id": v,
+	a.Lookup = mustJSON(t, map[string]any{"envelope_sha256": v, "attempt_id": v, "job_ref": v, "job_id": plantedJobID,
 		"recorded": true, "vendor": v, "key_label": v,
 		"terms":          map[string]any{"url": v, "plan_tier": v, "source": v, "declared_on": v},
 		"audit_sequence": 4})
@@ -313,6 +316,9 @@ func TestNoURLNoCredential(t *testing.T) {
 				code, out, errs := c.run(nil, cmd.args...)
 				what := fmt.Sprintf("%s answered %q with %q", cmd.args[0], kind, v)
 				noLeak(t, what, out, errs)
+				if cmd.args[0] == "lookup" && kind == "lookup" && !strings.Contains(out, "job id: "+plantedJobID+"\n") {
+					t.Errorf("%s: the job id is not shown:\n%s", what, out)
+				}
 				if !slices.Contains(cmd.success, kind) && code != 1 {
 					t.Errorf("%s: exit %d, want 1", what, code)
 				}
@@ -492,8 +498,9 @@ func TestRecordCommands(t *testing.T) {
 	}
 }
 
-// A lookup shows the vendor, the key label, the terms without their URL, the
-// audit sequence and whether a job id is recorded, never the job id.
+// A lookup shows the plain provider job id, the vendor, the key label, the
+// terms without their URL and the audit sequence, and nothing else of the
+// answer: not the job reference, the envelope digest or the terms URL.
 func TestLookupShows(t *testing.T) {
 	c := newCLI(t)
 	a := answerOf("lookup")
@@ -505,13 +512,13 @@ func TestLookupShows(t *testing.T) {
 	c.answer(a)
 	record := c.file("lookup.json", []byte(`{"format":"render-job-lookup/1"}`))
 	code, out, errs := c.run(nil, "lookup", record)
-	want := "answer: lookup\nenvelope state: open\nattempt: a-1\njob id: recorded (not shown)\nvendor: Image Vendor\n" +
+	want := "answer: lookup\nenvelope state: open\nattempt: a-1\njob id: job-77f1\nvendor: Image Vendor\n" +
 		"key label: image-prepaid\nterms: plan tier prepaid-credits, owner-declared on 2026-01-02\naudit sequence: 7\n"
 	if code != 0 || out != want || errs != "" {
 		t.Fatalf("exit %d:\n%s%s", code, out, errs)
 	}
-	if strings.Contains(out, "job-77f1") || strings.Contains(out, "terms.example") {
-		t.Fatal("a job id or a URL was printed")
+	if strings.Contains(out, "terms.example") || strings.Contains(out, "sha256:") {
+		t.Fatal("a URL, a job reference or a digest was printed")
 	}
 	if ops, _ := c.broker.got(); !slices.Equal(ops, []string{"JobLookup"}) {
 		t.Fatalf("the broker ran %v", ops)
@@ -521,6 +528,61 @@ func TestLookupShows(t *testing.T) {
 	c.answer(a)
 	if code, out, errs := c.run(nil, "lookup", record); code != 1 || strings.Contains(out, "vendor") || !strings.Contains(errs, "not of its form") {
 		t.Fatalf("a bad lookup: exit %d, %q %q", code, out, errs)
+	}
+}
+
+// The job id a lookup prints is the plain one: a UUID, a hex string or an id
+// with marks is shown as it is, whatever a credential-shaped text would be
+// elsewhere; one that is not plain (a URL, a space or control byte, a byte
+// outside ASCII, too long) is withheld, and no job id is "none recorded". The
+// planted keys and URLs of the other members never reach the output.
+func TestLookupJobID(t *testing.T) {
+	c := newCLI(t)
+	record := c.file("lookup.json", []byte(`{"format":"render-job-lookup/1"}`))
+	lookupOf := func(recorded bool, jobID any) {
+		a := answerOf("lookup")
+		a.EnvelopeState = ptr("open")
+		a.Lookup = mustJSON(t, map[string]any{"envelope_sha256": plantedHex, "attempt_id": "a-1", "job_ref": plantedKey,
+			"job_id": jobID, "recorded": recorded, "vendor": "Image Vendor", "key_label": "image-prepaid",
+			"terms":          map[string]any{"url": plantedURL, "plan_tier": "prepaid-credits", "source": "owner-declared", "declared_on": "2026-01-02"},
+			"audit_sequence": 7})
+		c.answer(a)
+	}
+	for _, tc := range []struct {
+		name     string
+		recorded bool
+		id       any
+		want     string
+	}{
+		{"a uuid", true, plantedUUID, plantedUUID},
+		{"a hex string", true, plantedHex, plantedHex},
+		{"an id with marks", true, "img_01.J-8/x=+", "img_01.J-8/x=+"},
+		{"the longest", true, strings.Repeat("a", 256), strings.Repeat("a", 256)},
+		{"none recorded", false, nil, "none recorded"},
+		{"recorded with no id", true, nil, withheld},
+		{"a url", true, plantedURL, withheld},
+		{"a url in the middle", true, "job-" + plantedPoll, withheld},
+		{"too long", true, strings.Repeat("a", 257), withheld},
+		{"empty", true, "", withheld},
+		{"a space", true, "job 1", withheld},
+		{"a newline", true, "job-1\nanswer: ok", withheld},
+		{"an escape", true, "job-1\x1b[2J", withheld},
+		{"a byte outside ASCII", true, "job-\u00fc", withheld},
+	} {
+		lookupOf(tc.recorded, tc.id)
+		code, out, errs := c.run(nil, "lookup", record)
+		wantLine := "job id: " + tc.want + "\n"
+		if code != 0 || errs != "" || !strings.Contains(out, "attempt: a-1\n"+wantLine+"vendor: Image Vendor\n") {
+			t.Errorf("%s: exit %d, want %q:\n%s%s", tc.name, code, wantLine, out, errs)
+		}
+		if tc.want != plantedUUID && tc.want != plantedHex {
+			noLeak(t, tc.name, out, errs)
+		}
+		for _, hidden := range []string{plantedKey, plantedURL, "planted.example"} {
+			if strings.Contains(out, hidden) {
+				t.Errorf("%s: %q reached the output:\n%s", tc.name, hidden, out)
+			}
+		}
 	}
 }
 

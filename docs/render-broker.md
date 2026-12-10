@@ -283,7 +283,7 @@ connect.
 | `ataniq-render register FILE` | Operator | Sends a signed `render-envelope/1`. |
 | `ataniq-render reconcile FILE` | Operator | Sends a signed `render-reconcile/1`. |
 | `ataniq-render release FILE` | Operator | Sends a signed `render-release/1`. |
-| `ataniq-render lookup FILE` | Operator | Sends a signed `render-job-lookup/1` and prints the vendor, the key label, the owner-declared terms without their URL, the audit sequence, and whether a job id is recorded. |
+| `ataniq-render lookup FILE` | Operator | Sends a signed `render-job-lookup/1` and prints the plain provider job id (or `none recorded`), the vendor, the key label, the owner-declared terms without their URL and the audit sequence. |
 | `ataniq-render receipts PROJECT ROLE REQUEST...` | Gate | Reads an envelope's receipts, one page per request file, and prints one line per receipt. |
 
 **Record files.** A command sends the file's bytes unchanged: the broker alone
@@ -294,12 +294,20 @@ the commands sign nothing.
 **What they print.** A command prints the answer's kind and code, the envelope
 state, the registration an acknowledgement names (envelope id and ledger
 head), and one line per receipt: its sequence, kind, attempt, status, code,
-envelope state and cumulative meter. It never prints a record, a URL, a job id
-or a key. Each value is checked against its form first, and free text (a
-vendor, a plan tier) is shown only when it holds no address and nothing shaped
-like a credential; anything else prints as `[withheld]`. The broker answers no
-URL and no credential by the specification, and the commands do not rely on
-that alone.
+envelope state and cumulative meter. It never prints a record, a URL or a key.
+Each value is checked against its form first, and free text (a vendor, a plan
+tier) is shown only when it holds no address and nothing shaped like a
+credential; anything else prints as `[withheld]`. The broker answers no URL and
+no credential by the specification, and the commands do not rely on that
+alone.
+
+**The job id.** `lookup` is the one command that prints a provider value: the
+plain provider job id, which the owner decided it shows (the specification
+shows it through the owner lookup alone). The id is printed as it is when it is
+1 to 256 bytes of visible ASCII and holds no `://`, so that a provider cannot
+make the terminal act or put a URL in front of the owner; any other id prints
+as `[withheld]`. A lookup of an attempt with no job id prints `none recorded`.
+The job reference, the envelope digest and the terms' URL are never printed.
 
 **Exit status.** A command exits 0 when the broker did what was asked: an `ack`
 for `register`, a `receipt` or a stored one for `reconcile` and `release`, `ok`

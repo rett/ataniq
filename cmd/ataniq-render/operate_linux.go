@@ -28,8 +28,10 @@ import (
 // form first: a code is a code, a state one of its values, a label an
 // identifier, and free text (a vendor, a plan tier) is shown only when it
 // holds no address and nothing shaped like a credential (shown). No command
-// prints a record, a URL, a job id or a key: the broker answers none of the
-// last three by the specification, and the commands do not trust that alone.
+// prints a record, a URL or a key: the broker answers none of the three by the
+// specification, and the commands do not trust that alone. The one other
+// provider value is the plain job id, which only lookup prints (the owner's
+// decision), through client.ShownJobID.
 
 // operatorCommands are the first words of the commands entry hands to
 // operate; every other word goes to run.
@@ -316,9 +318,11 @@ func receiptLine(raw []byte) string {
 	return "receipt " + memberInt(obj, "sequence") + ": " + strings.Join(parts, ", ")
 }
 
-// lookup sends a job lookup record and prints the vendor, the key label, the
-// owner-declared terms without their URL and the audit sequence, and whether
-// a job id is recorded. It never prints the job id.
+// lookup sends a job lookup record and prints the plain provider job id, the
+// vendor, the key label, the owner-declared terms without their URL and the
+// audit sequence. A job id that is not plain (client.ShownJobID) is withheld;
+// the job reference, the envelope digest and every other field are never
+// printed.
 func lookup(ctx context.Context, path string, w io.Writer, c *client.Client, logf func(string, ...any)) int {
 	record, err := client.ReadRecordFile(path)
 	if err != nil {
@@ -338,12 +342,15 @@ func lookup(ctx context.Context, path string, w io.Writer, c *client.Client, log
 		return report(w, a, err, logf)
 	}
 	printAnswer(w, a)
-	recorded := "none recorded"
+	jobID := "none recorded"
 	if j.Recorded {
-		recorded = "recorded (not shown)"
+		jobID = withheld
+		if j.JobID != nil {
+			jobID = orWithheld(client.ShownJobID(*j.JobID))
+		}
 	}
 	fmt.Fprintln(w, "attempt: "+identifier(j.AttemptID))
-	fmt.Fprintln(w, "job id: "+recorded)
+	fmt.Fprintln(w, "job id: "+jobID)
 	fmt.Fprintln(w, "vendor: "+shown(j.Vendor))
 	fmt.Fprintln(w, "key label: "+identifier(j.KeyLabel))
 	declared := withheld
