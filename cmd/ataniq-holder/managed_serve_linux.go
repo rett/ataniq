@@ -326,6 +326,9 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 		LaunchFolder: launchDir, HookFolder: l.hookPath, Host: host, Link: link, Status: status,
 		Unit:    assert.ManagedUnit{OwnCgroup: l.unit.cgroup, HolderUnit: rec.HolderUnit, Slice: l.unit.slice},
 		Release: rel,
+		// The render broker's gate folder of this build's layout: an inputs
+		// file that names sources.render_gate_dir must name exactly it.
+		RenderGateDir: l.lay.RenderSocketDir,
 	})
 	if err != nil {
 		reason := holderwire.StartNoRelease
