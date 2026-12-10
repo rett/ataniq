@@ -97,6 +97,13 @@ and every group below it), and the project and role its requests must carry.
 A duplicate, unknown or missing member refuses the whole file. An empty list
 admits no one. The broker reads it once, at its start.
 
+A managed lead's workload unit has a new name at every launch, so an entry for
+a lead names its workload account and its instance slice with `below` true, not
+one unit. The recipe is in
+[INSTALL.md](../deploy/ai-host/svc-users/INSTALL.md#the-render-brokers-units)
+and, for the dev files, in
+[the dev kit's README](../qualification/devlaunch/README.md#the-gate-peers-entry-of-a-lead).
+
 ## Sockets
 
 | Socket | Path | Who connects | Serves |

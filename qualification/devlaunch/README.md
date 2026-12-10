@@ -745,7 +745,8 @@ opts the lead in to the render broker's gate (a read-only bind of the folder
 at `/ataniq/render`, and the render gate group for its workload at each start;
 see [the render broker guide](../../docs/render-broker.md)). The folder is a
 constant of the dev layout, the same for every project on the host, and the
-gate peers file, not the inputs, decides which lead the broker admits. The
+gate peers file, not the inputs, decides which lead the broker admits (see
+[the gate peers entry of a lead](#the-gate-peers-entry-of-a-lead)). The
 version 3 inputs file pins the lead's skills and instructions and carries root's words for the start card
 (owner ruling O-pk4): the provider `standin` with the stand-in's hash as its
 build, the permission mode `none`, the class `stand-in`, the three launch rules
@@ -878,6 +879,35 @@ empty). `OUT` holds no secret but a copy of the stand-in, and it stays out of
 the repository: the kit refuses an `OUT` that lies in its checkout, that
 exists, or whose parent is not an existing folder. The inputs and their
 sources are public on the host (N7 4.1).
+
+### The gate peers entry of a lead
+
+The render broker admits a lead only through the gate peers file, which the kit
+does not render: `/etc/ataniq-devlaunch/render-gate-peers` (`RENDER_GATE_PEERS`
+of the dev names file), a plain file of root's, mode 0644, that the lead writes
+by hand as root on the scratch machine only, logged, with the dev names. The
+format and the rules of the file are in
+[INSTALL.md](../../deploy/ai-host/svc-users/INSTALL.md#the-render-brokers-units).
+
+A managed workload's unit is derived anew for each launch
+(`ataniq-m2-`, 32 hex digits and `-workload.service`), so an entry that names
+one launch's unit exactly admits that launch only and refuses the next start.
+Write one entry per lead that names the lead's workload account and its
+instance slice, with `below` true:
+
+```json
+{"user": "ataniq-dev-wNN", "cgroup": "/ataniq.slice/ataniq-dev.slice/ataniq-dev-INST16.slice", "below": true, "project": "PROJECT", "role": "ROLE"}
+```
+
+`ataniq-dev-wNN` is the workload account of the project (`NN` is the project's
+number of the projects file), `INST16` the instance of the configuration kit,
+and `PROJECT` and `ROLE` the project and the role of the lead's requests. The
+holder's account runs in the same slice and is not the entry's `user`. Check the
+path once against a started lead: the line `0::PATH` of its workload's
+`/proc/PID/cgroup` is this path and the launch's unit. The broker reads the
+file once, at its start, so restart the dev render broker after a change. The
+entry admits nothing until the lead's inputs file names
+`sources.render_gate_dir`, which this kit adds to every inputs file it renders.
 
 ### The steps
 

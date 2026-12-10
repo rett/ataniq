@@ -293,7 +293,8 @@ with the release names) names the peers the broker's gate socket admits: for
 each, the account it runs as, the control group of its unit (exactly, or with
 `"below": true` that group and every group below it), and the project and role
 its requests must carry. It is root's configuration, and the kit never makes or
-writes it: write it yourself, by hand as root, before the broker first starts.
+writes it: write it yourself, by hand as root, before the broker first starts
+(with the dev names, the lead writes it on the scratch machine).
 It must be a regular file of root's with one link, not a link, with no group or
 other write bit and no setuid, setgid or sticky bit (mode 0644: the broker's
 account reads it), in a folder of root's that group and others cannot write. It
@@ -312,6 +313,40 @@ Every member of a peer is required; a duplicate, unknown or missing member
 refuses the whole file. An empty `peers` list is allowed: the gate then admits
 no one. The broker reads the file once, at its start, and refuses to start
 when it is missing or refused; after a change, restart the broker.
+
+**The entry of a managed lead.** The example names one fixed unit, which fits
+a gate that runs as a service. A managed workload's unit has no fixed name: the
+launcher derives a new one for each launch (`ataniq-m2-`, 32 hex digits and
+`-workload.service`), so an entry that names one launch's unit exactly admits
+that launch only and refuses the next start. Name the lead's workload account
+and its instance slice, with `below` true:
+
+```json
+{"user": "ataniq-wNN", "cgroup": "/ataniq.slice/ataniq-INST16.slice", "below": true, "project": "PROJECT", "role": "ROLE"}
+```
+
+- `user` is the workload account of the lead, `WORKLOAD_PREFIX` and the
+  project's two-digit number (`ataniq-w01`). It is not the holder's account,
+  which runs in the same slice. The account is what separates the leads that
+  share the slice, so each lead has its own entry.
+- `cgroup` is the control group of the instance slice, the slice that phase
+  instance prints (`INST_SLICE`, `SLICE_PREFIX`, `INST16` and `.slice`). systemd
+  puts a slice named with dashes below the slice of the name before its last
+  dash, so with the release names the path is
+  `/ataniq.slice/ataniq-INST16.slice`. With the dev names (`SLICE_PREFIX`
+  `ataniq-dev-`, `user` `ataniq-dev-wNN`) it is
+  `/ataniq.slice/ataniq-dev.slice/ataniq-dev-INST16.slice`. Check it once
+  against a started lead: the workload's `/proc/PID/cgroup` line starts with
+  `0::`, then this path and the launch's unit.
+- `below` is true. The gate then admits a process of that account whose leader
+  and every thread are in that group or below it, which is what `internal/peeradmit`
+  accepts for any launch's unit; a thread in any other group refuses the
+  process.
+- `project` and `role` are the lead's, as its requests carry them.
+
+The entry admits nothing until the lead's managed inputs file names
+`sources.render_gate_dir`, which binds the gate folder and adds the gate group
+to that start.
 
 ## Upgrades are not this kit's
 

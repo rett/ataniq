@@ -160,3 +160,60 @@ func TestWalkCredentialsUnreadable(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// The gate peers entry of a managed lead names the workload's account and the
+// instance's slice with below true, because the workload's unit name is made
+// anew for each launch. The walk of such an entry admits the workload of any
+// launch under the slice and refuses what is not the lead's: another
+// account, another slice, and a thread outside the slice. An entry that names
+// one launch's unit exactly admits that launch alone.
+func TestWalkManagedWorkloadUnderItsSlice(t *testing.T) {
+	const (
+		workloadUID = 4301
+		slice       = "/sample.slice/sample-0123456789abcdef.slice"
+		firstUnit   = slice + "/sample-m2-00112233445566778899aabbccddeeff-workload.service"
+		secondUnit  = slice + "/sample-m2-ffeeddccbbaa99887766554433221100-workload.service"
+	)
+	below := Rule{UID: workloadUID, Ref: slice}
+	for _, tc := range []struct {
+		name  string
+		rule  Rule
+		uid   uint32
+		group string
+		set   func(*Fake)
+		admit bool
+	}{
+		{name: "the first launch", rule: below, uid: workloadUID, group: firstUnit, admit: true},
+		{name: "a later launch, another unit name", rule: below, uid: workloadUID, group: secondUnit, admit: true},
+		{name: "a group the unit made below itself", rule: below, uid: workloadUID, group: secondUnit + "/sandbox", admit: true},
+		{name: "a thread in another unit of the same slice", rule: below, uid: workloadUID, group: firstUnit,
+			set: func(f *Fake) { f.TaskGroups = map[string]string{"301": secondUnit} }, admit: true},
+		{name: "the holder's account in the same slice", rule: below, uid: workloadUID + 1, group: slice + "/sample-m2-00112233445566778899aabbccddeeff-holder.service"},
+		{name: "another instance's slice", rule: below, uid: workloadUID,
+			group: "/sample.slice/sample-fedcba9876543210.slice/sample-m2-00112233445566778899aabbccddeeff-workload.service"},
+		{name: "a slice whose name only starts like it", rule: below, uid: workloadUID,
+			group: slice + "x/sample-m2-00112233445566778899aabbccddeeff-workload.service"},
+		{name: "the parent slice", rule: below, uid: workloadUID, group: "/sample.slice"},
+		{name: "a thread outside the slice", rule: below, uid: workloadUID, group: firstUnit,
+			set: func(f *Fake) { f.TaskGroups = map[string]string{"302": "/system.slice/other.service"} }},
+		{name: "an exact entry admits the launch it names", rule: Rule{UID: workloadUID, Ref: firstUnit, Exact: true}, uid: workloadUID, group: firstUnit, admit: true},
+		{name: "an exact entry refuses the next launch", rule: Rule{UID: workloadUID, Ref: firstUnit, Exact: true}, uid: workloadUID, group: secondUnit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := NewFake(tc.uid, testPID, 3, tc.group)
+			if tc.set != nil {
+				tc.set(f)
+			}
+			err := Walk(nil, f, tc.rule)
+			switch {
+			case tc.admit && err != nil:
+				t.Fatalf("refused: %v", err)
+			case !tc.admit && !errors.Is(err, ErrRefused):
+				t.Fatalf("got %v, want a refusal", err)
+			}
+			if n := f.Open(); n != 0 {
+				t.Fatalf("%d pidfds left open", n)
+			}
+		})
+	}
+}
