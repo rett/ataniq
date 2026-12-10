@@ -97,13 +97,14 @@ func TestLayout(t *testing.T) {
 			DeskState:          "/var/lib/ataniq-desk",
 			WitnessGuard:       "/var/lib/authority-host",
 
-			RenderStateDir:         "/var/lib/ataniq-render",
-			RenderSocketDir:        "/run/ataniq-render",
-			RenderWitnessStateDir:  "/var/lib/ataniq-render-witness",
-			RenderWitnessSocketDir: "/run/ataniq-render-witness",
-			RenderSignersPath:      "/etc/ataniq/render-signers",
-			RenderPacksDir:         "/etc/ataniq/render-packs",
-			RenderGatePeersPath:    "/etc/ataniq/render-gate-peers",
+			RenderStateDir:          "/var/lib/ataniq-render",
+			RenderSocketDir:         "/run/ataniq-render",
+			RenderOperatorSocketDir: "/run/ataniq-render-operator",
+			RenderWitnessStateDir:   "/var/lib/ataniq-render-witness",
+			RenderWitnessSocketDir:  "/run/ataniq-render-witness",
+			RenderSignersPath:       "/etc/ataniq/render-signers",
+			RenderPacksDir:          "/etc/ataniq/render-packs",
+			RenderGatePeersPath:     "/etc/ataniq/render-gate-peers",
 
 			SandboxInputs: "/etc/ataniq/sandbox-inputs",
 			AgentsDir:     "/usr/lib/ataniq-agents",
@@ -141,10 +142,11 @@ func TestLayout(t *testing.T) {
 			LauncherUnit:       "ataniq-launcher.service",
 			LauncherSocket:     "ataniq-launcher.socket",
 
-			RenderUnit:              "ataniq-render.service",
-			RenderSocketUnit:        "ataniq-render.socket",
-			RenderWitnessUnit:       "ataniq-render-witness.service",
-			RenderWitnessSocketUnit: "ataniq-render-witness.socket",
+			RenderUnit:               "ataniq-render.service",
+			RenderSocketUnit:         "ataniq-render.socket",
+			RenderOperatorSocketUnit: "ataniq-render-operator.socket",
+			RenderWitnessUnit:        "ataniq-render-witness.service",
+			RenderWitnessSocketUnit:  "ataniq-render-witness.socket",
 		}
 		if got := Current(); got != want {
 			t.Errorf("Current() = %+v, want %+v", got, want)

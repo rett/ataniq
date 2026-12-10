@@ -53,13 +53,14 @@ var dev = Layout{
 	DeskState:          "/var/lib/ataniq-devlaunch-desk",
 	WitnessGuard:       "/var/lib/ataniq-devlaunch-witness",
 
-	RenderStateDir:         "/var/lib/ataniq-devlaunch-render",
-	RenderSocketDir:        "/run/ataniq-devlaunch-render",
-	RenderWitnessStateDir:  "/var/lib/ataniq-devlaunch-render-witness",
-	RenderWitnessSocketDir: "/run/ataniq-devlaunch-render-witness",
-	RenderSignersPath:      "/etc/ataniq-devlaunch/render-signers",
-	RenderPacksDir:         "/etc/ataniq-devlaunch/render-packs",
-	RenderGatePeersPath:    "/etc/ataniq-devlaunch/render-gate-peers",
+	RenderStateDir:          "/var/lib/ataniq-devlaunch-render",
+	RenderSocketDir:         "/run/ataniq-devlaunch-render",
+	RenderOperatorSocketDir: "/run/ataniq-devlaunch-render-operator",
+	RenderWitnessStateDir:   "/var/lib/ataniq-devlaunch-render-witness",
+	RenderWitnessSocketDir:  "/run/ataniq-devlaunch-render-witness",
+	RenderSignersPath:       "/etc/ataniq-devlaunch/render-signers",
+	RenderPacksDir:          "/etc/ataniq-devlaunch/render-packs",
+	RenderGatePeersPath:     "/etc/ataniq-devlaunch/render-gate-peers",
 
 	SandboxInputs: "/etc/ataniq-devlaunch/sandbox-inputs",
 	AgentsDir:     "/usr/lib/ataniq-devlaunch-agents",
@@ -103,10 +104,11 @@ var dev = Layout{
 	LauncherUnit:   "ataniq-dev-launcher.service",
 	LauncherSocket: "ataniq-dev-launcher.socket",
 
-	RenderUnit:              "ataniq-dev-render.service",
-	RenderSocketUnit:        "ataniq-dev-render.socket",
-	RenderWitnessUnit:       "ataniq-dev-render-witness.service",
-	RenderWitnessSocketUnit: "ataniq-dev-render-witness.socket",
+	RenderUnit:               "ataniq-dev-render.service",
+	RenderSocketUnit:         "ataniq-dev-render.socket",
+	RenderOperatorSocketUnit: "ataniq-dev-render-operator.socket",
+	RenderWitnessUnit:        "ataniq-dev-render-witness.service",
+	RenderWitnessSocketUnit:  "ataniq-dev-render-witness.socket",
 }
 
 // Current returns the build's table: the dev values.
