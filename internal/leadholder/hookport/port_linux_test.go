@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -24,6 +23,7 @@ import (
 	"ataniq/internal/agentsession/sessiontest"
 	"ataniq/internal/pack"
 	"ataniq/internal/pack/packtest"
+	"ataniq/internal/peeradmit"
 	"golang.org/x/sys/unix"
 )
 
@@ -293,7 +293,7 @@ func TestVanishedTaskAdmission(t *testing.T) {
 	p.threads = []string{"123", "125", "124"}
 	p.cgroupErr = map[string]error{"125": unix.ENOENT}
 	p.workerGroup = "0::/other\n"
-	if err := admit(nil, p, "/unit"); !errors.Is(err, errPeer) {
+	if err := admit(nil, p, "/unit"); !errors.Is(err, peeradmit.ErrRefused) {
 		t.Fatalf("outside worker after vanished worker: %v", err)
 	}
 }
@@ -307,13 +307,13 @@ func TestAdmissionWalkBounds(t *testing.T) {
 		{"outside leader", func(p *fakePeers) { p.group = "0::/other\n" }, []string{"group/123"}},
 		{"above thread limit", func(p *fakePeers) { p.status = "Threads:\t4097\n" }, []string{"group/123", "status"}},
 		{"growth after status", func(p *fakePeers) {
-			p.threads = append(p.threads, make([]string, maxPeerThreads-1)...)
+			p.threads = append(p.threads, make([]string, peeradmit.MaxThreads-1)...)
 		}, []string{"group/123", "status", "threads"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := peers(t)
 			tc.setup(p)
-			if err := admit(nil, p, "/unit"); !errors.Is(err, errPeer) {
+			if err := admit(nil, p, "/unit"); !errors.Is(err, peeradmit.ErrRefused) {
 				t.Fatalf("expected refusal, got %v", err)
 			}
 			want := slices.Concat([]string{"cred", "open", "info", "stat"}, tc.reads, []string{"close"})
@@ -321,31 +321,6 @@ func TestAdmissionWalkBounds(t *testing.T) {
 				t.Fatalf("unexpected reads: %v, want %v", p.trace, want)
 			}
 		})
-	}
-}
-
-func TestStatusThreadCount(t *testing.T) {
-	for _, bad := range []string{"", "NotThreads: 1", "Threads:", "Threads: 0",
-		"Threads: -1", "Threads: 4097", "Threads: 1 extra", "Threads: 2\nThreads: 2"} {
-		if allowedThreadCount([]byte(bad)) {
-			t.Errorf("accepted %q", bad)
-		}
-	}
-	// A full supplementary group list precedes Threads in proc status.
-	record := "Groups:\t" + strings.Repeat("4294967294 ", 65536) + "\nThreads:\t4096\n"
-	name := filepath.Join(t.TempDir(), "status")
-	if err := os.WriteFile(name, []byte(record), 0600); err != nil {
-		t.Fatal(err)
-	}
-	b, err := readProc(name, statusLimit)
-	if err != nil || !allowedThreadCount(b) {
-		t.Fatalf("refused peer at thread limit with many groups: %v", err)
-	}
-	if err := os.Truncate(name, statusLimit+1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readProc(name, statusLimit); !errors.Is(err, errPeer) {
-		t.Fatalf("oversize status: %v", err)
 	}
 }
 

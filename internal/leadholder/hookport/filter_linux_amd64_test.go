@@ -189,7 +189,7 @@ func TestRealListenAndPeerCredentials(t *testing.T) {
 }
 
 func selfGroup() (string, error) {
-	b, err := readProc("/proc/self/cgroup", procLimit)
+	b, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {
 		return "", err
 	}
