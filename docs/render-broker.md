@@ -33,7 +33,7 @@ names, and never starts them.
 | Transport | `internal/renderbroker/transport` | The provider client: Varlink name resolution, exact-name pinning, refusal of local addresses. |
 | Packs | `internal/renderbroker/packfs` | The root-owned packs folder, read by a no-follow walk. |
 | Credentials | `internal/renderbroker/credstore` | The provider keys the owner entered. |
-| Service | `cmd/ataniq-render` | `ataniq-render serve`: assembles the parts and serves the sockets. |
+| Service | `cmd/ataniq-render` | `ataniq-render serve`: assembles the parts and serves the sockets. The same program holds root's operator commands and the receipts read ([below](#operator-commands)). |
 
 ## Accounts
 
@@ -221,8 +221,8 @@ keeps these rules:
 A provider key enters the broker only from root, through the operator socket,
 as an `enter_key` request with two members, `label` (the credential's label, an
 identifier of section 2.5 of the specification) and `key` (1 to 4096 visible
-ASCII bytes). There is no command that sends one yet, and the install kit never
-writes or asks for a key.
+ASCII bytes). Root sends one with `ataniq-render key enter LABEL`
+([below](#operator-commands)). The install kit never writes or asks for a key.
 
 The server answers the request itself and never hands it to the broker core.
 It answers `ok` once the credential store has kept the key (a file named by the
@@ -240,6 +240,71 @@ owner, mode 0600, one link, not a symbolic link, size and content), and a key
 file that fails refuses the start with its label and the reason
 (`refused: the credential store in DIR: the key under LABEL: ...`), never the
 key.
+
+## Operator commands
+
+The broker's program also holds the commands that talk to a running broker.
+Each opens one connection, checks that the hello comes from the broker's
+account (`ataniq-render`, or `ataniq-render-dev` for the dev build, which
+names its program `ataniq-render-devlaunch`), sends one request and prints
+the answer. All but `receipts` are root's: they use the operator socket or
+read the broker's state folder, and refuse any other account before they
+connect.
+
+| Command | Socket | What it does |
+| --- | --- | --- |
+| `ataniq-render key enter LABEL` | Operator | Reads the provider key from standard input and sends it under `LABEL`. On a terminal it turns the echo off while it reads. It never takes the key from an argument. |
+| `ataniq-render key list` | None | Prints the labels of the keys on file, one per line, from the `credentials` folder of the state folder. It never opens a key file and never creates the folder. |
+| `ataniq-render operator FILE` | Operator | Sends an operator change. |
+| `ataniq-render register FILE` | Operator | Sends a signed `render-envelope/1`. |
+| `ataniq-render reconcile FILE` | Operator | Sends a signed `render-reconcile/1`. |
+| `ataniq-render release FILE` | Operator | Sends a signed `render-release/1`. |
+| `ataniq-render lookup FILE` | Operator | Sends a signed `render-job-lookup/1` and prints the vendor, the key label, the owner-declared terms without their URL, the audit sequence, and whether a job id is recorded. |
+| `ataniq-render receipts PROJECT ROLE REQUEST...` | Gate | Reads an envelope's receipts, one page per request file, and prints one line per receipt. |
+
+**Record files.** A command sends the file's bytes unchanged: the broker alone
+judges the record, white space included. The file must be a regular file, not
+a link, of at most 3 MiB less 4 KiB. The owner signs the record elsewhere;
+the commands sign nothing.
+
+**What they print.** A command prints the answer's kind and code, the envelope
+state, the registration an acknowledgement names (envelope id and ledger
+head), and one line per receipt: its sequence, kind, attempt, status, code,
+envelope state and cumulative meter. It never prints a record, a URL, a job id
+or a key. Each value is checked against its form first, and free text (a
+vendor, a plan tier) is shown only when it holds no address and nothing shaped
+like a credential; anything else prints as `[withheld]`. The broker answers no
+URL and no credential by the specification, and the commands do not rely on
+that alone.
+
+**Exit status.** A command exits 0 when the broker did what was asked: an `ack`
+for `register`, a `receipt` or a stored one for `reconcile` and `release`, `ok`
+for `operator` and `key enter`, a lookup and every page of the ledger. A
+refusal prints `refused: CODE` (or `refused by the socket: CODE` for the
+socket's own codes, such as `KEY_INVALID`) and exits 1. So does any other
+answer, such as a registration conflict's stop receipt, which is printed and
+followed by `not done:`. A wrong use prints the usage and exits 2. Local
+failures, such as an unreadable file or a socket that does not admit the
+account, go to standard error with exit 1.
+
+**Entering a key.** Type the key at the prompt, or pipe it:
+`ataniq-render key enter LABEL < FILE`. The command reads one line, at most
+4096 characters, and drops the newline. It checks the key's form before it
+sends anything, and clears its copy once sent. The key never reaches an
+argument, an output, an error or a log line. A label that is not an identifier
+is refused without being printed, since it may be a key typed in the wrong
+place. Restart the broker after the first key enters.
+
+**Receipts.** `render-receipts/1` is a gate request: the gate's key signs
+it, and only a gate peer reaches the gate socket, so `receipts` runs as a gate
+peer's account inside its unit, never as root. `PROJECT` and `ROLE` are the
+binding of that peer's entry in the gate peers file. Each `REQUEST` file holds
+one signed page request. The command sends the first file, and sends the
+next only when it asks from the sequence the broker said comes next and names
+the same envelope. When the ledger goes on past the last file, the command
+prints what it read, names the sequence to sign a request from, and exits 1.
+The pages must continue one another: a page whose sequences skip, repeat or
+lack their receipts stops the read.
 
 ## Starting and stopping
 
@@ -324,6 +389,9 @@ this is what they mean here.
   on the scratch machine, with the dev names). The owner alone writes the
   signers file, the gate peers file and the packs, installs the executables,
   enters a provider key and starts the units.
+- The operator commands are root's on the host of the broker they reach; no
+  agent runs them on a host. Their tests run against a fake broker on
+  temporary sockets and need no root.
 - Targeted checks: `./internal/renderbroker/... ./cmd/ataniq-render/...
   ./cmd/ataniq-render-witness/...` after the doctor check, `./tests/ -run
   NamespaceRegistry` for the namespace table, and the install, deploy and
