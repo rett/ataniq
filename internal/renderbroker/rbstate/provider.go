@@ -3,7 +3,6 @@ package rbstate
 import (
 	"encoding/base64"
 	"encoding/json"
-	"slices"
 	"time"
 
 	"ataniq/internal/renderbroker/rbjson"
@@ -15,7 +14,8 @@ import (
 // Transport: submit, then poll until the job is ready, then fetch each slot,
 // and the settlement of section 8. It runs once an attempt is admitted and
 // its send-time recheck passed, for an immediate launch and for Execute
-// alike, under the envelope's lock.
+// alike, under the envelope's lock. A deferred operation continues it: a
+// poll of a stored job or a pause inside T-ready (revision.go).
 //
 // Each request is built here from durable state alone: the submit goes to
 // the attempt's stored origin and the pack's submit path with exactly the
@@ -122,21 +122,6 @@ func (b *Broker) sendAttempt(s *StoreDoc, id string, e *Entry, before Summary, e
 	return o.run()
 }
 
-// zeroChargeQualified tells whether the qualification the admission
-// recorded for the attempt is stored and lists the zero-charge-outcomes
-// fact. A trial has none: a matching 4xx stays uncertain (vector r15b).
-func zeroChargeQualified(s *StoreDoc, a *Attempt) bool {
-	if a.Qualification == nil {
-		return false
-	}
-	stored, ok := s.Qualifications[*a.Qualification]
-	if !ok {
-		return false
-	}
-	q, _, err := ParseQualification(stored)
-	return err == nil && slices.Contains(q.Facts, "zero-charge-outcomes")
-}
-
 // run submits, polls and fetches, and settles.
 func (o *operation) run() Answer {
 	a, x := o.a, o.pack.Exchange
@@ -159,22 +144,10 @@ func (o *operation) run() Answer {
 	if answered, ok := o.record(); !ok {
 		return answered
 	}
-	pollURL := PollURL(a.Origin, x, acc.job)
-	if !pollingAddressMatches(acc.members, x, pollURL) {
+	if !pollingAddressMatches(acc.members, x, PollURL(a.Origin, x, acc.job)) {
 		return o.finish(uncertain(rbrecord.PollURLMismatch, out.HTTP))
 	}
-	for {
-		resp, err := o.send(Request{Op: "poll", Method: "GET", URL: pollURL, AuthHeader: &x.PollAuth,
-			MaxBytes: maxAnswerBytes})
-		out, p := JudgePoll(resp, err, acc.job, x)
-		if p == nil {
-			return o.finish(out)
-		}
-		a.HTTPStatus = out.HTTP
-		if p.ready {
-			return o.ready(p)
-		}
-	}
+	return o.poll(acc.job, a.Rev)
 }
 
 // ready records T-ready and goes on to the fetch and the settlement.
@@ -187,7 +160,7 @@ func (o *operation) ready(p *polled) Answer {
 		return answered
 	}
 	if s, ok := o.b.deps.Transport.(Suspender); ok && s.SuspendBeforeFetch() {
-		h := o.b.Issue(Deferred{Envelope: o.id, Attempt: a.AttemptID, Rev: a.Rev, Phase: a.Phase})
+		h := o.b.Issue(Deferred{Envelope: o.id, Attempt: a.AttemptID, Rev: a.Rev, Phase: a.Phase, Deadline: o.deadline})
 		answered := answer("polling")
 		answered.Handle = &h
 		answered.EnvelopeState = ptrTo(envelopeState(o.e))
@@ -261,9 +234,21 @@ func (o *operation) settle(findings []rbrecord.Code) Answer {
 // finish ends the operation on a submit or poll outcome: uncertain with the
 // reservation kept and the attempt's job, if any, kept for recovery; or
 // refused, a qualified zero-charge answer, with its units released and the
-// attempt discharged. The call stays consumed either way.
+// attempt discharged. The call stays consumed either way. An uncertain
+// outcome identical to the attempt's latest uncertain receipt appends
+// nothing (revision.go); a later uncertain receipt than the attempt's first
+// is a general receipt, which needs a free general slot.
 func (o *operation) finish(out outcome) Answer {
 	a, e := o.a, o.e
+	if answered, ok := o.identical(out); ok {
+		return answered
+	}
+	general := out.Status != "refused" && len(a.Receipts) > 0
+	if general {
+		if answered, done := o.room(); done {
+			return answered
+		}
+	}
 	if out.HTTP != nil {
 		a.HTTPStatus = out.HTTP
 	}
@@ -274,7 +259,9 @@ func (o *operation) finish(out outcome) Answer {
 		a.Reserved, a.Phase, a.SlotsLeft = 0, PhaseRefused, 0
 	} else {
 		a.Phase = PhaseUncertain
-		a.SlotsLeft--
+		if !general {
+			a.SlotsLeft--
+		}
 		r.Units.Reserved = rbrecord.Count(a.Reserved)
 	}
 	return o.conclude(r, out.Code)

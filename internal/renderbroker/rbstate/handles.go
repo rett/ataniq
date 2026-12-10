@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"time"
 
 	"ataniq/internal/renderbroker/rbrecord"
 )
@@ -14,11 +15,14 @@ import (
 // process's work (vector 24h); so is a handle this process never issued.
 
 // Deferred is the volatile record of a deferred operation: the attempt it
-// works on and the revision and phase it observed when it started.
+// works on and the revision and phase it observed when it started, and the
+// end of its wall clock. A zero Deadline starts a new wall clock when the
+// operation completes (revision.go).
 type Deferred struct {
 	Envelope, Attempt string
 	Rev               int64
 	Phase             Phase
+	Deadline          time.Time
 }
 
 type handles struct {

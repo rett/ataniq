@@ -716,10 +716,16 @@ func TestStateComplete(t *testing.T) {
 	b := New(m.deps())
 	register(t, b, "renv-a")
 	h := b.Issue(Deferred{Envelope: "renv-a", Attempt: "att-1", Rev: 0, Phase: PhaseAdmitted})
-	if a := b.Complete(h); code(a) != NotImplemented {
+	// A handle of a phase no operation continues completes nothing.
+	if a := b.Complete(h); code(a) != rbrecord.StaleOperation {
 		t.Fatalf("own handle: %+v", a)
 	}
+	// A handle completes once.
+	if a := b.Complete(h); code(a) != rbrecord.StaleOperation {
+		t.Fatalf("completed handle: %+v", a)
+	}
 	m.now = "2026-12-09T09:00:00Z"
+	h = b.Issue(Deferred{Envelope: "renv-a", Attempt: "att-1", Rev: 0, Phase: PhaseUncertain})
 	if a := b.Complete(h); code(a) != rbrecord.ClockRollback {
 		t.Fatalf("behind the floor: %+v", a)
 	}
