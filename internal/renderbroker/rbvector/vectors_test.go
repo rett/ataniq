@@ -147,8 +147,14 @@ func TestVectors(t *testing.T) {
 			var err error
 			if c.Side == "broker" {
 				err = RunBroker(c, newStateBroker)
+				// The answers matched byte for byte, so these are the
+				// receipts the broker returned, history reads included:
+				// each must pass qargi's verifier (formats.md section 12).
+				if err == nil {
+					_, err = qargiCompose(c.Events, c.Answers, qvBrokerKey(t))
+				}
 			} else {
-				err = RunQargi(c, func(string, Object) Object { return Object{"verdict": "unavailable"} })
+				err = RunQargi(c, qargiCheck)
 			}
 			_, listed := fail[name]
 			switch {
