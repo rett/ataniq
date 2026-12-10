@@ -234,6 +234,11 @@ prints as `[withheld]`, and the server clears the frame once it has answered.
 **A key takes effect after a restart.** The broker chooses its transport at its
 start: until a key is on file it sends no provider request, and logs
 `no provider key is on file`. Restart the broker after the first key enters.
+At each start the broker checks every key file as a send would read it (type,
+owner, mode 0600, one link, not a symbolic link, size and content), and a key
+file that fails refuses the start with its label and the reason
+(`refused: the credential store in DIR: the key under LABEL: ...`), never the
+key.
 
 ## Starting and stopping
 
@@ -249,6 +254,44 @@ did (it recovers, quarantines or fences an envelope that disagrees with the
 witness). On `SIGTERM` it
 stops accepting, lets the exchanges in flight run for a grace period, closes
 their connections, waits for every operation to end and closes its stores.
+
+## Dev launch builds
+
+The dev builds, `ataniq-render-devlaunch` and `ataniq-render-witness-devlaunch`,
+check their host before anything else, as every dev launch executable does.
+Each prints the dev mark line (`DEV LAUNCH MODE`, the build mark and the sunset
+date) to the journal at every invocation, and then refuses, with a
+`hostlayout: refused: CODE: MARKER: DETAIL` line, in this order:
+
+- a production marker on the host (`production-host`): the authority host's
+  folders, the production activation record, its signature or signers file, a
+  production launcher instance, a production executable or the roster anchor,
+  or its own executable under the production folder;
+- its own executable when it is not its own dev name in
+  `/usr/lib/ataniq-devlaunch` (`outside-dev-trust-root`);
+- for the broker only, a start at or after the dev sunset
+  (`devlaunch-sunset`). The witness keeps starting after it, so that a broker
+  started before the date keeps its records.
+
+A refused start opens no state, key, socket or switch. The release builds have
+none of these checks.
+
+**The stand-in switch.** A dev broker reads one more file at its start,
+`/etc/ataniq-devlaunch/render-standin`. Only a dev build reads it; the release
+build has no switch. Root writes it as a plain file it owns, with one link, not
+a symbolic link, not writable by group or others and with no setuid, setgid or
+sticky bit, holding `on` or `off` (one newline after it is allowed). An absent
+switch is `off`. Any other text or file refuses the start
+(`refused: the stand-in switch PATH: REASON`). When it is `on` the broker sends
+every provider request to the stand-in provider, which answers in the broker's
+own process: nothing leaves the machine and no key is used, whatever keys are
+on file. The journal then says so at the start:
+
+```
+ataniq-render: DEV LAUNCH: the stand-in switch /etc/ataniq-devlaunch/render-standin is on: the stand-in provider answers every provider request for the packs NAMES; nothing is sent and no key is used
+```
+
+The switch is read at the start only: restart the broker after changing it.
 
 ## The sandbox gate
 
