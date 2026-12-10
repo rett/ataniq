@@ -8,6 +8,10 @@
 // its parts, in this order, refusing to start at the first failure with the
 // reason on standard error (the journal):
 //
+//  0. a dev launch build first prints the dev mark line and refuses a host
+//     with a production marker, an executable that is not the dev render
+//     broker in the dev folder and a start past the dev sunset
+//     (devlaunch_linux.go); the release build has no such check;
 //  1. it refuses to run as root or as any account but RenderUser;
 //  2. it loads the instance key from RenderStateDir, creating it on the
 //     first start, and then prints the pin text once (hostkey); it loads the
@@ -206,9 +210,21 @@ type options struct {
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	code := run(ctx, os.Args[1:], os.Stderr, realHost{}, hostlayout.Current(), options{})
+	code := entry(ctx, "/", os.Args[1:], os.Stderr)
 	stop()
 	os.Exit(code)
+}
+
+// entry is what main runs: the start check of a dev launch build (devStart;
+// none in any other build), then the command on the real host and this
+// build's layout. main is its only caller, so every test that calls run runs
+// the command without the dev check. hostRoot is the root of the host's
+// files, "/" for main. A refused dev start answers 1.
+func entry(ctx context.Context, hostRoot string, args []string, stderr io.Writer) int {
+	if err := devStart(hostRoot, args, stderr); err != nil {
+		return 1
+	}
+	return run(ctx, args, stderr, realHost{}, hostlayout.Current(), options{})
 }
 
 // run serves until ctx ends. It answers 2 for a wrong use, 1 for a refusal

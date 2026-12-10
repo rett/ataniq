@@ -128,6 +128,7 @@ var devLaunchTaggedFiles = []string{
 	"cmd/ataniq-launcher/devlaunch_linux.go",
 	"cmd/ataniq-witness/devlaunch_linux.go",
 	"cmd/ataniq-render/devlaunch_linux.go",
+	"cmd/ataniq-render-witness/devlaunch_linux.go",
 }
 
 // devLaunchTags are the tags the rules of check 1 evaluate a constraint over,
@@ -936,12 +937,11 @@ func devLaunchCheckMark(fsys fs.FS, mark string) []string {
 }
 
 // devLaunchCommands are the commands built with the tag that have dev code
-// (design section 1.1, make devlaunch-build builds all five, the witness's
-// included): check (9) reads each folder. make devlaunch-build also builds the
-// render broker and the render witness (devLaunchBuildCommands), which have no
-// dev start: they are not on this list. The render broker's one dev file is
-// its stand-in switch (devlaunch_standin_test.go holds its closure).
-var devLaunchCommands = []string{"cmd/ataniqd", "cmd/ataniq-holder", "cmd/ataniq-home", "cmd/ataniq-launcher", "cmd/ataniq-witness"}
+// (design section 1.1; make devlaunch-build builds all seven, both witnesses
+// and the render broker included): check (9) reads each folder. The render broker's dev file also holds its stand-in switch
+// (devlaunch_standin_test.go holds its closure).
+var devLaunchCommands = []string{"cmd/ataniqd", "cmd/ataniq-holder", "cmd/ataniq-home", "cmd/ataniq-launcher", "cmd/ataniq-witness",
+	"cmd/ataniq-render", "cmd/ataniq-render-witness"}
 
 // devLaunchPendingEntry is a command whose dev build does not pass check (9)
 // yet, with the reason and the row that removes it from the list.
@@ -1744,8 +1744,8 @@ var devLaunchTestRecipe = []string{
 }
 
 // devLaunchBuildCommands are the commands the build target builds, in recipe
-// order, each into build/devlaunch/ with the suffix -devlaunch: the five of
-// devLaunchCommands, then the render broker and the render witness (hostlayout
+// order, each into build/devlaunch/ with the suffix -devlaunch: the seven of
+// devLaunchCommands, the render broker and the render witness last (hostlayout
 // dev RenderExe and RenderWitnessExe).
 var devLaunchBuildCommands = []string{"./cmd/ataniqd", "./cmd/ataniq-holder", "./cmd/ataniq-launcher", "./cmd/ataniq-home", "./cmd/ataniq-witness",
 	"./cmd/ataniq-render", "./cmd/ataniq-render-witness"}

@@ -613,7 +613,8 @@ func TestDevLayout(t *testing.T) {
 	})
 
 	t.Run("RunsOnlyFromDevTrustRoot", func(t *testing.T) {
-		for _, name := range []string{"ataniqd-devlaunch", "ataniq-home-devlaunch", "ataniq-launcher-devlaunch", "ataniq-holder-devlaunch", "ataniq-witness-devlaunch"} {
+		for _, name := range []string{"ataniqd-devlaunch", "ataniq-home-devlaunch", "ataniq-launcher-devlaunch", "ataniq-holder-devlaunch", "ataniq-witness-devlaunch",
+			"ataniq-render-devlaunch", "ataniq-render-witness-devlaunch"} {
 			if err := CheckSelf("/usr/lib/ataniq-devlaunch/"+name, "run"); err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
@@ -621,6 +622,10 @@ func TestDevLayout(t *testing.T) {
 		for _, exe := range []string{
 			"/usr/lib/ataniq-devlaunch/ataniqd",
 			"/usr/lib/ataniq-devlaunch/ataniq-probe",
+			"/usr/lib/ataniq-devlaunch/ataniq-render",
+			"/usr/lib/ataniq-devlaunch/ataniq-render-witness",
+			"/usr/lib/ataniq/ataniq-render-devlaunch",
+			"/tmp/x/ataniq-render-witness-devlaunch",
 			"/usr/lib/ataniq-devlaunch/sub/ataniqd-devlaunch",
 			"/usr/local/bin/ataniqd-devlaunch",
 			"/tmp/x/ataniqd-devlaunch",
