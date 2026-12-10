@@ -1208,6 +1208,49 @@ func TestKeyEnterEchoStillOn(t *testing.T) {
 	}
 }
 
+// Item 6 of the third review: key entry turned the echo back on by putting
+// back the whole of the settings it found, so a change another program made
+// to the terminal while the key was read was undone. It now reads the
+// settings as they are and turns back on only the echo bits it cleared.
+func TestKeyEnterRestoresOnlyTheEcho(t *testing.T) {
+	in, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { in.Close(); w.Close() })
+	if _, err := w.WriteString(plantedKey + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	// The terminal echoes, but not the kill character; while the key is
+	// read, another program turns on input translation and turns off
+	// canonical mode.
+	current := syscall.Termios{Lflag: syscall.ECHO | syscall.ECHOE | syscall.ICANON}
+	puts := 0
+	getTermios = func(int) (syscall.Termios, error) { return current, nil }
+	putTermios = func(_ int, t *syscall.Termios) error {
+		current = *t
+		if puts++; puts == 1 {
+			current.Iflag |= syscall.ICRNL
+			current.Lflag &^= syscall.ICANON
+		}
+		return nil
+	}
+	t.Cleanup(func() { getTermios, putTermios = termios, setTermios })
+	key, err := keyFrom(t.Context(), in, io.Discard, "sample")
+	if err != nil || string(key) != plantedKey {
+		t.Fatalf("keyFrom answered %d bytes and %v", len(key), err)
+	}
+	if puts != 2 {
+		t.Fatalf("the settings were set %d times, want twice", puts)
+	}
+	if want := uint32(syscall.ECHO | syscall.ECHOE); current.Lflag&(syscall.ECHO|syscall.ECHOE|syscall.ECHOK|syscall.ECHONL) != want {
+		t.Fatalf("the echo bits after the entry are %#o, want %#o, as before it", current.Lflag, want)
+	}
+	if current.Iflag&syscall.ICRNL == 0 || current.Lflag&syscall.ICANON != 0 {
+		t.Fatalf("the other program's change was undone: input modes %#o, local modes %#o", current.Iflag, current.Lflag)
+	}
+}
+
 // key list prints the labels on file, a folder of the broker's account
 // only, and refuses a folder that is not.
 func TestKeyList(t *testing.T) {

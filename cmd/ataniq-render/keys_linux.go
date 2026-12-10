@@ -78,9 +78,11 @@ func validKey(key []byte) bool {
 // applying it is put back as it was and nothing is read. A file whose
 // terminal settings cannot be read is read only when it is clearly not a
 // terminal (notTerminal); otherwise nothing is read, since the key would be
-// read with the echo on. A line ends at a newline (dropped, with
-// a carriage return before it) or at the end of the input; one longer than
-// the longest key is refused, without its bytes.
+// read with the echo on. When it turns the echo back on, it changes only
+// the echo bits it turned off, on the settings as they are then
+// (restoreEcho). A line ends at a newline (dropped, with a carriage return
+// before it) or at the end of the input; one longer than the longest key is
+// refused, without its bytes.
 //
 // The key is read on the calling goroutine, so no byte is read after keyFrom
 // returns and the echo is turned back on only once the reads have stopped. A
@@ -98,11 +100,11 @@ func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) 
 		}
 		if err == nil {
 			quiet := saved
-			quiet.Lflag &^= syscall.ECHO | syscall.ECHOE | syscall.ECHOK | syscall.ECHONL
+			quiet.Lflag &^= echoBits
 			if err := putTermios(fd, &quiet); err != nil {
 				return nil, fmt.Errorf("the terminal's echo could not be turned off: %v; nothing was read", err)
 			}
-			defer putTermios(fd, &saved)
+			defer restoreEcho(fd, saved)
 			if set, err := getTermios(fd); err != nil || set.Lflag&syscall.ECHO != 0 {
 				return nil, errors.New("refused: the terminal's echo is still on after it was turned off; nothing was read")
 			}
@@ -117,6 +119,25 @@ func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) 
 		src = fileReader{ctx, fd}
 	}
 	return readLine(src, credstore.MaxKeyBytes)
+}
+
+// echoBits are the local modes key entry clears for the read: the echo of
+// what is typed, of erase and kill, and of the newline.
+const echoBits = syscall.ECHO | syscall.ECHOE | syscall.ECHOK | syscall.ECHONL
+
+// restoreEcho turns back on the echo bits key entry cleared, the echoBits
+// that were set in saved, on the terminal's settings as they are now, so a
+// change another program made to them while the key was read stays. When
+// the settings cannot be read, it puts back saved, the settings key entry
+// found, so that the echo comes back in any case.
+func restoreEcho(fd int, saved syscall.Termios) {
+	current, err := getTermios(fd)
+	if err != nil {
+		putTermios(fd, &saved)
+		return
+	}
+	current.Lflag |= saved.Lflag & echoBits
+	putTermios(fd, &current)
 }
 
 // errInterrupted ends a key entry an interruption stopped.

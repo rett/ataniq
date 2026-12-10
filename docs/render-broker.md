@@ -277,7 +277,7 @@ connect.
 
 | Command | Socket | What it does |
 | --- | --- | --- |
-| `ataniq-render key enter LABEL` | Operator | Reads the provider key from standard input and sends it under `LABEL`. On a terminal it turns the echo off while it reads, and reads nothing unless the terminal's settings, read back, show the echo off. It never takes the key from an argument. |
+| `ataniq-render key enter LABEL` | Operator | Reads the provider key from standard input and sends it under `LABEL`. On a terminal it turns the echo off while it reads, and reads nothing unless the terminal's settings, read back, show the echo off. Afterwards it turns back on only the echo settings it turned off, keeping any other change made to the terminal meanwhile. It never takes the key from an argument. |
 | `ataniq-render key list` | None | Prints the labels of the keys on file, one per line, from the `credentials` folder of the state folder. It never opens a key file and never creates the folder. |
 | `ataniq-render operator FILE` | Operator | Sends an operator change. |
 | `ataniq-render register FILE` | Operator | Sends a signed `render-envelope/1` and prints the answer's kind, the envelope state and the registration (the file's envelope id and the ledger head). |

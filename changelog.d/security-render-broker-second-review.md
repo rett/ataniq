@@ -51,4 +51,6 @@
   request more than the launch's `wall_clock_seconds`. Key entry with
   `ataniq-render key enter` reads standard input without blocking, so an
   interruption ends the entry even when another program took the input it
-  was about to read.
+  was about to read. When it turns the echo back on, it changes only the
+  echo settings it turned off, so another change made to the terminal while
+  the key was typed stays.
