@@ -126,8 +126,8 @@ type Broker struct {
 	// across a provider request (outside), so no other write can raise the
 	// floor between a reading and the write or check that uses it. The
 	// lock order is ops, then the envelope locks, then domains, then state;
-	// an operation that needs a second envelope's lock lets go of domains
-	// first (registerSuccessor).
+	// an operation that needs two envelope locks (a registration naming a
+	// predecessor) takes both in id order before domains (Register).
 	domains sync.Mutex
 	// envelopes serializes the operations on one envelope.
 	envelopes serial
