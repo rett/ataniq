@@ -550,13 +550,17 @@ func TestStateStartup(t *testing.T) {
 		t.Fatalf("gate %q: the witnessed quarantine decides", code)
 	}
 
-	// Once the policy agrees, a startup with envelopes needs the
-	// per-envelope checks, which a later row builds: it serves nothing.
+	// Once the policy agrees, the per-envelope checks run: the witnessed
+	// quarantine of renv-a holds and renv-b stays fenced.
 	s.Config = testConfig()
 	m.set(t, s, nil)
 	a = b.Restart()
-	if code(a) != NotImplemented || !errors.Is(a.Err, ErrNotImplemented) || !b.Down() || b.Deferred() {
+	if a.Kind != "recovered" || code(a) != rbrecord.Quarantined || b.Down() || b.Deferred() {
 		t.Fatalf("startup with envelopes: %+v", a)
+	}
+	s, w = m.docs(t)
+	if q := w.Envelopes["renv-a"].Quarantine; q == nil || *q != "STORE_STALE" || len(s.Fenced) != 1 {
+		t.Fatalf("quarantine %v, fenced %v", q, s.Fenced)
 	}
 }
 
@@ -690,12 +694,12 @@ func TestStateExecute(t *testing.T) {
 		t.Fatalf("behind the floor: %+v", a)
 	}
 	m.now = "2026-12-09T10:10:00Z"
-	if a := b.Restart(); code(a) != NotImplemented {
-		t.Fatalf("startup with envelopes: %+v", a)
-	}
-	// A process of a later generation refuses the earlier admission. (The
-	// startup above took generation 2 and stopped short of the envelope
-	// checks; a process on generation 2 is up.)
+	// A process of a later generation refuses the earlier admission. (A
+	// startup would freeze the test entries, whose stored envelope is no
+	// record, so the process is built on generation 2 directly.)
+	_, w := m.docs(t)
+	w.Generation = 2
+	m.set(t, nil, w)
 	b = New(m.deps())
 	if b.Generation() != 2 {
 		t.Fatalf("generation %d", b.Generation())
