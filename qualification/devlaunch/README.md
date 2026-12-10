@@ -309,6 +309,67 @@ The helper's refusal codes:
 - `usage`: wrong arguments;
 - `self-test-as-root`: the self-test is run as root.
 
+## The render pair on the scratch machine
+
+The kit installs eleven executables, the dev render broker and the dev render
+witness (the ninth and the tenth) among them. This section is what the pair
+adds to a deploy and to a managed lead's start
+([the render broker guide](../../docs/render-broker.md)).
+
+**The waiver's `builds`.** The dev waiver's `builds` holds the render pair,
+`ataniq-render` and `ataniq-render-witness`, both or neither: a waiver with one
+of them is refused, and a release record holds neither. The helper keeps it
+current through `ataniqd activation set-builds` of the dev build, as the lead's
+own user and never as root, which reads the waiver on its standard input and
+writes the new one to its standard output:
+
+```
+ataniqd activation set-builds --ataniqd HEX --ataniq-holder HEX --ataniq-launcher HEX
+           --ataniq-probe HEX --ataniq-hook HEX --ataniq-home HEX
+           --ataniq-render HEX --ataniq-render-witness HEX
+```
+
+All eight flags are required, each once and 64 lower-case hex digits. The
+command writes the render pair whether or not the waiver held it, so a waiver
+from before the pair gains both at its next deploy, and raises
+`activation_epoch` by one. The helper runs it with the hashes it has just
+installed; it is not a step to type by hand for a deploy.
+
+**The gate opt-in.** A lead reaches the render broker's gate only when its
+managed inputs file names `sources.render_gate_dir`, which must be exactly the
+dev layout's render gate folder (`RENDER_RUN` of the dev names file). The
+holder then binds that folder read-only at `/ataniq/render` inside the sandbox,
+and the launcher adds the render gate group (`RENDER_GATE_GROUP`, which has no
+member) to that start's unit and to no other. The agent kit adds the opt-in to
+every inputs file it renders. The bind and the group admit no one: the gate
+peers file does ([the entry of a lead](#the-gate-peers-entry-of-a-lead)).
+
+**The order on the scratch machine.** The lead does each of these, logged,
+except where the owner is named:
+
+1. Upgrade the dev base: the install kit's `--phase base` with the dev names
+   file from the commit to deploy (the plan read, `--confirm HEX`, then
+   `systemctl daemon-reload`). It makes the render gate group, the render run
+   folders and the five render units.
+2. Deploy with `deploy.sh --run HOST` (it installs the eleven executables and
+   rewrites the digests and the waiver's `builds`).
+3. Write the dev signers file, the packs and the gate peers file (the dev
+   names' `RENDER_SIGNERS`, `RENDER_PACKS` and `RENDER_GATE_PEERS`, root's,
+   by hand). The owner keeps the owner pin key.
+4. Start the dev render units: the witness's socket, then the broker's gate and
+   operator sockets (the services start on use). The owner types
+   `ataniq-render key enter` for a provider key.
+5. Only now render the lead's inputs again (`agent-kit.sh --write`) and take a
+   new seat decision for each lead, since the inputs file, and so the start
+   card's definition, changed.
+
+Do not re-render before step 1 has made the render gate group and the run
+folder: an inputs file that names `sources.render_gate_dir` makes the launcher
+add a group, and the holder bind a folder, that do not exist yet, so every
+managed dev lead start breaks, whether or not that lead uses the broker. Start
+the render units (step 4) before the re-render too, so that the gate answers
+when a lead first uses it.
+
 ## Teardown
 
 In addition to the dev launch mode's own teardown, the owner removes:
