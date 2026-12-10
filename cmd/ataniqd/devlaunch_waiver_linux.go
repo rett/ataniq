@@ -16,27 +16,35 @@ import (
 
 // activation set-builds is the one command of the dev launch build that
 // rewrites a dev waiver, and it is a filter: the waiver comes in on standard
-// input and the new waiver goes out on standard output. It replaces the six
-// hashes of the waiver's builds member with the six it is given and raises
+// input and the new waiver goes out on standard output. It replaces the eight
+// hashes of the waiver's builds member with the eight it is given and raises
 // activation_epoch by exactly one, so the launcher's rollback rule (the same
-// epoch with a new digest is refused) holds after a deploy. Every other member
-// is kept. It reads no file, writes no file and names no path: the deploy
+// epoch with a new digest is refused) holds after a deploy. The render pair
+// (ataniq-render and ataniq-render-witness) is written whether or not the
+// input has it: a waiver from before the pair gains it at its next deploy.
+// Every other member is kept. It reads no file, writes no file and names no path: the deploy
 // kit's root helper runs it as the lead's own user on the hashes it has just
 // installed, checks the output itself and does the write. It never installs a
 // waiver; that stays the owner's act.
 
 const devSetBuildsUsage = `ataniqd activation set-builds --ataniqd HEX --ataniq-holder HEX --ataniq-launcher HEX
-           --ataniq-probe HEX --ataniq-hook HEX --ataniq-home HEX`
+           --ataniq-probe HEX --ataniq-hook HEX --ataniq-home HEX
+           --ataniq-render HEX --ataniq-render-witness HEX`
 
 // devSetBuildsInput is the standard input of the command: the seam of the tests.
 var devSetBuildsInput io.Reader = os.Stdin
 
-// devSetBuildsHashes are the six hashes the flags carry, in the order of the
+// devSetBuildsHashes are the eight hashes the flags carry, in the order of the
 // usage line.
 type devSetBuildsHashes struct {
 	ataniqd, holder, launcher, probe, hook, home string
-	given                                        [6]bool
+	render, renderWitness                        string
+	given                                        [8]bool
 }
+
+// devSetBuildsFlags are the flag names, in the order of the usage line.
+var devSetBuildsFlags = []string{"ataniqd", "ataniq-holder", "ataniq-launcher", "ataniq-probe", "ataniq-hook", "ataniq-home",
+	"ataniq-render", "ataniq-render-witness"}
 
 // devSetBuildsHex reports whether s is 64 lower hex.
 func devSetBuildsHex(s string) bool {
@@ -51,23 +59,18 @@ func devSetBuildsHex(s string) bool {
 	return true
 }
 
-// define adds the six flags: each is required, given once, and 64 lower hex.
+// define adds the eight flags: each is required, given once, and 64 lower hex.
 func (h *devSetBuildsHashes) define(fs *flag.FlagSet) {
-	for i, f := range []struct {
-		name string
-		dst  *string
-	}{
-		{"ataniqd", &h.ataniqd}, {"ataniq-holder", &h.holder}, {"ataniq-launcher", &h.launcher},
-		{"ataniq-probe", &h.probe}, {"ataniq-hook", &h.hook}, {"ataniq-home", &h.home},
-	} {
-		fs.Func(f.name, "the SHA-256 of the installed executable, 64 lower hex", func(s string) error {
+	dsts := []*string{&h.ataniqd, &h.holder, &h.launcher, &h.probe, &h.hook, &h.home, &h.render, &h.renderWitness}
+	for i, name := range devSetBuildsFlags {
+		fs.Func(name, "the SHA-256 of the installed executable, 64 lower hex", func(s string) error {
 			if h.given[i] {
-				return fmt.Errorf("--%s is given more than once", f.name)
+				return fmt.Errorf("--%s is given more than once", name)
 			}
 			if !devSetBuildsHex(s) {
-				return fmt.Errorf("--%s must be 64 lower hex", f.name)
+				return fmt.Errorf("--%s must be 64 lower hex", name)
 			}
-			h.given[i], *f.dst = true, s
+			h.given[i], *dsts[i] = true, s
 			return nil
 		})
 	}
@@ -75,9 +78,9 @@ func (h *devSetBuildsHashes) define(fs *flag.FlagSet) {
 
 // missing names the first flag that was not given, or "".
 func (h *devSetBuildsHashes) missing() string {
-	for i, name := range []string{"--ataniqd", "--ataniq-holder", "--ataniq-launcher", "--ataniq-probe", "--ataniq-hook", "--ataniq-home"} {
+	for i, name := range devSetBuildsFlags {
 		if !h.given[i] {
-			return name
+			return "--" + name
 		}
 	}
 	return ""
@@ -132,6 +135,7 @@ func (a *app) activationSetBuilds(args []string) int {
 	next.ActivationEpoch = rec.ActivationEpoch + 1
 	next.Builds.Ataniqd, next.Builds.Holder, next.Builds.Launcher = h.ataniqd, h.holder, h.launcher
 	next.Builds.Probe, next.Builds.Hook, next.Builds.Home = h.probe, h.hook, h.home
+	next.Builds.Render, next.Builds.RenderWitness = h.render, h.renderWitness
 	out, err := activation.Encode(next)
 	if err != nil {
 		fmt.Fprintf(a.stderr, "ataniqd activation set-builds: %s\n", leaddaemon.SafeText(err.Error()))
