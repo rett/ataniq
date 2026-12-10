@@ -8,7 +8,7 @@
   admitted and refused at send. A file argument of the operator commands
   that cannot be read is named by its position (`argument 2`), never by the
   value given, which may be a pasted signed URL, and a reply is read by the
-  exchange's one time limit. The operator commands print only the answer
+  exchange's one time limit, the witness client's too. The operator commands print only the answer
   kinds and codes the specification and the server name, and each other value
   by its own form: an envelope id, an attempt id and a key label print when
   they match the identifier grammar exactly (`[a-z0-9][a-z0-9-]{0,63}`) and
