@@ -97,7 +97,7 @@ func TestRenderGateFolderRefusals(t *testing.T) {
 		{"in the state root", "/srv/state/render", "outside the state root"},
 		{"the state root", "/srv/state", "outside the state root"},
 		{"above the state root", "/srv", "outside the state root"},
-		{"in the lead's holder folder", "/srv/state/leads/arc-lead/holder/render", "outside the state root"},
+		{"in the lead's holder folder", "/srv/state/leads/sample-lead/holder/render", "outside the state root"},
 		{"a never-mounted path", "/home/owner/.ssh", "never"},
 		{"another row's source", "/srv/owned/qargi", "render gate folder"},
 		{"above another row's source", "/srv/owned", "render gate folder"},
