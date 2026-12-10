@@ -98,8 +98,7 @@ type Response struct {
 
 // Errors a Transport answers instead of a response.
 var (
-	// ErrWallClock: the operation's wall clock ran out before the request
-	// was sent; nothing was sent.
+	// ErrWallClock: the budget ran out before dispatch or during a poll.
 	ErrWallClock = errors.New("rbstate: the operation's wall clock ran out")
 	// ErrConnectionLost: the request was sent and no answer came back.
 	ErrConnectionLost = errors.New("rbstate: connection lost after the send")

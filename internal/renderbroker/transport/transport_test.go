@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ataniq/internal/renderbroker/rbrecord"
@@ -477,5 +478,50 @@ func TestPackHosts(t *testing.T) {
 	if !slices.Equal(hosts, []string{"a.example.com", "b.example.com", "c.example.com"}) ||
 		!slices.Equal(download, []string{"d.example.com", "e.example.com"}) {
 		t.Errorf("%v %v", hosts, download)
+	}
+}
+
+type delayedKeys struct{ keys }
+
+func (k delayedKeys) Key(label string) (string, bool) {
+	time.Sleep(3 * time.Second)
+	return k.keys.Key(label)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPollDeadlineIncludesLookupAndHTTP(t *testing.T) {
+	for _, stage := range []string{"lookup", "http"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var creds Credentials = keys{"bfl": key}
+				if stage == "lookup" {
+					creds = delayedKeys{keys{}}
+				}
+				tr, err := New(Options{Allow: []string{apiHost}, Hosts: []string{apiHost}, Credentials: creds})
+				if err != nil {
+					t.Fatal(err)
+				}
+				calls := 0
+				tr.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					calls++
+					<-r.Context().Done()
+					return nil, errors.New("provider request interrupted")
+				})
+				poll := pollOf("job-1")
+				poll.Timeout = time.Second
+				start := time.Now()
+				resp, err := tr.Send(poll)
+				got, _ := rbstate.JudgePoll(resp, err, "job-1", rbstate.Exchange{})
+				if got.Code != rbrecord.ProviderTimeout || time.Since(start) != poll.Timeout {
+					t.Fatalf("poll spent %v and returned %s (%v)", time.Since(start), got.Code, err)
+				}
+				if (stage == "http") != (calls == 1) {
+					t.Fatalf("%s: made %d HTTP requests", stage, calls)
+				}
+			})
+		})
 	}
 }
