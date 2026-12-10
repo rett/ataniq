@@ -1,7 +1,7 @@
 package rbstate
 
 import (
-	"fmt"
+	"encoding/json"
 
 	"ataniq/internal/renderbroker/rbjson"
 	"ataniq/internal/renderbroker/rbrecord"
@@ -37,8 +37,9 @@ import (
 // durable evidence never panics: every such failure is a quarantine.
 //
 // A healthy envelope then runs the recovery of section 7.3 (recoverAttempts,
-// a later row). Nothing is written until every envelope is decided, so a
-// startup that cannot finish writes nothing beyond its generation.
+// recover_attempt.go). Nothing is written until every envelope is decided,
+// so a startup that cannot finish writes nothing beyond its generation; the
+// caller then writes the decisions (commitStartup).
 
 // The quarantine reasons a startup writes (section 7.4). They are witness
 // values, not answer codes: every later operation that would append answers
@@ -56,31 +57,45 @@ const (
 )
 
 // startup is one run of the per-envelope checks on the domains s and w,
-// which it changes in place.
+// which it changes in place, at the clock now.
 type startup struct {
-	b *Broker
-	s *StoreDoc
-	w *WitnessDoc
+	b   *Broker
+	s   *StoreDoc
+	w   *WitnessDoc
+	now string
+	startupResult
+}
+
+// startupResult is what a run decided beyond the domains themselves.
+type startupResult struct {
 	// frozen tells whether an envelope is fenced or frozen after the run.
 	frozen bool
+	// receipts are the recovery receipts appended, in envelope id order and
+	// then in obligation order.
+	receipts []json.RawMessage
+	// recovered lists the envelopes whose witness entry holds the prepared
+	// summary of their recovery.
+	recovered []string
 }
 
 // startupChecks runs the per-envelope checks of section 7.4 and the recovery
-// of section 7.3 on domains whose policy agrees with the witness, changing
-// s and w in place: the quarantines it writes, the prepared entries it marks
-// committed, the prepared entries it rolls back, and then the store's copies
-// and fenced cache rewritten from the witness. It answers whether any
-// envelope is left fenced or frozen. The caller holds the domains lock and
-// writes the domains; on an error it writes nothing.
-func (b *Broker) startupChecks(s *StoreDoc, w *WitnessDoc) (frozen bool, err error) {
-	x := &startup{b: b, s: s, w: w}
+// of section 7.3 at now on domains whose policy agrees with the witness,
+// changing s and w in place: the quarantines it writes, the prepared entries
+// it marks committed, the prepared entries it rolls back, the recovery
+// receipts it appends with their prepared summaries, and then the store's
+// copies and fenced cache rewritten from the witness. It answers whether any
+// envelope is left fenced or frozen and what it recovered. The caller holds
+// the domains lock and writes the domains (commitStartup); on an error it
+// writes nothing.
+func (b *Broker) startupChecks(s *StoreDoc, w *WitnessDoc, now string) (startupResult, error) {
+	x := &startup{b: b, s: s, w: w, now: now}
 	for _, id := range envelopeIDs(s, w) {
 		if err := x.envelope(id); err != nil {
-			return false, err
+			return startupResult{}, err
 		}
 	}
 	RewriteCopies(s, w)
-	return x.frozen, nil
+	return x.startupResult, nil
 }
 
 // envelope decides one id of the union.
@@ -115,7 +130,7 @@ func (x *startup) envelope(id string) error {
 		x.quarantine(id, StoreInconsistent)
 		return nil
 	}
-	return x.b.recoverAttempts(id, e, owed)
+	return x.recoverAttempts(id, e, owed)
 }
 
 // held is the quarantine the witness keeps in force before any check: its
@@ -248,16 +263,4 @@ func pinDisagrees(id string, e *Entry, we *WitnessEntry) bool {
 	}
 	entry, err := EntryDigest(id, e)
 	return err != nil || entry != we.Current.Entry
-}
-
-// recoverAttempts runs the recovery of section 7.3 on the healthy store
-// entry e of id: every obligation it owes (obligations, the same capture a
-// release makes) gets its recovery receipt. An entry that owes none is left
-// as it is. A later row builds the receipts; until then a startup that
-// finds an obligation serves nothing rather than skip it.
-func (b *Broker) recoverAttempts(id string, _ *Entry, owed []Obligation) error {
-	if len(owed) > 0 {
-		return fmt.Errorf("rbstate: startup: the recovery of %d attempts of %s: %w", len(owed), id, ErrNotImplemented)
-	}
-	return nil
 }

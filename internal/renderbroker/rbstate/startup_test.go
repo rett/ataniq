@@ -2,7 +2,6 @@ package rbstate
 
 import (
 	"bytes"
-	"errors"
 	"strconv"
 	"testing"
 
@@ -269,29 +268,4 @@ func TestStartup(t *testing.T) {
 		}
 		e.frozenWith(t, string(rbrecord.StoreStale))
 	})
-
-	t.Run("an attempt to recover waits on its row and writes nothing", func(t *testing.T) {
-		e := newAdmitEnv(t, nil)
-		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
-		e.tick("2026-12-09T10:05:00Z")
-		e.notBuilt(t)
-	})
-}
-
-// notBuilt requires a startup that stops at a later row's hook: it answers
-// NotImplemented, stays down and writes nothing but the generation.
-func (e *admitEnv) notBuilt(t *testing.T) {
-	t.Helper()
-	store := bytes.Clone(e.m.store)
-	_, w := e.m.docs(t)
-	a := e.b.Restart()
-	if code(a) != NotImplemented || !errors.Is(a.Err, ErrNotImplemented) || !e.b.Down() {
-		t.Fatalf("startup %+v, down %v", a, e.b.Down())
-	}
-	_, after := e.m.docs(t)
-	w.Generation = after.Generation
-	before, _ := w.Encode()
-	if wire, _ := after.Encode(); !bytes.Equal(store, e.m.store) || !bytes.Equal(before, wire) {
-		t.Fatal("an unfinished startup wrote")
-	}
 }
