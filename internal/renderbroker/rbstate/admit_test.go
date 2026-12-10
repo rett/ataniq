@@ -528,6 +528,10 @@ func TestAdmit(t *testing.T) {
 		{name: "pack uninstalled", setup: func(t *testing.T, e *admitEnv) {
 			e.configure(t, func(c *Config) { delete(c.InstalledPacks, "flux-3-1") })
 		}, code: rbrecord.PackNotInstalled, status: "unsupported", derived: 1},
+		{name: "no key held under the label, before the pack", setup: func(t *testing.T, e *admitEnv) {
+			e.m.transport.missing = map[string]bool{"flux-prepaid-test": true}
+			e.configure(t, func(c *Config) { delete(c.InstalledPacks, "flux-3-1") })
+		}, code: rbrecord.CredentialPolicy, status: "unsupported", derived: 1},
 		{name: "terms rotated", setup: func(t *testing.T, e *admitEnv) {
 			e.configure(t, func(c *Config) {
 				k := c.KeyEntries["flux-prepaid-test"]

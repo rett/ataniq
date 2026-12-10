@@ -28,7 +28,8 @@ import (
 //   - the send-time recheck, just before anything is sent, in this order:
 //     unresolved stops (A4, ENVELOPE_STOPPED), the validity window (A7,
 //     ENVELOPE_EXPIRED), the key on file (A8: label, kind, auto_top_up,
-//     prepaid; CREDENTIAL_POLICY), the installed and loaded pack
+//     prepaid, and a key the Transport holds under the label;
+//     CREDENTIAL_POLICY), the installed and loaded pack
 //     (PACK_NOT_INSTALLED, as at admission, before the qualification;
 //     vector 70f), the attributed terms (the key entry's current terms,
 //     without source, equal the terms the admission attributed), and for an
@@ -111,7 +112,7 @@ func (b *Broker) sendRecheck(s *StoreDoc, e *Entry, env *rbrecord.Envelope, a *A
 	if !inWindow(env, now) {
 		return refusedWith(rbrecord.EnvelopeExpired).having(d)
 	}
-	key, ok := keyOnFile(s.Config, env)
+	key, ok := b.keyOnFile(s.Config, env)
 	if !ok {
 		return unsupportedWith(rbrecord.CredentialPolicy, d)
 	}
@@ -226,10 +227,19 @@ func inWindow(env *rbrecord.Envelope, now string) bool {
 
 // keyOnFile checks the key part of A8: the configuration holds a key entry
 // under the envelope's label that is an api-key, prepaid, with automatic
-// top-up off. It answers that entry.
-func keyOnFile(c Config, env *rbrecord.Envelope) (KeyEntry, bool) {
-	key, ok := c.KeyEntries[string(env.Credential.Label)]
-	return key, ok && key.Kind == "api-key" && key.Prepaid && !key.AutoTopUp
+// top-up off, and the Transport holds a key under that label (KeyHolder).
+// It answers that entry.
+func (b *Broker) keyOnFile(c Config, env *rbrecord.Envelope) (KeyEntry, bool) {
+	label := string(env.Credential.Label)
+	key, ok := c.KeyEntries[label]
+	return key, ok && key.Kind == "api-key" && key.Prepaid && !key.AutoTopUp && b.holdsKey(label)
+}
+
+// holdsKey tells whether the Transport holds a key under label; one that is
+// no KeyHolder holds every key.
+func (b *Broker) holdsKey(label string) bool {
+	h, ok := b.deps.Transport.(KeyHolder)
+	return !ok || h.HoldsKey(label)
 }
 
 // packInstalled checks the pack part of A8: the configuration installs the

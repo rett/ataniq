@@ -229,6 +229,9 @@ func TestExecute(t *testing.T) {
 		{name: "label removed", setup: []func(*testing.T, *admitEnv){func(t *testing.T, e *admitEnv) {
 			e.configure(t, func(c *Config) { delete(c.KeyEntries, "flux-prepaid-test") })
 		}}, code: rbrecord.CredentialPolicy, status: "unsupported"},
+		{name: "no key held under the label any more, before the pack", setup: []func(*testing.T, *admitEnv){uninstall,
+			func(t *testing.T, e *admitEnv) { e.m.transport.missing = map[string]bool{"flux-prepaid-test": true} }},
+			code: rbrecord.CredentialPolicy, status: "unsupported"},
 		{name: "pack uninstalled before the terms", setup: []func(*testing.T, *admitEnv){planTier, uninstall},
 			code: rbrecord.PackNotInstalled, status: "unsupported"},
 		{name: "pack installed under another digest", setup: []func(*testing.T, *admitEnv){func(t *testing.T, e *admitEnv) {

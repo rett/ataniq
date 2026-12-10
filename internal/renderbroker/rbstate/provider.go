@@ -49,10 +49,19 @@ import (
 
 // Transport sends one request to the provider and answers its response. It
 // never follows a redirect, never retries and holds no cookie or proxy
-// credential. ErrWallClock means nothing was sent; ErrConnectionLost and
-// any other error mean the request may have been sent and no answer came.
+// credential. ErrWallClock and an error that wraps ErrNotSent mean nothing
+// was sent; ErrConnectionLost and any other error mean the request may have
+// been sent and no answer came.
 type Transport interface {
 	Send(r Request) (Response, error)
+}
+
+// KeyHolder is a Transport that holds the provider keys itself and tells
+// whether one is on file under a label. Admission (A8) and the send-time
+// recheck refuse CREDENTIAL_POLICY when it holds none under the envelope's
+// label. A Transport that is not a KeyHolder holds every key.
+type KeyHolder interface {
+	HoldsKey(label string) bool
 }
 
 // Suspender is a Transport that can pause an operation inside T-ready, just
@@ -146,6 +155,12 @@ func (o *operation) run() Answer {
 	}
 	resp, err := o.send(Request{Op: "submit", Method: "POST", URL: a.Origin + o.pack.SubmitPath,
 		AuthHeader: &x.SubmitAuth, ContentType: ptrTo("application/json"), Body: body, MaxBytes: maxAnswerBytes})
+	if errors.Is(err, ErrNoKey) {
+		// The key went between the recheck and the send, and nothing was
+		// sent: the refusal at send of the key entry (P4).
+		return o.b.refuseAtSend(o.config, o.id, o.b.now(), o.e, o.before, o.env, a,
+			unsupportedWith(rbrecord.CredentialPolicy, a.Derived))
+	}
 	out, acc := JudgeSubmit(resp, err, x, func(status int, members map[string]json.RawMessage) bool {
 		return o.pack.Rules.ZeroCharge(o.qualified, status, members)
 	})

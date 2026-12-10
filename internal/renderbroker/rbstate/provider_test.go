@@ -28,14 +28,18 @@ type step struct {
 
 // scripted is a Transport that answers from a script and records every
 // request it is given. A request beyond the script is counted and answered
-// as a lost connection.
+// as a lost connection. It holds a key under every label but those in
+// missing (KeyHolder).
 type scripted struct {
 	m          *memory
 	steps      []step
 	sent       []Request
 	suspend    bool
 	unscripted int
+	missing    map[string]bool
 }
+
+func (s *scripted) HoldsKey(label string) bool { return !s.missing[label] }
 
 func (s *scripted) Send(r Request) (Response, error) {
 	r.Body = bytes.Clone(r.Body)
