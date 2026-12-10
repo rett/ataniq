@@ -30,6 +30,12 @@ func (rc *reqCtx) startWorkload(req *brokerwire.StartRequest) (*brokerwire.OK, *
 	if ref := rc.usable(); ref != nil {
 		return nil, ref
 	}
+	// Root's inputs of the role decide the workload's one supplementary
+	// group, the render gate group, for this start only.
+	gateGID, ref := rc.renderGateGID(v.Role)
+	if ref != nil {
+		return nil, ref
+	}
 	st := s.store.st
 	holder, workload := st.names[v.HolderUnit], st.names[v.WorkloadUnit]
 	switch {
@@ -90,7 +96,7 @@ func (rc *reqCtx) startWorkload(req *brokerwire.StartRequest) (*brokerwire.OK, *
 	if err != nil {
 		return nil, refuse(brokerwire.CodeUnavailable, "the pseudo-terminal cannot be handed over")
 	}
-	spec, ref := rc.specOf(v, proj, unitid.Workload, &leadunit.Stdio{Input: hand, Output: hand, Error: hand})
+	spec, ref := rc.workloadStartSpec(v, proj, &leadunit.Stdio{Input: hand, Output: hand, Error: hand}, gateGID)
 	if ref != nil {
 		hand.Close()
 		return nil, ref

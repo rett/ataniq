@@ -28,6 +28,12 @@
 // reads the same descriptor it hashed. A swap between this check and the
 // manager's exec needs root, which is inside the trust boundary.
 //
+// At the start of a workload, and nowhere else, the launcher also reads
+// root's managed inputs file of the role (the one the workload's --inputs
+// names) and, when it names the render gate folder, the host's group file
+// etc/group below Config.Root, both with the rules above; see "The render gate
+// group".
+//
 // # What it does
 //
 // The operations are those of N2 section 3.1. A start passes, in this order,
@@ -58,6 +64,24 @@
 //
 // The launch folder also holds state/, the holder's own state folder: the
 // holder user and group, mode 0700, made beside ctl/ and removed by retire.
+//
+// # The render gate group
+//
+// A workload reaches the render broker's gate socket through one supplementary
+// group, the layout's RenderGateGroup, which the launcher adds to the
+// workload's transient unit for that start only (SupplementaryGroups, by gid),
+// so the group file keeps the group memberless and the broker's gate peers
+// file still decides admission. start-workload, after root's policy and before
+// the consumed index, reads sources.render_gate_dir from root's inputs file of
+// the role: no file, no member or an empty one gives no group; a value that is
+// not exactly the layout's RenderSocketDir (the folder the holder binds) or a
+// file a rule refuses is trust-root, with nothing sent or written. For the
+// folder, the gid is that of the one line of the group in etc/group: a
+// canonical id outside systemd's dynamic and overflow ids that no account of
+// the trust root has, else trust-root. A holder, a scratch lead and every
+// service unit never get the group, and nothing but this start reads the
+// file: the stops' rebuilt spec has no group, which leadunit.MatchBound does
+// not compare.
 //
 // # The launch secret
 //

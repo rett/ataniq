@@ -54,11 +54,14 @@ const (
 	classDir
 )
 
+// ruleMissing is the rule of a trust-root error for a name that does not exist.
+const ruleMissing = "does not exist"
+
 // errnoRule says in words what an errno of an open means for the trust root.
 func errnoRule(dirfd int, name string, err error) string {
 	switch {
 	case errors.Is(err, unix.ENOENT):
-		return "does not exist"
+		return ruleMissing
 	case errors.Is(err, unix.ELOOP), errors.Is(err, unix.ENOTDIR):
 		var st unix.Stat_t
 		if dirfd >= 0 && unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW) == nil && st.Mode&unix.S_IFMT == unix.S_IFLNK {
