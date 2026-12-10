@@ -14,7 +14,7 @@ them up to date. It has two files:
 The kit also installs the release `ataniq-seat`, built from the deployed
 commit by the static recipe of `deploy/authority-host/DEPLOY.md`
 (`CGO_ENABLED=0`, `-trimpath`, no tag), into the dev executable folder
-beside the other eight, so that the dev seat runs from the deployed commit
+beside the other ten, so that the dev seat runs from the deployed commit
 and a deploy never leaves it on an older build than the daemon whose gate it
 talks to. The seat is pinned in the launcher's digests with the others and
 is not in the waiver's `builds`. The kit try-restarts the dev seat's unit,
@@ -24,20 +24,36 @@ The dev build selects the dev layout in `internal/hostlayout` and the waiver
 profile in `internal/activation`. It builds the daemon, holder, launcher and
 home from their respective `cmd/` directories. The witness from
 `cmd/ataniq-witness` joined the kit after release 0.0.18, which refuses dev builds.
+The render broker from `cmd/ataniq-render` and its witness from
+`cmd/ataniq-render-witness` joined it with the render broker
+([the render broker guide](../../docs/render-broker.md)).
 
 The dev witness, built with the dev launch tag by `make devlaunch-build` as
-`ataniq-witness-devlaunch`, is one of the nine executables the kit installs,
+`ataniq-witness-devlaunch`, is one of the eleven executables the kit installs,
 with the same mode and owner as the others, and its hash is in the launcher's
 digests and the summary. It has no unit yet, so the kit queries, restarts,
-enables and starts none for it, and it is not one of the six hashes of the
+enables and starts none for it, and it is not one of the eight hashes of the
 waiver's `builds`. Its keys, its slot and its certificate are the owner's.
+
+The dev render broker, `ataniq-render-devlaunch`, and the dev render witness,
+`ataniq-render-witness-devlaunch`, are the ninth and the tenth of the eleven,
+built with the dev launch tag by `make devlaunch-build` too, and installed
+like the other dev executables, with their hashes in the launcher's digests
+and the summary. Unlike the dev witness they have units
+(`ataniq-dev-render.service` and `ataniq-dev-render-witness.service`), which
+the kit queries and restarts only when they were already running, the render
+witness before the render broker. They are in the waiver's `builds` as
+`ataniq-render` and `ataniq-render-witness`, both or neither: `ataniqd
+activation set-builds` takes the two new flags `--ataniq-render HEX` and
+`--ataniq-render-witness HEX` beside the six it had, and a waiver from before
+the pair gains both at its next deploy.
 
 For the release seat's account, units, guard, origin and pins, follow the
 steps printed by `seat-kit.sh` in [The seat kit](#the-seat-kit).
 
 The deploy kit deploys no console and starts no witness. It restarts only the dev
 service units already running. It creates, enables and starts no unit. It never
-installs a first waiver, never changes a member of the waiver but the six hashes of `builds` and its epoch, and never touches the production
+installs a first waiver, never changes a member of the waiver but the eight hashes of `builds` and its epoch, and never touches the production
 pins file.
 It never runs on a host that shows a production marker, and every start still
 needs the seat decision.
@@ -124,9 +140,10 @@ the same run, after it installs the binaries and before any restart, the
 helper rewrites:
 
 - the launcher's digests, `/etc/ataniq-devlaunch/launcher/digests`, with the
-  nine installed hashes (the lines `sha256sum` prints, in the kit's order,
-  the dev witness's among them and the seat's last);
-- only the six hashes of `builds` of the dev waiver (the seat is not one),
+  eleven installed hashes (the lines `sha256sum` prints, in the kit's order,
+  the dev witness's and the render pair's among them and the seat's last);
+- only the eight hashes of `builds` of the dev waiver (the seat and the dev
+  witness are not among them),
   `/etc/ataniq-devlaunch/waiver.json`, and its `activation_epoch`, raised by
   exactly one, so that the launcher's rollback rule (the same epoch with a new
   digest is refused) accepts the new waiver after an earlier start. It does
@@ -134,7 +151,7 @@ helper rewrites:
   has just copied. It runs that command as the lead's own user (`setpriv`
   with the sudo caller's user and group, no new privileges), never as root,
   and checks its output itself: the new file must be the old one with exactly
-  the epoch value and the six hash values changed, the epoch the old one plus
+  the epoch value and the eight hash values changed, the epoch the old one plus
   one and each hash the installed one. It checks, and renames into place, a
   copy of that output it makes once the command has exited, so a process the
   command leaves behind cannot change the waiver after the check. The command
@@ -152,7 +169,7 @@ owner installs a new one. And every start still needs the seat decision.
 - He installs the first one, as root, by hand, with the hashes the first
   deploy prints. Until then the helper says `pin waiver absent` and the
   summary carries the hashes for its `builds`.
-- He renews it, and he changes any member but the six hashes of `builds`.
+- He renews it, and he changes any member but the eight hashes of `builds`.
 - A waiver or a digests file that breaks the reader's own rule (a symbolic
   link, a hard link, another owner, a mode looser than 0644, too large) is
   refused, not repaired.
@@ -174,12 +191,13 @@ scripts/go-tool.sh build -trimpath`, into `build/seat/`). It does no git
 write. It refuses before any copy when the preflight fails: the helper
 on `HOST` must answer its own hash, equal to this checkout's
 `deploy-root.sh`, and `check: ok`. It judges each executable's build
-information (the five dev ones, the witness among them, carry exactly the dev
-launch tag, the three shared ones no tag, and the seat is judged as below),
-copies the nine executables and their manifest into the lead's stage folder
+information (the seven dev ones, the witness and the render pair among them,
+carry exactly the dev launch tag, the three shared ones no tag, and the seat
+is judged as below),
+copies the eleven executables and their manifest into the lead's stage folder
 `~/.cache/ataniq-devlaunch/stage` on `HOST`, runs the helper's `install`,
 judges its reply (the smoke check), empties the stage and prints the commit,
-`HOST`, the nine hashes and what is now pinned. The smoke check holds that
+`HOST`, the eleven hashes and what is now pinned. The smoke check holds that
 the action of each unit line follows from its state before: a unit that was
 `active` was `restarted`, and one that was `inactive` or `failed` was
 `not-active` or `not-installed`; a line whose action does not follow is a
@@ -229,11 +247,13 @@ One item per line, exactly:
 - `helper-sha256 HEX`: the sha256 of the helper's own file, first in every
   mode;
 - `check: ok`;
-- `installed NAME HEX`: nine lines, in order;
+- `installed NAME HEX`: eleven lines, in order;
 - `pin digests written`;
 - `pin waiver written` or `pin waiver absent`;
-- `unit UNIT BEFORE AFTER ACTION`: four lines, the home, the launcher, the
-  daemon and the seat (`ataniq-dev-seat.service`); BEFORE and AFTER are the
+- `unit UNIT BEFORE AFTER ACTION`: six lines, the home, the launcher, the
+  daemon, the seat (`ataniq-dev-seat.service`), the render witness and the
+  render broker (`ataniq-dev-render-witness.service` and
+  `ataniq-dev-render.service`); BEFORE and AFTER are the
   active states read by a state query that succeeded in full (before the
   first rename and after the restarts); ACTION is `restarted`,
   `would-restart` (self-test only), `not-active` or `not-installed`;
@@ -258,9 +278,9 @@ The helper's refusal codes:
 - `unsafe-file`: the digests file or the waiver breaks the reader's rule;
 - `not-sudo`: not run as root through sudo from a plain account;
 - `stage`: the stage or a staged file is not as it must be;
-- `manifest`: the manifest is not the nine lines `HEX  NAME` (a stage and
-  manifest of an older kit's seven or eight, without the witness, are refused
-  too, `stage` or `manifest`);
+- `manifest`: the manifest is not the eleven lines `HEX  NAME` (a stage and
+  manifest of an older kit's seven to nine, without the witness or the render
+  pair, are refused too, `stage` or `manifest`);
 - `build-info`: an executable does not carry the build information it must;
   the seat is judged by its Go build information section `.go.buildinfo`,
   found by the ELF section headers: the command `ataniq/cmd/ataniq-seat`,
@@ -272,7 +292,7 @@ The helper's refusal codes:
   check, and the gate holds a key list or enrollment marker, or its folder
   could not be checked;
 - `interrupted`: a signal arrived before installation;
-- `unit-state`: the state of one of the four units could not be read as
+- `unit-state`: the state of one of the six units could not be read as
   systemd gives it, or the unit is changing state. The helper reads each
   unit's state with one query of `LoadState` and `ActiveState`, and judges its
   exit status and its output: a query that failed (`UNIT the state query
@@ -719,6 +739,13 @@ or the file `--standin` names), the arguments below and its own constants (the
 runtime and its tested version, the never-mounted list `/root` and `/var/lib` (paths that do not exist inside the sandbox; a person's home folder cannot be listed, because the sandbox has its own home folder below that name), the
 guard hook, and the profile digest of the golden, which a test of
 `internal/leadholder/sandboxstart` holds to what the holder computes). The
+kit adds `sources.render_gate_dir` to every inputs file it renders: the dev
+layout's render gate folder, `RENDER_RUN` of the dev names file. That
+opts the lead in to the render broker's gate (a read-only bind of the folder
+at `/ataniq/render`, and the render gate group for its workload at each start;
+see [the render broker guide](../../docs/render-broker.md)). The folder is a
+constant of the dev layout, the same for every project on the host, and the
+gate peers file, not the inputs, decides which lead the broker admits. The
 version 3 inputs file pins the lead's skills and instructions and carries root's words for the start card
 (owner ruling O-pk4): the provider `standin` with the stand-in's hash as its
 build, the permission mode `none`, the class `stand-in`, the three launch rules

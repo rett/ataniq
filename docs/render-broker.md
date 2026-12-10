@@ -1,0 +1,278 @@
+# The render broker
+
+The render broker, `ataniq-render`, holds the paid generator API keys of a host
+and enforces the budget envelopes the owner signs, for the Qargi gates of the
+managed leads. A lead never holds a key. Its gate sends the broker a signed
+launch, the broker checks it against the owner's envelope, meters it, makes the
+provider call with the key it holds and keeps the outputs and a signed receipt
+of every step. There is one meter per host, and it lives in the broker.
+
+This page is the operator and developer guide. The wire and record formats,
+the admission order and the test vectors are the shared specification
+(revision 16, vendored byte for byte under
+`internal/renderbroker/testdata/render-broker/`: `formats.md` and `vectors/`).
+That text is not edited here, and this page does not repeat it.
+
+The broker is provisional and unqualified, and no release contains it. The
+program and its witness are built only by `make devlaunch-build`, for the
+scratch machine (`ataniq-render-devlaunch` and
+`ataniq-render-witness-devlaunch`), and `make managed-build` leaves them out.
+The install kit already writes the accounts, folders and units of the release
+names, and never starts them.
+
+## Where the code is
+
+| Part | Package or command | What it does |
+| --- | --- | --- |
+| Core | `internal/renderbroker/{rbjson,rbsig,rbrecord,rbpack,rbstate,rbvector}` | The pure logic: canonical JSON, SSHSIG and Ed25519, records and codes, pack rules, the store and the three-step write, and the vector checker. Every vector passes against in-memory fakes. It takes the host through the injected interfaces of `rbstate.Deps` and never touches a file, a socket or a process (`TestCoreFence`). |
+| Host keys | `internal/renderbroker/hostkey` | The broker's instance key and the owner pin file. |
+| Store | `internal/renderbroker/diskstore` | The store and the witness domain as files, with an atomic commit point. |
+| Witness | `internal/renderbroker/witnessd`, `cmd/ataniq-render-witness` | The witness process and the broker's client. |
+| Sockets | `internal/renderbroker/ipc` | The gate socket, root's operator socket and the `enter_key` request. |
+| Transport | `internal/renderbroker/transport` | The provider client: Varlink name resolution, exact-name pinning, refusal of local addresses. |
+| Packs | `internal/renderbroker/packfs` | The root-owned packs folder, read by a no-follow walk. |
+| Credentials | `internal/renderbroker/credstore` | The provider keys the owner entered. |
+| Service | `cmd/ataniq-render` | `ataniq-render serve`: assembles the parts and serves the sockets. |
+
+## Accounts
+
+All names come from `internal/hostlayout`. The release names are shown; the dev
+launch layout adds `-dev` to the accounts and the group (`ataniq-render-dev`,
+`ataniq-render-witness-dev` and `ataniq-render-gate-dev`) and names its
+folders `ataniq-devlaunch-render...`.
+
+| Account or group | Is | Rules |
+| --- | --- | --- |
+| `ataniq-render` | The broker's system account, with its own group | No login shell, no home folder (its passwd home is `/`), no supplementary group. The broker refuses to run as root or as any other account. |
+| `ataniq-render-witness` | The witness's system account, with its own group | The same rules. The broker refuses to start when the witness's account is root or its own. |
+| `ataniq-render-gate` | The gate group | It has no member, ever. The group that owns the broker's run folder is what lets a process reach the gate socket. |
+
+**The per-start supplementary group.** A managed workload gets the gate group
+as one supplementary group of its unit at each start, from the launcher, and
+only when root's managed inputs file of its lead names the gate folder in
+`sources.render_gate_dir` (see
+[the lead sandbox guide](lead-sandbox.md#the-file-system-view)). Nobody joins
+the group by hand, and the read-only service-user check refuses any member of
+it ([service users](../deploy/ai-host/svc-users/README.md)). Holding the group
+only lets a process connect: the broker admits a peer by the gate peers file,
+below.
+
+## Folders and files
+
+The install kit (phase base) makes the accounts, the state and run folders and
+the units ([INSTALL.md](../deploy/ai-host/svc-users/INSTALL.md#the-render-brokers-units)).
+Everything else here is the broker's own or the owner's.
+
+| Path (release names) | Owner and mode | Holds |
+| --- | --- | --- |
+| `/var/lib/ataniq-render` | `ataniq-render`, 0700 | The broker's state folder. It holds `broker.key` (the instance key), `store/` (the store domain, and the output bodies), `witness-anchor` (the last witness mark the broker saw) and `credentials/` (one file per provider key). Every file is 0600 and every folder 0700, none a link. |
+| `/var/lib/ataniq-render-witness` | `ataniq-render-witness`, 0700 | The witness's state folder: `witness/` (the witness domain) and `journal` (its append-only hash chain). The broker cannot read or write it. |
+| `/run/ataniq-render` | `root:ataniq-render-gate`, 0750 | The gate socket `render.sock`, 0660. |
+| `/run/ataniq-render-operator` | `root:root`, 0711 | The operator socket `operator.sock`, 0600. The broker searches the folder to check the socket by its path and cannot list or write it. |
+| `/run/ataniq-render-witness` | `root:ataniq-render`, 0750 | The witness socket `witness.sock`, 0660, owned by the witness account. |
+| `/etc/ataniq/render-signers` | root, no group or world write | The owner pin. The owner writes it by hand. |
+| `/etc/ataniq/render-packs` | root, 0755 | The installed packs, one folder per pack. The owner installs them by hand. The kit makes the folder empty. |
+| `/etc/ataniq/render-gate-peers` | root, 0644 | The gate peers file. The owner writes it by hand. |
+| `/usr/lib/ataniq/ataniq-render`, `/usr/lib/ataniq/ataniq-render-witness` | root | The executables. |
+
+The state folders lie directly in `/var/lib`. The run folders come from
+`tmpfiles.d`, not from the socket units, so each exists with its owner, group
+and mode before its socket can start.
+
+**Packs.** A pack names the hosts a job may reach and the pricing rules
+(`generator-rules/1`). The broker loads every pack of the folder at its start
+through a no-follow walk, and refuses the whole folder, so it never runs on a
+partly loaded set, when any entry is a link, a special file, a mount point, a
+file with a second link, not owned by root, or writable by group or others, or
+when two names of one folder differ only in ASCII case or two packs have one
+digest. A change to a pack takes a restart.
+
+**The gate peers file** is one JSON object, `{"format":
+"ataniq-render-gate-peers/1", "peers": [...]}`. Each peer has exactly the five
+members `user`, `cgroup`, `below`, `project` and `role`: the account the peer
+runs as, the control group of its unit (exactly, or with `below` true the unit
+and every group below it), and the project and role its requests must carry.
+A duplicate, unknown or missing member refuses the whole file. An empty list
+admits no one. The broker reads it once, at its start.
+
+## Sockets
+
+| Socket | Path | Who connects | Serves |
+| --- | --- | --- | --- |
+| Gate | `/run/ataniq-render/render.sock` | A gate peer: a process of a listed account, whose control group, project and role match the peer's entry, and which the walk of `internal/peeradmit` admits | The gate's signed requests (launch, execute, status, complete, receipts, output, stop), and the owner-signed records (register, reconcile, lookup, release) and import. Root is never a gate peer. |
+| Operator | `/run/ataniq-render-operator/operator.sock` | Root alone | The qualify, operator and `enter_key` requests, and the owner-signed records and import. |
+| Witness | `/run/ataniq-render-witness/witness.sock` | The broker's account alone | The witness's read, genesis, prepare, commit and generation requests. |
+
+The system manager makes all three (socket activation) and the programs
+inherit them. A program checks the descriptor and the folders and never binds,
+creates, changes or removes a file there. A connection carries one exchange:
+the server reads the peer's credentials before it reads or writes a byte, sends
+a hello with its own, reads one request, answers it and closes. A request is a
+frame of a 4-byte length and canonical JSON, and a signed record travels as the
+base64 of its exact bytes, so the broker judges the bytes the client sent.
+
+## Keys
+
+**The broker's key.** The broker makes its instance key, an Ed25519 key that
+signs receipts and registration acknowledgements, on its first start, in its
+state folder, and never overwrites it. At that start it prints once, to the
+journal, the text the owner pins on Qargi's side:
+
+```
+ataniq-render: made the broker's instance key; pin it on qargi's side as broker_key_id:
+broker_key_id SHA256:...
+broker_public_key ssh-ed25519 ...
+```
+
+Read the line from the journal after the first start; it is not printed again.
+The key is made before the broker looks for the owner pin, so the line is
+printed even when that first start then stops because the pin file is missing.
+
+**The owner pin.** `/etc/ataniq/render-signers` names the one owner key that
+may sign the five owner records. It is one key line, and no other line but
+blank ones and comments:
+
+```
+PRINCIPAL namespaces="render-envelope,render-reconcile,render-qualify,render-lookup,render-release" ssh-ed25519 BASE64 [COMMENT]
+```
+
+The option lists the five namespaces once each and nothing else, the key is
+`ssh-ed25519`, the file is at most 4 KiB, owned by root, not writable by group
+or others and not a link. The first store keeps the pin it was made with, and
+the broker refuses to start when the file's pin is not the store's
+`owner_pin`. A pin rotation is an operator change, not an edit of the file
+alone ([formats.md](../internal/renderbroker/testdata/render-broker/formats.md),
+section 1, "Order rule for rotations").
+
+**The namespaces.** Every SSHSIG namespace the repository signs or verifies is
+in one table, with its owner package, in `tests/namespace_registry_test.go`
+(owner decision D7). The five `render-*` namespaces belong to
+`internal/renderbroker/rbstate`. A namespace that is not in the table, or that
+two packages use for different records, fails `./tests/ -run NamespaceRegistry`.
+
+## The witness
+
+The witness is a separate process under its own account and in its own state
+folder. It holds the witness domain of the specification: per envelope, the
+witnessed summary (digest, receipt head, counters, stops), the quarantine, the
+pending release and the retirement, and globally the instance generation, the
+clock floor and the policy. The broker's three-step write goes through it: the
+witness records a prepared summary, the broker commits its store, and the
+witness marks the summary committed. The broker takes no external action, such
+as a provider call, before the entry is committed. The witness has no network
+and one peer, the broker, and it refuses any change that would rewrite
+history (the rules are listed in `internal/renderbroker/witnessd/doc.go`).
+
+**The phase 1 limit.** The witness protects against the loss or restore of one
+domain, not of both together:
+
+- A restore of the broker's store alone leaves the witness ahead of the store.
+  The startup checks find the store stale, or a witnessed envelope fenced, and
+  quarantine it.
+- A restore of the witness's folder alone leaves it behind the anchor the
+  broker keeps in its own state folder. Every read then answers `ErrBehind` and
+  the broker stays down.
+- **Restoring both folders together, to copies taken at the same time, goes
+  undetected.** Nothing outside the two folders remembers a later state, so the
+  generation counter and the witnessed heads go back with them, and so do the
+  spent budgets. Phase 2 adds evidence held outside both folders.
+
+Neither first case is ever repaired in silence: the owner decides what follows.
+Do not restore either folder from a backup unless the owner means to take the
+last case.
+
+## The transport
+
+The broker sends a provider request only through its own client, and the client
+keeps these rules:
+
+- **Exact names.** A request goes only to a host that is in both the
+  environment allowlist and the pack's hosts for the step (`service.hosts` for
+  submit and poll, `download_hosts` for a fetch). The envelope's own host lists
+  are applied by the core first.
+- **Resolved over Varlink only.** Names are resolved through
+  systemd-resolved's Varlink socket, never through Go's resolver or a resolver
+  on a local address. Without resolved the transport fails closed. The
+  connection goes to the resolved address while the TLS server name and the
+  certificate check stay on the host name.
+- **No private or own addresses.** At dial time a destination must be global
+  unicast and outside every special-purpose range (private, shared, loopback,
+  link-local, documentation, multicast, reserved, unique local, and the IPv6
+  forms that carry an IPv4 address), and must not be an address of one of this
+  host's own interfaces. The broker's unit adds the same rule at the network
+  layer.
+- **No redirects, no retries, no reuse.** A 3xx comes back as it is and the
+  core refuses it. The client keeps no cookie jar, ignores the proxy
+  environment, retries nothing and reuses no connection.
+- **The key on submit and poll only.** The provider key goes in the header of a
+  submit or a poll and never on a fetch of a result.
+
+## Entering a provider key
+
+A provider key enters the broker only from root, through the operator socket,
+as an `enter_key` request with two members, `label` (the credential's label, an
+identifier of section 2.5 of the specification) and `key` (1 to 4096 visible
+ASCII bytes). There is no command that sends one yet, and the install kit never
+writes or asks for a key.
+
+The server answers the request itself and never hands it to the broker core.
+It answers `ok` once the credential store has kept the key (a file named by the
+label, mode 0600, in the `credentials` folder of the broker's state folder),
+`KEY_LABEL` or `KEY_INVALID` for a bad label or key, `KEY_STORE` when the store
+could not keep it and `KEY_NO_STORE` when the broker has none. The key never
+reaches a reply, an error or a log line: the request is read into a value that
+prints as `[withheld]`, and the server clears the frame once it has answered.
+
+**A key takes effect after a restart.** The broker chooses its transport at its
+start: until a key is on file it sends no provider request, and logs
+`no provider key is on file`. Restart the broker after the first key enters.
+
+## Starting and stopping
+
+The kit's units are installed and never enabled or started. The witness is
+started by its socket and the broker by its own, and the broker's unit requires
+the witness's socket. `ataniq-render serve` takes every name from the host
+layout and stops at the first failure with the reason in the journal, in this
+order: the account, the instance key and the owner pin, the store and the
+witness (a new broker saves the witness's first document and then the first
+store), the packs and the credential store, the gate peers file and the
+sockets, and the broker's startup, which must leave it up. The broker logs what its startup
+did (it recovers, quarantines or fences an envelope that disagrees with the
+witness). On `SIGTERM` it
+stops accepting, lets the exchanges in flight run for a grace period, closes
+their connections, waits for every operation to end and closes its stores.
+
+## The sandbox gate
+
+A managed lead reaches the gate at `/ataniq/render/render.sock` inside its
+sandbox. The row is opt-in: root's managed inputs file of the lead names the
+host layout's gate folder in `sources.render_gate_dir`, and the holder then
+binds that folder read-only at `/ataniq/render`. With the same opt-in the
+launcher adds the gate group to that start's unit. Neither the bind nor the
+group admits the lead: the gate peers file decides that. See
+[the lead sandbox guide](lead-sandbox.md#the-file-system-view).
+
+## Who runs what
+
+The rules are those of [AGENTS.md](../AGENTS.md#builds-and-host-permissions);
+this is what they mean here.
+
+- No release target builds the pair. `make devlaunch-build` does, into
+  `build/devlaunch/`, for the scratch machine only, and an agent may run that
+  build. The lead alone deploys the dev build there with
+  `qualification/devlaunch/deploy.sh` ([deploy kit](../qualification/devlaunch/README.md)).
+  The deploy kit installs the two executables and pins their hashes; it never
+  enables or starts a unit, and restarts a dev unit only when it was already
+  running.
+- No agent runs a file of `build/devlaunch/`, and none runs a program of the
+  managed path. Ordinary tests never start the broker or the witness as a
+  service, never use a real systemd or the real resolver, and use private
+  sockets in temporary folders.
+- The install kit's `--run` is the owner's, as root, on an AI host (the lead's
+  on the scratch machine, with the dev names). The owner alone writes the
+  signers file, the gate peers file and the packs, installs the executables,
+  enters a provider key and starts the units.
+- Targeted checks: `./internal/renderbroker/... ./cmd/ataniq-render/...
+  ./cmd/ataniq-render-witness/...` after the doctor check, `./tests/ -run
+  NamespaceRegistry` for the namespace table, and the install, deploy and
+  service-user checks named in AGENTS.md for their kits.
