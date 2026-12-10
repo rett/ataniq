@@ -8,4 +8,8 @@
   admitted and refused at send. A file argument of the operator commands
   that cannot be read is named by its position (`argument 2`), never by the
   value given, which may be a pasted signed URL, and a reply is read by the
-  exchange's one time limit.
+  exchange's one time limit. The operator commands print only the answer
+  kinds and codes the specification and the server name, and withhold every
+  other value the broker answers that the credential store would accept as
+  a key: envelope ids, attempt ids and key labels, and a vendor or plan tier
+  without a space, now print as `[withheld]`.

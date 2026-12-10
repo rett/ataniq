@@ -261,14 +261,30 @@ func TestRefusalShowsOnlyCodes(t *testing.T) {
 	if !errors.As(err, &r) || r.Code != "" || r.Kind != "" || strings.Contains(err.Error(), "planted") {
 		t.Fatalf("refusal %#v: %v", r, err)
 	}
-	for _, s := range []string{"OWNER_KEY", "IPC_NOT_HERE", "KEY_NO_STORE"} {
+	for _, s := range []string{"OWNER_KEY", "IPC_NOT_HERE", "KEY_NO_STORE", "IPC_REPLY_TOO_LARGE", "OWNER_RELEASED",
+		"PROVIDER_REJECTED_BILLING_UNKNOWN"} {
 		if ShownCode(s) != s {
 			t.Errorf("code %s not shown", s)
 		}
 	}
-	for _, s := range []string{"", "AB", "owner_key", "OWNER KEY", "OWNER_KEY\n", strings.Repeat("A", 41)} {
+	// The second-model review: any text of a code's shape was shown, so a
+	// server could put a word of its choosing in front of the owner. Only
+	// the codes of the specification and the server's own are shown.
+	for _, s := range []string{"", "AB", "owner_key", "OWNER KEY", "OWNER_KEY\n", strings.Repeat("A", 41), "UNRECOGNIZED",
+		"NOT_IMPLEMENTED", "SAMPLE_VALUE", "OWNER_KEYS"} {
 		if ShownCode(s) != "" {
 			t.Errorf("code %q shown", s)
+		}
+	}
+	for _, s := range []string{"qualified", "ack", "admitted", "pending", "polling", "receipt", "stored", "history",
+		"output", "lookup", "error", "recovered", "ok", "restored"} {
+		if ShownKind(s) != s {
+			t.Errorf("kind %s not shown", s)
+		}
+	}
+	for _, s := range []string{"", "unrecognized", "crash", "hello", "sample_value", "Receipt", "receipt ", "answer"} {
+		if ShownKind(s) != "" {
+			t.Errorf("kind %q shown", s)
 		}
 	}
 }

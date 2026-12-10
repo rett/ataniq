@@ -360,19 +360,48 @@ func TestNoURLNoCredential(t *testing.T) {
 	}
 }
 
-// shown withholds addresses and credential shapes and shows the plain text a
-// vendor or a plan tier is.
+// shown withholds addresses, credential shapes and every value the
+// credential store would accept as a key, and shows the plain text with a
+// space a vendor or a plan tier may be.
 func TestShown(t *testing.T) {
-	for _, s := range []string{"Image Vendor", "prepaid-credits", "enterprise-new", "tier 2", "Vendor Labs (EU)", "image-prepaid"} {
+	for _, s := range []string{"Image Vendor", "tier 2", "Vendor Labs (EU)", "Prepaid credits"} {
 		if shown(s) != s {
 			t.Errorf("%q withheld", s)
 		}
 	}
+	// The second-model review: a value of no credential shape the rules
+	// knew, such as these, passed, and the store would take any of them as
+	// a key.
 	for _, s := range append(slices.Clone(plantedValues), "", " x", "x ", "a/b", "a:b", "x@y", "vendor.example", "Vendor.io",
-		"k-123456", "abcdefghijklmnopqrstu", "abc123def456", strings.Repeat("a", 65), "tab\there", "nul\x00", "üml") {
+		"k-123456", "abcdefghijklmnopqrstu", "abc123def456", strings.Repeat("a", 65), "tab\there", "nul\x00", "üml",
+		"sample-value", "prepaid-credits", "enterprise-new", "image-prepaid", "a-1", "x") {
 		if shown(s) != withheld {
 			t.Errorf("%q shown", s)
 		}
+	}
+}
+
+// printAnswer shows no value of an answer that the credential store would
+// accept as a key, and no kind or code the specification does not name.
+func TestPrintAnswerVocabulary(t *testing.T) {
+	const sample = "sample-value"
+	for _, kind := range []string{"receipt", "stored", "ack", "error", "unrecognized"} {
+		var out bytes.Buffer
+		printAnswer(&out, plantedAnswer(t, kind, sample))
+		if strings.Contains(out.String(), sample) {
+			t.Errorf("%s: a value the store would take as a key was printed:\n%s", kind, out.String())
+		}
+		if kind == "unrecognized" && strings.Contains(out.String(), kind) {
+			t.Errorf("an unknown kind was printed:\n%s", out.String())
+		}
+	}
+	var out bytes.Buffer
+	a := answerOf("error")
+	unknown := rbrecord.Code("UNRECOGNIZED")
+	a.Code = &unknown
+	printAnswer(&out, a)
+	if out.String() != "answer: error\ncode: [withheld]\n" {
+		t.Errorf("an unknown code: %q", out.String())
 	}
 }
 
@@ -473,12 +502,13 @@ func TestRecordCommands(t *testing.T) {
 		t.Fatalf("conflict: exit %d:\n%s", code, out)
 	}
 
-	// An acknowledgement names the envelope and its ledger head.
+	// An acknowledgement names the envelope and its ledger head; the
+	// envelope id, which the store would take as a key, is withheld.
 	ack := answerOf("ack")
 	ack.EnvelopeState = ptr("open")
 	ack.Ack = json.RawMessage(`{"envelope":{"id":"renv-a","sha256":"sha256:00"},"head":null}`)
 	c.answer(ack)
-	if code, out, _ := c.run(nil, "register", record); code != 0 || out != "answer: ack\nenvelope state: open\nregistration: envelope renv-a, ledger head none\n" {
+	if code, out, _ := c.run(nil, "register", record); code != 0 || out != "answer: ack\nenvelope state: open\nregistration: envelope [withheld], ledger head none\n" {
 		t.Fatalf("ack: exit %d:\n%s", code, out)
 	}
 
@@ -500,7 +530,9 @@ func TestRecordCommands(t *testing.T) {
 
 // A lookup shows the plain provider job id, the vendor, the key label, the
 // terms without their URL and the audit sequence, and nothing else of the
-// answer: not the job reference, the envelope digest or the terms URL.
+// answer: not the job reference, the envelope digest or the terms URL. The
+// attempt, the key label and a plan tier that the store would take as a key
+// are withheld.
 func TestLookupShows(t *testing.T) {
 	c := newCLI(t)
 	a := answerOf("lookup")
@@ -512,8 +544,8 @@ func TestLookupShows(t *testing.T) {
 	c.answer(a)
 	record := c.file("lookup.json", []byte(`{"format":"render-job-lookup/1"}`))
 	code, out, errs := c.run(nil, "lookup", record)
-	want := "answer: lookup\nenvelope state: open\nattempt: a-1\njob id: job-77f1\nvendor: Image Vendor\n" +
-		"key label: image-prepaid\nterms: plan tier prepaid-credits, owner-declared on 2026-01-02\naudit sequence: 7\n"
+	want := "answer: lookup\nenvelope state: open\nattempt: [withheld]\njob id: job-77f1\nvendor: Image Vendor\n" +
+		"key label: [withheld]\nterms: plan tier [withheld], owner-declared on 2026-01-02\naudit sequence: 7\n"
 	if code != 0 || out != want || errs != "" {
 		t.Fatalf("exit %d:\n%s%s", code, out, errs)
 	}
@@ -572,7 +604,7 @@ func TestLookupJobID(t *testing.T) {
 		lookupOf(tc.recorded, tc.id)
 		code, out, errs := c.run(nil, "lookup", record)
 		wantLine := "job id: " + tc.want + "\n"
-		if code != 0 || errs != "" || !strings.Contains(out, "attempt: a-1\n"+wantLine+"vendor: Image Vendor\n") {
+		if code != 0 || errs != "" || !strings.Contains(out, "attempt: [withheld]\n"+wantLine+"vendor: Image Vendor\n") {
 			t.Errorf("%s: exit %d, want %q:\n%s%s", tc.name, code, wantLine, out, errs)
 		}
 		if tc.want != plantedUUID && tc.want != plantedHex {
@@ -621,7 +653,7 @@ func TestReceiptsCommand(t *testing.T) {
 	files := []string{c.file("p1.json", pageRequestFile(1)), c.file("p2.json", pageRequestFile(101)), c.file("p3.json", pageRequestFile(201))}
 	code, out, errs := c.run(nil, append([]string{"receipts", cliProject, cliRole}, files...)...)
 	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	if code != 0 || errs != "" || len(lines) != 252 || lines[0] != "receipt 1: attempt, attempt a-1, settled, envelope open, calls 1, reserved 0, settled 1" ||
+	if code != 0 || errs != "" || len(lines) != 252 || lines[0] != "receipt 1: attempt, attempt [withheld], settled, envelope open, calls 1, reserved 0, settled 1" ||
 		lines[250] != "envelope state: open" || lines[251] != "receipts: 250 from sequence 1" {
 		t.Fatalf("exit %d, %d lines, %q ... %q, %q", code, len(lines), lines[0], lines[len(lines)-1], errs)
 	}

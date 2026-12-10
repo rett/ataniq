@@ -25,13 +25,15 @@ import (
 // wrong use. Local failures go to standard error.
 //
 // What they print is only the fields named here, each checked against its
-// form first: a code is a code, a state one of its values, a label an
-// identifier, and free text (a vendor, a plan tier) is shown only when it
-// holds no address and nothing shaped like a credential (shown). No command
-// prints a record, a URL or a key: the broker answers none of the three by the
-// specification, and the commands do not trust that alone. The one other
-// provider value is the plain job id, which only lookup prints (the owner's
-// decision), through client.ShownJobID.
+// form first: a kind and a code are ones the specification or the server
+// names (client.ShownKind, client.ShownCode), a state one of its values, and
+// any other value the broker answers (an identifier, a vendor, a plan tier)
+// is shown only when the credential store would not accept it as a key and
+// it holds no address and nothing shaped like a credential (shown). No
+// command prints a record, a URL or a key: the broker answers none of the
+// three by the specification, and the commands do not trust that alone. The
+// one other provider value is the plain job id, which only lookup prints (the
+// owner's decision), through client.ShownJobID.
 
 // operatorCommands are the first words of the commands entry hands to
 // operate; every other word goes to run.
@@ -217,7 +219,10 @@ func oneOf(s string, values []string) string {
 }
 
 // identifier is s when it is an identifier of section 2.5 that shown
-// passes.
+// passes. Every identifier is 1 to 64 visible ASCII characters, which the
+// credential store would accept as a key, so shown withholds each one: an
+// envelope id, an attempt id and a key label the broker answers print as
+// [withheld].
 func identifier(s string) string {
 	if rbjson.ValidIdentifier(s) {
 		return shown(s)
@@ -237,17 +242,19 @@ var (
 	datePattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 )
 
-// shown is s when it is safe to show and [withheld] otherwise: 1 to 64
-// letters, digits, spaces and the marks . , ( ) + - _, starting with a
-// letter or a digit; no host name (a dot between a letter or digit and a
-// letter); and nothing shaped like a credential: six digits or more in all,
-// a run of twenty letters and digits or more, or a run of twelve or more that
-// mixes letters and digits. A URL always fails the first rule (it holds a
-// colon or a slash). The rules are a guard beside the broker's own, which
-// answers no URL and no credential: they withhold a key of the usual shapes
-// and may withhold a value that is neither.
+// shown is s when it is safe to show and [withheld] otherwise: never a value
+// the credential store would accept as a key (validKey: 1 to 4096 visible
+// ASCII characters, so a value without a space); 1 to 64 letters, digits,
+// spaces and the marks . , ( ) + - _, starting with a letter or a digit; no
+// host name (a dot between a letter or digit and a letter); and nothing
+// shaped like a credential: six digits or more in all, a run of twenty
+// letters and digits or more, or a run of twelve or more that mixes letters
+// and digits. A URL always fails the second rule (it holds a colon or a
+// slash). The rules are a guard beside the broker's own, which answers no URL
+// and no credential: they withhold every value that could be a key on file,
+// and so most values that are not.
 func shown(s string) string {
-	if !freeText.MatchString(s) || strings.HasSuffix(s, " ") || domainLike.MatchString(s) {
+	if validKey([]byte(s)) || !freeText.MatchString(s) || strings.HasSuffix(s, " ") || domainLike.MatchString(s) {
 		return withheld
 	}
 	digits := 0

@@ -258,26 +258,31 @@ func closedEarly(err error) bool {
 // endedErr is the text of peercred's error for a stream that ended early.
 var endedErr = regexp.MustCompile(`^peercred: the stream ended after [0-9]+ of [0-9]+ bytes$`)
 
-// codePattern is the form of a code that the client reports: the codes of
-// formats.md section 10 and the server's own refusal codes.
-var codePattern = regexp.MustCompile(`^[A-Z][A-Z_]{2,39}$`)
+// serverCodes are the server's own refusal codes (package ipc), which the
+// client reports beside the codes of formats.md section 10.
+var serverCodes = []string{ipc.RefusedMalformed, ipc.RefusedTooLarge, ipc.RefusedNotHere, ipc.RefusedBinding,
+	ipc.RefusedReplyTooLarge, ipc.RefusedKeyLabel, ipc.RefusedKeyInvalid, ipc.RefusedKeyStore, ipc.RefusedKeyNoStore}
 
-// kindPattern is the form of an answer's kind that the client reports.
-var kindPattern = regexp.MustCompile(`^[a-z][a-z_]{0,31}$`)
+// answerKinds are the kinds of the broker's answers: those of formats.md
+// section 14 (expected.answers) but the test driver's crash, the kind of an
+// enter_key answer among them.
+var answerKinds = []string{"qualified", "ack", "admitted", "pending", "polling", "receipt", "stored", "history",
+	"output", "lookup", "error", "recovered", "ok", "restored", ipc.AnswerKeyEntered}
 
-// ShownCode is code when it is of the form of a code, and "" otherwise, so
-// no other text of the server is shown in its place.
+// ShownCode is code when it is a code of formats.md section 10 or one of the
+// server's own refusal codes, and "" otherwise, so no other text of the
+// server is shown in its place.
 func ShownCode(code string) string {
-	if codePattern.MatchString(code) {
+	if rbrecord.Code(code).Listed() || slices.Contains(serverCodes, code) {
 		return code
 	}
 	return ""
 }
 
-// ShownKind is an answer's kind when it is of the form of one, and ""
-// otherwise.
+// ShownKind is an answer's kind when it is one the broker answers
+// (answerKinds), and "" otherwise.
 func ShownKind(kind string) string {
-	if kindPattern.MatchString(kind) {
+	if slices.Contains(answerKinds, kind) {
 		return kind
 	}
 	return ""
