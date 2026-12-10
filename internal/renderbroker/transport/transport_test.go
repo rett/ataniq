@@ -481,9 +481,13 @@ func TestPackHosts(t *testing.T) {
 	}
 }
 
-type delayedKeys struct{ keys }
+type delayedKeys struct {
+	keys
+	finished chan struct{}
+}
 
 func (k delayedKeys) Key(label string) (string, bool) {
+	defer close(k.finished)
 	time.Sleep(3 * time.Second)
 	return k.keys.Key(label)
 }
@@ -498,7 +502,9 @@ func TestPollDeadlineIncludesLookupAndHTTP(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var creds Credentials = keys{"bfl": key}
 				if stage == "lookup" {
-					creds = delayedKeys{keys{}}
+					finished := make(chan struct{})
+					creds = delayedKeys{keys{}, finished}
+					defer func() { <-finished }()
 				}
 				tr, err := New(Options{Allow: []string{apiHost}, Hosts: []string{apiHost}, Credentials: creds})
 				if err != nil {
