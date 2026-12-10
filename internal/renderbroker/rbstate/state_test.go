@@ -722,12 +722,12 @@ func TestStateNotImplemented(t *testing.T) {
 	m := newMemory(t)
 	b := New(m.deps())
 	ops := map[string]func() Answer{
-		"qualify": func() Answer { return b.Qualify(nil) }, "register": func() Answer { return b.Register(nil) },
-		"launch": func() Answer { return b.Launch(nil, false) }, "status": func() Answer { return b.Status(nil, true) },
+		"register": func() Answer { return b.Register(nil) },
+		"launch":   func() Answer { return b.Launch(nil, false) }, "status": func() Answer { return b.Status(nil, true) },
 		"receipts": func() Answer { return b.Receipts(nil) }, "output": func() Answer { return b.Output(nil) },
 		"stop": func() Answer { return b.Stop(nil) }, "reconcile": func() Answer { return b.Reconcile(nil) },
 		"lookup": func() Answer { return b.JobLookup(nil) }, "import": func() Answer { return b.Import("renv-a", nil) },
-		"operator": func() Answer { return b.Operator(nil) }, "release": func() Answer { return b.Release(nil) },
+		"release": func() Answer { return b.Release(nil) },
 	}
 	before := slices.Concat(m.store, m.witness)
 	for name, op := range ops {

@@ -246,11 +246,10 @@ func (b *Broker) Restart() Answer {
 		return Refuse(rbrecord.ClockRollback)
 	}
 	agrees := PolicyAgrees(v.Store, v.Witness)
-	if agrees && len(envelopeIDs(v.Store, v.Witness)) > 0 {
-		// The per-envelope checks of section 7.4 and the recovery of
-		// section 7.3 belong to later rows. Until then a startup with
-		// envelopes serves nothing rather than skip them.
-		return notImplemented("startup checks and recovery")
+	if agrees {
+		if err := b.startupChecks(v.Store, v.Witness); err != nil {
+			return unbuilt(err)
+		}
 	}
 	RewriteCopies(v.Store, v.Witness)
 	if err := b.saveStore(v.Store); err != nil {
@@ -265,6 +264,70 @@ func (b *Broker) Restart() Answer {
 	b.down, b.deferred = false, !agrees
 	b.state.Unlock()
 	return a
+}
+
+// startupChecks runs the per-envelope checks of section 7.4 and the recovery
+// of section 7.3 on domains whose policy agrees with the witness: at a
+// startup, or in the operation whose policy step restores agreement after a
+// startup deferred them (section 1). The caller holds the domains lock and
+// the operation lock alone. Later rows build them. Until then a broker with
+// envelopes answers ErrNotImplemented and serves nothing rather than skip
+// them.
+func (b *Broker) startupChecks(s *StoreDoc, w *WitnessDoc) error {
+	if len(envelopeIDs(s, w)) > 0 {
+		return fmt.Errorf("rbstate: startup checks and recovery: %w", ErrNotImplemented)
+	}
+	return nil
+}
+
+// unbuilt answers a startup that could not finish: NotImplemented for checks
+// a later row builds, BROKER_DOWN for a domain it could not read or write.
+func unbuilt(err error) Answer {
+	if !errors.Is(err, ErrNotImplemented) {
+		return failed(err)
+	}
+	a := Refuse(NotImplemented)
+	a.Err = err
+	return a
+}
+
+// beginPolicy starts an operation that changes the policy (a qualification
+// or an operator change). It runs alone, as a startup does: the policy
+// decides every other operation, and its step may resume a deferred startup.
+// It answers BROKER_DOWN while the broker is down.
+func (b *Broker) beginPolicy() (end func(), refused *Answer) {
+	b.ops.Lock()
+	if b.Down() {
+		b.ops.Unlock()
+		a := Refuse(rbrecord.BrokerDown)
+		return nil, &a
+	}
+	return b.ops.Unlock, nil
+}
+
+// resume finishes a policy step that restored agreement (section 1). When a
+// startup deferred its per-envelope checks and recovery, they run now, in the
+// same operation and after its clock check, and ok is answered once they
+// complete. A broker that cannot finish them serves nothing, as a startup
+// that cannot. The caller holds the operation lock alone (beginPolicy).
+func (b *Broker) resume(ok Answer) Answer {
+	if !b.Deferred() {
+		return ok
+	}
+	b.domains.Lock()
+	defer b.domains.Unlock()
+	v, err := b.load()
+	if err == nil {
+		err = b.startupChecks(v.Store, v.Witness)
+	}
+	b.state.Lock()
+	defer b.state.Unlock()
+	b.deferred = false
+	if err != nil {
+		b.down = true
+		return unbuilt(err)
+	}
+	return ok
 }
 
 // Deferred tells whether a policy disagreement holds back the startup checks.
