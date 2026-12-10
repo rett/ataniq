@@ -257,12 +257,9 @@ func patchFields(names string) rule {
 }
 
 var (
-	attemptPatch = patchFields(`attempt_id intent_id launch_sha256 request packs model slots slot_types
-		declared derived reserved called origin body_b64 shape qualification snapshot epoch phase rev
-		job_id http_status ready_at result_urls readings evidence_exhausted outputs receipts slots_left
-		pub_pending repeat_intent`)
+	attemptPatch        = patchFields(attemptMembers)
 	outputMetadataPatch = patchFields("slot media_type sha256 size")
-	storedOutputPatch   = patchFields("media_type sha256 size body_b64")
+	storedOutputPatch   = patchFields(storedOutputMembers)
 )
 
 func checkSetOutput(v any) error {

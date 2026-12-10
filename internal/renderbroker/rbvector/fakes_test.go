@@ -112,7 +112,7 @@ type clockBroker struct {
 	times []string
 }
 
-func (b *clockBroker) Snapshot(string) Reply {
+func (b *clockBroker) Operator(Object) Reply {
 	b.times = append(b.times, b.f.Clock.Now())
 	return emptyReply("ok")
 }
@@ -145,7 +145,7 @@ func TestVectorParseDrive(t *testing.T) {
 	c.Events = nil
 	c.Answers = nil
 	for _, ts := range now {
-		c.Events = append(c.Events, Event{Kind: "snapshot", Now: ts, Params: Object{"name": "saved"}})
+		c.Events = append(c.Events, Event{Kind: "operator", Now: ts, Params: Object{"key_entries": Object{}}})
 		c.Answers = append(c.Answers, want)
 	}
 	var b clockBroker

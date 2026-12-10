@@ -3,10 +3,15 @@ package rbvector
 import (
 	"errors"
 	"fmt"
+	"maps"
 )
 
-// Broker is a per-case adapter. Restart applies the event's optional restore
-// and damage before startup. Rebuild reconstructs from serialized domains.
+// Broker is a per-process adapter. Its durable store and witness live only in
+// Fakes.Domains: the broker reads them there at the start of every operation
+// and publishes a domain by assigning a new Store or Witness, so a damage
+// event applied between operations is what the next operation finds. The
+// driver handles snapshot, damage, a restart's restore and damage, and
+// rebuild (section 14); Restart then starts up from the domains as they are.
 // Crash discards volatile state at the interruption raised by the fake.
 type Broker interface {
 	Qualify(record Object) Reply
@@ -22,10 +27,7 @@ type Broker interface {
 	Lookup(record Object) Reply
 	Import(envelopeID string, receipts []Object) Reply
 	Operator(change Object) Reply
-	Snapshot(name string) Reply
-	Damage(damage Object) Reply
-	Restart(params Object) Reply
-	Rebuild() Reply
+	Restart() Reply
 	Release(record Object) Reply
 	Crash()
 }
@@ -52,17 +54,37 @@ func emptyReply(kind string) Reply {
 	return Reply{Answer: kind, Receipts: []Object{}, Returned: []int64{}}
 }
 
-// RunBroker drives a parsed broker case with fresh fakes and a fresh instance.
+// ErrHarness marks a vector the driver cannot apply: an unknown snapshot, a
+// damage target that is not present or domains a broker left unreadable. It
+// is never an expected conformance failure.
+var ErrHarness = errors.New("harness error")
+
+// RunBroker drives a parsed broker case with fresh fakes and a fresh instance
+// on the domains of a broker that has written nothing yet.
 func RunBroker(c *Case, newBroker Factory) error {
 	if c.Side != "broker" {
 		return fmt.Errorf("%s is not a broker case", c.Name)
 	}
-	f := &Fakes{Signer: VectorSigner()}
+	domains, err := NewDomains(c.Config)
+	if err != nil {
+		return fmt.Errorf("%w: initial domains: %w", ErrHarness, err)
+	}
+	snapshots := Snapshots{}
+	f := &Fakes{Signer: VectorSigner(), Domains: &domains}
 	f.Clock.now = c.Events[0].Now
 	b := newBroker(c.Config, c.PackDirs, f)
 	for i, e := range c.Events {
 		f.begin(e)
-		reply := dispatch(b, e)
+		var reply Reply
+		switch e.Kind {
+		case "snapshot", "damage", "restart", "rebuild":
+			b, f, reply, err = domainEvent(c, e, b, f, snapshots, newBroker)
+			if err != nil {
+				return fmt.Errorf("event %d %s: %w: %w", i, e.Kind, ErrHarness, err)
+			}
+		default:
+			reply = dispatch(b, e)
+		}
 		if err := f.Transport.fault; err != nil {
 			return fmt.Errorf("event %d %s: %w", i, e.Kind, err)
 		}
@@ -75,6 +97,47 @@ func RunBroker(c *Case, newBroker Factory) error {
 		}
 	}
 	return nil
+}
+
+// domainEvent runs the section 14 events that act on the durable domains.
+// A snapshot copies the store, never the witness. A damage event changes the
+// running broker's domains. A restart loads a restored copy or the current
+// store, with the current witness, applies its damage and starts up. A
+// rebuild ends the process: a new one is built from the serialized store and
+// witness alone, its configuration read from the store, and starts up.
+// Snapshots outlive both.
+func domainEvent(c *Case, e Event, b Broker, f *Fakes, snapshots Snapshots, newBroker Factory) (Broker, *Fakes, Reply, error) {
+	// Every domain event reads the domains as serialized, so it also checks
+	// what the broker wrote.
+	d, err := Rebuild(f.Domains.Store.Bytes(), f.Domains.Witness.Bytes())
+	if err != nil {
+		return b, f, Reply{}, fmt.Errorf("domains as written: %w", err)
+	}
+	switch e.Kind {
+	case "snapshot":
+		snapshots.Save(e.Params["name"].(string), d)
+		return b, f, emptyReply("ok"), nil
+	case "rebuild":
+		f = &Fakes{Signer: VectorSigner(), Domains: &d}
+		f.begin(e)
+		b = newBroker(d.Store.Config(), c.PackDirs, f)
+		return b, f, dispatch(b, e), nil
+	}
+	params := maps.Clone(e.Params)
+	if name, ok := params["restore"]; ok {
+		delete(params, "restore")
+		if d, err = snapshots.Restore(name.(string), d); err != nil {
+			return b, f, Reply{}, err
+		}
+	}
+	if d, err = ApplyDamage(d, params); err != nil {
+		return b, f, Reply{}, err
+	}
+	*f.Domains = d
+	if e.Kind == "damage" {
+		return b, f, emptyReply("ok"), nil
+	}
+	return b, f, dispatch(b, e), nil
 }
 
 func dispatch(b Broker, e Event) (reply Reply) {
@@ -122,14 +185,8 @@ func dispatch(b Broker, e Event) (reply Reply) {
 		return b.Import(get("envelope_id"), receipts)
 	case "operator":
 		return b.Operator(e.Params)
-	case "snapshot":
-		return b.Snapshot(get("name"))
-	case "damage":
-		return b.Damage(e.Params)
-	case "restart":
-		return b.Restart(e.Params)
-	case "rebuild":
-		return b.Rebuild()
+	case "restart", "rebuild":
+		return b.Restart()
 	case "release":
 		return b.Release(rec)
 	default:
@@ -178,9 +235,6 @@ func (nullBroker) Reconcile(record Object) Reply                     { return re
 func (nullBroker) Lookup(record Object) Reply                        { return refused() }
 func (nullBroker) Import(envelopeID string, receipts []Object) Reply { return refused() }
 func (nullBroker) Operator(change Object) Reply                      { return refused() }
-func (nullBroker) Snapshot(name string) Reply                        { return refused() }
-func (nullBroker) Damage(damage Object) Reply                        { return refused() }
-func (nullBroker) Restart(params Object) Reply                       { return refused() }
-func (nullBroker) Rebuild() Reply                                    { return refused() }
+func (nullBroker) Restart() Reply                                    { return refused() }
 func (nullBroker) Release(record Object) Reply                       { return refused() }
 func (nullBroker) Crash()                                            {}
