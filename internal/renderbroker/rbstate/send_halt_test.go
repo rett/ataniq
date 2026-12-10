@@ -190,3 +190,63 @@ func TestNoSendAfterConcurrentHalt(t *testing.T) {
 		t.Fatal("the execution wrote after the halt")
 	}
 }
+
+// Finding 2 of the second-model review: Execute checked its clock reading
+// against the witnessed floor, and the send read the clock again and sent at
+// that second reading unchecked. The recheck and the submit now use one
+// reading, checked against the reading Execute checked: one behind it is
+// CLOCK_ROLLBACK before anything is sent or written, and the admission stays
+// this process's to send. A later request is checked the same way against
+// the floor the operation last wrote; once a request went out, one behind it
+// takes the broker down.
+func TestNoSendBehindTheFloor(t *testing.T) {
+	t.Run("the submit", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.tick("2026-12-09T10:02:00Z")
+		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		reads := 0
+		e.b.deps.Clock = clockFunc(func() string {
+			reads++
+			if reads == 1 {
+				return "2026-12-09T10:02:01Z"
+			}
+			return "2026-12-09T10:01:59Z"
+		})
+		e.m.transport.script()
+		a := e.unchanged(t, func() Answer { return e.execute("att-1") })
+		want(t, a, "error", rbrecord.ClockRollback)
+		sends(t, e.m.transport)
+		if e.b.Down() {
+			t.Fatal("a refusal before the send took the broker down")
+		}
+		// The clock back past the floor, the same admission is sent.
+		e.b.deps.Clock = e.m
+		e.tick("2026-12-09T10:02:05Z")
+		e.reachesSend(t, "att-1", 1)
+	})
+
+	t.Run("a poll after T-accept", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		e.tick("2026-12-09T10:01:00Z")
+		// T-accept is written at 10:03; the clock then reads 10:02:30
+		// for the poll.
+		accepted := submitted("job-1")
+		accepted.at = "2026-12-09T10:03:00Z"
+		e.m.transport.script(accepted)
+		e.m.onCheckpoint = func(point string) {
+			if point == AfterRecord {
+				e.m.now = "2026-12-09T10:02:30Z"
+			}
+		}
+		a := e.execute("att-1")
+		if code(a) != rbrecord.BrokerDown || !errors.Is(a.Err, ErrClockRollback) || !e.b.Down() {
+			t.Fatalf("the poll behind the floor answered %s %q (%v) with the broker down %v, want BROKER_DOWN and down",
+				a.Kind, code(a), a.Err, e.b.Down())
+		}
+		sends(t, e.m.transport, "submit")
+		if got := e.attempt(t, "att-1"); got.Phase != PhaseAccepted || got.Reserved != 1 {
+			t.Fatalf("attempt after the refused poll %+v", got)
+		}
+	})
+}

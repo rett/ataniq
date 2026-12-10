@@ -672,7 +672,7 @@ func (x *launch) admit(ad *admission, reserved int64, deferred bool) Answer {
 		if err != nil {
 			return refusedBy(err)
 		}
-		return x.b.sendAttempt(x.store, x.id, e, before, env, a, int64(x.record.Operation.WallClockSeconds))
+		return x.b.sendAttempt(x.store, x.id, e, before, env, a, int64(x.record.Operation.WallClockSeconds), x.now)
 	}
 	x.b.keepWallClock(x.id, a.AttemptID, int64(x.record.Operation.WallClockSeconds))
 	answered := answer("admitted")
