@@ -166,30 +166,43 @@ func (b *Broker) ownQualification(s *StoreDoc, env *rbrecord.Envelope, key KeyEn
 // receipt.
 func (b *Broker) refuseAtSend(config Config, id, now string, e *Entry, before Summary, env *rbrecord.Envelope,
 	a *Attempt, v *verdict) Answer {
+	answered, err := b.writeSendRefusal(config, id, now, e, before, env, a, v)
+	if err != nil {
+		return refusedBy(err)
+	}
+	return answered
+}
+
+// writeSendRefusal is the write of refuseAtSend. It answers the error of a
+// write that failed, for the caller to answer as its own failures are
+// answered: refusedBy before anything was given to the Transport, and the
+// operation's failed path (a halt) once a request was.
+func (b *Broker) writeSendRefusal(config Config, id, now string, e *Entry, before Summary, env *rbrecord.Envelope,
+	a *Attempt, v *verdict) (Answer, error) {
 	if a.SlotsLeft < 1 || int64(e.Counters.ReservedOpen) < a.Reserved {
 		// Unreachable on an entry the witness agrees with: an admission
 		// holds its slots and its reservation until it is discharged.
-		return Refuse(rbrecord.StoreStale)
+		return Answer{}, refusal(rbrecord.StoreStale)
 	}
 	e.Counters.ReservedOpen -= rbrecord.Count(a.Reserved)
 	a.Reserved, a.Phase = 0, PhaseRefused
 	receipt, err := b.appendReceipt(config, now, e, sendRefusalReceipt(env, a, v), "")
 	if err != nil {
-		return refusedBy(err)
+		return Answer{}, err
 	}
 	a.Receipts = append(a.Receipts, int64(len(e.Receipts)))
 	a.Rev++
 	a.SlotsLeft = 0
 	e.Attempts[a.AttemptID] = Valid(*a)
 	if err := b.commitEntry(id, now, before, e); err != nil {
-		return refusedBy(err)
+		return Answer{}, err
 	}
 	b.takeWallClock(id, a.AttemptID)
 	answered := answer("receipt")
 	answered.Code = &v.code
 	answered.EnvelopeState = ptrTo(envelopeState(e))
 	answered.Receipts = append(answered.Receipts, receipt)
-	return answered
+	return answered, nil
 }
 
 // sendRefusalReceipt is the attempt receipt of a refusal at send. The call

@@ -176,9 +176,15 @@ func (o *operation) run() Answer {
 	}
 	if errors.Is(err, ErrNoKey) {
 		// The key went between the recheck and the send, and nothing was
-		// sent: the refusal at send of the key entry (P4).
-		return o.b.refuseAtSend(o.config, o.id, o.b.now(), o.e, o.before, o.env, a,
+		// sent: the refusal at send of the key entry (P4). The request was
+		// given to the Transport, so a write of it that fails takes the
+		// broker down, as every write of the operation does from then on.
+		answered, err := o.b.writeSendRefusal(o.config, o.id, o.b.now(), o.e, o.before, o.env, a,
 			unsupportedWith(rbrecord.CredentialPolicy, a.Derived))
+		if err != nil {
+			return o.failed(err)
+		}
+		return answered
 	}
 	out, acc := JudgeSubmit(resp, err, x, func(status int, members map[string]json.RawMessage) bool {
 		return o.pack.Rules.ZeroCharge(o.qualified, status, members)

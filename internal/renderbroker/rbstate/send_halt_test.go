@@ -3,6 +3,7 @@ package rbstate
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -249,4 +250,27 @@ func TestNoSendBehindTheFloor(t *testing.T) {
 			t.Fatalf("attempt after the refused poll %+v", got)
 		}
 	})
+}
+
+// Finding 3 of the second-model review: when the Transport answered that no
+// key is on file, the refusal at send it wrote bypassed the operation's
+// failed path, so a write that failed answered BROKER_DOWN with the broker
+// still serving, and a later execution could act on the attempt. That write
+// follows a request given to the Transport, so it takes the broker down as
+// every other write of the operation does; a startup decides the attempt.
+func TestFailedMissingKeyRefusalTakesBrokerDown(t *testing.T) {
+	e := newAdmitEnv(t, nil)
+	e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+	e.tick("2026-12-09T10:01:00Z")
+	e.m.transport.script(step{err: fmt.Errorf("transport refusal: %w", ErrNoKey), then: func() { e.m.loadErr = errLoad }})
+	a := e.execute("att-1")
+	e.m.loadErr = nil
+	if !errors.Is(a.Err, errLoad) {
+		t.Fatalf("the answer carries %v, want the load failure", a.Err)
+	}
+	e.downAfterSend(t, a, "att-1")
+	sends(t, e.m.transport, "submit")
+	// Down, the broker executes nothing more.
+	want(t, e.unchanged(t, func() Answer { return e.execute("att-1") }), "error", rbrecord.BrokerDown)
+	e.restartUnknown(t, "att-1")
 }
