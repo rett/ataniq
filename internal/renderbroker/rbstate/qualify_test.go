@@ -487,14 +487,17 @@ func TestQualify(t *testing.T) {
 		e.tick("2026-12-09T10:02:00Z")
 		e.stale(t, restored)
 
-		// The checks a later row builds cannot run: the step answers
-		// NotImplemented and the broker serves nothing, as a startup that
-		// cannot finish them, rather than skip them.
+		// The step restores agreement, and the deferred checks run in the
+		// same operation: the test entry's stored envelope is no record, so
+		// step 1 freezes it, in the witness and in the store's copy.
 		e.tick("2026-12-09T10:03:00Z")
-		got := e.b.Qualify(a)
-		if code(got) != NotImplemented || !e.b.Down() || e.b.Deferred() {
-			t.Fatalf("answer %+v, down %v, deferred %v", got, e.b.Down(), e.b.Deferred())
+		want(t, e.b.Qualify(a), "qualified", "")
+		if e.b.Down() || e.b.Deferred() {
+			t.Fatalf("down %v, deferred %v", e.b.Down(), e.b.Deferred())
 		}
-		want(t, e.b.Qualify(a), "error", rbrecord.BrokerDown)
+		s, w := e.m.docs(t)
+		if q := w.Envelopes["renv-a"].Quarantine; q == nil || *q != BindingInvalid || !CopiesAgree(s.Envelopes["renv-a"], w.Envelopes["renv-a"]) {
+			t.Fatalf("quarantine %v, copy %v", q, s.Envelopes["renv-a"].Quarantined)
+		}
 	})
 }

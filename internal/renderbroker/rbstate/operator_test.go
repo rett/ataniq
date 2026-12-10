@@ -274,9 +274,16 @@ func TestOperator(t *testing.T) {
 		e.tick("2026-12-09T10:02:00Z")
 		e.stale(t, snapshot)
 		e.tick("2026-12-09T10:03:00Z")
-		got := e.b.Operator(configChange(t, next))
-		if code(got) != NotImplemented || !e.b.Down() || e.b.Deferred() {
-			t.Fatalf("answer %+v, down %v, deferred %v", got, e.b.Down(), e.b.Deferred())
+		// The exit restores agreement and runs the deferred checks in the
+		// same operation: the test entry's stored envelope is no record, so
+		// step 1 freezes it, in the witness and in the store's copy.
+		want(t, e.b.Operator(configChange(t, next)), "ok", "")
+		if e.b.Down() || e.b.Deferred() {
+			t.Fatalf("down %v, deferred %v", e.b.Down(), e.b.Deferred())
+		}
+		s, w := e.m.docs(t)
+		if q := w.Envelopes["renv-a"].Quarantine; q == nil || *q != BindingInvalid || !CopiesAgree(s.Envelopes["renv-a"], w.Envelopes["renv-a"]) {
+			t.Fatalf("quarantine %v, copy %v", q, s.Envelopes["renv-a"].Quarantined)
 		}
 	})
 

@@ -1,8 +1,8 @@
 // Package rbstate is the render broker's state core: the typed store and
 // witness domains, the three-step write, the authority rule, the clock floor,
 // the down state, the instance generation and its deferred-operation
-// handles, the slot-key lookup and the startup skeleton (formats.md sections
-// 1, 7.4 and 9). Operations later rows build answer NotImplemented.
+// handles, the slot-key lookup and the startup (formats.md sections 1, 7.4
+// and 9). Operations later rows build answer NotImplemented.
 //
 // The core imports only the standard library and its sibling packages, and
 // makes no file, network or process calls: the domains, the clock, the
@@ -214,14 +214,22 @@ func (b *Broker) Crash() {
 }
 
 // Restart starts the process up from the domains as they are (formats.md
-// section 7.4, "Startup and instance identity"). In order:
+// section 7.4, "Startup and instance identity"). It serves nothing until its
+// own recovery is complete. In order:
 //  1. it takes a new, non-repeating instance generation from the witness;
 //  2. a clock behind the witnessed floor answers CLOCK_ROLLBACK and leaves
 //     the broker down, having changed nothing but the generation;
-//  3. it rewrites the store's copies of the witness and recomputes fenced;
-//  4. a policy disagreement answers recovered STORE_STALE and defers the
-//     per-envelope checks and recovery until a step restores agreement;
-//  5. otherwise it runs the per-envelope checks and recovery.
+//  3. a policy disagreement defers the per-envelope checks and recovery
+//     until a step restores agreement: only the witnessed quarantines stay
+//     in force (vector 70c), the copies are rewritten from the witness and
+//     fenced is recomputed, and the answer is recovered STORE_STALE;
+//  4. otherwise it runs the per-envelope checks and recovery, which also
+//     rewrite the copies and fenced (startupChecks, startup.go);
+//  5. it writes the witness and then the store.
+//
+// It answers recovered, with code QUARANTINED when an envelope is left
+// fenced or frozen. A startup that cannot finish writes nothing beyond the
+// generation and serves nothing.
 func (b *Broker) Restart() Answer {
 	b.ops.Lock()
 	defer b.ops.Unlock()
@@ -248,19 +256,23 @@ func (b *Broker) Restart() Answer {
 		return Refuse(rbrecord.ClockRollback)
 	}
 	agrees := PolicyAgrees(v.Store, v.Witness)
+	frozen := false
 	if agrees {
-		if err := b.startupChecks(v.Store, v.Witness); err != nil {
+		if frozen, err = b.startupChecks(v.Store, v.Witness); err != nil {
 			return unbuilt(err)
 		}
+	} else {
+		RewriteCopies(v.Store, v.Witness)
 	}
-	RewriteCopies(v.Store, v.Witness)
-	if err := b.saveStore(v.Store); err != nil {
+	if err := b.saveDomains(v.Store, v.Witness); err != nil {
 		return failed(err)
 	}
 	a := answer("recovered")
-	if !agrees {
-		code := rbrecord.StoreStale
-		a.Code = &code
+	switch {
+	case !agrees:
+		a.Code = ptrTo(rbrecord.StoreStale)
+	case frozen:
+		a.Code = ptrTo(rbrecord.Quarantined)
 	}
 	b.state.Lock()
 	b.down, b.deferred = false, !agrees
@@ -268,18 +280,20 @@ func (b *Broker) Restart() Answer {
 	return a
 }
 
-// startupChecks runs the per-envelope checks of section 7.4 and the recovery
-// of section 7.3 on domains whose policy agrees with the witness: at a
-// startup, or in the operation whose policy step restores agreement after a
-// startup deferred them (section 1). The caller holds the domains lock and
-// the operation lock alone. Later rows build them. Until then a broker with
-// envelopes answers ErrNotImplemented and serves nothing rather than skip
-// them.
-func (b *Broker) startupChecks(s *StoreDoc, w *WitnessDoc) error {
-	if len(envelopeIDs(s, w)) > 0 {
-		return fmt.Errorf("rbstate: startup checks and recovery: %w", ErrNotImplemented)
+// saveDomains writes the witness and then the store.
+func (b *Broker) saveDomains(s *StoreDoc, w *WitnessDoc) error {
+	witness, err := w.Encode()
+	if err != nil {
+		return err
 	}
-	return nil
+	store, err := s.Encode()
+	if err != nil {
+		return err
+	}
+	if err := b.deps.Witness.SaveWitness(witness); err != nil {
+		return err
+	}
+	return b.deps.Store.SaveStore(store)
 }
 
 // unbuilt answers a startup that could not finish: NotImplemented for checks
@@ -309,9 +323,10 @@ func (b *Broker) beginPolicy() (end func(), refused *Answer) {
 
 // resume finishes a policy step that restored agreement (section 1). When a
 // startup deferred its per-envelope checks and recovery, they run now, in the
-// same operation and after its clock check, and ok is answered once they
-// complete. A broker that cannot finish them serves nothing, as a startup
-// that cannot. The caller holds the operation lock alone (beginPolicy).
+// same operation and after its clock check, and their decisions are written;
+// ok is answered once they complete. A broker that cannot finish them
+// serves nothing, as a startup that cannot. The caller holds the operation
+// lock alone (beginPolicy).
 func (b *Broker) resume(ok Answer) Answer {
 	if !b.Deferred() {
 		return ok
@@ -320,7 +335,9 @@ func (b *Broker) resume(ok Answer) Answer {
 	defer b.domains.Unlock()
 	v, err := b.load()
 	if err == nil {
-		err = b.startupChecks(v.Store, v.Witness)
+		if _, err = b.startupChecks(v.Store, v.Witness); err == nil {
+			err = b.saveDomains(v.Store, v.Witness)
+		}
 	}
 	b.state.Lock()
 	defer b.state.Unlock()
@@ -337,14 +354,6 @@ func (b *Broker) Deferred() bool {
 	b.state.Lock()
 	defer b.state.Unlock()
 	return b.deferred
-}
-
-func (b *Broker) saveStore(s *StoreDoc) error {
-	wire, err := s.Encode()
-	if err != nil {
-		return err
-	}
-	return b.deps.Store.SaveStore(wire)
 }
 
 func (b *Broker) saveWitness(w *WitnessDoc) error {
