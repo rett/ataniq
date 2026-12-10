@@ -63,6 +63,7 @@ var svcInstallKeys = []svcInstallKey{
 	{"RENDER_WITNESS_RUN", "RenderWitnessSocketDir", "path"},
 	{"RENDER_SIGNERS", "RenderSignersPath", "path"},
 	{"RENDER_PACKS", "RenderPacksDir", "path"},
+	{"RENDER_GATE_PEERS", "RenderGatePeersPath", "path"},
 	{"DAEMON_EXE", "DaemonExe", "exe"},
 	{"HOME_EXE", "HomeExe", "exe"},
 	{"LAUNCHER_EXE", "LauncherExe", "exe"},
@@ -273,6 +274,7 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("TmpfilesAgreesWithSvcUsers", svcInstallTmpfilesAgree)
 	t.Run("RenderSocketFoldersFromTmpfiles", svcInstallRenderSocketFolders)
 	t.Run("RenderPacksFolderRootOwned", svcInstallRenderPacksFolder)
+	t.Run("RenderGatePeersFileIsTheOwners", svcInstallRenderGatePeers)
 	t.Run("DeskSocketPassesSvcUsers", svcInstallDeskSocketPasses)
 	t.Run("DryPrintsEveryStep", svcInstallDryPrintsEveryStep)
 	t.Run("NoStartInDry", svcInstallNoStartInDry)
@@ -2052,6 +2054,58 @@ func svcInstallRenderPacksFolder(t *testing.T) {
 		for name, text := range svcInstallGolden(t, m.golden) {
 			if strings.Contains(text, packs) {
 				t.Errorf("%s: the golden %s names the packs folder %s", m.golden, name, packs)
+			}
+		}
+	}
+}
+
+// The render gate peers file (RENDER_GATE_PEERS, hostlayout
+// RenderGatePeersPath) is root's configuration, written by the owner by hand:
+// it lies in CONFIG_DIR, no step of any phase makes, writes or names it, no
+// rendered file names it, and the base phase's next steps tell the owner to
+// write it.
+func svcInstallRenderGatePeers(t *testing.T) {
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		peers := v["RENDER_GATE_PEERS"]
+		if table := deskKitLayoutFields(t, m.table, m.tableVar); peers == "" || table["RenderGatePeersPath"] != peers {
+			t.Errorf("%s: RENDER_GATE_PEERS %q, hostlayout %s.RenderGatePeersPath %q", m.names, peers, m.tableVar, table["RenderGatePeersPath"])
+			continue
+		}
+		if peers == v["CONFIG_DIR"] || !svcInstallUnder(peers, v["CONFIG_DIR"]) {
+			t.Errorf("%s: RENDER_GATE_PEERS %s is not below CONFIG_DIR %s", m.names, peers, v["CONFIG_DIR"])
+		}
+		inst, projects, release := svcInstallInputs(t, v)
+		phases := []string{"base", "project", "instance", "files", "trust"}
+		if m.golden == "dev" {
+			phases = phases[:4]
+		}
+		for _, phase := range phases {
+			out := svcInstallDry(t, svcInstallNames(t, m.names), svcInstallPhaseArgs(phase, inst, projects, release)...)
+			p := svcInstallParse(t, out)
+			for _, s := range p.steps {
+				if svcInstallUnder(s.target, peers) {
+					t.Errorf("%s %s: step %s targets the gate peers file %s", m.names, phase, s.id, s.target)
+				}
+				for _, l := range s.lines {
+					if strings.Contains(l, peers) {
+						t.Errorf("%s %s: step %s names the gate peers file: %q", m.names, phase, s.id, l)
+					}
+				}
+			}
+			told := false
+			for _, l := range p.after {
+				if strings.Contains(l, peers) && strings.Contains(l, "by hand as root") && strings.Contains(l, "never makes or writes it") {
+					told = true
+				}
+			}
+			if told != (phase == "base") {
+				t.Errorf("%s %s: the next steps tell the owner to write %s: %v, want %v", m.names, phase, peers, told, phase == "base")
+			}
+		}
+		for name, text := range svcInstallGolden(t, m.golden) {
+			if strings.Contains(text, peers) {
+				t.Errorf("%s: the golden %s names the gate peers file %s", m.golden, name, peers)
 			}
 		}
 	}

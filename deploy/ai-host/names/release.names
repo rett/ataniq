@@ -28,6 +28,9 @@ RENDER_SIGNERS /etc/ataniq/render-signers # hostlayout RenderSignersPath
 # RENDER_PACKS is root's: phase base makes it empty and the owner installs
 # each render pack there by hand as root.
 RENDER_PACKS /etc/ataniq/render-packs # hostlayout RenderPacksDir
+# RENDER_GATE_PEERS is root's: the owner writes it by hand as root, and the
+# kit never makes or writes it.
+RENDER_GATE_PEERS /etc/ataniq/render-gate-peers # hostlayout RenderGatePeersPath
 
 # The executables in LIB_DIR.
 DAEMON_EXE ataniqd # hostlayout DaemonExe

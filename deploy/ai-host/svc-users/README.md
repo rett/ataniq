@@ -252,6 +252,15 @@ writable by its group or others, no link and no file with a second link; the
 broker refuses the whole folder otherwise. This check does not judge the folder
 or the packs in it yet.
 
+### The render gate peers file (not judged yet)
+
+`/etc/ataniq/render-gate-peers` names the peers the render broker's gate socket
+admits: the account, the control group of its unit, and the project and role
+of each. It is root's configuration; the owner writes it by hand as root
+before the broker first starts, a regular file of root's with one link, mode
+0644, no link ([INSTALL.md](INSTALL.md), "The render broker's units"). The
+install kit never makes or writes it. This check does not judge it yet.
+
 ### The trust root and its files (section 3.2)
 
 `/usr/lib/ataniq` holds the pinned executables (`ataniqd`, `ataniq-home`,

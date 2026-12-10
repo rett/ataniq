@@ -264,6 +264,31 @@ others and none setuid, setgid or sticky, no link, and no file with a second
 (hard) link. The broker refuses the whole folder when any entry breaks one of
 these rules.
 
+**The render gate peers file** (`RENDER_GATE_PEERS`, `/etc/ataniq/render-gate-peers`
+with the release names) names the peers the broker's gate socket admits: for
+each, the account it runs as, the control group of its unit (exactly, or with
+`"below": true` that group and every group below it), and the project and role
+its requests must carry. It is root's configuration, and the kit never makes or
+writes it: write it yourself, by hand as root, before the broker first starts.
+It must be a regular file of root's with one link, not a link, with no group or
+other write bit and no setuid, setgid or sticky bit (mode 0644: the broker's
+account reads it), in a folder of root's that group and others cannot write. It
+is one JSON object of exactly two members:
+
+```json
+{
+  "format": "ataniq-render-gate-peers/1",
+  "peers": [
+    {"user": "ACCOUNT", "cgroup": "/system.slice/UNIT.service", "below": false, "project": "PROJECT", "role": "ROLE"}
+  ]
+}
+```
+
+Every member of a peer is required; a duplicate, unknown or missing member
+refuses the whole file. An empty `peers` list is allowed: the gate then admits
+no one. The broker reads the file once, at its start, and refuses to start
+when it is missing or refused; after a change, restart the broker.
+
 ## Upgrades are not this kit's
 
 The kit installs a layout once. A step whose target is already there in another

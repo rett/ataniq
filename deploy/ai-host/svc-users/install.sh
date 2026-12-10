@@ -278,6 +278,7 @@ key RENDER_WITNESS_STATE:RenderWitnessStateDir:path
 key RENDER_WITNESS_RUN:RenderWitnessSocketDir:path
 key RENDER_SIGNERS:RenderSignersPath:path
 key RENDER_PACKS:RenderPacksDir:path
+key RENDER_GATE_PEERS:RenderGatePeersPath:path
 key DAEMON_EXE:DaemonExe:exe
 key HOME_EXE:HomeExe:exe
 key LAUNCHER_EXE:LauncherExe:exe
@@ -478,6 +479,7 @@ load_names() {
       RENDER_WITNESS_STATE) N_RENDER_WITNESS_STATE=$_v ;;
       RENDER_WITNESS_RUN) N_RENDER_WITNESS_RUN=$_v ;;
       RENDER_PACKS) N_RENDER_PACKS=$_v ;;
+      RENDER_GATE_PEERS) N_RENDER_GATE_PEERS=$_v ;;
       DAEMON_EXE) N_DAEMON_EXE=$_v ;;
       HOME_EXE) N_HOME_EXE=$_v ;;
       LAUNCHER_EXE) N_LAUNCHER_EXE=$_v ;;
@@ -2075,6 +2077,7 @@ next_base() {
   say "- Enable and start the launcher's socket and the home once the home is configured: systemctl enable --now $N_LAUNCHER_SOCKET $N_HOME_UNIT"
   say "- Leave the render broker's units disabled and stopped ($N_RENDER_SOCKET_UNIT, $N_RENDER_UNIT, $N_RENDER_WITNESS_SOCKET_UNIT, $N_RENDER_WITNESS_UNIT): $N_LIB_DIR holds no $N_RENDER_EXE or $N_RENDER_WITNESS_EXE yet, and the group $N_RENDER_GATE_GROUP has no member."
   say "- The render packs are yours: install each pack by hand as root as a folder in $N_RENDER_PACKS, every folder and file root's, none writable by its group or others, no link and no file with a second link. The kit makes the folder empty and never installs a pack."
+  say "- The render gate peers file is yours: before the broker first starts, write $N_RENDER_GATE_PEERS by hand as root, a regular file of root's with one link and mode 0644, naming the peers the gate admits (an empty peers list admits no one). The kit never makes or writes it."
   say "- The desk account ($N_DESK_USER), its sshd block, its key, desk.conf and its desk map line are the desk kit's: deploy/ai-host/desk/README.md, never this kit."
   if [ "$N_MODE" = release ]; then
     say '- At the end of sitting S5, run the read-only checks svc-users.sh --check and desk-kit.sh --check as their READMEs say.'
