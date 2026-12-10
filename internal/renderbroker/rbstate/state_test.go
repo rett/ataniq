@@ -22,6 +22,10 @@ type memory struct {
 	now            string
 	crashAt        string
 	log            []string
+	// transport is the provider the broker reaches, nil for none.
+	transport *scripted
+	// onCheckpoint, when set, is told every boundary after it is logged.
+	onCheckpoint func(point string)
 }
 
 type crash struct{}
@@ -50,6 +54,9 @@ func (m *memory) Now() string { return m.now }
 
 func (m *memory) Checkpoint(point string) {
 	m.log = append(m.log, point)
+	if m.onCheckpoint != nil {
+		m.onCheckpoint(point)
+	}
 	if point == m.crashAt {
 		m.crashAt = ""
 		panic(crash{})
@@ -57,7 +64,11 @@ func (m *memory) Checkpoint(point string) {
 }
 
 func (m *memory) deps() Deps {
-	return Deps{Store: m, Witness: m, Clock: m, Boundary: m}
+	d := Deps{Store: m, Witness: m, Clock: m, Boundary: m}
+	if m.transport != nil {
+		d.Transport = m.transport
+	}
+	return d
 }
 
 func (m *memory) docs(t *testing.T) (*StoreDoc, *WitnessDoc) {

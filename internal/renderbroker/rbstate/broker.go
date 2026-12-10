@@ -52,6 +52,8 @@ type Deps struct {
 	Boundary Boundary
 	// Packs are the pack directories, by name, for the rows that read them.
 	Packs map[string]fs.FS
+	// Transport carries the provider operation (provider.go).
+	Transport Transport
 }
 
 // Answer is the broker's answer to one event (formats.md section 14,

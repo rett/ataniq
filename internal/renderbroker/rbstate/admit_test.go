@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -285,13 +284,33 @@ func TestAdmit(t *testing.T) {
 
 	t.Run("an immediate admission goes on into execution", func(t *testing.T) {
 		e := newAdmitEnv(t, nil)
-		a := e.send(t, "att-1", "intent-1", nil, false)
-		if code(a) != NotImplemented || !errors.Is(a.Err, ErrNotImplemented) || !strings.Contains(a.Err.Error(), "execution") {
-			t.Fatalf("answer %+v", a)
+		e.m.transport.script(step{err: ErrConnectionLost})
+		e.m.log = nil
+		e.provided(t, e.send(t, "att-1", "intent-1", nil, false), 1, rbrecord.ProviderNoAnswer, "uncertain", "open")
+		// The admission commits before anything is sent, and the outcome
+		// after it.
+		write := []string{"witness", AfterPrepare, "store", AfterStore, "witness"}
+		if !slices.Equal(e.m.log, append(slices.Clone(write), write...)) {
+			t.Fatalf("writes %v", e.m.log)
 		}
-		if e.attempt(t, "att-1").Phase != PhaseAdmitted || e.entry(t).Counters.Calls != 1 {
-			t.Fatal("the admission did not commit before execution")
+		sends(t, e.m.transport, "submit")
+		if e.attempt(t, "att-1").Phase != PhaseUncertain || e.entry(t).Counters.Calls != 1 {
+			t.Fatal("the admission was not sent")
 		}
+	})
+
+	t.Run("an immediate admission is rechecked at send", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.m.transport.script()
+		// The envelope expires between the admission's store commit and
+		// the send: the recheck reads the clock again and refuses.
+		e.m.onCheckpoint = func(point string) {
+			if point == AfterStore {
+				e.m.now, e.m.onCheckpoint = "2026-12-15T00:00:01Z", nil
+			}
+		}
+		e.refusedAtSendAnswer(t, e.send(t, "att-1", "intent-1", nil, false), "att-1", 1, rbrecord.EnvelopeExpired)
+		sends(t, e.m.transport)
 	})
 
 	t.Run("before authentication", func(t *testing.T) {

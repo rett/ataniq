@@ -76,8 +76,9 @@ import (
 // snapshots the key label and terms and records the covering qualification
 // (none for a trial) and the instance generation. From its commit on the
 // attempt is possibly sent. A deferred launch answers admitted there, and
-// Execute (execute.go) runs it later; an immediate one goes on into
-// execution (section 7), which a later row builds.
+// Execute (execute.go) runs it later; an immediate one goes on at once
+// through the same send-time recheck into the provider operation (section 7,
+// provider.go).
 
 // contradictions are the codes of A3 and A5: a refusal that stops the
 // envelope.
@@ -667,8 +668,13 @@ func (x *launch) admit(ad *admission, reserved int64, deferred bool) Answer {
 		return refusedBy(err)
 	}
 	if !deferred {
-		return notImplemented("launch: execution (section 7)")
+		before, err := Summarize(x.id, e)
+		if err != nil {
+			return refusedBy(err)
+		}
+		return x.b.sendAttempt(x.store, x.id, e, before, env, a, int64(x.record.Operation.WallClockSeconds))
 	}
+	x.b.keepWallClock(x.id, a.AttemptID, int64(x.record.Operation.WallClockSeconds))
 	answered := answer("admitted")
 	answered.EnvelopeState = ptrTo(envelopeState(e))
 	return answered
