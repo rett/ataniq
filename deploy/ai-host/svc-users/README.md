@@ -1,7 +1,7 @@
 # The service-user layout check on an AI host
 
-The managed path runs the home, the daemon, the launcher and each project's
-holder and workload under accounts of their own, in groups of their own, behind
+The managed path runs the home, the daemon, the launcher, the render broker with
+its witness, and each project's holder and workload under accounts of their own, in groups of their own, behind
 root-owned files, folders and sockets (N2 section 4). `svc-users.sh` is the
 read-only check of that layout. It creates nothing, changes nothing and starts
 nothing: it runs no `systemctl`, `busctl`, `systemd-run`, `loginctl`, `sudo`,
@@ -47,13 +47,15 @@ socket unit are in place. Agents never run `--check`; they run only
   program of a folder the user may write stands in for one of its tools. It
   needs `awk`, `find`, `grep`, `sort`, `stat`, `sha256sum` and `tr` of GNU
   coreutils and findutils, and runs on Linux only.
-- **Know what it reads.** `/etc/passwd`, `/etc/group`, `/etc/shadow` (only the
+- **Know what it reads.** `/etc/passwd` (and whether the home of each render account is `/`, never
+  the home itself), `/etc/group`, `/etc/shadow` (only the
   class of each `ataniq*` account's password field, never the field), the
   subuid and subgid files, `/etc/login.defs`, the lingering folder, the stat of
   each checked path and of every folder above it, the files of
   `/usr/lib/ataniq`, the digest and instance files, the system unit folders,
   the polkit rule folders and the Yama setting. It reads no secret, no key and
-  no state of the home, the daemon or the launcher.
+  no state of the home, the daemon, the launcher, the render broker or its
+  witness.
 
 ## Steps
 
@@ -135,12 +137,13 @@ with `#` are ignored):
 |---|---|
 | `instance INST16` | the one `/etc/ataniq/launcher/instances/*.conf`, by its name without `.conf`; `instance none` or `instance many` when there is not exactly one |
 | `passwd NAME:UID:GID:SHELL` | every line of `/etc/passwd`, without the comment and the home folder |
+| `pwhome NAME root\|other` | for `ataniq-render` and `ataniq-render-witness` only: `root` when the account's passwd home is `/`, which the install sets, and `other` when it is anything else (the home itself is never listed) |
 | `pwclass NAME CLASS` | the class of an `ataniq*` account's password field: `star` (`*`), `bang` (`!`, `!!` or `!*`), `empty`, `hash` (anything else, a locked hash `!$...` too) or `missing` |
 | `group NAME:GID:MEMBERS` | every line of `/etc/group` |
 | `subuid NAME:START:COUNT`, `subgid ...` | every line of `/etc/subuid` and `/etc/subgid` |
 | `logindefs KEY N` | `SYS_UID_MIN` and `SYS_UID_MAX` of `/etc/login.defs`, when it names them |
 | `linger NAME` | each entry of `/var/lib/systemd/linger` |
-| `stat KIND UID GID MODE PATH` | KIND `d`, `f`, `l` (link, never followed), `s` (socket) or `o`; MODE octal with the special bits, from `stat -c %a`; `missing - - - PATH` or `unreadable - - - PATH` when the path cannot be read; every folder above a checked path is listed too |
+| `stat KIND UID GID MODE PATH` | KIND `d`, `f`, `l` (link, never followed), `s` (socket) or `o`; MODE octal with the special bits, from `stat -c %a`; `missing - - - PATH` or `unreadable - - - PATH` when the path cannot be read; every folder above a checked path is listed too; the render state folders `/var/lib/ataniq-render` and `/var/lib/ataniq-render-witness` are checked paths, and a `stat` record of each is one every host has |
 | `digest HEX NAME` | the SHA-256 of each regular file of `/usr/lib/ataniq` |
 | `pinned HEX NAME`, `pinbad N` | each line of the digest file, and a line that is not in `sha256sum` form |
 | `instkey KEY VALUE` | the `authority` and `incarnation` lines of the instance file |
@@ -159,8 +162,9 @@ the tests use it on trees they make.
 
 ### Accounts and groups (section 4.1)
 
-The accounts are `ataniq-home` (the home), `ataniqd` (the daemon), and for each
-project `ataniq-hNN` (its holder) and `ataniq-wNN` (its workload), the two
+The accounts are `ataniq-home` (the home), `ataniqd` (the daemon),
+`ataniq-render` (the render broker), `ataniq-render-witness` (its witness), and
+for each project `ataniq-hNN` (its holder) and `ataniq-wNN` (its workload), the two
 digits NN pairing them. The groups are `ataniq-homegate`, `ataniq-launch` and
 `ataniq-desk`, and each account's own group. Desk accounts (`ataniq-desk-*`) are
 checked here only for the groups they are in: their shell, keys and session
@@ -178,17 +182,33 @@ that group. The check refuses:
   `/etc/subgid` range;
 - a login shell other than `nologin` or `false`; a password field other than `*`
   or `!`; lingering;
-- a missing `ataniq-home` or `ataniqd`; a holder without its workload or the
+- a missing `ataniq-home`, `ataniqd`, `ataniq-render` or
+  `ataniq-render-witness`; a holder without its workload or the
   reverse (no pair at all is only a note: root adds projects later); another
   account that starts with `ataniq`;
 - a primary group that is not the account's own;
+- a render account whose passwd home is not `/` (the install gives it no home
+  folder: it keeps its state in its folder under `/var/lib`, see "The state
+  folders of the render broker and its witness");
 - the daemon outside `ataniq-homegate` or `ataniq-launch`, or in any other
   group; anyone but the daemon in those two groups; any account but a desk
   account in `ataniq-desk`; the daemon in a holder's or a workload's group; a
   holder in a workload's group or in the daemon's; anyone but the owner in the
-  group of `ataniq-home`, the daemon, a holder or a workload; a service or desk
-  account in `wheel`, `sudo` or `admin`; any other group a service account is
-  in.
+  group of `ataniq-home`, the daemon, `ataniq-render`, `ataniq-render-witness`, a
+  holder or a workload; a service or desk account in `wheel`, `sudo` or `admin`;
+  any other group a service account is in. The render accounts have no group
+  beside their own.
+
+### The state folders of the render broker and its witness
+
+`/var/lib/ataniq-render` and `/var/lib/ataniq-render-witness` hold the state of
+the render broker and of its witness, each private to its own account. Each must
+be a folder owned by that account, with the account's own group and mode 0700.
+A missing folder is a finding. A folder whose `stat` record is not in the
+listing is a stop, not a finding: the check could not see it. A folder's owner
+is judged only when the account and its group exist, so a missing account shows
+up as its own finding first (step 9). The passwd home of each render account is
+judged too: it must be `/`. All of these are step 33.
 
 ### The trust root and its files (section 3.2)
 
@@ -337,8 +357,10 @@ at all. Lock the account so no password can ever open it: the field `*` or `!`.
 of its own running for it, outside the system units this layout expects. Turn
 lingering off for it and remove its entry in the lingering folder.
 
-**9. ServiceAccountMissing.** `ataniq-home` or `ataniqd` does not exist. Create
-it as a locked system account of its own, as the install steps say.
+**9. ServiceAccountMissing.** `ataniq-home`, `ataniqd`, `ataniq-render` or
+`ataniq-render-witness` does not exist. Create the account, as the install steps
+say: a locked system account of its own, with a nologin shell and its own group.
+The install makes the render accounts with the home `/` and no home folder.
 
 **10. HolderWithoutWorkload.** A project has an `ataniq-hNN` without its
 `ataniq-wNN`, or the reverse. Create the missing one, or remove the other: root
@@ -384,14 +406,15 @@ of that group.
 route.
 
 **21. ServiceGroupExtraMember.** An account other than the owner is a member of
-the group of `ataniq-home`, of the daemon, of a holder or of a workload (a
-workload in a holder's group, or a desk account in any of them), or of the own
-group of a desk account (`ataniq-desk-NAME`), which only the account of that
-name may be in. Take it out of that group.
+the group of `ataniq-home`, of the daemon, of `ataniq-render`, of
+`ataniq-render-witness`, of a holder or of a workload (a workload in a holder's
+group, a render account in the other's group, or a desk account in any of them),
+or of the own group of a desk account (`ataniq-desk-NAME`), which only the
+account of that name may be in. Take it out of that group.
 
 **22. ServiceAccountExtraGroups.** A service or desk account is a member of a
 group the layout does not give it: the daemon has exactly `ataniq-homegate` and
-`ataniq-launch` beside its own, the others none (a desk account has
+`ataniq-launch` beside its own, the others none (the render accounts too; a desk account has
 `ataniq-desk`). Take it out of that group.
 
 **23. WritableTrustRoot.** A folder or file of the trust root is not
@@ -448,7 +471,14 @@ the gate socket gets the home's own group, and the daemon, which is not in it,
 cannot connect. Make it so, as the install says.
 
 **33. BrokerFolderMode.** `/run/ataniq-launcher-sock` is missing or is not owned
-by root with group `ataniq-launch` and mode 0750. Make it so.
+by root with group `ataniq-launch` and mode 0750; or the state folder of the
+render broker or of its witness (`/var/lib/ataniq-render`,
+`/var/lib/ataniq-render-witness`) is missing or is not owned by that account and
+its own group with mode 0700; or the passwd home of either account is not `/`.
+Make it so, as the install says: give a render state folder to its account and
+that account's own group with mode 0700, and set the account's home to `/`. A
+folder that holds state is never removed to make it so: set its owner and mode
+in place.
 
 **34. DeskFolderMode.** The desk folder under `/run/ataniq/INST` is missing or is
 not owned by root with group `ataniq-desk` and mode 0750. Make it so.
@@ -529,9 +559,10 @@ it is a line of a file of the host, put it right; if the check itself seems
 wrong, run it again from a copy of the script that you have compared with the
 reviewed hash. While this stop stands, no other judgement runs.
 
-**47. ListingRecordMissing (stop).** The listing lacks a record every host has:
-one `instance` record and one `yama` record. Run the check again from a copy of
-the script that you have compared with the reviewed hash.
+**47. ListingRecordMissing (stop).** The listing lacks a record every host has
+(one `instance` record, one `yama` record, a `stat` record of each render state
+folder), or is empty. Run the check again from a copy of this script that you
+have compared with the reviewed hash.
 
 **48. DuplicateName (stop).** A name is twice in `/etc/passwd` or in
 `/etc/group`, so what each record says is ambiguous. Make every name appear once.
