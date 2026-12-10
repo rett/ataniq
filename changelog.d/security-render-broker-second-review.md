@@ -64,3 +64,5 @@
   completion receives `STALE_OPERATION`.
   Key entry retries an interrupted terminal settings query during cleanup
   so it can restore echo on the terminal's current settings.
+  The terminal read-back must show both character echo and newline echo
+  off before key entry prompts or reads a byte.

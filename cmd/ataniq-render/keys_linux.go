@@ -127,7 +127,7 @@ func keyFromFD(ctx context.Context, source int, prompt io.Writer, label string) 
 			return nil, fmt.Errorf("the terminal's echo could not be turned off: %v; nothing was read", err)
 		}
 		defer restoreEcho(fd, saved)
-		if set, err := getTermios(fd); err != nil || set.Lflag&syscall.ECHO != 0 {
+		if set, err := getTermios(fd); err != nil || set.Lflag&(syscall.ECHO|syscall.ECHONL) != 0 {
 			return nil, errors.New("refused: the terminal's echo is still on after it was turned off; nothing was read")
 		}
 		defer fmt.Fprintln(prompt)

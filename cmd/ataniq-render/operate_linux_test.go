@@ -1391,6 +1391,39 @@ func TestRestoreEchoInterruptedQuery(t *testing.T) {
 	}
 }
 
+func TestKeyEnterRefusesNewlineEcho(t *testing.T) {
+	in, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	defer w.Close()
+	if _, err := w.WriteString("sample\n"); err != nil {
+		t.Fatal(err)
+	}
+	saved := syscall.Termios{Lflag: syscall.ECHO | syscall.ECHONL | syscall.ICANON}
+	current := saved
+	getTermios = func(int) (syscall.Termios, error) { return current, nil }
+	putTermios = func(_ int, attrs *syscall.Termios) error {
+		current = *attrs
+		current.Lflag |= syscall.ECHONL // This terminal keeps echoing newlines.
+		return nil
+	}
+	t.Cleanup(func() { getTermios, putTermios = termios, setTermios })
+	var prompt bytes.Buffer
+	key, err := keyFrom(t.Context(), in, &prompt, "sample")
+	if err == nil || len(key) != 0 || prompt.Len() != 0 || current != saved {
+		t.Fatalf("newline echo: key length %d, error %v, prompt length %d, flags %#x",
+			len(key), err, prompt.Len(), current.Lflag)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if rest, err := io.ReadAll(in); err != nil || string(rest) != "sample\n" {
+		t.Fatalf("refusal left %d input bytes, error %v", len(rest), err)
+	}
+}
+
 // key list prints the labels on file, a folder of the broker's account
 // only, and refuses a folder that is not.
 func TestKeyList(t *testing.T) {
