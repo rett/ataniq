@@ -36,6 +36,36 @@ func TestGlobalUnicast(t *testing.T) {
 	}
 }
 
+// TestEmbeddedIPv4: every IPv6 form that carries an IPv4 address is refused
+// with a private one inside. IPv4-mapped addresses are judged by the address
+// inside; the other forms are refused whatever they carry, as no provider is
+// reached through them.
+func TestEmbeddedIPv4(t *testing.T) {
+	for _, c := range []struct {
+		form, private, public string
+		judged                bool // passes with a public address inside
+	}{
+		{"IPv4-mapped ::ffff:0:0/96", "::ffff:10.0.0.1", "::ffff:1.1.1.1", true},
+		{"IPv4-mapped, loopback", "::ffff:127.0.0.1", "::ffff:8.8.8.8", true},
+		{"IPv4-compatible ::/96", "::10.0.0.1", "::1.1.1.1", false},
+		{"IPv4-compatible, loopback", "::127.0.0.1", "::8.8.8.8", false},
+		{"IPv4-compatible, metadata", "::169.254.169.254", "::93.184.216.34", false},
+		{"IPv4-translated ::ffff:0:0:0/96", "::ffff:0:10.0.0.1", "::ffff:0:1.1.1.1", false},
+		{"IPv4-translated, private", "::ffff:0:192.168.1.1", "::ffff:0:8.8.8.8", false},
+		{"NAT64 64:ff9b::/96", "64:ff9b::192.168.1.1", "64:ff9b::1.1.1.1", false},
+		{"local NAT64 64:ff9b:1::/48", "64:ff9b:1::10.0.0.1", "64:ff9b:1::1.1.1.1", false},
+		{"6to4 2002::/16", "2002:c0a8:101::1", "2002:101:101::1", false},
+		{"Teredo 2001::/32", "2001:0:a00:1::f5ff:fffe", "2001:0:101:101::fefe:fefe", false},
+	} {
+		if globalUnicast(netip.MustParseAddr(c.private)) {
+			t.Errorf("%s: %s passed", c.form, c.private)
+		}
+		if got := globalUnicast(netip.MustParseAddr(c.public)); got != c.judged {
+			t.Errorf("%s: %s passed %v, want %v", c.form, c.public, got, c.judged)
+		}
+	}
+}
+
 // TestControlRefuses: the dialer's Control refuses a destination that is
 // not global unicast and an address of this host, on the address it is
 // given; it is called directly here, so no socket is made.
@@ -55,6 +85,10 @@ func TestControlRefuses(t *testing.T) {
 		{"tcp6", "[fe80::1%eth0]:443", ErrAddressRefused},
 		{"tcp6", "[fd00::1]:443", ErrAddressRefused},
 		{"tcp6", "[::ffff:127.0.0.1]:443", ErrAddressRefused},
+		{"tcp6", "[::10.0.0.1]:443", ErrAddressRefused},
+		{"tcp6", "[::1.1.1.1]:443", ErrAddressRefused},
+		{"tcp6", "[::ffff:0:10.0.0.1]:443", ErrAddressRefused},
+		{"tcp6", "[64:ff9b::10.0.0.1]:443", ErrAddressRefused},
 		{"tcp4", "93.184.216.34:443", ErrOwnAddress},
 		{"tcp6", "[2a00:1450:4001::1]:443", ErrOwnAddress},
 		{"tcp6", "[::ffff:93.184.216.34]:443", ErrOwnAddress},

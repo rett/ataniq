@@ -10,7 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"ataniq/internal/assignment/wire"
 	"ataniq/internal/hostlayout"
@@ -399,6 +402,132 @@ func TestLeftoverTemporaryKeyIsReplaced(t *testing.T) {
 			t.Fatalf("created %v err %v", created, err)
 		}
 	})
+}
+
+// onCreate sets createHook for the test and restores it at the end.
+func onCreate(t *testing.T, hook func()) {
+	t.Helper()
+	old := createHook
+	createHook = hook
+	t.Cleanup(func() { createHook = old })
+}
+
+// TestOverlappingFirstStarts: a second start that begins while the first
+// is creating the key waits for it, then loads the key the first made. The
+// first reports created and the second does not, so the fingerprint is
+// printed once, and neither removes the other's temporary name.
+func TestOverlappingFirstStarts(t *testing.T) {
+	dir := keyDir(t)
+	type result struct {
+		k       *Key
+		created bool
+		err     error
+	}
+	second := make(chan result, 1)
+	var once sync.Once
+	onCreate(t, func() {
+		once.Do(func() {
+			go func() {
+				k, created, err := LoadOrCreate(dir)
+				second <- result{k, created, err}
+			}()
+			// Give the second start time to run as far as it can while
+			// the first holds its new key under the temporary name.
+			select {
+			case r := <-second:
+				second <- r
+			case <-time.After(200 * time.Millisecond):
+			}
+		})
+	})
+	k, created, err := LoadOrCreate(dir)
+	if err != nil || !created {
+		t.Fatalf("first start: created %v, err %v", created, err)
+	}
+	r := <-second
+	if r.err != nil || r.created {
+		t.Fatalf("overlapping start: created %v, err %v", r.created, r.err)
+	}
+	if r.k.KeyID() != k.KeyID() {
+		t.Fatalf("overlapping start loaded %s, want %s", r.k.KeyID(), k.KeyID())
+	}
+	checkOneKey(t, dir, k)
+}
+
+// TestCreationHoldsTheFolderLock: the key folder is flocked while a key is
+// created, and the lock is dropped when the start returns.
+func TestCreationHoldsTheFolderLock(t *testing.T) {
+	dir := keyDir(t)
+	tryLock := func() error {
+		d, err := os.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		return syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+	var during error
+	onCreate(t, func() { during = tryLock() })
+	if _, created, err := LoadOrCreate(dir); err != nil || !created {
+		t.Fatalf("created %v, err %v", created, err)
+	}
+	if !errors.Is(during, syscall.EWOULDBLOCK) {
+		t.Fatalf("lock taken while the key was created: %v, want EWOULDBLOCK", during)
+	}
+	if err := tryLock(); err != nil {
+		t.Fatalf("lock still held after the start: %v", err)
+	}
+}
+
+// TestManyConcurrentFirstStarts: of many starts at once on an empty folder
+// exactly one creates the key and every one loads it.
+func TestManyConcurrentFirstStarts(t *testing.T) {
+	for range 20 {
+		dir := keyDir(t)
+		const n = 8
+		var (
+			wg      sync.WaitGroup
+			keys    [n]*Key
+			created [n]bool
+			errs    [n]error
+		)
+		for i := range n {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				keys[i], created[i], errs[i] = LoadOrCreate(dir)
+			}()
+		}
+		wg.Wait()
+		makers := 0
+		for i := range n {
+			if errs[i] != nil {
+				t.Fatalf("start %d: %v", i, errs[i])
+			}
+			if created[i] {
+				makers++
+			}
+			if keys[i].KeyID() != keys[0].KeyID() {
+				t.Fatalf("start %d loaded %s, start 0 %s", i, keys[i].KeyID(), keys[0].KeyID())
+			}
+		}
+		if makers != 1 {
+			t.Fatalf("%d starts reported created, want 1", makers)
+		}
+		checkOneKey(t, dir, keys[0])
+	}
+}
+
+// checkOneKey checks that dir holds k's seed as the key file alone.
+func checkOneKey(t *testing.T, dir string, k *Key) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Join(dir, KeyFile))
+	if err != nil || !bytes.Equal(got, k.priv.Seed()) {
+		t.Fatalf("key file %x (%v), want the loaded key's seed", got, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("the key folder holds %d names, want the key file alone", len(entries))
+	}
 }
 
 func chmod(t *testing.T, path string, mode fs.FileMode) {
