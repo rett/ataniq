@@ -75,9 +75,9 @@ import (
 // and the three slots, consumes one call, counts the output budget,
 // snapshots the key label and terms and records the covering qualification
 // (none for a trial) and the instance generation. From its commit on the
-// attempt is possibly sent. A deferred launch answers admitted there; an
-// immediate one goes on into execution (section 7), which a later row
-// builds.
+// attempt is possibly sent. A deferred launch answers admitted there, and
+// Execute (execute.go) runs it later; an immediate one goes on into
+// execution (section 7), which a later row builds.
 
 // contradictions are the codes of A3 and A5: a refusal that stops the
 // envelope.
@@ -356,16 +356,7 @@ func (x *launch) commit(code rbrecord.Code, receipts ...json.RawMessage) Answer 
 	return a
 }
 
-func (x *launch) write() error {
-	return x.b.CommitEnvelope(x.id, x.now, func(s *StoreDoc, _ *WitnessDoc) error {
-		current, err := Summarize(x.id, s.Envelopes[x.id])
-		if err != nil || !SameSummary(current, x.before) {
-			return refusal(rbrecord.StoreStale)
-		}
-		s.Envelopes[x.id] = x.entry
-		return nil
-	})
-}
+func (x *launch) write() error { return x.b.commitEntry(x.id, x.now, x.before, x.entry) }
 
 // gate runs A3 to A10, R aside. It answers the admission, or the first
 // refusal.
@@ -387,15 +378,15 @@ func (x *launch) gate() (*admission, *verdict) {
 	if !x.fresh() {
 		return nil, refusedWith(rbrecord.StaleRequest).having(d)
 	}
-	if !x.valid() {
+	if !inWindow(env, x.now) {
 		return nil, refusedWith(rbrecord.EnvelopeExpired).having(d)
 	}
 	// A8.
-	key, ok := x.config.KeyEntries[string(env.Credential.Label)]
-	if !ok || key.Kind != "api-key" || !key.Prepaid || key.AutoTopUp {
+	key, ok := keyOnFile(x.config, env)
+	if !ok {
 		return nil, unsupportedWith(rbrecord.CredentialPolicy, d)
 	}
-	if installed, ok := x.config.InstalledPacks[string(env.Generator.Pack)]; !ok || installed != string(env.Generator.PackSHA256) {
+	if !packInstalled(x.config, env) {
 		return nil, unsupportedWith(rbrecord.PackNotInstalled, d)
 	}
 	ad := &admission{shape: shape, key: key}
@@ -499,14 +490,6 @@ func (x *launch) fresh() bool {
 	skew := int64(now.Sub(issued) / time.Second)
 	limits := x.config.Limits
 	return skew <= limits.LaunchFreshnessSeconds && skew >= -limits.FutureSkewSeconds
-}
-
-// valid checks A7: not_before <= now < expires_at.
-func (x *launch) valid() bool {
-	notBefore, err1 := ParseTime(string(x.env.NotBefore))
-	expires, err2 := ParseTime(string(x.env.ExpiresAt))
-	now, err3 := ParseTime(x.now)
-	return err1 == nil && err2 == nil && err3 == nil && !now.Before(notBefore) && now.Before(expires)
 }
 
 // intentHeld checks A9 from the attempts themselves, not from the intent
