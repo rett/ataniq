@@ -8,20 +8,27 @@
 // its parts, in this order, refusing to start at the first failure with the
 // reason on standard error (the journal):
 //
+//  0. a dev launch build first prints the dev mark line and refuses a host
+//     with a production marker, an executable that is not the dev render
+//     broker in the dev folder and a start past the dev sunset
+//     (devlaunch_linux.go); the release build has no such check;
 //  1. it refuses to run as root or as any account but RenderUser;
-//  2. it loads the instance key from RenderStateDir, creating it on the
-//     first start, and then prints the pin text once (hostkey); it loads the
-//     owner pin from RenderSignersPath;
-//  3. it opens the store in RenderStateDir (diskstore) and the witness
+//  2. it opens the store in RenderStateDir (diskstore) and the witness
 //     client on the witness's socket in RenderWitnessSocketDir, anchored in
-//     RenderStateDir (witnessd). An empty store on an empty witness is a new
-//     broker: the witness's first document and then the first store are
-//     saved, with the owner pin and the initial limits of section 9. The
-//     store's owner_pin must be the pin of the signers file (Pin.Check);
+//     RenderStateDir (witnessd);
+//  3. it loads the instance key from RenderStateDir (hostkey). It makes the
+//     key, and then prints the pin text once, only for a new broker, an
+//     empty store on an empty witness; with no key file beside a store or a
+//     witness that holds state it refuses, and the owner restores the key.
+//     It loads the owner pin from RenderSignersPath. For a new broker the
+//     witness's first document and then the first store are saved, with the
+//     owner pin and the initial limits of section 9. The store's owner_pin
+//     must be the pin of the signers file (Pin.Check);
 //  4. it loads the packs from RenderPacksDir (packfs) and opens the
 //     credential store in RenderStateDir (credstore), which must pass its
-//     checks; the transport is the real one once a key is on file and one
-//     that sends nothing otherwise (transport.Select). A dev launch build
+//     checks, every key file on it included; the transport is the real one
+//     once a key is on file and one that sends nothing otherwise
+//     (transport.Select). A dev launch build
 //     whose stand-in switch is on sends to the stand-in provider instead
 //     (devlaunch_linux.go); the release build has no switch;
 //  5. it reads the gate peers file RenderGatePeersPath (gatepeers_linux.go)
@@ -44,10 +51,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/signal"
 	"os/user"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -205,9 +214,21 @@ type options struct {
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	code := run(ctx, os.Args[1:], os.Stderr, realHost{}, hostlayout.Current(), options{})
+	code := entry(ctx, "/", os.Args[1:], os.Stderr)
 	stop()
 	os.Exit(code)
+}
+
+// entry is what main runs: the start check of a dev launch build (devStart;
+// none in any other build), then the command on the real host and this
+// build's layout. main is its only caller, so every test that calls run runs
+// the command without the dev check. hostRoot is the root of the host's
+// files, "/" for main. A refused dev start answers 1.
+func entry(ctx context.Context, hostRoot string, args []string, stderr io.Writer) int {
+	if err := devStart(hostRoot, args, stderr); err != nil {
+		return 1
+	}
+	return run(ctx, args, stderr, realHost{}, hostlayout.Current(), options{})
 }
 
 // run serves until ctx ends. It answers 2 for a wrong use, 1 for a refusal
@@ -279,20 +300,7 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 		return err
 	}
 
-	// 2. The instance key and the owner pin.
-	key, created, err := hostkey.LoadOrCreate(l.RenderStateDir)
-	if err != nil {
-		return fmt.Errorf("the instance key in %s: %w", l.RenderStateDir, err)
-	}
-	if created {
-		fmt.Fprintf(stderr, "ataniq-render: made the broker's instance key; pin it on qargi's side as broker_key_id:\n%s", key.PinText())
-	}
-	pin, err := h.LoadPin(l.RenderSignersPath)
-	if err != nil {
-		return fmt.Errorf("the owner pin %s: %w", l.RenderSignersPath, err)
-	}
-
-	// 3. The store and the witness.
+	// 2. The store and the witness.
 	store, err := diskstore.OpenStore(l.RenderStateDir)
 	if err != nil {
 		return fmt.Errorf("the store in %s: %w", l.RenderStateDir, err)
@@ -306,6 +314,16 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 		WitnessUID: acct.witness, Anchor: anchor, Timeout: o.WitnessTimeout})
 	if err != nil {
 		return err
+	}
+
+	// 3. The instance key, the owner pin and the domains.
+	key, err := instanceKey(stderr, l.RenderStateDir, store, witness)
+	if err != nil {
+		return err
+	}
+	pin, err := h.LoadPin(l.RenderSignersPath)
+	if err != nil {
+		return fmt.Errorf("the owner pin %s: %w", l.RenderSignersPath, err)
 	}
 	config, err := openDomains(store, witness, pin, logf)
 	if err != nil {
@@ -325,7 +343,7 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 		return fmt.Errorf("refused: the credential store in %s: %w", l.RenderStateDir, err)
 	}
 	defer closeLogged(logf, "the credential store", creds.Close)
-	if _, err := creds.Labels(); err != nil {
+	if err := checkCredentials(creds); err != nil {
 		return fmt.Errorf("refused: the credential store in %s: %w", l.RenderStateDir, err)
 	}
 
@@ -385,6 +403,55 @@ func closeLogged(logf func(string, ...any), what string, close func() error) {
 	}
 }
 
+// instanceKey loads the broker's instance key from dir, and makes it only for
+// a new broker: one whose store and witness are both empty. A broker whose
+// store or witness holds state and whose key file is missing is refused, so
+// it never starts under a new identity that Qargi has not pinned; the owner
+// restores the key. A key file that is there is loaded and checked by
+// hostkey whatever the domains hold. The store's lock, which the caller
+// holds, keeps another start from making a key meanwhile. On creation it
+// prints the pin text once to stderr.
+func instanceKey(stderr io.Writer, dir string, store *diskstore.Store, witness rbstate.Witness) (*hostkey.Key, error) {
+	_, err := os.Lstat(filepath.Join(dir, hostkey.KeyFile))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := checkNewBroker(store, witness); err != nil {
+			return nil, err
+		}
+	case err != nil:
+		return nil, fmt.Errorf("the instance key in %s: %w", dir, err)
+	}
+	key, created, err := hostkey.LoadOrCreate(dir)
+	if err != nil {
+		return nil, fmt.Errorf("the instance key in %s: %w", dir, err)
+	}
+	if created {
+		fmt.Fprintf(stderr, "ataniq-render: made the broker's instance key; pin it on qargi's side as broker_key_id:\n%s", key.PinText())
+	}
+	return key, nil
+}
+
+// checkNewBroker answers nil when the store and the witness are both empty,
+// a new broker's, and the refusal otherwise. The witness is asked only when
+// the store is empty.
+func checkNewBroker(store *diskstore.Store, witness rbstate.Witness) error {
+	_, err := store.LoadStore()
+	switch {
+	case err == nil:
+		return errors.New("refused: the instance key is missing while the store holds state; the owner restores it")
+	case !errors.Is(err, diskstore.ErrEmpty):
+		return fmt.Errorf("the store: %w", err)
+	}
+	_, err = witness.LoadWitness()
+	switch {
+	case err == nil:
+		return errors.New("refused: the instance key is missing while the witness holds state; the owner restores it")
+	case !errors.Is(err, witnessd.ErrEmpty):
+		return fmt.Errorf("the witness: %w", err)
+	}
+	return nil
+}
+
 // openDomains returns the store's configuration. An empty store is a new
 // broker's: when the witness is empty too, its first document is saved and
 // then the first store, both from rbstate.NewDomains with the owner pin, this
@@ -435,6 +502,27 @@ func openDomains(store *diskstore.Store, witness rbstate.Witness, pin hostkey.Pi
 	}
 	logf("made the first store, owner pin %s %s", pin.Owner.Principal, pin.Owner.KeyID)
 	return config, nil
+}
+
+// checkCredentials checks every key file of the credential store as a send
+// would read it (credstore Check): its type, owner, mode, link count, size
+// and content. transport.Select asks only whether a usable key is on file
+// (Entered), which passes over a key file that fails its checks, so without
+// this check such a file would start the broker on the transport that sends
+// nothing and log that no key is on file. The store's no-key answer, a key
+// file removed since the listing, is no failure. The error names the label,
+// never a key byte.
+func checkCredentials(creds *credstore.Store) error {
+	labels, err := creds.Labels()
+	if err != nil {
+		return err
+	}
+	for _, label := range labels {
+		if err := creds.Check(label); err != nil && !errors.Is(err, credstore.ErrNoKey) {
+			return fmt.Errorf("the key under %s: %w", label, err)
+		}
+	}
+	return nil
 }
 
 // gatePeers reads the gate peers file and resolves each peer's user.

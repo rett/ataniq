@@ -253,16 +253,17 @@ func CheckHost(root fs.FS, exe string) error {
 	return nil
 }
 
-// CheckSelf refuses an executable that is not one of the five dev
-// executables, by name, in the dev folder: exe must be absolute and clean, its
-// folder exactly the dev LibDir. The read-only commands "waiver-draft" and
+// CheckSelf refuses an executable that is not one of the seven dev
+// executables, by name, in the dev folder: the daemon, the home, the
+// launcher, the holder, the witness, the render broker and the render witness.
+// exe must be absolute and clean, its folder exactly the dev LibDir. The read-only commands "waiver-draft" and
 // "--version" are exempt from this rule only; [CheckHost] still applies to
 // them.
 func CheckSelf(exe, command string) error {
 	if command == "waiver-draft" || command == "--version" {
 		return nil
 	}
-	names := []string{dev.DaemonExe, dev.HomeExe, dev.LauncherExe, dev.HolderExe, dev.WitnessExe}
+	names := []string{dev.DaemonExe, dev.HomeExe, dev.LauncherExe, dev.HolderExe, dev.WitnessExe, dev.RenderExe, dev.RenderWitnessExe}
 	if !absClean(exe) || path.Dir(exe) != dev.LibDir || !slices.Contains(names, path.Base(exe)) {
 		return &Refusal{CodeOutsideTrustRoot, "own-path", "the executable is not a dev executable in " + dev.LibDir}
 	}

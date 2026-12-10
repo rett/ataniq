@@ -323,6 +323,24 @@ func runOnce(t *testing.T, h *fakeHost, l hostlayout.Layout) (int, string) {
 	return code, out.String()
 }
 
+// runRefused runs a start that must be refused and answers its code and
+// output. A start that serves instead fails the test, after it is stopped,
+// rather than serve until the test's time runs out.
+func runRefused(t *testing.T, h *fakeHost, l hostlayout.Layout) (int, string) {
+	t.Helper()
+	b := start(t, h, l, options{})
+	select {
+	case code := <-b.done:
+		return code, b.stderr.String()
+	case <-b.ready:
+		code := b.stop(t)
+		t.Fatalf("the start was not refused: it served and stopped with exit %d:\n%s", code, b.stderr.String())
+	case <-time.After(20 * time.Second):
+		t.Fatalf("the start neither ended nor served:\n%s", b.stderr.String())
+	}
+	return -1, ""
+}
+
 // exchange sends one request on the gate socket and answers the reply.
 func exchange(t *testing.T, path string, req ipc.Request) ipc.Reply {
 	t.Helper()
@@ -468,6 +486,85 @@ func TestBadCredentialStoreRefuses(t *testing.T) {
 	}
 }
 
+// A key file that fails the credential store's checks refuses the start
+// with the label and the reason, before a socket is taken: the broker never
+// starts on the transport that sends nothing with a log that no key is on
+// file. A leftover temporary file beside it is no label and is not read.
+func TestBadKeyFileRefuses(t *testing.T) {
+	for name, c := range map[string]struct {
+		spoil func(t *testing.T, dir string)
+		want  string
+	}{
+		"readable by its group": {func(t *testing.T, dir string) { writeKey(t, dir, "openai", "sk-test", 0o640) }, "mode 0640"},
+		"readable by others":    {func(t *testing.T, dir string) { writeKey(t, dir, "openai", "sk-test", 0o604) }, "mode 0604"},
+		"two links": {func(t *testing.T, dir string) {
+			writeKey(t, dir, "openai", "sk-test", 0o600)
+			if err := os.Link(filepath.Join(dir, "openai"), filepath.Join(dir, "other")); err != nil {
+				t.Fatal(err)
+			}
+		}, "more than one link"},
+		"a link": {func(t *testing.T, dir string) {
+			target := filepath.Join(t.TempDir(), "key")
+			if err := os.WriteFile(target, []byte("sk-test"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(dir, "openai")); err != nil {
+				t.Fatal(err)
+			}
+		}, "key file: a link"},
+		"a folder": {func(t *testing.T, dir string) {
+			if err := os.Mkdir(filepath.Join(dir, "openai"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "not a regular file"},
+		"empty":           {func(t *testing.T, dir string) { writeKey(t, dir, "openai", "", 0o600) }, "credstore: the key is not"},
+		"too long":        {func(t *testing.T, dir string) { writeKey(t, dir, "openai", strings.Repeat("k", 4097), 0o600) }, "credstore: the key is not"},
+		"a newline in it": {func(t *testing.T, dir string) { writeKey(t, dir, "openai", "sk-test\n", 0o600) }, "credstore: the key is not"},
+		"beside a good one": {func(t *testing.T, dir string) {
+			writeKey(t, dir, "aaa", "sk-good", 0o600)
+			writeKey(t, dir, "openai", "sk test", 0o600)
+		}, "credstore: the key is not"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := layoutIn(t)
+			h := goodHost(t, l)
+			startWitness(t, l, h)
+			dir := filepath.Join(l.RenderStateDir, "credentials")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeKey(t, dir, "leftover.new", "x y", 0o644)
+			c.spoil(t, dir)
+			code, out := runRefused(t, h, l)
+			if code != 1 || !strings.Contains(out, "refused: the credential store in "+l.RenderStateDir+": the key under openai: ") ||
+				!strings.Contains(out, c.want) {
+				t.Fatalf("exit %d, want 1 with %q:\n%s", code, c.want, out)
+			}
+			if h.taken() || strings.Contains(out, "no provider key") {
+				t.Fatalf("a refused key file took the gate or chose a transport:\n%s", out)
+			}
+			for _, key := range []string{"sk-test", "sk test", "sk-good"} {
+				if strings.Contains(out, key) {
+					t.Fatalf("the refusal shows a key:\n%s", out)
+				}
+			}
+		})
+	}
+}
+
+// writeKey writes a key file with the text and mode in the credentials
+// folder dir.
+func writeKey(t *testing.T, dir, label, text string, mode os.FileMode) {
+	t.Helper()
+	path := filepath.Join(dir, label)
+	if err := os.WriteFile(path, []byte(text), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Without its witness the broker stays down: on its first start it cannot
 // make the witness's first document, and on a later start its startup cannot
 // read the witness. It serves nothing either way.
@@ -505,6 +602,91 @@ func TestMissingWitnessKeepsBrokerDown(t *testing.T) {
 		if code != 1 || !strings.Contains(out, "the broker is down after its startup: error BROKER_DOWN") ||
 			!strings.Contains(out, "connect to the witness") {
 			t.Fatalf("exit %d:\n%s", code, out)
+		}
+	})
+}
+
+// The instance key is made only for a new broker. A broker whose key file
+// is missing while its store or its witness holds state is refused before
+// it serves, makes no key and prints no pin text: it never starts under a
+// new identity that Qargi has not pinned. A first start without its witness
+// makes no key either, since it cannot tell the witness is empty.
+func TestMissingKeyWithStateRefuses(t *testing.T) {
+	keyPath := func(l hostlayout.Layout) string { return filepath.Join(l.RenderStateDir, hostkey.KeyFile) }
+	// started makes a broker with state and stops it.
+	started := func(t *testing.T) (hostlayout.Layout, *fakeHost) {
+		t.Helper()
+		l := layoutIn(t)
+		h := goodHost(t, l)
+		startWitness(t, l, h)
+		b := start(t, h, l, options{})
+		b.serving(t)
+		if code := b.stop(t); code != 0 {
+			t.Fatalf("exit %d:\n%s", code, b.stderr.String())
+		}
+		return l, h
+	}
+	noKey := func(t *testing.T, l hostlayout.Layout, out string) {
+		t.Helper()
+		if _, err := os.Lstat(keyPath(l)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a refused start made a key: %v", err)
+		}
+		if strings.Contains(out, "broker_key_id") || strings.Contains(out, "generation") {
+			t.Errorf("a refused start printed the pin text or ran the startup:\n%s", out)
+		}
+	}
+	t.Run("the store holds state", func(t *testing.T) {
+		l, h := started(t)
+		if err := os.Remove(keyPath(l)); err != nil {
+			t.Fatal(err)
+		}
+		h.gateTaken = false
+		code, out := runRefused(t, h, l)
+		if code != 1 || !strings.Contains(out, "refused: the instance key is missing while the store holds state; the owner restores it") {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		noKey(t, l, out)
+		if h.taken() {
+			t.Error("a refused start took the gate socket")
+		}
+	})
+	t.Run("the witness holds state", func(t *testing.T) {
+		l, h := started(t)
+		if err := os.Remove(keyPath(l)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(filepath.Join(l.RenderStateDir, "store")); err != nil {
+			t.Fatal(err)
+		}
+		code, out := runRefused(t, h, l)
+		if code != 1 || !strings.Contains(out, "refused: the instance key is missing while the witness holds state; the owner restores it") {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		noKey(t, l, out)
+	})
+	t.Run("no witness on a first start", func(t *testing.T) {
+		l := layoutIn(t)
+		h := goodHost(t, l)
+		code, out := runRefused(t, h, l)
+		if code != 1 || !strings.Contains(out, "the witness: witnessd: connect to the witness") {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		noKey(t, l, out)
+	})
+	t.Run("the key on file is kept", func(t *testing.T) {
+		l, h := started(t)
+		before, err := os.ReadFile(keyPath(l))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := start(t, h, l, options{})
+		b.serving(t)
+		if code := b.stop(t); code != 0 {
+			t.Fatalf("exit %d:\n%s", code, b.stderr.String())
+		}
+		after, err := os.ReadFile(keyPath(l))
+		if err != nil || !bytes.Equal(before, after) || strings.Contains(b.stderr.String(), "broker_key_id") {
+			t.Fatalf("the key changed or its pin text was printed again: %v\n%s", err, b.stderr.String())
 		}
 	})
 }
@@ -590,11 +772,15 @@ func TestLostStoreRefuses(t *testing.T) {
 
 // A start that stopped between the witness's first document and the first
 // store finishes on the next start: the witness holds exactly the first
-// document, so only the store is saved.
+// document, so only the store is saved. That start had made the instance key
+// before it saved anything, as every first start does.
 func TestFirstStartResumes(t *testing.T) {
 	l := layoutIn(t)
 	h := goodHost(t, l)
 	startWitness(t, l, h)
+	if _, created, err := hostkey.LoadOrCreate(l.RenderStateDir); err != nil || !created {
+		t.Fatalf("the first start's key: created %v, %v", created, err)
+	}
 	anchor, err := witnessd.OpenAnchor(l.RenderStateDir)
 	if err != nil {
 		t.Fatal(err)

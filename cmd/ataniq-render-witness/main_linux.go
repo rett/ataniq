@@ -9,7 +9,10 @@
 // It takes every name from internal/hostlayout: the state folder, the socket
 // folder and the accounts of the witness and the broker. It refuses to run
 // as root, as another account than the witness's, or when the broker's
-// account is root or its own. It stops on SIGTERM or SIGINT.
+// account is root or its own. It stops on SIGTERM or SIGINT. A dev launch
+// build first prints the dev mark line and refuses a host with a production
+// marker and an executable that is not the dev render witness in the dev
+// folder (devlaunch_linux.go).
 package main
 
 import (
@@ -73,9 +76,21 @@ func (realHost) Unsetenv(key string) error { return os.Unsetenv(key) }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	code := run(ctx, os.Args[1:], os.Stderr, realHost{}, hostlayout.Current())
+	code := entry(ctx, "/", os.Args[1:], os.Stderr)
 	stop()
 	os.Exit(code)
+}
+
+// entry is what main runs: the start check of a dev launch build (devStart;
+// none in any other build), then the command on the real host and this
+// build's layout. main is its only caller, so every test that calls run runs
+// the command without the dev check. hostRoot is the root of the host's
+// files, "/" for main. A refused dev start answers 1.
+func entry(ctx context.Context, hostRoot string, args []string, stderr io.Writer) int {
+	if err := devStart(hostRoot, args, stderr); err != nil {
+		return 1
+	}
+	return run(ctx, args, stderr, realHost{}, hostlayout.Current())
 }
 
 // run serves until ctx ends. It answers 2 for a wrong use, 1 for a refusal
