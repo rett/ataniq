@@ -434,7 +434,8 @@ reading the operation has taken, including the time the job became ready.
 A poll that exhausts its budget during credential lookup, pacing, or the
 provider exchange returns `PROVIDER_TIMEOUT` and keeps the reservation.
 Elapsed time also consumes the remaining budget, even during a clock
-correction or while a handle waits for completion. A reading behind the floor
+correction or while a handle waits for completion. An earlier elapsed-clock
+reading leaves time already spent charged to the operation. A reading behind the floor
 sends nothing: before the operation's first request it answers
 `CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
 above. A completion refused before it sends or settles keeps its handle.

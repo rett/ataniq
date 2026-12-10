@@ -25,6 +25,7 @@ type Deferred struct {
 	Deadline          time.Time
 	latest            time.Time
 	elapsedDeadline   time.Time
+	latestMono        time.Time
 }
 
 type handles struct {

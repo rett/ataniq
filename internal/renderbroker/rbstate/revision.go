@@ -146,7 +146,7 @@ func (b *Broker) resumed(s *StoreDoc, d Deferred, e *Entry, a *Attempt, now stri
 		end = mono.Add(deadline.Sub(start))
 	}
 	o := &operation{b: b, config: s.Config, id: d.Envelope, env: env, e: e, before: before, a: a, pack: pack,
-		deadline: deadline, latest: d.latest, elapsedDeadline: end, qualified: zeroChargeQualified(s, a)}
+		deadline: deadline, latest: d.latest, elapsedDeadline: end, latestMono: d.latestMono, qualified: zeroChargeQualified(s, a)}
 	o.remaining(start, mono)
 	return o, ""
 }

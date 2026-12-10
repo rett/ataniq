@@ -73,3 +73,4 @@
   Key entry reads regular files directly so each read advances the caller's shared file position.
   Key entry refuses a PTY master before reopening standard input.
   Key entry retries an interrupted restore write and discards the key if it cannot restore terminal echo.
+  A backwards elapsed-clock reading preserves the remaining budget across polls and a paused fetch.
