@@ -67,11 +67,10 @@ func (b *Broker) Complete(handle string) Answer {
 		return *refused
 	}
 	defer end()
-	d, code := b.Handle(handle)
+	d, code := b.lookupHandle(handle, true)
 	if code != "" {
 		return Refuse(code)
 	}
-	b.Close(handle)
 	defer b.Serialize(d.Envelope)()
 	b.domains.Lock()
 	defer b.domains.Unlock()

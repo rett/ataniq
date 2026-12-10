@@ -60,3 +60,5 @@
   clock, including time spent waiting for a paused fetch to resume.
   Key entry opens a private non-blocking input description so overlapping
   readers keep their own settings. It refuses an input it cannot reopen.
+  Concurrent completions of one poll handle send one poll. The other
+  completion receives `STALE_OPERATION`.
