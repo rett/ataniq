@@ -21,10 +21,10 @@
 #                of install-self-test/names-bad/, judges each account case of
 #                install-self-test/accounts/ and each folder-chain case of
 #                install-self-test/chains/, builds the plan of each phase
-#                and compares the render broker's account and folder steps of
-#                the base plan with install-self-test/render-plan/. It reads
-#                only the kit's own files, in place, runs nothing on the host
-#                and writes nothing.
+#                and compares the render broker's group, account, folder and
+#                unit steps of the base plan with
+#                install-self-test/render-plan/. It reads only the kit's own
+#                files, in place, runs nothing on the host and writes nothing.
 #   --dry        any user. Prints the plan of one phase and its SHA-256. It
 #                reads only the names file, the files named on its command
 #                line and whether the login shells it chooses from exist, and
@@ -78,6 +78,16 @@ FD_BROKER=ataniq-broker
 FD_DESK=ataniq-desk
 FD_ADMIN=ataniq-admin
 BROKER_SOCK=broker.sock
+# The render broker's and its witness's descriptor names and socket file names:
+# kit values until their executables exist.
+FD_RENDER=ataniq-render
+FD_RENDER_WITNESS=ataniq-render-witness
+RENDER_SOCK=render.sock
+RENDER_WITNESS_SOCK=witness.sock
+# The addresses the render broker may never reach: it talks to the generator
+# providers on the internet and to nothing local. Literal ranges, never names
+# resolved at install time.
+RENDER_DENY='localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7'
 
 # The system's own folders of units, tmpfiles.d and sysctl.d files, and the
 # file that names the sources of its accounts and groups.
@@ -286,6 +296,7 @@ key DESK_USER:DeskUser:account
 key HOMEGATE_GROUP:HomeGateGroup:account
 key LAUNCH_GROUP:LaunchGroup:account
 key DESK_GROUP:DeskGroup:account
+key RENDER_GATE_GROUP:RenderGateGroup:account
 key SLICE_PREFIX:SlicePrefix:sliceprefix
 key DAEMON_UNIT:DaemonUnit:service
 key HOME_UNIT:HomeUnit:service
@@ -360,6 +371,8 @@ prog_names() {
   a '  if (src != want[k]) fail("line " NR ": the source of " k " is not " want[k])'
   a '  m = check(kind[k], f[2])'
   a '  if (m != "") fail("line " NR ": " k " " m)'
+  # StateDirectory= of the render units takes the folder's name under /var/lib.
+  a '  if ((k == "RENDER_STATE" || k == "RENDER_WITNESS_STATE") && f[2] !~ /^\/var\/lib\/[^\/]+$/) fail("line " NR ": " k " is not a folder directly in /var/lib")'
   a '  val[k] = f[2]'
   a '}'
   a 'END {'
@@ -460,11 +473,15 @@ load_names() {
       HOME_GATE) N_HOME_GATE=$_v ;;
       INSTANCE_RUN) N_INSTANCE_RUN=$_v ;;
       RENDER_STATE) N_RENDER_STATE=$_v ;;
+      RENDER_RUN) N_RENDER_RUN=$_v ;;
       RENDER_WITNESS_STATE) N_RENDER_WITNESS_STATE=$_v ;;
+      RENDER_WITNESS_RUN) N_RENDER_WITNESS_RUN=$_v ;;
       DAEMON_EXE) N_DAEMON_EXE=$_v ;;
       HOME_EXE) N_HOME_EXE=$_v ;;
       LAUNCHER_EXE) N_LAUNCHER_EXE=$_v ;;
       HOLDER_EXE) N_HOLDER_EXE=$_v ;;
+      RENDER_EXE) N_RENDER_EXE=$_v ;;
+      RENDER_WITNESS_EXE) N_RENDER_WITNESS_EXE=$_v ;;
       PROBE_EXE) N_PROBE_EXE=$_v ;;
       HOOK_EXE) N_HOOK_EXE=$_v ;;
       DESK_EXE) N_DESK_EXE=$_v ;;
@@ -478,11 +495,16 @@ load_names() {
       HOMEGATE_GROUP) N_HOMEGATE_GROUP=$_v ;;
       LAUNCH_GROUP) N_LAUNCH_GROUP=$_v ;;
       DESK_GROUP) N_DESK_GROUP=$_v ;;
+      RENDER_GATE_GROUP) N_RENDER_GATE_GROUP=$_v ;;
       SLICE_PREFIX) N_SLICE_PREFIX=$_v ;;
       DAEMON_UNIT) N_DAEMON_UNIT=$_v ;;
       HOME_UNIT) N_HOME_UNIT=$_v ;;
       LAUNCHER_UNIT) N_LAUNCHER_UNIT=$_v ;;
       LAUNCHER_SOCKET) N_LAUNCHER_SOCKET=$_v ;;
+      RENDER_UNIT) N_RENDER_UNIT=$_v ;;
+      RENDER_SOCKET_UNIT) N_RENDER_SOCKET_UNIT=$_v ;;
+      RENDER_WITNESS_UNIT) N_RENDER_WITNESS_UNIT=$_v ;;
+      RENDER_WITNESS_SOCKET_UNIT) N_RENDER_WITNESS_SOCKET_UNIT=$_v ;;
       DESK_SOCKET_UNIT) N_DESK_SOCKET_UNIT=$_v ;;
       ADMIN_SOCKET_UNIT) N_ADMIN_SOCKET_UNIT=$_v ;;
       DAEMON_STATE) N_DAEMON_STATE=$_v ;;
@@ -498,6 +520,8 @@ load_names() {
   TOP_SLICE=$STEM.slice
   DAEMON_CGROUP=/system.slice/$N_DAEMON_UNIT
   BROKER_PATH=$N_LAUNCHER_SOCK/$BROKER_SOCK
+  RENDER_PATH=$N_RENDER_RUN/$RENDER_SOCK
+  RENDER_WITNESS_PATH=$N_RENDER_WITNESS_RUN/$RENDER_WITNESS_SOCK
   TMPFILES_BASE=$TMPFILES_DIR/$STEM.conf
   SYSCTL_FILE=$SYSCTL_DIR/60-$STEM-yama.conf
   LAUNCHER_CONFIG=$(dir_of "$N_LAUNCHER_DIGESTS")
@@ -608,6 +632,96 @@ r_launcher() {
   tx 'Restart=no'
 }
 
+# The render broker: one per host, activated by its socket, which only root
+# and the render gate group may connect to. It runs as its own account, reaches
+# the internet and nothing local, and writes only its state folder.
+r_render_socket() {
+  T=
+  tx '[Unit]'
+  tx 'Description=Ataniq render broker socket'
+  tx ''
+  tx '[Socket]'
+  tx "ListenStream=$RENDER_PATH"
+  tx 'SocketUser=root'
+  tx "SocketGroup=$N_RENDER_GATE_GROUP"
+  tx 'SocketMode=0660'
+  tx 'DirectoryMode=0750'
+  tx "FileDescriptorName=$FD_RENDER"
+  tx 'Accept=no'
+  tx "Service=$N_RENDER_UNIT"
+  tx ''
+  tx '[Install]'
+  tx 'WantedBy=sockets.target'
+}
+
+r_render() {
+  T=
+  tx '[Unit]'
+  tx 'Description=Ataniq render broker'
+  tx "Requires=$N_RENDER_SOCKET_UNIT $N_RENDER_WITNESS_SOCKET_UNIT"
+  tx "After=$N_RENDER_SOCKET_UNIT $N_RENDER_WITNESS_SOCKET_UNIT"
+  tx ''
+  tx '[Service]'
+  tx 'Type=exec'
+  tx "User=$N_RENDER_USER"
+  tx "Group=$N_RENDER_USER"
+  tx "ExecStart=$N_LIB_DIR/$N_RENDER_EXE serve"
+  tx 'NoNewPrivileges=yes'
+  tx 'Restart=no'
+  tx 'ProtectSystem=strict'
+  tx 'ProtectHome=yes'
+  tx 'PrivateTmp=yes'
+  tx "StateDirectory=${N_RENDER_STATE##*/}"
+  tx 'StateDirectoryMode=0700'
+  tx 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6'
+  tx "IPAddressDeny=$RENDER_DENY"
+}
+
+# The render witness: it holds the broker's generation counter, and only the
+# broker's account (by its own group) may connect to its socket. It has no
+# network at all.
+r_render_witness_socket() {
+  T=
+  tx '[Unit]'
+  tx 'Description=Ataniq render witness socket'
+  tx ''
+  tx '[Socket]'
+  tx "ListenStream=$RENDER_WITNESS_PATH"
+  tx "SocketUser=$N_RENDER_WITNESS_USER"
+  tx "SocketGroup=$N_RENDER_USER"
+  tx 'SocketMode=0660'
+  tx 'DirectoryMode=0750'
+  tx "FileDescriptorName=$FD_RENDER_WITNESS"
+  tx 'Accept=no'
+  tx "Service=$N_RENDER_WITNESS_UNIT"
+  tx ''
+  tx '[Install]'
+  tx 'WantedBy=sockets.target'
+}
+
+r_render_witness() {
+  T=
+  tx '[Unit]'
+  tx 'Description=Ataniq render witness'
+  tx "Requires=$N_RENDER_WITNESS_SOCKET_UNIT"
+  tx "After=$N_RENDER_WITNESS_SOCKET_UNIT"
+  tx ''
+  tx '[Service]'
+  tx 'Type=exec'
+  tx "User=$N_RENDER_WITNESS_USER"
+  tx "Group=$N_RENDER_WITNESS_USER"
+  tx "ExecStart=$N_LIB_DIR/$N_RENDER_WITNESS_EXE serve"
+  tx 'NoNewPrivileges=yes'
+  tx 'Restart=no'
+  tx 'ProtectSystem=strict'
+  tx 'ProtectHome=yes'
+  tx 'PrivateTmp=yes'
+  tx 'PrivateNetwork=yes'
+  tx 'RestrictAddressFamilies=AF_UNIX'
+  tx "StateDirectory=${N_RENDER_WITNESS_STATE##*/}"
+  tx 'StateDirectoryMode=0700'
+}
+
 # r_inst_socket WHAT PATH GROUP MODE NAME: a socket unit of the instance that
 # activates the daemon.
 r_inst_socket() {
@@ -685,6 +799,10 @@ text_for() {
     base.unit.home) r_home ;;
     base.unit.launcher-socket) r_launcher_socket ;;
     base.unit.launcher) r_launcher ;;
+    base.unit.render-socket) r_render_socket ;;
+    base.unit.render) r_render ;;
+    base.unit.render-witness-socket) r_render_witness_socket ;;
+    base.unit.render-witness) r_render_witness ;;
     instance.file.tmpfiles) r_tmpfiles_inst ;;
     instance.unit.slice) r_inst_slice ;;
     instance.unit.desk-socket) r_desk_socket ;;
@@ -1712,6 +1830,7 @@ plan_base() {
   group_step base.group.homegate "$N_HOMEGATE_GROUP" "$N_DAEMON_USER"
   group_step base.group.launch "$N_LAUNCH_GROUP" "$N_DAEMON_USER"
   group_step base.group.desk "$N_DESK_GROUP" '*'
+  group_step base.group.render-gate "$N_RENDER_GATE_GROUP" -
   account_step base.account.home "$N_HOME_USER"
   account_step base.account.daemon "$N_DAEMON_USER" "$N_HOMEGATE_GROUP,$N_LAUNCH_GROUP"
   account_step base.account.render "$N_RENDER_USER"
@@ -1745,6 +1864,10 @@ plan_base() {
   fstep base.unit.home "$UNIT_DIR/$N_HOME_UNIT" root root 0644
   fstep base.unit.launcher-socket "$UNIT_DIR/$N_LAUNCHER_SOCKET" root root 0644
   fstep base.unit.launcher "$UNIT_DIR/$N_LAUNCHER_UNIT" root root 0644
+  fstep base.unit.render-socket "$UNIT_DIR/$N_RENDER_SOCKET_UNIT" root root 0644
+  fstep base.unit.render "$UNIT_DIR/$N_RENDER_UNIT" root root 0644
+  fstep base.unit.render-witness-socket "$UNIT_DIR/$N_RENDER_WITNESS_SOCKET_UNIT" root root 0644
+  fstep base.unit.render-witness "$UNIT_DIR/$N_RENDER_WITNESS_UNIT" root root 0644
 }
 
 # markers N prints the first N markers of L_MARKERS as absolute paths.
@@ -1941,6 +2064,7 @@ next_base() {
   say "- Then phase project once per project: $ME --run --names FILE --phase project --number NN"
   say "- Then phase files: $ME --run --names FILE --phase files --instance INST16 --instance-file FILE --projects-file FILE"
   say "- Enable and start the launcher's socket and the home once the home is configured: systemctl enable --now $N_LAUNCHER_SOCKET $N_HOME_UNIT"
+  say "- Leave the render broker's units disabled and stopped ($N_RENDER_SOCKET_UNIT, $N_RENDER_UNIT, $N_RENDER_WITNESS_SOCKET_UNIT, $N_RENDER_WITNESS_UNIT): $N_LIB_DIR holds no $N_RENDER_EXE or $N_RENDER_WITNESS_EXE yet, and the group $N_RENDER_GATE_GROUP has no member."
   say "- The desk account ($N_DESK_USER), its sshd block, its key, desk.conf and its desk map line are the desk kit's: deploy/ai-host/desk/README.md, never this kit."
   if [ "$N_MODE" = release ]; then
     say '- At the end of sitting S5, run the read-only checks svc-users.sh --check and desk-kit.sh --check as their READMEs say.'
@@ -2180,13 +2304,14 @@ st_chains() {
 }
 
 # st_render_plan MODE compares the render broker's steps of the base plan just
-# built (each step whose ID starts base.account.render or base.folder.render,
-# with its lines) with install-self-test/render-plan/MODE.txt. The login shell
+# built (each step whose ID starts base.group.render, base.account.render,
+# base.folder.render or base.unit.render, with its lines) with
+# install-self-test/render-plan/MODE.txt. The login shell
 # the host offers is written @nologin@, so the golden holds on any host.
 st_render_plan() {
   _g=$KIT/install-self-test/render-plan/$1.txt
   PROG=
-  a '/^step / { keep = ($2 ~ /^base\.(account|folder)\.render/) }'
+  a '/^step / { keep = ($2 ~ /^base\.(group|account|folder|unit)\.render/) }'
   a '!keep { next }'
   a '{ i = index($0, " --shell " shell " ") }'
   a 'i > 0 { $0 = substr($0, 1, i - 1) " --shell @nologin@ " substr($0, i + length(shell) + 10) }'
@@ -2195,7 +2320,7 @@ st_render_plan() {
   if st_read "$_g" && [ "$RB" = "$_steps$NL" ]; then
     st_ok "render plan $1"
   else
-    st_bad "$_g: missing, a link, or differs from the render account and folder steps of the plan"
+    st_bad "$_g: missing, a link, or differs from the render group, account, folder and unit steps of the plan"
   fi
 }
 
@@ -2220,6 +2345,10 @@ self_test() {
     st_cmp "$_m" base.unit.home "$UNIT_DIR/$N_HOME_UNIT"
     st_cmp "$_m" base.unit.launcher-socket "$UNIT_DIR/$N_LAUNCHER_SOCKET"
     st_cmp "$_m" base.unit.launcher "$UNIT_DIR/$N_LAUNCHER_UNIT"
+    st_cmp "$_m" base.unit.render-socket "$UNIT_DIR/$N_RENDER_SOCKET_UNIT"
+    st_cmp "$_m" base.unit.render "$UNIT_DIR/$N_RENDER_UNIT"
+    st_cmp "$_m" base.unit.render-witness-socket "$UNIT_DIR/$N_RENDER_WITNESS_SOCKET_UNIT"
+    st_cmp "$_m" base.unit.render-witness "$UNIT_DIR/$N_RENDER_WITNESS_UNIT"
     st_cmp "$_m" instance.unit.slice "$UNIT_DIR/$INST_SLICE"
     st_cmp "$_m" instance.unit.desk-socket "$UNIT_DIR/$N_DESK_SOCKET_UNIT"
     st_cmp "$_m" instance.unit.admin-socket "$UNIT_DIR/$N_ADMIN_SOCKET_UNIT"

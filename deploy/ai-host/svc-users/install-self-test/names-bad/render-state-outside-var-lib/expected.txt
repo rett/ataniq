@@ -1,0 +1,1 @@
+install.sh: refused: names file: line 2: RENDER_STATE is not a folder directly in /var/lib

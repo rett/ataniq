@@ -1,0 +1,19 @@
+[Unit]
+Description=Ataniq render broker
+Requires=ataniq-dev-render.socket ataniq-dev-render-witness.socket
+After=ataniq-dev-render.socket ataniq-dev-render-witness.socket
+
+[Service]
+Type=exec
+User=ataniq-render-dev
+Group=ataniq-render-dev
+ExecStart=/usr/lib/ataniq-devlaunch/ataniq-render-devlaunch serve
+NoNewPrivileges=yes
+Restart=no
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+StateDirectory=ataniq-devlaunch-render
+StateDirectoryMode=0700
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7

@@ -81,6 +81,7 @@ var svcInstallKeys = []svcInstallKey{
 	{"HOMEGATE_GROUP", "HomeGateGroup", "account"},
 	{"LAUNCH_GROUP", "LaunchGroup", "account"},
 	{"DESK_GROUP", "DeskGroup", "account"},
+	{"RENDER_GATE_GROUP", "RenderGateGroup", "account"},
 	{"SLICE_PREFIX", "SlicePrefix", "sliceprefix"},
 	{"DAEMON_UNIT", "DaemonUnit", "service"},
 	{"HOME_UNIT", "HomeUnit", "service"},
@@ -762,24 +763,25 @@ func svcInstallGoFuncString(t *testing.T, file, name string) string {
 // svcInstallBadCases are the names-bad cases, and the rule of the grammar each
 // one breaks: the list covers every rule.
 var svcInstallBadCases = map[string]string{
-	"unknown-key":               "a NAME of the closed list",
-	"duplicate-key":             "each NAME once",
-	"missing-key":               "each NAME present",
-	"relative-path":             "a path is absolute",
-	"unclean-path":              "a path is clean",
-	"root-path":                 "a path is not /",
-	"quote-in-value":            "no refused character",
-	"blank-in-value":            "no blank in a value, single blanks",
-	"bad-account":               "an account name's form",
-	"long-account":              "an account name's length",
-	"bad-unit-suffix":           "a unit's suffix is its key's",
-	"slice-prefix-without-dash": "SLICE_PREFIX ends in -",
-	"crlf":                      "no CR",
-	"tab":                       "no tab",
-	"no-final-lf":               "every line ends in LF",
-	"bad-mode":                  "MODE is release or devlaunch",
-	"no-source":                 "an entry has # SOURCE",
-	"bad-source":                "SOURCE is kit or hostlayout FIELD",
+	"unknown-key":                  "a NAME of the closed list",
+	"duplicate-key":                "each NAME once",
+	"missing-key":                  "each NAME present",
+	"relative-path":                "a path is absolute",
+	"unclean-path":                 "a path is clean",
+	"root-path":                    "a path is not /",
+	"quote-in-value":               "no refused character",
+	"blank-in-value":               "no blank in a value, single blanks",
+	"bad-account":                  "an account name's form",
+	"long-account":                 "an account name's length",
+	"bad-unit-suffix":              "a unit's suffix is its key's",
+	"slice-prefix-without-dash":    "SLICE_PREFIX ends in -",
+	"crlf":                         "no CR",
+	"tab":                          "no tab",
+	"no-final-lf":                  "every line ends in LF",
+	"bad-mode":                     "MODE is release or devlaunch",
+	"no-source":                    "an entry has # SOURCE",
+	"bad-source":                   "SOURCE is kit or hostlayout FIELD",
+	"render-state-outside-var-lib": "a render state folder is a folder directly in /var/lib",
 }
 
 // Each names-bad case is refused by --dry with exactly its expected line, and
@@ -854,6 +856,8 @@ var svcInstallGoldenFiles = map[string][]string{
 		"etc/systemd/system/ataniq-home.service", "etc/systemd/system/ataniq-launcher.socket",
 		"etc/systemd/system/ataniq-launcher.service", "etc/systemd/system/ataniqd-desk.socket",
 		"etc/systemd/system/ataniqd-admin.socket", "etc/systemd/system/ataniqd.service",
+		"etc/systemd/system/ataniq-render.socket", "etc/systemd/system/ataniq-render.service",
+		"etc/systemd/system/ataniq-render-witness.socket", "etc/systemd/system/ataniq-render-witness.service",
 		"etc/tmpfiles.d/ataniq.conf", "etc/tmpfiles.d/ataniq-0123456789abcdef.conf",
 		"etc/sysctl.d/60-ataniq-yama.conf",
 	},
@@ -862,6 +866,8 @@ var svcInstallGoldenFiles = map[string][]string{
 		"etc/systemd/system/ataniq-dev-home.service", "etc/systemd/system/ataniq-dev-launcher.socket",
 		"etc/systemd/system/ataniq-dev-launcher.service", "etc/systemd/system/ataniq-dev-desk.socket",
 		"etc/systemd/system/ataniq-dev-admin.socket", "etc/systemd/system/ataniq-dev-daemon.service",
+		"etc/systemd/system/ataniq-dev-render.socket", "etc/systemd/system/ataniq-dev-render.service",
+		"etc/systemd/system/ataniq-dev-render-witness.socket", "etc/systemd/system/ataniq-dev-render-witness.service",
 		"etc/tmpfiles.d/ataniq-dev.conf", "etc/tmpfiles.d/ataniq-dev-0123456789abcdef.conf",
 		"etc/sysctl.d/60-ataniq-dev-yama.conf",
 	},
@@ -1704,6 +1710,26 @@ func svcInstallUnitGoldens(t *testing.T) {
 			v["ADMIN_SOCKET_UNIT"]: {"ListenStream=" + v["INSTANCE_RUN"] + "/" + svcUsersInst + "/admin.sock",
 				"SocketUser=root", "SocketGroup=root", "SocketMode=0600", "FileDescriptorName=ataniq-admin",
 				"Service=" + v["DAEMON_UNIT"], "WantedBy=sockets.target"},
+			v["RENDER_SOCKET_UNIT"]: {"ListenStream=" + v["RENDER_RUN"] + "/render.sock", "SocketUser=root",
+				"SocketGroup=" + v["RENDER_GATE_GROUP"], "SocketMode=0660", "DirectoryMode=0750", "Accept=no",
+				"FileDescriptorName=ataniq-render", "Service=" + v["RENDER_UNIT"], "WantedBy=sockets.target"},
+			v["RENDER_UNIT"]: {"Type=exec", "User=" + v["RENDER_USER"], "Group=" + v["RENDER_USER"],
+				"ExecStart=" + v["LIB_DIR"] + "/" + v["RENDER_EXE"] + " serve",
+				"Requires=" + v["RENDER_SOCKET_UNIT"] + " " + v["RENDER_WITNESS_SOCKET_UNIT"],
+				"After=" + v["RENDER_SOCKET_UNIT"] + " " + v["RENDER_WITNESS_SOCKET_UNIT"],
+				"NoNewPrivileges=yes", "Restart=no", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes",
+				"StateDirectory=" + filepath.Base(v["RENDER_STATE"]), "StateDirectoryMode=0700",
+				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+				"IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7"},
+			v["RENDER_WITNESS_SOCKET_UNIT"]: {"ListenStream=" + v["RENDER_WITNESS_RUN"] + "/witness.sock",
+				"SocketUser=" + v["RENDER_WITNESS_USER"], "SocketGroup=" + v["RENDER_USER"], "SocketMode=0660",
+				"DirectoryMode=0750", "Accept=no", "Service=" + v["RENDER_WITNESS_UNIT"], "WantedBy=sockets.target"},
+			v["RENDER_WITNESS_UNIT"]: {"Type=exec", "User=" + v["RENDER_WITNESS_USER"], "Group=" + v["RENDER_WITNESS_USER"],
+				"ExecStart=" + v["LIB_DIR"] + "/" + v["RENDER_WITNESS_EXE"] + " serve",
+				"Requires=" + v["RENDER_WITNESS_SOCKET_UNIT"], "After=" + v["RENDER_WITNESS_SOCKET_UNIT"],
+				"NoNewPrivileges=yes", "Restart=no", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes",
+				"PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX",
+				"StateDirectory=" + filepath.Base(v["RENDER_WITNESS_STATE"]), "StateDirectoryMode=0700"},
 		}
 		for unit, keys := range units {
 			lines := svcInstallUnitLines(golden["etc/systemd/system/"+unit])
@@ -1744,7 +1770,7 @@ func svcInstallUnitGoldens(t *testing.T) {
 				if counts["Restart"] != 1 || !slices.Contains(lines, "Restart=no") {
 					t.Errorf("%s/%s does not have Restart=no once", m.golden, p)
 				}
-				if base == v["LAUNCHER_UNIT"] && slices.Contains(lines, "[Install]") {
+				if (base == v["LAUNCHER_UNIT"] || base == v["RENDER_UNIT"] || base == v["RENDER_WITNESS_UNIT"]) && slices.Contains(lines, "[Install]") {
 					t.Errorf("%s/%s has an [Install] section: the socket starts it", m.golden, p)
 				}
 			case strings.HasSuffix(base, ".socket"):
@@ -1766,6 +1792,10 @@ func svcInstallProbeValue(k svcInstallKey) string {
 	case "mode":
 		return "release"
 	case "path":
+		if k.name == "RENDER_STATE" || k.name == "RENDER_WITNESS_STATE" {
+			// StateDirectory= takes the folder's name, so the kit wants it in /var/lib.
+			return "/var/lib/p-" + stem
+		}
 		return "/p/" + stem
 	case "sliceprefix":
 		return "p-slice-"
@@ -1815,6 +1845,9 @@ func svcInstallDevGoldens(t *testing.T) {
 			}
 		}
 		pairs = append(pairs, pair{"p-slice", strings.TrimSuffix(v["SLICE_PREFIX"], "-")})
+		for _, n := range []string{"RENDER_STATE", "RENDER_WITNESS_STATE"} {
+			pairs = append(pairs, pair{filepath.Base(probe[n]), filepath.Base(v[n])})
+		}
 		sort.SliceStable(pairs, func(i, j int) bool { return len(pairs[i].from) > len(pairs[j].from) })
 		var args []string
 		for _, p := range pairs {
@@ -2083,6 +2116,7 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 			{"base.group.homegate", v["HOMEGATE_GROUP"], "groupadd --system " + v["HOMEGATE_GROUP"]},
 			{"base.group.launch", v["LAUNCH_GROUP"], "groupadd --system " + v["LAUNCH_GROUP"]},
 			{"base.group.desk", v["DESK_GROUP"], "groupadd --system " + v["DESK_GROUP"]},
+			{"base.group.render-gate", v["RENDER_GATE_GROUP"], "groupadd --system " + v["RENDER_GATE_GROUP"]},
 			{"base.account.home", hu, useradd + hu},
 			{"base.account.daemon", du, strings.Replace(useradd, "--shell "+sh+" ", "--shell "+sh+" --groups "+v["HOMEGATE_GROUP"]+","+v["LAUNCH_GROUP"]+" ", 1) + du},
 			{"base.account.render", render, useradd + render},
@@ -2107,6 +2141,10 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 			{"base.unit.home", unit(v["HOME_UNIT"]), ""},
 			{"base.unit.launcher-socket", unit(v["LAUNCHER_SOCKET"]), ""},
 			{"base.unit.launcher", unit(v["LAUNCHER_UNIT"]), ""},
+			{"base.unit.render-socket", unit(v["RENDER_SOCKET_UNIT"]), ""},
+			{"base.unit.render", unit(v["RENDER_UNIT"]), ""},
+			{"base.unit.render-witness-socket", unit(v["RENDER_WITNESS_SOCKET_UNIT"]), ""},
+			{"base.unit.render-witness", unit(v["RENDER_WITNESS_UNIT"]), ""},
 		}
 	case "project":
 		return [][3]string{

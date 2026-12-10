@@ -63,6 +63,8 @@ var production = Layout{
 	LaunchGroup:   "ataniq-launch",
 	DeskGroup:     "ataniq-desk",
 
+	RenderGateGroup: "ataniq-render-gate",
+
 	UnitPrefix:  "ataniq-m2-",
 	SlicePrefix: "ataniq-",
 	WitnessUnit: "ataniq-witness.service",

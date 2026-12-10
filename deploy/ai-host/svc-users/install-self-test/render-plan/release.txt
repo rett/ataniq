@@ -1,3 +1,5 @@
+step base.group.render-gate ataniq-render-gate
+  run: groupadd --system ataniq-render-gate
 step base.account.render ataniq-render
   run: useradd --system --user-group --no-create-home --home-dir / --shell @nologin@ ataniq-render
 step base.account.render-witness ataniq-render-witness
@@ -6,3 +8,79 @@ step base.folder.render-state /var/lib/ataniq-render
   run: install -d -o ataniq-render -g ataniq-render -m 0700 /var/lib/ataniq-render
 step base.folder.render-witness-state /var/lib/ataniq-render-witness
   run: install -d -o ataniq-render-witness -g ataniq-render-witness -m 0700 /var/lib/ataniq-render-witness
+step base.unit.render-socket /etc/systemd/system/ataniq-render.socket
+  file: /etc/systemd/system/ataniq-render.socket root root 0644
+  | [Unit]
+  | Description=Ataniq render broker socket
+  | 
+  | [Socket]
+  | ListenStream=/run/ataniq-render/render.sock
+  | SocketUser=root
+  | SocketGroup=ataniq-render-gate
+  | SocketMode=0660
+  | DirectoryMode=0750
+  | FileDescriptorName=ataniq-render
+  | Accept=no
+  | Service=ataniq-render.service
+  | 
+  | [Install]
+  | WantedBy=sockets.target
+step base.unit.render /etc/systemd/system/ataniq-render.service
+  file: /etc/systemd/system/ataniq-render.service root root 0644
+  | [Unit]
+  | Description=Ataniq render broker
+  | Requires=ataniq-render.socket ataniq-render-witness.socket
+  | After=ataniq-render.socket ataniq-render-witness.socket
+  | 
+  | [Service]
+  | Type=exec
+  | User=ataniq-render
+  | Group=ataniq-render
+  | ExecStart=/usr/lib/ataniq/ataniq-render serve
+  | NoNewPrivileges=yes
+  | Restart=no
+  | ProtectSystem=strict
+  | ProtectHome=yes
+  | PrivateTmp=yes
+  | StateDirectory=ataniq-render
+  | StateDirectoryMode=0700
+  | RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+  | IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+step base.unit.render-witness-socket /etc/systemd/system/ataniq-render-witness.socket
+  file: /etc/systemd/system/ataniq-render-witness.socket root root 0644
+  | [Unit]
+  | Description=Ataniq render witness socket
+  | 
+  | [Socket]
+  | ListenStream=/run/ataniq-render-witness/witness.sock
+  | SocketUser=ataniq-render-witness
+  | SocketGroup=ataniq-render
+  | SocketMode=0660
+  | DirectoryMode=0750
+  | FileDescriptorName=ataniq-render-witness
+  | Accept=no
+  | Service=ataniq-render-witness.service
+  | 
+  | [Install]
+  | WantedBy=sockets.target
+step base.unit.render-witness /etc/systemd/system/ataniq-render-witness.service
+  file: /etc/systemd/system/ataniq-render-witness.service root root 0644
+  | [Unit]
+  | Description=Ataniq render witness
+  | Requires=ataniq-render-witness.socket
+  | After=ataniq-render-witness.socket
+  | 
+  | [Service]
+  | Type=exec
+  | User=ataniq-render-witness
+  | Group=ataniq-render-witness
+  | ExecStart=/usr/lib/ataniq/ataniq-render-witness serve
+  | NoNewPrivileges=yes
+  | Restart=no
+  | ProtectSystem=strict
+  | ProtectHome=yes
+  | PrivateTmp=yes
+  | PrivateNetwork=yes
+  | RestrictAddressFamilies=AF_UNIX
+  | StateDirectory=ataniq-render-witness
+  | StateDirectoryMode=0700

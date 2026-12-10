@@ -49,6 +49,7 @@ DESK_USER ataniq-desk-owner-dev # hostlayout DeskUser
 HOMEGATE_GROUP ataniq-homegate-dev # hostlayout HomeGateGroup
 LAUNCH_GROUP ataniq-launch-dev # hostlayout LaunchGroup
 DESK_GROUP ataniq-desk-dev # hostlayout DeskGroup
+RENDER_GATE_GROUP ataniq-render-gate-dev # hostlayout RenderGateGroup
 
 # Units and slices.
 SLICE_PREFIX ataniq-dev- # hostlayout SlicePrefix
