@@ -296,6 +296,7 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("AgentRule", svcInstallAgentRule)
 	t.Run("LeadRuleOnTheScratchMachine", svcInstallLeadRule)
 	t.Run("GuidesNameTheKit", svcInstallGuides)
+	t.Run("GuidesAgreeOnKeyEntry", svcInstallKeyEntryGuides)
 	t.Run("NoPrivateNames", svcInstallNoPrivateNames)
 	t.Run("ShellSyntax", svcInstallShellSyntax)
 }
@@ -3502,6 +3503,29 @@ func svcInstallGuides(t *testing.T) {
 	}
 	if !strings.Contains(string(runbooks)[i:], "(../deploy/ai-host/svc-users/INSTALL.md)") {
 		t.Error("section 7 of docs/runbooks.md does not link INSTALL.md")
+	}
+}
+
+// Both guides, the render broker's guide and the broker's changelog entry say
+// that root enters a provider key with `ataniq-render key enter`, and none
+// still says that no command sends the request. The install kit's own next
+// step (install.sh) is judged in svcInstallRenderOperatorSocket.
+func svcInstallKeyEntryGuides(t *testing.T) {
+	for _, path := range []string{svcInstallGuide, svcUsersDir + "/README.md", "docs/render-broker.md",
+		"changelog.d/added-render-broker-service.md"} {
+		data, err := os.ReadFile(filepath.Join(root(t), path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Join(strings.Fields(string(data)), " ")
+		if !strings.Contains(text, "ataniq-render key enter") {
+			t.Errorf("%s does not name ataniq-render key enter", path)
+		}
+		for _, stale := range []string{"no command sends", "No Ataniq command sends"} {
+			if strings.Contains(text, stale) {
+				t.Errorf("%s still says %q", path, stale)
+			}
+		}
 	}
 }
 

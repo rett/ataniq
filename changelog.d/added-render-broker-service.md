@@ -8,8 +8,8 @@
   pin from root's signers file, the packs from root's packs folder and the gate
   peers from root's peers file, and serves a gate socket and, for root, an
   operator socket whose `enter_key` request is the only way a provider key
-  enters (no command sends it yet, and a key takes effect after a restart). It
-  reaches providers only by exact host names resolved over systemd-resolved's
+  enters (`ataniq-render key enter` sends it, and a key takes effect after a
+  restart). It reaches providers only by exact host names resolved over systemd-resolved's
   Varlink socket, never to a private or its own address, follows no redirect
   and sends the key on submit and poll only. The witness's phase 1 does not
   detect a restore of both folders together. See `docs/render-broker.md`.

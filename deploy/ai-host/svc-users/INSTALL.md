@@ -183,7 +183,7 @@ Do each as root, from your installed copy, with the names file of the host.
    home unit. Leave the desk socket, the admin socket and the daemon's unit
    disabled until the daemon's managed run exists: today `run --managed` ends in
    `managed-not-ready`, and a connection to either socket starts the daemon.
-   Leave the four render units disabled and stopped too: no release installs
+   Leave the five render units disabled and stopped too: no release installs
    their executables yet (see "The render broker's units").
 9. **Check.** With the release names, run the read-only checks
    `svc-users.sh --check` and `desk-kit.sh --check` as their READMEs say. The
@@ -272,8 +272,10 @@ run folders; it does not judge the render units yet.
 **Entering a provider key.** The broker holds the paid generator keys in its
 credential store, in its state folder, and takes a key only from root, through
 the operator socket: an `enter_key` request (members `label`, the credential's
-label, and `key`, the provider key) on `operator.sock`. No Ataniq command sends
-that request yet, and the kit never writes or asks for a key. The broker
+label, and `key`, the provider key) on `operator.sock`. Root sends it with
+`ataniq-render key enter LABEL` (the dev build's program is
+`ataniq-render-devlaunch`), which reads the key from standard input and never
+takes it from an argument; the kit never writes or asks for a key. The broker
 chooses its transport at its start: until a key is on file it sends no provider
 request, so restart it after the first key enters.
 
