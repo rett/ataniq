@@ -641,8 +641,11 @@ type hRig struct {
 	ended chan struct{}
 }
 
-func newHRig(t *testing.T) *hRig {
-	r := &hRig{wRig: newWRig(t, nil), log: &eventLog{}, clock: &fakeClock{}}
+func newHRig(t *testing.T) *hRig { return newHRigWith(t, nil) }
+
+// newHRigWith is newHRig over a managed file that edit changed (newWRig).
+func newHRigWith(t *testing.T, edit func(r *wRig, m *managedprovision.Managed)) *hRig {
+	r := &hRig{wRig: newWRig(t, edit), log: &eventLog{}, clock: &fakeClock{}}
 	r.link = &fakeLink{conns: make(chan LinkConn, 4), gate: r.pinned, closed: make(chan struct{}), log: r.log}
 	r.status = &fakeStatus{log: r.log}
 	r.rel = &countReleaser{log: r.log}

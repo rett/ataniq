@@ -56,6 +56,13 @@ type HolderConfig struct {
 	Records                  assert.QualificationRecords
 	Release                  Releaser
 	After                    func(time.Duration) <-chan time.Time
+	// RenderGateDir is the host layout's folder of the render broker's gate
+	// socket (hostlayout RenderSocketDir), which the holder's command gives:
+	// this package cannot import the layout, because the probe imports it. A
+	// file that names sources.render_gate_dir is refused unless it names
+	// exactly this folder; with it empty, every file that names one is
+	// refused. A file that names none binds no render gate, whatever this is.
+	RenderGateDir string
 
 	build managedPlanFunc // nil is buildManagedPlan
 	seams holderSeams     // every member nil outside the package's tests
@@ -347,6 +354,12 @@ func (h *holder) validate() error {
 	}
 	if h.mi, err = JudgeManaged(m, raw, h.cfg.Tuple); err != nil {
 		return inputsErr(err)
+	}
+	// The render gate is root's to name and the layout's to place: the
+	// starter reads the same bytes (start.inputs_sha256), so a folder the
+	// holder refuses here is bound by neither half.
+	if d := h.mi.Inputs.Sources.RenderGateDir; d != "" && d != h.cfg.RenderGateDir {
+		return inputsErr(errors.New("sources.render_gate_dir is not the host layout's render gate folder"))
 	}
 	if lf, err := LaunchFolderOf(h.cfg.HookFolder); err != nil || lf != h.cfg.LaunchFolder {
 		return inputsErr(errors.New("the launch folder is not the hook folder's"))
