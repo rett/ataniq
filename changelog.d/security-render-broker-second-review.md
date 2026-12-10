@@ -25,3 +25,7 @@
   the submit's time limit and the envelope's validity window are judged at
   that same reading: an envelope that expires while the send-time recheck
   runs is refused at send with `ENVELOPE_EXPIRED`, and nothing is sent.
+  Once the broker is down, every write is refused as well: an operation
+  whose request was out when the broker went down records no receipt for
+  the answer and answers `BROKER_DOWN`, and the next start books the attempt
+  `RESTART_OUTCOME_UNKNOWN`.

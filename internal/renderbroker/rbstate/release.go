@@ -475,6 +475,9 @@ func (b *Broker) commitRelease(id, now string, e *Entry, we *WitnessEntry, p *re
 	if err != nil {
 		return err
 	}
+	if err := b.fence(); err != nil {
+		return err
+	}
 	return b.threeSteps(w.LastTime, prepared, store, committed)
 }
 

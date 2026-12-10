@@ -312,7 +312,8 @@ func withinRemaining(successor, predecessor rbrecord.Caps, spent rbrecord.Counte
 // the one the checks read. A crash between the two writes (AfterPrepare)
 // leaves the successor witnessed and unused with no store entry: stranded,
 // so the owner's exit stays open. A save that fails, or whose answer is
-// lost, takes the broker down (halt), as that crash does.
+// lost, takes the broker down (halt), as that crash does. A broker that is
+// down writes nothing (fence).
 func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now string) error {
 	b.domains.Lock()
 	defer b.domains.Unlock()
@@ -356,6 +357,9 @@ func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now strin
 	}
 	store, err := s.Encode()
 	if err != nil {
+		return err
+	}
+	if err := b.fence(); err != nil {
 		return err
 	}
 	b.witnessed(w.LastTime)

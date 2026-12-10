@@ -24,6 +24,13 @@ import (
 // answer is lost, takes the broker down until a startup resolves the
 // prepared summary (halt), as a crash there would; every other write that
 // starts with the witness does the same.
+//
+// A halt fences writes as well as requests. Every write at run time checks
+// the down state just before its first save (fence), so an operation whose
+// request was out when another operation halted the broker writes nothing
+// of what came back: no receipt is signed into the domains and no counter
+// moves, and the next startup decides the attempt from durable evidence
+// alone, as after a crash. Only a startup writes while the broker is down.
 
 // Crash boundaries a write passes, named as the vector harness names them.
 const (
@@ -69,7 +76,8 @@ func (x *serial) lock(id string) func() {
 // CommitEnvelope applies change and writes envelope id in three steps at
 // time now. The caller holds the envelope's lock (Broker.Serialize). The
 // write is refused, with nothing written, when now is behind the clock
-// floor or the change leaves the envelope without a store entry.
+// floor, the change leaves the envelope without a store entry, or the broker
+// is down (fence).
 func (b *Broker) CommitEnvelope(id, now string, change Change) error {
 	b.domains.Lock()
 	defer b.domains.Unlock()
@@ -116,7 +124,27 @@ func (b *Broker) CommitEnvelope(id, now string, change Change) error {
 	if err != nil {
 		return err
 	}
+	if err := b.fence(); err != nil {
+		return err
+	}
 	return b.threeSteps(w.LastTime, prepared, store, committed)
+}
+
+// errFenced is a write refused, with nothing written, because the broker is
+// down: it answers BROKER_DOWN (refusedBy).
+var errFenced = errors.New("rbstate: the broker is down; the write was refused and nothing was written")
+
+// fence refuses a write at run time once the broker is down (errFenced): a
+// halt or a crash came while the operation ran. It reads the down state
+// under the lock that halt and Crash take to set it, as the last step before
+// the write's first save, so a halt recorded before it stops the write, and
+// one recorded after it comes after the write began. A startup, which writes
+// while the broker is down, does not call it.
+func (b *Broker) fence() error {
+	if b.Down() {
+		return errFenced
+	}
+	return nil
 }
 
 // threeSteps saves the prepared witness, the store and the committed
@@ -147,7 +175,8 @@ func (b *Broker) threeSteps(last *string, prepared, store, committed []byte) err
 // policy is refused unless it is a step toward the witness (towardWitness):
 // an in-set qualification or the exact witnessed configuration (section 1).
 // A save that fails, or whose answer is lost, takes the broker down (halt):
-// the witness may hold a policy the store never got.
+// the witness may hold a policy the store never got. A broker that is down
+// writes nothing (fence).
 func (b *Broker) CommitGlobal(now string, change Change) error {
 	b.domains.Lock()
 	defer b.domains.Unlock()
@@ -186,6 +215,9 @@ func (b *Broker) CommitGlobal(now string, change Change) error {
 	}
 	store, err := s.Encode()
 	if err != nil {
+		return err
+	}
+	if err := b.fence(); err != nil {
 		return err
 	}
 	return b.saveDomainsWire(w.LastTime, witness, store)

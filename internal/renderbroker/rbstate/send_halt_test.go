@@ -407,3 +407,62 @@ func TestExpiryCrossedDuringTheRecheck(t *testing.T) {
 		t.Fatal("the refused admission still holds its wall clock")
 	}
 }
+
+// Finding 3 of the third review: a halt stopped the requests of other
+// operations but not their writes. An operation whose submit was out when
+// the halt came signed and committed a receipt for what came back, with the
+// broker down. Every write at run time now checks the down state just before
+// its first save: the operation writes nothing, answers BROKER_DOWN, and the
+// next startup books the attempt RESTART_OUTCOME_UNKNOWN.
+func TestHaltFencesWrites(t *testing.T) {
+	t.Run("a halt while the submit is out", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		e.tick("2026-12-09T10:01:00Z")
+		var before []byte
+		e.m.transport.script(step{err: ErrConnectionLost, then: func() {
+			before = e.domains()
+			e.b.halt(errLoad)
+		}})
+		a := e.execute("att-1")
+		sends(t, e.m.transport, "submit")
+		if !bytes.Equal(before, e.domains()) {
+			t.Fatal("the operation wrote after the halt")
+		}
+		e.downAfterSend(t, a, "att-1")
+		e.restartUnknown(t, "att-1")
+	})
+
+	t.Run("a halt before the submit", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		e.tick("2026-12-09T10:01:00Z")
+		e.b.deps.Transport = slowKeyCheck{e.m.transport, func() { e.b.halt(errLoad) }}
+		e.m.transport.script()
+		a := e.unchanged(t, func() Answer { return e.execute("att-1") })
+		if code(a) != rbrecord.BrokerDown || !e.b.Down() {
+			t.Fatalf("the execution answered %s %q (%v) with the broker down %v, want BROKER_DOWN, nothing sent",
+				a.Kind, code(a), a.Err, e.b.Down())
+		}
+		sends(t, e.m.transport)
+		e.restartUnknown(t, "att-1")
+	})
+
+	t.Run("each write refuses once the broker is down", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.b.halt(errLoad)
+		before := e.domains()
+		if err := e.b.CommitEnvelope("renv-a", e.m.now, func(s *StoreDoc, _ *WitnessDoc) error {
+			s.Envelopes["renv-a"].EvidenceBytes++
+			return nil
+		}); !errors.Is(err, errFenced) || code(refusedBy(err)) != rbrecord.BrokerDown {
+			t.Fatalf("an envelope write after the halt answered %v", err)
+		}
+		if err := e.b.CommitGlobal(e.m.now, func(*StoreDoc, *WitnessDoc) error { return nil }); !errors.Is(err, errFenced) {
+			t.Fatalf("a global write after the halt answered %v", err)
+		}
+		if !bytes.Equal(before, e.domains()) {
+			t.Fatal("a write went through after the halt")
+		}
+	})
+}

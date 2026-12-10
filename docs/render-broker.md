@@ -391,7 +391,11 @@ request may have reached the provider and a refusal would release the units of
 a call it received. Only the next start decides that attempt, from durable
 evidence, as an uncertain outcome (`RESTART_OUTCOME_UNKNOWN` or
 `RESTART_AFTER_ACCEPT`) with its reservation kept. A failure before the send
-keeps its own answer and the broker keeps serving.
+keeps its own answer and the broker keeps serving. A halt stops writes as well
+as requests: an operation whose request was out when another operation halted
+the broker writes nothing of the answer (no receipt, no counter change) and
+answers `BROKER_DOWN`, and the next start books that attempt
+`RESTART_OUTCOME_UNKNOWN`.
 
 **Every request is checked against the witnessed clock floor.** Each request
 to the provider (the submit, every poll and every fetch) reads the clock just
