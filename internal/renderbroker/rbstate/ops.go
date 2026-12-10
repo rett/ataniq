@@ -3,23 +3,11 @@ package rbstate
 // The operations of formats.md section 14. Each one answers BROKER_DOWN while
 // the broker is down. Every operation except Qualify (qualify.go), Operator
 // (operator.go), Register (register.go, but for its successor checks),
-// Launch (admit.go), Execute (execute.go), Complete (revision.go), Reconcile
+// Launch (admit.go), Execute (execute.go), Complete (revision.go), Status
+// (status.go), Receipts and Output (read.go), Stop (stop.go), Reconcile
 // (reconcile.go), JobLookup (lookup.go) and Import (import.go) belongs to a
 // later row and answers NotImplemented, so its cases keep failing until that
 // row lands.
-
-// Status answers render-status/1; with deferred it starts a poll and returns
-// its handle (section 9).
-func (b *Broker) Status(record []byte, deferred bool) Answer { return b.unimplemented("status") }
-
-// Receipts answers render-receipts/1 (section 9).
-func (b *Broker) Receipts(record []byte) Answer { return b.unimplemented("receipts") }
-
-// Output answers render-output/1 (section 9).
-func (b *Broker) Output(record []byte) Answer { return b.unimplemented("output") }
-
-// Stop answers render-stop/1 (section 9).
-func (b *Broker) Stop(record []byte) Answer { return b.unimplemented("stop") }
 
 // Release applies render-release/1 (section 7.4).
 func (b *Broker) Release(record []byte) Answer { return b.unimplemented("release") }
