@@ -499,7 +499,7 @@ func TestBadKeyFileRefuses(t *testing.T) {
 		"readable by others":    {func(t *testing.T, dir string) { writeKey(t, dir, "provider-a", "sk-test", 0o604) }, "mode 0604"},
 		"two links": {func(t *testing.T, dir string) {
 			writeKey(t, dir, "provider-a", "sk-test", 0o600)
-			if err := os.Link(filepath.Join(dir, "provider-a"), filepath.Join(dir, "other")); err != nil {
+			if err := os.Link(filepath.Join(dir, "provider-a"), filepath.Join(dir, "second")); err != nil {
 				t.Fatal(err)
 			}
 		}, "more than one link"},
@@ -536,7 +536,7 @@ func TestBadKeyFileRefuses(t *testing.T) {
 			writeKey(t, dir, "leftover.new", "x y", 0o644)
 			c.spoil(t, dir)
 			code, out := runRefused(t, h, l)
-			if code != 1 || !strings.Contains(out, "refused: the credential store in "+l.RenderStateDir+": the key under openai: ") ||
+			if code != 1 || !strings.Contains(out, "refused: the credential store in "+l.RenderStateDir+": the key under provider-a: ") ||
 				!strings.Contains(out, c.want) {
 				t.Fatalf("exit %d, want 1 with %q:\n%s", code, c.want, out)
 			}
