@@ -217,11 +217,12 @@ func (c *Client) exchange(ctx context.Context, body []byte) (ipc.Reply, error) {
 		return ipc.Reply{}, failed("send the request", err)
 	}
 
-	left := time.Until(deadline)
-	if left <= 0 {
+	if !time.Now().Before(deadline) {
 		return ipc.Reply{}, fmt.Errorf("client: read the reply: no answer within the time limit")
 	}
-	reply, err := ipc.ReadFrame(conn, c.cfg.MaxReply, left, left)
+	// The whole reply by the exchange's deadline: its first byte does not
+	// start a new wait.
+	reply, err := ipc.ReadFrameBy(conn, c.cfg.MaxReply, deadline)
 	switch {
 	case errors.Is(err, ipc.ErrTooLarge):
 		return ipc.Reply{}, fmt.Errorf("%w: the reply is over %d bytes", ErrReply, c.cfg.MaxReply)
@@ -365,36 +366,38 @@ func (c *Client) SendRecord(ctx context.Context, kind ipc.Kind, record []byte) (
 
 // ReadRecordFile reads the record file at path as it is, without trimming a
 // byte: a regular file, not a link, of 1 to MaxRecordFile bytes. A FIFO or a
-// device is refused without a read that could block.
+// device is refused without a read that could block. No error holds path:
+// what was typed in a file's place may be anything pasted there, such as a
+// signed URL, and the caller names the argument instead.
 func ReadRecordFile(path string) ([]byte, error) {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
-			return nil, fmt.Errorf("client: the record file %s is a symbolic link", path)
+			return nil, errors.New("client: the record file is a symbolic link")
 		}
-		return nil, fmt.Errorf("client: the record file: %w", &os.PathError{Op: "open", Path: path, Err: err})
+		return nil, fmt.Errorf("client: the record file does not open: %w", err)
 	}
-	f := os.NewFile(uintptr(fd), path)
+	f := os.NewFile(uintptr(fd), "the record file")
 	defer f.Close()
 	st, err := f.Stat()
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("client: the record file: %w", err)
 	case !st.Mode().IsRegular():
-		return nil, fmt.Errorf("client: the record file %s is not a regular file", path)
+		return nil, errors.New("client: the record file is not a regular file")
 	case st.Size() == 0:
-		return nil, fmt.Errorf("client: the record file %s is empty", path)
+		return nil, errors.New("client: the record file is empty")
 	case st.Size() > MaxRecordFile:
-		return nil, fmt.Errorf("%w: the record file %s is over %d bytes", ErrTooLarge, path, MaxRecordFile)
+		return nil, fmt.Errorf("%w: the record file is over %d bytes", ErrTooLarge, MaxRecordFile)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, MaxRecordFile+1))
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("client: the record file: %w", err)
 	case len(data) == 0:
-		return nil, fmt.Errorf("client: the record file %s is empty", path)
+		return nil, errors.New("client: the record file is empty")
 	case len(data) > MaxRecordFile:
-		return nil, fmt.Errorf("%w: the record file %s is over %d bytes", ErrTooLarge, path, MaxRecordFile)
+		return nil, fmt.Errorf("%w: the record file is over %d bytes", ErrTooLarge, MaxRecordFile)
 	}
 	return data, nil
 }

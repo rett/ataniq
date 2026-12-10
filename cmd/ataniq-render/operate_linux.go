@@ -121,8 +121,25 @@ func operate(ctx context.Context, args []string, s streams, h host, l hostlayout
 	if kind == ipc.KindLookup {
 		return lookup(ctx, args[1], s.stdout, c, logf)
 	}
-	a, err := c.SendRecordFile(ctx, kind, args[1])
+	record, err := readArgument(args[1], 2)
+	if err != nil {
+		logf("%v", err)
+		return 1
+	}
+	a, err := c.SendRecord(ctx, kind, record)
 	return report(s.stdout, a, err, logf)
+}
+
+// readArgument reads the record file named by the command's argument at
+// position n (client.ReadRecordFile). Its error names the position, never
+// the value given there: what was typed in a file's place may be anything
+// pasted there, such as a signed URL.
+func readArgument(path string, n int) ([]byte, error) {
+	record, err := client.ReadRecordFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("argument %d: %w", n, err)
+	}
+	return record, nil
 }
 
 // report prints an answer that did what was asked and answers 0, or prints
@@ -324,7 +341,7 @@ func receiptLine(raw []byte) string {
 // the job reference, the envelope digest and every other field are never
 // printed.
 func lookup(ctx context.Context, path string, w io.Writer, c *client.Client, logf func(string, ...any)) int {
-	record, err := client.ReadRecordFile(path)
+	record, err := readArgument(path, 2)
 	if err != nil {
 		logf("%v", err)
 		return 1
@@ -364,12 +381,17 @@ func lookup(ctx context.Context, path string, w io.Writer, c *client.Client, log
 
 // pageFiles is the PageSigner of the receipts command: each page's request
 // is the next file, which must ask from the sequence the broker answered and
-// name the first file's envelope. The broker judges the request.
+// name the first file's envelope. The broker judges the request. A file is
+// named by its argument position, never by the value given (readArgument).
 type pageFiles struct {
 	files    []string
 	next     int
 	envelope string
 }
+
+// firstFile is the argument position of the receipts command's first request
+// file: receipts PROJECT ROLE REQUEST...
+const firstFile = 4
 
 // errNoRequest is a ledger that goes on past the last request file.
 type errNoRequest struct{ from int64 }
@@ -382,20 +404,20 @@ func (p *pageFiles) sign(from int64) ([]byte, error) {
 	if p.next >= len(p.files) {
 		return nil, errNoRequest{from}
 	}
-	path := p.files[p.next]
+	n := firstFile + p.next
+	record, err := readArgument(p.files[p.next], n)
 	p.next++
-	record, err := client.ReadRecordFile(path)
 	if err != nil {
 		return nil, err
 	}
 	asks, envelope, ok := pageRequest(record)
 	switch {
 	case !ok:
-		return nil, fmt.Errorf("the request file %s is not a render-receipts/1 request", path)
+		return nil, fmt.Errorf("argument %d: the request file is not a render-receipts/1 request", n)
 	case asks != from:
-		return nil, fmt.Errorf("the request file %s asks from sequence %d, and the ledger goes on at sequence %d", path, asks, from)
+		return nil, fmt.Errorf("argument %d: the request file asks from sequence %d, and the ledger goes on at sequence %d", n, asks, from)
 	case p.envelope != "" && envelope != p.envelope:
-		return nil, fmt.Errorf("the request file %s names another envelope than the first file", path)
+		return nil, fmt.Errorf("argument %d: the request file names another envelope than the first file", n)
 	}
 	p.envelope = envelope
 	return record, nil
@@ -421,14 +443,14 @@ func pageRequest(record []byte) (int64, string, bool) {
 // request file's sequence to the end of the ledger, a page per request file,
 // and prints a line for each receipt and the envelope state.
 func readLedger(ctx context.Context, files []string, w io.Writer, c *client.Client, logf func(string, ...any)) int {
-	first, err := client.ReadRecordFile(files[0])
+	first, err := readArgument(files[0], firstFile)
 	if err != nil {
 		logf("%v", err)
 		return 1
 	}
 	from, _, ok := pageRequest(first)
 	if !ok {
-		logf("the request file %s is not a render-receipts/1 request", files[0])
+		logf("argument %d: the request file is not a render-receipts/1 request", firstFile)
 		return 1
 	}
 	pages := &pageFiles{files: files}

@@ -657,6 +657,41 @@ func TestReceiptsCommand(t *testing.T) {
 	}
 }
 
+// The second-model review: a file that did not open was named by the value
+// given in its place, which may be a pasted signed URL. The diagnostic names
+// the argument's position instead.
+func TestFileArgumentNamedByPosition(t *testing.T) {
+	const pasted = "https://redaction.invalid/result?sig=sample"
+	c := newCLI(t)
+	for _, cmd := range []string{"register", "lookup", "release"} {
+		code, out, errs := c.run(nil, cmd, pasted)
+		if code != 1 || out != "" || !strings.Contains(errs, "argument 2: ") || strings.Contains(errs, "redaction.invalid") {
+			t.Errorf("%s: exit %d, %q %q", cmd, code, out, errs)
+		}
+	}
+	c.h.euid = gateUID
+	c.broker.answer = receiptsLedger(t, 250)
+	first, bad := c.file("p1.json", pageRequestFile(1)), c.file("bad.json", []byte(`{}`))
+	for _, tc := range []struct {
+		files []string
+		want  string
+	}{
+		{[]string{pasted}, "argument 4: "},
+		{[]string{first, pasted}, "argument 5: "},
+		{[]string{bad}, "argument 4: the request file is not"},
+		{[]string{first, first, bad}, "argument 5: the request file asks from sequence 1"},
+	} {
+		code, out, errs := c.run(nil, append([]string{"receipts", cliProject, cliRole}, tc.files...)...)
+		if code != 1 || !strings.Contains(errs, tc.want) || strings.Contains(out+errs, "redaction.invalid") ||
+			strings.Contains(errs, filepath.Dir(first)) || strings.Contains(errs, filepath.Dir(bad)) {
+			t.Errorf("%d files: exit %d, %q %q", len(tc.files), code, out, errs)
+		}
+	}
+	if ops, _ := c.broker.got(); slices.Contains(ops, "Register") || slices.Contains(ops, "Release") {
+		t.Fatalf("the broker ran %v", ops)
+	}
+}
+
 // key enter reads the key from standard input, sends it, and prints the
 // store's answer; a key not of the store's form is refused before sending.
 func TestKeyEnter(t *testing.T) {

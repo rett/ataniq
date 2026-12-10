@@ -3,9 +3,11 @@ package client
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -395,6 +397,70 @@ func TestDeadlines(t *testing.T) {
 	}
 }
 
+// The second-model review: the reply's first byte started a new wait of the
+// whole remaining time, so a server that sent one byte just before the limit
+// had the exchange run to nearly twice it. The reply is now read by the
+// exchange's one deadline: a reply whose first byte comes in time and whose
+// rest comes after the limit is refused at the limit.
+func TestReplyByOneDeadline(t *testing.T) {
+	const limit = time.Second
+	path := filepath.Join(socketDir(t), "s.sock")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	reply, err := ipc.EncodeAnswer(okAnswer("ack"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var framed bytes.Buffer
+	if err := ipc.WriteFrame(&framed, reply, len(reply)); err != nil {
+		t.Fatal(err)
+	}
+	hello, err := helloFrame(ipc.Operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if _, err := conn.Write(hello); err != nil {
+			return
+		}
+		var head [headerLen]byte
+		if _, err := io.ReadFull(conn, head[:]); err != nil {
+			return
+		}
+		if _, err := io.ReadFull(conn, make([]byte, binary.BigEndian.Uint32(head[:]))); err != nil {
+			return
+		}
+		time.Sleep(time.Until(start.Add(600 * time.Millisecond)))
+		conn.Write(framed.Bytes()[:1])
+		time.Sleep(time.Until(start.Add(1300 * time.Millisecond)))
+		conn.Write(framed.Bytes()[1:])
+	}()
+	c, err := New(Config{Path: path, Socket: ipc.Operator, BrokerUID: self(), Timeout: limit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.SendRecord(t.Context(), ipc.KindRegister, []byte("{}"))
+	took := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "time limit") {
+		t.Fatalf("a reply whose rest came after the limit: %v", err)
+	}
+	if took >= 1300*time.Millisecond {
+		t.Fatalf("the exchange took %v, past its limit of %v", took, limit)
+	}
+	<-served
+}
+
 // A key reaches the key store; refusals come back as codes; no error holds
 // the key.
 func TestEnterKey(t *testing.T) {
@@ -654,8 +720,15 @@ func TestShownJobID(t *testing.T) {
 	}
 }
 
+// ReadRecordFile reads a record file's exact bytes, and refuses one that is
+// not a regular file of 1 to MaxRecordFile bytes. No error holds the path:
+// the value given in a file's place may be a pasted signed URL.
 func TestReadRecordFile(t *testing.T) {
-	dir := t.TempDir()
+	const pasted = "redaction.invalid"
+	dir := filepath.Join(t.TempDir(), "https:", pasted, "sig=sample")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	write := func(name string, data []byte) string {
 		p := filepath.Join(dir, name)
 		if err := os.WriteFile(p, data, 0o600); err != nil {
@@ -677,12 +750,17 @@ func TestReadRecordFile(t *testing.T) {
 	}
 	for name, path := range map[string]string{
 		"link": link, "fifo": fifo, "folder": dir, "empty": write("empty", nil), "missing": filepath.Join(dir, "none"),
+		"a URL": "https://" + pasted + "/missing",
 	} {
-		if _, err := ReadRecordFile(path); err == nil {
+		_, err := ReadRecordFile(path)
+		if err == nil {
 			t.Errorf("%s: read", name)
+		} else if strings.Contains(err.Error(), pasted) {
+			t.Errorf("%s: the error holds the path: %v", name, err)
 		}
 	}
-	if _, err := ReadRecordFile(write("big", make([]byte, MaxRecordFile+1))); !errors.Is(err, ErrTooLarge) {
+	if _, err := ReadRecordFile(write("big", make([]byte, MaxRecordFile+1))); !errors.Is(err, ErrTooLarge) ||
+		strings.Contains(err.Error(), pasted) {
 		t.Fatalf("big: %v", err)
 	}
 	if got, err := ReadRecordFile(write("max", make([]byte, MaxRecordFile))); err != nil || len(got) != MaxRecordFile {

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"testing"
+	"time"
 
 	"ataniq/internal/renderbroker/rbstate"
 )
@@ -105,5 +107,27 @@ func TestRequestRoundTrip(t *testing.T) {
 	// The operator socket carries no binding: a gate body is malformed there.
 	if _, err := DecodeRequest(body, Operator); !errors.Is(err, ErrMalformed) {
 		t.Fatalf("a bound request on the operator socket: %v", err)
+	}
+}
+
+// ReadFrameBy holds one deadline for the whole frame: a first byte that
+// comes in time does not start a new wait for the rest.
+func TestReadFrameByOneDeadline(t *testing.T) {
+	c, peer := net.Pipe()
+	defer c.Close()
+	defer peer.Close()
+	go func() {
+		peer.Write([]byte{0})
+		time.Sleep(400 * time.Millisecond)
+		peer.Write([]byte{0, 0, 2, '{', '}'})
+	}()
+	start := time.Now()
+	_, err := ReadFrameBy(c, 64, start.Add(200*time.Millisecond))
+	var ne net.Error
+	if !errors.As(err, &ne) || !ne.Timeout() {
+		t.Fatalf("a frame whose rest comes after the deadline: %v", err)
+	}
+	if d := time.Since(start); d >= 400*time.Millisecond {
+		t.Fatalf("the read waited %v, past its deadline", d)
 	}
 }

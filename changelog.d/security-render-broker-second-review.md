@@ -5,4 +5,7 @@
   standard input may be a terminal` and reads nothing. The broker's service
   now asks its transport whether a key is on file, so with no key file a
   launch is refused at admission with `CREDENTIAL_POLICY` instead of being
-  admitted and refused at send.
+  admitted and refused at send. A file argument of the operator commands
+  that cannot be read is named by its position (`argument 2`), never by the
+  value given, which may be a pasted signed URL, and a reply is read by the
+  exchange's one time limit.
