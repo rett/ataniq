@@ -317,6 +317,9 @@ func withinRemaining(successor, predecessor rbrecord.Caps, spent rbrecord.Counte
 func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now string) error {
 	b.domains.Lock()
 	defer b.domains.Unlock()
+	if err := b.fence(); err != nil {
+		return err
+	}
 	v, err := b.load()
 	if err != nil {
 		return err

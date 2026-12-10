@@ -432,6 +432,9 @@ func cloneEntry(e *Entry) (*Entry, error) {
 func (b *Broker) commitRelease(id, now string, e *Entry, we *WitnessEntry, p *releasePlan) error {
 	b.domains.Lock()
 	defer b.domains.Unlock()
+	if err := b.fence(); err != nil {
+		return err
+	}
 	v, err := b.load()
 	if err != nil {
 		return err

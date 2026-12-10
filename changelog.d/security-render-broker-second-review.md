@@ -36,4 +36,6 @@
   still on, puts the terminal back and refuses with `refused: the terminal's
   echo is still on after it was turned off`, reading nothing. An interrupted
   key entry stops reading standard input before it returns, so a line typed
-  afterwards is no longer taken by the interrupted command.
+  afterwards is no longer taken by the interrupted command. A write the
+  broker makes once it is down answers `BROKER_DOWN` first, never
+  `CLOCK_ROLLBACK` or another refusal of the write itself.

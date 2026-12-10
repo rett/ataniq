@@ -497,3 +497,36 @@ func TestImmediateAdmissionAfterClockRollback(t *testing.T) {
 	e.tick("2026-12-09T10:01:01Z")
 	e.reachesSend(t, "att-1", 1)
 }
+
+// Item 5 of the third review: a write on a down broker judged the clock
+// before the down state, so a write behind the floor answered CLOCK_ROLLBACK
+// while the broker served nothing. Each of the four run-time writes (an
+// envelope, a global change, a release and a successor) now checks the down
+// state first: it answers BROKER_DOWN, reads nothing and writes nothing,
+// whatever else it would refuse.
+func TestDownWriteAnswersBrokerDown(t *testing.T) {
+	behind := "2026-12-09T09:59:59Z"
+	noChange := func(*StoreDoc, *WitnessDoc) error { return nil }
+	writes := map[string]func(b *Broker) error{
+		"envelope": func(b *Broker) error { return b.CommitEnvelope("renv-a", behind, noChange) },
+		"global":   func(b *Broker) error { return b.CommitGlobal(behind, noChange) },
+		"release":  func(b *Broker) error { return b.commitRelease("renv-a", behind, nil, nil, nil) },
+		"successor": func(b *Broker) error {
+			return b.commitSuccessor("renv-b", &handover{predecessor: "renv-a"}, nil, behind)
+		},
+	}
+	for name, write := range writes {
+		t.Run(name, func(t *testing.T) {
+			e := newAdmitEnv(t, nil)
+			e.b.halt(errLoad)
+			before := e.domains()
+			err := write(e.b)
+			if !errors.Is(err, errFenced) || code(refusedBy(err)) != rbrecord.BrokerDown {
+				t.Fatalf("the %s write on a down broker answered %v (%s), want BROKER_DOWN", name, err, code(refusedBy(err)))
+			}
+			if !bytes.Equal(before, e.domains()) {
+				t.Fatalf("the %s write on a down broker changed a domain", name)
+			}
+		})
+	}
+}
