@@ -42,9 +42,9 @@ import (
 // with null job and status, usage derived (vectors 70f, 70f-b, 70f-c). The
 // recheck takes no decision: operator limits apply at admission only.
 //
-// Once every recheck passes, the attempt is sent (section 7), which a later
-// row builds: until then execute answers NotImplemented there and writes
-// nothing.
+// Once every recheck passes, the attempt is sent (section 7, provider.go)
+// with the wall clock its launch named, which this process kept since the
+// admission. An immediate launch goes through the same recheck and send.
 
 // Execute runs a deferred admission.
 func (b *Broker) Execute(envelopeID, attemptID string) Answer {
@@ -83,10 +83,8 @@ func (b *Broker) Execute(envelopeID, attemptID string) Answer {
 	if err != nil {
 		return Refuse(rbrecord.StoreStale)
 	}
-	if verdict := b.sendRecheck(v.Store, e, env, a, now); verdict != nil {
-		return b.refuseAtSend(v.Store.Config, envelopeID, now, e, before, env, a, verdict)
-	}
-	return notImplemented("execute: the send (section 7)")
+	wallClock, _ := b.takeWallClock(envelopeID, attemptID)
+	return b.sendAttempt(v.Store, envelopeID, e, before, env, a, wallClock)
 }
 
 // pendingAdmission tells whether an attempt is an admission of this process
@@ -190,20 +188,9 @@ func (b *Broker) refuseAtSend(config Config, id, now string, e *Entry, before Su
 // none reserved or settled, and the key label and terms the admission
 // attributed.
 func sendRefusalReceipt(env *rbrecord.Envelope, a *Attempt, v *verdict) rbrecord.Receipt {
-	slots := make([]rbrecord.Identifier, 0, len(a.Slots))
-	for _, s := range a.Slots {
-		slots = append(slots, rbrecord.Identifier(s))
-	}
-	terms := a.Snapshot.Terms
-	return rbrecord.Receipt{
-		Kind: "attempt", AttemptID: ptrTo(rbrecord.Identifier(a.AttemptID)),
-		IntentID: ptrTo(rbrecord.Identifier(a.IntentID)), Request: &a.Request, Packs: &a.Packs, Model: &a.Model,
-		OutputSlots: slots, Status: &v.status, Code: &v.code, Provider: &rbrecord.Provider{},
-		Units: &rbrecord.Units{Unit: env.Unit, Declared: rbrecord.Count(a.Declared),
-			Derived: ptrTo(rbrecord.Count(a.Derived))},
-		Usage: rbrecord.Usage{Source: "derived"}, Terms: &terms,
-		KeyLabel: ptrTo(rbrecord.Identifier(a.Snapshot.KeyLabel)),
-	}
+	r := attemptReceipt(env, a, "")
+	r.Status, r.Code = &v.status, &v.code
+	return r
 }
 
 // commitEntry writes the private entry e of envelope id through the

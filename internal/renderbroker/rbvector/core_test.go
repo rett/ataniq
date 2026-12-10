@@ -2,7 +2,9 @@ package rbvector
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -53,6 +55,40 @@ type process struct{ f *Fakes }
 func (p process) Now() string             { return p.f.Clock.Now() }
 func (p process) Checkpoint(point string) { p.f.Transport.Checkpoint(point) }
 
+// transport is the core's Transport over the fake transport of the
+// current event: it hands over the exact outgoing request and reads the
+// scripted answer, a provider event becoming the core's transport error.
+type transport struct{ f *Fakes }
+
+func (t transport) Send(r rbstate.Request) (rbstate.Response, error) {
+	step, event, err := t.f.Transport.Send(Request{Op: r.Op, Method: r.Method, URL: r.URL,
+		AuthHeader: r.AuthHeader, ContentType: r.ContentType, Body: r.Body})
+	switch {
+	case err != nil:
+		return rbstate.Response{}, err
+	case event == "wall-clock-exceeded":
+		return rbstate.Response{}, rbstate.ErrWallClock
+	case event == "connection-lost-after-send":
+		return rbstate.Response{}, rbstate.ErrConnectionLost
+	}
+	status, _ := step["status"].(int64)
+	resp := rbstate.Response{Status: int(status)}
+	if r.Op == "fetch" {
+		resp.MediaType, _ = step["media_type"].(string)
+		b64, _ := step["body_b64"].(string)
+		if resp.Body, err = base64.StdEncoding.DecodeString(b64); err != nil {
+			t.f.Transport.fault = fmt.Errorf("fetch body_b64: %w", err)
+			return rbstate.Response{}, t.f.Transport.fault
+		}
+		return resp, nil
+	}
+	text, _ := step["body_text"].(string)
+	resp.Body = []byte(text)
+	return resp, nil
+}
+
+func (t transport) SuspendBeforeFetch() bool { return t.f.Transport.SuspendBeforeFetch() }
+
 type stateBroker struct{ b *rbstate.Broker }
 
 // newStateBroker is the Factory of the core. The configuration is the one
@@ -64,7 +100,7 @@ func newStateBroker(_ Object, packDirs []string, f *Fakes) Broker {
 	}
 	return stateBroker{rbstate.New(rbstate.Deps{
 		Store: storeDomain{f}, Witness: witnessDomain{f}, Clock: process{f}, Signer: f.Signer,
-		Boundary: process{f}, Packs: packs,
+		Boundary: process{f}, Packs: packs, Transport: transport{f},
 	})}
 }
 

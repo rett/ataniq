@@ -1,10 +1,8 @@
 package rbstate
 
 import (
-	"errors"
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 
 	"ataniq/internal/renderbroker/rbrecord"
@@ -16,14 +14,22 @@ import (
 // execute executes attempt on renv-a.
 func (e *admitEnv) execute(attempt string) Answer { return e.b.Execute("renv-a", attempt) }
 
-// reachesSend requires an execution whose recheck passed: it stops where
-// the send begins, a later row's work, and writes nothing.
-func (e *admitEnv) reachesSend(t *testing.T, attempt string) {
+// reachesSend requires an execution whose recheck passed to send: one
+// submit, whose lost connection gives the attempt its first receipt,
+// uncertain PROVIDER_NO_ANSWER at sequence, with the reservation kept.
+func (e *admitEnv) reachesSend(t *testing.T, attempt string, sequence int64) {
 	t.Helper()
-	a := e.unchanged(t, func() Answer { return e.execute(attempt) })
-	if code(a) != NotImplemented || !errors.Is(a.Err, ErrNotImplemented) || !strings.Contains(a.Err.Error(), "send") {
-		t.Fatalf("answer %s %q (%v), want the send", a.Kind, code(a), a.Err)
+	e.m.transport.script(step{err: ErrConnectionLost})
+	r := e.provided(t, e.execute(attempt), sequence, rbrecord.ProviderNoAnswer, "uncertain", "open")
+	sends(t, e.m.transport, "submit")
+	if r.Provider.JobRef != nil || r.Provider.HTTPStatus != nil || r.Units.Reserved != 1 || r.Usage.Source != "derived" {
+		t.Fatalf("receipt %+v", r)
 	}
+	if a := e.attempt(t, attempt); a.Phase != PhaseUncertain || a.SlotsLeft != 2 || a.Reserved != 1 {
+		t.Fatalf("attempt after the send: %+v", a)
+	}
+	// Sent once: a second execution finds no pending admission.
+	want(t, e.unchanged(t, func() Answer { return e.execute(attempt) }), "error", rbrecord.StaleOperation)
 }
 
 // refusedAtSend executes att and requires a refusal at send at sequence:
@@ -78,6 +84,21 @@ func (e *admitEnv) refusedAtSend(t *testing.T, attempt string, sequence int64, c
 	return r
 }
 
+// refusedAtSendAnswer checks an answer that refused attempt at send at
+// sequence with code: a refused attempt receipt in the possibly-sent shape,
+// the attempt discharged and its reservation released.
+func (e *admitEnv) refusedAtSendAnswer(t *testing.T, a Answer, attempt string, sequence int64, c rbrecord.Code) {
+	t.Helper()
+	r := e.provided(t, a, sequence, c, "refused", "open")
+	if r.Provider.JobRef != nil || r.Provider.HTTPStatus != nil || r.Usage.Source != "derived" || r.Units.Reserved != 0 ||
+		r.Cumulative.ReservedOpen != 0 {
+		t.Fatalf("receipt %+v", r)
+	}
+	if got := e.attempt(t, attempt); got.Phase != PhaseRefused || got.SlotsLeft != 0 || got.Reserved != 0 {
+		t.Fatalf("attempt %+v", got)
+	}
+}
+
 // withKey changes the key on file for renv-a through an agreeing operator
 // change.
 func (e *admitEnv) withKey(t *testing.T, f func(*KeyEntry)) {
@@ -112,10 +133,7 @@ func TestExecute(t *testing.T) {
 		e.tick("2026-12-09T10:01:00Z")
 		// An operator change the recheck does not read refuses nothing.
 		e.configure(t, func(c *Config) { c.Limits.DecisionBurst = 3 })
-		e.reachesSend(t, "att-1")
-		if a := e.attempt(t, "att-1"); a.Phase != PhaseAdmitted || a.SlotsLeft != 3 || a.Reserved != 1 {
-			t.Fatalf("the attempt changed: %+v", a)
-		}
+		e.reachesSend(t, "att-1", 1)
 	})
 
 	t.Run("a trial reaches the send without a qualification", func(t *testing.T) {
@@ -123,7 +141,7 @@ func TestExecute(t *testing.T) {
 		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
 		e.tick("2026-12-09T10:01:00Z")
 		e.configure(t, func(c *Config) { c.Version = "0.0.1-test" })
-		e.reachesSend(t, "att-1")
+		e.reachesSend(t, "att-1", 1)
 	})
 
 	t.Run("before the recheck", func(t *testing.T) {

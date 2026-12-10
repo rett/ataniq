@@ -24,9 +24,32 @@ type Deferred struct {
 type handles struct {
 	next int64
 	open map[string]Deferred
+	// clocks holds the wall clock, in seconds, of each deferred admission
+	// of this process that nothing has executed yet, by envelope and
+	// attempt id. Only this process may execute it, so the launch's
+	// operation.wall_clock_seconds needs no durable field.
+	clocks map[[2]string]int64
 }
 
-func (h *handles) reset() { *h = handles{open: map[string]Deferred{}} }
+func (h *handles) reset() { *h = handles{open: map[string]Deferred{}, clocks: map[[2]string]int64{}} }
+
+// keepWallClock keeps the wall clock of a deferred admission for Execute.
+func (b *Broker) keepWallClock(envelopeID, attemptID string, seconds int64) {
+	b.state.Lock()
+	defer b.state.Unlock()
+	b.handles.clocks[[2]string{envelopeID, attemptID}] = seconds
+}
+
+// takeWallClock returns the wall clock a deferred admission of this process
+// was launched with, once.
+func (b *Broker) takeWallClock(envelopeID, attemptID string) (int64, bool) {
+	b.state.Lock()
+	defer b.state.Unlock()
+	key := [2]string{envelopeID, attemptID}
+	seconds, ok := b.handles.clocks[key]
+	delete(b.handles.clocks, key)
+	return seconds, ok
+}
 
 var handlePattern = regexp.MustCompile(`^i([1-9][0-9]{0,17})-op([1-9][0-9]{0,17})$`)
 

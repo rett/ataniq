@@ -1,0 +1,409 @@
+package rbstate
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"slices"
+	"time"
+
+	"ataniq/internal/renderbroker/rbjson"
+	"ataniq/internal/renderbroker/rbpack"
+	"ataniq/internal/renderbroker/rbrecord"
+)
+
+// The provider operation of formats.md section 7.1, through the injected
+// Transport: submit, then poll until the job is ready, then fetch each slot,
+// and the settlement of section 8. It runs once an attempt is admitted and
+// its send-time recheck passed, for an immediate launch and for Execute
+// alike, under the envelope's lock.
+//
+// Each request is built here from durable state alone: the submit goes to
+// the attempt's stored origin and the pack's submit path with exactly the
+// stored body bytes, whose digest must equal request.sha256; the poll goes
+// to the same origin, the pack's poll path and the job id encoded by
+// rfc3986-query-value/1; a fetch goes to a result address whose host is in
+// both download lists, with no credential. The Transport follows no
+// redirect, retries nothing and keeps no cookie: a 3xx comes back as it is
+// and is REDIRECT_REFUSED. Every request carries what remains of the
+// operation's wall clock, operation.wall_clock_seconds from the start of the
+// operation; a poll that finds it spent sends nothing and is
+// PROVIDER_TIMEOUT.
+//
+// What the provider answers is recorded durably before the operation acts
+// on it, each through the three-step write and followed by the after-record
+// crash boundary: T-accept (the job id, the answer's status and its submit
+// readings), T-ready (the ready time, the result addresses and the ready
+// readings) and T-fetched (the bytes of one slot). Fetched bytes are
+// published only by a receipt. The outcome that ends the operation, its
+// receipt, the counter changes and the stop are one more write (outcome.go
+// decides which outcome).
+
+// Transport sends one request to the provider and answers its response. It
+// never follows a redirect, never retries and holds no cookie or proxy
+// credential. ErrWallClock means nothing was sent; ErrConnectionLost and
+// any other error mean the request may have been sent and no answer came.
+type Transport interface {
+	Send(r Request) (Response, error)
+}
+
+// Suspender is a Transport that can pause an operation inside T-ready, just
+// before its first fetch: the operation is then answered polling with a
+// handle, and a later completion resumes it (formats.md section 14).
+type Suspender interface {
+	SuspendBeforeFetch() bool
+}
+
+// Request is one outbound request. The six members a vector records are
+// Op, Method, URL, AuthHeader, ContentType and the digest of Body.
+type Request struct {
+	Op     string // submit, poll or fetch
+	Method string
+	URL    string
+	// AuthHeader names the header that carries the key on file under
+	// KeyLabel; nil sends no credential (a fetch).
+	AuthHeader  *string
+	KeyLabel    string
+	ContentType *string
+	// Body is the exact bytes to send; nil sends none.
+	Body []byte
+	// Timeout is what remains of the operation's wall clock.
+	Timeout time.Duration
+	// MaxBytes bounds the response body the Transport reads; a longer body
+	// may be cut at MaxBytes+1 bytes.
+	MaxBytes int64
+}
+
+// maxAnswerBytes bounds a submit or poll answer the operation reads.
+const maxAnswerBytes = 1 << 20
+
+// operation is one provider operation on the attempt a of the private entry
+// e, which the operation commits after every step; before is the entry's
+// summary as last committed.
+type operation struct {
+	b        *Broker
+	config   Config
+	id       string
+	env      *rbrecord.Envelope
+	e        *Entry
+	before   Summary
+	a        *Attempt
+	pack     *Pack
+	deadline time.Time
+	// qualified tells whether the attempt's own qualification establishes
+	// its zero-charge outcomes (section 4.2): a trial never does.
+	qualified bool
+}
+
+// sendAttempt runs the send-time recheck and then the provider operation of
+// the admitted attempt a of entry e, whose summary as committed is before,
+// with a wall clock of wallClock seconds. On the first recheck failure
+// nothing is sent and the admission is refused at send. An admission whose
+// wall clock this process no longer holds (0) is not its own to send
+// (STALE_OPERATION), and without a Transport nothing can be sent
+// (BROKER_DOWN); either changes nothing.
+func (b *Broker) sendAttempt(s *StoreDoc, id string, e *Entry, before Summary, env *rbrecord.Envelope, a *Attempt, wallClock int64) Answer {
+	now := b.now()
+	if v := b.sendRecheck(s, e, env, a, now); v != nil {
+		return b.refuseAtSend(s.Config, id, now, e, before, env, a, v)
+	}
+	switch {
+	case wallClock < 1:
+		return Refuse(rbrecord.StaleOperation)
+	case b.deps.Transport == nil:
+		return Refuse(rbrecord.BrokerDown)
+	}
+	pack, code := b.LoadedPack(string(env.Generator.PackSHA256))
+	start, err := ParseTime(now)
+	if code != "" || err != nil {
+		return Refuse(rbrecord.StoreStale) // unreachable: the recheck loaded it
+	}
+	o := &operation{b: b, config: s.Config, id: id, env: env, e: e, before: before, a: a, pack: pack,
+		deadline: start.Add(time.Duration(wallClock) * time.Second), qualified: zeroChargeQualified(s, a)}
+	return o.run()
+}
+
+// zeroChargeQualified tells whether the qualification the admission
+// recorded for the attempt is stored and lists the zero-charge-outcomes
+// fact. A trial has none: a matching 4xx stays uncertain (vector r15b).
+func zeroChargeQualified(s *StoreDoc, a *Attempt) bool {
+	if a.Qualification == nil {
+		return false
+	}
+	stored, ok := s.Qualifications[*a.Qualification]
+	if !ok {
+		return false
+	}
+	q, _, err := ParseQualification(stored)
+	return err == nil && slices.Contains(q.Facts, "zero-charge-outcomes")
+}
+
+// run submits, polls and fetches, and settles.
+func (o *operation) run() Answer {
+	a, x := o.a, o.pack.Exchange
+	body, err := base64.StdEncoding.Strict().DecodeString(a.BodyB64)
+	if err != nil || rbjson.ByteDigest(body) != string(a.Request.SHA256) {
+		return Refuse(rbrecord.StoreStale) // unreachable: admission stored them
+	}
+	resp, err := o.send(Request{Op: "submit", Method: "POST", URL: a.Origin + o.pack.SubmitPath,
+		AuthHeader: &x.SubmitAuth, ContentType: ptrTo("application/json"), Body: body, MaxBytes: maxAnswerBytes})
+	out, acc := JudgeSubmit(resp, err, x, func(status int, members map[string]json.RawMessage) bool {
+		return o.pack.Rules.ZeroCharge(o.qualified, status, members)
+	})
+	if acc == nil {
+		return o.finish(out)
+	}
+	// T-accept.
+	a.JobID, a.HTTPStatus, a.Phase = &acc.job, out.HTTP, PhaseAccepted
+	o.read("submit", acc.members)
+	a.Rev++
+	if answered, ok := o.record(); !ok {
+		return answered
+	}
+	pollURL := PollURL(a.Origin, x, acc.job)
+	if !pollingAddressMatches(acc.members, x, pollURL) {
+		return o.finish(uncertain(rbrecord.PollURLMismatch, out.HTTP))
+	}
+	for {
+		resp, err := o.send(Request{Op: "poll", Method: "GET", URL: pollURL, AuthHeader: &x.PollAuth,
+			MaxBytes: maxAnswerBytes})
+		out, p := JudgePoll(resp, err, acc.job, x)
+		if p == nil {
+			return o.finish(out)
+		}
+		a.HTTPStatus = out.HTTP
+		if p.ready {
+			return o.ready(p)
+		}
+	}
+}
+
+// ready records T-ready and goes on to the fetch and the settlement.
+func (o *operation) ready(p *polled) Answer {
+	a := o.a
+	a.ReadyAt, a.ResultURLs, a.Phase = ptrTo(o.b.now()), p.urls, PhaseReady
+	o.read("ready", p.members)
+	a.Rev++
+	if answered, ok := o.record(); !ok {
+		return answered
+	}
+	if s, ok := o.b.deps.Transport.(Suspender); ok && s.SuspendBeforeFetch() {
+		h := o.b.Issue(Deferred{Envelope: o.id, Attempt: a.AttemptID, Rev: a.Rev, Phase: a.Phase})
+		answered := answer("polling")
+		answered.Handle = &h
+		answered.EnvelopeState = ptrTo(envelopeState(o.e))
+		return answered
+	}
+	return o.fetchAndSettle()
+}
+
+// fetchAndSettle fetches every slot that has an allowed result address,
+// storing each output as it comes (T-fetched), and settles.
+func (o *operation) fetchAndSettle() Answer {
+	a := o.a
+	var findings []rbrecord.Code
+	if len(a.ResultURLs) != len(a.Slots) {
+		findings = append(findings, rbrecord.OutputCountMismatch)
+	}
+	for i, slot := range a.Slots {
+		if i >= len(a.ResultURLs) {
+			break
+		}
+		address := a.ResultURLs[i]
+		if !ResultHostAllowed(address, o.env.Hosts.Download, o.pack.DownloadHosts) {
+			findings = append(findings, rbrecord.DownloadHostNotAllowed)
+			continue
+		}
+		resp, err := o.send(Request{Op: "fetch", Method: "GET", URL: address, MaxBytes: o.pack.MaxOutputBytes})
+		code, stored := JudgeFetch(resp, err, a.SlotTypes[slot], o.pack.MaxOutputBytes)
+		if stored == nil {
+			findings = append(findings, code)
+			continue
+		}
+		a.Outputs[slot] = *stored
+		if answered, ok := o.record(); !ok {
+			return answered
+		}
+	}
+	return o.settle(findings)
+}
+
+// settle is the settlement of section 8 from the ready readings, in one
+// write with its receipt.
+func (o *operation) settle(findings []rbrecord.Code) Answer {
+	a, e := o.a, o.e
+	shape := rbpack.Body{Images: a.Shape.Images, Width: a.Shape.Width, Height: a.Shape.Height, Tier: a.Shape.Tier,
+		Derived: a.Shape.Derived, References: a.Shape.References, Format: a.Shape.Format}
+	s := o.pack.Rules.Settle(shape, a.Readings, int64(e.Counters.Settled), a.EvidenceExhausted)
+	status, code := ReadyOutcome(s, findings)
+	outputs := make([]rbrecord.PublishedOutput, 0, len(a.Slots))
+	for _, slot := range a.Slots {
+		if out, ok := a.Outputs[slot]; ok {
+			outputs = append(outputs, rbrecord.PublishedOutput{Slot: rbrecord.Identifier(slot),
+				SHA256: rbrecord.Digest(out.SHA256), MediaType: out.MediaType, Size: rbrecord.Count(out.Size)})
+		}
+	}
+	r := attemptReceipt(o.env, a, o.pack.Exchange.CostPath)
+	r.Status, r.Outputs = &status, outputs
+	r.Delivery = ptrTo(Delivery(len(outputs), len(a.Slots)))
+	if status == "uncertain" {
+		a.Phase = PhaseUnreadable
+		a.SlotsLeft--
+		r.Units.Reserved = rbrecord.Count(a.Reserved)
+	} else {
+		e.Counters.ReservedOpen -= rbrecord.Count(a.Reserved)
+		e.Counters.Settled += rbrecord.Count(s.Settled)
+		a.Reserved, a.Phase, a.SlotsLeft = 0, PhaseSettled, 0
+		r.Units.Settled, r.Units.Overrun = rbrecord.Count(s.Settled), rbrecord.Count(s.Overrun)
+	}
+	return o.conclude(r, code)
+}
+
+// finish ends the operation on a submit or poll outcome: uncertain with the
+// reservation kept and the attempt's job, if any, kept for recovery; or
+// refused, a qualified zero-charge answer, with its units released and the
+// attempt discharged. The call stays consumed either way.
+func (o *operation) finish(out outcome) Answer {
+	a, e := o.a, o.e
+	if out.HTTP != nil {
+		a.HTTPStatus = out.HTTP
+	}
+	r := attemptReceipt(o.env, a, o.pack.Exchange.CostPath)
+	r.Status = &out.Status
+	if out.Status == "refused" {
+		e.Counters.ReservedOpen -= rbrecord.Count(a.Reserved)
+		a.Reserved, a.Phase, a.SlotsLeft = 0, PhaseRefused, 0
+	} else {
+		a.Phase = PhaseUncertain
+		a.SlotsLeft--
+		r.Units.Reserved = rbrecord.Count(a.Reserved)
+	}
+	return o.conclude(r, out.Code)
+}
+
+// conclude appends the attempt's receipt r with code in the attempt's own
+// reserved slot, stopping the envelope for a code that stops, and commits it
+// with the attempt's changes.
+func (o *operation) conclude(r rbrecord.Receipt, code rbrecord.Code) Answer {
+	a, e := o.a, o.e
+	if a.SlotsLeft < 0 || int64(e.Counters.ReservedOpen) < 0 {
+		// Unreachable on an entry the witness agrees with: an admission
+		// holds its slots and its reservation until it is discharged.
+		return Refuse(rbrecord.StoreStale)
+	}
+	stopBy := ""
+	if code != "" {
+		r.Code = &code
+		if stopping[code] {
+			stopBy = "broker"
+		}
+	}
+	now := o.b.now()
+	receipt, err := o.b.appendReceipt(o.config, now, e, r, stopBy)
+	if err != nil {
+		return refusedBy(err)
+	}
+	a.Receipts = append(a.Receipts, int64(len(e.Receipts)))
+	a.Rev++
+	if err := o.commit(now); err != nil {
+		return refusedBy(err)
+	}
+	answered := answer("receipt")
+	if code != "" {
+		answered.Code = &code
+	}
+	answered.EnvelopeState = ptrTo(envelopeState(e))
+	answered.Receipts = append(answered.Receipts, receipt)
+	return answered
+}
+
+// record commits what the provider answered and passes the after-record
+// crash boundary. A write that fails ends the operation with its answer.
+func (o *operation) record() (Answer, bool) {
+	if err := o.commit(o.b.now()); err != nil {
+		return refusedBy(err), false
+	}
+	o.b.checkpoint(AfterRecord)
+	return Answer{}, true
+}
+
+// commit writes the private entry with the attempt through the three-step
+// write, refusing an entry that changed since the operation last wrote it.
+func (o *operation) commit(now string) error {
+	o.e.Attempts[o.a.AttemptID] = Valid(*o.a)
+	if err := o.b.commitEntry(o.id, now, o.before, o.e); err != nil {
+		return err
+	}
+	before, err := Summarize(o.id, o.e)
+	if err != nil {
+		return err
+	}
+	o.before = before
+	return nil
+}
+
+// send sends one request with what remains of the wall clock, and sends
+// nothing once it has run out.
+func (o *operation) send(r Request) (Response, error) {
+	now, err := ParseTime(o.b.now())
+	if err != nil || !now.Before(o.deadline) {
+		return Response{}, ErrWallClock
+	}
+	r.KeyLabel, r.Timeout = o.a.Snapshot.KeyLabel, o.deadline.Sub(now)
+	if r.AuthHeader == nil {
+		r.KeyLabel = ""
+	}
+	return o.b.deps.Transport.Send(r)
+}
+
+// read records the usage readings of an answer in phase against the
+// envelope's evidence budget, setting the attempt's evidence latch when the
+// budget runs out.
+func (o *operation) read(phase string, members map[string]json.RawMessage) {
+	e, a := o.e, o.a
+	ev := o.pack.Rules.Readings(phase, members, max(0, o.config.Limits.EvidenceBytesPerEnvelope-e.EvidenceBytes))
+	a.Readings = append(a.Readings, ev.Readings...)
+	e.EvidenceBytes += ev.BytesUsed
+	a.EvidenceExhausted = a.EvidenceExhausted || ev.Exhausted
+}
+
+// AfterRecord is the crash boundary just after a provider answer is
+// recorded durably.
+const AfterRecord = "after-record"
+
+// attemptReceipt is the attempt receipt of a as it stands: its identity,
+// digests, packs, model and slots, its provider facts (the job reference
+// and the last answer's status), its usage (provider-reported once a ready
+// reading exists, derived otherwise, the attempt being possibly sent) with
+// the last ready reading at costPath as its cost, and the units it declared and
+// derived, none reserved, settled or overrun until the caller says so.
+func attemptReceipt(env *rbrecord.Envelope, a *Attempt, costPath string) rbrecord.Receipt {
+	slots := make([]rbrecord.Identifier, 0, len(a.Slots))
+	for _, s := range a.Slots {
+		slots = append(slots, rbrecord.Identifier(s))
+	}
+	provider := &rbrecord.Provider{HTTPStatus: a.HTTPStatus}
+	if a.JobID != nil {
+		provider.JobRef = ptrTo(rbrecord.Digest(rbjson.ByteDigest([]byte(*a.JobID))))
+	}
+	usage := rbrecord.Usage{Source: "derived", Readings: make([]rbrecord.Reading, 0, len(a.Readings))}
+	var cost *rbrecord.Reading
+	for _, r := range a.Readings {
+		reading := rbrecord.Reading{Path: r.Path, Unit: r.Unit, Value: r.Value, Valid: r.Valid, Phase: r.Phase}
+		usage.Readings = append(usage.Readings, reading)
+		if r.Phase == "ready" {
+			usage.Source = "provider-reported"
+			if r.Path == costPath {
+				cost = &reading
+			}
+		}
+	}
+	terms := a.Snapshot.Terms
+	return rbrecord.Receipt{
+		Kind: "attempt", AttemptID: ptrTo(rbrecord.Identifier(a.AttemptID)),
+		IntentID: ptrTo(rbrecord.Identifier(a.IntentID)), Request: &a.Request, Packs: &a.Packs, Model: &a.Model,
+		OutputSlots: slots, Provider: provider, Cost: cost,
+		Units: &rbrecord.Units{Unit: env.Unit, Declared: rbrecord.Count(a.Declared),
+			Derived: ptrTo(rbrecord.Count(a.Derived))},
+		Usage: usage, Terms: &terms, KeyLabel: ptrTo(rbrecord.Identifier(a.Snapshot.KeyLabel)),
+	}
+}

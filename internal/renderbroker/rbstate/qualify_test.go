@@ -143,6 +143,7 @@ func newPolicyEnv(t *testing.T) *policyEnv {
 		t.Fatal(err)
 	}
 	e.m = &memory{now: "2026-12-09T10:00:00Z"}
+	e.m.transport = &scripted{m: e.m}
 	e.m.set(t, s, w)
 	e.b = e.restart(t)
 	return e
