@@ -63,10 +63,13 @@ func layoutIn(t *testing.T) hostlayout.Layout {
 	if err := os.Mkdir(l.RenderWitnessStateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	l.RenderWitnessSocketDir = filepath.Join(t.TempDir(), "run")
-	if err := os.Mkdir(l.RenderWitnessSocketDir, 0o700); err != nil {
+	// A short name: a Unix socket address holds 107 bytes.
+	run, err := os.MkdirTemp("", "ws")
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { os.RemoveAll(run) })
+	l.RenderWitnessSocketDir = run
 	return l
 }
 

@@ -187,10 +187,7 @@ type served struct {
 // Witness and, when zero, BrokerUID are filled in.
 func serve(t *testing.T, dir string, cfg Config) *served {
 	t.Helper()
-	run := filepath.Join(t.TempDir(), "run")
-	if err := os.Mkdir(run, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	run := shortDir(t)
 	s := &served{t: t, dir: dir, socket: filepath.Join(run, SocketName)}
 	s.start(cfg)
 	t.Cleanup(s.stop)
@@ -270,4 +267,16 @@ func dialRaw(t *testing.T, socket string) net.Conn {
 	}
 	t.Cleanup(func() { c.Close() })
 	return c
+}
+
+// shortDir is a private folder with a short name: a Unix socket address
+// holds 107 bytes, and t.TempDir's names carry the test's.
+func shortDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
 }

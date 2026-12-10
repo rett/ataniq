@@ -49,7 +49,7 @@ func TestVectorsWitnessd(t *testing.T) {
 	files := catalog(t)
 	fail := inventory(t, "expected_fail.txt", 1, files)
 	t.Run("diskwitness", func(t *testing.T) {
-		ran := 0
+		ran, inside := 0, 0
 		seen := map[string]bool{}
 		for _, name := range slices.Sorted(maps.Keys(files)) {
 			c := loadCase(t, name, files[name])
@@ -58,6 +58,7 @@ func TestVectorsWitnessd(t *testing.T) {
 			}
 			ran++
 			t.Run(name, func(t *testing.T) {
+				inside++
 				h := newWitnessHarness(t)
 				err := RunBroker(c, h.factory)
 				if err == nil {
@@ -95,10 +96,11 @@ func TestVectorsWitnessd(t *testing.T) {
 			t.Fatal("no broker case")
 		}
 		// The cases reach every kind of change but the abandon mark, which
-		// only a witness that fails during its own write leaves.
+		// only a witness that fails during its own write leaves. A run of
+		// some cases (-run) is not held to it.
 		for _, kind := range []string{witnessd.MarkGenesis, witnessd.MarkPrepare, witnessd.MarkCommit,
 			witnessd.MarkGeneration, witnessd.MarkAmend} {
-			if !seen[kind] {
+			if inside == ran && !seen[kind] {
 				t.Errorf("no case left a %s mark", kind)
 			}
 		}
@@ -133,9 +135,16 @@ type witnessHarness struct {
 
 func newWitnessHarness(t *testing.T) *witnessHarness {
 	root := t.TempDir()
+	// The socket's folder has a short name of its own: a Unix socket
+	// address holds 107 bytes, and t.TempDir's names carry the case's.
+	run, err := os.MkdirTemp("", "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(run) })
 	h := &witnessHarness{t: t, brokerDir: filepath.Join(root, "broker"), witnessDir: filepath.Join(root, "witness"),
-		socket: filepath.Join(root, "run", witnessd.SocketName)}
-	for _, dir := range []string{h.brokerDir, h.witnessDir, filepath.Dir(h.socket)} {
+		socket: filepath.Join(run, witnessd.SocketName)}
+	for _, dir := range []string{h.brokerDir, h.witnessDir} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
