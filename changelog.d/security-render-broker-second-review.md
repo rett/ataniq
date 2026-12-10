@@ -48,4 +48,7 @@
   another envelope's write lands between the reading and its use. The time
   limit a request to the provider carries is measured from the latest clock
   reading of the operation, so a clock corrected back no longer gives a
-  request more than the launch's `wall_clock_seconds`.
+  request more than the launch's `wall_clock_seconds`. Key entry with
+  `ataniq-render key enter` reads standard input without blocking, so an
+  interruption ends the entry even when another program took the input it
+  was about to read.

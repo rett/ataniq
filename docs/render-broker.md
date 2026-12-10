@@ -347,7 +347,10 @@ account, go to standard error with exit 1.
 sends anything, and clears its copy once sent. The key never reaches an
 argument, an output, an error or a log line. A label that is not an identifier
 is refused without being printed, since it may be a key typed in the wrong
-place. Restart the broker after the first key enters.
+place. Standard input is read without blocking while the key is entered, so an
+interruption (Ctrl-C) ends the entry within a twentieth of a second even when
+another program reads the same input; the setting is put back before the
+command returns. Restart the broker after the first key enters.
 
 **Receipts.** `render-receipts/1` is a gate request: the gate's key signs
 it, and only a gate peer reaches the gate socket, so `receipts` runs as a gate
