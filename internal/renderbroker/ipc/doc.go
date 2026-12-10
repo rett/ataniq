@@ -39,11 +39,25 @@
 // gate peer's control group (exactly the unit, or the unit and below it),
 // and the pidfd still alive after the reads. It serves a request only when
 // the project and role it carries are those of a gate peer that admitted the
-// connection. Root is never a gate peer. The operator socket admits root alone. The qualify and
-// operator requests are served on the operator socket only; the gate's signed
-// requests (launch, execute, status, complete, receipts, output, stop) on the
-// gate socket only; the owner-signed records (register, reconcile, lookup,
-// release) and import on both.
+// connection. Root is never a gate peer. The operator socket admits root alone. The qualify,
+// operator and enter_key requests are served on the operator socket only; the
+// gate's signed requests (launch, execute, status, complete, receipts, output,
+// stop) on the gate socket only; the owner-signed records (register,
+// reconcile, lookup, release) and import on both.
+//
+// # Entering a key
+//
+// An enter_key request carries a credential label and the owner's provider
+// key as JSON strings (members label and key). The server answers it itself
+// and never hands it to the broker: a label that is not an identifier of
+// section 2.5 is refused KEY_LABEL, a key that is not 1 to 4096 visible ASCII
+// bytes KEY_INVALID; otherwise the key goes to the configured key store
+// (Config.Keys, the credential store's Enter), and the answer is ok once the
+// store has kept it, KEY_STORE when it has not and KEY_NO_STORE without a
+// store. The key never reaches a reply, an error of this package or a log
+// line, and the server logs no label: a request is decoded into a Secret,
+// which prints as [withheld], and the server clears the frame and the key
+// once it has answered.
 //
 // # Sockets
 //

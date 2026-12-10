@@ -37,14 +37,27 @@ type Pack struct {
 	FS       *FS
 }
 
+// Options are the settings of a walk. The zero value is the service's: Load
+// and LoadRegistry use it.
+type Options struct {
+	// Owner is the uid that must own the packs folder, every pack root and
+	// every entry: 0, root, for the service. A test that makes packs in a
+	// temporary folder sets its own uid.
+	Owner uint32
+}
+
 // Load loads the pack whose root directory is root, without following any
-// link (see the package documentation).
-func Load(root string) (*Pack, error) {
+// link (see the package documentation). Root must own it and every entry.
+func Load(root string) (*Pack, error) { return Options{}.Load(root) }
+
+// Load loads the pack whose root directory is root, as the package Load does
+// but with o's owner.
+func (o Options) Load(root string) (*Pack, error) {
 	fd, st, err := openRoot(root)
 	if err != nil {
 		return nil, err
 	}
-	return load(fd, st, root)
+	return o.load(fd, st, root)
 }
 
 // oPath is Linux's O_PATH, the same value on every architecture Go
@@ -134,7 +147,7 @@ func isType(st syscall.Stat_t, t uint32) bool { return st.Mode&syscall.S_IFMT ==
 
 // same tells whether the open handle's status matches the listing.
 func same(listed, opened syscall.Stat_t) bool {
-	return listed.Dev == opened.Dev && listed.Ino == opened.Ino && listed.Mode == opened.Mode
+	return listed.Dev == opened.Dev && listed.Ino == opened.Ino && listed.Mode == opened.Mode && listed.Uid == opened.Uid
 }
 
 // openAt lists name in dirfd, refuses a link, and opens it with flags; the
@@ -185,9 +198,15 @@ func reopen(dirfd int, name, rel string, flags int, listed syscall.Stat_t) (int,
 	return fd, st, nil
 }
 
-// checkMode refuses a group or world write bit and the setuid, setgid and
-// sticky bits.
-func checkMode(st syscall.Stat_t, rel string) error {
+// check refuses an owner other than o's, a group or world write bit, the
+// setuid, setgid and sticky bits, and a regular file with more than one link.
+func (o Options) check(st syscall.Stat_t, rel string) error {
+	if st.Uid != o.Owner {
+		return refuse(CodeOwner, rel, fmt.Errorf("owned by uid %d, not %d", st.Uid, o.Owner))
+	}
+	if isType(st, syscall.S_IFREG) && st.Nlink > 1 {
+		return refuse(CodeHardLink, rel, fmt.Errorf("%d links", st.Nlink))
+	}
 	if st.Mode&0o022 != 0 {
 		return refuse(CodeMode, rel, fmt.Errorf("mode %#o is writable by group or world", st.Mode&0o7777))
 	}
@@ -199,12 +218,12 @@ func checkMode(st syscall.Stat_t, rel string) error {
 
 // load walks the open root directory fd (status st), which it closes, and
 // builds the pack named name.
-func load(fd int, st syscall.Stat_t, name string) (*Pack, error) {
-	if err := checkMode(st, "."); err != nil {
+func (o Options) load(fd int, st syscall.Stat_t, name string) (*Pack, error) {
+	if err := o.check(st, "."); err != nil {
 		syscall.Close(fd)
 		return nil, err
 	}
-	w := walker{dev: uint64(st.Dev), fs: newFS(fs.FileMode(st.Mode & 0o777))}
+	w := walker{opts: o, dev: uint64(st.Dev), fs: newFS(fs.FileMode(st.Mode & 0o777))}
 	if err := w.dir(fd, "", 0); err != nil {
 		return nil, err
 	}
@@ -217,6 +236,7 @@ func load(fd int, st syscall.Stat_t, name string) (*Pack, error) {
 }
 
 type walker struct {
+	opts    Options
 	dev     uint64
 	fs      *FS
 	entries []rbpack.ManifestEntry
@@ -277,7 +297,7 @@ func (w *walker) entry(dirfd int, rel, name string, segments int) error {
 	case uint64(st.Dev) != w.dev:
 		return refuse(CodeOutsideRoot, p, errors.New("on another device than the root"))
 	}
-	if err := checkMode(st, p); err != nil {
+	if err := w.opts.check(st, p); err != nil {
 		return err
 	}
 	perm := fs.FileMode(st.Mode & 0o777)

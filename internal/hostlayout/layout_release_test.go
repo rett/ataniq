@@ -102,6 +102,7 @@ func TestLayout(t *testing.T) {
 			RenderWitnessStateDir:  "/var/lib/ataniq-render-witness",
 			RenderWitnessSocketDir: "/run/ataniq-render-witness",
 			RenderSignersPath:      "/etc/ataniq/render-signers",
+			RenderPacksDir:         "/etc/ataniq/render-packs",
 
 			SandboxInputs: "/etc/ataniq/sandbox-inputs",
 			AgentsDir:     "/usr/lib/ataniq-agents",
@@ -236,6 +237,24 @@ func TestLayout(t *testing.T) {
 			}
 			if belowPath(v, l.SandboxInputs) || belowPath(l.SandboxInputs, v) {
 				t.Errorf("SandboxInputs %q and %s %q are equal or one is below the other", l.SandboxInputs, name, v)
+			}
+		}
+	})
+
+	// The packs carry the hosts a job may reach and the pricing rules: the
+	// folder is root's configuration, never in a folder the broker's account
+	// writes, and no other folder of the layout lies in it.
+	t.Run("RenderPacksInConfigDir", func(t *testing.T) {
+		l := Current()
+		if l.RenderPacksDir == l.ConfigDir || !belowPath(l.RenderPacksDir, l.ConfigDir) {
+			t.Errorf("RenderPacksDir %q is not below ConfigDir %q", l.RenderPacksDir, l.ConfigDir)
+		}
+		for name, v := range stringFields(l) {
+			if name == "RenderPacksDir" || name == "ConfigDir" || !strings.HasPrefix(v, "/") {
+				continue
+			}
+			if belowPath(v, l.RenderPacksDir) || belowPath(l.RenderPacksDir, v) {
+				t.Errorf("RenderPacksDir %q and %s %q are equal or one is below the other", l.RenderPacksDir, name, v)
 			}
 		}
 	})

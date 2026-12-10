@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"time"
 
@@ -32,7 +33,8 @@ var (
 type Kind string
 
 // The request kinds, each the rbstate.Broker operation of the same name
-// (lookup is JobLookup).
+// (lookup is JobLookup), but enter_key, which the server answers itself
+// through its key store (Config.Keys) and never hands to the broker.
 const (
 	KindLaunch    Kind = "launch"
 	KindExecute   Kind = "execute"
@@ -48,6 +50,9 @@ const (
 	KindImport    Kind = "import"
 	KindQualify   Kind = "qualify"
 	KindOperator  Kind = "operator"
+	// KindEnterKey enters the owner's provider key under a credential label
+	// (members label and key), on the operator socket only.
+	KindEnterKey Kind = "enter_key"
 )
 
 // Socket names the socket a frame travels on.
@@ -93,6 +98,7 @@ var kindSpecs = map[Kind]kindSpec{
 	KindImport:    {[]string{"envelope_id", "receipts"}, true, true},
 	KindQualify:   {[]string{"record"}, false, true},
 	KindOperator:  {[]string{"change"}, false, true},
+	KindEnterKey:  {[]string{"key", "label"}, false, true},
 }
 
 // Served reports whether socket serves kind.
@@ -119,7 +125,8 @@ const (
 
 // Request is one decoded request. Record holds the exact bytes of the signed
 // record (or the operator change) the client sent; Receipts the exact bytes
-// of each receipt of an import.
+// of each receipt of an import; Label and Key the credential label and the
+// provider key of an enter_key request.
 type Request struct {
 	Kind Kind
 	// Project and Role are the gate binding: set on the gate socket only.
@@ -130,7 +137,27 @@ type Request struct {
 	AttemptID     string
 	Handle        string
 	Receipts      [][]byte
+	Label         string
+	Key           Secret
 }
+
+// withheld is what a Secret shows in place of its bytes.
+const withheld = "[withheld]"
+
+// Secret is the bytes of a provider key in a request. Printed with any verb
+// of package fmt, encoded as JSON or logged through log/slog, it shows
+// [withheld] in place of the key, so a request printed by mistake shows no
+// key.
+type Secret []byte
+
+// Format writes [withheld] for every verb.
+func (Secret) Format(f fmt.State, _ rune) { io.WriteString(f, withheld) }
+
+// MarshalJSON encodes the string [withheld].
+func (Secret) MarshalJSON() ([]byte, error) { return []byte(`"` + withheld + `"`), nil }
+
+// LogValue is [withheld].
+func (Secret) LogValue() slog.Value { return slog.StringValue(withheld) }
 
 // Refusal codes of the IPC layer. They are not codes of formats.md section
 // 10 and are never signed; the broker never sees the request they refuse.
@@ -148,6 +175,26 @@ const (
 	// operation has run.
 	RefusedReplyTooLarge = "IPC_REPLY_TOO_LARGE"
 )
+
+// Refusal codes of an enter_key request, the server's own answers like the
+// IPC layer's: not codes of formats.md section 10, never signed. The key is
+// not kept when one is answered.
+const (
+	// RefusedKeyLabel is a label that is not an identifier of section 2.5.
+	RefusedKeyLabel = "KEY_LABEL"
+	// RefusedKeyInvalid is a key that is not 1 to 4096 visible ASCII bytes
+	// (0x21 to 0x7e).
+	RefusedKeyInvalid = "KEY_INVALID"
+	// RefusedKeyStore is a key the store refused or could not keep; the
+	// server log says why, without the key.
+	RefusedKeyStore = "KEY_STORE"
+	// RefusedKeyNoStore is a server made without a key store.
+	RefusedKeyNoStore = "KEY_NO_STORE"
+)
+
+// AnswerKeyEntered is the kind of the answer to an enter_key request whose
+// key the store kept.
+const AnswerKeyEntered = "ok"
 
 // ErrNotHere is a request of a known kind that the socket does not serve.
 var ErrNotHere = errors.New("ipc: the kind is not served on this socket")
@@ -277,6 +324,16 @@ func bytesOf(obj map[string]any, name string) ([]byte, error) {
 	return b, nil
 }
 
+// anyString answers the member name of obj, which must be a string of any
+// length. The error never holds the member's value.
+func anyString(obj map[string]any, name string) (string, error) {
+	s, ok := obj[name].(string)
+	if !ok {
+		return "", fmt.Errorf("%w: %s is not a string", ErrMalformed, name)
+	}
+	return s, nil
+}
+
 func decodeB64(s string) ([]byte, error) { return base64.StdEncoding.Strict().DecodeString(s) }
 
 func encodeB64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
@@ -340,8 +397,15 @@ func DecodeRequest(body []byte, socket Socket) (Request, error) {
 			r.Handle, err = str(obj, name, maxHandleLen)
 		case "receipts":
 			r.Receipts, err = receiptList(obj[name])
+		case "label":
+			r.Label, err = anyString(obj, name)
+		case "key":
+			var key string
+			key, err = anyString(obj, name)
+			r.Key = Secret(key)
 		}
 		if err != nil {
+			clear(r.Key)
 			return Request{}, err
 		}
 	}
@@ -400,6 +464,10 @@ func EncodeRequest(r Request, socket Socket) ([]byte, error) {
 				list = append(list, encodeB64(b))
 			}
 			obj[name] = list
+		case "label":
+			obj[name] = r.Label
+		case "key":
+			obj[name] = string(r.Key)
 		}
 	}
 	return canonical(obj)

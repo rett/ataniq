@@ -3,6 +3,7 @@ package ipc
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -40,6 +41,31 @@ type Broker interface {
 }
 
 var _ Broker = (*rbstate.Broker)(nil)
+
+// KeyStore keeps the provider key an enter_key request carries: the
+// credential store's Enter (credstore.Store; this package cannot name it,
+// since that package's tests use this one). Its errors must hold no key
+// byte; the server withholds from its log an error that does.
+type KeyStore interface {
+	Enter(label string, key []byte) error
+}
+
+// maxKeyBytes is credstore.MaxKeyBytes, the longest key.
+const maxKeyBytes = 4096
+
+// validKey tells whether key is 1 to maxKeyBytes visible ASCII bytes (0x21
+// to 0x7e), the store's rule.
+func validKey(key []byte) bool {
+	if len(key) == 0 || len(key) > maxKeyBytes {
+		return false
+	}
+	for _, c := range key {
+		if c < 0x21 || c > 0x7e {
+			return false
+		}
+	}
+	return true
+}
 
 // GatePeer is one peer the gate socket admits: a user, the control group of
 // its unit, and the project and role its requests must carry.
@@ -109,6 +135,9 @@ func (l Limits) withDefaults() Limits {
 // Config is what a [Server] is made of. Broker is required.
 type Config struct {
 	Broker Broker
+	// Keys keeps the keys of enter_key requests; with none, every such
+	// request is refused (KEY_NO_STORE).
+	Keys KeyStore
 	// GatePeers are the peers the gate socket admits. With none, it admits
 	// no one.
 	GatePeers []GatePeer
@@ -122,8 +151,9 @@ type Config struct {
 	// peercred.SendCredentials.
 	Greet  func(net.Conn, []byte) error
 	Limits Limits
-	// Log receives one line for each refusal and each internal failure; nil
-	// discards it. No line holds a record's bytes.
+	// Log receives one line for each refusal and each internal failure, and
+	// one for each key entered; nil discards it. No line holds a record's
+	// bytes or a key, and the server logs no credential label.
 	Log func(format string, a ...any)
 }
 
@@ -347,6 +377,9 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, socket Socket) {
 		return
 	}
 	body, err := ReadFrame(c, s.limit.MaxRequest, s.limit.Idle, s.limit.Started)
+	// The body may hold a key: nothing reads it after the request is
+	// decoded, which copies what it keeps.
+	defer clear(body)
 	switch {
 	case errors.Is(err, ErrTooLarge):
 		s.refuse(c, socket, RefusedTooLarge)
@@ -366,6 +399,10 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, socket Socket) {
 		s.refuse(c, socket, RefusedMalformed)
 		return
 	}
+	if req.Kind == KindEnterKey {
+		s.enterKey(c, socket, req)
+		return
+	}
 	if socket == Gate && !bound(admitted, req) {
 		s.refuse(c, socket, RefusedBinding)
 		return
@@ -382,6 +419,47 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, socket Socket) {
 	}
 	if len(reply) > s.limit.MaxReply {
 		s.refuse(c, socket, RefusedReplyTooLarge)
+		return
+	}
+	c.SetWriteDeadline(time.Now().Add(s.limit.Write))
+	if err := WriteFrame(c, reply, s.limit.MaxReply); err != nil {
+		s.logf("ipc %s: %s: the reply could not be written", socket, req.Kind)
+	}
+}
+
+// enterKey answers an enter_key request (DecodeRequest serves it on the
+// operator socket alone): it hands a key of the store's form under a label
+// that is an identifier to the key store, and answers ok once the store has
+// kept it, or a refusal code. Neither the key nor the label reaches a reply
+// or a log line (a store error that holds the key is withheld); the key is
+// cleared once the store has answered.
+func (s *Server) enterKey(c net.Conn, socket Socket, req Request) {
+	key := req.Key
+	defer clear(key)
+	switch {
+	case s.cfg.Keys == nil:
+		s.refuse(c, socket, RefusedKeyNoStore)
+		return
+	case !rbjson.ValidIdentifier(req.Label):
+		s.refuse(c, socket, RefusedKeyLabel)
+		return
+	case !validKey(key):
+		s.refuse(c, socket, RefusedKeyInvalid)
+		return
+	}
+	if err := s.cfg.Keys.Enter(req.Label, key); err != nil {
+		why := err.Error()
+		if strings.Contains(why, string(key)) {
+			why = "(the store's error is withheld: it holds the key)"
+		}
+		s.logf("ipc %s: %s: the key store did not keep the key: %s", socket, req.Kind, why)
+		s.refuse(c, socket, RefusedKeyStore)
+		return
+	}
+	s.logf("ipc %s: %s: a key was entered", socket, req.Kind)
+	reply, err := EncodeAnswer(rbstate.Answer{Kind: AnswerKeyEntered, Receipts: []json.RawMessage{}, Returned: []int64{}})
+	if err != nil {
+		s.logf("ipc %s: %s: the answer could not be encoded", socket, req.Kind)
 		return
 	}
 	c.SetWriteDeadline(time.Now().Add(s.limit.Write))

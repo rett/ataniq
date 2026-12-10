@@ -21,11 +21,11 @@
 // # Entering a key
 //
 // A key enters only through Store.Enter, the call the broker's operator
-// path (root's operator socket) makes with what the owner typed. The ipc
-// package does not carry a credential request yet: its request kinds map
-// one to one onto rbstate.Broker operations, and the composition that adds
-// one routes it to Enter. A key is 1 to MaxKeyBytes visible ASCII bytes
-// (0x21 to 0x7e), the bytes an HTTP header value carries unchanged.
+// path makes with what the owner typed: the enter_key request of root's
+// operator socket, which the ipc server hands to its key store (ipc
+// Config.Keys) and never to the broker. A key is 1 to MaxKeyBytes visible
+// ASCII bytes (0x21 to 0x7e), the bytes an HTTP header value carries
+// unchanged.
 //
 // # Never shown
 //

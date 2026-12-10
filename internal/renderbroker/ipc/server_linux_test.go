@@ -332,7 +332,8 @@ func TestEveryKindReachesItsOperation(t *testing.T) {
 		{Request{Kind: KindQualify, Record: rec}, call{op: "Qualify", record: rec}},
 		{Request{Kind: KindOperator, Record: rec}, call{op: "Operator", record: rec}},
 	}
-	if len(cases) != len(kindSpecs) {
+	// enter_key never reaches the broker (TestEnterKey).
+	if len(cases) != len(kindSpecs)-1 {
 		t.Fatalf("%d cases for %d kinds", len(cases), len(kindSpecs))
 	}
 	for _, socket := range []Socket{Gate, Operator} {

@@ -227,11 +227,12 @@ func (b broker) Import(envelopeID string, receipts []rbvector.Object) rbvector.R
 	return b.reply(b.b.Import(envelopeID, raws))
 }
 
-// installPacks copies the vectors' pack directories into the packs folder
-// of state at modes 0644 and 0755 and loads them through packfs.
-func installPacks(t *testing.T, state string) map[string]fs.FS {
+// installPacks copies the vectors' pack directories into a packs folder of
+// their own, outside the state folder as hostlayout RenderPacksDir is, at
+// modes 0644 and 0755 and loads them through packfs, owned by the test's uid.
+func installPacks(t *testing.T) map[string]fs.FS {
 	t.Helper()
-	folder := filepath.Join(state, packfs.DirName)
+	folder := filepath.Join(t.TempDir(), "render-packs")
 	src := filepath.Join(vectors, "flux-3-1")
 	dirs, err := filepath.Glob(filepath.Join(src, "pack-*"))
 	if err != nil || len(dirs) == 0 {
@@ -264,7 +265,8 @@ func installPacks(t *testing.T, state string) map[string]fs.FS {
 		}
 	}
 	must(t, os.Chmod(folder, 0o755))
-	r, err := packfs.LoadRegistry(folder)
+	// The broker loads root's packs; the test's are its own uid's.
+	r, err := packfs.Options{Owner: uint32(os.Getuid())}.LoadRegistry(folder)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +313,7 @@ func TestPlantedKeyRedaction(t *testing.T) {
 				h.keys[label] = key
 				must(t, h.store.Enter(label, []byte(key)))
 			}
-			h.packs = installPacks(t, state)
+			h.packs = installPacks(t)
 
 			if err := rbvector.RunBroker(c, h.factory); err != nil {
 				t.Fatalf("the composed broker does not pass the case: %v", err)

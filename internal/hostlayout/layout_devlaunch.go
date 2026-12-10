@@ -58,6 +58,7 @@ var dev = Layout{
 	RenderWitnessStateDir:  "/var/lib/ataniq-devlaunch-render-witness",
 	RenderWitnessSocketDir: "/run/ataniq-devlaunch-render-witness",
 	RenderSignersPath:      "/etc/ataniq-devlaunch/render-signers",
+	RenderPacksDir:         "/etc/ataniq-devlaunch/render-packs",
 
 	SandboxInputs: "/etc/ataniq-devlaunch/sandbox-inputs",
 	AgentsDir:     "/usr/lib/ataniq-devlaunch-agents",

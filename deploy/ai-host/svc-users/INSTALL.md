@@ -10,7 +10,8 @@ the digest of the plan you read.
 
 What it makes: the access groups (the render gate group included) and the
 service accounts (the render broker's and its witness's included), the
-persistent folders (each render account's state folder too), a `tmpfiles.d`
+persistent folders (each render account's state folder too, and the render
+broker's packs folder, empty and root's), a `tmpfiles.d`
 file for the run folders (the two render socket folders too) and a `sysctl.d`
 file for Yama, the unit files of the home, the daemon and the launcher (with the
 launcher's broker socket, the desk socket and the root admin socket), the four
@@ -119,7 +120,8 @@ Do each as root, from your installed copy, with the names file of the host.
    and the render witness's accounts (locked system accounts of their own, each
    with its own group only, the home `/`, no home folder and a nologin shell),
    the folders (the state folder of each render account, under `/var/lib`, owned
-   by that account and its own group with mode 0700), the
+   by that account and its own group with mode 0700; the render packs folder
+   `RENDER_PACKS`, root's with mode 0755 and left empty), the
    `tmpfiles.d` file and its run folders (the render broker's and the render
    witness's socket folders among them), the Yama file (`sysctl -p`), the top
    slice, the units of the home and the launcher, and the render broker's and
@@ -250,6 +252,17 @@ of the kit: the folder is the `tmpfiles.d` line's. A folder systemd made for the
 socket would be `root:root`, which would shut the broker out of the witness's
 folder and the gate group out of the broker's. `svc-users.sh --check` does not
 judge the render units, the gate group's members or these two run folders yet.
+
+**The render packs folder** (`RENDER_PACKS`, `/etc/ataniq/render-packs` with
+the release names) holds the packs the broker loads: the hosts a job may reach
+and the pricing rules. It is root's configuration, never in the broker's state
+folder, so the broker's account can read it but not change it. Phase base
+makes it `root:root` 0755 and empty; the kit never installs a pack. Install
+each pack yourself, by hand as root: one folder per pack in `RENDER_PACKS`,
+every folder and file in it owned by root, none writable by its group or
+others and none setuid, setgid or sticky, no link, and no file with a second
+(hard) link. The broker refuses the whole folder when any entry breaks one of
+these rules.
 
 ## Upgrades are not this kit's
 
