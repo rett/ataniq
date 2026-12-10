@@ -225,7 +225,7 @@ file ([INSTALL.md](INSTALL.md), "The render broker's units"):
 - `ataniq-render-operator.socket`, the broker's operator socket, root's alone:
   `operator.sock` in `/run/ataniq-render-operator`, `root:root` 0600, inherited
   by `ataniq-render.service` (the only way a provider key enters the broker,
-  an `enter_key` request; no command sends one yet);
+  an `enter_key` request, which root sends with `ataniq-render key enter`);
 - `ataniq-render-witness.socket` and `ataniq-render-witness.service`, its
   witness: `witness.sock` in `/run/ataniq-render-witness`,
   `ataniq-render-witness:ataniq-render` 0660.

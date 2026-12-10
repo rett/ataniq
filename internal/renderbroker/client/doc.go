@@ -37,5 +37,7 @@
 // reported by its code (Refusal), and only when the code is of the form of
 // a code. The answers of the broker hold no URL and no credential by the
 // specification; a caller that prints an answer still prints only the
-// fields it means to (cmd/ataniq-render does).
+// fields it means to (cmd/ataniq-render does). The one provider value a
+// lookup shows is the plain job id, through ShownJobID, which withholds an id
+// that is not plain visible ASCII or that holds a URL.
 package client

@@ -591,6 +591,9 @@ func TestLookup(t *testing.T) {
 	if err != nil || a.Kind != "lookup" || j.AuditSequence != 7 || j.Vendor != "Image Vendor" || j.KeyLabel != "image-prepaid" || !j.Recorded {
 		t.Fatalf("lookup %+v, %v", j, err)
 	}
+	if j.JobID == nil || ShownJobID(*j.JobID) != "j" {
+		t.Fatalf("the lookup's job id is %v", j.JobID)
+	}
 	for name, bad := range map[string]string{
 		"extra member":   strings.Replace(good, `"vendor"`, `"url":"x","vendor"`, 1),
 		"missing member": strings.Replace(good, `"recorded":true,`, ``, 1),
@@ -600,6 +603,24 @@ func TestLookup(t *testing.T) {
 		lookup = bad
 		if _, _, err := c.Lookup(t.Context(), []byte("{}")); !errors.Is(err, ErrReply) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// ShownJobID passes a plain job id as it is and answers "" for one that is not
+// plain: empty, over 256 bytes, with a space, a control byte or a byte outside
+// ASCII, or holding a URL.
+func TestShownJobID(t *testing.T) {
+	for _, id := range []string{"j", "3f2a9c1e-7b4d-4e8a-9f6c-2d1b0a9e8c7f", "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6", "img_01.J-8/x=+:7",
+		"~!", strings.Repeat("a", 256)} {
+		if got := ShownJobID(id); got != id {
+			t.Errorf("%q shown as %q", id, got)
+		}
+	}
+	for _, id := range []string{"", strings.Repeat("a", 257), "a b", " a", "a ", "a\tb", "a\nb", "a\rb", "a\x00b", "a\x1bb", "a\x7fb",
+		"j\u00fc", "\u00fc", "https://host.example/job/1", "job-http://host.example", "x://"} {
+		if got := ShownJobID(id); got != "" {
+			t.Errorf("%q shown as %q", id, got)
 		}
 	}
 }

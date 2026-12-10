@@ -309,6 +309,67 @@ The helper's refusal codes:
 - `usage`: wrong arguments;
 - `self-test-as-root`: the self-test is run as root.
 
+## The render pair on the scratch machine
+
+The kit installs eleven executables, the dev render broker and the dev render
+witness (the ninth and the tenth) among them. This section is what the pair
+adds to a deploy and to a managed lead's start
+([the render broker guide](../../docs/render-broker.md)).
+
+**The waiver's `builds`.** The dev waiver's `builds` holds the render pair,
+`ataniq-render` and `ataniq-render-witness`, both or neither: a waiver with one
+of them is refused, and a release record holds neither. The helper keeps it
+current through `ataniqd activation set-builds` of the dev build, as the lead's
+own user and never as root, which reads the waiver on its standard input and
+writes the new one to its standard output:
+
+```
+ataniqd activation set-builds --ataniqd HEX --ataniq-holder HEX --ataniq-launcher HEX
+           --ataniq-probe HEX --ataniq-hook HEX --ataniq-home HEX
+           --ataniq-render HEX --ataniq-render-witness HEX
+```
+
+All eight flags are required, each once and 64 lower-case hex digits. The
+command writes the render pair whether or not the waiver held it, so a waiver
+from before the pair gains both at its next deploy, and raises
+`activation_epoch` by one. The helper runs it with the hashes it has just
+installed; it is not a step to type by hand for a deploy.
+
+**The gate opt-in.** A lead reaches the render broker's gate only when its
+managed inputs file names `sources.render_gate_dir`, which must be exactly the
+dev layout's render gate folder (`RENDER_RUN` of the dev names file). The
+holder then binds that folder read-only at `/ataniq/render` inside the sandbox,
+and the launcher adds the render gate group (`RENDER_GATE_GROUP`, which has no
+member) to that start's unit and to no other. The agent kit adds the opt-in to
+every inputs file it renders. The bind and the group admit no one: the gate
+peers file does ([the entry of a lead](#the-gate-peers-entry-of-a-lead)).
+
+**The order on the scratch machine.** The lead does each of these, logged,
+except where the owner is named:
+
+1. Upgrade the dev base: the install kit's `--phase base` with the dev names
+   file from the commit to deploy (the plan read, `--confirm HEX`, then
+   `systemctl daemon-reload`). It makes the render gate group, the render run
+   folders and the five render units.
+2. Deploy with `deploy.sh --run HOST` (it installs the eleven executables and
+   rewrites the digests and the waiver's `builds`).
+3. Write the dev signers file, the packs and the gate peers file (the dev
+   names' `RENDER_SIGNERS`, `RENDER_PACKS` and `RENDER_GATE_PEERS`, root's,
+   by hand). The owner keeps the owner pin key.
+4. Start the dev render units: the witness's socket, then the broker's gate and
+   operator sockets (the services start on use). The owner types
+   `ataniq-render key enter` for a provider key.
+5. Only now render the lead's inputs again (`agent-kit.sh --write`) and take a
+   new seat decision for each lead, since the inputs file, and so the start
+   card's definition, changed.
+
+Do not re-render before step 1 has made the render gate group and the run
+folder: an inputs file that names `sources.render_gate_dir` makes the launcher
+add a group, and the holder bind a folder, that do not exist yet, so every
+managed dev lead start breaks, whether or not that lead uses the broker. Start
+the render units (step 4) before the re-render too, so that the gate answers
+when a lead first uses it.
+
 ## Teardown
 
 In addition to the dev launch mode's own teardown, the owner removes:
@@ -745,7 +806,8 @@ opts the lead in to the render broker's gate (a read-only bind of the folder
 at `/ataniq/render`, and the render gate group for its workload at each start;
 see [the render broker guide](../../docs/render-broker.md)). The folder is a
 constant of the dev layout, the same for every project on the host, and the
-gate peers file, not the inputs, decides which lead the broker admits. The
+gate peers file, not the inputs, decides which lead the broker admits (see
+[the gate peers entry of a lead](#the-gate-peers-entry-of-a-lead)). The
 version 3 inputs file pins the lead's skills and instructions and carries root's words for the start card
 (owner ruling O-pk4): the provider `standin` with the stand-in's hash as its
 build, the permission mode `none`, the class `stand-in`, the three launch rules
@@ -878,6 +940,35 @@ empty). `OUT` holds no secret but a copy of the stand-in, and it stays out of
 the repository: the kit refuses an `OUT` that lies in its checkout, that
 exists, or whose parent is not an existing folder. The inputs and their
 sources are public on the host (N7 4.1).
+
+### The gate peers entry of a lead
+
+The render broker admits a lead only through the gate peers file, which the kit
+does not render: `/etc/ataniq-devlaunch/render-gate-peers` (`RENDER_GATE_PEERS`
+of the dev names file), a plain file of root's, mode 0644, that the lead writes
+by hand as root on the scratch machine only, logged, with the dev names. The
+format and the rules of the file are in
+[INSTALL.md](../../deploy/ai-host/svc-users/INSTALL.md#the-render-brokers-units).
+
+A managed workload's unit is derived anew for each launch
+(`ataniq-m2-`, 32 hex digits and `-workload.service`), so an entry that names
+one launch's unit exactly admits that launch only and refuses the next start.
+Write one entry per lead that names the lead's workload account and its
+instance slice, with `below` true:
+
+```json
+{"user": "ataniq-dev-wNN", "cgroup": "/ataniq.slice/ataniq-dev.slice/ataniq-dev-INST16.slice", "below": true, "project": "PROJECT", "role": "ROLE"}
+```
+
+`ataniq-dev-wNN` is the workload account of the project (`NN` is the project's
+number of the projects file), `INST16` the instance of the configuration kit,
+and `PROJECT` and `ROLE` the project and the role of the lead's requests. The
+holder's account runs in the same slice and is not the entry's `user`. Check the
+path once against a started lead: the line `0::PATH` of its workload's
+`/proc/PID/cgroup` is this path and the launch's unit. The broker reads the
+file once, at its start, so restart the dev render broker after a change. The
+entry admits nothing until the lead's inputs file names
+`sources.render_gate_dir`, which this kit adds to every inputs file it renders.
 
 ### The steps
 

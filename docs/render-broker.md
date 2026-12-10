@@ -62,7 +62,8 @@ below.
 
 The install kit (phase base) makes the accounts, the state and run folders and
 the units ([INSTALL.md](../deploy/ai-host/svc-users/INSTALL.md#the-render-brokers-units)).
-Everything else here is the broker's own or the owner's.
+Everything else here is the broker's own or root's configuration, which the
+owner writes on an AI host and the lead writes on the scratch machine.
 
 | Path (release names) | Owner and mode | Holds |
 | --- | --- | --- |
@@ -71,9 +72,9 @@ Everything else here is the broker's own or the owner's.
 | `/run/ataniq-render` | `root:ataniq-render-gate`, 0750 | The gate socket `render.sock`, 0660. |
 | `/run/ataniq-render-operator` | `root:root`, 0711 | The operator socket `operator.sock`, 0600. The broker searches the folder to check the socket by its path and cannot list or write it. |
 | `/run/ataniq-render-witness` | `root:ataniq-render`, 0750 | The witness socket `witness.sock`, 0660, owned by the witness account. |
-| `/etc/ataniq/render-signers` | root, no group or world write | The owner pin. The owner writes it by hand. |
-| `/etc/ataniq/render-packs` | root, 0755 | The installed packs, one folder per pack. The owner installs them by hand. The kit makes the folder empty. |
-| `/etc/ataniq/render-gate-peers` | root, 0644 | The gate peers file. The owner writes it by hand. |
+| `/etc/ataniq/render-signers` | root, no group or world write | The owner pin. Root writes it by hand: the owner on an AI host, the lead on the scratch machine (dev names only). |
+| `/etc/ataniq/render-packs` | root, 0755 | The installed packs, one folder per pack. Root installs them by hand: the owner on an AI host, the lead on the scratch machine (dev names only). The kit makes the folder empty. |
+| `/etc/ataniq/render-gate-peers` | root, 0644 | The gate peers file. Root writes it by hand: the owner on an AI host, the lead on the scratch machine (dev names only). |
 | `/usr/lib/ataniq/ataniq-render`, `/usr/lib/ataniq/ataniq-render-witness` | root | The executables. |
 
 The state folders lie directly in `/var/lib`. The run folders come from
@@ -95,6 +96,13 @@ runs as, the control group of its unit (exactly, or with `below` true the unit
 and every group below it), and the project and role its requests must carry.
 A duplicate, unknown or missing member refuses the whole file. An empty list
 admits no one. The broker reads it once, at its start.
+
+A managed lead's workload unit has a new name at every launch, so an entry for
+a lead names its workload account and its instance slice with `below` true, not
+one unit. The recipe is in
+[INSTALL.md](../deploy/ai-host/svc-users/INSTALL.md#the-render-brokers-units)
+and, for the dev files, in
+[the dev kit's README](../qualification/devlaunch/README.md#the-gate-peers-entry-of-a-lead).
 
 ## Sockets
 
@@ -198,7 +206,12 @@ keeps these rules:
 - **Exact names.** A request goes only to a host that is in both the
   environment allowlist and the pack's hosts for the step (`service.hosts` for
   submit and poll, `download_hosts` for a fetch). The envelope's own host lists
-  are applied by the core first.
+  are applied by the core first. The environment allowlist is not a control
+  of its own: `ataniq-render serve` builds it, at its start, from the hosts of
+  the installed packs it loaded (the hosts of every step and the download
+  hosts), so it holds exactly what the packs name and adds nothing to them. A
+  pack that fails to load adds no host. Which hosts the broker may reach is
+  therefore decided by the installed packs alone.
 - **Resolved over Varlink only.** Names are resolved through
   systemd-resolved's Varlink socket, never through Go's resolver or a resolver
   on a local address. Without resolved the transport fails closed. The
@@ -208,8 +221,12 @@ keeps these rules:
   unicast and outside every special-purpose range (private, shared, loopback,
   link-local, documentation, multicast, reserved, unique local, and the IPv6
   forms that carry an IPv4 address), and must not be an address of one of this
-  host's own interfaces. The broker's unit adds the same rule at the network
-  layer.
+  host's own interfaces. The broker's unit adds a narrower rule at the network
+  layer: its `IPAddressDeny=` denies only local and private ranges (localhost,
+  link-local, multicast, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+  `100.64.0.0/10` and `fc00::/7`). It does not add the packs' host rule at the
+  network layer, so the unit lets the broker reach any other address, and only
+  the broker's own client keeps it to the packs' hosts.
 - **No redirects, no retries, no reuse.** A 3xx comes back as it is and the
   core refuses it. The client keeps no cookie jar, ignores the proxy
   environment, retries nothing and reuses no connection.
@@ -241,6 +258,13 @@ file that fails refuses the start with its label and the reason
 (`refused: the credential store in DIR: the key under LABEL: ...`), never the
 key.
 
+**A missing key file.** A launch whose envelope names a label with no key file
+on file is refused `CREDENTIAL_POLICY` at admission. The broker checks again
+just before it sends, so a key file removed while the broker runs gives the
+same refusal at send: nothing was sent, the launch's units are released and the
+call is counted. The broker asks the credential store whether the file is there
+and does not read the key.
+
 ## Operator commands
 
 The broker's program also holds the commands that talk to a running broker.
@@ -259,7 +283,7 @@ connect.
 | `ataniq-render register FILE` | Operator | Sends a signed `render-envelope/1`. |
 | `ataniq-render reconcile FILE` | Operator | Sends a signed `render-reconcile/1`. |
 | `ataniq-render release FILE` | Operator | Sends a signed `render-release/1`. |
-| `ataniq-render lookup FILE` | Operator | Sends a signed `render-job-lookup/1` and prints the vendor, the key label, the owner-declared terms without their URL, the audit sequence, and whether a job id is recorded. |
+| `ataniq-render lookup FILE` | Operator | Sends a signed `render-job-lookup/1` and prints the plain provider job id (or `none recorded`), the vendor, the key label, the owner-declared terms without their URL and the audit sequence. |
 | `ataniq-render receipts PROJECT ROLE REQUEST...` | Gate | Reads an envelope's receipts, one page per request file, and prints one line per receipt. |
 
 **Record files.** A command sends the file's bytes unchanged: the broker alone
@@ -270,12 +294,20 @@ the commands sign nothing.
 **What they print.** A command prints the answer's kind and code, the envelope
 state, the registration an acknowledgement names (envelope id and ledger
 head), and one line per receipt: its sequence, kind, attempt, status, code,
-envelope state and cumulative meter. It never prints a record, a URL, a job id
-or a key. Each value is checked against its form first, and free text (a
-vendor, a plan tier) is shown only when it holds no address and nothing shaped
-like a credential; anything else prints as `[withheld]`. The broker answers no
-URL and no credential by the specification, and the commands do not rely on
-that alone.
+envelope state and cumulative meter. It never prints a record, a URL or a key.
+Each value is checked against its form first, and free text (a vendor, a plan
+tier) is shown only when it holds no address and nothing shaped like a
+credential; anything else prints as `[withheld]`. The broker answers no URL and
+no credential by the specification, and the commands do not rely on that
+alone.
+
+**The job id.** `lookup` is the one command that prints a provider value: the
+plain provider job id, which the owner decided it shows (the specification
+shows it through the owner lookup alone). The id is printed as it is when it is
+1 to 256 bytes of visible ASCII and holds no `://`, so that a provider cannot
+make the terminal act or put a URL in front of the owner; any other id prints
+as `[withheld]`. A lookup of an attempt with no job id prints `none recorded`.
+The job reference, the envelope digest and the terms' URL are never printed.
 
 **Exit status.** A command exits 0 when the broker did what was asked: an `ack`
 for `register`, a `receipt` or a stored one for `reconcile` and `release`, `ok`
@@ -320,6 +352,80 @@ did (it recovers, quarantines or fences an envelope that disagrees with the
 witness). On `SIGTERM` it
 stops accepting, lets the exchanges in flight run for a grace period, closes
 their connections, waits for every operation to end and closes its stores.
+
+**The units' network and families.** The broker's service unit allows
+`AF_UNIX`, `AF_INET`, `AF_INET6` and `AF_NETLINK`: `AF_NETLINK` is the family
+through which the transport's dial-time check reads the host's own addresses
+(`net.InterfaceAddrs`), and without it that check fails under the unit. The
+witness's unit has `PrivateNetwork=yes` and allows `AF_UNIX` only. The broker's
+`IPAddressDeny=` is described under [the transport](#the-transport).
+
+**A write that fails after a send takes the broker down.** From the moment an
+operation hands a request to the provider client, any failure of its writes (a
+store that cannot be loaded, a clock behind the floor, a receipt that cannot be
+signed, a failed save) halts the broker: the process keeps its sockets, every
+broker operation answers `BROKER_DOWN` and nothing more is served, because the
+request may have reached the provider and a refusal would release the units of
+a call it received. Only the next start decides that attempt, from durable
+evidence, as an uncertain outcome (`RESTART_OUTCOME_UNKNOWN` or
+`RESTART_AFTER_ACCEPT`) with its reservation kept. A failure before the send
+keeps its own answer and the broker keeps serving.
+
+**Stopping in an emergency.** Stop the gate and operator sockets first, then
+the service, then remove the key and revoke it at the provider:
+
+1. `systemctl stop` the gate socket unit and the operator socket unit
+   (`ataniq-render.socket` and `ataniq-render-operator.socket` with the
+   release names), so that nothing can start the service again;
+2. `systemctl stop` the service (`ataniq-render.service`). The gate is
+   socket-activated: stopping the service alone leaves the gate socket
+   listening, and a lead that has opted in to the gate starts the service again
+   with its next connection;
+3. remove the key file of the label from the `credentials` folder of the state
+   folder (`ataniq-render key list` shows the labels);
+4. revoke the key at the provider: removing the file revokes nothing.
+
+The witness may stay up. Do not remove either state folder
+([the known limits](#known-limits)). With the dev names the units are the
+`ataniq-dev-render...` ones, and the lead stops them on the scratch machine.
+
+## Known limits
+
+The broker is provisional, and these are what it does not do yet. None is a
+reason to rely on it for more than the scratch machine.
+
+- **The witness takes the counters as the broker states them.** It refuses a
+  change that rewrites history (counters that go down, a receipt head that goes
+  back, a dropped stop), but it sees summaries, not receipts: a rising head is
+  not shown to extend the witnessed chain. The broker can therefore run one
+  head ahead of what the witness checked. This is accepted until witness phase
+  2.
+- **The witness applies none of the broker's policy checks.** Whether an
+  admission fits an envelope's budget, limits, packs and time is judged by the
+  broker alone. The witness only holds the history those checks leave.
+- **Wiping both state folders and restoring `broker.key` reopens every
+  unexpired envelope at full budget.** The broker then finds an empty store and
+  an empty witness and an instance key, and starts as a new broker with that
+  key. The owner's signed envelopes are valid until they expire, so each can be
+  registered again with its whole budget, and every spent counter is gone. This
+  is the both-folders case of [the witness's phase 1 limit](#the-witness), and
+  it needs no copy of either folder.
+- **A missing anchor file is accepted.** The broker keeps the anchor
+  (`witness-anchor`) in its own state folder, and a restore of the witness's
+  folder alone is caught against it. With no anchor file the broker takes the
+  witness as it is and writes a new anchor, so removing the file removes that
+  check for one start.
+- **The envelope lock is held across the whole provider operation.** An
+  operation on an envelope (a launch, an execution, a completion) holds that
+  envelope's lock while it calls the provider, for up to the launch's
+  `wall_clock_seconds`, at most 3600 s. An operator command on the same
+  envelope (`register`, `reconcile`, `release`, `lookup`) and a receipts read
+  wait for the lock, so a waiting operator command stalls until the operation
+  ends. Other envelopes are not held.
+- **The witness document is capped at 32 MiB, and envelopes are never
+  removed.** The witness refuses a document over 32 MiB and refuses a change
+  that removes a witnessed envelope. An envelope that expired or was retired
+  stays in both domains, and no command removes it.
 
 ## Dev launch builds
 
@@ -378,20 +484,28 @@ this is what they mean here.
   `build/devlaunch/`, for the scratch machine only, and an agent may run that
   build. The lead alone deploys the dev build there with
   the dev deploy kit in `qualification/devlaunch/` ([deploy kit](../qualification/devlaunch/README.md)).
-  The deploy kit installs the two executables and pins their hashes; it never
-  enables or starts a unit, and restarts a dev unit only when it was already
-  running.
+  The deploy kit installs the two executables and records their hashes (in the
+  launcher's digests file and in the dev waiver's `builds`); it never enables
+  or starts a unit, and restarts a dev unit only when it was already running.
+  Nothing verifies those hashes when the broker or its witness starts yet:
+  systemd starts each executable by its path, so the recorded hashes are not a
+  check of what runs.
 - No agent runs a file of `build/devlaunch/`, and none runs a program of the
   managed path. Ordinary tests never start the broker or the witness as a
   service, never use a real systemd or the real resolver, and use private
   sockets in temporary folders.
 - The install kit's `--run` is the owner's, as root, on an AI host (the lead's
-  on the scratch machine, with the dev names). The owner alone writes the
-  signers file, the gate peers file and the packs, installs the executables,
-  enters a provider key and starts the units.
+  on the scratch machine, with the dev names). On an AI host the owner alone
+  writes the signers file, the gate peers file and the packs, installs the
+  executables, enters a provider key and starts the units. On the scratch
+  machine the lead writes the dev signers, packs and gate peers files (dev
+  names only) and starts and stops the dev render units, each step logged. The
+  owner keeps the owner pin key, which signs the owner's records, and types
+  `ataniq-render key enter` there: the lead never holds or enters a provider
+  key.
 - The operator commands are root's on the host of the broker they reach; no
-  agent runs them on a host. Their tests run against a fake broker on
-  temporary sockets and need no root.
+  agent runs them on a host, and the owner types `key enter`. Their tests run
+  against a fake broker on temporary sockets and need no root.
 - Targeted checks: `./internal/renderbroker/... ./cmd/ataniq-render/...
   ./cmd/ataniq-render-witness/...` after the doctor check, `./tests/ -run
   NamespaceRegistry` for the namespace table, and the install, deploy and

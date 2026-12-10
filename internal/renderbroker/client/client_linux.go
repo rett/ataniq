@@ -12,6 +12,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -441,6 +442,28 @@ func (c *Client) Status(ctx context.Context, record []byte, deferred bool) (rbst
 // JobAnswer is the lookup member of a job lookup's answer (rbstate
 // JobAnswer), decoded strictly.
 type JobAnswer = rbstate.JobAnswer
+
+// maxJobIDBytes is the longest provider job id ShownJobID shows: formats.md
+// allows 1 to 256 characters, and only visible ASCII is shown.
+const maxJobIDBytes = 256
+
+// ShownJobID is the plain provider job id of a lookup when it is safe to put
+// in front of the owner, and "" otherwise: 1 to 256 bytes, every one visible
+// ASCII (no space, no control byte, no byte outside ASCII, so that a provider
+// cannot make the terminal act), and no "://", which no job id holds and a
+// URL always does. It does not judge the id further: the owner decided that a
+// lookup shows the plain job id, and a provider's ids are of any shape.
+func ShownJobID(id string) string {
+	if id == "" || len(id) > maxJobIDBytes || strings.Contains(id, "://") {
+		return ""
+	}
+	for i := range len(id) {
+		if id[i] < 0x21 || id[i] > 0x7e {
+			return ""
+		}
+	}
+	return id
+}
 
 // jobAnswerMembers are the members of a job lookup's answer, exactly.
 var jobAnswerMembers = []string{"attempt_id", "audit_sequence", "envelope_sha256", "job_id", "job_ref", "key_label",
