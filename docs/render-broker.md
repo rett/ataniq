@@ -29,6 +29,7 @@ names, and never starts them.
 | Store | `internal/renderbroker/diskstore` | The store and the witness domain as files, with an atomic commit point. |
 | Witness | `internal/renderbroker/witnessd`, `cmd/ataniq-render-witness` | The witness process and the broker's client. |
 | Sockets | `internal/renderbroker/ipc` | The gate socket, root's operator socket and the `enter_key` request. |
+| Client | `internal/renderbroker/client` | One exchange with either socket: the hello checked against the broker's account, one request, one reply, under the server's bounds. Record files pass through unchanged. |
 | Transport | `internal/renderbroker/transport` | The provider client: Varlink name resolution, exact-name pinning, refusal of local addresses. |
 | Packs | `internal/renderbroker/packfs` | The root-owned packs folder, read by a no-follow walk. |
 | Credentials | `internal/renderbroker/credstore` | The provider keys the owner entered. |
