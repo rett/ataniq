@@ -106,7 +106,6 @@
 60e-release-older-snapshot
 60f-restore-after-send
 60g-release-lost-admissions
-61-owner-job-lookup
 61c-lookup-damaged-job-id
 63-receipt-cap
 63b-owner-at-cap-minus-two
