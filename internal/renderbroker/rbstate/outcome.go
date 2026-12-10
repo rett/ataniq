@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode/utf16"
@@ -22,7 +23,11 @@ import (
 //
 // Submit:
 //   - no answer (connection lost after the send, or any transport failure):
-//     uncertain PROVIDER_NO_ANSWER;
+//     uncertain PROVIDER_NO_ANSWER. That includes a refusal before the send
+//     (ErrNotSent) for any reason but a missing key: formats.md revision 16
+//     gives it no code and releases units only on the events section 6
+//     lists. A missing key (ErrNoKey) never reaches the judgment: the
+//     operation refuses the attempt at send (provider.go);
 //   - 3xx: uncertain REDIRECT_REFUSED, which stops;
 //   - 5xx, 1xx and a 2xx other than 200: uncertain PROVIDER_NO_ANSWER;
 //   - 4xx: a body that is not strict JSON is PROVIDER_MALFORMED, which stops;
@@ -98,6 +103,15 @@ var (
 	ErrWallClock = errors.New("rbstate: the operation's wall clock ran out")
 	// ErrConnectionLost: the request was sent and no answer came back.
 	ErrConnectionLost = errors.New("rbstate: connection lost after the send")
+	// ErrNotSent: the Transport refused the request before it wrote any
+	// byte of it to the network; the provider received nothing. A
+	// Transport's own refusals wrap it.
+	ErrNotSent = errors.New("rbstate: refused before the send; nothing was sent")
+	// ErrNoKey: no key is on file under the request's key label, so nothing
+	// was sent. It wraps ErrNotSent. On a submit the attempt is refused at
+	// send with CREDENTIAL_POLICY and its units released, as the send-time
+	// recheck refuses a key entry (formats.md section 6, P4).
+	ErrNoKey = fmt.Errorf("%w: no key on file under the label", ErrNotSent)
 )
 
 // accepted is a submit answer the operation goes on from: the strict body's

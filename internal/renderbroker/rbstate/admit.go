@@ -383,7 +383,7 @@ func (x *launch) gate() (*admission, *verdict) {
 		return nil, refusedWith(rbrecord.EnvelopeExpired).having(d)
 	}
 	// A8.
-	key, ok := keyOnFile(x.config, env)
+	key, ok := x.b.keyOnFile(x.config, env)
 	if !ok {
 		return nil, unsupportedWith(rbrecord.CredentialPolicy, d)
 	}

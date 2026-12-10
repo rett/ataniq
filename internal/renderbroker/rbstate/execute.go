@@ -17,13 +17,19 @@ import (
 //   - the attempt: unknown, ATTEMPT_UNKNOWN; left untyped by damage,
 //     STORE_STALE; not a pending admission of this process (admitted by an
 //     earlier one, vector 24g, refused before admission, or already
-//     executed), STALE_OPERATION;
+//     executed), STALE_OPERATION. An execution that went as far as the
+//     Transport took the launch's wall clock, so an attempt whose wall clock
+//     this process no longer holds is STALE_OPERATION here, before the
+//     recheck, even while the store still shows it admitted with no receipt:
+//     its request may have reached the provider, and a refusal at send
+//     would release the units of a call the provider received;
 //   - the witness gate of P4 (RETIRED, CLOCK_ROLLBACK, QUARANTINED,
 //     STORE_STALE; vector 67b);
 //   - the send-time recheck, just before anything is sent, in this order:
 //     unresolved stops (A4, ENVELOPE_STOPPED), the validity window (A7,
 //     ENVELOPE_EXPIRED), the key on file (A8: label, kind, auto_top_up,
-//     prepaid; CREDENTIAL_POLICY), the installed and loaded pack
+//     prepaid, and a key the Transport holds under the label;
+//     CREDENTIAL_POLICY), the installed and loaded pack
 //     (PACK_NOT_INSTALLED, as at admission, before the qualification;
 //     vector 70f), the attributed terms (the key entry's current terms,
 //     without source, equal the terms the admission attributed), and for an
@@ -72,6 +78,10 @@ func (b *Broker) Execute(envelopeID, attemptID string) Answer {
 	case !b.pendingAdmission(a):
 		return Refuse(rbrecord.StaleOperation)
 	}
+	wallClock, held := b.heldWallClock(envelopeID, attemptID)
+	if !held {
+		return Refuse(rbrecord.StaleOperation)
+	}
 	if code := Gate(v.Store, v.Witness, envelopeID, now); code != "" {
 		return Refuse(code)
 	}
@@ -83,7 +93,6 @@ func (b *Broker) Execute(envelopeID, attemptID string) Answer {
 	if err != nil {
 		return Refuse(rbrecord.StoreStale)
 	}
-	wallClock, _ := b.takeWallClock(envelopeID, attemptID)
 	return b.sendAttempt(v.Store, envelopeID, e, before, env, a, wallClock)
 }
 
@@ -103,7 +112,7 @@ func (b *Broker) sendRecheck(s *StoreDoc, e *Entry, env *rbrecord.Envelope, a *A
 	if !inWindow(env, now) {
 		return refusedWith(rbrecord.EnvelopeExpired).having(d)
 	}
-	key, ok := keyOnFile(s.Config, env)
+	key, ok := b.keyOnFile(s.Config, env)
 	if !ok {
 		return unsupportedWith(rbrecord.CredentialPolicy, d)
 	}
@@ -175,6 +184,7 @@ func (b *Broker) refuseAtSend(config Config, id, now string, e *Entry, before Su
 	if err := b.commitEntry(id, now, before, e); err != nil {
 		return refusedBy(err)
 	}
+	b.takeWallClock(id, a.AttemptID)
 	answered := answer("receipt")
 	answered.Code = &v.code
 	answered.EnvelopeState = ptrTo(envelopeState(e))
@@ -217,10 +227,19 @@ func inWindow(env *rbrecord.Envelope, now string) bool {
 
 // keyOnFile checks the key part of A8: the configuration holds a key entry
 // under the envelope's label that is an api-key, prepaid, with automatic
-// top-up off. It answers that entry.
-func keyOnFile(c Config, env *rbrecord.Envelope) (KeyEntry, bool) {
-	key, ok := c.KeyEntries[string(env.Credential.Label)]
-	return key, ok && key.Kind == "api-key" && key.Prepaid && !key.AutoTopUp
+// top-up off, and the Transport holds a key under that label (KeyHolder).
+// It answers that entry.
+func (b *Broker) keyOnFile(c Config, env *rbrecord.Envelope) (KeyEntry, bool) {
+	label := string(env.Credential.Label)
+	key, ok := c.KeyEntries[label]
+	return key, ok && key.Kind == "api-key" && key.Prepaid && !key.AutoTopUp && b.holdsKey(label)
+}
+
+// holdsKey tells whether the Transport holds a key under label; one that is
+// no KeyHolder holds every key.
+func (b *Broker) holdsKey(label string) bool {
+	h, ok := b.deps.Transport.(KeyHolder)
+	return !ok || h.HoldsKey(label)
 }
 
 // packInstalled checks the pack part of A8: the configuration installs the

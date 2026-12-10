@@ -49,25 +49,41 @@ import (
 )
 
 // Errors the transport answers before or instead of an answer. Each is
-// returned before any byte of the request is written, but the core treats
-// every error other than rbstate.ErrWallClock as possibly sent, which keeps
-// the reservation.
+// returned before any byte of the request is written to the network (a
+// refusal at the dial comes before the connection exists), and each wraps
+// rbstate.ErrNotSent, so the core knows that nothing was sent; the missing
+// key wraps rbstate.ErrNoKey, which the core refuses as CREDENTIAL_POLICY
+// and releases. Any other error the transport answers (a TLS failure, a
+// connection lost, a timeout) is possibly sent, which keeps the reservation.
 var (
 	// ErrRequestRefused: the request is not one the transport sends (an
 	// unknown step, a wrong method, an address that is not a plain https
 	// URL, or a credential asked for on a fetch).
-	ErrRequestRefused = errors.New("transport: request refused")
+	ErrRequestRefused = notSent("transport: request refused", rbstate.ErrNotSent)
 	// ErrHostNotPinned: the request's host is not pinned for its step.
-	ErrHostNotPinned = errors.New("transport: host not pinned")
+	ErrHostNotPinned = notSent("transport: host not pinned", rbstate.ErrNotSent)
 	// ErrNoCredential: no owner-entered key is on file under the label.
-	ErrNoCredential = errors.New("transport: no owner-entered credential under the key label")
+	ErrNoCredential = notSent("transport: no owner-entered credential under the key label", rbstate.ErrNoKey)
 	// ErrResolver: the name could not be resolved through systemd-resolved.
-	ErrResolver = errors.New("transport: name resolution through systemd-resolved failed")
+	ErrResolver = notSent("transport: name resolution through systemd-resolved failed", rbstate.ErrNotSent)
 	// ErrAddressRefused: a destination address is not global unicast.
-	ErrAddressRefused = errors.New("transport: destination address refused")
+	ErrAddressRefused = notSent("transport: destination address refused", rbstate.ErrNotSent)
 	// ErrOwnAddress: a destination address belongs to this host.
-	ErrOwnAddress = errors.New("transport: destination address belongs to this host")
+	ErrOwnAddress = notSent("transport: destination address belongs to this host", rbstate.ErrNotSent)
 )
+
+// notSentError is a refusal before any byte of the request was written: its
+// own message, and the core's error it stands for (rbstate.ErrNotSent or
+// rbstate.ErrNoKey) underneath.
+type notSentError struct {
+	msg   string
+	under error
+}
+
+func notSent(msg string, under error) error { return &notSentError{msg, under} }
+
+func (e *notSentError) Error() string { return e.msg }
+func (e *notSentError) Unwrap() error { return e.under }
 
 // Credentials holds the keys the owner entered.
 type Credentials interface {
@@ -126,6 +142,8 @@ func Select(fake rbstate.Transport, o Options) (rbstate.Transport, error) {
 	}
 	return t, nil
 }
+
+var _ rbstate.KeyHolder = (*Transport)(nil)
 
 // Transport is the real provider transport.
 type Transport struct {
@@ -259,6 +277,26 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 		}
 	}
 	return rbstate.Response{Status: resp.StatusCode, Body: data, MediaType: media}, nil
+}
+
+// checker is Credentials that can tell whether the key under a label would
+// be used without handing the key out (the credentials store).
+type checker interface {
+	Check(label string) error
+}
+
+// HoldsKey tells whether an owner-entered key is on file under label. The
+// core asks at admission and in the send-time recheck (rbstate.KeyHolder),
+// and refuses CREDENTIAL_POLICY without one.
+func (t *Transport) HoldsKey(label string) bool {
+	if label == "" {
+		return false
+	}
+	if c, ok := t.creds.(checker); ok {
+		return c.Check(label) == nil
+	}
+	_, ok := t.creds.Key(label)
+	return ok
 }
 
 // check refuses a request the transport does not send: an unknown step or

@@ -34,9 +34,12 @@ import (
 //     a store entry or policy that disagrees with the witness, STORE_STALE
 //     (vector r11); the same digest, a fresh acknowledgement with the
 //     current head that changes nothing; another digest, a stop receipt
-//     REGISTRATION_CONFLICT appended to the existing ledger, or, for an
-//     exact retransmission of a conflicting record whose stop is still
-//     unresolved, that stop, appending nothing (vector 72d);
+//     REGISTRATION_CONFLICT appended to the existing ledger in a free
+//     general slot, or, for an exact retransmission of a conflicting
+//     record whose stop is still unresolved, that stop, appending nothing
+//     (vector 72d). Without a general slot the conflict appends the
+//     terminal stop RECEIPT_CAP_REACHED instead, and after it answers
+//     RECEIPT_LIMIT (section 9), as every stop does (stop.go);
 //  5. the policy equals the witnessed policy (STORE_STALE);
 //  6. broker_key_id is this instance (BROKER_MISMATCH);
 //  7. gate_key.key_id is the fingerprint of gate_key.public
@@ -199,38 +202,20 @@ func (b *Broker) reregister(s *StoreDoc, w *WitnessDoc, id string, env *rbrecord
 		a.Returned = []int64{sequence}
 		return a
 	}
-	if e.Terminal {
-		return Refuse(rbrecord.ReceiptLimit)
-	}
-	if !generalSlot(e, s.Config.Limits) {
-		return notImplemented("register: the terminal stop at a full ledger (section 9)")
-	}
-	receipt, err := b.conflictReceipt(s.Config.Version, id, e, head, digest, now)
+	// The conflict is a stop by the broker, whose evidence is the
+	// conflicting record's digest, which identifies a retransmission; it
+	// takes the room and the terminal stop of every stop.
+	stored, _, err := ParseEnvelope(e.Envelope)
 	if err != nil {
-		return failed(err)
+		return Refuse(rbrecord.StoreStale)
 	}
-	err = b.CommitEnvelope(id, now, func(s *StoreDoc, _ *WitnessDoc) error {
-		e := s.Envelopes[id]
-		if e == nil {
-			return refusal(rbrecord.StoreStale)
-		}
-		current, err := ReceiptHead(e.Receipts)
-		if err != nil || !sameHead(current, head) {
-			return refusal(rbrecord.StoreStale)
-		}
-		e.Receipts = append(e.Receipts, receipt)
-		e.Stopped = append(e.Stopped, Stop{Code: string(rbrecord.RegistrationConflict), Sequence: nextSequence(head), By: "broker"})
-		return nil
-	})
+	before, err := Summarize(id, e)
 	if err != nil {
-		return refusedBy(err)
+		return Refuse(rbrecord.StoreStale)
 	}
-	a := answer("receipt")
-	code := rbrecord.RegistrationConflict
-	a.Code = &code
-	a.EnvelopeState = ptrTo(stateStopped)
-	a.Receipts = []json.RawMessage{receipt}
-	return a
+	x := &gateWrite{b: b, config: s.Config, id: id, now: now, e: e, before: before, lifetime: b.lifetimeOf(stored)}
+	return x.stop(rbrecord.RegistrationConflict,
+		rbrecord.StopDetail{By: "broker", EvidenceSHA256: ptrTo(rbrecord.Digest(digest))}, "")
 }
 
 // admissible runs registration steps 6 to 13 on a new envelope under the
@@ -407,36 +392,6 @@ func (b *Broker) registration(env *rbrecord.Envelope, digest string, e *Entry, h
 	return wire, nil
 }
 
-// conflictReceipt signs the stop receipt REGISTRATION_CONFLICT that a record
-// with another digest appends to the ledger of e after head. Its evidence is
-// the conflicting record's digest, which identifies a retransmission.
-func (b *Broker) conflictReceipt(version, id string, e *Entry, head *Head, digest, now string) (json.RawMessage, error) {
-	code := rbrecord.RegistrationConflict
-	var previous *rbrecord.Digest
-	if head != nil {
-		previous = ptrTo(rbrecord.Digest(head.SHA256))
-	}
-	r := rbrecord.Receipt{
-		Kind:           "stop",
-		Envelope:       rbrecord.EnvelopeRef{ID: rbrecord.Identifier(id), SHA256: rbrecord.Digest(*e.Digest)},
-		Sequence:       rbrecord.Positive(nextSequence(head)),
-		PreviousSHA256: previous,
-		OutputSlots:    []rbrecord.Identifier{},
-		Code:           &code,
-		StopDetail:     &rbrecord.StopDetail{By: "broker", Code: code, EvidenceSHA256: ptrTo(rbrecord.Digest(digest))},
-		EnvelopeState:  stateStopped,
-		Usage:          rbrecord.Usage{Source: "none", Readings: []rbrecord.Reading{}},
-		Cumulative:     e.Counters,
-		Outputs:        []rbrecord.PublishedOutput{},
-		Time:           rbrecord.Timestamp(now),
-	}
-	wire, err := rbrecord.NewReceipt(b.deps.Signer, version, r)
-	if err != nil {
-		return nil, fmt.Errorf("rbstate: sign registration conflict: %w", err)
-	}
-	return wire, nil
-}
-
 // conflictStop finds an unresolved REGISTRATION_CONFLICT stop whose signed
 // receipt names the record digest as its evidence: an exact retransmission
 // of the conflicting record returns it and appends nothing.
@@ -455,25 +410,6 @@ func conflictStop(e *Entry, digest string) (int64, bool) {
 		}
 	}
 	return 0, false
-}
-
-// generalSlot tells whether the ledger has a free general slot beyond the
-// receipt invariant of section 9: receipts + reserved completion slots +
-// tail <= cap, the tail being the terminal stop and the owner slot. It
-// counts every reserved slot, an expired publication's included, so it
-// never finds a slot the invariant does not leave.
-func generalSlot(e *Entry, limits Limits) bool {
-	used := int64(len(e.Receipts)) + 1 // the terminal stop
-	if !e.OwnerSlotUsed {
-		used++
-	}
-	for _, a := range e.Attempts {
-		if !a.OK() {
-			return false
-		}
-		used += a.Value.SlotsLeft
-	}
-	return used+1 <= limits.MaxReceiptsPerEnvelope
 }
 
 // envelopeState is open with no unresolved stop and stopped otherwise.

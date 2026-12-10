@@ -1,0 +1,146 @@
+package rbstate
+
+import (
+	"errors"
+	"testing"
+
+	"ataniq/internal/renderbroker/rbrecord"
+)
+
+// errLoad is the failure an injected load answers.
+var errLoad = errors.New("injected load failure")
+
+// downAfterSend requires the answer of an operation whose write failed
+// after its send: BROKER_DOWN with the broker down, the store still holding
+// attempt admitted with no receipt, its reservation open.
+func (e *admitEnv) downAfterSend(t *testing.T, a Answer, attempt string) {
+	t.Helper()
+	if code(a) != rbrecord.BrokerDown || !e.b.Down() {
+		t.Fatalf("the failed write after the send answered %s %q (%v) with the broker down %v, want BROKER_DOWN and down",
+			a.Kind, code(a), a.Err, e.b.Down())
+	}
+	got := e.attempt(t, attempt)
+	if got.Phase != PhaseAdmitted || len(got.Receipts) != 0 || got.Reserved != 1 ||
+		e.entry(t).Counters.ReservedOpen != 1 {
+		t.Fatalf("attempt after the failed write %+v", got)
+	}
+}
+
+// restartUnknown restarts the broker and requires the attempt's recovery
+// receipt: uncertain RESTART_OUTCOME_UNKNOWN with the reservation kept
+// (section 7.3), never a release.
+func (e *admitEnv) restartUnknown(t *testing.T, attempt string) {
+	t.Helper()
+	r := e.b.Restart()
+	if r.Kind != "recovered" || len(r.Receipts) != 1 || e.b.Down() {
+		t.Fatalf("the restart answered %s %q with %d receipts (%v)", r.Kind, code(r), len(r.Receipts), r.Err)
+	}
+	receipt := verifiedBy[*rbrecord.Receipt](t, e.signer, r.Receipts[0])
+	if receipt.Code == nil || *receipt.Code != rbrecord.RestartOutcomeUnknown || receipt.Status == nil ||
+		*receipt.Status != "uncertain" || receipt.Units == nil || receipt.Units.Reserved != 1 ||
+		receipt.Cumulative.ReservedOpen != 1 {
+		t.Fatalf("recovery receipt %+v", receipt)
+	}
+	if got := e.attempt(t, attempt); got.Phase != PhaseUncertain || got.Reserved != 1 {
+		t.Fatalf("attempt after the restart %+v", got)
+	}
+}
+
+// Finding 2 of the 2026-12-10 review: once the operation gave the Transport
+// its submit, any write of it that fails takes the broker down, whatever
+// failed, so nothing but a startup decides an attempt the provider may have
+// received. Before, a load failure or a clock behind the floor at T-accept
+// or at the first outcome answered with the broker still serving, and a
+// later stop and execution released the units of a sent request.
+func TestWriteFailureAfterSendTakesBrokerDown(t *testing.T) {
+	t.Run("a clock behind the floor at T-accept", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		e.tick("2026-12-09T10:01:00Z")
+		// The clock steps back while the submit is out.
+		accepted := submitted("job-1")
+		accepted.at = "2026-12-09T09:30:00Z"
+		e.m.transport.script(accepted)
+		e.downAfterSend(t, e.execute("att-1"), "att-1")
+		sends(t, e.m.transport, "submit")
+		// Down, the broker takes no stop and executes nothing.
+		e.tick("2026-12-09T10:02:00Z")
+		want(t, e.unchanged(t, func() Answer { return e.b.Stop(e.notification(t, "OUTPUT_MISMATCH", nil, nil)) }),
+			"error", rbrecord.BrokerDown)
+		want(t, e.unchanged(t, func() Answer { return e.execute("att-1") }), "error", rbrecord.BrokerDown)
+		e.restartUnknown(t, "att-1")
+	})
+
+	t.Run("a store that cannot be loaded at the first outcome", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.tick("2026-12-09T10:01:00Z")
+		// An immediate launch whose connection is lost, and whose outcome
+		// write then cannot read the store.
+		e.m.transport.script(step{err: ErrConnectionLost, then: func() { e.m.loadErr = errLoad }})
+		a := e.send(t, "att-1", "intent-1", nil, false)
+		e.m.loadErr = nil
+		if !errors.Is(a.Err, errLoad) {
+			t.Fatalf("the answer carries %v, want the load failure", a.Err)
+		}
+		e.downAfterSend(t, a, "att-1")
+		e.restartUnknown(t, "att-1")
+	})
+
+	t.Run("a failure before the send changes nothing and keeps serving", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		e.tick("2026-12-09T10:01:00Z")
+		e.m.loadErr = errLoad
+		a := e.execute("att-1")
+		e.m.loadErr = nil
+		if code(a) != rbrecord.BrokerDown || e.b.Down() {
+			t.Fatalf("a load failure before the send answered %s %q with the broker down %v", a.Kind, code(a), e.b.Down())
+		}
+		// The admission is still this process's to send.
+		e.reachesSend(t, "att-1", 1)
+	})
+}
+
+// Finding 2, its second half: an execution that went as far as the
+// Transport took the launch's wall clock. A later execution of the same
+// admission is STALE_OPERATION before the send-time recheck, even while the
+// store still shows it admitted with no receipt, so a stop or expiry never
+// releases the units of a request the provider may have received.
+func TestExecuteAfterTheWallClockWasTaken(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after func(t *testing.T, e *admitEnv)
+	}{
+		{"a stop", func(t *testing.T, e *admitEnv) {
+			e.appended(t, e.b.Stop(e.notification(t, "OUTPUT_MISMATCH", nil, nil)), 1, rbrecord.QargiStop, nil, "stopped")
+		}},
+		{"expiry", func(t *testing.T, e *admitEnv) { e.tick("2026-12-15T00:00:00Z") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAdmitEnv(t, nil)
+			e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+			e.tick("2026-12-09T10:01:00Z")
+			// An execution that sent and whose writes all failed leaves
+			// this: the store shows the admission, the clock is gone.
+			if _, held := e.b.takeWallClock("renv-a", "att-1"); !held {
+				t.Fatal("the deferred admission holds no wall clock")
+			}
+			tc.after(t, e)
+			want(t, e.unchanged(t, func() Answer { return e.execute("att-1") }), "error", rbrecord.StaleOperation)
+			sends(t, e.m.transport)
+			if got := e.attempt(t, "att-1"); got.Phase != PhaseAdmitted || got.Reserved != 1 {
+				t.Fatalf("attempt %+v", got)
+			}
+		})
+	}
+
+	t.Run("a refusal at send takes the clock", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		e.tick("2026-12-15T00:00:00Z")
+		e.refusedAtSend(t, "att-1", 1, rbrecord.EnvelopeExpired, "refused", "open")
+		if _, held := e.b.heldWallClock("renv-a", "att-1"); held {
+			t.Fatal("the refused admission still holds its wall clock")
+		}
+	})
+}

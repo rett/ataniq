@@ -44,6 +44,16 @@ func (b *Broker) keepWallClock(envelopeID, attemptID string, seconds int64) {
 	b.handles.clocks[[2]string{envelopeID, attemptID}] = seconds
 }
 
+// heldWallClock returns the wall clock a deferred admission of this process
+// was launched with while this process still holds it: from its admission
+// until its send or its refusal at send takes it (takeWallClock).
+func (b *Broker) heldWallClock(envelopeID, attemptID string) (int64, bool) {
+	b.state.Lock()
+	defer b.state.Unlock()
+	seconds, ok := b.handles.clocks[[2]string{envelopeID, attemptID}]
+	return seconds, ok
+}
+
 // takeWallClock returns the wall clock a deferred admission of this process
 // was launched with, once.
 func (b *Broker) takeWallClock(envelopeID, attemptID string) (int64, bool) {

@@ -280,19 +280,19 @@ func (o *operation) room() (Answer, bool) {
 	now := o.b.now()
 	reserved, err := reservedSlots(o.e, &o.pack.ResultLifetimeSeconds, now)
 	if err != nil {
-		return Refuse(rbrecord.StoreStale), true
+		return o.failed(refusal(rbrecord.StoreStale)), true
 	}
 	terminal, code, err := o.b.roomFor(o.config, now, o.e, reserved, false)
 	switch {
 	case err != nil:
-		return refusedBy(err), true
+		return o.failed(err), true
 	case code != "":
 		return latestStored(o.e, o.a, code), true
 	case terminal == nil:
 		return Answer{}, false
 	}
 	if err := o.b.commitEntry(o.id, now, o.before, o.e); err != nil {
-		return refusedBy(err), true
+		return o.failed(err), true
 	}
 	answered := answer("receipt")
 	answered.Code = ptrTo(rbrecord.ReceiptCapReached)

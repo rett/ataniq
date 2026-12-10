@@ -3,6 +3,7 @@ package rbstate
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"ataniq/internal/renderbroker/rbjson"
@@ -37,13 +38,30 @@ import (
 // published only by a receipt. The outcome that ends the operation, its
 // receipt, the counter changes and the stop are one more write (outcome.go
 // decides which outcome).
+//
+// Once the operation has given the Transport a request, every write of it
+// that fails (a domain it cannot load, a clock behind the floor, a receipt
+// it cannot sign, a save) takes the broker down (halt): the store may still
+// hold the attempt admitted or accepted with none of what the provider
+// answered, and only a startup decides such an attempt, from durable
+// evidence alone (section 7.3). A broker that went on serving could later
+// refuse at send, and release, a request the provider received.
 
 // Transport sends one request to the provider and answers its response. It
 // never follows a redirect, never retries and holds no cookie or proxy
-// credential. ErrWallClock means nothing was sent; ErrConnectionLost and
-// any other error mean the request may have been sent and no answer came.
+// credential. ErrWallClock and an error that wraps ErrNotSent mean nothing
+// was sent; ErrConnectionLost and any other error mean the request may have
+// been sent and no answer came.
 type Transport interface {
 	Send(r Request) (Response, error)
+}
+
+// KeyHolder is a Transport that holds the provider keys itself and tells
+// whether one is on file under a label. Admission (A8) and the send-time
+// recheck refuse CREDENTIAL_POLICY when it holds none under the envelope's
+// label. A Transport that is not a KeyHolder holds every key.
+type KeyHolder interface {
+	HoldsKey(label string) bool
 }
 
 // Suspender is a Transport that can pause an operation inside T-ready, just
@@ -92,6 +110,9 @@ type operation struct {
 	// qualified tells whether the attempt's own qualification establishes
 	// its zero-charge outcomes (section 4.2): a trial never does.
 	qualified bool
+	// sent is set once the operation has given the Transport a request:
+	// from then on a write that fails takes the broker down (failed).
+	sent bool
 }
 
 // sendAttempt runs the send-time recheck and then the provider operation of
@@ -100,7 +121,9 @@ type operation struct {
 // nothing is sent and the admission is refused at send. An admission whose
 // wall clock this process no longer holds (0) is not its own to send
 // (STALE_OPERATION), and without a Transport nothing can be sent
-// (BROKER_DOWN); either changes nothing.
+// (BROKER_DOWN); either changes nothing. Otherwise the operation takes the
+// wall clock a deferred admission kept (takeWallClock) before it sends, so
+// no later execution sends or refuses the attempt again.
 func (b *Broker) sendAttempt(s *StoreDoc, id string, e *Entry, before Summary, env *rbrecord.Envelope, a *Attempt, wallClock int64) Answer {
 	now := b.now()
 	if v := b.sendRecheck(s, e, env, a, now); v != nil {
@@ -112,6 +135,7 @@ func (b *Broker) sendAttempt(s *StoreDoc, id string, e *Entry, before Summary, e
 	case b.deps.Transport == nil:
 		return Refuse(rbrecord.BrokerDown)
 	}
+	b.takeWallClock(id, a.AttemptID)
 	pack, code := b.LoadedPack(string(env.Generator.PackSHA256))
 	start, err := ParseTime(now)
 	if code != "" || err != nil {
@@ -131,6 +155,12 @@ func (o *operation) run() Answer {
 	}
 	resp, err := o.send(Request{Op: "submit", Method: "POST", URL: a.Origin + o.pack.SubmitPath,
 		AuthHeader: &x.SubmitAuth, ContentType: ptrTo("application/json"), Body: body, MaxBytes: maxAnswerBytes})
+	if errors.Is(err, ErrNoKey) {
+		// The key went between the recheck and the send, and nothing was
+		// sent: the refusal at send of the key entry (P4).
+		return o.b.refuseAtSend(o.config, o.id, o.b.now(), o.e, o.before, o.env, a,
+			unsupportedWith(rbrecord.CredentialPolicy, a.Derived))
+	}
 	out, acc := JudgeSubmit(resp, err, x, func(status int, members map[string]json.RawMessage) bool {
 		return o.pack.Rules.ZeroCharge(o.qualified, status, members)
 	})
@@ -283,7 +313,7 @@ func (o *operation) conclude(r rbrecord.Receipt, code rbrecord.Code) Answer {
 	if a.SlotsLeft < 0 || int64(e.Counters.ReservedOpen) < 0 {
 		// Unreachable on an entry the witness agrees with: an admission
 		// holds its slots and its reservation until it is discharged.
-		return Refuse(rbrecord.StoreStale)
+		return o.failed(refusal(rbrecord.StoreStale))
 	}
 	stopBy := ""
 	if code != "" {
@@ -295,12 +325,12 @@ func (o *operation) conclude(r rbrecord.Receipt, code rbrecord.Code) Answer {
 	now := o.b.now()
 	receipt, err := o.b.appendReceipt(o.config, now, e, r, stopBy)
 	if err != nil {
-		return refusedBy(err)
+		return o.failed(err)
 	}
 	a.Receipts = append(a.Receipts, int64(len(e.Receipts)))
 	a.Rev++
 	if err := o.commit(now); err != nil {
-		return refusedBy(err)
+		return o.failed(err)
 	}
 	answered := answer("receipt")
 	if code != "" {
@@ -315,10 +345,22 @@ func (o *operation) conclude(r rbrecord.Receipt, code rbrecord.Code) Answer {
 // crash boundary. A write that fails ends the operation with its answer.
 func (o *operation) record() (Answer, bool) {
 	if err := o.commit(o.b.now()); err != nil {
-		return refusedBy(err), false
+		return o.failed(err), false
 	}
 	o.b.checkpoint(AfterRecord)
 	return Answer{}, true
+}
+
+// failed answers a write of the operation that failed: the write's own
+// answer (refusedBy) before the operation gave the Transport a request, and
+// BROKER_DOWN with the broker taken down (halt) from then on, whatever
+// failed.
+func (o *operation) failed(err error) Answer {
+	var h *halted
+	if o.sent && !errors.As(err, &h) {
+		err = o.b.halt(err)
+	}
+	return refusedBy(err)
 }
 
 // commit writes the private entry with the attempt through the three-step
@@ -347,6 +389,7 @@ func (o *operation) send(r Request) (Response, error) {
 	if r.AuthHeader == nil {
 		r.KeyLabel = ""
 	}
+	o.sent = true
 	return o.b.deps.Transport.Send(r)
 }
 

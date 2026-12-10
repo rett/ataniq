@@ -18,23 +18,28 @@ import (
 // download-2.test.invalid, the one download host the envelope allows.
 
 // step is one scripted provider answer; at moves the clock once the request
-// is sent.
+// is sent, and then, when set, runs after that.
 type step struct {
 	resp Response
 	err  error
 	at   string
+	then func()
 }
 
 // scripted is a Transport that answers from a script and records every
 // request it is given. A request beyond the script is counted and answered
-// as a lost connection.
+// as a lost connection. It holds a key under every label but those in
+// missing (KeyHolder).
 type scripted struct {
 	m          *memory
 	steps      []step
 	sent       []Request
 	suspend    bool
 	unscripted int
+	missing    map[string]bool
 }
+
+func (s *scripted) HoldsKey(label string) bool { return !s.missing[label] }
 
 func (s *scripted) Send(r Request) (Response, error) {
 	r.Body = bytes.Clone(r.Body)
@@ -47,6 +52,9 @@ func (s *scripted) Send(r Request) (Response, error) {
 	s.steps = s.steps[1:]
 	if st.at != "" {
 		s.m.now = st.at
+	}
+	if st.then != nil {
+		st.then()
 	}
 	return st.resp, st.err
 }

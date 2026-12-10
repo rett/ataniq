@@ -28,6 +28,8 @@ type memory struct {
 	onCheckpoint func(point string)
 	// fault, when set, fails one save (halt_test.go).
 	fault *fault
+	// loadErr, when set, fails every load of the store.
+	loadErr error
 	// judge, when set, takes every witness save the memory applies first,
 	// as the witness process does, and refused lists what it refused.
 	judge   Witness
@@ -36,7 +38,12 @@ type memory struct {
 
 type crash struct{}
 
-func (m *memory) LoadStore() ([]byte, error)   { return bytes.Clone(m.store), nil }
+func (m *memory) LoadStore() ([]byte, error) {
+	if m.loadErr != nil {
+		return nil, m.loadErr
+	}
+	return bytes.Clone(m.store), nil
+}
 func (m *memory) LoadWitness() ([]byte, error) { return bytes.Clone(m.witness), nil }
 func (m *memory) SaveStore(wire []byte) error {
 	if _, err := ParseStore(wire); err != nil {
@@ -691,6 +698,9 @@ func TestStateExecute(t *testing.T) {
 	b := New(m.deps())
 	register(t, b, "renv-a")
 	register(t, b, "renv-b")
+	// The test attempt is a deferred admission of this process, which holds
+	// its wall clock.
+	b.keepWallClock("renv-a", "att-1", 60)
 	// The test entry's stored envelope is no envelope record, so the
 	// send-time recheck cannot read it: damage. TestExecute runs real
 	// admissions.
