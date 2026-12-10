@@ -31,7 +31,8 @@ import (
 //     digest (entryChainVerifies): every receipt is a well-formed receipt that
 //     keeps the section 4.7 invariants, carries the instance key's signature
 //     over its own bytes, names its own sequence, the envelope id and the
-//     stored digest, and links to the receipt before it;
+//     stored digest, and links to the receipt before it (chainVerifies, the
+//     check full verification's point 2 runs);
 //   - render-output/1 also needs the store entry to equal the witnessed
 //     entry, every attempt field and link included (vectors 37k, 37y, 37z).
 //
@@ -91,57 +92,17 @@ func authenticate(s *StoreDoc, w *WitnessDoc, id string, wire []byte, sig rbsig.
 	return e, env, ""
 }
 
-// entryChainVerifies tells whether the entry filed under id holds a receipt chain
-// a read may serve: every receipt verifies (ownReceipt), names its own
-// sequence and the envelope id and stored digest, and links to the receipt
-// before it, and the chain ends at the witnessed head of the witnessed
-// digest.
+// entryChainVerifies tells whether the entry filed under id holds a receipt
+// chain a read may serve: its digest is the witnessed digest, the chain
+// verifies (chainVerifies) and it ends at the witnessed head.
 func (b *Broker) entryChainVerifies(w *WitnessDoc, id string, e *Entry) bool {
 	we := w.Envelopes[id]
-	if e.Digest == nil || we == nil || we.Current == nil || we.Current.Digest != *e.Digest {
+	if e.Digest == nil || we == nil || we.Current == nil || we.Current.Digest != *e.Digest ||
+		!b.chainVerifies(id, *e.Digest, e.Receipts) {
 		return false
-	}
-	var previous *string
-	for i, raw := range e.Receipts {
-		r, ok := b.ownReceipt(raw)
-		if !ok || int64(r.Sequence) != int64(i)+1 || string(r.Envelope.ID) != id ||
-			string(r.Envelope.SHA256) != *e.Digest || !equalPtr((*string)(r.PreviousSHA256), previous) {
-			return false
-		}
-		digest, err := rbjson.RecordDigest(raw)
-		if err != nil {
-			return false
-		}
-		previous = &digest
 	}
 	head, err := ReceiptHead(e.Receipts)
 	return err == nil && equalPtr(head, we.Current.Head)
-}
-
-// ownReceipt reads a stored receipt and verifies it: a well-formed
-// render-receipt/1 that keeps the section 4.7 invariants and carries this
-// instance's signature over its own bytes. Ed25519 signatures are
-// deterministic (RFC 8032), so the stored receipt verifies under the
-// instance key exactly when signing its decoded members again, which also
-// checks the invariants, gives back its stored bytes.
-func (b *Broker) ownReceipt(raw json.RawMessage) (*rbrecord.Receipt, bool) {
-	rec, err := rbrecord.Decode(raw)
-	if err != nil {
-		return nil, false
-	}
-	r, ok := rec.(*rbrecord.Receipt)
-	if !ok {
-		return nil, false
-	}
-	want, err := rbjson.Canonicalize(raw)
-	if err != nil {
-		return nil, false
-	}
-	got, err := rbrecord.NewReceipt(b.deps.Signer, r.BrokerVersion, *r)
-	if err != nil || !bytes.Equal(got, want) {
-		return nil, false
-	}
-	return r, true
 }
 
 // entryWitnessed tells whether the store entry filed under id equals its
