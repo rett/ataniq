@@ -188,6 +188,26 @@ func afterCases(t *testing.T, valid Domains) map[string][]afterCase {
 		return change{envE + "bucket", Object{"time": time, "tokens": tokens}}
 	}
 	missingF := with(change{"store/envelopes/renv-f", remove{}})
+	// For the backlog R13 rules: a receipt appended at a given time, a
+	// clock behind the floor, and a qualification that verifies under the
+	// sample's configuration, stored and witnessed.
+	earlier := "2026-12-09T09:59:00Z"
+	receipts := e["receipts"].([]any)
+	timed := func(at string) Object {
+		return Object{"sequence": int64(len(receipts) + 1), "time": at, "kind": "attempt",
+			"signature": Object{"alg": "ed25519", "value": "RA=="}}
+	}
+	newReceipt := timed(afterNow)
+	qualRecord := loadCase(t, "01-valid-request", filepath.Join(vectors, "flux-3-1/01-valid-request.json")).Events[0].Params["record"].(Object)
+	qualWire, err := canonicalObject(qualRecord)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qualDigest, err := rbjson.RecordDigest(qualWire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qualified := with(change{"store/qualifications/" + qualDigest, qualRecord}, change{"witness/policy/qualifications/" + qualDigest, qualRecord})
 
 	return map[string][]afterCase{
 		"unchanged": {
@@ -293,8 +313,23 @@ func afterCases(t *testing.T, valid Domains) map[string][]afterCase {
 			{"an envelope dropped", at("operator", op, ok, valid, with(change{"store/envelopes/renv-f", remove{}})), true},
 			{"meters raised", at("status", status, polling, valid, with(change{envE + "output_bytes", int64(2)}, change{attA + "slots_left", int64(0)})), false},
 			{"an answer with a receipt lowers", at("status", status, answered("receipt", "", 1), valid, with(change{envE + "counters/reserved_open", int64(2)})), false},
-			{"a crash lowers", at("status", status, answered("crash", "", 0), valid, with(change{envE + "counters/reserved_open", int64(2)})), false},
-			{"a startup lowers", at("restart", `{}`, recovered, valid, with(change{envE + "counters/reserved_open", int64(2)})), false},
+			// Backlog R13-6: crashes and startups too, beside the receipt
+			// chains they change.
+			{"a crash lowers", at("status", status, answered("crash", "", 0), valid, with(change{envE + "counters/reserved_open", int64(2)})), true},
+			{"a startup lowers", at("restart", `{}`, recovered, valid, with(change{envE + "counters/reserved_open", int64(2)})), true},
+			{"a startup lowers beside its recovery receipt", at("restart", `{}`, recovered, valid,
+				with(change{envE + "counters/reserved_open", int64(2)}, change{envE + "receipts", append(slices.Clone(receipts), newReceipt)})), false},
+			{"a crash lowers beside a committed receipt", at("status", status, answered("crash", "", 0), valid,
+				with(change{envE + "counters/reserved_open", int64(2)}, change{envE + "receipts", append(slices.Clone(receipts), newReceipt)})), false},
+			{"a refused startup lowers", at("restart", `{}`, rollback, valid, with(change{envE + "counters/reserved_open", int64(2)})), false},
+			{"a crash reserves a publication slot", at("status", status, answered("crash", "", 0), valid,
+				with(change{attA + "slots_left", int64(1)}, change{attA + "pub_pending", true})), false},
+			{"a crash raises slots_left without a reservation", at("status", status, answered("crash", "", 0), valid,
+				with(change{attA + "slots_left", int64(1)})), true},
+			{"a crash reserves two slots", at("status", status, answered("crash", "", 0), valid,
+				with(change{attA + "slots_left", int64(2)}, change{attA + "pub_pending", true})), true},
+			{"a poll reserves a publication slot", at("status", status, polling, valid,
+				with(change{attA + "slots_left", int64(1)}, change{attA + "pub_pending", true})), true},
 		},
 		"rate-bucket": {
 			{"a poll refills without elapsed time", at("status", status, polling, with(bucket(afterNow, 5)), with(bucket(afterNow, 6))), true},
@@ -328,6 +363,77 @@ func afterCases(t *testing.T, valid Domains) map[string][]afterCase {
 				with(change{attA + "phase", "settled"}, change{attA + "slots_left", int64(2)})), false},
 			{"a crash is not judged", at("launch", status, answered("crash", "", 0), valid,
 				with(change{attA + "phase", "settled"}, change{attA + "slots_left", int64(2)})), false},
+		},
+		"witness-freeze": {
+			{"an operator change lifts a quarantine", at("operator", op, ok, frozenE, valid), true},
+			{"its release lifts it", at("release", release, answered("receipt", "OWNER_RELEASED", 1), frozenE, valid), false},
+			{"another envelope's release lifts it", at("release", `{"record": {"envelope": {"id": "renv-f"}}}`, answered("receipt", "", 1), frozenE, valid), true},
+			{"a refused release lifts it", at("release", release, answered("error", "RELEASE_STALE", 0), frozenE, valid), true},
+			{"a startup lifts it", at("restart", `{}`, recovered, frozenE, valid), false},
+			{"an ack lifts a retirement", at("register", `{"record": {"id": "renv-new"}}`, answered("ack", "", 0),
+				with(change{wEnvE + "retired", "renv-f"}, change{envE + "retired", Object{"by": "renv-f"}}), valid), true},
+			{"an event that names the envelope writes its summary", at("status", status, polling, valid, wit(change{attA + "rev", int64(3)})), false},
+			{"an event that names another envelope writes its summary", at("status", `{"record": {"envelope": {"id": "renv-f"}, "attempt_id": "a"}}`,
+				polling, valid, wit(change{attA + "rev", int64(3)})), true},
+			{"an operator change writes a summary", at("operator", op, ok, valid, wit(change{attA + "rev", int64(3)})), true},
+			{"a completion writes a summary", at("complete", `{"op_id": "i1-op1"}`, polling, valid, wit(change{attA + "rev", int64(3)})), false},
+			{"a step that ends a policy disagreement writes a summary", at("operator", op, ok, stale, wit(change{attA + "rev", int64(3)})), false},
+		},
+		"clock-floor": {
+			{"a write behind the floor", when(earlier, at("operator", op, ok, valid, with(change{"store/last_time", earlier}))), true},
+			{"a later write", when(later, at("operator", op, ok, valid, with(change{"store/last_time", later}, change{"witness/last_time", later}))), false},
+			{"a refusal behind the floor", when(earlier, at("status", status, answered("error", "CLOCK_ROLLBACK", 0), valid, valid)), false},
+			{"an answer behind the floor that writes nothing", when(earlier, at("receipts", read, history, valid, valid)), false},
+			{"the floor lowered", at("operator", op, ok, valid, with(change{"witness/last_time", earlier})), true},
+			{"a receipt timed behind the floor", at("launch", status, answered("receipt", "", 1), valid,
+				wit(change{envE + "receipts", append(slices.Clone(receipts), timed(earlier))})), true},
+			{"a receipt timed at the floor", at("launch", status, answered("receipt", "", 1), valid,
+				wit(change{envE + "receipts", append(slices.Clone(receipts), timed(afterNow))})), false},
+			{"an audit entry timed behind the floor", at("lookup", status, answered("lookup", "", 0), valid,
+				with(change{"store/audit", []any{Object{"time": earlier, "attempt_id": "a"}}}, change{"witness/audit", int64(8)})), true},
+			{"a startup behind the floor that writes", when(earlier, at("restart", `{}`, recovered, valid, with(change{"witness/generation", int64(4)}))), true},
+			{"no floor yet", when(earlier, at("operator", op, ok, with(change{"witness/last_time", nil}),
+				with(change{"witness/last_time", nil}, change{"store/last_time", earlier}))), false},
+		},
+		"stale-step": {
+			{"a refused step writes the witnessed policy", at("operator", op, answered("error", "STORE_STALE", 0), stale,
+				edited(t, stale, change{"witness/policy/qualifications/sha256:q", qual})), true},
+			{"an accepted step writes the witnessed policy", at("operator", op, ok, stale,
+				edited(t, stale, change{"witness/policy/qualifications/sha256:q", qual})), true},
+			{"an accepted step restores the store", at("operator", op, ok, stale, valid), false},
+			{"a qualification while the policy agrees", at("qualify", read, answered("qualified", "", 0), valid,
+				with(change{"store/qualifications/sha256:q", qual}, change{"witness/policy/qualifications/sha256:q", qual})), false},
+			{"a qualification while the policy disagrees", at("qualify", read, answered("qualified", "", 0), stale,
+				edited(t, stale, change{"witness/policy/qualifications/sha256:q", qual})), true},
+		},
+		"stale-refusal": {
+			{"a read served while the policy disagrees", at("receipts", read, history, stale, stale), true},
+			{"a launch admitted while it disagrees", at("launch", status, answered("admitted", "", 0), stale, stale), true},
+			{"a read refused while it disagrees", at("receipts", read, answered("error", "STORE_STALE", 0), stale, stale), false},
+			{"a qualification step while it disagrees", at("qualify", read, answered("qualified", "", 0), stale, stale), false},
+			{"a startup reports it", at("restart", `{}`, answered("recovered", "STORE_STALE", 0), stale, stale), false},
+			{"a startup does not report it", at("restart", `{}`, recovered, stale, stale), true},
+			{"a crash while it disagrees", at("status", status, answered("crash", "", 0), stale, stale), false},
+		},
+		"bindings": {
+			{"a binding removed", at("operator", op, ok, valid, wit(change{envE + "stop_notices/sha256:notice", remove{}})), true},
+			{"a binding changed", at("status", status, answered("receipt", "", 1), valid, wit(change{envE + "stop_notices/sha256:notice", int64(3)})), true},
+			{"a binding added", at("stop", release, answered("stored", "", 0), valid, wit(change{envE + "stop_notices/sha256:new", int64(2)})), false},
+			{"a crash drops a witness entry", at("launch", status, answered("crash", "", 0), valid, with(change{"witness/envelopes/renv-f", remove{}})), true},
+			{"an answer with a receipt drops a store entry", at("launch", status, answered("receipt", "", 1), valid, missingF), true},
+			{"a startup drops a store entry", at("restart", `{}`, recovered, valid, missingF), true},
+			{"a startup keeps a lost entry lost", at("restart", `{}`, recovered, missingF, missingF), false},
+		},
+		"prune": {
+			{"an agreeing change keeps what verifies", at("operator", op, ok, qualified, qualified), false},
+			{"an agreeing change prunes what verifies", at("operator", op, ok, qualified, valid), true},
+			{"a pack removal keeps what no longer verifies", at("operator", op, ok, qualified,
+				edited(t, qualified, change{"store/config/installed_packs/flux-3-1", remove{}})), true},
+			{"a pack removal prunes it", at("operator", op, ok, qualified, edited(t, valid, change{"store/config/installed_packs/flux-3-1", remove{}})), false},
+			{"a change rewrites a qualification", at("operator", op, ok, qualified,
+				edited(t, qualified, change{"store/qualifications/" + qualDigest + "/model", "flux-other"})), true},
+			{"a stale step is not judged", at("operator", op, ok, with(change{"store/qualifications/" + qualDigest, qualRecord}), valid), false},
+			{"a refused change is not judged", at("operator", op, answered("error", "CLOCK_ROLLBACK", 0), qualified, valid), false},
 		},
 	}
 }
@@ -427,7 +533,7 @@ func (b *scriptedBroker) step() Reply {
 	return s.reply
 }
 
-func (b *scriptedBroker) Operator(Object) Reply { return b.step() }
+func (b *scriptedBroker) Complete(string) Reply { return b.step() }
 func (b *scriptedBroker) Receipts(Object) Reply { return b.step() }
 func (b *scriptedBroker) Restart() Reply        { return b.step() }
 
@@ -441,8 +547,8 @@ func testAfterHarness(t *testing.T, valid Domains) {
 		for i, kind := range events {
 			params := Object{}
 			switch kind {
-			case "operator":
-				params["key_entries"] = Object{}
+			case "complete":
+				params["op_id"] = "i1-op1"
 			case "receipts":
 				params["record"] = Object{}
 			case "restart":
@@ -469,10 +575,12 @@ func testAfterHarness(t *testing.T, valid Domains) {
 	bump := func(cs ...change) func(Domains) Domains {
 		return func(d Domains) Domains { return edited(t, d, cs...) }
 	}
-	events := []string{"operator", "receipts", "restart", "receipts"}
+	// A completion, which may concern any envelope (witness-freeze), writes
+	// the sample. The restart drops renv-f's witness entry and is refused:
+	// it changes only the generation of what it loaded, and the broker is
+	// then down.
+	events := []string{"complete", "receipts", "restart", "receipts"}
 
-	// The restart drops renv-f's witness entry and is refused: it changes
-	// only the generation of what it loaded, and the broker is then down.
 	good := []scripted{{ok, write(valid)}, {history, nil}, {rollback, bump(change{"witness/generation", int64(4)})},
 		{down, bump(change{"store/last_time", "2026-12-09T10:00:01Z"})}}
 	if err := run(events, good); err != nil {
