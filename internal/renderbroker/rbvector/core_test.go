@@ -327,7 +327,9 @@ func TestStateStartupAfterChecks(t *testing.T) {
 	if f.Domains.Witness.Generation() != 4 {
 		t.Fatalf("generation %d after three startups", f.Domains.Witness.Generation())
 	}
-	run("qualify", "2026-12-09T10:01:00Z", "error NOT_IMPLEMENTED")
+	// Up again, it serves: a qualification without a record is refused
+	// unsigned and changes nothing.
+	run("qualify", "2026-12-09T10:01:00Z", "error MALFORMED")
 
 	store := f.Domains.Store.Object()
 	store["config"].(Object)["version"] = "restored-older"

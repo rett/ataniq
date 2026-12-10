@@ -5,12 +5,10 @@ import "ataniq/internal/renderbroker/rbrecord"
 // The operations of formats.md section 14. Each one answers BROKER_DOWN while
 // the broker is down. The state core implements the prefix of the deferred
 // paths it owns (the handle, the slot-key lookup, the attempt's generation
-// and the witness gate); everything past that, and every other operation,
-// belongs to a later row and answers NotImplemented, so its cases keep
-// failing until that row lands.
-
-// Qualify stores an owner qualification record (section 5).
-func (b *Broker) Qualify(record []byte) Answer { return b.unimplemented("qualify") }
+// and the witness gate); everything past that, and every other operation
+// except Qualify (qualify.go) and Operator (operator.go), belongs to a later
+// row and answers NotImplemented, so its cases keep failing until that row
+// lands.
 
 // Register registers an envelope (section 5).
 func (b *Broker) Register(record []byte) Answer { return b.unimplemented("register") }
@@ -41,10 +39,6 @@ func (b *Broker) JobLookup(record []byte) Answer { return b.unimplemented("looku
 func (b *Broker) Import(envelopeID string, receipts [][]byte) Answer {
 	return b.unimplemented("import")
 }
-
-// Operator applies an operator change: key entries or a whole configuration
-// (section 1).
-func (b *Broker) Operator(change []byte) Answer { return b.unimplemented("operator") }
 
 // Release applies render-release/1 (section 7.4).
 func (b *Broker) Release(record []byte) Answer { return b.unimplemented("release") }

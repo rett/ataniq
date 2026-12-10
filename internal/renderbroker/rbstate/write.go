@@ -1,6 +1,7 @@
 package rbstate
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -126,10 +127,10 @@ func (b *Broker) CommitEnvelope(id, now string, change Change) error {
 // CommitGlobal applies a change that names no envelope (a qualification, an
 // operator change, a job lookup's audit entry) at time now: the witness
 // first, the store after it. The witnessed policy follows the store only
-// when the policy agreed before the change; while it disagrees, a change may
-// step the store toward the witness but never changes the witnessed policy,
-// and a change that touches the policy is refused unless it restores
-// agreement.
+// when the policy agreed before the change. While it disagrees, a change
+// never changes the witnessed policy, and a change that touches the store's
+// policy is refused unless it is a step toward the witness (towardWitness):
+// an in-set qualification or the exact witnessed configuration (section 1).
 func (b *Broker) CommitGlobal(now string, change Change) error {
 	b.domains.Lock()
 	defer b.domains.Unlock()
@@ -156,7 +157,7 @@ func (b *Broker) CommitGlobal(now string, change Change) error {
 	switch {
 	case agreed:
 		w.Policy = after
-	case !PolicyAgrees(s, w) && !samePolicy(before, after):
+	case !samePolicy(before, after) && !towardWitness(before, after, w.Policy):
 		return ErrPolicyStale
 	}
 	if err := raiseFloor(s, w, now); err != nil {
@@ -179,6 +180,43 @@ func (b *Broker) CommitGlobal(now string, change Change) error {
 func samePolicy(a, b Policy) bool {
 	x, err1 := canonical(a)
 	y, err2 := canonical(b)
+	return err1 == nil && err2 == nil && string(x) == string(y)
+}
+
+// towardWitness tells whether a change of the store's policy from before to
+// after only moves it toward the witnessed policy: the configuration stays or
+// becomes the witnessed one, every qualification record the change puts in
+// place is the witnessed record under that digest, and every record it
+// removes is not one.
+func towardWitness(before, after, witnessed Policy) bool {
+	if after.Config != before.Config && after.Config != witnessed.Config {
+		return false
+	}
+	isWitnessed := func(digest string, record []byte) bool {
+		w, ok := witnessed.Qualifications[digest]
+		return ok && sameRecord(w, record)
+	}
+	for digest, record := range after.Qualifications {
+		if old, ok := before.Qualifications[digest]; ok && sameRecord(old, record) {
+			continue
+		}
+		if !isWitnessed(digest, record) {
+			return false
+		}
+	}
+	for digest, record := range before.Qualifications {
+		if _, ok := after.Qualifications[digest]; !ok && isWitnessed(digest, record) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameRecord compares two stored records by their canonical bytes; a record
+// that does not canonicalize equals nothing.
+func sameRecord(a, b []byte) bool {
+	x, err1 := canonical(json.RawMessage(a))
+	y, err2 := canonical(json.RawMessage(b))
 	return err1 == nil && err2 == nil && string(x) == string(y)
 }
 
