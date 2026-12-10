@@ -280,26 +280,48 @@ connect.
 | `ataniq-render key enter LABEL` | Operator | Reads the provider key from standard input and sends it under `LABEL`. On a terminal it turns the echo off while it reads. It never takes the key from an argument. |
 | `ataniq-render key list` | None | Prints the labels of the keys on file, one per line, from the `credentials` folder of the state folder. It never opens a key file and never creates the folder. |
 | `ataniq-render operator FILE` | Operator | Sends an operator change. |
-| `ataniq-render register FILE` | Operator | Sends a signed `render-envelope/1`. |
+| `ataniq-render register FILE` | Operator | Sends a signed `render-envelope/1` and prints the answer's kind, the envelope state and the registration (the file's envelope id and the ledger head). |
 | `ataniq-render reconcile FILE` | Operator | Sends a signed `render-reconcile/1`. |
 | `ataniq-render release FILE` | Operator | Sends a signed `render-release/1`. |
-| `ataniq-render lookup FILE` | Operator | Sends a signed `render-job-lookup/1` and prints the plain provider job id (or `none recorded`), the vendor, the key label, the owner-declared terms without their URL and the audit sequence. |
-| `ataniq-render receipts PROJECT ROLE REQUEST...` | Gate | Reads an envelope's receipts, one page per request file, and prints one line per receipt. |
+| `ataniq-render lookup FILE` | Operator | Sends a signed `render-job-lookup/1` and prints the attempt, the plain provider job id (or `none recorded`), the vendor, the key label, the owner-declared terms without their URL and the audit sequence. |
+| `ataniq-render receipts PROJECT ROLE REQUEST...` | Gate | Reads an envelope's receipts, one page per request file, and prints one line per receipt, the envelope state and a count. |
 
 **Record files.** A command sends the file's bytes unchanged: the broker alone
 judges the record, white space included. The file must be a regular file, not
 a link, of at most 3 MiB less 4 KiB. The owner signs the record elsewhere;
 the commands sign nothing.
 
-**What they print.** A command prints the answer's kind and code, the envelope
-state, the registration an acknowledgement names (envelope id and ledger
-head), and one line per receipt: its sequence, kind, attempt, status, code,
-envelope state and cumulative meter. It never prints a record, a URL or a key.
-Each value is checked against its form first, and free text (a vendor, a plan
-tier) is shown only when it holds no address and nothing shaped like a
-credential; anything else prints as `[withheld]`. The broker answers no URL and
-no credential by the specification, and the commands do not rely on that
-alone.
+**What they print.** A command prints only the fields named here, each checked
+against its own form first. Whatever fails its form prints as `[withheld]`.
+
+- The answer's kind and code print when the specification or the server names
+  them, and the envelope state when it is `open` or `stopped`; any other kind,
+  code or state prints as `[withheld]`.
+- An identifier prints when it matches the specification's identifier grammar
+  exactly, `[a-z0-9][a-z0-9-]{0,63}` (section 2.5): the envelope id of a
+  registration, the attempt of a lookup and of each receipt line, and the key
+  label of a lookup. A value of any other shape (mixed case, an underscore or
+  another mark, or longer than 64 bytes), which is how a provider key looks, is
+  withheld, so a key a faulty broker put in such a field does not reach the
+  terminal. Where the operator's own record names a value, the command prints
+  it in preference to the broker's: `register` the `id` of the file's
+  envelope, `lookup` the file's `attempt_id`. A record that names none (or
+  none of the grammar) leaves the broker's answer to print under the same
+  rule.
+- Free text, which is the vendor and the plan tier of a lookup (the
+  specification gives them no grammar), prints when it is of the identifier
+  grammar, or when it is plain text: 1 to 64 letters, digits, spaces and
+  `. , ( ) + - _`, starting with a letter or digit, holding no host name and
+  nothing shaped like a credential (six digits or more, or a long run of
+  letters and digits), and not a value the credential store would accept as a
+  key (a value without a space). Anything else prints as `[withheld]`.
+- A receipt line holds the receipt's sequence, kind, attempt, status, code,
+  envelope state and cumulative meter. A lookup's terms line holds the plan
+  tier (free text), the source when it is `owner-declared` and the declared
+  date when it is a date.
+
+No command prints a record, a URL or a key. The broker answers no URL and no
+credential by the specification, and the commands do not rely on that alone.
 
 **The job id.** `lookup` is the one command that prints a provider value: the
 plain provider job id, which the owner decided it shows (the specification

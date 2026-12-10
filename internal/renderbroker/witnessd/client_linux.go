@@ -34,7 +34,8 @@ type ClientConfig struct {
 	// Anchor keeps the last mark the broker saw, in the broker's state
 	// folder (OpenAnchor). It is required.
 	Anchor Anchor
-	// Timeout bounds one exchange (default 30 seconds).
+	// Timeout bounds one exchange as a whole, from the hello to the end of
+	// the answer (default 30 seconds).
 	Timeout time.Duration
 }
 
@@ -84,7 +85,8 @@ func (c *Client) exchange(r request) (State, error) {
 		return State{}, fmt.Errorf("witnessd: connect to the witness: %w", err)
 	}
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(c.cfg.Timeout))
+	deadline := time.Now().Add(c.cfg.Timeout)
+	conn.SetDeadline(deadline)
 	var want bytes.Buffer
 	_ = ipc.WriteFrame(&want, helloBody(), maxFrame)
 	got, sender, err := peercred.ReadCredentialed(conn, want.Len())
@@ -97,7 +99,9 @@ func (c *Client) exchange(r request) (State, error) {
 	if err := ipc.WriteFrame(conn, body, maxFrame); err != nil {
 		return State{}, fmt.Errorf("witnessd: send the request: %w", err)
 	}
-	reply, err := ipc.ReadFrame(conn, maxFrame, c.cfg.Timeout, c.cfg.Timeout)
+	// The whole answer by the exchange's deadline: its first byte does not
+	// start a new wait.
+	reply, err := ipc.ReadFrameBy(conn, maxFrame, deadline)
 	if err != nil {
 		return State{}, fmt.Errorf("witnessd: read the answer: %w", err)
 	}

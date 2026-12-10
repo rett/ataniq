@@ -36,25 +36,30 @@ import (
 // sudo.
 
 // planted values: a key in the shapes keys come in, and addresses. None may
-// reach a command's output.
+// reach a command's output. plantedHex and plantedUUID are lowercase and so
+// of the identifier grammar: a job id shows them, and an identifier field
+// shows a value of that grammar by design, so the planted values of the
+// other fields are their upper-case forms, which no identifier is.
 const (
-	plantedKey  = "sk-planted-Zq81Lr0Xw2Kd93Hs7Pq4Vn6Ty5Mb"
-	plantedHex  = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
-	plantedUUID = "3f2a9c1e-7b4d-4e8a-9f6c-2d1b0a9e8c7f"
-	plantedURL  = "https://planted.example/v1/result?sig=Zq81"
-	plantedPoll = "http://10.9.8.7:8080/poll/a1b2c3"
-	plantedHost = "api.planted.example"
+	plantedKey      = "sk-planted-Zq81Lr0Xw2Kd93Hs7Pq4Vn6Ty5Mb"
+	plantedHex      = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
+	plantedUUID     = "3f2a9c1e-7b4d-4e8a-9f6c-2d1b0a9e8c7f"
+	plantedHexUpper = "A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5D6"
+	plantedUUIDUp   = "3F2A9C1E-7B4D-4E8A-9F6C-2D1B0A9E8C7F"
+	plantedURL      = "https://planted.example/v1/result?sig=Zq81"
+	plantedPoll     = "http://10.9.8.7:8080/poll/a1b2c3"
+	plantedHost     = "api.planted.example"
 	// plantedJobID is the plain job id of a planted lookup: the one provider
 	// value a lookup shows.
 	plantedJobID = "job-77f1"
 )
 
 // leakMarks are the text whose presence in any output is a leak.
-var leakMarks = []string{plantedKey, "Zq81", plantedHex, plantedUUID, "planted.example", "://", "10.9.8.7", "a1b2c3"}
+var leakMarks = []string{plantedKey, "Zq81", plantedHexUpper, plantedUUIDUp, "planted.example", "://", "10.9.8.7", "a1b2c3"}
 
 // plantedValues are the strings planted in every string member of an answer.
-var plantedValues = []string{plantedURL, plantedPoll, plantedHost, plantedKey, plantedHex, plantedUUID,
-	plantedURL + " " + plantedKey, "key " + plantedKey}
+var plantedValues = []string{plantedURL, plantedPoll, plantedHost, plantedKey, plantedHexUpper, plantedUUIDUp,
+	plantedURL + " " + plantedKey, "key " + plantedKey, "Planted_Key_" + plantedHex, strings.Repeat("a", 65)}
 
 func noLeak(t *testing.T, what string, outputs ...string) {
 	t.Helper()
@@ -360,36 +365,59 @@ func TestNoURLNoCredential(t *testing.T) {
 	}
 }
 
-// shown withholds addresses, credential shapes and every value the
-// credential store would accept as a key, and shows the plain text with a
-// space a vendor or a plan tier may be.
+// shown (the free text of a vendor and a plan tier) shows plain text, with
+// or without a space, and a value of the identifier grammar; it withholds
+// addresses, credential shapes and a value the credential store would accept
+// as a key that is not of the identifier grammar.
 func TestShown(t *testing.T) {
-	for _, s := range []string{"Image Vendor", "tier 2", "Vendor Labs (EU)", "Prepaid credits"} {
+	for _, s := range []string{"Image Vendor", "tier 2", "Vendor Labs (EU)", "Prepaid credits",
+		"sample-value", "prepaid-credits", "enterprise-new", "image-prepaid", "a-1", "x", strings.Repeat("a", 64),
+		"k-123456", "abcdefghijklmnopqrstu", "abc123def456"} {
 		if shown(s) != s {
 			t.Errorf("%q withheld", s)
 		}
 	}
 	// The second-model review: a value of no credential shape the rules
 	// knew, such as these, passed, and the store would take any of them as
-	// a key.
+	// a key. A key-shaped value is mixed case, holds an underscore or a
+	// mark, or is longer than the grammar's 64.
 	for _, s := range append(slices.Clone(plantedValues), "", " x", "x ", "a/b", "a:b", "x@y", "vendor.example", "Vendor.io",
-		"k-123456", "abcdefghijklmnopqrstu", "abc123def456", strings.Repeat("a", 65), "tab\there", "nul\x00", "üml",
-		"sample-value", "prepaid-credits", "enterprise-new", "image-prepaid", "a-1", "x") {
+		strings.Repeat("a", 65), "tab\there", "nul\x00", "\u00fcml",
+		"Pro_2", "Sample_Value", "Mixed-Case-Key", "under_score", "a1B2", "-lead", strings.Repeat("a", 100)) {
 		if shown(s) != withheld {
 			t.Errorf("%q shown", s)
 		}
 	}
 }
 
-// printAnswer shows no value of an answer that the credential store would
-// accept as a key, and no kind or code the specification does not name.
+// identifier shows exactly the identifier grammar of section 2.5,
+// [a-z0-9][a-z0-9-]{0,63}, which the core's validator names, and nothing else:
+// a key shape (mixed case, an underscore, a mark, over 64 bytes) is withheld.
+func TestIdentifierShown(t *testing.T) {
+	for _, s := range []string{"renv-a", "a-1", "x", "0", "image-prepaid", "attempt-0001", plantedHex, plantedUUID,
+		strings.Repeat("a", 64)} {
+		if !rbjson.ValidIdentifier(s) || identifier(s) != s {
+			t.Errorf("%q withheld", s)
+		}
+	}
+	for _, s := range []string{"", "-a", "Renv-a", "renv_a", "renv.a", "renv a", "a/b", "a:b", "renv-a\n", "\u00fc",
+		strings.Repeat("a", 65), plantedKey, plantedHexUpper, plantedUUIDUp, "key " + plantedKey} {
+		if identifier(s) != withheld {
+			t.Errorf("%q shown", s)
+		}
+	}
+}
+
+// printAnswer shows no value of an answer that is a key shape (not of the
+// identifier grammar, and one the credential store would accept as a key),
+// and no kind or code the specification does not name.
 func TestPrintAnswerVocabulary(t *testing.T) {
-	const sample = "sample-value"
+	const sample = "Sample_Value_Key"
 	for _, kind := range []string{"receipt", "stored", "ack", "error", "unrecognized"} {
 		var out bytes.Buffer
-		printAnswer(&out, plantedAnswer(t, kind, sample))
+		printAnswer(&out, plantedAnswer(t, kind, sample), "")
 		if strings.Contains(out.String(), sample) {
-			t.Errorf("%s: a value the store would take as a key was printed:\n%s", kind, out.String())
+			t.Errorf("%s: a key-shaped value was printed:\n%s", kind, out.String())
 		}
 		if kind == "unrecognized" && strings.Contains(out.String(), kind) {
 			t.Errorf("an unknown kind was printed:\n%s", out.String())
@@ -399,7 +427,7 @@ func TestPrintAnswerVocabulary(t *testing.T) {
 	a := answerOf("error")
 	unknown := rbrecord.Code("UNRECOGNIZED")
 	a.Code = &unknown
-	printAnswer(&out, a)
+	printAnswer(&out, a, "")
 	if out.String() != "answer: error\ncode: [withheld]\n" {
 		t.Errorf("an unknown code: %q", out.String())
 	}
@@ -502,14 +530,32 @@ func TestRecordCommands(t *testing.T) {
 		t.Fatalf("conflict: exit %d:\n%s", code, out)
 	}
 
-	// An acknowledgement names the envelope and its ledger head; the
-	// envelope id, which the store would take as a key, is withheld.
+	// An acknowledgement names the envelope and its ledger head. The
+	// envelope id is shown when it is of the identifier grammar.
 	ack := answerOf("ack")
 	ack.EnvelopeState = ptr("open")
-	ack.Ack = json.RawMessage(`{"envelope":{"id":"renv-a","sha256":"sha256:00"},"head":null}`)
+	ack.Ack = json.RawMessage(`{"envelope":{"id":"renv-a","sha256":"sha256:00"},"head":{"sequence":1,"sha256":"sha256:00"}}`)
 	c.answer(ack)
-	if code, out, _ := c.run(nil, "register", record); code != 0 || out != "answer: ack\nenvelope state: open\nregistration: envelope [withheld], ledger head none\n" {
+	if code, out, _ := c.run(nil, "register", record); code != 0 || out != "answer: ack\nenvelope state: open\nregistration: envelope renv-a, ledger head sequence 1\n" {
 		t.Fatalf("ack: exit %d:\n%s", code, out)
+	}
+	// The envelope of the operator's own record is shown in preference to the
+	// broker's, and the broker's id is shown when the record names none (a
+	// file that is not an envelope, as above) or an id that is not one.
+	own := c.file("envelope.json", []byte(`{"format":"render-envelope/1","id":"renv-own"}`))
+	if code, out, _ := c.run(nil, "register", own); code != 0 || !strings.Contains(out, "registration: envelope renv-own, ledger head") {
+		t.Fatalf("own envelope: exit %d:\n%s", code, out)
+	}
+	bad := c.file("bad-envelope.json", []byte(`{"format":"render-envelope/1","id":"Renv_Own"}`))
+	if code, out, _ := c.run(nil, "register", bad); code != 0 || !strings.Contains(out, "registration: envelope renv-a, ledger head") {
+		t.Fatalf("own envelope not an identifier: exit %d:\n%s", code, out)
+	}
+	// A key-shaped id the broker answers is withheld.
+	ack.Ack = json.RawMessage(`{"envelope":{"id":"` + plantedKey + `","sha256":"sha256:00"},"head":null}`)
+	c.answer(ack)
+	if code, out, _ := c.run(nil, "register", record); code != 0 || !strings.Contains(out, "registration: envelope [withheld], ledger head none\n") ||
+		strings.Contains(out, plantedKey) {
+		t.Fatalf("key-shaped envelope: exit %d:\n%s", code, out)
 	}
 
 	// A file that is missing or a link is not sent.
@@ -531,8 +577,9 @@ func TestRecordCommands(t *testing.T) {
 // A lookup shows the plain provider job id, the vendor, the key label, the
 // terms without their URL and the audit sequence, and nothing else of the
 // answer: not the job reference, the envelope digest or the terms URL. The
-// attempt, the key label and a plan tier that the store would take as a key
-// are withheld.
+// attempt, the key label and the plan tier are shown by their forms: the
+// attempt the operator's record names in preference to the broker's, and a
+// value of a key shape (mixed case, an underscore, over 64 bytes) withheld.
 func TestLookupShows(t *testing.T) {
 	c := newCLI(t)
 	a := answerOf("lookup")
@@ -544,8 +591,8 @@ func TestLookupShows(t *testing.T) {
 	c.answer(a)
 	record := c.file("lookup.json", []byte(`{"format":"render-job-lookup/1"}`))
 	code, out, errs := c.run(nil, "lookup", record)
-	want := "answer: lookup\nenvelope state: open\nattempt: [withheld]\njob id: job-77f1\nvendor: Image Vendor\n" +
-		"key label: [withheld]\nterms: plan tier [withheld], owner-declared on 2026-01-02\naudit sequence: 7\n"
+	want := "answer: lookup\nenvelope state: open\nattempt: a-1\njob id: job-77f1\nvendor: Image Vendor\n" +
+		"key label: image-prepaid\nterms: plan tier prepaid-credits, owner-declared on 2026-01-02\naudit sequence: 7\n"
 	if code != 0 || out != want || errs != "" {
 		t.Fatalf("exit %d:\n%s%s", code, out, errs)
 	}
@@ -554,6 +601,31 @@ func TestLookupShows(t *testing.T) {
 	}
 	if ops, _ := c.broker.got(); !slices.Equal(ops, []string{"JobLookup"}) {
 		t.Fatalf("the broker ran %v", ops)
+	}
+	// The attempt of the operator's own record is shown in preference to the
+	// broker's, whatever the broker answers; one that is not an identifier
+	// leaves the broker's.
+	own := c.file("own.json", []byte(`{"format":"render-job-lookup/1","attempt_id":"attempt-own"}`))
+	if code, out, _ := c.run(nil, "lookup", own); code != 0 || !strings.Contains(out, "attempt: attempt-own\njob id: ") {
+		t.Fatalf("own attempt: exit %d:\n%s", code, out)
+	}
+	bad := c.file("bad.json", []byte(`{"format":"render-job-lookup/1","attempt_id":"Attempt_Own"}`))
+	if code, out, _ := c.run(nil, "lookup", bad); code != 0 || !strings.Contains(out, "attempt: a-1\njob id: ") {
+		t.Fatalf("own attempt not an identifier: exit %d:\n%s", code, out)
+	}
+	// A value of a key shape in any field the command shows is withheld,
+	// whatever the field.
+	for _, keyShaped := range []string{plantedKey, "Mixed-Case-Id", "under_score_id", strings.Repeat("a", 65)} {
+		a.Lookup = mustJSON(t, map[string]any{"envelope_sha256": "sha256:00", "attempt_id": keyShaped, "job_ref": "sha256:11",
+			"job_id": "job-77f1", "recorded": true, "vendor": keyShaped, "key_label": keyShaped,
+			"terms":          map[string]any{"url": "https://terms.example/t", "plan_tier": keyShaped, "source": "owner-declared", "declared_on": "2026-01-02"},
+			"audit_sequence": 7})
+		c.answer(a)
+		want := "attempt: [withheld]\njob id: job-77f1\nvendor: [withheld]\nkey label: [withheld]\n" +
+			"terms: plan tier [withheld], owner-declared on 2026-01-02\n"
+		if code, out, _ := c.run(nil, "lookup", record); code != 0 || !strings.Contains(out, want) {
+			t.Errorf("%q: exit %d:\n%s", keyShaped, code, out)
+		}
 	}
 	// A lookup of another form is not printed.
 	a.Lookup = json.RawMessage(`{"vendor":"x"}`)
@@ -604,7 +676,7 @@ func TestLookupJobID(t *testing.T) {
 		lookupOf(tc.recorded, tc.id)
 		code, out, errs := c.run(nil, "lookup", record)
 		wantLine := "job id: " + tc.want + "\n"
-		if code != 0 || errs != "" || !strings.Contains(out, "attempt: [withheld]\n"+wantLine+"vendor: Image Vendor\n") {
+		if code != 0 || errs != "" || !strings.Contains(out, "attempt: a-1\n"+wantLine+"vendor: Image Vendor\n") {
 			t.Errorf("%s: exit %d, want %q:\n%s%s", tc.name, code, wantLine, out, errs)
 		}
 		if tc.want != plantedUUID && tc.want != plantedHex {
@@ -653,7 +725,7 @@ func TestReceiptsCommand(t *testing.T) {
 	files := []string{c.file("p1.json", pageRequestFile(1)), c.file("p2.json", pageRequestFile(101)), c.file("p3.json", pageRequestFile(201))}
 	code, out, errs := c.run(nil, append([]string{"receipts", cliProject, cliRole}, files...)...)
 	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	if code != 0 || errs != "" || len(lines) != 252 || lines[0] != "receipt 1: attempt, attempt [withheld], settled, envelope open, calls 1, reserved 0, settled 1" ||
+	if code != 0 || errs != "" || len(lines) != 252 || lines[0] != "receipt 1: attempt, attempt a-1, settled, envelope open, calls 1, reserved 0, settled 1" ||
 		lines[250] != "envelope state: open" || lines[251] != "receipts: 250 from sequence 1" {
 		t.Fatalf("exit %d, %d lines, %q ... %q, %q", code, len(lines), lines[0], lines[len(lines)-1], errs)
 	}
@@ -686,6 +758,25 @@ func TestReceiptsCommand(t *testing.T) {
 	c.broker.answer = func(string, []byte) rbstate.Answer { return rbstate.Refuse(rbrecord.StoreStale) }
 	if code, out, _ = c.run(nil, "receipts", cliProject, cliRole, files[0]); code != 1 || !strings.HasSuffix(out, "refused: STORE_STALE\n") {
 		t.Fatalf("refused: exit %d, %q", code, out)
+	}
+}
+
+// A receipt line shows the attempt when it is of the identifier grammar and
+// withholds a key-shaped one, a code only when the specification names it.
+func TestReceiptLineIdentifier(t *testing.T) {
+	line := func(attempt string) string {
+		return receiptLine(mustJSON(t, map[string]any{"kind": "attempt", "sequence": 3, "attempt_id": attempt,
+			"status": "settled", "code": nil, "envelope_state": "open",
+			"cumulative": map[string]any{"calls": 1, "reserved_open": 0, "settled": 1}}))
+	}
+	const rest = ", settled, envelope open, calls 1, reserved 0, settled 1"
+	for attempt, want := range map[string]string{
+		"attempt-0001": "attempt-0001", plantedHex: plantedHex, "Attempt_1": withheld, plantedKey: withheld,
+		strings.Repeat("a", 65): withheld, "": withheld,
+	} {
+		if got, wantLine := line(attempt), "receipt 3: attempt, attempt "+want+rest; got != wantLine {
+			t.Errorf("%q: %q, want %q", attempt, got, wantLine)
+		}
 	}
 }
 
