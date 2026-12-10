@@ -28,4 +28,7 @@
   Once the broker is down, every write is refused as well: an operation
   whose request was out when the broker went down records no receipt for
   the answer and answers `BROKER_DOWN`, and the next start books the attempt
-  `RESTART_OUTCOME_UNKNOWN`.
+  `RESTART_OUTCOME_UNKNOWN`. An immediate launch whose submit is refused
+  with `CLOCK_ROLLBACK` after its admission committed can be executed once
+  the clock recovers, as a deferred one can, instead of answering
+  `STALE_OPERATION` until a restart.

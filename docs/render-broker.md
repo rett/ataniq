@@ -405,7 +405,9 @@ raised while the operation ran. The request's time limit is what remains of
 the operation's wall clock at that same reading. A reading behind the floor
 sends nothing: before the operation's first request it answers
 `CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
-above. The submit also judges the envelope's validity window at its own
+above. A launch refused this way stays admitted to this process, the
+immediate as well as the deferred: once the clock is past the floor, an
+execute request on that attempt sends it, or refuses it at send. The submit also judges the envelope's validity window at its own
 reading, after the send-time recheck's slower steps (the key check, the pack
 load): an envelope that expired while they ran is refused at send with
 `ENVELOPE_EXPIRED`, and nothing is sent.

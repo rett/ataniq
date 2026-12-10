@@ -78,7 +78,11 @@ import (
 // attempt is possibly sent. A deferred launch answers admitted there, and
 // Execute (execute.go) runs it later; an immediate one goes on at once
 // through the same send-time recheck into the provider operation (section 7,
-// provider.go).
+// provider.go). Either keeps the launch's wall clock from the commit until
+// the operation gives the Transport its submit or writes an outcome, so an
+// immediate launch that stopped before either (a clock behind the witnessed
+// floor at the submit, CLOCK_ROLLBACK) stays this process's admission, and a
+// later Execute sends or refuses it as it would a deferred one.
 
 // contradictions are the codes of A3 and A5: a refusal that stops the
 // envelope.
@@ -667,6 +671,7 @@ func (x *launch) admit(ad *admission, reserved int64, deferred bool) Answer {
 	if err := x.write(); err != nil {
 		return refusedBy(err)
 	}
+	x.b.keepWallClock(x.id, a.AttemptID, int64(x.record.Operation.WallClockSeconds))
 	if !deferred {
 		before, err := Summarize(x.id, e)
 		if err != nil {
@@ -674,7 +679,6 @@ func (x *launch) admit(ad *admission, reserved int64, deferred bool) Answer {
 		}
 		return x.b.sendAttempt(x.store, x.id, e, before, env, a, int64(x.record.Operation.WallClockSeconds))
 	}
-	x.b.keepWallClock(x.id, a.AttemptID, int64(x.record.Operation.WallClockSeconds))
 	answered := answer("admitted")
 	answered.EnvelopeState = ptrTo(envelopeState(e))
 	return answered

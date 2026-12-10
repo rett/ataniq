@@ -466,3 +466,34 @@ func TestHaltFencesWrites(t *testing.T) {
 		}
 	})
 }
+
+// Finding 4 of the third review: an immediate launch kept no wall clock. When
+// the clock stepped back just after its admission committed, the submit was
+// refused CLOCK_ROLLBACK with nothing sent, and the admission stayed in the
+// store with its reservation, which no Execute could take up
+// (STALE_OPERATION) until a restart booked it possibly sent. The immediate
+// path now keeps the launch's wall clock as the deferred one does, so once
+// the clock recovers an Execute sends it.
+func TestImmediateAdmissionAfterClockRollback(t *testing.T) {
+	e := newAdmitEnv(t, nil)
+	e.tick("2026-12-09T10:01:00Z")
+	// The admission commits at 10:01; the clock then reads 10:00:59.
+	e.m.onCheckpoint = func(point string) {
+		if point == AfterStore {
+			e.tick("2026-12-09T10:00:59Z")
+		}
+	}
+	e.m.transport.script()
+	want(t, e.send(t, "att-1", "intent-1", nil, false), "error", rbrecord.ClockRollback)
+	e.m.onCheckpoint = nil
+	sends(t, e.m.transport)
+	if a := e.attempt(t, "att-1"); a.Phase != PhaseAdmitted || len(a.Receipts) != 0 || a.Reserved != 1 || e.b.Down() {
+		t.Fatalf("attempt after the refused submit %+v, broker down %v", a, e.b.Down())
+	}
+	// While the clock is still behind, Execute refuses and changes nothing.
+	want(t, e.unchanged(t, func() Answer { return e.execute("att-1") }), "error", rbrecord.ClockRollback)
+	sends(t, e.m.transport)
+	// The clock recovered, the same admission is sent once.
+	e.tick("2026-12-09T10:01:01Z")
+	e.reachesSend(t, "att-1", 1)
+}
