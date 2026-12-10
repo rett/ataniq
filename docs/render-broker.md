@@ -416,8 +416,9 @@ a clock that really moved back answers `CLOCK_ROLLBACK`, or takes the broker
 down after a request went out. The request's time limit is what remains of
 the operation's wall clock: the end is fixed once, `wall_clock_seconds` after
 the operation's first reading, and the limit is measured from the latest
-reading the operation has taken, so a clock corrected back never lengthens
-it. A reading behind the floor
+reading the operation has taken, including the time the job became ready.
+Elapsed time also consumes the remaining budget, even during a clock
+correction or while a handle waits for completion. A reading behind the floor
 sends nothing: before the operation's first request it answers
 `CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
 above. A launch refused this way stays admitted to this process, the

@@ -293,7 +293,8 @@ func drive(c *rbvector.Case, mutate mutation) run {
 			packs[dir] = os.DirFS(filepath.Join(vectorDir, dir))
 		}
 		b := rbstate.New(rbstate.Deps{Store: storeDomain{f}, Witness: witnessDomain{f}, Clock: process{f},
-			Signer: f.Signer, Boundary: process{f}, Packs: packs, Transport: transport{f}})
+			Monotonic: func() time.Time { return time.Unix(0, 0) },
+			Signer:    f.Signer, Boundary: process{f}, Packs: packs, Transport: transport{f}})
 		return &probe{b: b, f: f, calls: &r.calls, mutate: mutate}
 	})
 	return *r

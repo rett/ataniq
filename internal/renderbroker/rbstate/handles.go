@@ -23,6 +23,8 @@ type Deferred struct {
 	Rev               int64
 	Phase             Phase
 	Deadline          time.Time
+	latest            time.Time
+	elapsedDeadline   time.Time
 }
 
 type handles struct {

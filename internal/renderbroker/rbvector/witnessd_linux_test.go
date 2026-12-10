@@ -236,7 +236,7 @@ func (h *witnessHarness) factory(_ Object, packDirs []string, f *Fakes) Broker {
 	}
 	return witnessBroker{stateBroker{rbstate.New(rbstate.Deps{
 		Store: witnessStore{h, f}, Witness: witnessClient{h, f}, Clock: process{f}, Signer: f.Signer,
-		Boundary: process{f}, Packs: packs, Transport: transport{f},
+		Monotonic: vectorMonotonic, Boundary: process{f}, Packs: packs, Transport: transport{f},
 	})}, h}
 }
 

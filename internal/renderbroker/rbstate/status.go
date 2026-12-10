@@ -2,6 +2,7 @@ package rbstate
 
 import (
 	"slices"
+	"time"
 
 	"ataniq/internal/renderbroker/rbjson"
 	"ataniq/internal/renderbroker/rbpack"
@@ -69,8 +70,9 @@ func (b *Broker) Status(record []byte, deferred bool) Answer {
 	}
 	id := string(req.Envelope.ID)
 	defer b.Serialize(id)()
-	now, unlock := b.clocked()
-	defer unlock()
+	b.domains.Lock()
+	defer b.domains.Unlock()
+	mono, now := b.deps.Monotonic(), b.now()
 	v, err := b.load()
 	if err != nil {
 		return failed(err)
@@ -123,7 +125,7 @@ func (b *Broker) Status(record []byte, deferred bool) Answer {
 		answered.EnvelopeState = ptrTo(envelopeState(e))
 		return withCatchUp(answered, page, more)
 	}
-	answered, worked := b.statusWork(s, env, id, now, e, before, a)
+	answered, worked := b.statusWork(s, env, id, now, mono, e, before, a)
 	if !worked {
 		answered = latestStored(e, a, "")
 	}
@@ -140,9 +142,9 @@ func (b *Broker) Status(record []byte, deferred bool) Answer {
 // e, whose summary as read is before: a poll of its stored job, the release
 // of an expired publication slot, or a refetch. worked is false when there is
 // none to do.
-func (b *Broker) statusWork(s *StoreDoc, env *rbrecord.Envelope, id, now string, e *Entry, before Summary, a *Attempt) (answered Answer, worked bool) {
+func (b *Broker) statusWork(s *StoreDoc, env *rbrecord.Envelope, id, now string, mono time.Time, e *Entry, before Summary, a *Attempt) (answered Answer, worked bool) {
 	if a.Phase == PhaseUncertain && a.JobID != nil {
-		o, code := b.resumed(s, Deferred{Envelope: id, Attempt: a.AttemptID, Rev: a.Rev, Phase: a.Phase}, e, a, now)
+		o, code := b.resumed(s, Deferred{Envelope: id, Attempt: a.AttemptID, Rev: a.Rev, Phase: a.Phase}, e, a, now, mono)
 		if code != "" {
 			return Refuse(code), true
 		}
@@ -171,7 +173,7 @@ func (b *Broker) statusWork(s *StoreDoc, env *rbrecord.Envelope, id, now string,
 	}) {
 		return Answer{}, false
 	}
-	o, code := b.resumed(s, Deferred{Envelope: id, Attempt: a.AttemptID, Rev: a.Rev, Phase: a.Phase}, e, a, now)
+	o, code := b.resumed(s, Deferred{Envelope: id, Attempt: a.AttemptID, Rev: a.Rev, Phase: a.Phase}, e, a, now, mono)
 	if code != "" {
 		return Refuse(code), true
 	}
@@ -197,7 +199,7 @@ func (o *operation) refetch() Answer {
 		}
 		a.SlotsLeft++
 		a.PubPending = ptrTo(true)
-		if err := o.commit(o.b.now()); err != nil {
+		if err := o.commit(o.now()); err != nil {
 			return o.failed(err)
 		}
 	}

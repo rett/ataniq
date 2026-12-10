@@ -135,7 +135,7 @@ func (h *diskHarness) factory(_ Object, packDirs []string, f *Fakes) Broker {
 	}
 	return diskBroker{stateBroker{rbstate.New(rbstate.Deps{
 		Store: diskStore{h, f}, Witness: diskWitness{h, f}, Clock: process{f}, Signer: f.Signer,
-		Boundary: process{f}, Packs: packs, Transport: transport{f},
+		Monotonic: vectorMonotonic, Boundary: process{f}, Packs: packs, Transport: transport{f},
 	})}, h}
 }
 

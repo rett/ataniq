@@ -56,3 +56,5 @@
   the key was typed stays.
   A status poll that repeats a stored timeout reports `BROKER_DOWN` when
   another envelope's write halted the broker while the poll was out.
+  Each request also consumes the operation's remaining time on a monotonic
+  clock, including time spent waiting for a paused fetch to resume.

@@ -60,7 +60,7 @@ func newRestoreRig(t *testing.T) *restoreRig {
 func (r *restoreRig) process() {
 	r.h.reopen()
 	r.core = rbstate.New(rbstate.Deps{Store: r.h.store, Witness: r.h.client, Clock: process{r.f}, Signer: r.f.Signer,
-		Boundary: process{r.f}, Packs: r.packs, Transport: transport{r.f}})
+		Monotonic: vectorMonotonic, Boundary: process{r.f}, Packs: r.packs, Transport: transport{r.f}})
 	r.b = stateBroker{r.core}
 }
 
