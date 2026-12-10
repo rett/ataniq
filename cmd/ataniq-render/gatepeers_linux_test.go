@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/renderbroker/ipc"
 )
 
@@ -167,15 +168,19 @@ func TestGatePeersFileRefused(t *testing.T) {
 	})
 }
 
-// The service's host refuses an operator socket passed in, for which the
-// layout names no path, and answers none when none was.
+// The service's host answers none when no operator socket was passed in,
+// and hands one that was to ipc's checks, which refuse an activation that
+// is not this process's.
 func TestRealHostOperator(t *testing.T) {
+	path := hostlayout.Current().RenderOperatorSocketDir + "/" + operatorSocketName
 	t.Setenv("LISTEN_FDNAMES", ipc.GateFDName)
-	if l, err := (realHost{}).Operator(); l != nil || err != nil {
+	if l, err := (realHost{}).Operator(path); l != nil || err != nil {
 		t.Fatalf("Operator() = %v, %v with the gate alone", l, err)
 	}
 	t.Setenv("LISTEN_FDNAMES", ipc.GateFDName+":"+ipc.OperatorFDName)
-	if l, err := (realHost{}).Operator(); l != nil || err == nil || !strings.Contains(err.Error(), "names no path") {
-		t.Fatalf("Operator() = %v, %v with an operator socket", l, err)
+	t.Setenv("LISTEN_FDS", "2")
+	t.Setenv("LISTEN_PID", "1")
+	if l, err := (realHost{}).Operator(path); l != nil || err == nil || !strings.Contains(err.Error(), "LISTEN_PID is not this process") {
+		t.Fatalf("Operator() = %v, %v with an operator socket of another process", l, err)
 	}
 }

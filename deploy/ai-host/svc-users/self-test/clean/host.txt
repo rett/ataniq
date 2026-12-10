@@ -36,6 +36,7 @@ group ataniq-desk-owner:986:
 group ataniq-homegate:985:ataniqd
 group ataniq-launch:984:ataniqd
 group ataniq-desk:983:ataniq-desk-owner
+group ataniq-render-gate:979:
 subuid agent:100000:65536
 subgid agent:100000:65536
 logindefs SYS_UID_MIN 101
@@ -76,6 +77,9 @@ stat s 990 985 660 /run/ataniq-home/gate.sock
 stat d 0 0 700 /run/ataniq-launcher
 stat d 0 984 750 /run/ataniq-launcher-sock
 stat s 0 984 660 /run/ataniq-launcher-sock/broker.sock
+stat d 0 979 750 /run/ataniq-render
+stat d 0 0 711 /run/ataniq-render-operator
+stat d 0 982 750 /run/ataniq-render-witness
 stat d 0 0 755 /usr
 stat d 0 0 755 /usr/lib
 stat d 0 0 755 /usr/lib/ataniq

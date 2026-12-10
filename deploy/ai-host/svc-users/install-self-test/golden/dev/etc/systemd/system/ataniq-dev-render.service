@@ -1,12 +1,13 @@
 [Unit]
 Description=Ataniq render broker
-Requires=ataniq-dev-render.socket ataniq-dev-render-witness.socket
-After=ataniq-dev-render.socket ataniq-dev-render-witness.socket
+Requires=ataniq-dev-render.socket ataniq-dev-render-operator.socket ataniq-dev-render-witness.socket
+After=ataniq-dev-render.socket ataniq-dev-render-operator.socket ataniq-dev-render-witness.socket
 
 [Service]
 Type=exec
 User=ataniq-render-dev
 Group=ataniq-render-dev
+Sockets=ataniq-dev-render.socket ataniq-dev-render-operator.socket
 ExecStart=/usr/lib/ataniq-devlaunch/ataniq-render-devlaunch serve
 NoNewPrivileges=yes
 Restart=no

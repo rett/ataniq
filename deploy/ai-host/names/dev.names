@@ -23,12 +23,16 @@ HOME_GATE /run/ataniq-devlaunch-home # hostlayout HomeGate
 INSTANCE_RUN /run/ataniq-devlaunch-instance # hostlayout InstanceRun
 RENDER_STATE /var/lib/ataniq-devlaunch-render # hostlayout RenderStateDir
 RENDER_RUN /run/ataniq-devlaunch-render # hostlayout RenderSocketDir
+RENDER_OPERATOR_RUN /run/ataniq-devlaunch-render-operator # hostlayout RenderOperatorSocketDir
 RENDER_WITNESS_STATE /var/lib/ataniq-devlaunch-render-witness # hostlayout RenderWitnessStateDir
 RENDER_WITNESS_RUN /run/ataniq-devlaunch-render-witness # hostlayout RenderWitnessSocketDir
 RENDER_SIGNERS /etc/ataniq-devlaunch/render-signers # hostlayout RenderSignersPath
 # RENDER_PACKS is root's: phase base makes it empty and the owner installs
 # each render pack there by hand as root.
 RENDER_PACKS /etc/ataniq-devlaunch/render-packs # hostlayout RenderPacksDir
+# RENDER_GATE_PEERS is root's: the owner writes it by hand as root, and the
+# kit never makes or writes it.
+RENDER_GATE_PEERS /etc/ataniq-devlaunch/render-gate-peers # hostlayout RenderGatePeersPath
 
 # The executable names in LIB_DIR.
 DAEMON_EXE ataniqd-devlaunch # hostlayout DaemonExe
@@ -62,6 +66,7 @@ LAUNCHER_UNIT ataniq-dev-launcher.service # hostlayout LauncherUnit
 LAUNCHER_SOCKET ataniq-dev-launcher.socket # hostlayout LauncherSocket
 RENDER_UNIT ataniq-dev-render.service # hostlayout RenderUnit
 RENDER_SOCKET_UNIT ataniq-dev-render.socket # hostlayout RenderSocketUnit
+RENDER_OPERATOR_SOCKET_UNIT ataniq-dev-render-operator.socket # hostlayout RenderOperatorSocketUnit
 RENDER_WITNESS_UNIT ataniq-dev-render-witness.service # hostlayout RenderWitnessUnit
 RENDER_WITNESS_SOCKET_UNIT ataniq-dev-render-witness.socket # hostlayout RenderWitnessSocketUnit
 

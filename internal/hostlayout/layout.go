@@ -70,6 +70,10 @@ type Layout struct {
 	RenderStateDir string
 	// RenderSocketDir is the folder of the render broker's socket.
 	RenderSocketDir string
+	// RenderOperatorSocketDir is the folder of the render broker's operator
+	// socket, root's alone: the socket in it admits root, and the broker
+	// takes it from the system manager and checks it by its path.
+	RenderOperatorSocketDir string
 	// RenderWitnessStateDir is the folder where the render witness keeps the generation counter.
 	RenderWitnessStateDir string
 	// RenderWitnessSocketDir is the folder of the render witness's socket.
@@ -155,6 +159,9 @@ type Layout struct {
 	RenderUnit string
 	// RenderSocketUnit is the socket unit that activates RenderUnit.
 	RenderSocketUnit string
+	// RenderOperatorSocketUnit is the socket unit of the render broker's
+	// operator socket, whose service is RenderUnit.
+	RenderOperatorSocketUnit string
 	// RenderWitnessUnit is the render witness's service unit.
 	RenderWitnessUnit string
 	// RenderWitnessSocketUnit is the socket unit that activates RenderWitnessUnit.

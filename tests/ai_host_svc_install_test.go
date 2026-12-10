@@ -59,10 +59,12 @@ var svcInstallKeys = []svcInstallKey{
 	{"INSTANCE_RUN", "InstanceRun", "path"},
 	{"RENDER_STATE", "RenderStateDir", "path"},
 	{"RENDER_RUN", "RenderSocketDir", "path"},
+	{"RENDER_OPERATOR_RUN", "RenderOperatorSocketDir", "path"},
 	{"RENDER_WITNESS_STATE", "RenderWitnessStateDir", "path"},
 	{"RENDER_WITNESS_RUN", "RenderWitnessSocketDir", "path"},
 	{"RENDER_SIGNERS", "RenderSignersPath", "path"},
 	{"RENDER_PACKS", "RenderPacksDir", "path"},
+	{"RENDER_GATE_PEERS", "RenderGatePeersPath", "path"},
 	{"DAEMON_EXE", "DaemonExe", "exe"},
 	{"HOME_EXE", "HomeExe", "exe"},
 	{"LAUNCHER_EXE", "LauncherExe", "exe"},
@@ -90,6 +92,7 @@ var svcInstallKeys = []svcInstallKey{
 	{"LAUNCHER_SOCKET", "LauncherSocket", "socket"},
 	{"RENDER_UNIT", "RenderUnit", "service"},
 	{"RENDER_SOCKET_UNIT", "RenderSocketUnit", "socket"},
+	{"RENDER_OPERATOR_SOCKET_UNIT", "RenderOperatorSocketUnit", "socket"},
 	{"RENDER_WITNESS_UNIT", "RenderWitnessUnit", "service"},
 	{"RENDER_WITNESS_SOCKET_UNIT", "RenderWitnessSocketUnit", "socket"},
 	{"DESK_SOCKET_UNIT", "", "socket"},
@@ -273,6 +276,8 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("TmpfilesAgreesWithSvcUsers", svcInstallTmpfilesAgree)
 	t.Run("RenderSocketFoldersFromTmpfiles", svcInstallRenderSocketFolders)
 	t.Run("RenderPacksFolderRootOwned", svcInstallRenderPacksFolder)
+	t.Run("RenderOperatorSocketIsRoots", svcInstallRenderOperatorSocket)
+	t.Run("RenderGatePeersFileIsTheOwners", svcInstallRenderGatePeers)
 	t.Run("DeskSocketPassesSvcUsers", svcInstallDeskSocketPasses)
 	t.Run("DryPrintsEveryStep", svcInstallDryPrintsEveryStep)
 	t.Run("NoStartInDry", svcInstallNoStartInDry)
@@ -597,6 +602,10 @@ func svcInstallSocketNames(t *testing.T) {
 		{"FD_DESK", "internal/clientapi/desk_listen_linux.go", "deskFDName"},
 		{"FD_ADMIN", "internal/clientapi/admin_socket_linux.go", "adminFDName"},
 		{"BROKER_SOCK", "internal/launcher/names.go", "brokerSocketName"},
+		{"FD_RENDER", "internal/renderbroker/ipc/socket_linux.go", "GateFDName"},
+		{"FD_RENDER_OPERATOR", "internal/renderbroker/ipc/socket_linux.go", "OperatorFDName"},
+		{"RENDER_SOCK", "cmd/ataniq-render/main_linux.go", "gateSocketName"},
+		{"RENDER_OPERATOR_SOCK", "cmd/ataniq-render/main_linux.go", "operatorSocketName"},
 	} {
 		want := c.variable + "=" + svcInstallGoConst(t, c.file, c.constant)
 		if !slices.Contains(code, want) {
@@ -859,7 +868,7 @@ var svcInstallGoldenFiles = map[string][]string{
 		"etc/systemd/system/ataniq-home.service", "etc/systemd/system/ataniq-launcher.socket",
 		"etc/systemd/system/ataniq-launcher.service", "etc/systemd/system/ataniqd-desk.socket",
 		"etc/systemd/system/ataniqd-admin.socket", "etc/systemd/system/ataniqd.service",
-		"etc/systemd/system/ataniq-render.socket", "etc/systemd/system/ataniq-render.service",
+		"etc/systemd/system/ataniq-render.socket", "etc/systemd/system/ataniq-render-operator.socket", "etc/systemd/system/ataniq-render.service",
 		"etc/systemd/system/ataniq-render-witness.socket", "etc/systemd/system/ataniq-render-witness.service",
 		"etc/tmpfiles.d/ataniq.conf", "etc/tmpfiles.d/ataniq-0123456789abcdef.conf",
 		"etc/sysctl.d/60-ataniq-yama.conf",
@@ -869,7 +878,7 @@ var svcInstallGoldenFiles = map[string][]string{
 		"etc/systemd/system/ataniq-dev-home.service", "etc/systemd/system/ataniq-dev-launcher.socket",
 		"etc/systemd/system/ataniq-dev-launcher.service", "etc/systemd/system/ataniq-dev-desk.socket",
 		"etc/systemd/system/ataniq-dev-admin.socket", "etc/systemd/system/ataniq-dev-daemon.service",
-		"etc/systemd/system/ataniq-dev-render.socket", "etc/systemd/system/ataniq-dev-render.service",
+		"etc/systemd/system/ataniq-dev-render.socket", "etc/systemd/system/ataniq-dev-render-operator.socket", "etc/systemd/system/ataniq-dev-render.service",
 		"etc/systemd/system/ataniq-dev-render-witness.socket", "etc/systemd/system/ataniq-dev-render-witness.service",
 		"etc/tmpfiles.d/ataniq-dev.conf", "etc/tmpfiles.d/ataniq-dev-0123456789abcdef.conf",
 		"etc/sysctl.d/60-ataniq-dev-yama.conf",
@@ -1716,10 +1725,14 @@ func svcInstallUnitGoldens(t *testing.T) {
 			v["RENDER_SOCKET_UNIT"]: {"ListenStream=" + v["RENDER_RUN"] + "/render.sock", "SocketUser=root",
 				"SocketGroup=" + v["RENDER_GATE_GROUP"], "SocketMode=0660", "Accept=no",
 				"FileDescriptorName=ataniq-render", "Service=" + v["RENDER_UNIT"], "WantedBy=sockets.target"},
+			v["RENDER_OPERATOR_SOCKET_UNIT"]: {"ListenStream=" + v["RENDER_OPERATOR_RUN"] + "/operator.sock", "SocketUser=root",
+				"SocketGroup=root", "SocketMode=0600", "Accept=no",
+				"FileDescriptorName=ataniq-render-operator", "Service=" + v["RENDER_UNIT"], "WantedBy=sockets.target"},
 			v["RENDER_UNIT"]: {"Type=exec", "User=" + v["RENDER_USER"], "Group=" + v["RENDER_USER"],
 				"ExecStart=" + v["LIB_DIR"] + "/" + v["RENDER_EXE"] + " serve",
-				"Requires=" + v["RENDER_SOCKET_UNIT"] + " " + v["RENDER_WITNESS_SOCKET_UNIT"],
-				"After=" + v["RENDER_SOCKET_UNIT"] + " " + v["RENDER_WITNESS_SOCKET_UNIT"],
+				"Requires=" + v["RENDER_SOCKET_UNIT"] + " " + v["RENDER_OPERATOR_SOCKET_UNIT"] + " " + v["RENDER_WITNESS_SOCKET_UNIT"],
+				"After=" + v["RENDER_SOCKET_UNIT"] + " " + v["RENDER_OPERATOR_SOCKET_UNIT"] + " " + v["RENDER_WITNESS_SOCKET_UNIT"],
+				"Sockets=" + v["RENDER_SOCKET_UNIT"] + " " + v["RENDER_OPERATOR_SOCKET_UNIT"],
 				"NoNewPrivileges=yes", "Restart=no", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes",
 				"StateDirectory=" + filepath.Base(v["RENDER_STATE"]), "StateDirectoryMode=0700",
 				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
@@ -1890,6 +1903,7 @@ func svcInstallTmpfilesWant(v map[string]string) (base, inst []string) {
 		"d " + v["INSTANCE_RUN"] + " 0755 root root -",
 		"d " + v["DAEMON_RUN"] + " 0700 " + v["DAEMON_USER"] + " " + v["DAEMON_USER"] + " -",
 		"d " + v["RENDER_RUN"] + " 0750 root " + v["RENDER_GATE_GROUP"] + " -",
+		"d " + v["RENDER_OPERATOR_RUN"] + " 0711 root root -",
 		"d " + v["RENDER_WITNESS_RUN"] + " 0750 root " + v["RENDER_USER"] + " -",
 	}
 	inst = []string{
@@ -1936,9 +1950,11 @@ func svcInstallTmpfilesGolden(t *testing.T) {
 // In each mode the folder of each render socket unit's ListenStream is made by
 // a line of the base tmpfiles file, root's with mode 0750 and the group that
 // may reach the socket: the render gate group for the broker's socket, the
-// broker account's own group for the witness's. The socket unit sets no
-// DirectoryMode, so nothing else makes the folder; systemd's would be
-// root:root and shut out both the gate clients and the broker.
+// broker account's own group for the witness's. The operator socket's folder
+// is root:root 0711: the broker searches it to check the socket by its path,
+// and only root connects. The socket unit sets no DirectoryMode, so nothing
+// else makes the folder; systemd's would be root:root 0755 for the operator
+// socket and shut out both the gate clients and the broker for the others.
 func svcInstallRenderSocketFolders(t *testing.T) {
 	for _, m := range svcInstallModes {
 		v := svcInstallValues(t, m.names)
@@ -1953,9 +1969,10 @@ func svcInstallRenderSocketFolders(t *testing.T) {
 				lines[sm[1]] = sm[2:]
 			}
 		}
-		for _, c := range []struct{ unit, sock, group string }{
-			{v["RENDER_SOCKET_UNIT"], "render.sock", v["RENDER_GATE_GROUP"]},
-			{v["RENDER_WITNESS_SOCKET_UNIT"], "witness.sock", v["RENDER_USER"]},
+		for _, c := range []struct{ unit, sock, mode, group string }{
+			{v["RENDER_SOCKET_UNIT"], "render.sock", "0750", v["RENDER_GATE_GROUP"]},
+			{v["RENDER_OPERATOR_SOCKET_UNIT"], "operator.sock", "0711", "root"},
+			{v["RENDER_WITNESS_SOCKET_UNIT"], "witness.sock", "0750", v["RENDER_USER"]},
 		} {
 			text, ok := golden["etc/systemd/system/"+c.unit]
 			if !ok {
@@ -1977,7 +1994,7 @@ func svcInstallRenderSocketFolders(t *testing.T) {
 			}
 			dir := filepath.Dir(listen[0])
 			got, ok := lines[dir]
-			want := []string{"0750", "root", c.group}
+			want := []string{c.mode, "root", c.group}
 			if !ok {
 				t.Errorf("%s: the base tmpfiles make no folder %s for %s", m.golden, dir, c.unit)
 			} else if !slices.Equal(got, want) {
@@ -2057,6 +2074,127 @@ func svcInstallRenderPacksFolder(t *testing.T) {
 	}
 }
 
+// The render broker's operator socket admits root alone: in each mode its unit
+// listens on operator.sock in RENDER_OPERATOR_RUN, root:root 0600, with the
+// descriptor name ataniq-render-operator and the broker's unit as its
+// service, and the broker's unit requires it, starts after it and inherits
+// it (Sockets=) with the gate socket, never the witness's. Its folder is
+// root's and lets others search it (the broker checks the socket by its
+// path) but never list or write it. The base phase installs the unit like
+// the other render units and its next steps leave it disabled and stopped
+// and say how a provider key enters: never a start or an enable.
+func svcInstallRenderOperatorSocket(t *testing.T) {
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		golden := svcInstallGolden(t, m.golden)
+		unit := v["RENDER_OPERATOR_SOCKET_UNIT"]
+		lines := svcInstallUnitLines(golden["etc/systemd/system/"+unit])
+		for _, want := range []string{"ListenStream=" + v["RENDER_OPERATOR_RUN"] + "/operator.sock", "SocketUser=root", "SocketGroup=root",
+			"SocketMode=0600", "FileDescriptorName=ataniq-render-operator", "Service=" + v["RENDER_UNIT"]} {
+			if !slices.Contains(lines, want) {
+				t.Errorf("%s/%s lacks %s", m.golden, unit, want)
+			}
+		}
+		render := svcInstallUnitLines(golden["etc/systemd/system/"+v["RENDER_UNIT"]])
+		var sockets []string
+		for _, l := range render {
+			if k, val, ok := strings.Cut(l, "="); ok && k == "Sockets" {
+				sockets = append(sockets, strings.Fields(val)...)
+			}
+		}
+		if !slices.Equal(sockets, []string{v["RENDER_SOCKET_UNIT"], unit}) {
+			t.Errorf("%s/%s inherits the sockets %q, want the gate's and the operator's", m.golden, v["RENDER_UNIT"], sockets)
+		}
+		base, _ := svcInstallTmpfiles(t, m.golden, v)
+		found := false
+		for _, l := range base {
+			sm := svcInstallTmpfilesLine.FindStringSubmatch(l)
+			if sm == nil || sm[1] != v["RENDER_OPERATOR_RUN"] {
+				continue
+			}
+			found = true
+			mode, _ := strconv.ParseUint(sm[2], 8, 32)
+			if sm[3] != "root" || sm[4] != "root" || mode&0o001 == 0 || mode&0o066 != 0 || mode&0o7000 != 0 {
+				t.Errorf("%s: the operator socket folder is %q: want root:root, searchable by others, neither readable nor writable by group or others", m.golden, l)
+			}
+		}
+		if !found {
+			t.Errorf("%s: the base tmpfiles make no folder %s", m.golden, v["RENDER_OPERATOR_RUN"])
+		}
+		p := svcInstallParse(t, svcInstallDry(t, svcInstallNames(t, m.names), "--phase", "base"))
+		if !slices.Contains(p.ids(), "base.unit.render-operator-socket") {
+			t.Errorf("%s: phase base does not install %s", m.names, unit)
+		}
+		left, key := false, false
+		for _, l := range p.after {
+			if strings.Contains(l, "Leave the render broker's units disabled and stopped") && strings.Contains(l, unit+",") {
+				left = true
+			}
+			if strings.Contains(l, v["RENDER_OPERATOR_RUN"]+"/operator.sock") && strings.Contains(l, "enter_key") && strings.Contains(l, "no command sends one yet") {
+				key = true
+			}
+			if strings.Contains(l, "enable") && strings.Contains(l, unit) && !strings.Contains(l, "Leave") {
+				t.Errorf("%s: a next step enables %s: %q", m.names, unit, l)
+			}
+		}
+		if !left || !key {
+			t.Errorf("%s: the next steps leave %s disabled: %v, say how a key enters: %v", m.names, unit, left, key)
+		}
+	}
+}
+
+// The render gate peers file (RENDER_GATE_PEERS, hostlayout
+// RenderGatePeersPath) is root's configuration, written by the owner by hand:
+// it lies in CONFIG_DIR, no step of any phase makes, writes or names it, no
+// rendered file names it, and the base phase's next steps tell the owner to
+// write it.
+func svcInstallRenderGatePeers(t *testing.T) {
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		peers := v["RENDER_GATE_PEERS"]
+		if table := deskKitLayoutFields(t, m.table, m.tableVar); peers == "" || table["RenderGatePeersPath"] != peers {
+			t.Errorf("%s: RENDER_GATE_PEERS %q, hostlayout %s.RenderGatePeersPath %q", m.names, peers, m.tableVar, table["RenderGatePeersPath"])
+			continue
+		}
+		if peers == v["CONFIG_DIR"] || !svcInstallUnder(peers, v["CONFIG_DIR"]) {
+			t.Errorf("%s: RENDER_GATE_PEERS %s is not below CONFIG_DIR %s", m.names, peers, v["CONFIG_DIR"])
+		}
+		inst, projects, release := svcInstallInputs(t, v)
+		phases := []string{"base", "project", "instance", "files", "trust"}
+		if m.golden == "dev" {
+			phases = phases[:4]
+		}
+		for _, phase := range phases {
+			out := svcInstallDry(t, svcInstallNames(t, m.names), svcInstallPhaseArgs(phase, inst, projects, release)...)
+			p := svcInstallParse(t, out)
+			for _, s := range p.steps {
+				if svcInstallUnder(s.target, peers) {
+					t.Errorf("%s %s: step %s targets the gate peers file %s", m.names, phase, s.id, s.target)
+				}
+				for _, l := range s.lines {
+					if strings.Contains(l, peers) {
+						t.Errorf("%s %s: step %s names the gate peers file: %q", m.names, phase, s.id, l)
+					}
+				}
+			}
+			told := false
+			for _, l := range p.after {
+				if strings.Contains(l, peers) && strings.Contains(l, "by hand as root") && strings.Contains(l, "never makes or writes it") {
+					told = true
+				}
+			}
+			if told != (phase == "base") {
+				t.Errorf("%s %s: the next steps tell the owner to write %s: %v, want %v", m.names, phase, peers, told, phase == "base")
+			}
+		}
+		for name, text := range svcInstallGolden(t, m.golden) {
+			if strings.Contains(text, peers) {
+				t.Errorf("%s: the golden %s names the gate peers file %s", m.golden, name, peers)
+			}
+		}
+	}
+}
+
 // The gate folder is setgid in the base tmpfiles of each mode, and no other
 // folder is.
 func svcInstallGateSetgid(t *testing.T) {
@@ -2080,10 +2218,10 @@ func svcInstallGateSetgid(t *testing.T) {
 }
 
 // The release tmpfiles lines agree with the clean listing svc-users.sh judges:
-// each folder (but the daemon's and the render units' run folders, which
-// svc-users.sh does not judge) has a stat record with the mode,
-// owner and group of the line, and each folder of the listing at the gate, the
-// broker folder and the instance down to desk, holder and hook has a line.
+// each folder (but the daemon's run folder, which svc-users.sh does not
+// judge) has a stat record with the mode, owner and group of the line, and
+// each folder of the listing at the gate, the broker folder, the three render
+// run folders and the instance down to desk, holder and hook has a line.
 func svcInstallTmpfilesAgree(t *testing.T) {
 	v := svcInstallValues(t, "release.names")
 	base, inst := svcInstallTmpfiles(t, "release", v)
@@ -2116,7 +2254,7 @@ func svcInstallTmpfilesAgree(t *testing.T) {
 			continue
 		}
 		lines[sm[1]] = true
-		if sm[1] == v["DAEMON_RUN"] || sm[1] == v["RENDER_RUN"] || sm[1] == v["RENDER_WITNESS_RUN"] {
+		if sm[1] == v["DAEMON_RUN"] {
 			continue
 		}
 		r, ok := stats[sm[1]]
@@ -2132,7 +2270,8 @@ func svcInstallTmpfilesAgree(t *testing.T) {
 	}
 	run := v["INSTANCE_RUN"] + "/" + svcUsersInst
 	for p := range stats {
-		if svcInstallUnder(p, v["HOME_GATE"]) || svcInstallUnder(p, v["LAUNCHER_SOCK"]) || p == run || filepath.Dir(p) == run {
+		if svcInstallUnder(p, v["HOME_GATE"]) || svcInstallUnder(p, v["LAUNCHER_SOCK"]) || p == run || filepath.Dir(p) == run ||
+			p == v["RENDER_RUN"] || p == v["RENDER_OPERATOR_RUN"] || p == v["RENDER_WITNESS_RUN"] {
 			if !lines[p] {
 				t.Errorf("the listing's folder %s has no tmpfiles line", p)
 			}
@@ -2278,6 +2417,7 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 			{"base.unit.launcher-socket", unit(v["LAUNCHER_SOCKET"]), ""},
 			{"base.unit.launcher", unit(v["LAUNCHER_UNIT"]), ""},
 			{"base.unit.render-socket", unit(v["RENDER_SOCKET_UNIT"]), ""},
+			{"base.unit.render-operator-socket", unit(v["RENDER_OPERATOR_SOCKET_UNIT"]), ""},
 			{"base.unit.render", unit(v["RENDER_UNIT"]), ""},
 			{"base.unit.render-witness-socket", unit(v["RENDER_WITNESS_SOCKET_UNIT"]), ""},
 			{"base.unit.render-witness", unit(v["RENDER_WITNESS_UNIT"]), ""},

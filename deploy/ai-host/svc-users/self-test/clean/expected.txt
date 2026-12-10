@@ -37,6 +37,7 @@
   | group ataniq-homegate:985:ataniqd
   | group ataniq-launch:984:ataniqd
   | group ataniq-desk:983:ataniq-desk-owner
+  | group ataniq-render-gate:979:
   | subuid agent:100000:65536
   | subgid agent:100000:65536
   | logindefs SYS_UID_MIN 101
@@ -77,6 +78,9 @@
   | stat d 0 0 700 /run/ataniq-launcher
   | stat d 0 984 750 /run/ataniq-launcher-sock
   | stat s 0 984 660 /run/ataniq-launcher-sock/broker.sock
+  | stat d 0 979 750 /run/ataniq-render
+  | stat d 0 0 711 /run/ataniq-render-operator
+  | stat d 0 982 750 /run/ataniq-render-witness
   | stat d 0 0 755 /usr
   | stat d 0 0 755 /usr/lib
   | stat d 0 0 755 /usr/lib/ataniq
@@ -123,14 +127,15 @@
   | polkit abababababababababababababababababababababababababababababababab 0 0 /usr/share/polkit-1/rules.d/10-vendor.rules
   | yama 2
 == shape of the listing
-check: 121 records, every one of a shape this check knows
+check: 125 records, every one of a shape this check knows
 == what the check could not see
 check: every path and file this check needs could be read and listed
 == accounts and groups (N2 section 4.1)
-check: 4 fixed service accounts and 1 holder and 1 workload accounts: unique numbers in the system range, outside the dynamic and subuid ranges, locked, no shell, not lingering; the shared groups hold only their members
+check: 4 fixed service accounts and 1 holder and 1 workload accounts: unique numbers in the system range, outside the dynamic and subuid ranges, locked, no shell, not lingering; the shared groups hold only their members, and ataniq-render-gate none
 == files, folders and sockets (N2 sections 3.2, 3.5, 4.2 and 4.3)
 check: /usr/lib/ataniq, /etc/ataniq/launcher, their files and every folder above them are root's, not links, and not writable by group or others
 check: the render broker and witness each own their state folder with their own group and mode 0700
+check: the render broker's run folders are root's: /run/ataniq-render with group ataniq-render-gate and /run/ataniq-render-witness with group ataniq-render, mode 0750, and /run/ataniq-render-operator root:root 0711
 check: the seven pinned executables of /usr/lib/ataniq have the digests the digest file pins, and nothing else is there or pinned
 check: one instance file, named by its authority, with one authority and one incarnation
 check: the daemon-only files that exist are regular files of root, group ataniqd, mode 0640

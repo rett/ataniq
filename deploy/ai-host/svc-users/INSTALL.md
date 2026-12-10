@@ -12,9 +12,9 @@ What it makes: the access groups (the render gate group included) and the
 service accounts (the render broker's and its witness's included), the
 persistent folders (each render account's state folder too, and the render
 broker's packs folder, empty and root's), a `tmpfiles.d`
-file for the run folders (the two render socket folders too) and a `sysctl.d`
+file for the run folders (the three render socket folders too) and a `sysctl.d`
 file for Yama, the unit files of the home, the daemon and the launcher (with the
-launcher's broker socket, the desk socket and the root admin socket), the four
+launcher's broker socket, the desk socket and the root admin socket), the five
 units of the render broker and its witness (see "The render broker's units"),
 the two slices, the launcher's instance and projects files, and, with the release
 names only, the trust root's seven executables and their digest file, from a
@@ -122,10 +122,11 @@ Do each as root, from your installed copy, with the names file of the host.
    the folders (the state folder of each render account, under `/var/lib`, owned
    by that account and its own group with mode 0700; the render packs folder
    `RENDER_PACKS`, root's with mode 0755 and left empty), the
-   `tmpfiles.d` file and its run folders (the render broker's and the render
-   witness's socket folders among them), the Yama file (`sysctl -p`), the top
-   slice, the units of the home and the launcher, and the render broker's and
-   the render witness's socket and service units. An account or group that
+   `tmpfiles.d` file and its run folders (the render broker's gate and operator
+   socket folders and the render witness's socket folder among them), the Yama
+   file (`sysctl -p`), the top slice, the units of the home and the launcher,
+   and the render broker's two socket units and service unit and the render
+   witness's socket and service units. An account or group that
    is already there counts as `already` only when its numbers are its own: its
    user number is not 0, is outside systemd's dynamic range (61184 to 65519) and
    is no other account's, its group number is not 0 and is no other group's, no
@@ -207,14 +208,19 @@ debugger there then needs root.
 
 The render broker holds the generator keys and serves the gates of the managed
 leads through one socket per host; its witness holds the broker's generation
-counter and serves the broker alone. Phase base writes four units for them,
+counter and serves the broker alone. Phase base writes five units for them,
 each named in the names file:
 
 - the broker's socket (`RENDER_SOCKET_UNIT`, `ataniq-render.socket` with the
   release names): `render.sock` in the broker's run folder (`RENDER_RUN`),
   owned by root with the render gate group and mode 0660;
+- the broker's operator socket (`RENDER_OPERATOR_SOCKET_UNIT`,
+  `ataniq-render-operator.socket`): `operator.sock` in its own run folder
+  (`RENDER_OPERATOR_RUN`), owned by root with group root and mode 0600, with
+  the descriptor name `ataniq-render-operator` and the broker as its service;
 - the broker (`RENDER_UNIT`, `ataniq-render.service`): its own account, started
-  by its socket and requiring the witness's socket; it may reach the internet
+  by its socket, requiring and inheriting its gate and operator sockets
+  (`Sockets=`) and requiring the witness's socket; it may reach the internet
   but no local, link-local, multicast or private address, and writes only its
   state folder;
 - the witness's socket (`RENDER_WITNESS_SOCKET_UNIT`,
@@ -225,7 +231,7 @@ each named in the names file:
   account, started by its socket, with no network at all, writing only its
   state folder.
 
-The kit installs these units and never starts or enables them. Leave all four
+The kit installs these units and never starts or enables them. Leave all five
 disabled and stopped until a reviewed release installs the broker's and the
 witness's executables (`RENDER_EXE` and `RENDER_WITNESS_EXE` in the trust
 root): until then a start fails on a missing executable. The next steps of
@@ -236,22 +242,36 @@ release names) is the group that may connect to the broker's socket. Phase base
 makes it with no member, and a group of that name that already has a member is
 `different`. A later change decides who joins it; until then add no one.
 
-**The two run folders** come from the base `tmpfiles.d` file, like the other
+**The three run folders** come from the base `tmpfiles.d` file, like the other
 run folders, so each exists with its owner, group and mode before its socket can
 start:
 
 - the broker's (`RENDER_RUN`, `/run/ataniq-render` with the release names):
   root, the render gate group, 0750. Only root and the gate group's members can
   reach `render.sock`.
+- the operator socket's (`RENDER_OPERATOR_RUN`, `/run/ataniq-render-operator`):
+  root, group root, 0711. The broker, which never runs as root, takes the
+  socket from the system manager and checks it by its path, so it must be able
+  to search the folder; no one but root can list or write it, and only root can
+  connect to `operator.sock` (0600).
 - the witness's (`RENDER_WITNESS_RUN`, `/run/ataniq-render-witness`): root, the
   render broker account's own group, 0750. Only root and the broker's account
   can reach `witness.sock`.
 
-Neither render socket unit sets `DirectoryMode=`, like every other socket unit
-of the kit: the folder is the `tmpfiles.d` line's. A folder systemd made for the
-socket would be `root:root`, which would shut the broker out of the witness's
-folder and the gate group out of the broker's. `svc-users.sh --check` does not
-judge the render units, the gate group's members or these two run folders yet.
+No render socket unit sets `DirectoryMode=`, like every other socket unit of
+the kit: the folder is the `tmpfiles.d` line's. A folder systemd made for the
+socket would be `root:root` 0755, which would shut the broker out of the
+witness's folder and the gate group out of the broker's. `svc-users.sh --check`
+judges the render gate group (it must exist and have no member) and these three
+run folders; it does not judge the render units yet.
+
+**Entering a provider key.** The broker holds the paid generator keys in its
+credential store, in its state folder, and takes a key only from root, through
+the operator socket: an `enter_key` request (members `label`, the credential's
+label, and `key`, the provider key) on `operator.sock`. No Ataniq command sends
+that request yet, and the kit never writes or asks for a key. The broker
+chooses its transport at its start: until a key is on file it sends no provider
+request, so restart it after the first key enters.
 
 **The render packs folder** (`RENDER_PACKS`, `/etc/ataniq/render-packs` with
 the release names) holds the packs the broker loads: the hosts a job may reach
@@ -263,6 +283,31 @@ every folder and file in it owned by root, none writable by its group or
 others and none setuid, setgid or sticky, no link, and no file with a second
 (hard) link. The broker refuses the whole folder when any entry breaks one of
 these rules.
+
+**The render gate peers file** (`RENDER_GATE_PEERS`, `/etc/ataniq/render-gate-peers`
+with the release names) names the peers the broker's gate socket admits: for
+each, the account it runs as, the control group of its unit (exactly, or with
+`"below": true` that group and every group below it), and the project and role
+its requests must carry. It is root's configuration, and the kit never makes or
+writes it: write it yourself, by hand as root, before the broker first starts.
+It must be a regular file of root's with one link, not a link, with no group or
+other write bit and no setuid, setgid or sticky bit (mode 0644: the broker's
+account reads it), in a folder of root's that group and others cannot write. It
+is one JSON object of exactly two members:
+
+```json
+{
+  "format": "ataniq-render-gate-peers/1",
+  "peers": [
+    {"user": "ACCOUNT", "cgroup": "/system.slice/UNIT.service", "below": false, "project": "PROJECT", "role": "ROLE"}
+  ]
+}
+```
+
+Every member of a peer is required; a duplicate, unknown or missing member
+refuses the whole file. An empty `peers` list is allowed: the gate then admits
+no one. The broker reads the file once, at its start, and refuses to start
+when it is missing or refused; after a change, restart the broker.
 
 ## Upgrades are not this kit's
 
