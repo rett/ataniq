@@ -112,7 +112,7 @@ var afterChecks = []afterCheck{
 	{"stale-step", checkStaleStep},
 	{"stale-refusal", checkStaleRefusal},
 	{"bindings", checkBindings},
-	{"prune", checkPrune},
+	{"qual-trim", checkPrune},
 }
 
 // CheckAfter runs every after-event check on one event. The harness's own
@@ -1221,7 +1221,7 @@ func checkPrune(x *transition) error {
 		case kept && !verifies:
 			bad = append(bad, "kept "+digest)
 		case !kept && verifies:
-			bad = append(bad, "pruned "+digest)
+			bad = append(bad, "dropped "+digest)
 		}
 	}
 	if len(bad) > 0 {
