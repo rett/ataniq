@@ -168,6 +168,11 @@ func (o *operation) poll(job string, observed int64) Answer {
 	for {
 		resp, err := o.send(Request{Op: "poll", Method: "GET", URL: address, AuthHeader: &x.PollAuth,
 			MaxBytes: maxAnswerBytes})
+		// Send released domains. Check again before using even a result
+		// that needs no write, such as a repeated timeout or a lost race.
+		if o.b.Down() {
+			return failed(errDown)
+		}
 		if answered, unsent := o.unsent(err); unsent {
 			return answered
 		}

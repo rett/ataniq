@@ -54,3 +54,5 @@
   was about to read. When it turns the echo back on, it changes only the
   echo settings it turned off, so another change made to the terminal while
   the key was typed stays.
+  A status poll that repeats a stored timeout reports `BROKER_DOWN` when
+  another envelope's write halted the broker while the poll was out.
