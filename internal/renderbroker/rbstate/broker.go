@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io/fs"
 	"sync"
+	"time"
 
 	"ataniq/internal/renderbroker/rbrecord"
 )
@@ -128,6 +129,12 @@ type Broker struct {
 	// per-envelope startup checks and recovery.
 	deferred bool
 	handles  handles
+	// floor is the witnessed clock floor, the witness's last_time, as this
+	// process last read or wrote it (witnessed); hasFloor is false while
+	// the witness holds none. Each request of the provider operation is
+	// checked against it (sendClock), never against the store's copy.
+	floor    time.Time
+	hasFloor bool
 }
 
 // New starts a process on the domains as they are. The first process of a
@@ -142,6 +149,7 @@ func New(deps Deps) *Broker {
 		return b
 	}
 	b.generation = v.Witness.Generation
+	b.resetFloor(v.Witness.LastTime)
 	return b
 }
 
@@ -168,7 +176,61 @@ func (b *Broker) load() (view, error) {
 	if err != nil {
 		return view{}, err
 	}
+	b.witnessed(w.LastTime)
 	return view{s, w}, nil
+}
+
+// witnessed raises the floor this process knows to last, the witness's
+// last_time as just read, or as a witness save about to be sent carries it.
+// It is raised before the save is sent, so no request goes out below a
+// floor the witness may already hold; a save that fails takes the broker
+// down (halt) in any case. The known floor never goes down but at a
+// startup (resetFloor).
+func (b *Broker) witnessed(last *string) {
+	if last == nil {
+		return
+	}
+	t, err := ParseTime(*last)
+	if err != nil {
+		return
+	}
+	b.state.Lock()
+	defer b.state.Unlock()
+	if !b.hasFloor || t.After(b.floor) {
+		b.floor, b.hasFloor = t, true
+	}
+}
+
+// resetFloor sets the floor this process knows to last, the witness's
+// last_time as a startup found it: a restored witness may hold an earlier
+// one, and the witness alone decides.
+func (b *Broker) resetFloor(last *string) {
+	b.state.Lock()
+	b.floor, b.hasFloor = time.Time{}, false
+	b.state.Unlock()
+	b.witnessed(last)
+}
+
+// sendClock reads the clock for one request of the provider operation. It
+// answers errDown once the broker is down, and errBehindFloor for a reading
+// earlier than the witnessed clock floor (or not a time): the witness's
+// last_time as this process last read or wrote it, global to every
+// envelope, never the store's copy or a reading the operation saved. It
+// reads the clock under the lock that guards the down state and the floor,
+// so a write that raised the floor before this check was made at a reading
+// no later than this one, and a halt recorded before it stops the request.
+func (b *Broker) sendClock() (string, error) {
+	b.state.Lock()
+	defer b.state.Unlock()
+	if b.down {
+		return "", errDown
+	}
+	now := b.now()
+	t, err := ParseTime(now)
+	if err != nil || (b.hasFloor && t.Before(b.floor)) {
+		return now, errBehindFloor
+	}
+	return now, nil
 }
 
 func (b *Broker) now() string { return b.deps.Clock.Now() }
@@ -255,6 +317,7 @@ func (b *Broker) Restart() Answer {
 	b.state.Lock()
 	b.generation = v.Witness.Generation
 	b.state.Unlock()
+	b.resetFloor(v.Witness.LastTime)
 	if Behind(v.Witness, now) {
 		return Refuse(rbrecord.ClockRollback)
 	}
@@ -294,12 +357,14 @@ func (b *Broker) saveDomains(s *StoreDoc, w *WitnessDoc) error {
 	if err != nil {
 		return err
 	}
-	return b.saveDomainsWire(witness, store)
+	return b.saveDomainsWire(w.LastTime, witness, store)
 }
 
-// saveDomainsWire saves the encoded witness and then the encoded store. Once
-// the witness save is sent, any failure takes the broker down (halt).
-func (b *Broker) saveDomainsWire(witness, store []byte) error {
+// saveDomainsWire saves the encoded witness, with the clock floor last, and
+// then the encoded store. Once the witness save is sent, any failure takes
+// the broker down (halt).
+func (b *Broker) saveDomainsWire(last *string, witness, store []byte) error {
+	b.witnessed(last)
 	if err := b.deps.Witness.SaveWitness(witness); err != nil {
 		return b.halt(err)
 	}
@@ -404,5 +469,6 @@ func (b *Broker) saveWitness(w *WitnessDoc) error {
 	if err != nil {
 		return err
 	}
+	b.witnessed(w.LastTime)
 	return b.deps.Witness.SaveWitness(wire)
 }

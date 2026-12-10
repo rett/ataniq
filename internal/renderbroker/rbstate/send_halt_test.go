@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"ataniq/internal/renderbroker/rbrecord"
 )
@@ -194,12 +195,11 @@ func TestNoSendAfterConcurrentHalt(t *testing.T) {
 
 // Finding 2 of the second-model review: Execute checked its clock reading
 // against the witnessed floor, and the send read the clock again and sent at
-// that second reading unchecked. The recheck and the submit now use one
-// reading, checked against the reading Execute checked: one behind it is
+// that second reading unchecked. Every request now reads the clock afresh
+// and checks it against the witnessed floor: a submit behind it is
 // CLOCK_ROLLBACK before anything is sent or written, and the admission stays
-// this process's to send. A later request is checked the same way against
-// the floor the operation last wrote; once a request went out, one behind it
-// takes the broker down.
+// this process's to send; once a request went out, one behind it takes the
+// broker down.
 func TestNoSendBehindTheFloor(t *testing.T) {
 	t.Run("the submit", func(t *testing.T) {
 		e := newAdmitEnv(t, nil)
@@ -273,4 +273,113 @@ func TestFailedMissingKeyRefusalTakesBrokerDown(t *testing.T) {
 	// Down, the broker executes nothing more.
 	want(t, e.unchanged(t, func() Answer { return e.execute("att-1") }), "error", rbrecord.BrokerDown)
 	e.restartUnknown(t, "att-1")
+}
+
+// slowKeyCheck is a scripted Transport whose key check takes time: it runs
+// elapse before it answers.
+type slowKeyCheck struct {
+	*scripted
+	elapse func()
+}
+
+func (s slowKeyCheck) HoldsKey(label string) bool {
+	s.elapse()
+	return s.scripted.HoldsKey(label)
+}
+
+// advancing is a Clock that starts at from and moves one second forward at
+// every reading.
+func advancing(t *testing.T, from string) Clock {
+	t.Helper()
+	at, err := ParseTime(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return clockFunc(func() string {
+		now := at
+		at = at.Add(time.Second)
+		return now.UTC().Format(time.RFC3339)
+	})
+}
+
+// Finding 1 of the third review: the send compared its reading with a floor
+// the operation saved, not with the witnessed one. Another envelope's write
+// could raise the witnessed floor while the operation ran, and a poll then
+// went out below it; and a reading the operation took but never wrote, or a
+// reservation it wrote at a later reading than the one it saved, refused a
+// request the witness allows. Every request now reads the clock afresh, just
+// before it is sent, and checks it against the witnessed floor alone (items
+// 1, 2 and 5: the timeout of the submit is what remains at that reading).
+func TestEveryRequestTakesTheWitnessedFloor(t *testing.T) {
+	t.Run("a poll after another envelope raised the floor", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		e.tick("2026-12-09T10:01:00Z")
+		// While the first poll is out, a registration at 10:03 raises the
+		// witnessed floor; the clock then reads 10:02 for the next poll.
+		first := pending("job-1")
+		first.then = func() {
+			e.tick("2026-12-09T10:03:00Z")
+			e.ackOf(t, e.b.Register(e.sealed(t, e.k1, "renv-b", nil)), "open")
+			e.tick("2026-12-09T10:02:00Z")
+		}
+		e.m.transport.script(submitted("job-1"), first)
+		a := e.execute("att-1")
+		if code(a) != rbrecord.BrokerDown || !errors.Is(a.Err, ErrClockRollback) || !e.b.Down() {
+			t.Fatalf("the poll behind the witnessed floor answered %s %q (%v) with the broker down %v, want BROKER_DOWN and down",
+				a.Kind, code(a), a.Err, e.b.Down())
+		}
+		sends(t, e.m.transport, "submit", "poll")
+		if got := e.attempt(t, "att-1"); got.Phase != PhaseAccepted || got.Reserved != 1 {
+			t.Fatalf("attempt after the refused poll %+v", got)
+		}
+	})
+
+	t.Run("a reading the operation took is not the floor", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		// Execute reads 10:03 and writes nothing at it; every later reading
+		// is 10:02, past the witnessed floor of 10:00.
+		reads := 0
+		e.b.deps.Clock = clockFunc(func() string {
+			reads++
+			if reads == 1 {
+				return "2026-12-09T10:03:00Z"
+			}
+			return "2026-12-09T10:02:00Z"
+		})
+		e.m.transport.script(step{err: ErrConnectionLost})
+		e.provided(t, e.execute("att-1"), 1, rbrecord.ProviderNoAnswer, "uncertain", "open")
+		sends(t, e.m.transport, "submit")
+	})
+
+	t.Run("a refetch whose reservation raised the floor", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		fetchFailed(t, e)
+		e.tick("2026-12-09T10:05:00Z")
+		// The status reads the clock, writes the publication slot at a
+		// later reading, and fetches at a later one still.
+		e.b.deps.Clock = advancing(t, e.m.now)
+		e.m.transport.script(fetched("image/png", outputPNG))
+		r := e.appended(t, e.status(t, "att-1", nil, false), 2, "", []int64{1}, "open")
+		sends(t, e.m.transport, "fetch")
+		if *r.Status != "settled" || *r.Delivery != "complete" {
+			t.Fatalf("receipt %+v", r)
+		}
+	})
+
+	t.Run("the submit's timeout is what remains at its own reading", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		e.tick("2026-12-09T10:01:00Z")
+		// The recheck starts the 300 s wall clock at 10:01; its key check
+		// takes four minutes.
+		e.b.deps.Transport = slowKeyCheck{e.m.transport, func() { e.tick("2026-12-09T10:05:00Z") }}
+		e.m.transport.script(step{err: ErrConnectionLost})
+		e.provided(t, e.execute("att-1"), 1, rbrecord.ProviderNoAnswer, "uncertain", "open")
+		sends(t, e.m.transport, "submit")
+		if got := e.m.transport.sent[0].Timeout; got != time.Minute {
+			t.Fatalf("the submit went out with a timeout of %v, want the 1m0s that remained", got)
+		}
+	})
 }

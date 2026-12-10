@@ -393,6 +393,16 @@ evidence, as an uncertain outcome (`RESTART_OUTCOME_UNKNOWN` or
 `RESTART_AFTER_ACCEPT`) with its reservation kept. A failure before the send
 keeps its own answer and the broker keeps serving.
 
+**Every request is checked against the witnessed clock floor.** Each request
+to the provider (the submit, every poll and every fetch) reads the clock just
+before it is sent and compares that reading with the witness's clock floor,
+the one floor for every envelope, which another envelope's write may have
+raised while the operation ran. The request's time limit is what remains of
+the operation's wall clock at that same reading. A reading behind the floor
+sends nothing: before the operation's first request it answers
+`CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
+above.
+
 **Stopping in an emergency.** Stop the gate and operator sockets first, then
 the service, then remove the key and revoke it at the provider:
 

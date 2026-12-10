@@ -475,7 +475,7 @@ func (b *Broker) commitRelease(id, now string, e *Entry, we *WitnessEntry, p *re
 	if err != nil {
 		return err
 	}
-	return b.threeSteps(prepared, store, committed)
+	return b.threeSteps(w.LastTime, prepared, store, committed)
 }
 
 // ReleaseState is a state a pending release commits to in the witness

@@ -116,13 +116,15 @@ func (b *Broker) CommitEnvelope(id, now string, change Change) error {
 	if err != nil {
 		return err
 	}
-	return b.threeSteps(prepared, store, committed)
+	return b.threeSteps(w.LastTime, prepared, store, committed)
 }
 
 // threeSteps saves the prepared witness, the store and the committed
-// witness, each save a crash boundary. Once the first save is sent, any
-// failure takes the broker down (halt).
-func (b *Broker) threeSteps(prepared, store, committed []byte) error {
+// witness, each save a crash boundary, the witnesses with the clock floor
+// last. Once the first save is sent, any failure takes the broker down
+// (halt).
+func (b *Broker) threeSteps(last *string, prepared, store, committed []byte) error {
+	b.witnessed(last)
 	if err := b.deps.Witness.SaveWitness(prepared); err != nil {
 		return b.halt(err)
 	}
@@ -186,7 +188,7 @@ func (b *Broker) CommitGlobal(now string, change Change) error {
 	if err != nil {
 		return err
 	}
-	return b.saveDomainsWire(witness, store)
+	return b.saveDomainsWire(w.LastTime, witness, store)
 }
 
 func samePolicy(a, b Policy) bool {
