@@ -283,7 +283,7 @@ func TestRegister(t *testing.T) {
 				r["purpose"] = "qualification-trial"
 			}},
 			{name: "lifetime", group: "lifetime", code: rbrecord.EnvelopeLifetime, edit: set("expires_at")("2026-12-15T00:00:01Z")},
-			{name: "successor", group: "successor", code: NotImplemented, edit: set("predecessor")(map[string]any{
+			{name: "successor", group: "successor", code: rbrecord.SuccessorUnverifiable, edit: set("predecessor")(map[string]any{
 				"id": "renv-old", "sha256": e0digest, "spent": map[string]any{"calls": 0, "reserved_open": 0, "settled": 0}})},
 		}
 		run := func(t *testing.T, applied ...step) Answer {

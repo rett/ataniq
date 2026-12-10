@@ -57,8 +57,8 @@ import (
 //     qualification trial needs none, within the trial caps (TRIAL_CAP);
 //  13. the lifetime: 0 < expires_at - not_before <= the configured
 //     maximum, and now before expires_at (ENVELOPE_LIFETIME);
-//  14. for a successor, the checks of section 7.5, which a later row
-//     builds: until then a successor answers NotImplemented.
+//  14. for a successor, the checks of section 7.5 (successor.go), which
+//     file it and retire its predecessor in one write.
 //
 // A new envelope is filed through the three-step write: its store entry is
 // bound to the current owner pin, which verifies it and its owner records
@@ -142,7 +142,7 @@ func (b *Broker) Register(record []byte) Answer {
 	}
 	// Step 14.
 	if env.Predecessor != nil {
-		return notImplemented("register: successor checks (section 7.5)")
+		return b.registerSuccessor(env, wire, digest, now)
 	}
 
 	entry := newEntry(wire, digest, s.Config, now)
