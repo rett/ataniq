@@ -542,6 +542,10 @@ func (b *domainBroker) Operator(Object) Reply {
 	return emptyReply("ok")
 }
 
+// Complete is an operation like Operator. The sample is written by a
+// completion, which may concern any envelope (the witness-freeze check).
+func (b *domainBroker) Complete(string) Reply { return b.Operator(nil) }
+
 // Restart refuses with CLOCK_ROLLBACK and writes nothing, which keeps the
 // after-event checks on any domains a restart loads.
 func (b *domainBroker) Restart() Reply {
@@ -564,7 +568,7 @@ func testHarness(t *testing.T, sample Domains) {
 	operator := event("operator", `{"key_entries": {}}`)
 	c.Events = []Event{
 		event("snapshot", `{"name": "empty"}`),
-		operator, // writes the sample domains
+		event("complete", `{"op_id": "i1-op1"}`), // writes the sample domains
 		event("snapshot", `{"name": "sample"}`),
 		event("damage", `{"corrupt": {"envelope_id": "renv-e", "counter": "settled", "delta": 1}}`),
 		operator,

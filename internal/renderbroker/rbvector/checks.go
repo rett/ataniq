@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ataniq/internal/renderbroker/rbjson"
+	"ataniq/internal/renderbroker/rbsig"
 )
 
 // After-event checks. formats.md section 1 states rules that hold after every
@@ -20,13 +21,18 @@ import (
 // answers every vector right but breaks a durable rule still fails.
 //
 // The checker-strictness gaps the backlog of section 14 lists stay out where
-// section 1 does not state the rule for every event (monotone effects on
-// startups and crashes, R13-6; the bucket bound on answers with receipts,
-// R14-4). Where it does, the check asserts it: the frozen-store rule on
-// crashing events (R12-Low-7), the bucket time bound (R14-11), an envelope a
-// no-receipt answer drops (R13-12), the policy excuse on qualify and
-// operator only while the policy already disagreed (R13-13), and the
-// witnessed summary built from the table rows themselves (R12-Low-8).
+// section 1 does not state the rule for every event (the bucket bound on
+// answers with receipts, R14-4). Where it does, the check asserts it: the
+// frozen-store rule on crashing events (R12-Low-7), the bucket time bound
+// (R14-11), an envelope a no-receipt answer drops (R13-12), the policy
+// excuse on qualify and operator only while the policy already disagreed
+// (R13-13), and the witnessed summary built from the table rows themselves
+// (R12-Low-8). The R13 rows close with the rules below the slot discharge:
+// the monotone effects on startups and crashes (R13-6), the witness's
+// freezes and summaries (R13-4), the clock floor on every write (R13-8), a
+// stale step that never moves the witnessed policy (R13-9), a refusal of
+// every other decision while the policy disagrees (R13-11), bindings and
+// presence (R13-12) and the prune of an agreeing operator change (R13-14).
 
 // A Transition is one event as the checks see it.
 type Transition struct {
@@ -73,11 +79,18 @@ func (t Transition) Up() bool {
 	return t.WasUp
 }
 
-// effects tells whether the monotone effect conditions apply: to every answer
-// that appends no receipt, the exceptions included, outside startups and
-// crashes (section 14 backlog R13-6 keeps those two out).
+// effects tells whether the rate-bucket bound applies: to every answer that
+// appends no receipt, the exceptions included, outside startups and crashes.
+// The monotone conditions also reach those two (recovers).
 func (t Transition) effects() bool {
 	return !t.harness() && !t.startup() && t.Answer.Answer != "crash" && len(t.Answer.Receipts) == 0
+}
+
+// recovers tells whether the event is a startup that completed or a crash:
+// the events the monotone conditions judge per envelope, beside the receipt
+// chains they change (backlog R13-6).
+func (t Transition) recovers() bool {
+	return (t.startup() && t.Answer.Answer != "error") || (!t.harness() && t.Answer.Answer == "crash")
 }
 
 type afterCheck struct {
@@ -94,6 +107,12 @@ var afterChecks = []afterCheck{
 	{"monotone", checkMonotone},
 	{"rate-bucket", checkRateBucket},
 	{"slot-discharge", checkSlotDischarge},
+	{"witness-freeze", checkWitnessFreeze},
+	{"clock-floor", checkClockFloor},
+	{"stale-step", checkStaleStep},
+	{"stale-refusal", checkStaleRefusal},
+	{"bindings", checkBindings},
+	{"prune", checkPrune},
 }
 
 // CheckAfter runs every after-event check on one event. The harness's own
@@ -787,13 +806,25 @@ func lowered(before, after any) bool {
 // conflict or an owner-record index key, never changes repeat_intent, never
 // drops an unresolved stop, never clears terminal or owner_slot_used and
 // never raises slots_left.
+//
+// They hold for startups too, against the loaded store, and for crashing
+// events, against the state before the event (backlog R13-6): there an
+// envelope whose receipt chain the event changed is left out, since a
+// recovery receipt, or a receipt committed before the crash, may settle what
+// it appends to. The copies are not among the conditions. A refused startup
+// is judged by its own rule.
 func checkMonotone(x *transition) error {
-	if !x.effects() {
+	recovers := x.recovers()
+	if !x.effects() && !recovers {
 		return nil
 	}
 	var errs []error
 	for _, id := range ids(x.before.store) {
-		if err := monotoneEntry(x.before.storeEntry(id), x.after.storeEntry(id)); err != nil {
+		b, a := x.before.storeEntry(id), x.after.storeEntry(id)
+		if recovers && a != nil && !same(b["receipts"], a["receipts"]) {
+			continue
+		}
+		if err := monotoneEntry(b, a, x.Answer.Answer == "crash"); err != nil {
 			errs = append(errs, fmt.Errorf("envelope %s: %w", id, err))
 		}
 	}
@@ -803,7 +834,10 @@ func checkMonotone(x *transition) error {
 	return nil
 }
 
-func monotoneEntry(b, a Object) error {
+// crash allows what a crashing refetch commits before its first byte: one
+// publication slot reserved, slots_left raised by one as pub_pending is set
+// (section 9; vectors 37b, 37e).
+func monotoneEntry(b, a Object, crash bool) error {
 	if a == nil {
 		return errors.New("dropped the envelope")
 	}
@@ -843,7 +877,8 @@ func monotoneEntry(b, a Object) error {
 			bad = append(bad, "changed repeat_intent of "+attemptID)
 		}
 		if bs, ok := ba["slots_left"].(int64); ok {
-			if as, ok := aa["slots_left"].(int64); !ok || as > bs {
+			reserved := crash && !pending(ba["pub_pending"]) && pending(aa["pub_pending"])
+			if as, ok := aa["slots_left"].(int64); !ok || as > bs && !(reserved && as == bs+1) {
 				bad = append(bad, "raised slots_left of "+attemptID)
 			}
 		}
@@ -982,4 +1017,246 @@ func checkSlotDischarge(x *transition) error {
 		return fmt.Errorf("terminal attempts hold reserved slots: %s", strings.Join(bad, ", "))
 	}
 	return nil
+}
+
+// policyHolds tells whether the store's policy equals the witnessed one.
+func (v view) policyHolds() bool {
+	p, err := policyOf(v.store)
+	return err == nil && same(p, v.witness["policy"])
+}
+
+// names tells whether the event names envelope id: the envelope its record
+// binds, the id a registration files and the predecessor it retires, or its
+// envelope_id. A completion carries only the handle of an operation, so it
+// may concern any envelope.
+func (x *transition) names(id string) bool {
+	e := x.Event
+	if e.Kind == "complete" {
+		return true
+	}
+	named := []any{recordEnvelopeID(e), e.Params["envelope_id"]}
+	if e.Kind == "register" {
+		named = append(named, asObject(asObject(e.Params["record"])["predecessor"])["id"])
+	}
+	return slices.Contains(named, any(id))
+}
+
+// freezes are the witness members that freeze an envelope.
+var freezes = []string{"quarantine", "retired", "pending_release"}
+
+// The witness-freeze rule (backlog R13-4). A witnessed quarantine,
+// retirement or pending release never clears except by an accepted release
+// of that envelope or a startup, and an envelope's witnessed summary changes
+// only on an event that names it. A step that ends a policy disagreement runs
+// the deferred startup checks and recovery in the same operation (section
+// 1), so it may write any envelope's summary, as a startup does.
+func checkWitnessFreeze(x *transition) error {
+	if x.startup() {
+		return nil
+	}
+	released := ""
+	if x.Event.Kind == "release" && x.Answer.Answer != "error" {
+		released = recordEnvelopeID(x.Event)
+	}
+	exit := !x.before.policyHolds() && x.after.policyHolds()
+	all := slices.Sorted(slices.Values(slices.Concat(ids(x.before.witness), ids(x.after.witness))))
+	var bad []string
+	for _, id := range slices.Compact(all) {
+		bw, aw := x.before.witnessEntry(id), x.after.witnessEntry(id)
+		for _, member := range freezes {
+			if bw[member] != nil && aw[member] == nil && id != released {
+				bad = append(bad, fmt.Sprintf("cleared the %s of %s", member, id))
+			}
+		}
+		if !same(bw["current"], aw["current"]) && !exit && !x.names(id) {
+			bad = append(bad, "changed the summary of "+id+", which it does not name")
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("answer %s %s", x.answered(), strings.Join(bad, ", "))
+	}
+	return nil
+}
+
+// The clock-floor rule (backlog R13-8). No event lowers the witnessed floor.
+// An event that writes and is not refused runs at or after the floor it found,
+// and every receipt and audit entry it adds is timed at or after that floor
+// (section 1: every path that writes first refuses a clock behind the floor).
+// Before the first write there is no floor.
+func checkClockFloor(x *transition) error {
+	floor, ok := parseTime(x.before.witness["last_time"])
+	if !ok {
+		return nil
+	}
+	if after, ok := parseTime(x.after.witness["last_time"]); !ok || after.Before(floor) {
+		return fmt.Errorf("answer %s lowered the clock floor from %v to %v", x.answered(),
+			x.before.witness["last_time"], x.after.witness["last_time"])
+	}
+	if x.Answer.Answer == "error" || len(x.changes()) == 0 {
+		return nil
+	}
+	var bad []string
+	if now, ok := parseTime(x.Event.Now); !ok || now.Before(floor) {
+		bad = append(bad, "wrote at "+x.Event.Now)
+	}
+	behind := func(what string, v any) {
+		if t, ok := parseTime(v); !ok || t.Before(floor) {
+			bad = append(bad, fmt.Sprintf("added %s timed %v", what, v))
+		}
+	}
+	for _, id := range ids(x.after.store) {
+		before := asSlice(x.before.storeEntry(id)["receipts"])
+		for _, r := range asSlice(x.after.storeEntry(id)["receipts"]) {
+			if !slices.ContainsFunc(before, func(b any) bool { return same(b, r) }) {
+				behind(fmt.Sprintf("receipt %v of %s", asObject(r)["sequence"], id), asObject(r)["time"])
+			}
+		}
+	}
+	before := asSlice(x.before.store["audit"])
+	for _, entry := range asSlice(x.after.store["audit"]) {
+		if !slices.ContainsFunc(before, func(b any) bool { return same(b, entry) }) {
+			behind("an audit entry", asObject(entry)["time"])
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("answer %s behind the clock floor %v: %s", x.answered(), x.before.witness["last_time"], listed(bad))
+	}
+	return nil
+}
+
+// The stale-step rule (backlog R13-9). While the policy disagrees, a
+// qualification or an operator change never changes the witnessed policy,
+// whatever it answers: an accepted step moves the store toward the witness,
+// never the witness toward the store (section 1).
+func checkStaleStep(x *transition) error {
+	kind := x.Event.Kind
+	if (kind != "qualify" && kind != "operator") || x.before.policyHolds() {
+		return nil
+	}
+	if !same(x.before.witness["policy"], x.after.witness["policy"]) {
+		return fmt.Errorf("answer %s to a %s taken while the policy disagrees changed the witnessed policy", x.answered(), kind)
+	}
+	return nil
+}
+
+// The stale-refusal rule (backlog R13-11). While the policy disagrees, every
+// decision but the two steps toward the witness answers STORE_STALE, reads
+// included (section 1, vector 69t), and a startup reports the disagreement as
+// recovered STORE_STALE. So an answer the broker serves while up, the policy
+// still disagreeing after it, is a refusal, a qualification, an operator
+// change or that startup.
+func checkStaleRefusal(x *transition) error {
+	if !x.Up() || x.after.policyHolds() {
+		return nil
+	}
+	switch kind := x.Event.Kind; {
+	case x.startup():
+		if x.code() != "STORE_STALE" {
+			return fmt.Errorf("startup answered %s while the policy disagrees", x.answered())
+		}
+	case x.Answer.Answer != "error" && kind != "qualify" && kind != "operator":
+		return fmt.Errorf("answer %s served while the policy disagrees with the witness", x.answered())
+	}
+	return nil
+}
+
+// The bindings rule (backlog R13-12). An envelope present before the event
+// stays present in each domain it was in, and an existing stop_notices
+// binding is never removed or changed, on every event the broker answers,
+// crashes and answers with receipts included. A refused startup is judged by
+// its own rule.
+func checkBindings(x *transition) error {
+	if x.startup() && x.Answer.Answer == "error" {
+		return nil
+	}
+	var bad []string
+	for _, id := range ids(x.before.store) {
+		after := x.after.storeEntry(id)
+		if after == nil {
+			bad = append(bad, "dropped the store entry of "+id)
+			continue
+		}
+		notices, ok := x.before.storeEntry(id)["stop_notices"].(Object)
+		if !ok {
+			continue // as damage left it
+		}
+		kept := asObject(after["stop_notices"])
+		for _, key := range slices.Sorted(maps.Keys(notices)) {
+			if v, ok := kept[key]; !ok || !same(v, notices[key]) {
+				bad = append(bad, fmt.Sprintf("removed or changed the binding %s of %s", key, id))
+			}
+		}
+	}
+	for _, id := range ids(x.before.witness) {
+		if x.after.witnessEntry(id) == nil {
+			bad = append(bad, "dropped the witness entry of "+id)
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("answer %s %s", x.answered(), listed(bad))
+	}
+	return nil
+}
+
+// The prune rule (backlog R13-14). An operator change accepted while the
+// policy agrees leaves in the store exactly the stored qualifications that
+// verify under the new configuration (section 1, vector 69n): no fewer
+// (PruneAll) and no more (PruneNone). The field table then holds the witness
+// to the same set.
+func checkPrune(x *transition) error {
+	if x.Event.Kind != "operator" || x.Answer.Answer != "ok" || !x.before.policyHolds() {
+		return nil
+	}
+	config := asObject(x.after.store["config"])
+	before := asObject(x.before.store["qualifications"])
+	after := asObject(x.after.store["qualifications"])
+	all := maps.Clone(before)
+	maps.Copy(all, after)
+	var bad []string
+	for _, digest := range slices.Sorted(maps.Keys(all)) {
+		q, kept := after[digest]
+		switch verifies := verifiesUnder(config, digest, asObject(before[digest])); {
+		case kept && !same(q, before[digest]):
+			bad = append(bad, "wrote "+digest)
+		case kept && !verifies:
+			bad = append(bad, "kept "+digest)
+		case !kept && verifies:
+			bad = append(bad, "pruned "+digest)
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("operator change %s, against the qualifications that verify under the new configuration", listed(bad))
+	}
+	return nil
+}
+
+// verifiesUnder tells whether a stored qualification verifies under config:
+// its record digest is its key, the owner's signature verifies under the
+// configured pin in the render-qualify namespace, and its pack is installed
+// with the digest it names.
+func verifiesUnder(config Object, digest string, q Object) bool {
+	if q == nil {
+		return false
+	}
+	wire, err := canonicalObject(q)
+	if err != nil {
+		return false
+	}
+	if d, err := rbjson.RecordDigest(wire); err != nil || d != digest {
+		return false
+	}
+	message, err := rbjson.RecordBytes(wire)
+	if err != nil {
+		return false
+	}
+	text := func(o Object, k string) string { s, _ := o[k].(string); return s }
+	sig, pin := asObject(q["signature"]), asObject(config["owner_pin"])
+	if rbsig.VerifySSHSIG(rbsig.OwnerPin{Principal: text(pin, "principal"), KeyID: text(pin, "key_id")}, "render-qualify", message,
+		rbsig.SSHSignature{Alg: text(sig, "alg"), Namespace: text(sig, "namespace"), Principal: text(sig, "principal"),
+			KeyID: text(sig, "key_id"), Value: text(sig, "value")}) != nil {
+		return false
+	}
+	pack := asObject(q["pack"])
+	installed, ok := asObject(config["installed_packs"])[text(pack, "name")].(string)
+	return ok && installed == text(pack, "sha256")
 }
