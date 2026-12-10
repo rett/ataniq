@@ -298,7 +298,8 @@ against its own form first. Whatever fails its form prints as `[withheld]`.
   them, and the envelope state when it is `open` or `stopped`; any other kind,
   code or state prints as `[withheld]`.
 - An identifier prints when it matches the specification's identifier grammar
-  exactly, `[a-z0-9][a-z0-9-]{0,63}` (section 2.5): the envelope id of a
+  exactly (section 2.5: 1 to 64 lowercase letters, digits and hyphens,
+  not starting with a hyphen): the envelope id of a
   registration, the attempt of a lookup and of each receipt line, and the key
   label of a lookup. A value of any other shape (mixed case, an underscore or
   another mark, or longer than 64 bytes), which is how a provider key looks, is
