@@ -127,6 +127,7 @@ var devLaunchTaggedFiles = []string{
 	"cmd/ataniq-home/devlaunch_linux.go",
 	"cmd/ataniq-launcher/devlaunch_linux.go",
 	"cmd/ataniq-witness/devlaunch_linux.go",
+	"cmd/ataniq-render/devlaunch_linux.go",
 }
 
 // devLaunchTags are the tags the rules of check 1 evaluate a constraint over,
@@ -937,8 +938,9 @@ func devLaunchCheckMark(fsys fs.FS, mark string) []string {
 // devLaunchCommands are the commands built with the tag that have dev code
 // (design section 1.1, make devlaunch-build builds all five, the witness's
 // included): check (9) reads each folder. make devlaunch-build also builds the
-// render broker and the render witness (devLaunchBuildCommands), whose code is
-// untagged and has no dev start: they are not on this list.
+// render broker and the render witness (devLaunchBuildCommands), which have no
+// dev start: they are not on this list. The render broker's one dev file is
+// its stand-in switch (devlaunch_standin_test.go holds its closure).
 var devLaunchCommands = []string{"cmd/ataniqd", "cmd/ataniq-holder", "cmd/ataniq-home", "cmd/ataniq-launcher", "cmd/ataniq-witness"}
 
 // devLaunchPendingEntry is a command whose dev build does not pass check (9)

@@ -143,7 +143,8 @@ func shortDir(t *testing.T, prefix string) string {
 
 // layoutIn is the layout with every folder and file of the broker in a
 // temporary tree: the state folder (0700), the socket folders, an empty
-// packs folder and a gate peers file naming one peer.
+// packs folder, the configuration folder and a gate peers file naming one
+// peer.
 func layoutIn(t *testing.T) hostlayout.Layout {
 	t.Helper()
 	l := hostlayout.Current()
@@ -163,6 +164,7 @@ func layoutIn(t *testing.T) hostlayout.Layout {
 			t.Fatal(err)
 		}
 	}
+	l.ConfigDir = conf
 	l.RenderSignersPath = filepath.Join(conf, "render-signers")
 	l.RenderGatePeersPath = filepath.Join(conf, "render-gate-peers")
 	writePeers(t, l.RenderGatePeersPath, peersFile)
