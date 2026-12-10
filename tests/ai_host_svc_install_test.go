@@ -62,6 +62,7 @@ var svcInstallKeys = []svcInstallKey{
 	{"RENDER_WITNESS_STATE", "RenderWitnessStateDir", "path"},
 	{"RENDER_WITNESS_RUN", "RenderWitnessSocketDir", "path"},
 	{"RENDER_SIGNERS", "RenderSignersPath", "path"},
+	{"RENDER_PACKS", "RenderPacksDir", "path"},
 	{"DAEMON_EXE", "DaemonExe", "exe"},
 	{"HOME_EXE", "HomeExe", "exe"},
 	{"LAUNCHER_EXE", "LauncherExe", "exe"},
@@ -271,6 +272,7 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("GateFolderSetgidInTmpfiles", svcInstallGateSetgid)
 	t.Run("TmpfilesAgreesWithSvcUsers", svcInstallTmpfilesAgree)
 	t.Run("RenderSocketFoldersFromTmpfiles", svcInstallRenderSocketFolders)
+	t.Run("RenderPacksFolderRootOwned", svcInstallRenderPacksFolder)
 	t.Run("DeskSocketPassesSvcUsers", svcInstallDeskSocketPasses)
 	t.Run("DryPrintsEveryStep", svcInstallDryPrintsEveryStep)
 	t.Run("NoStartInDry", svcInstallNoStartInDry)
@@ -1985,6 +1987,76 @@ func svcInstallRenderSocketFolders(t *testing.T) {
 	}
 }
 
+// The render packs folder (RENDER_PACKS, hostlayout RenderPacksDir) is root's
+// configuration in both modes: phase base makes it root:root 0755 with one
+// install -d after the config folder that holds it, and it lies in CONFIG_DIR,
+// outside every folder an account of the kit owns. No step of any phase writes
+// in it: the packs are the owner's to install. No run folder and no unit names
+// it, so the broker's account never gets it writable.
+func svcInstallRenderPacksFolder(t *testing.T) {
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		packs := v["RENDER_PACKS"]
+		if table := deskKitLayoutFields(t, m.table, m.tableVar); packs == "" || table["RenderPacksDir"] != packs {
+			t.Errorf("%s: RENDER_PACKS %q, hostlayout %s.RenderPacksDir %q", m.names, packs, m.tableVar, table["RenderPacksDir"])
+			continue
+		}
+		if packs == v["CONFIG_DIR"] || !svcInstallUnder(packs, v["CONFIG_DIR"]) {
+			t.Errorf("%s: RENDER_PACKS %s is not below CONFIG_DIR %s", m.names, packs, v["CONFIG_DIR"])
+		}
+		for _, k := range []string{"RENDER_STATE", "RENDER_WITNESS_STATE", "RENDER_RUN", "RENDER_WITNESS_RUN", "DAEMON_STATE", "DAEMON_RUN", "HOME_ROOT", "HOME_RECORDS"} {
+			if svcInstallUnder(packs, v[k]) || svcInstallUnder(v[k], packs) {
+				t.Errorf("%s: RENDER_PACKS %s and %s %s are equal or one is below the other", m.names, packs, k, v[k])
+			}
+		}
+
+		inst, projects, release := svcInstallInputs(t, v)
+		phases := []string{"base", "project", "instance", "files", "trust"}
+		if m.golden == "dev" {
+			phases = phases[:4]
+		}
+		for _, phase := range phases {
+			p := svcInstallParse(t, svcInstallDry(t, svcInstallNames(t, m.names), svcInstallPhaseArgs(phase, inst, projects, release)...))
+			config, folder := -1, -1
+			for i, s := range p.steps {
+				if s.id == "base.folder.config" {
+					config = i
+				}
+				if s.id == "base.folder.render-packs" {
+					if folder >= 0 {
+						t.Errorf("%s %s: base.folder.render-packs twice", m.names, phase)
+					}
+					folder = i
+					want := []string{"  run: install -d -o root -g root -m 0755 " + packs}
+					if s.target != packs || !slices.Equal(s.lines, want) {
+						t.Errorf("%s %s: step %s %s %q, want target %s and %q", m.names, phase, s.id, s.target, s.lines, packs, want)
+					}
+					continue
+				}
+				if svcInstallUnder(s.target, packs) {
+					t.Errorf("%s %s: step %s writes %s in the packs folder", m.names, phase, s.id, s.target)
+				}
+				for _, l := range s.lines {
+					if (strings.HasPrefix(l, "  run: ") || strings.HasPrefix(l, "  file: ")) && strings.Contains(l, packs) {
+						t.Errorf("%s %s: step %s names the packs folder: %q", m.names, phase, s.id, l)
+					}
+				}
+			}
+			switch {
+			case phase == "base" && (folder < 0 || config < 0 || folder < config):
+				t.Errorf("%s base: base.folder.render-packs at %d, base.folder.config at %d: want the folder after its config folder", m.names, folder, config)
+			case phase != "base" && folder >= 0:
+				t.Errorf("%s %s: phase %s makes the packs folder", m.names, phase, phase)
+			}
+		}
+		for name, text := range svcInstallGolden(t, m.golden) {
+			if strings.Contains(text, packs) {
+				t.Errorf("%s: the golden %s names the packs folder %s", m.golden, name, packs)
+			}
+		}
+	}
+}
+
 // The gate folder is setgid in the base tmpfiles of each mode, and no other
 // folder is.
 func svcInstallGateSetgid(t *testing.T) {
@@ -2189,6 +2261,7 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 			{"base.folder.launcher-config", filepath.Dir(v["LAUNCHER_DIGESTS"]), dir(filepath.Dir(v["LAUNCHER_DIGESTS"]), "root", "root", "0755")},
 			{"base.folder.instances", v["LAUNCHER_INSTANCES"], dir(v["LAUNCHER_INSTANCES"], "root", "root", "0755")},
 			{"base.folder.home-config", filepath.Dir(v["HOME_CONFIG"]), dir(filepath.Dir(v["HOME_CONFIG"]), "root", "root", "0755")},
+			{"base.folder.render-packs", v["RENDER_PACKS"], dir(v["RENDER_PACKS"], "root", "root", "0755")},
 			{"base.folder.home-root", v["HOME_ROOT"], dir(v["HOME_ROOT"], hu, hu, "0700")},
 			{"base.folder.home-state", v["HOME_ROOT"] + "/state", dir(v["HOME_ROOT"]+"/state", hu, hu, "0700")},
 			{"base.folder.home-records", v["HOME_RECORDS"], dir(v["HOME_RECORDS"], hu, hu, "0700")},

@@ -76,6 +76,10 @@ type Layout struct {
 	RenderWitnessSocketDir string
 	// RenderSignersPath is the signers file for owner-signed render budgets.
 	RenderSignersPath string
+	// RenderPacksDir is the root-owned folder of the render broker's
+	// installed packs: the hosts a job may reach and the pricing rules. The
+	// owner installs each pack there by hand as root; the broker only reads it.
+	RenderPacksDir string
 
 	// SandboxInputs is the root-owned folder of the managed inputs: one folder
 	// per project, holding <layout role>.json, .lock, .provisioned and .d/; it

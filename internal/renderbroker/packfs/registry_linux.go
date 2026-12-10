@@ -5,19 +5,9 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"syscall"
-
-	"ataniq/internal/hostlayout"
 )
-
-// DirName is the name of the packs folder in the broker's state folder.
-// hostlayout names the state folder (RenderStateDir) but no packs folder.
-const DirName = "packs"
-
-// Dir is the packs folder of this build.
-func Dir() string { return filepath.Join(hostlayout.Current().RenderStateDir, DirName) }
 
 // Registry is the set of installed packs, each by its skill-manifest/1
 // digest. It is read once and does not change.

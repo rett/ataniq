@@ -218,7 +218,7 @@ func fixtureDigests(t *testing.T) map[string]string {
 // core computes the same digests over the loaded forms.
 func TestRegistryFixturePacks(t *testing.T) {
 	want := fixtureDigests(t)
-	folder := filepath.Join(t.TempDir(), DirName)
+	folder := filepath.Join(t.TempDir(), "packs")
 	mkdir(t, folder)
 	for name := range want {
 		copyPack(t, filepath.Join(vectorRoot, "flux-3-1", name), filepath.Join(folder, name))
@@ -448,7 +448,7 @@ func TestLoadLimits(t *testing.T) {
 
 func TestRegistryRefusals(t *testing.T) {
 	folder := func(t *testing.T) string {
-		dir := filepath.Join(t.TempDir(), DirName)
+		dir := filepath.Join(t.TempDir(), "packs")
 		copyPack(t, goodPack(t), filepath.Join(dir, "one"))
 		must(t, os.Chmod(dir, 0o755))
 		return dir
@@ -514,19 +514,13 @@ func TestRegistryRefusals(t *testing.T) {
 		}
 	})
 	t.Run("empty folder", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), DirName)
+		dir := filepath.Join(t.TempDir(), "packs")
 		mkdir(t, dir)
 		r, err := testOpts.LoadRegistry(dir)
 		if err != nil || len(r.Digests()) != 0 || len(r.FS()) != 0 {
 			t.Fatalf("%v %v", r, err)
 		}
 	})
-}
-
-func TestDir(t *testing.T) {
-	if d := Dir(); filepath.Base(d) != DirName || !filepath.IsAbs(d) {
-		t.Fatalf("Dir %q", d)
-	}
 }
 
 // An open handle whose status differs from the listing in device, inode or

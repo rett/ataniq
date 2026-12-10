@@ -88,6 +88,7 @@ func TestDevLayout(t *testing.T) {
 			RenderWitnessStateDir:  "/var/lib/ataniq-devlaunch-render-witness",
 			RenderWitnessSocketDir: "/run/ataniq-devlaunch-render-witness",
 			RenderSignersPath:      "/etc/ataniq-devlaunch/render-signers",
+			RenderPacksDir:         "/etc/ataniq-devlaunch/render-packs",
 
 			SandboxInputs: "/etc/ataniq-devlaunch/sandbox-inputs",
 			AgentsDir:     "/usr/lib/ataniq-devlaunch-agents",
@@ -161,6 +162,20 @@ func TestDevLayout(t *testing.T) {
 	t.Run("RenderSignersUnderDevConfigDir", func(t *testing.T) {
 		if !under(dev.RenderSignersPath, DevResidue()) {
 			t.Errorf("RenderSignersPath %q is outside %q", dev.RenderSignersPath, DevResidue())
+		}
+	})
+
+	t.Run("RenderPacksInDevConfigDir", func(t *testing.T) {
+		if dev.RenderPacksDir == dev.ConfigDir || !under(dev.RenderPacksDir, dev.ConfigDir) || !under(dev.RenderPacksDir, DevResidue()) {
+			t.Errorf("RenderPacksDir %q is not below the dev ConfigDir %q", dev.RenderPacksDir, dev.ConfigDir)
+		}
+		for name, v := range stringFields(dev) {
+			if name == "RenderPacksDir" || name == "ConfigDir" || !strings.HasPrefix(v, "/") {
+				continue
+			}
+			if under(v, dev.RenderPacksDir) || under(dev.RenderPacksDir, v) {
+				t.Errorf("RenderPacksDir %q and %s %q are equal or one is below the other", dev.RenderPacksDir, name, v)
+			}
 		}
 	})
 

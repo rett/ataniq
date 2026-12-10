@@ -240,6 +240,18 @@ account (and root) reaches the witness's.
 This check does not judge the render units, the gate group's members, these
 two run folders or their sockets yet.
 
+### The render packs folder (not judged yet)
+
+`/etc/ataniq/render-packs` holds the render broker's packs: the hosts a job may
+reach and the pricing rules. Phase base of `install.sh` makes it `root:root`
+0755 and empty ([INSTALL.md](INSTALL.md), "The render broker's units"); it is
+root's configuration, outside the broker's state folder, so the broker's
+account can read it and never change it. The owner installs each pack there by
+hand as root, one folder per pack, every folder and file owned by root, none
+writable by its group or others, no link and no file with a second link; the
+broker refuses the whole folder otherwise. This check does not judge the folder
+or the packs in it yet.
+
 ### The trust root and its files (section 3.2)
 
 `/usr/lib/ataniq` holds the pinned executables (`ataniqd`, `ataniq-home`,
