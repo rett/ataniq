@@ -1036,6 +1036,50 @@ func TestKeyEnterUnknownTerminal(t *testing.T) {
 	}
 }
 
+// The third review: key enter set the terminal's settings with the echo off
+// and read the key without looking whether the change took. It now reads the
+// settings back: a terminal still echoing is put back as it was, and nothing
+// is read or sent.
+func TestKeyEnterEchoStillOn(t *testing.T) {
+	in, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { in.Close() })
+	if _, err := w.WriteString(plantedKey + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	// A terminal that takes every change and keeps echoing.
+	echoing := syscall.Termios{Lflag: syscall.ECHO | syscall.ICANON}
+	var set []syscall.Termios
+	getTermios = func(int) (syscall.Termios, error) { return echoing, nil }
+	putTermios = func(_ int, t *syscall.Termios) error {
+		set = append(set, *t)
+		return nil
+	}
+	t.Cleanup(func() { getTermios, putTermios = termios, setTermios })
+	c := newCLI(t)
+	var out, errs bytes.Buffer
+	code := operate(t.Context(), []string{"key", "enter", "image-prepaid"}, streams{stdin: in, stdout: &out, stderr: &errs},
+		c.h, c.l, cliOptions{})
+	noLeak(t, "key enter", out.String(), errs.String())
+	if code != 1 || out.Len() != 0 || !strings.Contains(errs.String(), "refused: the terminal's echo is still on") ||
+		strings.Contains(errs.String(), "(not shown)") {
+		t.Fatalf("exit %d, %q %q", code, out.String(), errs.String())
+	}
+	if held := c.keys.held(); len(held) != 0 {
+		t.Fatal("a key was sent")
+	}
+	if len(set) != 2 || set[0].Lflag&syscall.ECHO != 0 || set[1] != echoing {
+		t.Fatalf("the settings set were %+v, want the echo off and then the terminal as it was", set)
+	}
+	rest, err := io.ReadAll(in)
+	if err != nil || string(rest) != plantedKey+"\n" {
+		t.Fatal("the input was read")
+	}
+}
+
 // key list prints the labels on file, a folder of the broker's account
 // only, and refuses a folder that is not.
 func TestKeyList(t *testing.T) {

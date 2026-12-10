@@ -31,4 +31,7 @@
   `RESTART_OUTCOME_UNKNOWN`. An immediate launch whose submit is refused
   with `CLOCK_ROLLBACK` after its admission committed can be executed once
   the clock recovers, as a deferred one can, instead of answering
-  `STALE_OPERATION` until a restart.
+  `STALE_OPERATION` until a restart. `ataniq-render key enter` reads the
+  terminal's settings back after turning the echo off and, when the echo is
+  still on, puts the terminal back and refuses with `refused: the terminal's
+  echo is still on after it was turned off`, reading nothing.

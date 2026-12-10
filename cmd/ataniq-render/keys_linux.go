@@ -72,9 +72,12 @@ func validKey(key []byte) bool {
 // keyFrom reads one line from in, the key. When in is a terminal, it prints
 // a prompt to prompt, turns the terminal's echo off for the read and turns it
 // back on after it, whatever ends the read; an interruption (ctx) ends it at
-// once. A file whose terminal settings cannot be read is read only when it is
-// clearly not a terminal (notTerminal); otherwise nothing is read, since the
-// key would be read with the echo on. A line ends at a newline (dropped, with
+// once. The echo counts as off only once the terminal's settings, read back
+// after they were set, say so: a terminal that took the change without
+// applying it is put back as it was and nothing is read. A file whose
+// terminal settings cannot be read is read only when it is clearly not a
+// terminal (notTerminal); otherwise nothing is read, since the key would be
+// read with the echo on. A line ends at a newline (dropped, with
 // a carriage return before it) or at the end of the input; one longer than
 // the longest key is refused, without its bytes.
 func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) ([]byte, error) {
@@ -87,13 +90,14 @@ func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) 
 		if err == nil {
 			quiet := saved
 			quiet.Lflag &^= syscall.ECHO | syscall.ECHOE | syscall.ECHOK | syscall.ECHONL
-			if err := setTermios(fd, &quiet); err != nil {
+			if err := putTermios(fd, &quiet); err != nil {
 				return nil, fmt.Errorf("the terminal's echo could not be turned off: %v; nothing was read", err)
 			}
-			defer func() {
-				setTermios(fd, &saved)
-				fmt.Fprintln(prompt)
-			}()
+			defer putTermios(fd, &saved)
+			if set, err := getTermios(fd); err != nil || set.Lflag&syscall.ECHO != 0 {
+				return nil, errors.New("refused: the terminal's echo is still on after it was turned off; nothing was read")
+			}
+			defer fmt.Fprintln(prompt)
 			fmt.Fprintf(prompt, "the provider key for %s (not shown): ", label)
 		}
 	}
@@ -155,8 +159,12 @@ func readLine(in io.Reader, max int) ([]byte, error) {
 	return buf, nil
 }
 
-// getTermios reads the terminal settings keyFrom judges; a test replaces it.
-var getTermios = termios
+// getTermios reads the terminal settings keyFrom judges, and putTermios
+// sets them; a test replaces either.
+var (
+	getTermios = termios
+	putTermios = setTermios
+)
 
 // notTerminal tells whether fd, whose terminal settings could not be read
 // (err), is clearly not a terminal: the query failed with ENOTTY, the
