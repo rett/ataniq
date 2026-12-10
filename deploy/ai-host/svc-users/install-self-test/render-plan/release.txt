@@ -26,17 +26,34 @@ step base.unit.render-socket /etc/systemd/system/ataniq-render.socket
   | 
   | [Install]
   | WantedBy=sockets.target
+step base.unit.render-operator-socket /etc/systemd/system/ataniq-render-operator.socket
+  file: /etc/systemd/system/ataniq-render-operator.socket root root 0644
+  | [Unit]
+  | Description=Ataniq render broker operator socket
+  | 
+  | [Socket]
+  | ListenStream=/run/ataniq-render-operator/operator.sock
+  | SocketUser=root
+  | SocketGroup=root
+  | SocketMode=0600
+  | FileDescriptorName=ataniq-render-operator
+  | Accept=no
+  | Service=ataniq-render.service
+  | 
+  | [Install]
+  | WantedBy=sockets.target
 step base.unit.render /etc/systemd/system/ataniq-render.service
   file: /etc/systemd/system/ataniq-render.service root root 0644
   | [Unit]
   | Description=Ataniq render broker
-  | Requires=ataniq-render.socket ataniq-render-witness.socket
-  | After=ataniq-render.socket ataniq-render-witness.socket
+  | Requires=ataniq-render.socket ataniq-render-operator.socket ataniq-render-witness.socket
+  | After=ataniq-render.socket ataniq-render-operator.socket ataniq-render-witness.socket
   | 
   | [Service]
   | Type=exec
   | User=ataniq-render
   | Group=ataniq-render
+  | Sockets=ataniq-render.socket ataniq-render-operator.socket
   | ExecStart=/usr/lib/ataniq/ataniq-render serve
   | NoNewPrivileges=yes
   | Restart=no

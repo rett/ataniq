@@ -23,6 +23,7 @@ HOME_GATE /run/ataniq-devlaunch-home # hostlayout HomeGate
 INSTANCE_RUN /run/ataniq-devlaunch-instance # hostlayout InstanceRun
 RENDER_STATE /var/lib/ataniq-devlaunch-render # hostlayout RenderStateDir
 RENDER_RUN /run/ataniq-devlaunch-render # hostlayout RenderSocketDir
+RENDER_OPERATOR_RUN /run/ataniq-devlaunch-render-operator # hostlayout RenderOperatorSocketDir
 RENDER_WITNESS_STATE /var/lib/ataniq-devlaunch-render-witness # hostlayout RenderWitnessStateDir
 RENDER_WITNESS_RUN /run/ataniq-devlaunch-render-witness # hostlayout RenderWitnessSocketDir
 RENDER_SIGNERS /etc/ataniq-devlaunch/render-signers # hostlayout RenderSignersPath
@@ -65,6 +66,7 @@ LAUNCHER_UNIT ataniq-dev-launcher.service # hostlayout LauncherUnit
 LAUNCHER_SOCKET ataniq-dev-launcher.socket # hostlayout LauncherSocket
 RENDER_UNIT ataniq-dev-render.service # hostlayout RenderUnit
 RENDER_SOCKET_UNIT ataniq-dev-render.socket # hostlayout RenderSocketUnit
+RENDER_OPERATOR_SOCKET_UNIT ataniq-dev-render-operator.socket # hostlayout RenderOperatorSocketUnit
 RENDER_WITNESS_UNIT ataniq-dev-render-witness.service # hostlayout RenderWitnessUnit
 RENDER_WITNESS_SOCKET_UNIT ataniq-dev-render-witness.socket # hostlayout RenderWitnessSocketUnit
 

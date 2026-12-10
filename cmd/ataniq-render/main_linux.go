@@ -24,10 +24,12 @@
 //     that sends nothing otherwise (transport.Select);
 //  5. it reads the gate peers file RenderGatePeersPath (gatepeers_linux.go)
 //     and takes the inherited gate socket, render.sock in RenderSocketDir,
-//     in the folder of RenderGateGroup;
+//     in the folder of RenderGateGroup, and, when the system manager passed
+//     one in, root's operator socket, operator.sock in
+//     RenderOperatorSocketDir, checked by its path;
 //  6. it runs the broker's startup (rbstate Restart), which must leave the
-//     broker up, and serves the gate socket and, when one was passed in,
-//     root's operator socket (internal/renderbroker/ipc).
+//     broker up, and serves the gate socket and the operator socket when it
+//     has one (internal/renderbroker/ipc).
 //
 // On SIGTERM or SIGINT it stops accepting, lets the exchanges in flight run
 // on for a grace period, closes their connections after it, waits for every
@@ -74,6 +76,10 @@ var version = "0.0.0-dev"
 // ListenStream= of the broker's socket unit.
 const gateSocketName = "render.sock"
 
+// operatorSocketName is the operator socket's name in
+// RenderOperatorSocketDir, the ListenStream= of the operator socket unit.
+const operatorSocketName = "operator.sock"
+
 // defaultGrace is how long the exchanges in flight at a stop may run on
 // before their connections are closed.
 const defaultGrace = 5 * time.Second
@@ -108,9 +114,9 @@ type host interface {
 	LookupGroup(name string) (gid uint32, err error)
 	// Gate takes the inherited gate socket (ipc.InheritedGate).
 	Gate(socketPath string, gateGID uint32) (net.Listener, error)
-	// Operator takes root's inherited operator socket, or answers nil when
-	// none was passed in.
-	Operator() (net.Listener, error)
+	// Operator takes root's inherited operator socket, bound to socketPath
+	// (ipc.InheritedOperator), or answers nil when none was passed in.
+	Operator(socketPath string) (net.Listener, error)
 	// Unsetenv drops the activation variables once the sockets are taken.
 	Unsetenv(key string) error
 	// LoadPin reads the owner pin, the render-signers file.
@@ -161,15 +167,16 @@ func (realHost) Gate(socketPath string, gateGID uint32) (net.Listener, error) {
 	return ipc.InheritedGate(socketPath, gateGID)
 }
 
-// Operator refuses an operator socket that was passed in: the layout names
-// no path for it yet, and ipc checks the descriptor against its path. With
-// none passed in it answers nil.
-func (realHost) Operator() (net.Listener, error) {
+// Operator takes the operator socket when the activation names one
+// (ipc.OperatorFDName in LISTEN_FDNAMES): ipc checks the descriptor, the
+// socket at socketPath and the folders above it, and any failure refuses
+// the start. With none passed in it answers nil.
+func (realHost) Operator(socketPath string) (net.Listener, error) {
 	names, _ := os.LookupEnv("LISTEN_FDNAMES")
-	if slices.Contains(strings.Split(names, ":"), ipc.OperatorFDName) {
-		return nil, fmt.Errorf("refused: an operator socket (%s) was passed in, but the host layout names no path for it yet", ipc.OperatorFDName)
+	if !slices.Contains(strings.Split(names, ":"), ipc.OperatorFDName) {
+		return nil, nil
 	}
-	return nil, nil
+	return ipc.InheritedOperator(socketPath)
 }
 
 func (realHost) Unsetenv(key string) error                      { return os.Unsetenv(key) }
@@ -330,7 +337,7 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 		return fmt.Errorf("the gate socket: %w", err)
 	}
 	defer gate.Close()
-	operator, err := h.Operator()
+	operator, err := h.Operator(l.RenderOperatorSocketDir + "/" + operatorSocketName)
 	if err != nil {
 		return fmt.Errorf("the operator socket: %w", err)
 	}

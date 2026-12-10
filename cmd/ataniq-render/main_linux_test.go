@@ -54,11 +54,15 @@ type fakeHost struct {
 	pin      hostkey.Pin
 	gateErr  error
 	operator error
+	// operatorDir, when set, is where Operator binds a socket of the test's
+	// own, standing for the one the system manager passes in.
+	operatorDir string
 
 	mu        sync.Mutex
 	gatePath  string
 	gateGID   uint32
 	gateTaken bool
+	opPath    string
 	unset     []string
 }
 
@@ -92,7 +96,15 @@ func (h *fakeHost) Gate(path string, gid uint32) (net.Listener, error) {
 	h.gateTaken = true
 	return l, nil
 }
-func (h *fakeHost) Operator() (net.Listener, error) { return nil, h.operator }
+func (h *fakeHost) Operator(path string) (net.Listener, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.opPath = path
+	if h.operator != nil || h.operatorDir == "" {
+		return nil, h.operator
+	}
+	return ipc.Listen(filepath.Join(h.operatorDir, operatorSocketName), 0o600)
+}
 func (h *fakeHost) Unsetenv(key string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -658,12 +670,11 @@ func TestGatePeersRefuseTheStart(t *testing.T) {
 	}
 }
 
-// A refused gate socket or an operator socket the layout cannot name refuses
-// the start.
+// A refused gate socket or a refused operator socket refuses the start.
 func TestSocketsRefuseTheStart(t *testing.T) {
 	for name, change := range map[string]func(h *fakeHost){
 		"no gate socket":  func(h *fakeHost) { h.gateErr = errors.New("ipc: LISTEN_PID is not set") },
-		"operator socket": func(h *fakeHost) { h.operator = errors.New("refused: an operator socket was passed in") },
+		"operator socket": func(h *fakeHost) { h.operator = errors.New("ipc: /run/x/operator.sock has mode 0660, not 0600") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := layoutIn(t)
@@ -724,5 +735,56 @@ func TestGateSocketMatchesUnit(t *testing.T) {
 	}
 	if !strings.Contains(string(text), "FileDescriptorName="+ipc.GateFDName+"\n") {
 		t.Fatalf("%s does not name the descriptor %s", unit, ipc.GateFDName)
+	}
+}
+
+// The broker asks for the operator socket at operator.sock in the layout's
+// RenderOperatorSocketDir and serves it beside the gate when one is passed
+// in.
+func TestOperatorSocketServed(t *testing.T) {
+	l := layoutIn(t)
+	h := goodHost(t, l)
+	h.operatorDir = shortDir(t, "ro")
+	startWitness(t, l, h)
+	b := start(t, h, l, options{Grace: 100 * time.Millisecond})
+	b.serving(t)
+	h.mu.Lock()
+	asked := h.opPath
+	h.mu.Unlock()
+	if want := l.RenderOperatorSocketDir + "/" + operatorSocketName; asked != want {
+		t.Errorf("the broker asked for the operator socket at %q, want %q", asked, want)
+	}
+	c, err := net.Dial("unix", filepath.Join(h.operatorDir, operatorSocketName))
+	if err != nil {
+		t.Fatalf("the operator socket does not accept: %v", err)
+	}
+	c.Close()
+	if code := b.stop(t); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, b.stderr.String())
+	}
+	if strings.Contains(b.stderr.String(), "the operator socket is absent") {
+		t.Errorf("the broker says the operator socket is absent:\n%s", b.stderr.String())
+	}
+}
+
+// The operator socket's name and folder are the ListenStream= of the
+// operator socket unit that install.sh renders for this build's layout, its
+// descriptor name is ipc's, and its service is the broker's unit.
+func TestOperatorSocketMatchesUnit(t *testing.T) {
+	l := hostlayout.Current()
+	mode := "release"
+	if hostlayout.Mode == "devlaunch" {
+		mode = "dev"
+	}
+	unit := filepath.Join("..", "..", "deploy", "ai-host", "svc-users", "install-self-test", "golden", mode, "etc", "systemd", "system", l.RenderOperatorSocketUnit)
+	text, err := os.ReadFile(unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ListenStream=" + l.RenderOperatorSocketDir + "/" + operatorSocketName, "FileDescriptorName=" + ipc.OperatorFDName,
+		"Service=" + l.RenderUnit, "SocketUser=root", "SocketGroup=root", "SocketMode=0600"} {
+		if !strings.Contains(string(text), want+"\n") {
+			t.Errorf("%s does not hold %q:\n%s", unit, want, text)
+		}
 	}
 }
