@@ -1,0 +1,189 @@
+package rbstate
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+
+	"ataniq/internal/renderbroker/rbrecord"
+)
+
+// The three-step write of formats.md section 1. A change to an envelope runs
+// as:
+//  1. the witness records a prepared summary of the new store entry, keeping
+//     the summary before it as previous, and raises the clock floor;
+//  2. the store commits;
+//  3. the witness marks the summary committed.
+//
+// The broker takes no external action until step 3, and each step is a
+// crash boundary (Boundary.Checkpoint). All fallible preparation happens
+// before either domain changes: both domains are encoded first. Writes to
+// one envelope are serialized; the documents themselves are read, changed
+// and written under one lock.
+
+// Crash boundaries a write passes, named as the vector harness names them.
+const (
+	AfterPrepare = "after-prepare"
+	AfterStore   = "after-store"
+)
+
+var (
+	// ErrClockRollback refuses a write behind the clock floor: every path
+	// that writes first refuses a clock behind the floor.
+	ErrClockRollback = errors.New(string(rbrecord.ClockRollback))
+	// ErrPolicyStale refuses a write that would carry a disagreeing policy
+	// into the witness.
+	ErrPolicyStale = errors.New(string(rbrecord.StoreStale))
+)
+
+// A Change edits private copies of both domains. It runs on the domains as
+// they are when the write starts and must not write anything itself.
+type Change func(s *StoreDoc, w *WitnessDoc) error
+
+// serial hands out one lock per envelope id.
+type serial struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+// lock serializes operations on one envelope; it returns the unlock.
+func (x *serial) lock(id string) func() {
+	x.mu.Lock()
+	if x.locks == nil {
+		x.locks = map[string]*sync.Mutex{}
+	}
+	l := x.locks[id]
+	if l == nil {
+		l = &sync.Mutex{}
+		x.locks[id] = l
+	}
+	x.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+// CommitEnvelope applies change and writes envelope id in three steps at
+// time now. The caller holds the envelope's lock (Broker.Serialize). The
+// write is refused, with nothing written, when now is behind the clock
+// floor or the change leaves the envelope without a store entry.
+func (b *Broker) CommitEnvelope(id, now string, change Change) error {
+	b.domains.Lock()
+	defer b.domains.Unlock()
+	v, err := b.load()
+	if err != nil {
+		return err
+	}
+	s, w := v.Store, v.Witness
+	if Behind(w, now) {
+		return ErrClockRollback
+	}
+	if err := change(s, w); err != nil {
+		return err
+	}
+	entry := s.Envelopes[id]
+	summary, err := Summarize(id, entry)
+	if err != nil {
+		return fmt.Errorf("envelope %s: %w", id, err)
+	}
+	if err := raiseFloor(s, w, now); err != nil {
+		return err
+	}
+	we := w.Envelopes[id]
+	if we == nil {
+		we = &WitnessEntry{}
+		w.Envelopes[id] = we
+	}
+	entry.Quarantined, entry.Retired = copiesOf(we)
+	if we.Current != nil {
+		previous := *we.Current
+		we.Previous = &previous
+	}
+	we.Current = &summary
+	prepared, err := w.Encode()
+	if err != nil {
+		return err
+	}
+	store, err := s.Encode()
+	if err != nil {
+		return err
+	}
+	we.Current.Committed = true
+	committed, err := w.Encode()
+	if err != nil {
+		return err
+	}
+	if err := b.deps.Witness.SaveWitness(prepared); err != nil {
+		return err
+	}
+	b.checkpoint(AfterPrepare)
+	if err := b.deps.Store.SaveStore(store); err != nil {
+		return err
+	}
+	b.checkpoint(AfterStore)
+	return b.deps.Witness.SaveWitness(committed)
+}
+
+// CommitGlobal applies a change that names no envelope (a qualification, an
+// operator change, a job lookup's audit entry) at time now: the witness
+// first, the store after it. The witnessed policy follows the store only
+// when the policy agreed before the change; while it disagrees, a change may
+// step the store toward the witness but never changes the witnessed policy,
+// and a change that touches the policy is refused unless it restores
+// agreement.
+func (b *Broker) CommitGlobal(now string, change Change) error {
+	b.domains.Lock()
+	defer b.domains.Unlock()
+	v, err := b.load()
+	if err != nil {
+		return err
+	}
+	s, w := v.Store, v.Witness
+	if Behind(w, now) {
+		return ErrClockRollback
+	}
+	agreed := PolicyAgrees(s, w)
+	before, err := PolicyOf(s)
+	if err != nil {
+		return err
+	}
+	if err := change(s, w); err != nil {
+		return err
+	}
+	after, err := PolicyOf(s)
+	if err != nil {
+		return err
+	}
+	switch {
+	case agreed:
+		w.Policy = after
+	case !PolicyAgrees(s, w) && !samePolicy(before, after):
+		return ErrPolicyStale
+	}
+	if err := raiseFloor(s, w, now); err != nil {
+		return err
+	}
+	witness, err := w.Encode()
+	if err != nil {
+		return err
+	}
+	store, err := s.Encode()
+	if err != nil {
+		return err
+	}
+	if err := b.deps.Witness.SaveWitness(witness); err != nil {
+		return err
+	}
+	return b.deps.Store.SaveStore(store)
+}
+
+func samePolicy(a, b Policy) bool {
+	x, err1 := canonical(a)
+	y, err2 := canonical(b)
+	return err1 == nil && err2 == nil && string(x) == string(y)
+}
+
+func (b *Broker) checkpoint(point string) {
+	if b.deps.Boundary != nil {
+		b.deps.Boundary.Checkpoint(point)
+	}
+}
