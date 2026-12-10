@@ -9,9 +9,14 @@
   that cannot be read is named by its position (`argument 2`), never by the
   value given, which may be a pasted signed URL, and a reply is read by the
   exchange's one time limit. The operator commands print only the answer
-  kinds and codes the specification and the server name, and withhold every
-  other value the broker answers that the credential store would accept as
-  a key: envelope ids, attempt ids and key labels, and a vendor or plan tier
-  without a space, now print as `[withheld]`. The service-account kit's base
+  kinds and codes the specification and the server name, and each other value
+  by its own form: an envelope id, an attempt id and a key label print when
+  they match the identifier grammar exactly (`[a-z0-9][a-z0-9-]{0,63}`) and
+  as `[withheld]` otherwise (a key-shaped value, mixed case, with an
+  underscore or over 64 bytes, never prints in one), and a vendor or plan tier
+  prints when it is of that grammar or plain bounded text that the credential
+  store would not accept as a key. `register` and `lookup` print the envelope
+  and the attempt of the operator's own record in preference to the
+  broker's. The service-account kit's base
   phase next steps name `key enter LABEL` of the installed render executable
   as the way a provider key enters, in place of saying no command sends one.

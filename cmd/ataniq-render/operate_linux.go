@@ -25,15 +25,21 @@ import (
 // wrong use. Local failures go to standard error.
 //
 // What they print is only the fields named here, each checked against its
-// form first: a kind and a code are ones the specification or the server
-// names (client.ShownKind, client.ShownCode), a state one of its values, and
-// any other value the broker answers (an identifier, a vendor, a plan tier)
-// is shown only when the credential store would not accept it as a key and
-// it holds no address and nothing shaped like a credential (shown). No
-// command prints a record, a URL or a key: the broker answers none of the
-// three by the specification, and the commands do not trust that alone. The
-// one other provider value is the plain job id, which only lookup prints (the
-// owner's decision), through client.ShownJobID.
+// own form first: a kind and a code are ones the specification or the server
+// names (client.ShownKind, client.ShownCode), a state one of its values, an
+// identifier (an envelope id, an attempt id, a key label) matches the
+// identifier grammar of the specification exactly (identifier), and free text
+// (a vendor, a plan tier) is shown when it is of that grammar too or, the
+// specification giving it none, when it is plain bounded text that the
+// credential store would not accept as a key and that holds no address and
+// nothing shaped like a credential (shown). A key a faulty broker placed in a
+// field is never of these forms. No command prints a record, a URL or a key:
+// the broker answers none of the three by the specification, and the
+// commands do not trust that alone. The one other provider value is the plain
+// job id, which only lookup prints (the owner's decision), through
+// client.ShownJobID. Where the operator supplied a value in the record it
+// sent (the envelope of a registration, the attempt of a lookup), the command
+// prints that value in preference to the broker's.
 
 // operatorCommands are the first words of the commands entry hands to
 // operate; every other word goes to run.
@@ -129,7 +135,11 @@ func operate(ctx context.Context, args []string, s streams, h host, l hostlayout
 		return 1
 	}
 	a, err := c.SendRecord(ctx, kind, record)
-	return report(s.stdout, a, err, logf)
+	own := ""
+	if kind == ipc.KindRegister {
+		own = ownIdentifier(record, "id")
+	}
+	return report(s.stdout, a, err, own, logf)
 }
 
 // readArgument reads the record file named by the command's argument at
@@ -144,24 +154,39 @@ func readArgument(path string, n int) ([]byte, error) {
 	return record, nil
 }
 
+// ownIdentifier is the member name of the record the operator sent, when the
+// record holds it as an identifier, and "" otherwise (a record that does not
+// parse is the broker's to refuse).
+func ownIdentifier(record []byte, name string) string {
+	obj, err := rbjson.Parse(record)
+	if err != nil {
+		return ""
+	}
+	if id, ok := memberString(obj, name); ok && rbjson.ValidIdentifier(id) {
+		return id
+	}
+	return ""
+}
+
 // report prints an answer that did what was asked and answers 0, or prints
 // the refusal and answers 1: the code of a refusal plainly, and what the
-// broker answered of an answer of another kind.
-func report(w io.Writer, a rbstate.Answer, err error, logf func(string, ...any)) int {
+// broker answered of an answer of another kind. own is the envelope the
+// operator's record named, or "".
+func report(w io.Writer, a rbstate.Answer, err error, own string, logf func(string, ...any)) int {
 	var r *client.Refusal
 	switch {
 	case errors.As(err, &r) && (r.IPC || r.Kind == "error"):
 		fmt.Fprintln(w, r.Error())
 		return 1
 	case errors.As(err, &r):
-		printAnswer(w, r.Answer)
+		printAnswer(w, r.Answer, own)
 		fmt.Fprintln(w, "not done: the broker "+r.Error())
 		return 1
 	case err != nil:
 		logf("%v", err)
 		return 1
 	}
-	printAnswer(w, a)
+	printAnswer(w, a, own)
 	return 0
 }
 
@@ -170,9 +195,10 @@ func report(w io.Writer, a rbstate.Answer, err error, logf func(string, ...any))
 const withheld = "[withheld]"
 
 // printAnswer prints an answer's kind and code, the envelope state, the
-// registration an acknowledgement names, the sequences returned and a line
-// for each receipt. It never prints a record.
-func printAnswer(w io.Writer, a rbstate.Answer) {
+// registration an acknowledgement names (of the envelope own, when the
+// operator's record named one), the sequences returned and a line for each
+// receipt. It never prints a record.
+func printAnswer(w io.Writer, a rbstate.Answer, own string) {
 	fmt.Fprintln(w, "answer: "+orWithheld(client.ShownKind(a.Kind)))
 	if a.Code != nil {
 		fmt.Fprintln(w, "code: "+orWithheld(client.ShownCode(string(*a.Code))))
@@ -181,7 +207,7 @@ func printAnswer(w io.Writer, a rbstate.Answer) {
 		fmt.Fprintln(w, "envelope state: "+oneOf(*a.EnvelopeState, envelopeStates))
 	}
 	if a.Ack != nil {
-		fmt.Fprintln(w, "registration: "+registration(a.Ack))
+		fmt.Fprintln(w, "registration: "+registration(a.Ack, own))
 	}
 	if len(a.Returned) > 0 && len(a.Receipts) == 0 {
 		seqs := make([]string, 0, len(a.Returned))
@@ -218,14 +244,13 @@ func oneOf(s string, values []string) string {
 	return withheld
 }
 
-// identifier is s when it is an identifier of section 2.5 that shown
-// passes. Every identifier is 1 to 64 visible ASCII characters, which the
-// credential store would accept as a key, so shown withholds each one: an
-// envelope id, an attempt id and a key label the broker answers print as
-// [withheld].
+// identifier is s when it matches the identifier grammar of section 2.5 of
+// the specification exactly ([a-z0-9][a-z0-9-]{0,63}), and [withheld]
+// otherwise: a key of another shape (mixed case, an underscore, a mark, or
+// longer than 64 bytes) is never one.
 func identifier(s string) string {
 	if rbjson.ValidIdentifier(s) {
-		return shown(s)
+		return s
 	}
 	return withheld
 }
@@ -242,18 +267,23 @@ var (
 	datePattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 )
 
-// shown is s when it is safe to show and [withheld] otherwise: never a value
-// the credential store would accept as a key (validKey: 1 to 4096 visible
-// ASCII characters, so a value without a space); 1 to 64 letters, digits,
-// spaces and the marks . , ( ) + - _, starting with a letter or a digit; no
-// host name (a dot between a letter or digit and a letter); and nothing
-// shaped like a credential: six digits or more in all, a run of twenty
-// letters and digits or more, or a run of twelve or more that mixes letters
-// and digits. A URL always fails the second rule (it holds a colon or a
-// slash). The rules are a guard beside the broker's own, which answers no URL
-// and no credential: they withhold every value that could be a key on file,
-// and so most values that are not.
+// shown is the free text s (a vendor, a plan tier: the specification gives
+// them no grammar) when it is safe to show and [withheld] otherwise. A value
+// of the identifier grammar is shown, as an identifier is. Any other value is
+// shown only when it is plain, bounded text: not one the credential store
+// would accept as a key (validKey: 1 to 4096 visible ASCII characters, so a
+// value without a space, "Vendor.io" and "Pro_2" among them); 1 to 64
+// letters, digits, spaces and the marks . , ( ) + - _, starting with a
+// letter or a digit; no host name (a dot between a letter or digit and a
+// letter); and nothing shaped like a credential: six digits or more in all, a
+// run of twenty letters and digits or more, or a run of twelve or more that
+// mixes letters and digits. A URL always fails the second rule (it holds a
+// colon or a slash). The rules are a guard beside the broker's own, which
+// answers no URL and no credential.
 func shown(s string) string {
+	if rbjson.ValidIdentifier(s) {
+		return s
+	}
 	if validKey([]byte(s)) || !freeText.MatchString(s) || strings.HasSuffix(s, " ") || domainLike.MatchString(s) {
 		return withheld
 	}
@@ -301,13 +331,17 @@ func memberInt(obj map[string]any, names ...string) string {
 }
 
 // registration is the line of a registration acknowledgement: the envelope
-// id and the ledger head's sequence.
-func registration(ack []byte) string {
+// id (the operator's own when its record named one, else the broker's) and
+// the ledger head's sequence.
+func registration(ack []byte, own string) string {
 	obj, err := rbjson.Parse(ack)
 	if err != nil {
 		return withheld
 	}
-	id, _ := memberString(obj, "envelope", "id")
+	id := own
+	if id == "" {
+		id, _ = memberString(obj, "envelope", "id")
+	}
 	head := "none"
 	if member(obj, "head") != nil {
 		head = "sequence " + memberInt(obj, "head", "sequence")
@@ -342,9 +376,10 @@ func receiptLine(raw []byte) string {
 	return "receipt " + memberInt(obj, "sequence") + ": " + strings.Join(parts, ", ")
 }
 
-// lookup sends a job lookup record and prints the plain provider job id, the
-// vendor, the key label, the owner-declared terms without their URL and the
-// audit sequence. A job id that is not plain (client.ShownJobID) is withheld;
+// lookup sends a job lookup record and prints the attempt (the one the
+// operator's record named), the plain provider job id, the vendor, the key
+// label, the owner-declared terms without their URL and the audit sequence.
+// A job id that is not plain (client.ShownJobID) is withheld;
 // the job reference, the envelope digest and every other field are never
 // printed.
 func lookup(ctx context.Context, path string, w io.Writer, c *client.Client, logf func(string, ...any)) int {
@@ -357,15 +392,15 @@ func lookup(ctx context.Context, path string, w io.Writer, c *client.Client, log
 	var r *client.Refusal
 	if err != nil && !errors.As(err, &r) {
 		if a.Kind != "" {
-			printAnswer(w, a)
+			printAnswer(w, a, "")
 		}
 		logf("%v", err)
 		return 1
 	}
 	if err != nil {
-		return report(w, a, err, logf)
+		return report(w, a, err, "", logf)
 	}
-	printAnswer(w, a)
+	printAnswer(w, a, "")
 	jobID := "none recorded"
 	if j.Recorded {
 		jobID = withheld
@@ -373,7 +408,11 @@ func lookup(ctx context.Context, path string, w io.Writer, c *client.Client, log
 			jobID = orWithheld(client.ShownJobID(*j.JobID))
 		}
 	}
-	fmt.Fprintln(w, "attempt: "+identifier(j.AttemptID))
+	attempt := j.AttemptID
+	if own := ownIdentifier(record, "attempt_id"); own != "" {
+		attempt = own
+	}
+	fmt.Fprintln(w, "attempt: "+identifier(attempt))
 	fmt.Fprintln(w, "job id: "+jobID)
 	fmt.Fprintln(w, "vendor: "+shown(j.Vendor))
 	fmt.Fprintln(w, "key label: "+identifier(j.KeyLabel))
