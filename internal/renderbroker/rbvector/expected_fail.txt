@@ -90,7 +90,6 @@
 66m-stranded-after-prepare-crash
 66n-retired-store-lost
 67-clock-floor-restore
-68b-store-only-quarantine
 69b-policy-exit-qualification
 69c-policy-exit-successor
 69d-policy-exit-recovery
