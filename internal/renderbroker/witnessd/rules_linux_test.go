@@ -33,6 +33,9 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 		with("renv-b", &rbstate.WitnessEntry{Current: summary(0, false)}).
 		// renv-q is quarantined with spend.
 		with("renv-q", &rbstate.WitnessEntry{Current: counted(summary(1, true), 1, 0, 5), Quarantine: ptr("STORE_STALE")}).
+		// renv-v is quarantined, and the owner record of pendingOf already
+		// has a witnessed plan on it.
+		with("renv-v", &rbstate.WitnessEntry{Current: planned(summary(1, true)), Quarantine: ptr("STORE_STALE")}).
 		// renv-r is retired by renv-s, which is live: it has a receipt.
 		with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-s")}).
 		with("renv-s", &rbstate.WitnessEntry{Current: summary(1, true)}).
@@ -40,6 +43,14 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 		with("renv-p", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-z")}).
 		with("renv-z", &rbstate.WitnessEntry{Current: summary(0, true)})
 	base.last = "2026-12-09T10:00:00Z"
+
+	// released is renv-q's genuine final summary for pendingOf's release:
+	// its OWNER_RELEASED receipt appended and its plan recorded.
+	released := planned(counted(summary(2, false), 1, 0, 5))
+	quarantinedQ := func(final *rbstate.Summary) *rbstate.WitnessEntry {
+		return &rbstate.WitnessEntry{Current: counted(summary(1, true), 1, 0, 5), Quarantine: ptr("STORE_STALE"),
+			PendingRelease: pendingOf(t, final)}
+	}
 
 	// prepared is a genuine next summary of renv-a: one more receipt, one
 	// more call settled.
@@ -115,6 +126,17 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 		{"a release whose final summary resets the counters",
 			[]step{prepare(base.with("renv-q", &rbstate.WitnessEntry{Current: counted(summary(1, true), 1, 0, 5),
 				Quarantine: ptr("STORE_STALE"), PendingRelease: pendingOf(t, summary(2, false))}))}, ErrHistory},
+		{"a release whose final summary has no new receipt",
+			[]step{prepare(base.with("renv-q", quarantinedQ(planned(counted(summary(1, false), 1, 0, 5)))))}, ErrHistory},
+		{"a release whose final summary records no plan",
+			[]step{prepare(base.with("renv-q", quarantinedQ(counted(summary(2, false), 1, 0, 5))))}, ErrHistory},
+		{"a release whose final summary records another plan",
+			[]step{prepare(base.with("renv-q", quarantinedQ(changed(released, func(s *rbstate.Summary) {
+				s.Plans[hash("owner record")] = hash("other plan")
+			}))))}, ErrHistory},
+		{"a release under an owner record the witness has planned",
+			[]step{prepare(base.with("renv-v", &rbstate.WitnessEntry{Current: planned(summary(1, true)),
+				Quarantine: ptr("STORE_STALE"), PendingRelease: pendingOf(t, planned(summary(2, false)))}))}, ErrHistory},
 		{"a quarantine lifted with a committed summary that is no release's",
 			[]step{prepare(base.with("renv-q", entry(counted(summary(2, true), 1, 0, 5), counted(summary(1, true), 1, 0, 5))))}, ErrHistory},
 		{"a live successor replaced",
@@ -174,6 +196,14 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 		}
 		flipped := changed(prepared, func(s *rbstate.Summary) { s.Committed = true })
 		if _, err := w.Commit(3, base.with("renv-a", entry(flipped, committed)).wire(t)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// And a release's phase 1 on renv-q, its final summary planned.
+	t.Run("genuine release", func(t *testing.T) {
+		_, w := seeded(t, base)
+		if _, err := w.Prepare(2, base.with("renv-q", quarantinedQ(released)).wire(t)); err != nil {
 			t.Fatal(err)
 		}
 	})

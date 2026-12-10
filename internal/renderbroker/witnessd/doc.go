@@ -81,8 +81,11 @@
 //     the pending release;
 //   - a pending release recorded on an envelope the witness does not
 //     quarantine, with other summaries than the witnessed ones, or with a
-//     final summary that does not follow the current one; a pending release
-//     replaced by another;
+//     final summary that does not follow the current one, has no new
+//     receipt (a release appends its OWNER_RELEASED) or does not record the
+//     release's plan under its owner record, or under an owner record a
+//     witnessed summary has planned already; a pending release replaced by
+//     another;
 //   - a retirement lifted; a new one that names an envelope the witness
 //     already holds or one the change does not witness with a committed
 //     summary; a retirement moved, except when the successor it named is

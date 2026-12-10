@@ -142,8 +142,10 @@ func checkChange(cur, next *rbstate.WitnessDoc) error {
 //     the startup's (startup.go quarantine);
 //   - a pending release is recorded only on a quarantined envelope with its
 //     summaries unchanged and a final summary that holds as a successor of
-//     the current one (the release's phase 1); it is then cleared,
-//     completed or dropped (resolvePending), and never replaced;
+//     the current one, has a new receipt (its OWNER_RELEASED) and records
+//     the release's plan under its owner record, which no witnessed summary
+//     has planned (the release's phase 1, releasePlanned); it is then
+//     cleared, completed or dropped (resolvePending), and never replaced;
 //   - a retirement is kept (checkRetirement).
 func checkEntry(cur, next *rbstate.WitnessDoc, id string, cwe, nwe *rbstate.WitnessEntry) error {
 	refuse := func(format string, a ...any) error {
@@ -225,6 +227,9 @@ func checkEntry(cur, next *rbstate.WitnessDoc, id string, cwe, nwe *rbstate.Witn
 			return refuse("the pending release's final summary: %v", err)
 		}
 		if err := successor(last, &final.Summary); err != nil {
+			return refuse("the pending release's final summary: %v", err)
+		}
+		if err := releasePlanned(cwe.Current, last, nwe.PendingRelease, &final.Summary); err != nil {
 			return refuse("the pending release's final summary: %v", err)
 		}
 	case cwe.PendingRelease != nil && nwe.PendingRelease != nil && !sameJSON(cwe.PendingRelease, nwe.PendingRelease):
@@ -409,6 +414,31 @@ func headName(s *rbstate.Summary) string {
 		return "no receipt"
 	}
 	return fmt.Sprintf("receipt %d", s.Head.Sequence)
+}
+
+// releasePlanned tells why final, the final summary of the pending release
+// pr recorded over the current summary current and the last committed one
+// last, is not one rbstate's release plans, nil when it is: the release
+// appends its OWNER_RELEASED receipt, so the head rises past both, and it
+// records Plans[owner_record] = plan_digest, under an owner record neither
+// summary has planned (a record whose plan is witnessed replays and writes
+// nothing).
+func releasePlanned(current, last *rbstate.Summary, pr *rbstate.PendingRelease, final *rbstate.Summary) error {
+	for _, base := range []*rbstate.Summary{current, last} {
+		if base == nil {
+			continue
+		}
+		if final.Head == nil || (base.Head != nil && final.Head.Sequence <= base.Head.Sequence) {
+			return errors.New("it has no new receipt: a release appends its OWNER_RELEASED receipt")
+		}
+		if _, ok := base.Plans[pr.OwnerRecord]; ok {
+			return fmt.Errorf("the owner record %s already has a witnessed plan", pr.OwnerRecord)
+		}
+	}
+	if plan, ok := final.Plans[pr.OwnerRecord]; !ok || plan != pr.PlanDigest {
+		return fmt.Errorf("it does not record the plan %s under the owner record %s", pr.PlanDigest, pr.OwnerRecord)
+	}
+	return nil
 }
 
 // pendingFinal reads the final state a pending release commits to.

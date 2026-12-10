@@ -111,7 +111,7 @@ func TestWitnessRefusesHistory(t *testing.T) {
 	// Each change rbstate makes, in the order its writes make them.
 	t.Run("allowed", func(t *testing.T) {
 		_, w := seeded(t, base)
-		final := summary(6, false)
+		final := planned(summary(6, false))
 		steps := []struct {
 			name string
 			kind string
@@ -139,16 +139,16 @@ func TestWitnessRefusesHistory(t *testing.T) {
 					PendingRelease: pendingOf(t, final)}).
 					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")})},
 			{"and its final summary, clearing the quarantine", MarkPrepare,
-				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(6, true), Previous: summary(5, true)}).
+				base.with("renv-a", &rbstate.WitnessEntry{Current: planned(summary(6, true)), Previous: summary(5, true)}).
 					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")})},
 			{"a successor that replaces a stranded one retires both", MarkPrepare,
-				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(6, true), Previous: summary(5, true)}).
+				base.with("renv-a", &rbstate.WitnessEntry{Current: planned(summary(6, true)), Previous: summary(5, true)}).
 					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")}).
 					with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-u")}).
 					with("renv-s", &rbstate.WitnessEntry{Current: summary(0, true), Retired: ptr("renv-u")}).
 					with("renv-u", &rbstate.WitnessEntry{Current: summary(0, true)})},
 			{"a registration prepares a new envelope", MarkPrepare,
-				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(6, true), Previous: summary(5, true)}).
+				base.with("renv-a", &rbstate.WitnessEntry{Current: planned(summary(6, true)), Previous: summary(5, true)}).
 					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")}).
 					with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-u")}).
 					with("renv-s", &rbstate.WitnessEntry{Current: summary(0, true), Retired: ptr("renv-u")}).
