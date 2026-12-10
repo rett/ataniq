@@ -121,6 +121,21 @@ func keyFromFD(ctx context.Context, source int, prompt io.Writer, label string) 
 		return nil, fmt.Errorf("refused: standard input may be a terminal whose echo cannot be turned off (%v); nothing was read", err)
 	}
 	if err == nil {
+		// Closing this private description drops the lock after restoreEcho.
+		if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			if errors.Is(err, syscall.EWOULDBLOCK) {
+				return nil, errors.New("refused: terminal is locked by another reader")
+			}
+			return nil, fmt.Errorf("refused: could not lock terminal: %w", err)
+		}
+		// Only the settings observed under the lock are ours to restore.
+		saved, err = getTermios(fd)
+		if err != nil {
+			return nil, fmt.Errorf("refused: could not read terminal settings: %w", err)
+		}
+		if saved.Lflag&syscall.ECHO == 0 {
+			return nil, errors.New("refused: terminal echo is already off")
+		}
 		quiet := saved
 		quiet.Lflag &^= echoBits
 		if err := putTermios(fd, &quiet); err != nil {

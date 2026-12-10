@@ -355,6 +355,8 @@ non-blocking description through `/proc/self/fd` and leaves the caller's
 file flags intact. A descriptor that cannot be reopened this way, including
 a socket, is refused before reading. Restart the broker after the first key enters.
 
+Key entry locks the terminal through echo restoration. It refuses a terminal
+already locked by another reader or with character echo already off.
 Before prompting or reading, key entry verifies that character echo and
 newline echo are both off. When restoring echo, it retries an interrupted settings query. If
 the terminal settings remain unreadable, it uses the settings saved at entry.
