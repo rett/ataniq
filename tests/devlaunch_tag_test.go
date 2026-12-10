@@ -934,9 +934,11 @@ func devLaunchCheckMark(fsys fs.FS, mark string) []string {
 	return problems
 }
 
-// devLaunchCommands are the commands built with the tag (design section 1.1,
-// make devlaunch-build builds all five, the witness's included): check (9)
-// reads each folder.
+// devLaunchCommands are the commands built with the tag that have dev code
+// (design section 1.1, make devlaunch-build builds all five, the witness's
+// included): check (9) reads each folder. make devlaunch-build also builds the
+// render broker and the render witness (devLaunchBuildCommands), whose code is
+// untagged and has no dev start: they are not on this list.
 var devLaunchCommands = []string{"cmd/ataniqd", "cmd/ataniq-holder", "cmd/ataniq-home", "cmd/ataniq-launcher", "cmd/ataniq-witness"}
 
 // devLaunchPendingEntry is a command whose dev build does not pass check (9)
@@ -1724,6 +1726,8 @@ var devLaunchBuildRecipe = []string{
 	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-launcher-devlaunch ./cmd/ataniq-launcher",
 	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-home-devlaunch ./cmd/ataniq-home",
 	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-witness-devlaunch ./cmd/ataniq-witness",
+	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-render-devlaunch ./cmd/ataniq-render",
+	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-render-witness-devlaunch ./cmd/ataniq-render-witness",
 }
 
 // devLaunchTestRecipe is the recipe of make test-devlaunch. Its grep is the
@@ -1738,8 +1742,11 @@ var devLaunchTestRecipe = []string{
 }
 
 // devLaunchBuildCommands are the commands the build target builds, in recipe
-// order, each into build/devlaunch/ with the suffix -devlaunch.
-var devLaunchBuildCommands = []string{"./cmd/ataniqd", "./cmd/ataniq-holder", "./cmd/ataniq-launcher", "./cmd/ataniq-home", "./cmd/ataniq-witness"}
+// order, each into build/devlaunch/ with the suffix -devlaunch: the five of
+// devLaunchCommands, then the render broker and the render witness (hostlayout
+// dev RenderExe and RenderWitnessExe).
+var devLaunchBuildCommands = []string{"./cmd/ataniqd", "./cmd/ataniq-holder", "./cmd/ataniq-launcher", "./cmd/ataniq-home", "./cmd/ataniq-witness",
+	"./cmd/ataniq-render", "./cmd/ataniq-render-witness"}
 
 var devLaunchGoBuild = regexp.MustCompile(`(go-tool\.sh|(^|[^A-Za-z0-9_-])go)\s+build\b`)
 
@@ -1950,8 +1957,8 @@ func devLaunchBuildDirProblems(lines []string) []string {
 
 // devLaunchBuildNameProblems reads the same lines and holds each build to its
 // command and its output name: the output base is the command's name and the
-// suffix -devlaunch, and each of the five commands (the witness's among them)
-// is built once.
+// suffix -devlaunch, and each of the seven commands (the witness's and the two
+// render commands among them) is built once.
 func devLaunchBuildNameProblems(lines []string) []string {
 	var problems []string
 	built := map[string]int{}
@@ -2663,6 +2670,10 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 			{"name_of_another_command", devLaunchWith(devLaunchBuildRecipe, 1, build+"build/devlaunch/ataniq-home-devlaunch ./cmd/ataniqd"), "the output of ./cmd/ataniqd is ataniqd-devlaunch"},
 			{"suffix_twice", devLaunchWith(devLaunchBuildRecipe, 1, build+"build/devlaunch/ataniqd-devlaunch-devlaunch ./cmd/ataniqd"), "the output of ./cmd/ataniqd is ataniqd-devlaunch"},
 			{"command_missing", devLaunchWith(devLaunchBuildRecipe, 4), "./cmd/ataniq-home is built 0 times"},
+			{"render_missing", devLaunchWith(devLaunchBuildRecipe, 6), "./cmd/ataniq-render is built 0 times"},
+			{"render_witness_missing", devLaunchWith(devLaunchBuildRecipe, 7), "./cmd/ataniq-render-witness is built 0 times"},
+			{"render_release_name", devLaunchWith(devLaunchBuildRecipe, 6, build+"build/devlaunch/ataniq-render ./cmd/ataniq-render"), "a release name without the suffix -devlaunch"},
+			{"render_witness_twice", append(slices.Clone(devLaunchBuildRecipe), build+"build/devlaunch/ataniq-render-witness-devlaunch ./cmd/ataniq-render-witness"), "./cmd/ataniq-render-witness is built 2 times"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				devLaunchExpectOne(t, devLaunchBuildNameProblems(tc.recipe), tc.want)
@@ -2675,7 +2686,8 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 		row := instructionRow(t, "make devlaunch-build")
 		requirePhrases(t, row, "Sole build with the dev tag", "`build/devlaunch/`", "No release, CI job or other target uses or depends on it",
 			"The deploy kit installs the dev witness with the others. The witness has no unit and is never started",
-			"Its keys, slot and certificate are the owner's", "daemon, holder, launcher, home and witness", "`./tests/ -run 'DevLaunchTag\\|DevLaunchBuild'`")
+			"Its keys, slot and certificate are the owner's", "daemon, holder, launcher, home, witness, render broker and render witness",
+			"The dev render units are installed by the dev install kit and never started by it", "`./tests/ -run 'DevLaunchTag\\|DevLaunchBuild'`")
 		rules := agentInstructions(t)
 		requirePhrases(t, rules, "An agent never runs a file of `build/devlaunch/`",
 			"The `ataniq_devlaunch` tag is for the scratch machine only", "Never pair it with the canary or owner channel tag",

@@ -26,8 +26,8 @@
 #  3. asks the helper on HOST for its check (no production marker, the dev
 #     folders the owner made) and its own hash, which must be step 2's;
 #  4. builds REV (default HEAD) in a temporary tree from git archive: the
-#     five dev executables, the dev witness among them (make devlaunch-build),
-#     the desk and the probe
+#     seven dev executables, the dev witness, the render broker and the render
+#     witness among them (make devlaunch-build), the desk and the probe
 #     (make desk-build qualification-leadsandbox-build), the untagged hook and
 #     the release ataniq-seat (DEPLOY.md's static recipe: CGO_ENABLED=0,
 #     -trimpath, no tag);
@@ -37,18 +37,18 @@
 #     headers, and not by searching its bytes: it must be the seat's command
 #     (K_SEAT_PATH), built for K_SEAT_PLATFORM, -buildmode=exe, CGO_ENABLED=0,
 #     -trimpath and no tag;
-#  6. copies the nine executables and the manifest into the lead's stage
+#  6. copies the eleven executables and the manifest into the lead's stage
 #     folder on HOST;
 #  7. runs the helper's install, which installs them into the dev executable
 #     folder, rewrites the launcher's digests and only the builds member of
 #     the dev waiver (raising its activation_epoch by one), restarts the dev
-#     service units that were already running (the dev seat's too; the dev
-#     witness has no unit and starts nothing), and looks
-#     for the launcher's start line; deploy.sh judges its reply (the smoke
-#     check). The seat is pinned in the launcher's digests with the others
-#     and is not in the waiver's builds;
+#     service units that were already running (the dev seat's and the two
+#     render services' too; the dev witness has no unit and starts nothing),
+#     and looks for the launcher's start line; deploy.sh judges its reply (the
+#     smoke check). The seat is pinned in the launcher's digests with the
+#     others and is not in the waiver's builds; the render pair is in both;
 #  8. empties the stage, best effort;
-#  9. prints the commit, HOST, the nine hashes and what is now pinned.
+#  9. prints the commit, HOST, the eleven hashes and what is now pinned.
 # The kit configures nothing of the seat (no unit file, account, origin, gate
 # entry, pin, decision-guard folder or TLS front) and refuses a legacy daemon while
 # the gate holds keys.log or keys.enrolled. Every start still needs the seat decision.
@@ -80,10 +80,14 @@ L_PROBE_EXE=ataniq-probe # hostlayout dev ProbeExe
 L_HOOK_EXE=ataniq-hook # hostlayout dev HookExe
 L_DESK_EXE=ataniq-desk # hostlayout dev DeskExe
 L_WITNESS_EXE=ataniq-witness-devlaunch # hostlayout dev WitnessExe
+L_RENDER_EXE=ataniq-render-devlaunch # hostlayout dev RenderExe
+L_RENDER_WITNESS_EXE=ataniq-render-witness-devlaunch # hostlayout dev RenderWitnessExe
 L_DAEMON_UNIT=ataniq-dev-daemon.service # hostlayout dev DaemonUnit
 K_DAEMON_STATE=/var/lib/ataniq-devlaunch-daemon # kit
 L_HOME_UNIT=ataniq-dev-home.service # hostlayout dev HomeUnit
 L_LAUNCHER_UNIT=ataniq-dev-launcher.service # hostlayout dev LauncherUnit
+L_RENDER_UNIT=ataniq-dev-render.service # hostlayout dev RenderUnit
+L_RENDER_WITNESS_UNIT=ataniq-dev-render-witness.service # hostlayout dev RenderWitnessUnit
 L_START_WORDS='DEV LAUNCH MODE' # hostlayout dev StartLine
 K_DEV_TAG=ataniq_devlaunch # kit
 K_HELPER=ataniq-devlaunch-deploy # kit
@@ -94,12 +98,13 @@ K_SEAT_PATH=ataniq/cmd/ataniq-seat # kit
 K_SEAT_PLATFORM=linux/amd64 # kit
 
 ME=deploy.sh
-# The nine executables, in the order of every list and output line: the four
+# The eleven executables, in the order of every list and output line: the four
 # dev ones, the three every build shares, the dev witness (a dev build too,
-# which no unit runs yet), then the release seat.
-EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $L_WITNESS_EXE $K_SEAT_EXE"
-DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_WITNESS_EXE"
-UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT"
+# which no unit runs yet), the render broker and the render witness (dev builds
+# too, each run by its own dev unit), then the release seat.
+EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE $K_SEAT_EXE"
+DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE"
+UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT $L_RENDER_WITNESS_UNIT $L_RENDER_UNIT"
 HELPER_ON_HOST=$L_LIB/$K_HELPER
 MAKE_TARGETS='devlaunch-build desk-build qualification-leadsandbox-build'
 # The stage commands: fixed strings, HOST is never inside one.
@@ -384,7 +389,7 @@ steps() {
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" sudo -n "$HELPER_ON_HOST" install)"
   say "step 8: the stage's clean-up, best effort"
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" "$CLEAN_CMD")"
-  say "step 9: the summary: the commit, HOST, the nine hashes and what is now pinned"
+  say "step 9: the summary: the commit, HOST, the eleven hashes and what is now pinned"
 }
 
 # --- the self-test ------------------------------------------------------------
@@ -404,7 +409,8 @@ st_hex() { printf '%064d' 0 | tr 0 "$1"; }
 self_test() {
   say 'names:'
   for _v in L_LIB L_CONFIG L_WAIVER L_DIGESTS L_DAEMON_EXE L_HOLDER_EXE L_LAUNCHER_EXE L_HOME_EXE L_PROBE_EXE L_HOOK_EXE L_DESK_EXE L_WITNESS_EXE \
-    L_DAEMON_UNIT L_HOME_UNIT L_LAUNCHER_UNIT L_START_WORDS K_DEV_TAG K_HELPER K_STAGE K_SEAT_EXE K_SEAT_UNIT K_SEAT_PATH K_SEAT_PLATFORM; do
+    L_RENDER_EXE L_RENDER_WITNESS_EXE L_DAEMON_UNIT L_HOME_UNIT L_LAUNCHER_UNIT L_RENDER_UNIT L_RENDER_WITNESS_UNIT L_START_WORDS K_DEV_TAG K_HELPER K_STAGE \
+    K_SEAT_EXE K_SEAT_UNIT K_SEAT_PATH K_SEAT_PLATFORM; do
     eval "say \"  $_v=\$$_v\""
   done
   say 'executables, in order, and where the build puts them:'
@@ -425,6 +431,10 @@ self_test() {
   st_case "$(printf 'build\t-trimpath=true\n' | judge_build other)" bad 'a kind that is neither dev nor shared'
   st_case "$(kind "$L_WITNESS_EXE")" dev 'the dev witness is judged as a dev executable'
   st_case "$(place "$L_WITNESS_EXE")" "build/devlaunch/$L_WITNESS_EXE" 'the dev witness is built into the dev build folder'
+  for _n in "$L_RENDER_EXE" "$L_RENDER_WITNESS_EXE"; do
+    st_case "$(kind "$_n")" dev "$_n is judged as a dev executable"
+    st_case "$(place "$_n")" "build/devlaunch/$_n" "$_n is built into the dev build folder"
+  done
 
   # The seat is judged by its Go build information, here over files that exist
   # (the self-test writes none): a shell script, this script, an empty file and
@@ -465,6 +475,7 @@ self_test() {
   done
   _head="helper-sha256 $_s${NL}check: ok$_inst${NL}pin digests written"
   _units="unit $L_HOME_UNIT inactive inactive not-active${NL}unit $L_LAUNCHER_UNIT active active restarted${NL}unit $L_DAEMON_UNIT active active restarted${NL}unit $K_SEAT_UNIT active active restarted"
+  _units="$_units${NL}unit $L_RENDER_WITNESS_UNIT active active restarted${NL}unit $L_RENDER_UNIT inactive inactive not-active"
   _tail="startline $L_LAUNCHER_UNIT ok${NL}install: ok"
   st_case "$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$_units${NL}$_tail")" 'ok written' 'an install with pin waiver written'
   st_case "$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver absent${NL}$_units${NL}$_tail")" 'ok absent' 'an install with pin waiver absent'
@@ -484,6 +495,16 @@ self_test() {
   st_case "${_r%%:*}" smoke 'an install reply without the dev witness installed line'
   _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^unit $K_SEAT_UNIT ")")
   st_case "${_r%%:*}" smoke 'an install reply without the seat unit line'
+  for _n in "$L_RENDER_EXE" "$L_RENDER_WITNESS_EXE"; do
+    _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^installed $_n ")")
+    st_case "${_r%%:*}" smoke "an install reply without the installed line of $_n"
+  done
+  for _u in "$L_RENDER_UNIT" "$L_RENDER_WITNESS_UNIT"; do
+    _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^unit $_u ")")
+    st_case "${_r%%:*}" smoke "an install reply without the unit line of $_u"
+  done
+  _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | sed "s/^unit $L_RENDER_UNIT inactive inactive not-active/unit $L_RENDER_UNIT inactive active not-active/")")
+  st_case "${_r%%:*}" smoke 'a render unit that started during the install'
   _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | sed "s/^unit $K_SEAT_UNIT active active restarted/unit $K_SEAT_UNIT active failed restarted/")")
   st_case "${_r%%:*}" smoke 'an active seat unit left inactive'
   _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | sed "s/^unit $K_SEAT_UNIT active active restarted/unit $K_SEAT_UNIT inactive inactive not-installed/")")

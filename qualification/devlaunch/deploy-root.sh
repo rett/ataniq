@@ -32,7 +32,7 @@
 # link, not the expected owner's or writable by group or others.
 #
 # install runs check again, then takes the stage (the lead's
-# HOME/STAGE folder: the manifest and exactly the nine executables), copies
+# HOME/STAGE folder: the manifest and exactly the eleven executables), copies
 # each executable into a temporary file in the dev executable folder, checks
 # its hash against the manifest and its build information (a dev executable
 # carries exactly the dev tag, a shared one no tag; the release seat is judged
@@ -41,15 +41,17 @@
 # for K_SEAT_PLATFORM, -buildmode=exe, CGO_ENABLED=0, -trimpath and no tag), and
 # prepares, still before any rename, the
 # two pins of the owner's rulings of 2026-12-01: the launcher's digests file
-# (the manifest's nine lines, the seat's among them) and, when the owner
-# installed a dev waiver, the waiver with only the six hashes of its builds
-# member replaced and its activation_epoch raised by exactly one. The waiver goes through the
+# (the manifest's eleven lines, the seat's among them) and, when the owner
+# installed a dev waiver, the waiver with only the eight hashes of its builds
+# member replaced (the render pair put in after the probe's when the waiver
+# has none) and its activation_epoch raised by exactly one. The waiver goes through the
 # freshly copied daemon's set-builds command, run as the lead's own user
 # (never as root), and its output is checked here, byte for byte, before it is
 # used. The seat is not a party of the waiver: its hash is never an argument of
 # set-builds and never in the waiver. Then it renames everything into place,
 # restarts the dev service units that were already running, the dev seat's
-# among them (a stopped unit stays stopped; the dev witness
+# and the render witness's and render broker's among them (a stopped unit stays
+# stopped, and a socket unit is never touched; the dev witness
 # is installed like the others but has no unit, so none is queried, restarted,
 # enabled or started for it), and looks for
 # the launcher's start line in its journal. It never installs a first waiver,
@@ -58,7 +60,7 @@
 # entry, pin, decision-guard folder or TLS front). A legacy candidate is refused if the
 # gate holds keys.log or keys.enrolled. Every start still needs the seat decision.
 #
-# The state of each of the four services is read before the first rename and
+# The state of each of the six services is read before the first rename and
 # after the restarts. Each read uses one query (systemctl show of LoadState and
 # ActiveState) whose exit status and output are both judged: a query that
 # failed, was cut short or said anything outside the known states is never
@@ -71,10 +73,11 @@
 # Output, one item per line:
 #   helper-sha256 HEX           first in every mode
 #   check: ok
-#   installed NAME HEX          nine lines, in order
+#   installed NAME HEX          eleven lines, in order
 #   pin digests written
 #   pin waiver written | pin waiver absent
-#   unit UNIT BEFORE AFTER ACTION   home, launcher, daemon, seat; BEFORE and
+#   unit UNIT BEFORE AFTER ACTION   home, launcher, daemon, seat, render
+#                               witness, render broker; BEFORE and
 #                               AFTER are the active states read by a query
 #                               that succeeded in full; ACTION is restarted,
 #                               would-restart (self-test only), not-active or
@@ -110,10 +113,14 @@ L_PROBE_EXE=ataniq-probe # hostlayout dev ProbeExe
 L_HOOK_EXE=ataniq-hook # hostlayout dev HookExe
 L_DESK_EXE=ataniq-desk # hostlayout dev DeskExe
 L_WITNESS_EXE=ataniq-witness-devlaunch # hostlayout dev WitnessExe
+L_RENDER_EXE=ataniq-render-devlaunch # hostlayout dev RenderExe
+L_RENDER_WITNESS_EXE=ataniq-render-witness-devlaunch # hostlayout dev RenderWitnessExe
 L_DAEMON_UNIT=ataniq-dev-daemon.service # hostlayout dev DaemonUnit
 K_DAEMON_STATE=/var/lib/ataniq-devlaunch-daemon # kit
 L_HOME_UNIT=ataniq-dev-home.service # hostlayout dev HomeUnit
 L_LAUNCHER_UNIT=ataniq-dev-launcher.service # hostlayout dev LauncherUnit
+L_RENDER_UNIT=ataniq-dev-render.service # hostlayout dev RenderUnit
+L_RENDER_WITNESS_UNIT=ataniq-dev-render-witness.service # hostlayout dev RenderWitnessUnit
 L_START_WORDS='DEV LAUNCH MODE' # hostlayout dev StartLine
 K_DEV_TAG=ataniq_devlaunch # kit
 K_HELPER=ataniq-devlaunch-deploy # kit
@@ -136,17 +143,23 @@ dir usr/lib/ataniq
 file etc/ataniq/roster-anchor
 '
 
-# The nine executables, in the order of every list and output line: the four
+# The eleven executables, in the order of every list and output line: the four
 # dev ones, the three every build shares, the dev witness (a dev build too),
-# then the release seat.
-EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $L_WITNESS_EXE $K_SEAT_EXE"
-DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_WITNESS_EXE"
-# The units, in the order of the restarts.
-UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT"
+# the render broker and the render witness (dev builds too), then the release
+# seat.
+EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE $K_SEAT_EXE"
+DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE"
+# The units, in the order of the restarts: the render witness before the render
+# broker, which reaches it. Only these services are queried or restarted; their
+# socket units never are.
+UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT $L_RENDER_WITNESS_UNIT $L_RENDER_UNIT"
 # The keys of the waiver's builds member, in their canonical order. The two
-# shared executables keep their names there; the other four are the release
-# names of the dev executables.
-BUILD_KEYS="ataniq-holder ataniq-home $L_HOOK_EXE ataniq-launcher $L_PROBE_EXE ataniqd"
+# shared executables keep their names there; the other six are the release
+# names of the dev executables. The render pair (ataniq-render and
+# ataniq-render-witness) is both or neither in a waiver: set-builds always
+# writes it, and a waiver from before it has none.
+BUILD_KEYS="ataniq-holder ataniq-home $L_HOOK_EXE ataniq-launcher $L_PROBE_EXE ataniq-render ataniq-render-witness ataniqd"
+BUILD_PAIR="ataniq-render ataniq-render-witness"
 MAX_EPOCH=18446744073709551615
 STAGE_MAX=268435456 MANIFEST_MAX=4096 DIGESTS_MAX=65536 WAIVER_MAX=16384
 
@@ -329,9 +342,11 @@ judge_seat() {
 # the operand "-") and NEW. With mode=epoch it prints OLD's activation_epoch
 # alone. With mode=check it builds, only to compare them, the bytes NEW must
 # be: OLD with the epoch E replaced by E+1 (a digit string, never an awk
-# number: doubles lose precision above 2^53) and the six hash values of builds
-# replaced by the installed ones, in the key order; it exits 0 only when NEW is
-# exactly those bytes. It writes nothing.
+# number: doubles lose precision above 2^53) and the eight hash values of
+# builds replaced by the installed ones, in the key order. OLD's builds holds
+# the render pair or none of it: without it, the pair's two members are put in
+# where the key order places them. It exits 0 only when NEW is exactly those
+# bytes. It writes nothing.
 WAIVER_AWK='
 function count(s, t,   n, p) { n = 0; while ((p = index(s, t)) > 0) { n++; s = substr(s, p + length(t)) } return n }
 function ishex(s) { return length(s) == 64 && s !~ /[^0-9a-f]/ }
@@ -355,7 +370,7 @@ function epoch_of(s,   p, r, e, i, c) {
   epos = p + length(ek)
   return e
 }
-BEGIN { split(keys, k, " "); ek = "\"activation_epoch\":\""; bk = "\"builds\":{\"" k[1] "\":\"" }
+BEGIN { nk = split(keys, k, " "); np = split(pair, pk, " "); ek = "\"activation_epoch\":\""; bk = "\"builds\":{\"" k[1] "\":\"" }
 FNR == 1 { f++ }
 f == 1 { oc++; old = $0; next }
 f == 2 { nc++; new = $0; next }
@@ -367,15 +382,25 @@ END {
   e = epoch_of(old); if (e == "") exit 1
   if (count(old, bk) != 1) exit 1
   bp = index(old, bk); if (bp < epos + length(e)) exit 1
-  if (split(hashes, hv, " ") != 6) exit 1
+  if (split(hashes, hv, " ") != nk || np != 2) exit 1
+  # The pair in OLD: both members once, or neither.
+  hp = count(old, "\"" pk[1] "\":\"")
+  if (hp > 1 || count(old, "\"" pk[2] "\":\"") != hp) exit 1
+  no = 0
+  for (i = 1; i <= nk; i++) if (hp || (k[i] != pk[1] && k[i] != pk[2])) ok[++no] = i
   q = bp + length(bk)
   want = substr(old, 1, epos - 1) inc(e) substr(old, epos + length(e), q - epos - length(e))
-  for (i = 1; i <= 6; i++) {
-    sep = (i < 6) ? "\",\"" k[i + 1] "\":\"" : "\",\"release\":\""
-    if (!ishex(substr(old, q, 64)) || !ishex(hv[i])) exit 1
+  # The builds of OLD: its hashes, in its own key order, then release.
+  for (j = 1; j <= no; j++) {
+    sep = (j < no) ? "\",\"" k[ok[j + 1]] "\":\"" : "\",\"release\":\""
+    if (!ishex(substr(old, q, 64))) exit 1
     if (substr(old, q + 64, length(sep)) != sep) exit 1
-    want = want hv[i] sep
     q += 64 + length(sep)
+  }
+  # The builds of NEW: the eight installed hashes, in the key order, then release.
+  for (i = 1; i <= nk; i++) {
+    if (!ishex(hv[i])) exit 1
+    want = want hv[i] ((i < nk) ? "\",\"" k[i + 1] "\":\"" : "\",\"release\":\"")
   }
   want = want substr(old, q)
   if (want != new) exit 1
@@ -385,7 +410,7 @@ END {
 waiver_awk() {
   _m=$1 _os=$2 _ns=$3 _hs=$4
   shift 4
-  awk -v mode="$_m" -v maxsize="$WAIVER_MAX" -v keys="$BUILD_KEYS" -v oldsize="$_os" -v newsize="$_ns" -v hashes="$_hs" "$WAIVER_AWK" "$@" 2>/dev/null
+  awk -v mode="$_m" -v maxsize="$WAIVER_MAX" -v keys="$BUILD_KEYS" -v pair="$BUILD_PAIR" -v oldsize="$_os" -v newsize="$_ns" -v hashes="$_hs" "$WAIVER_AWK" "$@" 2>/dev/null
 }
 
 # --- check --------------------------------------------------------------------
@@ -513,15 +538,15 @@ unit_state() {
   unit_parse "$_ur" "$_uo"
 }
 
-# The set-builds runs: the freshly copied daemon, the six hashes in the order
-# of its usage line. In root mode it runs as the lead's own user, never as
+# The set-builds runs: the freshly copied daemon, the eight hashes in the
+# order of its usage line. In root mode it runs as the lead's own user, never as
 # root, with no new privileges, an empty environment and a time limit; its
 # standard input and output are the files root opened for it.
 set_builds_root() (
-  cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout 30 setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --no-new-privs -- "$1" activation set-builds --ataniqd "$2" --ataniq-holder "$3" --ataniq-launcher "$4" --ataniq-probe "$5" --ataniq-hook "$6" --ataniq-home "$7"
+  cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout 30 setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --no-new-privs -- "$1" activation set-builds --ataniqd "$2" --ataniq-holder "$3" --ataniq-launcher "$4" --ataniq-probe "$5" --ataniq-hook "$6" --ataniq-home "$7" --ataniq-render "$8" --ataniq-render-witness "$9"
 )
 set_builds_self() (
-  timeout 30 "$1" activation set-builds --ataniqd "$2" --ataniq-holder "$3" --ataniq-launcher "$4" --ataniq-probe "$5" --ataniq-hook "$6" --ataniq-home "$7"
+  timeout 30 "$1" activation set-builds --ataniqd "$2" --ataniq-holder "$3" --ataniq-launcher "$4" --ataniq-probe "$5" --ataniq-hook "$6" --ataniq-home "$7" --ataniq-render "$8" --ataniq-render-witness "$9"
 )
 
 # Probe only the verified candidate copy, with the lead's privileges. Match
@@ -582,7 +607,7 @@ do_install() {
   fi
   _want=$(printf '%s\n' MANIFEST $EXES | sort)
   _got=$(ls -A -q . | sort)
-  [ "$_got" = "$_want" ] || refuse stage "the stage holds other entries than the manifest and the nine executables"
+  [ "$_got" = "$_want" ] || refuse stage "the stage holds other entries than the manifest and the eleven executables"
   for _n in MANIFEST $EXES; do
     _cap=$STAGE_MAX
     [ "$_n" != MANIFEST ] || _cap=$MANIFEST_MAX
@@ -600,14 +625,14 @@ do_install() {
       if (NR > n || length($0) != 66 + length(want[NR]) || h ~ /[^0-9a-f]/ || substr($0, 65, 2) != "  " || substr($0, 67) != want[NR]) bad = 1
       out = out (NR > 1 ? " " : "") h }
     END { if (NR != n || bad) print "bad"; else print out }')
-  [ "$HASHES" != bad ] || refuse manifest "not the nine lines HEX  NAME of the executables, in order"
+  [ "$HASHES" != bad ] || refuse manifest "not the eleven lines HEX  NAME of the executables, in order"
   _rebuilt='' _i=0
   for _n in $EXES; do
     _i=$((_i + 1))
     _h=$(printf '%s\n' "$HASHES" | cut -d' ' -f"$_i")
     _rebuilt="$_rebuilt$_h  $_n$NL"
   done
-  [ "$_rebuilt" = "$MAN" ] || refuse manifest "not exactly the nine lines"
+  [ "$_rebuilt" = "$MAN" ] || refuse manifest "not exactly the eleven lines"
 
   # The executables, each into a temporary file of the dev folder.
   _i=0
@@ -660,13 +685,13 @@ do_install() {
     [ "$_e" != "$MAX_EPOCH" ] || refuse waiver "epoch-max: the waiver's activation_epoch is the largest; the owner installs a new waiver"
     NEW_W=$(mktemp "${L_WAIVER%/*}/.waiver.XXXXXX") || refuse unsafe-dir "cannot make a temporary file beside the waiver"
     addtmp "$NEW_W"
-    # The six hashes in the order of set-builds' usage line: daemon, holder,
-    # launcher, probe, hook, home.
+    # The eight hashes in the order of set-builds' usage line: daemon, holder,
+    # launcher, probe, hook, home, render broker, render witness.
     # The command gets no descriptor of the lock.
     if [ "$SELFTEST" = 1 ]; then
-      set_builds_self "$T_1" "$H_1" "$H_2" "$H_3" "$H_5" "$H_6" "$H_4" < "$L_WAIVER" > "$NEW_W" 2>/dev/null 9<&-
+      set_builds_self "$T_1" "$H_1" "$H_2" "$H_3" "$H_5" "$H_6" "$H_4" "$H_9" "$H_10" < "$L_WAIVER" > "$NEW_W" 2>/dev/null 9<&-
     else
-      set_builds_root "$T_1" "$H_1" "$H_2" "$H_3" "$H_5" "$H_6" "$H_4" < "$L_WAIVER" > "$NEW_W" 2>/dev/null 9<&-
+      set_builds_root "$T_1" "$H_1" "$H_2" "$H_3" "$H_5" "$H_6" "$H_4" "$H_9" "$H_10" < "$L_WAIVER" > "$NEW_W" 2>/dev/null 9<&-
     fi
     _rc=$?
     [ "$_rc" = 0 ] && [ -s "$NEW_W" ] || refuse waiver "set-builds: it failed, timed out or printed nothing (exit $_rc)"
@@ -682,10 +707,10 @@ do_install() {
     _os=$(stat -c %s -- "$L_WAIVER") || refuse waiver changed
     _ns=$(stat -c %s -- "$NEW_W") || refuse waiver changed
     [ "$_ns" -le "$WAIVER_MAX" ] || refuse waiver "changed: the new waiver is over $WAIVER_MAX bytes"
-    # The six hashes in the key order of builds: holder, home, hook,
-    # launcher, probe, daemon.
-    waiver_awk check "$_os" "$_ns" "$H_2 $H_4 $H_6 $H_3 $H_5 $H_1" - "$NEW_W" < "$L_WAIVER" ||
-      refuse waiver "changed: the new waiver is not the old one with only the epoch raised by one and the six installed hashes"
+    # The eight hashes in the key order of builds: holder, home, hook,
+    # launcher, probe, render broker, render witness, daemon.
+    waiver_awk check "$_os" "$_ns" "$H_2 $H_4 $H_6 $H_3 $H_5 $H_9 $H_10 $H_1" - "$NEW_W" < "$L_WAIVER" ||
+      refuse waiver "changed: the new waiver is not the old one with only the epoch raised by one and the eight installed hashes"
     chmod "$W_MODE" "$NEW_W" || refuse waiver "cannot set the mode of the new waiver"
     if [ "$SELFTEST" = 0 ]; then chown root:root -- "$NEW_W" || refuse waiver "cannot set the owner of the new waiver"; fi
   fi
@@ -802,7 +827,7 @@ st_hex() { printf '%064d' 0 | tr 0 "$1"; }
 
 # st_tree NAME [noconf]: a clean sample tree NAME/root with the dev folders
 # (with noconf, the executable folder alone), and a stage NAME/stage with the
-# nine executables and their manifest. The daemon is a script that prints
+# eleven executables and their manifest. The daemon is a script that prints
 # NAME/out; its tags line comes after its exit. The seat is a minimal ELF file
 # with the Go build information of the seat (st_elf), made at run time.
 st_tree() {
@@ -897,21 +922,32 @@ st_manifest() {
 }
 # st_hash NAME EXE: the staged hash of EXE.
 st_hash() { _h=$(sha256sum < "$STDIR/$1/stage/$2"); printf '%s' "${_h%% *}"; }
-# st_waiver EPOCH H1..H6: a sample waiver line with this epoch and these six
-# hashes of builds, in the key order.
+# st_waiver EPOCH H...: a sample waiver line with this epoch and these hashes
+# of builds, in the key order: eight, with the render pair, or six, the keys of
+# BUILD_KEYS but the pair's, for a waiver from before it.
 st_waiver() {
   _e=$1
   shift
-  set -- $BUILD_KEYS "$@"
-  printf '{"activation_epoch":"%s","builds":{"%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s","release":"0.1.0-test"},"reason":"a sample","schema":1}\n' \
-    "$_e" "$1" "$7" "$2" "$8" "$3" "$9" "$4" "${10}" "$5" "${11}" "$6" "${12}"
+  _wn=$#
+  _wb=''
+  for _k in $BUILD_KEYS; do
+    case " $BUILD_PAIR " in *" $_k "*) [ "$_wn" = 8 ] || continue ;; esac
+    _wb=$_wb,$(printf '"%s":"%s"' "$_k" "$1")
+    shift
+  done
+  printf '{"activation_epoch":"%s","builds":{%s,"release":"0.1.0-test"},"reason":"a sample","schema":1}\n' "$_e" "${_wb#,}"
 }
-# st_new NAME EPOCH: the waiver set-builds is to print for the tree NAME.
+# st_new NAME EPOCH: the waiver set-builds is to print for the tree NAME: the
+# eight installed hashes, the render pair's among them.
 st_new() {
   st_waiver "$2" "$(st_hash "$1" "$L_HOLDER_EXE")" "$(st_hash "$1" "$L_HOME_EXE")" "$(st_hash "$1" "$L_HOOK_EXE")" \
-    "$(st_hash "$1" "$L_LAUNCHER_EXE")" "$(st_hash "$1" "$L_PROBE_EXE")" "$(st_hash "$1" "$L_DAEMON_EXE")"
+    "$(st_hash "$1" "$L_LAUNCHER_EXE")" "$(st_hash "$1" "$L_PROBE_EXE")" "$(st_hash "$1" "$L_RENDER_EXE")" \
+    "$(st_hash "$1" "$L_RENDER_WITNESS_EXE")" "$(st_hash "$1" "$L_DAEMON_EXE")"
 }
+# st_old EPOCH: an installed waiver from before the render pair. st_old8 EPOCH:
+# one with it.
 st_old() { st_waiver "$1" "$(st_hex a)" "$(st_hex b)" "$(st_hex c)" "$(st_hex d)" "$(st_hex e)" "$(st_hex f)"; }
+st_old8() { st_waiver "$1" "$(st_hex a)" "$(st_hex b)" "$(st_hex c)" "$(st_hex d)" "$(st_hex e)" "$(st_hex 1)" "$(st_hex 2)" "$(st_hex f)"; }
 # st_run NAME MODE [UNITS]: runs one self-test mode over the tree, with the
 # units file UNITS (the common one by default); sets OUT and RC.
 st_run() {
@@ -966,7 +1002,7 @@ st_seatcase() {
 
 self_test_all() {
   STDIR=$(mktemp -d) || { say 'refused: self-test cannot make a temporary folder'; exit 2; }
-  printf '%s loaded active\n' "$L_HOME_UNIT" "$L_LAUNCHER_UNIT" "$L_DAEMON_UNIT" "$K_SEAT_UNIT" > "$STDIR/units"
+  for _u in $UNITS_ORDER; do printf '%s loaded active\n' "$_u"; done > "$STDIR/units"
   printf '%s %s\n' "$L_START_WORDS" 'sample start line' > "$STDIR/journal"
 
   st_tree clean
@@ -1001,15 +1037,55 @@ self_test_all() {
   { [ "$RC" = 0 ] && st_has 'pin digests written' && st_has 'pin waiver written' && st_has 'install: ok' &&
     [ "$(sha256sum < "$STDIR/ok/root$L_WAIVER")" = "$(sha256sum < "$STDIR/ok/out")" ] &&
     [ "$(sha256sum < "$STDIR/ok/root$L_DIGESTS")" = "$(sha256sum < "$STDIR/ok/stage/MANIFEST")" ] &&
-    [ "$(wc -l < "$STDIR/ok/root$L_DIGESTS")" -eq 9 ] &&
+    [ "$(wc -l < "$STDIR/ok/root$L_DIGESTS")" -eq 11 ] &&
     [ "$(grep -c -- "  $L_WITNESS_EXE$" "$STDIR/ok/root$L_DIGESTS")" -eq 1 ] &&
     [ "$(stat -c %a -- "$STDIR/ok/root$L_LIB/$L_WITNESS_EXE")" = 755 ] &&
     st_has "installed $L_WITNESS_EXE $(st_hash ok "$L_WITNESS_EXE")" &&
-    [ "$(printf '%s\n' "$OUT" | grep -c '^unit ')" -eq 4 ] && ! printf '%s\n' "$OUT" | grep -q -- "^unit .*witness" &&
+    [ "$(printf '%s\n' "$OUT" | awk '$1 == "unit" { printf "%s ", $2 }')" = "$UNITS_ORDER " ] &&
     [ "$(tail -n 1 -- "$STDIR/ok/root$L_DIGESTS")" = "$_sh  $K_SEAT_EXE" ] &&
     ! grep -q -- "$_sh" "$STDIR/ok/root$L_WAIVER" &&
+    ! grep -q -- "$(st_hash ok "$L_WITNESS_EXE")" "$STDIR/ok/root$L_WAIVER" &&
     st_has "unit $K_SEAT_UNIT active active would-restart"; } || st_fail "an install: $OUT"
-  st_ok 'an install passes, installs the dev witness without a unit line, and pins the digests (nine lines, the seat last) and the waiver (no seat)'
+  st_ok 'an install passes, installs the dev witness without a unit line, and pins the digests (eleven lines, the seat last) and the waiver (no seat)'
+  for _n in "$L_RENDER_EXE" "$L_RENDER_WITNESS_EXE"; do
+    _h=$(st_hash ok "$_n")
+    { [ "$(stat -c %a -- "$STDIR/ok/root$L_LIB/$_n")" = 755 ] && st_has "installed $_n $_h" &&
+      [ "$(grep -c -- "^$_h  $_n$" "$STDIR/ok/root$L_DIGESTS")" -eq 1 ] && grep -q -- "\"$_h\"" "$STDIR/ok/root$L_WAIVER"; } ||
+      st_fail "the install of $_n: $OUT"
+    st_ok "$_n is installed and pinned in the digests and the waiver"
+  done
+  for _u in "$L_RENDER_WITNESS_UNIT" "$L_RENDER_UNIT"; do
+    st_has "unit $_u active active would-restart" || st_fail "the unit $_u: $OUT"
+    st_ok "a running $_u would be restarted"
+  done
+
+  # An installed waiver that has the render pair: its pair is replaced like
+  # the other six, and nothing else but the epoch changes.
+  st_tree pair
+  st_old8 7 > "$STDIR/pair/root$L_WAIVER"
+  st_new pair 8 > "$STDIR/pair/out"
+  st_run pair install
+  { [ "$RC" = 0 ] && st_has 'pin waiver written' && [ "$(sha256sum < "$STDIR/pair/root$L_WAIVER")" = "$(sha256sum < "$STDIR/pair/out")" ]; } ||
+    st_fail "a waiver with the render pair: $OUT"
+  st_ok 'a waiver with the render pair has the pair replaced'
+
+  # A set-builds output that leaves out the pair, keeps the old pair, or has
+  # only one of it refuses, nothing renamed.
+  for _pc in drop keep half; do
+    st_tree "pair$_pc"
+    st_old8 7 > "$STDIR/pair$_pc/root$L_WAIVER"
+    st_old8 7 > "$STDIR/pair$_pc/old"
+    _rh=$(st_hash "pair$_pc" "$L_RENDER_EXE") _wh=$(st_hash "pair$_pc" "$L_RENDER_WITNESS_EXE")
+    case $_pc in
+      drop) st_new "pair$_pc" 8 | sed "s/,\"ataniq-render\":\"$_rh\",\"ataniq-render-witness\":\"$_wh\"//" ;;
+      keep) st_new "pair$_pc" 8 | sed "s/$_rh/$(st_hex 1)/; s/$_wh/$(st_hex 2)/" ;;
+      half) st_new "pair$_pc" 8 | sed "s/,\"ataniq-render-witness\":\"$_wh\"//" ;;
+    esac > "$STDIR/pair$_pc/out"
+    st_run "pair$_pc" install
+    { [ "$RC" = 2 ] && st_has 'refused: waiver changed: the new waiver is not the old one with only the epoch raised by one and the eight installed hashes' && st_untouched "pair$_pc"; } ||
+      st_fail "a set-builds output that does not pin the render pair, $_pc: $OUT"
+    st_ok "a set-builds output that does not pin the render pair refuses, $_pc, nothing renamed"
+  done
 
   for trial in keys marker dangling gate-link pristine aware help-error help-timeout; do
     st_tree "$trial"
@@ -1082,7 +1158,7 @@ EOF
   st_old 3 > "$STDIR/outside/old"
   st_new outside 4 | sed 's/a sample/a sampLe/' > "$STDIR/outside/out"
   st_run outside install
-  { [ "$RC" = 2 ] && st_has 'refused: waiver changed: the new waiver is not the old one with only the epoch raised by one and the six installed hashes' && st_untouched outside; } || st_fail "a change outside builds: $OUT"
+  { [ "$RC" = 2 ] && st_has 'refused: waiver changed: the new waiver is not the old one with only the epoch raised by one and the eight installed hashes' && st_untouched outside; } || st_fail "a change outside builds: $OUT"
   st_ok 'a change outside builds and the epoch refuses, nothing renamed'
 
   st_tree sameepoch
@@ -1090,7 +1166,7 @@ EOF
   st_old 3 > "$STDIR/sameepoch/old"
   st_new sameepoch 3 > "$STDIR/sameepoch/out"
   st_run sameepoch install
-  { [ "$RC" = 2 ] && st_has 'refused: waiver changed: the new waiver is not the old one with only the epoch raised by one and the six installed hashes' && st_untouched sameepoch; } || st_fail "the same epoch: $OUT"
+  { [ "$RC" = 2 ] && st_has 'refused: waiver changed: the new waiver is not the old one with only the epoch raised by one and the eight installed hashes' && st_untouched sameepoch; } || st_fail "the same epoch: $OUT"
   st_ok 'an epoch left as it was refuses'
 
   st_tree nines
@@ -1134,6 +1210,18 @@ EOF
   { [ "$RC" = 2 ] && st_has "refused: build-info $L_WITNESS_EXE" && st_untouched untaggedw; } || st_fail "an untagged dev witness: $OUT"
   st_ok 'an untagged dev witness refuses, nothing renamed'
 
+  for _rn in "$L_RENDER_EXE" "$L_RENDER_WITNESS_EXE"; do
+    st_tree untaggedr
+    printf 'sample\nbuild\t-trimpath=true\n' > "$STDIR/untaggedr/stage/$_rn"
+    st_manifest untaggedr
+    st_old 3 > "$STDIR/untaggedr/root$L_WAIVER"
+    st_old 3 > "$STDIR/untaggedr/old"
+    st_run untaggedr install
+    { [ "$RC" = 2 ] && st_has "refused: build-info $_rn" && st_untouched untaggedr; } || st_fail "an untagged $_rn: $OUT"
+    st_ok "an untagged $_rn refuses, nothing renamed"
+    rm -rf -- "$STDIR/untaggedr"
+  done
+
   st_seatcase dynseat 'a dynamic seat refuses, nothing renamed' "$(st_text | sed 's/CGO_ENABLED=0/CGO_ENABLED=1/')"
   st_seatcase tagseat 'a tagged seat refuses, nothing renamed' "$(st_text; printf 'build\t-tags=%s' "$K_DEV_TAG")"
   st_seatcase notrimseat 'a seat built without -trimpath refuses, nothing renamed' "$(st_text | sed '/-trimpath=true/d')"
@@ -1159,8 +1247,8 @@ EOF
   st_old 3 > "$STDIR/noseat/root$L_WAIVER"
   st_old 3 > "$STDIR/noseat/old"
   st_run noseat install
-  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the nine executables' && st_untouched noseat; } || st_fail "a stage without the seat: $OUT"
-  st_ok 'a stage of the eight executables without the seat refuses, nothing renamed'
+  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the eleven executables' && st_untouched noseat; } || st_fail "a stage without the seat: $OUT"
+  st_ok 'a stage of the ten executables without the seat refuses, nothing renamed'
 
   st_tree nowitness
   rm -f -- "$STDIR/nowitness/stage/$L_WITNESS_EXE"
@@ -1173,8 +1261,8 @@ EOF
   st_old 3 > "$STDIR/nowitness/root$L_WAIVER"
   st_old 3 > "$STDIR/nowitness/old"
   st_run nowitness install
-  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the nine executables' && st_untouched nowitness; } || st_fail "a stage without the dev witness: $OUT"
-  st_ok 'a stage of the eight executables without the dev witness refuses, nothing renamed'
+  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the eleven executables' && st_untouched nowitness; } || st_fail "a stage without the dev witness: $OUT"
+  st_ok 'a stage of the ten executables without the dev witness refuses, nothing renamed'
 
   st_tree link
   mv -- "$STDIR/link/stage/$L_HOOK_EXE" "$STDIR/link/hook"
@@ -1227,9 +1315,9 @@ EOF
   st_new lateq 4 > "$STDIR/lateq/out"
   st_units lateq "$K_SEAT_UNIT" query-failed-after
   st_run lateq install "$STDIR/units-lateq"
-  { [ "$RC" = 1 ] && [ "$(printf '%s\n' "$OUT" | grep -c '^installed ')" = 9 ] && ! st_has 'install: ok' &&
+  { [ "$RC" = 1 ] && [ "$(printf '%s\n' "$OUT" | grep -c '^installed ')" = 11 ] && ! st_has 'install: ok' &&
     [ "${OUT##*"$NL"}" = "failed: unit-state $K_SEAT_UNIT the state query failed after the restarts" ]; } || st_fail "a state query that fails after the restarts: $OUT"
-  st_ok 'a state query that fails after the restarts is a failure after the nine installs'
+  st_ok 'a state query that fails after the restarts is a failure after the eleven installs'
 
   say "self-test: ok, $ST_N cases"
 }

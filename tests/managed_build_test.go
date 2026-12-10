@@ -355,29 +355,49 @@ func managedBuildStaticProblems(lines []string) []string {
 	return problems
 }
 
-var managedBuildRecordExe = regexp.MustCompile(`(?m)^\s*Exe\w+\s+Executable\s*=\s*"([^"]+)"`)
+var managedBuildRecordExe = regexp.MustCompile(`(?m)^\s*(Exe\w+)\s+Executable\s*=\s*"([^"]+)"`)
+
+// managedBuildRenderExes is the line of record.go that lists the render pair,
+// the two executables a dev waiver's builds may hold and a release record
+// never does: they are no managed executable of a release.
+var managedBuildRenderExes = regexp.MustCompile(`(?m)^var renderExecutables = \[\]Executable\{([^}]*)\}$`)
 
 var managedBuildLayoutExe = regexp.MustCompile(`(?m)^\s*(?:DaemonExe|HolderExe|LauncherExe|HomeExe|ProbeExe|HookExe):\s*"([^"]+)"`)
 
-// managedBuildRecordNames returns the six executable names of the activation
-// record and the six release names of the layout, each sorted, read as text:
-// this package must not import either one (internal/hostlayout holds a file
-// whose constraint names a tag).
+// managedBuildRecordNames returns the six executable names of the release
+// activation record (the Executable constants of record.go but the render
+// pair of renderExecutables) and the six release names of the layout, each
+// sorted, read as text: this package must not import either one
+// (internal/hostlayout holds a file whose constraint names a tag).
 func managedBuildRecordNames(t *testing.T) (record, layout []string) {
 	t.Helper()
-	read := func(name string, re *regexp.Regexp) []string {
+	readFile := func(name string) string {
 		b, err := os.ReadFile(filepath.Join(root(t), name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		var names []string
-		for _, m := range re.FindAllStringSubmatch(string(b), -1) {
-			names = append(names, m[1])
-		}
-		slices.Sort(names)
-		return names
+		return string(b)
 	}
-	return read("internal/activation/record.go", managedBuildRecordExe), read("internal/hostlayout/production.go", managedBuildLayoutExe)
+	rec := readFile("internal/activation/record.go")
+	pair := managedBuildRenderExes.FindAllStringSubmatch(rec, -1)
+	if len(pair) != 1 {
+		t.Fatalf("record.go has %d lines of renderExecutables, want 1", len(pair))
+	}
+	render := strings.Split(strings.ReplaceAll(pair[0][1], " ", ""), ",")
+	if len(render) != 2 {
+		t.Fatalf("renderExecutables names %q, want the two of the render pair", render)
+	}
+	for _, m := range managedBuildRecordExe.FindAllStringSubmatch(rec, -1) {
+		if !slices.Contains(render, m[1]) {
+			record = append(record, m[2])
+		}
+	}
+	slices.Sort(record)
+	for _, m := range managedBuildLayoutExe.FindAllStringSubmatch(readFile("internal/hostlayout/production.go"), -1) {
+		layout = append(layout, m[1])
+	}
+	slices.Sort(layout)
+	return record, layout
 }
 
 // managedBuildExpectOne fails unless problems holds exactly one problem that

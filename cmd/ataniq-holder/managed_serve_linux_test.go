@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/launchhandoff"
 	"ataniq/internal/leadholder/buildid"
 	"ataniq/internal/leadholder/eventlog"
@@ -1612,6 +1613,11 @@ func managedServeCases(t *testing.T) {
 			h.HookFolder != f.hookDir || h.Unit.OwnCgroup != f.ownCgroup() ||
 			h.Unit.HolderUnit != f.base.Unit.Name || h.Records != nil || h.After != nil || h.Tuple != f.base.Tuple() {
 			t.Errorf("RunHolder was given %+v", h)
+		}
+		// The render gate folder is the layout's render socket folder, the
+		// one folder an inputs file may name as sources.render_gate_dir.
+		if want := hostlayout.Current().RenderSocketDir; want == "" || h.RenderGateDir != want {
+			t.Errorf("RunHolder was given the render gate folder %q, want %q", h.RenderGateDir, want)
 		}
 	})
 }

@@ -117,14 +117,17 @@ scratch-seat-build: doctor
 
 # The managed commands of the dev launch mode, built with the dev launch build
 # tag into build/devlaunch/, which git ignores: the daemon, the holder, the
-# launcher, the home and the dev witness, each named with a -devlaunch suffix
-# so that none can be taken for a release binary. They are for the
+# launcher, the home, the dev witness, the render broker and the render
+# witness, each named with a -devlaunch suffix so that none can be taken for a
+# release binary. They are for the
 # scratch machine only: no release, no CI job and no other target uses this
 # one, and none depends on it. It is the one target that builds binaries with
 # that tag, never paired with another tag. The witness was left out until a
 # release that refuses dev builds; that release is 0.0.18, which is tagged, so
 # the witness is built and installed with the others, but its keys, its slot
-# and its certificate are the owner's. Building them runs nothing, and no agent
+# and its certificate are the owner's. The render broker and the render witness
+# are installed with the others too; the dev install kit installs their units
+# and never starts them. Building them runs nothing, and no agent
 # runs what it builds. tests/devlaunch_tag_test.go holds its recipe to exactly
 # these lines and its prerequisite to doctor alone.
 devlaunch-build: doctor
@@ -134,6 +137,8 @@ devlaunch-build: doctor
 	@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-launcher-devlaunch ./cmd/ataniq-launcher
 	@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-home-devlaunch ./cmd/ataniq-home
 	@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-witness-devlaunch ./cmd/ataniq-witness
+	@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-render-devlaunch ./cmd/ataniq-render
+	@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-render-witness-devlaunch ./cmd/ataniq-render-witness
 
 # Build the checkpoint home's Linux command for the local identity ceremony.
 home-build: doctor
