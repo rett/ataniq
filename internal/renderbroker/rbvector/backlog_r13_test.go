@@ -849,7 +849,7 @@ func backlogR13(t *testing.T) []backlogRow {
 	pruneMeta := func(t *testing.T, h played) {
 		tr := h.trans[2]
 		bad := edited(t, tr.After, change{"store/qualifications", Object{}}, change{"witness/policy/qualifications", Object{}})
-		violation(t, "prune", tr, bad, nil)
+		violation(t, "qual-trim", tr, bad, nil)
 	}
 
 	return []backlogRow{
@@ -926,7 +926,7 @@ func backlogR13(t *testing.T) []backlogRow {
 					store["qualifications"] = Object{}
 					return storePolicy(store)
 				})
-			}, "prune", 2, pruneMeta},
+			}, "qual-trim", 2, pruneMeta},
 		}},
 	}
 }

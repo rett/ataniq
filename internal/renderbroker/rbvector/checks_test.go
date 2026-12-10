@@ -424,7 +424,7 @@ func afterCases(t *testing.T, valid Domains) map[string][]afterCase {
 			{"a startup drops a store entry", at("restart", `{}`, recovered, valid, missingF), true},
 			{"a startup keeps a lost entry lost", at("restart", `{}`, recovered, missingF, missingF), false},
 		},
-		"prune": {
+		"qual-trim": {
 			{"an agreeing change keeps what verifies", at("operator", op, ok, qualified, qualified), false},
 			{"an agreeing change prunes what verifies", at("operator", op, ok, qualified, valid), true},
 			{"a pack removal keeps what no longer verifies", at("operator", op, ok, qualified,
