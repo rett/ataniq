@@ -62,4 +62,58 @@ func TestBucket(t *testing.T) {
 			t.Fatalf("a bucket time that does not read: %q", c)
 		}
 	})
+
+	t.Run("launch decisions", func(t *testing.T) {
+		e := newAdmitEnv(t, func(r map[string]any) {
+			r["caps"] = map[string]any{"per_call_units": 3, "aggregate_units": 40, "max_calls": 40}
+		})
+		bucket := func() Bucket { return e.entry(t).Bucket.Value }
+		if bucket() != (Bucket{Time: "2026-12-09T10:00:00Z", Tokens: 10}) {
+			t.Fatalf("registration files a full bucket as of its time: %+v", bucket())
+		}
+		e.tick("2026-12-09T10:00:30Z")
+		for i := range 10 {
+			e.admitted(t, e.send(t, fmt.Sprint("att-", i), fmt.Sprint("intent-", i), nil, true))
+			if got := bucket(); got != (Bucket{Time: e.m.now, Tokens: int64(9 - i)}) {
+				t.Fatalf("after %d admissions: %+v", i+1, got)
+			}
+		}
+		want(t, e.unchanged(t, func() Answer { return e.send(t, "att-10", "intent-10", nil, true) }), "error", rbrecord.RateLimited)
+		stale := func(r map[string]any) { r["issued_at"] = "2026-12-09T09:00:00Z" }
+		want(t, e.unchanged(t, func() Answer { return e.send(t, "att-11", "intent-11", stale, true) }), "error", rbrecord.RateLimited)
+
+		// A second later: answers without a receipt refill nothing.
+		e.tick("2026-12-09T10:00:31Z")
+		inFlight := e.unchanged(t, func() Answer {
+			return e.b.Launch(e.sealedLaunch(t, "att-0", "intent-0", func(r map[string]any) { r["issued_at"] = "2026-12-09T10:00:30Z" }), true)
+		})
+		want(t, inFlight, "pending", rbrecord.AttemptInFlight)
+
+		// A contradiction that stops the open envelope takes no decision.
+		e.refusal(t, e.send(t, "att-12", "intent-12", func(r map[string]any) { body(r)["output_format"] = "jpeg" }, true),
+			1, rbrecord.BoundFormat, "refused", -1, "stopped")
+		if got := bucket(); got != (Bucket{Time: "2026-12-09T10:00:30Z", Tokens: 0}) {
+			t.Fatalf("a contradiction took a decision: %+v", got)
+		}
+		// On the stopped envelope every refusal is a decision: the one
+		// token a second refills, then none.
+		e.refusal(t, e.send(t, "att-13", "intent-13", nil, true), 2, rbrecord.EnvelopeStopped, "refused", -1, "stopped")
+		if got := bucket(); got != (Bucket{Time: "2026-12-09T10:00:31Z", Tokens: 0}) {
+			t.Fatalf("after the stopped refusal: %+v", got)
+		}
+		want(t, e.unchanged(t, func() Answer { return e.send(t, "att-14", "intent-14", nil, true) }), "error", rbrecord.RateLimited)
+		gap := func(r map[string]any) { r["prior_receipt"] = nil }
+		want(t, e.unchanged(t, func() Answer { return e.send(t, "att-15", "intent-15", gap, true) }), "error", rbrecord.RateLimited)
+	})
+
+	t.Run("the receipt limit", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.configure(t, func(c *Config) { c.Limits.ReceiptReserve = c.Limits.MaxReceiptsPerEnvelope })
+		want(t, e.unchanged(t, func() Answer { return e.send(t, "att-1", "intent-1", nil, true) }), "error", rbrecord.ReceiptLimit)
+		stale := func(r map[string]any) { r["issued_at"] = "2026-12-09T09:00:00Z" }
+		want(t, e.unchanged(t, func() Answer { return e.send(t, "att-2", "intent-2", stale, true) }), "error", rbrecord.ReceiptLimit)
+		// A contradiction that stops an open envelope still goes through.
+		e.refusal(t, e.send(t, "att-3", "intent-3", func(r map[string]any) { body(r)["output_format"] = "jpeg" }, true),
+			1, rbrecord.BoundFormat, "refused", -1, "stopped")
+	})
 }

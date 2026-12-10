@@ -159,4 +159,38 @@ func TestSlots(t *testing.T) {
 			t.Fatalf("append past the cap: %v", err)
 		}
 	})
+
+	t.Run("launches at a full ledger", func(t *testing.T) {
+		// Cap 6: one admission's three slots and the tail leave room for
+		// one general receipt.
+		e := newAdmitEnv(t, nil)
+		e.configure(t, func(c *Config) { c.Limits.MaxReceiptsPerEnvelope, c.Limits.ReceiptReserve = 6, 1 })
+		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		bucket := e.entry(t).Bucket.Value
+		want(t, e.unchanged(t, func() Answer { return e.send(t, "att-2", "intent-2", nil, true) }), "error", rbrecord.ReceiptLimit)
+		stale := func(r map[string]any) { r["issued_at"] = "2026-12-09T09:00:00Z" }
+		e.refusal(t, e.send(t, "att-3", "intent-3", stale, true), 1, rbrecord.StaleRequest, "refused", 1, "open")
+		if e.entry(t).Bucket.Value.Tokens != bucket.Tokens-1 {
+			t.Fatal("the refusal took no decision")
+		}
+		bucket = e.entry(t).Bucket.Value
+		a := e.send(t, "att-4", "intent-4", stale, true)
+		if a.Kind != "receipt" || code(a) != rbrecord.ReceiptCapReached || *a.EnvelopeState != "stopped" || len(a.Receipts) != 1 {
+			t.Fatalf("answer %+v (%v)", a, a.Err)
+		}
+		entry := e.entry(t)
+		if !entry.Terminal || len(entry.Receipts) != 2 || entry.Bucket.Value != bucket {
+			t.Fatalf("entry after the terminal stop: terminal %v, %d receipts, bucket %+v", entry.Terminal, len(entry.Receipts), entry.Bucket.Value)
+		}
+		if _, ok := entry.Attempts["att-4"]; ok {
+			t.Fatal("the terminal stop recorded the attempt")
+		}
+		want(t, e.unchanged(t, func() Answer { return e.send(t, "att-5", "intent-5", stale, true) }), "error", rbrecord.ReceiptLimit)
+		replay := e.unchanged(t, func() Answer {
+			return e.b.Launch(e.sealedLaunch(t, "att-3", "intent-3", func(r map[string]any) { stale(r); r["prior_receipt"] = nil }), true)
+		})
+		if replay.Kind != "stored" || code(replay) != rbrecord.AttemptReplay || !slices.Equal(replay.Returned, []int64{1}) {
+			t.Fatalf("replay at a full ledger %+v", replay)
+		}
+	})
 }
