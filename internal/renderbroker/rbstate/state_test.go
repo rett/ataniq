@@ -137,6 +137,24 @@ func testConfig() Config {
 	}
 }
 
+// held runs write under the write lock, as an operation runs its writes
+// (clocked), at the time write itself names.
+func (b *Broker) held(write func() error) error {
+	b.domains.Lock()
+	defer b.domains.Unlock()
+	return write()
+}
+
+// envelopeAt is CommitEnvelope at now, under the write lock.
+func (b *Broker) envelopeAt(id, now string, change Change) error {
+	return b.held(func() error { return b.CommitEnvelope(id, now, change) })
+}
+
+// globalAt is CommitGlobal at now, under the write lock.
+func (b *Broker) globalAt(now string, change Change) error {
+	return b.held(func() error { return b.CommitGlobal(now, change) })
+}
+
 // newMemory holds the domains of a broker that has written nothing.
 func newMemory(t *testing.T) *memory {
 	t.Helper()
@@ -192,7 +210,7 @@ func testEntry(id string) *Entry {
 // register files envelope id through the three-step write.
 func register(t *testing.T, b *Broker, id string) {
 	t.Helper()
-	err := b.CommitEnvelope(id, b.now(), func(s *StoreDoc, _ *WitnessDoc) error {
+	err := b.envelopeAt(id, b.now(), func(s *StoreDoc, _ *WitnessDoc) error {
 		s.Envelopes[id] = testEntry(id)
 		return nil
 	})
@@ -383,7 +401,7 @@ func TestStateThreeStepWrite(t *testing.T) {
 				t.Fatal("no crash at the prepare boundary")
 			}
 		}()
-		_ = b.CommitEnvelope("renv-a", m.now, bump)
+		_ = b.envelopeAt("renv-a", m.now, bump)
 	}()
 	if !bytes.Equal(m.store, storeBefore) {
 		t.Fatal("the store changed before its commit")
@@ -404,7 +422,7 @@ func TestStateThreeStepWrite(t *testing.T) {
 	}())
 	func() {
 		defer func() { recover() }()
-		_ = b.CommitEnvelope("renv-a", m.now, bump)
+		_ = b.envelopeAt("renv-a", m.now, bump)
 	}()
 	s, w = m.docs(t)
 	if w.Envelopes["renv-a"].Current.Committed || s.Envelopes["renv-a"].Counters.Calls != 2 {
@@ -418,11 +436,11 @@ func TestStateThreeStepWrite(t *testing.T) {
 	// A refused change writes nothing.
 	m.log = nil
 	refuse := errors.New("refused")
-	if err := b.CommitEnvelope("renv-a", m.now, func(*StoreDoc, *WitnessDoc) error { return refuse }); !errors.Is(err, refuse) || len(m.log) > 0 {
+	if err := b.envelopeAt("renv-a", m.now, func(*StoreDoc, *WitnessDoc) error { return refuse }); !errors.Is(err, refuse) || len(m.log) > 0 {
 		t.Fatalf("refused change: %v, wrote %v", err, m.log)
 	}
 	// So does a change that leaves the entry without a summary.
-	if err := b.CommitEnvelope("renv-a", m.now, func(s *StoreDoc, _ *WitnessDoc) error {
+	if err := b.envelopeAt("renv-a", m.now, func(s *StoreDoc, _ *WitnessDoc) error {
 		s.Envelopes["renv-a"].Digest = nil
 		return nil
 	}); err == nil || len(m.log) > 0 {
@@ -435,11 +453,11 @@ func TestStateClockFloor(t *testing.T) {
 	b := New(m.deps())
 	register(t, b, "renv-a")
 	m.log = nil
-	err := b.CommitEnvelope("renv-a", "2026-12-09T09:59:59Z", func(*StoreDoc, *WitnessDoc) error { return nil })
+	err := b.envelopeAt("renv-a", "2026-12-09T09:59:59Z", func(*StoreDoc, *WitnessDoc) error { return nil })
 	if !errors.Is(err, ErrClockRollback) || len(m.log) > 0 {
 		t.Fatalf("write behind the floor: %v, wrote %v", err, m.log)
 	}
-	if err := b.CommitGlobal("2026-12-09T09:59:59Z", func(*StoreDoc, *WitnessDoc) error { return nil }); !errors.Is(err, ErrClockRollback) {
+	if err := b.globalAt("2026-12-09T09:59:59Z", func(*StoreDoc, *WitnessDoc) error { return nil }); !errors.Is(err, ErrClockRollback) {
 		t.Fatalf("global write behind the floor: %v", err)
 	}
 	// The floor is the witness's last_time alone: the store's copy decides
@@ -468,7 +486,7 @@ func TestStateCommitGlobal(t *testing.T) {
 		s.Qualifications["sha256:q1"] = json.RawMessage(`{"format":"render-qualify/1"}`)
 		return nil
 	}
-	if err := b.CommitGlobal(m.now, addQual); err != nil {
+	if err := b.globalAt(m.now, addQual); err != nil {
 		t.Fatal(err)
 	}
 	s, w := m.docs(t)
@@ -480,16 +498,16 @@ func TestStateCommitGlobal(t *testing.T) {
 	s.Config.Version = "restored-older"
 	m.set(t, s, nil)
 	witnessed := w.Policy
-	if err := b.CommitGlobal(m.now, addQual); err != nil {
+	if err := b.globalAt(m.now, addQual); err != nil {
 		t.Fatalf("a change that leaves the policy as it was: %v", err)
 	}
-	if err := b.CommitGlobal(m.now, func(s *StoreDoc, _ *WitnessDoc) error {
+	if err := b.globalAt(m.now, func(s *StoreDoc, _ *WitnessDoc) error {
 		delete(s.Qualifications, "sha256:q1")
 		return nil
 	}); !errors.Is(err, ErrPolicyStale) {
 		t.Fatalf("a step away from the witness: %v", err)
 	}
-	if err := b.CommitGlobal(m.now, func(s *StoreDoc, _ *WitnessDoc) error {
+	if err := b.globalAt(m.now, func(s *StoreDoc, _ *WitnessDoc) error {
 		s.Config = testConfig()
 		return nil
 	}); err != nil {
@@ -514,7 +532,7 @@ func TestStateStartup(t *testing.T) {
 	if b.Generation() != 1 || b.Down() {
 		t.Fatal("the first process runs up on the witness's first generation")
 	}
-	if err := b.CommitGlobal(m.now, func(*StoreDoc, *WitnessDoc) error { return nil }); err != nil {
+	if err := b.globalAt(m.now, func(*StoreDoc, *WitnessDoc) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 

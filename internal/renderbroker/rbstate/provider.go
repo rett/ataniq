@@ -443,7 +443,9 @@ func (o *operation) send(r Request) (Response, error) {
 		o.b.takeWallClock(o.id, o.a.AttemptID)
 	}
 	o.sent = true
-	return o.b.deps.Transport.Send(r)
+	var resp Response
+	o.b.outside(func() { resp, err = o.b.deps.Transport.Send(r) })
+	return resp, err
 }
 
 var (

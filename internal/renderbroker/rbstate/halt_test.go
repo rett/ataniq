@@ -310,7 +310,7 @@ func TestFloorRaisedOnlyBySavesTheWitnessTook(t *testing.T) {
 	e.b.deps.Witness = held
 	done := make(chan error, 1)
 	go func() {
-		done <- e.b.CommitGlobal("2026-12-09T10:04:00Z", func(*StoreDoc, *WitnessDoc) error { return nil })
+		done <- e.b.globalAt("2026-12-09T10:04:00Z", func(*StoreDoc, *WitnessDoc) error { return nil })
 	}()
 	<-held.out
 	reading, err := e.b.sendClock()
@@ -338,7 +338,7 @@ func TestFloorRaisedOnlyBySavesTheWitnessTook(t *testing.T) {
 	}
 	// A save the witness took raises it.
 	e.tick("2026-12-09T10:03:00Z")
-	if err := e.b.CommitGlobal(e.m.now, func(*StoreDoc, *WitnessDoc) error { return nil }); err != nil {
+	if err := e.b.globalAt(e.m.now, func(*StoreDoc, *WitnessDoc) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := e.b.knownFloor(); !got.Equal(mustTime(t, "2026-12-09T10:03:00Z")) {

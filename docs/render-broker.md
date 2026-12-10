@@ -403,7 +403,13 @@ before it is sent and compares that reading with the witness's clock floor,
 the one floor for every envelope, which another envelope's write may have
 raised while the operation ran. A write raises it once the witness has taken
 the write: a write still on its way to the witness, or one that failed, does
-not. The request's time limit is what remains of
+not. The writes are ordered by one write lock: an operation reads the clock
+for its checks and for each of its writes only once it holds that lock, and
+lets it go only while a provider request is out, so another envelope's write
+can never raise the floor between a reading and the check or the write that
+uses it. A clock that moves forward is therefore never behind the floor; only
+a clock that really moved back answers `CLOCK_ROLLBACK`, or takes the broker
+down after a request went out. The request's time limit is what remains of
 the operation's wall clock at that same reading. A reading behind the floor
 sends nothing: before the operation's first request it answers
 `CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
@@ -464,7 +470,11 @@ reason to rely on it for more than the scratch machine.
   `wall_clock_seconds`, at most 3600 s. An operator command on the same
   envelope (`register`, `reconcile`, `release`, `lookup`) and a receipts read
   wait for the lock, so a waiting operator command stalls until the operation
-  ends. Other envelopes are not held.
+  ends. Other envelopes are not held across a provider request, but every
+  operation that writes holds the broker's one write lock while it checks and
+  writes (the clock floor under [starting and stopping](#starting-and-stopping)),
+  so a slow key check or a slow save on one envelope delays the checks and
+  writes of the others.
 - **The witness document is capped at 32 MiB, and envelopes are never
   removed.** The witness refuses a document over 32 MiB and refuses a change
   that removes a witnessed envelope. An envelope that expired or was retired

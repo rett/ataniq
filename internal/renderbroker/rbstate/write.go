@@ -25,6 +25,11 @@ import (
 // prepared summary (halt), as a crash there would; every other write that
 // starts with the witness does the same.
 //
+// Every write at run time is made under the write lock its operation took
+// when it read the clock (clocked), so the writes are ordered as their
+// times are: a write's time, and the floor check of its gate, are read after
+// every earlier write raised the floor, and no write can come in between.
+//
 // A halt fences writes as well as requests. Every write at run time checks
 // the down state first, before it reads the domains or judges the clock,
 // and again just before its first save (fence), so an operation whose
@@ -77,14 +82,16 @@ func (x *serial) lock(id string) func() {
 }
 
 // CommitEnvelope applies change and writes envelope id in three steps at
-// time now. The caller holds the envelope's lock (Broker.Serialize). The
-// write is refused, with nothing written, when now is behind the clock
-// floor, the change leaves the envelope without a store entry, or the broker
-// is down (fence).
+// time now. The caller holds the envelope's lock (Broker.Serialize) and the
+// write lock, and read now under the write lock (clocked). The write is
+// refused, with nothing written, when the broker is down (fence, first),
+// the caller holds no write lock (ordered), now is behind the clock floor,
+// or the change leaves the envelope without a store entry.
 func (b *Broker) CommitEnvelope(id, now string, change Change) error {
-	b.domains.Lock()
-	defer b.domains.Unlock()
 	if err := b.fence(); err != nil {
+		return err
+	}
+	if err := b.ordered(); err != nil {
 		return err
 	}
 	v, err := b.load()
@@ -185,11 +192,13 @@ func (b *Broker) threeSteps(last *string, prepared, store, committed []byte) err
 // an in-set qualification or the exact witnessed configuration (section 1).
 // A save that fails, or whose answer is lost, takes the broker down (halt):
 // the witness may hold a policy the store never got. A broker that is down
-// writes nothing (fence).
+// writes nothing (fence, first). The caller holds the write lock and read
+// now under it (clocked); a caller without it is refused (ordered).
 func (b *Broker) CommitGlobal(now string, change Change) error {
-	b.domains.Lock()
-	defer b.domains.Unlock()
 	if err := b.fence(); err != nil {
+		return err
+	}
+	if err := b.ordered(); err != nil {
 		return err
 	}
 	v, err := b.load()

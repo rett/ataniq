@@ -41,4 +41,8 @@
   `CLOCK_ROLLBACK` or another refusal of the write itself. A request to the
   provider is judged against the clock floor the witness has taken, so a
   write still on its way to the witness, or one that failed, no longer gets
-  a request refused with `CLOCK_ROLLBACK`.
+  a request refused with `CLOCK_ROLLBACK`. The broker reads the clock for
+  each check of the clock floor and for each write only under the lock that
+  orders its writes, so a clock moving forward no longer answers
+  `CLOCK_ROLLBACK`, or takes the broker down after an accepted job, when
+  another envelope's write lands between the reading and its use.

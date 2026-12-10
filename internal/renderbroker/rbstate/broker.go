@@ -116,7 +116,15 @@ type Broker struct {
 
 	// ops lets operations run together and a startup run alone.
 	ops sync.RWMutex
-	// domains guards one read-change-write of the documents.
+	// domains is the write lock: it orders the witnessed writes and guards
+	// one read-change-write of the documents. Every operation that writes,
+	// or checks the clock floor before it writes, takes it and reads the
+	// clock under it (clocked), and holds it until its last write, but
+	// across a provider request (outside), so no other write can raise the
+	// floor between a reading and the write or check that uses it. The
+	// lock order is ops, then the envelope locks, then domains, then state;
+	// an operation that needs a second envelope's lock lets go of domains
+	// first (registerSuccessor).
 	domains sync.Mutex
 	// envelopes serializes the operations on one envelope.
 	envelopes serial
@@ -216,11 +224,13 @@ func (b *Broker) resetFloor(last *string) {
 // sendClock reads the clock for one request of the provider operation. It
 // answers errDown once the broker is down, and errBehindFloor for a reading
 // earlier than the witnessed clock floor (or not a time): the witness's
-// last_time as this process last read or wrote it, global to every
-// envelope, never the store's copy or a reading the operation saved. It
-// reads the clock under the lock that guards the down state and the floor,
-// so a write that raised the floor before this check was made at a reading
-// no later than this one, and a halt recorded before it stops the request.
+// last_time as this process last read it or saved it with a save the
+// witness took, global to every envelope, never the store's copy or a
+// reading the operation saved. The operation holds the write lock
+// (clocked), so no write is out while it reads and every write that raised
+// the floor was made at an earlier reading; it reads under the lock that
+// guards the down state and the floor too, so a halt recorded before it
+// stops the request.
 func (b *Broker) sendClock() (string, error) {
 	b.state.Lock()
 	defer b.state.Unlock()
@@ -236,6 +246,46 @@ func (b *Broker) sendClock() (string, error) {
 }
 
 func (b *Broker) now() string { return b.deps.Clock.Now() }
+
+// clocked takes the write lock, which orders the witnessed writes, and reads
+// the clock under it; unlock lets the lock go. An operation that writes, or
+// that checks the clock floor before it writes, starts with it and holds it
+// to its last write: its gate, its writes and the times its receipts carry
+// are judged against a floor no other write can raise meanwhile, so a
+// clock that moves forward is never behind the floor, and one that is
+// behind it moved back. Every later reading of the operation is taken under
+// the lock too (sendClock, and the writes after a provider request).
+func (b *Broker) clocked() (now string, unlock func()) {
+	b.domains.Lock()
+	return b.now(), b.domains.Unlock
+}
+
+// outside runs f, a provider request or the wait for a second envelope's
+// lock, without the write lock its caller holds (clocked), and takes the
+// lock back before it returns, also when f panics (a crash). Another
+// envelope may write meanwhile, so the caller reads the clock again for
+// what it writes next.
+func (b *Broker) outside(f func()) {
+	b.domains.Unlock()
+	defer b.domains.Lock()
+	f()
+}
+
+// errUnordered is a write called without the write lock: a programming
+// error, refused with nothing written (it answers BROKER_DOWN).
+var errUnordered = errors.New("rbstate: a write was called without the write lock; nothing was written")
+
+// ordered refuses a write whose caller does not hold the write lock
+// (errUnordered). The lock can be taken only when no one holds it, so a
+// write called outside every operation is refused; it is a guard against a
+// write path that skipped clocked, not a proof of ownership.
+func (b *Broker) ordered() error {
+	if b.domains.TryLock() {
+		b.domains.Unlock()
+		return errUnordered
+	}
+	return nil
+}
 
 // Generation is the process's instance generation.
 func (b *Broker) Generation() int64 {
@@ -305,9 +355,8 @@ func (b *Broker) Restart() Answer {
 	b.handles.reset()
 	b.state.Unlock()
 
-	b.domains.Lock()
-	defer b.domains.Unlock()
-	now := b.now()
+	now, unlock := b.clocked()
+	defer unlock()
 	v, err := b.load()
 	if err != nil {
 		return failed(err)
@@ -439,9 +488,8 @@ func (b *Broker) resume(ok Answer) Answer {
 	if !b.Deferred() {
 		return ok
 	}
-	b.domains.Lock()
-	defer b.domains.Unlock()
-	now := b.now()
+	now, unlock := b.clocked()
+	defer unlock()
 	v, err := b.load()
 	var r startupResult
 	if err == nil {

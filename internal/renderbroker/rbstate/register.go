@@ -102,7 +102,8 @@ func (b *Broker) Register(record []byte) Answer {
 	}
 	id := string(env.ID)
 	defer b.Serialize(id)()
-	now := b.now()
+	now, unlock := b.clocked()
+	defer unlock()
 	v, err := b.load()
 	if err != nil {
 		return failed(err)
@@ -145,7 +146,7 @@ func (b *Broker) Register(record []byte) Answer {
 	}
 	// Step 14.
 	if env.Predecessor != nil {
-		return b.registerSuccessor(env, wire, digest, now)
+		return b.registerSuccessor(env, wire, digest)
 	}
 
 	entry := newEntry(wire, digest, s.Config, now)

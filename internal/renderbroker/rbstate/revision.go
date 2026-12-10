@@ -73,6 +73,8 @@ func (b *Broker) Complete(handle string) Answer {
 	}
 	b.Close(handle)
 	defer b.Serialize(d.Envelope)()
+	now, unlock := b.clocked()
+	defer unlock()
 	v, err := b.load()
 	if err != nil {
 		return failed(err)
@@ -85,7 +87,6 @@ func (b *Broker) Complete(handle string) Answer {
 	if !ok || err != nil {
 		return Refuse(rbrecord.StoreStale)
 	}
-	now := b.now()
 	if code := Gate(v.Store, v.Witness, d.Envelope, now); code != "" {
 		return Refuse(code)
 	}

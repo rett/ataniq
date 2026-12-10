@@ -48,7 +48,8 @@ func (b *Broker) Operator(change []byte) Answer {
 		return Refuse(rbrecord.Malformed)
 	}
 	var restored bool
-	err = b.CommitGlobal(b.now(), func(s *StoreDoc, w *WitnessDoc) error {
+	now, unlock := b.clocked()
+	err = b.CommitGlobal(now, func(s *StoreDoc, w *WitnessDoc) error {
 		next := apply(s.Config)
 		if PolicyAgrees(s, w) {
 			s.Config = next
@@ -64,6 +65,7 @@ func (b *Broker) Operator(change []byte) Answer {
 		restored = PolicyAgrees(s, w)
 		return nil
 	})
+	unlock()
 	if err != nil {
 		return refusedBy(err)
 	}

@@ -452,13 +452,13 @@ func TestHaltFencesWrites(t *testing.T) {
 		e := newAdmitEnv(t, nil)
 		e.b.halt(errLoad)
 		before := e.domains()
-		if err := e.b.CommitEnvelope("renv-a", e.m.now, func(s *StoreDoc, _ *WitnessDoc) error {
+		if err := e.b.envelopeAt("renv-a", e.m.now, func(s *StoreDoc, _ *WitnessDoc) error {
 			s.Envelopes["renv-a"].EvidenceBytes++
 			return nil
 		}); !errors.Is(err, errFenced) || code(refusedBy(err)) != rbrecord.BrokerDown {
 			t.Fatalf("an envelope write after the halt answered %v", err)
 		}
-		if err := e.b.CommitGlobal(e.m.now, func(*StoreDoc, *WitnessDoc) error { return nil }); !errors.Is(err, errFenced) {
+		if err := e.b.globalAt(e.m.now, func(*StoreDoc, *WitnessDoc) error { return nil }); !errors.Is(err, errFenced) {
 			t.Fatalf("a global write after the halt answered %v", err)
 		}
 		if !bytes.Equal(before, e.domains()) {
@@ -508,11 +508,13 @@ func TestDownWriteAnswersBrokerDown(t *testing.T) {
 	behind := "2026-12-09T09:59:59Z"
 	noChange := func(*StoreDoc, *WitnessDoc) error { return nil }
 	writes := map[string]func(b *Broker) error{
-		"envelope": func(b *Broker) error { return b.CommitEnvelope("renv-a", behind, noChange) },
-		"global":   func(b *Broker) error { return b.CommitGlobal(behind, noChange) },
-		"release":  func(b *Broker) error { return b.commitRelease("renv-a", behind, nil, nil, nil) },
+		"envelope": func(b *Broker) error { return b.envelopeAt("renv-a", behind, noChange) },
+		"global":   func(b *Broker) error { return b.globalAt(behind, noChange) },
+		"release": func(b *Broker) error {
+			return b.held(func() error { return b.commitRelease("renv-a", behind, nil, nil, nil) })
+		},
 		"successor": func(b *Broker) error {
-			return b.commitSuccessor("renv-b", &handover{predecessor: "renv-a"}, nil, behind)
+			return b.held(func() error { return b.commitSuccessor("renv-b", &handover{predecessor: "renv-a"}, nil, behind) })
 		},
 	}
 	for name, write := range writes {
@@ -529,4 +531,86 @@ func TestDownWriteAnswersBrokerDown(t *testing.T) {
 			}
 		})
 	}
+}
+
+// writeAhead makes the clock's next reading let another envelope's write,
+// other, land at the later time later, and answers a function that waits for
+// that write's answer. The reading itself answers the time before later.
+//
+// A reading taken outside the lock that orders witnessed writes lets the
+// other write land at once, between the reading and the write or the gate
+// that uses it, as the old order allowed. A reading taken under that lock
+// cannot be overtaken: the other write then waits for the lock in its own
+// goroutine and lands after the reader's write.
+func (e *admitEnv) writeAhead(later string, other func() Answer) func() Answer {
+	result := make(chan Answer, 1)
+	e.b.deps.Clock = clockFunc(func() string {
+		reading := e.m.now
+		e.b.deps.Clock = e.m
+		e.tick(later)
+		if e.b.domains.TryLock() {
+			e.b.domains.Unlock()
+			result <- other()
+		} else {
+			go func() { result <- other() }()
+		}
+		return reading
+	})
+	return func() Answer { return <-result }
+}
+
+// Item 1 of the third review: a write read its time before it took the lock
+// that orders witnessed writes, so another envelope's write could raise the
+// floor in between with a later time. A clock moving forward then looked
+// behind the floor: T-accept answered CLOCK_ROLLBACK and halted the broker
+// with an accepted job unrecorded, and a status refused its refetch at the
+// gate. Each write and each gate that checks the floor before writing now
+// reads its time under that lock (run with -race).
+func TestAdvancingClockIsNeverBehindTheFloor(t *testing.T) {
+	t.Run("T-accept while another envelope registers", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		e.tick("2026-12-09T10:01:00Z")
+		second := e.sealed(t, e.k1, "renv-b", nil)
+		var registered func() Answer
+		accepted := submitted("job-1")
+		accepted.then = func() {
+			// The next reading is T-accept's.
+			registered = e.writeAhead("2026-12-09T10:01:01Z", func() Answer { return e.b.Register(second) })
+		}
+		e.m.transport.script(accepted, step{err: ErrConnectionLost})
+		a := e.execute("att-1")
+		other := registered()
+		if e.b.Down() || code(a) == rbrecord.ClockRollback || code(a) == rbrecord.BrokerDown {
+			t.Fatalf("an advancing clock answered %s %q (%v) with the broker down %v", a.Kind, code(a), a.Err, e.b.Down())
+		}
+		e.ackOf(t, other, "open")
+		if r := verifiedBy[*rbrecord.Receipt](t, e.signer, a.Receipts[0]); r.Status == nil || *r.Status != "uncertain" {
+			t.Fatalf("receipt %+v", r)
+		}
+		sends(t, e.m.transport, "submit", "poll")
+		if got := e.attempt(t, "att-1"); got.JobID == nil || *got.JobID != "job-1" {
+			t.Fatalf("the accepted job was not recorded: %+v", got)
+		}
+	})
+
+	t.Run("a refetch's gate while another envelope registers", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		fetchFailed(t, e)
+		e.tick("2026-12-09T10:05:00Z")
+		second := e.sealed(t, e.k1, "renv-b", nil)
+		e.m.transport.script(fetched("image/png", outputPNG))
+		registered := e.writeAhead("2026-12-09T10:05:01Z", func() Answer { return e.b.Register(second) })
+		a := e.status(t, "att-1", nil, false)
+		other := registered()
+		if e.b.Down() || code(a) == rbrecord.ClockRollback {
+			t.Fatalf("an advancing clock answered %s %q (%v) with the broker down %v", a.Kind, code(a), a.Err, e.b.Down())
+		}
+		e.ackOf(t, other, "open")
+		r := e.appended(t, a, 2, "", []int64{1}, "open")
+		sends(t, e.m.transport, "fetch")
+		if *r.Status != "settled" || *r.Delivery != "complete" {
+			t.Fatalf("receipt %+v", r)
+		}
+	})
 }
