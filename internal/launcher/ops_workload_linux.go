@@ -30,12 +30,6 @@ func (rc *reqCtx) startWorkload(req *brokerwire.StartRequest) (*brokerwire.OK, *
 	if ref := rc.usable(); ref != nil {
 		return nil, ref
 	}
-	// Root's inputs of the role decide the workload's one supplementary
-	// group, the render gate group, for this start only.
-	gateGID, ref := rc.renderGateGID(v.Role)
-	if ref != nil {
-		return nil, ref
-	}
 	st := s.store.st
 	holder, workload := st.names[v.HolderUnit], st.names[v.WorkloadUnit]
 	switch {
@@ -49,6 +43,13 @@ func (rc *reqCtx) startWorkload(req *brokerwire.StartRequest) (*brokerwire.OK, *
 		return nil, refuse(brokerwire.CodeNotNewest, "a newer launch of the role was consumed")
 	case workload.sent:
 		return nil, refuse(brokerwire.CodeWorkloadSent, "the workload was sent already")
+	}
+	// Root's inputs of the role decide the workload's one supplementary
+	// group, the render gate group, for this start only, and only from the
+	// bytes the holder of this launch judged and pinned.
+	gateGID, ref := rc.renderGateGID(v, holder.launch.recordDigest)
+	if ref != nil {
+		return nil, ref
 	}
 	holderSpec, ref := rc.specOf(v, proj, unitid.Holder, nil)
 	if ref != nil {
