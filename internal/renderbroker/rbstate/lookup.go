@@ -1,8 +1,6 @@
 package rbstate
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -183,44 +181,6 @@ func (b *Broker) readable(s *StoreDoc, w *WitnessDoc, id string, e *Entry) bool 
 	}
 	entry, err := EntryDigest(id, e)
 	return err == nil && entry == we.Current.Entry
-}
-
-// chainVerifies tells whether receipts is a ledger of envelope id bound to
-// digest: each a well-formed render-receipt/1 in canonical form at its own
-// sequence from 1, bound to the envelope, linked to the one before it, that
-// holds the section 4.7 invariants and carries this broker's signature. The
-// broker key is the Signer's, which exposes no public key: an Ed25519
-// signature is deterministic, so a receipt carries this broker's signature
-// exactly when signing its own fields again gives back its bytes.
-func (b *Broker) chainVerifies(id, digest string, receipts []json.RawMessage) bool {
-	if b.deps.Signer == nil {
-		return false
-	}
-	previous := ""
-	for i, raw := range receipts {
-		c, err := rbjson.Canonicalize(raw)
-		if err != nil || !bytes.Equal(c, raw) {
-			return false
-		}
-		rec, err := rbrecord.Decode(raw)
-		if err != nil {
-			return false
-		}
-		r, ok := rec.(*rbrecord.Receipt)
-		if !ok || int64(r.Sequence) != int64(i)+1 || string(r.Envelope.ID) != id || string(r.Envelope.SHA256) != digest ||
-			(i == 0) != (r.PreviousSHA256 == nil) || (i > 0 && string(*r.PreviousSHA256) != previous) ||
-			r.Signature.KeyID != b.deps.Signer.KeyID() {
-			return false
-		}
-		again, err := rbrecord.NewReceipt(b.deps.Signer, r.BrokerVersion, *r)
-		if err != nil || !bytes.Equal(again, raw) {
-			return false
-		}
-		if previous, err = rbjson.RecordDigest(raw); err != nil {
-			return false
-		}
-	}
-	return true
 }
 
 // packVendor is the vendor the generator.json of the pack directory with the
