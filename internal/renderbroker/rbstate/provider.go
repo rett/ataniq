@@ -126,7 +126,9 @@ type operation struct {
 // not its own to send (STALE_OPERATION), and without a Transport nothing can
 // be sent (BROKER_DOWN); either changes nothing. Otherwise the submit reads
 // the clock again (send): one behind the witnessed floor is CLOCK_ROLLBACK,
-// which changes nothing and sends nothing. The operation takes the wall
+// which changes nothing and sends nothing, and an envelope whose validity
+// window closed while the recheck ran is refused at send at that reading
+// (A7, ENVELOPE_EXPIRED), before anything is sent. The operation takes the wall
 // clock a deferred admission kept (takeWallClock) as it gives the Transport
 // the submit, or when it writes an outcome, so no later execution sends or
 // refuses the attempt again.
@@ -163,6 +165,13 @@ func (o *operation) run() Answer {
 		AuthHeader: &x.SubmitAuth, ContentType: ptrTo("application/json"), Body: body, MaxBytes: maxAnswerBytes})
 	if answered, unsent := o.unsent(err); unsent {
 		return answered
+	}
+	var closed *windowClosed
+	if errors.As(err, &closed) {
+		// The window closed while the recheck ran: the recheck's refusal
+		// of A7 at the submit's own reading, with nothing sent.
+		return o.b.refuseAtSend(o.config, o.id, closed.at, o.e, o.before, o.env, a,
+			refusedWith(rbrecord.EnvelopeExpired).having(a.Derived))
 	}
 	if errors.Is(err, ErrNoKey) {
 		// The key went between the recheck and the send, and nothing was
@@ -410,12 +419,17 @@ func (o *operation) commit(now string) error {
 // down state only at its start. Both are read under the lock that halt and
 // Crash take to set the down state, with nothing after them but the
 // arithmetic of the request, so a halt recorded before the check stops the
-// send, and one recorded after it comes after the send began. The first
+// send, and one recorded after it comes after the send began. The submit is
+// sent only while the envelope's validity window (A7) is open at that
+// reading (windowClosed): the recheck ran at an earlier one. The first
 // request given to the Transport takes the wall clock its admission kept.
 func (o *operation) send(r Request) (Response, error) {
 	reading, err := o.b.sendClock()
 	if err != nil {
 		return Response{}, err
+	}
+	if r.Op == "submit" && !inWindow(o.env, reading) {
+		return Response{}, &windowClosed{at: reading}
 	}
 	now, err := ParseTime(reading)
 	if err != nil || !now.Before(o.deadline) {
@@ -440,6 +454,15 @@ var (
 	// because the clock read earlier than the witnessed clock floor.
 	errBehindFloor = fmt.Errorf("%w: the clock is behind the witnessed floor; the request was not sent", ErrClockRollback)
 )
+
+// windowClosed is a submit the operation did not give the Transport because
+// the envelope's validity window was closed at the clock reading at, taken
+// for it after the send-time recheck.
+type windowClosed struct{ at string }
+
+func (w *windowClosed) Error() string {
+	return "rbstate: the envelope's validity window closed before the submit; the request was not sent"
+}
 
 // unsent answers a request send did not give the Transport, and ok false for
 // any other result. A broker that went down (errDown) answers BROKER_DOWN

@@ -401,7 +401,10 @@ raised while the operation ran. The request's time limit is what remains of
 the operation's wall clock at that same reading. A reading behind the floor
 sends nothing: before the operation's first request it answers
 `CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
-above.
+above. The submit also judges the envelope's validity window at its own
+reading, after the send-time recheck's slower steps (the key check, the pack
+load): an envelope that expired while they ran is refused at send with
+`ENVELOPE_EXPIRED`, and nothing is sent.
 
 **Stopping in an emergency.** Stop the gate and operator sockets first, then
 the service, then remove the key and revoke it at the provider:

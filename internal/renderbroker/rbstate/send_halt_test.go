@@ -383,3 +383,27 @@ func TestEveryRequestTakesTheWitnessedFloor(t *testing.T) {
 		}
 	})
 }
+
+// Finding 2 of the third review: the send-time recheck judged the validity
+// window at a reading taken before its slow steps, and the submit went out
+// at that reading after the envelope had expired. The submit now judges the
+// window again at its own reading: an expiry crossed while the recheck ran
+// is the refusal at send of A7, ENVELOPE_EXPIRED, at that reading, and
+// nothing is sent.
+func TestExpiryCrossedDuringTheRecheck(t *testing.T) {
+	e := newAdmitEnv(t, func(r map[string]any) { r["expires_at"] = "2026-12-09T10:03:00Z" })
+	e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+	e.tick("2026-12-09T10:01:00Z")
+	// The recheck finds the window open at 10:01; its key check ends at
+	// the expiry, inside the operation's wall clock.
+	e.b.deps.Transport = slowKeyCheck{e.m.transport, func() { e.tick("2026-12-09T10:03:00Z") }}
+	e.m.transport.script()
+	e.refusedAtSendAnswer(t, e.execute("att-1"), "att-1", 1, rbrecord.EnvelopeExpired)
+	sends(t, e.m.transport)
+	if _, w := e.m.docs(t); w.LastTime == nil || *w.LastTime != "2026-12-09T10:03:00Z" {
+		t.Fatalf("the refusal was not written at the submit's reading: floor %v", w.LastTime)
+	}
+	if _, held := e.b.heldWallClock("renv-a", "att-1"); held {
+		t.Fatal("the refused admission still holds its wall clock")
+	}
+}

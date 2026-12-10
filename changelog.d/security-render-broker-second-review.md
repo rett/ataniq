@@ -20,3 +20,8 @@
   broker's. The service-account kit's base
   phase next steps name `key enter LABEL` of the installed render executable
   as the way a provider key enters, in place of saying no command sends one.
+  Each request the broker sends to the provider now reads the clock just
+  before it goes out and is checked against the witness's clock floor, and
+  the submit's time limit and the envelope's validity window are judged at
+  that same reading: an envelope that expires while the send-time recheck
+  runs is refused at send with `ENVELOPE_EXPIRED`, and nothing is sent.
