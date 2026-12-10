@@ -1,0 +1,273 @@
+package witnessd
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"maps"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"ataniq/internal/peercred"
+	"ataniq/internal/renderbroker/ipc"
+	"ataniq/internal/renderbroker/rbjson"
+	"ataniq/internal/renderbroker/rbstate"
+)
+
+// newState makes a private state folder in a temporary folder.
+func newState(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func openWitness(t *testing.T, dir string) *Witness {
+	t.Helper()
+	w, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { w.Close() })
+	return w
+}
+
+func hash(s string) string { return rbjson.ByteDigest([]byte(s)) }
+
+// summary is a summary whose head is at seq (none for seq 0).
+func summary(seq int64, committed bool) *rbstate.Summary {
+	s := &rbstate.Summary{Digest: hash("envelope"), Stops: []rbstate.Pair{}, Notices: map[string]int64{},
+		Plans: map[string]string{}, Entry: hash("entry"), Committed: committed}
+	if seq > 0 {
+		s.Head = &rbstate.Head{Sequence: seq, SHA256: hash(strings.Repeat("r", int(seq)))}
+	}
+	return s
+}
+
+// docOf is a witness document: generation, clock floor, audit and entries.
+type docOf struct {
+	gen       int64
+	last      string
+	audit     int64
+	envelopes map[string]*rbstate.WitnessEntry
+}
+
+func (d docOf) doc() *rbstate.WitnessDoc {
+	w := &rbstate.WitnessDoc{Generation: d.gen, Audit: d.audit,
+		Policy:    rbstate.Policy{Config: hash("config"), Qualifications: map[string]json.RawMessage{}},
+		Envelopes: map[string]*rbstate.WitnessEntry{}}
+	if d.last != "" {
+		last := d.last
+		w.LastTime = &last
+	}
+	for id, we := range d.envelopes {
+		c := *we
+		w.Envelopes[id] = &c
+	}
+	return w
+}
+
+func (d docOf) wire(t *testing.T) []byte {
+	t.Helper()
+	b, err := d.doc().Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// with returns d with the entry of id replaced.
+func (d docOf) with(id string, we *rbstate.WitnessEntry) docOf {
+	d.envelopes = maps.Clone(d.envelopes)
+	if d.envelopes == nil {
+		d.envelopes = map[string]*rbstate.WitnessEntry{}
+	}
+	d.envelopes[id] = we
+	return d
+}
+
+func genesis() docOf { return docOf{gen: 1} }
+
+func ptr[T any](v T) *T { return &v }
+
+// marks reads the kinds of the journal's marks.
+func marks(t *testing.T, dir string) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, JournalName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		o, err := rbjson.Parse([]byte(line))
+		if err != nil {
+			t.Fatalf("journal line %q: %v", line, err)
+		}
+		kinds = append(kinds, o["kind"].(string))
+	}
+	return kinds
+}
+
+func equalKinds(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	got := marks(t, dir)
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("journal marks %v, want %v", got, want)
+	}
+}
+
+// copyTree copies the folder src to dst, keeping modes.
+func copyTree(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, path)
+		target := filepath.Join(dst, rel)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.Mkdir(target, info.Mode().Perm())
+		}
+		in, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			out.Close()
+			return err
+		}
+		return out.Close()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// replaceTree puts a copy of src in dst's place.
+func replaceTree(t *testing.T, src, dst string) {
+	t.Helper()
+	if err := os.RemoveAll(dst); err != nil {
+		t.Fatal(err)
+	}
+	copyTree(t, src, dst)
+}
+
+// served is a server on a temporary socket.
+type served struct {
+	t      *testing.T
+	dir    string
+	socket string
+	w      *Witness
+	cancel context.CancelFunc
+	done   sync.WaitGroup
+	logs   []string
+	mu     sync.Mutex
+}
+
+// serve runs a server for the witness in dir on a new socket. cfg's
+// Witness and, when zero, BrokerUID are filled in.
+func serve(t *testing.T, dir string, cfg Config) *served {
+	t.Helper()
+	run := filepath.Join(t.TempDir(), "run")
+	if err := os.Mkdir(run, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := &served{t: t, dir: dir, socket: filepath.Join(run, SocketName)}
+	s.start(cfg)
+	t.Cleanup(s.stop)
+	return s
+}
+
+func (s *served) start(cfg Config) {
+	s.t.Helper()
+	l, err := ipc.Listen(s.socket, 0o600)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if s.w, err = Open(s.dir); err != nil {
+		l.Close()
+		s.t.Fatal(err)
+	}
+	cfg.Witness = s.w
+	if cfg.BrokerUID == 0 {
+		cfg.BrokerUID = uint32(os.Geteuid())
+	}
+	cfg.Log = func(format string, a ...any) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.logs = append(s.logs, format)
+	}
+	srv, err := NewServer(cfg)
+	if err != nil {
+		l.Close()
+		s.t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	s.done.Add(1)
+	go func() {
+		defer s.done.Done()
+		srv.Serve(ctx, l)
+	}()
+}
+
+func (s *served) stop() {
+	if s.cancel == nil {
+		return
+	}
+	s.cancel()
+	s.done.Wait()
+	s.w.Close()
+	s.cancel = nil
+}
+
+func (s *served) restart(cfg Config) {
+	s.t.Helper()
+	s.stop()
+	s.start(cfg)
+}
+
+// client is a client of s with an anchor in its own broker folder.
+func (s *served) client(t *testing.T, anchorDir string) *Client {
+	t.Helper()
+	a, err := OpenAnchor(anchorDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewClient(ClientConfig{Socket: s.socket, WitnessUID: uint32(os.Geteuid()), Anchor: a})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// dialRaw connects with no client logic and reads the hello.
+func dialRaw(t *testing.T, socket string) net.Conn {
+	t.Helper()
+	d := net.Dialer{Control: peercred.PassCredControl}
+	c, err := d.Dial("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}

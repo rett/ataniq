@@ -1,0 +1,299 @@
+package witnessd
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"ataniq/internal/renderbroker/rbjson"
+)
+
+// Format is the format every frame on the witness socket names.
+const Format = "render-witness/1"
+
+// The request kinds.
+const (
+	KindRead       = "read"
+	KindGenesis    = MarkGenesis
+	KindPrepare    = MarkPrepare
+	KindCommit     = MarkCommit
+	KindGeneration = MarkGeneration
+)
+
+// The reply kinds: the witness's state, a refusal and the hello.
+const (
+	kindState   = "state"
+	kindRefused = "refused"
+	kindHello   = "hello"
+)
+
+// The refusal codes, each the error of the same meaning.
+const (
+	CodeMalformed = "MALFORMED"
+	CodeConflict  = "CONFLICT"
+	CodeHistory   = "HISTORY"
+	CodeEmpty     = "EMPTY"
+	CodeExists    = "EXISTS"
+	CodeNotCommit = "NOT_COMMIT"
+	CodeDown      = "DOWN"
+)
+
+var codeErrors = []struct {
+	code string
+	err  error
+}{
+	{CodeMalformed, ErrMalformed}, {CodeConflict, ErrConflict}, {CodeHistory, ErrHistory},
+	{CodeEmpty, ErrEmpty}, {CodeExists, ErrExists}, {CodeNotCommit, ErrNotCommit},
+}
+
+// codeOf is the refusal code of an operation's error: DOWN for a witness
+// that cannot serve (broken, closed or failed).
+func codeOf(err error) string {
+	for _, c := range codeErrors {
+		if errors.Is(err, c.err) {
+			return c.code
+		}
+	}
+	return CodeDown
+}
+
+// errorOf is the error a refusal code stands for.
+func errorOf(code string) error {
+	for _, c := range codeErrors {
+		if c.code == code {
+			return c.err
+		}
+	}
+	return ErrDown
+}
+
+// ErrDown says that the witness answered that it serves nothing.
+var ErrDown = errors.New("witnessd: the witness serves nothing")
+
+// MaxDocumentBytes bounds a witness document on the socket.
+const MaxDocumentBytes = 32 << 20
+
+// maxFrame bounds a frame: a document in base64 and the members around it.
+const maxFrame = MaxDocumentBytes/3*4 + 4096
+
+// request is one request on the socket.
+type request struct {
+	Kind    string
+	After   int64  // genesis, prepare, commit, generation
+	At      int64  // read
+	Witness []byte // genesis, prepare, commit
+}
+
+var requestMembers = map[string][]string{
+	KindRead:       {"at", "format", "kind"},
+	KindGenesis:    {"after", "format", "kind", "witness"},
+	KindPrepare:    {"after", "format", "kind", "witness"},
+	KindCommit:     {"after", "format", "kind", "witness"},
+	KindGeneration: {"after", "format", "kind"},
+}
+
+func canonical(v any) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return rbjson.Canonicalize(raw)
+}
+
+func encodeRequest(r request) ([]byte, error) {
+	want, ok := requestMembers[r.Kind]
+	if !ok {
+		return nil, fmt.Errorf("witnessd: unknown request kind %q", r.Kind)
+	}
+	obj := map[string]any{"format": Format, "kind": r.Kind}
+	for _, name := range want {
+		switch name {
+		case "after":
+			obj[name] = r.After
+		case "at":
+			obj[name] = r.At
+		case "witness":
+			if len(r.Witness) > MaxDocumentBytes {
+				return nil, fmt.Errorf("%w: a document of %d bytes", ErrMalformed, len(r.Witness))
+			}
+			obj[name] = base64.StdEncoding.EncodeToString(r.Witness)
+		}
+	}
+	return canonical(obj)
+}
+
+// parseFrame parses a frame body strictly: exactly its canonical encoding,
+// naming the format.
+func parseFrame(body []byte) (map[string]any, error) {
+	obj, err := rbjson.Parse(body)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrMalformed, err)
+	}
+	again, err := rbjson.Canonicalize(body)
+	if err != nil || string(again) != string(body) {
+		return nil, fmt.Errorf("%w: not canonical", ErrMalformed)
+	}
+	if f, _ := obj["format"].(string); f != Format {
+		return nil, fmt.Errorf("%w: the format is not %s", ErrMalformed, Format)
+	}
+	return obj, nil
+}
+
+func exactly(obj map[string]any, want []string) error {
+	if len(obj) != len(want) {
+		return fmt.Errorf("%w: members unknown or missing", ErrMalformed)
+	}
+	for _, name := range want {
+		if _, ok := obj[name]; !ok {
+			return fmt.Errorf("%w: %s is missing", ErrMalformed, name)
+		}
+	}
+	return nil
+}
+
+func count(obj map[string]any, name string) (int64, error) {
+	n, ok := obj[name].(int64)
+	if !ok || n < 0 {
+		return 0, fmt.Errorf("%w: %s is not a count", ErrMalformed, name)
+	}
+	return n, nil
+}
+
+func document(obj map[string]any, name string) ([]byte, error) {
+	s, ok := obj[name].(string)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s is not a string", ErrMalformed, name)
+	}
+	b, err := base64.StdEncoding.Strict().DecodeString(s)
+	if err != nil || len(b) == 0 || len(b) > MaxDocumentBytes {
+		return nil, fmt.Errorf("%w: %s is not a document in base64", ErrMalformed, name)
+	}
+	return b, nil
+}
+
+func decodeRequest(body []byte) (request, error) {
+	obj, err := parseFrame(body)
+	if err != nil {
+		return request{}, err
+	}
+	kind, _ := obj["kind"].(string)
+	want, ok := requestMembers[kind]
+	if !ok {
+		return request{}, fmt.Errorf("%w: unknown kind", ErrMalformed)
+	}
+	if err := exactly(obj, want); err != nil {
+		return request{}, err
+	}
+	r := request{Kind: kind}
+	for _, name := range want {
+		switch name {
+		case "after":
+			r.After, err = count(obj, name)
+		case "at":
+			r.At, err = count(obj, name)
+		case "witness":
+			r.Witness, err = document(obj, name)
+		}
+		if err != nil {
+			return request{}, err
+		}
+	}
+	return r, nil
+}
+
+var (
+	stateMembers   = []string{"at", "digest", "format", "generation", "head", "kind", "seq", "witness"}
+	refusedMembers = []string{"code", "format", "kind"}
+)
+
+func nullable(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func encodeState(s State) ([]byte, error) {
+	var witness any
+	if s.Witness != nil {
+		witness = base64.StdEncoding.EncodeToString(s.Witness)
+	}
+	return canonical(map[string]any{"at": nullable(s.At), "digest": nullable(s.Digest), "format": Format,
+		"generation": s.Generation, "head": nullable(s.Head), "kind": kindState, "seq": s.Seq, "witness": witness})
+}
+
+func encodeRefusal(code string) []byte {
+	b, _ := canonical(map[string]any{"code": code, "format": Format, "kind": kindRefused})
+	return b
+}
+
+// helloBody is the server's greeting, sent with its credentials.
+func helloBody() []byte {
+	b, _ := canonical(map[string]any{"format": Format, "kind": kindHello})
+	return b
+}
+
+// optDigest reads a member that is null or a sha256 digest.
+func optDigest(obj map[string]any, name string) (string, error) {
+	switch v := obj[name].(type) {
+	case nil:
+		return "", nil
+	case string:
+		if digestPattern.MatchString(v) {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf("%w: %s is not a digest", ErrMalformed, name)
+}
+
+// decodeReply reads the server's answer: a state, or a refusal as the error
+// its code stands for.
+func decodeReply(body []byte) (State, error) {
+	obj, err := parseFrame(body)
+	if err != nil {
+		return State{}, err
+	}
+	switch obj["kind"] {
+	case kindRefused:
+		if err := exactly(obj, refusedMembers); err != nil {
+			return State{}, err
+		}
+		code, _ := obj["code"].(string)
+		return State{}, &RefusedError{Code: code}
+	case kindState:
+	default:
+		return State{}, fmt.Errorf("%w: unknown reply kind", ErrMalformed)
+	}
+	if err := exactly(obj, stateMembers); err != nil {
+		return State{}, err
+	}
+	var s State
+	if s.Seq, err = count(obj, "seq"); err != nil {
+		return State{}, err
+	}
+	if s.Generation, err = count(obj, "generation"); err != nil {
+		return State{}, err
+	}
+	for name, p := range map[string]*string{"at": &s.At, "digest": &s.Digest, "head": &s.Head} {
+		if *p, err = optDigest(obj, name); err != nil {
+			return State{}, err
+		}
+	}
+	if obj["witness"] != nil {
+		if s.Witness, err = document(obj, "witness"); err != nil {
+			return State{}, err
+		}
+	}
+	if (s.Seq == 0) != (s.Head == "") {
+		return State{}, fmt.Errorf("%w: the sequence and head disagree", ErrMalformed)
+	}
+	return s, nil
+}
+
+// RefusedError is the witness's refusal of a request. It matches, with
+// errors.Is, the error its code stands for (ErrConflict, ErrHistory, ...).
+type RefusedError struct{ Code string }
+
+func (e *RefusedError) Error() string     { return "witnessd: the witness refused: " + e.Code }
+func (e *RefusedError) Is(err error) bool { return errorOf(e.Code) == err }
