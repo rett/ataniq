@@ -155,6 +155,16 @@ func TestFieldTable(t *testing.T) {
 				t.Errorf("store rows give %s, which is not a summary member", member)
 			}
 		}
+		for member := range summaryProjections {
+			if !slices.Contains(summary, member) {
+				t.Errorf("projection for %s, which is not a summary member", member)
+			}
+		}
+		for member := range policyProjections {
+			if f, ok := childFields(inStore, "")[member]; !ok || !slices.Contains(f.through, "policy") {
+				t.Errorf("projection for %s, which is not witnessed as policy", member)
+			}
+		}
 		for _, f := range childFields(inStore, "") {
 			if slices.Contains(f.through, "policy") {
 				if _, ok := witnesses["policy."+f.path]; !ok {
@@ -181,6 +191,11 @@ func TestFieldTable(t *testing.T) {
 		copies := slices.Sorted(maps.Keys(copyMembers()))
 		if !slices.Equal(copies, []string{"quarantined", "retired"}) {
 			t.Errorf("copies %v", copies)
+		}
+		for name := range copyProjections {
+			if !slices.Contains(copies, name) {
+				t.Errorf("projection for %s, which is no copy", name)
+			}
 		}
 	})
 }
