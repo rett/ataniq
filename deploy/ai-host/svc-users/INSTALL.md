@@ -1,15 +1,16 @@
 # Installing the managed layout on an AI host
 
-The managed path runs the home, the daemon, the launcher and each project's
-holder and workload under accounts of their own, behind root-owned files,
-folders, units and sockets (N2 sections 3 and 4). `install.sh` writes that
+The managed path runs the home, the daemon, the launcher, the render broker with
+its witness, and each project's holder and workload under accounts of their own,
+behind root-owned files, folders, units and sockets (N2 sections 3 and 4). `install.sh` writes that
 layout for you, one phase at a time, from a names file. Each phase prints its
 plan first: every step with its exact command and the whole text of every file
 it would write. It changes the host only when you run it again as root with
 the digest of the plan you read.
 
-What it makes: the access groups and the service accounts, the persistent
-folders, a `tmpfiles.d` file for the run folders and a `sysctl.d` file for
+What it makes: the access groups and the service accounts (the render broker's
+and its witness's included), the persistent folders (each render account's state
+folder too), a `tmpfiles.d` file for the run folders and a `sysctl.d` file for
 Yama, the unit files of the home, the daemon and the launcher (with the
 launcher's broker socket, the desk socket and the root admin socket), the two
 slices, the launcher's instance and projects files, and, with the release
@@ -111,7 +112,11 @@ Do each as root, from your installed copy, with the names file of the host.
    dev names it refuses a production marker, a missing dev deploy kit folder, and
    a folder on the way to a marker that others cannot search. It makes the three
    groups, the home and daemon accounts (locked system accounts with a nologin
-   shell, the daemon in the gate and launch groups only), the folders, the
+   shell, the daemon in the gate and launch groups only), the render broker's
+   and the render witness's accounts (locked system accounts of their own, each
+   with its own group only, the home `/`, no home folder and a nologin shell),
+   the folders (the state folder of each render account, under `/var/lib`, owned
+   by that account and its own group with mode 0700), the
    `tmpfiles.d` file and its run folders, the Yama file (`sysctl -p`), the top
    slice, and the units of the home and the launcher. An account or group that
    is already there counts as `already` only when its numbers are its own: its
