@@ -89,6 +89,12 @@ var compiledMissing = slices.Clone(knownChecks)
 
 func (w Waiver) lists(check string) bool { return slices.Contains(w.AbsentChecks, check) }
 
+// renderBuilds is true: a waiver's builds may also hold the render pair,
+// ataniq-render and ataniq-render-witness, both or neither. The deploy kit's
+// set-builds writes the pair; a waiver from before it has none, and Check
+// refuses a render executable then as one the record does not hold.
+const renderBuilds = true
+
 // memberSet returns the member names the record's top level must have: the
 // release set and the five dev members, with report_digest only when the file
 // has one. Whether it must have one is a rule of the lists (validateLists): none
