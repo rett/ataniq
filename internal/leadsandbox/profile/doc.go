@@ -90,6 +90,31 @@
 // runtimes, whether or not the lead has coordinators. The package says where
 // the folders lie and how they are bound, and nothing about what is in them.
 //
+// # The render gate row
+//
+// A managed lead reaches the render broker through the broker's gate socket.
+// When the inputs name the socket's host folder ([Inputs.RenderGateDir], the
+// host layout's RenderSocketDir), the table has one more row, the last before
+// the remount: a read-only bind of that folder, source role [RoleRenderGate],
+// at [RenderGateInside], /ataniq/render. The socket is then
+// [RenderGateSocketInside], /ataniq/render/render.sock, the path Qargi's gate
+// connects to. A connection needs only search on the folder and write on the
+// socket, which a read-only mount allows; the lead cannot make, remove or
+// replace a file in the folder. Who may connect is the broker's to decide
+// (its admission of the peer's control group, project and role), not the
+// profile's.
+//
+// The row is optional: without the folder the table and the digest are what
+// they were before the row existed. With it the digest changes, by the row
+// and its role, not by the folder's host path. [ValidateTable] refuses a
+// table whose render gate row is anything but that row (another place, a
+// read-write bind, a file, an optional row, a second row), any other row at or
+// below /ataniq/render, and any other row whose source is, lies in or contains
+// the folder. [Inputs.Validate] also refuses a folder in or above the state
+// root. The package does not know the host's layout: the caller pins the
+// folder to the layout's (the holder of a managed start does), and a scratch
+// start names none.
+//
 // # The git identity is bound as a folder
 //
 // GIT_CONFIG_GLOBAL names [GitIdentityInside], /ataniq/git/config. The row

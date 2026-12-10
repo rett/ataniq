@@ -403,6 +403,12 @@ func (a *attempt) validate() error {
 	a.reportDir = ReportFolder(a.in.RuntimeRoot, a.in.LayoutRole)
 	a.fifo = ReportFIFO(a.in.RuntimeRoot, a.in.LayoutRole)
 	a.boundDir = boundFolder(a.in.RuntimeRoot, a.in.LayoutRole)
+	if a.in.Sources.RenderGateDir != "" {
+		// Only a managed start binds the render gate, and only after its
+		// holder pinned the folder to the host layout's: a scratch start has
+		// no layout to pin it to.
+		return inputsErr("sources.render_gate_dir", "is given for a scratch start; only a managed start binds the render gate")
+	}
 	pin, err := a.in.trial(a.uid, a.gid)
 	if err != nil {
 		return err
