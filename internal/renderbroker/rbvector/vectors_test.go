@@ -146,7 +146,7 @@ func TestVectors(t *testing.T) {
 			c := loadCase(t, name, files[name])
 			var err error
 			if c.Side == "broker" {
-				err = RunBroker(c, func(Object, []string, *Fakes) Broker { return nullBroker{} })
+				err = RunBroker(c, newStateBroker)
 			} else {
 				err = RunQargi(c, func(string, Object) Object { return Object{"verdict": "unavailable"} })
 			}
