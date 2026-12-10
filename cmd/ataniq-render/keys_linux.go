@@ -87,38 +87,79 @@ func validKey(key []byte) bool {
 // The key is read on the calling goroutine, so no byte is read after keyFrom
 // returns and the echo is turned back on only once the reads have stopped. A
 // file is read through fileReader, which waits for input in slices and sees
-// an interruption between them, with its reads made non-blocking for the
-// entry (nonblocking); any other reader (a test's) is read as it is, and an
-// interruption is seen between its bytes.
+// an interruption between them, on a private non-blocking description.
+// Other readers (tests) see the interruption between bytes.
 func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) ([]byte, error) {
-	src := io.Reader(ctxReader{ctx, in})
-	if f, ok := in.(*os.File); ok {
-		fd := int(f.Fd())
-		saved, err := getTermios(fd)
-		if err != nil && !notTerminal(fd, err) {
-			return nil, fmt.Errorf("refused: standard input may be a terminal whose echo cannot be turned off (%v); nothing was read", err)
-		}
-		if err == nil {
-			quiet := saved
-			quiet.Lflag &^= echoBits
-			if err := putTermios(fd, &quiet); err != nil {
-				return nil, fmt.Errorf("the terminal's echo could not be turned off: %v; nothing was read", err)
-			}
-			defer restoreEcho(fd, saved)
-			if set, err := getTermios(fd); err != nil || set.Lflag&syscall.ECHO != 0 {
-				return nil, errors.New("refused: the terminal's echo is still on after it was turned off; nothing was read")
-			}
-			defer fmt.Fprintln(prompt)
-			fmt.Fprintf(prompt, "the provider key for %s (not shown): ", label)
-		}
-		restore, err := nonblocking(fd)
-		if err != nil {
-			return nil, fmt.Errorf("standard input could not be read without blocking (%v); nothing was read", err)
-		}
-		defer restore()
-		src = fileReader{ctx, fd}
+	f, ok := in.(*os.File)
+	if !ok {
+		return readLine(ctxReader{ctx, in}, credstore.MaxKeyBytes)
 	}
-	return readLine(src, credstore.MaxKeyBytes)
+	// File.Fd can switch a pollable file back to blocking mode. Control
+	// borrows its descriptor without changing the flags and pins its lifetime.
+	raw, err := f.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+	var key []byte
+	var readErr error
+	if err := raw.Control(func(fd uintptr) {
+		key, readErr = keyFromFD(ctx, int(fd), prompt, label)
+	}); err != nil {
+		return nil, err
+	}
+	return key, readErr
+}
+
+func keyFromFD(ctx context.Context, source int, prompt io.Writer, label string) ([]byte, error) {
+	fd, err := privateInput(source)
+	if err != nil {
+		return nil, fmt.Errorf("refused: could not open private non-blocking standard input (%v); nothing was read", err)
+	}
+	defer syscall.Close(fd)
+	saved, err := getTermios(fd)
+	if err != nil && !notTerminal(fd, err) {
+		return nil, fmt.Errorf("refused: standard input may be a terminal whose echo cannot be turned off (%v); nothing was read", err)
+	}
+	if err == nil {
+		quiet := saved
+		quiet.Lflag &^= echoBits
+		if err := putTermios(fd, &quiet); err != nil {
+			return nil, fmt.Errorf("the terminal's echo could not be turned off: %v; nothing was read", err)
+		}
+		defer restoreEcho(fd, saved)
+		if set, err := getTermios(fd); err != nil || set.Lflag&syscall.ECHO != 0 {
+			return nil, errors.New("refused: the terminal's echo is still on after it was turned off; nothing was read")
+		}
+		defer fmt.Fprintln(prompt)
+		fmt.Fprintf(prompt, "the provider key for %s (not shown): ", label)
+	}
+	reader := fileReader{ctx, fd}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return nil, err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		return readLine(reader, credstore.MaxKeyBytes)
+	}
+	// Reopening a regular file starts at zero. Read at the caller's
+	// position and advance it by the bytes consumed, including the newline.
+	start, err := syscall.Seek(source, 0, io.SeekCurrent)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := syscall.Seek(fd, start, io.SeekStart); err != nil {
+		return nil, err
+	}
+	key, readErr := readLine(reader, credstore.MaxKeyBytes)
+	end, err := syscall.Seek(fd, 0, io.SeekCurrent)
+	if err == nil {
+		_, err = syscall.Seek(source, end-start, io.SeekCurrent)
+	}
+	if err != nil {
+		clear(key)
+		return nil, err
+	}
+	return key, readErr
 }
 
 // echoBits are the local modes key entry clears for the read: the echo of
@@ -164,7 +205,7 @@ const pollSlice = 50 * time.Millisecond
 // goroutine. It waits until fd is readable (ppoll) in slices of pollSlice and
 // answers errInterrupted, reading nothing, once ctx is done: no read of it is
 // left blocked when it returns. Its reads never block: fd is non-blocking
-// (nonblocking), so when another reader of the same input took the byte
+// (privateInput), so when another reader of the same input took the byte
 // ppoll reported, the read answers EAGAIN and the wait, with its look at the
 // interruption, starts again.
 type fileReader struct {
@@ -200,28 +241,20 @@ func (r fileReader) Read(p []byte) (int, error) {
 	}
 }
 
-// nonblocking sets O_NONBLOCK on fd for the key entry, so that a read made
-// after ppoll reported input never waits: another reader may have taken it
-// first. The flag belongs to the open file description, which other
-// processes holding the same input share (a duplicate of fd would share it
-// too); restore clears it again, and only it, on the status flags as they
-// are then. When fd was non-blocking already, nothing is changed.
-func nonblocking(fd int) (restore func(), err error) {
-	flags, err := fcntl(fd, syscall.F_GETFL, 0)
+// privateInput reopens the same input with its own file status flags.
+// Reject descriptors that did not grant read access in the first place.
+func privateInput(source int) (int, error) {
+	flags, err := fcntl(source, syscall.F_GETFL, 0)
 	if err != nil {
-		return nil, err
+		return -1, err
 	}
-	if flags&syscall.O_NONBLOCK != 0 {
-		return func() {}, nil
+	const oPath = 0x200000 // Linux O_PATH
+	mode := flags & syscall.O_ACCMODE
+	if flags&oPath != 0 || (mode != syscall.O_RDONLY && mode != syscall.O_RDWR) {
+		return -1, syscall.EBADF
 	}
-	if _, err := fcntl(fd, syscall.F_SETFL, flags|syscall.O_NONBLOCK); err != nil {
-		return nil, err
-	}
-	return func() {
-		if now, err := fcntl(fd, syscall.F_GETFL, 0); err == nil {
-			fcntl(fd, syscall.F_SETFL, now&^syscall.O_NONBLOCK)
-		}
-	}, nil
+	return syscall.Open(fmt.Sprintf("/proc/self/fd/%d", source),
+		syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC|syscall.O_NOCTTY, 0)
 }
 
 // fcntl is fcntl(2) with an integer argument.

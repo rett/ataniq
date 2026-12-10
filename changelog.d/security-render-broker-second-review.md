@@ -58,3 +58,5 @@
   another envelope's write halted the broker while the poll was out.
   Each request also consumes the operation's remaining time on a monotonic
   clock, including time spent waiting for a paused fetch to resume.
+  Key entry opens a private non-blocking input description so overlapping
+  readers keep their own settings. It refuses an input it cannot reopen.

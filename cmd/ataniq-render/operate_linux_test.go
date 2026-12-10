@@ -1037,6 +1037,111 @@ func TestKeyEnterInterruptedReadsNothingAfter(t *testing.T) {
 	})
 }
 
+// readingContext signals when the key reader first checks for cancellation.
+type readingContext struct {
+	context.Context
+	once    sync.Once
+	started chan struct{}
+}
+
+func (c *readingContext) Err() error {
+	c.once.Do(func() { close(c.started) })
+	return c.Context.Err()
+}
+
+func TestKeyReadersKeepSharedPipeFlags(t *testing.T) {
+	in, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	defer w.Close()
+	fd := int(in.Fd())
+	original, err := fcntl(fd, syscall.F_GETFL, 0)
+	if err != nil || original&syscall.O_NONBLOCK != 0 {
+		t.Fatalf("blocking pipe flags %#x: %v", original, err)
+	}
+	check := func() {
+		t.Helper()
+		if got, err := fcntl(fd, syscall.F_GETFL, 0); err != nil || got != original {
+			t.Errorf("shared flags %#x, want %#x: %v", got, original, err)
+		}
+	}
+	start := func() func() {
+		ctx, cancel := context.WithCancel(t.Context())
+		watch := &readingContext{Context: ctx, started: make(chan struct{})}
+		done := make(chan error, 1)
+		go func() {
+			_, err := keyFrom(watch, in, io.Discard, "sample")
+			done <- err
+		}()
+		select {
+		case <-watch.started:
+		case err := <-done:
+			cancel()
+			t.Fatalf("entry failed before the first read: %v", err)
+		}
+		return func() {
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, errInterrupted) {
+					t.Errorf("cancelled read: %v", err)
+				}
+			case <-time.After(5 * pollSlice):
+				w.Close()
+				t.Fatal("reader still waiting after cancellation")
+			}
+		}
+	}
+	first := start()
+	check()
+	second := start()
+	check()
+	first()
+	check()
+	second()
+	check()
+}
+
+func TestKeyFileKeepsPosition(t *testing.T) {
+	in, err := os.CreateTemp(t.TempDir(), "lines")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	if _, err := in.WriteString("first\nsecond\nthird\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Seek(6, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	key, err := keyFrom(t.Context(), in, io.Discard, "sample")
+	if err != nil || string(key) != "second" {
+		t.Fatalf("file entry: %q, %v", key, err)
+	}
+	rest, err := io.ReadAll(in)
+	if err != nil || string(rest) != "third\n" {
+		t.Fatalf("remaining input: %q, %v", rest, err)
+	}
+}
+
+func TestKeyEntryRefusesWriteOnlyInput(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	if _, err := w.WriteString("sample\n"); err != nil {
+		t.Fatal(err)
+	}
+	key, err := keyFrom(t.Context(), w, io.Discard, "sample")
+	if err == nil || !strings.Contains(err.Error(), "private non-blocking standard input") || len(key) != 0 {
+		t.Fatalf("entry on write end returned %d bytes, %v", len(key), err)
+	}
+}
+
 // takenAfterReady is a context whose second look at the interruption,
 // fileReader's look once ppoll reported input, lets another reader take
 // that input and the interruption come before it answers: it answers what
