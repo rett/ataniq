@@ -24,6 +24,10 @@ type specInput struct {
 	GoFile string
 	// Stdio is the descriptors of a start; nil for a spec that is only matched.
 	Stdio *leadunit.Stdio
+	// GateGID is the gid of the layout's render gate group for the start of a
+	// workload whose root inputs name the gate folder (renderGateGID), and 0
+	// for every other spec. buildSpec refuses it for a holder.
+	GateGID uint32
 }
 
 // hostJoin joins the root and layout paths.
@@ -51,8 +55,11 @@ func hookFolder(root string, lay hostlayout.Layout, inst16, stem string) string 
 }
 
 // inputsPath is the path of root's managed inputs file of a role, the layout's
-// sandbox inputs folder below the root joined with <role>.json. It is a name and
-// nothing more: the launcher never opens, stats or checks what is there.
+// sandbox inputs folder below the root joined with <role>.json. The spec names
+// it and nothing more. The launcher reads the file at one point only, the start
+// of a workload, and takes one member from it: sources.render_gate_dir, which
+// decides the workload's supplementary group (renderGateGID). The starter and
+// the holder judge the whole file themselves.
 func inputsPath(root string, lay hostlayout.Layout, role string) string {
 	return hostJoin(root, lay.SandboxInputs, role+".json")
 }
@@ -86,7 +93,9 @@ func parentHolderName(t unitid.Tuple) (string, error) {
 // working directory and the go-file. No other field is set, and Hardening stays
 // empty. The workload's fixed flags name the hook folder and root's inputs file,
 // both from the layout and the verified tuple: no request, holder or projects-file
-// line sets either.
+// line sets either. A workload's one supplementary group is GateGID when it is
+// not 0, which only the start of a workload passes; a holder's spec never has
+// one, and a GateGID given for a holder is an error.
 func buildSpec(in specInput) (leadunit.Spec, error) {
 	name, err := in.Tuple.UnitName(in.Purpose)
 	if err != nil {
@@ -126,18 +135,25 @@ func buildSpec(in specInput) (leadunit.Spec, error) {
 		if spec.Parent, err = parentHolderName(tuple); err != nil {
 			return leadunit.Spec{}, err
 		}
+		if in.GateGID != 0 {
+			return leadunit.Spec{}, fmt.Errorf("launcher: a holder never gets the render gate group")
+		}
 	case unitid.Workload:
 		hf := hookFolder(in.Root, in.Layout, in.Inst.Inst16, stem)
 		if err := checkInputsFolder(in.Layout); err != nil {
 			return leadunit.Spec{}, err
 		}
 		// The starter takes the inputs path from this argument and from nowhere
-		// else; the launcher reads nothing there (the starter and the holder each
-		// read the file themselves).
+		// else; buildSpec reads nothing there (the starter and the holder each
+		// read the file themselves, and only a workload's start reads its
+		// render gate member, before buildSpec, see renderGateGID).
 		spec.Argv = []string{hostJoin(in.Root, in.Layout.LibDir, in.Layout.ProbeExe), "--managed-start", "--hook-dir", hf, "--inputs", inputsPath(in.Root, in.Layout, tuple.Role)}
 		spec.WorkDir = hostJoin(in.Root, in.Proj.Workspace)
 		spec.User, spec.Group = in.Proj.WorkloadUser, in.Proj.WorkloadUser
 		spec.Parent = holder
+		if in.GateGID != 0 {
+			spec.SupplementaryGroups = []uint32{in.GateGID}
+		}
 	default:
 		return leadunit.Spec{}, fmt.Errorf("launcher: purpose %q is not holder or workload", in.Purpose)
 	}

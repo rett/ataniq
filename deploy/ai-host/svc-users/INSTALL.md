@@ -240,7 +240,11 @@ phase base say so too.
 **The render gate group** (`RENDER_GATE_GROUP`, `ataniq-render-gate` with the
 release names) is the group that may connect to the broker's socket. Phase base
 makes it with no member, and a group of that name that already has a member is
-`different`. A later change decides who joins it; until then add no one.
+`different`. Add no one to it: a managed lead's workload reaches the gate
+through a supplementary group that the launcher adds to that start's unit only
+when root's managed inputs file of the lead names the gate folder
+(`sources.render_gate_dir`), so the group keeps no member and the gate peers
+file still decides who the broker admits.
 
 **The three run folders** come from the base `tmpfiles.d` file, like the other
 run folders, so each exists with its owner, group and mode before its socket can
