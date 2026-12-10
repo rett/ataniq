@@ -6,17 +6,21 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"ataniq/internal/peeradmit"
 	"ataniq/internal/peercred"
 	"ataniq/internal/renderbroker/rbrecord"
 	"ataniq/internal/renderbroker/rbstate"
@@ -144,8 +148,20 @@ func serve(t *testing.T, cfg Config, socket Socket) string {
 	return path
 }
 
+// gateConfig serves b to the one peer of cred: the operator socket reads it
+// through a peercred fake, the gate socket's admission walk through the
+// evidence of a live process of cred's user with two threads, both in cred's
+// cgroup; a cgroup error is the error of reading the leader's cgroup.
 func gateConfig(b Broker, cred peercred.Cred) Config {
-	return Config{Broker: b, GatePeers: []GatePeer{gatePeer()}, Peer: &peercred.Fake{Cred: cred}}
+	return Config{Broker: b, GatePeers: []GatePeer{gatePeer()}, Peer: &peercred.Fake{Cred: cred}, Evidence: evidence(cred)}
+}
+
+func evidence(cred peercred.Cred) *peeradmit.Fake {
+	f := peeradmit.NewFake(cred.UID, cred.PID, 2, cred.Cgroup)
+	if cred.CgroupErr != nil {
+		f.TaskErrs = map[string]error{strconv.Itoa(cred.PID): cred.CgroupErr}
+	}
+	return f
 }
 
 func dial(t *testing.T, path string) net.Conn {
@@ -420,9 +436,134 @@ func TestPeerUnreadable(t *testing.T) {
 		fake := newFake()
 		cfg := gateConfig(fake, gateCred())
 		cfg.Peer = &peercred.Fake{Err: peercred.ErrNoPidfd}
+		ev := evidence(gateCred())
+		ev.CredErr = peercred.ErrNoPidfd
+		cfg.Evidence = ev
 		c := dial(t, serve(t, cfg, socket))
 		closedSilently(t, c)
 	}
+}
+
+// The gate's admission walk refuses a process of the gate peer's user in the
+// gate peer's group whose leader is dead or a zombie, one of whose threads
+// is outside the group, which has too many threads or whose process is gone
+// by the end of the walk; it is closed with nothing written, the broker
+// is not called, and the walk's pidfd is closed.
+func TestGateAdmissionWalk(t *testing.T) {
+	below := gatePeer()
+	below.Below = true
+	pid := strconv.Itoa(gateCred().PID)
+	worker := strconv.Itoa(gateCred().PID + 1)
+	cases := []struct {
+		name  string
+		peer  GatePeer
+		set   func(*peeradmit.Fake)
+		admit bool
+	}{
+		{"admitted", gatePeer(), func(*peeradmit.Fake) {}, true},
+		{"thread outside the unit", gatePeer(), func(f *peeradmit.Fake) {
+			f.TaskGroups = map[string]string{worker: "/qargi.slice/other.service"}
+		}, false},
+		{"thread below the exact unit", gatePeer(), func(f *peeradmit.Fake) {
+			f.TaskGroups = map[string]string{worker: gateGroup + "/sub"}
+		}, false},
+		{"thread below, below allowed", below, func(f *peeradmit.Fake) {
+			f.TaskGroups = map[string]string{worker: gateGroup + "/sub"}
+		}, true},
+		{"thread outside, below allowed", below, func(f *peeradmit.Fake) {
+			f.TaskGroups = map[string]string{worker: "/qargi.slice/other.service"}
+		}, false},
+		{"leader outside the unit", gatePeer(), func(f *peeradmit.Fake) {
+			f.TaskGroups = map[string]string{pid: "/qargi.slice/other.service"}
+		}, false},
+		{"zombie leader", gatePeer(), func(f *peeradmit.Fake) { f.ProcStat = pid + " (gate) Z 1" }, false},
+		{"dead leader", gatePeer(), func(f *peeradmit.Fake) { f.ProcStat = pid + " (gate) X 1" }, false},
+		{"process gone", gatePeer(), func(f *peeradmit.Fake) { f.Dead = true }, false},
+		{"too many threads", gatePeer(), func(f *peeradmit.Fake) {
+			f.ProcStatus = "Threads:\t" + strconv.Itoa(peeradmit.MaxThreads+1) + "\n"
+		}, false},
+		{"threads grew past the limit", gatePeer(), func(f *peeradmit.Fake) {
+			for i := range peeradmit.MaxThreads {
+				f.Tasks = append(f.Tasks, strconv.Itoa(gateCred().PID+2+i))
+			}
+			f.ProcStatus = "Threads:\t2\n"
+		}, false},
+		{"leader task missing", gatePeer(), func(f *peeradmit.Fake) { f.Tasks = []string{worker} }, false},
+		{"pidfd of another process", gatePeer(), func(f *peeradmit.Fake) { f.Info = "Pid:\t9\n" }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFake()
+			cfg := gateConfig(fake, gateCred())
+			cfg.GatePeers = []GatePeer{tc.peer}
+			ev := evidence(gateCred())
+			tc.set(ev)
+			cfg.Evidence = ev
+			var mu sync.Mutex
+			var logged []string
+			cfg.Log = func(format string, a ...any) {
+				mu.Lock()
+				logged = append(logged, fmt.Sprintf(format, a...))
+				mu.Unlock()
+			}
+			path := serve(t, cfg, Gate)
+			c := dial(t, path)
+			if tc.admit {
+				hello(t, c, Gate)
+				send(t, c, encode(t, Request{Kind: KindStop, Project: "alpha", Role: "gate", Record: []byte("{}")}, Gate))
+				if r := readReply(t, c); r.Refused {
+					t.Fatalf("reply = %+v", r)
+				}
+			} else {
+				offer(c, encode(t, Request{Kind: KindStop, Project: "alpha", Role: "gate", Record: []byte("{}")}, Gate))
+				closedSilently(t, c)
+				if n := len(fake.got()); n != 0 {
+					t.Fatalf("the broker was called %d times", n)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if !slices.ContainsFunc(logged, func(s string) bool { return strings.Contains(s, "peeradmit: peer refused") }) {
+					t.Fatalf("no walk refusal was logged: %q", logged)
+				}
+			}
+			if n := ev.Open(); n != 0 {
+				t.Fatalf("%d pidfds of the walk left open", n)
+			}
+		})
+	}
+}
+
+// Gate peers of one user and one group share one walk; a peer on another
+// group of the same user is walked on its own rule.
+func TestGateWalkPerRule(t *testing.T) {
+	fake := newFake()
+	cfg := gateConfig(fake, gateCred())
+	second := gatePeer()
+	second.Project = "beta"
+	other := gatePeer()
+	other.Project, other.Cgroup = "gamma", "/qargi.slice/other.service"
+	cfg.GatePeers = append(cfg.GatePeers, second, other)
+	walks := &countingEvidence{Fake: evidence(gateCred())}
+	cfg.Evidence = walks
+	path := serve(t, cfg, Gate)
+	r := exchange(t, path, Gate, encode(t, Request{Kind: KindStop, Project: "beta", Role: "gate", Record: []byte("{}")}, Gate))
+	if r.Refused {
+		t.Fatalf("reply = %+v", r)
+	}
+	if n := walks.pidfds.Load(); n != 2 {
+		t.Fatalf("%d walks, want 2: one per distinct rule", n)
+	}
+	refusedWith(t, exchange(t, path, Gate, encode(t, Request{Kind: KindStop, Project: "gamma", Role: "gate", Record: []byte("{}")}, Gate)), RefusedBinding)
+}
+
+type countingEvidence struct {
+	*peeradmit.Fake
+	pidfds atomic.Int64
+}
+
+func (e *countingEvidence) PIDFD(c net.Conn) (int, error) {
+	e.pidfds.Add(1)
+	return e.Fake.PIDFD(c)
 }
 
 // The operator socket admits root alone.
