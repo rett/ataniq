@@ -21,7 +21,9 @@
 //  4. it loads the packs from RenderPacksDir (packfs) and opens the
 //     credential store in RenderStateDir (credstore), which must pass its
 //     checks; the transport is the real one once a key is on file and one
-//     that sends nothing otherwise (transport.Select);
+//     that sends nothing otherwise (transport.Select). A dev launch build
+//     whose stand-in switch is on sends to the stand-in provider instead
+//     (devlaunch_linux.go); the release build has no switch;
 //  5. it reads the gate peers file RenderGatePeersPath (gatepeers_linux.go)
 //     and takes the inherited gate socket, render.sock in RenderSocketDir,
 //     in the folder of RenderGateGroup, and, when the system manager passed
@@ -360,8 +362,13 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 	if err != nil {
 		return fmt.Errorf("the gate peers file %s: %w", l.RenderGatePeersPath, err)
 	}
-	if via.t, err = selectTransport(b, registry, creds, logf); err != nil {
+	if via.t, err = devTransport(l, registry, logf); err != nil {
 		return err
+	}
+	if via.t == nil {
+		if via.t, err = selectTransport(b, registry, creds, logf); err != nil {
+			return err
+		}
 	}
 	a := b.Restart()
 	if b.Down() {
