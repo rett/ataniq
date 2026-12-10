@@ -7,9 +7,10 @@ import "ataniq/internal/renderbroker/rbrecord"
 // paths it owns (the handle, the slot-key lookup, the attempt's generation
 // and the witness gate); everything past that, and every other operation
 // except Qualify (qualify.go), Operator (operator.go), Register
-// (register.go, but for its successor checks) and Launch admission
-// (admit.go, up to execution), belongs to a later row and answers
-// NotImplemented, so its cases keep failing until that row lands.
+// (register.go, but for its successor checks), Launch admission (admit.go,
+// up to execution) and Execute (execute.go, up to the send), belongs to a
+// later row and answers NotImplemented, so its cases keep failing until that
+// row lands.
 
 // Status answers render-status/1; with deferred it starts a poll and returns
 // its handle (section 9).
@@ -45,40 +46,6 @@ func (b *Broker) unimplemented(op string) Answer {
 	}
 	defer end()
 	return notImplemented(op)
-}
-
-// Execute runs a deferred admission. Through the state core: the slot-key
-// lookup, the attempt, its generation (an admission of an earlier process is
-// STALE_OPERATION, vector 24g) and the witness gate, all before any provider
-// call and changing nothing.
-func (b *Broker) Execute(envelopeID, attemptID string) Answer {
-	end, refused := b.begin()
-	if refused != nil {
-		return *refused
-	}
-	defer end()
-	defer b.Serialize(envelopeID)()
-	v, err := b.load()
-	if err != nil {
-		return failed(err)
-	}
-	e, slot := LookupSlot(v.Store, v.Witness, envelopeID)
-	if slot != SlotFound {
-		return Refuse(slot.Code())
-	}
-	a, ok, err := e.Attempt(attemptID)
-	switch {
-	case !ok:
-		return Refuse(rbrecord.AttemptUnknown)
-	case err != nil:
-		return Refuse(rbrecord.StoreStale)
-	case !b.Current(a):
-		return Refuse(rbrecord.StaleOperation)
-	}
-	if code := Gate(v.Store, v.Witness, envelopeID, b.now()); code != "" {
-		return Refuse(code)
-	}
-	return notImplemented("execute")
 }
 
 // Complete finishes a deferred operation by its handle. Through the state

@@ -656,7 +656,10 @@ func TestStateExecute(t *testing.T) {
 	b := New(m.deps())
 	register(t, b, "renv-a")
 	register(t, b, "renv-b")
-	if a := b.Execute("renv-a", "att-1"); code(a) != NotImplemented {
+	// The test entry's stored envelope is no envelope record, so the
+	// send-time recheck cannot read it: damage. TestExecute runs real
+	// admissions.
+	if a := b.Execute("renv-a", "att-1"); code(a) != rbrecord.StoreStale {
 		t.Fatalf("current admission: %+v", a)
 	}
 	if a := b.Execute("renv-a", "att-2"); code(a) != rbrecord.AttemptUnknown {

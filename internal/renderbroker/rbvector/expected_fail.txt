@@ -205,9 +205,6 @@
 70d-stop-survives-ok
 70e-restore-past-qualification
 70f-b-deferred-credential
-70f-c-deferred-expired
-70f-d-deferred-terms
-70f-deferred-revoked
 71b-successor-after-rotation
 71c-owner-paths-after-rotation
 72c-stale-qualification-bytes
