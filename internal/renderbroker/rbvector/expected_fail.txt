@@ -19,7 +19,6 @@
 27-restart-after-accept
 28-restart-after-fetch
 29-status-wrong-envelope-digest
-30-foreign-envelope-ledger
 34b-repeated-job-mismatch
 34e-mismatch-after-reopen
 36b-partial-delivery-crash
