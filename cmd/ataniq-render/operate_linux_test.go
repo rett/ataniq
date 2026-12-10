@@ -816,6 +816,68 @@ func TestKeyEnterInterrupted(t *testing.T) {
 	}
 }
 
+// The second-model review: a standard input whose terminal settings could
+// not be read was read as a file is, so a terminal whose query failed took
+// the key with its echo on. key enter now reads such an input only when it
+// is clearly not a terminal (ENOTTY on a pipe, a socket or a regular file);
+// otherwise it reads nothing and sends nothing.
+func TestKeyEnterUnknownTerminal(t *testing.T) {
+	pipe := func(t *testing.T) *os.File {
+		t.Helper()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { r.Close() })
+		if _, err := w.WriteString(plantedKey + "\n"); err != nil {
+			t.Fatal(err)
+		}
+		w.Close()
+		return r
+	}
+	enter := func(t *testing.T, in *os.File) (*cli, int, string, string) {
+		t.Helper()
+		c := newCLI(t)
+		var out, errs bytes.Buffer
+		code := operate(t.Context(), []string{"key", "enter", "image-prepaid"}, streams{stdin: in, stdout: &out, stderr: &errs},
+			c.h, c.l, cliOptions{})
+		noLeak(t, "key enter", out.String(), errs.String())
+		return c, code, out.String(), errs.String()
+	}
+
+	t.Run("a pipe is read", func(t *testing.T) {
+		c, code, _, errs := enter(t, pipe(t))
+		if code != 0 || c.keys.held()["image-prepaid"] != plantedKey {
+			t.Fatalf("exit %d, %q", code, errs)
+		}
+	})
+	for name, open := range map[string]func(t *testing.T) *os.File{
+		"a query that fails otherwise": func(t *testing.T) *os.File {
+			getTermios = func(int) (syscall.Termios, error) { return syscall.Termios{}, syscall.EIO }
+			t.Cleanup(func() { getTermios = termios })
+			return pipe(t)
+		},
+		"a character device": func(t *testing.T) *os.File {
+			f, err := os.Open(os.DevNull)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { f.Close() })
+			return f
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, code, out, errs := enter(t, open(t))
+			if code != 1 || out != "" || !strings.Contains(errs, "refused: standard input may be a terminal") {
+				t.Fatalf("exit %d, %q %q", code, out, errs)
+			}
+			if held := c.keys.held(); len(held) != 0 {
+				t.Fatal("a key was sent")
+			}
+		})
+	}
+}
+
 // key list prints the labels on file, a folder of the broker's account
 // only, and refuses a folder that is not.
 func TestKeyList(t *testing.T) {
