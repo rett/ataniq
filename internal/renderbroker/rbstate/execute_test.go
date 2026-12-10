@@ -237,9 +237,9 @@ func TestExecute(t *testing.T) {
 		{name: "pack no longer loaded", setup: []func(*testing.T, *admitEnv){func(t *testing.T, e *admitEnv) {
 			packs := maps.Clone(e.packs)
 			delete(packs, "pack-fixture")
-			deps := e.m.deps()
-			deps.Packs, deps.Signer = packs, e.signer
-			e.b = New(deps) // the same generation: the admission is still this process's
+			// The same process, so the admission and its wall clock are
+			// still its own; only its pack directory went away.
+			e.b.deps.Packs = packs
 		}}, code: rbrecord.PackNotInstalled, status: "unsupported"},
 		{name: "terms rotated, a new qualification for them", setup: []func(*testing.T, *admitEnv){planTier,
 			func(t *testing.T, e *admitEnv) {

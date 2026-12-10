@@ -18,11 +18,12 @@ import (
 // download-2.test.invalid, the one download host the envelope allows.
 
 // step is one scripted provider answer; at moves the clock once the request
-// is sent.
+// is sent, and then, when set, runs after that.
 type step struct {
 	resp Response
 	err  error
 	at   string
+	then func()
 }
 
 // scripted is a Transport that answers from a script and records every
@@ -47,6 +48,9 @@ func (s *scripted) Send(r Request) (Response, error) {
 	s.steps = s.steps[1:]
 	if st.at != "" {
 		s.m.now = st.at
+	}
+	if st.then != nil {
+		st.then()
 	}
 	return st.resp, st.err
 }

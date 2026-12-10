@@ -17,7 +17,12 @@ import (
 //   - the attempt: unknown, ATTEMPT_UNKNOWN; left untyped by damage,
 //     STORE_STALE; not a pending admission of this process (admitted by an
 //     earlier one, vector 24g, refused before admission, or already
-//     executed), STALE_OPERATION;
+//     executed), STALE_OPERATION. An execution that went as far as the
+//     Transport took the launch's wall clock, so an attempt whose wall clock
+//     this process no longer holds is STALE_OPERATION here, before the
+//     recheck, even while the store still shows it admitted with no receipt:
+//     its request may have reached the provider, and a refusal at send
+//     would release the units of a call the provider received;
 //   - the witness gate of P4 (RETIRED, CLOCK_ROLLBACK, QUARANTINED,
 //     STORE_STALE; vector 67b);
 //   - the send-time recheck, just before anything is sent, in this order:
@@ -72,6 +77,10 @@ func (b *Broker) Execute(envelopeID, attemptID string) Answer {
 	case !b.pendingAdmission(a):
 		return Refuse(rbrecord.StaleOperation)
 	}
+	wallClock, held := b.heldWallClock(envelopeID, attemptID)
+	if !held {
+		return Refuse(rbrecord.StaleOperation)
+	}
 	if code := Gate(v.Store, v.Witness, envelopeID, now); code != "" {
 		return Refuse(code)
 	}
@@ -83,7 +92,6 @@ func (b *Broker) Execute(envelopeID, attemptID string) Answer {
 	if err != nil {
 		return Refuse(rbrecord.StoreStale)
 	}
-	wallClock, _ := b.takeWallClock(envelopeID, attemptID)
 	return b.sendAttempt(v.Store, envelopeID, e, before, env, a, wallClock)
 }
 
@@ -175,6 +183,7 @@ func (b *Broker) refuseAtSend(config Config, id, now string, e *Entry, before Su
 	if err := b.commitEntry(id, now, before, e); err != nil {
 		return refusedBy(err)
 	}
+	b.takeWallClock(id, a.AttemptID)
 	answered := answer("receipt")
 	answered.Code = &v.code
 	answered.EnvelopeState = ptrTo(envelopeState(e))

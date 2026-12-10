@@ -197,7 +197,7 @@ func (o *operation) refetch() Answer {
 		a.SlotsLeft++
 		a.PubPending = ptrTo(true)
 		if err := o.commit(o.b.now()); err != nil {
-			return refusedBy(err)
+			return o.failed(err)
 		}
 	}
 	findings, answered, ok := o.fetchMissing()
