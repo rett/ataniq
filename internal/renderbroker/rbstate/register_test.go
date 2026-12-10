@@ -549,17 +549,36 @@ func TestRegister(t *testing.T) {
 		conflicting := e.sealed(t, e.k1, "renv-a", func(r map[string]any) { r["work_item"] = "work-item-2" })
 		e.commit(t, "renv-a", func(entry *Entry) { entry.Terminal = true })
 		e.refusedUnchanged(t, rbrecord.ReceiptLimit, func() Answer { return e.b.Register(conflicting) })
-		// Without a general slot the terminal stop is a later row's.
+		// Without a general slot the conflict appends the terminal stop
+		// instead, as every stop does, and after it RECEIPT_LIMIT.
 		e.commit(t, "renv-a", func(entry *Entry) {
 			entry.Terminal = false
 			a := testAttempt("att-1", 1)
 			a.SlotsLeft = e.config.Limits.MaxReceiptsPerEnvelope - 2
 			entry.Attempts = map[string]Checked[Attempt]{"att-1": Valid(a)}
 		})
-		before := e.domains()
-		if a := e.b.Register(conflicting); code(a) != NotImplemented || !bytes.Equal(before, e.domains()) {
-			t.Fatalf("a conflict at a full ledger: %+v", a)
+		e.tick("2026-12-09T10:04:00Z")
+		a := e.b.Register(conflicting)
+		if a.Kind != "receipt" || code(a) != rbrecord.ReceiptCapReached || a.EnvelopeState == nil ||
+			*a.EnvelopeState != "stopped" || len(a.Receipts) != 1 || len(a.Returned) != 0 {
+			t.Fatalf("a conflict at a full ledger: %+v (%v)", a, a.Err)
 		}
+		r := verifiedBy[*rbrecord.Receipt](t, e.signer, a.Receipts[0])
+		if r.Kind != "stop" || r.Sequence != 1 || r.Code == nil || *r.Code != rbrecord.ReceiptCapReached ||
+			r.StopDetail == nil || r.StopDetail.By != "broker" || r.StopDetail.EvidenceSHA256 != nil ||
+			r.Time != "2026-12-09T10:04:00Z" {
+			t.Fatalf("terminal stop %+v", r)
+		}
+		s, w := e.m.docs(t)
+		entry := s.Envelopes["renv-a"]
+		if !entry.Terminal || len(entry.Receipts) != 1 || !bytes.Equal(entry.Receipts[0], a.Receipts[0]) ||
+			len(entry.Stopped) != 1 || entry.Stopped[0] != (Stop{Code: "RECEIPT_CAP_REACHED", Sequence: 1, By: "broker"}) ||
+			EnvelopeAgrees(s, w, "renv-a") != nil {
+			t.Fatalf("store entry after the terminal stop: %+v", entry)
+		}
+		// The conflict itself never appended: after the terminal stop it
+		// answers RECEIPT_LIMIT and changes nothing.
+		e.refusedUnchanged(t, rbrecord.ReceiptLimit, func() Answer { return e.b.Register(conflicting) })
 	})
 }
 
