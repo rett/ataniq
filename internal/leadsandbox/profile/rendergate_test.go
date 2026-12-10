@@ -68,7 +68,7 @@ func TestRenderGateRowOnlyWhenNamed(t *testing.T) {
 // A table without the row keeps the digest it had before the row existed; the
 // row changes the digest; the host path of the folder is not in it.
 func TestRenderGateDigest(t *testing.T) {
-	if got := mustDigest(t, fixture(Claude)); got != goldenClaude {
+	if got := mustDigest(t, fixture(gateRuntime)); got != gateGolden {
 		t.Errorf("the digest without the render gate changed: %s", got)
 	}
 	for _, rt := range Runtimes() {
@@ -101,11 +101,11 @@ func TestRenderGateFolderRefusals(t *testing.T) {
 		{"a never-mounted path", "/home/owner/.ssh", "never"},
 		{"another row's source", "/srv/owned/qargi", "render gate folder"},
 		{"above another row's source", "/srv/owned", "render gate folder"},
-		{"below another row's source", "/srv/owned/agent/claude/2.1.0/render", "render gate folder"},
+		{"below another row's source", "/srv/owned/agent/" + string(gateRuntime) + "/2.1.0/render", "render gate folder"},
 		{"a host row's folder", "/usr/lib/render", "render gate folder"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			err := withGate(Claude, tt.dir).Validate()
+			err := withGate(gateRuntime, tt.dir).Validate()
 			if err == nil {
 				t.Fatalf("the render gate folder %q is accepted", tt.dir)
 			}
@@ -120,7 +120,7 @@ func TestRenderGateFolderRefusals(t *testing.T) {
 // destination, a writable bind, a file, an optional row, a second row, a row
 // of another role at or below the place, a source shared with another row.
 func TestValidateTableRefusesAChangedRenderGateRow(t *testing.T) {
-	good := mustBinds(t, withGate(Claude, sampleGate))
+	good := mustBinds(t, withGate(gateRuntime, sampleGate))
 	if err := ValidateTable(good); err != nil {
 		t.Fatalf("the unchanged table is refused: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestValidateTableRefusesAChangedRenderGateRow(t *testing.T) {
 		{"another row from its folder", insert(Bind{Kind: KindRoBind, Inside: "/ataniq/x", Source: sampleGate, SourceRole: RoleExtra, IsDir: true}), "render gate folder"},
 		{"another row from inside its folder", insert(Bind{Kind: KindRoBind, Inside: "/ataniq/x", Source: sampleGate + "/" + RenderGateSocketName, SourceRole: RoleExtra}), "render gate folder"},
 		{"a row of another role at its place", func() []Bind {
-			c := mustBinds(t, fixture(Claude))
+			c := mustBinds(t, fixture(gateRuntime))
 			n := len(c)
 			return append(append(c[:n-1:n-1], Bind{Kind: KindRoBind, Inside: RenderGateInside, Source: "/srv/owned/sock", SourceRole: RoleExtra, IsDir: true}), c[n-1])
 		}(), "only the render gate row"},
@@ -178,7 +178,7 @@ func TestValidateTableRefusesAChangedRenderGateRow(t *testing.T) {
 // The place is reserved: the records cannot take it, with or without the gate.
 func TestRenderGatePlaceIsReserved(t *testing.T) {
 	for _, dir := range []string{"", sampleGate} {
-		in := withGate(Claude, dir)
+		in := withGate(gateRuntime, dir)
 		in.QargiRecordsInside = RenderGateInside
 		if err := in.Validate(); err == nil {
 			t.Errorf("records at %s accepted (render gate folder %q)", RenderGateInside, dir)
