@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"ataniq/internal/peercred"
 	"ataniq/internal/renderbroker/ipc"
 	"ataniq/internal/renderbroker/rbjson"
+	"ataniq/internal/renderbroker/rbrecord"
 	"ataniq/internal/renderbroker/rbstate"
 )
 
@@ -49,6 +51,57 @@ func summary(seq int64, committed bool) *rbstate.Summary {
 		s.Head = &rbstate.Head{Sequence: seq, SHA256: hash(strings.Repeat("r", int(seq)))}
 	}
 	return s
+}
+
+// counted is s with the counters calls, reserved_open and settled.
+func counted(s *rbstate.Summary, calls, reserved, settled int64) *rbstate.Summary {
+	c := *s
+	c.Counters = rbrecord.Counters{Calls: rbrecord.Count(calls), ReservedOpen: rbrecord.Count(reserved),
+		Settled: rbrecord.Count(settled)}
+	return &c
+}
+
+// changed is a copy of s that change edits.
+func changed(s *rbstate.Summary, change func(*rbstate.Summary)) *rbstate.Summary {
+	c := *s
+	c.Stops = slices.Clone(s.Stops)
+	c.Notices, c.Plans = maps.Clone(s.Notices), maps.Clone(s.Plans)
+	if s.Head != nil {
+		h := *s.Head
+		c.Head = &h
+	}
+	change(&c)
+	return &c
+}
+
+// pendingOf is a pending release whose planned final summary is final.
+func pendingOf(t *testing.T, final *rbstate.Summary) *rbstate.PendingRelease {
+	t.Helper()
+	state, err := json.Marshal(rbstate.ReleaseState{Summary: *final, Attempts: map[string]rbstate.ReleaseAttempt{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &rbstate.PendingRelease{OwnerRecord: hash("owner record"), PlanDigest: hash("plan"), Final: state,
+		Frozen: state}
+}
+
+// seeded is a witness that holds d, written as the owner's amendment of a
+// new broker's genesis: the journal holds a genesis and an amend mark.
+func seeded(t *testing.T, d docOf) (string, *Witness) {
+	t.Helper()
+	dir := newState(t)
+	w, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Genesis(0, genesis().wire(t)); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	if err := Amend(dir, d.wire(t)); err != nil {
+		t.Fatal(err)
+	}
+	return dir, openWitness(t, dir)
 }
 
 // docOf is a witness document: generation, clock floor, audit and entries.

@@ -58,9 +58,13 @@ func TestWitnessJournalChain(t *testing.T) {
 }
 
 // A change that would rewrite history is refused, with nothing written.
+// The witness under test is seeded through the owner's amendment, which the
+// rules do not bind.
 func TestWitnessRefusesHistory(t *testing.T) {
 	base := genesis().with("renv-a", &rbstate.WitnessEntry{Current: summary(3, true), Previous: summary(2, true)}).
-		with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-s")})
+		with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-s")}).
+		with("renv-s", &rbstate.WitnessEntry{Current: summary(0, true)}).
+		with("renv-q", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE")})
 	base.last, base.audit = "2026-12-09T10:00:00Z", 4
 	raise := func(d docOf) docOf { d.gen++; return d }
 	cases := []struct {
@@ -83,17 +87,11 @@ func TestWitnessRefusesHistory(t *testing.T) {
 		{"retirement moved to a witnessed envelope", base.with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-a")}), ErrHistory},
 		{"committed head back", base.with("renv-a", &rbstate.WitnessEntry{Current: summary(2, true)}), ErrHistory},
 		{"committed summary dropped", base.with("renv-a", &rbstate.WitnessEntry{Current: summary(4, false)}), ErrHistory},
+		{"quarantine lifted outside a release", base.with("renv-q", &rbstate.WitnessEntry{Current: summary(1, true)}), ErrHistory},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			dir := newState(t)
-			w := openWitness(t, dir)
-			if _, err := w.Genesis(0, genesis().wire(t)); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := w.Prepare(1, base.wire(t)); err != nil {
-				t.Fatal(err)
-			}
+			dir, w := seeded(t, base)
 			journal, _ := os.ReadFile(filepath.Join(dir, JournalName))
 			_, err := w.Prepare(2, c.next.wire(t))
 			if !errors.Is(err, c.want) {
@@ -110,34 +108,70 @@ func TestWitnessRefusesHistory(t *testing.T) {
 		})
 	}
 
+	// Each change rbstate makes, in the order its writes make them.
 	t.Run("allowed", func(t *testing.T) {
-		dir := newState(t)
-		w := openWitness(t, dir)
-		quarantined := base.with("renv-q", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE")})
-		prepared := quarantined.with("renv-a", &rbstate.WitnessEntry{Current: summary(4, false), Previous: summary(3, true)})
-		for i, next := range []docOf{
-			genesis(), base, quarantined,
-			// A release lifts a quarantine.
-			base.with("renv-q", &rbstate.WitnessEntry{Current: summary(2, true)}),
-			prepared.with("renv-q", &rbstate.WitnessEntry{Current: summary(2, true)}),
-			// A startup rolls a prepared summary back to the committed one.
-			base.with("renv-q", &rbstate.WitnessEntry{Current: summary(2, true)}).
-				with("renv-a", &rbstate.WitnessEntry{Current: summary(3, true)}),
-			// A successor that replaces a stranded one retires anew.
-			base.with("renv-q", &rbstate.WitnessEntry{Current: summary(2, true)}).
-				with("renv-a", &rbstate.WitnessEntry{Current: summary(3, true)}).
-				with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-u")}).
-				with("renv-u", &rbstate.WitnessEntry{Current: summary(0, true)}),
-		} {
+		_, w := seeded(t, base)
+		final := summary(6, false)
+		steps := []struct {
+			name string
+			kind string
+			next docOf
+		}{
+			{"a write prepares its summary", MarkPrepare,
+				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(4, false), Previous: summary(3, true)})},
+			{"and commits it", MarkCommit,
+				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(4, true), Previous: summary(3, true)})},
+			{"a write crashes after its prepare", MarkPrepare,
+				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(5, false), Previous: summary(4, true)})},
+			{"a startup takes its generation", MarkGeneration, docOf{}},
+			{"and marks the prepared summary its store holds committed", MarkCommit,
+				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(5, true), Previous: summary(4, true)})},
+			{"another write crashes after its prepare", MarkPrepare,
+				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(6, false), Previous: summary(5, true)})},
+			{"a startup rolls it back and quarantines a store entry the witness does not hold", MarkPrepare,
+				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(5, true)}).
+					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")})},
+			{"a startup quarantines an envelope", MarkPrepare,
+				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(5, true), Quarantine: ptr("STORE_STALE")}).
+					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")})},
+			{"a release records its pending release", MarkPrepare,
+				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(5, true), Quarantine: ptr("STORE_STALE"),
+					PendingRelease: pendingOf(t, final)}).
+					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")})},
+			{"and its final summary, clearing the quarantine", MarkPrepare,
+				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(6, true), Previous: summary(5, true)}).
+					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")})},
+			{"a successor that replaces a stranded one retires both", MarkPrepare,
+				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(6, true), Previous: summary(5, true)}).
+					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")}).
+					with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-u")}).
+					with("renv-s", &rbstate.WitnessEntry{Current: summary(0, true), Retired: ptr("renv-u")}).
+					with("renv-u", &rbstate.WitnessEntry{Current: summary(0, true)})},
+			{"a registration prepares a new envelope", MarkPrepare,
+				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(6, true), Previous: summary(5, true)}).
+					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")}).
+					with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-u")}).
+					with("renv-s", &rbstate.WitnessEntry{Current: summary(0, true), Retired: ptr("renv-u")}).
+					with("renv-u", &rbstate.WitnessEntry{Current: summary(0, true)}).
+					with("renv-v", &rbstate.WitnessEntry{Current: summary(0, false)})},
+		}
+		seq, gen := int64(2), base.gen
+		for _, step := range steps {
 			var err error
-			if i == 0 {
-				_, err = w.Genesis(0, next.wire(t))
-			} else {
-				_, err = w.Prepare(int64(i), next.wire(t))
+			step.next.gen = gen
+			switch step.kind {
+			case MarkPrepare:
+				_, err = w.Prepare(seq, step.next.wire(t))
+			case MarkCommit:
+				_, err = w.Commit(seq, step.next.wire(t))
+			case MarkGeneration:
+				_, err = w.NextGeneration(seq)
+				gen++
 			}
 			if err != nil {
-				t.Fatalf("change %d: %v", i, err)
+				t.Fatalf("%s: %v", step.name, err)
 			}
+			seq++
 		}
 	})
 }
@@ -356,14 +390,17 @@ func TestWitnessDamaged(t *testing.T) {
 func TestWitnessAmend(t *testing.T) {
 	dir := newState(t)
 	w := openWitness(t, dir)
-	g := genesis().with("renv-a", &rbstate.WitnessEntry{Current: summary(1, true)})
+	g := genesis().with("renv-a", &rbstate.WitnessEntry{Current: summary(1, false)})
 	if _, err := w.Genesis(0, genesis().wire(t)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.Prepare(1, g.wire(t)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.NextGeneration(2); err != nil {
+	if _, err := w.Commit(2, g.with("renv-a", &rbstate.WitnessEntry{Current: summary(1, true)}).wire(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.NextGeneration(3); err != nil {
 		t.Fatal(err)
 	}
 	if err := Amend(dir, genesis().wire(t)); !errors.Is(err, diskstore.ErrLocked) {
@@ -379,8 +416,8 @@ func TestWitnessAmend(t *testing.T) {
 		t.Fatal(err)
 	}
 	w = openWitness(t, dir)
-	if s, err := w.Read(0); err != nil || !bytes.Equal(s.Witness, dropped.wire(t)) || s.Seq != 4 {
+	if s, err := w.Read(0); err != nil || !bytes.Equal(s.Witness, dropped.wire(t)) || s.Seq != 5 {
 		t.Fatalf("amended: %+v %v", s, err)
 	}
-	equalKinds(t, dir, MarkGenesis, MarkPrepare, MarkGeneration, MarkAmend)
+	equalKinds(t, dir, MarkGenesis, MarkPrepare, MarkCommit, MarkGeneration, MarkAmend)
 }
