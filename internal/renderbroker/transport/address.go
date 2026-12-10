@@ -14,7 +14,10 @@ import (
 // of this host's own interfaces, read at each dial.
 
 // nonGlobal are the special-purpose ranges a provider address is never in.
-// An IPv4-mapped IPv6 address is checked as its IPv4 address.
+// An IPv4-mapped IPv6 address is checked as its IPv4 address. Every other
+// IPv6 form that carries an IPv4 address (IPv4-compatible, SIIT
+// IPv4-translated, NAT64, 6to4, Teredo) is refused whatever it carries: no
+// provider is reached through one, and a private address may hide inside.
 var nonGlobal = func() []netip.Prefix {
 	var out []netip.Prefix
 	for _, s := range []string{
@@ -35,21 +38,23 @@ var nonGlobal = func() []netip.Prefix {
 		"224.0.0.0/4",     // multicast
 		"240.0.0.0/4",     // reserved, and the limited broadcast
 		// IPv6.
-		"::/128",         // unspecified
-		"::1/128",        // loopback
-		"::ffff:0:0/96",  // IPv4-mapped, never reached after Unmap
-		"64:ff9b::/96",   // IPv4/IPv6 translation
-		"64:ff9b:1::/48", // local-use IPv4/IPv6 translation
-		"100::/64",       // discard-only
-		"2001::/23",      // IETF protocol assignments, Teredo included
-		"2001:db8::/32",  // documentation
-		"2002::/16",      // 6to4
-		"3fff::/20",      // documentation
-		"5f00::/16",      // segment routing
-		"fc00::/7",       // unique local
-		"fe80::/10",      // link-local
-		"fec0::/10",      // site-local
-		"ff00::/8",       // multicast
+		"::/128",          // unspecified
+		"::1/128",         // loopback
+		"::/96",           // IPv4-compatible, deprecated
+		"::ffff:0:0/96",   // IPv4-mapped, never reached after Unmap
+		"::ffff:0:0:0/96", // SIIT IPv4-translated
+		"64:ff9b::/96",    // IPv4/IPv6 translation
+		"64:ff9b:1::/48",  // local-use IPv4/IPv6 translation
+		"100::/64",        // discard-only
+		"2001::/23",       // IETF protocol assignments, Teredo included
+		"2001:db8::/32",   // documentation
+		"2002::/16",       // 6to4
+		"3fff::/20",       // documentation
+		"5f00::/16",       // segment routing
+		"fc00::/7",        // unique local
+		"fe80::/10",       // link-local
+		"fec0::/10",       // site-local
+		"ff00::/8",        // multicast
 	} {
 		out = append(out, netip.MustParsePrefix(s))
 	}
