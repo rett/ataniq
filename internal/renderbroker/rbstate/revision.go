@@ -54,24 +54,29 @@ const recoveryWallClock = 3600 * time.Second
 // refusal an unsigned error that changes nothing:
 //   - the handle: another process's, or one this process never issued or
 //     already completed, is STALE_OPERATION before any lookup (vector 24h).
-//     A handle completes once: it is closed as soon as it is found;
+//     The envelope lock serializes completions. A refusal before work
+//     leaves the handle available for retry;
 //   - the slot-key lookup, the attempt (gone or untyped: STORE_STALE) and
 //     the witness gate of P4, before any provider call;
 //   - the operation the handle continues: a pause inside T-ready resumes
 //     its fetch and settlement (resume); a poll of an uncertain attempt's
 //     job polls it (recoverPoll). A handle of any other phase continues no
 //     operation: STALE_OPERATION.
-func (b *Broker) Complete(handle string) Answer {
+func (b *Broker) Complete(handle string) (result Answer) {
 	end, refused := b.begin()
 	if refused != nil {
 		return *refused
 	}
-	defer end()
-	d, code := b.lookupHandle(handle, true)
+	defer end(&result)
+	d, code := b.Handle(handle)
 	if code != "" {
 		return Refuse(code)
 	}
 	defer b.Serialize(d.Envelope)()
+	// A concurrent completion may have closed the handle while we waited.
+	if _, code := b.Handle(handle); code != "" {
+		return Refuse(code)
+	}
 	b.domains.Lock()
 	defer b.domains.Unlock()
 	mono, now := b.deps.Monotonic(), b.now()
@@ -98,9 +103,14 @@ func (b *Broker) Complete(handle string) Answer {
 		return Refuse(code)
 	}
 	if d.Phase == PhaseReady {
-		return o.resume(d.Rev)
+		result = o.resume(d.Rev)
+	} else {
+		result = o.recoverPoll(d.Rev)
 	}
-	return o.recoverPoll(d.Rev)
+	if o.sent || result.Kind != "error" {
+		b.Close(handle)
+	}
+	return result
 }
 
 // resumed is the operation a deferred operation d continues on the attempt
@@ -136,7 +146,7 @@ func (b *Broker) resumed(s *StoreDoc, d Deferred, e *Entry, a *Attempt, now stri
 		end = mono.Add(deadline.Sub(start))
 	}
 	o := &operation{b: b, config: s.Config, id: d.Envelope, env: env, e: e, before: before, a: a, pack: pack,
-		deadline: deadline, latest: d.latest, elapsedDeadline: end, qualified: zeroChargeQualified(s, a)}
+		deadline: deadline, latest: d.latest, elapsedDeadline: end, latestMono: d.latestMono, qualified: zeroChargeQualified(s, a)}
 	o.remaining(start, mono)
 	return o, ""
 }
@@ -174,11 +184,6 @@ func (o *operation) poll(job string, observed int64) Answer {
 	for {
 		resp, err := o.send(Request{Op: "poll", Method: "GET", URL: address, AuthHeader: &x.PollAuth,
 			MaxBytes: maxAnswerBytes})
-		// Send released domains. Check again before using even a result
-		// that needs no write, such as a repeated timeout or a lost race.
-		if o.b.Down() {
-			return failed(errDown)
-		}
 		if answered, unsent := o.unsent(err); unsent {
 			return answered
 		}

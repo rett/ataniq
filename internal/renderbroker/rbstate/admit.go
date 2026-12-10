@@ -152,12 +152,12 @@ type launch struct {
 }
 
 // Launch admits a launch and, unless deferred, runs it (section 6).
-func (b *Broker) Launch(record []byte, deferred bool) Answer {
+func (b *Broker) Launch(record []byte, deferred bool) (result Answer) {
 	end, down := b.begin()
 	if down != nil {
 		return *down
 	}
-	defer end()
+	defer end(&result)
 	// P1.
 	l, wire, err := ParseLaunch(record)
 	if err != nil {

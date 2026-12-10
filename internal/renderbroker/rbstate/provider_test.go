@@ -522,3 +522,33 @@ func reflectEqual(a, b Request) bool {
 		a.KeyLabel == b.KeyLabel && equalPtr(a.ContentType, b.ContentType) && bytes.Equal(a.Body, b.Body) &&
 		a.Timeout == b.Timeout && a.MaxBytes == b.MaxBytes
 }
+
+func TestEarlierElapsedReadingKeepsSpentBudget(t *testing.T) {
+	e := newAdmitEnv(t, nil)
+	start := time.Unix(5000, 0)
+	mono := start
+	e.b.deps.Monotonic = func() time.Time { return mono }
+	n := e.m.transport
+	submit, wait := submitted("job-1"), pending("job-1")
+	submit.then = func() { mono = start.Add(8 * time.Second) }
+	wait.then = func() { mono = start.Add(4 * time.Second) }
+	n.script(submit, wait, ready("job-1", resultURL))
+	n.suspend = true
+	a := e.send(t, "att-1", "intent-1", withWallClock(10), false)
+	sends(t, n, "submit", "poll", "poll")
+	if a.Handle == nil {
+		t.Fatal("missing ready handle")
+	}
+	for _, poll := range n.sent[1:] {
+		if poll.Timeout != 2*time.Second {
+			t.Errorf("poll budget %v, want 2s", poll.Timeout)
+		}
+	}
+	mono = start.Add(time.Second)
+	n.script(fetched("image/png", outputPNG))
+	e.provided(t, e.b.Complete(*a.Handle), 1, "", "settled", "open")
+	sends(t, n, "fetch")
+	if got := n.sent[0].Timeout; got != 2*time.Second {
+		t.Errorf("resumed fetch budget %v, want 2s", got)
+	}
+}

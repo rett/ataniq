@@ -28,12 +28,12 @@ import (
 // it RECEIPT_LIMIT.
 
 // Import checks a ledger presented for an envelope (section 7.4).
-func (b *Broker) Import(envelopeID string, receipts [][]byte) Answer {
+func (b *Broker) Import(envelopeID string, receipts [][]byte) (result Answer) {
 	end, down := b.begin()
 	if down != nil {
 		return *down
 	}
-	defer end()
+	defer end(&result)
 	presented := make([]json.RawMessage, 0, len(receipts))
 	for _, r := range receipts {
 		c, err := rbjson.Canonicalize(r)

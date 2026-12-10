@@ -128,12 +128,12 @@ func boundDigest(e *Entry) string {
 // Receipts answers render-receipts/1: a page of up to history_page receipts
 // from from_sequence, with next_sequence while more remain. It is a read: it
 // never appends and changes nothing.
-func (b *Broker) Receipts(record []byte) Answer {
+func (b *Broker) Receipts(record []byte) (result Answer) {
 	end, down := b.begin()
 	if down != nil {
 		return *down
 	}
-	defer end()
+	defer end(&result)
 	req, wire, _, err := parseGate[*rbrecord.Receipts](record)
 	if err != nil {
 		return Refuse(rbrecord.Malformed)
@@ -187,12 +187,12 @@ func pageAfter(e *Entry, start, size int64) ([]int64, *int64) {
 
 // Output answers render-output/1: the bytes of a slot the requested
 // attempt's latest receipt publishes. It is idempotent and changes nothing.
-func (b *Broker) Output(record []byte) Answer {
+func (b *Broker) Output(record []byte) (result Answer) {
 	end, down := b.begin()
 	if down != nil {
 		return *down
 	}
-	defer end()
+	defer end(&result)
 	req, wire, _, err := parseGate[*rbrecord.Output](record)
 	if err != nil {
 		return Refuse(rbrecord.Malformed)

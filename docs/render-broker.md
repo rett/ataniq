@@ -350,14 +350,20 @@ argument, an output, an error or a log line. A label that is not an identifier
 is refused without being printed, since it may be a key typed in the wrong
 place. Standard input is read without blocking while the key is entered, so an
 interruption (Ctrl-C) ends the entry within a twentieth of a second even when
-another program reads the same input. The command opens a private
-non-blocking description through `/proc/self/fd` and leaves the caller's
+another program reads the same input. Regular files are read at the shared
+file position, which advances with each byte read. For streams, the command opens
+a private non-blocking description through `/proc/self/fd` and leaves the caller's
 file flags intact. A descriptor that cannot be reopened this way, including
-a socket, is refused before reading. Restart the broker after the first key enters.
+a socket, is refused before reading. Key entry also refuses a PTY master, whose
+reopen would allocate another terminal. Restart the broker after the first key enters.
 
+Key entry locks the terminal through echo restoration. It refuses a terminal
+already locked by another reader or with character echo already off.
 Before prompting or reading, key entry verifies that character echo and
 newline echo are both off. When restoring echo, it retries an interrupted settings query. If
 the terminal settings remain unreadable, it uses the settings saved at entry.
+It retries an interrupted restore write. If restoration fails, the command reports
+the error and discards the key before sending.
 
 **Receipts.** `render-receipts/1` is a gate request: the gate's key signs
 it, and only a gate peer reaches the gate socket, so `receipts` runs as a gate
@@ -402,7 +408,9 @@ a call it received. Only the next start decides that attempt, from durable
 evidence, as an uncertain outcome (`RESTART_OUTCOME_UNKNOWN` or
 `RESTART_AFTER_ACCEPT`) with its reservation kept. A failure before the send
 keeps its own answer and the broker keeps serving. A halt stops writes as well
-as requests: an operation whose request was out when another operation halted
+as requests. A request waiting for an envelope or the write lock also answers
+`BROKER_DOWN` after a halt, without issuing a handle or returning receipts.
+An operation whose request was out when another operation halted
 the broker writes nothing of the answer (no receipt, no counter change) and
 answers `BROKER_DOWN`, and the next start books that attempt
 `RESTART_OUTCOME_UNKNOWN`.
@@ -423,11 +431,15 @@ down after a request went out. The request's time limit is what remains of
 the operation's wall clock: the end is fixed once, `wall_clock_seconds` after
 the operation's first reading, and the limit is measured from the latest
 reading the operation has taken, including the time the job became ready.
+A poll that exhausts its budget during credential lookup, pacing, or the
+provider exchange returns `PROVIDER_TIMEOUT` and keeps the reservation.
 Elapsed time also consumes the remaining budget, even during a clock
-correction or while a handle waits for completion. A reading behind the floor
+correction or while a handle waits for completion. An earlier elapsed-clock
+reading leaves time already spent charged to the operation. A reading behind the floor
 sends nothing: before the operation's first request it answers
 `CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
-above. A launch refused this way stays admitted to this process, the
+above. A completion refused before it sends or settles keeps its handle.
+Retry that handle after the clock recovers. A launch refused this way stays admitted to this process, the
 immediate as well as the deferred: once the clock is past the floor, an
 execute request on that attempt sends it, or refuses it at send. The submit also judges the envelope's validity window at its own
 reading, after the send-time recheck's slower steps (the key check, the pack

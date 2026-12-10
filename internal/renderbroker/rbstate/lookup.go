@@ -68,12 +68,12 @@ type JobAnswer struct {
 }
 
 // JobLookup answers render-job-lookup/1 (section 9).
-func (b *Broker) JobLookup(record []byte) Answer {
+func (b *Broker) JobLookup(record []byte) (result Answer) {
 	end, down := b.begin()
 	if down != nil {
 		return *down
 	}
-	defer end()
+	defer end(&result)
 	r, wire, err := ParseJobLookup(record)
 	if err != nil {
 		return Refuse(rbrecord.Malformed)

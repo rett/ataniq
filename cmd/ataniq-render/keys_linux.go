@@ -87,7 +87,7 @@ func validKey(key []byte) bool {
 // The key is read on the calling goroutine, so no byte is read after keyFrom
 // returns and the echo is turned back on only once the reads have stopped. A
 // file is read through fileReader, which waits for input in slices and sees
-// an interruption between them, on a private non-blocking description.
+// an interruption between them. Streams use a private non-blocking description.
 // Other readers (tests) see the interruption between bytes.
 func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) ([]byte, error) {
 	f, ok := in.(*os.File)
@@ -110,7 +110,16 @@ func keyFrom(ctx context.Context, in io.Reader, prompt io.Writer, label string) 
 	return key, readErr
 }
 
-func keyFromFD(ctx context.Context, source int, prompt io.Writer, label string) ([]byte, error) {
+func keyFromFD(ctx context.Context, source int, prompt io.Writer, label string) (key []byte, err error) {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(source, &st); err != nil {
+		return nil, err
+	}
+	if st.Mode&syscall.S_IFMT == syscall.S_IFREG {
+		// Read on the caller's description so each read advances its
+		// shared position, including when another reader takes a byte.
+		return readLine(fileReader{ctx, source}, credstore.MaxKeyBytes)
+	}
 	fd, err := privateInput(source)
 	if err != nil {
 		return nil, fmt.Errorf("refused: could not open private non-blocking standard input (%v); nothing was read", err)
@@ -121,45 +130,40 @@ func keyFromFD(ctx context.Context, source int, prompt io.Writer, label string) 
 		return nil, fmt.Errorf("refused: standard input may be a terminal whose echo cannot be turned off (%v); nothing was read", err)
 	}
 	if err == nil {
+		// Closing this private description drops the lock after restoreEcho.
+		if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			if errors.Is(err, syscall.EWOULDBLOCK) {
+				return nil, errors.New("refused: terminal is locked by another reader")
+			}
+			return nil, fmt.Errorf("refused: could not lock terminal: %w", err)
+		}
+		// Only the settings observed under the lock are ours to restore.
+		saved, err = getTermios(fd)
+		if err != nil {
+			return nil, fmt.Errorf("refused: could not read terminal settings: %w", err)
+		}
+		if saved.Lflag&syscall.ECHO == 0 {
+			return nil, errors.New("refused: terminal echo is already off")
+		}
 		quiet := saved
 		quiet.Lflag &^= echoBits
 		if err := putTermios(fd, &quiet); err != nil {
 			return nil, fmt.Errorf("the terminal's echo could not be turned off: %v; nothing was read", err)
 		}
-		defer restoreEcho(fd, saved)
+		defer func() {
+			if restoreErr := restoreEcho(fd, saved); restoreErr != nil {
+				clear(key)
+				key = nil
+				err = errors.Join(err, fmt.Errorf("could not restore terminal echo: %w", restoreErr))
+			}
+		}()
 		if set, err := getTermios(fd); err != nil || set.Lflag&(syscall.ECHO|syscall.ECHONL) != 0 {
 			return nil, errors.New("refused: the terminal's echo is still on after it was turned off; nothing was read")
 		}
 		defer fmt.Fprintln(prompt)
 		fmt.Fprintf(prompt, "the provider key for %s (not shown): ", label)
 	}
-	reader := fileReader{ctx, fd}
-	var st syscall.Stat_t
-	if err := syscall.Fstat(fd, &st); err != nil {
-		return nil, err
-	}
-	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
-		return readLine(reader, credstore.MaxKeyBytes)
-	}
-	// Reopening a regular file starts at zero. Read at the caller's
-	// position and advance it by the bytes consumed, including the newline.
-	start, err := syscall.Seek(source, 0, io.SeekCurrent)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := syscall.Seek(fd, start, io.SeekStart); err != nil {
-		return nil, err
-	}
-	key, readErr := readLine(reader, credstore.MaxKeyBytes)
-	end, err := syscall.Seek(fd, 0, io.SeekCurrent)
-	if err == nil {
-		_, err = syscall.Seek(source, end-start, io.SeekCurrent)
-	}
-	if err != nil {
-		clear(key)
-		return nil, err
-	}
-	return key, readErr
+	return readLine(fileReader{ctx, fd}, credstore.MaxKeyBytes)
 }
 
 // echoBits are the local modes key entry clears for the read: the echo of
@@ -170,9 +174,9 @@ const echoBits = syscall.ECHO | syscall.ECHOE | syscall.ECHOK | syscall.ECHONL
 // that were set in saved, on the terminal's settings as they are now, so a
 // change another program made to them while the key was read stays. When
 // interrupted, retry the query before falling back to the entry settings.
-func restoreEcho(fd int, saved syscall.Termios) {
+func restoreEcho(fd int, saved syscall.Termios) error {
 	if saved.Lflag&echoBits == 0 {
-		return
+		return nil
 	}
 	current, err := getTermios(fd)
 	for retries := 0; retries < 2 && errors.Is(err, syscall.EINTR); retries++ {
@@ -182,7 +186,11 @@ func restoreEcho(fd int, saved syscall.Termios) {
 		current = saved
 	}
 	current.Lflag |= saved.Lflag & echoBits
-	putTermios(fd, &current)
+	err = putTermios(fd, &current)
+	for retries := 0; retries < 2 && errors.Is(err, syscall.EINTR); retries++ {
+		err = putTermios(fd, &current)
+	}
+	return err
 }
 
 // errInterrupted ends a key entry an interruption stopped.
@@ -208,7 +216,7 @@ const pollSlice = 50 * time.Millisecond
 // fileReader reads the descriptor fd at most a byte at a time on the calling
 // goroutine. It waits until fd is readable (ppoll) in slices of pollSlice and
 // answers errInterrupted, reading nothing, once ctx is done: no read of it is
-// left blocked when it returns. Its reads never block: fd is non-blocking
+// left blocked when it returns. For streams, fd is non-blocking
 // (privateInput), so when another reader of the same input took the byte
 // ppoll reported, the read answers EAGAIN and the wait, with its look at the
 // interruption, starts again.
@@ -256,6 +264,17 @@ func privateInput(source int) (int, error) {
 	mode := flags & syscall.O_ACCMODE
 	if flags&oPath != 0 || (mode != syscall.O_RDONLY && mode != syscall.O_RDWR) {
 		return -1, syscall.EBADF
+	}
+	// Reopening the ptmx device allocates a different terminal.
+	var number uint32
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(source), syscall.TIOCGPTN, uintptr(unsafe.Pointer(&number)))
+	switch errno {
+	case 0:
+		return -1, errors.New("refused: standard input is a PTY master")
+	case syscall.ENOTTY:
+		// Not a PTY master.
+	default:
+		return -1, fmt.Errorf("could not check for a PTY master: %w", errno)
 	}
 	return syscall.Open(fmt.Sprintf("/proc/self/fd/%d", source),
 		syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC|syscall.O_NOCTTY, 0)

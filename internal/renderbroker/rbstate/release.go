@@ -65,12 +65,12 @@ import (
 // tell a release that completed from one that never reached the store.
 
 // Release applies render-release/1 (section 7.4).
-func (b *Broker) Release(record []byte) Answer {
+func (b *Broker) Release(record []byte) (result Answer) {
 	end, down := b.begin()
 	if down != nil {
 		return *down
 	}
-	defer end()
+	defer end(&result)
 	r, wire, err := ParseRelease(record)
 	if err != nil {
 		return Refuse(rbrecord.Malformed)

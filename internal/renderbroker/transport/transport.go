@@ -149,6 +149,7 @@ var _ rbstate.KeyHolder = (*Transport)(nil)
 type Transport struct {
 	api, download []string
 	creds         Credentials
+	lookupSlot    chan struct{} // at most one uncancellable store read in progress
 	client        *http.Client
 	h             hooks
 
@@ -192,7 +193,7 @@ func newTransport(o Options, h hooks) (*Transport, error) {
 		}
 	}
 	t := &Transport{api: intersect(o.Allow, o.Hosts), download: intersect(o.Allow, o.DownloadHosts),
-		creds: o.Credentials, h: h, interval: o.PollInterval, polled: map[string]time.Time{}}
+		creds: o.Credentials, lookupSlot: make(chan struct{}, 1), h: h, interval: o.PollInterval, polled: map[string]time.Time{}}
 	if len(t.api) == 0 {
 		return nil, errors.New("transport: no host is both allowed and the pack's")
 	}
@@ -232,14 +233,23 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), r.Timeout)
 	defer cancel()
+	resp, err := t.send(ctx, r)
+	deadline, _ := ctx.Deadline()
+	if r.Op == "poll" && !time.Now().Before(deadline) {
+		return rbstate.Response{}, rbstate.ErrWallClock
+	}
+	return resp, err
+}
+
+func (t *Transport) send(ctx context.Context, r rbstate.Request) (rbstate.Response, error) {
 	if err := t.check(r); err != nil {
 		return rbstate.Response{}, err
 	}
 	header := http.Header{}
 	if r.AuthHeader != nil {
-		key, ok := t.creds.Key(r.KeyLabel)
-		if r.KeyLabel == "" || !ok {
-			return rbstate.Response{}, ErrNoCredential
+		key, err := t.requestKey(ctx, r.KeyLabel)
+		if err != nil {
+			return rbstate.Response{}, err
 		}
 		header.Set(*r.AuthHeader, key)
 	}
@@ -247,7 +257,8 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 		header.Set("Content-Type", *r.ContentType)
 	}
 	if r.Op == "poll" {
-		if err := t.pace(ctx, r.URL, r.Timeout); err != nil {
+		deadline, _ := ctx.Deadline()
+		if err := t.pace(ctx, r.URL, time.Until(deadline)); err != nil {
 			return rbstate.Response{}, err
 		}
 	}
@@ -277,6 +288,41 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 		}
 	}
 	return rbstate.Response{Status: resp.StatusCode, Body: data, MediaType: media}, nil
+}
+
+// requestKey bounds the wait for a store whose Key method cannot be
+// cancelled. A slow read keeps the slot until it finishes. Later requests
+// can time out waiting for that slot without starting more blocked reads.
+func (t *Transport) requestKey(ctx context.Context, label string) (string, error) {
+	if label == "" {
+		return "", ErrNoCredential
+	}
+	select {
+	case t.lookupSlot <- struct{}{}:
+	case <-ctx.Done():
+		return "", rbstate.ErrWallClock
+	}
+	type result struct {
+		key string
+		ok  bool
+	}
+	done := make(chan result, 1)
+	go func() {
+		defer func() { <-t.lookupSlot }()
+		if ctx.Err() == nil {
+			key, ok := t.creds.Key(label)
+			done <- result{key, ok}
+		}
+	}()
+	select {
+	case r := <-done:
+		if !r.ok {
+			return "", ErrNoCredential
+		}
+		return r.key, nil
+	case <-ctx.Done():
+		return "", rbstate.ErrWallClock
+	}
 }
 
 // checker is Credentials that can tell whether the key under a label would

@@ -90,37 +90,9 @@ type handover struct {
 
 // registerSuccessor runs registration step 14 for the new envelope env, its
 // canonical record wire with digest, after steps 1 to 13 passed. The caller
-// holds the new id's lock and the write lock (clocked). It takes the
-// predecessor's lock once the predecessor is witnessed: a witnessed id never
-// reaches this step as a new id, so no registration holds that lock while it
-// waits for another. It lets the write lock go while it waits for that lock
-// (outside), which keeps the lock order, and then reads the clock again
-// under the write lock and runs steps 3 and 6 to 13 again at that reading on
-// the domains as they are then: the wait may be long, and another
-// envelope's write may have raised the floor meanwhile.
-func (b *Broker) registerSuccessor(env *rbrecord.Envelope, wire []byte, digest string) Answer {
-	id, pid := string(env.ID), string(env.Predecessor.ID)
-	v, err := b.load()
-	if err != nil {
-		return failed(err)
-	}
-	if we := v.Witness.Envelopes[pid]; we == nil || we.Current == nil {
-		return Refuse(rbrecord.SuccessorUnverifiable)
-	}
-	var unlockPredecessor func()
-	b.outside(func() { unlockPredecessor = b.Serialize(pid) })
-	defer unlockPredecessor()
-	now := b.now()
-	if v, err = b.load(); err != nil {
-		return failed(err)
-	}
-	s, w := v.Store, v.Witness
-	if Behind(w, now) {
-		return Refuse(rbrecord.ClockRollback)
-	}
-	if code := b.admissible(s, env, now); code != "" {
-		return Refuse(code)
-	}
+// holds both envelope locks and domains throughout registration.
+func (b *Broker) registerSuccessor(s *StoreDoc, w *WitnessDoc, env *rbrecord.Envelope, wire []byte, digest, now string) Answer {
+	id := string(env.ID)
 	h, refused := b.checkSuccessor(s, w, env)
 	if refused != nil {
 		return *refused

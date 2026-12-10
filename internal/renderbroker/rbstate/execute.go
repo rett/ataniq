@@ -53,12 +53,12 @@ import (
 // admission. An immediate launch goes through the same recheck and send.
 
 // Execute runs a deferred admission.
-func (b *Broker) Execute(envelopeID, attemptID string) Answer {
+func (b *Broker) Execute(envelopeID, attemptID string) (result Answer) {
 	end, refused := b.begin()
 	if refused != nil {
 		return *refused
 	}
-	defer end()
+	defer end(&result)
 	defer b.Serialize(envelopeID)()
 	now, unlock := b.clocked()
 	defer unlock()

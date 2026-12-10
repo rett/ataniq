@@ -118,6 +118,7 @@ type operation struct {
 	latest time.Time
 	// elapsedDeadline can only move earlier, even if the wall clock reverses.
 	elapsedDeadline time.Time
+	latestMono      time.Time // high-water mark of elapsed-clock readings
 	// qualified tells whether the attempt's own qualification establishes
 	// its zero-charge outcomes (section 4.2): a trial never does.
 	qualified bool
@@ -161,7 +162,7 @@ func (b *Broker) sendAttempt(s *StoreDoc, id string, e *Entry, before Summary, e
 	}
 	limit := time.Duration(wallClock) * time.Second
 	o := &operation{b: b, config: s.Config, id: id, env: env, e: e, before: before, a: a, pack: pack,
-		deadline: start.Add(limit), latest: start, elapsedDeadline: mono.Add(limit), qualified: zeroChargeQualified(s, a)}
+		deadline: start.Add(limit), latest: start, elapsedDeadline: mono.Add(limit), latestMono: mono, qualified: zeroChargeQualified(s, a)}
 	return o.run()
 }
 
@@ -226,7 +227,7 @@ func (o *operation) ready(p *polled) Answer {
 	}
 	if s, ok := o.b.deps.Transport.(Suspender); ok && s.SuspendBeforeFetch() {
 		h := o.b.Issue(Deferred{Envelope: o.id, Attempt: a.AttemptID, Rev: a.Rev, Phase: a.Phase,
-			Deadline: o.deadline, latest: o.latest, elapsedDeadline: o.elapsedDeadline})
+			Deadline: o.deadline, latest: o.latest, elapsedDeadline: o.elapsedDeadline, latestMono: o.latestMono})
 		answered := answer("polling")
 		answered.Handle = &h
 		answered.EnvelopeState = ptrTo(envelopeState(o.e))
@@ -469,6 +470,9 @@ func (o *operation) send(r Request) (Response, error) {
 	o.sent = true
 	var resp Response
 	o.b.outside(func() { resp, err = o.b.deps.Transport.Send(r) })
+	if o.b.Down() {
+		return Response{}, errDown
+	}
 	return resp, err
 }
 
@@ -485,6 +489,11 @@ func (o *operation) now() string {
 // remaining tightens the elapsed deadline whenever the wall clock leaves
 // less time. Subsequent requests and pauses consume that shorter budget.
 func (o *operation) remaining(wall, mono time.Time) time.Duration {
+	if mono.Before(o.latestMono) {
+		mono = o.latestMono
+	} else {
+		o.latestMono = mono
+	}
 	if wall.After(o.latest) {
 		o.latest = wall
 	}

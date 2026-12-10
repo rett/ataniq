@@ -66,3 +66,11 @@
   so it can restore echo on the terminal's current settings.
   The terminal read-back must show both character echo and newline echo
   off before key entry prompts or reads a byte.
+  Key entry locks the terminal through echo restoration and refuses entry when echo is already off.
+  Requests queued when the broker halts return BROKER_DOWN without issuing a handle or serving receipts.
+  A paused completion keeps its handle across a clock rollback before work begins.
+  Polls report PROVIDER_TIMEOUT when their budget expires during credential lookup or the provider exchange.
+  Key entry reads regular files directly so each read advances the caller's shared file position.
+  Key entry refuses a PTY master before reopening standard input.
+  Key entry retries an interrupted restore write and discards the key if it cannot restore terminal echo.
+  A backwards elapsed-clock reading preserves the remaining budget across polls and a paused fetch.
