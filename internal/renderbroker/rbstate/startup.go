@@ -20,7 +20,8 @@ import (
 //     is recomputed from the witness, RewriteCopies): registration answers
 //     QUARANTINED and no launch can name it (vector 60c);
 //   - a store entry whose witness entry holds a pending release is resolved
-//     first (resolvePending, a later row);
+//     first (resolvePending, recover_release.go): completed, dropped or
+//     kept;
 //   - a witnessed quarantine stays in force, whatever store copy was
 //     restored (vector 59c), and a witnessed retirement keeps the envelope
 //     frozen;
@@ -247,16 +248,6 @@ func pinDisagrees(id string, e *Entry, we *WitnessEntry) bool {
 	}
 	entry, err := EntryDigest(id, e)
 	return err != nil || entry != we.Current.Entry
-}
-
-// resolvePending resolves the pending release of the store entry e of id,
-// whose witness entry is we, at startup (section 7.4, "Startup with a
-// pending release"): completed, dropped or kept, changing we in place. A
-// kept release leaves its quarantine in force, which the startup then holds.
-// A later row builds it; until then a startup that finds one serves nothing
-// rather than skip it.
-func (b *Broker) resolvePending(id string, _ *Entry, _ *WitnessEntry) error {
-	return fmt.Errorf("rbstate: startup: the pending release of %s: %w", id, ErrNotImplemented)
 }
 
 // recoverAttempts runs the recovery of section 7.3 on the healthy store
