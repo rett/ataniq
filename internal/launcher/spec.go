@@ -58,8 +58,9 @@ func hookFolder(root string, lay hostlayout.Layout, inst16, stem string) string 
 // sandbox inputs folder below the root joined with <role>.json. The spec names
 // it and nothing more. The launcher reads the file at one point only, the start
 // of a workload, and takes one member from it: sources.render_gate_dir, which
-// decides the workload's supplementary group (renderGateGID). The starter and
-// the holder judge the whole file themselves.
+// decides the workload's supplementary group (renderGateGID) when the file is
+// the one the holder pinned. The starter and the holder judge the whole file
+// themselves.
 func inputsPath(root string, lay hostlayout.Layout, role string) string {
 	return hostJoin(root, lay.SandboxInputs, role+".json")
 }
@@ -146,7 +147,8 @@ func buildSpec(in specInput) (leadunit.Spec, error) {
 		// The starter takes the inputs path from this argument and from nowhere
 		// else; buildSpec reads nothing there (the starter and the holder each
 		// read the file themselves, and only a workload's start reads its
-		// render gate member, before buildSpec, see renderGateGID).
+		// render gate member, from the bytes the holder pinned, before
+		// buildSpec, see renderGateGID).
 		spec.Argv = []string{hostJoin(in.Root, in.Layout.LibDir, in.Layout.ProbeExe), "--managed-start", "--hook-dir", hf, "--inputs", inputsPath(in.Root, in.Layout, tuple.Role)}
 		spec.WorkDir = hostJoin(in.Root, in.Proj.Workspace)
 		spec.User, spec.Group = in.Proj.WorkloadUser, in.Proj.WorkloadUser

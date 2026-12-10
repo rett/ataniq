@@ -71,17 +71,25 @@
 // group, the layout's RenderGateGroup, which the launcher adds to the
 // workload's transient unit for that start only (SupplementaryGroups, by gid),
 // so the group file keeps the group memberless and the broker's gate peers
-// file still decides admission. start-workload, after root's policy and before
-// the consumed index, reads sources.render_gate_dir from root's inputs file of
-// the role: no file, no member or an empty one gives no group; a value that is
+// file still decides admission. start-workload, after root's policy and the
+// consumed index and before anything is written, reads sources.render_gate_dir
+// from root's inputs file of the role: no file gives no group; a value that is
 // not exactly the layout's RenderSocketDir (the folder the holder binds) or a
 // file a rule refuses is trust-root, with nothing sent or written. For the
 // folder, the gid is that of the one line of the group in etc/group: a
 // canonical id outside systemd's dynamic and overflow ids that no account of
-// the trust root has, else trust-root. A holder, a scratch lead and every
-// service unit never get the group, and nothing but this start reads the
-// file: the stops' rebuilt spec has no group, which leadunit.MatchBound does
-// not compare.
+// the trust root has, else trust-root. The group, or none for no member or an
+// empty one, is given only when the file is byte for byte the one the holder
+// judged: its SHA-256 must be the digest of the approved definition the
+// launcher copied into the launch folder at start-holder (start.definition),
+// verified against the seat decision of the request's record, which must be
+// the line the holder was started with (the consumed record's digest). The
+// holder takes only inputs of that digest and pins it for its starter
+// (start.inputs_sha256), so root's edit between the two starts is trust-root,
+// never a group without the gate bind or a bind without the group. A holder, a
+// scratch lead and every service unit never get the group, and nothing but
+// this start reads the file: the stops' rebuilt spec has no group, which
+// leadunit.MatchBound does not compare.
 //
 // # The launch secret
 //
