@@ -1,0 +1,4 @@
+finding: RenderGateExtraMember: agent is in ataniq-render-gate, which has no member until the owner decides who reaches the render broker's gate
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

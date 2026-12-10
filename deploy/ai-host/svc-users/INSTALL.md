@@ -262,8 +262,8 @@ No render socket unit sets `DirectoryMode=`, like every other socket unit of
 the kit: the folder is the `tmpfiles.d` line's. A folder systemd made for the
 socket would be `root:root` 0755, which would shut the broker out of the
 witness's folder and the gate group out of the broker's. `svc-users.sh --check`
-does not judge the render units, the gate group's members or these three run
-folders yet.
+judges the render gate group (it must exist and have no member) and these three
+run folders; it does not judge the render units yet.
 
 **Entering a provider key.** The broker holds the paid generator keys in its
 credential store, in its state folder, and takes a key only from root, through

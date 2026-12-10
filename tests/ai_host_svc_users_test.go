@@ -91,10 +91,13 @@ var svcUsersCases = []svcUsersCase{
 	{"YamaBelowTwo", "YamaBelowTwo", false, []string{"yama-below-two", "yama-missing"}},
 	{"PolkitUnjudgedRuleStops", "PolkitUnjudgedRuleStops", true, []string{"polkit-unjudged-rule", "polkit-read-other-digest"}},
 	{"ListingLineUnparsed", "ListingLineUnparsed", true, []string{"unparsed-line"}},
-	{"ListingRecordMissing", "ListingRecordMissing", true, []string{"record-missing", "render-state-record-missing"}},
+	{"ListingRecordMissing", "ListingRecordMissing", true, []string{"record-missing", "render-state-record-missing", "render-run-record-missing"}},
 	{"DuplicateName", "DuplicateName", true, []string{"duplicate-name"}},
 	{"UnreadableInput", "UnreadableInput", true, []string{"unreadable-input", "desk-socket-unit-unreadable-line"}},
 	{"BadEntryName", "BadEntryName", true, []string{"bad-entry-name"}},
+	{"RenderGateGroupMissing", "RenderGateGroupMissing", false, []string{"render-gate-group-missing"}},
+	{"RenderGateExtraMember", "RenderGateExtraMember", false, []string{"render-gate-extra-member", "render-gate-other-member"}},
+	{"RenderRunFolderMode", "RenderRunFolderMode", false, []string{"render-run-folder-mode", "render-operator-folder-mode", "render-witness-run-missing"}},
 }
 
 // svcUsersEnv is the environment of every run: a temporary folder of the
@@ -809,6 +812,8 @@ func (tr *svcUsersTree) fill() {
 	tr.dir("run/ataniq-home", os.ModeSetgid|0o750)
 	tr.socket("run/ataniq-home/gate.sock", 0o660)
 	tr.dir("run/ataniq-launcher", 0o700)
+	tr.dir("run/ataniq-render", 0o750)
+	tr.dir("run/ataniq-render-operator", 0o711)
 	tr.dir("run/ataniq/"+svcUsersInst+"/holder/"+svcUsersStem+"/ctl", os.ModeSetgid|0o750)
 	tr.file("run/ataniq/"+svcUsersInst+"/holder/"+svcUsersStem+"/peer", "peer", 0o440)
 	tr.dir("run/ataniq/"+svcUsersInst+"/hook/"+svcUsersStem, os.ModeSetgid|0o750)
@@ -917,6 +922,7 @@ func svcUsersTreeListing(t *testing.T) {
 		"/run/ataniq/" + svcUsersInst + "/holder/" + svcUsersStem + "/peer", "/run/ataniq/" + svcUsersInst + "/hook/" + svcUsersStem,
 		"/etc/ataniq/desks", "/etc/ataniq/roster-anchor", "/var/lib/ataniq-launcher", "/etc/systemd/system/ataniqd-desk.socket",
 		"/var/lib/ataniq-render", "/var/lib/ataniq-render-witness",
+		"/run/ataniq-render", "/run/ataniq-render-operator", "/run/ataniq-render-witness",
 	} {
 		if !paths[p] {
 			t.Errorf("no stat record for %s", p)

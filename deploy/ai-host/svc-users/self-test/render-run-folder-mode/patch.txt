@@ -1,0 +1,2 @@
+- stat d 0 979 750 /run/ataniq-render
++ stat d 0 979 755 /run/ataniq-render

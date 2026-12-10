@@ -2218,10 +2218,10 @@ func svcInstallGateSetgid(t *testing.T) {
 }
 
 // The release tmpfiles lines agree with the clean listing svc-users.sh judges:
-// each folder (but the daemon's and the render units' run folders, which
-// svc-users.sh does not judge) has a stat record with the mode,
-// owner and group of the line, and each folder of the listing at the gate, the
-// broker folder and the instance down to desk, holder and hook has a line.
+// each folder (but the daemon's run folder, which svc-users.sh does not
+// judge) has a stat record with the mode, owner and group of the line, and
+// each folder of the listing at the gate, the broker folder, the three render
+// run folders and the instance down to desk, holder and hook has a line.
 func svcInstallTmpfilesAgree(t *testing.T) {
 	v := svcInstallValues(t, "release.names")
 	base, inst := svcInstallTmpfiles(t, "release", v)
@@ -2254,7 +2254,7 @@ func svcInstallTmpfilesAgree(t *testing.T) {
 			continue
 		}
 		lines[sm[1]] = true
-		if sm[1] == v["DAEMON_RUN"] || sm[1] == v["RENDER_RUN"] || sm[1] == v["RENDER_OPERATOR_RUN"] || sm[1] == v["RENDER_WITNESS_RUN"] {
+		if sm[1] == v["DAEMON_RUN"] {
 			continue
 		}
 		r, ok := stats[sm[1]]
@@ -2270,7 +2270,8 @@ func svcInstallTmpfilesAgree(t *testing.T) {
 	}
 	run := v["INSTANCE_RUN"] + "/" + svcUsersInst
 	for p := range stats {
-		if svcInstallUnder(p, v["HOME_GATE"]) || svcInstallUnder(p, v["LAUNCHER_SOCK"]) || p == run || filepath.Dir(p) == run {
+		if svcInstallUnder(p, v["HOME_GATE"]) || svcInstallUnder(p, v["LAUNCHER_SOCK"]) || p == run || filepath.Dir(p) == run ||
+			p == v["RENDER_RUN"] || p == v["RENDER_OPERATOR_RUN"] || p == v["RENDER_WITNESS_RUN"] {
 			if !lines[p] {
 				t.Errorf("the listing's folder %s has no tmpfiles line", p)
 			}

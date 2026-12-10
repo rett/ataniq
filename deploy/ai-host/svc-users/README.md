@@ -143,7 +143,7 @@ with `#` are ignored):
 | `subuid NAME:START:COUNT`, `subgid ...` | every line of `/etc/subuid` and `/etc/subgid` |
 | `logindefs KEY N` | `SYS_UID_MIN` and `SYS_UID_MAX` of `/etc/login.defs`, when it names them |
 | `linger NAME` | each entry of `/var/lib/systemd/linger` |
-| `stat KIND UID GID MODE PATH` | KIND `d`, `f`, `l` (link, never followed), `s` (socket) or `o`; MODE octal with the special bits, from `stat -c %a`; `missing - - - PATH` or `unreadable - - - PATH` when the path cannot be read; every folder above a checked path is listed too; the render state folders `/var/lib/ataniq-render` and `/var/lib/ataniq-render-witness` are checked paths, and a `stat` record of each is one every host has |
+| `stat KIND UID GID MODE PATH` | KIND `d`, `f`, `l` (link, never followed), `s` (socket) or `o`; MODE octal with the special bits, from `stat -c %a`; `missing - - - PATH` or `unreadable - - - PATH` when the path cannot be read; every folder above a checked path is listed too; the render state folders `/var/lib/ataniq-render` and `/var/lib/ataniq-render-witness` and the render run folders `/run/ataniq-render`, `/run/ataniq-render-witness` and `/run/ataniq-render-operator` are checked paths, and a `stat` record of each is one every host has |
 | `digest HEX NAME` | the SHA-256 of each regular file of `/usr/lib/ataniq` |
 | `pinned HEX NAME`, `pinbad N` | each line of the digest file, and a line that is not in `sha256sum` form |
 | `instkey KEY VALUE` | the `authority` and `incarnation` lines of the instance file |
@@ -165,8 +165,8 @@ the tests use it on trees they make.
 The accounts are `ataniq-home` (the home), `ataniqd` (the daemon),
 `ataniq-render` (the render broker), `ataniq-render-witness` (its witness), and
 for each project `ataniq-hNN` (its holder) and `ataniq-wNN` (its workload), the two
-digits NN pairing them. The groups are `ataniq-homegate`, `ataniq-launch` and
-`ataniq-desk`, and each account's own group. Desk accounts (`ataniq-desk-*`) are
+digits NN pairing them. The groups are `ataniq-homegate`, `ataniq-launch`,
+`ataniq-desk` and `ataniq-render-gate`, and each account's own group. Desk accounts (`ataniq-desk-*`) are
 checked here only for the groups they are in: their shell, keys and session
 rules are the desk kit's.
 
@@ -197,7 +197,11 @@ that group. The check refuses:
   group of `ataniq-home`, the daemon, `ataniq-render`, `ataniq-render-witness`, a
   holder or a workload; a service or desk account in `wheel`, `sudo` or `admin`;
   any other group a service account is in. The render accounts have no group
-  beside their own.
+  beside their own;
+- a missing `ataniq-render-gate` (RenderGateGroupMissing), and any member of it
+  at all, a service account or any other (RenderGateExtraMember): the group
+  that may reach the render broker's gate socket has no member until the owner
+  decides who reaches the gate.
 
 ### The state folders of the render broker and its witness
 
@@ -210,7 +214,7 @@ is judged only when the account and its group exist, so a missing account shows
 up as its own finding first (step 9). The passwd home of each render account is
 judged too: it must be `/`. All of these are step 33.
 
-### The render broker's units, gate group and run folders (not judged yet)
+### The render broker's gate group and run folders
 
 Phase base of `install.sh` also installs the five render units, makes the
 render gate group and writes the three render run folders into its `tmpfiles.d`
@@ -231,9 +235,9 @@ stopped until a reviewed release installs `ataniq-render` and
 `ataniq-render-witness` in `/usr/lib/ataniq`.
 
 `ataniq-render-gate` is the group that may connect to the broker's socket. It
-has no member yet: a later change decides who joins it. Until then a service or
-desk account in it is refused as in any other group (ServiceAccountExtraGroups,
-step 22).
+has no member yet: a later change decides who joins it. The check refuses a
+missing group (step 54) and any member of it, a service account or any other
+(step 55).
 
 The run folders come from `tmpfiles.d`, not from the socket units (neither sets
 `DirectoryMode=`): `/run/ataniq-render` is `root:ataniq-render-gate` 0750, so
@@ -243,8 +247,12 @@ account (and root) reaches the witness's. `/run/ataniq-render-operator` is
 `root:root` 0711: the broker searches it to check the operator socket by its
 path, and only root lists or writes it.
 
-This check does not judge the render units, the gate group's members, these
-three run folders or their sockets yet.
+The check judges the three run folders: each must be a folder (not a link) of
+root with that group and that mode exactly; a missing one, or one with another
+owner, group or mode, is step 56. A folder whose `stat` record is not in the
+listing is a stop (step 47). A folder's group is judged only when its group
+exists, so a missing `ataniq-render-gate` or `ataniq-render` shows up as its own
+finding first. The check does not judge the render units or their sockets yet.
 
 ### The render packs folder (not judged yet)
 
@@ -618,7 +626,7 @@ reviewed hash. While this stop stands, no other judgement runs.
 
 **47. ListingRecordMissing (stop).** The listing lacks a record every host has
 (one `instance` record, one `yama` record, a `stat` record of each render state
-folder), or is empty. Run the check again from a copy of this script that you
+and run folder), or is empty. Run the check again from a copy of this script that you
 have compared with the reviewed hash.
 
 **48. DuplicateName (stop).** A name is twice in `/etc/passwd` or in
@@ -651,6 +659,23 @@ it grants nothing to a service or desk account, run the check again with
 `--polkit-read SHA256` and that digest (step E); the answer turns only that exact
 file content into a note, so a changed file stops again. If it does grant
 something, remove the grant.
+
+**54. RenderGateGroupMissing.** The group `ataniq-render-gate` does not exist.
+It is the group that may reach the render broker's gate socket, and the install
+makes it with no member. Create it as the install says, with no member.
+
+**55. RenderGateExtraMember.** An account is a member of `ataniq-render-gate`,
+by the group's member list or as its primary group. The group has no member
+until the owner decides who reaches the render broker's gate: whoever is in it
+can reach `render.sock`. Take the account out of that group.
+
+**56. RenderRunFolderMode.** A run folder of the render broker is missing, is a
+link, or is not as the install's `tmpfiles.d` file makes it:
+`/run/ataniq-render` owned by root with group `ataniq-render-gate` and mode
+0750, `/run/ataniq-render-witness` owned by root with group `ataniq-render` and
+mode 0750, `/run/ataniq-render-operator` `root:root` with mode 0711. The folders
+live in `/run`, so the install's `tmpfiles.d` file makes them again at each
+boot; set a wrong one right in place, as the install says.
 
 ## What the check does not do
 

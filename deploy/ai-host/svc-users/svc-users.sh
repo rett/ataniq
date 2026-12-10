@@ -185,13 +185,16 @@ KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as
 44|finding|PolkitManageUnitsGrant|a polkit rule file names an Ataniq account or group, whether or not it mentions org.freedesktop.systemd1 (a rule or an Action=* entry for the account grants every action, manage-units included). A rule that grants manage-units to a service or desk account lets it start units without root. Read the file as root, and remove the grant or the file.
 45|finding|YamaBelowTwo|kernel.yama.ptrace_scope is below 2, or Yama is not in the kernel. At 0 or 1 a process can read the memory of another process of its user. Set it to 2 in a sysctl.d file, as the install says, after checking that nothing of the home, the daemon and the launcher needs an unprivileged ptrace.
 46|stop|ListingLineUnparsed|a line of the listing has a shape this check does not know, so it could not read the host whole. Read the line it names, and run the check again from a copy of this script that you have compared with the reviewed hash.
-47|stop|ListingRecordMissing|the listing lacks a record every host has (one instance record, one yama record, a stat record of each render state folder), or is empty. Run the check again from a copy of this script that you have compared with the reviewed hash.
+47|stop|ListingRecordMissing|the listing lacks a record every host has (one instance record, one yama record, a stat record of each render state and run folder), or is empty. Run the check again from a copy of this script that you have compared with the reviewed hash.
 48|stop|DuplicateName|a name is twice in /etc/passwd or in /etc/group, so what each record says is ambiguous. Make every name appear once.
 49|stop|UnreadableInput|the check could not read or list a path or a file it needs, or could not parse a line of /etc/passwd, /etc/group, /etc/subuid or /etc/subgid. Run it as root, and fix the path or the line it names.
 50|stop|BadEntryName|a folder holds an entry whose name has a blank or a character that cannot be printed, which this check cannot list safely. Look at the folder as root, and remove or rename the entry.
 51|stop|SecondInstanceStops|there is more than one instance file, and this check judges one instance (stage 1). Judge one instance at a time: this check does not read two.
 52|stop|AbsentSocketIsNoteUnlessRequired|a socket is absent, and --require-sockets said the home and the daemon had started. Start them as the install says, wait until they run, and run the check again; or run it without --require-sockets.
-53|stop|PolkitUnjudgedRuleStops|a polkit rule file mentions org.freedesktop.systemd1 and names no Ataniq account, and this check cannot judge JavaScript. Read the file as root. If it grants nothing to a service or desk account, run the check again with --polkit-read and the SHA-256 the stop prints, which answers for that exact file content only.'
+53|stop|PolkitUnjudgedRuleStops|a polkit rule file mentions org.freedesktop.systemd1 and names no Ataniq account, and this check cannot judge JavaScript. Read the file as root. If it grants nothing to a service or desk account, run the check again with --polkit-read and the SHA-256 the stop prints, which answers for that exact file content only.
+54|finding|RenderGateGroupMissing|the group ataniq-render-gate does not exist. Create it, with no member, as the install says.
+55|finding|RenderGateExtraMember|an account is in ataniq-render-gate, the group that may reach the gate socket of the render broker. The group has no member until the owner decides who reaches the gate. Take the account out of that group.
+56|finding|RenderRunFolderMode|a run folder of the render broker is missing or is not as the tmpfiles.d file of the install makes it: /run/ataniq-render root with group ataniq-render-gate and mode 0750, /run/ataniq-render-witness root with group ataniq-render and mode 0750, /run/ataniq-render-operator root:root with mode 0711. Make it so, as the install says.'
 
 # kind_steps OUTPUT prints the owner's step for each kind of the "#kind KIND"
 # lines of OUTPUT (the judges' output), in the order of KIND_TABLE.
@@ -442,6 +445,7 @@ paths_list() {
     /etc/ataniq/launcher/digests /etc/ataniq/desks /etc/ataniq/roster-anchor /etc/ataniq/ceilings \
     /etc/ataniq/roster-deny /var/lib/ataniq-launcher /run/ataniq-launcher \
     /var/lib/ataniq-render /var/lib/ataniq-render-witness \
+    /run/ataniq-render /run/ataniq-render-witness /run/ataniq-render-operator \
     /etc/systemd/system/ataniqd-desk.socket /run/ataniq-home /run/ataniq-home/gate.sock \
     /run/ataniq-launcher-sock /run/ataniq-launcher-sock/broker.sock /run/ataniq
   tf_find /usr/lib/ataniq 8 | awk -F'\t' '/^badname / || /^badline / { print; next } { print "/usr/lib/ataniq/" $2 }'
@@ -808,6 +812,7 @@ judge_accounts() {
       if (g == "ataniqd") return "daemon"
       if (g == "ataniq-home") return "home"
       if (g == "ataniq-render" || g == "ataniq-render-witness") return "render"
+      if (g == "ataniq-render-gate") return "rendergate"
       if (g ~ /^ataniq-h[0-9][0-9]$/) return "holder"
       if (g ~ /^ataniq-w[0-9][0-9]$/) return "workload"
       if (g ~ /^ataniq-desk-./) return "deskown"
@@ -895,6 +900,7 @@ judge_accounts() {
           mc = acclass(m)
           if (gc == "homegate") { if (m != "ataniqd") finding("HomegateExtraMember", m " is in ataniq-homegate; only ataniqd may be") }
           else if (gc == "launch") { if (m != "ataniqd") finding("LaunchGroupExtraMember", m " is in ataniq-launch; only ataniqd may be") }
+          else if (gc == "rendergate") finding("RenderGateExtraMember", m " is in ataniq-render-gate, which has no member until the owner decides who reaches the render broker\047s gate")
           else if (gc == "desk") { if (mc != "desk") finding("DaemonInDeskGroup", m " is in ataniq-desk, which only desk accounts may be in") }
           else if (gc == "deskown") {
             if (m == g) continue
@@ -925,7 +931,8 @@ judge_accounts() {
         }
       }
       if (!("ataniq-desk" in ggid)) finding("DeskGroupMissing", "the group ataniq-desk does not exist")
-      if (!nfind) print "check: " nfixed " fixed service accounts and " nh " holder and " nw " workload accounts: unique numbers in the system range, outside the dynamic and subuid ranges, locked, no shell, not lingering; the shared groups hold only their members"
+      if (!("ataniq-render-gate" in ggid)) finding("RenderGateGroupMissing", "the group ataniq-render-gate does not exist")
+      if (!nfind) print "check: " nfixed " fixed service accounts and " nh " holder and " nw " workload accounts: unique numbers in the system range, outside the dynamic and subuid ranges, locked, no shell, not lingering; the shared groups hold only their members, and ataniq-render-gate none"
       print "#meta"
       for (k in kinds) print "#kind " k
       print "#tally " nfind + 0 " 0"
@@ -1059,6 +1066,22 @@ judge_paths() {
         if (here(p) && (n in puid) && (n in ggid)) nrok++
       }
       if (nrok == nr) endsection()
+      # The render run folders, from the base tmpfiles.d file of the install.
+      section("the render broker\047s run folders are root\047s: /run/ataniq-render with group ataniq-render-gate and /run/ataniq-render-witness with group ataniq-render, mode 0750, and /run/ataniq-render-operator root:root 0711")
+      nrr = 0
+      nrrok = 0
+      for (i = 1; i <= 3; i++) {
+        nrr++
+        p = (i == 1) ? "/run/ataniq-render" : (i == 2) ? "/run/ataniq-render-witness" : "/run/ataniq-render-operator"
+        rrg = (i == 1) ? "ataniq-render-gate" : (i == 2) ? "ataniq-render" : ""
+        rrm = (i == 3) ? "0711" : "0750"
+        rrgid = (rrg == "") ? 0 : gidname(rrg)
+        if (!(p in sk)) stop("ListingRecordMissing", "the listing has no stat record for " p)
+        else folder(p, "RenderRunFolderMode", 0, rrgid, rrm)
+        # Without its group the folder\047s group was not judged: no check line.
+        if (here(p) && rrgid != "") nrrok++
+      }
+      if (nrrok == nrr) endsection()
       # The digests of section 3.2.
       section("the seven pinned executables of /usr/lib/ataniq have the digests the digest file pins, and nothing else is there or pinned")
       nreq = split("ataniqd ataniq-home ataniq-launcher ataniq-holder ataniq-probe ataniq-hook ataniq-desk", req, " ")
