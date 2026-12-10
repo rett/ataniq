@@ -13,6 +13,7 @@ import (
 // driver handles snapshot, damage, a restart's restore and damage, and
 // rebuild (section 14); Restart then starts up from the domains as they are.
 // Crash discards volatile state at the interruption raised by the fake.
+// After every event the driver also runs the after-event checks (checks.go).
 type Broker interface {
 	Qualify(record Object) Reply
 	Register(record Object) Reply
@@ -73,15 +74,25 @@ func RunBroker(c *Case, newBroker Factory) error {
 	f := &Fakes{Signer: VectorSigner(), Domains: &domains}
 	f.Clock.now = c.Events[0].Now
 	b := newBroker(c.Config, c.PackDirs, f)
+	up := true
 	for i, e := range c.Events {
 		f.begin(e)
+		before := *f.Domains
 		var reply Reply
 		switch e.Kind {
 		case "snapshot", "damage", "restart", "rebuild":
-			b, f, reply, err = domainEvent(c, e, b, f, snapshots, newBroker)
+			var answered *Reply
+			b, f, answered, err = domainEvent(c, e, b, f, snapshots, newBroker)
 			if err != nil {
 				return fmt.Errorf("event %d %s: %w: %w", i, e.Kind, ErrHarness, err)
 			}
+			if answered != nil {
+				reply = *answered
+				break
+			}
+			// A startup is judged against the domains it loaded.
+			before = *f.Domains
+			reply = dispatch(b, e)
 		default:
 			reply = dispatch(b, e)
 		}
@@ -95,49 +106,57 @@ func RunBroker(c *Case, newBroker Factory) error {
 		if err := compareObjects(c.Answers[i], answer); err != nil {
 			return fmt.Errorf("event %d %s: %w", i, e.Kind, err)
 		}
+		t := Transition{Event: e, Answer: reply, Before: before, After: *f.Domains, WasUp: up}
+		up = t.Up()
+		if err := CheckAfter(t); err != nil {
+			return fmt.Errorf("event %d %s: %w", i, e.Kind, err)
+		}
 	}
 	return nil
 }
 
-// domainEvent runs the section 14 events that act on the durable domains.
-// A snapshot copies the store, never the witness. A damage event changes the
-// running broker's domains. A restart loads a restored copy or the current
-// store, with the current witness, applies its damage and starts up. A
-// rebuild ends the process: a new one is built from the serialized store and
-// witness alone, its configuration read from the store, and starts up.
-// Snapshots outlive both.
-func domainEvent(c *Case, e Event, b Broker, f *Fakes, snapshots Snapshots, newBroker Factory) (Broker, *Fakes, Reply, error) {
+// domainEvent runs the driver's part of the section 14 events that act on
+// the durable domains. A snapshot copies the store, never the witness. A
+// damage event changes the running broker's domains. A restart loads a
+// restored copy or the current store, with the current witness, and applies
+// its damage. A rebuild ends the process: a new one is built from the
+// serialized store and witness alone, its configuration read from the store.
+// Snapshots outlive both. The driver answers a snapshot and a damage event;
+// for a restart or a rebuild the answer is nil and the caller starts the
+// broker up on the domains loaded.
+func domainEvent(c *Case, e Event, b Broker, f *Fakes, snapshots Snapshots, newBroker Factory) (Broker, *Fakes, *Reply, error) {
 	// Every domain event reads the domains as serialized, so it also checks
 	// what the broker wrote.
 	d, err := Rebuild(f.Domains.Store.Bytes(), f.Domains.Witness.Bytes())
 	if err != nil {
-		return b, f, Reply{}, fmt.Errorf("domains as written: %w", err)
+		return b, f, nil, fmt.Errorf("domains as written: %w", err)
 	}
+	done := emptyReply("ok")
 	switch e.Kind {
 	case "snapshot":
 		snapshots.Save(e.Params["name"].(string), d)
-		return b, f, emptyReply("ok"), nil
+		return b, f, &done, nil
 	case "rebuild":
 		f = &Fakes{Signer: VectorSigner(), Domains: &d}
 		f.begin(e)
 		b = newBroker(d.Store.Config(), c.PackDirs, f)
-		return b, f, dispatch(b, e), nil
+		return b, f, nil, nil
 	}
 	params := maps.Clone(e.Params)
 	if name, ok := params["restore"]; ok {
 		delete(params, "restore")
 		if d, err = snapshots.Restore(name.(string), d); err != nil {
-			return b, f, Reply{}, err
+			return b, f, nil, err
 		}
 	}
 	if d, err = ApplyDamage(d, params); err != nil {
-		return b, f, Reply{}, err
+		return b, f, nil, err
 	}
 	*f.Domains = d
 	if e.Kind == "damage" {
-		return b, f, emptyReply("ok"), nil
+		return b, f, &done, nil
 	}
-	return b, f, dispatch(b, e), nil
+	return b, f, nil, nil
 }
 
 func dispatch(b Broker, e Event) (reply Reply) {

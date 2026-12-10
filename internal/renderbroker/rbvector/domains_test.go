@@ -511,7 +511,9 @@ func TestDomains(t *testing.T) {
 	})
 
 	t.Run("harness", func(t *testing.T) {
-		testHarness(t, sample)
+		// The driver runs the after-event checks, so the broker writes a
+		// sample that keeps them.
+		testHarness(t, checkedSample(t))
 	})
 }
 
@@ -540,9 +542,14 @@ func (b *domainBroker) Operator(Object) Reply {
 	return emptyReply("ok")
 }
 
+// Restart refuses with CLOCK_ROLLBACK and writes nothing, which keeps the
+// after-event checks on any domains a restart loads.
 func (b *domainBroker) Restart() Reply {
 	*b.seen = append(*b.seen, *b.f.Domains)
-	return emptyReply("ok")
+	r := emptyReply("error")
+	code := "CLOCK_ROLLBACK"
+	r.Code = &code
+	return r
 }
 
 // testHarness drives snapshot, damage, restart (restore and damage) and
@@ -567,9 +574,15 @@ func testHarness(t *testing.T, sample Domains) {
 		operator,
 		event("restart", `{}`),
 	}
+	refused := maps.Clone(ok)
+	refused["answer"], refused["code"] = "error", "CLOCK_ROLLBACK"
 	c.Answers = nil
-	for range c.Events {
-		c.Answers = append(c.Answers, ok)
+	for _, e := range c.Events {
+		if e.Kind == "restart" || e.Kind == "rebuild" {
+			c.Answers = append(c.Answers, refused)
+		} else {
+			c.Answers = append(c.Answers, ok)
+		}
 	}
 	run := func() ([]Domains, []Object, error) {
 		var seen []Domains
