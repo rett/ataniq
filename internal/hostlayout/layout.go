@@ -80,6 +80,10 @@ type Layout struct {
 	// installed packs: the hosts a job may reach and the pricing rules. The
 	// owner installs each pack there by hand as root; the broker only reads it.
 	RenderPacksDir string
+	// RenderGatePeersPath is the root-owned file of the render broker's gate
+	// peers: the users, control groups, projects and roles its gate socket
+	// admits. The owner writes it by hand as root; the broker only reads it.
+	RenderGatePeersPath string
 
 	// SandboxInputs is the root-owned folder of the managed inputs: one folder
 	// per project, holding <layout role>.json, .lock, .provisioned and .d/; it

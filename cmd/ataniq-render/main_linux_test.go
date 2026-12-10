@@ -1,0 +1,728 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"ataniq/internal/hostlayout"
+	"ataniq/internal/peeradmit"
+	"ataniq/internal/renderbroker/diskstore"
+	"ataniq/internal/renderbroker/hostkey"
+	"ataniq/internal/renderbroker/ipc"
+	"ataniq/internal/renderbroker/packfs"
+	"ataniq/internal/renderbroker/rbrecord"
+	"ataniq/internal/renderbroker/witnessd"
+)
+
+// The tests assemble the broker in temporary folders: the state folder, the
+// packs folder and the gate peers file are the test's own (owned by its uid,
+// which the fake host names as owner), the gate socket is bound on a
+// temporary path, the witness is a real witnessd server on a temporary
+// socket, the gate peer's process is peeradmit's fake, and no provider key
+// is on file, so the transport is the one that sends nothing. Nothing
+// reaches the network, a resolver, systemd or root.
+
+const (
+	gateUser  = "qargi-gate"
+	gateUID   = 4242
+	gateGroup = "/qargi.slice/qargi-gate.service"
+	gateGID   = 4343
+)
+
+const peersFile = `{
+  "format": "ataniq-render-gate-peers/1",
+  "peers": [
+    {"user": "qargi-gate", "cgroup": "/qargi.slice/qargi-gate.service", "below": false, "project": "alpha", "role": "gate"}
+  ]
+}
+`
+
+// fakeHost is the system as the command reads it.
+type fakeHost struct {
+	t        *testing.T
+	euid     int
+	users    map[string]uint32
+	groups   map[string]uint32
+	pin      hostkey.Pin
+	gateErr  error
+	operator error
+
+	mu        sync.Mutex
+	gatePath  string
+	gateGID   uint32
+	gateTaken bool
+	unset     []string
+}
+
+func (h *fakeHost) Geteuid() int { return h.euid }
+func (h *fakeHost) LookupUser(name string) (uint32, uint32, error) {
+	uid, ok := h.users[name]
+	if !ok {
+		return 0, 0, errors.New("unknown user " + name)
+	}
+	return uid, uid, nil
+}
+func (h *fakeHost) LookupGroup(name string) (uint32, error) {
+	gid, ok := h.groups[name]
+	if !ok {
+		return 0, errors.New("unknown group " + name)
+	}
+	return gid, nil
+}
+func (h *fakeHost) Gate(path string, gid uint32) (net.Listener, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.gatePath, h.gateGID = path, gid
+	if h.gateErr != nil {
+		return nil, h.gateErr
+	}
+	l, err := ipc.Listen(path, 0o660)
+	if err != nil {
+		h.t.Errorf("binding the gate socket: %v", err)
+		return nil, err
+	}
+	h.gateTaken = true
+	return l, nil
+}
+func (h *fakeHost) Operator() (net.Listener, error) { return nil, h.operator }
+func (h *fakeHost) Unsetenv(key string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.unset = append(h.unset, key)
+	return nil
+}
+func (h *fakeHost) LoadPin(string) (hostkey.Pin, error) { return h.pin, nil }
+func (h *fakeHost) LoadPacks(dir string) (*packfs.Registry, error) {
+	return packfs.Options{Owner: uint32(os.Geteuid())}.LoadRegistry(dir)
+}
+func (h *fakeHost) LoadGatePeers(path string) ([]gatePeer, error) {
+	return loadGatePeers(path, uint32(os.Geteuid()))
+}
+func (h *fakeHost) Evidence() peeradmit.Reader {
+	return peeradmit.NewFake(gateUID, 77, 2, gateGroup)
+}
+func (h *fakeHost) Now() time.Time { return time.Now() }
+
+func (h *fakeHost) taken() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.gateTaken
+}
+
+// shortDir is a private folder with a short path, so that a socket in it
+// fits an address.
+func shortDir(t *testing.T, prefix string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
+// layoutIn is the layout with every folder and file of the broker in a
+// temporary tree: the state folder (0700), the socket folders, an empty
+// packs folder and a gate peers file naming one peer.
+func layoutIn(t *testing.T) hostlayout.Layout {
+	t.Helper()
+	l := hostlayout.Current()
+	root := t.TempDir()
+	l.RenderStateDir = filepath.Join(root, "state")
+	l.RenderWitnessStateDir = filepath.Join(root, "witness")
+	l.RenderPacksDir = filepath.Join(root, "packs")
+	conf := filepath.Join(root, "conf")
+	for _, d := range []struct {
+		path string
+		mode os.FileMode
+	}{{l.RenderStateDir, 0o700}, {l.RenderWitnessStateDir, 0o700}, {l.RenderPacksDir, 0o755}, {conf, 0o755}} {
+		if err := os.Mkdir(d.path, d.mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d.path, d.mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.RenderSignersPath = filepath.Join(conf, "render-signers")
+	l.RenderGatePeersPath = filepath.Join(conf, "render-gate-peers")
+	writePeers(t, l.RenderGatePeersPath, peersFile)
+	l.RenderSocketDir = shortDir(t, "rg")
+	l.RenderWitnessSocketDir = shortDir(t, "rw")
+	return l
+}
+
+func writePeers(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ownerPin is the pin of a fresh owner key under principal.
+func ownerPin(t *testing.T, principal string) hostkey.Pin {
+	t.Helper()
+	dir := t.TempDir()
+	os.Chmod(dir, 0o700)
+	k, _, err := hostkey.LoadOrCreate(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := principal + ` namespaces="render-envelope,render-reconcile,render-qualify,render-lookup,render-release" ` + k.PublicLine() + "\n"
+	pin, err := hostkey.ParseSigners([]byte(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pin
+}
+
+func goodHost(t *testing.T, l hostlayout.Layout) *fakeHost {
+	self := uint32(os.Geteuid())
+	return &fakeHost{t: t, euid: int(self), pin: ownerPin(t, "owner@test.invalid"),
+		users:  map[string]uint32{l.RenderUser: self, l.RenderWitnessUser: self + 1000, gateUser: gateUID},
+		groups: map[string]uint32{l.RenderGateGroup: gateGID}}
+}
+
+// startWitness serves a witness in the layout's witness folder on its
+// socket, to this test's own user, until the test ends or stop is called.
+// The witness's hello carries this process's user, so the fake host names
+// that user as the witness's account.
+func startWitness(t *testing.T, l hostlayout.Layout, h *fakeHost) (stop func()) {
+	t.Helper()
+	h.users[l.RenderWitnessUser] = uint32(os.Geteuid())
+	w, err := witnessd.Open(l.RenderWitnessStateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := witnessd.NewServer(witnessd.Config{Witness: w, BrokerUID: uint32(os.Geteuid())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := ipc.Listen(witnessd.SocketPath(l.RenderWitnessSocketDir), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := srv.Serve(ctx, ln); err != nil {
+			t.Errorf("witness: %v", err)
+		}
+	}()
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			cancel()
+			<-done
+			w.Close()
+		})
+	}
+	t.Cleanup(stop)
+	return stop
+}
+
+// broker is one run of the command in the background.
+type broker struct {
+	cancel context.CancelFunc
+	ready  chan struct{}
+	done   chan int
+	stderr *safeBuffer
+}
+
+type safeBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *safeBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *safeBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func start(t *testing.T, h *fakeHost, l hostlayout.Layout, o options) *broker {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &broker{cancel: cancel, ready: make(chan struct{}), done: make(chan int, 1), stderr: &safeBuffer{}}
+	o.Ready = func() { close(b.ready) }
+	o.selfWitness = true
+	if o.WitnessTimeout == 0 {
+		o.WitnessTimeout = 5 * time.Second
+	}
+	go func() { b.done <- run(ctx, []string{"serve"}, b.stderr, h, l, o) }()
+	t.Cleanup(cancel)
+	return b
+}
+
+// serving waits until the broker serves, failing if it exits first.
+func (b *broker) serving(t *testing.T) {
+	t.Helper()
+	select {
+	case <-b.ready:
+	case code := <-b.done:
+		t.Fatalf("the broker exited %d before it served:\n%s", code, b.stderr.String())
+	case <-time.After(20 * time.Second):
+		t.Fatalf("the broker did not serve:\n%s", b.stderr.String())
+	}
+}
+
+// stop ends the run and answers its exit code.
+func (b *broker) stop(t *testing.T) int {
+	t.Helper()
+	b.cancel()
+	return b.exit(t)
+}
+
+func (b *broker) exit(t *testing.T) int {
+	t.Helper()
+	select {
+	case code := <-b.done:
+		return code
+	case <-time.After(20 * time.Second):
+		t.Fatalf("the broker did not stop:\n%s", b.stderr.String())
+	}
+	return -1
+}
+
+// runOnce runs the command to its end and answers its code and output.
+func runOnce(t *testing.T, h *fakeHost, l hostlayout.Layout) (int, string) {
+	t.Helper()
+	var out safeBuffer
+	code := run(context.Background(), []string{"serve"}, &out, h, l, options{WitnessTimeout: 5 * time.Second, selfWitness: true})
+	return code, out.String()
+}
+
+// exchange sends one request on the gate socket and answers the reply.
+func exchange(t *testing.T, path string, req ipc.Request) ipc.Reply {
+	t.Helper()
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	if r := readReply(t, c); !r.Hello || r.Socket != ipc.Gate.String() {
+		t.Fatalf("first frame = %+v, want the gate's hello", r)
+	}
+	body, err := ipc.EncodeRequest(req, ipc.Gate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ipc.WriteFrame(c, body, len(body)); err != nil {
+		t.Fatal(err)
+	}
+	return readReply(t, c)
+}
+
+func readReply(t *testing.T, c net.Conn) ipc.Reply {
+	t.Helper()
+	body, err := ipc.ReadFrame(c, 1<<20, 10*time.Second, 10*time.Second)
+	if err != nil {
+		t.Fatalf("reading a frame: %v", err)
+	}
+	r, err := ipc.DecodeReply(body)
+	if err != nil {
+		t.Fatalf("decoding %s: %v", body, err)
+	}
+	return r
+}
+
+func gateSocket(l hostlayout.Layout) string { return l.RenderSocketDir + "/" + gateSocketName }
+
+// The first start makes the instance key and prints its pin text once, makes
+// the witness's first document and the first store, and serves the gate: a
+// gate request of the configured peer goes through ipc to the broker, which
+// answers it. A second start on the same folders prints no pin text and
+// takes the next generation.
+func TestFirstAndSecondStart(t *testing.T) {
+	if os.Geteuid() == 0 || os.Geteuid() == gateUID {
+		t.Fatal("run the tests as an ordinary user")
+	}
+	l := layoutIn(t)
+	h := goodHost(t, l)
+	startWitness(t, l, h)
+
+	b := start(t, h, l, options{})
+	b.serving(t)
+	r := exchange(t, gateSocket(l), ipc.Request{Kind: ipc.KindStatus, Project: "alpha", Role: "gate", Record: []byte(`{}`)})
+	if r.Refused || r.Hello || r.Answer.Kind != "error" || r.Answer.Code == nil || *r.Answer.Code != rbrecord.Malformed {
+		t.Fatalf("reply = %+v, want the broker's MALFORMED answer", r)
+	}
+	// The binding is the gate peer's: another project is ipc's refusal,
+	// never the broker's.
+	if r := exchange(t, gateSocket(l), ipc.Request{Kind: ipc.KindStatus, Project: "beta", Role: "gate", Record: []byte(`{}`)}); !r.Refused {
+		t.Fatalf("reply = %+v, want a refusal of the binding", r)
+	}
+	if code := b.stop(t); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, b.stderr.String())
+	}
+	first := b.stderr.String()
+	if n := strings.Count(first, "broker_key_id "); n != 1 {
+		t.Fatalf("the first start printed the pin text %d times:\n%s", n, first)
+	}
+	for _, want := range []string{"made the first store", "started at generation 2: recovered", "the operator socket is absent", "no provider key is on file"} {
+		if !strings.Contains(first, want) {
+			t.Errorf("the first start's output lacks %q:\n%s", want, first)
+		}
+	}
+	if h.gatePath != gateSocket(l) || h.gateGID != gateGID {
+		t.Errorf("took the gate socket %s of group %d", h.gatePath, h.gateGID)
+	}
+	if strings.Join(h.unset, " ") != "LISTEN_PID LISTEN_FDS LISTEN_FDNAMES" {
+		t.Errorf("unset %v", h.unset)
+	}
+	// The store and its lock were let go at the stop.
+	s, err := diskstore.OpenStore(l.RenderStateDir)
+	if err != nil {
+		t.Fatalf("the store is not closed: %v", err)
+	}
+	s.Close()
+
+	b = start(t, h, l, options{})
+	b.serving(t)
+	if code := b.stop(t); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, b.stderr.String())
+	}
+	second := b.stderr.String()
+	if strings.Contains(second, "broker_key_id") || strings.Contains(second, "made the first store") {
+		t.Fatalf("the second start printed the pin text or made a store again:\n%s", second)
+	}
+	if !strings.Contains(second, "started at generation 3: recovered") {
+		t.Fatalf("the second start did not take the next generation:\n%s", second)
+	}
+}
+
+// A credential store that fails its checks refuses the start, with the
+// reason, before a socket is taken: the broker never falls back to the
+// transport that sends nothing.
+func TestBadCredentialStoreRefuses(t *testing.T) {
+	for name, spoil := range map[string]func(t *testing.T, state string){
+		"folder readable by others": func(t *testing.T, state string) {
+			dir := filepath.Join(state, "credentials")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a file that is not a label": func(t *testing.T, state string) {
+			dir := filepath.Join(state, "credentials")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "Not A Label"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a link": func(t *testing.T, state string) {
+			if err := os.Symlink(t.TempDir(), filepath.Join(state, "credentials")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := layoutIn(t)
+			h := goodHost(t, l)
+			startWitness(t, l, h)
+			spoil(t, l.RenderStateDir)
+			code, out := runOnce(t, h, l)
+			if code != 1 || !strings.Contains(out, "refused: the credential store") || !strings.Contains(out, "credstore: not trusted") {
+				t.Fatalf("exit %d:\n%s", code, out)
+			}
+			if h.taken() || strings.Contains(out, "no provider key") {
+				t.Fatalf("a refused credential store took the gate or chose a transport:\n%s", out)
+			}
+		})
+	}
+}
+
+// Without its witness the broker stays down: on its first start it cannot
+// make the witness's first document, and on a later start its startup cannot
+// read the witness. It serves nothing either way.
+func TestMissingWitnessKeepsBrokerDown(t *testing.T) {
+	t.Run("first start", func(t *testing.T) {
+		l := layoutIn(t)
+		h := goodHost(t, l)
+		code, out := runOnce(t, h, l)
+		if code != 1 || !strings.Contains(out, "the witness: witnessd: connect to the witness") {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+		if h.taken() {
+			t.Fatal("a broker without its witness took the gate socket")
+		}
+		s, err := diskstore.OpenStore(l.RenderStateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if _, err := s.LoadStore(); !errors.Is(err, diskstore.ErrEmpty) {
+			t.Fatalf("a broker without its witness wrote a store: %v", err)
+		}
+	})
+	t.Run("later start", func(t *testing.T) {
+		l := layoutIn(t)
+		h := goodHost(t, l)
+		stop := startWitness(t, l, h)
+		b := start(t, h, l, options{})
+		b.serving(t)
+		if code := b.stop(t); code != 0 {
+			t.Fatalf("exit %d:\n%s", code, b.stderr.String())
+		}
+		stop()
+		code, out := runOnce(t, h, l)
+		if code != 1 || !strings.Contains(out, "the broker is down after its startup: error BROKER_DOWN") ||
+			!strings.Contains(out, "connect to the witness") {
+			t.Fatalf("exit %d:\n%s", code, out)
+		}
+	})
+}
+
+// The broker refuses root, any account but its own and a witness account
+// that is root, before it makes or opens anything in its state folder.
+func TestRefusesAccounts(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(h *fakeHost, l hostlayout.Layout)
+		code   int
+		want   string
+	}{
+		"wrong use":       {change: nil, code: 2, want: "usage"},
+		"root":            {change: func(h *fakeHost, _ hostlayout.Layout) { h.euid = 0 }, code: 1, want: "never runs as root"},
+		"another account": {change: func(h *fakeHost, _ hostlayout.Layout) { h.euid++ }, code: 1, want: "not the broker's account"},
+		"no broker user":  {change: func(h *fakeHost, l hostlayout.Layout) { delete(h.users, l.RenderUser) }, code: 1, want: "the broker's account"},
+		"no witness user": {change: func(h *fakeHost, l hostlayout.Layout) { delete(h.users, l.RenderWitnessUser) }, code: 1, want: "the witness's account"},
+		"root witness":    {change: func(h *fakeHost, l hostlayout.Layout) { h.users[l.RenderWitnessUser] = 0 }, code: 1, want: "is root or the broker's own"},
+		"witness is self": {change: func(h *fakeHost, l hostlayout.Layout) { h.users[l.RenderWitnessUser] = uint32(h.euid) }, code: 1, want: "is root or the broker's own"},
+		"no gate group":   {change: func(h *fakeHost, l hostlayout.Layout) { delete(h.groups, l.RenderGateGroup) }, code: 1, want: "the gate group"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := layoutIn(t)
+			h := goodHost(t, l)
+			args := []string{"serve"}
+			if c.change == nil {
+				args = []string{"serve", "now"}
+			} else {
+				c.change(h, l)
+			}
+			var out safeBuffer
+			code := run(context.Background(), args, &out, h, l, options{})
+			if code != c.code || !strings.Contains(out.String(), c.want) {
+				t.Fatalf("exit %d: %s", code, out.String())
+			}
+			if entries, _ := os.ReadDir(l.RenderStateDir); len(entries) != 0 {
+				t.Fatalf("a refused start wrote %v", entries)
+			}
+		})
+	}
+}
+
+// The store's owner_pin must be the signers file's: a broker whose signers
+// file names another key than its configuration stays down.
+func TestOwnerPinMismatchRefuses(t *testing.T) {
+	l := layoutIn(t)
+	h := goodHost(t, l)
+	startWitness(t, l, h)
+	b := start(t, h, l, options{})
+	b.serving(t)
+	if code := b.stop(t); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, b.stderr.String())
+	}
+	h.pin = ownerPin(t, "owner@test.invalid")
+	code, out := runOnce(t, h, l)
+	if code != 1 || !strings.Contains(out, "refused: the operator configuration's owner_pin is not the pin of "+l.RenderSignersPath) {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if strings.Count(out, "generation") != 0 {
+		t.Fatalf("a refused pin ran the startup:\n%s", out)
+	}
+}
+
+// An empty store beside a witness that holds a broker's state is refused,
+// never replaced by a new broker's first store.
+func TestLostStoreRefuses(t *testing.T) {
+	l := layoutIn(t)
+	h := goodHost(t, l)
+	startWitness(t, l, h)
+	b := start(t, h, l, options{})
+	b.serving(t)
+	if code := b.stop(t); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, b.stderr.String())
+	}
+	if err := os.RemoveAll(filepath.Join(l.RenderStateDir, "store")); err != nil {
+		t.Fatal(err)
+	}
+	code, out := runOnce(t, h, l)
+	if code != 1 || !strings.Contains(out, "refused: the store is empty but the witness holds a broker's state") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
+
+// A start that stopped between the witness's first document and the first
+// store finishes on the next start: the witness holds exactly the first
+// document, so only the store is saved.
+func TestFirstStartResumes(t *testing.T) {
+	l := layoutIn(t)
+	h := goodHost(t, l)
+	startWitness(t, l, h)
+	anchor, err := witnessd.OpenAnchor(l.RenderStateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := witnessd.NewClient(witnessd.ClientConfig{Socket: witnessd.SocketPath(l.RenderWitnessSocketDir),
+		WitnessUID: uint32(os.Geteuid()), Anchor: anchor, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := diskstore.OpenStore(l.RenderStateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first document only: a store that never saved.
+	if _, err := openDomains(s, &witnessOnly{c}, h.pin, func(string, ...any) {}); !errors.Is(err, errStopped) {
+		t.Fatalf("openDomains = %v", err)
+	}
+	s.Close()
+	b := start(t, h, l, options{})
+	b.serving(t)
+	if code := b.stop(t); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, b.stderr.String())
+	}
+	if out := b.stderr.String(); !strings.Contains(out, "made the first store") || !strings.Contains(out, "started at generation 2") {
+		t.Fatalf("the resumed start:\n%s", out)
+	}
+}
+
+var errStopped = errors.New("stopped after the witness's first document")
+
+// witnessOnly saves the witness's first document and then stops the first
+// start, as a crash between the two saves would (openDomains saves the
+// store only after the witness answered).
+type witnessOnly struct{ c *witnessd.Client }
+
+func (w *witnessOnly) LoadWitness() ([]byte, error) { return w.c.LoadWitness() }
+func (w *witnessOnly) SaveWitness(wire []byte) error {
+	if err := w.c.SaveWitness(wire); err != nil {
+		return err
+	}
+	return errStopped
+}
+
+// The gate peers file is read before a socket is taken: a refused file, or a
+// peer whose account is unknown, root or the broker's own, refuses the start.
+func TestGatePeersRefuseTheStart(t *testing.T) {
+	for name, c := range map[string]struct {
+		peers  string
+		change func(h *fakeHost)
+		want   string
+	}{
+		"unknown member": {peers: strings.Replace(peersFile, `"below": false`, `"below": false, "extra": 1`, 1), want: `unknown member "extra"`},
+		"unknown user":   {change: func(h *fakeHost) { delete(h.users, gateUser) }, want: "the account qargi-gate"},
+		"own user":       {change: func(h *fakeHost) { h.users[gateUser] = uint32(h.euid) }, want: "the broker's own user"},
+		"root user":      {change: func(h *fakeHost) { h.users[gateUser] = 0 }, want: "a gate peer is root"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := layoutIn(t)
+			h := goodHost(t, l)
+			startWitness(t, l, h)
+			if c.peers != "" {
+				writePeers(t, l.RenderGatePeersPath, c.peers)
+			}
+			if c.change != nil {
+				c.change(h)
+			}
+			code, out := runOnce(t, h, l)
+			if code != 1 || !strings.Contains(out, c.want) {
+				t.Fatalf("exit %d:\n%s", code, out)
+			}
+			if strings.Contains(out, "generation") {
+				t.Fatalf("a refused gate peers file reached the startup:\n%s", out)
+			}
+		})
+	}
+}
+
+// A refused gate socket or an operator socket the layout cannot name refuses
+// the start.
+func TestSocketsRefuseTheStart(t *testing.T) {
+	for name, change := range map[string]func(h *fakeHost){
+		"no gate socket":  func(h *fakeHost) { h.gateErr = errors.New("ipc: LISTEN_PID is not set") },
+		"operator socket": func(h *fakeHost) { h.operator = errors.New("refused: an operator socket was passed in") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := layoutIn(t)
+			h := goodHost(t, l)
+			startWitness(t, l, h)
+			change(h)
+			code, out := runOnce(t, h, l)
+			if code != 1 || strings.Contains(out, "generation") {
+				t.Fatalf("exit %d:\n%s", code, out)
+			}
+		})
+	}
+}
+
+// At a stop the broker stops accepting and closes a connection still waiting
+// for its request after the grace period, without waiting for its idle limit.
+func TestStopAbandonsIdleConnection(t *testing.T) {
+	l := layoutIn(t)
+	h := goodHost(t, l)
+	startWitness(t, l, h)
+	b := start(t, h, l, options{Grace: 100 * time.Millisecond})
+	b.serving(t)
+	c, err := net.Dial("unix", gateSocket(l))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	readReply(t, c)
+	began := time.Now()
+	if code := b.stop(t); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, b.stderr.String())
+	}
+	if d := time.Since(began); d > 5*time.Second {
+		t.Fatalf("the stop took %v", d)
+	}
+	if _, err := net.Dial("unix", gateSocket(l)); err == nil {
+		t.Fatal("the gate socket still accepts after the stop")
+	}
+}
+
+// The gate socket's name is the ListenStream= of the broker's socket unit
+// that install.sh renders for this build's layout.
+func TestGateSocketMatchesUnit(t *testing.T) {
+	l := hostlayout.Current()
+	mode := "release"
+	if hostlayout.Mode == "devlaunch" {
+		mode = "dev"
+	}
+	unit := filepath.Join("..", "..", "deploy", "ai-host", "svc-users", "install-self-test", "golden", mode, "etc", "systemd", "system", l.RenderSocketUnit)
+	text, err := os.ReadFile(unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "ListenStream=" + l.RenderSocketDir + "/" + gateSocketName + "\n"
+	if !strings.Contains(string(text), want) {
+		t.Fatalf("%s does not hold %q:\n%s", unit, want, text)
+	}
+	if !strings.Contains(string(text), "FileDescriptorName="+ipc.GateFDName+"\n") {
+		t.Fatalf("%s does not name the descriptor %s", unit, ipc.GateFDName)
+	}
+}
