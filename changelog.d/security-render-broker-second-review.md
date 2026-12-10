@@ -12,4 +12,6 @@
   kinds and codes the specification and the server name, and withhold every
   other value the broker answers that the credential store would accept as
   a key: envelope ids, attempt ids and key labels, and a vendor or plan tier
-  without a space, now print as `[withheld]`.
+  without a space, now print as `[withheld]`. The service-account kit's base
+  phase next steps name `key enter LABEL` of the installed render executable
+  as the way a provider key enters, in place of saying no command sends one.
