@@ -1356,6 +1356,41 @@ func TestKeyEnterRestoresOnlyTheEcho(t *testing.T) {
 	}
 }
 
+func TestRestoreEchoInterruptedQuery(t *testing.T) {
+	saved := syscall.Termios{Lflag: syscall.ICANON | syscall.ECHOE}
+	changed := syscall.Termios{Iflag: syscall.ICRNL, Lflag: syscall.ECHOK}
+	for _, persistent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("persistent=%t", persistent), func(t *testing.T) {
+			queries := 0
+			getTermios = func(int) (syscall.Termios, error) {
+				queries++
+				if queries > 10 {
+					t.Fatal("cleanup did not bound its retries")
+				}
+				if persistent || queries == 1 {
+					return syscall.Termios{}, syscall.EINTR
+				}
+				return changed, nil
+			}
+			var restored syscall.Termios
+			putTermios = func(_ int, attrs *syscall.Termios) error {
+				restored = *attrs
+				return nil
+			}
+			t.Cleanup(func() { getTermios, putTermios = termios, setTermios })
+			restoreEcho(-1, saved)
+			want := changed
+			want.Lflag |= saved.Lflag & echoBits
+			if persistent {
+				want = saved
+			}
+			if queries < 2 || restored != want {
+				t.Fatalf("after %d queries restored %+v, want %+v", queries, restored, want)
+			}
+		})
+	}
+}
+
 // key list prints the labels on file, a folder of the broker's account
 // only, and refuses a folder that is not.
 func TestKeyList(t *testing.T) {

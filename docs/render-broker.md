@@ -355,6 +355,9 @@ non-blocking description through `/proc/self/fd` and leaves the caller's
 file flags intact. A descriptor that cannot be reopened this way, including
 a socket, is refused before reading. Restart the broker after the first key enters.
 
+When restoring echo, key entry retries an interrupted settings query. If
+the terminal settings remain unreadable, it uses the settings saved at entry.
+
 **Receipts.** `render-receipts/1` is a gate request: the gate's key signs
 it, and only a gate peer reaches the gate socket, so `receipts` runs as a gate
 peer's account inside its unit, never as root. `PROJECT` and `ROLE` are the

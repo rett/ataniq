@@ -62,3 +62,5 @@
   readers keep their own settings. It refuses an input it cannot reopen.
   Concurrent completions of one poll handle send one poll. The other
   completion receives `STALE_OPERATION`.
+  Key entry retries an interrupted terminal settings query during cleanup
+  so it can restore echo on the terminal's current settings.

@@ -169,13 +169,17 @@ const echoBits = syscall.ECHO | syscall.ECHOE | syscall.ECHOK | syscall.ECHONL
 // restoreEcho turns back on the echo bits key entry cleared, the echoBits
 // that were set in saved, on the terminal's settings as they are now, so a
 // change another program made to them while the key was read stays. When
-// the settings cannot be read, it puts back saved, the settings key entry
-// found, so that the echo comes back in any case.
+// interrupted, retry the query before falling back to the entry settings.
 func restoreEcho(fd int, saved syscall.Termios) {
-	current, err := getTermios(fd)
-	if err != nil {
-		putTermios(fd, &saved)
+	if saved.Lflag&echoBits == 0 {
 		return
+	}
+	current, err := getTermios(fd)
+	for retries := 0; retries < 2 && errors.Is(err, syscall.EINTR); retries++ {
+		current, err = getTermios(fd)
+	}
+	if err != nil {
+		current = saved
 	}
 	current.Lflag |= saved.Lflag & echoBits
 	putTermios(fd, &current)
