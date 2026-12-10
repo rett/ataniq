@@ -2,10 +2,14 @@ package witnessd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"ataniq/internal/renderbroker/rbjson"
+	"ataniq/internal/renderbroker/rbrecord"
 	"ataniq/internal/renderbroker/rbstate"
 )
 
@@ -73,9 +77,13 @@ func checkGenesis(next *rbstate.WitnessDoc) error {
 	return nil
 }
 
-// checkChange refuses a change from cur to next that would rewrite history
-// (the package comment lists the rules). The generation is compared by the
-// caller: a prepare and a commit keep it, an amendment never lowers it.
+// checkChange refuses a change from cur to next that would rewrite history.
+// The generation is compared by the caller: a prepare and a commit keep it,
+// an amendment never lowers it. Beyond the clock floor and the audit
+// sequence, every witnessed envelope is held to the rules of checkEntry and
+// every envelope the change witnesses for the first time to those of
+// checkNew. The rules are those of rbstate's writes (the package comment
+// lists them with the write each allowed change comes from).
 func checkChange(cur, next *rbstate.WitnessDoc) error {
 	if cur.LastTime != nil && (next.LastTime == nil || rbstate.Behind(cur, *next.LastTime)) {
 		return history("the clock floor would go back")
@@ -83,51 +91,371 @@ func checkChange(cur, next *rbstate.WitnessDoc) error {
 	if next.Audit < cur.Audit {
 		return history("the audit sequence would go back from %d to %d", cur.Audit, next.Audit)
 	}
-	for id, we := range cur.Envelopes {
-		nwe := next.Envelopes[id]
-		if nwe == nil {
+	for _, id := range slices.Sorted(maps.Keys(cur.Envelopes)) {
+		cwe, nwe := cur.Envelopes[id], next.Envelopes[id]
+		switch {
+		case nwe == nil:
 			return history("envelope %s would be removed", id)
+		case sameJSON(cwe, nwe):
+			continue
 		}
-		if we.Retired != nil && !keepsRetirement(cur, next, *we.Retired, nwe.Retired) {
-			return history("envelope %s: its retirement would be lifted or moved", id)
+		if err := checkEntry(cur, next, id, cwe, nwe); err != nil {
+			return err
 		}
-		if was := committedHead(we); committedHead(nwe) < was {
-			return history("envelope %s: its committed head would go back from %d", id, was)
+	}
+	for _, id := range slices.Sorted(maps.Keys(next.Envelopes)) {
+		if _, ok := cur.Envelopes[id]; ok {
+			continue
+		}
+		if err := checkNew(next, id, next.Envelopes[id]); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// keepsRetirement tells whether a retirement by was kept as now: the same,
-// or moved to an envelope the change witnesses for the first time (a
-// successor that replaces a stranded one retires the predecessor anew).
-func keepsRetirement(cur, next *rbstate.WitnessDoc, by string, now *string) bool {
-	switch {
-	case now == nil:
-		return false
-	case *now == by:
-		return true
+// checkEntry holds the witnessed envelope id, cwe in cur, to the changes
+// rbstate makes of it in next (nwe):
+//
+//   - the last committed summary (lastCommitted) is kept byte for byte, or
+//     replaced by a later one, which holds as a successor of it
+//     (successor), in one of two ways only: the prepared current summary
+//     marked committed, unchanged otherwise (the commit of the three-step
+//     write, rbstate write.go and commitStartup, and the startup's step 4,
+//     which marks committed a prepared summary the store holds, startup.go
+//     check); or the final summary of the pending release, committed (the
+//     release's phase 3, release.go commitRelease, and a startup that finds
+//     the release completed, recover_release.go resolvePending). A summary
+//     marked committed any other way, a committed summary dropped and one
+//     replaced at the same receipt or with less spent are refused;
+//   - a prepared current summary has the last committed summary, or none
+//     when there is none, as its previous one, and a new one holds as its
+//     successor (CommitEnvelope and the startup's recovery,
+//     recover_attempt.go recoverAttempts, keep the summary before it as
+//     previous). A committed current summary keeps as previous the one it
+//     had, the current one before it (the release's phase 3 and
+//     resolvePending) or none (the startup's roll-back of a prepared
+//     summary to the committed one before it, startup.go check);
+//   - a quarantine stays as it is, except when the change completes the
+//     pending release (phase 3 clears it, and a startup that completes it
+//     may then quarantine anew). A new quarantine, which only freezes, is
+//     the startup's (startup.go quarantine);
+//   - a pending release is recorded only on a quarantined envelope with its
+//     summaries unchanged and a final summary that holds as a successor of
+//     the current one (the release's phase 1); it is then cleared,
+//     completed or dropped (resolvePending), and never replaced;
+//   - a retirement is kept (checkRetirement).
+func checkEntry(cur, next *rbstate.WitnessDoc, id string, cwe, nwe *rbstate.WitnessEntry) error {
+	refuse := func(format string, a ...any) error {
+		return history("envelope %s: %s", id, fmt.Sprintf(format, a...))
 	}
-	_, before := cur.Envelopes[*now]
-	_, after := next.Envelopes[*now]
-	return !before && after
+	last, now := lastCommitted(cwe), lastCommitted(nwe)
+	completed := false
+	switch {
+	case sameJSON(now, last):
+		// The committed summary is kept.
+	case now == nil:
+		return refuse("its committed summary at %s would be dropped", headName(last))
+	case cwe.Current != nil && !cwe.Current.Committed && sameAside(now, cwe.Current):
+		// The prepared summary marked committed: the commit of the
+		// three-step write, or the startup's step 4.
+		if err := successor(last, now); err != nil {
+			return refuse("the summary marked committed: %v", err)
+		}
+	case cwe.PendingRelease != nil && nwe.PendingRelease == nil && releaseFinal(cwe.PendingRelease, now):
+		// The pending release's final summary: its phase 3, or a startup
+		// that finds it completed. Its phase 1 held it as a successor of
+		// the current summary; it is held again here.
+		completed = true
+		if err := successor(last, now); err != nil {
+			return refuse("the release's final summary: %v", err)
+		}
+		if err := successor(cwe.Current, now); err != nil {
+			return refuse("the release's final summary: %v", err)
+		}
+	case last != nil:
+		return refuse("its committed summary at %s would be replaced by one at %s that is neither its prepared summary nor its release's final summary",
+			headName(last), headName(now))
+	default:
+		return refuse("a summary would be marked committed without its prepare")
+	}
+
+	switch {
+	case nwe.Current == nil:
+		if nwe.Previous != nil {
+			return refuse("a previous summary would stand with no current one")
+		}
+	case !nwe.Current.Committed:
+		if nwe.Previous != nil && !nwe.Previous.Committed {
+			return refuse("its prepared summary would have a previous summary that is not committed")
+		}
+		// The previous summary is now the last committed one, which the
+		// switch above allowed; a new prepared summary must follow it.
+		if !sameJSON(nwe.Current, cwe.Current) {
+			if err := successor(now, nwe.Current); err != nil {
+				return refuse("its prepared summary: %v", err)
+			}
+		}
+	default:
+		if nwe.Previous != nil && !sameJSON(nwe.Previous, cwe.Previous) &&
+			!sameJSON(nwe.Previous, cwe.Current) {
+			return refuse("its previous summary would be replaced")
+		}
+	}
+
+	if cwe.Quarantine != nil && !completed && (nwe.Quarantine == nil || *nwe.Quarantine != *cwe.Quarantine) {
+		return refuse("its quarantine %s would be lifted or changed outside a completed release", *cwe.Quarantine)
+	}
+
+	switch {
+	case cwe.PendingRelease == nil && nwe.PendingRelease != nil:
+		// The release's phase 1: the quarantine stays in force and the
+		// summaries are as the release read them.
+		switch {
+		case cwe.Quarantine == nil:
+			return refuse("a release would be pending on an envelope the witness does not quarantine")
+		case cwe.Current == nil || !sameJSON(nwe.Current, cwe.Current) || !sameJSON(nwe.Previous, cwe.Previous):
+			return refuse("a release would be recorded with other summaries than the witnessed ones")
+		}
+		final, err := pendingFinal(nwe.PendingRelease)
+		if err != nil {
+			return refuse("the pending release's final state does not read: %v", err)
+		}
+		if err := successor(cwe.Current, &final.Summary); err != nil {
+			return refuse("the pending release's final summary: %v", err)
+		}
+		if err := successor(last, &final.Summary); err != nil {
+			return refuse("the pending release's final summary: %v", err)
+		}
+	case cwe.PendingRelease != nil && nwe.PendingRelease != nil && !sameJSON(cwe.PendingRelease, nwe.PendingRelease):
+		return refuse("its pending release would be replaced")
+	}
+
+	return checkRetirement(cur, next, id, cwe.Retired, nwe.Retired)
 }
 
-// committedHead is the receipt sequence of an envelope's committed summary:
-// the current one when it is committed, else the previous one. It is -1 for
-// a summary with no receipt, and -2 for none.
-func committedHead(we *rbstate.WitnessEntry) int64 {
-	s := we.Current
-	if s == nil || !s.Committed {
-		s = we.Previous
+// checkNew holds an envelope id the change witnesses for the first time to
+// the entries rbstate creates: a prepared summary with no previous one (a
+// registration, CommitEnvelope), a quarantine alone (a startup that
+// quarantines a store entry the witness does not hold, startup.go
+// quarantine) or a committed summary with no previous one for a successor
+// the change binds as such (commitSuccessor retires its predecessor, and
+// the stranded successor it replaces, by it). A new entry is never retired
+// and holds no pending release.
+func checkNew(next *rbstate.WitnessDoc, id string, nwe *rbstate.WitnessEntry) error {
+	switch {
+	case nwe.Retired != nil:
+		return history("envelope %s would be witnessed retired from the start", id)
+	case nwe.PendingRelease != nil:
+		return history("envelope %s would be witnessed with a pending release from the start", id)
+	case nwe.Previous != nil:
+		return history("envelope %s would be witnessed with a previous summary from the start", id)
+	case nwe.Current != nil && nwe.Current.Committed && !bindsSuccessor(next, id):
+		return history("envelope %s: a summary would be marked committed without its prepare", id)
+	}
+	return nil
+}
+
+// bindsSuccessor tells whether next retires an envelope by id.
+func bindsSuccessor(next *rbstate.WitnessDoc, id string) bool {
+	for _, we := range next.Envelopes {
+		if we.Retired != nil && *we.Retired == id {
+			return true
+		}
+	}
+	return false
+}
+
+// checkRetirement holds the retirement of envelope id, was in cur and now
+// in next, to the one write that sets one, commitSuccessor (rbstate
+// successor.go): a retirement is never lifted; a new one names a successor
+// the change witnesses for the first time, with its committed summary; and
+// it moves only when that successor replaces a stranded one (successor
+// check 2, vector 66i): the old successor is stranded in cur (stranded) and
+// next retires it by the new one, as commitSuccessor does. The witness
+// cannot see the store, so the store side of stranded (no store entry for
+// the old successor) is the broker's to check.
+func checkRetirement(cur, next *rbstate.WitnessDoc, id string, was, now *string) error {
+	switch {
+	case was == nil && now == nil:
+		return nil
+	case now == nil:
+		return history("envelope %s: its retirement by %s would be lifted", id, *was)
+	case was != nil && *was == *now:
+		return nil
+	}
+	by := *now
+	if _, before := cur.Envelopes[by]; before {
+		return history("envelope %s: it would be retired by %s, which the witness already holds", id, by)
+	}
+	if sw := next.Envelopes[by]; sw == nil || sw.Current == nil || !sw.Current.Committed {
+		return history("envelope %s: it would be retired by %s, which the change does not witness as a committed successor", id, by)
+	}
+	if was == nil {
+		return nil
+	}
+	old := *was
+	if !stranded(cur, old) {
+		return history("envelope %s: its successor %s would be replaced by %s while it is live", id, old, by)
+	}
+	if ow := next.Envelopes[old]; ow == nil || ow.Retired == nil || *ow.Retired != by {
+		return history("envelope %s: its successor %s would be replaced by %s without being retired by it", id, old, by)
+	}
+	return nil
+}
+
+// stranded is the witness's side of rbstate's stranded: the successor sid is
+// witnessed, neither retired nor pending a release, and its last committed
+// summary has no receipt head and zero counters.
+func stranded(w *rbstate.WitnessDoc, sid string) bool {
+	sw := w.Envelopes[sid]
+	if sw == nil || sw.Retired != nil || sw.PendingRelease != nil {
+		return false
+	}
+	last := lastCommitted(sw)
+	return last != nil && last.Head == nil && last.Counters == rbrecord.Counters{}
+}
+
+// successor tells why next is not a summary rbstate can commit after base,
+// nil when it is (or when there is no base). rbstate's writes change a
+// summary only so:
+//   - the envelope record it binds (Digest) never changes;
+//   - the receipt head never goes back or goes away, and a head at the same
+//     sequence is the same receipt;
+//   - calls and settled units never decrease;
+//   - without a new receipt, settled units stay as they are, the open
+//     reservation never decreases (an admission raises both calls and the
+//     reservation with no receipt; every settlement, refusal, release and
+//     reconciliation appends one) and no stop is lifted (a reconciliation
+//     or a release lifts one with its receipt);
+//   - stop notices and release plans are only added: each one witnessed
+//     stays with its value.
+//
+// A rising head is not shown to extend the witnessed chain: the summary
+// carries no link to the receipt before its head, so the witness takes the
+// new head and the counters as the broker states them, within the rules
+// above.
+func successor(base, next *rbstate.Summary) error {
+	if base == nil {
+		return nil
 	}
 	switch {
-	case s == nil:
-		return -2
-	case s.Head == nil:
-		return -1
+	case next.Digest != base.Digest:
+		return errors.New("it binds another envelope record")
+	case base.Head != nil && next.Head == nil:
+		return fmt.Errorf("its receipt head %d would be dropped", base.Head.Sequence)
+	case base.Head != nil && next.Head.Sequence < base.Head.Sequence:
+		return fmt.Errorf("its receipt head would go back from %d to %d", base.Head.Sequence, next.Head.Sequence)
+	case base.Head != nil && next.Head.Sequence == base.Head.Sequence && next.Head.SHA256 != base.Head.SHA256:
+		return fmt.Errorf("another receipt would stand at the witnessed head %d", base.Head.Sequence)
 	}
-	return s.Head.Sequence
+	rises := next.Head != nil && (base.Head == nil || next.Head.Sequence > base.Head.Sequence)
+	b, n := base.Counters, next.Counters
+	switch {
+	case n.Calls < b.Calls:
+		return fmt.Errorf("its calls would go back from %d to %d", b.Calls, n.Calls)
+	case n.Settled < b.Settled:
+		return fmt.Errorf("its settled units would go back from %d to %d", b.Settled, n.Settled)
+	case !rises && n.Settled != b.Settled:
+		return errors.New("its settled units would change with no new receipt")
+	case !rises && n.ReservedOpen < b.ReservedOpen:
+		return errors.New("its open reservation would be released with no new receipt")
+	}
+	if !rises {
+		kept := map[rbstate.Pair]bool{}
+		for _, p := range next.Stops {
+			kept[p] = true
+		}
+		for _, p := range base.Stops {
+			if !kept[p] {
+				return fmt.Errorf("its stop %s at %d would be lifted with no new receipt", p.Value, p.Sequence)
+			}
+		}
+	}
+	for k, v := range base.Notices {
+		if w, ok := next.Notices[k]; !ok || w != v {
+			return fmt.Errorf("its stop notice %s would be dropped or changed", k)
+		}
+	}
+	for k, v := range base.Plans {
+		if w, ok := next.Plans[k]; !ok || w != v {
+			return fmt.Errorf("its release plan %s would be dropped or changed", k)
+		}
+	}
+	return nil
+}
+
+// lastCommitted is the entry's last committed summary, as rbstate reads it
+// (successor.go lastCommitted): the current one when committed, otherwise
+// the previous one when that is committed, or nil.
+func lastCommitted(we *rbstate.WitnessEntry) *rbstate.Summary {
+	switch {
+	case we == nil || we.Current == nil:
+		return nil
+	case we.Current.Committed:
+		return we.Current
+	case we.Previous != nil && we.Previous.Committed:
+		return we.Previous
+	}
+	return nil
+}
+
+// headName names a summary's receipt head for a refusal.
+func headName(s *rbstate.Summary) string {
+	switch {
+	case s == nil:
+		return "none"
+	case s.Head == nil:
+		return "no receipt"
+	}
+	return fmt.Sprintf("receipt %d", s.Head.Sequence)
+}
+
+// pendingFinal reads the final state a pending release commits to.
+func pendingFinal(pr *rbstate.PendingRelease) (*rbstate.ReleaseState, error) {
+	var st rbstate.ReleaseState
+	d := json.NewDecoder(bytes.NewReader(pr.Final))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&st); err != nil {
+		return nil, err
+	}
+	if d.More() {
+		return nil, errors.New("trailing data")
+	}
+	return &st, nil
+}
+
+// releaseFinal tells whether s is the final summary of the pending release
+// pr, committed.
+func releaseFinal(pr *rbstate.PendingRelease, s *rbstate.Summary) bool {
+	final, err := pendingFinal(pr)
+	return err == nil && s.Committed && sameAside(s, &final.Summary)
+}
+
+// sameJSON compares two values by their canonical JSON; a value that does
+// not encode equals nothing.
+func sameJSON(a, b any) bool {
+	x, err1 := canonicalJSON(a)
+	y, err2 := canonicalJSON(b)
+	return err1 == nil && err2 == nil && bytes.Equal(x, y)
+}
+
+func canonicalJSON(v any) ([]byte, error) {
+	raw, err := json.Marshal(map[string]any{"v": v})
+	if err != nil {
+		return nil, err
+	}
+	return rbjson.Canonicalize(raw)
+}
+
+// sameAside compares two summaries with the committed mark aside.
+func sameAside(a, b *rbstate.Summary) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	x, y := *a, *b
+	x.Committed, y.Committed = false, false
+	return sameJSON(x, y)
 }
 
 // isCommit tells whether next is cur with at least one prepared current

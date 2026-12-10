@@ -238,7 +238,7 @@ func (w *Witness) Genesis(after int64, wire []byte) (State, error) {
 func (w *Witness) Prepare(after int64, wire []byte) (State, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	next, err := w.change(after, wire)
+	next, err := w.change(after, wire, nil)
 	if err != nil {
 		return State{}, err
 	}
@@ -246,21 +246,38 @@ func (w *Witness) Prepare(after int64, wire []byte) (State, error) {
 }
 
 // Commit marks prepared summaries committed. The document must be the
-// witness's with only those marks changed.
+// witness's with only those marks changed, and the last mark a prepare (the
+// three-step write's step 3 follows its prepare, with only the store's
+// commit between them) or a generation (a startup marks committed the
+// prepared summaries its store holds, rbstate startup.go check step 4, in
+// its first write after the generation it took).
 func (w *Witness) Commit(after int64, wire []byte) (State, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	next, err := w.change(after, wire)
+	next, err := w.change(after, wire, w.checkCommit)
 	if err != nil {
 		return State{}, err
-	}
-	if !isCommit(w.wire, w.parsed, next) {
-		return State{}, ErrNotCommit
 	}
 	return w.write(MarkCommit, wire, next)
 }
 
-func (w *Witness) change(after int64, wire []byte) (*rbstate.WitnessDoc, error) {
+// checkCommit refuses what is not a commit of prepared summaries, or a
+// commit that does not follow a prepare or a generation.
+func (w *Witness) checkCommit(next *rbstate.WitnessDoc) error {
+	if !isCommit(w.wire, w.parsed, next) {
+		return ErrNotCommit
+	}
+	if last := w.journal.last; last == nil || (last.Kind != MarkPrepare && last.Kind != MarkGeneration) {
+		return fmt.Errorf("%w: a commit follows a prepare or a generation, not mark %d", ErrNotCommit,
+			w.journal.seq())
+	}
+	return nil
+}
+
+// change checks a prepare or a commit of wire after the mark after: the
+// request's own check (kind), when there is one, and then the rules of
+// history (checkChange).
+func (w *Witness) change(after int64, wire []byte, kind func(*rbstate.WitnessDoc) error) (*rbstate.WitnessDoc, error) {
 	if err := w.begin(after); err != nil {
 		return nil, err
 	}
@@ -274,6 +291,11 @@ func (w *Witness) change(after int64, wire []byte) (*rbstate.WitnessDoc, error) 
 	if next.Generation != w.parsed.Generation {
 		return nil, history("the generation would change from %d to %d outside a generation request",
 			w.parsed.Generation, next.Generation)
+	}
+	if kind != nil {
+		if err := kind(next); err != nil {
+			return nil, err
+		}
 	}
 	if err := checkChange(w.parsed, next); err != nil {
 		return nil, err

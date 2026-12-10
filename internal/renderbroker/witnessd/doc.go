@@ -47,27 +47,69 @@
 // the witness is in the witness's folder, restoring the broker's store
 // cannot roll it back.
 //
-// A change that would rewrite history is refused with nothing written:
+// A change that would rewrite history is refused with nothing written. The
+// rules follow what rbstate's writes do, and nothing more; the broker's
+// account is the witness's only peer, so a change rbstate never makes is
+// refused even when it would do no harm:
 //   - a generation other than the witnessed one, outside a generation
 //     request;
 //   - a clock floor (last_time) behind the witnessed one, or none where one
 //     is witnessed;
 //   - an audit sequence behind the witnessed one;
-//   - a witnessed envelope removed, or its retirement lifted or moved to
-//     another envelope than one the change witnesses for the first time
-//     (a successor that replaces a stranded one retires anew);
-//   - an envelope's committed head (the current summary when committed, else
-//     the previous one) behind the witnessed one;
+//   - a witnessed envelope removed;
+//   - an envelope's last committed summary (the current one when committed,
+//     else the previous one when committed) dropped, or replaced by any other
+//     than its prepared current summary marked committed (the commit of the
+//     three-step write, or a startup's step 4) or its pending release's final
+//     summary, committed (the release's phase 3, or a startup that finds the
+//     release completed). A summary marked committed in any other way is
+//     refused: a prepare that is itself committed, a new envelope's summary
+//     committed outright (only a successor the change binds is), or a
+//     replacement at the same receipt;
+//   - a prepared current summary whose previous one is not the last
+//     committed one, and a committed current one whose previous one is not
+//     the one it had, the current one before it or none;
+//   - a summary that does not follow the committed one before it: the
+//     envelope record it binds changed, the receipt head gone back, dropped
+//     or another receipt at the same sequence, calls or settled units fewer,
+//     and, with no new receipt, settled units changed, the open reservation
+//     smaller or a stop lifted; a stop notice or a release plan dropped or
+//     changed. Only an admission changes counters with no receipt, and only
+//     upward; a settlement, a refusal, a release and a reconciliation each
+//     append one;
+//   - a quarantine lifted or changed, except by the change that completes
+//     the pending release;
+//   - a pending release recorded on an envelope the witness does not
+//     quarantine, with other summaries than the witnessed ones, or with a
+//     final summary that does not follow the current one; a pending release
+//     replaced by another;
+//   - a retirement lifted; a new one that names an envelope the witness
+//     already holds or one the change does not witness with a committed
+//     summary; a retirement moved, except when the successor it named is
+//     stranded (witnessed, neither retired nor pending a release, with no
+//     receipt and zero counters committed) and the change retires it by the
+//     new successor too, as a successor that replaces a stranded one does
+//     (rbstate successor.go, vector 66i);
 //   - a commit that changes anything but committed marks of prepared
-//     summaries;
+//     summaries, or that follows another mark than a prepare (the store's
+//     commit is the only step between them) or a generation (a startup's
+//     first write);
 //   - any change made on a state the broker did not last read: every write
 //     names the journal sequence it follows, and another is refused.
 //
 // The first document (genesis) is accepted only by an empty witness, and
 // only as a new broker's: generation 1, no clock floor, audit 0 and no
-// envelope. A quarantine may be lifted (an owner release does), a prepared
-// summary rolled back to the committed one before it (a startup does) and
-// a pending release resolved: none of those moves a committed head back.
+// envelope. A prepared summary may be rolled back to the committed one
+// before it (a startup does) and a pending release dropped (a startup that
+// finds it never reached the store does): neither changes the last
+// committed summary.
+//
+// The witness sees summaries, not receipts. A summary names its receipt
+// head but no link to the receipt before it, so a rising head is not shown
+// to extend the witnessed chain, and counters that follow the rules above
+// are taken as the broker states them. The witness cannot see the store
+// either: that the store committed before a commit, or that a stranded
+// successor has no store entry, is the broker's to check.
 //
 // # The socket
 //
