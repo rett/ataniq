@@ -354,7 +354,8 @@ another program reads the same input. Regular files are read at the shared
 file position, which advances with each byte read. For streams, the command opens
 a private non-blocking description through `/proc/self/fd` and leaves the caller's
 file flags intact. A descriptor that cannot be reopened this way, including
-a socket, is refused before reading. Restart the broker after the first key enters.
+a socket, is refused before reading. Key entry also refuses a PTY master, whose
+reopen would allocate another terminal. Restart the broker after the first key enters.
 
 Key entry locks the terminal through echo restoration. It refuses a terminal
 already locked by another reader or with character echo already off.

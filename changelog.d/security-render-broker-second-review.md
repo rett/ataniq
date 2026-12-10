@@ -71,3 +71,4 @@
   A paused completion keeps its handle across a clock rollback before work begins.
   Polls report PROVIDER_TIMEOUT when their budget expires during credential lookup or the provider exchange.
   Key entry reads regular files directly so each read advances the caller's shared file position.
+  Key entry refuses a PTY master before reopening standard input.

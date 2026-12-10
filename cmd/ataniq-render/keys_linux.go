@@ -255,6 +255,17 @@ func privateInput(source int) (int, error) {
 	if flags&oPath != 0 || (mode != syscall.O_RDONLY && mode != syscall.O_RDWR) {
 		return -1, syscall.EBADF
 	}
+	// Reopening the ptmx device allocates a different terminal.
+	var number uint32
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(source), syscall.TIOCGPTN, uintptr(unsafe.Pointer(&number)))
+	switch errno {
+	case 0:
+		return -1, errors.New("refused: standard input is a PTY master")
+	case syscall.ENOTTY:
+		// Not a PTY master.
+	default:
+		return -1, fmt.Errorf("could not check for a PTY master: %w", errno)
+	}
 	return syscall.Open(fmt.Sprintf("/proc/self/fd/%d", source),
 		syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC|syscall.O_NOCTTY, 0)
 }

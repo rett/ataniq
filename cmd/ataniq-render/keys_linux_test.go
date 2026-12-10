@@ -105,3 +105,15 @@ func TestKeyReadsSharedFileOffset(t *testing.T) {
 		t.Fatal("shared offset missed the third line", err)
 	}
 }
+
+func TestPrivateInputRefusesPTYMaster(t *testing.T) {
+	master, _ := openPTY(t)
+	fd, err := privateInput(int(master.Fd()))
+	if err == nil {
+		syscall.Close(fd)
+		t.Fatal("reopened the PTY master")
+	}
+	if !strings.Contains(err.Error(), "PTY master") {
+		t.Fatalf("master refusal: %v", err)
+	}
+}
