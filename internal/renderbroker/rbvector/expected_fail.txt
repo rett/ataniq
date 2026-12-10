@@ -19,7 +19,6 @@
 27-restart-after-accept
 28-restart-after-fetch
 29-status-wrong-envelope-digest
-30-foreign-envelope-ledger
 34b-repeated-job-mismatch
 34e-mismatch-after-reopen
 36b-partial-delivery-crash
@@ -52,15 +51,11 @@
 38b-key-policy-restore
 38b-rotation-new-launch
 39-owner-reconciliation
-39b-reconcile-no-repeat
 39c-stale-reopening
-39d-legitimate-reopening
-39e-reconcile-wrong-context
 39f-two-stops-named
 39g-restore-lost-one-stop
 39h-restore-lost-last-stop
 43-poll-after-cap
-43b-reconcile-overflow
 44-qargi-stop-then-poll
 44b-qargi-stop-after-reopen
 44c-notice-redelivery-after-restart
@@ -110,7 +105,6 @@
 60e-release-older-snapshot
 60f-restore-after-send
 60g-release-lost-admissions
-61-owner-job-lookup
 61c-lookup-damaged-job-id
 63-receipt-cap
 63b-owner-at-cap-minus-two
@@ -139,7 +133,6 @@
 69c-policy-exit-successor
 69d-policy-exit-recovery
 69e-release-behind-floor
-69f-reconcile-behind-floor
 69g-store-only-quarantine-restart
 69h-expiry-raises-floor
 69i-release-clock-witnessed

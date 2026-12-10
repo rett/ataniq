@@ -744,8 +744,7 @@ func TestStateNotImplemented(t *testing.T) {
 	ops := map[string]func() Answer{
 		"status":   func() Answer { return b.Status(nil, true) },
 		"receipts": func() Answer { return b.Receipts(nil) }, "output": func() Answer { return b.Output(nil) },
-		"stop": func() Answer { return b.Stop(nil) }, "reconcile": func() Answer { return b.Reconcile(nil) },
-		"lookup": func() Answer { return b.JobLookup(nil) }, "import": func() Answer { return b.Import("renv-a", nil) },
+		"stop":    func() Answer { return b.Stop(nil) },
 		"release": func() Answer { return b.Release(nil) },
 	}
 	before := slices.Concat(m.store, m.witness)
