@@ -1,0 +1,345 @@
+// Package transport is the render broker's provider transport: the real
+// implementation of rbstate.Transport (formats.md section 7.1).
+//
+// It is an in-process HTTPS client pinned to exact host names. A request
+// goes out only to a host in both the environment allowlist and the pack's
+// hosts for its step: service.hosts for submit and poll, download_hosts for
+// a fetch. The envelope's own host lists are applied by the core before it
+// builds the request (admission checks the stored origin against
+// hosts.submit and hosts.poll, and a fetch address against hosts.download
+// and the pack's download_hosts); a Request carries no envelope, so this
+// package cannot intersect with them again.
+//
+// Names are resolved only through the systemd-resolved Varlink socket
+// (resolve.go), never through Go's resolver or a resolver listening on a
+// local IP address. At dial time every destination that is not global
+// unicast, and every address of the host's own interfaces, is refused
+// (address.go). Without resolved the transport fails closed. The connection
+// goes to the resolved address, while TLS server name indication and
+// certificate verification stay on the host name.
+//
+// The client follows no redirect (a 3xx comes back as it is, and the core
+// judges it REDIRECT_REFUSED), keeps no cookie jar, ignores the proxy
+// environment, retries nothing and reuses no connection. Every request is
+// bounded by the request's Timeout, which is what remains of the launch's
+// wall clock. The key header goes on submit and poll only, never on a fetch.
+// Polls of one job are paced (pace.go).
+package transport
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"ataniq/internal/renderbroker/rbjson"
+	"ataniq/internal/renderbroker/rbstate"
+)
+
+// Errors the transport answers before or instead of an answer. Each is
+// returned before any byte of the request is written, but the core treats
+// every error other than rbstate.ErrWallClock as possibly sent, which keeps
+// the reservation.
+var (
+	// ErrRequestRefused: the request is not one the transport sends (an
+	// unknown step, a wrong method, an address that is not a plain https
+	// URL, or a credential asked for on a fetch).
+	ErrRequestRefused = errors.New("transport: request refused")
+	// ErrHostNotPinned: the request's host is not pinned for its step.
+	ErrHostNotPinned = errors.New("transport: host not pinned")
+	// ErrNoCredential: no owner-entered key is on file under the label.
+	ErrNoCredential = errors.New("transport: no owner-entered credential under the key label")
+	// ErrResolver: the name could not be resolved through systemd-resolved.
+	ErrResolver = errors.New("transport: name resolution through systemd-resolved failed")
+	// ErrAddressRefused: a destination address is not global unicast.
+	ErrAddressRefused = errors.New("transport: destination address refused")
+	// ErrOwnAddress: a destination address belongs to this host.
+	ErrOwnAddress = errors.New("transport: destination address belongs to this host")
+)
+
+// Credentials holds the keys the owner entered.
+type Credentials interface {
+	// Entered tells whether any owner-entered credential exists.
+	Entered() bool
+	// Key answers the owner-entered key on file under label.
+	Key(label string) (string, bool)
+}
+
+// Options configures the real transport.
+type Options struct {
+	// Allow is the environment allowlist: exact host names.
+	Allow []string
+	// Hosts are the pack's service.hosts, for submit and poll.
+	Hosts []string
+	// DownloadHosts are the pack's service.download_hosts, for a fetch.
+	DownloadHosts []string
+	// Credentials answers the key header's value.
+	Credentials Credentials
+	// PollInterval is the least time between two polls of one job; zero
+	// takes DefaultPollInterval. generator-rules/1 declares no poll
+	// interval, so it comes from the configuration, not the pack.
+	PollInterval time.Duration
+}
+
+// DefaultPollInterval is the poll interval when Options names none.
+const DefaultPollInterval = time.Second
+
+// PackHosts answers the hosts and download hosts of the packs, each in the
+// order first seen, for Options.Hosts and Options.DownloadHosts.
+func PackHosts(packs ...*rbstate.Pack) (hosts, download []string) {
+	for _, p := range packs {
+		for _, h := range p.Hosts {
+			if !slices.Contains(hosts, h) {
+				hosts = append(hosts, h)
+			}
+		}
+		for _, h := range p.DownloadHosts {
+			if !slices.Contains(download, h) {
+				download = append(download, h)
+			}
+		}
+	}
+	return hosts, download
+}
+
+// Select answers the transport the broker sends through: the real client
+// only when an owner-entered credential exists, and fake otherwise.
+func Select(fake rbstate.Transport, o Options) (rbstate.Transport, error) {
+	if o.Credentials == nil || !o.Credentials.Entered() {
+		return fake, nil
+	}
+	t, err := New(o)
+	if err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// Transport is the real provider transport.
+type Transport struct {
+	api, download []string
+	creds         Credentials
+	client        *http.Client
+	h             hooks
+
+	pacing   sync.Mutex
+	interval time.Duration
+	polled   map[string]time.Time
+}
+
+// hooks are what the tests replace: the resolver socket, the address
+// predicates, the port dialled, the trusted roots and the clock.
+type hooks struct {
+	resolverSocket string
+	global         func(netip.Addr) bool
+	ownAddrs       func() ([]netip.Addr, error)
+	port           uint16
+	roots          *x509.CertPool
+	now            func() time.Time
+	sleep          func(context.Context, time.Duration) error
+}
+
+func defaultHooks() hooks {
+	return hooks{resolverSocket: ResolvedSocket, global: globalUnicast, ownAddrs: interfaceAddrs, port: 443,
+		now: time.Now, sleep: sleepContext}
+}
+
+// New makes the real transport.
+func New(o Options) (*Transport, error) { return newTransport(o, defaultHooks()) }
+
+func newTransport(o Options, h hooks) (*Transport, error) {
+	if o.Credentials == nil {
+		return nil, errors.New("transport: no credentials")
+	}
+	if o.PollInterval < 0 {
+		return nil, errors.New("transport: negative poll interval")
+	}
+	for _, list := range [][]string{o.Allow, o.Hosts, o.DownloadHosts} {
+		for _, host := range list {
+			if !rbjson.ValidHostname(host) {
+				return nil, fmt.Errorf("transport: %q is not an exact host name", host)
+			}
+		}
+	}
+	t := &Transport{api: intersect(o.Allow, o.Hosts), download: intersect(o.Allow, o.DownloadHosts),
+		creds: o.Credentials, h: h, interval: o.PollInterval, polled: map[string]time.Time{}}
+	if len(t.api) == 0 {
+		return nil, errors.New("transport: no host is both allowed and the pack's")
+	}
+	if t.interval == 0 {
+		t.interval = DefaultPollInterval
+	}
+	t.client = &http.Client{
+		Transport: &http.Transport{
+			Proxy:                  nil,
+			DialContext:            t.dial,
+			TLSClientConfig:        &tls.Config{RootCAs: h.roots, MinVersion: tls.VersionTLS12},
+			DisableKeepAlives:      true,
+			DisableCompression:     true,
+			MaxResponseHeaderBytes: 64 << 10,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Jar:           nil,
+	}
+	return t, nil
+}
+
+func intersect(a, b []string) []string {
+	var out []string
+	for _, s := range a {
+		if slices.Contains(b, s) && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// Send sends one request and answers the provider's response: its status,
+// its body up to MaxBytes+1 bytes and, from its Content-Type, its media type.
+func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
+	if r.Timeout <= 0 {
+		return rbstate.Response{}, rbstate.ErrWallClock
+	}
+	if err := t.check(r); err != nil {
+		return rbstate.Response{}, err
+	}
+	header := http.Header{}
+	if r.AuthHeader != nil {
+		key, ok := t.creds.Key(r.KeyLabel)
+		if r.KeyLabel == "" || !ok {
+			return rbstate.Response{}, ErrNoCredential
+		}
+		header.Set(*r.AuthHeader, key)
+	}
+	if r.ContentType != nil {
+		header.Set("Content-Type", *r.ContentType)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), r.Timeout)
+	defer cancel()
+	if r.Op == "poll" {
+		if err := t.pace(ctx, r.URL, r.Timeout); err != nil {
+			return rbstate.Response{}, err
+		}
+	}
+	var body io.Reader
+	if r.Body != nil {
+		body = bytes.NewReader(r.Body)
+	}
+	req, err := http.NewRequestWithContext(ctx, r.Method, r.URL, body)
+	if err != nil {
+		return rbstate.Response{}, fmt.Errorf("%w: %v", ErrRequestRefused, err)
+	}
+	req.Header = header
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return rbstate.Response{}, err
+	}
+	defer resp.Body.Close()
+	limit := max(r.MaxBytes, 0) + 1
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if err != nil {
+		return rbstate.Response{}, fmt.Errorf("%w: %v", rbstate.ErrConnectionLost, err)
+	}
+	media := ""
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		if mt, _, err := mime.ParseMediaType(ct); err == nil {
+			media = mt
+		}
+	}
+	return rbstate.Response{Status: resp.StatusCode, Body: data, MediaType: media}, nil
+}
+
+// check refuses a request the transport does not send: an unknown step or
+// method, a credential on a fetch, and an address that is not a plain https
+// URL on the default port whose host is pinned for the step.
+func (t *Transport) check(r rbstate.Request) error {
+	pinned := t.api
+	switch {
+	case r.Op == "submit" && r.Method == http.MethodPost:
+	case r.Op == "poll" && r.Method == http.MethodGet:
+	case r.Op == "fetch" && r.Method == http.MethodGet:
+		if r.AuthHeader != nil {
+			return fmt.Errorf("%w: a fetch carries no credential", ErrRequestRefused)
+		}
+		pinned = t.download
+	default:
+		return fmt.Errorf("%w: %s %s", ErrRequestRefused, r.Op, r.Method)
+	}
+	for i := 0; i < len(r.URL); i++ {
+		if r.URL[i] <= ' ' || r.URL[i] > '~' {
+			return fmt.Errorf("%w: address holds a control or non-ASCII byte", ErrRequestRefused)
+		}
+	}
+	u, err := url.Parse(r.URL)
+	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Port() != "" ||
+		!strings.HasPrefix(r.URL, "https://"+u.Host) {
+		return fmt.Errorf("%w: not a plain https address", ErrRequestRefused)
+	}
+	if !slices.Contains(pinned, u.Host) {
+		return fmt.Errorf("%w: %s for %s", ErrHostNotPinned, u.Host, r.Op)
+	}
+	return nil
+}
+
+// pinned tells whether host is pinned for any step.
+func (t *Transport) pinned(host string) bool {
+	return slices.Contains(t.api, host) || slices.Contains(t.download, host)
+}
+
+// dial connects to a pinned host: it resolves the name through resolved,
+// refuses the whole name if any of its addresses is refused, and dials the
+// addresses in order with the dial-time check.
+func (t *Transport) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || port != "443" || !t.pinned(host) {
+		return nil, fmt.Errorf("%w: %s", ErrHostNotPinned, address)
+	}
+	addrs, err := resolve(ctx, t.h.resolverSocket, host)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range addrs {
+		if err := t.destination(a); err != nil {
+			return nil, err
+		}
+	}
+	d := net.Dialer{Control: t.control}
+	var last error
+	for _, a := range addrs {
+		conn, err := d.DialContext(ctx, "tcp", netip.AddrPortFrom(a, t.h.port).String())
+		if err == nil {
+			return conn, nil
+		}
+		last = err
+		if errors.Is(err, ErrAddressRefused) || errors.Is(err, ErrOwnAddress) || ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, last
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
