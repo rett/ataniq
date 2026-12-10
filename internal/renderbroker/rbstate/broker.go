@@ -181,7 +181,8 @@ func (b *Broker) Generation() int64 {
 }
 
 // Down tells whether the broker serves nothing: a startup was refused, the
-// domains could not be read, or the process crashed.
+// domains could not be read, a write failed once it had sent its first
+// witness save (halt), or the process crashed.
 func (b *Broker) Down() bool {
 	b.state.Lock()
 	defer b.state.Unlock()
@@ -283,7 +284,7 @@ func (b *Broker) Restart() Answer {
 	return a
 }
 
-// saveDomains writes the witness and then the store.
+// saveDomains writes the witness and then the store (saveDomainsWire).
 func (b *Broker) saveDomains(s *StoreDoc, w *WitnessDoc) error {
 	witness, err := w.Encode()
 	if err != nil {
@@ -293,11 +294,46 @@ func (b *Broker) saveDomains(s *StoreDoc, w *WitnessDoc) error {
 	if err != nil {
 		return err
 	}
-	if err := b.deps.Witness.SaveWitness(witness); err != nil {
-		return err
-	}
-	return b.deps.Store.SaveStore(store)
+	return b.saveDomainsWire(witness, store)
 }
+
+// saveDomainsWire saves the encoded witness and then the encoded store. Once
+// the witness save is sent, any failure takes the broker down (halt).
+func (b *Broker) saveDomainsWire(witness, store []byte) error {
+	if err := b.deps.Witness.SaveWitness(witness); err != nil {
+		return b.halt(err)
+	}
+	if err := b.deps.Store.SaveStore(store); err != nil {
+		return b.halt(err)
+	}
+	return nil
+}
+
+// halt takes the broker down when a write fails once it has sent its first
+// witness save: that save, a later store save or witness save, or only the
+// answer to one of them. The domains may then hold anything between the
+// write's first step and its last: a prepared summary, a pending release or
+// a successor's binding the store never got, or a store the witness never
+// marked committed. Only a startup resolves those (startup.go check,
+// resolvePending), so the broker serves nothing until Restart, as after a
+// crash at the same boundary. A broker that went on serving would carry the
+// prepared summary into its next write on the envelope as the previous one
+// (CommitEnvelope), which the witness refuses, and every later write there
+// would fail. The error halt returns answers BROKER_DOWN (refusedBy).
+func (b *Broker) halt(err error) error {
+	b.state.Lock()
+	b.down = true
+	b.state.Unlock()
+	return &halted{err}
+}
+
+// halted is the error of a write that took the broker down (halt).
+type halted struct{ err error }
+
+func (h *halted) Error() string {
+	return "rbstate: a write failed after its witness save; down: " + h.err.Error()
+}
+func (h *halted) Unwrap() error { return h.err }
 
 // unbuilt answers a startup that could not finish: NotImplemented for checks
 // a later row builds, BROKER_DOWN for a domain it could not read or write.

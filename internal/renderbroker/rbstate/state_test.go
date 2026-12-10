@@ -26,6 +26,12 @@ type memory struct {
 	transport *scripted
 	// onCheckpoint, when set, is told every boundary after it is logged.
 	onCheckpoint func(point string)
+	// fault, when set, fails one save (halt_test.go).
+	fault *fault
+	// judge, when set, takes every witness save the memory applies first,
+	// as the witness process does, and refused lists what it refused.
+	judge   Witness
+	refused []error
 }
 
 type crash struct{}
@@ -36,18 +42,32 @@ func (m *memory) SaveStore(wire []byte) error {
 	if _, err := ParseStore(wire); err != nil {
 		return err
 	}
+	apply, err := m.fault.decide()
+	if !apply {
+		return err
+	}
 	m.store = bytes.Clone(wire)
 	m.log = append(m.log, "store")
-	return nil
+	return err
 }
 
 func (m *memory) SaveWitness(wire []byte) error {
 	if _, err := ParseWitness(wire); err != nil {
 		return err
 	}
+	apply, err := m.fault.decide()
+	if !apply {
+		return err
+	}
+	if m.judge != nil {
+		if refused := m.judge.SaveWitness(wire); refused != nil {
+			m.refused = append(m.refused, refused)
+			return refused
+		}
+	}
 	m.witness = bytes.Clone(wire)
 	m.log = append(m.log, "witness")
-	return nil
+	return err
 }
 
 func (m *memory) Now() string { return m.now }

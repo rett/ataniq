@@ -20,7 +20,10 @@ import (
 // crash boundary (Boundary.Checkpoint). All fallible preparation happens
 // before either domain changes: both domains are encoded first. Writes to
 // one envelope are serialized; the documents themselves are read, changed
-// and written under one lock.
+// and written under one lock. A save that fails from step 1 on, or whose
+// answer is lost, takes the broker down until a startup resolves the
+// prepared summary (halt), as a crash there would; every other write that
+// starts with the witness does the same.
 
 // Crash boundaries a write passes, named as the vector harness names them.
 const (
@@ -113,15 +116,25 @@ func (b *Broker) CommitEnvelope(id, now string, change Change) error {
 	if err != nil {
 		return err
 	}
+	return b.threeSteps(prepared, store, committed)
+}
+
+// threeSteps saves the prepared witness, the store and the committed
+// witness, each save a crash boundary. Once the first save is sent, any
+// failure takes the broker down (halt).
+func (b *Broker) threeSteps(prepared, store, committed []byte) error {
 	if err := b.deps.Witness.SaveWitness(prepared); err != nil {
-		return err
+		return b.halt(err)
 	}
 	b.checkpoint(AfterPrepare)
 	if err := b.deps.Store.SaveStore(store); err != nil {
-		return err
+		return b.halt(err)
 	}
 	b.checkpoint(AfterStore)
-	return b.deps.Witness.SaveWitness(committed)
+	if err := b.deps.Witness.SaveWitness(committed); err != nil {
+		return b.halt(err)
+	}
+	return nil
 }
 
 // CommitGlobal applies a change that names no envelope (a qualification, an
@@ -131,6 +144,8 @@ func (b *Broker) CommitEnvelope(id, now string, change Change) error {
 // never changes the witnessed policy, and a change that touches the store's
 // policy is refused unless it is a step toward the witness (towardWitness):
 // an in-set qualification or the exact witnessed configuration (section 1).
+// A save that fails, or whose answer is lost, takes the broker down (halt):
+// the witness may hold a policy the store never got.
 func (b *Broker) CommitGlobal(now string, change Change) error {
 	b.domains.Lock()
 	defer b.domains.Unlock()
@@ -171,10 +186,7 @@ func (b *Broker) CommitGlobal(now string, change Change) error {
 	if err != nil {
 		return err
 	}
-	if err := b.deps.Witness.SaveWitness(witness); err != nil {
-		return err
-	}
-	return b.deps.Store.SaveStore(store)
+	return b.saveDomainsWire(witness, store)
 }
 
 func samePolicy(a, b Policy) bool {

@@ -47,12 +47,16 @@ type refusal rbrecord.Code
 
 func (r refusal) Error() string { return string(r) }
 
-// refusedBy answers a failed write: the code of a refusal, CLOCK_ROLLBACK or
-// STORE_STALE for the write's own refusals, and BROKER_DOWN for a domain the
-// broker could not read or write.
+// refusedBy answers a failed write: BROKER_DOWN for a write that took the
+// broker down (halt), the code of a refusal, CLOCK_ROLLBACK or STORE_STALE
+// for the write's own refusals, and BROKER_DOWN for a domain the broker
+// could not read or write.
 func refusedBy(err error) Answer {
 	var r refusal
+	var h *halted
 	switch {
+	case errors.As(err, &h):
+		return failed(err)
 	case errors.As(err, &r):
 		return Refuse(rbrecord.Code(r))
 	case errors.Is(err, ErrClockRollback):
