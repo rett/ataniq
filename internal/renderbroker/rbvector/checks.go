@@ -114,6 +114,7 @@ func CheckAfter(t Transition) error {
 			errs = append(errs, fmt.Errorf("%s: %w", c.name, err))
 		}
 	}
+	errs = append(errs, backlogChecks(x)...) // the backlog rows of checks_r14.go
 	return errors.Join(errs...)
 }
 
