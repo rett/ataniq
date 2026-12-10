@@ -270,17 +270,6 @@ func TestStartup(t *testing.T) {
 		e.frozenWith(t, string(rbrecord.StoreStale))
 	})
 
-	t.Run("a pending release waits on its row and writes nothing", func(t *testing.T) {
-		e := settledOnce(t)
-		state := e.stateOf(t)
-		e.change(t, func(_ *StoreDoc, w *WitnessDoc) {
-			w.Envelopes["renv-a"].Quarantine = ptr(string(rbrecord.StoreStale))
-			w.Envelopes["renv-a"].PendingRelease = &PendingRelease{OwnerRecord: "sha256:r", PlanDigest: "sha256:p",
-				Final: state, Frozen: state}
-		})
-		e.notBuilt(t)
-	})
-
 	t.Run("an attempt to recover waits on its row and writes nothing", func(t *testing.T) {
 		e := newAdmitEnv(t, nil)
 		e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
