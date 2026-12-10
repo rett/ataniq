@@ -495,11 +495,11 @@ func TestBadKeyFileRefuses(t *testing.T) {
 		spoil func(t *testing.T, dir string)
 		want  string
 	}{
-		"readable by its group": {func(t *testing.T, dir string) { writeKey(t, dir, "openai", "sk-test", 0o640) }, "mode 0640"},
-		"readable by others":    {func(t *testing.T, dir string) { writeKey(t, dir, "openai", "sk-test", 0o604) }, "mode 0604"},
+		"readable by its group": {func(t *testing.T, dir string) { writeKey(t, dir, "provider-a", "sk-test", 0o640) }, "mode 0640"},
+		"readable by others":    {func(t *testing.T, dir string) { writeKey(t, dir, "provider-a", "sk-test", 0o604) }, "mode 0604"},
 		"two links": {func(t *testing.T, dir string) {
-			writeKey(t, dir, "openai", "sk-test", 0o600)
-			if err := os.Link(filepath.Join(dir, "openai"), filepath.Join(dir, "other")); err != nil {
+			writeKey(t, dir, "provider-a", "sk-test", 0o600)
+			if err := os.Link(filepath.Join(dir, "provider-a"), filepath.Join(dir, "other")); err != nil {
 				t.Fatal(err)
 			}
 		}, "more than one link"},
@@ -508,21 +508,21 @@ func TestBadKeyFileRefuses(t *testing.T) {
 			if err := os.WriteFile(target, []byte("sk-test"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(target, filepath.Join(dir, "openai")); err != nil {
+			if err := os.Symlink(target, filepath.Join(dir, "provider-a")); err != nil {
 				t.Fatal(err)
 			}
 		}, "key file: a link"},
 		"a folder": {func(t *testing.T, dir string) {
-			if err := os.Mkdir(filepath.Join(dir, "openai"), 0o700); err != nil {
+			if err := os.Mkdir(filepath.Join(dir, "provider-a"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}, "not a regular file"},
-		"empty":           {func(t *testing.T, dir string) { writeKey(t, dir, "openai", "", 0o600) }, "credstore: the key is not"},
-		"too long":        {func(t *testing.T, dir string) { writeKey(t, dir, "openai", strings.Repeat("k", 4097), 0o600) }, "credstore: the key is not"},
-		"a newline in it": {func(t *testing.T, dir string) { writeKey(t, dir, "openai", "sk-test\n", 0o600) }, "credstore: the key is not"},
+		"empty":           {func(t *testing.T, dir string) { writeKey(t, dir, "provider-a", "", 0o600) }, "credstore: the key is not"},
+		"too long":        {func(t *testing.T, dir string) { writeKey(t, dir, "provider-a", strings.Repeat("k", 4097), 0o600) }, "credstore: the key is not"},
+		"a newline in it": {func(t *testing.T, dir string) { writeKey(t, dir, "provider-a", "sk-test\n", 0o600) }, "credstore: the key is not"},
 		"beside a good one": {func(t *testing.T, dir string) {
 			writeKey(t, dir, "aaa", "sk-good", 0o600)
-			writeKey(t, dir, "openai", "sk test", 0o600)
+			writeKey(t, dir, "provider-a", "sk test", 0o600)
 		}, "credstore: the key is not"},
 	} {
 		t.Run(name, func(t *testing.T) {
