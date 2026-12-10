@@ -1,0 +1,6 @@
+- passwd ataniq-render:982:982:/usr/bin/nologin
+- passwd ataniq-render-witness:981:981:/usr/bin/nologin
+- pwclass ataniq-render bang
+- pwclass ataniq-render-witness bang
+- pwhome ataniq-render root
+- pwhome ataniq-render-witness root

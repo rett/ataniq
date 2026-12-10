@@ -1,0 +1,8 @@
+step base.account.render ataniq-render
+  run: useradd --system --user-group --no-create-home --home-dir / --shell @nologin@ ataniq-render
+step base.account.render-witness ataniq-render-witness
+  run: useradd --system --user-group --no-create-home --home-dir / --shell @nologin@ ataniq-render-witness
+step base.folder.render-state /var/lib/ataniq-render
+  run: install -d -o ataniq-render -g ataniq-render -m 0700 /var/lib/ataniq-render
+step base.folder.render-witness-state /var/lib/ataniq-render-witness
+  run: install -d -o ataniq-render-witness -g ataniq-render-witness -m 0700 /var/lib/ataniq-render-witness
