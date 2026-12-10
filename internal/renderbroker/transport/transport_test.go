@@ -1,0 +1,481 @@
+package transport
+
+import (
+	"bytes"
+	"context"
+	"crypto/x509"
+	"errors"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"ataniq/internal/renderbroker/rbrecord"
+	"ataniq/internal/renderbroker/rbstate"
+)
+
+var _ rbstate.Transport = (*Transport)(nil)
+
+// TestSubmitPollFetch runs the three steps: the key goes on submit and poll
+// only, the bytes go out as given, SNI carries the name and every name is
+// resolved through resolved.
+func TestSubmitPollFetch(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\nimage")
+	p := newProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == dlHost {
+			w.Header().Set("Content-Type", "image/png; charset=binary")
+			w.Write(png)
+			return
+		}
+		ok(w, r)
+	})
+	r := newRig(t, p, nil)
+	sub := submitTo("https://" + apiHost + "/v1/flux")
+	resp, err := r.t.Send(sub)
+	if err != nil || resp.Status != 200 || !strings.Contains(string(resp.Body), "job-1") {
+		t.Fatalf("submit: %+v %v", resp, err)
+	}
+	if _, err := r.t.Send(pollOf("job-1")); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = r.t.Send(fetchOf("https://" + dlHost + "/out/1.png?sig=abc"))
+	if err != nil || resp.Status != 200 || !bytes.Equal(resp.Body, png) || resp.MediaType != "image/png" {
+		t.Fatalf("fetch: %+v %v", resp, err)
+	}
+	got := p.seen()
+	if len(got) != 3 {
+		t.Fatalf("requests %+v", got)
+	}
+	submit, poll, fetch := got[0], got[1], got[2]
+	if submit.Method != "POST" || submit.URI != "/v1/flux" || submit.Header.Get("X-Key") != key ||
+		submit.Header.Get("Content-Type") != "application/json" || submit.Body != string(sub.Body) {
+		t.Errorf("submit sent %+v", submit)
+	}
+	if poll.Method != "GET" || poll.URI != "/v1/get_result?id=job-1" || poll.Header.Get("X-Key") != key {
+		t.Errorf("poll sent %+v", poll)
+	}
+	if fetch.Method != "GET" || fetch.Host != dlHost || fetch.URI != "/out/1.png?sig=abc" {
+		t.Errorf("fetch sent %+v", fetch)
+	}
+	if want := []string{apiHost, apiHost, dlHost}; !slices.Equal(p.sni, want) || !slices.Equal(r.resolved.asked(), want) {
+		t.Errorf("SNI %v, resolved %v, want %v", p.sni, r.resolved.asked(), want)
+	}
+}
+
+// TestNoAuthOnFetch: a fetch carries no key, and a fetch that asks for one
+// is refused before anything is sent.
+func TestNoAuthOnFetch(t *testing.T) {
+	p := newProvider(t, ok)
+	r := newRig(t, p, nil)
+	if _, err := r.t.Send(fetchOf("https://" + dlHost + "/out/1.png")); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range p.seen() {
+		for name, values := range s.Header {
+			if strings.EqualFold(name, "x-key") || slices.ContainsFunc(values, func(v string) bool { return strings.Contains(v, key) }) {
+				t.Errorf("fetch sent the key in %s: %v", name, values)
+			}
+		}
+	}
+	f := fetchOf("https://" + dlHost + "/out/1.png")
+	f.AuthHeader, f.KeyLabel = ptr("x-key"), "bfl"
+	if _, err := r.t.Send(f); !errors.Is(err, ErrRequestRefused) {
+		t.Fatalf("fetch with a credential: %v", err)
+	}
+	if n := p.connections(); n != 1 {
+		t.Errorf("connections %d, want 1", n)
+	}
+}
+
+// TestNoCredential: a submit under a label with no owner-entered key sends
+// nothing.
+func TestNoCredential(t *testing.T) {
+	p := newProvider(t, ok)
+	r := newRig(t, p, nil)
+	s := submitTo("https://" + apiHost + "/v1/flux")
+	s.KeyLabel = "other"
+	if _, err := r.t.Send(s); !errors.Is(err, ErrNoCredential) {
+		t.Fatalf("got %v", err)
+	}
+	if p.connections() != 0 || len(r.resolved.asked()) != 0 {
+		t.Error("a request without its key went out")
+	}
+}
+
+// TestRedirectRefused: a 3xx comes back as it is, is not followed, and the
+// core judges it REDIRECT_REFUSED.
+func TestRedirectRefused(t *testing.T) {
+	p := newProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			ok(w, r)
+			return
+		}
+		http.Redirect(w, r, "https://"+apiHost+"/elsewhere", http.StatusFound)
+	})
+	r := newRig(t, p, nil)
+	resp, err := r.t.Send(submitTo("https://" + apiHost + "/v1/flux"))
+	if err != nil || resp.Status != http.StatusFound {
+		t.Fatalf("submit: %+v %v", resp, err)
+	}
+	if out, _ := rbstate.JudgeSubmit(resp, err, rbstate.Exchange{}, nil); out.Code != rbrecord.RedirectRefused {
+		t.Errorf("submit judged %v", out.Code)
+	}
+	resp, err = r.t.Send(fetchOf("https://" + dlHost + "/out/1.png"))
+	if code, _ := rbstate.JudgeFetch(resp, err, []string{"image/png"}, 1<<20); code != rbrecord.RedirectRefused {
+		t.Errorf("fetch judged %v (%+v %v)", code, resp, err)
+	}
+	for _, s := range p.seen() {
+		if s.URI == "/elsewhere" {
+			t.Error("a redirect was followed")
+		}
+	}
+	if n := len(p.seen()); n != 2 {
+		t.Errorf("requests %d, want 2", n)
+	}
+}
+
+// TestHostMismatch: a host not pinned for the step is refused before it is
+// resolved, and a pinned host whose certificate does not name it fails
+// verification before the request is written.
+func TestHostMismatch(t *testing.T) {
+	p := newProvider(t, ok)
+	r := newRig(t, p, nil)
+	for _, c := range []struct {
+		name string
+		req  rbstate.Request
+		want error
+	}{
+		{"unknown host", submitTo("https://" + notPinned + "/v1/flux"), ErrHostNotPinned},
+		{"pack host the environment does not allow", submitTo("https://" + notAllow + "/v1/flux"), ErrHostNotPinned},
+		{"download host for submit", submitTo("https://" + dlHost + "/v1/flux"), ErrHostNotPinned},
+		{"api host for poll by another case", func() rbstate.Request {
+			q := pollOf("job-1")
+			q.URL = "https://API.example.com/v1/get_result?id=job-1"
+			return q
+		}(), ErrHostNotPinned},
+		{"api host for fetch", fetchOf("https://" + apiHost + "/out/1.png"), ErrHostNotPinned},
+		{"plain http", submitTo("http://" + apiHost + "/v1/flux"), ErrRequestRefused},
+		{"explicit port", submitTo("https://" + apiHost + ":8443/v1/flux"), ErrRequestRefused},
+		{"default port spelled", submitTo("https://" + apiHost + ":443/v1/flux"), ErrRequestRefused},
+		{"user info", submitTo("https://user@" + apiHost + "/v1/flux"), ErrRequestRefused},
+		{"trailing dot", submitTo("https://" + apiHost + "./v1/flux"), ErrHostNotPinned},
+		{"address literal", submitTo("https://127.0.0.1/v1/flux"), ErrHostNotPinned},
+		{"control byte", submitTo("https://" + apiHost + "/v1/\nflux"), ErrRequestRefused},
+		{"wrong method", func() rbstate.Request { s := submitTo("https://" + apiHost + "/v1/flux"); s.Method = "PUT"; return s }(), ErrRequestRefused},
+		{"unknown step", func() rbstate.Request { s := submitTo("https://" + apiHost + "/v1/flux"); s.Op = "cancel"; return s }(), ErrRequestRefused},
+	} {
+		if _, err := r.t.Send(c.req); !errors.Is(err, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, err, c.want)
+		}
+	}
+	if p.connections() != 0 || len(r.resolved.asked()) != 0 {
+		t.Fatalf("a refused host was resolved or dialled: %d connections, asked %v", p.connections(), r.resolved.asked())
+	}
+
+	_, err := r.t.Send(submitTo("https://" + wrongCert + "/v1/flux"))
+	var hostname x509.HostnameError
+	if !errors.As(err, &hostname) {
+		t.Fatalf("certificate for another name: %v", err)
+	}
+	if len(p.seen()) != 0 {
+		t.Error("the request was written to a server that failed verification")
+	}
+	if !slices.Equal(p.sni, []string{wrongCert}) {
+		t.Errorf("SNI %v", p.sni)
+	}
+}
+
+// TestNoCookie: a cookie the provider sets is never sent back.
+func TestNoCookie(t *testing.T) {
+	p := newProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "session", Value: "tracked", Path: "/", Domain: "example.com"})
+		ok(w, r)
+	})
+	r := newRig(t, p, nil)
+	for _, req := range []rbstate.Request{submitTo("https://" + apiHost + "/v1/flux"), pollOf("job-1"), pollOf("job-1"),
+		fetchOf("https://" + dlHost + "/out/1.png")} {
+		if _, err := r.t.Send(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := p.seen()
+	if len(got) != 4 {
+		t.Fatalf("requests %d", len(got))
+	}
+	for _, s := range got {
+		if c := s.Header.Values("Cookie"); len(c) != 0 {
+			t.Errorf("%s %s sent cookies %v", s.Method, s.URI, c)
+		}
+	}
+	if r.t.client.Jar != nil {
+		t.Error("the client has a cookie jar")
+	}
+}
+
+// TestProxyEnvironmentIgnored: with every proxy variable pointing at a
+// listener, the request still goes straight to the provider.
+func TestProxyEnvironmentIgnored(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var accepted atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			c.Close()
+		}
+	}()
+	proxy := "http://" + ln.Addr().String()
+	for _, v := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
+		t.Setenv(v, proxy)
+	}
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+	p := newProvider(t, ok)
+	r := newRig(t, p, nil)
+	if _, err := r.t.Send(submitTo("https://" + apiHost + "/v1/flux")); err != nil {
+		t.Fatal(err)
+	}
+	if n := accepted.Load(); n != 0 || len(p.seen()) != 1 {
+		t.Errorf("proxy accepted %d, provider saw %d", n, len(p.seen()))
+	}
+	if r.t.client.Transport.(*http.Transport).Proxy != nil {
+		t.Error("the client has a proxy function")
+	}
+}
+
+// TestTimeoutFromLaunch: the request is bounded by what remains of the
+// launch's wall clock, and a spent wall clock sends nothing.
+func TestTimeoutFromLaunch(t *testing.T) {
+	release := make(chan struct{})
+	p := newProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	})
+	defer close(release)
+	r := newRig(t, p, nil)
+	s := submitTo("https://" + apiHost + "/v1/flux")
+	s.Timeout = 150 * time.Millisecond
+	start := time.Now()
+	if _, err := r.t.Send(s); err == nil || errors.Is(err, rbstate.ErrWallClock) {
+		t.Fatalf("slow answer: %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
+	}
+	s.Timeout = 0
+	if _, err := r.t.Send(s); !errors.Is(err, rbstate.ErrWallClock) {
+		t.Fatalf("spent wall clock: %v", err)
+	}
+	if n := len(p.seen()); n != 1 {
+		t.Errorf("requests %d, want 1", n)
+	}
+}
+
+// TestNoRetry: neither a failed answer nor a dropped connection is retried.
+func TestNoRetry(t *testing.T) {
+	p := newProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/drop" {
+			c, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				c.Close()
+			}
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	r := newRig(t, p, nil)
+	if _, err := r.t.Send(fetchOf("https://" + dlHost + "/drop")); err == nil {
+		t.Fatal("a dropped connection answered")
+	}
+	resp, err := r.t.Send(pollOf("job-1"))
+	if err != nil || resp.Status != http.StatusServiceUnavailable {
+		t.Fatalf("poll: %+v %v", resp, err)
+	}
+	if n := len(p.seen()); n != 2 {
+		t.Errorf("requests %d, want 2", n)
+	}
+}
+
+// TestMaxBytes: the body read stops at MaxBytes+1 bytes.
+func TestMaxBytes(t *testing.T) {
+	p := newProvider(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(bytes.Repeat([]byte("a"), 4096))
+	})
+	r := newRig(t, p, nil)
+	f := fetchOf("https://" + dlHost + "/big")
+	f.MaxBytes = 10
+	resp, err := r.t.Send(f)
+	if err != nil || len(resp.Body) != 11 {
+		t.Fatalf("got %d bytes, %v", len(resp.Body), err)
+	}
+}
+
+// TestPollPacing: no poll of a job goes out sooner than the interval after
+// the previous poll of that job; other jobs and other steps are not held,
+// and a wait longer than the wall clock left sends nothing.
+func TestPollPacing(t *testing.T) {
+	p := newProvider(t, ok)
+	r := newRig(t, p, nil)
+	send := func(req rbstate.Request) error {
+		t.Helper()
+		_, err := r.t.Send(req)
+		return err
+	}
+	for _, req := range []rbstate.Request{pollOf("job-1"), pollOf("job-2"), submitTo("https://" + apiHost + "/v1/flux"),
+		fetchOf("https://" + dlHost + "/out/1.png")} {
+		if err := send(req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := r.clock.sleeps(); len(s) != 0 {
+		t.Fatalf("first polls waited %v", s)
+	}
+	if err := send(pollOf("job-1")); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.clock.sleeps(); !slices.Equal(s, []time.Duration{2 * time.Second}) {
+		t.Fatalf("second poll of job-1 waited %v", s)
+	}
+	r.clock.advance(1500 * time.Millisecond)
+	if err := send(pollOf("job-1")); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.clock.sleeps(); !slices.Equal(s, []time.Duration{2 * time.Second, 500 * time.Millisecond}) {
+		t.Fatalf("third poll of job-1 waited %v", s)
+	}
+	r.clock.advance(3 * time.Second)
+	if err := send(pollOf("job-1")); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.clock.sleeps(); len(s) != 2 {
+		t.Fatalf("a poll after the interval waited %v", s)
+	}
+	before := len(p.seen())
+	short := pollOf("job-1")
+	short.Timeout = time.Second
+	if err := send(short); !errors.Is(err, rbstate.ErrWallClock) {
+		t.Fatalf("a wait past the wall clock: %v", err)
+	}
+	if out, _ := rbstate.JudgePoll(rbstate.Response{}, rbstate.ErrWallClock, "job-1", rbstate.Exchange{}); out.Code != rbrecord.ProviderTimeout {
+		t.Errorf("judged %v", out.Code)
+	}
+	if len(p.seen()) != before || len(r.clock.sleeps()) != 2 {
+		t.Error("a poll went out, or waited, past the wall clock")
+	}
+	var polls []string
+	for _, s := range p.seen() {
+		if strings.HasPrefix(s.URI, "/v1/get_result") {
+			polls = append(polls, s.URI)
+		}
+	}
+	if len(polls) != 5 {
+		t.Errorf("polls %v", polls)
+	}
+}
+
+// TestPollPacingQueues: overlapping polls of one job go out an interval
+// apart.
+func TestPollPacingQueues(t *testing.T) {
+	p := newProvider(t, ok)
+	var mu sync.Mutex
+	var waits []time.Duration
+	r := newRig(t, p, func(_ *Options, h *hooks) {
+		// The clock stands still, so each wait shows its place in the queue.
+		h.sleep = func(_ context.Context, d time.Duration) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if d > 0 {
+				waits = append(waits, d)
+			}
+			return nil
+		}
+	})
+	done := make(chan error, 3)
+	for range 3 {
+		go func() {
+			_, err := r.t.Send(pollOf("job-1"))
+			done <- err
+		}()
+	}
+	for range 3 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	got := slices.Clone(waits)
+	mu.Unlock()
+	slices.Sort(got)
+	if len(got) != 2 || got[0] != 2*time.Second || got[1] != 4*time.Second {
+		t.Errorf("waits %v", got)
+	}
+}
+
+// TestSelect: the fake stays unless an owner-entered credential exists.
+func TestSelect(t *testing.T) {
+	var fake struct{ rbstate.Transport }
+	o := Options{Allow: []string{apiHost}, Hosts: []string{apiHost}}
+	for _, c := range []Credentials{nil, keys{}} {
+		o.Credentials = c
+		got, err := Select(fake, o)
+		if err != nil || got != rbstate.Transport(fake) {
+			t.Errorf("credentials %v: got %T %v", c, got, err)
+		}
+	}
+	o.Credentials = keys{"bfl": key}
+	got, err := Select(fake, o)
+	if _, real := got.(*Transport); err != nil || !real {
+		t.Errorf("with a credential: got %T %v", got, err)
+	}
+	o.Hosts = []string{dlHost}
+	if got, err := Select(fake, o); err == nil || got != nil {
+		t.Errorf("no pinned host: got %T %v", got, err)
+	}
+}
+
+// TestNewValidates refuses options that pin nothing or name a host loosely.
+func TestNewValidates(t *testing.T) {
+	good := Options{Allow: []string{apiHost}, Hosts: []string{apiHost}, Credentials: keys{"bfl": key}}
+	if tr, err := New(good); err != nil || tr.interval != DefaultPollInterval || tr.h.port != 443 ||
+		tr.h.resolverSocket != ResolvedSocket {
+		t.Fatalf("good options: %v", err)
+	}
+	for name, edit := range map[string]func(*Options){
+		"no credentials":    func(o *Options) { o.Credentials = nil },
+		"negative interval": func(o *Options) { o.PollInterval = -time.Second },
+		"nothing allowed":   func(o *Options) { o.Allow = nil },
+		"no pack host":      func(o *Options) { o.Hosts = nil },
+		"upper case":        func(o *Options) { o.Allow = []string{"API.example.com"} },
+		"address":           func(o *Options) { o.Hosts = []string{"192.0.2.1"} },
+		"wildcard":          func(o *Options) { o.DownloadHosts = []string{"*.example.com"} },
+	} {
+		o := good
+		edit(&o)
+		if _, err := New(o); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestPackHosts(t *testing.T) {
+	hosts, download := PackHosts(&rbstate.Pack{Hosts: []string{"a.example.com", "b.example.com"}, DownloadHosts: []string{"d.example.com"}},
+		&rbstate.Pack{Hosts: []string{"b.example.com", "c.example.com"}, DownloadHosts: []string{"d.example.com", "e.example.com"}})
+	if !slices.Equal(hosts, []string{"a.example.com", "b.example.com", "c.example.com"}) ||
+		!slices.Equal(download, []string{"d.example.com", "e.example.com"}) {
+		t.Errorf("%v %v", hosts, download)
+	}
+}
