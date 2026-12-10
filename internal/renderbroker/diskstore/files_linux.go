@@ -62,8 +62,11 @@ func openError(what string, err error) error {
 }
 
 // openFolder opens a folder in parent by name, making it with mode 0700 when
-// create is set and it is missing.
-func openFolder(parent folder, name string, create bool) (folder, error) {
+// create is set and it is missing. With create set it then syncs parent, so
+// the folder's name is durable before the open returns: also when the folder
+// was there already, as an open that made it may have failed or ended before
+// its sync. at is called before the sync.
+func openFolder(parent folder, name string, create bool, at step) (folder, error) {
 	what := parent.join(name)
 	if create {
 		err := syscall.Mkdirat(parent.fd(), name, 0o700)
@@ -80,7 +83,24 @@ func openFolder(parent folder, name string, create bool) (folder, error) {
 		f.Close()
 		return folder{}, err
 	}
+	if create {
+		if err := syncParent(parent, what, at); err != nil {
+			f.Close()
+			return folder{}, err
+		}
+	}
 	return folder{name: name, f: f}, nil
+}
+
+// syncParent makes the name of the folder what in parent durable.
+func syncParent(parent folder, what string, at step) error {
+	if err := at("fsync-parent " + what); err != nil {
+		return err
+	}
+	if err := parent.f.Sync(); err != nil {
+		return fmt.Errorf("diskstore: sync the folder holding %s: %w", what, err)
+	}
+	return nil
 }
 
 func (d folder) join(name string) string {

@@ -22,6 +22,11 @@
 //   - outputs/: in the store's folder, one file per output body, the raw
 //     bytes (up to MaxOutputBytes each), named by their sha256.
 //
+// An open makes the domain folder and its subfolders when they are missing,
+// and syncs the folder each one lies in before it returns, also when it was
+// there already: a folder an earlier open made but did not sync is then
+// durable too. A failed sync refuses the open.
+//
 // Every file is mode 0600. Every name is opened relative to the folder held
 // open, with O_NOFOLLOW: a symbolic link, a file or folder of another user,
 // one the group or others can reach, or anything but a plain file or folder

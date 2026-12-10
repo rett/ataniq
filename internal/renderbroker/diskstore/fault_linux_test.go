@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -251,6 +253,75 @@ func TestDiskFaultSweep(t *testing.T) {
 				}
 				if !bytes.Equal(mustLoad(t, s), next) {
 					t.Fatal("the next save")
+				}
+			})
+		}
+	}
+}
+
+// openPoints lists the folder syncs an open of kind passes in the state
+// folder dir: the parent of each folder it makes, made now or before, so a
+// folder made by an open that failed its sync is made durable by the next.
+func openPoints(dir, kind string) []string {
+	points := []string{"fsync-parent " + dir + "/" + kind, "fsync-parent envelopes"}
+	if kind == kindStore {
+		points = append(points, "fsync-parent outputs")
+	}
+	return points
+}
+
+// TestDiskOpenSyncsParents: an open syncs the parent of each folder it
+// makes, so a new store or witness folder and its subfolders are durable
+// before the open returns; the second open of the same folders syncs them
+// again.
+func TestDiskOpenSyncsParents(t *testing.T) {
+	for _, kind := range []string{kindStore, kindWitness} {
+		t.Run(kind, func(t *testing.T) {
+			dir := stateDir(t)
+			for _, round := range []string{"new", "existing"} {
+				var points []string
+				d, err := openDomain(dir, kind, func(p string) error { points = append(points, p); return nil })
+				if err != nil {
+					t.Fatalf("%s: %v", round, err)
+				}
+				d.close()
+				if want := openPoints(dir, kind); !slices.Equal(points, want) {
+					t.Fatalf("%s folders: steps %q, want %q", round, points, want)
+				}
+			}
+		})
+	}
+}
+
+// TestDiskOpenFailedParentSync: a failed sync of a parent folder refuses
+// the open and holds no lock; the next open makes the folder durable and
+// opens it.
+func TestDiskOpenFailedParentSync(t *testing.T) {
+	for _, kind := range []string{kindStore, kindWitness} {
+		for _, point := range openPoints("STATE", kind) {
+			t.Run(kind+"/"+point, func(t *testing.T) {
+				dir := stateDir(t)
+				point = strings.Replace(point, "STATE", dir, 1)
+				d, err := openDomain(dir, kind, func(p string) error {
+					if p == point {
+						return errInjected
+					}
+					return nil
+				})
+				if !errors.Is(err, errInjected) || d != nil {
+					t.Fatalf("open: %v", err)
+				}
+				var synced []string
+				d, err = openDomain(dir, kind, func(p string) error { synced = append(synced, p); return nil })
+				if err != nil {
+					t.Fatalf("open after the failed sync: %v", err)
+				}
+				defer d.close()
+				if !slices.Contains(synced, point) {
+					t.Fatalf("the next open did not sync %s: %q", point, synced)
+				}
+				if fi, err := os.Lstat(filepath.Join(dir, kind)); err != nil || fi.Mode() != os.ModeDir|0o700 {
+					t.Fatalf("domain folder: %v", err)
 				}
 			})
 		}
