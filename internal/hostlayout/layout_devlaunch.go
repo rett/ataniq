@@ -90,6 +90,8 @@ var dev = Layout{
 	LaunchGroup:   "ataniq-launch-dev",
 	DeskGroup:     "ataniq-desk-dev",
 
+	RenderGateGroup: "ataniq-render-gate-dev",
+
 	UnitPrefix:  "ataniq-m2-",
 	SlicePrefix: "ataniq-dev-",
 	WitnessUnit: "ataniq-dev-witness.service",

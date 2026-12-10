@@ -123,6 +123,9 @@ type Layout struct {
 	HomeGateGroup string
 	LaunchGroup   string
 	DeskGroup     string
+	// RenderGateGroup is the group that may connect to the render broker's
+	// socket.
+	RenderGateGroup string
 
 	// UnitPrefix starts the name of every one-use unit.
 	UnitPrefix string

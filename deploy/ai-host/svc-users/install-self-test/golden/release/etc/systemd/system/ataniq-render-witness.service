@@ -1,0 +1,19 @@
+[Unit]
+Description=Ataniq render witness
+Requires=ataniq-render-witness.socket
+After=ataniq-render-witness.socket
+
+[Service]
+Type=exec
+User=ataniq-render-witness
+Group=ataniq-render-witness
+ExecStart=/usr/lib/ataniq/ataniq-render-witness serve
+NoNewPrivileges=yes
+Restart=no
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+StateDirectory=ataniq-render-witness
+StateDirectoryMode=0700

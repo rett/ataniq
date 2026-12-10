@@ -116,6 +116,7 @@ func TestDevLayout(t *testing.T) {
 			HomeGateGroup:      "ataniq-homegate-dev",
 			LaunchGroup:        "ataniq-launch-dev",
 			DeskGroup:          "ataniq-desk-dev",
+			RenderGateGroup:    "ataniq-render-gate-dev",
 			UnitPrefix:         "ataniq-m2-",
 			SlicePrefix:        "ataniq-dev-",
 			WitnessUnit:        "ataniq-dev-witness.service",
@@ -213,9 +214,9 @@ func TestDevLayout(t *testing.T) {
 			}
 		}
 
-		accounts := []string{"DaemonUser", "HomeUser", "WitnessUser", "RenderUser", "RenderWitnessUser", "HolderUserPrefix", "WorkloadUserPrefix", "DeskUser", "HomeGateGroup", "LaunchGroup", "DeskGroup"}
+		accounts := []string{"DaemonUser", "HomeUser", "WitnessUser", "RenderUser", "RenderWitnessUser", "HolderUserPrefix", "WorkloadUserPrefix", "DeskUser", "HomeGateGroup", "LaunchGroup", "DeskGroup", "RenderGateGroup"}
 		for _, dn := range accounts {
-			if strings.HasSuffix(dn, "User") && !strings.HasSuffix(d[dn], "-dev") {
+			if (strings.HasSuffix(dn, "User") || strings.HasPrefix(dn, "Render")) && !strings.HasSuffix(d[dn], "-dev") {
 				t.Errorf("dev %s %q lacks the -dev suffix", dn, d[dn])
 			}
 			for _, pn := range accounts {

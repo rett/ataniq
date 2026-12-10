@@ -130,6 +130,7 @@ func TestLayout(t *testing.T) {
 			HomeGateGroup:      "ataniq-homegate",
 			LaunchGroup:        "ataniq-launch",
 			DeskGroup:          "ataniq-desk",
+			RenderGateGroup:    "ataniq-render-gate",
 			UnitPrefix:         "ataniq-m2-",
 			SlicePrefix:        "ataniq-",
 			WitnessUnit:        "ataniq-witness.service",

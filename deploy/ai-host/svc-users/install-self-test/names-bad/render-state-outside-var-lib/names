@@ -1,0 +1,2 @@
+# A names file that breaks one rule of the grammar.
+RENDER_STATE /srv/ataniq-render # hostlayout RenderStateDir

@@ -103,3 +103,36 @@ func TestHostLayoutSocketUnits(t *testing.T) {
 		}
 	}
 }
+
+// The render gate group is a group of its own in both layouts: never an
+// account's name (and so never an account's own primary group) nor another
+// access group, so membership in it grants the broker's socket and nothing
+// else.
+func TestHostLayoutRenderGateGroup(t *testing.T) {
+	l := Current()
+	if l.RenderGateGroup == "" {
+		t.Fatal("RenderGateGroup is empty")
+	}
+	for name, v := range stringFields(l) {
+		if name == "RenderGateGroup" {
+			continue
+		}
+		if !strings.HasSuffix(name, "User") && !strings.HasSuffix(name, "UserPrefix") && !strings.HasSuffix(name, "Group") {
+			continue
+		}
+		if v == l.RenderGateGroup || (strings.HasSuffix(name, "UserPrefix") && strings.HasPrefix(l.RenderGateGroup, v)) {
+			t.Errorf("RenderGateGroup %q clashes with %s %q", l.RenderGateGroup, name, v)
+		}
+	}
+}
+
+// The render units name their state folders by StateDirectory=, which takes a
+// folder's name under /var/lib, so both folders lie directly in /var/lib.
+func TestHostLayoutRenderStateInVarLib(t *testing.T) {
+	l := Current()
+	for name, v := range map[string]string{"RenderStateDir": l.RenderStateDir, "RenderWitnessStateDir": l.RenderWitnessStateDir} {
+		if path.Dir(v) != "/var/lib" || path.Base(v) == "lib" {
+			t.Errorf("%s %q is not a folder directly in /var/lib", name, v)
+		}
+	}
+}

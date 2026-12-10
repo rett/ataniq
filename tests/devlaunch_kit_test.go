@@ -962,13 +962,24 @@ func devLaunchKitRenderNamesBad(t *testing.T) {
 	tree := devLaunchKitTree(t)
 	names := filepath.Join(tree, devLaunchKitNames)
 	original := string(mustRead(t, names))
-	line := "RENDER_WITNESS_USER ataniq-render-witness-dev # hostlayout RenderWitnessUser\n"
-	for _, tc := range []struct{ name, data, reason string }{
-		{"missing", strings.Replace(original, line, "", 1), "the name RENDER_WITNESS_USER is missing"},
-		{"duplicate", original + line, "a name appears twice"},
-		{"release-in-dev", strings.Replace(original, line, strings.Replace(line, "-dev ", " ", 1), 1), "RENDER_WITNESS_USER does not match MODE devlaunch"},
-		{"unknown", original + "EXTRA value # kit\n", "unknown name EXTRA"},
+	type tcase struct{ name, data, reason string }
+	cases := []tcase{{"unknown", original + "EXTRA value # kit\n", "unknown name EXTRA"}}
+	for _, kv := range [][2]string{
+		{"RENDER_WITNESS_USER", "ataniq-render-witness-dev # hostlayout RenderWitnessUser"},
+		{"RENDER_GATE_GROUP", "ataniq-render-gate-dev # hostlayout RenderGateGroup"},
 	} {
+		key := kv[0]
+		line := key + " " + kv[1] + "\n"
+		if !strings.Contains(original, line) {
+			t.Fatalf("%s has no line %q", devLaunchKitNames, line)
+		}
+		cases = append(cases,
+			tcase{key + "/missing", strings.Replace(original, line, "", 1), "the name " + key + " is missing"},
+			tcase{key + "/duplicate", original + line, "a name appears twice"},
+			tcase{key + "/release-in-dev", strings.Replace(original, line, strings.Replace(line, "-dev ", " ", 1), 1), key + " does not match MODE devlaunch"},
+		)
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			svcInstallWrite(t, names, tc.data)
 			out, code := devLaunchKitRun(t, devLaunchKitRunOpts{script: filepath.Join(tree, devLaunchKitScript)}, "--dry")
