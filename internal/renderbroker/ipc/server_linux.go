@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"ataniq/internal/peeradmit"
 	"ataniq/internal/peercred"
 	"ataniq/internal/renderbroker/rbjson"
 	"ataniq/internal/renderbroker/rbstate"
@@ -48,8 +49,8 @@ type GatePeer struct {
 	UID uint32
 	// Cgroup is the cgroup path of the peer's unit, in the broker's cgroup
 	// namespace, such as "/qargi.slice/qargi-gate.service". The peer's
-	// process must be in exactly that group or, with Below, in it or below
-	// it.
+	// process, its leader and every thread, must be in exactly that group
+	// or, with Below, in it or below it.
 	Cgroup string
 	Below  bool
 }
@@ -111,9 +112,12 @@ type Config struct {
 	// GatePeers are the peers the gate socket admits. With none, it admits
 	// no one.
 	GatePeers []GatePeer
-	// Peer reads each connection's peer before a byte is read; nil means
-	// peercred.New().
+	// Peer reads the operator socket's peer before a byte is read; nil
+	// means peercred.New().
 	Peer peercred.Reader
+	// Evidence reads the gate socket's peer for its admission walk
+	// (peeradmit.Walk) before a byte is read; nil means peeradmit.Kernel{}.
+	Evidence peeradmit.Reader
 	// Greet writes the hello with the server's own credentials; nil means
 	// peercred.SendCredentials.
 	Greet  func(net.Conn, []byte) error
@@ -143,11 +147,10 @@ func validGroup(s string) bool {
 	return true
 }
 
-func (p GatePeer) allows(group string) bool {
-	if !validGroup(group) {
-		return false
-	}
-	return group == p.Cgroup || (p.Below && strings.HasPrefix(group, p.Cgroup+"/"))
+// rule is what the admission walk requires of the peer's process: the
+// peer's user, and its unit exactly or, with Below, the unit and below it.
+func (p GatePeer) rule() peeradmit.Rule {
+	return peeradmit.Rule{UID: p.UID, Ref: p.Cgroup, Exact: !p.Below}
 }
 
 // New makes a server. It refuses a missing broker, a limit that is negative
@@ -195,6 +198,9 @@ func New(cfg Config) (*Server, error) {
 	cfg.GatePeers = peers
 	if cfg.Peer == nil {
 		cfg.Peer = peercred.New()
+	}
+	if cfg.Evidence == nil {
+		cfg.Evidence = peeradmit.Kernel{}
 	}
 	if cfg.Greet == nil {
 		cfg.Greet = peercred.SendCredentials
@@ -255,18 +261,39 @@ func (s *Server) Serve(ctx context.Context, l net.Listener, socket Socket) error
 // admit it (gate) or an empty list for root (operator). A peer that is not
 // admitted is an error, and nothing is written.
 func (s *Server) admit(c net.Conn, socket Socket) ([]GatePeer, error) {
+	if socket == Operator {
+		return nil, s.admitOperator(c)
+	}
+	return s.admitGate(c)
+}
+
+// admitOperator admits root alone.
+func (s *Server) admitOperator(c net.Conn) error {
 	peer, err := s.cfg.Peer.Read(c)
+	if err != nil {
+		return fmt.Errorf("the peer's credentials could not be read: %w", err)
+	}
+	defer peer.Close()
+	if uid := peer.UID(); uid != 0 {
+		return fmt.Errorf("refused peer uid %d: the operator socket is root's", uid)
+	}
+	return nil
+}
+
+// admitGate returns the gate peers whose rule the peer's process meets in
+// the admission walk (peeradmit.Walk): the gate peer's user; the leader
+// alive, not a zombie, and in the gate peer's group; no more threads than
+// the walk allows, every one in that group; and the pidfd still alive after
+// the reads. Gate peers of one user and one group share a walk.
+func (s *Server) admitGate(c net.Conn) ([]GatePeer, error) {
+	cred, err := s.cfg.Evidence.Credentials(c)
 	if err != nil {
 		return nil, fmt.Errorf("the peer's credentials could not be read: %w", err)
 	}
-	defer peer.Close()
-	uid := peer.UID()
-	if socket == Operator {
-		if uid != 0 {
-			return nil, fmt.Errorf("refused peer uid %d: the operator socket is root's", uid)
-		}
-		return nil, nil
+	if cred == nil {
+		return nil, errors.New("the peer's credentials could not be read")
 	}
+	uid := cred.Uid
 	var byUser []GatePeer
 	for _, p := range s.cfg.GatePeers {
 		if p.UID == uid {
@@ -276,18 +303,24 @@ func (s *Server) admit(c net.Conn, socket Socket) ([]GatePeer, error) {
 	if uid == 0 || len(byUser) == 0 {
 		return nil, fmt.Errorf("refused peer uid %d: not a gate peer", uid)
 	}
-	group, err := peer.Cgroup()
-	if err != nil {
-		return nil, fmt.Errorf("refused peer uid %d: its cgroup could not be read: %w", uid, err)
-	}
+	walked := map[peeradmit.Rule]error{}
 	var admitted []GatePeer
+	var refusal error
 	for _, p := range byUser {
-		if p.allows(group) {
-			admitted = append(admitted, p)
+		r := p.rule()
+		err, done := walked[r]
+		if !done {
+			err = peeradmit.Walk(c, s.cfg.Evidence, r)
+			walked[r] = err
 		}
+		if err != nil {
+			refusal = err
+			continue
+		}
+		admitted = append(admitted, p)
 	}
 	if len(admitted) == 0 {
-		return nil, fmt.Errorf("refused peer uid %d: its cgroup is no gate peer's", uid)
+		return nil, fmt.Errorf("refused peer uid %d: no gate peer's rule admits its process: %w", uid, refusal)
 	}
 	return admitted, nil
 }

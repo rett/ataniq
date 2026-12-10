@@ -33,10 +33,13 @@
 // once.
 //
 // The gate socket admits a peer only when a configured gate peer names its
-// user and its control group (read through the pidfd: exactly the unit, or
-// the unit and below it), and serves a request only when the project and role
-// it carries are those of a gate peer that admitted the connection. Root is
-// never a gate peer. The operator socket admits root alone. The qualify and
+// user and its process passes that gate peer's admission walk, the hook
+// port's (internal/peeradmit): the pidfd's process, its leader alive and not
+// a zombie, no more than 4096 threads, the leader and every thread in the
+// gate peer's control group (exactly the unit, or the unit and below it),
+// and the pidfd still alive after the reads. It serves a request only when
+// the project and role it carries are those of a gate peer that admitted the
+// connection. Root is never a gate peer. The operator socket admits root alone. The qualify and
 // operator requests are served on the operator socket only; the gate's signed
 // requests (launch, execute, status, complete, receipts, output, stop) on the
 // gate socket only; the owner-signed records (register, reconcile, lookup,
