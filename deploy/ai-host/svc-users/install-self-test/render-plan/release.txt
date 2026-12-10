@@ -18,7 +18,6 @@ step base.unit.render-socket /etc/systemd/system/ataniq-render.socket
   | SocketUser=root
   | SocketGroup=ataniq-render-gate
   | SocketMode=0660
-  | DirectoryMode=0750
   | FileDescriptorName=ataniq-render
   | Accept=no
   | Service=ataniq-render.service
@@ -56,7 +55,6 @@ step base.unit.render-witness-socket /etc/systemd/system/ataniq-render-witness.s
   | SocketUser=ataniq-render-witness
   | SocketGroup=ataniq-render
   | SocketMode=0660
-  | DirectoryMode=0750
   | FileDescriptorName=ataniq-render-witness
   | Accept=no
   | Service=ataniq-render-witness.service
