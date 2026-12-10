@@ -103,6 +103,9 @@ func (s Spec) validateUnbound() error {
 	if s.Stdio != nil {
 		return fmt.Errorf("%w: stdio is set on a spec that is not bound", ErrInvalidSpec)
 	}
+	if len(s.SupplementaryGroups) != 0 {
+		return fmt.Errorf("%w: supplementary groups are set on a spec that is not bound", ErrInvalidSpec)
+	}
 	return nil
 }
 
@@ -121,7 +124,28 @@ func (s Spec) validateBound() error {
 	if path.Base(s.GoFile) != s.Unit {
 		return fmt.Errorf("%w: go file %q does not end in the unit name %q", ErrInvalidSpec, s.GoFile, s.Unit)
 	}
+	if err := s.validateGroups(); err != nil {
+		return err
+	}
 	return s.validateStdio()
+}
+
+// validateGroups checks the supplementary groups of a bound spec: none, or,
+// for a workload only, exactly one id that [ValidGroupID] accepts. A holder
+// never gets one, and a second group is refused whatever it is.
+func (s Spec) validateGroups() error {
+	g := s.SupplementaryGroups
+	switch {
+	case len(g) == 0:
+		return nil
+	case s.Bound.Purpose != unitid.Workload:
+		return fmt.Errorf("%w: supplementary groups are set on a %s; only a workload may have one", ErrInvalidSpec, s.Bound.Purpose)
+	case len(g) != 1:
+		return fmt.Errorf("%w: %d supplementary groups; a workload has at most one", ErrInvalidSpec, len(g))
+	case !ValidGroupID(g[0]):
+		return fmt.Errorf("%w: supplementary group %d is not an id from 1 to %d outside the dynamic and overflow ids", ErrInvalidSpec, g[0], maxGroupID)
+	}
+	return nil
 }
 
 // validateBoundIdentity checks the members of a bound spec that say which unit
@@ -244,21 +268,31 @@ func validGoFilePath(p string) error {
 
 // ManagedProperties returns the properties a bound spec adds to
 // [FixedProperties], in the order they are set: User, Group, Slice and
-// ConditionPathExists, the last with the go-file path as its value. It returns
-// nil for an unbound spec. The stdio descriptors are not properties: the
-// manager that starts the unit hands them over by its own call. The caller
+// ConditionPathExists, the last with the go-file path as its value, and, only
+// for a spec with [Spec.SupplementaryGroups], SupplementaryGroups with the ids
+// in decimal, separated by single blanks (a valid spec has exactly one). It
+// returns nil for an unbound spec. The stdio descriptors are not properties:
+// the manager that starts the unit hands them over by its own call. The caller
 // owns the returned slice. ManagedProperties does not validate the spec:
 // [Spec.Validate] does.
 func ManagedProperties(s Spec) []Property {
 	if s.Bound == nil {
 		return nil
 	}
-	return []Property{
+	props := []Property{
 		{Name: "User", Value: s.User},
 		{Name: "Group", Value: s.Group},
 		{Name: "Slice", Value: s.Slice},
 		{Name: "ConditionPathExists", Value: s.GoFile},
 	}
+	if len(s.SupplementaryGroups) != 0 {
+		ids := make([]string, len(s.SupplementaryGroups))
+		for i, g := range s.SupplementaryGroups {
+			ids[i] = strconv.FormatUint(uint64(g), 10)
+		}
+		props = append(props, Property{Name: "SupplementaryGroups", Value: strings.Join(ids, " ")})
+	}
+	return props
 }
 
 // MatchBound checks that st, an inspection of a loaded unit, shows the unit of
