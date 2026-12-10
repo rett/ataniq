@@ -51,9 +51,10 @@ var scratchRepoDeps = []string{
 	"ataniq/internal/leadholder/serve",
 	"ataniq/internal/leadholder/session",
 	"ataniq/internal/leadholder/wire",
-	"ataniq/internal/leadrole", // the activation record's scope names projects by their role rules (internal/activation); the managed holder's inputs path is its role's (managed_linux.go); canary mode uses it for its own role checks.
-	"ataniq/internal/pack",     // D35: the registry supplies the carried pack names and their built-in identities.
-	"ataniq/internal/peercred", // the managed holder reads its one peer through the shared leaf (leadholder/serve).
+	"ataniq/internal/leadrole",  // the activation record's scope names projects by their role rules (internal/activation); the managed holder's inputs path is its role's (managed_linux.go); canary mode uses it for its own role checks.
+	"ataniq/internal/pack",      // D35: the registry supplies the carried pack names and their built-in identities.
+	"ataniq/internal/peercred",  // the managed holder reads its one peer through the shared leaf (leadholder/serve).
+	"ataniq/internal/peeradmit", // the hook port admits its peers through the shared admission walk (leadholder/hookport).
 	"ataniq/internal/terminalconsole/sessionpane",
 	"ataniq/internal/unitid", // the managed command line checks the launch folder's stem as a holder unit name (managed_linux.go).
 	"ataniq/packs/holder",    // D35: the command registers the built-in holder parts for its hello.

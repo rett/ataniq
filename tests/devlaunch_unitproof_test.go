@@ -1476,7 +1476,7 @@ func devLaunchUnitProofWires(t *testing.T) {
 		`READY = b"\x0` + version + `\x0` + ready + `"`,
 		"HANDOFF_SIZE = " + strconv.Itoa(1+secret),
 		`GATE_ADMIT = b"\x0` + strconv.FormatInt(admit, 16) + `"`,
-		// 77 is the kernel's number of SO_PEERPIDFD, the option hookport's
+		// 77 is the kernel's number of SO_PEERPIDFD, the option peeradmit's
 		// peer_linux.go reads as unix.SO_PEERPIDFD.
 		"SO_PEERPIDFD = 77",
 	} {
@@ -1484,8 +1484,8 @@ func devLaunchUnitProofWires(t *testing.T) {
 			t.Errorf("the helper lacks the line %q", want)
 		}
 	}
-	if b := string(mustRead(t, filepath.Join(root(t), "internal/leadholder/hookport/peer_linux.go"))); !strings.Contains(b, "unix.SO_PEERPIDFD") {
-		t.Error("hookport no longer reads unix.SO_PEERPIDFD")
+	if b := string(mustRead(t, filepath.Join(root(t), "internal/peeradmit/peer_linux.go"))); !strings.Contains(b, "unix.SO_PEERPIDFD") {
+		t.Error("peeradmit no longer reads unix.SO_PEERPIDFD")
 	}
 	if b := string(mustRead(t, filepath.Join(root(t), "internal/launchhandoff/launchhandoff_linux.go"))); !strings.Contains(b, "unix.SOCK_SEQPACKET") {
 		t.Error("the handoff pair is not a SOCK_SEQPACKET pair any more")
