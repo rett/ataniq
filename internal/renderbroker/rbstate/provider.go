@@ -421,10 +421,14 @@ func (o *operation) commit(now string) error {
 // before it: a reading behind an earlier one, legal while it is not behind
 // the floor, never gives a request more than the wall clock that remained
 // (at most operation.wall_clock_seconds), and the window check below still
-// judges the submit at its own reading. A reading behind the witnessed clock floor sends
-// nothing (errBehindFloor): the floor is the witness's, global to every
-// envelope, so another operation's write that raised it while this one ran
-// counts, and a reading this operation saved or wrote never does. It sends
+// judges the submit at its own reading. A reading behind the witnessed
+// clock floor sends nothing (errBehindFloor): the floor is the witness's,
+// global to every envelope, so another operation's write that raised it
+// while this one ran counts, and a reading this operation saved or wrote
+// never does. The operation holds the write lock for the checks (clocked)
+// and lets it go only while the Transport has the request (outside), so
+// other envelopes write meanwhile and every later reading of the operation
+// is taken after their writes. It sends
 // nothing either once the broker is down (errDown): another operation's
 // halt, or a crash, may have come while this one ran, since begin checks the
 // down state only at its start. Both are read under the lock that halt and
