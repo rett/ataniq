@@ -928,10 +928,10 @@ st_hash() { _h=$(sha256sum < "$STDIR/$1/stage/$2"); printf '%s' "${_h%% *}"; }
 st_waiver() {
   _e=$1
   shift
-  _ks=$BUILD_KEYS
-  if [ $# = 6 ]; then _ks=$(printf '%s\n' $BUILD_KEYS | grep -v -x -e "${BUILD_PAIR% *}" -e "${BUILD_PAIR#* }" | tr '\n' ' '); fi
+  _wn=$#
   _wb=''
-  for _k in $_ks; do
+  for _k in $BUILD_KEYS; do
+    case " $BUILD_PAIR " in *" $_k "*) [ "$_wn" = 8 ] || continue ;; esac
     _wb=$_wb,$(printf '"%s":"%s"' "$_k" "$1")
     shift
   done
@@ -1002,7 +1002,7 @@ st_seatcase() {
 
 self_test_all() {
   STDIR=$(mktemp -d) || { say 'refused: self-test cannot make a temporary folder'; exit 2; }
-  printf '%s loaded active\n' $UNITS_ORDER > "$STDIR/units"
+  for _u in $UNITS_ORDER; do printf '%s loaded active\n' "$_u"; done > "$STDIR/units"
   printf '%s %s\n' "$L_START_WORDS" 'sample start line' > "$STDIR/journal"
 
   st_tree clean
