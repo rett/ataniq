@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ataniq/internal/renderbroker/rbjson"
 	"ataniq/internal/renderbroker/rbpack"
@@ -91,7 +92,7 @@ func (m *memory) Checkpoint(point string) {
 }
 
 func (m *memory) deps() Deps {
-	d := Deps{Store: m, Witness: m, Clock: m, Boundary: m}
+	d := Deps{Store: m, Witness: m, Clock: m, Boundary: m, Monotonic: func() time.Time { return time.Unix(0, 0) }}
 	if m.transport != nil {
 		d.Transport = m.transport
 	}

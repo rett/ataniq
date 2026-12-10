@@ -44,6 +44,44 @@ func reported(t *testing.T, a Answer, kind string, c rbrecord.Code, state string
 	}
 }
 
+func TestStatusPollRepeatingTimeoutAfterHalt(t *testing.T) {
+	e := newAdmitEnv(t, nil)
+	timedOut(t, e, "job-1")
+	other := e.sealed(t, e.k1, "renv-b", nil)
+	e.m.transport.script(step{err: ErrWallClock, then: func() {
+		e.m.fault = &fault{at: 1}
+		want(t, e.b.Register(other), "error", rbrecord.BrokerDown)
+		e.m.fault = nil
+	}})
+	want(t, e.status(t, "att-1", nil, false), "error", rbrecord.BrokerDown)
+	sends(t, e.m.transport, "poll")
+}
+
+func TestConcurrentPollHandleCompletion(t *testing.T) {
+	e := newAdmitEnv(t, nil)
+	timedOut(t, e, "job-1")
+	for range 32 {
+		handle := e.pollHandle(t)
+		e.m.transport.script(step{err: ErrWallClock})
+		start := make(chan struct{})
+		answers := make(chan Answer, 2)
+		for range 2 {
+			go func() {
+				<-start
+				answers <- e.b.Complete(handle)
+			}()
+		}
+		close(start)
+		first, second := <-answers, <-answers
+		if code(first) == rbrecord.StaleOperation {
+			first, second = second, first
+		}
+		reported(t, first, "stored", "", "open", 1)
+		want(t, second, "error", rbrecord.StaleOperation)
+		sends(t, e.m.transport, "poll")
+	}
+}
+
 // unreadyUsage is a ready answer whose cost is present but invalid.
 func unreadyUsage(job string) step {
 	return answered(200, fmt.Sprintf(`{"id": %q, "status": "Ready", "result": {"samples": [%q]}, "cost": "3", "output_mp": 1.05}`, job, resultURL))

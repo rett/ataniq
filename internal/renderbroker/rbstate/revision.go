@@ -67,14 +67,14 @@ func (b *Broker) Complete(handle string) Answer {
 		return *refused
 	}
 	defer end()
-	d, code := b.Handle(handle)
+	d, code := b.lookupHandle(handle, true)
 	if code != "" {
 		return Refuse(code)
 	}
-	b.Close(handle)
 	defer b.Serialize(d.Envelope)()
-	now, unlock := b.clocked()
-	defer unlock()
+	b.domains.Lock()
+	defer b.domains.Unlock()
+	mono, now := b.deps.Monotonic(), b.now()
 	v, err := b.load()
 	if err != nil {
 		return failed(err)
@@ -93,7 +93,7 @@ func (b *Broker) Complete(handle string) Answer {
 	if d.Phase != PhaseReady && d.Phase != PhaseUncertain {
 		return Refuse(rbrecord.StaleOperation)
 	}
-	o, code := b.resumed(v.Store, d, e, a, now)
+	o, code := b.resumed(v.Store, d, e, a, now, mono)
 	if code != "" {
 		return Refuse(code)
 	}
@@ -107,7 +107,7 @@ func (b *Broker) Complete(handle string) Answer {
 // a of entry e at now, with the wall clock d names or a new one counted from
 // now. Each of its requests reads the clock afresh and is checked against
 // the witnessed clock floor (send).
-func (b *Broker) resumed(s *StoreDoc, d Deferred, e *Entry, a *Attempt, now string) (*operation, rbrecord.Code) {
+func (b *Broker) resumed(s *StoreDoc, d Deferred, e *Entry, a *Attempt, now string, mono time.Time) (*operation, rbrecord.Code) {
 	env, _, err := ParseEnvelope(e.Envelope)
 	if err != nil {
 		return nil, rbrecord.StoreStale
@@ -131,8 +131,14 @@ func (b *Broker) resumed(s *StoreDoc, d Deferred, e *Entry, a *Attempt, now stri
 	if deadline.IsZero() {
 		deadline = start.Add(recoveryWallClock)
 	}
-	return &operation{b: b, config: s.Config, id: d.Envelope, env: env, e: e, before: before, a: a, pack: pack,
-		deadline: deadline, latest: start, qualified: zeroChargeQualified(s, a)}, ""
+	end := d.elapsedDeadline
+	if end.IsZero() {
+		end = mono.Add(deadline.Sub(start))
+	}
+	o := &operation{b: b, config: s.Config, id: d.Envelope, env: env, e: e, before: before, a: a, pack: pack,
+		deadline: deadline, latest: d.latest, elapsedDeadline: end, qualified: zeroChargeQualified(s, a)}
+	o.remaining(start, mono)
+	return o, ""
 }
 
 // resume continues an operation paused inside T-ready at revision observed:
@@ -168,6 +174,11 @@ func (o *operation) poll(job string, observed int64) Answer {
 	for {
 		resp, err := o.send(Request{Op: "poll", Method: "GET", URL: address, AuthHeader: &x.PollAuth,
 			MaxBytes: maxAnswerBytes})
+		// Send released domains. Check again before using even a result
+		// that needs no write, such as a repeated timeout or a lost race.
+		if o.b.Down() {
+			return failed(errDown)
+		}
 		if answered, unsent := o.unsent(err); unsent {
 			return answered
 		}
@@ -283,7 +294,7 @@ func receiptOutcome(e *Entry, sequence int64) (status, code string, ok bool) {
 // written with nothing else of the operation, or, after it, RECEIPT_LIMIT
 // with the attempt's latest receipt, changing nothing.
 func (o *operation) room() (Answer, bool) {
-	now := o.b.now()
+	now := o.now()
 	reserved, err := reservedSlots(o.e, &o.pack.ResultLifetimeSeconds, now)
 	if err != nil {
 		return o.failed(refusal(rbrecord.StoreStale)), true

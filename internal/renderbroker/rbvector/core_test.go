@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ataniq/internal/renderbroker/rbjson"
 	"ataniq/internal/renderbroker/rbstate"
@@ -51,6 +52,10 @@ func (d witnessDomain) SaveWitness(wire []byte) error {
 }
 
 type process struct{ f *Fakes }
+
+// A vector advances its wall clock explicitly and assigns no elapsed time
+// to its scripted requests or to the host's disk and witness operations.
+func vectorMonotonic() time.Time { return time.Unix(0, 0) }
 
 func (p process) Now() string             { return p.f.Clock.Now() }
 func (p process) Checkpoint(point string) { p.f.Transport.Checkpoint(point) }
@@ -100,7 +105,7 @@ func newStateBroker(_ Object, packDirs []string, f *Fakes) Broker {
 	}
 	return stateBroker{rbstate.New(rbstate.Deps{
 		Store: storeDomain{f}, Witness: witnessDomain{f}, Clock: process{f}, Signer: f.Signer,
-		Boundary: process{f}, Packs: packs, Transport: transport{f},
+		Monotonic: vectorMonotonic, Boundary: process{f}, Packs: packs, Transport: transport{f},
 	})}
 }
 

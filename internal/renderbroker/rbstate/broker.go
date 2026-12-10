@@ -51,6 +51,9 @@ type Deps struct {
 	Clock    Clock
 	Signer   Signer
 	Boundary Boundary
+	// Monotonic measures elapsed operation time independently of Clock.
+	// The default, time.Now, includes Go's monotonic reading.
+	Monotonic func() time.Time
 	// Packs are the pack directories, by name, for the rows that read them.
 	Packs map[string]fs.FS
 	// Transport carries the provider operation (provider.go).
@@ -149,6 +152,9 @@ type Broker struct {
 // new broker runs on the generation its witness was created with; every
 // later process takes a new one through Restart.
 func New(deps Deps) *Broker {
+	if deps.Monotonic == nil {
+		deps.Monotonic = time.Now
+	}
 	b := &Broker{deps: deps}
 	b.handles.reset()
 	v, err := b.load()

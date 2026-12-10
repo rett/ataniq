@@ -54,3 +54,15 @@
   was about to read. When it turns the echo back on, it changes only the
   echo settings it turned off, so another change made to the terminal while
   the key was typed stays.
+  A status poll that repeats a stored timeout reports `BROKER_DOWN` when
+  another envelope's write halted the broker while the poll was out.
+  Each request also consumes the operation's remaining time on a monotonic
+  clock, including time spent waiting for a paused fetch to resume.
+  Key entry opens a private non-blocking input description so overlapping
+  readers keep their own settings. It refuses an input it cannot reopen.
+  Concurrent completions of one poll handle send one poll. The other
+  completion receives `STALE_OPERATION`.
+  Key entry retries an interrupted terminal settings query during cleanup
+  so it can restore echo on the terminal's current settings.
+  The terminal read-back must show both character echo and newline echo
+  off before key entry prompts or reads a byte.

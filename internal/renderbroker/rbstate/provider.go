@@ -30,8 +30,8 @@ import (
 // operation's wall clock: the deadline is fixed once, operation.
 // wall_clock_seconds after the operation's first reading, and each request
 // is given the deadline less the latest reading the operation has taken, its
-// own reading for that request included (sendClock), so a clock corrected
-// back never lengthens it; a poll that finds it spent sends nothing and is
+// own reading for that request included (sendClock), also bounded by the
+// elapsed budget on a monotonic clock. A poll that finds it spent sends nothing and is
 // PROVIDER_TIMEOUT. No request goes out at a reading behind the witnessed
 // clock floor.
 //
@@ -116,6 +116,8 @@ type operation struct {
 	// first: what remains of its wall clock is measured from it, never from
 	// an earlier reading.
 	latest time.Time
+	// elapsedDeadline can only move earlier, even if the wall clock reverses.
+	elapsedDeadline time.Time
 	// qualified tells whether the attempt's own qualification establishes
 	// its zero-charge outcomes (section 4.2): a trial never does.
 	qualified bool
@@ -141,6 +143,7 @@ type operation struct {
 // refuses the attempt again.
 func (b *Broker) sendAttempt(s *StoreDoc, id string, e *Entry, before Summary, env *rbrecord.Envelope, a *Attempt,
 	wallClock int64) Answer {
+	mono := b.deps.Monotonic()
 	now := b.now()
 	if v := b.sendRecheck(s, e, env, a, now); v != nil {
 		return b.refuseAtSend(s.Config, id, now, e, before, env, a, v)
@@ -156,8 +159,9 @@ func (b *Broker) sendAttempt(s *StoreDoc, id string, e *Entry, before Summary, e
 	if code != "" || err != nil {
 		return Refuse(rbrecord.StoreStale) // unreachable: the recheck loaded it
 	}
+	limit := time.Duration(wallClock) * time.Second
 	o := &operation{b: b, config: s.Config, id: id, env: env, e: e, before: before, a: a, pack: pack,
-		deadline: start.Add(time.Duration(wallClock) * time.Second), latest: start, qualified: zeroChargeQualified(s, a)}
+		deadline: start.Add(limit), latest: start, elapsedDeadline: mono.Add(limit), qualified: zeroChargeQualified(s, a)}
 	return o.run()
 }
 
@@ -185,7 +189,7 @@ func (o *operation) run() Answer {
 		// sent: the refusal at send of the key entry (P4). The request was
 		// given to the Transport, so a write of it that fails takes the
 		// broker down, as every write of the operation does from then on.
-		answered, err := o.b.writeSendRefusal(o.config, o.id, o.b.now(), o.e, o.before, o.env, a,
+		answered, err := o.b.writeSendRefusal(o.config, o.id, o.now(), o.e, o.before, o.env, a,
 			unsupportedWith(rbrecord.CredentialPolicy, a.Derived))
 		if err != nil {
 			return o.failed(err)
@@ -214,14 +218,15 @@ func (o *operation) run() Answer {
 // ready records T-ready and goes on to the fetch and the settlement.
 func (o *operation) ready(p *polled) Answer {
 	a := o.a
-	a.ReadyAt, a.ResultURLs, a.Phase = ptrTo(o.b.now()), p.urls, PhaseReady
+	a.ReadyAt, a.ResultURLs, a.Phase = ptrTo(o.now()), p.urls, PhaseReady
 	o.read("ready", p.members)
 	a.Rev++
 	if answered, ok := o.record(); !ok {
 		return answered
 	}
 	if s, ok := o.b.deps.Transport.(Suspender); ok && s.SuspendBeforeFetch() {
-		h := o.b.Issue(Deferred{Envelope: o.id, Attempt: a.AttemptID, Rev: a.Rev, Phase: a.Phase, Deadline: o.deadline})
+		h := o.b.Issue(Deferred{Envelope: o.id, Attempt: a.AttemptID, Rev: a.Rev, Phase: a.Phase,
+			Deadline: o.deadline, latest: o.latest, elapsedDeadline: o.elapsedDeadline})
 		answered := answer("polling")
 		answered.Handle = &h
 		answered.EnvelopeState = ptrTo(envelopeState(o.e))
@@ -356,7 +361,7 @@ func (o *operation) conclude(r rbrecord.Receipt, code rbrecord.Code) Answer {
 			stopBy = "broker"
 		}
 	}
-	now := o.b.now()
+	now := o.now()
 	receipt, err := o.b.appendReceipt(o.config, now, e, r, stopBy)
 	if err != nil {
 		return o.failed(err)
@@ -378,7 +383,7 @@ func (o *operation) conclude(r rbrecord.Receipt, code rbrecord.Code) Answer {
 // record commits what the provider answered and passes the after-record
 // crash boundary. A write that fails ends the operation with its answer.
 func (o *operation) record() (Answer, bool) {
-	if err := o.commit(o.b.now()); err != nil {
+	if err := o.commit(o.now()); err != nil {
 		return o.failed(err), false
 	}
 	o.b.checkpoint(AfterRecord)
@@ -450,14 +455,11 @@ func (o *operation) send(r Request) (Response, error) {
 	if err != nil {
 		return Response{}, ErrWallClock
 	}
-	if now.Before(o.latest) {
-		now = o.latest
-	}
-	o.latest = now
-	if !now.Before(o.deadline) {
+	r.Timeout = o.remaining(now, o.b.deps.Monotonic())
+	if r.Timeout <= 0 {
 		return Response{}, ErrWallClock
 	}
-	r.KeyLabel, r.Timeout = o.a.Snapshot.KeyLabel, o.deadline.Sub(now)
+	r.KeyLabel = o.a.Snapshot.KeyLabel
 	if r.AuthHeader == nil {
 		r.KeyLabel = ""
 	}
@@ -468,6 +470,28 @@ func (o *operation) send(r Request) (Response, error) {
 	var resp Response
 	o.b.outside(func() { resp, err = o.b.deps.Transport.Send(r) })
 	return resp, err
+}
+
+// now returns the actual wall reading for the record and charges it to the
+// operation. The witness and validity checks always use the actual reading.
+func (o *operation) now() string {
+	reading := o.b.now()
+	if wall, err := ParseTime(reading); err == nil {
+		o.remaining(wall, o.b.deps.Monotonic())
+	}
+	return reading
+}
+
+// remaining tightens the elapsed deadline whenever the wall clock leaves
+// less time. Subsequent requests and pauses consume that shorter budget.
+func (o *operation) remaining(wall, mono time.Time) time.Duration {
+	if wall.After(o.latest) {
+		o.latest = wall
+	}
+	if end := mono.Add(o.deadline.Sub(o.latest)); end.Before(o.elapsedDeadline) {
+		o.elapsedDeadline = end
+	}
+	return o.elapsedDeadline.Sub(mono)
 }
 
 var (

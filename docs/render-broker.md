@@ -350,8 +350,14 @@ argument, an output, an error or a log line. A label that is not an identifier
 is refused without being printed, since it may be a key typed in the wrong
 place. Standard input is read without blocking while the key is entered, so an
 interruption (Ctrl-C) ends the entry within a twentieth of a second even when
-another program reads the same input; the setting is put back before the
-command returns. Restart the broker after the first key enters.
+another program reads the same input. The command opens a private
+non-blocking description through `/proc/self/fd` and leaves the caller's
+file flags intact. A descriptor that cannot be reopened this way, including
+a socket, is refused before reading. Restart the broker after the first key enters.
+
+Before prompting or reading, key entry verifies that character echo and
+newline echo are both off. When restoring echo, it retries an interrupted settings query. If
+the terminal settings remain unreadable, it uses the settings saved at entry.
 
 **Receipts.** `render-receipts/1` is a gate request: the gate's key signs
 it, and only a gate peer reaches the gate socket, so `receipts` runs as a gate
@@ -416,8 +422,9 @@ a clock that really moved back answers `CLOCK_ROLLBACK`, or takes the broker
 down after a request went out. The request's time limit is what remains of
 the operation's wall clock: the end is fixed once, `wall_clock_seconds` after
 the operation's first reading, and the limit is measured from the latest
-reading the operation has taken, so a clock corrected back never lengthens
-it. A reading behind the floor
+reading the operation has taken, including the time the job became ready.
+Elapsed time also consumes the remaining budget, even during a clock
+correction or while a handle waits for completion. A reading behind the floor
 sends nothing: before the operation's first request it answers
 `CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
 above. A launch refused this way stays admitted to this process, the

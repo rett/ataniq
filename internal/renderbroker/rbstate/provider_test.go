@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ataniq/internal/renderbroker/rbjson"
@@ -156,6 +157,62 @@ func (e *admitEnv) stopped(t *testing.T, codes ...rbrecord.Code) {
 
 func withWallClock(seconds int) func(map[string]any) {
 	return func(r map[string]any) { r["operation"].(map[string]any)["wall_clock_seconds"] = seconds }
+}
+
+func TestOperationTimeBudget(t *testing.T) {
+	t.Run("elapsed during requests", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newAdmitEnv(t, nil)
+			e.b.deps.Monotonic = time.Now
+			n := e.m.transport
+			// The wall reading repeats across a correction while elapsed
+			// time advances during both requests.
+			accept, result := submitted("job-1"), ready("job-1", resultURL)
+			accept.then = func() { time.Sleep(1250 * time.Millisecond) }
+			result.then = func() { time.Sleep(time.Second) }
+			n.script(accept, result)
+			e.send(t, "att-1", "intent-1", withWallClock(2), false)
+			sends(t, n, "submit", "poll")
+			if got := n.sent[1].Timeout; got != 750*time.Millisecond {
+				t.Fatalf("poll timeout %s", got)
+			}
+		})
+	})
+	t.Run("ready observes deadline", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		result := ready("job-1", resultURL)
+		result.then = func() {
+			e.b.deps.Clock = clockFunc(func() string {
+				e.b.deps.Clock = e.m
+				return "2026-12-09T10:00:30Z"
+			})
+		}
+		e.m.transport.script(submitted("job-1"), result)
+		e.send(t, "att-1", "intent-1", withWallClock(30), false)
+		sends(t, e.m.transport, "submit", "poll")
+	})
+	t.Run("elapsed while paused", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			e := newAdmitEnv(t, nil)
+			e.b.deps.Monotonic = time.Now
+			n := e.m.transport
+			wait, result := pending("job-1"), ready("job-1", resultURL)
+			wait.at, result.at = "2026-12-09T10:00:50Z", e.m.now
+			n.script(submitted("job-1"), wait, result)
+			n.suspend = true
+			a := e.send(t, "att-1", "intent-1", withWallClock(60), false)
+			if a.Handle == nil || n.sent[2].Timeout != 10*time.Second {
+				t.Fatalf("expected a pause after a poll with ten seconds left")
+			}
+			time.Sleep(3 * time.Second)
+			n.script(fetched("image/png", outputPNG))
+			e.b.Complete(*a.Handle)
+			sends(t, n, "fetch")
+			if got := n.sent[0].Timeout; got != 7*time.Second {
+				t.Fatalf("resumed fetch timeout %s", got)
+			}
+		})
+	})
 }
 
 func TestProvider(t *testing.T) {

@@ -230,6 +230,8 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 	if r.Timeout <= 0 {
 		return rbstate.Response{}, rbstate.ErrWallClock
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), r.Timeout)
+	defer cancel()
 	if err := t.check(r); err != nil {
 		return rbstate.Response{}, err
 	}
@@ -244,8 +246,6 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 	if r.ContentType != nil {
 		header.Set("Content-Type", *r.ContentType)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), r.Timeout)
-	defer cancel()
 	if r.Op == "poll" {
 		if err := t.pace(ctx, r.URL, r.Timeout); err != nil {
 			return rbstate.Response{}, err
