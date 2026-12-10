@@ -62,7 +62,7 @@ func TestWitnessJournalChain(t *testing.T) {
 // rules do not bind.
 func TestWitnessRefusesHistory(t *testing.T) {
 	base := genesis().with("renv-a", &rbstate.WitnessEntry{Current: summary(3, true), Previous: summary(2, true)}).
-		with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-s")}).
+		with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE"), Retired: ptr("renv-s")}).
 		with("renv-s", &rbstate.WitnessEntry{Current: summary(0, true)}).
 		with("renv-q", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE")})
 	base.last, base.audit = "2026-12-09T10:00:00Z", 4
@@ -82,9 +82,9 @@ func TestWitnessRefusesHistory(t *testing.T) {
 			delete(d.envelopes, "renv-a")
 			return d
 		}(), ErrHistory},
-		{"retirement lifted", base.with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true)}), ErrHistory},
-		{"retirement moved to a new id not witnessed", base.with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-t")}), ErrHistory},
-		{"retirement moved to a witnessed envelope", base.with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-a")}), ErrHistory},
+		{"retirement lifted", base.with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE")}), ErrHistory},
+		{"retirement moved to a new id not witnessed", base.with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE"), Retired: ptr("renv-t")}), ErrHistory},
+		{"retirement moved to a witnessed envelope", base.with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE"), Retired: ptr("renv-a")}), ErrHistory},
 		{"committed head back", base.with("renv-a", &rbstate.WitnessEntry{Current: summary(2, true)}), ErrHistory},
 		{"committed summary dropped", base.with("renv-a", &rbstate.WitnessEntry{Current: summary(4, false)}), ErrHistory},
 		{"quarantine lifted outside a release", base.with("renv-q", &rbstate.WitnessEntry{Current: summary(1, true)}), ErrHistory},
@@ -144,13 +144,13 @@ func TestWitnessRefusesHistory(t *testing.T) {
 			{"a successor that replaces a stranded one retires both", MarkPrepare,
 				base.with("renv-a", &rbstate.WitnessEntry{Current: planned(summary(6, true)), Previous: summary(5, true)}).
 					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")}).
-					with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-u")}).
+					with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE"), Retired: ptr("renv-u")}).
 					with("renv-s", &rbstate.WitnessEntry{Current: summary(0, true), Retired: ptr("renv-u")}).
 					with("renv-u", &rbstate.WitnessEntry{Current: summary(0, true)})},
 			{"a registration prepares a new envelope", MarkPrepare,
 				base.with("renv-a", &rbstate.WitnessEntry{Current: planned(summary(6, true)), Previous: summary(5, true)}).
 					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")}).
-					with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-u")}).
+					with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE"), Retired: ptr("renv-u")}).
 					with("renv-s", &rbstate.WitnessEntry{Current: summary(0, true), Retired: ptr("renv-u")}).
 					with("renv-u", &rbstate.WitnessEntry{Current: summary(0, true)}).
 					with("renv-v", &rbstate.WitnessEntry{Current: summary(0, false)})},

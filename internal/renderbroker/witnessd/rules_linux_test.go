@@ -37,11 +37,17 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 		// has a witnessed plan on it.
 		with("renv-v", &rbstate.WitnessEntry{Current: planned(summary(1, true)), Quarantine: ptr("STORE_STALE")}).
 		// renv-r is retired by renv-s, which is live: it has a receipt.
-		with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-s")}).
+		with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE"), Retired: ptr("renv-s")}).
 		with("renv-s", &rbstate.WitnessEntry{Current: summary(1, true)}).
 		// renv-p is retired by renv-z, which is stranded.
-		with("renv-p", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-z")}).
+		with("renv-p", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE"), Retired: ptr("renv-z")}).
 		with("renv-z", &rbstate.WitnessEntry{Current: summary(0, true)})
+	// renv-x is quarantined, and renv-w is quarantined with a release
+	// pending.
+	base = base.
+		with("renv-x", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE")}).
+		with("renv-w", &rbstate.WitnessEntry{Current: counted(summary(1, true), 1, 0, 5), Quarantine: ptr("STORE_STALE"),
+			PendingRelease: pendingOf(t, planned(counted(summary(2, false), 1, 0, 5)))})
 	base.last = "2026-12-09T10:00:00Z"
 
 	// released is renv-q's genuine final summary for pendingOf's release:
@@ -62,6 +68,14 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 	entry := func(current, previous *rbstate.Summary) *rbstate.WitnessEntry {
 		return &rbstate.WitnessEntry{Current: current, Previous: previous}
 	}
+	// successorU is renv-u, a new successor's committed entry.
+	successorU := entry(summary(0, true), nil)
+	retiredBy := func(we *rbstate.WitnessEntry, by string) *rbstate.WitnessEntry {
+		c := *we
+		c.Retired = ptr(by)
+		return &c
+	}
+	quarantinedX := &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE")}
 	type step struct {
 		kind string
 		next docOf
@@ -141,13 +155,35 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 			[]step{prepare(base.with("renv-q", entry(counted(summary(2, true), 1, 0, 5), counted(summary(1, true), 1, 0, 5))))}, ErrHistory},
 		{"a live successor replaced",
 			[]step{prepare(base.
-				with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-u")}).
+				with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE"), Retired: ptr("renv-u")}).
 				with("renv-s", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-u")}).
 				with("renv-u", entry(summary(0, true), nil)))}, ErrHistory},
 		{"a stranded successor replaced but not retired",
 			[]step{prepare(base.
-				with("renv-p", &rbstate.WitnessEntry{Current: summary(1, true), Retired: ptr("renv-u")}).
+				with("renv-p", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE"), Retired: ptr("renv-u")}).
 				with("renv-u", entry(summary(0, true), nil)))}, ErrHistory},
+		{"a retirement of an envelope the witness does not quarantine",
+			[]step{prepare(base.
+				with("renv-a", retiredBy(base.envelopes["renv-a"], "renv-u")).
+				with("renv-u", successorU))}, ErrHistory},
+		{"a retirement of an envelope with a release pending",
+			[]step{prepare(base.
+				with("renv-w", retiredBy(base.envelopes["renv-w"], "renv-u")).
+				with("renv-u", successorU))}, ErrHistory},
+		{"a retirement that records a pending release at once",
+			[]step{prepare(base.
+				with("renv-q", retiredBy(quarantinedQ(released), "renv-u")).
+				with("renv-u", successorU))}, ErrHistory},
+		{"one successor retires two predecessors",
+			[]step{prepare(base.
+				with("renv-q", retiredBy(base.envelopes["renv-q"], "renv-u")).
+				with("renv-x", retiredBy(quarantinedX, "renv-u")).
+				with("renv-u", successorU))}, ErrHistory},
+		{"one successor retires a stranded successor that is not its predecessor's",
+			[]step{prepare(base.
+				with("renv-q", retiredBy(base.envelopes["renv-q"], "renv-u")).
+				with("renv-z", retiredBy(base.envelopes["renv-z"], "renv-u")).
+				with("renv-u", successorU))}, ErrHistory},
 		{"a retirement by an envelope the change does not commit",
 			[]step{prepare(base.
 				with("renv-a", &rbstate.WitnessEntry{Current: committed, Previous: spent(2, true), Retired: ptr("renv-u")}).
@@ -196,6 +232,25 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 		}
 		flipped := changed(prepared, func(s *rbstate.Summary) { s.Committed = true })
 		if _, err := w.Commit(3, base.with("renv-a", entry(flipped, committed)).wire(t)); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// And the two bindings commitSuccessor makes: a successor that retires
+	// its quarantined predecessor, and one that replaces the predecessor's
+	// stranded successor and retires both.
+	t.Run("genuine successor", func(t *testing.T) {
+		_, w := seeded(t, base)
+		if _, err := w.Prepare(2, base.with("renv-q", retiredBy(base.envelopes["renv-q"], "renv-u")).
+			with("renv-u", successorU).wire(t)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("genuine replacement of a stranded successor", func(t *testing.T) {
+		_, w := seeded(t, base)
+		if _, err := w.Prepare(2, base.with("renv-p", retiredBy(base.envelopes["renv-p"], "renv-u")).
+			with("renv-z", retiredBy(base.envelopes["renv-z"], "renv-u")).
+			with("renv-u", successorU).wire(t)); err != nil {
 			t.Fatal(err)
 		}
 	})

@@ -93,6 +93,11 @@
 //     receipt and zero counters committed) and the change retires it by the
 //     new successor too, as a successor that replaces a stranded one does
 //     (rbstate successor.go, vector 66i);
+//   - a new successor that retires anything but exactly one predecessor
+//     and, besides it, at most the stranded successor that predecessor was
+//     bound to; a predecessor retired that the witness does not hold with a
+//     summary, does not quarantine, or holds a pending release for
+//     (rbstate successor.go checkSuccessor);
 //   - a commit that changes anything but committed marks of prepared
 //     summaries, or that follows another mark than a prepare (the store's
 //     commit is the only step between them) or a generation (a startup's
