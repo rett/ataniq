@@ -1,12 +1,24 @@
 // Command ataniq-render serves the render broker (formats.md, the render
 // broker specification): it holds the paid generator API keys and enforces
-// the owner-signed budget envelopes for qargi's gate.
+// the owner-signed budget envelopes for qargi's gate. Its other commands are
+// root's operator commands and the gate's receipts read
+// (operate_linux.go, keys_linux.go).
 //
-// Usage: ataniq-render serve
+// Usage:
 //
-// It takes every name from internal/hostlayout and assembles the broker from
-// its parts, in this order, refusing to start at the first failure with the
-// reason on standard error (the journal):
+//	ataniq-render serve
+//	ataniq-render key enter LABEL
+//	ataniq-render key list
+//	ataniq-render operator FILE
+//	ataniq-render register FILE
+//	ataniq-render reconcile FILE
+//	ataniq-render release FILE
+//	ataniq-render lookup FILE
+//	ataniq-render receipts PROJECT ROLE REQUEST...
+//
+// The serve command takes every name from internal/hostlayout and assembles
+// the broker from its parts, in this order, refusing to start at the first
+// failure with the reason on standard error (the journal):
 //
 //  0. a dev launch build first prints the dev mark line and refuses a host
 //     with a production marker, an executable that is not the dev render
@@ -76,7 +88,15 @@ import (
 	"ataniq/internal/renderbroker/witnessd"
 )
 
-const usage = "usage: ataniq-render serve"
+const usage = `usage: ataniq-render serve
+       ataniq-render key enter LABEL       (the key is read from standard input)
+       ataniq-render key list
+       ataniq-render operator FILE
+       ataniq-render register FILE
+       ataniq-render reconcile FILE
+       ataniq-render release FILE
+       ataniq-render lookup FILE
+       ataniq-render receipts PROJECT ROLE REQUEST...`
 
 // version is the broker version a new store's configuration names, which
 // every receipt carries. A build that wants the real number sets it with
@@ -221,12 +241,15 @@ func main() {
 
 // entry is what main runs: the start check of a dev launch build (devStart;
 // none in any other build), then the command on the real host and this
-// build's layout. main is its only caller, so every test that calls run runs
+// build's layout: an operator command (operate) or serve (run). main is its only caller, so every test that calls run runs
 // the command without the dev check. hostRoot is the root of the host's
 // files, "/" for main. A refused dev start answers 1.
 func entry(ctx context.Context, hostRoot string, args []string, stderr io.Writer) int {
 	if err := devStart(hostRoot, args, stderr); err != nil {
 		return 1
+	}
+	if len(args) > 0 && slices.Contains(operatorCommands, args[0]) {
+		return operate(ctx, args, streams{stdin: os.Stdin, stdout: os.Stdout, stderr: stderr}, realHost{}, hostlayout.Current(), cliOptions{})
 	}
 	return run(ctx, args, stderr, realHost{}, hostlayout.Current(), options{})
 }
