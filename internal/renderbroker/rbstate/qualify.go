@@ -197,6 +197,24 @@ type Pack struct {
 	MediaTypes            map[string]string
 	MaxOutputBytes        int64
 	ResultLifetimeSeconds int64
+
+	// Exchange is what the provider operation reads (section 7).
+	Exchange Exchange
+}
+
+// Exchange is the provider operation of a pack (submit-poll-fetch/1), as
+// LoadRules has checked it: the header names that carry the key on submit
+// and poll (fetch carries none), the poll path and query name, the response
+// paths, the pending and ready states, and the path of the usage field whose
+// role is cost.
+type Exchange struct {
+	SubmitAuth, PollAuth string
+	PollPath, QueryName  string
+
+	JobIDPath, PollingURLPath, StatusPath, ResultURLsPath string
+	Pending                                               []string
+	Ready                                                 string
+	CostPath                                              string
 }
 
 // InstalledPack resolves the pack config installs under name with digest:
@@ -312,6 +330,25 @@ func loadPack(fsys fs.FS) (*Pack, error) {
 	transport, _ := root["transport"].(map[string]any)
 	submit, _ := transport["submit"].(map[string]any)
 	p.SubmitPath, _ = submit["path"].(string)
+	poll, _ := transport["poll"].(map[string]any)
+	x := &p.Exchange
+	x.SubmitAuth, _ = submit["auth_header"].(string)
+	x.PollAuth, _ = poll["auth_header"].(string)
+	x.PollPath, _ = poll["path"].(string)
+	x.QueryName, _ = poll["query_name"].(string)
+	x.JobIDPath, _ = operation["job_id_path"].(string)
+	x.PollingURLPath, _ = operation["polling_url_path"].(string)
+	x.StatusPath, _ = operation["status_path"].(string)
+	x.ResultURLsPath, _ = operation["result_urls_path"].(string)
+	x.Pending = stringList(operation["pending"])
+	x.Ready, _ = operation["ready"].(string)
+	usage, _ := root["usage"].(map[string]any)
+	fields, _ := usage["fields"].([]any)
+	for _, f := range fields {
+		if o, _ := f.(map[string]any); o["role"] == "cost" {
+			x.CostPath, _ = o["path"].(string)
+		}
+	}
 	return p, nil
 }
 
