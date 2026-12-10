@@ -68,3 +68,4 @@
   off before key entry prompts or reads a byte.
   Key entry locks the terminal through echo restoration and refuses entry when echo is already off.
   Requests queued when the broker halts return BROKER_DOWN without issuing a handle or serving receipts.
+  A paused completion keeps its handle across a clock rollback before work begins.

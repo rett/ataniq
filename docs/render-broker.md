@@ -431,7 +431,8 @@ Elapsed time also consumes the remaining budget, even during a clock
 correction or while a handle waits for completion. A reading behind the floor
 sends nothing: before the operation's first request it answers
 `CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
-above. A launch refused this way stays admitted to this process, the
+above. A completion refused before it sends or settles keeps its handle.
+Retry that handle after the clock recovers. A launch refused this way stays admitted to this process, the
 immediate as well as the deferred: once the clock is past the floor, an
 execute request on that attempt sends it, or refuses it at send. The submit also judges the envelope's validity window at its own
 reading, after the send-time recheck's slower steps (the key check, the pack

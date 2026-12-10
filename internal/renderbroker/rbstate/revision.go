@@ -54,7 +54,8 @@ const recoveryWallClock = 3600 * time.Second
 // refusal an unsigned error that changes nothing:
 //   - the handle: another process's, or one this process never issued or
 //     already completed, is STALE_OPERATION before any lookup (vector 24h).
-//     A handle completes once: it is closed as soon as it is found;
+//     The envelope lock serializes completions. A refusal before work
+//     leaves the handle available for retry;
 //   - the slot-key lookup, the attempt (gone or untyped: STORE_STALE) and
 //     the witness gate of P4, before any provider call;
 //   - the operation the handle continues: a pause inside T-ready resumes
@@ -67,11 +68,15 @@ func (b *Broker) Complete(handle string) (result Answer) {
 		return *refused
 	}
 	defer end(&result)
-	d, code := b.lookupHandle(handle, true)
+	d, code := b.Handle(handle)
 	if code != "" {
 		return Refuse(code)
 	}
 	defer b.Serialize(d.Envelope)()
+	// A concurrent completion may have closed the handle while we waited.
+	if _, code := b.Handle(handle); code != "" {
+		return Refuse(code)
+	}
 	b.domains.Lock()
 	defer b.domains.Unlock()
 	mono, now := b.deps.Monotonic(), b.now()
@@ -98,9 +103,14 @@ func (b *Broker) Complete(handle string) (result Answer) {
 		return Refuse(code)
 	}
 	if d.Phase == PhaseReady {
-		return o.resume(d.Rev)
+		result = o.resume(d.Rev)
+	} else {
+		result = o.recoverPoll(d.Rev)
 	}
-	return o.recoverPoll(d.Rev)
+	if o.sent || result.Kind != "error" {
+		b.Close(handle)
+	}
+	return result
 }
 
 // resumed is the operation a deferred operation d continues on the attempt

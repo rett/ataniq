@@ -287,3 +287,35 @@ func TestRevision(t *testing.T) {
 		e.provided(t, e.b.Complete(e.pollHandle(t)), 3, "", "settled", "stopped")
 	})
 }
+
+func TestReadyCompletionRetriesAfterClockRollback(t *testing.T) {
+	for _, atSend := range []bool{false, true} {
+		t.Run(fmt.Sprintf("atSend=%t", atSend), func(t *testing.T) {
+			e := newAdmitEnv(t, nil)
+			n := e.m.transport
+			n.script(submitted("job-1"), ready("job-1", resultURL))
+			n.suspend = true
+			a := e.send(t, "att-1", "intent-1", nil, false)
+			if a.Handle == nil {
+				t.Fatal("ready attempt was not paused")
+			}
+			now := e.m.now
+			readings := 0
+			e.b.deps.Clock = clockFunc(func() string {
+				readings++
+				if atSend && readings == 1 {
+					return now
+				}
+				return "2026-12-09T09:59:59Z"
+			})
+			n.script()
+			want(t, e.unchanged(t, func() Answer { return e.b.Complete(*a.Handle) }), "error", rbrecord.ClockRollback)
+			sends(t, n)
+			e.b.deps.Clock = clockFunc(func() string { return now })
+			n.script(fetched("image/png", outputPNG))
+			e.provided(t, e.b.Complete(*a.Handle), 1, "", "settled", "open")
+			want(t, e.b.Complete(*a.Handle), "error", rbrecord.StaleOperation)
+			sends(t, n, "fetch")
+		})
+	}
+}

@@ -84,12 +84,7 @@ func (b *Broker) Issue(d Deferred) string {
 // has not closed. Any other handle answers STALE_OPERATION, a handle of
 // another generation before any lookup.
 func (b *Broker) Handle(handle string) (Deferred, rbrecord.Code) {
-	return b.lookupHandle(handle, false)
-}
 
-// A completion consumes the handle in the same critical section as the
-// successful lookup, before it waits for the envelope lock.
-func (b *Broker) lookupHandle(handle string, consume bool) (Deferred, rbrecord.Code) {
 	m := handlePattern.FindStringSubmatch(handle)
 	if m == nil {
 		return Deferred{}, rbrecord.StaleOperation
@@ -104,9 +99,7 @@ func (b *Broker) lookupHandle(handle string, consume bool) (Deferred, rbrecord.C
 	if !ok {
 		return Deferred{}, rbrecord.StaleOperation
 	}
-	if consume {
-		delete(b.handles.open, handle)
-	}
+
 	return d, ""
 }
 
