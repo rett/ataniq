@@ -155,6 +155,9 @@ func (o *operation) run() Answer {
 	}
 	resp, err := o.send(Request{Op: "submit", Method: "POST", URL: a.Origin + o.pack.SubmitPath,
 		AuthHeader: &x.SubmitAuth, ContentType: ptrTo("application/json"), Body: body, MaxBytes: maxAnswerBytes})
+	if answered, unsent := downAtSend(err); unsent {
+		return answered
+	}
 	if errors.Is(err, ErrNoKey) {
 		// The key went between the recheck and the send, and nothing was
 		// sent: the refusal at send of the key entry (P4).
@@ -231,6 +234,9 @@ func (o *operation) fetchMissing() (findings []rbrecord.Code, answered Answer, o
 			continue
 		}
 		resp, err := o.send(Request{Op: "fetch", Method: "GET", URL: address, MaxBytes: o.pack.MaxOutputBytes})
+		if answered, unsent := downAtSend(err); unsent {
+			return nil, answered, false
+		}
 		code, stored := JudgeFetch(resp, err, a.SlotTypes[slot], o.pack.MaxOutputBytes)
 		if stored == nil {
 			findings = append(findings, code)
@@ -379,7 +385,13 @@ func (o *operation) commit(now string) error {
 }
 
 // send sends one request with what remains of the wall clock, and sends
-// nothing once it has run out.
+// nothing once it has run out. It sends nothing either once the broker is
+// down (errDown): another operation's halt, or a crash, may have come while
+// this one ran, since begin checks the down state only at its start. The
+// check reads the down state under the lock that halt and Crash take to set
+// it, as the last step before the Transport is given the request, so a halt
+// recorded before it stops the send, and one recorded after it comes after
+// the send began.
 func (o *operation) send(r Request) (Response, error) {
 	now, err := ParseTime(o.b.now())
 	if err != nil || !now.Before(o.deadline) {
@@ -389,8 +401,25 @@ func (o *operation) send(r Request) (Response, error) {
 	if r.AuthHeader == nil {
 		r.KeyLabel = ""
 	}
+	if o.b.Down() {
+		return Response{}, errDown
+	}
 	o.sent = true
 	return o.b.deps.Transport.Send(r)
+}
+
+// errDown is a request the operation did not give the Transport because the
+// broker went down after the operation began.
+var errDown = errors.New("rbstate: the broker went down while the operation ran; the request was not sent")
+
+// downAtSend answers BROKER_DOWN for a request send did not give the
+// Transport because the broker went down (errDown). The operation then
+// writes nothing: only a startup decides what the domains hold.
+func downAtSend(err error) (Answer, bool) {
+	if !errors.Is(err, errDown) {
+		return Answer{}, false
+	}
+	return failed(err), true
 }
 
 // read records the usage readings of an answer in phase against the

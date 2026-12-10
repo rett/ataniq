@@ -165,6 +165,9 @@ func (o *operation) poll(job string, observed int64) Answer {
 	for {
 		resp, err := o.send(Request{Op: "poll", Method: "GET", URL: address, AuthHeader: &x.PollAuth,
 			MaxBytes: maxAnswerBytes})
+		if answered, unsent := downAtSend(err); unsent {
+			return answered
+		}
 		if a.Rev != observed {
 			return o.lostRace()
 		}

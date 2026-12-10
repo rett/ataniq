@@ -1,7 +1,9 @@
 package rbstate
 
 import (
+	"bytes"
 	"errors"
+	"sync"
 	"testing"
 
 	"ataniq/internal/renderbroker/rbrecord"
@@ -143,4 +145,48 @@ func TestExecuteAfterTheWallClockWasTaken(t *testing.T) {
 			t.Fatal("the refused admission still holds its wall clock")
 		}
 	})
+}
+
+// clockFunc is a Clock that answers what its function does.
+type clockFunc func() string
+
+func (c clockFunc) Now() string { return c() }
+
+// Finding 1 of the second-model review: begin checks the down state once, at
+// the start of an operation, so an execution past that check reached the
+// Transport after another operation had halted the broker. Send checks it
+// again as the last step before the Transport: an execution paused at its
+// first clock reading while a halt comes sends nothing, writes nothing and
+// answers BROKER_DOWN.
+func TestNoSendAfterConcurrentHalt(t *testing.T) {
+	e := newAdmitEnv(t, nil)
+	e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+	e.tick("2026-12-09T10:01:00Z")
+	entered, proceed := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	e.b.deps.Clock = clockFunc(func() string {
+		first.Do(func() {
+			close(entered)
+			<-proceed
+		})
+		return e.m.now
+	})
+	e.m.transport.script(submitted("job-1"))
+	before := e.domains()
+	done := make(chan Answer, 1)
+	go func() { done <- e.execute("att-1") }()
+	<-entered
+	e.b.halt(errLoad)
+	close(proceed)
+	a := <-done
+	if code(a) != rbrecord.BrokerDown || !errors.Is(a.Err, errDown) || !e.b.Down() {
+		t.Fatalf("the execution answered %s %q (%v) with the broker down %v, want BROKER_DOWN, nothing sent",
+			a.Kind, code(a), a.Err, e.b.Down())
+	}
+	if len(e.m.transport.sent) != 0 {
+		t.Fatalf("%d requests reached the Transport after the halt", len(e.m.transport.sent))
+	}
+	if !bytes.Equal(before, e.domains()) {
+		t.Fatal("the execution wrote after the halt")
+	}
 }
