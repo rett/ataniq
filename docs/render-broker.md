@@ -242,6 +242,7 @@ ASCII bytes). Root sends one with `ataniq-render key enter LABEL`
 ([below](#operator-commands)). The install kit never writes or asks for a key.
 
 The server answers the request itself and never hands it to the broker core.
+A halted broker answers `BROKER_DOWN` before writing the credential store.
 It answers `ok` once the credential store has kept the key (a file named by the
 label, mode 0600, in the `credentials` folder of the broker's state folder),
 `KEY_LABEL` or `KEY_INVALID` for a bad label or key, `KEY_STORE` when the store
@@ -397,6 +398,9 @@ evidence, as an uncertain outcome (`RESTART_OUTCOME_UNKNOWN` or
 keeps its own answer and the broker keeps serving. A halt stops writes as well
 as requests. A request waiting for an envelope or the write lock also answers
 `BROKER_DOWN` after a halt, without issuing a handle or returning receipts.
+The socket rechecks the halt before writing the first byte of every reply,
+including refusals and output. A reply still waiting to start becomes
+`BROKER_DOWN`.
 An operation whose request was out when another operation halted
 the broker writes nothing of the answer (no receipt, no counter change) and
 answers `BROKER_DOWN`, and the next start books that attempt

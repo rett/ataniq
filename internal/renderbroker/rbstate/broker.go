@@ -317,6 +317,18 @@ func (b *Broker) Down() bool {
 	return b.down
 }
 
+// WhileServing runs a socket's first reply write or credential-store write
+// under the halt fence. The callback must not call back into the broker.
+func (b *Broker) WhileServing(write func()) bool {
+	b.state.Lock()
+	defer b.state.Unlock()
+	if b.down {
+		return false
+	}
+	write()
+	return true
+}
+
 // begin starts an operation: it holds off a startup until the operation
 // ends, and answers BROKER_DOWN while the broker is down.
 func (b *Broker) begin() (end func(*Answer), refused *Answer) {

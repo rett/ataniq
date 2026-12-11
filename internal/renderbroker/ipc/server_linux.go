@@ -3,6 +3,7 @@ package ipc
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"ataniq/internal/peeradmit"
 	"ataniq/internal/peercred"
 	"ataniq/internal/renderbroker/rbjson"
+	"ataniq/internal/renderbroker/rbrecord"
 	"ataniq/internal/renderbroker/rbstate"
 )
 
@@ -40,7 +42,23 @@ type Broker interface {
 	Operator(change []byte) rbstate.Answer
 }
 
-var _ Broker = (*rbstate.Broker)(nil)
+// A stateful broker orders IPC writes against its halt transition.
+type servingFence interface {
+	WhileServing(func()) bool
+}
+
+var _ interface {
+	Broker
+	servingFence
+} = (*rbstate.Broker)(nil)
+
+func (s *Server) whileServing(write func()) bool {
+	if b, ok := s.cfg.Broker.(servingFence); ok {
+		return b.WhileServing(write)
+	}
+	write()
+	return true
+}
 
 // KeyStore keeps the provider key an enter_key request carries: the
 // credential store's Enter (credstore.Store; this package cannot name it,
@@ -421,10 +439,7 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, socket Socket) {
 		s.refuse(c, socket, RefusedReplyTooLarge)
 		return
 	}
-	c.SetWriteDeadline(time.Now().Add(s.limit.Write))
-	if err := WriteFrame(c, reply, s.limit.MaxReply); err != nil {
-		s.logf("ipc %s: %s: the reply could not be written", socket, req.Kind)
-	}
+	s.writeReply(c, socket, reply)
 }
 
 // enterKey answers an enter_key request (DecodeRequest serves it on the
@@ -447,7 +462,12 @@ func (s *Server) enterKey(c net.Conn, socket Socket, req Request) {
 		s.refuse(c, socket, RefusedKeyInvalid)
 		return
 	}
-	if err := s.cfg.Keys.Enter(req.Label, key); err != nil {
+	var err error
+	if !s.whileServing(func() { err = s.cfg.Keys.Enter(req.Label, key) }) {
+		s.writeReply(c, socket, downAnswer())
+		return
+	}
+	if err != nil {
 		why := err.Error()
 		if strings.Contains(why, string(key)) {
 			why = "(the store's error is withheld: it holds the key)"
@@ -462,10 +482,7 @@ func (s *Server) enterKey(c net.Conn, socket Socket, req Request) {
 		s.logf("ipc %s: %s: the answer could not be encoded", socket, req.Kind)
 		return
 	}
-	c.SetWriteDeadline(time.Now().Add(s.limit.Write))
-	if err := WriteFrame(c, reply, s.limit.MaxReply); err != nil {
-		s.logf("ipc %s: %s: the reply could not be written", socket, req.Kind)
-	}
+	s.writeReply(c, socket, reply)
 }
 
 // framed is body as one frame, for the greeting, which is written as one
@@ -478,8 +495,34 @@ func framed(body []byte) []byte {
 
 func (s *Server) refuse(c net.Conn, socket Socket, code string) {
 	s.logf("ipc %s: refused a request: %s", socket, code)
+	s.writeReply(c, socket, refusalBody(code))
+}
+
+func downAnswer() []byte {
+	body, err := EncodeAnswer(rbstate.Refuse(rbrecord.BrokerDown))
+	if err != nil {
+		panic(err)
+	}
+	return body
+}
+
+func (s *Server) writeReply(c net.Conn, socket Socket, body []byte) {
+	var header [headerLen]byte
+	binary.BigEndian.PutUint32(header[:], uint32(len(body)))
 	c.SetWriteDeadline(time.Now().Add(s.limit.Write))
-	_ = WriteFrame(c, refusalBody(code), s.limit.MaxReply)
+	var err error
+	// Commit only the length prefix under the fence. A large output can
+	// finish writing without holding up another operation's halt.
+	if s.whileServing(func() { _, err = c.Write(header[:]) }) {
+		if err == nil {
+			_, err = c.Write(body)
+		}
+	} else {
+		err = WriteFrame(c, downAnswer(), s.limit.MaxReply)
+	}
+	if err != nil {
+		s.logf("ipc %s: the reply could not be written", socket)
+	}
 }
 
 // bound reports whether a gate peer that admitted the connection carries the
