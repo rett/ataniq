@@ -1,16 +1,20 @@
 package witnessd
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"ataniq/internal/renderbroker/rbjson"
+	"ataniq/internal/renderbroker/rbstate"
 )
 
 // Format is the format every frame on the witness socket names.
-const Format = "render-witness/1"
+const Format = "render-witness/2"
 
 // The request kinds.
 const (
@@ -30,6 +34,8 @@ const (
 
 // The refusal codes, each the error of the same meaning.
 const (
+	CodeVersion   = "VERSION"
+	CodeBrokerKey = "BROKER_KEY"
 	CodeMalformed = "MALFORMED"
 	CodeConflict  = "CONFLICT"
 	CodeHistory   = "HISTORY"
@@ -43,7 +49,7 @@ var codeErrors = []struct {
 	code string
 	err  error
 }{
-	{CodeMalformed, ErrMalformed}, {CodeConflict, ErrConflict}, {CodeHistory, ErrHistory},
+	{CodeVersion, ErrVersion}, {CodeBrokerKey, ErrBrokerKey}, {CodeMalformed, ErrMalformed}, {CodeConflict, ErrConflict}, {CodeHistory, ErrHistory},
 	{CodeEmpty, ErrEmpty}, {CodeExists, ErrExists}, {CodeNotCommit, ErrNotCommit},
 }
 
@@ -68,17 +74,21 @@ func errorOf(code string) error {
 	return ErrDown
 }
 
+// ErrVersion identifies a peer speaking another render witness protocol.
+var ErrVersion = errors.New("witnessd: incompatible render witness version")
+
 // ErrDown says that the witness answered that it serves nothing.
 var ErrDown = errors.New("witnessd: the witness serves nothing")
 
 // MaxDocumentBytes bounds a witness document on the socket.
 const MaxDocumentBytes = 32 << 20
 
-// maxFrame bounds a frame: a document in base64 and the members around it.
-const maxFrame = MaxDocumentBytes/3*4 + 4096
+// Bound the base64 document and the receipt evidence in one prepare.
+const maxFrame = MaxDocumentBytes/3*4 + MaxDocumentBytes + 4096
 
 // request is one request on the socket.
 type request struct {
+	rbstate.Evidence
 	Kind    string
 	After   int64  // genesis, prepare, commit, generation
 	At      int64  // read
@@ -87,8 +97,8 @@ type request struct {
 
 var requestMembers = map[string][]string{
 	KindRead:       {"at", "format", "kind"},
-	KindGenesis:    {"after", "format", "kind", "witness"},
-	KindPrepare:    {"after", "format", "kind", "witness"},
+	KindGenesis:    {"broker_key", "after", "format", "kind", "witness"},
+	KindPrepare:    {"receipts", "owner_records", "after", "format", "kind", "witness"},
 	KindCommit:     {"after", "format", "kind", "witness"},
 	KindGeneration: {"after", "format", "kind"},
 }
@@ -109,6 +119,21 @@ func encodeRequest(r request) ([]byte, error) {
 	obj := map[string]any{"format": Format, "kind": r.Kind}
 	for _, name := range want {
 		switch name {
+		case "broker_key":
+			obj[name] = r.BrokerKey
+		case "receipts":
+			obj[name] = map[string][]json.RawMessage{}
+			if r.Receipts != nil {
+				if err := checkReceiptEncoding(r.Receipts); err != nil {
+					return nil, err
+				}
+				obj[name] = r.Receipts
+			}
+		case "owner_records":
+			obj[name] = map[string]json.RawMessage{}
+			if r.OwnerRecords != nil {
+				obj[name] = r.OwnerRecords
+			}
 		case "after":
 			obj[name] = r.After
 		case "at":
@@ -123,6 +148,18 @@ func encodeRequest(r request) ([]byte, error) {
 	return canonical(obj)
 }
 
+func checkReceiptEncoding(byEnvelope map[string][]json.RawMessage) error {
+	for _, receipts := range byEnvelope {
+		for _, receipt := range receipts {
+			c, err := rbjson.Canonicalize(receipt)
+			if err != nil || !bytes.Equal(c, receipt) {
+				return history("noncanonical receipt")
+			}
+		}
+	}
+	return nil
+}
+
 // parseFrame parses a frame body strictly: exactly its canonical encoding,
 // naming the format.
 func parseFrame(body []byte) (map[string]any, error) {
@@ -131,11 +168,22 @@ func parseFrame(body []byte) (map[string]any, error) {
 		return nil, fmt.Errorf("%w: %v", ErrMalformed, err)
 	}
 	again, err := rbjson.Canonicalize(body)
-	if err != nil || string(again) != string(body) {
+	if err != nil || !bytes.Equal(again, body) {
+		if obj["format"] == Format && obj["kind"] == KindPrepare {
+			var ev rbstate.Evidence
+			if json.Unmarshal(body, &ev) == nil {
+				if err := checkReceiptEncoding(ev.Receipts); err != nil {
+					return nil, err
+				}
+			}
+		}
 		return nil, fmt.Errorf("%w: not canonical", ErrMalformed)
 	}
 	if f, _ := obj["format"].(string); f != Format {
-		return nil, fmt.Errorf("%w: the format is not %s", ErrMalformed, Format)
+		if strings.HasPrefix(f, "render-witness/") {
+			return nil, fmt.Errorf("%w: received %s, require %s", ErrVersion, f, Format)
+		}
+		return nil, fmt.Errorf("%w: unknown format", ErrMalformed)
 	}
 	return obj, nil
 }
@@ -182,10 +230,26 @@ func decodeRequest(body []byte) (request, error) {
 	if !ok {
 		return request{}, fmt.Errorf("%w: unknown kind", ErrMalformed)
 	}
+	if kind == KindPrepare {
+		// Missing proof fields are a history refusal on an otherwise valid
+		// prepare. Validate its header and document through the usual path.
+		for _, name := range []string{"receipts", "owner_records"} {
+			if _, ok := obj[name]; !ok {
+				obj[name] = nil
+			}
+		}
+	}
 	if err := exactly(obj, want); err != nil {
 		return request{}, err
 	}
 	r := request{Kind: kind}
+	if kind == KindGenesis {
+		key, err := document(obj, "broker_key")
+		if err != nil || len(key) != ed25519.PublicKeySize {
+			return request{}, ErrBrokerKey
+		}
+		r.BrokerKey = key
+	}
 	for _, name := range want {
 		switch name {
 		case "after":
@@ -197,6 +261,11 @@ func decodeRequest(body []byte) (request, error) {
 		}
 		if err != nil {
 			return request{}, err
+		}
+	}
+	if kind == KindPrepare {
+		if err := json.Unmarshal(body, &r.Evidence); err != nil || r.Receipts == nil || r.OwnerRecords == nil {
+			return request{}, history("missing or invalid receipt evidence")
 		}
 	}
 	return r, nil
@@ -296,4 +365,4 @@ func decodeReply(body []byte) (State, error) {
 type RefusedError struct{ Code string }
 
 func (e *RefusedError) Error() string     { return "witnessd: the witness refused: " + e.Code }
-func (e *RefusedError) Is(err error) bool { return errorOf(e.Code) == err }
+func (e *RefusedError) Is(err error) bool { return errors.Is(errorOf(e.Code), err) }

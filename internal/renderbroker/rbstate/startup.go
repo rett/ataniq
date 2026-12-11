@@ -76,6 +76,8 @@ type startupResult struct {
 	// recovered lists the envelopes whose witness entry holds the prepared
 	// summary of their recovery.
 	recovered []string
+	// evidence proves the newly prepared recovery summaries.
+	evidence Evidence
 }
 
 // startupChecks runs the per-envelope checks of section 7.4 and the recovery
@@ -119,6 +121,10 @@ func (x *startup) envelope(id string) error {
 		x.quarantine(id, code)
 		return nil
 	}
+	var prior *Summary
+	if we != nil {
+		prior = we.Current
+	}
 	l, code := x.check(id, e, we)
 	if code != "" {
 		x.quarantine(id, code)
@@ -130,7 +136,7 @@ func (x *startup) envelope(id string) error {
 		x.quarantine(id, StoreInconsistent)
 		return nil
 	}
-	return x.recoverAttempts(id, e, owed)
+	return x.recoverAttempts(id, e, owed, prior)
 }
 
 // held is the quarantine the witness keeps in force before any check: its

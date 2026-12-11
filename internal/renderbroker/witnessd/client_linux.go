@@ -1,7 +1,7 @@
 package witnessd
 
 import (
-	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -87,14 +87,8 @@ func (c *Client) exchange(r request) (State, error) {
 	defer conn.Close()
 	deadline := time.Now().Add(c.cfg.Timeout)
 	conn.SetDeadline(deadline)
-	var want bytes.Buffer
-	_ = ipc.WriteFrame(&want, helloBody(), maxFrame)
-	got, sender, err := peercred.ReadCredentialed(conn, want.Len())
-	if err != nil {
-		return State{}, fmt.Errorf("witnessd: read the witness's hello: %w", err)
-	}
-	if !bytes.Equal(got, want.Bytes()) || sender.UID != c.cfg.WitnessUID {
-		return State{}, fmt.Errorf("%w: the hello came from user %d", ErrNotWitness, sender.UID)
+	if err := c.readHello(conn); err != nil {
+		return State{}, err
 	}
 	if err := ipc.WriteFrame(conn, body, maxFrame); err != nil {
 		return State{}, fmt.Errorf("witnessd: send the request: %w", err)
@@ -106,6 +100,41 @@ func (c *Client) exchange(r request) (State, error) {
 		return State{}, fmt.Errorf("witnessd: read the answer: %w", err)
 	}
 	return decodeReply(reply)
+}
+
+// readHello authenticates both parts of the greeting before trusting the
+// version. A different version may have a different length.
+func (c *Client) readHello(conn net.Conn) error {
+	header, sender, err := peercred.ReadCredentialed(conn, 4)
+	if err != nil {
+		return fmt.Errorf("witnessd: read the witness's hello: %w", err)
+	}
+	if sender.UID != c.cfg.WitnessUID {
+		return fmt.Errorf("%w: the hello came from user %d", ErrNotWitness, sender.UID)
+	}
+	n := binary.BigEndian.Uint32(header)
+	if n == 0 || n > 1024 {
+		return ErrMalformed
+	}
+	body, peer, err := peercred.ReadCredentialed(conn, int(n))
+	if err != nil {
+		return err
+	}
+	if peer != sender {
+		return ErrNotWitness
+	}
+	return checkHello(body)
+}
+
+func checkHello(body []byte) error {
+	obj, err := parseFrame(body)
+	if err != nil {
+		return err
+	}
+	if len(obj) != 2 || obj["kind"] != kindHello {
+		return ErrMalformed
+	}
+	return nil
 }
 
 // read reads the witness and holds it to the anchor: the journal must
@@ -162,8 +191,8 @@ func (c *Client) LoadWitness() ([]byte, error) {
 // SaveWitness sends wire to the witness as the change it is from the
 // document last read: genesis, generation, commit or prepare. The witness's
 // answer must name wire's digest at the next sequence; the anchor then
-// moves to it. W2 will send the evidence with the prepare.
-func (c *Client) SaveWitness(wire []byte, _ rbstate.Evidence) error {
+// moves to it.
+func (c *Client) SaveWitness(wire []byte, ev rbstate.Evidence) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.known {
@@ -177,7 +206,10 @@ func (c *Client) SaveWitness(wire []byte, _ rbstate.Evidence) error {
 		return err
 	}
 	kind := classify(c.wire, c.parsed, wire, next)
-	r := request{Kind: kind, After: c.seq}
+	r := request{Kind: kind, After: c.seq, Evidence: ev}
+	if kind != KindPrepare && (len(ev.Receipts) != 0 || len(ev.OwnerRecords) != 0) {
+		return history("receipt evidence outside prepare")
+	}
 	if kind != KindGeneration {
 		r.Witness = wire
 	}

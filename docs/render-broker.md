@@ -182,6 +182,20 @@ as a provider call, before the entry is committed. The witness has no network
 and one peer, the broker, and it refuses any change that would rewrite
 history (the rules are listed in `internal/renderbroker/witnessd/doc.go`).
 
+The broker and witness speak `render-witness/2`. At genesis the witness
+records the broker instance's Ed25519 public key in its journal. A version
+mismatch gives `ErrVersion`. An older dev witness journal without a genesis
+key gives `ErrBrokerKey` and requires a fresh dev store and witness.
+
+When a prepare advances a receipt head, the broker sends the receipts added
+since the last committed head and the owner records they cite. The witness
+checks each envelope binding, sequence, digest link and broker signature.
+It walks the stops from the witnessed base, reading any lift from the
+reconciliation record whose digest the receipt names. The resulting head,
+cumulative counters and stops must match the proposed summary. The same
+checks apply when a pending release first proposes its final summary.
+A failed proof leaves both the journal and witness document unchanged.
+
 **The phase 1 limit.** The witness protects against the loss or restore of one
 domain, not of both together:
 
@@ -688,12 +702,11 @@ reason to rely on it for more than the scratch machine.
   digest in its envelope to build the recovery receipt. Removing that pack
   or changing its digest makes the next start fail for every envelope. Put
   the original pack back in the packs folder and start the broker again.
-- **The witness takes the counters as the broker states them.** It refuses a
-  change that rewrites history (counters that go down, a receipt head that goes
-  back, a dropped stop), but it sees summaries, not receipts: a rising head is
-  not shown to extend the witnessed chain. The broker can therefore run one
-  head ahead of what the witness checked. This is accepted until witness phase
-  2.
+- **A broker holding its key can sign a false receipt.** The witness verifies
+  that the signed receipts extend the witnessed chain and state the proposed
+  counters and stops. It checks the digest of each cited owner record.
+  The truth of a receipt and the owner's authorship of a record remain
+  outside those checks.
 - **The witness applies none of the broker's policy checks.** Whether an
   admission fits an envelope's budget, limits, packs and time is judged by the
   broker alone. The witness only holds the history those checks leave.

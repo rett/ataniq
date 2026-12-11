@@ -2,6 +2,7 @@ package witnessd
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -18,6 +19,7 @@ import (
 	"ataniq/internal/renderbroker/ipc"
 	"ataniq/internal/renderbroker/rbjson"
 	"ataniq/internal/renderbroker/rbrecord"
+	"ataniq/internal/renderbroker/rbsig"
 	"ataniq/internal/renderbroker/rbstate"
 )
 
@@ -42,6 +44,66 @@ func openWitness(t *testing.T, dir string) *Witness {
 }
 
 func hash(s string) string { return rbjson.ByteDigest([]byte(s)) }
+
+type receiptSigner struct{ key ed25519.PrivateKey }
+
+var fixtureKey = receiptSigner{ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))}
+
+func (s receiptSigner) public() ed25519.PublicKey                { return s.key.Public().(ed25519.PublicKey) }
+func (s receiptSigner) KeyID() string                            { id, _ := rbsig.KeyID(s.public()); return id }
+func (s receiptSigner) Sign(b []byte) (rbsig.EdSignature, error) { return rbsig.SignEd25519(s.key, b) }
+
+// receiptFor builds a non-stopping receipt. A release keeps existing stops.
+func receiptFor(t *testing.T, id string, previous *rbstate.Head, s *rbstate.Summary) (rbrecord.Receipt, json.RawMessage) {
+	t.Helper()
+	envelope := rbrecord.EnvelopeRef{ID: rbrecord.Identifier(id), SHA256: rbrecord.Digest(s.Digest)}
+	const now = "2026-12-09T10:00:00Z"
+	record := rbrecord.Release{Format: "render-release/1", Envelope: envelope, IssuedAt: now,
+		Evidence: rbrecord.Evidence{Kind: "owner-review", Reference: "test", SHA256: rbrecord.Digest(hash("review"))}}
+	if previous != nil {
+		record.Head = &rbrecord.Head{Sequence: rbrecord.Positive(previous.Sequence), SHA256: rbrecord.Digest(previous.SHA256)}
+	}
+	owner, err := rbrecord.Encode(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, _ := rbjson.RecordDigest(owner)
+	r := rbrecord.Receipt{Kind: "release", Code: ptr(rbrecord.OwnerReleased), OwnerRecordSHA256: ptr(rbrecord.Digest(name)),
+		Envelope: envelope, Sequence: rbrecord.Positive(s.Head.Sequence),
+		Cumulative: s.Counters, EnvelopeState: "open", Time: now, OutputSlots: []rbrecord.Identifier{},
+		Outputs: []rbrecord.PublishedOutput{}, Usage: rbrecord.Usage{Source: "none", Readings: []rbrecord.Reading{}}}
+	if previous != nil {
+		r.PreviousSHA256 = ptr(rbrecord.Digest(previous.SHA256))
+	}
+	if len(s.Stops) > 0 {
+		r.EnvelopeState = "stopped"
+	}
+	return r, owner
+}
+
+// signEvidence fills in the summary's head digest from the signed receipt.
+func signEvidence(t *testing.T, id string, s *rbstate.Summary, r rbrecord.Receipt, key receiptSigner, owner json.RawMessage) rbstate.Evidence {
+	t.Helper()
+	raw, err := rbrecord.NewReceipt(key, "0.0.0", r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Head.SHA256, err = rbjson.RecordDigest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rbstate.Evidence{Receipts: map[string][]json.RawMessage{id: {raw}}, OwnerRecords: map[string]json.RawMessage{string(*r.OwnerRecordSHA256): owner}}
+}
+
+func summaryEvidence(t *testing.T, id string, previous *rbstate.Head, s *rbstate.Summary) rbstate.Evidence {
+	t.Helper()
+	r, owner := receiptFor(t, id, previous, s)
+	return signEvidence(t, id, s, r, fixtureKey, owner)
+}
+
+func marked(s *rbstate.Summary) *rbstate.Summary {
+	return changed(s, func(next *rbstate.Summary) { next.Committed = true })
+}
 
 // summary is a summary whose head is at seq (none for seq 0).
 func summary(seq int64, committed bool) *rbstate.Summary {
@@ -100,7 +162,7 @@ func seeded(t *testing.T, d docOf) (string, *Witness) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.Genesis(0, genesis().wire(t)); err != nil {
+	if _, err := w.Genesis(0, genesis().wire(t), fixtureKey.public()); err != nil {
 		t.Fatal(err)
 	}
 	w.Close()

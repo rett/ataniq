@@ -301,10 +301,36 @@ func verifyChain(signer Signer, id, digest string, receipts []json.RawMessage) (
 	if signer == nil {
 		return ledger{}, errors.New("no broker key")
 	}
+	return extendLedger(id, digest, nil, receipts, brokerSignature(signer))
+}
+
+type receiptCheck func(json.RawMessage, *rbrecord.Receipt) error
+
+func brokerSignature(signer Signer) receiptCheck {
+	return func(raw json.RawMessage, r *rbrecord.Receipt) error {
+		if signer == nil || r.Signature.KeyID != signer.KeyID() {
+			return errors.New("signed by another key")
+		}
+		again, err := rbrecord.NewReceipt(signer, r.BrokerVersion, *r)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(again, raw) {
+			return errors.New("does not carry this broker's signature")
+		}
+		return nil
+	}
+}
+
+func extendLedger(id, digest string, base *Head, receipts []json.RawMessage, check receiptCheck) (ledger, error) {
 	l := ledger{receipts: make([]*rbrecord.Receipt, 0, len(receipts)), digests: make([]string, 0, len(receipts))}
-	previous := ""
-	for i, raw := range receipts {
-		sequence := int64(i) + 1
+	var previous string
+	var sequence int64
+	if base != nil {
+		previous, sequence = base.SHA256, base.Sequence
+	}
+	for _, raw := range receipts {
+		sequence++
 		c, err := rbjson.Canonicalize(raw)
 		if err != nil || !bytes.Equal(c, raw) {
 			return ledger{}, fmt.Errorf("receipt %d is not canonical", sequence)
@@ -318,17 +344,11 @@ func verifyChain(signer Signer, id, digest string, receipts []json.RawMessage) (
 			return ledger{}, fmt.Errorf("receipt %d names sequence %d", sequence, r.Sequence)
 		case string(r.Envelope.ID) != id || string(r.Envelope.SHA256) != digest:
 			return ledger{}, fmt.Errorf("receipt %d is bound to another envelope", sequence)
-		case (i == 0) != (r.PreviousSHA256 == nil) || (i > 0 && string(*r.PreviousSHA256) != previous):
+		case (sequence == 1) != (r.PreviousSHA256 == nil) || (r.PreviousSHA256 != nil && string(*r.PreviousSHA256) != previous):
 			return ledger{}, fmt.Errorf("receipt %d does not link to the receipt before it", sequence)
-		case r.Signature.KeyID != signer.KeyID():
-			return ledger{}, fmt.Errorf("receipt %d is signed by another key", sequence)
 		}
-		again, err := rbrecord.NewReceipt(signer, r.BrokerVersion, *r)
-		if err != nil {
+		if err := check(raw, r); err != nil {
 			return ledger{}, fmt.Errorf("receipt %d: %w", sequence, err)
-		}
-		if !bytes.Equal(again, raw) {
-			return ledger{}, fmt.Errorf("receipt %d does not carry this broker's signature", sequence)
 		}
 		if previous, err = rbjson.RecordDigest(raw); err != nil {
 			return ledger{}, fmt.Errorf("receipt %d: %w", sequence, err)
@@ -342,11 +362,29 @@ func verifyChain(signer Signer, id, digest string, receipts []json.RawMessage) (
 // chainStops verifies the signed chain and walks its stop transitions. The
 // broker signature binds the digest of each reconciliation used by the walk.
 func (b *Broker) chainStops(id string, e *Entry) ([]Stop, error) {
-	l, err := verifyChain(b.deps.Signer, id, *e.Digest, e.Receipts)
-	if err != nil {
-		return nil, err
+	if b.deps.Signer == nil {
+		return nil, errors.New("no broker key")
 	}
-	return rebuildStops(l, e.reconciliationLift)
+	_, _, stops, err := ExtendChain(id, *e.Digest, nil, []Stop{}, e, brokerSignature(b.deps.Signer))
+	return stops, err
+}
+
+// ExtendChain verifies the receipt suffix in e from base, starting with the
+// witnessed stops. The caller checks each decoded receipt's signature. The
+// returned head, cumulative counters and unresolved stops describe the end.
+func ExtendChain(id, digest string, base *Head, stops []Stop, e *Entry, check func(json.RawMessage, *rbrecord.Receipt) error) (*Head, rbrecord.Counters, []Stop, error) {
+	l, err := extendLedger(id, digest, base, e.Receipts, check)
+	if err != nil {
+		return nil, rbrecord.Counters{}, nil, err
+	}
+	var cumulative rbrecord.Counters
+	if n := len(l.receipts); n > 0 {
+		last := l.receipts[n-1]
+		base = &Head{Sequence: int64(last.Sequence), SHA256: l.digests[n-1]}
+		cumulative = last.Cumulative
+	}
+	stops, err = walkStops(slices.Clone(stops), l, e.reconciliationLift)
+	return base, cumulative, stops, err
 }
 
 // reconciliationLift reads only the decision needed for a receipt's stop
@@ -642,7 +680,10 @@ func stopStep(stops []Stop, r *rbrecord.Receipt, lift *rbrecord.StopRef) ([]Stop
 }
 
 func rebuildStops(l ledger, lookup func(*rbrecord.Receipt) (*rbrecord.StopRef, error)) ([]Stop, error) {
-	stops := []Stop{}
+	return walkStops([]Stop{}, l, lookup)
+}
+
+func walkStops(stops []Stop, l ledger, lookup func(*rbrecord.Receipt) (*rbrecord.StopRef, error)) ([]Stop, error) {
 	for _, r := range l.receipts {
 		var lift *rbrecord.StopRef
 		var err error

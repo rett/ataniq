@@ -783,7 +783,8 @@ func TestFirstStartResumes(t *testing.T) {
 	l := layoutIn(t)
 	h := goodHost(t, l)
 	startWitness(t, l, h)
-	if _, created, err := hostkey.LoadOrCreate(l.RenderStateDir); err != nil || !created {
+	key, created, err := hostkey.LoadOrCreate(l.RenderStateDir)
+	if err != nil || !created {
 		t.Fatalf("the first start's key: created %v, %v", created, err)
 	}
 	anchor, err := witnessd.OpenAnchor(l.RenderStateDir)
@@ -800,7 +801,7 @@ func TestFirstStartResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The first document only: a store that never saved.
-	if _, err := openDomains(s, &witnessOnly{c}, h.pin, func(string, ...any) {}); !errors.Is(err, errStopped) {
+	if _, err := openDomains(s, &witnessOnly{c}, key.Public(), h.pin, func(string, ...any) {}); !errors.Is(err, errStopped) {
 		t.Fatalf("openDomains = %v", err)
 	}
 	s.Close()

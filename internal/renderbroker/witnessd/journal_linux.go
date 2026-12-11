@@ -2,6 +2,7 @@ package witnessd
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -28,12 +29,13 @@ var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // mark is one line of the journal. Its members are in canonical order.
 type mark struct {
-	Format     string  `json:"format"`
-	Generation int64   `json:"generation"`
-	Kind       string  `json:"kind"`
-	Prev       *string `json:"prev"`
-	Seq        int64   `json:"seq"`
-	Witness    *string `json:"witness"`
+	BrokerKey  ed25519.PublicKey `json:"broker_key,omitempty"`
+	Format     string            `json:"format"`
+	Generation int64             `json:"generation"`
+	Kind       string            `json:"kind"`
+	Prev       *string           `json:"prev"`
+	Seq        int64             `json:"seq"`
+	Witness    *string           `json:"witness"`
 }
 
 // witness is the digest the mark names, "" for none.
@@ -70,7 +72,8 @@ func lineHash(line []byte) string {
 type journal struct {
 	f *os.File
 	// heads holds the hash of every mark, by sequence - 1.
-	heads [][sha256.Size]byte
+	heads     [][sha256.Size]byte
+	brokerKey ed25519.PublicKey // from the most recent genesis
 	// last and prev are the last two marks; nil when absent.
 	last, prev *mark
 	size       int64
@@ -164,6 +167,10 @@ func (j *journal) check(line []byte) (*mark, error) {
 		return nil, errors.New("not a canonical mark")
 	}
 	switch {
+	case m.Kind == MarkGenesis && len(m.BrokerKey) != ed25519.PublicKeySize:
+		return nil, ErrBrokerKey
+	case m.Kind != MarkGenesis && m.BrokerKey != nil:
+		return nil, errors.New("broker key outside genesis")
 	case m.Format != journalFormat:
 		return nil, errors.New("unknown format")
 	case !markKinds[m.Kind]:
@@ -181,6 +188,9 @@ func (j *journal) check(line []byte) (*mark, error) {
 }
 
 func (j *journal) push(m *mark, line []byte) {
+	if m.Kind == MarkGenesis {
+		j.brokerKey = bytes.Clone(m.BrokerKey)
+	}
 	j.heads = append(j.heads, sha256.Sum256(line))
 	j.prev, j.last = j.last, m
 }

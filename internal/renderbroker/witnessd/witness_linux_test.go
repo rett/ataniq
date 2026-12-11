@@ -3,6 +3,7 @@ package witnessd
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,15 +24,17 @@ func TestWitnessJournalChain(t *testing.T) {
 		t.Fatalf("empty witness: %+v %v", s, err)
 	}
 	g := genesis()
-	if s, err = w.Genesis(0, g.wire(t)); err != nil || s.Seq != 1 || s.Generation != 1 {
+	if s, err = w.Genesis(0, g.wire(t), fixtureKey.public()); err != nil || s.Seq != 1 || s.Generation != 1 {
 		t.Fatalf("genesis: %+v %v", s, err)
 	}
-	prepared := g.with("renv-a", &rbstate.WitnessEntry{Current: summary(1, false)})
+	first := summary(1, false)
+	ev := summaryEvidence(t, "renv-a", nil, first)
+	prepared := g.with("renv-a", &rbstate.WitnessEntry{Current: first})
 	prepared.last = "2026-12-09T10:00:00Z"
-	if s, err = w.Prepare(1, prepared.wire(t)); err != nil || s.Seq != 2 {
+	if s, err = w.Prepare(1, prepared.wire(t), ev); err != nil || s.Seq != 2 {
 		t.Fatalf("prepare: %+v %v", s, err)
 	}
-	committed := prepared.with("renv-a", &rbstate.WitnessEntry{Current: summary(1, true)})
+	committed := prepared.with("renv-a", &rbstate.WitnessEntry{Current: marked(first)})
 	if s, err = w.Commit(2, committed.wire(t)); err != nil || s.Seq != 3 {
 		t.Fatalf("commit: %+v %v", s, err)
 	}
@@ -93,7 +96,7 @@ func TestWitnessRefusesHistory(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			dir, w := seeded(t, base)
 			journal, _ := os.ReadFile(filepath.Join(dir, JournalName))
-			_, err := w.Prepare(2, c.next.wire(t))
+			_, err := w.Prepare(2, c.next.wire(t), rbstate.Evidence{})
 			if !errors.Is(err, c.want) {
 				t.Fatalf("prepare: %v, want %v", err, c.want)
 			}
@@ -111,44 +114,51 @@ func TestWitnessRefusesHistory(t *testing.T) {
 	// Each change rbstate makes, in the order its writes make them.
 	t.Run("allowed", func(t *testing.T) {
 		_, w := seeded(t, base)
-		final := planned(summary(6, false))
+		step4, step5, step6 := summary(4, false), summary(5, false), summary(6, false)
+		proofs := map[int64]rbstate.Evidence{
+			2: summaryEvidence(t, "renv-a", summary(3, true).Head, step4),
+			4: summaryEvidence(t, "renv-a", step4.Head, step5),
+			7: summaryEvidence(t, "renv-a", step5.Head, step6),
+		}
+		proofs[10] = proofs[7]
+		final := planned(step6)
 		steps := []struct {
 			name string
 			kind string
 			next docOf
 		}{
 			{"a write prepares its summary", MarkPrepare,
-				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(4, false), Previous: summary(3, true)})},
+				base.with("renv-a", &rbstate.WitnessEntry{Current: step4, Previous: summary(3, true)})},
 			{"and commits it", MarkCommit,
-				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(4, true), Previous: summary(3, true)})},
+				base.with("renv-a", &rbstate.WitnessEntry{Current: marked(step4), Previous: summary(3, true)})},
 			{"a write crashes after its prepare", MarkPrepare,
-				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(5, false), Previous: summary(4, true)})},
+				base.with("renv-a", &rbstate.WitnessEntry{Current: step5, Previous: marked(step4)})},
 			{"a startup takes its generation", MarkGeneration, docOf{}},
 			{"and marks the prepared summary its store holds committed", MarkCommit,
-				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(5, true), Previous: summary(4, true)})},
+				base.with("renv-a", &rbstate.WitnessEntry{Current: marked(step5), Previous: marked(step4)})},
 			{"another write crashes after its prepare", MarkPrepare,
-				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(6, false), Previous: summary(5, true)})},
+				base.with("renv-a", &rbstate.WitnessEntry{Current: step6, Previous: marked(step5)})},
 			{"a startup rolls it back and quarantines a store entry the witness does not hold", MarkPrepare,
-				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(5, true)}).
+				base.with("renv-a", &rbstate.WitnessEntry{Current: marked(step5)}).
 					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")})},
 			{"a startup quarantines an envelope", MarkPrepare,
-				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(5, true), Quarantine: ptr("STORE_STALE")}).
+				base.with("renv-a", &rbstate.WitnessEntry{Current: marked(step5), Quarantine: ptr("STORE_STALE")}).
 					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")})},
 			{"a release records its pending release", MarkPrepare,
-				base.with("renv-a", &rbstate.WitnessEntry{Current: summary(5, true), Quarantine: ptr("STORE_STALE"),
+				base.with("renv-a", &rbstate.WitnessEntry{Current: marked(step5), Quarantine: ptr("STORE_STALE"),
 					PendingRelease: pendingOf(t, final)}).
 					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")})},
 			{"and its final summary, clearing the quarantine", MarkPrepare,
-				base.with("renv-a", &rbstate.WitnessEntry{Current: planned(summary(6, true)), Previous: summary(5, true)}).
+				base.with("renv-a", &rbstate.WitnessEntry{Current: planned(marked(step6)), Previous: marked(step5)}).
 					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")})},
 			{"a successor that replaces a stranded one retires both", MarkPrepare,
-				base.with("renv-a", &rbstate.WitnessEntry{Current: planned(summary(6, true)), Previous: summary(5, true)}).
+				base.with("renv-a", &rbstate.WitnessEntry{Current: planned(marked(step6)), Previous: marked(step5)}).
 					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")}).
 					with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE"), Retired: ptr("renv-u")}).
 					with("renv-s", &rbstate.WitnessEntry{Current: summary(0, true), Retired: ptr("renv-u")}).
 					with("renv-u", &rbstate.WitnessEntry{Current: summary(0, true)})},
 			{"a registration prepares a new envelope", MarkPrepare,
-				base.with("renv-a", &rbstate.WitnessEntry{Current: planned(summary(6, true)), Previous: summary(5, true)}).
+				base.with("renv-a", &rbstate.WitnessEntry{Current: planned(marked(step6)), Previous: marked(step5)}).
 					with("renv-n", &rbstate.WitnessEntry{Quarantine: ptr("STORE_UNWITNESSED")}).
 					with("renv-r", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE"), Retired: ptr("renv-u")}).
 					with("renv-s", &rbstate.WitnessEntry{Current: summary(0, true), Retired: ptr("renv-u")}).
@@ -161,7 +171,7 @@ func TestWitnessRefusesHistory(t *testing.T) {
 			step.next.gen = gen
 			switch step.kind {
 			case MarkPrepare:
-				_, err = w.Prepare(seq, step.next.wire(t))
+				_, err = w.Prepare(seq, step.next.wire(t), proofs[seq])
 			case MarkCommit:
 				_, err = w.Commit(seq, step.next.wire(t))
 			case MarkGeneration:
@@ -182,7 +192,7 @@ func TestWitnessRefusesHistory(t *testing.T) {
 func TestWitnessRefusals(t *testing.T) {
 	dir := newState(t)
 	w := openWitness(t, dir)
-	if _, err := w.Prepare(0, genesis().wire(t)); !errors.Is(err, ErrEmpty) {
+	if _, err := w.Prepare(0, genesis().wire(t), rbstate.Evidence{}); !errors.Is(err, ErrBrokerKey) {
 		t.Fatalf("prepare on empty: %v", err)
 	}
 	if _, err := w.NextGeneration(0); !errors.Is(err, ErrEmpty) {
@@ -190,30 +200,32 @@ func TestWitnessRefusals(t *testing.T) {
 	}
 	for _, d := range []docOf{{gen: 2}, {gen: 1, last: "2026-12-09T10:00:00Z"}, {gen: 1, audit: 1},
 		genesis().with("renv-a", &rbstate.WitnessEntry{Current: summary(1, true)})} {
-		if _, err := w.Genesis(0, d.wire(t)); !errors.Is(err, ErrHistory) {
+		if _, err := w.Genesis(0, d.wire(t), fixtureKey.public()); !errors.Is(err, ErrHistory) {
 			t.Fatalf("genesis %+v: %v", d, err)
 		}
 	}
-	if _, err := w.Genesis(0, []byte(`{"generation":1}`)); !errors.Is(err, ErrMalformed) {
+	if _, err := w.Genesis(0, []byte(`{"generation":1}`), fixtureKey.public()); !errors.Is(err, ErrMalformed) {
 		t.Fatalf("not a document: %v", err)
 	}
-	if _, err := w.Genesis(0, genesis().wire(t)); err != nil {
+	if _, err := w.Genesis(0, genesis().wire(t), fixtureKey.public()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.Genesis(1, genesis().wire(t)); !errors.Is(err, ErrExists) {
+	if _, err := w.Genesis(1, genesis().wire(t), fixtureKey.public()); !errors.Is(err, ErrExists) {
 		t.Fatalf("second genesis: %v", err)
 	}
-	prepared := genesis().with("renv-a", &rbstate.WitnessEntry{Current: summary(1, false)})
-	if _, err := w.Prepare(0, prepared.wire(t)); !errors.Is(err, ErrConflict) {
+	first := summary(1, false)
+	ev := summaryEvidence(t, "renv-a", nil, first)
+	prepared := genesis().with("renv-a", &rbstate.WitnessEntry{Current: first})
+	if _, err := w.Prepare(0, prepared.wire(t), rbstate.Evidence{}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale sequence: %v", err)
 	}
-	if _, err := w.Prepare(2, prepared.wire(t)); !errors.Is(err, ErrConflict) {
+	if _, err := w.Prepare(2, prepared.wire(t), rbstate.Evidence{}); !errors.Is(err, ErrConflict) {
 		t.Fatalf("future sequence: %v", err)
 	}
-	if _, err := w.Prepare(1, prepared.wire(t)); err != nil {
+	if _, err := w.Prepare(1, prepared.wire(t), ev); err != nil {
 		t.Fatal(err)
 	}
-	more := prepared.with("renv-a", &rbstate.WitnessEntry{Current: summary(1, true)})
+	more := prepared.with("renv-a", &rbstate.WitnessEntry{Current: marked(first)})
 	more.audit = 1
 	for _, d := range []docOf{prepared, more,
 		prepared.with("renv-a", &rbstate.WitnessEntry{Current: summary(2, true)})} {
@@ -229,7 +241,9 @@ func TestWitnessRefusals(t *testing.T) {
 // abandon mark when the change's mark reached the journal, or the new one.
 func TestCrashWitnessWrite(t *testing.T) {
 	old := genesis()
-	next := old.with("renv-a", &rbstate.WitnessEntry{Current: summary(1, false)})
+	first := summary(1, false)
+	ev := summaryEvidence(t, "renv-a", nil, first)
+	next := old.with("renv-a", &rbstate.WitnessEntry{Current: first})
 	for _, c := range []struct {
 		point string
 		want  docOf
@@ -243,7 +257,7 @@ func TestCrashWitnessWrite(t *testing.T) {
 		t.Run(c.point, func(t *testing.T) {
 			dir := newState(t)
 			w := openWitness(t, dir)
-			if _, err := w.Genesis(0, old.wire(t)); err != nil {
+			if _, err := w.Genesis(0, old.wire(t), fixtureKey.public()); err != nil {
 				t.Fatal(err)
 			}
 			w.step = func(p string) error {
@@ -252,7 +266,7 @@ func TestCrashWitnessWrite(t *testing.T) {
 				}
 				return nil
 			}
-			if _, err := w.Prepare(1, next.wire(t)); !errors.Is(err, ErrBroken) {
+			if _, err := w.Prepare(1, next.wire(t), ev); !errors.Is(err, ErrBroken) {
 				t.Fatalf("prepare: %v", err)
 			}
 			if _, err := w.Read(0); !errors.Is(err, ErrBroken) {
@@ -266,7 +280,13 @@ func TestCrashWitnessWrite(t *testing.T) {
 			}
 			equalKinds(t, dir, c.kinds...)
 			// The witness serves on: the next change follows the last mark.
-			if _, err := w.Prepare(s.Seq, next.with("renv-b", &rbstate.WitnessEntry{Current: summary(1, false)}).wire(t)); err != nil {
+			second := summary(1, false)
+			more := summaryEvidence(t, "renv-b", nil, second)
+			if c.point != "answer" {
+				more.Receipts["renv-a"] = ev.Receipts["renv-a"]
+				maps.Copy(more.OwnerRecords, ev.OwnerRecords)
+			}
+			if _, err := w.Prepare(s.Seq, next.with("renv-b", &rbstate.WitnessEntry{Current: second}).wire(t), more); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -281,7 +301,7 @@ func TestCrashWitnessWrite(t *testing.T) {
 			}
 			return nil
 		}
-		if _, err := w.Genesis(0, old.wire(t)); !errors.Is(err, ErrBroken) {
+		if _, err := w.Genesis(0, old.wire(t), fixtureKey.public()); !errors.Is(err, ErrBroken) {
 			t.Fatal(err)
 		}
 		w.Close()
@@ -290,7 +310,7 @@ func TestCrashWitnessWrite(t *testing.T) {
 		if err != nil || s.Witness != nil || s.Seq != 2 {
 			t.Fatalf("reopened: %+v %v", s, err)
 		}
-		if _, err := w.Genesis(2, old.wire(t)); err != nil {
+		if _, err := w.Genesis(2, old.wire(t), fixtureKey.public()); err != nil {
 			t.Fatal(err)
 		}
 		equalKinds(t, dir, MarkGenesis, MarkAbandon, MarkGenesis)
@@ -302,7 +322,7 @@ func TestCrashWitnessWrite(t *testing.T) {
 func TestCrashTornJournalLine(t *testing.T) {
 	dir := newState(t)
 	w := openWitness(t, dir)
-	if _, err := w.Genesis(0, genesis().wire(t)); err != nil {
+	if _, err := w.Genesis(0, genesis().wire(t), fixtureKey.public()); err != nil {
 		t.Fatal(err)
 	}
 	w.Close()
@@ -328,16 +348,18 @@ func TestWitnessDamaged(t *testing.T) {
 	build := func(t *testing.T) (string, string) {
 		dir := newState(t)
 		w := openWitness(t, dir)
-		if _, err := w.Genesis(0, genesis().wire(t)); err != nil {
+		if _, err := w.Genesis(0, genesis().wire(t), fixtureKey.public()); err != nil {
 			t.Fatal(err)
 		}
 		snap := filepath.Join(t.TempDir(), "snap")
 		copyTree(t, dir, snap)
-		next := genesis().with("renv-a", &rbstate.WitnessEntry{Current: summary(1, false)})
-		if _, err := w.Prepare(1, next.wire(t)); err != nil {
+		first := summary(1, false)
+		ev := summaryEvidence(t, "renv-a", nil, first)
+		next := genesis().with("renv-a", &rbstate.WitnessEntry{Current: first})
+		if _, err := w.Prepare(1, next.wire(t), ev); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := w.Commit(2, next.with("renv-a", &rbstate.WitnessEntry{Current: summary(1, true)}).wire(t)); err != nil {
+		if _, err := w.Commit(2, next.with("renv-a", &rbstate.WitnessEntry{Current: marked(first)}).wire(t)); err != nil {
 			t.Fatal(err)
 		}
 		w.Close()
@@ -390,14 +412,16 @@ func TestWitnessDamaged(t *testing.T) {
 func TestWitnessAmend(t *testing.T) {
 	dir := newState(t)
 	w := openWitness(t, dir)
-	g := genesis().with("renv-a", &rbstate.WitnessEntry{Current: summary(1, false)})
-	if _, err := w.Genesis(0, genesis().wire(t)); err != nil {
+	first := summary(1, false)
+	ev := summaryEvidence(t, "renv-a", nil, first)
+	g := genesis().with("renv-a", &rbstate.WitnessEntry{Current: first})
+	if _, err := w.Genesis(0, genesis().wire(t), fixtureKey.public()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.Prepare(1, g.wire(t)); err != nil {
+	if _, err := w.Prepare(1, g.wire(t), ev); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.Commit(2, g.with("renv-a", &rbstate.WitnessEntry{Current: summary(1, true)}).wire(t)); err != nil {
+	if _, err := w.Commit(2, g.with("renv-a", &rbstate.WitnessEntry{Current: marked(first)}).wire(t)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.NextGeneration(3); err != nil {

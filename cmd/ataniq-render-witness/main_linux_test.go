@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"net"
 	"os"
@@ -120,9 +121,13 @@ func TestWitnessCommandServes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var saveErr error
 	for range 100 {
-		if saveErr = c.SaveWitness(wire, rbstate.Evidence{}); saveErr == nil {
+		if saveErr = c.SaveWitness(wire, rbstate.Evidence{BrokerKey: pub}); saveErr == nil {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)

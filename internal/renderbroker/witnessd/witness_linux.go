@@ -1,6 +1,7 @@
 package witnessd
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"os"
@@ -30,8 +31,10 @@ var (
 	ErrConflict = errors.New("witnessd: the witness changed since it was read")
 	// ErrEmpty says that the witness holds no document yet; ErrExists
 	// refuses a first document where one is held.
-	ErrEmpty  = errors.New("witnessd: the witness holds no document")
-	ErrExists = errors.New("witnessd: the witness already holds a document")
+	// ErrBrokerKey refuses a witness without a genesis public key.
+	ErrBrokerKey = fmt.Errorf("%w: no valid broker key at genesis", ErrHistory)
+	ErrEmpty     = errors.New("witnessd: the witness holds no document")
+	ErrExists    = errors.New("witnessd: the witness already holds a document")
 	// ErrNotCommit refuses a commit that changes more than committed marks of
 	// prepared summaries.
 	ErrNotCommit = errors.New("witnessd: not a commit of prepared summaries")
@@ -123,6 +126,9 @@ func Open(path string) (_ *Witness, err error) {
 	}
 	var parsed *rbstate.WitnessDoc
 	if wire != nil {
+		if j.last != nil && len(j.brokerKey) != ed25519.PublicKeySize {
+			return nil, ErrBrokerKey
+		}
 		if parsed, err = parse(wire); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrDamaged, err)
 		}
@@ -213,7 +219,7 @@ func (w *Witness) begin(after int64) error {
 }
 
 // Genesis records the first document of an empty witness: a new broker's.
-func (w *Witness) Genesis(after int64, wire []byte) (State, error) {
+func (w *Witness) Genesis(after int64, wire []byte, key ed25519.PublicKey) (State, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.begin(after); err != nil {
@@ -229,20 +235,31 @@ func (w *Witness) Genesis(after int64, wire []byte) (State, error) {
 	if err := checkGenesis(next); err != nil {
 		return State{}, err
 	}
-	return w.write(MarkGenesis, wire, next)
+	if len(key) != ed25519.PublicKeySize {
+		return State{}, ErrBrokerKey
+	}
+	m := w.journal.next(MarkGenesis, next.Generation, digest(wire))
+	m.BrokerKey = key
+	return w.write(m, wire, next)
 }
 
 // Prepare records a change of the document: the prepared summaries of a
 // write, or a change that names no envelope. It keeps the generation and
 // refuses a change that would rewrite history.
-func (w *Witness) Prepare(after int64, wire []byte) (State, error) {
+func (w *Witness) Prepare(after int64, wire []byte, ev rbstate.Evidence) (State, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	next, err := w.change(after, wire, nil)
+	if err := w.begin(after); err != nil {
+		return State{}, err
+	}
+	if w.wire == nil || len(w.journal.brokerKey) != ed25519.PublicKeySize {
+		return State{}, ErrBrokerKey
+	}
+	next, err := w.change(wire, nil, ev)
 	if err != nil {
 		return State{}, err
 	}
-	return w.write(MarkPrepare, wire, next)
+	return w.write(w.journal.next(MarkPrepare, next.Generation, digest(wire)), wire, next)
 }
 
 // Commit marks prepared summaries committed. The document must be the
@@ -254,11 +271,14 @@ func (w *Witness) Prepare(after int64, wire []byte) (State, error) {
 func (w *Witness) Commit(after int64, wire []byte) (State, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	next, err := w.change(after, wire, w.checkCommit)
+	if err := w.begin(after); err != nil {
+		return State{}, err
+	}
+	next, err := w.change(wire, w.checkCommit, rbstate.Evidence{})
 	if err != nil {
 		return State{}, err
 	}
-	return w.write(MarkCommit, wire, next)
+	return w.write(w.journal.next(MarkCommit, next.Generation, digest(wire)), wire, next)
 }
 
 // checkCommit refuses what is not a commit of prepared summaries, or a
@@ -277,10 +297,7 @@ func (w *Witness) checkCommit(next *rbstate.WitnessDoc) error {
 // change checks a prepare or a commit of wire after the mark after: the
 // request's own check (kind), when there is one, and then the rules of
 // history (checkChange).
-func (w *Witness) change(after int64, wire []byte, kind func(*rbstate.WitnessDoc) error) (*rbstate.WitnessDoc, error) {
-	if err := w.begin(after); err != nil {
-		return nil, err
-	}
+func (w *Witness) change(wire []byte, kind func(*rbstate.WitnessDoc) error, ev rbstate.Evidence) (*rbstate.WitnessDoc, error) {
 	if w.wire == nil {
 		return nil, ErrEmpty
 	}
@@ -297,7 +314,7 @@ func (w *Witness) change(after int64, wire []byte, kind func(*rbstate.WitnessDoc
 			return nil, err
 		}
 	}
-	if err := checkChange(w.parsed, next); err != nil {
+	if err := checkChange(w.parsed, next, newProof(w.journal.brokerKey, ev)); err != nil {
 		return nil, err
 	}
 	return next, nil
@@ -318,13 +335,12 @@ func (w *Witness) NextGeneration(after int64) (State, error) {
 	if err != nil {
 		return State{}, err
 	}
-	return w.write(MarkGeneration, wire, next)
+	return w.write(w.journal.next(MarkGeneration, next.Generation, digest(wire)), wire, next)
 }
 
 // write appends the mark of a change, syncs it and then commits the
 // document. A failure once the journal is touched breaks the witness.
-func (w *Witness) write(kind string, wire []byte, next *rbstate.WitnessDoc) (State, error) {
-	m := w.journal.next(kind, next.Generation, digest(wire))
+func (w *Witness) write(m mark, wire []byte, next *rbstate.WitnessDoc) (State, error) {
 	if err := w.journal.append(m, w.at); err != nil {
 		w.broken = fmt.Errorf("%w: %w", ErrBroken, err)
 		return State{}, w.broken
@@ -375,9 +391,12 @@ func Amend(path string, wire []byte) error {
 	if err != nil {
 		return err
 	}
+	if w.wire == nil {
+		return ErrBrokerKey
+	}
 	if w.parsed != nil && next.Generation < w.parsed.Generation {
 		return history("an amendment would lower the generation from %d to %d", w.parsed.Generation, next.Generation)
 	}
-	_, err = w.write(MarkAmend, wire, next)
+	_, err = w.write(w.journal.next(MarkAmend, next.Generation, digest(wire)), wire, next)
 	return err
 }

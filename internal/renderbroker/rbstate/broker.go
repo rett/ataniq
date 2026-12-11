@@ -10,6 +10,7 @@
 package rbstate
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,8 +39,10 @@ type Witness interface {
 // newly witnessed receipts in sequence order. OwnerRecords holds the canonical
 // owner records those receipts name, keyed by digest.
 type Evidence struct {
-	Receipts     map[string][]json.RawMessage
-	OwnerRecords map[string]json.RawMessage
+	// BrokerKey is the instance's public key, supplied only for genesis.
+	BrokerKey    ed25519.PublicKey            `json:"broker_key"`
+	Receipts     map[string][]json.RawMessage `json:"receipts"`
+	OwnerRecords map[string]json.RawMessage   `json:"owner_records"`
 }
 
 // Clock gives the current time as a section 2.5 time.
