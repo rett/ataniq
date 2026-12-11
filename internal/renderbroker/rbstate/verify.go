@@ -129,10 +129,14 @@ func failAt(point VerifyPoint, format string, args ...any) *VerifyFailure {
 // entry, or the planned final state of a release. signer is the broker key
 // the receipts must carry. It answers nil when every point passes.
 func FullVerify(signer Signer, id string, e *Entry, witnessed *Summary) *VerifyFailure {
-	if e == nil {
+	v := verification{signer: signer, id: id, e: e, witnessed: witnessed}
+	return v.run()
+}
+
+func (v *verification) run() *VerifyFailure {
+	if v.e == nil {
 		return failAt(PointEnvelope, "no store entry")
 	}
-	v := &verification{signer: signer, id: id, e: e, witnessed: witnessed}
 	for _, point := range []func() *VerifyFailure{v.envelope, v.chain, v.ownerRecords, v.plans, v.attempts,
 		v.outputs, v.stops, v.evidence, v.indexes, v.summary} {
 		if f := point(); f != nil {
@@ -150,9 +154,11 @@ type verification struct {
 	e         *Entry
 	witnessed *Summary
 	// owners are the stored owner records, verified (point 1).
-	owners map[string]ownerRecord
+	owners verifiedOwners
 	// ledger is the receipt chain, verified (point 2).
 	ledger ledger
+	// unresolved is derived from the signed decisions at point 7.
+	unresolved []Stop
 	// typed are the attempts, every one of which reads (point 5).
 	typed map[string]*Attempt
 }
@@ -266,7 +272,7 @@ func (l ledger) at(sequence int64) *rbrecord.Receipt {
 
 var errReceiptOutcome = errors.New("receipt outcome violates section 10")
 
-func decodeStoredReceipt(raw json.RawMessage, wasStopped bool) (*rbrecord.Receipt, error) {
+func decodeStoredReceipt(raw json.RawMessage) (*rbrecord.Receipt, error) {
 	rec, err := rbrecord.Decode(raw)
 	if err != nil {
 		return nil, err
@@ -275,14 +281,14 @@ func decodeStoredReceipt(raw json.RawMessage, wasStopped bool) (*rbrecord.Receip
 	if !ok {
 		return nil, errors.New("not a render-receipt/1")
 	}
-	if !receiptCodeAllowed(*r, wasStopped) {
+	if !receiptCodeAllowed(*r) {
 		return nil, errReceiptOutcome
 	}
 	return r, nil
 }
 
 // verifyChain is the one receipt-chain check: full verification's point 2,
-// the reads (entryChainVerifies, readable) and the import. receipts must be
+// the reads (witnessedChainState) and the import. receipts must be
 // the ledger of envelope id bound to digest: each one a well-formed
 // render-receipt/1 in canonical form, at its own sequence from 1, bound to
 // the envelope, linked to the receipt before it, holding the section 4.7
@@ -297,14 +303,13 @@ func verifyChain(signer Signer, id, digest string, receipts []json.RawMessage) (
 	}
 	l := ledger{receipts: make([]*rbrecord.Receipt, 0, len(receipts)), digests: make([]string, 0, len(receipts))}
 	previous := ""
-	wasStopped := false
 	for i, raw := range receipts {
 		sequence := int64(i) + 1
 		c, err := rbjson.Canonicalize(raw)
 		if err != nil || !bytes.Equal(c, raw) {
 			return ledger{}, fmt.Errorf("receipt %d is not canonical", sequence)
 		}
-		r, err := decodeStoredReceipt(raw, wasStopped)
+		r, err := decodeStoredReceipt(raw)
 		if err != nil {
 			return ledger{}, fmt.Errorf("receipt %d: %w", sequence, err)
 		}
@@ -328,18 +333,40 @@ func verifyChain(signer Signer, id, digest string, receipts []json.RawMessage) (
 		if previous, err = rbjson.RecordDigest(raw); err != nil {
 			return ledger{}, fmt.Errorf("receipt %d: %w", sequence, err)
 		}
-		wasStopped = r.EnvelopeState == stateStopped
 		l.receipts = append(l.receipts, r)
 		l.digests = append(l.digests, previous)
 	}
 	return l, nil
 }
 
-// chainVerifies tells whether receipts is the verified ledger of envelope id
-// bound to digest, under this broker's key (verifyChain).
-func (b *Broker) chainVerifies(id, digest string, receipts []json.RawMessage) bool {
-	_, err := verifyChain(b.deps.Signer, id, digest, receipts)
-	return err == nil
+// chainStops verifies the signed chain and walks its stop transitions. The
+// broker signature binds the digest of each reconciliation used by the walk.
+func (b *Broker) chainStops(id string, e *Entry) ([]Stop, error) {
+	l, err := verifyChain(b.deps.Signer, id, *e.Digest, e.Receipts)
+	if err != nil {
+		return nil, err
+	}
+	return rebuildStops(l, e.reconciliationLift)
+}
+
+// reconciliationLift reads only the decision needed for a receipt's stop
+// transition. Full verification separately authenticates the owner's signature.
+func (e *Entry) reconciliationLift(r *rbrecord.Receipt) (*rbrecord.StopRef, error) {
+	name := namedRecord(r)
+	raw := e.OwnerRecords[name]
+	digest, err := rbjson.RecordDigest(raw)
+	if err != nil || digest != name {
+		return nil, fmt.Errorf("receipt %d has no matching owner record", r.Sequence)
+	}
+	rec, err := rbrecord.Decode(raw)
+	if err != nil {
+		return nil, err
+	}
+	decision, ok := rec.(*rbrecord.Reconcile)
+	if !ok {
+		return nil, fmt.Errorf("receipt %d names a different kind of owner record", r.Sequence)
+	}
+	return decision.Decision.ReopenStop, nil
 }
 
 // Point 2.
@@ -580,44 +607,67 @@ func (v *verification) outputs() *VerifyFailure {
 // (outcome.go).
 func stopsEnvelope(code rbrecord.Code) bool { return contradictions[code] || stopping[code] }
 
-// rebuildStops is the unresolved stop set rebuilt from the signed records of
-// an entry whose chain is l and whose verified owner records are owners:
-// every stop receipt and every stopping attempt receipt adds its stop, and
-// every reconcile receipt whose owner record names a stop removes it. It
-// answers the stops in chain order, or an error when a receipt names an
-// owner record that is not there or reopens a stop that is not unresolved.
-func rebuildStops(l ledger, owners map[string]ownerRecord) ([]Stop, error) {
+// stopStep applies one receipt to the preceding unresolved stops. The writer
+// leaves EnvelopeState empty until this step supplies it. A decoded receipt
+// already declares a state and must agree with the result.
+func stopStep(stops []Stop, r *rbrecord.Receipt, lift *rbrecord.StopRef) ([]Stop, error) {
+	sequence := int64(r.Sequence)
+	switch {
+	case r.Kind == "stop":
+		if r.StopDetail == nil || r.Code == nil {
+			return nil, fmt.Errorf("stop receipt %d lacks stop detail or code", sequence)
+		}
+		stops = append(stops, Stop{Sequence: sequence, Code: string(*r.Code), By: r.StopDetail.By})
+	case r.Kind == "attempt" && r.Code != nil && stopsEnvelope(*r.Code):
+		stops = append(stops, Stop{Sequence: sequence, Code: string(*r.Code), By: "broker"})
+	case r.Code != nil && *r.Code == rbrecord.EnvelopeStopped && len(stops) == 0:
+		return nil, fmt.Errorf("receipt %d requires a preceding stop", sequence)
+	case lift != nil:
+		i := slices.IndexFunc(stops, func(s Stop) bool {
+			return s.Sequence == int64(lift.Sequence) && s.Code == string(lift.Code)
+		})
+		if i < 0 {
+			return nil, fmt.Errorf("receipt %d names a resolved or absent stop at %d", sequence, lift.Sequence)
+		}
+		stops = slices.Delete(stops, i, i+1)
+	case r.Code != nil && *r.Code == rbrecord.OwnerReopened:
+		return nil, fmt.Errorf("receipt %d reopens no stop", sequence)
+	}
+	state := rbrecord.EnvelopeState(stopState(stops))
+	if r.EnvelopeState != "" && r.EnvelopeState != state {
+		return nil, fmt.Errorf("receipt %d declares %s with %d unresolved stops", sequence, r.EnvelopeState, len(stops))
+	}
+	r.EnvelopeState = state
+	return stops, nil
+}
+
+func rebuildStops(l ledger, lookup func(*rbrecord.Receipt) (*rbrecord.StopRef, error)) ([]Stop, error) {
 	stops := []Stop{}
-	for i, r := range l.receipts {
-		sequence := int64(i) + 1
-		switch {
-		case r.Kind == "stop" && r.Code != nil:
-			by := ""
-			if r.StopDetail != nil {
-				by = r.StopDetail.By
+	for _, r := range l.receipts {
+		var lift *rbrecord.StopRef
+		var err error
+		if r.Kind == "reconcile" {
+			lift, err = lookup(r)
+			if err != nil {
+				return nil, err
 			}
-			stops = append(stops, Stop{Code: string(*r.Code), Sequence: sequence, By: by})
-		case r.Kind == "attempt" && r.Code != nil && stopsEnvelope(*r.Code):
-			stops = append(stops, Stop{Code: string(*r.Code), Sequence: sequence, By: "broker"})
-		case r.Kind == "reconcile":
-			o, ok := owners[namedRecord(r)]
-			if !ok {
-				return nil, fmt.Errorf("reconcile receipt %d names no stored owner record", sequence)
-			}
-			if o.reopen == nil {
-				continue
-			}
-			named := slices.IndexFunc(stops, func(s Stop) bool {
-				return s.Code == string(o.reopen.Code) && s.Sequence == int64(o.reopen.Sequence)
-			})
-			if named < 0 {
-				return nil, fmt.Errorf("reconcile receipt %d reopens the stop %s at %d, which is not unresolved",
-					sequence, o.reopen.Code, o.reopen.Sequence)
-			}
-			stops = slices.Delete(stops, named, named+1)
+		}
+		stops, err = stopStep(stops, r, lift)
+		if err != nil {
+			return nil, err
 		}
 	}
 	return stops, nil
+}
+
+type verifiedOwners map[string]ownerRecord
+
+func (owners verifiedOwners) lift(r *rbrecord.Receipt) (*rbrecord.StopRef, error) {
+	o, ok := owners[namedRecord(r)]
+	if !ok {
+		return nil, fmt.Errorf("receipt %d names no verified owner record", r.Sequence)
+	}
+	return o.reopen, nil
 }
 
 // sortedPairs sorts stops by (sequence, code).
@@ -631,7 +681,7 @@ func sortedPairs(stops []Pair) []Pair {
 
 // Point 7.
 func (v *verification) stops() *VerifyFailure {
-	stops, err := rebuildStops(v.ledger, v.owners)
+	stops, err := rebuildStops(v.ledger, v.owners.lift)
 	if err != nil {
 		return failAt(PointStops, "%v", err)
 	}
@@ -642,6 +692,7 @@ func (v *verification) stops() *VerifyFailure {
 	if got, want := sortedPairs(rebuilt), sortedPairs(v.witnessed.Stops); !slices.Equal(got, want) {
 		return failAt(PointStops, "the stops rebuilt from the signed records are %v, the witnessed %v", got, want)
 	}
+	v.unresolved = stops
 	return nil
 }
 

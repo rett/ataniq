@@ -28,10 +28,10 @@ import (
 //   - the policy equals the witnessed policy (STORE_STALE otherwise, vector
 //     69t);
 //   - the chain verifies and ends at the witnessed head of the witnessed
-//     digest (entryChainVerifies): every receipt is a well-formed receipt that
+//     digest (witnessedChainState): every receipt is a well-formed receipt that
 //     keeps the section 4.7 invariants, carries the instance key's signature
 //     over its own bytes, names its own sequence, the envelope id and the
-//     stored digest, and links to the receipt before it (chainVerifies, the
+//     stored digest, and links to the receipt before it (verifyChain, the
 //     check full verification's point 2 runs);
 //   - render-output/1 also needs the store entry to equal the witnessed
 //     entry, every attempt field and link included (vectors 37k, 37y, 37z).
@@ -92,28 +92,27 @@ func authenticate(s *StoreDoc, w *WitnessDoc, id string, wire []byte, sig rbsig.
 	return e, env, ""
 }
 
-// entryChainVerifies tells whether the entry filed under id holds a receipt
-// chain a read may serve: its digest is the witnessed digest, the chain
-// verifies (chainVerifies) and it ends at the witnessed head.
-func (b *Broker) entryChainVerifies(w *WitnessDoc, id string, e *Entry) bool {
+// witnessedChainState returns the verified state and local entry digest, or
+// two empty strings if the chain does not verify against the witnessed head
+// and envelope digest. Output and lookup also compare the entry digest.
+func (b *Broker) witnessedChainState(w *WitnessDoc, id string, e *Entry) (state, entry string) {
 	we := w.Envelopes[id]
-	if e.Digest == nil || we == nil || we.Current == nil || we.Current.Digest != *e.Digest ||
-		!b.chainVerifies(id, *e.Digest, e.Receipts) {
-		return false
+	if e.Digest == nil || we == nil || we.Current == nil || we.Current.Digest != *e.Digest {
+		return "", ""
 	}
 	head, err := ReceiptHead(e.Receipts)
-	return err == nil && equalPtr(head, we.Current.Head)
-}
-
-// entryWitnessed tells whether the store entry filed under id equals its
-// witnessed entry digest, whatever its meter.
-func entryWitnessed(w *WitnessDoc, id string, e *Entry) bool {
-	we := w.Envelopes[id]
-	if we == nil || we.Current == nil {
-		return false
+	if err != nil || !equalPtr(head, we.Current.Head) {
+		return "", ""
 	}
-	summary, err := Summarize(id, e)
-	return err == nil && summary.Entry == we.Current.Entry
+	digest, err := EntryDigest(id, e)
+	if err != nil {
+		return "", ""
+	}
+	stops, err := b.verifiedStops(id, e, digest)
+	if err != nil {
+		return "", ""
+	}
+	return stopState(stops), digest
 }
 
 // boundDigest is the envelope digest the store binds, or "" after damage
@@ -155,12 +154,16 @@ func (b *Broker) Receipts(record []byte) (result Answer) {
 		return Refuse(rbrecord.StoreStale)
 	case string(req.Envelope.SHA256) != *e.Digest:
 		return Refuse(rbrecord.EnvelopeDigestMismatch)
-	case !PolicyAgrees(s, w) || !b.entryChainVerifies(w, id, e):
+	case !PolicyAgrees(s, w):
+		return Refuse(rbrecord.StoreStale)
+	}
+	state, _ := b.witnessedChainState(w, id, e)
+	if state == "" {
 		return Refuse(rbrecord.StoreStale)
 	}
 	page, more := pageAfter(e, int64(req.FromSequence)-1, s.Config.Limits.HistoryPage)
 	a := answer("history")
-	a.EnvelopeState = ptrTo(envelopeState(e))
+	a.EnvelopeState = ptrTo(state)
 	a.Returned = page
 	a.NextSequence = more
 	a.History = make([]json.RawMessage, 0, len(page))
@@ -218,7 +221,9 @@ func (b *Broker) Output(record []byte) (result Answer) {
 		return Refuse(rbrecord.EnvelopeDigestMismatch)
 	case !PolicyAgrees(s, w):
 		return Refuse(rbrecord.StoreStale)
-	case !b.entryChainVerifies(w, id, e) || !entryWitnessed(w, id, e):
+	}
+	state, entry := b.witnessedChainState(w, id, e)
+	if state == "" || entry != w.Envelopes[id].Current.Entry || len(e.Damaged()) != 0 {
 		return Refuse(rbrecord.OutputDamaged)
 	}
 	out, code := published(e, string(req.AttemptID), string(req.Slot))
@@ -226,7 +231,7 @@ func (b *Broker) Output(record []byte) (result Answer) {
 		return Refuse(code)
 	}
 	a := answer("output")
-	a.EnvelopeState = ptrTo(envelopeState(e))
+	a.EnvelopeState = ptrTo(state)
 	a.Output = out
 	return a
 }

@@ -278,7 +278,11 @@ func (b *Broker) retiredStatus(s *StoreDoc, w *WitnessDoc, id string, e *Entry, 
 		return Refuse(rbrecord.StoreStale)
 	case string(req.Envelope.SHA256) != *e.Digest:
 		return Refuse(rbrecord.EnvelopeDigestMismatch)
-	case !PolicyAgrees(s, w) || !b.entryChainVerifies(w, id, e):
+	case !PolicyAgrees(s, w):
+		return Refuse(rbrecord.StoreStale)
+	}
+	state, _ := b.witnessedChainState(w, id, e)
+	if state == "" {
 		return Refuse(rbrecord.StoreStale)
 	}
 	page, more, forked := catchUp(e, req.KnownHead, s.Config.Limits.HistoryPage)
@@ -291,5 +295,7 @@ func (b *Broker) retiredStatus(s *StoreDoc, w *WitnessDoc, id string, e *Entry, 
 	case forked || len(a.Receipts) == 0:
 		return Refuse(rbrecord.Retired)
 	}
-	return withCatchUp(latestStored(e, a, rbrecord.Retired), page, more)
+	result := latestStored(e, a, rbrecord.Retired)
+	result.EnvelopeState = ptrTo(state)
+	return withCatchUp(result, page, more)
 }

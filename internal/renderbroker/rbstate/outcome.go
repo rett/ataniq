@@ -17,7 +17,9 @@ import (
 )
 
 // The outcome tables of formats.md section 7.2, as pure judgments of one
-// provider answer each. The status class decides first. Only where a table
+// timely provider answer each. The transport reports ErrWallClock when the
+// deciding observation is late. For a timely answer the status class decides
+// first. Only where a table
 // interprets the body must it be strict JSON (strictJSON) before any rule
 // reads it; a body that is not interpreted is never read, whatever it holds.
 //
@@ -124,11 +126,20 @@ type accepted struct {
 	job     string
 }
 
+// timeoutOutcome preserves any timely HTTP status reported before a required
+// body read exhausted the deadline.
+func timeoutOutcome(resp Response) outcome {
+	if resp.Status == 0 {
+		return uncertain(rbrecord.ProviderTimeout, nil)
+	}
+	return uncertain(rbrecord.ProviderTimeout, ptrTo(int64(resp.Status)))
+}
+
 // JudgeSubmit judges a submit answer. zero tells whether a 4xx answer's
 // strict body matches a zero-charge rule that applies to the attempt.
 func JudgeSubmit(resp Response, err error, x Exchange, zero func(status int, members map[string]json.RawMessage) bool) (outcome, *accepted) {
-	if errors.Is(err, ErrWallClock) && resp.Status == 0 {
-		return uncertain(rbrecord.ProviderTimeout, nil), nil
+	if errors.Is(err, ErrWallClock) {
+		return timeoutOutcome(resp), nil
 	}
 	if err != nil && resp.Status == 0 {
 		return uncertain(rbrecord.ProviderNoAnswer, nil), nil
@@ -137,8 +148,6 @@ func JudgeSubmit(resp Response, err error, x Exchange, zero func(status int, mem
 	switch {
 	case 300 <= status && status < 400:
 		return uncertain(rbrecord.RedirectRefused, &status), nil
-	case (status == 200 || (400 <= status && status < 500)) && errors.Is(err, ErrWallClock):
-		return uncertain(rbrecord.ProviderTimeout, &status), nil
 	case 400 <= status && status < 500:
 		members, _, ok := resp.jsonBody(err)
 		switch {
@@ -195,11 +204,8 @@ type polled struct {
 // JudgePoll judges a poll answer for the stored job.
 func JudgePoll(resp Response, err error, job string, x Exchange) (outcome, *polled) {
 	switch {
-	case resp.Status == 200 && errors.Is(err, ErrWallClock):
-		status := int64(resp.Status)
-		return uncertain(rbrecord.ProviderTimeout, &status), nil
-	case resp.Status == 0 && errors.Is(err, ErrWallClock):
-		return uncertain(rbrecord.ProviderTimeout, nil), nil
+	case errors.Is(err, ErrWallClock):
+		return timeoutOutcome(resp), nil
 	case err != nil && resp.Status == 0:
 		return uncertain(rbrecord.PollFailed, nil), nil
 	}
@@ -272,6 +278,8 @@ func ResultHostAllowed(address string, lists ...[]string) bool {
 // types. It answers the code of a finding, or the output to store.
 func JudgeFetch(resp Response, err error, types []string, maxBytes int64) (rbrecord.Code, *StoredOutput) {
 	switch {
+	case errors.Is(err, ErrWallClock):
+		return rbrecord.FetchFailed, nil
 	case 300 <= resp.Status && resp.Status < 400:
 		return rbrecord.RedirectRefused, nil
 	case resp.Status != 200:

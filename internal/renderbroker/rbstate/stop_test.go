@@ -72,15 +72,22 @@ func TestStop(t *testing.T) {
 		e.tick("2026-12-09T10:01:00Z")
 		other := e.notification(t, "OUTPUT_MISMATCH", nil, nil)
 		e.qargiStop(t, e.b.Stop(other), other, 3, "OUTPUT_MISMATCH", nil)
-		// Once the stop is lifted, the same detail is genuinely new.
-		e.commit(t, "renv-a", func(entry *Entry) {
-			entry.Stopped = slices.DeleteFunc(entry.Stopped, func(s Stop) bool { return s.Sequence == 2 })
-		})
+		// The signed owner decision lifts only the first of the two stops.
+		e.ownerReceipts(t, e.reconcile(t, e.k1, e.reopenRecord(t, rbrecord.QargiStop, 2)),
+			rbrecord.OwnerReopened, "stopped", 1)
 		e.tick("2026-12-09T10:02:00Z")
 		renewed := e.notification(t, "OUTPUT_MISMATCH", int64(1), nil)
-		e.qargiStop(t, e.b.Stop(renewed), renewed, 4, "OUTPUT_MISMATCH", ptr(int64(1)))
+		e.qargiStop(t, e.b.Stop(renewed), renewed, 5, "OUTPUT_MISMATCH", ptr(int64(1)))
 		// The first notification is still recognised by its binding.
 		answers(t, e.unchanged(t, func() Answer { return e.b.Stop(first) }), "stored", "", []int64{2}, 0, "stopped")
+	})
+
+	t.Run("a stop cannot be lifted by editing the summaries", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		first := e.notification(t, "OUTPUT_MISMATCH", nil, nil)
+		e.qargiStop(t, e.b.Stop(first), first, 1, "OUTPUT_MISMATCH", nil)
+		e.commit(t, "renv-a", func(entry *Entry) { entry.Stopped = []Stop{} })
+		e.refusedUnchanged(t, rbrecord.StoreStale, func() Answer { return e.b.Stop(first) })
 	})
 
 	t.Run("a wrong envelope digest appends ENVELOPE_DIGEST_MISMATCH", func(t *testing.T) {

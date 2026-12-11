@@ -61,13 +61,13 @@
   To resolve it, the owner enters the intended key again under the same label and waits for ok.
   The IPC reader clears partially received credential frames when a read fails.
   Oversized submit and poll JSON stops the envelope with PROVIDER_MALFORMED and keeps the reservation.
-  An interrupted provider JSON read retains its HTTP status and stops the envelope with PROVIDER_MALFORMED.
+  A provider JSON read interrupted before the deadline retains its HTTP status and stops the envelope with PROVIDER_MALFORMED.
   A key rotation requires a write deadline before storage and bounds its reply prefix to two seconds.
   A pre-send refusal charges both clock readings before attempting its receipt, including when the validity window closes.
   Required submit and poll reads that reach their deadline yield PROVIDER_TIMEOUT and discard the body.
   The elapsed deadline starts with the first monotonic sample even when the wall clock is invalid.
   Complete key frames keep the credential in clearable byte buffers on both sides of the operator socket.
-  Interrupted reads preserve the observed status, media type and first excess byte when judging a provider answer.
+  Interrupted reads preserve timely status, media type and overflow evidence when judging a provider answer.
   Each provider timeout and the submit validity check include time spent waiting for a credential write before dispatch.
   A late delivery after valid ready usage settles with FETCH_FAILED. Receipt construction checks each code against its permitted outcome.
   The key splitter clears and refuses a non-string credential field before general JSON decoding.
@@ -80,3 +80,7 @@
   The broker checks that each receipt declares the envelope state its outcome permits.
   The first excess body byte decides a size violation only if it arrives before the deadline.
   Fetches enforce HTTP media-type grammar, including parameter quoting and whitespace, before publishing a slot.
+  History and retired status report the verified stop state after all owner decisions.
+  Repeated decisions reuse verified receipt chains while checking the witness on every gate.
+  Provider requests keep their original deadline across a delay between dispatch and transport.
+  Stop replay requires the unresolved stops to agree with the signed decisions.

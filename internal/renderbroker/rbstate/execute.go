@@ -190,7 +190,7 @@ func (b *Broker) writeSendRefusal(config Config, id, now string, e *Entry, befor
 	}
 	e.Counters.ReservedOpen -= rbrecord.Count(a.Reserved)
 	a.Reserved, a.Phase = 0, PhaseRefused
-	receipt, err := b.appendReceipt(config, now, e, sendRefusalReceipt(env, a, v), "")
+	receipt, err := b.appendReceipt(config, now, e, sendRefusalReceipt(env, a, v))
 	if err != nil {
 		return Answer{}, err
 	}
@@ -224,7 +224,7 @@ func sendRefusalReceipt(env *rbrecord.Envelope, a *Attempt, v *verdict) rbrecord
 // three-step write at now, refusing a store entry that changed since the
 // operation read it as before (STORE_STALE).
 func (b *Broker) commitEntry(id, now string, before Summary, e *Entry) error {
-	return b.CommitEnvelope(id, now, func(s *StoreDoc, _ *WitnessDoc) error {
+	after, err := b.writeEnvelope(id, now, func(s *StoreDoc, _ *WitnessDoc) error {
 		current, err := Summarize(id, s.Envelopes[id])
 		if err != nil || !SameSummary(current, before) {
 			return refusal(rbrecord.StoreStale)
@@ -232,6 +232,10 @@ func (b *Broker) commitEntry(id, now string, before Summary, e *Entry) error {
 		s.Envelopes[id] = e
 		return nil
 	})
+	if err == nil {
+		b.rememberChain(id, after.Entry, e.Stopped)
+	}
+	return err
 }
 
 // inWindow checks A7: not_before <= now < expires_at.

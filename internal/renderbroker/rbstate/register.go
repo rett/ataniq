@@ -167,7 +167,7 @@ func (b *Broker) Register(record []byte) (result Answer) {
 	if err != nil {
 		return failed(err)
 	}
-	err = b.CommitEnvelope(id, now, func(s *StoreDoc, w *WitnessDoc) error {
+	summary, err := b.writeEnvelope(id, now, func(s *StoreDoc, w *WitnessDoc) error {
 		// Registration never overwrites an entry in either domain. The
 		// envelope's lock and the policy lock keep both as they were
 		// read; this only refuses a write that would.
@@ -180,6 +180,7 @@ func (b *Broker) Register(record []byte) (result Answer) {
 	if err != nil {
 		return refusedBy(err)
 	}
+	b.rememberChain(id, summary.Entry, nil)
 	a := answer("ack")
 	a.Ack = ack
 	a.EnvelopeState = ptrTo(stateOpen)
@@ -447,7 +448,11 @@ func conflictStop(e *Entry, digest string) (int64, bool) {
 
 // envelopeState is open with no unresolved stop and stopped otherwise.
 func envelopeState(e *Entry) string {
-	if len(e.Stopped) > 0 {
+	return stopState(e.Stopped)
+}
+
+func stopState(stops []Stop) string {
+	if len(stops) > 0 {
 		return stateStopped
 	}
 	return stateOpen

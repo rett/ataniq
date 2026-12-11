@@ -88,30 +88,36 @@ func (x *serial) lock(id string) func() {
 // the caller holds no write lock (ordered), now is behind the clock floor,
 // or the change leaves the envelope without a store entry.
 func (b *Broker) CommitEnvelope(id, now string, change Change) error {
+	_, err := b.writeEnvelope(id, now, change)
+	return err
+}
+
+// writeEnvelope returns the summary that reached the committed witness.
+func (b *Broker) writeEnvelope(id, now string, change Change) (*Summary, error) {
 	if err := b.fence(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := b.ordered(); err != nil {
-		return err
+		return nil, err
 	}
 	v, err := b.load()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	s, w := v.Store, v.Witness
 	if Behind(w, now) {
-		return ErrClockRollback
+		return nil, ErrClockRollback
 	}
 	if err := change(s, w); err != nil {
-		return err
+		return nil, err
 	}
 	entry := s.Envelopes[id]
 	summary, err := Summarize(id, entry)
 	if err != nil {
-		return fmt.Errorf("envelope %s: %w", id, err)
+		return nil, fmt.Errorf("envelope %s: %w", id, err)
 	}
 	if err := raiseFloor(s, w, now); err != nil {
-		return err
+		return nil, err
 	}
 	we := w.Envelopes[id]
 	if we == nil {
@@ -126,21 +132,24 @@ func (b *Broker) CommitEnvelope(id, now string, change Change) error {
 	we.Current = &summary
 	prepared, err := w.Encode()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	store, err := s.Encode()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	we.Current.Committed = true
 	committed, err := w.Encode()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := b.fence(); err != nil {
-		return err
+		return nil, err
 	}
-	return b.threeSteps(w.LastTime, prepared, store, committed)
+	if err := b.threeSteps(w.LastTime, prepared, store, committed); err != nil {
+		return nil, err
+	}
+	return &summary, nil
 }
 
 // errFenced is a write refused, with nothing written, because the broker is

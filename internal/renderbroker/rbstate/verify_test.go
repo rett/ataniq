@@ -92,7 +92,7 @@ func (e *admitEnv) release(t *testing.T) {
 	entry.OwnerRecords[digest] = wire
 	released := rbrecord.OwnerReleased
 	receipt, err := e.b.appendReceipt(s.Config, e.m.now, entry, rbrecord.Receipt{Kind: "release", Code: &released,
-		OwnerRecordSHA256: ptr(rbrecord.Digest(digest)), Usage: rbrecord.Usage{Source: "none"}}, "")
+		OwnerRecordSHA256: ptr(rbrecord.Digest(digest)), Usage: rbrecord.Usage{Source: "none"}})
 	if err != nil {
 		t.Fatal(err)
 	}

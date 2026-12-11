@@ -134,6 +134,7 @@ type Broker struct {
 
 	// Volatile process state, guarded by state.
 	state      sync.Mutex
+	chains     map[string]chainMemo
 	generation int64
 	down       bool
 	// deferred is set while a policy disagreement holds back the
@@ -355,6 +356,7 @@ func (b *Broker) Crash() {
 	defer b.state.Unlock()
 	b.down = true
 	b.deferred = false
+	b.chains = nil
 	b.handles.reset()
 }
 
@@ -382,6 +384,7 @@ func (b *Broker) Restart() Answer {
 	defer b.ops.Unlock()
 	b.state.Lock()
 	b.down, b.deferred = true, false
+	b.chains = nil
 	b.handles.reset()
 	b.state.Unlock()
 

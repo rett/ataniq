@@ -21,8 +21,8 @@
 // The client follows no redirect (a 3xx comes back as it is, and the core
 // judges it REDIRECT_REFUSED), keeps no cookie jar, ignores the proxy
 // environment, retries nothing and reuses no connection. Every request is
-// bounded by the request's Timeout, which is what remains of the launch's
-// wall clock. The key header goes on submit and poll only, never on a fetch.
+// bounded by the broker's absolute deadline. The key header goes on submit
+// and poll only, never on a fetch.
 // Polls of one job are paced (pace.go).
 package transport
 
@@ -223,14 +223,13 @@ func intersect(a, b []string) []string {
 // Send sends one request and answers the provider's response: its status,
 // its body up to MaxBytes+1 bytes and, from its Content-Type, its media type.
 func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
-	if r.Timeout <= 0 {
+	if !time.Now().Before(r.Deadline) {
 		return rbstate.Response{}, rbstate.ErrWallClock
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), r.Timeout)
+	ctx, cancel := context.WithDeadline(context.Background(), r.Deadline)
 	defer cancel()
-	deadline, _ := ctx.Deadline()
 	resp, err := t.request(ctx, r)
-	late := !time.Now().Before(deadline)
+	late := !time.Now().Before(r.Deadline)
 	if err != nil {
 		if late {
 			return rbstate.Response{}, rbstate.ErrWallClock
@@ -249,7 +248,7 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 	if r.Op == "fetch" && (result.MediaType == "" || r.MediaTypes != nil && !slices.Contains(r.MediaTypes, result.MediaType)) {
 		return result, nil
 	}
-	result.Body, err = readBody(resp.Body, r.MaxBytes, deadline)
+	result.Body, err = readBody(resp.Body, r.MaxBytes, r.Deadline)
 	if r.Op != "fetch" && int64(len(result.Body)) > r.MaxBytes {
 		// An incomplete JSON document cannot supply provider evidence.
 		result.Body = nil

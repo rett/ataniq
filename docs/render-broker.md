@@ -200,14 +200,25 @@ Neither first case is ever repaired in silence: the owner decides what follows.
 Do not restore either folder from a backup unless the owner means to take the
 last case.
 
-A stopping receipt must declare the envelope stopped. Other outcomes preserve
-the preceding state, except when an owner reconciliation lifts a stop.
+Each receipt declares the state after its decision. A stop stays unresolved
+until a signed owner decision names its code and sequence. A stopped refusal
+requires a preceding stop. Reopening requires an unresolved stop, and the
+envelope opens only when the owner lifts the last one. History and retired
+status report the state derived from the signed chain. A gate refuses a stop
+list that disagrees with that chain, even if the witness holds the same list.
 
 A forbidden receipt invalidates its envelope's chain even if an earlier broker
 signed it and the witness committed it. At run time history, launch replay and
-import answer `STORE_STALE`. Output answers `OUTPUT_DAMAGED`. Neither domain
-changes. At startup the broker quarantines that envelope for
-`LEDGER_BINDING_MISMATCH` and continues serving healthy envelopes.
+import answer `STORE_STALE`. Output answers `OUTPUT_DAMAGED`. At startup a
+forbidden code or status yields `LEDGER_BINDING_MISMATCH`. An inconsistent
+stop transition in an otherwise matching entry yields `STORE_INCONSISTENT`.
+The broker quarantines that envelope and continues serving healthy envelopes.
+
+The broker remembers one verified chain per envelope, keyed by the broker
+signing key ID, envelope ID and canonical entry digest. The digest covers the
+receipts and owner records. A successful walk or a committed writer transition
+updates the memo. Every gate decision still compares the store and policy with
+the witness. Reads check their required witnessed bindings before serving.
 
 The owner preserves both domains and compares the provider's billing with the
 last committed witnessed head and counters. If the store alone was damaged, a
@@ -248,27 +259,29 @@ keeps these rules:
 - **No redirects, no retries, no reuse.** A 3xx comes back as it is and the
   core refuses it. The client keeps no cookie jar, ignores the proxy
   environment, retries nothing and reuses no connection.
-- On submit, poll and fetch, the broker reads its clock when it observes the
-  deciding fact: the status and headers, the first byte over the cap, EOF or
-  a read error. Strictly before the deadline, section 7.2 decides the outcome.
-  At or after the deadline, submit and poll return `PROVIDER_TIMEOUT` and keep
-  the reservation. After valid ready usage, a late fetch settles with
-  `FETCH_FAILED` and publishes no output for that slot. Only a 200 response or
-  a 4xx submit can require a body. Reads end at the deciding fact or the
-  deadline. Closing the body preserves the outcome.
-- An incomplete submit or poll JSON body retains its HTTP status. A read
-  failure before the broker's deadline (including a reader-reported timeout)
-  or a JSON body over 1 MiB yields
-  `PROVIDER_MALFORMED`, keeps
-  the reservation and stops the envelope. A fetch checks the slot's media
-  type first. It requires one Content-Type field containing a single valid
+- Submit, poll and fetch carry the operation's absolute elapsed deadline through
+  dispatch, credential lookup, pacing and the HTTP exchange. Section 7.2
+  applies only if the transport observes the deciding fact strictly before
+  that deadline. The fact may be the headers, the first byte over the cap,
+  EOF or a read error. Otherwise submit and poll return `PROVIDER_TIMEOUT`
+  and keep the reservation. After valid ready usage, a late fetch settles
+  with `FETCH_FAILED` and publishes no output for that slot. A late header
+  supplies no HTTP status. If headers arrived in time but a required body
+  read timed out, the receipt can record the status alongside the timeout.
+  Only a 200 response or a 4xx submit can require a body. Closing the body
+  preserves the outcome.
+- Under section 7.2, an interrupted submit or poll JSON body (including a
+  reader-reported timeout) or a JSON body over 1 MiB yields
+  `PROVIDER_MALFORMED`, keeps the reservation and stops the envelope.
+  A fetch checks the slot's media type first. It requires one Content-Type
+  field containing a single valid
   HTTP media type allowed for the slot. Type and subtype are tokens. Each
   parameter has a token name, an equals sign and a token or quoted value.
   Spaces and tabs may surround the field value or a semicolon. Whitespace
   around the equals sign is invalid. Missing, repeated, list-valued or malformed
   fields yield `OUTPUT_TYPE_MISMATCH` and prevent publication of that slot.
-  A disallowed type yields `OUTPUT_TYPE_MISMATCH` even when the
-  body read fails. With an allowed type, observing the first byte past the
+  The transport decides a disallowed type from the headers before reading the
+  body. With an allowed type, observing the first byte past the
   limit yields `OUTPUT_TOO_LARGE`, including when that read also fails.
   An interrupted in-limit output yields `FETCH_FAILED` and publishes nothing.
 - **The key on submit and poll only.** The provider key goes in the header of a
@@ -474,12 +487,9 @@ lets it go only while a provider request is out, so another envelope's write
 can never raise the floor between a reading and the check or the write that
 uses it. A clock that moves forward is therefore never behind the floor; only
 a clock that really moved back answers `CLOCK_ROLLBACK`, or takes the broker
-down after a request went out. The request's time limit is what remains of
-the operation's wall clock: the end is fixed once, `wall_clock_seconds` after
-the operation's first reading, and the limit is measured from the latest
-reading the operation has taken, including the time the job became ready.
-A poll that exhausts its budget during credential lookup, pacing, or the
-provider exchange returns `PROVIDER_TIMEOUT` and keeps the reservation.
+down after a request went out. The wall-clock budget ends `wall_clock_seconds`
+after the operation's first valid reading. Each subsequent reading can shorten
+the elapsed deadline, including the reading when the job becomes ready.
 The elapsed deadline starts at the first monotonic sample, even when the
 first wall reading is invalid. Elapsed time consumes the budget during a clock
 correction or while a handle waits for completion. An earlier elapsed-clock

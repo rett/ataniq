@@ -223,7 +223,7 @@ func (x *startup) check(id string, e *Entry, we *WitnessEntry) (ledger, string) 
 		return ledger{}, string(rbrecord.StoreStale)
 	}
 	// 5.
-	if FullVerify(x.b.deps.Signer, id, e, we.Current) != nil {
+	if x.b.verifyAndRemember(id, e, we.Current) != nil {
 		return ledger{}, StoreInconsistent
 	}
 	return l, ""

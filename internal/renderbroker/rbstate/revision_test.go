@@ -205,8 +205,8 @@ func TestRevision(t *testing.T) {
 		n.script(fetched("image/png", outputPNG))
 		e.provided(t, e.b.Complete(*paused.Handle), 1, "", "settled", "open")
 		// The resumption keeps what remains of the operation's wall clock.
-		if sends(t, n, "fetch"); n.sent[0].Timeout != 60*time.Second {
-			t.Fatalf("timeout %v", n.sent[0].Timeout)
+		if sends(t, n, "fetch"); !n.sent[0].Deadline.Equal(e.b.deps.Monotonic().Add(time.Minute)) {
+			t.Fatalf("deadline %v", n.sent[0].Deadline)
 		}
 		n.script()
 		reported(t, e.unchanged(t, func() Answer { return e.b.Complete(late) }), "stored", rbrecord.AlreadySettled, "open", 1)
@@ -315,14 +315,18 @@ func TestReadyCompletionRetriesAfterClockRollback(t *testing.T) {
 			n.script()
 			want(t, e.unchanged(t, func() Answer { return e.b.Complete(*a.Handle) }), "error", rbrecord.ClockRollback)
 			sends(t, n)
+			d, code := e.b.Handle(*a.Handle)
+			if code != "" || d.elapsedDeadline.Sub(d.latestMono) != 2*time.Second {
+				t.Fatal("clock rollback lost the completion's remaining budget")
+			}
 			mono = start.Add(time.Second)
 			e.b.deps.Clock = clockFunc(func() string { return now })
 			n.script(fetched("image/png", outputPNG))
 			e.provided(t, e.b.Complete(*a.Handle), 1, "", "settled", "open")
 			want(t, e.b.Complete(*a.Handle), "error", rbrecord.StaleOperation)
 			sends(t, n, "fetch")
-			if got := n.sent[0].Timeout; got != 2*time.Second {
-				t.Fatalf("retried fetch budget = %v, want 2s", got)
+			if got := n.sent[0].Deadline; !got.Equal(start.Add(10 * time.Second)) {
+				t.Fatalf("retried fetch deadline = %v, want %v", got, start.Add(10*time.Second))
 			}
 		})
 	}

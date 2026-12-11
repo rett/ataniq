@@ -101,7 +101,7 @@ func (b *Broker) releaseCompleted(id string, e *Entry, state ReleaseState, pr *P
 	if err != nil || digest != plan.Digest || digest != pr.PlanDigest {
 		return false
 	}
-	return FullVerify(b.deps.Signer, id, e, &final.Summary) == nil
+	return b.verifyAndRemember(id, e, &final.Summary) == nil
 }
 
 // releaseDropped tells whether the store entry e of id, whose recomputed
@@ -113,7 +113,7 @@ func (b *Broker) releaseDropped(id string, e *Entry, state ReleaseState, we *Wit
 	if err != nil || e.Quarantined == nil || we.Current == nil || !sameReleaseState(state, frozen) {
 		return false
 	}
-	return FullVerify(b.deps.Signer, id, e, we.Current) == nil
+	return b.verifyAndRemember(id, e, we.Current) == nil
 }
 
 // pendingState reads a release state a pending release commits to, strictly.

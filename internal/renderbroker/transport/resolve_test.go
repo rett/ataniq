@@ -81,7 +81,7 @@ func TestResolverFailingFailsClosed(t *testing.T) {
 	r.resolved.silent = true
 	r.resolved.mu.Unlock()
 	s := submitTo("https://" + apiHost + "/v1/flux")
-	s.Timeout = 200 * time.Millisecond
+	s.Deadline = time.Now().Add(200 * time.Millisecond)
 	start := time.Now()
 	// The client answers the spent deadline itself, whichever error the
 	// resolver call ended with.

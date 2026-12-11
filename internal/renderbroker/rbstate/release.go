@@ -167,7 +167,7 @@ func (x *release) replay(s *StoreDoc, w *WitnessDoc) Answer {
 	e := x.e
 	plan, ok := e.ReleasePlans[x.digest]
 	if _, indexed := e.Reconciles[x.digest]; !indexed || !ok || EnvelopeAgrees(s, w, x.id) != nil ||
-		FullVerify(x.b.deps.Signer, x.id, e, x.we.Current) != nil {
+		x.b.verifyAndRemember(x.id, e, x.we.Current) != nil {
 		return Refuse(rbrecord.ReleaseStale)
 	}
 	// Full verification found the plan's release receipt at its sequence,
@@ -186,7 +186,7 @@ func (x *release) apply() Answer {
 		return Refuse(rbrecord.ReleaseNotQuarantined)
 	case we.PendingRelease != nil:
 		return Refuse(rbrecord.ReleasePending)
-	case FullVerify(x.b.deps.Signer, x.id, e, we.Current) != nil:
+	case x.b.verifyAndRemember(x.id, e, we.Current) != nil:
 		return Refuse(rbrecord.ReleaseStale)
 	}
 	l, owners, err := x.verified()
@@ -204,7 +204,7 @@ func (x *release) apply() Answer {
 	case x.record.Counters != derived:
 		return Refuse(rbrecord.ReleaseCountersMismatch)
 	}
-	stops, err := rebuildStops(l, owners)
+	stops, err := rebuildStops(l, owners.lift)
 	if err != nil {
 		return Refuse(rbrecord.ReleaseStale)
 	}
@@ -232,7 +232,7 @@ func recordedHead(h *rbrecord.Head) *Head {
 
 // verified reads the live entry's signed records again, after full
 // verification passed: its receipt chain and its owner records.
-func (x *release) verified() (ledger, map[string]ownerRecord, error) {
+func (x *release) verified() (ledger, verifiedOwners, error) {
 	e := x.e
 	l, err := verifyChain(x.b.deps.Signer, x.id, *e.Digest, e.Receipts)
 	if err != nil {
@@ -341,7 +341,7 @@ func (x *release) plan(l ledger, derived rbrecord.Counters, stops []Stop) (*rele
 	cand.OwnerRecords[x.digest] = x.wire
 	released := rbrecord.OwnerReleased
 	receipt, err := x.b.appendReceipt(x.config, x.now, cand, rbrecord.Receipt{Kind: "release", Code: &released,
-		OwnerRecordSHA256: ptrTo(rbrecord.Digest(x.digest)), Usage: rbrecord.Usage{Source: "none"}}, "")
+		OwnerRecordSHA256: ptrTo(rbrecord.Digest(x.digest)), Usage: rbrecord.Usage{Source: "none"}})
 	if err != nil {
 		return nil, refusal(rbrecord.ReleaseStale)
 	}
@@ -381,7 +381,7 @@ func (x *release) plan(l ledger, derived rbrecord.Counters, stops []Stop) (*rele
 	cand.ReleasePlans[x.digest] = p
 	// The planned final state must itself pass full verification.
 	final, err := Summarize(x.id, cand)
-	if err != nil || FullVerify(x.b.deps.Signer, x.id, cand, &final) != nil {
+	if err != nil || x.b.verifyAndRemember(x.id, cand, &final) != nil {
 		return nil, refusal(rbrecord.ReleaseStale)
 	}
 	frozenState, err := ReleaseStateOf(x.id, x.e)
@@ -483,7 +483,11 @@ func (b *Broker) commitRelease(id, now string, e *Entry, we *WitnessEntry, p *re
 	if err := b.fence(); err != nil {
 		return err
 	}
-	return b.threeSteps(w.LastTime, prepared, store, committed)
+	if err := b.threeSteps(w.LastTime, prepared, store, committed); err != nil {
+		return err
+	}
+	b.rememberChain(id, final.Entry, p.candidate.Stopped)
+	return nil
 }
 
 // ReleaseState is a state a pending release commits to in the witness
@@ -732,14 +736,10 @@ func (r *recovery) conclude(a *Attempt, receipt rbrecord.Receipt, code rbrecord.
 	if a.SlotsLeft < 0 || int64(e.Counters.ReservedOpen) < 0 {
 		return nil, fmt.Errorf("attempt %s: no slot or reservation left", a.AttemptID)
 	}
-	stopBy := ""
 	if code != "" {
 		receipt.Code = &code
-		if stopping[code] {
-			stopBy = "broker"
-		}
 	}
-	wire, err := r.b.appendReceipt(r.config, r.now, e, receipt, stopBy)
+	wire, err := r.b.appendReceipt(r.config, r.now, e, receipt)
 	if err != nil {
 		return nil, err
 	}
