@@ -66,3 +66,4 @@
   Required submit, poll and fetch reads that reach their deadline yield PROVIDER_TIMEOUT and discard the body.
   The elapsed deadline starts with the first monotonic sample even when the wall clock is invalid.
   Complete key frames keep the credential in clearable byte buffers on both sides of the operator socket.
+  Interrupted reads preserve the observed status, media type and first excess byte when judging a provider answer.

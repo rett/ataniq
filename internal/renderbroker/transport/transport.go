@@ -242,9 +242,7 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 	// Section 7.2 reads only a 200 body or a submit rejection (4xx).
 	if resp.StatusCode == 200 || (r.Op == "submit" && resp.StatusCode >= 400 && resp.StatusCode < 500) {
 		data, err = readBody(resp.Body, r.MaxBytes, deadline)
-		if err != nil {
-			return rbstate.Response{Status: resp.StatusCode}, err
-		}
+
 		if r.Op != "fetch" && int64(len(data)) > r.MaxBytes {
 			// An incomplete JSON document cannot supply provider evidence.
 			data = nil
@@ -258,13 +256,17 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 			media = mt
 		}
 	}
-	return rbstate.Response{Status: resp.StatusCode, Body: data, MediaType: media}, nil
+	return rbstate.Response{Status: resp.StatusCode, Body: data, MediaType: media}, err
 }
 
 // The deciding read is EOF, an error or the overflow byte. Local cleanup
 // (including Close) occurs after the exchange has its outcome.
 func readBody(body io.Reader, maxBytes int64, deadline time.Time) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(body, max(maxBytes, 0)+1))
+	if int64(len(data)) > maxBytes {
+		// The overflow byte decides even when Read returns it with an error.
+		return data, nil
+	}
 	if !time.Now().Before(deadline) || errors.Is(err, context.DeadlineExceeded) {
 		return nil, rbstate.ErrWallClock
 	}

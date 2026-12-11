@@ -241,8 +241,10 @@ keeps these rules:
   failure before the deadline or a JSON body over 1 MiB yields
   `PROVIDER_MALFORMED`, keeps
   the reservation and stops the envelope. A fetch checks the slot's media
-  type first. An allowed type over the pack's output limit yields
-  `OUTPUT_TOO_LARGE` and the broker discards the bytes.
+  type first. A disallowed type yields `OUTPUT_TYPE_MISMATCH` even when the
+  body read fails. With an allowed type, observing the first byte past the
+  limit yields `OUTPUT_TOO_LARGE`, including when that read also fails.
+  An interrupted in-limit output yields `FETCH_FAILED` and publishes nothing.
 - **The key on submit and poll only.** The provider key goes in the header of a
   submit or a poll and never on a fetch of a result.
 
