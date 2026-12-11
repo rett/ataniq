@@ -71,9 +71,13 @@ func (b *Broker) heldWallClock(envelopeID, attemptID string) (*admissionClock, b
 func (b *Broker) takeWallClock(envelopeID, attemptID string) (*admissionClock, bool) {
 	b.state.Lock()
 	defer b.state.Unlock()
+	return b.handles.takeWallClock(envelopeID, attemptID)
+}
+
+func (h *handles) takeWallClock(envelopeID, attemptID string) (*admissionClock, bool) {
 	key := [2]string{envelopeID, attemptID}
-	clock, ok := b.handles.clocks[key]
-	delete(b.handles.clocks, key)
+	clock, ok := h.clocks[key]
+	delete(h.clocks, key)
 	return clock, ok
 }
 

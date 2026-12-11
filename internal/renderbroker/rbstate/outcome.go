@@ -94,6 +94,9 @@ type Response struct {
 	Status    int
 	Body      []byte
 	MediaType string
+	// MediaTypeChecked distinguishes a missing or invalid Content-Type from
+	// a transport error that reported only the status.
+	MediaTypeChecked bool
 }
 
 // Errors a Transport answers instead of a response.
@@ -192,7 +195,7 @@ func JudgePoll(resp Response, err error, job string, x Exchange) (outcome, *poll
 	case resp.Status == 200 && errors.Is(err, ErrWallClock):
 		status := int64(resp.Status)
 		return uncertain(rbrecord.ProviderTimeout, &status), nil
-	case errors.Is(err, ErrWallClock):
+	case resp.Status == 0 && errors.Is(err, ErrWallClock):
 		return uncertain(rbrecord.ProviderTimeout, nil), nil
 	case err != nil && resp.Status == 0:
 		return uncertain(rbrecord.PollFailed, nil), nil
@@ -265,21 +268,17 @@ func ResultHostAllowed(address string, lists ...[]string) bool {
 // JudgeFetch judges the fetch of one slot whose allowed media types are
 // types. It answers the code of a finding, or the output to store.
 func JudgeFetch(resp Response, err error, types []string, maxBytes int64) (rbrecord.Code, *StoredOutput) {
-	if resp.Status == 200 && errors.Is(err, ErrWallClock) {
-		return rbrecord.ProviderTimeout, nil
-	}
-	if err != nil {
-		return rbrecord.FetchFailed, nil
-	}
 	switch {
 	case 300 <= resp.Status && resp.Status < 400:
 		return rbrecord.RedirectRefused, nil
 	case resp.Status != 200:
 		return rbrecord.FetchFailed, nil
-	case !slices.Contains(types, resp.MediaType):
+	case (err == nil || resp.MediaTypeChecked || resp.MediaType != "") && !slices.Contains(types, resp.MediaType):
 		return rbrecord.OutputTypeMismatch, nil
 	case int64(len(resp.Body)) > maxBytes:
 		return rbrecord.OutputTooLarge, nil
+	case err != nil:
+		return rbrecord.FetchFailed, nil
 	}
 	return "", &StoredOutput{SHA256: rbjson.ByteDigest(resp.Body), MediaType: resp.MediaType,
 		Size: int64(len(resp.Body)), BodyB64: encodeBytes(resp.Body)}

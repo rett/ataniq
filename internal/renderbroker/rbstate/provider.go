@@ -437,31 +437,43 @@ func (o *operation) commit(now string) error {
 // reading (windowClosed): the recheck ran at an earlier one. The first
 // request given to the Transport takes the wall clock its admission kept.
 func (o *operation) send(r Request) (Response, error) {
-	reading, err := o.b.sendClock()
-	r.Timeout = o.remainingAt(reading, o.b.deps.Monotonic())
-	if err != nil {
+	if err := o.prepareSend(&r); err != nil {
 		return Response{}, err
 	}
+	var resp Response
+	var err error
+	o.b.outside(func() { resp, err = o.b.deps.Transport.Send(r) })
+	if o.b.Down() {
+		return Response{}, errDown
+	}
+	return resp, err
+}
+
+// prepareSend charges both clocks and consumes the admission under the same
+// state lock. There is no subsequent wait for a credential write before Send.
+func (o *operation) prepareSend(r *Request) error {
+	o.b.state.Lock()
+	defer o.b.state.Unlock()
+	reading, err := o.b.sendClockLocked()
+	r.Timeout = o.remainingAt(reading, o.b.deps.Monotonic())
+	if err != nil {
+		return err
+	}
 	if r.Op == "submit" && !inWindow(o.env, reading) {
-		return Response{}, &windowClosed{at: reading}
+		return &windowClosed{at: reading}
 	}
 	if r.Timeout <= 0 {
-		return Response{}, ErrWallClock
+		return ErrWallClock
 	}
 	r.KeyLabel = o.a.Snapshot.KeyLabel
 	if r.AuthHeader == nil {
 		r.KeyLabel = ""
 	}
 	if !o.sent {
-		o.b.takeWallClock(o.id, o.a.AttemptID)
+		o.b.handles.takeWallClock(o.id, o.a.AttemptID)
 	}
 	o.sent = true
-	var resp Response
-	o.b.outside(func() { resp, err = o.b.deps.Transport.Send(r) })
-	if o.b.Down() {
-		return Response{}, errDown
-	}
-	return resp, err
+	return nil
 }
 
 // now returns the actual wall reading for the record and charges it to the

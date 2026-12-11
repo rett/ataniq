@@ -114,7 +114,9 @@ and, for the dev files, in
 
 The system manager makes all three (socket activation) and the programs
 inherit them. A program checks the descriptor and the folders and never binds,
-creates, changes or removes a file there. A connection carries one exchange:
+creates, changes or removes a file there. If the client cannot set the
+connection deadline, it closes the socket and clears the encoded request
+before sending any bytes. A connection carries one exchange:
 the server reads the peer's credentials before it reads or writes a byte, sends
 a hello with its own, reads one request, answers it and closes. A request is a
 frame of a 4-byte length and canonical JSON, and a signed record travels as the
@@ -234,15 +236,20 @@ keeps these rules:
   decides the outcome as soon as the headers arrive. A redirect stops the
   envelope even when its Location is invalid. The poll deadline covers
   credential lookup and the exchange through the deciding status or, for
-  a 200, EOF or the response-size cap. For every exchange, a required
-  read that reaches the deadline yields `PROVIDER_TIMEOUT`. A late fetch
-  supplies no output bytes. Closing the body preserves the outcome.
+  a 200, EOF or the response-size cap. A required submit or poll read that
+  reaches the deadline yields `PROVIDER_TIMEOUT` with the reservation kept.
+  After valid ready usage, a late fetch settles with `FETCH_FAILED` and
+  publishes no output for that slot. An observed type or size violation
+  still stops the envelope. Closing the body preserves the outcome.
 - An incomplete submit or poll JSON body retains its HTTP status. A read
-  failure before the deadline or a JSON body over 1 MiB yields
+  failure before the broker's deadline (including a reader-reported timeout)
+  or a JSON body over 1 MiB yields
   `PROVIDER_MALFORMED`, keeps
   the reservation and stops the envelope. A fetch checks the slot's media
-  type first. An allowed type over the pack's output limit yields
-  `OUTPUT_TOO_LARGE` and the broker discards the bytes.
+  type first. A disallowed type yields `OUTPUT_TYPE_MISMATCH` even when the
+  body read fails. With an allowed type, observing the first byte past the
+  limit yields `OUTPUT_TOO_LARGE`, including when that read also fails.
+  An interrupted in-limit output yields `FETCH_FAILED` and publishes nothing.
 - **The key on submit and poll only.** The provider key goes in the header of a
   submit or a poll and never on a fetch of a result.
 
@@ -259,13 +266,15 @@ A halt before the credential write answers `BROKER_DOWN` and leaves the
 previous key in place. Before rotating the key, the broker sets a write deadline
 of at most two seconds for the reply prefix. A deadline setup failure closes
 the connection. If the store keeps the key, the broker attempts the `ok` prefix
-before releasing the halt fence. A later halt preserves that reply. The key file
+before releasing the halt fence. A slow write can commit after the reply
+deadline has expired. The key file
 has the label as its name and mode 0600 in the state folder's `credentials`
 directory. The server answers `KEY_LABEL` or `KEY_INVALID` for a bad label or key, `KEY_STORE` when the store
 could not keep it and `KEY_NO_STORE` when the broker has none. The key never
 reaches a reply, an error or a log line: the request is read into a value that
 prints as `[withheld]`. The client encodes the key directly into its request
-bytes. The server keeps the key field out of the general JSON parser,
+bytes. The server refuses a key field of any type other than a JSON string
+and clears the malformed frame before general parsing. For a valid string it
 clears the received frame before calling the store and clears the decoded
 key when the request ends.
 If a frame read fails, the reader clears any partial body before returning the error.
@@ -462,6 +471,8 @@ deferred launch refused before sending stays admitted to this process. An
 execute request on that attempt shares its original deadline and can spend
 only the time remaining after earlier executions. The reading that refused a
 submit is charged even if the refusal receipt could not be written.
+Each request samples both clocks after acquiring the state lock for dispatch,
+so time spent waiting for a credential write consumes its budget.
 The submit also judges the envelope's validity window at its own
 reading, after the send-time recheck's slower steps (the key check, the pack
 load): an envelope that expired while they ran is refused at send with
@@ -490,6 +501,9 @@ The witness may stay up. Do not remove either state folder
 - A halt waits for a credential store write already under way. A stalled
   filesystem sync can extend that wait indefinitely. If the reply deadline
   expires during the write, the key may change without an acknowledgement.
+  `key list` shows only the label across rotations. To resolve which key is
+  installed, the owner runs `ataniq-render key enter LABEL` again with the
+  intended key on standard input and waits for `ok`.
 
 The broker is provisional, and these are what it does not do yet. None is a
 reason to rely on it for more than the scratch machine.

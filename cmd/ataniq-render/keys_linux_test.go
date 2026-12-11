@@ -25,6 +25,43 @@ func TestKeyEntryRefusesTerminal(t *testing.T) {
 	}
 }
 
+func TestKeyRotationRecovery(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := credstore.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, key := range []string{"old-fixture", "intended-fixture", "intended-fixture"} {
+		if err := store.Enter("sample", []byte(key)); err != nil {
+			t.Fatal(err)
+		}
+		var list strings.Builder
+		if err := listKeys(&list, dir, uint32(os.Getuid())); err != nil {
+			t.Fatal(err)
+		}
+		if list.String() != "sample\n" {
+			t.Fatalf("rotation listing %q", list.String())
+		}
+	}
+	// The listing cannot distinguish these writes. The recovery paragraph
+	// must give the owner a command and its acknowledgement.
+	guide, err := os.ReadFile("../../docs/render-broker.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, paragraph := range strings.Split(string(guide), "\n\n") {
+		if strings.Contains(paragraph, "acknowledgement") && strings.Contains(paragraph, "key enter LABEL") &&
+			strings.Contains(paragraph, "intended key") && strings.Contains(paragraph, "`ok`") {
+			return
+		}
+	}
+	t.Error("missing acknowledged key re-entry procedure")
+}
+
 func TestKeyEntryPipe(t *testing.T) {
 	maxKey := strings.Repeat("a", credstore.MaxKeyBytes)
 	for _, tc := range []struct{ input, want string }{

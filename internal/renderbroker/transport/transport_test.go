@@ -70,6 +70,84 @@ func TestSubmitPollFetch(t *testing.T) {
 	}
 }
 
+type interruptedBytes struct {
+	data     []byte
+	withLast bool
+	err      error
+}
+
+func (b *interruptedBytes) Read(p []byte) (int, error) {
+	n := copy(p, b.data)
+	b.data = b.data[n:]
+	if n == 0 || (b.withLast && len(b.data) == 0) {
+		return n, b.err
+	}
+	return n, nil
+}
+
+func TestInterruptedExchangePrecedence(t *testing.T) {
+	submit := submitTo("https://" + apiHost + "/submit")
+	poll := pollOf("job")
+	fetch := fetchOf("https://" + dlHost + "/output")
+	for _, tc := range []struct {
+		name     string
+		req      rbstate.Request
+		status   int
+		allowed  string
+		want     rbrecord.Code
+		overflow rbrecord.Code
+	}{
+		{"submit 200", submit, 200, "", rbrecord.ProviderMalformed, rbrecord.ProviderMalformed},
+		{"submit 402", submit, 402, "", rbrecord.ProviderMalformed, rbrecord.ProviderMalformed},
+		{"submit 302", submit, 302, "", rbrecord.RedirectRefused, rbrecord.RedirectRefused},
+		{"submit 503", submit, 503, "", rbrecord.ProviderNoAnswer, rbrecord.ProviderNoAnswer},
+		{"poll 200", poll, 200, "", rbrecord.ProviderMalformed, rbrecord.ProviderMalformed},
+		{"poll 302", poll, 302, "", rbrecord.RedirectRefused, rbrecord.RedirectRefused},
+		{"poll 402", poll, 402, "", rbrecord.PollFailed, rbrecord.PollFailed},
+		{"fetch 302", fetch, 302, "image/jpeg", rbrecord.RedirectRefused, rbrecord.RedirectRefused},
+		{"fetch 503", fetch, 503, "image/jpeg", rbrecord.FetchFailed, rbrecord.FetchFailed},
+		{"fetch disallowed", fetch, 200, "image/jpeg", rbrecord.OutputTypeMismatch, rbrecord.OutputTypeMismatch},
+		{"fetch allowed", fetch, 200, "image/png", rbrecord.FetchFailed, rbrecord.OutputTooLarge},
+	} {
+		for _, readErr := range []error{io.ErrUnexpectedEOF, context.DeadlineExceeded} {
+			t.Run(tc.name+"/"+readErr.Error(), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					req := tc.req
+					req.MaxBytes = 8
+					for _, size := range []int{0, 4, 8, 9} {
+						for _, same := range []bool{false, true} {
+							body := &interruptedBytes{bytes.Repeat([]byte(" "), size), same, readErr}
+							resp, err := transportWithBody(t, tc.status, io.NopCloser(body)).Send(req)
+							var got rbrecord.Code
+							switch req.Op {
+							case "submit":
+								out, _ := rbstate.JudgeSubmit(resp, err, rbstate.Exchange{}, nil)
+								got = out.Code
+							case "poll":
+								out, _ := rbstate.JudgePoll(resp, err, "job", rbstate.Exchange{})
+								got = out.Code
+							case "fetch":
+								code, stored := rbstate.JudgeFetch(resp, err, []string{tc.allowed}, req.MaxBytes)
+								if stored != nil {
+									t.Fatal("published an interrupted output")
+								}
+								got = code
+							}
+							want := tc.want
+							if int64(size) > req.MaxBytes {
+								want = tc.overflow
+							}
+							if got != want || resp.Status != tc.status {
+								t.Errorf("bytes=%d same-read=%t: HTTP %d, %s; want HTTP %d, %s", size, same, resp.Status, got, tc.status, want)
+							}
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
 // TestNoAuthOnFetch: a fetch carries no key, and a fetch that asks for one
 // is refused before anything is sent.
 func TestNoAuthOnFetch(t *testing.T) {
@@ -561,8 +639,12 @@ func TestRequiredBodyDeadline(t *testing.T) {
 					case "fetch":
 						code, _ = rbstate.JudgeFetch(resp, err, []string{"image/png"}, req.MaxBytes)
 					}
-					if code != rbrecord.ProviderTimeout {
-						t.Errorf("outcome %s", code)
+					want := rbrecord.ProviderTimeout
+					if req.Op == "fetch" {
+						want = rbrecord.FetchFailed
+					}
+					if code != want {
+						t.Errorf("outcome %s, want %s", code, want)
 					}
 				})
 			})

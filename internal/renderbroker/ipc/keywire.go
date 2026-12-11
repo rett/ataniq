@@ -67,11 +67,16 @@ func encodeKeyRequest(r Request) ([]byte, error) {
 
 // splitKey removes the top-level key string before either strict parsing or
 // canonicalisation can copy it. The ordinary decoder checks the remaining
-// frame (including the key member's type, its socket and its closed schema).
-func splitKey(body []byte) ([]byte, Secret, error) {
+// frame, including its socket and its closed schema.
+func splitKey(body []byte) (metadata []byte, secret Secret, err error) {
 	if !bytes.Contains(body, []byte(`"key"`)) && bytes.IndexByte(body, '\\') < 0 {
 		return body, nil, nil
 	}
+	defer func() {
+		if err != nil {
+			clear(body)
+		}
+	}()
 	if !json.Valid(body) || !utf8.Valid(body) {
 		return nil, nil, ErrMalformed
 	}
@@ -93,8 +98,8 @@ func splitKey(body []byte) ([]byte, Secret, error) {
 					return nil, nil, ErrMalformed
 				}
 			}
-			if depth == 1 && bytes.Equal(body[i:next], []byte(`"key"`)) && bytes.HasPrefix(body[next:], []byte(`:"`)) {
-				if start >= 0 {
+			if depth == 1 && bytes.Equal(body[i:next], []byte(`"key"`)) && bytes.HasPrefix(body[next:], []byte(":")) {
+				if start >= 0 || body[next+1] != '"' {
 					return nil, nil, ErrMalformed
 				}
 				start = next + 2

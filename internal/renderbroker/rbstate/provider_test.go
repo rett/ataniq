@@ -27,6 +27,57 @@ type step struct {
 	then func()
 }
 
+func TestLateFetchSettlesReadyUsage(t *testing.T) {
+	for _, media := range []string{"", "image/png"} {
+		e := newAdmitEnv(t, nil)
+		net := e.m.transport
+		net.script(submitted("job-1"), ready("job-1", resultURL),
+			step{resp: Response{Status: 200, MediaType: media}, err: ErrWallClock})
+		answer := e.send(t, "att-1", "intent-1", nil, false)
+		sends(t, net, "submit", "poll", "fetch")
+		r := e.provided(t, answer, 1, rbrecord.FetchFailed, "settled", "open")
+		if r.Units.Reserved != 0 || r.Units.Settled == 0 || len(r.Outputs) != 0 || *r.Delivery != "none" {
+			t.Fatalf("late fetch: units %+v, delivery %v, %d outputs", r.Units, r.Delivery, len(r.Outputs))
+		}
+	}
+}
+
+func TestSendBudgetAtAdmissionFence(t *testing.T) {
+	const wall = "2026-12-09T10:00:00Z"
+	for _, kind := range []string{"submit", "poll", "fetch"} {
+		t.Run(kind, func(t *testing.T) {
+			start := time.Unix(100, 0)
+			now := start.Add(time.Second)
+			net := new(scripted)
+			net.script(answered(503, ""))
+			b := &Broker{deps: Deps{Transport: net, Clock: clockFunc(func() string { return wall })}}
+			b.deps.Monotonic = func() time.Time {
+				at := now
+				// Model a credential write taking the state lock immediately
+				// after the sample if the send has left that lock available.
+				if b.state.TryLock() {
+					now = now.Add(3 * time.Second)
+					b.state.Unlock()
+				}
+				return at
+			}
+			var budget operationBudget
+			budget.charge(wall, start, 5*time.Second)
+			op := operation{b: b, env: &rbrecord.Envelope{NotBefore: wall, ExpiresAt: "2026-12-09T11:00:00Z"},
+				a: &Attempt{}, operationBudget: &budget}
+			b.domains.Lock()
+			_, err := op.send(Request{Op: kind})
+			b.domains.Unlock()
+			if err != nil || len(net.sent) != 1 {
+				t.Fatalf("send: %v, %d requests", err, len(net.sent))
+			}
+			if got, left := net.sent[0].Timeout, budget.elapsedDeadline.Sub(now); got != left {
+				t.Errorf("transport received %v with %v left", got, left)
+			}
+		})
+	}
+}
+
 // scripted is a Transport that answers from a script and records every
 // request it is given. A request beyond the script is counted and answered
 // as a lost connection. It holds a key under every label but those in

@@ -147,36 +147,38 @@ func (c *Client) Do(ctx context.Context, r ipc.Request) (ipc.Reply, error) {
 		r.Project, r.Role = c.cfg.Project, c.cfg.Role
 	}
 	body, err := ipc.EncodeRequest(r, c.cfg.Socket)
-	// The body of an enter_key request holds the key.
-	defer clear(body)
 	switch {
 	case errors.Is(err, ipc.ErrNotHere):
 		return ipc.Reply{}, fmt.Errorf("client: the %s socket does not serve %s", c.cfg.Socket, r.Kind)
 	case err != nil:
 		return ipc.Reply{}, fmt.Errorf("client: the %s request cannot be encoded: %w", r.Kind, err)
-	case len(body) > MaxRequest:
-		return ipc.Reply{}, fmt.Errorf("%w: %d bytes over %d", ErrTooLarge, len(body), MaxRequest)
 	}
-	return c.exchange(ctx, body)
-}
-
-// exchange dials the socket, checks the hello, sends body as one frame and
-// reads and decodes the reply.
-func (c *Client) exchange(ctx context.Context, body []byte) (ipc.Reply, error) {
 	deadline := time.Now().Add(c.cfg.Timeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
 	}
-	socket := c.cfg.Socket
 	d := net.Dialer{Deadline: deadline, Control: peercred.PassCredControl}
-	conn, err := d.DialContext(ctx, "unix", c.cfg.Path)
+	return c.exchange(ctx, body, deadline, d.DialContext)
+}
+
+// exchange owns the encoded request through dial, hello and reply.
+func (c *Client) exchange(ctx context.Context, body []byte, deadline time.Time,
+	dial func(context.Context, string, string) (net.Conn, error)) (ipc.Reply, error) {
+	defer clear(body)
+	if len(body) > MaxRequest {
+		return ipc.Reply{}, fmt.Errorf("%w: %d bytes over %d", ErrTooLarge, len(body), MaxRequest)
+	}
+	socket := c.cfg.Socket
+	conn, err := dial(ctx, "unix", c.cfg.Path)
 	if err != nil {
 		return ipc.Reply{}, fmt.Errorf("client: connect to the %s socket: %w", socket, err)
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	conn.SetDeadline(deadline)
+	if err := conn.SetDeadline(deadline); err != nil {
+		return ipc.Reply{}, fmt.Errorf("client: set the exchange deadline: %w", err)
+	}
 	failed := func(what string, err error) error {
 		if ctx.Err() != nil {
 			return fmt.Errorf("client: %s: %w", what, ctx.Err())

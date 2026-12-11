@@ -313,7 +313,12 @@ func TestFloorRaisedOnlyBySavesTheWitnessTook(t *testing.T) {
 		done <- e.b.globalAt("2026-12-09T10:04:00Z", func(*StoreDoc, *WitnessDoc) error { return nil })
 	}()
 	<-held.out
-	reading, err := e.b.sendClock()
+	sendClock := func() (string, error) {
+		e.b.state.Lock()
+		defer e.b.state.Unlock()
+		return e.b.sendClockLocked()
+	}
+	reading, err := sendClock()
 	got, _ := e.b.knownFloor()
 	close(held.letGo)
 	if err := <-done; !errors.Is(err, errSave) || !e.b.Down() {
@@ -333,7 +338,7 @@ func TestFloorRaisedOnlyBySavesTheWitnessTook(t *testing.T) {
 	if a := e.b.Restart(); a.Kind != "recovered" || e.b.Down() {
 		t.Fatalf("the restart answered %s %q (%v)", a.Kind, code(a), a.Err)
 	}
-	if _, err := e.b.sendClock(); err != nil {
+	if _, err := sendClock(); err != nil {
 		t.Fatalf("a request after the restart answered %v", err)
 	}
 	// A save the witness took raises it.

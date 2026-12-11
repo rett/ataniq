@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"ataniq/internal/peeradmit"
@@ -1050,6 +1051,53 @@ func (c *deadlineProbe) SetWriteDeadline(d time.Time) error {
 func (c *deadlineProbe) Write(p []byte) (int, error) {
 	c.writes = append(c.writes, len(p))
 	return len(p), nil
+}
+
+type slowFirstRotation struct{ keyStore }
+
+func (k *slowFirstRotation) Enter(label string, key []byte) error {
+	if k.count() == 0 {
+		time.Sleep(3 * time.Second)
+	}
+	return k.keyStore.Enter(label, key)
+}
+
+func TestUnacknowledgedRotationRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		keys := new(slowFirstRotation)
+		srv, err := New(operatorConfig(keys, &logLines{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 2 {
+			client, server := net.Pipe()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				defer server.Close()
+				srv.enterKey(server, Operator, Request{Kind: KindEnterKey, Label: "sample", Key: Secret("intended-fixture")})
+			}()
+			body, err := ReadFrameBy(client, 4096, time.Now().Add(5*time.Second))
+			client.Close()
+			<-done
+			if keys.count() != i+1 {
+				t.Fatalf("rotation %d did not commit", i+1)
+			}
+			if i == 0 {
+				if !errors.Is(err, io.EOF) {
+					t.Fatalf("slow rotation reply: %v", err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply, err := DecodeReply(body)
+			if err != nil || reply.Answer.Kind != AnswerKeyEntered {
+				t.Fatalf("retry acknowledgement: %+v, %v", reply, err)
+			}
+		}
+	})
 }
 
 func TestRotationWriteDeadlines(t *testing.T) {
