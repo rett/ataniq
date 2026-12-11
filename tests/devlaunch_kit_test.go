@@ -390,6 +390,7 @@ func TestDevLaunchKit(t *testing.T) {
 		{"NoDevConfigRefused", devLaunchKitNoDevConfig},
 		{"MarkerListIsHostlayouts", devLaunchKitMarkerList},
 		{"NamesFromHostlayout", devLaunchKitNamesFromHostlayout},
+		{"RenderNamesBad", devLaunchKitRenderNamesBad},
 		{"SampleWriteIsTheGoldens", devLaunchKitSampleWrite},
 		{"SkipsWhatItCannotRender", devLaunchKitSkips},
 		{"InstanceFileNeedsTheLogID", devLaunchKitNeedsLogID},
@@ -954,6 +955,38 @@ func devLaunchKitMarkerList(t *testing.T) {
 	}
 	if !strings.Contains(script, "# markers: hostlayout dev CheckHost, in its order\nL_MARKERS='\n") {
 		t.Error("the marker block has not its source comment")
+	}
+}
+
+func devLaunchKitRenderNamesBad(t *testing.T) {
+	tree := devLaunchKitTree(t)
+	names := filepath.Join(tree, devLaunchKitNames)
+	original := string(mustRead(t, names))
+	type tcase struct{ name, data, reason string }
+	cases := []tcase{{"unknown", original + "EXTRA value # kit\n", "unknown name EXTRA"}}
+	for _, kv := range [][2]string{
+		{"RENDER_WITNESS_USER", "ataniq-render-witness-dev # hostlayout RenderWitnessUser"},
+		{"RENDER_GATE_GROUP", "ataniq-render-gate-dev # hostlayout RenderGateGroup"},
+	} {
+		key := kv[0]
+		line := key + " " + kv[1] + "\n"
+		if !strings.Contains(original, line) {
+			t.Fatalf("%s has no line %q", devLaunchKitNames, line)
+		}
+		cases = append(cases,
+			tcase{key + "/missing", strings.Replace(original, line, "", 1), "the name " + key + " is missing"},
+			tcase{key + "/duplicate", original + line, "a name appears twice"},
+			tcase{key + "/release-in-dev", strings.Replace(original, line, strings.Replace(line, "-dev ", " ", 1), 1), key + " does not match MODE devlaunch"},
+		)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svcInstallWrite(t, names, tc.data)
+			out, code := devLaunchKitRun(t, devLaunchKitRunOpts{script: filepath.Join(tree, devLaunchKitScript)}, "--dry")
+			if code != 2 || !strings.HasPrefix(out, "refused: names ") || !strings.HasSuffix(out, tc.reason+"\n") {
+				t.Errorf("exit %d, output %q, want names refusal for %q", code, out, tc.reason)
+			}
+		})
 	}
 }
 

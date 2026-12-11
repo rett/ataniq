@@ -241,6 +241,18 @@ type Executables struct {
 //	seccomp                 optional: a reviewed BPF file, see Seccomp.
 //	extra_placeholders      optional extra bind targets in the work tree, see
 //	                        Placeholder.
+//	render_gate_dir         optional, managed starts only: the folder of the
+//	                        render broker's gate socket, the host layout's
+//	                        RenderSocketDir. It is bound read-only at
+//	                        profile.RenderGateInside, /ataniq/render, so that
+//	                        Qargi's gate inside reaches the socket
+//	                        /ataniq/render/render.sock. Absent: no such row,
+//	                        and the profile digest is the one it was before
+//	                        the key existed. The holder of a managed start
+//	                        refuses a folder that is not the layout's
+//	                        (HolderConfig.RenderGateDir); a canary file that
+//	                        names it is refused here, and a scratch start
+//	                        refuses it at its first step.
 type Sources struct {
 	AgentInstall          string `json:"agent_install"`
 	ManagedSettings       string `json:"managed_settings"`
@@ -257,6 +269,7 @@ type Sources struct {
 
 	Seccomp           *Seccomp      `json:"seccomp,omitempty"`
 	ExtraPlaceholders []Placeholder `json:"extra_placeholders,omitempty"`
+	RenderGateDir     string        `json:"render_gate_dir,omitempty"`
 }
 
 // Seccomp names a reviewed BPF file: "file" (absolute), "sha256" (the file's
@@ -432,6 +445,14 @@ func (in Inputs) checkFields() error {
 	}
 	if s := in.Sources.Seccomp; s != nil && !s.ReviewedBPF {
 		return inputsErr("sources.seccomp", "a seccomp file is refused unless the file states \"reviewed_bpf\": true; nothing here reviews a filter")
+	}
+	if d := in.Sources.RenderGateDir; d != "" {
+		if in.Canary {
+			return inputsErr("sources.render_gate_dir", "is given in canary mode; only a managed start binds the render gate")
+		}
+		if err := profile.CheckPath("sources.render_gate_dir", d); err != nil {
+			return fromProfile(err)
+		}
 	}
 	return nil
 }

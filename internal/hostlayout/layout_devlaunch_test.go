@@ -82,25 +82,44 @@ func TestDevLayout(t *testing.T) {
 			InstanceRun:        "/run/ataniq-devlaunch-instance",
 			DeskState:          "/var/lib/ataniq-devlaunch-desk",
 			WitnessGuard:       "/var/lib/ataniq-devlaunch-witness",
-			SandboxInputs:      "/etc/ataniq-devlaunch/sandbox-inputs",
-			AgentsDir:          "/usr/lib/ataniq-devlaunch-agents",
-			DaemonExe:          "ataniqd-devlaunch",
-			HomeExe:            "ataniq-home-devlaunch",
-			LauncherExe:        "ataniq-launcher-devlaunch",
-			HolderExe:          "ataniq-holder-devlaunch",
-			WitnessExe:         "ataniq-witness-devlaunch",
-			ProbeExe:           "ataniq-probe",
-			HookExe:            "ataniq-hook",
-			DeskExe:            "ataniq-desk",
-			DaemonUser:         "ataniqd-dev",
-			HomeUser:           "ataniq-home-dev",
-			WitnessUser:        "ataniq-witness-dev",
+
+			RenderStateDir:          "/var/lib/ataniq-devlaunch-render",
+			RenderSocketDir:         "/run/ataniq-devlaunch-render",
+			RenderOperatorSocketDir: "/run/ataniq-devlaunch-render-operator",
+			RenderWitnessStateDir:   "/var/lib/ataniq-devlaunch-render-witness",
+			RenderWitnessSocketDir:  "/run/ataniq-devlaunch-render-witness",
+			RenderSignersPath:       "/etc/ataniq-devlaunch/render-signers",
+			RenderPacksDir:          "/etc/ataniq-devlaunch/render-packs",
+			RenderGatePeersPath:     "/etc/ataniq-devlaunch/render-gate-peers",
+
+			SandboxInputs: "/etc/ataniq-devlaunch/sandbox-inputs",
+			AgentsDir:     "/usr/lib/ataniq-devlaunch-agents",
+			DaemonExe:     "ataniqd-devlaunch",
+			HomeExe:       "ataniq-home-devlaunch",
+			LauncherExe:   "ataniq-launcher-devlaunch",
+			HolderExe:     "ataniq-holder-devlaunch",
+			WitnessExe:    "ataniq-witness-devlaunch",
+
+			RenderExe:        "ataniq-render-devlaunch",
+			RenderWitnessExe: "ataniq-render-witness-devlaunch",
+
+			ProbeExe:    "ataniq-probe",
+			HookExe:     "ataniq-hook",
+			DeskExe:     "ataniq-desk",
+			DaemonUser:  "ataniqd-dev",
+			HomeUser:    "ataniq-home-dev",
+			WitnessUser: "ataniq-witness-dev",
+
+			RenderUser:        "ataniq-render-dev",
+			RenderWitnessUser: "ataniq-render-witness-dev",
+
 			HolderUserPrefix:   "ataniq-dev-h",
 			WorkloadUserPrefix: "ataniq-dev-w",
 			DeskUser:           "ataniq-desk-owner-dev",
 			HomeGateGroup:      "ataniq-homegate-dev",
 			LaunchGroup:        "ataniq-launch-dev",
 			DeskGroup:          "ataniq-desk-dev",
+			RenderGateGroup:    "ataniq-render-gate-dev",
 			UnitPrefix:         "ataniq-m2-",
 			SlicePrefix:        "ataniq-dev-",
 			WitnessUnit:        "ataniq-dev-witness.service",
@@ -108,6 +127,12 @@ func TestDevLayout(t *testing.T) {
 			HomeUnit:           "ataniq-dev-home.service",
 			LauncherUnit:       "ataniq-dev-launcher.service",
 			LauncherSocket:     "ataniq-dev-launcher.socket",
+
+			RenderUnit:               "ataniq-dev-render.service",
+			RenderSocketUnit:         "ataniq-dev-render.socket",
+			RenderOperatorSocketUnit: "ataniq-dev-render-operator.socket",
+			RenderWitnessUnit:        "ataniq-dev-render-witness.service",
+			RenderWitnessSocketUnit:  "ataniq-dev-render-witness.socket",
 		}
 		if got := Current(); got != want {
 			t.Errorf("Current() = %+v, want %+v", got, want)
@@ -134,6 +159,40 @@ func TestDevLayout(t *testing.T) {
 	t.Run("ResidueIsDevConfigDir", func(t *testing.T) {
 		if got, want := DevResidue(), Current().ConfigDir; got != want {
 			t.Errorf("DevResidue() = %q, want the dev ConfigDir %q", got, want)
+		}
+	})
+
+	t.Run("RenderSignersUnderDevConfigDir", func(t *testing.T) {
+		if !under(dev.RenderSignersPath, DevResidue()) {
+			t.Errorf("RenderSignersPath %q is outside %q", dev.RenderSignersPath, DevResidue())
+		}
+	})
+
+	t.Run("RenderGatePeersInDevConfigDir", func(t *testing.T) {
+		if dev.RenderGatePeersPath == dev.ConfigDir || !under(dev.RenderGatePeersPath, dev.ConfigDir) || !under(dev.RenderGatePeersPath, DevResidue()) {
+			t.Errorf("RenderGatePeersPath %q is not below the dev ConfigDir %q", dev.RenderGatePeersPath, dev.ConfigDir)
+		}
+		for name, v := range stringFields(dev) {
+			if name == "RenderGatePeersPath" || name == "ConfigDir" || !strings.HasPrefix(v, "/") {
+				continue
+			}
+			if under(v, dev.RenderGatePeersPath) || under(dev.RenderGatePeersPath, v) {
+				t.Errorf("RenderGatePeersPath %q and %s %q are equal or one is below the other", dev.RenderGatePeersPath, name, v)
+			}
+		}
+	})
+
+	t.Run("RenderPacksInDevConfigDir", func(t *testing.T) {
+		if dev.RenderPacksDir == dev.ConfigDir || !under(dev.RenderPacksDir, dev.ConfigDir) || !under(dev.RenderPacksDir, DevResidue()) {
+			t.Errorf("RenderPacksDir %q is not below the dev ConfigDir %q", dev.RenderPacksDir, dev.ConfigDir)
+		}
+		for name, v := range stringFields(dev) {
+			if name == "RenderPacksDir" || name == "ConfigDir" || !strings.HasPrefix(v, "/") {
+				continue
+			}
+			if under(v, dev.RenderPacksDir) || under(dev.RenderPacksDir, v) {
+				t.Errorf("RenderPacksDir %q and %s %q are equal or one is below the other", dev.RenderPacksDir, name, v)
+			}
 		}
 	})
 
@@ -187,8 +246,11 @@ func TestDevLayout(t *testing.T) {
 			}
 		}
 
-		accounts := []string{"DaemonUser", "HomeUser", "WitnessUser", "HolderUserPrefix", "WorkloadUserPrefix", "DeskUser", "HomeGateGroup", "LaunchGroup", "DeskGroup"}
+		accounts := []string{"DaemonUser", "HomeUser", "WitnessUser", "RenderUser", "RenderWitnessUser", "HolderUserPrefix", "WorkloadUserPrefix", "DeskUser", "HomeGateGroup", "LaunchGroup", "DeskGroup", "RenderGateGroup"}
 		for _, dn := range accounts {
+			if (strings.HasSuffix(dn, "User") || strings.HasPrefix(dn, "Render")) && !strings.HasSuffix(d[dn], "-dev") {
+				t.Errorf("dev %s %q lacks the -dev suffix", dn, d[dn])
+			}
 			for _, pn := range accounts {
 				if d[dn] == p[pn] {
 					t.Errorf("dev %s and release %s are both %q", dn, pn, d[dn])
@@ -199,7 +261,7 @@ func TestDevLayout(t *testing.T) {
 			t.Errorf("the dev desk account and group are both %q", dev.DeskUser)
 		}
 
-		tagged := []string{"DaemonExe", "HomeExe", "LauncherExe", "HolderExe", "WitnessExe"}
+		tagged := []string{"DaemonExe", "HomeExe", "LauncherExe", "HolderExe", "WitnessExe", "RenderExe", "RenderWitnessExe"}
 		for _, n := range tagged {
 			if d[n] == p[n] {
 				t.Errorf("%s is %q in both layouts", n, d[n])
@@ -237,9 +299,11 @@ func TestDevLayout(t *testing.T) {
 		// Each dev service unit differs from every release unit name and
 		// starts with the dev slice prefix (the one-use unit prefix is the
 		// release one).
-		devUnits := map[string]string{"DaemonUnit": dev.DaemonUnit, "HomeUnit": dev.HomeUnit, "LauncherUnit": dev.LauncherUnit, "LauncherSocket": dev.LauncherSocket, "WitnessUnit": dev.WitnessUnit}
-		relUnits := []string{production.DaemonUnit, production.HomeUnit, production.LauncherUnit, production.LauncherSocket, production.WitnessUnit, ps}
-		for dn, dv := range devUnits {
+		relUnits := unitFields(production)
+		for dn, dv := range unitFields(dev) {
+			if dv == ps {
+				t.Errorf("dev %s equals the release slice %q", dn, ps)
+			}
 			for _, pv := range relUnits {
 				if dv == pv {
 					t.Errorf("dev %s and a release unit are both %q", dn, dv)
@@ -249,7 +313,7 @@ func TestDevLayout(t *testing.T) {
 				t.Errorf("dev %s %q does not start with the dev slice prefix %q", dn, dv, dev.SlicePrefix)
 			}
 		}
-		for _, pv := range relUnits[:5] {
+		for _, pv := range relUnits {
 			if strings.HasPrefix(pv, dev.UnitPrefix) || strings.HasPrefix(pv, production.UnitPrefix) {
 				t.Errorf("the release unit %q starts with a one-use unit prefix", pv)
 			}
@@ -291,7 +355,9 @@ func TestDevLayout(t *testing.T) {
 		if !readsOneUse(dev.UnitPrefix + strings.Repeat("0123456789abcdef", 2) + "-holder.service") {
 			t.Errorf("a one-use name of the dev unit prefix %q does not read as one", dev.UnitPrefix)
 		}
-		for name, v := range map[string]string{"DaemonUnit": dev.DaemonUnit, "HomeUnit": dev.HomeUnit, "LauncherUnit": dev.LauncherUnit, "LauncherSocket": dev.LauncherSocket, "WitnessUnit": dev.WitnessUnit, "Slice": slice} {
+		units := unitFields(dev)
+		units["Slice"] = slice
+		for name, v := range units {
 			if strings.HasPrefix(v, dev.UnitPrefix) {
 				t.Errorf("dev %s %q starts with the one-use unit prefix %q", name, v, dev.UnitPrefix)
 			}
@@ -301,9 +367,6 @@ func TestDevLayout(t *testing.T) {
 			if name != "WitnessUnit" && name != "Slice" && (v == dev.WitnessUnit || v == slice) {
 				t.Errorf("dev %s %q equals the witness unit or the slice", name, v)
 			}
-		}
-		if want := strings.TrimSuffix(dev.LauncherUnit, ".service") + ".socket"; !strings.HasSuffix(dev.LauncherUnit, ".service") || dev.LauncherSocket != want {
-			t.Errorf("dev LauncherSocket = %q, LauncherUnit = %q: want the socket %q of the service", dev.LauncherSocket, dev.LauncherUnit, want)
 		}
 	})
 
@@ -550,7 +613,8 @@ func TestDevLayout(t *testing.T) {
 	})
 
 	t.Run("RunsOnlyFromDevTrustRoot", func(t *testing.T) {
-		for _, name := range []string{"ataniqd-devlaunch", "ataniq-home-devlaunch", "ataniq-launcher-devlaunch", "ataniq-holder-devlaunch", "ataniq-witness-devlaunch"} {
+		for _, name := range []string{"ataniqd-devlaunch", "ataniq-home-devlaunch", "ataniq-launcher-devlaunch", "ataniq-holder-devlaunch", "ataniq-witness-devlaunch",
+			"ataniq-render-devlaunch", "ataniq-render-witness-devlaunch"} {
 			if err := CheckSelf("/usr/lib/ataniq-devlaunch/"+name, "run"); err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
@@ -558,6 +622,10 @@ func TestDevLayout(t *testing.T) {
 		for _, exe := range []string{
 			"/usr/lib/ataniq-devlaunch/ataniqd",
 			"/usr/lib/ataniq-devlaunch/ataniq-probe",
+			"/usr/lib/ataniq-devlaunch/ataniq-render",
+			"/usr/lib/ataniq-devlaunch/ataniq-render-witness",
+			"/usr/lib/ataniq/ataniq-render-devlaunch",
+			"/tmp/x/ataniq-render-witness-devlaunch",
 			"/usr/lib/ataniq-devlaunch/sub/ataniqd-devlaunch",
 			"/usr/local/bin/ataniqd-devlaunch",
 			"/tmp/x/ataniqd-devlaunch",

@@ -96,25 +96,44 @@ func TestLayout(t *testing.T) {
 			InstanceRun:        "/run/ataniq",
 			DeskState:          "/var/lib/ataniq-desk",
 			WitnessGuard:       "/var/lib/authority-host",
-			SandboxInputs:      "/etc/ataniq/sandbox-inputs",
-			AgentsDir:          "/usr/lib/ataniq-agents",
-			DaemonExe:          "ataniqd",
-			HomeExe:            "ataniq-home",
-			LauncherExe:        "ataniq-launcher",
-			HolderExe:          "ataniq-holder",
-			WitnessExe:         "ataniq-witness",
-			ProbeExe:           "ataniq-probe",
-			HookExe:            "ataniq-hook",
-			DeskExe:            "ataniq-desk",
-			DaemonUser:         "ataniqd",
-			HomeUser:           "ataniq-home",
-			WitnessUser:        "ataniq-witness",
+
+			RenderStateDir:          "/var/lib/ataniq-render",
+			RenderSocketDir:         "/run/ataniq-render",
+			RenderOperatorSocketDir: "/run/ataniq-render-operator",
+			RenderWitnessStateDir:   "/var/lib/ataniq-render-witness",
+			RenderWitnessSocketDir:  "/run/ataniq-render-witness",
+			RenderSignersPath:       "/etc/ataniq/render-signers",
+			RenderPacksDir:          "/etc/ataniq/render-packs",
+			RenderGatePeersPath:     "/etc/ataniq/render-gate-peers",
+
+			SandboxInputs: "/etc/ataniq/sandbox-inputs",
+			AgentsDir:     "/usr/lib/ataniq-agents",
+			DaemonExe:     "ataniqd",
+			HomeExe:       "ataniq-home",
+			LauncherExe:   "ataniq-launcher",
+			HolderExe:     "ataniq-holder",
+			WitnessExe:    "ataniq-witness",
+
+			RenderExe:        "ataniq-render",
+			RenderWitnessExe: "ataniq-render-witness",
+
+			ProbeExe:    "ataniq-probe",
+			HookExe:     "ataniq-hook",
+			DeskExe:     "ataniq-desk",
+			DaemonUser:  "ataniqd",
+			HomeUser:    "ataniq-home",
+			WitnessUser: "ataniq-witness",
+
+			RenderUser:        "ataniq-render",
+			RenderWitnessUser: "ataniq-render-witness",
+
 			HolderUserPrefix:   "ataniq-h",
 			WorkloadUserPrefix: "ataniq-w",
 			DeskUser:           "ataniq-desk-owner",
 			HomeGateGroup:      "ataniq-homegate",
 			LaunchGroup:        "ataniq-launch",
 			DeskGroup:          "ataniq-desk",
+			RenderGateGroup:    "ataniq-render-gate",
 			UnitPrefix:         "ataniq-m2-",
 			SlicePrefix:        "ataniq-",
 			WitnessUnit:        "ataniq-witness.service",
@@ -122,6 +141,12 @@ func TestLayout(t *testing.T) {
 			HomeUnit:           "ataniq-home.service",
 			LauncherUnit:       "ataniq-launcher.service",
 			LauncherSocket:     "ataniq-launcher.socket",
+
+			RenderUnit:               "ataniq-render.service",
+			RenderSocketUnit:         "ataniq-render.socket",
+			RenderOperatorSocketUnit: "ataniq-render-operator.socket",
+			RenderWitnessUnit:        "ataniq-render-witness.service",
+			RenderWitnessSocketUnit:  "ataniq-render-witness.socket",
 		}
 		if got := Current(); got != want {
 			t.Errorf("Current() = %+v, want %+v", got, want)
@@ -179,30 +204,19 @@ func TestLayout(t *testing.T) {
 
 	t.Run("ServiceUnitsNotOneUse", func(t *testing.T) {
 		l := Current()
-		units := map[string]string{
-			"DaemonUnit":     l.DaemonUnit,
-			"HomeUnit":       l.HomeUnit,
-			"LauncherUnit":   l.LauncherUnit,
-			"LauncherSocket": l.LauncherSocket,
-			"WitnessUnit":    l.WitnessUnit,
-		}
+		units := unitFields(l)
 		for name, v := range units {
 			if _, _, err := unitid.ParseName(v); err == nil {
 				t.Errorf("%s %q parses as a one-use unit name", name, v)
 			}
-		}
-		// systemd pairs a socket with the service of the same name.
-		if want := strings.TrimSuffix(l.LauncherUnit, ".service") + ".socket"; !strings.HasSuffix(l.LauncherUnit, ".service") || l.LauncherSocket != want {
-			t.Errorf("LauncherSocket = %q, LauncherUnit = %q: want the socket %q of the service", l.LauncherSocket, l.LauncherUnit, want)
 		}
 		slice, err := l.Slice("0123456789abcdef")
 		if err != nil {
 			t.Fatal(err)
 		}
 		devPrefix := devUnitPrefix(t)
-		for _, name := range []string{"DaemonUnit", "HomeUnit", "LauncherUnit", "LauncherSocket"} {
-			v := units[name]
-			if v == slice || v == l.WitnessUnit {
+		for name, v := range units {
+			if v == slice || (name != "WitnessUnit" && v == l.WitnessUnit) {
 				t.Errorf("%s %q equals the slice or the witness unit", name, v)
 			}
 			if strings.HasPrefix(v, l.UnitPrefix) || strings.HasPrefix(v, devPrefix) {
@@ -226,6 +240,42 @@ func TestLayout(t *testing.T) {
 			}
 			if belowPath(v, l.SandboxInputs) || belowPath(l.SandboxInputs, v) {
 				t.Errorf("SandboxInputs %q and %s %q are equal or one is below the other", l.SandboxInputs, name, v)
+			}
+		}
+	})
+
+	// The packs carry the hosts a job may reach and the pricing rules: the
+	// folder is root's configuration, never in a folder the broker's account
+	// writes, and no other folder of the layout lies in it.
+	t.Run("RenderPacksInConfigDir", func(t *testing.T) {
+		l := Current()
+		if l.RenderPacksDir == l.ConfigDir || !belowPath(l.RenderPacksDir, l.ConfigDir) {
+			t.Errorf("RenderPacksDir %q is not below ConfigDir %q", l.RenderPacksDir, l.ConfigDir)
+		}
+		for name, v := range stringFields(l) {
+			if name == "RenderPacksDir" || name == "ConfigDir" || !strings.HasPrefix(v, "/") {
+				continue
+			}
+			if belowPath(v, l.RenderPacksDir) || belowPath(l.RenderPacksDir, v) {
+				t.Errorf("RenderPacksDir %q and %s %q are equal or one is below the other", l.RenderPacksDir, name, v)
+			}
+		}
+	})
+
+	// The gate peers decide who reaches the broker's gate: the file is
+	// root's configuration in ConfigDir, never in or above a folder of the
+	// layout, and no other name of the layout lies in it.
+	t.Run("RenderGatePeersInConfigDir", func(t *testing.T) {
+		l := Current()
+		if l.RenderGatePeersPath == l.ConfigDir || !belowPath(l.RenderGatePeersPath, l.ConfigDir) {
+			t.Errorf("RenderGatePeersPath %q is not below ConfigDir %q", l.RenderGatePeersPath, l.ConfigDir)
+		}
+		for name, v := range stringFields(l) {
+			if name == "RenderGatePeersPath" || name == "ConfigDir" || !strings.HasPrefix(v, "/") {
+				continue
+			}
+			if belowPath(v, l.RenderGatePeersPath) || belowPath(l.RenderGatePeersPath, v) {
+				t.Errorf("RenderGatePeersPath %q and %s %q are equal or one is below the other", l.RenderGatePeersPath, name, v)
 			}
 		}
 	})

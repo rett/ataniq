@@ -29,7 +29,22 @@ const (
 	// ClaudeManagedInside is the managed-settings path of claude. The
 	// lead-hosting design names no path for codex.
 	ClaudeManagedInside = "/etc/claude-code/managed-settings.json"
+
+	// RenderGateInside is where the folder of the render broker's gate
+	// socket is bound, read-only, when the inputs name it
+	// (Inputs.RenderGateDir): the row of a managed start whose lead reaches
+	// the broker. Nothing else is ever bound at or below it.
+	// RenderGateSocketName is the name of the gate socket in that folder, the
+	// file the broker's socket unit listens on.
+	RenderGateInside     = "/ataniq/render"
+	RenderGateSocketName = "render.sock"
 )
+
+// RenderGateSocketInside is the render broker's gate socket inside, the path
+// Qargi's gate connects to: the socket RenderGateSocketName in the folder
+// bound at RenderGateInside. It exists only in a sandbox whose table has the
+// render gate row.
+const RenderGateSocketInside = RenderGateInside + "/" + RenderGateSocketName
 
 // GitIdentityInside is the git identity file inside, which GIT_CONFIG_GLOBAL
 // names: the file GitIdentityFileName in the folder bound at

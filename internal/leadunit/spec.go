@@ -190,9 +190,9 @@ type Spec struct {
 	// Bound is set for a unit of a managed launch: the U1 tuple and the
 	// purpose its name derives from (see [Bound]). It is nil for every other
 	// unit, a scratch lead's included, which is started and checked as before.
-	// The members after it (User, Group, Slice, GoFile and Stdio) are for a
-	// bound spec only: on an unbound spec each must be zero, and
-	// [Spec.Validate] refuses it otherwise.
+	// The members after it (User, Group, Slice, GoFile, Stdio and
+	// SupplementaryGroups) are for a bound spec only: on an unbound spec each
+	// must be zero, and [Spec.Validate] refuses it otherwise.
 	Bound *Bound
 	// User is the account the unit runs as: 1 to 31 bytes of [a-z0-9_-]
 	// starting with [a-z_], never "root".
@@ -210,6 +210,35 @@ type Spec struct {
 	// Stdio carries the descriptors the caller opened for the unit's standard
 	// streams. leadunit never opens, reads, writes or closes them.
 	Stdio *Stdio
+	// SupplementaryGroups is the extra group of a bound workload unit, by its
+	// numeric id, for that one start: the launcher's render gate group, which
+	// a workload gets only when root's managed inputs of its lead name the
+	// gate folder. It is nil for every other spec. [Spec.Validate] allows it
+	// on a bound workload spec only, with exactly one id that [ValidGroupID]
+	// accepts; [ManagedProperties] lists it as SupplementaryGroups.
+	SupplementaryGroups []uint32
+}
+
+// The bounds of [ValidGroupID]: the most a canonical id may be, and the range
+// systemd keeps for its dynamic users and groups.
+const (
+	maxGroupID       = 2147483647
+	dynamicGroupLow  = 61184
+	dynamicGroupHigh = 65519
+)
+
+// ValidGroupID reports whether gid may be a supplementary group of a bound
+// unit: from 1 to 2147483647, outside systemd's dynamic range 61184 to 65519
+// and neither 65534 (the overflow group) nor 65535 (the 16-bit -1). Root's
+// group, 0, never is.
+func ValidGroupID(gid uint32) bool {
+	switch {
+	case gid == 0, gid > maxGroupID:
+		return false
+	case gid >= dynamicGroupLow && gid <= dynamicGroupHigh, gid == 65534, gid == 65535:
+		return false
+	}
+	return true
 }
 
 // ValidateUnitName returns an error wrapping [ErrInvalidSpec] unless name is a
@@ -280,7 +309,9 @@ func validEnvName(name string) bool {
 // Validate returns an error wrapping [ErrInvalidSpec] when the spec is not one
 // a unit may be started from. A spec with [Spec.Bound] set must also satisfy
 // every rule of [Bound], the name derived by internal/unitid among them;
-// a spec without it must have User, Group, Slice, GoFile and Stdio all zero.
+// a spec without it must have User, Group, Slice, GoFile, Stdio and
+// SupplementaryGroups all zero, and only a bound workload spec may have
+// SupplementaryGroups, with exactly one id that [ValidGroupID] accepts.
 // The rules for the rest are: a unit name that [ValidateUnitName] refuses; an
 // epoch of 0; an intent that is empty, longer than 128 bytes or outside
 // [A-Za-z0-9:_.@-] (the intent is read back from the description, which has
@@ -414,6 +445,7 @@ func (s Spec) clone() Spec {
 	s.Argv = append([]string(nil), s.Argv...)
 	s.Env = append([]string(nil), s.Env...)
 	s.Hardening = append([]Hardening(nil), s.Hardening...)
+	s.SupplementaryGroups = append([]uint32(nil), s.SupplementaryGroups...)
 	if s.Limits != nil {
 		l := *s.Limits
 		s.Limits = &l

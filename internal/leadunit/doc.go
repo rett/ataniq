@@ -35,10 +35,13 @@
 // [Spec.Validate] refuses any other name, so a name is valid because of the
 // tuple and no function here computes one. A bound spec also carries User,
 // Group, Slice, GoFile (the ConditionPathExists of the one-use unit) and the
-// descriptors of its [Stdio]; [ManagedProperties] lists the first four as
-// properties. A spec without Bound is a scratch lead's: it keeps its legacy
-// name and its v1 description, and a unit of a legacy name is never taken for a
-// managed one.
+// descriptors of its [Stdio], and a workload may carry one supplementary group
+// ([Spec.SupplementaryGroups], the launcher's render gate group);
+// [ManagedProperties] lists all but the descriptors as properties. A
+// supplementary group is not part of what [MatchBound] compares: it is set at
+// the start and is no part of the unit's identity. A spec without Bound is a
+// scratch lead's: it keeps its legacy name and its v1 description, and a unit
+// of a legacy name is never taken for a managed one.
 //
 // The description of a bound spec is display text for people: it is never
 // parsed, [ParseDescription] gives ok false for it, and it proves nothing. What

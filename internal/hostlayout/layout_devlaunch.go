@@ -52,21 +52,39 @@ var dev = Layout{
 	InstanceRun:        "/run/ataniq-devlaunch-instance",
 	DeskState:          "/var/lib/ataniq-devlaunch-desk",
 	WitnessGuard:       "/var/lib/ataniq-devlaunch-witness",
-	SandboxInputs:      "/etc/ataniq-devlaunch/sandbox-inputs",
-	AgentsDir:          "/usr/lib/ataniq-devlaunch-agents",
+
+	RenderStateDir:          "/var/lib/ataniq-devlaunch-render",
+	RenderSocketDir:         "/run/ataniq-devlaunch-render",
+	RenderOperatorSocketDir: "/run/ataniq-devlaunch-render-operator",
+	RenderWitnessStateDir:   "/var/lib/ataniq-devlaunch-render-witness",
+	RenderWitnessSocketDir:  "/run/ataniq-devlaunch-render-witness",
+	RenderSignersPath:       "/etc/ataniq-devlaunch/render-signers",
+	RenderPacksDir:          "/etc/ataniq-devlaunch/render-packs",
+	RenderGatePeersPath:     "/etc/ataniq-devlaunch/render-gate-peers",
+
+	SandboxInputs: "/etc/ataniq-devlaunch/sandbox-inputs",
+	AgentsDir:     "/usr/lib/ataniq-devlaunch-agents",
 
 	DaemonExe:   "ataniqd-devlaunch",
 	HomeExe:     "ataniq-home-devlaunch",
 	LauncherExe: "ataniq-launcher-devlaunch",
 	HolderExe:   "ataniq-holder-devlaunch",
 	WitnessExe:  "ataniq-witness-devlaunch",
-	ProbeExe:    "ataniq-probe",
-	HookExe:     "ataniq-hook",
-	DeskExe:     "ataniq-desk",
 
-	DaemonUser:         "ataniqd-dev",
-	HomeUser:           "ataniq-home-dev",
-	WitnessUser:        "ataniq-witness-dev",
+	RenderExe:        "ataniq-render-devlaunch",
+	RenderWitnessExe: "ataniq-render-witness-devlaunch",
+
+	ProbeExe: "ataniq-probe",
+	HookExe:  "ataniq-hook",
+	DeskExe:  "ataniq-desk",
+
+	DaemonUser:  "ataniqd-dev",
+	HomeUser:    "ataniq-home-dev",
+	WitnessUser: "ataniq-witness-dev",
+
+	RenderUser:        "ataniq-render-dev",
+	RenderWitnessUser: "ataniq-render-witness-dev",
+
 	HolderUserPrefix:   "ataniq-dev-h",
 	WorkloadUserPrefix: "ataniq-dev-w",
 	DeskUser:           "ataniq-desk-owner-dev",
@@ -74,6 +92,8 @@ var dev = Layout{
 	HomeGateGroup: "ataniq-homegate-dev",
 	LaunchGroup:   "ataniq-launch-dev",
 	DeskGroup:     "ataniq-desk-dev",
+
+	RenderGateGroup: "ataniq-render-gate-dev",
 
 	UnitPrefix:  "ataniq-m2-",
 	SlicePrefix: "ataniq-dev-",
@@ -83,6 +103,12 @@ var dev = Layout{
 	HomeUnit:       "ataniq-dev-home.service",
 	LauncherUnit:   "ataniq-dev-launcher.service",
 	LauncherSocket: "ataniq-dev-launcher.socket",
+
+	RenderUnit:               "ataniq-dev-render.service",
+	RenderSocketUnit:         "ataniq-dev-render.socket",
+	RenderOperatorSocketUnit: "ataniq-dev-render-operator.socket",
+	RenderWitnessUnit:        "ataniq-dev-render-witness.service",
+	RenderWitnessSocketUnit:  "ataniq-dev-render-witness.socket",
 }
 
 // Current returns the build's table: the dev values.
@@ -227,16 +253,17 @@ func CheckHost(root fs.FS, exe string) error {
 	return nil
 }
 
-// CheckSelf refuses an executable that is not one of the five dev
-// executables, by name, in the dev folder: exe must be absolute and clean, its
-// folder exactly the dev LibDir. The read-only commands "waiver-draft" and
+// CheckSelf refuses an executable that is not one of the seven dev
+// executables, by name, in the dev folder: the daemon, the home, the
+// launcher, the holder, the witness, the render broker and the render witness.
+// exe must be absolute and clean, its folder exactly the dev LibDir. The read-only commands "waiver-draft" and
 // "--version" are exempt from this rule only; [CheckHost] still applies to
 // them.
 func CheckSelf(exe, command string) error {
 	if command == "waiver-draft" || command == "--version" {
 		return nil
 	}
-	names := []string{dev.DaemonExe, dev.HomeExe, dev.LauncherExe, dev.HolderExe, dev.WitnessExe}
+	names := []string{dev.DaemonExe, dev.HomeExe, dev.LauncherExe, dev.HolderExe, dev.WitnessExe, dev.RenderExe, dev.RenderWitnessExe}
 	if !absClean(exe) || path.Dir(exe) != dev.LibDir || !slices.Contains(names, path.Base(exe)) {
 		return &Refusal{CodeOutsideTrustRoot, "own-path", "the executable is not a dev executable in " + dev.LibDir}
 	}

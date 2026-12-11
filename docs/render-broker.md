@@ -1,0 +1,662 @@
+# The render broker
+
+The render broker, `ataniq-render`, holds the paid generator API keys of a host
+and enforces the budget envelopes the owner signs, for the Qargi gates of the
+managed leads. A lead never holds a key. Its gate sends the broker a signed
+launch, the broker checks it against the owner's envelope, meters it, makes the
+provider call with the key it holds and keeps the outputs and a signed receipt
+of every step. There is one meter per host, and it lives in the broker.
+
+This page is the operator and developer guide. The wire and record formats,
+the admission order and the test vectors are the shared specification
+(revision 16, vendored byte for byte under
+`internal/renderbroker/testdata/render-broker/`: `formats.md` and `vectors/`).
+That text is not edited here, and this page does not repeat it.
+
+The broker is provisional and unqualified, and no release contains it. The
+program and its witness are built only by `make devlaunch-build`, for the
+scratch machine (`ataniq-render-devlaunch` and
+`ataniq-render-witness-devlaunch`), and `make managed-build` leaves them out.
+The install kit already writes the accounts, folders and units of the release
+names, and never starts them.
+
+## Where the code is
+
+| Part | Package or command | What it does |
+| --- | --- | --- |
+| Core | `internal/renderbroker/{rbjson,rbsig,rbrecord,rbpack,rbstate,rbvector}` | The pure logic: canonical JSON, SSHSIG and Ed25519, records and codes, pack rules, the store and the three-step write, and the vector checker. Every vector passes against in-memory fakes. It takes the host through the injected interfaces of `rbstate.Deps` and never touches a file, a socket or a process (`TestCoreFence`). |
+| Host keys | `internal/renderbroker/hostkey` | The broker's instance key and the owner pin file. |
+| Store | `internal/renderbroker/diskstore` | The store and the witness domain as files, with an atomic commit point. |
+| Witness | `internal/renderbroker/witnessd`, `cmd/ataniq-render-witness` | The witness process and the broker's client. |
+| Sockets | `internal/renderbroker/ipc` | The gate socket, root's operator socket and the `enter_key` request. |
+| Client | `internal/renderbroker/client` | One exchange with either socket: the hello checked against the broker's account, one request, one reply, under the server's bounds. Record files pass through unchanged. |
+| Transport | `internal/renderbroker/transport` | The provider client: Varlink name resolution, exact-name pinning, refusal of local addresses. |
+| Packs | `internal/renderbroker/packfs` | The root-owned packs folder, read by a no-follow walk. |
+| Credentials | `internal/renderbroker/credstore` | The provider keys the owner entered. |
+| Service | `cmd/ataniq-render` | `ataniq-render serve`: assembles the parts and serves the sockets. The same program holds root's operator commands and the receipts read ([below](#operator-commands)). |
+
+## Accounts
+
+All names come from `internal/hostlayout`. The release names are shown; the dev
+launch layout adds `-dev` to the accounts and the group (`ataniq-render-dev`,
+`ataniq-render-witness-dev` and `ataniq-render-gate-dev`) and names its
+folders `ataniq-devlaunch-render...`.
+
+| Account or group | Is | Rules |
+| --- | --- | --- |
+| `ataniq-render` | The broker's system account, with its own group | No login shell, no home folder (its passwd home is `/`), no supplementary group. The broker refuses to run as root or as any other account. |
+| `ataniq-render-witness` | The witness's system account, with its own group | The same rules. The broker refuses to start when the witness's account is root or its own. |
+| `ataniq-render-gate` | The gate group | It has no member, ever. The group that owns the broker's run folder is what lets a process reach the gate socket. |
+
+**The per-start supplementary group.** A managed workload gets the gate group
+as one supplementary group of its unit at each start, from the launcher, and
+only when root's managed inputs file of its lead names the gate folder in
+`sources.render_gate_dir` (see
+[the lead sandbox guide](lead-sandbox.md#the-file-system-view)). Nobody joins
+the group by hand, and the read-only service-user check refuses any member of
+it ([service users](../deploy/ai-host/svc-users/README.md)). Holding the group
+only lets a process connect: the broker admits a peer by the gate peers file,
+below.
+
+## Folders and files
+
+The install kit (phase base) makes the accounts, the state and run folders and
+the units ([INSTALL.md](../deploy/ai-host/svc-users/INSTALL.md#the-render-brokers-units)).
+Everything else here is the broker's own or root's configuration, which the
+owner writes on an AI host and the lead writes on the scratch machine.
+
+| Path (release names) | Owner and mode | Holds |
+| --- | --- | --- |
+| `/var/lib/ataniq-render` | `ataniq-render`, 0700 | The broker's state folder. It holds `broker.key` (the instance key), `store/` (the store domain, and the output bodies), `witness-anchor` (the last witness mark the broker saw) and `credentials/` (one file per provider key). Every file is 0600 and every folder 0700, none a link. |
+| `/var/lib/ataniq-render-witness` | `ataniq-render-witness`, 0700 | The witness's state folder: `witness/` (the witness domain) and `journal` (its append-only hash chain). The broker cannot read or write it. |
+| `/run/ataniq-render` | `root:ataniq-render-gate`, 0750 | The gate socket `render.sock`, 0660. |
+| `/run/ataniq-render-operator` | `root:root`, 0711 | The operator socket `operator.sock`, 0600. The broker searches the folder to check the socket by its path and cannot list or write it. |
+| `/run/ataniq-render-witness` | `root:ataniq-render`, 0750 | The witness socket `witness.sock`, 0660, owned by the witness account. |
+| `/etc/ataniq/render-signers` | root, no group or world write | The owner pin. Root writes it by hand: the owner on an AI host, the lead on the scratch machine (dev names only). |
+| `/etc/ataniq/render-packs` | root, 0755 | The installed packs, one folder per pack. Root installs them by hand: the owner on an AI host, the lead on the scratch machine (dev names only). The kit makes the folder empty. |
+| `/etc/ataniq/render-gate-peers` | root, 0644 | The gate peers file. Root writes it by hand: the owner on an AI host, the lead on the scratch machine (dev names only). |
+| `/usr/lib/ataniq/ataniq-render`, `/usr/lib/ataniq/ataniq-render-witness` | root | The executables. |
+
+The state folders lie directly in `/var/lib`. The run folders come from
+`tmpfiles.d`, not from the socket units, so each exists with its owner, group
+and mode before its socket can start.
+
+**Packs.** A pack names the hosts a job may reach and the pricing rules
+(`generator-rules/1`). The broker loads every pack of the folder at its start
+through a no-follow walk, and refuses the whole folder, so it never runs on a
+partly loaded set, when any entry is a link, a special file, a mount point, a
+file with a second link, not owned by root, or writable by group or others, or
+when two names of one folder differ only in ASCII case or two packs have one
+digest. A change to a pack takes a restart.
+
+**The gate peers file** is one JSON object, `{"format":
+"ataniq-render-gate-peers/1", "peers": [...]}`. Each peer has exactly the five
+members `user`, `cgroup`, `below`, `project` and `role`: the account the peer
+runs as, the control group of its unit (exactly, or with `below` true the unit
+and every group below it), and the project and role its requests must carry.
+A duplicate, unknown or missing member refuses the whole file. An empty list
+admits no one. The broker reads it once, at its start.
+
+A managed lead's workload unit has a new name at every launch, so an entry for
+a lead names its workload account and its instance slice with `below` true, not
+one unit. The recipe is in
+[INSTALL.md](../deploy/ai-host/svc-users/INSTALL.md#the-render-brokers-units)
+and, for the dev files, in
+[the dev kit's README](../qualification/devlaunch/README.md#the-gate-peers-entry-of-a-lead).
+
+## Sockets
+
+| Socket | Path | Who connects | Serves |
+| --- | --- | --- | --- |
+| Gate | `/run/ataniq-render/render.sock` | A gate peer: a process of a listed account, whose control group, project and role match the peer's entry, and which the walk of `internal/peeradmit` admits | The gate's signed requests (launch, execute, status, complete, receipts, output, stop), and the owner-signed records (register, reconcile, lookup, release) and import. Root is never a gate peer. |
+| Operator | `/run/ataniq-render-operator/operator.sock` | Root alone | The qualify, operator and `enter_key` requests, and the owner-signed records and import. |
+| Witness | `/run/ataniq-render-witness/witness.sock` | The broker's account alone | The witness's read, genesis, prepare, commit and generation requests. |
+
+The system manager makes all three (socket activation) and the programs
+inherit them. A program checks the descriptor and the folders and never binds,
+creates, changes or removes a file there. If the client cannot set the
+connection deadline, it closes the socket and clears the encoded request
+before sending any bytes. A connection carries one exchange:
+the server reads the peer's credentials before it reads or writes a byte, sends
+a hello with its own, reads one request, answers it and closes. A request is a
+frame of a 4-byte length and canonical JSON, and a signed record travels as the
+base64 of its exact bytes, so the broker judges the bytes the client sent.
+
+## Keys
+
+**The broker's key.** The broker makes its instance key, an Ed25519 key that
+signs receipts and registration acknowledgements, on its first start, in its
+state folder, and never overwrites it. At that start it prints once, to the
+journal, the text the owner pins on Qargi's side:
+
+```
+ataniq-render: made the broker's instance key; pin it on qargi's side as broker_key_id:
+broker_key_id SHA256:...
+broker_public_key ssh-ed25519 ...
+```
+
+Read the line from the journal after the first start; it is not printed again.
+The key is made before the broker looks for the owner pin, so the line is
+printed even when that first start then stops because the pin file is missing.
+
+The broker makes the key only for a new broker, whose store and witness are
+both empty, and so only once it has reached its witness. When the key file is
+missing but the store or the witness holds state, the broker refuses to start
+(`refused: the instance key is missing while the store holds state; the owner
+restores it`, or the same about the witness) and makes no key: it never starts
+under a new identity that Qargi has not pinned. Only the owner restores
+`broker.key` and decides what follows.
+
+**The owner pin.** `/etc/ataniq/render-signers` names the one owner key that
+may sign the five owner records. It is one key line, and no other line but
+blank ones and comments:
+
+```
+PRINCIPAL namespaces="render-envelope,render-reconcile,render-qualify,render-lookup,render-release" ssh-ed25519 BASE64 [COMMENT]
+```
+
+The option lists the five namespaces once each and nothing else, the key is
+`ssh-ed25519`, the file is at most 4 KiB, owned by root, not writable by group
+or others and not a link. The first store keeps the pin it was made with, and
+the broker refuses to start when the file's pin is not the store's
+`owner_pin`. A pin rotation is an operator change, not an edit of the file
+alone ([formats.md](../internal/renderbroker/testdata/render-broker/formats.md),
+section 1, "Order rule for rotations").
+
+**The namespaces.** Every SSHSIG namespace the repository signs or verifies is
+in one table, with its owner package, in `tests/namespace_registry_test.go`
+(owner decision D7). The five `render-*` namespaces belong to
+`internal/renderbroker/rbstate`. A namespace that is not in the table, or that
+two packages use for different records, fails `./tests/ -run NamespaceRegistry`.
+
+## The witness
+
+The witness is a separate process under its own account and in its own state
+folder. It holds the witness domain of the specification: per envelope, the
+witnessed summary (digest, receipt head, counters, stops), the quarantine, the
+pending release and the retirement, and globally the instance generation, the
+clock floor and the policy. The broker's three-step write goes through it: the
+witness records a prepared summary, the broker commits its store, and the
+witness marks the summary committed. The broker takes no external action, such
+as a provider call, before the entry is committed. The witness has no network
+and one peer, the broker, and it refuses any change that would rewrite
+history (the rules are listed in `internal/renderbroker/witnessd/doc.go`).
+
+**The phase 1 limit.** The witness protects against the loss or restore of one
+domain, not of both together:
+
+- A restore of the broker's store alone leaves the witness ahead of the store.
+  The startup checks find the store stale, or a witnessed envelope fenced, and
+  quarantine it.
+- A restore of the witness's folder alone leaves it behind the anchor the
+  broker keeps in its own state folder. Every read then answers `ErrBehind` and
+  the broker stays down.
+- **Restoring both folders together, to copies taken at the same time, goes
+  undetected.** Nothing outside the two folders remembers a later state, so the
+  generation counter and the witnessed heads go back with them, and so do the
+  spent budgets. Phase 2 adds evidence held outside both folders.
+
+Neither first case is ever repaired in silence: the owner decides what follows.
+Do not restore either folder from a backup unless the owner means to take the
+last case.
+
+Each receipt declares the state after its decision. A stop stays unresolved
+until a signed owner decision names its code and sequence. A stopped refusal
+requires a preceding stop. Reopening requires an unresolved stop, and the
+envelope opens only when the owner lifts the last one. History and retired
+status report the state derived from the signed chain. A gate refuses a stop
+list that disagrees with that chain, even if the witness holds the same list.
+
+A forbidden receipt invalidates its envelope's chain even if an earlier broker
+signed it and the witness committed it. At run time history, launch replay and
+import answer `STORE_STALE`. Output answers `OUTPUT_DAMAGED`. At startup a
+forbidden code or status yields `LEDGER_BINDING_MISMATCH`. An inconsistent
+stop transition in an otherwise matching entry yields `STORE_INCONSISTENT`.
+The broker quarantines that envelope and continues serving healthy envelopes.
+
+The broker remembers one verified chain per envelope, keyed by the broker
+signing key ID, envelope ID and canonical entry digest. The digest covers the
+receipts and owner records. A successful walk or a committed writer transition
+updates the memo. Every gate decision still compares the store and policy with
+the witness. Reads check their required witnessed bindings before serving.
+
+The owner preserves both domains and compares the provider's billing with the
+last committed witnessed head and counters. If the store alone was damaged, a
+valid store matching the current witness can support an owner-signed release
+after recovery. If the witness committed the forbidden receipt, the owner can
+register a signed successor under section 7.5 with the predecessor's committed
+spend, including open reservations. The retired ledger retains the evidence.
+
+## The transport
+
+The broker sends a provider request only through its own client, and the client
+keeps these rules:
+
+- **Exact names.** A request goes only to a host that is in both the
+  environment allowlist and the pack's hosts for the step (`service.hosts` for
+  submit and poll, `download_hosts` for a fetch). The envelope's own host lists
+  are applied by the core first. The environment allowlist is not a control
+  of its own: `ataniq-render serve` builds it, at its start, from the hosts of
+  the installed packs it loaded (the hosts of every step and the download
+  hosts), so it holds exactly what the packs name and adds nothing to them. A
+  pack that fails to load adds no host. Which hosts the broker may reach is
+  therefore decided by the installed packs alone.
+- **Resolved over Varlink only.** Names are resolved through
+  systemd-resolved's Varlink socket, never through Go's resolver or a resolver
+  on a local address. Without resolved the transport fails closed. The
+  connection goes to the resolved address while the TLS server name and the
+  certificate check stay on the host name.
+- **No private or own addresses.** At dial time a destination must be global
+  unicast and outside every special-purpose range (private, shared, loopback,
+  link-local, documentation, multicast, reserved, unique local, and the IPv6
+  forms that carry an IPv4 address), and must not be an address of one of this
+  host's own interfaces. The broker's unit adds a narrower rule at the network
+  layer: its `IPAddressDeny=` denies only local and private ranges (localhost,
+  link-local, multicast, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+  `100.64.0.0/10` and `fc00::/7`). It does not add the packs' host rule at the
+  network layer, so the unit lets the broker reach any other address, and only
+  the broker's own client keeps it to the packs' hosts.
+- **No redirects, no retries, no reuse.** A 3xx comes back as it is and the
+  core refuses it. The client keeps no cookie jar, ignores the proxy
+  environment, retries nothing and reuses no connection.
+- Submit, poll and fetch carry the operation's absolute elapsed deadline through
+  dispatch, credential lookup, pacing and the HTTP exchange. Section 7.2
+  applies only if the transport observes the deciding fact strictly before
+  that deadline. The fact may be the headers, the first byte over the cap,
+  EOF or a read error. Otherwise submit and poll return `PROVIDER_TIMEOUT`
+  and keep the reservation. After valid ready usage, a late fetch settles
+  with `FETCH_FAILED` and publishes no output for that slot. A late header
+  supplies no HTTP status. If headers arrived in time but a required body
+  read timed out, the receipt can record the status alongside the timeout.
+  Only a 200 response or a 4xx submit can require a body. Closing the body
+  preserves the outcome.
+- Under section 7.2, an interrupted submit or poll JSON body (including a
+  reader-reported timeout) or a JSON body over 1 MiB yields
+  `PROVIDER_MALFORMED`, keeps the reservation and stops the envelope.
+  A fetch checks the slot's media type first. It requires one Content-Type
+  field containing a single valid
+  HTTP media type allowed for the slot. Type and subtype are tokens. Each
+  parameter has a token name, an equals sign and a token or quoted value.
+  Spaces and tabs may surround the field value or a semicolon. Whitespace
+  around the equals sign is invalid. Missing, repeated, list-valued or malformed
+  fields yield `OUTPUT_TYPE_MISMATCH` and prevent publication of that slot.
+  The transport decides a disallowed type from the headers before reading the
+  body. With an allowed type, observing the first byte past the
+  limit yields `OUTPUT_TOO_LARGE`, including when that read also fails.
+  An interrupted in-limit output yields `FETCH_FAILED` and publishes nothing.
+- **The key on submit and poll only.** The provider key goes in the header of a
+  submit or a poll and never on a fetch of a result.
+
+## Entering a provider key
+
+A provider key enters the broker only from root, through the operator socket,
+as an `enter_key` request with two members, `label` (the credential's label, an
+identifier of section 2.5 of the specification) and `key` (1 to 4096 visible
+ASCII bytes). Root sends one with `ataniq-render key enter LABEL`
+([below](#operator-commands)). The install kit never writes or asks for a key.
+
+The server answers the request itself and never hands it to the broker core.
+A halt before the credential write answers `BROKER_DOWN` and leaves the
+previous key in place. Before rotating the key, the broker sets a write deadline
+of at most two seconds for the reply prefix. A deadline setup failure closes
+the connection. If the store keeps the key, the broker attempts the `ok` prefix
+before releasing the halt fence. A slow write can commit after the reply
+deadline has expired. The key file
+has the label as its name and mode 0600 in the state folder's `credentials`
+directory. The server answers `KEY_LABEL` or `KEY_INVALID` for a bad label or key, `KEY_STORE` when the store
+could not keep it and `KEY_NO_STORE` when the broker has none. The key never
+reaches a reply, an error or a log line: the request is read into a value that
+prints as `[withheld]`. The client encodes the key directly into its request
+bytes. The server accepts the `key` member only as a top-level JSON string.
+A non-string value or a nested `key` member, including one inside an array
+element, causes the splitter to clear and refuse the whole frame before general
+parsing. For a valid string the server clears the received frame before calling
+the store and clears the decoded key when the request ends.
+If a frame read fails, the reader clears any partial body before returning the error.
+
+**A key takes effect after a restart.** The broker chooses its transport at its
+start: until a key is on file it sends no provider request, and logs
+`no provider key is on file`. Restart the broker after the first key enters.
+At each start the broker checks every key file as a send would read it (type,
+owner, mode 0600, one link, not a symbolic link, size and content), and a key
+file that fails refuses the start with its label and the reason
+(`refused: the credential store in DIR: the key under LABEL: ...`), never the
+key.
+
+**A missing key file.** A launch whose envelope names a label with no key file
+on file is refused `CREDENTIAL_POLICY` at admission. The broker checks again
+just before it sends, so a key file removed while the broker runs gives the
+same refusal at send: nothing was sent, the launch's units are released and the
+call is counted. The broker asks the credential store whether the file is there
+and does not read the key.
+
+## Operator commands
+
+The broker's program also holds the commands that talk to a running broker.
+Each opens one connection, checks that the hello comes from the broker's
+account (`ataniq-render`, or `ataniq-render-dev` for the dev build, which
+names its program `ataniq-render-devlaunch`), sends one request and prints
+the answer. All but `receipts` are root's: they use the operator socket or
+read the broker's state folder, and refuse any other account before they
+connect.
+
+| Command | Socket | What it does |
+| --- | --- | --- |
+| `ataniq-render key enter LABEL` | Operator | Reads the provider key from standard input and sends it under `LABEL`. Standard input must be a pipe or regular file. A terminal is refused before reading. The key never goes in an argument. |
+| `ataniq-render key list` | None | Prints the labels of the keys on file, one per line, from the `credentials` folder of the state folder. It never opens a key file and never creates the folder. |
+| `ataniq-render operator FILE` | Operator | Sends an operator change. |
+| `ataniq-render register FILE` | Operator | Sends a signed `render-envelope/1` and prints the answer's kind, the envelope state and the registration (the file's envelope id and the ledger head). |
+| `ataniq-render reconcile FILE` | Operator | Sends a signed `render-reconcile/1`. |
+| `ataniq-render release FILE` | Operator | Sends a signed `render-release/1`. |
+| `ataniq-render lookup FILE` | Operator | Sends a signed `render-job-lookup/1` and prints the attempt, the plain provider job id (or `none recorded`), the vendor, the key label, the owner-declared terms without their URL and the audit sequence. |
+| `ataniq-render receipts PROJECT ROLE REQUEST...` | Gate | Reads an envelope's receipts, one page per request file, and prints one line per receipt, the envelope state and a count. |
+
+Registration verifies the owner signature before waiting for either the
+envelope or its predecessor. It uses the configured pin for a new envelope
+and the accepting pin for an existing one. After taking both locks in ID
+order, it rechecks the slot and witness before acting.
+
+**Record files.** A command sends the file's bytes unchanged: the broker alone
+judges the record, white space included. The file must be a regular file, not
+a link, of at most 3 MiB less 4 KiB. The owner signs the record elsewhere;
+the commands sign nothing.
+
+**What they print.** A command prints only the fields named here, each checked
+against its own form first. Whatever fails its form prints as `[withheld]`.
+
+- The answer's kind and code print when the specification or the server names
+  them, and the envelope state when it is `open` or `stopped`; any other kind,
+  code or state prints as `[withheld]`.
+- An identifier prints when it matches the specification's identifier grammar
+  exactly (section 2.5: 1 to 64 lowercase letters, digits and hyphens,
+  not starting with a hyphen): the envelope id of a
+  registration, the attempt of a lookup and of each receipt line, and the key
+  label of a lookup. A value of any other shape (mixed case, an underscore or
+  another mark, or longer than 64 bytes), which is how a provider key looks, is
+  withheld, so a key a faulty broker put in such a field does not reach the
+  terminal. Where the operator's own record names a value, the command prints
+  it in preference to the broker's: `register` the `id` of the file's
+  envelope, `lookup` the file's `attempt_id`. A record that names none (or
+  none of the grammar) leaves the broker's answer to print under the same
+  rule.
+- Free text, which is the vendor and the plan tier of a lookup (the
+  specification gives them no grammar), prints when it is of the identifier
+  grammar, or when it is plain text: 1 to 64 letters, digits, spaces and
+  `. , ( ) + - _`, starting with a letter or digit, holding no host name and
+  nothing shaped like a credential (six digits or more, or a long run of
+  letters and digits), and not a value the credential store would accept as a
+  key (a value without a space). Anything else prints as `[withheld]`.
+- A receipt line holds the receipt's sequence, kind, attempt, status, code,
+  envelope state and cumulative meter. A lookup's terms line holds the plan
+  tier (free text), the source when it is `owner-declared` and the declared
+  date when it is a date.
+
+No command prints a record, a URL or a key. The broker answers no URL and no
+credential by the specification, and the commands do not rely on that alone.
+
+**The job id.** `lookup` is the one command that prints a provider value: the
+plain provider job id, which the owner decided it shows (the specification
+shows it through the owner lookup alone). The id is printed as it is when it is
+1 to 256 bytes of visible ASCII and holds no `://`, so that a provider cannot
+make the terminal act or put a URL in front of the owner; any other id prints
+as `[withheld]`. A lookup of an attempt with no job id prints `none recorded`.
+The job reference, the envelope digest and the terms' URL are never printed.
+
+**Exit status.** A command exits 0 when the broker did what was asked: an `ack`
+for `register`, a `receipt` or a stored one for `reconcile` and `release`, `ok`
+for `operator` and `key enter`, a lookup and every page of the ledger. A
+refusal prints `refused: CODE` (or `refused by the socket: CODE` for the
+socket's own codes, such as `KEY_INVALID`) and exits 1. So does any other
+answer, such as a registration conflict's stop receipt, which is printed and
+followed by `not done:`. A wrong use prints the usage and exits 2. Local
+failures, such as an unreadable file or a socket that does not admit the
+account, go to standard error with exit 1.
+
+**Entering a key.** Run `systemd-ask-password 'Key:' | ataniq-render key enter LABEL`
+or `ataniq-render key enter LABEL < FILE`. The command refuses terminal input
+before prompting or reading. Supply exactly one line of 1 to 4096 visible
+ASCII characters followed by EOF. The final newline (LF or CRLF) is optional.
+For a pipe, close the writing end after supplying the key. Two entries sharing
+one pipe are unsupported. A regular file is read in one bounded read at its
+current position. The command checks the key before sending it and clears its
+copy afterwards. The key never reaches an argument, output, error or log line.
+Restart the broker after the first key enters.
+
+**Receipts.** `render-receipts/1` is a gate request: the gate's key signs
+it, and only a gate peer reaches the gate socket, so `receipts` runs as a gate
+peer's account inside its unit, never as root. `PROJECT` and `ROLE` are the
+binding of that peer's entry in the gate peers file. Each `REQUEST` file holds
+one signed page request. The command sends the first file, and sends the
+next only when it asks from the sequence the broker said comes next and names
+the same envelope. When the ledger goes on past the last file, the command
+prints what it read, names the sequence to sign a request from, and exits 1.
+The pages must continue one another: a page whose sequences skip, repeat or
+lack their receipts stops the read.
+
+## Starting and stopping
+
+The kit's units are installed and never enabled or started. The witness is
+started by its socket and the broker by its own, and the broker's unit requires
+the witness's socket. `ataniq-render serve` takes every name from the host
+layout and stops at the first failure with the reason in the journal, in this
+order: the account, the store and the witness, the instance key and the owner
+pin (a new broker makes its key and saves the witness's first document and
+then the first store), the packs and the credential store, the gate peers file
+and the sockets, and the broker's startup, which must leave it up. The broker logs what its startup
+did (it recovers, quarantines or fences an envelope that disagrees with the
+witness). On `SIGTERM` it
+stops accepting, lets the exchanges in flight run for a grace period, closes
+their connections, waits for every operation to end and closes its stores.
+
+**The units' network and families.** The broker's service unit allows
+`AF_UNIX`, `AF_INET`, `AF_INET6` and `AF_NETLINK`: `AF_NETLINK` is the family
+through which the transport's dial-time check reads the host's own addresses
+(`net.InterfaceAddrs`), and without it that check fails under the unit. The
+witness's unit has `PrivateNetwork=yes` and allows `AF_UNIX` only. The broker's
+`IPAddressDeny=` is described under [the transport](#the-transport).
+
+**A write that fails after a send takes the broker down.** From the moment an
+operation hands a request to the provider client, any failure of its writes (a
+store that cannot be loaded, a clock behind the floor, a receipt that cannot be
+signed, a failed save) halts the broker: the process keeps its sockets, every
+broker operation answers `BROKER_DOWN` and nothing more is served, because the
+request may have reached the provider and a refusal would release the units of
+a call it received. Only the next start decides that attempt, from durable
+evidence, as an uncertain outcome (`RESTART_OUTCOME_UNKNOWN` or
+`RESTART_AFTER_ACCEPT`) with its reservation kept. A failure before the send
+keeps its own answer and the broker keeps serving. A halt stops writes as well
+as requests. A request waiting for an envelope or the write lock also answers
+`BROKER_DOWN` after a halt, without issuing a handle or returning receipts.
+The socket rechecks the halt before writing the first byte of every reply,
+including refusals and output. A reply still waiting to start becomes
+`BROKER_DOWN`.
+An operation whose request was out when another operation halted
+the broker writes nothing of the answer (no receipt, no counter change) and
+answers `BROKER_DOWN`, and the next start books that attempt
+`RESTART_OUTCOME_UNKNOWN`.
+
+**Every request is checked against the witnessed clock floor.** Each request
+to the provider (the submit, every poll and every fetch) reads the clock just
+before it is sent and compares that reading with the witness's clock floor,
+the one floor for every envelope, which another envelope's write may have
+raised while the operation ran. A write raises it once the witness has taken
+the write: a write still on its way to the witness, or one that failed, does
+not. The writes are ordered by one write lock: an operation reads the clock
+for its checks and for each of its writes only once it holds that lock, and
+lets it go only while a provider request is out, so another envelope's write
+can never raise the floor between a reading and the check or the write that
+uses it. A clock that moves forward is therefore never behind the floor; only
+a clock that really moved back answers `CLOCK_ROLLBACK`, or takes the broker
+down after a request went out. The wall-clock budget ends `wall_clock_seconds`
+after the operation's first valid reading. Each subsequent reading can shorten
+the elapsed deadline, including the reading when the job becomes ready.
+The elapsed deadline starts at the first monotonic sample, even when the
+first wall reading is invalid. Elapsed time consumes the budget during a clock
+correction or while a handle waits for completion. An earlier elapsed-clock
+reading leaves time already spent charged to the operation. A reading behind the floor
+sends nothing: before the operation's first request it answers
+`CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
+above. A completion refused before it sends or settles keeps its handle.
+The handle retains the latest clock readings and the remaining budget from
+that refused completion. Retry it after the clock recovers. An immediate or
+deferred launch refused before sending stays admitted to this process. An
+execute request on that attempt shares its original deadline and can spend
+only the time remaining after earlier executions. The reading that refused a
+submit is charged even if the refusal receipt could not be written.
+Each request samples both clocks after acquiring the state lock for dispatch,
+so time spent waiting for a credential write consumes its budget.
+The submit also judges the envelope's validity window at its own
+reading, after the send-time recheck's slower steps (the key check, the pack
+load): an envelope that expired while they ran is refused at send with
+`ENVELOPE_EXPIRED`, and nothing is sent.
+
+**Stopping in an emergency.** Stop the gate and operator sockets first, then
+the service, then remove the key and revoke it at the provider:
+
+1. `systemctl stop` the gate socket unit and the operator socket unit
+   (`ataniq-render.socket` and `ataniq-render-operator.socket` with the
+   release names), so that nothing can start the service again;
+2. `systemctl stop` the service (`ataniq-render.service`). The gate is
+   socket-activated: stopping the service alone leaves the gate socket
+   listening, and a lead that has opted in to the gate starts the service again
+   with its next connection;
+3. remove the key file of the label from the `credentials` folder of the state
+   folder (`ataniq-render key list` shows the labels);
+4. revoke the key at the provider: removing the file revokes nothing.
+
+The witness may stay up. Do not remove either state folder
+([the known limits](#known-limits)). With the dev names the units are the
+`ataniq-dev-render...` ones, and the lead stops them on the scratch machine.
+
+## Known limits
+
+- A halt waits for a credential store write already under way. A stalled
+  filesystem sync can extend that wait indefinitely. If the reply deadline
+  expires during the write, the key may change without an acknowledgement.
+  `key list` shows only the label across rotations. To resolve which key is
+  installed, the owner runs `ataniq-render key enter LABEL` again with the
+  intended key on standard input and waits for `ok`.
+
+The broker is provisional, and these are what it does not do yet. None is a
+reason to rely on it for more than the scratch machine.
+
+- **The witness takes the counters as the broker states them.** It refuses a
+  change that rewrites history (counters that go down, a receipt head that goes
+  back, a dropped stop), but it sees summaries, not receipts: a rising head is
+  not shown to extend the witnessed chain. The broker can therefore run one
+  head ahead of what the witness checked. This is accepted until witness phase
+  2.
+- **The witness applies none of the broker's policy checks.** Whether an
+  admission fits an envelope's budget, limits, packs and time is judged by the
+  broker alone. The witness only holds the history those checks leave.
+- **Wiping both state folders and restoring `broker.key` reopens every
+  unexpired envelope at full budget.** The broker then finds an empty store and
+  an empty witness and an instance key, and starts as a new broker with that
+  key. The owner's signed envelopes are valid until they expire, so each can be
+  registered again with its whole budget, and every spent counter is gone. This
+  is the both-folders case of [the witness's phase 1 limit](#the-witness), and
+  it needs no copy of either folder.
+- **A missing anchor file is accepted.** The broker keeps the anchor
+  (`witness-anchor`) in its own state folder, and a restore of the witness's
+  folder alone is caught against it. With no anchor file the broker takes the
+  witness as it is and writes a new anchor, so removing the file removes that
+  check for one start.
+- **The envelope lock is held across the whole provider operation.** An
+  operation on an envelope (a launch, an execution, a completion) holds that
+  envelope's lock while it calls the provider, for up to the launch's
+  `wall_clock_seconds`, at most 3600 s. An operator command on the same
+  envelope (`register`, `reconcile`, `release`, `lookup`) and a receipts read
+  wait for the lock, so a waiting operator command stalls until the operation
+  ends. Other envelopes are not held across a provider request, but every
+  operation that writes holds the broker's one write lock while it checks and
+  writes (the clock floor under [starting and stopping](#starting-and-stopping)),
+  so a slow key check or a slow save on one envelope delays the checks and
+  writes of the others.
+- **The witness document is capped at 32 MiB, and envelopes are never
+  removed.** The witness refuses a document over 32 MiB and refuses a change
+  that removes a witnessed envelope. An envelope that expired or was retired
+  stays in both domains, and no command removes it.
+
+## Dev launch builds
+
+The dev builds, `ataniq-render-devlaunch` and `ataniq-render-witness-devlaunch`,
+check their host before anything else, as every dev launch executable does.
+Each prints the dev mark line (`DEV LAUNCH MODE`, the build mark and the sunset
+date) to the journal at every invocation, and then refuses, with a
+`hostlayout: refused: CODE: MARKER: DETAIL` line, in this order:
+
+- a production marker on the host (`production-host`): the authority host's
+  folders, the production activation record, its signature or signers file, a
+  production launcher instance, a production executable or the roster anchor,
+  or its own executable under the production folder;
+- its own executable when it is not its own dev name in
+  `/usr/lib/ataniq-devlaunch` (`outside-dev-trust-root`);
+- for the broker only, a start at or after the dev sunset
+  (`devlaunch-sunset`). The witness keeps starting after it, so that a broker
+  started before the date keeps its records.
+
+A refused start opens no state, key, socket or switch. The release builds have
+none of these checks.
+
+**The stand-in switch.** A dev broker reads one more file at its start,
+`/etc/ataniq-devlaunch/render-standin`. Only a dev build reads it; the release
+build has no switch. Root writes it as a plain file it owns, with one link, not
+a symbolic link, not writable by group or others and with no setuid, setgid or
+sticky bit, holding `on` or `off` (one newline after it is allowed). An absent
+switch is `off`. Any other text or file refuses the start
+(`refused: the stand-in switch PATH: REASON`). When it is `on` the broker sends
+every provider request to the stand-in provider, which answers in the broker's
+own process: nothing leaves the machine and no key is used, whatever keys are
+on file. The journal then says so at the start:
+
+```
+ataniq-render: DEV LAUNCH: the stand-in switch /etc/ataniq-devlaunch/render-standin is on: the stand-in provider answers every provider request for the packs NAMES; nothing is sent and no key is used
+```
+
+The switch is read at the start only: restart the broker after changing it.
+
+## The sandbox gate
+
+A managed lead reaches the gate at `/ataniq/render/render.sock` inside its
+sandbox. The row is opt-in: root's managed inputs file of the lead names the
+host layout's gate folder in `sources.render_gate_dir`, and the holder then
+binds that folder read-only at `/ataniq/render`. With the same opt-in the
+launcher adds the gate group to that start's unit. Neither the bind nor the
+group admits the lead: the gate peers file decides that. See
+[the lead sandbox guide](lead-sandbox.md#the-file-system-view).
+
+## Who runs what
+
+The rules are those of [AGENTS.md](../AGENTS.md#builds-and-host-permissions);
+this is what they mean here.
+
+- No release target builds the pair. `make devlaunch-build` does, into
+  `build/devlaunch/`, for the scratch machine only, and an agent may run that
+  build. The lead alone deploys the dev build there with
+  the dev deploy kit in `qualification/devlaunch/` ([deploy kit](../qualification/devlaunch/README.md)).
+  The deploy kit installs the two executables and records their hashes (in the
+  launcher's digests file and in the dev waiver's `builds`); it never enables
+  or starts a unit, and restarts a dev unit only when it was already running.
+  Nothing verifies those hashes when the broker or its witness starts yet:
+  systemd starts each executable by its path, so the recorded hashes are not a
+  check of what runs.
+- No agent runs a file of `build/devlaunch/`, and none runs a program of the
+  managed path. Ordinary tests never start the broker or the witness as a
+  service, never use a real systemd or the real resolver, and use private
+  sockets in temporary folders.
+- The install kit's `--run` is the owner's, as root, on an AI host (the lead's
+  on the scratch machine, with the dev names). On an AI host the owner alone
+  writes the signers file, the gate peers file and the packs, installs the
+  executables, enters a provider key and starts the units. On the scratch
+  machine the lead writes the dev signers, packs and gate peers files (dev
+  names only) and starts and stops the dev render units, each step logged. The
+  owner keeps the owner pin key, which signs the owner's records, and types
+  `ataniq-render key enter` there: the lead never holds or enters a provider
+  key.
+- The operator commands are root's on the host of the broker they reach; no
+  agent runs them on a host, and the owner types `key enter`. Their tests run
+  against a fake broker on temporary sockets and need no root.
+- Targeted checks: `./internal/renderbroker/... ./cmd/ataniq-render/...
+  ./cmd/ataniq-render-witness/...` after the doctor check, `./tests/ -run
+  NamespaceRegistry` for the namespace table, and the install, deploy and
+  service-user checks named in AGENTS.md for their kits.

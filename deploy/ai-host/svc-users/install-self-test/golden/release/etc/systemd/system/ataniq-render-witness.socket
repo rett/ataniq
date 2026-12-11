@@ -1,0 +1,14 @@
+[Unit]
+Description=Ataniq render witness socket
+
+[Socket]
+ListenStream=/run/ataniq-render-witness/witness.sock
+SocketUser=ataniq-render-witness
+SocketGroup=ataniq-render
+SocketMode=0660
+FileDescriptorName=ataniq-render-witness
+Accept=no
+Service=ataniq-render-witness.service
+
+[Install]
+WantedBy=sockets.target

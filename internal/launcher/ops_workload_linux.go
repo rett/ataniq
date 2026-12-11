@@ -44,6 +44,13 @@ func (rc *reqCtx) startWorkload(req *brokerwire.StartRequest) (*brokerwire.OK, *
 	case workload.sent:
 		return nil, refuse(brokerwire.CodeWorkloadSent, "the workload was sent already")
 	}
+	// Root's inputs of the role decide the workload's one supplementary
+	// group, the render gate group, for this start only, and only from the
+	// bytes the holder of this launch judged and pinned.
+	gateGID, ref := rc.renderGateGID(v, holder.launch.recordDigest)
+	if ref != nil {
+		return nil, ref
+	}
 	holderSpec, ref := rc.specOf(v, proj, unitid.Holder, nil)
 	if ref != nil {
 		return nil, ref
@@ -90,7 +97,7 @@ func (rc *reqCtx) startWorkload(req *brokerwire.StartRequest) (*brokerwire.OK, *
 	if err != nil {
 		return nil, refuse(brokerwire.CodeUnavailable, "the pseudo-terminal cannot be handed over")
 	}
-	spec, ref := rc.specOf(v, proj, unitid.Workload, &leadunit.Stdio{Input: hand, Output: hand, Error: hand})
+	spec, ref := rc.workloadStartSpec(v, proj, &leadunit.Stdio{Input: hand, Output: hand, Error: hand}, gateGID)
 	if ref != nil {
 		hand.Close()
 		return nil, ref

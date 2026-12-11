@@ -66,6 +66,29 @@ type Layout struct {
 	// WitnessGuard is the witness's guard folder.
 	WitnessGuard string
 
+	// RenderStateDir is the render broker's state folder.
+	RenderStateDir string
+	// RenderSocketDir is the folder of the render broker's socket.
+	RenderSocketDir string
+	// RenderOperatorSocketDir is the folder of the render broker's operator
+	// socket, root's alone: the socket in it admits root, and the broker
+	// takes it from the system manager and checks it by its path.
+	RenderOperatorSocketDir string
+	// RenderWitnessStateDir is the folder where the render witness keeps the generation counter.
+	RenderWitnessStateDir string
+	// RenderWitnessSocketDir is the folder of the render witness's socket.
+	RenderWitnessSocketDir string
+	// RenderSignersPath is the signers file for owner-signed render budgets.
+	RenderSignersPath string
+	// RenderPacksDir is the root-owned folder of the render broker's
+	// installed packs: the hosts a job may reach and the pricing rules. The
+	// owner installs each pack there by hand as root; the broker only reads it.
+	RenderPacksDir string
+	// RenderGatePeersPath is the root-owned file of the render broker's gate
+	// peers: the users, control groups, projects and roles its gate socket
+	// admits. The owner writes it by hand as root; the broker only reads it.
+	RenderGatePeersPath string
+
 	// SandboxInputs is the root-owned folder of the managed inputs: one folder
 	// per project, holding <layout role>.json, .lock, .provisioned and .d/; it
 	// lies under ConfigDir.
@@ -75,12 +98,18 @@ type Layout struct {
 	AgentsDir string
 
 	// DaemonExe, HomeExe, LauncherExe, HolderExe and WitnessExe are the file
-	// names of the five executables a dev build renames.
+	// names of executables renamed in a dev build.
 	DaemonExe   string
 	HomeExe     string
 	LauncherExe string
 	HolderExe   string
 	WitnessExe  string
+
+	// RenderExe is the file name of the render broker executable.
+	RenderExe string
+	// RenderWitnessExe is the file name of the render witness executable.
+	RenderWitnessExe string
+
 	// ProbeExe, HookExe and DeskExe are the executables every build shares.
 	ProbeExe string
 	HookExe  string
@@ -90,6 +119,12 @@ type Layout struct {
 	DaemonUser  string
 	HomeUser    string
 	WitnessUser string
+
+	// RenderUser is the render broker's service account.
+	RenderUser string
+	// RenderWitnessUser is the render witness's service account.
+	RenderWitnessUser string
+
 	// HolderUserPrefix and WorkloadUserPrefix start the per-lead accounts.
 	HolderUserPrefix   string
 	WorkloadUserPrefix string
@@ -100,6 +135,9 @@ type Layout struct {
 	HomeGateGroup string
 	LaunchGroup   string
 	DeskGroup     string
+	// RenderGateGroup is the group that may connect to the render broker's
+	// socket.
+	RenderGateGroup string
 
 	// UnitPrefix starts the name of every one-use unit.
 	UnitPrefix string
@@ -116,6 +154,18 @@ type Layout struct {
 	LauncherUnit string
 	// LauncherSocket is the socket unit that activates LauncherUnit.
 	LauncherSocket string
+
+	// RenderUnit is the render broker's service unit.
+	RenderUnit string
+	// RenderSocketUnit is the socket unit that activates RenderUnit.
+	RenderSocketUnit string
+	// RenderOperatorSocketUnit is the socket unit of the render broker's
+	// operator socket, whose service is RenderUnit.
+	RenderOperatorSocketUnit string
+	// RenderWitnessUnit is the render witness's service unit.
+	RenderWitnessUnit string
+	// RenderWitnessSocketUnit is the socket unit that activates RenderWitnessUnit.
+	RenderWitnessSocketUnit string
 }
 
 // HolderUser returns the holder account of lead number n, 1 to 99: the holder

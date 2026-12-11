@@ -1,0 +1,1522 @@
+{
+  "case": "70b-rate-burst",
+  "expected": {
+    "answers": [
+      {
+        "ack": null,
+        "answer": "qualified",
+        "code": null,
+        "envelope_state": null,
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": {
+          "broker_key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "envelope_state": "open",
+          "format": "render-registration/1",
+          "head": null,
+          "owner": {
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "principal": "owner@test.invalid"
+          },
+          "pack": {
+            "name": "flux-3-1",
+            "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "registered_at": "2026-12-09T09:00:00Z",
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+            "value": "bamFuPfRIhlsh2r1Xn0cuwr7NsPVy4v2Aq4WvbZnOsqCv8W5ktJD/jIZwiNDlYVqdL50oTFv5vPRr0nl7h4GBg=="
+          },
+          "time": "2026-12-09T09:00:00Z"
+        },
+        "answer": "ack",
+        "code": null,
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "admitted",
+        "code": null,
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "admitted",
+        "code": null,
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "admitted",
+        "code": null,
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "admitted",
+        "code": null,
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "admitted",
+        "code": null,
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "admitted",
+        "code": null,
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "admitted",
+        "code": null,
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "admitted",
+        "code": null,
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "admitted",
+        "code": null,
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "admitted",
+        "code": null,
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "error",
+        "code": "RATE_LIMITED",
+        "envelope_state": null,
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "error",
+        "code": "RATE_LIMITED",
+        "envelope_state": null,
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "error",
+        "code": "RATE_LIMITED",
+        "envelope_state": null,
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "polling",
+        "code": null,
+        "envelope_state": "open",
+        "handle": "i1-op1",
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [
+          {
+            "auth_header": "x-key",
+            "body_sha256": "sha256:6a14bbd358a793eac0e2bf99d5d98dbc101b00cda861922ceb6f3abadce8db43",
+            "content_type": "application/json",
+            "method": "POST",
+            "op": "submit",
+            "url": "https://api.bfl.ai/v1/flux-3.1-quality"
+          },
+          {
+            "auth_header": "x-key",
+            "body_sha256": null,
+            "content_type": null,
+            "method": "GET",
+            "op": "poll",
+            "url": "https://api.bfl.ai/v1/get_result?id=job-0070b"
+          }
+        ],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "error",
+        "code": "RATE_LIMITED",
+        "envelope_state": null,
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      }
+    ]
+  },
+  "inputs": {
+    "broker": {
+      "installed_packs": {
+        "flux-3-1": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326",
+        "flux-3-1-bp": "sha256:be23cce1c3966d8a8a7a12b0b37108913a9a8f7f5ff088fde24d121089433100",
+        "flux-3-1-empty": "sha256:09919586b20e31a855d29a8ec32c0d0ff10429fc873f0d9e35d838b6c7c7f69c",
+        "flux-3-1-huge": "sha256:979fc6db13ef6b9bc3115ba2cab652d511c44dace71c379cd9b1ab095190aab0",
+        "flux-3-1-mp": "sha256:76561af3626100af88bd96759aa7a6b739a1bc5e04b7c561710176e09c1ce2ee",
+        "flux-3-1-next": "sha256:a5a0c59ba8ed4572040bf98e018254b0505fd43cb7a79c0134d4c8da27a4efa0",
+        "flux-3-1-ns": "sha256:d053be853a11f5521720331390cca625212babff2f65fecf7b05b1bb4fb8951f",
+        "flux-3-1-rp": "sha256:fc7ce6d1995693a4215d011f1332774c970bd3a6776f7b32c4a4357f5c52dc4d",
+        "flux-3-1-unref": "sha256:ef2bcd6a2f471d5721df615ef6191ebe16dd50864142e48918cdc1ff85c68a21"
+      },
+      "key_entries": {
+        "flux-autotopup-test": {
+          "auto_top_up": true,
+          "kind": "api-key",
+          "prepaid": true,
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        },
+        "flux-prepaid-test": {
+          "auto_top_up": false,
+          "kind": "api-key",
+          "prepaid": true,
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        },
+        "flux-subscription-test": {
+          "auto_top_up": false,
+          "kind": "subscription",
+          "prepaid": false,
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        }
+      },
+      "limits": {
+        "decision_burst": 10,
+        "decisions_per_minute": 60,
+        "evidence_bytes_per_envelope": 1048576,
+        "future_skew_seconds": 60,
+        "history_page": 100,
+        "launch_freshness_seconds": 300,
+        "max_envelope_lifetime_seconds": 604800,
+        "max_receipts_per_envelope": 4096,
+        "output_bytes_per_envelope": 268435456,
+        "receipt_reserve": 64,
+        "trial_max_calls": 4,
+        "trial_max_units": 4
+      },
+      "owner_pin": {
+        "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+        "principal": "owner@test.invalid"
+      },
+      "version": "0.0.0-draft3"
+    },
+    "events": [
+      {
+        "kind": "qualify",
+        "now": "2026-12-09T08:30:00Z",
+        "record": {
+          "evidence": [
+            {
+              "dated": "2026-12-08",
+              "kind": "trial-receipt",
+              "reference": "FIXTURE owner-capped prepaid trial 1",
+              "sha256": "sha256:f3c8da2aeaf47cd8d67961ae4def1c4e3fb76ae488a448d11d3aaa0aaf045395"
+            }
+          ],
+          "facts": [
+            "model-id",
+            "request-schema",
+            "billing-rule",
+            "references-billing",
+            "tiers",
+            "response-mapping",
+            "zero-charge-outcomes",
+            "recovery-non-billable",
+            "origins"
+          ],
+          "format": "render-qualify/1",
+          "issued_at": "2026-12-08T08:00:00Z",
+          "model": "flux-3.1-quality",
+          "origins": {
+            "download": [
+              "download-1.test.invalid",
+              "download-2.test.invalid"
+            ],
+            "poll": [
+              "api-eu.test.invalid",
+              "api.bfl.ai"
+            ],
+            "submit": [
+              "api-eu.test.invalid",
+              "api.bfl.ai"
+            ]
+          },
+          "pack": {
+            "name": "flux-3-1",
+            "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "signature": {
+            "alg": "sshsig",
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "namespace": "render-qualify",
+            "principal": "owner@test.invalid",
+            "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgLAPzJ8e8fRRaEz79xOm4++fQfU\npmZsxUq3Q3plXABPYAAAAOcmVuZGVyLXF1YWxpZnkAAAAAAAAABnNoYTUxMgAAAFMAAAAL\nc3NoLWVkMjU1MTkAAABANJyOoQ+obVo7Ua3boJXNBf/BHovJYYTGUZjOoEnbuPeHAsKUzO\niDEyqiYNnoxtfeqwTJfXNGjYEx50EpwbalBw==\n-----END SSH SIGNATURE-----\n"
+          },
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        }
+      },
+      {
+        "kind": "register",
+        "now": "2026-12-09T09:00:00Z",
+        "record": {
+          "bounds": {
+            "max_images_per_call": 4,
+            "max_mp_tier": 2,
+            "max_reference_images": 4,
+            "output_formats": [
+              "jpeg",
+              "png"
+            ]
+          },
+          "broker_key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+          "caps": {
+            "aggregate_units": 400,
+            "max_calls": 50,
+            "per_call_units": 4
+          },
+          "ceiling": {
+            "kind": "prepaid-balance"
+          },
+          "credential": {
+            "kind": "api-key",
+            "label": "flux-prepaid-test",
+            "prepaid": {
+              "auto_top_up": false,
+              "declared": true,
+              "source": "owner-declared"
+            }
+          },
+          "estimate": {
+            "as_of": "2026-12-08",
+            "currency": "USD",
+            "estimate_only": true,
+            "per_unit": "0.030"
+          },
+          "expires_at": "2026-12-15T00:00:00Z",
+          "format": "render-envelope/1",
+          "gate_key": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "public": "xk1WGrUDbHQMqGmZJ86DIjV9YJe5wGYJRJiSS//LCBQ="
+          },
+          "generator": {
+            "model": "flux-3.1-quality",
+            "operation": "submit-poll-fetch/1",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "hosts": {
+            "download": [
+              "download-1.test.invalid"
+            ],
+            "poll": [
+              "api.bfl.ai"
+            ],
+            "submit": [
+              "api.bfl.ai"
+            ]
+          },
+          "id": "renv-test-0070b",
+          "issued_at": "2026-12-08T09:00:00Z",
+          "not_before": "2026-12-08T00:00:00Z",
+          "predecessor": null,
+          "purpose": "ordinary",
+          "signature": {
+            "alg": "sshsig",
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "namespace": "render-envelope",
+            "principal": "owner@test.invalid",
+            "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgLAPzJ8e8fRRaEz79xOm4++fQfU\npmZsxUq3Q3plXABPYAAAAPcmVuZGVyLWVudmVsb3BlAAAAAAAAAAZzaGE1MTIAAABTAAAA\nC3NzaC1lZDI1NTE5AAAAQAeSsYKe2FmY5ZPCuCEfQbH2ta0l1QLdvVct0/2EWkZPBfmxsx\nFJZ/9XBxEkzGgaurnSspIQ9WWIxMBbO5qyCAk=\n-----END SSH SIGNATURE-----\n"
+          },
+          "unit": "image",
+          "work_item": "work-item-0001"
+        }
+      },
+      {
+        "defer": true,
+        "kind": "launch",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0070b-0",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0070b-0",
+          "issued_at": "2026-12-09T10:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0070b-0-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 100,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:6a14bbd358a793eac0e2bf99d5d98dbc101b00cda861922ceb6f3abadce8db43"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "1QV+y0AJ4kc+NmTEqlYRGhzwuECzNR8BdqvIfO69EJlWTPFIoY0Uml8Q8kwk6nkQt9qIeVK0iOBXD6ZNBwT7Cw=="
+          }
+        }
+      },
+      {
+        "defer": true,
+        "kind": "launch",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0070b-1",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0070b-1",
+          "issued_at": "2026-12-09T10:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0070b-1-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 101,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:ccb112c5e2b6a852455db7bac65d461fa21ae58306d8326cfed0b411792ffb78"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "sc4vaboo44cx7N+U3Me46dWaBPG0YNLCEFDd4VzXCPzVI80eWtoi5WSS+0orvNbdXGiGUcF9cSXRrBO35VsJBg=="
+          }
+        }
+      },
+      {
+        "defer": true,
+        "kind": "launch",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0070b-2",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0070b-2",
+          "issued_at": "2026-12-09T10:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0070b-2-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 102,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:850e66dfb868d1db1aa9d2d469579ba4e02908101b8b7646cb92b5fbf8291d6c"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "FjakctB5oQ/Ka/pAPA5jd6Cb7uVkvlKvdE+JZPmsGEHiN71MzD3dsBtEdPHsVg6e9B2Q+MbY8ZBION9ORVh+CQ=="
+          }
+        }
+      },
+      {
+        "defer": true,
+        "kind": "launch",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0070b-3",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0070b-3",
+          "issued_at": "2026-12-09T10:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0070b-3-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 103,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:a3cadf67984673a12f5074dfc5f0a77125db0c7cfb4bb52585625e3fbeb0b7db"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "gFYfObLcL04hmfKEA7Tm6xQqij4TUPWhoIQP7l/PvynjRcqJH63PrVzcJ6fDMl6HZdN2TOwHhTKbkvYQ2u1aAg=="
+          }
+        }
+      },
+      {
+        "defer": true,
+        "kind": "launch",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0070b-4",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0070b-4",
+          "issued_at": "2026-12-09T10:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0070b-4-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 104,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:968f7b5851ca03c5778d3137592cbf07ca2339471b4a8b9c419d840e49166557"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "nRK+9iwO4nW2NUKccQoff1DqLEO1dzeYbs8jUVFuaD92V+ipGGfHzs98UOmlGjUwgW3n76+hsvMEjbsfaFZsAg=="
+          }
+        }
+      },
+      {
+        "defer": true,
+        "kind": "launch",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0070b-5",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0070b-5",
+          "issued_at": "2026-12-09T10:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0070b-5-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 105,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:c5da84f92cd28451e24c636dc0f5c155d8f7ad4c6443e4e5baedd08ee47447b4"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "8Lzl0kvj/RT8VkAbOjzcKJr2nHYBwDxEu+ubWYmOrYYcEna5llk9arVxwRRj3V/wAnfaMtbEbfNX5j13MnTsCg=="
+          }
+        }
+      },
+      {
+        "defer": true,
+        "kind": "launch",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0070b-6",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0070b-6",
+          "issued_at": "2026-12-09T10:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0070b-6-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 106,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:8f3796ad039d5cace360d6c582e9ef1fd132f14acb4ef992e81175b53ed5f9a5"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "ahAi5kzt16O/1EgVhqWBSfc/xI7CtxQbj5eCnU15oz9uBT/hjiub4o+qHtuB2TZy8pVdd2/w8dDeEHuo37IsCA=="
+          }
+        }
+      },
+      {
+        "defer": true,
+        "kind": "launch",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0070b-7",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0070b-7",
+          "issued_at": "2026-12-09T10:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0070b-7-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 107,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:90a1df26a965ed82b477603f7db31af127fd2b9c3e16abbc8d77c61673aa6348"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "CqDEdidd6xYqpiN8hKOvGE/jBPOY/+dW1Hqb5ipYgUnCsimJhxxrEY9CSeNqFlYxKbvlvH80RDKcQkUNwxtuCw=="
+          }
+        }
+      },
+      {
+        "defer": true,
+        "kind": "launch",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0070b-8",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0070b-8",
+          "issued_at": "2026-12-09T10:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0070b-8-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 108,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:4b5a4710e78dc83fb60095d4bdceec23164a9b389b2bb5a526c935f8fa294e6f"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "eCLot4Yxc4QkvYNANIgh0MHvHwt2oV/etZVs1b1YC3htX91UW546QEG9do72BVVZ0EH1TDivNBosFBbQF4pPCw=="
+          }
+        }
+      },
+      {
+        "defer": true,
+        "kind": "launch",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0070b-9",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0070b-9",
+          "issued_at": "2026-12-09T10:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0070b-9-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 109,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:780794db10f37e928071e983abf2f4e80b5c7ac4f1e64be3712695098ba79d3d"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "blvqUcbs440S50bDjQo2YCHIF8GPzIhNQX0obqb6KK0lqrrBLg4UWNif0NQpj/U7WFvRYmk68oU17Ol+3AbJBg=="
+          }
+        }
+      },
+      {
+        "defer": true,
+        "kind": "launch",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0070b-10",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0070b-10",
+          "issued_at": "2026-12-09T10:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0070b-10-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 110,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:787bcfde820c8cc49bedd0eff82bfa68e4f9bbb62351666ba03082c99194c973"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "o2M8MCJvU86uHYznAHJ2FwAkQISNw3khwybvHOgGH3i026y2XULaiGomucT3OMJvM2WM0ttBoSMTqjygpi6jCg=="
+          }
+        }
+      },
+      {
+        "defer": true,
+        "kind": "launch",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0070b-11",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0070b-11",
+          "issued_at": "2026-12-09T10:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0070b-11-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 111,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:7481fd913fd7cdf1ed7195d6c946a958d2fe4654388876927c7e939dfc0343e2"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "+4C7qr+RJqeTiBiEIDIKDRfO7xAUXpqv2GOkw3E/6CESbihMjfewHV4HFHRnqgXYA5LO8pi4EcVaYsGZHUgrDA=="
+          }
+        }
+      },
+      {
+        "defer": true,
+        "kind": "launch",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0070b-12",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0070b-12",
+          "issued_at": "2026-12-09T10:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0070b-12-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 112,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:8c650f0d39f083f4cfce3d662fe93124fd9b91f77bfeecd5a5d07fb9f039cd91"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "l3r0XJbtenAS7m++QTcSBbkkFrLFuM38YwjTxy4OX2a/znHHYzJJUY5nyn8OzpROfDTw3dyt0H3iw9kjOl8uBg=="
+          }
+        }
+      },
+      {
+        "attempt_id": "att-0070b-0",
+        "envelope_id": "renv-test-0070b",
+        "kind": "execute",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [
+          {
+            "op": "submit",
+            "response": {
+              "body_text": "{\"id\": \"job-0070b\", \"polling_url\": \"https://api.bfl.ai/v1/get_result?id=job-0070b\", \"cost\": 3.0, \"output_mp\": 1.05}",
+              "status": 200
+            }
+          },
+          {
+            "op": "poll",
+            "response": {
+              "body_text": "{\"id\": \"job-0070b\", \"status\": \"Ready\", \"result\": {\"samples\": [\"https://download-1.test.invalid/results/sample-1.png\"]}, \"cost\": 3, \"output_mp\": 1.05}",
+              "status": 200
+            }
+          },
+          {
+            "op": "suspend"
+          }
+        ]
+      },
+      {
+        "defer": true,
+        "kind": "launch",
+        "now": "2026-12-09T10:00:00Z",
+        "provider": [],
+        "record": {
+          "attempt_id": "att-0070b-13",
+          "declared": {
+            "unit": "image",
+            "worst_case_units": 1
+          },
+          "endpoint": {
+            "origin": "https://api.bfl.ai",
+            "path": "/v1/flux-3.1-quality"
+          },
+          "envelope": {
+            "id": "renv-test-0070b",
+            "sha256": "sha256:7045008305ad8193c2bcec89a37ac79a18fbffd88003d300bd39292a7b356e97"
+          },
+          "format": "render-launch/1",
+          "generator": {
+            "model": "flux-3.1-quality",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "intent_id": "intent-0070b-13",
+          "issued_at": "2026-12-09T10:00:00Z",
+          "medium": {
+            "name": "illustration",
+            "sha256": "sha256:08e768c72c1660b74c6dd788e151a1b8dbe88ad136cdad960964517bd6aca070",
+            "spec_sha256": "sha256:ad8b9731a41f4dc7254c98e9d2988ad456edd8108823c8fdfecc921af981f234"
+          },
+          "operation": {
+            "kind": "submit-poll-fetch/1",
+            "wall_clock_seconds": 300
+          },
+          "output_slots": [
+            {
+              "media_types": [
+                "image/png"
+              ],
+              "slot": "intent-0070b-13-image-1"
+            }
+          ],
+          "prior_receipt": null,
+          "request": {
+            "body": {
+              "height": 1024,
+              "num_images": 1,
+              "output_format": "png",
+              "prompt": "A small fictional fox reading under a tree, watercolour",
+              "reference_images": [
+                {
+                  "data_b64": "iVBORw0KGgpGQUtFLVJFRi0x",
+                  "media_type": "image/png",
+                  "sha256": "sha256:7b124fdf79b0e3e372fe353a41368bee2d28531f96c2b80e754dd91578c8c651"
+                }
+              ],
+              "seed": 113,
+              "width": 1024
+            },
+            "media_type": "application/json",
+            "sha256": "sha256:7737495c00e2a689d883b8edf7c2893707864ac067406e095698bed4c7a4e7fc"
+          },
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "BM5z6JyzfodspwCHCl2NQ75XZPkkK4tdz/44Oxj8Aj3mxtJkyv7b1wgay5xfkThQLkNd/7s2D4z6i/cofQ7pDg=="
+          }
+        }
+      }
+    ],
+    "pack_dirs": [
+      "pack-bad-param",
+      "pack-empty-domain",
+      "pack-fixture",
+      "pack-huge-domain",
+      "pack-missing-param",
+      "pack-numeric-states",
+      "pack-ready-pending",
+      "pack-unlisted-reference",
+      "pack-unsupported"
+    ]
+  },
+  "side": "broker",
+  "title": "Thirteen deferred launches at the same instant against a burst of 10 decisions: 10 are admitted and the next 3 answer RATE_LIMITED. One admission is then executed and paused in T-ready (answer polling); that answer does not refill the bucket, so a fourteenth launch at the same instant is still RATE_LIMITED.",
+  "vector": "render-broker-vector/16"
+}

@@ -417,6 +417,24 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | `/ataniq/mail` | `<state>/leads/<role>/mail`, with one subfolder per feature | read-write |
 | `/coord` | `<state>/pub/<project>`, what the project's coordinators publish | read-only |
 | `/ataniq/assignment`, `/ataniq/projection` | folders written outside the sandbox | read-only |
+| `/ataniq/render`, only if the inputs name `sources.render_gate_dir` | the render broker's gate folder, which holds `render.sock` | read-only, a row only with the opt-in |
+
+**The render gate row.** A managed lead reaches the render broker, which holds
+the paid generator keys ([the render broker guide](render-broker.md)), through
+the broker's gate socket, `/ataniq/render/render.sock` inside. The row is
+opt-in: it is in the table, and in the profile digest, only when root's managed
+inputs file of the lead names the gate folder in `sources.render_gate_dir`,
+and the folder it names must be exactly the host layout's render gate folder
+(`/run/ataniq-render` with the release names). The bind is read-only, so the
+lead can neither make nor replace a file in the folder; connecting needs only
+search on the folder and write on the socket, which a read-only mount allows.
+The row is the last before the read-only remount, and the profile refuses any
+other row at or below `/ataniq/render`, any other row whose source is, lies in
+or contains the folder, a read-write, file or optional variation of this row
+and a second one. With the same opt-in the launcher adds the render gate group as
+one supplementary group to that start's unit; the group keeps no member, and
+who the broker admits is the broker's decision (the gate peers file, the
+peer's control group, project and role), not the sandbox's.
 
 Each managed start binds the exact bytes of `lead.json` to the owner's seat
 decision. The daemon sends the approved definition SHA-256 and the canonical

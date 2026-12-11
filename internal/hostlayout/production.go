@@ -25,21 +25,39 @@ var production = Layout{
 	InstanceRun:        "/run/ataniq",
 	DeskState:          "/var/lib/ataniq-desk",
 	WitnessGuard:       "/var/lib/authority-host",
-	SandboxInputs:      "/etc/ataniq/sandbox-inputs",
-	AgentsDir:          "/usr/lib/ataniq-agents",
+
+	RenderStateDir:          "/var/lib/ataniq-render",
+	RenderSocketDir:         "/run/ataniq-render",
+	RenderOperatorSocketDir: "/run/ataniq-render-operator",
+	RenderWitnessStateDir:   "/var/lib/ataniq-render-witness",
+	RenderWitnessSocketDir:  "/run/ataniq-render-witness",
+	RenderSignersPath:       "/etc/ataniq/render-signers",
+	RenderPacksDir:          "/etc/ataniq/render-packs",
+	RenderGatePeersPath:     "/etc/ataniq/render-gate-peers",
+
+	SandboxInputs: "/etc/ataniq/sandbox-inputs",
+	AgentsDir:     "/usr/lib/ataniq-agents",
 
 	DaemonExe:   "ataniqd",
 	HomeExe:     "ataniq-home",
 	LauncherExe: "ataniq-launcher",
 	HolderExe:   "ataniq-holder",
 	WitnessExe:  "ataniq-witness",
-	ProbeExe:    "ataniq-probe",
-	HookExe:     "ataniq-hook",
-	DeskExe:     "ataniq-desk",
 
-	DaemonUser:         "ataniqd",
-	HomeUser:           "ataniq-home",
-	WitnessUser:        "ataniq-witness",
+	RenderExe:        "ataniq-render",
+	RenderWitnessExe: "ataniq-render-witness",
+
+	ProbeExe: "ataniq-probe",
+	HookExe:  "ataniq-hook",
+	DeskExe:  "ataniq-desk",
+
+	DaemonUser:  "ataniqd",
+	HomeUser:    "ataniq-home",
+	WitnessUser: "ataniq-witness",
+
+	RenderUser:        "ataniq-render",
+	RenderWitnessUser: "ataniq-render-witness",
+
 	HolderUserPrefix:   "ataniq-h",
 	WorkloadUserPrefix: "ataniq-w",
 	DeskUser:           "ataniq-desk-owner",
@@ -47,6 +65,8 @@ var production = Layout{
 	HomeGateGroup: "ataniq-homegate",
 	LaunchGroup:   "ataniq-launch",
 	DeskGroup:     "ataniq-desk",
+
+	RenderGateGroup: "ataniq-render-gate",
 
 	UnitPrefix:  "ataniq-m2-",
 	SlicePrefix: "ataniq-",
@@ -56,4 +76,10 @@ var production = Layout{
 	HomeUnit:       "ataniq-home.service",
 	LauncherUnit:   "ataniq-launcher.service",
 	LauncherSocket: "ataniq-launcher.socket",
+
+	RenderUnit:               "ataniq-render.service",
+	RenderSocketUnit:         "ataniq-render.socket",
+	RenderOperatorSocketUnit: "ataniq-render-operator.socket",
+	RenderWitnessUnit:        "ataniq-render-witness.service",
+	RenderWitnessSocketUnit:  "ataniq-render-witness.socket",
 }

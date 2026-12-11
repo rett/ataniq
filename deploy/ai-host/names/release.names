@@ -20,12 +20,26 @@ LAUNCHER_PROJECTS /etc/ataniq/launcher/projects # hostlayout LauncherProjects
 LAUNCHER_SOCK /run/ataniq-launcher-sock # hostlayout LauncherSock
 HOME_GATE /run/ataniq-home # hostlayout HomeGate
 INSTANCE_RUN /run/ataniq # hostlayout InstanceRun
+RENDER_STATE /var/lib/ataniq-render # hostlayout RenderStateDir
+RENDER_RUN /run/ataniq-render # hostlayout RenderSocketDir
+RENDER_OPERATOR_RUN /run/ataniq-render-operator # hostlayout RenderOperatorSocketDir
+RENDER_WITNESS_STATE /var/lib/ataniq-render-witness # hostlayout RenderWitnessStateDir
+RENDER_WITNESS_RUN /run/ataniq-render-witness # hostlayout RenderWitnessSocketDir
+RENDER_SIGNERS /etc/ataniq/render-signers # hostlayout RenderSignersPath
+# RENDER_PACKS is root's: phase base makes it empty and the owner installs
+# each render pack there by hand as root.
+RENDER_PACKS /etc/ataniq/render-packs # hostlayout RenderPacksDir
+# RENDER_GATE_PEERS is root's: the owner writes it by hand as root, and the
+# kit never makes or writes it.
+RENDER_GATE_PEERS /etc/ataniq/render-gate-peers # hostlayout RenderGatePeersPath
 
 # The executables in LIB_DIR.
 DAEMON_EXE ataniqd # hostlayout DaemonExe
 HOME_EXE ataniq-home # hostlayout HomeExe
 LAUNCHER_EXE ataniq-launcher # hostlayout LauncherExe
 HOLDER_EXE ataniq-holder # hostlayout HolderExe
+RENDER_EXE ataniq-render # hostlayout RenderExe
+RENDER_WITNESS_EXE ataniq-render-witness # hostlayout RenderWitnessExe
 PROBE_EXE ataniq-probe # hostlayout ProbeExe
 HOOK_EXE ataniq-hook # hostlayout HookExe
 DESK_EXE ataniq-desk # hostlayout DeskExe
@@ -33,12 +47,15 @@ DESK_EXE ataniq-desk # hostlayout DeskExe
 # Accounts and groups.
 DAEMON_USER ataniqd # hostlayout DaemonUser
 HOME_USER ataniq-home # hostlayout HomeUser
+RENDER_USER ataniq-render # hostlayout RenderUser
+RENDER_WITNESS_USER ataniq-render-witness # hostlayout RenderWitnessUser
 HOLDER_PREFIX ataniq-h # hostlayout HolderUserPrefix
 WORKLOAD_PREFIX ataniq-w # hostlayout WorkloadUserPrefix
 DESK_USER ataniq-desk-owner # hostlayout DeskUser
 HOMEGATE_GROUP ataniq-homegate # hostlayout HomeGateGroup
 LAUNCH_GROUP ataniq-launch # hostlayout LaunchGroup
 DESK_GROUP ataniq-desk # hostlayout DeskGroup
+RENDER_GATE_GROUP ataniq-render-gate # hostlayout RenderGateGroup
 
 # Units and slices.
 SLICE_PREFIX ataniq- # hostlayout SlicePrefix
@@ -46,6 +63,11 @@ DAEMON_UNIT ataniqd.service # hostlayout DaemonUnit
 HOME_UNIT ataniq-home.service # hostlayout HomeUnit
 LAUNCHER_UNIT ataniq-launcher.service # hostlayout LauncherUnit
 LAUNCHER_SOCKET ataniq-launcher.socket # hostlayout LauncherSocket
+RENDER_UNIT ataniq-render.service # hostlayout RenderUnit
+RENDER_SOCKET_UNIT ataniq-render.socket # hostlayout RenderSocketUnit
+RENDER_OPERATOR_SOCKET_UNIT ataniq-render-operator.socket # hostlayout RenderOperatorSocketUnit
+RENDER_WITNESS_UNIT ataniq-render-witness.service # hostlayout RenderWitnessUnit
+RENDER_WITNESS_SOCKET_UNIT ataniq-render-witness.socket # hostlayout RenderWitnessSocketUnit
 
 # Values the table does not hold: the two instance sockets' units (the desk
 # socket's name is the one both read-only kits check), the daemon's state and

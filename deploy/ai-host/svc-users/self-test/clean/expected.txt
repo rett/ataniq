@@ -8,14 +8,20 @@
   | passwd agent:1000:1000:/bin/bash
   | passwd ataniq-home:990:990:/usr/bin/nologin
   | passwd ataniqd:989:989:/usr/bin/nologin
+  | passwd ataniq-render:982:982:/usr/bin/nologin
+  | passwd ataniq-render-witness:981:981:/usr/bin/nologin
   | passwd ataniq-h01:988:988:/usr/bin/nologin
   | passwd ataniq-w01:987:987:/usr/bin/nologin
   | passwd ataniq-desk-owner:986:986:/usr/lib/ataniq/ataniq-desk
   | pwclass ataniq-home star
   | pwclass ataniqd star
+  | pwclass ataniq-render bang
+  | pwclass ataniq-render-witness bang
   | pwclass ataniq-h01 star
   | pwclass ataniq-w01 bang
   | pwclass ataniq-desk-owner star
+  | pwhome ataniq-render root
+  | pwhome ataniq-render-witness root
   | group root:0:
   | group daemon:1:
   | group wheel:10:agent
@@ -23,12 +29,15 @@
   | group agent:1000:
   | group ataniq-home:990:
   | group ataniqd:989:
+  | group ataniq-render:982:
+  | group ataniq-render-witness:981:
   | group ataniq-h01:988:
   | group ataniq-w01:987:
   | group ataniq-desk-owner:986:
   | group ataniq-homegate:985:ataniqd
   | group ataniq-launch:984:ataniqd
   | group ataniq-desk:983:ataniq-desk-owner
+  | group ataniq-render-gate:979:
   | subuid agent:100000:65536
   | subgid agent:100000:65536
   | logindefs SYS_UID_MIN 101
@@ -69,6 +78,9 @@
   | stat d 0 0 700 /run/ataniq-launcher
   | stat d 0 984 750 /run/ataniq-launcher-sock
   | stat s 0 984 660 /run/ataniq-launcher-sock/broker.sock
+  | stat d 0 979 750 /run/ataniq-render
+  | stat d 0 0 711 /run/ataniq-render-operator
+  | stat d 0 982 750 /run/ataniq-render-witness
   | stat d 0 0 755 /usr
   | stat d 0 0 755 /usr/lib
   | stat d 0 0 755 /usr/lib/ataniq
@@ -82,6 +94,8 @@
   | stat d 0 0 755 /var
   | stat d 0 0 755 /var/lib
   | stat d 0 0 700 /var/lib/ataniq-launcher
+  | stat d 982 982 700 /var/lib/ataniq-render
+  | stat d 981 981 700 /var/lib/ataniq-render-witness
   | digest 1111111111111111111111111111111111111111111111111111111111111111 ataniq-desk
   | digest 2222222222222222222222222222222222222222222222222222222222222222 ataniq-holder
   | digest 3333333333333333333333333333333333333333333333333333333333333333 ataniq-home
@@ -113,13 +127,15 @@
   | polkit abababababababababababababababababababababababababababababababab 0 0 /usr/share/polkit-1/rules.d/10-vendor.rules
   | yama 2
 == shape of the listing
-check: 111 records, every one of a shape this check knows
+check: 125 records, every one of a shape this check knows
 == what the check could not see
 check: every path and file this check needs could be read and listed
 == accounts and groups (N2 section 4.1)
-check: 2 fixed service accounts and 1 holder and 1 workload accounts: unique numbers in the system range, outside the dynamic and subuid ranges, locked, no shell, not lingering; the shared groups hold only their members
+check: 4 fixed service accounts and 1 holder and 1 workload accounts: unique numbers in the system range, outside the dynamic and subuid ranges, locked, no shell, not lingering; the shared groups hold only their members, and ataniq-render-gate none
 == files, folders and sockets (N2 sections 3.2, 3.5, 4.2 and 4.3)
 check: /usr/lib/ataniq, /etc/ataniq/launcher, their files and every folder above them are root's, not links, and not writable by group or others
+check: the render broker and witness each own their state folder with their own group and mode 0700
+check: the render broker's run folders are root's: /run/ataniq-render with group ataniq-render-gate and /run/ataniq-render-witness with group ataniq-render, mode 0750, and /run/ataniq-render-operator root:root 0711
 check: the seven pinned executables of /usr/lib/ataniq have the digests the digest file pins, and nothing else is there or pinned
 check: one instance file, named by its authority, with one authority and one incarnation
 check: the daemon-only files that exist are regular files of root, group ataniqd, mode 0640

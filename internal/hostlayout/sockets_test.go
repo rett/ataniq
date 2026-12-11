@@ -88,3 +88,81 @@ func TestSockets(t *testing.T) {
 		}
 	})
 }
+
+// Systemd pairs each socket with the service of the same name in both layouts.
+func TestHostLayoutSocketUnits(t *testing.T) {
+	l := Current()
+	for _, pair := range []struct{ service, socket string }{
+		{l.LauncherUnit, l.LauncherSocket},
+		{l.RenderUnit, l.RenderSocketUnit},
+		{l.RenderWitnessUnit, l.RenderWitnessSocketUnit},
+	} {
+		stem, ok := strings.CutSuffix(pair.service, ".service")
+		if !ok || pair.socket != stem+".socket" {
+			t.Errorf("service %q and socket %q do not pair", pair.service, pair.socket)
+		}
+	}
+}
+
+// The render gate group is a group of its own in both layouts: never an
+// account's name (and so never an account's own primary group) nor another
+// access group, so membership in it grants the broker's socket and nothing
+// else.
+func TestHostLayoutRenderGateGroup(t *testing.T) {
+	l := Current()
+	if l.RenderGateGroup == "" {
+		t.Fatal("RenderGateGroup is empty")
+	}
+	for name, v := range stringFields(l) {
+		if name == "RenderGateGroup" {
+			continue
+		}
+		if !strings.HasSuffix(name, "User") && !strings.HasSuffix(name, "UserPrefix") && !strings.HasSuffix(name, "Group") {
+			continue
+		}
+		if v == l.RenderGateGroup || (strings.HasSuffix(name, "UserPrefix") && strings.HasPrefix(l.RenderGateGroup, v)) {
+			t.Errorf("RenderGateGroup %q clashes with %s %q", l.RenderGateGroup, name, v)
+		}
+	}
+}
+
+// The render units name their state folders by StateDirectory=, which takes a
+// folder's name under /var/lib, so both folders lie directly in /var/lib.
+func TestHostLayoutRenderStateInVarLib(t *testing.T) {
+	l := Current()
+	for name, v := range map[string]string{"RenderStateDir": l.RenderStateDir, "RenderWitnessStateDir": l.RenderWitnessStateDir} {
+		if path.Dir(v) != "/var/lib" || path.Base(v) == "lib" {
+			t.Errorf("%s %q is not a folder directly in /var/lib", name, v)
+		}
+	}
+}
+
+// The render broker's operator socket has a run folder of its own in both
+// layouts: directly in /run (the base tmpfiles.d file makes it, root's
+// alone), apart from every other path of the layout, so that no other
+// account's folder holds it and it holds nothing else. Its socket unit is
+// the render unit's stem and "-operator.socket": it is no unit of the same
+// name as a service, so it names its service by Service=.
+func TestHostLayoutRenderOperatorSocket(t *testing.T) {
+	l := Current()
+	if path.Dir(l.RenderOperatorSocketDir) != "/run" || path.Clean(l.RenderOperatorSocketDir) != l.RenderOperatorSocketDir {
+		t.Errorf("RenderOperatorSocketDir %q is not a clean folder directly in /run", l.RenderOperatorSocketDir)
+	}
+	for name, v := range stringFields(l) {
+		if name == "RenderOperatorSocketDir" || !strings.HasPrefix(v, "/") {
+			continue
+		}
+		if v == l.RenderOperatorSocketDir || strings.HasPrefix(v, l.RenderOperatorSocketDir+"/") || strings.HasPrefix(l.RenderOperatorSocketDir, v+"/") {
+			t.Errorf("RenderOperatorSocketDir %q and %s %q are equal or one is below the other", l.RenderOperatorSocketDir, name, v)
+		}
+	}
+	stem, ok := strings.CutSuffix(l.RenderUnit, ".service")
+	if !ok || l.RenderOperatorSocketUnit != stem+"-operator.socket" {
+		t.Errorf("RenderOperatorSocketUnit %q is not the stem of %q and -operator.socket", l.RenderOperatorSocketUnit, l.RenderUnit)
+	}
+	for name, v := range unitFields(l) {
+		if name != "RenderOperatorSocketUnit" && v == l.RenderOperatorSocketUnit {
+			t.Errorf("RenderOperatorSocketUnit %q is also %s", v, name)
+		}
+	}
+}
