@@ -1,5 +1,6 @@
 finding: ServiceAccountMissing: the account ataniq-render does not exist
 finding: ServiceAccountMissing: the account ataniq-render-witness does not exist
-findings: 2; stops: 0
+finding: ServiceAccountMissing: the account ataniq-render-anchor-relay does not exist
+findings: 3; stops: 0
 result: findings remain: fix them by hand, then run --check again
 exit: 1

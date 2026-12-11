@@ -2,6 +2,8 @@
 Description=Ataniq render broker
 Requires=ataniq-render.socket ataniq-render-operator.socket ataniq-render-witness.socket
 After=ataniq-render.socket ataniq-render-operator.socket ataniq-render-witness.socket
+Wants=ataniq-render-anchor-relay.service
+After=ataniq-render-anchor-relay.service
 
 [Service]
 Type=exec

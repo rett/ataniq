@@ -1,0 +1,1 @@
+install.sh: refused: names file: line 2: ANCHOR_LISTEN_PORT requires a TCP port from 1 to 65535

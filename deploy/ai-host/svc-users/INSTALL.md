@@ -14,8 +14,8 @@ persistent folders (each render account's state folder too, and the render
 broker's packs folder, empty and root's), a `tmpfiles.d`
 file for the run folders (the three render socket folders too) and a `sysctl.d`
 file for Yama, the unit files of the home, the daemon and the launcher (with the
-launcher's broker socket, the desk socket and the root admin socket), the five
-units of the render broker and its witness (see "The render broker's units"),
+launcher's broker socket, the desk socket and the root admin socket), the six
+units of the render broker, witness and anchor relay (see "The render broker's units"),
 the two slices, the launcher's instance and projects files, and, with the release
 names only, the trust root's seven executables and their digest file, from a
 release manifest.
@@ -79,6 +79,13 @@ Each file is data, one `NAME VALUE # SOURCE` line per name; a test holds every
   the same way. Every folder from `/` down to each input must be root's, not a
   link, and not writable by its group or others: a folder under `/tmp` or under
   a home folder is refused.
+- **Set the polling peer.** After verifying the shipped names file, edit the
+  root-owned host copy. Replace `SET_AUTHORITY_IP` in `AUTHORITY_IP` with the
+  authority host's literal IPv4 or IPv6 source address. Select the local
+  `ANCHOR_LISTEN_PORT` for the relay (use an unprivileged TCP port).
+  Review the two values and record the configured file's hash. Both plan and
+  apply use this same copy. The dev file ships a documentation address for
+  previews. Set the actual polling peer before using the relay on scratch.
 - **List accounts and groups from local files and systemd only.** The kit
   judges accounts and groups only from what `getent` can list, so on an AI host
   (and on the scratch machine) the `passwd`, `group` and any `initgroups` line
@@ -100,7 +107,7 @@ Each file is data, one `NAME VALUE # SOURCE` line per name; a test holds every
   since you read it" and changes nothing. It prints `done STEP` for each step it
   applies, and then your next steps under `== by hand, for the owner`.
 - **Know `--dry`.** `--dry` prints the same plan, without the states, as any
-  user, and reads nothing of the host. Use it from the checkout to read a phase
+  user, and reads nothing of the host. Use it with the configured names copy to read a phase
   ahead of time.
 
 ## The phases, in order
@@ -116,17 +123,17 @@ Do each as root, from your installed copy, with the names file of the host.
    a folder on the way to a marker that others cannot search. It makes the four
    groups (the gate, launch, desk and render gate groups; the render gate
    group with no member), the home and daemon accounts (locked system accounts with a nologin
-   shell, the daemon in the gate and launch groups only), the render broker's
-   and the render witness's accounts (locked system accounts of their own, each
+   shell, the daemon in the gate and launch groups only), the render broker, witness and
+   anchor relay accounts (locked system accounts of their own, each
    with its own group only, the home `/`, no home folder and a nologin shell),
-   the folders (the state folder of each render account, under `/var/lib`, owned
-   by that account and its own group with mode 0700; the render packs folder
+   the folders (the broker and witness state folders, under `/var/lib`, owned
+   by their respective accounts and groups with mode 0700; the render packs folder
    `RENDER_PACKS`, root's with mode 0755 and left empty), the
    `tmpfiles.d` file and its run folders (the render broker's gate and operator
    socket folders and the render witness's socket folder among them), the Yama
    file (`sysctl -p`), the top slice, the units of the home and the launcher,
    and the render broker's two socket units and service unit and the render
-   witness's socket and service units. An account or group that
+   witness's socket and service units, and the relay service. An account or group that
    is already there counts as `already` only when its numbers are its own: its
    user number is not 0, is outside systemd's dynamic range (61184 to 65519) and
    is no other account's, its group number is not 0 and is no other group's, no
@@ -183,7 +190,7 @@ Do each as root, from your installed copy, with the names file of the host.
    home unit. Leave the desk socket, the admin socket and the daemon's unit
    disabled until the daemon's managed run exists: today `run --managed` ends in
    `managed-not-ready`, and a connection to either socket starts the daemon.
-   Leave the five render units disabled and stopped too: no release installs
+   Leave the six render units disabled and stopped too: no release installs
    their executables yet (see "The render broker's units").
 9. **Check.** With the release names, run the read-only checks
    `svc-users.sh --check` and `desk-kit.sh --check` as their READMEs say. The
@@ -208,7 +215,7 @@ debugger there then needs root.
 
 The render broker holds the generator keys and serves the gates of the managed
 leads through one socket per host; its witness holds the broker's generation
-counter and serves the broker alone. Phase base writes five units for them,
+counter and serves the broker alone. Phase base writes six units for them,
 each named in the names file:
 
 - the broker's socket (`RENDER_SOCKET_UNIT`, `ataniq-render.socket` with the
@@ -229,9 +236,12 @@ each named in the names file:
   account's own group and mode 0660;
 - the witness (`RENDER_WITNESS_UNIT`, `ataniq-render-witness.service`): its own
   account, started by its socket, with no network at all, writing only its
-  state folder.
+  state folder;
+- the anchor relay (`RENDER_ANCHOR_RELAY_UNIT`) runs `ataniq-render anchor-relay`
+  under its own account. The release broker wants it and starts after it.
+  A dev broker can start with the remote anchor switched off.
 
-The kit installs these units and never starts or enables them. Leave all five
+The kit installs these units and never starts or enables them. Leave all six
 disabled and stopped until a reviewed release installs the broker's and the
 witness's executables (`RENDER_EXE` and `RENDER_WITNESS_EXE` in the trust
 root): until then a start fails on a missing executable. The next steps of
@@ -352,6 +362,38 @@ The entry admits nothing until the lead's managed inputs file names
 `sources.render_gate_dir`, which binds the gate folder and adds the gate group
 to that start.
 
+### The anchor relay
+
+Before the first relay start, complete these steps by hand as root.
+
+1. Allow inbound TCP in the AI host firewall on `ANCHOR_LISTEN_PORT` from
+   `AUTHORITY_IP` only. The relay unit also denies IP traffic by default and
+   allows that one peer. Its bind rules admit the selected TCP port on IPv4
+   and IPv6.
+2. Provision `cert.pem` and `key.pem` for the relay in its state directory,
+   `/var/lib/` followed by the basename of `RENDER_ANCHOR_RELAY_RUN`. Make
+   the directory mode 0700 and the key mode 0600, owned by the relay account
+   and its group. Keep the certificate readable by the relay. Pin the relay's TLS identity at the authority witness.
+3. Write `RENDER_ANCHOR_PINS` in the root-owned configuration directory.
+   Set the file's owner and group to root and its mode to 0644. Use a regular
+   file with one link in a directory writable only by root. The JSON object
+   has these six fields.
+
+   | Field | Value |
+   | --- | --- |
+   | `authority_key` | The witness's OpenSSH Ed25519 public key line |
+   | `epoch` | The witness epoch as a positive decimal **string** |
+   | `witness_tls_pin` | The witness TLS public key's SHA-256 fingerprint in lowercase hex |
+   | `listen` | The AI host's local IP literal and the configured TCP port, with brackets around an IPv6 address |
+   | `socket` | An absolute socket path directly inside `RENDER_ANCHOR_RELAY_RUN` |
+   | `identity_dir` | The absolute state directory from step 2 |
+
+The unit gives the relay its own primary group. During startup, its
+`setpriv` post-start command runs with the relay UID and broker GID to set
+the runtime directory's group and mode 2750. New sockets inherit the broker
+group. A socket already bound during startup receives the same group.
+The relay uses mode 0660 and checks the connecting UID.
+
 ## Upgrades are not this kit's
 
 The kit installs a layout once. A step whose target is already there in another
@@ -376,8 +418,9 @@ text, as root.
 - `--run runs as root`: run it as root, from your installed copy.
 - `the script's own file ... is not root's own file` (or the names file, an
   input file, the release folder): install it as root's own file, as above.
-- `names file: ...`: the names file breaks its grammar; reinstall it from the
-  reviewed commit.
+- A `names file` refusal identifies the offending key or line. Check the two
+  network settings in the configured host copy against the instructions above
+  and the remaining entries against the reviewed commit.
 - `the instance file: ...`: the file breaks the launcher's grammar. The kit names
   the line and the key (or the rule), never the value, so the refusal does not
   print what you wrote: open the file and fix that line.
@@ -430,5 +473,13 @@ sample instance, with the goldens in `install-self-test/golden/`, runs the
 names parser on each case of `install-self-test/names-bad/`, judges the
 account cases of `install-self-test/accounts/` and the folder-chain cases of
 `install-self-test/chains/`, reads only the kit's own files in place and writes
-nothing. The targeted check is
+nothing. To regenerate unit goldens, render the base plan with `--dry` for
+each mode and take the bytes after the `  | ` prefix in each unit's file
+block, including its final newline. For the release sample, replace
+`SET_AUTHORITY_IP` in a temporary names copy with `2001:2::1` (the IPv6
+benchmarking range used by the self-test). Regenerate the render-plan goldens
+from the same output by retaining the `base.group.render`, `base.account.render`,
+`base.folder.render` and `base.unit.render` steps and replacing the login
+shell argument with `@nologin@`. Run the read-only self-test to check both trees.
+The targeted check is
 `sh scripts/go-tool.sh test ./tests/ -run AiHostSvcInstall` after doctor.
