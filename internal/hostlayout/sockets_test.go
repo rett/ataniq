@@ -3,6 +3,7 @@ package hostlayout
 import (
 	"errors"
 	"path"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -163,6 +164,23 @@ func TestHostLayoutRenderOperatorSocket(t *testing.T) {
 	for name, v := range unitFields(l) {
 		if name != "RenderOperatorSocketUnit" && v == l.RenderOperatorSocketUnit {
 			t.Errorf("RenderOperatorSocketUnit %q is also %s", v, name)
+		}
+	}
+}
+
+func TestAnchorRelayLayout(t *testing.T) {
+	l := Current()
+	values := reflect.ValueOf(l)
+	for _, name := range []string{"RenderAnchorRelayUser", "RenderAnchorRelayUnit", "RenderAnchorRelaySocketDir", "RenderAnchorPinsPath"} {
+		value := values.FieldByName(name).String()
+		if value == "" {
+			t.Errorf("missing %s", name)
+		}
+		for i := 0; i < values.NumField(); i++ {
+			field := values.Type().Field(i).Name
+			if field != name && values.Field(i).String() == value {
+				t.Errorf("%s and %s share %q", name, field, value)
+			}
 		}
 	}
 }

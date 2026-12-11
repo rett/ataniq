@@ -58,10 +58,6 @@ type gatePeer struct {
 // letter or underscore, then up to 31 lower-case letters, digits, - or _.
 var accountName = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
-func gatePeersError(path, format string, a ...any) error {
-	return fmt.Errorf("%w: %s: %s", errGatePeers, path, fmt.Sprintf(format, a...))
-}
-
 // loadGatePeers reads the gate peers file at path, which owner must own:
 // root (0) for the service, the test's own uid in a test. The file must be a
 // regular file with one link, not a symbolic link, owned by owner, with no
@@ -70,61 +66,73 @@ func gatePeersError(path, format string, a ...any) error {
 // one else can replace the file. A missing file is an error that wraps
 // fs.ErrNotExist.
 func loadGatePeers(path string, owner uint32) ([]gatePeer, error) {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return nil, gatePeersError(path, "not an absolute clean path")
-	}
-	dir := filepath.Dir(path)
-	var dst syscall.Stat_t
-	if err := syscall.Lstat(dir, &dst); err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", errGatePeers, dir, err)
-	}
-	switch {
-	case dst.Mode&syscall.S_IFMT != syscall.S_IFDIR:
-		return nil, gatePeersError(dir, "the folder is not a real folder")
-	case dst.Uid != owner:
-		return nil, gatePeersError(dir, "the folder is owned by user %d, not %d", dst.Uid, owner)
-	case dst.Mode&0o022 != 0:
-		return nil, gatePeersError(dir, "the folder is writable by its group or others")
-	}
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	data, err := readOwnedConfig(path, owner, maxGatePeersBytes, errGatePeers)
 	if err != nil {
-		if errors.Is(err, syscall.ELOOP) {
-			return nil, gatePeersError(path, "a symbolic link")
-		}
-		return nil, fmt.Errorf("%w: %w", errGatePeers, &os.PathError{Op: "open", Path: path, Err: err})
-	}
-	f := os.NewFile(uintptr(fd), path)
-	defer f.Close()
-	var st syscall.Stat_t
-	if err := syscall.Fstat(fd, &st); err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", errGatePeers, path, err)
-	}
-	switch {
-	case st.Mode&syscall.S_IFMT != syscall.S_IFREG:
-		return nil, gatePeersError(path, "not a regular file")
-	case st.Nlink != 1:
-		return nil, gatePeersError(path, "a regular file with %d links, not one", st.Nlink)
-	case st.Uid != owner:
-		return nil, gatePeersError(path, "owned by user %d, not %d", st.Uid, owner)
-	case st.Mode&0o022 != 0:
-		return nil, gatePeersError(path, "writable by its group or others")
-	case st.Mode&0o7000 != 0:
-		return nil, gatePeersError(path, "carries a setuid, setgid or sticky bit")
-	case st.Size > maxGatePeersBytes:
-		return nil, gatePeersError(path, "over %d bytes", maxGatePeersBytes)
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxGatePeersBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", errGatePeers, path, err)
-	}
-	if len(data) > maxGatePeersBytes {
-		return nil, gatePeersError(path, "over %d bytes", maxGatePeersBytes)
+		return nil, err
 	}
 	peers, err := parseGatePeers(data)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", errGatePeers, path, err)
 	}
 	return peers, nil
+}
+
+// readOwnedConfig checks the folder and opened file before reading bounded data.
+func readOwnedConfig(path string, owner uint32, limit int64, class error) ([]byte, error) {
+	refuse := func(path, format string, args ...any) error {
+		return fmt.Errorf("%w: %s: %s", class, path, fmt.Sprintf(format, args...))
+	}
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, refuse(path, "not an absolute clean path")
+	}
+	dir := filepath.Dir(path)
+	var dst syscall.Stat_t
+	if err := syscall.Lstat(dir, &dst); err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", class, dir, err)
+	}
+	switch {
+	case dst.Mode&syscall.S_IFMT != syscall.S_IFDIR:
+		return nil, refuse(dir, "the folder is not a real folder")
+	case dst.Uid != owner:
+		return nil, refuse(dir, "the folder is owned by user %d, not %d", dst.Uid, owner)
+	case dst.Mode&0o022 != 0:
+		return nil, refuse(dir, "the folder is writable by its group or others")
+	}
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, refuse(path, "a symbolic link")
+		}
+		return nil, fmt.Errorf("%w: %w", class, &os.PathError{Op: "open", Path: path, Err: err})
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", class, path, err)
+	}
+	switch {
+	case st.Mode&syscall.S_IFMT != syscall.S_IFREG:
+		return nil, refuse(path, "not a regular file")
+	case st.Nlink != 1:
+		return nil, refuse(path, "a regular file with %d links, not one", st.Nlink)
+	case st.Uid != owner:
+		return nil, refuse(path, "owned by user %d, not %d", st.Uid, owner)
+	case st.Mode&0o022 != 0:
+		return nil, refuse(path, "writable by its group or others")
+	case st.Mode&0o7000 != 0:
+		return nil, refuse(path, "carries a setuid, setgid or sticky bit")
+	case st.Size > limit:
+		return nil, refuse(path, "over %d bytes", limit)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", class, path, err)
+	}
+	if int64(len(data)) > limit {
+		return nil, refuse(path, "over %d bytes", limit)
+	}
+	return data, nil
 }
 
 // parseGatePeers reads the content of a gate peers file.

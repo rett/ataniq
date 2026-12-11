@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"sync/atomic"
 	"testing"
 	"testing/cryptotest"
 	"time"
@@ -211,5 +212,61 @@ func TestAnchorWitnessPollAndOwner(t *testing.T) {
 	must(t, err)
 	if a.Reason != anchor.UnknownKey {
 		t.Fatal("retired slot", a.Reason)
+	}
+}
+
+func TestAnchorPeerServesOneRequestToPinnedWitness(t *testing.T) {
+	cryptotest.SetGlobalRandom(t, 53)
+	relay, witness := identity(t, "relay"), identity(t, "witness")
+	var taken atomic.Int32
+	delivered := make(chan []byte, 1)
+	remote := serveNetwork(t, "pipe", func(l net.Listener) error {
+		return ServeAnchorPeer(l, relay, witness.Fingerprint(), func() (AnchorRequest, func([]byte)) {
+			taken.Add(1)
+			return NewAnchorAdvance([]byte("signed bytes")), func(b []byte) { delivered <- b }
+		})
+	})
+	poll, err := frame.New(frame.Poll).Marshal()
+	must(t, err)
+	for _, id := range []seatgate.Identity{identity(t, "other"), witness} {
+		tr := transport{Remote: remote, tls: clientTLS(relay.Fingerprint(), id)}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		c, err := tr.connect(ctx)
+		cancel()
+		if err != nil {
+			if id.Fingerprint() == witness.Fingerprint() {
+				t.Fatal(err)
+			}
+			continue
+		}
+		defer c.NetConn().Close()
+		must(t, c.SetDeadline(time.Now().Add(time.Second)))
+		m, werr, rerr := sendFirst(c, poll, true)
+		if id.Fingerprint() != witness.Fingerprint() {
+			if werr == nil && rerr == nil {
+				t.Fatal("untrusted witness received a response")
+			}
+			continue
+		}
+		must(t, werr)
+		must(t, rerr)
+		if m.Kind != frame.AnchorAdvance {
+			t.Fatalf("poll returned kind %d", m.Kind)
+		}
+		must(t, frame.New(frame.AnchorAnswer, []byte("answer")).WriteToStream(c))
+		if _, err := frame.ReadMessage(c); err == nil || os.IsTimeout(err) {
+			t.Fatalf("poll connection remained open: %v", err)
+		}
+	}
+	if taken.Load() != 1 {
+		t.Fatalf("took %d requests", taken.Load())
+	}
+	select {
+	case answer := <-delivered:
+		if string(answer) != "answer" {
+			t.Fatalf("wrong answer %q", answer)
+		}
+	default:
+		t.Fatal("missing answer")
 	}
 }
