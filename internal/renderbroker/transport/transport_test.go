@@ -115,6 +115,7 @@ func TestInterruptedExchangePrecedence(t *testing.T) {
 			t.Run(tc.name+"/"+readErr.Error(), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					req := tc.req
+					req.Deadline = time.Now().Add(time.Second)
 					req.MaxBytes = 8
 					for _, size := range []int{0, 4, 8, 9} {
 						for _, same := range []bool{false, true} {
@@ -349,7 +350,7 @@ func TestTimeoutFromLaunch(t *testing.T) {
 	defer close(release)
 	r := newRig(t, p, nil)
 	s := submitTo("https://" + apiHost + "/v1/flux")
-	s.Timeout = 150 * time.Millisecond
+	s.Deadline = time.Now().Add(150 * time.Millisecond)
 	start := time.Now()
 	if _, err := r.t.Send(s); !errors.Is(err, rbstate.ErrWallClock) {
 		t.Fatalf("slow answer: %v", err)
@@ -357,7 +358,7 @@ func TestTimeoutFromLaunch(t *testing.T) {
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("took %v", d)
 	}
-	s.Timeout = 0
+	s.Deadline = time.Time{}
 	if _, err := r.t.Send(s); !errors.Is(err, rbstate.ErrWallClock) {
 		t.Fatalf("spent wall clock: %v", err)
 	}
@@ -447,7 +448,7 @@ func TestPollPacing(t *testing.T) {
 	}
 	before := len(p.seen())
 	short := pollOf("job-1")
-	short.Timeout = time.Second
+	short.Deadline = time.Now().Add(time.Second)
 	if err := send(short); !errors.Is(err, rbstate.ErrWallClock) {
 		t.Fatalf("a wait past the wall clock: %v", err)
 	}
@@ -597,11 +598,11 @@ func TestPollDeadlineIncludesLookupAndHTTP(t *testing.T) {
 					return nil, errors.New("provider request interrupted")
 				})
 				poll := pollOf("job-1")
-				poll.Timeout = time.Second
+				poll.Deadline = time.Now().Add(time.Second)
 				start := time.Now()
 				resp, err := tr.Send(poll)
 				got, _ := rbstate.JudgePoll(resp, err, "job-1", rbstate.Exchange{})
-				if got.Code != rbrecord.ProviderTimeout || time.Since(start) != poll.Timeout {
+				if got.Code != rbrecord.ProviderTimeout || !time.Now().Equal(poll.Deadline) {
 					t.Fatalf("poll spent %v and returned %s (%v)", time.Since(start), got.Code, err)
 				}
 				if (stage == "http") != (calls == 1) {
@@ -648,8 +649,8 @@ func TestRequiredBodyDeadline(t *testing.T) {
 				}
 				t.Run(req.Op+"/"+fact.name+"/"+offset.String(), func(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
-						req.Timeout, req.MaxBytes = time.Second, 2
-						body := &timedBody{delay: req.Timeout + offset, data: fact.data, err: fact.err}
+						req.Deadline, req.MaxBytes = time.Now().Add(time.Second), 2
+						body := &timedBody{delay: time.Second + offset, data: fact.data, err: fact.err}
 						resp, err := transportWithBody(t, 200, body).Send(req)
 						want := rbrecord.ProviderMalformed // {} lacks the required job id.
 						if req.Op == "fetch" {
@@ -715,8 +716,12 @@ func TestHeadersAtDeadline(t *testing.T) {
 						body := &timedBody{data: "x", err: io.EOF}
 						tr := transportWithBody(t, tc.status, body)
 						provider := tr.httpTransport
+						end := time.Now().Add(time.Second)
+						req.Deadline = end
+						// Yield between dispatch preparation and entering Send.
+						time.Sleep(time.Nanosecond)
 						tr.httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-							time.Sleep(req.Timeout + offset)
+							time.Sleep(time.Until(end.Add(offset)))
 							return provider.RoundTrip(r)
 						})
 						resp, err := tr.Send(req)
@@ -750,9 +755,10 @@ func TestHeaderFailureDeadline(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
 						body := &timedBody{err: io.ErrUnexpectedEOF}
 						tr := transportWithBody(t, 200, body)
+						req.Deadline = time.Now().Add(time.Second)
 						req.MediaTypes = []string{"image/png"}
 						tr.httpTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
-							time.Sleep(req.Timeout + offset)
+							time.Sleep(time.Until(req.Deadline.Add(offset)))
 							if fact == "exchange error" {
 								return nil, io.ErrUnexpectedEOF
 							}
@@ -949,7 +955,7 @@ func TestStatusOnlyResponse(t *testing.T) {
 					return &http.Response{StatusCode: tc.status, Header: http.Header{"Location": {tc.location}}, Body: body}, nil
 				})
 				req := tc.req
-				req.Timeout = time.Second
+				req.Deadline = time.Now().Add(time.Second)
 				resp, err := tr.Send(req)
 				if err != nil || resp.Status != tc.status || calls != 1 || body.reads != 0 || body.closes != 1 {
 					t.Fatalf("status %d, err %v, calls %d, reads %d, closes %d", resp.Status, err, calls, body.reads, body.closes)
@@ -985,7 +991,7 @@ func TestPollDeadlineEndsAtResponse(t *testing.T) {
 					return &http.Response{StatusCode: tc.status, Body: slowClosingBody{strings.NewReader(tc.body)}}, nil
 				})
 				poll := pollOf("job-1")
-				poll.Timeout, poll.MaxBytes = time.Second, 3
+				poll.Deadline, poll.MaxBytes = time.Now().Add(time.Second), 3
 				start := time.Now()
 				resp, err := tr.Send(poll)
 				out, _ := rbstate.JudgePoll(resp, err, "job-1", rbstate.Exchange{})

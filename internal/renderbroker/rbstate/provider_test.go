@@ -71,8 +71,11 @@ func TestSendBudgetAtAdmissionFence(t *testing.T) {
 			if err != nil || len(net.sent) != 1 {
 				t.Fatalf("send: %v, %d requests", err, len(net.sent))
 			}
-			if got, left := net.sent[0].Timeout, budget.elapsedDeadline.Sub(now); got != left {
-				t.Errorf("transport received %v with %v left", got, left)
+			if !now.Equal(start.Add(time.Second)) {
+				t.Error("dispatch sampled the elapsed clock outside the state lock")
+			}
+			if got, want := net.sent[0].Deadline, start.Add(5*time.Second); !got.Equal(want) {
+				t.Errorf("transport deadline %v, want %v", got, want)
 			}
 		})
 	}
@@ -218,13 +221,14 @@ func TestOperationTimeBudget(t *testing.T) {
 			n := e.m.transport
 			// The wall reading repeats across a correction while elapsed
 			// time advances during both requests.
+			start := time.Now()
 			accept, result := submitted("job-1"), ready("job-1", resultURL)
 			accept.then = func() { time.Sleep(1250 * time.Millisecond) }
 			result.then = func() { time.Sleep(time.Second) }
 			n.script(accept, result)
 			e.send(t, "att-1", "intent-1", withWallClock(2), false)
 			sends(t, n, "submit", "poll")
-			if got := n.sent[1].Timeout; got != 750*time.Millisecond {
+			if got := n.sent[1].Deadline; !got.Equal(start.Add(2 * time.Second)) {
 				t.Fatalf("poll timeout %s", got)
 			}
 		})
@@ -252,14 +256,14 @@ func TestOperationTimeBudget(t *testing.T) {
 			n.script(submitted("job-1"), wait, result)
 			n.suspend = true
 			a := e.send(t, "att-1", "intent-1", withWallClock(60), false)
-			if a.Handle == nil || n.sent[2].Timeout != 10*time.Second {
+			if a.Handle == nil || time.Until(n.sent[2].Deadline) != 10*time.Second {
 				t.Fatalf("expected a pause after a poll with ten seconds left")
 			}
 			time.Sleep(3 * time.Second)
 			n.script(fetched("image/png", outputPNG))
 			e.b.Complete(*a.Handle)
 			sends(t, n, "fetch")
-			if got := n.sent[0].Timeout; got != 7*time.Second {
+			if got := time.Until(n.sent[0].Deadline); got != 7*time.Second {
 				t.Fatalf("resumed fetch timeout %s", got)
 			}
 		})
@@ -284,7 +288,7 @@ func TestProvider(t *testing.T) {
 		if submit.Method != "POST" || submit.URL != "https://api.bfl.ai/v1/flux-3.1-quality" ||
 			submit.AuthHeader == nil || *submit.AuthHeader != "x-key" || submit.KeyLabel != "flux-prepaid-test" ||
 			submit.ContentType == nil || *submit.ContentType != "application/json" || !bytes.Equal(submit.Body, body) ||
-			rbjson.ByteDigest(submit.Body) != string(a.Request.SHA256) || submit.Timeout != 300*time.Second {
+			rbjson.ByteDigest(submit.Body) != string(a.Request.SHA256) || !submit.Deadline.Equal(e.b.deps.Monotonic().Add(300*time.Second)) {
 			t.Fatalf("submit %+v", submit)
 		}
 		if poll.Method != "GET" || poll.URL != "https://api.bfl.ai/v1/get_result?id=job%2F1%20%C3%A9" ||
@@ -368,8 +372,8 @@ func TestProvider(t *testing.T) {
 		r := e.provided(t, e.execute("att-1"), 1, rbrecord.ProviderTimeout, "uncertain", "open")
 		// The poll after the wall clock ran out is never sent.
 		sends(t, n, "submit", "poll")
-		if n.sent[0].Timeout != 120*time.Second || n.sent[1].Timeout != 120*time.Second {
-			t.Fatalf("timeouts %v %v", n.sent[0].Timeout, n.sent[1].Timeout)
+		if !n.sent[0].Deadline.Equal(e.b.deps.Monotonic().Add(120*time.Second)) || !n.sent[1].Deadline.Equal(n.sent[0].Deadline) {
+			t.Fatalf("deadlines %v %v", n.sent[0].Deadline, n.sent[1].Deadline)
 		}
 		if *r.Provider.HTTPStatus != 200 || r.Provider.JobRef == nil || r.Units.Reserved != 1 ||
 			r.Usage.Source != "derived" || r.Delivery != nil || r.Time != "2026-12-09T10:02:30Z" {
@@ -382,7 +386,7 @@ func TestProvider(t *testing.T) {
 		e2 := newAdmitEnv(t, nil)
 		e2.m.transport.script(submitted("job-2"), pending("job-2"), step{err: ErrWallClock})
 		e2.provided(t, e2.send(t, "att-2", "intent-2", withWallClock(1), false), 1, rbrecord.ProviderTimeout, "uncertain", "open")
-		if got := e2.m.transport.sent[0].Timeout; got != time.Second {
+		if got := e2.m.transport.sent[0].Deadline.Sub(e2.b.deps.Monotonic()); got != time.Second {
 			t.Fatalf("timeout %v", got)
 		}
 	})
@@ -571,7 +575,7 @@ func crashAfterRecords(t *testing.T, e *admitEnv, n int) {
 func reflectEqual(a, b Request) bool {
 	return a.Op == b.Op && a.Method == b.Method && a.URL == b.URL && equalPtr(a.AuthHeader, b.AuthHeader) &&
 		a.KeyLabel == b.KeyLabel && equalPtr(a.ContentType, b.ContentType) && bytes.Equal(a.Body, b.Body) &&
-		a.Timeout == b.Timeout && a.MaxBytes == b.MaxBytes
+		a.Deadline.Equal(b.Deadline) && a.MaxBytes == b.MaxBytes
 }
 
 func TestEarlierElapsedReadingKeepsSpentBudget(t *testing.T) {
@@ -590,17 +594,21 @@ func TestEarlierElapsedReadingKeepsSpentBudget(t *testing.T) {
 	if a.Handle == nil {
 		t.Fatal("missing ready handle")
 	}
+	d, code := e.b.Handle(*a.Handle)
+	if code != "" || d.elapsedDeadline.Sub(d.latestMono) != 2*time.Second {
+		t.Fatal("paused fetch did not retain its two remaining seconds")
+	}
 	for _, poll := range n.sent[1:] {
-		if poll.Timeout != 2*time.Second {
-			t.Errorf("poll budget %v, want 2s", poll.Timeout)
+		if !poll.Deadline.Equal(start.Add(10 * time.Second)) {
+			t.Errorf("poll deadline %v, want %v", poll.Deadline, start.Add(10*time.Second))
 		}
 	}
 	mono = start.Add(time.Second)
 	n.script(fetched("image/png", outputPNG))
 	e.provided(t, e.b.Complete(*a.Handle), 1, "", "settled", "open")
 	sends(t, n, "fetch")
-	if got := n.sent[0].Timeout; got != 2*time.Second {
-		t.Errorf("resumed fetch budget %v, want 2s", got)
+	if got := n.sent[0].Deadline; !got.Equal(start.Add(10 * time.Second)) {
+		t.Errorf("resumed fetch deadline %v, want %v", got, start.Add(10*time.Second))
 	}
 }
 

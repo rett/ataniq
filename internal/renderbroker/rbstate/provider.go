@@ -26,14 +26,10 @@ import (
 // rfc3986-query-value/1; a fetch goes to a result address whose host is in
 // both download lists, with no credential. The Transport follows no
 // redirect, retries nothing and keeps no cookie: a 3xx comes back as it is
-// and is REDIRECT_REFUSED. Every request carries what remains of the
-// operation's wall clock: the deadline is fixed once, operation.
-// wall_clock_seconds after the operation's first reading, and each request
-// is given the deadline less the latest reading the operation has taken, its
-// own reading for that request included (sendClock), also bounded by the
-// elapsed budget on a monotonic clock. A poll that finds it spent sends nothing and is
-// PROVIDER_TIMEOUT. No request goes out at a reading behind the witnessed
-// clock floor.
+// and is REDIRECT_REFUSED. Each request carries the elapsed deadline of the
+// operation. A wall-clock reading can shorten it. A poll with no time left
+// sends nothing and yields PROVIDER_TIMEOUT. No request goes out at a
+// reading behind the witnessed clock floor.
 //
 // What the provider answers is recorded durably before the operation acts
 // on it, each through the three-step write and followed by the after-record
@@ -89,8 +85,8 @@ type Request struct {
 	ContentType *string
 	// Body is the exact bytes to send; nil sends none.
 	Body []byte
-	// Timeout is what remains of the operation's wall clock.
-	Timeout time.Duration
+	// Deadline is the operation's absolute elapsed-clock deadline.
+	Deadline time.Time
 	// MaxBytes bounds the response body the Transport reads; a longer body
 	// may be cut at MaxBytes+1 bytes.
 	MaxBytes int64
@@ -410,14 +406,8 @@ func (o *operation) commit(now string) error {
 	return nil
 }
 
-// send sends one request with what remains of the wall clock, and sends
-// nothing once it has run out. It reads the clock afresh for each request,
-// just before it is sent (sendClock), and the request's timeout is the
-// deadline less the later of that reading and the latest the operation took
-// before it: a reading behind an earlier one, legal while it is not behind
-// the floor, never gives a request more than the wall clock that remained
-// (at most operation.wall_clock_seconds), and the window check below still
-// judges the submit at its own reading. A reading behind the witnessed
+// send passes the operation's elapsed deadline to the transport. Wall and
+// monotonic samples can tighten the deadline. A reading behind the witnessed
 // clock floor sends nothing (errBehindFloor): the floor is the witness's,
 // global to every envelope, so another operation's write that raised it
 // while this one ran counts, and a reading this operation saved or wrote
@@ -453,14 +443,15 @@ func (o *operation) prepareSend(r *Request) error {
 	o.b.state.Lock()
 	defer o.b.state.Unlock()
 	reading, err := o.b.sendClockLocked()
-	r.Timeout = o.remainingAt(reading, o.b.deps.Monotonic())
+	remaining := o.remainingAt(reading, o.b.deps.Monotonic())
+	r.Deadline = o.elapsedDeadline
 	if err != nil {
 		return err
 	}
 	if r.Op == "submit" && !inWindow(o.env, reading) {
 		return &windowClosed{at: reading}
 	}
-	if r.Timeout <= 0 {
+	if remaining <= 0 {
 		return ErrWallClock
 	}
 	r.KeyLabel = o.a.Snapshot.KeyLabel

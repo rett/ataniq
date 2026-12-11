@@ -294,16 +294,16 @@ func ptr[T any](v T) *T { return &v }
 func submitTo(url string) rbstate.Request {
 	return rbstate.Request{Op: "submit", Method: "POST", URL: url, AuthHeader: ptr("x-key"), KeyLabel: "bfl",
 		ContentType: ptr("application/json"), Body: []byte(`{"prompt":"a lighthouse"}`),
-		Timeout: 10 * time.Second, MaxBytes: 1 << 20}
+		Deadline: time.Now().Add(10 * time.Second), MaxBytes: 1 << 20}
 }
 
 func pollOf(job string) rbstate.Request {
 	return rbstate.Request{Op: "poll", Method: "GET", URL: "https://" + apiHost + "/v1/get_result?id=" + job,
-		AuthHeader: ptr("x-key"), KeyLabel: "bfl", Timeout: 10 * time.Second, MaxBytes: 1 << 20}
+		AuthHeader: ptr("x-key"), KeyLabel: "bfl", Deadline: time.Now().Add(10 * time.Second), MaxBytes: 1 << 20}
 }
 
 func fetchOf(url string) rbstate.Request {
-	return rbstate.Request{Op: "fetch", Method: "GET", URL: url, Timeout: 10 * time.Second, MaxBytes: 1 << 20}
+	return rbstate.Request{Op: "fetch", Method: "GET", URL: url, Deadline: time.Now().Add(10 * time.Second), MaxBytes: 1 << 20}
 }
 
 // ok answers every request with a small JSON body.

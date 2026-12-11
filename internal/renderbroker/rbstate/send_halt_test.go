@@ -316,13 +316,17 @@ func TestExecuteRetainsAdmissionBudget(t *testing.T) {
 				want(t, e.execute("att-1"), "error", rbrecord.ClockRollback)
 				sends(t, e.m.transport)
 			}
-			// Neither clock correction may refund the admission's elapsed time.
+			budget, ok := e.b.heldWallClock("renv-a", "att-1")
+			if !ok || budget.elapsedDeadline.Sub(budget.latestMono) != tc.left {
+				t.Fatalf("refused execution did not retain %v of its budget", tc.left)
+			}
+			// Neither clock correction may extend the original deadline.
 			e.tick(wall)
 			mono = base.Add(3 * time.Second)
 			e.b.deps.Transport = e.m.transport
 			e.reachesSend(t, "att-1", 1)
-			if got := e.m.transport.sent[0].Timeout; got != tc.left {
-				t.Fatalf("submit timeout %v, want %v left on the original admission", got, tc.left)
+			if got := e.m.transport.sent[0].Deadline; !got.Equal(base.Add(10 * time.Second)) {
+				t.Fatalf("submit deadline %v, want %v", got, base.Add(10*time.Second))
 			}
 		})
 	}
@@ -419,7 +423,7 @@ func TestEveryRequestTakesTheWitnessedFloor(t *testing.T) {
 		e.m.transport.script(step{err: ErrConnectionLost})
 		e.provided(t, e.execute("att-1"), 1, rbrecord.ProviderNoAnswer, "uncertain", "open")
 		sends(t, e.m.transport, "submit")
-		if got := e.m.transport.sent[0].Timeout; got != time.Minute {
+		if got := e.m.transport.sent[0].Deadline.Sub(e.b.deps.Monotonic()); got != time.Minute {
 			t.Fatalf("the submit went out with a timeout of %v, want the 1m0s that remained", got)
 		}
 	})
@@ -660,9 +664,8 @@ func TestAdvancingClockIsNeverBehindTheFloor(t *testing.T) {
 // that request's own reading. When the clock was corrected back between the
 // recheck and the submit (a legal reading, above the floor), a 60 s launch
 // handed the transport 180 s. The deadline is fixed once from the
-// operation's first reading, and each request gets the deadline less the
-// latest reading the operation took, so a correction back never lengthens
-// it.
+// operation's first reading. Each request carries the elapsed deadline,
+// which a wall-clock correction can only tighten.
 func TestClockCorrectionNeverLengthensTheWallClock(t *testing.T) {
 	e := newAdmitEnv(t, nil)
 	e.admitted(t, e.send(t, "att-1", "intent-1", withWallClock(60), true))
@@ -673,7 +676,7 @@ func TestClockCorrectionNeverLengthensTheWallClock(t *testing.T) {
 	e.m.transport.script(step{err: ErrConnectionLost})
 	e.provided(t, e.execute("att-1"), 1, rbrecord.ProviderNoAnswer, "uncertain", "open")
 	sends(t, e.m.transport, "submit")
-	if got := e.m.transport.sent[0].Timeout; got != time.Minute {
+	if got := e.m.transport.sent[0].Deadline.Sub(e.b.deps.Monotonic()); got != time.Minute {
 		t.Fatalf("the submit went out with a timeout of %v, want the 1m0s the launch allows", got)
 	}
 }
