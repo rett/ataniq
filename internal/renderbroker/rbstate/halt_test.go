@@ -2,6 +2,7 @@ package rbstate
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"runtime"
@@ -16,7 +17,7 @@ import (
 // witness client does, so a save the witness refuses fails. The external
 // test package sets it on Linux (judge_linux_test.go): witnessd imports this
 // package, so these tests cannot import it.
-var WitnessJudge func(t *testing.T, seed []byte) Witness
+var WitnessJudge func(t *testing.T, seed []byte, key ed25519.PublicKey) Witness
 
 // errSave is the failure an armed fault injects.
 var errSave = errors.New("injected save failure")
@@ -46,7 +47,7 @@ func (f *fault) decide() (apply bool, err error) {
 
 // judged puts the memory's witness under the judge, seeded with the witness
 // as it is now. Every later save the memory applies is judged first.
-func (m *memory) judged(t *testing.T) {
+func (m *memory) judged(t *testing.T, key ed25519.PublicKey) {
 	t.Helper()
 	if WitnessJudge == nil {
 		if runtime.GOOS == "linux" {
@@ -55,7 +56,7 @@ func (m *memory) judged(t *testing.T) {
 		t.Log("no witness judge on this platform: the saves are not judged")
 		return
 	}
-	m.judge = WitnessJudge(t, bytes.Clone(m.witness))
+	m.judge = WitnessJudge(t, bytes.Clone(m.witness), key)
 }
 
 // A haltFlow is one write path: the setup before it, the operation that
@@ -227,7 +228,7 @@ func TestWriteFailureTakesBrokerDown(t *testing.T) {
 						t.Fatal("no expectation")
 					}
 					e := f.setup(t)
-					e.m.judged(t)
+					e.m.judged(t, e.signer.key.Public().(ed25519.PublicKey))
 					e.m.fault = &fault{at: save, lost: lost}
 					a := f.op(t, e)
 					if e.m.fault.saves < save {

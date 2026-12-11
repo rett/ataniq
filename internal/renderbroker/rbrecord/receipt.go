@@ -29,12 +29,32 @@ func NewReceipt(signer Signer, brokerVersion string, r Receipt) ([]byte, error) 
 	if (r.Sequence == 1) != (r.PreviousSHA256 == nil) {
 		return nil, fmt.Errorf("receipt sequence and previous_sha256 disagree")
 	}
-	for _, rule := range receiptInvariants {
-		if rule.applies(&r) && !rule.valid(&r) {
-			return nil, fmt.Errorf("receipt invariant: %s", rule.row)
-		}
+	if err := r.checkInvariants(); err != nil {
+		return nil, err
 	}
 	return signRecord(signer, keyID, r)
+}
+
+// VerifySignature checks a decoded receipt's invariants and authenticates
+// its canonical record bytes under the broker instance's public key.
+func (r *Receipt) VerifySignature(key ed25519.PublicKey, raw []byte) error {
+	if err := r.checkInvariants(); err != nil {
+		return err
+	}
+	message, err := rbjson.RecordBytes(raw)
+	if err != nil {
+		return err
+	}
+	return rbsig.VerifyEd25519(key, message, r.Signature)
+}
+
+func (r *Receipt) checkInvariants() error {
+	for _, rule := range receiptInvariants {
+		if rule.applies(r) && !rule.valid(r) {
+			return fmt.Errorf("receipt invariant: %s", rule.row)
+		}
+	}
+	return nil
 }
 
 // NewRegistration returns a canonical signed §4.3 acknowledgement. Its

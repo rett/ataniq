@@ -60,6 +60,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -353,7 +354,7 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 	if err != nil {
 		return fmt.Errorf("the owner pin %s: %w", l.RenderSignersPath, err)
 	}
-	config, err := openDomains(store, witness, pin, logf)
+	config, err := openDomains(store, witness, key.Public(), pin, logf)
 	if err != nil {
 		return err
 	}
@@ -488,7 +489,7 @@ func checkNewBroker(store *diskstore.Store, witness rbstate.Witness) error {
 // between the two saves, and only the store is saved. A witness that holds
 // anything else beside an empty store is refused: the store was lost or
 // moved, and only the owner decides what follows.
-func openDomains(store *diskstore.Store, witness rbstate.Witness, pin hostkey.Pin, logf func(string, ...any)) (rbstate.Config, error) {
+func openDomains(store *diskstore.Store, witness rbstate.Witness, brokerKey ed25519.PublicKey, pin hostkey.Pin, logf func(string, ...any)) (rbstate.Config, error) {
 	wire, err := store.LoadStore()
 	switch {
 	case err == nil:
@@ -517,7 +518,7 @@ func openDomains(store *diskstore.Store, witness rbstate.Witness, pin hostkey.Pi
 	held, err := witness.LoadWitness()
 	switch {
 	case errors.Is(err, witnessd.ErrEmpty):
-		if err := witness.SaveWitness(witnessWire, rbstate.Evidence{}); err != nil {
+		if err := witness.SaveWitness(witnessWire, rbstate.Evidence{BrokerKey: brokerKey}); err != nil {
 			return rbstate.Config{}, fmt.Errorf("the witness's first document: %w", err)
 		}
 	case err != nil:

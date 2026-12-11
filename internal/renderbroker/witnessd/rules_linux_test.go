@@ -2,11 +2,17 @@ package witnessd
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"ataniq/internal/renderbroker/diskstore"
+	"ataniq/internal/renderbroker/rbjson"
+	"ataniq/internal/renderbroker/rbrecord"
 	"ataniq/internal/renderbroker/rbstate"
 )
 
@@ -16,6 +22,12 @@ import (
 // steps in order: the steps before the last are changes rbstate makes and
 // pass; the last is the forged one.
 func TestWitnessRefusesForgedSummaries(t *testing.T) {
+	t.Run("receipt evidence", testReceiptEvidence)
+	t.Run("before genesis", func(t *testing.T) {
+		dir := newState(t)
+		w := openWitness(t, dir)
+		refusedPrepare(t, dir, w, genesis().wire(t), rbstate.Evidence{})
+	})
 	// renv-a has spent: 2 calls, 1 unit reserved and 10 settled, with a stop
 	// at its receipt 2, a stop notice and a release plan.
 	spent := func(seq int64, committed bool) *rbstate.Summary {
@@ -61,6 +73,8 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 	// prepared is a genuine next summary of renv-a: one more receipt, one
 	// more call settled.
 	prepared := changed(spent(4, false), func(s *rbstate.Summary) { s.Counters.Calls, s.Counters.Settled = 3, 14 })
+	ev := summaryEvidence(t, "renv-a", committed.Head, prepared)
+	releaseProof := summaryEvidence(t, "renv-q", base.envelopes["renv-q"].Current.Head, released)
 	reset := func(s *rbstate.Summary) *rbstate.Summary { return counted(s, 0, 0, 0) }
 	otherSHA := func(s *rbstate.Summary) *rbstate.Summary {
 		return changed(s, func(s *rbstate.Summary) { s.Head.SHA256 = hash("forged receipt") })
@@ -201,7 +215,11 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 				if s.kind == MarkCommit {
 					_, err = w.Commit(seq, s.next.wire(t))
 				} else {
-					_, err = w.Prepare(seq, s.next.wire(t))
+					var evidence rbstate.Evidence
+					if s.next.envelopes["renv-a"].Current == prepared {
+						evidence = ev
+					}
+					_, err = w.Prepare(seq, s.next.wire(t), evidence)
 				}
 				if !last {
 					if err != nil {
@@ -227,7 +245,7 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 	// one: the prepare and the commit of renv-a's next summary.
 	t.Run("genuine", func(t *testing.T) {
 		_, w := seeded(t, base)
-		if _, err := w.Prepare(2, base.with("renv-a", entry(prepared, committed)).wire(t)); err != nil {
+		if _, err := w.Prepare(2, base.with("renv-a", entry(prepared, committed)).wire(t), ev); err != nil {
 			t.Fatal(err)
 		}
 		flipped := changed(prepared, func(s *rbstate.Summary) { s.Committed = true })
@@ -242,7 +260,7 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 	t.Run("genuine successor", func(t *testing.T) {
 		_, w := seeded(t, base)
 		if _, err := w.Prepare(2, base.with("renv-q", retiredBy(base.envelopes["renv-q"], "renv-u")).
-			with("renv-u", successorU).wire(t)); err != nil {
+			with("renv-u", successorU).wire(t), rbstate.Evidence{}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -250,7 +268,7 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 		_, w := seeded(t, base)
 		if _, err := w.Prepare(2, base.with("renv-p", retiredBy(base.envelopes["renv-p"], "renv-u")).
 			with("renv-z", retiredBy(base.envelopes["renv-z"], "renv-u")).
-			with("renv-u", successorU).wire(t)); err != nil {
+			with("renv-u", successorU).wire(t), rbstate.Evidence{}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -258,8 +276,152 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 	// And a release's phase 1 on renv-q, its final summary planned.
 	t.Run("genuine release", func(t *testing.T) {
 		_, w := seeded(t, base)
-		if _, err := w.Prepare(2, base.with("renv-q", quarantinedQ(released)).wire(t)); err != nil {
+		if _, err := w.Prepare(2, base.with("renv-q", quarantinedQ(released)).wire(t), releaseProof); err != nil {
 			t.Fatal(err)
 		}
 	})
+}
+
+// Both prepare paths start from a committed stop. Each refusal is compared
+// with the state on disk before the call. The final, valid reconciliation
+// shows that the same witness can still accept the signed extension.
+func testReceiptEvidence(t *testing.T) {
+	const id = "renv-a"
+	base := counted(summary(2, true), 2, 8, 4)
+	base.Stops = []rbstate.Pair{{Sequence: 2, Value: string(rbrecord.QargiStop)}}
+	current := &rbstate.WitnessEntry{Current: base, Quarantine: ptr("STORE_STALE")}
+	start := genesis().with(id, current).with("renv-b", &rbstate.WitnessEntry{Current: summary(0, true)})
+	for _, kind := range []string{"current", "pending release"} {
+		t.Run(kind, func(t *testing.T) {
+			dir, w := seeded(t, start)
+			proposal := func(s *rbstate.Summary) []byte {
+				entry := *current
+				if kind == "pending release" {
+					entry.PendingRelease = pendingOf(t, planned(s))
+				} else {
+					entry.Previous, entry.Current = base, s
+				}
+				return start.with(id, &entry).wire(t)
+			}
+			for _, name := range []string{"missing receipt", "extra receipt", "previous digest", "envelope id", "envelope digest",
+				"sequence gap", "last digest", "cumulative", "stop lifted", "missing owner", "wrong owner digest", "another key",
+				"altered signature", "noncanonical receipt", "broken interior link", "unchanged envelope", "unused owner", "valid reconcile"} {
+				t.Run(name, func(t *testing.T) {
+					s := counted(summary(3, false), 2, 0, 9)
+					s.Stops = base.Stops
+					r, owner := receiptFor(t, id, base.Head, s)
+					key := fixtureKey
+					switch name {
+					case "previous digest":
+						r.PreviousSHA256 = ptr(rbrecord.Digest(hash("other")))
+					case "envelope id":
+						r.Envelope.ID = "renv-b"
+					case "envelope digest":
+						r.Envelope.SHA256 = rbrecord.Digest(hash("other"))
+					case "sequence gap":
+						r.Sequence++
+					case "another key":
+						key = receiptSigner{ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, ed25519.SeedSize))}
+					case "missing owner", "wrong owner digest", "valid reconcile":
+						s.Stops = []rbstate.Pair{}
+						record := rbrecord.Reconcile{Format: "render-reconcile/1", Envelope: r.Envelope,
+							Head: rbrecord.Head{Sequence: 2, SHA256: *r.PreviousSHA256}, IssuedAt: r.Time,
+							Evidence: rbrecord.Evidence{Kind: "owner-review", Reference: "test", SHA256: rbrecord.Digest(hash("review"))},
+							Decision: rbrecord.Decision{ReopenStop: &rbrecord.StopRef{Code: rbrecord.QargiStop, Sequence: 2}}}
+						var err error
+						owner, err = rbrecord.Encode(record)
+						if err != nil {
+							t.Fatal(err)
+						}
+						d, _ := rbjson.RecordDigest(owner)
+						r.Kind, r.Code, r.EnvelopeState, r.OwnerRecordSHA256 = "reconcile", ptr(rbrecord.OwnerReopened), "open", ptr(rbrecord.Digest(d))
+					}
+					ev := signEvidence(t, id, s, r, key, owner)
+					switch name {
+					case "missing receipt":
+						ev = rbstate.Evidence{}
+					case "extra receipt":
+						ev.Receipts[id] = append(ev.Receipts[id], ev.Receipts[id][0])
+					case "last digest":
+						s.Head.SHA256 = hash("wrong head")
+					case "cumulative":
+						s.Counters.ReservedOpen++
+					case "stop lifted":
+						s.Stops = []rbstate.Pair{}
+					case "missing owner":
+						ev.OwnerRecords = nil
+					case "wrong owner digest":
+						ev.OwnerRecords[string(*r.OwnerRecordSHA256)] = json.RawMessage(`{}`)
+					case "altered signature":
+						var signed rbrecord.Receipt
+						if err := json.Unmarshal(ev.Receipts[id][0], &signed); err != nil {
+							t.Fatal(err)
+						}
+						signed.Signature.Value = fixtureSignatureOfOtherMessage(t)
+						raw, err := rbrecord.Encode(signed)
+						if err != nil {
+							t.Fatal(err)
+						}
+						ev.Receipts[id][0] = raw
+					case "broken interior link", "valid reconcile":
+						next := changed(s, func(n *rbstate.Summary) { n.Head.Sequence++ })
+						last, record := receiptFor(t, id, s.Head, next)
+						if name == "broken interior link" {
+							last.PreviousSHA256 = ptr(rbrecord.Digest(hash("unrelated receipt")))
+						}
+						suffix := signEvidence(t, id, next, last, fixtureKey, record)
+						ev.Receipts[id] = append(ev.Receipts[id], suffix.Receipts[id]...)
+						maps.Copy(ev.OwnerRecords, suffix.OwnerRecords)
+						s = next
+					case "noncanonical receipt":
+						ev.Receipts[id][0] = append(ev.Receipts[id][0], ' ')
+					case "unchanged envelope":
+						ev.Receipts["renv-b"] = ev.Receipts[id]
+					case "unused owner":
+						ev.OwnerRecords[hash("{}")] = json.RawMessage(`{}`)
+					}
+					if name == "valid reconcile" {
+						if _, err := w.Prepare(2, proposal(s), ev); err != nil {
+							t.Fatal(err)
+						}
+						return
+					}
+					refusedPrepare(t, dir, w, proposal(s), ev)
+				})
+			}
+		})
+	}
+}
+
+func fixtureSignatureOfOtherMessage(t *testing.T) string {
+	t.Helper()
+	sig, err := fixtureKey.Sign([]byte("different bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sig.Value
+}
+
+func refusedPrepare(t *testing.T, dir string, w *Witness, wire []byte, ev rbstate.Evidence) {
+	t.Helper()
+	read := func() ([]byte, []byte) {
+		j, err := os.ReadFile(filepath.Join(dir, JournalName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := w.doc.LoadWitness()
+		if err != nil && !errors.Is(err, diskstore.ErrEmpty) {
+			t.Fatal(err)
+		}
+		return j, doc
+	}
+	j, before := read()
+	seq := w.journal.seq()
+	if _, err := w.Prepare(seq, wire, ev); !errors.Is(err, ErrHistory) {
+		t.Fatalf("prepare: %v, want ErrHistory", err)
+	}
+	after, doc := read()
+	if !bytes.Equal(j, after) || !bytes.Equal(before, doc) {
+		t.Fatal("refused prepare changed the journal or document")
+	}
 }

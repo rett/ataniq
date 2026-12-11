@@ -96,7 +96,7 @@ func receiptLimit(err error) bool {
 // prepared current one with the summary before it as previous, and the
 // receipts join the startup's answer. RECEIPT_LIMIT freezes the envelope;
 // any other failure is the startup's.
-func (x *startup) recoverAttempts(id string, e *Entry, owed []Obligation) error {
+func (x *startup) recoverAttempts(id string, e *Entry, owed []Obligation, prior *Summary) error {
 	if len(owed) == 0 {
 		return nil
 	}
@@ -124,6 +124,14 @@ func (x *startup) recoverAttempts(id string, e *Entry, owed []Obligation) error 
 	}
 	if f := x.b.verifyAndRemember(id, cand, &summary); f != nil {
 		return fmt.Errorf("rbstate: startup: the recovered entry of %s: %w", id, f)
+	}
+	// After a lost prepare answer (or a failed store save), rolling back
+	// and recovering at the same clock can recreate the exact summary the
+	// witness already prepared. Only a newly proposed summary needs proof.
+	if prior == nil || !SameSummary(*prior, summary) {
+		if err := x.evidence.add(id, we.Current, &summary, cand); err != nil {
+			return err
+		}
 	}
 	x.s.Envelopes[id] = cand
 	previous := *we.Current
@@ -156,17 +164,12 @@ func (b *Broker) commitStartup(s *StoreDoc, w *WitnessDoc, now string, r startup
 	if err != nil {
 		return err
 	}
-	var ev Evidence
 	for _, id := range r.recovered {
-		we := w.Envelopes[id]
-		if err := ev.add(id, we.Previous, we.Current, s.Envelopes[id]); err != nil {
-			return err
-		}
-		we.Current.Committed = true
+		w.Envelopes[id].Current.Committed = true
 	}
 	committed, err := w.Encode()
 	if err != nil {
 		return err
 	}
-	return b.threeSteps(w.LastTime, prepared, store, committed, ev)
+	return b.threeSteps(w.LastTime, prepared, store, committed, r.evidence)
 }

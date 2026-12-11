@@ -1,8 +1,7 @@
 // Package witnessd keeps the render broker's witness domain (formats.md
 // section 1) out of the broker's reach: a separate process, under its own
 // account and in its own state folder, owns the witness and serves it to the
-// broker over a local Unix socket. It is phase 1 of the witness (owner
-// decision D4). The package holds the server, the broker's client and the
+// broker over a local Unix socket (owner decision D4). The package holds the server, the broker's client and the
 // socket helpers; cmd/ataniq-render-witness runs the server.
 //
 // # The witness on disk
@@ -77,6 +76,12 @@
 //     changed. Only an admission changes counters with no receipt, and only
 //     upward; a settlement, a refusal, a release and a reconciliation each
 //     append one;
+//   - a rising receipt head, including a pending release's final head,
+//     without the exact suffix of canonical receipts linked to the base
+//     head, bound to the envelope and signed by the genesis broker key;
+//     counters that differ from the last cumulative counters, or stops that
+//     differ from walking the receipts from the base stops; a missing or
+//     mismatched owner record named by a receipt, or unused evidence;
 //   - a quarantine lifted or changed, except by the change that completes
 //     the pending release;
 //   - a pending release recorded on an envelope the witness does not
@@ -107,17 +112,18 @@
 //
 // The first document (genesis) is accepted only by an empty witness, and
 // only as a new broker's: generation 1, no clock floor, audit 0 and no
-// envelope. A prepared summary may be rolled back to the committed one
+// envelope. Its journal mark stores the broker instance's Ed25519 public
+// key. A legacy journal without a genesis key is refused (ErrBrokerKey).
+// A prepared summary may be rolled back to the committed one
 // before it (a startup does) and a pending release dropped (a startup that
 // finds it never reached the store does): neither changes the last
 // committed summary.
 //
-// The witness sees summaries, not receipts. A summary names its receipt
-// head but no link to the receipt before it, so a rising head is not shown
-// to extend the witnessed chain, and counters that follow the rules above
-// are taken as the broker states them. The witness cannot see the store
-// either: that the store committed before a commit, or that a stranded
-// successor has no store entry, is the broker's to check.
+// A broker holding the instance key can sign a false receipt. The witness
+// checks the digest of each cited owner record and reads the stop a
+// reconciliation lifts. Owner signature verification remains the broker's
+// responsibility. The broker also checks that its store committed before a
+// commit mark and that a stranded successor has no store entry.
 //
 // # The socket
 //
@@ -130,7 +136,8 @@
 // then sends a hello with its own credentials (SCM_CREDENTIALS), reads one
 // request (read, genesis, prepare, commit or generation), answers it and
 // closes. The client refuses a server whose hello does not carry the
-// witness account's user.
+// witness account's user. Both directions check the render-witness/2
+// format and report ErrVersion for a different protocol version.
 //
 // # The broker's side
 //

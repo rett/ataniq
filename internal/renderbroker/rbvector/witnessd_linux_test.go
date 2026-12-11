@@ -3,6 +3,7 @@ package rbvector
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -269,7 +270,7 @@ func (h *witnessHarness) sync(f *Fakes) error {
 	if w := f.Domains.Witness.Bytes(); !bytes.Equal(w, h.disk.witness) {
 		var err error
 		if h.disk.witness == nil {
-			err = h.saveWitness(w, rbstate.Evidence{})
+			err = h.saveWitness(w, genesisEvidence())
 		} else {
 			err = h.amend(w)
 		}
@@ -283,6 +284,10 @@ func (h *witnessHarness) sync(f *Fakes) error {
 		}
 	}
 	return nil
+}
+
+func genesisEvidence() rbstate.Evidence {
+	return rbstate.Evidence{BrokerKey: VectorSigner().(signer).key.Public().(ed25519.PublicKey)}
 }
 
 // amend writes damage to the witness as the owner's offline amendment.

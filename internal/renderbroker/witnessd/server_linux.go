@@ -166,8 +166,9 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn) {
 	}
 	req, err := decodeRequest(body)
 	if err != nil {
-		s.logf("witness: refused a request: %s", CodeMalformed)
-		s.reply(c, encodeRefusal(CodeMalformed))
+		code := codeOf(err)
+		s.logf("witness: refused a request: %s", code)
+		s.reply(c, encodeRefusal(code))
 		return
 	}
 	state, err := s.run(req)
@@ -199,9 +200,9 @@ func (s *Server) run(r request) (State, error) {
 	case KindRead:
 		return w.Read(r.At)
 	case KindGenesis:
-		return w.Genesis(r.After, r.Witness)
+		return w.Genesis(r.After, r.Witness, r.BrokerKey)
 	case KindPrepare:
-		return w.Prepare(r.After, r.Witness)
+		return w.Prepare(r.After, r.Witness, r.Evidence)
 	case KindCommit:
 		return w.Commit(r.After, r.Witness)
 	case KindGeneration:
