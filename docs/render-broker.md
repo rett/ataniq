@@ -266,7 +266,8 @@ A halt before the credential write answers `BROKER_DOWN` and leaves the
 previous key in place. Before rotating the key, the broker sets a write deadline
 of at most two seconds for the reply prefix. A deadline setup failure closes
 the connection. If the store keeps the key, the broker attempts the `ok` prefix
-before releasing the halt fence. A later halt preserves that reply. The key file
+before releasing the halt fence. A slow write can commit after the reply
+deadline has expired. The key file
 has the label as its name and mode 0600 in the state folder's `credentials`
 directory. The server answers `KEY_LABEL` or `KEY_INVALID` for a bad label or key, `KEY_STORE` when the store
 could not keep it and `KEY_NO_STORE` when the broker has none. The key never
@@ -500,6 +501,9 @@ The witness may stay up. Do not remove either state folder
 - A halt waits for a credential store write already under way. A stalled
   filesystem sync can extend that wait indefinitely. If the reply deadline
   expires during the write, the key may change without an acknowledgement.
+  `key list` shows only the label across rotations. To resolve which key is
+  installed, the owner runs `ataniq-render key enter LABEL` again with the
+  intended key on standard input and waits for `ok`.
 
 The broker is provisional, and these are what it does not do yet. None is a
 reason to rely on it for more than the scratch machine.

@@ -57,7 +57,8 @@
   Registration refuses an invalid owner signature before locking either named envelope.
   A timely redirect stops the envelope even with an invalid Location or unreadable body. Status-only outcomes skip the body.
   Retrying an admission after a pre-send refusal uses its remaining time budget.
-  A halt before key rotation returns BROKER_DOWN. A committed rotation keeps its success reply.
+  A halt before key rotation returns BROKER_DOWN. A committed rotation can lose its acknowledgement.
+  To resolve it, the owner enters the intended key again under the same label and waits for ok.
   The IPC reader clears partially received credential frames when a read fails.
   Oversized submit and poll JSON stops the envelope with PROVIDER_MALFORMED and keeps the reservation.
   An interrupted provider JSON read retains its HTTP status and stops the envelope with PROVIDER_MALFORMED.
