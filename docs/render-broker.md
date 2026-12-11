@@ -256,7 +256,10 @@ keeps these rules:
   or a JSON body over 1 MiB yields
   `PROVIDER_MALFORMED`, keeps
   the reservation and stops the envelope. A fetch checks the slot's media
-  type first. A disallowed type yields `OUTPUT_TYPE_MISMATCH` even when the
+  type first. It requires one Content-Type field containing a single valid
+  media type allowed for the slot. Missing, repeated, list-valued or malformed
+  fields yield `OUTPUT_TYPE_MISMATCH` and prevent publication of that slot.
+  A disallowed type yields `OUTPUT_TYPE_MISMATCH` even when the
   body read fails. With an allowed type, observing the first byte past the
   limit yields `OUTPUT_TOO_LARGE`, including when that read also fails.
   An interrupted in-limit output yields `FETCH_FAILED` and publishes nothing.

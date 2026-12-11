@@ -752,6 +752,43 @@ func TestIncompleteBodyWithStatus(t *testing.T) {
 	}
 }
 
+func TestFetchContentType(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fields  []string
+		allowed bool
+	}{
+		{"conflicting", []string{"image/png", "image/jpeg"}, false},
+		{"identical", []string{"image/png", "image/png"}, false},
+		{"list", []string{"image/png, image/jpeg"}, false},
+		{"invalid parameter", []string{"image/png; broken"}, false},
+		{"absent", nil, false},
+		{"single", []string{"image/png"}, true},
+		{"quoted comma", []string{`IMAGE/PNG; note="one,two"`}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := io.NopCloser(strings.NewReader("output"))
+			tr := transportWithBody(t, 200, body)
+			tr.httpTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: body, Header: http.Header{"Content-Type": tc.fields}}, nil
+			})
+			fetch := fetchOf("https://" + dlHost + "/image")
+			resp, err := tr.Send(fetch)
+			if err != nil || !resp.MediaTypeChecked {
+				t.Fatalf("fetch returned err=%v, checked=%t", err, resp.MediaTypeChecked)
+			}
+			code, out := rbstate.JudgeFetch(resp, err, []string{"image/png"}, fetch.MaxBytes)
+			if tc.allowed {
+				if code != "" || out == nil || out.MediaType != "image/png" {
+					t.Errorf("valid media type: %s, output=%v", code, out)
+				}
+			} else if code != rbrecord.OutputTypeMismatch || out != nil {
+				t.Errorf("ambiguous or invalid media type: %s, output=%v", code, out)
+			}
+		})
+	}
+}
+
 type slowClosingBody struct{ io.Reader }
 
 type unreadStatusBody struct {
