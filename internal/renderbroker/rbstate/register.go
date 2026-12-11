@@ -211,11 +211,8 @@ func (v view) registrationPin(id string) (rbsig.OwnerPin, SlotResult, rbrecord.C
 // reregister decides step 4 for an id the store holds, after its owner
 // signature verified under the accepting pin and the clock check.
 func (b *Broker) reregister(s *StoreDoc, w *WitnessDoc, id string, env *rbrecord.Envelope, digest, now string) Answer {
-	if we := w.Envelopes[id]; we != nil && (we.Quarantine != nil || we.PendingRelease != nil) {
-		return Refuse(rbrecord.Quarantined)
-	}
-	if EnvelopeAgrees(s, w, id) != nil || !PolicyAgrees(s, w) {
-		return Refuse(rbrecord.StoreStale)
+	if code := b.verifiedGate(s, w, id, now); code != "" {
+		return Refuse(code)
 	}
 	e := s.Envelopes[id]
 	head, err := ReceiptHead(e.Receipts)

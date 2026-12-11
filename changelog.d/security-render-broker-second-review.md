@@ -73,7 +73,10 @@
   The key splitter clears and refuses a non-string credential field before general JSON decoding.
   The broker judges a body timeout by its own clock. A reader reporting a deadline early follows the interrupted-read rules.
   The client closes the connection and clears its request if it cannot set the exchange deadline.
-  A forbidden stored receipt outcome halts the broker before recovery or history can sign or serve it.
-  A status-only poll response at the deadline keeps its HTTP status. A redirect stops the envelope.
+  A forbidden stored receipt quarantines its envelope at startup. Healthy envelopes and successor registration remain available.
+  Only headers observed strictly before the deadline can decide a submit, poll or fetch by HTTP status.
   Fetches refuse repeated, list-valued or malformed Content-Type fields with OUTPUT_TYPE_MISMATCH and withhold the slot.
   The IPC splitter refuses nested key members and clears the whole frame before decoding request metadata.
+  The broker checks that each receipt declares the envelope state its outcome permits.
+  The first excess body byte decides a size violation only if it arrives before the deadline.
+  Fetches enforce HTTP media-type grammar, including parameter quoting and whitespace, before publishing a slot.

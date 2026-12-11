@@ -200,14 +200,21 @@ Neither first case is ever repaired in silence: the owner decides what follows.
 Do not restore either folder from a backup unless the owner means to take the
 last case.
 
-A stored receipt with a code forbidden for its kind and status takes the
-broker down, even if an earlier build signed it. A live history read answers
-`BROKER_DOWN`. On restart the diagnostic identifies the envelope and receipt
-sequence. The owner preserves both domains and checks the provider's billing
-and the witnessed head. If a valid copy of the store matches the current
-witness, restore that store and restart. If the witness itself commits the
-forbidden receipt, keep the broker offline pending owner-led recovery of the
-ledger and its spent budgets. Editing the signed receipt invalidates its chain.
+A stopping receipt must declare the envelope stopped. Other outcomes preserve
+the preceding state, except when an owner reconciliation lifts a stop.
+
+A forbidden receipt invalidates its envelope's chain even if an earlier broker
+signed it and the witness committed it. At run time history, launch replay and
+import answer `STORE_STALE`. Output answers `OUTPUT_DAMAGED`. Neither domain
+changes. At startup the broker quarantines that envelope for
+`LEDGER_BINDING_MISMATCH` and continues serving healthy envelopes.
+
+The owner preserves both domains and compares the provider's billing with the
+last committed witnessed head and counters. If the store alone was damaged, a
+valid store matching the current witness can support an owner-signed release
+after recovery. If the witness committed the forbidden receipt, the owner can
+register a signed successor under section 7.5 with the predecessor's committed
+spend, including open reservations. The retired ledger retains the evidence.
 
 ## The transport
 
@@ -241,23 +248,24 @@ keeps these rules:
 - **No redirects, no retries, no reuse.** A 3xx comes back as it is and the
   core refuses it. The client keeps no cookie jar, ignores the proxy
   environment, retries nothing and reuses no connection.
-- Only a 200 response or a 4xx submit requires a body. Every other status
-  decides the outcome as soon as the headers arrive, including headers received
-  exactly at the deadline on submit, poll or fetch. A redirect stops the
-  envelope even when its Location is invalid. The poll deadline covers
-  credential lookup and the exchange through the deciding status or, for
-  a 200, EOF or the response-size cap. A required submit or poll read that
-  reaches the deadline yields `PROVIDER_TIMEOUT` with the reservation kept.
-  After valid ready usage, a late fetch settles with `FETCH_FAILED` and
-  publishes no output for that slot. An observed type or size violation
-  still stops the envelope. Closing the body preserves the outcome.
+- On submit, poll and fetch, the broker reads its clock when it observes the
+  deciding fact: the status and headers, the first byte over the cap, EOF or
+  a read error. Strictly before the deadline, section 7.2 decides the outcome.
+  At or after the deadline, submit and poll return `PROVIDER_TIMEOUT` and keep
+  the reservation. After valid ready usage, a late fetch settles with
+  `FETCH_FAILED` and publishes no output for that slot. Only a 200 response or
+  a 4xx submit can require a body. Reads end at the deciding fact or the
+  deadline. Closing the body preserves the outcome.
 - An incomplete submit or poll JSON body retains its HTTP status. A read
   failure before the broker's deadline (including a reader-reported timeout)
   or a JSON body over 1 MiB yields
   `PROVIDER_MALFORMED`, keeps
   the reservation and stops the envelope. A fetch checks the slot's media
   type first. It requires one Content-Type field containing a single valid
-  media type allowed for the slot. Missing, repeated, list-valued or malformed
+  HTTP media type allowed for the slot. Type and subtype are tokens. Each
+  parameter has a token name, an equals sign and a token or quoted value.
+  Spaces and tabs may surround the field value or a semicolon. Whitespace
+  around the equals sign is invalid. Missing, repeated, list-valued or malformed
   fields yield `OUTPUT_TYPE_MISMATCH` and prevent publication of that slot.
   A disallowed type yields `OUTPUT_TYPE_MISMATCH` even when the
   body read fails. With an allowed type, observing the first byte past the

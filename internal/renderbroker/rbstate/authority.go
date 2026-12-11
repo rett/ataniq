@@ -299,6 +299,20 @@ func Gate(s *StoreDoc, w *WitnessDoc, id, now string) rbrecord.Code {
 	return ""
 }
 
+// verifiedGate also checks the signed chain before replaying or extending
+// it. An earlier broker may have committed a forbidden receipt to both
+// domains, so agreement alone cannot authorize the receipt's use.
+func (b *Broker) verifiedGate(s *StoreDoc, w *WitnessDoc, id, now string) rbrecord.Code {
+	if code := Gate(s, w, id, now); code != "" {
+		return code
+	}
+	e := s.Envelopes[id]
+	if !b.chainVerifies(id, *e.Digest, e.Receipts) {
+		return rbrecord.StoreStale
+	}
+	return ""
+}
+
 // envelopeIDs lists the union of the store's and the witness's envelope ids.
 func envelopeIDs(s *StoreDoc, w *WitnessDoc) []string {
 	ids := slices.Collect(maps.Keys(s.Envelopes))

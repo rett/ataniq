@@ -266,7 +266,7 @@ func (l ledger) at(sequence int64) *rbrecord.Receipt {
 
 var errReceiptOutcome = errors.New("receipt outcome violates section 10")
 
-func decodeStoredReceipt(raw json.RawMessage) (*rbrecord.Receipt, error) {
+func decodeStoredReceipt(raw json.RawMessage, wasStopped bool) (*rbrecord.Receipt, error) {
 	rec, err := rbrecord.Decode(raw)
 	if err != nil {
 		return nil, err
@@ -275,7 +275,7 @@ func decodeStoredReceipt(raw json.RawMessage) (*rbrecord.Receipt, error) {
 	if !ok {
 		return nil, errors.New("not a render-receipt/1")
 	}
-	if !receiptCodeAllowed(*r) {
+	if !receiptCodeAllowed(*r, wasStopped) {
 		return nil, errReceiptOutcome
 	}
 	return r, nil
@@ -297,13 +297,14 @@ func verifyChain(signer Signer, id, digest string, receipts []json.RawMessage) (
 	}
 	l := ledger{receipts: make([]*rbrecord.Receipt, 0, len(receipts)), digests: make([]string, 0, len(receipts))}
 	previous := ""
+	wasStopped := false
 	for i, raw := range receipts {
 		sequence := int64(i) + 1
 		c, err := rbjson.Canonicalize(raw)
 		if err != nil || !bytes.Equal(c, raw) {
 			return ledger{}, fmt.Errorf("receipt %d is not canonical", sequence)
 		}
-		r, err := decodeStoredReceipt(raw)
+		r, err := decodeStoredReceipt(raw, wasStopped)
 		if err != nil {
 			return ledger{}, fmt.Errorf("receipt %d: %w", sequence, err)
 		}
@@ -327,6 +328,7 @@ func verifyChain(signer Signer, id, digest string, receipts []json.RawMessage) (
 		if previous, err = rbjson.RecordDigest(raw); err != nil {
 			return ledger{}, fmt.Errorf("receipt %d: %w", sequence, err)
 		}
+		wasStopped = r.EnvelopeState == stateStopped
 		l.receipts = append(l.receipts, r)
 		l.digests = append(l.digests, previous)
 	}

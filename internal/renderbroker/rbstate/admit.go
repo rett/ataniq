@@ -198,7 +198,7 @@ func (b *Broker) Launch(record []byte, deferred bool) (result Answer) {
 		return Refuse(rbrecord.BadSignature)
 	}
 	// P4.
-	if code := Gate(s, w, id, now); code != "" {
+	if code := b.verifiedGate(s, w, id, now); code != "" {
 		return Refuse(code)
 	}
 	before, err := Summarize(id, e)

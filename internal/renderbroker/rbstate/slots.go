@@ -127,7 +127,20 @@ func (b *Broker) roomFor(config Config, now string, e *Entry, reserved int64, ow
 // receiptCodeAllowed checks the §10 outcome for new and stored receipts. The
 // §4.7 checks in NewReceipt enforce the corresponding reservation: uncertain
 // keeps the derived units and settled, refused and unsupported hold none.
-func receiptCodeAllowed(r rbrecord.Receipt) bool {
+func receiptCodeAllowed(r rbrecord.Receipt, wasStopped bool) bool {
+	stopped := r.EnvelopeState == stateStopped
+	switch {
+	case r.Kind == "stop" || (r.Code != nil && stopsEnvelope(*r.Code)):
+		if !stopped {
+			return false
+		}
+	case r.Kind == "reconcile" && wasStopped:
+		// An owner decision can lift the last unresolved stop.
+	default:
+		if stopped != wasStopped {
+			return false
+		}
+	}
 	attempt := r.Kind == "attempt" && r.Status != nil
 	status := ""
 	if attempt {
@@ -176,7 +189,13 @@ func receiptCodeAllowed(r rbrecord.Receipt) bool {
 // unresolved stop by that party from this sequence on, so the receipt
 // already says stopped. The terminal stop marks the ledger terminal.
 func (b *Broker) appendReceipt(config Config, now string, e *Entry, r rbrecord.Receipt, stopBy string) (json.RawMessage, error) {
-	if !receiptCodeAllowed(r) {
+	wasStopped := len(e.Stopped) > 0
+	r.EnvelopeState = rbrecord.EnvelopeState(envelopeState(e))
+	if stopBy != "" {
+		r.EnvelopeState = stateStopped
+	}
+	addsStop := r.Kind == "stop" || (r.Code != nil && stopsEnvelope(*r.Code))
+	if (stopBy != "") != addsStop || !receiptCodeAllowed(r, wasStopped) {
 		return nil, fmt.Errorf("rbstate: append: receipt outcome violates section 10")
 	}
 	if e.Digest == nil {
@@ -204,7 +223,6 @@ func (b *Broker) appendReceipt(config Config, now string, e *Entry, r rbrecord.R
 		r.PreviousSHA256 = ptrTo(rbrecord.Digest(head.SHA256))
 	}
 	r.Cumulative = e.Counters
-	r.EnvelopeState = rbrecord.EnvelopeState(envelopeState(e))
 	r.Time = rbrecord.Timestamp(now)
 	if r.OutputSlots == nil {
 		r.OutputSlots = []rbrecord.Identifier{}

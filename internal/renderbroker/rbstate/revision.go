@@ -111,6 +111,10 @@ func (b *Broker) Complete(handle string) (result Answer) {
 	if d.Phase != PhaseReady && d.Phase != PhaseUncertain {
 		return Refuse(rbrecord.StaleOperation)
 	}
+	// Only a usable handle can resume work or replay a stored result.
+	if !b.chainVerifies(d.Envelope, *e.Digest, e.Receipts) {
+		return Refuse(rbrecord.StoreStale)
+	}
 	o, code := b.resumed(v.Store, d, e, a, now, mono)
 	if code != "" {
 		return Refuse(code)

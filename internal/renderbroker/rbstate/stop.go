@@ -59,7 +59,7 @@ func (b *Broker) Stop(record []byte) (result Answer) {
 	if code != "" {
 		return Refuse(code)
 	}
-	if code := Gate(s, w, id, now); code != "" {
+	if code := b.verifiedGate(s, w, id, now); code != "" {
 		return Refuse(code)
 	}
 	before, err := Summarize(id, e)

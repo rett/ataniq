@@ -86,7 +86,7 @@ func (b *Broker) Execute(envelopeID, attemptID string) (result Answer) {
 	if !held {
 		return Refuse(rbrecord.StaleOperation)
 	}
-	if code := Gate(v.Store, v.Witness, envelopeID, now); code != "" {
+	if code := b.verifiedGate(v.Store, v.Witness, envelopeID, now); code != "" {
 		return Refuse(code)
 	}
 	env, _, err := ParseEnvelope(e.Envelope)

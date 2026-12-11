@@ -85,7 +85,7 @@ func (b *Broker) Status(record []byte, deferred bool) (result Answer) {
 	if we := w.Envelopes[id]; we != nil && we.Retired != nil {
 		return b.retiredStatus(s, w, id, e, req)
 	}
-	if code := Gate(s, w, id, now); code != "" {
+	if code := b.verifiedGate(s, w, id, now); code != "" {
 		return Refuse(code)
 	}
 	before, err := Summarize(id, e)
