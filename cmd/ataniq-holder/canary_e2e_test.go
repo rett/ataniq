@@ -48,7 +48,7 @@ const goldenDir = "../../internal/leadholder/wire/testdata/canary"
 const (
 	goldenEpoch     = 1
 	goldenMessageID = "golden-msg-1"
-	goldenMarker    = "0123456789abcdef-golden"
+	goldenMarker    = "0000000000000001-golden"
 	maskedTicket    = "0000000000000000000000000000000000000000000000000000000000000000"
 )
 

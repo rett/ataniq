@@ -29,7 +29,7 @@ const goldenDir = "../leadholder/wire/testdata/canary"
 // The message of the golden inject request.
 const (
 	goldenMessageID = "golden-msg-1"
-	goldenMarker    = "0123456789abcdef-golden"
+	goldenMarker    = "0000000000000001-golden"
 	goldenBody      = "canary-token: " + goldenMarker + "\n"
 )
 

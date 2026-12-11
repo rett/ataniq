@@ -8,7 +8,7 @@ trailing newline:
   `writer` attach role, epoch 1, the first command of the epoch.
 - `inject-request.json`: the inject request of `canary inject` for the message
   id `golden-msg-1` in the second command of epoch 1. The body consists of
-  `canary-token:`, one space, and `0123456789abcdef-golden`. Its `text` is the
+  `canary-token:`, one space, and `0000000000000001-golden`. Its `text` is the
   header line `[ataniq-msg id=golden-msg-1 from=ataniq kind=canary]`, a line feed,
   then the body with its own line feed after it, so the text ends in a line feed.
 
