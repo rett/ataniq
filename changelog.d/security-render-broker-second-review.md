@@ -54,3 +54,4 @@
   A broker halt fences the first byte of each reply and prevents credential-store writes.
   A timely poll keeps its HTTP outcome when closing the response body takes it past the deadline.
   A completion refused before sending keeps the time already charged to its handle on retry.
+  Registration refuses an invalid owner signature before locking either named envelope.

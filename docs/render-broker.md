@@ -290,6 +290,11 @@ connect.
 | `ataniq-render lookup FILE` | Operator | Sends a signed `render-job-lookup/1` and prints the attempt, the plain provider job id (or `none recorded`), the vendor, the key label, the owner-declared terms without their URL and the audit sequence. |
 | `ataniq-render receipts PROJECT ROLE REQUEST...` | Gate | Reads an envelope's receipts, one page per request file, and prints one line per receipt, the envelope state and a count. |
 
+Registration verifies the owner signature before waiting for either the
+envelope or its predecessor. It uses the configured pin for a new envelope
+and the accepting pin for an existing one. After taking both locks in ID
+order, it rechecks the slot and witness before acting.
+
 **Record files.** A command sends the file's bytes unchanged: the broker alone
 judges the record, white space included. The file must be a regular file, not
 a link, of at most 3 MiB less 4 KiB. The owner signs the record elsewhere;

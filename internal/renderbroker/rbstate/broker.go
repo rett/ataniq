@@ -128,7 +128,7 @@ type Broker struct {
 	// lock order is ops, then the envelope locks, then domains, then state;
 	// an operation that needs two envelope locks (a registration naming a
 	// predecessor) takes both in id order before domains (Register).
-	domains sync.Mutex
+	domains sync.RWMutex
 	// envelopes serializes the operations on one envelope.
 	envelopes serial
 
