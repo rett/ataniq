@@ -371,6 +371,53 @@ func TestEveryKindReachesItsOperation(t *testing.T) {
 	}
 }
 
+type keyFrameConn struct {
+	net.Conn
+	body []byte
+}
+
+func (c *keyFrameConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if len(p) > headerLen {
+		c.body = p
+	}
+	return n, err
+}
+
+type frameCheckingStore struct {
+	conn    *keyFrameConn
+	cleared bool
+	key     []byte
+}
+
+func (s *frameCheckingStore) Enter(_ string, key []byte) error {
+	s.cleared = len(s.conn.body) > 0 && bytes.Equal(s.conn.body, make([]byte, len(s.conn.body)))
+	s.key = key
+	return nil
+}
+
+func TestCompleteKeyFrameClearedBeforeStorage(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	c := &keyFrameConn{Conn: server}
+	store := &frameCheckingStore{conn: c}
+	cfg := operatorConfig(store, &logLines{})
+	cfg.Greet = func(c net.Conn, p []byte) error { _, err := c.Write(p); return err }
+	srv, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); srv.ServeConn(t.Context(), c, Operator) }()
+	hello(t, client, Operator)
+	send(t, client, encode(t, Request{Kind: KindEnterKey, Label: "sample", Key: Secret(plantedKey)}, Operator))
+	reply := readReply(t, client)
+	<-done
+	if reply.Answer.Kind != AnswerKeyEntered || !store.cleared || len(store.key) != len(plantedKey) || !bytes.Equal(store.key, make([]byte, len(store.key))) {
+		t.Fatalf("reply %s, received frame cleared before store %v", reply.Answer.Kind, store.cleared)
+	}
+}
+
 // A peer whose user is no gate peer's, root included, is closed with nothing
 // written, before a byte is read.
 func TestGateRefusesWrongUID(t *testing.T) {

@@ -397,9 +397,6 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, socket Socket) {
 		return
 	}
 	body, err := ReadFrame(c, s.limit.MaxRequest, s.limit.Idle, s.limit.Started)
-	// The body may hold a key: nothing reads it after the request is
-	// decoded, which copies what it keeps.
-	defer clear(body)
 	switch {
 	case errors.Is(err, ErrTooLarge):
 		s.refuse(c, socket, RefusedTooLarge)
@@ -411,6 +408,7 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, socket Socket) {
 		return
 	}
 	req, err := DecodeRequest(body, socket)
+	clear(body)
 	switch {
 	case errors.Is(err, ErrNotHere):
 		s.refuse(c, socket, RefusedNotHere)
@@ -483,7 +481,10 @@ func (s *Server) enterKey(c net.Conn, socket Socket, req Request) {
 	}
 	if storeErr != nil {
 		why := storeErr.Error()
-		if strings.Contains(why, string(key)) {
+		reason := []byte(why)
+		containsKey := bytes.Contains(reason, key)
+		clear(reason)
+		if containsKey {
 			why = "(the store's error is withheld: it holds the key)"
 		}
 		s.logf("ipc %s: %s: the key store did not keep the key: %s", socket, req.Kind, why)

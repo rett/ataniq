@@ -80,6 +80,36 @@ func noKey(t *testing.T, where string, data []byte, key string) {
 	}
 }
 
+func TestKeyWireCanonicalBytes(t *testing.T) {
+	key := make(Secret, 0, 256)
+	for c := range 128 {
+		key = append(key, byte(c))
+	}
+	key = append(key, "é𐐀"...)
+	body, err := EncodeRequest(Request{Kind: KindEnterKey, Label: "sample", Key: key}, Operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := keyRequest(t, map[string]any{"key": string(key), "label": "sample"})
+	if !bytes.Equal(body, want) {
+		t.Fatal("key frame differs from canonical encoding")
+	}
+	meta, decoded, err := splitKey(body)
+	if err != nil || !bytes.Equal(decoded, key) || !bytes.Equal(meta, keyRequest(t, map[string]any{"key": "", "label": "sample"})) {
+		t.Fatal("credential did not split from the canonical metadata")
+	}
+	req, err := DecodeRequest(body, Operator)
+	if err != nil || !bytes.Equal(req.Key, key) {
+		t.Fatal("credential did not round trip")
+	}
+	for _, change := range [][2]string{{`\t`, `\u0009`}, {`/`, `\/`}, {`"key":`, `"k\u0065y":`}, {`"key":`, `"key":"","key":`}} {
+		bad := bytes.Replace(body, []byte(change[0]), []byte(change[1]), 1)
+		if _, err := DecodeRequest(bad, Operator); !errors.Is(err, ErrMalformed) {
+			t.Error("accepted a noncanonical or duplicate key")
+		}
+	}
+}
+
 // rawExchange sends body on a new connection to the operator socket and
 // returns the bytes of every frame the server wrote, the hello first.
 func rawExchange(t *testing.T, path string, body []byte) [][]byte {
