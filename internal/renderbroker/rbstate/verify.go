@@ -129,10 +129,14 @@ func failAt(point VerifyPoint, format string, args ...any) *VerifyFailure {
 // entry, or the planned final state of a release. signer is the broker key
 // the receipts must carry. It answers nil when every point passes.
 func FullVerify(signer Signer, id string, e *Entry, witnessed *Summary) *VerifyFailure {
-	if e == nil {
+	v := verification{signer: signer, id: id, e: e, witnessed: witnessed}
+	return v.run()
+}
+
+func (v *verification) run() *VerifyFailure {
+	if v.e == nil {
 		return failAt(PointEnvelope, "no store entry")
 	}
-	v := &verification{signer: signer, id: id, e: e, witnessed: witnessed}
 	for _, point := range []func() *VerifyFailure{v.envelope, v.chain, v.ownerRecords, v.plans, v.attempts,
 		v.outputs, v.stops, v.evidence, v.indexes, v.summary} {
 		if f := point(); f != nil {
@@ -153,6 +157,8 @@ type verification struct {
 	owners verifiedOwners
 	// ledger is the receipt chain, verified (point 2).
 	ledger ledger
+	// unresolved is derived from the signed decisions at point 7.
+	unresolved []Stop
 	// typed are the attempts, every one of which reads (point 5).
 	typed map[string]*Attempt
 }
@@ -686,6 +692,7 @@ func (v *verification) stops() *VerifyFailure {
 	if got, want := sortedPairs(rebuilt), sortedPairs(v.witnessed.Stops); !slices.Equal(got, want) {
 		return failAt(PointStops, "the stops rebuilt from the signed records are %v, the witnessed %v", got, want)
 	}
+	v.unresolved = stops
 	return nil
 }
 

@@ -253,7 +253,7 @@ func authenticPredecessor(pid string, e *Entry, witnessed string) (*rbrecord.Env
 // witnessed counters.
 func (b *Broker) verifiedSpend(s *StoreDoc, w *WitnessDoc, id string, e *Entry) (spent rbrecord.Counters, ok bool) {
 	current := w.Envelopes[id].Current
-	if FullVerify(b.deps.Signer, id, e, current) != nil || EnvelopeAgrees(s, w, id) != nil {
+	if b.verifyAndRemember(id, e, current) != nil || EnvelopeAgrees(s, w, id) != nil {
 		return rbrecord.Counters{}, false
 	}
 	return current.Counters, true

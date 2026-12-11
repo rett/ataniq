@@ -167,7 +167,7 @@ func (x *release) replay(s *StoreDoc, w *WitnessDoc) Answer {
 	e := x.e
 	plan, ok := e.ReleasePlans[x.digest]
 	if _, indexed := e.Reconciles[x.digest]; !indexed || !ok || EnvelopeAgrees(s, w, x.id) != nil ||
-		FullVerify(x.b.deps.Signer, x.id, e, x.we.Current) != nil {
+		x.b.verifyAndRemember(x.id, e, x.we.Current) != nil {
 		return Refuse(rbrecord.ReleaseStale)
 	}
 	// Full verification found the plan's release receipt at its sequence,
@@ -186,7 +186,7 @@ func (x *release) apply() Answer {
 		return Refuse(rbrecord.ReleaseNotQuarantined)
 	case we.PendingRelease != nil:
 		return Refuse(rbrecord.ReleasePending)
-	case FullVerify(x.b.deps.Signer, x.id, e, we.Current) != nil:
+	case x.b.verifyAndRemember(x.id, e, we.Current) != nil:
 		return Refuse(rbrecord.ReleaseStale)
 	}
 	l, owners, err := x.verified()
@@ -381,7 +381,7 @@ func (x *release) plan(l ledger, derived rbrecord.Counters, stops []Stop) (*rele
 	cand.ReleasePlans[x.digest] = p
 	// The planned final state must itself pass full verification.
 	final, err := Summarize(x.id, cand)
-	if err != nil || FullVerify(x.b.deps.Signer, x.id, cand, &final) != nil {
+	if err != nil || x.b.verifyAndRemember(x.id, cand, &final) != nil {
 		return nil, refusal(rbrecord.ReleaseStale)
 	}
 	frozenState, err := ReleaseStateOf(x.id, x.e)
@@ -483,7 +483,11 @@ func (b *Broker) commitRelease(id, now string, e *Entry, we *WitnessEntry, p *re
 	if err := b.fence(); err != nil {
 		return err
 	}
-	return b.threeSteps(w.LastTime, prepared, store, committed)
+	if err := b.threeSteps(w.LastTime, prepared, store, committed); err != nil {
+		return err
+	}
+	b.rememberChain(id, final.Entry, p.candidate.Stopped)
+	return nil
 }
 
 // ReleaseState is a state a pending release commits to in the witness

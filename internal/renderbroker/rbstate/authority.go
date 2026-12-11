@@ -307,11 +307,58 @@ func (b *Broker) verifiedGate(s *StoreDoc, w *WitnessDoc, id, now string) rbreco
 		return code
 	}
 	e := s.Envelopes[id]
-	stops, err := b.chainStops(id, e)
+	stops, err := b.verifiedStops(id, e, w.Envelopes[id].Current.Entry)
 	if err != nil || !slices.Equal(stops, e.Stopped) {
 		return rbrecord.StoreStale
 	}
 	return ""
+}
+
+// chainMemo records a successful signature and stop walk. Its stops belong
+// to the memo. Callers may compare them but never edit them.
+type chainMemo struct {
+	keyID string
+	entry string
+	stops []Stop
+}
+
+// verifiedStops requires the digest of this exact store entry. A successful
+// Gate already compared it with the witness. Partial reads compute it locally.
+func (b *Broker) verifiedStops(id string, e *Entry, digest string) ([]Stop, error) {
+	if b.deps.Signer == nil {
+		return nil, errors.New("no broker key")
+	}
+	b.state.Lock()
+	memo, ok := b.chains[id]
+	b.state.Unlock()
+	if ok && memo.keyID == b.deps.Signer.KeyID() && memo.entry == digest {
+		return memo.stops, nil
+	}
+	stops, err := b.chainStops(id, e)
+	if err == nil {
+		b.rememberChain(id, digest, stops)
+	}
+	return stops, err
+}
+
+func (b *Broker) rememberChain(id, digest string, stops []Stop) {
+	b.state.Lock()
+	defer b.state.Unlock()
+	if b.chains == nil {
+		b.chains = make(map[string]chainMemo)
+	}
+	b.chains[id] = chainMemo{keyID: b.deps.Signer.KeyID(), entry: digest, stops: slices.Clone(stops)}
+}
+
+// verifyAndRemember runs every full-verification point, including the owner
+// signatures. Point 7 supplies the stops and point 10 binds the entry digest.
+func (b *Broker) verifyAndRemember(id string, e *Entry, witnessed *Summary) *VerifyFailure {
+	v := verification{signer: b.deps.Signer, id: id, e: e, witnessed: witnessed}
+	if failure := v.run(); failure != nil {
+		return failure
+	}
+	b.rememberChain(id, witnessed.Entry, v.unresolved)
+	return nil
 }
 
 // envelopeIDs lists the union of the store's and the witness's envelope ids.

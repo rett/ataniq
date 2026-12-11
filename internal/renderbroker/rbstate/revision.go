@@ -113,7 +113,7 @@ func (b *Broker) Complete(handle string) (result Answer) {
 		return Refuse(rbrecord.StaleOperation)
 	}
 	// Only a usable handle can resume work or replay a stored result.
-	stops, err := b.chainStops(d.Envelope, e)
+	stops, err := b.verifiedStops(d.Envelope, e, v.Witness.Envelopes[d.Envelope].Current.Entry)
 	if err != nil || !slices.Equal(stops, e.Stopped) {
 		return Refuse(rbrecord.StoreStale)
 	}

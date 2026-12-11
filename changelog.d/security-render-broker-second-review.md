@@ -81,3 +81,4 @@
   The first excess body byte decides a size violation only if it arrives before the deadline.
   Fetches enforce HTTP media-type grammar, including parameter quoting and whitespace, before publishing a slot.
   History and retired status report the verified stop state after all owner decisions.
+  Repeated decisions reuse verified receipt chains while checking the witness on every gate.

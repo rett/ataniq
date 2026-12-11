@@ -175,11 +175,8 @@ func (b *Broker) readable(s *StoreDoc, w *WitnessDoc, id string, e *Entry) bool 
 	if !PolicyAgrees(s, w) {
 		return false
 	}
-	if _, ok := b.witnessedChainState(w, id, e); !ok {
-		return false
-	}
-	entry, err := EntryDigest(id, e)
-	return err == nil && entry == w.Envelopes[id].Current.Entry
+	state, entry := b.witnessedChainState(w, id, e)
+	return state != "" && entry == w.Envelopes[id].Current.Entry
 }
 
 // packVendor is the vendor the generator.json of the pack directory with the

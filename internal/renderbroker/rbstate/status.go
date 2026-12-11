@@ -281,8 +281,8 @@ func (b *Broker) retiredStatus(s *StoreDoc, w *WitnessDoc, id string, e *Entry, 
 	case !PolicyAgrees(s, w):
 		return Refuse(rbrecord.StoreStale)
 	}
-	state, ok := b.witnessedChainState(w, id, e)
-	if !ok {
+	state, _ := b.witnessedChainState(w, id, e)
+	if state == "" {
 		return Refuse(rbrecord.StoreStale)
 	}
 	page, more, forked := catchUp(e, req.KnownHead, s.Config.Limits.HistoryPage)

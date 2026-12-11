@@ -213,6 +213,12 @@ forbidden code or status yields `LEDGER_BINDING_MISMATCH`. An inconsistent
 stop transition in an otherwise matching entry yields `STORE_INCONSISTENT`.
 The broker quarantines that envelope and continues serving healthy envelopes.
 
+The broker remembers one verified chain per envelope, keyed by the broker
+signing key ID, envelope ID and canonical entry digest. The digest covers the
+receipts and owner records. A successful walk or a committed writer transition
+updates the memo. Every gate decision still compares the store and policy with
+the witness. Reads check their required witnessed bindings before serving.
+
 The owner preserves both domains and compares the provider's billing with the
 last committed witnessed head and counters. If the store alone was damaged, a
 valid store matching the current witness can support an owner-signed release

@@ -122,7 +122,7 @@ func (x *startup) recoverAttempts(id string, e *Entry, owed []Obligation) error 
 	if err != nil {
 		return fmt.Errorf("rbstate: startup: the recovered entry of %s: %w", id, err)
 	}
-	if f := FullVerify(x.b.deps.Signer, id, cand, &summary); f != nil {
+	if f := x.b.verifyAndRemember(id, cand, &summary); f != nil {
 		return fmt.Errorf("rbstate: startup: the recovered entry of %s: %w", id, f)
 	}
 	x.s.Envelopes[id] = cand
