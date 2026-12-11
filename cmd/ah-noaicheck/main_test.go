@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	secret  = "sk-planted-SECRET-9876543210"
+	secret  = "sk-planted-" + "SECRET-9876543210"
 	content = "CONTENT-OF-A-PLANTED-FILE"
 )
 

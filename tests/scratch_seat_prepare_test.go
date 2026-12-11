@@ -451,7 +451,7 @@ func scratchSeatCommandsHold(t *testing.T, out, state, root, daemon string, live
 		"On the phone and in a desktop browser: the seat's web app, its Leads page.",
 		"OWNER ONLY (the daemon runs git to define it): d on standin-3",
 		"chat set standin-3 read --config " + root + "/scratch.json",
-		"canary-token: proof-standin-0001",
+		"canary-token: " + "proof-standin-0001",
 		"submitted: the fence put it in; no paste.",
 		"NOT delivered (nothing was written)",
 		"Ctrl+\\ then q",

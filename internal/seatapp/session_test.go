@@ -182,7 +182,7 @@ func TestSeatLoginMakesASession(t *testing.T) {
 		}
 	}
 	s, ok := r.sessionOf(sc.Value)
-	if !ok || s.Credential != "0123456789abcdef" || !bytes.Equal(s.CredentialID, testCredentialID) || s.Kind != "platform-passkey" {
+	if !ok || s.Credential != testDisplayID || !bytes.Equal(s.CredentialID, testCredentialID) || s.Kind != "platform-passkey" {
 		t.Errorf("session %+v %v", s, ok)
 	}
 	// The value is kept only as its digest.
@@ -406,7 +406,7 @@ func TestSeatLoginErrors(t *testing.T) {
 	}
 	// An answer of the daemon that is not of its form is no session.
 	for name, mod := range map[string]func(*fakeDaemon){
-		"display id":     func(d *fakeDaemon) { d.loginRes.Credential = "0123456789ABCDEF" },
+		"display id":     func(d *fakeDaemon) { d.loginRes.Credential = strings.ToUpper(testDisplayID) },
 		"short id":       func(d *fakeDaemon) { d.loginRes.CredentialID = []byte{1} },
 		"unknown kind":   func(d *fakeDaemon) { d.loginRes.Kind = "dev-signer" },
 		"no kind":        func(d *fakeDaemon) { d.loginRes.Kind = "" },

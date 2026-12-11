@@ -17,6 +17,8 @@ import (
 	"ataniq/internal/seatgate"
 )
 
+const testDisplayID = "0123456789abcdef"
+
 // ctlHeld is a control card the fake desk holds.
 type ctlHeld struct {
 	raw     []byte
@@ -330,7 +332,7 @@ func TestN4(t *testing.T) {
 		r.desk.state = ctlStateResult{
 			Desks:       []ctlDesk{{Principal: "desk:owner", Account: "ataniq-desk-owner", Window: &ctlWindow{Epoch: 3, Opened: "2026-11-22T10:43:00Z", Leads: 2, Operations: 14}}},
 			Pending:     []ctlPending{{ID: "cc-start-0001", Kind: "start", Principal: "desk:owner", Asked: "2026-11-22T11:55:00Z", ExpiresAt: "2026-11-22T12:10:00Z"}},
-			Credentials: []ctlKey{{ID: "0123456789abcdef", Kind: "platform-passkey", Paired: "2026-11-22T08:00:00Z", New: true}},
+			Credentials: []ctlKey{{ID: testDisplayID, Kind: "platform-passkey", Paired: "2026-11-22T08:00:00Z", New: true}},
 		}
 		if !r.link.ControlOffered() {
 			t.Fatal("a gate with control is not offered")
@@ -344,7 +346,7 @@ func TestN4(t *testing.T) {
 			Desks: []seatapp.ControlDesk{{Principal: "desk:owner", Account: "ataniq-desk-owner",
 				Window: &seatapp.ControlWindow{Epoch: 3, Opened: mustTime("2026-11-22T10:43:00Z"), Leads: 2, Operations: 14}}},
 			Pending:     []seatapp.ControlItem{{ID: "cc-start-0001", Kind: "start", Principal: "desk:owner", Asked: mustTime("2026-11-22T11:55:00Z"), Expires: mustTime("2026-11-22T12:10:00Z")}},
-			Credentials: []seatapp.ControlCredential{{ID: "0123456789abcdef", Kind: "platform-passkey", Paired: mustTime("2026-11-22T08:00:00Z"), New: true}},
+			Credentials: []seatapp.ControlCredential{{ID: testDisplayID, Kind: "platform-passkey", Paired: mustTime("2026-11-22T08:00:00Z"), New: true}},
 		}
 		if !reflect.DeepEqual(st, want) {
 			t.Errorf("state\n got %+v\nwant %+v", st, want)
@@ -393,10 +395,10 @@ func TestN4(t *testing.T) {
 		if _, err := r.link.ControlState(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: "0123456789abcdef", Act: "lock", Principal: "desk:owner"}); err != nil {
+		if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: testDisplayID, Act: "lock", Principal: "desk:owner"}); err != nil {
 			t.Fatalf("lock: %v", err)
 		}
-		if string(r.desk.wire[len(r.desk.wire)-1]) != `{"credential":"0123456789abcdef","verb":"act","act":"lock","principal":"desk:owner","epoch":0}` {
+		if string(r.desk.wire[len(r.desk.wire)-1]) != `{"credential":"`+testDisplayID+`","verb":"act","act":"lock","principal":"desk:owner","epoch":0}` {
 			t.Errorf("params %s", r.desk.wire[len(r.desk.wire)-1])
 		}
 		// An act drops what the link kept, so the next banner is the desk's.
@@ -409,11 +411,11 @@ func TestN4(t *testing.T) {
 		// Acts and names the wire does not take are not sent.
 		before := len(r.desk.calls())
 		for _, a := range []seatapp.ControlActRequest{
-			{Credential: "0123456789abcdef", Act: "approve", Principal: "desk:owner"},
-			{Credential: "0123456789abcdef", Act: "lock", Principal: "Desk:Owner"},
-			{Credential: "0123456789abcdef", Act: "lock", Principal: ""},
-			{Credential: "0123456789abcdef", Act: "lock", Principal: "desk:owner", Epoch: 3},
-			{Credential: "0123456789abcdef", Act: "unlock", Principal: "desk:owner", Epoch: 1},
+			{Credential: testDisplayID, Act: "approve", Principal: "desk:owner"},
+			{Credential: testDisplayID, Act: "lock", Principal: "Desk:Owner"},
+			{Credential: testDisplayID, Act: "lock", Principal: ""},
+			{Credential: testDisplayID, Act: "lock", Principal: "desk:owner", Epoch: 3},
+			{Credential: testDisplayID, Act: "unlock", Principal: "desk:owner", Epoch: 1},
 		} {
 			if _, err := r.link.ControlAct(ctx, a); !errors.Is(err, errControlCall) {
 				t.Errorf("%+v: %v", a, err)
@@ -427,14 +429,14 @@ func TestN4(t *testing.T) {
 	t.Run("CloseFromSeat", func(t *testing.T) {
 		r := newCtlRig(t)
 		ctx := context.Background()
-		if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: "0123456789abcdef", Act: "close", Principal: "desk:owner", Epoch: 3}); err != nil {
+		if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: testDisplayID, Act: "close", Principal: "desk:owner", Epoch: 3}); err != nil {
 			t.Fatalf("close: %v", err)
 		}
-		if string(r.desk.wire[0]) != `{"credential":"0123456789abcdef","verb":"act","act":"close","principal":"desk:owner","epoch":3}` {
+		if string(r.desk.wire[0]) != `{"credential":"`+testDisplayID+`","verb":"act","act":"close","principal":"desk:owner","epoch":3}` {
 			t.Errorf("params %s", r.desk.wire[0])
 		}
 		for _, epoch := range []int{0, -1, controlcard.MaxCount + 1} {
-			if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: "0123456789abcdef", Act: "close", Principal: "desk:owner", Epoch: epoch}); !errors.Is(err, errControlCall) {
+			if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: testDisplayID, Act: "close", Principal: "desk:owner", Epoch: epoch}); !errors.Is(err, errControlCall) {
 				t.Errorf("epoch %d: %v", epoch, err)
 			}
 		}
@@ -446,7 +448,7 @@ func TestN4(t *testing.T) {
 			r.desk.mu.Lock()
 			r.desk.actCode = code
 			r.desk.mu.Unlock()
-			if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: "0123456789abcdef", Act: "close", Principal: "desk:owner", Epoch: 2}); !errors.Is(err, want) {
+			if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: testDisplayID, Act: "close", Principal: "desk:owner", Epoch: 2}); !errors.Is(err, want) {
 				t.Errorf("code %s: %v, want %v", code, err, want)
 			}
 		}
@@ -454,34 +456,34 @@ func TestN4(t *testing.T) {
 		r.desk.actCode = "no-such-thing"
 		r.desk.mu.Unlock()
 		var refused *RefusedError
-		if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: "0123456789abcdef", Act: "close", Principal: "desk:owner", Epoch: 2}); !errors.As(err, &refused) || refused.Code != "no-such-thing" {
+		if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: testDisplayID, Act: "close", Principal: "desk:owner", Epoch: 2}); !errors.As(err, &refused) || refused.Code != "no-such-thing" {
 			t.Errorf("another code: %v", err)
 		}
 		// A close answers no card.
 		r.desk.mu.Lock()
 		r.desk.actCode, r.desk.actCard = "", "cc-unlock-0001"
 		r.desk.mu.Unlock()
-		if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: "0123456789abcdef", Act: "close", Principal: "desk:owner", Epoch: 3}); !errors.Is(err, errControlAnswer) {
+		if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: testDisplayID, Act: "close", Principal: "desk:owner", Epoch: 3}); !errors.Is(err, errControlAnswer) {
 			t.Errorf("a close that answers a card: %v", err)
 		}
 	})
 
 	t.Run("BrakeOffFromSeat", func(t *testing.T) {
 		r := newCtlRig(t)
-		if _, err := r.link.ControlAct(context.Background(), seatapp.ControlActRequest{Credential: "0123456789abcdef", Act: "brake-off", Principal: "desk:owner"}); err != nil {
+		if _, err := r.link.ControlAct(context.Background(), seatapp.ControlActRequest{Credential: testDisplayID, Act: "brake-off", Principal: "desk:owner"}); err != nil {
 			t.Fatalf("brake off: %v", err)
 		}
-		if string(r.desk.wire[0]) != `{"credential":"0123456789abcdef","verb":"act","act":"brake-off","principal":"desk:owner","epoch":0}` {
+		if string(r.desk.wire[0]) != `{"credential":"`+testDisplayID+`","verb":"act","act":"brake-off","principal":"desk:owner","epoch":0}` {
 			t.Errorf("params %s", r.desk.wire[0])
 		}
 		// A link whose connection dropped sends nothing and says so.
 		off := newCtlRig(t, "read")
-		if _, err := off.link.ControlAct(context.Background(), seatapp.ControlActRequest{Credential: "0123456789abcdef", Act: "brake-off", Principal: "desk:owner"}); !errors.Is(err, seatapp.ErrNotOffered) {
+		if _, err := off.link.ControlAct(context.Background(), seatapp.ControlActRequest{Credential: testDisplayID, Act: "brake-off", Principal: "desk:owner"}); !errors.Is(err, seatapp.ErrNotOffered) {
 			t.Errorf("a gate without control: %v", err)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: "0123456789abcdef", Act: "brake-off", Principal: "desk:owner"}); !errors.Is(err, seatapp.ErrDaemonUnavailable) {
+		if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: testDisplayID, Act: "brake-off", Principal: "desk:owner"}); !errors.Is(err, seatapp.ErrDaemonUnavailable) {
 			t.Errorf("an ended context: %v", err)
 		}
 		if len(r.desk.calls()) != 1 {
@@ -496,7 +498,7 @@ func TestN4(t *testing.T) {
 		// The unlock asks the gate for the card, which the seat then reads.
 		r.desk.actCard = "cc-unlock-0001"
 		r.hold(t, mkUnlock(r.desk.gate), "pending")
-		res, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: "0123456789abcdef", Act: "unlock", Principal: "desk:owner"})
+		res, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: testDisplayID, Act: "unlock", Principal: "desk:owner"})
 		if err != nil || res.Card != "cc-unlock-0001" {
 			t.Fatalf("unlock: %+v %v", res, err)
 		}
@@ -510,7 +512,7 @@ func TestN4(t *testing.T) {
 			r.desk.mu.Lock()
 			r.desk.actCard = id
 			r.desk.mu.Unlock()
-			if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: "0123456789abcdef", Act: "unlock", Principal: "desk:owner"}); !errors.Is(err, errControlAnswer) {
+			if _, err := r.link.ControlAct(ctx, seatapp.ControlActRequest{Credential: testDisplayID, Act: "unlock", Principal: "desk:owner"}); !errors.Is(err, errControlAnswer) {
 				t.Errorf("an unlock answered %q: %v", id, err)
 			}
 		}
@@ -667,7 +669,7 @@ func TestControlActRevocationResponse(t *testing.T) {
 		t.Run(tc.code, func(t *testing.T) {
 			desk := &controlDesk{actCode: tc.code}
 			link, _ := pipeLink(t, newIdentity(t, "seat"), []string{CapControl}, desk.handle)
-			tc.req.Credential = "0123456789abcdef"
+			tc.req.Credential = testDisplayID
 			if _, err := link.ControlAct(t.Context(), tc.req); !errors.Is(err, tc.want) {
 				t.Fatalf("act: %v, want %v", err, tc.want)
 			}

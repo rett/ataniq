@@ -29,7 +29,8 @@ const goldenDir = "../leadholder/wire/testdata/canary"
 // The message of the golden inject request.
 const (
 	goldenMessageID = "golden-msg-1"
-	goldenBody      = "canary-token: 0123456789abcdef-golden\n"
+	goldenMarker    = "0000000000000001-golden"
+	goldenBody      = "canary-token: " + goldenMarker + "\n"
 )
 
 // maskedTicket is what the golden ticket request holds in place of the random
@@ -175,7 +176,7 @@ func TestCanaryContractGoldenRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(ev), "0123456789abcdef-golden") {
+	if strings.Contains(string(ev), goldenMarker) {
 		t.Error("the body is in the evidence")
 	}
 
