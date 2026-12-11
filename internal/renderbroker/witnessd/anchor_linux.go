@@ -13,23 +13,27 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-
-	"ataniq/internal/renderbroker/rbjson"
 )
 
 // AnchorName is the anchor's file name in the broker's state folder.
 const AnchorName = "witness-anchor"
 
-const anchorFormat = "render-witness-anchor/1"
+const (
+	anchorFormat       = "render-witness-anchor/2"
+	legacyAnchorFormat = "render-witness-anchor/1"
+)
 
 // maxAnchorBytes bounds the anchor file a load reads.
 const maxAnchorBytes = 4096
 
-// Mark names one journal mark: its sequence and its hash. The zero Mark is
-// none.
+// Mark names the broker's last journal mark and, during a save, the digest
+// of the pending document. The zero Mark means the file is missing.
 type Mark struct {
-	Seq  int64
-	Head string
+	Seq     int64
+	Head    string
+	Pending string
+	// empty distinguishes a settled, empty journal from a missing file.
+	empty bool
 }
 
 // Anchor keeps the last journal mark the broker saw, outside the witness's
@@ -74,9 +78,20 @@ func openDir(dir string) (*os.File, error) {
 }
 
 type anchorFile struct {
-	Format string `json:"format"`
-	Head   string `json:"head"`
-	Seq    int64  `json:"seq"`
+	Format  string `json:"format"`
+	Head    string `json:"head"`
+	Pending string `json:"pending"`
+	Seq     int64  `json:"seq"`
+}
+
+func (m Mark) valid() bool {
+	if m.Pending != "" && !digestPattern.MatchString(m.Pending) {
+		return false
+	}
+	if m.Seq == 0 {
+		return m.Head == "" && (m.empty || m.Pending != "")
+	}
+	return m.Seq > 0 && !m.empty && digestPattern.MatchString(m.Head)
 }
 
 // Load reads the anchor; the zero Mark when the file is missing.
@@ -107,27 +122,39 @@ func (a *FileAnchor) Load() (Mark, error) {
 	var af anchorFile
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if len(data) > maxAnchorBytes || d.Decode(&af) != nil || d.More() || af.Format != anchorFormat || af.Seq < 1 ||
-		!digestPattern.MatchString(af.Head) {
+	if len(data) > maxAnchorBytes || d.Decode(&af) != nil || d.More() {
 		return Mark{}, fmt.Errorf("%w: the anchor is not readable", ErrDamaged)
 	}
-	if again, err := encodeAnchor(Mark{Seq: af.Seq, Head: af.Head}); err != nil || !bytes.Equal(again, data) {
+	m := Mark{Seq: af.Seq, Head: af.Head, Pending: af.Pending}
+	m.empty = af.Seq == 0 && af.Pending == ""
+	if !m.valid() {
+		return Mark{}, fmt.Errorf("%w: invalid anchor mark", ErrDamaged)
+	}
+	var again []byte
+	switch af.Format {
+	case legacyAnchorFormat:
+		if m.Seq == 0 {
+			return Mark{}, fmt.Errorf("%w: empty legacy anchor", ErrDamaged)
+		}
+		again, err = canonical(map[string]any{"format": legacyAnchorFormat, "head": m.Head, "seq": m.Seq})
+	case anchorFormat:
+		again, err = encodeAnchor(m)
+	default:
+		return Mark{}, fmt.Errorf("%w: unknown anchor format", ErrDamaged)
+	}
+	if err != nil || !bytes.Equal(again, data) {
 		return Mark{}, fmt.Errorf("%w: the anchor is not canonical", ErrDamaged)
 	}
-	return Mark{Seq: af.Seq, Head: af.Head}, nil
+	return m, nil
 }
 
 func encodeAnchor(m Mark) ([]byte, error) {
-	raw, err := json.Marshal(anchorFile{Format: anchorFormat, Head: m.Head, Seq: m.Seq})
-	if err != nil {
-		return nil, err
-	}
-	return rbjson.Canonicalize(raw)
+	return canonical(map[string]any{"format": anchorFormat, "head": nullable(m.Head), "pending": nullable(m.Pending), "seq": m.Seq})
 }
 
 // Save replaces the anchor with m.
 func (a *FileAnchor) Save(m Mark) (err error) {
-	if m.Seq < 1 || !digestPattern.MatchString(m.Head) {
+	if !m.valid() {
 		return errors.New("witnessd: not a mark")
 	}
 	data, err := encodeAnchor(m)

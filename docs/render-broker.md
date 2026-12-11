@@ -67,7 +67,7 @@ owner writes on an AI host and the lead writes on the scratch machine.
 
 | Path (release names) | Owner and mode | Holds |
 | --- | --- | --- |
-| `/var/lib/ataniq-render` | `ataniq-render`, 0700 | The broker's state folder. It holds `broker.key` (the instance key), `store/` (the store domain, and the output bodies), `witness-anchor` (the last witness mark the broker saw) and `credentials/` (one file per provider key). Every file is 0600 and every folder 0700, none a link. |
+| `/var/lib/ataniq-render` | `ataniq-render`, 0700 | The broker's state folder. It holds `broker.key` (the instance key), `store/` (the store domain, and the output bodies), `witness-anchor` (the last witness mark and any pending write) and `credentials/` (one file per provider key). Every file is 0600 and every folder 0700, none a link. |
 | `/var/lib/ataniq-render-witness` | `ataniq-render-witness`, 0700 | The witness's state folder: `witness/` (the witness domain) and `journal` (its append-only hash chain). The broker cannot read or write it. |
 | `/run/ataniq-render` | `root:ataniq-render-gate`, 0750 | The gate socket `render.sock`, 0660. |
 | `/run/ataniq-render-operator` | `root:root`, 0711 | The operator socket `operator.sock`, 0600. The broker searches the folder to check the socket by its path and cannot list or write it. |
@@ -196,6 +196,11 @@ cumulative counters and stops must match the proposed summary. The same
 checks apply when a pending release first proposes its final summary.
 A failed proof leaves both the journal and witness document unchanged.
 
+Before each witness save, the broker syncs the intended document digest to
+`witness-anchor`. After the witness acknowledges the save, the broker records
+the new head and clears the pending digest. At startup a version 1 anchor
+counts as having no pending write. The next save writes version 2.
+
 **The phase 1 limit.** The witness protects against the loss or restore of one
 domain, not of both together:
 
@@ -203,10 +208,10 @@ domain, not of both together:
   The startup checks find the store stale, or a witnessed envelope fenced, and
   quarantine it.
 - A restore of the witness's folder alone leaves it behind the anchor the
-  broker keeps in its own state folder. Every read then answers `ErrBehind` and
+  broker keeps in its own state folder. Startup then reports `ErrBehind` and
   the broker stays down.
 - **Restoring both folders together, to copies taken at the same time, goes
-  undetected.** Nothing outside the two folders remembers a later state, so the
+  undetected at broker startup.** Nothing outside the two folders remembers a later state, so the
   generation counter and the witnessed heads go back with them, and so do the
   spent budgets. Phase 2 adds evidence held outside both folders.
 
@@ -717,6 +722,15 @@ reason to rely on it for more than the scratch machine.
   registered again with its whole budget, and every spent counter is gone. This
   is the both-folders case of [the witness's phase 1 limit](#the-witness), and
   it needs no copy of either folder.
+- **A witness lowered or replaced between operations is detected.** The
+  running broker pins the journal sequence, head and document digest. A
+  change gives `ErrForeign` and requests answer `BROKER_DOWN` until the
+  broker restarts. At restart the broker accepts the anchored mark, one
+  pending write matching its recorded digest, or that write's abandon back
+  to the anchored document. Any other extension gives `ErrAhead`. Restoring
+  the witness together with a matching copy of the broker's folder still
+  passes at restart. Detecting that restore requires an anchor outside both
+  folders.
 - **A missing anchor file is accepted.** The broker keeps the anchor
   (`witness-anchor`) in its own state folder, and a restore of the witness's
   folder alone is caught against it. With no anchor file the broker takes the

@@ -108,11 +108,11 @@ func TestWitnessClientConflict(t *testing.T) {
 	if !errors.Is(err, ErrConflict) || !errors.As(err, &refused) || refused.Code != CodeConflict {
 		t.Fatalf("stale save: %v", err)
 	}
-	if _, err := a.LoadWitness(); err != nil {
-		t.Fatal(err)
+	if _, err := a.LoadWitness(); !errors.Is(err, ErrForeign) {
+		t.Fatalf("load after a refused save: %v", err)
 	}
-	if err := a.SaveWitness(two.wire(t), rbstate.Evidence{}); err != nil {
-		t.Fatal(err)
+	if err := a.SaveWitness(two.wire(t), rbstate.Evidence{}); !errors.Is(err, ErrForeign) {
+		t.Fatalf("retry after a refused save: %v", err)
 	}
 }
 

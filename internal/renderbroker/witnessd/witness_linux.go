@@ -60,6 +60,9 @@ type State struct {
 	Witness []byte
 	// At is the hash of the mark a read asked for, "" when there is none.
 	At string
+	// Abandoned is the attempted document digest when the two marks after At
+	// are a write and its abandon back to At's document.
+	Abandoned string
 }
 
 // Witness is the witness domain held open: the document in diskstore's
@@ -203,6 +206,11 @@ func (w *Witness) Read(at int64) (State, error) {
 		s.Witness = append([]byte(nil), w.wire...)
 	}
 	s.At = w.journal.at(at)
+	j := w.journal
+	if j.prev != nil && s.Seq-at == 2 && j.last.Kind == MarkAbandon &&
+		j.prev.Kind != MarkAmend && j.prev.Kind != MarkAbandon && s.Digest == j.beforePrev {
+		s.Abandoned = j.prev.witness()
+	}
 	return s, nil
 }
 

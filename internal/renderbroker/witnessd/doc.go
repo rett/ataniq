@@ -144,13 +144,26 @@
 // Client is rbstate's Witness over the socket: LoadWitness reads, and
 // SaveWitness sends the change as the request it is (genesis on an empty
 // witness, generation when only the generation rose by one, commit when it
-// only marks prepared summaries committed, prepare otherwise). The client
-// keeps an anchor in the broker's own state folder: the sequence and hash of
-// the last mark it saw. A witness whose journal is shorter than the anchor,
-// or holds another mark at the anchor's sequence, has been restored or
-// replaced: every load answers ErrBehind and the broker serves nothing.
+// only marks prepared summaries committed, prepare otherwise). The first read
+// pins the sequence, head and document digest in memory. Each later read must
+// match the pin. A successful save advances it to the expected next mark.
+// A mismatch or a failed save latches the client. Subsequent loads and saves
+// return ErrForeign until the broker process restarts.
 //
-// # Restores, and the phase 1 limit
+// Before sending a save, the client records the pending document digest
+// alongside the current sequence and head in the broker's witness-anchor.
+// This costs one additional synced file write per save. Once the witness
+// acknowledges the write, the client advances the anchor and clears pending.
+// A version 1 anchor has no pending write and upgrades on the next save.
+//
+// At restart the journal must contain the anchored mark (ErrBehind). The
+// client accepts that mark, the next mark with the pending document, or the
+// abandon of that write back to the anchored document. For the abandon case
+// the witness checks both marks after the requested sequence and returns the
+// abandoned document digest in its read reply. Any other extension returns
+// ErrAhead and leaves the anchor in place.
+//
+// # Restores
 //
 // A restore of the broker's store alone leaves the witness ahead of the
 // store: the startup checks find the store stale or a witnessed envelope
@@ -160,7 +173,7 @@
 //
 // Restoring both folders together, the broker's state folder with its anchor
 // and the witness's folder, to copies taken at the same time goes
-// undetected in phase 1: nothing outside the two folders remembers a later
+// undetected at broker startup: nothing outside the two folders remembers a later
 // state, so the generation counter and the witnessed heads go back with
-// them. Phase 2 adds evidence held outside both folders.
+// them.
 package witnessd
