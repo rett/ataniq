@@ -204,7 +204,8 @@ Each receipt declares the state after its decision. A stop stays unresolved
 until a signed owner decision names its code and sequence. A stopped refusal
 requires a preceding stop. Reopening requires an unresolved stop, and the
 envelope opens only when the owner lifts the last one. History and retired
-status report the state derived from the signed chain.
+status report the state derived from the signed chain. A gate refuses a stop
+list that disagrees with that chain, even if the witness holds the same list.
 
 A forbidden receipt invalidates its envelope's chain even if an earlier broker
 signed it and the witness committed it. At run time history, launch replay and

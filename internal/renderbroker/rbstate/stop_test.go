@@ -82,6 +82,14 @@ func TestStop(t *testing.T) {
 		answers(t, e.unchanged(t, func() Answer { return e.b.Stop(first) }), "stored", "", []int64{2}, 0, "stopped")
 	})
 
+	t.Run("a stop cannot be lifted by editing the summaries", func(t *testing.T) {
+		e := newAdmitEnv(t, nil)
+		first := e.notification(t, "OUTPUT_MISMATCH", nil, nil)
+		e.qargiStop(t, e.b.Stop(first), first, 1, "OUTPUT_MISMATCH", nil)
+		e.commit(t, "renv-a", func(entry *Entry) { entry.Stopped = []Stop{} })
+		e.refusedUnchanged(t, rbrecord.StoreStale, func() Answer { return e.b.Stop(first) })
+	})
+
 	t.Run("a wrong envelope digest appends ENVELOPE_DIGEST_MISMATCH", func(t *testing.T) {
 		e := newAdmitEnv(t, nil)
 		wire := e.gateRequest(t, "render-stop/1", map[string]any{"code": "OUTPUT_MISMATCH", "at_sequence": nil,

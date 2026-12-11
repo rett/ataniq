@@ -83,3 +83,4 @@
   History and retired status report the verified stop state after all owner decisions.
   Repeated decisions reuse verified receipt chains while checking the witness on every gate.
   Provider requests keep their original deadline across a delay between dispatch and transport.
+  Stop replay requires the unresolved stops to agree with the signed decisions.
