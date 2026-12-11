@@ -203,14 +203,18 @@ last case.
 A stopping receipt must declare the envelope stopped. Other outcomes preserve
 the preceding state, except when an owner reconciliation lifts a stop.
 
-A stored receipt with a forbidden outcome takes the
-broker down, even if an earlier build signed it. A live history read answers
-`BROKER_DOWN`. On restart the diagnostic identifies the envelope and receipt
-sequence. The owner preserves both domains and checks the provider's billing
-and the witnessed head. If a valid copy of the store matches the current
-witness, restore that store and restart. If the witness itself commits the
-forbidden receipt, keep the broker offline pending owner-led recovery of the
-ledger and its spent budgets. Editing the signed receipt invalidates its chain.
+A forbidden receipt invalidates its envelope's chain even if an earlier broker
+signed it and the witness committed it. At run time history, launch replay and
+import answer `STORE_STALE`. Output answers `OUTPUT_DAMAGED`. Neither domain
+changes. At startup the broker quarantines that envelope for
+`LEDGER_BINDING_MISMATCH` and continues serving healthy envelopes.
+
+The owner preserves both domains and compares the provider's billing with the
+last committed witnessed head and counters. If the store alone was damaged, a
+valid store matching the current witness can support an owner-signed release
+after recovery. If the witness committed the forbidden receipt, the owner can
+register a signed successor under section 7.5 with the predecessor's committed
+spend, including open reservations. The retired ledger retains the evidence.
 
 ## The transport
 

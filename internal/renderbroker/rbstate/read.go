@@ -140,6 +140,8 @@ func (b *Broker) Receipts(record []byte) (result Answer) {
 	}
 	id := string(req.Envelope.ID)
 	defer b.Serialize(id)()
+	b.domains.RLock()
+	defer b.domains.RUnlock()
 	v, err := b.load()
 	if err != nil {
 		return failed(err)
@@ -199,6 +201,8 @@ func (b *Broker) Output(record []byte) (result Answer) {
 	}
 	id := string(req.Envelope.ID)
 	defer b.Serialize(id)()
+	b.domains.RLock()
+	defer b.domains.RUnlock()
 	v, err := b.load()
 	if err != nil {
 		return failed(err)

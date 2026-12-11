@@ -58,10 +58,10 @@ func (b *Broker) Import(envelopeID string, receipts [][]byte) (result Answer) {
 	default:
 		return Refuse(rbrecord.EnvelopeUnknown)
 	}
-	if code := Gate(s, w, envelopeID, now); code != "" {
+	if code := b.verifiedGate(s, w, envelopeID, now); code != "" {
 		return Refuse(code)
 	}
-	if sameLedger(presented, e.Receipts) && b.chainVerifies(envelopeID, *e.Digest, presented) {
+	if sameLedger(presented, e.Receipts) {
 		a := answer("restored")
 		a.EnvelopeState = ptrTo(envelopeState(e))
 		return a
