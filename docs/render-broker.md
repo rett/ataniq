@@ -200,6 +200,15 @@ Neither first case is ever repaired in silence: the owner decides what follows.
 Do not restore either folder from a backup unless the owner means to take the
 last case.
 
+A stored receipt with a code forbidden for its kind and status takes the
+broker down, even if an earlier build signed it. A live history read answers
+`BROKER_DOWN`. On restart the diagnostic identifies the envelope and receipt
+sequence. The owner preserves both domains and checks the provider's billing
+and the witnessed head. If a valid copy of the store matches the current
+witness, restore that store and restart. If the witness itself commits the
+forbidden receipt, keep the broker offline pending owner-led recovery of the
+ledger and its spent budgets. Editing the signed receipt invalidates its chain.
+
 ## The transport
 
 The broker sends a provider request only through its own client, and the client

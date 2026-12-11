@@ -1,12 +1,68 @@
 package rbstate
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"testing"
 
 	"ataniq/internal/renderbroker/rbrecord"
+	"ataniq/internal/renderbroker/rbsig"
 )
+
+type verificationSigner struct {
+	Signer
+	t *testing.T
+}
+
+func (s verificationSigner) Sign([]byte) (rbsig.EdSignature, error) {
+	s.t.Fatal("verification tried to sign the forbidden receipt")
+	return rbsig.EdSignature{}, nil
+}
+
+func TestStoredReceiptOutcome(t *testing.T) {
+	e := newAdmitEnv(t, nil)
+	e.m.transport.script(submitted("job-1"), ready("job-1", resultURL), step{err: ErrWallClock})
+	r := e.provided(t, e.send(t, "att-1", "intent-1", nil, false), 1, rbrecord.FetchFailed, "settled", "open")
+	entry := e.entry(t)
+	before, err := Summarize("renv-a", entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An earlier build signed and witnessed this outcome after a late fetch.
+	r.Code = ptrTo(rbrecord.ProviderTimeout)
+	raw, err := rbrecord.NewReceipt(e.signer, r.BrokerVersion, *r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.Receipts[0] = raw
+	e.b.domains.Lock()
+	err = e.b.commitEntry("renv-a", e.m.now, before, entry)
+	e.b.domains.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.b.deps.Signer = verificationSigner{e.signer, t}
+	if _, err := verifyChain(e.b.deps.Signer, "renv-a", *entry.Digest, entry.Receipts); err == nil {
+		t.Fatal("chain verification accepted the forbidden receipt")
+	}
+	for _, action := range []struct {
+		name string
+		run  func() Answer
+	}{
+		{"live history", func() Answer { return e.receipts(t, 1) }},
+		{"restart", e.b.Restart},
+		{"history after restart", func() Answer { return e.receipts(t, 1) }},
+	} {
+		a := action.run()
+		if code(a) != rbrecord.BrokerDown || !e.b.Down() || len(a.History)+len(a.Receipts) != 0 {
+			t.Errorf("%s: got %s %s, down=%t", action.name, a.Kind, code(a), e.b.Down())
+		}
+	}
+	if receipts := e.entry(t).Receipts; len(receipts) != 1 || !bytes.Equal(receipts[0], raw) {
+		t.Error("verification changed the stored ledger")
+	}
+}
 
 // Exercise the signing entry point with each §10 code, each receipt shape,
 // and both an open and a discharged reservation on every attempt shape.

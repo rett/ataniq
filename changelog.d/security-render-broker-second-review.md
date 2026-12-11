@@ -73,3 +73,4 @@
   The key splitter clears and refuses a non-string credential field before general JSON decoding.
   The broker judges a body timeout by its own clock. A reader reporting a deadline early follows the interrupted-read rules.
   The client closes the connection and clears its request if it cannot set the exchange deadline.
+  A forbidden stored receipt outcome halts the broker before recovery or history can sign or serve it.

@@ -264,6 +264,23 @@ func (l ledger) at(sequence int64) *rbrecord.Receipt {
 	return l.receipts[sequence-1]
 }
 
+var errReceiptOutcome = errors.New("receipt outcome violates section 10")
+
+func decodeStoredReceipt(raw json.RawMessage) (*rbrecord.Receipt, error) {
+	rec, err := rbrecord.Decode(raw)
+	if err != nil {
+		return nil, err
+	}
+	r, ok := rec.(*rbrecord.Receipt)
+	if !ok {
+		return nil, errors.New("not a render-receipt/1")
+	}
+	if !receiptCodeAllowed(*r) {
+		return nil, errReceiptOutcome
+	}
+	return r, nil
+}
+
 // verifyChain is the one receipt-chain check: full verification's point 2,
 // the reads (entryChainVerifies, readable) and the import. receipts must be
 // the ledger of envelope id bound to digest: each one a well-formed
@@ -286,14 +303,11 @@ func verifyChain(signer Signer, id, digest string, receipts []json.RawMessage) (
 		if err != nil || !bytes.Equal(c, raw) {
 			return ledger{}, fmt.Errorf("receipt %d is not canonical", sequence)
 		}
-		rec, err := rbrecord.Decode(raw)
+		r, err := decodeStoredReceipt(raw)
 		if err != nil {
 			return ledger{}, fmt.Errorf("receipt %d: %w", sequence, err)
 		}
-		r, ok := rec.(*rbrecord.Receipt)
 		switch {
-		case !ok:
-			return ledger{}, fmt.Errorf("receipt %d is not a render-receipt/1", sequence)
 		case int64(r.Sequence) != sequence:
 			return ledger{}, fmt.Errorf("receipt %d names sequence %d", sequence, r.Sequence)
 		case string(r.Envelope.ID) != id || string(r.Envelope.SHA256) != digest:
