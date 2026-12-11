@@ -532,6 +532,44 @@ func TestPollDeadlineIncludesLookupAndHTTP(t *testing.T) {
 	}
 }
 
+type delayedRead struct{ err error }
+
+func (b delayedRead) Read(p []byte) (int, error) {
+	time.Sleep(2 * time.Second)
+	return copy(p, "{}"), b.err
+}
+
+func TestRequiredBodyDeadline(t *testing.T) {
+	for _, req := range []rbstate.Request{submitTo("https://" + apiHost + "/v1/flux"), pollOf("job-1"), fetchOf("https://" + dlHost + "/out")} {
+		for _, readErr := range []error{io.EOF, io.ErrUnexpectedEOF} {
+			t.Run(req.Op+"/"+readErr.Error(), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					body := io.NopCloser(delayedRead{readErr})
+					req.Timeout = time.Second
+					resp, err := transportWithBody(t, 200, body).Send(req)
+					if !errors.Is(err, rbstate.ErrWallClock) || resp.Status != 200 || len(resp.Body) != 0 {
+						t.Errorf("late body: status %d, bytes %d, err %v", resp.Status, len(resp.Body), err)
+					}
+					var code rbrecord.Code
+					switch req.Op {
+					case "submit":
+						out, _ := rbstate.JudgeSubmit(resp, err, rbstate.Exchange{}, nil)
+						code = out.Code
+					case "poll":
+						out, _ := rbstate.JudgePoll(resp, err, "job-1", rbstate.Exchange{})
+						code = out.Code
+					case "fetch":
+						code, _ = rbstate.JudgeFetch(resp, err, []string{"image/png"}, req.MaxBytes)
+					}
+					if code != rbrecord.ProviderTimeout {
+						t.Errorf("outcome %s", code)
+					}
+				})
+			})
+		}
+	}
+}
+
 func transportWithBody(t *testing.T, status int, body io.ReadCloser) *Transport {
 	t.Helper()
 	tr, err := New(Options{Allow: []string{apiHost, dlHost}, Hosts: []string{apiHost},

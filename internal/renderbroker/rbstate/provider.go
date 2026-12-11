@@ -54,9 +54,9 @@ import (
 
 // Transport sends one request to the provider and answers its response. It
 // never follows a redirect, never retries and holds no cookie or proxy
-// credential. ErrWallClock and an error that wraps ErrNotSent mean nothing
-// was sent; ErrConnectionLost and any other error mean the request may have
-// been sent and no answer came.
+// credential. ErrNotSent means nothing was sent. A body read failure
+// returns the received HTTP status alongside the error. ErrWallClock may
+// occur before dispatch or during the exchange.
 type Transport interface {
 	Send(r Request) (Response, error)
 }

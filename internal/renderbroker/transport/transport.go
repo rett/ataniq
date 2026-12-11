@@ -231,33 +231,26 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 	defer cancel()
 	resp, err := t.request(ctx, r)
 	deadline, _ := ctx.Deadline()
-	var data []byte
-	if err == nil {
-		defer resp.Body.Close()
-		// Section 7.2 reads only a 200 body or a submit rejection (4xx).
-		// Every other exchange ends at its status, before Close runs.
-		if resp.StatusCode == 200 || (r.Op == "submit" && resp.StatusCode >= 400 && resp.StatusCode < 500) {
-			limit := max(r.MaxBytes, 0) + 1
-			data, err = io.ReadAll(io.LimitReader(resp.Body, limit))
-			if r.Op != "fetch" && int64(len(data)) > r.MaxBytes {
-				// An incomplete JSON document cannot supply provider evidence.
-				data = nil
-			}
-			if err != nil {
-				err = fmt.Errorf("%w: %v", rbstate.ErrConnectionLost, err)
-			}
-		}
-	}
-	// The exchange ends at a request failure, a deciding status, EOF or the body cap.
-	// Closing the response body is local cleanup outside the poll budget.
-	if r.Op == "poll" && !time.Now().Before(deadline) {
-		return rbstate.Response{}, rbstate.ErrWallClock
-	}
 	if err != nil {
-		if resp != nil {
-			return rbstate.Response{Status: resp.StatusCode}, err
+		if r.Op == "poll" && !time.Now().Before(deadline) {
+			return rbstate.Response{}, rbstate.ErrWallClock
 		}
 		return rbstate.Response{}, err
+	}
+	defer resp.Body.Close()
+	var data []byte
+	// Section 7.2 reads only a 200 body or a submit rejection (4xx).
+	if resp.StatusCode == 200 || (r.Op == "submit" && resp.StatusCode >= 400 && resp.StatusCode < 500) {
+		data, err = readBody(resp.Body, r.MaxBytes, deadline)
+		if err != nil {
+			return rbstate.Response{Status: resp.StatusCode}, err
+		}
+		if r.Op != "fetch" && int64(len(data)) > r.MaxBytes {
+			// An incomplete JSON document cannot supply provider evidence.
+			data = nil
+		}
+	} else if r.Op == "poll" && !time.Now().Before(deadline) {
+		return rbstate.Response{}, rbstate.ErrWallClock
 	}
 	media := ""
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
@@ -266,6 +259,19 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 		}
 	}
 	return rbstate.Response{Status: resp.StatusCode, Body: data, MediaType: media}, nil
+}
+
+// The deciding read is EOF, an error or the overflow byte. Local cleanup
+// (including Close) occurs after the exchange has its outcome.
+func readBody(body io.Reader, maxBytes int64, deadline time.Time) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(body, max(maxBytes, 0)+1))
+	if !time.Now().Before(deadline) || errors.Is(err, context.DeadlineExceeded) {
+		return nil, rbstate.ErrWallClock
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", rbstate.ErrConnectionLost, err)
+	}
+	return data, nil
 }
 
 func (t *Transport) request(ctx context.Context, r rbstate.Request) (*http.Response, error) {

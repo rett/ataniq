@@ -98,7 +98,8 @@ type Response struct {
 
 // Errors a Transport answers instead of a response.
 var (
-	// ErrWallClock: the budget ran out before dispatch or during a poll.
+	// ErrWallClock: the budget ran out before dispatch, during a poll, or
+	// while reading a required response body.
 	ErrWallClock = errors.New("rbstate: the operation's wall clock ran out")
 	// ErrConnectionLost: the request was sent and no answer came back.
 	ErrConnectionLost = errors.New("rbstate: connection lost after the send")
@@ -130,6 +131,8 @@ func JudgeSubmit(resp Response, err error, x Exchange, zero func(status int, mem
 	switch {
 	case 300 <= status && status < 400:
 		return uncertain(rbrecord.RedirectRefused, &status), nil
+	case (status == 200 || (400 <= status && status < 500)) && errors.Is(err, ErrWallClock):
+		return uncertain(rbrecord.ProviderTimeout, &status), nil
 	case 400 <= status && status < 500:
 		members, _, ok := resp.jsonBody(err)
 		switch {
@@ -186,6 +189,9 @@ type polled struct {
 // JudgePoll judges a poll answer for the stored job.
 func JudgePoll(resp Response, err error, job string, x Exchange) (outcome, *polled) {
 	switch {
+	case resp.Status == 200 && errors.Is(err, ErrWallClock):
+		status := int64(resp.Status)
+		return uncertain(rbrecord.ProviderTimeout, &status), nil
 	case errors.Is(err, ErrWallClock):
 		return uncertain(rbrecord.ProviderTimeout, nil), nil
 	case err != nil && resp.Status == 0:
@@ -259,6 +265,9 @@ func ResultHostAllowed(address string, lists ...[]string) bool {
 // JudgeFetch judges the fetch of one slot whose allowed media types are
 // types. It answers the code of a finding, or the output to store.
 func JudgeFetch(resp Response, err error, types []string, maxBytes int64) (rbrecord.Code, *StoredOutput) {
+	if resp.Status == 200 && errors.Is(err, ErrWallClock) {
+		return rbrecord.ProviderTimeout, nil
+	}
 	if err != nil {
 		return rbrecord.FetchFailed, nil
 	}
