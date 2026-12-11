@@ -234,7 +234,15 @@ keeps these rules:
   decides the outcome as soon as the headers arrive. A redirect stops the
   envelope even when its Location is invalid. The poll deadline covers
   credential lookup and the exchange through the deciding status or, for
-  a 200, EOF or the response-size cap. Closing the body preserves the outcome.
+  a 200, EOF or the response-size cap. For every exchange, a required
+  read that reaches the deadline yields `PROVIDER_TIMEOUT`. A late fetch
+  supplies no output bytes. Closing the body preserves the outcome.
+- An incomplete submit or poll JSON body retains its HTTP status. A read
+  failure before the deadline or a JSON body over 1 MiB yields
+  `PROVIDER_MALFORMED`, keeps
+  the reservation and stops the envelope. A fetch checks the slot's media
+  type first. An allowed type over the pack's output limit yields
+  `OUTPUT_TOO_LARGE` and the broker discards the bytes.
 - **The key on submit and poll only.** The provider key goes in the header of a
   submit or a poll and never on a fetch of a result.
 
@@ -248,14 +256,18 @@ ASCII bytes). Root sends one with `ataniq-render key enter LABEL`
 
 The server answers the request itself and never hands it to the broker core.
 A halt before the credential write answers `BROKER_DOWN` and leaves the
-previous key in place. If the store keeps the new key first, the broker starts
-the `ok` reply before the halt can take effect. The owner receives the success
-reply even if the halt occurs while its body is being written. The key file
+previous key in place. Before rotating the key, the broker sets a write deadline
+of at most two seconds for the reply prefix. A deadline setup failure closes
+the connection. If the store keeps the key, the broker attempts the `ok` prefix
+before releasing the halt fence. A later halt preserves that reply. The key file
 has the label as its name and mode 0600 in the state folder's `credentials`
 directory. The server answers `KEY_LABEL` or `KEY_INVALID` for a bad label or key, `KEY_STORE` when the store
 could not keep it and `KEY_NO_STORE` when the broker has none. The key never
 reaches a reply, an error or a log line: the request is read into a value that
-prints as `[withheld]`, and the server clears the frame once it has answered.
+prints as `[withheld]`. The client encodes the key directly into its request
+bytes. The server keeps the key field out of the general JSON parser,
+clears the received frame before calling the store and clears the decoded
+key when the request ends.
 If a frame read fails, the reader clears any partial body before returning the error.
 
 **A key takes effect after a restart.** The broker chooses its transport at its
@@ -437,7 +449,8 @@ the operation's first reading, and the limit is measured from the latest
 reading the operation has taken, including the time the job became ready.
 A poll that exhausts its budget during credential lookup, pacing, or the
 provider exchange returns `PROVIDER_TIMEOUT` and keeps the reservation.
-Elapsed time also consumes the remaining budget, even during a clock
+The elapsed deadline starts at the first monotonic sample, even when the
+first wall reading is invalid. Elapsed time consumes the budget during a clock
 correction or while a handle waits for completion. An earlier elapsed-clock
 reading leaves time already spent charged to the operation. A reading behind the floor
 sends nothing: before the operation's first request it answers
@@ -447,7 +460,9 @@ The handle retains the latest clock readings and the remaining budget from
 that refused completion. Retry it after the clock recovers. An immediate or
 deferred launch refused before sending stays admitted to this process. An
 execute request on that attempt shares its original deadline and can spend
-only the time remaining after earlier executions. The submit also judges the envelope's validity window at its own
+only the time remaining after earlier executions. The reading that refused a
+submit is charged even if the refusal receipt could not be written.
+The submit also judges the envelope's validity window at its own
 reading, after the send-time recheck's slower steps (the key check, the pack
 load): an envelope that expired while they ran is refused at send with
 `ENVELOPE_EXPIRED`, and nothing is sent.
@@ -471,6 +486,10 @@ The witness may stay up. Do not remove either state folder
 `ataniq-dev-render...` ones, and the lead stops them on the scratch machine.
 
 ## Known limits
+
+- A halt waits for a credential store write already under way. A stalled
+  filesystem sync can extend that wait indefinitely. If the reply deadline
+  expires during the write, the key may change without an acknowledgement.
 
 The broker is provisional, and these are what it does not do yet. None is a
 reason to rely on it for more than the scratch machine.

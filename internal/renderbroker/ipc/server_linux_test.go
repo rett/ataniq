@@ -371,6 +371,53 @@ func TestEveryKindReachesItsOperation(t *testing.T) {
 	}
 }
 
+type keyFrameConn struct {
+	net.Conn
+	body []byte
+}
+
+func (c *keyFrameConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if len(p) > headerLen {
+		c.body = p
+	}
+	return n, err
+}
+
+type frameCheckingStore struct {
+	conn    *keyFrameConn
+	cleared bool
+	key     []byte
+}
+
+func (s *frameCheckingStore) Enter(_ string, key []byte) error {
+	s.cleared = len(s.conn.body) > 0 && bytes.Equal(s.conn.body, make([]byte, len(s.conn.body)))
+	s.key = key
+	return nil
+}
+
+func TestCompleteKeyFrameClearedBeforeStorage(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	c := &keyFrameConn{Conn: server}
+	store := &frameCheckingStore{conn: c}
+	cfg := operatorConfig(store, &logLines{})
+	cfg.Greet = func(c net.Conn, p []byte) error { _, err := c.Write(p); return err }
+	srv, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); srv.ServeConn(t.Context(), c, Operator) }()
+	hello(t, client, Operator)
+	send(t, client, encode(t, Request{Kind: KindEnterKey, Label: "sample", Key: Secret(plantedKey)}, Operator))
+	reply := readReply(t, client)
+	<-done
+	if reply.Answer.Kind != AnswerKeyEntered || !store.cleared || len(store.key) != len(plantedKey) || !bytes.Equal(store.key, make([]byte, len(store.key))) {
+		t.Fatalf("reply %s, received frame cleared before store %v", reply.Answer.Kind, store.cleared)
+	}
+}
+
 // A peer whose user is no gate peer's, root included, is closed with nothing
 // written, before a byte is read.
 func TestGateRefusesWrongUID(t *testing.T) {
@@ -982,5 +1029,43 @@ func TestHaltAfterKeyWriteKeepsSuccess(t *testing.T) {
 	<-done
 	if !b.down || keys.count() != 1 || reply.Answer.Kind != AnswerKeyEntered || reply.Answer.Code != nil {
 		t.Fatalf("down %v, key writes %d, answer %s, code %v", b.down, keys.count(), reply.Answer.Kind, reply.Answer.Code)
+	}
+}
+
+type deadlineProbe struct {
+	net.Conn
+	failAt    int
+	deadlines []time.Time
+	writes    []int
+}
+
+func (c *deadlineProbe) SetWriteDeadline(d time.Time) error {
+	c.deadlines = append(c.deadlines, d)
+	if len(c.deadlines) == c.failAt {
+		return io.ErrClosedPipe
+	}
+	return nil
+}
+
+func (c *deadlineProbe) Write(p []byte) (int, error) {
+	c.writes = append(c.writes, len(p))
+	return len(p), nil
+}
+
+func TestRotationWriteDeadlines(t *testing.T) {
+	for _, tc := range []struct{ failAt, storeCalls, writes int }{{1, 0, 0}, {2, 1, 1}, {0, 1, 2}} {
+		keys := new(keyStore)
+		s, err := New(operatorConfig(keys, &logLines{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &deadlineProbe{failAt: tc.failAt}
+		s.enterKey(c, Operator, Request{Kind: KindEnterKey, Label: "sample", Key: Secret("fixture")})
+		if len(c.deadlines) == 0 || time.Until(c.deadlines[0]) > 2*time.Second || c.deadlines[0].IsZero() {
+			t.Errorf("prefix deadline %v", c.deadlines)
+		}
+		if keys.count() != tc.storeCalls || len(c.writes) != tc.writes || (len(c.writes) > 0 && c.writes[0] != 4) {
+			t.Errorf("failed deadline %d: store calls %d, writes %v", tc.failAt, keys.count(), c.writes)
+		}
 	}
 }

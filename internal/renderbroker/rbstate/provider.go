@@ -54,9 +54,9 @@ import (
 
 // Transport sends one request to the provider and answers its response. It
 // never follows a redirect, never retries and holds no cookie or proxy
-// credential. ErrWallClock and an error that wraps ErrNotSent mean nothing
-// was sent; ErrConnectionLost and any other error mean the request may have
-// been sent and no answer came.
+// credential. ErrNotSent means nothing was sent. A body read failure
+// returns the received HTTP status alongside the error. ErrWallClock may
+// occur before dispatch or during the exchange.
 type Transport interface {
 	Send(r Request) (Response, error)
 }
@@ -438,19 +438,13 @@ func (o *operation) commit(now string) error {
 // request given to the Transport takes the wall clock its admission kept.
 func (o *operation) send(r Request) (Response, error) {
 	reading, err := o.b.sendClock()
-	mono := o.b.deps.Monotonic()
+	r.Timeout = o.remainingAt(reading, o.b.deps.Monotonic())
 	if err != nil {
-		o.observeElapsed(mono)
 		return Response{}, err
 	}
 	if r.Op == "submit" && !inWindow(o.env, reading) {
 		return Response{}, &windowClosed{at: reading}
 	}
-	now, err := ParseTime(reading)
-	if err != nil {
-		return Response{}, ErrWallClock
-	}
-	r.Timeout = o.remaining(now, mono)
 	if r.Timeout <= 0 {
 		return Response{}, ErrWallClock
 	}
@@ -474,10 +468,17 @@ func (o *operation) send(r Request) (Response, error) {
 // operation. The witness and validity checks always use the actual reading.
 func (o *operation) now() string {
 	reading := o.b.now()
-	if wall, err := ParseTime(reading); err == nil {
-		o.remaining(wall, o.b.deps.Monotonic())
-	}
+	o.remainingAt(reading, o.b.deps.Monotonic())
 	return reading
+}
+
+func (o *operationBudget) remainingAt(reading string, mono time.Time) time.Duration {
+	wall, err := ParseTime(reading)
+	if err != nil {
+		o.observeElapsed(mono)
+		return 0
+	}
+	return o.remaining(wall, mono)
 }
 
 type operationBudget struct {
@@ -493,6 +494,9 @@ type operationBudget struct {
 
 // charge records both clocks even when a gate later refuses the operation.
 func (d *operationBudget) charge(now string, mono time.Time, limit time.Duration) bool {
+	if d.elapsedDeadline.IsZero() {
+		d.elapsedDeadline = mono.Add(limit)
+	}
 	wall, err := ParseTime(now)
 	if err != nil {
 		d.observeElapsed(mono)
@@ -500,9 +504,6 @@ func (d *operationBudget) charge(now string, mono time.Time, limit time.Duration
 	}
 	if d.Deadline.IsZero() {
 		d.Deadline = wall.Add(limit)
-	}
-	if d.elapsedDeadline.IsZero() {
-		d.elapsedDeadline = mono.Add(d.Deadline.Sub(wall))
 	}
 	d.remaining(wall, mono)
 	return true

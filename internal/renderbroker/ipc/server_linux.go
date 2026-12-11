@@ -389,15 +389,14 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, socket Socket) {
 		s.logf("ipc %s: %v", socket, err)
 		return
 	}
-	c.SetWriteDeadline(time.Now().Add(s.limit.Write))
+	if err := c.SetWriteDeadline(time.Now().Add(s.limit.Write)); err != nil {
+		return
+	}
 	if err := s.cfg.Greet(c, framed(helloBody(socket))); err != nil {
 		s.logf("ipc %s: the hello could not be sent", socket)
 		return
 	}
 	body, err := ReadFrame(c, s.limit.MaxRequest, s.limit.Idle, s.limit.Started)
-	// The body may hold a key: nothing reads it after the request is
-	// decoded, which copies what it keeps.
-	defer clear(body)
 	switch {
 	case errors.Is(err, ErrTooLarge):
 		s.refuse(c, socket, RefusedTooLarge)
@@ -409,6 +408,7 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn, socket Socket) {
 		return
 	}
 	req, err := DecodeRequest(body, socket)
+	clear(body)
 	switch {
 	case errors.Is(err, ErrNotHere):
 		s.refuse(c, socket, RefusedNotHere)
@@ -471,8 +471,6 @@ func (s *Server) enterKey(c net.Conn, socket Socket, req Request) {
 	var storeErr error
 	entered := s.commitReply(c, socket, func() []byte {
 		storeErr = s.cfg.Keys.Enter(req.Label, key)
-		// Give the peer its full reply interval after the store returns.
-		c.SetWriteDeadline(time.Now().Add(s.limit.Write))
 		if storeErr != nil {
 			return refused
 		}
@@ -483,7 +481,10 @@ func (s *Server) enterKey(c net.Conn, socket Socket, req Request) {
 	}
 	if storeErr != nil {
 		why := storeErr.Error()
-		if strings.Contains(why, string(key)) {
+		reason := []byte(why)
+		containsKey := bytes.Contains(reason, key)
+		clear(reason)
+		if containsKey {
 			why = "(the store's error is withheld: it holds the key)"
 		}
 		s.logf("ipc %s: %s: the key store did not keep the key: %s", socket, req.Kind, why)
@@ -521,7 +522,10 @@ func (s *Server) writeReply(c net.Conn, socket Socket, body []byte) {
 // commitReply orders the action that produces the body and the first write
 // together with respect to a halt. It reports whether the action ran.
 func (s *Server) commitReply(c net.Conn, socket Socket, reply func() []byte) bool {
-	c.SetWriteDeadline(time.Now().Add(s.limit.Write))
+	const prefixTimeout = 2 * time.Second
+	if err := c.SetWriteDeadline(time.Now().Add(min(prefixTimeout, s.limit.Write))); err != nil {
+		return false
+	}
 	var body []byte
 	var err error
 	// Commit only the length prefix under the fence. A large output can
@@ -532,12 +536,15 @@ func (s *Server) commitReply(c net.Conn, socket Socket, reply func() []byte) boo
 		binary.BigEndian.PutUint32(header[:], uint32(len(body)))
 		_, err = c.Write(header[:])
 	})
-	if serving {
-		if err == nil {
+	if err == nil {
+		err = c.SetWriteDeadline(time.Now().Add(s.limit.Write))
+	}
+	if err == nil {
+		if serving {
 			_, err = c.Write(body)
+		} else {
+			err = WriteFrame(c, downAnswer(), s.limit.MaxReply)
 		}
-	} else {
-		err = WriteFrame(c, downAnswer(), s.limit.MaxReply)
 	}
 	if err != nil {
 		s.logf("ipc %s: the reply could not be written", socket)

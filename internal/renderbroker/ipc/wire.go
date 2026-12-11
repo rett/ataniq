@@ -1,6 +1,7 @@
 package ipc
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -205,32 +206,37 @@ var ErrNotHere = errors.New("ipc: the kind is not served on this socket")
 // first byte starts a new wait. It leaves a read deadline on c. A reader
 // bound by one overall time limit uses ReadFrameBy.
 func ReadFrame(c net.Conn, max int, idle, started time.Duration) ([]byte, error) {
-	deadline := func(d time.Duration) {
+	deadline := func(d time.Duration) error {
 		if d > 0 {
-			c.SetReadDeadline(time.Now().Add(d))
-		} else {
-			c.SetReadDeadline(time.Time{})
+			return c.SetReadDeadline(time.Now().Add(d))
 		}
+		return c.SetReadDeadline(time.Time{})
 	}
-	deadline(idle)
-	return readFrame(c, max, func() { deadline(started) })
+	if err := deadline(idle); err != nil {
+		return nil, err
+	}
+	return readFrame(c, max, func() error { return deadline(started) })
 }
 
 // ReadFrameBy reads one frame from c whose body is at most max bytes, all of
 // it by deadline: the first byte does not start a new wait. It leaves the
 // read deadline on c.
 func ReadFrameBy(c net.Conn, max int, deadline time.Time) ([]byte, error) {
-	c.SetReadDeadline(deadline)
+	if err := c.SetReadDeadline(deadline); err != nil {
+		return nil, err
+	}
 	return readFrame(c, max, nil)
 }
 
-func readFrame(r io.Reader, max int, begun func()) ([]byte, error) {
+func readFrame(r io.Reader, max int, begun func() error) ([]byte, error) {
 	var head [headerLen]byte
 	if _, err := io.ReadFull(r, head[:1]); err != nil {
 		return nil, err
 	}
 	if begun != nil {
-		begun()
+		if err := begun(); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := io.ReadFull(r, head[1:]); err != nil {
 		return nil, unexpected(err)
@@ -269,6 +275,7 @@ func WriteFrame(w io.Writer, body []byte, max int) error {
 	buf := make([]byte, 0, headerLen+len(body))
 	buf = binary.BigEndian.AppendUint32(buf, uint32(len(body)))
 	buf = append(buf, body...)
+	defer clear(buf)
 	_, err := w.Write(buf)
 	return err
 }
@@ -281,7 +288,8 @@ func parseBody(body []byte) (map[string]any, error) {
 		return nil, fmt.Errorf("%w: %v", ErrMalformed, err)
 	}
 	canon, err := rbjson.Canonicalize(body)
-	if err != nil || string(canon) != string(body) {
+	defer clear(canon)
+	if err != nil || !bytes.Equal(canon, body) {
 		return nil, fmt.Errorf("%w: not canonical", ErrMalformed)
 	}
 	if f, ok := obj["format"].(string); !ok || f != Format {
@@ -298,6 +306,7 @@ func canonical(v any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clear(raw)
 	return rbjson.Canonicalize(raw)
 }
 
@@ -352,7 +361,24 @@ func encodeB64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 // request of its closed schema is ErrMalformed; a request of a known kind
 // the socket does not serve is ErrNotHere, judged before its members.
 func DecodeRequest(body []byte, socket Socket) (Request, error) {
-	obj, err := parseBody(body)
+	meta, key, err := splitKey(body)
+	if err != nil {
+		return Request{}, err
+	}
+	if key != nil {
+		defer clear(meta)
+	}
+	r, err := decodeRequest(meta, socket)
+	if err != nil {
+		clear(key)
+		return Request{}, err
+	}
+	r.Key = key
+	return r, nil
+}
+
+func decodeRequest(meta []byte, socket Socket) (Request, error) {
+	obj, err := parseBody(meta)
 	if err != nil {
 		return Request{}, err
 	}
@@ -410,12 +436,9 @@ func DecodeRequest(body []byte, socket Socket) (Request, error) {
 		case "label":
 			r.Label, err = anyString(obj, name)
 		case "key":
-			var key string
-			key, err = anyString(obj, name)
-			r.Key = Secret(key)
+			_, err = anyString(obj, name) // splitKey replaced the string with ""
 		}
 		if err != nil {
-			clear(r.Key)
 			return Request{}, err
 		}
 	}
@@ -452,6 +475,9 @@ func EncodeRequest(r Request, socket Socket) ([]byte, error) {
 	if !r.Kind.Served(socket) {
 		return nil, ErrNotHere
 	}
+	if r.Kind == KindEnterKey {
+		return encodeKeyRequest(r)
+	}
 	obj := map[string]any{"format": Format, "kind": string(r.Kind)}
 	if socket == Gate {
 		obj["project"], obj["role"] = r.Project, r.Role
@@ -474,10 +500,6 @@ func EncodeRequest(r Request, socket Socket) ([]byte, error) {
 				list = append(list, encodeB64(b))
 			}
 			obj[name] = list
-		case "label":
-			obj[name] = r.Label
-		case "key":
-			obj[name] = string(r.Key)
 		}
 	}
 	return canonical(obj)

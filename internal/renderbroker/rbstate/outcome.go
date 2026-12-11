@@ -98,7 +98,8 @@ type Response struct {
 
 // Errors a Transport answers instead of a response.
 var (
-	// ErrWallClock: the budget ran out before dispatch or during a poll.
+	// ErrWallClock: the budget ran out before dispatch, during a poll, or
+	// while reading a required response body.
 	ErrWallClock = errors.New("rbstate: the operation's wall clock ran out")
 	// ErrConnectionLost: the request was sent and no answer came back.
 	ErrConnectionLost = errors.New("rbstate: connection lost after the send")
@@ -123,15 +124,17 @@ type accepted struct {
 // JudgeSubmit judges a submit answer. zero tells whether a 4xx answer's
 // strict body matches a zero-charge rule that applies to the attempt.
 func JudgeSubmit(resp Response, err error, x Exchange, zero func(status int, members map[string]json.RawMessage) bool) (outcome, *accepted) {
-	if err != nil {
+	if err != nil && resp.Status == 0 {
 		return uncertain(rbrecord.ProviderNoAnswer, nil), nil
 	}
 	status := int64(resp.Status)
 	switch {
 	case 300 <= status && status < 400:
 		return uncertain(rbrecord.RedirectRefused, &status), nil
+	case (status == 200 || (400 <= status && status < 500)) && errors.Is(err, ErrWallClock):
+		return uncertain(rbrecord.ProviderTimeout, &status), nil
 	case 400 <= status && status < 500:
-		members, _, ok := strictJSON(resp.Body)
+		members, _, ok := resp.jsonBody(err)
 		switch {
 		case !ok:
 			return uncertain(rbrecord.ProviderMalformed, &status), nil
@@ -146,7 +149,7 @@ func JudgeSubmit(resp Response, err error, x Exchange, zero func(status int, mem
 	case status != 200:
 		return uncertain(rbrecord.ProviderNoAnswer, &status), nil
 	}
-	members, object, ok := strictJSON(resp.Body)
+	members, object, ok := resp.jsonBody(err)
 	if !ok || !object {
 		return uncertain(rbrecord.ProviderMalformed, &status), nil
 	}
@@ -186,9 +189,12 @@ type polled struct {
 // JudgePoll judges a poll answer for the stored job.
 func JudgePoll(resp Response, err error, job string, x Exchange) (outcome, *polled) {
 	switch {
+	case resp.Status == 200 && errors.Is(err, ErrWallClock):
+		status := int64(resp.Status)
+		return uncertain(rbrecord.ProviderTimeout, &status), nil
 	case errors.Is(err, ErrWallClock):
 		return uncertain(rbrecord.ProviderTimeout, nil), nil
-	case err != nil:
+	case err != nil && resp.Status == 0:
 		return uncertain(rbrecord.PollFailed, nil), nil
 	}
 	status := int64(resp.Status)
@@ -198,7 +204,7 @@ func JudgePoll(resp Response, err error, job string, x Exchange) (outcome, *poll
 	case status != 200:
 		return uncertain(rbrecord.PollFailed, &status), nil
 	}
-	members, object, ok := strictJSON(resp.Body)
+	members, object, ok := resp.jsonBody(err)
 	if !ok || !object {
 		return uncertain(rbrecord.ProviderMalformed, &status), nil
 	}
@@ -259,6 +265,9 @@ func ResultHostAllowed(address string, lists ...[]string) bool {
 // JudgeFetch judges the fetch of one slot whose allowed media types are
 // types. It answers the code of a finding, or the output to store.
 func JudgeFetch(resp Response, err error, types []string, maxBytes int64) (rbrecord.Code, *StoredOutput) {
+	if resp.Status == 200 && errors.Is(err, ErrWallClock) {
+		return rbrecord.ProviderTimeout, nil
+	}
 	if err != nil {
 		return rbrecord.FetchFailed, nil
 	}
@@ -311,11 +320,19 @@ func Delivery(published, slots int) string {
 	return "partial"
 }
 
+// jsonBody admits only complete provider evidence.
+func (resp Response) jsonBody(readErr error) (map[string]json.RawMessage, bool, bool) {
+	if readErr != nil {
+		return nil, false, false
+	}
+	return strictJSON(resp.Body)
+}
+
 // strictJSON reads a provider body as strict JSON: one UTF-8 JSON value,
 // with no NaN or Infinity (which encoding/json refuses) and no member name
 // repeated within an object. It answers the members of an object.
 func strictJSON(body []byte) (members map[string]json.RawMessage, object, ok bool) {
-	if !utf8.Valid(body) || !json.Valid(body) || walkUnique(json.NewDecoder(bytes.NewReader(body))) != nil {
+	if len(body) > maxAnswerBytes || !utf8.Valid(body) || !json.Valid(body) || walkUnique(json.NewDecoder(bytes.NewReader(body))) != nil {
 		return nil, false, false
 	}
 	if trimmed := bytes.TrimLeft(body, " \t\r\n"); len(trimmed) == 0 || trimmed[0] != '{' {
