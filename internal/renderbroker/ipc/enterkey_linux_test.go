@@ -93,6 +93,27 @@ func TestSplitterRejectsNonStringKey(t *testing.T) {
 	}
 }
 
+func TestSplitterRejectsNestedKey(t *testing.T) {
+	for _, frame := range []string{
+		`{"label":{"key":null}}`,
+		`{"label":[{"child":{"key":"fixture"}}]}`,
+		`{"key":"fixture","label":{"key":"another"}}`,
+		`{"label":{"k\u0065y":"fixture"}}`,
+		`[{"\u006bey":"fixture"}]`,
+	} {
+		body := []byte(frame)
+		meta, key, err := splitKey(body)
+		if !errors.Is(err, ErrMalformed) || meta != nil || key != nil || !bytes.Equal(body, make([]byte, len(body))) {
+			t.Error("splitter retained a nested credential or forwarded it to the decoder")
+		}
+	}
+	// A string value can still name the label "key".
+	body := keyRequest(t, map[string]any{"key": "fixture", "label": "key"})
+	if req, err := DecodeRequest(body, Operator); err != nil || req.Label != "key" {
+		t.Errorf("valid key label: %v", err)
+	}
+}
+
 func TestKeyWireCanonicalBytes(t *testing.T) {
 	key := make(Secret, 0, 256)
 	for c := range 128 {

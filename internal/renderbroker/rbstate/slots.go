@@ -124,7 +124,7 @@ func (b *Broker) roomFor(config Config, now string, e *Entry, reserved int64, ow
 	return nil, rbrecord.ReceiptLimit, nil
 }
 
-// receiptCodeAllowed checks the §10 answer for a newly issued code. The
+// receiptCodeAllowed checks the §10 outcome for new and stored receipts. The
 // §4.7 checks in NewReceipt enforce the corresponding reservation: uncertain
 // keeps the derived units and settled, refused and unsupported hold none.
 func receiptCodeAllowed(r rbrecord.Receipt) bool {

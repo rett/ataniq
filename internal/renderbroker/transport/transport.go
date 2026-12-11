@@ -247,12 +247,12 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 			// An incomplete JSON document cannot supply provider evidence.
 			data = nil
 		}
-	} else if r.Op == "poll" && !time.Now().Before(deadline) {
+	} else if r.Op == "poll" && time.Now().After(deadline) {
 		return rbstate.Response{}, rbstate.ErrWallClock
 	}
 	media := ""
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
-		if mt, _, err := mime.ParseMediaType(ct); err == nil {
+	if fields := resp.Header.Values("Content-Type"); len(fields) == 1 {
+		if mt, _, err := mime.ParseMediaType(fields[0]); err == nil && strings.Contains(mt, "/") {
 			media = mt
 		}
 	}

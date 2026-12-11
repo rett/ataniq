@@ -200,6 +200,15 @@ Neither first case is ever repaired in silence: the owner decides what follows.
 Do not restore either folder from a backup unless the owner means to take the
 last case.
 
+A stored receipt with a code forbidden for its kind and status takes the
+broker down, even if an earlier build signed it. A live history read answers
+`BROKER_DOWN`. On restart the diagnostic identifies the envelope and receipt
+sequence. The owner preserves both domains and checks the provider's billing
+and the witnessed head. If a valid copy of the store matches the current
+witness, restore that store and restart. If the witness itself commits the
+forbidden receipt, keep the broker offline pending owner-led recovery of the
+ledger and its spent budgets. Editing the signed receipt invalidates its chain.
+
 ## The transport
 
 The broker sends a provider request only through its own client, and the client
@@ -233,7 +242,8 @@ keeps these rules:
   core refuses it. The client keeps no cookie jar, ignores the proxy
   environment, retries nothing and reuses no connection.
 - Only a 200 response or a 4xx submit requires a body. Every other status
-  decides the outcome as soon as the headers arrive. A redirect stops the
+  decides the outcome as soon as the headers arrive, including headers received
+  exactly at the deadline on submit, poll or fetch. A redirect stops the
   envelope even when its Location is invalid. The poll deadline covers
   credential lookup and the exchange through the deciding status or, for
   a 200, EOF or the response-size cap. A required submit or poll read that
@@ -246,7 +256,10 @@ keeps these rules:
   or a JSON body over 1 MiB yields
   `PROVIDER_MALFORMED`, keeps
   the reservation and stops the envelope. A fetch checks the slot's media
-  type first. A disallowed type yields `OUTPUT_TYPE_MISMATCH` even when the
+  type first. It requires one Content-Type field containing a single valid
+  media type allowed for the slot. Missing, repeated, list-valued or malformed
+  fields yield `OUTPUT_TYPE_MISMATCH` and prevent publication of that slot.
+  A disallowed type yields `OUTPUT_TYPE_MISMATCH` even when the
   body read fails. With an allowed type, observing the first byte past the
   limit yields `OUTPUT_TOO_LARGE`, including when that read also fails.
   An interrupted in-limit output yields `FETCH_FAILED` and publishes nothing.
@@ -273,10 +286,11 @@ directory. The server answers `KEY_LABEL` or `KEY_INVALID` for a bad label or ke
 could not keep it and `KEY_NO_STORE` when the broker has none. The key never
 reaches a reply, an error or a log line: the request is read into a value that
 prints as `[withheld]`. The client encodes the key directly into its request
-bytes. The server refuses a key field of any type other than a JSON string
-and clears the malformed frame before general parsing. For a valid string it
-clears the received frame before calling the store and clears the decoded
-key when the request ends.
+bytes. The server accepts the `key` member only as a top-level JSON string.
+A non-string value or a nested `key` member, including one inside an array
+element, causes the splitter to clear and refuse the whole frame before general
+parsing. For a valid string the server clears the received frame before calling
+the store and clears the decoded key when the request ends.
 If a frame read fails, the reader clears any partial body before returning the error.
 
 **A key takes effect after a restart.** The broker chooses its transport at its
