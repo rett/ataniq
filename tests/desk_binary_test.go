@@ -14,18 +14,19 @@ import (
 // from leads, so its closure is kept small and untagged on purpose.
 
 const deskCommand = "ataniq/cmd/ataniq-desk"
+const deskInternal = "ataniq/internal/"
 
 // deskAllowedOwn are the packages of this repository the desk binary's closure
 // may hold besides the command itself. A later task that gives the desk a
 // client of the daemon adds its package here, deliberately.
 var deskAllowedOwn = []string{
-	"ataniq/internal/peercred",
-	"ataniq/internal/clientapi",
-	"ataniq/internal/leadholder/wire",
-	"ataniq/internal/terminalconsole/leadctl/desk",
-	"ataniq/internal/viewwire",
-	"ataniq/internal/sandboxfilter",
-	"ataniq/internal/terminalconsole/deskgrid",
+	deskInternal + "peercred",
+	deskInternal + "clientapi",
+	deskInternal + "leadholder/wire",
+	deskInternal + "terminalconsole/leadctl/desk",
+	deskInternal + "viewwire",
+	deskInternal + "sandboxfilter",
+	deskInternal + "terminalconsole/deskgrid",
 }
 
 // deskForbidden are the packages and folders the closure never holds, named so
