@@ -286,10 +286,11 @@ directory. The server answers `KEY_LABEL` or `KEY_INVALID` for a bad label or ke
 could not keep it and `KEY_NO_STORE` when the broker has none. The key never
 reaches a reply, an error or a log line: the request is read into a value that
 prints as `[withheld]`. The client encodes the key directly into its request
-bytes. The server refuses a key field of any type other than a JSON string
-and clears the malformed frame before general parsing. For a valid string it
-clears the received frame before calling the store and clears the decoded
-key when the request ends.
+bytes. The server accepts the `key` member only as a top-level JSON string.
+A non-string value or a nested `key` member, including one inside an array
+element, causes the splitter to clear and refuse the whole frame before general
+parsing. For a valid string the server clears the received frame before calling
+the store and clears the decoded key when the request ends.
 If a frame read fails, the reader clears any partial body before returning the error.
 
 **A key takes effect after a restart.** The broker chooses its transport at its

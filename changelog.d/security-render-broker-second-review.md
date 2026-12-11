@@ -76,3 +76,4 @@
   A forbidden stored receipt outcome halts the broker before recovery or history can sign or serve it.
   A status-only poll response at the deadline keeps its HTTP status. A redirect stops the envelope.
   Fetches refuse repeated, list-valued or malformed Content-Type fields with OUTPUT_TYPE_MISMATCH and withhold the slot.
+  The IPC splitter refuses nested key members and clears the whole frame before decoding request metadata.

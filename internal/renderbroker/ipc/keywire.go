@@ -65,9 +65,9 @@ func encodeKeyRequest(r Request) ([]byte, error) {
 	return append(body, label[1:]...), nil
 }
 
-// splitKey removes the top-level key string before either strict parsing or
-// canonicalisation can copy it. The ordinary decoder checks the remaining
-// frame, including its socket and its closed schema.
+// splitKey rejects nested key members and removes the top-level key string
+// before strict parsing or canonicalisation can copy it. The ordinary
+// decoder checks the remaining frame, including its socket and closed schema.
 func splitKey(body []byte) (metadata []byte, secret Secret, err error) {
 	if !bytes.Contains(body, []byte(`"key"`)) && bytes.IndexByte(body, '\\') < 0 {
 		return body, nil, nil
@@ -91,15 +91,21 @@ func splitKey(body []byte) (metadata []byte, secret Secret, err error) {
 			return nil, nil, ErrMalformed // whitespace outside a string is never canonical
 		case '"':
 			next := stringEnd(body, i)
+			if next == len(body) || body[next] != ':' {
+				i = next
+				continue
+			}
+			name := body[i:next]
 			// A member spelled with an escape cannot name a canonical key.
-			if depth == 1 && bytes.HasPrefix(body[next:], []byte(":")) && bytes.IndexByte(body[i:next], '\\') >= 0 {
-				var name string
-				if json.Unmarshal(body[i:next], &name) == nil && name == "key" {
+			// Even with all three letters escaped its token is at most 20 bytes.
+			if len(name) <= 20 && bytes.IndexByte(name, '\\') >= 0 {
+				var decoded string
+				if json.Unmarshal(name, &decoded) == nil && decoded == "key" {
 					return nil, nil, ErrMalformed
 				}
 			}
-			if depth == 1 && bytes.Equal(body[i:next], []byte(`"key"`)) && bytes.HasPrefix(body[next:], []byte(":")) {
-				if start >= 0 || body[next+1] != '"' {
+			if bytes.Equal(name, []byte(`"key"`)) {
+				if depth != 1 || start >= 0 || body[next+1] != '"' {
 					return nil, nil, ErrMalformed
 				}
 				start = next + 2
