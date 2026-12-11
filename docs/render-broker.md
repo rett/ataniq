@@ -258,7 +258,10 @@ keeps these rules:
   `PROVIDER_MALFORMED`, keeps
   the reservation and stops the envelope. A fetch checks the slot's media
   type first. It requires one Content-Type field containing a single valid
-  media type allowed for the slot. Missing, repeated, list-valued or malformed
+  HTTP media type allowed for the slot. Type and subtype are tokens. Each
+  parameter has a token name, an equals sign and a token or quoted value.
+  Spaces and tabs may surround the field value or a semicolon. Whitespace
+  around the equals sign is invalid. Missing, repeated, list-valued or malformed
   fields yield `OUTPUT_TYPE_MISMATCH` and prevent publication of that slot.
   A disallowed type yields `OUTPUT_TYPE_MISMATCH` even when the
   body read fails. With an allowed type, observing the first byte past the

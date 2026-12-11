@@ -34,7 +34,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -242,12 +241,8 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 	if late {
 		return rbstate.Response{}, rbstate.ErrWallClock
 	}
-	result := rbstate.Response{Status: resp.StatusCode, MediaTypeChecked: true}
-	if fields := resp.Header.Values("Content-Type"); len(fields) == 1 {
-		if mt, _, err := mime.ParseMediaType(fields[0]); err == nil && strings.Contains(mt, "/") {
-			result.MediaType = mt
-		}
-	}
+	result := rbstate.Response{Status: resp.StatusCode, MediaTypeChecked: true,
+		MediaType: responseMediaType(resp.Header.Values("Content-Type"))}
 	if resp.StatusCode != 200 && !(r.Op == "submit" && resp.StatusCode >= 400 && resp.StatusCode < 500) {
 		return result, nil
 	}

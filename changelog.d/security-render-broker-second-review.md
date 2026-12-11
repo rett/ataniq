@@ -79,3 +79,4 @@
   The IPC splitter refuses nested key members and clears the whole frame before decoding request metadata.
   The broker checks that each receipt declares the envelope state its outcome permits.
   The first excess body byte decides a size violation only if it arrives before the deadline.
+  Fetches enforce HTTP media-type grammar, including parameter quoting and whitespace, before publishing a slot.

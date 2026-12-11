@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/x509"
@@ -842,6 +843,21 @@ func TestFetchContentType(t *testing.T) {
 		{"absent", nil, false},
 		{"single", []string{"image/png"}, true},
 		{"quoted comma", []string{`IMAGE/PNG; note="one,two"`}, true},
+		{"OWS", []string{" \tIMAGE/PNG\t; name=value; next=\"two words\"\t"}, true},
+		{"before equals", []string{"image/png; name =value"}, false},
+		{"after equals", []string{"image/png; name=\tvalue"}, false},
+		{"unicode whitespace", []string{"image/png\u00a0"}, false},
+		{"type whitespace", []string{"image /png"}, false},
+		{"empty subtype", []string{"image/"}, false},
+		{"extra slash", []string{"image/png/more"}, false},
+		{"empty parameter sections", []string{"image/png;\t; note=\"\";"}, true},
+		{"token punctuation", []string{"image/png; !#$%&'*+-.^_`|~=ok"}, true},
+		{"quoted pair", []string{`image/png; note="semicolon; escaped \" and \\"`}, true},
+		{"quoted obs-text", []string{"image/png; note=\"\xff\""}, true},
+		{"quoted control", []string{"image/png; note=\"x\ry\""}, false},
+		{"escaped DEL", []string{"image/png; note=\"\\\x7f\""}, false},
+		{"unterminated", []string{`image/png; note="unfinished\`}, false},
+		{"missing value", []string{"image/png; name="}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := io.NopCloser(strings.NewReader("output"))
@@ -863,6 +879,22 @@ func TestFetchContentType(t *testing.T) {
 				t.Errorf("ambiguous or invalid media type: %s, output=%v", code, out)
 			}
 		})
+	}
+}
+
+func TestFetchContentTypeFieldLines(t *testing.T) {
+	for _, first := range []string{"", "image/png"} {
+		req := fetchOf("https://" + dlHost + "/out")
+		tr := transportWithBody(t, 200, nil)
+		tr.httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			wire := "HTTP/1.1 200 OK\r\nContent-Type: " + first + "\r\ncOnTeNt-TyPe: image/png\r\nContent-Length: 1\r\n\r\nx"
+			return http.ReadResponse(bufio.NewReader(strings.NewReader(wire)), r)
+		})
+		resp, err := tr.Send(req)
+		code, out := rbstate.JudgeFetch(resp, err, []string{"image/png"}, req.MaxBytes)
+		if err != nil || code != rbrecord.OutputTypeMismatch || out != nil {
+			t.Errorf("repeated Content-Type: code=%s output=%v err=%v", code, out, err)
+		}
 	}
 }
 
