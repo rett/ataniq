@@ -27,6 +27,21 @@ type step struct {
 	then func()
 }
 
+func TestLateFetchSettlesReadyUsage(t *testing.T) {
+	for _, media := range []string{"", "image/png"} {
+		e := newAdmitEnv(t, nil)
+		net := e.m.transport
+		net.script(submitted("job-1"), ready("job-1", resultURL),
+			step{resp: Response{Status: 200, MediaType: media}, err: ErrWallClock})
+		answer := e.send(t, "att-1", "intent-1", nil, false)
+		sends(t, net, "submit", "poll", "fetch")
+		r := e.provided(t, answer, 1, rbrecord.FetchFailed, "settled", "open")
+		if r.Units.Reserved != 0 || r.Units.Settled == 0 || len(r.Outputs) != 0 || *r.Delivery != "none" {
+			t.Fatalf("late fetch: units %+v, delivery %v, %d outputs", r.Units, r.Delivery, len(r.Outputs))
+		}
+	}
+}
+
 func TestSendBudgetAtAdmissionFence(t *testing.T) {
 	const wall = "2026-12-09T10:00:00Z"
 	for _, kind := range []string{"submit", "poll", "fetch"} {

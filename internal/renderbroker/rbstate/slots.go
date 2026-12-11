@@ -124,6 +124,51 @@ func (b *Broker) roomFor(config Config, now string, e *Entry, reserved int64, ow
 	return nil, rbrecord.ReceiptLimit, nil
 }
 
+// receiptCodeAllowed checks the §10 answer for a newly issued code. The
+// §4.7 checks in NewReceipt enforce the corresponding reservation: uncertain
+// keeps the derived units and settled, refused and unsupported hold none.
+func receiptCodeAllowed(r rbrecord.Receipt) bool {
+	attempt := r.Kind == "attempt" && r.Status != nil
+	status := ""
+	if attempt {
+		status = *r.Status
+	}
+	if r.Code == nil {
+		return status == "settled"
+	}
+	code := *r.Code
+	if contradictions[code] {
+		return status == "refused"
+	}
+	switch code {
+	case rbrecord.RegistrationConflict, rbrecord.EnvelopeDigestMismatch, rbrecord.AttemptConflict,
+		rbrecord.ReceiptFork, rbrecord.LedgerBindingMismatch, rbrecord.QargiStop, rbrecord.ReceiptCapReached:
+		return r.Kind == "stop"
+	case rbrecord.EnvelopeStopped, rbrecord.StaleRequest, rbrecord.EnvelopeExpired, rbrecord.IntentOpen,
+		rbrecord.IntentClosed, rbrecord.CapCalls, rbrecord.CapAggregate, rbrecord.OutputBudget,
+		rbrecord.ProviderNoCredit, rbrecord.ProviderRejected:
+		return status == "refused"
+	case rbrecord.CredentialPolicy, rbrecord.PackNotInstalled, rbrecord.QualificationMissing:
+		return status == "unsupported" // includes the §6 A8 pack recheck
+	case rbrecord.ProviderNoAnswer, rbrecord.ProviderRejectedBillingUnknown, rbrecord.ProviderTimeout,
+		rbrecord.PollFailed, rbrecord.ProviderFailedBillingUnknown, rbrecord.RestartOutcomeUnknown,
+		rbrecord.RestartAfterAccept, rbrecord.PollURLMismatch, rbrecord.JobMismatch,
+		rbrecord.ProviderMalformed, rbrecord.UsageUnreadable:
+		return status == "uncertain"
+	case rbrecord.RedirectRefused:
+		return status == "uncertain" || status == "settled"
+	case rbrecord.DownloadHostNotAllowed, rbrecord.OutputCountMismatch, rbrecord.OutputTypeMismatch,
+		rbrecord.OutputTooLarge, rbrecord.UsageDisagreement, rbrecord.FetchFailed,
+		rbrecord.ResultExpired, rbrecord.FetchInterrupted:
+		return status == "settled"
+	case rbrecord.OwnerReconciled, rbrecord.OwnerReopened:
+		return r.Kind == "reconcile"
+	case rbrecord.OwnerReleased:
+		return r.Kind == "release"
+	}
+	return false
+}
+
 // appendReceipt signs r as the next receipt of the private entry e at now
 // and appends it. It fills in the members the ledger decides: the envelope
 // binding, the sequence and its link, the meter after the receipt, the
@@ -131,6 +176,9 @@ func (b *Broker) roomFor(config Config, now string, e *Entry, reserved int64, ow
 // unresolved stop by that party from this sequence on, so the receipt
 // already says stopped. The terminal stop marks the ledger terminal.
 func (b *Broker) appendReceipt(config Config, now string, e *Entry, r rbrecord.Receipt, stopBy string) (json.RawMessage, error) {
+	if !receiptCodeAllowed(r) {
+		return nil, fmt.Errorf("rbstate: append: receipt outcome violates section 10")
+	}
 	if e.Digest == nil {
 		return nil, fmt.Errorf("rbstate: append: the entry has no digest")
 	}

@@ -94,6 +94,9 @@ type Response struct {
 	Status    int
 	Body      []byte
 	MediaType string
+	// MediaTypeChecked distinguishes a missing or invalid Content-Type from
+	// a transport error that reported only the status.
+	MediaTypeChecked bool
 }
 
 // Errors a Transport answers instead of a response.
@@ -270,12 +273,10 @@ func JudgeFetch(resp Response, err error, types []string, maxBytes int64) (rbrec
 		return rbrecord.RedirectRefused, nil
 	case resp.Status != 200:
 		return rbrecord.FetchFailed, nil
-	case !slices.Contains(types, resp.MediaType):
+	case (err == nil || resp.MediaTypeChecked || resp.MediaType != "") && !slices.Contains(types, resp.MediaType):
 		return rbrecord.OutputTypeMismatch, nil
 	case int64(len(resp.Body)) > maxBytes:
 		return rbrecord.OutputTooLarge, nil
-	case errors.Is(err, ErrWallClock):
-		return rbrecord.ProviderTimeout, nil
 	case err != nil:
 		return rbrecord.FetchFailed, nil
 	}

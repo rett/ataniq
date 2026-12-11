@@ -256,7 +256,7 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 			media = mt
 		}
 	}
-	return rbstate.Response{Status: resp.StatusCode, Body: data, MediaType: media}, err
+	return rbstate.Response{Status: resp.StatusCode, Body: data, MediaType: media, MediaTypeChecked: true}, err
 }
 
 // The deciding read is EOF, an error or the overflow byte. Local cleanup

@@ -635,8 +635,12 @@ func TestRequiredBodyDeadline(t *testing.T) {
 					case "fetch":
 						code, _ = rbstate.JudgeFetch(resp, err, []string{"image/png"}, req.MaxBytes)
 					}
-					if code != rbrecord.ProviderTimeout {
-						t.Errorf("outcome %s", code)
+					want := rbrecord.ProviderTimeout
+					if req.Op == "fetch" {
+						want = rbrecord.FetchFailed
+					}
+					if code != want {
+						t.Errorf("outcome %s, want %s", code, want)
 					}
 				})
 			})

@@ -234,9 +234,11 @@ keeps these rules:
   decides the outcome as soon as the headers arrive. A redirect stops the
   envelope even when its Location is invalid. The poll deadline covers
   credential lookup and the exchange through the deciding status or, for
-  a 200, EOF or the response-size cap. For every exchange, a required
-  read that reaches the deadline yields `PROVIDER_TIMEOUT`. A late fetch
-  supplies no output bytes. Closing the body preserves the outcome.
+  a 200, EOF or the response-size cap. A required submit or poll read that
+  reaches the deadline yields `PROVIDER_TIMEOUT` with the reservation kept.
+  After valid ready usage, a late fetch settles with `FETCH_FAILED` and
+  publishes no output for that slot. An observed type or size violation
+  still stops the envelope. Closing the body preserves the outcome.
 - An incomplete submit or poll JSON body retains its HTTP status. A read
   failure before the deadline or a JSON body over 1 MiB yields
   `PROVIDER_MALFORMED`, keeps
