@@ -89,7 +89,7 @@ import (
 )
 
 const usage = `usage: ataniq-render serve
-       ataniq-render key enter LABEL       (the key is read from standard input)
+       ataniq-render key enter LABEL       (read one key from a pipe or a regular file)
        ataniq-render key list
        ataniq-render operator FILE
        ataniq-render register FILE
@@ -233,7 +233,12 @@ type options struct {
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	ctx := context.Background()
+	// A blocked pipe read uses the normal signal action for key entry.
+	if len(os.Args) >= 3 && os.Args[1] == "key" && os.Args[2] == "enter" {
+		os.Exit(entry(ctx, "/", os.Args[1:], os.Stderr))
+	}
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	code := entry(ctx, "/", os.Args[1:], os.Stderr)
 	stop()
 	os.Exit(code)

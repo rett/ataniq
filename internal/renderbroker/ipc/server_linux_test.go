@@ -866,3 +866,79 @@ func TestNewRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type replyDomains struct {
+	brokenDomains
+	store, witness []byte
+}
+
+func (d replyDomains) LoadStore() ([]byte, error)   { return d.store, nil }
+func (d replyDomains) LoadWitness() ([]byte, error) { return d.witness, nil }
+
+type haltBeforeReply struct {
+	net.Conn
+	writes int
+	halt   func()
+}
+
+func (c *haltBeforeReply) SetWriteDeadline(deadline time.Time) error {
+	c.writes++
+	if c.writes == 2 {
+		c.halt()
+	}
+	return c.Conn.SetWriteDeadline(deadline)
+}
+
+func TestHaltFencesReplyAndKeyStore(t *testing.T) {
+	store, witness, err := rbstate.NewDomains(rbstate.Config{InstalledPacks: map[string]string{}, KeyEntries: map[string]rbstate.KeyEntry{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d replyDomains
+	if d.store, err = store.Encode(); err != nil {
+		t.Fatal(err)
+	}
+	if d.witness, err = witness.Encode(); err != nil {
+		t.Fatal(err)
+	}
+	key := keyRequest(t, map[string]any{"label": "sample", "key": "sample-value"})
+	for _, tc := range []struct {
+		name    string
+		body    []byte
+		wasDown bool
+		writes  int
+	}{
+		{"malformed", []byte("!"), false, 0},
+		{"operation", encode(t, Request{Kind: KindRegister, Record: []byte("{}")}, Operator), false, 0},
+		{"key answer", key, false, 1},
+		{"key under halt", key, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := rbstate.New(rbstate.Deps{Store: d, Witness: d})
+			if b.Down() {
+				t.Fatal("test broker did not start")
+			}
+			if tc.wasDown {
+				b.Crash()
+			}
+			keys := &keyStore{}
+			cfg := operatorConfig(keys, &logLines{})
+			cfg.Broker = b
+			cfg.Greet = func(c net.Conn, p []byte) error { _, err := c.Write(p); return err }
+			srv, err := New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, server := net.Pipe()
+			defer client.Close()
+			client.SetDeadline(time.Now().Add(5 * time.Second))
+			go srv.ServeConn(t.Context(), &haltBeforeReply{Conn: server, halt: b.Crash}, Operator)
+			hello(t, client, Operator)
+			send(t, client, tc.body)
+			reply := readReply(t, client)
+			if reply.Answer.Code == nil || *reply.Answer.Code != rbrecord.BrokerDown || keys.count() != tc.writes {
+				t.Fatalf("reply %v, key writes %d, want BROKER_DOWN and %d writes", reply, keys.count(), tc.writes)
+			}
+		})
+	}
+}

@@ -230,6 +230,9 @@ keeps these rules:
 - **No redirects, no retries, no reuse.** A 3xx comes back as it is and the
   core refuses it. The client keeps no cookie jar, ignores the proxy
   environment, retries nothing and reuses no connection.
+- The poll deadline covers credential lookup and the HTTP exchange through
+  EOF or the response-size cap. Closing the body afterwards preserves the
+  HTTP outcome, including a redirect.
 - **The key on submit and poll only.** The provider key goes in the header of a
   submit or a poll and never on a fetch of a result.
 
@@ -242,6 +245,7 @@ ASCII bytes). Root sends one with `ataniq-render key enter LABEL`
 ([below](#operator-commands)). The install kit never writes or asks for a key.
 
 The server answers the request itself and never hands it to the broker core.
+A halted broker answers `BROKER_DOWN` before writing the credential store.
 It answers `ok` once the credential store has kept the key (a file named by the
 label, mode 0600, in the `credentials` folder of the broker's state folder),
 `KEY_LABEL` or `KEY_INVALID` for a bad label or key, `KEY_STORE` when the store
@@ -277,7 +281,7 @@ connect.
 
 | Command | Socket | What it does |
 | --- | --- | --- |
-| `ataniq-render key enter LABEL` | Operator | Reads the provider key from standard input and sends it under `LABEL`. On a terminal it turns the echo off while it reads, and reads nothing unless the terminal's settings, read back, show the echo off. Afterwards it turns back on only the echo settings it turned off, keeping any other change made to the terminal meanwhile. It never takes the key from an argument. |
+| `ataniq-render key enter LABEL` | Operator | Reads the provider key from standard input and sends it under `LABEL`. Standard input must be a pipe or regular file. A terminal is refused before reading. The key never goes in an argument. |
 | `ataniq-render key list` | None | Prints the labels of the keys on file, one per line, from the `credentials` folder of the state folder. It never opens a key file and never creates the folder. |
 | `ataniq-render operator FILE` | Operator | Sends an operator change. |
 | `ataniq-render register FILE` | Operator | Sends a signed `render-envelope/1` and prints the answer's kind, the envelope state and the registration (the file's envelope id and the ledger head). |
@@ -285,6 +289,11 @@ connect.
 | `ataniq-render release FILE` | Operator | Sends a signed `render-release/1`. |
 | `ataniq-render lookup FILE` | Operator | Sends a signed `render-job-lookup/1` and prints the attempt, the plain provider job id (or `none recorded`), the vendor, the key label, the owner-declared terms without their URL and the audit sequence. |
 | `ataniq-render receipts PROJECT ROLE REQUEST...` | Gate | Reads an envelope's receipts, one page per request file, and prints one line per receipt, the envelope state and a count. |
+
+Registration verifies the owner signature before waiting for either the
+envelope or its predecessor. It uses the configured pin for a new envelope
+and the accepting pin for an existing one. After taking both locks in ID
+order, it rechecks the slot and witness before acting.
 
 **Record files.** A command sends the file's bytes unchanged: the broker alone
 judges the record, white space included. The file must be a regular file, not
@@ -342,28 +351,15 @@ followed by `not done:`. A wrong use prints the usage and exits 2. Local
 failures, such as an unreadable file or a socket that does not admit the
 account, go to standard error with exit 1.
 
-**Entering a key.** Type the key at the prompt, or pipe it:
-`ataniq-render key enter LABEL < FILE`. The command reads one line, at most
-4096 characters, and drops the newline. It checks the key's form before it
-sends anything, and clears its copy once sent. The key never reaches an
-argument, an output, an error or a log line. A label that is not an identifier
-is refused without being printed, since it may be a key typed in the wrong
-place. Standard input is read without blocking while the key is entered, so an
-interruption (Ctrl-C) ends the entry within a twentieth of a second even when
-another program reads the same input. Regular files are read at the shared
-file position, which advances with each byte read. For streams, the command opens
-a private non-blocking description through `/proc/self/fd` and leaves the caller's
-file flags intact. A descriptor that cannot be reopened this way, including
-a socket, is refused before reading. Key entry also refuses a PTY master, whose
-reopen would allocate another terminal. Restart the broker after the first key enters.
-
-Key entry locks the terminal through echo restoration. It refuses a terminal
-already locked by another reader or with character echo already off.
-Before prompting or reading, key entry verifies that character echo and
-newline echo are both off. When restoring echo, it retries an interrupted settings query. If
-the terminal settings remain unreadable, it uses the settings saved at entry.
-It retries an interrupted restore write. If restoration fails, the command reports
-the error and discards the key before sending.
+**Entering a key.** Run `systemd-ask-password 'Key:' | ataniq-render key enter LABEL`
+or `ataniq-render key enter LABEL < FILE`. The command refuses terminal input
+before prompting or reading. Supply exactly one line of 1 to 4096 visible
+ASCII characters followed by EOF. The final newline (LF or CRLF) is optional.
+For a pipe, close the writing end after supplying the key. Two entries sharing
+one pipe are unsupported. A regular file is read in one bounded read at its
+current position. The command checks the key before sending it and clears its
+copy afterwards. The key never reaches an argument, output, error or log line.
+Restart the broker after the first key enters.
 
 **Receipts.** `render-receipts/1` is a gate request: the gate's key signs
 it, and only a gate peer reaches the gate socket, so `receipts` runs as a gate
@@ -410,6 +406,9 @@ evidence, as an uncertain outcome (`RESTART_OUTCOME_UNKNOWN` or
 keeps its own answer and the broker keeps serving. A halt stops writes as well
 as requests. A request waiting for an envelope or the write lock also answers
 `BROKER_DOWN` after a halt, without issuing a handle or returning receipts.
+The socket rechecks the halt before writing the first byte of every reply,
+including refusals and output. A reply still waiting to start becomes
+`BROKER_DOWN`.
 An operation whose request was out when another operation halted
 the broker writes nothing of the answer (no receipt, no counter change) and
 answers `BROKER_DOWN`, and the next start books that attempt
@@ -439,7 +438,8 @@ reading leaves time already spent charged to the operation. A reading behind the
 sends nothing: before the operation's first request it answers
 `CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
 above. A completion refused before it sends or settles keeps its handle.
-Retry that handle after the clock recovers. A launch refused this way stays admitted to this process, the
+The handle retains the latest clock readings and the remaining budget from
+that refused completion. Retry it after the clock recovers. A launch refused this way stays admitted to this process, the
 immediate as well as the deferred: once the clock is past the floor, an
 execute request on that attempt sends it, or refuses it at send. The submit also judges the envelope's validity window at its own
 reading, after the send-time recheck's slower steps (the key check, the pack

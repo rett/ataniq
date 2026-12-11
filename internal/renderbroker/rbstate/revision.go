@@ -74,12 +74,25 @@ func (b *Broker) Complete(handle string) (result Answer) {
 	}
 	defer b.Serialize(d.Envelope)()
 	// A concurrent completion may have closed the handle while we waited.
-	if _, code := b.Handle(handle); code != "" {
+	d, code = b.Handle(handle)
+	if code != "" {
 		return Refuse(code)
 	}
 	b.domains.Lock()
 	defer b.domains.Unlock()
 	mono, now := b.deps.Monotonic(), b.now()
+	d.charge(now, mono)
+	// A refused completion keeps the clock it observed. Never reopen a
+	// handle that a crash or a completed operation already closed.
+	defer func() {
+		if result.Kind == "error" {
+			b.state.Lock()
+			defer b.state.Unlock()
+			if _, open := b.handles.open[handle]; open {
+				b.handles.open[handle] = d
+			}
+		}
+	}()
 	v, err := b.load()
 	if err != nil {
 		return failed(err)
@@ -109,6 +122,8 @@ func (b *Broker) Complete(handle string) (result Answer) {
 	}
 	if o.sent || result.Kind != "error" {
 		b.Close(handle)
+	} else {
+		d.clockReadings = o.clockReadings
 	}
 	return result
 }
@@ -126,8 +141,7 @@ func (b *Broker) resumed(s *StoreDoc, d Deferred, e *Entry, a *Attempt, now stri
 	if err != nil {
 		return nil, rbrecord.StoreStale
 	}
-	start, err := ParseTime(now)
-	if err != nil {
+	if !d.charge(now, mono) {
 		return nil, rbrecord.StoreStale
 	}
 	if b.deps.Transport == nil {
@@ -137,18 +151,28 @@ func (b *Broker) resumed(s *StoreDoc, d Deferred, e *Entry, a *Attempt, now stri
 	if code != "" {
 		return nil, code
 	}
-	deadline := d.Deadline
-	if deadline.IsZero() {
-		deadline = start.Add(recoveryWallClock)
-	}
-	end := d.elapsedDeadline
-	if end.IsZero() {
-		end = mono.Add(deadline.Sub(start))
-	}
 	o := &operation{b: b, config: s.Config, id: d.Envelope, env: env, e: e, before: before, a: a, pack: pack,
-		deadline: deadline, latest: d.latest, elapsedDeadline: end, latestMono: d.latestMono, qualified: zeroChargeQualified(s, a)}
-	o.remaining(start, mono)
+		deadline: d.Deadline, clockReadings: d.clockReadings, qualified: zeroChargeQualified(s, a)}
 	return o, ""
+}
+
+// charge records both clocks even when a gate later refuses the completion.
+func (d *Deferred) charge(now string, mono time.Time) bool {
+	wall, err := ParseTime(now)
+	if err != nil {
+		if mono.After(d.latestMono) {
+			d.latestMono = mono
+		}
+		return false
+	}
+	if d.Deadline.IsZero() {
+		d.Deadline = wall.Add(recoveryWallClock)
+	}
+	if d.elapsedDeadline.IsZero() {
+		d.elapsedDeadline = mono.Add(d.Deadline.Sub(wall))
+	}
+	d.remaining(d.Deadline, wall, mono)
+	return true
 }
 
 // resume continues an operation paused inside T-ready at revision observed:

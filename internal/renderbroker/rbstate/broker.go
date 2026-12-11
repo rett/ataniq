@@ -128,7 +128,7 @@ type Broker struct {
 	// lock order is ops, then the envelope locks, then domains, then state;
 	// an operation that needs two envelope locks (a registration naming a
 	// predecessor) takes both in id order before domains (Register).
-	domains sync.Mutex
+	domains sync.RWMutex
 	// envelopes serializes the operations on one envelope.
 	envelopes serial
 
@@ -315,6 +315,18 @@ func (b *Broker) Down() bool {
 	b.state.Lock()
 	defer b.state.Unlock()
 	return b.down
+}
+
+// WhileServing runs a socket's first reply write or credential-store write
+// under the halt fence. The callback must not call back into the broker.
+func (b *Broker) WhileServing(write func()) bool {
+	b.state.Lock()
+	defer b.state.Unlock()
+	if b.down {
+		return false
+	}
+	write()
+	return true
 }
 
 // begin starts an operation: it holds off a startup until the operation

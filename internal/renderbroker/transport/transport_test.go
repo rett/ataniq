@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -526,6 +527,46 @@ func TestPollDeadlineIncludesLookupAndHTTP(t *testing.T) {
 				}
 				if (stage == "http") != (calls == 1) {
 					t.Fatalf("%s: made %d HTTP requests", stage, calls)
+				}
+			})
+		})
+	}
+}
+
+type slowClosingBody struct{ io.Reader }
+
+func (slowClosingBody) Close() error {
+	time.Sleep(2 * time.Second)
+	return nil
+}
+
+func TestPollDeadlineEndsAtResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		code   rbrecord.Code
+	}{
+		{"EOF", http.StatusServiceUnavailable, "", rbrecord.PollFailed},
+		{"cap", http.StatusServiceUnavailable, "longer than cap", rbrecord.PollFailed},
+		{"redirect", http.StatusFound, "", rbrecord.RedirectRefused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tr, err := New(Options{Allow: []string{apiHost}, Hosts: []string{apiHost}, Credentials: keys{"bfl": key}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				tr.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: tc.status, Body: slowClosingBody{strings.NewReader(tc.body)}}, nil
+				})
+				poll := pollOf("job-1")
+				poll.Timeout, poll.MaxBytes = time.Second, 3
+				start := time.Now()
+				resp, err := tr.Send(poll)
+				out, _ := rbstate.JudgePoll(resp, err, "job-1", rbstate.Exchange{})
+				if time.Since(start) != 2*time.Second || out.Code != tc.code || resp.Status != tc.status {
+					t.Fatalf("after close at %s: got %s (HTTP %d), want %s (HTTP %d)", time.Since(start), out.Code, resp.Status, tc.code, tc.status)
 				}
 			})
 		})

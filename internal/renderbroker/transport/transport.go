@@ -233,23 +233,43 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), r.Timeout)
 	defer cancel()
-	resp, err := t.send(ctx, r)
+	resp, err := t.request(ctx, r)
+	var data []byte
+	if err == nil {
+		defer resp.Body.Close()
+		limit := max(r.MaxBytes, 0) + 1
+		data, err = io.ReadAll(io.LimitReader(resp.Body, limit))
+		if err != nil {
+			err = fmt.Errorf("%w: %v", rbstate.ErrConnectionLost, err)
+		}
+	}
+	// The exchange ends at a request failure, EOF or the body cap.
+	// Closing the response body is local cleanup outside the poll budget.
 	deadline, _ := ctx.Deadline()
 	if r.Op == "poll" && !time.Now().Before(deadline) {
 		return rbstate.Response{}, rbstate.ErrWallClock
 	}
-	return resp, err
+	if err != nil {
+		return rbstate.Response{}, err
+	}
+	media := ""
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		if mt, _, err := mime.ParseMediaType(ct); err == nil {
+			media = mt
+		}
+	}
+	return rbstate.Response{Status: resp.StatusCode, Body: data, MediaType: media}, nil
 }
 
-func (t *Transport) send(ctx context.Context, r rbstate.Request) (rbstate.Response, error) {
+func (t *Transport) request(ctx context.Context, r rbstate.Request) (*http.Response, error) {
 	if err := t.check(r); err != nil {
-		return rbstate.Response{}, err
+		return nil, err
 	}
 	header := http.Header{}
 	if r.AuthHeader != nil {
 		key, err := t.requestKey(ctx, r.KeyLabel)
 		if err != nil {
-			return rbstate.Response{}, err
+			return nil, err
 		}
 		header.Set(*r.AuthHeader, key)
 	}
@@ -259,7 +279,7 @@ func (t *Transport) send(ctx context.Context, r rbstate.Request) (rbstate.Respon
 	if r.Op == "poll" {
 		deadline, _ := ctx.Deadline()
 		if err := t.pace(ctx, r.URL, time.Until(deadline)); err != nil {
-			return rbstate.Response{}, err
+			return nil, err
 		}
 	}
 	var body io.Reader
@@ -268,26 +288,10 @@ func (t *Transport) send(ctx context.Context, r rbstate.Request) (rbstate.Respon
 	}
 	req, err := http.NewRequestWithContext(ctx, r.Method, r.URL, body)
 	if err != nil {
-		return rbstate.Response{}, fmt.Errorf("%w: %v", ErrRequestRefused, err)
+		return nil, fmt.Errorf("%w: %v", ErrRequestRefused, err)
 	}
 	req.Header = header
-	resp, err := t.client.Do(req)
-	if err != nil {
-		return rbstate.Response{}, err
-	}
-	defer resp.Body.Close()
-	limit := max(r.MaxBytes, 0) + 1
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
-	if err != nil {
-		return rbstate.Response{}, fmt.Errorf("%w: %v", rbstate.ErrConnectionLost, err)
-	}
-	media := ""
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
-		if mt, _, err := mime.ParseMediaType(ct); err == nil {
-			media = mt
-		}
-	}
-	return rbstate.Response{Status: resp.StatusCode, Body: data, MediaType: media}, nil
+	return t.client.Do(req)
 }
 
 // requestKey bounds the wait for a store whose Key method cannot be

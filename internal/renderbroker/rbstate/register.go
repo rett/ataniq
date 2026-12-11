@@ -101,6 +101,21 @@ func (b *Broker) Register(record []byte) (result Answer) {
 		return Refuse(rbrecord.Malformed)
 	}
 	id := string(env.ID)
+	// Read a consistent snapshot for authentication. The write section
+	// starts only after a verified registration owns its envelope locks.
+	b.domains.RLock()
+	initial, err := b.load()
+	b.domains.RUnlock()
+	if err != nil {
+		return failed(err)
+	}
+	verified, _, code := initial.registrationPin(id)
+	if code != "" {
+		return Refuse(code)
+	}
+	if err := rbsig.VerifySSHSIG(verified, envelopeNamespace, message, env.Signature); err != nil {
+		return Refuse(ownerCode(err))
+	}
 	// Take both envelope locks in id order before domains, even when two
 	// concurrent registrations name each other as predecessor.
 	first, second := id, ""
@@ -120,27 +135,15 @@ func (b *Broker) Register(record []byte) (result Answer) {
 	}
 	s, w := v.Store, v.Witness
 
-	// Step 2: the witness first, then the owner signature.
-	we := w.Envelopes[id]
-	if we != nil && we.Retired != nil {
-		return Refuse(rbrecord.Retired)
+	// The slot or its witness may have changed while we waited.
+	pin, slot, code := v.registrationPin(id)
+	if code != "" {
+		return Refuse(code)
 	}
-	e, slot := LookupSlot(s, w, id)
-	pin := s.Config.OwnerPin
-	switch slot {
-	case SlotFenced:
-		return Refuse(rbrecord.Quarantined)
-	case SlotMisfiled:
-		return Refuse(rbrecord.StoreStale)
-	case SlotFound:
-		pin = e.OwnerPin
-	case SlotUnknown:
-		if !PolicyAgrees(s, w) {
-			return Refuse(rbrecord.StoreStale)
+	if pin != verified {
+		if err := rbsig.VerifySSHSIG(pin, envelopeNamespace, message, env.Signature); err != nil {
+			return Refuse(ownerCode(err))
 		}
-	}
-	if err := rbsig.VerifySSHSIG(pin, envelopeNamespace, message, env.Signature); err != nil {
-		return Refuse(ownerCode(err))
 	}
 	// Step 3.
 	if Behind(w, now) {
@@ -181,6 +184,28 @@ func (b *Broker) Register(record []byte) (result Answer) {
 	a.Ack = ack
 	a.EnvelopeState = ptrTo(stateOpen)
 	return a
+}
+
+// registrationPin applies the witness and slot checks that precede owner
+// verification. Existing envelopes retain the pin that accepted them.
+func (v view) registrationPin(id string) (rbsig.OwnerPin, SlotResult, rbrecord.Code) {
+	e, slot := LookupSlot(v.Store, v.Witness, id)
+	var pin rbsig.OwnerPin
+	if we := v.Witness.Envelopes[id]; we != nil && we.Retired != nil {
+		return pin, slot, rbrecord.Retired
+	}
+	switch slot {
+	case SlotFenced:
+		return pin, slot, rbrecord.Quarantined
+	case SlotMisfiled:
+		return pin, slot, rbrecord.StoreStale
+	case SlotFound:
+		return e.OwnerPin, slot, ""
+	}
+	if !PolicyAgrees(v.Store, v.Witness) {
+		return pin, slot, rbrecord.StoreStale
+	}
+	return v.Store.Config.OwnerPin, slot, ""
 }
 
 // reregister decides step 4 for an id the store holds, after its owner

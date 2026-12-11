@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 	"testing"
+	"time"
 
 	"ataniq/internal/renderbroker/rbjson"
 	"ataniq/internal/renderbroker/rbrecord"
@@ -614,4 +615,29 @@ func endsWith(log []string, want ...string) bool {
 		}
 	}
 	return true
+}
+
+func TestRegisterVerifiesOwnerBeforeEnvelopeLocks(t *testing.T) {
+	e := newRegisterEnv(t)
+	const id, predecessor = "renv-a", "renv-z"
+	wire := e.sealed(t, e.k2, id, func(r map[string]any) {
+		r["predecessor"] = map[string]any{"id": predecessor, "sha256": e.fixture, "spent": counters(rbrecord.Counters{})}
+	})
+	unlock := e.b.Serialize(predecessor)
+	done := make(chan Answer, 1)
+	go func() { done <- e.b.Register(wire) }()
+	select {
+	case a := <-done:
+		unlock()
+		want(t, a, "error", rbrecord.OwnerKey)
+	case <-time.After(2 * time.Second):
+		unlock()
+		<-done
+		t.Fatal("registration with the wrong owner key waited for the predecessor")
+	}
+	e.b.envelopes.mu.Lock()
+	defer e.b.envelopes.mu.Unlock()
+	if e.b.envelopes.locks[id] != nil {
+		t.Fatal("registration with the wrong owner key took the new envelope lock")
+	}
 }
