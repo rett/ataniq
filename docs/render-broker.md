@@ -256,6 +256,7 @@ directory. The server answers `KEY_LABEL` or `KEY_INVALID` for a bad label or ke
 could not keep it and `KEY_NO_STORE` when the broker has none. The key never
 reaches a reply, an error or a log line: the request is read into a value that
 prints as `[withheld]`, and the server clears the frame once it has answered.
+If a frame read fails, the reader clears any partial body before returning the error.
 
 **A key takes effect after a restart.** The broker chooses its transport at its
 start: until a key is on file it sends no provider request, and logs

@@ -60,6 +60,34 @@ func TestDecodeReplyRefuses(t *testing.T) {
 	}
 }
 
+type interruptedBody struct {
+	dst []byte
+	err error
+}
+
+func (r *interruptedBody) Read(p []byte) (int, error) {
+	r.dst = p
+	return copy(p, "sample"), r.err
+}
+
+func TestFrameClearsPartialBody(t *testing.T) {
+	for _, cause := range []error{io.EOF, io.ErrClosedPipe} {
+		r := &interruptedBody{err: cause}
+		wire := io.MultiReader(bytes.NewReader([]byte{0, 0, 0, 32}), r)
+		body, err := readFrame(wire, 32, nil)
+		want := cause
+		if cause == io.EOF {
+			want = io.ErrUnexpectedEOF
+		}
+		if body != nil || err != want {
+			t.Fatalf("partial read returned %d bytes and %v, want nil and %v", len(body), err, want)
+		}
+		if !bytes.Equal(r.dst, make([]byte, 32)) {
+			t.Errorf("partial body was not cleared after %v", cause)
+		}
+	}
+}
+
 func TestFrames(t *testing.T) {
 	var b bytes.Buffer
 	if err := WriteFrame(&b, []byte("{}"), 2); err != nil {

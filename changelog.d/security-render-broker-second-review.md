@@ -58,3 +58,4 @@
   A timely redirect stops the envelope even with an invalid Location or unreadable body. Status-only outcomes skip the body.
   Retrying an admission after a pre-send refusal uses its remaining time budget.
   A halt before key rotation returns BROKER_DOWN. A committed rotation keeps its success reply.
+  The IPC reader clears partially received credential frames when a read fails.
