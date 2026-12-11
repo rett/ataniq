@@ -200,7 +200,10 @@ Neither first case is ever repaired in silence: the owner decides what follows.
 Do not restore either folder from a backup unless the owner means to take the
 last case.
 
-A stored receipt with a code forbidden for its kind and status takes the
+A stopping receipt must declare the envelope stopped. Other outcomes preserve
+the preceding state, except when an owner reconciliation lifts a stop.
+
+A stored receipt with a forbidden outcome takes the
 broker down, even if an earlier build signed it. A live history read answers
 `BROKER_DOWN`. On restart the diagnostic identifies the envelope and receipt
 sequence. The owner preserves both domains and checks the provider's billing

@@ -2,6 +2,7 @@ package rbstate
 
 import (
 	"bytes"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -72,6 +73,14 @@ func TestReceiptOutcomeTable(t *testing.T) {
 	settled := e.provided(t, e.send(t, "att-1", "intent-1", nil, false), 1, "", "settled", "open")
 	config, _ := e.m.docs(t)
 	entry := e.entry(t)
+	// Independently transcribe the yes rows of §10.
+	stoppingCodes := strings.Fields(`REGISTRATION_CONFLICT ENVELOPE_DIGEST_MISMATCH ATTEMPT_CONFLICT
+		RECEIPT_FORK LEDGER_BINDING_MISMATCH QARGI_STOP RECEIPT_CAP_REACHED RECEIPT_SEQUENCE_GAP
+		PACK_MISMATCH MODEL_NOT_ALLOWED OPERATION_MISMATCH REQUEST_DIGEST_MISMATCH HOST_NOT_ALLOWED
+		BODY_FIELD_NOT_ALLOWED BODY_INVALID BOUND_IMAGES BOUND_SIZE BOUND_REFERENCES BOUND_FORMAT
+		OUTPUT_SLOTS_MISMATCH UNIT_MISMATCH CAP_PER_CALL DECLARED_BELOW_DERIVED REDIRECT_REFUSED
+		POLL_URL_MISMATCH JOB_MISMATCH PROVIDER_MALFORMED USAGE_UNREADABLE DOWNLOAD_HOST_NOT_ALLOWED
+		OUTPUT_COUNT_MISMATCH OUTPUT_TYPE_MISMATCH OUTPUT_TOO_LARGE USAGE_DISAGREEMENT`)
 	for _, row := range []struct{ allowed, codes string }{
 		{"stop", `REGISTRATION_CONFLICT ENVELOPE_DIGEST_MISMATCH ATTEMPT_CONFLICT RECEIPT_FORK
 			LEDGER_BINDING_MISMATCH QARGI_STOP RECEIPT_CAP_REACHED`},
@@ -139,10 +148,38 @@ func TestReceiptOutcomeTable(t *testing.T) {
 						continue
 					}
 					want := slices.Contains(strings.Fields(row.allowed), shape) && (shape == "uncertain") == (reserved > 0)
+					stops := slices.Contains(stoppingCodes, name)
+					if stops {
+						stopBy = "broker"
+					}
 					candidate := *entry
+					candidate.Receipts = nil
 					wire, err := e.b.appendReceipt(config.Config, e.m.now, &candidate, r, stopBy)
 					if (err == nil) != want || (wire != nil) != want {
 						t.Errorf("%s %s reserved=%d: got err=%v, want signed=%t", name, shape, reserved, err, want)
+					}
+					if !want || err != nil {
+						continue
+					}
+					// A first receipt cannot inherit a stop. Flip its state and sign
+					// it again to distinguish an impossible outcome from a bad signature.
+					signed := verifiedBy[*rbrecord.Receipt](t, e.signer, wire)
+					if (signed.EnvelopeState == "stopped") != stops {
+						t.Errorf("%s: wrong state %s", name, signed.EnvelopeState)
+					}
+					signed.EnvelopeState = "stopped"
+					if stops {
+						signed.EnvelopeState = "open"
+					}
+					wrong, err := rbrecord.NewReceipt(e.signer, signed.BrokerVersion, *signed)
+					if err != nil && shape == "stop" {
+						continue // §4.7 already rejects an open stop receipt.
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := verifyChain(e.signer, "renv-a", *entry.Digest, []json.RawMessage{wrong}); err == nil {
+						t.Errorf("%s: verified a first receipt declaring %s", name, signed.EnvelopeState)
 					}
 				}
 			}

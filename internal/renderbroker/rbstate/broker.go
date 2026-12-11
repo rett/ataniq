@@ -199,10 +199,15 @@ func (b *Broker) loadDomains() (view, error) {
 	// Fence a forbidden outcome before exposing the store to any operation,
 	// including a startup whose usual per-envelope checks are deferred.
 	for id, entry := range s.Envelopes {
+		wasStopped := false
 		for i, raw := range entry.Receipts {
-			if _, err := decodeStoredReceipt(raw); errors.Is(err, errReceiptOutcome) {
+			r, err := decodeStoredReceipt(raw, wasStopped)
+			if errors.Is(err, errReceiptOutcome) {
 				b.Crash()
 				return view{}, fmt.Errorf("envelope %s receipt %d: %w", id, i+1, err)
+			}
+			if err == nil {
+				wasStopped = r.EnvelopeState == stateStopped
 			}
 		}
 	}
