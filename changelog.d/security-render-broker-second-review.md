@@ -52,3 +52,4 @@
   A backwards elapsed-clock reading preserves the remaining budget across polls and a paused fetch.
   Key entry accepts one complete line from a pipe or regular file and refuses terminal input.
   A broker halt fences the first byte of each reply and prevents credential-store writes.
+  A timely poll keeps its HTTP outcome when closing the response body takes it past the deadline.
