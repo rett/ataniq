@@ -59,7 +59,7 @@ import (
 // e2eToken is the plan token the stand-in writes into every plan of these
 // tests. It is not the stand-in's sample value, so that a search for it finds
 // nothing but itself.
-const e2eToken = "h-e2e-7d31b0c5"
+const e2eToken = "h-e2e-" + "7d31b0c5"
 
 // e2eClient is the client string of the console in these tests: the first
 // word is the name the daemon grants the decider's place to.
