@@ -171,9 +171,12 @@
 // the witness behind the anchor: the broker stays down. Neither is ever
 // repaired in silence.
 //
-// Restoring both folders together, the broker's state folder with its anchor
-// and the witness's folder, to copies taken at the same time goes
-// undetected at broker startup: nothing outside the two folders remembers a later
-// state, so the generation counter and the witnessed heads go back with
-// them.
+// Broker startup refuses a missing anchor when the store holds state. An
+// interrupted first start with an empty store can still finish. After a
+// rollback or missing-anchor refusal the owner starts over with a new broker
+// key, enrollment and envelopes.
+//
+// Until an anchor outside both folders is checked, restoring matching copies
+// of both folders goes undetected. Wiping both folders and restoring only
+// broker.key lets every unexpired envelope be registered again at full budget.
 package witnessd
