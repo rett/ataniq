@@ -53,6 +53,9 @@ const peersFile = `{
 
 // fakeHost is the system as the command reads it.
 type fakeHost struct {
+	authority  *testAuthority
+	usePinFile bool
+
 	t        *testing.T
 	euid     int
 	users    map[string]uint32
@@ -171,6 +174,7 @@ func layoutIn(t *testing.T) hostlayout.Layout {
 		}
 	}
 	l.ConfigDir = conf
+	l.RenderAnchorPinsPath = filepath.Join(conf, "render-anchor-pins")
 	l.RenderSignersPath = filepath.Join(conf, "render-signers")
 	l.RenderGatePeersPath = filepath.Join(conf, "render-gate-peers")
 	writePeers(t, l.RenderGatePeersPath, peersFile)
@@ -209,8 +213,9 @@ func ownerPin(t *testing.T, principal string) hostkey.Pin {
 func goodHost(t *testing.T, l hostlayout.Layout) *fakeHost {
 	self := uint32(os.Geteuid())
 	return &fakeHost{t: t, euid: int(self), pin: ownerPin(t, "owner@test.invalid"),
-		users:  map[string]uint32{l.RenderUser: self, l.RenderWitnessUser: self + 1000, gateUser: gateUID},
-		groups: map[string]uint32{l.RenderGateGroup: gateGID}}
+		authority: newTestAuthority(t, l.RenderStateDir),
+		users:     map[string]uint32{l.RenderUser: self, l.RenderWitnessUser: self + 1000, gateUser: gateUID},
+		groups:    map[string]uint32{l.RenderGateGroup: gateGID}}
 }
 
 // startWitness serves a witness in the layout's witness folder on its
@@ -605,7 +610,7 @@ func TestMissingWitnessKeepsBrokerDown(t *testing.T) {
 		}
 		stop()
 		code, out := runOnce(t, h, l)
-		if code != 1 || !strings.Contains(out, "the broker is down after its startup: error BROKER_DOWN") ||
+		if code != 1 || !strings.Contains(out, "refused: local witness anchor check") ||
 			!strings.Contains(out, "connect to the witness") {
 			t.Fatalf("exit %d:\n%s", code, out)
 		}
