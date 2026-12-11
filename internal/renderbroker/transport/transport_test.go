@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -527,6 +529,57 @@ func TestPollDeadlineIncludesLookupAndHTTP(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func transportWithBody(t *testing.T, status int, body io.ReadCloser) *Transport {
+	t.Helper()
+	tr, err := New(Options{Allow: []string{apiHost, dlHost}, Hosts: []string{apiHost},
+		DownloadHosts: []string{dlHost}, Credentials: keys{"bfl": key}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.httpTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: status, Body: body, Header: http.Header{"Content-Type": {"image/png"}}}, nil
+	})
+	return tr
+}
+
+func TestIncompleteBodyWithStatus(t *testing.T) {
+	for _, tc := range []struct {
+		req    rbstate.Request
+		status int
+	}{
+		{submitTo("https://" + apiHost + "/v1/flux"), 402},
+		{submitTo("https://" + apiHost + "/v1/flux"), 200},
+		{pollOf("job-1"), 200},
+		{fetchOf("https://" + dlHost + "/out"), 200},
+	} {
+		body := io.NopCloser(io.MultiReader(strings.NewReader(`{"id":"job-1"}`), iotest.ErrReader(io.ErrUnexpectedEOF)))
+		resp, err := transportWithBody(t, tc.status, body).Send(tc.req)
+		if resp.Status != tc.status || err == nil {
+			t.Errorf("%s: got status %d, err %v", tc.req.Op, resp.Status, err)
+		}
+		x := rbstate.Exchange{JobIDPath: "id"}
+		switch tc.req.Op {
+		case "submit":
+			out, _ := rbstate.JudgeSubmit(resp, err, x, func(int, map[string]json.RawMessage) bool {
+				t.Fatal("incomplete body reached the zero-charge rule")
+				return true
+			})
+			if out.Code != rbrecord.ProviderMalformed || !out.Stops() || out.HTTP == nil || *out.HTTP != int64(tc.status) {
+				t.Errorf("submit: %+v", out)
+			}
+		case "poll":
+			out, _ := rbstate.JudgePoll(resp, err, "job-1", x)
+			if out.Code != rbrecord.ProviderMalformed || !out.Stops() || out.HTTP == nil || *out.HTTP != 200 {
+				t.Errorf("poll: %+v", out)
+			}
+		case "fetch":
+			if code, stored := rbstate.JudgeFetch(resp, err, []string{"image/png"}, tc.req.MaxBytes); code != rbrecord.FetchFailed || stored != nil {
+				t.Errorf("incomplete output: %s", code)
+			}
+		}
 	}
 }
 

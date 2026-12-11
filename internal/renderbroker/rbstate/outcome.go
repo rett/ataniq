@@ -123,7 +123,7 @@ type accepted struct {
 // JudgeSubmit judges a submit answer. zero tells whether a 4xx answer's
 // strict body matches a zero-charge rule that applies to the attempt.
 func JudgeSubmit(resp Response, err error, x Exchange, zero func(status int, members map[string]json.RawMessage) bool) (outcome, *accepted) {
-	if err != nil {
+	if err != nil && resp.Status == 0 {
 		return uncertain(rbrecord.ProviderNoAnswer, nil), nil
 	}
 	status := int64(resp.Status)
@@ -131,7 +131,7 @@ func JudgeSubmit(resp Response, err error, x Exchange, zero func(status int, mem
 	case 300 <= status && status < 400:
 		return uncertain(rbrecord.RedirectRefused, &status), nil
 	case 400 <= status && status < 500:
-		members, _, ok := strictJSON(resp.Body)
+		members, _, ok := resp.jsonBody(err)
 		switch {
 		case !ok:
 			return uncertain(rbrecord.ProviderMalformed, &status), nil
@@ -146,7 +146,7 @@ func JudgeSubmit(resp Response, err error, x Exchange, zero func(status int, mem
 	case status != 200:
 		return uncertain(rbrecord.ProviderNoAnswer, &status), nil
 	}
-	members, object, ok := strictJSON(resp.Body)
+	members, object, ok := resp.jsonBody(err)
 	if !ok || !object {
 		return uncertain(rbrecord.ProviderMalformed, &status), nil
 	}
@@ -188,7 +188,7 @@ func JudgePoll(resp Response, err error, job string, x Exchange) (outcome, *poll
 	switch {
 	case errors.Is(err, ErrWallClock):
 		return uncertain(rbrecord.ProviderTimeout, nil), nil
-	case err != nil:
+	case err != nil && resp.Status == 0:
 		return uncertain(rbrecord.PollFailed, nil), nil
 	}
 	status := int64(resp.Status)
@@ -198,7 +198,7 @@ func JudgePoll(resp Response, err error, job string, x Exchange) (outcome, *poll
 	case status != 200:
 		return uncertain(rbrecord.PollFailed, &status), nil
 	}
-	members, object, ok := strictJSON(resp.Body)
+	members, object, ok := resp.jsonBody(err)
 	if !ok || !object {
 		return uncertain(rbrecord.ProviderMalformed, &status), nil
 	}
@@ -309,6 +309,14 @@ func Delivery(published, slots int) string {
 		return "complete"
 	}
 	return "partial"
+}
+
+// jsonBody admits only complete provider evidence.
+func (resp Response) jsonBody(readErr error) (map[string]json.RawMessage, bool, bool) {
+	if readErr != nil {
+		return nil, false, false
+	}
+	return strictJSON(resp.Body)
 }
 
 // strictJSON reads a provider body as strict JSON: one UTF-8 JSON value,

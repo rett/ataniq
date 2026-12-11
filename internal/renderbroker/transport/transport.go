@@ -254,6 +254,9 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 		return rbstate.Response{}, rbstate.ErrWallClock
 	}
 	if err != nil {
+		if resp != nil {
+			return rbstate.Response{Status: resp.StatusCode}, err
+		}
 		return rbstate.Response{}, err
 	}
 	media := ""
