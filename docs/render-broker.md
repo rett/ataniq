@@ -394,9 +394,18 @@ the envelope and the owner's declared terms.
 ```
 
 To set `installed_packs`, send a whole configuration under `config`. The
-pack name maps to the manifest digest of the pack on disk. Replace the
-uppercase placeholders with the store's owner principal, key ID and version,
-and the pack's name and digest. Keep every key entry and limit still in use.
+pack name maps to the manifest digest of the pack on disk. For a new store,
+copy the principal and key ID, in that order, from the first start's journal
+line `made the first store, owner pin PRINCIPAL KEY_ID`. Use the version of
+the build that made the store (`0.0.0-dev` unless set at build time). An
+operator change does not check the version against the build.
+
+Check `owner_pin` before sending the file. The operator change accepts a
+mistyped pin as a rotation and answers `ok` without checking the signers
+file. The next start checks the pin against that file.
+If you sent the wrong pin, send another operator change with the correct pin
+before any restart. A mismatch prevents startup, and the operator command
+needs the broker running. Keep every key entry and limit still in use.
 This example includes the initial limits.
 
 ```json
