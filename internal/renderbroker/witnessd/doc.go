@@ -176,7 +176,7 @@
 // rollback or missing-anchor refusal the owner starts over with a new broker
 // key, enrollment and envelopes.
 //
-// Until an anchor outside both folders is checked, restoring matching copies
-// of both folders goes undetected. Wiping both folders and restoring only
-// broker.key lets every unexpired envelope be registered again at full budget.
+// With a configured authority anchor the broker checks its held mark against
+// this journal before opening the store. Matching local copies older than
+// that mark are refused even when both folders were restored together.
 package witnessd

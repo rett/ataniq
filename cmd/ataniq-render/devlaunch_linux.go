@@ -19,6 +19,8 @@ import (
 	"ataniq/internal/renderbroker/rbstate"
 )
 
+const optionalAnchor = true
+
 // devOwnExe reads the path of the running executable, and devNow is the
 // clock of the sunset check. Only tests replace them.
 var (

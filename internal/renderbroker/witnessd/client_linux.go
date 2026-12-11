@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"ataniq/internal/checkpoint/anchor"
 	"ataniq/internal/peercred"
 	"ataniq/internal/renderbroker/ipc"
 	"ataniq/internal/renderbroker/rbstate"
@@ -33,6 +34,9 @@ const defaultTimeout = 30 * time.Second
 
 // ClientConfig is what a Client is made of.
 type ClientConfig struct {
+	// OnSave observes acknowledged journal writes. The second argument
+	// marks a committed owner event. The callback must not block.
+	OnSave func(anchor.Record, bool)
 	// Socket is the path of the witness socket.
 	Socket string
 	// WitnessUID is the witness's account: the server's hello must carry
@@ -49,18 +53,21 @@ type ClientConfig struct {
 // Client is rbstate's Witness over the witness socket. Its methods may be
 // called from several goroutines; they run one after the other.
 type Client struct {
-	anchor   Anchor
-	exchange func(request) (State, error)
+	preparedOwner bool
+	onSave        func(anchor.Record, bool)
+	anchor        Anchor
+	exchange      func(request) (State, error)
 
 	mu sync.Mutex
 	// Once known, the pin survives read errors. A failed save or a
 	// different witness permanently latches the client.
-	known   bool
-	foreign bool
-	mark    Mark
-	digest  string
-	wire    []byte
-	parsed  *rbstate.WitnessDoc
+	known     bool
+	preflight bool // the remote mark has been checked, the file anchor still needs its ordinary read
+	foreign   bool
+	mark      Mark
+	digest    string
+	wire      []byte
+	parsed    *rbstate.WitnessDoc
 }
 
 var _ rbstate.Witness = (*Client)(nil)
@@ -78,7 +85,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = defaultTimeout
 	}
-	return &Client{anchor: cfg.Anchor, exchange: cfg.exchange}, nil
+	return &Client{anchor: cfg.Anchor, exchange: cfg.exchange, onSave: cfg.OnSave}, nil
 }
 
 // exchange runs one request on a new connection: it reads the hello with
@@ -210,6 +217,7 @@ func (c *Client) read() error {
 		}
 	}
 	c.known, c.mark, c.digest, c.wire, c.parsed = true, m, actual, s.Witness, parsed
+	c.preflight = false
 	return nil
 }
 
@@ -245,7 +253,7 @@ func (c *Client) SaveWitness(wire []byte, ev rbstate.Evidence) error {
 }
 
 func (c *Client) save(wire []byte, ev rbstate.Evidence) error {
-	if !c.known {
+	if !c.known || c.preflight {
 		if err := c.read(); err != nil {
 			return err
 		}
@@ -284,6 +292,11 @@ func (c *Client) save(wire []byte, ev rbstate.Evidence) error {
 	m := Mark{Seq: s.Seq, Head: s.Head}
 	if err := c.anchor.Save(m); err != nil {
 		return err
+	}
+	if c.onSave != nil {
+		r := anchor.Record{Mark: anchor.Mark{Seq: m.Seq, Head: m.Head}, Generation: next.Generation, WitnessDigest: optional(s.Digest)}
+		c.onSave(r, c.preparedOwner && kind == KindCommit || ownerCommit(c.parsed, next))
+		c.preparedOwner = len(ev.OwnerRecords) != 0
 	}
 	c.mark, c.digest, c.wire, c.parsed = m, s.Digest, append([]byte(nil), wire...), next
 	return nil

@@ -26,7 +26,8 @@
 //     broker in the dev folder and a start past the dev sunset
 //     (devlaunch_linux.go); the release build has no such check;
 //  1. it refuses to run as root or as any account but RenderUser;
-//  2. it opens the store in RenderStateDir (diskstore) and the witness
+//  2. it checks the authority mark against the local witness before opening
+//     the store in RenderStateDir (diskstore). Per-operation reads use the witness
 //     client on the witness's socket in RenderWitnessSocketDir, anchored in
 //     RenderStateDir (witnessd);
 //  3. it loads the instance key from RenderStateDir (hostkey). It makes the
@@ -50,7 +51,8 @@
 //     one in, root's operator socket, operator.sock in
 //     RenderOperatorSocketDir, checked by its path;
 //  6. it runs the broker's startup (rbstate Restart), which must leave the
-//     broker up, and serves the gate socket and the operator socket when it
+//     broker up, anchors the generation before applying recovery writes
+//     when configured, and serves the gate socket and the operator socket when it
 //     has one (internal/renderbroker/ipc).
 //
 // On SIGTERM or SIGINT it stops accepting, lets the exchanges in flight run
@@ -78,6 +80,7 @@ import (
 	"syscall"
 	"time"
 
+	"ataniq/internal/checkpoint/anchor"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/peeradmit"
 	"ataniq/internal/renderbroker/credstore"
@@ -141,6 +144,8 @@ var initialLimits = rbstate.Limits{
 
 // host is what the command reads of the system; a test replaces it.
 type host interface {
+	anchorPins(hostlayout.Layout) (anchorPins, error)
+	anchorPeer(anchorPins, brokerAnchorKey, time.Duration) (witnessd.AnchorPeer, error)
 	Geteuid() int
 	// LookupUser answers an account's user and primary group.
 	LookupUser(name string) (uid, gid uint32, err error)
@@ -222,6 +227,8 @@ func (realHost) Now() time.Time                                 { return time.No
 
 // options are the settings a test changes.
 type options struct {
+	anchorBound time.Duration
+	openWitness func(witnessd.ClientConfig) (localWitness, error)
 	// Grace is how long the exchanges in flight at a stop may run on;
 	// zero takes defaultGrace.
 	Grace time.Duration
@@ -338,7 +345,50 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 		return err
 	}
 
-	// 2. The store and the witness.
+	// The remote check precedes even opening the store: an open can create
+	// directories and clean an interrupted write.
+	pins, err := brokerPins(h, l, logf)
+	if err != nil {
+		return err
+	}
+	fileAnchor, err := witnessd.OpenAnchor(l.RenderStateDir)
+	if err != nil {
+		return fmt.Errorf("the witness anchor in %s: %w", l.RenderStateDir, err)
+	}
+	openWitness := o.openWitness
+	if openWitness == nil {
+		openWitness = func(c witnessd.ClientConfig) (localWitness, error) { return witnessd.NewClient(c) }
+	}
+	cfg := witnessd.ClientConfig{Socket: witnessd.SocketPath(l.RenderWitnessSocketDir),
+		WitnessUID: acct.witness, Anchor: fileAnchor, Timeout: o.WitnessTimeout}
+	var tip journalTip
+	if pins != nil {
+		tip.changed = make(chan struct{}, 1)
+		cfg.OnSave = tip.save
+	}
+	witness, err := openWitness(cfg)
+	if err != nil {
+		return err
+	}
+	var remote *witnessd.RemoteAnchor
+	var held *anchor.Mark
+	var checkedID string
+	startCtx := ctx
+	if pins != nil {
+		bound := o.anchorBound
+		if bound == 0 {
+			bound = anchorStartBound
+		}
+		var cancel context.CancelFunc
+		startCtx, cancel = context.WithTimeout(ctx, bound)
+		defer cancel()
+		held, checkedID, err = checkRemote(startCtx, stderr, h, *pins, l.RenderStateDir, witness)
+		if err != nil {
+			return err
+		}
+	}
+
+	// 2. The store.
 	// Genesis saves the anchor before the first store root can commit.
 	missingAnchor := errors.New("refused: the witness anchor is missing while the store holds state; the owner decides what follows")
 	store, err := diskstore.OpenStoreChecked(l.RenderStateDir, func() error {
@@ -355,20 +405,22 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 		return fmt.Errorf("the store in %s: %w", l.RenderStateDir, err)
 	}
 	defer closeLogged(logf, "the store", store.Close)
-	anchor, err := witnessd.OpenAnchor(l.RenderStateDir)
-	if err != nil {
-		return fmt.Errorf("the witness anchor in %s: %w", l.RenderStateDir, err)
-	}
-	witness, err := witnessd.NewClient(witnessd.ClientConfig{Socket: witnessd.SocketPath(l.RenderWitnessSocketDir),
-		WitnessUID: acct.witness, Anchor: anchor, Timeout: o.WitnessTimeout})
-	if err != nil {
-		return err
-	}
 
 	// 3. The instance key, the owner pin and the domains.
 	key, err := instanceKey(stderr, l.RenderStateDir, store, witness)
 	if err != nil {
 		return err
+	}
+	if pins != nil {
+		if checkedID == "" {
+			held, err = readSlot(startCtx, h, *pins, key, witness)
+			if err != nil {
+				return err
+			}
+		} else if checkedID != key.KeyID() {
+			return errors.New("refused: broker key changed during anchor read")
+		}
+		remote = remoteAnchor(h, *pins, key, held)
 	}
 	pin, err := h.LoadPin(l.RenderSignersPath)
 	if err != nil {
@@ -421,11 +473,22 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 
 	// 6. The broker and its startup.
 	via := &lateTransport{}
-	b := rbstate.New(rbstate.Deps{Store: store, Witness: witness, Clock: clock{h.Now}, Signer: key,
-		Packs: registry.FS(), Transport: via})
+	deps := rbstate.Deps{Store: store, Witness: witness, Clock: clock{h.Now}, Signer: key, Packs: registry.FS(), Transport: via}
+	var recovery *restartDomains
+	if remote != nil {
+		recovery = &restartDomains{Store: store, Witness: witness, deferRecovery: true}
+		deps.Store, deps.Witness = recovery, recovery
+	}
+	b := rbstate.New(deps)
+	var endpoint ipc.Broker = b
+	var worker *anchorWorker
+	if remote != nil {
+		worker = &anchorWorker{remote: remote, tip: &tip, requests: make(chan chan bool), done: make(chan struct{}), halt: b.Crash, logf: logf}
+		endpoint = anchoredBroker{b, worker}
+	}
 	// The server checks the gate peers before the startup takes a
 	// generation.
-	srv, err := ipc.New(ipc.Config{Broker: b, Keys: creds, GatePeers: peers, Evidence: h.Evidence(), Log: logf})
+	srv, err := ipc.New(ipc.Config{Broker: endpoint, Keys: creds, GatePeers: peers, Evidence: h.Evidence(), Log: logf})
 	if err != nil {
 		return fmt.Errorf("the gate peers file %s: %w", l.RenderGatePeersPath, err)
 	}
@@ -440,6 +503,22 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 	a := b.Restart()
 	if b.Down() {
 		return fmt.Errorf("the broker is down after its startup: %s", describe(a))
+	}
+	if worker != nil {
+		r := *tip.record.Load()
+		if err := awaitAnchor(startCtx, func(d time.Duration) error {
+			_, _, err := remote.Advance(r, time.Now(), d)
+			return err
+		}); err != nil {
+			return fmt.Errorf("anchor generation: %w", err)
+		}
+		worker.last = time.Now()
+		if err := recovery.recover(); err != nil {
+			return fmt.Errorf("broker recovery: %w", err)
+		}
+		runCtx, stop := context.WithCancel(ctx)
+		go worker.run(runCtx)
+		defer func() { stop(); <-worker.done }()
 	}
 	logf("started at generation %d: %s", b.Generation(), describe(a))
 	return serveSockets(ctx, logf, srv, gate, operator, o)

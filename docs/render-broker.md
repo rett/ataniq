@@ -135,7 +135,8 @@ broker_key_id SHA256:...
 broker_public_key ssh-ed25519 ...
 ```
 
-Read the line from the journal after the first start; it is not printed again.
+Read the pin from the journal after the first start. The broker also prints it
+when a challenged read finds that its existing key has no authority slot.
 The key is made before the broker looks for the owner pin, so the line is
 printed even when that first start then stops because the pin file is missing.
 
@@ -208,7 +209,7 @@ witness that diverges from that pin gives `ErrForeign`, and requests answer
 one pending write matching its recorded digest, or that write's abandon back
 to the anchored document. Any other extension gives `ErrAhead`.
 
-**Restores and the phase 1 limits.**
+**Restores.**
 
 - A restore of the broker's store alone leaves the witness ahead of the store.
   The startup checks find the store stale, or a witnessed envelope fenced, and
@@ -221,16 +222,35 @@ to the anchored document. Any other extension gives `ErrAhead`.
   The first witness save writes the anchor before the first store save. If
   that start was interrupted between the saves, the store is still empty and
   startup can finish even if the anchor was removed.
-- Restoring both folders together to copies taken at the same time goes
-  undetected. The generation, witnessed heads and spent budgets all roll back.
-- Wiping both folders and restoring only `broker.key` reopens every unexpired
-  envelope at full budget. Each can be registered again under the same key,
-  and the broker has lost the record of prior spending.
+- With the remote anchor configured, restoring matching copies of both folders
+  succeeds only if the local journal still contains the authority's last
+  accepted sequence and head. A shorter journal or a different head at that
+  sequence gives `ErrBehind`. Wiping both folders and keeping the key fails
+  the same check against the key's enrolled slot. The refusal precedes store
+  cleanup, key creation and the next generation.
+- Wiping the key as well creates a new identity on empty domains. The broker
+  prints its pin and the authority refuses the new key with `unknown-key`.
+  After a behind-the-anchor refusal the owner starts over with a
+  [new broker key](#keys), a new enrollment and new signed envelopes.
 
-The last two cases remain open until the broker can check an anchor held
-outside both folders. After a rollback or missing-anchor refusal, the owner
-starts over with a [new broker key](#keys), enrolls the new broker and issues
-new signed envelopes.
+The local file anchor still protects each witness exchange. The authority
+anchor covers the journal through its last accepted advance. A restore newer
+than that mark can forget the spend since the advance. With the link available,
+the ordinary spend window is up to 30 minutes, plus delivery time. The window
+is zero for an acknowledged registration, stop lift, release or successor
+binding and for the generation of a serving broker. Each requires an accepted
+advance before the owner receives success or the first gate connection is
+served. The broker serializes advances and retries an uncertain delivery with
+the identical signed record and predecessor.
+
+During an outage the spend window grows until an advance succeeds or 24 hours
+have elapsed since the last acceptance. At that limit the broker halts and new
+paid calls answer `BROKER_DOWN`. An owner operation whose local commit could
+not be confirmed also answers `BROKER_DOWN`. Retries continue in the
+background. A signed refusal, including `anchor-behind` or
+`anchor-conflict`, halts the broker immediately. The journal reports the
+previous accepted and proposed marks. A challenged read also reports the
+current authority mark when available. A halted broker needs a restart.
 
 Each receipt declares the state after its decision. A stop stays unresolved
 until a signed owner decision names its code and sequence. A stopped refusal
@@ -593,19 +613,41 @@ lack their receipts stops the read.
 
 ## Starting and stopping
 
-The kit's units are installed and never enabled or started. The witness is
-started by its socket and the broker by its own, and the broker's unit requires
-the witness's socket. `ataniq-render serve` takes every name from the host
-layout and stops at the first failure with the reason in the journal, in this
-order: the account, the store and its [witness anchor](#the-witness), the
-witness, the instance key and the owner pin (a new broker makes its key,
-saves the witness's first document and then saves the first store), the packs
-and the credential store, the gate peers file
-and the sockets, and the broker's startup, which must leave it up. The broker logs what its startup
-did (it recovers, quarantines or fences an envelope that disagrees with the
-witness). On `SIGTERM` it
-stops accepting, lets the exchanges in flight run for a grace period, closes
-their connections, waits for every operation to end and closes its stores.
+The kit installs the units. The witness and the broker use socket activation.
+After checking its account, the broker reads the root-owned
+`render-anchor-pins`. A release build refuses a missing or invalid file with
+`anchor-config` and the path. On scratch, a dev build with a missing file
+logs `remote anchor is off` and uses only its file anchor. A present invalid
+file refuses the dev start too.
+
+With pins configured, the broker signs a fresh challenge through the relay,
+verifies the reply under the pinned authority key and checks that the local
+witness journal contains the held mark. It does this before opening the store
+or letting instance-key creation run. On a first start without a key, an
+in-memory identity first verifies that the authority can answer. Only empty
+local domains permit making the permanent key and printing its pin. That key
+gets its own challenged slot read. Enroll it at the authority after
+`unknown-key`, then start the broker again.
+
+The broker checks its owner pin, domains, packs, credentials, gate peers and
+inherited sockets. It takes its generation, submits that generation's local
+journal mark and waits for the authority's signed receipt before writing
+startup recovery decisions or serving either socket. The remote read and
+advance share a 90-second startup deadline. An outage gives
+`anchor-unavailable` and leaves the broker down. A signed refusal reports
+its reason immediately. A later ordinary restart repeats the checks.
+
+The release gate socket specifies `Accept=no` and
+`Service=ataniq-render.service`. After a refused start the next gate
+connection can activate the service again. The service sets `Restart=no`, so
+it does not restart itself on exit. Neither unit sets a custom start limit.
+Systemd's manager start-rate limits and socket trigger limits can stop rapid
+repeated activations. A failure spaced by the full anchor timeout can recur on
+subsequent connections without reaching a rate limit.
+
+On `SIGTERM` the broker stops accepting, gives in-flight exchanges a grace
+period, closes their connections and waits for operations before closing its
+stores.
 
 **The units' network and families.** The broker's service unit allows
 `AF_UNIX`, `AF_INET`, `AF_INET6` and `AF_NETLINK`: `AF_NETLINK` is the family
@@ -754,7 +796,11 @@ reason to rely on it for more than the scratch machine.
 - **The witness applies none of the broker's policy checks.** Whether an
   admission fits an envelope's budget, limits, packs and time is judged by the
   broker alone. The witness only holds the history those checks leave.
-- See [the witness](#the-witness) for rollback refusals and the phase 1 limits.
+- **The authority store is the rollback boundary.** Restoring the authority
+  store together with matching broker and local-witness copies can erase
+  evidence of later advances. The broker has no independent mark beyond that
+  store. With the dev anchor switched off, matching local copies alone can
+  roll back the broker. See [the witness](#the-witness).
 - **The envelope lock is held across the whole provider operation.** An
   operation on an envelope (a launch, an execution, a completion) holds that
   envelope's lock while it calls the provider, for up to the launch's
