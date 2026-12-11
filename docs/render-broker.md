@@ -542,16 +542,31 @@ The witness may stay up. Do not remove either state folder
 
 ## Known limits
 
+The broker is provisional, and these are what it does not do yet. None is a
+reason to rely on it for more than the scratch machine.
+
 - A halt waits for a credential store write already under way. A stalled
   filesystem sync can extend that wait indefinitely. If the reply deadline
   expires during the write, the key may change without an acknowledgement.
   `key list` shows only the label across rotations. To resolve which key is
   installed, the owner runs `ataniq-render key enter LABEL` again with the
   intended key on standard input and waits for `ok`.
-
-The broker is provisional, and these are what it does not do yet. None is a
-reason to rely on it for more than the scratch machine.
-
+- **A failed witness write needs a witness restart.** If one journal append
+  or witness document save fails, the witness keeps running and answers
+  `DOWN` to every call, including reads. Its service unit has `Restart=no`.
+  The broker halts. Restarting it while the witness is in this state fails.
+  Root must restart the witness service unit first, then the broker.
+- **An interrupted policy change can leave the witness ahead of the store.**
+  If the witness took an operator change or qualification before the store
+  saved it, the next broker start logs `recovered STORE_STALE`. Launches,
+  reads and owner records that reach the policy check answer `STORE_STALE`.
+  Send the byte-identical change again. An operator change must produce the
+  witnessed configuration. A qualification must match the witnessed signed
+  record in canonical JSON. A correction that changes the witnessed value is
+  refused. For a pin rotation, startup first checks the signers file against
+  the pin still in the store. If the file already has the new pin, put the old
+  pin back, start the broker, re-send the rotation, then set the new pin in
+  the file again.
 - **Damaged or lost store files can stop the whole broker.** One unreadable
   entry due to a missing file or a size or digest mismatch prevents all
   envelopes from loading. Losing the store while the witness retains state
