@@ -239,6 +239,10 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 		if resp.StatusCode == 200 || (r.Op == "submit" && resp.StatusCode >= 400 && resp.StatusCode < 500) {
 			limit := max(r.MaxBytes, 0) + 1
 			data, err = io.ReadAll(io.LimitReader(resp.Body, limit))
+			if r.Op != "fetch" && int64(len(data)) > r.MaxBytes {
+				// An incomplete JSON document cannot supply provider evidence.
+				data = nil
+			}
 			if err != nil {
 				err = fmt.Errorf("%w: %v", rbstate.ErrConnectionLost, err)
 			}

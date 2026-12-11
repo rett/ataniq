@@ -289,3 +289,31 @@ func TestOutcome(t *testing.T) {
 		}
 	})
 }
+
+func TestAnswerSizeAtBoundary(t *testing.T) {
+	p := fixturePack(t)
+	padded := func(body string) []byte {
+		return []byte(body + strings.Repeat(" ", maxAnswerBytes-len(body)))
+	}
+	for _, extra := range []bool{false, true} {
+		body := padded(`{"detail":"Insufficient credits"}`)
+		poll := padded(`{"id":"job","status":"Pending"}`)
+		if extra {
+			body = append(body, ' ')
+			poll = append(poll, ' ')
+		}
+		out, _ := JudgeSubmit(Response{Status: 402, Body: body}, nil, p.Exchange, func(status int, members map[string]json.RawMessage) bool {
+			return p.Rules.ZeroCharge(true, status, members)
+		})
+		polled, _ := JudgePoll(Response{Status: 200, Body: poll}, nil, "job", p.Exchange)
+		if extra {
+			for _, got := range []outcome{out, polled} {
+				if got.Code != rbrecord.ProviderMalformed || got.Status != "uncertain" || !got.Stops() {
+					t.Errorf("overflow: %+v", got)
+				}
+			}
+		} else if out.Code != rbrecord.ProviderNoCredit || polled.Code != "" {
+			t.Errorf("exact limit: submit %s, poll %s", out.Code, polled.Code)
+		}
+	}
+}

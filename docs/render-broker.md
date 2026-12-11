@@ -235,6 +235,10 @@ keeps these rules:
   envelope even when its Location is invalid. The poll deadline covers
   credential lookup and the exchange through the deciding status or, for
   a 200, EOF or the response-size cap. Closing the body preserves the outcome.
+- A submit or poll JSON body over 1 MiB yields `PROVIDER_MALFORMED`, keeps
+  the reservation and stops the envelope. A fetch checks the slot's media
+  type first. An allowed type over the pack's output limit yields
+  `OUTPUT_TOO_LARGE` and the broker discards the bytes.
 - **The key on submit and poll only.** The provider key goes in the header of a
   submit or a poll and never on a fetch of a result.
 

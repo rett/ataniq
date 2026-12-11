@@ -315,7 +315,7 @@ func Delivery(published, slots int) string {
 // with no NaN or Infinity (which encoding/json refuses) and no member name
 // repeated within an object. It answers the members of an object.
 func strictJSON(body []byte) (members map[string]json.RawMessage, object, ok bool) {
-	if !utf8.Valid(body) || !json.Valid(body) || walkUnique(json.NewDecoder(bytes.NewReader(body))) != nil {
+	if len(body) > maxAnswerBytes || !utf8.Valid(body) || !json.Valid(body) || walkUnique(json.NewDecoder(bytes.NewReader(body))) != nil {
 		return nil, false, false
 	}
 	if trimmed := bytes.TrimLeft(body, " \t\r\n"); len(trimmed) == 0 || trimmed[0] != '{' {
