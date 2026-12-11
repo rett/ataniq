@@ -108,6 +108,7 @@ func (b *Broker) writeEnvelope(id, now string, change Change) (*Summary, error) 
 	if Behind(w, now) {
 		return nil, ErrClockRollback
 	}
+	before := lastCommitted(w.Envelopes[id])
 	if err := change(s, w); err != nil {
 		return nil, err
 	}
@@ -125,6 +126,10 @@ func (b *Broker) writeEnvelope(id, now string, change Change) (*Summary, error) 
 		w.Envelopes[id] = we
 	}
 	entry.Quarantined, entry.Retired = copiesOf(we)
+	var ev Evidence
+	if err := ev.add(id, before, &summary, entry); err != nil {
+		return nil, err
+	}
 	if we.Current != nil {
 		previous := *we.Current
 		we.Previous = &previous
@@ -146,7 +151,7 @@ func (b *Broker) writeEnvelope(id, now string, change Change) (*Summary, error) 
 	if err := b.fence(); err != nil {
 		return nil, err
 	}
-	if err := b.threeSteps(w.LastTime, prepared, store, committed); err != nil {
+	if err := b.threeSteps(w.LastTime, prepared, store, committed, ev); err != nil {
 		return nil, err
 	}
 	return &summary, nil
@@ -176,8 +181,8 @@ func (b *Broker) fence() error {
 // last. Once the first save is sent, any failure takes the broker down
 // (halt). The floor this process knows is raised to last once the witness
 // took the prepared save, never before (witnessed).
-func (b *Broker) threeSteps(last *string, prepared, store, committed []byte) error {
-	if err := b.deps.Witness.SaveWitness(prepared); err != nil {
+func (b *Broker) threeSteps(last *string, prepared, store, committed []byte, ev Evidence) error {
+	if err := b.deps.Witness.SaveWitness(prepared, ev); err != nil {
 		return b.halt(err)
 	}
 	b.witnessed(last)
@@ -186,7 +191,7 @@ func (b *Broker) threeSteps(last *string, prepared, store, committed []byte) err
 		return b.halt(err)
 	}
 	b.checkpoint(AfterStore)
-	if err := b.deps.Witness.SaveWitness(committed); err != nil {
+	if err := b.deps.Witness.SaveWitness(committed, Evidence{}); err != nil {
 		return b.halt(err)
 	}
 	return nil

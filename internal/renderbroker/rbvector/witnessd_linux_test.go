@@ -269,7 +269,7 @@ func (h *witnessHarness) sync(f *Fakes) error {
 	if w := f.Domains.Witness.Bytes(); !bytes.Equal(w, h.disk.witness) {
 		var err error
 		if h.disk.witness == nil {
-			err = h.saveWitness(w)
+			err = h.saveWitness(w, rbstate.Evidence{})
 		} else {
 			err = h.amend(w)
 		}
@@ -330,8 +330,8 @@ func (h *witnessHarness) saveStore(wire []byte) error {
 	return nil
 }
 
-func (h *witnessHarness) saveWitness(wire []byte) error {
-	if err := h.client.SaveWitness(wire); err != nil {
+func (h *witnessHarness) saveWitness(wire []byte, ev rbstate.Evidence) error {
+	if err := h.client.SaveWitness(wire, ev); err != nil {
 		return err
 	}
 	h.writes++
@@ -390,12 +390,12 @@ func (d witnessClient) LoadWitness() ([]byte, error) {
 	return d.h.client.LoadWitness()
 }
 
-func (d witnessClient) SaveWitness(wire []byte) error {
+func (d witnessClient) SaveWitness(wire []byte, ev rbstate.Evidence) error {
 	w, err := ParseWitness(wire)
 	if err != nil {
 		return err
 	}
-	if err := d.h.saveWitness(wire); err != nil {
+	if err := d.h.saveWitness(wire, ev); err != nil {
 		return d.h.fault(fmt.Errorf("witness: save the witness: %w", err))
 	}
 	d.f.Domains.Witness = w

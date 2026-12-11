@@ -156,12 +156,17 @@ func (b *Broker) commitStartup(s *StoreDoc, w *WitnessDoc, now string, r startup
 	if err != nil {
 		return err
 	}
+	var ev Evidence
 	for _, id := range r.recovered {
-		w.Envelopes[id].Current.Committed = true
+		we := w.Envelopes[id]
+		if err := ev.add(id, we.Previous, we.Current, s.Envelopes[id]); err != nil {
+			return err
+		}
+		we.Current.Committed = true
 	}
 	committed, err := w.Encode()
 	if err != nil {
 		return err
 	}
-	return b.threeSteps(w.LastTime, prepared, store, committed)
+	return b.threeSteps(w.LastTime, prepared, store, committed, ev)
 }

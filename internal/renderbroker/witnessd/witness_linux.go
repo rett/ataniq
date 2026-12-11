@@ -333,7 +333,7 @@ func (w *Witness) write(kind string, wire []byte, next *rbstate.WitnessDoc) (Sta
 		w.broken = fmt.Errorf("%w: %w", ErrBroken, err)
 		return State{}, w.broken
 	}
-	if err := w.doc.SaveWitness(wire); err != nil {
+	if err := w.doc.SaveWitness(wire, rbstate.Evidence{}); err != nil {
 		w.broken = fmt.Errorf("%w: %w", ErrBroken, err)
 		return State{}, w.broken
 	}

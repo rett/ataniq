@@ -822,8 +822,8 @@ var errStopped = errors.New("stopped after the witness's first document")
 type witnessOnly struct{ c *witnessd.Client }
 
 func (w *witnessOnly) LoadWitness() ([]byte, error) { return w.c.LoadWitness() }
-func (w *witnessOnly) SaveWitness(wire []byte) error {
-	if err := w.c.SaveWitness(wire); err != nil {
+func (w *witnessOnly) SaveWitness(wire []byte, ev rbstate.Evidence) error {
+	if err := w.c.SaveWitness(wire, ev); err != nil {
 		return err
 	}
 	return errStopped
@@ -1001,13 +1001,20 @@ func vectorCase(t *testing.T, name string) *rbvector.Case {
 
 // memDomains holds a broker's two durable domains in memory, and passes
 // every crash boundary.
-type memDomains struct{ store, witness []byte }
+type memDomains struct {
+	store, witness []byte
+	evidence       rbstate.Evidence
+}
 
-func (m *memDomains) LoadStore() ([]byte, error)    { return bytes.Clone(m.store), nil }
-func (m *memDomains) SaveStore(wire []byte) error   { m.store = bytes.Clone(wire); return nil }
-func (m *memDomains) LoadWitness() ([]byte, error)  { return bytes.Clone(m.witness), nil }
-func (m *memDomains) SaveWitness(wire []byte) error { m.witness = bytes.Clone(wire); return nil }
-func (m *memDomains) Checkpoint(string)             {}
+func (m *memDomains) LoadStore() ([]byte, error)   { return bytes.Clone(m.store), nil }
+func (m *memDomains) SaveStore(wire []byte) error  { m.store = bytes.Clone(wire); return nil }
+func (m *memDomains) LoadWitness() ([]byte, error) { return bytes.Clone(m.witness), nil }
+func (m *memDomains) SaveWitness(wire []byte, ev rbstate.Evidence) error {
+	m.witness = bytes.Clone(wire)
+	m.evidence = ev
+	return nil
+}
+func (m *memDomains) Checkpoint(string) {}
 
 // eventClock is the time of the vector event being run.
 type eventClock struct{ now string }

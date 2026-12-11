@@ -70,7 +70,7 @@ type witnessDomain struct{ f *rbvector.Fakes }
 
 func (d witnessDomain) LoadWitness() ([]byte, error) { return d.f.Domains.Witness.Bytes(), nil }
 
-func (d witnessDomain) SaveWitness(wire []byte) error {
+func (d witnessDomain) SaveWitness(wire []byte, _ rbstate.Evidence) error {
 	w, err := rbvector.ParseWitness(wire)
 	if err != nil {
 		return err

@@ -122,7 +122,7 @@ func TestWitnessCommandServes(t *testing.T) {
 	}
 	var saveErr error
 	for range 100 {
-		if saveErr = c.SaveWitness(wire); saveErr == nil {
+		if saveErr = c.SaveWitness(wire, rbstate.Evidence{}); saveErr == nil {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)

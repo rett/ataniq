@@ -327,6 +327,10 @@ func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now strin
 		return fmt.Errorf("envelope %s: %w", id, err)
 	}
 	summary.Committed = true
+	var ev Evidence
+	if err := ev.add(id, nil, &summary, entry); err != nil {
+		return err
+	}
 	if err := raiseFloor(s, w, now); err != nil {
 		return err
 	}
@@ -352,7 +356,7 @@ func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now strin
 	if err := b.fence(); err != nil {
 		return err
 	}
-	if err := b.deps.Witness.SaveWitness(witness); err != nil {
+	if err := b.deps.Witness.SaveWitness(witness, ev); err != nil {
 		return b.halt(err)
 	}
 	b.witnessed(w.LastTime)
