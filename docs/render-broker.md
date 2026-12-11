@@ -215,16 +215,23 @@ stop transition in an otherwise matching entry yields `STORE_INCONSISTENT`.
 If the store loads, startup quarantines just the envelope with the forbidden
 receipt or inconsistent stop. The broker continues serving healthy envelopes.
 
-If a referenced file is missing or its size or SHA-256 digest disagrees with
-the reference, the whole store fails to load (`ErrDamaged`). At run time every
-operation that loads the domains answers `BROKER_DOWN`. At startup the broker
-exits with `the store: ...` before it can check any envelope.
+If a referenced envelope or output file is missing or its size or SHA-256
+digest disagrees with the reference, the whole store fails to load
+(`ErrDamaged`). At run time every operation that loads the domains answers
+`BROKER_DOWN`. At startup the broker exits with `the store: ...` before it
+can check any envelope.
 
-If the whole store is lost and the witness still holds the broker's state,
-startup refuses with `the store is empty but the witness holds a broker's
-state`. The specification fences each witnessed ID missing from the store.
-That check runs only after the store loads. If the witness holds exactly the
-first document for this configuration, startup finishes creating the empty store.
+Only a missing `store/root` file reads as an empty store. If `broker.key`
+survives and the witness holds exactly the first document for this
+configuration, startup finishes creating the store. For any other nonempty
+witness it refuses with `refused: the store is empty but the witness holds a
+broker's state: the store was lost or moved, and the owner decides what follows`.
+The check that fences individual missing envelope IDs runs only after the
+store loads.
+
+The store and `broker.key` share a state folder. If that folder loses all its
+contents while the witness holds state, startup stops at the key check with
+`refused: the instance key is missing while the witness holds state; the owner restores it`.
 
 The broker remembers one verified chain per envelope, keyed by the broker
 signing key ID, envelope ID and canonical entry digest. The digest covers the
@@ -393,10 +400,29 @@ the envelope and the owner's declared terms.
 }
 ```
 
-To set `installed_packs`, send a whole configuration under `config`. The
-pack name maps to the manifest digest of the pack on disk. Replace the
-uppercase placeholders with the store's owner principal, key ID and version,
-and the pack's name and digest. Keep every key entry and limit still in use.
+To set `installed_packs`, send a whole configuration under `config`. Map the
+pack name to `sha256:` followed by the lowercase hex SHA-256 digest of its
+`skill-manifest/1` text. Put the pack in the packs folder before starting
+the broker. The broker reads that folder once at startup.
+
+To compute the digest, make a file called `ROWS` outside the pack. For
+each regular file in the pack, write one line. Separate the three fields
+with tabs. Use its path relative to the pack (without `./`), the hex hash from
+`sha256sum < FILE`, and `1` if the owner's execute bit is set or `0` if
+clear. End each line with LF. Run `LC_ALL=C sort ROWS | sha256sum` to hash
+the rows in byte order. Put `sha256:` before the hex result in the configuration.
+
+For a new store, copy the principal and key ID, in that order, from the
+first start's journal line `made the first store, owner pin PRINCIPAL KEY_ID`.
+Use the version of the build that made the store (`0.0.0-dev` unless set
+at build time). An operator change does not check the version against the build.
+
+Check `owner_pin` before sending the file. The operator change accepts a
+mistyped pin as a rotation and answers `ok` without checking the signers
+file. The next start checks the pin against that file.
+If you sent the wrong pin, send another operator change with the correct pin
+before any restart. A mismatch prevents startup, and the operator command
+needs the broker running. Keep every key entry and limit still in use.
 This example includes the initial limits.
 
 ```json
@@ -540,11 +566,14 @@ a call it received. Only the next start decides that attempt, from durable
 evidence, as an uncertain outcome (`RESTART_OUTCOME_UNKNOWN` or
 `RESTART_AFTER_ACCEPT`) with its reservation kept.
 
-Before the provider send, a load, clock or signing failure keeps its own
-answer and does not by itself halt the broker. Once a write sends its first
+Before the provider send, a failed load of the store or witness answers
+`BROKER_DOWN`. The operator sees the same answer as for a halt, but the next
+request tries the load again. A clock or signing failure before the send also
+keeps its own answer without halting the broker. Once a write sends its first
 save to the witness, any failed witness exchange or store save halts the
-broker, even if no provider request went out. This applies to registration,
-stop, qualification, operator changes, a lookup's audit write and admission.
+broker, even if no provider request went out. This applies to registration
+(including a successor), stop, reconcile, release, import, qualification,
+operator changes, a lookup's audit write and admission.
 
 A halt stops writes as well as requests. A request waiting for an envelope or
 the write lock also answers
@@ -636,19 +665,29 @@ reason to rely on it for more than the scratch machine.
   If the witness took an operator change or qualification before the store
   saved it, the next broker start logs `recovered STORE_STALE`. Launches,
   reads and owner records that reach the policy check answer `STORE_STALE`.
-  Send the byte-identical change again. An operator change must produce the
-  witnessed configuration. A qualification must match the witnessed signed
-  record in canonical JSON. A correction that changes the witnessed value is
-  refused. For a pin rotation, startup first checks the signers file against
-  the pin still in the store. If the file already has the new pin, put the old
-  pin back, start the broker, re-send the rotation, then set the new pin in
-  the file again.
-- **Damaged or lost store files can stop the whole broker.** One unreadable
-  entry due to a missing file or a size or digest mismatch prevents all
-  envelopes from loading. Losing the store while the witness retains state
-  beyond its first document prevents startup. Both cases require damaged or
-  lost files. A process crash alone does not cause either. Both fail closed,
-  and no owner command can get past either one.
+  In either case, run `ataniq-render operator FILE` with the witnessed
+  configuration. The resulting configuration digest must match the witness
+  or the change answers `STORE_STALE`. On a match, the same step restores the
+  store's qualifications from the witness. The server also accepts a matching
+  witnessed qualification record in canonical JSON. No shipped command sends one.
+
+  After an interrupted pin rotation, startup first checks the signers file
+  against the pin still in the store. If the file already has the new pin,
+  the refusal starts with `refused: the operator configuration's owner_pin is
+  not the pin of`, followed by the signers file path and the mismatch. Put
+  the old pin back in the file, start the broker, send the witnessed
+  configuration, then set the new pin in the file again.
+- **Damaged or lost store files can stop the whole broker.** A missing or
+  damaged referenced envelope or output file prevents all envelopes from
+  loading. With the store root missing and the witness past its first
+  document, startup refuses even if the instance key survives. Losing the
+  key along with the store stops startup at the earlier key check whenever
+  the witness holds state. See [the witness](#the-witness) for the refusals.
+- **Recovery needs the original pack.** If an attempt is ready to settle or
+  has settled with output still to publish, startup needs the pack with the
+  digest in its envelope to build the recovery receipt. Removing that pack
+  or changing its digest makes the next start fail for every envelope. Put
+  the original pack back in the packs folder and start the broker again.
 - **The witness takes the counters as the broker states them.** It refuses a
   change that rewrites history (counters that go down, a receipt head that goes
   back, a dropped stop), but it sees summaries, not receipts: a rising head is
