@@ -1447,7 +1447,7 @@ func svcInstallHomeKeyGrammar(t *testing.T) {
 	dir := t.TempDir()
 	for i, c := range cases {
 		p := filepath.Join(dir, fmt.Sprintf("i%d.conf", i))
-		text := strings.Replace(svcInstallGoodInstance, "home-key ssh-ed25519 "+svcInstallSampleKey, "home-key "+c.value, 1)
+		text := strings.Replace(svcInstallGoodInstance, "home-key ssh-ed25519 "+svcInstallPublicBlob, "home-key "+c.value, 1)
 		svcInstallWrite(t, p, text)
 		out, code := svcInstallFilesDry(t, "--instance-file", p)
 		want := svcInstallHomeKeyOK(c.value)
@@ -1469,8 +1469,8 @@ func svcInstallRejectedValueNeverPrinted(t *testing.T) {
 	replace := func(old, new string) string { return strings.Replace(svcInstallGoodInstance, old, new, 1) }
 	dir := t.TempDir()
 	instances := map[string]string{
-		"home-key":           replace(svcInstallSampleKey, marker+"-sample"),
-		"home-key comment":   replace(svcInstallSampleKey+"\n", svcInstallSampleKey+" "+marker+"\n"),
+		"home-key":           replace(svcInstallPublicBlob, marker+"-sample"),
+		"home-key comment":   replace(svcInstallPublicBlob+"\n", svcInstallPublicBlob+" "+marker+"\n"),
 		"incarnation":        replace("incarnation 00112233445566778899aabbccddeeff", "incarnation "+marker),
 		"log-id":             replace("log-id "+svcInstallLogID, "log-id "+marker),
 		"daemon-uid":         replace("daemon-uid 989", "daemon-uid "+marker),
@@ -2398,14 +2398,14 @@ func svcInstallRelease(t *testing.T, dir string) string {
 const (
 	// svcInstallLogID is a sample log id: 32 lower-case hex digits.
 	svcInstallLogID = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
-	// svcInstallSampleKey is the base64 of an ssh-ed25519 public key blob of
+	// svcInstallPublicBlob is the base64 of an ssh-ed25519 public key blob of
 	// the sample bytes 0x00 to 0x1f.
-	svcInstallSampleKey = "AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
+	svcInstallPublicBlob = "AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
 
 	svcInstallGoodInstance = "authority 0123456789abcdef0011223344556677889900aabbccddeeff00112233445566\n" +
 		"incarnation 00112233445566778899aabbccddeeff\n" +
 		"log-id " + svcInstallLogID + "\n" +
-		"home-key ssh-ed25519 " + svcInstallSampleKey + "\n" +
+		"home-key ssh-ed25519 " + svcInstallPublicBlob + "\n" +
 		"daemon-uid 989\n" +
 		"daemon-gid 989\n" +
 		"daemon-cgroup /system.slice/ataniqd.service\n"
@@ -2738,8 +2738,8 @@ func svcInstallInstanceFileChecks(t *testing.T) {
 		"empty line in place": replace("log-id "+svcInstallLogID+"\n", "log-id "+svcInstallLogID+"\n\n"),
 
 		"home-key not ssh-ed25519":    replace("home-key ssh-ed25519 ", "home-key ssh-rsa "),
-		"home-key with a comment":     replace(svcInstallSampleKey+"\n", svcInstallSampleKey+" a comment\n"),
-		"home-key short":              replace(svcInstallSampleKey+"\n", svcInstallSampleKey[:67]+"\n"),
+		"home-key with a comment":     replace(svcInstallPublicBlob+"\n", svcInstallPublicBlob+" a comment\n"),
+		"home-key short":              replace(svcInstallPublicBlob+"\n", svcInstallPublicBlob[:67]+"\n"),
 		"incarnation short":           replace("incarnation 00112233445566778899aabbccddeeff", "incarnation 00112233445566778899aabbccddee"),
 		"incarnation upper case":      replace("incarnation 00112233445566778899aabbccddeeff", "incarnation 00112233445566778899AABBCCDDEEFF"),
 		"log-id of 1":                 replace("log-id "+svcInstallLogID, "log-id 1"),

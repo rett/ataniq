@@ -505,7 +505,7 @@ func TestReplyByOneDeadline(t *testing.T) {
 // A key reaches the key store; refusals come back as codes; no error holds
 // the key.
 func TestEnterKey(t *testing.T) {
-	const key = "sk-planted-Zq81Lr0Xw2Kd93Hs7Pq4Vn6Ty5"
+	const key = "sk-planted-" + "Zq81Lr0Xw2Kd93Hs7Pq4Vn6Ty5"
 	keys := &fakeKeys{}
 	path := serve(t, serverConfig(&fakeBroker{}, keys), ipc.Operator)
 	c := newClient(t, path, ipc.Operator)

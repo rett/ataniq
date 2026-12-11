@@ -276,7 +276,7 @@ func TestSeatDecideChallengeTakesTheCardAsShown(t *testing.T) {
 	}
 	q := r.daemon.decideChs[0]
 	want := DecideChallengeRequest{ID: testCardID, BindingSHA256: strings.Repeat("ab", 32), Approve: true, SignedOff: []int{0},
-		Credential: "0123456789abcdef", Reading: Reading{Opened: opened, PagesRead: []int{0, 1, 2}, Pages: 3, Review: strings.Repeat("ef", 32),
+		Credential: testDisplayID, Reading: Reading{Opened: opened, PagesRead: []int{0, 1, 2}, Pages: 3, Review: strings.Repeat("ef", 32),
 			Whole: AllWhole}, Now: r.clock.Now()}
 	if !reflect.DeepEqual(q, want) {
 		t.Errorf("the port got %+v\nwant %+v", q, want)
@@ -1490,7 +1490,7 @@ func TestSeatDecideRevokedEndsEveryLoginOfTheKey(t *testing.T) {
 	a, b, c := r.login(t), r.login(t), r.login(t)
 	r.daemon.mu.Lock()
 	saved := r.daemon.loginRes
-	r.daemon.loginRes.Credential = "fedcba9876543210"
+	r.daemon.loginRes.Credential = otherDisplayID
 	r.daemon.loginRes.CredentialID = bytes.Repeat([]byte{0x22}, 32)
 	r.daemon.mu.Unlock()
 	r.clock.Advance(loginAllWindow)

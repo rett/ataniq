@@ -18,6 +18,7 @@ import (
 const (
 	vectorInstance = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 	vectorBinding  = "12969c837bce0f6598da9ece4c5e885ec6a669e731f542dbb4a05d3313aabf6c"
+	otherDisplayID = "0123456789abcdef"
 	sampleChallID  = "0011223344556677"
 	sampleKeyID    = "be45cb2605bf36be" // the display id of the bytes 0x00 to 0x0f
 )
@@ -504,7 +505,7 @@ func TestSeatResultsContent(t *testing.T) {
 	}
 
 	logins := map[string]func(*SeatLoginResult){
-		"another credential's display id": func(r *SeatLoginResult) { r.Credential = "0123456789abcdef" },
+		"another credential's display id": func(r *SeatLoginResult) { r.Credential = otherDisplayID },
 		"a display id in capitals":        func(r *SeatLoginResult) { r.Credential = strings.ToUpper(r.Credential) },
 		"a short credential id": func(r *SeatLoginResult) {
 			r.CredentialID = r.CredentialID[:15]
@@ -531,7 +532,7 @@ func TestSeatResultsContent(t *testing.T) {
 		_, err := EncodeSeatLoginParams(p)
 		refused(t, err, record.CodeRecordInvalid, "login params: "+name)
 	}
-	_, err := DecodeSeatLoginResult(bytes.Replace(sample, []byte(sampleKeyID), []byte("0123456789abcdef"), 1))
+	_, err := DecodeSeatLoginResult(bytes.Replace(sample, []byte(sampleKeyID), []byte(otherDisplayID), 1))
 	refused(t, err, record.CodeRecordInvalid, "decoding another credential's display id")
 }
 

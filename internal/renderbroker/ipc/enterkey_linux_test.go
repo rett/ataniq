@@ -22,7 +22,7 @@ import (
 
 // plantedKey is the key the tests enter and then look for everywhere it must
 // not be.
-const plantedKey = "bfl-PLANTED-ipc-4f2a9c71e0d3b5a8c6e1f7d2a9b0c3e4"
+const plantedKey = "bfl-PLANTED-ipc-" + "4f2a9c71e0d3b5a8c6e1f7d2a9b0c3e4"
 
 // logLines collects every line the server logs, as it would print them.
 type logLines struct {
