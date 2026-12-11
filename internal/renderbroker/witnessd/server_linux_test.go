@@ -41,7 +41,7 @@ func TestWitnessClientRoundTrip(t *testing.T) {
 		if _, err := c.LoadWitness(); err != nil && !errors.Is(err, ErrEmpty) {
 			t.Fatal(err)
 		}
-		if err := c.SaveWitness(d.wire(t)); err != nil {
+		if err := c.SaveWitness(d.wire(t), rbstate.Evidence{}); err != nil {
 			t.Fatalf("save %+v: %v", d, err)
 		}
 	}
@@ -59,13 +59,13 @@ func TestWitnessClientRoundTrip(t *testing.T) {
 	c2 := s.client(t, anchor)
 	next := global
 	next.audit = 2
-	if err := c2.SaveWitness(next.wire(t)); err != nil {
+	if err := c2.SaveWitness(next.wire(t), rbstate.Evidence{}); err != nil {
 		t.Fatal(err)
 	}
 	// A refused change reaches rbstate as an error and writes nothing.
 	back := next
 	back.audit = 1
-	if err := c2.SaveWitness(back.wire(t)); !errors.Is(err, ErrHistory) {
+	if err := c2.SaveWitness(back.wire(t), rbstate.Evidence{}); !errors.Is(err, ErrHistory) {
 		t.Fatalf("history: %v", err)
 	}
 	equalKinds(t, dir, MarkGenesis, MarkPrepare, MarkCommit, MarkGeneration, MarkPrepare, MarkPrepare)
@@ -77,7 +77,7 @@ func TestWitnessClientConflict(t *testing.T) {
 	s := serve(t, newState(t), Config{})
 	a := s.client(t, brokerDir(t))
 	b := s.client(t, brokerDir(t))
-	if err := a.SaveWitness(genesis().wire(t)); err != nil {
+	if err := a.SaveWitness(genesis().wire(t), rbstate.Evidence{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.LoadWitness(); err != nil {
@@ -88,12 +88,12 @@ func TestWitnessClientConflict(t *testing.T) {
 	}
 	one := genesis()
 	one.audit = 1
-	if err := b.SaveWitness(one.wire(t)); err != nil {
+	if err := b.SaveWitness(one.wire(t), rbstate.Evidence{}); err != nil {
 		t.Fatal(err)
 	}
 	two := one
 	two.audit = 2
-	err := a.SaveWitness(two.wire(t))
+	err := a.SaveWitness(two.wire(t), rbstate.Evidence{})
 	var refused *RefusedError
 	if !errors.Is(err, ErrConflict) || !errors.As(err, &refused) || refused.Code != CodeConflict {
 		t.Fatalf("stale save: %v", err)
@@ -101,7 +101,7 @@ func TestWitnessClientConflict(t *testing.T) {
 	if _, err := a.LoadWitness(); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SaveWitness(two.wire(t)); err != nil {
+	if err := a.SaveWitness(two.wire(t), rbstate.Evidence{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -124,7 +124,7 @@ func TestWitnessServerPeer(t *testing.T) {
 			dir := newState(t)
 			s := serve(t, dir, Config{BrokerUID: broker, Peer: c.peer})
 			cl := s.client(t, brokerDir(t))
-			err := cl.SaveWitness(genesis().wire(t))
+			err := cl.SaveWitness(genesis().wire(t), rbstate.Evidence{})
 			if c.admit {
 				if err != nil {
 					t.Fatal(err)
@@ -215,7 +215,7 @@ func TestRestoreWitnessBehindAnchor(t *testing.T) {
 		s := serve(t, dir, Config{})
 		anchor := brokerDir(t)
 		c := s.client(t, anchor)
-		if err := c.SaveWitness(genesis().wire(t)); err != nil {
+		if err := c.SaveWitness(genesis().wire(t), rbstate.Evidence{}); err != nil {
 			t.Fatal(err)
 		}
 		s.stop()
@@ -225,7 +225,7 @@ func TestRestoreWitnessBehindAnchor(t *testing.T) {
 		if _, err := c.LoadWitness(); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.SaveWitness(func() docOf { d := genesis(); d.gen = 2; return d }().wire(t)); err != nil {
+		if err := c.SaveWitness(func() docOf { d := genesis(); d.gen = 2; return d }().wire(t), rbstate.Evidence{}); err != nil {
 			t.Fatal(err)
 		}
 		s.stop()
@@ -238,7 +238,7 @@ func TestRestoreWitnessBehindAnchor(t *testing.T) {
 		if _, err := s.client(t, anchor).LoadWitness(); !errors.Is(err, ErrBehind) {
 			t.Fatalf("restored witness: %v", err)
 		}
-		if err := s.client(t, anchor).SaveWitness(genesis().wire(t)); !errors.Is(err, ErrBehind) {
+		if err := s.client(t, anchor).SaveWitness(genesis().wire(t), rbstate.Evidence{}); !errors.Is(err, ErrBehind) {
 			t.Fatalf("save to a restored witness: %v", err)
 		}
 	})
@@ -252,13 +252,13 @@ func TestRestoreWitnessBehindAnchor(t *testing.T) {
 			t.Fatalf("emptied witness: %v", err)
 		}
 		other := s.client(t, brokerDir(t))
-		if err := other.SaveWitness(genesis().wire(t)); err != nil {
+		if err := other.SaveWitness(genesis().wire(t), rbstate.Evidence{}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := other.LoadWitness(); err != nil {
 			t.Fatal(err)
 		}
-		if err := other.SaveWitness(func() docOf { d := genesis(); d.audit = 1; return d }().wire(t)); err != nil {
+		if err := other.SaveWitness(func() docOf { d := genesis(); d.audit = 1; return d }().wire(t), rbstate.Evidence{}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.LoadWitness(); !errors.Is(err, ErrBehind) {

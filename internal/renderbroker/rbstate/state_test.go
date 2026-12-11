@@ -23,6 +23,7 @@ type memory struct {
 	now            string
 	crashAt        string
 	log            []string
+	evidence       []Evidence
 	// transport is the provider the broker reaches, nil for none.
 	transport *scripted
 	// onCheckpoint, when set, is told every boundary after it is logged.
@@ -59,7 +60,8 @@ func (m *memory) SaveStore(wire []byte) error {
 	return err
 }
 
-func (m *memory) SaveWitness(wire []byte) error {
+func (m *memory) SaveWitness(wire []byte, ev Evidence) error {
+	m.evidence = append(m.evidence, ev)
 	if _, err := ParseWitness(wire); err != nil {
 		return err
 	}
@@ -68,7 +70,7 @@ func (m *memory) SaveWitness(wire []byte) error {
 		return err
 	}
 	if m.judge != nil {
-		if refused := m.judge.SaveWitness(wire); refused != nil {
+		if refused := m.judge.SaveWitness(wire, ev); refused != nil {
 			m.refused = append(m.refused, refused)
 			return refused
 		}

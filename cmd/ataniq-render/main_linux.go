@@ -517,7 +517,7 @@ func openDomains(store *diskstore.Store, witness rbstate.Witness, pin hostkey.Pi
 	held, err := witness.LoadWitness()
 	switch {
 	case errors.Is(err, witnessd.ErrEmpty):
-		if err := witness.SaveWitness(witnessWire); err != nil {
+		if err := witness.SaveWitness(witnessWire, rbstate.Evidence{}); err != nil {
 			return rbstate.Config{}, fmt.Errorf("the witness's first document: %w", err)
 		}
 	case err != nil:

@@ -71,13 +71,21 @@ func (d storeDomain) SaveStore(wire []byte) error {
 
 func (d storeDomain) LoadWitness() ([]byte, error) { return d.f.Domains.Witness.Bytes(), nil }
 
-func (d storeDomain) SaveWitness(wire []byte) error {
+func (d storeDomain) SaveWitness(wire []byte, ev rbstate.Evidence) error {
 	w, err := rbvector.ParseWitness(wire)
 	if err != nil {
 		return err
 	}
 	d.f.Domains.Witness = w
 	d.h.persist("witness.json", wire)
+	for _, receipts := range ev.Receipts {
+		for _, raw := range receipts {
+			d.h.saved = append(d.h.saved, raw)
+		}
+	}
+	for _, raw := range ev.OwnerRecords {
+		d.h.saved = append(d.h.saved, raw)
+	}
 	return nil
 }
 

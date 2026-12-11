@@ -63,7 +63,7 @@ func (j judged) LoadWitness() ([]byte, error) {
 	return s.Witness, err
 }
 
-func (j judged) SaveWitness(wire []byte) error {
+func (j judged) SaveWitness(wire []byte, _ rbstate.Evidence) error {
 	s, err := j.w.Read(0)
 	if err != nil {
 		return err

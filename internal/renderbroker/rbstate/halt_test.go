@@ -280,7 +280,7 @@ type heldSave struct {
 	out, letGo chan struct{}
 }
 
-func (w heldSave) SaveWitness([]byte) error {
+func (w heldSave) SaveWitness([]byte, Evidence) error {
 	close(w.out)
 	<-w.letGo
 	return errSave

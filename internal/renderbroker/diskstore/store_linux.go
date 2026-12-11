@@ -364,7 +364,7 @@ func (s *Store) Close() error { return s.d.close() }
 func (w *Witness) LoadWitness() ([]byte, error) { return w.d.load() }
 
 // SaveWitness commits wire, the witness's canonical bytes, as a whole.
-func (w *Witness) SaveWitness(wire []byte) error { return w.d.save(wire) }
+func (w *Witness) SaveWitness(wire []byte, _ rbstate.Evidence) error { return w.d.save(wire) }
 
 // Close drops the lock and the folders. A closed witness answers ErrClosed.
 func (w *Witness) Close() error { return w.d.close() }

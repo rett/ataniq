@@ -162,8 +162,8 @@ func (c *Client) LoadWitness() ([]byte, error) {
 // SaveWitness sends wire to the witness as the change it is from the
 // document last read: genesis, generation, commit or prepare. The witness's
 // answer must name wire's digest at the next sequence; the anchor then
-// moves to it.
-func (c *Client) SaveWitness(wire []byte) error {
+// moves to it. W2 will send the evidence with the prepare.
+func (c *Client) SaveWitness(wire []byte, _ rbstate.Evidence) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.known {

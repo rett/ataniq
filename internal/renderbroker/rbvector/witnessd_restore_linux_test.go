@@ -48,7 +48,7 @@ func newRestoreRig(t *testing.T) *restoreRig {
 	if err := r.h.store.SaveStore(domains.Store.Bytes()); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.h.client.SaveWitness(domains.Witness.Bytes()); err != nil {
+	if err := r.h.client.SaveWitness(domains.Witness.Bytes(), rbstate.Evidence{}); err != nil {
 		t.Fatal(err)
 	}
 	r.process()
