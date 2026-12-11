@@ -16,8 +16,10 @@ import (
 )
 
 const (
-	testOrigin = "https://seat.example"
-	testRPID   = "seat.example"
+	testDisplayID  = "0123456789abcdef"
+	otherDisplayID = "fedcba9876543210"
+	testOrigin     = "https://seat.example"
+	testRPID       = "seat.example"
 )
 
 // testClientHeader is the header the rig's app reads a client's address
@@ -310,7 +312,7 @@ func newRig(t *testing.T, mod ...func(*Config)) *rig {
 		daemon: &fakeDaemon{
 			words:    [WordCount]string{"amber", "birch", "cedar", "delta", "ember", "fjord", "garnet", "heron"},
 			loginCh:  LoginChallenge{Challenge: bytes.Repeat([]byte{0x5a}, 32), Allow: [][]byte{testCredentialID}},
-			loginRes: LoginResult{Credential: "0123456789abcdef", CredentialID: testCredentialID, Kind: "platform-passkey"},
+			loginRes: LoginResult{Credential: testDisplayID, CredentialID: testCredentialID, Kind: "platform-passkey"},
 			listing: Listing{
 				Pending: []Item{{ID: testCardID, Project: "ataniq", Verb: "feature finish", Feature: "seat-glue",
 					Asked: time.Date(2026, 11, 22, 11, 0, 0, 0, time.UTC), Expires: time.Date(2026, 11, 22, 15, 0, 0, 0, time.UTC), Held: true}},
