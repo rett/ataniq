@@ -48,7 +48,7 @@ const goldenDir = "../../internal/leadholder/wire/testdata/canary"
 const (
 	goldenEpoch     = 1
 	goldenMessageID = "golden-msg-1"
-	goldenToken     = "0123456789abcdef-golden"
+	goldenMarker    = "0123456789abcdef-golden"
 	maskedTicket    = "0000000000000000000000000000000000000000000000000000000000000000"
 )
 
@@ -435,8 +435,8 @@ func TestCanaryHolderAndIntakeLayers(t *testing.T) {
 	if got := w.gitIn("log", "-1", "--format=%s", standInBranch); got != standInSubject {
 		t.Errorf("the commit's subject is %q, want %q", got, standInSubject)
 	}
-	if got := w.gitIn("show", standInBranch+":"+standInTokenFile); got != goldenToken {
-		t.Errorf("the commit's token file holds %q, want %q", got, goldenToken)
+	if got := w.gitIn("show", standInBranch+":"+standInTokenFile); got != goldenMarker {
+		t.Errorf("the commit's token file holds %q, want %q", got, goldenMarker)
 	}
 	if got := w.gitIn("rev-parse", standInBranch+"^"); got != w.upstreamTip {
 		t.Errorf("the commit's parent is %s, want the upstream tip %s", got, w.upstreamTip)
@@ -682,8 +682,8 @@ func TestCanaryAcceptingPathReachesSubmitted(t *testing.T) {
 	if !strings.HasPrefix(commit, short) {
 		t.Errorf("result.txt names %s, the commit on %s is %s", short, standInBranch, commit)
 	}
-	if got := w.gitIn("show", standInBranch+":"+standInTokenFile); got != goldenToken {
-		t.Errorf("the commit's token file holds %q, want %q", got, goldenToken)
+	if got := w.gitIn("show", standInBranch+":"+standInTokenFile); got != goldenMarker {
+		t.Errorf("the commit's token file holds %q, want %q", got, goldenMarker)
 	}
 	if got := w.gitIn("rev-parse", commit+"^"); got != w.upstreamTip {
 		t.Errorf("the commit's parent is %s, want the upstream tip %s", got, w.upstreamTip)

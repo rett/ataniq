@@ -31,7 +31,7 @@ func TestParseToken(t *testing.T) {
 		{"upper case", "canary-token: 0123456789ABCDEF-sample", "", false},
 		{"underscore", "canary-token: 0123456789abcdef_sample", "", false},
 		{"a dot", "canary-token: 0123456789abcdef.sample", "", false},
-		{"a space inside", "canary-token: 0123456789abcdef sample", "", false},
+		{"a space inside", "canary-token: " + "0123456789abcdef sample", "", false},
 		{"a trailing space", "canary-token: " + testToken + " ", "", false},
 		{"a trailing tab", "canary-token: " + testToken + "\t", "", false},
 		{"shell text after", "canary-token: " + testToken + "; touch x", "", false},
