@@ -109,38 +109,42 @@ func TestInterruptedExchangePrecedence(t *testing.T) {
 		{"fetch disallowed", fetch, 200, "image/jpeg", rbrecord.OutputTypeMismatch, rbrecord.OutputTypeMismatch},
 		{"fetch allowed", fetch, 200, "image/png", rbrecord.FetchFailed, rbrecord.OutputTooLarge},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := tc.req
-			req.MaxBytes = 8
-			for _, size := range []int{0, 4, 8, 9} {
-				for _, same := range []bool{false, true} {
-					body := &interruptedBytes{bytes.Repeat([]byte(" "), size), same, io.ErrUnexpectedEOF}
-					resp, err := transportWithBody(t, tc.status, io.NopCloser(body)).Send(req)
-					var got rbrecord.Code
-					switch req.Op {
-					case "submit":
-						out, _ := rbstate.JudgeSubmit(resp, err, rbstate.Exchange{}, nil)
-						got = out.Code
-					case "poll":
-						out, _ := rbstate.JudgePoll(resp, err, "job", rbstate.Exchange{})
-						got = out.Code
-					case "fetch":
-						code, stored := rbstate.JudgeFetch(resp, err, []string{tc.allowed}, req.MaxBytes)
-						if stored != nil {
-							t.Fatal("published an interrupted output")
+		for _, readErr := range []error{io.ErrUnexpectedEOF, context.DeadlineExceeded} {
+			t.Run(tc.name+"/"+readErr.Error(), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					req := tc.req
+					req.MaxBytes = 8
+					for _, size := range []int{0, 4, 8, 9} {
+						for _, same := range []bool{false, true} {
+							body := &interruptedBytes{bytes.Repeat([]byte(" "), size), same, readErr}
+							resp, err := transportWithBody(t, tc.status, io.NopCloser(body)).Send(req)
+							var got rbrecord.Code
+							switch req.Op {
+							case "submit":
+								out, _ := rbstate.JudgeSubmit(resp, err, rbstate.Exchange{}, nil)
+								got = out.Code
+							case "poll":
+								out, _ := rbstate.JudgePoll(resp, err, "job", rbstate.Exchange{})
+								got = out.Code
+							case "fetch":
+								code, stored := rbstate.JudgeFetch(resp, err, []string{tc.allowed}, req.MaxBytes)
+								if stored != nil {
+									t.Fatal("published an interrupted output")
+								}
+								got = code
+							}
+							want := tc.want
+							if int64(size) > req.MaxBytes {
+								want = tc.overflow
+							}
+							if got != want || resp.Status != tc.status {
+								t.Errorf("bytes=%d same-read=%t: HTTP %d, %s; want HTTP %d, %s", size, same, resp.Status, got, tc.status, want)
+							}
 						}
-						got = code
 					}
-					want := tc.want
-					if int64(size) > req.MaxBytes {
-						want = tc.overflow
-					}
-					if got != want || resp.Status != tc.status {
-						t.Errorf("bytes=%d same-read=%t: HTTP %d, %s; want HTTP %d, %s", size, same, resp.Status, got, tc.status, want)
-					}
-				}
-			}
-		})
+				})
+			})
+		}
 	}
 }
 

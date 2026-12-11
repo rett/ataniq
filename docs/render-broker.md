@@ -240,7 +240,8 @@ keeps these rules:
   publishes no output for that slot. An observed type or size violation
   still stops the envelope. Closing the body preserves the outcome.
 - An incomplete submit or poll JSON body retains its HTTP status. A read
-  failure before the deadline or a JSON body over 1 MiB yields
+  failure before the broker's deadline (including a reader-reported timeout)
+  or a JSON body over 1 MiB yields
   `PROVIDER_MALFORMED`, keeps
   the reservation and stops the envelope. A fetch checks the slot's media
   type first. A disallowed type yields `OUTPUT_TYPE_MISMATCH` even when the

@@ -267,7 +267,7 @@ func readBody(body io.Reader, maxBytes int64, deadline time.Time) ([]byte, error
 		// The overflow byte decides even when Read returns it with an error.
 		return data, nil
 	}
-	if !time.Now().Before(deadline) || errors.Is(err, context.DeadlineExceeded) {
+	if !time.Now().Before(deadline) {
 		return nil, rbstate.ErrWallClock
 	}
 	if err != nil {
