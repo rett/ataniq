@@ -247,7 +247,7 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 			// An incomplete JSON document cannot supply provider evidence.
 			data = nil
 		}
-	} else if r.Op == "poll" && !time.Now().Before(deadline) {
+	} else if r.Op == "poll" && time.Now().After(deadline) {
 		return rbstate.Response{}, rbstate.ErrWallClock
 	}
 	media := ""

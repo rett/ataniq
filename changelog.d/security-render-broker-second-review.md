@@ -74,3 +74,4 @@
   The broker judges a body timeout by its own clock. A reader reporting a deadline early follows the interrupted-read rules.
   The client closes the connection and clears its request if it cannot set the exchange deadline.
   A forbidden stored receipt outcome halts the broker before recovery or history can sign or serve it.
+  A status-only poll response at the deadline keeps its HTTP status. A redirect stops the envelope.

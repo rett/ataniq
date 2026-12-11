@@ -242,7 +242,8 @@ keeps these rules:
   core refuses it. The client keeps no cookie jar, ignores the proxy
   environment, retries nothing and reuses no connection.
 - Only a 200 response or a 4xx submit requires a body. Every other status
-  decides the outcome as soon as the headers arrive. A redirect stops the
+  decides the outcome as soon as the headers arrive, including headers received
+  exactly at the deadline on submit, poll or fetch. A redirect stops the
   envelope even when its Location is invalid. The poll deadline covers
   credential lookup and the exchange through the deciding status or, for
   a 200, EOF or the response-size cap. A required submit or poll read that
