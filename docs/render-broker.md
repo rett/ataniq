@@ -638,15 +638,26 @@ a symbolic link, not writable by group or others and with no setuid, setgid or
 sticky bit, holding `on` or `off` (one newline after it is allowed). An absent
 switch is `off`. Any other text or file refuses the start
 (`refused: the stand-in switch PATH: REASON`). When it is `on` the broker sends
-every provider request to the stand-in provider, which answers in the broker's
-own process: nothing leaves the machine and no key is used, whatever keys are
-on file. The journal then says so at the start:
+every submit, poll and fetch to the stand-in provider. It answers in the
+broker's own process without sending a request or using a key. The broker
+charges the signed envelope and signs ordinary receipts with its real instance
+key. The receipts carry no stand-in mark. Only the startup journal line
+identifies the switch setting.
 
 ```
 ataniq-render: DEV LAUNCH: the stand-in switch /etc/ataniq-devlaunch/render-standin is on: the stand-in provider answers every provider request for the packs NAMES; nothing is sent and no key is used
 ```
 
-The switch is read at the start only: restart the broker after changing it.
+Never register a real-key envelope while the switch is on. Keep stand-in and
+real envelopes in separate stores. Start with a fresh store and its own empty
+witness when going real.
+
+Change the switch only with no attempt open, then restart the broker to read
+it. On restart an admitted or accepted attempt still awaiting its receipt
+becomes uncertain (`RESTART_OUTCOME_UNKNOWN` or `RESTART_AFTER_ACCEPT`,
+respectively). Its reservation stays held for reconciliation. A ready attempt
+settles from stored evidence, and a settled attempt can publish stored bytes.
+Recovery sends no part of the old attempt to the newly selected provider.
 
 ## The sandbox gate
 
