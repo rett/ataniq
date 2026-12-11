@@ -277,7 +277,7 @@ connect.
 
 | Command | Socket | What it does |
 | --- | --- | --- |
-| `ataniq-render key enter LABEL` | Operator | Reads the provider key from standard input and sends it under `LABEL`. On a terminal it turns the echo off while it reads, and reads nothing unless the terminal's settings, read back, show the echo off. Afterwards it turns back on only the echo settings it turned off, keeping any other change made to the terminal meanwhile. It never takes the key from an argument. |
+| `ataniq-render key enter LABEL` | Operator | Reads the provider key from standard input and sends it under `LABEL`. Standard input must be a pipe or regular file. A terminal is refused before reading. The key never goes in an argument. |
 | `ataniq-render key list` | None | Prints the labels of the keys on file, one per line, from the `credentials` folder of the state folder. It never opens a key file and never creates the folder. |
 | `ataniq-render operator FILE` | Operator | Sends an operator change. |
 | `ataniq-render register FILE` | Operator | Sends a signed `render-envelope/1` and prints the answer's kind, the envelope state and the registration (the file's envelope id and the ledger head). |
@@ -342,28 +342,15 @@ followed by `not done:`. A wrong use prints the usage and exits 2. Local
 failures, such as an unreadable file or a socket that does not admit the
 account, go to standard error with exit 1.
 
-**Entering a key.** Type the key at the prompt, or pipe it:
-`ataniq-render key enter LABEL < FILE`. The command reads one line, at most
-4096 characters, and drops the newline. It checks the key's form before it
-sends anything, and clears its copy once sent. The key never reaches an
-argument, an output, an error or a log line. A label that is not an identifier
-is refused without being printed, since it may be a key typed in the wrong
-place. Standard input is read without blocking while the key is entered, so an
-interruption (Ctrl-C) ends the entry within a twentieth of a second even when
-another program reads the same input. Regular files are read at the shared
-file position, which advances with each byte read. For streams, the command opens
-a private non-blocking description through `/proc/self/fd` and leaves the caller's
-file flags intact. A descriptor that cannot be reopened this way, including
-a socket, is refused before reading. Key entry also refuses a PTY master, whose
-reopen would allocate another terminal. Restart the broker after the first key enters.
-
-Key entry locks the terminal through echo restoration. It refuses a terminal
-already locked by another reader or with character echo already off.
-Before prompting or reading, key entry verifies that character echo and
-newline echo are both off. When restoring echo, it retries an interrupted settings query. If
-the terminal settings remain unreadable, it uses the settings saved at entry.
-It retries an interrupted restore write. If restoration fails, the command reports
-the error and discards the key before sending.
+**Entering a key.** Run `systemd-ask-password 'Key:' | ataniq-render key enter LABEL`
+or `ataniq-render key enter LABEL < FILE`. The command refuses terminal input
+before prompting or reading. Supply exactly one line of 1 to 4096 visible
+ASCII characters followed by EOF. The final newline (LF or CRLF) is optional.
+For a pipe, close the writing end after supplying the key. Two entries sharing
+one pipe are unsupported. A regular file is read in one bounded read at its
+current position. The command checks the key before sending it and clears its
+copy afterwards. The key never reaches an argument, output, error or log line.
+Restart the broker after the first key enters.
 
 **Receipts.** `render-receipts/1` is a gate request: the gate's key signs
 it, and only a gate peer reaches the gate socket, so `receipts` runs as a gate

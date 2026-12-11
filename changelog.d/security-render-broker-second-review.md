@@ -1,8 +1,4 @@
-- `ataniq-render key enter` reads the key only from a terminal whose echo it
-  turned off or from an input that is clearly not a terminal (a pipe, a
-  socket or a regular file); when the terminal settings cannot be read
-  otherwise, or the input is another device, it refuses with `refused:
-  standard input may be a terminal` and reads nothing. The broker's service
+- The broker's service
   now asks its transport whether a key is on file, so with no key file a
   launch is refused at admission with `CREDENTIAL_POLICY` instead of being
   admitted and refused at send. A file argument of the operator commands
@@ -31,12 +27,7 @@
   `RESTART_OUTCOME_UNKNOWN`. An immediate launch whose submit is refused
   with `CLOCK_ROLLBACK` after its admission committed can be executed once
   the clock recovers, as a deferred one can, instead of answering
-  `STALE_OPERATION` until a restart. `ataniq-render key enter` reads the
-  terminal's settings back after turning the echo off and, when the echo is
-  still on, puts the terminal back and refuses with `refused: the terminal's
-  echo is still on after it was turned off`, reading nothing. An interrupted
-  key entry stops reading standard input before it returns, so a line typed
-  afterwards is no longer taken by the interrupted command. A write the
+  `STALE_OPERATION` until a restart. A write the
   broker makes once it is down answers `BROKER_DOWN` first, never
   `CLOCK_ROLLBACK` or another refusal of the write itself. A request to the
   provider is judged against the clock floor the witness has taken, so a
@@ -48,29 +39,15 @@
   another envelope's write lands between the reading and its use. The time
   limit a request to the provider carries is measured from the latest clock
   reading of the operation, so a clock corrected back no longer gives a
-  request more than the launch's `wall_clock_seconds`. Key entry with
-  `ataniq-render key enter` reads standard input without blocking, so an
-  interruption ends the entry even when another program took the input it
-  was about to read. When it turns the echo back on, it changes only the
-  echo settings it turned off, so another change made to the terminal while
-  the key was typed stays.
+  request more than the launch's `wall_clock_seconds`.
   A status poll that repeats a stored timeout reports `BROKER_DOWN` when
   another envelope's write halted the broker while the poll was out.
   Each request also consumes the operation's remaining time on a monotonic
   clock, including time spent waiting for a paused fetch to resume.
-  Key entry opens a private non-blocking input description so overlapping
-  readers keep their own settings. It refuses an input it cannot reopen.
   Concurrent completions of one poll handle send one poll. The other
   completion receives `STALE_OPERATION`.
-  Key entry retries an interrupted terminal settings query during cleanup
-  so it can restore echo on the terminal's current settings.
-  The terminal read-back must show both character echo and newline echo
-  off before key entry prompts or reads a byte.
-  Key entry locks the terminal through echo restoration and refuses entry when echo is already off.
   Requests queued when the broker halts return BROKER_DOWN without issuing a handle or serving receipts.
   A paused completion keeps its handle across a clock rollback before work begins.
   Polls report PROVIDER_TIMEOUT when their budget expires during credential lookup or the provider exchange.
-  Key entry reads regular files directly so each read advances the caller's shared file position.
-  Key entry refuses a PTY master before reopening standard input.
-  Key entry retries an interrupted restore write and discards the key if it cannot restore terminal echo.
   A backwards elapsed-clock reading preserves the remaining budget across polls and a paused fetch.
+  Key entry accepts one complete line from a pipe or regular file and refuses terminal input.
