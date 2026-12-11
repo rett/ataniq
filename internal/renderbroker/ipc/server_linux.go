@@ -462,27 +462,35 @@ func (s *Server) enterKey(c net.Conn, socket Socket, req Request) {
 		s.refuse(c, socket, RefusedKeyInvalid)
 		return
 	}
-	var err error
-	if !s.whileServing(func() { err = s.cfg.Keys.Enter(req.Label, key) }) {
-		s.writeReply(c, socket, downAnswer())
-		return
-	}
-	if err != nil {
-		why := err.Error()
-		if strings.Contains(why, string(key)) {
-			why = "(the store's error is withheld: it holds the key)"
-		}
-		s.logf("ipc %s: %s: the key store did not keep the key: %s", socket, req.Kind, why)
-		s.refuse(c, socket, RefusedKeyStore)
-		return
-	}
-	s.logf("ipc %s: %s: a key was entered", socket, req.Kind)
-	reply, err := EncodeAnswer(rbstate.Answer{Kind: AnswerKeyEntered, Receipts: []json.RawMessage{}, Returned: []int64{}})
+	success, err := EncodeAnswer(rbstate.Answer{Kind: AnswerKeyEntered, Receipts: []json.RawMessage{}, Returned: []int64{}})
 	if err != nil {
 		s.logf("ipc %s: %s: the answer could not be encoded", socket, req.Kind)
 		return
 	}
-	s.writeReply(c, socket, reply)
+	refused := refusalBody(RefusedKeyStore)
+	var storeErr error
+	entered := s.commitReply(c, socket, func() []byte {
+		storeErr = s.cfg.Keys.Enter(req.Label, key)
+		// Give the peer its full reply interval after the store returns.
+		c.SetWriteDeadline(time.Now().Add(s.limit.Write))
+		if storeErr != nil {
+			return refused
+		}
+		return success
+	})
+	if !entered {
+		return
+	}
+	if storeErr != nil {
+		why := storeErr.Error()
+		if strings.Contains(why, string(key)) {
+			why = "(the store's error is withheld: it holds the key)"
+		}
+		s.logf("ipc %s: %s: the key store did not keep the key: %s", socket, req.Kind, why)
+		s.logf("ipc %s: refused a request: %s", socket, RefusedKeyStore)
+		return
+	}
+	s.logf("ipc %s: %s: a key was entered", socket, req.Kind)
 }
 
 // framed is body as one frame, for the greeting, which is written as one
@@ -507,13 +515,24 @@ func downAnswer() []byte {
 }
 
 func (s *Server) writeReply(c net.Conn, socket Socket, body []byte) {
-	var header [headerLen]byte
-	binary.BigEndian.PutUint32(header[:], uint32(len(body)))
+	s.commitReply(c, socket, func() []byte { return body })
+}
+
+// commitReply orders the action that produces the body and the first write
+// together with respect to a halt. It reports whether the action ran.
+func (s *Server) commitReply(c net.Conn, socket Socket, reply func() []byte) bool {
 	c.SetWriteDeadline(time.Now().Add(s.limit.Write))
+	var body []byte
 	var err error
 	// Commit only the length prefix under the fence. A large output can
 	// finish writing without holding up another operation's halt.
-	if s.whileServing(func() { _, err = c.Write(header[:]) }) {
+	serving := s.whileServing(func() {
+		body = reply()
+		var header [headerLen]byte
+		binary.BigEndian.PutUint32(header[:], uint32(len(body)))
+		_, err = c.Write(header[:])
+	})
+	if serving {
 		if err == nil {
 			_, err = c.Write(body)
 		}
@@ -523,6 +542,7 @@ func (s *Server) writeReply(c net.Conn, socket Socket, body []byte) {
 	if err != nil {
 		s.logf("ipc %s: the reply could not be written", socket)
 	}
+	return serving
 }
 
 // bound reports whether a gate peer that admitted the connection carries the

@@ -247,10 +247,12 @@ ASCII bytes). Root sends one with `ataniq-render key enter LABEL`
 ([below](#operator-commands)). The install kit never writes or asks for a key.
 
 The server answers the request itself and never hands it to the broker core.
-A halted broker answers `BROKER_DOWN` before writing the credential store.
-It answers `ok` once the credential store has kept the key (a file named by the
-label, mode 0600, in the `credentials` folder of the broker's state folder),
-`KEY_LABEL` or `KEY_INVALID` for a bad label or key, `KEY_STORE` when the store
+A halt before the credential write answers `BROKER_DOWN` and leaves the
+previous key in place. If the store keeps the new key first, the broker starts
+the `ok` reply before the halt can take effect. The owner receives the success
+reply even if the halt occurs while its body is being written. The key file
+has the label as its name and mode 0600 in the state folder's `credentials`
+directory. The server answers `KEY_LABEL` or `KEY_INVALID` for a bad label or key, `KEY_STORE` when the store
 could not keep it and `KEY_NO_STORE` when the broker has none. The key never
 reaches a reply, an error or a log line: the request is read into a value that
 prints as `[withheld]`, and the server clears the frame once it has answered.
