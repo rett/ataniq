@@ -76,6 +76,8 @@ type journal struct {
 	brokerKey ed25519.PublicKey // from the most recent genesis
 	// last and prev are the last two marks; nil when absent.
 	last, prev *mark
+	// beforePrev is the document an abandon of prev must restore.
+	beforePrev string
 	size       int64
 }
 
@@ -192,14 +194,18 @@ func (j *journal) push(m *mark, line []byte) {
 		j.brokerKey = bytes.Clone(m.BrokerKey)
 	}
 	j.heads = append(j.heads, sha256.Sum256(line))
-	j.prev, j.last = j.last, m
+	j.beforePrev, j.prev, j.last = j.prev.witness(), j.last, m
 }
 
 // next is the mark that follows the journal: kind, the generation and the
 // digest of the document after it.
 func (j *journal) next(kind string, generation int64, witness string) mark {
-	return mark{Format: journalFormat, Generation: generation, Kind: kind, Prev: optional(j.head()),
-		Seq: j.seq() + 1, Witness: optional(witness)}
+	return nextMark(j.seq(), j.head(), kind, generation, witness)
+}
+
+func nextMark(seq int64, head, kind string, generation int64, witness string) mark {
+	return mark{Format: journalFormat, Generation: generation, Kind: kind, Prev: optional(head),
+		Seq: seq + 1, Witness: optional(witness)}
 }
 
 // append writes m in one call and syncs the journal. An error leaves the

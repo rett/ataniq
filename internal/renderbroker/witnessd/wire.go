@@ -288,8 +288,12 @@ func encodeState(s State) ([]byte, error) {
 	if s.Witness != nil {
 		witness = base64.StdEncoding.EncodeToString(s.Witness)
 	}
-	return canonical(map[string]any{"at": nullable(s.At), "digest": nullable(s.Digest), "format": Format,
-		"generation": s.Generation, "head": nullable(s.Head), "kind": kindState, "seq": s.Seq, "witness": witness})
+	obj := map[string]any{"at": nullable(s.At), "digest": nullable(s.Digest), "format": Format,
+		"generation": s.Generation, "head": nullable(s.Head), "kind": kindState, "seq": s.Seq, "witness": witness}
+	if s.Abandoned != "" {
+		obj["abandoned"] = s.Abandoned
+	}
+	return canonical(obj)
 }
 
 func encodeRefusal(code string) []byte {
@@ -334,10 +338,16 @@ func decodeReply(body []byte) (State, error) {
 	default:
 		return State{}, fmt.Errorf("%w: unknown reply kind", ErrMalformed)
 	}
+	var s State
+	if _, ok := obj["abandoned"]; ok {
+		if s.Abandoned, err = optDigest(obj, "abandoned"); err != nil || s.Abandoned == "" {
+			return State{}, fmt.Errorf("%w: abandoned must name a document", ErrMalformed)
+		}
+		delete(obj, "abandoned")
+	}
 	if err := exactly(obj, stateMembers); err != nil {
 		return State{}, err
 	}
-	var s State
 	if s.Seq, err = count(obj, "seq"); err != nil {
 		return State{}, err
 	}
