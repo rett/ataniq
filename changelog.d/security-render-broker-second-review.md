@@ -78,3 +78,4 @@
   Fetches refuse repeated, list-valued or malformed Content-Type fields with OUTPUT_TYPE_MISMATCH and withhold the slot.
   The IPC splitter refuses nested key members and clears the whole frame before decoding request metadata.
   The broker checks that each receipt declares the envelope state its outcome permits.
+  The first excess body byte decides a size violation only if it arrives before the deadline.

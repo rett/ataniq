@@ -262,18 +262,35 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 // The deciding read is EOF, an error or the overflow byte. Local cleanup
 // (including Close) occurs after the exchange has its outcome.
 func readBody(body io.Reader, maxBytes int64, deadline time.Time) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(body, max(maxBytes, 0)+1))
+	reader := timedReader{body, deadline}
+	data, err := io.ReadAll(io.LimitReader(reader, max(maxBytes, 0)+1))
+	if errors.Is(err, rbstate.ErrWallClock) {
+		return nil, err
+	}
 	if int64(len(data)) > maxBytes {
-		// The overflow byte decides even when Read returns it with an error.
+		// A timely overflow byte decides even when Read also reports an error.
 		return data, nil
 	}
-	if !time.Now().Before(deadline) {
-		return nil, rbstate.ErrWallClock
+	return data, err
+}
+
+type timedReader struct {
+	body     io.Reader
+	deadline time.Time
+}
+
+func (r timedReader) Read(p []byte) (int, error) {
+	if !time.Now().Before(r.deadline) {
+		return 0, rbstate.ErrWallClock
 	}
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", rbstate.ErrConnectionLost, err)
+	n, err := r.body.Read(p)
+	if !time.Now().Before(r.deadline) {
+		return 0, rbstate.ErrWallClock
 	}
-	return data, nil
+	if err != nil && err != io.EOF {
+		return n, fmt.Errorf("%w: %v", rbstate.ErrConnectionLost, err)
+	}
+	return n, err
 }
 
 func (t *Transport) request(ctx context.Context, r rbstate.Request) (*http.Response, error) {

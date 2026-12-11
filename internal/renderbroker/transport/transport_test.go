@@ -611,34 +611,69 @@ func TestPollDeadlineIncludesLookupAndHTTP(t *testing.T) {
 	}
 }
 
-type delayedRead struct{ err error }
-
-func (b delayedRead) Read(p []byte) (int, error) {
-	time.Sleep(2 * time.Second)
-	return copy(p, "{}"), b.err
+type timedBody struct {
+	delay time.Duration
+	data  string
+	err   error
+	reads int
 }
+
+func (b *timedBody) Read(p []byte) (int, error) {
+	b.reads++
+	if b.reads > 1 {
+		panic("read after deciding fact")
+	}
+	time.Sleep(b.delay)
+	return copy(p, b.data), b.err
+}
+
+func (*timedBody) Close() error { return nil }
 
 func TestRequiredBodyDeadline(t *testing.T) {
 	for _, req := range []rbstate.Request{submitTo("https://" + apiHost + "/v1/flux"), pollOf("job-1"), fetchOf("https://" + dlHost + "/out")} {
-		for _, readErr := range []error{io.EOF, io.ErrUnexpectedEOF} {
-			t.Run(req.Op+"/"+readErr.Error(), func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					body := io.NopCloser(delayedRead{readErr})
-					req.Timeout = time.Second
-					resp, err := transportWithBody(t, 200, body).Send(req)
-					if !errors.Is(err, rbstate.ErrWallClock) || resp.Status != 200 || len(resp.Body) != 0 {
-						t.Errorf("late body: status %d, bytes %d, err %v", resp.Status, len(resp.Body), err)
-					}
-					code := exchangeCode(t, req, resp, err)
-					want := rbrecord.ProviderTimeout
-					if req.Op == "fetch" {
-						want = rbrecord.FetchFailed
-					}
-					if code != want {
-						t.Errorf("outcome %s, want %s", code, want)
-					}
+		for _, fact := range []struct {
+			name, data string
+			err        error
+		}{
+			{"EOF", "{}", io.EOF},
+			{"read error", "{}", io.ErrUnexpectedEOF},
+			{"excess byte", "{}!", nil},
+			{"excess byte with error", "{}!", io.ErrUnexpectedEOF},
+			{"partial read", "x", nil},
+		} {
+			for _, offset := range []time.Duration{-time.Nanosecond, 0, time.Nanosecond} {
+				if fact.name == "partial read" && offset < 0 {
+					continue // A timely partial read needs another read.
+				}
+				t.Run(req.Op+"/"+fact.name+"/"+offset.String(), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						req.Timeout, req.MaxBytes = time.Second, 2
+						body := &timedBody{delay: req.Timeout + offset, data: fact.data, err: fact.err}
+						resp, err := transportWithBody(t, 200, body).Send(req)
+						want := rbrecord.ProviderMalformed // {} lacks the required job id.
+						if req.Op == "fetch" {
+							switch {
+							case len(fact.data) > int(req.MaxBytes):
+								want = rbrecord.OutputTooLarge
+							case fact.err == io.EOF:
+								want = ""
+							default:
+								want = rbrecord.FetchFailed
+							}
+						}
+						if offset >= 0 {
+							want = rbrecord.ProviderTimeout
+							if req.Op == "fetch" {
+								want = rbrecord.FetchFailed
+							}
+						}
+						if got := exchangeCode(t, req, resp, err); got != want || resp.Status != 200 ||
+							errors.Is(err, rbstate.ErrWallClock) != (offset >= 0) || offset >= 0 && len(resp.Body) != 0 {
+							t.Errorf("HTTP %d, %q, %v: got %s, want %s", resp.Status, resp.Body, err, got, want)
+						}
+					})
 				})
-			})
+			}
 		}
 	}
 }

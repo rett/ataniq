@@ -252,8 +252,9 @@ keeps these rules:
   a 200, EOF or the response-size cap. A required submit or poll read that
   reaches the deadline yields `PROVIDER_TIMEOUT` with the reservation kept.
   After valid ready usage, a late fetch settles with `FETCH_FAILED` and
-  publishes no output for that slot. An observed type or size violation
-  still stops the envelope. Closing the body preserves the outcome.
+  publishes no output for that slot. A timely type or size violation
+  still stops the envelope. The broker checks its clock at each read, including
+  the read that first exceeds the cap. Closing the body preserves the outcome.
 - An incomplete submit or poll JSON body retains its HTTP status. A read
   failure before the broker's deadline (including a reader-reported timeout)
   or a JSON body over 1 MiB yields
