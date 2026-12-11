@@ -363,6 +363,69 @@ connect.
 | `ataniq-render lookup FILE` | Operator | Sends a signed `render-job-lookup/1` and prints the attempt, the plain provider job id (or `none recorded`), the vendor, the key label, the owner-declared terms without their URL and the audit sequence. |
 | `ataniq-render receipts PROJECT ROLE REQUEST...` | Gate | Reads an envelope's receipts, one page per request file, and prints one line per receipt, the envelope state and a count. |
 
+The server accepts `qualify` and `import`, but no shipped command sends a
+`render-qualify/1` record or an import. With the shipped commands and a new
+store, only `qualification-trial` envelopes can be admitted. The initial
+limit per trial envelope is 4 calls and 4 aggregate units. An ordinary
+envelope without a covering qualification answers `PACK_NOT_QUALIFIED` at
+registration. If an already registered envelope loses its covering
+qualification, admission answers `QUALIFICATION_MISSING`.
+
+**Configuring a new store.** A new store has no key entries or installed
+packs. Registration checks the key label first (`CREDENTIAL_LABEL_UNKNOWN`),
+then the pack name and digest (`PACK_NOT_INSTALLED`). Entering the provider
+key saves its bytes. Root sets its policy separately with
+`ataniq-render operator FILE`. To replace the whole key-entry map and keep
+the rest of the configuration, give the file this shape. Use the label on
+the envelope and the owner's declared terms.
+
+```json
+{
+  "key_entries": {
+    "trial": {
+      "kind": "api-key", "prepaid": true, "auto_top_up": false,
+      "terms": {
+        "url": "https://example.org/terms", "plan_tier": "prepaid",
+        "declared_on": "2026-12-01"
+      }
+    }
+  }
+}
+```
+
+To set `installed_packs`, send a whole configuration under `config`. The
+pack name maps to the manifest digest of the pack on disk. Replace the
+uppercase placeholders with the store's owner principal, key ID and version,
+and the pack's name and digest. Keep every key entry and limit still in use.
+This example includes the initial limits.
+
+```json
+{
+  "config": {
+    "owner_pin": {"principal": "PRINCIPAL", "key_id": "KEY_ID"},
+    "version": "VERSION",
+    "installed_packs": {"PACK": "sha256:PACK_DIGEST_HEX"},
+    "key_entries": {
+      "trial": {
+        "kind": "api-key", "prepaid": true, "auto_top_up": false,
+        "terms": {
+          "url": "https://example.org/terms", "plan_tier": "prepaid",
+          "declared_on": "2026-12-01"
+        }
+      }
+    },
+    "limits": {
+      "decision_burst": 10, "decisions_per_minute": 60,
+      "evidence_bytes_per_envelope": 1048576, "future_skew_seconds": 60,
+      "history_page": 100, "launch_freshness_seconds": 300,
+      "max_envelope_lifetime_seconds": 604800, "max_receipts_per_envelope": 4096,
+      "output_bytes_per_envelope": 268435456, "receipt_reserve": 64,
+      "trial_max_calls": 4, "trial_max_units": 4
+    }
+  }
+}
+```
+
 Registration verifies the owner signature before waiting for either the
 envelope or its predecessor. It uses the configured pin for a new envelope
 and the accepting pin for an existing one. After taking both locks in ID
@@ -552,6 +615,12 @@ The witness may stay up. Do not remove either state folder
 The broker is provisional, and these are what it does not do yet. None is a
 reason to rely on it for more than the scratch machine.
 
+- **The shipped commands support only trial envelopes on a new store.**
+  Root must configure the key entries and installed packs before registering
+  a trial. Its default caps are 4 calls and 4 aggregate units. The server
+  supports qualification and import, but neither has a shipped command.
+  See [Operator commands](#operator-commands) for the configuration and the
+  refusals at registration and admission.
 - A halt waits for a credential store write already under way. A stalled
   filesystem sync can extend that wait indefinitely. If the reply deadline
   expires during the write, the key may change without an acknowledgement.
@@ -664,7 +733,10 @@ it. On restart an admitted or accepted attempt still awaiting its receipt
 becomes uncertain (`RESTART_OUTCOME_UNKNOWN` or `RESTART_AFTER_ACCEPT`,
 respectively). Its reservation stays held for reconciliation. A ready attempt
 settles from stored evidence, and a settled attempt can publish stored bytes.
-Recovery sends no part of the old attempt to the newly selected provider.
+Startup itself sends no provider request. A later recovery poll or refetch
+for a qualified attempt uses the newly selected transport, even for a job ID
+or result address saved under the old setting. A trial refuses that recovery
+with `TRIAL_RECOVERY_UNQUALIFIED`.
 
 ## The sandbox gate
 
