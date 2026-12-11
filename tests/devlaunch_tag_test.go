@@ -2687,8 +2687,8 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 		requireInstructionImport(t, "CLAUDE.md")
 		row := instructionRow(t, "make devlaunch-build")
 		requirePhrases(t, row, "Sole build with the dev tag", "`build/devlaunch/`", "No release, CI job or other target uses or depends on it",
-			"The deploy kit installs the dev witness with the others. The witness has no unit and is never started",
-			"Its keys, slot and certificate are the owner's", "daemon, holder, launcher, home, witness, render broker and render witness",
+			"The deploy kit installs the dev authority-host witness (`ataniq-witness-devlaunch`) with the others. It has no unit and is never started",
+			"Its keys, slot and certificate are the owner's", "daemon, holder, launcher, home, authority-host witness, render broker and render witness",
 			"The dev render units are installed by the dev install kit and never started by it", "`./tests/ -run 'DevLaunchTag\\|DevLaunchBuild'`")
 		rules := agentInstructions(t)
 		requirePhrases(t, rules, "An agent never runs a file of `build/devlaunch/`",

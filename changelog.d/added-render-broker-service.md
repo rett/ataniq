@@ -12,7 +12,9 @@
   restart). It reaches providers only by exact host names resolved over systemd-resolved's
   Varlink socket, never to a private or its own address, follows no redirect
   and sends the key on submit and poll only. The witness's phase 1 does not
-  detect a restore of both folders together. See `docs/render-broker.md`.
+  detect a restore of both folders together. Until a qualify command exists,
+  only trial envelopes can be admitted on a new store with the shipped
+  commands. See `docs/render-broker.md`.
 - A test, `tests/namespace_registry_test.go`, holds every SSHSIG namespace the
   repository signs or verifies in one table with its owner package, and fails
   on a namespace missing from the table, on one that two packages use, and on a

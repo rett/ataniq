@@ -212,7 +212,26 @@ signed it and the witness committed it. At run time history, launch replay and
 import answer `STORE_STALE`. Output answers `OUTPUT_DAMAGED`. At startup a
 forbidden code or status yields `LEDGER_BINDING_MISMATCH`. An inconsistent
 stop transition in an otherwise matching entry yields `STORE_INCONSISTENT`.
-The broker quarantines that envelope and continues serving healthy envelopes.
+If the store loads, startup quarantines just the envelope with the forbidden
+receipt or inconsistent stop. The broker continues serving healthy envelopes.
+
+If a referenced envelope or output file is missing or its size or SHA-256
+digest disagrees with the reference, the whole store fails to load
+(`ErrDamaged`). At run time every operation that loads the domains answers
+`BROKER_DOWN`. At startup the broker exits with `the store: ...` before it
+can check any envelope.
+
+Only a missing `store/root` file reads as an empty store. If `broker.key`
+survives and the witness holds exactly the first document for this
+configuration, startup finishes creating the store. For any other nonempty
+witness it refuses with `refused: the store is empty but the witness holds a
+broker's state: the store was lost or moved, and the owner decides what follows`.
+The check that fences individual missing envelope IDs runs only after the
+store loads.
+
+The store and `broker.key` share a state folder. If that folder loses all its
+contents while the witness holds state, startup stops at the key check with
+`refused: the instance key is missing while the witness holds state; the owner restores it`.
 
 The broker remembers one verified chain per envelope, keyed by the broker
 signing key ID, envelope ID and canonical entry digest. The digest covers the
@@ -351,6 +370,88 @@ connect.
 | `ataniq-render lookup FILE` | Operator | Sends a signed `render-job-lookup/1` and prints the attempt, the plain provider job id (or `none recorded`), the vendor, the key label, the owner-declared terms without their URL and the audit sequence. |
 | `ataniq-render receipts PROJECT ROLE REQUEST...` | Gate | Reads an envelope's receipts, one page per request file, and prints one line per receipt, the envelope state and a count. |
 
+The server accepts `qualify` and `import`, but no shipped command sends a
+`render-qualify/1` record or an import. With the shipped commands and a new
+store, only `qualification-trial` envelopes can be admitted. The initial
+limit per trial envelope is 4 calls and 4 aggregate units. An ordinary
+envelope without a covering qualification answers `PACK_NOT_QUALIFIED` at
+registration. If an already registered envelope loses its covering
+qualification, admission answers `QUALIFICATION_MISSING`.
+
+**Configuring a new store.** A new store has no key entries or installed
+packs. Registration checks the key label first (`CREDENTIAL_LABEL_UNKNOWN`),
+then the pack name and digest (`PACK_NOT_INSTALLED`). Entering the provider
+key saves its bytes. Root sets its policy separately with
+`ataniq-render operator FILE`. To replace the whole key-entry map and keep
+the rest of the configuration, give the file this shape. Use the label on
+the envelope and the owner's declared terms.
+
+```json
+{
+  "key_entries": {
+    "trial": {
+      "kind": "api-key", "prepaid": true, "auto_top_up": false,
+      "terms": {
+        "url": "https://example.org/terms", "plan_tier": "prepaid",
+        "declared_on": "2026-12-01"
+      }
+    }
+  }
+}
+```
+
+To set `installed_packs`, send a whole configuration under `config`. Map the
+pack name to `sha256:` followed by the lowercase hex SHA-256 digest of its
+`skill-manifest/1` text. Put the pack in the packs folder before starting
+the broker. The broker reads that folder once at startup.
+
+To compute the digest, make a file called `ROWS` outside the pack. For
+each regular file in the pack, write one line. Separate the three fields
+with tabs. Use its path relative to the pack (without `./`), the hex hash from
+`sha256sum < FILE`, and `1` if the owner's execute bit is set or `0` if
+clear. End each line with LF. Run `LC_ALL=C sort ROWS | sha256sum` to hash
+the rows in byte order. Put `sha256:` before the hex result in the configuration.
+
+For a new store, copy the principal and key ID, in that order, from the
+first start's journal line `made the first store, owner pin PRINCIPAL KEY_ID`.
+Use the version of the build that made the store (`0.0.0-dev` unless set
+at build time). An operator change does not check the version against the build.
+
+Check `owner_pin` before sending the file. The operator change accepts a
+mistyped pin as a rotation and answers `ok` without checking the signers
+file. The next start checks the pin against that file.
+If you sent the wrong pin, send another operator change with the correct pin
+before any restart. A mismatch prevents startup, and the operator command
+needs the broker running. Keep every key entry and limit still in use.
+This example includes the initial limits.
+
+```json
+{
+  "config": {
+    "owner_pin": {"principal": "PRINCIPAL", "key_id": "KEY_ID"},
+    "version": "VERSION",
+    "installed_packs": {"PACK": "sha256:PACK_DIGEST_HEX"},
+    "key_entries": {
+      "trial": {
+        "kind": "api-key", "prepaid": true, "auto_top_up": false,
+        "terms": {
+          "url": "https://example.org/terms", "plan_tier": "prepaid",
+          "declared_on": "2026-12-01"
+        }
+      }
+    },
+    "limits": {
+      "decision_burst": 10, "decisions_per_minute": 60,
+      "evidence_bytes_per_envelope": 1048576, "future_skew_seconds": 60,
+      "history_page": 100, "launch_freshness_seconds": 300,
+      "max_envelope_lifetime_seconds": 604800, "max_receipts_per_envelope": 4096,
+      "output_bytes_per_envelope": 268435456, "receipt_reserve": 64,
+      "trial_max_calls": 4, "trial_max_units": 4
+    }
+  }
+}
+```
+
 Registration verifies the owner signature before waiting for either the
 envelope or its predecessor. It uses the configured pin for a new envelope
 and the accepting pin for an existing one. After taking both locks in ID
@@ -463,9 +564,19 @@ broker operation answers `BROKER_DOWN` and nothing more is served, because the
 request may have reached the provider and a refusal would release the units of
 a call it received. Only the next start decides that attempt, from durable
 evidence, as an uncertain outcome (`RESTART_OUTCOME_UNKNOWN` or
-`RESTART_AFTER_ACCEPT`) with its reservation kept. A failure before the send
-keeps its own answer and the broker keeps serving. A halt stops writes as well
-as requests. A request waiting for an envelope or the write lock also answers
+`RESTART_AFTER_ACCEPT`) with its reservation kept.
+
+Before the provider send, a failed load of the store or witness answers
+`BROKER_DOWN`. The operator sees the same answer as for a halt, but the next
+request tries the load again. A clock or signing failure before the send also
+keeps its own answer without halting the broker. Once a write sends its first
+save to the witness, any failed witness exchange or store save halts the
+broker, even if no provider request went out. This applies to registration
+(including a successor), stop, reconcile, release, import, qualification,
+operator changes, a lookup's audit write and admission.
+
+A halt stops writes as well as requests. A request waiting for an envelope or
+the write lock also answers
 `BROKER_DOWN` after a halt, without issuing a handle or returning receipts.
 The socket rechecks the halt before writing the first byte of every reply,
 including refusals and output. A reply still waiting to start becomes
@@ -530,16 +641,53 @@ The witness may stay up. Do not remove either state folder
 
 ## Known limits
 
+The broker is provisional, and these are what it does not do yet. None is a
+reason to rely on it for more than the scratch machine.
+
+- **The shipped commands support only trial envelopes on a new store.**
+  Root must configure the key entries and installed packs before registering
+  a trial. Its default caps are 4 calls and 4 aggregate units. The server
+  supports qualification and import, but neither has a shipped command.
+  See [Operator commands](#operator-commands) for the configuration and the
+  refusals at registration and admission.
 - A halt waits for a credential store write already under way. A stalled
   filesystem sync can extend that wait indefinitely. If the reply deadline
   expires during the write, the key may change without an acknowledgement.
   `key list` shows only the label across rotations. To resolve which key is
   installed, the owner runs `ataniq-render key enter LABEL` again with the
   intended key on standard input and waits for `ok`.
+- **A failed witness write needs a witness restart.** If one journal append
+  or witness document save fails, the witness keeps running and answers
+  `DOWN` to every call, including reads. Its service unit has `Restart=no`.
+  The broker halts. Restarting it while the witness is in this state fails.
+  Root must restart the witness service unit first, then the broker.
+- **An interrupted policy change can leave the witness ahead of the store.**
+  If the witness took an operator change or qualification before the store
+  saved it, the next broker start logs `recovered STORE_STALE`. Launches,
+  reads and owner records that reach the policy check answer `STORE_STALE`.
+  In either case, run `ataniq-render operator FILE` with the witnessed
+  configuration. The resulting configuration digest must match the witness
+  or the change answers `STORE_STALE`. On a match, the same step restores the
+  store's qualifications from the witness. The server also accepts a matching
+  witnessed qualification record in canonical JSON. No shipped command sends one.
 
-The broker is provisional, and these are what it does not do yet. None is a
-reason to rely on it for more than the scratch machine.
-
+  After an interrupted pin rotation, startup first checks the signers file
+  against the pin still in the store. If the file already has the new pin,
+  the refusal starts with `refused: the operator configuration's owner_pin is
+  not the pin of`, followed by the signers file path and the mismatch. Put
+  the old pin back in the file, start the broker, send the witnessed
+  configuration, then set the new pin in the file again.
+- **Damaged or lost store files can stop the whole broker.** A missing or
+  damaged referenced envelope or output file prevents all envelopes from
+  loading. With the store root missing and the witness past its first
+  document, startup refuses even if the instance key survives. Losing the
+  key along with the store stops startup at the earlier key check whenever
+  the witness holds state. See [the witness](#the-witness) for the refusals.
+- **Recovery needs the original pack.** If an attempt is ready to settle or
+  has settled with output still to publish, startup needs the pack with the
+  digest in its envelope to build the recovery receipt. Removing that pack
+  or changing its digest makes the next start fail for every envelope. Put
+  the original pack back in the packs folder and start the broker again.
 - **The witness takes the counters as the broker states them.** It refuses a
   change that rewrites history (counters that go down, a receipt head that goes
   back, a dropped stop), but it sees summaries, not receipts: a rising head is
@@ -605,15 +753,29 @@ a symbolic link, not writable by group or others and with no setuid, setgid or
 sticky bit, holding `on` or `off` (one newline after it is allowed). An absent
 switch is `off`. Any other text or file refuses the start
 (`refused: the stand-in switch PATH: REASON`). When it is `on` the broker sends
-every provider request to the stand-in provider, which answers in the broker's
-own process: nothing leaves the machine and no key is used, whatever keys are
-on file. The journal then says so at the start:
+every submit, poll and fetch to the stand-in provider. It answers in the
+broker's own process without sending a request or using a key. The broker
+charges the signed envelope and signs ordinary receipts with its real instance
+key. The receipts carry no stand-in mark. Only the startup journal line
+identifies the switch setting.
 
 ```
 ataniq-render: DEV LAUNCH: the stand-in switch /etc/ataniq-devlaunch/render-standin is on: the stand-in provider answers every provider request for the packs NAMES; nothing is sent and no key is used
 ```
 
-The switch is read at the start only: restart the broker after changing it.
+Never register a real-key envelope while the switch is on. Keep stand-in and
+real envelopes in separate stores. Start with a fresh store and its own empty
+witness when going real.
+
+Change the switch only with no attempt open, then restart the broker to read
+it. On restart an admitted or accepted attempt still awaiting its receipt
+becomes uncertain (`RESTART_OUTCOME_UNKNOWN` or `RESTART_AFTER_ACCEPT`,
+respectively). Its reservation stays held for reconciliation. A ready attempt
+settles from stored evidence, and a settled attempt can publish stored bytes.
+Startup itself sends no provider request. A later recovery poll or refetch
+for a qualified attempt uses the newly selected transport, even for a job ID
+or result address saved under the old setting. A trial refuses that recovery
+with `TRIAL_RECOVERY_UNQUALIFIED`.
 
 ## The sandbox gate
 
