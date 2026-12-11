@@ -287,6 +287,47 @@ func (s slowKeyCheck) HoldsKey(label string) bool {
 	return s.scripted.HoldsKey(label)
 }
 
+func TestExecuteRetainsAdmissionBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		retryAtGate bool
+		left        time.Duration
+	}{
+		{"after key check", false, 2 * time.Second},
+		{"after another refused execute", true, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAdmitEnv(t, nil)
+			e.admitted(t, e.send(t, "att-1", "intent-1", withWallClock(10), true))
+			base := time.Unix(1000, 0)
+			mono, wall := base, e.m.now
+			e.b.deps.Monotonic = func() time.Time { return mono }
+			e.m.transport.script()
+			e.b.deps.Transport = slowKeyCheck{e.m.transport, func() {
+				mono = base.Add(8 * time.Second)
+				e.tick("2026-12-09T09:59:59Z")
+			}}
+			want(t, e.execute("att-1"), "error", rbrecord.ClockRollback)
+			sends(t, e.m.transport)
+
+			// A second refusal at the gate observes another second spent.
+			if tc.retryAtGate {
+				mono = base.Add(9 * time.Second)
+				want(t, e.execute("att-1"), "error", rbrecord.ClockRollback)
+				sends(t, e.m.transport)
+			}
+			// Neither clock correction may refund the admission's elapsed time.
+			e.tick(wall)
+			mono = base.Add(3 * time.Second)
+			e.b.deps.Transport = e.m.transport
+			e.reachesSend(t, "att-1", 1)
+			if got := e.m.transport.sent[0].Timeout; got != tc.left {
+				t.Fatalf("submit timeout %v, want %v left on the original admission", got, tc.left)
+			}
+		})
+	}
+}
+
 // advancing is a Clock that starts at from and moves one second forward at
 // every reading.
 func advancing(t *testing.T, from string) Clock {

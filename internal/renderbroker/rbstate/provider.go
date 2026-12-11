@@ -103,16 +103,15 @@ const maxAnswerBytes = 1 << 20
 // e, which the operation commits after every step; before is the entry's
 // summary as last committed.
 type operation struct {
-	b        *Broker
-	config   Config
-	id       string
-	env      *rbrecord.Envelope
-	e        *Entry
-	before   Summary
-	a        *Attempt
-	pack     *Pack
-	deadline time.Time
-	clockReadings
+	b      *Broker
+	config Config
+	id     string
+	env    *rbrecord.Envelope
+	e      *Entry
+	before Summary
+	a      *Attempt
+	pack   *Pack
+	*operationBudget
 	// qualified tells whether the attempt's own qualification establishes
 	// its zero-charge outcomes (section 4.2): a trial never does.
 	qualified bool
@@ -123,10 +122,10 @@ type operation struct {
 
 // sendAttempt runs the send-time recheck and then the provider operation of
 // the admitted attempt a of entry e, whose summary as committed is before,
-// with a wall clock of wallClock seconds, counted from the recheck's clock
-// reading. On the first recheck failure nothing is sent and the admission is
+// with the admission's budget, shared by all executions of the attempt.
+// On the first recheck failure nothing is sent and the admission is
 // refused at send, a write that refuses a reading behind the witnessed clock
-// floor. An admission whose wall clock this process no longer holds (0) is
+// floor. An admission whose wall clock this process no longer holds is
 // not its own to send (STALE_OPERATION), and without a Transport nothing can
 // be sent (BROKER_DOWN); either changes nothing. Otherwise the submit reads
 // the clock again (send): one behind the witnessed floor is CLOCK_ROLLBACK,
@@ -137,26 +136,25 @@ type operation struct {
 // the submit, or when it writes an outcome, so no later execution sends or
 // refuses the attempt again.
 func (b *Broker) sendAttempt(s *StoreDoc, id string, e *Entry, before Summary, env *rbrecord.Envelope, a *Attempt,
-	wallClock int64) Answer {
+	clock *admissionClock) Answer {
 	mono := b.deps.Monotonic()
 	now := b.now()
+	validClock := clock.charge(now, mono, clock.limit)
 	if v := b.sendRecheck(s, e, env, a, now); v != nil {
 		return b.refuseAtSend(s.Config, id, now, e, before, env, a, v)
 	}
 	switch {
-	case wallClock < 1:
+	case clock.limit <= 0:
 		return Refuse(rbrecord.StaleOperation)
 	case b.deps.Transport == nil:
 		return Refuse(rbrecord.BrokerDown)
 	}
 	pack, code := b.LoadedPack(string(env.Generator.PackSHA256))
-	start, err := ParseTime(now)
-	if code != "" || err != nil {
+	if code != "" || !validClock {
 		return Refuse(rbrecord.StoreStale) // unreachable: the recheck loaded it
 	}
-	limit := time.Duration(wallClock) * time.Second
 	o := &operation{b: b, config: s.Config, id: id, env: env, e: e, before: before, a: a, pack: pack,
-		deadline: start.Add(limit), clockReadings: clockReadings{latest: start, elapsedDeadline: mono.Add(limit), latestMono: mono}, qualified: zeroChargeQualified(s, a)}
+		operationBudget: &clock.operationBudget, qualified: zeroChargeQualified(s, a)}
 	return o.run()
 }
 
@@ -221,7 +219,7 @@ func (o *operation) ready(p *polled) Answer {
 	}
 	if s, ok := o.b.deps.Transport.(Suspender); ok && s.SuspendBeforeFetch() {
 		h := o.b.Issue(Deferred{Envelope: o.id, Attempt: a.AttemptID, Rev: a.Rev, Phase: a.Phase,
-			Deadline: o.deadline, clockReadings: o.clockReadings})
+			operationBudget: *o.operationBudget})
 		answered := answer("polling")
 		answered.Handle = &h
 		answered.EnvelopeState = ptrTo(envelopeState(o.e))
@@ -440,7 +438,9 @@ func (o *operation) commit(now string) error {
 // request given to the Transport takes the wall clock its admission kept.
 func (o *operation) send(r Request) (Response, error) {
 	reading, err := o.b.sendClock()
+	mono := o.b.deps.Monotonic()
 	if err != nil {
+		o.observeElapsed(mono)
 		return Response{}, err
 	}
 	if r.Op == "submit" && !inWindow(o.env, reading) {
@@ -450,7 +450,7 @@ func (o *operation) send(r Request) (Response, error) {
 	if err != nil {
 		return Response{}, ErrWallClock
 	}
-	r.Timeout = o.remaining(o.deadline, now, o.b.deps.Monotonic())
+	r.Timeout = o.remaining(now, mono)
 	if r.Timeout <= 0 {
 		return Response{}, ErrWallClock
 	}
@@ -475,12 +475,13 @@ func (o *operation) send(r Request) (Response, error) {
 func (o *operation) now() string {
 	reading := o.b.now()
 	if wall, err := ParseTime(reading); err == nil {
-		o.remaining(o.deadline, wall, o.b.deps.Monotonic())
+		o.remaining(wall, o.b.deps.Monotonic())
 	}
 	return reading
 }
 
-type clockReadings struct {
+type operationBudget struct {
+	Deadline time.Time
 	// latest is the latest clock reading the operation has taken, from its
 	// first: what remains of its wall clock is measured from it, never from
 	// an earlier reading.
@@ -490,21 +491,41 @@ type clockReadings struct {
 	latestMono      time.Time // high-water mark of elapsed-clock readings
 }
 
+// charge records both clocks even when a gate later refuses the operation.
+func (d *operationBudget) charge(now string, mono time.Time, limit time.Duration) bool {
+	wall, err := ParseTime(now)
+	if err != nil {
+		d.observeElapsed(mono)
+		return false
+	}
+	if d.Deadline.IsZero() {
+		d.Deadline = wall.Add(limit)
+	}
+	if d.elapsedDeadline.IsZero() {
+		d.elapsedDeadline = mono.Add(d.Deadline.Sub(wall))
+	}
+	d.remaining(wall, mono)
+	return true
+}
+
 // remaining tightens the elapsed deadline whenever the wall clock leaves
 // less time. Subsequent requests and pauses consume that shorter budget.
-func (o *clockReadings) remaining(deadline, wall, mono time.Time) time.Duration {
-	if mono.Before(o.latestMono) {
-		mono = o.latestMono
-	} else {
-		o.latestMono = mono
-	}
+func (o *operationBudget) remaining(wall, mono time.Time) time.Duration {
+	o.observeElapsed(mono)
+	mono = o.latestMono
 	if wall.After(o.latest) {
 		o.latest = wall
 	}
-	if end := mono.Add(deadline.Sub(o.latest)); end.Before(o.elapsedDeadline) {
+	if end := mono.Add(o.Deadline.Sub(o.latest)); end.Before(o.elapsedDeadline) {
 		o.elapsedDeadline = end
 	}
 	return o.elapsedDeadline.Sub(mono)
+}
+
+func (o *operationBudget) observeElapsed(mono time.Time) {
+	if mono.After(o.latestMono) {
+		o.latestMono = mono
+	}
 }
 
 var (

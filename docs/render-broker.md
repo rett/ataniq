@@ -230,9 +230,11 @@ keeps these rules:
 - **No redirects, no retries, no reuse.** A 3xx comes back as it is and the
   core refuses it. The client keeps no cookie jar, ignores the proxy
   environment, retries nothing and reuses no connection.
-- The poll deadline covers credential lookup and the HTTP exchange through
-  EOF or the response-size cap. Closing the body afterwards preserves the
-  HTTP outcome, including a redirect.
+- Only a 200 response or a 4xx submit requires a body. Every other status
+  decides the outcome as soon as the headers arrive. A redirect stops the
+  envelope even when its Location is invalid. The poll deadline covers
+  credential lookup and the exchange through the deciding status or, for
+  a 200, EOF or the response-size cap. Closing the body preserves the outcome.
 - **The key on submit and poll only.** The provider key goes in the header of a
   submit or a poll and never on a fetch of a result.
 
@@ -245,13 +247,16 @@ ASCII bytes). Root sends one with `ataniq-render key enter LABEL`
 ([below](#operator-commands)). The install kit never writes or asks for a key.
 
 The server answers the request itself and never hands it to the broker core.
-A halted broker answers `BROKER_DOWN` before writing the credential store.
-It answers `ok` once the credential store has kept the key (a file named by the
-label, mode 0600, in the `credentials` folder of the broker's state folder),
-`KEY_LABEL` or `KEY_INVALID` for a bad label or key, `KEY_STORE` when the store
+A halt before the credential write answers `BROKER_DOWN` and leaves the
+previous key in place. If the store keeps the new key first, the broker starts
+the `ok` reply before the halt can take effect. The owner receives the success
+reply even if the halt occurs while its body is being written. The key file
+has the label as its name and mode 0600 in the state folder's `credentials`
+directory. The server answers `KEY_LABEL` or `KEY_INVALID` for a bad label or key, `KEY_STORE` when the store
 could not keep it and `KEY_NO_STORE` when the broker has none. The key never
 reaches a reply, an error or a log line: the request is read into a value that
 prints as `[withheld]`, and the server clears the frame once it has answered.
+If a frame read fails, the reader clears any partial body before returning the error.
 
 **A key takes effect after a restart.** The broker chooses its transport at its
 start: until a key is on file it sends no provider request, and logs
@@ -439,9 +444,10 @@ sends nothing: before the operation's first request it answers
 `CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
 above. A completion refused before it sends or settles keeps its handle.
 The handle retains the latest clock readings and the remaining budget from
-that refused completion. Retry it after the clock recovers. A launch refused this way stays admitted to this process, the
-immediate as well as the deferred: once the clock is past the floor, an
-execute request on that attempt sends it, or refuses it at send. The submit also judges the envelope's validity window at its own
+that refused completion. Retry it after the clock recovers. An immediate or
+deferred launch refused before sending stays admitted to this process. An
+execute request on that attempt shares its original deadline and can spend
+only the time remaining after earlier executions. The submit also judges the envelope's validity window at its own
 reading, after the send-time recheck's slower steps (the key check, the pack
 load): an envelope that expired while they ran is refused at send with
 `ENVELOPE_EXPIRED`, and nothing is sent.

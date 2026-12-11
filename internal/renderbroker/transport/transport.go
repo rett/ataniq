@@ -150,7 +150,7 @@ type Transport struct {
 	api, download []string
 	creds         Credentials
 	lookupSlot    chan struct{} // at most one uncancellable store read in progress
-	client        *http.Client
+	httpTransport http.RoundTripper
 	h             hooks
 
 	pacing   sync.Mutex
@@ -200,17 +200,13 @@ func newTransport(o Options, h hooks) (*Transport, error) {
 	if t.interval == 0 {
 		t.interval = DefaultPollInterval
 	}
-	t.client = &http.Client{
-		Transport: &http.Transport{
-			Proxy:                  nil,
-			DialContext:            t.dial,
-			TLSClientConfig:        &tls.Config{RootCAs: h.roots, MinVersion: tls.VersionTLS12},
-			DisableKeepAlives:      true,
-			DisableCompression:     true,
-			MaxResponseHeaderBytes: 64 << 10,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Jar:           nil,
+	t.httpTransport = &http.Transport{
+		Proxy:                  nil,
+		DialContext:            t.dial,
+		TLSClientConfig:        &tls.Config{RootCAs: h.roots, MinVersion: tls.VersionTLS12},
+		DisableKeepAlives:      true,
+		DisableCompression:     true,
+		MaxResponseHeaderBytes: 64 << 10,
 	}
 	return t, nil
 }
@@ -234,18 +230,22 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), r.Timeout)
 	defer cancel()
 	resp, err := t.request(ctx, r)
+	deadline, _ := ctx.Deadline()
 	var data []byte
 	if err == nil {
 		defer resp.Body.Close()
-		limit := max(r.MaxBytes, 0) + 1
-		data, err = io.ReadAll(io.LimitReader(resp.Body, limit))
-		if err != nil {
-			err = fmt.Errorf("%w: %v", rbstate.ErrConnectionLost, err)
+		// Section 7.2 reads only a 200 body or a submit rejection (4xx).
+		// Every other exchange ends at its status, before Close runs.
+		if resp.StatusCode == 200 || (r.Op == "submit" && resp.StatusCode >= 400 && resp.StatusCode < 500) {
+			limit := max(r.MaxBytes, 0) + 1
+			data, err = io.ReadAll(io.LimitReader(resp.Body, limit))
+			if err != nil {
+				err = fmt.Errorf("%w: %v", rbstate.ErrConnectionLost, err)
+			}
 		}
 	}
-	// The exchange ends at a request failure, EOF or the body cap.
+	// The exchange ends at a request failure, a deciding status, EOF or the body cap.
 	// Closing the response body is local cleanup outside the poll budget.
-	deadline, _ := ctx.Deadline()
 	if r.Op == "poll" && !time.Now().Before(deadline) {
 		return rbstate.Response{}, rbstate.ErrWallClock
 	}
@@ -291,7 +291,9 @@ func (t *Transport) request(ctx context.Context, r rbstate.Request) (*http.Respo
 		return nil, fmt.Errorf("%w: %v", ErrRequestRefused, err)
 	}
 	req.Header = header
-	return t.client.Do(req)
+	// One exchange. http.Client would parse a redirect's Location even
+	// when configured to refuse redirects, losing a malformed 3xx.
+	return t.httpTransport.RoundTrip(req)
 }
 
 // requestKey bounds the wait for a store whose Key method cannot be

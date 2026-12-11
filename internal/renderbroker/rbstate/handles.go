@@ -22,49 +22,59 @@ type Deferred struct {
 	Envelope, Attempt string
 	Rev               int64
 	Phase             Phase
-	Deadline          time.Time
-	clockReadings
+	operationBudget
+}
+
+// The envelope lock serializes use of a live admission's budget. A crash
+// discards the map entry, so an old operation cannot restore it on exit.
+type admissionClock struct {
+	limit time.Duration
+	operationBudget
 }
 
 type handles struct {
 	next int64
 	open map[string]Deferred
-	// clocks holds the wall clock, in seconds, of each admission of this
+	// clocks holds the remaining budget of each admission of this
 	// process, deferred or immediate, that nothing has sent or decided yet,
 	// by envelope and attempt id. Only this process may execute it, so the launch's
 	// operation.wall_clock_seconds needs no durable field.
-	clocks map[[2]string]int64
+	clocks map[[2]string]*admissionClock
 }
 
-func (h *handles) reset() { *h = handles{open: map[string]Deferred{}, clocks: map[[2]string]int64{}} }
+func (h *handles) reset() {
+	*h = handles{open: map[string]Deferred{}, clocks: map[[2]string]*admissionClock{}}
+}
 
 // keepWallClock keeps the wall clock of an admission for its operation and
 // for Execute.
-func (b *Broker) keepWallClock(envelopeID, attemptID string, seconds int64) {
+func (b *Broker) keepWallClock(envelopeID, attemptID string, seconds int64) *admissionClock {
 	b.state.Lock()
 	defer b.state.Unlock()
-	b.handles.clocks[[2]string{envelopeID, attemptID}] = seconds
+	clock := &admissionClock{limit: time.Duration(seconds) * time.Second}
+	b.handles.clocks[[2]string{envelopeID, attemptID}] = clock
+	return clock
 }
 
 // heldWallClock returns the wall clock an admission of this process was
 // launched with while this process still holds it: from its admission until
 // its submit, an outcome or its refusal at send takes it (takeWallClock).
-func (b *Broker) heldWallClock(envelopeID, attemptID string) (int64, bool) {
+func (b *Broker) heldWallClock(envelopeID, attemptID string) (*admissionClock, bool) {
 	b.state.Lock()
 	defer b.state.Unlock()
-	seconds, ok := b.handles.clocks[[2]string{envelopeID, attemptID}]
-	return seconds, ok
+	clock, ok := b.handles.clocks[[2]string{envelopeID, attemptID}]
+	return clock, ok
 }
 
 // takeWallClock returns the wall clock an admission of this process was
 // launched with, once.
-func (b *Broker) takeWallClock(envelopeID, attemptID string) (int64, bool) {
+func (b *Broker) takeWallClock(envelopeID, attemptID string) (*admissionClock, bool) {
 	b.state.Lock()
 	defer b.state.Unlock()
 	key := [2]string{envelopeID, attemptID}
-	seconds, ok := b.handles.clocks[key]
+	clock, ok := b.handles.clocks[key]
 	delete(b.handles.clocks, key)
-	return seconds, ok
+	return clock, ok
 }
 
 var handlePattern = regexp.MustCompile(`^i([1-9][0-9]{0,17})-op([1-9][0-9]{0,17})$`)

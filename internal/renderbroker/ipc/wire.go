@@ -244,6 +244,7 @@ func readFrame(r io.Reader, max int, begun func()) ([]byte, error) {
 	}
 	body := make([]byte, n)
 	if _, err := io.ReadFull(r, body); err != nil {
+		clear(body) // A partial operator frame can already contain key bytes.
 		return nil, unexpected(err)
 	}
 	return body, nil

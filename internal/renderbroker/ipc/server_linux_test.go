@@ -910,7 +910,7 @@ func TestHaltFencesReplyAndKeyStore(t *testing.T) {
 	}{
 		{"malformed", []byte("!"), false, 0},
 		{"operation", encode(t, Request{Kind: KindRegister, Record: []byte("{}")}, Operator), false, 0},
-		{"key answer", key, false, 1},
+		{"halt before rotation", key, false, 0},
 		{"key under halt", key, true, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -940,5 +940,47 @@ func TestHaltFencesReplyAndKeyStore(t *testing.T) {
 				t.Fatalf("reply %v, key writes %d, want BROKER_DOWN and %d writes", reply, keys.count(), tc.writes)
 			}
 		})
+	}
+}
+
+// Halt at the first opportunity after the key store commits. A second
+// fence for the reply would now substitute BROKER_DOWN for success.
+type haltAfterKeyWrite struct {
+	*fakeBroker
+	keys *keyStore
+	down bool
+}
+
+func (b *haltAfterKeyWrite) WhileServing(f func()) bool {
+	if b.down {
+		return false
+	}
+	f()
+	b.down = b.keys.count() > 0
+	return true
+}
+
+func TestHaltAfterKeyWriteKeepsSuccess(t *testing.T) {
+	keys := new(keyStore)
+	b := &haltAfterKeyWrite{fakeBroker: newFake(), keys: keys}
+	cfg := operatorConfig(keys, &logLines{})
+	cfg.Broker = b
+	srv, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	client.SetDeadline(time.Now().Add(5 * time.Second))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.enterKey(server, Operator, Request{Kind: KindEnterKey, Label: "sample", Key: Secret("sample-value")})
+	}()
+	reply := readReply(t, client)
+	<-done
+	if !b.down || keys.count() != 1 || reply.Answer.Kind != AnswerKeyEntered || reply.Answer.Code != nil {
+		t.Fatalf("down %v, key writes %d, answer %s, code %v", b.down, keys.count(), reply.Answer.Kind, reply.Answer.Code)
 	}
 }

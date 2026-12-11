@@ -62,6 +62,10 @@ func (b *Broker) Execute(envelopeID, attemptID string) (result Answer) {
 	defer b.Serialize(envelopeID)()
 	now, unlock := b.clocked()
 	defer unlock()
+	wallClock, held := b.heldWallClock(envelopeID, attemptID)
+	if held {
+		wallClock.charge(now, b.deps.Monotonic(), wallClock.limit)
+	}
 	v, err := b.load()
 	if err != nil {
 		return failed(err)
@@ -79,7 +83,6 @@ func (b *Broker) Execute(envelopeID, attemptID string) (result Answer) {
 	case !b.pendingAdmission(a):
 		return Refuse(rbrecord.StaleOperation)
 	}
-	wallClock, held := b.heldWallClock(envelopeID, attemptID)
 	if !held {
 		return Refuse(rbrecord.StaleOperation)
 	}
