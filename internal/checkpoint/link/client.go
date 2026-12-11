@@ -337,11 +337,17 @@ func (t transport) exchangeOn(ctx context.Context, conn *tls.Conn, kind frame.Ki
 		}
 		return answer{}, err
 	}
-	if kind == frame.Connect || kind == frame.OwnerAcknowledge {
+	if kind == frame.Connect || kind == frame.OwnerAcknowledge || kind == frame.OwnerAnchorEnroll || kind == frame.OwnerAnchorRetire {
 		if reply.Kind != frame.Granted || !cp.VerifyDisposition(t.WitnessPin, t.Epoch, sha256.Sum256(data), "granted", reply.Fields[0]) {
 			return answer{}, result
 		}
 		return answer{}, nil
+	}
+	if kind == frame.OwnerAnchorStatus {
+		if reply.Kind != frame.AnchorStatus || !cp.VerifyDisposition(t.WitnessPin, t.Epoch, anchorStatusDigest(data, reply.Fields[0]), "anchor-status", reply.Fields[1]) {
+			return answer{}, result
+		}
+		return answer{receipt: receiptOf(reply)}, nil
 	}
 	if kind == frame.OwnerStatus {
 		if reply.Kind != frame.DirectoryStatus {

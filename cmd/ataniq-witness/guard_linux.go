@@ -20,6 +20,7 @@ type guardedWitness struct {
 	// notice detects the events that push a notice to the owner's phone;
 	// nil when the witness has no notice path.
 	notice *noticeSender
+	anchor *anchorService
 }
 
 type ownerAdmin struct{ g *guardedWitness }
