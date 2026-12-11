@@ -171,6 +171,23 @@ func TestReceiptOutcomeTable(t *testing.T) {
 	settled := e.provided(t, e.send(t, "att-1", "intent-1", nil, false), 1, "", "settled", "open")
 	config, _ := e.m.docs(t)
 	entry := e.entry(t)
+	// The table's stopped refusal and reopening require a real preceding stop.
+	stopped := *entry
+	stopped.Receipts = nil
+	if _, err := e.b.stopReceipt(config.Config, e.m.now, &stopped, rbrecord.ReceiptFork,
+		rbrecord.StopDetail{By: "broker", AtSequence: ptrTo(int64(1))}); err != nil {
+		t.Fatal(err)
+	}
+	owners := map[string]rbrecord.Digest{}
+	for shape, record := range map[string]map[string]any{
+		"reconciled": e.settleRecord(t, "att-1", 0, false),
+		"reopened":   e.reopenRecord(t, rbrecord.ReceiptFork, 1),
+	} {
+		wire := e.k1.sign(t, record, reconcileNamespace, "sha512")
+		digest := recordDigest(t, wire)
+		entry.OwnerRecords[digest] = wire
+		owners[shape] = rbrecord.Digest(digest)
+	}
 	// Independently transcribe the yes rows of §10.
 	stoppingCodes := strings.Fields(`REGISTRATION_CONFLICT ENVELOPE_DIGEST_MISMATCH ATTEMPT_CONFLICT
 		RECEIPT_FORK LEDGER_BINDING_MISMATCH QARGI_STOP RECEIPT_CAP_REACHED RECEIPT_SEQUENCE_GAP
@@ -221,12 +238,10 @@ func TestReceiptOutcomeTable(t *testing.T) {
 					if name == "(success)" {
 						r.Code = nil
 					}
-					stopBy := ""
 					switch shape {
 					case "stop":
 						r = rbrecord.Receipt{Kind: "stop", Code: r.Code, Usage: rbrecord.Usage{Source: "none"},
 							StopDetail: &rbrecord.StopDetail{By: "broker", Code: code}}
-						stopBy = "broker"
 					case "reconciled":
 						r.Kind, r.Status, r.OwnerRecordSHA256 = "reconcile", ptrTo("settled"), &r.Envelope.SHA256
 					case "reopened", "release":
@@ -247,20 +262,26 @@ func TestReceiptOutcomeTable(t *testing.T) {
 					}
 					want := slices.Contains(strings.Fields(row.allowed), shape) && (shape == "uncertain") == (reserved > 0)
 					stops := slices.Contains(stoppingCodes, name)
-					if stops {
-						stopBy = "broker"
-					}
 					candidate := *entry
 					candidate.Receipts = nil
-					wire, err := e.b.appendReceipt(config.Config, e.m.now, &candidate, r, stopBy)
+					if code == rbrecord.EnvelopeStopped || shape == "reopened" {
+						candidate.Receipts = slices.Clone(stopped.Receipts)
+						candidate.Stopped = slices.Clone(stopped.Stopped)
+					}
+					if digest, ok := owners[shape]; ok {
+						r.OwnerRecordSHA256 = &digest
+					}
+					wire, err := e.b.appendReceipt(config.Config, e.m.now, &candidate, r)
 					if (err == nil) != want || (wire != nil) != want {
 						t.Errorf("%s %s reserved=%d: got err=%v, want signed=%t", name, shape, reserved, err, want)
 					}
 					if !want || err != nil {
 						continue
 					}
-					// A first receipt cannot inherit a stop. Flip its state and sign
-					// it again to distinguish an impossible outcome from a bad signature.
+					// Flip the state and sign again to isolate a bad transition.
+					if code == rbrecord.EnvelopeStopped {
+						stops = true
+					}
 					signed := verifiedBy[*rbrecord.Receipt](t, e.signer, wire)
 					if (signed.EnvelopeState == "stopped") != stops {
 						t.Errorf("%s: wrong state %s", name, signed.EnvelopeState)
@@ -276,8 +297,9 @@ func TestReceiptOutcomeTable(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := verifyChain(e.signer, "renv-a", *entry.Digest, []json.RawMessage{wrong}); err == nil {
-						t.Errorf("%s: verified a first receipt declaring %s", name, signed.EnvelopeState)
+					candidate.Receipts[len(candidate.Receipts)-1] = wrong
+					if _, err := e.b.chainStops("renv-a", &candidate); err == nil {
+						t.Errorf("%s: verified a receipt declaring %s", name, signed.EnvelopeState)
 					}
 				}
 			}

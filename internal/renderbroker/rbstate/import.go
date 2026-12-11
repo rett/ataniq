@@ -19,7 +19,7 @@ import (
 //     CLOCK_ROLLBACK, QUARANTINED (vector 59d) and STORE_STALE.
 //
 // A presented ledger that is exactly the stored one, receipt for receipt,
-// and verifies as a chain of this envelope (chainVerifies) is answered
+// and verifies as a chain of this envelope (verifiedGate) is answered
 // restored, changing nothing. Any other ledger, a foreign receipt included
 // (vector 30), stops the envelope: the stop receipt LEDGER_BINDING_MISMATCH
 // by the broker, whose evidence is the digest of the canonical bytes of the

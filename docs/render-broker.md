@@ -200,14 +200,18 @@ Neither first case is ever repaired in silence: the owner decides what follows.
 Do not restore either folder from a backup unless the owner means to take the
 last case.
 
-A stopping receipt must declare the envelope stopped. Other outcomes preserve
-the preceding state, except when an owner reconciliation lifts a stop.
+Each receipt declares the state after its decision. A stop stays unresolved
+until a signed owner decision names its code and sequence. A stopped refusal
+requires a preceding stop. Reopening requires an unresolved stop, and the
+envelope opens only when the owner lifts the last one. History and retired
+status report the state derived from the signed chain.
 
 A forbidden receipt invalidates its envelope's chain even if an earlier broker
 signed it and the witness committed it. At run time history, launch replay and
-import answer `STORE_STALE`. Output answers `OUTPUT_DAMAGED`. Neither domain
-changes. At startup the broker quarantines that envelope for
-`LEDGER_BINDING_MISMATCH` and continues serving healthy envelopes.
+import answer `STORE_STALE`. Output answers `OUTPUT_DAMAGED`. At startup a
+forbidden code or status yields `LEDGER_BINDING_MISMATCH`. An inconsistent
+stop transition in an otherwise matching entry yields `STORE_INCONSISTENT`.
+The broker quarantines that envelope and continues serving healthy envelopes.
 
 The owner preserves both domains and compares the provider's billing with the
 last committed witnessed head and counters. If the store alone was damaged, a

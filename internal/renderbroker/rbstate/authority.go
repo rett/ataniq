@@ -307,7 +307,8 @@ func (b *Broker) verifiedGate(s *StoreDoc, w *WitnessDoc, id, now string) rbreco
 		return code
 	}
 	e := s.Envelopes[id]
-	if !b.chainVerifies(id, *e.Digest, e.Receipts) {
+	stops, err := b.chainStops(id, e)
+	if err != nil || !slices.Equal(stops, e.Stopped) {
 		return rbrecord.StoreStale
 	}
 	return ""

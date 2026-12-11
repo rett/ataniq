@@ -447,7 +447,11 @@ func conflictStop(e *Entry, digest string) (int64, bool) {
 
 // envelopeState is open with no unresolved stop and stopped otherwise.
 func envelopeState(e *Entry) string {
-	if len(e.Stopped) > 0 {
+	return stopState(e.Stopped)
+}
+
+func stopState(stops []Stop) string {
+	if len(stops) > 0 {
 		return stateStopped
 	}
 	return stateOpen

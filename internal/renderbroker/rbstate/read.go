@@ -28,10 +28,10 @@ import (
 //   - the policy equals the witnessed policy (STORE_STALE otherwise, vector
 //     69t);
 //   - the chain verifies and ends at the witnessed head of the witnessed
-//     digest (entryChainVerifies): every receipt is a well-formed receipt that
+//     digest (witnessedChainState): every receipt is a well-formed receipt that
 //     keeps the section 4.7 invariants, carries the instance key's signature
 //     over its own bytes, names its own sequence, the envelope id and the
-//     stored digest, and links to the receipt before it (chainVerifies, the
+//     stored digest, and links to the receipt before it (verifyChain, the
 //     check full verification's point 2 runs);
 //   - render-output/1 also needs the store entry to equal the witnessed
 //     entry, every attempt field and link included (vectors 37k, 37y, 37z).
@@ -92,17 +92,20 @@ func authenticate(s *StoreDoc, w *WitnessDoc, id string, wire []byte, sig rbsig.
 	return e, env, ""
 }
 
-// entryChainVerifies tells whether the entry filed under id holds a receipt
+// witnessedChainState tells whether the entry filed under id holds a receipt
 // chain a read may serve: its digest is the witnessed digest, the chain
-// verifies (chainVerifies) and it ends at the witnessed head.
-func (b *Broker) entryChainVerifies(w *WitnessDoc, id string, e *Entry) bool {
+// verifies (verifyChain) and it ends at the witnessed head.
+func (b *Broker) witnessedChainState(w *WitnessDoc, id string, e *Entry) (string, bool) {
 	we := w.Envelopes[id]
-	if e.Digest == nil || we == nil || we.Current == nil || we.Current.Digest != *e.Digest ||
-		!b.chainVerifies(id, *e.Digest, e.Receipts) {
-		return false
+	if e.Digest == nil || we == nil || we.Current == nil || we.Current.Digest != *e.Digest {
+		return "", false
 	}
 	head, err := ReceiptHead(e.Receipts)
-	return err == nil && equalPtr(head, we.Current.Head)
+	if err != nil || !equalPtr(head, we.Current.Head) {
+		return "", false
+	}
+	stops, err := b.chainStops(id, e)
+	return stopState(stops), err == nil
 }
 
 // entryWitnessed tells whether the store entry filed under id equals its
@@ -155,12 +158,16 @@ func (b *Broker) Receipts(record []byte) (result Answer) {
 		return Refuse(rbrecord.StoreStale)
 	case string(req.Envelope.SHA256) != *e.Digest:
 		return Refuse(rbrecord.EnvelopeDigestMismatch)
-	case !PolicyAgrees(s, w) || !b.entryChainVerifies(w, id, e):
+	case !PolicyAgrees(s, w):
+		return Refuse(rbrecord.StoreStale)
+	}
+	state, ok := b.witnessedChainState(w, id, e)
+	if !ok {
 		return Refuse(rbrecord.StoreStale)
 	}
 	page, more := pageAfter(e, int64(req.FromSequence)-1, s.Config.Limits.HistoryPage)
 	a := answer("history")
-	a.EnvelopeState = ptrTo(envelopeState(e))
+	a.EnvelopeState = ptrTo(state)
 	a.Returned = page
 	a.NextSequence = more
 	a.History = make([]json.RawMessage, 0, len(page))
@@ -218,7 +225,9 @@ func (b *Broker) Output(record []byte) (result Answer) {
 		return Refuse(rbrecord.EnvelopeDigestMismatch)
 	case !PolicyAgrees(s, w):
 		return Refuse(rbrecord.StoreStale)
-	case !b.entryChainVerifies(w, id, e) || !entryWitnessed(w, id, e):
+	}
+	state, ok := b.witnessedChainState(w, id, e)
+	if !ok || !entryWitnessed(w, id, e) {
 		return Refuse(rbrecord.OutputDamaged)
 	}
 	out, code := published(e, string(req.AttemptID), string(req.Slot))
@@ -226,7 +235,7 @@ func (b *Broker) Output(record []byte) (result Answer) {
 		return Refuse(code)
 	}
 	a := answer("output")
-	a.EnvelopeState = ptrTo(envelopeState(e))
+	a.EnvelopeState = ptrTo(state)
 	a.Output = out
 	return a
 }

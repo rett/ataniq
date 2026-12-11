@@ -197,9 +197,8 @@ func (x *reconciliation) decide() Answer {
 		return Refuse(rbrecord.ReconcileStale)
 	}
 	// Step 7.
-	named := -1
 	if ref := d.ReopenStop; ref != nil {
-		named = slices.IndexFunc(e.Stopped, func(s Stop) bool {
+		named := slices.IndexFunc(e.Stopped, func(s Stop) bool {
 			return s.Code == string(ref.Code) && s.Sequence == int64(ref.Sequence)
 		})
 		if named < 0 {
@@ -207,7 +206,7 @@ func (x *reconciliation) decide() Answer {
 		}
 	}
 	if r.Attempt == nil {
-		return x.reopen(named)
+		return x.reopen()
 	}
 	// Step 8.
 	a, ok, err := e.Attempt(string(r.Attempt.AttemptID))
@@ -229,7 +228,7 @@ func (x *reconciliation) decide() Answer {
 	if settled := int64(e.Counters.Settled); settled < 0 || charged > maxSafe-settled {
 		return Refuse(rbrecord.ReconcileOutOfRange)
 	}
-	return x.settle(a, named, charged)
+	return x.settle(a, charged)
 }
 
 // latestReceipt is the head of an attempt's own receipts: the sequence and
@@ -250,18 +249,9 @@ func latestReceipt(e *Entry, a *Attempt) (Head, rbrecord.Code) {
 	return Head{Sequence: sequence, SHA256: digest}, ""
 }
 
-// store files the record under its digest and lifts the named stop, if any.
-func (x *reconciliation) store(named int) {
-	e := x.e
-	e.OwnerRecords[x.digest] = x.wire
-	if named >= 0 {
-		e.Stopped = slices.Delete(e.Stopped, named, named+1)
-	}
-}
-
 // reopen applies a decision without an attempt: an owner record that needs a
 // general slot, or the owner slot after the terminal stop.
-func (x *reconciliation) reopen(named int) Answer {
+func (x *reconciliation) reopen() Answer {
 	e := x.e
 	reserved, err := reservedSlots(e, x.b.resultLifetime(e), x.now)
 	if err != nil {
@@ -274,10 +264,10 @@ func (x *reconciliation) reopen(named int) Answer {
 	case code != "":
 		return Refuse(code)
 	}
-	x.store(named)
+	e.OwnerRecords[x.digest] = x.wire
 	reopened := rbrecord.OwnerReopened
 	receipt, err := x.b.appendReceipt(x.config, x.now, e, rbrecord.Receipt{Kind: "reconcile", Code: &reopened,
-		OwnerRecordSHA256: ptrTo(rbrecord.Digest(x.digest)), Usage: rbrecord.Usage{Source: "none"}}, "")
+		OwnerRecordSHA256: ptrTo(rbrecord.Digest(x.digest)), Usage: rbrecord.Usage{Source: "none"}})
 	if err != nil {
 		return refusedBy(err)
 	}
@@ -290,7 +280,7 @@ func (x *reconciliation) reopen(named int) Answer {
 // settle applies a decision on the uncertain or unreadable attempt a: its
 // reservation is released and charged settled, with any overrun recorded,
 // in the attempt's own reserved reconciliation slot.
-func (x *reconciliation) settle(a *Attempt, named int, charged int64) Answer {
+func (x *reconciliation) settle(a *Attempt, charged int64) Answer {
 	e := x.e
 	env, _, err := ParseEnvelope(e.Envelope)
 	if err != nil {
@@ -305,7 +295,7 @@ func (x *reconciliation) settle(a *Attempt, named int, charged int64) Answer {
 		// attempt holds its reconciliation slot and its reservation.
 		return Refuse(rbrecord.StoreStale)
 	}
-	x.store(named)
+	e.OwnerRecords[x.digest] = x.wire
 	overrun := max(0, charged-a.Reserved)
 	e.Counters.ReservedOpen -= rbrecord.Count(a.Reserved)
 	e.Counters.Settled += rbrecord.Count(charged)
@@ -318,7 +308,7 @@ func (x *reconciliation) settle(a *Attempt, named int, charged int64) Answer {
 	r.Units.Reserved, r.Units.Settled, r.Units.Overrun = 0, rbrecord.Count(charged), rbrecord.Count(overrun)
 	r.Cost, r.Outputs = nil, published
 	r.Delivery = ptrTo(Delivery(len(published), len(a.Slots)))
-	receipt, err := x.b.appendReceipt(x.config, x.now, e, r, "")
+	receipt, err := x.b.appendReceipt(x.config, x.now, e, r)
 	if err != nil {
 		return refusedBy(err)
 	}

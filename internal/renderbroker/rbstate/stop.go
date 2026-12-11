@@ -169,7 +169,7 @@ func (x *gateWrite) stop(code rbrecord.Code, detail rbrecord.StopDetail, notice 
 		detail.Code = code
 	}
 	r := rbrecord.Receipt{Kind: "stop", Code: &code, StopDetail: &detail, Usage: rbrecord.Usage{Source: "none"}}
-	receipt, err := b.appendReceipt(x.config, x.now, e, r, detail.By)
+	receipt, err := b.appendReceipt(x.config, x.now, e, r)
 	if err != nil {
 		return refusedBy(err)
 	}

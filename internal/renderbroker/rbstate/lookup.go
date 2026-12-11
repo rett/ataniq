@@ -168,20 +168,18 @@ func ParseJobLookup(record []byte) (*rbrecord.JobLookup, []byte, error) {
 
 // readable tells whether a read may serve from the store entry e filed under
 // id: the policy equals the witnessed one, the entry's digest is the
-// witnessed digest, its receipt chain verifies (chainVerifies) and ends at
+// witnessed digest, its receipt chain verifies and ends at
 // the witnessed head, and the entry equals the witnessed entry. A read
 // trusts nothing else, so whatever it serves is the witnessed state.
 func (b *Broker) readable(s *StoreDoc, w *WitnessDoc, id string, e *Entry) bool {
-	we := w.Envelopes[id]
-	if !PolicyAgrees(s, w) || we == nil || we.Current == nil || e.Digest == nil || *e.Digest != we.Current.Digest {
+	if !PolicyAgrees(s, w) {
 		return false
 	}
-	head, err := ReceiptHead(e.Receipts)
-	if err != nil || !equalPtr(head, we.Current.Head) || !b.chainVerifies(id, *e.Digest, e.Receipts) {
+	if _, ok := b.witnessedChainState(w, id, e); !ok {
 		return false
 	}
 	entry, err := EntryDigest(id, e)
-	return err == nil && entry == we.Current.Entry
+	return err == nil && entry == w.Envelopes[id].Current.Entry
 }
 
 // packVendor is the vendor the generator.json of the pack directory with the

@@ -604,11 +604,7 @@ func (x *launch) refuse(v *verdict) Answer {
 	if v.derived != nil {
 		a.Derived = *v.derived
 	}
-	stopBy := ""
-	if stops {
-		stopBy = "broker"
-	}
-	receipt, err := x.b.appendReceipt(x.config, x.now, e, x.refusalReceipt(v), stopBy)
+	receipt, err := x.b.appendReceipt(x.config, x.now, e, x.refusalReceipt(v))
 	if err != nil {
 		return refusedBy(err)
 	}

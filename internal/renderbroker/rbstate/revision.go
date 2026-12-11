@@ -1,6 +1,7 @@
 package rbstate
 
 import (
+	"slices"
 	"time"
 
 	"ataniq/internal/renderbroker/rbjson"
@@ -112,7 +113,8 @@ func (b *Broker) Complete(handle string) (result Answer) {
 		return Refuse(rbrecord.StaleOperation)
 	}
 	// Only a usable handle can resume work or replay a stored result.
-	if !b.chainVerifies(d.Envelope, *e.Digest, e.Receipts) {
+	stops, err := b.chainStops(d.Envelope, e)
+	if err != nil || !slices.Equal(stops, e.Stopped) {
 		return Refuse(rbrecord.StoreStale)
 	}
 	o, code := b.resumed(v.Store, d, e, a, now, mono)

@@ -190,7 +190,7 @@ func (b *Broker) writeSendRefusal(config Config, id, now string, e *Entry, befor
 	}
 	e.Counters.ReservedOpen -= rbrecord.Count(a.Reserved)
 	a.Reserved, a.Phase = 0, PhaseRefused
-	receipt, err := b.appendReceipt(config, now, e, sendRefusalReceipt(env, a, v), "")
+	receipt, err := b.appendReceipt(config, now, e, sendRefusalReceipt(env, a, v))
 	if err != nil {
 		return Answer{}, err
 	}

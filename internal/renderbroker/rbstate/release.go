@@ -204,7 +204,7 @@ func (x *release) apply() Answer {
 	case x.record.Counters != derived:
 		return Refuse(rbrecord.ReleaseCountersMismatch)
 	}
-	stops, err := rebuildStops(l, owners)
+	stops, err := rebuildStops(l, owners.lift)
 	if err != nil {
 		return Refuse(rbrecord.ReleaseStale)
 	}
@@ -232,7 +232,7 @@ func recordedHead(h *rbrecord.Head) *Head {
 
 // verified reads the live entry's signed records again, after full
 // verification passed: its receipt chain and its owner records.
-func (x *release) verified() (ledger, map[string]ownerRecord, error) {
+func (x *release) verified() (ledger, verifiedOwners, error) {
 	e := x.e
 	l, err := verifyChain(x.b.deps.Signer, x.id, *e.Digest, e.Receipts)
 	if err != nil {
@@ -341,7 +341,7 @@ func (x *release) plan(l ledger, derived rbrecord.Counters, stops []Stop) (*rele
 	cand.OwnerRecords[x.digest] = x.wire
 	released := rbrecord.OwnerReleased
 	receipt, err := x.b.appendReceipt(x.config, x.now, cand, rbrecord.Receipt{Kind: "release", Code: &released,
-		OwnerRecordSHA256: ptrTo(rbrecord.Digest(x.digest)), Usage: rbrecord.Usage{Source: "none"}}, "")
+		OwnerRecordSHA256: ptrTo(rbrecord.Digest(x.digest)), Usage: rbrecord.Usage{Source: "none"}})
 	if err != nil {
 		return nil, refusal(rbrecord.ReleaseStale)
 	}
@@ -732,14 +732,10 @@ func (r *recovery) conclude(a *Attempt, receipt rbrecord.Receipt, code rbrecord.
 	if a.SlotsLeft < 0 || int64(e.Counters.ReservedOpen) < 0 {
 		return nil, fmt.Errorf("attempt %s: no slot or reservation left", a.AttemptID)
 	}
-	stopBy := ""
 	if code != "" {
 		receipt.Code = &code
-		if stopping[code] {
-			stopBy = "broker"
-		}
 	}
-	wire, err := r.b.appendReceipt(r.config, r.now, e, receipt, stopBy)
+	wire, err := r.b.appendReceipt(r.config, r.now, e, receipt)
 	if err != nil {
 		return nil, err
 	}

@@ -349,15 +349,11 @@ func (o *operation) conclude(r rbrecord.Receipt, code rbrecord.Code) Answer {
 		// holds its slots and its reservation until it is discharged.
 		return o.failed(refusal(rbrecord.StoreStale))
 	}
-	stopBy := ""
 	if code != "" {
 		r.Code = &code
-		if stopping[code] {
-			stopBy = "broker"
-		}
 	}
 	now := o.now()
-	receipt, err := o.b.appendReceipt(o.config, now, e, r, stopBy)
+	receipt, err := o.b.appendReceipt(o.config, now, e, r)
 	if err != nil {
 		return o.failed(err)
 	}
