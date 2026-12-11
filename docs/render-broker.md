@@ -475,9 +475,16 @@ broker operation answers `BROKER_DOWN` and nothing more is served, because the
 request may have reached the provider and a refusal would release the units of
 a call it received. Only the next start decides that attempt, from durable
 evidence, as an uncertain outcome (`RESTART_OUTCOME_UNKNOWN` or
-`RESTART_AFTER_ACCEPT`) with its reservation kept. A failure before the send
-keeps its own answer and the broker keeps serving. A halt stops writes as well
-as requests. A request waiting for an envelope or the write lock also answers
+`RESTART_AFTER_ACCEPT`) with its reservation kept.
+
+Before the provider send, a load, clock or signing failure keeps its own
+answer and does not by itself halt the broker. Once a write sends its first
+save to the witness, any failed witness exchange or store save halts the
+broker, even if no provider request went out. This applies to registration,
+stop, qualification, operator changes, a lookup's audit write and admission.
+
+A halt stops writes as well as requests. A request waiting for an envelope or
+the write lock also answers
 `BROKER_DOWN` after a halt, without issuing a handle or returning receipts.
 The socket rechecks the halt before writing the first byte of every reply,
 including refusals and output. A reply still waiting to start becomes
