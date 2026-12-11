@@ -69,3 +69,4 @@
   Interrupted reads preserve the observed status, media type and first excess byte when judging a provider answer.
   Each provider timeout and the submit validity check include time spent waiting for a credential write before dispatch.
   A late delivery after valid ready usage settles with FETCH_FAILED. Receipt construction checks each code against its permitted outcome.
+  The key splitter clears and refuses a non-string credential field before general JSON decoding.

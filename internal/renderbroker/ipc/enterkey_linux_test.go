@@ -80,6 +80,19 @@ func noKey(t *testing.T, where string, data []byte, key string) {
 	}
 }
 
+func TestSplitterRejectsNonStringKey(t *testing.T) {
+	for _, value := range []any{[]string{"fixture"}, map[string]string{"nested": "fixture"}, 123, true, nil} {
+		body := keyRequest(t, map[string]any{"key": value, "label": "sample"})
+		if _, err := DecodeRequest(bytes.Clone(body), Operator); !errors.Is(err, ErrMalformed) {
+			t.Fatalf("%T key: decode returned %v", value, err)
+		}
+		meta, key, err := splitKey(body)
+		if !errors.Is(err, ErrMalformed) || meta != nil || key != nil || !bytes.Equal(body, make([]byte, len(body))) {
+			t.Errorf("%T key reached metadata or survived splitter refusal", value)
+		}
+	}
+}
+
 func TestKeyWireCanonicalBytes(t *testing.T) {
 	key := make(Secret, 0, 256)
 	for c := range 128 {
