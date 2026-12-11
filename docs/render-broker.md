@@ -400,12 +400,22 @@ the envelope and the owner's declared terms.
 }
 ```
 
-To set `installed_packs`, send a whole configuration under `config`. The
-pack name maps to the manifest digest of the pack on disk. For a new store,
-copy the principal and key ID, in that order, from the first start's journal
-line `made the first store, owner pin PRINCIPAL KEY_ID`. Use the version of
-the build that made the store (`0.0.0-dev` unless set at build time). An
-operator change does not check the version against the build.
+To set `installed_packs`, send a whole configuration under `config`. Map the
+pack name to `sha256:` followed by the lowercase hex SHA-256 digest of its
+`skill-manifest/1` text. Put the pack in the packs folder before starting
+the broker. The broker reads that folder once at startup.
+
+To compute the digest, make a file called `ROWS` outside the pack. For
+each regular file in the pack, write one line. Separate the three fields
+with tabs. Use its path relative to the pack (without `./`), the hex hash from
+`sha256sum < FILE`, and `1` if the owner's execute bit is set or `0` if
+clear. End each line with LF. Run `LC_ALL=C sort ROWS | sha256sum` to hash
+the rows in byte order. Put `sha256:` before the hex result in the configuration.
+
+For a new store, copy the principal and key ID, in that order, from the
+first start's journal line `made the first store, owner pin PRINCIPAL KEY_ID`.
+Use the version of the build that made the store (`0.0.0-dev` unless set
+at build time). An operator change does not check the version against the build.
 
 Check `owner_pin` before sending the file. The operator change accepts a
 mistyped pin as a rotation and answers `ok` without checking the signers
