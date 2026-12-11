@@ -213,9 +213,6 @@ func TestNoCookie(t *testing.T) {
 			t.Errorf("%s %s sent cookies %v", s.Method, s.URI, c)
 		}
 	}
-	if r.t.client.Jar != nil {
-		t.Error("the client has a cookie jar")
-	}
 }
 
 // TestProxyEnvironmentIgnored: with every proxy variable pointing at a
@@ -251,7 +248,7 @@ func TestProxyEnvironmentIgnored(t *testing.T) {
 	if n := accepted.Load(); n != 0 || len(p.seen()) != 1 {
 		t.Errorf("proxy accepted %d, provider saw %d", n, len(p.seen()))
 	}
-	if r.t.client.Transport.(*http.Transport).Proxy != nil {
+	if r.t.httpTransport.(*http.Transport).Proxy != nil {
 		t.Error("the client has a proxy function")
 	}
 }
@@ -512,7 +509,7 @@ func TestPollDeadlineIncludesLookupAndHTTP(t *testing.T) {
 					t.Fatal(err)
 				}
 				calls := 0
-				tr.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				tr.httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 					calls++
 					<-r.Context().Done()
 					return nil, errors.New("provider request interrupted")
@@ -535,6 +532,65 @@ func TestPollDeadlineIncludesLookupAndHTTP(t *testing.T) {
 
 type slowClosingBody struct{ io.Reader }
 
+type unreadStatusBody struct {
+	reads, closes int
+}
+
+func (b *unreadStatusBody) Read([]byte) (int, error) {
+	b.reads++
+	return 0, io.ErrUnexpectedEOF
+}
+
+func (b *unreadStatusBody) Close() error {
+	b.closes++
+	time.Sleep(2 * time.Second)
+	return nil
+}
+
+func TestStatusOnlyResponse(t *testing.T) {
+	submit := submitTo("https://" + apiHost + "/v1/flux")
+	poll := pollOf("job-1")
+	fetch := fetchOf("https://" + dlHost + "/out")
+	for _, tc := range []struct {
+		name     string
+		req      rbstate.Request
+		status   int
+		location string
+	}{
+		{"submit redirect", submit, 307, "/next"},
+		{"poll redirect", poll, 302, "%"},
+		{"fetch redirect", fetch, 301, "/next"},
+		{"submit informational", submit, 101, ""},
+		{"submit other success", submit, 201, ""},
+		{"submit failure", submit, 503, ""},
+		{"poll rejection", poll, 402, ""},
+		{"poll failure", poll, 503, ""},
+		{"fetch failure", fetch, 404, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tr, err := New(Options{Allow: []string{apiHost, dlHost}, Hosts: []string{apiHost},
+					DownloadHosts: []string{dlHost}, Credentials: keys{"bfl": key}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				body := new(unreadStatusBody)
+				calls := 0
+				tr.httpTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+					calls++
+					return &http.Response{StatusCode: tc.status, Header: http.Header{"Location": {tc.location}}, Body: body}, nil
+				})
+				req := tc.req
+				req.Timeout = time.Second
+				resp, err := tr.Send(req)
+				if err != nil || resp.Status != tc.status || calls != 1 || body.reads != 0 || body.closes != 1 {
+					t.Fatalf("status %d, err %v, calls %d, reads %d, closes %d", resp.Status, err, calls, body.reads, body.closes)
+				}
+			})
+		})
+	}
+}
+
 func (slowClosingBody) Close() error {
 	time.Sleep(2 * time.Second)
 	return nil
@@ -547,8 +603,8 @@ func TestPollDeadlineEndsAtResponse(t *testing.T) {
 		body   string
 		code   rbrecord.Code
 	}{
-		{"EOF", http.StatusServiceUnavailable, "", rbrecord.PollFailed},
-		{"cap", http.StatusServiceUnavailable, "longer than cap", rbrecord.PollFailed},
+		{"EOF", http.StatusOK, "{}", rbrecord.ProviderMalformed},
+		{"cap", http.StatusOK, "longer than cap", rbrecord.ProviderMalformed},
 		{"redirect", http.StatusFound, "", rbrecord.RedirectRefused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -557,7 +613,7 @@ func TestPollDeadlineEndsAtResponse(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				tr.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+				tr.httpTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 					return &http.Response{StatusCode: tc.status, Body: slowClosingBody{strings.NewReader(tc.body)}}, nil
 				})
 				poll := pollOf("job-1")

@@ -230,9 +230,11 @@ keeps these rules:
 - **No redirects, no retries, no reuse.** A 3xx comes back as it is and the
   core refuses it. The client keeps no cookie jar, ignores the proxy
   environment, retries nothing and reuses no connection.
-- The poll deadline covers credential lookup and the HTTP exchange through
-  EOF or the response-size cap. Closing the body afterwards preserves the
-  HTTP outcome, including a redirect.
+- Only a 200 response or a 4xx submit requires a body. Every other status
+  decides the outcome as soon as the headers arrive. A redirect stops the
+  envelope even when its Location is invalid. The poll deadline covers
+  credential lookup and the exchange through the deciding status or, for
+  a 200, EOF or the response-size cap. Closing the body preserves the outcome.
 - **The key on submit and poll only.** The provider key goes in the header of a
   submit or a poll and never on a fetch of a result.
 

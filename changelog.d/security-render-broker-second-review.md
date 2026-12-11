@@ -55,3 +55,4 @@
   A timely poll keeps its HTTP outcome when closing the response body takes it past the deadline.
   A completion refused before sending keeps the time already charged to its handle on retry.
   Registration refuses an invalid owner signature before locking either named envelope.
+  A timely redirect stops the envelope even with an invalid Location or unreadable body. Status-only outcomes skip the body.
