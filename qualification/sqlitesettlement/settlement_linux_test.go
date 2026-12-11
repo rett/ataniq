@@ -93,7 +93,9 @@ func (f *fixture) command(t *testing.T, mode string) (*exec.Cmd, context.CancelF
 	if err != nil || !os.SameFile(f.identity, named) {
 		t.Fatal("original fixture inode changed")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	// Allow both the operation and its independent post-commit probe to finish,
+	// with margin for process startup, physical close and receipt delivery.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*helperOperationTimeout+15*time.Second)
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHelperProcess$")
 	cmd.Env = append(os.Environ(), "ATANIQ_SETTLEMENT_CHILD="+mode, "ATANIQ_SETTLEMENT_FIXTURE="+f.path)
 	cmd.ExtraFiles = []*os.File{f.owner, f.directory}
