@@ -631,9 +631,10 @@ large (100 by 30 or more) and do not resize it while attached.
 5. **OWNER ONLY (B): start it and give it the token.** `s` on `standin-N`:
    `starting`, then `ready (holder-ready)`; the unit is
    `ataniq-lead-scratch-standin-N.service`, with the holder, pasta,
-   bubblewrap and the stand-in. Then press `m`, type `canary-token:` followed by
-   one space and `proof-standin-0001`, and press Enter once. Read the answer
-   and act on it alone:
+   bubblewrap and the stand-in. Then press `m`, type the line that
+   `prepare.sh` printed after `m:` at its step 5 (copy it from there; it is
+   `canary-token:`, exactly one space, then the marker, and nothing after it),
+   and press Enter once. Read the answer and act on it alone:
 
    - `submitted`: the fence put it in. Do not paste; go on with step 6.
    - `NOT delivered: nothing was written, the lead's screen is not idle`:
