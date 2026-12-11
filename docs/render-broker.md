@@ -278,6 +278,31 @@ after recovery. If the witness committed the forbidden receipt, the owner can
 register a signed successor under section 7.5 with the predecessor's committed
 spend, including open reservations. The retired ledger retains the evidence.
 
+## The anchor relay
+
+`ataniq-render anchor-relay` runs on the AI host as `ataniq-render-anchor-relay`
+(`ataniq-render-anchor-relay-dev` on scratch). The broker submits a signed
+record or challenged read over a Unix socket. The relay checks the broker UID
+and holds up to four connections for 25 seconds each. The authority witness
+polls over mutually pinned TLS 1.3 and takes at most one request per poll.
+The relay holds its TLS key. Only the broker can sign a record and only the
+authority witness can sign its receipt. The relay can delay or drop either
+message. After a timeout the broker client can submit the exact signed record
+again to recover its receipt. A fresh read binds the held record to its challenge.
+
+The relay reads `render-anchor-pins` in the build's configuration directory.
+Root owns the file and its directory, and only root may write either.
+The JSON object contains `authority_key` (an OpenSSH Ed25519 public key line),
+`witness_tls_pin` (the lowercase hex SHA-256 of the witness TLS SPKI),
+`epoch` (a positive decimal string), `listen` (local IP and TCP port),
+`identity_dir` (absolute directory containing the relay's `cert.pem` and
+`key.pem`) and `socket` (an absolute path in the relay's runtime directory).
+The release runtime directory is `/run/ataniq-render-anchor-relay`, the dev
+directory is `/run/ataniq-devlaunch-render-anchor-relay`. The relay owns
+the directory. Its setgid bit and the broker's group give the broker access
+to the mode 0660 socket. The authority host pins the relay's TLS identity
+in the witness's anchor peer configuration.
+
 ## The transport
 
 The broker sends a provider request only through its own client, and the client

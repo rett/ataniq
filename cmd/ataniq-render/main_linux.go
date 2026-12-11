@@ -6,6 +6,7 @@
 //
 // Usage:
 //
+//	ataniq-render anchor-relay
 //	ataniq-render serve
 //	ataniq-render key enter LABEL
 //	ataniq-render key list
@@ -90,6 +91,7 @@ import (
 )
 
 const usage = `usage: ataniq-render serve
+       ataniq-render anchor-relay
        ataniq-render key enter LABEL       (read one key from a pipe or a regular file)
        ataniq-render key list
        ataniq-render operator FILE
@@ -263,6 +265,13 @@ func entry(ctx context.Context, hostRoot string, args []string, stderr io.Writer
 // run serves until ctx ends. It answers 2 for a wrong use, 1 for a refusal
 // or a failure and 0 after a clean stop.
 func run(ctx context.Context, args []string, stderr io.Writer, h host, layout hostlayout.Layout, o options) int {
+	if len(args) == 1 && args[0] == "anchor-relay" {
+		if err := serveAnchorRelay(ctx, h, layout); err != nil {
+			fmt.Fprintln(stderr, "ataniq-render:", err)
+			return 1
+		}
+		return 0
+	}
 	if len(args) != 1 || args[0] != "serve" {
 		fmt.Fprintln(stderr, usage)
 		return 2

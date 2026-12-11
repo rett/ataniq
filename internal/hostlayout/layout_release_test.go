@@ -97,14 +97,16 @@ func TestLayout(t *testing.T) {
 			DeskState:          "/var/lib/ataniq-desk",
 			WitnessGuard:       "/var/lib/authority-host",
 
-			RenderStateDir:          "/var/lib/ataniq-render",
-			RenderSocketDir:         "/run/ataniq-render",
-			RenderOperatorSocketDir: "/run/ataniq-render-operator",
-			RenderWitnessStateDir:   "/var/lib/ataniq-render-witness",
-			RenderWitnessSocketDir:  "/run/ataniq-render-witness",
-			RenderSignersPath:       "/etc/ataniq/render-signers",
-			RenderPacksDir:          "/etc/ataniq/render-packs",
-			RenderGatePeersPath:     "/etc/ataniq/render-gate-peers",
+			RenderStateDir:             "/var/lib/ataniq-render",
+			RenderSocketDir:            "/run/ataniq-render",
+			RenderOperatorSocketDir:    "/run/ataniq-render-operator",
+			RenderWitnessStateDir:      "/var/lib/ataniq-render-witness",
+			RenderWitnessSocketDir:     "/run/ataniq-render-witness",
+			RenderAnchorRelaySocketDir: "/run/ataniq-render-anchor-relay",
+			RenderSignersPath:          "/etc/ataniq/render-signers",
+			RenderPacksDir:             "/etc/ataniq/render-packs",
+			RenderGatePeersPath:        "/etc/ataniq/render-gate-peers",
+			RenderAnchorPinsPath:       "/etc/ataniq/render-anchor-pins",
 
 			SandboxInputs: "/etc/ataniq/sandbox-inputs",
 			AgentsDir:     "/usr/lib/ataniq-agents",
@@ -124,8 +126,9 @@ func TestLayout(t *testing.T) {
 			HomeUser:    "ataniq-home",
 			WitnessUser: "ataniq-witness",
 
-			RenderUser:        "ataniq-render",
-			RenderWitnessUser: "ataniq-render-witness",
+			RenderUser:            "ataniq-render",
+			RenderWitnessUser:     "ataniq-render-witness",
+			RenderAnchorRelayUser: "ataniq-render-anchor-relay",
 
 			HolderUserPrefix:   "ataniq-h",
 			WorkloadUserPrefix: "ataniq-w",
@@ -146,6 +149,7 @@ func TestLayout(t *testing.T) {
 			RenderSocketUnit:         "ataniq-render.socket",
 			RenderOperatorSocketUnit: "ataniq-render-operator.socket",
 			RenderWitnessUnit:        "ataniq-render-witness.service",
+			RenderAnchorRelayUnit:    "ataniq-render-anchor-relay.service",
 			RenderWitnessSocketUnit:  "ataniq-render-witness.socket",
 		}
 		if got := Current(); got != want {

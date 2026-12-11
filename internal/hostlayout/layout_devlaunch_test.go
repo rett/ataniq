@@ -83,14 +83,16 @@ func TestDevLayout(t *testing.T) {
 			DeskState:          "/var/lib/ataniq-devlaunch-desk",
 			WitnessGuard:       "/var/lib/ataniq-devlaunch-witness",
 
-			RenderStateDir:          "/var/lib/ataniq-devlaunch-render",
-			RenderSocketDir:         "/run/ataniq-devlaunch-render",
-			RenderOperatorSocketDir: "/run/ataniq-devlaunch-render-operator",
-			RenderWitnessStateDir:   "/var/lib/ataniq-devlaunch-render-witness",
-			RenderWitnessSocketDir:  "/run/ataniq-devlaunch-render-witness",
-			RenderSignersPath:       "/etc/ataniq-devlaunch/render-signers",
-			RenderPacksDir:          "/etc/ataniq-devlaunch/render-packs",
-			RenderGatePeersPath:     "/etc/ataniq-devlaunch/render-gate-peers",
+			RenderStateDir:             "/var/lib/ataniq-devlaunch-render",
+			RenderSocketDir:            "/run/ataniq-devlaunch-render",
+			RenderOperatorSocketDir:    "/run/ataniq-devlaunch-render-operator",
+			RenderWitnessStateDir:      "/var/lib/ataniq-devlaunch-render-witness",
+			RenderWitnessSocketDir:     "/run/ataniq-devlaunch-render-witness",
+			RenderAnchorRelaySocketDir: "/run/ataniq-devlaunch-render-anchor-relay",
+			RenderSignersPath:          "/etc/ataniq-devlaunch/render-signers",
+			RenderPacksDir:             "/etc/ataniq-devlaunch/render-packs",
+			RenderGatePeersPath:        "/etc/ataniq-devlaunch/render-gate-peers",
+			RenderAnchorPinsPath:       "/etc/ataniq-devlaunch/render-anchor-pins",
 
 			SandboxInputs: "/etc/ataniq-devlaunch/sandbox-inputs",
 			AgentsDir:     "/usr/lib/ataniq-devlaunch-agents",
@@ -110,8 +112,9 @@ func TestDevLayout(t *testing.T) {
 			HomeUser:    "ataniq-home-dev",
 			WitnessUser: "ataniq-witness-dev",
 
-			RenderUser:        "ataniq-render-dev",
-			RenderWitnessUser: "ataniq-render-witness-dev",
+			RenderUser:            "ataniq-render-dev",
+			RenderWitnessUser:     "ataniq-render-witness-dev",
+			RenderAnchorRelayUser: "ataniq-render-anchor-relay-dev",
 
 			HolderUserPrefix:   "ataniq-dev-h",
 			WorkloadUserPrefix: "ataniq-dev-w",
@@ -132,6 +135,7 @@ func TestDevLayout(t *testing.T) {
 			RenderSocketUnit:         "ataniq-dev-render.socket",
 			RenderOperatorSocketUnit: "ataniq-dev-render-operator.socket",
 			RenderWitnessUnit:        "ataniq-dev-render-witness.service",
+			RenderAnchorRelayUnit:    "ataniq-dev-render-anchor-relay.service",
 			RenderWitnessSocketUnit:  "ataniq-dev-render-witness.socket",
 		}
 		if got := Current(); got != want {
@@ -246,7 +250,7 @@ func TestDevLayout(t *testing.T) {
 			}
 		}
 
-		accounts := []string{"DaemonUser", "HomeUser", "WitnessUser", "RenderUser", "RenderWitnessUser", "HolderUserPrefix", "WorkloadUserPrefix", "DeskUser", "HomeGateGroup", "LaunchGroup", "DeskGroup", "RenderGateGroup"}
+		accounts := []string{"DaemonUser", "HomeUser", "WitnessUser", "RenderUser", "RenderWitnessUser", "RenderAnchorRelayUser", "HolderUserPrefix", "WorkloadUserPrefix", "DeskUser", "HomeGateGroup", "LaunchGroup", "DeskGroup", "RenderGateGroup"}
 		for _, dn := range accounts {
 			if (strings.HasSuffix(dn, "User") || strings.HasPrefix(dn, "Render")) && !strings.HasSuffix(d[dn], "-dev") {
 				t.Errorf("dev %s %q lacks the -dev suffix", dn, d[dn])
