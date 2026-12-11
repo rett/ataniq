@@ -61,3 +61,4 @@
   The IPC reader clears partially received credential frames when a read fails.
   Oversized submit and poll JSON stops the envelope with PROVIDER_MALFORMED and keeps the reservation.
   An interrupted provider JSON read retains its HTTP status and stops the envelope with PROVIDER_MALFORMED.
+  A key rotation requires a write deadline before storage and bounds its reply prefix to two seconds.

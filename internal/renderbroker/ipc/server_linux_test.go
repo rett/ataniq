@@ -984,3 +984,41 @@ func TestHaltAfterKeyWriteKeepsSuccess(t *testing.T) {
 		t.Fatalf("down %v, key writes %d, answer %s, code %v", b.down, keys.count(), reply.Answer.Kind, reply.Answer.Code)
 	}
 }
+
+type deadlineProbe struct {
+	net.Conn
+	failAt    int
+	deadlines []time.Time
+	writes    []int
+}
+
+func (c *deadlineProbe) SetWriteDeadline(d time.Time) error {
+	c.deadlines = append(c.deadlines, d)
+	if len(c.deadlines) == c.failAt {
+		return io.ErrClosedPipe
+	}
+	return nil
+}
+
+func (c *deadlineProbe) Write(p []byte) (int, error) {
+	c.writes = append(c.writes, len(p))
+	return len(p), nil
+}
+
+func TestRotationWriteDeadlines(t *testing.T) {
+	for _, tc := range []struct{ failAt, storeCalls, writes int }{{1, 0, 0}, {2, 1, 1}, {0, 1, 2}} {
+		keys := new(keyStore)
+		s, err := New(operatorConfig(keys, &logLines{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &deadlineProbe{failAt: tc.failAt}
+		s.enterKey(c, Operator, Request{Kind: KindEnterKey, Label: "sample", Key: Secret("fixture")})
+		if len(c.deadlines) == 0 || time.Until(c.deadlines[0]) > 2*time.Second || c.deadlines[0].IsZero() {
+			t.Errorf("prefix deadline %v", c.deadlines)
+		}
+		if keys.count() != tc.storeCalls || len(c.writes) != tc.writes || (len(c.writes) > 0 && c.writes[0] != 4) {
+			t.Errorf("failed deadline %d: store calls %d, writes %v", tc.failAt, keys.count(), c.writes)
+		}
+	}
+}

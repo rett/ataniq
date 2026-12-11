@@ -205,32 +205,37 @@ var ErrNotHere = errors.New("ipc: the kind is not served on this socket")
 // first byte starts a new wait. It leaves a read deadline on c. A reader
 // bound by one overall time limit uses ReadFrameBy.
 func ReadFrame(c net.Conn, max int, idle, started time.Duration) ([]byte, error) {
-	deadline := func(d time.Duration) {
+	deadline := func(d time.Duration) error {
 		if d > 0 {
-			c.SetReadDeadline(time.Now().Add(d))
-		} else {
-			c.SetReadDeadline(time.Time{})
+			return c.SetReadDeadline(time.Now().Add(d))
 		}
+		return c.SetReadDeadline(time.Time{})
 	}
-	deadline(idle)
-	return readFrame(c, max, func() { deadline(started) })
+	if err := deadline(idle); err != nil {
+		return nil, err
+	}
+	return readFrame(c, max, func() error { return deadline(started) })
 }
 
 // ReadFrameBy reads one frame from c whose body is at most max bytes, all of
 // it by deadline: the first byte does not start a new wait. It leaves the
 // read deadline on c.
 func ReadFrameBy(c net.Conn, max int, deadline time.Time) ([]byte, error) {
-	c.SetReadDeadline(deadline)
+	if err := c.SetReadDeadline(deadline); err != nil {
+		return nil, err
+	}
 	return readFrame(c, max, nil)
 }
 
-func readFrame(r io.Reader, max int, begun func()) ([]byte, error) {
+func readFrame(r io.Reader, max int, begun func() error) ([]byte, error) {
 	var head [headerLen]byte
 	if _, err := io.ReadFull(r, head[:1]); err != nil {
 		return nil, err
 	}
 	if begun != nil {
-		begun()
+		if err := begun(); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := io.ReadFull(r, head[1:]); err != nil {
 		return nil, unexpected(err)

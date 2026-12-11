@@ -253,9 +253,10 @@ ASCII bytes). Root sends one with `ataniq-render key enter LABEL`
 
 The server answers the request itself and never hands it to the broker core.
 A halt before the credential write answers `BROKER_DOWN` and leaves the
-previous key in place. If the store keeps the new key first, the broker starts
-the `ok` reply before the halt can take effect. The owner receives the success
-reply even if the halt occurs while its body is being written. The key file
+previous key in place. Before rotating the key, the broker sets a write deadline
+of at most two seconds for the reply prefix. A deadline setup failure closes
+the connection. If the store keeps the key, the broker attempts the `ok` prefix
+before releasing the halt fence. A later halt preserves that reply. The key file
 has the label as its name and mode 0600 in the state folder's `credentials`
 directory. The server answers `KEY_LABEL` or `KEY_INVALID` for a bad label or key, `KEY_STORE` when the store
 could not keep it and `KEY_NO_STORE` when the broker has none. The key never
@@ -476,6 +477,10 @@ The witness may stay up. Do not remove either state folder
 `ataniq-dev-render...` ones, and the lead stops them on the scratch machine.
 
 ## Known limits
+
+- A halt waits for a credential store write already under way. A stalled
+  filesystem sync can extend that wait indefinitely. If the reply deadline
+  expires during the write, the key may change without an acknowledgement.
 
 The broker is provisional, and these are what it does not do yet. None is a
 reason to rely on it for more than the scratch machine.
