@@ -27,6 +27,9 @@ import (
 )
 
 const usage = `usage: ataniq-witness run|check|status|acknowledge|init|recover|complete-publication --config FILE
+       ataniq-witness init --anchor --config FILE
+       ataniq-witness anchor-enroll --config FILE --broker-key 'PUBLIC KEY LINE'
+       ataniq-witness anchor-status|anchor-retire --config FILE --slot FINGERPRINT
        ataniq-witness enroll-submit --config FILE --prepared FILE --receipt-out FILE [--expect-digest HEX]
        ataniq-witness slot-read --config FILE [--archive-out FILE]
        ataniq-witness slot-status --config FILE
@@ -39,6 +42,8 @@ const ownerTimeout = 5 * time.Second
 
 type command struct {
 	op, configPath, prepared, receiptOut, expectDigest string
+	brokerKey, anchorSlot                              string
+	initAnchor                                         bool
 	archiveOut, asked, autoReclaim                     string
 	seenCount, seenDigest                              string // slot-reclaim-ack: the reclaims the owner saw in slot-status
 }
@@ -49,6 +54,11 @@ func parseCommand(args []string) (command, bool) {
 		return cmd, false
 	}
 	cmd.op = args[0]
+	if cmd.op == "init" && len(args) == 4 && args[1] == "--anchor" && args[2] == "--config" {
+		cmd.initAnchor = true
+		cmd.configPath = args[3]
+		return cmd, cmd.configPath != ""
+	}
 	options := map[string]*string{"--config": &cmd.configPath}
 	switch cmd.op {
 	case "run", "check", "init", "status", "acknowledge", "recover", "complete-publication":
@@ -59,6 +69,10 @@ func parseCommand(args []string) (command, bool) {
 		return cmd, true
 	case "enroll-submit":
 		options["--prepared"], options["--receipt-out"], options["--expect-digest"] = &cmd.prepared, &cmd.receiptOut, &cmd.expectDigest
+	case "anchor-enroll":
+		options["--broker-key"] = &cmd.brokerKey
+	case "anchor-status", "anchor-retire":
+		options["--slot"] = &cmd.anchorSlot
 	case "slot-read":
 		options["--archive-out"] = &cmd.archiveOut
 	case "slot-status":
@@ -157,8 +171,32 @@ func diagnose(diag io.Writer, cmd command, err error) {
 
 func execute(ctx context.Context, hostRoot string, cmd command, out, diag io.Writer) (retErr error) {
 	op := cmd.op
+	isAnchorCommand := strings.HasPrefix(op, "anchor-")
+	if isAnchorCommand && os.Geteuid() != ownerUID {
+		return cp.ErrRefused
+	}
 	c, store, err := loadConfig(cmd.configPath)
 	if err != nil {
+		return err
+	}
+	if isAnchorCommand {
+		if c.Anchor == nil {
+			return cp.ErrRefused
+		}
+		return ownerCall(ctx, c, store, cmd, out)
+	}
+	if cmd.initAnchor {
+		if c.Anchor == nil {
+			return errConfig
+		}
+		a, err := openAnchor(c, store, true)
+		if err != nil {
+			return err
+		}
+		if err := a.Close(); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, "anchor store initialized")
 		return err
 	}
 	if op == "enroll-submit" {
@@ -191,6 +229,11 @@ func execute(ctx context.Context, hostRoot string, cmd command, out, diag io.Wri
 			return err
 		}
 		if op == "check" {
+			if c.Anchor != nil {
+				if err := c.Anchor.checkFiles(); err != nil {
+					return err
+				}
+			}
 			_, err = fmt.Fprintln(out, "witness check ok")
 			return err
 		}
@@ -226,11 +269,19 @@ func execute(ctx context.Context, hostRoot string, cmd command, out, diag io.Wri
 			return err
 		}
 	}
+	g := &guardedWitness{Witness: w, slot: c.Slot, dir: guardDir, recoveryOnly: recoveryOnly, turn: make(chan struct{}, 1)}
+	if !recoveryOnly && c.Anchor != nil {
+		a, err := openAnchor(c, store, false)
+		if err != nil {
+			return err
+		}
+		defer func() { retErr = errors.Join(retErr, a.Close()) }()
+		g.anchor = &anchorService{a, *c.Anchor, guardDir}
+	}
 	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: c.Socket, Net: "unix"})
 	if err != nil {
 		return errSocket
 	}
-	g := &guardedWitness{Witness: w, slot: c.Slot, dir: guardDir, recoveryOnly: recoveryOnly, turn: make(chan struct{}, 1)}
 	// Only run pushes notices; recover serves the owner alone and sends none.
 	if op == "run" && c.NoticeSocket != "" {
 		client, err := newNoticeClient(c.NoticeSocket, diag)
@@ -247,15 +298,32 @@ func execute(ctx context.Context, hostRoot string, cmd command, out, diag io.Wri
 	return serve(ctx, server, g, ln, c.OwnerPin, ownerUID)
 }
 
-func serve(ctx context.Context, s *link.Server, g *guardedWitness, ln *net.UnixListener, pin string, uid uint32) error {
+type witnessLinks interface {
+	ServeOwner(net.Listener, cp.Administration, link.WitnessEvidence, string, uint32) error
+	Poll(context.Context, link.Witness) error
+	PollAnchor(context.Context, link.Remote, time.Duration, uint64, link.AnchorWitness) error
+}
+
+func serve(ctx context.Context, s witnessLinks, g *guardedWitness, ln net.Listener, pin string, uid uint32) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	done := make(chan error, 3)
-	go func() { done <- s.ServeOwner(ln, ownerAdmin{g}, g, pin, uid) }()
+	done := make(chan error, 4)
+	var admin cp.Administration = ownerAdmin{g}
+	if g.anchor != nil {
+		admin = struct {
+			ownerAdmin
+			link.AnchorAdministration
+		}{ownerAdmin{g}, g.anchor}
+	}
+	go func() { done <- s.ServeOwner(ln, admin, g, pin, uid) }()
 	workers := 1
 	if !g.recoveryOnly {
 		workers++
 		go func() { done <- s.Poll(ctx, g) }()
+		if a := g.anchor; a != nil {
+			workers++
+			go func() { done <- a.poll(ctx, s, g.WitnessEpoch()) }()
+		}
 		if g.notice != nil {
 			workers++
 			go func() { done <- g.notice.run(ctx) }()
@@ -294,6 +362,9 @@ func ownerCall(ctx context.Context, c config, store durable.Config, cmd command,
 	}
 	ctx, cancel := context.WithTimeout(ctx, ownerTimeout)
 	defer cancel()
+	if strings.HasPrefix(cmd.op, "anchor-") {
+		return anchorCommand(ctx, admin.(link.AnchorAdministration), cmd, out)
+	}
 	if strings.HasPrefix(cmd.op, "slot-") {
 		return slotCommand(ctx, admin, c, store, cmd, out)
 	}

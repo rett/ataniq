@@ -605,3 +605,63 @@ ID. Use a fresh witness directory and identity with a higher activation epoch
 for the new home pin. Repeat both directions of the pin exchange and the
 create-only enrollment above. Check the new genesis and receipt against the
 owner's outside record before reopening admission.
+
+## Render-broker anchor
+
+The optional `anchor` object enables a second outbound poll from the same
+witness service. Omit it for a home-only witness. Upgrade the witness before
+enabling the anchor peer. Both listeners use the AI host address already
+allowed by the unit. Give the peer its own TCP port and TLS identity. The
+witness presents its existing service certificate and signs anchor evidence
+with its existing Ed25519 key and activation epoch.
+
+| Field in `anchor` | Value |
+| --- | --- |
+| `endpoint` | The canonical literal home IP and the anchor peer's decimal TCP port, with brackets around IPv6. |
+| `tls_pin` | The independently verified SHA-256 fingerprint of the peer's TLS SPKI, in lowercase hex. Use a distinct pin for each TLS role. |
+| `store` | A clean absolute path to a dedicated service-owned 0700 directory, for example `/var/lib/ataniq-witness/anchor`. |
+| `poll_interval_ms` | Minimum delay between anchor polls in milliseconds, at least 25. A value of 1000 waits one second after each successful exchange. |
+
+Add one accept line before the witness UID's final drop in the existing
+output filter. Use `ip6 daddr` for IPv6. On the peer allow inbound connections
+to that port from the witness's source address.
+
+```nft
+meta skuid WITNESS_UID ip daddr HOME_ADDRESS tcp dport ANCHOR_PORT accept
+```
+
+Pre-create and sync the anchor directory and its parent as for the home store.
+With the witness stopped, provision the empty journal once as the service
+account, including when adding an anchor to an existing installation.
+
+```sh
+ataniq-witness init --anchor --config CONFIG
+ataniq-witness check --config CONFIG
+```
+
+After starting the witness, the owner types the following commands as local
+root. Replace the quoted public key line with the broker's OpenSSH public
+key, including its `ssh-ed25519` prefix. Compare the printed fingerprint
+with the broker's independently recorded fingerprint. Use the printed slot
+for subsequent commands.
+
+```sh
+ataniq-witness anchor-enroll --config CONFIG --broker-key 'PUBLIC KEY LINE'
+ataniq-witness anchor-status --config CONFIG --slot FINGERPRINT
+```
+
+Enrollment creates one empty slot per broker key. Repeating enrollment is
+refused. Status prints a freshly verified sequence and head, generation,
+advance count and retirement flag. An empty slot has sequence zero and head
+`none`. After fencing the broker, the owner can retire its key permanently.
+
+```sh
+ataniq-witness anchor-retire --config CONFIG --slot FINGERPRINT
+```
+
+A retired key receives signed `unknown-key` refusals on later advances.
+If an owner mutation loses its reply, check the slot with `anchor-status`.
+The switch decision guard inhibits anchor mutations. Recovery mode serves
+the existing checkpoint recovery commands. Keep the anchor journal and tip
+together in a clean backup and reconcile the held mark before resuming a
+broker after a restore.
