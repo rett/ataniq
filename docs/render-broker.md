@@ -212,7 +212,19 @@ signed it and the witness committed it. At run time history, launch replay and
 import answer `STORE_STALE`. Output answers `OUTPUT_DAMAGED`. At startup a
 forbidden code or status yields `LEDGER_BINDING_MISMATCH`. An inconsistent
 stop transition in an otherwise matching entry yields `STORE_INCONSISTENT`.
-The broker quarantines that envelope and continues serving healthy envelopes.
+If the store loads, startup quarantines just the envelope with the forbidden
+receipt or inconsistent stop. The broker continues serving healthy envelopes.
+
+If a referenced file is missing or its size or SHA-256 digest disagrees with
+the reference, the whole store fails to load (`ErrDamaged`). At run time every
+operation that loads the domains answers `BROKER_DOWN`. At startup the broker
+exits with `the store: ...` before it can check any envelope.
+
+If the whole store is lost and the witness still holds the broker's state,
+startup refuses with `the store is empty but the witness holds a broker's
+state`. The specification fences each witnessed ID missing from the store.
+That check runs only after the store loads. If the witness holds exactly the
+first document for this configuration, startup finishes creating the empty store.
 
 The broker remembers one verified chain per envelope, keyed by the broker
 signing key ID, envelope ID and canonical entry digest. The digest covers the
@@ -540,6 +552,12 @@ The witness may stay up. Do not remove either state folder
 The broker is provisional, and these are what it does not do yet. None is a
 reason to rely on it for more than the scratch machine.
 
+- **Damaged or lost store files can stop the whole broker.** One unreadable
+  entry due to a missing file or a size or digest mismatch prevents all
+  envelopes from loading. Losing the store while the witness retains state
+  beyond its first document prevents startup. Both cases require damaged or
+  lost files. A process crash alone does not cause either. Both fail closed,
+  and no owner command can get past either one.
 - **The witness takes the counters as the broker states them.** It refuses a
   change that rewrites history (counters that go down, a receipt head that goes
   back, a dropped stop), but it sees summaries, not receipts: a rising head is
