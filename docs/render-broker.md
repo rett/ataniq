@@ -464,6 +464,8 @@ deferred launch refused before sending stays admitted to this process. An
 execute request on that attempt shares its original deadline and can spend
 only the time remaining after earlier executions. The reading that refused a
 submit is charged even if the refusal receipt could not be written.
+Each request samples both clocks after acquiring the state lock for dispatch,
+so time spent waiting for a credential write consumes its budget.
 The submit also judges the envelope's validity window at its own
 reading, after the send-time recheck's slower steps (the key check, the pack
 load): an envelope that expired while they ran is refused at send with

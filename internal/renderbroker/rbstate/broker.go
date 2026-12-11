@@ -236,7 +236,7 @@ func (b *Broker) resetFloor(last *string) {
 	b.witnessed(last)
 }
 
-// sendClock reads the clock for one request of the provider operation. It
+// sendClockLocked reads the provider clock with state held by the caller. It
 // answers errDown once the broker is down, and errBehindFloor for a reading
 // earlier than the witnessed clock floor (or not a time): the witness's
 // last_time as this process last read it or saved it with a save the
@@ -246,9 +246,7 @@ func (b *Broker) resetFloor(last *string) {
 // the floor was made at an earlier reading; it reads under the lock that
 // guards the down state and the floor too, so a halt recorded before it
 // stops the request.
-func (b *Broker) sendClock() (string, error) {
-	b.state.Lock()
-	defer b.state.Unlock()
+func (b *Broker) sendClockLocked() (string, error) {
 	if b.down {
 		return "", errDown
 	}

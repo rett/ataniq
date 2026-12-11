@@ -67,3 +67,4 @@
   The elapsed deadline starts with the first monotonic sample even when the wall clock is invalid.
   Complete key frames keep the credential in clearable byte buffers on both sides of the operator socket.
   Interrupted reads preserve the observed status, media type and first excess byte when judging a provider answer.
+  Each provider timeout and the submit validity check include time spent waiting for a credential write before dispatch.
