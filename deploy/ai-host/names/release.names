@@ -80,3 +80,11 @@ DAEMON_RUN /run/ataniqd # kit
 HOME_CONFIG /etc/ataniq-home/config.json # kit
 HOME_ROOT /var/lib/ataniq-home # kit
 HOME_RECORDS /var/lib/ataniq-home-records # kit
+
+# Anchor relay. Set the polling peer and the local TCP port in the host copy.
+RENDER_ANCHOR_RELAY_RUN /run/ataniq-render-anchor-relay # hostlayout RenderAnchorRelaySocketDir
+RENDER_ANCHOR_PINS /etc/ataniq/render-anchor-pins # hostlayout RenderAnchorPinsPath
+RENDER_ANCHOR_RELAY_USER ataniq-render-anchor-relay # hostlayout RenderAnchorRelayUser
+RENDER_ANCHOR_RELAY_UNIT ataniq-render-anchor-relay.service # hostlayout RenderAnchorRelayUnit
+AUTHORITY_IP SET_AUTHORITY_IP # kit
+ANCHOR_LISTEN_PORT 9443 # kit

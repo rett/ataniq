@@ -62,6 +62,9 @@ below.
 
 The install kit (phase base) makes the accounts, the state and run folders and
 the units ([INSTALL.md](../deploy/ai-host/svc-users/INSTALL.md#the-render-brokers-units)).
+The relay unit admits TCP only from the authority address in the host's names
+file. Before starting it, the owner provisions its TLS identity, writes the
+anchor pins and restricts the firewall to that peer and port.
 Everything else here is the broker's own or root's configuration, which the
 owner writes on an AI host and the lead writes on the scratch machine.
 

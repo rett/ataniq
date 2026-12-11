@@ -1,0 +1,2 @@
+- pwclass ataniq-render-anchor-relay bang
++ pwclass ataniq-render-anchor-relay hash

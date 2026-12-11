@@ -4,6 +4,8 @@ step base.account.render ataniq-render-dev
   run: useradd --system --user-group --no-create-home --home-dir / --shell @nologin@ ataniq-render-dev
 step base.account.render-witness ataniq-render-witness-dev
   run: useradd --system --user-group --no-create-home --home-dir / --shell @nologin@ ataniq-render-witness-dev
+step base.account.render-anchor-relay ataniq-render-anchor-relay-dev
+  run: useradd --system --user-group --no-create-home --home-dir / --shell @nologin@ ataniq-render-anchor-relay-dev
 step base.folder.render-packs /etc/ataniq-devlaunch/render-packs
   run: install -d -o root -g root -m 0755 /etc/ataniq-devlaunch/render-packs
 step base.folder.render-state /var/lib/ataniq-devlaunch-render
@@ -101,3 +103,29 @@ step base.unit.render-witness /etc/systemd/system/ataniq-dev-render-witness.serv
   | RestrictAddressFamilies=AF_UNIX
   | StateDirectory=ataniq-devlaunch-render-witness
   | StateDirectoryMode=0700
+step base.unit.render-anchor-relay /etc/systemd/system/ataniq-dev-render-anchor-relay.service
+  file: /etc/systemd/system/ataniq-dev-render-anchor-relay.service root root 0644
+  | [Unit]
+  | Description=Ataniq render anchor relay
+  | 
+  | [Service]
+  | Type=exec
+  | User=ataniq-render-anchor-relay-dev
+  | Group=ataniq-render-anchor-relay-dev
+  | ExecStart=/usr/lib/ataniq-devlaunch/ataniq-render-devlaunch anchor-relay
+  | NoNewPrivileges=yes
+  | Restart=no
+  | ProtectSystem=strict
+  | ProtectHome=yes
+  | PrivateTmp=yes
+  | RuntimeDirectory=ataniq-devlaunch-render-anchor-relay
+  | RuntimeDirectoryMode=2750
+  | StateDirectory=ataniq-devlaunch-render-anchor-relay
+  | StateDirectoryMode=0700
+  | ExecStartPost=!/usr/bin/setpriv --reuid=ataniq-render-anchor-relay-dev --regid=ataniq-render-dev --clear-groups /bin/sh -ec 'cd /run/ataniq-devlaunch-render-anchor-relay; chgrp ataniq-render-dev .; chmod 2750 .; exec find . -maxdepth 1 -type s -exec chgrp -h ataniq-render-dev {} +'
+  | RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+  | IPAddressDeny=any
+  | IPAddressAllow=192.0.2.1
+  | SocketBindDeny=any
+  | SocketBindAllow=ipv4:tcp:19443
+  | SocketBindAllow=ipv6:tcp:19443
