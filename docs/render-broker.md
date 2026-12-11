@@ -141,7 +141,8 @@ printed even when that first start then stops because the pin file is missing.
 
 The broker makes the key only for a new broker, whose store and witness are
 both empty, and so only once it has reached its witness. When the key file is
-missing but the store or the witness holds state, the broker refuses to start
+missing but the store or the witness holds state, the broker refuses to start.
+Once the [witness anchor check](#the-witness) passes, it reports a missing key
 (`refused: the instance key is missing while the store holds state; the owner
 restores it`, or the same about the witness) and makes no key: it never starts
 under a new identity that Qargi has not pinned. Only the owner restores
@@ -201,8 +202,13 @@ Before each witness save, the broker syncs the intended document digest to
 the new head and clears the pending digest. At startup a version 1 anchor
 counts as having no pending write. The next save writes version 2.
 
-**The phase 1 limit.** The witness protects against the loss or restore of one
-domain, not of both together:
+The running broker pins the journal sequence, head and document digest. A
+witness that diverges from that pin gives `ErrForeign`, and requests answer
+`BROKER_DOWN` until restart. At restart the broker accepts the anchored mark,
+one pending write matching its recorded digest, or that write's abandon back
+to the anchored document. Any other extension gives `ErrAhead`.
+
+**Restores and the phase 1 limits.**
 
 - A restore of the broker's store alone leaves the witness ahead of the store.
   The startup checks find the store stale, or a witnessed envelope fenced, and
@@ -210,14 +216,21 @@ domain, not of both together:
 - A restore of the witness's folder alone leaves it behind the anchor the
   broker keeps in its own state folder. Startup then reports `ErrBehind` and
   the broker stays down.
-- **Restoring both folders together, to copies taken at the same time, goes
-  undetected at broker startup.** Nothing outside the two folders remembers a later state, so the
-  generation counter and the witnessed heads go back with them, and so do the
-  spent budgets. Phase 2 adds evidence held outside both folders.
+- If the store holds state and `witness-anchor` is missing, startup stops with
+  `refused: the witness anchor is missing while the store holds state; the owner decides what follows`.
+  The first witness save writes the anchor before the first store save. If
+  that start was interrupted between the saves, the store is still empty and
+  startup can finish even if the anchor was removed.
+- Restoring both folders together to copies taken at the same time goes
+  undetected. The generation, witnessed heads and spent budgets all roll back.
+- Wiping both folders and restoring only `broker.key` reopens every unexpired
+  envelope at full budget. Each can be registered again under the same key,
+  and the broker has lost the record of prior spending.
 
-Neither first case is ever repaired in silence: the owner decides what follows.
-Do not restore either folder from a backup unless the owner means to take the
-last case.
+The last two cases remain open until the broker can check an anchor held
+outside both folders. After a rollback or missing-anchor refusal, the owner
+starts over with a [new broker key](#keys), enrolls the new broker and issues
+new signed envelopes.
 
 Each receipt declares the state after its decision. A stop stays unresolved
 until a signed owner decision names its code and sequence. A stopped refusal
@@ -559,9 +572,10 @@ The kit's units are installed and never enabled or started. The witness is
 started by its socket and the broker by its own, and the broker's unit requires
 the witness's socket. `ataniq-render serve` takes every name from the host
 layout and stops at the first failure with the reason in the journal, in this
-order: the account, the store and the witness, the instance key and the owner
-pin (a new broker makes its key and saves the witness's first document and
-then the first store), the packs and the credential store, the gate peers file
+order: the account, the store and its [witness anchor](#the-witness), the
+witness, the instance key and the owner pin (a new broker makes its key,
+saves the witness's first document and then saves the first store), the packs
+and the credential store, the gate peers file
 and the sockets, and the broker's startup, which must leave it up. The broker logs what its startup
 did (it recovers, quarantines or fences an envelope that disagrees with the
 witness). On `SIGTERM` it
@@ -715,27 +729,7 @@ reason to rely on it for more than the scratch machine.
 - **The witness applies none of the broker's policy checks.** Whether an
   admission fits an envelope's budget, limits, packs and time is judged by the
   broker alone. The witness only holds the history those checks leave.
-- **Wiping both state folders and restoring `broker.key` reopens every
-  unexpired envelope at full budget.** The broker then finds an empty store and
-  an empty witness and an instance key, and starts as a new broker with that
-  key. The owner's signed envelopes are valid until they expire, so each can be
-  registered again with its whole budget, and every spent counter is gone. This
-  is the both-folders case of [the witness's phase 1 limit](#the-witness), and
-  it needs no copy of either folder.
-- **A witness lowered or replaced between operations is detected.** The
-  running broker pins the journal sequence, head and document digest. A
-  change gives `ErrForeign` and requests answer `BROKER_DOWN` until the
-  broker restarts. At restart the broker accepts the anchored mark, one
-  pending write matching its recorded digest, or that write's abandon back
-  to the anchored document. Any other extension gives `ErrAhead`. Restoring
-  the witness together with a matching copy of the broker's folder still
-  passes at restart. Detecting that restore requires an anchor outside both
-  folders.
-- **A missing anchor file is accepted.** The broker keeps the anchor
-  (`witness-anchor`) in its own state folder, and a restore of the witness's
-  folder alone is caught against it. With no anchor file the broker takes the
-  witness as it is and writes a new anchor, so removing the file removes that
-  check for one start.
+- See [the witness](#the-witness) for rollback refusals and the phase 1 limits.
 - **The envelope lock is held across the whole provider operation.** An
   operation on an envelope (a launch, an execution, a completion) holds that
   envelope's lock while it calls the provider, for up to the launch's

@@ -330,7 +330,18 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 	}
 
 	// 2. The store and the witness.
-	store, err := diskstore.OpenStore(l.RenderStateDir)
+	// Genesis saves the anchor before the first store root can commit.
+	missingAnchor := errors.New("refused: the witness anchor is missing while the store holds state; the owner decides what follows")
+	store, err := diskstore.OpenStoreChecked(l.RenderStateDir, func() error {
+		_, err := os.Lstat(filepath.Join(l.RenderStateDir, witnessd.AnchorName))
+		if errors.Is(err, fs.ErrNotExist) {
+			return missingAnchor
+		}
+		return err
+	})
+	if err == missingAnchor {
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("the store in %s: %w", l.RenderStateDir, err)
 	}

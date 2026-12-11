@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -611,6 +612,83 @@ func TestMissingWitnessKeepsBrokerDown(t *testing.T) {
 	})
 }
 
+// Capture both domains, including the journal that records every generation.
+func stateFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	tree := os.DirFS(dir)
+	err := fs.WalkDir(tree, ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			files[path+"/"] = ""
+			return nil
+		}
+		data, err := fs.ReadFile(tree, path)
+		files[path] = string(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestMissingWitnessAnchorWithStoreRefuses(t *testing.T) {
+	l := layoutIn(t)
+	h := goodHost(t, l)
+	key, _, err := hostkey.LoadOrCreate(l.RenderStateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	domains, err := rbvector.NewDomains(vectorCase(t, "01-valid-request.json").Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := witnessd.Open(l.RenderWitnessStateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if _, err := w.Genesis(0, domains.Witness.Bytes(), key.Public()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := diskstore.OpenStore(l.RenderStateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveStore(domains.Store.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A refused open must leave even an interrupted store write in place.
+	if err := os.WriteFile(filepath.Join(l.RenderStateDir, "store", ".tmp-interrupted"), []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, keyState := range []string{"key present", "key missing"} {
+		t.Run(keyState, func(t *testing.T) {
+			if keyState == "key missing" {
+				if err := os.Remove(filepath.Join(l.RenderStateDir, hostkey.KeyFile)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store := stateFiles(t, l.RenderStateDir)
+			witness := stateFiles(t, l.RenderWitnessStateDir)
+			code, out := runRefused(t, h, l)
+			const want = "ataniq-render: refused: the witness anchor is missing while the store holds state; the owner decides what follows\n"
+			if code != 1 || out != want {
+				t.Errorf("exit %d, output %q, want exit 1 and %q", code, out, want)
+			}
+			if !maps.Equal(store, stateFiles(t, l.RenderStateDir)) || !maps.Equal(witness, stateFiles(t, l.RenderWitnessStateDir)) {
+				t.Error("the refused start changed state")
+			}
+		})
+	}
+}
+
 // The instance key is made only for a new broker. A broker whose key file
 // is missing while its store or its witness holds state is refused before
 // it serves, makes no key and prints no pin text: it never starts under a
@@ -780,6 +858,11 @@ func TestLostStoreRefuses(t *testing.T) {
 // document, so only the store is saved. That start had made the instance key
 // before it saved anything, as every first start does.
 func TestFirstStartResumes(t *testing.T) {
+	t.Run("anchor present", func(t *testing.T) { firstStartResumes(t, false) })
+	t.Run("anchor removed", func(t *testing.T) { firstStartResumes(t, true) })
+}
+
+func firstStartResumes(t *testing.T, removeAnchor bool) {
 	l := layoutIn(t)
 	h := goodHost(t, l)
 	startWitness(t, l, h)
@@ -805,6 +888,11 @@ func TestFirstStartResumes(t *testing.T) {
 		t.Fatalf("openDomains = %v", err)
 	}
 	s.Close()
+	if removeAnchor {
+		if err := os.Remove(filepath.Join(l.RenderStateDir, witnessd.AnchorName)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	b := start(t, h, l, options{})
 	b.serving(t)
 	if code := b.stop(t); code != 0 {

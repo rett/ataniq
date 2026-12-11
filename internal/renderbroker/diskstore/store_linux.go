@@ -10,6 +10,8 @@ import (
 	"sync"
 	"syscall"
 
+	"golang.org/x/sys/unix"
+
 	"ataniq/internal/renderbroker/rbstate"
 )
 
@@ -82,13 +84,13 @@ type domain struct {
 // open opens the domain of kind in its subfolder of the state folder at
 // path, named after the kind. Nothing else in the state folder is made,
 // read, listed or removed: other files live there (the broker key).
-func open(path, kind string) (*domain, error) {
-	return openDomain(path, kind, func(string) error { return nil })
+func open(path, kind string, checkExisting func() error) (*domain, error) {
+	return openDomain(path, kind, checkExisting, func(string) error { return nil })
 }
 
 // openDomain is open with at called before each step of the open that
 // changes the disk, as a save calls the domain's step.
-func openDomain(path, kind string, at step) (_ *domain, err error) {
+func openDomain(path, kind string, checkExisting func() error, at step) (_ *domain, err error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsRune(path, 0) {
 		return nil, errors.New("diskstore: the path must be absolute and clean")
 	}
@@ -117,6 +119,17 @@ func openDomain(path, kind string, at step) (_ *domain, err error) {
 			return nil, ErrLocked
 		}
 		return nil, fmt.Errorf("diskstore: lock %s/%s: %w", path, kind, err)
+	}
+	if checkExisting != nil {
+		var st unix.Stat_t
+		switch err := unix.Fstatat(d.dir.fd(), rootFile, &st, unix.AT_SYMLINK_NOFOLLOW); {
+		case err == nil:
+			if err := checkExisting(); err != nil {
+				return nil, err
+			}
+		case !errors.Is(err, fs.ErrNotExist):
+			return nil, fmt.Errorf("diskstore: stat %s: %w", rootFile, err)
+		}
 	}
 	if d.envelopes, err = openFolder(d.dir, envelopesDir, true, at); err != nil {
 		return nil, err
@@ -331,7 +344,14 @@ var (
 // private. A new folder holds no domain until the first save: LoadStore
 // answers ErrEmpty.
 func OpenStore(path string) (*Store, error) {
-	d, err := open(path, kindStore)
+	return OpenStoreChecked(path, nil)
+}
+
+// OpenStoreChecked opens the store as OpenStore does. If its root exists,
+// checkExisting runs under the lock before any subfolder repair or temporary
+// file cleanup. An error from the check refuses the open and releases the lock.
+func OpenStoreChecked(path string, checkExisting func() error) (*Store, error) {
+	d, err := open(path, kindStore, checkExisting)
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +362,7 @@ func OpenStore(path string) (*Store, error) {
 // state folder at path, as OpenStore opens the store. A witness folder has
 // no outputs folder.
 func OpenWitness(path string) (*Witness, error) {
-	d, err := open(path, kindWitness)
+	d, err := open(path, kindWitness, nil)
 	if err != nil {
 		return nil, err
 	}
