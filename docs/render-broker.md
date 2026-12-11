@@ -453,7 +453,9 @@ The handle retains the latest clock readings and the remaining budget from
 that refused completion. Retry it after the clock recovers. An immediate or
 deferred launch refused before sending stays admitted to this process. An
 execute request on that attempt shares its original deadline and can spend
-only the time remaining after earlier executions. The submit also judges the envelope's validity window at its own
+only the time remaining after earlier executions. The reading that refused a
+submit is charged even if the refusal receipt could not be written.
+The submit also judges the envelope's validity window at its own
 reading, after the send-time recheck's slower steps (the key check, the pack
 load): an envelope that expired while they ran is refused at send with
 `ENVELOPE_EXPIRED`, and nothing is sent.

@@ -438,19 +438,13 @@ func (o *operation) commit(now string) error {
 // request given to the Transport takes the wall clock its admission kept.
 func (o *operation) send(r Request) (Response, error) {
 	reading, err := o.b.sendClock()
-	mono := o.b.deps.Monotonic()
+	r.Timeout = o.remainingAt(reading, o.b.deps.Monotonic())
 	if err != nil {
-		o.observeElapsed(mono)
 		return Response{}, err
 	}
 	if r.Op == "submit" && !inWindow(o.env, reading) {
 		return Response{}, &windowClosed{at: reading}
 	}
-	now, err := ParseTime(reading)
-	if err != nil {
-		return Response{}, ErrWallClock
-	}
-	r.Timeout = o.remaining(now, mono)
 	if r.Timeout <= 0 {
 		return Response{}, ErrWallClock
 	}
@@ -474,10 +468,17 @@ func (o *operation) send(r Request) (Response, error) {
 // operation. The witness and validity checks always use the actual reading.
 func (o *operation) now() string {
 	reading := o.b.now()
-	if wall, err := ParseTime(reading); err == nil {
-		o.remaining(wall, o.b.deps.Monotonic())
-	}
+	o.remainingAt(reading, o.b.deps.Monotonic())
 	return reading
+}
+
+func (o *operationBudget) remainingAt(reading string, mono time.Time) time.Duration {
+	wall, err := ParseTime(reading)
+	if err != nil {
+		o.observeElapsed(mono)
+		return 0
+	}
+	return o.remaining(wall, mono)
 }
 
 type operationBudget struct {

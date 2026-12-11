@@ -552,3 +552,38 @@ func TestEarlierElapsedReadingKeepsSpentBudget(t *testing.T) {
 		t.Errorf("resumed fetch budget %v, want 2s", got)
 	}
 }
+
+func TestRefusedSubmitChargesBothClocks(t *testing.T) {
+	const first = "2026-12-09T10:00:00Z"
+	const expiry = "2026-12-09T10:00:09Z"
+	wall, _ := ParseTime(first)
+	start := time.Unix(100, 0)
+	for _, tc := range []struct {
+		name, reading string
+		floor         bool
+		left          time.Duration
+	}{
+		{"window closed", expiry, false, time.Second},
+		{"behind witness", expiry, true, time.Second},
+		{"invalid clock", "", false, 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &Broker{deps: Deps{
+				Clock:     clockFunc(func() string { return tc.reading }),
+				Monotonic: func() time.Time { return start.Add(8 * time.Second) },
+			}, hasFloor: tc.floor, floor: wall.Add(time.Minute)}
+			var budget operationBudget
+			budget.charge(first, start, 10*time.Second)
+			op := operation{b: b, env: &rbrecord.Envelope{NotBefore: first, ExpiresAt: expiry}, operationBudget: &budget}
+			_, err := op.send(Request{Op: "submit"})
+			var closed *windowClosed
+			if tc.name == "window closed" && !errors.As(err, &closed) || tc.name != "window closed" && !errors.Is(err, errBehindFloor) {
+				t.Fatalf("refusal %v", err)
+			}
+			// A retry after both clocks move back cannot recover either reading.
+			if got := budget.remaining(wall, start); got != tc.left {
+				t.Fatalf("retry has %v left, want %v", got, tc.left)
+			}
+		})
+	}
+}
