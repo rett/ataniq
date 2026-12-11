@@ -33,6 +33,31 @@ import (
 // the broker's account is the test's user. Nothing reaches a real broker,
 // systemd or root.
 
+type deadlineFailure struct {
+	net.Conn
+	closed bool
+}
+
+func (*deadlineFailure) SetDeadline(time.Time) error { return io.ErrClosedPipe }
+func (c *deadlineFailure) Close() error              { c.closed = true; return nil }
+
+func TestInitialDeadlineFailure(t *testing.T) {
+	c, err := New(Config{Path: "unused", Socket: ipc.Operator})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := ipc.EncodeRequest(ipc.Request{Kind: ipc.KindEnterKey, Label: "sample", Key: ipc.Secret("fixture")}, ipc.Operator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := new(deadlineFailure)
+	dial := func(context.Context, string, string) (net.Conn, error) { return conn, nil }
+	_, err = c.exchange(t.Context(), body, time.Now().Add(time.Minute), dial)
+	if !errors.Is(err, io.ErrClosedPipe) || !conn.closed || !bytes.Equal(body, make([]byte, len(body))) {
+		t.Errorf("deadline failure: err=%v closed=%t cleared=%t", err, conn.closed, bytes.Equal(body, make([]byte, len(body))))
+	}
+}
+
 // call is one operation the fake broker ran, with the bytes it was given.
 type call struct {
 	op       string

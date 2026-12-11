@@ -114,7 +114,9 @@ and, for the dev files, in
 
 The system manager makes all three (socket activation) and the programs
 inherit them. A program checks the descriptor and the folders and never binds,
-creates, changes or removes a file there. A connection carries one exchange:
+creates, changes or removes a file there. If the client cannot set the
+connection deadline, it closes the socket and clears the encoded request
+before sending any bytes. A connection carries one exchange:
 the server reads the peer's credentials before it reads or writes a byte, sends
 a hello with its own, reads one request, answers it and closes. A request is a
 frame of a 4-byte length and canonical JSON, and a signed record travels as the
