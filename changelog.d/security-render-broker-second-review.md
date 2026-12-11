@@ -64,3 +64,4 @@
   A key rotation requires a write deadline before storage and bounds its reply prefix to two seconds.
   A pre-send refusal charges both clock readings before attempting its receipt, including when the validity window closes.
   Required submit, poll and fetch reads that reach their deadline yield PROVIDER_TIMEOUT and discard the body.
+  The elapsed deadline starts with the first monotonic sample even when the wall clock is invalid.

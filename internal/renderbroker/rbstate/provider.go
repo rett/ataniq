@@ -494,6 +494,9 @@ type operationBudget struct {
 
 // charge records both clocks even when a gate later refuses the operation.
 func (d *operationBudget) charge(now string, mono time.Time, limit time.Duration) bool {
+	if d.elapsedDeadline.IsZero() {
+		d.elapsedDeadline = mono.Add(limit)
+	}
 	wall, err := ParseTime(now)
 	if err != nil {
 		d.observeElapsed(mono)
@@ -501,9 +504,6 @@ func (d *operationBudget) charge(now string, mono time.Time, limit time.Duration
 	}
 	if d.Deadline.IsZero() {
 		d.Deadline = wall.Add(limit)
-	}
-	if d.elapsedDeadline.IsZero() {
-		d.elapsedDeadline = mono.Add(d.Deadline.Sub(wall))
 	}
 	d.remaining(wall, mono)
 	return true

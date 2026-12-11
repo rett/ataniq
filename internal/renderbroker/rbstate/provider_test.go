@@ -587,3 +587,23 @@ func TestRefusedSubmitChargesBothClocks(t *testing.T) {
 		})
 	}
 }
+
+func TestInvalidInitialWallConsumesElapsedTime(t *testing.T) {
+	const firstValid = "2026-12-09T10:00:00Z"
+	const limit = 10 * time.Second
+	start := time.Unix(10, 0)
+	for _, elapsed := range []time.Duration{8 * time.Second, limit, limit + time.Second} {
+		var budget operationBudget
+		if budget.charge("", start, limit) || budget.charge("invalid", start.Add(elapsed), limit) {
+			t.Fatal("invalid wall reading accepted")
+		}
+		// Even a backwards elapsed sample at recovery cannot extend the deadline.
+		if !budget.charge(firstValid, start.Add(elapsed/2), limit) {
+			t.Fatal("valid wall reading refused")
+		}
+		wall, _ := ParseTime(firstValid)
+		if left := budget.remaining(wall, start); left != limit-elapsed {
+			t.Errorf("after %v, remaining %v", elapsed, left)
+		}
+	}
+}

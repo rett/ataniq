@@ -446,7 +446,8 @@ the operation's first reading, and the limit is measured from the latest
 reading the operation has taken, including the time the job became ready.
 A poll that exhausts its budget during credential lookup, pacing, or the
 provider exchange returns `PROVIDER_TIMEOUT` and keeps the reservation.
-Elapsed time also consumes the remaining budget, even during a clock
+The elapsed deadline starts at the first monotonic sample, even when the
+first wall reading is invalid. Elapsed time consumes the budget during a clock
 correction or while a handle waits for completion. An earlier elapsed-clock
 reading leaves time already spent charged to the operation. A reading behind the floor
 sends nothing: before the operation's first request it answers
