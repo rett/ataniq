@@ -441,9 +441,10 @@ sends nothing: before the operation's first request it answers
 `CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
 above. A completion refused before it sends or settles keeps its handle.
 The handle retains the latest clock readings and the remaining budget from
-that refused completion. Retry it after the clock recovers. A launch refused this way stays admitted to this process, the
-immediate as well as the deferred: once the clock is past the floor, an
-execute request on that attempt sends it, or refuses it at send. The submit also judges the envelope's validity window at its own
+that refused completion. Retry it after the clock recovers. An immediate or
+deferred launch refused before sending stays admitted to this process. An
+execute request on that attempt shares its original deadline and can spend
+only the time remaining after earlier executions. The submit also judges the envelope's validity window at its own
 reading, after the send-time recheck's slower steps (the key check, the pack
 load): an envelope that expired while they ran is refused at send with
 `ENVELOPE_EXPIRED`, and nothing is sent.

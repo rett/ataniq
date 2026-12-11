@@ -672,13 +672,13 @@ func (x *launch) admit(ad *admission, reserved int64, deferred bool) Answer {
 	if err := x.write(); err != nil {
 		return refusedBy(err)
 	}
-	x.b.keepWallClock(x.id, a.AttemptID, int64(x.record.Operation.WallClockSeconds))
+	clock := x.b.keepWallClock(x.id, a.AttemptID, int64(x.record.Operation.WallClockSeconds))
 	if !deferred {
 		before, err := Summarize(x.id, e)
 		if err != nil {
 			return refusedBy(err)
 		}
-		return x.b.sendAttempt(x.store, x.id, e, before, env, a, int64(x.record.Operation.WallClockSeconds))
+		return x.b.sendAttempt(x.store, x.id, e, before, env, a, clock)
 	}
 	answered := answer("admitted")
 	answered.EnvelopeState = ptrTo(envelopeState(e))
