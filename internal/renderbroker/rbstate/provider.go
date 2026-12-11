@@ -112,13 +112,7 @@ type operation struct {
 	a        *Attempt
 	pack     *Pack
 	deadline time.Time
-	// latest is the latest clock reading the operation has taken, from its
-	// first: what remains of its wall clock is measured from it, never from
-	// an earlier reading.
-	latest time.Time
-	// elapsedDeadline can only move earlier, even if the wall clock reverses.
-	elapsedDeadline time.Time
-	latestMono      time.Time // high-water mark of elapsed-clock readings
+	clockReadings
 	// qualified tells whether the attempt's own qualification establishes
 	// its zero-charge outcomes (section 4.2): a trial never does.
 	qualified bool
@@ -162,7 +156,7 @@ func (b *Broker) sendAttempt(s *StoreDoc, id string, e *Entry, before Summary, e
 	}
 	limit := time.Duration(wallClock) * time.Second
 	o := &operation{b: b, config: s.Config, id: id, env: env, e: e, before: before, a: a, pack: pack,
-		deadline: start.Add(limit), latest: start, elapsedDeadline: mono.Add(limit), latestMono: mono, qualified: zeroChargeQualified(s, a)}
+		deadline: start.Add(limit), clockReadings: clockReadings{latest: start, elapsedDeadline: mono.Add(limit), latestMono: mono}, qualified: zeroChargeQualified(s, a)}
 	return o.run()
 }
 
@@ -227,7 +221,7 @@ func (o *operation) ready(p *polled) Answer {
 	}
 	if s, ok := o.b.deps.Transport.(Suspender); ok && s.SuspendBeforeFetch() {
 		h := o.b.Issue(Deferred{Envelope: o.id, Attempt: a.AttemptID, Rev: a.Rev, Phase: a.Phase,
-			Deadline: o.deadline, latest: o.latest, elapsedDeadline: o.elapsedDeadline, latestMono: o.latestMono})
+			Deadline: o.deadline, clockReadings: o.clockReadings})
 		answered := answer("polling")
 		answered.Handle = &h
 		answered.EnvelopeState = ptrTo(envelopeState(o.e))
@@ -456,7 +450,7 @@ func (o *operation) send(r Request) (Response, error) {
 	if err != nil {
 		return Response{}, ErrWallClock
 	}
-	r.Timeout = o.remaining(now, o.b.deps.Monotonic())
+	r.Timeout = o.remaining(o.deadline, now, o.b.deps.Monotonic())
 	if r.Timeout <= 0 {
 		return Response{}, ErrWallClock
 	}
@@ -481,14 +475,24 @@ func (o *operation) send(r Request) (Response, error) {
 func (o *operation) now() string {
 	reading := o.b.now()
 	if wall, err := ParseTime(reading); err == nil {
-		o.remaining(wall, o.b.deps.Monotonic())
+		o.remaining(o.deadline, wall, o.b.deps.Monotonic())
 	}
 	return reading
 }
 
+type clockReadings struct {
+	// latest is the latest clock reading the operation has taken, from its
+	// first: what remains of its wall clock is measured from it, never from
+	// an earlier reading.
+	latest time.Time
+	// elapsedDeadline can only move earlier, even if the wall clock reverses.
+	elapsedDeadline time.Time
+	latestMono      time.Time // high-water mark of elapsed-clock readings
+}
+
 // remaining tightens the elapsed deadline whenever the wall clock leaves
 // less time. Subsequent requests and pauses consume that shorter budget.
-func (o *operation) remaining(wall, mono time.Time) time.Duration {
+func (o *clockReadings) remaining(deadline, wall, mono time.Time) time.Duration {
 	if mono.Before(o.latestMono) {
 		mono = o.latestMono
 	} else {
@@ -497,7 +501,7 @@ func (o *operation) remaining(wall, mono time.Time) time.Duration {
 	if wall.After(o.latest) {
 		o.latest = wall
 	}
-	if end := mono.Add(o.deadline.Sub(o.latest)); end.Before(o.elapsedDeadline) {
+	if end := mono.Add(deadline.Sub(o.latest)); end.Before(o.elapsedDeadline) {
 		o.elapsedDeadline = end
 	}
 	return o.elapsedDeadline.Sub(mono)

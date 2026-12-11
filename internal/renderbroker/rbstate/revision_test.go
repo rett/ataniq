@@ -292,14 +292,18 @@ func TestReadyCompletionRetriesAfterClockRollback(t *testing.T) {
 	for _, atSend := range []bool{false, true} {
 		t.Run(fmt.Sprintf("atSend=%t", atSend), func(t *testing.T) {
 			e := newAdmitEnv(t, nil)
+			start := time.Unix(5000, 0)
+			mono := start
+			e.b.deps.Monotonic = func() time.Time { return mono }
 			n := e.m.transport
 			n.script(submitted("job-1"), ready("job-1", resultURL))
 			n.suspend = true
-			a := e.send(t, "att-1", "intent-1", nil, false)
+			a := e.send(t, "att-1", "intent-1", withWallClock(10), false)
 			if a.Handle == nil {
 				t.Fatal("ready attempt was not paused")
 			}
 			now := e.m.now
+			mono = start.Add(8 * time.Second)
 			readings := 0
 			e.b.deps.Clock = clockFunc(func() string {
 				readings++
@@ -311,11 +315,15 @@ func TestReadyCompletionRetriesAfterClockRollback(t *testing.T) {
 			n.script()
 			want(t, e.unchanged(t, func() Answer { return e.b.Complete(*a.Handle) }), "error", rbrecord.ClockRollback)
 			sends(t, n)
+			mono = start.Add(time.Second)
 			e.b.deps.Clock = clockFunc(func() string { return now })
 			n.script(fetched("image/png", outputPNG))
 			e.provided(t, e.b.Complete(*a.Handle), 1, "", "settled", "open")
 			want(t, e.b.Complete(*a.Handle), "error", rbrecord.StaleOperation)
 			sends(t, n, "fetch")
+			if got := n.sent[0].Timeout; got != 2*time.Second {
+				t.Fatalf("retried fetch budget = %v, want 2s", got)
+			}
 		})
 	}
 }

@@ -433,7 +433,8 @@ reading leaves time already spent charged to the operation. A reading behind the
 sends nothing: before the operation's first request it answers
 `CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
 above. A completion refused before it sends or settles keeps its handle.
-Retry that handle after the clock recovers. A launch refused this way stays admitted to this process, the
+The handle retains the latest clock readings and the remaining budget from
+that refused completion. Retry it after the clock recovers. A launch refused this way stays admitted to this process, the
 immediate as well as the deferred: once the clock is past the floor, an
 execute request on that attempt sends it, or refuses it at send. The submit also judges the envelope's validity window at its own
 reading, after the send-time recheck's slower steps (the key check, the pack
