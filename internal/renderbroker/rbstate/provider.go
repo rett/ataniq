@@ -94,6 +94,8 @@ type Request struct {
 	// MaxBytes bounds the response body the Transport reads; a longer body
 	// may be cut at MaxBytes+1 bytes.
 	MaxBytes int64
+	// MediaTypes lists the types the fetched slot accepts.
+	MediaTypes []string
 }
 
 // maxAnswerBytes bounds a submit or poll answer the operation reads.
@@ -259,7 +261,7 @@ func (o *operation) fetchMissing() (findings []rbrecord.Code, answered Answer, o
 			findings = append(findings, rbrecord.DownloadHostNotAllowed)
 			continue
 		}
-		resp, err := o.send(Request{Op: "fetch", Method: "GET", URL: address, MaxBytes: o.pack.MaxOutputBytes})
+		resp, err := o.send(Request{Op: "fetch", Method: "GET", URL: address, MaxBytes: o.pack.MaxOutputBytes, MediaTypes: a.SlotTypes[slot]})
 		if answered, unsent := o.unsent(err); unsent {
 			return nil, answered, false
 		}

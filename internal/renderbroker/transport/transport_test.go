@@ -350,7 +350,7 @@ func TestTimeoutFromLaunch(t *testing.T) {
 	s := submitTo("https://" + apiHost + "/v1/flux")
 	s.Timeout = 150 * time.Millisecond
 	start := time.Now()
-	if _, err := r.t.Send(s); err == nil || errors.Is(err, rbstate.ErrWallClock) {
+	if _, err := r.t.Send(s); !errors.Is(err, rbstate.ErrWallClock) {
 		t.Fatalf("slow answer: %v", err)
 	}
 	if d := time.Since(start); d > 5*time.Second {
@@ -696,42 +696,84 @@ func exchangeCode(t *testing.T, req rbstate.Request, resp rbstate.Response, err 
 }
 
 func TestHeadersAtDeadline(t *testing.T) {
-	submit := submitTo("https://" + apiHost + "/submit")
-	poll := pollOf("job-1")
-	fetch := fetchOf("https://" + dlHost + "/output")
-	for _, tc := range []struct {
-		status              int
-		submit, poll, fetch rbrecord.Code
-	}{
-		{200, rbrecord.ProviderTimeout, rbrecord.ProviderTimeout, rbrecord.FetchFailed},
-		{204, rbrecord.ProviderNoAnswer, rbrecord.PollFailed, rbrecord.FetchFailed},
-		{302, rbrecord.RedirectRefused, rbrecord.RedirectRefused, rbrecord.RedirectRefused},
-		{402, rbrecord.ProviderTimeout, rbrecord.PollFailed, rbrecord.FetchFailed},
-		{503, rbrecord.ProviderNoAnswer, rbrecord.PollFailed, rbrecord.FetchFailed},
-	} {
-		for _, ex := range []struct {
-			req  rbstate.Request
-			want rbrecord.Code
-		}{{submit, tc.submit}, {poll, tc.poll}, {fetch, tc.fetch}} {
-			t.Run(ex.req.Op+"/"+strconv.Itoa(tc.status), func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					body := new(unreadStatusBody)
-					tr := transportWithBody(t, tc.status, body)
-					provider := tr.httpTransport
-					tr.httpTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-						time.Sleep(ex.req.Timeout)
-						return provider.RoundTrip(req)
+	for _, req := range []rbstate.Request{submitTo("https://" + apiHost + "/submit"), pollOf("job-1"), fetchOf("https://" + dlHost + "/output")} {
+		for _, tc := range []struct {
+			status              int
+			submit, poll, fetch rbrecord.Code
+		}{
+			{101, rbrecord.ProviderNoAnswer, rbrecord.PollFailed, rbrecord.FetchFailed},
+			{200, rbrecord.ProviderMalformed, rbrecord.ProviderMalformed, ""},
+			{204, rbrecord.ProviderNoAnswer, rbrecord.PollFailed, rbrecord.FetchFailed},
+			{302, rbrecord.RedirectRefused, rbrecord.RedirectRefused, rbrecord.RedirectRefused},
+			{402, rbrecord.ProviderMalformed, rbrecord.PollFailed, rbrecord.FetchFailed},
+			{503, rbrecord.ProviderNoAnswer, rbrecord.PollFailed, rbrecord.FetchFailed},
+		} {
+			for _, offset := range []time.Duration{-time.Nanosecond, 0, time.Nanosecond} {
+				t.Run(req.Op+"/"+strconv.Itoa(tc.status)+"/"+offset.String(), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						body := &timedBody{data: "x", err: io.EOF}
+						tr := transportWithBody(t, tc.status, body)
+						provider := tr.httpTransport
+						tr.httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+							time.Sleep(req.Timeout + offset)
+							return provider.RoundTrip(r)
+						})
+						resp, err := tr.Send(req)
+						status, want := tc.status, map[string]rbrecord.Code{"submit": tc.submit, "poll": tc.poll, "fetch": tc.fetch}[req.Op]
+						needsBody := status == 200 || req.Op == "submit" && status == 402
+						if offset >= 0 {
+							status, needsBody, want = 0, false, rbrecord.ProviderTimeout
+							if req.Op == "fetch" {
+								want = rbrecord.FetchFailed
+							}
+						}
+						if got := exchangeCode(t, req, resp, err); got != want || resp.Status != status ||
+							errors.Is(err, rbstate.ErrWallClock) != (offset >= 0) || (body.reads != 0) != needsBody {
+							t.Errorf("HTTP %d, %s, %v, reads=%d; want HTTP %d, %s, read=%t", resp.Status, got, err, body.reads, status, want, needsBody)
+						}
 					})
-					resp, err := tr.Send(ex.req)
-					if code := exchangeCode(t, ex.req, resp, err); resp.Status != tc.status || code != ex.want {
-						t.Errorf("got HTTP %d, %s; want HTTP %d, %s", resp.Status, code, tc.status, ex.want)
-					}
-					needsBody := tc.status == 200 || (ex.req.Op == "submit" && tc.status == 402)
-					if !needsBody && body.reads != 0 {
-						t.Errorf("read status-only body %d times", body.reads)
-					}
 				})
-			})
+			}
+		}
+	}
+}
+
+func TestHeaderFailureDeadline(t *testing.T) {
+	for _, req := range []rbstate.Request{submitTo("https://" + apiHost + "/submit"), pollOf("job-1"), fetchOf("https://" + dlHost + "/out")} {
+		for _, fact := range []string{"exchange error", "disallowed type"} {
+			if fact == "disallowed type" && req.Op != "fetch" {
+				continue
+			}
+			for _, offset := range []time.Duration{-time.Nanosecond, 0, time.Nanosecond} {
+				t.Run(req.Op+"/"+fact+"/"+offset.String(), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						body := &timedBody{err: io.ErrUnexpectedEOF}
+						tr := transportWithBody(t, 200, body)
+						req.MediaTypes = []string{"image/png"}
+						tr.httpTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+							time.Sleep(req.Timeout + offset)
+							if fact == "exchange error" {
+								return nil, io.ErrUnexpectedEOF
+							}
+							return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/jpeg"}}, Body: body}, nil
+						})
+						resp, err := tr.Send(req)
+						want := map[string]rbrecord.Code{"submit": rbrecord.ProviderNoAnswer, "poll": rbrecord.PollFailed, "fetch": rbrecord.FetchFailed}[req.Op]
+						if fact == "disallowed type" {
+							want = rbrecord.OutputTypeMismatch
+						}
+						if offset >= 0 {
+							want = rbrecord.ProviderTimeout
+							if req.Op == "fetch" {
+								want = rbrecord.FetchFailed
+							}
+						}
+						if got := exchangeCode(t, req, resp, err); got != want || body.reads != 0 || errors.Is(err, rbstate.ErrWallClock) != (offset >= 0) {
+							t.Errorf("got %s, %v, reads=%d; want %s without reading", got, err, body.reads, want)
+						}
+					})
+				})
+			}
 		}
 	}
 }

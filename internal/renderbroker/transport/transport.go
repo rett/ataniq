@@ -229,34 +229,37 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), r.Timeout)
 	defer cancel()
-	resp, err := t.request(ctx, r)
 	deadline, _ := ctx.Deadline()
+	resp, err := t.request(ctx, r)
+	late := !time.Now().Before(deadline)
 	if err != nil {
-		if r.Op == "poll" && !time.Now().Before(deadline) {
+		if late {
 			return rbstate.Response{}, rbstate.ErrWallClock
 		}
 		return rbstate.Response{}, err
 	}
 	defer resp.Body.Close()
-	var data []byte
-	// Section 7.2 reads only a 200 body or a submit rejection (4xx).
-	if resp.StatusCode == 200 || (r.Op == "submit" && resp.StatusCode >= 400 && resp.StatusCode < 500) {
-		data, err = readBody(resp.Body, r.MaxBytes, deadline)
-
-		if r.Op != "fetch" && int64(len(data)) > r.MaxBytes {
-			// An incomplete JSON document cannot supply provider evidence.
-			data = nil
-		}
-	} else if r.Op == "poll" && time.Now().After(deadline) {
+	if late {
 		return rbstate.Response{}, rbstate.ErrWallClock
 	}
-	media := ""
+	result := rbstate.Response{Status: resp.StatusCode, MediaTypeChecked: true}
 	if fields := resp.Header.Values("Content-Type"); len(fields) == 1 {
 		if mt, _, err := mime.ParseMediaType(fields[0]); err == nil && strings.Contains(mt, "/") {
-			media = mt
+			result.MediaType = mt
 		}
 	}
-	return rbstate.Response{Status: resp.StatusCode, Body: data, MediaType: media, MediaTypeChecked: true}, err
+	if resp.StatusCode != 200 && !(r.Op == "submit" && resp.StatusCode >= 400 && resp.StatusCode < 500) {
+		return result, nil
+	}
+	if r.Op == "fetch" && (result.MediaType == "" || r.MediaTypes != nil && !slices.Contains(r.MediaTypes, result.MediaType)) {
+		return result, nil
+	}
+	result.Body, err = readBody(resp.Body, r.MaxBytes, deadline)
+	if r.Op != "fetch" && int64(len(result.Body)) > r.MaxBytes {
+		// An incomplete JSON document cannot supply provider evidence.
+		result.Body = nil
+	}
+	return result, err
 }
 
 // The deciding read is EOF, an error or the overflow byte. Local cleanup

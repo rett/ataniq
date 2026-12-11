@@ -127,6 +127,9 @@ type accepted struct {
 // JudgeSubmit judges a submit answer. zero tells whether a 4xx answer's
 // strict body matches a zero-charge rule that applies to the attempt.
 func JudgeSubmit(resp Response, err error, x Exchange, zero func(status int, members map[string]json.RawMessage) bool) (outcome, *accepted) {
+	if errors.Is(err, ErrWallClock) && resp.Status == 0 {
+		return uncertain(rbrecord.ProviderTimeout, nil), nil
+	}
 	if err != nil && resp.Status == 0 {
 		return uncertain(rbrecord.ProviderNoAnswer, nil), nil
 	}

@@ -244,17 +244,14 @@ keeps these rules:
 - **No redirects, no retries, no reuse.** A 3xx comes back as it is and the
   core refuses it. The client keeps no cookie jar, ignores the proxy
   environment, retries nothing and reuses no connection.
-- Only a 200 response or a 4xx submit requires a body. Every other status
-  decides the outcome as soon as the headers arrive, including headers received
-  exactly at the deadline on submit, poll or fetch. A redirect stops the
-  envelope even when its Location is invalid. The poll deadline covers
-  credential lookup and the exchange through the deciding status or, for
-  a 200, EOF or the response-size cap. A required submit or poll read that
-  reaches the deadline yields `PROVIDER_TIMEOUT` with the reservation kept.
-  After valid ready usage, a late fetch settles with `FETCH_FAILED` and
-  publishes no output for that slot. A timely type or size violation
-  still stops the envelope. The broker checks its clock at each read, including
-  the read that first exceeds the cap. Closing the body preserves the outcome.
+- On submit, poll and fetch, the broker reads its clock when it observes the
+  deciding fact: the status and headers, the first byte over the cap, EOF or
+  a read error. Strictly before the deadline, section 7.2 decides the outcome.
+  At or after the deadline, submit and poll return `PROVIDER_TIMEOUT` and keep
+  the reservation. After valid ready usage, a late fetch settles with
+  `FETCH_FAILED` and publishes no output for that slot. Only a 200 response or
+  a 4xx submit can require a body. Reads end at the deciding fact or the
+  deadline. Closing the body preserves the outcome.
 - An incomplete submit or poll JSON body retains its HTTP status. A read
   failure before the broker's deadline (including a reader-reported timeout)
   or a JSON body over 1 MiB yields
