@@ -272,12 +272,14 @@ run folders; it does not judge the render units yet.
 **Entering a provider key.** The broker holds the paid generator keys in its
 credential store, in its state folder, and takes a key only from root, through
 the operator socket: an `enter_key` request (members `label`, the credential's
-label, and `key`, the provider key) on `operator.sock`. Root sends it with
-`ataniq-render key enter LABEL` (the dev build's program is
-`ataniq-render-devlaunch`), which reads the key from standard input and never
-takes it from an argument; the kit never writes or asks for a key. The broker
-chooses its transport at its start: until a key is on file it sends no provider
-request, so restart it after the first key enters.
+label, and `key`, the provider key) on `operator.sock`. Root runs
+`systemd-ask-password 'Key:' | ataniq-render key enter LABEL` or
+`ataniq-render key enter LABEL < FILE`. Use `ataniq-render-devlaunch` for
+the dev build. The command reads one line from a pipe or a regular file.
+It refuses a terminal before reading. The key never goes in an argument,
+and the kit never writes or asks for it. Restart the broker after the first
+key enters. It chooses its transport at startup and sends no provider
+request if it started without a key.
 
 **The render packs folder** (`RENDER_PACKS`, `/etc/ataniq/render-packs` with
 the release names) holds the packs the broker loads: the hosts a job may reach
