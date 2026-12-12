@@ -715,6 +715,23 @@ Ed25519 signing key and activation epoch.
    `anchor store broken: storage failure, reopen required`. The witness
    stops answering broker reads and advances until the store is reopened.
 
+**Before rolling back to a release whose witness predates the anchor**, the
+owner must remove the top-level `anchor` member from `CONFIG`. Keep the anchor
+store directory intact. The older witness rejects unknown configuration
+members and would refuse to start, stopping home checkpoints. With the member
+removed, brokers that require the anchor refuse to start. Running brokers
+stop accepting new paid calls within 24 hours of their last verified contact.
+
+**If the configured anchor store fails to open**, the witness exits with
+status 1 before it can serve home checkpoints. This happens if the store
+was never initialized, is damaged, or was initialized under another signing
+key or epoch. The unit's `RestartPreventExitStatus=1` keeps the witness down.
+As owner, check `systemctl status ataniq-witness.service`, then follow the
+[storage error procedure](#storage-error-and-interrupted-publication).
+To restore home checkpoints while repairing the anchor, remove the `anchor`
+member as for rollback above, preserve the store and start
+`ataniq-witness.service` again.
+
 **If the AI host's broker state was restored behind the anchor**, the only
 way forward is to start over. Fence the broker and retire its old slot as
 local root on the authority host.

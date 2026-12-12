@@ -39,7 +39,10 @@ The kit takes every path, account, group and unit name from a names file, never
 from its own code:
 
 - `deploy/ai-host/names/release.names` holds N2's names, the release layout.
-  Use it at sitting S5 on an AI host.
+  Use it at sitting S5 on an AI host. Set `AUTHORITY_IP` in the verified
+  host copy before any phase, including a `--dry` plan. With the shipped
+  `SET_AUTHORITY_IP` placeholder the kit reports
+  `install.sh: refused: names file: line 89: AUTHORITY_IP requires a unicast IP literal`.
 - `deploy/ai-host/names/dev.names` holds the dev names: no path, account, group,
   unit or slice of it is a release one. Use it on the scratch machine only, after
   the dev deploy kit (`qualification/devlaunch/`) has made its one-time folders
@@ -395,6 +398,11 @@ group. A socket already bound during startup receives the same group.
 The relay uses mode 0660 and checks the connecting UID.
 
 ## Upgrades are not this kit's
+
+If phase base ran before the anchor relay existed, `svc-users.sh --check`
+reports `ServiceAccountMissing` for `ataniq-render-anchor-relay`. As owner,
+review and apply phase base again with the configured release names file to
+create the missing relay account, then repeat the check.
 
 The kit installs a layout once. A step whose target is already there in another
 form (an account with other groups, a folder with another mode, a unit file
