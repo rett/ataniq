@@ -205,6 +205,43 @@ func TestAnchorCommands(t *testing.T) {
 	}
 }
 
+func TestAnchorStatusBroken(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.Chmod(dir, 0700))
+	_, key, err := ed25519.GenerateKey(nil)
+	must(t, err)
+	store, err := anchor.Create(dir, anchor.Config{Authority: key, Epoch: 1})
+	must(t, err)
+	defer store.Close()
+	pub, _, err := ed25519.GenerateKey(nil)
+	must(t, err)
+	must(t, store.Enroll(pub))
+	id, err := rbsig.KeyID(pub)
+	must(t, err)
+	// Prevent staging the retirement frame, then remove the obstruction.
+	pending := filepath.Join(dir, "pending")
+	must(t, os.Mkdir(pending, 0700))
+	if err := store.Retire(id); !errors.Is(err, anchor.ErrBroken) {
+		t.Fatal(err)
+	}
+	must(t, os.Remove(pending))
+
+	a := &anchorService{Store: store}
+	if _, err := a.AnchorStatus(t.Context(), id); err != nil {
+		t.Fatalf("owner endpoint cannot sign the status: %v", err)
+	}
+	cmd := command{op: "anchor-status", anchorSlot: id}
+	var out, diag bytes.Buffer
+	err = anchorCommand(t.Context(), a, cmd, &out)
+	if !errors.Is(err, anchor.ErrBroken) || out.Len() != 0 {
+		t.Fatalf("broken status: %q, %v", out.String(), err)
+	}
+	diagnose(&diag, cmd, err)
+	if got := diag.String(); got != "anchor store broken: storage failure, reopen required\n" {
+		t.Fatal(got)
+	}
+}
+
 // The fake links hold each poll until shutdown, so a serial startup cannot
 // reach both peers. Each channel is inspected again after serve joins them.
 type witnessPolls struct {

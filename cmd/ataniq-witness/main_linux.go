@@ -21,6 +21,7 @@ import (
 	"ataniq/internal/authorityhost/decisionguard"
 	"ataniq/internal/authorityhost/noaicheck"
 	cp "ataniq/internal/checkpoint"
+	"ataniq/internal/checkpoint/anchor"
 	"ataniq/internal/checkpoint/durable"
 	"ataniq/internal/checkpoint/link"
 	"ataniq/internal/hostlayout"
@@ -150,6 +151,8 @@ func diagnose(diag io.Writer, cmd command, err error) {
 		fmt.Fprintln(diag, refusal)
 	case errors.As(err, &storage):
 		fmt.Fprintln(diag, storage)
+	case errors.Is(err, anchor.ErrBroken):
+		fmt.Fprintln(diag, anchor.ErrBroken)
 	case errors.Is(err, errSocket):
 		fmt.Fprintln(diag, errSocket)
 	case errors.Is(err, os.ErrExist):

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -118,7 +119,12 @@ func (s *anchorService) AnchorStatus(ctx context.Context, id string) (anchor.Sta
 	if ctx.Err() != nil {
 		return anchor.Status{}, cp.ErrUnavailable
 	}
-	return s.Status(id)
+	st, err := s.Status(id)
+	if errors.Is(err, anchor.ErrBroken) {
+		// A status body carries the failure across the signed owner channel.
+		return anchor.Status{Broken: true}, nil
+	}
+	return st, err
 }
 
 func anchorCommand(ctx context.Context, admin link.AnchorAdministration, cmd command, out io.Writer) error {
@@ -137,6 +143,9 @@ func anchorCommand(ctx context.Context, admin link.AnchorAdministration, cmd com
 		st, err := admin.AnchorStatus(ctx, cmd.anchorSlot)
 		if err != nil {
 			return err
+		}
+		if st.Broken {
+			return anchor.ErrBroken
 		}
 		head := st.Mark.Head
 		if head == "" {

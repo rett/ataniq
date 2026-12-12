@@ -708,6 +708,10 @@ Ed25519 signing key and activation epoch.
    guard inhibits broker reads and advances as well as enrollment and
    retirement. The owner can still inspect slot status.
 
+   If an anchor write fails, `anchor-status` exits with
+   `anchor store broken: storage failure, reopen required`. The witness
+   stops answering broker reads and advances until the store is reopened.
+
 **If the AI host's broker state was restored behind the anchor**, the only
 way forward is to start over. Fence the broker and retire its old slot as
 local root on the authority host.
