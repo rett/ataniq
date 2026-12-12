@@ -108,11 +108,17 @@ func newControlPeer(t *testing.T) *controlFixture {
 }
 
 func newControlFixture(t *testing.T) *controlFixture {
+	f := newControlPeer(t)
+	f.startTerminal()
+	return f
+}
+
+func (f *controlFixture) startTerminal() {
+	t := f.t
 	master, slave := openPty(t)
 	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: testRows, Col: testCols}); err != nil {
 		t.Fatal(err)
 	}
-	f := newControlPeer(t)
 	f.master, f.screen = master, newSink(master)
 	d, _, _ := testDeps(t, slave, slave, nil, 0)
 	f.signals = make(chan os.Signal)
@@ -137,7 +143,6 @@ func newControlFixture(t *testing.T) *controlFixture {
 		}
 		client.Close()
 	})
-	return f
 }
 func (f *controlFixture) dial() (net.Conn, error) {
 	c, peer := net.Pipe()
@@ -694,13 +699,23 @@ func init() {
 	})
 	n4Case("LeadOutputCannotReachComposer", func(t *testing.T) {
 		t.Run("PastedStop", testPastedStop)
-		f := newControlFixture(t)
+		f := newControlPeer(t)
+		f.omitView = true
+		f.startTerminal()
 		f.ready()
 		before := f.requestIndex()
 		f.key("b")
 		f.sees(testRows-1, "Brake-stop")
+		f.sees(testRows, "y confirm")
 		f.key("n")
 		f.sees(testRows, "brake-stop")
+		// Cancelling can repaint the ordinary footer while the worker is
+		// still publishing its next screen. Only a fresh worker refresh
+		// can advertise view now. Wait for that paint and its input flush.
+		f.mu.Lock()
+		f.omitView = false
+		f.mu.Unlock()
+		f.sees(testRows, "v view")
 		f.key("v")
 		f.sees(4, paneText)
 		f.key("b")
