@@ -1,6 +1,7 @@
 package rbstate
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -53,6 +54,8 @@ func TestNotSent(t *testing.T) {
 		err  error
 	}{
 		{"another refusal before the send", fmt.Errorf("request refused: %w", ErrNotSent)},
+		{"wall clock during the exchange", ErrWallClock},
+		{"deadline during the exchange", context.DeadlineExceeded},
 		{"a connection lost after the send", ErrConnectionLost},
 		{"any other failure", errors.New("tls: handshake failure")},
 	} {

@@ -49,6 +49,8 @@ func TestOutcome(t *testing.T) {
 			code      rbrecord.Code
 			job       string
 		}{
+			{name: "deadline before dialing", err: ErrWallClockBeforeDial, status: "refused", code: rbrecord.WallClockSpent},
+			{name: "transport policy refusal", err: ErrTransportRefused, status: "refused", code: rbrecord.TransportRefused},
 			{name: "connection lost after the send", err: ErrConnectionLost, status: "uncertain", code: rbrecord.ProviderNoAnswer},
 			{name: "any transport failure", err: lost, status: "uncertain", code: rbrecord.ProviderNoAnswer},
 			{name: "3xx, body never read", resp: Response{Status: 307, Body: []byte(`{"x": NaN}`)}, status: "uncertain", code: rbrecord.RedirectRefused},

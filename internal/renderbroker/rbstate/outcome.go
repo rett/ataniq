@@ -109,6 +109,8 @@ var (
 	// byte of it to the network; the provider received nothing. A
 	// Transport's own refusals wrap it.
 	ErrNotSent = errors.New("rbstate: refused before the send; nothing was sent")
+	// ErrWallClockBeforeDial marks an expiry observed before asking for a connection.
+	ErrWallClockBeforeDial = fmt.Errorf("%w: %w", ErrNotSent, ErrWallClock)
 	// ErrTransportRefused covers host pinning, resolution, address policy and dial hook refusals.
 	ErrTransportRefused = fmt.Errorf("%w: transport policy refused the connection", ErrNotSent)
 	// ErrNoKey: no key is on file under the request's key label, so nothing
@@ -137,7 +139,7 @@ func failedExchange(code rbrecord.Code, resp Response) outcome {
 // JudgeSubmit judges a submit answer. zero tells whether a 4xx answer's
 // strict body matches a zero-charge rule that applies to the attempt.
 func JudgeSubmit(resp Response, err error, x Exchange, zero func(status int, members map[string]json.RawMessage) bool) (outcome, *accepted) {
-	if errors.Is(err, ErrWallClock) {
+	if errors.Is(err, ErrWallClockBeforeDial) {
 		return outcome{Status: "refused", Code: rbrecord.WallClockSpent}, nil
 	}
 	if errors.Is(err, ErrTransportRefused) {

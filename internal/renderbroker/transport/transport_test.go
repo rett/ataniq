@@ -352,14 +352,14 @@ func TestTimeoutFromLaunch(t *testing.T) {
 	s := submitTo("https://" + apiHost + "/v1/flux")
 	s.Deadline = time.Now().Add(150 * time.Millisecond)
 	start := time.Now()
-	if _, err := r.t.Send(s); !errors.Is(err, rbstate.ErrConnectionLost) {
+	if _, err := r.t.Send(s); !errors.Is(err, rbstate.ErrConnectionLost) || errors.Is(err, rbstate.ErrNotSent) {
 		t.Fatalf("slow answer: %v", err)
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("took %v", d)
 	}
 	s.Deadline = time.Time{}
-	if _, err := r.t.Send(s); !errors.Is(err, rbstate.ErrWallClock) {
+	if _, err := r.t.Send(s); !errors.Is(err, rbstate.ErrWallClockBeforeDial) || !errors.Is(err, rbstate.ErrNotSent) {
 		t.Fatalf("spent wall clock: %v", err)
 	}
 	if n := len(p.seen()); n != 1 {

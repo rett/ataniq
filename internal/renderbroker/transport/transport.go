@@ -224,14 +224,14 @@ func intersect(a, b []string) []string {
 // its body up to MaxBytes+1 bytes and, from its Content-Type, its media type.
 func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 	if !time.Now().Before(r.Deadline) {
-		return rbstate.Response{}, rbstate.ErrWallClock
+		return rbstate.Response{}, rbstate.ErrWallClockBeforeDial
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), r.Deadline)
 	defer cancel()
 	resp, err := t.request(ctx, r)
 	late := !time.Now().Before(r.Deadline)
 	if err != nil {
-		if late && !errors.Is(err, rbstate.ErrWallClock) {
+		if late && !errors.Is(err, rbstate.ErrWallClockBeforeDial) {
 			return rbstate.Response{}, rbstate.ErrConnectionLost
 		}
 		return rbstate.Response{}, err
@@ -327,7 +327,7 @@ func (t *Transport) request(ctx context.Context, r rbstate.Request) (*http.Respo
 	// One exchange. http.Client would parse a redirect's Location even
 	// when configured to refuse redirects, losing a malformed 3xx.
 	if ctx.Err() != nil {
-		return nil, rbstate.ErrWallClock
+		return nil, rbstate.ErrWallClockBeforeDial
 	}
 	return t.httpTransport.RoundTrip(req)
 }
@@ -342,7 +342,7 @@ func (t *Transport) requestKey(ctx context.Context, label string) (string, error
 	select {
 	case t.lookupSlot <- struct{}{}:
 	case <-ctx.Done():
-		return "", rbstate.ErrWallClock
+		return "", rbstate.ErrWallClockBeforeDial
 	}
 	type result struct {
 		key string
@@ -363,7 +363,7 @@ func (t *Transport) requestKey(ctx context.Context, label string) (string, error
 		}
 		return r.key, nil
 	case <-ctx.Done():
-		return "", rbstate.ErrWallClock
+		return "", rbstate.ErrWallClockBeforeDial
 	}
 }
 
