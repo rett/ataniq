@@ -402,6 +402,10 @@ The probe and hook run inside the sandbox and are static Linux/amd64 binaries.
 The record identifies each executable by SHA-256. Its `builds` object can also
 hold `ataniq-render` and `ataniq-render-witness`. Both hashes must appear
 together. A record with just the six managed hashes remains valid.
+The broker, render witness and anchor relay each check their own running
+executable against the record. This catches a stale, mismatched or wrongly
+installed build. A deliberately replaced binary can omit this self-check.
+A peer check in which each side hashes the other's executable is planned.
 
 Managed mode stays off until the owner signs a managed activation record for
 this host. The record, its signature and its signer pin are at fixed root-owned
@@ -434,8 +438,10 @@ the lists are sorted; `signed_at` is the time of the draft in UTC, to the
 second, for information only. It writes the exact file bytes, and nothing else,
 on standard output, and on standard error the plain SHA-256 of those bytes
 (`sha256 HEX`) and a reminder that the draft is unsigned and comes from this
-host. It refuses to run as root (exit 10). In a dev launch build it is refused
-(exit 2): there the waiver is written by hand.
+host. When both render executables are absent, it also prints a note on
+standard error that the render services and anchor relay will refuse to start
+under the six-hash record. It refuses to run as root (exit 10). In a dev
+launch build it is refused (exit 2): there the waiver is written by hand.
 
 The owner's steps:
 
@@ -460,7 +466,7 @@ The owner's steps:
 4. Root installs the record and its signature and, the first time, the signer
    pin. Install all three as regular, single-link files owned by `root:root`,
    mode `0644`, in the kit's `/etc/ataniq` directory (`root:root`, mode
-   `0755`). This gives the daemon, broker and render witness read access.
+   `0755`). This gives the daemon, broker, render witness and anchor relay read access.
 5. Once the home has made its launch log, root writes the `log_id` that
    `ataniq-home pins` prints into the managed configuration.
 6. Run `ataniqd activation check` and compare its `sha256` with the one noted

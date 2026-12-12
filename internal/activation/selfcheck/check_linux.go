@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 
@@ -25,22 +26,34 @@ func (System) LoadActivation() activation.State { return activation.Load() }
 var refused = errors.New("refused: activation-render-hash")
 
 // Check compares the running image with its member of the verified builds.
-func Check(src Source, exe activation.Executable) error {
+// On refusal it writes one diagnostic before the caller reports the refusal.
+func Check(src Source, diag io.Writer, exe activation.Executable) error {
+	fail := func(cause string) error {
+		fmt.Fprintln(diag, "activation:", cause)
+		return refused
+	}
 	f, err := src.OpenSelf()
 	if err != nil {
-		return refused
+		return fail("running executable unreadable")
 	}
 	defer f.Close()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return refused
+		return fail("running executable unreadable")
 	}
 	st := src.LoadActivation()
-	if st.Status != activation.Valid || st.Verified == nil {
-		return refused
+	if st.Status == activation.Off {
+		return fail("record absent")
 	}
-	if err := st.Verified.Record.Builds.Check(exe, hex.EncodeToString(h.Sum(nil))); err != nil {
-		return refused
+	if st.Status != activation.Valid || st.Verified == nil {
+		return fail("record invalid")
+	}
+	builds := st.Verified.Record.Builds
+	if builds.Render == "" || builds.RenderWitness == "" {
+		return fail("render pair absent")
+	}
+	if err := builds.Check(exe, hex.EncodeToString(h.Sum(nil))); err != nil {
+		return fail("hash mismatch")
 	}
 	return nil
 }

@@ -345,6 +345,9 @@ func (a *app) activationDraft(args []string) int {
 		return leaddaemon.ExitFailure
 	}
 	fmt.Fprintf(a.stderr, "sha256 %x\n%s\n", sha256.Sum256(file), draftReminder)
+	if builds.Render == "" {
+		fmt.Fprintln(a.stderr, "note: both render executables are absent. Render services and the anchor relay will refuse to start under this record.")
+	}
 	return leaddaemon.ExitOK
 }
 

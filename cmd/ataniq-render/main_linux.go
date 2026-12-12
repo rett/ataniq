@@ -276,7 +276,7 @@ func entry(ctx context.Context, hostRoot string, args []string, stderr io.Writer
 // or a failure and 0 after a clean stop.
 func run(ctx context.Context, args []string, stderr io.Writer, h host, layout hostlayout.Layout, o options) int {
 	if len(args) == 1 && args[0] == "anchor-relay" {
-		if err := serveAnchorRelay(ctx, h, layout); err != nil {
+		if err := serveAnchorRelay(ctx, stderr, h, layout); err != nil {
 			fmt.Fprintln(stderr, "ataniq-render:", err)
 			return 1
 		}
@@ -342,7 +342,7 @@ func checkAccounts(h host, l hostlayout.Layout, selfWitness bool) (accounts, err
 }
 
 func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h host, l hostlayout.Layout, o options) error {
-	if err := selfcheck.Check(h, activation.ExeRender); err != nil {
+	if err := selfcheck.Check(h, stderr, activation.ExeRender); err != nil {
 		return err
 	}
 	// 1. The account.

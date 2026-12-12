@@ -111,7 +111,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, h host, layout ho
 }
 
 func serve(ctx context.Context, stderr io.Writer, h host, layout hostlayout.Layout) error {
-	if err := selfcheck.Check(h, activation.ExeRenderWitness); err != nil {
+	if err := selfcheck.Check(h, stderr, activation.ExeRenderWitness); err != nil {
 		return err
 	}
 	self := h.Geteuid()
