@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
 	"ataniq/internal/renderbroker/rbrecord"
 )
@@ -354,4 +355,48 @@ func TestExecute(t *testing.T) {
 // closure is the execution of attempt on renv-a, for unchanged.
 func (e *admitEnv) closure(attempt string) func() Answer {
 	return func() Answer { return e.execute(attempt) }
+}
+
+// RunSendStopMutant exercises the common post-admission send path directly:
+// the vector event grammar cannot place a stop inside an immediate launch.
+func RunSendStopMutant(t *testing.T, name string) {
+	e := newAdmitEnv(t, nil)
+	e.admitted(t, e.send(t, "att-1", "intent-1", withWallClock(1), true))
+	admitted := e.entry(t)
+	e.appended(t, e.b.Stop(e.notification(t, "OUTPUT_MISMATCH", nil, nil)), 1, rbrecord.QargiStop, nil, "stopped")
+	store, _ := e.m.docs(t)
+	entry := store.Envelopes["renv-a"]
+	env, _, err := ParseEnvelope(entry.Envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := e.attempt(t, "att-1")
+	now := e.b.now()
+	clock, ok := e.b.heldWallClock("renv-a", "att-1")
+	if !ok {
+		t.Fatal("lost the admission clock")
+	}
+	mono := e.b.deps.Monotonic()
+	clock.charge(now, mono.Add(-2*time.Second), clock.limit)
+	switch name {
+	case "WallClockFirst":
+		if clock.remainingAt(now, mono) > 0 {
+			t.Fatal("wall-clock-first mutant would not refuse")
+		}
+	case "NoImmediateStopRecheck":
+		if v := e.b.sendRecheck(store, admitted, env, attempt, now); v != nil {
+			t.Fatalf("admission-time check refused: %v", v)
+		}
+	default:
+		t.Fatal(name)
+	}
+	before, err := Summarize("renv-a", entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unlock := e.b.clocked()
+	defer unlock()
+	got := e.b.sendAttempt(store, "renv-a", entry, before, env, attempt, clock)
+	e.provided(t, got, 2, rbrecord.EnvelopeStopped, "refused", "stopped")
+	sends(t, e.m.transport)
 }

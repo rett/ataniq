@@ -1076,6 +1076,10 @@ func TestBacklog(t *testing.T) {
 		}
 	}
 
+	for _, name := range []string{"WallClockFirst", "NoImmediateStopRecheck"} {
+		shipped[name] = true
+		t.Run("R14/10/"+name, func(t *testing.T) { rbstate.RunSendStopMutant(t, name) })
+	}
 	// R12-Low-12, a wording item: a pending release's states commit the
 	// store's quarantine copy (as the reference's _rich_state does), and a
 	// startup resolves the release before it rewrites the copies. The copy
@@ -1172,7 +1176,7 @@ func TestBacklog(t *testing.T) {
 	// above as runnable code, and so are the review additions.
 	t.Run("R14/13/RunnableMutants", func(t *testing.T) {
 		rows := backlogRows(t)
-		want := []string{"SlotsLeakRestart", "SlotsLeakPending", "AnyQualAtSend"}
+		want := []string{"SlotsLeakRestart", "SlotsLeakPending", "AnyQualAtSend", "EitherPinRelRec"}
 		for item, names := range rows {
 			if strings.HasPrefix(item, "R12-Low-") || strings.HasPrefix(item, "R14-") || strings.HasPrefix(item, "R15-") {
 				want = append(want, names...)
