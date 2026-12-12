@@ -646,6 +646,14 @@ Ed25519 signing key and activation epoch.
    meta skuid WITNESS_UID ip daddr HOME_ADDRESS tcp dport ANCHOR_PORT accept
    ```
 
+   As for the home rule, verify the live rules, their order and counters.
+   Capture the reviewed ruleset with `sudo nft list ruleset > nft.txt`.
+   Use that listing with `ah-release baseline` (`--nft nft.txt`) and the
+   approved unit and port lists. Build from the filled tree and switch to
+   the signed release carrying its new `share/nft.digest`. A post or full
+   no-AI check using the old digest reports `HIT nft ruleset digest-differs`.
+   [Release baseline procedure](../deploy/authority-host/README.md#filling-the-allowlists)
+
 4. As root, stop the witness. Create the dedicated, empty anchor directory
    owned by the witness account, mode 0700. Sync it and its parent. Initialize
    it once as the service account, then start the existing unit.
@@ -696,8 +704,13 @@ Ed25519 signing key and activation epoch.
    Later reads show the held sequence and head, broker generation, number of
    accepted advances for this slot and retirement flag. If enrollment or
    retirement loses its reply, check status before acting again. A key can
-   be enrolled only once in this store. The switch decision guard inhibits
-   mutations during a switch.
+   be enrolled only once in this store. During a release switch the decision
+   guard inhibits broker reads and advances as well as enrollment and
+   retirement. The owner can still inspect slot status.
+
+   If an anchor write fails, `anchor-status` exits with
+   `anchor store broken: storage failure, reopen required`. The witness
+   stops answering broker reads and advances until the store is reopened.
 
 **If the AI host's broker state was restored behind the anchor**, the only
 way forward is to start over. Fence the broker and retire its old slot as
@@ -712,6 +725,14 @@ the old broker and local witness state aside. Never delete evidence. Start
 with empty state so the broker makes a new key. Enroll the new key, compare
 the fingerprint, re-pin it on Qargi's side and re-issue envelopes. There is
 no command that accepts restored state. [AI-host recovery](render-broker.md#anchor-sitting)
+
+**When re-provisioning the authority witness**, the old anchor store will
+not open under a new signing key or epoch. As at capacity, fence every
+broker and retire its slot before replacing the witness. Preserve the old
+store and initialize a new one. Update `render-anchor-pins` on each AI host,
+make fresh broker keys from fresh state, enroll them in the new store,
+re-pin them on Qargi's side and re-issue envelopes for every broker.
+[Broker start-over procedure](render-broker.md#anchor-sitting)
 
 **If the authority host's own anchor store was restored from backup**, its
 held mark can be older than the broker's real state. If the broker's journal

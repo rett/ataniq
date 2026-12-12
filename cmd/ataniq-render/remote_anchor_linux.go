@@ -258,7 +258,7 @@ type anchorWorker struct {
 func (w *anchorWorker) advance(deadline time.Time) (bool, error) {
 	r := *w.tip.record.Load()
 	for time.Now().Before(deadline) {
-		ok, moved, err := w.remote.Advance(r, time.Now(), min(anchorExchange, time.Until(deadline)))
+		ok, err := w.remote.Advance(r, time.Now(), min(anchorExchange, time.Until(deadline)))
 		if err != nil {
 			return false, err
 		}
@@ -266,9 +266,7 @@ func (w *anchorWorker) advance(deadline time.Time) (bool, error) {
 		if !now.Before(deadline) {
 			break
 		}
-		if moved {
-			w.last = now
-		}
+		w.last = now
 		if ok {
 			return true, nil
 		}
@@ -297,7 +295,7 @@ func (w *anchorWorker) run(ctx context.Context) {
 		timer.Stop()
 		if !time.Now().Before(expiry) {
 			w.halt()
-			w.logf("refused: anchor-stale: no accepted advance for %s", anchorStale)
+			w.logf("refused: anchor-stale: no verified authority contact for %s", anchorStale)
 			return
 		}
 		if owner && w.remote.Covers(w.tip.owner.Load()) {
@@ -308,13 +306,15 @@ func (w *anchorWorker) run(ctx context.Context) {
 		}
 		ok, err := w.advance(expiry)
 		var refusal *anchorlink.Refusal
-		if errors.As(err, &refusal) {
+		if errors.As(err, &refusal) || errors.Is(err, witnessd.ErrAnchorConflict) {
 			w.halt()
 			w.logf("remote anchor halted the broker: %v", err)
 			// The signed refusal names the submitted record, not the other
 			// writer's mark. Fetch the authority tip after fencing the broker.
-			if held, e := w.remote.ReadMark(anchorExchange); e == nil && held != nil {
-				w.logf("authority mark=%+v", *held)
+			if refusal != nil {
+				if held, e := w.remote.ReadMark(anchorExchange); e == nil && held != nil {
+					w.logf("authority mark=%+v", *held)
+				}
 			}
 			return
 		}

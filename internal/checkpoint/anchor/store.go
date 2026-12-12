@@ -13,10 +13,12 @@ import (
 )
 
 // DefaultCapacity admits ten years of 48 advances a day across all slots.
+// It is frozen for existing stores. Each journal frame pins the capacity,
+// so changing the default makes those stores fail to open as damaged.
 const DefaultCapacity = 10 * 365 * 48
 
 var (
-	ErrBroken     = errors.New("anchor: storage failure, reopen required")
+	ErrBroken     = errors.New("anchor store broken: storage failure, reopen required")
 	ErrClosed     = errors.New("anchor: store closed")
 	ErrEnrolled   = errors.New("anchor: key was already enrolled")
 	ErrUnknownKey = errors.New("anchor: unknown or retired key")
@@ -36,6 +38,7 @@ type Status struct {
 	Time       string
 	Count      uint64
 	Retired    bool
+	Broken     bool `json:",omitempty"` // Store-wide failure. Slot fields are unavailable.
 }
 
 type slot struct {

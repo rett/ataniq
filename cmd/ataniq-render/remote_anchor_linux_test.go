@@ -38,7 +38,7 @@ type testAuthority struct {
 	offline, loseReceipt bool
 	competingAdvance     bool
 	unreachableAdvance   bool
-	advances             int
+	advances, reads      int
 }
 
 func newTestAuthority(t *testing.T, dir string) *testAuthority {
@@ -84,6 +84,7 @@ type testPeer struct {
 }
 
 func (p testPeer) Read(n anchor.Challenge) (*anchor.Record, error) {
+	p.reads++
 	b, err := p.Store.Read(p.key.KeyID(), n)
 	if err != nil {
 		return nil, err
@@ -393,7 +394,7 @@ func TestRemoteAnchorGenerationTimeout(t *testing.T) {
 }
 
 func TestRemoteAnchorRunning(t *testing.T) {
-	for _, scenario := range []string{"stale", "recovered", "conflict", "lost receipt", "periodic", "owner"} {
+	for _, scenario := range []string{"stale", "recovered", "conflict", "lost receipt", "periodic", "owner", "idle online", "idle offline", "idle conflict"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				l := layoutIn(t)
@@ -404,7 +405,7 @@ func TestRemoteAnchorRunning(t *testing.T) {
 				}
 				remote := remoteAnchor(h, anchorPins{Epoch: 1}, k, nil)
 				m := anchor.Record{Mark: anchor.Mark{Seq: 1, Head: rbjson.ByteDigest([]byte("first"))}, Generation: 1}
-				if _, _, err = remote.Advance(m, time.Now(), time.Second); err != nil {
+				if _, err = remote.Advance(m, time.Now(), time.Second); err != nil {
 					t.Fatal(err)
 				}
 				// BROKER_DOWN is the real rbstate request fence, also used by IPC.
@@ -419,13 +420,47 @@ func TestRemoteAnchorRunning(t *testing.T) {
 					w.last = time.Now().Add(-anchorStale + time.Minute)
 					h.authority.offline = true
 				}
-				m.Seq++
-				m.Head = rbjson.ByteDigest([]byte("second"))
+				if !strings.HasPrefix(scenario, "idle") {
+					m.Seq++
+					m.Head = rbjson.ByteDigest([]byte("second"))
+				}
 				tip.save(m, false)
 				tip.owner.Store(m.Seq)
 				go w.run(ctx)
 				synctest.Wait()
 				switch scenario {
+				case "idle online":
+					time.Sleep(25 * time.Hour)
+					synctest.Wait()
+					if b.Down() || h.authority.advances != 1 || h.authority.reads != 50 {
+						t.Fatalf("idle with a reachable authority: advances=%d reads=%d %s", h.authority.advances, h.authority.reads, logs.String())
+					}
+				case "idle offline":
+					h.authority.offline = true
+					time.Sleep(anchorStale - time.Nanosecond)
+					synctest.Wait()
+					if b.Down() {
+						t.Fatal("idle broker halted before cutoff")
+					}
+					time.Sleep(time.Nanosecond)
+					synctest.Wait()
+					if !b.Down() || !strings.Contains(logs.String(), "anchor-stale") {
+						t.Fatalf("idle at cutoff: %s", logs.String())
+					}
+				case "idle conflict":
+					other := remoteAnchor(h, anchorPins{Epoch: 1}, k, &m.Mark)
+					r := m
+					r.Seq++
+					r.Head = rbjson.ByteDigest([]byte("other writer"))
+					if _, err := other.Advance(r, time.Now(), time.Second); err != nil {
+						t.Fatal(err)
+					}
+					time.Sleep(anchorPeriod)
+					synctest.Wait()
+					if !b.Down() || !strings.Contains(logs.String(), "anchor-conflict") ||
+						!strings.Contains(logs.String(), m.Head) || !strings.Contains(logs.String(), r.Head) {
+						t.Fatalf("idle conflict: %s", logs.String())
+					}
 				case "periodic":
 					time.Sleep(anchorPeriod - time.Nanosecond)
 					if h.authority.advances != 1 {

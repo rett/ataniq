@@ -244,8 +244,11 @@ advance before the owner receives success or the first gate connection is
 served. The broker serializes advances and retries an uncertain delivery with
 the identical signed record and predecessor.
 
-During an outage the spend window grows until an advance succeeds or 24 hours
-have elapsed since the last acceptance. At that limit the broker halts and new
+Every 30 minutes an idle broker makes a challenged read of its slot. If the
+verified mark differs from its accepted mark, it halts and logs both marks.
+An accepted advance or a verified read matching the accepted mark starts a
+new 24-hour period. During an outage the spend window grows until the next
+accepted advance or the end of that period. At the limit the broker halts and new
 paid calls answer `BROKER_DOWN`. An owner operation whose local commit could
 not be confirmed also answers `BROKER_DOWN`. Retries continue in the
 background. A signed refusal, including `anchor-behind` or
@@ -307,9 +310,12 @@ record or challenged read over a Unix socket. The relay checks the broker UID
 and holds up to four connections for 25 seconds each. The authority witness
 polls over mutually pinned TLS 1.3 and takes at most one request per poll.
 The relay holds its TLS key. Only the broker can sign a record and only the
-authority witness can sign its receipt. The relay can delay or drop either
-message. After a timeout the broker client can submit the exact signed record
-again to recover its receipt. A fresh read binds the held record to its challenge.
+authority witness can sign its receipt. The relay can delay or withhold signed
+bytes long enough to cause a refused start or a running broker halt. A plain
+restart clears either once delivery resumes and the marks agree. The relay
+can never make the broker accept a lower or forged mark. After a timeout the
+broker client can submit the exact signed record again to recover its receipt.
+A fresh read binds the held record to its challenge.
 
 The relay reads `render-anchor-pins` in the build's configuration directory.
 Root owns the file and its directory, and only root may write either.
@@ -382,8 +388,9 @@ the render executables and the broker's ordinary configuration is in place.
 **Outage.** If the broker cannot reach the authority witness at start, it
 stays down. The slot read and generation advance share a 90-second deadline.
 On expiry the journal shows `refused: anchor-unavailable`. A plain broker
-restart once the authority host is reachable is the whole recovery. If no
-anchor advance is accepted for 24 hours while running, the journal shows
+restart once the authority host is reachable is the whole recovery. After
+24 hours without verified contact with the authority (an accepted advance or
+an idle read verifying the accepted mark), the running broker logs
 `refused: anchor-stale`. New paid calls stop with `BROKER_DOWN` until a
 restart finds the authority witness.
 
@@ -438,13 +445,22 @@ versions before restarting.
 30 minutes otherwise. The authority store holds 175,200 accepted advances
 across all slots, equivalent to 48 per day for ten 365-day years. Starts and
 owner events consume that allowance too. At the limit a new advance gets
-`anchor witness refused: capacity`. Retiring a slot frees no space. Before
-the store fills, fence the brokers and record each active slot's status.
-Stop the authority witness and preserve the full journal and tip together.
-Point `anchor.store` at a fresh service-owned 0700 directory and repeat the
-witness sitting from initialization through enrollment for the current
-brokers. Use only broker histories verified against their old marks. Restart
-the brokers and check that the new slots advance.
+`anchor witness refused: capacity`. Retiring a slot frees no space.
+
+When replacing a full store or re-provisioning the authority witness with a
+new signing key or higher epoch, **start every broker over**. An empty slot
+has no mark against which to check an old broker's journal.
+
+1. Fence all brokers, record their slot status and retire the old slots on
+   the authority host before taking the old witness out of service. Preserve
+   its stopped anchor journal and tip together.
+2. Initialize a new anchor store. On each AI host update
+   `render-anchor-pins` with the verified authority key, epoch and TLS pin.
+   Restart the relay to load the pins.
+3. Follow the restored-AI-host steps above for each broker. Preserve both
+   local state directories, start with fresh state to make a new broker key,
+   enroll the new key in the new store and re-pin it on Qargi's side. Restart
+   the broker, check that its new slot advances and re-issue its envelopes.
 
 ## The transport
 
