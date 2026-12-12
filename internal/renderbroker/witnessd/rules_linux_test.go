@@ -331,11 +331,19 @@ func testReceiptEvidence(t *testing.T) {
 		cases[v.Case] = v
 		names = append(names, v.Case)
 	}
-	for _, kind := range []string{"current", "pending release"} {
+	for _, kind := range []string{"current", "replace prepared", "pending release"} {
 		t.Run(kind, func(t *testing.T) {
 			current := *current
-			if kind == "current" {
+			if kind != "pending release" {
 				current.Quarantine = nil
+			}
+			if kind == "replace prepared" {
+				current.Previous = base
+				current.Current = changed(base, func(s *rbstate.Summary) {
+					s.Committed = false
+					s.Head.Sequence++
+				})
+				summaryEvidence(t, id, base.Head, current.Current)
 			}
 			start := start.with(id, &current)
 			dir, w := seeded(t, start)
@@ -452,7 +460,7 @@ func testReceiptEvidence(t *testing.T) {
 						}
 						ev.Receipts[id][0] = raw
 					case "broken interior link", "valid extension":
-						if kind == "current" && name == "valid extension" {
+						if kind != "pending release" && name == "valid extension" {
 							break
 						}
 						next := changed(s, func(n *rbstate.Summary) { n.Head.Sequence++ })

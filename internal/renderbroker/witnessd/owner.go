@@ -3,7 +3,6 @@ package witnessd
 import (
 	"crypto/ed25519"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 
@@ -16,9 +15,10 @@ import (
 // CheckPrepare authenticates owner effects against the witness's last
 // document. It runs before the proposed summaries or a journal mark are saved.
 func CheckPrepare(cur, next *rbstate.WitnessDoc, key ed25519.PublicKey, ev rbstate.Evidence) error {
+	proof := newProof(key, ev)
 	code := checkRegistration(cur, next, ev.Registration)
 	if code != "" {
-		return fmt.Errorf("%w: %w", ErrHistory, rbstate.WitnessRefusal(code))
+		return proof.ownerRefusal(ErrHistory, code)
 	}
 	for _, id := range slices.Sorted(maps.Keys(next.Envelopes)) {
 		entry := next.Envelopes[id]
@@ -27,10 +27,10 @@ func CheckPrepare(cur, next *rbstate.WitnessDoc, key ed25519.PublicKey, ev rbsta
 			continue
 		}
 		if code := checkOwnerEntry(id, previous, entry, key, ev); code != "" {
-			return fmt.Errorf("%w: %w", ErrHistory, rbstate.WitnessRefusal(code))
+			return proof.ownerRefusal(ErrHistory, code)
 		}
 	}
-	return checkChange(cur, next, newProof(key, ev))
+	return checkChange(cur, next, proof)
 }
 
 func verifySignature(pin rbsig.OwnerPin, namespace string, raw []byte, sig rbsig.SSHSignature) rbrecord.Code {
@@ -126,6 +126,15 @@ func checkRegistration(cur, next *rbstate.WitnessDoc, reg *rbstate.RegistrationE
 
 func checkOwnerEntry(id string, old, next *rbstate.WitnessEntry, key ed25519.PublicKey, ev rbstate.Evidence) rbrecord.Code {
 	base := old.Current
+	// Startup may replace an unsaved prepare with a different recovery
+	// from the same committed state. None of the abandoned suffix is
+	// evidence for the replacement. A release planned over an unchanged
+	// prepared summary, however, still needs to extend that prepared head.
+	if base != nil && !base.Committed && next.Current != nil && !next.Current.Committed &&
+		!sameJSON(base, next.Current) && old.Previous != nil && old.Previous.Committed &&
+		sameJSON(old.Previous, next.Previous) {
+		base = old.Previous
+	}
 	raws := ev.Receipts[id]
 	// A pending plan may carry the suffix from an earlier committed head.
 	// The owner authorizes only the part after the current witnessed head.
@@ -239,7 +248,7 @@ func checkOwnerEntry(id string, old, next *rbstate.WitnessEntry, key ed25519.Pub
 		start = 1
 		stops = append(stops, rbstate.Pair{Sequence: int64(receipts[0].Sequence), Value: string(rbrecord.ReceiptCapReached)})
 	}
-	change := ownerChange{owner: owner, receipts: receipts, start: start, stops: stops}
+	change := ownerChange{base: base, owner: owner, receipts: receipts, start: start, stops: stops}
 	switch r := rec.(type) {
 	case *rbrecord.Reconcile:
 		return change.checkReconcile(r, old, next.Current, key, ev.Prior[id])
@@ -252,6 +261,7 @@ func checkOwnerEntry(id string, old, next *rbstate.WitnessEntry, key ed25519.Pub
 // ownerChange is the receipt extension after the witnessed head. An optional
 // terminal stop precedes the first receipt authorized by the owner.
 type ownerChange struct {
+	base     *rbstate.Summary
 	owner    *rbrecord.Receipt
 	receipts []*rbrecord.Receipt
 	start    int
@@ -259,7 +269,7 @@ type ownerChange struct {
 }
 
 func (c ownerChange) checkReconcile(r *rbrecord.Reconcile, old *rbstate.WitnessEntry, next *rbstate.Summary, key ed25519.PublicKey, prior []json.RawMessage) rbrecord.Code {
-	base := old.Current
+	base := c.base
 	if old.Quarantine != nil {
 		return rbrecord.Quarantined
 	}
@@ -299,7 +309,7 @@ func (c ownerChange) checkReconcile(r *rbrecord.Reconcile, old *rbstate.WitnessE
 }
 
 func (c ownerChange) checkRelease(r *rbrecord.Release, old *rbstate.WitnessEntry, plan *rbstate.PendingRelease, name string) rbrecord.Code {
-	base := old.Current
+	base := c.base
 	if old.Quarantine == nil {
 		return rbrecord.ReleaseNotQuarantined
 	}

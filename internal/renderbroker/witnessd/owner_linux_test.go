@@ -1,6 +1,7 @@
 package witnessd
 
 import (
+	"errors"
 	"testing"
 
 	"ataniq/internal/renderbroker/rbrecord"
@@ -17,7 +18,7 @@ func TestWitnessRegistrationProof(t *testing.T) {
 		{"valid", func(*rbstate.WitnessEntry, *rbstate.Evidence) {}, ""},
 		{"missing envelope", func(_ *rbstate.WitnessEntry, ev *rbstate.Evidence) {
 			ev.Registration = nil
-		}, rbrecord.OwnerSignature},
+		}, CodeHistory},
 		{"different witnessed configuration", func(_ *rbstate.WitnessEntry, ev *rbstate.Evidence) {
 			ev.Registration.Config.Version += "x"
 		}, rbrecord.StoreStale},
@@ -53,6 +54,12 @@ func TestWitnessRegistrationProof(t *testing.T) {
 			if err != nil {
 				// The broker must receive the same definitive refusal over IPC.
 				_, err = decodeReply(encodeRefusal(codeOf(err)))
+			}
+			if tc.want == CodeHistory {
+				if _, refused := rbstate.WitnessRefusalCode(err); !errors.Is(err, ErrHistory) || refused {
+					t.Fatalf("prepare without registration evidence returned %v, want plain history failure", err)
+				}
+				return
 			}
 			code, refused := rbstate.WitnessRefusalCode(err)
 			if code != tc.want || (err == nil) != (tc.want == "") || refused != (tc.want != "") {
