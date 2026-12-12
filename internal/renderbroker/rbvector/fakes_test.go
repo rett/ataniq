@@ -5,9 +5,64 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"ataniq/internal/renderbroker/rbjson"
 )
+
+func TestVectorProviderEvents(t *testing.T) {
+	for _, op := range []string{"submit", "poll", "fetch"} {
+		step, err := parseStep(Object{"op": op, "event": "no-answer", "reason": "connection-reset"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := Transport{steps: []Step{step}}
+		if _, event, err := tr.Send(Request{Op: op}); err != nil || event != "no-answer" || len(tr.outbound) != 1 {
+			t.Fatalf("%s no-answer: event %q, outbound %v, err %v", op, event, tr.outbound, err)
+		}
+	}
+	for _, reason := range []string{"host-not-pinned", "name-resolution-failed", "address-not-global-unicast", "dial-hook-refused"} {
+		step, err := parseStep(Object{"op": "submit", "event": "refused-before-connect", "reason": reason})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := Transport{steps: []Step{step}}
+		if _, event, err := tr.Send(Request{Op: "submit"}); err != nil || event != "refused-before-connect" || len(tr.outbound) != 0 {
+			t.Fatalf("%s: event %q, outbound %v, err %v", reason, event, tr.outbound, err)
+		}
+	}
+	for _, bad := range []Object{
+		{"op": "submit", "event": "refused-before-connect"},
+		{"op": "submit", "event": "refused-before-connect", "reason": "after-connect"},
+		{"op": "poll", "event": "refused-before-connect", "reason": "host-not-pinned"},
+		{"op": "fetch", "event": "wall-clock-exceeded"},
+		{"op": "poll", "event": "connection-lost-after-send"},
+		{"op": "fetch", "event": "no-answer", "response": Object{}},
+	} {
+		if _, err := parseStep(bad); err == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+}
+
+func TestVectorSubmitReadings(t *testing.T) {
+	f := &Fakes{}
+	p := process{f}
+	e := Event{Kind: "launch", Now: "2026-12-09T10:00:00Z", SendNow: "2026-12-09T09:59:00Z",
+		Provider: []Step{{Op: "submit", Event: "wall-clock-exceeded"}}}
+	f.begin(e)
+	start := p.monotonic()
+	if p.Now() != e.Now || p.Now() != e.SendNow || p.Now() != e.SendNow {
+		t.Fatal("operation and send readings out of order")
+	}
+	if elapsed := p.monotonic().Sub(start); elapsed < time.Hour || len(f.Transport.steps) != 0 || len(f.Transport.outbound) != 0 {
+		t.Fatalf("spent deadline: elapsed %v, transport %+v", elapsed, f.Transport)
+	}
+	f.begin(Event{Now: e.Now})
+	if p.Now() != e.Now || p.Now() != e.Now || p.monotonic().Before(start.Add(time.Hour)) {
+		t.Fatal("next event inherited the send reading or lost elapsed time")
+	}
+}
 
 type boundaryBroker struct {
 	nullBroker

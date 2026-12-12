@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"fmt"
+	"time"
 
 	"ataniq/internal/renderbroker/rbjson"
 	"ataniq/internal/renderbroker/rbrecord"
@@ -25,8 +26,21 @@ func parseStep(o Object) (Step, error) {
 	case "suspend":
 	case "submit", "poll", "fetch":
 		f["crash?"] = enum("after-send", "after-record")
-		if _, ok := o["event"]; ok {
-			f["event"] = enum("wall-clock-exceeded", "connection-lost-after-send")
+		if event, ok := o["event"]; ok {
+			events := []string{"no-answer"}
+			if s.Op != "fetch" {
+				events = append(events, "wall-clock-exceeded")
+			}
+			if s.Op == "submit" {
+				events = append(events, "connection-lost-after-send", "refused-before-connect")
+			}
+			f["event"] = enum(events...)
+			switch event {
+			case "no-answer":
+				f["reason?"] = str
+			case "refused-before-connect":
+				f["reason"] = enum("host-not-pinned", "name-resolution-failed", "address-not-global-unicast", "dial-hook-refused")
+			}
 		} else if s.Op == "fetch" {
 			f["response"] = fields{"status": num, "body_b64": str, "media_type": str}.check
 		} else {
@@ -45,9 +59,17 @@ func parseStep(o Object) (Step, error) {
 	return s, nil
 }
 
-type Clock struct{ now string }
+type Clock struct{ now, sendNow string }
 
-func (c *Clock) Now() string { return c.now }
+// Launch and execute take their operation reading first. Subsequent reads
+// see the send-time clock, including when the broker signs its receipts.
+func (c *Clock) Now() string {
+	now := c.now
+	if c.sendNow != "" {
+		c.now, c.sendNow = c.sendNow, ""
+	}
+	return now
+}
 
 type signer struct {
 	key ed25519.PrivateKey
@@ -86,6 +108,7 @@ type Transport struct {
 	outbound     []Outbound
 	releaseCrash string
 	afterRecord  bool
+	clockStarted bool
 	fault        error
 }
 
@@ -145,7 +168,7 @@ func (t *Transport) Send(r Request) (response Object, event string, err error) {
 		t.fault = fmt.Errorf("provider expected %s, got %s", s.Op, r.Op)
 		return nil, "", t.fault
 	}
-	if s.Event == "wall-clock-exceeded" {
+	if s.Event == "wall-clock-exceeded" || s.Event == "refused-before-connect" {
 		return nil, s.Event, nil
 	}
 	out := Outbound{Op: r.Op, Method: r.Method, URL: r.URL, AuthHeader: copyString(r.AuthHeader), ContentType: copyString(r.ContentType)}
@@ -175,6 +198,7 @@ func copyString(s *string) *string {
 // the store and witness the broker reads and writes, which the driver also
 // snapshots, damages and rebuilds from.
 type Fakes struct {
+	elapsed   time.Duration
 	Domains   *Domains
 	Clock     Clock
 	Transport Transport
@@ -182,6 +206,6 @@ type Fakes struct {
 }
 
 func (f *Fakes) begin(e Event) {
-	f.Clock.now = e.Now
+	f.Clock = Clock{now: e.Now, sendNow: e.SendNow}
 	f.Transport = Transport{steps: e.Provider, releaseCrash: e.ReleaseCrash, outbound: []Outbound{}}
 }

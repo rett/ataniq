@@ -53,9 +53,18 @@ func (d witnessDomain) SaveWitness(wire []byte, _ rbstate.Evidence) error {
 
 type process struct{ f *Fakes }
 
-// A vector advances its wall clock explicitly and assigns no elapsed time
-// to its scripted requests or to the host's disk and witness operations.
-func vectorMonotonic() time.Time { return time.Unix(0, 0) }
+// Only a scripted pre-dial expiry advances elapsed time. The first
+// monotonic reading starts the budget. At the next reading even the
+// maximum permitted wall_clock_seconds (3600) has elapsed.
+func (p process) monotonic() time.Time {
+	t := &p.f.Transport
+	if t.clockStarted && len(t.steps) > 0 && t.steps[0].Op == "submit" && t.steps[0].Event == "wall-clock-exceeded" {
+		p.f.elapsed += time.Hour
+		t.steps = t.steps[1:]
+	}
+	t.clockStarted = true
+	return time.Unix(0, 0).Add(p.f.elapsed)
+}
 
 func (p process) Now() string             { return p.f.Clock.Now() }
 func (p process) Checkpoint(point string) { p.f.Transport.Checkpoint(point) }
@@ -73,7 +82,9 @@ func (t transport) Send(r rbstate.Request) (rbstate.Response, error) {
 		return rbstate.Response{}, err
 	case event == "wall-clock-exceeded":
 		return rbstate.Response{}, rbstate.ErrWallClock
-	case event == "connection-lost-after-send":
+	case event == "refused-before-connect":
+		return rbstate.Response{}, rbstate.ErrNotSent
+	case event == "connection-lost-after-send" || event == "no-answer":
 		return rbstate.Response{}, rbstate.ErrConnectionLost
 	}
 	status, _ := step["status"].(int64)
@@ -109,7 +120,7 @@ func stateDeps(packDirs []string, f *Fakes) rbstate.Deps {
 	}
 	return rbstate.Deps{
 		Store: storeDomain{f}, Witness: witnessDomain{f}, Clock: process{f}, Signer: f.Signer,
-		Monotonic: vectorMonotonic, Boundary: process{f}, Packs: packs, Transport: transport{f},
+		Monotonic: process{f}.monotonic, Boundary: process{f}, Packs: packs, Transport: transport{f},
 	}
 }
 

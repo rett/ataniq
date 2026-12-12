@@ -27,10 +27,10 @@ type QargiCheck struct {
 }
 
 type Event struct {
-	Kind, Now    string
-	Params       Object // operation arguments only
-	Provider     []Step
-	ReleaseCrash string
+	Kind, Now, SendNow string
+	Params             Object // operation arguments only
+	Provider           []Step
+	ReleaseCrash       string
 }
 
 // Vector metadata has a closed schema, even around opaque protocol inputs.
@@ -288,11 +288,13 @@ func parseEvent(o Object) (Event, error) {
 		// Section 14 also permits a status read without a provider script.
 		if e.Kind == "launch" {
 			f["provider"] = array(record)
+			f["send_now?"] = eventTime
 		} else {
 			f["provider?"] = array(record)
 		}
 	case "execute":
 		f["envelope_id"], f["attempt_id"], f["provider"] = str, str, array(record)
+		f["send_now?"] = eventTime
 	case "complete":
 		f["op_id"], f["provider"] = str, array(record)
 	case "import":
@@ -333,8 +335,17 @@ func parseEvent(o Object) (Event, error) {
 		e.Provider = append(e.Provider, s)
 	}
 	e.ReleaseCrash, _ = o["crash"].(string)
-	for _, key := range []string{"kind", "now", "provider", "crash"} {
+	e.SendNow, _ = o["send_now"].(string)
+	for _, key := range []string{"kind", "now", "send_now", "provider", "crash"} {
 		delete(o, key)
 	}
 	return e, nil
+}
+
+func eventTime(v any) error {
+	ts, ok := v.(string)
+	if !ok || !rbjson.ValidTime(ts) {
+		return fmt.Errorf("invalid timestamp")
+	}
+	return nil
 }
