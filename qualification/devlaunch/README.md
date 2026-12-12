@@ -178,8 +178,10 @@ owner installs a new one. And every start still needs the seat decision.
 
 When the dev render broker or render witness is running, have the owner
 install or renew its waiver before `deploy.sh --run`. The helper checks the
-waiver before staging and again before installing. Renewal can extend the
-waiver up to the build’s dev sunset.
+waiver before staging, at the start of install, and immediately before the
+first rename. If the waiver expires while the helper prepares the files or
+runs the help probe, install exits 2 and leaves the installed files in place.
+Renewal can extend the waiver up to the build’s dev sunset.
 
 **Before upgrading a pre-anchor render witness**, preserve its state. The new
 dev render witness refuses to open a journal whose genesis mark lacks

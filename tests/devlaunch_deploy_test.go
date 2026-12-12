@@ -451,7 +451,11 @@ func devLaunchDeployInstallReply(f *devLaunchDeployFix, waiverLine string) strin
 // tags line comes after its exit.
 func devLaunchDeployDaemonScript(f *devLaunchDeployFix) string {
 	return strings.NewReplacer("CTL", f.ctl).Replace(shStub(`#!/bin/sh
-if [ "$1" = --help ]; then echo "ataniqd check-legacy-rollback --managed CONFIG"; exit 0; fi
+if [ "$1" = --help ]; then
+  : > 'CTL/help-ran'
+  echo "ataniqd check-legacy-rollback --managed CONFIG"
+  exit 0
+fi
 printf '%s\n' "$@" > 'CTL/argv'
 cat > 'CTL/stdin'
 cat 'CTL/out'
@@ -684,6 +688,7 @@ func TestDevLaunchDeploy(t *testing.T) {
 		{"WaiverRewriteChecked", devLaunchDeployWaiverRewriteChecked},
 		{"RenderWaiverPreflight", devLaunchDeployRenderWaiverPreflight},
 		{"RenderWaiverInputs", devLaunchDeployRenderWaiverInputs},
+		{"RenderWaiverExpiresDuringInstall", devLaunchDeployRenderWaiverExpiresDuringInstall},
 		{"SetBuildsNeverAsRoot", devLaunchDeploySetBuildsNeverAsRoot},
 		{"RestartsOnlyInstalledUnits", devLaunchDeployRestartsOnlyInstalledUnits},
 		{"OneDeployAtATime", devLaunchDeployOneDeployAtATime},
@@ -1862,6 +1867,9 @@ func devLaunchDeployRenderWaiverPreflight(t *testing.T) {
 				want := 0
 				if active && tc.name != "absent" {
 					want = 2 // once per helper invocation
+					if !refusal {
+						want++ // install rechecks before renaming
+					}
 				}
 				if calls != want {
 					t.Errorf("clock reads = %d, want %d", calls, want)
@@ -1916,6 +1924,21 @@ func devLaunchDeployExpectRefusal(f *devLaunchDeployFix, mode, want string) {
 	devLaunchDeployUnitRefused(f.t, mode, devLaunchDeployUnitResult{f, out, rc,
 		devLaunchDeployDiff(before, devLaunchDeploySnapshot(f.t, f.rootDir)),
 		devLaunchDeployDiff(stage, devLaunchDeploySnapshot(f.t, f.stageDir))}, want)
+}
+
+func devLaunchDeployRenderWaiverExpiresDuringInstall(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	r := devLaunchDeployUnitInstall(t, func(f *devLaunchDeployFix) string {
+		// The clock advances only once the candidate has reached its help probe.
+		devLaunchDeployClockStub(f, `if [ -f 'CTL/help-ran' ]; then
+  echo 2026-01-09T03:04:05Z
+else
+  echo 2026-01-09T03:04:04Z
+fi
+`)
+		return f.n.renderWitnessUnit + " loaded active\n"
+	})
+	devLaunchDeployUnitRefused(t, "install", r, "refused: waiver-stale not_after reached")
 }
 
 func devLaunchDeployWaiverRewriteChecked(t *testing.T) {

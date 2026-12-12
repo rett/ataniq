@@ -473,6 +473,7 @@ read_unit_states() {
 }
 
 # Compare the signing window, expiry and sunset to a single UTC clock read.
+# The final install check reads the verified copy that is about to be renamed.
 check_render_waiver() {
   [ "$W_STATE" = present ] || refuse waiver-stale "waiver absent"
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || refuse waiver "cannot read the clock"
@@ -511,7 +512,7 @@ check_render_waiver() {
       if (now < signed-skew) print "waiver not yet valid"
       else if (now >= end) print "not_after reached"
       else if (now >= seconds(sunset)) print "dev sunset reached"
-    }' < "$L_WAIVER") || refuse waiver "${reason:-cannot read the waiver}"
+    }' < "${1:-$L_WAIVER}") || refuse waiver "${reason:-cannot read the waiver}"
   [ -z "$reason" ] || refuse waiver-stale "$reason"
 }
 
@@ -799,6 +800,8 @@ do_install() {
     check_legacy_gate
   fi
   rm -f -- "$help" || refuse stage "cannot remove the candidate usage"
+
+  [ "$render_active" = 0 ] || check_render_waiver "$NEW_W"
 
   # Renames, in order: same file system, so a running process keeps its inode.
   first_copy=$T_1
