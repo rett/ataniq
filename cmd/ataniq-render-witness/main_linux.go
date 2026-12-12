@@ -27,6 +27,8 @@ import (
 	"strconv"
 	"syscall"
 
+	"ataniq/internal/activation"
+	"ataniq/internal/activation/selfcheck"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/peercred"
 	"ataniq/internal/renderbroker/witnessd"
@@ -36,6 +38,7 @@ const usage = "usage: ataniq-render-witness serve"
 
 // host is what the command reads of the system; a test replaces it.
 type host interface {
+	selfcheck.Source
 	Geteuid() int
 	// LookupUser answers an account's user and primary group.
 	LookupUser(name string) (uid, gid uint32, err error)
@@ -47,7 +50,7 @@ type host interface {
 	Unsetenv(key string) error
 }
 
-type realHost struct{}
+type realHost struct{ selfcheck.System }
 
 func (realHost) Geteuid() int { return os.Geteuid() }
 
@@ -108,6 +111,9 @@ func run(ctx context.Context, args []string, stderr io.Writer, h host, layout ho
 }
 
 func serve(ctx context.Context, stderr io.Writer, h host, layout hostlayout.Layout) error {
+	if err := selfcheck.Check(h, stderr, activation.ExeRenderWitness); err != nil {
+		return err
+	}
 	self := h.Geteuid()
 	if self == 0 {
 		return errors.New("refused: the witness never runs as root")

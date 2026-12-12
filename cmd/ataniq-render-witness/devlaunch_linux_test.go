@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/hostlayout"
 )
 
@@ -18,6 +19,31 @@ import (
 // so the exact output shows that nothing ran after the refusal.
 
 const devRenderWitnessExe = "/usr/lib/ataniq-devlaunch/ataniq-render-witness-devlaunch"
+
+type expiredWaiverHost struct {
+	*fakeHost
+	reason activation.Reason
+}
+
+func (h expiredWaiverHost) LoadActivation() activation.State {
+	return activation.State{Status: activation.Invalid, Reason: &activation.Error{Reason: h.reason}}
+}
+
+func TestDevWitnessStartRequiresLiveWaiver(t *testing.T) {
+	// The loader checks the clock against both limits. Even a correctly
+	// installed witness must refuse either outcome before taking its socket.
+	for _, reason := range []activation.Reason{activation.ReasonWaiverExpired, activation.ReasonSunset} {
+		t.Run(string(reason), func(t *testing.T) {
+			l := layoutIn(t)
+			h := expiredWaiverHost{goodHost(t, l), reason}
+			var diag bytes.Buffer
+			code := run(t.Context(), []string{"serve"}, &diag, h, l)
+			if code != 1 || diag.String() != "activation: record invalid\nataniq-render-witness: refused: activation-render-hash\n" || h.gotPath != "" {
+				t.Fatalf("exit %d, journal %q, inherited socket %q", code, diag.String(), h.gotPath)
+			}
+		})
+	}
+}
 
 // ownExe makes the seam answer exe for the rest of the test. These tests do
 // not run in parallel.

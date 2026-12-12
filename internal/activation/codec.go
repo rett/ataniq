@@ -50,15 +50,9 @@ func nonNil[T any](l []T) []T {
 // buildsKeys are the members of every record's builds.
 var buildsKeys = []string{"release", "ataniqd", "ataniq-holder", "ataniq-launcher", "ataniq-probe", "ataniq-hook", "ataniq-home"}
 
-// buildsMembers returns the member names builds must have exactly: buildsKeys,
-// and the render pair too when the profile allows it (renderBuilds) and the
-// object names either member, so that a pair with one member is refused as the
-// other's absence and a release record that names one as an unknown member.
+// buildsMembers requires both render members when either key is present.
 func buildsMembers(v any) []string {
 	keys := slices.Clone(buildsKeys)
-	if !renderBuilds {
-		return keys
-	}
 	if m, ok := v.(map[string]any); ok {
 		_, r := m[string(ExeRender)]
 		_, w := m[string(ExeRenderWitness)]

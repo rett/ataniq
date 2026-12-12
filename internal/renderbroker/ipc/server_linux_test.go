@@ -451,6 +451,7 @@ func TestGateCgroupRule(t *testing.T) {
 		{"exact", gatePeer(), gateGroup, nil, true},
 		{"exact refuses below", gatePeer(), gateGroup + "/sub", nil, false},
 		{"below admits below", below, gateGroup + "/sub", nil, true},
+		{"below refuses control byte", below, gateGroup + "/sub\x1b", nil, false},
 		{"below admits exact", below, gateGroup, nil, true},
 		{"prefix is not below", below, gateGroup + "x", nil, false},
 		{"other unit", gatePeer(), "/qargi.slice/other.service", nil, false},

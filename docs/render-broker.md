@@ -760,6 +760,32 @@ lack their receipts stops the read.
 ## Starting and stopping
 
 The kit installs the units. The witness and the broker use socket activation.
+At the owner's release activation sitting, compare both render executable
+hashes with the published checksums and sign them in the same record as the
+six managed executable hashes. Install the record, signature and signer pin
+with the permissions in [The activation record](lead-daemon.md#the-activation-record).
+
+**Upgrade step.** If the host has an older six-hash activation record or
+has no record, install both render executables before drafting. The owner
+must draft and sign a new record with both render hashes and have it installed
+before the broker, witness or anchor relay can start after this upgrade.
+
+On each start, the broker, render witness and anchor relay hash their own
+running executable through an open descriptor for `/proc/self/exe`. Each
+compares its hash with its member of the verified activation record. The relay
+uses the broker hash because it runs as `ataniq-render anchor-relay`. A
+missing or invalid record, a missing render pair, an unreadable executable
+or a hash mismatch gives `refused: activation-render-hash` before any of
+them opens state, keys or sockets. Release verification requires the
+signature and signer pin. A dev build checks its waiver after the dev host
+checks. The line before the refusal code gives the cause as `record absent`,
+`record invalid`, `render pair absent`, `hash mismatch` or `running executable
+unreadable`. The operator commands are outside this check.
+
+This self-check catches a stale, mismatched or wrongly installed build.
+A deliberately replaced binary can omit the check. A peer check, in which
+each side hashes the other's executable, is planned.
+
 After checking its account, the broker reads the root-owned
 `render-anchor-pins`. A release build refuses a missing or invalid file with
 `anchor-config` and the path. On scratch, a dev build with a missing file
@@ -978,8 +1004,12 @@ date) to the journal at every invocation, and then refuses, with a
 - its own executable when it is not its own dev name in
   `/usr/lib/ataniq-devlaunch` (`outside-dev-trust-root`);
 - for the broker only, a start at or after the dev sunset
-  (`devlaunch-sunset`). The witness keeps starting after it, so that a broker
-  started before the date keeps its records.
+  (`devlaunch-sunset`).
+
+Every dev service start requires a live waiver. The witness checks the waiver
+on `serve` and refuses at or after either `not_after` or the dev sunset.
+Even if the broker is still running, its witness cannot restart after waiver
+expiry until the owner renews the waiver. The build's sunset still applies.
 
 A refused start opens no state, key, socket or switch. The release builds have
 none of these checks.
@@ -1037,9 +1067,7 @@ this is what they mean here.
   The deploy kit installs the two executables and records their hashes (in the
   launcher's digests file and in the dev waiver's `builds`); it never enables
   or starts a unit, and restarts a dev unit only when it was already running.
-  Nothing verifies those hashes when the broker or its witness starts yet:
-  systemd starts each executable by its path, so the recorded hashes are not a
-  check of what runs.
+  Each service checks its running executable against the waiver at startup.
 - No agent runs a file of `build/devlaunch/`, and none runs a program of the
   managed path. Ordinary tests never start the broker or the witness as a
   service, never use a real systemd or the real resolver, and use private

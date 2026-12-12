@@ -41,7 +41,7 @@ func TestAnchorRelayPins(t *testing.T) {
 	}
 	// The normal entry point supplies root as owner and reaches the pin file
 	// using only the two accounts. All broker state and key paths are absent.
-	h := &fakeHost{euid: 101, users: map[string]uint32{l.RenderAnchorRelayUser: 101, l.RenderUser: 102}}
+	h := &fakeHost{selfImage: "broker", euid: 101, users: map[string]uint32{l.RenderAnchorRelayUser: 101, l.RenderUser: 102}}
 	if self() != 0 {
 		var diag bytes.Buffer
 		code := run(t.Context(), []string{"anchor-relay"}, &diag, h, l, options{})
@@ -59,5 +59,16 @@ func TestAnchorRelayPins(t *testing.T) {
 		if _, err := loadAnchorPins(l, self()); !errors.Is(err, errAnchorPins) {
 			t.Fatalf("mode %o: %v", mode, err)
 		}
+	}
+}
+
+func TestAnchorRelayRefusesActivationBeforeSetup(t *testing.T) {
+	// The image matches only the witness. Even looking up the relay account
+	// would fail on this host, before the pin, identity and listener setup.
+	h := &fakeHost{selfImage: "witness"}
+	var diag bytes.Buffer
+	code := run(t.Context(), []string{"anchor-relay"}, &diag, h, hostlayout.Layout{}, options{})
+	if code != 1 || diag.String() != "activation: hash mismatch\nataniq-render: refused: activation-render-hash\n" {
+		t.Fatalf("exit %d: %s", code, &diag)
 	}
 }

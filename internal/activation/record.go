@@ -105,9 +105,7 @@ type Scope struct {
 }
 
 // Builds is the release name and the SHA-256 (64 lower hex) of each executable.
-// Render and RenderWitness are the render broker's and the render witness's:
-// a dev waiver may hold the pair (both or neither, see renderBuilds), a release
-// record never does, and an empty pair is no member of the file.
+// Render and RenderWitness are optional as a pair in both profiles.
 type Builds struct {
 	Release       string `json:"release"`
 	Ataniqd       string `json:"ataniqd"`
@@ -327,9 +325,6 @@ func (r Record) validateBuilds() *Error {
 	if r.Builds.Render == "" && r.Builds.RenderWitness == "" {
 		return nil
 	}
-	if !renderBuilds {
-		return invalid("builds: the render members are a dev waiver's only")
-	}
 	for _, e := range renderExecutables {
 		if !lowerHex(r.Builds.hash(e), 64) {
 			return invalid("builds.%s: expected 64 lower hex", e)
@@ -342,7 +337,7 @@ func (r Record) validateBuilds() *Error {
 type Executable string
 
 // The six executables every record's builds holds, and the two of the render
-// pair a dev waiver's builds may hold, by the member names of builds.
+// pair it may also hold, by the member names of builds.
 const (
 	ExeAtaniqd       Executable = "ataniqd"
 	ExeHolder        Executable = "ataniq-holder"

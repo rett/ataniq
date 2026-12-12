@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -14,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/peeradmit"
 	"ataniq/internal/renderbroker/credstore"
@@ -53,6 +57,7 @@ const peersFile = `{
 
 // fakeHost is the system as the command reads it.
 type fakeHost struct {
+	selfImage  string
 	authority  *testAuthority
 	usePinFile bool
 
@@ -73,6 +78,18 @@ type fakeHost struct {
 	gateTaken bool
 	opPath    string
 	unset     []string
+}
+
+func (h *fakeHost) OpenSelf() (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader(h.selfImage)), nil
+}
+
+func (h *fakeHost) LoadActivation() activation.State {
+	b := activation.Builds{
+		Render:        fmt.Sprintf("%x", sha256.Sum256([]byte("broker"))),
+		RenderWitness: fmt.Sprintf("%x", sha256.Sum256([]byte("witness"))),
+	}
+	return activation.State{Status: activation.Valid, Verified: &activation.Verified{Record: activation.Record{Builds: b}}}
 }
 
 func (h *fakeHost) Geteuid() int { return h.euid }
@@ -212,7 +229,7 @@ func ownerPin(t *testing.T, principal string) hostkey.Pin {
 
 func goodHost(t *testing.T, l hostlayout.Layout) *fakeHost {
 	self := uint32(os.Geteuid())
-	return &fakeHost{t: t, euid: int(self), pin: ownerPin(t, "owner@test.invalid"),
+	return &fakeHost{selfImage: "broker", t: t, euid: int(self), pin: ownerPin(t, "owner@test.invalid"),
 		authority: newTestAuthority(t, l.RenderStateDir),
 		users:     map[string]uint32{l.RenderUser: self, l.RenderWitnessUser: self + 1000, gateUser: gateUID},
 		groups:    map[string]uint32{l.RenderGateGroup: gateGID}}
@@ -1210,5 +1227,19 @@ func TestNoKeyFileRefusesAdmission(t *testing.T) {
 	if receipt["status"] != "unsupported" || usage["source"] != "none" || receipt["key_label"] != nil {
 		t.Fatalf("the refusal is not one before admission: status %v, usage %v, key label %v",
 			receipt["status"], usage["source"], receipt["key_label"])
+	}
+}
+
+func TestServeRefusesActivationHashBeforeState(t *testing.T) {
+	l := layoutIn(t)
+	h := &fakeHost{selfImage: "witness"} // The other signed executable.
+	var stderr bytes.Buffer
+	code := run(context.Background(), []string{"serve"}, &stderr, h, l, options{})
+	if code != 1 || stderr.String() != "activation: hash mismatch\nataniq-render: refused: activation-render-hash\n" {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	entries, err := os.ReadDir(l.RenderStateDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("state after refusal: %v, %v", entries, err)
 	}
 }

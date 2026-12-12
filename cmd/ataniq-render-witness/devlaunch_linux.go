@@ -29,11 +29,7 @@ var devOwnExe = func() (string, error) { return os.Readlink("/proc/self/exe") }
 // marker names and fixed details, as one more line to diag and returns it. It
 // opens no state folder and no socket and starts nothing.
 //
-// Not here, on purpose: hostlayout.CheckSunset. The render witness sends no
-// provider request and starts no broker; the broker's own start refuses after
-// the sunset. A broker that started before it still needs its witness for
-// every record, the recovery of the calls in flight included, so a witness
-// that restarts after the date keeps serving it.
+// The witness's serve path checks the waiver, including its sunset.
 func devStart(hostRoot string, args []string, diag io.Writer) error {
 	fmt.Fprintln(diag, hostlayout.StartLine())
 	op := ""
