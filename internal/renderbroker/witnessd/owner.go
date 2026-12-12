@@ -29,14 +29,8 @@ func CheckPrepare(cur, next *rbstate.WitnessDoc, key ed25519.PublicKey, ev rbsta
 		if code := checkOwnerEntry(id, previous, entry, key, ev); code != "" {
 			return fmt.Errorf("%w: %w", ErrHistory, rbstate.WitnessRefusal(code))
 		}
-		if !sameJSON(previous.OwnerPin, entry.OwnerPin) {
-			return fmt.Errorf("%w: %w", ErrHistory, rbstate.WitnessRefusal(rbrecord.StoreStale))
-		}
 	}
-	if err := checkChange(cur, next, newProof(key, ev)); err != nil {
-		return fmt.Errorf("%w: %w", err, rbstate.WitnessRefusal(rbrecord.StoreStale))
-	}
-	return nil
+	return checkChange(cur, next, newProof(key, ev))
 }
 
 func verifySignature(pin rbsig.OwnerPin, namespace string, raw []byte, sig rbsig.SSHSignature) rbrecord.Code {
@@ -220,6 +214,11 @@ func checkOwnerEntry(id string, old, next *rbstate.WitnessEntry, key ed25519.Pub
 	}
 	if code := verifySignature(*old.OwnerPin, "render-"+owner.Kind, raw, sig); code != "" {
 		return code
+	}
+	// The signed owner record authorizes its effect under the recorded pin.
+	// It cannot authorize replacing that pin in the same prepare.
+	if !sameJSON(old.OwnerPin, next.OwnerPin) {
+		return rbrecord.StoreStale
 	}
 	if old.Retired != nil {
 		return rbrecord.Retired

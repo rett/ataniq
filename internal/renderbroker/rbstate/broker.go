@@ -436,7 +436,7 @@ func (b *Broker) Restart() Answer {
 		RewriteCopies(v.Store, v.Witness)
 	}
 	if err := b.commitStartup(v.Store, v.Witness, now, r); err != nil {
-		return failed(err)
+		return refusedBy(err)
 	}
 	a := answer("recovered")
 	a.Receipts = append(a.Receipts, r.receipts...)
@@ -470,8 +470,8 @@ func (b *Broker) saveDomains(s *StoreDoc, w *WitnessDoc) error {
 // the broker down (halt); the floor this process knows is raised to last
 // only once the witness took the save (witnessed).
 func (b *Broker) saveDomainsWire(last *string, witness, store []byte) error {
-	if err := b.deps.Witness.SaveWitness(witness, Evidence{}); err != nil {
-		return b.halt(err)
+	if err := b.prepareWitness(witness, Evidence{}); err != nil {
+		return err
 	}
 	b.witnessed(last)
 	if err := b.deps.Store.SaveStore(store); err != nil {

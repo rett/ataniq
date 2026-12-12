@@ -356,11 +356,8 @@ func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now strin
 	if err := b.fence(); err != nil {
 		return err
 	}
-	if err := b.deps.Witness.SaveWitness(witness, ev); err != nil {
-		if code, ok := WitnessRefusalCode(err); ok {
-			return refusal(code)
-		}
-		return b.halt(err)
+	if err := b.prepareWitness(witness, ev); err != nil {
+		return err
 	}
 	b.witnessed(w.LastTime)
 	b.checkpoint(AfterPrepare)

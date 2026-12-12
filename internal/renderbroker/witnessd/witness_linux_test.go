@@ -484,3 +484,23 @@ func TestLegacyWitnessDocumentRequiresRegistration(t *testing.T) {
 		t.Fatalf("open legacy witness: %v", err)
 	}
 }
+func TestQuarantineEntryRequiresExplicitNullPin(t *testing.T) {
+	wire := genesis().with("renv-a", &rbstate.WitnessEntry{Quarantine: ptr("STORE_STALE")}).wire(t)
+	for _, tc := range []struct {
+		name  string
+		pin   string
+		valid bool
+	}{
+		{"absent", "", false},
+		{"null", `"owner_pin":null,`, true},
+		{"malformed", `"owner_pin":{},`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := bytes.Replace(wire, []byte(`"owner_pin":null,`), []byte(tc.pin), 1)
+			_, err := parse(input)
+			if tc.valid && err != nil || !tc.valid && !errors.Is(err, ErrMalformed) {
+				t.Fatalf("decode: %v", err)
+			}
+		})
+	}
+}
