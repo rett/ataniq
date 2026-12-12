@@ -941,6 +941,12 @@ The witness may stay up. Do not remove either state folder
 The broker is provisional, and these are what it does not do yet. None is a
 reason to rely on it for more than the scratch machine.
 
+- Registration and successor binding trust the policy configuration digest
+  the broker writes to the witness. A compromised broker can write a digest
+  for a configuration whose owner pin it controls, then register an envelope
+  or sign a successor under that pin. The witness still checks the predecessor
+  and its spend. Reconciliation and release of an existing envelope still
+  require the owner key matching the pin recorded when that envelope was accepted.
 - **The shipped commands support only trial envelopes on a new store.**
   Root must configure the key entries and installed packs before registering
   a trial. Its default caps are 4 calls and 4 aggregate units. The server

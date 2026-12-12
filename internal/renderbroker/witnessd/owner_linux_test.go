@@ -61,3 +61,28 @@ func TestWitnessRegistrationProof(t *testing.T) {
 		})
 	}
 }
+func TestRegistrationUsesWitnessedPolicyDigest(t *testing.T) {
+	const id = "renv-new"
+	sum := summary(0, false)
+	ev := registrationEvidence(t, id, sum, "", nil)
+	current := genesis().doc()
+	next := genesis().with(id, &rbstate.WitnessEntry{Current: sum}).doc()
+	// Before a policy rotation the incoming pin has no authority.
+	config := fixtureConfig()
+	config.OwnerPin = *pinFor(newOwnerKey())
+	prior, err := rbstate.PolicyOf(&rbstate.StoreDoc{Config: config})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.Policy.Config = prior.Config
+	if code := checkRegistration(current, next, ev.Registration); code != rbrecord.StoreStale {
+		t.Fatalf("registration before rotation: %q", code)
+	}
+	rotated := genesis().doc()
+	if err := CheckPrepare(current, rotated, fixtureKey.public(), rbstate.Evidence{}); err != nil {
+		t.Fatalf("policy update: %v", err)
+	}
+	if err := CheckPrepare(rotated, next, fixtureKey.public(), ev); err != nil {
+		t.Fatalf("registration after rotation: %v", err)
+	}
+}
