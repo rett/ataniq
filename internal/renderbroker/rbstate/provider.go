@@ -317,7 +317,7 @@ func (o *operation) finish(out outcome) Answer {
 			return answered
 		}
 	}
-	if out.HTTP != nil {
+	if out.HTTP != nil || out.Code != rbrecord.ProviderTimeout {
 		a.HTTPStatus = out.HTTP
 	}
 	r := attemptReceipt(o.env, a, o.pack.Exchange.CostPath)

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"ataniq/internal/assignment/wire"
 	"ataniq/internal/peercred"
 	"ataniq/internal/renderbroker/ipc"
 	"ataniq/internal/renderbroker/rbjson"
@@ -53,32 +54,83 @@ func (s receiptSigner) public() ed25519.PublicKey                { return s.key.
 func (s receiptSigner) KeyID() string                            { id, _ := rbsig.KeyID(s.public()); return id }
 func (s receiptSigner) Sign(b []byte) (rbsig.EdSignature, error) { return rbsig.SignEd25519(s.key, b) }
 
-// receiptFor builds a non-stopping receipt. A release keeps existing stops.
-func receiptFor(t *testing.T, id string, previous *rbstate.Head, s *rbstate.Summary) (rbrecord.Receipt, json.RawMessage) {
-	t.Helper()
-	envelope := rbrecord.EnvelopeRef{ID: rbrecord.Identifier(id), SHA256: rbrecord.Digest(s.Digest)}
-	const now = "2026-12-09T10:00:00Z"
-	record := rbrecord.Release{Format: "render-release/1", Envelope: envelope, IssuedAt: now,
-		Evidence: rbrecord.Evidence{Kind: "owner-review", Reference: "test", SHA256: rbrecord.Digest(hash("review"))}}
-	if previous != nil {
-		record.Head = &rbrecord.Head{Sequence: rbrecord.Positive(previous.Sequence), SHA256: rbrecord.Digest(previous.SHA256)}
+// ownerKey is independent of the broker key used to sign receipts.
+var ownerKey = newOwnerKey()
+
+func newOwnerKey() receiptSigner {
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		panic(err)
 	}
-	owner, err := rbrecord.Encode(record)
+	return receiptSigner{key}
+}
+
+func pinFor(key receiptSigner) *rbsig.OwnerPin {
+	return &rbsig.OwnerPin{Principal: "sample-owner", KeyID: key.KeyID()}
+}
+
+func signOwner(t *testing.T, record rbrecord.Record, key receiptSigner) json.RawMessage {
+	t.Helper()
+	raw, err := rbrecord.Encode(record)
 	if err != nil {
 		t.Fatal(err)
 	}
+	msg, err := rbjson.RecordBytes(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields, err := rbjson.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns := strings.TrimSuffix(fields["format"].(string), "/1")
+	sig, err := wire.SignNamespace(key.key, ns, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields["signature"] = rbsig.SSHSignature{Alg: "sshsig", Namespace: ns, Principal: pinFor(key).Principal, KeyID: key.KeyID(), Value: sig}
+	raw, err = json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = rbjson.Canonicalize(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func wireHead(h *rbstate.Head) *rbrecord.Head {
+	if h == nil {
+		return nil
+	}
+	return &rbrecord.Head{Sequence: rbrecord.Positive(h.Sequence), SHA256: rbrecord.Digest(h.SHA256)}
+}
+
+// receiptFor builds a release with the owner's signature and the signed base meter.
+func receiptFor(t *testing.T, id string, previous *rbstate.Head, s *rbstate.Summary) (rbrecord.Receipt, json.RawMessage) {
+	t.Helper()
+	r := receiptBase(id, previous, s)
+	record := rbrecord.Release{Format: "render-release/1", Envelope: r.Envelope, IssuedAt: r.Time,
+		Head: wireHead(previous), Counters: s.Counters,
+		Evidence: rbrecord.Evidence{Kind: "owner-review", Reference: "test", SHA256: rbrecord.Digest(hash("review"))}}
+	owner := signOwner(t, record, ownerKey)
 	name, _ := rbjson.RecordDigest(owner)
-	r := rbrecord.Receipt{Kind: "release", Code: ptr(rbrecord.OwnerReleased), OwnerRecordSHA256: ptr(rbrecord.Digest(name)),
-		Envelope: envelope, Sequence: rbrecord.Positive(s.Head.Sequence),
-		Cumulative: s.Counters, EnvelopeState: "open", Time: now, OutputSlots: []rbrecord.Identifier{},
-		Outputs: []rbrecord.PublishedOutput{}, Usage: rbrecord.Usage{Source: "none", Readings: []rbrecord.Reading{}}}
+	r.Kind, r.Code, r.OwnerRecordSHA256 = "release", ptr(rbrecord.OwnerReleased), ptr(rbrecord.Digest(name))
+	return r, owner
+}
+
+func receiptBase(id string, previous *rbstate.Head, s *rbstate.Summary) rbrecord.Receipt {
+	r := rbrecord.Receipt{Envelope: rbrecord.EnvelopeRef{ID: rbrecord.Identifier(id), SHA256: rbrecord.Digest(s.Digest)},
+		Sequence: rbrecord.Positive(s.Head.Sequence), Cumulative: s.Counters, EnvelopeState: "open", Time: "2026-12-09T10:00:00Z",
+		OutputSlots: []rbrecord.Identifier{}, Outputs: []rbrecord.PublishedOutput{}, Usage: rbrecord.Usage{Source: "none", Readings: []rbrecord.Reading{}}}
 	if previous != nil {
 		r.PreviousSHA256 = ptr(rbrecord.Digest(previous.SHA256))
 	}
 	if len(s.Stops) > 0 {
 		r.EnvelopeState = "stopped"
 	}
-	return r, owner
+	return r
 }
 
 // signEvidence fills in the summary's head digest from the signed receipt.
@@ -92,13 +144,23 @@ func signEvidence(t *testing.T, id string, s *rbstate.Summary, r rbrecord.Receip
 	if err != nil {
 		t.Fatal(err)
 	}
-	return rbstate.Evidence{Receipts: map[string][]json.RawMessage{id: {raw}}, OwnerRecords: map[string]json.RawMessage{string(*r.OwnerRecordSHA256): owner}}
+	ev := rbstate.Evidence{Receipts: map[string][]json.RawMessage{id: {raw}}}
+	if owner != nil {
+		ev.OwnerRecords = map[string]json.RawMessage{string(*r.OwnerRecordSHA256): owner}
+	}
+	return ev
 }
 
 func summaryEvidence(t *testing.T, id string, previous *rbstate.Head, s *rbstate.Summary) rbstate.Evidence {
 	t.Helper()
-	r, owner := receiptFor(t, id, previous, s)
-	return signEvidence(t, id, s, r, fixtureKey, owner)
+	r := receiptBase(id, previous, s)
+	d := rbrecord.Digest(hash("request"))
+	r.Kind, r.Status, r.Code = "attempt", ptr("refused"), ptr(rbrecord.StaleRequest)
+	r.AttemptID, r.IntentID, r.Model = ptr(rbrecord.Identifier("attempt")), ptr(rbrecord.Identifier("intent")), ptr("model")
+	r.Request = &rbrecord.ReceiptRequest{SHA256: d, DeclaredSHA256: d, LaunchSHA256: d}
+	r.Packs = &rbrecord.ReceiptPacks{Generator: rbrecord.PackRef{Name: "generator", SHA256: d}, Medium: rbrecord.Medium{Name: "medium", SHA256: d, SpecSHA256: d}}
+	r.Units = &rbrecord.Units{}
+	return signEvidence(t, id, s, r, fixtureKey, nil)
 }
 
 func marked(s *rbstate.Summary) *rbstate.Summary {
@@ -142,6 +204,14 @@ func planned(s *rbstate.Summary) *rbstate.Summary {
 	return changed(s, func(s *rbstate.Summary) { s.Plans[hash("owner record")] = hash("plan") })
 }
 
+// releaseEvidence binds the planned receipt and summary to the same owner record.
+func releaseEvidence(t *testing.T, id string, previous *rbstate.Head, final *rbstate.Summary) rbstate.Evidence {
+	t.Helper()
+	r, owner := receiptFor(t, id, previous, final)
+	final.Plans = map[string]string{string(*r.OwnerRecordSHA256): hash("plan")}
+	return signEvidence(t, id, final, r, fixtureKey, owner)
+}
+
 // pendingOf is a pending release whose planned final summary is final.
 func pendingOf(t *testing.T, final *rbstate.Summary) *rbstate.PendingRelease {
 	t.Helper()
@@ -149,7 +219,13 @@ func pendingOf(t *testing.T, final *rbstate.Summary) *rbstate.PendingRelease {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &rbstate.PendingRelease{OwnerRecord: hash("owner record"), PlanDigest: hash("plan"), Final: state,
+	owner := hash("owner record")
+	if len(final.Plans) == 1 {
+		for name := range final.Plans {
+			owner = name
+		}
+	}
+	return &rbstate.PendingRelease{OwnerRecord: owner, PlanDigest: hash("plan"), Final: state,
 		Frozen: state}
 }
 
@@ -180,9 +256,47 @@ type docOf struct {
 	envelopes map[string]*rbstate.WitnessEntry
 }
 
+func fixtureConfig() rbstate.Config {
+	return rbstate.Config{OwnerPin: *pinFor(ownerKey), KeyEntries: map[string]rbstate.KeyEntry{}, InstalledPacks: map[string]string{}}
+}
+
+func registrationEvidence(t *testing.T, id string, sum *rbstate.Summary, pred string, previous *rbstate.Summary) rbstate.Evidence {
+	t.Helper()
+	data, err := os.ReadFile("../testdata/render-broker/vectors/flux-3-1/01-valid-request.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input struct {
+		Inputs struct {
+			Events []struct{ Record json.RawMessage }
+		}
+	}
+	if err := json.Unmarshal(data, &input); err != nil {
+		t.Fatal(err)
+	}
+	env, _, err := rbstate.ParseEnvelope(input.Inputs.Events[1].Record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.ID = rbrecord.Identifier(id)
+	if previous != nil {
+		env.Predecessor = &rbrecord.Predecessor{ID: rbrecord.Identifier(pred), SHA256: rbrecord.Digest(previous.Digest), Spent: previous.Counters}
+	}
+	raw := signOwner(t, *env, ownerKey)
+	sum.Digest, err = rbjson.RecordDigest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rbstate.Evidence{Registration: &rbstate.RegistrationEvidence{Config: fixtureConfig(), Envelope: raw}}
+}
+
 func (d docOf) doc() *rbstate.WitnessDoc {
-	w := &rbstate.WitnessDoc{Generation: d.gen, Audit: d.audit,
-		Policy:    rbstate.Policy{Config: hash("config"), Qualifications: map[string]json.RawMessage{}},
+	policy, err := rbstate.PolicyOf(&rbstate.StoreDoc{Config: fixtureConfig(), Qualifications: map[string]json.RawMessage{}})
+	if err != nil {
+		panic(err)
+	}
+	w := &rbstate.WitnessDoc{Version: rbstate.WitnessVersion, Generation: d.gen, Audit: d.audit,
+		Policy:    policy,
 		Envelopes: map[string]*rbstate.WitnessEntry{}}
 	if d.last != "" {
 		last := d.last
@@ -190,6 +304,9 @@ func (d docOf) doc() *rbstate.WitnessDoc {
 	}
 	for id, we := range d.envelopes {
 		c := *we
+		if c.Current != nil && c.OwnerPin == nil {
+			c.OwnerPin = pinFor(ownerKey)
+		}
 		w.Envelopes[id] = &c
 	}
 	return w

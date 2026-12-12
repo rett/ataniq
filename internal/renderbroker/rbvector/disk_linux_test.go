@@ -39,10 +39,16 @@ func TestVectorsDisk(t *testing.T) {
 		for _, name := range slices.Sorted(maps.Keys(files)) {
 			c := loadCase(t, name, files[name])
 			if c.Side != "broker" {
+				t.Run(name, func(t *testing.T) {
+					if err := RunQargi(c, qargiCheck); err != nil {
+						t.Fatal(err)
+					}
+				})
 				continue
 			}
 			ran++
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				h := newDiskHarness(t)
 				err := RunBroker(c, h.factory)
 				if err == nil {
@@ -135,7 +141,7 @@ func (h *diskHarness) factory(_ Object, packDirs []string, f *Fakes) Broker {
 	}
 	return diskBroker{stateBroker{rbstate.New(rbstate.Deps{
 		Store: diskStore{h, f}, Witness: diskWitness{h, f}, Clock: process{f}, Signer: f.Signer,
-		Monotonic: process{f}.monotonic, Boundary: process{f}, Packs: packs, Transport: transport{f},
+		Monotonic: process{f}.monotonic, Boundary: vectorBoundary(f), Packs: packs, Transport: transport{f},
 	})}, h}
 }
 
@@ -266,6 +272,13 @@ func (d diskWitness) LoadWitness() ([]byte, error) {
 }
 
 func (d diskWitness) SaveWitness(wire []byte, ev rbstate.Evidence) error {
+	if ev.Registration != nil || len(ev.OwnerRecords) != 0 {
+		d.f.witnessJudged = true
+	}
+
+	if err := judgePrepare(d.f.Domains.Witness.Bytes(), wire, ev); err != nil {
+		return err
+	}
 	w, err := ParseWitness(wire)
 	if err != nil {
 		return err

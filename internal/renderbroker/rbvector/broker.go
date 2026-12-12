@@ -96,6 +96,9 @@ func RunBroker(c *Case, newBroker Factory) error {
 		default:
 			reply = dispatch(b, e)
 		}
+		if f.omitOwnerCheck && !f.witnessJudged {
+			return fmt.Errorf("%w: event %d %s did not reach the witness prepare", ErrHarness, i, e.Kind)
+		}
 		if err := f.Transport.fault; err != nil {
 			return fmt.Errorf("event %d %s: %w", i, e.Kind, err)
 		}

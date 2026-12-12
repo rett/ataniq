@@ -807,5 +807,5 @@
   },
   "side": "broker",
   "title": "Injected damage: the attempt's receipt list names sequence 99, then holds a string. Each output read answers OUTPUT_DAMAGED, never an exception; the history read still serves the verified chain.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

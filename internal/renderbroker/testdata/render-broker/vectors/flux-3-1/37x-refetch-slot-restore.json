@@ -1023,5 +1023,5 @@
   },
   "side": "broker",
   "title": "Cap 8: the refetch reservation is taken and the broker restarts; a snapshot is taken; the expiry releases the reservation; the snapshot is restored. The reservation is witnessed, so the restored store disagrees and freezes; the next notice is refused, never RECEIPT_CAP_REACHED.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

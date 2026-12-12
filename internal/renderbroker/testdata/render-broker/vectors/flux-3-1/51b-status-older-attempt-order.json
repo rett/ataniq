@@ -1114,5 +1114,5 @@
   },
   "side": "broker",
   "title": "Status for attempt 1 with known head 1 and two later receipts: returned in sequence order.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

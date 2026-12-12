@@ -134,7 +134,7 @@ func TestCaseOwners(t *testing.T) {
 		}
 	}
 	if len(inventory(t, "divergence.txt", 1, files)) != 0 {
-		t.Fatal("revision 16 has no approved divergences")
+		t.Fatal("revision 19 has no approved divergences")
 	}
 }
 

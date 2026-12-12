@@ -1,1 +1,0 @@
-# Remove a case when its complete vector first passes.

@@ -562,5 +562,5 @@
   },
   "side": "broker",
   "title": "A qargi stop, then an operator change answered ok without a receipt: the stop is still unresolved, so the next launch is refused ENVELOPE_STOPPED with no submit.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

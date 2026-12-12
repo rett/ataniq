@@ -845,5 +845,5 @@
   },
   "side": "broker",
   "title": "68b's store-only quarantine copy, then a restart: startup rewrites the derived copies from the witness before it compares, so the envelope is healthy and the next launch settles.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -35,10 +35,20 @@ type Witness interface {
 	SaveWitness(wire []byte, ev Evidence) error
 }
 
+// RegistrationEvidence binds the signed envelope to the witnessed configuration.
+type RegistrationEvidence struct {
+	Envelope json.RawMessage `json:"envelope"`
+	Config   Config          `json:"config"`
+}
+
 // Evidence accompanies a witness prepare. Receipts holds each envelope's
 // newly witnessed receipts in sequence order. OwnerRecords holds the canonical
 // owner records those receipts name, keyed by digest.
+// Prior links a settlement record's prior receipt to the witnessed head.
 type Evidence struct {
+	Registration *RegistrationEvidence        `json:"registration"`
+	Prior        map[string][]json.RawMessage `json:"prior"`
+
 	// BrokerKey is the instance's public key, supplied only for genesis.
 	BrokerKey    ed25519.PublicKey            `json:"broker_key"`
 	Receipts     map[string][]json.RawMessage `json:"receipts"`

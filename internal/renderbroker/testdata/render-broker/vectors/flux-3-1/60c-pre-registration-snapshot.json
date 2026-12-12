@@ -750,5 +750,5 @@
   },
   "side": "broker",
   "title": "A store copy from before the envelope was registered: the witnessed id is fenced; re-registration and launches are refused.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

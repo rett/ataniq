@@ -126,11 +126,11 @@ func (b *Broker) checkSuccessor(s *StoreDoc, w *WitnessDoc, env *rbrecord.Envelo
 		return refuse(rbrecord.SuccessorUnverifiable)
 	}
 	// 2.
-	if we.Retired != nil && !stranded(s, w, *we.Retired) {
+	if b.checkOwnerRequest() && we.Retired != nil && !stranded(s, w, *we.Retired) {
 		return refuse(rbrecord.SuccessorConflict)
 	}
 	// 3.
-	if we.PendingRelease != nil {
+	if b.checkOwnerRequest() && we.PendingRelease != nil {
 		return refuse(rbrecord.ReleasePending)
 	}
 	// 4.
@@ -138,12 +138,12 @@ func (b *Broker) checkSuccessor(s *StoreDoc, w *WitnessDoc, env *rbrecord.Envelo
 	if slot != SlotFound {
 		return refuse(rbrecord.SuccessorUnverifiable)
 	}
-	if we.Quarantine == nil {
+	if b.checkOwnerRequest() && we.Quarantine == nil {
 		return refuse(rbrecord.SuccessorNotFrozen)
 	}
 	// 5.
 	witnessed := we.Current.Digest
-	if string(p.SHA256) != witnessed {
+	if b.checkOwnerRequest() && string(p.SHA256) != witnessed {
 		return refuse(rbrecord.SuccessorMismatch)
 	}
 	// 6.
@@ -160,7 +160,7 @@ func (b *Broker) checkSuccessor(s *StoreDoc, w *WitnessDoc, env *rbrecord.Envelo
 		}
 		spent = last.Counters
 	}
-	if p.Spent != spent {
+	if b.checkOwnerRequest() && p.Spent != spent {
 		if last == nil {
 			// The store verified against a prepared entry it also
 			// committed, and no committed summary precedes it: that entry
@@ -198,7 +198,7 @@ func (b *Broker) checkSuccessor(s *StoreDoc, w *WitnessDoc, env *rbrecord.Envelo
 // no witness entry, or with no committed summary, is not stranded.
 func stranded(s *StoreDoc, w *WitnessDoc, sid string) bool {
 	sw := w.Envelopes[sid]
-	if sw == nil || s.Envelopes[sid] != nil || sw.Retired != nil || sw.PendingRelease != nil {
+	if sw == nil || sw.Quarantine == nil || s.Envelopes[sid] != nil || sw.Retired != nil || sw.PendingRelease != nil {
 		return false
 	}
 	last := lastCommitted(sw)
@@ -327,7 +327,7 @@ func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now strin
 		return fmt.Errorf("envelope %s: %w", id, err)
 	}
 	summary.Committed = true
-	var ev Evidence
+	ev := Evidence{Registration: &RegistrationEvidence{Envelope: entry.Envelope, Config: s.Config}}
 	if err := ev.add(id, nil, &summary, entry); err != nil {
 		return err
 	}
@@ -340,7 +340,7 @@ func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now strin
 		}
 	}
 	pwe.Retired = ptrTo(id)
-	w.Envelopes[id] = &WitnessEntry{Current: &summary}
+	w.Envelopes[id] = &WitnessEntry{Current: &summary, OwnerPin: ptrTo(s.Config.OwnerPin)}
 	s.Envelopes[id] = entry
 	if pe := s.Envelopes[h.predecessor]; pe != nil {
 		pe.Retired = &RetiredCopy{By: id}
@@ -357,6 +357,9 @@ func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now strin
 		return err
 	}
 	if err := b.deps.Witness.SaveWitness(witness, ev); err != nil {
+		if code, ok := WitnessRefusalCode(err); ok {
+			return refusal(code)
+		}
 		return b.halt(err)
 	}
 	b.witnessed(w.LastTime)

@@ -674,7 +674,12 @@ func (x *launch) admit(ad *admission, reserved int64, deferred bool) Answer {
 		if err != nil {
 			return refusedBy(err)
 		}
-		return x.b.sendAttempt(x.store, x.id, e, before, env, a, clock)
+		sent := x.b.sendAttempt(x.store, x.id, e, before, env, a, clock)
+		if sent.Code != nil && *sent.Code == rbrecord.ClockRollback {
+			sent.Kind = "admitted"
+			sent.EnvelopeState = ptrTo(envelopeState(e))
+		}
+		return sent
 	}
 	answered := answer("admitted")
 	answered.EnvelopeState = ptrTo(envelopeState(e))

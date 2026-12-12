@@ -241,8 +241,12 @@ func (p *Pair) UnmarshalJSON(raw []byte) error {
 	return json.Unmarshal(a[1], &p.Value)
 }
 
+// WitnessVersion identifies documents with registration-time owner pins.
+const WitnessVersion = 2
+
 // WitnessDoc is the witness domain: the authority.
 type WitnessDoc struct {
+	Version int `json:"version"`
 	// Generation is the instance generation, one per process start.
 	Generation int64 `json:"generation"`
 	// LastTime is the clock floor.
@@ -261,6 +265,8 @@ type Policy struct {
 }
 
 type WitnessEntry struct {
+	// OwnerPin is fixed at registration. An unwitnessed store slot has no pin.
+	OwnerPin       *rbsig.OwnerPin `json:"owner_pin"`
 	Current        *Summary        `json:"current"`
 	Previous       *Summary        `json:"previous"`
 	Quarantine     *string         `json:"quarantine"`
@@ -309,9 +315,15 @@ func (s *StoreDoc) check() error {
 }
 
 func (w *WitnessDoc) check() error {
+	if w.Version != WitnessVersion {
+		return fmt.Errorf("unsupported witness document version %d", w.Version)
+	}
 	for id, we := range w.Envelopes {
 		if we == nil {
 			return fmt.Errorf("envelopes.%s: null entry", id)
+		}
+		if (we.OwnerPin == nil) != (we.Current == nil) || we.OwnerPin != nil && (we.OwnerPin.Principal == "" || we.OwnerPin.KeyID == "") {
+			return fmt.Errorf("envelopes.%s: invalid owner_pin", id)
 		}
 	}
 	return nil
@@ -380,7 +392,7 @@ func NewDomains(config Config) (*StoreDoc, *WitnessDoc, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	w := &WitnessDoc{Generation: 1, Policy: policy, Envelopes: map[string]*WitnessEntry{}}
+	w := &WitnessDoc{Version: WitnessVersion, Generation: 1, Policy: policy, Envelopes: map[string]*WitnessEntry{}}
 	return s, w, nil
 }
 

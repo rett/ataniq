@@ -51,6 +51,7 @@ var damageMembers = []damageMember{
 	{"drop_intent", onEnvelope(func(e, args Object) error { return dropIn(e, args["intent_id"].(string), "intents") })},
 	{"set_output", onAttempt(setOutput)},
 	{"drop_store_digest", onEnvelope(func(e, _ Object) error { return dropIn(e, "digest") })},
+	{"set_owner_pin", onEnvelope(func(e, args Object) error { e["owner_pin"] = args["pin"]; return nil })},
 	{"drop_envelope_field", onEnvelope(func(e, args Object) error { return dropIn(e, args["field"].(string), "envelope") })},
 	{"drop_attempt", onEnvelope(func(e, args Object) error { return dropIn(e, args["attempt_id"].(string), "attempts") })},
 	{"set_attempt", onAttempt(func(a, args Object) error { maps.Copy(a, args["fields"].(Object)); return nil })},

@@ -1229,5 +1229,5 @@
   },
   "side": "broker",
   "title": "Cap 8: a refetch reserves its publication slot, stores the bytes and crashes; after a counter fault the release plans the terminal stop, its receipt and the publication in the reserved slot; the output is then readable.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

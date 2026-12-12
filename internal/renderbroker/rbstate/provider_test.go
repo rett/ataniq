@@ -430,7 +430,7 @@ func TestProvider(t *testing.T) {
 			{"submit 503", []step{answered(503, `{"x": NaN}`)}, rbrecord.ProviderNoAnswer, ptr(int64(503))},
 			{"connection lost", []step{{err: ErrConnectionLost}}, rbrecord.ProviderNoAnswer, nil},
 			{"poll 503", []step{submitted("job-1"), answered(503, "")}, rbrecord.PollFailed, ptr(int64(503))},
-			{"poll connection lost", []step{submitted("job-1"), {err: ErrConnectionLost}}, rbrecord.PollFailed, ptr(int64(200))},
+			{"poll connection lost", []step{submitted("job-1"), {err: ErrConnectionLost}}, rbrecord.PollFailed, nil},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				e := newAdmitEnv(t, nil)

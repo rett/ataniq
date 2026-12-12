@@ -712,5 +712,5 @@
   },
   "side": "broker",
   "title": "A status poll that times out again appends nothing: the stored receipt is returned.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

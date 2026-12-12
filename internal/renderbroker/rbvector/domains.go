@@ -104,6 +104,15 @@ func ParseWitness(wire []byte) (Witness, error) {
 	if err != nil {
 		return Witness{}, fmt.Errorf("witness: %w", err)
 	}
+	if d.member("version") != int64(2) {
+		return Witness{}, errors.New("unsupported witness version")
+	}
+	for id, raw := range d.member("envelopes").(Object) {
+		e := raw.(Object)
+		if (e["current"] == nil) != (e["owner_pin"] == nil) {
+			return Witness{}, fmt.Errorf("envelopes.%s: invalid owner_pin", id)
+		}
+	}
 	return Witness{document: d}, nil
 }
 
@@ -141,7 +150,7 @@ func NewDomains(config Object) (Domains, error) {
 		return Domains{}, err
 	}
 	w, err := EncodeWitness(Object{
-		"generation": int64(1), "last_time": nil, "audit": int64(0), "envelopes": Object{},
+		"version": int64(2), "generation": int64(1), "last_time": nil, "audit": int64(0), "envelopes": Object{},
 		"policy": Object{"config": rbjson.ByteDigest(configWire), "qualifications": Object{}},
 	})
 	if err != nil {
@@ -325,13 +334,14 @@ var (
 	}
 	pendingReleaseFields = fields{"owner_record": str, "plan_digest": str, "final": record, "frozen": record}
 	witnessEntryFields   = fields{
-		"current": nullable(summaryFields.check), "previous": nullable(summaryFields.check),
+		"owner_pin": nullable(fields{"principal": str, "key_id": str}.check),
+		"current":   nullable(summaryFields.check), "previous": nullable(summaryFields.check),
 		"quarantine": nullable(str), "retired": nullable(str),
 		"pending_release": nullable(pendingReleaseFields.check),
 	}
 	policyFields  = fields{"config": str, "qualifications": dictionary(record)}
 	witnessFields = fields{
-		"generation": num, "last_time": nullable(str), "audit": num, "policy": policyFields.check,
+		"version": num, "generation": num, "last_time": nullable(str), "audit": num, "policy": policyFields.check,
 		"envelopes": dictionary(witnessEntryFields.check),
 	}
 )

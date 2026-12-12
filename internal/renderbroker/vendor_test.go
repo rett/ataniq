@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-const revision16Digest = "2e93aaece8fca946b822e9b58b37b7c834a9df938ea85e251573f19add79fed3"
+const revision19Digest = "f364dde44dfbd319267aca01f480fcce4a22ec65506c8c5ba9bba0bfd5a52ec8"
 
 func TestVendor(t *testing.T) {
 	_, file, _, ok := runtime.Caller(0)
@@ -24,8 +24,8 @@ func TestVendor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprintf("%x", sha256.Sum256(manifest)); got != revision16Digest {
-		t.Fatalf("MANIFEST.sha256 digest = %s, want %s", got, revision16Digest)
+	if got := fmt.Sprintf("%x", sha256.Sum256(manifest)); got != revision19Digest {
+		t.Fatalf("MANIFEST.sha256 digest = %s, want %s", got, revision19Digest)
 	}
 	pending := parseManifest(t, string(manifest))
 	listed := len(pending)

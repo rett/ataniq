@@ -68,8 +68,8 @@ func sampleDomains(t *testing.T) Domains {
 	summary := `{"digest": "sha256:env", "head": {"sequence": 3, "sha256": "sha256:r3"}, "counters": {"calls": 2,
 		"reserved_open": 3, "settled": 1}, "stops": [[1, "STOP_A"], [2, "STOP_B"]], "notices": {"sha256:notice": 2},
 		"plans": {"sha256:rec": "sha256:plan"}, "entry": "sha256:entry", "committed": true}`
-	witnessEntry := `{"current": ` + summary + `, "previous": null, "quarantine": null, "retired": null, "pending_release": null}`
-	witness := mustParse(t, `{"generation": 3, "last_time": "2026-12-09T10:00:00Z", "audit": 7,
+	witnessEntry := `{"owner_pin":` + string(wire(entry("renv-e")["owner_pin"].(Object))) + `, "current": ` + summary + `, "previous": null, "quarantine": null, "retired": null, "pending_release": null}`
+	witness := mustParse(t, `{"version":2, "generation": 3, "last_time": "2026-12-09T10:00:00Z", "audit": 7,
 		"policy": {"config": "sha256:config", "qualifications": {}},
 		"envelopes": {"renv-e": `+witnessEntry+`, "renv-f": `+witnessEntry+`}}`)
 	s, err := EncodeStore(store)
@@ -293,6 +293,9 @@ func damageVariants(t *testing.T, d Domains) map[string][]variant {
 		"drop_envelope": {
 			{`"renv-e"`, []change{{"store/envelopes/renv-e", remove{}}}},
 			{absentE, nil}},
+		"set_owner_pin": {
+			{`{"envelope_id":"renv-e","pin":{"principal":"sample","key_id":"SHA256:sample"}}`, []change{{env + "owner_pin", Object{"principal": "sample", "key_id": "SHA256:sample"}}}},
+			{`{"envelope_id":"absent","pin":{"principal":"sample","key_id":"SHA256:sample"}}`, nil}},
 		"set_store_quarantine": {
 			{`{"envelope_id": "renv-e", "code": "INJECTED"}`, []change{{env + "quarantined", "INJECTED"}}},
 			{`{"envelope_id": "absent", "code": "INJECTED"}`, nil}},
@@ -409,7 +412,7 @@ func TestDomains(t *testing.T) {
 			parsed[i] = strings.TrimSuffix(parsed[i], "?")
 		}
 		slices.Sort(listed)
-		if len(listed) != 30 || len(slices.Compact(slices.Clone(listed))) != len(listed) {
+		if len(listed) != 31 || len(slices.Compact(slices.Clone(listed))) != len(listed) {
 			t.Fatalf("section 14 lists %d members: %v", len(listed), listed)
 		}
 		for what, got := range map[string][]string{

@@ -1126,5 +1126,5 @@
   },
   "side": "broker",
   "title": "Cap 8: a refetch reserves its slot and crashes before storing any byte; after restart the next status reuses that reservation and publishes (sequence 6).",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

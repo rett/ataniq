@@ -594,5 +594,5 @@
   },
   "side": "broker",
   "title": "Injected damage: the published slot's stored bytes are missing: OUTPUT_DAMAGED, never an exception.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

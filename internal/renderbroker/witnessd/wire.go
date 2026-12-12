@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"ataniq/internal/renderbroker/rbjson"
+	"ataniq/internal/renderbroker/rbrecord"
 	"ataniq/internal/renderbroker/rbstate"
 )
 
@@ -56,6 +57,9 @@ var codeErrors = []struct {
 // codeOf is the refusal code of an operation's error: DOWN for a witness
 // that cannot serve (broken, closed or failed).
 func codeOf(err error) string {
+	if code, ok := rbstate.WitnessRefusalCode(err); ok {
+		return string(code)
+	}
 	for _, c := range codeErrors {
 		if errors.Is(err, c.err) {
 			return c.code
@@ -98,7 +102,7 @@ type request struct {
 var requestMembers = map[string][]string{
 	KindRead:       {"at", "format", "kind"},
 	KindGenesis:    {"broker_key", "after", "format", "kind", "witness"},
-	KindPrepare:    {"receipts", "owner_records", "after", "format", "kind", "witness"},
+	KindPrepare:    {"registration", "prior", "receipts", "owner_records", "after", "format", "kind", "witness"},
 	KindCommit:     {"after", "format", "kind", "witness"},
 	KindGeneration: {"after", "format", "kind"},
 }
@@ -119,6 +123,10 @@ func encodeRequest(r request) ([]byte, error) {
 	obj := map[string]any{"format": Format, "kind": r.Kind}
 	for _, name := range want {
 		switch name {
+		case "registration":
+			obj[name] = r.Registration
+		case "prior":
+			obj[name] = r.Prior
 		case "broker_key":
 			obj[name] = r.BrokerKey
 		case "receipts":
@@ -233,7 +241,7 @@ func decodeRequest(body []byte) (request, error) {
 	if kind == KindPrepare {
 		// Missing proof fields are a history refusal on an otherwise valid
 		// prepare. Validate its header and document through the usual path.
-		for _, name := range []string{"receipts", "owner_records"} {
+		for _, name := range []string{"receipts", "owner_records", "registration", "prior"} {
 			if _, ok := obj[name]; !ok {
 				obj[name] = nil
 			}
@@ -266,6 +274,11 @@ func decodeRequest(body []byte) (request, error) {
 	if kind == KindPrepare {
 		if err := json.Unmarshal(body, &r.Evidence); err != nil || r.Receipts == nil || r.OwnerRecords == nil {
 			return request{}, history("missing or invalid receipt evidence")
+		}
+		// Hash exactly the configuration the peer supplied. A typed decode
+		// alone discards unknown fields and fills in omitted zero values.
+		if reg := r.Registration; reg != nil && !sameJSON(obj["registration"], reg) {
+			return request{}, fmt.Errorf("%w: %w", ErrHistory, rbstate.WitnessRefusal(rbrecord.StoreStale))
 		}
 	}
 	return r, nil
@@ -333,6 +346,10 @@ func decodeReply(body []byte) (State, error) {
 			return State{}, err
 		}
 		code, _ := obj["code"].(string)
+		switch c := rbrecord.Code(code); c {
+		case rbrecord.OwnerNamespace, rbrecord.OwnerKey, rbrecord.OwnerSignature, rbrecord.OwnerPrincipal, rbrecord.Retired, rbrecord.Quarantined, rbrecord.ReleaseStale, rbrecord.StoreStale, rbrecord.EnvelopeDigestMismatch, rbrecord.ReleasePending, rbrecord.ReleaseNotQuarantined, rbrecord.ReleaseCountersMismatch, rbrecord.ReconcileStale, rbrecord.SuccessorMismatch, rbrecord.SuccessorUnverifiable, rbrecord.SuccessorConflict, rbrecord.SuccessorNotFrozen:
+			return State{}, fmt.Errorf("%w: %w", ErrHistory, rbstate.WitnessRefusal(c))
+		}
 		return State{}, &RefusedError{Code: code}
 	case kindState:
 	default:

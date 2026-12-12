@@ -624,5 +624,5 @@
   },
   "side": "broker",
   "title": "The broker crashes after the release is prepared in the witness, before the store commit: the quarantine holds; replaying the release applies it and resumes recovery.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -860,5 +860,5 @@
   },
   "side": "broker",
   "title": "After the key entry's terms rotate, the existing attempt settles under its snapshot but a new launch has no covering qualification.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

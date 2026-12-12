@@ -89,6 +89,9 @@ func (b *Broker) Qualify(record []byte) Answer {
 			if code := b.VerifyQualification(s.Config, q, wire); code != "" {
 				return refusal(code)
 			}
+			if _, exists := s.Qualifications[digest]; exists {
+				return nil
+			}
 		} else {
 			witnessed, ok := w.Policy.Qualifications[digest]
 			if !ok || !sameRecord(witnessed, wire) {

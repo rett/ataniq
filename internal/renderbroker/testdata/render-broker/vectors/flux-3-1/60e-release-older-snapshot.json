@@ -977,5 +977,5 @@
   },
   "side": "broker",
   "title": "An older store copy cannot be released: the witnessed head is not in the store; the envelope stays frozen.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

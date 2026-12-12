@@ -698,5 +698,5 @@
   },
   "side": "broker",
   "title": "The broker crashes after the release's store commit, before the witness commit: restart completes the witness commit; the replayed release returns the stored receipt and the attempt is resolved.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

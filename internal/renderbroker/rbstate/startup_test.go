@@ -179,7 +179,7 @@ func TestStartup(t *testing.T) {
 		e.change(t, func(s *StoreDoc, _ *WitnessDoc) { delete(s.Envelopes, "renv-a") })
 		e.restarted(t, rbrecord.Quarantined)
 		s, w := e.m.docs(t)
-		if _, ok := s.Fenced["renv-a"]; !ok || len(s.Fenced) != 1 || w.Envelopes["renv-a"].Quarantine != nil {
+		if _, ok := s.Fenced["renv-a"]; !ok || len(s.Fenced) != 1 || !equalPtr(w.Envelopes["renv-a"].Quarantine, ptrTo(StoreMissingEnvelope)) {
 			t.Fatalf("fenced %v, witness %+v", s.Fenced, w.Envelopes["renv-a"])
 		}
 	})
@@ -208,7 +208,7 @@ func TestStartup(t *testing.T) {
 				entry.Envelope = editReceipt(t, entry.Envelope, func(o map[string]any) { o["work_item"] = "work-item-2" })
 			}},
 			// D8, finding 8: the store's pin copy is not the witnessed one.
-			{"a damaged owner_pin copy", string(rbrecord.StoreStale), false, func(entry *Entry) {
+			{"a damaged owner_pin copy", BindingInvalid, false, func(entry *Entry) {
 				entry.OwnerPin.KeyID = "SHA256:damaged"
 			}},
 			{"a damaged owner_pin, witnessed", BindingInvalid, true, func(entry *Entry) {

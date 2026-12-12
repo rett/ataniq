@@ -1120,5 +1120,5 @@
   },
   "side": "broker",
   "title": "A refetch stores its output and crashes; after a counter fault the release captures that publication and crashes after prepare; the store copy from before the refetch is restored with the same fault: the pending release is kept, across a second startup too, and the release stays refused. The output read refuses too, because the restored copy disagrees with the witnessed entry.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

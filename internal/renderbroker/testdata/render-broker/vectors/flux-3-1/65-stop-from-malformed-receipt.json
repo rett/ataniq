@@ -890,5 +890,5 @@
   },
   "side": "broker",
   "title": "qargi checks a live receipt whose sequence is a string: its stop carries at_sequence null, and the broker accepts that stop.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

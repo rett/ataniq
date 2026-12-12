@@ -542,5 +542,5 @@
   },
   "side": "broker",
   "title": "Case 36 crashing after the slot write: restart recomputes the count contradiction from the durable ready evidence and stops.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

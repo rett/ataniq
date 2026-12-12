@@ -430,5 +430,5 @@
   },
   "side": "broker",
   "title": "An unqualified trial times out: a recovery poll is refused (recovery billing is a qualification fact); the owner reconciles.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

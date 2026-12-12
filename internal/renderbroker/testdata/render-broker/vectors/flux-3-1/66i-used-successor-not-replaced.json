@@ -1262,5 +1262,5 @@
   },
   "side": "broker",
   "title": "Successor A is used (one settled call) before a store copy from before A is restored: A is not stranded, so a second successor naming the same predecessor is refused (SUCCESSOR_CONFLICT), both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

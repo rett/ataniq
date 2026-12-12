@@ -725,5 +725,5 @@
   },
   "side": "broker",
   "title": "A settled call, a snapshot, an operator change, and the snapshot restored: under the policy disagreement the history read, the output read and the owner lookup all answer STORE_STALE, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

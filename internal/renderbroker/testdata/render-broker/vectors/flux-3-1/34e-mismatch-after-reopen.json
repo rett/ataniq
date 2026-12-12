@@ -773,5 +773,5 @@
   },
   "side": "broker",
   "title": "A JOB_MISMATCH stop is deduplicated while unresolved; after the owner reopens it, the same contradiction appends a new stop.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

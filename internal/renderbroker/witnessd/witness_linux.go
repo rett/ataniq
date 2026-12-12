@@ -322,7 +322,7 @@ func (w *Witness) change(wire []byte, kind func(*rbstate.WitnessDoc) error, ev r
 			return nil, err
 		}
 	}
-	if err := checkChange(w.parsed, next, newProof(w.journal.brokerKey, ev)); err != nil {
+	if err := CheckPrepare(w.parsed, next, w.journal.brokerKey, ev); err != nil {
 		return nil, err
 	}
 	return next, nil

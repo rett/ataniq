@@ -424,5 +424,5 @@
   },
   "side": "broker",
   "title": "2048x2048 (tier 4 per image); the envelope allows tier 2: stopped.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

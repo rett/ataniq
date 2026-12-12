@@ -1745,5 +1745,5 @@
   },
   "side": "broker",
   "title": "Cap 8 with the owner slot already spent, then a counter fault: the release is refused with RECEIPT_LIMIT and neither the store nor the witness changes; the envelope stays frozen.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -728,5 +728,5 @@
   },
   "side": "broker",
   "title": "A snapshot taken right after registration is restored after one uncertain call: the store verifies internally but disagrees with the witness, so the witnessed spend decides. A successor claiming nothing spent is refused, and the refusal discloses to the owner the witnessed spend (1 call, 1 reserved unit), head and stops; the successor built from that disclosure is accepted.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -873,5 +873,5 @@
   },
   "side": "broker",
   "title": "The same swapped link, then a restart: startup freezes and the output read answers OUTPUT_DAMAGED, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

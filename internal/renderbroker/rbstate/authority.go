@@ -161,6 +161,8 @@ func EnvelopeAgrees(s *StoreDoc, w *WitnessDoc, id string) error {
 		return errors.New("no store entry")
 	case we == nil || we.Current == nil:
 		return errors.New("no witnessed summary")
+	case we.OwnerPin == nil || *we.OwnerPin != e.OwnerPin:
+		return errors.New("the store disagrees with the witnessed owner pin")
 	}
 	summary, err := Summarize(id, e)
 	if err != nil {

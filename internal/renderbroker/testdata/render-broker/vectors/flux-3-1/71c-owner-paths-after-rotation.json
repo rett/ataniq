@@ -1621,5 +1621,5 @@
   },
   "side": "broker",
   "title": "An envelope accepted under K1 with a settled and an uncertain call; the pin rotates to K2. Under the accepting pin K1: a job lookup is served (a K2-signed one answers OWNER_KEY), a reconciliation is applied, a qargi stop and an exact import work, and after a counter fault the release is applied.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }
