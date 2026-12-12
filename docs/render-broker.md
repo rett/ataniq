@@ -1004,8 +1004,12 @@ date) to the journal at every invocation, and then refuses, with a
 - its own executable when it is not its own dev name in
   `/usr/lib/ataniq-devlaunch` (`outside-dev-trust-root`);
 - for the broker only, a start at or after the dev sunset
-  (`devlaunch-sunset`). The witness checks the sunset when it verifies its
-  waiver on `serve`.
+  (`devlaunch-sunset`).
+
+Every dev service start requires a live waiver. The witness checks the waiver
+on `serve` and refuses at or after either `not_after` or the dev sunset.
+Even if the broker is still running, its witness cannot restart after waiver
+expiry until the owner renews the waiver. The build's sunset still applies.
 
 A refused start opens no state, key, socket or switch. The release builds have
 none of these checks.

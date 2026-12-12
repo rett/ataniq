@@ -6,3 +6,5 @@
   render service or the relay until the owner drafts and signs a new record
   with both render hashes and has it installed. A diagnostic now names the
   cause before `refused: activation-render-hash`.
+  On scratch, even a running broker's witness needs a live waiver to restart.
+  Renew an expired waiver before restarting. The dev sunset also applies.
