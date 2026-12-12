@@ -310,9 +310,12 @@ record or challenged read over a Unix socket. The relay checks the broker UID
 and holds up to four connections for 25 seconds each. The authority witness
 polls over mutually pinned TLS 1.3 and takes at most one request per poll.
 The relay holds its TLS key. Only the broker can sign a record and only the
-authority witness can sign its receipt. The relay can delay or drop either
-message. After a timeout the broker client can submit the exact signed record
-again to recover its receipt. A fresh read binds the held record to its challenge.
+authority witness can sign its receipt. The relay can delay or withhold signed
+bytes long enough to cause a refused start or a running broker halt. A plain
+restart clears either once delivery resumes and the marks agree. The relay
+can never make the broker accept a lower or forged mark. After a timeout the
+broker client can submit the exact signed record again to recover its receipt.
+A fresh read binds the held record to its challenge.
 
 The relay reads `render-anchor-pins` in the build's configuration directory.
 Root owns the file and its directory, and only root may write either.

@@ -13,6 +13,8 @@ import (
 )
 
 // DefaultCapacity admits ten years of 48 advances a day across all slots.
+// It is frozen for existing stores. Each journal frame pins the capacity,
+// so changing the default makes those stores fail to open as damaged.
 const DefaultCapacity = 10 * 365 * 48
 
 var (
