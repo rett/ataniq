@@ -125,7 +125,7 @@ func checkChange(cur, next *rbstate.WitnessDoc, proof receiptProof) error {
 	if len(proof.receipts) != 0 || len(proof.unusedOwners) != 0 {
 		return history("evidence outside a receipt extension")
 	}
-	return checkBindings(cur, next)
+	return retirementRefusal(checkBindings(cur, next))
 }
 
 // checkEntry holds the witnessed envelope id, cwe in cur, to the changes
@@ -264,7 +264,16 @@ func checkEntry(cur, next *rbstate.WitnessDoc, id string, cwe, nwe *rbstate.Witn
 		return refuse("its pending release would be replaced")
 	}
 
-	return checkRetirement(cur, next, id, cwe.Retired, nwe.Retired)
+	return retirementRefusal(checkRetirement(cur, next, id, cwe.Retired, nwe.Retired))
+}
+
+// Retirement is an owner effect. A rejected binding leaves both domains
+// intact and the broker can answer the request while continuing to serve.
+func retirementRefusal(err error) error {
+	if err != nil {
+		return fmt.Errorf("%w: %w", err, rbstate.WitnessRefusal(rbrecord.StoreStale))
+	}
+	return nil
 }
 
 // checkNew holds an envelope id the change witnesses for the first time to
