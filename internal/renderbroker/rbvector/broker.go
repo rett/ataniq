@@ -127,7 +127,7 @@ func RunBroker(c *Case, newBroker Factory) error {
 func domainEvent(c *Case, e Event, b Broker, f *Fakes, snapshots Snapshots, newBroker Factory) (Broker, *Fakes, *Reply, error) {
 	// Every domain event reads the domains as serialized, so it also checks
 	// what the broker wrote.
-	d, err := Rebuild(f.Domains.Store.Bytes(), f.Domains.Witness.Bytes())
+	d, err := f.Domains.reload()
 	if err != nil {
 		return b, f, nil, fmt.Errorf("domains as written: %w", err)
 	}
@@ -137,6 +137,12 @@ func domainEvent(c *Case, e Event, b Broker, f *Fakes, snapshots Snapshots, newB
 		snapshots.Save(e.Params["name"].(string), d)
 		return b, f, &done, nil
 	case "rebuild":
+		if edits, ok := e.Params["witness_edit"].([]any); ok {
+			d.Witness, err = d.Witness.edit(edits)
+			if err != nil {
+				return b, f, nil, err
+			}
+		}
 		f = &Fakes{Signer: VectorSigner(), Domains: &d}
 		f.begin(e)
 		b = newBroker(d.Store.Config(), c.PackDirs, f)

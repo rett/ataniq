@@ -151,7 +151,7 @@ func decodeTransition(t Transition) (*transition, error) {
 		from Domains
 		to   *view
 	}{{t.Before, &x.before}, {t.After, &x.after}} {
-		r, err := Rebuild(d.from.Store.Bytes(), d.from.Witness.Bytes())
+		r, err := d.from.reload()
 		if err != nil {
 			return nil, err
 		}
@@ -390,6 +390,12 @@ func reservationOnly(x *transition, changed []string) error {
 // the instance generation, which never goes back, of the domains it loaded.
 func checkRefusedStartup(x *transition) error {
 	if !x.startup() || x.Answer.Answer != "error" {
+		return nil
+	}
+	if x.Before.Witness.edited && x.code() == "BROKER_DOWN" {
+		if x.Before.Store != x.After.Store || x.Before.Witness.document != x.After.Witness.document {
+			return errors.New("refused load of the edited witness changed a domain")
+		}
 		return nil
 	}
 	changed := changes("store/", x.before.store, x.after.store, nil)
