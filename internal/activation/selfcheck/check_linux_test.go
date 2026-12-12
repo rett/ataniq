@@ -103,9 +103,11 @@ func TestCheck(t *testing.T) {
 
 // An invalid state carries a reason from the loader and free-form detail.
 // Only the reason constant belongs in the diagnostic, on a single line.
-func checkReasonDiagnostics(t *testing.T, reasons ...activation.Reason) {
-	t.Helper()
-	for _, reason := range reasons {
+func TestReasonDiagnostics(t *testing.T) {
+	for _, reason := range []activation.Reason{
+		activation.ReasonAbsent, activation.ReasonInvalid, activation.ReasonRollback,
+		activation.ReasonOutOfScope, activation.ReasonMismatch, activation.ReasonPhase, activation.ReasonBuildMismatch,
+	} {
 		t.Run(string(reason), func(t *testing.T) {
 			src := &source{image: strings.NewReader("image"), state: activation.State{
 				Status: activation.Invalid,
@@ -119,10 +121,4 @@ func checkReasonDiagnostics(t *testing.T, reasons ...activation.Reason) {
 			}
 		})
 	}
-}
-
-func TestReasonDiagnostics(t *testing.T) {
-	checkReasonDiagnostics(t, activation.ReasonAbsent, activation.ReasonInvalid,
-		activation.ReasonRollback, activation.ReasonOutOfScope, activation.ReasonMismatch,
-		activation.ReasonPhase, activation.ReasonBuildMismatch)
 }
