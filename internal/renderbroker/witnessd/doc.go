@@ -1,8 +1,7 @@
 // Package witnessd keeps the render broker's witness domain (formats.md
 // section 1) out of the broker's reach: a separate process, under its own
 // account and in its own state folder, owns the witness and serves it to the
-// broker over a local Unix socket. It is phase 1 of the witness (owner
-// decision D4). The package holds the server, the broker's client and the
+// broker over a local Unix socket (owner decision D4). The package holds the server, the broker's client and the
 // socket helpers; cmd/ataniq-render-witness runs the server.
 //
 // # The witness on disk
@@ -77,6 +76,12 @@
 //     changed. Only an admission changes counters with no receipt, and only
 //     upward; a settlement, a refusal, a release and a reconciliation each
 //     append one;
+//   - a rising receipt head, including a pending release's final head,
+//     without the exact suffix of canonical receipts linked to the base
+//     head, bound to the envelope and signed by the genesis broker key;
+//     counters that differ from the last cumulative counters, or stops that
+//     differ from walking the receipts from the base stops; a missing or
+//     mismatched owner record named by a receipt, or unused evidence;
 //   - a quarantine lifted or changed, except by the change that completes
 //     the pending release;
 //   - a pending release recorded on an envelope the witness does not
@@ -107,17 +112,18 @@
 //
 // The first document (genesis) is accepted only by an empty witness, and
 // only as a new broker's: generation 1, no clock floor, audit 0 and no
-// envelope. A prepared summary may be rolled back to the committed one
+// envelope. Its journal mark stores the broker instance's Ed25519 public
+// key. A legacy journal without a genesis key is refused (ErrBrokerKey).
+// A prepared summary may be rolled back to the committed one
 // before it (a startup does) and a pending release dropped (a startup that
 // finds it never reached the store does): neither changes the last
 // committed summary.
 //
-// The witness sees summaries, not receipts. A summary names its receipt
-// head but no link to the receipt before it, so a rising head is not shown
-// to extend the witnessed chain, and counters that follow the rules above
-// are taken as the broker states them. The witness cannot see the store
-// either: that the store committed before a commit, or that a stranded
-// successor has no store entry, is the broker's to check.
+// A broker holding the instance key can sign a false receipt. The witness
+// checks the digest of each cited owner record and reads the stop a
+// reconciliation lifts. Owner signature verification remains the broker's
+// responsibility. The broker also checks that its store committed before a
+// commit mark and that a stranded successor has no store entry.
 //
 // # The socket
 //
@@ -130,20 +136,34 @@
 // then sends a hello with its own credentials (SCM_CREDENTIALS), reads one
 // request (read, genesis, prepare, commit or generation), answers it and
 // closes. The client refuses a server whose hello does not carry the
-// witness account's user.
+// witness account's user. Both directions check the render-witness/2
+// format and report ErrVersion for a different protocol version.
 //
 // # The broker's side
 //
 // Client is rbstate's Witness over the socket: LoadWitness reads, and
 // SaveWitness sends the change as the request it is (genesis on an empty
 // witness, generation when only the generation rose by one, commit when it
-// only marks prepared summaries committed, prepare otherwise). The client
-// keeps an anchor in the broker's own state folder: the sequence and hash of
-// the last mark it saw. A witness whose journal is shorter than the anchor,
-// or holds another mark at the anchor's sequence, has been restored or
-// replaced: every load answers ErrBehind and the broker serves nothing.
+// only marks prepared summaries committed, prepare otherwise). The first read
+// pins the sequence, head and document digest in memory. Each later read must
+// match the pin. A successful save advances it to the expected next mark.
+// A mismatch or a failed save latches the client. Subsequent loads and saves
+// return ErrForeign until the broker process restarts.
 //
-// # Restores, and the phase 1 limit
+// Before sending a save, the client records the pending document digest
+// alongside the current sequence and head in the broker's witness-anchor.
+// This costs one additional synced file write per save. Once the witness
+// acknowledges the write, the client advances the anchor and clears pending.
+// A version 1 anchor has no pending write and upgrades on the next save.
+//
+// At restart the journal must contain the anchored mark (ErrBehind). The
+// client accepts that mark, the next mark with the pending document, or the
+// abandon of that write back to the anchored document. For the abandon case
+// the witness checks both marks after the requested sequence and returns the
+// abandoned document digest in its read reply. Any other extension returns
+// ErrAhead and leaves the anchor in place.
+//
+// # Restores
 //
 // A restore of the broker's store alone leaves the witness ahead of the
 // store: the startup checks find the store stale or a witnessed envelope
@@ -151,9 +171,12 @@
 // the witness behind the anchor: the broker stays down. Neither is ever
 // repaired in silence.
 //
-// Restoring both folders together, the broker's state folder with its anchor
-// and the witness's folder, to copies taken at the same time goes
-// undetected in phase 1: nothing outside the two folders remembers a later
-// state, so the generation counter and the witnessed heads go back with
-// them. Phase 2 adds evidence held outside both folders.
+// Broker startup refuses a missing anchor when the store holds state. An
+// interrupted first start with an empty store can still finish. After a
+// rollback or missing-anchor refusal the owner starts over with a new broker
+// key, enrollment and envelopes.
+//
+// With a configured authority anchor the broker checks its held mark against
+// this journal before opening the store. Matching local copies older than
+// that mark are refused even when both folders were restored together.
 package witnessd

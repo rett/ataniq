@@ -4,6 +4,8 @@ step base.account.render ataniq-render
   run: useradd --system --user-group --no-create-home --home-dir / --shell @nologin@ ataniq-render
 step base.account.render-witness ataniq-render-witness
   run: useradd --system --user-group --no-create-home --home-dir / --shell @nologin@ ataniq-render-witness
+step base.account.render-anchor-relay ataniq-render-anchor-relay
+  run: useradd --system --user-group --no-create-home --home-dir / --shell @nologin@ ataniq-render-anchor-relay
 step base.folder.render-packs /etc/ataniq/render-packs
   run: install -d -o root -g root -m 0755 /etc/ataniq/render-packs
 step base.folder.render-state /var/lib/ataniq-render
@@ -48,6 +50,8 @@ step base.unit.render /etc/systemd/system/ataniq-render.service
   | Description=Ataniq render broker
   | Requires=ataniq-render.socket ataniq-render-operator.socket ataniq-render-witness.socket
   | After=ataniq-render.socket ataniq-render-operator.socket ataniq-render-witness.socket
+  | Wants=ataniq-render-anchor-relay.service
+  | After=ataniq-render-anchor-relay.service
   | 
   | [Service]
   | Type=exec
@@ -101,3 +105,29 @@ step base.unit.render-witness /etc/systemd/system/ataniq-render-witness.service
   | RestrictAddressFamilies=AF_UNIX
   | StateDirectory=ataniq-render-witness
   | StateDirectoryMode=0700
+step base.unit.render-anchor-relay /etc/systemd/system/ataniq-render-anchor-relay.service
+  file: /etc/systemd/system/ataniq-render-anchor-relay.service root root 0644
+  | [Unit]
+  | Description=Ataniq render anchor relay
+  | 
+  | [Service]
+  | Type=exec
+  | User=ataniq-render-anchor-relay
+  | Group=ataniq-render-anchor-relay
+  | ExecStart=/usr/lib/ataniq/ataniq-render anchor-relay
+  | NoNewPrivileges=yes
+  | Restart=no
+  | ProtectSystem=strict
+  | ProtectHome=yes
+  | PrivateTmp=yes
+  | RuntimeDirectory=ataniq-render-anchor-relay
+  | RuntimeDirectoryMode=2750
+  | StateDirectory=ataniq-render-anchor-relay
+  | StateDirectoryMode=0700
+  | ExecStartPost=!/usr/bin/setpriv --reuid=ataniq-render-anchor-relay --regid=ataniq-render --clear-groups /bin/sh -ec 'cd /run/ataniq-render-anchor-relay; chgrp ataniq-render .; chmod 2750 .; exec find . -maxdepth 1 -type s -exec chgrp -h ataniq-render {} +'
+  | RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+  | IPAddressDeny=any
+  | IPAddressAllow=2001:2::1
+  | SocketBindDeny=any
+  | SocketBindAllow=ipv4:tcp:9443
+  | SocketBindAllow=ipv6:tcp:9443

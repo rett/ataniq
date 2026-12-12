@@ -62,12 +62,15 @@ below.
 
 The install kit (phase base) makes the accounts, the state and run folders and
 the units ([INSTALL.md](../deploy/ai-host/svc-users/INSTALL.md#the-render-brokers-units)).
+The relay unit admits TCP only from the authority address in the host's names
+file. Before starting it, the owner provisions its TLS identity, writes the
+anchor pins and restricts the firewall to that peer and port.
 Everything else here is the broker's own or root's configuration, which the
 owner writes on an AI host and the lead writes on the scratch machine.
 
 | Path (release names) | Owner and mode | Holds |
 | --- | --- | --- |
-| `/var/lib/ataniq-render` | `ataniq-render`, 0700 | The broker's state folder. It holds `broker.key` (the instance key), `store/` (the store domain, and the output bodies), `witness-anchor` (the last witness mark the broker saw) and `credentials/` (one file per provider key). Every file is 0600 and every folder 0700, none a link. |
+| `/var/lib/ataniq-render` | `ataniq-render`, 0700 | The broker's state folder. It holds `broker.key` (the instance key), `store/` (the store domain, and the output bodies), `witness-anchor` (the last witness mark and any pending write) and `credentials/` (one file per provider key). Every file is 0600 and every folder 0700, none a link. |
 | `/var/lib/ataniq-render-witness` | `ataniq-render-witness`, 0700 | The witness's state folder: `witness/` (the witness domain) and `journal` (its append-only hash chain). The broker cannot read or write it. |
 | `/run/ataniq-render` | `root:ataniq-render-gate`, 0750 | The gate socket `render.sock`, 0660. |
 | `/run/ataniq-render-operator` | `root:root`, 0711 | The operator socket `operator.sock`, 0600. The broker searches the folder to check the socket by its path and cannot list or write it. |
@@ -135,13 +138,18 @@ broker_key_id SHA256:...
 broker_public_key ssh-ed25519 ...
 ```
 
-Read the line from the journal after the first start; it is not printed again.
+Read the pin from the journal after the first start. The broker also prints it
+when a challenged read finds that its existing key has no authority slot.
+Enrolling an existing key is only for the first adoption of the anchor. After an
+anchor store replacement or a witness re-provisioning, never enroll an existing
+key: start over with a new key, as described under the anchor's capacity.
 The key is made before the broker looks for the owner pin, so the line is
 printed even when that first start then stops because the pin file is missing.
 
 The broker makes the key only for a new broker, whose store and witness are
 both empty, and so only once it has reached its witness. When the key file is
-missing but the store or the witness holds state, the broker refuses to start
+missing but the store or the witness holds state, the broker refuses to start.
+Once the [witness anchor check](#the-witness) passes, it reports a missing key
 (`refused: the instance key is missing while the store holds state; the owner
 restores it`, or the same about the witness) and makes no key: it never starts
 under a new identity that Qargi has not pinned. Only the owner restores
@@ -182,23 +190,74 @@ as a provider call, before the entry is committed. The witness has no network
 and one peer, the broker, and it refuses any change that would rewrite
 history (the rules are listed in `internal/renderbroker/witnessd/doc.go`).
 
-**The phase 1 limit.** The witness protects against the loss or restore of one
-domain, not of both together:
+The broker and witness speak `render-witness/2`. At genesis the witness
+records the broker instance's Ed25519 public key in its journal. A version
+mismatch gives `ErrVersion`. An older dev witness journal without a genesis
+key gives `ErrBrokerKey` and requires a fresh dev store and witness.
+
+When a prepare advances a receipt head, the broker sends the receipts added
+since the last committed head and the owner records they cite. The witness
+checks each envelope binding, sequence, digest link and broker signature.
+It walks the stops from the witnessed base, reading any lift from the
+reconciliation record whose digest the receipt names. The resulting head,
+cumulative counters and stops must match the proposed summary. The same
+checks apply when a pending release first proposes its final summary.
+A failed proof leaves both the journal and witness document unchanged.
+
+Before each witness save, the broker syncs the intended document digest to
+`witness-anchor`. After the witness acknowledges the save, the broker records
+the new head and clears the pending digest. At startup a version 1 anchor
+counts as having no pending write. The next save writes version 2.
+
+The running broker pins the journal sequence, head and document digest. A
+witness that diverges from that pin gives `ErrForeign`, and requests answer
+`BROKER_DOWN` until restart. At restart the broker accepts the anchored mark,
+one pending write matching its recorded digest, or that write's abandon back
+to the anchored document. Any other extension gives `ErrAhead`.
+
+**Restores.**
 
 - A restore of the broker's store alone leaves the witness ahead of the store.
   The startup checks find the store stale, or a witnessed envelope fenced, and
   quarantine it.
 - A restore of the witness's folder alone leaves it behind the anchor the
-  broker keeps in its own state folder. Every read then answers `ErrBehind` and
+  broker keeps in its own state folder. Startup then reports `ErrBehind` and
   the broker stays down.
-- **Restoring both folders together, to copies taken at the same time, goes
-  undetected.** Nothing outside the two folders remembers a later state, so the
-  generation counter and the witnessed heads go back with them, and so do the
-  spent budgets. Phase 2 adds evidence held outside both folders.
+- If the store holds state and `witness-anchor` is missing, startup stops with
+  `refused: the witness anchor is missing while the store holds state; the owner decides what follows`.
+  The first witness save writes the anchor before the first store save. If
+  that start was interrupted between the saves, the store is still empty and
+  startup can finish even if the anchor was removed.
+- With the remote anchor configured, restoring matching copies of both folders
+  succeeds only if the local journal still contains the authority's last
+  accepted sequence and head. A shorter journal or a different head at that
+  sequence gives `ErrBehind`. Wiping both folders and keeping the key fails
+  the same check against the key's enrolled slot. The refusal precedes store
+  cleanup, key creation and the next generation.
+  If the check refuses a restored broker, preserve both folders and follow
+  the start-over procedure in the [anchor sitting](#anchor-sitting).
 
-Neither first case is ever repaired in silence: the owner decides what follows.
-Do not restore either folder from a backup unless the owner means to take the
-last case.
+The local file anchor still protects each witness exchange. The authority
+anchor covers the journal through its last accepted advance. A restore newer
+than that mark can forget the spend since the advance. With the link available,
+the ordinary spend window is up to 30 minutes, plus delivery time. The window
+is zero for an acknowledged registration, stop lift, release or successor
+binding and for the generation of a serving broker. Each requires an accepted
+advance before the owner receives success or the first gate connection is
+served. The broker serializes advances and retries an uncertain delivery with
+the identical signed record and predecessor.
+
+Every 30 minutes an idle broker makes a challenged read of its slot. If the
+verified mark differs from its accepted mark, it halts and logs both marks.
+An accepted advance or a verified read matching the accepted mark starts a
+new 24-hour period. During an outage the spend window grows until the next
+accepted advance or the end of that period. At the limit the broker halts and new
+paid calls answer `BROKER_DOWN`. An owner operation whose local commit could
+not be confirmed also answers `BROKER_DOWN`. Retries continue in the
+background. A signed refusal, including `anchor-behind` or
+`anchor-conflict`, halts the broker immediately. The journal reports the
+previous accepted and proposed marks. A challenged read also reports the
+current authority mark when available. A halted broker needs a restart.
 
 Each receipt declares the state after its decision. A stop stays unresolved
 until a signed owner decision names its code and sequence. A stopped refusal
@@ -245,6 +304,168 @@ valid store matching the current witness can support an owner-signed release
 after recovery. If the witness committed the forbidden receipt, the owner can
 register a signed successor under section 7.5 with the predecessor's committed
 spend, including open reservations. The retired ledger retains the evidence.
+
+## The anchor relay
+
+`ataniq-render anchor-relay` runs on the AI host as `ataniq-render-anchor-relay`
+(`ataniq-render-anchor-relay-dev` on scratch). The broker submits a signed
+record or challenged read over a Unix socket. The relay checks the broker UID
+and holds up to four connections for 25 seconds each. The authority witness
+polls over mutually pinned TLS 1.3 and takes at most one request per poll.
+The relay holds its TLS key. Only the broker can sign a record and only the
+authority witness can sign its receipt. The relay can delay or withhold signed
+bytes long enough to cause a refused start or a running broker halt. A plain
+restart clears either once delivery resumes and the marks agree. The relay
+can never make the broker accept a lower or forged mark. After a timeout the
+broker client can submit the exact signed record again to recover its receipt.
+A fresh read binds the held record to its challenge.
+
+The relay reads `render-anchor-pins` in the build's configuration directory.
+Root owns the file and its directory, and only root may write either.
+The JSON object contains `authority_key` (an OpenSSH Ed25519 public key line),
+`witness_tls_pin` (the lowercase hex SHA-256 of the witness TLS SPKI),
+`epoch` (a positive decimal string), `listen` (local IP and TCP port),
+`identity_dir` (absolute directory containing the relay's `cert.pem` and
+`key.pem`) and `socket` (an absolute path in the relay's runtime directory).
+The release runtime directory is `/run/ataniq-render-anchor-relay`, the dev
+directory is `/run/ataniq-devlaunch-render-anchor-relay`. The relay owns
+the directory. Its setgid bit and the broker's group give the broker access
+to the mode 0660 socket. The authority host pins the relay's TLS identity
+in the witness's anchor peer configuration.
+
+### Anchor sitting
+
+The owner does these steps as root on the named host. The examples use the
+release unit names. Start the units only once a reviewed release has supplied
+the render executables and the broker's ordinary configuration is in place.
+
+1. **AI host.** In the root-owned host copy of the release names file, set
+   `AUTHORITY_IP` to the authority witness's literal source IP and
+   `ANCHOR_LISTEN_PORT` to the relay's unprivileged TCP port. Run phase base
+   from the installed kit. Read the plan, substitute its digest for `HEX`,
+   apply it, then reload the units.
+
+   ```sh
+   sh install.sh --run --names NAMES_FILE --phase base
+   sh install.sh --run --names NAMES_FILE --phase base --confirm HEX
+   systemctl daemon-reload
+   ```
+
+2. **AI host.** Provision the relay's `cert.pem` and `key.pem` and write the
+   six fields of `/etc/ataniq/render-anchor-pins` described above. Set the
+   file to root:root, mode 0644. Its `listen` is `HOME_ADDRESS:ANCHOR_PORT`
+   on this host. Pin the authority's signing key, epoch and witness TLS
+   identity here. Record the relay's own TLS public-key fingerprint for the
+   authority host. Allow inbound TCP to this port only from `AUTHORITY_IP`.
+   [Relay identity and pin file](../deploy/ai-host/svc-users/INSTALL.md#the-anchor-relay)
+
+3. **Authority host.** Follow the witness sitting to switch releases, configure
+   the poll, allow its outbound port and initialize the anchor with the
+   witness stopped. Start the witness. If you already have the broker's
+   public key line and fingerprint, complete enrollment and check the slot
+   now. For a new broker, return for enrollment after the next step. Enroll
+   an existing broker key only when adopting the anchor for the first time,
+   never after an anchor store replacement or witness re-provisioning.
+   [Render-broker anchor](authority-host-witness.md#render-broker-anchor)
+
+4. **AI host.** Start the relay first, then the broker. Read the broker's
+   journal from this start.
+
+   ```sh
+   systemctl start ataniq-render-anchor-relay.service
+   systemctl start ataniq-render.service
+   journalctl -u ataniq-render.service
+   ```
+
+   For an unenrolled key the journal shows `broker_key_id FINGERPRINT`,
+   `broker_public_key ssh-ed25519 BASE64` and `anchor witness refused: unknown-key`.
+   With empty broker and local witness state, this first start makes the
+   permanent key after the authority answers. On the authority host, finish
+   the enrollment and status steps with those values. Pin the verified
+   fingerprint as `broker_key_id` on Qargi's side. Back on the AI host,
+   restart the broker. It serves calls once the authority accepts its new
+   generation.
+
+   ```sh
+   systemctl restart ataniq-render.service
+   ```
+
+**Outage.** If the broker cannot reach the authority witness at start, it
+stays down. The slot read and generation advance share a 90-second deadline.
+On expiry the journal shows `refused: anchor-unavailable`. A plain broker
+restart once the authority host is reachable is the whole recovery. After
+24 hours without verified contact with the authority (an accepted advance or
+an idle read verifying the accepted mark), the running broker logs
+`refused: anchor-stale`. New paid calls stop with `BROKER_DOWN` until a
+restart finds the authority witness.
+
+**Restored AI host.** A local journal that lacks the authority's held sequence
+and head gives `refused: anchor-behind`. The authority itself can refuse an
+advance with `anchor-behind` for a lower sequence or generation, or
+`anchor-conflict` for a conflicting sequence or predecessor. Fence any other
+writer using the key and compare the journaled marks with the authority's
+slot status. After a conflict, restart only the broker whose journal contains
+the held mark. If the broker is behind the authority's anchor, the only way
+forward is to start over. There is no command that accepts restored state.
+
+1. Fence the services on the AI host so socket activation cannot start them
+   while you move their state.
+
+   ```sh
+   systemctl stop ataniq-render.socket ataniq-render-operator.socket
+   systemctl stop ataniq-render.service
+   systemctl stop ataniq-render-witness.socket ataniq-render-witness.service
+   ```
+
+2. On the authority host retire the old slot using its saved fingerprint.
+
+   ```sh
+   ataniq-witness anchor-retire --config CONFIG --slot FINGERPRINT
+   ```
+
+3. On the AI host, as root, move both old state directories aside intact.
+   Choose a new `EVIDENCE_DIR` outside both directories on the same filesystem.
+   Never delete evidence. Start the broker with fresh state for both services
+   so it makes a new broker key.
+
+   ```sh
+   mkdir -m 0700 EVIDENCE_DIR
+   mv /var/lib/ataniq-render /var/lib/ataniq-render-witness EVIDENCE_DIR/
+   systemctl start ataniq-render.service
+   journalctl -u ataniq-render.service
+   ```
+
+4. Enroll the new key on the authority host, compare and keep its fingerprint,
+   and re-pin it on Qargi's side. Restart the broker, provision its operator
+   configuration and credentials, and re-issue envelopes under the new key.
+
+**Other start refusals.** For `refused: anchor-config`, fix the named pin
+file and its ownership and restart. A retired key also gets `unknown-key`
+and needs a new identity. A signed `malformed` refusal means the authority
+could not validate the record. Check the signing identity, epoch and software
+versions before restarting.
+
+**Capacity.** Allow one anchor record per start and per owner event
+(registration, stop lift, release or successor binding), and at most one per
+30 minutes otherwise. The authority store holds 175,200 accepted advances
+across all slots, equivalent to 48 per day for ten 365-day years. Starts and
+owner events consume that allowance too. At the limit a new advance gets
+`anchor witness refused: capacity`. Retiring a slot frees no space.
+
+When replacing a full store or re-provisioning the authority witness with a
+new signing key or higher epoch, **start every broker over**. An empty slot
+has no mark against which to check an old broker's journal.
+
+1. Fence all brokers, record their slot status and retire the old slots on
+   the authority host before taking the old witness out of service. Preserve
+   its stopped anchor journal and tip together.
+2. Initialize a new anchor store. On each AI host update
+   `render-anchor-pins` with the verified authority key, epoch and TLS pin.
+   Restart the relay to load the pins.
+3. Follow the restored-AI-host steps above for each broker. Preserve both
+   local state directories, start with fresh state to make a new broker key,
+   enroll the new key in the new store and re-pin it on Qargi's side. Restart
+   the broker, check that its new slot advances and re-issue its envelopes.
 
 ## The transport
 
@@ -536,18 +757,41 @@ lack their receipts stops the read.
 
 ## Starting and stopping
 
-The kit's units are installed and never enabled or started. The witness is
-started by its socket and the broker by its own, and the broker's unit requires
-the witness's socket. `ataniq-render serve` takes every name from the host
-layout and stops at the first failure with the reason in the journal, in this
-order: the account, the store and the witness, the instance key and the owner
-pin (a new broker makes its key and saves the witness's first document and
-then the first store), the packs and the credential store, the gate peers file
-and the sockets, and the broker's startup, which must leave it up. The broker logs what its startup
-did (it recovers, quarantines or fences an envelope that disagrees with the
-witness). On `SIGTERM` it
-stops accepting, lets the exchanges in flight run for a grace period, closes
-their connections, waits for every operation to end and closes its stores.
+The kit installs the units. The witness and the broker use socket activation.
+After checking its account, the broker reads the root-owned
+`render-anchor-pins`. A release build refuses a missing or invalid file with
+`anchor-config` and the path. On scratch, a dev build with a missing file
+logs `remote anchor is off` and uses only its file anchor. A present invalid
+file refuses the dev start too.
+
+With pins configured, the broker signs a fresh challenge through the relay,
+verifies the reply under the pinned authority key and checks that the local
+witness journal contains the held mark. It does this before opening the store
+or letting instance-key creation run. On a first start without a key, an
+in-memory identity first verifies that the authority can answer. Only empty
+local domains permit making the permanent key and printing its pin. That key
+gets its own challenged slot read. Enroll it at the authority after
+`unknown-key`, then start the broker again.
+
+The broker checks its owner pin, domains, packs, credentials, gate peers and
+inherited sockets. It takes its generation, submits that generation's local
+journal mark and waits for the authority's signed receipt before writing
+startup recovery decisions or serving either socket. The remote read and
+advance share a 90-second startup deadline. An outage gives
+`anchor-unavailable` and leaves the broker down. A signed refusal reports
+its reason immediately. A later ordinary restart repeats the checks.
+
+The release gate socket specifies `Accept=no` and
+`Service=ataniq-render.service`. After a refused start the next gate
+connection can activate the service again. The service sets `Restart=no`, so
+it does not restart itself on exit. Neither unit sets a custom start limit.
+Systemd's manager start-rate limits and socket trigger limits can stop rapid
+repeated activations. A failure spaced by the full anchor timeout can recur on
+subsequent connections without reaching a rate limit.
+
+On `SIGTERM` the broker stops accepting, gives in-flight exchanges a grace
+period, closes their connections and waits for operations before closing its
+stores.
 
 **The units' network and families.** The broker's service unit allows
 `AF_UNIX`, `AF_INET`, `AF_INET6` and `AF_NETLINK`: `AF_NETLINK` is the family
@@ -688,27 +932,19 @@ reason to rely on it for more than the scratch machine.
   digest in its envelope to build the recovery receipt. Removing that pack
   or changing its digest makes the next start fail for every envelope. Put
   the original pack back in the packs folder and start the broker again.
-- **The witness takes the counters as the broker states them.** It refuses a
-  change that rewrites history (counters that go down, a receipt head that goes
-  back, a dropped stop), but it sees summaries, not receipts: a rising head is
-  not shown to extend the witnessed chain. The broker can therefore run one
-  head ahead of what the witness checked. This is accepted until witness phase
-  2.
+- **A broker holding its key can sign a false receipt.** The witness verifies
+  that the signed receipts extend the witnessed chain and state the proposed
+  counters and stops. It checks the digest of each cited owner record.
+  The truth of a receipt and the owner's authorship of a record remain
+  outside those checks.
 - **The witness applies none of the broker's policy checks.** Whether an
   admission fits an envelope's budget, limits, packs and time is judged by the
   broker alone. The witness only holds the history those checks leave.
-- **Wiping both state folders and restoring `broker.key` reopens every
-  unexpired envelope at full budget.** The broker then finds an empty store and
-  an empty witness and an instance key, and starts as a new broker with that
-  key. The owner's signed envelopes are valid until they expire, so each can be
-  registered again with its whole budget, and every spent counter is gone. This
-  is the both-folders case of [the witness's phase 1 limit](#the-witness), and
-  it needs no copy of either folder.
-- **A missing anchor file is accepted.** The broker keeps the anchor
-  (`witness-anchor`) in its own state folder, and a restore of the witness's
-  folder alone is caught against it. With no anchor file the broker takes the
-  witness as it is and writes a new anchor, so removing the file removes that
-  check for one start.
+- **The authority store is the rollback boundary.** Restoring the authority
+  store together with matching broker and local-witness copies can erase
+  evidence of later advances. The broker has no independent mark beyond that
+  store. With the dev anchor switched off, matching local copies alone can
+  roll back the broker. See [the witness](#the-witness).
 - **The envelope lock is held across the whole provider operation.** An
   operation on an envelope (a launch, an execution, a completion) holds that
   envelope's lock while it calls the provider, for up to the launch's

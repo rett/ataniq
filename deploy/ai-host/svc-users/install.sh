@@ -319,6 +319,12 @@ key DAEMON_RUN:-:path
 key HOME_CONFIG:-:path
 key HOME_ROOT:-:path
 key HOME_RECORDS:-:path
+key RENDER_ANCHOR_RELAY_RUN:RenderAnchorRelaySocketDir:path
+key RENDER_ANCHOR_PINS:RenderAnchorPinsPath:path
+key RENDER_ANCHOR_RELAY_USER:RenderAnchorRelayUser:account
+key RENDER_ANCHOR_RELAY_UNIT:RenderAnchorRelayUnit:service
+key AUTHORITY_IP:-:ip
+key ANCHOR_LISTEN_PORT:-:port
 
 # An awk program is built one line at a time (a), so that no string of the
 # script spans lines.
@@ -340,10 +346,48 @@ prog_names() {
   a '  }'
   a '}'
   a 'function fail(m) { print "ERR " m; bad = 1; exit }'
+  a 'function ipv4(v, oct,    n,i) {'
+  a '  n = split(v, oct, "[.]")'
+  a '  if (n != 4) return 0'
+  a '  for (i = 1; i <= 4; i++) if (oct[i] !~ /^(0|[1-9][0-9]*)$/ || length(oct[i]) > 3 || oct[i]+0 > 255) return 0'
+  a '  return 1'
+  a '}'
+  a 'function hextets(v, a,    n,i) {'
+  a '  if (v == "") return 0'
+  a '  n = split(v, a, ":")'
+  a '  for (i = 1; i <= n; i++) {'
+  a '    if (a[i] !~ /^[0-9a-f]+$/ || length(a[i]) > 4) return -1'
+  a '    sub(/^0+/, "", a[i])'
+  a '    if (a[i] == "") a[i] = "0"'
+  a '  }'
+  a '  return n'
+  a '}'
+  a 'function address(v,    oct,a,b,i,n,m,gap,tail,full) {'
+  a '  if (!index(v, ":")) {'
+  a '    if (!ipv4(v, oct) || oct[1]+0 == 0 || oct[1]+0 == 127 || oct[1]+0 >= 224) return ""'
+  a '    return (v ~ /^(192[.]0[.]2|198[.]51[.]100|203[.]0[.]113)[.]/) ? "documentation" : "host"'
+  a '  }'
+  a '  v = tolower(v)'
+  a '  if (index(v, ".")) {'
+  a '    tail = v'
+  a '    sub(/^.*:/, "", tail)'
+  a '    if (!ipv4(tail, oct)) return ""'
+  a '    v = substr(v, 1, length(v)-length(tail)) sprintf("%x:%x", oct[1]*256+oct[2], oct[3]*256+oct[4])'
+  a '  }'
+  a '  gap = index(v, "::")'
+  a '  n = hextets(gap ? substr(v, 1, gap-1) : v, a)'
+  a '  m = hextets(gap ? substr(v, gap+2) : "", b)'
+  a '  if (n < 0 || m < 0 || (gap ? n+m >= 8 : n != 8)) return ""'
+  a '  for (i = 1; i <= 8; i++) full = full (i == 1 ? "" : ":") (i <= n ? a[i] : i <= 8-m ? "0" : b[i-8+m])'
+  a '  if (full ~ /^0:0:0:0:0:(0|ffff):/ || full ~ /^ff[0-9a-f][0-9a-f]:/) return ""'
+  a '  return (full ~ /^2001:db8:/) ? "documentation" : "host"'
+  a '}'
   a 'function check(kd, v) {'
   a '  if (length(v) > 255) return "is longer than 255 bytes"'
   a '  if (v ~ /[^A-Za-z0-9!%+,.\/:@^_-]/) return "holds a refused character"'
   a '  if (kd == "mode") return (v == "release" || v == "devlaunch") ? "" : "is neither release nor devlaunch"'
+  a '  if (kd == "ip") return address(v) == "" ? "requires a unicast IP literal" : ""'
+  a '  if (kd == "port") return (v ~ /^[1-9][0-9]*$/ && length(v) <= 5 && v+0 <= 65535) ? "" : "requires a TCP port from 1 to 65535"'
   a '  if (kd == "path") {'
   a '    if (substr(v, 1, 1) != "/") return "is not an absolute path"'
   a '    if (v == "/") return "is the root folder"'
@@ -375,15 +419,18 @@ prog_names() {
   a '  for (i = h + 1; i <= nf; i++) src = src (i > h + 1 ? " " : "") f[i]'
   a '  if (src != "kit" && src !~ /^hostlayout [A-Za-z]+$/) fail("line " NR ": the source of " k " is neither kit nor hostlayout FIELD")'
   a '  if (src != want[k]) fail("line " NR ": the source of " k " is not " want[k])'
+  a '  if (k == "AUTHORITY_IP" && f[2] == "SET_AUTHORITY_IP" && sample != "") f[2] = sample'
   a '  m = check(kind[k], f[2])'
   a '  if (m != "") fail("line " NR ": " k " " m)'
   # StateDirectory= of the render units takes the folder's name under /var/lib.
   a '  if ((k == "RENDER_STATE" || k == "RENDER_WITNESS_STATE") && f[2] !~ /^\/var\/lib\/[^\/]+$/) fail("line " NR ": " k " is not a folder directly in /var/lib")'
+  a '  if (k == "RENDER_ANCHOR_RELAY_RUN" && f[2] !~ /^\/run\/[a-z][a-z0-9-]*$/) fail("line " NR ": " k " requires a directory directly in /run")'
   a '  val[k] = f[2]'
   a '}'
   a 'END {'
   a '  if (bad) exit'
   a '  for (i = 1; i <= nk; i++) if (!(order[i] in val)) { print "ERR no entry for key " order[i]; exit }'
+  a '  if (val["MODE"] == "release" && address(val["AUTHORITY_IP"]) == "documentation") { print "ERR AUTHORITY_IP is a documentation address in release"; exit }'
   # MODE may appear anywhere in the file. Check the render names after parsing it.
   a '  for (i = 1; i <= nk; i++) {'
   a '    k = order[i]'
@@ -453,7 +500,7 @@ load_names() {
       ;;
   esac
   prog_names
-  _out=$(printf '%s' "$RB" | awk -v keys="$KEYS" "$PROG") || {
+  _out=$(printf '%s' "$RB" | awk -v sample="${2:-}" -v keys="$KEYS" "$PROG") || {
     ERR='names file: the parser failed'
     return 1
   }
@@ -468,6 +515,12 @@ load_names() {
   for _l in $_out; do
     _v=${_l#* }
     case ${_l%% *} in
+      RENDER_ANCHOR_RELAY_RUN) N_RENDER_ANCHOR_RELAY_RUN=$_v ;;
+      RENDER_ANCHOR_PINS) N_RENDER_ANCHOR_PINS=$_v ;;
+      RENDER_ANCHOR_RELAY_USER) N_RENDER_ANCHOR_RELAY_USER=$_v ;;
+      RENDER_ANCHOR_RELAY_UNIT) N_RENDER_ANCHOR_RELAY_UNIT=$_v ;;
+      AUTHORITY_IP) N_AUTHORITY_IP=$_v ;;
+      ANCHOR_LISTEN_PORT) N_ANCHOR_LISTEN_PORT=$_v ;;
       MODE) N_MODE=$_v ;;
       LIB_DIR) N_LIB_DIR=$_v ;;
       CONFIG_DIR) N_CONFIG_DIR=$_v ;;
@@ -700,6 +753,10 @@ r_render() {
   tx 'Description=Ataniq render broker'
   tx "Requires=$N_RENDER_SOCKET_UNIT $N_RENDER_OPERATOR_SOCKET_UNIT $N_RENDER_WITNESS_SOCKET_UNIT"
   tx "After=$N_RENDER_SOCKET_UNIT $N_RENDER_OPERATOR_SOCKET_UNIT $N_RENDER_WITNESS_SOCKET_UNIT"
+  if [ "$N_MODE" = release ]; then
+    tx "Wants=$N_RENDER_ANCHOR_RELAY_UNIT"
+    tx "After=$N_RENDER_ANCHOR_RELAY_UNIT"
+  fi
   tx ''
   tx '[Service]'
   tx 'Type=exec'
@@ -716,6 +773,37 @@ r_render() {
   tx 'StateDirectoryMode=0700'
   tx 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK'
   tx "IPAddressDeny=$RENDER_DENY"
+}
+
+r_anchor_relay() {
+  T=
+  tx '[Unit]'
+  tx 'Description=Ataniq render anchor relay'
+  tx ''
+  tx '[Service]'
+  tx 'Type=exec'
+  tx "User=$N_RENDER_ANCHOR_RELAY_USER"
+  tx "Group=$N_RENDER_ANCHOR_RELAY_USER"
+  tx "ExecStart=$N_LIB_DIR/$N_RENDER_EXE anchor-relay"
+  tx 'NoNewPrivileges=yes'
+  tx 'Restart=no'
+  tx 'ProtectSystem=strict'
+  tx 'ProtectHome=yes'
+  tx 'PrivateTmp=yes'
+  tx "RuntimeDirectory=${N_RENDER_ANCHOR_RELAY_RUN##*/}"
+  tx 'RuntimeDirectoryMode=2750'
+  tx "StateDirectory=${N_RENDER_ANCHOR_RELAY_RUN##*/}"
+  tx 'StateDirectoryMode=0700'
+  # systemd assigns the service group to RuntimeDirectory for each command.
+  # After exec, drop to the relay UID and broker GID just for the handoff.
+  # Change the directory first so any socket racing the scan inherits its GID.
+  tx "ExecStartPost=!/usr/bin/setpriv --reuid=$N_RENDER_ANCHOR_RELAY_USER --regid=$N_RENDER_USER --clear-groups /bin/sh -ec 'cd $N_RENDER_ANCHOR_RELAY_RUN; chgrp $N_RENDER_USER .; chmod 2750 .; exec find . -maxdepth 1 -type s -exec chgrp -h $N_RENDER_USER {} +'"
+  tx 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6'
+  tx 'IPAddressDeny=any'
+  tx "IPAddressAllow=$N_AUTHORITY_IP"
+  tx 'SocketBindDeny=any'
+  tx "SocketBindAllow=ipv4:tcp:$N_ANCHOR_LISTEN_PORT"
+  tx "SocketBindAllow=ipv6:tcp:$N_ANCHOR_LISTEN_PORT"
 }
 
 # The render witness: it holds the broker's generation counter, and only the
@@ -848,6 +936,7 @@ text_for() {
     base.unit.render) r_render ;;
     base.unit.render-witness-socket) r_render_witness_socket ;;
     base.unit.render-witness) r_render_witness ;;
+    base.unit.render-anchor-relay) r_anchor_relay ;;
     instance.file.tmpfiles) r_tmpfiles_inst ;;
     instance.unit.slice) r_inst_slice ;;
     instance.unit.desk-socket) r_desk_socket ;;
@@ -1872,6 +1961,7 @@ plan_base() {
       "/tmp is a folder of root's with the sticky bit" \
       "the tools are there: $TOOLS"
   fi
+  p "  owner: write $N_RENDER_ANCHOR_PINS as root and allow inbound TCP port $N_ANCHOR_LISTEN_PORT from $N_AUTHORITY_IP only."
   group_step base.group.homegate "$N_HOMEGATE_GROUP" "$N_DAEMON_USER"
   group_step base.group.launch "$N_LAUNCH_GROUP" "$N_DAEMON_USER"
   group_step base.group.desk "$N_DESK_GROUP" '*'
@@ -1880,6 +1970,7 @@ plan_base() {
   account_step base.account.daemon "$N_DAEMON_USER" "$N_HOMEGATE_GROUP,$N_LAUNCH_GROUP"
   account_step base.account.render "$N_RENDER_USER"
   account_step base.account.render-witness "$N_RENDER_WITNESS_USER"
+  account_step base.account.render-anchor-relay "$N_RENDER_ANCHOR_RELAY_USER"
   folder_step base.folder.lib "$N_LIB_DIR" root root 0755
   folder_step base.folder.config "$N_CONFIG_DIR" root root 0755
   folder_step base.folder.launcher-config "$LAUNCHER_CONFIG" root root 0755
@@ -1917,6 +2008,7 @@ plan_base() {
   fstep base.unit.render "$UNIT_DIR/$N_RENDER_UNIT" root root 0644
   fstep base.unit.render-witness-socket "$UNIT_DIR/$N_RENDER_WITNESS_SOCKET_UNIT" root root 0644
   fstep base.unit.render-witness "$UNIT_DIR/$N_RENDER_WITNESS_UNIT" root root 0644
+  fstep base.unit.render-anchor-relay "$UNIT_DIR/$N_RENDER_ANCHOR_RELAY_UNIT" root root 0644
 }
 
 # markers N prints the first N markers of L_MARKERS as absolute paths.
@@ -2113,7 +2205,7 @@ next_base() {
   say "- Then phase project once per project: $ME --run --names FILE --phase project --number NN"
   say "- Then phase files: $ME --run --names FILE --phase files --instance INST16 --instance-file FILE --projects-file FILE"
   say "- Enable and start the launcher's socket and the home once the home is configured: systemctl enable --now $N_LAUNCHER_SOCKET $N_HOME_UNIT"
-  say "- Leave the render broker's units disabled and stopped ($N_RENDER_SOCKET_UNIT, $N_RENDER_OPERATOR_SOCKET_UNIT, $N_RENDER_UNIT, $N_RENDER_WITNESS_SOCKET_UNIT, $N_RENDER_WITNESS_UNIT): $N_LIB_DIR holds no $N_RENDER_EXE or $N_RENDER_WITNESS_EXE yet, and the group $N_RENDER_GATE_GROUP has no member."
+  say "- Leave the render broker's units disabled and stopped ($N_RENDER_SOCKET_UNIT, $N_RENDER_OPERATOR_SOCKET_UNIT, $N_RENDER_UNIT, $N_RENDER_WITNESS_SOCKET_UNIT, $N_RENDER_WITNESS_UNIT, $N_RENDER_ANCHOR_RELAY_UNIT): $N_LIB_DIR holds no $N_RENDER_EXE or $N_RENDER_WITNESS_EXE yet, and the group $N_RENDER_GATE_GROUP has no member."
   say "- A provider key enters the broker only through its operator socket $RENDER_OPERATOR_PATH, root's alone, as an enter_key request. Run systemd-ask-password 'Key:' | $N_LIB_DIR/$N_RENDER_EXE key enter LABEL. The command reads one line from a pipe or regular file and refuses a terminal before reading. Never pass the key as an argument. Restart the broker after the first key enters. The kit never writes a key."
   say "- The render packs are yours: install each pack by hand as root as a folder in $N_RENDER_PACKS, every folder and file root's, none writable by its group or others, no link and no file with a second link. The kit makes the folder empty and never installs a pack."
   say "- The render gate peers file is yours: before the broker first starts, write $N_RENDER_GATE_PEERS by hand as root, a regular file of root's with one link and mode 0644, naming the peers the gate admits (an empty peers list admits no one). The kit never makes or writes it."
@@ -2384,7 +2476,9 @@ self_test() {
   GOLDEN=$KIT/install-self-test/golden
   EXPECT=
   for _m in release dev; do
-    if ! load_names "$KIT/../names/$_m.names"; then
+    _sample=
+    [ "$_m" != release ] || _sample=2001:2::1
+    if ! load_names "$KIT/../names/$_m.names" "$_sample"; then
       st_bad "$KIT/../names/$_m.names: $ERR"
       continue
     fi
@@ -2402,6 +2496,7 @@ self_test() {
     st_cmp "$_m" base.unit.render "$UNIT_DIR/$N_RENDER_UNIT"
     st_cmp "$_m" base.unit.render-witness-socket "$UNIT_DIR/$N_RENDER_WITNESS_SOCKET_UNIT"
     st_cmp "$_m" base.unit.render-witness "$UNIT_DIR/$N_RENDER_WITNESS_UNIT"
+    st_cmp "$_m" base.unit.render-anchor-relay "$UNIT_DIR/$N_RENDER_ANCHOR_RELAY_UNIT"
     st_cmp "$_m" instance.unit.slice "$UNIT_DIR/$INST_SLICE"
     st_cmp "$_m" instance.unit.desk-socket "$UNIT_DIR/$N_DESK_SOCKET_UNIT"
     st_cmp "$_m" instance.unit.admin-socket "$UNIT_DIR/$N_ADMIN_SOCKET_UNIT"

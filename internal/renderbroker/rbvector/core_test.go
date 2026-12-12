@@ -42,7 +42,7 @@ type witnessDomain struct{ f *Fakes }
 
 func (d witnessDomain) LoadWitness() ([]byte, error) { return d.f.Domains.Witness.Bytes(), nil }
 
-func (d witnessDomain) SaveWitness(wire []byte) error {
+func (d witnessDomain) SaveWitness(wire []byte, _ rbstate.Evidence) error {
 	w, err := ParseWitness(wire)
 	if err != nil {
 		return err
@@ -99,14 +99,18 @@ type stateBroker struct{ b *rbstate.Broker }
 // newStateBroker is the Factory of the core. The configuration is the one
 // the store holds; the pack directories are read from the vectors.
 func newStateBroker(_ Object, packDirs []string, f *Fakes) Broker {
+	return stateBroker{rbstate.New(stateDeps(packDirs, f))}
+}
+
+func stateDeps(packDirs []string, f *Fakes) rbstate.Deps {
 	packs := map[string]fs.FS{}
 	for _, dir := range packDirs {
 		packs[dir] = os.DirFS(filepath.Join(vectors, "flux-3-1", dir))
 	}
-	return stateBroker{rbstate.New(rbstate.Deps{
+	return rbstate.Deps{
 		Store: storeDomain{f}, Witness: witnessDomain{f}, Clock: process{f}, Signer: f.Signer,
 		Monotonic: vectorMonotonic, Boundary: process{f}, Packs: packs, Transport: transport{f},
-	})}
+	}
 }
 
 func wire(o Object) []byte {

@@ -142,7 +142,7 @@ func TestLaunchSettles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := witness.SaveWitness(ww); err != nil {
+	if err := witness.SaveWitness(ww, rbstate.Evidence{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SaveStore(sw); err != nil {

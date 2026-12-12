@@ -78,6 +78,14 @@ type Layout struct {
 	RenderWitnessStateDir string
 	// RenderWitnessSocketDir is the folder of the render witness's socket.
 	RenderWitnessSocketDir string
+	// RenderAnchorRelaySocketDir contains the broker-facing anchor relay socket.
+	RenderAnchorRelaySocketDir string
+	// RenderAnchorPinsPath is the root-owned configuration for the anchor peer.
+	RenderAnchorPinsPath string
+	// RenderAnchorRelayUser owns the relay's TLS identity and Unix listener.
+	RenderAnchorRelayUser string
+	// RenderAnchorRelayUnit is the relay's service unit.
+	RenderAnchorRelayUnit string
 	// RenderSignersPath is the signers file for owner-signed render budgets.
 	RenderSignersPath string
 	// RenderPacksDir is the root-owned folder of the render broker's

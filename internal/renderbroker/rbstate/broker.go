@@ -10,6 +10,7 @@
 package rbstate
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,7 +32,17 @@ type Store interface {
 // match.
 type Witness interface {
 	LoadWitness() ([]byte, error)
-	SaveWitness([]byte) error
+	SaveWitness(wire []byte, ev Evidence) error
+}
+
+// Evidence accompanies a witness prepare. Receipts holds each envelope's
+// newly witnessed receipts in sequence order. OwnerRecords holds the canonical
+// owner records those receipts name, keyed by digest.
+type Evidence struct {
+	// BrokerKey is the instance's public key, supplied only for genesis.
+	BrokerKey    ed25519.PublicKey            `json:"broker_key"`
+	Receipts     map[string][]json.RawMessage `json:"receipts"`
+	OwnerRecords map[string]json.RawMessage   `json:"owner_records"`
 }
 
 // Clock gives the current time as a section 2.5 time.
@@ -449,7 +460,7 @@ func (b *Broker) saveDomains(s *StoreDoc, w *WitnessDoc) error {
 // the broker down (halt); the floor this process knows is raised to last
 // only once the witness took the save (witnessed).
 func (b *Broker) saveDomainsWire(last *string, witness, store []byte) error {
-	if err := b.deps.Witness.SaveWitness(witness); err != nil {
+	if err := b.deps.Witness.SaveWitness(witness, Evidence{}); err != nil {
 		return b.halt(err)
 	}
 	b.witnessed(last)
@@ -553,7 +564,7 @@ func (b *Broker) saveWitness(w *WitnessDoc) error {
 	if err != nil {
 		return err
 	}
-	if err := b.deps.Witness.SaveWitness(wire); err != nil {
+	if err := b.deps.Witness.SaveWitness(wire, Evidence{}); err != nil {
 		return err
 	}
 	b.witnessed(w.LastTime)

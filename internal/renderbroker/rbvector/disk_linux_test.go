@@ -166,7 +166,7 @@ func (h *diskHarness) sync(f *Fakes) error {
 		}
 	}
 	if w := f.Domains.Witness.Bytes(); !bytes.Equal(w, h.disk.witness) {
-		if err := h.saveWitness(w); err != nil {
+		if err := h.saveWitness(w, rbstate.Evidence{}); err != nil {
 			return h.fault(fmt.Errorf("disk: write the harness's witness: %w", err))
 		}
 	}
@@ -211,8 +211,8 @@ func (h *diskHarness) saveStore(wire []byte) error {
 	return nil
 }
 
-func (h *diskHarness) saveWitness(wire []byte) error {
-	if err := h.witness.SaveWitness(wire); err != nil {
+func (h *diskHarness) saveWitness(wire []byte, ev rbstate.Evidence) error {
+	if err := h.witness.SaveWitness(wire, ev); err != nil {
 		return err
 	}
 	h.writes++
@@ -265,12 +265,12 @@ func (d diskWitness) LoadWitness() ([]byte, error) {
 	return d.h.witness.LoadWitness()
 }
 
-func (d diskWitness) SaveWitness(wire []byte) error {
+func (d diskWitness) SaveWitness(wire []byte, ev rbstate.Evidence) error {
 	w, err := ParseWitness(wire)
 	if err != nil {
 		return err
 	}
-	if err := d.h.saveWitness(wire); err != nil {
+	if err := d.h.saveWitness(wire, ev); err != nil {
 		return d.h.fault(fmt.Errorf("disk: save the witness: %w", err))
 	}
 	d.f.Domains.Witness = w

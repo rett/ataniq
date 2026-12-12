@@ -10,6 +10,8 @@ import (
 	"ataniq/internal/renderbroker/rbstate"
 )
 
+const optionalAnchor = false
+
 // devTransport is the stand-in switch of a dev build (devlaunch_linux.go). A
 // build without the dev launch tag, the release among them, has none: it
 // reads no file and answers nil, so the broker always sends through the

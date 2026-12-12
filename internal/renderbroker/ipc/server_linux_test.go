@@ -840,10 +840,10 @@ func TestConnectionLimit(t *testing.T) {
 // read is down and answers BROKER_DOWN.
 type brokenDomains struct{}
 
-func (brokenDomains) LoadStore() ([]byte, error)   { return nil, errors.New("no store") }
-func (brokenDomains) SaveStore([]byte) error       { return errors.New("no store") }
-func (brokenDomains) LoadWitness() ([]byte, error) { return nil, errors.New("no witness") }
-func (brokenDomains) SaveWitness([]byte) error     { return errors.New("no witness") }
+func (brokenDomains) LoadStore() ([]byte, error)                 { return nil, errors.New("no store") }
+func (brokenDomains) SaveStore([]byte) error                     { return errors.New("no store") }
+func (brokenDomains) LoadWitness() ([]byte, error)               { return nil, errors.New("no witness") }
+func (brokenDomains) SaveWitness([]byte, rbstate.Evidence) error { return errors.New("no witness") }
 
 func TestRealBrokerAnswer(t *testing.T) {
 	b := rbstate.New(rbstate.Deps{Store: brokenDomains{}, Witness: brokenDomains{}})

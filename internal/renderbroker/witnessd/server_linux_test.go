@@ -2,6 +2,7 @@ package witnessd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -30,18 +31,27 @@ func TestWitnessClientRoundTrip(t *testing.T) {
 		t.Fatalf("empty witness: %v", err)
 	}
 	g := genesis()
-	prepared := g.with("renv-a", &rbstate.WitnessEntry{Current: summary(1, false)})
+	first := summary(1, false)
+	ev := summaryEvidence(t, "renv-a", nil, first)
+	prepared := g.with("renv-a", &rbstate.WitnessEntry{Current: first})
 	prepared.last = "2026-12-09T10:00:00Z"
-	committed := prepared.with("renv-a", &rbstate.WitnessEntry{Current: summary(1, true)})
+	committed := prepared.with("renv-a", &rbstate.WitnessEntry{Current: marked(first)})
 	raisedDoc := committed
 	raisedDoc.gen = 2
 	global := raisedDoc
 	global.audit = 1
-	for _, d := range []docOf{g, prepared, committed, raisedDoc, global} {
+	for i, d := range []docOf{g, prepared, committed, raisedDoc, global} {
 		if _, err := c.LoadWitness(); err != nil && !errors.Is(err, ErrEmpty) {
 			t.Fatal(err)
 		}
-		if err := c.SaveWitness(d.wire(t)); err != nil {
+		var evidence rbstate.Evidence
+		switch i {
+		case 0:
+			evidence.BrokerKey = fixtureKey.public()
+		case 1:
+			evidence = ev
+		}
+		if err := c.SaveWitness(d.wire(t), evidence); err != nil {
 			t.Fatalf("save %+v: %v", d, err)
 		}
 	}
@@ -59,13 +69,13 @@ func TestWitnessClientRoundTrip(t *testing.T) {
 	c2 := s.client(t, anchor)
 	next := global
 	next.audit = 2
-	if err := c2.SaveWitness(next.wire(t)); err != nil {
+	if err := c2.SaveWitness(next.wire(t), rbstate.Evidence{}); err != nil {
 		t.Fatal(err)
 	}
 	// A refused change reaches rbstate as an error and writes nothing.
 	back := next
 	back.audit = 1
-	if err := c2.SaveWitness(back.wire(t)); !errors.Is(err, ErrHistory) {
+	if err := c2.SaveWitness(back.wire(t), rbstate.Evidence{}); !errors.Is(err, ErrHistory) {
 		t.Fatalf("history: %v", err)
 	}
 	equalKinds(t, dir, MarkGenesis, MarkPrepare, MarkCommit, MarkGeneration, MarkPrepare, MarkPrepare)
@@ -77,7 +87,7 @@ func TestWitnessClientConflict(t *testing.T) {
 	s := serve(t, newState(t), Config{})
 	a := s.client(t, brokerDir(t))
 	b := s.client(t, brokerDir(t))
-	if err := a.SaveWitness(genesis().wire(t)); err != nil {
+	if err := a.SaveWitness(genesis().wire(t), rbstate.Evidence{BrokerKey: fixtureKey.public()}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.LoadWitness(); err != nil {
@@ -88,21 +98,21 @@ func TestWitnessClientConflict(t *testing.T) {
 	}
 	one := genesis()
 	one.audit = 1
-	if err := b.SaveWitness(one.wire(t)); err != nil {
+	if err := b.SaveWitness(one.wire(t), rbstate.Evidence{}); err != nil {
 		t.Fatal(err)
 	}
 	two := one
 	two.audit = 2
-	err := a.SaveWitness(two.wire(t))
+	err := a.SaveWitness(two.wire(t), rbstate.Evidence{})
 	var refused *RefusedError
 	if !errors.Is(err, ErrConflict) || !errors.As(err, &refused) || refused.Code != CodeConflict {
 		t.Fatalf("stale save: %v", err)
 	}
-	if _, err := a.LoadWitness(); err != nil {
-		t.Fatal(err)
+	if _, err := a.LoadWitness(); !errors.Is(err, ErrForeign) {
+		t.Fatalf("load after a refused save: %v", err)
 	}
-	if err := a.SaveWitness(two.wire(t)); err != nil {
-		t.Fatal(err)
+	if err := a.SaveWitness(two.wire(t), rbstate.Evidence{}); !errors.Is(err, ErrForeign) {
+		t.Fatalf("retry after a refused save: %v", err)
 	}
 }
 
@@ -124,7 +134,7 @@ func TestWitnessServerPeer(t *testing.T) {
 			dir := newState(t)
 			s := serve(t, dir, Config{BrokerUID: broker, Peer: c.peer})
 			cl := s.client(t, brokerDir(t))
-			err := cl.SaveWitness(genesis().wire(t))
+			err := cl.SaveWitness(genesis().wire(t), rbstate.Evidence{BrokerKey: fixtureKey.public()})
 			if c.admit {
 				if err != nil {
 					t.Fatal(err)
@@ -174,13 +184,13 @@ func TestWitnessClientRefusesImpostor(t *testing.T) {
 func TestWitnessServerMalformed(t *testing.T) {
 	s := serve(t, newState(t), Config{})
 	for _, body := range []string{
-		`{"format":"render-witness/1","kind":"prepare"}`,
-		`{"at":0,"format":"render-witness/1","kind":"read","more":1}`,
-		`{"at":-1,"format":"render-witness/1","kind":"read"}`,
-		`{"after":0,"format":"render-witness/1","kind":"prepare","witness":"!!"}`,
-		`{"format":"render-witness/1", "kind":"read","at":0}`,
+		`{"format":"render-witness/2","kind":"prepare"}`,
+		`{"at":0,"format":"render-witness/2","kind":"read","more":1}`,
+		`{"at":-1,"format":"render-witness/2","kind":"read"}`,
+		`{"after":0,"format":"render-witness/2","kind":"prepare","witness":"!!"}`,
+		`{"format":"render-witness/2", "kind":"read","at":0}`,
 		`{"at":0,"format":"render-ipc/1","kind":"read"}`,
-		`{"at":0,"format":"render-witness/1","kind":"rewrite"}`,
+		`{"at":0,"format":"render-witness/2","kind":"rewrite"}`,
 	} {
 		conn := dialRaw(t, s.socket)
 		conn.SetDeadline(time.Now().Add(5 * time.Second))
@@ -215,7 +225,7 @@ func TestRestoreWitnessBehindAnchor(t *testing.T) {
 		s := serve(t, dir, Config{})
 		anchor := brokerDir(t)
 		c := s.client(t, anchor)
-		if err := c.SaveWitness(genesis().wire(t)); err != nil {
+		if err := c.SaveWitness(genesis().wire(t), rbstate.Evidence{BrokerKey: fixtureKey.public()}); err != nil {
 			t.Fatal(err)
 		}
 		s.stop()
@@ -225,7 +235,7 @@ func TestRestoreWitnessBehindAnchor(t *testing.T) {
 		if _, err := c.LoadWitness(); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.SaveWitness(func() docOf { d := genesis(); d.gen = 2; return d }().wire(t)); err != nil {
+		if err := c.SaveWitness(func() docOf { d := genesis(); d.gen = 2; return d }().wire(t), rbstate.Evidence{}); err != nil {
 			t.Fatal(err)
 		}
 		s.stop()
@@ -238,7 +248,7 @@ func TestRestoreWitnessBehindAnchor(t *testing.T) {
 		if _, err := s.client(t, anchor).LoadWitness(); !errors.Is(err, ErrBehind) {
 			t.Fatalf("restored witness: %v", err)
 		}
-		if err := s.client(t, anchor).SaveWitness(genesis().wire(t)); !errors.Is(err, ErrBehind) {
+		if err := s.client(t, anchor).SaveWitness(genesis().wire(t), rbstate.Evidence{BrokerKey: fixtureKey.public()}); !errors.Is(err, ErrBehind) {
 			t.Fatalf("save to a restored witness: %v", err)
 		}
 	})
@@ -252,13 +262,13 @@ func TestRestoreWitnessBehindAnchor(t *testing.T) {
 			t.Fatalf("emptied witness: %v", err)
 		}
 		other := s.client(t, brokerDir(t))
-		if err := other.SaveWitness(genesis().wire(t)); err != nil {
+		if err := other.SaveWitness(genesis().wire(t), rbstate.Evidence{BrokerKey: fixtureKey.public()}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := other.LoadWitness(); err != nil {
 			t.Fatal(err)
 		}
-		if err := other.SaveWitness(func() docOf { d := genesis(); d.audit = 1; return d }().wire(t)); err != nil {
+		if err := other.SaveWitness(func() docOf { d := genesis(); d.audit = 1; return d }().wire(t), rbstate.Evidence{}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.LoadWitness(); !errors.Is(err, ErrBehind) {
@@ -314,5 +324,65 @@ func TestWitnessAnchorFile(t *testing.T) {
 	os.Mkdir(open, 0o755)
 	if _, err := OpenAnchor(open); !errors.Is(err, ErrNotPrivate) {
 		t.Fatalf("open folder: %v", err)
+	}
+}
+
+func TestWitnessVersionMismatch(t *testing.T) {
+	oldRequest := []byte(`{"at":0,"format":"render-witness/1","kind":"read"}`)
+	const uid = 1234
+	srv, err := NewServer(Config{Witness: &Witness{}, BrokerUID: uid, Peer: &peercred.Fake{Cred: peercred.Cred{UID: uid}},
+		Greet: func(c net.Conn, hello []byte) error { _, err := c.Write(hello); return err }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, server := net.Pipe()
+	defer client.Close()
+	go srv.ServeConn(context.Background(), server)
+	client.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := ipc.ReadFrameBy(client, maxFrame, time.Now().Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ipc.WriteFrame(client, oldRequest, maxFrame); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := ipc.ReadFrameBy(client, maxFrame, time.Now().Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeReply(reply); !errors.Is(err, ErrVersion) {
+		t.Fatalf("old request: %v", err)
+	}
+	if err := checkHello([]byte(`{"format":"render-witness/1","kind":"hello"}`)); !errors.Is(err, ErrVersion) {
+		t.Fatalf("old hello: %v", err)
+	}
+}
+
+func TestWitnessRefusesKeylessJournal(t *testing.T) {
+	dir := newState(t)
+	w := openWitness(t, dir)
+	wire := genesis().wire(t)
+	if _, err := w.Genesis(0, wire, fixtureKey.public()); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	// Recreate the previous format's genesis, which had no broker_key.
+	m := mark{Format: journalFormat, Generation: 1, Kind: MarkGenesis, Seq: 1, Witness: ptr(digest(wire))}
+	line, err := m.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := append(line, '\n')
+	path := filepath.Join(dir, JournalName)
+	if err := os.WriteFile(path, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := Open(dir); !errors.Is(err, ErrBrokerKey) {
+		if w != nil {
+			w.Close()
+		}
+		t.Fatalf("legacy witness: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, old) {
+		t.Fatalf("legacy journal changed: %v", err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"ataniq/internal/renderbroker/rbjson"
+	"ataniq/internal/renderbroker/rbstate"
 )
 
 // stateDir makes a private state folder, as the service's StateDirectory.
@@ -173,7 +174,7 @@ func TestDiskWitness(t *testing.T) {
 	defer w.Close()
 	s := openStore(t, dir)
 	wire := []byte(`{"audit":0,"envelopes":{"renv-a":{"current":null,"previous":null}},"generation":1,"last_time":null}`)
-	if err := w.SaveWitness(wire); err != nil {
+	if err := w.SaveWitness(wire, rbstate.Evidence{}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := w.LoadWitness(); err != nil || !bytes.Equal(got, wire) {
@@ -225,7 +226,7 @@ func TestDiskLeavesBrokerKeyAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 			mustLoad(t, s)
-			if err := w.SaveWitness([]byte(fmt.Sprintf(`{"envelopes":{},"generation":%d}`, round*2+i))); err != nil {
+			if err := w.SaveWitness([]byte(fmt.Sprintf(`{"envelopes":{},"generation":%d}`, round*2+i)), rbstate.Evidence{}); err != nil {
 				t.Fatal(err)
 			}
 		}

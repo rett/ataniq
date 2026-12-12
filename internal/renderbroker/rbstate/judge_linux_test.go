@@ -2,6 +2,7 @@ package rbstate_test
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,7 +19,7 @@ func init() { rbstate.WitnessJudge = judge }
 
 // judge opens a witness in a private folder under t's temporary folder,
 // holding seed as the owner's amendment of a new broker's genesis.
-func judge(t *testing.T, seed []byte) rbstate.Witness {
+func judge(t *testing.T, seed []byte, key ed25519.PublicKey) rbstate.Witness {
 	t.Helper()
 	doc, err := rbstate.ParseWitness(seed)
 	if err != nil {
@@ -37,7 +38,7 @@ func judge(t *testing.T, seed []byte) rbstate.Witness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.Genesis(0, first); err != nil {
+	if _, err := w.Genesis(0, first, key); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Close(); err != nil {
@@ -63,7 +64,7 @@ func (j judged) LoadWitness() ([]byte, error) {
 	return s.Witness, err
 }
 
-func (j judged) SaveWitness(wire []byte) error {
+func (j judged) SaveWitness(wire []byte, ev rbstate.Evidence) error {
 	s, err := j.w.Read(0)
 	if err != nil {
 		return err
@@ -83,7 +84,7 @@ func (j judged) SaveWitness(wire []byte) error {
 	case committedOnly(s.Witness, cur, next):
 		got, err = j.w.Commit(s.Seq, wire)
 	default:
-		got, err = j.w.Prepare(s.Seq, wire)
+		got, err = j.w.Prepare(s.Seq, wire, ev)
 	}
 	if err != nil {
 		return err

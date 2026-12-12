@@ -605,3 +605,140 @@ ID. Use a fresh witness directory and identity with a higher activation epoch
 for the new home pin. Repeat both directions of the pin exchange and the
 create-only enrollment above. Check the new genesis and receipt against the
 owner's outside record before reopening admission.
+
+## Render-broker anchor
+
+The anchor lives inside the existing authority-host witness service. The
+witness polls the relay on the AI host using its existing service certificate,
+Ed25519 signing key and activation epoch.
+
+1. As the owner on the authority host, add one accept line before the
+   witness UID's final drop in the existing nftables output filter, in the
+   persistent ruleset. Use the numeric witness UID. For IPv6 substitute
+   `ip6 daddr`. The service's existing address allowance covers the relay.
+
+   ```nft
+   meta skuid WITNESS_UID ip daddr HOME_ADDRESS tcp dport ANCHOR_PORT accept
+   ```
+
+   As for the home rule, verify the live rules, their order and counters.
+   Capture the reviewed ruleset with `sudo nft list ruleset > nft.txt`.
+   [Release baseline procedure](../deploy/authority-host/README.md#filling-the-allowlists)
+
+2. Fill the release tree with `ah-release baseline` (`--nft nft.txt`) and the
+   approved unit and port lists, from a source whose witness knows the anchor
+   kinds. Build it and switch to that one signed release, which carries both
+   the anchor-aware witness and the new `share/nft.digest`. Keep the existing
+   home configuration through the switch. Do this in the same sitting as step
+   1 and do not reboot in between: until the switch, a post or full no-AI
+   check (one runs at every boot) reports `HIT nft ruleset digest-differs`
+   and inhibits the witness's decisions, broker reads and advances included.
+   Use the active release's `bin/ataniq-witness` for the commands below.
+   `CONFIG` is the absolute path to the witness configuration.
+   [Release switch procedure](../deploy/authority-host/README.md#putting-a-release-on-the-host)
+
+   ```sh
+   sudo ah-fetch --second-builder-digest DIGEST RELEASE_ID
+   ```
+
+3. Add this top-level member to `CONFIG`. Use the canonical literal IP from
+   `home_endpoint` and the relay's separate decimal TCP port. Bracket an IPv6
+   address. Replace `RELAY_TLS_PIN` with the independently verified lowercase
+   hex SHA-256 of the relay's TLS public key (SPKI). It must be distinct from
+   the home, witness service and owner TLS pins. The poll interval is in
+   milliseconds, with a minimum of 25.
+
+   ```json
+   "anchor": {
+     "endpoint": "HOME_ADDRESS:ANCHOR_PORT",
+     "tls_pin": "RELAY_TLS_PIN",
+     "store": "/var/lib/ataniq-witness/anchor",
+     "poll_interval_ms": 1000
+   }
+   ```
+
+4. As root, stop the witness. Create the dedicated, empty anchor directory
+   owned by the witness account, mode 0700. Sync it and its parent. Initialize
+   it once as the service account, then start the existing unit.
+
+   ```sh
+   systemctl stop ataniq-witness.service
+   install -d -m 0700 -o ataniq-witness -g ataniq-witness /var/lib/ataniq-witness/anchor
+   sync -f /var/lib/ataniq-witness
+   runuser -u ataniq-witness -- /opt/authority-host/current/bin/ataniq-witness init --anchor --config CONFIG
+   ```
+
+   Initialization prints `anchor store initialized`. With the witness
+   still stopped, provide its private runtime directory for the check.
+
+   ```sh
+   install -d -m 0700 -o ataniq-witness -g ataniq-witness /run/ataniq-witness
+   runuser -u ataniq-witness -- /opt/authority-host/current/bin/ataniq-witness check --config CONFIG
+   ```
+
+   After `witness check ok`, start the witness.
+
+   ```sh
+   systemctl start ataniq-witness.service
+   ```
+
+5. With the witness running, enroll the broker as local root. Take the whole
+   OpenSSH key line following `broker_public_key` in the broker's journal.
+   If the broker has yet to make its key, do the relay start and first broker
+   start in the [AI-host sitting](render-broker.md#anchor-sitting) now.
+
+   ```sh
+   ataniq-witness anchor-enroll --config CONFIG --broker-key 'ssh-ed25519 BASE64'
+   ```
+
+   The reply is `slot=FINGERPRINT fingerprint=FINGERPRINT`. Compare both
+   values with the independently recorded `broker_key_id` from the AI host.
+   Continue only on an exact match. Keep the slot fingerprint for status and
+   retirement.
+
+6. As local root, read the slot using the fingerprint you kept.
+
+   ```sh
+   ataniq-witness anchor-status --config CONFIG --slot FINGERPRINT
+   ```
+
+   Before its first advance the slot reads
+   `slot=FINGERPRINT sequence=0 head=none generation=0 count=0 retired=false`.
+   Later reads show the held sequence and head, broker generation, number of
+   accepted advances for this slot and retirement flag. If enrollment or
+   retirement loses its reply, check status before acting again. A key can
+   be enrolled only once in this store. During a release switch the decision
+   guard inhibits broker reads and advances as well as enrollment and
+   retirement. The owner can still inspect slot status.
+
+   If an anchor write fails, `anchor-status` exits with
+   `anchor store broken: storage failure, reopen required`. The witness
+   stops answering broker reads and advances until the store is reopened.
+
+**If the AI host's broker state was restored behind the anchor**, the only
+way forward is to start over. Fence the broker and retire its old slot as
+local root on the authority host.
+
+```sh
+ataniq-witness anchor-retire --config CONFIG --slot FINGERPRINT
+```
+
+The reply is `slot=FINGERPRINT retired=true`. On the AI host, as root, move
+the old broker and local witness state aside. Never delete evidence. Start
+with empty state so the broker makes a new key. Enroll the new key, compare
+the fingerprint, re-pin it on Qargi's side and re-issue envelopes. There is
+no command that accepts restored state. [AI-host recovery](render-broker.md#anchor-sitting)
+
+**When re-provisioning the authority witness**, the old anchor store will
+not open under a new signing key or epoch. As at capacity, fence every
+broker and retire its slot before replacing the witness. Preserve the old
+store and initialize a new one. Update `render-anchor-pins` on each AI host,
+make fresh broker keys from fresh state, enroll them in the new store,
+re-pin them on Qargi's side and re-issue envelopes for every broker.
+[Broker start-over procedure](render-broker.md#anchor-sitting)
+
+**If the authority host's own anchor store was restored from backup**, its
+held mark can be older than the broker's real state. If the broker's journal
+contains that mark, its anchor checks pass. The anchor protects less until it
+advances again. For a clean backup, stop the witness and keep the anchor
+`journal` and `tip` together from that same stop.

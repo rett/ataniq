@@ -280,7 +280,7 @@ func TestDiskOpenSyncsParents(t *testing.T) {
 			dir := stateDir(t)
 			for _, round := range []string{"new", "existing"} {
 				var points []string
-				d, err := openDomain(dir, kind, func(p string) error { points = append(points, p); return nil })
+				d, err := openDomain(dir, kind, nil, func(p string) error { points = append(points, p); return nil })
 				if err != nil {
 					t.Fatalf("%s: %v", round, err)
 				}
@@ -302,7 +302,7 @@ func TestDiskOpenFailedParentSync(t *testing.T) {
 			t.Run(kind+"/"+point, func(t *testing.T) {
 				dir := stateDir(t)
 				point = strings.Replace(point, "STATE", dir, 1)
-				d, err := openDomain(dir, kind, func(p string) error {
+				d, err := openDomain(dir, kind, nil, func(p string) error {
 					if p == point {
 						return errInjected
 					}
@@ -312,7 +312,7 @@ func TestDiskOpenFailedParentSync(t *testing.T) {
 					t.Fatalf("open: %v", err)
 				}
 				var synced []string
-				d, err = openDomain(dir, kind, func(p string) error { synced = append(synced, p); return nil })
+				d, err = openDomain(dir, kind, nil, func(p string) error { synced = append(synced, p); return nil })
 				if err != nil {
 					t.Fatalf("open after the failed sync: %v", err)
 				}

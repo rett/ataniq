@@ -3,6 +3,7 @@ package rbvector
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -36,7 +37,7 @@ import (
 //   - the harness's own first witness goes to the server as the broker's
 //     genesis; damage to the witness (drop_witness) is written as the
 //     owner's offline amendment, with the server stopped, so it lands in the
-//     journal as an amend mark and the anchor still holds; damage to the
+//     journal as an amend mark beyond the anchor; damage to the
 //     store and a restored store snapshot are written to the store's files.
 //
 // At the end of each case the witness's folder must open, its journal
@@ -60,6 +61,14 @@ func TestVectorsWitnessd(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				inside++
 				h := newWitnessHarness(t)
+				// In 60d the core alone can quarantine the affected envelope.
+				// The disk witness detects the amendment at startup, so both
+				// that startup and the following launch must answer BROKER_DOWN.
+				if name == restoreCase {
+					c.Answers[3]["answer"] = "error"
+					c.Answers[3]["code"] = "BROKER_DOWN"
+					c.Answers[4]["code"] = "BROKER_DOWN"
+				}
 				err := RunBroker(c, h.factory)
 				if err == nil {
 					err = h.err
@@ -269,7 +278,7 @@ func (h *witnessHarness) sync(f *Fakes) error {
 	if w := f.Domains.Witness.Bytes(); !bytes.Equal(w, h.disk.witness) {
 		var err error
 		if h.disk.witness == nil {
-			err = h.saveWitness(w)
+			err = h.saveWitness(w, genesisEvidence())
 		} else {
 			err = h.amend(w)
 		}
@@ -285,6 +294,10 @@ func (h *witnessHarness) sync(f *Fakes) error {
 	return nil
 }
 
+func genesisEvidence() rbstate.Evidence {
+	return rbstate.Evidence{BrokerKey: VectorSigner().(signer).key.Public().(ed25519.PublicKey)}
+}
+
 // amend writes damage to the witness as the owner's offline amendment.
 func (h *witnessHarness) amend(wire []byte) error {
 	h.stopServer()
@@ -294,7 +307,17 @@ func (h *witnessHarness) amend(wire []byte) error {
 		return err
 	}
 	h.amends++
-	return h.readBack(wire)
+	// Inspect the injected damage on the witness side. The broker's next
+	// read must judge it against its own anchor.
+	state, err := h.server.w.Read(0)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(state.Witness, wire) {
+		return errors.New("the amended document does not read back from the witness")
+	}
+	h.disk.witness = state.Witness
+	return nil
 }
 
 // check reads both domains back and compares them with what the harness
@@ -304,11 +327,11 @@ func (h *witnessHarness) check() error {
 	if err != nil {
 		return h.fault(fmt.Errorf("witness: read the store: %w", err))
 	}
-	w, err := h.client.LoadWitness()
+	w, err := h.server.w.Read(0)
 	if err != nil {
 		return h.fault(fmt.Errorf("witness: read the witness: %w", err))
 	}
-	if !bytes.Equal(s, h.disk.store) || !bytes.Equal(w, h.disk.witness) {
+	if !bytes.Equal(s, h.disk.store) || !bytes.Equal(w.Witness, h.disk.witness) {
 		return h.fault(errors.New("witness: the folders do not hold the domains last written"))
 	}
 	return nil
@@ -330,8 +353,8 @@ func (h *witnessHarness) saveStore(wire []byte) error {
 	return nil
 }
 
-func (h *witnessHarness) saveWitness(wire []byte) error {
-	if err := h.client.SaveWitness(wire); err != nil {
+func (h *witnessHarness) saveWitness(wire []byte, ev rbstate.Evidence) error {
+	if err := h.client.SaveWitness(wire, ev); err != nil {
 		return err
 	}
 	h.writes++
@@ -390,12 +413,12 @@ func (d witnessClient) LoadWitness() ([]byte, error) {
 	return d.h.client.LoadWitness()
 }
 
-func (d witnessClient) SaveWitness(wire []byte) error {
+func (d witnessClient) SaveWitness(wire []byte, ev rbstate.Evidence) error {
 	w, err := ParseWitness(wire)
 	if err != nil {
 		return err
 	}
-	if err := d.h.saveWitness(wire); err != nil {
+	if err := d.h.saveWitness(wire, ev); err != nil {
 		return d.h.fault(fmt.Errorf("witness: save the witness: %w", err))
 	}
 	d.f.Domains.Witness = w

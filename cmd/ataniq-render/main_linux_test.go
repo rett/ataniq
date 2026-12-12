@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -52,6 +53,9 @@ const peersFile = `{
 
 // fakeHost is the system as the command reads it.
 type fakeHost struct {
+	authority  *testAuthority
+	usePinFile bool
+
 	t        *testing.T
 	euid     int
 	users    map[string]uint32
@@ -170,6 +174,7 @@ func layoutIn(t *testing.T) hostlayout.Layout {
 		}
 	}
 	l.ConfigDir = conf
+	l.RenderAnchorPinsPath = filepath.Join(conf, "render-anchor-pins")
 	l.RenderSignersPath = filepath.Join(conf, "render-signers")
 	l.RenderGatePeersPath = filepath.Join(conf, "render-gate-peers")
 	writePeers(t, l.RenderGatePeersPath, peersFile)
@@ -208,8 +213,9 @@ func ownerPin(t *testing.T, principal string) hostkey.Pin {
 func goodHost(t *testing.T, l hostlayout.Layout) *fakeHost {
 	self := uint32(os.Geteuid())
 	return &fakeHost{t: t, euid: int(self), pin: ownerPin(t, "owner@test.invalid"),
-		users:  map[string]uint32{l.RenderUser: self, l.RenderWitnessUser: self + 1000, gateUser: gateUID},
-		groups: map[string]uint32{l.RenderGateGroup: gateGID}}
+		authority: newTestAuthority(t, l.RenderStateDir),
+		users:     map[string]uint32{l.RenderUser: self, l.RenderWitnessUser: self + 1000, gateUser: gateUID},
+		groups:    map[string]uint32{l.RenderGateGroup: gateGID}}
 }
 
 // startWitness serves a witness in the layout's witness folder on its
@@ -604,11 +610,88 @@ func TestMissingWitnessKeepsBrokerDown(t *testing.T) {
 		}
 		stop()
 		code, out := runOnce(t, h, l)
-		if code != 1 || !strings.Contains(out, "the broker is down after its startup: error BROKER_DOWN") ||
+		if code != 1 || !strings.Contains(out, "refused: local witness anchor check") ||
 			!strings.Contains(out, "connect to the witness") {
 			t.Fatalf("exit %d:\n%s", code, out)
 		}
 	})
+}
+
+// Capture both domains, including the journal that records every generation.
+func stateFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	tree := os.DirFS(dir)
+	err := fs.WalkDir(tree, ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			files[path+"/"] = ""
+			return nil
+		}
+		data, err := fs.ReadFile(tree, path)
+		files[path] = string(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+func TestMissingWitnessAnchorWithStoreRefuses(t *testing.T) {
+	l := layoutIn(t)
+	h := goodHost(t, l)
+	key, _, err := hostkey.LoadOrCreate(l.RenderStateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	domains, err := rbvector.NewDomains(vectorCase(t, "01-valid-request.json").Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := witnessd.Open(l.RenderWitnessStateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if _, err := w.Genesis(0, domains.Witness.Bytes(), key.Public()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := diskstore.OpenStore(l.RenderStateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveStore(domains.Store.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// A refused open must leave even an interrupted store write in place.
+	if err := os.WriteFile(filepath.Join(l.RenderStateDir, "store", ".tmp-interrupted"), []byte("partial"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, keyState := range []string{"key present", "key missing"} {
+		t.Run(keyState, func(t *testing.T) {
+			if keyState == "key missing" {
+				if err := os.Remove(filepath.Join(l.RenderStateDir, hostkey.KeyFile)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store := stateFiles(t, l.RenderStateDir)
+			witness := stateFiles(t, l.RenderWitnessStateDir)
+			code, out := runRefused(t, h, l)
+			const want = "ataniq-render: refused: the witness anchor is missing while the store holds state; the owner decides what follows\n"
+			if code != 1 || out != want {
+				t.Errorf("exit %d, output %q, want exit 1 and %q", code, out, want)
+			}
+			if !maps.Equal(store, stateFiles(t, l.RenderStateDir)) || !maps.Equal(witness, stateFiles(t, l.RenderWitnessStateDir)) {
+				t.Error("the refused start changed state")
+			}
+		})
+	}
 }
 
 // The instance key is made only for a new broker. A broker whose key file
@@ -780,10 +863,16 @@ func TestLostStoreRefuses(t *testing.T) {
 // document, so only the store is saved. That start had made the instance key
 // before it saved anything, as every first start does.
 func TestFirstStartResumes(t *testing.T) {
+	t.Run("anchor present", func(t *testing.T) { firstStartResumes(t, false) })
+	t.Run("anchor removed", func(t *testing.T) { firstStartResumes(t, true) })
+}
+
+func firstStartResumes(t *testing.T, removeAnchor bool) {
 	l := layoutIn(t)
 	h := goodHost(t, l)
 	startWitness(t, l, h)
-	if _, created, err := hostkey.LoadOrCreate(l.RenderStateDir); err != nil || !created {
+	key, created, err := hostkey.LoadOrCreate(l.RenderStateDir)
+	if err != nil || !created {
 		t.Fatalf("the first start's key: created %v, %v", created, err)
 	}
 	anchor, err := witnessd.OpenAnchor(l.RenderStateDir)
@@ -800,10 +889,15 @@ func TestFirstStartResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The first document only: a store that never saved.
-	if _, err := openDomains(s, &witnessOnly{c}, h.pin, func(string, ...any) {}); !errors.Is(err, errStopped) {
+	if _, err := openDomains(s, &witnessOnly{c}, key.Public(), h.pin, func(string, ...any) {}); !errors.Is(err, errStopped) {
 		t.Fatalf("openDomains = %v", err)
 	}
 	s.Close()
+	if removeAnchor {
+		if err := os.Remove(filepath.Join(l.RenderStateDir, witnessd.AnchorName)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	b := start(t, h, l, options{})
 	b.serving(t)
 	if code := b.stop(t); code != 0 {
@@ -822,8 +916,8 @@ var errStopped = errors.New("stopped after the witness's first document")
 type witnessOnly struct{ c *witnessd.Client }
 
 func (w *witnessOnly) LoadWitness() ([]byte, error) { return w.c.LoadWitness() }
-func (w *witnessOnly) SaveWitness(wire []byte) error {
-	if err := w.c.SaveWitness(wire); err != nil {
+func (w *witnessOnly) SaveWitness(wire []byte, ev rbstate.Evidence) error {
+	if err := w.c.SaveWitness(wire, ev); err != nil {
 		return err
 	}
 	return errStopped
@@ -1001,13 +1095,20 @@ func vectorCase(t *testing.T, name string) *rbvector.Case {
 
 // memDomains holds a broker's two durable domains in memory, and passes
 // every crash boundary.
-type memDomains struct{ store, witness []byte }
+type memDomains struct {
+	store, witness []byte
+	evidence       rbstate.Evidence
+}
 
-func (m *memDomains) LoadStore() ([]byte, error)    { return bytes.Clone(m.store), nil }
-func (m *memDomains) SaveStore(wire []byte) error   { m.store = bytes.Clone(wire); return nil }
-func (m *memDomains) LoadWitness() ([]byte, error)  { return bytes.Clone(m.witness), nil }
-func (m *memDomains) SaveWitness(wire []byte) error { m.witness = bytes.Clone(wire); return nil }
-func (m *memDomains) Checkpoint(string)             {}
+func (m *memDomains) LoadStore() ([]byte, error)   { return bytes.Clone(m.store), nil }
+func (m *memDomains) SaveStore(wire []byte) error  { m.store = bytes.Clone(wire); return nil }
+func (m *memDomains) LoadWitness() ([]byte, error) { return bytes.Clone(m.witness), nil }
+func (m *memDomains) SaveWitness(wire []byte, ev rbstate.Evidence) error {
+	m.witness = bytes.Clone(wire)
+	m.evidence = ev
+	return nil
+}
+func (m *memDomains) Checkpoint(string) {}
 
 // eventClock is the time of the vector event being run.
 type eventClock struct{ now string }

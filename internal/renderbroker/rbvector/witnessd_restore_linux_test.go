@@ -48,7 +48,7 @@ func newRestoreRig(t *testing.T) *restoreRig {
 	if err := r.h.store.SaveStore(domains.Store.Bytes()); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.h.client.SaveWitness(domains.Witness.Bytes()); err != nil {
+	if err := r.h.client.SaveWitness(domains.Witness.Bytes(), genesisEvidence()); err != nil {
 		t.Fatal(err)
 	}
 	r.process()
@@ -201,10 +201,10 @@ func TestRestoreWitnessdGeneration(t *testing.T) {
 	r.frozen(reply)
 }
 
-// The phase 1 limit (package witnessd): both folders restored together to
-// copies of the same moment go undetected. This test pins the limit; phase
-// 2 turns it into a refusal.
-func TestRestoreWitnessdBothUndetectedInPhase1(t *testing.T) {
+// The local witness alone accepts matching snapshots of both folders.
+// TestRemoteAnchorRestoresAndEnrollment in cmd/ataniq-render checks that
+// startup refuses the restore when the authority holds a later mark.
+func TestRestoreBothFoldersWithLocalWitnessAlone(t *testing.T) {
 	r := newRestoreRig(t)
 	r.event(0, "qualified")
 	r.event(1, "ack")
@@ -215,7 +215,7 @@ func TestRestoreWitnessdBothUndetectedInPhase1(t *testing.T) {
 	r.restore(brokerSnap, r.h.brokerDir)
 	r.restore(witnessSnap, r.h.witnessDir)
 	if reply := r.restart(); reply.Answer != "recovered" || code(reply) != "" {
-		t.Fatalf("startup on both folders restored: %s %s: phase 2 detects it; update this test", reply.Answer, code(reply))
+		t.Fatalf("local witness startup on matching restored folders: %s %s", reply.Answer, code(reply))
 	}
 }
 

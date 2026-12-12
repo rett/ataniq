@@ -2,6 +2,7 @@ package witnessd
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,7 +86,7 @@ func checkGenesis(next *rbstate.WitnessDoc) error {
 // checkNew, and every successor the change binds to those of checkBindings.
 // The rules are those of rbstate's writes (the package comment
 // lists them with the write each allowed change comes from).
-func checkChange(cur, next *rbstate.WitnessDoc) error {
+func checkChange(cur, next *rbstate.WitnessDoc, proof receiptProof) error {
 	if cur.LastTime != nil && (next.LastTime == nil || rbstate.Behind(cur, *next.LastTime)) {
 		return history("the clock floor would go back")
 	}
@@ -100,7 +101,7 @@ func checkChange(cur, next *rbstate.WitnessDoc) error {
 		case sameJSON(cwe, nwe):
 			continue
 		}
-		if err := checkEntry(cur, next, id, cwe, nwe); err != nil {
+		if err := checkEntry(cur, next, id, cwe, nwe, proof); err != nil {
 			return err
 		}
 	}
@@ -108,9 +109,21 @@ func checkChange(cur, next *rbstate.WitnessDoc) error {
 		if _, ok := cur.Envelopes[id]; ok {
 			continue
 		}
-		if err := checkNew(next, id, next.Envelopes[id]); err != nil {
+		entry := next.Envelopes[id]
+		if entry == nil {
+			return history("envelope %s has no entry", id)
+		}
+		if err := checkNew(next, id, entry); err != nil {
 			return err
 		}
+		if entry.Current != nil {
+			if err := proof.successor(id, nil, entry.Current); err != nil {
+				return history("envelope %s: %v", id, err)
+			}
+		}
+	}
+	if len(proof.receipts) != 0 || len(proof.unusedOwners) != 0 {
+		return history("evidence outside a receipt extension")
 	}
 	return checkBindings(cur, next)
 }
@@ -149,7 +162,7 @@ func checkChange(cur, next *rbstate.WitnessDoc) error {
 //     cleared, completed or dropped (resolvePending), and never replaced;
 //   - a retirement is kept (checkRetirement), and a new one binds a
 //     successor as commitSuccessor does (checkBindings).
-func checkEntry(cur, next *rbstate.WitnessDoc, id string, cwe, nwe *rbstate.WitnessEntry) error {
+func checkEntry(cur, next *rbstate.WitnessDoc, id string, cwe, nwe *rbstate.WitnessEntry, proof receiptProof) error {
 	refuse := func(format string, a ...any) error {
 		return history("envelope %s: %s", id, fmt.Sprintf(format, a...))
 	}
@@ -196,7 +209,7 @@ func checkEntry(cur, next *rbstate.WitnessDoc, id string, cwe, nwe *rbstate.Witn
 		// The previous summary is now the last committed one, which the
 		// switch above allowed; a new prepared summary must follow it.
 		if !sameJSON(nwe.Current, cwe.Current) {
-			if err := successor(now, nwe.Current); err != nil {
+			if err := proof.successor(id, now, nwe.Current); err != nil {
 				return refuse("its prepared summary: %v", err)
 			}
 		}
@@ -225,14 +238,24 @@ func checkEntry(cur, next *rbstate.WitnessDoc, id string, cwe, nwe *rbstate.Witn
 		if err != nil {
 			return refuse("the pending release's final state does not read: %v", err)
 		}
-		if err := successor(cwe.Current, &final.Summary); err != nil {
-			return refuse("the pending release's final summary: %v", err)
-		}
-		if err := successor(last, &final.Summary); err != nil {
-			return refuse("the pending release's final summary: %v", err)
-		}
 		if err := releasePlanned(cwe.Current, last, nwe.PendingRelease, &final.Summary); err != nil {
 			return refuse("the pending release's final summary: %v", err)
+		}
+		raw := proof.receipts[id]
+		if err := proof.successor(id, last, &final.Summary); err != nil {
+			return refuse("the pending release's final summary: %v", err)
+		}
+		// The supplied suffix starts at the last committed head. If the
+		// release was planned over a prepared current summary, it must
+		// also extend that head and keep its stop transitions.
+		if cwe.Current != last {
+			count := final.Summary.Head.Sequence - headSequence(cwe.Current)
+			if count < 1 || count > int64(len(raw)) {
+				return refuse("missing receipts after the prepared head")
+			}
+			if err := proof.checkExtension(id, cwe.Current, &final.Summary, raw[int64(len(raw))-count:]); err != nil {
+				return refuse("the pending release's prepared base: %v", err)
+			}
 		}
 	case cwe.PendingRelease != nil && nwe.PendingRelease != nil && !sameJSON(cwe.PendingRelease, nwe.PendingRelease):
 		return refuse("its pending release would be replaced")
@@ -398,10 +421,7 @@ func stranded(w *rbstate.WitnessDoc, sid string) bool {
 //   - stop notices and release plans are only added: each one witnessed
 //     stays with its value.
 //
-// A rising head is not shown to extend the witnessed chain: the summary
-// carries no link to the receipt before its head, so the witness takes the
-// new head and the counters as the broker states them, within the rules
-// above.
+// Previously prepared summaries have already supplied their receipts.
 func successor(base, next *rbstate.Summary) error {
 	if base == nil {
 		return nil
@@ -448,6 +468,89 @@ func successor(base, next *rbstate.Summary) error {
 		if w, ok := next.Plans[k]; !ok || w != v {
 			return fmt.Errorf("its release plan %s would be dropped or changed", k)
 		}
+	}
+	return nil
+}
+
+// receiptProof consumes the evidence only when a prepare first proposes a head.
+type receiptProof struct {
+	key          ed25519.PublicKey
+	receipts     map[string][]json.RawMessage
+	owners       map[string]json.RawMessage
+	unusedOwners map[string]json.RawMessage
+}
+
+func newProof(key ed25519.PublicKey, ev rbstate.Evidence) receiptProof {
+	return receiptProof{key, maps.Clone(ev.Receipts), ev.OwnerRecords, maps.Clone(ev.OwnerRecords)}
+}
+
+func (p receiptProof) successor(id string, base, next *rbstate.Summary) error {
+	if err := p.checkExtension(id, base, next, p.receipts[id]); err != nil {
+		return err
+	}
+	if next.Head != nil && next.Head.Sequence > headSequence(base) {
+		delete(p.receipts, id)
+	}
+	return nil
+}
+
+func headSequence(s *rbstate.Summary) int64 {
+	if s == nil || s.Head == nil {
+		return 0
+	}
+	return s.Head.Sequence
+}
+
+func (p receiptProof) checkExtension(id string, base, next *rbstate.Summary, raw []json.RawMessage) error {
+	if err := successor(base, next); err != nil {
+		return err
+	}
+	var head *rbstate.Head
+	var stops []rbstate.Stop
+	seq := headSequence(base)
+	if base != nil {
+		head = base.Head
+	}
+	if next.Head == nil || (head != nil && next.Head.Sequence == seq) {
+		return nil
+	}
+	if next.Head.Sequence <= seq || int64(len(raw)) != next.Head.Sequence-seq {
+		return errors.New("receipt count does not match the head advance")
+	}
+	if base != nil {
+		for _, pair := range base.Stops {
+			stops = append(stops, rbstate.Stop{Sequence: pair.Sequence, Code: pair.Value})
+		}
+	}
+	entry := rbstate.Entry{Receipts: raw, OwnerRecords: p.owners}
+	end, cumulative, stops, err := rbstate.ExtendChain(id, next.Digest, head, stops, &entry, p.verify)
+	if err != nil {
+		return err
+	}
+	if *end != *next.Head || cumulative != next.Counters {
+		return errors.New("receipt head or cumulative counters disagree with the summary")
+	}
+	if len(stops) != len(next.Stops) {
+		return errors.New("unresolved stops disagree with the summary")
+	}
+	for i, stop := range stops {
+		if (rbstate.Pair{Sequence: stop.Sequence, Value: stop.Code}) != next.Stops[i] {
+			return errors.New("unresolved stops disagree with the summary")
+		}
+	}
+	return nil
+}
+
+func (p receiptProof) verify(raw json.RawMessage, receipt *rbrecord.Receipt) error {
+	if err := receipt.VerifySignature(p.key, raw); err != nil {
+		return err
+	}
+	if name := receipt.OwnerRecordSHA256; name != nil {
+		digest, err := rbjson.RecordDigest(p.owners[string(*name)])
+		if err != nil || digest != string(*name) {
+			return errors.New("missing or mismatched owner record")
+		}
+		delete(p.unusedOwners, string(*name))
 	}
 	return nil
 }

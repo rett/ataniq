@@ -456,6 +456,10 @@ func (b *Broker) commitRelease(id, now string, e *Entry, we *WitnessEntry, p *re
 		return refusal(rbrecord.ReleaseStale)
 	}
 	current := w.Envelopes[id]
+	var ev Evidence
+	if err := ev.add(id, lastCommitted(current), &p.final, p.candidate); err != nil {
+		return err
+	}
 	floor := now
 	w.LastTime = &floor
 	pending := p.pending
@@ -483,7 +487,7 @@ func (b *Broker) commitRelease(id, now string, e *Entry, we *WitnessEntry, p *re
 	if err := b.fence(); err != nil {
 		return err
 	}
-	if err := b.threeSteps(w.LastTime, prepared, store, committed); err != nil {
+	if err := b.threeSteps(w.LastTime, prepared, store, committed, ev); err != nil {
 		return err
 	}
 	b.rememberChain(id, final.Entry, p.candidate.Stopped)

@@ -350,13 +350,16 @@ except where the owner is named:
 1. Upgrade the dev base: the install kit's `--phase base` with the dev names
    file from the commit to deploy (the plan read, `--confirm HEX`, then
    `systemctl daemon-reload`). It makes the render gate group, the render run
-   folders and the five render units.
+   folders and the six render units, including the anchor relay.
 2. Deploy with `deploy.sh --run HOST` (it installs the eleven executables and
    rewrites the digests and the waiver's `builds`).
 3. Write the dev signers file, the packs and the gate peers file (the dev
    names' `RENDER_SIGNERS`, `RENDER_PACKS` and `RENDER_GATE_PEERS`, root's,
    by hand). The owner keeps the owner pin key.
-4. Start the dev render units: the witness's socket, then the broker's gate and
+4. For a scratch trial with remote anchoring, first configure the pins and firewall
+   as described in [the install guide](../../deploy/ai-host/svc-users/INSTALL.md#the-anchor-relay)
+   and start `ataniq-dev-render-anchor-relay.service`. A trial with the dev
+   anchor switched off can proceed directly to the sockets. Start the dev render units: the witness's socket, then the broker's gate and
    operator sockets (the services start on use). The owner types
    `ataniq-render key enter` for a provider key.
 5. Only now render the lead's inputs again (`agent-kit.sh --write`) and take a
