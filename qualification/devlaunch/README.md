@@ -176,6 +176,28 @@ owner installs a new one. And every start still needs the seat decision.
 
 ## Running a deploy
 
+**Before upgrading a pre-anchor render witness**, preserve its state. The new
+dev render witness refuses to open a journal whose genesis mark lacks
+`broker_key`. The deploy helper restarts running render services, so do this
+before `deploy.sh --run`. As lead in the root shell on the scratch machine,
+stop the sockets and services so socket activation cannot reopen the state.
+Choose a new `EVIDENCE_DIR` outside both state folders on the same filesystem.
+Move both folders there intact. Never delete this evidence.
+
+```sh
+systemctl stop ataniq-dev-render.socket ataniq-dev-render-operator.socket
+systemctl stop ataniq-dev-render.service
+systemctl stop ataniq-dev-render-witness.socket ataniq-dev-render-witness.service
+mkdir -m 0700 EVIDENCE_DIR
+mv /var/lib/ataniq-devlaunch-render /var/lib/ataniq-devlaunch-render-witness EVIDENCE_DIR/
+```
+
+Leave the pair stopped through the deploy. With both state folders fresh,
+the next broker start makes a new key (with remote anchoring enabled, the
+authority must answer first). Enroll the new key at the anchor and pin its
+verified fingerprint as `broker_key_id` on Qargi's side before resuming
+anchored use. Follow the [anchor sitting](../../docs/render-broker.md#anchor-sitting).
+
 ```
 deploy.sh --run HOST [--rev REV]
 deploy.sh --dry [HOST] [--rev REV]
@@ -204,6 +226,14 @@ the action of each unit line follows from its state before: a unit that was
 smoke failure. So is a unit that was not running before the install and is
 running (or starting, reloading or stopping) after it, since
 it may run the old executable: restart that unit by hand, or deploy again.
+
+A running dev anchor relay keeps the old executable because neither
+`deploy.sh` nor `deploy-root.sh` restarts its unit. After the deploy, the lead restarts
+that running relay by hand as root on the scratch machine.
+
+```sh
+systemctl restart ataniq-dev-render-anchor-relay.service
+```
 
 The seat is judged by its Go build information, by the same function
 `judge_seat` in both scripts, and never by searching its bytes for lines of
@@ -351,7 +381,9 @@ except where the owner is named:
    file from the commit to deploy (the plan read, `--confirm HEX`, then
    `systemctl daemon-reload`). It makes the render gate group, the render run
    folders and the six render units, including the anchor relay.
-2. Deploy with `deploy.sh --run HOST` (it installs the eleven executables and
+2. If upgrading a pre-anchor render witness, first move the old render state
+   aside as described under [Running a deploy](#running-a-deploy).
+   Deploy with `deploy.sh --run HOST` (it installs the eleven executables and
    rewrites the digests and the waiver's `builds`).
 3. Write the dev signers file, the packs and the gate peers file (the dev
    names' `RENDER_SIGNERS`, `RENDER_PACKS` and `RENDER_GATE_PEERS`, root's,
