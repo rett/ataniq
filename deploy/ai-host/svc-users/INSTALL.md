@@ -42,7 +42,7 @@ from its own code:
   Use it at sitting S5 on an AI host. Set `AUTHORITY_IP` in the verified
   host copy before any phase, including a `--dry` plan. With the shipped
   `SET_AUTHORITY_IP` placeholder the kit reports
-  `install.sh: refused: names file: line 89: AUTHORITY_IP requires a unicast IP literal`.
+  `install.sh: refused: names file: line N: AUTHORITY_IP requires a unicast IP literal`.
 - `deploy/ai-host/names/dev.names` holds the dev names: no path, account, group,
   unit or slice of it is a release one. Use it on the scratch machine only, after
   the dev deploy kit (`qualification/devlaunch/`) has made its one-time folders
@@ -400,9 +400,29 @@ The relay uses mode 0660 and checks the connecting UID.
 ## Upgrades are not this kit's
 
 If phase base ran before the anchor relay existed, `svc-users.sh --check`
-reports `ServiceAccountMissing` for `ataniq-render-anchor-relay`. As owner,
-review and apply phase base again with the configured release names file to
-create the missing relay account, then repeat the check.
+reports `ServiceAccountMissing` for `ataniq-render-anchor-relay`. The new
+release render unit adds `Wants=` and `After=` for the relay. Phase base
+finds different bytes at `base.unit.render` and exits 2 before creating
+the account. As owner, upgrade by hand as root on the AI host.
+
+1. Review the plan from `sh install.sh --dry --names FILE --phase base`
+   using the configured release names file. Create the relay account with
+   the exact `run:` command under `base.account.render-anchor-relay`.
+   Its form is shown below. Use the shell path printed in your plan for
+   `SHELL_PATH`.
+
+   ```sh
+   useradd --system --user-group --no-create-home --home-dir / --shell SHELL_PATH ataniq-render-anchor-relay
+   ```
+
+2. Install the text rendered by `base.unit.render-anchor-relay` at
+   `/etc/systemd/system/ataniq-render-anchor-relay.service`. Replace
+   `/etc/systemd/system/ataniq-render.service` with the exact bytes rendered
+   by `base.unit.render`. Both files must be root:root, mode 0644.
+   Run `systemctl daemon-reload`.
+3. Verify the host with `sh install.sh --run --names FILE --phase base`
+   without `--confirm`. Every step must read `already`. Then repeat
+   `svc-users.sh --check`.
 
 The kit installs a layout once. A step whose target is already there in another
 form (an account with other groups, a folder with another mode, a unit file

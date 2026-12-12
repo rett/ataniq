@@ -341,9 +341,11 @@ the render executables and the broker's ordinary configuration is in place.
 
 1. **AI host.** In the root-owned host copy of the release names file, set
    `AUTHORITY_IP` to the authority witness's literal source IP and
-   `ANCHOR_LISTEN_PORT` to the relay's unprivileged TCP port. Run phase base
-   from the installed kit. Read the plan, substitute its digest for `HEX`,
-   apply it, then reload the units.
+   `ANCHOR_LISTEN_PORT` to the relay's unprivileged TCP port. If phase base
+   ran before the relay existed, follow the [manual upgrade procedure](../deploy/ai-host/svc-users/INSTALL.md#upgrades-are-not-this-kits).
+   Run phase base from the installed kit only if it has never run on this
+   host. Read the plan, substitute its digest for `HEX`, apply it, then
+   reload the units.
 
    ```sh
    sh install.sh --run --names NAMES_FILE --phase base
