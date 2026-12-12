@@ -68,7 +68,7 @@ var (
 	// ErrAddressRefused: a destination address is not global unicast.
 	ErrAddressRefused = notSent("transport: destination address refused", rbstate.ErrTransportRefused)
 	// ErrOwnAddress: a destination address belongs to this host.
-	ErrOwnAddress = notSent("transport: destination address belongs to this host", rbstate.ErrNotSent)
+	ErrOwnAddress = notSent("transport: destination address belongs to this host", rbstate.ErrTransportRefused)
 )
 
 // notSentError is a refusal before any byte of the request was written: its
@@ -445,14 +445,25 @@ func (t *Transport) dial(ctx context.Context, network, address string) (net.Conn
 		}
 	}
 	d := net.Dialer{Control: t.control}
+	return dialAddresses(ctx, addrs, t.h.port, d.DialContext)
+}
+
+func dialAddresses(ctx context.Context, addrs []netip.Addr, port uint16, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
 	var last error
 	for _, a := range addrs {
-		conn, err := d.DialContext(ctx, "tcp", netip.AddrPortFrom(a, t.h.port).String())
+		conn, err := dial(ctx, "tcp", netip.AddrPortFrom(a, port).String())
 		if err == nil {
 			return conn, nil
 		}
+		if errors.Is(err, rbstate.ErrTransportRefused) {
+			// A later hook refusal cannot prove that an earlier dial stayed local.
+			if last != nil {
+				return nil, last
+			}
+			return nil, err
+		}
 		last = err
-		if errors.Is(err, ErrAddressRefused) || errors.Is(err, ErrOwnAddress) || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			break
 		}
 	}

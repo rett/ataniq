@@ -1,13 +1,17 @@
 package transport
 
 import (
+	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/netip"
 	"path/filepath"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
+	"ataniq/internal/renderbroker/rbrecord"
 	"ataniq/internal/renderbroker/rbstate"
 )
 
@@ -134,15 +138,39 @@ func TestHoldsKey(t *testing.T) {
 	}
 }
 
-// Only the socket hook's refusal qualifies as TRANSPORT_REFUSED for a
-// global-unicast address on the host's own interface. The earlier local
-// interface check is a separate reason to stop before a connect.
 func TestOwnAddressRefusalClassification(t *testing.T) {
 	a := netip.MustParseAddr("192.0.2.1")
 	tr := Transport{h: hooks{global: func(netip.Addr) bool { return true }, ownAddrs: func() ([]netip.Addr, error) { return []netip.Addr{a}, nil }}}
 	precheck := tr.destination(a)
 	hook := tr.control("tcp4", netip.AddrPortFrom(a, 443).String(), nil)
-	if !errors.Is(precheck, ErrOwnAddress) || errors.Is(precheck, rbstate.ErrTransportRefused) || !errors.Is(hook, ErrOwnAddress) || !errors.Is(hook, rbstate.ErrTransportRefused) {
+	if !errors.Is(precheck, ErrOwnAddress) || !errors.Is(precheck, rbstate.ErrTransportRefused) || !errors.Is(hook, ErrOwnAddress) || !errors.Is(hook, rbstate.ErrTransportRefused) {
 		t.Fatalf("precheck %v, control %v", precheck, hook)
+	}
+}
+func TestMultiAddressSubmitRefusal(t *testing.T) {
+	addrs := []netip.Addr{netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")}
+	for _, tc := range []struct {
+		name   string
+		errors []error
+		code   rbrecord.Code
+	}{
+		{"first hook refuses", []error{ErrOwnAddress}, rbrecord.TransportRefused},
+		{"first dial left host, second hook refuses", []error{syscall.ECONNREFUSED, ErrOwnAddress}, rbrecord.ProviderNoAnswer},
+		{"both dials left host", []error{syscall.ECONNREFUSED, syscall.ECONNREFUSED}, rbrecord.ProviderNoAnswer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			_, err := dialAddresses(t.Context(), addrs, 443, func(_ context.Context, _, address string) (net.Conn, error) {
+				if calls >= len(tc.errors) || address != netip.AddrPortFrom(addrs[calls], 443).String() {
+					t.Fatalf("unexpected dial %d to %s", calls, address)
+				}
+				calls++
+				return nil, tc.errors[calls-1]
+			})
+			o, _ := rbstate.JudgeSubmit(rbstate.Response{}, err, rbstate.Exchange{}, nil)
+			if calls != len(tc.errors) || o.Code != tc.code || errors.Is(err, rbstate.ErrNotSent) != (tc.code == rbrecord.TransportRefused) {
+				t.Fatalf("%d calls, %v: got %s, want %s", calls, err, o.Code, tc.code)
+			}
+		})
 	}
 }
