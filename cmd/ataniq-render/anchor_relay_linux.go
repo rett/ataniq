@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"ataniq/internal/activation"
+	"ataniq/internal/activation/selfcheck"
 	"ataniq/internal/assignment/wire"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/renderbroker/anchorlink"
@@ -53,6 +55,9 @@ func loadAnchorPins(l hostlayout.Layout, owner uint32) (anchorPins, error) {
 }
 
 func serveAnchorRelay(ctx context.Context, h host, l hostlayout.Layout) error {
+	if err := selfcheck.Check(h, activation.ExeRender); err != nil {
+		return err
+	}
 	self, _, err := h.LookupUser(l.RenderAnchorRelayUser)
 	if err != nil {
 		return err

@@ -765,14 +765,19 @@ hashes with the published checksums and sign them in the same record as the
 six managed executable hashes. Install the record, signature and signer pin
 with the permissions in [The activation record](lead-daemon.md#the-activation-record).
 
-On each `serve` start, the broker and the render witness first hash their own
+On each start, the broker, render witness and anchor relay hash their own
 running executable through an open descriptor for `/proc/self/exe`. Each
-checks its hash against its own member of the verified activation record. A
+compares its hash with its member of the verified activation record. The relay
+uses the broker hash because it runs as `ataniq-render anchor-relay`. A
 missing or invalid record, a missing render pair, an unreadable executable
-or a hash mismatch gives `refused: activation-render-hash` before either
-service opens state, keys or sockets. Release verification requires the
+or a hash mismatch gives `refused: activation-render-hash` before any of
+them opens state, keys or sockets. Release verification requires the
 signature and signer pin. A dev build checks its waiver after the dev host
-checks. The operator commands and `anchor-relay` are outside this check.
+checks. The operator commands are outside this check.
+
+This self-check catches a stale, mismatched or wrongly installed build.
+A deliberately replaced binary can omit the check. A peer check, in which
+each side hashes the other's executable, is planned.
 
 After checking its account, the broker reads the root-owned
 `render-anchor-pins`. A release build refuses a missing or invalid file with
