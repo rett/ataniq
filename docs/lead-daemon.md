@@ -438,8 +438,10 @@ the lists are sorted; `signed_at` is the time of the draft in UTC, to the
 second, for information only. It writes the exact file bytes, and nothing else,
 on standard output, and on standard error the plain SHA-256 of those bytes
 (`sha256 HEX`) and a reminder that the draft is unsigned and comes from this
-host. It refuses to run as root (exit 10). In a dev launch build it is refused
-(exit 2): there the waiver is written by hand.
+host. When both render executables are absent, it also prints a note on
+standard error that the render services and anchor relay will refuse to start
+under the six-hash record. It refuses to run as root (exit 10). In a dev
+launch build it is refused (exit 2): there the waiver is written by hand.
 
 The owner's steps:
 

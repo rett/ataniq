@@ -8,3 +8,5 @@
   cause before `refused: activation-render-hash`.
   On scratch, even a running broker's witness needs a live waiver to restart.
   Renew an expired waiver before restarting. The dev sunset also applies.
+  When both render executables are absent, `ataniqd activation draft` writes
+  the six-hash record and prints its render startup restriction on stderr.

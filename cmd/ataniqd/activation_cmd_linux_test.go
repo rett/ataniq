@@ -217,6 +217,14 @@ func TestActivationCmd(t *testing.T) {
 				if code != leaddaemon.ExitOK {
 					t.Fatalf("exit %d: %s", code, r.err.String())
 				}
+				sum := sha256.Sum256(r.out.Bytes())
+				wantErr := "sha256 " + hex.EncodeToString(sum[:]) + "\n" + draftReminder + "\n"
+				if !tc.broker {
+					wantErr += "note: both render executables are absent. Render services and the anchor relay will refuse to start under this record.\n"
+				}
+				if r.err.String() != wantErr {
+					t.Errorf("stderr %q, want %q", r.err.String(), wantErr)
+				}
 				rec, err := activation.Decode(r.out.Bytes())
 				if err != nil {
 					t.Fatal(err)
