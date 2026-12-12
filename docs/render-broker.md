@@ -442,13 +442,22 @@ versions before restarting.
 30 minutes otherwise. The authority store holds 175,200 accepted advances
 across all slots, equivalent to 48 per day for ten 365-day years. Starts and
 owner events consume that allowance too. At the limit a new advance gets
-`anchor witness refused: capacity`. Retiring a slot frees no space. Before
-the store fills, fence the brokers and record each active slot's status.
-Stop the authority witness and preserve the full journal and tip together.
-Point `anchor.store` at a fresh service-owned 0700 directory and repeat the
-witness sitting from initialization through enrollment for the current
-brokers. Use only broker histories verified against their old marks. Restart
-the brokers and check that the new slots advance.
+`anchor witness refused: capacity`. Retiring a slot frees no space.
+
+When replacing a full store or re-provisioning the authority witness with a
+new signing key or higher epoch, **start every broker over**. An empty slot
+has no mark against which to check an old broker's journal.
+
+1. Fence all brokers, record their slot status and retire the old slots on
+   the authority host before taking the old witness out of service. Preserve
+   its stopped anchor journal and tip together.
+2. Initialize a new anchor store. On each AI host update
+   `render-anchor-pins` with the verified authority key, epoch and TLS pin.
+   Restart the relay to load the pins.
+3. Follow the restored-AI-host steps above for each broker. Preserve both
+   local state directories, start with fresh state to make a new broker key,
+   enroll the new key in the new store and re-pin it on Qargi's side. Restart
+   the broker, check that its new slot advances and re-issue its envelopes.
 
 ## The transport
 
