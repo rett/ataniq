@@ -111,7 +111,7 @@ func awaitAnchor(ctx context.Context, try func(time.Duration) error) error {
 	for ctx.Err() == nil && time.Until(deadline) > 0 {
 		err := try(min(time.Until(deadline), anchorExchange))
 		var refusal *anchorlink.Refusal
-		if errors.As(err, &refusal) || errors.Is(err, witnessd.ErrBehind) {
+		if errors.As(err, &refusal) || errors.Is(err, witnessd.ErrBehind) || errors.Is(err, witnessd.ErrAnchorConflict) {
 			return err
 		}
 		if err == nil && time.Now().Before(deadline) {

@@ -556,3 +556,18 @@ func TestRemoteAnchorCommandSurface(t *testing.T) {
 		}
 	}
 }
+
+// A conflict at startup is final: it is not retried for the whole budget and
+// reported as anchor-unavailable.
+func TestAwaitAnchorConflictIsFinal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	calls := 0
+	err := awaitAnchor(ctx, func(time.Duration) error {
+		calls++
+		return fmt.Errorf("%w: accepted=a authority=b", witnessd.ErrAnchorConflict)
+	})
+	if !errors.Is(err, witnessd.ErrAnchorConflict) || calls != 1 {
+		t.Fatalf("awaitAnchor = %v after %d calls, want the conflict after 1", err, calls)
+	}
+}
