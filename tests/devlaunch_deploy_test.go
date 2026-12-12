@@ -682,6 +682,7 @@ func TestDevLaunchDeploy(t *testing.T) {
 		{"DestinationsOnlyDevLayout", devLaunchDeployDestinationsOnlyDevLayout},
 		{"WritesOnlyDigestsAndBuilds", devLaunchDeployWritesOnlyDigestsAndBuilds},
 		{"WaiverRewriteChecked", devLaunchDeployWaiverRewriteChecked},
+		{"RenderWaiverPreflight", devLaunchDeployRenderWaiverPreflight},
 		{"SetBuildsNeverAsRoot", devLaunchDeploySetBuildsNeverAsRoot},
 		{"RestartsOnlyInstalledUnits", devLaunchDeployRestartsOnlyInstalledUnits},
 		{"OneDeployAtATime", devLaunchDeployOneDeployAtATime},
@@ -1746,6 +1747,87 @@ func devLaunchDeployStaticWrites(t *testing.T) {
 
 // --- the waiver ---------------------------------------------------------------------
 
+// Use the same canonical UTC timestamps as the activation loader, with a
+// recording clock so both sides of an inclusive boundary are reproducible.
+func devLaunchDeployClock(f *devLaunchDeployFix, now string) {
+	f.t.Helper()
+	if err := os.Remove(filepath.Join(f.tools, "date")); err != nil {
+		f.t.Fatal(err)
+	}
+	devLaunchDeployStub(f, "date", `printf 'date %s\n' "$*" >> 'LOG'
+[ "$*" = "-u +%Y-%m-%dT%H:%M:%SZ" ] || exit 1
+echo '`+now+`'
+`)
+}
+
+func devLaunchDeployRenderWaiverPreflight(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	const expiry = "2026-01-09T03:04:05Z" // fixture waiver
+	for _, tc := range []struct {
+		name, now, reason string
+	}{
+		{"absent", expiry, "waiver absent"},
+		{"expired", expiry, "not_after reached"},
+		{"sunset", "2027-01-30T00:00:00Z", "dev sunset reached"},
+		{"fresh", "2026-01-09T03:04:04Z", ""},
+	} {
+		for _, active := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/active=%t", tc.name, active), func(t *testing.T) {
+				f := devLaunchDeployNewFix(t)
+				devLaunchDeployMakeTree(f)
+				devLaunchDeployClock(f, tc.now)
+				if tc.name != "absent" {
+					old := devLaunchDeployFixtureWaiver(t, "")
+					if tc.name == "sunset" {
+						old = bytes.ReplaceAll(old, []byte("2026-01-02"), []byte("2027-01-24"))
+						old = bytes.ReplaceAll(old, []byte("2026-01-09"), []byte("2027-01-31"))
+					}
+					devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+					devLaunchDeployCtlFile(f, "out", string(devLaunchDeployRewrite(f, old, 1)))
+				}
+				if active {
+					unit := f.n.renderUnit
+					if tc.name == "expired" {
+						unit = f.n.renderWitnessUnit
+					}
+					devLaunchDeployCtlFile(f, "units", unit+" loaded active\n")
+				}
+				refusal := active && tc.reason != ""
+				if refusal {
+					if err := os.Remove(filepath.Join(f.tools, "cp")); err != nil {
+						t.Fatal(err)
+					}
+					devLaunchDeployStub(f, "cp", "echo cp >> 'LOG'\nexit 1\n")
+				}
+				for _, mode := range []string{"check", "install"} {
+					before := devLaunchDeploySnapshot(t, f.rootDir)
+					stage := devLaunchDeploySnapshot(t, f.stageDir)
+					out, rc := devLaunchDeployHelperRun(f, mode)
+					if refusal {
+						r := devLaunchDeployUnitResult{f: f, out: out, rc: rc,
+							rootDiff:  devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, f.rootDir)),
+							stageDiff: devLaunchDeployDiff(stage, devLaunchDeploySnapshot(t, f.stageDir))}
+						devLaunchDeployUnitRefused(t, mode, r, "refused: waiver-stale "+tc.reason)
+						if devLaunchDeployRan(f, "cp") {
+							t.Fatalf("%s copied a file before refusing", mode)
+						}
+					} else if rc != 0 || !devLaunchDeployHas(out, mode+": ok") {
+						t.Fatalf("%s: exit %d\n%s", mode, rc, out)
+					}
+				}
+				calls := strings.Count(strings.Join(devLaunchDeployCalls(f), "\n"), "date ")
+				want := 0
+				if active && tc.name != "absent" {
+					want = 2 // once per helper invocation
+				}
+				if calls != want {
+					t.Errorf("clock reads = %d, want %d", calls, want)
+				}
+			})
+		}
+	}
+}
+
 func devLaunchDeployWaiverRewriteChecked(t *testing.T) {
 	devLaunchDeployUnprivileged(t)
 	n := devLaunchDeployLayout(t)
@@ -2049,15 +2131,7 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 	if !slices.Equal(order, devLaunchDeployUnits(f.n)) {
 		t.Errorf("the unit lines are %q, want %q\n%s", order, devLaunchDeployUnits(f.n), out)
 	}
-	// Running render services are restarted like the others; their socket
-	// units are never named.
-	devLaunchDeployCtlFile(f, "units", f.n.renderWitnessUnit+" loaded active\n"+f.n.renderUnit+" loaded active\n")
-	out, _ = devLaunchDeployHelperRun(f, "install")
-	for _, u := range []string{f.n.renderWitnessUnit, f.n.renderUnit} {
-		if !devLaunchDeployHas(out, "unit "+u+" active active would-restart") {
-			t.Errorf("a running %s is not restarted\n%s", u, out)
-		}
-	}
+	// The render socket units are never named.
 	for _, s := range []string{devLaunchDeployHelper, devLaunchDeployKit} {
 		for _, sock := range []string{f.n.fields["RenderSocketUnit"], f.n.fields["RenderWitnessSocketUnit"]} {
 			if sock == "" || strings.Contains(string(devLaunchDeployRead(t, filepath.Join(root(t), s))), sock) {
@@ -2075,6 +2149,18 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 	out, _ = devLaunchDeployHelperRun(f, "install")
 	if !devLaunchDeployHas(out, "startline "+f.n.launcherUnit+" missing") {
 		t.Errorf("a running launcher without a start line\n%s", out)
+	}
+	// With a live waiver both running render services are restarted.
+	old := devLaunchDeployFixtureWaiver(t, "")
+	devLaunchDeployClock(f, "2026-01-08T00:00:00Z")
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+	devLaunchDeployCtlFile(f, "out", string(devLaunchDeployRewrite(f, old, 1)))
+	devLaunchDeployCtlFile(f, "units", f.n.renderWitnessUnit+" loaded active\n"+f.n.renderUnit+" loaded active\n")
+	out, _ = devLaunchDeployHelperRun(f, "install")
+	for _, u := range []string{f.n.renderWitnessUnit, f.n.renderUnit} {
+		if !devLaunchDeployHas(out, "unit "+u+" active active would-restart") {
+			t.Errorf("a running %s is not restarted\n%s", u, out)
+		}
 	}
 	for _, s := range []string{devLaunchDeployHelper, devLaunchDeployKit} {
 		for i, line := range strings.Split(string(devLaunchDeployRead(t, filepath.Join(root(t), s))), "\n") {
@@ -2292,7 +2378,7 @@ func devLaunchDeployReadmeSudoRule(t *testing.T) {
 			t.Errorf("the README does not say: %s", want)
 		}
 	}
-	for _, code := range strings.Fields("production-host no-dev-config no-dev-libdir unsafe-dir unsafe-file not-sudo stage manifest build-info waiver unit-state busy usage self-test-as-root") {
+	for _, code := range strings.Fields("production-host no-dev-config no-dev-libdir unsafe-dir unsafe-file not-sudo stage manifest build-info waiver waiver-stale unit-state busy usage self-test-as-root") {
 		if !strings.Contains(readme, "`"+code+"`") {
 			t.Errorf("the README does not name the refusal code %s", code)
 		}

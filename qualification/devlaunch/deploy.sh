@@ -513,6 +513,9 @@ self_test() {
     _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | sed "s/^unit $K_SEAT_UNIT active active restarted/unit $K_SEAT_UNIT $_v/")")
     st_case "${_r%%:*}" smoke "a unit line whose action does not follow from its state: $_v"
   done
+  _r='refused: waiver-stale not_after reached'
+  st_case "$(judge_preflight 2 "$_s" "helper-sha256 $_s${NL}$_r")" "$_r" 'a stale waiver refuses before staging'
+  st_case "$(judge_install 2 "$_s" "$_hs" "helper-sha256 $_s${NL}$_r")" "$_r" 'a stale waiver at install is still a refusal'
   _r="refused: unit-state $K_SEAT_UNIT the state query failed"
   st_case "$(judge_install 2 "$_s" "$_hs" "helper-sha256 $_s${NL}check: ok${NL}$_r")" "$_r" 'a unit-state refusal of the helper, printed as it is'
 
