@@ -1760,15 +1760,36 @@ echo '`+now+`'
 `)
 }
 
+// Read the compiled sunset even though the hostlayout file is dev-tagged.
+func devLaunchDeploySunset(t *testing.T) time.Time {
+	t.Helper()
+	src := devLaunchDeployRead(t, filepath.Join(root(t), "internal/hostlayout/layout_devlaunch.go"))
+	m := regexp.MustCompile(`(?m)^var Sunset = time\.Date\(([0-9, ]+), 0, time\.UTC\)$`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("cannot read the UTC Sunset from hostlayout")
+	}
+	sunset, err := time.Parse("2006, 1, 2, 15, 4, 5", string(m[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployHelper)))
+	if !devLaunchDeployHas(script, "DEV_SUNSET="+sunset.Format(time.RFC3339)) {
+		t.Fatalf("DEV_SUNSET differs from hostlayout's Sunset %s", sunset)
+	}
+	return sunset
+}
+
 func devLaunchDeployRenderWaiverPreflight(t *testing.T) {
 	devLaunchDeployUnprivileged(t)
 	const expiry = "2026-01-09T03:04:05Z" // fixture waiver
+	sunset := devLaunchDeploySunset(t)
 	for _, tc := range []struct {
 		name, now, reason string
 	}{
 		{"absent", expiry, "waiver absent"},
 		{"expired", expiry, "not_after reached"},
-		{"sunset", "2027-01-30T00:00:00Z", "dev sunset reached"},
+		{"sunset", sunset.Format(time.RFC3339), "dev sunset reached"},
+		{"before sunset", sunset.Add(-time.Second).Format(time.RFC3339), ""},
 		{"fresh", "2026-01-09T03:04:04Z", ""},
 	} {
 		for _, active := range []bool{false, true} {
@@ -1778,9 +1799,9 @@ func devLaunchDeployRenderWaiverPreflight(t *testing.T) {
 				devLaunchDeployClock(f, tc.now)
 				if tc.name != "absent" {
 					old := devLaunchDeployFixtureWaiver(t, "")
-					if tc.name == "sunset" {
-						old = bytes.ReplaceAll(old, []byte("2026-01-02"), []byte("2027-01-24"))
-						old = bytes.ReplaceAll(old, []byte("2026-01-09"), []byte("2027-01-31"))
+					if tc.name == "sunset" || tc.name == "before sunset" {
+						old = bytes.Replace(old, []byte("2026-01-02T03:04:05Z"), []byte(sunset.Add(-time.Hour).Format(time.RFC3339)), 1)
+						old = bytes.Replace(old, []byte(expiry), []byte(sunset.Add(time.Hour).Format(time.RFC3339)), 1)
 					}
 					devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
 					devLaunchDeployCtlFile(f, "out", string(devLaunchDeployRewrite(f, old, 1)))
