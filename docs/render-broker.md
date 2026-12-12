@@ -29,13 +29,30 @@ the broker down. With a version 1 document the render witness unit itself
 fails to open its state. Every broker request returns `BROKER_DOWN` and the
 broker writes nothing, including a generation increment.
 
-Follow the [Restored AI host](#restored-ai-host) steps with the dev unit and
-folder names. Fence the sockets, retire the old authority slot with
-`anchor-retire`, and move both state folders aside. Moving the broker's folder
-also removes its credentials and operator configuration from active use.
-Start with a new witness and store, enroll the new instance key, and re-pin it
-on Qargi's side. Re-provision the operator configuration and credentials, and
-have the owner sign new envelopes for that instance.
+After installing the binaries, the dev deploy helper runs `try-restart` on
+services it found active, with the render witness and broker last. If the
+witness restarts against version 1 state, the deploy fails after installation.
+Use the dev unit and folder names for the [Restored AI host](#restored-ai-host)
+procedure, in this order.
+
+1. On the scratch machine, the lead stops the dev gate, operator and witness
+   sockets, then the broker and witness services. If the anchor relay is in
+   use, the lead stops it too.
+2. The lead runs the dev deploy with the render units stopped. The helper
+   sees the witness and broker as inactive and skips their restarts.
+3. On the authority host, the owner retires the old anchor slot with
+   `anchor-retire` and the saved fingerprint.
+4. On scratch, the lead moves both the broker and witness state folders
+   aside intact. Keep both as evidence. Never delete them.
+5. The lead starts the relay if in use, then the witness socket and service,
+   the gate and operator sockets, and the broker service. The lead reads the
+   new instance public key and fingerprint from the broker journal.
+6. On the authority host, the owner enrolls the new instance key, verifies
+   its fingerprint and re-pins it as `broker_key_id` on Qargi's side.
+7. On scratch, the lead restarts the broker and re-provisions the operator
+   configuration. The owner re-enters the provider credentials, and the lead
+   restarts the broker to load them.
+8. The owner signs a new envelope for the new instance key.
 
 If startup finds a witnessed envelope missing from the store, the witness
 records `STORE_MISSING_ENVELOPE`. Restoring the entry leaves it quarantined
@@ -460,12 +477,14 @@ forward is to start over. There is no command that accepts restored state.
 
 3. On the AI host, as root, move both old state directories aside intact.
    Choose a new `EVIDENCE_DIR` outside both directories on the same filesystem.
-   Never delete evidence. Start the broker with fresh state for both services
-   so it makes a new broker key.
+   Never delete evidence. Start the witness socket, then the gate and
+   operator sockets. Start the broker so it makes a new key with fresh state.
 
    ```sh
    mkdir -m 0700 EVIDENCE_DIR
    mv /var/lib/ataniq-render /var/lib/ataniq-render-witness EVIDENCE_DIR/
+   systemctl start ataniq-render-witness.socket
+   systemctl start ataniq-render.socket ataniq-render-operator.socket
    systemctl start ataniq-render.service
    journalctl -u ataniq-render.service
    ```
