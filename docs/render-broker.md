@@ -231,10 +231,8 @@ to the anchored document. Any other extension gives `ErrAhead`.
   sequence gives `ErrBehind`. Wiping both folders and keeping the key fails
   the same check against the key's enrolled slot. The refusal precedes store
   cleanup, key creation and the next generation.
-- Wiping the key as well creates a new identity on empty domains. The broker
-  prints its pin and the authority refuses the new key with `unknown-key`.
-  After a behind-the-anchor refusal the owner starts over with a
-  [new broker key](#keys), a new enrollment and new signed envelopes.
+  If the check refuses a restored broker, preserve both folders and follow
+  the start-over procedure in the [anchor sitting](#anchor-sitting).
 
 The local file anchor still protects each witness exchange. The authority
 anchor covers the journal through its last accepted advance. A restore newer
@@ -325,6 +323,128 @@ directory is `/run/ataniq-devlaunch-render-anchor-relay`. The relay owns
 the directory. Its setgid bit and the broker's group give the broker access
 to the mode 0660 socket. The authority host pins the relay's TLS identity
 in the witness's anchor peer configuration.
+
+### Anchor sitting
+
+The owner does these steps as root on the named host. The examples use the
+release unit names. Start the units only once a reviewed release has supplied
+the render executables and the broker's ordinary configuration is in place.
+
+1. **AI host.** In the root-owned host copy of the release names file, set
+   `AUTHORITY_IP` to the authority witness's literal source IP and
+   `ANCHOR_LISTEN_PORT` to the relay's unprivileged TCP port. Run phase base
+   from the installed kit. Read the plan, substitute its digest for `HEX`,
+   apply it, then reload the units.
+
+   ```sh
+   sh install.sh --run --names NAMES_FILE --phase base
+   sh install.sh --run --names NAMES_FILE --phase base --confirm HEX
+   systemctl daemon-reload
+   ```
+
+2. **AI host.** Provision the relay's `cert.pem` and `key.pem` and write the
+   six fields of `/etc/ataniq/render-anchor-pins` described above. Set the
+   file to root:root, mode 0644. Its `listen` is `HOME_ADDRESS:ANCHOR_PORT`
+   on this host. Pin the authority's signing key, epoch and witness TLS
+   identity here. Record the relay's own TLS public-key fingerprint for the
+   authority host. Allow inbound TCP to this port only from `AUTHORITY_IP`.
+   [Relay identity and pin file](../deploy/ai-host/svc-users/INSTALL.md#the-anchor-relay)
+
+3. **Authority host.** Follow the witness sitting to switch releases, configure
+   the poll, allow its outbound port and initialize the anchor with the
+   witness stopped. Start the witness. If you already have the broker's
+   public key line and fingerprint, complete enrollment and check the slot
+   now. For a new broker, return for enrollment after the next step.
+   [Render-broker anchor](authority-host-witness.md#render-broker-anchor)
+
+4. **AI host.** Start the relay first, then the broker. Read the broker's
+   journal from this start.
+
+   ```sh
+   systemctl start ataniq-render-anchor-relay.service
+   systemctl start ataniq-render.service
+   journalctl -u ataniq-render.service
+   ```
+
+   For an unenrolled key the journal shows `broker_key_id FINGERPRINT`,
+   `broker_public_key ssh-ed25519 BASE64` and `anchor witness refused: unknown-key`.
+   With empty broker and local witness state, this first start makes the
+   permanent key after the authority answers. On the authority host, finish
+   the enrollment and status steps with those values. Pin the verified
+   fingerprint as `broker_key_id` on Qargi's side. Back on the AI host,
+   restart the broker. It serves calls once the authority accepts its new
+   generation.
+
+   ```sh
+   systemctl restart ataniq-render.service
+   ```
+
+**Outage.** If the broker cannot reach the authority witness at start, it
+stays down. The slot read and generation advance share a 90-second deadline.
+On expiry the journal shows `refused: anchor-unavailable`. A plain broker
+restart once the authority host is reachable is the whole recovery. If no
+anchor advance is accepted for 24 hours while running, the journal shows
+`refused: anchor-stale`. New paid calls stop with `BROKER_DOWN` until a
+restart finds the authority witness.
+
+**Restored AI host.** A local journal that lacks the authority's held sequence
+and head gives `refused: anchor-behind`. The authority itself can refuse an
+advance with `anchor-behind` for a lower sequence or generation, or
+`anchor-conflict` for a conflicting sequence or predecessor. Fence any other
+writer using the key and compare the journaled marks with the authority's
+slot status. After a conflict, restart only the broker whose journal contains
+the held mark. If the broker is behind the authority's anchor, the only way
+forward is to start over. There is no command that accepts restored state.
+
+1. Fence the services on the AI host so socket activation cannot start them
+   while you move their state.
+
+   ```sh
+   systemctl stop ataniq-render.socket ataniq-render-operator.socket
+   systemctl stop ataniq-render.service
+   systemctl stop ataniq-render-witness.socket ataniq-render-witness.service
+   ```
+
+2. On the authority host retire the old slot using its saved fingerprint.
+
+   ```sh
+   ataniq-witness anchor-retire --config CONFIG --slot FINGERPRINT
+   ```
+
+3. On the AI host, as root, move both old state directories aside intact.
+   Choose a new `EVIDENCE_DIR` outside both directories on the same filesystem.
+   Never delete evidence. Start the broker with fresh state for both services
+   so it makes a new broker key.
+
+   ```sh
+   mkdir -m 0700 EVIDENCE_DIR
+   mv /var/lib/ataniq-render /var/lib/ataniq-render-witness EVIDENCE_DIR/
+   systemctl start ataniq-render.service
+   journalctl -u ataniq-render.service
+   ```
+
+4. Enroll the new key on the authority host, compare and keep its fingerprint,
+   and re-pin it on Qargi's side. Restart the broker, provision its operator
+   configuration and credentials, and re-issue envelopes under the new key.
+
+**Other start refusals.** For `refused: anchor-config`, fix the named pin
+file and its ownership and restart. A retired key also gets `unknown-key`
+and needs a new identity. A signed `malformed` refusal means the authority
+could not validate the record. Check the signing identity, epoch and software
+versions before restarting.
+
+**Capacity.** Allow one anchor record per start and per owner event
+(registration, stop lift, release or successor binding), and at most one per
+30 minutes otherwise. The authority store holds 175,200 accepted advances
+across all slots, equivalent to 48 per day for ten 365-day years. Starts and
+owner events consume that allowance too. At the limit a new advance gets
+`anchor witness refused: capacity`. Retiring a slot frees no space. Before
+the store fills, fence the brokers and record each active slot's status.
+Stop the authority witness and preserve the full journal and tip together.
+Point `anchor.store` at a fresh service-owned 0700 directory and repeat the
+witness sitting from initialization through enrollment for the current
+brokers. Use only broker histories verified against their old marks. Restart
+the brokers and check that the new slots advance.
 
 ## The transport
 
