@@ -706,5 +706,5 @@
   },
   "side": "broker",
   "title": "Injected damage: the settled attempt's job id becomes another string while running, and later an integer. The owner lookup reads only the witnessed job id: each answers STORE_STALE before writing its audit entry, never an exception, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

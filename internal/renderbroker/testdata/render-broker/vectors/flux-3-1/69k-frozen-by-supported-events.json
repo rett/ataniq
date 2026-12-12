@@ -864,5 +864,5 @@
   },
   "side": "broker",
   "title": "An intact envelope is quarantined by supported events only (a snapshot restored after one uncertain call). Another envelope then registers and settles a call; the checker asserts that the frozen envelope's store is unchanged by every one of those operations.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

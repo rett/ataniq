@@ -774,5 +774,5 @@
   },
   "side": "broker",
   "title": "An envelope accepted under K1; the pin rotates to K2. Re-sending the exact envelope is acknowledged (verified under its accepting pin K1). A conflicting record signed under K2, the current pin, answers OWNER_KEY. A conflicting record signed under K1 appends REGISTRATION_CONFLICT.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

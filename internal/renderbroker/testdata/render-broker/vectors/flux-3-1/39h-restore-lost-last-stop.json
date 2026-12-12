@@ -713,5 +713,5 @@
   },
   "side": "broker",
   "title": "The store loses its only unresolved stop: quarantined; a counter-correct release keeps the envelope stopped.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

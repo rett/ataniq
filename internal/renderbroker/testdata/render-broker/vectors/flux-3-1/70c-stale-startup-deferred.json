@@ -1048,5 +1048,5 @@
   },
   "side": "broker",
   "title": "An envelope is accepted under K1; the pin rotates to K2, a snapshot is taken, and the pin rotates back to K1. The snapshot is restored: the policy disagrees, so startup defers the per-envelope checks instead of judging the envelope under the restored, unwitnessed pin. The exact operator step restores agreement and runs the deferred checks: the envelope is healthy (its launch is refused QUALIFICATION_MISSING only because its qualification was pruned), and once re-qualified it settles a call.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

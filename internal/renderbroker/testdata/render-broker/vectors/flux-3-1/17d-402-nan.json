@@ -449,5 +449,5 @@
   },
   "side": "broker",
   "title": "A 402 whose body carries NaN: the body is interpreted, so it must parse; PROVIDER_MALFORMED, stopped, units kept.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

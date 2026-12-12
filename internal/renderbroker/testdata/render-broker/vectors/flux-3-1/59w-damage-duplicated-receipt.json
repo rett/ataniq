@@ -628,5 +628,5 @@
   },
   "side": "broker",
   "title": "Injected damage: receipt 1 is replaced by a copy of the genuine receipt 2. Restart freezes; the replay is refused, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

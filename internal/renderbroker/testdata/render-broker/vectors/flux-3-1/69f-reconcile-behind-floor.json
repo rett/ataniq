@@ -630,5 +630,5 @@
   },
   "side": "broker",
   "title": "A well-formed reconciliation of an uncertain attempt that would be accepted (control at 10:07) is first sent behind the witnessed clock floor (09:59): CLOCK_ROLLBACK, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

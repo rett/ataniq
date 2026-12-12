@@ -936,5 +936,5 @@
   },
   "side": "broker",
   "title": "No job id after a dropped connection; the owner reconciles 1 charged unit and authorises a repeat; applied once; the intent retries.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

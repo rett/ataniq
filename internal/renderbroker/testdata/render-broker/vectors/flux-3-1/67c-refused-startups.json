@@ -528,5 +528,5 @@
   },
   "side": "broker",
   "title": "As in 67, a restore behind the witnessed clock floor answers CLOCK_ROLLBACK; a second restart in a row, a minute later and still behind, answers CLOCK_ROLLBACK again. A refused startup changes nothing but the instance generation.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -1213,5 +1213,5 @@
   },
   "side": "broker",
   "title": "The owner pin rotates Pa to Pb, a qualification and an envelope are made under Pb, then the pin rotates to Pc; each rotation prunes the qualifications that no longer verify, from the store and the witness together. A store copy from Pa's time is restored (STORE_STALE). The operator change to Pc is the step toward the witness: it restores the witnessed qualification records exactly, and the policy agrees again. A qualification and an envelope under Pc then work. The final state survives a plain restart: the Pa envelope is still verified under the pin that accepted it, and settles a call. (The restart reports QUARANTINED only for the Pb envelope, whose store entry the restore lost.)",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

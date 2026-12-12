@@ -786,5 +786,5 @@
   },
   "side": "broker",
   "title": "A snapshot before the qualification and registration; the operator then revokes the key for paid use; the snapshot is restored (STORE_STALE). A validly signed qualification outside the witnessed set answers STORE_STALE; the in-set qualification is accepted but the policy stays stale, so a registration answers STORE_STALE; an operator configuration other than the witnessed one answers STORE_STALE. Only the exact witnessed configuration restores agreement, and the revoked key is then refused (CREDENTIAL_KIND). Every stale step leaves the witness unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

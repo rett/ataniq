@@ -711,5 +711,5 @@
   },
   "side": "broker",
   "title": "One call left: launch A is admitted; launch B arrives with the same head before A finishes and is refused; A settles.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

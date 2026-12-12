@@ -1,0 +1,1137 @@
+{
+  "case": "63f-conflict-at-cap",
+  "expected": {
+    "answers": [
+      {
+        "ack": null,
+        "answer": "qualified",
+        "code": null,
+        "envelope_state": null,
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": {
+          "broker_key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "envelope_state": "open",
+          "format": "render-registration/1",
+          "head": null,
+          "owner": {
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "principal": "owner@test.invalid"
+          },
+          "pack": {
+            "name": "flux-3-1",
+            "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "registered_at": "2026-12-09T09:00:00Z",
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+            "value": "rDS12VpIcKR19nZIiBXVifo8cBx9dmmS9KTdsEdYgkeAGvstaPGCg0+N3qYr5r11FvIkZEE6La2hCKZzLmfUBA=="
+          },
+          "time": "2026-12-09T09:00:00Z"
+        },
+        "answer": "ack",
+        "code": null,
+        "envelope_state": "open",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "QARGI_STOP",
+        "envelope_state": "stopped",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": null,
+            "broker_version": "0.0.0-draft3",
+            "code": "QARGI_STOP",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "stopped",
+            "format": "render-receipt/1",
+            "intent_id": null,
+            "key_label": null,
+            "kind": "stop",
+            "model": null,
+            "output_slots": [],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": null,
+            "previous_sha256": null,
+            "provider": null,
+            "request": null,
+            "sequence": 1,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "PqG6Hhbkr1+WOegjfW2xmAMBNhz27uUQBkSlnAcpMcl+Mr8jjMaMsOJRs3I7AfOxWflbZ54HBem24iTrun2JAw=="
+            },
+            "status": null,
+            "stop_detail": {
+              "at_sequence": null,
+              "by": "qargi",
+              "code": "OUTPUT_MISMATCH",
+              "conflict": null,
+              "evidence_sha256": null
+            },
+            "terms": null,
+            "time": "2026-12-09T10:01:00Z",
+            "units": null,
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "QARGI_STOP",
+        "envelope_state": "stopped",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": null,
+            "broker_version": "0.0.0-draft3",
+            "code": "QARGI_STOP",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "stopped",
+            "format": "render-receipt/1",
+            "intent_id": null,
+            "key_label": null,
+            "kind": "stop",
+            "model": null,
+            "output_slots": [],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": null,
+            "previous_sha256": "sha256:2d023d3612d89536f32f8bbad64ae0b1d2f300e3986b8c15f7bb4512c079385c",
+            "provider": null,
+            "request": null,
+            "sequence": 2,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "fMr7ign4RysFvZ95XYbyA76V+sxkey5bO3O/nOEQ58ct2XPYf9ndrN8czR1sDL0JOue5tG97RyL9ufSfxS/aDQ=="
+            },
+            "status": null,
+            "stop_detail": {
+              "at_sequence": null,
+              "by": "qargi",
+              "code": "INTENT_MISMATCH",
+              "conflict": null,
+              "evidence_sha256": null
+            },
+            "terms": null,
+            "time": "2026-12-09T10:01:10Z",
+            "units": null,
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "QARGI_STOP",
+        "envelope_state": "stopped",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": null,
+            "broker_version": "0.0.0-draft3",
+            "code": "QARGI_STOP",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "stopped",
+            "format": "render-receipt/1",
+            "intent_id": null,
+            "key_label": null,
+            "kind": "stop",
+            "model": null,
+            "output_slots": [],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": null,
+            "previous_sha256": "sha256:aa0c436f286a698824d0c05e49fd0b7b02dd3a9933ceaba143378ac47f645ee1",
+            "provider": null,
+            "request": null,
+            "sequence": 3,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "u3HWpFqd2EqmAV6br8Je/+eExleo0Jj9OriWDeAY6Onky/e+kx4v5uyyqkaBIRSQNC5TbCWi43Yqnxa6r5DHBg=="
+            },
+            "status": null,
+            "stop_detail": {
+              "at_sequence": null,
+              "by": "qargi",
+              "code": "RECEIPT_FORK",
+              "conflict": null,
+              "evidence_sha256": null
+            },
+            "terms": null,
+            "time": "2026-12-09T10:02:00Z",
+            "units": null,
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "QARGI_STOP",
+        "envelope_state": "stopped",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": null,
+            "broker_version": "0.0.0-draft3",
+            "code": "QARGI_STOP",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "stopped",
+            "format": "render-receipt/1",
+            "intent_id": null,
+            "key_label": null,
+            "kind": "stop",
+            "model": null,
+            "output_slots": [],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": null,
+            "previous_sha256": "sha256:4417a71e1c08a374f7104315a212771bc3163c21bb1ded6da2592a819f3aa58e",
+            "provider": null,
+            "request": null,
+            "sequence": 4,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "ZCumysY2iM1JuynJfHPK2MxOJuggWZrGwQVOFsOIfw8OIctPBrIdU6WC9gOCKcjJrXTimfPUgoIy9bVem69CAw=="
+            },
+            "status": null,
+            "stop_detail": {
+              "at_sequence": null,
+              "by": "qargi",
+              "code": "RECEIPT_SEQUENCE_GAP",
+              "conflict": null,
+              "evidence_sha256": null
+            },
+            "terms": null,
+            "time": "2026-12-09T10:02:10Z",
+            "units": null,
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "QARGI_STOP",
+        "envelope_state": "stopped",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": null,
+            "broker_version": "0.0.0-draft3",
+            "code": "QARGI_STOP",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "stopped",
+            "format": "render-receipt/1",
+            "intent_id": null,
+            "key_label": null,
+            "kind": "stop",
+            "model": null,
+            "output_slots": [],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": null,
+            "previous_sha256": "sha256:1527214cf32d96ad0ba21c2c1a3526cf6617faf9b4d098aa6af12fc4be008275",
+            "provider": null,
+            "request": null,
+            "sequence": 5,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "iCabAGKhfj2rohNkCzELwe3a13oSXT3O6HQQvCgZ0s90ORNlCUvzY+l6FUkIg1Prs/wJJTpcKi9nwB4xGZA+AQ=="
+            },
+            "status": null,
+            "stop_detail": {
+              "at_sequence": null,
+              "by": "qargi",
+              "code": "RECEIPT_BAD_SIGNATURE",
+              "conflict": null,
+              "evidence_sha256": null
+            },
+            "terms": null,
+            "time": "2026-12-09T10:03:00Z",
+            "units": null,
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "QARGI_STOP",
+        "envelope_state": "stopped",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": null,
+            "broker_version": "0.0.0-draft3",
+            "code": "QARGI_STOP",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "stopped",
+            "format": "render-receipt/1",
+            "intent_id": null,
+            "key_label": null,
+            "kind": "stop",
+            "model": null,
+            "output_slots": [],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": null,
+            "previous_sha256": "sha256:4c3a2df4343e55fadb7f99abd37222a0a26aae31726f0017d69e8aa5b04f5db5",
+            "provider": null,
+            "request": null,
+            "sequence": 6,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "vE1/kLnPqmTxyC3LIeBvqHbk9h7CW8aAK3LzSdcNM67eIE8Es04D4vUU42wY1QNDf1dloJ1zkx9+mBjXo8iYCA=="
+            },
+            "status": null,
+            "stop_detail": {
+              "at_sequence": null,
+              "by": "qargi",
+              "code": "RECEIPT_MALFORMED",
+              "conflict": null,
+              "evidence_sha256": null
+            },
+            "terms": null,
+            "time": "2026-12-09T10:03:10Z",
+            "units": null,
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "receipt",
+        "code": "RECEIPT_CAP_REACHED",
+        "envelope_state": "stopped",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [
+          {
+            "attempt_id": null,
+            "broker_version": "0.0.0-draft3",
+            "code": "RECEIPT_CAP_REACHED",
+            "cost": null,
+            "cumulative": {
+              "calls": 0,
+              "reserved_open": 0,
+              "settled": 0
+            },
+            "delivery": null,
+            "envelope": {
+              "id": "renv-test-0001",
+              "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+            },
+            "envelope_state": "stopped",
+            "format": "render-receipt/1",
+            "intent_id": null,
+            "key_label": null,
+            "kind": "stop",
+            "model": null,
+            "output_slots": [],
+            "outputs": [],
+            "owner_record_sha256": null,
+            "packs": null,
+            "previous_sha256": "sha256:5ea8d22f0f9af757824700940868e4f6e8dc905805978e40fe0f10871d9d0d6b",
+            "provider": null,
+            "request": null,
+            "sequence": 7,
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+              "value": "Tgi48LrX5lwl/Q4P8kC6/LznFITMQrZlCiqVE7iZl7zAgH2dQozG3CMHYE1M+E8EGuL3rgyrpL3+znT8XMr3AQ=="
+            },
+            "status": null,
+            "stop_detail": {
+              "at_sequence": null,
+              "by": "broker",
+              "code": "RECEIPT_CAP_REACHED",
+              "conflict": null,
+              "evidence_sha256": null
+            },
+            "terms": null,
+            "time": "2026-12-09T10:05:00Z",
+            "units": null,
+            "usage": {
+              "readings": [],
+              "source": "none"
+            }
+          }
+        ],
+        "returned": []
+      },
+      {
+        "ack": null,
+        "answer": "error",
+        "code": "RECEIPT_LIMIT",
+        "envelope_state": null,
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      },
+      {
+        "ack": {
+          "broker_key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "envelope_state": "stopped",
+          "format": "render-registration/1",
+          "head": {
+            "sequence": 7,
+            "sha256": "sha256:33dbf61ecaa307807e291f9dcee8f48e53bad6060f9ee2fd6811f13f1d7dd6bc"
+          },
+          "owner": {
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "principal": "owner@test.invalid"
+          },
+          "pack": {
+            "name": "flux-3-1",
+            "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "registered_at": "2026-12-09T09:00:00Z",
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+            "value": "WUWygyIEDmQj+rnIh+EquUti+zR1U3IFoo/AlGU154nAyUVwedCY3mLm0Y+59nnefHNaNE0u6i9YNX/izgD0BA=="
+          },
+          "time": "2026-12-09T10:07:00Z"
+        },
+        "answer": "ack",
+        "code": null,
+        "envelope_state": "stopped",
+        "handle": null,
+        "history": null,
+        "lookup": null,
+        "next_sequence": null,
+        "outbound": [],
+        "output": null,
+        "receipts": [],
+        "returned": []
+      }
+    ]
+  },
+  "inputs": {
+    "broker": {
+      "installed_packs": {
+        "flux-3-1": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326",
+        "flux-3-1-bp": "sha256:be23cce1c3966d8a8a7a12b0b37108913a9a8f7f5ff088fde24d121089433100",
+        "flux-3-1-empty": "sha256:09919586b20e31a855d29a8ec32c0d0ff10429fc873f0d9e35d838b6c7c7f69c",
+        "flux-3-1-huge": "sha256:979fc6db13ef6b9bc3115ba2cab652d511c44dace71c379cd9b1ab095190aab0",
+        "flux-3-1-mp": "sha256:76561af3626100af88bd96759aa7a6b739a1bc5e04b7c561710176e09c1ce2ee",
+        "flux-3-1-next": "sha256:a5a0c59ba8ed4572040bf98e018254b0505fd43cb7a79c0134d4c8da27a4efa0",
+        "flux-3-1-ns": "sha256:d053be853a11f5521720331390cca625212babff2f65fecf7b05b1bb4fb8951f",
+        "flux-3-1-rp": "sha256:fc7ce6d1995693a4215d011f1332774c970bd3a6776f7b32c4a4357f5c52dc4d",
+        "flux-3-1-unref": "sha256:ef2bcd6a2f471d5721df615ef6191ebe16dd50864142e48918cdc1ff85c68a21"
+      },
+      "key_entries": {
+        "flux-autotopup-test": {
+          "auto_top_up": true,
+          "kind": "api-key",
+          "prepaid": true,
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        },
+        "flux-prepaid-test": {
+          "auto_top_up": false,
+          "kind": "api-key",
+          "prepaid": true,
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        },
+        "flux-subscription-test": {
+          "auto_top_up": false,
+          "kind": "subscription",
+          "prepaid": false,
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        }
+      },
+      "limits": {
+        "decision_burst": 10,
+        "decisions_per_minute": 60,
+        "evidence_bytes_per_envelope": 1048576,
+        "future_skew_seconds": 60,
+        "history_page": 100,
+        "launch_freshness_seconds": 300,
+        "max_envelope_lifetime_seconds": 604800,
+        "max_receipts_per_envelope": 8,
+        "output_bytes_per_envelope": 268435456,
+        "receipt_reserve": 3,
+        "trial_max_calls": 4,
+        "trial_max_units": 4
+      },
+      "owner_pin": {
+        "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+        "principal": "owner@test.invalid"
+      },
+      "version": "0.0.0-draft3"
+    },
+    "events": [
+      {
+        "kind": "qualify",
+        "now": "2026-12-09T08:30:00Z",
+        "record": {
+          "evidence": [
+            {
+              "dated": "2026-12-08",
+              "kind": "trial-receipt",
+              "reference": "FIXTURE owner-capped prepaid trial 1",
+              "sha256": "sha256:f3c8da2aeaf47cd8d67961ae4def1c4e3fb76ae488a448d11d3aaa0aaf045395"
+            }
+          ],
+          "facts": [
+            "model-id",
+            "request-schema",
+            "billing-rule",
+            "references-billing",
+            "tiers",
+            "response-mapping",
+            "zero-charge-outcomes",
+            "recovery-non-billable",
+            "origins"
+          ],
+          "format": "render-qualify/1",
+          "issued_at": "2026-12-08T08:00:00Z",
+          "model": "flux-3.1-quality",
+          "origins": {
+            "download": [
+              "download-1.test.invalid",
+              "download-2.test.invalid"
+            ],
+            "poll": [
+              "api-eu.test.invalid",
+              "api.bfl.ai"
+            ],
+            "submit": [
+              "api-eu.test.invalid",
+              "api.bfl.ai"
+            ]
+          },
+          "pack": {
+            "name": "flux-3-1",
+            "sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "signature": {
+            "alg": "sshsig",
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "namespace": "render-qualify",
+            "principal": "owner@test.invalid",
+            "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgLAPzJ8e8fRRaEz79xOm4++fQfU\npmZsxUq3Q3plXABPYAAAAOcmVuZGVyLXF1YWxpZnkAAAAAAAAABnNoYTUxMgAAAFMAAAAL\nc3NoLWVkMjU1MTkAAABANJyOoQ+obVo7Ua3boJXNBf/BHovJYYTGUZjOoEnbuPeHAsKUzO\niDEyqiYNnoxtfeqwTJfXNGjYEx50EpwbalBw==\n-----END SSH SIGNATURE-----\n"
+          },
+          "terms": {
+            "declared_on": "2026-12-08",
+            "plan_tier": "prepaid-credits",
+            "url": "https://bfl.ai/legal/flux-api-service-terms"
+          }
+        }
+      },
+      {
+        "kind": "register",
+        "now": "2026-12-09T09:00:00Z",
+        "record": {
+          "bounds": {
+            "max_images_per_call": 4,
+            "max_mp_tier": 2,
+            "max_reference_images": 4,
+            "output_formats": [
+              "jpeg",
+              "png"
+            ]
+          },
+          "broker_key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+          "caps": {
+            "aggregate_units": 8,
+            "max_calls": 10,
+            "per_call_units": 4
+          },
+          "ceiling": {
+            "kind": "prepaid-balance"
+          },
+          "credential": {
+            "kind": "api-key",
+            "label": "flux-prepaid-test",
+            "prepaid": {
+              "auto_top_up": false,
+              "declared": true,
+              "source": "owner-declared"
+            }
+          },
+          "estimate": {
+            "as_of": "2026-12-08",
+            "currency": "USD",
+            "estimate_only": true,
+            "per_unit": "0.030"
+          },
+          "expires_at": "2026-12-15T00:00:00Z",
+          "format": "render-envelope/1",
+          "gate_key": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "public": "xk1WGrUDbHQMqGmZJ86DIjV9YJe5wGYJRJiSS//LCBQ="
+          },
+          "generator": {
+            "model": "flux-3.1-quality",
+            "operation": "submit-poll-fetch/1",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "hosts": {
+            "download": [
+              "download-1.test.invalid"
+            ],
+            "poll": [
+              "api.bfl.ai"
+            ],
+            "submit": [
+              "api.bfl.ai"
+            ]
+          },
+          "id": "renv-test-0001",
+          "issued_at": "2026-12-08T09:00:00Z",
+          "not_before": "2026-12-08T00:00:00Z",
+          "predecessor": null,
+          "purpose": "ordinary",
+          "signature": {
+            "alg": "sshsig",
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "namespace": "render-envelope",
+            "principal": "owner@test.invalid",
+            "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgLAPzJ8e8fRRaEz79xOm4++fQfU\npmZsxUq3Q3plXABPYAAAAPcmVuZGVyLWVudmVsb3BlAAAAAAAAAAZzaGE1MTIAAABTAAAA\nC3NzaC1lZDI1NTE5AAAAQFXSX5yr1FwksygJLIM2N5qxjTfgXyoL3XPKYiJZp3M9L5Q66z\nJpBx+l2YHetBK03RPD7mw0PKWkVmonrSLrXAE=\n-----END SSH SIGNATURE-----\n"
+          },
+          "unit": "image",
+          "work_item": "work-item-0001"
+        }
+      },
+      {
+        "kind": "stop",
+        "now": "2026-12-09T10:01:00Z",
+        "record": {
+          "at_sequence": null,
+          "code": "OUTPUT_MISMATCH",
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "evidence_sha256": null,
+          "format": "render-stop/1",
+          "issued_at": "2026-12-09T10:01:00Z",
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "H5wPvYLIrezehZBF3o1TCYCEL6C8+J9YOvzwWqjPqMxjeBKNSzfp2IcyJ+Ay1GE5fYLOu8LqFMlXOkzkTj/mBw=="
+          }
+        }
+      },
+      {
+        "kind": "stop",
+        "now": "2026-12-09T10:01:10Z",
+        "record": {
+          "at_sequence": null,
+          "code": "INTENT_MISMATCH",
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "evidence_sha256": null,
+          "format": "render-stop/1",
+          "issued_at": "2026-12-09T10:01:10Z",
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "dGUrIvucAYNXpvMzmhvlWMwQD6Mt3pfxgBOrs9PnRMv0Ju2D0Jfooos1DKDoT3zhsEzRmYa7BSxO7HDRTiS0CQ=="
+          }
+        }
+      },
+      {
+        "kind": "stop",
+        "now": "2026-12-09T10:02:00Z",
+        "record": {
+          "at_sequence": null,
+          "code": "RECEIPT_FORK",
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "evidence_sha256": null,
+          "format": "render-stop/1",
+          "issued_at": "2026-12-09T10:02:00Z",
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "mbTuZz6AV6c9tHk4VdhnvBcUrVOKgv/Qh0QsaYgsZt+nN3i+0Co1/gV12/zL4SHzUnBAVRMEa94FoIXoyM2sCA=="
+          }
+        }
+      },
+      {
+        "kind": "stop",
+        "now": "2026-12-09T10:02:10Z",
+        "record": {
+          "at_sequence": null,
+          "code": "RECEIPT_SEQUENCE_GAP",
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "evidence_sha256": null,
+          "format": "render-stop/1",
+          "issued_at": "2026-12-09T10:02:10Z",
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "gXGZZHKS7C89KUYH1VVIu0HsEnBFFAo+lyyDoasuV1rFre+x3AW62CyZKabkJEUvVj9c4awXAVVJkXFy1bekBw=="
+          }
+        }
+      },
+      {
+        "kind": "stop",
+        "now": "2026-12-09T10:03:00Z",
+        "record": {
+          "at_sequence": null,
+          "code": "RECEIPT_BAD_SIGNATURE",
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "evidence_sha256": null,
+          "format": "render-stop/1",
+          "issued_at": "2026-12-09T10:03:00Z",
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "LQn06hjeeyZeh7PeMAOL3mq6EyLe1i5mfwppLC79sV6sUSWp2cZQD2ONNQ6QLUVm4OWQ0XX6smnx4bYdNTVeCg=="
+          }
+        }
+      },
+      {
+        "kind": "stop",
+        "now": "2026-12-09T10:03:10Z",
+        "record": {
+          "at_sequence": null,
+          "code": "RECEIPT_MALFORMED",
+          "envelope": {
+            "id": "renv-test-0001",
+            "sha256": "sha256:91174506dc0c5fbbcce65560098137106531901ede61aa296e7b5dc6b81b423d"
+          },
+          "evidence_sha256": null,
+          "format": "render-stop/1",
+          "issued_at": "2026-12-09T10:03:10Z",
+          "signature": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "value": "Wp8hDnb0z/jLQE0q4J/pwLWm1PlYk1LGoo8CK3AdBPg9GEkYifBWzywCyYOnNFdobaXYaBrSJxXF5YNkhshuCw=="
+          }
+        }
+      },
+      {
+        "kind": "register",
+        "now": "2026-12-09T10:05:00Z",
+        "record": {
+          "bounds": {
+            "max_images_per_call": 4,
+            "max_mp_tier": 2,
+            "max_reference_images": 4,
+            "output_formats": [
+              "jpeg",
+              "png"
+            ]
+          },
+          "broker_key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+          "caps": {
+            "aggregate_units": 8,
+            "max_calls": 10,
+            "per_call_units": 4
+          },
+          "ceiling": {
+            "kind": "prepaid-balance"
+          },
+          "credential": {
+            "kind": "api-key",
+            "label": "flux-prepaid-test",
+            "prepaid": {
+              "auto_top_up": false,
+              "declared": true,
+              "source": "owner-declared"
+            }
+          },
+          "estimate": {
+            "as_of": "2026-12-08",
+            "currency": "USD",
+            "estimate_only": true,
+            "per_unit": "0.030"
+          },
+          "expires_at": "2026-12-15T00:00:00Z",
+          "format": "render-envelope/1",
+          "gate_key": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "public": "xk1WGrUDbHQMqGmZJ86DIjV9YJe5wGYJRJiSS//LCBQ="
+          },
+          "generator": {
+            "model": "flux-3.1-quality",
+            "operation": "submit-poll-fetch/1",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "hosts": {
+            "download": [
+              "download-1.test.invalid"
+            ],
+            "poll": [
+              "api.bfl.ai"
+            ],
+            "submit": [
+              "api.bfl.ai"
+            ]
+          },
+          "id": "renv-test-0001",
+          "issued_at": "2026-12-08T09:00:00Z",
+          "not_before": "2026-12-08T00:00:00Z",
+          "predecessor": null,
+          "purpose": "ordinary",
+          "signature": {
+            "alg": "sshsig",
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "namespace": "render-envelope",
+            "principal": "owner@test.invalid",
+            "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgLAPzJ8e8fRRaEz79xOm4++fQfU\npmZsxUq3Q3plXABPYAAAAPcmVuZGVyLWVudmVsb3BlAAAAAAAAAAZzaGE1MTIAAABTAAAA\nC3NzaC1lZDI1NTE5AAAAQDOPy0veq19RZdEb2qS3ZD9oULdESbBC6oPkRwf6YPTLz3EOfO\nzQqEtd3UgxDoMWM4dJjTU4Zb+RVhCmkyIMZAA=\n-----END SSH SIGNATURE-----\n"
+          },
+          "unit": "image",
+          "work_item": "work-item-0071"
+        }
+      },
+      {
+        "kind": "register",
+        "now": "2026-12-09T10:06:00Z",
+        "record": {
+          "bounds": {
+            "max_images_per_call": 4,
+            "max_mp_tier": 2,
+            "max_reference_images": 4,
+            "output_formats": [
+              "jpeg",
+              "png"
+            ]
+          },
+          "broker_key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+          "caps": {
+            "aggregate_units": 8,
+            "max_calls": 10,
+            "per_call_units": 4
+          },
+          "ceiling": {
+            "kind": "prepaid-balance"
+          },
+          "credential": {
+            "kind": "api-key",
+            "label": "flux-prepaid-test",
+            "prepaid": {
+              "auto_top_up": false,
+              "declared": true,
+              "source": "owner-declared"
+            }
+          },
+          "estimate": {
+            "as_of": "2026-12-08",
+            "currency": "USD",
+            "estimate_only": true,
+            "per_unit": "0.030"
+          },
+          "expires_at": "2026-12-15T00:00:00Z",
+          "format": "render-envelope/1",
+          "gate_key": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "public": "xk1WGrUDbHQMqGmZJ86DIjV9YJe5wGYJRJiSS//LCBQ="
+          },
+          "generator": {
+            "model": "flux-3.1-quality",
+            "operation": "submit-poll-fetch/1",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "hosts": {
+            "download": [
+              "download-1.test.invalid"
+            ],
+            "poll": [
+              "api.bfl.ai"
+            ],
+            "submit": [
+              "api.bfl.ai"
+            ]
+          },
+          "id": "renv-test-0001",
+          "issued_at": "2026-12-08T09:00:00Z",
+          "not_before": "2026-12-08T00:00:00Z",
+          "predecessor": null,
+          "purpose": "ordinary",
+          "signature": {
+            "alg": "sshsig",
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "namespace": "render-envelope",
+            "principal": "owner@test.invalid",
+            "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgLAPzJ8e8fRRaEz79xOm4++fQfU\npmZsxUq3Q3plXABPYAAAAPcmVuZGVyLWVudmVsb3BlAAAAAAAAAAZzaGE1MTIAAABTAAAA\nC3NzaC1lZDI1NTE5AAAAQDOPy0veq19RZdEb2qS3ZD9oULdESbBC6oPkRwf6YPTLz3EOfO\nzQqEtd3UgxDoMWM4dJjTU4Zb+RVhCmkyIMZAA=\n-----END SSH SIGNATURE-----\n"
+          },
+          "unit": "image",
+          "work_item": "work-item-0071"
+        }
+      },
+      {
+        "kind": "register",
+        "now": "2026-12-09T10:07:00Z",
+        "record": {
+          "bounds": {
+            "max_images_per_call": 4,
+            "max_mp_tier": 2,
+            "max_reference_images": 4,
+            "output_formats": [
+              "jpeg",
+              "png"
+            ]
+          },
+          "broker_key_id": "SHA256:rWNrslKpyX7pkuxz0CF8njBoYQ0wF4Ng+QEbCh9zg8A",
+          "caps": {
+            "aggregate_units": 8,
+            "max_calls": 10,
+            "per_call_units": 4
+          },
+          "ceiling": {
+            "kind": "prepaid-balance"
+          },
+          "credential": {
+            "kind": "api-key",
+            "label": "flux-prepaid-test",
+            "prepaid": {
+              "auto_top_up": false,
+              "declared": true,
+              "source": "owner-declared"
+            }
+          },
+          "estimate": {
+            "as_of": "2026-12-08",
+            "currency": "USD",
+            "estimate_only": true,
+            "per_unit": "0.030"
+          },
+          "expires_at": "2026-12-15T00:00:00Z",
+          "format": "render-envelope/1",
+          "gate_key": {
+            "alg": "ed25519",
+            "key_id": "SHA256:L/rg8WyRSduK2/sVN3mg153dXDl1iMGb4up9BtPTL38",
+            "public": "xk1WGrUDbHQMqGmZJ86DIjV9YJe5wGYJRJiSS//LCBQ="
+          },
+          "generator": {
+            "model": "flux-3.1-quality",
+            "operation": "submit-poll-fetch/1",
+            "pack": "flux-3-1",
+            "pack_sha256": "sha256:956a59c4c5634bbfae86637966da7872f9a87f703a8132563e58a37c0e121326"
+          },
+          "hosts": {
+            "download": [
+              "download-1.test.invalid"
+            ],
+            "poll": [
+              "api.bfl.ai"
+            ],
+            "submit": [
+              "api.bfl.ai"
+            ]
+          },
+          "id": "renv-test-0001",
+          "issued_at": "2026-12-08T09:00:00Z",
+          "not_before": "2026-12-08T00:00:00Z",
+          "predecessor": null,
+          "purpose": "ordinary",
+          "signature": {
+            "alg": "sshsig",
+            "key_id": "SHA256:uHQeZTo2SMtxspZlYxzz04emuufDTsan4aG7KJwYbv0",
+            "namespace": "render-envelope",
+            "principal": "owner@test.invalid",
+            "value": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgLAPzJ8e8fRRaEz79xOm4++fQfU\npmZsxUq3Q3plXABPYAAAAPcmVuZGVyLWVudmVsb3BlAAAAAAAAAAZzaGE1MTIAAABTAAAA\nC3NzaC1lZDI1NTE5AAAAQFXSX5yr1FwksygJLIM2N5qxjTfgXyoL3XPKYiJZp3M9L5Q66z\nJpBx+l2YHetBK03RPD7mw0PKWkVmonrSLrXAE=\n-----END SSH SIGNATURE-----\n"
+          },
+          "unit": "image",
+          "work_item": "work-item-0001"
+        }
+      }
+    ],
+    "pack_dirs": [
+      "pack-bad-param",
+      "pack-empty-domain",
+      "pack-fixture",
+      "pack-huge-domain",
+      "pack-missing-param",
+      "pack-numeric-states",
+      "pack-ready-pending",
+      "pack-unlisted-reference",
+      "pack-unsupported"
+    ]
+  },
+  "side": "broker",
+  "title": "Cap 8, no open attempts, stops until no general slot is left. A conflicting registration takes the same path as any general receipt: it appends the terminal stop (receipt RECEIPT_CAP_REACHED), never a REGISTRATION_CONFLICT; its retransmission then answers RECEIPT_LIMIT and changes nothing; the identical envelope is still acknowledged.",
+  "vector": "render-broker-vector/19"
+}

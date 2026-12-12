@@ -537,5 +537,5 @@
   },
   "side": "broker",
   "title": "A valid 1-image 1K request: 1 unit derived, submit, poll, fetch, settled.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

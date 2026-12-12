@@ -451,5 +451,5 @@
   },
   "side": "broker",
   "title": "Injected damage: the owner-record index holds true instead of the integer 1. Restart freezes and the replay is refused, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

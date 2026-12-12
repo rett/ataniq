@@ -382,5 +382,5 @@
   },
   "side": "broker",
   "title": "No qualification record: an ordinary envelope is refused; an owner-capped trial envelope registers; a trial over the cap is refused.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

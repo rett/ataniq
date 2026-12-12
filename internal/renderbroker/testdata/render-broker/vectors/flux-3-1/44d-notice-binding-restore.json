@@ -465,5 +465,5 @@
   },
   "side": "broker",
   "title": "Notification 2 is acknowledged against unresolved stop 1; a store copy from before that acknowledgement is restored: the witnessed binding is missing from the store, so the envelope freezes and a redelivery never appends a new stop.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

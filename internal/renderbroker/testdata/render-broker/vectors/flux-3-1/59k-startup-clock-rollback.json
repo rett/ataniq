@@ -613,5 +613,5 @@
   },
   "side": "broker",
   "title": "A restart whose clock is behind the last receipt leaves the broker down; nothing is served until a restart with a sound clock runs recovery.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

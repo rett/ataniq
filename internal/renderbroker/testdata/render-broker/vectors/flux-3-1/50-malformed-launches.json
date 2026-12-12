@@ -617,5 +617,5 @@
   },
   "side": "broker",
   "title": "Missing 'declared'; an unknown member; duplicate slot names; duplicate slots signed by a rogue key: all MALFORMED at P1, before any lookup.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

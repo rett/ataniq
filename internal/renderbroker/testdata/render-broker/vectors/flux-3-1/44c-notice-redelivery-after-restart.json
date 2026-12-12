@@ -543,5 +543,5 @@
   },
   "side": "broker",
   "title": "A second, distinct notification matching an unresolved qargi stop is indexed when acknowledged; after the owner reopens the stop and the broker restarts, redelivery of that same record is still recognised.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

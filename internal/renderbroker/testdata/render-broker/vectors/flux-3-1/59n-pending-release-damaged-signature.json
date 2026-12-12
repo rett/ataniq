@@ -508,5 +508,5 @@
   },
   "side": "broker",
   "title": "Crash after the store commit; at restart the release receipt's signature is damaged: the pending release is kept, the envelope stays frozen, and a replay is refused.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

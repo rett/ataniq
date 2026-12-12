@@ -9,7 +9,7 @@ of every step. There is one meter per host, and it lives in the broker.
 
 This page is the operator and developer guide. The wire and record formats,
 the admission order and the test vectors are the shared specification
-(revision 16, vendored byte for byte under
+(revision 19, vendored byte for byte under
 `internal/renderbroker/testdata/render-broker/`: `formats.md` and `vectors/`).
 That text is not edited here, and this page does not repeat it.
 
@@ -502,19 +502,16 @@ keeps these rules:
   core refuses it. The client keeps no cookie jar, ignores the proxy
   environment, retries nothing and reuses no connection.
 - Submit, poll and fetch carry the operation's absolute elapsed deadline through
-  dispatch, credential lookup, pacing and the HTTP exchange. Section 7.2
-  applies only if the transport observes the deciding fact strictly before
-  that deadline. The fact may be the headers, the first byte over the cap,
-  EOF or a read error. Otherwise submit and poll return `PROVIDER_TIMEOUT`
-  and keep the reservation. After valid ready usage, a late fetch settles
-  with `FETCH_FAILED` and publishes no output for that slot. A late header
-  supplies no HTTP status. If headers arrived in time but a required body
-  read timed out, the receipt can record the status alongside the timeout.
-  Only a 200 response or a 4xx submit can require a body. Closing the body
-  preserves the outcome.
-- Under section 7.2, an interrupted submit or poll JSON body (including a
-  reader-reported timeout) or a JSON body over 1 MiB yields
-  `PROVIDER_MALFORMED`, keeps the reservation and stops the envelope.
+  dispatch, credential lookup, pacing and the HTTP exchange. A submit refused
+  before connecting because of host pinning, resolution, address policy or the
+  dial hook returns `TRANSPORT_REFUSED`. A submit whose budget expires before
+  dispatch returns `WALL_CLOCK_SPENT`. Both release the reservation and count
+  the call, including on trial envelopes.
+- A submit interrupted in flight returns `PROVIDER_NO_ANSWER`. An interrupted
+  poll returns `POLL_FAILED`. Both keep the reservation and record a null HTTP
+  status. A deadline spent between polls returns `PROVIDER_TIMEOUT` and keeps
+  the last status received. A complete but malformed JSON response that needs
+  interpretation returns `PROVIDER_MALFORMED` and stops the envelope.
   A fetch checks the slot's media type first. It requires one Content-Type
   field containing a single valid
   HTTP media type allowed for the slot. Type and subtype are tokens. Each

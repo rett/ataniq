@@ -1036,5 +1036,5 @@
   },
   "side": "broker",
   "title": "Cap 8: a refetch crashes before its first byte; the next status comes after the result expired: the reserved slot is released, and the next independent notice is an ordinary stop at sequence 6.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

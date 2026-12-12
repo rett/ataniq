@@ -777,5 +777,5 @@
   },
   "side": "broker",
   "title": "A second poll completes while the first is inside T-ready: it answers pending, not settled; the first then settles once.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

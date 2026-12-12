@@ -932,5 +932,5 @@
   },
   "side": "broker",
   "title": "qargi reports a stop; an identical stop is stored; the uncertain job still settles; new launches are refused.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -617,5 +617,5 @@
   },
   "side": "broker",
   "title": "A release crashes after its store commit, so the witness holds the pending release; a store copy from before it is restored. A successor is refused with RELEASE_PENDING while the release is pending; once the committed store returns, startup completes the release and the envelope is not retired.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -545,5 +545,5 @@
   },
   "side": "broker",
   "title": "Injected damage: an admitted attempt with no job is forged into a consistent ready attempt (job id, revision 2, ready time, result address), then into a consistent accepted one. The attempt is witnessed, so each release is refused: nothing is settled or signed, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

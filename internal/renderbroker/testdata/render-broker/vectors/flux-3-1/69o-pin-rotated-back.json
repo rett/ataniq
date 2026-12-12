@@ -965,5 +965,5 @@
   },
   "side": "broker",
   "title": "A snapshot; the owner pin rotates K1 to K2 (pruning the K1 qualification), a K2 qualification is made, and the pin rotates back to K1 (pruning that one). The snapshot is restored: STORE_STALE. The operator change to the witnessed K1 configuration removes the restored qualification, which is outside the witnessed set; re-qualifying under K1 is accepted and the envelope settles a call.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

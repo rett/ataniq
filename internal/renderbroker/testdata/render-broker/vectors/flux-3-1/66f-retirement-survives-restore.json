@@ -1571,5 +1571,5 @@
   },
   "side": "broker",
   "title": "Successor A retires the envelope; B is refused; a store copy from before A is restored, so A is lost unused: the witness still binds A, the retired id admits nothing, and the owner's exit is a new successor B naming the same predecessor. B takes over the binding, works, and A can never be registered again.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -146,7 +146,7 @@ func receiptCodeAllowed(r rbrecord.Receipt) bool {
 		return r.Kind == "stop"
 	case rbrecord.EnvelopeStopped, rbrecord.StaleRequest, rbrecord.EnvelopeExpired, rbrecord.IntentOpen,
 		rbrecord.IntentClosed, rbrecord.CapCalls, rbrecord.CapAggregate, rbrecord.OutputBudget,
-		rbrecord.ProviderNoCredit, rbrecord.ProviderRejected:
+		rbrecord.ProviderNoCredit, rbrecord.ProviderRejected, rbrecord.TransportRefused, rbrecord.WallClockSpent:
 		return status == "refused"
 	case rbrecord.CredentialPolicy, rbrecord.PackNotInstalled, rbrecord.QualificationMissing:
 		return status == "unsupported" // includes the §6 A8 pack recheck

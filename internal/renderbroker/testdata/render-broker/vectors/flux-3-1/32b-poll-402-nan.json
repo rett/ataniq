@@ -479,5 +479,5 @@
   },
   "side": "broker",
   "title": "A poll answering 402 with NaN in the body: a poll's non-200, non-3xx body is never read; POLL_FAILED, no stop.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

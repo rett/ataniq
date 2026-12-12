@@ -645,5 +645,5 @@
   },
   "side": "broker",
   "title": "Injected damage: a published output's stored bytes change. Restart freezes; the output is never served; the release is refused, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

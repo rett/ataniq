@@ -873,5 +873,5 @@
   },
   "side": "broker",
   "title": "Injected damage while running: attempt A's receipt link and output are copied from attempt B. The output read for A checks the store against the witnessed entry and that the signed receipt is A's own: OUTPUT_DAMAGED, B's bytes are never served, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

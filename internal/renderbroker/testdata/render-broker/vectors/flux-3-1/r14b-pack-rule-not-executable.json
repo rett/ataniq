@@ -339,5 +339,5 @@
   },
   "side": "broker",
   "title": "Installed packs that pass the closed schema but cannot run: a missing required parameter, an impossible domain.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

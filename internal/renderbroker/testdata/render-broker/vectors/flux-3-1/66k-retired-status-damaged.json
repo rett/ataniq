@@ -917,5 +917,5 @@
   },
   "side": "broker",
   "title": "After retirement, the retired envelope's last receipt loses its sequence member while running. The audit status read answers STORE_STALE, never an exception, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

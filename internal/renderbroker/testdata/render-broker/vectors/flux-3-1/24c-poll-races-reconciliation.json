@@ -689,5 +689,5 @@
   },
   "side": "broker",
   "title": "A status poll is in flight when the owner's reconciliation applies: the poll completion settles nothing.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

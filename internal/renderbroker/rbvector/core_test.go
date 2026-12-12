@@ -83,7 +83,7 @@ func (t transport) Send(r rbstate.Request) (rbstate.Response, error) {
 	case event == "wall-clock-exceeded":
 		return rbstate.Response{}, rbstate.ErrWallClock
 	case event == "refused-before-connect":
-		return rbstate.Response{}, rbstate.ErrNotSent
+		return rbstate.Response{}, rbstate.ErrTransportRefused
 	case event == "connection-lost-after-send" || event == "no-answer":
 		return rbstate.Response{}, rbstate.ErrConnectionLost
 	}

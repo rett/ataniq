@@ -692,5 +692,5 @@
   },
   "side": "broker",
   "title": "Two status queries for one timed-out job: the first settles it, the second returns the stored history.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

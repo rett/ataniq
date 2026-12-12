@@ -468,5 +468,5 @@
   },
   "side": "broker",
   "title": "Crash after the submission was sent: the same recovery receipt fields as before sending.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -853,5 +853,5 @@
   },
   "side": "broker",
   "title": "A snapshot is taken before the qualification and the registration; it is restored, so the store lost a witnessed qualification: startup reports STORE_STALE and a new registration is refused. Re-sending the owner-signed qualification, whose digest is in the witnessed set, restores agreement; a new envelope then registers and settles a call.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

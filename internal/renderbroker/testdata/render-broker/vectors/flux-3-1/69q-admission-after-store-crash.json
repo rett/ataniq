@@ -455,5 +455,5 @@
   },
   "side": "broker",
   "title": "A launch crashes after the store committed its admission but before the witness entry was marked committed. The prepared entry carries the full post-admission summary, so startup marks it committed (no freeze), and recovery resolves the admission as RESTART_OUTCOME_UNKNOWN.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

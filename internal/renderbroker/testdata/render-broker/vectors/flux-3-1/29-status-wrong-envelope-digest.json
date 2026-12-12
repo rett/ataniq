@@ -553,5 +553,5 @@
   },
   "side": "broker",
   "title": "A status query names the envelope id with another digest: stopped before any attempt lookup.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

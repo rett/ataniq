@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"maps"
 
 	"ataniq/internal/renderbroker/rbjson"
 	"ataniq/internal/renderbroker/rbrecord"
@@ -18,13 +17,6 @@ func signed(format string) rule {
 		obj, ok := v.(Object)
 		if !ok || obj["format"] != format {
 			return fmt.Errorf("expected %s", format)
-		}
-		// The vector grammar includes both new send-time refusal codes.
-		// Validate the remaining fields with the shared record schema.
-		// Keep the original code and signature for the wire comparison.
-		if format == "render-receipt/1" && (obj["code"] == "TRANSPORT_REFUSED" || obj["code"] == "WALL_CLOCK_SPENT") {
-			obj = maps.Clone(obj)
-			obj["code"] = nil
 		}
 		wire, err := json.Marshal(obj)
 		if err != nil {

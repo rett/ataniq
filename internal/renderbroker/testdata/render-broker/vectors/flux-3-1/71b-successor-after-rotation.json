@@ -1105,5 +1105,5 @@
   },
   "side": "broker",
   "title": "A frozen K1 envelope; the pin rotates to K2. A successor signed under K2 is accepted (the predecessor's record is verified under its accepting pin K1). Re-sending the retired K1 envelope answers RETIRED.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -451,5 +451,5 @@
   },
   "side": "broker",
   "title": "A deferred admission is snapshotted; the execution is accepted, becomes ready and is suspended; the admission-time store is restored. T-accept and T-ready were witnessed, so startup freezes the envelope and signs nothing (never RESTART_OUTCOME_UNKNOWN without the job).",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

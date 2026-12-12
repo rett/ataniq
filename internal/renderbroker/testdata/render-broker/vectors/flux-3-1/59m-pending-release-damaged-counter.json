@@ -549,5 +549,5 @@
   },
   "side": "broker",
   "title": "Crash after the release's store commit; at restart a counter is damaged: the pending release is kept and the envelope stays frozen; once the genuine post-commit store is restored, restart completes the release.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

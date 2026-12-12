@@ -626,5 +626,5 @@
   },
   "side": "broker",
   "title": "Injected damage: a committed plan loses all its receipt links and attempts, with its digest recomputed locally. The witnessed plan digest disagrees: restart freezes and the replay is refused, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

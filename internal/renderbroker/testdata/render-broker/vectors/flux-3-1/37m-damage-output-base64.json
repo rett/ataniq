@@ -596,5 +596,5 @@
   },
   "side": "broker",
   "title": "Injected damage: the stored bytes are not valid base64: OUTPUT_DAMAGED, never an exception.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

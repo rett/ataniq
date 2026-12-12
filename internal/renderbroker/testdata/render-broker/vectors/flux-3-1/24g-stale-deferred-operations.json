@@ -728,5 +728,5 @@
   },
   "side": "broker",
   "title": "Deferred work started before a restart (a status poll and an admitted launch) is refused afterwards as STALE_OPERATION.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

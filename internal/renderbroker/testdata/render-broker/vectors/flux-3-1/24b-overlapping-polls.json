@@ -752,5 +752,5 @@
   },
   "side": "broker",
   "title": "Two status polls of one job overlap: the first completion settles, the second finds the phase changed and settles nothing.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

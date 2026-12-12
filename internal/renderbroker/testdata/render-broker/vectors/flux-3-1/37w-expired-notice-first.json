@@ -996,5 +996,5 @@
   },
   "side": "broker",
   "title": "Cap 8: a refetch crashes before its first byte and the broker restarts; the result then expires and a notice arrives before any status. The expired reservation counts for nothing, so the notice is an ordinary stop at sequence 6 (as in the no-crash control 37p).",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

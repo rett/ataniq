@@ -911,5 +911,5 @@
   },
   "side": "broker",
   "title": "One call settles (spent 1 call, 1 settled unit); the next launch crashes at prepare, so the witness's current entry is prepared, never committed; the registration-time store is restored. The successor's spend is the last committed summary: the phantom admission (2 calls, 1 reserved) is refused, and the committed spend is accepted.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

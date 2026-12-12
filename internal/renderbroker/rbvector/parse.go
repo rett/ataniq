@@ -1,4 +1,4 @@
-// Package rbvector drives revision 16 render broker conformance fixtures.
+// Package rbvector drives revision 19 render broker conformance fixtures.
 package rbvector
 
 import (
@@ -152,7 +152,7 @@ func Parse(wire []byte) (*Case, error) {
 	if err != nil {
 		return nil, err
 	}
-	top := fields{"case": str, "side": str, "title": str, "vector": enum("render-broker-vector/16")}
+	top := fields{"case": str, "side": str, "title": str, "vector": enum("render-broker-vector/19")}
 	side, _ := o["side"].(string)
 	switch side {
 	case "broker":
@@ -236,6 +236,7 @@ var damageFields = fields{
 	"drop_receipt_field?":   fields{"envelope_id": str, "sequence": num, "field": str}.check,
 	"set_store_quarantine?": fields{"envelope_id": str, "code": str}.check,
 	"set_job_id?":           fields{"envelope_id": str, "attempt_id": str, "job_id": damageValue}.check,
+	"set_owner_pin?":        fields{"envelope_id": str, "pin": fields{"principal": str, "key_id": str}.check}.check,
 	"add_qualification?":    record, "misfile_envelope?": fields{"from": str, "to": str}.check,
 }
 
@@ -322,6 +323,9 @@ func parseEvent(o Object) (Event, error) {
 		f["witness_edit?"] = array(witnessEdit)
 	default:
 		return e, fmt.Errorf("unknown kind %q", e.Kind)
+	}
+	if e.Kind == "register" || e.Kind == "release" || e.Kind == "reconcile" {
+		f["request_check?"] = boolean
 	}
 	if err := f.check(o); err != nil {
 		return e, err

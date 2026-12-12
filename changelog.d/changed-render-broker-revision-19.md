@@ -1,0 +1,1 @@
+- The render broker releases reserved units when a submission is refused before connecting (`TRANSPORT_REFUSED`) or its wall clock expires before dispatch (`WALL_CLOCK_SPENT`). The call still counts.

@@ -1072,5 +1072,5 @@
   },
   "side": "broker",
   "title": "After retirement, an owner release, a reconciliation, an import and a re-registration of the retired id all answer RETIRED, which takes precedence over QUARANTINED; both domains stay unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

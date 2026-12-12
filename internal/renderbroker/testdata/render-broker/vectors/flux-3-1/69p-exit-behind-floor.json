@@ -693,5 +693,5 @@
   },
   "side": "broker",
   "title": "69d's prefix, then the exits sent behind the witnessed clock floor (10:00): an exact operator change and a qualification at 09:00 answer CLOCK_ROLLBACK and sign nothing. The in-time exact operator change at 10:03 signs RESTART_OUTCOME_UNKNOWN timed 10:03.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

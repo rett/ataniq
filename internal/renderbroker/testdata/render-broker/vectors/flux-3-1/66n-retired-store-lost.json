@@ -1093,5 +1093,5 @@
   },
   "side": "broker",
   "title": "After retirement, a store copy from before the retired envelope was registered is restored. On the lost retired id a launch and an import answer ENVELOPE_UNKNOWN (no store entry to authenticate against) and a re-registration answers RETIRED, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

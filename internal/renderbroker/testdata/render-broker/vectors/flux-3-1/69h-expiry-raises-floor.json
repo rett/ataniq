@@ -985,5 +985,5 @@
   },
   "side": "broker",
   "title": "Cap 8: a refetch reservation is left by a crash; a status at 10:20 releases it as expired, a durable write that raises the clock floor; a status at 10:05 then answers CLOCK_ROLLBACK and fetches nothing.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }
