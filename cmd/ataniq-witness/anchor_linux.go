@@ -86,6 +86,13 @@ func (a *anchorService) poll(ctx context.Context, server witnessLinks, epoch uin
 	return server.PollAnchor(ctx, peer, time.Duration(a.config.PollMS)*time.Millisecond, epoch, a)
 }
 
+func (a *anchorService) Read(id string, challenge anchor.Challenge) ([]byte, error) {
+	if decisionguard.Check(a.guard) != nil {
+		return nil, cp.ErrUnavailable
+	}
+	return a.Store.Read(id, challenge)
+}
+
 func (a *anchorService) Advance(record []byte) ([]byte, error) {
 	if decisionguard.Check(a.guard) != nil {
 		return nil, cp.ErrUnavailable

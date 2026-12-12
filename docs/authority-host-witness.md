@@ -704,8 +704,9 @@ Ed25519 signing key and activation epoch.
    Later reads show the held sequence and head, broker generation, number of
    accepted advances for this slot and retirement flag. If enrollment or
    retirement loses its reply, check status before acting again. A key can
-   be enrolled only once in this store. The switch decision guard inhibits
-   mutations during a switch.
+   be enrolled only once in this store. During a release switch the decision
+   guard inhibits broker reads and advances as well as enrollment and
+   retirement. The owner can still inspect slot status.
 
 **If the AI host's broker state was restored behind the anchor**, the only
 way forward is to start over. Fence the broker and retire its old slot as

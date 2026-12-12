@@ -180,7 +180,17 @@ func TestAnchorCommands(t *testing.T) {
 	if _, err := a.Advance(wire); !errors.Is(err, cp.ErrUnavailable) {
 		t.Fatal("inhibited advance", err)
 	}
+	challenge := anchor.Challenge{1}
+	if reply, err := a.Read(id, challenge); reply != nil || !errors.Is(err, cp.ErrUnavailable) {
+		t.Fatal("inhibited read", err)
+	}
 	must(t, os.Remove(inhibit))
+	reply, err := a.Read(id, challenge)
+	must(t, err)
+	held, reason, err := anchor.VerifyRead(key.Public().(ed25519.PublicKey), pub, 7, challenge, reply)
+	if err != nil || reason != "" || held == nil || held.Mark != record.Mark {
+		t.Fatalf("read after switch: %v %s %v", held, reason, err)
+	}
 	got, err = cmdRun("anchor-retire", "--slot", id)
 	must(t, err)
 	if got != "slot="+id+" retired=true\n" {

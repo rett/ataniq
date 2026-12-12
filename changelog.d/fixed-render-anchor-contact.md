@@ -3,4 +3,5 @@
   and 24 hours without verified contact still halts paid calls. Replacing a
   full anchor store or re-provisioning the witness requires fresh broker keys,
   pins and envelopes for every broker. The anchor firewall sitting now includes
-  updating the signed release's no-AI ruleset digest.
+  updating the signed release's no-AI ruleset digest. A release switch also
+  pauses broker slot reads before startup takes a generation.
