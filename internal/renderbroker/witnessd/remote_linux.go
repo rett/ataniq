@@ -110,17 +110,28 @@ func NewRemoteAnchor(epoch uint64, signer rbrecord.Signer, previous *anchor.Mark
 // Covers reports whether an accepted advance already includes this sequence.
 func (a *RemoteAnchor) Covers(seq int64) bool { return a.accepted != nil && a.accepted.Seq >= seq }
 
-// Advance submits at most one record. When retrying a prior record, covered
-// can be false even on success: the caller must then submit the newer mark.
-func (a *RemoteAnchor) Advance(r anchor.Record, now time.Time, timeout time.Duration) (covered bool, advanced bool, err error) {
+// ErrAnchorConflict means a verified read disagrees with the accepted mark.
+var ErrAnchorConflict = errors.New("anchor-conflict")
+
+// Advance verifies the current mark by challenged read when the tip is idle.
+// Otherwise it submits at most one record. After retrying a prior record,
+// covered can be false on success and the caller must submit the newer mark.
+func (a *RemoteAnchor) Advance(r anchor.Record, now time.Time, timeout time.Duration) (covered bool, err error) {
 	if a.pending == nil {
 		if a.accepted != nil && *a.accepted == r.Mark {
-			return true, false, nil
+			held, err := a.ReadMark(timeout)
+			if err != nil {
+				return false, err
+			}
+			if held == nil || *held != r.Mark {
+				return false, fmt.Errorf("%w: accepted=%+v authority=%+v", ErrAnchorConflict, r.Mark, held)
+			}
+			return true, nil
 		}
 		r.Epoch, r.Previous, r.Time = a.epoch, a.accepted, now.UTC().Format("2006-01-02T15:04:05Z")
 		a.pending, err = anchor.SignRecord(a.signer, r)
 		if err != nil {
-			return false, false, err
+			return false, err
 		}
 		a.proposed = r.Mark
 	}
@@ -131,12 +142,12 @@ func (a *RemoteAnchor) Advance(r anchor.Record, now time.Time, timeout time.Dura
 	if err != nil {
 		var refusal *anchorlink.Refusal
 		if errors.As(err, &refusal) {
-			return false, false, fmt.Errorf("%w: previous=%+v proposed=%+v", err, a.accepted, a.proposed)
+			return false, fmt.Errorf("%w: previous=%+v proposed=%+v", err, a.accepted, a.proposed)
 		}
-		return false, false, err
+		return false, err
 	}
 	m := a.proposed
 	a.accepted = &m
 	a.pending = nil
-	return m == r.Mark, true, nil
+	return m == r.Mark, nil
 }

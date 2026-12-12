@@ -244,8 +244,11 @@ advance before the owner receives success or the first gate connection is
 served. The broker serializes advances and retries an uncertain delivery with
 the identical signed record and predecessor.
 
-During an outage the spend window grows until an advance succeeds or 24 hours
-have elapsed since the last acceptance. At that limit the broker halts and new
+Every 30 minutes an idle broker makes a challenged read of its slot. If the
+verified mark differs from its accepted mark, it halts and logs both marks.
+An accepted advance or a verified read matching the accepted mark starts a
+new 24-hour period. During an outage the spend window grows until the next
+accepted advance or the end of that period. At the limit the broker halts and new
 paid calls answer `BROKER_DOWN`. An owner operation whose local commit could
 not be confirmed also answers `BROKER_DOWN`. Retries continue in the
 background. A signed refusal, including `anchor-behind` or
@@ -382,8 +385,9 @@ the render executables and the broker's ordinary configuration is in place.
 **Outage.** If the broker cannot reach the authority witness at start, it
 stays down. The slot read and generation advance share a 90-second deadline.
 On expiry the journal shows `refused: anchor-unavailable`. A plain broker
-restart once the authority host is reachable is the whole recovery. If no
-anchor advance is accepted for 24 hours while running, the journal shows
+restart once the authority host is reachable is the whole recovery. After
+24 hours without verified contact with the authority (an accepted advance or
+an idle read verifying the accepted mark), the running broker logs
 `refused: anchor-stale`. New paid calls stop with `BROKER_DOWN` until a
 restart finds the authority witness.
 

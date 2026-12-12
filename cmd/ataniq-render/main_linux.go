@@ -507,7 +507,7 @@ func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h h
 	if worker != nil {
 		r := *tip.record.Load()
 		if err := awaitAnchor(startCtx, func(d time.Duration) error {
-			_, _, err := remote.Advance(r, time.Now(), d)
+			_, err := remote.Advance(r, time.Now(), d)
 			return err
 		}); err != nil {
 			return fmt.Errorf("anchor generation: %w", err)
