@@ -46,6 +46,9 @@ func Check(src Source, diag io.Writer, exe activation.Executable) error {
 		return fail("record absent")
 	}
 	if st.Status != activation.Valid || st.Verified == nil {
+		if st.Reason != nil && st.Reason.Reason != "" {
+			return fail("record invalid: " + string(st.Reason.Reason))
+		}
 		return fail("record invalid")
 	}
 	builds := st.Verified.Record.Builds

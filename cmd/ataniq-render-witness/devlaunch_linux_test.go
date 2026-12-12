@@ -38,7 +38,8 @@ func TestDevWitnessStartRequiresLiveWaiver(t *testing.T) {
 			h := expiredWaiverHost{goodHost(t, l), reason}
 			var diag bytes.Buffer
 			code := run(t.Context(), []string{"serve"}, &diag, h, l)
-			if code != 1 || diag.String() != "activation: record invalid\nataniq-render-witness: refused: activation-render-hash\n" || h.gotPath != "" {
+			want := "activation: record invalid: " + string(reason) + "\nataniq-render-witness: refused: activation-render-hash\n"
+			if code != 1 || diag.String() != want || h.gotPath != "" {
 				t.Fatalf("exit %d, journal %q, inherited socket %q", code, diag.String(), h.gotPath)
 			}
 		})

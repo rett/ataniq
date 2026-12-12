@@ -34,7 +34,7 @@ func TestSelfCheckSignedRecord(t *testing.T) {
 		diagnostic            string
 	}{
 		{"signed pair", broker, witness, true, ""},
-		{"bad signature", broker, witness, false, "activation: record invalid\n"},
+		{"bad signature", broker, witness, false, "activation: record invalid: invalid\n"},
 		{"signed six hashes", "", "", true, "activation: render pair absent\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
