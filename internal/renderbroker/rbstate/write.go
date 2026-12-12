@@ -177,6 +177,18 @@ func (b *Broker) fence() error {
 	return nil
 }
 
+// prepareWitness distinguishes a definitive refusal of the first save from a
+// failed write whose outcome must be resolved by recovery.
+func (b *Broker) prepareWitness(wire []byte, ev Evidence) error {
+	if err := b.deps.Witness.SaveWitness(wire, ev); err != nil {
+		if code, ok := WitnessRefusalCode(err); ok {
+			return refusal(code)
+		}
+		return b.halt(err)
+	}
+	return nil
+}
+
 // threeSteps saves the prepared witness, the store and the committed
 // witness, each save a crash boundary, the witnesses with the clock floor
 // last. Once the first save is sent, any failure takes the broker down
@@ -184,11 +196,8 @@ func (b *Broker) fence() error {
 // was written. The floor this process knows is raised to last once the witness
 // took the prepared save, never before (witnessed).
 func (b *Broker) threeSteps(last *string, prepared, store, committed []byte, ev Evidence) error {
-	if err := b.deps.Witness.SaveWitness(prepared, ev); err != nil {
-		if code, ok := WitnessRefusalCode(err); ok {
-			return refusal(code)
-		}
-		return b.halt(err)
+	if err := b.prepareWitness(prepared, ev); err != nil {
+		return err
 	}
 	b.witnessed(last)
 	b.checkpoint(AfterPrepare)
