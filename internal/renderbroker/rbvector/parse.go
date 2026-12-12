@@ -30,7 +30,7 @@ type Event struct {
 	Kind, Now, SendNow string
 	Params             Object // operation arguments only
 	Provider           []Step
-	ReleaseCrash       string
+	CrashPoint         string
 }
 
 // Vector metadata has a closed schema, even around opaque protocol inputs.
@@ -281,7 +281,7 @@ func parseEvent(o Object) (Event, error) {
 	}
 	f := fields{"kind": str, "now": str}
 	switch e.Kind {
-	case "register", "qualify", "output", "receipts", "stop", "reconcile", "lookup":
+	case "register", "qualify", "output", "receipts", "stop", "lookup":
 		f["record"] = record
 	case "launch", "status":
 		f["record"], f["defer?"] = record, boolean
@@ -314,9 +314,12 @@ func parseEvent(o Object) (Event, error) {
 		if e.Kind == "damage" {
 			delete(f, "restore?")
 		}
+	case "reconcile":
+		f["record"], f["crash?"] = record, enum("after-prepare")
 	case "release":
 		f["record"], f["crash?"] = record, enum("after-prepare", "after-store")
 	case "rebuild":
+		f["witness_edit?"] = array(witnessEdit)
 	default:
 		return e, fmt.Errorf("unknown kind %q", e.Kind)
 	}
@@ -334,12 +337,34 @@ func parseEvent(o Object) (Event, error) {
 		}
 		e.Provider = append(e.Provider, s)
 	}
-	e.ReleaseCrash, _ = o["crash"].(string)
+	e.CrashPoint, _ = o["crash"].(string)
 	e.SendNow, _ = o["send_now"].(string)
 	for _, key := range []string{"kind", "now", "send_now", "provider", "crash"} {
 		delete(o, key)
 	}
 	return e, nil
+}
+
+func witnessEdit(v any) error {
+	o, _ := v.(Object)
+	f := fields{"path": array(str)}
+	if _, drop := o["drop"]; drop {
+		f["drop"] = func(v any) error {
+			if v != true {
+				return fmt.Errorf("expected true")
+			}
+			return nil
+		}
+	} else {
+		f["value"] = damageValue
+	}
+	if err := f.check(v); err != nil {
+		return err
+	}
+	if len(o["path"].([]any)) == 0 {
+		return fmt.Errorf("empty witness path")
+	}
+	return nil
 }
 
 func eventTime(v any) error {

@@ -106,7 +106,7 @@ type Outbound struct {
 type Transport struct {
 	steps        []Step
 	outbound     []Outbound
-	releaseCrash string
+	crashPoint   string
 	afterRecord  bool
 	clockStarted bool
 	fault        error
@@ -125,7 +125,7 @@ func (t *Transport) Checkpoint(point string) {
 	if point != "after-prepare" && point != "after-store" {
 		return
 	}
-	if point == t.releaseCrash {
+	if point == t.crashPoint {
 		panic(providerCrash{})
 	}
 	if len(t.steps) == 0 || t.steps[0].Op != "crash" {
@@ -207,5 +207,5 @@ type Fakes struct {
 
 func (f *Fakes) begin(e Event) {
 	f.Clock = Clock{now: e.Now, sendNow: e.SendNow}
-	f.Transport = Transport{steps: e.Provider, releaseCrash: e.ReleaseCrash, outbound: []Outbound{}}
+	f.Transport = Transport{steps: e.Provider, crashPoint: e.CrashPoint, outbound: []Outbound{}}
 }

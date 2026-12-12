@@ -139,6 +139,44 @@ type variant struct {
 	want []change // nil: the member must fail and change nothing
 }
 
+func TestVectorWitnessEdit(t *testing.T) {
+	makeEvent := func(raw string) (Event, error) {
+		return parseEvent(mustParse(t, `{"kind":"rebuild","now":"2026-12-09T10:00:00Z","witness_edit":`+raw+`}`))
+	}
+	for _, raw := range []string{
+		`[{"path":[],"value":null}]`, `[{"path":["version"]}]`,
+		`[{"path":["version"],"value":2,"drop":true}]`, `[{"path":["version"],"drop":false}]`,
+		`[{"path":[1],"value":2}]`, `[{"path":["version"],"value":2,"extra":1}]`,
+	} {
+		if _, err := makeEvent(raw); err == nil {
+			t.Errorf("accepted witness_edit %s", raw)
+		}
+	}
+	d := sampleDomains(t)
+	old := d.Witness
+	e, err := makeEvent(`[{"path":["version"],"value":2},{"path":["version"],"drop":true},{"path":["envelopes","renv-e","owner_pin"],"value":null}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, f, _, err := domainEvent(&Case{}, e, nil, &Fakes{Domains: &d}, Snapshots{}, func(_ Object, _ []string, f *Fakes) Broker {
+		return nullBroker{}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := f.Domains.reload()
+	if err != nil || loaded != *f.Domains || loaded.Store != d.Store || d.Witness != old {
+		t.Fatalf("rebuild changed the original or lost the edits: %v", err)
+	}
+	if _, found := loaded.Witness.Object()["version"]; found {
+		t.Fatal("ordered drop lost")
+	}
+	entry, _ := loaded.Witness.Entry("renv-e")
+	if pin, found := entry["owner_pin"]; !found || pin != nil {
+		t.Fatal("explicit null pin lost")
+	}
+}
+
 const (
 	env     = "store/envelopes/renv-e/"
 	attA    = env + "attempts/a/"

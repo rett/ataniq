@@ -92,10 +92,16 @@ func TestVectorsWitnessd(t *testing.T) {
 				}
 				h.close()
 				w, err := witnessd.Open(h.witnessDir)
-				if err != nil {
+				if h.refusedEdit {
+					if !errors.Is(err, witnessd.ErrDamaged) {
+						t.Fatalf("reopening the edited document: %v", err)
+					}
+					h.checkEditedWitness()
+				} else if err != nil {
 					t.Fatalf("the witness's folder after the case: %v", err)
+				} else {
+					w.Close()
 				}
-				w.Close()
 				for _, kind := range journalKinds(t, h.witnessDir) {
 					seen[kind] = true
 				}
@@ -136,7 +142,9 @@ type witnessHarness struct {
 	// harness last wrote or read them; nil before the first write.
 	disk struct{ store, witness []byte }
 	// f is the process environment of the running broker.
-	f *Fakes
+	f                 *Fakes
+	refusedEdit       bool
+	journalBeforeEdit []byte
 	// err is the first fault, reported after the case.
 	err                   error
 	opens, writes, amends int
@@ -178,8 +186,13 @@ func (h *witnessHarness) startServer() {
 	}
 	if h.server.w, err = witnessd.Open(h.witnessDir); err != nil {
 		l.Close()
+		if h.f != nil && h.f.Domains.Witness.edited && errors.Is(err, witnessd.ErrDamaged) {
+			h.refusedEdit = true
+			return
+		}
 		h.t.Fatal(err)
 	}
+	h.refusedEdit = false
 	srv, err := witnessd.NewServer(witnessd.Config{Witness: h.server.w, BrokerUID: uint32(os.Geteuid()),
 		Log: h.t.Logf})
 	if err != nil {
@@ -237,8 +250,22 @@ func (h *witnessHarness) reopen() {
 // factory is the Factory of the diskwitness mode: a new process on the
 // folders.
 func (h *witnessHarness) factory(_ Object, packDirs []string, f *Fakes) Broker {
-	h.reopen()
 	h.f = f
+	if w := f.Domains.Witness; w.edited && !bytes.Equal(w.Bytes(), h.disk.witness) {
+		h.close()
+		h.journalBeforeEdit = read(h.t, filepath.Join(h.witnessDir, witnessd.JournalName))
+		doc, err := diskstore.OpenWitness(h.witnessDir)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		err = doc.SaveWitness(w.Bytes(), rbstate.Evidence{})
+		doc.Close()
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		h.disk.witness = w.Bytes()
+	}
+	h.reopen()
 	packs := map[string]fs.FS{}
 	for _, dir := range packDirs {
 		packs[dir] = os.DirFS(filepath.Join(vectors, "flux-3-1", dir))
@@ -327,14 +354,40 @@ func (h *witnessHarness) check() error {
 	if err != nil {
 		return h.fault(fmt.Errorf("witness: read the store: %w", err))
 	}
+	if !bytes.Equal(s, h.disk.store) {
+		return h.fault(errors.New("witness: the folder does not hold the store last written"))
+	}
+	if h.refusedEdit {
+		h.checkEditedWitness()
+		return nil
+	}
 	w, err := h.server.w.Read(0)
 	if err != nil {
 		return h.fault(fmt.Errorf("witness: read the witness: %w", err))
 	}
-	if !bytes.Equal(s, h.disk.store) || !bytes.Equal(w.Witness, h.disk.witness) {
+	if !bytes.Equal(w.Witness, h.disk.witness) {
 		return h.fault(errors.New("witness: the folders do not hold the domains last written"))
 	}
 	return nil
+}
+
+// An offline edit changes only the serialized witness. If the actual
+// witness cannot open it, no server is listening, and each startup must
+// leave both the edited bytes and the journal intact.
+func (h *witnessHarness) checkEditedWitness() {
+	h.t.Helper()
+	doc, err := diskstore.OpenWitness(h.witnessDir)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	w, err := doc.LoadWitness()
+	doc.Close()
+	if err != nil || !bytes.Equal(w, h.disk.witness) {
+		h.t.Fatalf("edited witness did not survive refused startup: %v", err)
+	}
+	if j := read(h.t, filepath.Join(h.witnessDir, witnessd.JournalName)); !bytes.Equal(j, h.journalBeforeEdit) {
+		h.t.Fatal("refused startup changed the witness journal")
+	}
 }
 
 func (h *witnessHarness) saveStore(wire []byte) error {

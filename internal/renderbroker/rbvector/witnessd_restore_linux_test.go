@@ -233,7 +233,7 @@ func TestCrashWitnessdBoundaries(t *testing.T) {
 			r.event(1, "ack")
 			e := r.c.Events[2]
 			r.f.begin(e)
-			r.f.Transport.releaseCrash = point
+			r.f.Transport.crashPoint = point
 			if reply := dispatch(r.b, e); reply.Answer != "crash" {
 				t.Fatalf("launch: %s %s", reply.Answer, code(reply))
 			}

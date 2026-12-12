@@ -91,10 +91,26 @@ func (b *boundaryBroker) Launch(Object, bool) Reply {
 	return emptyReply("receipt")
 }
 
-func (b *boundaryBroker) Release(Object) Reply { b.write(); return emptyReply("receipt") }
-func (b *boundaryBroker) Crash()               { b.trace = append(b.trace, "crash") }
+func (b *boundaryBroker) Release(Object) Reply   { b.write(); return emptyReply("receipt") }
+func (b *boundaryBroker) Reconcile(Object) Reply { b.write(); return emptyReply("receipt") }
+func (b *boundaryBroker) Crash()                 { b.trace = append(b.trace, "crash") }
 
 func TestVectorParseCrashBoundaries(t *testing.T) {
+	reconcile := func(point string) (Event, error) {
+		return parseEvent(Object{"kind": "reconcile", "record": Object{}, "now": "2026-12-09T10:00:00Z", "crash": point})
+	}
+	e, err := reconcile("after-prepare")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &boundaryBroker{f: &Fakes{}}
+	b.f.begin(e)
+	if got := dispatch(b, e); got.Answer != "crash" || !slices.Equal(b.trace, []string{"prepare", "crash"}) {
+		t.Fatalf("reconcile after-prepare: %s, %v", got.Answer, b.trace)
+	}
+	if _, err := reconcile("after-store"); err == nil {
+		t.Fatal("accepted reconcile crash after store")
+	}
 	for _, tt := range []struct {
 		name    string
 		steps   []Step
@@ -113,7 +129,7 @@ func TestVectorParseCrashBoundaries(t *testing.T) {
 		{"release-store", nil, "after-store", []string{"prepare", "store", "crash"}, "crash", 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			e := Event{Kind: "launch", Provider: tt.steps, ReleaseCrash: tt.release}
+			e := Event{Kind: "launch", Provider: tt.steps, CrashPoint: tt.release}
 			if tt.release != "" {
 				e.Kind = "release"
 			}
