@@ -3,6 +3,7 @@
 package activation
 
 import (
+	"crypto/ed25519"
 	"strings"
 	"testing"
 )
@@ -30,32 +31,29 @@ func init() {
 		}
 	})
 
-	register("RenderBuildsRefusedInRelease", func(t *testing.T) {
-		// The render pair is a dev waiver's only: a release record that names
-		// either member, or both, is refused as one with an unknown member of
-		// builds, and never quotes the value.
-		h := strings.Repeat("7", 64)
-		for _, members := range [][]string{{"ataniq-render"}, {"ataniq-render-witness"}, {"ataniq-render", "ataniq-render-witness"}} {
-			b := mutate(t, func(root any) {
-				for _, m := range members {
-					set(root, loc{"builds", m}, h, false)
-				}
-			})
-			wantInvalid(t, b, "builds: unknown member", h)
+	register("RenderBuilds", func(t *testing.T) { checkRenderBuilds(t, fixtureRecord(), fixtureFile(t)) })
+	register("SignedRenderBuilds", func(t *testing.T) {
+		rec := fixtureRecord()
+		rec.Builds.Render = strings.Repeat("7", 64)
+		rec.Builds.RenderWitness = strings.Repeat("8", 64)
+		file, err := Encode(rec)
+		if err != nil {
+			t.Fatal(err)
 		}
-		// The encoder refuses a release record that holds the pair, or one
-		// of it, so no release file is ever made with it.
-		for _, c := range []struct{ render, witness string }{{h, h}, {h, ""}, {"", h}} {
-			r := fixtureRecord()
-			r.Builds.Render, r.Builds.RenderWitness = c.render, c.witness
-			if _, err := Encode(r); err == nil || !strings.Contains(err.Error(), "builds: the render members are a dev waiver's only") {
-				t.Fatalf("Encode with the render pair %q %q: %v", c.render, c.witness, err)
-			}
+		key := signerKey(t)
+		pin := pinFor(key.Public().(ed25519.PublicKey))
+		sig := signRecord(t, key, Namespace, file)
+		got, err := Verify(file, sig, pin)
+		if err != nil || got.Record.Builds != rec.Builds {
+			t.Fatalf("signed render builds: %v, %v", got.Record.Builds, err)
 		}
-		// The release record has no render hash to check against.
-		b := fixtureRecord().Builds
-		for _, exe := range []Executable{ExeRender, ExeRenderWitness} {
-			wantRefused(t, b.Check(exe, b.Ataniqd), ReasonBuildMismatch)
+		rec.Builds.Render, rec.Builds.RenderWitness = rec.Builds.RenderWitness, rec.Builds.Render
+		swapped, err := Encode(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Verify(swapped, sig, pin); err == nil {
+			t.Fatal("signature accepted after exchanging the render hashes")
 		}
 	})
 }

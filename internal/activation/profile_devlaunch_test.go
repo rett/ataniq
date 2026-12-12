@@ -128,61 +128,7 @@ func init() {
 		}
 	})
 
-	registerDev("RenderBuilds", func(t *testing.T) {
-		rh, wh := strings.Repeat("7", 64), strings.Repeat("8", 64)
-		// A waiver with the render pair decodes to it, re-encodes to its own
-		// bytes, and keeps the pair after the probe's member, in RFC 8785 order.
-		r := devRecord()
-		r.Builds.Render, r.Builds.RenderWitness = rh, wh
-		file, err := Encode(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := Decode(file)
-		if err != nil || !reflect.DeepEqual(got, r) {
-			t.Fatalf("decoded %+v, %v", got, err)
-		}
-		pair := `"ataniq-probe":"` + r.Builds.Probe + `","ataniq-render":"` + rh + `","ataniq-render-witness":"` + wh + `","ataniqd":"`
-		if !bytes.Contains(file, []byte(pair)) {
-			t.Fatalf("the pair is not between the probe and the daemon:\n%s", file)
-		}
-		// The waiver without the pair, the golden one, has no render member.
-		if bytes.Contains(devFile(t), []byte("ataniq-render")) {
-			t.Fatal("a waiver without the pair names a render member")
-		}
-		// Check knows the pair when it is held, and refuses it when not.
-		for exe, h := range map[Executable]string{ExeRender: rh, ExeRenderWitness: wh} {
-			if err := got.Builds.Check(exe, h); err != nil {
-				t.Fatalf("%s: %v", exe, err)
-			}
-			wantDetail(t, got.Builds.Check(exe, r.Builds.Ataniqd), ReasonBuildMismatch, ErrBuildMismatch, "builds."+string(exe))
-			wantRefused(t, devRecord().Builds.Check(exe, h), ReasonBuildMismatch)
-		}
-		// Both or neither: one member alone is the other's absence.
-		for _, c := range []struct{ has, missing string }{{"ataniq-render", "ataniq-render-witness"}, {"ataniq-render-witness", "ataniq-render"}} {
-			b := emitWith(t, file, func(root any) { set(root, loc{"builds", c.missing}, nil, true) })
-			wantInvalid(t, b, "builds."+c.missing+": missing member", "")
-			r := devRecord()
-			if c.has == "ataniq-render" {
-				r.Builds.Render = rh
-			} else {
-				r.Builds.RenderWitness = wh
-			}
-			if _, err := Encode(r); err == nil || !strings.Contains(err.Error(), "builds."+c.missing+": expected 64 lower hex") {
-				t.Fatalf("Encode with %s alone: %v", c.has, err)
-			}
-		}
-		// Each member is 64 lower hex, and its value is never quoted.
-		for _, m := range []string{"ataniq-render", "ataniq-render-witness"} {
-			v := get(parseTree(t, file), loc{"builds", m}).(string)
-			for _, bad := range []string{strings.Repeat("A", 64), v[1:], v + "0", v[:63] + "g", ""} {
-				wantInvalid(t, emitWith(t, file, func(root any) { set(root, loc{"builds", m}, bad, false) }), "builds."+m, bad)
-			}
-		}
-		// A misspelt member of the pair is an unknown member of builds.
-		b := emitWith(t, devFile(t), func(root any) { set(root, loc{"builds", "ataniq-renderer"}, rh, false) })
-		wantInvalid(t, b, "builds: unknown member", rh)
-	})
+	registerDev("RenderBuilds", func(t *testing.T) { checkRenderBuilds(t, devRecord(), devFile(t)) })
 
 	registerDev("StrictMembers", func(t *testing.T) {
 		members := []string{"machine", "not_after", "reason", "absent_checks", "production_pins_sha256"}
@@ -398,14 +344,6 @@ func init() {
 			t.Fatal("the tree changed")
 		}
 	})
-}
-
-// emitWith returns the file with a change made to its tree.
-func emitWith(t *testing.T, file []byte, change func(root any)) []byte {
-	t.Helper()
-	root := parseTree(t, file)
-	change(root)
-	return emit(t, root)
 }
 
 // The files of a dev tree, below its base.

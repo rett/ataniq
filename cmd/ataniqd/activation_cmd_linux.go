@@ -87,6 +87,9 @@ func (a *app) effectiveUID() func() int {
 // most maxExeBytes.
 func hashExecutable(path string) (string, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err == unix.ENOENT {
+		return "", os.ErrNotExist
+	}
 	if err != nil {
 		return "", errors.New("missing, not openable, or a symlink")
 	}
@@ -218,8 +221,40 @@ func (d *draftFlags) missing() string {
 	return ""
 }
 
+// draftBuilds hashes only the named files. Only a missing render executable
+// is optional. A symlink or unreadable file is always a drafting error.
+func draftBuilds(l hostlayout.Layout, release string, hash func(string) (string, error)) (activation.Builds, error) {
+	b := activation.Builds{Release: release}
+	for _, exe := range []struct {
+		name     string
+		sum      *string
+		optional bool
+	}{
+		{l.DaemonExe, &b.Ataniqd, false}, {l.HolderExe, &b.Holder, false},
+		{l.LauncherExe, &b.Launcher, false}, {l.ProbeExe, &b.Probe, false},
+		{l.HookExe, &b.Hook, false}, {l.HomeExe, &b.Home, false},
+		{l.RenderExe, &b.Render, true}, {l.RenderWitnessExe, &b.RenderWitness, true},
+	} {
+		sum, err := hash(filepath.Join(l.LibDir, exe.name))
+		if errors.Is(err, os.ErrNotExist) {
+			if exe.optional {
+				continue
+			}
+			err = errors.New("missing, not openable, or a symlink")
+		}
+		if err != nil {
+			return activation.Builds{}, fmt.Errorf("executable %s: %w", exe.name, err)
+		}
+		*exe.sum = sum
+	}
+	if (b.Render == "") != (b.RenderWitness == "") {
+		return activation.Builds{}, errors.New("incomplete-render-pair: expected both ataniq-render and ataniq-render-witness")
+	}
+	return b, nil
+}
+
 // activationDraft runs "ataniqd activation draft": it reads the managed
-// configuration once and hashes the six executables of the layout, and
+// configuration once and hashes the six executables and optional render pair, and
 // nothing else, and prints the record file the owner signs.
 func (a *app) activationDraft(args []string) int {
 	var d draftFlags
@@ -262,13 +297,10 @@ func (a *app) activationDraft(args []string) int {
 		fmt.Fprintf(a.stderr, "ataniqd activation draft: %s\n", leaddaemon.SafeText(err.Error()))
 		return leaddaemon.ExitConfig
 	}
-	l := hostlayout.Current()
-	var sums [6]string
-	for i, name := range []string{l.DaemonExe, l.HolderExe, l.LauncherExe, l.ProbeExe, l.HookExe, l.HomeExe} {
-		if sums[i], err = a.exeHasher()(filepath.Join(l.LibDir, name)); err != nil {
-			fmt.Fprintf(a.stderr, "ataniqd activation draft: executable %s: %s\n", leaddaemon.SafeText(name), leaddaemon.SafeText(err.Error()))
-			return leaddaemon.ExitConfig
-		}
+	builds, err := draftBuilds(hostlayout.Current(), d.release, a.exeHasher())
+	if err != nil {
+		fmt.Fprintf(a.stderr, "ataniqd activation draft: %s\n", leaddaemon.SafeText(err.Error()))
+		return leaddaemon.ExitConfig
 	}
 	scope := make([]activation.Scope, 0, len(d.projects))
 	for _, p := range slices.Sorted(slices.Values(d.projects)) {
@@ -296,12 +328,9 @@ func (a *app) activationDraft(args []string) int {
 			SlotEpoch:       cfg.Witness.SlotEpoch,
 			PublicKeySHA256: activation.WitnessKeySHA256(cfg.Witness.PublicKey),
 		},
-		Scope: scope,
-		Phase: d.phase,
-		Builds: activation.Builds{
-			Release: d.release, Ataniqd: sums[0], Holder: sums[1], Launcher: sums[2],
-			Probe: sums[3], Hook: sums[4], Home: sums[5],
-		},
+		Scope:          scope,
+		Phase:          d.phase,
+		Builds:         builds,
 		ProfileDigests: slices.Sorted(slices.Values(d.profiles)),
 		ReportDigest:   d.report,
 		Providers:      providers,

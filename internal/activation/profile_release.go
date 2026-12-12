@@ -25,10 +25,6 @@ func (w Waiver) encoded() Waiver { return w }
 // ParseSigners work.
 func signedProfile() *Error { return nil }
 
-// renderBuilds is false: a release record's builds holds the six executables
-// and never the render pair.
-const renderBuilds = false
-
 // memberSet returns the member names the record's top level must have exactly.
 func memberSet(any) []string { return baseKeys }
 
