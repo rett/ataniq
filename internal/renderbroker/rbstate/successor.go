@@ -340,7 +340,7 @@ func (b *Broker) commitSuccessor(id string, h *handover, entry *Entry, now strin
 		}
 	}
 	pwe.Retired = ptrTo(id)
-	w.Envelopes[id] = &WitnessEntry{Current: &summary}
+	w.Envelopes[id] = &WitnessEntry{Current: &summary, OwnerPin: ptrTo(s.Config.OwnerPin)}
 	s.Envelopes[id] = entry
 	if pe := s.Envelopes[h.predecessor]; pe != nil {
 		pe.Retired = &RetiredCopy{By: id}

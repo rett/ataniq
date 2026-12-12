@@ -582,6 +582,9 @@ func summaryOf(key string, entry Object) (Object, error) {
 		v, present := entry[name]
 		for _, through := range f.through {
 			member, ok := strings.CutPrefix(through, "current.")
+			if !ok && through == name {
+				continue
+			}
 			if !ok {
 				return nil, fmt.Errorf("row %s names %s", f.path, through)
 			}
@@ -666,6 +669,9 @@ func summaryAgrees(id string, se, we Object) error {
 	current := asObject(we["current"])
 	if current == nil {
 		return errors.New("the store entry has no witnessed summary")
+	}
+	if !same(we["owner_pin"], se["owner_pin"]) {
+		return errors.New("the store disagrees with the witnessed owner pin")
 	}
 	want, err := summaryOf(id, se)
 	if err != nil {

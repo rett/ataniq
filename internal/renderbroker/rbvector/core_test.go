@@ -323,7 +323,7 @@ func TestStateSummaryMatchesChecker(t *testing.T) {
 	}
 	got.Committed = true
 	previous := got
-	w.Envelopes["renv-e"] = &rbstate.WitnessEntry{Current: &got, Previous: &previous,
+	w.Envelopes["renv-e"] = &rbstate.WitnessEntry{OwnerPin: &e.OwnerPin, Current: &got, Previous: &previous,
 		Quarantine: ptr("STORE_STALE"), Retired: ptr("renv-f"), PendingRelease: &rbstate.PendingRelease{
 			OwnerRecord: "sha256:rec", PlanDigest: "sha256:plan", Final: json.RawMessage(`{"a":1}`), Frozen: json.RawMessage(`{}`)}}
 	ww, err := w.Encode()

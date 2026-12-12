@@ -181,7 +181,7 @@ type docOf struct {
 }
 
 func (d docOf) doc() *rbstate.WitnessDoc {
-	w := &rbstate.WitnessDoc{Generation: d.gen, Audit: d.audit,
+	w := &rbstate.WitnessDoc{Version: rbstate.WitnessVersion, Generation: d.gen, Audit: d.audit,
 		Policy:    rbstate.Policy{Config: hash("config"), Qualifications: map[string]json.RawMessage{}},
 		Envelopes: map[string]*rbstate.WitnessEntry{}}
 	if d.last != "" {
@@ -190,6 +190,9 @@ func (d docOf) doc() *rbstate.WitnessDoc {
 	}
 	for id, we := range d.envelopes {
 		c := *we
+		if c.Current != nil && c.OwnerPin == nil {
+			c.OwnerPin = &rbsig.OwnerPin{Principal: "sample-owner", KeyID: fixtureKey.KeyID()}
+		}
 		w.Envelopes[id] = &c
 	}
 	return w

@@ -55,7 +55,7 @@ var durableFields = []durableField{
 	{"audit", inStore, auditOnly, nil, nil},
 	{"envelopes", inStore, witnessed, via("envelopes"), nil},
 	{"envelopes.*.envelope", inStore, witnessed, viaEntry, nil},
-	{"envelopes.*.owner_pin", inStore, witnessed, viaEntry, nil},
+	{"envelopes.*.owner_pin", inStore, witnessed, via("current.entry", "owner_pin"), nil},
 	{"envelopes.*.digest", inStore, witnessed, via("current.digest", "current.entry"), nil},
 	{"envelopes.*.registered_at", inStore, witnessed, viaEntry, nil},
 	{"envelopes.*.receipts", inStore, witnessed, via("current.head", "current.entry"), nil},
@@ -118,6 +118,7 @@ var durableFields = []durableField{
 	{"envelopes.*.attempts.*.slots_left", inStore, witnessed, viaEntry, nil},
 	{"envelopes.*.attempts.*.pub_pending", inStore, witnessed, viaEntry, nil},
 	{"envelopes.*.attempts.*.repeat_intent", inStore, witnessed, viaEntry, nil},
+	{"version", inWitness, authority, nil, nil},
 	{"generation", inWitness, authority, nil, nil},
 	{"last_time", inWitness, authority, nil, nil},
 	{"audit", inWitness, authority, nil, nil},
@@ -150,6 +151,7 @@ var durableFields = []durableField{
 	{"envelopes.*.pending_release.final", inWitness, authority, nil, nil},
 	{"envelopes.*.pending_release.frozen", inWitness, authority, nil, nil},
 	{"envelopes.*.retired", inWitness, authority, nil, nil},
+	{"envelopes.*.owner_pin", inWitness, authority, nil, nil},
 }
 
 // childFields returns the rows of one domain directly below parent ("" for

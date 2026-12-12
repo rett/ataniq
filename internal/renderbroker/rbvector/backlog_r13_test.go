@@ -330,6 +330,7 @@ func rewitnessed(store, witness Object, id string) {
 		panic(err)
 	}
 	summary["committed"] = true
+	asObject(entries(witness)[id])["owner_pin"] = asObject(entries(store)[id])["owner_pin"]
 	asObject(entries(witness)[id])["current"] = summary
 }
 
@@ -524,6 +525,7 @@ func witnessedByHand(t *testing.T, d Domains, ids ...string) Domains {
 	t.Helper()
 	store, witness := d.Store.Object(), d.Witness.Object()
 	for _, id := range ids {
+		asObject(entries(witness)[id])["owner_pin"] = asObject(entries(store)[id])["owner_pin"]
 		asObject(entries(witness)[id])["current"] = summaryByHand(t, id, asObject(entries(store)[id]))
 	}
 	return encodeDomains(t, store, witness)
@@ -717,7 +719,7 @@ func backlogR13(t *testing.T) []backlogRow {
 				entry["registered_at"], entry["envelope"], entry["receipts"], entry["stopped"] = now, Object{"id": second}, []any{}, []any{}
 				store, witness := tr.Before.Store.Object(), tr.Before.Witness.Object()
 				entries(store)[second] = entry
-				entries(witness)[second] = Object{"current": nil, "previous": nil, "quarantine": nil, "retired": nil, "pending_release": nil}
+				entries(witness)[second] = Object{"owner_pin": nil, "current": nil, "previous": nil, "quarantine": nil, "retired": nil, "pending_release": nil}
 				bad, answer = witnessedByHand(t, encodeDomains(t, store, witness), second), answered("ack", "", 0)
 			case "stop", "import":
 				receipt["stop_detail"] = Object{"by": "qargi", "code": "QARGI_STOP"}

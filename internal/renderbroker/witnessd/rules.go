@@ -166,6 +166,9 @@ func checkEntry(cur, next *rbstate.WitnessDoc, id string, cwe, nwe *rbstate.Witn
 	refuse := func(format string, a ...any) error {
 		return history("envelope %s: %s", id, fmt.Sprintf(format, a...))
 	}
+	if !sameJSON(cwe.OwnerPin, nwe.OwnerPin) {
+		return refuse("its accepting owner pin would change")
+	}
 	last, now := lastCommitted(cwe), lastCommitted(nwe)
 	completed := false
 	switch {

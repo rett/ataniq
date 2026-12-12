@@ -125,6 +125,8 @@ func TestFieldTable(t *testing.T) {
 					if rest, ok := strings.CutPrefix(f.path, "envelopes.*."); ok && !strings.ContainsAny(rest, ".[") {
 						given[member]++
 					}
+				} else if key == "owner_pin" {
+					path = "envelopes.*.owner_pin"
 				} else if strings.Contains(key, ".") {
 					t.Errorf("%s: witness key %s", f.path, key)
 				}

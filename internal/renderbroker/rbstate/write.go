@@ -122,7 +122,7 @@ func (b *Broker) writeEnvelope(id, now string, change Change) (*Summary, error) 
 	}
 	we := w.Envelopes[id]
 	if we == nil {
-		we = &WitnessEntry{}
+		we = &WitnessEntry{OwnerPin: ptrTo(s.Config.OwnerPin)}
 		w.Envelopes[id] = we
 	}
 	entry.Quarantined, entry.Retired = copiesOf(we)

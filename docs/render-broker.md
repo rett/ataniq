@@ -20,6 +20,17 @@ scratch machine (`ataniq-render-devlaunch` and
 The install kit already writes the accounts, folders and units of the release
 names, and never starts them.
 
+### Upgrading the dev witness
+
+Revision 19 requires a version 2 witness document. Each registration records
+the accepting owner pin in the witness. A quarantine entry with no summary
+has a null pin. A missing version, an older version or a malformed pin keeps
+the broker down. Every request returns `BROKER_DOWN` and the broker writes
+nothing, including a generation increment.
+
+Set the old dev render state aside. Start over with a new witness, store and
+instance key, and have the owner sign new envelopes for that instance.
+
 ## Where the code is
 
 | Part | Package or command | What it does |
