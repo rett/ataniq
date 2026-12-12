@@ -71,7 +71,10 @@ func TestCheck(t *testing.T) {
 		{"match", activation.ExeRender, valid(b), nil, ""},
 		{"mismatch", activation.ExeRenderWitness, valid(b), refused, "activation: hash mismatch\n"},
 		{"absent", activation.ExeRender, activation.State{Status: activation.Off}, refused, "activation: record absent\n"},
-		{"invalid", activation.ExeRender, activation.State{Status: activation.Invalid}, refused, "activation: record invalid\n"},
+		{"invalid", activation.ExeRender, activation.State{Status: activation.Invalid,
+			Reason: &activation.Error{Reason: activation.ReasonInvalid, Detail: "untrusted detail\nfrom input"}},
+			refused, "activation: record invalid: invalid\n"},
+		{"invalid without reason", activation.ExeRender, activation.State{Status: activation.Invalid}, refused, "activation: record invalid\n"},
 		{"missing pair", activation.ExeRender, valid(activation.Builds{}), refused, "activation: render pair absent\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,5 +98,27 @@ func TestCheck(t *testing.T) {
 	}
 	if diag.String() != "activation: running executable unreadable\n" {
 		t.Fatalf("read error diagnostic %q", diag.String())
+	}
+}
+
+// An invalid state carries a reason from the loader and free-form detail.
+// Only the reason constant belongs in the diagnostic, on a single line.
+func TestReasonDiagnostics(t *testing.T) {
+	for _, reason := range []activation.Reason{
+		activation.ReasonAbsent, activation.ReasonInvalid, activation.ReasonRollback,
+		activation.ReasonOutOfScope, activation.ReasonMismatch, activation.ReasonPhase, activation.ReasonBuildMismatch,
+	} {
+		t.Run(string(reason), func(t *testing.T) {
+			src := &source{image: strings.NewReader("image"), state: activation.State{
+				Status: activation.Invalid,
+				Reason: &activation.Error{Reason: reason, Detail: "detail\nfrom the record"},
+			}}
+			var diag strings.Builder
+			err := Check(src, &diag, activation.ExeRender)
+			want := "activation: record invalid: " + string(reason) + "\n"
+			if err != refused || diag.String() != want {
+				t.Fatalf("Check returned %v with diagnostic %q, want refusal and %q", err, diag.String(), want)
+			}
+		})
 	}
 }

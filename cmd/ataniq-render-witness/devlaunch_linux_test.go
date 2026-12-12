@@ -20,25 +20,29 @@ import (
 
 const devRenderWitnessExe = "/usr/lib/ataniq-devlaunch/ataniq-render-witness-devlaunch"
 
-type expiredWaiverHost struct {
+type invalidWaiverHost struct {
 	*fakeHost
 	reason activation.Reason
 }
 
-func (h expiredWaiverHost) LoadActivation() activation.State {
-	return activation.State{Status: activation.Invalid, Reason: &activation.Error{Reason: h.reason}}
+func (h invalidWaiverHost) LoadActivation() activation.State {
+	return activation.State{Status: activation.Invalid, Reason: &activation.Error{Reason: h.reason, Detail: "detail\nfrom the waiver"}}
 }
 
 func TestDevWitnessStartRequiresLiveWaiver(t *testing.T) {
-	// The loader checks the clock against both limits. Even a correctly
-	// installed witness must refuse either outcome before taking its socket.
-	for _, reason := range []activation.Reason{activation.ReasonWaiverExpired, activation.ReasonSunset} {
+	// Each dev loader refusal must print just its reason before the witness
+	// takes its socket, including both ends of the waiver window and sunset.
+	for _, reason := range []activation.Reason{
+		activation.ReasonProductionPinsMissing, activation.ReasonMachineMismatch,
+		activation.ReasonWaiverNotYetValid, activation.ReasonWaiverExpired, activation.ReasonSunset,
+	} {
 		t.Run(string(reason), func(t *testing.T) {
 			l := layoutIn(t)
-			h := expiredWaiverHost{goodHost(t, l), reason}
+			h := invalidWaiverHost{goodHost(t, l), reason}
 			var diag bytes.Buffer
 			code := run(t.Context(), []string{"serve"}, &diag, h, l)
-			if code != 1 || diag.String() != "activation: record invalid\nataniq-render-witness: refused: activation-render-hash\n" || h.gotPath != "" {
+			want := "activation: record invalid: " + string(reason) + "\nataniq-render-witness: refused: activation-render-hash\n"
+			if code != 1 || diag.String() != want || h.gotPath != "" {
 				t.Fatalf("exit %d, journal %q, inherited socket %q", code, diag.String(), h.gotPath)
 			}
 		})

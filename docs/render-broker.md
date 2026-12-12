@@ -767,8 +767,10 @@ with the permissions in [The activation record](lead-daemon.md#the-activation-re
 
 **Upgrade step.** If the host has an older six-hash activation record or
 has no record, install both render executables before drafting. The owner
-must draft and sign a new record with both render hashes and have it installed
-before the broker, witness or anchor relay can start after this upgrade.
+must draft and sign a new record with both render hashes. Stop the render
+sockets, broker, witness and anchor relay. Install the record, signature and
+signer pin, then start the render units. A unit started mid-install refuses
+once and stays failed.
 
 On each start, the broker, render witness and anchor relay hash their own
 running executable through an open descriptor for `/proc/self/exe`. Each
@@ -779,7 +781,7 @@ or a hash mismatch gives `refused: activation-render-hash` before any of
 them opens state, keys or sockets. Release verification requires the
 signature and signer pin. A dev build checks its waiver after the dev host
 checks. The line before the refusal code gives the cause as `record absent`,
-`record invalid`, `render pair absent`, `hash mismatch` or `running executable
+`record invalid: REASON`, `render pair absent`, `hash mismatch` or `running executable
 unreadable`. The operator commands are outside this check.
 
 This self-check catches a stale, mismatched or wrongly installed build.
@@ -1007,9 +1009,12 @@ date) to the journal at every invocation, and then refuses, with a
   (`devlaunch-sunset`).
 
 Every dev service start requires a live waiver. The witness checks the waiver
-on `serve` and refuses at or after either `not_after` or the dev sunset.
+on `serve`. At or after `not_after` it prints `activation: record invalid:
+waiver-expired`. If the waiver is still in its time window at the dev sunset,
+the witness prints `activation: record invalid: devlaunch-sunset`. In both
+cases the next line is `ataniq-render-witness: refused: activation-render-hash`.
 Even if the broker is still running, its witness cannot restart after waiver
-expiry until the owner renews the waiver. The build's sunset still applies.
+expiry until the owner renews the waiver. Renewal cannot extend the build's sunset.
 
 A refused start opens no state, key, socket or switch. The release builds have
 none of these checks.

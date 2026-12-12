@@ -451,7 +451,11 @@ func devLaunchDeployInstallReply(f *devLaunchDeployFix, waiverLine string) strin
 // tags line comes after its exit.
 func devLaunchDeployDaemonScript(f *devLaunchDeployFix) string {
 	return strings.NewReplacer("CTL", f.ctl).Replace(shStub(`#!/bin/sh
-if [ "$1" = --help ]; then echo "ataniqd check-legacy-rollback --managed CONFIG"; exit 0; fi
+if [ "$1" = --help ]; then
+  : > 'CTL/help-ran'
+  echo "ataniqd check-legacy-rollback --managed CONFIG"
+  exit 0
+fi
 printf '%s\n' "$@" > 'CTL/argv'
 cat > 'CTL/stdin'
 cat 'CTL/out'
@@ -682,6 +686,9 @@ func TestDevLaunchDeploy(t *testing.T) {
 		{"DestinationsOnlyDevLayout", devLaunchDeployDestinationsOnlyDevLayout},
 		{"WritesOnlyDigestsAndBuilds", devLaunchDeployWritesOnlyDigestsAndBuilds},
 		{"WaiverRewriteChecked", devLaunchDeployWaiverRewriteChecked},
+		{"RenderWaiverPreflight", devLaunchDeployRenderWaiverPreflight},
+		{"RenderWaiverInputs", devLaunchDeployRenderWaiverInputs},
+		{"RenderWaiverExpiresDuringInstall", devLaunchDeployRenderWaiverExpiresDuringInstall},
 		{"SetBuildsNeverAsRoot", devLaunchDeploySetBuildsNeverAsRoot},
 		{"RestartsOnlyInstalledUnits", devLaunchDeployRestartsOnlyInstalledUnits},
 		{"OneDeployAtATime", devLaunchDeployOneDeployAtATime},
@@ -875,6 +882,9 @@ func devLaunchDeploySelfTestComputesOnly(t *testing.T) {
 		}
 		if n, _ := strconv.Atoi(m[1]); n < c.min {
 			t.Errorf("%s --self-test ran %d cases, want at least %d", c.script, n, c.min)
+		}
+		if c.script == devLaunchDeployHelper && !strings.Contains(out, "ok: an expired waiver with a running render service refuses before install\n") {
+			t.Error("the helper self-test did not exercise waiver-stale")
 		}
 		devLaunchDeployNothingRan(f, c.script+" --self-test")
 	}
@@ -1746,6 +1756,191 @@ func devLaunchDeployStaticWrites(t *testing.T) {
 
 // --- the waiver ---------------------------------------------------------------------
 
+// Use the same canonical UTC timestamps as the activation loader, with a
+// recording clock so both sides of an inclusive boundary are reproducible.
+func devLaunchDeployClock(f *devLaunchDeployFix, now string) {
+	devLaunchDeployClockStub(f, "printf '%s\\n' '"+now+"'\n")
+}
+
+func devLaunchDeployClockStub(f *devLaunchDeployFix, body string) {
+	f.t.Helper()
+	if err := os.Remove(filepath.Join(f.tools, "date")); err != nil {
+		f.t.Fatal(err)
+	}
+	devLaunchDeployStub(f, "date", `printf 'date %s\n' "$*" >> 'LOG'
+[ "$*" = "-u +%Y-%m-%dT%H:%M:%SZ" ] || exit 1
+`+body)
+}
+
+// Read the compiled sunset even though the hostlayout file is dev-tagged.
+func devLaunchDeploySunset(t *testing.T) time.Time {
+	t.Helper()
+	src := devLaunchDeployRead(t, filepath.Join(root(t), "internal/hostlayout/layout_devlaunch.go"))
+	m := regexp.MustCompile(`(?m)^var Sunset = time\.Date\(([0-9, ]+), 0, time\.UTC\)$`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("cannot read the UTC Sunset from hostlayout")
+	}
+	sunset, err := time.Parse("2006, 1, 2, 15, 4, 5", string(m[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployHelper)))
+	if !devLaunchDeployHas(script, "DEV_SUNSET="+sunset.Format(time.RFC3339)) {
+		t.Fatalf("DEV_SUNSET differs from hostlayout's Sunset %s", sunset)
+	}
+	return sunset
+}
+
+func devLaunchDeployRenderWaiverPreflight(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	const expiry = "2026-01-09T03:04:05Z" // fixture waiver
+	sunset := devLaunchDeploySunset(t)
+	src := devLaunchDeployRead(t, filepath.Join(root(t), "internal/activation/profile_devlaunch.go"))
+	m := regexp.MustCompile(`(?m)^\s*clockSkew = (\d+) \* time\.Minute$`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("cannot read clockSkew from the Go waiver loader")
+	}
+	skew, err := time.ParseDuration(string(m[1]) + "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployHelper)))
+	if !devLaunchDeployHas(script, fmt.Sprintf("DEV_CLOCK_SKEW=%d", skew/time.Second)) {
+		t.Fatalf("DEV_CLOCK_SKEW differs from activation's clockSkew %s", skew)
+	}
+	// Cross midnight and leap day when applying the signing allowance.
+	signed := time.Date(2024, 3, 1, 0, 1, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, now, reason string
+	}{
+		{"absent", expiry, "waiver absent"},
+		{"expired", expiry, "not_after reached"},
+		{"sunset", sunset.Format(time.RFC3339), "dev sunset reached"},
+		{"before sunset", sunset.Add(-time.Second).Format(time.RFC3339), ""},
+		{"fresh", "2026-01-09T03:04:04Z", ""},
+		{"at signing window", signed.Add(-skew).Format(time.RFC3339), ""},
+		{"before signing window", signed.Add(-skew - time.Second).Format(time.RFC3339), "waiver not yet valid"},
+	} {
+		for _, active := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/active=%t", tc.name, active), func(t *testing.T) {
+				f := devLaunchDeployNewFix(t)
+				devLaunchDeployMakeTree(f)
+				devLaunchDeployClock(f, tc.now)
+				if tc.name != "absent" {
+					old := devLaunchDeployFixtureWaiver(t, "")
+					if tc.name == "sunset" || tc.name == "before sunset" {
+						old = bytes.Replace(old, []byte("2026-01-02T03:04:05Z"), []byte(sunset.Add(-time.Hour).Format(time.RFC3339)), 1)
+						old = bytes.Replace(old, []byte(expiry), []byte(sunset.Add(time.Hour).Format(time.RFC3339)), 1)
+					}
+					if strings.HasSuffix(tc.name, "signing window") {
+						old = bytes.Replace(old, []byte("2026-01-02T03:04:05Z"), []byte(signed.Format(time.RFC3339)), 1)
+						old = bytes.Replace(old, []byte(expiry), []byte(signed.Add(time.Hour).Format(time.RFC3339)), 1)
+					}
+					devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+					devLaunchDeployCtlFile(f, "out", string(devLaunchDeployRewrite(f, old, 1)))
+				}
+				if active {
+					unit := f.n.renderUnit
+					if tc.name == "expired" {
+						unit = f.n.renderWitnessUnit
+					}
+					devLaunchDeployCtlFile(f, "units", unit+" loaded active\n")
+				}
+				refusal := active && tc.reason != ""
+				if refusal {
+					if err := os.Remove(filepath.Join(f.tools, "cp")); err != nil {
+						t.Fatal(err)
+					}
+					devLaunchDeployStub(f, "cp", "echo cp >> 'LOG'\nexit 1\n")
+				}
+				for _, mode := range []string{"check", "install"} {
+					if refusal {
+						devLaunchDeployExpectRefusal(f, mode, "refused: waiver-stale "+tc.reason)
+						if devLaunchDeployRan(f, "cp") {
+							t.Fatalf("%s copied a file before refusing", mode)
+						}
+					} else if out, rc := devLaunchDeployHelperRun(f, mode); rc != 0 || !devLaunchDeployHas(out, mode+": ok") {
+						t.Fatalf("%s: exit %d\n%s", mode, rc, out)
+					}
+				}
+				calls := strings.Count(strings.Join(devLaunchDeployCalls(f), "\n"), "date ")
+				want := 0
+				if active && tc.name != "absent" {
+					want = 2 // once per helper invocation
+					if !refusal {
+						want++ // install rechecks before renaming
+					}
+				}
+				if calls != want {
+					t.Errorf("clock reads = %d, want %d", calls, want)
+				}
+			})
+		}
+	}
+}
+
+func devLaunchDeployRenderWaiverInputs(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	old := string(devLaunchDeployFixtureWaiver(t, ""))
+	const end = `"not_after":"2026-01-09T03:04:05Z"`
+	const signed = `"signed_at":"2026-01-02T03:04:05Z"`
+	const clock = "echo 2026-01-08T00:00:00Z\n"
+	for _, tc := range []struct{ name, waiver, date, detail string }{
+		{"duplicate end", strings.Replace(old, end, end+","+end, 1), clock, "cannot read not_after"},
+		{"malformed end", strings.Replace(old, end, `"not_after":"2026-02-30T03:04:05Z"`, 1), clock, "cannot read not_after"},
+		{"missing end", strings.Replace(old, end+",", "", 1), clock, "cannot read not_after"},
+		{"duplicate signing", strings.Replace(old, signed, signed+","+signed, 1), clock, "cannot read signed_at"},
+		{"malformed signing", strings.Replace(old, signed, `"signed_at":"yesterday"`, 1), clock, "cannot read signed_at"},
+		{"missing signing", strings.Replace(old, signed+",", "", 1), clock, "cannot read signed_at"},
+		{"empty", "", clock, "expected a single waiver line"},
+		{"multiple lines", old + "{}\n", clock, "expected a single waiver line"},
+		{"failed clock", old, clock + "exit 1\n", "cannot read the clock"},
+		{"malformed clock", old, "echo 2026-01-04\n", "cannot read the clock"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := devLaunchDeployNewFix(t)
+			devLaunchDeployMakeTree(f)
+			devLaunchDeployClockStub(f, tc.date)
+			devLaunchDeployCtlFile(f, "units", f.n.renderUnit+" loaded active\n")
+			devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), []byte(tc.waiver), 0o640)
+			for _, mode := range []string{"check", "install"} {
+				devLaunchDeployExpectRefusal(f, mode, "refused: waiver "+tc.detail)
+			}
+		})
+	}
+	t.Run("unsettled render unit at check", func(t *testing.T) {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(f)
+		devLaunchDeployCtlFile(f, "units", f.n.renderWitnessUnit+" loaded activating\n")
+		devLaunchDeployExpectRefusal(f, "check", "refused: unit-state "+f.n.renderWitnessUnit+" is loaded activating; deploy again when it has settled")
+	})
+}
+
+func devLaunchDeployExpectRefusal(f *devLaunchDeployFix, mode, want string) {
+	f.t.Helper()
+	before := devLaunchDeploySnapshot(f.t, f.rootDir)
+	stage := devLaunchDeploySnapshot(f.t, f.stageDir)
+	out, rc := devLaunchDeployHelperRun(f, mode)
+	devLaunchDeployUnitRefused(f.t, mode, devLaunchDeployUnitResult{f, out, rc,
+		devLaunchDeployDiff(before, devLaunchDeploySnapshot(f.t, f.rootDir)),
+		devLaunchDeployDiff(stage, devLaunchDeploySnapshot(f.t, f.stageDir))}, want)
+}
+
+func devLaunchDeployRenderWaiverExpiresDuringInstall(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	r := devLaunchDeployUnitInstall(t, func(f *devLaunchDeployFix) string {
+		// The clock advances only once the candidate has reached its help probe.
+		devLaunchDeployClockStub(f, `if [ -f 'CTL/help-ran' ]; then
+  echo 2026-01-09T03:04:05Z
+else
+  echo 2026-01-09T03:04:04Z
+fi
+`)
+		return f.n.renderWitnessUnit + " loaded active\n"
+	})
+	devLaunchDeployUnitRefused(t, "install", r, "refused: waiver-stale not_after reached")
+}
+
 func devLaunchDeployWaiverRewriteChecked(t *testing.T) {
 	devLaunchDeployUnprivileged(t)
 	n := devLaunchDeployLayout(t)
@@ -2049,15 +2244,7 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 	if !slices.Equal(order, devLaunchDeployUnits(f.n)) {
 		t.Errorf("the unit lines are %q, want %q\n%s", order, devLaunchDeployUnits(f.n), out)
 	}
-	// Running render services are restarted like the others; their socket
-	// units are never named.
-	devLaunchDeployCtlFile(f, "units", f.n.renderWitnessUnit+" loaded active\n"+f.n.renderUnit+" loaded active\n")
-	out, _ = devLaunchDeployHelperRun(f, "install")
-	for _, u := range []string{f.n.renderWitnessUnit, f.n.renderUnit} {
-		if !devLaunchDeployHas(out, "unit "+u+" active active would-restart") {
-			t.Errorf("a running %s is not restarted\n%s", u, out)
-		}
-	}
+	// The render socket units are never named.
 	for _, s := range []string{devLaunchDeployHelper, devLaunchDeployKit} {
 		for _, sock := range []string{f.n.fields["RenderSocketUnit"], f.n.fields["RenderWitnessSocketUnit"]} {
 			if sock == "" || strings.Contains(string(devLaunchDeployRead(t, filepath.Join(root(t), s))), sock) {
@@ -2075,6 +2262,18 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 	out, _ = devLaunchDeployHelperRun(f, "install")
 	if !devLaunchDeployHas(out, "startline "+f.n.launcherUnit+" missing") {
 		t.Errorf("a running launcher without a start line\n%s", out)
+	}
+	// With a live waiver both running render services are restarted.
+	old := devLaunchDeployFixtureWaiver(t, "")
+	devLaunchDeployClock(f, "2026-01-08T00:00:00Z")
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+	devLaunchDeployCtlFile(f, "out", string(devLaunchDeployRewrite(f, old, 1)))
+	devLaunchDeployCtlFile(f, "units", f.n.renderWitnessUnit+" loaded active\n"+f.n.renderUnit+" loaded active\n")
+	out, _ = devLaunchDeployHelperRun(f, "install")
+	for _, u := range []string{f.n.renderWitnessUnit, f.n.renderUnit} {
+		if !devLaunchDeployHas(out, "unit "+u+" active active would-restart") {
+			t.Errorf("a running %s is not restarted\n%s", u, out)
+		}
 	}
 	for _, s := range []string{devLaunchDeployHelper, devLaunchDeployKit} {
 		for i, line := range strings.Split(string(devLaunchDeployRead(t, filepath.Join(root(t), s))), "\n") {
@@ -2292,7 +2491,7 @@ func devLaunchDeployReadmeSudoRule(t *testing.T) {
 			t.Errorf("the README does not say: %s", want)
 		}
 	}
-	for _, code := range strings.Fields("production-host no-dev-config no-dev-libdir unsafe-dir unsafe-file not-sudo stage manifest build-info waiver unit-state busy usage self-test-as-root") {
+	for _, code := range strings.Fields("production-host no-dev-config no-dev-libdir unsafe-dir unsafe-file not-sudo stage manifest build-info waiver waiver-stale unit-state busy usage self-test-as-root") {
 		if !strings.Contains(readme, "`"+code+"`") {
 			t.Errorf("the README does not name the refusal code %s", code)
 		}
