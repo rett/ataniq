@@ -25,11 +25,17 @@ names, and never starts them.
 Revision 19 requires a version 2 witness document. Each registration records
 the accepting owner pin in the witness. A quarantine entry with no summary
 has a null pin. A missing version, an older version or a malformed pin keeps
-the broker down. Every request returns `BROKER_DOWN` and the broker writes
-nothing, including a generation increment.
+the broker down. With a version 1 document the render witness unit itself
+fails to open its state. Every broker request returns `BROKER_DOWN` and the
+broker writes nothing, including a generation increment.
 
-Set the old dev render state aside. Start over with a new witness, store and
-instance key, and have the owner sign new envelopes for that instance.
+Follow the [Restored AI host](#restored-ai-host) steps with the dev unit and
+folder names. Fence the sockets, retire the old authority slot with
+`anchor-retire`, and move both state folders aside. Moving the broker's folder
+also removes its credentials and operator configuration from active use.
+Start with a new witness and store, enroll the new instance key, and re-pin it
+on Qargi's side. Re-provision the operator configuration and credentials, and
+have the owner sign new envelopes for that instance.
 
 If startup finds a witnessed envelope missing from the store, the witness
 records `STORE_MISSING_ENVELOPE`. Restoring the entry leaves it quarantined
@@ -426,7 +432,9 @@ an idle read verifying the accepted mark), the running broker logs
 `refused: anchor-stale`. New paid calls stop with `BROKER_DOWN` until a
 restart finds the authority witness.
 
-**Restored AI host.** A local journal that lacks the authority's held sequence
+#### Restored AI host
+
+A local journal that lacks the authority's held sequence
 and head gives `refused: anchor-behind`. The authority itself can refuse an
 advance with `anchor-behind` for a lower sequence or generation, or
 `anchor-conflict` for a conflicting sequence or predecessor. Fence any other

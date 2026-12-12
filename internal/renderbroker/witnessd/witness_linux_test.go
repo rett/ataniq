@@ -450,25 +450,38 @@ func TestWitnessAmend(t *testing.T) {
 // The legacy digest covered the pin but retained no way to recover it.
 // Install a journal-matching old document, as left by the old witness.
 func TestLegacyWitnessDocumentRequiresRegistration(t *testing.T) {
+	current := genesis().with("sample", &rbstate.WitnessEntry{Current: summary(0, true)}).wire(t)
+	for _, version := range []string{"version 1", "unversioned without pin"} {
+		t.Run(version, func(t *testing.T) {
+			obj, err := rbjson.Parse(current)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if version == "version 1" {
+				obj["version"] = 1
+			} else {
+				delete(obj, "version")
+				entry := obj["envelopes"].(map[string]any)["sample"].(map[string]any)
+				delete(entry, "owner_pin")
+			}
+			raw, err := json.Marshal(obj)
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacy, err := rbjson.Canonicalize(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireLegacyOpenFailure(t, legacy)
+		})
+	}
+}
+
+func requireLegacyOpenFailure(t *testing.T, legacy []byte) {
+	t.Helper()
 	dir := newState(t)
 	w := openWitness(t, dir)
 	if _, err := w.Genesis(0, genesis().wire(t), fixtureKey.public()); err != nil {
-		t.Fatal(err)
-	}
-	legacy := genesis().with("sample", &rbstate.WitnessEntry{Current: summary(0, true)}).wire(t)
-	obj, err := rbjson.Parse(legacy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	delete(obj, "version")
-	entry := obj["envelopes"].(map[string]any)["sample"].(map[string]any)
-	delete(entry, "owner_pin")
-	raw, err := json.Marshal(obj)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy, err = rbjson.Canonicalize(raw)
-	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := w.write(w.journal.next(MarkPrepare, 1, digest(legacy)), legacy, nil); err != nil {
