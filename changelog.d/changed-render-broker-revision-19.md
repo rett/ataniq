@@ -8,4 +8,4 @@
   state folders aside, then enroll and re-pin the new instance key. Moving the
   broker folder also removes its credentials and operator configuration from
   active use. Re-provision both and have the owner sign fresh envelopes. Follow
-  the [Restored AI host steps](https://github.com/rett/ataniq/blob/master/docs/render-broker.md#restored-ai-host).
+  the "Restored AI host" steps in docs/render-broker.md.
