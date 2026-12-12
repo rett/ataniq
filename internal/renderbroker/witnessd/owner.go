@@ -215,6 +215,11 @@ func checkOwnerEntry(id string, old, next *rbstate.WitnessEntry, key ed25519.Pub
 	if code := verifySignature(*old.OwnerPin, "render-"+owner.Kind, raw, sig); code != "" {
 		return code
 	}
+	// The signed owner record authorizes its effect under the recorded pin.
+	// It cannot authorize replacing that pin in the same prepare.
+	if !sameJSON(old.OwnerPin, next.OwnerPin) {
+		return rbrecord.StoreStale
+	}
 	if old.Retired != nil {
 		return rbrecord.Retired
 	}

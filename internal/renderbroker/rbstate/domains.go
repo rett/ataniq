@@ -265,7 +265,8 @@ type Policy struct {
 }
 
 type WitnessEntry struct {
-	// OwnerPin is fixed at registration. An unwitnessed store slot has no pin.
+	// OwnerPin is fixed at registration. A summary-free slot encodes an
+	// explicit null. The decoder's canonical round trip rejects omission.
 	OwnerPin       *rbsig.OwnerPin `json:"owner_pin"`
 	Current        *Summary        `json:"current"`
 	Previous       *Summary        `json:"previous"`
