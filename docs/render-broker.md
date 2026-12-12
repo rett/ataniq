@@ -31,6 +31,11 @@ nothing, including a generation increment.
 Set the old dev render state aside. Start over with a new witness, store and
 instance key, and have the owner sign new envelopes for that instance.
 
+If startup finds a witnessed envelope missing from the store, the witness
+records `STORE_MISSING_ENVELOPE`. Restoring the entry leaves it quarantined
+until the owner releases it. Before startup records the loss, replacing a
+missing successor returns `SUCCESSOR_CONFLICT`.
+
 ## Where the code is
 
 | Part | Package or command | What it does |

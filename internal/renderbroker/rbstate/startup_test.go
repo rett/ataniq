@@ -179,7 +179,7 @@ func TestStartup(t *testing.T) {
 		e.change(t, func(s *StoreDoc, _ *WitnessDoc) { delete(s.Envelopes, "renv-a") })
 		e.restarted(t, rbrecord.Quarantined)
 		s, w := e.m.docs(t)
-		if _, ok := s.Fenced["renv-a"]; !ok || len(s.Fenced) != 1 || w.Envelopes["renv-a"].Quarantine != nil {
+		if _, ok := s.Fenced["renv-a"]; !ok || len(s.Fenced) != 1 || !equalPtr(w.Envelopes["renv-a"].Quarantine, ptrTo(StoreMissingEnvelope)) {
 			t.Fatalf("fenced %v, witness %+v", s.Fenced, w.Envelopes["renv-a"])
 		}
 	})

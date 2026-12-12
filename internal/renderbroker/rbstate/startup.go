@@ -50,7 +50,8 @@ const (
 	BindingInvalid = "BINDING_INVALID"
 	// StoreUnwitnessed: the witness holds no summary of the entry (step 3,
 	// vector 60d).
-	StoreUnwitnessed = "STORE_UNWITNESSED"
+	StoreUnwitnessed     = "STORE_UNWITNESSED"
+	StoreMissingEnvelope = "STORE_MISSING_ENVELOPE"
 	// StoreInconsistent: the store is not consistent with its own records,
 	// or fails full verification (step 5).
 	StoreInconsistent = "STORE_INCONSISTENT"
@@ -104,8 +105,9 @@ func (b *Broker) startupChecks(s *StoreDoc, w *WitnessDoc, now string) (startupR
 func (x *startup) envelope(id string) error {
 	e, we := x.s.Envelopes[id], x.w.Envelopes[id]
 	if e == nil {
-		// Fenced: RewriteCopies files it. Whatever the witness holds for
-		// it stays as it is.
+		if we.Quarantine == nil {
+			we.Quarantine = ptrTo(StoreMissingEnvelope)
+		}
 		x.frozen = true
 		return nil
 	}

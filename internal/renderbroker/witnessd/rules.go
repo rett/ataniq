@@ -402,7 +402,7 @@ func checkBindings(cur, next *rbstate.WitnessDoc) error {
 // summary has no receipt head and zero counters.
 func stranded(w *rbstate.WitnessDoc, sid string) bool {
 	sw := w.Envelopes[sid]
-	if sw == nil || sw.Retired != nil || sw.PendingRelease != nil {
+	if sw == nil || sw.Quarantine == nil || sw.Retired != nil || sw.PendingRelease != nil {
 		return false
 	}
 	last := lastCommitted(sw)

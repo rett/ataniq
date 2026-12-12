@@ -53,7 +53,7 @@ func TestWitnessRefusesForgedSummaries(t *testing.T) {
 		with("renv-s", &rbstate.WitnessEntry{Current: summary(1, true)}).
 		// renv-p is retired by renv-z, which is stranded.
 		with("renv-p", &rbstate.WitnessEntry{Current: summary(1, true), Quarantine: ptr("STORE_STALE"), Retired: ptr("renv-z")}).
-		with("renv-z", &rbstate.WitnessEntry{Current: summary(0, true)})
+		with("renv-z", &rbstate.WitnessEntry{Current: summary(0, true), Quarantine: ptr(rbstate.StoreMissingEnvelope)})
 	// renv-x is quarantined, and renv-w is quarantined with a release
 	// pending.
 	base = base.

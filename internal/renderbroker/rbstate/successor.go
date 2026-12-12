@@ -198,7 +198,7 @@ func (b *Broker) checkSuccessor(s *StoreDoc, w *WitnessDoc, env *rbrecord.Envelo
 // no witness entry, or with no committed summary, is not stranded.
 func stranded(s *StoreDoc, w *WitnessDoc, sid string) bool {
 	sw := w.Envelopes[sid]
-	if sw == nil || s.Envelopes[sid] != nil || sw.Retired != nil || sw.PendingRelease != nil {
+	if sw == nil || sw.Quarantine == nil || s.Envelopes[sid] != nil || sw.Retired != nil || sw.PendingRelease != nil {
 		return false
 	}
 	last := lastCommitted(sw)
