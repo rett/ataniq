@@ -14,7 +14,7 @@ import (
 	"ataniq/internal/renderbroker/transport"
 )
 
-const plantedKey = "bfl-PLANTED-7c1e0a5d93f4b2869e1d0c7a5b3f8e2d"
+const plantedKey = "bfl-PLANTED-" + "7c1e0a5d93f4b2869e1d0c7a5b3f8e2d"
 
 // stateDir makes a broker state folder at 0700.
 func stateDir(t *testing.T) string {

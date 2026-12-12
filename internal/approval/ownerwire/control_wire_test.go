@@ -73,12 +73,13 @@ func seatReads(b []byte, dst any) error {
 }
 
 const (
-	ctlCard   = "cc-0123456789abcdef0123456789abcdef"
-	ctlDigest = "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d"
-	ctlCred   = "0011223344556677"
-	ctlChalID = "8899aabbccddeeff"
-	ctlTime   = "2026-11-28T10:42:07Z"
-	ctlLater  = "2026-11-28T10:47:07Z"
+	controlDisplayID = "0123456789abcdef"
+	ctlCard          = "cc-0123456789abcdef0123456789abcdef"
+	ctlDigest        = "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d"
+	ctlCred          = "0011223344556677"
+	ctlChalID        = "8899aabbccddeeff"
+	ctlTime          = "2026-11-28T10:42:07Z"
+	ctlLater         = "2026-11-28T10:47:07Z"
 )
 
 // ctlAssertion is an assertion of the wire's lengths, and its JSON.
@@ -101,10 +102,10 @@ func TestControlWire(t *testing.T) {
 		}{
 			{`{"verb":"state"}`, `{"verb":"state"}`, SeatControlParams{Verb: "state"}},
 			{`{"verb":"show","card":"` + ctlCard + `"}`, `{"card":"` + ctlCard + `","verb":"show"}`, SeatControlParams{Verb: "show", Card: ctlCard}},
-			{`{"verb":"act","credential":"0123456789abcdef","act":"lock","principal":"desk:owner","epoch":0}`, `{"act":"lock","credential":"0123456789abcdef","principal":"desk:owner","verb":"act"}`,
-				SeatControlParams{Verb: "act", Credential: "0123456789abcdef", Act: "lock", Principal: "desk:owner"}},
-			{`{"verb":"act","credential":"0123456789abcdef","act":"close","principal":"desk:owner","epoch":3}`, `{"act":"close","credential":"0123456789abcdef","epoch":3,"principal":"desk:owner","verb":"act"}`,
-				SeatControlParams{Verb: "act", Credential: "0123456789abcdef", Act: "close", Principal: "desk:owner", Epoch: 3}},
+			{`{"verb":"act","credential":"` + controlDisplayID + `","act":"lock","principal":"desk:owner","epoch":0}`, `{"act":"lock","credential":"` + controlDisplayID + `","principal":"desk:owner","verb":"act"}`,
+				SeatControlParams{Verb: "act", Credential: controlDisplayID, Act: "lock", Principal: "desk:owner"}},
+			{`{"verb":"act","credential":"` + controlDisplayID + `","act":"close","principal":"desk:owner","epoch":3}`, `{"act":"close","credential":"` + controlDisplayID + `","epoch":3,"principal":"desk:owner","verb":"act"}`,
+				SeatControlParams{Verb: "act", Credential: controlDisplayID, Act: "close", Principal: "desk:owner", Epoch: 3}},
 			{`{"verb":"challenge","card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","decision":"approve","credential":"` + ctlCred + `"}`,
 				`{"card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","credential":"` + ctlCred + `","decision":"approve","verb":"challenge"}`,
 				SeatControlParams{Verb: "challenge", Card: ctlCard, CardSHA256: ctlDigest, Decision: "approve", Credential: ctlCred}},
@@ -210,11 +211,11 @@ func TestControlWire(t *testing.T) {
 			`{"verb":"state","card":"` + ctlCard + `"}`,
 			`{"verb":"show","card":"` + ctlCard + `","principal":"desk:owner"}`,
 			`{"verb":"show","card":"ap-feature-x"}`,
-			`{"verb":"act","credential":"0123456789abcdef","act":"lock","principal":"desk:owner","epoch":2}`,
-			`{"verb":"act","credential":"0123456789abcdef","act":"close","principal":"desk:owner","epoch":0}`,
-			`{"verb":"act","credential":"0123456789abcdef","act":"open","principal":"desk:owner"}`,
-			`{"verb":"act","credential":"0123456789abcdef","act":"lock","principal":"Desk:Owner"}`,
-			`{"verb":"act","credential":"0123456789abcdef","act":"lock","principal":"desk:owner","card":"` + ctlCard + `"}`,
+			`{"verb":"act","credential":"` + controlDisplayID + `","act":"lock","principal":"desk:owner","epoch":2}`,
+			`{"verb":"act","credential":"` + controlDisplayID + `","act":"close","principal":"desk:owner","epoch":0}`,
+			`{"verb":"act","credential":"` + controlDisplayID + `","act":"open","principal":"desk:owner"}`,
+			`{"verb":"act","credential":"` + controlDisplayID + `","act":"lock","principal":"Desk:Owner"}`,
+			`{"verb":"act","credential":"` + controlDisplayID + `","act":"lock","principal":"desk:owner","card":"` + ctlCard + `"}`,
 			`{"verb":"challenge","card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","decision":"approve","credential":"xyz"}`,
 			`{"verb":"challenge","card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","decision":"approve","credential":"` + ctlCred + `","challenge_id":"` + ctlChalID + `"}`,
 			`{"verb":"decide","challenge_id":"zz","card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","decision":"deny","assertion":` + assertionJSON + `}`,
@@ -229,8 +230,8 @@ func TestControlWire(t *testing.T) {
 			`{"verb":"state","after":0}`,
 			`{"verb":"show","card":"` + ctlCard + `","epoch":0}`,
 			`{"verb":"show","card":"` + ctlCard + `","after":0}`,
-			`{"verb":"act","credential":"0123456789abcdef","act":"lock","principal":"desk:owner","after":0}`,
-			`{"verb":"act","credential":"0123456789abcdef","act":"close","principal":"desk:owner","epoch":3,"after":0}`,
+			`{"verb":"act","credential":"` + controlDisplayID + `","act":"lock","principal":"desk:owner","after":0}`,
+			`{"verb":"act","credential":"` + controlDisplayID + `","act":"close","principal":"desk:owner","epoch":3,"after":0}`,
 			`{"verb":"notices","epoch":0}`,
 			`{"verb":"challenge","card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","decision":"approve","credential":"` + ctlCred + `","epoch":0}`,
 			`{"verb":"challenge","card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","decision":"approve","credential":"` + ctlCred + `","after":0}`,

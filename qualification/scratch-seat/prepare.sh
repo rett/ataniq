@@ -123,7 +123,8 @@ RUNTIME_VERSION=2.1.325
 # The binaries of build/canary the proof uses.
 BINARIES='ataniq-holder ataniq-canary ataniq-canary-standin ataniq-console ataniq-probe'
 # The token the owner gives the stand-in.
-TOKEN='canary-token: proof-standin-0001'
+STANDIN_MARKER=proof-standin-0001
+TOKEN="canary-token: $STANDIN_MARKER"
 # The trial's files whose digests the sitting compares, relative to owner/.
 TRIAL_FILES='gate/key.pem gate/cert.pem gate/seat-pins keys.log keys.head scratch.json'
 # Of them, the gate's files, which prepare hashes itself at step g with the

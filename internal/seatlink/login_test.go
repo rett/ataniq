@@ -532,7 +532,7 @@ func TestSeatLinkLoginCodes(t *testing.T) {
 	}
 	for name, res := range map[string]ownerwire.SeatLoginResult{
 		"another credential": {Credential: DisplayID(bytes.Repeat([]byte{8}, 32)), CredentialID: bytes.Repeat([]byte{8}, 32), Kind: "passkey"},
-		"another display id": {Credential: "0123456789abcdef", CredentialID: req.CredentialID, Kind: "passkey"},
+		"another display id": {Credential: testDisplayID, CredentialID: req.CredentialID, Kind: "passkey"},
 		"a bad kind":         {Credential: DisplayID(req.CredentialID), CredentialID: req.CredentialID, Kind: "Pass key"},
 	} {
 		g := serveGateCaps(t, []string{seat.Fingerprint()}, []string{"login"}, answer(res))

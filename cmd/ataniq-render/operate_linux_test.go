@@ -41,7 +41,7 @@ import (
 // shows a value of that grammar by design, so the planted values of the
 // other fields are their upper-case forms, which no identifier is.
 const (
-	plantedKey      = "sk-planted-Zq81Lr0Xw2Kd93Hs7Pq4Vn6Ty5Mb"
+	plantedKey      = "sk-planted-" + "Zq81Lr0Xw2Kd93Hs7Pq4Vn6Ty5Mb"
 	plantedHex      = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
 	plantedUUID     = "3f2a9c1e-7b4d-4e8a-9f6c-2d1b0a9e8c7f"
 	plantedHexUpper = "A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5D6"

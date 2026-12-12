@@ -69,6 +69,8 @@ func (f *fakeSeat) setErr(err error) {
 	f.mu.Unlock()
 }
 
+const challengeDisplayID = "fedcba9876543210"
+
 var (
 	aNonce     = bytes.Repeat([]byte{0x20}, 32)
 	aChallenge = bytes.Repeat([]byte{0x30}, 32)
@@ -157,7 +159,7 @@ func seatParams(t testing.TB, op string) json.RawMessage {
 	case ownerwire.OpSeatLogin:
 		b, err = ownerwire.EncodeSeatLoginParams(ownerwire.SeatLoginParams{ChallengeID: anID, Assertion: anAssertion()})
 	case ownerwire.OpSeatChallenge:
-		b, err = ownerwire.EncodeSeatChallengeParams(ownerwire.SeatChallengeParams{Frame: aFrame(), Credential: "fedcba9876543210"})
+		b, err = ownerwire.EncodeSeatChallengeParams(ownerwire.SeatChallengeParams{Frame: aFrame(), Credential: challengeDisplayID})
 	case ownerwire.OpSeatDecide:
 		b, err = ownerwire.EncodeSeatDecideParams(ownerwire.SeatDecideParams{ChallengeID: anID, Frame: aFrame(), Assertion: anAssertion()})
 	case ownerwire.OpSeatWait:
@@ -245,7 +247,7 @@ func TestADecidingHandlerServesLoginAndDecide(t *testing.T) {
 	if calls[1].login.ChallengeID != anID || !bytes.Equal(calls[1].login.Assertion.Signature, anAssertion().Signature) {
 		t.Errorf("login params %+v", calls[1].login)
 	}
-	if calls[2].ch.Credential != "fedcba9876543210" || calls[2].ch.Frame.ID != aFrame().ID {
+	if calls[2].ch.Credential != challengeDisplayID || calls[2].ch.Frame.ID != aFrame().ID {
 		t.Errorf("challenge params %+v", calls[2].ch)
 	}
 	if calls[3].decide.ChallengeID != anID || calls[3].decide.Frame.BindingSHA256 != aFrame().BindingSHA256 {
@@ -315,9 +317,9 @@ func TestTheSeatOperationsReadTheirParamsStrictly(t *testing.T) {
 		},
 		ownerwire.OpSeatChallenge: {
 			`{"frame":` + frame + `}`,
-			`{"frame":` + frame + `,"credential":"FEDCBA9876543210"}`,
-			`{"frame":` + strings.Replace(frame, `"approve"`, `"maybe"`, 1) + `,"credential":"fedcba9876543210"}`,
-			`{"frame":` + strings.Replace(frame, `"approve"`, `"deny"`, 1) + `,"credential":"fedcba9876543210"}`,
+			`{"frame":` + frame + `,"credential":"` + strings.ToUpper(challengeDisplayID) + `"}`,
+			`{"frame":` + strings.Replace(frame, `"approve"`, `"maybe"`, 1) + `,"credential":"` + challengeDisplayID + `"}`,
+			`{"frame":` + strings.Replace(frame, `"approve"`, `"deny"`, 1) + `,"credential":"` + challengeDisplayID + `"}`,
 		},
 		ownerwire.OpSeatDecide: {
 			`{"challenge_id":"` + anID + `","frame":` + frame + `}`,

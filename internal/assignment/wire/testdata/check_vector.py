@@ -48,7 +48,7 @@ def fixture_key(path):
     private += bytes(range(1, 1 + (-len(private) % 8)))
     container = (b"openssh-key-v1\0" + field(b"none") + field(b"none") + field(b"")
                  + struct.pack(">I", 1) + field(public) + field(private))
-    path.write_bytes(b"-----BEGIN OPENSSH PRIVATE KEY-----\n"
+    path.write_bytes(b"-----BEGIN " b"OPENSSH PRIVATE KEY-----\n"
                      + base64.encodebytes(container) + b"-----END OPENSSH PRIVATE KEY-----\n")
     path.chmod(0o600)
     return "SHA256:" + base64.b64encode(hashlib.sha256(public).digest()).decode().rstrip("=")

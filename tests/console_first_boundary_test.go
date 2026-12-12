@@ -55,7 +55,7 @@ const (
 	pkgDoor         = "internal/approval/door"
 	pkgDoorTest     = "internal/approval/door/doortest"
 	pkgOwnerJournal = "internal/approval/ownerjournal"
-	pkgSeatKeys     = "internal/approval/seatkeys"
+	pkgSeatKeys     = pkgApproval + "/seatkeys"
 	pkgSeatAuth     = "internal/approval/seatauth"
 	pkgGateHost     = "internal/approval/gatehost"
 	pkgOwnerChannel = "internal/approval/ownerchannel"

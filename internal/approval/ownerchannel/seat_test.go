@@ -670,7 +670,8 @@ func TestARevokedOrUnknownKeyDecidesNothing(t *testing.T) {
 	ctx := context.Background()
 
 	// Not on the list.
-	_, err := w.svc.SeatChallenge(ctx, gateSrc, testGate, ownerwire.SeatChallengeParams{Frame: frame(p, true), Credential: "fedcba9876543210"})
+	const otherDisplayID = "fedcba9876543210"
+	_, err := w.svc.SeatChallenge(ctx, gateSrc, testGate, ownerwire.SeatChallengeParams{Frame: frame(p, true), Credential: otherDisplayID})
 	wantErr(t, err, ErrKeyUnknown)
 
 	// Another paired credential's assertion for this credential's
