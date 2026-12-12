@@ -225,7 +225,7 @@ func TestServeRefusesActivationHashBeforeState(t *testing.T) {
 	h := &fakeHost{selfImage: "broker"} // The other signed executable.
 	var stderr bytes.Buffer
 	code := run(context.Background(), []string{"serve"}, &stderr, h, l)
-	if code != 1 || stderr.String() != "ataniq-render-witness: refused: activation-render-hash\n" {
+	if code != 1 || stderr.String() != "activation: hash mismatch\nataniq-render-witness: refused: activation-render-hash\n" {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
 	entries, err := os.ReadDir(l.RenderWitnessStateDir)

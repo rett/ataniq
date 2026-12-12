@@ -532,6 +532,10 @@ func checkRenderBuilds(t *testing.T, base Record, baseFile []byte) {
 		}
 	}
 	// Each member is 64 lower hex, and its value is never quoted.
+	wantInvalid(t, emitWith(t, file, func(root any) {
+		set(root, loc{"builds", "ataniq-render"}, "", false)
+		set(root, loc{"builds", "ataniq-render-witness"}, "", false)
+	}), "", "")
 	for _, m := range []string{"ataniq-render", "ataniq-render-witness"} {
 		v := get(parseTree(t, file), loc{"builds", m}).(string)
 		for _, bad := range []string{strings.Repeat("A", 64), v[1:], v + "0", v[:63] + "g", ""} {

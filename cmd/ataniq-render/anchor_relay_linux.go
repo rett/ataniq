@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -54,8 +55,8 @@ func loadAnchorPins(l hostlayout.Layout, owner uint32) (anchorPins, error) {
 	return p, nil
 }
 
-func serveAnchorRelay(ctx context.Context, h host, l hostlayout.Layout) error {
-	if err := selfcheck.Check(h, activation.ExeRender); err != nil {
+func serveAnchorRelay(ctx context.Context, stderr io.Writer, h host, l hostlayout.Layout) error {
+	if err := selfcheck.Check(h, stderr, activation.ExeRender); err != nil {
 		return err
 	}
 	self, _, err := h.LookupUser(l.RenderAnchorRelayUser)

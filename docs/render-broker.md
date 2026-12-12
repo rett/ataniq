@@ -765,6 +765,11 @@ hashes with the published checksums and sign them in the same record as the
 six managed executable hashes. Install the record, signature and signer pin
 with the permissions in [The activation record](lead-daemon.md#the-activation-record).
 
+**Upgrade step.** If the host has an older six-hash activation record or
+has no record, install both render executables before drafting. The owner
+must draft and sign a new record with both render hashes and have it installed
+before the broker, witness or anchor relay can start after this upgrade.
+
 On each start, the broker, render witness and anchor relay hash their own
 running executable through an open descriptor for `/proc/self/exe`. Each
 compares its hash with its member of the verified activation record. The relay
@@ -773,7 +778,9 @@ missing or invalid record, a missing render pair, an unreadable executable
 or a hash mismatch gives `refused: activation-render-hash` before any of
 them opens state, keys or sockets. Release verification requires the
 signature and signer pin. A dev build checks its waiver after the dev host
-checks. The operator commands are outside this check.
+checks. The line before the refusal code gives the cause as `record absent`,
+`record invalid`, `render pair absent`, `hash mismatch` or `running executable
+unreadable`. The operator commands are outside this check.
 
 This self-check catches a stale, mismatched or wrongly installed build.
 A deliberately replaced binary can omit the check. A peer check, in which

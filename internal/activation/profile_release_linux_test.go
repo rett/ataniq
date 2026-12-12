@@ -14,6 +14,25 @@ import (
 // loadAt, installTree and ownerIsMe are in files with a Linux suffix. The
 // decoder's own test of the release profile is in profile_release_test.go.
 
+// SignedRenderReader supplies the external self-check test with the real
+// loader under a private root owned by the test user.
+func SignedRenderReader(t *testing.T, render, witness string, sign bool) func() State {
+	t.Helper()
+	base := installTree(t)
+	rec := fixtureRecord()
+	rec.Builds.Render, rec.Builds.RenderWitness = render, witness
+	file, err := Encode(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, base, recordRel, file)
+	// Without a new signature the fixture still signs the original six hashes.
+	if sign {
+		put(t, base, sigRel, []byte(signRecord(t, signerKey(t), Namespace, file)))
+	}
+	return func() State { return load(base, ownerIsMe) }
+}
+
 func init() {
 	register("ReleaseReadsNoClock", func(t *testing.T) {
 		noClock := func() time.Time {

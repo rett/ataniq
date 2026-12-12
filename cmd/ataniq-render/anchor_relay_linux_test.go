@@ -68,7 +68,7 @@ func TestAnchorRelayRefusesActivationBeforeSetup(t *testing.T) {
 	h := &fakeHost{selfImage: "witness"}
 	var diag bytes.Buffer
 	code := run(t.Context(), []string{"anchor-relay"}, &diag, h, hostlayout.Layout{}, options{})
-	if code != 1 || diag.String() != "ataniq-render: refused: activation-render-hash\n" {
+	if code != 1 || diag.String() != "activation: hash mismatch\nataniq-render: refused: activation-render-hash\n" {
 		t.Fatalf("exit %d: %s", code, &diag)
 	}
 }
