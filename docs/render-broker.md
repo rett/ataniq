@@ -30,16 +30,26 @@ fails to open its state. Every broker request returns `BROKER_DOWN` and the
 broker writes nothing, including a generation increment.
 
 After installing the binaries, the dev deploy helper runs `try-restart` on
-services it found active, with the render witness and broker last. If the
-witness restarts against version 1 state, the deploy fails after installation.
-Use the dev unit and folder names for the [Restored AI host](#restored-ai-host)
-procedure, in this order.
+services it found active, with the render witness and broker last. The witness
+exits if it restarts against version 1 state. With `Type=exec`, the restart
+can return success before the witness opens its state. The deploy's smoke
+check can then fail after installation, or the deploy can report success
+and the witness can fail just afterwards.
 
-1. On the scratch machine, the lead stops the dev gate, operator and witness
-   sockets, then the broker and witness services. If the anchor relay is in
-   use, the lead stops it too.
-2. The lead runs the dev deploy with the render units stopped. The helper
-   sees the witness and broker as inactive and skips their restarts.
+On scratch, the lead logs each root command. Follow the
+[Restored AI host](#restored-ai-host) procedure with the dev names in this order.
+
+1. On scratch, the lead stops the gate and operator sockets
+   (`ataniq-dev-render.socket` and `ataniq-dev-render-operator.socket`).
+   The lead then stops `ataniq-dev-render.service`, followed by
+   `ataniq-dev-render-witness.socket` and `ataniq-dev-render-witness.service`.
+   If the relay is in use, the lead stops `ataniq-dev-render-anchor-relay.service`.
+   The lead keeps the machine running without a reboot until step 5.
+2. Before the deploy, the owner installs or renews the dev waiver. The lead
+   runs the deploy with the render units stopped. The helper skips their
+   restarts and the waiver window check. The witness and broker each refuse
+   to start if the waiver is absent or expired. The lead checks that the
+   deploy prints `pin waiver written`.
 3. On the authority host, the owner retires the old anchor slot with
    `anchor-retire` and the saved fingerprint.
 4. On scratch, the lead moves both the broker and witness state folders
@@ -47,12 +57,14 @@ procedure, in this order.
 5. The lead starts the relay if in use, then the witness socket and service,
    the gate and operator sockets, and the broker service. The lead reads the
    new instance public key and fingerprint from the broker journal.
-6. On the authority host, the owner enrolls the new instance key, verifies
-   its fingerprint and re-pins it as `broker_key_id` on Qargi's side.
+6. On the authority host, the owner enrolls the new instance key. The owner
+   compares the returned fingerprint with the broker journal's `broker_key_id`.
+   On Qargi's side, the owner re-pins the matching fingerprint as `broker_key_id`.
 7. On scratch, the lead restarts the broker and re-provisions the operator
    configuration. The owner re-enters the provider credentials, and the lead
    restarts the broker to load them.
-8. The owner signs a new envelope for the new instance key.
+8. The owner signs a new envelope for the new instance key. On scratch, the
+   lead registers it with `ataniq-render-devlaunch register FILE`.
 
 If startup finds a witnessed envelope missing from the store, the witness
 records `STORE_MISSING_ENVELOPE`. Restoring the entry leaves it quarantined
@@ -489,9 +501,13 @@ forward is to start over. There is no command that accepts restored state.
    journalctl -u ataniq-render.service
    ```
 
-4. Enroll the new key on the authority host, compare and keep its fingerprint,
-   and re-pin it on Qargi's side. Restart the broker, provision its operator
-   configuration and credentials, and re-issue envelopes under the new key.
+4. On the authority host, the owner enrolls the new instance key. The owner
+   compares the returned fingerprint with the broker journal's `broker_key_id`.
+   On Qargi's side, the owner re-pins the matching fingerprint as `broker_key_id`.
+   On the AI host, the owner restarts the broker, provisions its operator
+   configuration and re-enters the credentials. The owner restarts the broker
+   to load them. The owner signs new envelopes for the new key and registers
+   each with `ataniq-render register FILE`.
 
 **Other start refusals.** For `refused: anchor-config`, fix the named pin
 file and its ownership and restart. A retired key also gets `unknown-key`
