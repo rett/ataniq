@@ -214,6 +214,15 @@ key gives `ErrBrokerKey` and requires a fresh dev store and witness.
 When a prepare advances a receipt head, the broker sends the receipts added
 since the last committed head and the owner records they cite. The witness
 checks each envelope binding, sequence, digest link and broker signature.
+It independently verifies the owner's signature on each registration,
+reconciliation and release. For a registration it hashes the supplied
+configuration against its witnessed digest and takes the accepting pin
+from that configuration. Before retiring a predecessor it checks the signed
+successor against its own entries, including the predecessor's digest,
+committed spend and any successor already bound to it. Reconciliations and
+releases use the pin the witness recorded at registration, including after
+an owner key rotation. For a settlement the witness follows the signed
+receipt chain back to the attempt's latest receipt and frees its reservation.
 It walks the stops from the witnessed base, reading any lift from the
 reconciliation record whose digest the receipt names. The resulting head,
 cumulative counters and stops must match the proposed summary. The same
@@ -892,9 +901,10 @@ The elapsed deadline starts at the first monotonic sample, even when the
 first wall reading is invalid. Elapsed time consumes the budget during a clock
 correction or while a handle waits for completion. An earlier elapsed-clock
 reading leaves time already spent charged to the operation. A reading behind the floor
-sends nothing: before the operation's first request it answers
-`CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
-above. A completion refused before it sends or settles keeps its handle.
+sends nothing. A launch whose admission already committed answers
+`admitted CLOCK_ROLLBACK` and keeps its reservation. Once the clock
+recovers, execute can send that admission. A rollback after a request
+went out takes the broker down. A completion refused before it sends or settles keeps its handle.
 The handle retains the latest clock readings and the remaining budget from
 that refused completion. Retry it after the clock recovers. An immediate or
 deferred launch refused before sending stays admitted to this process. An
@@ -956,7 +966,8 @@ reason to rely on it for more than the scratch machine.
   configuration. The resulting configuration digest must match the witness
   or the change answers `STORE_STALE`. On a match, the same step restores the
   store's qualifications from the witness. The server also accepts a matching
-  witnessed qualification record in canonical JSON. No shipped command sends one.
+  witnessed qualification record in canonical JSON. Recovery requires the first
+  witnessed bytes, including the signature. No shipped command sends one.
 
   After an interrupted pin rotation, startup first checks the signers file
   against the pin still in the store. If the file already has the new pin,

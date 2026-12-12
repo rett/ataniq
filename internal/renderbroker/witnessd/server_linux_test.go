@@ -31,8 +31,8 @@ func TestWitnessClientRoundTrip(t *testing.T) {
 		t.Fatalf("empty witness: %v", err)
 	}
 	g := genesis()
-	first := summary(1, false)
-	ev := summaryEvidence(t, "renv-a", nil, first)
+	first := summary(0, false)
+	ev := registrationEvidence(t, "renv-a", first, "", nil)
 	prepared := g.with("renv-a", &rbstate.WitnessEntry{Current: first})
 	prepared.last = "2026-12-09T10:00:00Z"
 	committed := prepared.with("renv-a", &rbstate.WitnessEntry{Current: marked(first)})

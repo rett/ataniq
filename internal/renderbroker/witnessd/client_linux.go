@@ -246,6 +246,9 @@ func (c *Client) SaveWitness(wire []byte, ev rbstate.Evidence) error {
 		return ErrForeign
 	}
 	err := c.save(wire, ev)
+	if _, refused := rbstate.WitnessRefusalCode(err); refused {
+		return err
+	}
 	if err != nil {
 		c.foreign = true
 	}
@@ -264,7 +267,7 @@ func (c *Client) save(wire []byte, ev rbstate.Evidence) error {
 	}
 	kind := classify(c.wire, c.parsed, wire, next)
 	r := request{Kind: kind, After: c.mark.Seq, Evidence: ev}
-	if kind != KindPrepare && (len(ev.Receipts) != 0 || len(ev.OwnerRecords) != 0) {
+	if kind != KindPrepare && (len(ev.Receipts) != 0 || len(ev.OwnerRecords) != 0 || ev.Registration != nil || len(ev.Prior) != 0) {
 		return history("receipt evidence outside prepare")
 	}
 	if kind != KindGeneration {
@@ -284,6 +287,11 @@ func (c *Client) save(wire []byte, ev rbstate.Evidence) error {
 	}
 	s, err := c.exchange(r)
 	if err != nil {
+		if _, refused := rbstate.WitnessRefusalCode(err); refused {
+			if restore := c.anchor.Save(c.mark); restore != nil {
+				return restore
+			}
+		}
 		return err
 	}
 	if s.Seq != expected.Seq || s.Head != lineHash(line) || s.Digest != pending.Pending {

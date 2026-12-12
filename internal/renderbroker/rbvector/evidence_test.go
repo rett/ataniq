@@ -6,8 +6,65 @@ import (
 	"maps"
 	"testing"
 
+	"ataniq/internal/renderbroker/rbrecord"
 	"ataniq/internal/renderbroker/rbstate"
 )
+
+// Two attempts each hold a unit. A settlement of the first must leave the
+// second one's reservation alone, even if the broker proposes otherwise.
+func TestWitnessSettlementEvidence(t *testing.T) {
+	const name = "74i-reconcile-settled-again"
+	c := loadCase(t, name, catalog(t)[name])
+	checked := 0
+	err := RunBroker(c, func(_ Object, dirs []string, f *Fakes) Broker {
+		deps := stateDeps(dirs, f)
+		base := witnessDomain{f}
+		deps.Witness = settlementWitness{base, func(next []byte, ev rbstate.Evidence) {
+			for id, prior := range ev.Prior {
+				if len(prior) < 2 {
+					t.Fatal("the claimed receipt has no chain to the witnessed head")
+				}
+				require := func(proposal []byte, proof rbstate.Evidence, want rbrecord.Code) {
+					err := judgePrepare(f.Domains.Witness.Bytes(), proposal, proof)
+					if got, refused := rbstate.WitnessRefusalCode(err); !refused || got != want {
+						t.Fatalf("witness answered %v, want %s", err, want)
+					}
+				}
+				short := ev
+				short.Prior = map[string][]json.RawMessage{id: prior[1:]}
+				require(next, short, rbrecord.StoreStale)
+				candidate, err := rbstate.ParseWitness(next)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sum := candidate.Envelopes[id].Current
+				if sum.Counters.ReservedOpen > 0 {
+					sum.Counters.ReservedOpen--
+					forged, err := candidate.Encode()
+					if err != nil {
+						t.Fatal(err)
+					}
+					require(forged, ev, rbrecord.OwnerSignature)
+					checked++
+				}
+			}
+		}}
+		return stateBroker{rbstate.New(deps)}
+	})
+	if err != nil || checked != 1 {
+		t.Fatalf("checked %d attempts to free the other reservation: %v", checked, err)
+	}
+}
+
+type settlementWitness struct {
+	witnessDomain
+	check func([]byte, rbstate.Evidence)
+}
+
+func (w settlementWitness) SaveWitness(next []byte, ev rbstate.Evidence) error {
+	w.check(next, ev)
+	return w.witnessDomain.SaveWitness(next, ev)
+}
 
 func TestVectorWitnessEvidence(t *testing.T) {
 	for name, path := range catalog(t) {
@@ -19,7 +76,9 @@ func TestVectorWitnessEvidence(t *testing.T) {
 			err := RunBroker(c, func(_ Object, dirs []string, f *Fakes) Broker {
 				deps := stateDeps(dirs, f)
 				r := &evidenceRecorder{t: t, storeDomain: storeDomain{f}, witnessDomain: witnessDomain{f}}
-				deps.Store, deps.Witness, deps.Boundary = r, r, r
+				boundary := vectorBoundary(f)
+				boundary.CheckpointFunc = r.Checkpoint
+				deps.Store, deps.Witness, deps.Boundary = r, r, boundary
 				return stateBroker{rbstate.New(deps)}
 			})
 			if err != nil {

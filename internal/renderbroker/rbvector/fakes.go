@@ -198,14 +198,18 @@ func copyString(s *string) *string {
 // the store and witness the broker reads and writes, which the driver also
 // snapshots, damages and rebuilds from.
 type Fakes struct {
-	elapsed   time.Duration
-	Domains   *Domains
-	Clock     Clock
-	Transport Transport
-	Signer    rbrecord.Signer
+	omitOwnerCheck bool
+	witnessJudged  bool
+	elapsed        time.Duration
+	Domains        *Domains
+	Clock          Clock
+	Transport      Transport
+	Signer         rbrecord.Signer
 }
 
 func (f *Fakes) begin(e Event) {
+	f.witnessJudged = false
+	f.omitOwnerCheck = e.Params["request_check"] == false
 	f.Clock = Clock{now: e.Now, sendNow: e.SendNow}
 	f.Transport = Transport{steps: e.Provider, crashPoint: e.CrashPoint, outbound: []Outbound{}}
 }

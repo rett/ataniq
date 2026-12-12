@@ -200,6 +200,12 @@ func (b *Broker) appendReceipt(config Config, now string, e *Entry, r rbrecord.R
 	}
 	r.EnvelopeState = ""
 	stops, err := stopStep(e.Stopped, &r, lift)
+	if err != nil && lift != nil && !b.checkOwnerRequest() {
+		// Propose the unchanged set when the requested stop is absent. The
+		// witness checks the named stop against its own committed set.
+		stops, err = e.Stopped, nil
+		r.EnvelopeState = rbrecord.EnvelopeState(stopState(stops))
+	}
 	if err != nil {
 		return nil, err
 	}

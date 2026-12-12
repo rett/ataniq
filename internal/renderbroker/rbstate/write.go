@@ -120,13 +120,14 @@ func (b *Broker) writeEnvelope(id, now string, change Change) (*Summary, error) 
 	if err := raiseFloor(s, w, now); err != nil {
 		return nil, err
 	}
+	var ev Evidence
 	we := w.Envelopes[id]
 	if we == nil {
+		ev.Registration = &RegistrationEvidence{Envelope: entry.Envelope, Config: s.Config}
 		we = &WitnessEntry{OwnerPin: ptrTo(s.Config.OwnerPin)}
 		w.Envelopes[id] = we
 	}
 	entry.Quarantined, entry.Retired = copiesOf(we)
-	var ev Evidence
 	if err := ev.add(id, before, &summary, entry); err != nil {
 		return nil, err
 	}
@@ -183,6 +184,9 @@ func (b *Broker) fence() error {
 // took the prepared save, never before (witnessed).
 func (b *Broker) threeSteps(last *string, prepared, store, committed []byte, ev Evidence) error {
 	if err := b.deps.Witness.SaveWitness(prepared, ev); err != nil {
+		if code, ok := WitnessRefusalCode(err); ok {
+			return refusal(code)
+		}
 		return b.halt(err)
 	}
 	b.witnessed(last)

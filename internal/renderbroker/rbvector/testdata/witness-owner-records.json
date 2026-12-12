@@ -1,0 +1,38 @@
+[
+  {
+    "case": "forged owner signature",
+    "signer": "accepting",
+    "signed_envelope": "renv-a",
+    "signed_sequence": 2,
+    "alter_after_signing": true,
+    "current": "OWNER_SIGNATURE",
+    "pending release": "OWNER_SIGNATURE"
+  },
+  {
+    "case": "other owner key",
+    "signer": "other",
+    "signed_envelope": "renv-a",
+    "signed_sequence": 2,
+    "alter_after_signing": false,
+    "current": "OWNER_KEY",
+    "pending release": "OWNER_KEY"
+  },
+  {
+    "case": "other owner envelope",
+    "signer": "accepting",
+    "signed_envelope": "renv-b",
+    "signed_sequence": 2,
+    "alter_after_signing": false,
+    "current": "ENVELOPE_DIGEST_MISMATCH",
+    "pending release": "ENVELOPE_DIGEST_MISMATCH"
+  },
+  {
+    "case": "owner record for later head",
+    "signer": "accepting",
+    "signed_envelope": "renv-a",
+    "signed_sequence": 3,
+    "alter_after_signing": false,
+    "current": "RECONCILE_STALE",
+    "pending release": "RELEASE_STALE"
+  }
+]

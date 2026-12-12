@@ -88,7 +88,7 @@ func (b *Broker) Release(record []byte) (result Answer) {
 		return failed(err)
 	}
 	s, w := v.Store, v.Witness
-	e, code := releaseRequest(s, w, id, r, wire, now)
+	e, code := b.releaseRequest(s, w, id, r, wire, now)
 	if code != "" {
 		return Refuse(code)
 	}
@@ -124,8 +124,8 @@ func ParseRelease(record []byte) (*rbrecord.Release, []byte, error) {
 // releaseRequest runs check 2 in the order of stage 1, point 1: the checks
 // of every owner request, then the policy, then the envelope binding. It
 // answers the entry, or the first failing code.
-func releaseRequest(s *StoreDoc, w *WitnessDoc, id string, r *rbrecord.Release, wire []byte, now string) (*Entry, rbrecord.Code) {
-	e, code := ownerRequest(s, w, id, string(r.Envelope.SHA256), wire, r.Signature, releaseNamespace, now)
+func (b *Broker) releaseRequest(s *StoreDoc, w *WitnessDoc, id string, r *rbrecord.Release, wire []byte, now string) (*Entry, rbrecord.Code) {
+	e, code := b.ownerRequest(s, w, id, string(r.Envelope.SHA256), wire, r.Signature, releaseNamespace, now)
 	switch code {
 	case "":
 		if !PolicyAgrees(s, w) {
@@ -182,9 +182,9 @@ func (x *release) replay(s *StoreDoc, w *WitnessDoc) Answer {
 func (x *release) apply() Answer {
 	e, we := x.e, x.we
 	switch {
-	case we == nil || we.Quarantine == nil:
+	case we == nil || x.b.checkOwnerRequest() && we.Quarantine == nil:
 		return Refuse(rbrecord.ReleaseNotQuarantined)
-	case we.PendingRelease != nil:
+	case x.b.checkOwnerRequest() && we.PendingRelease != nil:
 		return Refuse(rbrecord.ReleasePending)
 	case x.b.verifyAndRemember(x.id, e, we.Current) != nil:
 		return Refuse(rbrecord.ReleaseStale)
@@ -194,14 +194,14 @@ func (x *release) apply() Answer {
 		return Refuse(rbrecord.ReleaseStale) // unreachable: full verification passed
 	}
 	head, err := ReceiptHead(e.Receipts)
-	if err != nil || !equalPtr(head, recordedHead(x.record.Head)) {
+	if err != nil || x.b.checkOwnerRequest() && !equalPtr(head, recordedHead(x.record.Head)) {
 		return Refuse(rbrecord.ReleaseStale)
 	}
 	derived, err := DerivedCounters(e, l.receipts)
 	switch {
 	case err != nil:
 		return Refuse(rbrecord.ReleaseStale)
-	case x.record.Counters != derived:
+	case x.b.checkOwnerRequest() && x.record.Counters != derived:
 		return Refuse(rbrecord.ReleaseCountersMismatch)
 	}
 	stops, err := rebuildStops(l, owners.lift)
@@ -381,7 +381,11 @@ func (x *release) plan(l ledger, derived rbrecord.Counters, stops []Stop) (*rele
 	cand.ReleasePlans[x.digest] = p
 	// The planned final state must itself pass full verification.
 	final, err := Summarize(x.id, cand)
-	if err != nil || x.b.verifyAndRemember(x.id, cand, &final) != nil {
+	v := verification{signer: x.b.deps.Signer, id: x.id, e: cand, witnessed: &final}
+	if !x.b.checkOwnerRequest() {
+		v.proposedRelease = x.digest
+	}
+	if err != nil || v.run() != nil {
 		return nil, refusal(rbrecord.ReleaseStale)
 	}
 	frozenState, err := ReleaseStateOf(x.id, x.e)
