@@ -128,14 +128,6 @@ type accepted struct {
 	job     string
 }
 
-// failedExchange keeps the status line even if the body never completed.
-func failedExchange(code rbrecord.Code, resp Response) outcome {
-	if resp.Status == 0 {
-		return uncertain(code, nil)
-	}
-	return uncertain(code, ptrTo(int64(resp.Status)))
-}
-
 // JudgeSubmit judges a submit answer. zero tells whether a 4xx answer's
 // strict body matches a zero-charge rule that applies to the attempt.
 func JudgeSubmit(resp Response, err error, x Exchange, zero func(status int, members map[string]json.RawMessage) bool) (outcome, *accepted) {
@@ -146,7 +138,7 @@ func JudgeSubmit(resp Response, err error, x Exchange, zero func(status int, mem
 		return outcome{Status: "refused", Code: rbrecord.TransportRefused}, nil
 	}
 	if err != nil {
-		return failedExchange(rbrecord.ProviderNoAnswer, resp), nil
+		return uncertain(rbrecord.ProviderNoAnswer, nil), nil
 	}
 	status := int64(resp.Status)
 	switch {
@@ -209,9 +201,9 @@ type polled struct {
 func JudgePoll(resp Response, err error, job string, x Exchange) (outcome, *polled) {
 	switch {
 	case errors.Is(err, ErrWallClock):
-		return failedExchange(rbrecord.ProviderTimeout, resp), nil
+		return uncertain(rbrecord.ProviderTimeout, nil), nil
 	case err != nil:
-		return failedExchange(rbrecord.PollFailed, resp), nil
+		return uncertain(rbrecord.PollFailed, nil), nil
 	}
 	status := int64(resp.Status)
 	switch {

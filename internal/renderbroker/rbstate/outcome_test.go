@@ -49,6 +49,7 @@ func TestOutcome(t *testing.T) {
 			code      rbrecord.Code
 			job       string
 		}{
+			{name: "cut off after headers", resp: Response{Status: 402}, err: ErrConnectionLost, status: "uncertain", code: rbrecord.ProviderNoAnswer},
 			{name: "deadline before dialing", err: ErrWallClockBeforeDial, status: "refused", code: rbrecord.WallClockSpent},
 			{name: "transport policy refusal", err: ErrTransportRefused, status: "refused", code: rbrecord.TransportRefused},
 			{name: "connection lost after the send", err: ErrConnectionLost, status: "uncertain", code: rbrecord.ProviderNoAnswer},
@@ -129,6 +130,7 @@ func TestOutcome(t *testing.T) {
 			noHTTP bool
 		}{
 			{name: "the wall clock runs out", err: ErrWallClock, code: rbrecord.ProviderTimeout, noHTTP: true},
+			{name: "cut off after headers", resp: Response{Status: 200}, err: ErrConnectionLost, code: rbrecord.PollFailed, noHTTP: true},
 			{name: "no answer", err: ErrConnectionLost, code: rbrecord.PollFailed, noHTTP: true},
 			{name: "3xx (32)", resp: Response{Status: 302, Body: []byte(`{}`)}, code: rbrecord.RedirectRefused},
 			{name: "402 carrying NaN (32b)", resp: Response{Status: 402, Body: []byte(`{"x": NaN}`)}, code: rbrecord.PollFailed},

@@ -140,8 +140,12 @@ func TestInterruptedExchangePrecedence(t *testing.T) {
 							if int64(size) > req.MaxBytes {
 								want = tc.overflow
 							}
-							if got != want || resp.Status != tc.status {
-								t.Errorf("bytes=%d same-read=%t: HTTP %d, %s; want HTTP %d, %s", size, same, resp.Status, got, tc.status, want)
+							wantStatus := tc.status
+							if err != nil && req.Op != "fetch" {
+								wantStatus = 0
+							}
+							if got != want || resp.Status != wantStatus {
+								t.Errorf("bytes=%d same-read=%t: HTTP %d, %s; want HTTP %d, %s", size, same, resp.Status, got, wantStatus, want)
 							}
 						}
 					}
@@ -670,7 +674,11 @@ func TestRequiredBodyDeadline(t *testing.T) {
 						if offset >= 0 || fact.err != nil && fact.err != io.EOF && len(fact.data) <= int(req.MaxBytes) {
 							want = incomplete(req.Op)
 						}
-						if got := exchangeCode(t, req, resp, err); got != want || resp.Status != 200 ||
+						wantStatus := 200
+						if want == incomplete(req.Op) && req.Op != "fetch" {
+							wantStatus = 0
+						}
+						if got := exchangeCode(t, req, resp, err); got != want || resp.Status != wantStatus ||
 							offset >= 0 && !errors.Is(err, rbstate.ErrConnectionLost) || offset >= 0 && len(resp.Body) != 0 {
 							t.Errorf("HTTP %d, %q, %v: got %s, want %s", resp.Status, resp.Body, err, got, want)
 						}
@@ -797,7 +805,7 @@ func transportWithBody(t *testing.T, status int, body io.ReadCloser) *Transport 
 	return tr
 }
 
-func TestIncompleteBodyWithStatus(t *testing.T) {
+func TestIncompleteBody(t *testing.T) {
 	for _, tc := range []struct {
 		req    rbstate.Request
 		status int
@@ -809,7 +817,11 @@ func TestIncompleteBodyWithStatus(t *testing.T) {
 	} {
 		body := io.NopCloser(io.MultiReader(strings.NewReader(`{"id":"job-1"}`), iotest.ErrReader(io.ErrUnexpectedEOF)))
 		resp, err := transportWithBody(t, tc.status, body).Send(tc.req)
-		if resp.Status != tc.status || err == nil {
+		wantStatus := 0
+		if tc.req.Op == "fetch" {
+			wantStatus = tc.status
+		}
+		if resp.Status != wantStatus || err == nil {
 			t.Errorf("%s: got status %d, err %v", tc.req.Op, resp.Status, err)
 		}
 		x := rbstate.Exchange{JobIDPath: "id"}
@@ -819,12 +831,12 @@ func TestIncompleteBodyWithStatus(t *testing.T) {
 				t.Fatal("incomplete body reached the zero-charge rule")
 				return true
 			})
-			if out.Code != rbrecord.ProviderNoAnswer || out.Stops() || out.HTTP == nil || *out.HTTP != int64(tc.status) {
+			if out.Code != rbrecord.ProviderNoAnswer || out.Stops() || out.HTTP != nil {
 				t.Errorf("submit: %+v", out)
 			}
 		case "poll":
 			out, _ := rbstate.JudgePoll(resp, err, "job-1", x)
-			if out.Code != rbrecord.PollFailed || out.Stops() || out.HTTP == nil || *out.HTTP != int64(tc.status) {
+			if out.Code != rbrecord.PollFailed || out.Stops() || out.HTTP != nil {
 				t.Errorf("poll: %+v", out)
 			}
 		case "fetch":

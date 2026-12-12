@@ -250,6 +250,9 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 	}
 	result.Body, err = readBody(resp.Body, r.MaxBytes, r.Deadline)
 	if err != nil {
+		if r.Op != "fetch" {
+			return rbstate.Response{}, rbstate.ErrConnectionLost
+		}
 		result.Body = nil
 		return result, rbstate.ErrConnectionLost
 	}

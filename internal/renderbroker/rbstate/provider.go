@@ -50,8 +50,8 @@ import (
 
 // Transport sends one request to the provider and answers its response. It
 // never follows a redirect, never retries and holds no cookie or proxy
-// credential. ErrNotSent means nothing was sent. A body read failure
-// returns the received HTTP status alongside the error. Only ErrWallClockBeforeDial
+// credential. ErrNotSent means nothing was sent. An incomplete submit or poll answer
+// carries no HTTP status. Only ErrWallClockBeforeDial
 // proves a submit timed out before dialing. A later expiry keeps the reservation.
 type Transport interface {
 	Send(r Request) (Response, error)
