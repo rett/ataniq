@@ -30,8 +30,8 @@
 # (the list below is CheckHost's, in its order), a host without the dev
 # folders the owner made, and a dev folder or an ancestor that is a symbolic
 # link, not the expected owner's or writable by group or others. When a render
-# service is running, check and install both require a waiver whose not_after
-# and the dev sunset are still in the future.
+# service is running, check and install both require a waiver inside its
+# signing window, before not_after and the dev sunset.
 #
 # install runs check again, then takes the stage (the lead's
 # HOME/STAGE folder: the manifest and exactly the eleven executables), copies
@@ -90,8 +90,9 @@
 #   failed: DETAIL              exit 1 after a rename.
 # A signal exits 2 before the first rename and 1 from it on.
 # CODE is one of production-host, no-dev-config, no-dev-libdir, unsafe-dir,
-# unsafe-file, not-sudo, stage, manifest, build-info, waiver, waiver-stale, unit-state, busy,
-# legacy-rollback, interrupted, usage, self-test-as-root. POSIX sh only.
+# unsafe-file, not-sudo, stage, manifest, build-info, waiver, waiver-stale,
+# unit-state, busy, legacy-rollback, interrupted, usage, self-test-as-root.
+# POSIX sh only.
 
 # shellcheck disable=SC2034  # deploy.sh carries the same names block; not every name is used in both
 export LC_ALL=C
@@ -164,6 +165,8 @@ BUILD_KEYS="ataniq-holder ataniq-home $L_HOOK_EXE ataniq-launcher $L_PROBE_EXE a
 BUILD_PAIR="ataniq-render ataniq-render-witness"
 # The UTC boundary enforced by internal/hostlayout.CheckSunset.
 DEV_SUNSET=2027-01-30T00:00:00Z
+# Seconds allowed before signed_at by the dev waiver loader.
+DEV_CLOCK_SKEW=300
 MAX_EPOCH=18446744073709551615
 STAGE_MAX=268435456 MANIFEST_MAX=4096 DIGESTS_MAX=65536 WAIVER_MAX=16384
 
@@ -469,24 +472,46 @@ read_unit_states() {
   done
 }
 
-# A canonical waiver uses fixed-width, second-resolution UTC timestamps.
-# Their order in LC_ALL=C is chronological. Compare both limits to one read.
+# Compare the signing window, expiry and sunset to a single UTC clock read.
 check_render_waiver() {
   [ "$W_STATE" = present ] || refuse waiver-stale "waiver absent"
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || refuse waiver "cannot read the clock"
-  reason=$(awk -v now="$now" -v sunset="$DEV_SUNSET" '
-    {
-      if (split($0, a, /"not_after":"/) != 2) exit 1
-      end = substr(a[2], 1, 20)
-      shape = end
+  reason=$(WAIVER_NOW="$now" awk -v sunset="$DEV_SUNSET" -v skew="$DEV_CLOCK_SKEW" '
+    BEGIN { split("31 28 31 30 31 30 31 31 30 31 30 31", month_days) }
+    # Seconds since the start of year zero, or -1 for an invalid timestamp.
+    function seconds(s,    shape,y,m,d,h,min,sec,leap,days,i) {
+      shape = s
       gsub(/[0-9]/, "0", shape)
-      if (shape != "0000-00-00T00:00:00Z" || substr(a[2], 21, 1) != "\"") exit 1
+      if (shape != "0000-00-00T00:00:00Z") return -1
+      y = substr(s,1,4)+0; m = substr(s,6,2)+0; d = substr(s,9,2)+0
+      h = substr(s,12,2)+0; min = substr(s,15,2)+0; sec = substr(s,18,2)+0
+      if (m < 1 || m > 12 || h > 23 || min > 59 || sec > 59) return -1
+      leap = y%4 == 0 && (y%100 != 0 || y%400 == 0)
+      if (d < 1 || d > month_days[m] + (m == 2 && leap)) return -1
+      days = 365*y + int((y+3)/4) - int((y+99)/100) + int((y+399)/400)
+      for (i = 1; i < m; i++) days += month_days[i]
+      if (m > 2) days += leap
+      return ((days+d-1)*24+h)*3600 + min*60 + sec
+    }
+    function member(key,    a) {
+      if (split($0, a, "\"" key "\"[[:space:]]*:") != 2 ||
+          substr(a[2],1,1) != "\"" || substr(a[2],22,1) != "\"") return -1
+      return seconds(substr(a[2],2,20))
+    }
+    {
+      if (NR > 1) bad = "expected a single waiver line"
+      else if ((end = member("not_after")) < 0) bad = "cannot read not_after"
+      else if ((signed = member("signed_at")) < 0) bad = "cannot read signed_at"
+      if (bad) exit
     }
     END {
-      if (NR != 1) exit 1
-      if (now >= end) print "not_after reached"
-      else if (now >= sunset) print "dev sunset reached"
-    }' < "$L_WAIVER") || refuse waiver "cannot read not_after"
+      if (bad || NR != 1) { print (bad ? bad : "expected a single waiver line"); exit 1 }
+      now = seconds(ENVIRON["WAIVER_NOW"])
+      if (now < 0) { print "cannot read the clock"; exit 1 }
+      if (now < signed-skew) print "waiver not yet valid"
+      else if (now >= end) print "not_after reached"
+      else if (now >= seconds(sunset)) print "dev sunset reached"
+    }' < "$L_WAIVER") || refuse waiver "${reason:-cannot read the waiver}"
   [ -z "$reason" ] || refuse waiver-stale "$reason"
 }
 
@@ -973,7 +998,7 @@ st_waiver() {
     _wb=$_wb,$(printf '"%s":"%s"' "$_k" "$1")
     shift
   done
-  printf '{"activation_epoch":"%s","builds":{%s,"release":"0.1.0-test"},"not_after":"2026-01-09T03:04:05Z","reason":"a sample","schema":1}\n' "$_e" "${_wb#,}"
+  printf '{"activation_epoch":"%s","builds":{%s,"release":"0.1.0-test"},"not_after":"2026-01-09T03:04:05Z","reason":"a sample","schema":1,"signed_at":"2026-01-02T03:04:05Z"}\n' "$_e" "${_wb#,}"
 }
 # st_new NAME EPOCH: the waiver set-builds is to print for the tree NAME: the
 # eight installed hashes, the render pair's among them.
@@ -1053,6 +1078,13 @@ self_test_all() {
   st_run clean check "$STDIR/no-units"
   [ "$RC" = 0 ] && st_has 'check: ok' || st_fail "a clean tree: $OUT"
   st_ok 'a clean tree passes check'
+
+  st_tree stale
+  st_old 3 | sed 's/2026-01-09T03:04:05Z/2026-01-08T00:00:00Z/' > "$STDIR/stale/root$L_WAIVER"
+  cat < "$STDIR/stale/root$L_WAIVER" > "$STDIR/stale/old"
+  st_run stale install
+  { [ "$RC" = 2 ] && st_has 'refused: waiver-stale not_after reached' && st_untouched stale; } || st_fail "expired render waiver: $OUT"
+  st_ok 'an expired waiver with a running render service refuses before install'
 
   for _m in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
     _rel=${_m#*:}
