@@ -126,13 +126,12 @@ type accepted struct {
 	job     string
 }
 
-// timeoutOutcome preserves any timely HTTP status reported before a required
-// body read exhausted the deadline.
-func timeoutOutcome(resp Response) outcome {
+// failedExchange keeps the status line even if the body never completed.
+func failedExchange(code rbrecord.Code, resp Response) outcome {
 	if resp.Status == 0 {
-		return uncertain(rbrecord.ProviderTimeout, nil)
+		return uncertain(code, nil)
 	}
-	return uncertain(rbrecord.ProviderTimeout, ptrTo(int64(resp.Status)))
+	return uncertain(code, ptrTo(int64(resp.Status)))
 }
 
 // JudgeSubmit judges a submit answer. zero tells whether a 4xx answer's
@@ -145,7 +144,7 @@ func JudgeSubmit(resp Response, err error, x Exchange, zero func(status int, mem
 		return outcome{Status: "refused", Code: rbrecord.TransportRefused}, nil
 	}
 	if err != nil {
-		return uncertain(rbrecord.ProviderNoAnswer, nil), nil
+		return failedExchange(rbrecord.ProviderNoAnswer, resp), nil
 	}
 	status := int64(resp.Status)
 	switch {
@@ -208,9 +207,9 @@ type polled struct {
 func JudgePoll(resp Response, err error, job string, x Exchange) (outcome, *polled) {
 	switch {
 	case errors.Is(err, ErrWallClock):
-		return timeoutOutcome(resp), nil
+		return failedExchange(rbrecord.ProviderTimeout, resp), nil
 	case err != nil:
-		return uncertain(rbrecord.PollFailed, nil), nil
+		return failedExchange(rbrecord.PollFailed, resp), nil
 	}
 	status := int64(resp.Status)
 	switch {

@@ -819,12 +819,12 @@ func TestIncompleteBodyWithStatus(t *testing.T) {
 				t.Fatal("incomplete body reached the zero-charge rule")
 				return true
 			})
-			if out.Code != rbrecord.ProviderNoAnswer || out.Stops() || out.HTTP != nil {
+			if out.Code != rbrecord.ProviderNoAnswer || out.Stops() || out.HTTP == nil || *out.HTTP != int64(tc.status) {
 				t.Errorf("submit: %+v", out)
 			}
 		case "poll":
 			out, _ := rbstate.JudgePoll(resp, err, "job-1", x)
-			if out.Code != rbrecord.PollFailed || out.Stops() || out.HTTP != nil {
+			if out.Code != rbrecord.PollFailed || out.Stops() || out.HTTP == nil || *out.HTTP != int64(tc.status) {
 				t.Errorf("poll: %+v", out)
 			}
 		case "fetch":

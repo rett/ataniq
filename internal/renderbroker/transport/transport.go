@@ -68,7 +68,7 @@ var (
 	// ErrAddressRefused: a destination address is not global unicast.
 	ErrAddressRefused = notSent("transport: destination address refused", rbstate.ErrTransportRefused)
 	// ErrOwnAddress: a destination address belongs to this host.
-	ErrOwnAddress = notSent("transport: destination address belongs to this host", rbstate.ErrTransportRefused)
+	ErrOwnAddress = notSent("transport: destination address belongs to this host", rbstate.ErrNotSent)
 )
 
 // notSentError is a refusal before any byte of the request was written: its

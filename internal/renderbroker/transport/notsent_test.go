@@ -133,3 +133,16 @@ func TestHoldsKey(t *testing.T) {
 		t.Errorf("checked %v", c.checked)
 	}
 }
+
+// Only the socket hook's refusal qualifies as TRANSPORT_REFUSED for a
+// global-unicast address on the host's own interface. The earlier local
+// interface check is a separate reason to stop before a connect.
+func TestOwnAddressRefusalClassification(t *testing.T) {
+	a := netip.MustParseAddr("192.0.2.1")
+	tr := Transport{h: hooks{global: func(netip.Addr) bool { return true }, ownAddrs: func() ([]netip.Addr, error) { return []netip.Addr{a}, nil }}}
+	precheck := tr.destination(a)
+	hook := tr.control("tcp4", netip.AddrPortFrom(a, 443).String(), nil)
+	if !errors.Is(precheck, ErrOwnAddress) || errors.Is(precheck, rbstate.ErrTransportRefused) || !errors.Is(hook, ErrOwnAddress) || !errors.Is(hook, rbstate.ErrTransportRefused) {
+		t.Fatalf("precheck %v, control %v", precheck, hook)
+	}
+}

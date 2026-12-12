@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"slices"
 	"syscall"
+
+	"ataniq/internal/renderbroker/rbstate"
 )
 
 // The dial-time destination check: the process opens no local IP address.
@@ -140,5 +142,8 @@ func (t *Transport) control(network, address string, _ syscall.RawConn) error {
 	if err != nil {
 		return fmt.Errorf("%w: %s: %v", ErrAddressRefused, address, err)
 	}
-	return t.destination(ap.Addr())
+	if err := t.destination(ap.Addr()); err != nil {
+		return fmt.Errorf("%w: %w", rbstate.ErrTransportRefused, err)
+	}
+	return nil
 }
