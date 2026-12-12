@@ -100,3 +100,25 @@ func TestCheck(t *testing.T) {
 		t.Fatalf("read error diagnostic %q", diag.String())
 	}
 }
+
+// An invalid state carries a reason from the loader and free-form detail.
+// Only the reason constant belongs in the diagnostic, on a single line.
+func TestReasonDiagnostics(t *testing.T) {
+	for _, reason := range []activation.Reason{
+		activation.ReasonAbsent, activation.ReasonInvalid, activation.ReasonRollback,
+		activation.ReasonOutOfScope, activation.ReasonMismatch, activation.ReasonPhase, activation.ReasonBuildMismatch,
+	} {
+		t.Run(string(reason), func(t *testing.T) {
+			src := &source{image: strings.NewReader("image"), state: activation.State{
+				Status: activation.Invalid,
+				Reason: &activation.Error{Reason: reason, Detail: "detail\nfrom the record"},
+			}}
+			var diag strings.Builder
+			err := Check(src, &diag, activation.ExeRender)
+			want := "activation: record invalid: " + string(reason) + "\n"
+			if err != refused || diag.String() != want {
+				t.Fatalf("Check returned %v with diagnostic %q, want refusal and %q", err, diag.String(), want)
+			}
+		})
+	}
+}

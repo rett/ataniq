@@ -178,8 +178,10 @@ owner installs a new one. And every start still needs the seat decision.
 
 When the dev render broker or render witness is running, have the owner
 install or renew its waiver before `deploy.sh --run`. The helper checks the
-waiver before staging and again before installing. Renewal can extend the
-waiver up to the build’s dev sunset.
+waiver before staging, at the start of install, and immediately before the
+first rename. If the waiver expires while the helper prepares the files or
+runs the help probe, install exits 2 and leaves the installed files in place.
+Renewal can extend the waiver up to the build’s dev sunset.
 
 **Before upgrading a pre-anchor render witness**, preserve its state. The new
 dev render witness refuses to open a journal whose genesis mark lacks
@@ -290,7 +292,9 @@ One item per line, exactly:
 
 - `helper-sha256 HEX`: the sha256 of the helper's own file, first in every
   mode;
-- `check: ok`;
+- `check: ok` means both render units have settled. If either is active,
+  the helper also read the UTC clock and checked the waiver's signing
+  window, expiry and dev sunset.
 - `installed NAME HEX`: eleven lines, in order;
 - `pin digests written`;
 - `pin waiver written` or `pin waiver absent`;
@@ -329,20 +333,25 @@ The helper's refusal codes:
   the seat is judged by its Go build information section `.go.buildinfo`,
   found by the ELF section headers: the command `ataniq/cmd/ataniq-seat`,
   linux/amd64, `-buildmode=exe`, `CGO_ENABLED=0`, `-trimpath`, no tag;
-- `waiver`: `set-builds` failed, timed out or printed nothing, its output
-  changed more than it may (`waiver changed`), or the epoch is the largest
-  (`waiver epoch-max`);
+- `waiver`: with an active render service, the clock read failed or returned
+  an invalid UTC timestamp, or the waiver was empty, spanned multiple lines,
+  or had a missing, unparsable or duplicate `not_after` or `signed_at`.
+  During install this code also means `set-builds` failed, timed out or
+  printed nothing, its output changed more than it may (`waiver changed`),
+  or the epoch is the largest (`waiver epoch-max`);
 - `waiver-stale`: a render service is loaded and active and the waiver is
-  absent, its `not_after` has been reached, or the dev sunset has been
+  absent, the clock is more than five minutes before `signed_at`,
+  its `not_after` has been reached, or the dev sunset has been
   reached. The detail names the failed check. Before `deploy.sh --run`,
   renew an expired waiver if either render service is running.
 - `legacy-rollback`: the candidate's help probe failed or omitted the rollback
   check, and the gate holds a key list or enrollment marker, or its folder
   could not be checked;
 - `interrupted`: a signal arrived before installation;
-- `unit-state`: the state of one of the six units could not be read as
-  systemd gives it, or the unit is changing state. The helper reads each
-  unit's state with one query of `LoadState` and `ActiveState`, and judges its
+- `unit-state`: a unit state query failed or the unit has not settled.
+  The helper checks the two render units in check mode and all six units
+  in install mode. It reads each unit's state with one query of `LoadState`
+  and `ActiveState`, and judges its
   exit status and its output: a query that failed (`UNIT the state query
   failed`), or was cut short, or said a key twice or anything outside the
   states systemd defines (`UNIT the state query was incomplete`), is never
