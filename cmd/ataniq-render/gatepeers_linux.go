@@ -190,7 +190,7 @@ func parseGatePeer(v any) (gatePeer, error) {
 		return gatePeer{}, errors.New("user is not an account name")
 	case p.User == "root":
 		return gatePeer{}, errors.New("user is root")
-	case !okGroup || len(p.Cgroup) > maxGroupBytes || p.Cgroup == "/" || !peeradmit.ValidGroup(p.Cgroup) || hasControl(p.Cgroup):
+	case !okGroup || len(p.Cgroup) > maxGroupBytes || p.Cgroup == "/" || !peeradmit.ValidGroup(p.Cgroup):
 		return gatePeer{}, errors.New("cgroup is not a clean absolute path below the root group")
 	case !okBelow:
 		return gatePeer{}, errors.New("below is not true or false")
@@ -221,13 +221,4 @@ func exactMembers(o map[string]any, names ...string) error {
 		}
 	}
 	return nil
-}
-
-func hasControl(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] == 0x7f {
-			return true
-		}
-	}
-	return false
 }

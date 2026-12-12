@@ -61,6 +61,48 @@ func TestStatusThreadCount(t *testing.T) {
 	}
 }
 
+func TestCgroupPathBytes(t *testing.T) {
+	const parent = "/unit"
+	for _, tc := range []struct {
+		component string
+		valid     bool
+	}{
+		{"my-unit", true},
+		{`my\x2dunit`, true},
+		{"my\x1bunit", false},
+		{"my\tunit", false},
+		{"my\x7funit", false},
+		{"my\x01unit", false},
+		{"my-unit\n", false},
+	} {
+		group := parent + "/" + tc.component
+		if got := ValidGroup(group); got != tc.valid {
+			t.Errorf("ValidGroup(%q) = %v, want %v", group, got, tc.valid)
+		}
+		got, err := ControlGroup([]byte("0::" + group + "\n"))
+		if tc.valid {
+			if err != nil || got != group {
+				t.Errorf("ControlGroup for %q returned %q, %v", group, got, err)
+			}
+		} else if !errors.Is(err, ErrRefused) {
+			t.Errorf("ControlGroup for %q returned %v, want ErrRefused", group, err)
+		}
+		// Match the reference itself, then match a child of a clean reference.
+		for _, ref := range []string{group, parent} {
+			if got := WithinGroup(ref, group); got != tc.valid {
+				t.Errorf("WithinGroup(%q, %q) = %v, want %v", ref, group, got, tc.valid)
+			}
+			for _, exact := range []bool{true, false} {
+				rule := Rule{Ref: ref, Exact: exact}
+				want := tc.valid && (!exact || ref == group)
+				if got := rule.Allows(group); got != want {
+					t.Errorf("Rule{Ref: %q, Exact: %t}.Allows(%q) = %v, want %v", ref, exact, group, got, want)
+				}
+			}
+		}
+	}
+}
+
 func TestRuleAllows(t *testing.T) {
 	for _, tc := range []struct {
 		rule  Rule
