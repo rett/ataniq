@@ -249,6 +249,7 @@ func TestWriteFailureTakesBrokerDown(t *testing.T) {
 					if !bytes.Equal(before, e.domains()) {
 						t.Fatal("a down broker wrote")
 					}
+					e.tick("2026-12-09T10:04:00Z")
 					r := e.b.Restart()
 					if r.Kind != "recovered" || code(r) != w.restart || len(r.Receipts) != w.receipts || e.b.Down() {
 						t.Fatalf("the restart answered %s %q with %d receipts (%v), want recovered %q with %d",
@@ -270,6 +271,33 @@ func TestWriteFailureTakesBrokerDown(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestRecoverAfterUnsavedReceipt(t *testing.T) {
+	for _, op := range []string{"outcome", "stop"} {
+		t.Run(op, func(t *testing.T) {
+			e := newAdmitEnv(t, nil)
+			e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+			e.m.judged(t, e.signer.key.Public().(ed25519.PublicKey))
+			e.m.fault = &fault{at: 2} // The witness takes the prepare, the store fails.
+			var a Answer
+			if op == "outcome" {
+				e.m.transport.script(step{err: ErrConnectionLost})
+				a = e.execute("att-1")
+			} else {
+				a = e.b.Stop(e.notification(t, "OUTPUT_MISMATCH", nil, nil))
+			}
+			if !errors.Is(a.Err, errSave) || !e.b.Down() {
+				t.Fatalf("failed store save returned %v, down %v", a.Err, e.b.Down())
+			}
+			e.m.fault = nil
+			e.tick("2026-12-09T10:05:00Z")
+			receipts, _ := e.recovering(t, "", 1)
+			outcomeUnknown(t, receipts[0])
+			e.agreed(t, e.m.now)
+			e.recovering(t, "", 0)
+		})
 	}
 }
 
