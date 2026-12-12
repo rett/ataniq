@@ -3,7 +3,6 @@ package witnessd
 import (
 	"crypto/ed25519"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 
@@ -16,9 +15,10 @@ import (
 // CheckPrepare authenticates owner effects against the witness's last
 // document. It runs before the proposed summaries or a journal mark are saved.
 func CheckPrepare(cur, next *rbstate.WitnessDoc, key ed25519.PublicKey, ev rbstate.Evidence) error {
+	proof := newProof(key, ev)
 	code := checkRegistration(cur, next, ev.Registration)
 	if code != "" {
-		return fmt.Errorf("%w: %w", ErrHistory, rbstate.WitnessRefusal(code))
+		return proof.ownerRefusal(ErrHistory, code)
 	}
 	for _, id := range slices.Sorted(maps.Keys(next.Envelopes)) {
 		entry := next.Envelopes[id]
@@ -27,10 +27,10 @@ func CheckPrepare(cur, next *rbstate.WitnessDoc, key ed25519.PublicKey, ev rbsta
 			continue
 		}
 		if code := checkOwnerEntry(id, previous, entry, key, ev); code != "" {
-			return fmt.Errorf("%w: %w", ErrHistory, rbstate.WitnessRefusal(code))
+			return proof.ownerRefusal(ErrHistory, code)
 		}
 	}
-	return checkChange(cur, next, newProof(key, ev))
+	return checkChange(cur, next, proof)
 }
 
 func verifySignature(pin rbsig.OwnerPin, namespace string, raw []byte, sig rbsig.SSHSignature) rbrecord.Code {
