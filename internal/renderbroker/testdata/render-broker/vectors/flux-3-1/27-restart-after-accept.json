@@ -672,5 +672,5 @@
   },
   "side": "broker",
   "title": "Crash after the job id was recorded: uncertain with the job; a status query settles it.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

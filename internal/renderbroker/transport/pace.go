@@ -17,7 +17,7 @@ import (
 // the interval is Options.PollInterval, not a reading of the pack.
 
 // pace waits until the poll of the job at address may go out. A wait that
-// would use up the remaining wall clock sends nothing: rbstate.ErrWallClock.
+// would use up the remaining wall clock sends nothing: rbstate.ErrWallClockBeforeDial.
 func (t *Transport) pace(ctx context.Context, address string, remaining time.Duration) error {
 	t.pacing.Lock()
 	now := t.h.now()
@@ -33,12 +33,12 @@ func (t *Transport) pace(ctx context.Context, address string, remaining time.Dur
 	wait := next.Sub(now)
 	if wait >= remaining {
 		t.pacing.Unlock()
-		return rbstate.ErrWallClock
+		return rbstate.ErrWallClockBeforeDial
 	}
 	t.polled[address] = next
 	t.pacing.Unlock()
 	if err := t.h.sleep(ctx, wait); err != nil {
-		return rbstate.ErrWallClock
+		return rbstate.ErrWallClockBeforeDial
 	}
 	return nil
 }

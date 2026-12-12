@@ -838,5 +838,5 @@
   },
   "side": "broker",
   "title": "The operator rotates the key entry's plan tier, so a launch has no covering qualification. A forged qualification for the new terms is then injected into the running store, and a launch answers STORE_STALE. A routine operator event whose configuration equals the witnessed one is a step toward the witness: it removes the store qualification outside the witnessed set and never re-witnesses it. Agreement is restored, and the next launch has no covering qualification (QUALIFICATION_MISSING). No call is sent.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

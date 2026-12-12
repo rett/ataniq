@@ -454,5 +454,5 @@
   },
   "side": "broker",
   "title": "A deferred admission executed after the envelope expired: the send-time recheck refuses it (ENVELOPE_EXPIRED), nothing is sent, and the attempt is discharged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

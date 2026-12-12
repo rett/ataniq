@@ -736,5 +736,5 @@
   },
   "side": "broker",
   "title": "A damaged receipt signature quarantines the envelope; the release re-verifies the chain and refuses; after the genuine store is restored, the same release applies.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

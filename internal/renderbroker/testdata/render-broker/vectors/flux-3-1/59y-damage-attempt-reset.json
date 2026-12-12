@@ -508,5 +508,5 @@
   },
   "side": "broker",
   "title": "Injected damage: after the release's store commit, the recovered attempt is reset to admitted with no receipts while its signed receipt remains. Startup keeps the pending release and signs nothing; the replay is refused, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

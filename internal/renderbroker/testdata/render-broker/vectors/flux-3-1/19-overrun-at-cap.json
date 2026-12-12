@@ -2398,5 +2398,5 @@
   },
   "side": "broker",
   "title": "7 settled; the 8th derives 1 but the ready answer charges 12 credits (4 units): settled 4, overrun 3, cumulative 11 of 8, stopped.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -125,7 +125,7 @@ func checkChange(cur, next *rbstate.WitnessDoc, proof receiptProof) error {
 	if len(proof.receipts) != 0 || len(proof.unusedOwners) != 0 {
 		return history("evidence outside a receipt extension")
 	}
-	return checkBindings(cur, next)
+	return proof.ownerRefusal(checkBindings(cur, next), rbrecord.StoreStale)
 }
 
 // checkEntry holds the witnessed envelope id, cwe in cur, to the changes
@@ -165,6 +165,9 @@ func checkChange(cur, next *rbstate.WitnessDoc, proof receiptProof) error {
 func checkEntry(cur, next *rbstate.WitnessDoc, id string, cwe, nwe *rbstate.WitnessEntry, proof receiptProof) error {
 	refuse := func(format string, a ...any) error {
 		return history("envelope %s: %s", id, fmt.Sprintf(format, a...))
+	}
+	if !sameJSON(cwe.OwnerPin, nwe.OwnerPin) {
+		return refuse("its accepting owner pin would change")
 	}
 	last, now := lastCommitted(cwe), lastCommitted(nwe)
 	completed := false
@@ -261,7 +264,16 @@ func checkEntry(cur, next *rbstate.WitnessDoc, id string, cwe, nwe *rbstate.Witn
 		return refuse("its pending release would be replaced")
 	}
 
-	return checkRetirement(cur, next, id, cwe.Retired, nwe.Retired)
+	return proof.ownerRefusal(checkRetirement(cur, next, id, cwe.Retired, nwe.Retired), rbrecord.StoreStale)
+}
+
+// Only a prepare carrying owner evidence can receive a non-halting refusal.
+// The same disagreement on an ordinary write is a history failure.
+func (p receiptProof) ownerRefusal(err error, code rbrecord.Code) error {
+	if err == nil || !p.hasOwnerEvidence {
+		return err
+	}
+	return fmt.Errorf("%w: %w", err, rbstate.WitnessRefusal(code))
 }
 
 // checkNew holds an envelope id the change witnesses for the first time to
@@ -399,7 +411,7 @@ func checkBindings(cur, next *rbstate.WitnessDoc) error {
 // summary has no receipt head and zero counters.
 func stranded(w *rbstate.WitnessDoc, sid string) bool {
 	sw := w.Envelopes[sid]
-	if sw == nil || sw.Retired != nil || sw.PendingRelease != nil {
+	if sw == nil || sw.Quarantine == nil || sw.Retired != nil || sw.PendingRelease != nil {
 		return false
 	}
 	last := lastCommitted(sw)
@@ -474,14 +486,21 @@ func successor(base, next *rbstate.Summary) error {
 
 // receiptProof consumes the evidence only when a prepare first proposes a head.
 type receiptProof struct {
-	key          ed25519.PublicKey
-	receipts     map[string][]json.RawMessage
-	owners       map[string]json.RawMessage
-	unusedOwners map[string]json.RawMessage
+	hasOwnerEvidence bool
+	key              ed25519.PublicKey
+	receipts         map[string][]json.RawMessage
+	owners           map[string]json.RawMessage
+	unusedOwners     map[string]json.RawMessage
 }
 
 func newProof(key ed25519.PublicKey, ev rbstate.Evidence) receiptProof {
-	return receiptProof{key, maps.Clone(ev.Receipts), ev.OwnerRecords, maps.Clone(ev.OwnerRecords)}
+	return receiptProof{
+		hasOwnerEvidence: ev.Registration != nil || len(ev.OwnerRecords) != 0,
+		key:              key,
+		receipts:         maps.Clone(ev.Receipts),
+		owners:           ev.OwnerRecords,
+		unusedOwners:     maps.Clone(ev.OwnerRecords),
+	}
 }
 
 func (p receiptProof) successor(id string, base, next *rbstate.Summary) error {

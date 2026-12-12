@@ -480,5 +480,5 @@
   },
   "side": "broker",
   "title": "A release at 10:02 crashes after its store commit; a store copy from before it is restored at 10:01:30. The release's staged clock was witnessed in its prepare phase, so startup answers CLOCK_ROLLBACK.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

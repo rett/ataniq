@@ -792,5 +792,5 @@
   },
   "side": "broker",
   "title": "Injected damage while running: only the store's quarantine copy is set; the witness has none. Quarantine is decided from the witness alone: a release answers RELEASE_NOT_QUARANTINED, a successor SUCCESSOR_NOT_FROZEN, and a launch STORE_STALE (the copy disagrees with the witness). Nothing is signed, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

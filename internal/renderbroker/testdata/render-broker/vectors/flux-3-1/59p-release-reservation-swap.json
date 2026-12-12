@@ -700,5 +700,5 @@
   },
   "side": "broker",
   "title": "Two uncertain attempts reserving 1 and 2 units have their stored reservations exchanged (the total is unchanged): quarantined, and the release is refused.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

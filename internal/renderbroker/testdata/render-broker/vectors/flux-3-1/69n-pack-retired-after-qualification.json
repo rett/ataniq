@@ -1078,5 +1078,5 @@
   },
   "side": "broker",
   "title": "A pack is uninstalled, a snapshot is taken, the pack is installed and qualified, then uninstalled again: the uninstall prunes its qualification from the store and the witness. The snapshot is restored and the policy agrees, so the broker is healthy. Re-qualifying the retired pack is a clean PACK_NOT_INSTALLED, and a new envelope registers and settles a call.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

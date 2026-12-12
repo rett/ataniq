@@ -149,10 +149,11 @@ func (v *verification) run() *VerifyFailure {
 // verification is one full verification. Each point may rely on the points
 // before it.
 type verification struct {
-	signer    Signer
-	id        string
-	e         *Entry
-	witnessed *Summary
+	proposedRelease string // only the current vector proposal can omit its new owner check
+	signer          Signer
+	id              string
+	e               *Entry
+	witnessed       *Summary
 	// owners are the stored owner records, verified (point 1).
 	owners verifiedOwners
 	// ledger is the receipt chain, verified (point 2).
@@ -195,6 +196,18 @@ func (v *verification) envelope() *VerifyFailure {
 	}
 	v.owners = make(map[string]ownerRecord, len(e.OwnerRecords))
 	for _, key := range slices.Sorted(maps.Keys(e.OwnerRecords)) {
+		if key == v.proposedRelease && key != "" {
+			rec, wire, err := ParseRelease(e.OwnerRecords[key])
+			if err != nil {
+				return failAt(PointEnvelope, "invalid proposed release")
+			}
+			d, err := rbjson.RecordDigest(wire)
+			if err != nil || d != key {
+				return failAt(PointEnvelope, "invalid proposed release digest")
+			}
+			v.owners[key] = ownerRecord{kind: "release", envelope: rec.Envelope, digest: d}
+			continue
+		}
 		o, err := verifyOwnerRecord(e.OwnerPin, e.OwnerRecords[key])
 		switch {
 		case err != nil:
@@ -643,7 +656,7 @@ func (v *verification) outputs() *VerifyFailure {
 // stopsEnvelope tells whether an attempt receipt with code stops the
 // envelope: a contradiction (admit.go) or a provider outcome that stops
 // (outcome.go).
-func stopsEnvelope(code rbrecord.Code) bool { return contradictions[code] || stopping[code] }
+func StopsEnvelope(code rbrecord.Code) bool { return contradictions[code] || stopping[code] }
 
 // stopStep applies one receipt to the preceding unresolved stops. The writer
 // leaves EnvelopeState empty until this step supplies it. A decoded receipt
@@ -656,7 +669,7 @@ func stopStep(stops []Stop, r *rbrecord.Receipt, lift *rbrecord.StopRef) ([]Stop
 			return nil, fmt.Errorf("stop receipt %d lacks stop detail or code", sequence)
 		}
 		stops = append(stops, Stop{Sequence: sequence, Code: string(*r.Code), By: r.StopDetail.By})
-	case r.Kind == "attempt" && r.Code != nil && stopsEnvelope(*r.Code):
+	case r.Kind == "attempt" && r.Code != nil && StopsEnvelope(*r.Code):
 		stops = append(stops, Stop{Sequence: sequence, Code: string(*r.Code), By: "broker"})
 	case r.Code != nil && *r.Code == rbrecord.EnvelopeStopped && len(stops) == 0:
 		return nil, fmt.Errorf("receipt %d requires a preceding stop", sequence)

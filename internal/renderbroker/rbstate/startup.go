@@ -50,7 +50,8 @@ const (
 	BindingInvalid = "BINDING_INVALID"
 	// StoreUnwitnessed: the witness holds no summary of the entry (step 3,
 	// vector 60d).
-	StoreUnwitnessed = "STORE_UNWITNESSED"
+	StoreUnwitnessed     = "STORE_UNWITNESSED"
+	StoreMissingEnvelope = "STORE_MISSING_ENVELOPE"
 	// StoreInconsistent: the store is not consistent with its own records,
 	// or fails full verification (step 5).
 	StoreInconsistent = "STORE_INCONSISTENT"
@@ -104,8 +105,9 @@ func (b *Broker) startupChecks(s *StoreDoc, w *WitnessDoc, now string) (startupR
 func (x *startup) envelope(id string) error {
 	e, we := x.s.Envelopes[id], x.w.Envelopes[id]
 	if e == nil {
-		// Fenced: RewriteCopies files it. Whatever the witness holds for
-		// it stays as it is.
+		if we.Quarantine == nil {
+			we.Quarantine = ptrTo(StoreMissingEnvelope)
+		}
 		x.frozen = true
 		return nil
 	}
@@ -250,23 +252,11 @@ func (x *startup) binding(id string, e *Entry, we *WitnessEntry) string {
 	if err != nil {
 		return BindingInvalid
 	}
+	if we != nil && we.Current != nil && (we.OwnerPin == nil || *we.OwnerPin != e.OwnerPin) {
+		return BindingInvalid
+	}
 	if rbsig.VerifySSHSIG(e.OwnerPin, envelopeNamespace, message, env.Signature) != nil {
-		if pinDisagrees(id, e, we) {
-			return string(rbrecord.StoreStale)
-		}
 		return BindingInvalid
 	}
 	return ""
-}
-
-// pinDisagrees tells whether the store's owner_pin copy of entry e, filed
-// under id, is not shown to be the witnessed one: the witness holds a
-// summary of the envelope, and the entry, which commits the pin, is not the
-// witnessed entry.
-func pinDisagrees(id string, e *Entry, we *WitnessEntry) bool {
-	if we == nil || we.Current == nil {
-		return false
-	}
-	entry, err := EntryDigest(id, e)
-	return err != nil || entry != we.Current.Entry
 }

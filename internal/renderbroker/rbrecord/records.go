@@ -1,4 +1,4 @@
-// Package rbrecord implements the revision 16 render broker wire records.
+// Package rbrecord implements the revision 19 render broker wire records.
 package rbrecord
 
 import (

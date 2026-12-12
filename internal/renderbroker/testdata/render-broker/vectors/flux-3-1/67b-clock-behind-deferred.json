@@ -880,5 +880,5 @@
   },
   "side": "broker",
   "title": "A launch suspends in ready at 10:00; another settles at 10:30. Completing the suspended operation at 10:05, executing a deferred admission at 10:35 and releasing or reconciling behind the clock floor all answer CLOCK_ROLLBACK, with no provider call and both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -146,7 +146,7 @@ func receiptCodeAllowed(r rbrecord.Receipt) bool {
 		return r.Kind == "stop"
 	case rbrecord.EnvelopeStopped, rbrecord.StaleRequest, rbrecord.EnvelopeExpired, rbrecord.IntentOpen,
 		rbrecord.IntentClosed, rbrecord.CapCalls, rbrecord.CapAggregate, rbrecord.OutputBudget,
-		rbrecord.ProviderNoCredit, rbrecord.ProviderRejected:
+		rbrecord.ProviderNoCredit, rbrecord.ProviderRejected, rbrecord.TransportRefused, rbrecord.WallClockSpent:
 		return status == "refused"
 	case rbrecord.CredentialPolicy, rbrecord.PackNotInstalled, rbrecord.QualificationMissing:
 		return status == "unsupported" // includes the §6 A8 pack recheck
@@ -200,6 +200,12 @@ func (b *Broker) appendReceipt(config Config, now string, e *Entry, r rbrecord.R
 	}
 	r.EnvelopeState = ""
 	stops, err := stopStep(e.Stopped, &r, lift)
+	if err != nil && lift != nil && !b.checkOwnerRequest() {
+		// Propose the unchanged set when the requested stop is absent. The
+		// witness checks the named stop against its own committed set.
+		stops, err = e.Stopped, nil
+		r.EnvelopeState = rbrecord.EnvelopeState(stopState(stops))
+	}
 	if err != nil {
 		return nil, err
 	}

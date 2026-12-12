@@ -576,5 +576,5 @@
   },
   "side": "broker",
   "title": "A deferred admission under Q1; an agreeing operator change rotates the key entry's plan tier; the owner qualifies Q2 for the new terms. At send the attempt's own qualification (Q1) no longer covers the current terms, and its attributed terms changed: refused QUALIFICATION_MISSING, nothing sent, discharged. Q2 does not rescue it.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

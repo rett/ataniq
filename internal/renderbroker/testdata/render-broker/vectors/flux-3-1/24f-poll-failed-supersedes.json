@@ -709,5 +709,5 @@
   },
   "side": "broker",
   "title": "Two overlapping polls: the first ends POLL_FAILED (still uncertain); the second, bound to the old revision, reports SUPERSEDED and settles nothing.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

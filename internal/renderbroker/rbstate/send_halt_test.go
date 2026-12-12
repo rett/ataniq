@@ -529,7 +529,7 @@ func TestImmediateAdmissionAfterClockRollback(t *testing.T) {
 		}
 	}
 	e.m.transport.script()
-	want(t, e.send(t, "att-1", "intent-1", nil, false), "error", rbrecord.ClockRollback)
+	want(t, e.send(t, "att-1", "intent-1", nil, false), "admitted", rbrecord.ClockRollback)
 	e.m.onCheckpoint = nil
 	sends(t, e.m.transport)
 	if a := e.attempt(t, "att-1"); a.Phase != PhaseAdmitted || len(a.Receipts) != 0 || a.Reserved != 1 || e.b.Down() {

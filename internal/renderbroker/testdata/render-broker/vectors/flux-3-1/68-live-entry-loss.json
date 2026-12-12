@@ -873,5 +873,5 @@
   },
   "side": "broker",
   "title": "Caps: 1 unit per call, 2 in all. One launch settles and a second is suspended in ready (2 paid submits). The store entry is then lost while running. Re-registering the identical envelope answers QUARANTINED (the witness fences it and is never overwritten); completing the suspended handle answers STORE_STALE; a new launch answers ENVELOPE_UNKNOWN. No third submit, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

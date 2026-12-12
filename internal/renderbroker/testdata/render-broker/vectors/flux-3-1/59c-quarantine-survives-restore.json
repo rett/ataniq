@@ -689,5 +689,5 @@
   },
   "side": "broker",
   "title": "A counter quarantine, then a restore of the healthy store copy taken just before: the witnessed quarantine holds; registration is refused.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -1,4 +1,4 @@
-// Package rbvector drives revision 16 render broker conformance fixtures.
+// Package rbvector drives revision 19 render broker conformance fixtures.
 package rbvector
 
 import (
@@ -27,10 +27,10 @@ type QargiCheck struct {
 }
 
 type Event struct {
-	Kind, Now    string
-	Params       Object // operation arguments only
-	Provider     []Step
-	ReleaseCrash string
+	Kind, Now, SendNow string
+	Params             Object // operation arguments only
+	Provider           []Step
+	CrashPoint         string
 }
 
 // Vector metadata has a closed schema, even around opaque protocol inputs.
@@ -152,7 +152,7 @@ func Parse(wire []byte) (*Case, error) {
 	if err != nil {
 		return nil, err
 	}
-	top := fields{"case": str, "side": str, "title": str, "vector": enum("render-broker-vector/16")}
+	top := fields{"case": str, "side": str, "title": str, "vector": enum("render-broker-vector/19")}
 	side, _ := o["side"].(string)
 	switch side {
 	case "broker":
@@ -236,6 +236,7 @@ var damageFields = fields{
 	"drop_receipt_field?":   fields{"envelope_id": str, "sequence": num, "field": str}.check,
 	"set_store_quarantine?": fields{"envelope_id": str, "code": str}.check,
 	"set_job_id?":           fields{"envelope_id": str, "attempt_id": str, "job_id": damageValue}.check,
+	"set_owner_pin?":        fields{"envelope_id": str, "pin": fields{"principal": str, "key_id": str}.check}.check,
 	"add_qualification?":    record, "misfile_envelope?": fields{"from": str, "to": str}.check,
 }
 
@@ -281,18 +282,20 @@ func parseEvent(o Object) (Event, error) {
 	}
 	f := fields{"kind": str, "now": str}
 	switch e.Kind {
-	case "register", "qualify", "output", "receipts", "stop", "reconcile", "lookup":
+	case "register", "qualify", "output", "receipts", "stop", "lookup":
 		f["record"] = record
 	case "launch", "status":
 		f["record"], f["defer?"] = record, boolean
 		// Section 14 also permits a status read without a provider script.
 		if e.Kind == "launch" {
 			f["provider"] = array(record)
+			f["send_now?"] = eventTime
 		} else {
 			f["provider?"] = array(record)
 		}
 	case "execute":
 		f["envelope_id"], f["attempt_id"], f["provider"] = str, str, array(record)
+		f["send_now?"] = eventTime
 	case "complete":
 		f["op_id"], f["provider"] = str, array(record)
 	case "import":
@@ -312,11 +315,17 @@ func parseEvent(o Object) (Event, error) {
 		if e.Kind == "damage" {
 			delete(f, "restore?")
 		}
+	case "reconcile":
+		f["record"], f["crash?"] = record, enum("after-prepare")
 	case "release":
 		f["record"], f["crash?"] = record, enum("after-prepare", "after-store")
 	case "rebuild":
+		f["witness_edit?"] = array(witnessEdit)
 	default:
 		return e, fmt.Errorf("unknown kind %q", e.Kind)
+	}
+	if e.Kind == "register" || e.Kind == "release" || e.Kind == "reconcile" {
+		f["request_check?"] = boolean
 	}
 	if err := f.check(o); err != nil {
 		return e, err
@@ -332,9 +341,40 @@ func parseEvent(o Object) (Event, error) {
 		}
 		e.Provider = append(e.Provider, s)
 	}
-	e.ReleaseCrash, _ = o["crash"].(string)
-	for _, key := range []string{"kind", "now", "provider", "crash"} {
+	e.CrashPoint, _ = o["crash"].(string)
+	e.SendNow, _ = o["send_now"].(string)
+	for _, key := range []string{"kind", "now", "send_now", "provider", "crash"} {
 		delete(o, key)
 	}
 	return e, nil
+}
+
+func witnessEdit(v any) error {
+	o, _ := v.(Object)
+	f := fields{"path": array(str)}
+	if _, drop := o["drop"]; drop {
+		f["drop"] = func(v any) error {
+			if v != true {
+				return fmt.Errorf("expected true")
+			}
+			return nil
+		}
+	} else {
+		f["value"] = damageValue
+	}
+	if err := f.check(v); err != nil {
+		return err
+	}
+	if len(o["path"].([]any)) == 0 {
+		return fmt.Errorf("empty witness path")
+	}
+	return nil
+}
+
+func eventTime(v any) error {
+	ts, ok := v.(string)
+	if !ok || !rbjson.ValidTime(ts) {
+		return fmt.Errorf("invalid timestamp")
+	}
+	return nil
 }

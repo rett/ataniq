@@ -179,7 +179,7 @@ func TestStartup(t *testing.T) {
 		e.change(t, func(s *StoreDoc, _ *WitnessDoc) { delete(s.Envelopes, "renv-a") })
 		e.restarted(t, rbrecord.Quarantined)
 		s, w := e.m.docs(t)
-		if _, ok := s.Fenced["renv-a"]; !ok || len(s.Fenced) != 1 || w.Envelopes["renv-a"].Quarantine != nil {
+		if _, ok := s.Fenced["renv-a"]; !ok || len(s.Fenced) != 1 || !equalPtr(w.Envelopes["renv-a"].Quarantine, ptrTo(StoreMissingEnvelope)) {
 			t.Fatalf("fenced %v, witness %+v", s.Fenced, w.Envelopes["renv-a"])
 		}
 	})
@@ -208,7 +208,7 @@ func TestStartup(t *testing.T) {
 				entry.Envelope = editReceipt(t, entry.Envelope, func(o map[string]any) { o["work_item"] = "work-item-2" })
 			}},
 			// D8, finding 8: the store's pin copy is not the witnessed one.
-			{"a damaged owner_pin copy", string(rbrecord.StoreStale), false, func(entry *Entry) {
+			{"a damaged owner_pin copy", BindingInvalid, false, func(entry *Entry) {
 				entry.OwnerPin.KeyID = "SHA256:damaged"
 			}},
 			{"a damaged owner_pin, witnessed", BindingInvalid, true, func(entry *Entry) {
@@ -268,4 +268,41 @@ func TestStartup(t *testing.T) {
 		}
 		e.frozenWith(t, string(rbrecord.StoreStale))
 	})
+}
+
+type refuseStartupPrepare struct {
+	Witness
+	saves int
+}
+
+func (w *refuseStartupPrepare) SaveWitness(wire []byte, ev Evidence) error {
+	w.saves++
+	if w.saves == 2 { // The generation save succeeded.
+		return WitnessRefusal(rbrecord.OwnerSignature)
+	}
+	return w.Witness.SaveWitness(wire, ev)
+}
+
+func TestStartupPrepareRefusal(t *testing.T) {
+	for _, recoverAttempt := range []bool{false, true} {
+		e := newAdmitEnv(t, nil)
+		if recoverAttempt {
+			e.admitted(t, e.send(t, "att-1", "intent-1", nil, true))
+		}
+		before := string(e.m.store)
+		w, err := ParseWitness(e.m.witness)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Generation++
+		expected, err := w.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.b.deps.Witness = &refuseStartupPrepare{Witness: e.m}
+		want(t, e.b.Restart(), "error", rbrecord.OwnerSignature)
+		if !e.b.Down() || string(e.m.store) != before || string(e.m.witness) != string(expected) {
+			t.Fatalf("recovery %t: refused startup must stay down and persist only its generation", recoverAttempt)
+		}
+	}
 }

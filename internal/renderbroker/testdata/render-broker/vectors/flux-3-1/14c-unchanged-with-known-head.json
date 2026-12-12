@@ -512,5 +512,5 @@
   },
   "side": "broker",
   "title": "A repeated timeout with qargi's known head already current: the unchanged receipt is returned with the catch-up.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

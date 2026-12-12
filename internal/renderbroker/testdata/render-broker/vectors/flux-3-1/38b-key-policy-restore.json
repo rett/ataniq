@@ -646,5 +646,5 @@
   },
   "side": "broker",
   "title": "The operator turns on automatic top-up for the key entry after a snapshot; the snapshot is restored. The policy is witnessed: startup reports STORE_STALE and runs no recovery, and the launch answers STORE_STALE with no call sent. The exit is an operator change that restores the witnessed policy exactly; the next launch then meets the witnessed policy and is refused CREDENTIAL_POLICY.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

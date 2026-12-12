@@ -987,5 +987,5 @@
   },
   "side": "broker",
   "title": "Cap 10: two admitted, deferred attempts are executed after stops and the terminal stop. The send-time recheck refuses each (ENVELOPE_STOPPED): nothing is sent, the reservation is released, and the refusal uses the attempt's own reserved slot and discharges it. The owner slot stays free for a reopening.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

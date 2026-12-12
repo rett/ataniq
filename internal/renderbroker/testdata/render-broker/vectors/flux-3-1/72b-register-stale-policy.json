@@ -574,5 +574,5 @@
   },
   "side": "broker",
   "title": "An envelope under K1, a snapshot, a rotation to K2, and the snapshot restored (the policy disagrees). A new envelope signed under the witnessed pin K2 and one signed under the rotated-out K1 both answer STORE_STALE: an unwitnessed pin never judges a new id.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

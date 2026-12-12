@@ -705,5 +705,5 @@
   },
   "side": "broker",
   "title": "The key entry's terms change between submission and settlement: the receipt keeps the snapshot taken at admission.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

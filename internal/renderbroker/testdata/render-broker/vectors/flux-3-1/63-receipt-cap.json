@@ -1695,5 +1695,5 @@
   },
   "side": "broker",
   "title": "Cap 10: two uncertain attempts reserve completion slots; a third launch has no capacity; stops reach the terminal stop; both attempts are still reconciled; the owner slot takes one reopening; a fork after the terminal stop (8 of 10 receipts) is refused; replay still answered. The physically full ledger is case 63d.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

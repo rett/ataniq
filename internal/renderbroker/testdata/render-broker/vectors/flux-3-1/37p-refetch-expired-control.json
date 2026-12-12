@@ -980,5 +980,5 @@
   },
   "side": "broker",
   "title": "The no-crash control: a status after the result expired fetches nothing and answers RESULT_EXPIRED, as in 37o, and the next independent notice is an ordinary stop at sequence 6.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

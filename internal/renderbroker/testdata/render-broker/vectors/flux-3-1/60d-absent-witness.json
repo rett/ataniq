@@ -643,5 +643,5 @@
   },
   "side": "broker",
   "title": "The witness entry is missing for a stored envelope: quarantined.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

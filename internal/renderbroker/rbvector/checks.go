@@ -151,7 +151,7 @@ func decodeTransition(t Transition) (*transition, error) {
 		from Domains
 		to   *view
 	}{{t.Before, &x.before}, {t.After, &x.after}} {
-		r, err := Rebuild(d.from.Store.Bytes(), d.from.Witness.Bytes())
+		r, err := d.from.reload()
 		if err != nil {
 			return nil, err
 		}
@@ -392,6 +392,12 @@ func checkRefusedStartup(x *transition) error {
 	if !x.startup() || x.Answer.Answer != "error" {
 		return nil
 	}
+	if x.Before.Witness.edited && x.code() == "BROKER_DOWN" {
+		if x.Before.Store != x.After.Store || x.Before.Witness.document != x.After.Witness.document {
+			return errors.New("refused load of the edited witness changed a domain")
+		}
+		return nil
+	}
 	changed := changes("store/", x.before.store, x.after.store, nil)
 	changed = changes("witness/", without(x.before.witness, "generation"), without(x.after.witness, "generation"), changed)
 	if len(changed) > 0 {
@@ -576,6 +582,9 @@ func summaryOf(key string, entry Object) (Object, error) {
 		v, present := entry[name]
 		for _, through := range f.through {
 			member, ok := strings.CutPrefix(through, "current.")
+			if !ok && through == name {
+				continue
+			}
 			if !ok {
 				return nil, fmt.Errorf("row %s names %s", f.path, through)
 			}
@@ -660,6 +669,9 @@ func summaryAgrees(id string, se, we Object) error {
 	current := asObject(we["current"])
 	if current == nil {
 		return errors.New("the store entry has no witnessed summary")
+	}
+	if !same(we["owner_pin"], se["owner_pin"]) {
+		return errors.New("the store disagrees with the witnessed owner pin")
 	}
 	want, err := summaryOf(id, se)
 	if err != nil {

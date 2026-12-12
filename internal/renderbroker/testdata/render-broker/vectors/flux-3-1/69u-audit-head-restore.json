@@ -675,5 +675,5 @@
   },
   "side": "broker",
   "title": "A job lookup is audited at sequence 1; a store copy from before it is restored; the next lookup is audited at sequence 2, because the audit head is witnessed.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

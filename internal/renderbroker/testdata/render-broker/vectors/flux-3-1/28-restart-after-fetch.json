@@ -541,5 +541,5 @@
   },
   "side": "broker",
   "title": "Crash after the output was stored, before the receipt: recovery settles from the store, no provider call.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

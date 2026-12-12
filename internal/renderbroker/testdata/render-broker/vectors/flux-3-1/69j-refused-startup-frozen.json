@@ -415,5 +415,5 @@
   },
   "side": "broker",
   "title": "A quarantined envelope, then a restart behind the witnessed clock floor: CLOCK_ROLLBACK, and the witness, quarantine included, is unchanged except the generation.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

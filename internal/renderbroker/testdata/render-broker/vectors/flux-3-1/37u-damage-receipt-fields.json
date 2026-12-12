@@ -625,5 +625,5 @@
   },
   "side": "broker",
   "title": "Injected damage: receipt 1 loses its outputs member, then (from a fresh settlement) its sequence member. Output reads answer OUTPUT_DAMAGED and history reads STORE_STALE, never an exception, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

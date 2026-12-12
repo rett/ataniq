@@ -17,6 +17,9 @@ import (
 
 	"ataniq/internal/renderbroker/rbjson"
 	"ataniq/internal/renderbroker/rbstate"
+	"ataniq/internal/renderbroker/rbstate/vectortest"
+	"ataniq/internal/renderbroker/witnessd"
+	"crypto/ed25519"
 )
 
 // The rbstate core is the broker under test. These adapters give it the
@@ -42,7 +45,14 @@ type witnessDomain struct{ f *Fakes }
 
 func (d witnessDomain) LoadWitness() ([]byte, error) { return d.f.Domains.Witness.Bytes(), nil }
 
-func (d witnessDomain) SaveWitness(wire []byte, _ rbstate.Evidence) error {
+func (d witnessDomain) SaveWitness(wire []byte, ev rbstate.Evidence) error {
+	if ev.Registration != nil || len(ev.OwnerRecords) != 0 {
+		d.f.witnessJudged = true
+	}
+
+	if err := judgePrepare(d.f.Domains.Witness.Bytes(), wire, ev); err != nil {
+		return err
+	}
 	w, err := ParseWitness(wire)
 	if err != nil {
 		return err
@@ -51,11 +61,37 @@ func (d witnessDomain) SaveWitness(wire []byte, _ rbstate.Evidence) error {
 	return nil
 }
 
+func vectorBoundary(f *Fakes) vectortest.Boundary {
+	return vectortest.Boundary{CheckpointFunc: process{f}.Checkpoint, OmitForEvent: func() bool { return f.omitOwnerCheck }}
+}
+
+func judgePrepare(cur, next []byte, ev rbstate.Evidence) error {
+	before, err := rbstate.ParseWitness(cur)
+	if err != nil {
+		return err
+	}
+	after, err := rbstate.ParseWitness(next)
+	if err != nil {
+		return err
+	}
+	key := VectorSigner().(signer).key.Public().(ed25519.PublicKey)
+	return witnessd.CheckPrepare(before, after, key, ev)
+}
+
 type process struct{ f *Fakes }
 
-// A vector advances its wall clock explicitly and assigns no elapsed time
-// to its scripted requests or to the host's disk and witness operations.
-func vectorMonotonic() time.Time { return time.Unix(0, 0) }
+// Only a scripted pre-dial expiry advances elapsed time. The first
+// monotonic reading starts the budget. At the next reading even the
+// maximum permitted wall_clock_seconds (3600) has elapsed.
+func (p process) monotonic() time.Time {
+	t := &p.f.Transport
+	if t.clockStarted && len(t.steps) > 0 && t.steps[0].Op == "submit" && t.steps[0].Event == "wall-clock-exceeded" {
+		p.f.elapsed += time.Hour
+		t.steps = t.steps[1:]
+	}
+	t.clockStarted = true
+	return time.Unix(0, 0).Add(p.f.elapsed)
+}
 
 func (p process) Now() string             { return p.f.Clock.Now() }
 func (p process) Checkpoint(point string) { p.f.Transport.Checkpoint(point) }
@@ -73,7 +109,9 @@ func (t transport) Send(r rbstate.Request) (rbstate.Response, error) {
 		return rbstate.Response{}, err
 	case event == "wall-clock-exceeded":
 		return rbstate.Response{}, rbstate.ErrWallClock
-	case event == "connection-lost-after-send":
+	case event == "refused-before-connect":
+		return rbstate.Response{}, rbstate.ErrTransportRefused
+	case event == "connection-lost-after-send" || event == "no-answer":
 		return rbstate.Response{}, rbstate.ErrConnectionLost
 	}
 	status, _ := step["status"].(int64)
@@ -109,7 +147,7 @@ func stateDeps(packDirs []string, f *Fakes) rbstate.Deps {
 	}
 	return rbstate.Deps{
 		Store: storeDomain{f}, Witness: witnessDomain{f}, Clock: process{f}, Signer: f.Signer,
-		Monotonic: vectorMonotonic, Boundary: process{f}, Packs: packs, Transport: transport{f},
+		Monotonic: process{f}.monotonic, Boundary: vectorBoundary(f), Packs: packs, Transport: transport{f},
 	}
 }
 
@@ -312,7 +350,7 @@ func TestStateSummaryMatchesChecker(t *testing.T) {
 	}
 	got.Committed = true
 	previous := got
-	w.Envelopes["renv-e"] = &rbstate.WitnessEntry{Current: &got, Previous: &previous,
+	w.Envelopes["renv-e"] = &rbstate.WitnessEntry{OwnerPin: &e.OwnerPin, Current: &got, Previous: &previous,
 		Quarantine: ptr("STORE_STALE"), Retired: ptr("renv-f"), PendingRelease: &rbstate.PendingRelease{
 			OwnerRecord: "sha256:rec", PlanDigest: "sha256:plan", Final: json.RawMessage(`{"a":1}`), Frozen: json.RawMessage(`{}`)}}
 	ww, err := w.Encode()

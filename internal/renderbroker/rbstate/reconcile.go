@@ -81,11 +81,15 @@ func (b *Broker) Reconcile(record []byte) (result Answer) {
 		return failed(err)
 	}
 	s, w := v.Store, v.Witness
-	e, code := ownerRequest(s, w, id, string(r.Envelope.SHA256), wire, r.Signature, reconcileNamespace, now)
+	e, code := b.ownerRequest(s, w, id, string(r.Envelope.SHA256), wire, r.Signature, reconcileNamespace, now)
 	if code != "" {
 		return Refuse(code)
 	}
-	if code := b.verifiedGate(s, w, id, now); code != "" {
+	if !b.checkOwnerRequest() {
+		if EnvelopeAgrees(s, w, id) != nil || !PolicyAgrees(s, w) {
+			return Refuse(rbrecord.StoreStale)
+		}
+	} else if code := b.verifiedGate(s, w, id, now); code != "" {
 		return Refuse(code)
 	}
 	before, err := Summarize(id, e)
@@ -125,7 +129,7 @@ func ParseReconcile(record []byte) (*rbrecord.Reconcile, []byte, error) {
 // digest is the bound one (ENVELOPE_DIGEST_MISMATCH); the clock is not
 // behind the witnessed floor (CLOCK_ROLLBACK). It answers the entry, or the
 // first failing code.
-func ownerRequest(s *StoreDoc, w *WitnessDoc, id, envelopeDigest string, wire []byte, sig rbsig.SSHSignature,
+func (b *Broker) ownerRequest(s *StoreDoc, w *WitnessDoc, id, envelopeDigest string, wire []byte, sig rbsig.SSHSignature,
 	namespace, now string) (*Entry, rbrecord.Code) {
 	e, slot := LookupSlot(s, w, id)
 	switch slot {
@@ -134,6 +138,12 @@ func ownerRequest(s *StoreDoc, w *WitnessDoc, id, envelopeDigest string, wire []
 		return nil, rbrecord.StoreStale
 	default:
 		return nil, rbrecord.EnvelopeUnknown
+	}
+	if (namespace == "render-reconcile" || namespace == "render-release") && !b.checkOwnerRequest() {
+		if Behind(w, now) {
+			return nil, rbrecord.ClockRollback
+		}
+		return e, ""
 	}
 	message, err := rbjson.RecordBytes(wire)
 	if err != nil {
@@ -193,7 +203,7 @@ func (x *reconciliation) decide() Answer {
 	if err != nil {
 		return Refuse(rbrecord.StoreStale)
 	}
-	if head == nil || head.Sequence != int64(r.Head.Sequence) || head.SHA256 != string(r.Head.SHA256) {
+	if x.b.checkOwnerRequest() && (head == nil || head.Sequence != int64(r.Head.Sequence) || head.SHA256 != string(r.Head.SHA256)) {
 		return Refuse(rbrecord.ReconcileStale)
 	}
 	// Step 7.
@@ -201,7 +211,7 @@ func (x *reconciliation) decide() Answer {
 		named := slices.IndexFunc(e.Stopped, func(s Stop) bool {
 			return s.Code == string(ref.Code) && s.Sequence == int64(ref.Sequence)
 		})
-		if named < 0 {
+		if named < 0 && x.b.checkOwnerRequest() {
 			return Refuse(rbrecord.ReconcileStale)
 		}
 	}

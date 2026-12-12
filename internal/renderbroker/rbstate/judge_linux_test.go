@@ -25,7 +25,7 @@ func judge(t *testing.T, seed []byte, key ed25519.PublicKey) rbstate.Witness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := (&rbstate.WitnessDoc{Generation: 1, Policy: doc.Policy,
+	first, err := (&rbstate.WitnessDoc{Version: rbstate.WitnessVersion, Generation: 1, Policy: doc.Policy,
 		Envelopes: map[string]*rbstate.WitnessEntry{}}).Encode()
 	if err != nil {
 		t.Fatal(err)

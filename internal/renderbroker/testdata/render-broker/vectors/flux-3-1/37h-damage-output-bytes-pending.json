@@ -1049,5 +1049,5 @@
   },
   "side": "broker",
   "title": "Injected damage: after a release's store commit that published an output, the output bytes change. The pending release is kept and the replay is refused, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

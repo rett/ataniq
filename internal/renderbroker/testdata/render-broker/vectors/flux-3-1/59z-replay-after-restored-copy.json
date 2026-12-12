@@ -551,5 +551,5 @@
   },
   "side": "broker",
   "title": "A release is applied and a qargi stop follows; the store copy from before the stop is restored: it disagrees with the witnessed head and stops, so the replay is refused, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

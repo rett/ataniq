@@ -60,15 +60,15 @@ var (
 	// URL, or a credential asked for on a fetch).
 	ErrRequestRefused = notSent("transport: request refused", rbstate.ErrNotSent)
 	// ErrHostNotPinned: the request's host is not pinned for its step.
-	ErrHostNotPinned = notSent("transport: host not pinned", rbstate.ErrNotSent)
+	ErrHostNotPinned = notSent("transport: host not pinned", rbstate.ErrTransportRefused)
 	// ErrNoCredential: no owner-entered key is on file under the label.
 	ErrNoCredential = notSent("transport: no owner-entered credential under the key label", rbstate.ErrNoKey)
 	// ErrResolver: the name could not be resolved through systemd-resolved.
-	ErrResolver = notSent("transport: name resolution through systemd-resolved failed", rbstate.ErrNotSent)
+	ErrResolver = notSent("transport: name resolution through systemd-resolved failed", rbstate.ErrTransportRefused)
 	// ErrAddressRefused: a destination address is not global unicast.
-	ErrAddressRefused = notSent("transport: destination address refused", rbstate.ErrNotSent)
+	ErrAddressRefused = notSent("transport: destination address refused", rbstate.ErrTransportRefused)
 	// ErrOwnAddress: a destination address belongs to this host.
-	ErrOwnAddress = notSent("transport: destination address belongs to this host", rbstate.ErrNotSent)
+	ErrOwnAddress = notSent("transport: destination address belongs to this host", rbstate.ErrTransportRefused)
 )
 
 // notSentError is a refusal before any byte of the request was written: its
@@ -224,21 +224,21 @@ func intersect(a, b []string) []string {
 // its body up to MaxBytes+1 bytes and, from its Content-Type, its media type.
 func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 	if !time.Now().Before(r.Deadline) {
-		return rbstate.Response{}, rbstate.ErrWallClock
+		return rbstate.Response{}, rbstate.ErrWallClockBeforeDial
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), r.Deadline)
 	defer cancel()
 	resp, err := t.request(ctx, r)
 	late := !time.Now().Before(r.Deadline)
 	if err != nil {
-		if late {
-			return rbstate.Response{}, rbstate.ErrWallClock
+		if late && !errors.Is(err, rbstate.ErrWallClockBeforeDial) {
+			return rbstate.Response{}, rbstate.ErrConnectionLost
 		}
 		return rbstate.Response{}, err
 	}
 	defer resp.Body.Close()
 	if late {
-		return rbstate.Response{}, rbstate.ErrWallClock
+		return rbstate.Response{}, rbstate.ErrConnectionLost
 	}
 	result := rbstate.Response{Status: resp.StatusCode, MediaTypeChecked: true,
 		MediaType: responseMediaType(resp.Header.Values("Content-Type"))}
@@ -249,6 +249,13 @@ func (t *Transport) Send(r rbstate.Request) (rbstate.Response, error) {
 		return result, nil
 	}
 	result.Body, err = readBody(resp.Body, r.MaxBytes, r.Deadline)
+	if err != nil {
+		if r.Op != "fetch" {
+			return rbstate.Response{}, rbstate.ErrConnectionLost
+		}
+		result.Body = nil
+		return result, rbstate.ErrConnectionLost
+	}
 	if r.Op != "fetch" && int64(len(result.Body)) > r.MaxBytes {
 		// An incomplete JSON document cannot supply provider evidence.
 		result.Body = nil
@@ -322,6 +329,9 @@ func (t *Transport) request(ctx context.Context, r rbstate.Request) (*http.Respo
 	req.Header = header
 	// One exchange. http.Client would parse a redirect's Location even
 	// when configured to refuse redirects, losing a malformed 3xx.
+	if ctx.Err() != nil {
+		return nil, rbstate.ErrWallClockBeforeDial
+	}
 	return t.httpTransport.RoundTrip(req)
 }
 
@@ -335,7 +345,7 @@ func (t *Transport) requestKey(ctx context.Context, label string) (string, error
 	select {
 	case t.lookupSlot <- struct{}{}:
 	case <-ctx.Done():
-		return "", rbstate.ErrWallClock
+		return "", rbstate.ErrWallClockBeforeDial
 	}
 	type result struct {
 		key string
@@ -356,7 +366,7 @@ func (t *Transport) requestKey(ctx context.Context, label string) (string, error
 		}
 		return r.key, nil
 	case <-ctx.Done():
-		return "", rbstate.ErrWallClock
+		return "", rbstate.ErrWallClockBeforeDial
 	}
 }
 
@@ -435,14 +445,25 @@ func (t *Transport) dial(ctx context.Context, network, address string) (net.Conn
 		}
 	}
 	d := net.Dialer{Control: t.control}
+	return dialAddresses(ctx, addrs, t.h.port, d.DialContext)
+}
+
+func dialAddresses(ctx context.Context, addrs []netip.Addr, port uint16, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
 	var last error
 	for _, a := range addrs {
-		conn, err := d.DialContext(ctx, "tcp", netip.AddrPortFrom(a, t.h.port).String())
+		conn, err := dial(ctx, "tcp", netip.AddrPortFrom(a, port).String())
 		if err == nil {
 			return conn, nil
 		}
+		if errors.Is(err, rbstate.ErrTransportRefused) {
+			// A later hook refusal cannot prove that an earlier dial stayed local.
+			if last != nil {
+				return nil, last
+			}
+			return nil, err
+		}
 		last = err
-		if errors.Is(err, ErrAddressRefused) || errors.Is(err, ErrOwnAddress) || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			break
 		}
 	}

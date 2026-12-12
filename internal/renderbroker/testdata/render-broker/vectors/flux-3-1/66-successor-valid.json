@@ -1477,5 +1477,5 @@
   },
   "side": "broker",
   "title": "A frozen envelope (1 settled, 1 uncertain) is retired by a successor naming its id, digest and spent counters (the uncertain unit counts as spent): 6 of 8 units and 8 of 10 calls carry over. The successor works; admission on the retired id is refused; its history and status remain readable.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

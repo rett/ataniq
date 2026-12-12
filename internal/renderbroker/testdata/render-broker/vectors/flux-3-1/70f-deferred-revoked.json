@@ -535,5 +535,5 @@
   },
   "side": "broker",
   "title": "A deferred admission, then an operator change that uninstalls its pack (pruning its qualification). The execution re-checks the installed pack at submit, before the qualification: the admission is refused PACK_NOT_INSTALLED (as at admission) with its reservation released and the attempt discharged, and nothing is sent.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

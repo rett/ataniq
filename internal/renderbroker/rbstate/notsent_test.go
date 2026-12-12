@@ -1,6 +1,7 @@
 package rbstate
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -13,10 +14,8 @@ import (
 // case a refusal. A missing key is refused at admission and by the
 // send-time recheck (execute_test.go, admit_test.go), and a key that goes
 // between the recheck and the send is the same refusal at send: units
-// released, the attempt discharged, the call consumed. Every other refusal
-// before the send keeps the uncertain booking (formats.md revision 16 gives
-// it no code and releases units only on the events section 6 lists), and so
-// does a failure after the request was written.
+// released, the attempt discharged, the call consumed. An unclassified refusal before the send keeps the
+// reservation, as does a failure after the request was written.
 func TestNotSent(t *testing.T) {
 	noKey := fmt.Errorf("transport refusal: %w", ErrNoKey)
 	if !errors.Is(noKey, ErrNotSent) {
@@ -54,7 +53,9 @@ func TestNotSent(t *testing.T) {
 		name string
 		err  error
 	}{
-		{"another refusal before the send", fmt.Errorf("resolver down: %w", ErrNotSent)},
+		{"another refusal before the send", fmt.Errorf("request refused: %w", ErrNotSent)},
+		{"wall clock during the exchange", ErrWallClock},
+		{"deadline during the exchange", context.DeadlineExceeded},
 		{"a connection lost after the send", ErrConnectionLost},
 		{"any other failure", errors.New("tls: handshake failure")},
 	} {

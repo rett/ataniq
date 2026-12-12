@@ -605,5 +605,5 @@
   },
   "side": "broker",
   "title": "A release that would be accepted (control at 10:02) is first signed and sent behind the witnessed clock floor (09:59): CLOCK_ROLLBACK, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

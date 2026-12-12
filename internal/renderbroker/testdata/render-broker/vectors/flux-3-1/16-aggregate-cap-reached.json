@@ -2484,5 +2484,5 @@
   },
   "side": "broker",
   "title": "6 settled and 1 uncertain reserved: a 2-unit request (9 of 8) is refused, a 1-unit request (8 of 8) runs.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

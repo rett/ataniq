@@ -1066,5 +1066,5 @@
   },
   "side": "broker",
   "title": "Cap 8, two uncertain attempts, then the counter fault of 59b: the release appends the terminal stop and its own receipt, both signed with the repaired meter and the stops in force; both attempts are reconciled after a restart.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

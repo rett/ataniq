@@ -24,7 +24,10 @@ import (
 // judging them is the broker's job, never the harness's.
 type (
 	Store   struct{ document }
-	Witness struct{ document }
+	Witness struct {
+		document
+		edited bool // serialized input supplied by witness_edit
+	}
 	Domains struct {
 		Store   Store
 		Witness Witness
@@ -101,7 +104,16 @@ func ParseWitness(wire []byte) (Witness, error) {
 	if err != nil {
 		return Witness{}, fmt.Errorf("witness: %w", err)
 	}
-	return Witness{d}, nil
+	if d.member("version") != int64(2) {
+		return Witness{}, errors.New("unsupported witness version")
+	}
+	for id, raw := range d.member("envelopes").(Object) {
+		e := raw.(Object)
+		if (e["current"] == nil) != (e["owner_pin"] == nil) {
+			return Witness{}, fmt.Errorf("envelopes.%s: invalid owner_pin", id)
+		}
+	}
+	return Witness{document: d}, nil
 }
 
 // EncodeStore and EncodeWitness serialize a working copy and check it as
@@ -138,7 +150,7 @@ func NewDomains(config Object) (Domains, error) {
 		return Domains{}, err
 	}
 	w, err := EncodeWitness(Object{
-		"generation": int64(1), "last_time": nil, "audit": int64(0), "envelopes": Object{},
+		"version": int64(2), "generation": int64(1), "last_time": nil, "audit": int64(0), "envelopes": Object{},
 		"policy": Object{"config": rbjson.ByteDigest(configWire), "qualifications": Object{}},
 	})
 	if err != nil {
@@ -159,6 +171,45 @@ func Rebuild(store, witness []byte) (Domains, error) {
 		return Domains{}, err
 	}
 	return Domains{s, w}, nil
+}
+
+// The loader under test must see the exact edited bytes on subsequent
+// restarts too. Ordinary broker writes still go through ParseWitness.
+func (d Domains) reload() (Domains, error) {
+	if !d.Witness.edited {
+		return Rebuild(d.Store.Bytes(), d.Witness.Bytes())
+	}
+	s, err := ParseStore(d.Store.Bytes())
+	return Domains{s, d.Witness}, err
+}
+
+func (w Witness) edit(edits []any) (Witness, error) {
+	if len(edits) == 0 {
+		return w, nil
+	}
+	o := w.Object()
+	for i, raw := range edits {
+		edit := raw.(Object)
+		path := edit["path"].([]any)
+		parent := o
+		for _, member := range path[:len(path)-1] {
+			parent, _ = parent[member.(string)].(Object)
+			if parent == nil {
+				return w, fmt.Errorf("witness_edit[%d]: missing object on path %v", i, path)
+			}
+		}
+		key := path[len(path)-1].(string)
+		if edit["drop"] == true {
+			delete(parent, key)
+		} else {
+			parent[key] = deepCopy(edit["value"])
+		}
+	}
+	wire, err := canonicalObject(o)
+	if err != nil {
+		return w, err
+	}
+	return Witness{document: document{string(wire)}, edited: true}, nil
 }
 
 // Snapshots are copies of the store by name. They belong to the vector driver
@@ -283,13 +334,14 @@ var (
 	}
 	pendingReleaseFields = fields{"owner_record": str, "plan_digest": str, "final": record, "frozen": record}
 	witnessEntryFields   = fields{
-		"current": nullable(summaryFields.check), "previous": nullable(summaryFields.check),
+		"owner_pin": nullable(fields{"principal": str, "key_id": str}.check),
+		"current":   nullable(summaryFields.check), "previous": nullable(summaryFields.check),
 		"quarantine": nullable(str), "retired": nullable(str),
 		"pending_release": nullable(pendingReleaseFields.check),
 	}
 	policyFields  = fields{"config": str, "qualifications": dictionary(record)}
 	witnessFields = fields{
-		"generation": num, "last_time": nullable(str), "audit": num, "policy": policyFields.check,
+		"version": num, "generation": num, "last_time": nullable(str), "audit": num, "policy": policyFields.check,
 		"envelopes": dictionary(witnessEntryFields.check),
 	}
 )

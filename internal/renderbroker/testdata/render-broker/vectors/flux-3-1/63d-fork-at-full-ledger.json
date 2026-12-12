@@ -1694,5 +1694,5 @@
   },
   "side": "broker",
   "title": "Cap 8, the ledger physically full (8 receipts): a status with a forked known head is refused with RECEIPT_LIMIT.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

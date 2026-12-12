@@ -708,5 +708,5 @@
   },
   "side": "broker",
   "title": "A release is applied; a new attempt is suspended inside T-ready; replaying the old release touches no live work; the attempt then settles once (1 call, 1 settled).",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

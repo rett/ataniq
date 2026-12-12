@@ -960,5 +960,5 @@
   },
   "side": "broker",
   "title": "The broker's head is receipt 2; qargi's launch says its last receipt is 1: stopped.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

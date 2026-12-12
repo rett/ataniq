@@ -1657,5 +1657,5 @@
   },
   "side": "broker",
   "title": "Cap 8, no open attempts: an owner reopening arriving at receipt 6 cannot bypass the terminal stop; the terminal stop comes first, then the owner slot.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

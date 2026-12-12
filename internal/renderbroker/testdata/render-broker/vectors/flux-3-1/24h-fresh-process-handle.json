@@ -826,5 +826,5 @@
   },
   "side": "broker",
   "title": "Each new process is built from the serialized store and witness only. Handles from the first and second processes are both refused in the third; the third process's own handle completes.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

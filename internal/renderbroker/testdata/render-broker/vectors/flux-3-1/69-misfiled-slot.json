@@ -855,5 +855,5 @@
   },
   "side": "broker",
   "title": "Injected damage while running: envelope A's entry, with a deferred admission, is copied into B's store slot. Every path that reaches slot B (launch, execute, import, status) answers STORE_STALE, since the entry's own id is not its key. The admission then executes once through A: one paid submit, one receipt at sequence 1.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

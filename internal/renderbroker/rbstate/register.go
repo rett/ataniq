@@ -109,12 +109,14 @@ func (b *Broker) Register(record []byte) (result Answer) {
 	if err != nil {
 		return failed(err)
 	}
-	verified, _, code := initial.registrationPin(id)
+	verified, initialSlot, code := initial.registrationPin(id)
 	if code != "" {
 		return Refuse(code)
 	}
-	if err := rbsig.VerifySSHSIG(verified, envelopeNamespace, message, env.Signature); err != nil {
-		return Refuse(ownerCode(err))
+	if initialSlot == SlotFound || b.checkOwnerRequest() {
+		if err := rbsig.VerifySSHSIG(verified, envelopeNamespace, message, env.Signature); err != nil {
+			return Refuse(ownerCode(err))
+		}
 	}
 	// Take both envelope locks in id order before domains, even when two
 	// concurrent registrations name each other as predecessor.
@@ -140,7 +142,7 @@ func (b *Broker) Register(record []byte) (result Answer) {
 	if code != "" {
 		return Refuse(code)
 	}
-	if pin != verified {
+	if (slot == SlotFound || b.checkOwnerRequest()) && (pin != verified || initialSlot != slot) {
 		if err := rbsig.VerifySSHSIG(pin, envelopeNamespace, message, env.Signature); err != nil {
 			return Refuse(ownerCode(err))
 		}

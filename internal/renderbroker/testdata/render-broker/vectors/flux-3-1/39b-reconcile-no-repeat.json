@@ -731,5 +731,5 @@
   },
   "side": "broker",
   "title": "The owner reconciles without authorising a repeat: a new attempt for that intent is refused.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

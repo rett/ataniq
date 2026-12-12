@@ -1275,5 +1275,5 @@
   },
   "side": "broker",
   "title": "Cap 8: the same crash before the first byte, then a counter fault: the release keeps the reservation (terminal stop and release at 6 and 7), and the next status reuses it to publish at 8.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

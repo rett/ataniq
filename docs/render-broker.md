@@ -9,7 +9,7 @@ of every step. There is one meter per host, and it lives in the broker.
 
 This page is the operator and developer guide. The wire and record formats,
 the admission order and the test vectors are the shared specification
-(revision 16, vendored byte for byte under
+(revision 19, vendored byte for byte under
 `internal/renderbroker/testdata/render-broker/`: `formats.md` and `vectors/`).
 That text is not edited here, and this page does not repeat it.
 
@@ -19,6 +19,28 @@ scratch machine (`ataniq-render-devlaunch` and
 `ataniq-render-witness-devlaunch`), and `make managed-build` leaves them out.
 The install kit already writes the accounts, folders and units of the release
 names, and never starts them.
+
+### Upgrading the dev witness
+
+Revision 19 requires a version 2 witness document. Each registration records
+the accepting owner pin in the witness. A quarantine entry with no summary
+has a null pin. A missing version, an older version or a malformed pin keeps
+the broker down. With a version 1 document the render witness unit itself
+fails to open its state. Every broker request returns `BROKER_DOWN` and the
+broker writes nothing, including a generation increment.
+
+Follow the [Restored AI host](#restored-ai-host) steps with the dev unit and
+folder names. Fence the sockets, retire the old authority slot with
+`anchor-retire`, and move both state folders aside. Moving the broker's folder
+also removes its credentials and operator configuration from active use.
+Start with a new witness and store, enroll the new instance key, and re-pin it
+on Qargi's side. Re-provision the operator configuration and credentials, and
+have the owner sign new envelopes for that instance.
+
+If startup finds a witnessed envelope missing from the store, the witness
+records `STORE_MISSING_ENVELOPE`. Restoring the entry leaves it quarantined
+until the owner releases it. Before startup records the loss, replacing a
+missing successor returns `SUCCESSOR_CONFLICT`.
 
 ## Where the code is
 
@@ -198,6 +220,15 @@ key gives `ErrBrokerKey` and requires a fresh dev store and witness.
 When a prepare advances a receipt head, the broker sends the receipts added
 since the last committed head and the owner records they cite. The witness
 checks each envelope binding, sequence, digest link and broker signature.
+It independently verifies the owner's signature on each registration,
+reconciliation and release. For a registration it hashes the supplied
+configuration against its witnessed digest and takes the accepting pin
+from that configuration. Before retiring a predecessor it checks the signed
+successor against its own entries, including the predecessor's digest,
+committed spend and any successor already bound to it. Reconciliations and
+releases use the pin the witness recorded at registration, including after
+an owner key rotation. For a settlement the witness follows the signed
+receipt chain back to the attempt's latest receipt and frees its reservation.
 It walks the stops from the witnessed base, reading any lift from the
 reconciliation record whose digest the receipt names. The resulting head,
 cumulative counters and stops must match the proposed summary. The same
@@ -401,7 +432,9 @@ an idle read verifying the accepted mark), the running broker logs
 `refused: anchor-stale`. New paid calls stop with `BROKER_DOWN` until a
 restart finds the authority witness.
 
-**Restored AI host.** A local journal that lacks the authority's held sequence
+#### Restored AI host
+
+A local journal that lacks the authority's held sequence
 and head gives `refused: anchor-behind`. The authority itself can refuse an
 advance with `anchor-behind` for a lower sequence or generation, or
 `anchor-conflict` for a conflicting sequence or predecessor. Fence any other
@@ -502,19 +535,16 @@ keeps these rules:
   core refuses it. The client keeps no cookie jar, ignores the proxy
   environment, retries nothing and reuses no connection.
 - Submit, poll and fetch carry the operation's absolute elapsed deadline through
-  dispatch, credential lookup, pacing and the HTTP exchange. Section 7.2
-  applies only if the transport observes the deciding fact strictly before
-  that deadline. The fact may be the headers, the first byte over the cap,
-  EOF or a read error. Otherwise submit and poll return `PROVIDER_TIMEOUT`
-  and keep the reservation. After valid ready usage, a late fetch settles
-  with `FETCH_FAILED` and publishes no output for that slot. A late header
-  supplies no HTTP status. If headers arrived in time but a required body
-  read timed out, the receipt can record the status alongside the timeout.
-  Only a 200 response or a 4xx submit can require a body. Closing the body
-  preserves the outcome.
-- Under section 7.2, an interrupted submit or poll JSON body (including a
-  reader-reported timeout) or a JSON body over 1 MiB yields
-  `PROVIDER_MALFORMED`, keeps the reservation and stops the envelope.
+  dispatch, credential lookup, pacing and the HTTP exchange. A submit refused
+  before connecting because of host pinning, resolution, address policy or the
+  dial hook returns `TRANSPORT_REFUSED`. A submit whose budget expires before
+  dispatch returns `WALL_CLOCK_SPENT`. Both release the reservation and count
+  the call, including on trial envelopes.
+- A submit interrupted in flight returns `PROVIDER_NO_ANSWER`. An interrupted
+  poll returns `POLL_FAILED`. Both keep the reservation and record a null HTTP
+  status. A deadline spent between polls returns `PROVIDER_TIMEOUT` and keeps
+  the last status received. A complete but malformed JSON response that needs
+  interpretation returns `PROVIDER_MALFORMED` and stops the envelope.
   A fetch checks the slot's media type first. It requires one Content-Type
   field containing a single valid
   HTTP media type allowed for the slot. Type and subtype are tokens. Each
@@ -879,9 +909,10 @@ The elapsed deadline starts at the first monotonic sample, even when the
 first wall reading is invalid. Elapsed time consumes the budget during a clock
 correction or while a handle waits for completion. An earlier elapsed-clock
 reading leaves time already spent charged to the operation. A reading behind the floor
-sends nothing: before the operation's first request it answers
-`CLOCK_ROLLBACK` and changes nothing, and after it the broker goes down as
-above. A completion refused before it sends or settles keeps its handle.
+sends nothing. A launch whose admission already committed answers
+`admitted CLOCK_ROLLBACK` and keeps its reservation. Once the clock
+recovers, execute can send that admission. A rollback after a request
+went out takes the broker down. A completion refused before it sends or settles keeps its handle.
 The handle retains the latest clock readings and the remaining budget from
 that refused completion. Retry it after the clock recovers. An immediate or
 deferred launch refused before sending stays admitted to this process. An
@@ -918,6 +949,12 @@ The witness may stay up. Do not remove either state folder
 The broker is provisional, and these are what it does not do yet. None is a
 reason to rely on it for more than the scratch machine.
 
+- Registration and successor binding trust the policy configuration digest
+  the broker writes to the witness. A compromised broker can write a digest
+  for a configuration whose owner pin it controls, then register an envelope
+  or sign a successor under that pin. The witness still checks the predecessor
+  and its spend. Reconciliation and release of an existing envelope still
+  require the owner key matching the pin recorded when that envelope was accepted.
 - **The shipped commands support only trial envelopes on a new store.**
   Root must configure the key entries and installed packs before registering
   a trial. Its default caps are 4 calls and 4 aggregate units. The server
@@ -943,7 +980,8 @@ reason to rely on it for more than the scratch machine.
   configuration. The resulting configuration digest must match the witness
   or the change answers `STORE_STALE`. On a match, the same step restores the
   store's qualifications from the witness. The server also accepts a matching
-  witnessed qualification record in canonical JSON. No shipped command sends one.
+  witnessed qualification record in canonical JSON. Recovery requires the first
+  witnessed bytes, including the signature. No shipped command sends one.
 
   After an interrupted pin rotation, startup first checks the signers file
   against the pin still in the store. If the file already has the new pin,

@@ -2,6 +2,7 @@ package rbstate
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"ataniq/internal/renderbroker/rbrecord"
@@ -36,6 +37,21 @@ func (ev *Evidence) add(id string, before, after *Summary, entry *Entry) error {
 				ev.OwnerRecords = make(map[string]json.RawMessage)
 			}
 			ev.OwnerRecords[digest] = record
+			if receipt.Kind == "reconcile" {
+				var rec rbrecord.Reconcile
+				if err := json.Unmarshal(record, &rec); err != nil {
+					return err
+				}
+				if rec.Attempt != nil {
+					n := int64(rec.Attempt.PriorReceipt.Sequence)
+					if n >= 1 && n <= old {
+						if ev.Prior == nil {
+							ev.Prior = map[string][]json.RawMessage{}
+						}
+						ev.Prior[id] = entry.Receipts[n-1 : old : old]
+					}
+				}
+			}
 		}
 	}
 	if ev.Receipts == nil {
@@ -43,4 +59,16 @@ func (ev *Evidence) add(id string, before, after *Summary, entry *Entry) error {
 	}
 	ev.Receipts[id] = receipts
 	return nil
+}
+
+// WitnessRefusal is a definitive rejection of a prepare, before any write.
+type WitnessRefusal rbrecord.Code
+
+func (e WitnessRefusal) Error() string { return string(e) }
+func WitnessRefusalCode(err error) (rbrecord.Code, bool) {
+	var refused WitnessRefusal
+	if errors.As(err, &refused) {
+		return rbrecord.Code(refused), true
+	}
+	return "", false
 }

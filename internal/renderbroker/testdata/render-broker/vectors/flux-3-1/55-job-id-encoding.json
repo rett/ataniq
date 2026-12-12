@@ -537,5 +537,5 @@
   },
   "side": "broker",
   "title": "A job id with '/', '+', a space and a non-ASCII letter is sent as one percent-encoded query value.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

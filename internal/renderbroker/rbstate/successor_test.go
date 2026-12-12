@@ -402,7 +402,7 @@ func TestSuccessor(t *testing.T) {
 		e.refusedPlain(t, rbrecord.SuccessorConflict, e.successor(t, "renv-t", spentSoFar, nil))
 		e.tick("2026-12-09T10:03:00Z")
 		e.m.store = snapshot
-		e.change(t, func(s *StoreDoc, w *WitnessDoc) { RewriteCopies(s, w) })
+		e.restarted(t, rbrecord.Quarantined)
 		want(t, e.send(t, "att-9", "intent-9", nil, false), "error", rbrecord.Retired)
 		e.retires(t, "renv-t", e.successor(t, "renv-t", spentSoFar, nil))
 		_, w := e.m.docs(t)
@@ -432,6 +432,7 @@ func TestSuccessor(t *testing.T) {
 			t.Fatal("want the successor witnessed and bound, with no store entry")
 		}
 		e.tick("2026-12-09T10:03:00Z")
+		e.restarted(t, rbrecord.Quarantined)
 		e.retires(t, "renv-t", e.successor(t, "renv-t", spentSoFar, nil))
 	})
 
@@ -471,7 +472,7 @@ func TestSuccessor(t *testing.T) {
 				e.tick("2026-12-09T10:03:00Z")
 				c.use(t, e)
 				e.m.store = snapshot
-				e.change(t, func(s *StoreDoc, w *WitnessDoc) { RewriteCopies(s, w) })
+				e.restarted(t, rbrecord.Quarantined)
 				record := e.successor(t, "renv-t", spentSoFar, nil)
 				if c.stranded {
 					e.retires(t, "renv-t", record)

@@ -24,12 +24,9 @@ import (
 // reads it; a body that is not interpreted is never read, whatever it holds.
 //
 // Submit:
-//   - no answer (connection lost after the send, or any transport failure):
-//     uncertain PROVIDER_NO_ANSWER. That includes a refusal before the send
-//     (ErrNotSent) for any reason but a missing key: formats.md revision 16
-//     gives it no code and releases units only on the events section 6
-//     lists. A missing key (ErrNoKey) never reaches the judgment: the
-//     operation refuses the attempt at send (provider.go);
+//   - an expired budget before dispatch or a qualifying transport refusal
+//     before connecting releases units. An incomplete exchange after dispatch
+//     keeps the reservation with PROVIDER_NO_ANSWER.
 //   - 3xx: uncertain REDIRECT_REFUSED, which stops;
 //   - 5xx, 1xx and a 2xx other than 200: uncertain PROVIDER_NO_ANSWER;
 //   - 4xx: a body that is not strict JSON is PROVIDER_MALFORMED, which stops;
@@ -112,10 +109,15 @@ var (
 	// byte of it to the network; the provider received nothing. A
 	// Transport's own refusals wrap it.
 	ErrNotSent = errors.New("rbstate: refused before the send; nothing was sent")
+	// ErrWallClockBeforeDial marks an expiry observed before asking for a connection.
+	ErrWallClockBeforeDial = fmt.Errorf("%w: %w", ErrNotSent, ErrWallClock)
+	// ErrTransportRefused covers host pinning, resolution, address policy and dial hook refusals.
+	ErrTransportRefused = fmt.Errorf("%w: transport policy refused the connection", ErrNotSent)
 	// ErrNoKey: no key is on file under the request's key label, so nothing
 	// was sent. It wraps ErrNotSent. On a submit the attempt is refused at
 	// send with CREDENTIAL_POLICY and its units released, as the send-time
 	// recheck refuses a key entry (formats.md section 6, P4).
+
 	ErrNoKey = fmt.Errorf("%w: no key on file under the label", ErrNotSent)
 )
 
@@ -126,22 +128,16 @@ type accepted struct {
 	job     string
 }
 
-// timeoutOutcome preserves any timely HTTP status reported before a required
-// body read exhausted the deadline.
-func timeoutOutcome(resp Response) outcome {
-	if resp.Status == 0 {
-		return uncertain(rbrecord.ProviderTimeout, nil)
-	}
-	return uncertain(rbrecord.ProviderTimeout, ptrTo(int64(resp.Status)))
-}
-
 // JudgeSubmit judges a submit answer. zero tells whether a 4xx answer's
 // strict body matches a zero-charge rule that applies to the attempt.
 func JudgeSubmit(resp Response, err error, x Exchange, zero func(status int, members map[string]json.RawMessage) bool) (outcome, *accepted) {
-	if errors.Is(err, ErrWallClock) {
-		return timeoutOutcome(resp), nil
+	if errors.Is(err, ErrWallClockBeforeDial) {
+		return outcome{Status: "refused", Code: rbrecord.WallClockSpent}, nil
 	}
-	if err != nil && resp.Status == 0 {
+	if errors.Is(err, ErrTransportRefused) {
+		return outcome{Status: "refused", Code: rbrecord.TransportRefused}, nil
+	}
+	if err != nil {
 		return uncertain(rbrecord.ProviderNoAnswer, nil), nil
 	}
 	status := int64(resp.Status)
@@ -205,8 +201,8 @@ type polled struct {
 func JudgePoll(resp Response, err error, job string, x Exchange) (outcome, *polled) {
 	switch {
 	case errors.Is(err, ErrWallClock):
-		return timeoutOutcome(resp), nil
-	case err != nil && resp.Status == 0:
+		return uncertain(rbrecord.ProviderTimeout, nil), nil
+	case err != nil:
 		return uncertain(rbrecord.PollFailed, nil), nil
 	}
 	status := int64(resp.Status)

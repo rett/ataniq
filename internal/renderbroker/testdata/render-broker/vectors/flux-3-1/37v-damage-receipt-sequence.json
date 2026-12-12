@@ -709,5 +709,5 @@
   },
   "side": "broker",
   "title": "Injected damage while running: the last receipt loses its sequence member. History and output reads answer STORE_STALE and OUTPUT_DAMAGED, and a launch STORE_STALE, never an exception; both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

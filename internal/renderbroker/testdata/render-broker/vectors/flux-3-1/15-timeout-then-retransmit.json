@@ -554,5 +554,5 @@
   },
   "side": "broker",
   "title": "After a timeout the identical signed launch is retransmitted: the stored receipt, never resubmitted.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

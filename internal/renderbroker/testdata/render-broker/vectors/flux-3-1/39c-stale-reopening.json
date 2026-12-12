@@ -735,5 +735,5 @@
   },
   "side": "broker",
   "title": "The owner signs a reopening of a bounds stop; a newer qargi stop arrives first: the reopening is stale and the envelope stays stopped.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -86,6 +86,8 @@ const (
 	OutputBudget                   Code = "OUTPUT_BUDGET"
 	QualificationMissing           Code = "QUALIFICATION_MISSING"
 	ProviderNoCredit               Code = "PROVIDER_NO_CREDIT"
+	TransportRefused               Code = "TRANSPORT_REFUSED"
+	WallClockSpent                 Code = "WALL_CLOCK_SPENT"
 	ProviderRejected               Code = "PROVIDER_REJECTED"
 	ProviderNoAnswer               Code = "PROVIDER_NO_ANSWER"
 	ProviderRejectedBillingUnknown Code = "PROVIDER_REJECTED_BILLING_UNKNOWN"
@@ -197,6 +199,8 @@ var listedCodes = map[Code]struct{}{
 	OutputBudget:                   {},
 	QualificationMissing:           {},
 	ProviderNoCredit:               {},
+	TransportRefused:               {},
+	WallClockSpent:                 {},
 	ProviderRejected:               {},
 	ProviderNoAnswer:               {},
 	ProviderRejectedBillingUnknown: {},

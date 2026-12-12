@@ -78,7 +78,7 @@ func rewitness(t *testing.T, d Domains) Domains {
 	for id, e := range store["envelopes"].(Object) {
 		we, ok := entries[id].(Object)
 		if !ok {
-			we = Object{"previous": nil, "quarantine": nil, "retired": nil, "pending_release": nil}
+			we = Object{"owner_pin": e.(Object)["owner_pin"], "previous": nil, "quarantine": nil, "retired": nil, "pending_release": nil}
 			entries[id] = we
 		}
 		we["current"] = summaryByHand(t, id, e.(Object))
@@ -112,7 +112,7 @@ func checkedSample(t *testing.T) Domains {
 	if err != nil {
 		t.Fatal(err)
 	}
-	witness := Object{"generation": int64(3), "last_time": afterNow, "audit": int64(0), "envelopes": Object{},
+	witness := Object{"version": int64(2), "generation": int64(3), "last_time": afterNow, "audit": int64(0), "envelopes": Object{},
 		"policy": Object{"config": rbjson.ByteDigest(config), "qualifications": Object{}}}
 	return rewitness(t, encodeDomains(t, store, witness))
 }

@@ -99,11 +99,11 @@ func TestInterruptedExchangePrecedence(t *testing.T) {
 		want     rbrecord.Code
 		overflow rbrecord.Code
 	}{
-		{"submit 200", submit, 200, "", rbrecord.ProviderMalformed, rbrecord.ProviderMalformed},
-		{"submit 402", submit, 402, "", rbrecord.ProviderMalformed, rbrecord.ProviderMalformed},
+		{"submit 200", submit, 200, "", rbrecord.ProviderNoAnswer, rbrecord.ProviderMalformed},
+		{"submit 402", submit, 402, "", rbrecord.ProviderNoAnswer, rbrecord.ProviderMalformed},
 		{"submit 302", submit, 302, "", rbrecord.RedirectRefused, rbrecord.RedirectRefused},
 		{"submit 503", submit, 503, "", rbrecord.ProviderNoAnswer, rbrecord.ProviderNoAnswer},
-		{"poll 200", poll, 200, "", rbrecord.ProviderMalformed, rbrecord.ProviderMalformed},
+		{"poll 200", poll, 200, "", rbrecord.PollFailed, rbrecord.ProviderMalformed},
 		{"poll 302", poll, 302, "", rbrecord.RedirectRefused, rbrecord.RedirectRefused},
 		{"poll 402", poll, 402, "", rbrecord.PollFailed, rbrecord.PollFailed},
 		{"fetch 302", fetch, 302, "image/jpeg", rbrecord.RedirectRefused, rbrecord.RedirectRefused},
@@ -140,8 +140,12 @@ func TestInterruptedExchangePrecedence(t *testing.T) {
 							if int64(size) > req.MaxBytes {
 								want = tc.overflow
 							}
-							if got != want || resp.Status != tc.status {
-								t.Errorf("bytes=%d same-read=%t: HTTP %d, %s; want HTTP %d, %s", size, same, resp.Status, got, tc.status, want)
+							wantStatus := tc.status
+							if err != nil && req.Op != "fetch" {
+								wantStatus = 0
+							}
+							if got != want || resp.Status != wantStatus {
+								t.Errorf("bytes=%d same-read=%t: HTTP %d, %s; want HTTP %d, %s", size, same, resp.Status, got, wantStatus, want)
 							}
 						}
 					}
@@ -352,14 +356,14 @@ func TestTimeoutFromLaunch(t *testing.T) {
 	s := submitTo("https://" + apiHost + "/v1/flux")
 	s.Deadline = time.Now().Add(150 * time.Millisecond)
 	start := time.Now()
-	if _, err := r.t.Send(s); !errors.Is(err, rbstate.ErrWallClock) {
+	if _, err := r.t.Send(s); !errors.Is(err, rbstate.ErrConnectionLost) || errors.Is(err, rbstate.ErrNotSent) {
 		t.Fatalf("slow answer: %v", err)
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("took %v", d)
 	}
 	s.Deadline = time.Time{}
-	if _, err := r.t.Send(s); !errors.Is(err, rbstate.ErrWallClock) {
+	if _, err := r.t.Send(s); !errors.Is(err, rbstate.ErrWallClockBeforeDial) || !errors.Is(err, rbstate.ErrNotSent) {
 		t.Fatalf("spent wall clock: %v", err)
 	}
 	if n := len(p.seen()); n != 1 {
@@ -602,7 +606,11 @@ func TestPollDeadlineIncludesLookupAndHTTP(t *testing.T) {
 				start := time.Now()
 				resp, err := tr.Send(poll)
 				got, _ := rbstate.JudgePoll(resp, err, "job-1", rbstate.Exchange{})
-				if got.Code != rbrecord.ProviderTimeout || !time.Now().Equal(poll.Deadline) {
+				want := rbrecord.ProviderTimeout
+				if stage == "http" {
+					want = rbrecord.PollFailed
+				}
+				if got.Code != want || !time.Now().Equal(poll.Deadline) {
 					t.Fatalf("poll spent %v and returned %s (%v)", time.Since(start), got.Code, err)
 				}
 				if (stage == "http") != (calls == 1) {
@@ -663,14 +671,15 @@ func TestRequiredBodyDeadline(t *testing.T) {
 								want = rbrecord.FetchFailed
 							}
 						}
-						if offset >= 0 {
-							want = rbrecord.ProviderTimeout
-							if req.Op == "fetch" {
-								want = rbrecord.FetchFailed
-							}
+						if offset >= 0 || fact.err != nil && fact.err != io.EOF && len(fact.data) <= int(req.MaxBytes) {
+							want = incomplete(req.Op)
 						}
-						if got := exchangeCode(t, req, resp, err); got != want || resp.Status != 200 ||
-							errors.Is(err, rbstate.ErrWallClock) != (offset >= 0) || offset >= 0 && len(resp.Body) != 0 {
+						wantStatus := 200
+						if want == incomplete(req.Op) && req.Op != "fetch" {
+							wantStatus = 0
+						}
+						if got := exchangeCode(t, req, resp, err); got != want || resp.Status != wantStatus ||
+							offset >= 0 && !errors.Is(err, rbstate.ErrConnectionLost) || offset >= 0 && len(resp.Body) != 0 {
 							t.Errorf("HTTP %d, %q, %v: got %s, want %s", resp.Status, resp.Body, err, got, want)
 						}
 					})
@@ -678,6 +687,10 @@ func TestRequiredBodyDeadline(t *testing.T) {
 			}
 		}
 	}
+}
+
+func incomplete(op string) rbrecord.Code {
+	return map[string]rbrecord.Code{"submit": rbrecord.ProviderNoAnswer, "poll": rbrecord.PollFailed, "fetch": rbrecord.FetchFailed}[op]
 }
 
 func exchangeCode(t *testing.T, req rbstate.Request, resp rbstate.Response, err error) rbrecord.Code {
@@ -728,13 +741,10 @@ func TestHeadersAtDeadline(t *testing.T) {
 						status, want := tc.status, map[string]rbrecord.Code{"submit": tc.submit, "poll": tc.poll, "fetch": tc.fetch}[req.Op]
 						needsBody := status == 200 || req.Op == "submit" && status == 402
 						if offset >= 0 {
-							status, needsBody, want = 0, false, rbrecord.ProviderTimeout
-							if req.Op == "fetch" {
-								want = rbrecord.FetchFailed
-							}
+							status, needsBody, want = 0, false, incomplete(req.Op)
 						}
 						if got := exchangeCode(t, req, resp, err); got != want || resp.Status != status ||
-							errors.Is(err, rbstate.ErrWallClock) != (offset >= 0) || (body.reads != 0) != needsBody {
+							errors.Is(err, rbstate.ErrConnectionLost) != (offset >= 0) || (body.reads != 0) != needsBody {
 							t.Errorf("HTTP %d, %s, %v, reads=%d; want HTTP %d, %s, read=%t", resp.Status, got, err, body.reads, status, want, needsBody)
 						}
 					})
@@ -770,12 +780,9 @@ func TestHeaderFailureDeadline(t *testing.T) {
 							want = rbrecord.OutputTypeMismatch
 						}
 						if offset >= 0 {
-							want = rbrecord.ProviderTimeout
-							if req.Op == "fetch" {
-								want = rbrecord.FetchFailed
-							}
+							want = incomplete(req.Op)
 						}
-						if got := exchangeCode(t, req, resp, err); got != want || body.reads != 0 || errors.Is(err, rbstate.ErrWallClock) != (offset >= 0) {
+						if got := exchangeCode(t, req, resp, err); got != want || body.reads != 0 || errors.Is(err, rbstate.ErrConnectionLost) != (offset >= 0) {
 							t.Errorf("got %s, %v, reads=%d; want %s without reading", got, err, body.reads, want)
 						}
 					})
@@ -798,7 +805,7 @@ func transportWithBody(t *testing.T, status int, body io.ReadCloser) *Transport 
 	return tr
 }
 
-func TestIncompleteBodyWithStatus(t *testing.T) {
+func TestIncompleteBody(t *testing.T) {
 	for _, tc := range []struct {
 		req    rbstate.Request
 		status int
@@ -810,7 +817,11 @@ func TestIncompleteBodyWithStatus(t *testing.T) {
 	} {
 		body := io.NopCloser(io.MultiReader(strings.NewReader(`{"id":"job-1"}`), iotest.ErrReader(io.ErrUnexpectedEOF)))
 		resp, err := transportWithBody(t, tc.status, body).Send(tc.req)
-		if resp.Status != tc.status || err == nil {
+		wantStatus := 0
+		if tc.req.Op == "fetch" {
+			wantStatus = tc.status
+		}
+		if resp.Status != wantStatus || err == nil {
 			t.Errorf("%s: got status %d, err %v", tc.req.Op, resp.Status, err)
 		}
 		x := rbstate.Exchange{JobIDPath: "id"}
@@ -820,12 +831,12 @@ func TestIncompleteBodyWithStatus(t *testing.T) {
 				t.Fatal("incomplete body reached the zero-charge rule")
 				return true
 			})
-			if out.Code != rbrecord.ProviderMalformed || !out.Stops() || out.HTTP == nil || *out.HTTP != int64(tc.status) {
+			if out.Code != rbrecord.ProviderNoAnswer || out.Stops() || out.HTTP != nil {
 				t.Errorf("submit: %+v", out)
 			}
 		case "poll":
 			out, _ := rbstate.JudgePoll(resp, err, "job-1", x)
-			if out.Code != rbrecord.ProviderMalformed || !out.Stops() || out.HTTP == nil || *out.HTTP != 200 {
+			if out.Code != rbrecord.PollFailed || out.Stops() || out.HTTP != nil {
 				t.Errorf("poll: %+v", out)
 			}
 		case "fetch":

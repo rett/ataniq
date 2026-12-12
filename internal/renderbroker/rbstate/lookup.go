@@ -91,7 +91,7 @@ func (b *Broker) JobLookup(record []byte) (result Answer) {
 		return failed(err)
 	}
 	s, w := v.Store, v.Witness
-	e, code := ownerRequest(s, w, id, string(r.Envelope.SHA256), wire, r.Signature, lookupNamespace, now)
+	e, code := b.ownerRequest(s, w, id, string(r.Envelope.SHA256), wire, r.Signature, lookupNamespace, now)
 	if code != "" {
 		return Refuse(code)
 	}

@@ -986,5 +986,5 @@
   },
   "side": "broker",
   "title": "Injected damage: bytes stored by a crashed refetch, not yet published, are changed. The release would publish them, so it is refused, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -13,7 +13,7 @@ func TestWitnessEvidence(t *testing.T) {
 	entry := &Entry{
 		Receipts: []json.RawMessage{json.RawMessage(`{"sequence":1}`), reconcile, stop, release},
 		OwnerRecords: map[string]json.RawMessage{
-			"rec": json.RawMessage(`{"decision":"reconcile"}`),
+			"rec": json.RawMessage(`{"decision":{"charged_units":2},"attempt":{"prior_receipt":{"sequence":1}}}`),
 			"rel": json.RawMessage(`{"decision":"release"}`),
 			"old": json.RawMessage(`{}`),
 		},
@@ -33,6 +33,7 @@ func TestWitnessEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Evidence{
+		Prior:        map[string][]json.RawMessage{"released": {entry.Receipts[0]}},
 		Receipts:     map[string][]json.RawMessage{"released": {reconcile, stop, release}, "new": {entry.Receipts[0]}},
 		OwnerRecords: map[string]json.RawMessage{"rec": entry.OwnerRecords["rec"], "rel": entry.OwnerRecords["rel"]},
 	}

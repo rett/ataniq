@@ -1518,5 +1518,5 @@
   },
   "side": "broker",
   "title": "Thirteen deferred launches at the same instant against a burst of 10 decisions: 10 are admitted and the next 3 answer RATE_LIMITED. One admission is then executed and paused in T-ready (answer polling); that answer does not refill the bucket, so a fourteenth launch at the same instant is still RATE_LIMITED.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }

@@ -624,5 +624,5 @@
   },
   "side": "broker",
   "title": "Injected damage: the envelope's receipt list is emptied. The chain no longer ends at the witnessed head: the output read answers OUTPUT_DAMAGED and the history read STORE_STALE, both domains unchanged.",
-  "vector": "render-broker-vector/16"
+  "vector": "render-broker-vector/19"
 }
