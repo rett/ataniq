@@ -142,12 +142,20 @@ func (Kernel) Alive(fd int) (bool, error) {
 func (Kernel) CloseFD(fd int) error { return unix.Close(fd) }
 
 func validGroup(s string) bool {
-	return len(s) <= procLimit && strings.HasPrefix(s, "/") && path.Clean(s) == s && !strings.ContainsAny(s, "\x00\r\n")
+	if len(s) > procLimit || !strings.HasPrefix(s, "/") || path.Clean(s) != s {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
-// ValidGroup reports whether s is a cgroup path a rule can name: absolute,
-// clean, at most 4096 bytes, without NUL, CR or LF. "/" is valid here, but
-// no rule admits it as a reference.
+// ValidGroup reports whether s is an absolute, clean cgroup path of at most
+// 4096 bytes without ASCII control bytes (0x00–0x1f and 0x7f). "/" is valid
+// here, but no rule admits it as a reference.
 func ValidGroup(s string) bool { return validGroup(s) }
 
 // ControlGroup extracts the path from exactly one bounded unified-hierarchy record.
