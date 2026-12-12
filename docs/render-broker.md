@@ -760,6 +760,20 @@ lack their receipts stops the read.
 ## Starting and stopping
 
 The kit installs the units. The witness and the broker use socket activation.
+At the owner's release activation sitting, compare both render executable
+hashes with the published checksums and sign them in the same record as the
+six managed executable hashes. Install the record, signature and signer pin
+with the permissions in [The activation record](lead-daemon.md#the-activation-record).
+
+On each `serve` start, the broker and the render witness first hash their own
+running executable through an open descriptor for `/proc/self/exe`. Each
+checks its hash against its own member of the verified activation record. A
+missing or invalid record, a missing render pair, an unreadable executable
+or a hash mismatch gives `refused: activation-render-hash` before either
+service opens state, keys or sockets. Release verification requires the
+signature and signer pin. A dev build checks its waiver after the dev host
+checks. The operator commands and `anchor-relay` are outside this check.
+
 After checking its account, the broker reads the root-owned
 `render-anchor-pins`. A release build refuses a missing or invalid file with
 `anchor-config` and the path. On scratch, a dev build with a missing file
@@ -978,8 +992,8 @@ date) to the journal at every invocation, and then refuses, with a
 - its own executable when it is not its own dev name in
   `/usr/lib/ataniq-devlaunch` (`outside-dev-trust-root`);
 - for the broker only, a start at or after the dev sunset
-  (`devlaunch-sunset`). The witness keeps starting after it, so that a broker
-  started before the date keeps its records.
+  (`devlaunch-sunset`). The witness checks the sunset when it verifies its
+  waiver on `serve`.
 
 A refused start opens no state, key, socket or switch. The release builds have
 none of these checks.
@@ -1037,9 +1051,7 @@ this is what they mean here.
   The deploy kit installs the two executables and records their hashes (in the
   launcher's digests file and in the dev waiver's `builds`); it never enables
   or starts a unit, and restarts a dev unit only when it was already running.
-  Nothing verifies those hashes when the broker or its witness starts yet:
-  systemd starts each executable by its path, so the recorded hashes are not a
-  check of what runs.
+  Each service checks its running executable against the waiver at startup.
 - No agent runs a file of `build/devlaunch/`, and none runs a program of the
   managed path. Ordinary tests never start the broker or the witness as a
   service, never use a real systemd or the real resolver, and use private

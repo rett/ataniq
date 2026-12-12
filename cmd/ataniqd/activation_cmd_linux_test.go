@@ -97,12 +97,12 @@ func draftArgs(config string) []string {
 	}
 }
 
-// layoutExes are the six executables the draft hashes, in the order of the
+// layoutExes are the executable paths the draft checks, in the order of the
 // record's builds.
 func layoutExes() []string {
 	l := hostlayout.Current()
 	var out []string
-	for _, name := range []string{l.DaemonExe, l.HolderExe, l.LauncherExe, l.ProbeExe, l.HookExe, l.HomeExe} {
+	for _, name := range []string{l.DaemonExe, l.HolderExe, l.LauncherExe, l.ProbeExe, l.HookExe, l.HomeExe, l.RenderExe, l.RenderWitnessExe} {
 		out = append(out, filepath.Join(l.LibDir, name))
 	}
 	return out
@@ -175,6 +175,66 @@ func pinFor(pub ed25519.PublicKey) []byte {
 }
 
 func TestActivationCmd(t *testing.T) {
+	t.Run("DraftRenderPair", func(t *testing.T) {
+		if devBuild {
+			r := newActivationRig(t)
+			devDraftRefusal(t, r, r.run(draftArgs(r.config)))
+			return
+		}
+		l := hostlayout.Current()
+		for _, tc := range []struct {
+			name            string
+			broker, witness bool
+		}{
+			{"both", true, true}, {"neither", false, false},
+			{"broker alone", true, false}, {"witness alone", false, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				for _, path := range layoutExes() {
+					name := filepath.Base(path)
+					if (name == l.RenderExe && !tc.broker) || (name == l.RenderWitnessExe && !tc.witness) {
+						continue
+					}
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r := newActivationRig(t)
+				r.hashExe = func(path string) (string, error) {
+					if filepath.Dir(path) != l.LibDir {
+						t.Fatalf("executable outside build folder: %s", path)
+					}
+					return hashExecutable(filepath.Join(dir, filepath.Base(path)))
+				}
+				code := r.run(draftArgs(r.config))
+				if tc.broker != tc.witness {
+					if code != leaddaemon.ExitConfig || r.out.Len() != 0 || !strings.Contains(r.err.String(), "incomplete-render-pair") {
+						t.Fatalf("exit %d, stdout %q, stderr %q", code, r.out.String(), r.err.String())
+					}
+					return
+				}
+				if code != leaddaemon.ExitOK {
+					t.Fatalf("exit %d: %s", code, r.err.String())
+				}
+				rec, err := activation.Decode(r.out.Bytes())
+				if err != nil {
+					t.Fatal(err)
+				}
+				for name, got := range map[string]string{l.RenderExe: rec.Builds.Render, l.RenderWitnessExe: rec.Builds.RenderWitness} {
+					want := ""
+					if tc.broker {
+						sum := sha256.Sum256([]byte(name))
+						want = hex.EncodeToString(sum[:])
+					}
+					if got != want {
+						t.Errorf("%s = %q, want %q", name, got, want)
+					}
+				}
+			})
+		}
+	})
+
 	t.Run("DraftFromPins", func(t *testing.T) {
 		r := newActivationRig(t)
 		code := r.run(draftArgs(r.config))
@@ -202,6 +262,7 @@ func TestActivationCmd(t *testing.T) {
 			Builds: activation.Builds{
 				Release: "0.0.14", Ataniqd: fakeHash(exes[0]), Holder: fakeHash(exes[1]), Launcher: fakeHash(exes[2]),
 				Probe: fakeHash(exes[3]), Hook: fakeHash(exes[4]), Home: fakeHash(exes[5]),
+				Render: fakeHash(exes[6]), RenderWitness: fakeHash(exes[7]),
 			},
 			ProfileDigests: []string{strings.Repeat("1", 64), strings.Repeat("9", 64)},
 			ReportDigest:   strings.Repeat("5", 64),

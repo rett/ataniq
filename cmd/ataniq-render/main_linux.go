@@ -25,7 +25,7 @@
 //     with a production marker, an executable that is not the dev render
 //     broker in the dev folder and a start past the dev sunset
 //     (devlaunch_linux.go); the release build has no such check;
-//  1. it refuses to run as root or as any account but RenderUser;
+//  1. it verifies its running image against the activation record, then refuses to run as root or as any account but RenderUser;
 //  2. it checks the authority mark against the local witness before opening
 //     the store in RenderStateDir (diskstore). Per-operation reads use the witness
 //     client on the witness's socket in RenderWitnessSocketDir, anchored in
@@ -80,6 +80,8 @@ import (
 	"syscall"
 	"time"
 
+	"ataniq/internal/activation"
+	"ataniq/internal/activation/selfcheck"
 	"ataniq/internal/checkpoint/anchor"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/peeradmit"
@@ -144,6 +146,7 @@ var initialLimits = rbstate.Limits{
 
 // host is what the command reads of the system; a test replaces it.
 type host interface {
+	selfcheck.Source
 	anchorPins(hostlayout.Layout) (anchorPins, error)
 	anchorPeer(anchorPins, brokerAnchorKey, time.Duration) (witnessd.AnchorPeer, error)
 	Geteuid() int
@@ -170,7 +173,7 @@ type host interface {
 	Now() time.Time
 }
 
-type realHost struct{}
+type realHost struct{ selfcheck.System }
 
 func (realHost) Geteuid() int { return os.Geteuid() }
 
@@ -339,6 +342,9 @@ func checkAccounts(h host, l hostlayout.Layout, selfWitness bool) (accounts, err
 }
 
 func serve(ctx context.Context, stderr io.Writer, logf func(string, ...any), h host, l hostlayout.Layout, o options) error {
+	if err := selfcheck.Check(h, activation.ExeRender); err != nil {
+		return err
+	}
 	// 1. The account.
 	acct, err := checkAccounts(h, l, o.selfWitness)
 	if err != nil {

@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"ataniq/internal/activation"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/peercred"
 	"ataniq/internal/renderbroker/ipc"
@@ -29,6 +33,7 @@ const (
 // inherited socket (a socket bound on a temporary path) and the peer of
 // each connection.
 type fakeHost struct {
+	selfImage string
 	euid      int
 	users     map[string][2]uint32
 	listener  net.Listener
@@ -37,6 +42,18 @@ type fakeHost struct {
 	gotPath   string
 	gotGID    uint32
 	unset     []string
+}
+
+func (h *fakeHost) OpenSelf() (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader(h.selfImage)), nil
+}
+
+func (h *fakeHost) LoadActivation() activation.State {
+	b := activation.Builds{
+		RenderWitness: fmt.Sprintf("%x", sha256.Sum256([]byte("witness"))),
+		Render:        fmt.Sprintf("%x", sha256.Sum256([]byte("broker"))),
+	}
+	return activation.State{Status: activation.Valid, Verified: &activation.Verified{Record: activation.Record{Builds: b}}}
 }
 
 func (h *fakeHost) Geteuid() int { return h.euid }
@@ -76,7 +93,7 @@ func layoutIn(t *testing.T) hostlayout.Layout {
 
 func goodHost(t *testing.T, l hostlayout.Layout) *fakeHost {
 	self := uint32(os.Geteuid())
-	return &fakeHost{euid: int(self), peer: &peercred.Fake{Cred: peercred.Cred{UID: brokerUID}},
+	return &fakeHost{selfImage: "witness", euid: int(self), peer: &peercred.Fake{Cred: peercred.Cred{UID: brokerUID}},
 		users: map[string][2]uint32{l.RenderWitnessUser: {self, self}, l.RenderUser: {brokerUID, brokerGID}}}
 }
 
@@ -200,5 +217,19 @@ func TestWitnessCommandLayout(t *testing.T) {
 	}
 	if witnessd.SocketPath(l.RenderWitnessSocketDir) != l.RenderWitnessSocketDir+"/witness.sock" {
 		t.Fatal(witnessd.SocketPath(l.RenderWitnessSocketDir))
+	}
+}
+
+func TestServeRefusesActivationHashBeforeState(t *testing.T) {
+	l := layoutIn(t)
+	h := &fakeHost{selfImage: "broker"} // The other signed executable.
+	var stderr bytes.Buffer
+	code := run(context.Background(), []string{"serve"}, &stderr, h, l)
+	if code != 1 || stderr.String() != "ataniq-render-witness: refused: activation-render-hash\n" {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	entries, err := os.ReadDir(l.RenderWitnessStateDir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("state after refusal: %v, %v", entries, err)
 	}
 }
