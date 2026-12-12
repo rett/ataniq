@@ -71,7 +71,10 @@ func TestCheck(t *testing.T) {
 		{"match", activation.ExeRender, valid(b), nil, ""},
 		{"mismatch", activation.ExeRenderWitness, valid(b), refused, "activation: hash mismatch\n"},
 		{"absent", activation.ExeRender, activation.State{Status: activation.Off}, refused, "activation: record absent\n"},
-		{"invalid", activation.ExeRender, activation.State{Status: activation.Invalid}, refused, "activation: record invalid\n"},
+		{"invalid", activation.ExeRender, activation.State{Status: activation.Invalid,
+			Reason: &activation.Error{Reason: activation.ReasonInvalid, Detail: "untrusted detail\nfrom input"}},
+			refused, "activation: record invalid: invalid\n"},
+		{"invalid without reason", activation.ExeRender, activation.State{Status: activation.Invalid}, refused, "activation: record invalid\n"},
 		{"missing pair", activation.ExeRender, valid(activation.Builds{}), refused, "activation: render pair absent\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

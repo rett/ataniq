@@ -29,7 +29,9 @@
 # check refuses a host that shows any production marker of internal/hostlayout
 # (the list below is CheckHost's, in its order), a host without the dev
 # folders the owner made, and a dev folder or an ancestor that is a symbolic
-# link, not the expected owner's or writable by group or others.
+# link, not the expected owner's or writable by group or others. When a render
+# service is running, check and install both require a waiver whose not_after
+# and the dev sunset are still in the future.
 #
 # install runs check again, then takes the stage (the lead's
 # HOME/STAGE folder: the manifest and exactly the eleven executables), copies
@@ -88,7 +90,7 @@
 #   failed: DETAIL              exit 1 after a rename.
 # A signal exits 2 before the first rename and 1 from it on.
 # CODE is one of production-host, no-dev-config, no-dev-libdir, unsafe-dir,
-# unsafe-file, not-sudo, stage, manifest, build-info, waiver, unit-state, busy,
+# unsafe-file, not-sudo, stage, manifest, build-info, waiver, waiver-stale, unit-state, busy,
 # legacy-rollback, interrupted, usage, self-test-as-root. POSIX sh only.
 
 # shellcheck disable=SC2034  # deploy.sh carries the same names block; not every name is used in both
@@ -160,6 +162,8 @@ UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT $L_RENDER
 # writes it, and a waiver from before it has none.
 BUILD_KEYS="ataniq-holder ataniq-home $L_HOOK_EXE ataniq-launcher $L_PROBE_EXE ataniq-render ataniq-render-witness ataniqd"
 BUILD_PAIR="ataniq-render ataniq-render-witness"
+# The UTC boundary enforced by internal/hostlayout.CheckSunset.
+DEV_SUNSET=2027-01-30T00:00:00Z
 MAX_EPOCH=18446744073709551615
 STAGE_MAX=268435456 MANIFEST_MAX=4096 DIGESTS_MAX=65536 WAIVER_MAX=16384
 
@@ -443,6 +447,49 @@ safe_dir() {
   done
 }
 
+# Use the same settled-state snapshot for the preflight and the restart list.
+read_unit_states() {
+  render_active=0
+  UNIT_PHASE=before
+  units=$UNITS_ORDER
+  if [ "$MODE" = check ]; then units="$L_RENDER_WITNESS_UNIT $L_RENDER_UNIT"; fi
+  for _u in $units; do
+    _s=$(unit_state "$_u")
+    _r=$?
+    [ "$_r" != 1 ] || refuse unit-state "$_u the state query failed"
+    [ "$_r" = 0 ] || refuse unit-state "$_u the state query was incomplete"
+    case $_s in
+      'loaded active' | *' inactive' | *' failed') ;;
+      *) refuse unit-state "$_u is $_s; deploy again when it has settled" ;;
+    esac
+    if [ "$_s" = 'loaded active' ] && { [ "$_u" = "$L_RENDER_UNIT" ] || [ "$_u" = "$L_RENDER_WITNESS_UNIT" ]; }; then
+      render_active=1
+    fi
+    eval "B_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')=\$_s"
+  done
+}
+
+# A canonical waiver uses fixed-width, second-resolution UTC timestamps.
+# Their order in LC_ALL=C is chronological. Compare both limits to one read.
+check_render_waiver() {
+  [ "$W_STATE" = present ] || refuse waiver-stale "waiver absent"
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || refuse waiver "cannot read the clock"
+  reason=$(awk -v now="$now" -v sunset="$DEV_SUNSET" '
+    {
+      if (split($0, a, /"not_after":"/) != 2) exit 1
+      end = substr(a[2], 1, 20)
+      shape = end
+      gsub(/[0-9]/, "0", shape)
+      if (shape != "0000-00-00T00:00:00Z" || substr(a[2], 21, 1) != "\"") exit 1
+    }
+    END {
+      if (NR != 1) exit 1
+      if (now >= end) print "not_after reached"
+      else if (now >= sunset) print "dev sunset reached"
+    }' < "$L_WAIVER") || refuse waiver "cannot read not_after"
+  [ -z "$reason" ] || refuse waiver-stale "$reason"
+}
+
 do_check() {
   for _m in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
     # Escape newlines in ls output so command substitution preserves evidence of an entry.
@@ -452,6 +499,17 @@ do_check() {
   if [ ! -e "${L_DIGESTS%/*}" ] && [ ! -L "${L_DIGESTS%/*}" ]; then refuse no-dev-config "$(show "${L_DIGESTS%/*}")"; fi
   if [ ! -e "$L_LIB" ] && [ ! -L "$L_LIB" ]; then refuse no-dev-libdir "$(show "$L_LIB")"; fi
   for _d in "$L_CONFIG" "${L_DIGESTS%/*}" "$L_LIB"; do safe_dir "$_d"; done
+  read_unit_states
+  if [ "$MODE" = install ] || [ "$render_active" = 1 ]; then
+    W_STATE=absent
+    if [ -e "$L_WAIVER" ] || [ -L "$L_WAIVER" ]; then
+      W_STATE=present
+      _s=$(stat -c '%u %h %a %s' -- "$L_WAIVER") || _s=bad
+      { [ -f "$L_WAIVER" ] && [ ! -L "$L_WAIVER" ] && pin_ok "$_s" "$WAIVER_MAX"; } || refuse unsafe-file "$(show "$L_WAIVER")"
+      W_MODE=$(stat -c %a -- "$L_WAIVER") || refuse unsafe-file "$(show "$L_WAIVER")"
+    fi
+    [ "$render_active" = 0 ] || check_render_waiver
+  fi
   say 'check: ok'
 }
 
@@ -662,17 +720,11 @@ do_install() {
   done
 
   # The pins (the owner's rulings of 2026-12-01), still before any rename.
-  D_MODE=644 W_STATE=absent
+  D_MODE=644
   if [ -e "$L_DIGESTS" ] || [ -L "$L_DIGESTS" ]; then
     _s=$(stat -c '%u %h %a %s' -- "$L_DIGESTS") || _s=bad
     { [ -f "$L_DIGESTS" ] && [ ! -L "$L_DIGESTS" ] && pin_ok "$_s" "$DIGESTS_MAX"; } || refuse unsafe-file "$(show "$L_DIGESTS")"
     D_MODE=$(stat -c %a -- "$L_DIGESTS") || refuse unsafe-file "$(show "$L_DIGESTS")"
-  fi
-  if [ -e "$L_WAIVER" ] || [ -L "$L_WAIVER" ]; then
-    W_STATE=present
-    _s=$(stat -c '%u %h %a %s' -- "$L_WAIVER") || _s=bad
-    { [ -f "$L_WAIVER" ] && [ ! -L "$L_WAIVER" ] && pin_ok "$_s" "$WAIVER_MAX"; } || refuse unsafe-file "$(show "$L_WAIVER")"
-    W_MODE=$(stat -c %a -- "$L_WAIVER") || refuse unsafe-file "$(show "$L_WAIVER")"
   fi
   NEW_D=$(mktemp "${L_DIGESTS%/*}/.digests.XXXXXX") || refuse unsafe-dir "cannot make a temporary file beside the digests"
   addtmp "$NEW_D"
@@ -714,20 +766,6 @@ do_install() {
     chmod "$W_MODE" "$NEW_W" || refuse waiver "cannot set the mode of the new waiver"
     if [ "$SELFTEST" = 0 ]; then chown root:root -- "$NEW_W" || refuse waiver "cannot set the owner of the new waiver"; fi
   fi
-
-  # Record the settled service states before the renames.
-  UNIT_PHASE=before
-  for _u in $UNITS_ORDER; do
-    _s=$(unit_state "$_u")
-    _r=$?
-    [ "$_r" != 1 ] || refuse unit-state "$_u the state query failed"
-    [ "$_r" = 0 ] || refuse unit-state "$_u the state query was incomplete"
-    case $_s in
-      'loaded active' | *' inactive' | *' failed') ;;
-      *) refuse unit-state "$_u is $_s; deploy again when it has settled" ;;
-    esac
-    eval "B_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')=\$_s"
-  done
 
   help=$(mktemp "$L_LIB/.help.XXXXXX") || refuse stage "cannot capture the candidate usage"
   addtmp "$help"
@@ -935,7 +973,7 @@ st_waiver() {
     _wb=$_wb,$(printf '"%s":"%s"' "$_k" "$1")
     shift
   done
-  printf '{"activation_epoch":"%s","builds":{%s,"release":"0.1.0-test"},"reason":"a sample","schema":1}\n' "$_e" "${_wb#,}"
+  printf '{"activation_epoch":"%s","builds":{%s,"release":"0.1.0-test"},"not_after":"2026-01-09T03:04:05Z","reason":"a sample","schema":1}\n' "$_e" "${_wb#,}"
 }
 # st_new NAME EPOCH: the waiver set-builds is to print for the tree NAME: the
 # eight installed hashes, the render pair's among them.
@@ -1002,11 +1040,17 @@ st_seatcase() {
 
 self_test_all() {
   STDIR=$(mktemp -d) || { say 'refused: self-test cannot make a temporary folder'; exit 2; }
+  # Keep the sample waiver and the sample clock in the same time window.
+  mkdir "$STDIR/bin" || st_fail 'cannot make the sample clock folder'
+  printf '#!/bin/sh\necho 2026-01-08T00:00:00Z\n' > "$STDIR/bin/date" || st_fail 'cannot write the sample clock'
+  chmod 0755 "$STDIR/bin/date" || st_fail 'cannot set the mode of the sample clock'
+  PATH="$STDIR/bin:$PATH"
+  : > "$STDIR/no-units"
   for _u in $UNITS_ORDER; do printf '%s loaded active\n' "$_u"; done > "$STDIR/units"
   printf '%s %s\n' "$L_START_WORDS" 'sample start line' > "$STDIR/journal"
 
   st_tree clean
-  st_run clean check
+  st_run clean check "$STDIR/no-units"
   [ "$RC" = 0 ] && st_has 'check: ok' || st_fail "a clean tree: $OUT"
   st_ok 'a clean tree passes check'
 
@@ -1149,7 +1193,7 @@ EOF
   done
 
   st_tree nowaiver
-  st_run nowaiver install
+  st_run nowaiver install "$STDIR/no-units"
   { [ "$RC" = 0 ] && st_has 'pin waiver absent' && [ ! -e "$STDIR/nowaiver/root$L_WAIVER" ]; } || st_fail "an install with no waiver: $OUT"
   st_ok 'an install with no waiver passes and makes none'
 

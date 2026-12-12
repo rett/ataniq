@@ -176,6 +176,11 @@ owner installs a new one. And every start still needs the seat decision.
 
 ## Running a deploy
 
+When the dev render broker or render witness is running, have the owner
+install or renew its waiver before `deploy.sh --run`. The helper checks the
+waiver before staging and again before installing. Renewal can extend the
+waiver up to the build’s dev sunset.
+
 **Before upgrading a pre-anchor render witness**, preserve its state. The new
 dev render witness refuses to open a journal whose genesis mark lacks
 `broker_key`. The deploy helper restarts running render services, so do this
@@ -327,6 +332,10 @@ The helper's refusal codes:
 - `waiver`: `set-builds` failed, timed out or printed nothing, its output
   changed more than it may (`waiver changed`), or the epoch is the largest
   (`waiver epoch-max`);
+- `waiver-stale`: a render service is loaded and active and the waiver is
+  absent, its `not_after` has been reached, or the dev sunset has been
+  reached. The detail names the failed check. Before `deploy.sh --run`,
+  renew an expired waiver if either render service is running.
 - `legacy-rollback`: the candidate's help probe failed or omitted the rollback
   check, and the gate holds a key list or enrollment marker, or its folder
   could not be checked;
