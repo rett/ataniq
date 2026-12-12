@@ -715,6 +715,34 @@ Ed25519 signing key and activation epoch.
    `anchor store broken: storage failure, reopen required`. The witness
    stops answering broker reads and advances until the store is reopened.
 
+**Before rolling back to a release whose witness predates the anchor**, the
+owner must remove the top-level `anchor` member from `CONFIG`. Keep the anchor
+store directory intact. The older witness rejects unknown configuration
+members and would refuse to start, stopping home checkpoints. With the member
+removed, brokers that require the anchor refuse to start. Running brokers
+stop accepting new paid calls within 24 hours of their last verified contact.
+
+**If the configured anchor store fails to open**, the witness exits with
+status 1 before it can serve home checkpoints. The unit's
+`RestartPreventExitStatus=1` keeps the witness down. As owner, check
+`systemctl status ataniq-witness.service` and identify the cause.
+
+- If the store was never initialized, follow step 4 above to run
+  `init --anchor` as the witness account with the witness stopped.
+- If the store belongs to a different signing key or epoch, follow
+  “When re-provisioning the authority witness” below.
+- If the store is damaged, check the storage and preserve the damaged store
+  as evidence. Never delete it. With the witness stopped, restore the
+  authority's own anchor store from a clean backup of its `journal` and
+  `tip` taken together, or initialize a replacement store. A replacement
+  store requires every broker to start over with fresh state and a fresh
+  key. Never enroll an existing broker key in the replacement store.
+
+To resume home checkpoints during repair, remove the `anchor` member from
+`CONFIG`, preserve the store and start `ataniq-witness.service` again.
+While `anchor` is removed, anchored brokers refuse to start. Running anchored
+brokers halt new paid calls within 24 hours of their last verified contact.
+
 **If the AI host's broker state was restored behind the anchor**, the only
 way forward is to start over. Fence the broker and retire its old slot as
 local root on the authority host.

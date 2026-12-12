@@ -176,6 +176,37 @@ owner installs a new one. And every start still needs the seat decision.
 
 ## Running a deploy
 
+**Before upgrading a pre-anchor render witness**, preserve its state. The new
+dev render witness refuses to open a journal whose genesis mark lacks
+`broker_key`. The deploy helper restarts running render services, so do this
+before `deploy.sh --run`. As lead in the root shell on the scratch machine,
+stop the sockets and services so socket activation cannot reopen the state.
+Choose a new `EVIDENCE_DIR` outside both state folders on the same filesystem.
+Move both folders there intact. Keep them as evidence. Never delete them or
+move them back.
+
+```sh
+systemctl stop ataniq-dev-render.socket ataniq-dev-render-operator.socket
+systemctl stop ataniq-dev-render.service
+systemctl stop ataniq-dev-render-witness.socket ataniq-dev-render-witness.service
+mkdir -m 0700 EVIDENCE_DIR
+mv /var/lib/ataniq-devlaunch-render /var/lib/ataniq-devlaunch-render-witness EVIDENCE_DIR/
+```
+
+Leave the pair stopped through the deploy. With both state folders fresh,
+the next broker start makes a new key (with remote anchoring enabled, the
+authority must answer first). For anchored use, the lead reads
+`broker_key_id` and the full `broker_public_key` line from the dev broker's
+journal on the scratch machine. The lead's work stays on scratch. On the
+authority host, the owner alone types `ataniq-witness anchor-enroll` as
+local root using that public key.
+The owner compares the returned slot and fingerprint with the recorded
+`broker_key_id` and pins the matching fingerprint as `broker_key_id` on
+Qargi's side before anchored use resumes. Starting over also requires
+re-provisioning the operator configuration and credentials and re-issuing
+envelopes under the new broker key. Only the owner enters provider keys.
+Follow the [anchor sitting](../../docs/render-broker.md#anchor-sitting).
+
 ```
 deploy.sh --run HOST [--rev REV]
 deploy.sh --dry [HOST] [--rev REV]
@@ -204,6 +235,14 @@ the action of each unit line follows from its state before: a unit that was
 smoke failure. So is a unit that was not running before the install and is
 running (or starting, reloading or stopping) after it, since
 it may run the old executable: restart that unit by hand, or deploy again.
+
+A running dev anchor relay keeps the old executable because neither
+`deploy.sh` nor `deploy-root.sh` restarts its unit. After the deploy, the lead restarts
+that running relay by hand as root on the scratch machine.
+
+```sh
+systemctl restart ataniq-dev-render-anchor-relay.service
+```
 
 The seat is judged by its Go build information, by the same function
 `judge_seat` in both scripts, and never by searching its bytes for lines of
@@ -351,18 +390,20 @@ except where the owner is named:
    file from the commit to deploy (the plan read, `--confirm HEX`, then
    `systemctl daemon-reload`). It makes the render gate group, the render run
    folders and the six render units, including the anchor relay.
-2. Deploy with `deploy.sh --run HOST` (it installs the eleven executables and
+2. If upgrading a pre-anchor render witness, move the old render state
+   aside as described under [Running a deploy](#running-a-deploy).
+3. Deploy with `deploy.sh --run HOST` (it installs the eleven executables and
    rewrites the digests and the waiver's `builds`).
-3. Write the dev signers file, the packs and the gate peers file (the dev
+4. Write the dev signers file, the packs and the gate peers file (the dev
    names' `RENDER_SIGNERS`, `RENDER_PACKS` and `RENDER_GATE_PEERS`, root's,
    by hand). The owner keeps the owner pin key.
-4. For a scratch trial with remote anchoring, first configure the pins and firewall
+5. For a scratch trial with remote anchoring, first configure the pins and firewall
    as described in [the install guide](../../deploy/ai-host/svc-users/INSTALL.md#the-anchor-relay)
    and start `ataniq-dev-render-anchor-relay.service`. A trial with the dev
    anchor switched off can proceed directly to the sockets. Start the dev render units: the witness's socket, then the broker's gate and
    operator sockets (the services start on use). The owner types
    `ataniq-render key enter` for a provider key.
-5. Only now render the lead's inputs again (`agent-kit.sh --write`) and take a
+6. Only now render the lead's inputs again (`agent-kit.sh --write`) and take a
    new seat decision for each lead, since the inputs file, and so the start
    card's definition, changed.
 
@@ -370,7 +411,7 @@ Do not re-render before step 1 has made the render gate group and the run
 folder: an inputs file that names `sources.render_gate_dir` makes the launcher
 add a group, and the holder bind a folder, that do not exist yet, so every
 managed dev lead start breaks, whether or not that lead uses the broker. Start
-the render units (step 4) before the re-render too, so that the gate answers
+the render units (step 5) before the re-render too, so that the gate answers
 when a lead first uses it.
 
 ## Teardown
