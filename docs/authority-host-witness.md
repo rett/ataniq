@@ -612,17 +612,36 @@ The anchor lives inside the existing authority-host witness service. The
 witness polls the relay on the AI host using its existing service certificate,
 Ed25519 signing key and activation epoch.
 
-1. As the owner on the authority host, switch to a signed release whose
-   witness knows the anchor kinds. Keep the existing home configuration
-   through the switch. Use the active release's `bin/ataniq-witness` for the
-   commands below. `CONFIG` is the absolute path to the witness configuration.
+1. As the owner on the authority host, add one accept line before the
+   witness UID's final drop in the existing nftables output filter, in the
+   persistent ruleset. Use the numeric witness UID. For IPv6 substitute
+   `ip6 daddr`. The service's existing address allowance covers the relay.
+
+   ```nft
+   meta skuid WITNESS_UID ip daddr HOME_ADDRESS tcp dport ANCHOR_PORT accept
+   ```
+
+   As for the home rule, verify the live rules, their order and counters.
+   Capture the reviewed ruleset with `sudo nft list ruleset > nft.txt`.
+   [Release baseline procedure](../deploy/authority-host/README.md#filling-the-allowlists)
+
+2. Fill the release tree with `ah-release baseline` (`--nft nft.txt`) and the
+   approved unit and port lists, from a source whose witness knows the anchor
+   kinds. Build it and switch to that one signed release, which carries both
+   the anchor-aware witness and the new `share/nft.digest`. Keep the existing
+   home configuration through the switch. Do this in the same sitting as step
+   1 and do not reboot in between: until the switch, a post or full no-AI
+   check (one runs at every boot) reports `HIT nft ruleset digest-differs`
+   and inhibits the witness's decisions, broker reads and advances included.
+   Use the active release's `bin/ataniq-witness` for the commands below.
+   `CONFIG` is the absolute path to the witness configuration.
    [Release switch procedure](../deploy/authority-host/README.md#putting-a-release-on-the-host)
 
    ```sh
    sudo ah-fetch --second-builder-digest DIGEST RELEASE_ID
    ```
 
-2. Add this top-level member to `CONFIG`. Use the canonical literal IP from
+3. Add this top-level member to `CONFIG`. Use the canonical literal IP from
    `home_endpoint` and the relay's separate decimal TCP port. Bracket an IPv6
    address. Replace `RELAY_TLS_PIN` with the independently verified lowercase
    hex SHA-256 of the relay's TLS public key (SPKI). It must be distinct from
@@ -637,22 +656,6 @@ Ed25519 signing key and activation epoch.
      "poll_interval_ms": 1000
    }
    ```
-
-3. Add one accept line before the witness UID's final drop in the existing
-   nftables output filter. Use the numeric witness UID. For IPv6 substitute
-   `ip6 daddr`. The service's existing address allowance covers the relay.
-
-   ```nft
-   meta skuid WITNESS_UID ip daddr HOME_ADDRESS tcp dport ANCHOR_PORT accept
-   ```
-
-   As for the home rule, verify the live rules, their order and counters.
-   Capture the reviewed ruleset with `sudo nft list ruleset > nft.txt`.
-   Use that listing with `ah-release baseline` (`--nft nft.txt`) and the
-   approved unit and port lists. Build from the filled tree and switch to
-   the signed release carrying its new `share/nft.digest`. A post or full
-   no-AI check using the old digest reports `HIT nft ruleset digest-differs`.
-   [Release baseline procedure](../deploy/authority-host/README.md#filling-the-allowlists)
 
 4. As root, stop the witness. Create the dedicated, empty anchor directory
    owned by the witness account, mode 0700. Sync it and its parent. Initialize

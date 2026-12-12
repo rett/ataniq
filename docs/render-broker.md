@@ -140,6 +140,9 @@ broker_public_key ssh-ed25519 ...
 
 Read the pin from the journal after the first start. The broker also prints it
 when a challenged read finds that its existing key has no authority slot.
+Enrolling an existing key is only for the first adoption of the anchor. After an
+anchor store replacement or a witness re-provisioning, never enroll an existing
+key: start over with a new key, as described under the anchor's capacity.
 The key is made before the broker looks for the owner pin, so the line is
 printed even when that first start then stops because the pin file is missing.
 
@@ -360,7 +363,9 @@ the render executables and the broker's ordinary configuration is in place.
    the poll, allow its outbound port and initialize the anchor with the
    witness stopped. Start the witness. If you already have the broker's
    public key line and fingerprint, complete enrollment and check the slot
-   now. For a new broker, return for enrollment after the next step.
+   now. For a new broker, return for enrollment after the next step. Enroll
+   an existing broker key only when adopting the anchor for the first time,
+   never after an anchor store replacement or witness re-provisioning.
    [Render-broker anchor](authority-host-witness.md#render-broker-anchor)
 
 4. **AI host.** Start the relay first, then the broker. Read the broker's
