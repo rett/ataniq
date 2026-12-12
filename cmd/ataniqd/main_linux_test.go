@@ -162,6 +162,10 @@ func TestUsage(t *testing.T) {
 	if code := ta.run([]string{"--help"}); code != 0 || !strings.Contains(ta.out.String(), "The ordinary run mode is read-only") {
 		t.Fatalf("--help: %d %q", code, ta.out.String())
 	}
+	help := strings.Join(strings.Fields(ta.out.String()), " ")
+	if !strings.Contains(help, "six managed executables plus the render broker and witness when both are present") {
+		t.Errorf("--help omits the render pair from the draft hashes")
+	}
 	ta = newTestApp(t, nil)
 	if code := ta.run([]string{"run", "-h"}); code != 0 {
 		t.Fatalf("run -h: %d", code)

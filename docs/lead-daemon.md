@@ -463,10 +463,13 @@ The owner's steps:
    bytes: RFC 8785 and exactly one final LF.** A copy that loses or gains a
    newline, or any other byte, is refused, and the signature would not verify
    over it anyway.
-4. Root installs the record and its signature and, the first time, the signer
-   pin. Install all three as regular, single-link files owned by `root:root`,
-   mode `0644`, in the kit's `/etc/ataniq` directory (`root:root`, mode
-   `0755`). This gives the daemon, broker, render witness and anchor relay read access.
+4. On a host with render units, root first stops the render sockets, broker,
+   witness and anchor relay. Install the record, signature and signer pin as
+   regular, single-link files owned by `root:root`, mode `0644`, in the kit's
+   `/etc/ataniq` directory (`root:root`, mode `0755`). This gives the daemon,
+   broker, render witness and anchor relay read access. Once all three files
+   are in place, start the render units. A unit started mid-install refuses
+   once and stays failed.
 5. Once the home has made its launch log, root writes the `log_id` that
    `ataniq-home pins` prints into the managed configuration.
 6. Run `ataniqd activation check` and compare its `sha256` with the one noted

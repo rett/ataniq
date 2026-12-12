@@ -4,7 +4,8 @@
   scratch) before opening state, keys or sockets.
   On upgrade, a host with a six-hash record or no record cannot start either
   render service or the relay until the owner drafts and signs a new record
-  with both render hashes and has it installed. A diagnostic now names the
+  with both render hashes. Stop the render units, install the record,
+  signature and signer pin, then start the units. A diagnostic now names the
   cause before `refused: activation-render-hash`. For an invalid record it
   includes the loader's reason code, such as `waiver-expired`.
   On scratch, even a running broker's witness needs a live waiver to restart.

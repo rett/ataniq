@@ -79,8 +79,9 @@ are refused at exit 2.
                     host (exactly the file bytes) on standard output, and
                     its sha256 and a reminder on standard error; it reads
                     the managed configuration (default the build's fixed
-                    path) and hashes the six executables of the build's
-                    folder, and nothing else; never as root. Every input
+                    path) and hashes the six managed executables plus the
+                    render broker and witness when both are present in the
+                    build's folder. Run as an unprivileged user. Every input
                     but --config is required: nothing is guessed
   activation check  read and verify the installed activation record and
                     print one line, activation ok epoch N sha256 HEX
