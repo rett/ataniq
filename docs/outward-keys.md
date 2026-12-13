@@ -8,55 +8,67 @@ in any owner store.
 | Role | Key 1 | Key 2 | Key 3 | Where trusted |
 | --- | --- | --- | --- | --- |
 | Git push | Touch | Touch | No | Git host's login keys |
-| Commit and tag signing | PIN + touch | PIN + touch | No | Git host's signing keys and repository's allowed signers |
-| Trust bootstrap | PIN + touch | PIN + touch | No | Bootstrap verifier |
+| qargi signs release tags, release files and the owner-trust bootstrap commit | PIN + touch | PIN + touch | No | `/etc/qargi/owner_signers` |
+| Signing commits by hand (optional) | PIN + touch | PIN + touch | No | Git host's signing keys and repository's allowed-signers file with `namespaces="git"` |
 | Managed desk login | PIN + touch | PIN + touch | No | Desk account's authorized keys on the AI host |
 
 Give each SSH role a separate resident credential (`-O resident`) with its
-own `-O application=ssh:NAME`. Use `-O verify-required` for commit and tag
-signing, the trust bootstrap and the desk login. Other SSH uses, including
+own `-O application=ssh:NAME`. Use `-O verify-required` for qargi's owner
+credential, optional commit signing and the desk login. Other SSH uses, including
 push, require touch only. Never use `no-touch-required`.
 
 The private part stays on the security key. On a new laptop, `ssh-keygen -K`
 reads back the resident handles and requires the PIN. Anyone holding a key
-can use a touch alone for any role that needs no PIN. Guard both the keys
-and the laptop's handle files.
+and its handle file can use a touch-only credential. Guard the keys and
+their handle files wherever they live.
 
 The phone passkey stays paired at the seat as the recovery factor. If both
 owner keys are lost, the owner follows a written drill to re-enrol their
 replacements. There is no standing recovery key.
 
-For the owner's own pushes and Git signatures on the development host (the
-AI host), use the laptop's ssh-agent. Below, the laptop's keys are the
-push and signing credentials it uses through their handles.
+For the owner's own pushes and commit signatures on the development host
+(the AI host), use the laptop's ssh-agent. Below, 'the laptop's keys' means
+the push and signing handle files on the laptop.
 
 - Load each with a confirmation for each use (`ssh-add -c`), a lifetime
   (`-t`) and, for a login key, the hosts it may reach (`-h`).
-- The agent is forwarded to the development host only for a push or release
-  session, never for an everyday one, on a connection of its own
+- The agent is forwarded to the development host only for a push session,
+  or one that signs commits, never for an everyday one, on a connection of its own
   (`ControlMaster=no`, `ControlPath=none`), and torn down when the step is
   done: `ssh-add -D` on the outward agent, then close the forwarded login.
 - A confirmation is accepted only right after the owner started the step
   that causes it; any other prompt is refused and treated as an incident
   (see [which confirmations to accept](#forwarding-the-agent)).
-- The owner's private push and signing keys never live on the AI host.
-  Its [repository deploy keys](#git-fetch-and-push) are separate.
+- No private key for the authority host or for signing lives on the AI host.
+  The only git-remote keys there are the per-repository deploy keys.
 
-The owner pulls each release with `ah-fetch` in their own session on the
-authority host and signs it there. **The release signing key lives on the
-authority host**, in a root-only folder, behind its passphrase, and nowhere
-else: not on the laptop, not in an agent, not on an AI host. The
+The owner pulls each authority-host release with `ah-fetch` in their own
+session on the authority host and signs it there. **The release signing key
+lives on the authority host**, in a root-only folder, behind its passphrase,
+and nowhere else: not on the laptop, not in an agent, not on an AI host. The
 [deploy manual](../deploy/authority-host/DEPLOY.md#the-signing-key) covers
 this key and the authority host's separate fetch key, which can only read
 the AI host's export folder.
 
-The placeholders: `AI-HOST` is the development host and `git@GIT-HOST` the git
-host's ssh login, each named as the laptop's `known_hosts` names it; `OWNER/REPO`
-is the repository on the git host. `PUSH-KEY` and `SIGNING-KEY` are handle
-files on the laptop. `OLD-KEY` is an exposed key. `PRINCIPAL` is the switch policy's
-`principal`; `/KNOWN-HOSTS-FILE` is a known-hosts file you keep on the
-development host with the git host's key, checked against the fingerprint the
-git host publishes.
+## How qargi signs releases
+
+qargi signs release tags and release files with `ssh-keygen -Y sign -f HANDLE`
+using a resident `ed25519-sk` credential. qargi uses no agent. Plug the
+security key into the machine where qargi runs and keep the `ssh:qargi-owner`
+handle file there. See qargi's owner-keys guide.
+
+## Placeholders
+
+- `AI-HOST` is the development host and `git@GIT-HOST` the git host's ssh
+  login. Use the names in the laptop's `known_hosts`.
+- `OWNER/REPO` is the repository on the git host.
+- `PUSH-ACCOUNT` is the account that uses the [deploy key](#git-fetch-and-push).
+- `PUSH-KEY` and `SIGNING-KEY` are handle files on the laptop.
+- `HANDLE` is the owner handle file on the machine running qargi.
+- `OLD-KEY` is an exposed key.
+- `PRINCIPAL` is the switch policy's `principal`.
+- `/KNOWN-HOSTS-FILE` is a known-hosts file on the development host with the
+  git host's key, checked against the fingerprint the git host publishes.
 
 ## The managed desk login
 
@@ -96,11 +108,12 @@ lead pane. The host enforces user verification and touch, accepts only the
 configured security-key algorithm and forces the desk program. The owner
 uses the [desk account kit](../deploy/ai-host/desk/README.md) to check
 `verify-required` on the desk keys and in the effective sshd settings.
+Key 3's test desk account is covered by the desk kit.
 
 ## Forwarding the agent
 
-The owner's push and signing keys are used on the development host through
-the laptop's agent alone, forwarded for the one session that needs them.
+The owner's push and commit signing keys are used on the development host
+through the laptop's agent alone, forwarded for the one session that needs them.
 
 1. **Load the keys into an agent of their own** on the laptop, with a
    confirmation for each use (`-c`) and a lifetime (`-t`). A second agent for
@@ -135,8 +148,8 @@ the laptop's agent alone, forwarded for the one session that needs them.
    connection gets that master's forwarded agent (often none, or the everyday
    one), not the one named here. With a single agent that holds nothing but such
    keys, `ssh -o ControlMaster=no -o ControlPath=none -A AI-HOST` does the same.
-   For an alias, set these on an alias of its own that you use only for push
-   and release sessions, never on the everyday one:
+   Reserve this alias for pushing or signing commits. Keep these settings
+   off the everyday alias.
 
    ```
    Host ai-outward
@@ -168,9 +181,9 @@ the laptop's agent alone, forwarded for the one session that needs them.
    and close the forwarded login (`exit`).
 
 The agent's `-c` confirmation is separate from the security key's touch and
-any required PIN. FIDO2 keys (`ed25519-sk`) need OpenSSH 8.2 or newer on the
-laptop (with its FIDO library) and on the server's `sshd`. With `-h`, every
-hop still needs 8.9 or newer.
+any required PIN. Use OpenSSH 8.2 or newer for security keys, and 8.4 or newer
+for `verify-required` (on the laptop and on the desk's sshd). The laptop
+needs its FIDO library. With `-h`, every hop still needs 8.9 or newer.
 
 ## Git: fetch and push
 
@@ -178,6 +191,11 @@ For pushes from the AI host, give each repository one deploy key with write
 access to that repository alone. Set [rulesets](#branch-and-tag-protection)
 on `master` and on tags that only the owner may bypass. Keep the hosting
 CLI's login on the AI host limited to read-only scopes.
+
+Keep the deploy key in the pushing account's `~/.ssh`, owned by `PUSH-ACCOUNT`
+with mode `0600`. Managed lead accounts and every other service account
+must be unable to read it. Use its own ssh alias or remote, never the owner's
+hardened checkout, whose `core.sshCommand` sets `IdentityFile=none`.
 
 Managed leads hold no push credential at all. An authority-side relay is
 planned for publishing their work.
@@ -217,17 +235,20 @@ git remote -v
   `git push` fails without the forwarded agent. With it, confirm on the
   laptop and touch the key. Push needs no PIN.
 
-## Signing commits and tags
+## Signing commits
 
-Both commit and tag signing require the PIN and a touch. Give Git the
-signing credential's public key as a literal so `user.signingkey` names
-no file. Git asks the forwarded agent to sign and the private part stays
-on the security key.
+Signing commits by hand is optional. If you do, use a separate
+`ssh:ataniq-sign` credential with PIN plus touch. Git's verifier does not
+check the PIN flag. The credential's `verify-required` setting enforces it.
+[qargi signs release tags](#how-qargi-signs-releases), not Git.
+
+Give Git the signing credential's public key as a literal so
+`user.signingkey` names no file. Git asks the forwarded agent to sign and
+the private part stays on the security key.
 
 ```
 git config gpg.format ssh
 git config user.signingkey 'key::sk-ssh-ed25519@openssh.com AAAA...PUBLIC-KEY signing-key'
-git config tag.gpgSign true
 ```
 
 Load the signing key with a confirmation and a lifetime, but without `-h`: the
@@ -243,9 +264,9 @@ as a login key: keep it out of every `authorized_keys` and off the git host's
 list of login keys (register it there as a signing key only).
 
 Every allowed-signers line must carry a namespace option. Use
-`namespaces="git"` on each line in a repository's allowed-signers file
-and `namespaces="authority-host-release"` on each line in the authority
-host's release signers file.
+`namespaces="git"` in a repository's allowed-signers file,
+`namespaces="git,qargi-release-file/1"` in `/etc/qargi/owner_signers` and
+`namespaces="authority-host-release"` in the authority host's release signers file.
 
 The key that signs authority-host releases is a different key. It is made on the
 authority host, kept there in a root-only folder with its passphrase, and used
@@ -254,33 +275,39 @@ there by `ah-fetch` in the owner's own root session, in the namespace
 the owner's phone. On a page served by the authority host, the owner would
 use WebAuthn with the security key over NFC. This needs an NFC trial and
 its own design. Until then the passphrase-protected key stays in use.
-There is no planned switch to an SSH security key for releases.
+There is no planned switch to an SSH security key for authority-host releases.
 
-For now the owner signs [render-broker](render-broker.md) envelopes,
-reconcile records and release records with a software `ssh-ed25519` key,
-protected by a passphrase in production. Hardware keys come later.
+For now the owner signs the five render-broker owner records with a software
+`ssh-ed25519` key, the only type `/etc/ataniq/render-signers` accepts.
+See the [render-broker guide](render-broker.md) for the five namespaces.
 
-## The cutover: from old keys to the laptop's
+## The cutover for both roles on each owner key
 
 Loading the laptop's keys does not revoke the owner's old keys. A personal
 push or signing key that lived on the development host (or anywhere an agent
 session could read it) still works wherever it is trusted, until that trust is
 withdrawn. Such a key is exposed: it is replaced, never moved to the laptop.
-Make the cutover once, for both keys, before the first session that uses the
-laptop's:
+Make the cutover once for both roles on each owner key before the first
+session that uses the laptop's keys. Replace the push key and, if you sign
+commits by hand, the commit signing key. Revoke exposed keys even if you
+stop signing commits.
 
 1. **Make new, distinct keypairs on each owner key.** Run these commands on
    the laptop for key 1 and again for key 2, choosing fresh handle files
    each time. Never copy an exposed key to the laptop, and never use one
-   keypair for two roles.
+   keypair for two roles. Run the second command only for commit signing.
 
    ```sh
    ssh-keygen -t ed25519-sk -O resident -O application=ssh:ataniq-push -f PUSH-KEY
    ssh-keygen -t ed25519-sk -O resident -O verify-required -O application=ssh:ataniq-sign -f SIGNING-KEY
    ```
-2. **List what is trusted now, in every key store.** There are two:
+2. **List what is trusted now, in every key store.**
    - the git host: its list of login keys (and deploy keys) for the account
-     and the repository, and its list of signing keys;
+     and the repository, and its list of signing keys
+   - the repository's allowed-signers file (`gpg.ssh.allowedSignersFile`),
+     if there is one, for `git verify-commit` and `git verify-tag`
+   - qargi's `/etc/qargi/owner_signers` for release tags, release files and
+     the owner-trust bootstrap commit
    - the authority host's release signers: the file the switch policy names
      (`allowed_signers` in `/etc/authority-host/switch-policy.json`, for
      example `/etc/authority-host/allowed_signers`), which `ah-switch`
@@ -291,18 +318,17 @@ laptop's:
      makes it unneeded, an older release key (see [the signing
      key](../deploy/authority-host/DEPLOY.md#the-signing-key), step 6).
 
-   Beside them, the repository's allowed-signers file
-   (`gpg.ssh.allowedSignersFile`), if there is one, decides what
-   `git verify-commit` and `git verify-tag` accept. An older host may still
-   have a deploying account whose `authorized_keys` holds a deploy key: remove
-   the account (see [the deploy
+   An older host may still have a deploying account whose `authorized_keys`
+   holds a deploy key. Remove the account (see [the deploy
    manual](../deploy/authority-host/DEPLOY.md#removing-the-deploying-account-of-an-older-host)).
-3. **Check the fingerprints of both keys.** For each owner key, run
-   `ssh-keygen -lf PUSH-KEY` and `ssh-keygen -lf SIGNING-KEY` (or the `.pub`
-   files). Expect two different fingerprints. Register each push key as a
-   login key on the git host and each signing key only as a signing key on
-   the git host and in the repository's allowed-signers file. The release
+3. **Check the fingerprints for both roles on each owner key.** Run
+   `ssh-keygen -lf PUSH-KEY` and, for commit signing, `ssh-keygen -lf SIGNING-KEY`
+   (or use the `.pub` files). With both roles, expect two different
+   fingerprints. Register each push key as a login key on the git host
+   and each commit signing key only as a signing key on the git host and
+   in the repository's allowed-signers file. The authority host's release
    signers file holds the authority host's key, never one of these.
+   Check qargi's owner credentials separately with its owner-keys guide.
 4. **Withdraw the old trust.** Remove every old key from those stores: the
    old push key from the git host's login and deploy keys, the old signing key
    from the git host's signing keys, and, in the release signers file, the line
@@ -325,18 +351,19 @@ laptop's:
      it with the signing time recorded in the object, which whoever holds the
      key writes, so it cannot tell when a signature was really made.
 
-   Then delete the old private keys where they lived. Keep the AI host's
-   per-repository deploy keys separate from the owner's credentials.
-5. **Check what remains usable once the laptop's keys are loaded.** In the
-   owner's checkout, `ssh-add -l` lists only the forwarded keys, each with
-   its laptop fingerprint. Without the agent (`env -u SSH_AUTH_SOCK`), a push
-   fails with `Permission denied (publickey)`; an old key, tried by name
+   Then delete the old private keys where they lived. Check that no file in
+   `~/.ssh` or elsewhere on the AI host holds a private key for the git host,
+   the authority host or signing, except the per-repository deploy keys.
+5. **Check what remains usable once the laptop's keys are loaded.**
+   `ssh-add -l` lists only the forwarded keys, each with its laptop fingerprint.
+   In the owner's checkout, a push without the agent (`env -u SSH_AUTH_SOCK`)
+   fails with `Permission denied (publickey)`. An old key, tried by name
    (`ssh -o IdentitiesOnly=yes -o IdentityAgent=none -i OLD-KEY git@GIT-HOST`
    from wherever a copy may remain), is refused by the git host. For
    signatures, check the old key's rejection and the new key's acceptance in
    each verifier:
-   - **The release verifier**, from your root session on the authority host,
-     with the command `ah-switch` runs:
+   - **The authority-host release verifier** runs in your root session on
+     the authority host. Use the same command as `ah-switch`.
 
      ```
      ssh-keygen -Y verify -f /etc/authority-host/allowed_signers -I PRINCIPAL -n authority-host-release -s SHA256SUMS.sig < SHA256SUMS
@@ -348,17 +375,23 @@ laptop's:
      (`ssh-keygen -Y sign -f /root/ataniq-signing/owner_ed25519 -n authority-host-release FILE`,
      then the same command with `-s FILE.sig < FILE`) must pass with
      `Good "authority-host-release" signature for PRINCIPAL`.
-   - **Git:** a commit or tag signed with the old key does not verify
-     (`git verify-commit`, `git verify-tag`), whatever its recorded date, and
-     a new tag signed with the new key does.
+   - **Git** rejects a commit or tag signed with the old key
+     (`git verify-commit`, `git verify-tag`), whatever its recorded date.
+     If you sign commits by hand, check that `git verify-commit` accepts a
+     new commit signed with the new key.
+   - **For release tags and release files**, use qargi's own release verifier
+     with `/etc/qargi/owner_signers`.
 
-   What remains usable is the laptop's keys, through the forwarded agent,
-   within their `-h` limits, one confirmation at a time.
+   For the owner's pushes and commit signatures, only the laptop's keys
+   remain usable through the forwarded agent, one confirmation at a time.
+   The push key stays within its `-h` limits. The qargi handle file stays
+   on the machine where qargi runs.
 
 ## Branch and tag protection
 
 Branch and tag protection on the git host is the owner's setting. Apply
 rulesets to `master` and to tags. Only the owner may bypass them. A
-repository's write-enabled deploy key gets no bypass. Forbid force pushes
+repository's write-enabled deploy key gets no bypass, so the AI host can
+push only to other branches, and cannot create or move tags. Forbid force pushes
 and deletion on `master` and `develop`, and moving or deleting release tags.
 Nothing here sets or checks these protections.
