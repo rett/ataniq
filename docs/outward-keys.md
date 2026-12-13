@@ -52,10 +52,10 @@ the AI host's export folder.
 
 ## How qargi signs releases
 
-qargi signs release tags and release files with `ssh-keygen -Y sign -f HANDLE`
-using a resident `ed25519-sk` credential. qargi uses no agent. Plug the
-security key into the machine where qargi runs and keep the `ssh:qargi-owner`
-handle file there. See qargi's owner-keys guide.
+qargi signs release tags and release files with the owner's resident
+`ssh:qargi-owner` credential, through `ssh-keygen -Y sign` and never through
+an agent. qargi's owner-keys guide says where the signature is made and how
+the signed file reaches qargi; this page does not repeat it.
 
 ## Placeholders
 
@@ -64,7 +64,6 @@ handle file there. See qargi's owner-keys guide.
 - `OWNER/REPO` is the repository on the git host.
 - `PUSH-ACCOUNT` is the account that uses the [deploy key](#git-fetch-and-push).
 - `PUSH-KEY` and `SIGNING-KEY` are handle files on the laptop.
-- `HANDLE` is the owner handle file on the machine running qargi.
 - `OLD-KEY` is an exposed key.
 - `PRINCIPAL` is the switch policy's `principal`.
 - `/KNOWN-HOSTS-FILE` is a known-hosts file on the development host with the
@@ -384,8 +383,7 @@ stop signing commits.
 
    For the owner's pushes and commit signatures, only the laptop's keys
    remain usable through the forwarded agent, one confirmation at a time.
-   The push key stays within its `-h` limits. The qargi handle file stays
-   on the machine where qargi runs.
+   The push key stays within its `-h` limits.
 
 ## Branch and tag protection
 
