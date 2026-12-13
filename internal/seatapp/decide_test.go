@@ -1157,6 +1157,8 @@ func TestSeatDecideWords(t *testing.T) {
 		{ErrCannotDecide, 409, "cannot_decide", "The card cannot be decided now. Look at it again."},
 		{ErrAssertionRefused, 403, "assertion_refused", "The phone's answer was not accepted. If this repeats, check the seat at the desk."},
 		{ErrKindRefused, 403, "kind_refused", "This project does not take decisions from this kind of passkey."},
+		{ErrKeyProbation, 403, "key_probation", "A newly added key cannot approve key changes for 24 hours."},
+		{ErrClockBack, 409, "clock_back", "The host's clock is behind its records. Nothing was added."},
 		{ErrBusy, 503, "desk_busy", "The desk is busy. Try again in a few minutes."},
 		{ErrNotOffered, 503, "decide_unavailable", "The desk does not take decisions from the phone now."},
 		{ErrDaemonUnavailable, 503, "daemon_unavailable", "The desk cannot be reached. Nothing was sent."},

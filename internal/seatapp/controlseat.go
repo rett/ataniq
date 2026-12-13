@@ -188,6 +188,7 @@ var controlNotes = map[string]string{
 	"locked":             "The desk was locked. Its connections were ended.",
 	"brake-off":          "The brake was switched off for this desk.",
 	"target-unavailable": "That passkey is no longer available for removal.",
+	"key-probation":      sayProbation,
 	"stale":              "The window had changed. Nothing was done. Look at the desk again.",
 	"busy":               "The desk is busy. Try again in a minute.",
 	"unavailable":        "The desk cannot be reached. Nothing was done.",
@@ -297,6 +298,9 @@ func (a *app) controlAct(w http.ResponseWriter, r *http.Request, s Session) {
 		return
 	case errors.Is(err, ErrControlStale) && req.Act == ControlActKeyRemove:
 		a.seeOther(w, controlPath, "target-unavailable")
+		return
+	case errors.Is(err, ErrKeyProbation) && req.Act == ControlActKeyRemove:
+		a.seeOther(w, controlPath, "key-probation")
 		return
 	case errors.Is(err, ErrControlStale):
 		a.seeOther(w, controlPath, "stale")

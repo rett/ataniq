@@ -74,6 +74,7 @@ to see that gate's Desk.
 | Window | Match the short code with the fixed row on your desk. Check the home, desk account, leads, launches, permitted operations and deadlines. A lead awaiting its first launch shows “no launch yet”. Approval opens that window on the requesting connection and lets it request the first start, which needs its own seat card. The seat on the authority host needs a release that reads this form. An older seat cannot display the card, so the window stays closed. |
 | Start | Compare the start request's own code. Check the lead and preceding launch, definition, provider, sandbox, egress, workspace and budget. Under the dev waiver, the card displays root's description of the trial. Approve only a trial you intend to start. Approval grants one start under that window, which the desk can confirm. |
 | Unlock | Check which desk was locked and why. Approval lifts that lock and restores its brake. |
+| Key addition | Approve only if you are adding this key now, at the root terminal. Match the short code with the terminal and compare all eight words in order on the card, the terminal and the new device. Check the principal, passkey ID, gate fingerprint, both SHA-256 digests and the request and expiry times. The kind, model, AAGUID and backup flags are “Claimed, not proven”. If a field is missing or cut, the phone offers only Deny while the card is pending. |
 | Key removal | Check the passkey ID. Approving removal of the last paired owner key requires owner recovery. |
 | Renew | The seat can display and decide a replacement window for a specific epoch. The managed desk protocol has no renewal request yet. |
 
@@ -1280,6 +1281,8 @@ What the phone shows, by the code the seat's API answers:
 | "The card cannot be decided now. Look at it again." | `cannot_decide` | Already decided, void or in another state. | Reload the card. |
 | "The phone's answer was not accepted. If this repeats, check the seat at the desk." | `assertion_refused` | The assertion did not verify. | Check the origin on both hosts and the gate key the seat has pinned. |
 | "This phone's passkey is no longer paired. Use another paired key or owner recovery." | `key_revoked` | The gate reported `key-revoked` or `key-unknown` for the decision. Every session logged in with that passkey ends, on every tab and phone. | Use another live paired owner key. If none is usable, follow the owner’s recovery ceremony. |
+| "A newly added key cannot approve key changes for 24 hours." | `key_probation` | The gate reported `key-probation` for an approval or a removal that would leave only newly added keys. | Use an eligible key to approve, or wait until the 24 hours have passed. |
+| "The host's clock is behind its records. Nothing was added." | `clock_back` | The gate reported `clock-back` for a key addition. | Check the host clock before trying again. |
 | "This project does not take decisions from this kind of passkey." | `kind_refused` | The `"kinds"` policy excludes the credential's claimed kind. | Use a paired credential accepted by the policy. |
 | "Decision sent. Outcome unknown." | `outcome_unknown` | The answer was lost after the decision was sent. | Tap "Look again" and read the card; never retry blindly. |
 | "The session ended. Log in again." | `session_ended` | Idle 30 minutes, 12 hours, a seat restart, or a logout. | Log in. |
