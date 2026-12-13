@@ -797,7 +797,7 @@ func TestSignedRemovalAfterWindowDecision(t *testing.T) {
 	_, window := r.raise(cgOwner, conn, "tools")
 	// Use a separate signing key for removal so only its assertion
 	// advances a counter. Remove the key signing the window decision.
-	signer, second := r.pair(cgStart)
+	signer, second := r.pair(cgStart.Add(-seatkeys.NewFor))
 	signer.CounterStep = 1
 	removal := r.removalCard(r.cred)
 	digest := r.digest(removal)
