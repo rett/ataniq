@@ -27,6 +27,8 @@ const (
 	Pending
 	// Expired: the code ran out, or the pairing was ended.
 	Expired
+	// Card: the confirmed credential is held for a key-add card.
+	Card
 )
 
 // Offer is the daemon's answer to a start: the one-time code and when it
@@ -193,8 +195,10 @@ const (
 	scPending                       // the words wait for the owner
 	scConfirm                       // the second question
 	scConfirming                    // PairConfirm is out
+	scRefreshing                    // waiting for fresh status after a failed poll
 	scCheckingConfirm               // reading fresh status after a failed confirmation
-	scUnknown                       // the confirm reply was lost and the pairing is now closed
+	scUnknown                       // the pairing outcome cannot be established
+	scCard                          // the key-add card has the credential
 	scRecovery                      // a refused start or confirmation needs the owner's attention
 	scRejecting                     // PairReject is out
 	scPaired                        // done
@@ -425,7 +429,7 @@ func (m *Model) rejectCmd() tea.Cmd {
 // every Options.Poll while it does.
 func (m *Model) polling() bool {
 	switch m.screen {
-	case scWaiting, scOpen, scPending, scConfirm, scCheckingConfirm:
+	case scWaiting, scOpen, scPending, scConfirm, scRefreshing, scCheckingConfirm:
 		return true
 	}
 	return false
@@ -551,6 +555,12 @@ func (m *Model) onStatus(v statusMsg) tea.Cmd {
 		return nil
 	}
 	if v.err != nil {
+		if m.screen == scPending || m.screen == scConfirm {
+			// An unknown wire phase can arrive as a failed read. Wait for
+			// fresh words before offering another confirm or reject.
+			m.end(scRefreshing)
+			m.cycle = true
+		}
 		m.note = errPoll
 		// A code that ran out is not left drawn because no read answers.
 		if m.screen == scWaiting && !m.expires.After(m.now()) {
@@ -572,7 +582,7 @@ func (m *Model) onStatus(v statusMsg) tea.Cmd {
 				m.end(scExpired)
 				return nil
 			}
-		case scPending, scConfirm, scCheckingConfirm:
+		case scPending, scConfirm, scRefreshing, scCheckingConfirm:
 			// The daemon's pairing is another one: the words are not its.
 			m.screen, m.rows, m.rowsMin = scOpen, nil, nil
 		}
@@ -587,6 +597,9 @@ func (m *Model) onStatus(v statusMsg) tea.Cmd {
 	case Expired:
 		m.end(scExpired)
 		return nil
+	case Card:
+		m.end(scCard)
+		return nil
 	case None:
 		if m.screen == scCheckingConfirm {
 			m.end(scUnknown)
@@ -595,7 +608,8 @@ func (m *Model) onStatus(v statusMsg) tea.Cmd {
 		}
 		return nil
 	default:
-		m.note = errPoll
+		m.end(scUnknown)
+		return nil
 	}
 	return m.tickCmd()
 }
@@ -613,7 +627,13 @@ func (m *Model) onOpening(v statusMsg) tea.Cmd {
 	case Waiting:
 		m.expires = v.st.ExpiresAt
 		m.screen = scOpen
+	case None, Expired:
+		return nil
+	case Card:
+		m.end(scCard)
+		return nil
 	default:
+		m.end(scUnknown)
 		return nil
 	}
 	return m.poller()
@@ -622,7 +642,7 @@ func (m *Model) onOpening(v statusMsg) tea.Cmd {
 // end leaves the polling for a screen with no code or words.
 func (m *Model) end(s screen) {
 	m.screen, m.note, m.rows, m.rowsMin, m.cycle = s, "", nil, nil, false
-	m.words, m.wordsOK, m.pid = [WordCount]string{}, false, ""
+	m.words, m.wordsOK, m.pid, m.claim = [WordCount]string{}, false, "", ""
 }
 
 // validPendingID reports whether id is 16 lowercase hex characters.

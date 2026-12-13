@@ -73,6 +73,145 @@ func (w *world) start() string {
 	return code
 }
 
+func TestPairStartSeparatesFirstAndAdd(t *testing.T) {
+	w := newWorld(t)
+	if code, ends, err := seatauth.PairStart(w.auth, false, true); !errors.Is(err, seatauth.ErrNotEnrolled) ||
+		!strings.Contains(err.Error(), "not-enrolled") || code != "" || !ends.IsZero() || w.auth.PairStatus().Phase != ownerwire.PairNone {
+		t.Fatalf("add on a pristine list: %v", err)
+	}
+	src := seatSrc
+	src.Principal = "owner-a"
+	ph := newPhone(t, testGate.RPID, testGate.Origin, nil)
+	if _, err := w.present(src, ph.params(w.start(), true)); err != nil {
+		t.Fatal(err)
+	}
+	id := w.auth.PairStatus().PendingID
+	if _, err := w.auth.PairHold(id); !errors.Is(err, seatauth.ErrNoPairing) {
+		t.Fatalf("held a first pairing: %v", err)
+	}
+	if _, err := w.auth.PairConfirm(id); err != nil || w.keys.added != 1 || w.auth.PairStatus().Phase != ownerwire.PairNone {
+		t.Fatalf("first confirmation: %v", err)
+	}
+	if _, _, err := w.auth.PairStart(false); !errors.Is(err, seatauth.ErrEnrolled) {
+		t.Fatalf("second plain start: %v", err)
+	}
+}
+
+func TestPairHoldHandsOffOnceWithoutAppending(t *testing.T) {
+	w := newWorld(t)
+	src := seatSrc
+	src.Principal = "owner-a"
+	_, first := w.pair(src.Principal, nil)
+	code, ends, err := seatauth.PairStart(w.auth, false, true)
+	if err != nil || !ends.Equal(start.Add(seatpair.CodeLifetime)) {
+		t.Fatalf("start add: %v, ends %v", err, ends)
+	}
+	ph := newPhone(t, testGate.RPID, testGate.Origin, func(a *webauthntest.Authenticator) {
+		a.AAGUID = [16]byte{1, 2, 3}
+		a.Flags = webauthntest.FlagUP | webauthntest.FlagUV | webauthntest.FlagBE | webauthntest.FlagBS
+		a.SignCount = 7
+	})
+	p := ph.params(code, true)
+	res, err := w.present(src, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := w.auth.PairStatus()
+	if st.Phase != ownerwire.PairPending || st.PendingID == "" {
+		t.Fatalf("pending add: %+v", st)
+	}
+	if _, err := w.auth.PairConfirm(st.PendingID); !errors.Is(err, seatauth.ErrEnrolled) {
+		t.Fatalf("plain confirmation of add: %v", err)
+	}
+	if _, err := w.auth.PairHold("wrong"); !errors.Is(err, seatauth.ErrPairingChanged) {
+		t.Fatalf("wrong pending id: %v", err)
+	}
+	held, err := w.auth.PairHold(st.PendingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(held.CredentialID, p.CredentialID) || !bytes.Equal(held.PublicKey, p.PublicKey) ||
+		held.Words != strings.Join(res.Words, " ") || held.Principal != src.Principal ||
+		held.Kind != credkind.Lookup(ph.a.AAGUID).Kind || held.AAGUID != ph.a.AAGUID ||
+		!held.BackupEligible || !held.BackupState || held.Counter != 7 {
+		t.Fatal("the hold lost the presented credential, claim or principal")
+	}
+	if _, err := w.auth.PairHold(st.PendingID); !errors.Is(err, seatauth.ErrNoPairing) {
+		t.Fatalf("second hold: %v", err)
+	}
+	if w.keys.added != 1 || len(w.keys.keys) != 1 || w.keys.keys[0].ID != first.ID || len(w.keys.rejected) != 0 {
+		t.Fatal("the hold changed the key list or rejection journal")
+	}
+	if got := w.auth.PairStatus(); got.Phase != "card" || got.PendingID != "" || got.Words != nil || got.Kind != "" || got.ExpiresAt != "" {
+		t.Fatalf("card status: %+v", got)
+	}
+	if _, _, err := seatauth.PairStart(w.auth, false, true); err != nil || w.auth.PairStatus().Phase != ownerwire.PairWaiting {
+		t.Fatalf("the next pairing did not clear the card phase: %v", err)
+	}
+}
+
+func TestPairHoldRefusalsConsumeTheConfirmedAdd(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"other principal", seatauth.ErrOwnerRecovery},
+		{"revoked", seatauth.ErrOwnerRecovery},
+		{"other class", seatauth.ErrOwnerRecovery},
+		{"damaged", seatauth.ErrOwnerRecovery},
+		{"full", seatauth.ErrKeysFull},
+		{"already listed", seatauth.ErrCredentialInvalid},
+		{"missing registration", seatauth.ErrCredentialInvalid},
+		{"expired", seatauth.ErrPairingExpired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			src := seatSrc
+			src.Principal = "owner-a"
+			w.pair("owner-b", nil)
+			var owner seatkeys.StoredKey
+			if tc.name != "other principal" && tc.name != "other class" {
+				_, owner = w.pair(src.Principal, nil)
+			}
+			code, _, err := seatauth.PairStart(w.auth, false, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ph := newPhone(t, testGate.RPID, testGate.Origin, nil)
+			if _, err := w.present(src, ph.params(code, tc.name != "missing registration")); err != nil {
+				t.Fatal(err)
+			}
+			id := w.auth.PairStatus().PendingID
+			switch tc.name {
+			case "revoked":
+				w.keys.revoke(owner.ID)
+			case "other class":
+				w.keys.put(seatkeys.StoredKey{Class: "other", Principal: src.Principal})
+			case "damaged":
+				w.keys.recovery = true
+			case "full":
+				for len(w.keys.keys) < seatkeys.MaxKeys {
+					w.keys.revoke(w.filler("passkey", src.Principal).ID)
+				}
+			case "already listed":
+				w.keys.put(seatkeys.StoredKey{ID: seatkeys.KeyDisplayID(ph.a.CredentialID), Class: seatkeys.ClassOwner, Principal: src.Principal})
+			case "expired":
+				w.clock.advance(seatpair.PendingLifetime)
+			}
+			before := len(w.keys.keys)
+			if held, err := w.auth.PairHold(id); !errors.Is(err, tc.want) || held.CredentialID != nil || held.PublicKey != nil {
+				t.Fatalf("hold: %v, want %v and no credential", err, tc.want)
+			}
+			if st := w.auth.PairStatus(); st.Phase != ownerwire.PairNone && st.Phase != ownerwire.PairExpired {
+				t.Fatalf("pairing still open: %+v", st)
+			}
+			if _, err := w.auth.PairHold(id); !errors.Is(err, seatauth.ErrNoPairing) || len(w.keys.keys) != before {
+				t.Fatalf("retry after refused hold: %v", err)
+			}
+		})
+	}
+}
+
 func TestPairConfirmReportsOwnerRecovery(t *testing.T) {
 	w := newWorld(t)
 	ph := newPhone(t, testGate.RPID, testGate.Origin, nil)
