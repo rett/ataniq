@@ -233,8 +233,6 @@ const (
 	cgEndedKept = 64
 	// cgTombs is how many ended requests the service remembers.
 	cgTombs = 256
-	// cgNewFor is how long a credential is new after it was paired.
-	cgNewFor = 24 * time.Hour
 )
 
 // The states of a card, as a show tells them.
@@ -1026,7 +1024,7 @@ func (s *ControlCards) state(principal string) (ownerwire.SeatControlState, erro
 	wall := s.cfg.Now()
 	for _, k := range keys[:min(len(keys), ownerwire.MaxControlCredentials)] {
 		out.Credentials = append(out.Credentials, ownerwire.ControlCredential{ID: k.ID, Kind: k.Kind, Paired: record.FormatTime(k.PairedAt),
-			New: wall.Sub(k.PairedAt) < cgNewFor})
+			New: wall.Sub(k.PairedAt) < seatkeys.NewFor})
 	}
 	s.mu.Lock()
 	evs := s.sweepLocked()

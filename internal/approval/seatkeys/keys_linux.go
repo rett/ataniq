@@ -210,7 +210,7 @@ type StoredKey struct {
 	// Counter is the highest sign counter seen: the pairing's, raised by
 	// [KeyFile.RaiseCounter] and never lowered.
 	Counter uint32
-	// PairedAt is when the owner confirmed it.
+	// PairedAt is the time of the added record.
 	PairedAt time.Time
 	// Words are the eight words of its fingerprint, as the desk showed them,
 	// one space between.
@@ -318,6 +318,7 @@ func stampOf(info os.FileInfo) fileStamp {
 // copied to try a record on before it is written.
 type keyList struct {
 	enrollment keyRecord
+	newestAt   time.Time
 	records    int
 	keys       []StoredKey
 	rejects    int
@@ -743,6 +744,11 @@ func (l *keyList) apply(r *keyRecord, seq int64) error {
 	at, err := record.ParseTime(r.At)
 	if err != nil {
 		return keysDamaged("record %d has no time", seq)
+	}
+	// Both replay and commit apply every record to a private list. A
+	// revocation with the clock back must never lower the floor for an add.
+	if at.After(l.newestAt) {
+		l.newestAt = at
 	}
 	if r.Type != keyAdded && r.Class != nil {
 		return keysDamaged("record %d carries a key class", seq)
@@ -1272,12 +1278,29 @@ func (k *KeyFile) AddFirstKey(n NewKey) (StoredKey, error) {
 	return k.addKey(n, true)
 }
 
-func (k *KeyFile) addKey(n NewKey, first bool) (StoredKey, error) {
+// addedRecord takes a copy so the bytes checked for a card are the bytes
+// committed to the list.
+func (k *KeyFile) addedRecord(n NewKey) (keyRecord, error) {
 	if len(n.CredentialID) < MinCredentialIDLen || len(n.CredentialID) > MaxCredentialIDLen ||
 		len(n.PublicKey) < 1 || len(n.PublicKey) > maxPublicKeyLen ||
 		!passkeyKind(n.Kind) || !validWords(n.Words) || !validTime(n.PairedAt) ||
 		(n.BackupState && !n.BackupEligible) || (n.Principal != "" && !record.ValidPrincipalID(n.Principal)) {
-		return StoredKey{}, errors.New("seatkeys: the credential is not one a record can hold")
+		return keyRecord{}, errors.New("seatkeys: the credential is not one a record can hold")
+	}
+	r := k.stamp(keyAdded, n.PairedAt, KeyDisplayID(n.CredentialID), 0)
+	class := ClassOwner
+	r.Class = &class
+	r.Kind, r.Words, r.Principal = n.Kind, n.Words, n.Principal
+	r.AAGUID, r.BackupEligible, r.BackupState, r.Counter = formatAAGUID(n.AAGUID), n.BackupEligible, n.BackupState, int64(n.Counter)
+	r.CredentialID = append([]byte(nil), n.CredentialID...)
+	r.PublicKey = append([]byte(nil), n.PublicKey...)
+	return r, nil
+}
+
+func (k *KeyFile) addKey(n NewKey, first bool) (StoredKey, error) {
+	r, err := k.addedRecord(n)
+	if err != nil {
+		return StoredKey{}, err
 	}
 	if first || k.list.enrollment.Type != "" {
 		if err := k.enrollmentLocked(); err != nil {
@@ -1289,26 +1312,22 @@ func (k *KeyFile) addKey(n NewKey, first bool) (StoredKey, error) {
 	} else if err := k.usable(); err != nil {
 		return StoredKey{}, err
 	}
-	id := KeyDisplayID(n.CredentialID)
+	return k.appendKey(r, first)
+}
+
+func (k *KeyFile) appendKey(r keyRecord, first bool) (StoredKey, error) {
 	switch {
-	case k.list.find(id) >= 0:
+	case k.list.find(r.ID) >= 0:
 		return StoredKey{}, ErrKeyExists
 	case len(k.list.keys) >= MaxKeys || k.list.records >= MaxKeyRecords:
 		return StoredKey{}, ErrKeysFull
 	}
-	r := k.stamp(keyAdded, n.PairedAt, id, 0)
-	class := ClassOwner
-	r.Class = &class
-	r.Kind, r.Words, r.Principal = n.Kind, n.Words, n.Principal
-	r.AAGUID, r.BackupEligible, r.BackupState, r.Counter = formatAAGUID(n.AAGUID), n.BackupEligible, n.BackupState, int64(n.Counter)
-	r.CredentialID = append([]byte(nil), n.CredentialID...)
-	r.PublicKey = append([]byte(nil), n.PublicKey...)
 	if first {
 		var id [32]byte
 		if _, err := rand.Read(id[:]); err != nil {
 			return StoredKey{}, err
 		}
-		enrolled := k.stamp(keyEnrolled, n.PairedAt, "", 0)
+		enrolled := keyRecord{Seq: r.Seq, Type: keyEnrolled, At: r.At}
 		enrolled.EnrollmentID = hex.EncodeToString(id[:])
 		// Spend bootstrap in the list first. Older daemons read only the list.
 		if err := k.commit([]keyRecord{enrolled}); err != nil {
