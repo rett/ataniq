@@ -110,10 +110,10 @@ func TestGateCodesAreWords(t *testing.T) {
 	codes := map[string]string{
 		CodeChallengeStale: "challenge-stale", CodeChallengesFull: "challenges-full",
 		CodeAssertionInvalid: "assertion-invalid", CodeKeyRevoked: "key-revoked", CodeKindRefused: "kind-refused",
-		CodeWaitFull: "wait-full",
+		CodeWaitFull: "wait-full", CodeKeyProbation: "key-probation", CodeClockBack: "clock-back",
 	}
-	if len(codes) != 6 {
-		t.Fatalf("%d codes with different words, want 6", len(codes))
+	if len(codes) != 8 {
+		t.Fatalf("%d codes with different words, want 8", len(codes))
 	}
 	grammar := regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
 	for code, word := range codes {

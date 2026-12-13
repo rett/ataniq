@@ -76,7 +76,9 @@ var (
 	ErrAssertionInvalid = wordErr("seatauth: the assertion was not accepted", ownerwire.CodeAssertionInvalid)
 	// ErrKeyRevoked says the credential is on the list of deciding keys and
 	// revoked.
-	ErrKeyRevoked = wordErr("seatauth: the credential was revoked", ownerwire.CodeKeyRevoked)
+	ErrKeyRevoked   = wordErr("seatauth: the credential was revoked", ownerwire.CodeKeyRevoked)
+	ErrKeyProbation = wordErr("seatauth: credential probation prevents this key change", ownerwire.CodeKeyProbation)
+	ErrClockBack    = wordErr("seatauth: the clock is before the newest record", ownerwire.CodeClockBack)
 	// ErrKindRefused says the credential's stored kind is not a kind the
 	// verifier knows ("unverified" included), or not one the caller's policy
 	// accepts.

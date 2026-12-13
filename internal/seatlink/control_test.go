@@ -640,6 +640,24 @@ func TestSkillBindingView(t *testing.T) {
 	}
 }
 
+func TestKeyAddWire(t *testing.T) {
+	p := ctlPending{ID: "cc-add", Kind: "key-add", Asked: "2026-11-22T11:55:00Z", ExpiresAt: "2026-11-22T12:00:00Z"}
+	r := ctlStateResult{Pending: []ctlPending{p}}
+	if state, err := controlStateOf(r); err != nil || state.Pending[0].Kind != "key-add" {
+		t.Fatalf("pending add: %+v (%v)", state, err)
+	}
+	r.Pending[0].Principal = "desk:owner"
+	if _, err := controlStateOf(r); err == nil {
+		t.Fatal("accepted a key change with a desk")
+	}
+	for word, want := range map[string]error{"key-probation": seatapp.ErrKeyProbation, "clock-back": seatapp.ErrClockBack} {
+		err := &seatgate.RemoteError{Code: word}
+		if mapCall(t.Context(), OpControl, err, controlCodes) != want || mapDecideVia(OpControl, err) != want {
+			t.Errorf("lost refusal %s", word)
+		}
+	}
+}
+
 func TestControlCredentialRefusalDocs(t *testing.T) {
 	src, err := os.ReadFile("control.go")
 	if err != nil {
@@ -648,6 +666,8 @@ func TestControlCredentialRefusalDocs(t *testing.T) {
 	table, _, _ := strings.Cut(string(src), "const (")
 	for _, row := range []string{
 		"key-revoked, key-unknown seatapp.ErrKeyRevoked",
+		"key-probation seatapp.ErrKeyProbation",
+		"clock-back seatapp.ErrClockBack",
 		"removal-target-unavailable seatapp.ErrRemovalTargetUnavailable",
 	} {
 		if !strings.Contains(strings.Join(strings.Fields(table), " "), row) {

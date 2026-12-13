@@ -42,6 +42,8 @@ import (
 // the reads' room; the codes:
 //
 //	key-revoked, key-unknown                    seatapp.ErrKeyRevoked
+//	key-probation                               seatapp.ErrKeyProbation
+//	clock-back                                  seatapp.ErrClockBack
 //	removal-target-unavailable                  seatapp.ErrRemovalTargetUnavailable
 //	window-changed                              seatapp.ErrControlStale
 //	approval-void                               seatapp.ErrNoCard
@@ -158,6 +160,8 @@ var errControlCall = errors.New("seatlink: the control call is not of the wire's
 // errors, on the reads and the acts.
 var controlCodes = map[string]error{
 	ownerwire.CodeKeyRevoked:               seatapp.ErrKeyRevoked,
+	ownerwire.CodeKeyProbation:             seatapp.ErrKeyProbation,
+	ownerwire.CodeClockBack:                seatapp.ErrClockBack,
 	codeKeyUnknown:                         seatapp.ErrKeyRevoked,
 	ownerwire.CodeRemovalTargetUnavailable: seatapp.ErrRemovalTargetUnavailable,
 	ownerwire.CodeWindowChanged:            seatapp.ErrControlStale,
@@ -294,8 +298,9 @@ func controlStateOf(r ctlStateResult) (seatapp.ControlState, error) {
 	for _, p := range r.Pending {
 		asked, err1 := record.ParseTime(p.Asked)
 		expires, err2 := record.ParseTime(p.ExpiresAt)
+		keyChange := p.Kind == controlcard.KindKeyAdd || p.Kind == controlcard.KindKeyRemove
 		if !ownerwire.ValidControlCardID(p.ID) || err1 != nil || err2 != nil || !validCtlWord(p.Kind, maxCtlStateLen, 0) ||
-			!(validCtlWord(p.Principal, 64, ':') || (p.Kind == seatapp.ControlActKeyRemove && p.Principal == "")) {
+			(keyChange && p.Principal != "") || (!keyChange && !validCtlWord(p.Principal, 64, ':')) {
 			return seatapp.ControlState{}, errControlAnswer
 		}
 		out.Pending = append(out.Pending, seatapp.ControlItem{ID: p.ID, Kind: p.Kind, Principal: p.Principal, Asked: asked, Expires: expires})

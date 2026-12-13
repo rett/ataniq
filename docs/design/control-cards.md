@@ -1,10 +1,8 @@
 # Control cards
 
-Status: the record, its digest and its challenge are built and tested, and used
-by no command. No daemon raises a control card yet, no seat draws one and no
-desk asks for one; the window, the start and the unlock they stand for are
-specified in the desk-control design and are not built. Nothing here is
-qualified.
+The [managed desk guide](../seat-gate.md#managed-desk-control) lists the
+available cards. The `key-add` record, challenge and seat journal support
+are built. The daemon does not yet raise it. Nothing here is qualified.
 
 A control card is what the owner is shown on the seat when a desk asks the
 daemon for something that only the owner may allow: to open a control window,
@@ -22,6 +20,18 @@ passkey assertion, the way a decision is made on [the seat gate](seat-gate.md).
 | `renew` | `window` and `renew`: the current window's epoch, opening time, operation count and the queued sends that become held | a renewal request |
 | `start` | `start`: the window it is under and the request values and displayed values of one start | a start request under an open window |
 | `unlock` | `unlock`: when and by what the desk was locked, the held sends, and that the brake comes back | the owner, from the seat |
+| `key-remove` | `remove_key_id` names the credential to remove | a removal request from the seat |
+| `key-add` | `add_key` binds the proposed credential to its seat principal | reserved for a root pairing, never a seat act |
+
+Both key changes have an empty desk account and desk principal and no
+connection. On `key-add`, `seat_keys` counts the principal's live owner
+credentials before the addition. The signed `add_key` block holds the seat
+`principal`, the full credential ID digest (`credential_sha256`), its first
+16 hex digits (`id`), the digest of the DER public key (`key_sha256`), the
+eight fingerprint `words` in order and `expires` exactly five minutes after
+`requested`. Both digests use SHA-256. The required `kind`, `aaguid`,
+`backup_eligible` and `backup_state` are claims. The AAGUID uses the pairing
+wire's lower-case UUID spelling, with an empty string for all zeroes.
 
 The common fields are the card's id (`cc-` and a name), its short code, the home
 and its gate fingerprint, the desk's account and principal, the time it was
@@ -63,7 +73,9 @@ neither, and a control card's id cannot be a pending id, so a login assertion, a
 Qargi decision's assertion and a control decision are never taken for one
 another. The kind, the short code, the connection's hash and every other value
 are under `card_sha256`, so a challenge for one card is none for another, and an
-approve is none for a deny.
+approve is none for a deny. Key changes use the same framing with separate
+domains, `ataniq.seat.key-add/1` for addition and `ataniq.seat.key-remove/1`
+for removal.
 
 ## The short code
 

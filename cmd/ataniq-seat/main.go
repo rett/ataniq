@@ -8,6 +8,7 @@
 //	            [--decision-guard DIR] [--notify-socket PATH] [--seat-journal DIR]
 //	ataniq-seat gate-init --identity DIR
 //	ataniq-seat journal-check --seat-journal DIR [--card-sha256 HEX]
+//	ataniq-seat check-journal-rollback --seat-journal DIR
 //
 // The origin is the address the reverse proxy serves the app on, https on
 // port 443, and has no default: it comes from --origin or from the first line
@@ -92,7 +93,8 @@
 // 0600; a link, a file of another user, a wider mode or a second writer is
 // refused. A torn last line (a crash) is cut and noted; any other damage
 // refuses the journal. Without the flag, or while the journal is unusable,
-// failed or full, the seat relays no control card decision, and says so with
+// failed or full, the seat relays no control card decision or key-removal
+// request, and says so with
 // the fixed code seat-journal-off, seat-journal-unusable, seat-journal-failed
 // or seat-journal-full; pairing, login, the reading of cards and Qargi
 // decisions go on. The journal holds no signature, no authenticator or client
@@ -130,6 +132,7 @@ import (
 )
 
 const usageLine = "Usage: ataniq-seat (--origin https://HOST | --origin-file PATH) (--socket PATH | --listen LOOPBACK:PORT) [--rpid HOST] [--socket-mode MODE] [--client-addr-header NAME] [--identity DIR (--gate HOST:PORT --gate-pin-file PATH | --gate-entry NAME,HOST:PORT,PIN_FILE ...)] [--decision-guard DIR] [--notify-socket PATH] [--seat-journal DIR]\n" +
+	"       " + rollbackUsage + "\n" +
 	"--origin and --origin-file exclude each other; --socket and --listen exclude each other; --socket needs --client-addr-header; --listen takes an IP literal of the loopback range; --gate, --gate-pin-file and --identity go together; --decision-guard is an absolute folder (default " + defaultGuardDir + "); --notify-socket is the absolute path of the separate notifier unit's socket and needs --gate; --seat-journal is the absolute, clean path of the seat journal's folder and needs the gate link (without it no control card decision is relayed)."
 
 const gateInitUsage = "Usage: ataniq-seat gate-init --identity DIR\n" +
@@ -210,6 +213,9 @@ func dispatch(ctx context.Context, args []string, out, errout io.Writer) int {
 	}
 	if len(args) > 0 && args[0] == "journal-check" {
 		return journalCheck(args[1:], out, errout)
+	}
+	if len(args) > 0 && args[0] == "check-journal-rollback" {
+		return checkJournalRollback(args[1:], out, errout)
 	}
 	return run(ctx, args, errout, nil)
 }

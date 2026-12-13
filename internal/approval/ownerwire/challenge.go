@@ -24,6 +24,8 @@ const (
 	ControlDomain = "ataniq.seat.control/1"
 	// KeyRemoveDomain binds an owner assertion to removal of a passkey.
 	KeyRemoveDomain = "ataniq.seat.key-remove/1"
+	// KeyAddDomain binds an owner assertion to addition of a passkey.
+	KeyAddDomain = "ataniq.seat.key-add/1"
 )
 
 // ControlCardIDPrefix opens the id of a control card, as "ap-" opens the id
@@ -104,6 +106,11 @@ func ControlChallenge(instance, cardID, cardSHA256, decision string, nonce []byt
 // KeyRemoveChallenge draws the key-removal domain challenge over the signed card.
 func KeyRemoveChallenge(instance, cardID, cardSHA256, decision string, nonce []byte) ([]byte, error) {
 	return controlChallenge(KeyRemoveDomain, instance, cardID, cardSHA256, decision, nonce)
+}
+
+// KeyAddChallenge uses the same framing as KeyRemoveChallenge in its own domain.
+func KeyAddChallenge(instance, cardID, cardSHA256, decision string, nonce []byte) ([]byte, error) {
+	return controlChallenge(KeyAddDomain, instance, cardID, cardSHA256, decision, nonce)
 }
 
 func controlChallenge(domain, instance, cardID, cardSHA256, decision string, nonce []byte) ([]byte, error) {

@@ -96,6 +96,34 @@ func journalCheck(args []string, out, errout io.Writer) int {
 	return 0
 }
 
+const rollbackUsage = "ataniq-seat check-journal-rollback --seat-journal DIR"
+
+// checkJournalRollback reads the stopped seat's journal without creating
+// the marker, repairing the tail or taking the writer's lock.
+func checkJournalRollback(args []string, out, errout io.Writer) int {
+	if len(args) != 2 || args[0] != "--seat-journal" || !filepath.IsAbs(args[1]) || filepath.Clean(args[1]) != args[1] {
+		fmt.Fprintln(errout, "Usage: "+rollbackUsage)
+		return 2
+	}
+	dir := args[1]
+	res, err := readJournalOnly(dir)
+	if err != nil || res.torn != 0 {
+		fmt.Fprintln(errout, "ataniq-seat check-journal-rollback: the journal cannot be read in full")
+		return 1
+	}
+	_, err = os.Lstat(filepath.Join(dir, keyAddMarker))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintln(errout, "ataniq-seat check-journal-rollback: the marker cannot be checked")
+		return 1
+	}
+	if err == nil || res.keyAddUsed {
+		fmt.Fprintln(errout, "refused: legacy-rollback the seat journal holds key-add words")
+		return 1
+	}
+	fmt.Fprintln(out, "journal rollback check passed: no key-add marker or words")
+	return 0
+}
+
 // shortGate writes a gate's fingerprint as the card draws it: the first 6
 // digits and the last 2.
 func shortGate(g string) string {

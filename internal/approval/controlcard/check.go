@@ -35,8 +35,9 @@ func check(card *Card) error {
 	c.need(ValidCode(card.Code), "the code is not two groups of three Crockford base32 characters")
 	c.label(card.Home.Name, "home.name")
 	c.hex(card.Home.Gate, 64, "home.gate")
-	if card.Kind == KindKeyRemove {
-		c.need(card.Desk == (Desk{}), "key removal has no desk")
+	keyChange := card.Kind == KindKeyRemove || card.Kind == KindKeyAdd
+	if keyChange {
+		c.need(card.Desk == (Desk{}), "key change has no desk")
 	} else {
 		c.need(wordIn(card.Desk.Account, 32, '_'), "desk.account is not 1 to 32 lower-case letters, digits, dashes and underscores")
 		c.need(wordIn(card.Desk.Principal, 64, ':'), "desk.principal is not 1 to 64 lower-case letters, digits, dashes and colons")
@@ -45,7 +46,7 @@ func check(card *Card) error {
 	c.count(card.SeatKeys, 1, "seat_keys")
 
 	conn := card.Desk.Conn
-	if card.Kind == KindUnlock || card.Kind == KindKeyRemove {
+	if card.Kind == KindUnlock || keyChange {
 		c.need(conn == nil, "this card has no connection")
 	} else {
 		c.need(conn != nil, "the kind needs the desk's connection")
@@ -60,8 +61,13 @@ func check(card *Card) error {
 	}
 
 	c.need((card.RemoveKeyID != "") == (card.Kind == KindKeyRemove), "unexpected or missing remove_key_id")
+	c.need((card.AddKey != nil) == (card.Kind == KindKeyAdd), "unexpected or missing add_key")
 	var want [4]bool // window, renew, start, unlock
 	switch card.Kind {
+	case KindKeyAdd:
+		if card.AddKey != nil {
+			c.addKey(card.AddKey, requested)
+		}
 	case KindKeyRemove:
 		c.hex(card.RemoveKeyID, ownerwire.KeyIDLength, "remove_key_id")
 	case KindWindow:
@@ -93,6 +99,18 @@ func check(card *Card) error {
 		c.unlock(card.Unlock, requested)
 	}
 	return c.result()
+}
+
+func (c *checker) addKey(k *AddKey, requested time.Time) {
+	c.need(record.ValidPrincipalID(k.Principal), "add_key.principal is not a seat principal")
+	c.hex(k.ID, ownerwire.KeyIDLength, "add_key.id")
+	c.hex(k.CredentialSHA256, 64, "add_key.credential_sha256")
+	c.need(len(k.CredentialSHA256) >= ownerwire.KeyIDLength && k.ID == k.CredentialSHA256[:ownerwire.KeyIDLength],
+		"add_key.id is not the display id of the credential")
+	c.hex(k.KeySHA256, 64, "add_key.key_sha256")
+	c.need(k.Kind == "passkey" || k.Kind == "platform-passkey" || k.Kind == "vault-passkey", "add_key.kind is not a passkey kind")
+	c.need(ownerwire.ValidPairClaim(k.Words, k.Kind, k.AAGUID, k.BackupEligible, k.BackupState), "add_key has invalid pairing words or claims")
+	c.need(c.time(k.Expires, "add_key.expires").Equal(requested.Add(5*time.Minute)), "add_key.expires is not five minutes after the request")
 }
 
 func (c *checker) window(w *Window, requested time.Time) {

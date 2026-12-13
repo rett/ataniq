@@ -57,9 +57,9 @@ terminal on the scratch machine. Scan its QR code on the phone and make
 the passkey. Compare all eight words in order. Type `yes` at the root
 terminal only if they match, or `no` to reject. The managed desk has no
 pairing command. If a usable credential is already paired, root receives
-`seat-confirm-needed`. The card for authorizing another credential is
-still missing. The console's `P` ceremony below belongs to the scratch
-owner channel.
+`seat-confirm-needed`. The seat journal understands `key-add`, but the
+managed daemon cannot yet raise that card. The console's `P` ceremony below
+belongs to the scratch owner channel.
 
 **Decide a control card.** On the seat, configure `--seat-journal DIR`
 with an absolute folder for the journal. The seat must record the displayed
@@ -90,6 +90,23 @@ emergency stop. These actions need no decision card. A window approval,
 an unlock or a root break-glass window cannot start a lead. Every managed
 desk start requires its own seat decision. See the
 [desk guide](desk-control.md#managed-start-requests).
+
+**Before rolling back the seat**, stop it and run the installed
+`ataniq-seat check-journal-rollback --seat-journal DIR` with the same
+absolute journal folder. Proceed with an older seat only on exit 0. The
+check reads the chain without repairing it. It exits 1 for an unreadable
+or incomplete journal, a marker it cannot check, the marker itself, a
+`key-add` decision, or a `key-probation` or `clock-back` refusal. Exit 2
+means incorrect usage. An older seat treats those records as damage and
+refuses all control decisions. Keep or reinstall a seat that understands
+them. Preserve the journal and marker.
+
+The seat creates the empty `key-add.used` file in the journal folder and
+syncs both file and folder before relaying a decision on a `key-add` or
+`key-remove` card or a request to remove a key. A removal alone can receive
+a new refusal, so even a refused request can block rollback. Without a
+usable journal and a synced marker the seat refuses these calls locally.
+On opening the journal it restores the marker if it finds a new word.
 
 ## Order of a first setup
 

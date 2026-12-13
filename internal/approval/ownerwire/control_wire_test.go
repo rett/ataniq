@@ -251,6 +251,27 @@ func TestControlWire(t *testing.T) {
 		}
 	})
 
+	t.Run("KeyAdd", func(t *testing.T) {
+		p := ControlPending{ID: ctlCard, Kind: "key-add", Asked: ctlTime, ExpiresAt: ctlLater}
+		r := SeatControlResult{Verb: "state", State: &SeatControlState{Desks: []ControlDesk{}, Credentials: []ControlCredential{}, Pending: []ControlPending{p}}}
+		b, err := EncodeSeatControlResult(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := DecodeSeatControlResult("state", b); err != nil || got.State.Pending[0] != p {
+			t.Fatalf("key-add state: %s (%v)", b, err)
+		}
+		for _, bad := range []string{strings.Replace(string(b), `"principal":""`, `"principal":"desk:owner"`, 1),
+			strings.Replace(string(b), "key-add", "key-ad", 1)} {
+			if _, err := DecodeSeatControlResult("state", []byte(bad)); err == nil {
+				t.Errorf("accepted %s", bad)
+			}
+		}
+		if _, err := DecodeSeatControlParams([]byte(`{"verb":"act","credential":"` + ctlCred + `","act":"key-add","principal":"desk:owner"}`)); err == nil {
+			t.Fatal("a seat act could request an add")
+		}
+	})
+
 	t.Run("ResultsWithinSeatCaps", func(t *testing.T) {
 		desk := ControlDesk{Principal: "desk:owner", Account: "ataniq-desk-owner"}
 		pending := ControlPending{ID: ctlCard, Kind: "window", Principal: "desk:owner", Asked: ctlTime, ExpiresAt: ctlLater}

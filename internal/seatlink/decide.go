@@ -63,6 +63,8 @@ var refusalCodes = map[string]error{
 	codeRecordTooLarge:             seatapp.ErrTooLarge,
 	ownerwire.CodeAssertionInvalid: seatapp.ErrAssertionRefused,
 	ownerwire.CodeKeyRevoked:       seatapp.ErrKeyRevoked,
+	ownerwire.CodeKeyProbation:     seatapp.ErrKeyProbation,
+	ownerwire.CodeClockBack:        seatapp.ErrClockBack,
 	codeKeyUnknown:                 seatapp.ErrKeyRevoked,
 	ownerwire.CodeKindRefused:      seatapp.ErrKindRefused,
 	ownerwire.CodeChallengesFull:   seatapp.ErrBusy,
