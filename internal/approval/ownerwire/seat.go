@@ -97,6 +97,10 @@ const (
 	// CodeKeyRevoked answers a credential that is on the list of deciding
 	// keys and revoked.
 	CodeKeyRevoked = "key-revoked"
+	// CodeKeyProbation refuses a key change during probation.
+	CodeKeyProbation = "key-probation"
+	// CodeClockBack refuses an add before the newest recorded time.
+	CodeClockBack = "clock-back"
 	// CodeKindRefused answers a credential whose stored kind the verifier
 	// does not know, or that the project does not accept.
 	CodeKindRefused = "kind-refused"

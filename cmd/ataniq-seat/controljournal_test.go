@@ -95,6 +95,7 @@ type fakeControl struct {
 	shown func(id, sha string) ([]byte, bool)
 
 	acts    []seatapp.ControlActRequest
+	onAct   func()
 	actErr  error
 	actRes  seatapp.ControlActResult
 	offered bool
@@ -125,6 +126,9 @@ func (f *fakeControl) ControlCard(_ context.Context, id string) (seatapp.Control
 }
 
 func (f *fakeControl) ControlAct(_ context.Context, a seatapp.ControlActRequest) (seatapp.ControlActResult, error) {
+	if f.onAct != nil {
+		f.onAct()
+	}
 	f.log.add("act " + a.Act)
 	f.acts = append(f.acts, a)
 	return f.actRes, f.actErr
@@ -1131,19 +1135,24 @@ func (p *everyPort) WatchChanged() <-chan struct{}    { return p.ch }
 func (p *everyPort) ChatHint() seatapp.ChatHint       { return seatapp.ChatHint{Live: true, Cursor: 9} }
 func (p *everyPort) ChatHintChanged() <-chan struct{} { return p.ch }
 
+func removalCard(t *testing.T, target string) goldenCard {
+	t.Helper()
+	g := golden(t, controlcard.KindUnlock)
+	g.card.Kind, g.card.RemoveKeyID = controlcard.KindKeyRemove, target
+	g.card.Desk, g.card.Unlock = controlcard.Desk{}, nil
+	b, err := controlcard.Encode(g.card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return goldenCard{kind: g.card.Kind, card: g.card, bytes: b, sha: record.Digest(b)}
+}
+
 func TestKeyRemovalThroughSeatJournal(t *testing.T) {
 	for _, decision := range []string{record.DecisionApprove, record.DecisionDeny} {
 		t.Run(decision, func(t *testing.T) {
 			r := newRig(t)
-			g := golden(t, controlcard.KindUnlock)
 			const target = "1234567890abcdef"
-			g.card.Kind, g.card.RemoveKeyID = controlcard.KindKeyRemove, target
-			g.card.Desk, g.card.Unlock = controlcard.Desk{}, nil
-			b, err := controlcard.Encode(g.card)
-			if err != nil {
-				t.Fatal(err)
-			}
-			g.bytes, g.sha = b, record.Digest(b)
+			g := removalCard(t, target)
 			r.inner.actRes.Card = g.card.ID
 			act := seatapp.ControlActRequest{Act: seatapp.ControlActKeyRemove, RemoveKeyID: target, Credential: testKeyID}
 			if _, err := r.g.ControlAct(context.Background(), act); err != nil {

@@ -132,6 +132,8 @@ func errorsCarryGateWords(t *testing.T) {
 		{"ErrChallengesFull", seatauth.ErrChallengesFull, ownerwire.CodeChallengesFull},
 		{"ErrAssertionInvalid", seatauth.ErrAssertionInvalid, ownerwire.CodeAssertionInvalid},
 		{"ErrKeyRevoked", seatauth.ErrKeyRevoked, ownerwire.CodeKeyRevoked},
+		{"ErrKeyProbation", seatauth.ErrKeyProbation, ownerwire.CodeKeyProbation},
+		{"ErrClockBack", seatauth.ErrClockBack, ownerwire.CodeClockBack},
 		{"ErrKindRefused", seatauth.ErrKindRefused, ownerwire.CodeKindRefused},
 	}
 	wordless := []struct {

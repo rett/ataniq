@@ -15,6 +15,7 @@ const (
 	// KindUnlock asks to unlock a locked desk and bring its brake back.
 	KindUnlock    = "unlock"
 	KindKeyRemove = "key-remove"
+	KindKeyAdd    = "key-add"
 )
 
 // The operations a window may allow, in the one order a card lists them.
@@ -57,15 +58,14 @@ const (
 //
 // The common fields are on every kind. The block of the kind follows: Window
 // for a window and a renewal (a renewal adds Renew), Start for a start and
-// Unlock for an unlock, and no other block. Desk.Conn is present on the three
-// kinds that come from a desk connection and absent on an unlock, which the
-// owner raises with no connection.
+// Unlock for an unlock. A key change has only AddKey or RemoveKeyID and
+// an empty Desk. Only the three kinds from a desk connection have Desk.Conn.
 //
 // A Card is a value. The zero Card is no card: [Encode] refuses it.
 type Card struct {
 	// Schema is [Schema].
 	Schema string `json:"schema"`
-	// Kind is one of the four kinds.
+	// Kind is one of the six kinds.
 	Kind string `json:"kind"`
 	// ID names the card: [ownerwire.ValidControlCardID]. A decision carries
 	// it beside the card's digest.
@@ -91,6 +91,22 @@ type Card struct {
 	// Unlock is the unlock block, for an unlock.
 	Unlock      *Unlock `json:"unlock,omitempty"`
 	RemoveKeyID string  `json:"remove_key_id,omitempty"`
+	AddKey      *AddKey `json:"add_key,omitempty"`
+}
+
+// AddKey binds the proposed credential to its seat principal. The kind,
+// AAGUID and backup flags are claims made at registration.
+type AddKey struct {
+	Principal        string   `json:"principal"`
+	ID               string   `json:"id"`
+	CredentialSHA256 string   `json:"credential_sha256"`
+	KeySHA256        string   `json:"key_sha256"`
+	Words            []string `json:"words"`
+	Kind             string   `json:"kind"`
+	AAGUID           string   `json:"aaguid"`
+	BackupEligible   bool     `json:"backup_eligible"`
+	BackupState      bool     `json:"backup_state"`
+	Expires          string   `json:"expires"`
 }
 
 // Home names the home a card is for, and the gate that raised it.

@@ -80,6 +80,8 @@ var serviceWords = map[string]bool{
 	ownerwire.CodeChallengesFull:    true,
 	ownerwire.CodeAssertionInvalid:  true,
 	ownerwire.CodeKeyRevoked:        true,
+	ownerwire.CodeKeyProbation:      true,
+	ownerwire.CodeClockBack:         true,
 	ownerwire.CodeKindRefused:       true,
 	ownerwire.CodeWaitFull:          true,
 }
