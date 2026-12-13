@@ -471,8 +471,8 @@ func TestAuthorityHostDeployOutwardKeys(t *testing.T) {
 		"The agent is forwarded to the development host only for a push session, or one that signs commits",
 		"No private key for the authority host or for signing lives on the AI host. The only git-remote keys there are the per-repository deploy keys.",
 		"qargi signs release tags, release files and the owner-trust bootstrap commit | PIN + touch | PIN + touch | No | /etc/qargi/owner_signers",
-		"qargi signs release tags and release files with ssh-keygen -Y sign -f HANDLE using a resident ed25519-sk credential. qargi uses no agent.",
-		"Plug the security key into the machine where qargi runs and keep the ssh:qargi-owner handle file there.",
+		"through ssh-keygen -Y sign and never through an agent.",
+		"qargi's owner-keys guide says where the signature is made and how the signed file reaches qargi; this page does not repeat it.",
 		`namespaces="git,qargi-release-file/1" in /etc/qargi/owner_signers`,
 		"give each repository one deploy key with write access to that repository alone.",
 		"Keep the deploy key in the pushing account's ~/.ssh, owned by PUSH-ACCOUNT with mode 0600.",
@@ -534,7 +534,6 @@ func TestAuthorityHostDeployOutwardKeys(t *testing.T) {
 		"git verify-commit accepts a new commit signed with the new key.",
 		"**For release tags and release files**, use qargi's own release verifier with /etc/qargi/owner_signers.",
 		"only the laptop's keys remain usable through the forwarded agent, one confirmation at a time. The push key stays within its -h limits.",
-		"The qargi handle file stays on the machine where qargi runs.",
 	} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("docs/outward-keys.md does not say %q", want)
