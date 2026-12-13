@@ -312,9 +312,8 @@ key stays in use. There is no planned switch to an SSH security key.
 5. **Backup, rotation and loss.** Keep no copy anywhere: a loss is a
    rotation, and a rotation is cheap, because the verifier is on the same
    host and root can re-pin it. If `/etc` is in the host's snapshots, old
-   snapshots hold the encrypted key until they expire. The planned phone
-   approval over NFC is separate from key rotation. To rotate after losing
-   the key or forgetting the passphrase, make the new key under a new name,
+   snapshots hold the encrypted key until they expire. To rotate after
+   losing the key or forgetting the passphrase, make the new key under a new name,
    add its line to `allowed_signers` beside the old one for the same
    principal; pull and switch the next release, signed with the new key; and
    remove the old line only when neither `current` nor `previous` needs it
@@ -334,6 +333,8 @@ key stays in use. There is no planned switch to an SSH security key.
    that a file the old key signed now fails with `Could not verify signature`.
    Keep the old key's **public** half with any record it signed, so the record
    stays checkable.
+
+The planned phone approval over NFC is separate from key rotation.
 
 ## The first deploy
 
