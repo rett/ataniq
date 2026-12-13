@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -21,6 +22,7 @@ const (
 	ControlKindRenew  = "renew"
 	ControlKindStart  = "start"
 	ControlKindUnlock = "unlock"
+	ControlKindKeyAdd = "key-add"
 )
 
 // The acts the seat itself takes on a desk, with no card: each reduces what
@@ -159,8 +161,7 @@ type ControlCard struct {
 	State string
 	Ended bool
 	// HomeName is the home's display name, Gate the gate's key fingerprint
-	// (64 lower-case hexadecimal digits; the page draws its first 6 and
-	// last 2), Account and Principal the desk's.
+	// (shown in full for a key addition), Account and Principal the desk's.
 	HomeName, Gate     string
 	Account, Principal string
 	// Conn is the control connection of the request, nil for an unlock.
@@ -168,6 +169,7 @@ type ControlCard struct {
 	// SeatKeys is the number of paired credentials, as the card says.
 	SeatKeys    int
 	RemoveKeyID string
+	AddKey      *ControlAddKeyCard
 	// Window is the window block of a window and a renewal, Renew the
 	// renewal's, Start the start's, Unlock the unlock's.
 	Window *ControlWindowCard
@@ -176,6 +178,16 @@ type ControlCard struct {
 	Unlock *ControlUnlockCard
 	// Cut says the port itself could not show a part whole.
 	Cut bool
+}
+
+// ControlAddKeyCard is the proposed passkey. Model labels the claimed
+// AAGUID. Expires is the deadline covered by the assertion.
+type ControlAddKeyCard struct {
+	Principal, ID, CredentialSHA256, KeySHA256 string
+	Kind, Model, AAGUID                        string
+	BackupEligible, BackupState                bool
+	Words                                      []string
+	Expires                                    time.Time
 }
 
 // ControlConn is what a card says of the desk's control connection.
@@ -269,6 +281,10 @@ type ControlUnlockCard struct {
 // one of them fits.
 func (c ControlCard) strs() []string {
 	out := []string{c.ID, c.Kind, c.Code, c.State, c.HomeName, c.Gate, c.Account, c.Principal, c.RemoveKeyID}
+	if k := c.AddKey; k != nil {
+		out = append(out, k.Principal, k.ID, k.CredentialSHA256, k.KeySHA256, k.Kind, k.Model, k.AAGUID)
+		out = append(out, k.Words...)
+	}
 	if w := c.Window; w != nil {
 		out = append(out, w.Ops...)
 		out = append(out, w.LastClosedReason)
@@ -295,12 +311,39 @@ func (c ControlCard) strs() []string {
 	return out
 }
 
+// hasKeyDetails checks for missing fields before the usual length checks.
+// The signed deadline must agree with the gate's decision deadline.
+func (c ControlCard) hasKeyDetails() bool {
+	k := c.AddKey
+	if k == nil || c.Kind != ControlKindKeyAdd || c.SeatKeys < 1 || c.Requested.IsZero() ||
+		k.Expires.IsZero() || !k.Expires.Equal(c.Expires) || len(k.Words) != WordCount {
+		return false
+	}
+	if !validDisplayID(k.ID) || len(c.Gate) != 64 || len(c.BindingSHA256) != 64 ||
+		len(k.CredentialSHA256) != 64 || len(k.KeySHA256) != 64 {
+		return false
+	}
+	if c.ID == "" || c.Code == "" || strings.TrimSpace(c.HomeName) == "" ||
+		k.Principal == "" || k.Kind == "" || strings.TrimSpace(k.Model) == "" || k.AAGUID == "" {
+		return false
+	}
+	for _, word := range k.Words {
+		if strings.TrimSpace(word) == "" {
+			return false
+		}
+	}
+	return true
+}
+
 // Whole says whether the page shows every part of the card whole: no text
 // is cut by [Text] at [maxControl], no list is longer than the rows shown,
 // and the port cut nothing. Approve is not offered for a card that is not
 // whole, since the owner would sign what the phone did not show.
 func (c ControlCard) Whole() bool {
 	if c.Cut || (c.Start != nil && (c.Start.SkillsMore != 0 || len(c.Start.Skills) > maxControlRows)) {
+		return false
+	}
+	if (c.Kind == ControlKindKeyAdd || c.AddKey != nil) && !c.hasKeyDetails() {
 		return false
 	}
 	for _, s := range c.strs() {
@@ -389,6 +432,9 @@ func (a *app) controlCardPage(w http.ResponseWriter, r *http.Request, s Session,
 			// The owner would sign what the phone did not show whole: the
 			// port says so too, and the page does not rest on that alone.
 			d.Offer.Approve, d.Offer.ApproveWhy = false, reasonControlCut
+			if cc.Kind == ControlKindKeyAdd {
+				d.Offer.ApproveWhy = "a key detail is missing or cannot be shown in full"
+			}
 		}
 		d.Decide = (d.Offer.Approve || d.Offer.Deny) && !d.Offer.Inhibited
 	}

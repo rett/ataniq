@@ -424,6 +424,15 @@ func TestLastOwnerKeyRemovalPage(t *testing.T) {
 	wantAll(t, "removal", r.body(t, "/cards/"+id, s), "Remove an owner passkey", target, "Removing this key requires owner recovery", `id="approve"`)
 }
 
+func TestControlActKeyProbation(t *testing.T) {
+	r, f, s := controlRig(t, openWindowState())
+	f.actErr = ErrKeyProbation
+	form := url.Values{"act": {"key-remove"}, "remove_key_id": {otherDisplayID}}
+	const path = "/control/?note=key-probation"
+	seeOtherTo(t, "probation", r.postAct(form, s), path)
+	wantAll(t, "probation", r.body(t, path, s), "A newly added key cannot approve key changes for 24 hours.")
+}
+
 func TestControlActRevocationEndsLogins(t *testing.T) {
 	r, f, s := controlRig(t, openWindowState())
 	second := r.login(t)

@@ -3,12 +3,15 @@ package seatlink
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
 	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/approval/credkind"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/seatapp"
@@ -464,11 +467,32 @@ func viewOfControl(c controlcard.Card, digest string, expires time.Time, state s
 		v.Start = vs
 	}
 	v.RemoveKeyID = c.RemoveKeyID
+	if k := c.AddKey; k != nil {
+		signedExpiry, _ := record.ParseTime(k.Expires)
+		v.AddKey = &seatapp.ControlAddKeyCard{
+			Principal: k.Principal, ID: k.ID, CredentialSHA256: k.CredentialSHA256, KeySHA256: k.KeySHA256,
+			Kind: k.Kind, Model: claimedModel(k.AAGUID), AAGUID: k.AAGUID,
+			BackupEligible: k.BackupEligible, BackupState: k.BackupState,
+			Words: append([]string(nil), k.Words...), Expires: signedExpiry,
+		}
+	}
 	if u := c.Unlock; u != nil {
 		at, _ := record.ParseTime(u.LockedAt)
 		v.Unlock = &seatapp.ControlUnlockCard{LockedAt: at, LockedBy: u.LockedBy, Held: u.Held, BrakeRestored: u.BrakeRestored}
 	}
 	return v
+}
+
+// claimedModel uses the local table for the label only. The card supplies
+// the kind and the checked AAGUID, which can be absent.
+func claimedModel(aaguid string) string {
+	raw, err := hex.DecodeString(strings.ReplaceAll(aaguid, "-", ""))
+	if err == nil && len(raw) == 16 {
+		if model := credkind.Lookup([16]byte(raw)).Provider; model != "" {
+			return model
+		}
+	}
+	return "unknown"
 }
 
 // ControlAct sends one of the seat's acts on a desk (seat.control, verb act)

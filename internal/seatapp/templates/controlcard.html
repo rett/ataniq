@@ -1,16 +1,32 @@
 {{define "title"}}Control card {{text .Card.ID maxID}}{{end}}
+{{define "keyTime"}}{{if .IsZero}}missing{{else}}{{text (.UTC.Format "2006-01-02 15:04:05 UTC") maxControl}}{{end}}{{end}}
 {{define "content"}}
 {{with .Card}}
-<h1>{{if eq .Kind "window"}}Desk control · open a window{{else if eq .Kind "renew"}}Desk control · renew the window{{else if eq .Kind "start"}}Start a lead{{else if eq .Kind "unlock"}}Unlock a desk{{else if eq .Kind "key-remove"}}Remove an owner passkey{{else}}Desk control card{{end}}</h1>
-{{if not $.Whole}}<p class="flag" id="cut">Part of this card is too long to show whole on the phone. Approve is not offered for it. Read it at the desk.</p>
+<h1>{{if eq .Kind "window"}}Desk control · open a window{{else if eq .Kind "renew"}}Desk control · renew the window{{else if eq .Kind "start"}}Start a lead{{else if eq .Kind "unlock"}}Unlock a desk{{else if eq .Kind "key-remove"}}Remove an owner passkey{{else if eq .Kind "key-add"}}Add an owner passkey{{else}}Desk control card{{end}}</h1>
+{{if eq .Kind "key-add"}}<p class="flag">Approve only if you are adding this key now, at the root terminal.</p>
+{{if not $.Whole}}<p class="flag" id="cut">A key detail is missing or cannot be shown in full. Approve is not offered.</p>{{end}}
+{{else if not $.Whole}}<p class="flag" id="cut">Part of this card is too long to show whole on the phone. Approve is not offered for it. Read it at the desk.</p>
 {{end}}<dl class="facts">
 <dt>Request</dt><dd class="mono">{{text .ID maxControl}}</dd>
-<dt>Home</dt><dd>{{text .HomeName maxControl}} · gate <span class="mono">{{gateShort .Gate}}</span></dd>
+<dt>Home</dt><dd>{{text .HomeName maxControl}} · gate <span class="mono">{{if eq .Kind "key-add"}}{{text .Gate maxControl}}{{else}}{{gateShort .Gate}}{{end}}</span></dd>
+{{if eq .Kind "key-add"}}<dt>Code</dt><dd class="mono">{{text .Code maxControl}}</dd>
+{{with .AddKey}}<dt>Fingerprint words</dt><dd class="mono">{{range $i, $word := .Words}}{{if $i}} {{end}}{{text $word maxControl}}{{end}}</dd>
+<dt>Principal</dt><dd>{{text .Principal maxControl}}</dd>
+<dt>Passkey ID</dt><dd class="mono">{{text .ID maxControl}}</dd>
+<dt>Kind and model</dt><dd>{{text .Kind maxControl}} · {{text .Model maxControl}} <span class="meta">Claimed, not proven</span></dd>
+<dt>AAGUID</dt><dd class="mono">{{if .AAGUID}}{{text .AAGUID maxControl}}{{else}}missing{{end}}</dd>
+<dt>Backup eligible</dt><dd>{{if .BackupEligible}}yes{{else}}no{{end}}</dd>
+<dt>Backup state</dt><dd>{{if .BackupState}}backed up{{else}}not backed up{{end}}</dd>
+<dt>Credential ID SHA-256</dt><dd class="mono">{{text .CredentialSHA256 maxControl}}</dd>
+<dt>Public key SHA-256</dt><dd class="mono">{{text .KeySHA256 maxControl}}</dd>
+{{end}}<dt>Requested</dt><dd>{{template "keyTime" .Requested}}</dd>
+{{with .AddKey}}<dt>Expires</dt><dd>{{template "keyTime" .Expires}}</dd>{{end}}
+{{else}}
 {{if .RemoveKeyID}}<dt>Passkey to remove</dt><dd class="mono">{{text .RemoveKeyID maxControl}}</dd>
 {{if eq .SeatKeys 1}}<dt>Last owner passkey</dt><dd>Removing this key requires owner recovery. Root cannot pair a replacement.</dd>{{end}}
 {{else}}<dt>Desk</dt><dd>account {{text .Account maxControl}} · principal {{text .Principal maxControl}}{{with .Conn}}<br>desk session opened {{hhmm .Opened}}, {{num .Count}} control {{if eq .Count 1}}connection{{else}}connections{{end}} {{template "reported"}}{{end}}</dd>{{end}}
 <dt>Code</dt><dd><span class="mono">{{text .Code maxControl}}</span> <span class="meta">{{if .RemoveKeyID}}check the passkey ID before approving{{else}}approve only if the console shows the same code{{end}}</span></dd>
-{{with .Window}}<dt>Leads</dt><dd>{{range .Leads}}{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}} · {{if .Launch}}launch <span class="mono">{{text .Launch maxControl}}</span>{{else}}no launch yet{{end}}<br>{{end}}</dd>
+{{end}}{{with .Window}}<dt>Leads</dt><dd>{{range .Leads}}{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}} · {{if .Launch}}launch <span class="mono">{{text .Launch maxControl}}</span>{{else}}no launch yet{{end}}<br>{{end}}</dd>
 <dt>Allows</dt><dd>{{opsLine .Ops}}</dd>
 <dt>Closes</dt><dd>after {{span .IdleSeconds}} without an operation that changed a lead, at {{hhmm .ClosesBy}} at the latest ({{span .AbsoluteSeconds}}), or when the ssh session ends</dd>
 <dt>Requested</dt><dd>{{hhmm $.Card.Requested}}</dd>
@@ -34,7 +50,7 @@
 <dt>Held sends</dt><dd>{{num .Held}} waiting {{template "reported"}}</dd>
 <dt>Brake</dt><dd>{{if .BrakeRestored}}the brake comes back on{{else}}the brake stays as it is{{end}}</dd>
 {{end}}<dt>Seat keys</dt><dd>{{num .SeatKeys}} paired {{if eq .SeatKeys 1}}credential{{else}}credentials{{end}} {{template "reported"}}</dd>
-<dt>Ends</dt><dd>{{if .Ended}}ended{{else}}{{until $.Now .Expires}}, {{when .Expires}}{{end}}</dd>
+{{if ne .Kind "key-add"}}<dt>Ends</dt><dd>{{if .Ended}}ended{{else}}{{until $.Now .Expires}}, {{when .Expires}}{{end}}</dd>{{end}}
 <dt>Counts</dt><dd>Operations, connections, sends, keys and times on this card are reported by the AI host. The seat shows them and checks none of them.</dd>
 <dt>Digest</dt><dd class="mono">{{short .BindingSHA256}}</dd>
 </dl>
@@ -42,7 +58,7 @@
 {{end}}{{end}}
 {{if .Decide}}<section id="decide" aria-labelledby="decide-title" data-rp-id="{{.RPID}}" data-card="{{text .Card.ID maxID}}" data-form="{{.Form}}">
 <h2 id="decide-title">Decide on the phone</h2>
-<p>Your phone asks for your face, finger or passcode once for each decision. {{if .Card.RemoveKeyID}}Approve to remove the passkey shown above.{{else}}Approve only if the code above is the one the console shows.{{end}}</p>
+<p>Your phone asks for your face, finger or passcode once for each decision. {{if eq .Card.Kind "key-add"}}Compare the code and all eight words in order with the root terminal.{{else if .Card.RemoveKeyID}}Approve to remove the passkey shown above.{{else}}Approve only if the code above is the one the console shows.{{end}}</p>
 {{if .Offer.Approve}}<button id="approve" type="button" data-offer="open" hidden disabled>Approve</button>
 {{else}}<p class="note">Approve is not offered: {{text .Offer.ApproveWhy maxLine}}.</p>
 {{end}}{{if .Offer.Deny}}<button id="deny" type="button" class="deny" data-offer="open" hidden>Deny</button>
