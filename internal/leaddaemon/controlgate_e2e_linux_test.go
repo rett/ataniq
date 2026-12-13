@@ -730,7 +730,9 @@ func TestOwnerKeyRemovalDecision(t *testing.T) {
 		t.Fatalf("after deny: %+v %v", keys, err)
 	}
 
-	_, second := r.pair(cgStart)
+	// Both removals must be eligible when requested. Only the change in
+	// live count after the first decision should void the other card.
+	_, second := r.pair(cgStart.Add(-seatkeys.NewFor))
 	last := r.removalCard(r.cred)
 	if res, code := r.decideCard(r.removalCard(second), "approve"); code != "" || res.State != cgApproved {
 		t.Fatalf("remove other key: %+v %s", res, code)
@@ -751,6 +753,113 @@ func TestOwnerKeyRemovalDecision(t *testing.T) {
 		t.Fatalf("revoked caller in recovery: %s", code)
 	}
 
+}
+
+func TestKeyRemovalProbationRequest(t *testing.T) {
+	r := newCGRig(t)
+	_, second := r.pair(cgStart)
+	_, third := r.pair(cgStart)
+	if _, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: r.cred, RemoveKeyID: r.cred}); code != "key-probation" {
+		t.Fatalf("leaving only probationary keys: %s", code)
+	}
+	if len(r.acts) != 0 || len(r.cardEvents()) != 0 || len(r.state().Pending) != 0 {
+		t.Fatal("refused removal recorded an act or raised a card")
+	}
+	// A probationary key can still request removal of another new key.
+	if _, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: second, RemoveKeyID: third}); code != "" {
+		t.Fatalf("leaving the first key: %s", code)
+	}
+	// Once the first key is gone, a clock step back into probation
+	// must not give its exemption to the oldest remaining key.
+	r.clk.advance(seatkeys.NewFor)
+	if res, code := r.decideCard(r.removalCard(r.cred), "approve"); code != "" || res.State != cgApproved {
+		t.Fatalf("remove first at the boundary: %+v %s", res, code)
+	}
+	r.clk.advance(-time.Second)
+	if _, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: second, RemoveKeyID: third}); code != "key-probation" {
+		t.Fatalf("leaving the second key after a clock step: %s", code)
+	}
+}
+
+func TestKeyRemovalAndKeyAddProbationChallenge(t *testing.T) {
+	r := newCGRig(t)
+	// Set the clock to the first credential's pairing time. Both keys
+	// are brand new, but the enrollment's first may approve immediately.
+	keys, err := r.keys.EnrollmentKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := keys[0].PairedAt
+	r.clk.advance(now.Sub(r.clk.now()))
+	phone, second := r.pair(now)
+	remove := r.removalCard(second)
+
+	// The daemon has no add ceremony yet. Publish a canonical add card
+	// directly to exercise the same challenge path as a removal.
+	expires := now.Add(5 * time.Minute)
+	add := controlcard.Card{Schema: controlcard.Schema, Kind: controlcard.KindKeyAdd, ID: "cc-add", Code: "P8A-6HJ",
+		Home: controlcard.Home{Name: cgHome, Gate: r.gate.Instance}, Requested: record.FormatTime(now), SeatKeys: 2,
+		AddKey: &controlcard.AddKey{Principal: "seat-1", ID: strings.Repeat("ab", 8), CredentialSHA256: strings.Repeat("ab", 32),
+			KeySHA256: strings.Repeat("cd", 32), Words: strings.Fields(cgWords), Kind: "passkey",
+			AAGUID: "00112233-4455-6677-8899-aabbccddeeff", Expires: record.FormatTime(expires)}}
+	if _, err := r.svc.store(&heldCard{asked: now, expires: expires}, add, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{remove, add.ID} {
+		d := r.digest(id)
+		before := r.auth.Store().Len(seatauth.KindDecision)
+		if _, code := r.challengeAs(id, d, "approve", second); code != "key-probation" {
+			t.Fatalf("%s approve: %s", id, code)
+		}
+		if r.auth.Store().Len(seatauth.KindDecision) != before {
+			t.Fatalf("%s stored a refused challenge", id)
+		}
+		if _, code := r.challenge(id, d, "approve"); code != "" {
+			t.Fatalf("%s first key: %s", id, code)
+		}
+		ch, code := r.challengeAs(id, d, "deny", second)
+		if code != "" {
+			t.Fatalf("%s deny: %s", id, code)
+		}
+		if id == remove {
+			if res, code := r.decide(ch.ChallengeID, id, d, "deny", cgSign(t, phone, ch.Challenge)); code != "" || res.State != cgDenied {
+				t.Fatalf("signed denial: %+v %s", res, code)
+			}
+		}
+	}
+}
+
+type cgRefuseRemoval struct {
+	*seatkeys.KeyFile
+	err error
+}
+
+func (k cgRefuseRemoval) RemoveOwnerKey(string, string, string, int, time.Time) error {
+	return k.err
+}
+
+func TestKeyRemovalApplyRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{seatkeys.ErrProbation, "key-probation"},
+		{seatkeys.ErrClockBack, "clock-back"},
+		{seatkeys.ErrKeyUnknown, "approval-void"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			r := newCGRig(t)
+			id := r.removalCard(r.cred)
+			// Inject at apply only. A real removal has no clock floor.
+			r.svc.cfg.Keys = cgRefuseRemoval{r.keys, fmt.Errorf("apply: %w", tc.err)}
+			if _, code := r.decideCard(id, "approve"); code != tc.want {
+				t.Fatalf("got %q, want %q", code, tc.want)
+			}
+			if state := r.showState(id); state != cgVoid {
+				t.Fatalf("card ended %s", state)
+			}
+		})
+	}
 }
 
 func (r *cgRig) removalCard(target string) string {
