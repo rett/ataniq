@@ -47,19 +47,26 @@ On scratch, the lead logs each root command. Follow the
    The lead keeps the machine running without a reboot until step 5.
 2. Before the deploy, the owner installs or renews the dev waiver. The lead
    runs the deploy with the render units stopped. The helper skips their
-   restarts and the waiver window check. The witness and broker each refuse
-   to start if the waiver is absent or expired. The lead checks that the
-   deploy prints `pin waiver written`.
-3. On the authority host, the owner retires the old anchor slot with
-   `anchor-retire` and the saved fingerprint.
+   restarts and the waiver window check. The lead checks that the deploy
+   prints `pin waiver written`. This does not prove the dev waiver is current.
+   An expired waiver causes a start refusal at step 5.
+3. **Only with remote anchoring on**, the owner retires the old anchor slot
+   on the authority host with `anchor-retire` and the saved fingerprint.
 4. On scratch, the lead moves both the broker and witness state folders
    aside intact. Keep both as evidence. Never delete them.
 5. The lead starts the relay if in use, then the witness socket and service,
-   the gate and operator sockets, and the broker service. The lead reads the
-   new instance public key and fingerprint from the broker journal.
-6. On the authority host, the owner enrolls the new instance key. The owner
-   compares the returned fingerprint with the broker journal's `broker_key_id`.
-   On Qargi's side, the owner re-pins the matching fingerprint as `broker_key_id`.
+   the gate and operator sockets, and the broker service. The witness and
+   broker each refuse to start if the waiver is absent or expired. With
+   remote anchoring on, the first broker start logs the new instance key
+   and exits with `unknown-key`. The broker stays down until the lead
+   restarts it in step 7 after enrollment. The lead reads the new instance
+   public key and fingerprint from the broker journal.
+6. **Only with remote anchoring on**, the owner enrolls the new instance
+   key on the authority host and compares the returned fingerprint with
+   the broker journal's `broker_key_id`.
+
+   With or without remote anchoring, the owner re-pins the new fingerprint
+   as `broker_key_id` on Qargi's side.
 7. On scratch, the lead restarts the broker and re-provisions the operator
    configuration. The owner re-enters the provider credentials, and the lead
    restarts the broker to load them.
