@@ -450,7 +450,7 @@ func ahPlaceholdersOnly(t *testing.T, name, text string) {
 // owner's rule for the push and signing keys, the release signing key that
 // lives on the authority host and not on the laptop, the split of a
 // read-only fetch from a push with the laptop's key, signing with a public-key
-// literal so the private part stays in the agent, a signing key without a
+// literal so the private part stays on the security key, a signing key without a
 // destination constraint (which the agent would refuse for a signature), and
 // protection left to the owner. It names only placeholders.
 func TestAuthorityHostDeployOutwardKeys(t *testing.T) {
@@ -464,13 +464,13 @@ func TestAuthorityHostDeployOutwardKeys(t *testing.T) {
 	}
 	flat := ahFlat(string(data))
 	for _, want := range []string{
-		"They live on the owner's laptop, in its ssh-agent",
+		"The private part stays on the security key.",
+		"On a new laptop, ssh-keygen -K reads back the resident handles and requires the PIN.",
 		"ssh-add -c",
 		"The agent is forwarded to the development host only for a push or release session",
-		"No private key for the authority host, the git remote or signing lives on the development host",
-		// The ruling: no deploy key, and the release signing key is the
-		// authority host's own.
-		"There is no deploy key.",
+		"The owner's private push and signing keys never live on the AI host.",
+		"give each repository one deploy key with write access to that repository alone.",
+		"Managed leads hold no push credential at all.",
 		"**The release signing key lives on the authority host**, in a root-only folder, behind its passphrase, and nowhere else: not on the laptop, not in an agent, not on an AI host.",
 		"## Forwarding the agent",
 		"Which confirmations to accept.",
@@ -483,8 +483,8 @@ func TestAuthorityHostDeployOutwardKeys(t *testing.T) {
 		"git config core.sshCommand 'ssh " + ahSSHOpts + " -o UserKnownHostsFile=/KNOWN-HOSTS-FILE'",
 		"No ssh configuration file is read (-F /dev/null), so no IdentityFile, IdentityAgent or ProxyJump of yours applies",
 		"git config gpg.format ssh",
-		"git config user.signingkey 'key::ssh-ed25519 AAAA...PUBLIC-KEY signing-key'",
-		"the private part stays in the agent on the laptop",
+		"git config user.signingkey 'key::sk-ssh-ed25519@openssh.com AAAA...PUBLIC-KEY signing-key'",
+		"Git asks the forwarded agent to sign and the private part stays on the security key.",
 		"ssh-add -c -t 30m SIGNING-KEY",
 		"refuses it for any other signature",
 		"Branch and tag protection on the git host is the owner's setting",
@@ -495,8 +495,9 @@ func TestAuthorityHostDeployOutwardKeys(t *testing.T) {
 		"ssh-keygen -lf PUSH-KEY and ssh-keygen -lf SIGNING-KEY",
 		// An exposed key is replaced by a distinct new keypair, never moved.
 		"Such a key is exposed: it is replaced, never moved to the laptop.",
-		"Make new, distinct keypairs on the laptop.",
-		"ssh-keygen -t ed25519 -f PUSH-KEY and ssh-keygen -t ed25519 -f SIGNING-KEY",
+		"Make new, distinct keypairs on each owner key.",
+		"ssh-keygen -t ed25519-sk -O resident -O application=ssh:ataniq-push -f PUSH-KEY",
+		"ssh-keygen -t ed25519-sk -O resident -O verify-required -O application=ssh:ataniq-sign -f SIGNING-KEY",
 		"never use one keypair for two roles", "two different fingerprints",
 		// The release signers file is a key store of its own.
 		"List what is trusted now, in every key store.", "There are two:",
