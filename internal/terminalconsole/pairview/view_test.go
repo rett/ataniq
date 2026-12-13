@@ -1147,6 +1147,66 @@ func TestConfirmRefusalScreens(t *testing.T) {
 	}
 }
 
+func TestCardAndUnknownPhasesAreReadOnly(t *testing.T) {
+	for _, tc := range []struct {
+		phase Phase
+		want  string
+	}{
+		{Card, "held for a key-add card"},
+		{Phase(999), "Pairing outcome unknown."},
+	} {
+		for _, opening := range []bool{true, false} {
+			b := &fakeBackend{}
+			r := newRig(t, b, testOrigin, 80, 24)
+			if !opening {
+				r.start()
+				r.pending()
+				r.press("c")
+			}
+			b.state = State{Phase: tc.phase, PendingID: testPID, Words: testWords}
+			if opening {
+				r.init()
+			} else {
+				r.fire()
+			}
+			r.see(80, 24, tc.want, "Esc: close")
+			r.notSee(80, 24, "1 lemon", "Paired.", "confirm", "reject", "Enter:", "▒")
+			before := r.callList()
+			for _, k := range []string{"y", "c", "x", "enter"} {
+				r.press(k)
+			}
+			if r.callList() != before || r.m.pid != "" || r.m.wordsOK {
+				t.Fatalf("phase %d left a pairing action available", tc.phase)
+			}
+			r.press("esc")
+			if r.last.Kind != Close {
+				t.Fatal("could not close the view")
+			}
+		}
+	}
+}
+
+func TestFailedStatusDecodeDropsTheOldPrompt(t *testing.T) {
+	b := &fakeBackend{}
+	r := newRig(t, b, testOrigin, 80, 24)
+	r.start()
+	r.pending()
+	r.press("c")
+	b.statErr = errBackend
+	r.fire()
+	r.see(80, 24, errPoll)
+	r.notSee(80, 24, "1 lemon", "press y", secretError)
+	r.press("y")
+	r.press("x")
+	if len(b.ids) != 0 {
+		t.Fatalf("used a stale pending id: %v", b.ids)
+	}
+	b.statErr = nil
+	r.fire()
+	r.see(80, 24, "1 lemon", "c: confirm")
+	r.notSee(80, 24, errConfirm, "press y")
+}
+
 func TestLostConfirmReplyWaitsForFreshStatus(t *testing.T) {
 	b := &fakeBackend{}
 	r := newRig(t, b, testOrigin, 80, 24)

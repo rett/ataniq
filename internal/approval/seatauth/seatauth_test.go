@@ -143,6 +143,7 @@ func errorsCarryGateWords(t *testing.T) {
 		{"ErrNotSeat", seatauth.ErrNotSeat},
 		{"ErrPrincipal", seatauth.ErrPrincipal},
 		{"ErrGate", seatauth.ErrGate},
+		{"ErrNotEnrolled", seatauth.ErrNotEnrolled},
 	}
 	for _, c := range words {
 		var g interface{ GateCode() string }
