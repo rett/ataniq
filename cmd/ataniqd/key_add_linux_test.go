@@ -53,13 +53,24 @@ func TestAdminKeyAddRefusals(t *testing.T) {
 const testAddCard = "cc-0123456789abcdef0123456789abcdef"
 const testAddID = "0123456789abcdef"
 
-func newAddJournal(t *testing.T, state string) *controljournal.Journal {
+func addJournalWithHistory(t *testing.T, state string, legacy bool) *controljournal.Journal {
 	t.Helper()
 	dir := filepath.Join(state, managedControlDirName)
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	j, err := controljournal.Create(dir, controljournal.Options{Now: time.Now, Rand: rand.Reader})
+	open := controljournal.Create
+	if legacy {
+		old, err := os.ReadFile("../../internal/controljournal/testdata/window-v1.jsonl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, controljournal.FileName), old, 0600); err != nil {
+			t.Fatal(err)
+		}
+		open = controljournal.Open // writes the upgrade run
+	}
+	j, err := open(dir, controljournal.Options{Now: time.Now, Rand: rand.Reader})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,13 +96,14 @@ func addTestEvent(t *testing.T, j *controljournal.Journal, card, reason string) 
 
 func TestAdminKeyAddWait(t *testing.T) {
 	admSkipTagged(t)
-	for _, end := range []string{"applied", "denied", "expired", "withdrawn", "void", "approved"} {
-		t.Run(end, func(t *testing.T) {
+	for _, name := range []string{"applied", "legacy-applied", "denied", "expired", "withdrawn", "void", "approved"} {
+		t.Run(name, func(t *testing.T) {
+			end, legacy := strings.CutPrefix(name, "legacy-")
 			w := admSetup(t)
 			w.cfg.StateDir = t.TempDir()
 			w.cfg.DaemonUID = uint32(os.Geteuid())
 			w.helloUID = w.cfg.DaemonUID
-			j := newAddJournal(t, w.cfg.StateDir)
+			j := addJournalWithHistory(t, w.cfg.StateDir, legacy)
 			addTestEvent(t, j, testAddCard, "raised")
 			w.input = "yes\n"
 			admPairing(w)
@@ -158,11 +170,12 @@ func TestAdminKeyAddRequiresCard(t *testing.T) {
 
 func TestManagedKeyAddRollback(t *testing.T) {
 	args := []string{"check-key-add-rollback", "--managed", "/managed.conf"}
-	for _, tc := range []string{"clean", "marker", "record", "unreadable", "missing", "torn", "running", "no-lock", "linked-marker", "linked-journal"} {
-		t.Run(tc, func(t *testing.T) {
+	for _, name := range []string{"clean", "legacy-clean", "legacy-record", "marker", "record", "unreadable", "missing", "torn", "running", "no-lock", "linked-marker", "linked-journal"} {
+		t.Run(name, func(t *testing.T) {
+			tc, legacy := strings.CutPrefix(name, "legacy-")
 			r := newRunRig(t)
 			dir := filepath.Join(r.cfg.StateDir, managedControlDirName)
-			j := newAddJournal(t, r.cfg.StateDir)
+			j := addJournalWithHistory(t, r.cfg.StateDir, legacy)
 			if tc == "record" {
 				addTestEvent(t, j, testAddCard, "raised")
 				addTestEvent(t, j, testAddCard, "withdrawn")
