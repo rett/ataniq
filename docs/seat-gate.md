@@ -159,7 +159,8 @@ still applies to versions that predate enrollment.
 **Seat.** The owner stops the seat and runs the installed
 `ataniq-seat check-journal-rollback --seat-journal DIR` with the same
 absolute journal folder the seat uses. The check reads the chain without
-repairing it. It exits 1 for an unreadable or incomplete journal, a
+repairing it. It exits 1 if another writer holds the journal lock,
+or for an unreadable or incomplete journal, a
 marker it cannot check, the marker itself, a
 `key-add` decision, or a `key-probation` or `clock-back` refusal. Exit 2
 means incorrect usage. A seat predating those words treats them as damage and
@@ -170,6 +171,8 @@ syncs both file and folder before relaying a decision on a `key-add` or
 `key-remove` card or a request to remove a key. A removal alone can receive
 a new refusal, so even a refused request can block rollback. Without a
 usable journal and a synced marker the seat refuses these calls locally.
+The seat also syncs the marker before recording either new refusal code
+for any card or act.
 On opening the journal it restores the marker if it finds a new word.
 
 ## Order of a first setup
