@@ -136,14 +136,14 @@ func TestPatchedModuleNotices(t *testing.T) {
 func TestMakeTestRunsPatchedModuleTests(t *testing.T) {
 	dir := fakePath(t, "exit 99\n")
 	for _, target := range []string{"test", "test-patched"} {
-		cmd := exec.Command(filepath.Join(dir, "make"), "-n", target)
+		cmd := exec.Command(filepath.Join(dir, "make"), "-n", "TEST_TIMEOUT=40m", target)
 		cmd.Dir = root(t)
 		cmd.Env = append(os.Environ(), "PATH="+dir)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("make -n %s: %s %v", target, out, err)
 		}
-		want := "sh scripts/go-tool.sh test github.com/charmbracelet/x/vt github.com/charmbracelet/x/ansi github.com/charmbracelet/x/ansi/parser github.com/charmbracelet/x/ansi/kitty github.com/charmbracelet/x/ansi/iterm2\n"
+		want := "sh scripts/go-tool.sh test -timeout=40m github.com/charmbracelet/x/vt github.com/charmbracelet/x/ansi github.com/charmbracelet/x/ansi/parser github.com/charmbracelet/x/ansi/kitty github.com/charmbracelet/x/ansi/iterm2\n"
 		if !strings.Contains(string(out), want) || strings.Contains(string(out), "sixel") {
 			t.Errorf("make -n %s lacks %q:\n%s", target, want, out)
 		}

@@ -1,5 +1,8 @@
 .PHONY: bootstrap doctor test test-dash test-canary test-ownerchannel test-devlaunch ownerchannel-build scratch-seat-build devlaunch-build home-build managed-build desk-build canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
 
+# Under load, ./tests/ can exceed Go's default 10-minute package timeout.
+TEST_TIMEOUT ?= 40m
+
 # The patched charmbracelet modules in third_party/patched are directory
 # replacements, so ./... does not reach them; they are tested by package name
 # from the main module, which gives them its dependency set. The packages run
@@ -14,8 +17,8 @@ doctor:
 	@sh scripts/go-tool.sh doctor
 
 test: doctor
-	@sh scripts/go-tool.sh test ./...
-	@sh scripts/go-tool.sh test $(PATCHED_PACKAGES)
+	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) ./...
+	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) $(PATCHED_PACKAGES)
 
 # The shell tests of ./tests/ again, under dash, the shell CI's /bin/sh is, from
 # a host whose /bin/sh is bash (which lets through what POSIX does not). It sets
@@ -29,10 +32,10 @@ DASH ?= /usr/bin/dash
 
 test-dash: doctor
 	@[ -f "$(DASH)" ] && [ -x "$(DASH)" ] || { echo 'missing: dash (make test-dash needs it; /bin/sh is not changed)' >&2; exit 1; }
-	@ATANIQ_TEST_SH="$(DASH)" sh scripts/go-tool.sh test ./tests/
+	@ATANIQ_TEST_SH="$(DASH)" sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) ./tests/
 
 test-patched: doctor
-	@sh scripts/go-tool.sh test $(PATCHED_PACKAGES)
+	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) $(PATCHED_PACKAGES)
 
 # The tests of the code behind the canary build tag, which make test does not
 # build. They run with the tag, over every package that holds a Go file whose
@@ -51,7 +54,7 @@ test-patched: doctor
 # runs nothing but tests.
 test-canary: doctor
 	@pkgs=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_canary' . | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \
-	sh scripts/go-tool.sh test -tags ataniq_canary $${pkgs:-./tests/}
+	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_canary $${pkgs:-./tests/}
 
 # The tests of the code behind the owner channel's build tag, which make test
 # does not build, in two runs: with that tag alone, and with it and the canary
@@ -66,8 +69,8 @@ test-canary: doctor
 test-ownerchannel: doctor
 	@own=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_ownerchannel' . | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \
 	both=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_(canary|ownerchannel)' . | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \
-	sh scripts/go-tool.sh test -tags ataniq_ownerchannel $${own:-./tests/} && \
-	sh scripts/go-tool.sh test -tags ataniq_ownerchannel,ataniq_canary $${both:-./tests/}
+	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_ownerchannel $${own:-./tests/} && \
+	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_ownerchannel,ataniq_canary $${both:-./tests/}
 
 # The tests of the code behind the dev launch build tag, which make test does not
 # build. They run with that tag alone, over every package that holds a Go file
@@ -86,7 +89,7 @@ test-devlaunch: doctor
 	@rc=0; files=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_devlaunch' .) || rc=$$?; \
 	[ "$$rc" -le 1 ] || exit "$$rc"; \
 	pkgs=$$(printf '%s\n' "$$files" | while IFS= read -r f; do [ -z "$$f" ] || dirname "$$f"; done | LC_ALL=C sort -u); \
-	sh scripts/go-tool.sh test -tags ataniq_devlaunch $${pkgs:-./tests/}
+	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_devlaunch $${pkgs:-./tests/}
 
 # The daemon with the owner channel, built with the owner channel's build tag
 # into build/owner/, which git ignores, and nothing else: no console, no holder,
@@ -198,7 +201,7 @@ canary-build: doctor
 	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -tags ataniq_canary -trimpath -o build/canary/ataniq-hook ./cmd/ataniq-hook
 
 test-dev: doctor
-	@sh scripts/go-tool.sh test ./tests/...
+	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) ./tests/...
 
 qualification-host-build: doctor
 	@mkdir -p build
