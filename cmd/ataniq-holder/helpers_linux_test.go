@@ -265,12 +265,21 @@ func (r *rig) runNow(args []string) int { return run(args, r.deps()) }
 func (r *rig) waitReady() {
 	r.t.Helper()
 	poll(r.t, func() string { return "the ready line; stderr: " + r.errbuf.String() }, func() bool {
+		if strings.Contains(r.errbuf.String(), "ready:") {
+			return true
+		}
 		select {
 		case code := <-r.done:
+			// A holder that prints its ready line and exits between two
+			// polls is ready: keep its status for wait.
+			if strings.Contains(r.errbuf.String(), "ready:") {
+				r.done <- code
+				return true
+			}
 			r.t.Fatalf("the holder exited with %d before it was ready; stderr: %s", code, r.errbuf.String())
 		default:
 		}
-		return strings.Contains(r.errbuf.String(), "ready:")
+		return false
 	})
 }
 
