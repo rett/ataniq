@@ -29,7 +29,7 @@ type pairing struct {
 	// reject or a replacement; with the phase none it reads as expired.
 	live bool
 	// add binds the code to an add. card records a successful handoff
-	// until the next start, without retaining the credential.
+	// until the card ends, without retaining the credential.
 	add, card bool
 	// ends is when the code ends while the pairing waits, and when the
 	// pending credential ends while one is pending; it is kept after.
@@ -119,12 +119,20 @@ func (a *Auth) startPairing(pr *pairing, replace, add bool) (code string, ends t
 // PairCard marks the handoff of a confirmed credential to a key-add card.
 const PairCard = "card"
 
+// PairCardEnded clears a handoff after the card ends or its raise fails.
+// The gate serializes this with the next pairing.
+func (a *Auth) PairCardEnded() {
+	a.pmu.Lock()
+	defer a.pmu.Unlock()
+	a.pr.card = false
+}
+
 // PairStatus says where the pairing stands: none; waiting for the phone; a
 // credential pending, with the eight words of its fingerprint and its pending
 // id, which a confirm or a reject must give back, and, when the seat relayed
 // its registration, what its authenticator claimed (the kind, the AAGUID and
-// the backup flags), for the desk to show as claims; [PairCard] after a
-// successful hold; or expired if the pairing ran out or the code was burnt.
+// the backup flags), for the desk to show as claims; [PairCard] while a
+// held card is outstanding; or expired if the pairing ran out or the code was burnt.
 // It never holds the code.
 func (a *Auth) PairStatus() ownerwire.PairStatus {
 	a.pmu.Lock()
