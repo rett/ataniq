@@ -1337,17 +1337,20 @@ Both copies identify the enrollment by its random 32-byte ID and time.
 Rejected presentations stay in the separate `pair-rejections.log` and its head.
 
 The first passkey can approve key changes immediately, including after
-recovery. For 24 hours from its addition to `keys.log`, a later passkey
-can log in, deny a key change and decide other cards, but cannot approve
-adding or removing a key. The gate also refuses a removal that would
-leave only passkeys on probation. Removing the last key still enters
-owner recovery.
+recovery. Each later passkey is on probation for 24 hours from its addition
+to `keys.log`. During that time it can log in, deny a key change and decide
+other cards. If you use it to approve adding or removing a key, the gate
+answers `key-probation` before asking for a signature. If a removal would
+leave only passkeys on probation, the gate answers `key-probation` before
+opening a removal card. Removing the last key still enters owner recovery.
 
 At commit, the gate checks the signing key and the signed count of live
 keys. For an addition it also checks the full credential ID and public key
 digests against the card and records the time of the append. If the gate
 clock is earlier than the newest time in either the key list or the control
 journal, the gate refuses the addition. A removal has no clock floor.
+If a probation or clock check fails at commit, the card ends void and the
+gate reports `key-probation` or `clock-back` respectively.
 
 Root's `pair.code` and `pair.confirm` require a pristine list. After a
 successful pairing they answer `seat-confirm-needed`. A lost marker or list,

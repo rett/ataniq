@@ -414,12 +414,12 @@ func (s *ControlCards) deskOf(p deskcontrol.Principal) (ControlDeskName, bool) {
 	return d, ok && d.Principal == p
 }
 
-// seatKeys reads the list and returns its usable credentials of the seat's
-// principal (""), most recently paired first.
-func (s *ControlCards) seatKeys(principal string) ([]seatkeys.StoredKey, error) {
+// seatKeys returns the principal's live owner keys, newest first, and the
+// first ID in the full enrollment history, even if that key was revoked.
+func (s *ControlCards) seatKeys(principal string) ([]seatkeys.StoredKey, string, error) {
 	keys, err := s.cfg.Keys.EnrollmentKeys()
 	if err != nil {
-		return nil, seatauth.KeysErr(err)
+		return nil, "", seatauth.KeysErr(err)
 	}
 	var out []seatkeys.StoredKey
 	for _, k := range keys {
@@ -428,7 +428,12 @@ func (s *ControlCards) seatKeys(principal string) ([]seatkeys.StoredKey, error) 
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].PairedAt.After(out[j].PairedAt) })
-	return out, nil
+	return out, seatkeys.FirstAdded(keys), nil
+}
+
+// The early checks mirror seatkeys, which checks again under the list lock.
+func cgProbationary(key seatkeys.StoredKey, first string, now time.Time) bool {
+	return key.ID != first && now.Sub(key.PairedAt) < seatkeys.NewFor
 }
 
 // lockedReader reads its source under a mutex: the service's random source
@@ -456,7 +461,7 @@ func (s *ControlCards) cardID() (string, error) {
 
 // common builds the fields every card has.
 func (s *ControlCards) common(kind, id, code string, d ControlDeskName, now time.Time) (controlcard.Card, error) {
-	keys, err := s.seatKeys("")
+	keys, _, err := s.seatKeys("")
 	if err != nil {
 		return controlcard.Card{}, err
 	}
@@ -748,7 +753,7 @@ func encodeHeldCard(h *heldCard, card controlcard.Card) error {
 func (s *ControlCards) publish(h *heldCard, check func() error) (CardRef, error) {
 	card := h.card
 	s.mu.Lock()
-	keys, err := s.seatKeys(h.seatPrincipal)
+	keys, _, err := s.seatKeys(h.seatPrincipal)
 	if err == nil && len(keys) == 0 {
 		err = ErrCardInvalid
 	}
@@ -1017,7 +1022,7 @@ func (s *ControlCards) state(principal string) (ownerwire.SeatControlState, erro
 		}
 		out.Desks = append(out.Desks, cd)
 	}
-	keys, err := s.seatKeys(principal)
+	keys, _, err := s.seatKeys(principal)
 	if err != nil {
 		return ownerwire.SeatControlState{}, err
 	}
@@ -1154,9 +1159,15 @@ func (s *ControlCards) requestKeyRemoval(src ownerwire.Source, p ownerwire.SeatC
 		}
 		return ownerwire.SeatControlActed{}, err
 	}
-	keys, err := s.seatKeys(src.Principal)
+	keys, first, err := s.seatKeys(src.Principal)
 	if err != nil {
 		return ownerwire.SeatControlActed{}, err
+	}
+	now := s.cfg.Now()
+	if len(keys) > 1 && !slices.ContainsFunc(keys, func(k seatkeys.StoredKey) bool {
+		return k.ID != p.RemoveKeyID && !cgProbationary(k, first, now)
+	}) {
+		return ownerwire.SeatControlActed{}, seatauth.ErrKeyProbation
 	}
 	id, err := s.cardID()
 	if err != nil {
@@ -1166,7 +1177,6 @@ func (s *ControlCards) requestKeyRemoval(src ownerwire.Source, p ownerwire.SeatC
 	if err != nil {
 		return ownerwire.SeatControlActed{}, err
 	}
-	now := s.cfg.Now()
 	card := controlcard.Card{Schema: controlcard.Schema, Kind: controlcard.KindKeyRemove, ID: id, Code: code,
 		Home: controlcard.Home{Name: s.cfg.HomeName, Gate: s.cfg.Gate.Instance}, Requested: record.FormatTime(now),
 		SeatKeys: len(keys), RemoveKeyID: p.RemoveKeyID}

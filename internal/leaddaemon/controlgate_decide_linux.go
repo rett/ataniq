@@ -51,7 +51,8 @@ var errSkillsTruncated = cgRefusal(record.CodeDecisionInvalid, "skills-truncated
 // (approval-void) and has not run out (approval-expired), the digest is the
 // card's (binding-mismatch), the decision is approve or deny
 // (decision-invalid), the credential is on the list (key-unknown), not revoked
-// (key-revoked) and of a kind the verifier knows (kind-refused).
+// (key-revoked) and of a kind the verifier knows (kind-refused). Approving
+// a key change also requires a signer off probation (key-probation).
 func (s *ControlCards) challenge(src ownerwire.Source, g ownerwire.Gate, p ownerwire.SeatControlParams) (ownerwire.SeatControlChallenge, error) {
 	s.mu.Lock()
 	evs := s.sweepLocked()
@@ -83,6 +84,15 @@ func (s *ControlCards) challenge(src ownerwire.Source, g ownerwire.Gate, p owner
 	// paired only by root's ceremony.
 	if !s.cfg.Auth.KindAccepted(k.Kind, "") {
 		return ownerwire.SeatControlChallenge{}, seatauth.ErrKindRefused
+	}
+	if p.Decision == record.DecisionApprove && (card.Kind == controlcard.KindKeyAdd || card.Kind == controlcard.KindKeyRemove) {
+		_, first, err := s.seatKeys(src.Principal)
+		if err != nil {
+			return ownerwire.SeatControlChallenge{}, err
+		}
+		if cgProbationary(k, first, s.cfg.Now()) {
+			return ownerwire.SeatControlChallenge{}, seatauth.ErrKeyProbation
+		}
 	}
 	store := s.cfg.Auth.Store()
 	nonce, err := store.DrawNonce(ownerwire.NonceBytes)
@@ -242,10 +252,14 @@ func (s *ControlCards) commit(src ownerwire.Source, p ownerwire.SeatControlParam
 	s.mu.Unlock()
 	s.emit([]CardEvent{ev})
 	s.logf("control cards: the %s card %s is %s", h.card.Kind, h.card.ID, state)
-	if errors.Is(err, seatkeys.ErrUncertain) {
+	switch {
+	case errors.Is(err, seatkeys.ErrUncertain):
 		return ownerwire.SeatControlDecided{}, err
-	}
-	if err != nil {
+	case errors.Is(err, seatkeys.ErrProbation):
+		return ownerwire.SeatControlDecided{}, seatauth.ErrKeyProbation
+	case errors.Is(err, seatkeys.ErrClockBack):
+		return ownerwire.SeatControlDecided{}, seatauth.ErrClockBack
+	case err != nil:
 		return ownerwire.SeatControlDecided{}, cgRefusal(record.CodeApprovalVoid, "the desk voided the decision")
 	}
 	return ownerwire.SeatControlDecided{State: state, Line: line}, nil
