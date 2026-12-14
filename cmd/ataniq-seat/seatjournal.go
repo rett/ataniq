@@ -437,15 +437,29 @@ func keyAddCode(code string) bool {
 	return code == ownerwire.CodeKeyProbation || code == ownerwire.CodeClockBack
 }
 
+// The marker and the read-only rollback check must recognize the same
+// words, even when a refusal was returned for an unrelated operation.
+func usesKeyAdd(e entry) bool {
+	switch r := e.(type) {
+	case *jDecision:
+		return r.CardKind == controlcard.KindKeyAdd
+	case *jOutcome:
+		return keyAddCode(r.Code)
+	case *jAct:
+		return keyAddCode(r.Code)
+	}
+	return false
+}
+
 // apply takes a record that check returned and the line it was read from
 // (without its newline) into the chain.
 func (c *chain) apply(e entry, line []byte) {
 	c.seq++
 	c.prev = record.Digest(line)
 	c.records++
+	c.keyAddUsed = c.keyAddUsed || usesKeyAdd(e)
 	switch r := e.(type) {
 	case *jDecision:
-		c.keyAddUsed = c.keyAddUsed || r.CardKind == controlcard.KindKeyAdd
 		s := &decSummary{seq: r.Seq, at: r.At, gate: r.Gate, cardID: r.CardID, cardKind: r.CardKind, sha: r.CardSHA256,
 			decision: r.Decision, key: r.KeyID}
 		c.waiting[r.Seq] = s
@@ -458,7 +472,6 @@ func (c *chain) apply(e entry, line []byte) {
 			c.list = append(c.list, s)
 		}
 	case *jOutcome:
-		c.keyAddUsed = c.keyAddUsed || keyAddCode(r.Code)
 		if s := c.waiting[r.Ref]; s != nil {
 			s.outcome = r.Result
 			if r.Result == jrReported {
@@ -469,7 +482,6 @@ func (c *chain) apply(e entry, line []byte) {
 		}
 		delete(c.waiting, r.Ref)
 	case *jAct:
-		c.keyAddUsed = c.keyAddUsed || keyAddCode(r.Code)
 		c.acts++
 	}
 }
@@ -652,7 +664,8 @@ func (j *seatJournal) append(e entry) (int, error) {
 		j.code = codeJournalFull
 		return 0, errJournalFull
 	}
-	if d, ok := parsed.(*jDecision); ok && (d.CardKind == controlcard.KindKeyAdd || d.CardKind == controlcard.KindKeyRemove) {
+	d, decision := parsed.(*jDecision)
+	if usesKeyAdd(parsed) || (decision && d.CardKind == controlcard.KindKeyRemove) {
 		if err := j.ensureKeyMarker(); err != nil {
 			return 0, err
 		}
@@ -805,6 +818,16 @@ func ownedByUs(fi os.FileInfo) bool {
 	return ok && int(st.Uid) == os.Getuid()
 }
 
+func lockJournal(fd int) error {
+	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return errOpenLocked
+		}
+		return errOpenIO
+	}
+	return nil
+}
+
 // openJournalFile opens a journal file in the folder df, without
 // following a link and without waiting on a pipe, and refuses what is not a
 // regular file of this user with a mode of 0600 or less. With lock it takes
@@ -816,12 +839,9 @@ func openJournalFile(df *os.File, name string, flags int, mode uint32, lock bool
 		return nil, errOpenFile
 	}
 	if lock {
-		if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if err := lockJournal(fd); err != nil {
 			syscall.Close(fd)
-			if errors.Is(err, syscall.EWOULDBLOCK) {
-				return nil, errOpenLocked
-			}
-			return nil, errOpenIO
+			return nil, err
 		}
 	}
 	if syscall.SetNonblock(fd, false) != nil {

@@ -671,20 +671,20 @@ check_legacy_gate() {
 # A missing journal has no marker. Refuse an uncheckable path, including a
 # link in place of a folder. As for gate, never follow a service-owned link.
 has_key_add() {
-  parent=${1%/*}
-  journal=${1##*/}
-  for dir in var var/lib "${parent#/}"; do
-    marker_hit file "$dir" || return 1
-    if [ -L "$ROOT/$dir" ] || [ ! -d "$ROOT/$dir" ] || [ ! -x "$ROOT/$dir" ]; then
+  _ka_parent=${1%/*}
+  _ka_journal=${1##*/}
+  for _ka_dir in var var/lib "${_ka_parent#/}"; do
+    marker_hit file "$_ka_dir" || return 1
+    if [ -L "$ROOT/$_ka_dir" ] || [ ! -d "$ROOT/$_ka_dir" ] || [ ! -x "$ROOT/$_ka_dir" ]; then
       refuse legacy-rollback "$2"
     fi
   done
   marker_hit file "${1#/}" || return 1
-  entry=$(cd "$ROOT$parent" && find -P "$journal" -maxdepth 1 \
-    \( -path "$journal" \( ! -type d -o ! -executable \) -o -name key-add.used \) -print -quit 2>/dev/null) ||
+  _ka_entry=$(cd "$ROOT$_ka_parent" && find -P "$_ka_journal" -maxdepth 1 \
+    \( -path "$_ka_journal" \( ! -type d -o ! -executable \) -o -name key-add.used \) -print -quit 2>/dev/null) ||
     refuse legacy-rollback "$2"
-  [ "$entry" != "$journal" ] || refuse legacy-rollback "$2"
-  [ -n "$entry" ]
+  [ "$_ka_entry" != "$_ka_journal" ] || refuse legacy-rollback "$2"
+  [ -n "$_ka_entry" ]
 }
 
 do_install() {
@@ -1274,7 +1274,7 @@ EOF
   done
 
   for side in control seat; do
-    for trial in old aware pristine unreadable; do
+    for trial in old aware pristine unreadable folder-link marker-dir help-error; do
       sample=$side-$trial
       st_tree "$sample"
       base=$STDIR/$sample
@@ -1282,9 +1282,11 @@ EOF
         control)
           folder=$base/root$K_DAEMON_STATE/control
           detail='the control journal holds key-add records'
-          if [ "$trial" = aware ]; then
+          if [ "$trial" = aware ] || [ "$trial" = help-error ]; then
             candidate=$base/stage/$L_DAEMON_EXE
-            sed '/--help/s/exit 0/echo "       ataniqd check-key-add-rollback --managed CONFIG"; exit 0/' "$candidate" > "$base/candidate"
+            help_status=0
+            if [ "$trial" = help-error ]; then help_status=3; fi
+            sed '/--help/s/exit 0/echo "       ataniqd check-key-add-rollback --managed CONFIG"; exit '"$help_status"'/' "$candidate" > "$base/candidate"
             mv "$base/candidate" "$candidate"
             st_manifest "$sample"
           fi ;;
@@ -1300,7 +1302,8 @@ EOF
 if [ "\${3%.*}" = "$base/root$L_LIB/.$K_SEAT_EXE" ]; then
   [ "\$1 \$2 \$4 \$#" = "--kill-after=5 30 --help 4" ] || exit 1
   echo "Usage: $K_SEAT_EXE" >&2
-  if [ "$trial" = aware ]; then echo "       $K_SEAT_EXE check-journal-rollback --seat-journal DIR" >&2; fi
+  if [ "$trial" = aware ] || [ "$trial" = help-error ]; then echo "       $K_SEAT_EXE check-journal-rollback --seat-journal DIR" >&2; fi
+  if [ "$trial" = help-error ]; then exit 3; fi
   exit 2
 fi
 exec "$real_timeout" "\$@"
@@ -1311,13 +1314,15 @@ EOF
       case $trial in
         pristine) ;;
         unreadable) chmod 000 "$folder" || st_fail "$sample permissions" ;;
+        folder-link) mv "$folder" "$base/other" && ln -s "$base/other" "$folder" || st_fail "$sample link" ;;
+        marker-dir) mkdir "$folder/key-add.used" || st_fail "$sample marker" ;;
         *) : > "$folder/key-add.used" ;;
       esac
       st_old 3 > "$base/old"
       cat "$base/old" > "$STDIR/$sample/root$L_WAIVER"
       st_new "$sample" 4 > "$base/out"
       PATH="$base/bin:$PATH" st_run "$sample" install
-      chmod 0700 "$folder"
+      if [ "$trial" = unreadable ]; then chmod 0700 "$folder"; fi
       case $trial in
         pristine | aware)
           { [ "$RC" = 0 ] && st_has 'install: ok'; } || st_fail "$sample install (exit $RC): $OUT" ;;
@@ -1506,7 +1511,11 @@ EOF
 # --- the modes ----------------------------------------------------------------
 
 if [ "$SELFTEST" = 1 ]; then
-  [ "$(id -u)" != 0 ] || { say 'refused: self-test-as-root the self-test runs as an unprivileged user'; exit 2; }
+  if [ "$(id -u)" = 0 ]; then
+    if [ -z "$MODE" ]; then say 'skip: key-add rollback: unreadable (root can read the sample folder)'; fi
+    say 'refused: self-test-as-root the self-test runs as an unprivileged user'
+    exit 2
+  fi
   _sha=$(helper_sha) || { say 'refused: usage cannot read the helper'; exit 2; }
   say "helper-sha256 $_sha"
   if [ -z "$MODE" ]; then

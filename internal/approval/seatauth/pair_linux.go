@@ -67,6 +67,30 @@ func (a *Auth) PairStart(replace bool) (string, time.Time, error) {
 func PairStart(a *Auth, replace, add bool) (code string, ends time.Time, err error) {
 	a.pmu.Lock()
 	defer a.pmu.Unlock()
+	return a.startPairing(a.pr, replace, add)
+}
+
+// ReplaceAdd prepares a replacement without publishing its code. The caller
+// serializes pairing operations and card decisions throughout, including
+// while withdraw journals the old card outside the private pairing lock.
+func ReplaceAdd(a *Auth, withdraw func() error) (string, time.Time, error) {
+	next := newPairing(a.cfg)
+	a.pmu.Lock()
+	code, ends, err := a.startPairing(next, true, true)
+	a.pmu.Unlock()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if err := withdraw(); err != nil {
+		return "", time.Time{}, err
+	}
+	a.pmu.Lock()
+	a.pr = next
+	a.pmu.Unlock()
+	return code, ends, nil
+}
+
+func (a *Auth) startPairing(pr *pairing, replace, add bool) (code string, ends time.Time, err error) {
 	mono, now := a.cfg.Now()
 	_, keysForStart, err := a.usableKeys()
 	if err != nil {
@@ -78,18 +102,18 @@ func PairStart(a *Auth, replace, add bool) (code string, ends time.Time, err err
 	if !add && len(keysForStart) != 0 {
 		return "", time.Time{}, ErrEnrolled
 	}
-	a.pr.at = mono
-	code, err = a.pr.p.Start(replace)
+	pr.at = mono
+	code, err = pr.p.Start(replace)
 	switch {
 	case errors.Is(err, seatpair.ErrPairingOpen):
 		return "", time.Time{}, ErrPairingOpen
 	case err != nil:
 		return "", time.Time{}, fmt.Errorf("seatauth: the pairing could not start: %w", err)
 	}
-	a.pr.drop()
-	a.pr.live, a.pr.add, a.pr.card = true, add, false
-	a.pr.ends = now.Add(seatpair.CodeLifetime)
-	return code, a.pr.ends, nil
+	pr.drop()
+	pr.live, pr.add, pr.card = true, add, false
+	pr.ends = now.Add(seatpair.CodeLifetime)
+	return code, pr.ends, nil
 }
 
 // PairCard marks the handoff of a confirmed credential to a key-add card.

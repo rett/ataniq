@@ -189,6 +189,7 @@ func open(dir string, opts Options, create bool, fault func(string) error) (_ *J
 // replayer checks the lines of a journal in order and keeps what the next
 // line is checked against.
 type replayer struct {
+	visit      func(Record) error
 	legacy     bool
 	journalID  string
 	n          uint64
@@ -241,6 +242,26 @@ func (p *replayer) accept(r Record) error {
 	return nil
 }
 
+// Replay reads a complete journal with the default bounds, without opening,
+// locking or repairing anything. It calls visit for each validated record.
+// Unlike Open it refuses a torn tail. Only a nil return validates the whole
+// stream.
+func Replay(r io.Reader, visit func(Record) error) error {
+	const limit = DefaultMaxSize + 1
+	reader := &io.LimitedReader{R: r, N: limit}
+	valid, err := replay(reader, Options{}, &replayer{cmds: newCmdTable(), visit: visit})
+	if err != nil {
+		return err
+	}
+	if reader.N == 0 {
+		return fmt.Errorf("%w: journal exceeds size limit", ErrCorrupt)
+	}
+	if valid != limit-reader.N {
+		return fmt.Errorf("%w: incomplete journal line", ErrCorrupt)
+	}
+	return nil
+}
+
 // replay reads the journal line by line and returns the size of the part that
 // replays. A final fragment without its newline is a torn append: it is not
 // part of that size, and the caller truncates it. Anything else that does not
@@ -268,6 +289,11 @@ func replay(r io.Reader, opts Options, p *replayer) (valid int64, err error) {
 			}
 			if e != nil {
 				return 0, fmt.Errorf("line %d: %w", p.n+1, asCorrupt(e))
+			}
+			if p.visit != nil {
+				if err := p.visit(rec); err != nil {
+					return 0, err
+				}
 			}
 			valid += int64(len(line))
 		case errors.Is(err, bufio.ErrBufferFull):
@@ -376,6 +402,9 @@ func (j *Journal) appendLocked(r Record) error {
 		return fmt.Errorf("%w: the file of %d bytes takes no further %d", ErrFull, j.s.size, len(line))
 	}
 	if r.Kind == KindKeyAdd {
+		if err := j.index.checkKeyAdd(r); err != nil {
+			return err
+		}
 		// A marker refusal leaves the journal untouched and safe to retry.
 		if err := j.s.ensureKeyAddMarker(); err != nil {
 			return err
@@ -481,8 +510,30 @@ type indexedKeyAdd struct {
 }
 
 type journalIndex struct {
-	newestAt time.Time
-	keyAdds  map[string]indexedKeyAdd
+	newestAt  time.Time
+	keyAdds   map[string]indexedKeyAdd
+	endedAdds map[string]bool
+}
+
+// checkKeyAdd runs before append, under the journal lock. Replay can still
+// read older journals that closed an unapproved card with void.
+func (i *journalIndex) checkKeyAdd(r Record) error {
+	card, open := i.keyAdds[r.CardID]
+	switch r.Reason {
+	case "raised":
+		if !open && !i.endedAdds[r.CardID] {
+			return nil
+		}
+	case "approved", "denied", "expired", "withdrawn":
+		if open && card.Reason == "raised" {
+			return nil
+		}
+	case "applied", "void":
+		if open && card.Reason == "approved" {
+			return nil
+		}
+	}
+	return invalid("key-add: out-of-order %s for %s", r.Reason, r.CardID)
 }
 
 // observe sees each complete record once, on replay or after a successful append.
@@ -509,6 +560,10 @@ func (i *journalIndex) observe(r Record) {
 		}
 	case "applied", "denied", "expired", "withdrawn", "void":
 		delete(i.keyAdds, r.CardID)
+		if i.endedAdds == nil {
+			i.endedAdds = make(map[string]bool)
+		}
+		i.endedAdds[r.CardID] = true
 	}
 }
 

@@ -272,6 +272,12 @@ func TestKeyAddReplace(t *testing.T) {
 	if _, word := adPairCode(t, s, false); word != AdminPairingOpen {
 		t.Fatalf("plain code with pending card: %s", word)
 	}
+	if _, word := adPairCode(t, s, true); word != AdminSeatConfirmNeeded {
+		t.Fatalf("plain replacement: %s", word)
+	}
+	if h.state != cgPending || h.addKey == nil || len(r.acts) != 1 || adPairStatus(t, s).Phase != AdminPhaseCard {
+		t.Fatal("plain replacement altered the pending card")
+	}
 	h.state = cgDeciding
 	addCode(t, s, true, AdminPairingOpen)
 	addCode(t, s, false, AdminPairingOpen)
@@ -291,6 +297,78 @@ func TestKeyAddReplace(t *testing.T) {
 		r.acts[1].CardID != out.Card || adPairStatus(t, s).Phase != AdminPhaseWaiting {
 		t.Fatalf("withdrawal: %+v", r.acts)
 	}
+}
+
+func TestKeyAddReplacementStartFailure(t *testing.T) {
+	r := newCGRig(t)
+	s, out := pendingAddCard(t, r, "")
+	for _, want := range []string{AdminKeysUnavailable, AdminFailed} {
+		cfg := seatauth.Config{Now: func() (time.Time, time.Time) { return r.clk.now(), r.clk.now() }}
+		if want == AdminFailed {
+			cfg.Keys = r.keys
+			cfg.PairRand = strings.NewReader("") // cannot generate the new code
+		}
+		auth, err := seatauth.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := adConfig(r, &adRec{})
+		other.Pairing = auth
+		addCode(t, adNew(t, other), true, want)
+		h := r.svc.cards[out.Card]
+		if h.state != cgPending || h.addKey == nil || len(r.acts) != 1 || adPairStatus(t, s).Phase != AdminPhaseCard {
+			t.Fatalf("%s altered the pending card", want)
+		}
+	}
+	if got, code := r.decideCard(out.Card, "approve"); code != "" || got.State != cgApproved {
+		t.Fatalf("original approval: %+v, %s", got, code)
+	}
+}
+
+func TestKeyAddFailedWithdrawal(t *testing.T) {
+	r := newCGRig(t)
+	dir := addJournal(t, r)
+	s, out := pendingAddCard(t, r, "")
+	journal := r.svc.cfg.Journal
+	r.svc.cfg.Journal = func(rc controljournal.Record) error {
+		if rc.Reason != cgWithdrawn || rc.CardID != out.Card {
+			t.Errorf("unexpected journal event: %+v", rc)
+		}
+		return controljournal.ErrFull
+	}
+	addCode(t, s, true, AdminFailed)
+	r.svc.cfg.Journal = journal
+	addCode(t, s, false, AdminFailed)
+	addCode(t, s, true, AdminFailed)
+	if adPairStatus(t, s).Phase != AdminPhaseNone {
+		t.Fatal("published a pairing despite failed withdrawal")
+	}
+	checkAddRecords(t, dir, out.Card, "raised")
+	checkAddEnd(t, r, out, cgWithdrawn, 1)
+}
+
+func TestKeyAddExpiryRacesPairCode(t *testing.T) {
+	r := newCGRig(t)
+	dir := addJournal(t, r)
+	s, out := pendingAddCard(t, r, "")
+	r.clk.advance(5 * time.Minute)
+	journal := r.svc.cfg.Journal
+	r.svc.cfg.Journal = func(rc controljournal.Record) error {
+		if rc.Reason != cgExpired {
+			t.Fatalf("unexpected expiry event: %+v", rc)
+		}
+		// A seat read has dropped the key and released mu, but the
+		// expiry has not reached the file. Race both starts at this point.
+		addCode(t, s, false, AdminPairingOpen)
+		addCode(t, s, true, AdminPairingOpen)
+		checkAddRecords(t, dir, out.Card, "raised")
+		return journal(rc)
+	}
+	if got, err := r.svc.show("", out.Card); err != nil || got.State != cgExpired {
+		t.Fatalf("expiry: %+v, %v", got, err)
+	}
+	checkAddRecords(t, dir, out.Card, "raised", "expired")
+	addCode(t, s, false, "")
 }
 
 func TestKeyAddRootSlot(t *testing.T) {

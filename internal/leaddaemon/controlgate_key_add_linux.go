@@ -55,9 +55,11 @@ func (s *ControlCards) sweepKeyAdds(open []controljournal.OpenKeyAdd) error {
 	return blocked
 }
 
+func (s *ControlCards) addBlocked() error { return s.keyAddSweepErr }
+
 // checkKeyAdd runs with authority and pmu held. Only an explicit replacement
 // can withdraw a pending add. Never replace a card claimed for a decision.
-func (s *ControlCards) checkKeyAdd(replace bool) error {
+func (s *ControlCards) checkKeyAdd(p AdminPairCodeParams) error {
 	s.mu.Lock()
 	if s.expiringAdd {
 		s.mu.Unlock()
@@ -69,7 +71,7 @@ func (s *ControlCards) checkKeyAdd(replace bool) error {
 		if h.card.Kind != controlcard.KindKeyAdd || !h.occupiesSlot() {
 			continue
 		}
-		if !replace || h.state != cgPending || pending != nil {
+		if !p.Replace || h.state != cgPending || pending != nil {
 			s.mu.Unlock()
 			s.emit(evs)
 			return seatauth.ErrPairingOpen
@@ -77,12 +79,20 @@ func (s *ControlCards) checkKeyAdd(replace bool) error {
 		pending = h
 	}
 	if pending != nil {
+		if !p.Add {
+			s.mu.Unlock()
+			s.emit(evs)
+			return seatauth.ErrEnrolled
+		}
 		evs = append(evs, s.endLocked(pending, cgWithdrawn, ""))
 	}
 	s.mu.Unlock()
 	var err error
 	if pending != nil {
 		err = s.cfg.Journal(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: pending.card.ID, Reason: cgWithdrawn})
+		if err != nil {
+			s.keyAddSweepErr = err
+		}
 	}
 	s.emit(evs)
 	return err
@@ -114,6 +124,7 @@ func (s *ControlCards) applyKeyAdd(h *heldCard, approve bool, evidence deskcontr
 		}
 		return "the passkey addition was denied", nil
 	}
+	h.addApproved = true
 	digests := seatkeys.CardDigests{CredentialSHA256: add.CredentialSHA256, KeySHA256: add.KeySHA256}
 	floor := s.cfg.NewestAt()
 	if err := s.cfg.Keys.AddOwnerKey(add.Principal, evidence.SeatKeyID, *held, digests, h.card.SeatKeys, s.cfg.Now(), floor); err != nil {
@@ -132,14 +143,23 @@ func (s *ControlCards) applyKeyAdd(h *heldCard, approve bool, evidence deskcontr
 // An uncertain write has no closing record.
 func (s *ControlCards) keyAddEnded(e CardEvent) {
 	if e.Kind == CardExpired || e.Kind == CardVoid {
-		err := s.cfg.Journal(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: e.Card, Reason: string(e.Kind)})
+		reason := string(e.Kind)
+		// A void decision before durable approval only withdraws the
+		// raised card. The journal reserves void for an approved add.
+		if e.Kind == CardVoid && !e.addApproved {
+			reason = cgWithdrawn
+		}
+		err := s.cfg.Journal(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: e.Card, Reason: reason})
 		if e.Kind == CardExpired {
 			s.mu.Lock()
 			s.expiringAdd = false
 			s.mu.Unlock()
 		}
 		if err != nil {
-			s.logf("control cards: cannot journal key-add %s for %s: %s", e.Kind, e.Card, SafeText(err.Error()))
+			if reason == cgWithdrawn {
+				s.keyAddSweepErr = err
+			}
+			s.logf("control cards: cannot journal key-add %s for %s: %s", reason, e.Card, SafeText(err.Error()))
 		}
 	}
 	// Like other gate-wide notices, use the managed desk. The seat's

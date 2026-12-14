@@ -73,7 +73,7 @@ to see that gate's Desk.
 | Window | Match the short code with the fixed row on your desk. Check the home, desk account, leads, launches, permitted operations and deadlines. A lead awaiting its first launch shows “no launch yet”. Approval opens that window on the requesting connection and lets it request the first start, which needs its own seat card. The seat on the authority host needs a release that reads this form. An older seat cannot display the card, so the window stays closed. |
 | Start | Compare the start request's own code. Check the lead and preceding launch, definition, provider, sandbox, egress, workspace and budget. Under the dev waiver, the card displays root's description of the trial. Approve only a trial you intend to start. Approval grants one start under that window, which the desk can confirm. |
 | Unlock | Check which desk was locked and why. Approval lifts that lock and restores its brake. |
-| Key addition | Approve only if you are adding this key now, at the root terminal. Match the short code with the terminal and compare all eight words in order on the card, the terminal and the new device. Check the principal, passkey ID, gate fingerprint, both SHA-256 digests and the request and expiry times. The kind, model, AAGUID and backup flags are “Claimed, not proven”. If a field is missing or cut, the phone offers only Deny while the card is pending. |
+| Key addition | Approve only if you are adding this key now, at the root terminal. Match the short code with the terminal and compare all eight words in order on the card, the terminal and the new device. Check the principal, passkey ID, gate fingerprint, both SHA-256 digests and the request and expiry times. The kind, model, AAGUID and backup flags are “Claimed, not proven”. An AAGUID of “none reported” is valid. If a required field is missing or a field is cut, the phone offers only Deny while the card is pending. |
 | Key removal | Check the passkey ID. Approving removal of the last paired owner key requires owner recovery. |
 | Renew | The seat can display and decide a replacement window for a specific epoch. The managed desk protocol has no renewal request yet. |
 
@@ -119,16 +119,21 @@ The owner needs a live passkey for this gate that is off
    *this gate's owner* for that unbound owner. Deny any unexpected card.
    To approve, tap **Approve**, confirm and sign with the existing passkey.
 5. The daemon syncs `approved` in the control journal, appends the
-   credential to `keys.log`, then records `applied` and sends a notice.
-   Only the append makes the key usable. The lead checks for
-   `key-add: applied` and the ID, words and kind, and logs only the outcome.
-   The owner checks **Paired passkeys** and tries the new key at login
-   within the first day.
+   credential to `keys.log`, then records `applied`. Only the append makes
+   the key usable.
+
+After the card ends, the owner checks **Paired passkeys** at the seat.
+On success, try the new key at login within the first day. The daemon log
+records the outcome. The seat sends no completion notice. While
+`admin pair --add` is waiting, root's terminal also prints the outcome.
+The lead checks for `key-add: applied` and the ID, words and kind on
+success, and logs only the outcome.
 
 Only one pairing or addition can be open. On `pairing-open` the lead can
 wait or run `ataniqd-devlaunch admin pair --add --replace` to end the
 old pairing or withdraw a pending card. A decision in progress cannot be
-withdrawn. On denial the daemon records a rejection and sends a notice.
+withdrawn. A plain `pair --replace` on an enrolled gate leaves a pending
+card alone. On denial the daemon records a rejection.
 An unattended card expires even if the seat is offline. After denial or
 expiry the lead and owner start again with a new code. For an unknown
 outcome the owner first [checks the key list](#interrupted-additions).
@@ -159,7 +164,8 @@ still applies to versions that predate enrollment.
 **Seat.** The owner stops the seat and runs the installed
 `ataniq-seat check-journal-rollback --seat-journal DIR` with the same
 absolute journal folder the seat uses. The check reads the chain without
-repairing it. It exits 1 for an unreadable or incomplete journal, a
+repairing it. It exits 1 if another writer holds the journal lock,
+or for an unreadable or incomplete journal, a
 marker it cannot check, the marker itself, a
 `key-add` decision, or a `key-probation` or `clock-back` refusal. Exit 2
 means incorrect usage. A seat predating those words treats them as damage and
@@ -170,6 +176,8 @@ syncs both file and folder before relaying a decision on a `key-add` or
 `key-remove` card or a request to remove a key. A removal alone can receive
 a new refusal, so even a refused request can block rollback. Without a
 usable journal and a synced marker the seat refuses these calls locally.
+The seat also syncs the marker before recording either new refusal code
+for any card or act.
 On opening the journal it restores the marker if it finds a new word.
 
 ## Order of a first setup
@@ -1503,8 +1511,8 @@ gate the daemon checks unfinished additions against the reopened list.
 | Last record | What the daemon does at start | What the owner does |
 | --- | --- | --- |
 | `raised` | Records `withdrawn`. The in-memory pairing and card are gone. | Start over with the lead. |
-| `approved`, ID on the list | Records `applied` and tells the owner. | Check the ID and try the new key at login. |
-| `approved`, ID absent | Records `void` and tells the owner the addition did not complete. | Pair again with the lead. |
+| `approved`, ID on the list | Records `applied` and logs the completed addition with its ID. | Check the ID in **Paired passkeys** and try the new key at login. |
+| `approved`, ID absent | Records `void`. The daemon log says “A credential add was approved and not completed. Pair it again.” | Check **Paired passkeys** and pair again with the lead. |
 
 The daemon never replays the approval. The journal holds digests and
 has no public key to append. An unusable list leaves `approved` open

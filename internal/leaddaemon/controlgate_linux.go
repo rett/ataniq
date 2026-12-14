@@ -172,8 +172,9 @@ type CardEvent struct {
 	SHA256 string
 	// Credential is the display id of the credential that decided, for an
 	// approved, denied or void decision.
-	Credential string
-	At         time.Time
+	Credential  string
+	At          time.Time
+	addApproved bool // the key-add approval was synced before the card ended
 }
 
 // CardRef is a card that was raised: its id, its short code (for the
@@ -274,6 +275,7 @@ func cgRefusal(code record.Code, detail string) error {
 type heldCard struct {
 	seatPrincipal string
 	addKey        *seatkeys.NewKey // held only until the key-add card ends
+	addApproved   bool
 	card          controlcard.Card
 	raw           []byte
 	digest        string
@@ -321,6 +323,9 @@ type ControlCards struct {
 	// While emit records an expiry outside mu, pair.status must still
 	// wait for the outcome before root reads the journal.
 	expiringAdd bool
+	// Written at startup or under authority. Only a new startup sweep
+	// can clear a failed withdrawal.
+	keyAddSweepErr error
 }
 
 var _ gatehost.ControlPort = (*ControlCards)(nil)
@@ -836,7 +841,7 @@ func (s *ControlCards) waitingLocked() int {
 
 func (s *ControlCards) event(h *heldCard, kind CardEventKind, credential string) CardEvent {
 	return CardEvent{Kind: kind, Card: h.card.ID, CardKind: h.card.Kind, Principal: h.principal.ClientID, SHA256: h.digest,
-		Credential: credential, At: s.cfg.Now()}
+		Credential: credential, At: s.cfg.Now(), addApproved: h.addApproved}
 }
 
 // endLocked ends a card in state and keeps it among the last ended ones;

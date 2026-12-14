@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
@@ -101,30 +99,12 @@ func scanKeyAdds(dir int, uid uint32, visit func(controljournal.Record) error) e
 		return err
 	}
 	defer f.Close()
-	const maxRequestLine = 20 << 10 // controljournal's larger limit for window requests
-	r := bufio.NewReaderSize(io.LimitReader(f, controljournal.DefaultMaxSize+1), maxRequestLine)
-	var size int64
-	for n := uint64(1); ; n++ {
-		line, err := r.ReadSlice('\n')
-		if err == io.EOF && len(line) == 0 && n > 1 {
-			return nil
+	return controljournal.Replay(f, func(r controljournal.Record) error {
+		if r.Kind == controljournal.KindKeyAdd {
+			return visit(r)
 		}
-		size += int64(len(line))
-		if err != nil || size > controljournal.DefaultMaxSize {
-			return fmt.Errorf("cannot read control journal line %d", n)
-		}
-		rec, err := controljournal.Decode(line)
-		if err != nil || rec.N != n || (rec.Kind == controljournal.KindHeader) != (n == 1) ||
-			(n == 2 && rec.Kind != controljournal.KindRun) ||
-			(len(line) > controljournal.DefaultMaxLine && rec.Kind != controljournal.KindRequested) {
-			return fmt.Errorf("invalid control journal line %d", n)
-		}
-		if rec.Kind == controljournal.KindKeyAdd {
-			if err := visit(rec); err != nil {
-				return err
-			}
-		}
-	}
+		return nil
+	})
 }
 
 func keyAddOutcome(state string, uid uint32, p leaddaemon.AdminPaired) (string, error) {

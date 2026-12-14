@@ -111,6 +111,32 @@ func TestKeyAddMarkerSyncFailure(t *testing.T) {
 	}
 }
 
+func TestKeyAddMarkerOnOtherCards(t *testing.T) {
+	for _, code := range []string{"key-probation", "clock-back"} {
+		for _, act := range []bool{false, true} {
+			dir := journalDir(t)
+			j := mustOpen(t, dir, journalOptions{})
+			var e entry
+			if act {
+				e = &jAct{Kind: jkAct, Gate: goldenGate(t), Act: "lock", Principal: "desk:owner", Result: jrRefused, Code: code}
+			} else {
+				ref := mustAppend(t, j, decisionEntry(golden(t, controlcard.KindWindow), "approve"))
+				e = &jOutcome{Kind: jkOutcome, Ref: ref, Result: jrRefused, Code: code}
+			}
+			before := readJournal(t, dir)
+			j.syncMarker = func(f *os.File) error {
+				if !bytes.Equal(before, readJournal(t, dir)) {
+					t.Fatal("refusal reached the journal before the marker synced")
+				}
+				return f.Sync()
+			}
+			mustAppend(t, j, e)
+			checkMarker(t, dir)
+			j.Close()
+		}
+	}
+}
+
 func TestJournalRollback(t *testing.T) {
 	const (
 		usage      = "ataniq-seat check-journal-rollback --seat-journal DIR"
@@ -134,6 +160,12 @@ func TestJournalRollback(t *testing.T) {
 	run(t, 1, "", unreadable, "--seat-journal", writeFile(t, []byte("bad\n")))
 	run(t, 1, "", unreadable, "--seat-journal", writeFile(t, []byte("torn")))
 	dir := goodFile(t)
+	writer := mustOpen(t, dir, journalOptions{})
+	run(t, 1, "", "ataniq-seat check-journal-rollback: another writer holds the journal\n", "--seat-journal", dir)
+	if journalCheck([]string{"--seat-journal", dir}, &bytes.Buffer{}, &bytes.Buffer{}) != 0 {
+		t.Fatal("ordinary journal-check must still work while the writer is live")
+	}
+	writer.Close()
 	run(t, 0, "journal rollback check passed: no key-add marker or words\n", "", "--seat-journal", dir)
 	if err := os.WriteFile(filepath.Join(dir, "key-add.used"), nil, 0o600); err != nil {
 		t.Fatal(err)

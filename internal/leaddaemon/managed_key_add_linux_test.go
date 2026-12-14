@@ -61,6 +61,23 @@ func interruptedKeyAdd(t *testing.T, r *mrRig, principal string, approve, append
 	return ref.ID
 }
 
+func TestKeyAddOutcomeGuide(t *testing.T) {
+	guide, err := os.ReadFile("../../docs/seat-gate.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(strings.Fields(string(guide)), " ")
+	for _, line := range []string{
+		"After the card ends, the owner checks **Paired passkeys** at the seat.",
+		"root's terminal also prints the outcome.",
+		"The daemon log says “A credential add was approved and not completed. Pair it again.”",
+	} {
+		if !strings.Contains(text, line) {
+			t.Errorf("missing outcome guidance %q", line)
+		}
+	}
+}
+
 func TestKeyAddSweepRestart(t *testing.T) {
 	for _, tc := range []struct {
 		name, principal, end string

@@ -511,6 +511,15 @@ func TestKeyAddCard(t *testing.T) {
 	c.AddKey.Principal = ""
 	page = r.body(t, "/cards/"+c.ID, session)
 	wantAll(t, "unbound owner", page, "<dt>Principal</dt><dd><em>this gate's owner</em></dd>", `id="approve"`, `id="deny"`)
+	c.AddKey.AAGUID = ""
+	page = r.body(t, "/cards/"+c.ID, session)
+	_, claims, ok := strings.Cut(page, "<h2>Claimed, not proven</h2>")
+	if !ok {
+		t.Fatal("missing claims heading")
+	}
+	claims, _, _ = strings.Cut(claims, "</dl>")
+	wantAll(t, "claims", claims, "Kind and model", `AAGUID</dt><dd class="mono">none reported</dd>`, "Backup eligible", "Backup state")
+	wantAll(t, "no AAGUID", page, `id="approve"`, `id="deny"`)
 }
 
 func TestKeyAddIncomplete(t *testing.T) {
@@ -530,7 +539,8 @@ func TestKeyAddIncomplete(t *testing.T) {
 		"credential digest": func(c *ControlCard) { c.AddKey.CredentialSHA256 = "" },
 		"key digest":        func(c *ControlCard) { c.AddKey.KeySHA256 = "" },
 		"kind":              func(c *ControlCard) { c.AddKey.Kind = "" },
-		"aaguid":            func(c *ControlCard) { c.AddKey.AAGUID = "" },
+		"aaguid":            func(c *ControlCard) { c.AddKey.AAGUID = "1234" },
+		"cut aaguid":        func(c *ControlCard) { c.AddKey.AAGUID = long },
 		"seven words":       func(c *ControlCard) { c.AddKey.Words = c.AddKey.Words[:7] },
 		"blank word":        func(c *ControlCard) { c.AddKey.Words[2] = "" },
 		"requested":         func(c *ControlCard) { c.Requested = time.Time{} },
