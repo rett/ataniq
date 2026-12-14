@@ -172,7 +172,7 @@ type Record struct {
 	Actor           string
 
 	CardID           string // key-add, on every reason
-	Principal        string // key-add raised
+	Principal        string // key-add raised, omitted for the gate's unbound owner
 	NewKeyID         string
 	CredentialSHA256 string
 	KeySHA256        string
@@ -521,7 +521,8 @@ func (r *Record) validate(legacy bool) error {
 		}
 		switch r.Reason {
 		case "raised":
-			sp.req |= fCardDigest | fPrincipal | fNewKeyID | fCredentialSHA256 | fKeySHA256
+			sp.req |= fCardDigest | fNewKeyID | fCredentialSHA256 | fKeySHA256
+			sp.opt |= fPrincipal
 		case "approved", "denied":
 			sp.req |= fSeatKeyID | fDecisionDigest | fAssertionDigest
 		case "applied", "expired", "withdrawn", "void":

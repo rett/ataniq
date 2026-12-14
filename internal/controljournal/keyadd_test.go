@@ -35,7 +35,7 @@ func TestKeyAddRecords(t *testing.T) {
 			want := []string{"card_id", "reason"}
 			switch reason {
 			case "raised":
-				want = append(want, "card_digest", "principal", "new_key_id", "credential_sha256", "key_sha256")
+				want = append(want, "card_digest", "new_key_id", "credential_sha256", "key_sha256")
 			case "approved", "denied":
 				want = append(want, "seat_key_id", "decision_digest", "assertion_digest")
 			}
@@ -47,6 +47,23 @@ func TestKeyAddRecords(t *testing.T) {
 				_, after, _ := strings.Cut(rest, `"`)
 				if _, err := Decode([]byte(before + after)); !errors.Is(err, ErrCorrupt) {
 					t.Errorf("missing %s accepted: %v", key, err)
+				}
+			}
+			if reason == "raised" {
+				want = append(want, "principal")
+				empty := strings.Replace(line, `"principal":"seat-owner"`, `"principal":""`, 1)
+				if _, err := Decode([]byte(empty)); !errors.Is(err, ErrCorrupt) {
+					t.Errorf("explicit empty principal accepted: %v", err)
+				}
+				r.Principal = ""
+				unbound := strings.Replace(line, `,"principal":"seat-owner"`, "", 1)
+				if got, err := Decode([]byte(unbound)); err != nil || !reflect.DeepEqual(got, r) || mustEncode(t, r) != unbound {
+					t.Errorf("unbound owner: %+v, %v", got, err)
+				}
+			} else {
+				r.Principal = "seat-owner"
+				if _, err := Encode(r); !errors.Is(err, ErrInvalid) {
+					t.Errorf("principal accepted on %s: %v", reason, err)
 				}
 			}
 			want = append(want, "n", "kind", "at")

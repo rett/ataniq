@@ -500,7 +500,7 @@ func TestKeyAddCard(t *testing.T) {
 	page := r.body(t, "/cards/"+c.ID, session)
 	wantAll(t, "key addition", page, "Add an owner passkey",
 		"Approve only if you are adding this key now, at the root terminal.",
-		c.ID, c.HomeName, c.Gate, c.Code, "2 paired credentials", "seat-owner", ">0123456789abcdef<",
+		c.ID, c.HomeName, c.Gate, c.Code, "2 paired credentials", "<dt>Principal</dt><dd>seat-owner</dd>", ">0123456789abcdef<",
 		c.AddKey.CredentialSHA256, c.AddKey.KeySHA256, "acorn bridge cedar delta ember falcon garden harbor",
 		"vault-passkey", `vault &lt;test&gt;\u202e`, "Claimed, not proven", c.AddKey.AAGUID,
 		"Backup eligible</dt><dd>yes", "Backup state</dt><dd>not backed up",
@@ -508,6 +508,9 @@ func TestKeyAddCard(t *testing.T) {
 	if strings.Contains(page, "<dt>Desk</dt>") || strings.Contains(page, "console shows") {
 		t.Error("a key addition shows desk instructions")
 	}
+	c.AddKey.Principal = ""
+	page = r.body(t, "/cards/"+c.ID, session)
+	wantAll(t, "unbound owner", page, "<dt>Principal</dt><dd><em>this gate's owner</em></dd>", `id="approve"`, `id="deny"`)
 }
 
 func TestKeyAddIncomplete(t *testing.T) {
@@ -522,7 +525,8 @@ func TestKeyAddIncomplete(t *testing.T) {
 		"home":              func(c *ControlCard) { c.HomeName = "" },
 		"key count":         func(c *ControlCard) { c.SeatKeys = 0 },
 		"gate":              func(c *ControlCard) { c.Gate = "" },
-		"principal":         func(c *ControlCard) { c.AddKey.Principal = "" },
+		"desk principal":    func(c *ControlCard) { c.AddKey.Principal = "desk:owner" },
+		"label as name":     func(c *ControlCard) { c.AddKey.Principal = "this gate's owner" },
 		"credential digest": func(c *ControlCard) { c.AddKey.CredentialSHA256 = "" },
 		"key digest":        func(c *ControlCard) { c.AddKey.KeySHA256 = "" },
 		"kind":              func(c *ControlCard) { c.AddKey.Kind = "" },

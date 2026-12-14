@@ -97,7 +97,8 @@ type Card struct {
 // AddKey binds the proposed credential to its seat principal. The kind,
 // AAGUID and backup flags are claims made at registration.
 type AddKey struct {
-	Principal        string   `json:"principal"`
+	// An absent principal binds the key to this gate's unbound owner.
+	Principal        string   `json:"principal,omitempty"`
 	ID               string   `json:"id"`
 	CredentialSHA256 string   `json:"credential_sha256"`
 	KeySHA256        string   `json:"key_sha256"`

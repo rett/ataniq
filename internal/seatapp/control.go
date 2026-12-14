@@ -324,7 +324,11 @@ func (c ControlCard) hasKeyDetails() bool {
 		return false
 	}
 	if c.ID == "" || c.Code == "" || strings.TrimSpace(c.HomeName) == "" ||
-		k.Principal == "" || k.Kind == "" || strings.TrimSpace(k.Model) == "" || k.AAGUID == "" {
+		k.Kind == "" || strings.TrimSpace(k.Model) == "" || k.AAGUID == "" {
+		return false
+	}
+	// A named seat principal, unlike a desk principal, cannot contain a colon.
+	if k.Principal != "" && (!validPrincipal(k.Principal) || strings.Contains(k.Principal, ":")) {
 		return false
 	}
 	for _, word := range k.Words {
