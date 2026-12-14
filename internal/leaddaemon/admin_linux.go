@@ -68,7 +68,7 @@ type adminKeyAdds interface {
 }
 
 // AdminConfig is what an [Admin] is made of. Every field is required but
-// Peer, Greet and Log.
+// Peer, Greet, Log and keyAddSweepErr.
 type AdminConfig struct {
 	devAdminConfig
 	// Desk is the desk's control state.
@@ -85,6 +85,8 @@ type AdminConfig struct {
 	authority sync.Locker
 	pmu       sync.Locker
 	keyAdds   adminKeyAdds
+	// An unfinished startup sweep blocks only new adds until restart.
+	keyAddSweepErr error
 	// Journal writes a break-glass record durably; the composition passes
 	// (*controljournal.Journal).Event. It is called with the desk's mutex
 	// held and must not call into the desk.

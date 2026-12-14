@@ -1,0 +1,4 @@
+- On restart the gate withdraws unfinished pairing cards and checks approved
+  additions against the key list. It reports whether the key was added. If
+  the gate cannot record the outcome, it refuses `pair --add` until a later
+  start records it.

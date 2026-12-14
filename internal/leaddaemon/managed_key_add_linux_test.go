@@ -1,0 +1,184 @@
+package leaddaemon
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"ataniq/internal/approval/seatkeys"
+	"ataniq/internal/controljournal"
+	"ataniq/internal/homegate"
+)
+
+// Release the fixture's file locks before composing the next daemon.
+func closeSweepStores(t *testing.T, m *managedDaemon) {
+	t.Helper()
+	if err := errors.Join(m.keys.Close(), m.journal.Close(), m.reg.Close()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Stop with a real raised card or with an uncertain decision on either
+// side of the key append. The next daemon reopens both files.
+func interruptedKeyAdd(t *testing.T, r *mrRig, principal string, approve, appendKey bool) string {
+	t.Helper()
+	m := composeDeskFixture(t, newMRRun(t, r))
+	newKey := func() seatkeys.NewKey {
+		a := addPhone(t)
+		return seatkeys.NewKey{Principal: principal, Kind: "passkey", Words: cgWords, PairedAt: m.Clock.Now(),
+			CredentialID: a.CredentialID, PublicKey: a.SPKI(), AAGUID: a.AAGUID, Counter: a.SignCount,
+			BackupEligible: true, BackupState: true}
+	}
+	signer, err := m.keys.AddFirstKey(newKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards := m.cards.Load()
+	ref, err := cards.raiseKeyAdd(newKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if approve {
+		if appendKey {
+			cards.cfg.Journal = func(rc controljournal.Record) error {
+				if rc.Reason == "applied" {
+					return controljournal.ErrFull
+				}
+				return m.journal.Event(rc)
+			}
+		} else {
+			cards.cfg.Keys = uncertainAddKeys{m.keys}
+		}
+		evidence := fixtureDecision
+		evidence.SeatKeyID = signer.ID
+		if _, err := cards.applyKeyAdd(cards.cards[ref.ID], true, evidence); !errors.Is(err, seatkeys.ErrUncertain) {
+			t.Fatalf("apply: %v", err)
+		}
+	}
+	closeSweepStores(t, m)
+	return ref.ID
+}
+
+func TestKeyAddSweepRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name, principal, end string
+		approve, appendKey   bool
+	}{
+		{"raised", "", "withdrawn", false, false},
+		{"unbound absent", "", "void", true, false},
+		{"unbound present", "", "applied", true, true},
+		{"named absent", addPrincipal, "void", true, false},
+		{"named present", addPrincipal, "applied", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMRRig(t)
+			id := interruptedKeyAdd(t, r, tc.principal, tc.approve, tc.appendKey)
+			x := newMRRun(t, r)
+			want := []string{"raised"}
+			if tc.approve {
+				want = append(want, "approved")
+			}
+			want = append(want, tc.end)
+			// The admin step precedes ServeGate.
+			x.cfg.trace = func(step string) {
+				if step == "admin" {
+					checkAddRecords(t, x.cfg.ControlDir, id, want...)
+				}
+			}
+			m := composeDeskFixture(t, x)
+			if x.gate.served != 1 || m.adminL == nil || len(m.journal.OpenKeyAdds()) != 0 {
+				t.Fatalf("sweep or listeners: %s", x.log)
+			}
+			keys, err := m.keys.EnrollmentKeys()
+			wantKeys := 1
+			if tc.appendKey {
+				wantKeys++
+			}
+			if err != nil || len(keys) != wantKeys {
+				t.Fatalf("after sweep: %d keys, %v", len(keys), err)
+			}
+			ns := m.cards.Load().readNotices(0).Notices
+			if tc.approve {
+				if len(ns) != 1 || ns[0].Kind != "key-add-"+tc.end || ns[0].Principal != r.owner().ClientID {
+					t.Fatalf("notices: %+v", ns)
+				}
+				line := "A credential add was approved and not completed. Pair it again."
+				if tc.appendKey {
+					line = "The approved credential add was completed for " + keys[1].ID + "."
+				}
+				if !strings.Contains(x.log.String(), line) {
+					t.Fatalf("missing %q in %s", line, x.log)
+				}
+			} else if len(ns) != 0 {
+				t.Fatalf("withdrawal reported a decision: %+v", ns)
+			}
+			addCode(t, m.admin, false, "")
+		})
+	}
+}
+
+func TestKeyAddSweepRecovery(t *testing.T) {
+	r := newMRRig(t)
+	r.define("alpha")
+	r.requested("alpha")
+	id := interruptedKeyAdd(t, r, "", true, false)
+	x := newMRRun(t, r)
+	x.home.rows = []homegate.SnapshotRow{mrRow(t, r, "alpha")}
+	if err := os.Remove(filepath.Join(x.cfg.GateDir, seatkeys.EnrollmentMarker)); err != nil {
+		t.Fatal(err)
+	}
+	m := composeDeskFixture(t, x)
+	if x.gate.served != 1 || m.adminL == nil || len(m.cards.Load().readNotices(0).Notices) != 0 {
+		t.Fatalf("recovery startup: %s", x.log)
+	}
+	checkAddRecords(t, x.cfg.ControlDir, id, "raised", "approved")
+	addCode(t, m.admin, true, AdminOwnerRecovery)
+	openOpsPeer(t, x, r.owner())
+	conn := m.desk.State(r.owner()).Conn
+	target := string(r.target("alpha"))
+	if _, word := adOpen(t, m.admin, conn, []string{"send"}, 5, "recovery", target); word != AdminOwnerRecovery {
+		t.Fatalf("send: %s", word)
+	}
+	if _, word := adOpen(t, m.admin, conn, []string{"stop"}, 5, "recovery", target); word != "" {
+		t.Fatalf("stop: %s", word)
+	}
+}
+
+func TestKeyAddSweepWriteFailure(t *testing.T) {
+	r := newMRRig(t)
+	id := interruptedKeyAdd(t, r, "", true, true)
+	x := newMRRun(t, r)
+	// Fail the marker check after journal replay, before the sweep.
+	marker := filepath.Join(x.cfg.ControlDir, "key-add.used")
+	x.cfg.ReadSeatPins = func(string) ([]string, error) {
+		return []string{mrSeatPin}, os.WriteFile(marker, []byte("invalid"), 0600)
+	}
+	m := composeDeskFixture(t, x)
+	if x.gate.served != 1 || m.adminL == nil || len(m.cards.Load().readNotices(0).Notices) != 0 {
+		t.Fatalf("startup after write failure: %s", x.log)
+	}
+	checkAddRecords(t, x.cfg.ControlDir, id, "raised", "approved")
+	if err := os.Truncate(marker, 0); err != nil {
+		t.Fatal(err)
+	}
+	addCode(t, m.admin, false, AdminFailed)
+	addCode(t, m.admin, true, AdminFailed)
+	if _, word := adPairCode(t, m.admin, false); word != AdminSeatConfirmNeeded {
+		t.Fatalf("ordinary pairing: %s", word)
+	}
+	closeSweepStores(t, m)
+	next := newMRRun(t, r)
+	m = composeDeskFixture(t, next)
+	checkAddRecords(t, next.cfg.ControlDir, id, "raised", "approved", "applied")
+	addCode(t, m.admin, false, "")
+	closeSweepStores(t, m)
+	// A clean replay must neither close the card again nor repeat the notice.
+	clean := newMRRun(t, r)
+	m = composeDeskFixture(t, clean)
+	checkAddRecords(t, clean.cfg.ControlDir, id, "raised", "approved", "applied")
+	if got := m.cards.Load().readNotices(0).Notices; len(got) != 0 {
+		t.Fatalf("repeated notices: %+v", got)
+	}
+}
