@@ -97,6 +97,23 @@ func TestPairStartSeparatesFirstAndAdd(t *testing.T) {
 	}
 }
 
+func TestPairReplaceAddPublishesOnlyAfterWithdrawal(t *testing.T) {
+	w := newWorld(t)
+	w.pair("", nil)
+	code, _, err := seatauth.PairStart(w.auth, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := errors.New("withdrawal failed")
+	if got, ends, err := seatauth.ReplaceAdd(w.auth, func() error { return failed }); err != failed || got != "" || !ends.IsZero() {
+		t.Fatalf("failed replacement returned a code or expiry, or lost the error: %v", err)
+	}
+	ph := newPhone(t, testGate.RPID, testGate.Origin, nil)
+	if _, err := w.present(seatSrc, ph.params(code, true)); err != nil {
+		t.Fatalf("old code lost: %v", err)
+	}
+}
+
 func TestPairHoldHandsOffOnceWithoutAppending(t *testing.T) {
 	w := newWorld(t)
 	src := seatSrc

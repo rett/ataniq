@@ -91,7 +91,7 @@ type Auth struct {
 	// pairing's calls, which read the list of keys under it. It is taken before
 	// the list is read and never while cmu is held.
 	pmu sync.Mutex
-	pr  pairing
+	pr  *pairing
 }
 
 // New makes an Auth with no outstanding challenge.
@@ -100,8 +100,14 @@ func New(cfg Config) (*Auth, error) {
 		return nil, errors.New("seatauth: Config.Now is required")
 	}
 	a := &Auth{cfg: cfg, store: NewStore(cfg.ChallengeRand, cfg.SeatLog)}
-	a.pr.p = seatpair.NewPairing(cfg.PairRand, func() time.Time { return a.pr.at })
+	a.pr = newPairing(cfg)
 	return a, nil
+}
+
+func newPairing(cfg Config) *pairing {
+	pr := &pairing{}
+	pr.p = seatpair.NewPairing(cfg.PairRand, func() time.Time { return pr.at })
+	return pr
 }
 
 // Store returns the Auth's store of challenges, which a caller that draws

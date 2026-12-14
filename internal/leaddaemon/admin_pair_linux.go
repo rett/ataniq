@@ -31,12 +31,6 @@ func (s *Admin) pair(op AdminOp, decode func(any) error) (any, error) {
 		if err := decode(&p); err != nil {
 			return nil, err
 		}
-		if p.Add && s.cfg.keyAddSweepErr != nil {
-			return nil, s.pairRefusal(op, s.cfg.keyAddSweepErr)
-		}
-		if err := s.cfg.keyAdds.checkKeyAdd(p.Replace); err != nil {
-			return nil, s.pairRefusal(op, err)
-		}
 		code, ends, err := s.startPairing(p)
 		if err != nil {
 			return nil, s.pairRefusal(op, err)
@@ -51,7 +45,7 @@ func (s *Admin) pair(op AdminOp, decode func(any) error) (any, error) {
 		st := s.cfg.Pairing.PairStatus()
 		// Auth remembers a handoff even if the reservation or write
 		// failed. Report a card only while one actually waits or decides.
-		if st.Phase == AdminPhaseCard && s.cfg.keyAdds.checkKeyAdd(false) == nil {
+		if st.Phase == AdminPhaseCard && s.cfg.keyAdds.checkKeyAdd(AdminPairCodeParams{}) == nil {
 			st = AdminPairState{Phase: AdminPhaseNone}
 		}
 		return st, nil
@@ -61,7 +55,7 @@ func (s *Admin) pair(op AdminOp, decode func(any) error) (any, error) {
 			return nil, err
 		}
 		if s.hold != nil {
-			if err := s.cfg.keyAdds.checkKeyAdd(false); err != nil {
+			if err := s.cfg.keyAdds.checkKeyAdd(AdminPairCodeParams{}); err != nil {
 				return nil, s.pairRefusal(op, err)
 			}
 			key, err := s.hold(p.PendingID)
@@ -101,21 +95,34 @@ func (s *Admin) pair(op AdminOp, decode func(any) error) (any, error) {
 
 // Change the confirmation path only after a successful start. In particular,
 // a refused attempt to replace a code must leave the old pairing intact.
-func (s *Admin) startPairing(p AdminPairCodeParams) (string, time.Time, error) {
-	if p.Add {
-		auth, ok := s.cfg.Pairing.(*seatauth.Auth)
-		if !ok {
-			return "", time.Time{}, errors.New("admin: pairing does not support adds")
+func (s *Admin) startPairing(p AdminPairCodeParams) (code string, ends time.Time, err error) {
+	check := func() error { return s.cfg.keyAdds.checkKeyAdd(p) }
+	if !p.Add {
+		if err := check(); err != nil {
+			return "", time.Time{}, err
 		}
-		code, ends, err := seatauth.PairStart(auth, p.Replace, true)
+		code, ends, err = s.cfg.Pairing.PairStart(p.Replace)
 		if err == nil {
-			s.hold = auth.PairHold
+			s.hold = nil
 		}
 		return code, ends, err
 	}
-	code, ends, err := s.cfg.Pairing.PairStart(p.Replace)
+	if err := s.cfg.keyAdds.addBlocked(); err != nil {
+		return "", time.Time{}, err
+	}
+	auth, ok := s.cfg.Pairing.(*seatauth.Auth)
+	if !ok {
+		return "", time.Time{}, errors.New("admin: pairing does not support adds")
+	}
+	if p.Replace {
+		// This check also withdraws a pending card. Run it only after
+		// the new code is ready, before the seat can present it.
+		code, ends, err = seatauth.ReplaceAdd(auth, check)
+	} else if err = check(); err == nil {
+		code, ends, err = seatauth.PairStart(auth, false, true)
+	}
 	if err == nil {
-		s.hold = nil
+		s.hold = auth.PairHold
 	}
 	return code, ends, err
 }

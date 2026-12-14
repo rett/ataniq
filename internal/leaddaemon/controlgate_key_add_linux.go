@@ -55,9 +55,11 @@ func (s *ControlCards) sweepKeyAdds(open []controljournal.OpenKeyAdd) error {
 	return blocked
 }
 
+func (s *ControlCards) addBlocked() error { return s.keyAddSweepErr }
+
 // checkKeyAdd runs with authority and pmu held. Only an explicit replacement
 // can withdraw a pending add. Never replace a card claimed for a decision.
-func (s *ControlCards) checkKeyAdd(replace bool) error {
+func (s *ControlCards) checkKeyAdd(p AdminPairCodeParams) error {
 	s.mu.Lock()
 	if s.expiringAdd {
 		s.mu.Unlock()
@@ -69,7 +71,7 @@ func (s *ControlCards) checkKeyAdd(replace bool) error {
 		if h.card.Kind != controlcard.KindKeyAdd || !h.occupiesSlot() {
 			continue
 		}
-		if !replace || h.state != cgPending || pending != nil {
+		if !p.Replace || h.state != cgPending || pending != nil {
 			s.mu.Unlock()
 			s.emit(evs)
 			return seatauth.ErrPairingOpen
@@ -77,12 +79,20 @@ func (s *ControlCards) checkKeyAdd(replace bool) error {
 		pending = h
 	}
 	if pending != nil {
+		if !p.Add {
+			s.mu.Unlock()
+			s.emit(evs)
+			return seatauth.ErrEnrolled
+		}
 		evs = append(evs, s.endLocked(pending, cgWithdrawn, ""))
 	}
 	s.mu.Unlock()
 	var err error
 	if pending != nil {
 		err = s.cfg.Journal(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: pending.card.ID, Reason: cgWithdrawn})
+		if err != nil {
+			s.keyAddSweepErr = err
+		}
 	}
 	s.emit(evs)
 	return err
@@ -146,6 +156,9 @@ func (s *ControlCards) keyAddEnded(e CardEvent) {
 			s.mu.Unlock()
 		}
 		if err != nil {
+			if reason == cgWithdrawn {
+				s.keyAddSweepErr = err
+			}
 			s.logf("control cards: cannot journal key-add %s for %s: %s", reason, e.Card, SafeText(err.Error()))
 		}
 	}

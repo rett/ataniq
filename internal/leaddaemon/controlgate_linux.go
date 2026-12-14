@@ -323,6 +323,9 @@ type ControlCards struct {
 	// While emit records an expiry outside mu, pair.status must still
 	// wait for the outcome before root reads the journal.
 	expiringAdd bool
+	// Written at startup or under authority. Only a new startup sweep
+	// can clear a failed withdrawal.
+	keyAddSweepErr error
 }
 
 var _ gatehost.ControlPort = (*ControlCards)(nil)
