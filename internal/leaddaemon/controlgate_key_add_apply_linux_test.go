@@ -28,6 +28,9 @@ func pendingAddCard(t *testing.T, r *cgRig, principal string) (*Admin, AdminPair
 
 func checkAddEnd(t *testing.T, r *cgRig, out AdminPaired, state string, count int) {
 	t.Helper()
+	if got := r.auth.PairStatus().Phase; got == seatauth.PairCard {
+		t.Errorf("auth still reports a card after %s", state)
+	}
 	h := r.svc.cards[out.Card]
 	if h.state != state || h.addKey != nil {
 		t.Fatalf("end %s, still held %v, want %s", h.state, h.addKey != nil, state)

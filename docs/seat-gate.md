@@ -128,12 +128,17 @@ records the outcome. The seat sends no completion notice. While
 `admin pair --add` is waiting, root's terminal also prints the outcome.
 The lead checks for `key-add: applied` and the ID, words and kind on
 success, and logs only the outcome.
+If the daemon voids a card before approval because the signer was revoked,
+the card was invalid or the approval write failed, root's terminal and the
+journal show `withdrawn` and the seat shows that the card ended.
 
 Only one pairing or addition can be open. On `pairing-open` the lead can
 wait or run `ataniqd-devlaunch admin pair --add --replace` to end the
 old pairing or withdraw a pending card. A decision in progress cannot be
-withdrawn. A plain `pair --replace` on an enrolled gate leaves a pending
-card alone. On denial the daemon records a rejection.
+withdrawn. A plain `pair --replace` leaves a pending card alone while a
+usable owner key remains. Once all owner keys are revoked it withdraws the
+card, and first pairing still requires owner recovery.
+On denial the daemon records a rejection.
 An unattended card expires even if the seat is offline. After denial or
 expiry the lead and owner start again with a new code. For an unknown
 outcome the owner first [checks the key list](#interrupted-additions).

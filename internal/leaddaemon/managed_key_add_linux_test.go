@@ -70,6 +70,7 @@ func TestKeyAddOutcomeGuide(t *testing.T) {
 	for _, line := range []string{
 		"After the card ends, the owner checks **Paired passkeys** at the seat.",
 		"root's terminal also prints the outcome.",
+		"If the daemon voids a card before approval because the signer was revoked, the card was invalid or the approval write failed, root's terminal and the journal show `withdrawn` and the seat shows that the card ended.",
 		"The daemon log says “A credential add was approved and not completed. Pair it again.”",
 	} {
 		if !strings.Contains(text, line) {
