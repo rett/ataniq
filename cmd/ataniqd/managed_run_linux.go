@@ -294,8 +294,8 @@ func (a *app) requireManagedInstance(cfg leaddaemon.Config, instance activation.
 	})
 }
 
-// The installed daemon checks its own state before a legacy binary is installed.
-func (a *app) checkLegacyRollback(path string) int {
+// Both rollback checks must inspect the configured instance as its daemon user.
+func (a *app) checkRollback(command, path string) int {
 	c, err := a.managedConfigReader()(path)
 	if err == nil {
 		err = checkManagedUser(c, a.effectiveUID()())
@@ -306,13 +306,19 @@ func (a *app) checkLegacyRollback(path string) int {
 			err = fmt.Errorf("%s: %w. Keep the installed daemon and verify the configured state directory before rollback", c.StateDir, instanceid.ErrMissing)
 		}
 	}
+	success := "legacy rollback check passed: seat enrollment is pristine"
 	if err == nil {
-		err = leaddaemon.CheckLegacyRollback(c.StateDir)
+		if command == "check-key-add-rollback" {
+			err = checkKeyAddRollback(c.StateDir, c.DaemonUID)
+			success = "key-add rollback check passed: no marker or key-add records"
+		} else {
+			err = leaddaemon.CheckLegacyRollback(c.StateDir)
+		}
 	}
 	if err != nil {
-		fmt.Fprintf(a.stderr, "ataniqd check-legacy-rollback: %s\n", leaddaemon.SafeText(err.Error()))
+		fmt.Fprintf(a.stderr, "ataniqd %s: %s\n", command, leaddaemon.SafeText(err.Error()))
 		return leaddaemon.ExitConfig
 	}
-	fmt.Fprintln(a.stdout, "legacy rollback check passed: seat enrollment is pristine")
+	fmt.Fprintln(a.stdout, success)
 	return leaddaemon.ExitOK
 }
