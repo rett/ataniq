@@ -114,6 +114,7 @@ func (s *ControlCards) applyKeyAdd(h *heldCard, approve bool, evidence deskcontr
 		}
 		return "the passkey addition was denied", nil
 	}
+	h.addApproved = true
 	digests := seatkeys.CardDigests{CredentialSHA256: add.CredentialSHA256, KeySHA256: add.KeySHA256}
 	floor := s.cfg.NewestAt()
 	if err := s.cfg.Keys.AddOwnerKey(add.Principal, evidence.SeatKeyID, *held, digests, h.card.SeatKeys, s.cfg.Now(), floor); err != nil {
@@ -132,14 +133,20 @@ func (s *ControlCards) applyKeyAdd(h *heldCard, approve bool, evidence deskcontr
 // An uncertain write has no closing record.
 func (s *ControlCards) keyAddEnded(e CardEvent) {
 	if e.Kind == CardExpired || e.Kind == CardVoid {
-		err := s.cfg.Journal(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: e.Card, Reason: string(e.Kind)})
+		reason := string(e.Kind)
+		// A void decision before durable approval only withdraws the
+		// raised card. The journal reserves void for an approved add.
+		if e.Kind == CardVoid && !e.addApproved {
+			reason = cgWithdrawn
+		}
+		err := s.cfg.Journal(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: e.Card, Reason: reason})
 		if e.Kind == CardExpired {
 			s.mu.Lock()
 			s.expiringAdd = false
 			s.mu.Unlock()
 		}
 		if err != nil {
-			s.logf("control cards: cannot journal key-add %s for %s: %s", e.Kind, e.Card, SafeText(err.Error()))
+			s.logf("control cards: cannot journal key-add %s for %s: %s", reason, e.Card, SafeText(err.Error()))
 		}
 	}
 	// Like other gate-wide notices, use the managed desk. The seat's

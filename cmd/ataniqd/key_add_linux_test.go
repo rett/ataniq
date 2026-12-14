@@ -125,7 +125,7 @@ func TestAdminKeyAddWait(t *testing.T) {
 			})
 			adminSleep = func(time.Duration) {
 				w.sleeps++
-				if end == "applied" {
+				if end == "applied" || end == "void" {
 					addTestEvent(t, j, testAddCard, "approved")
 				}
 				addTestEvent(t, j, testAddCard, end)

@@ -18,6 +18,45 @@ func checkOpenKeyAdds(t *testing.T, j *Journal, want ...OpenKeyAdd) {
 	}
 }
 
+func TestKeyAddAppendOrder(t *testing.T) {
+	dir, opts := newDir(t), testOpts()
+	j := mustCreate(t, dir, opts)
+	refuse := func(reasons ...string) {
+		t.Helper()
+		before := fileBytes(t, dir)
+		for _, reason := range reasons {
+			if err := j.Event(keyAddRecord(reason)); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("%s: %v", reason, err)
+			}
+		}
+		if !bytes.Equal(before, fileBytes(t, dir)) || !j.Available() {
+			t.Fatal("out-of-order event changed or broke the journal")
+		}
+	}
+	refuse("approved", "applied", "void", "expired", "denied", "withdrawn")
+	if _, err := os.Lstat(filepath.Join(dir, "key-add.used")); !os.IsNotExist(err) {
+		t.Fatal("refused event created the marker")
+	}
+	for _, reason := range []string{"raised", "approved", "applied"} {
+		if err := j.Event(keyAddRecord(reason)); err != nil {
+			t.Fatal(err)
+		}
+		switch reason {
+		case "raised":
+			refuse("raised", "applied", "void")
+		case "approved":
+			refuse("raised", "approved", "expired", "denied", "withdrawn")
+		}
+	}
+	all := []string{"raised", "approved", "applied", "void", "expired", "denied", "withdrawn"}
+	refuse(all...)
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = mustOpen(t, dir, opts)
+	refuse(all...)
+}
+
 func TestOpenKeyAddsEnds(t *testing.T) {
 	for _, end := range []string{"applied", "denied", "expired", "withdrawn", "void"} {
 		t.Run(end, func(t *testing.T) {

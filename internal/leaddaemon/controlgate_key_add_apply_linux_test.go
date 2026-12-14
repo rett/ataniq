@@ -236,7 +236,7 @@ func TestKeyAddCommitSigner(t *testing.T) {
 				if err := r.keys.RevokeKeys([]string{signer}, cgStart); err != nil {
 					t.Fatal(err)
 				}
-				reasons = []string{"raised", "void"}
+				reasons = []string{"raised", "withdrawn"}
 			}
 			// Enter at commit to exercise the checks after verification,
 			// independent of challenge's early probation refusal.
@@ -264,11 +264,11 @@ func TestKeyAddApplyFailures(t *testing.T) {
 		count             int
 		reasons           []string
 	}{
-		{"approval write", "approval-void", cgVoid, 1, []string{"raised", "void"}},
+		{"approval write", "approval-void", cgVoid, 1, []string{"raised", "withdrawn"}},
 		{"clock back", "clock-back", cgVoid, 1, []string{"raised", "approved", "void"}},
 		{"wrong digest", "approval-void", cgVoid, 1, []string{"raised", "approved", "void"}},
 		{"changed count", "approval-void", cgVoid, 2, []string{"raised", "approved", "void"}},
-		{"wrong principal", "approval-void", cgVoid, 1, []string{"raised", "void"}},
+		{"wrong principal", "approval-void", cgVoid, 1, []string{"raised", "withdrawn"}},
 		{"uncertain append", "failed", "uncertain", 1, []string{"raised", "approved"}},
 		{"applied write", "failed", "uncertain", 2, []string{"raised", "approved"}},
 	} {
