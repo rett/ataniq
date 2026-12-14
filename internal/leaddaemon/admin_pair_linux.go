@@ -43,10 +43,9 @@ func (s *Admin) pair(op AdminOp, decode func(any) error) (any, error) {
 			return nil, err
 		}
 		st := s.cfg.Pairing.PairStatus()
-		// Auth remembers a handoff even if the reservation or write
-		// failed. Report a card only while one actually waits or decides.
+		// Checking the card can expire it and clear the handoff.
 		if st.Phase == AdminPhaseCard && s.cfg.keyAdds.checkKeyAdd(AdminPairCodeParams{}) == nil {
-			st = AdminPairState{Phase: AdminPhaseNone}
+			st = s.cfg.Pairing.PairStatus()
 		}
 		return st, nil
 	case AdminPairConfirm:

@@ -15,8 +15,8 @@ import (
 )
 
 // sweepKeyAdds runs before the gate or admin service can accept a request.
-// A crash and an uncertain append both leave approved open. The display ID
-// is unique across principals and stays on the list even after revocation.
+// A crash and an uncertain append both leave approved open. Recovery can
+// put a different key with the same display ID on the list.
 // Never replay the approval or infer absence from an unusable list.
 func (s *ControlCards) sweepKeyAdds(open []controljournal.OpenKeyAdd) error {
 	if len(open) == 0 {
@@ -33,7 +33,10 @@ func (s *ControlCards) sweepKeyAdds(open []controljournal.OpenKeyAdd) error {
 				continue
 			}
 			end = cgVoid
-			if slices.ContainsFunc(keys, func(k seatkeys.StoredKey) bool { return k.ID == card.NewKeyID }) {
+			if slices.ContainsFunc(keys, func(k seatkeys.StoredKey) bool {
+				return k.ID == card.NewKeyID && record.Digest(k.CredentialID) == card.CredentialSHA256 &&
+					record.Digest(k.PublicKey) == card.KeySHA256
+			}) {
 				end = "applied"
 			}
 		}
@@ -55,11 +58,36 @@ func (s *ControlCards) sweepKeyAdds(open []controljournal.OpenKeyAdd) error {
 	return blocked
 }
 
-func (s *ControlCards) addBlocked() error { return s.keyAddSweepErr }
+func (s *ControlCards) addBlocked() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keyAddSweepErr
+}
+
+// A failed end leaves the journal in need of reconciliation. Expiry can
+// run on a seat read without authority, so publish the failure under mu.
+func (s *ControlCards) journalKeyAddDecision(r controljournal.Record) error {
+	err := s.cfg.Journal(r)
+	if err != nil && r.Reason != cgApproved {
+		s.mu.Lock()
+		s.keyAddSweepErr = err
+		s.mu.Unlock()
+	}
+	return err
+}
 
 // checkKeyAdd runs with authority and pmu held. Only an explicit replacement
 // can withdraw a pending add. Never replace a card claimed for a decision.
 func (s *ControlCards) checkKeyAdd(p AdminPairCodeParams) error {
+	// EnrollmentKeys refuses an all-revoked list. Use history only to
+	// decide whether to withdraw. PairStart still checks enrollment.
+	recovering := false
+	if p.Replace && !p.Add {
+		keys, err := s.cfg.Keys.Keys()
+		recovering = err == nil && !slices.ContainsFunc(keys, func(k seatkeys.StoredKey) bool {
+			return !k.Revoked && k.Class == seatkeys.ClassOwner && s.cfg.Auth.KindAccepted(k.Kind, "")
+		})
+	}
 	s.mu.Lock()
 	if s.expiringAdd {
 		s.mu.Unlock()
@@ -79,7 +107,7 @@ func (s *ControlCards) checkKeyAdd(p AdminPairCodeParams) error {
 		pending = h
 	}
 	if pending != nil {
-		if !p.Add {
+		if !p.Add && !recovering {
 			s.mu.Unlock()
 			s.emit(evs)
 			return seatauth.ErrEnrolled
@@ -89,12 +117,13 @@ func (s *ControlCards) checkKeyAdd(p AdminPairCodeParams) error {
 	s.mu.Unlock()
 	var err error
 	if pending != nil {
-		err = s.cfg.Journal(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: pending.card.ID, Reason: cgWithdrawn})
-		if err != nil {
-			s.keyAddSweepErr = err
-		}
+		err = s.journalKeyAddDecision(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: pending.card.ID, Reason: cgWithdrawn})
 	}
 	s.emit(evs)
+	if p.Add {
+		// This check may itself have expired a card.
+		return s.addBlocked()
+	}
 	return err
 }
 
@@ -110,7 +139,7 @@ func (s *ControlCards) applyKeyAdd(h *heldCard, approve bool, evidence deskcontr
 	if approve {
 		reason = cgApproved
 	}
-	if err := s.cfg.Journal(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: h.card.ID,
+	if err := s.journalKeyAddDecision(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: h.card.ID,
 		Reason: reason, SeatKeyID: evidence.SeatKeyID, DecisionDigest: evidence.DecisionDigest,
 		AssertionDigest: evidence.AssertionDigest}); err != nil {
 		s.logf("control cards: cannot journal key-add %s for %s: %s", reason, h.card.ID, SafeText(err.Error()))
@@ -130,7 +159,7 @@ func (s *ControlCards) applyKeyAdd(h *heldCard, approve bool, evidence deskcontr
 	if err := s.cfg.Keys.AddOwnerKey(add.Principal, evidence.SeatKeyID, *held, digests, h.card.SeatKeys, s.cfg.Now(), floor); err != nil {
 		return "", err
 	}
-	if err := s.cfg.Journal(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: h.card.ID, Reason: "applied"}); err != nil {
+	if err := s.journalKeyAddDecision(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: h.card.ID, Reason: "applied"}); err != nil {
 		// The key is live. Leave approved open for reconciliation.
 		s.logf("control cards: key added but cannot journal applied for %s: %s", h.card.ID, SafeText(err.Error()))
 		return "", errors.Join(seatkeys.ErrUncertain, err)
@@ -149,18 +178,16 @@ func (s *ControlCards) keyAddEnded(e CardEvent) {
 		if e.Kind == CardVoid && !e.addApproved {
 			reason = cgWithdrawn
 		}
-		err := s.cfg.Journal(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: e.Card, Reason: reason})
-		if e.Kind == CardExpired {
-			s.mu.Lock()
-			s.expiringAdd = false
-			s.mu.Unlock()
-		}
+		err := s.journalKeyAddDecision(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: e.Card, Reason: reason})
 		if err != nil {
-			if reason == cgWithdrawn {
-				s.keyAddSweepErr = err
-			}
 			s.logf("control cards: cannot journal key-add %s for %s: %s", reason, e.Card, SafeText(err.Error()))
 		}
+	}
+	s.cfg.Auth.PairCardEnded()
+	if e.Kind == CardExpired {
+		s.mu.Lock()
+		s.expiringAdd = false
+		s.mu.Unlock()
 	}
 	// Like other gate-wide notices, use the managed desk. The seat's
 	// decision line carries the fingerprint. Queued notices carry no text.
@@ -170,7 +197,12 @@ func (s *ControlCards) keyAddEnded(e CardEvent) {
 // raiseKeyAdd runs under the same authority and pairing locks as PairHold.
 // The held credential stays in memory. Only its fingerprints and claims
 // belong on the card, and only the identifiers and digests in the journal.
-func (s *ControlCards) raiseKeyAdd(key seatkeys.NewKey) (CardRef, error) {
+func (s *ControlCards) raiseKeyAdd(key seatkeys.NewKey) (ref CardRef, err error) {
+	defer func() {
+		if err != nil {
+			s.cfg.Auth.PairCardEnded()
+		}
+	}()
 	keys, _, err := s.seatKeys(key.Principal)
 	if err != nil {
 		return CardRef{}, err
