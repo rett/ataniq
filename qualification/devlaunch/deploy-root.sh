@@ -60,7 +60,9 @@
 # never changes another member of the waiver, never names the production pins
 # file, configures nothing of the seat (no unit file, account, origin, gate
 # entry, pin, decision-guard folder or TLS front). A legacy candidate is refused if the
-# gate holds keys.log or keys.enrolled. Every start still needs the seat decision.
+# gate holds keys.log or keys.enrolled. A key-add.used marker in control or
+# the seat journal requires the corresponding candidate's rollback synopsis.
+# Every start still needs the seat decision.
 #
 # The state of each of the six services is read before the first rename and
 # after the restarts. Each read uses one query (systemctl show of LoadState and
@@ -132,6 +134,8 @@ K_SEAT_EXE=ataniq-seat # kit
 K_SEAT_UNIT=ataniq-dev-seat.service # kit
 K_SEAT_PATH=ataniq/cmd/ataniq-seat # kit
 K_SEAT_PLATFORM=linux/amd64 # kit
+K_STATE=/var/lib/ataniq-devlaunch-seat # kit
+K_JOURNAL=$K_STATE/journal # kit
 
 # markers: hostlayout dev CheckHost, in its order
 L_MARKERS='
@@ -633,13 +637,12 @@ set_builds_self() (
   timeout 30 "$1" activation set-builds --ataniqd "$2" --ataniq-holder "$3" --ataniq-launcher "$4" --ataniq-probe "$5" --ataniq-hook "$6" --ataniq-home "$7" --ataniq-render "$8" --ataniq-render-witness "$9"
 )
 
-# Probe only the verified candidate copy, with the lead's privileges. Match
-# the command synopsis printed by enrollment-aware builds, including round 4.
+# Probe only a verified candidate copy, with the lead's privileges.
 candidate_help() (
   if [ "$SELFTEST" = 1 ]; then
-    timeout --kill-after=5 30 "$T_1" --help
+    timeout --kill-after=5 30 "$1" --help
   else
-    cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout --kill-after=5 30 setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --no-new-privs -- "$T_1" --help
+    cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout --kill-after=5 30 setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --no-new-privs -- "$1" --help
   fi
 )
 
@@ -663,6 +666,25 @@ check_legacy_gate() {
     gate) refuse legacy-rollback "cannot check the gate state folder" ;;
     *) refuse legacy-rollback "the seat gate holds ${entry##*/}" ;;
   esac
+}
+
+# A missing journal has no marker. Refuse an uncheckable path, including a
+# link in place of a folder. As for gate, never follow a service-owned link.
+has_key_add() {
+  parent=${1%/*}
+  journal=${1##*/}
+  for dir in var var/lib "${parent#/}"; do
+    marker_hit file "$dir" || return 1
+    if [ -L "$ROOT/$dir" ] || [ ! -d "$ROOT/$dir" ] || [ ! -x "$ROOT/$dir" ]; then
+      refuse legacy-rollback "$2"
+    fi
+  done
+  marker_hit file "${1#/}" || return 1
+  entry=$(cd "$ROOT$parent" && find -P "$journal" -maxdepth 1 \
+    \( -path "$journal" \( ! -type d -o ! -executable \) -o -name key-add.used \) -print -quit 2>/dev/null) ||
+    refuse legacy-rollback "$2"
+  [ "$entry" != "$journal" ] || refuse legacy-rollback "$2"
+  [ -n "$entry" ]
 }
 
 do_install() {
@@ -795,11 +817,35 @@ do_install() {
 
   help=$(mktemp "$L_LIB/.help.XXXXXX") || refuse stage "cannot capture the candidate usage"
   addtmp "$help"
-  if ! (ulimit -f 128 && candidate_help) </dev/null > "$help" 2>/dev/null 9<&- ||
+  (ulimit -f 128 && candidate_help "$T_1") </dev/null > "$help" 2>/dev/null 9<&-
+  daemon_rc=$?
+  if [ "$daemon_rc" != 0 ] ||
      ! grep -Eq '^[[:space:]]*ataniqd check-legacy-rollback --managed CONFIG$' "$help"; then
     check_legacy_gate
   fi
+  control_detail='the control journal holds key-add records'
+  if has_key_add "$K_DAEMON_STATE/control" "$control_detail"; then
+    if [ "$daemon_rc" != 0 ] ||
+       ! grep -Eq '^[[:space:]]*ataniqd check-key-add-rollback --managed CONFIG$' "$help"; then
+      refuse legacy-rollback "$control_detail"
+    fi
+  fi
   rm -f -- "$help" || refuse stage "cannot remove the candidate usage"
+
+  # Only a marked seat needs a probe. Its flag parser prints usage on
+  # stderr and exits 2 for --help, before opening the journal or listening.
+  seat_detail='the seat journal holds key-add words'
+  if has_key_add "$K_JOURNAL" "$seat_detail"; then
+    help=$(mktemp "$L_LIB/.help.XXXXXX") || refuse stage "cannot capture the seat usage"
+    addtmp "$help"
+    (ulimit -f 128 && candidate_help "$T_11") </dev/null > "$help" 2>&1 9<&-
+    seat_rc=$?
+    if { [ "$seat_rc" != 2 ] && [ "$seat_rc" != 0 ]; } ||
+       ! grep -Eq "^[[:space:]]*$K_SEAT_EXE check-journal-rollback --seat-journal DIR$" "$help"; then
+      refuse legacy-rollback "$seat_detail"
+    fi
+    rm -f -- "$help" || refuse stage "cannot remove the seat usage"
+  fi
 
   [ "$render_active" = 0 ] || check_render_waiver "$NEW_W"
 
@@ -1225,6 +1271,62 @@ EOF
         fi ;;
     esac
     st_ok "legacy rollback: $trial"
+  done
+
+  for side in control seat; do
+    for trial in old aware pristine unreadable; do
+      sample=$side-$trial
+      st_tree "$sample"
+      base=$STDIR/$sample
+      case $side in
+        control)
+          folder=$base/root$K_DAEMON_STATE/control
+          detail='the control journal holds key-add records'
+          if [ "$trial" = aware ]; then
+            candidate=$base/stage/$L_DAEMON_EXE
+            sed '/--help/s/exit 0/echo "       ataniqd check-key-add-rollback --managed CONFIG"; exit 0/' "$candidate" > "$base/candidate"
+            mv "$base/candidate" "$candidate"
+            st_manifest "$sample"
+          fi ;;
+        seat)
+          folder=$base/root$K_JOURNAL
+          detail='the seat journal holds key-add words'
+          # The sample ELF has no program. Stand in for its help only,
+          # checking the verified temporary copy and the probe arguments.
+          mkdir "$base/bin"
+          real_timeout=$(command -v timeout)
+          cat > "$base/bin/timeout" <<EOF
+#!/bin/sh
+if [ "\${3%.*}" = "$base/root$L_LIB/.$K_SEAT_EXE" ]; then
+  [ "\$1 \$2 \$4 \$#" = "--kill-after=5 30 --help 4" ] || exit 1
+  echo "Usage: $K_SEAT_EXE" >&2
+  if [ "$trial" = aware ]; then echo "       $K_SEAT_EXE check-journal-rollback --seat-journal DIR" >&2; fi
+  exit 2
+fi
+exec "$real_timeout" "\$@"
+EOF
+          chmod 0755 "$base/bin/timeout" ;;
+      esac
+      mkdir -p "$folder" || st_fail "$sample folder"
+      case $trial in
+        pristine) ;;
+        unreadable) chmod 000 "$folder" || st_fail "$sample permissions" ;;
+        *) : > "$folder/key-add.used" ;;
+      esac
+      st_old 3 > "$base/old"
+      cat "$base/old" > "$STDIR/$sample/root$L_WAIVER"
+      st_new "$sample" 4 > "$base/out"
+      PATH="$base/bin:$PATH" st_run "$sample" install
+      chmod 0700 "$folder"
+      case $trial in
+        pristine | aware)
+          { [ "$RC" = 0 ] && st_has 'install: ok'; } || st_fail "$sample install (exit $RC): $OUT" ;;
+        *)
+          { [ "$RC" = 2 ] && st_has "refused: legacy-rollback $detail" && st_untouched "$sample"; } ||
+            st_fail "$sample rollback (exit $RC): $OUT" ;;
+      esac
+      st_ok "key-add rollback: $sample"
+    done
   done
 
   st_tree nowaiver
