@@ -740,15 +740,8 @@ func checkOwnerWorkflow(files map[string]string) []string {
 			problems = append(problems, fmt.Sprintf("test.yml: the %s job has the key %s, and nothing but %s is allowed", ownerWorkflowJob, line.key, strings.Join(ownerJobKeys, ", ")))
 		}
 	}
-	for _, line := range workflowLines(strings.Split(text, "\n")) {
-		switch {
-		case line.indent != 0:
-		case line.key == "":
-			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level line %q, which does not start with a key this check reads", line.text))
-		case !slices.Contains(canaryWorkflowKeys, line.key):
-			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level key %s, which applies to the %s job too, and nothing but %s is allowed", line.key, ownerWorkflowJob, strings.Join(canaryWorkflowKeys, ", ")))
-		}
-	}
+	_, keyProblems := checkWorkflowKeys(text)
+	problems = append(problems, keyProblems...)
 	for _, raw := range job {
 		key := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stripYAMLComment(raw)), "- "))
 		if canaryJobGuardKey.MatchString(key) {
@@ -1601,7 +1594,8 @@ func TestOwnerChannelTagInstructions(t *testing.T) {
 // otherwise left to make test (see TestCanaryTagTestsClosure). The second run
 // does not start when the first fails.
 func TestOwnerChannelTagMakeTarget(t *testing.T) {
-	const own, pair = "test -tags ataniq_ownerchannel ", "test -tags ataniq_ownerchannel,ataniq_canary "
+	const own = "test -timeout=40m -tags ataniq_ownerchannel "
+	const pair = "test -timeout=40m -tags ataniq_ownerchannel,ataniq_canary "
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -1665,7 +1659,7 @@ func TestOwnerChannelTagMakeTarget(t *testing.T) {
 
 	t.Run("the second run does not start when the first fails", func(t *testing.T) {
 		files := map[string]string{"cmd/ataniqd/o.go": ownHdrTagged + "\n\npackage a\n"}
-		got, out, err := runOwnerMakeTarget(t, files, "-tags ataniq_ownerchannel ")
+		got, out, err := runOwnerMakeTarget(t, files, strings.TrimPrefix(own, "test "))
 		if err == nil {
 			t.Fatalf("make test-ownerchannel passed although the first run failed:\n%s", out)
 		}
@@ -1675,7 +1669,7 @@ func TestOwnerChannelTagMakeTarget(t *testing.T) {
 	})
 
 	t.Run("a failing second run fails the target", func(t *testing.T) {
-		_, out, err := runOwnerMakeTarget(t, nil, "-tags ataniq_ownerchannel,")
+		_, out, err := runOwnerMakeTarget(t, nil, strings.TrimPrefix(pair, "test "))
 		if err == nil {
 			t.Fatalf("make test-ownerchannel passed although the second run failed:\n%s", out)
 		}
@@ -1774,7 +1768,7 @@ esac
 		t.Fatal(err)
 	}
 	log := filepath.Join(t.TempDir(), "log")
-	cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", "test-ownerchannel")
+	cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", "TEST_TIMEOUT=40m", "test-ownerchannel")
 	cmd.Dir = dir
 	cmd.Env = append(environWithoutTestSh(), "PATH="+path, "LOG="+log, "FAIL="+failPrefix)
 	out, err := cmd.CombinedOutput()

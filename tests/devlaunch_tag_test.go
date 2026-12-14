@@ -1740,7 +1740,7 @@ var devLaunchTestRecipe = []string{
 	`@rc=0; files=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_devlaunch' .) || rc=$$?; \`,
 	`[ "$$rc" -le 1 ] || exit "$$rc"; \`,
 	`pkgs=$$(printf '%s\n' "$$files" | while IFS= read -r f; do [ -z "$$f" ] || dirname "$$f"; done | LC_ALL=C sort -u); \`,
-	"sh scripts/go-tool.sh test -tags ataniq_devlaunch $${pkgs:-./tests/}",
+	"sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_devlaunch $${pkgs:-./tests/}",
 }
 
 // devLaunchBuildCommands are the commands the build target builds, in recipe
@@ -2120,15 +2120,8 @@ func devLaunchCheckCIJob(files map[string]string, makefile string, tagged bool) 
 			add("has the key %s, and nothing but %s is allowed", line.key, strings.Join(devLaunchJobKeys, ", "))
 		}
 	}
-	for _, line := range workflowLines(strings.Split(text, "\n")) {
-		switch {
-		case line.indent != 0:
-		case line.key == "":
-			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level line %q, which does not start with a key this check reads", line.text))
-		case !slices.Contains(canaryWorkflowKeys, line.key):
-			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level key %s, which applies to the %s job too, and nothing but %s is allowed", line.key, devLaunchTestTarget, strings.Join(canaryWorkflowKeys, ", ")))
-		}
-	}
+	_, keyProblems := checkWorkflowKeys(text)
+	problems = append(problems, keyProblems...)
 	for _, raw := range job {
 		key := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stripYAMLComment(raw)), "- "))
 		if canaryJobGuardKey.MatchString(key) {
@@ -2185,7 +2178,7 @@ func devLaunchCanaryRecipe() []string {
 	grep := strings.ReplaceAll(devLaunchGrepOf(strings.Join(devLaunchTestRecipe, "\n")), devLaunchTag, canaryTag)
 	return []string{
 		`@pkgs=$$(` + grep + ` | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \`,
-		"sh scripts/go-tool.sh test -tags ataniq_canary $${pkgs:-./tests/}",
+		"sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_canary $${pkgs:-./tests/}",
 	}
 }
 
@@ -2319,7 +2312,7 @@ esac
 	devLaunchLinkTool(t, path, "sort")
 	devLaunchGrepStub(t, path)
 	log := filepath.Join(t.TempDir(), "log")
-	cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", devLaunchTestTarget)
+	cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", "TEST_TIMEOUT=40m", devLaunchTestTarget)
 	cmd.Dir = dir
 	cmd.Env = append(append(environWithoutTestSh(), "PATH="+path, "LOG="+log, "FAIL="+failPrefix), env...)
 	out, err := cmd.CombinedOutput()
@@ -2331,7 +2324,7 @@ esac
 // a file whose constraint names the tag, found at run time, and with no such
 // package runs ./tests/ alone, so that go test is never given an empty list.
 func TestDevLaunchTagMakeTarget(t *testing.T) {
-	const run = "test -tags ataniq_devlaunch "
+	const run = "test -timeout=40m -tags ataniq_devlaunch "
 	tagged := devLaunchHeader(devLaunchTag) + "\n\npackage a\n"
 	for _, tc := range []struct {
 		name  string
@@ -2382,7 +2375,7 @@ func TestDevLaunchTagMakeTarget(t *testing.T) {
 
 	t.Run("failing_run_fails", func(t *testing.T) {
 		files := map[string]string{"cmd/ataniqd/o.go": tagged}
-		got, out, err := devLaunchRunTestTarget(t, files, "-tags "+devLaunchTag)
+		got, out, err := devLaunchRunTestTarget(t, files, strings.TrimPrefix(run, "test "))
 		if err == nil {
 			t.Fatalf("make %s passed although the run failed:\n%s", devLaunchTestTarget, out)
 		}
