@@ -640,6 +640,70 @@ func TestSkillBindingView(t *testing.T) {
 	}
 }
 
+func TestKeyAddView(t *testing.T) {
+	c := mkCard(strings.Repeat("a", 64), controlcard.KindKeyAdd, "cc-add", "P8A-6HJ")
+	c.Desk = controlcard.Desk{}
+	k := &controlcard.AddKey{
+		Principal: "seat-owner", ID: testDisplayID, CredentialSHA256: testDisplayID + strings.Repeat("b", 48),
+		KeySHA256: strings.Repeat("c", 64), Words: strings.Fields("acorn bridge cedar delta ember falcon garden harbor"),
+		Kind: "vault-passkey", AAGUID: strings.Join([]string{"d548826e", "79b4", "db40", "a3d8", "11116f7e8349"}, "-"), BackupEligible: true,
+		Expires: "2026-11-22T11:55:07Z",
+	}
+	c.AddKey = k
+	digest, err := controlcard.Digest(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := mustTime(k.Expires)
+	v := viewOfControl(c, digest, expires, "pending")
+	want := &seatapp.ControlAddKeyCard{
+		Principal: k.Principal, ID: k.ID, CredentialSHA256: k.CredentialSHA256, KeySHA256: k.KeySHA256,
+		Words: k.Words, Kind: k.Kind, Model: "Bitwarden", AAGUID: k.AAGUID, BackupEligible: true, Expires: expires,
+	}
+	if !v.Whole() || !reflect.DeepEqual(v.AddKey, want) || v.Kind != seatapp.ControlKindKeyAdd ||
+		v.Gate != c.Home.Gate || !v.Requested.Equal(mustTime(c.Requested)) || !v.Expires.Equal(expires) {
+		t.Fatalf("key addition: %+v, block %+v", v, v.AddKey)
+	}
+	v.AddKey.Words[0] = "other"
+	if k.Words[0] != "acorn" {
+		t.Fatal("the view can change the remembered card")
+	}
+	v = viewOfControl(c, digest, expires.Add(time.Minute), "pending")
+	if v.Whole() || !v.AddKey.Expires.Equal(expires) {
+		t.Fatal("a conflicting deadline hid the signed expiry or permitted approval")
+	}
+	if got := claimedModel("00112233-4455-6677-8899-aabbccddeeff"); got != "unknown" {
+		t.Errorf("unlisted model: %q", got)
+	}
+	k.Kind, k.AAGUID = "passkey", ""
+	digest, err = controlcard.Digest(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v = viewOfControl(c, digest, expires, "pending")
+	if !v.Whole() || v.AddKey.AAGUID != "" || v.AddKey.Model != "unknown" {
+		t.Fatalf("zero AAGUID: %+v", v.AddKey)
+	}
+}
+
+func TestKeyAddWire(t *testing.T) {
+	p := ctlPending{ID: "cc-add", Kind: "key-add", Asked: "2026-11-22T11:55:00Z", ExpiresAt: "2026-11-22T12:00:00Z"}
+	r := ctlStateResult{Pending: []ctlPending{p}}
+	if state, err := controlStateOf(r); err != nil || state.Pending[0].Kind != "key-add" {
+		t.Fatalf("pending add: %+v (%v)", state, err)
+	}
+	r.Pending[0].Principal = "desk:owner"
+	if _, err := controlStateOf(r); err == nil {
+		t.Fatal("accepted a key change with a desk")
+	}
+	for word, want := range map[string]error{"key-probation": seatapp.ErrKeyProbation, "clock-back": seatapp.ErrClockBack} {
+		err := &seatgate.RemoteError{Code: word}
+		if mapCall(t.Context(), OpControl, err, controlCodes) != want || mapDecideVia(OpControl, err) != want {
+			t.Errorf("lost refusal %s", word)
+		}
+	}
+}
+
 func TestControlCredentialRefusalDocs(t *testing.T) {
 	src, err := os.ReadFile("control.go")
 	if err != nil {
@@ -648,6 +712,8 @@ func TestControlCredentialRefusalDocs(t *testing.T) {
 	table, _, _ := strings.Cut(string(src), "const (")
 	for _, row := range []string{
 		"key-revoked, key-unknown seatapp.ErrKeyRevoked",
+		"key-probation seatapp.ErrKeyProbation",
+		"clock-back seatapp.ErrClockBack",
 		"removal-target-unavailable seatapp.ErrRemovalTargetUnavailable",
 	} {
 		if !strings.Contains(strings.Join(strings.Fields(table), " "), row) {

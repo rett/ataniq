@@ -886,6 +886,15 @@ func devLaunchDeploySelfTestComputesOnly(t *testing.T) {
 		if c.script == devLaunchDeployHelper && !strings.Contains(out, "ok: an expired waiver with a running render service refuses before install\n") {
 			t.Error("the helper self-test did not exercise waiver-stale")
 		}
+		if c.script == devLaunchDeployHelper {
+			for _, side := range []string{"control", "seat"} {
+				for _, trial := range []string{"old", "aware", "pristine", "unreadable", "folder-link", "marker-dir", "help-error"} {
+					if !strings.Contains(out, "ok: key-add rollback: "+side+"-"+trial+"\n") {
+						t.Errorf("missing key-add rollback case for %s, %s", side, trial)
+					}
+				}
+			}
+		}
 		devLaunchDeployNothingRan(f, c.script+" --self-test")
 	}
 	f := devLaunchDeployNewFix(t)
@@ -925,6 +934,9 @@ func devLaunchDeployRefusesRoot(t *testing.T) {
 		}
 		if !strings.Contains(out, "refused: root") && !strings.Contains(out, "refused: self-test-as-root") {
 			t.Errorf("%s %q as root: no root refusal\n%s", filepath.Base(c.script), c.args, out)
+		}
+		if c.script == f.helper && len(c.args) == 1 && !strings.Contains(out, "skip: key-add rollback: unreadable (root") {
+			t.Errorf("missing reason to skip unreadable as root: %s", out)
 		}
 	}
 	for _, c := range devLaunchDeployCalls(f) {
@@ -1079,7 +1091,7 @@ func devLaunchDeployCode(line string) bool {
 
 func devLaunchDeployNamesFromHostlayout(t *testing.T) {
 	n := devLaunchDeployLayout(t)
-	want := devLaunchDeployWantBlock(t, n)
+	common := devLaunchDeployWantBlock(t, n)
 	if n.startWords != "DEV LAUNCH MODE" {
 		t.Errorf("the dev StartLine starts with %q", n.startWords)
 	}
@@ -1090,6 +1102,16 @@ func devLaunchDeployNamesFromHostlayout(t *testing.T) {
 	}
 	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {
 		block, markers, other := devLaunchDeploySplit(t, s)
+		want := common
+		if s == devLaunchDeployHelper {
+			seat, _, _ := devLaunchDeploySplit(t, devSeatScript)
+			for _, line := range []string{"K_STATE=/var/lib/ataniq-devlaunch-seat # kit", "K_JOURNAL=$K_STATE/journal # kit"} {
+				if !slices.Contains(seat, line) {
+					t.Errorf("seat kit lacks %q", line)
+				}
+				want = append(want, line)
+			}
+		}
 		if !slices.Equal(block, want) {
 			t.Errorf("%s's names block is\n%s\nwant\n%s", s, strings.Join(block, "\n"), strings.Join(want, "\n"))
 		}
@@ -3110,6 +3132,7 @@ func devLaunchDeployOlderStageRefused(t *testing.T) {
 	}
 }
 
+// Without a key-add marker even the help probe must leave the seat alone.
 func devLaunchDeploySeatNeverRun(t *testing.T) {
 	devLaunchDeployUnprivileged(t)
 	f := devLaunchDeployNewFix(t)
@@ -3140,8 +3163,8 @@ func devLaunchDeploySeatNeverRun(t *testing.T) {
 	}
 
 	// Statically: no command word of a line that names the seat's executable
-	// is an expansion, so neither script runs the seat, the staged one or the
-	// built one (the build line's command is sh).
+	// is an expansion. The marked seat's probe takes the verified copy by
+	// position, never the staged or built file by name.
 	caseArm := regexp.MustCompile(`^\s*"?\$\{?[A-Z_]+\}?"?\)\s*`)
 	seen := 0
 	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {

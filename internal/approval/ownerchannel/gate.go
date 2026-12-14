@@ -78,6 +78,8 @@ var gateWords = []struct {
 	{ErrChallengesFull, ownerwire.CodeChallengesFull},
 	{ErrAssertionInvalid, ownerwire.CodeAssertionInvalid},
 	{ErrKeyRevoked, ownerwire.CodeKeyRevoked},
+	{ErrKeyProbation, ownerwire.CodeKeyProbation},
+	{ErrClockBack, ownerwire.CodeClockBack},
 	{ErrKindRefused, ownerwire.CodeKindRefused},
 	{ErrWaitFull, ownerwire.CodeWaitFull},
 	{ErrWaitRecovery, gatehost.CodeUnavailable},

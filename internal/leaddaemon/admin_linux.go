@@ -23,7 +23,7 @@ import (
 
 // This file is the daemon's root admin service (N4 1.1, 1.4, 2.3 and 4.2):
 // root's break-glass (a stop-only window in phase 1, never one that allows
-// start), the pairing of the first seat credential, and root's desk unlock
+// start), the pairing of seat credentials, and root's desk unlock
 // and brake-off. It serves the listener it is given, which the composition
 // takes with clientapi.ListenAdminSocket from the descriptor the system
 // manager passes in as ataniq-admin; it never opens a socket or a file
@@ -61,6 +61,13 @@ type AdminPairing interface {
 
 var _ AdminPairing = (*seatauth.Auth)(nil)
 
+// Root can raise an add and replace one that still waits, never decide it.
+type adminKeyAdds interface {
+	checkKeyAdd(AdminPairCodeParams) error
+	addBlocked() error
+	raiseKeyAdd(seatkeys.NewKey) (CardRef, error)
+}
+
 // AdminConfig is what an [Admin] is made of. Every field is required but
 // Peer, Greet and Log.
 type AdminConfig struct {
@@ -75,8 +82,10 @@ type AdminConfig struct {
 	// writes, read here for the rule of the first credential.
 	Pairing AdminPairing
 	Keys    seatauth.KeyStore
-	// authority serializes privileged desk effects with signed key removal.
+	// The card service shares authority with commits and pmu with seat.pair.
 	authority sync.Locker
+	pmu       sync.Locker
+	keyAdds   adminKeyAdds
 	// Journal writes a break-glass record durably; the composition passes
 	// (*controljournal.Journal).Event. It is called with the desk's mutex
 	// held and must not call into the desk.
@@ -102,6 +111,8 @@ type AdminConfig struct {
 // Admin is the root admin service.
 type Admin struct {
 	cfg AdminConfig
+	// hold is set only by a successful add start, under pmu.
+	hold func(string) (seatkeys.NewKey, error)
 }
 
 // The notices the admin service queues for the seat.
@@ -125,7 +136,7 @@ const (
 func NewAdmin(cfg AdminConfig) (*Admin, error) {
 	switch {
 	case cfg.Desk == nil, cfg.Targets == nil, cfg.Pairing == nil, cfg.Keys == nil, cfg.authority == nil, cfg.Journal == nil,
-		cfg.SeatUp == nil, cfg.Notice == nil, cfg.Now == nil:
+		cfg.pmu == nil, cfg.keyAdds == nil, cfg.SeatUp == nil, cfg.Notice == nil, cfg.Now == nil:
 		return nil, errors.New("admin: a required field is missing")
 	case len(cfg.Desks) < 1 || len(cfg.Desks) > ownerwire.MaxControlDesks:
 		return nil, fmt.Errorf("admin: 1 to %d desks", ownerwire.MaxControlDesks)

@@ -75,6 +75,7 @@ func TestSeatAuthAdapter(t *testing.T) {
 	pairs := map[string]struct{ leaf, svc error }{
 		"ErrOwnerRecovery":     {seatauth.ErrOwnerRecovery, ErrOwnerRecovery},
 		"ErrEnrolled":          {seatauth.ErrEnrolled, ErrEnrolled},
+		"ErrNotEnrolled":       {seatauth.ErrNotEnrolled, ErrNotEnrolled},
 		"ErrKeysUnavailable":   {seatauth.ErrKeysUnavailable, ErrKeysUnavailable},
 		"ErrKeysFull":          {seatauth.ErrKeysFull, ErrKeysFull},
 		"ErrKeyUnknown":        {seatauth.ErrKeyUnknown, ErrKeyUnknown},
@@ -89,6 +90,8 @@ func TestSeatAuthAdapter(t *testing.T) {
 		"ErrChallengesFull":    {seatauth.ErrChallengesFull, ErrChallengesFull},
 		"ErrAssertionInvalid":  {seatauth.ErrAssertionInvalid, ErrAssertionInvalid},
 		"ErrKeyRevoked":        {seatauth.ErrKeyRevoked, ErrKeyRevoked},
+		"ErrKeyProbation":      {seatauth.ErrKeyProbation, ErrKeyProbation},
+		"ErrClockBack":         {seatauth.ErrClockBack, ErrClockBack},
 		"ErrKindRefused":       {seatauth.ErrKindRefused, ErrKindRefused},
 		"ErrNotSeat":           {seatauth.ErrNotSeat, ErrNotSeat},
 		"ErrPrincipal":         {seatauth.ErrPrincipal, ErrPrincipal},

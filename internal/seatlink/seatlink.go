@@ -122,6 +122,8 @@
 //	journal could not hold)                     seatapp.ErrTooLarge
 //	assertion-invalid                           seatapp.ErrAssertionRefused
 //	key-revoked, key-unknown                    seatapp.ErrKeyRevoked
+//	key-probation                               seatapp.ErrKeyProbation
+//	clock-back                                  seatapp.ErrClockBack
 //	kind-refused                                seatapp.ErrKindRefused
 //	challenges-full, rate-limited, busy,
 //	too-many-refusals                           seatapp.ErrBusy

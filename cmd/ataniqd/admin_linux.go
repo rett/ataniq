@@ -23,7 +23,7 @@ import (
 )
 
 // This file is root's commands of the daemon's admin socket (N4 1.4, 2.3 and
-// 4.2): break-glass list and open, the pairing of the first seat credential,
+// 4.2): break-glass list and open, the pairing of seat credentials,
 // and desk unlock and brake-off. They run as root on a managed host, check the
 // socket's path, dial it, check that the daemon's hello came from the
 // configured daemon user, and make one call per connection. No command starts
@@ -34,6 +34,7 @@ const adminUsage = `ataniqd admin break-glass list [--config CONFIG]
        ataniqd admin break-glass open --conn CONN --lead TARGET [--lead TARGET]...
            --minutes N --ops OP[,OP] [--reason TEXT] [--config CONFIG]
        ataniqd admin pair [--replace] [--config CONFIG]
+       ataniqd admin pair --add [--replace] [--config CONFIG]
        ataniqd admin desk unlock --desk ACCOUNT [--config CONFIG]
        ataniqd admin desk brake-off --desk ACCOUNT [--config CONFIG]`
 
@@ -95,7 +96,8 @@ var adminExplain = map[string]string{
 	leaddaemon.AdminOwnerRecovery:     "owner recovery needed; root cannot pair a replacement",
 	leaddaemon.AdminKeysUnavailable:   "the list of seat keys cannot be used",
 	leaddaemon.AdminKeysFull:          "the list of seat keys is full",
-	leaddaemon.AdminSeatConfirmNeeded: "a seat credential is paired already: a further one needs the seat's confirmation, and root alone pairs only the first",
+	leaddaemon.AdminSeatConfirmNeeded: "a seat credential is already paired. Run admin pair --add and confirm at the seat with an existing key.",
+	leaddaemon.AdminNotEnrolled:       "no seat credential has been enrolled. Run admin pair without --add to pair the first one.",
 	leaddaemon.AdminFailed:            "the daemon failed; its log says more",
 }
 
@@ -132,7 +134,7 @@ func (a *app) adminCmd(args []string) int {
 	case "open":
 		return c.open(req)
 	case "pair":
-		return c.pair(req.replace, origin)
+		return c.pair(req, origin)
 	}
 	return c.desk(req)
 }
@@ -183,7 +185,7 @@ func (a *app) adminClientFor(name, config string, check func(managedConfig) int)
 		fmt.Fprintf(a.stderr, "%s: the admin socket is refused: %s\n", name, leaddaemon.SafeText(err.Error()))
 		return adminClient{}, leaddaemon.ExitConfig
 	}
-	return adminClient{a: a, name: name, sock: sock, uid: cfg.DaemonUID}, -1
+	return adminClient{a: a, name: name, sock: sock, uid: cfg.DaemonUID, stateDir: cfg.StateDir}, -1
 }
 
 // adminRequest is a parsed admin command line.
@@ -196,6 +198,7 @@ type adminRequest struct {
 	ops     []string
 	reason  string
 	replace bool
+	add     bool
 	desk    string
 }
 
@@ -239,6 +242,7 @@ func (a *app) adminParse(args []string) (adminRequest, int) {
 		fs.Func("reason", "reason", func(s string) error { req.reason, reasonSet = s, true; return nil })
 	case "pair":
 		fs.BoolVar(&req.replace, "replace", false, "replace an open pairing")
+		fs.BoolVar(&req.add, "add", false, "ask the seat to approve another credential")
 	case "unlock", "brake-off":
 		fs.StringVar(&req.desk, "desk", "", "desk account")
 	}
@@ -305,10 +309,11 @@ func adminMinutes(s string) (int, bool) {
 // adminClient makes the calls of one command. name is the command's name in
 // its messages: ataniqd admin, or the dev launch build's own.
 type adminClient struct {
-	a    *app
-	name string
-	sock string
-	uid  uint32
+	a        *app
+	name     string
+	sock     string
+	uid      uint32
+	stateDir string
 }
 
 // call dials the socket and makes one call. It returns -1 when the call
@@ -451,9 +456,10 @@ func adminWordsOK(words []string) bool {
 
 // pair is admin pair: the code as a QR drawing and nothing else, then the
 // pairing's status every two seconds, and root's yes or no on the words.
-func (c adminClient) pair(replace bool, origin string) int {
+func (c adminClient) pair(req adminRequest, origin string) int {
 	var code leaddaemon.AdminPairCodeResult
-	if rc := c.call(leaddaemon.AdminPairCode, leaddaemon.AdminPairCodeParams{Replace: replace}, &code); rc >= 0 {
+	params := leaddaemon.AdminPairCodeParams{Replace: req.replace, Add: req.add}
+	if rc := c.call(leaddaemon.AdminPairCode, params, &code); rc >= 0 {
 		return rc
 	}
 	lines, err := adminDrawQR(origin + "/pair/#" + code.Code)
@@ -501,6 +507,11 @@ func (c adminClient) pair(replace bool, origin string) int {
 			claim += ", synced"
 		}
 		fmt.Fprintln(w, claim)
+		guid := leaddaemon.SafeText(st.AAGUID)
+		if guid == "" {
+			guid = "(none)"
+		}
+		fmt.Fprintf(w, "AAGUID: %s\nbackup eligible: %s\nbacked up: %s\n", guid, yesNo(st.BackupEligible), yesNo(st.BackupState))
 	}
 	fmt.Fprintln(w, "Type yes if every word matches the phone, no to reject:")
 	line, err := bufio.NewReader(adminInput).ReadString('\n')
@@ -512,6 +523,9 @@ func (c adminClient) pair(replace bool, origin string) int {
 		var paired leaddaemon.AdminPaired
 		if rc := c.call(leaddaemon.AdminPairConfirm, leaddaemon.AdminPendingParams{PendingID: st.PendingID}, &paired); rc >= 0 {
 			return rc
+		}
+		if req.add || paired.Card != "" {
+			return c.waitKeyAdd(paired)
 		}
 		fmt.Fprintf(w, "paired: %s\n", leaddaemon.SafeText(paired.ID))
 		fmt.Fprintf(w, "words: %s\n", leaddaemon.SafeText(paired.Words))
@@ -525,4 +539,39 @@ func (c adminClient) pair(replace bool, origin string) int {
 	}
 	fmt.Fprintln(c.a.stderr, "ataniqd admin: nothing confirmed; the credential stays pending until it expires")
 	return leaddaemon.ExitFailure
+}
+
+// pair.status reports a card while it waits or decides. Its disappearance
+// alone says nothing about approval, and a replacement can start another
+// pairing. Only the journal can identify the outcome of this particular card.
+func (c adminClient) waitKeyAdd(p leaddaemon.AdminPaired) int {
+	if p.Card == "" || p.Code == "" {
+		fmt.Fprintln(c.a.stderr, "ataniqd admin: missing key-add card or short code. Pairing outcome unknown.")
+		return leaddaemon.ExitProtocol
+	}
+	w := c.a.stdout
+	fmt.Fprintf(w, "key-add card: %s\nCompare the code and all eight words at the seat before approving.\n", leaddaemon.SafeText(p.Code))
+	limit := adminNow().Add(5*time.Minute + 30*time.Second)
+	for {
+		var st leaddaemon.AdminPairState
+		if rc := c.call(leaddaemon.AdminPairStatus, leaddaemon.AdminEmpty{}, &st); rc >= 0 {
+			fmt.Fprintln(c.a.stderr, "ataniqd admin: key-add outcome unknown. Check the seat's key list before trying again.")
+			return rc
+		}
+		if st.Phase != leaddaemon.AdminPhaseCard || !adminNow().Before(limit) {
+			break
+		}
+		adminSleep(adminPollEvery)
+	}
+	end, err := keyAddOutcome(c.stateDir, c.uid, p)
+	if err != nil {
+		fmt.Fprintf(c.a.stderr, "ataniqd admin: key-add outcome uncertain (%s). Check the seat's key list before trying again.\n", leaddaemon.SafeText(err.Error()))
+		return leaddaemon.ExitFailure
+	}
+	fmt.Fprintf(w, "key-add: %s\n", end)
+	if end != "applied" {
+		return leaddaemon.ExitFailure
+	}
+	fmt.Fprintf(w, "paired: %s\nwords: %s\nkind: %s\n", leaddaemon.SafeText(p.ID), leaddaemon.SafeText(p.Words), leaddaemon.SafeText(p.Kind))
+	return leaddaemon.ExitOK
 }

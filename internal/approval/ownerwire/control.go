@@ -552,8 +552,8 @@ func checkSeatControlState(r *SeatControlState) error {
 		p, at := &r.Pending[i], "control.pending["+strconv.Itoa(i)+"]"
 		c.controlCardID(p.ID, at+".id")
 		c.controlWord(p.Kind, MaxControlWord, 0, at+".kind")
-		if p.Kind == "key-remove" {
-			c.need(p.Principal == "", "key removal names a desk")
+		if p.Kind == "key-remove" || p.Kind == "key-add" {
+			c.need(p.Principal == "", "key change names a desk")
 		} else {
 			c.controlPrincipal(p.Principal, at+".principal")
 		}

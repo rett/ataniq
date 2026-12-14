@@ -28,6 +28,9 @@ type pairing struct {
 	// live is whether a pairing was started and not ended by a confirm, a
 	// reject or a replacement; with the phase none it reads as expired.
 	live bool
+	// add binds the code to an add. card records a successful handoff
+	// until the next start, without retaining the credential.
+	add, card bool
 	// ends is when the code ends while the pairing waits, and when the
 	// pending credential ends while one is pending; it is kept after.
 	ends time.Time
@@ -45,9 +48,13 @@ type pairing struct {
 	principal string
 }
 
-// drop forgets the pending credential: its display id, its claim and the
-// principal it was presented for.
-func (p *pairing) drop() { p.id, p.claim, p.principal = "", nil, "" }
+// drop forgets the pairing mode and the pending credential's details.
+func (p *pairing) drop() { p.add, p.id, p.claim, p.principal = false, "", nil, "" }
+
+// PairStart keeps the first-pairing port for callers that cannot request adds.
+func (a *Auth) PairStart(replace bool) (string, time.Time, error) {
+	return PairStart(a, replace, false)
+}
 
 // PairStart starts the pairing of a phone: it makes the one-time code, which
 // is in the answer and nowhere else (not in a notice, an error or any other
@@ -56,41 +63,75 @@ func (p *pairing) drop() { p.id, p.claim, p.principal = "", nil, "" }
 // pairing is open the start is refused with [ErrPairingOpen], unless replace is
 // set, which ends that pairing and its code. The list of keys, which a pairing
 // is of no use without, must be usable. The caller has checked who may start it.
-func (a *Auth) PairStart(replace bool) (code string, ends time.Time, err error) {
+// An add requires prior enrollment and can only be confirmed by [Auth.PairHold].
+func PairStart(a *Auth, replace, add bool) (code string, ends time.Time, err error) {
 	a.pmu.Lock()
 	defer a.pmu.Unlock()
+	return a.startPairing(a.pr, replace, add)
+}
+
+// ReplaceAdd prepares a replacement without publishing its code. The caller
+// serializes pairing operations and card decisions throughout, including
+// while withdraw journals the old card outside the private pairing lock.
+func ReplaceAdd(a *Auth, withdraw func() error) (string, time.Time, error) {
+	next := newPairing(a.cfg)
+	a.pmu.Lock()
+	code, ends, err := a.startPairing(next, true, true)
+	a.pmu.Unlock()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if err := withdraw(); err != nil {
+		return "", time.Time{}, err
+	}
+	a.pmu.Lock()
+	a.pr = next
+	a.pmu.Unlock()
+	return code, ends, nil
+}
+
+func (a *Auth) startPairing(pr *pairing, replace, add bool) (code string, ends time.Time, err error) {
 	mono, now := a.cfg.Now()
 	_, keysForStart, err := a.usableKeys()
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if len(keysForStart) != 0 {
+	if add && len(keysForStart) == 0 {
+		return "", time.Time{}, ErrNotEnrolled
+	}
+	if !add && len(keysForStart) != 0 {
 		return "", time.Time{}, ErrEnrolled
 	}
-	a.pr.at = mono
-	code, err = a.pr.p.Start(replace)
+	pr.at = mono
+	code, err = pr.p.Start(replace)
 	switch {
 	case errors.Is(err, seatpair.ErrPairingOpen):
 		return "", time.Time{}, ErrPairingOpen
 	case err != nil:
 		return "", time.Time{}, fmt.Errorf("seatauth: the pairing could not start: %w", err)
 	}
-	a.pr.live = true
-	a.pr.drop()
-	a.pr.ends = now.Add(seatpair.CodeLifetime)
-	return code, a.pr.ends, nil
+	pr.drop()
+	pr.live, pr.add, pr.card = true, add, false
+	pr.ends = now.Add(seatpair.CodeLifetime)
+	return code, pr.ends, nil
 }
+
+// PairCard marks the handoff of a confirmed credential to a key-add card.
+const PairCard = "card"
 
 // PairStatus says where the pairing stands: none; waiting for the phone; a
 // credential pending, with the eight words of its fingerprint and its pending
 // id, which a confirm or a reject must give back, and, when the seat relayed
 // its registration, what its authenticator claimed (the kind, the AAGUID and
-// the backup flags), for the desk to show as claims; or expired, which is what
-// a pairing that ran out or whose code was burnt reads as, until the next
-// start. It never holds the code.
+// the backup flags), for the desk to show as claims; [PairCard] after a
+// successful hold; or expired if the pairing ran out or the code was burnt.
+// It never holds the code.
 func (a *Auth) PairStatus() ownerwire.PairStatus {
 	a.pmu.Lock()
 	defer a.pmu.Unlock()
+	if a.pr.card {
+		return ownerwire.PairStatus{Phase: PairCard}
+	}
 	mono, _ := a.cfg.Now()
 	switch a.pr.p.Phase(mono) {
 	case seatpair.PhaseOpen:
@@ -116,7 +157,8 @@ func (a *Auth) PairStatus() ownerwire.PairStatus {
 // PairPresent is the seat app's call (seat.pair): the pairing code and the
 // credential the phone made. A right code with a good credential makes the
 // credential pending for ten minutes, and the answer is its fingerprint, eight
-// words. It makes no credential: only [Auth.PairConfirm] does.
+// words. It makes no credential. [Auth.PairConfirm] enrolls the first and
+// [Auth.PairHold] hands an additional one to the caller for a card.
 //
 // When the params carry the registration's authenticator data and relying
 // party id, the credential is registered from them with credkind.Register
@@ -240,38 +282,17 @@ func (a *Auth) PairConfirm(pendingID string) (seatkeys.StoredKey, error) {
 	if err != nil {
 		return seatkeys.StoredKey{}, err
 	}
-	if len(keys) != 0 {
+	if len(keys) != 0 || a.pr.add {
 		return seatkeys.StoredKey{}, ErrEnrolled
 	}
-	cred, err := a.pr.p.Confirm(mono, pendingID)
-	switch {
-	case err == nil:
-	case errors.Is(err, seatpair.ErrNotPending):
-		return seatkeys.StoredKey{}, ErrNoPairing
-	case errors.Is(err, seatpair.ErrPendingID):
-		return seatkeys.StoredKey{}, ErrPairingChanged
-	case errors.Is(err, seatpair.ErrPendingExpired):
-		return seatkeys.StoredKey{}, ErrPairingExpired
-	default:
-		return seatkeys.StoredKey{}, fmt.Errorf("seatauth: the pairing could not be confirmed: %w", err)
+	key, err := a.confirmLocked(mono, pendingID)
+	if err != nil {
+		return seatkeys.StoredKey{}, err
 	}
-	claim, principal := a.pr.claim, a.pr.principal
-	a.pr.live = false
-	a.pr.drop()
-	key := seatkeys.NewKey{
-		CredentialID: cred.ID, PublicKey: cred.SPKI, Kind: cred.Kind, PairedAt: cred.PairedAt.Round(0),
-		Words: cred.Fingerprint().String(), Principal: principal,
-	}
-	// The claim is the confirmed credential's: PairPresent kept it with the
-	// credential it made pending, and the pending id named that one.
-	if claim == nil || !bytes.Equal(claim.CredentialID, cred.ID) {
-		return seatkeys.StoredKey{}, ErrCredentialInvalid
-	}
-	key.Kind, key.AAGUID, key.Counter = claim.Kind, claim.AAGUID, claim.SignCount
-	key.BackupEligible, key.BackupState = claim.BackupEligible, claim.BackupState && claim.BackupEligible
 	stored, err := ks.AddFirstKey(key)
 	if err != nil {
 		err = KeysErr(err)
+		principal := key.Principal
 		switch {
 		case errors.Is(err, seatkeys.ErrFirstCredentialUncertain):
 			a.noticeAbout(principal, FirstCredentialRecovery)
@@ -285,6 +306,76 @@ func (a *Auth) PairConfirm(pendingID string) (seatkeys.StoredKey, error) {
 		return seatkeys.StoredKey{}, err
 	}
 	return stored, nil
+}
+
+// PairHold confirms an add for a key-add card without writing the key list.
+// The caller takes the credential, claim and principal. A mismatched pending
+// id leaves the pairing alone. Once confirmed, even a failed list check ends it.
+func (a *Auth) PairHold(pendingID string) (seatkeys.NewKey, error) {
+	a.pmu.Lock()
+	defer a.pmu.Unlock()
+	if !a.pr.add {
+		return seatkeys.NewKey{}, ErrNoPairing
+	}
+	mono, _ := a.cfg.Now()
+	key, err := a.confirmLocked(mono, pendingID)
+	if err != nil {
+		return seatkeys.NewKey{}, err
+	}
+	_, keys, err := a.usableKeys()
+	if err != nil {
+		return seatkeys.NewKey{}, err
+	}
+	id := seatkeys.KeyDisplayID(key.CredentialID)
+	live := false
+	for _, k := range keys {
+		if k.ID == id {
+			return seatkeys.NewKey{}, ErrCredentialInvalid
+		}
+		if keyOf(k, key.Principal) && k.Class == seatkeys.ClassOwner && !k.Revoked {
+			live = true
+		}
+	}
+	if !live {
+		return seatkeys.NewKey{}, ErrOwnerRecovery
+	}
+	if len(keys) >= seatkeys.MaxKeys {
+		return seatkeys.NewKey{}, ErrKeysFull
+	}
+	a.pr.card = true
+	return key, nil
+}
+
+// confirmLocked consumes the matching pending credential and binds its
+// registration claim and principal under pmu for either confirmation path.
+func (a *Auth) confirmLocked(mono time.Time, pendingID string) (seatkeys.NewKey, error) {
+	cred, err := a.pr.p.Confirm(mono, pendingID)
+	switch {
+	case err == nil:
+	case errors.Is(err, seatpair.ErrNotPending):
+		return seatkeys.NewKey{}, ErrNoPairing
+	case errors.Is(err, seatpair.ErrPendingID):
+		return seatkeys.NewKey{}, ErrPairingChanged
+	case errors.Is(err, seatpair.ErrPendingExpired):
+		a.pr.drop()
+		return seatkeys.NewKey{}, ErrPairingExpired
+	default:
+		return seatkeys.NewKey{}, fmt.Errorf("seatauth: the pairing could not be confirmed: %w", err)
+	}
+	claim, principal := a.pr.claim, a.pr.principal
+	a.pr.live = false
+	a.pr.drop()
+	// The claim is the confirmed credential's: PairPresent kept it with the
+	// credential it made pending, and the pending id named that one.
+	if claim == nil || !bytes.Equal(claim.CredentialID, cred.ID) {
+		return seatkeys.NewKey{}, ErrCredentialInvalid
+	}
+	return seatkeys.NewKey{
+		CredentialID: cred.ID, PublicKey: cred.SPKI, PairedAt: cred.PairedAt.Round(0),
+		Words: cred.Fingerprint().String(), Principal: principal,
+		Kind: claim.Kind, AAGUID: claim.AAGUID, Counter: claim.SignCount,
+		BackupEligible: claim.BackupEligible, BackupState: claim.BackupState && claim.BackupEligible,
+	}, nil
 }
 
 // PairReject drops the pending credential and ends the pairing, and journals it

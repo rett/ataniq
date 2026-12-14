@@ -942,7 +942,8 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			cardDesk, cardDesks, attach = m.cfg.Cards(desk, slicesClone(desks))
 		}
 		cards, err = NewControlCards(ControlCardsConfig{
-			Journal: journal.Event, Desk: cardDesk, Auth: trust.auth, Keys: trust.keys, Gate: trust.gate, Pinned: trust.pinned,
+			Journal: journal.Event, NewestAt: journal.NewestAt,
+			Desk: cardDesk, Auth: trust.auth, Keys: trust.keys, Gate: trust.gate, Pinned: trust.pinned,
 			HomeName: m.cfg.HomeName, Desks: cardDesks, Leads: managedLeads{m}, Now: m.Clock.Now, Rand: m.cfg.Rand,
 			Log: m.logf, Sink: m.cardEvent,
 		})
@@ -950,13 +951,14 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			m.logf("control: off: %s", SafeText(err.Error()))
 			cards = nil
 		} else {
+			cards.keyAddSweepErr = cards.sweepKeyAdds(journal.OpenKeyAdds())
 			m.cards.Store(cards)
 			if len(desks) > 0 {
 				if err := m.notices.attach(cards, desks[0].Principal); err != nil {
 					m.logf("home: owner notices are not queued for the seat: %s", SafeText(err.Error()))
 				}
 				m.admin, err = NewAdmin(AdminConfig{
-					devAdminConfig: m.devAdminConfig(), authority: &cards.authority,
+					devAdminConfig: m.devAdminConfig(), authority: &cards.authority, pmu: &cards.pmu, keyAdds: cards,
 					Desk: desk, Desks: desks, Targets: m.targetsOf, Pairing: trust.auth, Keys: trust.keys,
 					Journal: journal.Event, SeatUp: cards.Reachable, Notice: cards.QueueNotice,
 					Peer: m.cfg.AdminPeer, Greet: m.cfg.AdminGreet, Now: m.Clock.Now, Log: m.logf,

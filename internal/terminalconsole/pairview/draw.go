@@ -306,9 +306,13 @@ func (m *Model) textLines(w int) []dline {
 		add(lText, msg)
 		blank()
 		add(lDim, "Enter: new code   Esc: close")
-	case scCheckingConfirm:
+	case scRefreshing, scCheckingConfirm:
 		add(lText, "Checking whether a credential is still pending...")
 		m.noteLine(&ls, w)
+	case scCard:
+		add(lText, "The credential is held for a key-add card.")
+		blank()
+		add(lDim, "Esc: close")
 	case scUnknown:
 		add(lWarn, "Pairing outcome unknown.")
 		add(lText, "Before doing anything else, check the paired passkeys.")

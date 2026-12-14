@@ -3,12 +3,15 @@ package seatlink
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
 	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/approval/credkind"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/seatapp"
@@ -42,6 +45,8 @@ import (
 // the reads' room; the codes:
 //
 //	key-revoked, key-unknown                    seatapp.ErrKeyRevoked
+//	key-probation                               seatapp.ErrKeyProbation
+//	clock-back                                  seatapp.ErrClockBack
 //	removal-target-unavailable                  seatapp.ErrRemovalTargetUnavailable
 //	window-changed                              seatapp.ErrControlStale
 //	approval-void                               seatapp.ErrNoCard
@@ -158,6 +163,8 @@ var errControlCall = errors.New("seatlink: the control call is not of the wire's
 // errors, on the reads and the acts.
 var controlCodes = map[string]error{
 	ownerwire.CodeKeyRevoked:               seatapp.ErrKeyRevoked,
+	ownerwire.CodeKeyProbation:             seatapp.ErrKeyProbation,
+	ownerwire.CodeClockBack:                seatapp.ErrClockBack,
 	codeKeyUnknown:                         seatapp.ErrKeyRevoked,
 	ownerwire.CodeRemovalTargetUnavailable: seatapp.ErrRemovalTargetUnavailable,
 	ownerwire.CodeWindowChanged:            seatapp.ErrControlStale,
@@ -294,8 +301,9 @@ func controlStateOf(r ctlStateResult) (seatapp.ControlState, error) {
 	for _, p := range r.Pending {
 		asked, err1 := record.ParseTime(p.Asked)
 		expires, err2 := record.ParseTime(p.ExpiresAt)
+		keyChange := p.Kind == controlcard.KindKeyAdd || p.Kind == controlcard.KindKeyRemove
 		if !ownerwire.ValidControlCardID(p.ID) || err1 != nil || err2 != nil || !validCtlWord(p.Kind, maxCtlStateLen, 0) ||
-			!(validCtlWord(p.Principal, 64, ':') || (p.Kind == seatapp.ControlActKeyRemove && p.Principal == "")) {
+			(keyChange && p.Principal != "") || (!keyChange && !validCtlWord(p.Principal, 64, ':')) {
 			return seatapp.ControlState{}, errControlAnswer
 		}
 		out.Pending = append(out.Pending, seatapp.ControlItem{ID: p.ID, Kind: p.Kind, Principal: p.Principal, Asked: asked, Expires: expires})
@@ -459,11 +467,32 @@ func viewOfControl(c controlcard.Card, digest string, expires time.Time, state s
 		v.Start = vs
 	}
 	v.RemoveKeyID = c.RemoveKeyID
+	if k := c.AddKey; k != nil {
+		signedExpiry, _ := record.ParseTime(k.Expires)
+		v.AddKey = &seatapp.ControlAddKeyCard{
+			Principal: k.Principal, ID: k.ID, CredentialSHA256: k.CredentialSHA256, KeySHA256: k.KeySHA256,
+			Kind: k.Kind, Model: claimedModel(k.AAGUID), AAGUID: k.AAGUID,
+			BackupEligible: k.BackupEligible, BackupState: k.BackupState,
+			Words: append([]string(nil), k.Words...), Expires: signedExpiry,
+		}
+	}
 	if u := c.Unlock; u != nil {
 		at, _ := record.ParseTime(u.LockedAt)
 		v.Unlock = &seatapp.ControlUnlockCard{LockedAt: at, LockedBy: u.LockedBy, Held: u.Held, BrakeRestored: u.BrakeRestored}
 	}
 	return v
+}
+
+// claimedModel uses the local table for the label only. The card supplies
+// the kind and the checked AAGUID, which can be absent.
+func claimedModel(aaguid string) string {
+	raw, err := hex.DecodeString(strings.ReplaceAll(aaguid, "-", ""))
+	if err == nil && len(raw) == 16 {
+		if model := credkind.Lookup([16]byte(raw)).Provider; model != "" {
+			return model
+		}
+	}
+	return "unknown"
 }
 
 // ControlAct sends one of the seat's acts on a desk (seat.control, verb act)

@@ -15,7 +15,20 @@ import (
 // EnrollmentMarker holds the same canonical record as the first line after the header.
 const EnrollmentMarker = "keys.enrolled"
 
+// NewFor is how long a newly added credential is marked new. Only the
+// enrollment's first credential can approve key changes during that time.
+const NewFor = 24 * time.Hour
+
+// Keep the gate words local to this leaf package, which cannot import ownerwire.
+type changeError string
+
+func (e changeError) Error() string    { return "seatkeys: " + string(e) }
+func (e changeError) GateCode() string { return string(e) }
+
 var (
+	ErrProbation = changeError("key-probation")
+	ErrClockBack = changeError("clock-back")
+
 	// ErrFirstCredentialUncertain identifies the credential append after the
 	// enrollment and marker synced, including when a later head update failed.
 	ErrFirstCredentialUncertain = errors.New("seatkeys: first credential commit uncertain")
@@ -130,26 +143,109 @@ func (k *KeyFile) RecordPairRejection(r RejectedPairing) error {
 	return errors.Join(audit.AppendRejected(r), audit.Close())
 }
 
+// FirstAdded returns the display id of the enrollment's first credential, or
+// "" on a pristine list. Pass the full EnrollmentKeys result in append order,
+// including revoked keys. Neither revocation nor a clock step moves the exemption.
+func FirstAdded(keys []StoredKey) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	return keys[0].ID
+}
+
+func (s StoredKey) liveOwner(principal string) bool {
+	return !s.Revoked && s.Class == ClassOwner && s.Principal == principal
+}
+
+func (l *keyList) probationary(key StoredKey, at time.Time) bool {
+	return key.ID != FirstAdded(l.keys) && at.Sub(key.PairedAt) < NewFor
+}
+
+// checkSigner also checks the signed count so a change cannot land against
+// a different number of live credentials.
+func (l *keyList) checkSigner(principal, signer string, count int, at time.Time) error {
+	i := l.find(signer)
+	if i < 0 || !l.keys[i].liveOwner(principal) {
+		return ErrKeyUnknown
+	}
+	live := 0
+	for _, key := range l.keys {
+		if key.liveOwner(principal) {
+			live++
+		}
+	}
+	if live != count {
+		return ErrKeyUnknown
+	}
+	if l.probationary(l.keys[i], at) {
+		return ErrProbation
+	}
+	return nil
+}
+
+// CardDigests holds the two full SHA-256 digests signed on a key-add card.
+type CardDigests struct {
+	CredentialSHA256 string
+	KeySHA256        string
+}
+
+// AddOwnerKey commits a verified key-add decision. The caller supplies the
+// wall time at commit and the newest record time in the control journal.
+// The time of the earlier pairing confirmation does not count toward probation.
+func (k *KeyFile) AddOwnerKey(principal, signer string, held NewKey, cardDigests CardDigests, count int, at, journalFloor time.Time) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if err := k.enrollmentLocked(); err != nil {
+		return err
+	}
+	if at.Before(k.list.newestAt) || at.Before(journalFloor) {
+		return ErrClockBack
+	}
+	if err := k.list.checkSigner(principal, signer, count, at); err != nil {
+		return err
+	}
+	if held.Principal != principal {
+		return ErrKeyUnknown
+	}
+	held.PairedAt = at
+	r, err := k.addedRecord(held)
+	if err != nil {
+		return err
+	}
+	if record.Digest(r.CredentialID) != cardDigests.CredentialSHA256 || record.Digest(r.PublicKey) != cardDigests.KeySHA256 {
+		return errors.New("seatkeys: held credential does not match the card")
+	}
+	_, err = k.appendKey(r, false)
+	return err
+}
+
 // RemoveOwnerKey commits a verified decision against the current enrollment.
-// Count is signed so that a card cannot unexpectedly remove the last key.
+// A last-key removal enters recovery. Otherwise at least one remaining key
+// must be able to approve a key change, even when the clock has moved back.
 func (k *KeyFile) RemoveOwnerKey(principal, signer, target string, count int, at time.Time) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if err := k.enrollmentLocked(); err != nil {
 		return err
 	}
-	live := 0
-	signerOK, targetOK := false, false
-	for _, key := range k.list.keys {
-		if key.Revoked || key.Class != ClassOwner || key.Principal != principal {
-			continue
-		}
-		live++
-		signerOK = signerOK || key.ID == signer
-		targetOK = targetOK || key.ID == target
-	}
-	if !signerOK || !targetOK || live != count {
+	i := k.list.find(target)
+	if i < 0 || !k.list.keys[i].liveOwner(principal) {
 		return ErrKeyUnknown
+	}
+	if err := k.list.checkSigner(principal, signer, count, at); err != nil {
+		return err
+	}
+	if count > 1 {
+		eligible := false
+		for _, key := range k.list.keys {
+			if key.ID != target && key.liveOwner(principal) && !k.list.probationary(key, at) {
+				eligible = true
+				break
+			}
+		}
+		if !eligible {
+			return ErrProbation
+		}
 	}
 	return k.commit([]keyRecord{k.stamp(keyRevoked, at, target, 0)})
 }

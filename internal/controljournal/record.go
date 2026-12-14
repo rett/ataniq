@@ -68,6 +68,7 @@ const (
 	KindBrake         Kind = "brake"
 
 	KindSeatAct    Kind = "seat-act"
+	KindKeyAdd     Kind = "key-add"
 	KindBreakGlass Kind = "break-glass"
 	KindAdmitted   Kind = "admitted"
 	KindOutcome    Kind = "outcome"
@@ -169,6 +170,12 @@ type Record struct {
 	SeatKeyID       string
 	RemoveKeyID     string
 	Actor           string
+
+	CardID           string // key-add, on every reason
+	Principal        string // key-add raised, omitted for the gate's unbound owner
+	NewKeyID         string
+	CredentialSHA256 string
+	KeySHA256        string
 }
 
 // field is one optional key of a line; n, kind and at are on every line.
@@ -208,6 +215,11 @@ const (
 	fSeatKeyID
 	fActor
 	fRemoveKeyID
+	fCardID
+	fPrincipal
+	fNewKeyID
+	fCredentialSHA256
+	fKeySHA256
 )
 
 var fieldNames = []string{
@@ -215,6 +227,7 @@ var fieldNames = []string{
 	"conn_hash", "request_id", "window_epoch", "target", "targets", "launch_id", "op", "ops",
 	"payload_digest", "expected_turn", "bound_session", "outcome", "reason", "root_reason",
 	"nonce_digest", "short_code_digest", "card_digest", "idle_limit_ns", "absolute_limit_ns", "request_ttl_ns", "decision_digest", "assertion_digest", "seat_key_id", "actor", "remove_key_id",
+	"card_id", "principal", "new_key_id", "credential_sha256", "key_sha256",
 }
 
 func (f field) names() string {
@@ -241,6 +254,7 @@ var specs = func() map[Kind]kindSpec {
 		KindHeader:     {req: fFormat | fJournalID},
 		KindRun:        {req: fRunID},
 		KindSeatAct:    {req: fIssuer | fClientID | fSeatKeyID | fReason, opt: fWindowEpoch},
+		KindKeyAdd:     {req: fCardID | fReason},
 		KindBreakGlass: {req: fIssuer | fClientID | fConnHash | fWindowEpoch | fTargets | fOps, opt: fRootReason},
 		KindAdmitted: {
 			req: fCommandID | fAdmissionID | fDeskSeq | fIssuer | fClientID | fConnHash | fWindowEpoch | fTarget | fOp | fPayload,
@@ -274,10 +288,9 @@ var v2Specs = map[Kind]kindSpec{
 	KindLocked:  {req: windowPrincipal | fReason | fActor, opt: fConnHash | fWindowEpoch | fRequestID},
 }
 
-// IsEvent reports whether k is one of the kinds that [Journal.Event] takes:
-// the 14 desk events and break-glass.
+// IsEvent reports whether [Journal.Event] takes k.
 func IsEvent(k Kind) bool {
-	if k == KindBreakGlass || k == KindSeatAct {
+	if k == KindBreakGlass || k == KindSeatAct || k == KindKeyAdd {
 		return true
 	}
 	for _, d := range DeskKinds() {
@@ -328,6 +341,11 @@ func (r *Record) present() field {
 	set(r.SeatKeyID != "", fSeatKeyID)
 	set(r.RemoveKeyID != "", fRemoveKeyID)
 	set(r.Actor != "", fActor)
+	set(r.CardID != "", fCardID)
+	set(r.Principal != "", fPrincipal)
+	set(r.NewKeyID != "", fNewKeyID)
+	set(r.CredentialSHA256 != "", fCredentialSHA256)
+	set(r.KeySHA256 != "", fKeySHA256)
 	return f
 }
 
@@ -418,8 +436,8 @@ func hexOK(s string, n int) bool {
 	return true
 }
 
-func reasonOK(s string) bool {
-	if len(s) < 1 || len(s) > maxReasonLen {
+func wordOK(s string, limit int) bool {
+	if len(s) < 1 || len(s) > limit {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
@@ -497,6 +515,22 @@ func (r *Record) validate(legacy bool) error {
 	if r.Kind == KindSeatAct && r.Reason == "key-remove" {
 		sp = kindSpec{req: fSeatKeyID | fReason | fRemoveKeyID}
 	}
+	if r.Kind == KindKeyAdd {
+		if legacy {
+			return invalid("key-add requires the current journal format")
+		}
+		switch r.Reason {
+		case "raised":
+			sp.req |= fCardDigest | fNewKeyID | fCredentialSHA256 | fKeySHA256
+			sp.opt |= fPrincipal
+		case "approved", "denied":
+			sp.req |= fSeatKeyID | fDecisionDigest | fAssertionDigest
+		case "applied", "expired", "withdrawn", "void":
+			// Only the card id and reason. An uncertain append leaves approved open.
+		default:
+			return invalid("key-add: unknown reason")
+		}
+	}
 	have := r.present()
 	if extra := have &^ (sp.req | sp.opt); extra != 0 {
 		return invalid("%s: field not allowed: %s", r.Kind, extra.names())
@@ -524,7 +558,7 @@ func (r *Record) validate(legacy bool) error {
 		{fExpectedTurn, turnOK(r.ExpectedTurn)},
 		{fBoundSession, idOK(r.BoundSession)},
 		{fResult, knownResult(r.Result)},
-		{fReason, reasonOK(r.Reason)},
+		{fReason, wordOK(r.Reason, maxReasonLen)},
 		{fRootReason, ValidRootReason(r.RootReason)},
 		{fNonceDigest, hexOK(r.NonceDigest, 64)},
 		{fShortCodeDigest, hexOK(r.ShortCodeDigest, 64)},
@@ -537,6 +571,11 @@ func (r *Record) validate(legacy bool) error {
 		{fRemoveKeyID, hexOK(r.RemoveKeyID, 16)},
 		{fSeatKeyID, hexOK(r.SeatKeyID, 16)},
 		{fActor, r.Actor == "daemon" || r.Actor == "console" || r.Actor == "seat"},
+		{fCardID, strings.HasPrefix(r.CardID, "cc-") && wordOK(r.CardID[3:], 48)},
+		{fPrincipal, wordOK(r.Principal, 64)},
+		{fNewKeyID, hexOK(r.NewKeyID, 16) && strings.HasPrefix(r.CredentialSHA256, r.NewKeyID)},
+		{fCredentialSHA256, hexOK(r.CredentialSHA256, 64)},
+		{fKeySHA256, hexOK(r.KeySHA256, 64)},
 	}
 	for _, c := range checks {
 		if have&c.bit != 0 && !c.ok {
@@ -683,6 +722,12 @@ type wire struct {
 	SeatKeyID       string        `json:"seat_key_id,omitempty"`
 	RemoveKeyID     string        `json:"remove_key_id,omitempty"`
 	Actor           string        `json:"actor,omitempty"`
+
+	CardID           string `json:"card_id,omitempty"`
+	Principal        string `json:"principal,omitempty"`
+	NewKeyID         string `json:"new_key_id,omitempty"`
+	CredentialSHA256 string `json:"credential_sha256,omitempty"`
+	KeySHA256        string `json:"key_sha256,omitempty"`
 }
 
 type wireTarget struct {
@@ -708,7 +753,9 @@ func (r *Record) wire() wire {
 		DecisionDigest:  r.DecisionDigest,
 		AssertionDigest: r.AssertionDigest,
 		SeatKeyID:       r.SeatKeyID, RemoveKeyID: r.RemoveKeyID,
-		Actor: r.Actor,
+		Actor:  r.Actor,
+		CardID: r.CardID, Principal: r.Principal, NewKeyID: r.NewKeyID,
+		CredentialSHA256: r.CredentialSHA256, KeySHA256: r.KeySHA256,
 	}
 	for _, t := range r.Targets {
 		w.Targets = append(w.Targets, wireTarget{t.Target, t.LaunchID})
@@ -741,7 +788,9 @@ func (w *wire) record() (Record, error) {
 		DecisionDigest:  w.DecisionDigest,
 		AssertionDigest: w.AssertionDigest,
 		SeatKeyID:       w.SeatKeyID, RemoveKeyID: w.RemoveKeyID,
-		Actor: w.Actor,
+		Actor:  w.Actor,
+		CardID: w.CardID, Principal: w.Principal, NewKeyID: w.NewKeyID,
+		CredentialSHA256: w.CredentialSHA256, KeySHA256: w.KeySHA256,
 	}
 	for _, t := range w.Targets {
 		r.Targets = append(r.Targets, TargetLaunch{t.Target, t.LaunchID})

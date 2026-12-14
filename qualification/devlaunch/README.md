@@ -125,13 +125,28 @@ As root, on the scratch machine only:
    as the seat's, needs this reinstall before the next deploy: a new
    `deploy.sh` meets an old helper as `helper-mismatch`, before any build.
 
-Before replacing any binary, the installed helper checks the staged daemon's
-`--help` as the lead. If the probe succeeds and the candidate advertises
-`ataniqd check-legacy-rollback --managed CONFIG`, deployment continues.
-Otherwise the helper refuses the candidate with `refused: legacy-rollback`
-if the dev daemon's gate folder holds `keys.log` or `keys.enrolled`.
-Install this version of the root helper before deploying an older
-revision.
+**After the key-add change merges**, the owner reinstalls the helper as
+root on the scratch machine from the reviewed checkout (step 2) before
+the lead's next deploy. The installed copy must have both journal probes.
+The lead deploys the matching seat and daemon together. Before the lead
+uses `admin pair --add`, check first that the running seat can display and
+journal the card, then that the running daemon supports the addition and
+probation. An older seat cannot decide the card. See
+[Add an owner passkey](../../docs/seat-gate.md#add-an-owner-passkey).
+
+Before replacing any binary, the installed helper checks the candidates'
+help as the lead. Each file below requires the corresponding usage line.
+
+| File present | Required line |
+| --- | --- |
+| `keys.log` or `keys.enrolled` in the daemon's gate folder | `ataniqd check-legacy-rollback --managed CONFIG` |
+| `key-add.used` in the daemon's control folder | `ataniqd check-key-add-rollback --managed CONFIG` |
+| `key-add.used` in the seat journal folder | `ataniq-seat check-journal-rollback --seat-journal DIR` |
+
+The helper refuses with `refused: legacy-rollback` if a required probe
+fails or lacks its line, or if it cannot check either journal folder.
+The helper checks the seat's help only for a marked seat. The lead keeps
+the markers and deploys a revision that understands the journals.
 
 ## After each deploy
 
@@ -344,9 +359,9 @@ The helper's refusal codes:
   its `not_after` has been reached, or the dev sunset has been
   reached. The detail names the failed check. Before `deploy.sh --run`,
   renew an expired waiver if either render service is running.
-- `legacy-rollback`: the candidate's help probe failed or omitted the rollback
-  check, and the gate holds a key list or enrollment marker, or its folder
-  could not be checked;
+- `legacy-rollback`: a candidate failed a required help check for the gate
+  files or a marked journal, or the helper could not check the folder.
+  The detail names the gate, the control journal or the seat journal.
 - `interrupted`: a signal arrived before installation;
 - `unit-state`: a unit state query failed or the unit has not settled.
   The helper checks the two render units in check mode and all six units

@@ -75,6 +75,12 @@ func refusedWith(t testing.TB, err error, code record.Code, what string) {
 // program that shares no code with this one, which wrote the same bytes), the
 // SHA-256 of them, and the challenge of each, computed by that program.
 var goldens = map[string]struct{ digest, approve, deny string }{
+	"key-add-unbound": {"98e3221ba0bb899a927e8d67f2a1df86adb58a4063ab8f3b149f98195a1ee285",
+		"55090bbebd8ff65e518d346c8d7d777f3a4420055579ac9c1f334d77a5aa1f63",
+		"c513d830119997f7b8ab1632f969448bec9b81dc53571f558655ee33ee58eb15"},
+	KindKeyAdd: {"4093ae2ba1aed56c1cd81c82fc8122643377207bedfb4af9e3d7c5d17af29d96",
+		"83a22ebd997a3a4ed92e1937bec9f5a0e360d6f3ee64747ba4243078f4729277",
+		"97d509198625d2f3e123b26c5bad1201c268cef96cb4fed6718c3509f37c39c1"},
 	KindWindow: {"d1cb8292cf8479ed11df9a80a7b278e7f40c1490e748546e2674eba9a7fce04d",
 		"768d5205e3c0c941bd075b0042a04cc9fc3b079d6e08caf2db47bbdaa4458121",
 		"f0ead94c83d6b3f8a1ccfa64520d654c2a8e0b10240efd9328cb912a8c75bb3a"},
@@ -390,6 +396,8 @@ func TestN4(t *testing.T) {
 				"start.provider.hook_settings_read_only", "start.sandbox.profile", "start.sandbox.revision", "start.sandbox.egress",
 				"start.sandbox.egress_revision", "start.workspace", "start.budget", "desk.conn.hash"},
 			KindUnlock: {"desk.principal", "desk.account", "unlock.locked_at", "unlock.locked_by", "unlock.held", "unlock.brake_restored", "code"},
+			KindKeyAdd: {"add_key.principal", "add_key.id", "add_key.credential_sha256", "add_key.key_sha256", "add_key.words[]",
+				"add_key.kind", "add_key.aaguid", "add_key.backup_eligible", "add_key.backup_state", "add_key.expires"},
 		}
 		for kind, paths := range want {
 			var generic any
@@ -1023,6 +1031,48 @@ func assertionOf(t testing.TB, a *webauthntest.Authenticator, challenge []byte) 
 
 func expect(challenge []byte) credkind.Expect {
 	return credkind.Expect{Challenge: challenge, Origin: origin, RPID: rpID}
+}
+
+func TestKeyAddStrict(t *testing.T) {
+	for name, change := range map[string]func(*Card){
+		"desk":                       func(c *Card) { c.Desk = sampleDesk(false) },
+		"connection":                 func(c *Card) { c.Desk.Conn = sampleConn() },
+		"missing block":              func(c *Card) { c.AddKey = nil },
+		"extra block":                func(c *Card) { c.Unlock = sampleUnlock().Unlock },
+		"removal":                    func(c *Card) { c.RemoveKeyID = c.AddKey.ID },
+		"add on unlock":              func(c *Card) { k := c.AddKey; *c = sampleUnlock(); c.AddKey = k },
+		"unknown kind":               func(c *Card) { c.Kind = "key-new" },
+		"blank principal":            func(c *Card) { c.AddKey.Principal = " " },
+		"desk principal":             func(c *Card) { c.AddKey.Principal = "desk:owner" },
+		"wrong id":                   func(c *Card) { c.AddKey.ID = hexRun("ac", 8) },
+		"short credential digest":    func(c *Card) { c.AddKey.CredentialSHA256 = "ab" },
+		"key digest":                 func(c *Card) { c.AddKey.KeySHA256 = hexRun("CD", 32) },
+		"wrong word count":           func(c *Card) { c.AddKey.Words = c.AddKey.Words[:7] },
+		"bad word":                   func(c *Card) { c.AddKey.Words[0] = "A" },
+		"unknown claim":              func(c *Card) { c.AddKey.Kind = "security-key" },
+		"bad aaguid":                 func(c *Card) { c.AddKey.AAGUID = "1234" },
+		"backup without eligibility": func(c *Card) { c.AddKey.BackupState, c.AddKey.BackupEligible = true, false },
+		"late":                       func(c *Card) { c.AddKey.Expires = "2026-11-28T10:47:08Z" },
+		"early":                      func(c *Card) { c.AddKey.Expires = "2026-11-28T10:47:06Z" },
+	} {
+		c := sampleKeyAdd()
+		change(&c)
+		_, err := Encode(c)
+		refusedWith(t, err, record.CodeRecordInvalid, name)
+		_, err = Decode(recordBytes(t, c))
+		refusedWith(t, err, record.CodeRecordInvalid, name)
+	}
+	c := sampleKeyAdd()
+	empty := bytes.Replace(mustEncode(t, c), []byte(`"principal":"seat-1"`), []byte(`"principal":""`), 1)
+	_, err := Decode(empty)
+	refusedWith(t, err, record.CodeRecordInvalid, "explicit empty add_key.principal")
+	c.AddKey.AAGUID = ""
+	good := string(mustEncode(t, c))
+	mustDecode(t, []byte(good))
+	for _, bad := range []string{"", `"unknown":false,`, `"backup_state":null,`, `"backup_state":false,"backup_state":true,`} {
+		_, err := Decode([]byte(strings.Replace(good, `"backup_state":false,`, bad, 1)))
+		refusedWith(t, err, record.CodeRecordInvalid, bad)
+	}
 }
 
 func TestSkillBindingCodec(t *testing.T) {
