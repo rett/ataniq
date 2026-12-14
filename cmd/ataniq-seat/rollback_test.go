@@ -137,6 +137,31 @@ func TestKeyAddMarkerOnOtherCards(t *testing.T) {
 	}
 }
 
+func TestJournalRollbackPinnedFolder(t *testing.T) {
+	dir := goodFile(t)
+	// Even a dangling marker must refuse rollback.
+	if err := os.Symlink("missing", filepath.Join(dir, keyAddMarker)); err != nil {
+		t.Fatal(err)
+	}
+	res, reader, err := readJournalOnly(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	moved := filepath.Join(t.TempDir(), "moved")
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var out, errout bytes.Buffer
+	if code := reader.checkRollback(res, &out, &errout); code != 1 || out.Len() != 0 ||
+		errout.String() != "refused: legacy-rollback the seat journal holds key-add words\n" {
+		t.Fatalf("rollback after folder replacement: %d %q %q", code, out.String(), errout.String())
+	}
+}
+
 func TestJournalRollback(t *testing.T) {
 	const (
 		usage      = "ataniq-seat check-journal-rollback --seat-journal DIR"
