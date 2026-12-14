@@ -106,7 +106,9 @@ type StartDecider func(approve bool, d controlcard.Decision, decidedAt time.Time
 // ControlCardsConfig is what a [ControlCards] is made of. Every field is
 // required but Counts, Log and Sink.
 type ControlCardsConfig struct {
-	Journal func(controljournal.Record) error
+	// Journal syncs an event. NewestAt reads the same journal's clock floor.
+	Journal  func(controljournal.Record) error
+	NewestAt func() time.Time
 	// Desk is the desk's control state.
 	Desk ControlDesk
 	// Auth is the seat's authentication: the login and pairing of the gate,
@@ -116,6 +118,7 @@ type ControlCardsConfig struct {
 	Auth *seatauth.Auth
 	Keys interface {
 		seatauth.KeyStore
+		AddOwnerKey(principal, signer string, held seatkeys.NewKey, digests seatkeys.CardDigests, count int, at, journalFloor time.Time) error
 		RemoveOwnerKey(principal, signer, target string, count int, at time.Time) error
 	}
 	// Gate is the gate's own values, held to [ownerwire.Gate.Valid].
@@ -314,6 +317,10 @@ type ControlCards struct {
 	notices []ownerwire.ControlNotice
 	seq     int64
 	dropped int64
+
+	// While emit records an expiry outside mu, pair.status must still
+	// wait for the outcome before root reads the journal.
+	expiringAdd bool
 }
 
 var _ gatehost.ControlPort = (*ControlCards)(nil)
@@ -322,7 +329,7 @@ var _ gatehost.ControlPort = (*ControlCards)(nil)
 // field missing, a gate not of its form, or desks the seat cannot show.
 func NewControlCards(cfg ControlCardsConfig) (*ControlCards, error) {
 	switch {
-	case cfg.Journal == nil, cfg.Desk == nil, cfg.Auth == nil, cfg.Keys == nil, cfg.Pinned == nil, cfg.Leads == nil, cfg.Now == nil, cfg.Rand == nil:
+	case cfg.Journal == nil, cfg.NewestAt == nil, cfg.Desk == nil, cfg.Auth == nil, cfg.Keys == nil, cfg.Pinned == nil, cfg.Leads == nil, cfg.Now == nil, cfg.Rand == nil:
 		return nil, errors.New("control cards: the journal, the desk, the authentication, the keys, the pin check, the leads, the clock and the random source are required")
 	case !cfg.Gate.Valid():
 		return nil, errors.New("control cards: the gate's values are not of their form")
@@ -368,13 +375,15 @@ func (s *ControlCards) logf(format string, a ...any) {
 	}
 }
 
-// emit hands events to the sink; the caller holds no mutex.
+// emit records key-add ends and hands events to the sink without mu.
 func (s *ControlCards) emit(evs []CardEvent) {
-	if s.cfg.Sink == nil {
-		return
-	}
 	for _, e := range evs {
-		s.cfg.Sink(e)
+		if e.CardKind == controlcard.KindKeyAdd && e.Kind != CardRaised {
+			s.keyAddEnded(e)
+		}
+		if s.cfg.Sink != nil {
+			s.cfg.Sink(e)
+		}
 	}
 }
 
@@ -852,6 +861,9 @@ func (s *ControlCards) sweepLocked() []CardEvent {
 	var evs []CardEvent
 	for _, h := range s.cards {
 		if h.state == cgPending && !now.Before(h.expires) {
+			if h.card.Kind == controlcard.KindKeyAdd {
+				s.expiringAdd = true
+			}
 			evs = append(evs, s.endLocked(h, cgExpired, ""))
 		}
 	}

@@ -1,6 +1,7 @@
 package leaddaemon
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -9,12 +10,17 @@ import (
 	"ataniq/internal/approval/seatauth"
 	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/controljournal"
+	"ataniq/internal/deskcontrol"
 )
 
 // checkKeyAdd runs with authority and pmu held. Only an explicit replacement
 // can withdraw a pending add. Never replace a card claimed for a decision.
 func (s *ControlCards) checkKeyAdd(replace bool) error {
 	s.mu.Lock()
+	if s.expiringAdd {
+		s.mu.Unlock()
+		return seatauth.ErrPairingOpen
+	}
 	evs := s.sweepLocked()
 	var pending *heldCard
 	for _, h := range s.cards {
@@ -38,6 +44,65 @@ func (s *ControlCards) checkKeyAdd(replace bool) error {
 	}
 	s.emit(evs)
 	return err
+}
+
+// applyKeyAdd holds authority throughout. The journal must have synced
+// the approval before the key list can change. Only a definite refusal
+// may close an approval as void.
+func (s *ControlCards) applyKeyAdd(h *heldCard, approve bool, evidence deskcontrol.DecisionEvidence) (string, error) {
+	add, held := h.card.AddKey, h.addKey
+	if add == nil || held == nil || add.Principal != h.seatPrincipal || held.Principal != add.Principal {
+		return "", ErrCardInvalid
+	}
+	reason := cgDenied
+	if approve {
+		reason = cgApproved
+	}
+	if err := s.cfg.Journal(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: h.card.ID,
+		Reason: reason, SeatKeyID: evidence.SeatKeyID, DecisionDigest: evidence.DecisionDigest,
+		AssertionDigest: evidence.AssertionDigest}); err != nil {
+		s.logf("control cards: cannot journal key-add %s for %s: %s", reason, h.card.ID, SafeText(err.Error()))
+		return "", err
+	}
+	if !approve {
+		// Denied is already final in the control journal. The separate
+		// rejection log holds only the fingerprint, never the key.
+		if err := s.cfg.Keys.RecordPairRejection(seatkeys.RejectedPairing{ID: add.ID, Words: held.Words, At: s.cfg.Now()}); err != nil {
+			s.logf("control cards: cannot record pairing rejection for %s: %s", h.card.ID, SafeText(err.Error()))
+		}
+		return "the passkey addition was denied", nil
+	}
+	digests := seatkeys.CardDigests{CredentialSHA256: add.CredentialSHA256, KeySHA256: add.KeySHA256}
+	floor := s.cfg.NewestAt()
+	if err := s.cfg.Keys.AddOwnerKey(add.Principal, evidence.SeatKeyID, *held, digests, h.card.SeatKeys, s.cfg.Now(), floor); err != nil {
+		return "", err
+	}
+	if err := s.cfg.Journal(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: h.card.ID, Reason: "applied"}); err != nil {
+		// The key is live. Leave approved open for reconciliation.
+		s.logf("control cards: key added but cannot journal applied for %s: %s", h.card.ID, SafeText(err.Error()))
+		return "", errors.Join(seatkeys.ErrUncertain, err)
+	}
+	return "paired " + add.ID + " (" + held.Kind + ") " + held.Words, nil
+}
+
+// keyAddEnded runs once per end, even without a logging sink. Replacement
+// writes withdrawn itself so a failed write can refuse the new code.
+// An uncertain write has no closing record.
+func (s *ControlCards) keyAddEnded(e CardEvent) {
+	if e.Kind == CardExpired || e.Kind == CardVoid {
+		err := s.cfg.Journal(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: e.Card, Reason: string(e.Kind)})
+		if e.Kind == CardExpired {
+			s.mu.Lock()
+			s.expiringAdd = false
+			s.mu.Unlock()
+		}
+		if err != nil {
+			s.logf("control cards: cannot journal key-add %s for %s: %s", e.Kind, e.Card, SafeText(err.Error()))
+		}
+	}
+	// Like other gate-wide notices, use the managed desk. The seat's
+	// decision line carries the fingerprint. Queued notices carry no text.
+	s.QueueNotice(Notice{Kind: "key-add-" + string(e.Kind), Principal: s.cfg.Desks[0].Principal, At: e.At})
 }
 
 // raiseKeyAdd runs under the same authority and pairing locks as PairHold.

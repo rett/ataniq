@@ -137,7 +137,7 @@ func (s *ControlCards) challenge(src ownerwire.Source, g ownerwire.Gate, p owner
 //
 // Then the commit: the card is claimed, waiting, unrun and at that digest
 // (approval-void, approval-expired), the key is checked once more (a revoke
-// that landed first wins: key-revoked, and the card waits on), and the
+// that landed first wins: key-revoked, voiding a key-add), and the
 // decision goes to the desk outside the service's mutex. A deny needs the same
 // assertion as an approve.
 func (s *ControlCards) decide(src ownerwire.Source, g ownerwire.Gate, p ownerwire.SeatControlParams) (ownerwire.SeatControlDecided, error) {
@@ -224,14 +224,18 @@ func (s *ControlCards) commit(src ownerwire.Source, p ownerwire.SeatControlParam
 	if refusal != nil {
 		return ownerwire.SeatControlDecided{}, refusal
 	}
-	// A revoke that landed before the commit wins: the card waits on.
+	// A revoke that landed before the commit wins. A held addition
+	// must be paired afresh. Other cards can await another signer.
 	if _, err := s.cfg.Auth.SeatKey(src.Principal, credential); err != nil {
 		s.mu.Lock()
-		h.state = cgPending
 		var ended []CardEvent
-		// A request that ended while the card was claimed ends the card.
-		if h.request != "" && s.tombs[h.request] {
+		switch {
+		case h.card.Kind == controlcard.KindKeyAdd:
+			ended = append(ended, s.endLocked(h, cgVoid, credential))
+		case h.request != "" && s.tombs[h.request]:
 			ended = append(ended, s.endLocked(h, cgWithdrawn, ""))
+		default:
+			h.state = cgPending
 		}
 		s.mu.Unlock()
 		s.emit(ended)
@@ -265,9 +269,8 @@ func (s *ControlCards) commit(src ownerwire.Source, p ownerwire.SeatControlParam
 	return ownerwire.SeatControlDecided{State: state, Line: line}, nil
 }
 
-// apply hands the decision to the desk, or to the start's decider, and
-// returns the line for the owner. An error is a void decision: nothing took
-// effect.
+// apply returns the line for the owner. An uncertain key write must be
+// reconciled before reporting a definitive outcome.
 func (s *ControlCards) apply(h *heldCard, approve bool, evidence deskcontrol.DecisionEvidence) (string, error) {
 	switch h.card.Kind {
 	case controlcard.KindWindow, controlcard.KindRenew:
@@ -291,6 +294,8 @@ func (s *ControlCards) apply(h *heldCard, approve bool, evidence deskcontrol.Dec
 			verb = "window renewed"
 		}
 		return verb + " for " + cgLeads(n), nil
+	case controlcard.KindKeyAdd:
+		return s.applyKeyAdd(h, approve, evidence)
 	case controlcard.KindKeyRemove:
 		if !approve {
 			return "the passkey stays paired", nil

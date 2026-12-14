@@ -195,6 +195,7 @@ type cgRig struct {
 	desk   *deskcontrol.Desk
 	srv    *clientapi.ManagedServer
 	keys   *seatkeys.KeyFile
+	keyDir string
 	auth   *seatauth.Auth
 	svc    *ControlCards
 	h      *gatehost.Handler
@@ -271,6 +272,7 @@ func newCGRig(t *testing.T) *cgRig {
 	}
 	t.Cleanup(func() { keys.Close() })
 	r.keys = keys
+	r.keyDir = dir
 	auth, err := seatauth.New(seatauth.Config{Keys: keys, Now: func() (time.Time, time.Time) { n := r.clk.now(); return n, n }})
 	if err != nil {
 		t.Fatal(err)
@@ -278,6 +280,7 @@ func newCGRig(t *testing.T) *cgRig {
 	r.auth = auth
 	r.phone, r.cred = r.pair(cgStart.Add(-48 * time.Hour))
 	svc, err := NewControlCards(ControlCardsConfig{
+		NewestAt: r.clk.now,
 		Journal: func(rec controljournal.Record) error {
 			r.mu.Lock()
 			defer r.mu.Unlock()
