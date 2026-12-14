@@ -1,20 +1,29 @@
-// Package controlcard is the record of a control card: what the owner is shown
-// on the seat when a desk asks the daemon to open a control window, to renew
-// it, to start a lead, or when the owner unlocks a locked desk. It is the
-// design's N4 card family (schema "ataniq.control-card/1"), written by the
-// daemon, and not a Qargi approval request: the existing record package knows
-// only the ref-move verbs.
+// Package controlcard defines the control cards the daemon shows the owner
+// on the seat. A desk requests a window, a renewal or a start. The owner
+// also decides whether to unlock a desk or add or remove an owner passkey.
+// The daemon writes the design's N4 card family (schema "ataniq.control-card/1").
+// Qargi approval requests in the record package cover only the ref-move verbs.
 //
-// # The four kinds
+// # The six kinds
 //
-// A card has a kind, [KindWindow], [KindRenew], [KindStart] or [KindUnlock],
-// and the block of its kind: Window for a window and a renewal (a renewal adds
-// Renew), Start for a start, Unlock for an unlock. The common fields are on
-// every kind: the home and its gate, the desk's account and principal, when the
-// card was raised, the number of paired credentials, the card's id and its
-// short code. A card from a desk connection also carries that connection: the
-// hash of its id, the request's nonce, when the desk session opened and the
-// number of control connections. An unlock has none.
+// [KindWindow] and [KindRenew] carry Window. A renewal adds Renew.
+// [KindStart] carries Start and [KindUnlock] carries Unlock. [KindKeyRemove]
+// names the credential in RemoveKeyID. [KindKeyAdd] carries [AddKey].
+// Every card names the home and its gate, when the card was raised, the
+// number of paired credentials, the card's id and its short code. A desk
+// card names the account and principal. A card from a desk connection
+// also carries the hash of its id, the request's nonce, when the desk
+// session opened and the number of control connections. An unlock has
+// no connection. Both key changes have an empty Desk and no connection.
+//
+// Root's confirmation in admin pair --add raises a key-add card. SeatKeys
+// counts the live owner keys of the presenting principal before the add.
+// The signed add_key block omits principal for the gate's unbound owner,
+// shown as “this gate's owner”. A named principal must be a valid seat id.
+// The block binds the credential id and DER public key by their full
+// SHA-256 digests (credential_sha256 and key_sha256), the display id, the
+// eight words in order and the claims kind, aaguid, backup_eligible and
+// backup_state. The expires field is five minutes after requested.
 //
 // A permission card (the tool input of a provider's permission request, drawn
 // with card.ToolInputLabel) is the phase 2 kind and is not here.
@@ -22,13 +31,14 @@
 // # What a card holds
 //
 // Every field is in the card's canonical bytes, and the card's digest is the
-// SHA-256 of them. The phone draws the fields and withholds Approve if one does
-// not fit whole; the assertion it makes is over a challenge that holds the
-// digest ([Card.Challenge], ownerwire.ControlChallenge), so the owner approves
-// what the card shows, and a change of the code, of the connection or of any
-// other value is another card. The kind is in the bytes too, so an assertion
+// SHA-256 of them. The phone draws the fields and withholds Approve if one
+// does not fit whole. The owner signs [Card.Challenge], which binds the
+// digest. A change of the code, the connection or any other value makes
+// another card. The kind is in the bytes too, so an assertion
 // for a window is none for a start. A login or a Qargi decision signs a
-// challenge in another domain and is no control decision.
+// challenge in another domain and is no control decision. Key changes use
+// ownerwire.KeyAddChallenge and ownerwire.KeyRemoveChallenge, each in its
+// own domain. The other four kinds use ownerwire.ControlChallenge.
 //
 // The canonical bytes are the form of the record package: canonical JSON with
 // the keys sorted, which [Decode] reads in any spelling and [Encode] writes in

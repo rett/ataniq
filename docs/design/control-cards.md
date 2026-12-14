@@ -1,15 +1,14 @@
 # Control cards
 
 The [managed desk guide](../seat-gate.md#managed-desk-control) lists the
-available cards. The `key-add` record, challenge and seat journal support
-are built. The daemon does not yet raise it. Nothing here is qualified.
+available cards. Nothing here is qualified.
 
-A control card is what the owner is shown on the seat when a desk asks the
-daemon for something that only the owner may allow: to open a control window,
-to renew it, to start a lead, or when the owner unlocks a locked desk. It is a
-record of the daemon's own, schema `ataniq.control-card/1`, and not a Qargi
-approval request: the approval records of [approvals](approvals.md) know only
-the ref-move verbs. The owner approves or denies it on the phone with a fresh
+A desk asks for a control card to open or renew a control window or to
+start a lead. The owner also sees a card on the seat when unlocking a
+desk or deciding whether to add or remove an owner passkey. The daemon
+writes these cards under schema `ataniq.control-card/1`. The separate
+[Qargi approval records](approvals.md) know only the ref-move verbs.
+The owner approves or denies a control card on the phone with a fresh
 passkey assertion, the way a decision is made on [the seat gate](seat-gate.md).
 
 ## The kinds and what a card holds
@@ -21,17 +20,32 @@ passkey assertion, the way a decision is made on [the seat gate](seat-gate.md).
 | `start` | `start`: the window it is under and the request values and displayed values of one start | a start request under an open window |
 | `unlock` | `unlock`: when and by what the desk was locked, the held sends, and that the brake comes back | the owner, from the seat |
 | `key-remove` | `remove_key_id` names the credential to remove | a removal request from the seat |
-| `key-add` | `add_key` binds the proposed credential to its seat principal | reserved for a root pairing, never a seat act |
+| `key-add` | `add_key` binds the proposed credential to its seat principal | root confirms the eight words in `ataniqd admin pair --add` |
 
 Both key changes have an empty desk account and desk principal and no
 connection. On `key-add`, `seat_keys` counts the principal's live owner
-credentials before the addition. The signed `add_key` block holds the seat
-`principal`, the full credential ID digest (`credential_sha256`), its first
-16 hex digits (`id`), the digest of the DER public key (`key_sha256`), the
-eight fingerprint `words` in order and `expires` exactly five minutes after
-`requested`. Both digests use SHA-256. The required `kind`, `aaguid`,
+credentials before the addition. The daemon takes the principal from the
+seat that presented the credential. A named `add_key.principal` must pass
+`record.ValidPrincipalID`. For the managed gate's unbound owner the
+canonical block omits `principal`. An explicit `"principal":""` fails a
+canonical byte check. The seat shows *this gate's owner* in place of a name.
+
+The signed `add_key` block holds the full credential ID digest
+(`credential_sha256`), its first 16 hex digits (`id`), the digest of
+the DER public key (`key_sha256`) and the eight fingerprint `words` in
+order. Both digests use SHA-256. The signed `expires` is exactly five
+minutes after `requested`. The required `kind`, `aaguid`,
 `backup_eligible` and `backup_state` are claims. The AAGUID uses the pairing
 wire's lower-case UUID spelling, with an empty string for all zeroes.
+The seat derives the model label from that AAGUID and withholds Approve
+if the AAGUID is empty.
+
+The daemon reserves a slot, syncs the `raised` record, then publishes
+the card. One of the 16 slots is kept for root. The owner must approve
+with a live key of the same principal that is off probation. The daemon
+syncs `approved`, checks the signer, count, principal and both digests
+under the key list lock, appends the key and records `applied`. See
+[interrupted additions](../seat-gate.md#interrupted-additions).
 
 The common fields are the card's id (`cc-` and a name), its short code, the home
 and its gate fingerprint, the desk's account and principal, the time it was
