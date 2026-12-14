@@ -39,6 +39,7 @@ func addNamedOwner(t *testing.T, r *cgRig) *webauthntest.Authenticator {
 	// Keep the rig's unbound credential too. Each card counts only its own keys.
 	a := addPhone(t)
 	if _, err := r.keys.AddKey(seatkeys.NewKey{Principal: addPrincipal, Kind: "passkey",
+		BackupEligible: true, BackupState: true, AAGUID: a.AAGUID, Counter: a.SignCount,
 		CredentialID: a.CredentialID, PublicKey: a.SPKI(), PairedAt: cgStart, Words: cgWords}); err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +106,7 @@ func addJournal(t *testing.T, r *cgRig) string {
 	}
 	t.Cleanup(func() { j.Close() })
 	r.svc.cfg.Journal = j.Event
+	r.svc.cfg.NewestAt = j.NewestAt
 	return dir
 }
 

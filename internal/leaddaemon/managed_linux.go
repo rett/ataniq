@@ -942,7 +942,8 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			cardDesk, cardDesks, attach = m.cfg.Cards(desk, slicesClone(desks))
 		}
 		cards, err = NewControlCards(ControlCardsConfig{
-			Journal: journal.Event, Desk: cardDesk, Auth: trust.auth, Keys: trust.keys, Gate: trust.gate, Pinned: trust.pinned,
+			Journal: journal.Event, NewestAt: journal.NewestAt,
+			Desk: cardDesk, Auth: trust.auth, Keys: trust.keys, Gate: trust.gate, Pinned: trust.pinned,
 			HomeName: m.cfg.HomeName, Desks: cardDesks, Leads: managedLeads{m}, Now: m.Clock.Now, Rand: m.cfg.Rand,
 			Log: m.logf, Sink: m.cardEvent,
 		})
