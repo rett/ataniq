@@ -431,6 +431,35 @@ with other bytes, an executable with another hash, a changed projects file) is
 change a unit or add a project to the projects file by hand, with the reviewed
 text, as root.
 
+## Before installing an older daemon or seat
+
+The owner checks each journal by hand on its own host, using the current
+installed binary. The kit runs neither check. Keep the service stopped
+through the replacement and proceed only if its check exits 0.
+
+1. **Daemon on the AI host.** The owner stops the daemon and prevents
+   socket activation. As the configured daemon user, the owner runs
+   `ataniqd check-key-add-rollback --managed CONFIG` with the service's
+   absolute configuration path. Never roll back to a daemon that predates
+   `key-add` once the control folder in the state directory holds
+   `key-add.used` or the control journal holds any `key-add` record.
+   Even a card that never won approval can make the journal unreadable
+   to that daemon, disabling the desk, gate and admin socket, including
+   break-glass. For a daemon predating enrollment the owner also runs
+   `ataniqd check-legacy-rollback --managed CONFIG` as the same user.
+2. **Seat on the authority host.** The owner stops the seat and runs
+   `ataniq-seat check-journal-rollback --seat-journal DIR` with its
+   configured absolute journal folder. Never roll back to a seat that
+   predates these records once that folder holds `key-add.used` or the
+   journal holds a `key-add` decision or a `key-probation` or `clock-back`
+   refusal. An older seat would refuse every control decision. Even a
+   request to remove a key can leave the marker.
+
+If a check is missing, cannot read the journal or marker status, or
+otherwise fails, the owner keeps or reinstalls a compatible binary.
+Preserve both markers and both journals. See the
+[seat gate guide](../../../docs/seat-gate.md#before-rolling-back-the-daemon-or-seat).
+
 ## Exit status
 
 - 0: a plan printed (`--dry`), a plan applied, nothing to do, or a self-test
