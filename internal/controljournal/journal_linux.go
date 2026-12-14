@@ -146,6 +146,11 @@ func open(dir string, opts Options, create bool, fault func(string) error) (_ *J
 	if err != nil {
 		return nil, err
 	}
+	if p.keyAddUsed {
+		if err := s.ensureKeyAddMarker(); err != nil {
+			return nil, err
+		}
+	}
 	var recovered int64
 	if valid != s.size {
 		recovered = s.size - valid
@@ -177,11 +182,12 @@ func open(dir string, opts Options, create bool, fault func(string) error) (_ *J
 // replayer checks the lines of a journal in order and keeps what the next
 // line is checked against.
 type replayer struct {
-	legacy    bool
-	journalID string
-	n         uint64
-	runs      int
-	cmds      *cmdTable
+	legacy     bool
+	journalID  string
+	n          uint64
+	runs       int
+	cmds       *cmdTable
+	keyAddUsed bool
 }
 
 func (p *replayer) accept(r Record) error {
@@ -207,6 +213,8 @@ func (p *replayer) accept(r Record) error {
 		p.cmds.run = r.RunID
 	case p.runs == 0:
 		return fmt.Errorf("a %s record before the first run record", r.Kind)
+	case r.Kind == KindKeyAdd:
+		p.keyAddUsed = true
 	case r.Kind == KindAdmitted:
 		a := admittedOf(r)
 		if err := p.cmds.checkAdmit(a.key()); err != nil {
@@ -358,6 +366,12 @@ func (j *Journal) appendLocked(r Record) error {
 	if j.s.size+int64(len(line)) > j.opts.MaxSize {
 		return fmt.Errorf("%w: the file of %d bytes takes no further %d", ErrFull, j.s.size, len(line))
 	}
+	if r.Kind == KindKeyAdd {
+		// A marker refusal leaves the journal untouched and safe to retry.
+		if err := j.s.ensureKeyAddMarker(); err != nil {
+			return err
+		}
+	}
 	if err := j.s.appendLine(line, j.hit); err != nil {
 		return j.fail(err)
 	}
@@ -365,7 +379,7 @@ func (j *Journal) appendLocked(r Record) error {
 	return nil
 }
 
-// Event appends a desk event or a break-glass record. The journal numbers the
+// Event appends a desk, break-glass, seat-act or key-add event. It numbers the
 // line and stamps its time: N and At of r are ignored. Any other kind is
 // refused, as is a record outside the format; nothing is written then.
 func (j *Journal) Event(r Record) error {
