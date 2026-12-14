@@ -496,12 +496,14 @@ func (j *Journal) Uncertain() []Command {
 	return j.cmds.uncertain()
 }
 
-// OpenKeyAdd describes an unfinished key-add card. NewKeyID comes from
-// the raise, even when the last reason is approved.
+// OpenKeyAdd describes an unfinished key-add card. The display ID and
+// both digests come from the raise, even after approval.
 type OpenKeyAdd struct {
-	CardID   string
-	Reason   string
-	NewKeyID string
+	CardID           string
+	Reason           string
+	NewKeyID         string
+	CredentialSHA256 string
+	KeySHA256        string
 }
 
 type indexedKeyAdd struct {
@@ -550,8 +552,9 @@ func (i *journalIndex) observe(r Record) {
 			i.keyAdds = make(map[string]indexedKeyAdd)
 		}
 		i.keyAdds[r.CardID] = indexedKeyAdd{
-			OpenKeyAdd: OpenKeyAdd{CardID: r.CardID, Reason: r.Reason, NewKeyID: r.NewKeyID},
-			raised:     r.N,
+			OpenKeyAdd: OpenKeyAdd{CardID: r.CardID, Reason: r.Reason, NewKeyID: r.NewKeyID,
+				CredentialSHA256: r.CredentialSHA256, KeySHA256: r.KeySHA256},
+			raised: r.N,
 		}
 	case "approved":
 		if card, ok := i.keyAdds[r.CardID]; ok {

@@ -77,7 +77,8 @@ func TestOpenKeyAddsEnds(t *testing.T) {
 			}
 
 			appendReason("raised")
-			want := OpenKeyAdd{CardID: "cc-add-1", Reason: "raised", NewKeyID: hex64a[:16]}
+			want := OpenKeyAdd{CardID: "cc-add-1", Reason: "raised", NewKeyID: hex64a[:16],
+				CredentialSHA256: hex64a, KeySHA256: hex32a + hex32b}
 			checkOpenKeyAdds(t, j, want)
 			if end == "applied" || end == "void" {
 				appendReason("approved")
@@ -118,8 +119,10 @@ func TestOpenKeyAddsReplayOrder(t *testing.T) {
 	}
 	mustAdmit(t, j, "cmd-1", 2)
 	want := []OpenKeyAdd{
-		{CardID: first.CardID, Reason: "approved", NewKeyID: first.NewKeyID},
-		{CardID: second.CardID, Reason: "raised", NewKeyID: second.NewKeyID},
+		{CardID: first.CardID, Reason: "approved", NewKeyID: first.NewKeyID,
+			CredentialSHA256: first.CredentialSHA256, KeySHA256: first.KeySHA256},
+		{CardID: second.CardID, Reason: "raised", NewKeyID: second.NewKeyID,
+			CredentialSHA256: second.CredentialSHA256, KeySHA256: second.KeySHA256},
 	}
 	checkOpenKeyAdds(t, j, want...)
 	j.OpenKeyAdds()[0].Reason = "changed"
@@ -201,7 +204,8 @@ func TestKeyAddIndexAfterFailedAppend(t *testing.T) {
 	// The complete line survived. Only replay can tell.
 	opts.Now = func() time.Time { return testAt }
 	j = mustOpen(t, dir, opts)
-	checkOpenKeyAdds(t, j, OpenKeyAdd{CardID: "cc-add-1", Reason: "raised", NewKeyID: hex64a[:16]})
+	checkOpenKeyAdds(t, j, OpenKeyAdd{CardID: "cc-add-1", Reason: "raised", NewKeyID: hex64a[:16],
+		CredentialSHA256: hex64a, KeySHA256: hex32a + hex32b})
 	if !j.NewestAt().Equal(floor.Add(time.Millisecond)) {
 		t.Fatal("replay missed the surviving record time")
 	}

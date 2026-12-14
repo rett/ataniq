@@ -1516,8 +1516,8 @@ gate the daemon checks unfinished additions against the reopened list.
 | Last record | What the daemon does at start | What the owner does |
 | --- | --- | --- |
 | `raised` | Records `withdrawn`. The in-memory pairing and card are gone. | Start over with the lead. |
-| `approved`, ID on the list | Records `applied` and logs the completed addition with its ID. | Check the ID in **Paired passkeys** and try the new key at login. |
-| `approved`, ID absent | Records `void`. The daemon log says “A credential add was approved and not completed. Pair it again.” | Check **Paired passkeys** and pair again with the lead. |
+| `approved`, full credential ID and public key digests both match a listed key | Records `applied` and logs the completed addition with its ID. | Check the ID in **Paired passkeys** and try the new key at login. |
+| `approved`, key absent or either digest differs | Records `void`. The daemon log says “A credential add was approved and not completed. Pair it again.” | Check **Paired passkeys** and pair again with the lead. |
 
 The daemon never replays the approval. The journal holds digests and
 has no public key to append. An unusable list leaves `approved` open

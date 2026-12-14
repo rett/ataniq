@@ -15,8 +15,8 @@ import (
 )
 
 // sweepKeyAdds runs before the gate or admin service can accept a request.
-// A crash and an uncertain append both leave approved open. The display ID
-// is unique across principals and stays on the list even after revocation.
+// A crash and an uncertain append both leave approved open. Recovery can
+// put a different key with the same display ID on the list.
 // Never replay the approval or infer absence from an unusable list.
 func (s *ControlCards) sweepKeyAdds(open []controljournal.OpenKeyAdd) error {
 	if len(open) == 0 {
@@ -33,7 +33,10 @@ func (s *ControlCards) sweepKeyAdds(open []controljournal.OpenKeyAdd) error {
 				continue
 			}
 			end = cgVoid
-			if slices.ContainsFunc(keys, func(k seatkeys.StoredKey) bool { return k.ID == card.NewKeyID }) {
+			if slices.ContainsFunc(keys, func(k seatkeys.StoredKey) bool {
+				return k.ID == card.NewKeyID && record.Digest(k.CredentialID) == card.CredentialSHA256 &&
+					record.Digest(k.PublicKey) == card.KeySHA256
+			}) {
 				end = "applied"
 			}
 		}
