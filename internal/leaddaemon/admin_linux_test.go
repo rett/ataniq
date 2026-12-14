@@ -133,8 +133,8 @@ func adTargets(rows *cgRows) func(deskcontrol.Principal) []deskcontrol.TargetRef
 func adConfig(r *cgRig, rec *adRec) AdminConfig {
 	rec.fwd = r.svc.QueueNotice
 	return AdminConfig{
-		authority: &r.svc.authority,
-		Desk:      r.desk, Desks: adDesks, Targets: adTargets(r.rows), Pairing: r.auth, Keys: r.keys,
+		authority: &r.svc.authority, pmu: &r.svc.pmu, keyAdds: r.svc,
+		Desk: r.desk, Desks: adDesks, Targets: adTargets(r.rows), Pairing: r.auth, Keys: r.keys,
 		Journal: rec.journal, SeatUp: r.svc.Reachable, Notice: rec.notice,
 		Peer: &peercred.Fake{Cred: peercred.Cred{UID: 0, PID: 1}}, Greet: rec.greet, Now: r.clk.now, Log: rec.log,
 	}
@@ -474,6 +474,8 @@ func init() {
 			},
 			"a bad account":     func(c *AdminConfig) { c.Desks = []ControlDeskName{{Principal: cgOwner, Account: "a b"}} },
 			"no authority lock": func(c *AdminConfig) { c.authority = nil },
+			"no pairing lock":   func(c *AdminConfig) { c.pmu = nil },
+			"no add cards":      func(c *AdminConfig) { c.keyAdds = nil },
 			"no journal":        func(c *AdminConfig) { c.Journal = nil },
 			"no desk control":   func(c *AdminConfig) { c.Desk = nil },
 		} {
@@ -623,7 +625,7 @@ func init() {
 			words := []string{"unknown-op", "malformed", "conn-unknown", "conn-gone", "locked", "window-open",
 				"target-unknown", "start-never", "op-not-built", "minutes", "reason-needed", "reason-invalid",
 				"journal", "desk-unknown", "not-locked", "pairing-open", "no-pairing", "pairing-changed",
-				"pairing-expired", "credential-invalid", "owner-recovery-needed", "keys-unavailable", "keys-full", "seat-confirm-needed", "failed"}
+				"pairing-expired", "credential-invalid", "owner-recovery-needed", "keys-unavailable", "keys-full", "seat-confirm-needed", "not-enrolled", "failed"}
 			if hostlayout.Mode == "devlaunch" {
 				words = append(words, "define-refused")
 			}

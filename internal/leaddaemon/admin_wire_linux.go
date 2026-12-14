@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ataniq/internal/approval/ownerwire"
+	"ataniq/internal/approval/seatauth"
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/peercred"
 )
@@ -119,6 +120,7 @@ const (
 	AdminKeysUnavailable   = "keys-unavailable"
 	AdminKeysFull          = "keys-full"
 	AdminSeatConfirmNeeded = ownerwire.CodeSeatConfirmNeeded
+	AdminNotEnrolled       = "not-enrolled"
 	AdminFailed            = "failed"
 )
 
@@ -128,7 +130,7 @@ func AdminWords() []string {
 		AdminUnknownOp, AdminMalformed, AdminConnUnknown, AdminConnGone, AdminLocked, AdminWindowOpen,
 		AdminTargetUnknown, AdminStartNever, AdminOpNotBuilt, AdminMinutes, AdminReasonNeeded, AdminReasonInvalid,
 		AdminJournal, AdminDeskUnknown, AdminNotLocked, AdminPairingOpen, AdminNoPairing, AdminPairingChanged,
-		AdminPairingExpired, AdminCredentialInvalid, AdminOwnerRecovery, AdminKeysUnavailable, AdminKeysFull, AdminSeatConfirmNeeded, AdminFailed,
+		AdminPairingExpired, AdminCredentialInvalid, AdminOwnerRecovery, AdminKeysUnavailable, AdminKeysFull, AdminSeatConfirmNeeded, AdminNotEnrolled, AdminFailed,
 	}, devAdminWords...)
 }
 
@@ -206,6 +208,7 @@ type AdminOpened struct {
 // AdminPairCodeParams is the params of pair.code.
 type AdminPairCodeParams struct {
 	Replace bool `json:"replace"`
+	Add     bool `json:"add,omitempty"`
 }
 
 // AdminPairCodeResult is the result of pair.code. The code is in this reply
@@ -232,13 +235,17 @@ const (
 	AdminPhaseWaiting = ownerwire.PairWaiting
 	AdminPhasePending = ownerwire.PairPending
 	AdminPhaseExpired = ownerwire.PairExpired
+	AdminPhaseCard    = seatauth.PairCard
 )
 
-// AdminPaired is the result of pair.confirm: the credential put on the list.
+// AdminPaired is the result of pair.confirm. A nonempty Card means the
+// credential still needs the seat's approval. Code is that card's short code.
 type AdminPaired struct {
 	ID    string `json:"id"`
 	Words string `json:"words"`
 	Kind  string `json:"kind"`
+	Card  string `json:"card,omitempty"`
+	Code  string `json:"code,omitempty"`
 }
 
 // AdminDeskParams is the params of desk.unlock and desk.brake-off.
