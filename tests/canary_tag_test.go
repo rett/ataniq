@@ -2472,6 +2472,7 @@ func TestCanaryTagListRefusesTaggedPackages(t *testing.T) {
 // list. ./tests/ is otherwise left to make test (see
 // TestCanaryTagTestsClosure).
 func TestCanaryTagMakeTarget(t *testing.T) {
+	const runTest = "test -timeout=40m -tags ataniq_canary "
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -2480,7 +2481,7 @@ func TestCanaryTagMakeTarget(t *testing.T) {
 		{"no tagged package", map[string]string{
 			"internal/a/a.go": "package a\n",
 			"tests/x_test.go": "package tests\n\nconst tag = \"ataniq_canary\"\n",
-		}, "test -tags ataniq_canary ./tests/"},
+		}, runTest + "./tests/"},
 		{"tagged packages", map[string]string{
 			"internal/leadcanary/a.go":          hdrTagged + "\n\npackage a\n",
 			"internal/leadcanary/sub/b_test.go": hdrTagged + "\n\npackage a\n",
@@ -2492,7 +2493,7 @@ func TestCanaryTagMakeTarget(t *testing.T) {
 			"cmd/ataniqd/main.go":               "// +build ignore\n\npackage main\n",
 			"cmd/ataniq-holder/canary.go":       "//go:build linux && ataniq_canary\n\npackage main\n",
 			"tests/y_test.go":                   "package tests\n",
-		}, "test -tags ataniq_canary ./cmd/ataniq-holder ./internal/leadcanary ./internal/leadcanary/sub ./internal/leaddaemon"},
+		}, runTest + "./cmd/ataniq-holder ./internal/leadcanary ./internal/leadcanary/sub ./internal/leaddaemon"},
 		// Every form Go builds with the tag is found.
 		{"every form Go builds with the tag", map[string]string{
 			"internal/plusonly/p.go":     hdrPlusTagged + "\n\npackage a\n",
@@ -2504,7 +2505,7 @@ func TestCanaryTagMakeTarget(t *testing.T) {
 			"build/o.go":                 hdrTagged + "\n\npackage a\n",
 			"internal/plain/p.go":        hdrPlusPlain + "\n\npackage a\n",
 			"internal/plain/q.go":        "// the ataniq_canary tag is not a constraint\n\npackage a\n",
-		}, "test -tags ataniq_canary ./build ./internal/indented ./internal/nested/build ./internal/plusonly ./internal/tabbed"},
+		}, runTest + "./build ./internal/indented ./internal/nested/build ./internal/plusonly ./internal/tabbed"},
 		// Go's ./... skips folders that start with a dot or an underscore,
 		// such as a nested checkout under a hidden tool folder with its own
 		// go.mod.
@@ -2514,9 +2515,9 @@ func TestCanaryTagMakeTarget(t *testing.T) {
 			".tool/worktrees/w/internal/leadcanary/a.go": hdrTagged + "\n\npackage a\n",
 			"internal/_old/a.go":                         hdrTagged + "\n\npackage a\n",
 			".hidden/a.go":                               hdrTagged + "\n\npackage a\n",
-		}, "test -tags ataniq_canary ./internal/leadcanary"},
+		}, runTest + "./internal/leadcanary"},
 		// The tree the slice leaves, with a nested checkout under a hidden folder.
-		{"a correct tree with tagged packages", canaryCorrectTree(), "test -tags ataniq_canary " +
+		{"a correct tree with tagged packages", canaryCorrectTree(), runTest +
 			"./cmd/ataniq-canary ./cmd/ataniq-canary-standin ./cmd/ataniq-holder ./cmd/ataniqd " +
 			"./internal/leadcanary ./internal/leadcanary/provision ./internal/leadcanary/provision/provisiontest " +
 			"./internal/leadcanary/standin ./internal/leaddaemon ./internal/leadholder/canaryroot " +
@@ -2557,7 +2558,7 @@ esac
 			run := func(env ...string) {
 				t.Helper()
 				log := filepath.Join(t.TempDir(), "log")
-				cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", "test-canary")
+				cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", "TEST_TIMEOUT=40m", "test-canary")
 				cmd.Dir = dir
 				cmd.Env = append(append(environWithoutTestSh(), "PATH="+path, "LOG="+log), env...)
 				out, err := cmd.CombinedOutput()
