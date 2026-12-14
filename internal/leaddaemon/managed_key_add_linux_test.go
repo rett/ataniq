@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"ataniq/internal/approval/record"
 	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/controljournal"
 	"ataniq/internal/homegate"
@@ -70,6 +71,7 @@ func TestKeyAddOutcomeGuide(t *testing.T) {
 	for _, line := range []string{
 		"After the card ends, the owner checks **Paired passkeys** at the seat.",
 		"root's terminal also prints the outcome.",
+		"If the daemon voids a card before approval because the signer was revoked, the card was invalid or the approval write failed, root's terminal and the journal show `withdrawn` and the seat shows that the card ended.",
 		"The daemon log says “A credential add was approved and not completed. Pair it again.”",
 	} {
 		if !strings.Contains(text, line) {
@@ -132,6 +134,48 @@ func TestKeyAddSweepRestart(t *testing.T) {
 				t.Fatalf("withdrawal reported a decision: %+v", ns)
 			}
 			addCode(t, m.admin, false, "")
+		})
+	}
+}
+
+func TestKeyAddSweepMismatchedDigests(t *testing.T) {
+	for _, field := range []string{"credential", "key"} {
+		t.Run(field, func(t *testing.T) {
+			r := newMRRig(t)
+			m := composeDeskFixture(t, newMRRun(t, r))
+			a := addPhone(t)
+			// Model an open approval followed by first pairing on a
+			// recovered gate. The display ID matches in both cases.
+			raised := controljournal.Record{Kind: controljournal.KindKeyAdd, Reason: "raised",
+				CardID: "cc-add-1", CardDigest: record.Digest([]byte("card")),
+				NewKeyID:         seatkeys.KeyDisplayID(a.CredentialID),
+				CredentialSHA256: record.Digest(a.CredentialID), KeySHA256: record.Digest(a.SPKI())}
+			if field == "credential" {
+				// Change only the last digit, outside the display ID.
+				d := raised.CredentialSHA256
+				raised.CredentialSHA256 = d[:63] + "0"
+				if d[63] == '0' {
+					raised.CredentialSHA256 = d[:63] + "1"
+				}
+			} else {
+				raised.KeySHA256 = record.Digest(addPhone(t).SPKI())
+			}
+			if err := m.journal.Event(raised); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.journal.Event(controljournal.Record{Kind: raised.Kind, CardID: raised.CardID, Reason: "approved",
+				SeatKeyID: fixtureDecision.SeatKeyID, DecisionDigest: fixtureDecision.DecisionDigest,
+				AssertionDigest: fixtureDecision.AssertionDigest}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.keys.AddFirstKey(seatkeys.NewKey{Kind: "passkey", Words: cgWords,
+				PairedAt: m.Clock.Now(), CredentialID: a.CredentialID, PublicKey: a.SPKI()}); err != nil {
+				t.Fatal(err)
+			}
+			closeSweepStores(t, m)
+			x := newMRRun(t, r)
+			composeDeskFixture(t, x)
+			checkAddRecords(t, x.cfg.ControlDir, raised.CardID, "raised", "approved", "void")
 		})
 	}
 }

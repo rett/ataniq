@@ -118,6 +118,7 @@ type ControlCardsConfig struct {
 	Auth *seatauth.Auth
 	Keys interface {
 		seatauth.KeyStore
+		Keys() ([]seatkeys.StoredKey, error)
 		AddOwnerKey(principal, signer string, held seatkeys.NewKey, digests seatkeys.CardDigests, count int, at, journalFloor time.Time) error
 		RemoveOwnerKey(principal, signer, target string, count int, at time.Time) error
 	}
@@ -323,8 +324,8 @@ type ControlCards struct {
 	// While emit records an expiry outside mu, pair.status must still
 	// wait for the outcome before root reads the journal.
 	expiringAdd bool
-	// Written at startup or under authority. Only a new startup sweep
-	// can clear a failed withdrawal.
+	// Protected by mu after startup. Only a new startup sweep can
+	// clear a failed closing write.
 	keyAddSweepErr error
 }
 
