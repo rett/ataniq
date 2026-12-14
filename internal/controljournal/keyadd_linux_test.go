@@ -8,7 +8,165 @@ import (
 	"slices"
 	"syscall"
 	"testing"
+	"time"
 )
+
+func checkOpenKeyAdds(t *testing.T, j *Journal, want ...OpenKeyAdd) {
+	t.Helper()
+	if got := j.OpenKeyAdds(); !slices.Equal(got, want) {
+		t.Fatalf("OpenKeyAdds: %+v, want %+v", got, want)
+	}
+}
+
+func TestOpenKeyAddsEnds(t *testing.T) {
+	for _, end := range []string{"applied", "denied", "expired", "withdrawn", "void"} {
+		t.Run(end, func(t *testing.T) {
+			dir, opts := newDir(t), testOpts()
+			j := mustCreate(t, dir, opts)
+			appendReason := func(reason string) {
+				t.Helper()
+				if err := j.Event(keyAddRecord(reason)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restart := func() {
+				t.Helper()
+				if err := j.Close(); err != nil {
+					t.Fatal(err)
+				}
+				j = mustOpen(t, dir, opts)
+			}
+
+			appendReason("raised")
+			want := OpenKeyAdd{CardID: "cc-add-1", Reason: "raised", NewKeyID: hex64a[:16]}
+			checkOpenKeyAdds(t, j, want)
+			if end == "applied" || end == "void" {
+				appendReason("approved")
+				want.Reason = "approved"
+				checkOpenKeyAdds(t, j, want)
+				// An uncertain key list append leaves no journal end.
+				if err := j.Event(keyAddRecord("uncertain")); !errors.Is(err, ErrInvalid) {
+					t.Fatalf("uncertain: %v", err)
+				}
+			}
+			if end == "withdrawn" || want.Reason == "approved" {
+				restart()
+				checkOpenKeyAdds(t, j, want)
+			}
+			appendReason(end)
+			checkOpenKeyAdds(t, j)
+			restart()
+			checkOpenKeyAdds(t, j)
+		})
+	}
+}
+
+func TestOpenKeyAddsReplayOrder(t *testing.T) {
+	dir, opts := newDir(t), testOpts()
+	now := testAt
+	opts.Now = func() time.Time { return now }
+	j := mustCreate(t, dir, opts)
+	first, second := keyAddRecord("raised"), keyAddRecord("raised")
+	first.CardID = "cc-z"
+	second.NewKeyID, second.CredentialSHA256 = hex64b[:16], hex64b
+	approve := keyAddRecord("approved")
+	approve.CardID = first.CardID
+	for _, r := range []Record{first, event(KindClosed, 1), second, approve} {
+		now = now.Add(-time.Second)
+		if err := j.Event(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustAdmit(t, j, "cmd-1", 2)
+	want := []OpenKeyAdd{
+		{CardID: first.CardID, Reason: "approved", NewKeyID: first.NewKeyID},
+		{CardID: second.CardID, Reason: "raised", NewKeyID: second.NewKeyID},
+	}
+	checkOpenKeyAdds(t, j, want...)
+	j.OpenKeyAdds()[0].Reason = "changed"
+	checkOpenKeyAdds(t, j, want...)
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = mustOpen(t, dir, opts)
+	checkOpenKeyAdds(t, j, want...)
+	if u := j.Uncertain(); len(u) != 1 || u[0].CommandID != "cmd-1" {
+		t.Fatalf("Uncertain: %+v", u)
+	}
+	end := keyAddRecord("applied")
+	end.CardID = first.CardID
+	if err := j.Event(end); err != nil {
+		t.Fatal(err)
+	}
+	checkOpenKeyAdds(t, j, want[1])
+}
+
+func TestNewestAt(t *testing.T) {
+	dir, opts := newDir(t), testOpts()
+	now := testAt
+	opts.Now = func() time.Time {
+		at := now
+		now = now.Add(-time.Second)
+		return at
+	}
+	j := mustCreate(t, dir, opts)
+	check := func(want time.Time) {
+		t.Helper()
+		if got := j.NewestAt(); !got.Equal(want) {
+			t.Fatalf("NewestAt: %v, want %v", got, want)
+		}
+	}
+	check(testAt) // header later than the first run
+	now = testAt.Add(time.Minute)
+	if err := j.Event(keyAddRecord("raised")); err != nil {
+		t.Fatal(err)
+	}
+	check(testAt.Add(time.Minute))
+	now = testAt.Add(2 * time.Minute)
+	mustAdmit(t, j, "cmd-1", 1)
+	check(testAt.Add(2 * time.Minute))
+	now = testAt.Add(3 * time.Minute)
+	mustSettle(t, j, "cmd-1", ResultDone, "", "")
+	if err := j.Event(event(KindClosed, 2)); err != nil {
+		t.Fatal(err)
+	}
+	check(testAt.Add(3 * time.Minute))
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	j = mustOpen(t, dir, opts)
+	check(testAt.Add(3 * time.Minute))
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	now = testAt.Add(4 * time.Minute)
+	j = mustOpen(t, dir, opts)
+	check(testAt.Add(4 * time.Minute)) // new run
+}
+
+func TestKeyAddIndexAfterFailedAppend(t *testing.T) {
+	dir, opts := newDir(t), testOpts()
+	j := mustCreate(t, dir, opts)
+	floor := j.NewestAt()
+	j.fault = crashAt("append.written")
+	if err := j.Event(keyAddRecord("raised")); !errors.Is(err, ErrBroken) {
+		t.Fatalf("failed append: %v", err)
+	}
+	checkOpenKeyAdds(t, j)
+	if !j.NewestAt().Equal(floor) {
+		t.Fatal("failed append advanced the clock floor")
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// The complete line survived. Only replay can tell.
+	opts.Now = func() time.Time { return testAt }
+	j = mustOpen(t, dir, opts)
+	checkOpenKeyAdds(t, j, OpenKeyAdd{CardID: "cc-add-1", Reason: "raised", NewKeyID: hex64a[:16]})
+	if !j.NewestAt().Equal(floor.Add(time.Millisecond)) {
+		t.Fatal("replay missed the surviving record time")
+	}
+}
 
 func checkKeyAddMarker(t *testing.T, path string) {
 	t.Helper()
