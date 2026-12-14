@@ -102,7 +102,7 @@ func check(card *Card) error {
 }
 
 func (c *checker) addKey(k *AddKey, requested time.Time) {
-	c.need(record.ValidPrincipalID(k.Principal), "add_key.principal is not a seat principal")
+	c.need(k.Principal == "" || record.ValidPrincipalID(k.Principal), "add_key.principal is not a seat principal")
 	c.hex(k.ID, ownerwire.KeyIDLength, "add_key.id")
 	c.hex(k.CredentialSHA256, 64, "add_key.credential_sha256")
 	c.need(len(k.CredentialSHA256) >= ownerwire.KeyIDLength && k.ID == k.CredentialSHA256[:ownerwire.KeyIDLength],

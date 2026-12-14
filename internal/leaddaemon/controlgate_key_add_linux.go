@@ -99,6 +99,10 @@ func (s *ControlCards) raiseKeyAdd(key seatkeys.NewKey) (CardRef, error) {
 	h.state = cgPending
 	s.mu.Unlock()
 	s.emit([]CardEvent{s.event(h, CardRaised, "")})
-	s.logf("control cards: raised a %s card %s for %s", card.Kind, id, key.Principal)
+	owner := key.Principal
+	if owner == "" {
+		owner = "this gate's owner"
+	}
+	s.logf("control cards: raised a %s card %s for %s", card.Kind, id, owner)
 	return CardRef{ID: id, Code: code, ExpiresAt: h.expires}, nil
 }

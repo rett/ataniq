@@ -11,7 +11,7 @@
 <dt>Home</dt><dd>{{text .HomeName maxControl}} · gate <span class="mono">{{if eq .Kind "key-add"}}{{text .Gate maxControl}}{{else}}{{gateShort .Gate}}{{end}}</span></dd>
 {{if eq .Kind "key-add"}}<dt>Code</dt><dd class="mono">{{text .Code maxControl}}</dd>
 {{with .AddKey}}<dt>Fingerprint words</dt><dd class="mono">{{range $i, $word := .Words}}{{if $i}} {{end}}{{text $word maxControl}}{{end}}</dd>
-<dt>Principal</dt><dd>{{text .Principal maxControl}}</dd>
+<dt>Principal</dt><dd>{{if .Principal}}{{text .Principal maxControl}}{{else}}<em>this gate's owner</em>{{end}}</dd>
 <dt>Passkey ID</dt><dd class="mono">{{text .ID maxControl}}</dd>
 <dt>Kind and model</dt><dd>{{text .Kind maxControl}} · {{text .Model maxControl}} <span class="meta">Claimed, not proven</span></dd>
 <dt>AAGUID</dt><dd class="mono">{{if .AAGUID}}{{text .AAGUID maxControl}}{{else}}missing{{end}}</dd>

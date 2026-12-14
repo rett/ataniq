@@ -120,7 +120,12 @@ func sampleKeyAdd() Card {
 }
 
 func samples() map[string]Card {
-	return map[string]Card{KindWindow: sampleWindow(), KindRenew: sampleRenew(), KindStart: sampleStart(), KindUnlock: sampleUnlock(), KindKeyAdd: sampleKeyAdd()}
+	unbound := sampleKeyAdd()
+	unbound.AddKey.Principal = ""
+	return map[string]Card{
+		KindWindow: sampleWindow(), KindRenew: sampleRenew(), KindStart: sampleStart(), KindUnlock: sampleUnlock(),
+		KindKeyAdd: sampleKeyAdd(), "key-add-unbound": unbound,
+	}
 }
 
 func sampleSkills() *Skills {

@@ -18,6 +18,7 @@ import (
 	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/approval/webauthntest"
 	"ataniq/internal/controljournal"
+	"ataniq/internal/deskcontrol"
 )
 
 const addPrincipal = "seat-owner"
@@ -33,14 +34,20 @@ func addPhone(t *testing.T) *webauthntest.Authenticator {
 	return a
 }
 
-func addAdmin(t *testing.T, r *cgRig) (*Admin, *adRec) {
+func addNamedOwner(t *testing.T, r *cgRig) *webauthntest.Authenticator {
 	t.Helper()
-	// Keep the rig's legacy credential too. It must not count on this card.
+	// Keep the rig's unbound credential too. Each card counts only its own keys.
 	a := addPhone(t)
 	if _, err := r.keys.AddKey(seatkeys.NewKey{Principal: addPrincipal, Kind: "passkey",
 		CredentialID: a.CredentialID, PublicKey: a.SPKI(), PairedAt: cgStart, Words: cgWords}); err != nil {
 		t.Fatal(err)
 	}
+	return a
+}
+
+func addAdmin(t *testing.T, r *cgRig) (*Admin, *adRec) {
+	t.Helper()
+	addNamedOwner(t, r)
 	rec := &adRec{}
 	return adNew(t, adConfig(r, rec)), rec
 }
@@ -102,6 +109,11 @@ func addJournal(t *testing.T, r *cgRig) string {
 }
 
 func TestKeyAddRaise(t *testing.T) {
+	t.Run("unbound", func(t *testing.T) { testKeyAddRaise(t, "", addPrincipal, "this gate's owner") })
+	t.Run("named", func(t *testing.T) { testKeyAddRaise(t, addPrincipal, "", addPrincipal) })
+}
+
+func testKeyAddRaise(t *testing.T, principal, other, label string) {
 	r := newCGRig(t)
 	s, rec := addAdmin(t, r)
 	dir := addJournal(t, r)
@@ -110,7 +122,7 @@ func TestKeyAddRaise(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, st := addPending(t, r, s, addPrincipal)
+	a, st := addPending(t, r, s, principal)
 	addConfirm(t, s, "wrong", AdminPairingChanged)
 	addCode(t, s, false, AdminPairingOpen)
 	svc := r.svc
@@ -130,13 +142,13 @@ func TestKeyAddRaise(t *testing.T) {
 			t.Error("missing reservation")
 		}
 		svc.mu.Unlock()
-		if _, err := svc.show(addPrincipal, rc.CardID); err == nil {
+		if _, err := svc.show(principal, rc.CardID); err == nil {
 			t.Error("reservation shown")
 		}
-		if state, err := svc.state(addPrincipal); err != nil || len(state.Pending) != 0 {
+		if state, err := svc.state(principal); err != nil || len(state.Pending) != 0 {
 			t.Errorf("reservation listed: %v %v", state.Pending, err)
 		}
-		_, err := svc.challenge(ownerwire.Source{Principal: addPrincipal}, r.gate,
+		_, err := svc.challenge(ownerwire.Source{Principal: principal}, r.gate,
 			ownerwire.SeatControlParams{Card: rc.CardID, CardSHA256: rc.CardDigest})
 		if code, _ := record.CodeOf(err); code != record.CodeApprovalVoid {
 			t.Errorf("reservation challenge: %v", err)
@@ -153,6 +165,9 @@ func TestKeyAddRaise(t *testing.T) {
 		return nil
 	}
 	out := addConfirm(t, s, st.PendingID, "")
+	if !strings.Contains(strings.Join(r.logs, "\n"), out.Card+" "+label) {
+		t.Errorf("raise log missing owner %q: %v", label, r.logs)
+	}
 	addConfirm(t, s, st.PendingID, AdminPairingOpen)
 	if adPairStatus(t, s).Phase != AdminPhaseCard || len(r.cardEvs) != 1 || r.cardEvs[0].Kind != CardRaised ||
 		r.cardEvs[0].Card != out.Card || strings.Contains(rec.logText(), out.Code) {
@@ -162,19 +177,19 @@ func TestKeyAddRaise(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("raise changed keys: %v", err)
 	}
-	state, err := svc.state(addPrincipal)
+	state, err := svc.state(principal)
 	if err != nil || len(state.Pending) != 1 || state.Pending[0].ID != out.Card {
 		t.Fatalf("pending cards: %+v %v", state.Pending, err)
 	}
-	if _, err := svc.show("", out.Card); err == nil {
+	if _, err := svc.show(other, out.Card); err == nil {
 		t.Fatal("card visible to another principal")
 	}
-	shown, err := svc.show(addPrincipal, out.Card)
+	shown, err := svc.show(principal, out.Card)
 	if err != nil || shown.State != cgPending || shown.SHA256 != record.Digest(shown.Card) {
 		t.Fatalf("show: %+v %v", shown, err)
 	}
 	card, err := controlcard.Decode(shown.Card)
-	want := controlcard.AddKey{Principal: addPrincipal, ID: seatkeys.KeyDisplayID(a.CredentialID),
+	want := controlcard.AddKey{Principal: principal, ID: seatkeys.KeyDisplayID(a.CredentialID),
 		CredentialSHA256: record.Digest(a.CredentialID), KeySHA256: record.Digest(a.SPKI()), Words: st.Words,
 		Kind: st.Kind, AAGUID: seatauth.FormatAAGUID(a.AAGUID), BackupEligible: true, BackupState: true,
 		Expires: record.FormatTime(cgStart.Add(5 * time.Minute))}
@@ -183,7 +198,7 @@ func TestKeyAddRaise(t *testing.T) {
 		out.ID != want.ID || out.Words != strings.Join(st.Words, " ") || out.Kind != want.Kind {
 		t.Fatalf("card %+v, claim %+v, want %+v: %v", card, card.AddKey, want, err)
 	}
-	if k := svc.cards[out.Card].addKey; k == nil || k.Counter != a.SignCount || !bytes.Equal(k.PublicKey, a.SPKI()) {
+	if k := svc.cards[out.Card].addKey; k == nil || k.Principal != principal || k.Counter != a.SignCount || !bytes.Equal(k.PublicKey, a.SPKI()) {
 		t.Fatal("credential not held for the decision")
 	}
 	data, err := os.ReadFile(filepath.Join(dir, controljournal.FileName))
@@ -196,9 +211,52 @@ func TestKeyAddRaise(t *testing.T) {
 	}
 	rc, err := controljournal.Decode(lines[2])
 	if err != nil || rc.Kind != controljournal.KindKeyAdd || rc.Reason != "raised" || rc.CardID != out.Card ||
-		rc.CardDigest != shown.SHA256 || rc.Principal != addPrincipal || rc.NewKeyID != want.ID ||
+		rc.CardDigest != shown.SHA256 || rc.Principal != principal || rc.NewKeyID != want.ID ||
 		rc.CredentialSHA256 != want.CredentialSHA256 || rc.KeySHA256 != want.KeySHA256 {
 		t.Fatalf("raised: %+v %v", rc, err)
+	}
+}
+
+func TestKeyAddDecisionPrincipal(t *testing.T) {
+	for _, tc := range []struct{ name, principal, other string }{
+		{"unbound", "", addPrincipal}, {"named", addPrincipal, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCGRig(t)
+			phones := map[string]*webauthntest.Authenticator{"": r.phone, addPrincipal: addNamedOwner(t, r)}
+			r.clk.advance(seatkeys.NewFor)
+			s := adNew(t, adConfig(r, &adRec{}))
+			_, st := addPending(t, r, s, tc.principal)
+			id := addConfirm(t, s, st.PendingID, "").Card
+			h := r.svc.cards[id]
+			src := ownerwire.Source{Surface: ownerwire.SurfaceSeat, Session: "ab12ab12ab12ab12", Principal: tc.principal}
+			other := src
+			other.Principal = tc.other
+			p := ownerwire.SeatControlParams{Card: id, CardSHA256: h.digest, Decision: record.DecisionApprove,
+				Credential: seatkeys.KeyDisplayID(phones[tc.other].CredentialID)}
+			_, err := r.svc.challenge(other, r.gate, p)
+			if code, _ := record.CodeOf(err); code != record.CodeApprovalVoid {
+				t.Fatalf("other principal challenged the card: %v", err)
+			}
+			_, err = r.svc.commit(other, p, deskcontrol.DecisionEvidence{SeatKeyID: p.Credential})
+			if code, _ := record.CodeOf(err); code != record.CodeApprovalVoid {
+				t.Fatalf("other principal reached commit: %v", err)
+			}
+			// Even a signed answer to the owner's challenge cannot change source.
+			phone := phones[tc.principal]
+			p.Credential = seatkeys.KeyDisplayID(phone.CredentialID)
+			ch, err := r.svc.challenge(src, r.gate, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.ChallengeID, p.Assertion = ch.ChallengeID, cgSign(t, phone, ch.Challenge)
+			if _, err := r.svc.decide(other, r.gate, p); !errors.Is(err, seatauth.ErrChallengeStale) {
+				t.Fatalf("decision with substituted principal: %v", err)
+			}
+			if h.state != cgPending || h.addKey == nil || len(r.acts) != 1 {
+				t.Fatal("substitution changed the pending add")
+			}
+		})
 	}
 }
 
@@ -329,10 +387,6 @@ func TestKeyAddRefusals(t *testing.T) {
 	addCode(t, first, false, AdminOwnerRecovery)
 
 	s, _ := addAdmin(t, r)
-	// An unnamed legacy credential cannot be assigned a different
-	// principal just to satisfy the signed card's principal grammar.
-	_, legacy := addPending(t, r, s, "")
-	addConfirm(t, s, legacy.PendingID, AdminFailed)
 	_, st := addPending(t, r, s, "other")
 	addConfirm(t, s, st.PendingID, AdminOwnerRecovery)
 	addCode(t, s, false, "")
