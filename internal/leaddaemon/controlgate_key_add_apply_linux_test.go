@@ -72,6 +72,36 @@ func checkAddRecords(t *testing.T, dir, card string, want ...string) []controljo
 	return records
 }
 
+func TestKeyAddZeroAAGUID(t *testing.T) {
+	r := newCGRig(t)
+	dir := addJournal(t, r)
+	s := adNew(t, adConfig(r, &adRec{}))
+	a := addPhone(t)
+	a.AAGUID = [16]byte{}
+	if err := addPresent(r, "", addCode(t, s, false, ""), a); err != nil {
+		t.Fatal(err)
+	}
+	st := adPairStatus(t, s)
+	out := addConfirm(t, s, st.PendingID, "")
+	h := r.svc.cards[out.Card]
+	if st.AAGUID != "" || h.card.AddKey.AAGUID != "" {
+		t.Fatal("zero AAGUID must be an empty claim")
+	}
+	src := ownerwire.Source{Surface: ownerwire.SurfaceSeat, Session: "ab12ab12ab12ab12"}
+	p := ownerwire.SeatControlParams{Card: out.Card, CardSHA256: h.digest,
+		Decision: record.DecisionApprove, Credential: seatkeys.KeyDisplayID(r.phone.CredentialID)}
+	ch, err := r.svc.challenge(src, r.gate, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.ChallengeID, p.Assertion = ch.ChallengeID, cgSign(t, r.phone, ch.Challenge)
+	if got, err := r.svc.decide(src, r.gate, p); err != nil || got.State != cgApproved {
+		t.Fatalf("decision %+v: %v", got, err)
+	}
+	checkAddEnd(t, r, out, cgApproved, 2)
+	checkAddRecords(t, dir, out.Card, "raised", "approved", "applied")
+}
+
 func TestKeyAddApproveOnce(t *testing.T) {
 	for _, tc := range []struct{ name, principal string }{{"unbound", ""}, {"named", addPrincipal}} {
 		t.Run(tc.name, func(t *testing.T) {

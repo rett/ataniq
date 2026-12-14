@@ -324,8 +324,18 @@ func (c ControlCard) hasKeyDetails() bool {
 		return false
 	}
 	if c.ID == "" || c.Code == "" || strings.TrimSpace(c.HomeName) == "" ||
-		k.Kind == "" || strings.TrimSpace(k.Model) == "" || k.AAGUID == "" {
+		k.Kind == "" || strings.TrimSpace(k.Model) == "" {
 		return false
+	}
+	// The wire represents an all-zero AAGUID by the empty string.
+	if id := k.AAGUID; id != "" {
+		if len(id) != 36 || id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' {
+			return false
+		}
+		digits := strings.ReplaceAll(id, "-", "")
+		if len(digits) != 32 || !validHex(digits, 32) || digits == strings.Repeat("0", 32) {
+			return false
+		}
 	}
 	// A named seat principal, unlike a desk principal, cannot contain a colon.
 	if k.Principal != "" && (!validPrincipal(k.Principal) || strings.Contains(k.Principal, ":")) {

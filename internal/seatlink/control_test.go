@@ -675,6 +675,15 @@ func TestKeyAddView(t *testing.T) {
 	if got := claimedModel("00112233-4455-6677-8899-aabbccddeeff"); got != "unknown" {
 		t.Errorf("unlisted model: %q", got)
 	}
+	k.Kind, k.AAGUID = "passkey", ""
+	digest, err = controlcard.Digest(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v = viewOfControl(c, digest, expires, "pending")
+	if !v.Whole() || v.AddKey.AAGUID != "" || v.AddKey.Model != "unknown" {
+		t.Fatalf("zero AAGUID: %+v", v.AddKey)
+	}
 }
 
 func TestKeyAddWire(t *testing.T) {
