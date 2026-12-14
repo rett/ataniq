@@ -888,7 +888,7 @@ func devLaunchDeploySelfTestComputesOnly(t *testing.T) {
 		}
 		if c.script == devLaunchDeployHelper {
 			for _, side := range []string{"control", "seat"} {
-				for _, trial := range []string{"old", "aware", "pristine", "unreadable"} {
+				for _, trial := range []string{"old", "aware", "pristine", "unreadable", "folder-link", "marker-dir", "help-error"} {
 					if !strings.Contains(out, "ok: key-add rollback: "+side+"-"+trial+"\n") {
 						t.Errorf("missing key-add rollback case for %s, %s", side, trial)
 					}
@@ -934,6 +934,9 @@ func devLaunchDeployRefusesRoot(t *testing.T) {
 		}
 		if !strings.Contains(out, "refused: root") && !strings.Contains(out, "refused: self-test-as-root") {
 			t.Errorf("%s %q as root: no root refusal\n%s", filepath.Base(c.script), c.args, out)
+		}
+		if c.script == f.helper && len(c.args) == 1 && !strings.Contains(out, "skip: key-add rollback: unreadable (root") {
+			t.Errorf("missing reason to skip unreadable as root: %s", out)
 		}
 	}
 	for _, c := range devLaunchDeployCalls(f) {
