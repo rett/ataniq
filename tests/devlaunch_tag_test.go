@@ -2120,15 +2120,8 @@ func devLaunchCheckCIJob(files map[string]string, makefile string, tagged bool) 
 			add("has the key %s, and nothing but %s is allowed", line.key, strings.Join(devLaunchJobKeys, ", "))
 		}
 	}
-	for _, line := range workflowLines(strings.Split(text, "\n")) {
-		switch {
-		case line.indent != 0:
-		case line.key == "":
-			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level line %q, which does not start with a key this check reads", line.text))
-		case !slices.Contains(canaryWorkflowKeys, line.key):
-			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level key %s, which applies to the %s job too, and nothing but %s is allowed", line.key, devLaunchTestTarget, strings.Join(canaryWorkflowKeys, ", ")))
-		}
-	}
+	_, keyProblems := checkWorkflowKeys(text)
+	problems = append(problems, keyProblems...)
 	for _, raw := range job {
 		key := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stripYAMLComment(raw)), "- "))
 		if canaryJobGuardKey.MatchString(key) {
@@ -2185,7 +2178,7 @@ func devLaunchCanaryRecipe() []string {
 	grep := strings.ReplaceAll(devLaunchGrepOf(strings.Join(devLaunchTestRecipe, "\n")), devLaunchTag, canaryTag)
 	return []string{
 		`@pkgs=$$(` + grep + ` | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \`,
-		"sh scripts/go-tool.sh test -tags ataniq_canary $${pkgs:-./tests/}",
+		"sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_canary $${pkgs:-./tests/}",
 	}
 }
 
