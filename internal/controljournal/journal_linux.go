@@ -3,18 +3,21 @@ package controljournal
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 )
 
 // Options configures a Journal. Now and Rand are required.
 type Options struct {
-	// Now stamps the `at` of a record. It is display only: nothing is ordered
-	// by it. It is called without the journal's lock held.
+	// Now stamps the `at` of a record for display and [Journal.NewestAt].
+	// It does not order records. It is called without the journal's lock held.
 	Now func() time.Time
 	// Rand draws the journal ID and the run IDs; crypto/rand's reader in the
 	// daemon.
@@ -79,6 +82,7 @@ type Journal struct {
 	n         uint64 // the number of the last line
 	recov     int64
 	cmds      *cmdTable
+	index     journalIndex
 	broken    bool
 	closed    bool
 	fault     func(op string) error // test seam; nil in production
@@ -158,7 +162,10 @@ func open(dir string, opts Options, create bool, fault func(string) error) (_ *J
 			return nil, err
 		}
 	}
-	j := &Journal{s: s, opts: opts, journalID: p.journalID, n: p.n, cmds: p.cmds, recov: recovered, fault: fault}
+	j := &Journal{
+		s: s, opts: opts, journalID: p.journalID, n: p.n, cmds: p.cmds,
+		index: p.index, recov: recovered, fault: fault,
+	}
 	run, err := randomHex(opts.Rand, 16)
 	if err != nil {
 		return nil, err
@@ -187,6 +194,7 @@ type replayer struct {
 	n          uint64
 	runs       int
 	cmds       *cmdTable
+	index      journalIndex
 	keyAddUsed bool
 }
 
@@ -228,6 +236,7 @@ func (p *replayer) accept(r Record) error {
 		}
 		p.cmds.settle(o)
 	}
+	p.index.observe(r)
 	p.n = r.N
 	return nil
 }
@@ -375,6 +384,7 @@ func (j *Journal) appendLocked(r Record) error {
 	if err := j.s.appendLine(line, j.hit); err != nil {
 		return j.fail(err)
 	}
+	j.index.observe(r)
 	j.n = r.N
 	return nil
 }
@@ -455,4 +465,72 @@ func (j *Journal) Uncertain() []Command {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return j.cmds.uncertain()
+}
+
+// OpenKeyAdd describes an unfinished key-add card. NewKeyID comes from
+// the raise, even when the last reason is approved.
+type OpenKeyAdd struct {
+	CardID   string
+	Reason   string
+	NewKeyID string
+}
+
+type indexedKeyAdd struct {
+	OpenKeyAdd
+	raised uint64 // line number
+}
+
+type journalIndex struct {
+	newestAt time.Time
+	keyAdds  map[string]indexedKeyAdd
+}
+
+// observe sees each complete record once, on replay or after a successful append.
+func (i *journalIndex) observe(r Record) {
+	if i.newestAt.IsZero() || r.At.After(i.newestAt) {
+		i.newestAt = r.At
+	}
+	if r.Kind != KindKeyAdd {
+		return
+	}
+	switch r.Reason {
+	case "raised":
+		if i.keyAdds == nil {
+			i.keyAdds = make(map[string]indexedKeyAdd)
+		}
+		i.keyAdds[r.CardID] = indexedKeyAdd{
+			OpenKeyAdd: OpenKeyAdd{CardID: r.CardID, Reason: r.Reason, NewKeyID: r.NewKeyID},
+			raised:     r.N,
+		}
+	case "approved":
+		if card, ok := i.keyAdds[r.CardID]; ok {
+			card.Reason = r.Reason
+			i.keyAdds[r.CardID] = card
+		}
+	case "applied", "denied", "expired", "withdrawn", "void":
+		delete(i.keyAdds, r.CardID)
+	}
+}
+
+// OpenKeyAdds returns a snapshot of the raised or approved cards in raise
+// order. An uncertain key list append leaves approved open for reconciliation.
+func (j *Journal) OpenKeyAdds() []OpenKeyAdd {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	cards := slices.SortedFunc(maps.Values(j.index.keyAdds), func(a, b indexedKeyAdd) int {
+		return cmp.Compare(a.raised, b.raised)
+	})
+	out := make([]OpenKeyAdd, len(cards))
+	for n, card := range cards {
+		out[n] = card.OpenKeyAdd
+	}
+	return out
+}
+
+// NewestAt returns the greatest at of all replayed and successfully appended
+// records, including the header and every run.
+func (j *Journal) NewestAt() time.Time {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.index.newestAt
 }
