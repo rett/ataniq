@@ -24,6 +24,9 @@ const SurfaceSeat = ownerwire.SurfaceSeat
 var (
 	ErrOwnerRecovery = gateErr("ownerchannel: owner-recovery-needed")
 	ErrEnrolled      = gateErr("ownerchannel: seat-confirm-needed")
+	// ErrNotEnrolled refuses an add before the first pairing. Only the
+	// admin answers not-enrolled, so it has no seat gate code.
+	ErrNotEnrolled = errors.New("ownerchannel: not-enrolled")
 	// ErrKeysUnavailable says the list of keys cannot be used: there is no
 	// store, or it is damaged, not private, or stopped after a failed write.
 	// Nothing is added to a list that cannot be read, and an unreadable list

@@ -20,6 +20,7 @@ import (
 var authPairs = []struct{ leaf, svc error }{
 	{seatauth.ErrOwnerRecovery, ErrOwnerRecovery},
 	{seatauth.ErrEnrolled, ErrEnrolled},
+	{seatauth.ErrNotEnrolled, ErrNotEnrolled},
 	{seatauth.ErrKeysUnavailable, ErrKeysUnavailable},
 	{seatauth.ErrKeysFull, ErrKeysFull},
 	{seatauth.ErrKeyUnknown, ErrKeyUnknown},
@@ -34,6 +35,8 @@ var authPairs = []struct{ leaf, svc error }{
 	{seatauth.ErrChallengesFull, ErrChallengesFull},
 	{seatauth.ErrAssertionInvalid, ErrAssertionInvalid},
 	{seatauth.ErrKeyRevoked, ErrKeyRevoked},
+	{seatauth.ErrKeyProbation, ErrKeyProbation},
+	{seatauth.ErrClockBack, ErrClockBack},
 	{seatauth.ErrKindRefused, ErrKindRefused},
 	{seatauth.ErrNotSeat, ErrNotSeat},
 	{seatauth.ErrPrincipal, ErrPrincipal},
