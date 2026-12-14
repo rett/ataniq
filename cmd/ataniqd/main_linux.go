@@ -35,6 +35,7 @@ const projectHomeUsage = "ataniqd project-home --state-dir DIR --home self|AUTHO
 const baseUsage = `usage: ataniqd run [--state-dir DIR] [--runtime-dir DIR]
        ataniqd run --managed CONFIG
        ataniqd check-legacy-rollback --managed CONFIG
+       ataniqd check-key-add-rollback --managed CONFIG
        ataniqd init --managed [--state-dir DIR] [--label TEXT]
        ataniqd init [--state-dir DIR] [--label TEXT | --restored [--leave-old-journal]]
        ` + projectHomeUsage + `
@@ -56,6 +57,9 @@ are refused at exit 2.
                           that predates enrollment checks (0 only for a pristine list).
                           Runs even in builds that refuse managed mode. Requires an
                           existing state folder and daemon lock and writes neither.
+  check-key-add-rollback  check the stopped gate as the daemon user. Refuse
+                          rollback if key-add.used or a key-add record exists
+                          or the control journal cannot be checked. Read only.
   init     initialize the state root and its instance identity
            --managed          leave journal creation to the first managed start
            --label TEXT       optional display label on first initialization
@@ -92,7 +96,8 @@ are refused at exit 2.
            shows the live desk control connections; break-glass open opens
            a window of 1 to 30 minutes on one of them that allows the ops
            given, never start; pair shows a one-time pairing code only as a
-           QR drawing and confirms the first seat credential on a typed yes;
+           QR drawing and confirms the first seat credential on a typed yes.
+           With --add, yes raises a card and waits for the seat's decision.
            desk unlock and desk brake-off act on the desk with that account.
            Exit codes: 3 refused by the daemon, 10 not root, no managed
            configuration or a refused socket path, 20 no admin socket, 22
@@ -186,12 +191,12 @@ func (a *app) run(args []string) int {
 		return leaddaemon.ExitUsage
 	}
 	switch args[0] {
-	case "check-legacy-rollback":
+	case "check-legacy-rollback", "check-key-add-rollback":
 		if len(args) != 3 || args[1] != "--managed" || !managedConfigPath(args[2]) {
 			fmt.Fprint(a.stderr, usageText())
 			return leaddaemon.ExitUsage
 		}
-		return a.checkLegacyRollback(args[2])
+		return a.checkRollback(args[0], args[2])
 	case "init":
 		return a.initCmd(args[1:])
 	case "project-home":
