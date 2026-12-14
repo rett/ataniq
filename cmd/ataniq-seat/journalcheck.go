@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unsafe"
 
 	"ataniq/internal/approval/record"
-	"golang.org/x/sys/unix"
 )
 
 const journalCheckUsage = "Usage: ataniq-seat journal-check --seat-journal DIR [--card-sha256 HEX]\n" +
@@ -138,9 +138,8 @@ func (r *journalReader) Close() {
 func (r *journalReader) checkRollback(res *replay, out, errout io.Writer) int {
 	// The path may now name another folder. Inspect the one that
 	// supplied the locked journal, including a marker that is a link.
-	var marker unix.Stat_t
-	err := unix.Fstatat(int(r.dir.Fd()), keyAddMarker, &marker, unix.AT_SYMLINK_NOFOLLOW)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	err := statKeyAddMarker(r.dir)
+	if err != nil && !errors.Is(err, syscall.ENOENT) {
 		fmt.Fprintln(errout, "ataniq-seat check-journal-rollback: the marker cannot be checked")
 		return 1
 	}
@@ -150,6 +149,23 @@ func (r *journalReader) checkRollback(res *replay, out, errout io.Writer) int {
 	}
 	fmt.Fprintln(out, "journal rollback check passed: no key-add marker or words")
 	return 0
+}
+
+// The standard library's syscall package has no Fstatat wrapper on
+// Linux/amd64. Keep the seat's system calls within the standard library.
+func statKeyAddMarker(dir *os.File) error {
+	const atSymlinkNoFollow = 0x100
+	name, err := syscall.BytePtrFromString(keyAddMarker)
+	if err != nil {
+		return err
+	}
+	var st syscall.Stat_t
+	_, _, errno := syscall.Syscall6(syscall.SYS_NEWFSTATAT, dir.Fd(),
+		uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&st)), atSymlinkNoFollow, 0, 0)
+	if errno != 0 {
+		return errno
+	}
+	return nil
 }
 
 // shortGate writes a gate's fingerprint as the card draws it: the first 6
