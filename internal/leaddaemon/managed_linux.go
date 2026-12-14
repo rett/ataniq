@@ -956,7 +956,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 					m.logf("home: owner notices are not queued for the seat: %s", SafeText(err.Error()))
 				}
 				m.admin, err = NewAdmin(AdminConfig{
-					devAdminConfig: m.devAdminConfig(), authority: &cards.authority,
+					devAdminConfig: m.devAdminConfig(), authority: &cards.authority, pmu: &cards.pmu, keyAdds: cards,
 					Desk: desk, Desks: desks, Targets: m.targetsOf, Pairing: trust.auth, Keys: trust.keys,
 					Journal: journal.Event, SeatUp: cards.Reachable, Notice: cards.QueueNotice,
 					Peer: m.cfg.AdminPeer, Greet: m.cfg.AdminGreet, Now: m.Clock.Now, Log: m.logf,
