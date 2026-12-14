@@ -2545,7 +2545,7 @@ func devLaunchDeployAgentRule(t *testing.T) {
 		"It never queries, restarts, enables or starts a unit for the witness",
 		"The helper rewrites only the launcher's digests and the dev waiver's `builds` and epoch (+1), never production pins",
 		"It restarts only running dev service units", "It creates, enables and starts no unit",
-		"It refuses with `refused: legacy-rollback` if the candidate help probe fails or omits the rollback check while the gate holds `keys.log` or `keys.enrolled`")
+		"It refuses with `refused: legacy-rollback` if a candidate's help probe fails or omits its rollback check while the gate holds `keys.log`, `keys.enrolled` or the control folder's `key-add.used`, or the seat journal folder holds `key-add.used`")
 	rules := agentInstructions(t)
 	requirePhrases(t, rules, "`ataniqd activation set-builds` only as the lead's user, never as root")
 	forbidPhrases(t, rules, "writes neither the waiver")
