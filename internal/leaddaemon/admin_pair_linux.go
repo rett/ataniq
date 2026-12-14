@@ -31,6 +31,9 @@ func (s *Admin) pair(op AdminOp, decode func(any) error) (any, error) {
 		if err := decode(&p); err != nil {
 			return nil, err
 		}
+		if p.Add && s.cfg.keyAddSweepErr != nil {
+			return nil, s.pairRefusal(op, s.cfg.keyAddSweepErr)
+		}
 		if err := s.cfg.keyAdds.checkKeyAdd(p.Replace); err != nil {
 			return nil, s.pairRefusal(op, err)
 		}

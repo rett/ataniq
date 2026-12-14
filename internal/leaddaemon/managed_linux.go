@@ -951,6 +951,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			m.logf("control: off: %s", SafeText(err.Error()))
 			cards = nil
 		} else {
+			sweepErr := cards.sweepKeyAdds(journal.OpenKeyAdds())
 			m.cards.Store(cards)
 			if len(desks) > 0 {
 				if err := m.notices.attach(cards, desks[0].Principal); err != nil {
@@ -958,7 +959,8 @@ func (m *managedDaemon) compose(ctx context.Context) {
 				}
 				m.admin, err = NewAdmin(AdminConfig{
 					devAdminConfig: m.devAdminConfig(), authority: &cards.authority, pmu: &cards.pmu, keyAdds: cards,
-					Desk: desk, Desks: desks, Targets: m.targetsOf, Pairing: trust.auth, Keys: trust.keys,
+					keyAddSweepErr: sweepErr,
+					Desk:           desk, Desks: desks, Targets: m.targetsOf, Pairing: trust.auth, Keys: trust.keys,
 					Journal: journal.Event, SeatUp: cards.Reachable, Notice: cards.QueueNotice,
 					Peer: m.cfg.AdminPeer, Greet: m.cfg.AdminGreet, Now: m.Clock.Now, Log: m.logf,
 				})

@@ -2,6 +2,7 @@ package leaddaemon
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,6 +13,47 @@ import (
 	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
 )
+
+// sweepKeyAdds runs before the gate or admin service can accept a request.
+// A crash and an uncertain append both leave approved open. The display ID
+// is unique across principals and stays on the list even after revocation.
+// Never replay the approval or infer absence from an unusable list.
+func (s *ControlCards) sweepKeyAdds(open []controljournal.OpenKeyAdd) error {
+	if len(open) == 0 {
+		return nil
+	}
+	keys, readErr := s.cfg.Keys.EnrollmentKeys()
+	var blocked error
+	for _, card := range open {
+		end := cgWithdrawn
+		if card.Reason == cgApproved {
+			if readErr != nil {
+				s.logf("control cards: key-add %s remains approved: %s", card.CardID, SafeText(readErr.Error()))
+				blocked = seatauth.ErrOwnerRecovery
+				continue
+			}
+			end = cgVoid
+			if slices.ContainsFunc(keys, func(k seatkeys.StoredKey) bool { return k.ID == card.NewKeyID }) {
+				end = "applied"
+			}
+		}
+		if err := s.cfg.Journal(controljournal.Record{Kind: controljournal.KindKeyAdd, CardID: card.CardID, Reason: end}); err != nil {
+			s.logf("control cards: cannot journal key-add %s for %s: %s", end, card.CardID, SafeText(err.Error()))
+			return errors.Join(blocked, err)
+		}
+		if end == cgWithdrawn {
+			continue
+		}
+		// As for live decisions, seat notices carry a kind and no text.
+		s.QueueNotice(Notice{Kind: "key-add-" + end, Principal: s.cfg.Desks[0].Principal, At: s.cfg.Now()})
+		if end == cgVoid {
+			s.logf("seat: A credential add was approved and not completed. Pair it again.")
+		} else {
+			s.logf("seat: The approved credential add was completed for %s.", card.NewKeyID)
+		}
+	}
+	return blocked
+}
 
 // checkKeyAdd runs with authority and pmu held. Only an explicit replacement
 // can withdraw a pending add. Never replace a card claimed for a decision.
