@@ -51,7 +51,7 @@ As of 2026-12-05, reflecting release 0.0.19.
 | Dev unit-proof harness; host proof is separate | Scratch only | [Release 0.0.19](../CHANGELOG.md#0019---2026-12-04) |
 | Waiver-use audit, `ataniq_devlaunch`, root only | Scratch only | [Release 0.0.19](../CHANGELOG.md#0019---2026-12-04) |
 | Dev witness build, `ataniq_devlaunch`; keys, slot and certificate are the owner's | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
-| Hardware replacement of the authority host release signing key | Proposed | [Outward keys](outward-keys.md) |
+| Phone approval of authority-host releases (WebAuthn over NFC) | Proposed | [Outward keys](outward-keys.md) |
 | Peer federation | Proposed | [Federation](federation.md) |
 | Provider feature packs | Proposed | [Architecture decisions](../README.md#architecture-decisions) |
 | Persistent supervisors bound to Qargi projects and skillsets; other custom agents | Proposed | [Qargi and Ataniq](architecture.md#qargi-and-ataniq) |

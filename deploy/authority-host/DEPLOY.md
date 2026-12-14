@@ -251,8 +251,11 @@ The release signing key lives on the authority host, in a root-only folder,
 and nowhere else: no copy on the laptop or on an AI host. It is the
 `release-signer` of the switch policy (`min_mode` signed, signers file
 `/etc/authority-host/allowed_signers`, namespace `authority-host-release`, see
-[the switch policy](README.md#the-switch-policy)). A hardware key may replace
-it later.
+[the switch policy](README.md#the-switch-policy)). The planned replacement
+is release approval on the owner's phone. The authority host would serve
+a page where the owner uses WebAuthn with the security key over NFC. This
+requires an NFC trial and its own design. Until then the passphrase-protected
+key stays in use. There is no planned switch to an SSH security key.
 
 1. **Generate it**, in your root session. `ssh-keygen` asks for the passphrase
    twice: you choose it and type it, and it is written nowhere, never on an
@@ -309,8 +312,8 @@ it later.
 5. **Backup, rotation and loss.** Keep no copy anywhere: a loss is a
    rotation, and a rotation is cheap, because the verifier is on the same
    host and root can re-pin it. If `/etc` is in the host's snapshots, old
-   snapshots hold the encrypted key until they expire. To rotate (a lost key,
-   a forgotten passphrase, a hardware key): make the new key under a new name;
+   snapshots hold the encrypted key until they expire. To rotate after
+   losing the key or forgetting the passphrase, make the new key under a new name,
    add its line to `allowed_signers` beside the old one for the same
    principal; pull and switch the next release, signed with the new key; and
    remove the old line only when neither `current` nor `previous` needs it
@@ -330,6 +333,8 @@ it later.
    that a file the old key signed now fails with `Could not verify signature`.
    Keep the old key's **public** half with any record it signed, so the record
    stays checkable.
+
+The planned phone approval over NFC is separate from key rotation.
 
 ## The first deploy
 
