@@ -305,6 +305,7 @@ func TestKeyAddReplaceAfterRevocation(t *testing.T) {
 	}{
 		{"another owner", AdminSeatConfirmNeeded},
 		{"last owner", AdminOwnerRecovery},
+		{"deciding", AdminPairingOpen},
 		{"withdrawal failed", AdminFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -320,6 +321,10 @@ func TestKeyAddReplaceAfterRevocation(t *testing.T) {
 			if _, word := adPairCode(t, s, false); word != AdminPairingOpen {
 				t.Fatalf("plain start: %s", word)
 			}
+			h := r.svc.cards[out.Card]
+			if tc.name == "deciding" {
+				h.state = cgDeciding
+			}
 			if tc.want == AdminFailed {
 				r.svc.cfg.Journal = func(rc controljournal.Record) error {
 					if rc.Reason != cgWithdrawn || rc.CardID != out.Card {
@@ -331,7 +336,13 @@ func TestKeyAddReplaceAfterRevocation(t *testing.T) {
 			if got, word := adPairCode(t, s, true); word != tc.want || got.Code != "" {
 				t.Fatalf("plain replacement: got %q, want %q", word, tc.want)
 			}
-			h := r.svc.cards[out.Card]
+			if tc.name == "deciding" {
+				checkAddRecords(t, dir, out.Card, "raised")
+				if h.state != cgDeciding || h.addKey == nil || adPairStatus(t, s).Phase != AdminPhaseCard {
+					t.Fatal("recovery replacement disturbed a claimed add")
+				}
+				return
+			}
 			if tc.want == AdminSeatConfirmNeeded {
 				checkAddRecords(t, dir, out.Card, "raised")
 				if h.state != cgPending || h.addKey == nil {

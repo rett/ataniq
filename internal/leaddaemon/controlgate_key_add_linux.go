@@ -85,9 +85,7 @@ func (s *ControlCards) checkKeyAdd(p AdminPairCodeParams) error {
 	recovering := false
 	if p.Replace && !p.Add {
 		keys, err := s.cfg.Keys.Keys()
-		recovering = err == nil && !slices.ContainsFunc(keys, func(k seatkeys.StoredKey) bool {
-			return !k.Revoked && k.Class == seatkeys.ClassOwner && s.cfg.Auth.KindAccepted(k.Kind, "")
-		})
+		recovering = err == nil && !seatkeys.HasLiveOwnerPasskey(keys)
 	}
 	s.mu.Lock()
 	if s.expiringAdd {
