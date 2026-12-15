@@ -119,12 +119,20 @@ func (k *KeyFile) enrollmentLocked() error {
 	if !bytes.Equal(b, want) {
 		return ErrOwnerRecovery
 	}
-	for _, key := range k.list.keys {
+	if !HasLiveOwnerPasskey(k.list.keys) {
+		return ErrOwnerRecovery
+	}
+	return nil
+}
+
+// HasLiveOwnerPasskey reports whether any owner still has an unrevoked passkey.
+func HasLiveOwnerPasskey(keys []StoredKey) bool {
+	for _, key := range keys {
 		if !key.Revoked && key.Class == ClassOwner && passkeyKind(key.Kind) {
-			return nil
+			return true
 		}
 	}
-	return ErrOwnerRecovery
+	return false
 }
 
 // RecordPairRejection keeps rejection evidence separate so a rejected first

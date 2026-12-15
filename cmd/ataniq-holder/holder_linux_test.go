@@ -251,14 +251,7 @@ func TestTwoHoldersStartedTogetherOnlyOneRuns(t *testing.T) {
 	}
 
 	close(release)
-	poll(t, func() string { return "the winner's ready line; stderr: " + winner.errbuf.String() }, func() bool {
-		select {
-		case code := <-winner.done:
-			t.Fatalf("the winner exited %d; stderr: %s", code, winner.errbuf.String())
-		default:
-		}
-		return strings.Contains(winner.errbuf.String(), "ready:")
-	})
+	waitHolderReady(t, winner.errbuf, winner.done)
 	if st := r.readState(); st.Epoch != winner.epoch {
 		t.Errorf("the state file of the running holder is %+v, want epoch %d", st, winner.epoch)
 	}
@@ -289,6 +282,16 @@ func TestTwoHoldersStartedTogetherOnlyOneRuns(t *testing.T) {
 	}
 	if rec := r.readFinal(); rec.Epoch != strconv.FormatUint(winner.epoch, 10) {
 		t.Errorf("final record %+v", rec)
+	}
+}
+
+func TestWaitReadyAfterExit(t *testing.T) {
+	r := &rig{t: t, errbuf: &syncBuf{}, done: make(chan int, 1)}
+	r.errbuf.Write([]byte("ready: test\n"))
+	r.done <- exitOK
+	r.waitReady()
+	if code := r.wait(); code != exitOK {
+		t.Fatalf("exit status after ready: %d", code)
 	}
 }
 
