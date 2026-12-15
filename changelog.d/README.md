@@ -12,11 +12,13 @@ there; correcting one of them is an edit of `CHANGELOG.md`.
 - The content is the entry as it appears in `CHANGELOG.md`: a list item
   starting with `- `, wrapped at about 80 columns with continuation lines
   indented by two spaces. No blank line and no heading.
-- The site is built from the changelog with a strict Markdown subset. Use
-  inline links to `https://` URLs, site paths starting with `/` or `#anchors`.
-  For example, write `[guide](/guide/)`. Keep the URL on one line. The site
-  rejects repository-relative paths, reference links, autolinks, images,
-  footnotes, `~~~` fences and raw HTML. Put literal examples in code spans.
+- The repository's rules for fragments and `CHANGELOG.md` are stricter than
+  the site generator's. Use inline links only, with `https://`, `http://`,
+  `mailto:` or `#anchor` targets. Prefer `https://`, for example
+  `[guide](https://example.org/guide/)`. Keep the URL on one line.
+  Code blocks, site paths, repository-relative paths, reference links,
+  autolinks, images, footnotes and raw HTML are not allowed in the changelog.
+  Use inline code for literal examples.
 - No line starts with `<` after its leading spaces and any list or quote
   markers (`-`, `*`, `+`, `1.` or `1)` followed by a space, and `>`), in a
   fragment or in `CHANGELOG.md`. This rule applies even inside code. Keep a

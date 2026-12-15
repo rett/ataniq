@@ -159,12 +159,10 @@ func TestRepositoryDocumentationLinks(t *testing.T) {
 	}
 }
 
-// Match the site's Markdown subset for changelog links. Strip repeated quote
-// and list markers as in site_md.py's _LINE_PREFIX before looking for fences.
-var changelogPrefix = regexp.MustCompile(`^(?:[> \t]|(?:[-*+]|\p{Nd}+[.)])[ \t]+)*`)
+// Strip repeated quote and list markers. Longer numbers are ordinary text.
+var changelogPrefix = regexp.MustCompile(`^(?:[> \t]|(?:[-*+]|\p{Nd}{1,9}[.)])[ \t]+)*`)
 var changelogCell = regexp.MustCompile(`(?:\\.|[^|\\])+`)
-var fenceLanguage = regexp.MustCompile(`^[a-z0-9+_-]{1,20}$`)
-var siteURL = regexp.MustCompile(`^(https://|http://|mailto:|/|#)`)
+var changelogURL = regexp.MustCompile(`^(https://|http://|mailto:|#)`)
 
 func checkChangelogURL(target string) error {
 	switch {
@@ -177,8 +175,10 @@ func checkChangelogURL(target string) error {
 		return fmt.Errorf("link target %q contains a forbidden character (no spaces, quotes, parentheses, controls or direction marks)", target)
 	case strings.HasPrefix(target, "//"):
 		return fmt.Errorf("link target %q is protocol-relative. Use https://", target)
-	case !siteURL.MatchString(target):
-		return fmt.Errorf("link target %q must start with https://, http://, mailto:, / or #", target)
+	case strings.HasPrefix(target, "/"):
+		return fmt.Errorf("site paths are not allowed in the changelog; use an https:// URL")
+	case !changelogURL.MatchString(target):
+		return fmt.Errorf("link target %q must start with https://, http://, mailto: or #", target)
 	}
 	return nil
 }
@@ -295,19 +295,11 @@ func (c *changelogInline) scan(s string, line int) {
 
 func unsafeChangelogLinks(data string) []string {
 	var c changelogInline
-	var fenceLine, quoteDepth int
+	var quoteDepth int
 	for i, line := range strings.Split(data, "\n") {
 		n := i + 1
 		prefix := changelogPrefix.FindString(line)
 		s := strings.TrimRightFunc(line[len(prefix):], unicode.IsSpace)
-		if fenceLine != 0 {
-			if s == "```" {
-				fenceLine = 0
-			} else if strings.HasPrefix(s, "```") {
-				c.problem(n, "fence inside a fence")
-			}
-			continue
-		}
 		depth := strings.Count(prefix, ">")
 		if depth != quoteDepth || strings.ContainsAny(prefix, "-*+.)") {
 			c.endBlock()
@@ -316,15 +308,9 @@ func unsafeChangelogLinks(data string) []string {
 		switch {
 		case s == "":
 			c.endBlock()
-		case strings.HasPrefix(s, "~~~"):
+		case strings.HasPrefix(s, "```"), strings.HasPrefix(s, "~~~"):
 			c.endBlock()
-			c.problem(n, "~~~ fences are not supported; use ```")
-		case strings.HasPrefix(s, "```"):
-			c.endBlock()
-			if !fenceLanguage.MatchString(strings.TrimSpace(s[3:])) {
-				c.problem(n, "a fence needs a lower-case language such as text")
-			}
-			fenceLine = n
+			c.problem(n, "code blocks are not allowed in the changelog; use inline code")
 		case strings.HasPrefix(s, "#"):
 			c.endBlock()
 			c.scan(s, n)
@@ -341,12 +327,11 @@ func unsafeChangelogLinks(data string) []string {
 		}
 	}
 	c.endBlock()
-	if fenceLine != 0 {
-		c.problem(fenceLine, "unclosed fence")
-	}
 	return c.problems
 }
 
+// At release the site generator rejects other unsupported syntax, including
+// malformed formatting in link labels.
 func TestChangelogLinksAreSiteSafe(t *testing.T) {
 	// The fold's section headings are release metadata. Match only whole
 	// headings in CHANGELOG.md and keep their newlines for diagnostics.
@@ -376,13 +361,12 @@ func TestChangelogLinksAreSiteSafe(t *testing.T) {
 
 func TestChangelogLinkExamples(t *testing.T) {
 	for _, tc := range []struct{ name, doc, want string }{
-		{"allowed", "[a](https://example.org) [b](http://example.org) [c](mailto:a@example.org) [d](/guide) [e](#top)", ""},
-		{"list tilde fence", "- ~~~\n  example\n  ~~~\n- [x](docs/x.md)",
-			"1: ~~~ fences are not supported; use ```\n3: ~~~ fences are not supported; use ```\n" + `4: link target "docs/x.md"`},
-		{"quoted list fence", "> 1. - ```md\n>      [x](local.md)\n>      ```\n", ""},
-		{"after fence", "```md\n[x](local.md)\n```\n[x](docs/x.md)", `4: link target "docs/x.md"`},
-		{"unclosed fence", "```md\n[x](local.md)", "1: unclosed fence"},
-		{"missing fence language", "```\n[x](local.md)\n```", "1: a fence needs"},
+		{"allowed", "[a](https://example.org) [b](http://example.org) [c](mailto:a@example.org) [d](#top)", ""},
+		{"list fence", "- ```md\n  example\n  ```", "1: code blocks are not allowed in the changelog; use inline code"},
+		{"tilde fence", "- item\n  ~~~", "2: code blocks are not allowed in the changelog; use inline code"},
+		{"quoted list fence", "  > 123456789)\t- ```text", "1: code blocks are not allowed"},
+		{"ten digits are prose", "- 1700000000. ```text\n  output``` [x](README.md) ```more\n  1700000001. ```",
+			`2: link target "README.md"`},
 		{"code span", "`[x](docs/x.md)`", ""},
 		{"wrapped span", "``a ` [example](local.md)\ncontinued`` and `[x](local.md)` [real](doc.md#part \"title\")", `2: link target "doc.md#part \"title\""`},
 		{"unclosed span", "intro\n``[example](local.md)`", "2: unclosed code span"},
@@ -390,7 +374,7 @@ func TestChangelogLinkExamples(t *testing.T) {
 		{"separate cells", "| `one | [x](local.md)` |\n| --- | --- |", "1: unclosed code span"},
 		{"escaped pipe", "| `one \\| [x](local.md)` |\n| --- |", ""},
 		{"escaped backtick", "\\` [x](docs/x.md) `code`", `1: link target "docs/x.md"`},
-		{"escaped punctuation", "\\` \\[literal\\] \\<tag> [a\\] `]`](/guide)", ""},
+		{"escaped punctuation", "\\` \\[literal\\] \\<tag> [a\\] `]`](#guide)", ""},
 		{"nested label", "[dev [v2]](docs/x.md)", "1: a link cannot contain a link"},
 		{"brackets in prose", "See [Unreleased]", "1: expected [text](url)"},
 		{"unclosed label", "See [guide", "1: unclosed ["},
@@ -402,19 +386,20 @@ func TestChangelogLinkExamples(t *testing.T) {
 		{"comment", "<!-- note -->", "1: raw HTML and autolinks"},
 		{"image", "![logo](/logo.png)", "1: images"},
 		{"footnote", "[^note]", "1: footnotes"},
-		{"empty label", "[ ](/guide)", "1: a link needs text"},
+		{"empty label", "[ ](#guide)", "1: a link needs text"},
 		{"unclosed target", "[x](/guide", "1: unclosed link target"},
 		{"wrapped label", "[see\nguide](docs/x.md)", `1: link target "docs/x.md"`},
+		{"site path", "[guide](/guide/)", "1: site paths are not allowed in the changelog; use an https:// URL"},
 		{"protocol relative", "[x](//example.org)", `1: link target "//example.org"`},
 		{"unsupported scheme", "[x](ftp://example.org)", `1: link target "ftp://example.org"`},
 		{"empty", "[x]()", `1: link target ""`},
-		{"space", "[x](/a b)", "1: link target"},
+		{"space", "[x](#a b)", "1: link target"},
 		{"angle brackets", "[x](<https://example.org>)", "1: link target"},
-		{"backslash", `[x](/a\b)`, "1: link target"},
-		{"quote", "[x](/a'b)", "1: link target"},
-		{"parenthesis", "[x](/a(b))", "1: link target"},
-		{"control", "[x](/a\x7f)", "1: link target"},
-		{"direction", "[x](/a\u2066)", "1: link target"},
+		{"backslash", `[x](#a\b)`, "1: link target"},
+		{"quote", "[x](#a'b)", "1: link target"},
+		{"parenthesis", "[x](#a(b))", "1: link target"},
+		{"control", "[x](#a\x7f)", "1: link target"},
+		{"direction", "[x](#a\u2066)", "1: link target"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := strings.Join(unsafeChangelogLinks(tc.doc), "\n")
