@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -3615,11 +3616,16 @@ func svcInstallGuides(t *testing.T) {
 
 // Both guides, the render broker's guide and the broker's changelog entry say
 // that root enters a provider key with `ataniq-render key enter`, and none
-// still says that no command sends the request. The install kit's own next
-// step (install.sh) is judged in svcInstallRenderOperatorSocket.
+// still says that no command sends the request. The changelog entry is read
+// from its fragment while it waits to be folded, and from CHANGELOG.md once a
+// release has folded it. The install kit's own next step (install.sh) is
+// judged in svcInstallRenderOperatorSocket.
 func svcInstallKeyEntryGuides(t *testing.T) {
-	for _, path := range []string{svcInstallGuide, svcUsersDir + "/README.md", "docs/render-broker.md",
-		"changelog.d/added-render-broker-service.md"} {
+	entry := "changelog.d/added-render-broker-service.md"
+	if _, err := os.Stat(filepath.Join(root(t), entry)); errors.Is(err, os.ErrNotExist) {
+		entry = "CHANGELOG.md"
+	}
+	for _, path := range []string{svcInstallGuide, svcUsersDir + "/README.md", "docs/render-broker.md", entry} {
 		data, err := os.ReadFile(filepath.Join(root(t), path))
 		if err != nil {
 			t.Fatal(err)
