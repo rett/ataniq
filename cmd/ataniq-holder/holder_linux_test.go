@@ -280,6 +280,9 @@ func TestTwoHoldersStartedTogetherOnlyOneRuns(t *testing.T) {
 	case <-time.After(patience):
 		t.Fatal("the winner did not stop")
 	}
+	if !strings.Contains(winner.errbuf.String(), "stopping the agent (SIGTERM)") {
+		t.Errorf("the winner exited without handling SIGTERM; stderr: %q", winner.errbuf.String())
+	}
 	if rec := r.readFinal(); rec.Epoch != strconv.FormatUint(winner.epoch, 10) {
 		t.Errorf("final record %+v", rec)
 	}
@@ -288,10 +291,11 @@ func TestTwoHoldersStartedTogetherOnlyOneRuns(t *testing.T) {
 func TestWaitReadyAfterExit(t *testing.T) {
 	r := &rig{t: t, errbuf: &syncBuf{}, done: make(chan int, 1)}
 	r.errbuf.Write([]byte("ready: test\n"))
-	r.done <- exitOK
+	// Queue the exit before the first poll so waitReady must restore it.
+	r.done <- exitFail
 	r.waitReady()
-	if code := r.wait(); code != exitOK {
-		t.Fatalf("exit status after ready: %d", code)
+	if code := r.wait(); code != exitFail {
+		t.Fatalf("exit status after ready: %d, want %d", code, exitFail)
 	}
 }
 
