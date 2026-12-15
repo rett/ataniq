@@ -121,6 +121,8 @@ func errorsCarryGateWords(t *testing.T) {
 		{"ErrKeyUnknown", seatauth.ErrKeyUnknown, "key-unknown"},
 		{"ErrPairingOpen", seatauth.ErrPairingOpen, "pairing-open"},
 		{"ErrNoPairing", seatauth.ErrNoPairing, "pairing-none"},
+		{"ErrOwnerRecovery", seatauth.ErrOwnerRecovery, "owner-recovery-needed"},
+		{"ErrEnrolled", seatauth.ErrEnrolled, "seat-confirm-needed"},
 		{"ErrPairingExpired", seatauth.ErrPairingExpired, "pairing-expired"},
 		{"ErrPairingChanged", seatauth.ErrPairingChanged, "pairing-changed"},
 		{"ErrPairRefused", seatauth.ErrPairRefused, "pairing-refused"},
@@ -130,6 +132,8 @@ func errorsCarryGateWords(t *testing.T) {
 		{"ErrChallengesFull", seatauth.ErrChallengesFull, ownerwire.CodeChallengesFull},
 		{"ErrAssertionInvalid", seatauth.ErrAssertionInvalid, ownerwire.CodeAssertionInvalid},
 		{"ErrKeyRevoked", seatauth.ErrKeyRevoked, ownerwire.CodeKeyRevoked},
+		{"ErrKeyProbation", seatauth.ErrKeyProbation, ownerwire.CodeKeyProbation},
+		{"ErrClockBack", seatauth.ErrClockBack, ownerwire.CodeClockBack},
 		{"ErrKindRefused", seatauth.ErrKindRefused, ownerwire.CodeKindRefused},
 	}
 	wordless := []struct {
@@ -139,6 +143,7 @@ func errorsCarryGateWords(t *testing.T) {
 		{"ErrNotSeat", seatauth.ErrNotSeat},
 		{"ErrPrincipal", seatauth.ErrPrincipal},
 		{"ErrGate", seatauth.ErrGate},
+		{"ErrNotEnrolled", seatauth.ErrNotEnrolled},
 	}
 	for _, c := range words {
 		var g interface{ GateCode() string }

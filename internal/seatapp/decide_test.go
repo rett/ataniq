@@ -276,7 +276,7 @@ func TestSeatDecideChallengeTakesTheCardAsShown(t *testing.T) {
 	}
 	q := r.daemon.decideChs[0]
 	want := DecideChallengeRequest{ID: testCardID, BindingSHA256: strings.Repeat("ab", 32), Approve: true, SignedOff: []int{0},
-		Credential: "0123456789abcdef", Reading: Reading{Opened: opened, PagesRead: []int{0, 1, 2}, Pages: 3, Review: strings.Repeat("ef", 32),
+		Credential: testDisplayID, Reading: Reading{Opened: opened, PagesRead: []int{0, 1, 2}, Pages: 3, Review: strings.Repeat("ef", 32),
 			Whole: AllWhole}, Now: r.clock.Now()}
 	if !reflect.DeepEqual(q, want) {
 		t.Errorf("the port got %+v\nwant %+v", q, want)
@@ -1157,6 +1157,8 @@ func TestSeatDecideWords(t *testing.T) {
 		{ErrCannotDecide, 409, "cannot_decide", "The card cannot be decided now. Look at it again."},
 		{ErrAssertionRefused, 403, "assertion_refused", "The phone's answer was not accepted. If this repeats, check the seat at the desk."},
 		{ErrKindRefused, 403, "kind_refused", "This project does not take decisions from this kind of passkey."},
+		{ErrKeyProbation, 403, "key_probation", "A newly added key cannot approve key changes for 24 hours."},
+		{ErrClockBack, 409, "clock_back", "The host's clock is behind its records. Nothing was added."},
 		{ErrBusy, 503, "desk_busy", "The desk is busy. Try again in a few minutes."},
 		{ErrNotOffered, 503, "decide_unavailable", "The desk does not take decisions from the phone now."},
 		{ErrDaemonUnavailable, 503, "daemon_unavailable", "The desk cannot be reached. Nothing was sent."},
@@ -1164,7 +1166,7 @@ func TestSeatDecideWords(t *testing.T) {
 		{ErrChallengeDiffers, 502, "challenge_differs", sayDiffers},
 		{&NotAllowedError{Reason: "1 flagged path is not signed off"}, 409, "not_allowed", "This cannot be sent: 1 flagged path is not signed off."},
 		{errors.New("a text <i>of the daemon</i>"), 502, "failed", "Something went wrong. Look at the card again."},
-		{ErrKeyRevoked, 403, "key_revoked", "This phone's passkey is no longer paired. Pair it again at the desk."},
+		{ErrKeyRevoked, 403, "key_revoked", "This phone's passkey is no longer paired. Use another paired key or owner recovery."},
 	} {
 		for _, route := range []string{"/api/decide-challenge", "/api/decide"} {
 			if route == "/api/decide" && errors.Is(tc.err, ErrChallengeDiffers) {
@@ -1490,7 +1492,7 @@ func TestSeatDecideRevokedEndsEveryLoginOfTheKey(t *testing.T) {
 	a, b, c := r.login(t), r.login(t), r.login(t)
 	r.daemon.mu.Lock()
 	saved := r.daemon.loginRes
-	r.daemon.loginRes.Credential = "fedcba9876543210"
+	r.daemon.loginRes.Credential = otherDisplayID
 	r.daemon.loginRes.CredentialID = bytes.Repeat([]byte{0x22}, 32)
 	r.daemon.mu.Unlock()
 	r.clock.Advance(loginAllWindow)
@@ -1517,7 +1519,7 @@ func TestSeatDecideRevokedEndsEveryLoginOfTheKey(t *testing.T) {
 	waitTimers(t, ft, 3) // the life, the heartbeat and the session's end
 	r.openCard(t, a)
 	r.daemon.decideChErr = ErrKeyRevoked
-	wantFailure(t, "revoked", r.tap(approveBody, a), 403, "key_revoked", "This phone's passkey is no longer paired. Pair it again at the desk.")
+	wantFailure(t, "revoked", r.tap(approveBody, a), 403, "key_revoked", "This phone's passkey is no longer paired. Use another paired key or owner recovery.")
 	within(t, held, waitBound)
 	r.waitStreams(t, 0)
 	for name, ck := range map[string]*http.Cookie{"a": a, "b": b} {

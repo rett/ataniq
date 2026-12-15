@@ -7,6 +7,9 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
 	"ataniq/internal/assignment/launchrec"
@@ -14,6 +17,7 @@ import (
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/launchhandoff"
+	holderwire "ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/unitid"
 )
@@ -161,12 +165,10 @@ func parsePtraceScope(b []byte) (int, bool) {
 // ready message. A test lowers it.
 var readyWait = launchhandoff.ReadyTimeout
 
-// handoffWait is the continuation of a start-holder that answered OK: the
-// launcher's end of the pair, the pseudo-terminal master's duplicate and the
-// launch's secret, and nothing else. The server runs it after it released its
-// mutex and before it writes the reply, so it reads and writes nothing the
-// mutex guards: not the consumed record, not the held slaves, not another
-// launch.
+// handoffWait listens for the first message of a holder that may have started.
+// For a successful submission it holds the launcher's end of the pair, the
+// pseudo-terminal master's duplicate and the launch's secret. The server runs
+// it outside its mutex before it writes the reply.
 type handoffWait struct {
 	end    *os.File
 	master *os.File
@@ -177,35 +179,71 @@ type handoffWait struct {
 // came and is well formed, sends the one handoff. Whatever happened, it then
 // closes the end and the master and zeroes the secret. The wait ends early when
 // ctx ends, or when the holder's end closes (a stop of the launch may be served
-// meanwhile). The answer of the start does not depend on it.
-func (w *handoffWait) run(ctx context.Context) {
+// meanwhile). A well-formed refusal identifies this holder's failed preflight.
+func (w *handoffWait) run(ctx context.Context) *Refusal {
 	stop := context.AfterFunc(ctx, func() { w.end.Close() })
 	defer stop()
 	defer w.drop()
-	if launchhandoff.AwaitReady(w.end, readyWait) != nil {
-		return
+	if err := w.end.SetReadDeadline(time.Now().Add(readyWait)); err != nil {
+		return nil
 	}
-	launchhandoff.SendHandoff(w.end, &w.secret, w.master)
+	raw, err := w.end.SyscallConn()
+	if err != nil {
+		return nil
+	}
+	var packet [3]byte
+	var n, flags int
+	var recvErr error
+	// Both message kinds carry data only. With no control buffer the
+	// kernel discards rights and signals MSG_CTRUNC if any were offered.
+	err = raw.Read(func(fd uintptr) bool {
+		for {
+			n, _, flags, _, recvErr = unix.Recvmsg(int(fd), packet[:], nil, unix.MSG_DONTWAIT)
+			if recvErr != unix.EINTR {
+				return recvErr != unix.EAGAIN
+			}
+		}
+	})
+	if err != nil || recvErr != nil || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
+		return nil
+	}
+	if code := holderwire.ReadPreflightPacket(packet[:n]); code != "" {
+		return refuse(brokerwire.CodeHolderRefused, "%s", code)
+	}
+	if w.master != nil && n == launchhandoff.ReadySize && packet[0] == launchhandoff.Version && packet[1] == launchhandoff.CodeReady {
+		launchhandoff.SendHandoff(w.end, &w.secret, w.master)
+	}
+	return nil
 }
 
-// drop closes the end and the master and zeroes the secret.
+// drop closes the end and any master and zeroes the secret.
 func (w *handoffWait) drop() {
 	w.end.Close()
-	w.master.Close()
+	if w.master != nil {
+		w.master.Close()
+	}
 	clear(w.secret[:])
 }
 
-// specOf builds the spec of a unit of the verified launch.
+// specOf builds the spec of a unit of the verified launch, without a
+// supplementary group: the spec every comparison with an inspection uses.
 func (rc *reqCtx) specOf(v launchrec.Verified, proj *projectConf, purpose unitid.Purpose, stdio *leadunit.Stdio) (leadunit.Spec, *Refusal) {
 	name := v.HolderUnit
 	if purpose == unitid.Workload {
 		name = v.WorkloadUnit
 	}
-	return rc.specOfTuple(v.Record.Tuple(), proj, purpose, rc.s.cfg.GoFiles.Path(name), stdio)
+	return rc.specOfTuple(v.Record.Tuple(), proj, purpose, rc.s.cfg.GoFiles.Path(name), stdio, 0)
 }
 
-func (rc *reqCtx) specOfTuple(t unitid.Tuple, proj *projectConf, purpose unitid.Purpose, goFile string, stdio *leadunit.Stdio) (leadunit.Spec, *Refusal) {
-	spec, err := buildSpec(specInput{Tuple: t, Purpose: purpose, Inst: rc.inst, Proj: proj, Layout: rc.cfg.Layout, Root: rc.cfg.Root, GoFile: goFile, Stdio: stdio})
+// workloadStartSpec builds the spec of the workload the start sends: specOf's,
+// with the render gate group's gid as its one supplementary group when gateGID
+// is not 0 (renderGateGID).
+func (rc *reqCtx) workloadStartSpec(v launchrec.Verified, proj *projectConf, stdio *leadunit.Stdio, gateGID uint32) (leadunit.Spec, *Refusal) {
+	return rc.specOfTuple(v.Record.Tuple(), proj, unitid.Workload, rc.s.cfg.GoFiles.Path(v.WorkloadUnit), stdio, gateGID)
+}
+
+func (rc *reqCtx) specOfTuple(t unitid.Tuple, proj *projectConf, purpose unitid.Purpose, goFile string, stdio *leadunit.Stdio, gateGID uint32) (leadunit.Spec, *Refusal) {
+	spec, err := buildSpec(specInput{Tuple: t, Purpose: purpose, Inst: rc.inst, Proj: proj, Layout: rc.cfg.Layout, Root: rc.cfg.Root, GoFile: goFile, Stdio: stdio, GateGID: gateGID})
 	if err != nil {
 		return leadunit.Spec{}, refuse(brokerwire.CodeUnavailable, "the unit's spec cannot be built")
 	}
@@ -356,7 +394,7 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartHolderRequest) (*brokerwire.O
 	}
 
 	// 8. The folders, the PTY and the go-file.
-	if err := folders.make(v.Line); err != nil {
+	if err := folders.make(v.Line, req.Definition); err != nil {
 		return nil, rc.abortStart(v, folders, nil, nil, false, "the launch folders cannot be made"), nil
 	}
 	master, slave, err := rc.cfg.PTY()
@@ -417,8 +455,13 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartHolderRequest) (*brokerwire.O
 	if ref != nil {
 		// A refused or lost start hands nothing over: a holder that may have
 		// started gets no secret and exits with launch-handoff.
-		end.Close()
 		hand.Close()
+		if ref.Code == brokerwire.CodeStartLost {
+			// A fast refusal can precede the manager's first observation.
+			// Listen for it even here, with neither secret nor master.
+			return ok, ref, &handoffWait{end: end}
+		}
+		end.Close()
 		return ok, ref, nil
 	}
 	return ok, nil, &handoffWait{end: end, master: hand, secret: secret}
@@ -568,7 +611,7 @@ func (rc *reqCtx) parentLive(v launchrec.Verified, proj *projectConf) *Refusal {
 		Authority: rc.inst.Authority, Incarnation: lead.incarnation, Role: lead.role,
 		Launch: unitid.Launch{Epoch: uint64(lead.launchID.RoleEpoch), Intent: lead.launchID.Intent},
 	}
-	spec, ref := rc.specOfTuple(tuple, proj, unitid.Holder, rc.s.cfg.GoFiles.Path(h.name), nil)
+	spec, ref := rc.specOfTuple(tuple, proj, unitid.Holder, rc.s.cfg.GoFiles.Path(h.name), nil, 0)
 	if ref != nil {
 		return ref
 	}

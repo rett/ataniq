@@ -591,6 +591,22 @@ notice queued for the seat
 			t.Fatalf("seat-confirm-needed at the confirm: %d %q", code, errText)
 		}
 		w = admSetup(t)
+		admPairing(w)
+		w.input = "yes\n"
+		w.daemon.reply[leaddaemon.AdminPairConfirm] = admRefuse(leaddaemon.AdminOwnerRecovery)
+		if code, _, errText := w.run(t, "pair"); code != 3 || !strings.Contains(errText, "The owner must recover the gate. Root cannot pair a replacement.") || strings.Contains(errText, "First pairing is closed") {
+			t.Fatalf("owner recovery at confirmation: %d %q", code, errText)
+		}
+		w = admSetup(t)
+		admPairing(w)
+		w.input = "yes\n"
+		w.daemon.reply[leaddaemon.AdminPairConfirm] = func() (byte, any) {
+			return leaddaemon.AdminKindRefused, map[string]any{"code": leaddaemon.AdminOwnerRecovery, "credential_uncertain": true}
+		}
+		if code, _, errText := w.run(t, "pair"); code != 3 || !strings.Contains(errText, leaddaemon.FirstCredentialRecovery) {
+			t.Fatalf("uncertain first credential: %d %q", code, errText)
+		}
+		w = admSetup(t)
 		w.daemon.reply[leaddaemon.AdminPairCode] = admRefuse(leaddaemon.AdminSeatConfirmNeeded)
 		if code, out, _ := w.run(t, "pair"); code != 3 || out != "" || len(w.daemon.requests()) != 1 {
 			t.Fatalf("seat-confirm-needed at the code: %d %q", code, out)

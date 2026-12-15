@@ -388,7 +388,9 @@ const (
 	sayExpired     = "The card's time ran out."
 	sayCannot      = "The card cannot be decided now. Look at it again."
 	sayAssertion   = "The phone's answer was not accepted. If this repeats, check the seat at the desk."
-	sayRevoked     = "This phone's passkey is no longer paired. Pair it again at the desk."
+	sayRevoked     = "This phone's passkey is no longer paired. Use another paired key or owner recovery."
+	sayProbation   = "A newly added key cannot approve key changes for 24 hours."
+	sayClockBack   = "The host's clock is behind its records. Nothing was added."
 	sayKind        = "This project does not take decisions from this kind of passkey."
 	sayBusy        = "The desk is busy. Try again in a few minutes."
 	sayFailed      = "Something went wrong. Look at the card again."
@@ -424,6 +426,8 @@ var (
 	errDecideCannot     = decideError{http.StatusConflict, "cannot_decide", sayCannot}
 	errDecideAssertion  = decideError{http.StatusForbidden, "assertion_refused", sayAssertion}
 	errDecideRevoked    = decideError{http.StatusForbidden, "key_revoked", sayRevoked}
+	errDecideProbation  = decideError{http.StatusForbidden, "key_probation", sayProbation}
+	errDecideClockBack  = decideError{http.StatusConflict, "clock_back", sayClockBack}
 	errDecideKind       = decideError{http.StatusForbidden, "kind_refused", sayKind}
 	errDecideBusy       = decideError{http.StatusServiceUnavailable, "desk_busy", sayBusy}
 	errDecideFailed     = decideError{http.StatusBadGateway, "failed", sayFailed}
@@ -478,6 +482,10 @@ func decideFailure(err error) (decideError, bool) {
 		return errDecideAssertion, true
 	case errors.Is(err, ErrKeyRevoked):
 		return errDecideRevoked, true
+	case errors.Is(err, ErrKeyProbation):
+		return errDecideProbation, true
+	case errors.Is(err, ErrClockBack):
+		return errDecideClockBack, true
 	case errors.Is(err, ErrKindRefused):
 		return errDecideKind, true
 	case errors.Is(err, ErrBusy):
@@ -515,10 +523,14 @@ func (a *app) decideSession(w http.ResponseWriter, r *http.Request) (Session, bo
 // with it.
 func (a *app) failDecide(w http.ResponseWriter, s Session, e decideError) {
 	if e == errDecideRevoked {
-		a.sess.endCredential(s.CredentialID)
-		clearCookie(w, SessionCookie+a.cookieSuffix)
+		a.endRevokedSessions(w, s)
 	}
 	writeDecideError(w, e)
+}
+
+func (a *app) endRevokedSessions(w http.ResponseWriter, s Session) {
+	a.sess.endCredential(s.CredentialID)
+	clearCookie(w, SessionCookie+a.cookieSuffix)
 }
 
 // decideChallengeBody is the body of POST /api/decide-challenge: the card,

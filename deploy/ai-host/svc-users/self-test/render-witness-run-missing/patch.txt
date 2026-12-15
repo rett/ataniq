@@ -1,0 +1,2 @@
+- stat d 0 982 750 /run/ataniq-render-witness
++ stat missing - - - /run/ataniq-render-witness

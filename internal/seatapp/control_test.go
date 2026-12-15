@@ -477,3 +477,122 @@ func TestControlCardPageProblems(t *testing.T) {
 		}
 	}
 }
+
+func keyAddCard() ControlCard {
+	return ControlCard{
+		ID: "cc-add", Kind: ControlKindKeyAdd, Code: "P8A-6HJ", BindingSHA256: ctlDigest('a'),
+		HomeName: "tools home", Gate: ctlDigest('b'), SeatKeys: 2,
+		Requested: ctlTime("11:58:07"), Expires: ctlTime("12:03:07"),
+		AddKey: &ControlAddKeyCard{
+			Principal: "seat-owner", ID: testDisplayID,
+			CredentialSHA256: testDisplayID + strings.Repeat("c", 48), KeySHA256: ctlDigest('d'),
+			Kind: "vault-passkey", Model: "vault <test>\u202e", AAGUID: "00000000-0000-4000-8000-000000000001",
+			BackupEligible: true, Words: strings.Fields("acorn bridge cedar delta ember falcon garden harbor"),
+			Expires: ctlTime("12:03:07"),
+		},
+	}
+}
+
+func TestKeyAddCard(t *testing.T) {
+	r, f, session := controlRig(t, ControlState{})
+	c := keyAddCard()
+	f.cards[c.ID] = c
+	page := r.body(t, "/cards/"+c.ID, session)
+	wantAll(t, "key addition", page, "Add an owner passkey",
+		"Approve only if you are adding this key now, at the root terminal.",
+		c.ID, c.HomeName, c.Gate, c.Code, "2 paired credentials", "<dt>Principal</dt><dd>seat-owner</dd>", ">0123456789abcdef<",
+		c.AddKey.CredentialSHA256, c.AddKey.KeySHA256, "acorn bridge cedar delta ember falcon garden harbor",
+		"vault-passkey", `vault &lt;test&gt;\u202e`, "Claimed, not proven", c.AddKey.AAGUID,
+		"Backup eligible</dt><dd>yes", "Backup state</dt><dd>not backed up",
+		"2026-11-22 11:58:07 UTC", "2026-11-22 12:03:07 UTC", `id="approve"`, `id="deny"`)
+	if strings.Contains(page, "<dt>Desk</dt>") || strings.Contains(page, "console shows") {
+		t.Error("a key addition shows desk instructions")
+	}
+	c.AddKey.Principal = ""
+	page = r.body(t, "/cards/"+c.ID, session)
+	wantAll(t, "unbound owner", page, "<dt>Principal</dt><dd><em>this gate's owner</em></dd>", `id="approve"`, `id="deny"`)
+	c.AddKey.AAGUID = ""
+	page = r.body(t, "/cards/"+c.ID, session)
+	_, claims, ok := strings.Cut(page, "<h2>Claimed, not proven</h2>")
+	if !ok {
+		t.Fatal("missing claims heading")
+	}
+	claims, _, _ = strings.Cut(claims, "</dl>")
+	wantAll(t, "claims", claims, "Kind and model", `AAGUID</dt><dd class="mono">none reported</dd>`, "Backup eligible", "Backup state")
+	wantAll(t, "no AAGUID", page, `id="approve"`, `id="deny"`)
+}
+
+func TestKeyAddIncomplete(t *testing.T) {
+	long := strings.Repeat("x", maxControl+1)
+	for name, change := range map[string]func(*ControlCard){
+		"cut model":         func(c *ControlCard) { c.AddKey.Model = long },
+		"cut word":          func(c *ControlCard) { c.AddKey.Words[7] = long },
+		"block":             func(c *ControlCard) { c.AddKey = nil },
+		"model":             func(c *ControlCard) { c.AddKey.Model = "" },
+		"display ID":        func(c *ControlCard) { c.AddKey.ID = "" },
+		"code":              func(c *ControlCard) { c.Code = "" },
+		"home":              func(c *ControlCard) { c.HomeName = "" },
+		"key count":         func(c *ControlCard) { c.SeatKeys = 0 },
+		"gate":              func(c *ControlCard) { c.Gate = "" },
+		"desk principal":    func(c *ControlCard) { c.AddKey.Principal = "desk:owner" },
+		"label as name":     func(c *ControlCard) { c.AddKey.Principal = "this gate's owner" },
+		"credential digest": func(c *ControlCard) { c.AddKey.CredentialSHA256 = "" },
+		"key digest":        func(c *ControlCard) { c.AddKey.KeySHA256 = "" },
+		"kind":              func(c *ControlCard) { c.AddKey.Kind = "" },
+		"aaguid":            func(c *ControlCard) { c.AddKey.AAGUID = "1234" },
+		"cut aaguid":        func(c *ControlCard) { c.AddKey.AAGUID = long },
+		"seven words":       func(c *ControlCard) { c.AddKey.Words = c.AddKey.Words[:7] },
+		"blank word":        func(c *ControlCard) { c.AddKey.Words[2] = "" },
+		"requested":         func(c *ControlCard) { c.Requested = time.Time{} },
+		"expiry":            func(c *ControlCard) { c.AddKey.Expires = time.Time{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, f, session := controlRig(t, ControlState{})
+			c := keyAddCard()
+			change(&c)
+			f.cards[c.ID] = c
+			r.daemon.offer = Offer{Approve: true, Deny: true}
+			page := r.body(t, "/cards/"+c.ID, session)
+			wantAll(t, name, page, `id="cut"`, "Approve is not offered", `id="deny"`)
+			if strings.Contains(page, `id="approve"`) || strings.Contains(page, long) {
+				t.Fatal("incomplete card offered approval or drew an unbounded field")
+			}
+			body := `{"card":"cc-add","action":"approve","signed_off":[],"reason":""}`
+			if w := r.tap(body, session); w.Code != http.StatusConflict {
+				t.Errorf("approval: %d %s", w.Code, w.Body)
+			}
+			if w := r.tap(strings.Replace(body, "approve", "deny", 1), session); w.Code != http.StatusOK {
+				t.Errorf("denial: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestSkillBindingSeat(t *testing.T) {
+	r, f, session := controlRig(t, openWindowState())
+	c := startCard()
+	f.cards[ctlStartID] = c
+	page := r.body(t, "/cards/"+ctlStartID, session)
+	wantAll(t, "unpinned", page, "<dt>Skills</dt><dd>not pinned")
+	c.Start.SkillsPinned = true
+	c.Start.InstructionSHA256 = strings.Repeat("a", 64)
+	c.Start.Skills = []ControlSkillPack{{Name: "sample", SHA256: strings.Repeat("b", 64)}}
+	f.cards[ctlStartID] = c
+	page = r.body(t, "/cards/"+ctlStartID, session)
+	wantAll(t, "pins", page, "Skill sample:", "bbbbbbbbbbbb", "Instruction file:", "aaaaaaaaaaaa")
+	if !c.Whole() {
+		t.Fatal("complete skills list withheld")
+	}
+	c.Start.SkillsMore = 1
+	f.cards[ctlStartID] = c
+	page = r.body(t, "/cards/"+ctlStartID, session)
+	wantAll(t, "bounded", page, "+1 more", "Approve is not offered")
+	if c.Whole() {
+		t.Fatal("omitted skills permitted approval")
+	}
+	body := `{"card":"` + ctlStartID + `","action":"approve","signed_off":[],"reason":""}`
+	wantFailure(t, "approval of omitted skills", r.tap(body, session), 409, "not_allowed", sayNotAllowed+reasonControlCut+".")
+	if calls, _ := r.daemon.decideCounts(); calls != 0 {
+		t.Fatal("seat requested an approval challenge")
+	}
+}

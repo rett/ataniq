@@ -159,7 +159,7 @@ func TestSeatLoginMakesASession(t *testing.T) {
 	}
 
 	w = r.postWith("/api/login", assertionBody(), lc)
-	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"next":"`+afterLogin+`"}` {
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"next":"/cards/"}` {
 		t.Fatalf("login: %d %s", w.Code, w.Body)
 	}
 	if got := r.daemon.logins; len(got) != 1 || got[0].ChallengeID != "0000000000000001" ||
@@ -182,7 +182,7 @@ func TestSeatLoginMakesASession(t *testing.T) {
 		}
 	}
 	s, ok := r.sessionOf(sc.Value)
-	if !ok || s.Credential != "0123456789abcdef" || !bytes.Equal(s.CredentialID, testCredentialID) || s.Kind != "platform-passkey" {
+	if !ok || s.Credential != testDisplayID || !bytes.Equal(s.CredentialID, testCredentialID) || s.Kind != "platform-passkey" {
 		t.Errorf("session %+v %v", s, ok)
 	}
 	// The value is kept only as its digest.
@@ -406,8 +406,9 @@ func TestSeatLoginErrors(t *testing.T) {
 	}
 	// An answer of the daemon that is not of its form is no session.
 	for name, mod := range map[string]func(*fakeDaemon){
-		"display id":     func(d *fakeDaemon) { d.loginRes.Credential = "0123456789ABCDEF" },
+		"display id":     func(d *fakeDaemon) { d.loginRes.Credential = strings.ToUpper(testDisplayID) },
 		"short id":       func(d *fakeDaemon) { d.loginRes.CredentialID = []byte{1} },
+		"unknown kind":   func(d *fakeDaemon) { d.loginRes.Kind = "dev-signer" },
 		"no kind":        func(d *fakeDaemon) { d.loginRes.Kind = "" },
 		"short ch":       func(d *fakeDaemon) { d.loginCh.Challenge = d.loginCh.Challenge[:31] },
 		"short allow id": func(d *fakeDaemon) { d.loginCh.Allow = [][]byte{{1, 2, 3}} },
@@ -548,6 +549,7 @@ func TestSeatLoginPage(t *testing.T) {
 		"/api/login-challenge", "/api/login", "allowCredentials", `userVerification: "required"`, "timeout: 120000",
 		`credentials: "same-origin"`, `referrerPolicy: "strict-origin"`, `referrer: ""`, "rpId: root.dataset.rpId",
 		"credential_id", "client_data_json", "authenticator_data", "signature",
+		`out.next !== "/cards/" && out.next !== "/control/"`,
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("the script lacks %q", want)

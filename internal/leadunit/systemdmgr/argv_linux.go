@@ -59,8 +59,9 @@ func userManagerGroupArgv() []string {
 // wrapping [ErrScope] and [leadunit.ErrInvalidSpec] ([checkSpecScope]). The
 // properties, in order, are [leadunit.FixedProperties]; BindsTo, PartOf and
 // After for a Parent; MemoryMax, MemorySwapMax and TasksMax for Limits; for a
-// bound spec [leadunit.ManagedProperties] (User, Group, Slice and the go-file
-// condition, see [managedProperty]) and then the stdio descriptors (see
+// bound spec [leadunit.ManagedProperties] (User, Group, Slice, the go-file
+// condition and, for a workload that has one, its one supplementary group, see
+// [managedProperty]) and then the stdio descriptors (see
 // [stdioSlots]); and the description, the working directory, the environment
 // and the command. The user-scope call of an unbound spec carries none of the
 // bound spec's properties and is byte for byte what it always was.
@@ -276,12 +277,17 @@ func limitProperty(p leadunit.Property) ([]string, error) {
 }
 
 // managedProperty renders one of [leadunit.ManagedProperties] as the name, the
-// signature and the value the bus takes: User, Group and Slice are strings, and
+// signature and the value the bus takes: User, Group and Slice are strings,
 // ConditionPathExists is the bus property Conditions of signature a(sbbs) with
 // one entry: the condition type, "trigger" false, "negate" false and the path
-// as its parameter. A property this table does not know, and an empty value,
-// are errors, as for [fixedProperty]: a property added to the managed set
-// cannot be dropped from the call.
+// as its parameter, and SupplementaryGroups is a list of strings ("as") with
+// exactly one entry, the decimal id of one group that
+// [leadunit.ValidGroupID] accepts (systemd reads a decimal entry as a gid, so
+// no name service is asked). A property this table does not know, and an
+// empty value, are errors, as for [fixedProperty]: a property added to the
+// managed set cannot be dropped from the call. A SupplementaryGroups value of
+// two ids, of an id that is not canonical decimal, or of one ValidGroupID
+// refuses, is an error too, whatever [leadunit.Spec.Validate] said.
 func managedProperty(p leadunit.Property) ([]string, error) {
 	if p.Value != "" {
 		switch p.Name {
@@ -289,6 +295,10 @@ func managedProperty(p leadunit.Property) ([]string, error) {
 			return []string{p.Name, "s", p.Value}, nil
 		case "ConditionPathExists":
 			return []string{"Conditions", "a(sbbs)", "1", "ConditionPathExists", "false", "false", p.Value}, nil
+		case "SupplementaryGroups":
+			if n, err := strconv.ParseUint(p.Value, 10, 32); err == nil && strconv.FormatUint(n, 10) == p.Value && leadunit.ValidGroupID(uint32(n)) {
+				return []string{p.Name, "as", "1", p.Value}, nil
+			}
 		}
 	}
 	return nil, fmt.Errorf("systemdmgr: no bus rendering for managed property %s=%q", p.Name, p.Value)

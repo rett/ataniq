@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ataniq/internal/approval/ownerwire"
+	"ataniq/internal/approval/seatauth"
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/peercred"
 )
@@ -49,10 +50,12 @@ const (
 
 // adminKinds is the kind of each operation's request, in the order of
 // [AdminOps].
-var adminKinds = []struct {
+type adminKind struct {
 	op   AdminOp
 	kind byte
-}{
+}
+
+var adminKinds = append([]adminKind{
 	{AdminBreakGlassList, 0x10},
 	{AdminBreakGlassOpen, 0x11},
 	{AdminPairCode, 0x20},
@@ -61,9 +64,9 @@ var adminKinds = []struct {
 	{AdminPairReject, 0x23},
 	{AdminDeskUnlock, 0x30},
 	{AdminDeskBrakeOff, 0x31},
-}
+}, devAdminKinds...)
 
-// AdminOps returns the eight operations, in a fixed order.
+// AdminOps returns this build's root operations, in a fixed order.
 func AdminOps() []AdminOp {
 	out := make([]AdminOp, 0, len(adminKinds))
 	for _, k := range adminKinds {
@@ -72,7 +75,7 @@ func AdminOps() []AdminOp {
 	return out
 }
 
-// AdminOpKind returns the frame kind of one of the eight root operations.
+// AdminOpKind returns the request frame kind of a root operation.
 func AdminOpKind(op AdminOp) (byte, bool) {
 	for _, k := range adminKinds {
 		if k.op == op {
@@ -112,20 +115,23 @@ const (
 	AdminNoPairing         = "no-pairing"
 	AdminPairingChanged    = "pairing-changed"
 	AdminPairingExpired    = "pairing-expired"
+	AdminCredentialInvalid = "credential-invalid"
+	AdminOwnerRecovery     = ownerwire.CodeOwnerRecovery
 	AdminKeysUnavailable   = "keys-unavailable"
 	AdminKeysFull          = "keys-full"
-	AdminSeatConfirmNeeded = "seat-confirm-needed"
+	AdminSeatConfirmNeeded = ownerwire.CodeSeatConfirmNeeded
+	AdminNotEnrolled       = "not-enrolled"
 	AdminFailed            = "failed"
 )
 
 // AdminWords returns the refusal words, in a fixed order.
 func AdminWords() []string {
-	return []string{
+	return append([]string{
 		AdminUnknownOp, AdminMalformed, AdminConnUnknown, AdminConnGone, AdminLocked, AdminWindowOpen,
 		AdminTargetUnknown, AdminStartNever, AdminOpNotBuilt, AdminMinutes, AdminReasonNeeded, AdminReasonInvalid,
 		AdminJournal, AdminDeskUnknown, AdminNotLocked, AdminPairingOpen, AdminNoPairing, AdminPairingChanged,
-		AdminPairingExpired, AdminKeysUnavailable, AdminKeysFull, AdminSeatConfirmNeeded, AdminFailed,
-	}
+		AdminPairingExpired, AdminCredentialInvalid, AdminOwnerRecovery, AdminKeysUnavailable, AdminKeysFull, AdminSeatConfirmNeeded, AdminNotEnrolled, AdminFailed,
+	}, devAdminWords...)
 }
 
 // AdminEmpty is the params of an operation that takes none, and the result of
@@ -139,7 +145,8 @@ type adminHelloBody struct {
 
 // adminRefusal is the body of a refused reply.
 type adminRefusal struct {
-	Code string `json:"code"`
+	CredentialUncertain bool   `json:"credential_uncertain,omitempty"`
+	Code                string `json:"code"`
 }
 
 // AdminTarget is a lead at its launch.
@@ -201,6 +208,7 @@ type AdminOpened struct {
 // AdminPairCodeParams is the params of pair.code.
 type AdminPairCodeParams struct {
 	Replace bool `json:"replace"`
+	Add     bool `json:"add,omitempty"`
 }
 
 // AdminPairCodeResult is the result of pair.code. The code is in this reply
@@ -227,13 +235,17 @@ const (
 	AdminPhaseWaiting = ownerwire.PairWaiting
 	AdminPhasePending = ownerwire.PairPending
 	AdminPhaseExpired = ownerwire.PairExpired
+	AdminPhaseCard    = seatauth.PairCard
 )
 
-// AdminPaired is the result of pair.confirm: the credential put on the list.
+// AdminPaired is the result of pair.confirm. A nonempty Card means the
+// credential still needs the seat's approval. Code is that card's short code.
 type AdminPaired struct {
 	ID    string `json:"id"`
 	Words string `json:"words"`
 	Kind  string `json:"kind"`
+	Card  string `json:"card,omitempty"`
+	Code  string `json:"code,omitempty"`
 }
 
 // AdminDeskParams is the params of desk.unlock and desk.brake-off.
@@ -264,7 +276,10 @@ var ErrAdminProtocol = errors.New("admin: not the daemon's admin protocol")
 
 // AdminRefusedError is a reply that refused the request with a word of the
 // closed set.
-type AdminRefusedError struct{ Word string }
+type AdminRefusedError struct {
+	Word                string
+	CredentialUncertain bool
+}
 
 func (e *AdminRefusedError) Error() string { return "admin: refused: " + e.Word }
 
@@ -340,7 +355,10 @@ func AdminCall(ctx context.Context, conn net.Conn, op AdminOp, params, result an
 		if err := frame.Unmarshal(f.Body, &r, adminBodyMax); err != nil || !slices.Contains(AdminWords(), r.Code) {
 			return fmt.Errorf("%w: the refusal is not one of the words", ErrAdminProtocol)
 		}
-		return &AdminRefusedError{Word: r.Code}
+		if r.CredentialUncertain && (op != AdminPairConfirm || r.Code != AdminOwnerRecovery) {
+			return fmt.Errorf("%w: unexpected uncertain credential", ErrAdminProtocol)
+		}
+		return &AdminRefusedError{Word: r.Code, CredentialUncertain: r.CredentialUncertain}
 	}
 	return fmt.Errorf("%w: a reply of kind %#02x", ErrAdminProtocol, f.Kind)
 }

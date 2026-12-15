@@ -73,12 +73,13 @@ func seatReads(b []byte, dst any) error {
 }
 
 const (
-	ctlCard   = "cc-0123456789abcdef0123456789abcdef"
-	ctlDigest = "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d"
-	ctlCred   = "0011223344556677"
-	ctlChalID = "8899aabbccddeeff"
-	ctlTime   = "2026-11-28T10:42:07Z"
-	ctlLater  = "2026-11-28T10:47:07Z"
+	controlDisplayID = "0123456789abcdef"
+	ctlCard          = "cc-0123456789abcdef0123456789abcdef"
+	ctlDigest        = "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d"
+	ctlCred          = "0011223344556677"
+	ctlChalID        = "8899aabbccddeeff"
+	ctlTime          = "2026-11-28T10:42:07Z"
+	ctlLater         = "2026-11-28T10:47:07Z"
 )
 
 // ctlAssertion is an assertion of the wire's lengths, and its JSON.
@@ -101,10 +102,10 @@ func TestControlWire(t *testing.T) {
 		}{
 			{`{"verb":"state"}`, `{"verb":"state"}`, SeatControlParams{Verb: "state"}},
 			{`{"verb":"show","card":"` + ctlCard + `"}`, `{"card":"` + ctlCard + `","verb":"show"}`, SeatControlParams{Verb: "show", Card: ctlCard}},
-			{`{"verb":"act","act":"lock","principal":"desk:owner","epoch":0}`, `{"act":"lock","principal":"desk:owner","verb":"act"}`,
-				SeatControlParams{Verb: "act", Act: "lock", Principal: "desk:owner"}},
-			{`{"verb":"act","act":"close","principal":"desk:owner","epoch":3}`, `{"act":"close","epoch":3,"principal":"desk:owner","verb":"act"}`,
-				SeatControlParams{Verb: "act", Act: "close", Principal: "desk:owner", Epoch: 3}},
+			{`{"verb":"act","credential":"` + controlDisplayID + `","act":"lock","principal":"desk:owner","epoch":0}`, `{"act":"lock","credential":"` + controlDisplayID + `","principal":"desk:owner","verb":"act"}`,
+				SeatControlParams{Verb: "act", Credential: controlDisplayID, Act: "lock", Principal: "desk:owner"}},
+			{`{"verb":"act","credential":"` + controlDisplayID + `","act":"close","principal":"desk:owner","epoch":3}`, `{"act":"close","credential":"` + controlDisplayID + `","epoch":3,"principal":"desk:owner","verb":"act"}`,
+				SeatControlParams{Verb: "act", Credential: controlDisplayID, Act: "close", Principal: "desk:owner", Epoch: 3}},
 			{`{"verb":"challenge","card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","decision":"approve","credential":"` + ctlCred + `"}`,
 				`{"card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","credential":"` + ctlCred + `","decision":"approve","verb":"challenge"}`,
 				SeatControlParams{Verb: "challenge", Card: ctlCard, CardSHA256: ctlDigest, Decision: "approve", Credential: ctlCred}},
@@ -210,11 +211,11 @@ func TestControlWire(t *testing.T) {
 			`{"verb":"state","card":"` + ctlCard + `"}`,
 			`{"verb":"show","card":"` + ctlCard + `","principal":"desk:owner"}`,
 			`{"verb":"show","card":"ap-feature-x"}`,
-			`{"verb":"act","act":"lock","principal":"desk:owner","epoch":2}`,
-			`{"verb":"act","act":"close","principal":"desk:owner","epoch":0}`,
-			`{"verb":"act","act":"open","principal":"desk:owner"}`,
-			`{"verb":"act","act":"lock","principal":"Desk:Owner"}`,
-			`{"verb":"act","act":"lock","principal":"desk:owner","card":"` + ctlCard + `"}`,
+			`{"verb":"act","credential":"` + controlDisplayID + `","act":"lock","principal":"desk:owner","epoch":2}`,
+			`{"verb":"act","credential":"` + controlDisplayID + `","act":"close","principal":"desk:owner","epoch":0}`,
+			`{"verb":"act","credential":"` + controlDisplayID + `","act":"open","principal":"desk:owner"}`,
+			`{"verb":"act","credential":"` + controlDisplayID + `","act":"lock","principal":"Desk:Owner"}`,
+			`{"verb":"act","credential":"` + controlDisplayID + `","act":"lock","principal":"desk:owner","card":"` + ctlCard + `"}`,
 			`{"verb":"challenge","card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","decision":"approve","credential":"xyz"}`,
 			`{"verb":"challenge","card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","decision":"approve","credential":"` + ctlCred + `","challenge_id":"` + ctlChalID + `"}`,
 			`{"verb":"decide","challenge_id":"zz","card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","decision":"deny","assertion":` + assertionJSON + `}`,
@@ -229,8 +230,8 @@ func TestControlWire(t *testing.T) {
 			`{"verb":"state","after":0}`,
 			`{"verb":"show","card":"` + ctlCard + `","epoch":0}`,
 			`{"verb":"show","card":"` + ctlCard + `","after":0}`,
-			`{"verb":"act","act":"lock","principal":"desk:owner","after":0}`,
-			`{"verb":"act","act":"close","principal":"desk:owner","epoch":3,"after":0}`,
+			`{"verb":"act","credential":"` + controlDisplayID + `","act":"lock","principal":"desk:owner","after":0}`,
+			`{"verb":"act","credential":"` + controlDisplayID + `","act":"close","principal":"desk:owner","epoch":3,"after":0}`,
 			`{"verb":"notices","epoch":0}`,
 			`{"verb":"challenge","card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","decision":"approve","credential":"` + ctlCred + `","epoch":0}`,
 			`{"verb":"challenge","card":"` + ctlCard + `","card_sha256":"` + ctlDigest + `","decision":"approve","credential":"` + ctlCred + `","after":0}`,
@@ -247,6 +248,27 @@ func TestControlWire(t *testing.T) {
 			if _, err := DecodeSeatControlResult(verb, []byte(r)); err == nil {
 				t.Errorf("%s %s was read", verb, r)
 			}
+		}
+	})
+
+	t.Run("KeyAdd", func(t *testing.T) {
+		p := ControlPending{ID: ctlCard, Kind: "key-add", Asked: ctlTime, ExpiresAt: ctlLater}
+		r := SeatControlResult{Verb: "state", State: &SeatControlState{Desks: []ControlDesk{}, Credentials: []ControlCredential{}, Pending: []ControlPending{p}}}
+		b, err := EncodeSeatControlResult(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := DecodeSeatControlResult("state", b); err != nil || got.State.Pending[0] != p {
+			t.Fatalf("key-add state: %s (%v)", b, err)
+		}
+		for _, bad := range []string{strings.Replace(string(b), `"principal":""`, `"principal":"desk:owner"`, 1),
+			strings.Replace(string(b), "key-add", "key-ad", 1)} {
+			if _, err := DecodeSeatControlResult("state", []byte(bad)); err == nil {
+				t.Errorf("accepted %s", bad)
+			}
+		}
+		if _, err := DecodeSeatControlParams([]byte(`{"verb":"act","credential":"` + ctlCred + `","act":"key-add","principal":"desk:owner"}`)); err == nil {
+			t.Fatal("a seat act could request an add")
 		}
 	})
 

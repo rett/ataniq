@@ -23,8 +23,9 @@ const devSetBuildsRootSentence = "ataniqd activation set-builds: refusing to run
 
 const devSetBuildsMaxEpoch = "18446744073709551615"
 
-// devSetBuildsFlagNames are the six flags in the order of the usage line.
-var devSetBuildsFlagNames = []string{"ataniqd", "ataniq-holder", "ataniq-launcher", "ataniq-probe", "ataniq-hook", "ataniq-home"}
+// devSetBuildsFlagNames are the eight flags in the order of the usage line.
+var devSetBuildsFlagNames = []string{"ataniqd", "ataniq-holder", "ataniq-launcher", "ataniq-probe", "ataniq-hook", "ataniq-home",
+	"ataniq-render", "ataniq-render-witness"}
 
 // devSetBuildsRead returns a testdata file of internal/activation.
 func devSetBuildsRead(t *testing.T, name string) []byte {
@@ -42,7 +43,7 @@ func devSetBuildsHash(n int) string {
 	return strings.Repeat(strconv.Itoa(n), 64)
 }
 
-// devSetBuildsNew returns six new distinct hashes, one per flag.
+// devSetBuildsNew returns eight new distinct hashes, one per flag.
 func devSetBuildsNew() []string {
 	var out []string
 	for i := range devSetBuildsFlagNames {
@@ -51,7 +52,7 @@ func devSetBuildsNew() []string {
 	return out
 }
 
-// devSetBuildsArgs is the command line of the six hashes.
+// devSetBuildsArgs is the command line of the eight hashes.
 func devSetBuildsArgs(hashes []string) []string {
 	args := []string{"activation", "set-builds"}
 	for i, n := range devSetBuildsFlagNames {
@@ -107,8 +108,10 @@ func devSetBuildsWithEpoch(t *testing.T, epoch uint64) []byte {
 }
 
 // devSetBuildsSplice is the deploy helper's own check, as the input cut at the
-// seven values that may change: it returns the input with the epoch digits and
-// the six hash values put in. hashes are in the order of the flags.
+// values that may change: it returns the input with the epoch digits and the
+// hash values of builds put in, and the render pair put in after the probe's
+// value when the input has none. hashes are the eight in the order of the
+// flags.
 func devSetBuildsSplice(t *testing.T, in []byte, epoch string, hashes []string) []byte {
 	t.Helper()
 	s := string(in)
@@ -128,16 +131,34 @@ func devSetBuildsSplice(t *testing.T, in []byte, epoch string, hashes []string) 
 	k := strings.Index(rest, first) + len(first)
 	out.WriteString(rest[:k])
 	rest = rest[k:]
-	// The six values in the order of builds in RFC 8785 form: holder, home,
-	// hook, launcher, probe, ataniqd; hashes are in the order of the flags.
-	byKey := []string{hashes[1], hashes[5], hashes[4], hashes[2], hashes[3], hashes[0]}
-	nexts := []string{`","ataniq-home":"`, `","ataniq-hook":"`, `","ataniq-launcher":"`, `","ataniq-probe":"`, `","ataniqd":"`}
-	for n, h := range byKey {
+	// The values in the order of builds in RFC 8785 form: holder, home, hook,
+	// launcher, probe, render, render witness, ataniqd; hashes are in the
+	// order of the flags. An input without the render pair has the probe's
+	// value followed by the daemon's member: the pair goes in between.
+	byKey := []string{hashes[1], hashes[5], hashes[4], hashes[2], hashes[3], hashes[6], hashes[7], hashes[0]}
+	nexts := []string{`","ataniq-home":"`, `","ataniq-hook":"`, `","ataniq-launcher":"`, `","ataniq-probe":"`,
+		`","ataniq-render":"`, `","ataniq-render-witness":"`, `","ataniqd":"`}
+	pair := strings.Contains(rest, `"ataniq-render":"`)
+	if pair != strings.Contains(rest, `"ataniq-render-witness":"`) {
+		t.Fatal("the input has one member of the render pair")
+	}
+	for n := 0; n < len(byKey); n++ {
 		if len(rest) < 64 {
 			t.Fatal("the input ends inside builds")
 		}
-		out.WriteString(h)
+		out.WriteString(byKey[n])
 		rest = rest[64:]
+		if !pair && n == 4 {
+			// The input has no pair: the probe's value is followed by the
+			// daemon's member, and the pair goes in between.
+			if !strings.HasPrefix(rest, nexts[6]) {
+				t.Fatalf("after the probe's hash the input has %.20q, want %q", rest, nexts[6])
+			}
+			out.WriteString(nexts[4] + byKey[5] + nexts[5] + byKey[6] + nexts[6])
+			rest = rest[len(nexts[6]):]
+			n = 6
+			continue
+		}
 		if n < len(nexts) {
 			if !strings.HasPrefix(rest, nexts[n]) {
 				t.Fatalf("after hash %d the input has %.20q, want %q", n, rest, nexts[n])
@@ -163,8 +184,51 @@ func TestDevSetBuilds(t *testing.T) {
 		want.ActivationEpoch++
 		want.Builds.Ataniqd, want.Builds.Holder, want.Builds.Launcher = hashes[0], hashes[1], hashes[2]
 		want.Builds.Probe, want.Builds.Hook, want.Builds.Home = hashes[3], hashes[4], hashes[5]
+		want.Builds.Render, want.Builds.RenderWitness = hashes[6], hashes[7]
 		if got := devSetBuildsDecode(t, []byte(out)); !reflect.DeepEqual(got, want) {
 			t.Errorf("output %+v, want %+v", got, want)
+		}
+	})
+
+	// The fixture is a waiver from before the render pair: the output gains
+	// it. A waiver that has the pair has it replaced like the other six.
+	t.Run("RenderPair", func(t *testing.T) {
+		if bytes.Contains(fixture, []byte("ataniq-render")) {
+			t.Fatal("the fixture already has a render member")
+		}
+		first, second := devSetBuildsNew(), devSetBuildsNew()
+		for i := range second {
+			second[i] = devSetBuildsHash(9 - i)
+		}
+		code, once, errOut := devSetBuildsRun(t, fixture, devSetBuildsArgs(first))
+		if code != leaddaemon.ExitOK || errOut != "" {
+			t.Fatalf("exit %d, stderr %q", code, errOut)
+		}
+		got := devSetBuildsDecode(t, []byte(once))
+		if got.Builds.Render != first[6] || got.Builds.RenderWitness != first[7] {
+			t.Errorf("the pair is %q %q, want %q %q", got.Builds.Render, got.Builds.RenderWitness, first[6], first[7])
+		}
+		if err := got.Builds.Check(activation.ExeRender, first[6]); err != nil {
+			t.Errorf("the render hash does not check: %v", err)
+		}
+		if err := got.Builds.Check(activation.ExeRenderWitness, first[7]); err != nil {
+			t.Errorf("the render witness hash does not check: %v", err)
+		}
+		code, twice, errOut := devSetBuildsRun(t, []byte(once), devSetBuildsArgs(second))
+		if code != leaddaemon.ExitOK || errOut != "" {
+			t.Fatalf("second run: exit %d, stderr %q", code, errOut)
+		}
+		if want := devSetBuildsSplice(t, []byte(once), "5", second); twice != string(want) {
+			t.Errorf("a waiver with the pair: the output is not the input with the epoch and the eight hashes put in:\n got %s\nwant %s", twice, want)
+		}
+		if len(twice) != len(once) {
+			t.Errorf("a waiver with the pair: output %d bytes, input %d", len(twice), len(once))
+		}
+		// One member of the pair alone is no waiver set-builds takes.
+		half := strings.Replace(once, `,"ataniq-render-witness":"`+first[7]+`"`, "", 1)
+		code, out, errOut := devSetBuildsRun(t, []byte(half), devSetBuildsArgs(second))
+		if code != leaddaemon.ExitConfig || out != "" || !strings.Contains(errOut, "builds.ataniq-render-witness: missing member") {
+			t.Errorf("half a pair: exit %d, stdout %q, stderr %q", code, out, errOut)
 		}
 	})
 
@@ -240,7 +304,9 @@ func TestDevSetBuilds(t *testing.T) {
 			if c.epoch == 9 || c.epoch == 99 {
 				grow = 1
 			}
-			if len(out) != len(in)+grow {
+			// The render pair, which the input lacks, adds its two members.
+			pair := len(`,"ataniq-render":"","ataniq-render-witness":""`) + 2*64
+			if len(out) != len(in)+grow+pair {
 				t.Errorf("epoch %d: output %d bytes, input %d", c.epoch, len(out), len(in))
 			}
 		}
@@ -264,13 +330,14 @@ func TestDevSetBuilds(t *testing.T) {
 			t.Errorf("the second output is not the first with the epoch raised")
 		}
 		// With the input's own hashes only the epoch value differs.
-		in := devSetBuildsDecode(t, fixture)
-		own := []string{in.Builds.Ataniqd, in.Builds.Holder, in.Builds.Launcher, in.Builds.Probe, in.Builds.Hook, in.Builds.Home}
-		code, out, errOut := devSetBuildsRun(t, fixture, devSetBuildsArgs(own))
+		in := devSetBuildsDecode(t, []byte(once))
+		own := []string{in.Builds.Ataniqd, in.Builds.Holder, in.Builds.Launcher, in.Builds.Probe, in.Builds.Hook, in.Builds.Home,
+			in.Builds.Render, in.Builds.RenderWitness}
+		code, out, errOut := devSetBuildsRun(t, []byte(once), devSetBuildsArgs(own))
 		if code != leaddaemon.ExitOK || errOut != "" {
 			t.Fatalf("own hashes: exit %d, stderr %q", code, errOut)
 		}
-		if want := strings.Replace(string(fixture), `"activation_epoch":"3"`, `"activation_epoch":"4"`, 1); out != want {
+		if want := strings.Replace(once, `"activation_epoch":"4"`, `"activation_epoch":"5"`, 1); out != want {
 			t.Errorf("with its own hashes the output differs from the input in more than the epoch")
 		}
 	})

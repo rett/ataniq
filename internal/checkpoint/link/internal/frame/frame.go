@@ -45,10 +45,21 @@ const (
 	OwnerSlotStatus                  // canonical slot-status request
 )
 
+const (
+	AnchorAdvance     Kind = OwnerSlotStatus + 1 + iota // signed render-anchor/1 record
+	AnchorRead                                          // broker public key, challenge, broker signature
+	OwnerAnchorEnroll                                   // expected epoch, broker public key
+	OwnerAnchorStatus                                   // expected epoch, slot fingerprint, challenge
+	OwnerAnchorRetire                                   // expected epoch, slot fingerprint
+	AnchorAnswer                                        // A1 signed receipt, refusal or read answer
+	AnchorStatus                                        // owner slot status JSON, challenged disposition signature
+)
+
 var arity = [...]int{
 	Read: 3, OwnerRead: 1, Claim: 5, Advance: 5, Enroll: 2, Release: 1, Retire: 1,
 	Receipt: 2, View: 1, Fresh: 2, Prior: 2, Failure: 2, Connect: 3, Granted: 1, Poll: 0, Idle: 0, Settle: 3, OwnerSettle: 1, PendingRead: 3, OwnerStatus: 1, OwnerAcknowledge: 1, DirectoryStatus: 2,
 	SessionRead: 4, Yield: 5, Reclaim: 5, OwnerPolicy: 1, OwnerReclaimAck: 1, OwnerSlotStatus: 1,
+	AnchorAdvance: 1, AnchorRead: 3, OwnerAnchorEnroll: 2, OwnerAnchorStatus: 3, OwnerAnchorRetire: 2, AnchorAnswer: 1, AnchorStatus: 2,
 }
 var ErrProtocol = errors.New("checkpoint link: invalid frame")
 
@@ -62,7 +73,7 @@ func New(kind Kind, fields ...[]byte) Message { return Message{Kind: kind, Field
 
 func (k Kind) Mutation() bool {
 	switch k {
-	case Claim, Advance, Enroll, Release, Retire, Settle, OwnerSettle, OwnerAcknowledge, Yield, Reclaim, OwnerPolicy, OwnerReclaimAck:
+	case Claim, Advance, Enroll, Release, Retire, Settle, OwnerSettle, OwnerAcknowledge, Yield, Reclaim, OwnerPolicy, OwnerReclaimAck, AnchorAdvance, OwnerAnchorEnroll, OwnerAnchorRetire:
 		return true
 	}
 	return false
@@ -101,6 +112,10 @@ func ReadMessage(r io.Reader) (Message, error) {
 
 // ReadAfterHeader invokes ready once after validating the length prefix.
 func ReadAfterHeader(r io.Reader, ready func() error) (Message, error) {
+	return readFrame(r, ready, arity[:])
+}
+
+func readFrame(r io.Reader, ready func() error, fields []int) (Message, error) {
 	var prefix [4]byte
 	if _, err := io.ReadFull(r, prefix[:]); err != nil {
 		return Message{}, err
@@ -119,10 +134,10 @@ func ReadAfterHeader(r io.Reader, ready func() error) (Message, error) {
 		return Message{}, err
 	}
 	k := Kind(b[1])
-	if b[0] != 2 || k == 0 || int(k) >= len(arity) {
+	if b[0] != 2 || k == 0 || int(k) >= len(fields) {
 		return Message{}, ErrProtocol
 	}
-	m := Message{Kind: k, Fields: make([][]byte, arity[k])}
+	m := Message{Kind: k, Fields: make([][]byte, fields[k])}
 	b = b[2:]
 	if k.Mutation() {
 		if len(b) < len(m.Nonce) {

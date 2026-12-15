@@ -40,6 +40,8 @@ var closureRepoDeps = []string{
 	"ataniq/internal/pidfd",                // the boot identity
 	"ataniq/internal/systemd",              // systemdmgr's parser of properties
 	"ataniq/internal/unitid",               // the tuple and the unit names
+
+	"ataniq/internal/launchhandoff/definition", // the approved definition of a managed start
 }
 
 // forbiddenUnder are the packages, and everything under them, that the launcher

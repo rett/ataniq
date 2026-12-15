@@ -49,6 +49,9 @@ func (in Inputs) profileInputs(uid, gid uint32) (profile.Inputs, error) {
 	if s := in.Sources.Seccomp; s != nil {
 		pin.SeccompFile, pin.SeccompSHA256 = s.File, s.SHA256
 	}
+	// The render gate folder, which only a managed start names: Run refuses
+	// it for a scratch start and the holder pins it to the layout's.
+	pin.RenderGateDir = in.Sources.RenderGateDir
 	for _, p := range in.Sources.ExtraPlaceholders {
 		pin.ExtraPlaceholders = append(pin.ExtraPlaceholders, profile.Placeholder{Rel: p.Rel, Source: p.Source, Dir: p.Dir})
 	}

@@ -45,6 +45,7 @@ const (
 	RoleAssignment      = "assignment"
 	RoleProjection      = "projection"
 	RoleExtra           = "extra-placeholder"
+	RoleRenderGate      = "render-gate"
 )
 
 // Bind is one row of the bind table (the lead-hosting design, section 3.3).
@@ -180,8 +181,14 @@ func (in Inputs) table(treeInside, mirrorInside string) []Bind {
 	t = append(t,
 		ro(AssignmentInside, in.AssignmentDir, RoleAssignment, true),
 		ro(ProjectionInside, in.ProjectionDir, RoleProjection, true),
-		Bind{Kind: KindRemountRO, Inside: rootInsidePath, IsDir: true},
 	)
+	// The folder of the render broker's gate socket, only when the inputs
+	// name it: read-only, so the lead can connect to the socket in it and
+	// cannot make, remove or replace a file there.
+	if in.RenderGateDir != "" {
+		t = append(t, ro(RenderGateInside, in.RenderGateDir, RoleRenderGate, true))
+	}
+	t = append(t, Bind{Kind: KindRemountRO, Inside: rootInsidePath, IsDir: true})
 	markWritable(t)
 	return t
 }
@@ -208,8 +215,9 @@ func markWritable(t []Bind) {
 // formed, no inside path appears twice, a parent comes before what is bound
 // over it, a row lies only below a read-write bind or a tmpfs (never below a
 // read-only bind, /dev, /proc or a symlink), LeadWritable and Within say
-// what they must, and no row has a source that is, or lies below, the source
-// of a read-write row, that is, in a host folder the lead can write.
+// what they must, no row has a source that is, or lies below, the source
+// of a read-write row, that is, in a host folder the lead can write, and the
+// render gate row, if there is one, is exactly what checkRenderGate allows.
 func ValidateTable(t []Bind) error {
 	n := len(t)
 	if n < 2 || t[0].Kind != KindTmpfs || t[0].Inside != rootInsidePath {
@@ -253,7 +261,57 @@ func ValidateTable(t []Bind) error {
 			return refuse("bind "+t[i].Inside, "the lead-writable flag does not match the table")
 		}
 	}
+	if err := checkRenderGate(t); err != nil {
+		return err
+	}
 	return checkSourcesNotWritable(t)
+}
+
+// checkRenderGate refuses a table whose render gate row is not exactly the
+// one the profile makes, or that binds anything else at or below its place.
+// A table has at most one row of the role RoleRenderGate, and that row is a
+// read-only bind (never read-write) of a folder (never a file), at
+// RenderGateInside and nowhere else, not optional and not inside a folder the
+// lead can write. No other row lies at or below RenderGateInside, and no other
+// row has a source that is, lies in or contains the render gate folder: the
+// folder holds the broker's gate socket alone, and nothing else of the host
+// comes into the sandbox through it. The source itself is not judged here: the
+// profile does not know the host's layout, and the holder pins the source to
+// the layout's folder.
+func checkRenderGate(t []Bind) error {
+	gate := -1
+	for i, b := range t {
+		field := "bind " + b.Inside
+		if b.SourceRole != RoleRenderGate {
+			if b.Inside == RenderGateInside || below(b.Inside, RenderGateInside) {
+				return refuse(field, "only the render gate row (%s) binds at or below %s", RoleRenderGate, RenderGateInside)
+			}
+			continue
+		}
+		switch {
+		case gate >= 0:
+			return refuse(field, "the table has a second render gate row (the first is bind %d)", gate)
+		case b.Kind != KindRoBind:
+			return refuse(field, "the render gate row must be a read-only bind, not %s", b.Kind)
+		case b.Inside != RenderGateInside:
+			return refuse(field, "the render gate row must bind at %s", RenderGateInside)
+		case !b.IsDir:
+			return refuse(field, "the render gate row binds the socket's folder, not a file")
+		case b.Optional || b.LeadWritable || b.Within != "" || b.Target != "":
+			return refuse(field, "the render gate row is neither optional nor in a folder the lead can write")
+		}
+		gate = i
+	}
+	if gate < 0 {
+		return nil
+	}
+	src := t[gate].Source
+	for i, b := range t {
+		if i != gate && b.Source != "" && related(b.Source, src) {
+			return refuse("bind "+b.Inside, "the source %s is, lies in or contains the render gate folder %s: the folder holds the broker's gate socket alone", b.Source, src)
+		}
+	}
+	return nil
 }
 
 // checkSourcesNotWritable refuses a row whose source is, or lies below, the

@@ -100,7 +100,7 @@
       signature: b64e(r.signature)
     });
     // Only a path of the seat itself is followed.
-    if (!out || out.next !== "/cards/") { throw "failed"; }
+    if (!out || (out.next !== "/cards/" && out.next !== "/control/")) { throw "failed"; }
     return out.next;
   }
 

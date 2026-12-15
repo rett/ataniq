@@ -36,6 +36,7 @@ import (
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
+	"ataniq/internal/managedprovision"
 	"ataniq/internal/peercred"
 	"ataniq/internal/pidfd"
 	"ataniq/internal/seatgate"
@@ -160,6 +161,8 @@ type ManagedConfig struct {
 	// planner over the registry, the home client, the directory and root's
 	// files in this folder (managed_plan_linux.go); empty, a test wants none.
 	SandboxInputs string
+	// inputsRule replaces root ownership only in tests over a private tree.
+	inputsRule *managedprovision.Rule
 	// Drive and Plan replace the composed drive and the SandboxInputs planner
 	// in tests. Only the composed drive provides launch secrets for views.
 	Drive func(ctx context.Context, g StartGrant, rechecks StartRechecks) error
@@ -858,7 +861,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		rootRecheck: m.cfg.RootRecheck, ctx: ctx, logf: m.logf}
 	planner := managedPlanner{plan: m.cfg.Plan}
 	if planner.plan == nil && m.cfg.SandboxInputs != "" {
-		source := newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, rootInputsReader(m.cfg.SandboxInputs), m.cfg.Instance.Authority, m.logf)
+		source := newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, m.cfg.readInputs, m.cfg.Instance.Authority, m.logf)
 		planner.plan, planner.boundFacts = source.plan, source.boundFacts
 	}
 	if d := m.drive; d != nil {
@@ -939,6 +942,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			cardDesk, cardDesks, attach = m.cfg.Cards(desk, slicesClone(desks))
 		}
 		cards, err = NewControlCards(ControlCardsConfig{
+			Journal: journal.Event, NewestAt: journal.NewestAt,
 			Desk: cardDesk, Auth: trust.auth, Keys: trust.keys, Gate: trust.gate, Pinned: trust.pinned,
 			HomeName: m.cfg.HomeName, Desks: cardDesks, Leads: managedLeads{m}, Now: m.Clock.Now, Rand: m.cfg.Rand,
 			Log: m.logf, Sink: m.cardEvent,
@@ -947,12 +951,14 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			m.logf("control: off: %s", SafeText(err.Error()))
 			cards = nil
 		} else {
+			cards.keyAddSweepErr = cards.sweepKeyAdds(journal.OpenKeyAdds())
 			m.cards.Store(cards)
 			if len(desks) > 0 {
 				if err := m.notices.attach(cards, desks[0].Principal); err != nil {
 					m.logf("home: owner notices are not queued for the seat: %s", SafeText(err.Error()))
 				}
 				m.admin, err = NewAdmin(AdminConfig{
+					devAdminConfig: m.devAdminConfig(), authority: &cards.authority, pmu: &cards.pmu, keyAdds: cards,
 					Desk: desk, Desks: desks, Targets: m.targetsOf, Pairing: trust.auth, Keys: trust.keys,
 					Journal: journal.Event, SeatUp: cards.Reachable, Notice: cards.QueueNotice,
 					Peer: m.cfg.AdminPeer, Greet: m.cfg.AdminGreet, Now: m.Clock.Now, Log: m.logf,
@@ -1115,7 +1121,7 @@ func (m *managedDaemon) seatTrust() *seatTrustSource {
 	if made {
 		m.logf("seat gate: made the gate's identity, key fingerprint %s; pin it on the seat", id.Fingerprint())
 	}
-	keys, err := seatkeys.OpenKeys(filepath.Join(c.GateDir, managedKeysFile))
+	keys, err := seatkeys.OpenGateKeys(filepath.Join(c.GateDir, managedKeysFile))
 	if err != nil {
 		m.logf("seat gate: off: the seat's key list does not open: %s", SafeText(err.Error()))
 		return nil
@@ -1486,4 +1492,47 @@ func homeCode(err error) string {
 		return SafeText(e.Reason)
 	}
 	return "error"
+}
+
+// CheckLegacyRollback checks the stopped daemon's gate before replacing it with
+// a binary that trusts an empty key list for first pairing. The caller keeps
+// the service stopped until the replacement. Never open or repair the store.
+func CheckLegacyRollback(state string) error {
+	path := leadlock.DaemonPath(state)
+	lock, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY, 0)
+	if err != nil {
+		return fmt.Errorf("legacy rollback requires the existing daemon lock: %w", err)
+	}
+	defer lock.Close()
+	var st unix.Stat_t
+	fd := int(lock.Fd())
+	if err := unix.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Uid != uint32(os.Geteuid()) || st.Mode&07777&^0600 != 0 {
+		return fmt.Errorf("%w: %s", leadlock.ErrUnsafeFile, path)
+	}
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return fmt.Errorf("legacy rollback cannot lock %s: %w", path, err)
+	}
+	var now unix.Stat_t
+	if err := unix.Lstat(path, &now); err != nil || now.Dev != st.Dev || now.Ino != st.Ino {
+		return fmt.Errorf("%w: %s", leadlock.ErrReplaced, path)
+	}
+	dir := filepath.Join(state, SeatGateDirName)
+	list, err := seatkeys.VerifyKeys(filepath.Join(dir, managedKeysFile))
+	if err != nil {
+		return fmt.Errorf("cannot verify the key list for legacy rollback: %w", err)
+	}
+	if list.Records != 0 {
+		return errors.New("legacy rollback refused: the gate has key history; use an enrollment-aware daemon")
+	}
+	_, err = os.Lstat(filepath.Join(dir, seatkeys.EnrollmentMarker))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errors.New("owner-recovery-needed: enrollment marker with an empty key list; keep the enrollment-aware daemon for owner recovery")
 }

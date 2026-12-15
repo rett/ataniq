@@ -1,8 +1,15 @@
 package leadregistry
 
 import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 
+	"ataniq/internal/assignment"
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/leadrole"
 )
@@ -23,6 +30,10 @@ import (
 //   - the assignment moves only forward: neither ledger.sequence nor
 //     head.revision is below the role's previous define's (equal is allowed,
 //     so a change of profile alone is a define).
+//
+// For a full snapshot from SnapshotCheckpoint, the ledger sequence must
+// also be at least the registry-wide checkpoint. Equal sequences must agree
+// on their digest and rows. A changed row needs a higher revision.
 //
 // A registry of version 1 or 2 refuses it with ErrCrossMode.
 func (r *Registry) DefineBound(role leadrole.Role, manager Manager, requested Requested, a Assignment) (Entry, error) {
@@ -160,10 +171,92 @@ func (r *Registry) admitBound(role leadrole.Role, line []byte) (launchrec.Record
 	return rec, nil
 }
 
-// checkDefineBound checks the define of a managed registry against the
-// registry and the role's previous define.
-func (r *Registry) checkDefineBound(role leadrole.Role, p *defineBoundPayload) error {
-	a := p.Assignment
+// SnapshotCheckpoint identifies the rows in an authenticated full snapshot.
+// Older definitions contain only their selected row. When adopting a full
+// snapshot, compare those observations wherever their checkpoint is known.
+func (r *Registry) SnapshotCheckpoint(sequence uint64, digest string, rows map[assignment.Key]assignment.Row) (LedgerRef, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.usable(); err != nil {
+		return LedgerRef{}, err
+	}
+	if !r.v3() {
+		return LedgerRef{}, ErrCrossMode
+	}
+	for _, e := range r.roles {
+		old := e.Assignment
+		if old.Ledger.RowsDigest != "" || old.Ledger.Sequence != sequence {
+			continue
+		}
+		row, ok := rows[old.Head.Key]
+		if !ok || old.Ledger.Digest != digest || old.Head != row.Head || old.PublicDigest != row.PublicDigest {
+			return LedgerRef{}, fmt.Errorf("%w: snapshot conflicts with registered row", ErrStaleRevision)
+		}
+	}
+	return LedgerRef{LedgerID: r.pins.LedgerID, Sequence: sequence, Digest: digest, RowsDigest: snapshotRowsDigest(rows)}, nil
+}
+
+// Include every decoded row so the first definition of a second role at the
+// same checkpoint must agree with what the home supplied for the first role.
+// Order by key and hash only the ledger fields on the snapshot wire.
+func snapshotRowsDigest(rows map[assignment.Key]assignment.Row) string {
+	keys := slices.SortedFunc(maps.Keys(rows), func(a, b assignment.Key) int {
+		return cmp.Or(cmp.Compare(a.Home, b.Home), cmp.Compare(a.Project, b.Project), cmp.Compare(a.Role, b.Role))
+	})
+	hash := sha256.New()
+	enc := json.NewEncoder(hash)
+	for _, key := range keys {
+		r := rows[key]
+		// These wire types contain only strings and integers.
+		_ = enc.Encode(struct {
+			Head         assignment.Head
+			Holder       assignment.Binding
+			PublicDigest string
+		}{r.Head, r.Holder, r.PublicDigest})
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+// ConfirmBound records the accepted checkpoint for an unchanged row without
+// writing a role definition. Repeating the same checkpoint writes nothing.
+func (r *Registry) ConfirmBound(role leadrole.Role, a Assignment) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.usable(); err != nil {
+		return err
+	}
+	if !r.v3() {
+		return ErrCrossMode
+	}
+	if err := a.validate(); err != nil {
+		return err
+	}
+	if err := r.checkConfirmation(role, a); err != nil {
+		return err
+	}
+	if r.checkpoint == a.Ledger {
+		return nil
+	}
+	rec, line, sum, err := r.prepare(kindLedgerCheckpoint, role, &a)
+	if err != nil {
+		return err
+	}
+	if err := r.commit(rec, line, sum); err != nil {
+		return err
+	}
+	r.checkpoint = a.Ledger
+	return nil
+}
+
+func (r *Registry) checkConfirmation(role leadrole.Role, a Assignment) error {
+	old := r.roles[role].Assignment
+	if old == nil || a.Head != old.Head || a.PublicDigest != old.PublicDigest || a.Ledger.RowsDigest == "" {
+		return invalid("checkpoint does not confirm the registered row")
+	}
+	return r.checkDefineBound(role, a)
+}
+
+func (r *Registry) checkDefineBound(role leadrole.Role, a Assignment) error {
 	switch {
 	case a.Head.Key.Home != r.binding.Authority:
 		return invalid("head key home is not this daemon's authority")
@@ -172,12 +265,24 @@ func (r *Registry) checkDefineBound(role leadrole.Role, p *defineBoundPayload) e
 	case a.Ledger.LedgerID != r.pins.LedgerID:
 		return invalid("ledger id is not the registry's ledger")
 	}
-	if prev, ok := r.roles[role]; ok && prev.Assignment != nil {
-		if a.Ledger.Sequence < prev.Assignment.Ledger.Sequence {
-			return fmt.Errorf("%w: ledger sequence %d is below the role's, %d", ErrStaleRevision, a.Ledger.Sequence, prev.Assignment.Ledger.Sequence)
+	// A definition read from a full snapshot is checked against the ledger,
+	// including for a role that has never been defined. Old definitions
+	// replay under their original per-role admission rules.
+	if a.Ledger.RowsDigest != "" || r.checkpoint.RowsDigest != "" {
+		if err := a.Ledger.checkAfter(r.checkpoint); err != nil {
+			return err
 		}
-		if a.Head.Revision < prev.Assignment.Head.Revision {
-			return fmt.Errorf("%w: head revision %d is below the role's, %d", ErrStaleRevision, a.Head.Revision, prev.Assignment.Head.Revision)
+	}
+	if old := r.roles[role].Assignment; old != nil {
+		if a.Ledger.Sequence < old.Ledger.Sequence {
+			return fmt.Errorf("%w: ledger sequence %d is below the role's, %d", ErrStaleRevision, a.Ledger.Sequence, old.Ledger.Sequence)
+		}
+		if a.Head.Revision < old.Head.Revision {
+			return fmt.Errorf("%w: head revision %d is below the role's, %d", ErrStaleRevision, a.Head.Revision, old.Head.Revision)
+		}
+		if a.Ledger.RowsDigest != "" && (a.Head != old.Head || a.PublicDigest != old.PublicDigest) &&
+			(a.Head.Revision == old.Head.Revision || a.Ledger.Sequence == old.Ledger.Sequence) {
+			return fmt.Errorf("%w: row changed without advancing", ErrStaleRevision)
 		}
 	}
 	return nil
@@ -188,7 +293,7 @@ func (r *Registry) checkDefineBound(role leadrole.Role, p *defineBoundPayload) e
 func (r *Registry) admitV3(rec record) error {
 	switch p := rec.payload.(type) {
 	case *defineBoundPayload:
-		return r.checkDefineBound(rec.role, p)
+		return r.checkDefineBound(rec.role, p.Assignment)
 	case *beginPayload:
 		_, err := r.admitBound(rec.role, p.line)
 		return err
@@ -201,6 +306,9 @@ func (r *Registry) admitV3(rec record) error {
 // state, for a live call and for replay alike.
 func (r *Registry) install(rec record, next Entry) {
 	r.roles[rec.role] = next
+	if p, ok := rec.payload.(*defineBoundPayload); ok && p.Assignment.Ledger.Sequence >= r.checkpoint.Sequence {
+		r.checkpoint = p.Assignment.Ledger
+	}
 	if !r.v3() {
 		r.trackLate(rec, next)
 	}

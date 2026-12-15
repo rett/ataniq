@@ -9,7 +9,7 @@ package tests
 // them (the start call to the manager's own argument builder, the chain to
 // the plan's literal lists, the modes and wire constants to the launcher, the
 // handoff and the gate), the script to its fail-closed rules, and the agent
-// rule to the two instruction files. The file imports only the standard
+// rule to the shared root instructions. The file imports only the standard
 // library and reads the Go sources with go/parser.
 
 import (
@@ -1079,7 +1079,9 @@ func devLaunchUnitProofConditionWords(t *testing.T) []string {
 	for _, p := range devLaunchUnitProofPairs(t, "internal/leadunit/bound.go", "ManagedProperties") {
 		names = append(names, p[0])
 	}
-	if strings.Join(names, " ") != "User Group Slice ConditionPathExists" {
+	// SupplementaryGroups is appended only for a workload whose root inputs
+	// opt in to the render gate; the unit proof's starts never set it.
+	if strings.Join(names, " ") != "User Group Slice ConditionPathExists SupplementaryGroups" {
 		t.Fatalf("ManagedProperties = %q", names)
 	}
 	return out
@@ -1476,7 +1478,7 @@ func devLaunchUnitProofWires(t *testing.T) {
 		`READY = b"\x0` + version + `\x0` + ready + `"`,
 		"HANDOFF_SIZE = " + strconv.Itoa(1+secret),
 		`GATE_ADMIT = b"\x0` + strconv.FormatInt(admit, 16) + `"`,
-		// 77 is the kernel's number of SO_PEERPIDFD, the option hookport's
+		// 77 is the kernel's number of SO_PEERPIDFD, the option peeradmit's
 		// peer_linux.go reads as unix.SO_PEERPIDFD.
 		"SO_PEERPIDFD = 77",
 	} {
@@ -1484,8 +1486,8 @@ func devLaunchUnitProofWires(t *testing.T) {
 			t.Errorf("the helper lacks the line %q", want)
 		}
 	}
-	if b := string(mustRead(t, filepath.Join(root(t), "internal/leadholder/hookport/peer_linux.go"))); !strings.Contains(b, "unix.SO_PEERPIDFD") {
-		t.Error("hookport no longer reads unix.SO_PEERPIDFD")
+	if b := string(mustRead(t, filepath.Join(root(t), "internal/peeradmit/peer_linux.go"))); !strings.Contains(b, "unix.SO_PEERPIDFD") {
+		t.Error("peeradmit no longer reads unix.SO_PEERPIDFD")
 	}
 	if b := string(mustRead(t, filepath.Join(root(t), "internal/launchhandoff/launchhandoff_linux.go"))); !strings.Contains(b, "unix.SOCK_SEQPACKET") {
 		t.Error("the handoff pair is not a SOCK_SEQPACKET pair any more")
@@ -2094,46 +2096,21 @@ func devLaunchUnitProofChain(t *testing.T) {
 
 // --- the agent rule -------------------------------------------------------------
 
-// In each instruction file exactly one line names the script and says who runs
-// what; the line names no other kit's script.
 func devLaunchUnitProofAgentRule(t *testing.T) {
-	both := []string{
-		"`qualification/devlaunch/unitproof.sh`",
-		"its `--run` is the lead's to run, as root, on the scratch machine only, never on the authority host or the AI host",
-		"each run logged to the drafts",
-		"any other agent runs it only with `--dry` or `--self-test`",
-		"starts only its own transient units",
-		"no managed lead",
-		"`sh scripts/go-tool.sh test ./tests/ -run DevLaunchUnitProof`",
+	row := instructionRow(t, "qualification/devlaunch/unitproof.sh")
+	if strings.Count(agentInstructions(t), "unitproof.sh") != 1 {
+		t.Error("keep the unitproof.sh rule in its one row")
 	}
-	agentsOnly := []string{"`python3`", "pasta", "bubblewrap", "explicit owner-only inputs"}
-	others := []string{"deploy.sh", "deploy-root.sh", "prepare.sh", "agent-kit.sh", "qualify.sh", "svc-users.sh", "desk-kit.sh", "ap14-level1.sh", "install.sh", "canary-run.sh", "netcheck.sh"}
-	for _, name := range aiHostInstructionFiles() {
-		var lines []string
-		for _, l := range strings.Split(string(mustRead(t, filepath.Join(root(t), name))), "\n") {
-			if strings.Contains(l, "unitproof.sh") {
-				lines = append(lines, l)
-			}
-		}
-		if len(lines) != 1 {
-			t.Errorf("%s: %d lines name unitproof.sh, want 1", name, len(lines))
-			continue
-		}
-		want := both
-		if name == "AGENTS.md" {
-			want = append(append([]string{}, both...), agentsOnly...)
-		}
-		for _, w := range want {
-			if !strings.Contains(lines[0], w) {
-				t.Errorf("%s: the line does not say %s", name, w)
-			}
-		}
-		for _, o := range others {
-			if strings.Contains(lines[0], o) {
-				t.Errorf("%s: the line names %s", name, o)
-			}
-		}
-	}
+	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
+	requirePhrases(t, row,
+		"Dry prints every step and runs nothing",
+		"Self-test computes on samples and starts nothing",
+		"Lead alone runs `--run` as root on the scratch machine only, never on the authority host or the AI host, each run logged to the drafts",
+		"The script refuses production markers, a missing dev config folder or any managed unit loaded",
+		"It starts only its own transient units (`ataniq-unitproof-RUNID-*`), starts no managed lead, writes no unit file, and stops and removes what it made",
+		"Python 3.9+, pasta, bubblewrap and busctl are owner-only run inputs",
+		"`./tests/ -run DevLaunchUnitProof`")
+	forbidPhrases(t, row, "deploy.sh", "deploy-root.sh", "prepare.sh", "agent-kit.sh", "qualify.sh", "svc-users.sh", "desk-kit.sh", "ap14-level1.sh", "install.sh", "canary-run.sh", "netcheck.sh")
 }
 
 // A results folder this run did not make is never written by cleanup. --run

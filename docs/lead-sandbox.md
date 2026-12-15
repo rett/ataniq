@@ -379,6 +379,12 @@ accepts only the sysctl `dev.tty.legacy_tiocsti` reading 0 (see
 [The start-up assertions](#the-start-up-assertions)). The digest of the named file
 is part of the profile digest.
 
+Any filter named in the profile must let a nested member sandbox use
+`clone` and `unshare` with `CLONE_NEWUSER`, `CLONE_NEWNS` and `CLONE_NEWPID`,
+mount `proc` and `tmpfs`, and call `pivot_root`. Otherwise qargi refuses every
+member dispatch inside a managed lead with `member-sandbox-off`. See
+[Nested sandboxes](#nested-sandboxes-owner-decision-r17).
+
 ## The file-system view
 
 The root is a tmpfs, and what the lead sees is the rows of the bind table
@@ -417,6 +423,62 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | `/ataniq/mail` | `<state>/leads/<role>/mail`, with one subfolder per feature | read-write |
 | `/coord` | `<state>/pub/<project>`, what the project's coordinators publish | read-only |
 | `/ataniq/assignment`, `/ataniq/projection` | folders written outside the sandbox | read-only |
+| `/ataniq/render`, only if the inputs name `sources.render_gate_dir` | the render broker's gate folder, which holds `render.sock` | read-only, a row only with the opt-in |
+
+**The render gate row.** A managed lead reaches the render broker, which holds
+the paid generator keys ([the render broker guide](render-broker.md)), through
+the broker's gate socket, `/ataniq/render/render.sock` inside. The row is
+opt-in: it is in the table, and in the profile digest, only when root's managed
+inputs file of the lead names the gate folder in `sources.render_gate_dir`,
+and the folder it names must be exactly the host layout's render gate folder
+(`/run/ataniq-render` with the release names). The bind is read-only, so the
+lead can neither make nor replace a file in the folder; connecting needs only
+search on the folder and write on the socket, which a read-only mount allows.
+The row is the last before the read-only remount, and the profile refuses any
+other row at or below `/ataniq/render`, any other row whose source is, lies in
+or contains the folder, a read-write, file or optional variation of this row
+and a second one. With the same opt-in the launcher adds the render gate group as
+one supplementary group to that start's unit; the group keeps no member, and
+who the broker admits is the broker's decision (the gate peers file, the
+peer's control group, project and role), not the sandbox's.
+
+Each managed start binds the exact bytes of `lead.json` to the owner's seat
+decision. The daemon sends the approved definition SHA-256 and the canonical
+card in the version 2 holder start request. The launcher copies them into
+`start.definition` beside `launch.record`, owned by root and readable by the
+holder's group (0440). At step 10 the holder verifies the card against the
+home-signed record, then compares the approved digest with the bytes it uses
+to judge the inputs and verify skills. A missing approval or a different
+definition refuses the start with `sandbox-inputs` in both release and dev
+builds. Reprovisioning after approval requires a new start card.
+
+For pinned version 3 managed inputs, the holder verifies the root-owned
+generation at `lead.d/skills/<instruction SHA-256>/sets/<manifest SHA-256>/`.
+Only its `packs/` directory and `instructions.md` are mounted. Their sibling
+`lead.skills.json` declares every pack and file, including each file's size
+in bytes. A pack must have a directory even when it is empty. Other
+directories must lead to a declared file. Hashing is limited to 16 MiB per
+skill file and 256 MiB of skill file contents per start. Reprovision older
+pinned inputs with the current kit before starting the lead.
+
+Ataniq and Qargi call the pack digest rule `skill-manifest/1`. The digest
+is the SHA-256 of one row per regular file, concatenated in bytewise order
+of the paths relative to the pack root.
+Each row is `path TAB lowercase-sha256 TAB exec LF`, with literal tab and LF
+bytes. The hash in the row covers the file contents. The exec field is `1`
+if any execute bit in the stored file mode is set and `0` otherwise. An
+empty pack hashes zero bytes. The walk refuses symbolic links and special files.
+Paths use printable ASCII (0x20–0x7e) excluding `"`, `\`, `<`, `>` and `&`.
+Each path has at most 32 slash-separated segments, including the file name.
+Each segment must be nonempty and differ from `.` and `..`. Within a pack,
+no two paths or path prefixes are equal under ASCII case folding, and no path
+is both a file and a directory.
+
+The probe reopens the checked sources as path descriptors for bubblewrap
+without receiving the manifest or hashing the mounted contents again.
+Between verification and binding, integrity relies on root leaving published
+generations intact and provisioning changed content in a new generation.
+See [the agent kit](../qualification/devlaunch/README.md#the-agent-kit).
 
 The managed-settings path is fixed for claude, `/etc/claude-code/managed-settings.json`.
 The design names no path for codex's managed configuration, so for codex the
@@ -950,6 +1012,13 @@ terminal when there is one is exit 98.
 
 ## The start-up assertions
 
+The holder's start sequence lives in `internal/leadholder/sandboxstart`.
+Its untagged importer, `cmd/ataniq-probe`, runs the workload half and the
+managed prepare step. Only `canary_linux.go` and the canary-mode tests need
+the canary tag. That file handles the canary root check, layout-role rule
+and exception to assertion 10. Its counterpart `canary_off_linux.go`
+rejects canary inputs before any step and excuses no assertion.
+
 The eleven assertions of the design (revision 4, section 3.8) are the table in
 `assert`. The design lists the eleventh between 7 and 8; the table keeps its
 number, and it comes last. The probe makes the inside half of each that has one
@@ -991,10 +1060,16 @@ What the checks do and do not show, from the package:
   and classifies the failure. The canary is a loopback TCP listener (a second on
   `::1` when the host has IPv6 loopback) and an abstract socket, which the holder
   owns and which count the connections they accept. After the probe's report the
-  holder settles the canary (one marker connection to each listener, so that
-  everything queued before it is counted) and reads the count. That count is the
+  holder drains each listener's accept queue until the kernel reports it empty.
+  Each accepted or aborted connection counts as a hit. Any hit fails assertion
+  3. An incomplete drain leaves a zero count not-checked. That count is the
   evidence independent of the probe's own judgement, and a timeout is weaker
-  evidence than a refusal and rests on it.
+  evidence than a refusal and rests on it. The managed holder checks the queues
+  again after the release decision, immediately before writing the release
+  frame. A hit observed by either check refuses the start. A connection that
+  arrives after a listener's last empty read is not counted before the frame.
+  An incomplete final check also refuses the start with `outside-failed`, and
+  the gate receives no release frame.
 - **Assertion 5** accepts the sysctl reading 0 and nothing else when the profile
   names no seccomp filter, because a filter that something else loaded is not
   evidence that `TIOCSTI` is blocked. When a filter is named, the probe requires

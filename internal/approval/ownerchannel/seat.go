@@ -36,6 +36,10 @@ var (
 	// ErrKeyRevoked says the credential is on the list of deciding keys and
 	// revoked (ownerwire.CodeKeyRevoked).
 	ErrKeyRevoked = gateErr("ownerchannel: the credential was revoked")
+	// ErrKeyProbation refuses a key change during probation.
+	ErrKeyProbation = gateErr("ownerchannel: credential probation prevents this key change")
+	// ErrClockBack refuses an add before the newest recorded time.
+	ErrClockBack = gateErr("ownerchannel: the clock is before the newest record")
 	// ErrKindRefused says the credential's stored kind is not a kind the
 	// verifier knows ("unverified" included), or not one the card's project
 	// accepts (ownerwire.CodeKindRefused).

@@ -4,9 +4,16 @@ package main
 
 import (
 	"bytes"
+	"go/ast"
+	"go/build"
+	"go/parser"
+	"go/token"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"ataniq/internal/leadholder/session"
 )
 
 // TestNoDevChecksInRelease holds the build without the dev launch tag, the
@@ -62,4 +69,44 @@ func TestNoDevChecksInRelease(t *testing.T) {
 			}
 		}
 	})
+}
+
+// In the release build both ends of the byte hook compile to empty methods.
+// A nil callback would still allow a caller to install a raw terminal reader.
+func TestNoDevRefusalObserverInRelease(t *testing.T) {
+	var _ struct{} = startRefusal{}
+	config := reflect.TypeFor[session.Config]()
+	if _, ok := config.FieldByName("ObserveOutputPrefix"); ok {
+		t.Error("the release session exposes the terminal callback")
+	}
+	observer, ok := config.FieldByName("outputPrefixObserver")
+	if !ok || observer.Type.Kind() != reflect.Struct || observer.Type.NumField() != 0 {
+		t.Fatal("the release session observer must be stateless")
+	}
+	for _, tc := range []struct{ dir, devFile, method string }{
+		{".", "devlaunch_refusal_linux.go", "install"},
+		{filepath.Join("..", "..", "internal", "leadholder", "session"), "devlaunch_linux.go", "feed"},
+	} {
+		if selected, err := build.Default.MatchFile(tc.dir, tc.devFile); err != nil || selected {
+			t.Errorf("release selection of %s: selected=%v err=%v", tc.devFile, selected, err)
+		}
+		name := filepath.Join(tc.dir, "devlaunch_off_linux.go")
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if ok && fn.Name.Name == tc.method {
+				found = true
+				if len(fn.Body.List) != 0 {
+					t.Errorf("%s in %s must be empty in a release", tc.method, name)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("missing release stub for %s", tc.method)
+		}
+	}
 }

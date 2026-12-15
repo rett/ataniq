@@ -53,7 +53,8 @@ make canary-build
 This runs doctor and builds, with the canary build tag, into `build/canary/`
 (ignored by git): `ataniqd`, `ataniq-holder`, `ataniq-canary`,
 `ataniq-canary-standin`, `ataniq-console`, `ataniq-intake`, `ataniq-probe` and `ataniq-hook`.
-It runs none of them. The script takes its binaries from `build/canary/` of the
+The stand-in, probe and hook are static. The build runs none of them.
+The script takes its binaries from `build/canary/` of the
 checkout it lies in and from nowhere else. How it knows each one:
 
 | Binary | Reports the tag in `--version` | Hash recorded at step 3 |

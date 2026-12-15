@@ -394,6 +394,9 @@ func (m *mRig) startHolder(line []byte, name string) (leadunit.State, error) {
 	switch how {
 	case sendNotSent:
 		return leadunit.State{}, errors.New("launcher refused: the start was not sent")
+	case "holder-preflight-refused":
+		m.fl.markSent(name)
+		return leadunit.State{}, ErrHolderPreflight
 	case sendSentFails:
 		m.fl.markSent(name)
 		return leadunit.State{}, errors.New("launcher refused after the send: start-failed")

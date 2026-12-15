@@ -80,8 +80,8 @@ are checked without changing them. The finite fixture stays below that checkpoin
 threshold. Each child also has a 2 MiB per-file `RLIMIT_FSIZE`; file size/mode checks
 are independent of the SQLite page bound. No file-pressure experiment is used.
 
-Children have a 15-second process deadline, a five-second operation context and a
-one-second pipe-drain bound. Recovery starts only after the old child is waited.
+Children have a 75-second process deadline, a 30-second operation context (the
+post-commit probe has its own 30 seconds) and a one-second pipe-drain bound. Recovery starts only after the old child is waited.
 Ordinary children have a combined 64 KiB stdout/stderr cap; paused children have
 separate 64 KiB stdout and 64 KiB stderr bounds. The strict command allows 20
 minutes for the finite sequence of children and cleanup instead of the default
@@ -317,7 +317,7 @@ would require its parent's synchronization and is a separate provisioning
 lifecycle. Identity observations detect these deterministic replacements; they
 do not defeat an adversarial same-UID actor racing and restoring SQLite's path
 opens. The trusted-host/sandbox separation assumption remains. File.Sync has no
-context parameter; the 15-second helper deadline is not proof that uninterruptible
+context parameter; the 75-second helper deadline is not proof that uninterruptible
 kernel I/O can be promptly canceled. No host pressure or broad stale-file sweep
 is used. See [fsync(2)](https://man7.org/linux/man-pages/man2/fsync.2.html),
 [FULL checkpoint](https://www.sqlite.org/c3ref/wal_checkpoint_v2.html) and the

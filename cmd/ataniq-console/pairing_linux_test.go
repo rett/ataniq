@@ -15,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"ataniq/internal/approval/ownerwire"
+	"ataniq/internal/approval/seatauth"
 	"ataniq/internal/clientapi"
 	"ataniq/internal/consoleclient"
 	"ataniq/internal/terminalconsole"
@@ -28,13 +29,14 @@ type pairDaemon struct {
 	t   *testing.T
 	dir string
 
-	mu       sync.Mutex
-	ops      []string
-	deciders int
-	status   ownerwire.PairStatus
-	start    ownerwire.PairStartResult
-	refuse   string
-	ids      []string
+	mu          sync.Mutex
+	ops         []string
+	deciders    int
+	status      ownerwire.PairStatus
+	start       ownerwire.PairStartResult
+	refuse      string
+	refusalText string
+	ids         []string
 }
 
 func (d *pairDaemon) Hello(context.Context) clientapi.HelloResult {
@@ -69,7 +71,7 @@ func (d *pairDaemon) Handle(_ context.Context, op string, params json.RawMessage
 		return json.RawMessage(ownerwire.EncodeNothing()), nil
 	case ownerwire.OpPairStart, ownerwire.OpPairStatus, ownerwire.OpPairConfirm, ownerwire.OpPairReject:
 		if d.refuse != "" {
-			return nil, &clientapi.ErrorBody{Code: clientapi.ErrorCode(d.refuse), Message: "refused"}
+			return nil, &clientapi.ErrorBody{Code: clientapi.ErrorCode(d.refuse), Message: d.refusalText}
 		}
 	}
 	switch op {
@@ -224,6 +226,25 @@ func TestTheAdapterCarriesThePairingOverTheOwnerClient(t *testing.T) {
 // TestADoneContextMakesNoCall holds that the adapter looks at the context
 // before it asks the daemon: with the context over, no call is made, and not
 // even a connection (the daemon was sent nothing, not owner.decider either).
+func TestConfirmRefusalCarriesRecoveryGuidance(t *testing.T) {
+	d := startPairDaemon(t)
+	a := newPairAdapter(newTestOwner(t, d.dir))
+	for _, tc := range []struct{ detail, want string }{
+		{seatauth.FirstCredentialRecovery, seatauth.FirstCredentialRecovery},
+		{"write failed at a private path", ownerwire.OwnerRecovery},
+	} {
+		d.set(func(d *pairDaemon) { d.refuse, d.refusalText = ownerwire.CodeOwnerRecovery, tc.detail })
+		_, err := a.PairConfirm(t.Context(), pendingID)
+		var refusal interface{ PairingRefusal() (string, string) }
+		if !errors.As(err, &refusal) {
+			t.Fatalf("missing confirm refusal: %v", err)
+		}
+		if code, guidance := refusal.PairingRefusal(); code != ownerwire.CodeOwnerRecovery || guidance != tc.want {
+			t.Errorf("confirm refusal: %s %q, want recovery and %q", code, guidance, tc.want)
+		}
+	}
+}
+
 func TestADoneContextMakesNoCall(t *testing.T) {
 	d := startPairDaemon(t)
 	a := newPairAdapter(newTestOwner(t, d.dir))

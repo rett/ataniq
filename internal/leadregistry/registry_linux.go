@@ -97,6 +97,8 @@ type Registry struct {
 	roles        map[leadrole.Role]Entry
 	// pins is set for a managed registry (version 3) and only then.
 	pins *HomePins
+	// checkpoint is shared by all definitions in this pinned ledger.
+	checkpoint LedgerRef
 	// launchSeq is the highest launch sequence of a recorded binding.
 	launchSeq uint64
 	// disp is the dispatch index of a managed registry, by role.
@@ -373,17 +375,8 @@ func openFile(dirFD int, path string) (*os.File, error) {
 		f.Close()
 		return nil, err
 	}
-	for {
-		err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
-		if err != unix.EINTR {
-			break
-		}
-	}
-	if err == unix.EWOULDBLOCK {
-		return fail(fmt.Errorf("%w: %s", ErrLocked, path))
-	}
-	if err != nil {
-		return fail(fmt.Errorf("leadregistry: lock journal: %w", err))
+	if err := lockJournal(fd, path); err != nil {
+		return fail(err)
 	}
 	if created {
 		if err := unix.Fchmod(fd, 0o600); err != nil {
@@ -394,6 +387,21 @@ func openFile(dirFD int, path string) (*os.File, error) {
 		return fail(err)
 	}
 	return f, nil
+}
+
+func lockJournal(fd int, path string) error {
+	for {
+		switch err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err {
+		case nil:
+			return nil
+		case unix.EINTR:
+			continue
+		case unix.EWOULDBLOCK:
+			return fmt.Errorf("%w: %s", ErrLocked, path)
+		default:
+			return fmt.Errorf("leadregistry: lock journal: %w", err)
+		}
+	}
 }
 
 func checkJournalFile(dirFD, fd int, path string) error {
@@ -569,6 +577,12 @@ func (r *Registry) replayLine(n int, line []byte) error {
 			return &CorruptError{Line: n, Reason: err.Error()}
 		}
 		r.applyInhibit(p)
+	case rec.kind == kindLedgerCheckpoint:
+		a := rec.payload.(*Assignment)
+		if err := r.checkConfirmation(rec.role, *a); err != nil {
+			return &CorruptError{Line: n, Reason: err.Error()}
+		}
+		r.checkpoint = a.Ledger
 	case rec.kind == kindRecovered || rec.kind == kindRecoveryAck:
 		next, err := applyRecovery(r.recovery, rec)
 		if err != nil {

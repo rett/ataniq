@@ -3527,6 +3527,10 @@ and current writer fence. It polls one home over pinned TLS. The only listener
 is a private Unix socket for local root with the owner's separate TLS key.
 The seat, notifier and deploy accounts need no access to it.
 
+The render-broker anchor lives inside this same witness service. It polls the
+AI host's relay and records the broker's advances. After setup and enrollment
+it needs no routine owner action. [Render-broker anchor sitting](../../docs/authority-host-witness.md#render-broker-anchor)
+
 The witness pushes a notice to the owner's phone on every reclaim, every
 claim after a yield and the first advance held for the owner, through the
 notifier: its unit names `SupplementaryGroups=seat-notify`, its only

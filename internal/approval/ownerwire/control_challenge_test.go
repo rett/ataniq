@@ -155,12 +155,12 @@ func TestN4(t *testing.T) {
 		if bytes.Equal(login, control) {
 			t.Error("a login challenge is a control challenge")
 		}
-		for _, d := range []string{DecisionDomain, LoginDomain} {
+		for _, d := range []string{DecisionDomain, LoginDomain, KeyRemoveDomain} {
 			if got := controlHash(d, vectorInstance, controlCardID, controlCardSHA, record.DecisionApprove, nonce); bytes.Equal(got, control) {
 				t.Errorf("the control fields under %s give the control challenge", d)
 			}
 		}
-		for _, d := range []string{DecisionDomain, LoginDomain} {
+		for _, d := range []string{DecisionDomain, LoginDomain, KeyRemoveDomain} {
 			if d == ControlDomain || strings.HasPrefix(d, ControlDomain) || strings.HasPrefix(ControlDomain, d) {
 				t.Errorf("the domains %q and %q are not separate", d, ControlDomain)
 			}

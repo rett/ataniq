@@ -42,7 +42,7 @@ func aKey(n int) NewKey {
 	return NewKey{
 		CredentialID: bytes.Repeat([]byte{byte(n), byte(n >> 8), 0x41}, 12),
 		PublicKey:    bytes.Repeat([]byte{byte(n), 0x30}, 45),
-		Kind:         "unverified",
+		Kind:         "passkey",
 		PairedAt:     base.Add(time.Duration(n) * time.Minute),
 		Words:        keyWords,
 	}
@@ -107,7 +107,7 @@ func TestAKeyAddedIsThereAfterARestart(t *testing.T) {
 		got := keys[i]
 		a := aKey(i + 1)
 		if got.ID != want.ID || !bytes.Equal(got.CredentialID, a.CredentialID) || !bytes.Equal(got.PublicKey, a.PublicKey) ||
-			got.Kind != "unverified" || !got.PairedAt.Equal(a.PairedAt) || got.Words != keyWords || got.Revoked || !got.RevokedAt.IsZero() {
+			got.Kind != "passkey" || !got.PairedAt.Equal(a.PairedAt) || got.Words != keyWords || got.Revoked || !got.RevokedAt.IsZero() {
 			t.Errorf("key %d is %+v", i, got)
 		}
 	}

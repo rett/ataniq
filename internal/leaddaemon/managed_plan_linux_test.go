@@ -65,7 +65,7 @@ func mpEntryOf(project string, gen uint64, in *leadregistry.Intent) leadregistry
 	if err != nil {
 		panic(err)
 	}
-	return leadregistry.Entry{Role: role, Intent: in, Assignment: &leadregistry.Assignment{Head: assignment.Head{
+	return leadregistry.Entry{Role: role, Requested: mrProfile(), Intent: in, Assignment: &leadregistry.Assignment{Head: assignment.Head{
 		BindingID: "bd-" + project, Generation: gen, Phase: assignment.PhaseConfirmed, Revision: 1,
 		Key: assignment.Key{Home: mpAuthority, Project: project, Role: "lead"}}}}
 }
@@ -293,7 +293,7 @@ func TestManagedPlan(t *testing.T) {
 				Head:          controlcard.Head{Generation: "4", BindingID: "bd-tools"},
 				Role:          "tools/lead",
 				Supersedes:    c.sup,
-				ProfileDigest: mpProfile,
+				ProfileDigest: e.Requested.Digest(),
 				Definition:    controlcard.Definition{Revision: "7", SHA256: managedprovision.Digest(w.lastRaw)},
 				Provider: controlcard.Provider{Name: "example", Build: "sample 1.2.3", PermissionMode: "default", Class: "ask",
 					RemoteControlOff: true, WorkspaceHooksOff: true, HookSettingsReadOnly: true},
@@ -326,7 +326,7 @@ func TestManagedPlan(t *testing.T) {
 		}
 		v, err := card.StartValues()
 		want := controlcard.RequestValues{Key: plan.Start.Key, Head: plan.Start.Head, Role: plan.Start.Role,
-			Supersedes: plan.Start.Supersedes, ProfileDigest: mpProfile}
+			Supersedes: plan.Start.Supersedes, ProfileDigest: w.entry.Requested.Digest()}
 		if err != nil || !v.Equal(want) || v.Role != "tools/lead" || v.Key.Role != "lead" || v.Head.Generation != "4" || v.Supersedes == nil {
 			t.Errorf("StartValues = %+v, %v", v, err)
 		}
@@ -403,6 +403,19 @@ func TestManagedPlan(t *testing.T) {
 		}
 	})
 
+	t.Run("ProfileDigestIsRequested", func(t *testing.T) {
+		w := newMPWorld(t)
+		plan, err := w.plan()
+		if err != nil || plan.Start.ProfileDigest != w.entry.Requested.Digest() || plan.Start.ProfileDigest == mpProfile {
+			t.Fatalf("card profile digest %q, requested %q, sandbox %q: %v", plan.Start.ProfileDigest, w.entry.Requested.Digest(), mpProfile, err)
+		}
+	})
+	t.Run("ForeignProfileRefused", func(t *testing.T) {
+		w := newMPWorld(t)
+		w.entry.Requested.Pack = leadregistry.PackRef{Name: "other", ManifestDigest: mpProfile}
+		_, err := w.plan()
+		w.refusedAs("pack-backed profile", err, ErrPlanInvalid, "profile-foreign")
+	})
 	t.Run("CardShowsTheFilesDigest", func(t *testing.T) {
 		w := newMPWorld(t)
 		first, err := w.plan()
@@ -776,5 +789,64 @@ func mpComposedWithoutFolder(t *testing.T) {
 	_, port := mpCompose(t, "", nil)
 	if _, err := port.PlanStart("alpha", "lead"); !errors.Is(err, ErrStartPlanNotBuilt) {
 		t.Fatalf("a plan with no folder and no planner: %v", err)
+	}
+}
+
+func TestSkillBindingPlanner(t *testing.T) {
+	w := newMPWorld(t)
+	unpinned, err := w.plan()
+	if err != nil || unpinned.Start.Skills != nil {
+		t.Fatalf("unpinned: %v", err)
+	}
+	w.p.rootWords = false
+	if _, err := w.plan(); !errors.Is(err, ErrStartFactsUnchecked) {
+		t.Fatalf("release: %v", err)
+	}
+	w.p.rootWords = true
+	m, err := managedprovision.Decode(mpFile(t, "tools", mpWorkspace, mpCard()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Skills = &managedprovision.Skills{ManifestSHA256: strings.Repeat("a", 64), InstructionSHA256: strings.Repeat("b", 64), Packs: []managedprovision.SkillPack{{Name: "sample", SHA256: strings.Repeat("c", 64)}}}
+	write := func() {
+		m.Skills.ManifestPath = "/inputs/tools/lead.d/skills/" + m.Skills.InstructionSHA256 + "/sets/" + m.Skills.ManifestSHA256 + "/lead.skills.json"
+		raw, err := managedprovision.Encode(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.put("tools", raw, 0644)
+	}
+	for i := 0; i < controlcard.MaxSkillRows; i++ {
+		m.Skills.Packs = append(m.Skills.Packs, managedprovision.SkillPack{Name: fmt.Sprintf("skill-%02d", i), SHA256: strings.Repeat("e", 64)})
+	}
+	write()
+	first, err := w.plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := controlcard.Digest(mpCardLiteral(first.Start))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Skills.Packs[controlcard.MaxSkillRows].SHA256 = strings.Repeat("d", 64)
+	write()
+	second, err := w.plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := controlcard.Digest(mpCardLiteral(second.Start))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Start.Skills.More != 1 || len(first.Start.Skills.Packs) != controlcard.MaxSkillRows ||
+		!reflect.DeepEqual(first.Start.Skills, second.Start.Skills) {
+		t.Fatal("expected the same 16 visible rows and one omitted pack")
+	}
+	if a == b || first.Start.Definition.SHA256 == second.Start.Definition.SHA256 {
+		t.Fatal("changing only the omitted pack must change the definition and card digests")
+	}
+	raw, err := controlcard.Encode(mpCardLiteral(second.Start))
+	if err != nil || len(raw) > controlcard.MaxCardBytes {
+		t.Fatalf("card: %d %v", len(raw), err)
 	}
 }

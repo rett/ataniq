@@ -158,7 +158,7 @@ func TestPushValidationMatchesTheNotifiers(t *testing.T) {
 		with(func(s *seatapp.PushSubscription) { s.Auth = "" }),
 		with(func(s *seatapp.PushSubscription) { s.Auth = enc(make([]byte, 15)) }),
 		with(func(s *seatapp.PushSubscription) { s.Auth = enc(make([]byte, 17)) }),
-		with(func(s *seatapp.PushSubscription) { s.Auth = "MDEyMzQ1Njc4OWFiY2RlZh" }),
+		with(func(s *seatapp.PushSubscription) { s.Auth = good.Auth[:len(good.Auth)-1] + "h" }),
 		with(func(s *seatapp.PushSubscription) { s.Auth = good.Auth + "==" }),
 	}
 	for i, s := range cases {

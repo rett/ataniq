@@ -467,6 +467,23 @@ becomes writable. Once any part of the bind has been sent, the daemon looks up
 the same request ID to recover a lost reply. Repeat the
 identical command to read its receipt and any verified launch ID.
 
+When the holder reports a preflight refusal on its launch socket and the
+daemon proves the holder stopped and the workload was never sent, the desk
+shows `lead.start: refused: skills-digest (COMMAND_ID)` for a skills digest
+mismatch. When the receipt is wider than the desk, the command ID appears
+below the result so all its digits are visible. If the daemon refuses the
+submitted command with an error such as `command-conflict`, the live desk
+also shows the submitted command ID with that refusal. The receipt for a
+holder preflight refusal records `not-done`
+with reason
+`holder-preflight-refused-skills-digest`. An unrecognized refusal code displays as
+`refused`. Request a new card to try again after correcting the cause.
+The drive can use proof from the daemon's close retry for the same launch.
+An unproven refusal leaves the start uncertain.
+The dev launcher records the broker's final refusal code and detail, including
+a refusal reported by the holder, when the signed start still verifies for
+the current instance and boot after waiver expiry processing.
+
 While its waiver lists `pk4-client`, the dev daemon raises the seat's
 start card from root's words in the managed inputs file. The file's digest
 binds those words to the card. They are root's statement about the launch
@@ -488,6 +505,14 @@ account and hardware keys, a paired phone with a working seat journal,
 and recorded trial launches that the owner intends to stop. The release
 daemon cannot host this sitting. On the scratch dev build, record any
 unavailable step as pending.
+
+Before a project's first live dev start, enroll the project at the home and
+finish the agent kit through the provisioning stamp. As root on the scratch
+machine, run `/usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin define --project NAME`
+once. A fresh verified home snapshot must list this daemon as the holder of
+`managed/NAME`. The command prints `NAME/lead: defined`; repeating it over
+the same row prints `unchanged`. Select that lead at the desk, then use
+`w` for its window and `s` for its start card as below.
 
 1. Log in with an enrolled hardware key from a fresh SSH connection.
    Check the `view tier` header and the selected directory row. Try `v`

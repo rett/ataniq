@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"ataniq/internal/peeradmit"
 	"golang.org/x/sys/unix"
 )
 
@@ -169,7 +170,7 @@ func TestManagedHookPeer(t *testing.T) {
 			if (err == nil) != (pc.writes == 1) || (err != nil) != (port.Snapshot().Counters.Peer == 1) {
 				t.Fatalf("%s: AdmitManaged %v, port writes %d", tc.name, err, pc.writes)
 			}
-			if err != nil && !errors.Is(err, errPeer) {
+			if err != nil && !errors.Is(err, peeradmit.ErrRefused) {
 				t.Fatalf("%s: %v", tc.name, err)
 			}
 			if peer.open || c.reads != 0 || c.writes != 0 || c.closed {
@@ -183,7 +184,7 @@ func TestManagedHookPeer(t *testing.T) {
 		if err := AdmitManaged(nil, bad, Managed{UID: m.UID, GID: m.GID, Unit: "/"}); err == nil || len(bad.trace) != 0 {
 			t.Fatal("AdmitManaged read evidence for an invalid workload", err, bad.trace)
 		}
-		if err := AdmitManaged(nil, nil, m); !errors.Is(err, errPeer) {
+		if err := AdmitManaged(nil, nil, m); !errors.Is(err, peeradmit.ErrRefused) {
 			t.Fatal("a nil reader must select the kernel, which refuses a missing socket", err)
 		}
 	})
@@ -263,11 +264,11 @@ func TestManagedHookPeer(t *testing.T) {
 		}
 		p = peers(t)
 		p.uid = m.UID
-		if err := admit(nil, p, "/unit"); !errors.Is(err, errPeer) {
+		if err := admit(nil, p, "/unit"); !errors.Is(err, peeradmit.ErrRefused) {
 			t.Fatal("the workload uid passed the scratch rule", err)
 		}
 		p = managedPeers(t, m)
-		if err := admit(nil, p, m.Unit); !errors.Is(err, errPeer) {
+		if err := admit(nil, p, m.Unit); !errors.Is(err, peeradmit.ErrRefused) {
 			t.Fatal("the workload uid passed the scratch rule in its own unit", err)
 		}
 		private := t.TempDir()

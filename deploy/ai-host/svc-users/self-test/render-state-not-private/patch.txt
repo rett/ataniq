@@ -1,0 +1,4 @@
+- stat d 982 982 700 /var/lib/ataniq-render
++ stat d 982 982 750 /var/lib/ataniq-render
+- stat d 981 981 700 /var/lib/ataniq-render-witness
++ stat d 982 982 700 /var/lib/ataniq-render-witness

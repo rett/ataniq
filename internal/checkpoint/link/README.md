@@ -74,3 +74,46 @@ Keep the original intent. Reconnect and issue a fresh challenged read with its m
 Both the write-granted home and owner can call Settle with the configured epoch, slot and mutation ID. The canonical settlement request binds the expected epoch. Under the mutation commit lock the witness checks that epoch before looking up a receipt or installing a fence. It returns its original receipt, including superseded receipts, or permanently fences the ID and returns a signed ErrNotApplied. A persistent backend must commit the tombstone before answering and consult it in every commit transaction, including work continuing after disconnect. A lost Settle reply can be retried.
 
 For qualification, `linktest.Proxy.Forward` relays one exchange between two authenticated streams. Arm `DropNextReply` before the mutation and close both streams when `Forward` returns. The proxy consumes the complete successful receipt before dropping it, so a subsequent read can establish what committed.
+
+## Render-broker anchor kinds
+
+Upgrade the authority witness first, then enable its anchor peer. Version 2
+assigns the following kinds after the original 28. An earlier decoder rejects
+each new kind as an invalid frame. The existing home and owner operations keep
+their wire representation.
+
+| Kind | Fields in wire order |
+| --- | --- |
+| 29 `AnchorAdvance` | Canonical signed `render-anchor/1` record |
+| 30 `AnchorRead` | Raw broker Ed25519 public key, 32-byte challenge, raw Ed25519 signature |
+| 31 `OwnerAnchorEnroll` | Expected epoch, raw broker Ed25519 public key |
+| 32 `OwnerAnchorStatus` | Expected epoch, slot fingerprint, fresh 32-byte challenge |
+| 33 `OwnerAnchorRetire` | Expected epoch, slot fingerprint |
+| 34 `AnchorAnswer` | Complete signed anchor receipt, refusal or read answer |
+| 35 `AnchorStatus` | Slot status JSON, witness disposition signature |
+
+Epoch fields are eight-byte unsigned big-endian integers. Slot fingerprints
+use the OpenSSH SHA256 text form. Advance, enroll and retire carry the usual
+32-byte delivery nonce before their fields. All frames use the existing
+length prefix, exact field count and `checkpoint.MaxFrame` limit.
+
+The witness dials the separately pinned anchor peer with its service TLS
+identity and sends `Poll`. The peer returns `Idle` or one anchor request.
+The read signature covers `link.AnchorReadBody`, the ASCII domain
+`render-anchor-read-request/1`, one NUL byte, the epoch, the raw witness and
+broker signing public keys, and the challenge. The witness looks up the slot
+by the fingerprint of the key that signed the read. Each anchor connection
+has its own deadline. The serial anchor loop has its own poll interval and an
+allowance of 60 requests per rolling minute, independent of home polls.
+
+Verify the single answer with `anchor.VerifyAdvance` or `anchor.VerifyRead`
+and check its signed refusal reason. After a lost advance reply, repeat the
+exact signed record. The current record returns its original receipt through
+a new poll. A lost or malformed reply leaves the outcome unresolved.
+
+The three owner kinds use the existing UID-checked Unix socket and pinned
+owner certificate. Enroll and retire receive the usual signed `Granted` or
+`Failure` disposition. Status returns the JSON encoding of `anchor.Status`
+and a disposition with result `anchor-status`, signed over the epoch and
+SHA-256 of the complete length-prefixed request followed by the exact status
+JSON. The client checks the proof before exposing the held mark.

@@ -121,6 +121,17 @@ type Inputs struct {
 	// ResolvConf is the resolv.conf file the holder wrote.
 	ResolvConf string
 
+	// RenderGateDir is the host folder of the render broker's gate socket
+	// (the host layout's RenderSocketDir), bound read-only at
+	// RenderGateInside so that Qargi's gate inside reaches the socket
+	// RenderGateSocketInside. It is optional: empty means the table has no
+	// such row, and the digest of a table without it is the digest it had
+	// before the row existed. Only a managed start names it. It must lie
+	// outside the state root, and no other source may be, lie in or contain
+	// it (see ValidateTable). The package does not know the host's layout:
+	// the caller pins the path to the layout's folder.
+	RenderGateDir string
+
 	// SeccompFile and SeccompSHA256 name a reviewed BPF file and its SHA-256
 	// (64 lower-case hex digits). Both or none. The package does not read the
 	// file or compare the digest.
@@ -245,7 +256,32 @@ func (in Inputs) check() error {
 	if err := in.checkGitMeta(); err != nil {
 		return err
 	}
+	if err := in.checkRenderGate(); err != nil {
+		return err
+	}
 	return in.checkEnv()
+}
+
+// checkRenderGate checks the render gate folder, when one is named: an
+// absolute, clean path that is not the root and lies neither in nor above the
+// state root. The folder is the system's (the broker's socket unit makes the
+// socket in it); a folder under the state root would be a lead's or
+// Ataniq's, and one above it would bring the state into the sandbox.
+func (in Inputs) checkRenderGate() error {
+	if in.RenderGateDir == "" {
+		return nil
+	}
+	const field = "render gate folder"
+	if err := CheckPath(field, in.RenderGateDir); err != nil {
+		return err
+	}
+	switch {
+	case in.RenderGateDir == "/":
+		return refuse(field, "must not be the file system root")
+	case related(in.RenderGateDir, in.StateRoot):
+		return refuse(field, "must lie outside the state root, and not above it")
+	}
+	return nil
 }
 
 func checkVersion(field, v string) error {

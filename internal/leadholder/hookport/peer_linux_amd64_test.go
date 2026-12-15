@@ -9,35 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
+	"ataniq/internal/peeradmit"
 	"golang.org/x/sys/unix"
 )
-
-func TestLiveLeader(t *testing.T) {
-	for _, tc := range []struct {
-		stat string
-		live bool
-	}{
-		{"123 (peer) R 1", true},
-		{"123 (spaces ) Z (\nand parens)) t 1", true},
-		{"123 (peer) Z 1", false},
-		{"123 (peer) X 1", false},
-		{"123 (pretend) R 1) Z 1", false},
-		{"124 (peer) R 1", false},
-		{"123 peer) R 1", false},
-		{"123 (peer R 1", false},
-		{"123 (peer) Running 1", false},
-		{"123 (peer) ", false},
-		{"123 (peer) S " + strings.Repeat("0", procLimit), false},
-	} {
-		if got := liveLeader(123, []byte(tc.stat)); got != tc.live {
-			t.Errorf("liveLeader(%.48q) = %v, want %v", tc.stat, got, tc.live)
-		}
-	}
-}
 
 // Go runs init on the process's startup thread. Exit just that thread in
 // the re-executed fixture while the runtime's other threads stay alive.
@@ -135,10 +112,10 @@ func TestChurningPeerAdmission(t *testing.T) {
 	for range attempts {
 		if err := admit(nil, p, ref); err == nil {
 			accepted++
-		} else if !errors.Is(err, errPeer) {
+		} else if !errors.Is(err, peeradmit.ErrRefused) {
 			t.Fatal(err)
 		}
-		if err := admit(nil, p, ref+"/other"); !errors.Is(err, errPeer) {
+		if err := admit(nil, p, ref+"/other"); !errors.Is(err, peeradmit.ErrRefused) {
 			t.Fatalf("expected out-of-group refusal: %v", err)
 		}
 	}
@@ -183,7 +160,7 @@ func TestZombieLeaderAdmission(t *testing.T) {
 	if alive, err := p.Alive(fd); !alive || err != nil {
 		t.Fatalf("thread group must still be alive: %v, %v", alive, err)
 	}
-	if err := admit(nil, p, "/unit"); !errors.Is(err, errLeaderState) {
+	if err := admit(nil, p, "/unit"); !errors.Is(err, peeradmit.ErrLeaderState) {
 		t.Fatalf("expected refusal on zombie leader state, got %v", err)
 	}
 }

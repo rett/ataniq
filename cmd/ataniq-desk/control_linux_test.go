@@ -108,11 +108,17 @@ func newControlPeer(t *testing.T) *controlFixture {
 }
 
 func newControlFixture(t *testing.T) *controlFixture {
+	f := newControlPeer(t)
+	f.startTerminal()
+	return f
+}
+
+func (f *controlFixture) startTerminal() {
+	t := f.t
 	master, slave := openPty(t)
 	if err := unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: testRows, Col: testCols}); err != nil {
 		t.Fatal(err)
 	}
-	f := newControlPeer(t)
 	f.master, f.screen = master, newSink(master)
 	d, _, _ := testDeps(t, slave, slave, nil, 0)
 	f.signals = make(chan os.Signal)
@@ -137,7 +143,6 @@ func newControlFixture(t *testing.T) *controlFixture {
 		}
 		client.Close()
 	})
-	return f
 }
 func (f *controlFixture) dial() (net.Conn, error) {
 	c, peer := net.Pipe()
@@ -694,13 +699,23 @@ func init() {
 	})
 	n4Case("LeadOutputCannotReachComposer", func(t *testing.T) {
 		t.Run("PastedStop", testPastedStop)
-		f := newControlFixture(t)
+		f := newControlPeer(t)
+		f.omitView = true
+		f.startTerminal()
 		f.ready()
 		before := f.requestIndex()
 		f.key("b")
 		f.sees(testRows-1, "Brake-stop")
+		f.sees(testRows, "y confirm")
 		f.key("n")
 		f.sees(testRows, "brake-stop")
+		// Cancelling can repaint the ordinary footer while the worker is
+		// still publishing its next screen. Only a fresh worker refresh
+		// can advertise view now. Wait for that paint and its input flush.
+		f.mu.Lock()
+		f.omitView = false
+		f.mu.Unlock()
+		f.sees(testRows, "v view")
 		f.key("v")
 		f.sees(4, paneText)
 		f.key("b")
@@ -1731,5 +1746,68 @@ func TestDeskKeyReadBeforePromptPaint(t *testing.T) {
 				t.Fatal("fresh quit did not end the session")
 			}
 		})
+	}
+}
+
+func TestDeskLiveRefusalShowsSubmittedCommandID(t *testing.T) {
+	f := newControlPeer(t)
+	f.refuseOp, f.refuseCode = clientapi.OpBrakeStop, "command-conflict"
+	w := f.worker()
+	w.press('b')
+	w.press('y')
+	req := f.operation(clientapi.OpBrakeStop)
+	cmd, err := clientapi.DecodeLeadCommand(req.Op, req.Params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const cols = 60
+	page := w.screen.paint(testRows, cols, time.Now())
+	if !bytes.Contains(page, []byte("command-conflict")) ||
+		!bytes.Contains(page, deskgrid.Text(nil, testRows-2, 1, cols, cmd.CommandID)) {
+		t.Fatalf("live refusal did not show command %s: note %q", cmd.CommandID, w.screen.note)
+	}
+}
+
+func TestDeskPaintRefusalReceipt(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	const result = "lead.start: refused: skills-digest"
+	const suffix = " (" + id + ")"
+	const withDetail = "lead.start: refused (preflight)"
+	for _, tc := range []struct {
+		result string
+		cols   int
+		want   []string // broker rows ending immediately above the confirmation
+	}{
+		{result, len(result + suffix), []string{result + suffix}},
+		{result, 60, []string{result, id}},
+		{result, 32, []string{id}},
+		{result, 24, []string{id[:24], id[24:]}},
+		{withDetail, 32, []string{withDetail, id}},
+	} {
+		const rows = 24
+		s := deskScreen{deskState: deskState{note: tc.result + suffix}}
+		out := s.paint(rows, tc.cols, time.Now())
+		for i, want := range tc.want {
+			row := rows - 1 - len(tc.want) + i
+			if !bytes.Contains(out, deskgrid.Text(nil, row, 1, tc.cols, want)) {
+				t.Errorf("%d columns: want %q on row %d", tc.cols, want, row)
+			}
+		}
+	}
+}
+
+func TestDeskHolderRefusal(t *testing.T) {
+	for _, tc := range []struct{ result, reason, shown string }{
+		{"not-done", "holder-preflight-refused-skills-digest", "refused: skills-digest"},
+		{"not-done", "holder-preflight-refused", "refused"},
+		{"not-done", "holder-refused", "not-done"},
+		{"not-done", "holder-preflight-refused-unknown text", "refused"},
+		{"uncertain", "holder-preflight-refused-skills-digest", "uncertain"},
+		{"not-done", "launch-changed", "not-done"},
+	} {
+		got := deskReceiptResult(clientapi.OpLeadStart, clientapi.LeadReceipt{Result: tc.result, Reason: tc.reason})
+		if got != tc.shown {
+			t.Errorf("display for %q %q = %q, want %q", tc.result, tc.reason, got, tc.shown)
+		}
 	}
 }

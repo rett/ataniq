@@ -115,9 +115,11 @@
 //     spec's own, [leadunit.ManagedProperties] (User, Group and Slice as
 //     strings, and the go-file as the bus property Conditions, signature
 //     a(sbbs), with one entry: ConditionPathExists, trigger false, negate
-//     false, the go-file as its parameter) and the stdio descriptors; then the
-//     description (display text), the working directory, the environment and
-//     the command, as at user scope. The descriptors are the numbered "h"
+//     false, the go-file as its parameter, and, only for a workload whose spec
+//     has one, SupplementaryGroups, signature as, with exactly one entry, the
+//     decimal id of the launcher's render gate group) and the stdio
+//     descriptors; then the description (display text), the working
+//     directory, the environment and the command, as at user scope. The descriptors are the numbered "h"
 //     arguments of busctl: a holder has StandardInputFileDescriptor h 3 and, so
 //     that its input descriptor does not also become its output (systemd
 //     would copy a unit's input onto its output), StandardOutput and

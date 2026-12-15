@@ -447,10 +447,11 @@ func ahPlaceholdersOnly(t *testing.T, name, text string) {
 }
 
 // TestAuthorityHostDeployOutwardKeys checks the outward keys page: the
-// owner's rule for the push and signing keys, the release signing key that
+// owner's rule for the push and commit signing keys, qargi's separate
+// owner credential for release tags and files, the release signing key that
 // lives on the authority host and not on the laptop, the split of a
 // read-only fetch from a push with the laptop's key, signing with a public-key
-// literal so the private part stays in the agent, a signing key without a
+// literal so the private part stays on the security key, a signing key without a
 // destination constraint (which the agent would refuse for a signature), and
 // protection left to the owner. It names only placeholders.
 func TestAuthorityHostDeployOutwardKeys(t *testing.T) {
@@ -464,16 +465,26 @@ func TestAuthorityHostDeployOutwardKeys(t *testing.T) {
 	}
 	flat := ahFlat(string(data))
 	for _, want := range []string{
-		"They live on the owner's laptop, in its ssh-agent",
+		"The private part stays on the security key.",
+		"On a new laptop, ssh-keygen -K reads back the resident handles and requires the PIN.",
 		"ssh-add -c",
-		"The agent is forwarded to the development host only for a push or release session",
-		"No private key for the authority host, the git remote or signing lives on the development host",
-		// The ruling: no deploy key, and the release signing key is the
-		// authority host's own.
-		"There is no deploy key.",
+		"The agent is forwarded to the development host only for a push session, or one that signs commits",
+		"No private key for the authority host or for signing lives on the AI host. The only git-remote keys there are the per-repository deploy keys.",
+		"qargi signs release tags, release files and the owner-trust bootstrap commit | PIN + touch | PIN + touch | No | /etc/qargi/owner_signers",
+		"qargi verifies release tags against /etc/qargi/owner_signers in the git namespace.",
+		"through ssh-keygen -Y sign and never through an agent.",
+		"qargi's owner-keys guide says where the signature is made and how the signed file reaches qargi; this page does not repeat it.",
+		`namespaces="git,qargi-release-file/1" in /etc/qargi/owner_signers`,
+		"give each repository one deploy key with write access to that repository alone.",
+		"Keep the deploy key in the pushing account's ~/.ssh, owned by PUSH-ACCOUNT with mode 0600.",
+		"Use its own ssh alias or remote, never the owner's hardened checkout, whose core.sshCommand sets IdentityFile=none.",
+		"Managed leads hold no push credential at all.",
 		"**The release signing key lives on the authority host**, in a root-only folder, behind its passphrase, and nowhere else: not on the laptop, not in an agent, not on an AI host.",
 		"## Forwarding the agent",
+		"Managed desk login | PIN + touch | PIN + touch | test account only |",
+		"For a desk login you just started, type the hardware-key PIN only at the local SSH prompt.",
 		"Which confirmations to accept.",
+		"In a forwarded session, the laptop's askpass program may also prompt for the PIN of the commit- and tag-signing credential (verify-required).",
 		"The key that signs authority-host releases is a different key. It is made on the authority host, kept there in a root-only folder with its passphrase",
 		"## Git: fetch and push",
 		"git remote set-url origin https://GIT-HOST/OWNER/REPO.git",
@@ -482,24 +493,28 @@ func TestAuthorityHostDeployOutwardKeys(t *testing.T) {
 		"ssh-add -c -t 30m -h AI-HOST -h 'AI-HOST>git@GIT-HOST' PUSH-KEY",
 		"git config core.sshCommand 'ssh " + ahSSHOpts + " -o UserKnownHostsFile=/KNOWN-HOSTS-FILE'",
 		"No ssh configuration file is read (-F /dev/null), so no IdentityFile, IdentityAgent or ProxyJump of yours applies",
+		`Signing commits by hand (optional) | PIN + touch | PIN + touch | No | Git host's signing keys and repository's allowed-signers file with namespaces="git"`,
+		"Git's verifier does not check the PIN flag. The credential's verify-required setting enforces it.",
 		"git config gpg.format ssh",
-		"git config user.signingkey 'key::ssh-ed25519 AAAA...PUBLIC-KEY signing-key'",
-		"the private part stays in the agent on the laptop",
+		"git config user.signingkey 'key::sk-ssh-ed25519@openssh.com AAAA...PUBLIC-KEY signing-key'",
+		"Git asks the forwarded agent to sign and the private part stays on the security key.",
 		"ssh-add -c -t 30m SIGNING-KEY",
 		"refuses it for any other signature",
 		"Branch and tag protection on the git host is the owner's setting",
 		"on a connection of its own (ControlMaster=no, ControlPath=none), and torn down when the step is done: ssh-add -D on the outward agent, then close the forwarded login",
 		"A confirmation is accepted only right after the owner started the step that causes it; any other prompt is refused and treated as an incident",
-		"## The cutover: from old keys to the laptop's",
-		"Check the fingerprints of both keys.",
-		"ssh-keygen -lf PUSH-KEY and ssh-keygen -lf SIGNING-KEY",
+		"## The cutover for both roles on each owner key",
+		"Check the fingerprints for both roles on each owner key.",
+		"ssh-keygen -lf PUSH-KEY and, for commit signing, ssh-keygen -lf SIGNING-KEY",
 		// An exposed key is replaced by a distinct new keypair, never moved.
 		"Such a key is exposed: it is replaced, never moved to the laptop.",
-		"Make new, distinct keypairs on the laptop.",
-		"ssh-keygen -t ed25519 -f PUSH-KEY and ssh-keygen -t ed25519 -f SIGNING-KEY",
+		"Make new, distinct keypairs on each owner key.",
+		"ssh-keygen -t ed25519-sk -O resident -O application=ssh:ataniq-push -f PUSH-KEY",
+		"ssh-keygen -t ed25519-sk -O resident -O verify-required -O application=ssh:ataniq-sign -f SIGNING-KEY",
 		"never use one keypair for two roles", "two different fingerprints",
-		// The release signers file is a key store of its own.
-		"List what is trusted now, in every key store.", "There are two:",
+		// qargi and the authority host have separate trust stores.
+		"List what is trusted now, in every key store.",
+		"qargi's /etc/qargi/owner_signers for release tags, release files and the owner-trust bootstrap commit",
 		"the authority host's release signers: the file the switch policy names (allowed_signers in /etc/authority-host/switch-policy.json",
 		"ssh-keygen -lf /etc/authority-host/allowed_signers",
 		"in the release signers file, the line of an older release key, once a release signed by the authority host's key is live and neither current nor previous needs it",
@@ -510,22 +525,30 @@ func TestAuthorityHostDeployOutwardKeys(t *testing.T) {
 		"Archival verification:", "before you revoke it, record the object ids of the commits and tags it signed",
 		"git rev-parse TAG TAG^{commit}", "on a machine agents do not use",
 		"Do not rely on valid-before in the allowed-signers file: git compares it with the signing time recorded in the object",
+		"Check that no file in ~/.ssh or elsewhere on the AI host holds a private key for the git host, the authority host or signing, except the per-repository deploy keys.",
 		"Check what remains usable once the laptop's keys are loaded.",
+		"In the owner's checkout, a push without the agent (env -u SSH_AUTH_SOCK) fails with Permission denied (publickey)",
 		// The old key's rejection and the new key's acceptance in each verifier.
 		"check the old key's rejection and the new key's acceptance in each verifier",
 		"ssh-keygen -Y verify -f /etc/authority-host/allowed_signers -I PRINCIPAL -n authority-host-release -s SHA256SUMS.sig < SHA256SUMS",
 		"The sums and signature of the last release an old key signed must now fail (Could not verify signature)",
 		"ssh-keygen -Y sign -f /root/ataniq-signing/owner_ed25519 -n authority-host-release FILE",
 		`must pass with Good "authority-host-release" signature for PRINCIPAL`,
-		"a commit or tag signed with the old key does not verify (git verify-commit, git verify-tag), whatever its recorded date, and a new tag signed with the new key does",
-		"What remains usable is the laptop's keys, through the forwarded agent, within their -h limits, one confirmation at a time.",
+		"rejects a commit or tag signed with the old key (git verify-commit, git verify-tag), whatever its recorded date.",
+		"git verify-commit accepts a new commit signed with the new key.",
+		"**For release tags and release files**, use qargi's own release verifier with /etc/qargi/owner_signers.",
+		"only the laptop's keys remain usable through the forwarded agent, one confirmation at a time. The push key stays within its -h limits.",
 	} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("docs/outward-keys.md does not say %q", want)
 		}
 	}
-	// Nothing of the push is left: no deploy key of the laptop, no deploying user.
-	for _, gone := range []string{"DEPLOY-KEY", "DEPLOYUSER", "deploy key's procedure", "Authority-host releases accept a passphrase-protected Ed25519 signing key. Keep the encrypted private key file only on the owner's laptop"} {
+	// Keep retired push instructions and Git release signing out of the guide.
+	for _, gone := range []string{
+		"DEPLOY-KEY", "DEPLOYUSER", "deploy key's procedure",
+		"Authority-host releases accept a passphrase-protected Ed25519 signing key. Keep the encrypted private key file only on the owner's laptop",
+		"git config tag.gpgSign", "## Signing commits and tags", "push or release session",
+	} {
 		if strings.Contains(flat, gone) {
 			t.Errorf("docs/outward-keys.md still says %q", gone)
 		}

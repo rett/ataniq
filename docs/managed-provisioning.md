@@ -9,6 +9,14 @@ provisioning's folder code. The files are written by an operator (the
 steps below), and the later work that reads them (the holder, the starter and
 the prepare mode of `ataniq-probe`) is separate.
 
+For a refused dev launch, look in the holder unit's journal for
+`ataniq-holder: dev: the workload said: `. When the first terminal line is a
+managed-start refusal, the holder reports the probe's recognized code, step
+or reason from its first 240 bytes and omits private paths and unknown text.
+The holder sends this extra line once. If the journal cannot accept it
+immediately, the holder exits with its usual refusal status. When the holder
+releases a start, it clears the captured line before sending the release frame on the gate.
+
 ## The files
 
 Two folders are fields of the host layout (`internal/hostlayout`), in both
@@ -91,9 +99,10 @@ refusal names the member and never its value.
 ## Root's words on the start card
 
 The daemon of the dev launch build reads the file by the same rule to plan a
-lead's start card. The card shows the file's `card`, `profile_digest` and
-`workspace`, and, as the definition's digest, the SHA-256 of the exact bytes
-read, so the seat signs the digest of root's statement and a changed file
+lead's start card. The card and the home-signed launch record carry the digest
+of the registry's requested provider profile in `profile_digest`. The card
+shows the file's `card` and `workspace`. Its `definition.sha256` covers the
+exact file bytes, including the sandbox profile digest. A changed file
 changes the plan and voids the grant. The card's role is the canonical role
 text, `P/lead`. These are root's statement, not checked values. A release build
 refuses to plan a start from them (`start-facts-unchecked`, before it reads

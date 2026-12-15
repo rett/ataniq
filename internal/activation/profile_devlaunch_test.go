@@ -128,6 +128,8 @@ func init() {
 		}
 	})
 
+	registerDev("RenderBuilds", func(t *testing.T) { checkRenderBuilds(t, devRecord(), devFile(t)) })
+
 	registerDev("StrictMembers", func(t *testing.T) {
 		members := []string{"machine", "not_after", "reason", "absent_checks", "production_pins_sha256"}
 		for _, m := range members {
@@ -342,14 +344,6 @@ func init() {
 			t.Fatal("the tree changed")
 		}
 	})
-}
-
-// emitWith returns the file with a change made to its tree.
-func emitWith(t *testing.T, file []byte, change func(root any)) []byte {
-	t.Helper()
-	root := parseTree(t, file)
-	change(root)
-	return emit(t, root)
 }
 
 // The files of a dev tree, below its base.

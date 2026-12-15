@@ -73,12 +73,7 @@ func (a *app) managedRun(path string) int {
 		return refuse(leaddaemon.ExitConfig, "home-log-pending: the managed configuration has no home.log_id; the home makes its launch log after the first activation record, and run --managed waits for it; nothing was opened")
 	}
 	cfg := leaddaemon.Config{StateDir: c.StateDir, RuntimeDir: c.RuntimeDir, Signals: a.signals, Version: version, Log: a.stderr}
-	err = a.requireInstance(cfg, func(_ *os.File, b instanceid.Binding) error {
-		if b.Authority != c.Instance.Authority || b.Incarnation != c.Instance.Incarnation {
-			return errors.New("the state folder's instance is not the managed configuration's")
-		}
-		return nil
-	})
+	err = a.requireManagedInstance(cfg, c.Instance)
 	if err != nil {
 		fmt.Fprintf(a.stderr, "ataniqd: %s\n", leaddaemon.SafeText(err.Error()))
 		return leaddaemon.ExitCode(err)
@@ -288,4 +283,42 @@ func (a *app) lookupID(group bool, name string) (uint32, error) {
 		return 0, fmt.Errorf("managed: the id of %s is not a number", name)
 	}
 	return uint32(n), nil
+}
+
+func (a *app) requireManagedInstance(cfg leaddaemon.Config, instance activation.Instance) error {
+	return a.requireInstance(cfg, func(_ *os.File, b instanceid.Binding) error {
+		if b.Authority != instance.Authority || b.Incarnation != instance.Incarnation {
+			return errors.New("the state folder's instance is not the managed configuration's")
+		}
+		return nil
+	})
+}
+
+// Both rollback checks must inspect the configured instance as its daemon user.
+func (a *app) checkRollback(command, path string) int {
+	c, err := a.managedConfigReader()(path)
+	if err == nil {
+		err = checkManagedUser(c, a.effectiveUID()())
+	}
+	if err == nil {
+		err = a.requireManagedInstance(leaddaemon.Config{StateDir: c.StateDir, RuntimeDir: c.RuntimeDir}, c.Instance)
+		if errors.Is(err, instanceid.ErrMissing) {
+			err = fmt.Errorf("%s: %w. Keep the installed daemon and verify the configured state directory before rollback", c.StateDir, instanceid.ErrMissing)
+		}
+	}
+	success := "legacy rollback check passed: seat enrollment is pristine"
+	if err == nil {
+		if command == "check-key-add-rollback" {
+			err = checkKeyAddRollback(c.StateDir, c.DaemonUID)
+			success = "key-add rollback check passed: no marker or key-add records"
+		} else {
+			err = leaddaemon.CheckLegacyRollback(c.StateDir)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(a.stderr, "ataniqd %s: %s\n", command, leaddaemon.SafeText(err.Error()))
+		return leaddaemon.ExitConfig
+	}
+	fmt.Fprintln(a.stdout, success)
+	return leaddaemon.ExitOK
 }

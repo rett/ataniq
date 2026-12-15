@@ -11,6 +11,9 @@
 //
 // What a request can say is small on purpose. A launch request carries the
 // signed launch record line exactly as the home wrote it (without its LF).
+// The v2 start-holder carries the approved definition envelope (version, 32-byte
+// definition digest and the bounded canonical start card), which the launcher
+// forwards into the launch folder. The old start kind is refused.
 // start-holder also carries the launch's secret ([HolderSecret], 64 lower-case
 // hex digits, not all zero), which the daemon drew and which the launcher
 // hands only to the launch's holder; no reply ever carries it, every fmt verb
@@ -30,6 +33,6 @@
 // a short detail that never holds record bytes, key material or file content.
 //
 // The package is pure. It imports the standard library and
-// internal/homegate/frame, has no build constraint and does no I/O but the
+// internal/homegate/frame and internal/launchhandoff/definition, has no build constraint and does no I/O but the
 // reads and writes it is handed.
 package brokerwire

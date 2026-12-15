@@ -16,6 +16,7 @@ import (
 	"ataniq/internal/agentsession/hookwire"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/pack"
+	"ataniq/internal/peeradmit"
 )
 
 const (
@@ -132,7 +133,7 @@ func New(cfg Config) (*Port, error) {
 		}
 		m := *cfg.Managed
 		cfg.Managed = &m
-	} else if !withinGroup(cfg.Group, cfg.Group) {
+	} else if !peeradmit.WithinGroup(cfg.Group, cfg.Group) {
 		return nil, errors.New("hookport: missing unit reference or pack decoder")
 	}
 	if cfg.Table == nil || cfg.Decode == nil {
@@ -274,7 +275,7 @@ func (p *Port) handle(ctx context.Context, c net.Conn, accepted time.Time) {
 func (p *Port) exchange(c net.Conn, accepted, end time.Time) string {
 	var err error
 	if p.cfg.Managed != nil {
-		err = walk(c, p.cfg.Peers, p.cfg.Managed.rule())
+		err = peeradmit.Walk(c, p.cfg.Peers, p.cfg.Managed.rule())
 	} else {
 		err = admit(c, p.cfg.Peers, p.cfg.Group)
 	}

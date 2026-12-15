@@ -1,0 +1,1 @@
+- stat d 0 0 711 /run/ataniq-render-operator

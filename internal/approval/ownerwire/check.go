@@ -390,6 +390,15 @@ func checkPairStatus(s *PairStatus) error {
 	return c.result()
 }
 
+// ValidPairClaim checks the fingerprint and authenticator claims on a key-add
+// card using the same forms as the pending pairing.
+func ValidPairClaim(words []string, kind, aaguid string, eligible, backedUp bool) bool {
+	c := checker{invalid: record.CodeRecordInvalid}
+	c.words(words, "pair.words")
+	c.claim(kind, aaguid, eligible, backedUp, "pair")
+	return c.err == nil
+}
+
 // claim checks what an authenticator claimed: a kind when anything else is
 // given, an AAGUID of its form, the backup state only with eligibility.
 func (c *checker) claim(kind, aaguid string, be, bs bool, where string) {

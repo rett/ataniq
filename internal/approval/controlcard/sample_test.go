@@ -1,6 +1,7 @@
 package controlcard
 
 import (
+	"fmt"
 	"strings"
 )
 
@@ -106,6 +107,39 @@ func sampleUnlock() Card {
 	return c
 }
 
+func sampleKeyAdd() Card {
+	c := sampleCommon(KindKeyAdd, "cc-20261128-0006", "P8A-6HJ", false)
+	c.Desk = Desk{}
+	c.AddKey = &AddKey{
+		Principal: "seat-1", ID: hexRun("ab", 8), CredentialSHA256: hexRun("ab", 32), KeySHA256: hexRun("cd", 32),
+		Words: []string{"acorn", "bridge", "cedar", "delta", "ember", "falcon", "garden", "harbor"},
+		Kind:  "passkey", AAGUID: "00112233-4455-6677-8899-aabbccddeeff", BackupEligible: true,
+		Expires: "2026-11-28T10:47:07Z",
+	}
+	return c
+}
+
 func samples() map[string]Card {
-	return map[string]Card{KindWindow: sampleWindow(), KindRenew: sampleRenew(), KindStart: sampleStart(), KindUnlock: sampleUnlock()}
+	unbound := sampleKeyAdd()
+	unbound.AddKey.Principal = ""
+	return map[string]Card{
+		KindWindow: sampleWindow(), KindRenew: sampleRenew(), KindStart: sampleStart(), KindUnlock: sampleUnlock(),
+		KindKeyAdd: sampleKeyAdd(), "key-add-unbound": unbound,
+	}
+}
+
+func sampleSkills() *Skills {
+	packs := make([]SkillPack, MaxSkillRows)
+	for i := range packs {
+		packs[i] = SkillPack{Name: fmt.Sprintf("pack-%02d", i), SHA256: hexRun("b8", 32)}
+	}
+	return &Skills{InstructionSHA256: hexRun("a7", 32), Packs: packs, More: 1}
+}
+
+// sampleStartSkills is the start sample with the skills pins shown; the golden
+// vectors keep the pinless start card.
+func sampleStartSkills() Card {
+	c := sampleStart()
+	c.Start.Skills = sampleSkills()
+	return c
 }

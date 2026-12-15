@@ -23,6 +23,10 @@ var ErrCrossMode = fmt.Errorf("leadlifecycle: options of the other mode: %w", le
 // before any registry write and any launcher call.
 var ErrManagedNotBuilt = errors.New("leadlifecycle: this operation is not built for a managed registry")
 
+// ErrHolderPreflight means the launched holder reported its final refusal
+// before handoff. The role still needs a proven stop of this launch.
+var ErrHolderPreflight = errors.New("leadlifecycle: holder refused before handoff")
+
 // LaunchUnits is the daemon's handle on one launch of a managed role: the
 // two units of one signed launch record, and nothing else. Every unit call of
 // a managed controller goes through it, and a name that is not one of the

@@ -31,6 +31,7 @@ func transferPath(name string, c config) (string, error) {
 		return "", errFiles
 	}
 	if path == c.Seed || path == filepath.Join(c.ServiceTLS, seatgate.KeyFile) || path == filepath.Join(c.OwnerTLS, seatgate.KeyFile) ||
+		c.Anchor != nil && (path == c.Anchor.Store || strings.HasPrefix(path, c.Anchor.Store+"/")) ||
 		path == c.State || strings.HasPrefix(path, c.State+"/") {
 		return "", enrollmentRefusal("transfer file overlaps witness state or a private key")
 	}

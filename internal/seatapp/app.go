@@ -164,6 +164,9 @@ type Config struct {
 	RPID string
 	// Daemon is the port to the daemon. It is required.
 	Daemon Daemon
+	// GateOffers reads the last hello of the single pinned gate for login
+	// and navigation. Directory mounts and seats without a pin leave it nil.
+	GateOffers func() GateOffers
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
 	// Random is the source of challenges; crypto/rand when nil.
@@ -417,9 +420,6 @@ func (a *app) routes() []route {
 		{"POST /projects/{thread}/discard", a.form(a.projectDiscard)},
 	}
 }
-
-// afterLogin is where the login page goes once a session is made.
-const afterLogin = cardsPath
 
 // pairPath is the canonical path of the pairing page, the one the desk's QR
 // holds and the only one served as a page.

@@ -3,12 +3,15 @@ package seatlink
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
 	"ataniq/internal/approval/controlcard"
+	"ataniq/internal/approval/credkind"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/seatapp"
@@ -41,6 +44,10 @@ import (
 // from its memory in between, and the read, the act and the show calls take
 // the reads' room; the codes:
 //
+//	key-revoked, key-unknown                    seatapp.ErrKeyRevoked
+//	key-probation                               seatapp.ErrKeyProbation
+//	clock-back                                  seatapp.ErrClockBack
+//	removal-target-unavailable                  seatapp.ErrRemovalTargetUnavailable
 //	window-changed                              seatapp.ErrControlStale
 //	approval-void                               seatapp.ErrNoCard
 //	unknown-op                                  seatapp.ErrNotOffered
@@ -79,10 +86,12 @@ type (
 		Card string `json:"card"`
 	}
 	ctlAct struct {
-		Verb      string `json:"verb"`
-		Act       string `json:"act"`
-		Principal string `json:"principal"`
-		Epoch     int    `json:"epoch"`
+		RemoveKeyID string `json:"remove_key_id,omitempty"`
+		Credential  string `json:"credential"`
+		Verb        string `json:"verb"`
+		Act         string `json:"act"`
+		Principal   string `json:"principal"`
+		Epoch       int    `json:"epoch"`
 	}
 )
 
@@ -153,13 +162,18 @@ var errControlCall = errors.New("seatlink: the control call is not of the wire's
 // controlCodes are the codes of the gate that seat.control maps to the app's
 // errors, on the reads and the acts.
 var controlCodes = map[string]error{
-	"window-changed":         seatapp.ErrControlStale,
-	codeApprovalVoid:         seatapp.ErrNoCard,
-	seatgate.CodeTooLarge:    seatapp.ErrTooLarge,
-	codeUnknownOp:            seatapp.ErrNotOffered,
-	seatgate.CodeRateLimited: seatapp.ErrBusy,
-	seatgate.CodeBusy:        seatapp.ErrBusy,
-	codeTooManyRefusals:      seatapp.ErrBusy,
+	ownerwire.CodeKeyRevoked:               seatapp.ErrKeyRevoked,
+	ownerwire.CodeKeyProbation:             seatapp.ErrKeyProbation,
+	ownerwire.CodeClockBack:                seatapp.ErrClockBack,
+	codeKeyUnknown:                         seatapp.ErrKeyRevoked,
+	ownerwire.CodeRemovalTargetUnavailable: seatapp.ErrRemovalTargetUnavailable,
+	ownerwire.CodeWindowChanged:            seatapp.ErrControlStale,
+	codeApprovalVoid:                       seatapp.ErrNoCard,
+	seatgate.CodeTooLarge:                  seatapp.ErrTooLarge,
+	codeUnknownOp:                          seatapp.ErrNotOffered,
+	seatgate.CodeRateLimited:               seatapp.ErrBusy,
+	seatgate.CodeBusy:                      seatapp.ErrBusy,
+	codeTooManyRefusals:                    seatapp.ErrBusy,
 }
 
 // shownControl is a control card the link showed, kept so that a decision is
@@ -287,8 +301,9 @@ func controlStateOf(r ctlStateResult) (seatapp.ControlState, error) {
 	for _, p := range r.Pending {
 		asked, err1 := record.ParseTime(p.Asked)
 		expires, err2 := record.ParseTime(p.ExpiresAt)
+		keyChange := p.Kind == controlcard.KindKeyAdd || p.Kind == controlcard.KindKeyRemove
 		if !ownerwire.ValidControlCardID(p.ID) || err1 != nil || err2 != nil || !validCtlWord(p.Kind, maxCtlStateLen, 0) ||
-			!validCtlWord(p.Principal, 64, ':') {
+			(keyChange && p.Principal != "") || (!keyChange && !validCtlWord(p.Principal, 64, ':')) {
 			return seatapp.ControlState{}, errControlAnswer
 		}
 		out.Pending = append(out.Pending, seatapp.ControlItem{ID: p.ID, Kind: p.Kind, Principal: p.Principal, Asked: asked, Expires: expires})
@@ -437,11 +452,29 @@ func viewOfControl(c controlcard.Card, digest string, expires time.Time, state s
 			Sandbox:              s.Sandbox.Profile, SandboxRevision: s.Sandbox.Revision, Egress: s.Sandbox.Egress, EgressRevision: s.Sandbox.EgressRevision,
 			Workspace: s.Workspace, Budget: s.Budget,
 		}
+		if sk := s.Skills; sk != nil {
+			vs.SkillsPinned = true
+			vs.InstructionSHA256 = sk.InstructionSHA256
+			vs.SkillsMore = sk.More
+			for _, p := range sk.Packs {
+				vs.Skills = append(vs.Skills, seatapp.ControlSkillPack{Name: p.Name, SHA256: p.SHA256})
+			}
+		}
 		if sup := s.Supersedes; sup != nil {
 			vs.Supersedes = controlcard.Launch{RoleEpoch: sup.RoleEpoch, Intent: sup.Intent}.Short()
 			vs.Outcome = sup.Outcome
 		}
 		v.Start = vs
+	}
+	v.RemoveKeyID = c.RemoveKeyID
+	if k := c.AddKey; k != nil {
+		signedExpiry, _ := record.ParseTime(k.Expires)
+		v.AddKey = &seatapp.ControlAddKeyCard{
+			Principal: k.Principal, ID: k.ID, CredentialSHA256: k.CredentialSHA256, KeySHA256: k.KeySHA256,
+			Kind: k.Kind, Model: claimedModel(k.AAGUID), AAGUID: k.AAGUID,
+			BackupEligible: k.BackupEligible, BackupState: k.BackupState,
+			Words: append([]string(nil), k.Words...), Expires: signedExpiry,
+		}
 	}
 	if u := c.Unlock; u != nil {
 		at, _ := record.ParseTime(u.LockedAt)
@@ -450,11 +483,27 @@ func viewOfControl(c controlcard.Card, digest string, expires time.Time, state s
 	return v
 }
 
+// claimedModel uses the local table for the label only. The card supplies
+// the kind and the checked AAGUID, which can be absent.
+func claimedModel(aaguid string) string {
+	raw, err := hex.DecodeString(strings.ReplaceAll(aaguid, "-", ""))
+	if err == nil && len(raw) == 16 {
+		if model := credkind.Lookup([16]byte(raw)).Provider; model != "" {
+			return model
+		}
+	}
+	return "unknown"
+}
+
 // ControlAct sends one of the seat's acts on a desk (seat.control, verb act)
 // and drops the link's memory of the state: the next read asks the gate. An
 // act or a principal of a form the wire does not take is not sent.
 func (d *Daemon) ControlAct(ctx context.Context, a seatapp.ControlActRequest) (seatapp.ControlActResult, error) {
 	switch a.Act {
+	case seatapp.ControlActKeyRemove:
+		if !record.IsLowerHex(a.RemoveKeyID, ownerwire.KeyIDLength) || a.Principal != "" || a.Epoch != 0 {
+			return seatapp.ControlActResult{}, errControlCall
+		}
 	case seatapp.ControlActClose:
 		if a.Epoch < 1 || !ctlCount(a.Epoch) {
 			return seatapp.ControlActResult{}, errControlCall
@@ -466,7 +515,7 @@ func (d *Daemon) ControlAct(ctx context.Context, a seatapp.ControlActRequest) (s
 	default:
 		return seatapp.ControlActResult{}, errControlCall
 	}
-	if !validCtlWord(a.Principal, 64, ':') {
+	if !record.IsLowerHex(a.Credential, ownerwire.KeyIDLength) || (a.Act != seatapp.ControlActKeyRemove && (!validCtlWord(a.Principal, 64, ':') || a.RemoveKeyID != "")) {
 		return seatapp.ControlActResult{}, errControlCall
 	}
 	if err := d.controlReady(ctx); err != nil {
@@ -475,10 +524,10 @@ func (d *Daemon) ControlAct(ctx context.Context, a seatapp.ControlActRequest) (s
 	// Whatever the answer, the state is not what the link kept.
 	defer d.forgetControlState()
 	var res ctlActResult
-	if err := d.callControl(ctx, ctlAct{Verb: ctlVerbAct, Act: a.Act, Principal: a.Principal, Epoch: a.Epoch}, &res, controlCodes); err != nil {
+	if err := d.callControl(ctx, ctlAct{RemoveKeyID: a.RemoveKeyID, Credential: a.Credential, Verb: ctlVerbAct, Act: a.Act, Principal: a.Principal, Epoch: a.Epoch}, &res, controlCodes); err != nil {
 		return seatapp.ControlActResult{}, err
 	}
-	if a.Act == seatapp.ControlActUnlock {
+	if a.Act == seatapp.ControlActUnlock || a.Act == seatapp.ControlActKeyRemove {
 		if !ownerwire.ValidControlCardID(res.Card) {
 			return seatapp.ControlActResult{}, errControlAnswer
 		}

@@ -365,8 +365,7 @@ type (
 		Prev, Next, Back string
 		Nav              *navView
 	}
-	// problemData has no navigation (Nav is nil): a problem page is made
-	// without knowing whether a session asked for it.
+	// Only a failed list read on the single pinned gate carries navigation.
 	problemData struct {
 		Title   string
 		Message string
@@ -382,7 +381,7 @@ type (
 // It answers the problem and returns false when the bound is met.
 func (a *app) read(w http.ResponseWriter, r *http.Request, s Session) (context.Context, context.CancelFunc, bool) {
 	if !a.reads.allow(s.Credential, a.cfg.Now()) {
-		a.problem(w, r, problemTooMany)
+		a.pageReadProblem(w, r, problemTooMany)
 		return nil, nil, false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), daemonTimeout)
@@ -401,7 +400,7 @@ func (a *app) cardList(w http.ResponseWriter, r *http.Request, s Session) {
 	wp := a.watchVersion()
 	l, err := a.cfg.Daemon.List(ctx)
 	if err != nil {
-		a.problem(w, r, readProblem(err))
+		a.pageReadProblem(w, r, readProblem(err))
 		return
 	}
 	d := cardsData{Title: pageTitles["cards"], Now: a.cfg.Now(), Listing: l, Watch: wp, Push: a.push != nil}
@@ -409,8 +408,23 @@ func (a *app) cardList(w http.ResponseWriter, r *http.Request, s Session) {
 	// cannot be read leaves the start offered and says so.
 	d.Projects, d.Genesis = a.listProjects(ctx)
 	a.projectsOffered.Store(d.Genesis)
-	d.Nav = a.newNav(navCards, d.Genesis, a.chatOffered())
+	d.Nav = a.newNav(navCards, d.Genesis)
 	a.render(w, "cards", http.StatusOK, d)
+}
+
+// A failed card list or rate-limited Leads page keeps its gate's links
+// without reading the daemon for a banner.
+func (a *app) pageReadProblem(w http.ResponseWriter, r *http.Request, p problem) {
+	d := p.view(r)
+	if a.mount == "" && a.cfg.GateOffers != nil {
+		switch r.Pattern {
+		case "GET /cards/{$}":
+			d.Nav = a.cfg.GateOffers().links(navCards)
+		case "GET /leads/{$}", "GET /leads/{kind}/{key}":
+			d.Nav = a.cfg.GateOffers().links(navLeads)
+		}
+	}
+	a.render(w, "problem", p.status, d)
 }
 
 // cardPage answers GET /cards/{id}: one card, read-only.
@@ -529,6 +543,12 @@ func (a *app) problem(w http.ResponseWriter, r *http.Request, p problem) {
 }
 
 func (a *app) problemBanner(w http.ResponseWriter, r *http.Request, p problem, standIn bool) {
+	d := p.view(r)
+	d.StandIn = standIn
+	a.render(w, "problem", p.status, d)
+}
+
+func (p problem) view(r *http.Request) problemData {
 	retry := r.Method == http.MethodGet && (p == problemChanged || p == problemChatChanged || p == problemBusy || p == problemUnavailable || p.status == http.StatusTooManyRequests)
-	a.render(w, "problem", p.status, problemData{Title: p.title, Message: p.message, Retry: retry, StandIn: standIn})
+	return problemData{Title: p.title, Message: p.message, Retry: retry}
 }

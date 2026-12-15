@@ -1,0 +1,2 @@
+- passwd ataniq-render-anchor-relay:978:978:/usr/bin/nologin
++ passwd ataniq-render-anchor-relay:978:978:/bin/sh

@@ -229,11 +229,20 @@ func (g guardedDaemon) ControlCard(ctx context.Context, id string) (seatapp.Cont
 // decision guard: each act only lowers what a desk can do (a close, a lock,
 // the brake back on), and an unlock only raises a card that is then decided
 // like any card, so lowering never depends on the guard or on the journal.
-// The act is journaled after it, when the journal is usable.
+// The act is journaled afterwards. A key-removal request also needs the
+// rollback marker before it goes out, even if the gate refuses it.
 func (g guardedDaemon) ControlAct(ctx context.Context, a seatapp.ControlActRequest) (seatapp.ControlActResult, error) {
 	d, ok := g.Daemon.(seatapp.Control)
 	if !ok {
 		return seatapp.ControlActResult{}, seatapp.ErrNotOffered
+	}
+	if a.Act == seatapp.ControlActKeyRemove {
+		if g.ctl == nil {
+			return seatapp.ControlActResult{}, g.refuse(codeJournalOff)
+		}
+		if err := g.ctl.j.markRemovalRequest(); err != nil {
+			return seatapp.ControlActResult{}, g.refuse(journalCode(err))
+		}
 	}
 	res, err := d.ControlAct(ctx, a)
 	g.ctl.act(a, res, err)

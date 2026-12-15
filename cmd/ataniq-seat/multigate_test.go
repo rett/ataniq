@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -27,5 +28,28 @@ func TestMultiGateFlags(t *testing.T) {
 		if _, _, ok := parse(append(append([]string{}, args...), extra...), io.Discard); ok {
 			t.Errorf("accepted %v", extra)
 		}
+	}
+}
+
+func TestSeatGuideControlCardLanding(t *testing.T) {
+	guide, err := os.ReadFile("../../docs/seat-gate.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(guide), "**Decide a control card.**")
+	if !ok {
+		t.Fatal("missing control card instructions")
+	}
+	instructions, _, _ := strings.Cut(section, "| Card |")
+	sentences := strings.Split(strings.Join(strings.Fields(instructions), " "), ". ")
+	for flag, landing := range map[string]string{"`--gate`": "**Desk**", "`--gate-entry`": "**Cards**"} {
+		if !slices.ContainsFunc(sentences, func(s string) bool {
+			return strings.Contains(s, flag) && strings.Contains(s, landing)
+		}) {
+			t.Errorf("control card instructions lack the %s landing for %s", landing, flag)
+		}
+	}
+	if !strings.Contains(instructions, "`/g/FINGERPRINT/control/`") {
+		t.Error("control card instructions lack the mounted Desk address")
 	}
 }

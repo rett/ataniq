@@ -45,7 +45,8 @@ type config struct {
 	// NoticeSocket is the notifier's socket, which the witness's notices go
 	// to. Absent, the witness has no notice path: its notice stays not ready
 	// and the automatic reclaim policy cannot be turned on.
-	NoticeSocket string `json:"notice_socket,omitempty"`
+	NoticeSocket string        `json:"notice_socket,omitempty"`
+	Anchor       *anchorConfig `json:"anchor,omitempty"`
 
 	// Read only to give older configurations a specific refusal.
 	ObsoleteGuard json.RawMessage `json:"guard,omitempty"`
@@ -161,12 +162,16 @@ func configDecodeError(data []byte) error {
 }
 
 func loadConfig(path string) (config, durable.Config, error) {
-	var c config
-	var store durable.Config
 	b, err := readFile(path, 64<<10, false)
 	if err != nil {
-		return c, store, err
+		return config{}, durable.Config{}, err
 	}
+	return decodeConfig(b)
+}
+
+func decodeConfig(b []byte) (config, durable.Config, error) {
+	var c config
+	var store durable.Config
 	if !utf8.Valid(b) {
 		return c, store, fmt.Errorf("%w: invalid UTF-8", errConfig)
 	}
@@ -196,6 +201,12 @@ func loadConfig(path string) (config, durable.Config, error) {
 			return c, store, fmt.Errorf("%w: notice_socket: too long for a socket address", errConfig)
 		}
 		paths = append(paths, field{"notice_socket", c.NoticeSocket})
+	}
+	if c.Anchor != nil {
+		if err := c.Anchor.validate(c); err != nil {
+			return c, store, err
+		}
+		paths = append(paths, field{"anchor.store", c.Anchor.Store})
 	}
 	for i, p := range paths {
 		if !absolute(p.value) {
@@ -283,7 +294,7 @@ func loadTLS(dir, pin string) (seatgate.Identity, error) {
 	return id, nil
 }
 
-func serviceConfig(c config, store durable.Config) (*link.Server, error) {
+func signingKey(store durable.Config) (ed25519.PrivateKey, error) {
 	seed, err := readFile(store.KeyPath, ed25519.SeedSize, true)
 	if err != nil {
 		return nil, err
@@ -293,10 +304,19 @@ func serviceConfig(c config, store durable.Config) (*link.Server, error) {
 		return nil, errIdentity
 	}
 	key := ed25519.NewKeyFromSeed(seed)
-	defer clear(key)
 	if !bytes.Equal(key.Public().(ed25519.PublicKey), store.Pin) {
+		clear(key)
 		return nil, errIdentity
 	}
+	return key, nil
+}
+
+func serviceConfig(c config, store durable.Config) (*link.Server, error) {
+	key, err := signingKey(store)
+	if err != nil {
+		return nil, err
+	}
+	clear(key)
 	id, err := loadTLS(c.ServiceTLS, c.ServicePin)
 	if err != nil {
 		return nil, err

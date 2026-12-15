@@ -2,6 +2,7 @@ package pairview
 
 import (
 	"context"
+	"errors"
 	"image/color"
 	"strings"
 	"time"
@@ -26,6 +27,8 @@ const (
 	Pending
 	// Expired: the code ran out, or the pairing was ended.
 	Expired
+	// Card: the confirmed credential is held for a key-add card.
+	Card
 )
 
 // Offer is the daemon's answer to a start: the one-time code and when it
@@ -148,8 +151,8 @@ const (
 // Action is what Update returns.
 type Action struct{ Kind Kind }
 
-// The view's own words. The text of a backend's error is never drawn: one of
-// these stands for it.
+// The view's own words. Only a coded refusal uses the backend's
+// fixed guidance, cleaned before display.
 const (
 	title            = "PAIR A PHONE"
 	noOrigin         = "pairing origin not configured"
@@ -185,18 +188,23 @@ const (
 type screen int
 
 const (
-	scIdle       screen = iota // explains, Enter starts
-	scStarting                 // PairStart is out
-	scWaiting                  // the QR is drawn
-	scOpen                     // a pairing is open that this view has no code for
-	scPending                  // the words wait for the owner
-	scConfirm                  // the second question
-	scConfirming               // PairConfirm is out
-	scRejecting                // PairReject is out
-	scPaired                   // done
-	scExpired                  // the code ran out
-	scGone                     // the daemon has no pairing
-	scFailed                   // a start or a code that could not be used
+	scIdle            screen = iota // explains, Enter starts
+	scStarting                      // PairStart is out
+	scWaiting                       // the QR is drawn
+	scOpen                          // a pairing is open that this view has no code for
+	scPending                       // the words wait for the owner
+	scConfirm                       // the second question
+	scConfirming                    // PairConfirm is out
+	scRefreshing                    // waiting for fresh status after a failed poll
+	scCheckingConfirm               // reading fresh status after a failed confirmation
+	scUnknown                       // the pairing outcome cannot be established
+	scCard                          // the key-add card has the credential
+	scRecovery                      // a refused start or confirmation needs the owner's attention
+	scRejecting                     // PairReject is out
+	scPaired                        // done
+	scExpired                       // the code ran out
+	scGone                          // the daemon has no pairing
+	scFailed                        // a start or a code that could not be used
 )
 
 // Model is the screen. Make one with New, start it with Init, tell it its
@@ -345,8 +353,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Cmd, Action) {
 		}
 	case confirmedMsg:
 		if v.owner == m {
-			m.onConfirmed(v)
-			return m.poller(), Action{}
+			return m.onConfirmed(v), Action{}
 		}
 	case rejectedMsg:
 		if v.owner == m {
@@ -422,7 +429,7 @@ func (m *Model) rejectCmd() tea.Cmd {
 // every Options.Poll while it does.
 func (m *Model) polling() bool {
 	switch m.screen {
-	case scWaiting, scOpen, scPending, scConfirm:
+	case scWaiting, scOpen, scPending, scConfirm, scRefreshing, scCheckingConfirm:
 		return true
 	}
 	return false
@@ -476,7 +483,13 @@ func (m *Model) onStarted(v startedMsg) tea.Cmd {
 	}
 	m.awaitStart = 0
 	if v.err != nil {
-		m.screen, m.note = scFailed, errStart
+		switch code, guidance := pairingRefusal(v.err); code {
+		case "seat-confirm-needed", "owner-recovery-needed":
+			m.end(scRecovery)
+			m.note = guidance
+		default:
+			m.screen, m.note = scFailed, errStart
+		}
 		return nil
 	}
 	rows, rowsMin, err := m.draw(v.offer.Code)
@@ -542,6 +555,12 @@ func (m *Model) onStatus(v statusMsg) tea.Cmd {
 		return nil
 	}
 	if v.err != nil {
+		if m.screen == scPending || m.screen == scConfirm {
+			// An unknown wire phase can arrive as a failed read. Wait for
+			// fresh words before offering another confirm or reject.
+			m.end(scRefreshing)
+			m.cycle = true
+		}
 		m.note = errPoll
 		// A code that ran out is not left drawn because no read answers.
 		if m.screen == scWaiting && !m.expires.After(m.now()) {
@@ -563,11 +582,14 @@ func (m *Model) onStatus(v statusMsg) tea.Cmd {
 				m.end(scExpired)
 				return nil
 			}
-		case scPending, scConfirm:
+		case scPending, scConfirm, scRefreshing, scCheckingConfirm:
 			// The daemon's pairing is another one: the words are not its.
 			m.screen, m.rows, m.rowsMin = scOpen, nil, nil
 		}
 	case Pending:
+		if m.screen == scCheckingConfirm {
+			m.note = errConfirm
+		}
 		if !st.ExpiresAt.IsZero() {
 			m.expires = st.ExpiresAt
 		}
@@ -575,11 +597,19 @@ func (m *Model) onStatus(v statusMsg) tea.Cmd {
 	case Expired:
 		m.end(scExpired)
 		return nil
+	case Card:
+		m.end(scCard)
+		return nil
 	case None:
-		m.end(scGone)
+		if m.screen == scCheckingConfirm {
+			m.end(scUnknown)
+		} else {
+			m.end(scGone)
+		}
 		return nil
 	default:
-		m.note = errPoll
+		m.end(scUnknown)
+		return nil
 	}
 	return m.tickCmd()
 }
@@ -597,7 +627,13 @@ func (m *Model) onOpening(v statusMsg) tea.Cmd {
 	case Waiting:
 		m.expires = v.st.ExpiresAt
 		m.screen = scOpen
+	case None, Expired:
+		return nil
+	case Card:
+		m.end(scCard)
+		return nil
 	default:
+		m.end(scUnknown)
 		return nil
 	}
 	return m.poller()
@@ -606,7 +642,7 @@ func (m *Model) onOpening(v statusMsg) tea.Cmd {
 // end leaves the polling for a screen with no code or words.
 func (m *Model) end(s screen) {
 	m.screen, m.note, m.rows, m.rowsMin, m.cycle = s, "", nil, nil, false
-	m.words, m.wordsOK, m.pid = [WordCount]string{}, false, ""
+	m.words, m.wordsOK, m.pid, m.claim = [WordCount]string{}, false, "", ""
 }
 
 // validPendingID reports whether id is 16 lowercase hex characters.
@@ -647,19 +683,50 @@ func (m *Model) setWords(in [WordCount]string, id, claim string) {
 	}
 }
 
-func (m *Model) onConfirmed(v confirmedMsg) {
+func pairingRefusal(err error) (code, guidance string) {
+	var refusal interface {
+		PairingRefusal() (code, guidance string)
+	}
+	if !errors.As(err, &refusal) {
+		return "", ""
+	}
+	code, guidance = refusal.PairingRefusal()
+	guidance = cleanText(guidance, 256)
+	if code == "seat-confirm-needed" && guidance == "" {
+		guidance = "A paired owner passkey must confirm."
+	}
+	return code, guidance
+}
+
+func (m *Model) onConfirmed(v confirmedMsg) tea.Cmd {
 	if v.gen != m.gen || v.seq != m.awaitConfirm || m.screen != scConfirming {
-		return
+		return nil
 	}
 	m.awaitConfirm = 0
+	m.gen++ // Discard status reads from before this confirmation.
 	if v.err != nil {
-		m.screen, m.note = scPending, errConfirm
-		return
+		switch code, guidance := pairingRefusal(v.err); code {
+		case "pairing-expired":
+			m.end(scExpired)
+			return nil
+		case "pairing-none":
+			m.end(scGone)
+			return nil
+		case "owner-recovery-needed":
+			m.end(scRecovery)
+			m.note = guidance
+			return nil
+		}
+		// The call may have succeeded. Read fresh status before offering
+		// any action, even if the connection must be made again.
+		m.end(scCheckingConfirm)
+		m.cycle = true
+		return m.statusCmd()
 	}
-	m.gen++
 	m.end(scPaired)
 	m.id = cleanText(v.p.ID, maxIDCells)
 	m.kind = cleanText(v.p.Kind, 32)
+	return nil
 }
 
 func (m *Model) onRejected(v rejectedMsg) {

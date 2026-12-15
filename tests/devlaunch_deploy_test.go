@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"math/big"
 	"net"
 	"os"
@@ -47,7 +48,7 @@ const (
 
 // devLaunchDeployPlainTools are the plain tools the scripts use, linked into
 // every test's PATH folder.
-var devLaunchDeployPlainTools = strings.Fields("sh cat grep sed awk tr sort cut head tail wc mktemp rm mkdir cp mv chmod ln ls stat tar sha256sum flock getent date sleep dirname basename id env timeout od")
+var devLaunchDeployPlainTools = strings.Fields("sh cat grep sed awk tr sort cut head tail wc mktemp rm mkdir cp mv chmod ln ls stat tar sha256sum flock getent date sleep dirname basename id env timeout od find")
 
 // devLaunchDeployNames are the values of internal/hostlayout's dev column the
 // kit uses, read with go/parser.
@@ -55,6 +56,7 @@ type devLaunchDeployNames struct {
 	lib, config, waiver, digests, pins, managed, instances string
 	exes                                                   []string
 	homeUnit, launcherUnit, daemonUnit                     string
+	renderUnit, renderWitnessUnit                          string
 	startWords                                             string
 	fields                                                 map[string]string
 }
@@ -63,7 +65,8 @@ func devLaunchDeployLayout(t *testing.T) devLaunchDeployNames {
 	t.Helper()
 	d := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
 	for _, f := range []string{"LibDir", "ConfigDir", "RecordPath", "LauncherDigests", "ProductionPinsPath", "ManagedConfig", "LauncherInstances",
-		"DaemonExe", "HolderExe", "LauncherExe", "HomeExe", "ProbeExe", "HookExe", "DeskExe", "WitnessExe", "DaemonUnit", "HomeUnit", "LauncherUnit"} {
+		"DaemonExe", "HolderExe", "LauncherExe", "HomeExe", "ProbeExe", "HookExe", "DeskExe", "WitnessExe", "RenderExe", "RenderWitnessExe",
+		"DaemonUnit", "HomeUnit", "LauncherUnit", "RenderUnit", "RenderWitnessUnit"} {
 		if d[f] == "" {
 			t.Fatalf("hostlayout's dev column has no value for %s", f)
 		}
@@ -71,19 +74,36 @@ func devLaunchDeployLayout(t *testing.T) devLaunchDeployNames {
 	return devLaunchDeployNames{
 		lib: d["LibDir"], config: d["ConfigDir"], waiver: d["RecordPath"], digests: d["LauncherDigests"],
 		pins: d["ProductionPinsPath"], managed: d["ManagedConfig"], instances: d["LauncherInstances"],
-		exes:     []string{d["DaemonExe"], d["HolderExe"], d["LauncherExe"], d["HomeExe"], d["ProbeExe"], d["HookExe"], d["DeskExe"], d["WitnessExe"], devLaunchDeploySeatExe},
+		exes: []string{d["DaemonExe"], d["HolderExe"], d["LauncherExe"], d["HomeExe"], d["ProbeExe"], d["HookExe"], d["DeskExe"], d["WitnessExe"],
+			d["RenderExe"], d["RenderWitnessExe"], devLaunchDeploySeatExe},
 		homeUnit: d["HomeUnit"], launcherUnit: d["LauncherUnit"], daemonUnit: d["DaemonUnit"],
+		renderUnit: d["RenderUnit"], renderWitnessUnit: d["RenderWitnessUnit"],
 		startWords: devLaunchDeployStartWords(t),
 		fields:     d,
 	}
 }
 
-// devLaunchDeployIsDev reports whether the executable is one of the five dev
-// ones (the first four of the order and the dev witness, the eighth); the ninth
-// is the release seat.
+// The places of the kit's executables in its order: the four dev ones, the
+// three every build shares, the dev witness, the render broker, the render
+// witness, then the release seat.
+const (
+	devLaunchDeployWitnessAt       = 7
+	devLaunchDeployRenderAt        = 8
+	devLaunchDeployRenderWitnessAt = 9
+	devLaunchDeploySeatAt          = 10
+)
+
+// devLaunchDeployIsDev reports whether the executable is one of the seven dev
+// ones (the first four of the order, the dev witness, the render broker and
+// the render witness); the last is the release seat.
 func devLaunchDeployIsDev(n devLaunchDeployNames, name string) bool {
 	i := slices.Index(n.exes, name)
-	return i >= 0 && (i < 4 || i == 7)
+	return i >= 0 && (i < 4 || (i >= devLaunchDeployWitnessAt && i <= devLaunchDeployRenderWitnessAt))
+}
+
+// devLaunchDeployUnits are the kit's units in the order of the restarts.
+func devLaunchDeployUnits(n devLaunchDeployNames) []string {
+	return []string{n.homeUnit, n.launcherUnit, n.daemonUnit, devLaunchDeploySeatUnit, n.renderWitnessUnit, n.renderUnit}
 }
 
 // devLaunchDeployStartWords is the first string literal of the dev StartLine,
@@ -240,11 +260,11 @@ mkdir -p "$d/build/devlaunch" "$d/build/desk" || exit 1
 	for i, name := range f.n.exes {
 		var dst string
 		switch {
-		case i < 4 || i == 7:
+		case devLaunchDeployIsDev(f.n, name):
 			dst = "build/devlaunch/" + name
 		case i == 4:
 			dst = "build/" + name
-		case i == 5 || i == 8:
+		case i == 5 || i == devLaunchDeploySeatAt:
 			continue // the hook and the seat are go-tool.sh's
 		default:
 			dst = "build/desk/" + name
@@ -313,7 +333,7 @@ func devLaunchDeployCtlFile(f *devLaunchDeployFix, name, content string) {
 	devLaunchDeployWrite(f.t, filepath.Join(f.ctl, name), []byte(content), 0o644)
 }
 
-// hashes are the sha256 of the nine executables, in order.
+// hashes are the sha256 of the eleven executables, in order.
 func devLaunchDeployHashes(f *devLaunchDeployFix) []string {
 	var out []string
 	for _, name := range f.n.exes {
@@ -418,6 +438,8 @@ func devLaunchDeployInstallReply(f *devLaunchDeployFix, waiverLine string) strin
 	b.WriteString("unit " + f.n.launcherUnit + " active active restarted\n")
 	b.WriteString("unit " + f.n.daemonUnit + " active active restarted\n")
 	b.WriteString("unit " + devLaunchDeploySeatUnit + " active active restarted\n")
+	b.WriteString("unit " + f.n.renderWitnessUnit + " active active restarted\n")
+	b.WriteString("unit " + f.n.renderUnit + " inactive inactive not-active\n")
 	b.WriteString("startline " + f.n.launcherUnit + " ok\ninstall: ok\n")
 	return b.String()
 }
@@ -429,6 +451,11 @@ func devLaunchDeployInstallReply(f *devLaunchDeployFix, waiverLine string) strin
 // tags line comes after its exit.
 func devLaunchDeployDaemonScript(f *devLaunchDeployFix) string {
 	return strings.NewReplacer("CTL", f.ctl).Replace(shStub(`#!/bin/sh
+if [ "$1" = --help ]; then
+  : > 'CTL/help-ran'
+  echo "ataniqd check-legacy-rollback --managed CONFIG"
+  exit 0
+fi
 printf '%s\n' "$@" > 'CTL/argv'
 cat > 'CTL/stdin'
 cat 'CTL/out'
@@ -457,7 +484,7 @@ func devLaunchDeployInRoot(f *devLaunchDeployFix, p string) string {
 	return filepath.Join(f.rootDir, p)
 }
 
-// tree makes the sample tree: the dev folders, a stage with the nine
+// tree makes the sample tree: the dev folders, a stage with the eleven
 // executables (the daemon the recording script) and their manifest, the units
 // and journal files, and CTL/out and CTL/rc for the daemon.
 func devLaunchDeployMakeTree(f *devLaunchDeployFix) {
@@ -474,7 +501,8 @@ func devLaunchDeployMakeTree(f *devLaunchDeployFix) {
 	devLaunchDeploySetExe(f, f.n.exes[0], devLaunchDeployGoodBody(f.n, f.n.exes[0], devLaunchDeployDaemonScript(f)))
 	devLaunchDeployStageAll(f)
 	f.unitsFile, f.journalFile = filepath.Join(f.ctl, "units"), filepath.Join(f.ctl, "journal")
-	devLaunchDeployCtlFile(f, "units", f.n.homeUnit+" loaded inactive\n"+f.n.launcherUnit+" not-found inactive\n"+f.n.daemonUnit+" loaded active\n"+devLaunchDeploySeatUnit+" loaded inactive\n")
+	devLaunchDeployCtlFile(f, "units", f.n.homeUnit+" loaded inactive\n"+f.n.launcherUnit+" not-found inactive\n"+f.n.daemonUnit+" loaded active\n"+devLaunchDeploySeatUnit+" loaded inactive\n"+
+		f.n.renderWitnessUnit+" loaded inactive\n")
 	devLaunchDeployCtlFile(f, "journal", f.n.startWords+" sample\n")
 	devLaunchDeployCtlFile(f, "rc", "0")
 	devLaunchDeployCtlFile(f, "out", "")
@@ -547,16 +575,19 @@ func devLaunchDeployDiff(a, b map[string]string) []string {
 }
 
 // waiverKeys are the keys of the waiver's builds member, in canonical order,
-// with the executable whose hash each one pins.
+// with the executable whose hash each one pins: the render pair after the
+// probe's.
 func devLaunchDeployWaiverKeys(n devLaunchDeployNames) [][2]string {
 	return [][2]string{{"ataniq-holder", n.exes[1]}, {"ataniq-home", n.exes[3]}, {"ataniq-hook", n.exes[5]},
-		{"ataniq-launcher", n.exes[2]}, {"ataniq-probe", n.exes[4]}, {"ataniqd", n.exes[0]}}
+		{"ataniq-launcher", n.exes[2]}, {"ataniq-probe", n.exes[4]}, {"ataniq-render", n.exes[devLaunchDeployRenderAt]},
+		{"ataniq-render-witness", n.exes[devLaunchDeployRenderWitnessAt]}, {"ataniqd", n.exes[0]}}
 }
 
 // devLaunchDeployRewrite is the waiver the helper must write: old with the
-// epoch raised by one and the six hash spans of builds replaced, in the key
-// order, by the staged hashes. delta is added to the epoch instead of one,
-// for the refused cases.
+// epoch raised by one and the eight hash spans of builds replaced, in the key
+// order, by the staged hashes; when old has no render pair, the pair is put in
+// after the probe's member. delta is added to the epoch instead of one, for
+// the refused cases.
 func devLaunchDeployRewrite(f *devLaunchDeployFix, old []byte, delta int64) []byte {
 	f.t.Helper()
 	s := string(old)
@@ -582,8 +613,14 @@ func devLaunchDeployRewrite(f *devLaunchDeployFix, old []byte, delta int64) []by
 		f.t.Fatal("the waiver has no builds")
 	}
 	p += len(bk)
+	pair := strings.Contains(s, `"ataniq-render":"`)
 	for _, k := range devLaunchDeployWaiverKeys(f.n) {
 		pre := `"` + k[0] + `":"`
+		if !pair && strings.HasPrefix(k[0], "ataniq-render") {
+			s = s[:p] + pre + devLaunchDeploySha(f.exeBody[k[1]]) + `",` + s[p:]
+			p += len(pre) + 64 + len(`",`)
+			continue
+		}
 		if !strings.HasPrefix(s[p:], pre) {
 			f.t.Fatalf("builds does not hold %s next", k[0])
 		}
@@ -592,6 +629,18 @@ func devLaunchDeployRewrite(f *devLaunchDeployFix, old []byte, delta int64) []by
 		p += 64 + len(`",`)
 	}
 	return []byte(s)
+}
+
+// devLaunchDeployWithPair is a waiver with the render pair put in, with
+// made-up hashes, where the key order places it: before the daemon's member.
+func devLaunchDeployWithPair(t *testing.T, w []byte) []byte {
+	t.Helper()
+	const at = `","ataniqd":"`
+	if bytes.Count(w, []byte(at)) != 1 || bytes.Contains(w, []byte("ataniq-render")) {
+		t.Fatal("the waiver has not one daemon member after the probe's, or has a render member")
+	}
+	pair := `","ataniq-render":"` + strings.Repeat("7", 64) + `","ataniq-render-witness":"` + strings.Repeat("8", 64) + at
+	return bytes.Replace(w, []byte(at), []byte(pair), 1)
 }
 
 // fixtureWaiver is the waiver sample of internal/activation, with its epoch
@@ -637,10 +686,14 @@ func TestDevLaunchDeploy(t *testing.T) {
 		{"DestinationsOnlyDevLayout", devLaunchDeployDestinationsOnlyDevLayout},
 		{"WritesOnlyDigestsAndBuilds", devLaunchDeployWritesOnlyDigestsAndBuilds},
 		{"WaiverRewriteChecked", devLaunchDeployWaiverRewriteChecked},
+		{"RenderWaiverPreflight", devLaunchDeployRenderWaiverPreflight},
+		{"RenderWaiverInputs", devLaunchDeployRenderWaiverInputs},
+		{"RenderWaiverExpiresDuringInstall", devLaunchDeployRenderWaiverExpiresDuringInstall},
 		{"SetBuildsNeverAsRoot", devLaunchDeploySetBuildsNeverAsRoot},
 		{"RestartsOnlyInstalledUnits", devLaunchDeployRestartsOnlyInstalledUnits},
 		{"OneDeployAtATime", devLaunchDeployOneDeployAtATime},
 		{"SmokeChecks", devLaunchDeploySmokeChecks},
+		{"InterruptedBeforeInstall", devLaunchDeployInterruptedBeforeInstall},
 		{"ReadmeSudoRule", devLaunchDeployReadmeSudoRule},
 		{"AgentRule", devLaunchDeployAgentRule},
 		{"NoPrivateNames", devLaunchDeployNoPrivateNames},
@@ -695,13 +748,13 @@ func devLaunchDeployDryLines(t *testing.T, n devLaunchDeployNames, host string) 
 	var files []string
 	for i, name := range n.exes {
 		switch {
-		case i < 4 || i == 7:
+		case devLaunchDeployIsDev(n, name):
 			files = append(files, "TMPTREE/build/devlaunch/"+name)
 		case i == 4:
 			files = append(files, "TMPTREE/build/"+name)
 		case i == 5:
 			files = append(files, "TMPTREE/build/hook/"+name)
-		case i == 8:
+		case i == devLaunchDeploySeatAt:
 			files = append(files, "TMPTREE/build/seat/"+name)
 		default:
 			files = append(files, "TMPTREE/build/desk/"+name)
@@ -812,7 +865,7 @@ func devLaunchDeploySelfTestComputesOnly(t *testing.T) {
 	for _, c := range []struct {
 		script string
 		min    int
-	}{{devLaunchDeployKit, 45}, {devLaunchDeployHelper, 38}} {
+	}{{devLaunchDeployKit, 45}, {devLaunchDeployHelper, 42}} {
 		f := devLaunchDeployNewFix(t)
 		script := filepath.Join(root(t), c.script)
 		if c.script == devLaunchDeployHelper {
@@ -829,6 +882,18 @@ func devLaunchDeploySelfTestComputesOnly(t *testing.T) {
 		}
 		if n, _ := strconv.Atoi(m[1]); n < c.min {
 			t.Errorf("%s --self-test ran %d cases, want at least %d", c.script, n, c.min)
+		}
+		if c.script == devLaunchDeployHelper && !strings.Contains(out, "ok: an expired waiver with a running render service refuses before install\n") {
+			t.Error("the helper self-test did not exercise waiver-stale")
+		}
+		if c.script == devLaunchDeployHelper {
+			for _, side := range []string{"control", "seat"} {
+				for _, trial := range []string{"old", "aware", "pristine", "unreadable", "folder-link", "marker-dir", "help-error"} {
+					if !strings.Contains(out, "ok: key-add rollback: "+side+"-"+trial+"\n") {
+						t.Errorf("missing key-add rollback case for %s, %s", side, trial)
+					}
+				}
+			}
 		}
 		devLaunchDeployNothingRan(f, c.script+" --self-test")
 	}
@@ -869,6 +934,9 @@ func devLaunchDeployRefusesRoot(t *testing.T) {
 		}
 		if !strings.Contains(out, "refused: root") && !strings.Contains(out, "refused: self-test-as-root") {
 			t.Errorf("%s %q as root: no root refusal\n%s", filepath.Base(c.script), c.args, out)
+		}
+		if c.script == f.helper && len(c.args) == 1 && !strings.Contains(out, "skip: key-add rollback: unreadable (root") {
+			t.Errorf("missing reason to skip unreadable as root: %s", out)
 		}
 	}
 	for _, c := range devLaunchDeployCalls(f) {
@@ -970,9 +1038,14 @@ func devLaunchDeployWantBlock(t *testing.T, n devLaunchDeployNames) []string {
 		row("L_HOOK_EXE", "HookExe"),
 		row("L_DESK_EXE", "DeskExe"),
 		row("L_WITNESS_EXE", "WitnessExe"),
+		row("L_RENDER_EXE", "RenderExe"),
+		row("L_RENDER_WITNESS_EXE", "RenderWitnessExe"),
 		row("L_DAEMON_UNIT", "DaemonUnit"),
+		"K_DAEMON_STATE=" + svcInstallValues(t, "dev.names")["DAEMON_STATE"] + " # kit",
 		row("L_HOME_UNIT", "HomeUnit"),
 		row("L_LAUNCHER_UNIT", "LauncherUnit"),
+		row("L_RENDER_UNIT", "RenderUnit"),
+		row("L_RENDER_WITNESS_UNIT", "RenderWitnessUnit"),
 		"L_START_WORDS='" + n.startWords + "' # hostlayout dev StartLine",
 		"K_DEV_TAG=" + devLaunchTag + " # kit",
 		"K_HELPER=" + devLaunchDeployHelp + " # kit",
@@ -1018,7 +1091,7 @@ func devLaunchDeployCode(line string) bool {
 
 func devLaunchDeployNamesFromHostlayout(t *testing.T) {
 	n := devLaunchDeployLayout(t)
-	want := devLaunchDeployWantBlock(t, n)
+	common := devLaunchDeployWantBlock(t, n)
 	if n.startWords != "DEV LAUNCH MODE" {
 		t.Errorf("the dev StartLine starts with %q", n.startWords)
 	}
@@ -1029,6 +1102,16 @@ func devLaunchDeployNamesFromHostlayout(t *testing.T) {
 	}
 	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {
 		block, markers, other := devLaunchDeploySplit(t, s)
+		want := common
+		if s == devLaunchDeployHelper {
+			seat, _, _ := devLaunchDeploySplit(t, devSeatScript)
+			for _, line := range []string{"K_STATE=/var/lib/ataniq-devlaunch-seat # kit", "K_JOURNAL=$K_STATE/journal # kit"} {
+				if !slices.Contains(seat, line) {
+					t.Errorf("seat kit lacks %q", line)
+				}
+				want = append(want, line)
+			}
+		}
 		if !slices.Equal(block, want) {
 			t.Errorf("%s's names block is\n%s\nwant\n%s", s, strings.Join(block, "\n"), strings.Join(want, "\n"))
 		}
@@ -1156,9 +1239,27 @@ func devLaunchDeployMarkers(t *testing.T) [][2]string {
 
 // --- the helper's check -------------------------------------------------------
 
+// GNU ls versions differ in how they display control characters in a pipe.
+// Exercise the literal listing that a marker check can receive.
+func markerLiteralListing(t *testing.T, dir string) {
+	t.Helper()
+	ls, err := shLookPath("ls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ls, filepath.Join(dir, "fixture-ls")); err != nil {
+		t.Fatal(err)
+	}
+	devLaunchDeployWrite(t, filepath.Join(dir, "ls"), []byte(testShebang+"exec fixture-ls --show-control-chars \"$@\"\n"), 0755)
+}
+
 func devLaunchDeployEachMarkerRefuses(t *testing.T) {
 	devLaunchDeployUnprivileged(t)
 	f := devLaunchDeployNewFix(t)
+	if err := os.Remove(filepath.Join(f.tools, "ls")); err != nil {
+		t.Fatal(err)
+	}
+	markerLiteralListing(t, f.tools)
 	devLaunchDeployMakeTree(f)
 	if out, rc := devLaunchDeployHelperRun(f, "check"); rc != 0 || !devLaunchDeployHas(out, "check: ok") {
 		t.Fatalf("a clean tree: exit %d\n%s", rc, out)
@@ -1188,7 +1289,8 @@ func devLaunchDeployEachMarkerRefuses(t *testing.T) {
 			case "file":
 				devLaunchDeployWrite(t, p, []byte("x"), 0o644)
 			case "folder-with-entry":
-				devLaunchDeployWrite(t, filepath.Join(p, "entry"), []byte("x"), 0o644)
+				// Command substitution strips trailing newlines from a literal listing.
+				devLaunchDeployWrite(t, filepath.Join(p, "\n"), []byte("x"), 0o644)
 			case "dangling":
 				if err := os.Symlink(filepath.Join(f.ctl, "nowhere"), p); err != nil {
 					t.Fatal(err)
@@ -1375,7 +1477,13 @@ func devLaunchDeployUntaggedDevNameRefused(t *testing.T) {
 	// The dev witness is a dev build: untagged, or paired with another tag,
 	// it is refused by both scripts like the holder.
 	for _, tags := range []string{"build\t-trimpath=true\n", "build\t-tags=" + devLaunchTag + ",ataniq_canary\n", "build\t-tags=ataniq_canary\n"} {
-		devLaunchDeployBadBuild(t, n.exes[7], tags)
+		devLaunchDeployBadBuild(t, n.exes[devLaunchDeployWitnessAt], tags)
+	}
+	// So are the render broker and the render witness.
+	for _, i := range []int{devLaunchDeployRenderAt, devLaunchDeployRenderWitnessAt} {
+		for _, tags := range []string{"build\t-trimpath=true\n", "build\t-tags=" + devLaunchTag + ",ataniq_ownerchannel\n"} {
+			devLaunchDeployBadBuild(t, n.exes[i], tags)
+		}
 	}
 }
 
@@ -1386,7 +1494,7 @@ func devLaunchDeploySharedExeTaggedRefused(t *testing.T) {
 		devLaunchDeployBadBuild(t, name, "build\t-tags="+devLaunchTag+"\n")
 	}
 	// The seat is a release build: the dev tag refuses it too.
-	devLaunchDeployBadBuild(t, n.exes[8], "build\t-tags="+devLaunchTag+"\n")
+	devLaunchDeployBadBuild(t, n.exes[devLaunchDeploySeatAt], "build\t-tags="+devLaunchTag+"\n")
 	devLaunchDeployBadBuild(t, n.exes[4], "build\t-tags=ataniq_canary\n")
 }
 
@@ -1670,16 +1778,208 @@ func devLaunchDeployStaticWrites(t *testing.T) {
 
 // --- the waiver ---------------------------------------------------------------------
 
+// Use the same canonical UTC timestamps as the activation loader, with a
+// recording clock so both sides of an inclusive boundary are reproducible.
+func devLaunchDeployClock(f *devLaunchDeployFix, now string) {
+	devLaunchDeployClockStub(f, "printf '%s\\n' '"+now+"'\n")
+}
+
+func devLaunchDeployClockStub(f *devLaunchDeployFix, body string) {
+	f.t.Helper()
+	if err := os.Remove(filepath.Join(f.tools, "date")); err != nil {
+		f.t.Fatal(err)
+	}
+	devLaunchDeployStub(f, "date", `printf 'date %s\n' "$*" >> 'LOG'
+[ "$*" = "-u +%Y-%m-%dT%H:%M:%SZ" ] || exit 1
+`+body)
+}
+
+// Read the compiled sunset even though the hostlayout file is dev-tagged.
+func devLaunchDeploySunset(t *testing.T) time.Time {
+	t.Helper()
+	src := devLaunchDeployRead(t, filepath.Join(root(t), "internal/hostlayout/layout_devlaunch.go"))
+	m := regexp.MustCompile(`(?m)^var Sunset = time\.Date\(([0-9, ]+), 0, time\.UTC\)$`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("cannot read the UTC Sunset from hostlayout")
+	}
+	sunset, err := time.Parse("2006, 1, 2, 15, 4, 5", string(m[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployHelper)))
+	if !devLaunchDeployHas(script, "DEV_SUNSET="+sunset.Format(time.RFC3339)) {
+		t.Fatalf("DEV_SUNSET differs from hostlayout's Sunset %s", sunset)
+	}
+	return sunset
+}
+
+func devLaunchDeployRenderWaiverPreflight(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	const expiry = "2026-01-09T03:04:05Z" // fixture waiver
+	sunset := devLaunchDeploySunset(t)
+	src := devLaunchDeployRead(t, filepath.Join(root(t), "internal/activation/profile_devlaunch.go"))
+	m := regexp.MustCompile(`(?m)^\s*clockSkew = (\d+) \* time\.Minute$`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("cannot read clockSkew from the Go waiver loader")
+	}
+	skew, err := time.ParseDuration(string(m[1]) + "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployHelper)))
+	if !devLaunchDeployHas(script, fmt.Sprintf("DEV_CLOCK_SKEW=%d", skew/time.Second)) {
+		t.Fatalf("DEV_CLOCK_SKEW differs from activation's clockSkew %s", skew)
+	}
+	// Cross midnight and leap day when applying the signing allowance.
+	signed := time.Date(2024, 3, 1, 0, 1, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, now, reason string
+	}{
+		{"absent", expiry, "waiver absent"},
+		{"expired", expiry, "not_after reached"},
+		{"sunset", sunset.Format(time.RFC3339), "dev sunset reached"},
+		{"before sunset", sunset.Add(-time.Second).Format(time.RFC3339), ""},
+		{"fresh", "2026-01-09T03:04:04Z", ""},
+		{"at signing window", signed.Add(-skew).Format(time.RFC3339), ""},
+		{"before signing window", signed.Add(-skew - time.Second).Format(time.RFC3339), "waiver not yet valid"},
+	} {
+		for _, active := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/active=%t", tc.name, active), func(t *testing.T) {
+				f := devLaunchDeployNewFix(t)
+				devLaunchDeployMakeTree(f)
+				devLaunchDeployClock(f, tc.now)
+				if tc.name != "absent" {
+					old := devLaunchDeployFixtureWaiver(t, "")
+					if tc.name == "sunset" || tc.name == "before sunset" {
+						old = bytes.Replace(old, []byte("2026-01-02T03:04:05Z"), []byte(sunset.Add(-time.Hour).Format(time.RFC3339)), 1)
+						old = bytes.Replace(old, []byte(expiry), []byte(sunset.Add(time.Hour).Format(time.RFC3339)), 1)
+					}
+					if strings.HasSuffix(tc.name, "signing window") {
+						old = bytes.Replace(old, []byte("2026-01-02T03:04:05Z"), []byte(signed.Format(time.RFC3339)), 1)
+						old = bytes.Replace(old, []byte(expiry), []byte(signed.Add(time.Hour).Format(time.RFC3339)), 1)
+					}
+					devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+					devLaunchDeployCtlFile(f, "out", string(devLaunchDeployRewrite(f, old, 1)))
+				}
+				if active {
+					unit := f.n.renderUnit
+					if tc.name == "expired" {
+						unit = f.n.renderWitnessUnit
+					}
+					devLaunchDeployCtlFile(f, "units", unit+" loaded active\n")
+				}
+				refusal := active && tc.reason != ""
+				if refusal {
+					if err := os.Remove(filepath.Join(f.tools, "cp")); err != nil {
+						t.Fatal(err)
+					}
+					devLaunchDeployStub(f, "cp", "echo cp >> 'LOG'\nexit 1\n")
+				}
+				for _, mode := range []string{"check", "install"} {
+					if refusal {
+						devLaunchDeployExpectRefusal(f, mode, "refused: waiver-stale "+tc.reason)
+						if devLaunchDeployRan(f, "cp") {
+							t.Fatalf("%s copied a file before refusing", mode)
+						}
+					} else if out, rc := devLaunchDeployHelperRun(f, mode); rc != 0 || !devLaunchDeployHas(out, mode+": ok") {
+						t.Fatalf("%s: exit %d\n%s", mode, rc, out)
+					}
+				}
+				calls := strings.Count(strings.Join(devLaunchDeployCalls(f), "\n"), "date ")
+				want := 0
+				if active && tc.name != "absent" {
+					want = 2 // once per helper invocation
+					if !refusal {
+						want++ // install rechecks before renaming
+					}
+				}
+				if calls != want {
+					t.Errorf("clock reads = %d, want %d", calls, want)
+				}
+			})
+		}
+	}
+}
+
+func devLaunchDeployRenderWaiverInputs(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	old := string(devLaunchDeployFixtureWaiver(t, ""))
+	const end = `"not_after":"2026-01-09T03:04:05Z"`
+	const signed = `"signed_at":"2026-01-02T03:04:05Z"`
+	const clock = "echo 2026-01-08T00:00:00Z\n"
+	for _, tc := range []struct{ name, waiver, date, detail string }{
+		{"duplicate end", strings.Replace(old, end, end+","+end, 1), clock, "cannot read not_after"},
+		{"malformed end", strings.Replace(old, end, `"not_after":"2026-02-30T03:04:05Z"`, 1), clock, "cannot read not_after"},
+		{"missing end", strings.Replace(old, end+",", "", 1), clock, "cannot read not_after"},
+		{"duplicate signing", strings.Replace(old, signed, signed+","+signed, 1), clock, "cannot read signed_at"},
+		{"malformed signing", strings.Replace(old, signed, `"signed_at":"yesterday"`, 1), clock, "cannot read signed_at"},
+		{"missing signing", strings.Replace(old, signed+",", "", 1), clock, "cannot read signed_at"},
+		{"empty", "", clock, "expected a single waiver line"},
+		{"multiple lines", old + "{}\n", clock, "expected a single waiver line"},
+		{"failed clock", old, clock + "exit 1\n", "cannot read the clock"},
+		{"malformed clock", old, "echo 2026-01-04\n", "cannot read the clock"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := devLaunchDeployNewFix(t)
+			devLaunchDeployMakeTree(f)
+			devLaunchDeployClockStub(f, tc.date)
+			devLaunchDeployCtlFile(f, "units", f.n.renderUnit+" loaded active\n")
+			devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), []byte(tc.waiver), 0o640)
+			for _, mode := range []string{"check", "install"} {
+				devLaunchDeployExpectRefusal(f, mode, "refused: waiver "+tc.detail)
+			}
+		})
+	}
+	t.Run("unsettled render unit at check", func(t *testing.T) {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(f)
+		devLaunchDeployCtlFile(f, "units", f.n.renderWitnessUnit+" loaded activating\n")
+		devLaunchDeployExpectRefusal(f, "check", "refused: unit-state "+f.n.renderWitnessUnit+" is loaded activating; deploy again when it has settled")
+	})
+}
+
+func devLaunchDeployExpectRefusal(f *devLaunchDeployFix, mode, want string) {
+	f.t.Helper()
+	before := devLaunchDeploySnapshot(f.t, f.rootDir)
+	stage := devLaunchDeploySnapshot(f.t, f.stageDir)
+	out, rc := devLaunchDeployHelperRun(f, mode)
+	devLaunchDeployUnitRefused(f.t, mode, devLaunchDeployUnitResult{f, out, rc,
+		devLaunchDeployDiff(before, devLaunchDeploySnapshot(f.t, f.rootDir)),
+		devLaunchDeployDiff(stage, devLaunchDeploySnapshot(f.t, f.stageDir))}, want)
+}
+
+func devLaunchDeployRenderWaiverExpiresDuringInstall(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	r := devLaunchDeployUnitInstall(t, func(f *devLaunchDeployFix) string {
+		// The clock advances only once the candidate has reached its help probe.
+		devLaunchDeployClockStub(f, `if [ -f 'CTL/help-ran' ]; then
+  echo 2026-01-09T03:04:05Z
+else
+  echo 2026-01-09T03:04:04Z
+fi
+`)
+		return f.n.renderWitnessUnit + " loaded active\n"
+	})
+	devLaunchDeployUnitRefused(t, "install", r, "refused: waiver-stale not_after reached")
+}
+
 func devLaunchDeployWaiverRewriteChecked(t *testing.T) {
 	devLaunchDeployUnprivileged(t)
 	n := devLaunchDeployLayout(t)
 	waiverPath := n.waiver
 
-	// A correct output is written, for three epochs.
-	for _, c := range []struct{ old, new string }{{"", "4"}, {"9", "10"}, {"9007199254740993", "9007199254740994"}} {
+	// A correct output is written, for three epochs, and for a waiver from
+	// before the render pair (the fixture) and one with it.
+	for _, c := range []struct {
+		old, new string
+		pair     bool
+	}{{"", "4", false}, {"9", "10", false}, {"9007199254740993", "9007199254740994", false}, {"", "4", true}, {"9", "10", true}} {
 		f := devLaunchDeployNewFix(t)
 		devLaunchDeployMakeTree(f)
 		old := devLaunchDeployFixtureWaiver(t, c.old)
+		if c.pair {
+			old = devLaunchDeployWithPair(t, old)
+		}
 		devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
 		want := devLaunchDeployRewrite(f, old, 1)
 		if !bytes.Contains(want, []byte(`"activation_epoch":"`+c.new+`"`)) {
@@ -1696,7 +1996,8 @@ func devLaunchDeployWaiverRewriteChecked(t *testing.T) {
 		}
 		h := devLaunchDeployHashes(f)
 		wantArgv := []string{"activation", "set-builds", "--ataniqd", h[0], "--ataniq-holder", h[1], "--ataniq-launcher", h[2],
-			"--ataniq-probe", h[4], "--ataniq-hook", h[5], "--ataniq-home", h[3]}
+			"--ataniq-probe", h[4], "--ataniq-hook", h[5], "--ataniq-home", h[3],
+			"--ataniq-render", h[devLaunchDeployRenderAt], "--ataniq-render-witness", h[devLaunchDeployRenderWitnessAt]}
 		if argv := strings.Split(strings.TrimRight(string(devLaunchDeployRead(t, filepath.Join(f.ctl, "argv"))), "\n"), "\n"); !slices.Equal(argv, wantArgv) {
 			t.Errorf("epoch %q: set-builds got %q, want %q", c.old, argv, wantArgv)
 		}
@@ -1713,6 +2014,7 @@ func devLaunchDeployWaiverRewriteChecked(t *testing.T) {
 		devLaunchDeployMakeTree(f)
 		live := devLaunchDeployInRoot(f, f.n.waiver)
 		devLaunchDeploySetExe(f, n.exes[0], devLaunchDeployGoodBody(n, n.exes[0], strings.NewReplacer("CTL", f.ctl, "LIVE", live).Replace(shStub(`#!/bin/sh
+if [ "$1" = --help ]; then echo "ataniqd check-legacy-rollback --managed CONFIG"; exit 0; fi
 cat 'CTL/out'
 ( i=0
   while [ "$i" -lt 20 ] && [ "$(cat 'LIVE')" != "$(cat 'CTL/out')" ]; do sleep 1; i=$((i + 1)); done
@@ -1778,6 +2080,8 @@ exit 0
 		return strings.Replace(good, from, to, 1)
 	}
 	holder := devLaunchDeploySha(f.exeBody[n.exes[1]])
+	renderHash := devLaunchDeploySha(f.exeBody[n.exes[devLaunchDeployRenderAt]])
+	renderWitnessHash := devLaunchDeploySha(f.exeBody[n.exes[devLaunchDeployRenderWitnessAt]])
 	for _, c := range []struct{ name, out, rc, want string }{
 		{"one byte of reason changed", edit(`"reason":"trial`, `"reason":"Trial`), "0", "waiver changed"},
 		{"builds.release changed", edit(`"release":"0.1.0-test"`, `"release":"0.1.0-tesT"`), "0", "waiver changed"},
@@ -1787,6 +2091,10 @@ exit 0
 		{"a hash not the installed one", edit(holder, strings.Repeat("0", 64)), "0", "waiver changed"},
 		{"a trailing space", strings.TrimSuffix(good, "\n") + " \n", "0", "waiver changed"},
 		{"a second line", good + "{}\n", "0", "waiver changed"},
+		{"the render pair left out", edit(`"ataniq-render":"`+renderHash+`","ataniq-render-witness":"`+renderWitnessHash+`",`, ""), "0", "waiver changed"},
+		{"the render witness left out", edit(`"ataniq-render-witness":"`+renderWitnessHash+`",`, ""), "0", "waiver changed"},
+		{"a render hash not the installed one", edit(renderHash, strings.Repeat("0", 64)), "0", "waiver changed"},
+		{"the render hashes swapped", edit(renderHash+`","ataniq-render-witness":"`+renderWitnessHash, renderWitnessHash+`","ataniq-render-witness":"`+renderHash), "0", "waiver changed"},
 		{"an empty output", "", "0", "waiver set-builds"},
 		{"set-builds exits 1", good, "1", "waiver set-builds"},
 	} {
@@ -1936,6 +2244,8 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 		"unit " + f.n.homeUnit + " inactive inactive not-active",
 		"unit " + f.n.launcherUnit + " inactive inactive not-installed",
 		"unit " + f.n.daemonUnit + " active active would-restart",
+		"unit " + f.n.renderWitnessUnit + " inactive inactive not-active",
+		"unit " + f.n.renderUnit + " inactive inactive not-installed",
 		"startline " + f.n.launcherUnit + " not-restarted",
 	} {
 		if !devLaunchDeployHas(out, want) {
@@ -1945,10 +2255,24 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 	if c := strings.Count(out, "would-restart"); c != 1 {
 		t.Errorf("%d would-restart, want 1", c)
 	}
-	// The order of the unit lines: home, launcher, daemon.
-	if !(strings.Index(out, "unit "+f.n.homeUnit) < strings.Index(out, "unit "+f.n.launcherUnit) &&
-		strings.Index(out, "unit "+f.n.launcherUnit) < strings.Index(out, "unit "+f.n.daemonUnit)) {
-		t.Errorf("the unit lines are not in the order home, launcher, daemon\n%s", out)
+	// The order of the unit lines: home, launcher, daemon, seat, render
+	// witness, render broker.
+	var order []string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "unit ") {
+			order = append(order, strings.Fields(l)[1])
+		}
+	}
+	if !slices.Equal(order, devLaunchDeployUnits(f.n)) {
+		t.Errorf("the unit lines are %q, want %q\n%s", order, devLaunchDeployUnits(f.n), out)
+	}
+	// The render socket units are never named.
+	for _, s := range []string{devLaunchDeployHelper, devLaunchDeployKit} {
+		for _, sock := range []string{f.n.fields["RenderSocketUnit"], f.n.fields["RenderWitnessSocketUnit"]} {
+			if sock == "" || strings.Contains(string(devLaunchDeployRead(t, filepath.Join(root(t), s))), sock) {
+				t.Errorf("%s names the render socket unit %q", s, sock)
+			}
+		}
 	}
 	// A running launcher is restarted and its start line looked for.
 	devLaunchDeployCtlFile(f, "units", f.n.launcherUnit+" loaded active\n")
@@ -1960,6 +2284,18 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 	out, _ = devLaunchDeployHelperRun(f, "install")
 	if !devLaunchDeployHas(out, "startline "+f.n.launcherUnit+" missing") {
 		t.Errorf("a running launcher without a start line\n%s", out)
+	}
+	// With a live waiver both running render services are restarted.
+	old := devLaunchDeployFixtureWaiver(t, "")
+	devLaunchDeployClock(f, "2026-01-08T00:00:00Z")
+	devLaunchDeployWrite(t, devLaunchDeployInRoot(f, f.n.waiver), old, 0o640)
+	devLaunchDeployCtlFile(f, "out", string(devLaunchDeployRewrite(f, old, 1)))
+	devLaunchDeployCtlFile(f, "units", f.n.renderWitnessUnit+" loaded active\n"+f.n.renderUnit+" loaded active\n")
+	out, _ = devLaunchDeployHelperRun(f, "install")
+	for _, u := range []string{f.n.renderWitnessUnit, f.n.renderUnit} {
+		if !devLaunchDeployHas(out, "unit "+u+" active active would-restart") {
+			t.Errorf("a running %s is not restarted\n%s", u, out)
+		}
 	}
 	for _, s := range []string{devLaunchDeployHelper, devLaunchDeployKit} {
 		for i, line := range strings.Split(string(devLaunchDeployRead(t, filepath.Join(root(t), s))), "\n") {
@@ -2041,14 +2377,14 @@ func devLaunchDeploySmokeChecks(t *testing.T) {
 			}
 		}
 		// The stage's clean-up ran, last, and the stage got exactly the
-		// nine executables and the manifest.
+		// eleven executables and the manifest.
 		cnt := strings.TrimSpace(string(devLaunchDeployRead(t, filepath.Join(f.ctl, "ssh.n"))))
 		argv := strings.Split(strings.TrimRight(string(devLaunchDeployRead(t, filepath.Join(f.ctl, "ssh.argv."+cnt))), "\n"), "\n")
 		if argv[len(argv)-1] != cleanCmd {
 			t.Errorf("%s: the last ssh was %q, want the clean-up", line, argv)
 		}
 		entries, err := os.ReadDir(filepath.Join(f.ctl, "staged"))
-		if err != nil || len(entries) != 10 {
+		if err != nil || len(entries) != len(f.n.exes)+1 || len(f.n.exes) != 11 {
 			t.Errorf("%s: the stage got %v %v", line, entries, err)
 		}
 		if got := devLaunchDeployRead(t, filepath.Join(f.ctl, "staged", "MANIFEST")); !strings.HasPrefix(string(got), devLaunchDeployHashes(f)[0]+"  "+f.n.exes[0]+"\n") {
@@ -2064,7 +2400,7 @@ func devLaunchDeploySmokeChecks(t *testing.T) {
 		}
 		wantTool := []string{
 			"go-tool build -trimpath -o build/hook/" + f.n.exes[5] + " ./cmd/" + f.n.exes[5],
-			"go-tool build -trimpath -o build/seat/" + f.n.exes[8] + " ./cmd/" + f.n.exes[8],
+			"go-tool build -trimpath -o build/seat/" + f.n.exes[devLaunchDeploySeatAt] + " ./cmd/" + f.n.exes[devLaunchDeploySeatAt],
 		}
 		if !slices.Equal(goTool, wantTool) {
 			t.Errorf("%s: go-tool was called with %q, want %q", line, goTool, wantTool)
@@ -2118,6 +2454,32 @@ func devLaunchDeploySmokeChecks(t *testing.T) {
 	}
 }
 
+// Deliver TERM at the first rename, before mv has changed the destination.
+// Feed the actual helper reply and status through the caller's install step.
+func devLaunchDeployInterruptedBeforeInstall(t *testing.T) {
+	f := devLaunchDeployNewFix(t)
+	devLaunchDeployMakeTree(f)
+	before := devLaunchDeploySnapshot(t, f.rootDir)
+	if err := os.Remove(filepath.Join(f.tools, "mv")); err != nil {
+		t.Fatal(err)
+	}
+	devLaunchDeployStub(f, "mv", "kill -TERM \"$PPID\"\nexit 1\n")
+	reply, rc := devLaunchDeployHelperRun(f, "install")
+	const refusal = "refused: interrupted before installation"
+	if rc != 2 || !devLaunchDeployHas(reply, refusal) || !maps.Equal(before, devLaunchDeploySnapshot(t, f.rootDir)) {
+		t.Fatalf("interrupted install: exit %d, want 2, refusal and untouched tree\n%s", rc, reply)
+	}
+
+	caller := devLaunchDeployNewFix(t)
+	devLaunchDeployPreflightOK(caller)
+	devLaunchDeployCtlFile(caller, "install.out", reply)
+	devLaunchDeployCtlFile(caller, "install.rc", strconv.Itoa(rc))
+	out, rc := devLaunchDeployRunKit(caller, "--run", "scratch")
+	if rc != 2 || !devLaunchDeployHas(out, refusal) || strings.Contains(out, "step 9") {
+		t.Errorf("caller: exit %d, want 2, refusal and no summary\n%s", rc, out)
+	}
+}
+
 // --- the documents -------------------------------------------------------------------
 
 func devLaunchDeployReadmeSudoRule(t *testing.T) {
@@ -2138,15 +2500,20 @@ func devLaunchDeployReadmeSudoRule(t *testing.T) {
 		"- 1: something was installed",
 		"- 2: refused before any install",
 		"epoch-max",
+		"refused: legacy-rollback",
+		"creates, enables and starts no unit",
 		devLaunchDeploySeatUnit,
 		"the release `" + devLaunchDeploySeatExe + "`",
-		"nine",
+		"eleven",
+		"--ataniq-render HEX",
+		"--ataniq-render-witness HEX",
+		"`sources.render_gate_dir`",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("the README does not say: %s", want)
 		}
 	}
-	for _, code := range strings.Fields("production-host no-dev-config no-dev-libdir unsafe-dir unsafe-file not-sudo stage manifest build-info waiver unit-state busy usage self-test-as-root") {
+	for _, code := range strings.Fields("production-host no-dev-config no-dev-libdir unsafe-dir unsafe-file not-sudo stage manifest build-info waiver waiver-stale unit-state busy usage self-test-as-root") {
 		if !strings.Contains(readme, "`"+code+"`") {
 			t.Errorf("the README does not name the refusal code %s", code)
 		}
@@ -2158,41 +2525,30 @@ func devLaunchDeployReadmeSudoRule(t *testing.T) {
 }
 
 func devLaunchDeployAgentRule(t *testing.T) {
-	for _, name := range aiHostInstructionFiles() {
-		text := string(devLaunchDeployRead(t, filepath.Join(root(t), name)))
-		for _, want := range []string{
-			"`qualification/devlaunch/deploy.sh`",
-			"is the lead's to run, on the scratch machine only, never on the authority host or the AI host",
-			"HOST is always an argument",
-			"no host name is in the repository",
-			"rewrites only the launcher's digests and the `builds` member of the dev waiver",
-			"every start still needs the seat decision",
-			"only with `--dry` or `--self-test`",
-			"`qualification/devlaunch/deploy-root.sh` only with `--self-test`",
-		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s does not say: %s", name, want)
-			}
-		}
-		if strings.Contains(text, "writes neither the waiver") {
-			t.Errorf("%s says the kit writes neither the waiver", name)
-		}
-		for i, l := range strings.Split(text, "\n") {
-			if strings.Contains(l, "qualification/devlaunch/deploy.sh") {
-				for _, other := range []string{"qualify.sh", "canary-run.sh", "canary-prepare.sh", "canary-reset.sh", "prepare.sh --", "ap14-level1.sh", "svc-users.sh", "desk-kit.sh"} {
-					if strings.Contains(l, other) {
-						t.Errorf("%s:%d names this kit's deploy.sh and another kit's %s", name, i+1, other)
-					}
-				}
-			}
-		}
-	}
-	agents := string(devLaunchDeployRead(t, filepath.Join(root(t), "AGENTS.md")))
-	for _, want := range []string{"(qualification/devlaunch/README.md)", "-run DevLaunchDeploy", "only as the lead's user, never as root"} {
-		if !strings.Contains(agents, want) {
-			t.Errorf("AGENTS.md does not say: %s", want)
-		}
-	}
+	row := instructionRow(t, "qualification/devlaunch/deploy.sh")
+	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
+	requirePhrases(t, row,
+		"Lead alone runs `--run HOST` on the scratch machine only, never on the authority host or the AI host",
+		"It copies the eleven executables and their manifest into the lead's stage folder on HOST",
+		"HOST is always an argument", "Keep host names out of the repository", "Every start needs the seat decision",
+		"(qualification/devlaunch/README.md)", "`./tests/ -run DevLaunchDeploy`")
+	forbidPhrases(t, row, "qualify.sh", "canary-run.sh", "canary-prepare.sh", "canary-reset.sh", "prepare.sh --", "ap14-level1.sh", "svc-users.sh", "desk-kit.sh")
+	helper := instructionRow(t, "qualification/devlaunch/deploy-root.sh")
+	requireAgentModeDeclaration(t, helper, "`--self-test` only")
+	requirePhrases(t, helper, "The standalone self-test makes its own sample trees",
+		"Go tests exercise the helper only in self-test mode on sample trees",
+		"It derives the launcher and waiver hashes from the binaries it installed",
+		"Other modes run only through the lead's `deploy.sh --run`, which invokes the owner-installed copy at `/usr/lib/ataniq-devlaunch/ataniq-devlaunch-deploy` as root through the owner's sudo rule on the scratch machine only, never on the authority host or the AI host",
+		"The helper refuses production markers or missing dev folders",
+		"The helper installs the eleven executables into `/usr/lib/ataniq-devlaunch/`",
+		"It installs the witness with the same mode and owner as the other binaries and includes its hash in the digests and summary",
+		"It never queries, restarts, enables or starts a unit for the witness",
+		"The helper rewrites only the launcher's digests and the dev waiver's `builds` and epoch (+1), never production pins",
+		"It restarts only running dev service units", "It creates, enables and starts no unit",
+		"It refuses with `refused: legacy-rollback` if a candidate's help probe fails or omits its rollback check while the gate holds `keys.log` or `keys.enrolled`, the daemon's control folder holds `key-add.used`, or the seat journal folder holds `key-add.used`. It also refuses a control or seat journal folder it cannot check")
+	rules := agentInstructions(t)
+	requirePhrases(t, rules, "`ataniqd activation set-builds` only as the lead's user, never as root")
+	forbidPhrases(t, rules, "writes neither the waiver")
 }
 
 // No file of the kit names a real host, user, home path or address.
@@ -2253,6 +2609,10 @@ func devLaunchDeployNoPrivateNames(t *testing.T) {
 				}
 			}
 			for _, m := range ipv4.FindAllString(s, -1) {
+				// The dev seat connects to its daemon on this exact loopback address.
+				if m == "127.0.0.1" && (rel == devSeatScript || strings.HasPrefix(rel, devSeatFixtures+"/")) {
+					continue
+				}
 				ip := net.ParseIP(m)
 				if ip == nil {
 					continue
@@ -2320,7 +2680,7 @@ func devLaunchDeployFuncText(t *testing.T, script, name string) string {
 func devLaunchDeployWitnessInstalledNoUnit(t *testing.T) {
 	devLaunchDeployUnprivileged(t)
 	f := devLaunchDeployNewFix(t)
-	witness := f.n.exes[7]
+	witness := f.n.exes[devLaunchDeployWitnessAt]
 	if witness != f.n.fields["WitnessExe"] || !devLaunchDeployIsDev(f.n, witness) {
 		t.Fatalf("the kit's eighth executable is %q, want the dev witness %q", witness, f.n.fields["WitnessExe"])
 	}
@@ -2348,7 +2708,7 @@ func devLaunchDeployWitnessInstalledNoUnit(t *testing.T) {
 	if info, err := os.Lstat(p); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o755 {
 		t.Errorf("the witness: %v %v, want a regular file of mode 0755", info, err)
 	}
-	hash := devLaunchDeployHashes(f)[7]
+	hash := devLaunchDeployHashes(f)[devLaunchDeployWitnessAt]
 	if got := devLaunchDeploySha(devLaunchDeployRead(t, p)); got != hash {
 		t.Errorf("the witness has the hash %s, want %s", got, hash)
 	}
@@ -2366,12 +2726,14 @@ func devLaunchDeployWitnessInstalledNoUnit(t *testing.T) {
 		if strings.HasPrefix(l, "unit ") {
 			units++
 		}
-		if strings.Contains(l, unit) || (strings.HasPrefix(l, "unit ") && strings.Contains(l, "witness")) {
+		// The render witness is another program, with its own unit: a unit
+		// line may name it, and no other witness.
+		if strings.Contains(l, unit) || (strings.HasPrefix(l, "unit ") && strings.Contains(l, "witness") && !strings.HasPrefix(l, "unit "+f.n.renderWitnessUnit+" ")) {
 			t.Errorf("a line names the witness's unit: %s", l)
 		}
 	}
-	if units != 4 {
-		t.Errorf("%d unit lines, want the four of the home, the launcher, the daemon and the seat\n%s", units, out)
+	if units != len(devLaunchDeployUnits(f.n)) || slices.Contains(devLaunchDeployUnits(f.n), unit) {
+		t.Errorf("%d unit lines, want the six of the home, the launcher, the daemon, the seat, the render witness and the render broker\n%s", units, out)
 	}
 	// Neither script names the witness's unit.
 	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {
@@ -2389,7 +2751,7 @@ func devLaunchDeployWitnessInstalledNoUnit(t *testing.T) {
 	}
 	before := devLaunchDeploySnapshot(t, g.rootDir)
 	out, rc = devLaunchDeployHelperRun(g, "install")
-	if rc != 2 || !devLaunchDeployHas(out, "refused: stage the stage holds other entries than the manifest and the nine executables") {
+	if rc != 2 || !devLaunchDeployHas(out, "refused: stage the stage holds other entries than the manifest and the eleven executables") {
 		t.Errorf("a stage without the witness: exit %d\n%s", rc, out)
 	}
 	if d := devLaunchDeployDiff(before, devLaunchDeploySnapshot(t, g.rootDir)); len(d) != 0 {
@@ -2399,8 +2761,8 @@ func devLaunchDeployWitnessInstalledNoUnit(t *testing.T) {
 
 func devLaunchDeploySeatNamesAreKits(t *testing.T) {
 	n := devLaunchDeployLayout(t)
-	if len(n.exes) != 9 || n.exes[8] != devLaunchDeploySeatExe {
-		t.Fatalf("the kit's executables are %q, want the eight and then %s", n.exes, devLaunchDeploySeatExe)
+	if len(n.exes) != 11 || n.exes[devLaunchDeploySeatAt] != devLaunchDeploySeatExe {
+		t.Fatalf("the kit's executables are %q, want the ten and then %s", n.exes, devLaunchDeploySeatExe)
 	}
 	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {
 		block, _, other := devLaunchDeploySplit(t, s)
@@ -2442,7 +2804,7 @@ func devLaunchDeploySeatNamesAreKits(t *testing.T) {
 	if !strings.HasPrefix(devLaunchDeploySeatUnit, prefix) || !strings.HasSuffix(devLaunchDeploySeatUnit, ".service") {
 		t.Errorf("%s is not %s...service", devLaunchDeploySeatUnit, prefix)
 	}
-	for _, u := range append(units, witness, "ataniq-seat.service") {
+	for _, u := range append(units, witness, n.renderUnit, n.renderWitnessUnit, "ataniq-seat.service") {
 		if devLaunchDeploySeatUnit == u {
 			t.Errorf("the seat's unit is %s, which is another unit's", u)
 		}
@@ -2546,7 +2908,7 @@ func devLaunchDeploySeatInstalledAndPinned(t *testing.T) {
 		t.Fatalf("install: exit %d\n%s", rc, out)
 	}
 	hashes := devLaunchDeployHashes(f)
-	seat := hashes[8]
+	seat := hashes[devLaunchDeploySeatAt]
 	p := devLaunchDeployInRoot(f, filepath.Join(f.n.lib, devLaunchDeploySeatExe))
 	if info, err := os.Lstat(p); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o755 {
 		t.Errorf("the seat: %v %v, want a regular file of mode 0755", info, err)
@@ -2560,29 +2922,30 @@ func devLaunchDeploySeatInstalledAndPinned(t *testing.T) {
 			installed = append(installed, l)
 		}
 	}
-	if len(installed) != 9 || installed[8] != "installed "+devLaunchDeploySeatExe+" "+seat {
-		t.Errorf("the installed lines are %q, want nine with the seat's last", installed)
+	if len(installed) != 11 || installed[devLaunchDeploySeatAt] != "installed "+devLaunchDeploySeatExe+" "+seat {
+		t.Errorf("the installed lines are %q, want eleven with the seat's last", installed)
 	}
-	// The digests are the nine-line manifest, the seat's line last.
+	// The digests are the eleven-line manifest, the seat's line last.
 	digests := devLaunchDeployRead(t, devLaunchDeployInRoot(f, f.n.digests))
 	if !bytes.Equal(digests, devLaunchDeployRead(t, filepath.Join(f.stageDir, "MANIFEST"))) {
 		t.Errorf("the digests are not the manifest:\n%s", digests)
 	}
 	dl := strings.Split(strings.TrimRight(string(digests), "\n"), "\n")
-	if len(dl) != 9 || dl[8] != seat+"  "+devLaunchDeploySeatExe {
-		t.Errorf("the digests are %q, want nine lines with the seat's last", dl)
+	if len(dl) != 11 || dl[devLaunchDeploySeatAt] != seat+"  "+devLaunchDeploySeatExe {
+		t.Errorf("the digests are %q, want eleven lines with the seat's last", dl)
 	}
-	// The waiver is the old one with the epoch and the six hashes, no seat.
+	// The waiver is the old one with the epoch and the eight hashes (the
+	// render pair put in), no seat.
 	waiver := devLaunchDeployRead(t, devLaunchDeployInRoot(f, f.n.waiver))
 	if !bytes.Equal(waiver, devLaunchDeployRewrite(f, old, 1)) {
-		t.Errorf("the waiver is not the old one with only the epoch and the six hashes changed:\n%s", waiver)
+		t.Errorf("the waiver is not the old one with only the epoch and the eight hashes changed:\n%s", waiver)
 	}
 	if bytes.Contains(waiver, []byte(seat)) {
 		t.Error("the seat's hash is in the waiver")
 	}
 	argv := strings.Split(strings.TrimRight(string(devLaunchDeployRead(t, filepath.Join(f.ctl, "argv"))), "\n"), "\n")
-	if len(argv) != 14 || slices.Contains(argv, seat) {
-		t.Errorf("set-builds got %q, want the six hashes and not the seat's", argv)
+	if len(argv) != 18 || slices.Contains(argv, seat) {
+		t.Errorf("set-builds got %q, want the eight hashes and not the seat's", argv)
 	}
 	// Statically: no set-builds line of the helper names the seat.
 	_, _, other := devLaunchDeploySplit(t, devLaunchDeployHelper)
@@ -2638,8 +3001,8 @@ func devLaunchDeploySeatUnitRestartOnlyIfActive(t *testing.T) {
 					startLines = append(startLines, l)
 				}
 			}
-			if !slices.Equal(unitLines, []string{f.n.homeUnit, f.n.launcherUnit, f.n.daemonUnit, devLaunchDeploySeatUnit}) {
-				t.Errorf("the seat's unit %s: the unit lines are %q, want home, launcher, daemon, seat", c.name, unitLines)
+			if !slices.Equal(unitLines, devLaunchDeployUnits(f.n)) {
+				t.Errorf("the seat's unit %s: the unit lines are %q, want home, launcher, daemon, seat, render witness, render broker", c.name, unitLines)
 			}
 			if !slices.Equal(startLines, []string{launcher.startline}) {
 				t.Errorf("the seat's unit %s: the start lines are %q, want only %q", c.name, startLines, launcher.startline)
@@ -2663,23 +3026,34 @@ func devLaunchDeployOlderStageRefused(t *testing.T) {
 		want  string
 	}{
 		{"seven executables and a seven-line manifest", func(f *devLaunchDeployFix) {
-			for _, name := range []string{f.n.exes[7], devLaunchDeploySeatExe} {
+			for _, name := range f.n.exes[7:] {
 				if err := os.Remove(filepath.Join(f.stageDir, name)); err != nil {
 					t.Fatal(err)
 				}
 			}
 			manifest(f, f.n.exes[:7])
 		}, "refused: stage"},
-		{"eight executables without the witness and an eight-line manifest", func(f *devLaunchDeployFix) {
-			if err := os.Remove(filepath.Join(f.stageDir, f.n.exes[7])); err != nil {
+		{"ten executables without the witness and a ten-line manifest", func(f *devLaunchDeployFix) {
+			if err := os.Remove(filepath.Join(f.stageDir, f.n.exes[devLaunchDeployWitnessAt])); err != nil {
 				t.Fatal(err)
 			}
-			manifest(f, slices.Concat(f.n.exes[:7], f.n.exes[8:]))
+			manifest(f, slices.Concat(f.n.exes[:devLaunchDeployWitnessAt], f.n.exes[devLaunchDeployWitnessAt+1:]))
 		}, "refused: stage"},
-		{"nine executables and an eight-line manifest without the witness", func(f *devLaunchDeployFix) {
-			manifest(f, slices.Concat(f.n.exes[:7], f.n.exes[8:]))
+		{"the nine of the stage before the render pair and a nine-line manifest", func(f *devLaunchDeployFix) {
+			for _, i := range []int{devLaunchDeployRenderAt, devLaunchDeployRenderWitnessAt} {
+				if err := os.Remove(filepath.Join(f.stageDir, f.n.exes[i])); err != nil {
+					t.Fatal(err)
+				}
+			}
+			manifest(f, slices.Concat(f.n.exes[:devLaunchDeployRenderAt], f.n.exes[devLaunchDeploySeatAt:]))
+		}, "refused: stage"},
+		{"eleven executables and a ten-line manifest without the witness", func(f *devLaunchDeployFix) {
+			manifest(f, slices.Concat(f.n.exes[:devLaunchDeployWitnessAt], f.n.exes[devLaunchDeployWitnessAt+1:]))
 		}, "refused: manifest"},
-		{"nine executables and a seven-line manifest", func(f *devLaunchDeployFix) {
+		{"eleven executables and a nine-line manifest without the render pair", func(f *devLaunchDeployFix) {
+			manifest(f, slices.Concat(f.n.exes[:devLaunchDeployRenderAt], f.n.exes[devLaunchDeploySeatAt:]))
+		}, "refused: manifest"},
+		{"eleven executables and a seven-line manifest", func(f *devLaunchDeployFix) {
 			manifest(f, f.n.exes[:7])
 		}, "refused: manifest"},
 	} {
@@ -2721,14 +3095,21 @@ func devLaunchDeployOlderStageRefused(t *testing.T) {
 		name   string
 		remove func(f *devLaunchDeployFix) []string
 	}{
-		{"seven installed lines and three unit lines", func(f *devLaunchDeployFix) []string {
-			return []string{"installed " + devLaunchDeploySeatExe + " " + devLaunchDeployHashes(f)[8] + "\n", "unit " + devLaunchDeploySeatUnit + " active active restarted\n"}
+		{"ten installed lines and five unit lines", func(f *devLaunchDeployFix) []string {
+			return []string{"installed " + devLaunchDeploySeatExe + " " + devLaunchDeployHashes(f)[devLaunchDeploySeatAt] + "\n", "unit " + devLaunchDeploySeatUnit + " active active restarted\n"}
 		}},
-		{"seven installed lines", func(f *devLaunchDeployFix) []string {
-			return []string{"installed " + devLaunchDeploySeatExe + " " + devLaunchDeployHashes(f)[8] + "\n"}
+		{"ten installed lines", func(f *devLaunchDeployFix) []string {
+			return []string{"installed " + devLaunchDeploySeatExe + " " + devLaunchDeployHashes(f)[devLaunchDeploySeatAt] + "\n"}
 		}},
-		{"eight installed lines, the witness's missing", func(f *devLaunchDeployFix) []string {
-			return []string{"installed " + f.n.exes[7] + " " + devLaunchDeployHashes(f)[7] + "\n"}
+		{"ten installed lines, the witness's missing", func(f *devLaunchDeployFix) []string {
+			at := devLaunchDeployWitnessAt
+			return []string{"installed " + f.n.exes[at] + " " + devLaunchDeployHashes(f)[at] + "\n"}
+		}},
+		{"nine installed lines and four unit lines, as before the render pair", func(f *devLaunchDeployFix) []string {
+			h := devLaunchDeployHashes(f)
+			return []string{"installed " + f.n.exes[devLaunchDeployRenderAt] + " " + h[devLaunchDeployRenderAt] + "\n",
+				"installed " + f.n.exes[devLaunchDeployRenderWitnessAt] + " " + h[devLaunchDeployRenderWitnessAt] + "\n",
+				"unit " + f.n.renderWitnessUnit + " active active restarted\n", "unit " + f.n.renderUnit + " inactive inactive not-active\n"}
 		}},
 		{"no unit line of the seat", func(f *devLaunchDeployFix) []string {
 			return []string{"unit " + devLaunchDeploySeatUnit + " active active restarted\n"}
@@ -2751,6 +3132,7 @@ func devLaunchDeployOlderStageRefused(t *testing.T) {
 	}
 }
 
+// Without a key-add marker even the help probe must leave the seat alone.
 func devLaunchDeploySeatNeverRun(t *testing.T) {
 	devLaunchDeployUnprivileged(t)
 	f := devLaunchDeployNewFix(t)
@@ -2776,13 +3158,13 @@ func devLaunchDeploySeatNeverRun(t *testing.T) {
 			t.Errorf("the seat was executed (a mark in %s)", dir)
 		}
 	}
-	if p := devLaunchDeployInRoot(f, filepath.Join(f.n.lib, devLaunchDeploySeatExe)); devLaunchDeploySha(devLaunchDeployRead(t, p)) != devLaunchDeployHashes(f)[8] {
+	if p := devLaunchDeployInRoot(f, filepath.Join(f.n.lib, devLaunchDeploySeatExe)); devLaunchDeploySha(devLaunchDeployRead(t, p)) != devLaunchDeployHashes(f)[devLaunchDeploySeatAt] {
 		t.Error("the installed seat is not the staged sample")
 	}
 
 	// Statically: no command word of a line that names the seat's executable
-	// is an expansion, so neither script runs the seat, the staged one or the
-	// built one (the build line's command is sh).
+	// is an expansion. The marked seat's probe takes the verified copy by
+	// position, never the staged or built file by name.
 	caseArm := regexp.MustCompile(`^\s*"?\$\{?[A-Z_]+\}?"?\)\s*`)
 	seen := 0
 	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {
@@ -3005,8 +3387,8 @@ func devLaunchDeployUnitStateAfterRenameFailed(t *testing.T) {
 			installed++
 		}
 	}
-	if installed != 9 {
-		t.Errorf("%d installed lines, want 9\n%s", installed, r.out)
+	if installed != len(f.n.exes) {
+		t.Errorf("%d installed lines, want %d\n%s", installed, len(f.n.exes), r.out)
 	}
 	for i, name := range f.n.exes {
 		got := devLaunchDeployRead(t, devLaunchDeployInRoot(f, filepath.Join(f.n.lib, name)))

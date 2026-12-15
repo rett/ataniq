@@ -279,4 +279,4 @@ holds the helper unit this script copies to the line `ah-fetch --self-test`
 prints, holds its netproof and ah-fetch commands to the shipped verb and
 helper, holds the planned checks to the checks `--dry` prints, checks the
 tally and the verdict of 5a on the sample results `--self-test` runs them on,
-and checks the rule lines of `AGENTS.md` and `CLAUDE.md`.
+and checks the permission row in `AGENTS.md` and its import from `CLAUDE.md`.

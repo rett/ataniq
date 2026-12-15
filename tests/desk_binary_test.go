@@ -14,18 +14,19 @@ import (
 // from leads, so its closure is kept small and untagged on purpose.
 
 const deskCommand = "ataniq/cmd/ataniq-desk"
+const deskInternal = "ataniq/internal/"
 
 // deskAllowedOwn are the packages of this repository the desk binary's closure
 // may hold besides the command itself. A later task that gives the desk a
 // client of the daemon adds its package here, deliberately.
 var deskAllowedOwn = []string{
-	"ataniq/internal/peercred",
-	"ataniq/internal/clientapi",
-	"ataniq/internal/leadholder/wire",
-	"ataniq/internal/terminalconsole/leadctl/desk",
-	"ataniq/internal/viewwire",
-	"ataniq/internal/sandboxfilter",
-	"ataniq/internal/terminalconsole/deskgrid",
+	deskInternal + "peercred",
+	deskInternal + "clientapi",
+	deskInternal + "leadholder/wire",
+	deskInternal + "terminalconsole/leadctl/desk",
+	deskInternal + "viewwire",
+	deskInternal + "sandboxfilter",
+	deskInternal + "terminalconsole/deskgrid",
 }
 
 // deskForbidden are the packages and folders the closure never holds, named so
@@ -237,15 +238,9 @@ func TestDeskBuild(t *testing.T) {
 	if !phony {
 		t.Error("desk-build must be phony")
 	}
-	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		data, err := os.ReadFile(filepath.Join(root(t), name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(data), "`make desk-build`") || !strings.Contains(string(data), "`build/desk/`") || !strings.Contains(string(data), "docs/desk-control.md") {
-			t.Errorf("%s must name the desk build target, its output directory and the guide", name)
-		}
-	}
+	requireInstructionImport(t, "CLAUDE.md")
+	requirePhrases(t, instructionRow(t, "make desk-build"), "`build/desk/`", "(docs/desk-control.md)")
+	requirePhrases(t, agentInstructions(t), "An agent never runs the built desk binary")
 }
 
 // Doctor names the desk binary among what it checks.

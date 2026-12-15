@@ -29,6 +29,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 const canaryTag = "ataniq_canary"
@@ -1111,7 +1112,8 @@ func workflowLines(lines []string) []workflowLine {
 
 // canaryJobKeys are the only keys the test-canary job, its steps and their
 // with blocks may hold, and canaryWorkflowKeys the only top-level keys of
-// test.yml, which apply to that job too. Any other key (env, defaults, shell,
+// test.yml, which apply to that job too. Only the workflow may set env, and
+// only for the test timeout. Any other key (defaults, shell,
 // working-directory, container, services, strategy and the like) could change
 // what make test-canary does or whether it runs: make reads MAKEFLAGS from the
 // environment, a custom shell need not run the script, and another working
@@ -1120,8 +1122,66 @@ func workflowLines(lines []string) []workflowLine {
 var (
 	canaryJobKeys = []string{"test-canary", "runs-on", "timeout-minutes", "permissions", "contents", "steps", "name",
 		"uses", "with", "run", "persist-credentials", "fetch-depth", "fetch-tags", "go-version-file"}
-	canaryWorkflowKeys = []string{"name", "on", "permissions", "concurrency", "jobs"}
+	canaryWorkflowKeys = []string{"name", "on", "permissions", "concurrency", "env", "jobs"}
 )
+
+// checkWorkflowKeys checks the top-level keys shared by all jobs. A sample
+// workflow may omit env. TestWorkflowTestTimeout requires it in test.yml.
+func checkWorkflowKeys(text string) (timeout string, problems []string) {
+	lines := workflowLines(strings.Split(text, "\n"))
+	for i, line := range lines {
+		switch {
+		case line.indent != 0:
+		case line.key == "":
+			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level line %q, which does not start with a key this check reads", line.text))
+		case line.key == "env":
+			if timeout != "" || line.text != "env:" || i+1 == len(lines) ||
+				lines[i+1].indent != 2 || lines[i+1].text != "TEST_TIMEOUT: 25m" ||
+				(i+2 < len(lines) && lines[i+2].indent != 0) {
+				problems = append(problems, "test.yml: the top-level key env may only set TEST_TIMEOUT: 25m once")
+				continue
+			}
+			timeout = strings.TrimPrefix(lines[i+1].text, "TEST_TIMEOUT: ")
+		case !slices.Contains(canaryWorkflowKeys, line.key):
+			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level key %s, and nothing but %s is allowed", line.key, strings.Join(canaryWorkflowKeys, ", ")))
+		}
+	}
+	return timeout, problems
+}
+
+func TestWorkflowTestTimeout(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(root(t), ".github/workflows/test.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	value, problems := checkWorkflowKeys(text)
+	reportCanaryProblems(t, problems)
+	timeout, err := time.ParseDuration(value)
+	if err != nil || timeout <= 0 {
+		t.Fatalf("test.yml: missing or invalid workflow TEST_TIMEOUT %q", value)
+	}
+	for _, name := range []string{"test", "test-canary", ownerWorkflowJob, devLaunchTestTarget} {
+		job, _ := workflowJobLines(text, name)
+		var limits []string
+		for _, line := range workflowLines(job) {
+			if line.key == "env" {
+				t.Errorf("test.yml: %s must inherit the workflow environment", name)
+			}
+			if line.indent == 4 && line.key == "timeout-minutes" {
+				limits = append(limits, strings.TrimPrefix(line.text, "timeout-minutes: "))
+			}
+		}
+		if len(limits) != 1 {
+			t.Errorf("test.yml: %s needs exactly one job timeout-minutes", name)
+			continue
+		}
+		minutes, err := strconv.Atoi(limits[0])
+		if err != nil || timeout >= time.Duration(minutes)*time.Minute {
+			t.Errorf("test.yml: TEST_TIMEOUT %s must be below %s timeout-minutes %q", value, name, limits[0])
+		}
+	}
+}
 
 // canaryJobRuns are the only commands the test-canary job runs.
 var canaryJobRuns = []string{"make -n bootstrap", "make bootstrap", "make doctor", "make test-canary"}
@@ -1151,7 +1211,7 @@ var canaryJobGuardKey = regexp.MustCompile(`^["']?(if|continue-on-error)["']?\s*
 // permissions, and is written in no flow style, with no complex or merge key
 // and with no anchor, alias or YAML tag. The job holds only the keys of
 // canaryJobKeys and test.yml only the top-level keys of canaryWorkflowKeys, so
-// that no environment, shell, default or working directory changes what the
+// that no other environment, shell, default or working directory changes what the
 // job's make test-canary does; a line of the job, or a top-level line of
 // test.yml, that does not start with a key these checks read is refused.
 //
@@ -1177,7 +1237,7 @@ var canaryJobGuardKey = regexp.MustCompile(`^["']?(if|continue-on-error)["']?\s*
 // where a check above names it (runs-on, timeout-minutes, name and the values
 // under with are not read, and neither is the version of a listed action nor
 // what that action does); the values of the top-level keys of test.yml other
-// than permissions are not read (on and concurrency decide when the job
+// than permissions and env are not read (on and concurrency decide when the job
 // starts and whether a newer run cancels it); a permissions value written as
 // a flow mapping over several lines; and whatever acts on the job from
 // outside test.yml, such as settings of the repository or the organisation,
@@ -1257,16 +1317,8 @@ func checkCanaryWorkflow(files map[string]string) []string {
 			problems = append(problems, fmt.Sprintf("test.yml: the test-canary job has the key %s, and nothing but %s is allowed", line.key, strings.Join(canaryJobKeys, ", ")))
 		}
 	}
-	// A top-level key of the workflow applies to the job too.
-	for _, line := range workflowLines(strings.Split(text, "\n")) {
-		switch {
-		case line.indent != 0:
-		case line.key == "":
-			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level line %q, which does not start with a key this check reads", line.text))
-		case !slices.Contains(canaryWorkflowKeys, line.key):
-			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level key %s, which applies to the test-canary job too, and nothing but %s is allowed", line.key, strings.Join(canaryWorkflowKeys, ", ")))
-		}
-	}
+	_, keyProblems := checkWorkflowKeys(text)
+	problems = append(problems, keyProblems...)
 	for _, raw := range job {
 		key := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stripYAMLComment(raw)), "- "))
 		if canaryJobGuardKey.MatchString(key) {
@@ -2245,6 +2297,9 @@ func TestCanaryTagWorkflowCheck(t *testing.T) {
 		bad   bool
 	}{
 		{"the sample", map[string]string{"test.yml": goodWorkflow}, false},
+		{"the workflow test timeout", edit("\njobs:", "\nenv:\n  TEST_TIMEOUT: 25m\njobs:"), false},
+		{"make flags beside the timeout", edit("\njobs:", "\nenv:\n  TEST_TIMEOUT: 25m\n  MAKEFLAGS: n\njobs:"), true},
+		{"a disabled timeout", edit("\njobs:", "\nenv:\n  TEST_TIMEOUT: 0\njobs:"), true},
 		{"another workflow without the tag", map[string]string{"test.yml": goodWorkflow, "other.yml": "name: other\n"}, false},
 		{"a comment that names the tag in the sample is caught by the tag check", edit("# Runs the tests.", "# ataniq_canary"), true},
 		{"the tag in a step", edit("- run: make test-canary", "- run: sh scripts/go-tool.sh test -tags ataniq_canary ./..."), true},
@@ -2472,6 +2527,7 @@ func TestCanaryTagListRefusesTaggedPackages(t *testing.T) {
 // list. ./tests/ is otherwise left to make test (see
 // TestCanaryTagTestsClosure).
 func TestCanaryTagMakeTarget(t *testing.T) {
+	const runTest = "test -timeout=40m -tags ataniq_canary "
 	for _, tc := range []struct {
 		name  string
 		files map[string]string
@@ -2480,7 +2536,7 @@ func TestCanaryTagMakeTarget(t *testing.T) {
 		{"no tagged package", map[string]string{
 			"internal/a/a.go": "package a\n",
 			"tests/x_test.go": "package tests\n\nconst tag = \"ataniq_canary\"\n",
-		}, "test -tags ataniq_canary ./tests/"},
+		}, runTest + "./tests/"},
 		{"tagged packages", map[string]string{
 			"internal/leadcanary/a.go":          hdrTagged + "\n\npackage a\n",
 			"internal/leadcanary/sub/b_test.go": hdrTagged + "\n\npackage a\n",
@@ -2492,7 +2548,7 @@ func TestCanaryTagMakeTarget(t *testing.T) {
 			"cmd/ataniqd/main.go":               "// +build ignore\n\npackage main\n",
 			"cmd/ataniq-holder/canary.go":       "//go:build linux && ataniq_canary\n\npackage main\n",
 			"tests/y_test.go":                   "package tests\n",
-		}, "test -tags ataniq_canary ./cmd/ataniq-holder ./internal/leadcanary ./internal/leadcanary/sub ./internal/leaddaemon"},
+		}, runTest + "./cmd/ataniq-holder ./internal/leadcanary ./internal/leadcanary/sub ./internal/leaddaemon"},
 		// Every form Go builds with the tag is found.
 		{"every form Go builds with the tag", map[string]string{
 			"internal/plusonly/p.go":     hdrPlusTagged + "\n\npackage a\n",
@@ -2504,7 +2560,7 @@ func TestCanaryTagMakeTarget(t *testing.T) {
 			"build/o.go":                 hdrTagged + "\n\npackage a\n",
 			"internal/plain/p.go":        hdrPlusPlain + "\n\npackage a\n",
 			"internal/plain/q.go":        "// the ataniq_canary tag is not a constraint\n\npackage a\n",
-		}, "test -tags ataniq_canary ./build ./internal/indented ./internal/nested/build ./internal/plusonly ./internal/tabbed"},
+		}, runTest + "./build ./internal/indented ./internal/nested/build ./internal/plusonly ./internal/tabbed"},
 		// Go's ./... skips folders that start with a dot or an underscore,
 		// such as a nested checkout under a hidden tool folder with its own
 		// go.mod.
@@ -2514,9 +2570,9 @@ func TestCanaryTagMakeTarget(t *testing.T) {
 			".tool/worktrees/w/internal/leadcanary/a.go": hdrTagged + "\n\npackage a\n",
 			"internal/_old/a.go":                         hdrTagged + "\n\npackage a\n",
 			".hidden/a.go":                               hdrTagged + "\n\npackage a\n",
-		}, "test -tags ataniq_canary ./internal/leadcanary"},
+		}, runTest + "./internal/leadcanary"},
 		// The tree the slice leaves, with a nested checkout under a hidden folder.
-		{"a correct tree with tagged packages", canaryCorrectTree(), "test -tags ataniq_canary " +
+		{"a correct tree with tagged packages", canaryCorrectTree(), runTest +
 			"./cmd/ataniq-canary ./cmd/ataniq-canary-standin ./cmd/ataniq-holder ./cmd/ataniqd " +
 			"./internal/leadcanary ./internal/leadcanary/provision ./internal/leadcanary/provision/provisiontest " +
 			"./internal/leadcanary/standin ./internal/leaddaemon ./internal/leadholder/canaryroot " +
@@ -2557,7 +2613,7 @@ esac
 			run := func(env ...string) {
 				t.Helper()
 				log := filepath.Join(t.TempDir(), "log")
-				cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", "test-canary")
+				cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", "TEST_TIMEOUT=40m", "test-canary")
 				cmd.Dir = dir
 				cmd.Env = append(append(environWithoutTestSh(), "PATH="+path, "LOG="+log), env...)
 				out, err := cmd.CombinedOutput()
@@ -2781,11 +2837,11 @@ func TestCanaryTagImportGraphCheck(t *testing.T) {
 }
 
 // goListIn runs go list in a folder that holds a module of its own, with the
-// same offline environment as the listings of the repository, and without a
-// tag. Unlike goListOnce it is not kept: the tree is a sample.
+// same offline environment as the listings of the repository. The sample
+// has no revision of its own, so omit VCS stamping.
 func goListIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(canaryGoTool(t), append([]string{"list"}, args...)...)
+	cmd := exec.Command(canaryGoTool(t), append([]string{"list", "-buildvcs=false"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = canaryGoEnv()
 	var stderr bytes.Buffer

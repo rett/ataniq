@@ -482,7 +482,9 @@ func TestChatLinkDownIsUnavailable(t *testing.T) {
 
 func TestChatPathsAndLimiter(t *testing.T) {
 	f := sampleChat()
-	r := newRig(t, withChat(f))
+	r := newRig(t, withChat(f), withControl(&fakeControl{offered: true, state: openWindowState()}), func(c *Config) {
+		c.GateOffers = func() GateOffers { return GateOffers{Known: true, Control: true, Leads: true} }
+	})
 	s := r.login(t)
 	for _, path := range []string{"/leads/?after=0", "/leads/other/alpha", "/leads/daemon/x%2Fy", "/leads/daemon/%61lpha", "/leads/daemon/-x", "/leads/daemon/" + strings.Repeat("x", 33), "/leads/daemon/" + strings.Repeat("x", 50), "/leads/daemon/alpha/extra", "/leads//private", "/leads/../private", "/leads/daemon/secret/.."} {
 		if w := r.getWith(path, s); w.Code != 404 {
@@ -502,8 +504,20 @@ func TestChatPathsAndLimiter(t *testing.T) {
 			t.Fatal(i)
 		}
 	}
-	if w := r.getWith("/leads/", s); w.Code != 429 || len(f.calls) != 30 {
-		t.Fatal("chat limiter")
+	for _, path := range []string{"/leads/", "/leads/daemon/alpha"} {
+		w := r.getWith(path, s)
+		if w.Code != 429 || len(f.calls) != 30 {
+			t.Fatalf("%s: HTTP %d after %d chat calls", path, w.Code, len(f.calls))
+		}
+		page := w.Body.String()
+		wantAll(t, path, navOf(page), cardsLink, `id="nav-control" href="/control/"`)
+		if current(page) != "nav-leads" || strings.Contains(page, projLink) {
+			t.Errorf("%s: unexpected navigation %q", path, navOf(page))
+		}
+		wantAll(t, path, page, problemTooMany.message, `id="retry"`)
+		if strings.Contains(page, `id="control-banner"`) || strings.Contains(page, chatBanner) {
+			t.Errorf("%s: the rate-limit page showed a banner", path)
+		}
 	}
 	if w := r.getWith("/cards/", s); w.Code != 200 {
 		t.Fatal("chat spent Cards' room")

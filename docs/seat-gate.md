@@ -51,26 +51,30 @@ refuses `run --managed CONFIG` with `managed-not-ready`. The desk login
 uses a hardware SSH credential. The phone uses a separately paired passkey
 for decisions.
 
-**Pair the first phone as root.** With the managed gate configured and
-connected to the seat, run `ataniqd-devlaunch admin pair` in your root
-terminal on the scratch machine. Scan its QR code on the phone and make
-the passkey. Compare all eight words in order. Type `yes` at the root
-terminal only if they match, or `no` to reject. The managed desk has no
-pairing command. If a usable credential is already paired, root receives
-`seat-confirm-needed`. The card for authorizing another credential is
-still missing. The console's `P` ceremony below belongs to the scratch
+**Pair the first phone.** With the managed gate connected to the seat, the
+lead runs `ataniqd-devlaunch admin pair` as root in an unrecorded terminal
+on the scratch machine. The owner scans the QR code and makes the passkey
+on the phone. The lead and owner compare all eight words in order. The
+lead types `yes` only if they match, or `no` to reject, and logs only the outcome.
+Root can confirm the first credential alone. The managed desk has no
+pairing command. The console's `P` ceremony below belongs to the scratch
 owner channel.
 
 **Decide a control card.** On the seat, configure `--seat-journal DIR`
 with an absolute folder for the journal. The seat must record the displayed
 card and decision before it can relay a control decision. Log in on the
-phone and open **Desk** to see the desks and pending cards.
+phone. With `--gate`, login opens **Desk** when the gate offers control.
+Desk lists the desks and pending control cards. With `--gate-entry`, login
+opens **Cards**, even for one named entry. Open `/g/FINGERPRINT/control/`
+to see that gate's Desk.
 
 | Card | What to check before approving |
 | --- | --- |
 | Window | Match the short code with the fixed row on your desk. Check the home, desk account, leads, launches, permitted operations and deadlines. A lead awaiting its first launch shows “no launch yet”. Approval opens that window on the requesting connection and lets it request the first start, which needs its own seat card. The seat on the authority host needs a release that reads this form. An older seat cannot display the card, so the window stays closed. |
 | Start | Compare the start request's own code. Check the lead and preceding launch, definition, provider, sandbox, egress, workspace and budget. Under the dev waiver, the card displays root's description of the trial. Approve only a trial you intend to start. Approval grants one start under that window, which the desk can confirm. |
 | Unlock | Check which desk was locked and why. Approval lifts that lock and restores its brake. |
+| Key addition | Approve only if you are adding this key now, at the root terminal. Match the short code with the terminal and compare all eight words in order on the card, the terminal and the new device. Check the principal, passkey ID, gate fingerprint, both SHA-256 digests and the request and expiry times. The kind, model, AAGUID and backup flags are “Claimed, not proven”. An AAGUID of “none reported” is valid. If a required field is missing or a field is cut, the phone offers only Deny while the card is pending. |
+| Key removal | Check the passkey ID. Approving removal of the last paired owner key requires owner recovery. |
 | Renew | The seat can display and decide a replacement window for a specific epoch. The managed desk protocol has no renewal request yet. |
 
 For a desk request, approve only when both the code and the scope match
@@ -86,6 +90,102 @@ emergency stop. These actions need no decision card. A window approval,
 an unlock or a root break-glass window cannot start a lead. Every managed
 desk start requires its own seat decision. See the
 [desk guide](desk-control.md#managed-start-requests).
+
+### Add an owner passkey
+
+Root starts each addition with `ataniqd admin pair --add`. On the scratch
+machine the lead uses the dev launch binary as below. First the owner
+and lead follow the
+[deploy order](../qualification/devlaunch/README.md#the-owners-one-time-steps-on-the-scratch-machine).
+The owner needs a live passkey for this gate that is off
+[probation](#probation-and-recovery).
+
+1. The lead runs `ataniqd-devlaunch admin pair --add` as root in an
+   unrecorded terminal. The QR code is good for ten minutes and one use.
+2. The owner scans it on the new device and registers the passkey at the
+   seat origin. The credential waits up to ten minutes for confirmation.
+   It cannot log in or decide anything.
+3. The lead and owner compare all eight fingerprint words in order on the
+   root terminal and new device. The terminal also shows the claimed kind,
+   AAGUID and backup flags. The lead types `yes` only for a match and
+   `no` otherwise. On `yes`
+   the daemon holds the credential in memory, records `raised` and opens
+   a **key-add** card for five minutes. The terminal prints the card's
+   short code and waits. The key list is still unchanged.
+4. The owner logs in with the existing passkey and opens **Add an owner
+   passkey** on Desk. Compare the short code with the terminal and all
+   eight words across the three screens. Check the details in the table
+   above. The managed gate has no named seat principal. The card shows
+   *this gate's owner* for that unbound owner. Deny any unexpected card.
+   To approve, tap **Approve**, confirm and sign with the existing passkey.
+5. The daemon syncs `approved` in the control journal, appends the
+   credential to `keys.log`, then records `applied`. Only the append makes
+   the key usable.
+
+After the card ends, the owner checks **Paired passkeys** at the seat.
+On success, try the new key at login within the first day. The daemon log
+records the outcome. The seat sends no completion notice. While
+`admin pair --add` is waiting, root's terminal also prints the outcome.
+The lead checks for `key-add: applied` and the ID, words and kind on
+success, and logs only the outcome.
+If the daemon voids a card before approval because the signer was revoked,
+the card was invalid or the approval write failed, the seat shows that the
+card ended. If the withdrawal is recorded, root's terminal and the journal
+show `withdrawn`. After a failed outcome write, follow
+[Interrupted additions](#interrupted-additions).
+
+Only one pairing or addition can be open. On `pairing-open` the lead can
+wait or run `ataniqd-devlaunch admin pair --add --replace` to end the
+old pairing or withdraw a pending card. A decision in progress cannot be
+withdrawn. A plain `pair --replace` leaves a pending card alone while a
+usable owner key remains. Once all owner keys are revoked it withdraws the
+card, and first pairing still requires owner recovery.
+On denial the daemon records a rejection.
+An unattended card expires even if the seat is offline. After denial or
+expiry the lead and owner start again with a new code. For an unknown
+outcome the owner first [checks the key list](#interrupted-additions).
+
+### Before rolling back the daemon or seat
+
+Each journal has its own one-way door. The owner uses the **installed**
+binary on each host and proceeds with an older version only on exit 0
+from its check. If a check is missing or fails, keep or reinstall a
+version that understands the records. Preserve both journals and their
+markers. Never strip records or delete a marker to allow a rollback.
+
+**Daemon.** The owner stops the daemon, prevents socket activation through
+replacement and runs `ataniqd check-key-add-rollback --managed CONFIG` as
+the configured daemon user with the service's absolute configuration path.
+The check requires the existing daemon lock. It fails if the marker or
+any `key-add` record exists, or if it cannot check the marker and read
+the journal in full. Even a denied card leaves a `raised` record.
+A daemon predating `key-add` cannot open that journal. The desk, admin socket
+and gate all stop, including break-glass.
+
+Before every `key-add` record the daemon ensures the empty marker
+`STATE/control/key-add.used` and syncs the file and folder. If that fails
+it refuses the write. It restores the marker on open if it finds the kind.
+The [enrollment rollback check](#first-enrollment-and-owner-recovery)
+still applies to versions that predate enrollment.
+
+**Seat.** The owner stops the seat and runs the installed
+`ataniq-seat check-journal-rollback --seat-journal DIR` with the same
+absolute journal folder the seat uses. The check reads the chain without
+repairing it. It exits 1 if another writer holds the journal lock,
+or for an unreadable or incomplete journal, a
+marker it cannot check, the marker itself, a
+`key-add` decision, or a `key-probation` or `clock-back` refusal. Exit 2
+means incorrect usage. A seat predating those words treats them as damage and
+refuses all control decisions.
+
+The seat creates the empty `key-add.used` file in the journal folder and
+syncs both file and folder before relaying a decision on a `key-add` or
+`key-remove` card or a request to remove a key. A removal alone can receive
+a new refusal, so even a refused request can block rollback. Without a
+usable journal and a synced marker the seat refuses these calls locally.
+The seat also syncs the marker before recording either new refusal code
+for any card or act.
+On opening the journal it restores the marker if it finds a new word.
 
 ## Order of a first setup
 
@@ -433,27 +533,35 @@ minutes from all sources together.
 
 ## Login and decisions
 
-**Login.** Open `https://seat.example/login/` and tap "Log in with your
+**Login.** The seat starts sessions only for the credential kinds
+`platform-passkey`, `vault-passkey` and `passkey`. Open `https://seat.example/login/` and tap "Log in with your
 passkey". Only a paired passkey is offered. The phone asks for user
 verification each time. A login decides nothing; it starts a session in the
 `__Host-seat` cookie (Secure, HttpOnly, SameSite=Strict) that ends after 30
 minutes idle, 12 hours at most, at logout, or when the seat restarts.
+With `--gate`, login opens **Desk** (`/control/`) if the gate's last
+hello offered control. Otherwise it opens **Cards** (`/cards/`). If the
+first hello is still pending, the seat waits briefly and checks again.
+If there is still no answer, it opens Desk, where availability is checked.
+With `--gate-entry`, login always opens that entry's **Cards**.
 
-**Cards.** After the login the phone shows the waiting cards (`/cards/`) and each
-card's page. The scratch owner-channel cards carry the STAND-IN banner. The card list and the Card page update
+**Cards.** Select **Cards** to see the waiting cards and open a card's page.
+The scratch owner-channel cards carry the STAND-IN banner. The card list and the Card page update
 by themselves, see [Live refresh](#live-refresh).
 
 **Moving between pages.** Every page behind the login has a short row of links
-at the top: "Cards", and "Projects" when the desk runs new projects (see
-[New projects](#new-projects)). When the connected desk offers chat, "Leads"
-appears after the other links. The link of the part you are in is bold, has a
+at the top. With `--gate`, the last hello determines which links
+appear beside **Cards**. Control adds **Desk**, new projects add **Projects**,
+and chat adds **Leads**. If the gate disconnects, those links stay until
+the next hello updates them. Before the first hello, **Desk** is visible.
+The link of the part you are in is bold, has a
 bar under it and is announced as the current page. With a keyboard, the first
 Tab reaches "Skip to content", which jumps past the links to the page. The
-status, pairing, login and error pages have no such row. The row has no Log
+status, pairing and login pages have no such row. If the pinned gate cannot
+list cards, the error page keeps the links. With `--gate`, you can also use
+these links when you reach the read limit on a Leads page. The row has no Log
 out: Log out stays at the foot of the pages that had it (the plan page has
-none, as before). A card's page and its path pages show "Projects" by what the
-card list last learnt, so the link may be missing for a moment after the desk
-starts offering new projects; open the card list once and it is there.
+none, as before).
 
 **On a computer.** In a browser window at least about 960 pixels wide (60rem at
 the default text size), the row of links becomes a column on the left that
@@ -896,7 +1004,7 @@ asks it to), and a newer notice replaces an older one not yet delivered.
    section says "Open this page from the Home Screen app to turn on notices." and
    has no button.
 3. In the Home Screen app, open the card list. If it shows the login page, log in
-   there.
+   there, then select **Cards** if login opened Desk.
 4. Tap **Enable notices** and allow the phone's prompt. The status line says
    "Working." and then "Notices are on."; the button becomes **Stop notices**.
    The permission is asked only by that tap.
@@ -942,8 +1050,8 @@ work. With a phone subscribed, the phone shows "3 waiting". A test spends from
 the notifier's 30 pushes an hour. The second test is real: close the seat's pages
 on the phone, wait a minute, and bring a request to the desk; the notice follows
 within about 30 seconds, the interval at which the daemon looks at its door. A
-notice never asks for a decision: tap it, log in if asked, and the card list
-is there.
+notice opens the card list. If it asks you to log in and login opens Desk,
+select **Cards**.
 
 ### What a notice costs in privacy, and what a taken-over host can do
 
@@ -964,17 +1072,28 @@ question cards.
 
 ## Credential kinds
 
-A paired credential has a kind, which is what the phone's authenticator
-claimed: `platform-passkey`, `vault-passkey` or `passkey` (any other authenticator
-identity). The pairing uses attestation `none`, so a kind is a claim and not a
-fact. The desk shows it as "Claimed, not proven". A credential paired without
-the registration data is stored as `unverified`, which is not a kind; it can
-neither log in nor decide.
+The gate stores `platform-passkey`, `vault-passkey` or `passkey` according
+to the authenticator's claimed AAGUID. The seat looks up the model label
+locally. A roaming hardware key such as a Nitrokey 3 with an unlisted
+AAGUID still has stored kind `passkey`. The model reads `unknown` until
+the table recognizes it. A model name grants no extra rights. WebAuthn
+pairing never stores `security-key`. An all-zero AAGUID travels as an
+empty string. The seat shows “missing” and withholds Approve on that
+`key-add` card.
+
+The owner sets the hardware key's FIDO2 PIN before pairing. Registration
+requires ES256, user presence and user verification. Each assertion also
+requires verification. With attestation `none`, the kind, model, AAGUID
+and backup flags are “Claimed, not proven”. A compromised seat can
+substitute its own credential during registration and show matching words.
+The card cannot detect that swap. If the new key cannot log in, the owner
+should suspect a swap and use the older key to remove the addition promptly.
 
 The accepted-kinds policy is the optional `"kinds"` key of `owner/scratch.json`
 in the state folder: a list of those three names, each at most once. Absent or
-empty, every kind is accepted. A login belongs to no project, so it checks only
-that the daemon knows the kind; the policy applies when a decision's challenge is
+empty, every kind is accepted. A project with a nonempty list must include
+`passkey` to accept that hardware key. Login and control cards accept all
+three kinds. The project policy applies when a Qargi decision's challenge is
 asked and when the decision is made (`kind-refused`). A name that is not a kind
 refuses the settings. The policy is advisory: it does not hold against a
 taken-over seat. See [the scratch settings](lead-daemon.md#the-scratch-settings).
@@ -1013,13 +1132,15 @@ The seat cannot reach the gate between the two restarts. If only one of them is
 restarted, the pinned key does not match and the seat cannot connect. Paired
 passkeys are not touched: they are bound to the seat origin, not to the gate key.
 
-**The seat origin.** A new origin is a new relying party, so every credential is
-paired again. Change the origin file on both hosts and restart the daemon, the
-console and the seat.
+**The seat origin.** A new origin is a new relying party. A credential
+bound to the old origin needs the owner’s recovery ceremony before it can be
+replaced for the new origin.
 
-**A scratch owner-channel passkey.** Pair the new credential at the desk. Revoking the old one is an
-operation of the owner connection (`owner.key-revoke`; `owner.keys-off` revokes
-every credential); no console view or command of this tree calls it yet. To cut
+**An owner passkey.** On the phone’s desk control page, select the passkey by
+its display ID and open its removal card. Check the ID and the last-key warning
+before signing. Approve and Deny each require a fresh passkey assertion in the
+`key-remove` domain. Approving removal of the last key enters owner recovery.
+The scratch console’s key operations refuse removal of a live key. To cut
 a seat's reads at once, remove its pin and restart the daemon.
 
 ## Builds with a tag
@@ -1241,7 +1362,7 @@ What the phone shows, by the code the seat's API answers:
 | "That project is not open. ..." or "No such project" | (a page) | The project was finished, discarded, or left for 14 days, or the address is not one of the seat's. | Start a new one from the card list. |
 | "The desk does not take phone logins now." | `login_unavailable` | The gate is read-only: no usable origin file at the daemon. | Fix the origin file, restart the daemon. |
 | "No passkey is paired with the desk yet." | `not_paired` | The key list holds no usable credential. | Pair the phone at the desk. |
-| "The desk did not take this passkey." | `login_refused` | Not paired, revoked, a kind the daemon does not know, or an assertion that did not verify (often a wrong origin on one host). | Pair again at the desk; check the origin on both hosts. |
+| "The desk did not take this passkey." | `login_refused` | Not paired, revoked, a kind the daemon does not know, or an assertion that did not verify (often a wrong origin on one host). | Check the origin on both hosts and use a live paired key. |
 | "The browser refused this site's name for a passkey." | `site_refused` (a browser error) | The origin is not a valid relying party for the phone's browser. | Check the origin and the proxy's name and certificate. |
 | "Set a screen lock on this phone, then try again." | `user_verification_required` | The phone has no screen lock. | Set one. |
 | "Pairing failed.", "Logging in failed.", "Something went wrong." | `failed` | A refusal with no code the page knows, including a 403 from the Host, `Origin` or `Sec-Fetch-Site` rules. | Look in the proxy's log for 403, and check [the reverse proxy](#the-reverse-proxy). |
@@ -1250,8 +1371,10 @@ What the phone shows, by the code the seat's API answers:
 | "The card's time ran out." | `card_expired` | The card expired; a new challenge cannot renew it. | Nothing to do on the phone; see the card at the desk. |
 | "The card cannot be decided now. Look at it again." | `cannot_decide` | Already decided, void or in another state. | Reload the card. |
 | "The phone's answer was not accepted. If this repeats, check the seat at the desk." | `assertion_refused` | The assertion did not verify. | Check the origin on both hosts and the gate key the seat has pinned. |
-| "This phone's passkey is no longer paired. Pair it again at the desk." | `key_revoked` | The key was revoked or is not on the list. Every session logged in with that passkey ends, on every tab and phone. | Pair again at the desk. |
-| "This project does not take decisions from this kind of passkey." | `kind_refused` | The `"kinds"` policy excludes the credential's claimed kind. | Change the policy or pair another credential. |
+| "This phone's passkey is no longer paired. Use another paired key or owner recovery." | `key_revoked` | The gate reported `key-revoked` or `key-unknown` for the decision. Every session logged in with that passkey ends, on every tab and phone. | Use another live paired owner key. If none is usable, follow the owner’s recovery ceremony. |
+| "A newly added key cannot approve key changes for 24 hours." | `key_probation` | The gate reported `key-probation` for an approval or a removal that would leave only newly added keys. | Use an eligible key to approve, or wait until the 24 hours have passed. |
+| "The host's clock is behind its records. Nothing was added." | `clock_back` | The gate reported `clock-back` for a key addition. | Check the host clock before trying again. |
+| "This project does not take decisions from this kind of passkey." | `kind_refused` | The `"kinds"` policy excludes the credential's claimed kind. | Use a paired credential accepted by the policy. |
 | "Decision sent. Outcome unknown." | `outcome_unknown` | The answer was lost after the decision was sent. | Tap "Look again" and read the card; never retry blindly. |
 | "The session ended. Log in again." | `session_ended` | Idle 30 minutes, 12 hours, a seat restart, or a logout. | Log in. |
 | "This is too large to send." | `too_large` | The card or decision does not fit the gate's frame. | Decide at the desk. |
@@ -1284,3 +1407,132 @@ trying again later`.
 | The switch to a release with the notifier ended `ok`, but `systemctl status ataniq-seat-notify.service` says `activating (auto-restart)` and `send-test` says the notifier is not reachable | The notifier exits at its start and systemd restarts it every 5 seconds. The unit is `Type=simple`, so the switch's restart succeeds and its health check, which is the seat's, does not look at the notifier. A missing or unsafe key, a subscriptions file that is not as the command writes it, an unknown `--seat-user` or a bad subject. | Read `journalctl -u ataniq-seat-notify.service`, fix what it names, `systemctl restart ataniq-seat-notify.service`. See [the README](../deploy/authority-host/README.md#a-notifier-that-cannot-start). |
 | Nothing arrives, `send-test` works, and cards wait | The rules did not call for a notice: a page of the seat polled in the last minute, or showed the cards that wait; the count did not rise above what was last told, or came back after a dip within 2 minutes; 30 calls were answered in the 24 hours; the last call failed lately (the wait grows to 30 minutes while the notifier fails); or the seat is not live (the gate does not list `watch`, or the link is down). | See [When a notice is sent](#when-a-notice-is-sent). Close the seat's pages on the phone, wait a minute, and bring a new request to the desk. |
 | The notice reads "Cards are waiting" with no count | The push was not `{"n":N}` with N from 0 to 999 as the service worker reads it, so the worker shows its plain text. The notifier and the worker the phone holds do not agree, or the push did not come from this notifier. | Make sure the seat and the notifier are of one release. The phone's browser checks the service worker for a change when it starts it. |
+
+### First enrollment and owner recovery
+
+The first confirmed pairing spends bootstrap for the lifetime of the gate.
+The daemon syncs the `enrolled` record in `keys.log`, then the matching private
+`keys.enrolled` marker in the gate state folder, then the credential.
+If the marker write fails after the record commits, confirmation immediately
+answers `owner-recovery-needed` and directs the owner to recovery.
+If the first credential append fails after the enrollment record and marker
+have synced, bootstrap is spent. An uncertain append can leave the
+credential on disk even when confirmation reports failure. Restart the
+daemon so it reopens the key list and reconciles its head. Try the paired
+passkey at login. On a managed seat, Desk lists the **Paired passkeys**.
+On the scratch owner channel, `owner.keys` lists the keys. Use owner
+recovery if no usable owner key remains. The daemon log records the write
+error.
+An older daemon refuses the list as soon as it contains the enrollment record.
+Both copies identify the enrollment by its random 32-byte ID and time.
+Rejected presentations stay in the separate `pair-rejections.log` and its head.
+
+On a pristine list `admin pair --add` answers `not-enrolled`. The lead
+uses `admin pair` as root for the first credential. After enrollment a
+plain pairing answers `seat-confirm-needed`. Root must start an
+[addition](#add-an-owner-passkey) and the owner must sign at the seat.
+Neither mode resets enrollment. A lost enrollment marker or list,
+a damaged list, an old list without enrollment evidence, or an enrollment
+without a usable owner key answers `owner-recovery-needed`. In this state
+card authority stops. Root retains stop-only break-glass. The scratch owner
+channel reports the same recovery refusal when the key list is unusable,
+including when a directory replaces `keys.log`. The owner must recover the
+gate through the owner's ceremony. A lock held by another process also
+prevents scratch card publication. Key operations then report `keys-unavailable`.
+
+The scratch-machine deploy helper checks the staged daemon's help for
+`check-legacy-rollback`. It refuses a candidate that lacks it with
+`refused: legacy-rollback` while the gate folder holds `keys.log` or
+`keys.enrolled`, before anything is renamed. It stops, runs and restores no
+unit for this check. The [two journal checks](#before-rolling-back-the-daemon-or-seat)
+apply independently of enrollment.
+
+For a manual rollback to a daemon that predates enrollment checks, stop
+the service and prevent socket activation throughout the replacement. As
+the configured daemon user, run the **installed enrollment-aware binary**
+with `ataniqd check-legacy-rollback --managed CONFIG` against the same
+absolute configuration path the service uses. Proceed only on exit 0. The
+check also runs in builds that refuse managed mode. It refuses a missing
+state folder or daemon lock, leaves the lock file untouched, and requires a verified, empty list and head
+with no marker. A marker beside an empty list can survive an interrupted
+first pairing by an earlier writer. A legacy daemon would offer first
+pairing again. On `owner-recovery-needed`, retain the enrollment-aware
+binary and recover with the owner. A missing check or any other refusal
+also stops the rollback. Preserve the gate files for reconciliation.
+
+New credential records carry `class: owner`. A missing class is valid only in a list without an
+`enrolled` record, for an unbound credential of one of the three passkey kinds. Other class or kind combinations invalidate the list. Reading an old
+record does not create enrollment evidence.
+
+For each desk act, the seat sends the display ID of the credential from the
+authenticated browser session. This ID is seat-attested. The daemon checks
+that it belongs to a live owner key of the seat's principal and syncs a
+`seat-act` control journal entry with `seat_key_id` before dispatching the
+act. The entry records authorization. The desk can still refuse a stale act.
+Brake-off uses this session check.
+
+### Probation and recovery
+
+The first enrolled passkey is exempt, including after owner recovery.
+It can approve key changes immediately. Each credential added by a
+`key-add` card is on probation for **24 hours** from the `added` record's
+`at` in `keys.log`. The daemon stamps it at the append. Time spent
+waiting for approval does not count.
+
+During probation the owner can use that key to log in, decide other cards
+and deny a key change. Approving `key-add` or `key-remove` with it gets
+`key-probation` before the signature prompt. A removal that would leave
+one or more live owner keys all on probation gets the same refusal before
+the card opens. Removing the very last key still enters owner recovery.
+
+- **First key lost during probation.** The owner waits out the new key's
+  probation, then uses it to remove the lost key. There is no override.
+- **First key suspected compromised but still in hand.** The owner uses
+  the first key to remove the new key, then removes the last key and
+  performs owner recovery. Root cannot pair a replacement alone.
+
+At commit the daemon checks probation again under the key list lock,
+along with the signing key and signed live count. For an addition it
+checks both digests against the held credential, rejects an already
+listed ID and checks capacity again (64 keys including revoked ones).
+If the daemon's wall clock precedes the newest time in either the key
+list or the control journal, including the card's own `raised` record,
+the addition fails with `clock-back`. A removal has no clock floor.
+A failed commit check ends the card `void`. The owner sees
+`key-probation` or `clock-back` for those failures. A forward clock
+step can shorten probation, as can correcting a slow clock that was
+still above the floor at the append.
+
+### Interrupted additions
+
+The daemon uses each challenge once. A replay gets `challenge-stale`,
+a second approval of a claimed card gets `approval-void` and an expired
+card gets `approval-expired`. None can append another key.
+
+If the terminal reports an unknown or uncertain outcome, the owner
+checks **Paired passkeys** on Desk before trying again. An uncertain
+key list append stops logins and all cards until the daemon restarts.
+On the scratch machine the lead restarts the daemon. Before serving the
+gate the daemon checks unfinished additions against the reopened list.
+
+| Last record | What the daemon does at start | What the owner does |
+| --- | --- | --- |
+| `raised` | Records `withdrawn`. The in-memory pairing and card are gone. | Start over with the lead. |
+| `approved`, full credential ID and public key digests both match a listed key | Records `applied` and logs the completed addition with its ID. | Check the ID in **Paired passkeys** and try the new key at login. |
+| `approved`, key absent or either digest differs | Records `void`. The daemon log says “A credential add was approved and not completed. Pair it again.” | Check **Paired passkeys** and pair again with the lead. |
+
+The daemon never replays the approval. The journal holds digests and
+has no public key to append. An unusable list leaves `approved` open
+in `owner-recovery-needed`, with the admin socket and stop-only
+break-glass available. The owner follows the recovery ceremony.
+
+If any outcome write fails, the daemon refuses `pair --add`, even with
+`--replace`, until it restarts. If an approval or denial write fails but
+the daemon then records a withdrawal, root's terminal can show `withdrawn`
+while additions remain blocked.
+
+Check the daemon log and fix the storage failure before restarting the
+daemon. At start-up it reconciles any record still open as described above.
+If the control journal has reached its size limit, keep the journal and
+its `key-add.used` marker. There is no rotation procedure yet, and a
+restart does not free journal space.

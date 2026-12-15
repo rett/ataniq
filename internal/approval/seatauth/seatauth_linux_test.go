@@ -9,6 +9,7 @@ func TestSeatAuth(t *testing.T) {
 	t.Run("StaleChallengeRefused", staleChallengeRefused)
 	t.Run("WrongOriginRefused", wrongOriginRefused)
 	t.Run("RevokedKeyRefused", revokedKeyRefused)
+	t.Run("RevokedKeyToldInRecovery", revokedKeyToldInRecovery)
 	t.Run("CounterNeverLowered", counterNeverLowered)
 	t.Run("PairRedeemedOnce", pairRedeemedOnce)
 	t.Run("PairForOtherRelyingPartyRefused", pairForOtherRelyingPartyRefused)

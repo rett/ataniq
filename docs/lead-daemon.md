@@ -135,6 +135,7 @@ The command is Linux only. On another platform it prints that and exits 1.
 ### Commands and flags
 
 ```text
+ataniqd init --managed [--state-dir DIR] [--label TEXT]
 ataniqd init [--state-dir DIR] [--label TEXT | --restored [--leave-old-journal]]
 ataniqd project-home --state-dir DIR --home self|AUTHORITY PROJECT
 ataniqd identity export [--state-dir DIR]
@@ -203,13 +204,20 @@ file, not the daemon lock.
 
 ### Start-up order
 
-Before the first start on a new or existing root, stop the daemon, run
-`ataniqd init --state-dir DIR` as the daemon user and record the authority
-and incarnation. For scratch and canary, use the config's `state_root`
-after provisioning its marker. For the default root, `init` can omit
-`--state-dir`. See the [identity and restore procedure](federation.md#instance-identity).
+Before the first start, initialize the state root as the daemon user with the
+daemon stopped. Record the authority and incarnation printed by `init`. For the
+default root, `init` can omit `--state-dir`. See the
+[identity and restore procedure for managed, ordinary and scratch roots](federation.md#instance-identity).
 
-While the daemon is still stopped, run
+For a managed root, use `ataniqd init --managed --state-dir DIR`
+so the daemon can create its version 3 journal with the home pins at first start.
+Managed init reports `journal=none` when the journal is absent and
+`journal=existing` for an empty file or this instance's version 3 journal.
+It refuses a version 1 or 2 journal and preserves its contents.
+
+For an ordinary, scratch or canary root, use `ataniqd init --state-dir DIR`.
+For scratch and canary, use the config's `state_root` after provisioning its
+marker. While the daemon is still stopped, run
 `ataniqd project-home --state-dir DIR --home self PROJECT` for each project
 whose lead belongs here. Pass the same state directory explicitly, and use
 the home instance's authority ID on an executor. See
@@ -388,6 +396,17 @@ too. Managed mode never runs as root, and runs only as `daemon_uid`.
 
 ### The activation record
 
+`make managed-build` places all six release executables in `build/managed/`
+under their release names, each built from its corresponding `cmd/` package.
+The probe and hook run inside the sandbox and are static Linux/amd64 binaries.
+The record identifies each executable by SHA-256. Its `builds` object can also
+hold `ataniq-render` and `ataniq-render-witness`. Both hashes must appear
+together. A record with just the six managed hashes remains valid.
+The broker, render witness and anchor relay each check their own running
+executable against the record. This catches a stale, mismatched or wrongly
+installed build. A deliberately replaced binary can omit this self-check.
+A peer check in which each side hashes the other's executable is planned.
+
 Managed mode stays off until the owner signs a managed activation record for
 this host. The record, its signature and its signer pin are at fixed root-owned
 paths of the build's layout, never named by a flag or by the config: in a
@@ -406,8 +425,10 @@ namespace `ataniq.devlaunch.waiver.v1` is only the domain of its digest.
 `ataniqd activation draft` prints the unsigned record of this host. It reads the
 managed configuration once (`--config`, by default the layout's path) and hashes
 the six executables of the build's folder (`ataniqd`, `ataniq-holder`,
-`ataniq-launcher`, `ataniq-probe`, `ataniq-hook` and `ataniq-home`), and reads
-nothing else: no state folder, no activation file, no socket. Every other input
+`ataniq-launcher`, `ataniq-probe`, `ataniq-hook` and `ataniq-home`). It hashes
+the render pair from the same folder when both are present, omits them when
+both are absent, and refuses a partial pair with `incomplete-render-pair`.
+It reads no state folder, activation file or socket. Every other input
 is a flag with no default, so no project, phase, epoch, release, profile,
 report or provider is ever guessed. The record's `instance`, `home` (its
 `key_id` is the OpenSSH fingerprint of the home's public key) and `witness` (its
@@ -417,8 +438,10 @@ the lists are sorted; `signed_at` is the time of the draft in UTC, to the
 second, for information only. It writes the exact file bytes, and nothing else,
 on standard output, and on standard error the plain SHA-256 of those bytes
 (`sha256 HEX`) and a reminder that the draft is unsigned and comes from this
-host. It refuses to run as root (exit 10). In a dev launch build it is refused
-(exit 2): there the waiver is written by hand.
+host. When both render executables are absent, it also prints a note on
+standard error that the render services and anchor relay will refuse to start
+under the six-hash record. It refuses to run as root (exit 10). In a dev
+launch build it is refused (exit 2): there the waiver is written by hand.
 
 The owner's steps:
 
@@ -428,7 +451,8 @@ The owner's steps:
    `managed-activation.json`. The config's `log_id` may still be absent.
 2. Copy the file to the laptop and compare each member with a source that is not
    this host's draft: the `builds` hashes with the release's published
-   checksums, `profile_digests`, `report_digest` and `providers` with the
+   checksums (including both render executables when activating the render
+   services), `profile_digests`, `report_digest` and `providers` with the
    sitting records, `home` with what `ataniq-home pins` printed at the home's
    sitting, `witness` with the witness's printed identity, `instance` with
    `ataniqd identity export`, and `scope`, `phase` and the epoch by reading
@@ -439,8 +463,13 @@ The owner's steps:
    bytes: RFC 8785 and exactly one final LF.** A copy that loses or gains a
    newline, or any other byte, is refused, and the signature would not verify
    over it anyway.
-4. Root installs the record and its signature and, the first time, the signer
-   pin, root-owned and not writable by group or others.
+4. On a host with render units, root first stops the render sockets, broker,
+   witness and anchor relay. Install the record, signature and signer pin as
+   regular, single-link files owned by `root:root`, mode `0644`, in the kit's
+   `/etc/ataniq` directory (`root:root`, mode `0755`). This gives the daemon,
+   broker, render witness and anchor relay read access. Once all three files
+   are in place, start the render units. A unit started mid-install refuses
+   once and stays failed.
 5. Once the home has made its launch log, root writes the `log_id` that
    `ataniq-home pins` prints into the managed configuration.
 6. Run `ataniqd activation check` and compare its `sha256` with the one noted

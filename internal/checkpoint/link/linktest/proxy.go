@@ -2,6 +2,7 @@
 package linktest
 
 import (
+	"encoding/json"
 	"io"
 	"sync/atomic"
 
@@ -34,7 +35,12 @@ func (p *Proxy) Forward(client, witness io.ReadWriter) error {
 	if err != nil {
 		return err
 	}
-	if first.Kind == frame.Receipt && p.drop.CompareAndSwap(true, false) {
+	receipt := first.Kind == frame.Receipt
+	if req.Kind == frame.AnchorAdvance && first.Kind == frame.AnchorAnswer {
+		var answer struct{ Format string }
+		receipt = json.Unmarshal(first.Fields[0], &answer) == nil && answer.Format == "render-anchor-receipt/1"
+	}
+	if receipt && p.drop.CompareAndSwap(true, false) {
 		return nil
 	}
 	if err := first.WriteToStream(client); err != nil {

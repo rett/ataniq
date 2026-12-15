@@ -13,7 +13,9 @@ const (
 	// KindStart asks to start one lead, under an open window.
 	KindStart = "start"
 	// KindUnlock asks to unlock a locked desk and bring its brake back.
-	KindUnlock = "unlock"
+	KindUnlock    = "unlock"
+	KindKeyRemove = "key-remove"
+	KindKeyAdd    = "key-add"
 )
 
 // The operations a window may allow, in the one order a card lists them.
@@ -56,15 +58,14 @@ const (
 //
 // The common fields are on every kind. The block of the kind follows: Window
 // for a window and a renewal (a renewal adds Renew), Start for a start and
-// Unlock for an unlock, and no other block. Desk.Conn is present on the three
-// kinds that come from a desk connection and absent on an unlock, which the
-// owner raises with no connection.
+// Unlock for an unlock. A key change has only AddKey or RemoveKeyID and
+// an empty Desk. Only the three kinds from a desk connection have Desk.Conn.
 //
 // A Card is a value. The zero Card is no card: [Encode] refuses it.
 type Card struct {
 	// Schema is [Schema].
 	Schema string `json:"schema"`
-	// Kind is one of the four kinds.
+	// Kind is one of the six kinds.
 	Kind string `json:"kind"`
 	// ID names the card: [ownerwire.ValidControlCardID]. A decision carries
 	// it beside the card's digest.
@@ -88,7 +89,25 @@ type Card struct {
 	// Start is the start block, for a start.
 	Start *Start `json:"start,omitempty"`
 	// Unlock is the unlock block, for an unlock.
-	Unlock *Unlock `json:"unlock,omitempty"`
+	Unlock      *Unlock `json:"unlock,omitempty"`
+	RemoveKeyID string  `json:"remove_key_id,omitempty"`
+	AddKey      *AddKey `json:"add_key,omitempty"`
+}
+
+// AddKey binds the proposed credential to its seat principal. The kind,
+// AAGUID and backup flags are claims made at registration.
+type AddKey struct {
+	// An absent principal binds the key to this gate's unbound owner.
+	Principal        string   `json:"principal,omitempty"`
+	ID               string   `json:"id"`
+	CredentialSHA256 string   `json:"credential_sha256"`
+	KeySHA256        string   `json:"key_sha256"`
+	Words            []string `json:"words"`
+	Kind             string   `json:"kind"`
+	AAGUID           string   `json:"aaguid"`
+	BackupEligible   bool     `json:"backup_eligible"`
+	BackupState      bool     `json:"backup_state"`
+	Expires          string   `json:"expires"`
 }
 
 // Home names the home a card is for, and the gate that raised it.
@@ -269,6 +288,20 @@ type Sandbox struct {
 	EgressRevision string `json:"egress_revision"`
 }
 
+// Skills holds the bounded display of the pins in the managed inputs file.
+// Definition.SHA256 binds the complete list, including any omitted rows.
+type Skills struct {
+	InstructionSHA256 string      `json:"instruction_sha256"`
+	Packs             []SkillPack `json:"packs"`
+	More              int         `json:"more"`
+}
+type SkillPack struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+}
+
+const MaxSkillRows = 16
+
 // Start is the start block: one lead to start, under the open window.
 type Start struct {
 	// WindowOpened and WindowEpoch name the window the start is under.
@@ -286,6 +319,7 @@ type Start struct {
 	Sandbox    Sandbox    `json:"sandbox"`
 	Workspace  string     `json:"workspace"`
 	Budget     string     `json:"budget"`
+	Skills     *Skills    `json:"skills,omitempty"`
 }
 
 // Unlock is the unlock block: why the desk is locked.

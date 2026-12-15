@@ -1,0 +1,38 @@
+[Unit]
+Description=Forward the reverse proxy's HTTP connection to the dev seat
+After=ataniq-dev-seat.service
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd /run/ataniq-devlaunch-seat/http.sock
+DynamicUser=yes
+SupplementaryGroups=ataniq-seat-dev
+RestrictAddressFamilies=AF_UNIX
+SocketBindDeny=any
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+MemoryMax=256M
+TasksMax=64

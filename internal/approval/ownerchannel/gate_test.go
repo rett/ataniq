@@ -69,18 +69,23 @@ func exportedSentinels() map[string]error {
 		"ErrAssertionInvalid":  ErrAssertionInvalid,
 		"ErrChallengeStale":    ErrChallengeStale,
 		"ErrChallengesFull":    ErrChallengesFull,
+		"ErrClockBack":         ErrClockBack,
 		"ErrClosed":            ErrClosed,
 		"ErrCredentialInvalid": ErrCredentialInvalid,
 		"ErrDoorUnavailable":   ErrDoorUnavailable,
 		"ErrJournalReopened":   ErrJournalReopened,
 		"ErrKeyAmbiguous":      ErrKeyAmbiguous,
+		"ErrKeyProbation":      ErrKeyProbation,
 		"ErrKeyRevoked":        ErrKeyRevoked,
 		"ErrKeyUnknown":        ErrKeyUnknown,
 		"ErrKeysFull":          ErrKeysFull,
+		"ErrOwnerRecovery":     ErrOwnerRecovery,
+		"ErrEnrolled":          ErrEnrolled,
 		"ErrKeysUnavailable":   ErrKeysUnavailable,
 		"ErrKindRefused":       ErrKindRefused,
 		"ErrNoPairing":         ErrNoPairing,
 		"ErrNoPrincipalOf":     ErrNoPrincipalOf,
+		"ErrNotEnrolled":       ErrNotEnrolled,
 		"ErrNotSeat":           ErrNotSeat,
 		"ErrNothingToMerge":    ErrNothingToMerge,
 		"ErrPairRefused":       ErrPairRefused,
@@ -103,6 +108,8 @@ func exportedSentinels() map[string]error {
 var gateGolden = []struct{ name, word string }{
 	{"ErrClosed", "unavailable"},
 	{"ErrStopped", "unavailable"},
+	{"ErrOwnerRecovery", "owner-recovery-needed"},
+	{"ErrEnrolled", "seat-confirm-needed"},
 	{"ErrKeysUnavailable", "keys-unavailable"},
 	{"ErrKeysFull", "keys-full"},
 	{"ErrKeyUnknown", "key-unknown"},
@@ -120,6 +127,8 @@ var gateGolden = []struct{ name, word string }{
 	{"ErrChallengesFull", "challenges-full"},
 	{"ErrAssertionInvalid", "assertion-invalid"},
 	{"ErrKeyRevoked", "key-revoked"},
+	{"ErrKeyProbation", "key-probation"},
+	{"ErrClockBack", "clock-back"},
 	{"ErrKindRefused", "kind-refused"},
 	{"ErrWaitFull", "wait-full"},
 	{"ErrWaitRecovery", "unavailable"},
@@ -128,6 +137,7 @@ var gateGolden = []struct{ name, word string }{
 // gateUnworded are the exported errors of the package that carry no word, and
 // are answered failed.
 var gateUnworded = []string{
+	"ErrNotEnrolled",
 	"ErrNotSeat",
 	"ErrPrincipal",
 	"ErrNoPrincipalOf",
@@ -136,11 +146,13 @@ var gateUnworded = []string{
 }
 
 // textGolden is the text of each exported error that has a word, and of
-// ErrNotSeat beside them, as it was before the sentinels were made by the
-// adapter's constructor.
+// ErrNotSeat and ErrNotEnrolled beside them.
 var textGolden = map[string]string{
 	"ErrClosed":            "ownerchannel: the service is closed",
 	"ErrStopped":           "ownerchannel: the service stopped",
+	"ErrOwnerRecovery":     "ownerchannel: owner-recovery-needed",
+	"ErrEnrolled":          "ownerchannel: seat-confirm-needed",
+	"ErrNotEnrolled":       "ownerchannel: not-enrolled",
 	"ErrKeysUnavailable":   "ownerchannel: the list of deciding keys cannot be used",
 	"ErrKeysFull":          "ownerchannel: the list of deciding keys is full",
 	"ErrKeyUnknown":        "ownerchannel: no credential has this id",
@@ -158,6 +170,8 @@ var textGolden = map[string]string{
 	"ErrChallengesFull":    "ownerchannel: every decision challenge is taken",
 	"ErrAssertionInvalid":  "ownerchannel: the assertion was not accepted",
 	"ErrKeyRevoked":        "ownerchannel: the credential was revoked",
+	"ErrKeyProbation":      "ownerchannel: credential probation prevents this key change",
+	"ErrClockBack":         "ownerchannel: the clock is before the newest record",
 	"ErrKindRefused":       "ownerchannel: the credential's kind is not accepted",
 	"ErrWaitFull":          "ownerchannel: too many waits are held",
 	"ErrWaitRecovery":      "ownerchannel: the journal must be recovered first; the service's tick recovers it",
@@ -167,8 +181,8 @@ var textGolden = map[string]string{
 func TestGateAdapter(t *testing.T) {
 	sentinels := exportedSentinels()
 	t.Run("EveryCodeMapped", func(t *testing.T) {
-		if len(gateGolden) != 22 {
-			t.Fatalf("the golden list holds %d sentinels, want 22", len(gateGolden))
+		if len(gateGolden) != 26 {
+			t.Fatalf("the golden list holds %d sentinels, want 26", len(gateGolden))
 		}
 		for _, g := range gateGolden {
 			err, ok := sentinels[g.name]
@@ -292,8 +306,10 @@ func TestGateAdapter(t *testing.T) {
 				t.Errorf("%s says %q, want %q", g.name, sentinels[g.name].Error(), want)
 			}
 		}
-		if got, want := sentinels["ErrNotSeat"].Error(), textGolden["ErrNotSeat"]; got != want {
-			t.Errorf("ErrNotSeat says %q, want %q", got, want)
+		for _, name := range []string{"ErrNotSeat", "ErrNotEnrolled"} {
+			if got, want := sentinels[name].Error(), textGolden[name]; got != want {
+				t.Errorf("%s says %q, want %q", name, got, want)
+			}
 		}
 	})
 }

@@ -30,7 +30,7 @@ package tests
 //  6. StaticProbeAndHook: the probe and the hook are static for Linux/amd64,
 //     no other command is, and each command is built with the flags of the
 //     target that builds it today;
-//  7. Instructions: both instruction files describe the target.
+//  7. Instructions: the shared root rules describe the target.
 
 import (
 	"fmt"
@@ -355,29 +355,49 @@ func managedBuildStaticProblems(lines []string) []string {
 	return problems
 }
 
-var managedBuildRecordExe = regexp.MustCompile(`(?m)^\s*Exe\w+\s+Executable\s*=\s*"([^"]+)"`)
+var managedBuildRecordExe = regexp.MustCompile(`(?m)^\s*(Exe\w+)\s+Executable\s*=\s*"([^"]+)"`)
+
+// managedBuildRenderExes is the line of record.go that lists the render pair,
+// the two executables a dev waiver's builds may hold and a release record
+// never does: they are no managed executable of a release.
+var managedBuildRenderExes = regexp.MustCompile(`(?m)^var renderExecutables = \[\]Executable\{([^}]*)\}$`)
 
 var managedBuildLayoutExe = regexp.MustCompile(`(?m)^\s*(?:DaemonExe|HolderExe|LauncherExe|HomeExe|ProbeExe|HookExe):\s*"([^"]+)"`)
 
-// managedBuildRecordNames returns the six executable names of the activation
-// record and the six release names of the layout, each sorted, read as text:
-// this package must not import either one (internal/hostlayout holds a file
-// whose constraint names a tag).
+// managedBuildRecordNames returns the six executable names of the release
+// activation record (the Executable constants of record.go but the render
+// pair of renderExecutables) and the six release names of the layout, each
+// sorted, read as text: this package must not import either one
+// (internal/hostlayout holds a file whose constraint names a tag).
 func managedBuildRecordNames(t *testing.T) (record, layout []string) {
 	t.Helper()
-	read := func(name string, re *regexp.Regexp) []string {
+	readFile := func(name string) string {
 		b, err := os.ReadFile(filepath.Join(root(t), name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		var names []string
-		for _, m := range re.FindAllStringSubmatch(string(b), -1) {
-			names = append(names, m[1])
-		}
-		slices.Sort(names)
-		return names
+		return string(b)
 	}
-	return read("internal/activation/record.go", managedBuildRecordExe), read("internal/hostlayout/production.go", managedBuildLayoutExe)
+	rec := readFile("internal/activation/record.go")
+	pair := managedBuildRenderExes.FindAllStringSubmatch(rec, -1)
+	if len(pair) != 1 {
+		t.Fatalf("record.go has %d lines of renderExecutables, want 1", len(pair))
+	}
+	render := strings.Split(strings.ReplaceAll(pair[0][1], " ", ""), ",")
+	if len(render) != 2 {
+		t.Fatalf("renderExecutables names %q, want the two of the render pair", render)
+	}
+	for _, m := range managedBuildRecordExe.FindAllStringSubmatch(rec, -1) {
+		if !slices.Contains(render, m[1]) {
+			record = append(record, m[2])
+		}
+	}
+	slices.Sort(record)
+	for _, m := range managedBuildLayoutExe.FindAllStringSubmatch(readFile("internal/hostlayout/production.go"), -1) {
+		layout = append(layout, m[1])
+	}
+	slices.Sort(layout)
+	return record, layout
 }
 
 // managedBuildExpectOne fails unless problems holds exactly one problem that
@@ -761,47 +781,14 @@ func TestManagedBuildTarget(t *testing.T) {
 		}
 	})
 
-	// Both instruction files say what the target does and that no agent runs
-	// what it builds, and neither line that names it names a build tag.
 	t.Run("Instructions", func(t *testing.T) {
-		both := []string{
-			"`make managed-build`",
-			"`build/managed/`",
-			"with no build tag",
-			"no CI job uses it yet",
-			"an agent never runs a file of `build/managed/`",
-		}
-		for _, name := range aiHostInstructionFiles() {
-			b, err := os.ReadFile(filepath.Join(root(t), name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			text := string(b)
-			for _, want := range both {
-				if !strings.Contains(text, want) {
-					t.Errorf("%s does not hold %q", name, want)
-				}
-			}
-			if name == "AGENTS.md" {
-				const check = "`sh scripts/go-tool.sh test ./tests/ -run 'ManagedBuild|CanaryTag|OwnerChannelTag'`"
-				if !strings.Contains(text, check) {
-					t.Errorf("%s does not hold %q", name, check)
-				}
-			}
-			named := 0
-			for _, line := range strings.Split(text, "\n") {
-				if !strings.Contains(line, managedBuildTarget) {
-					continue
-				}
-				named++
-				for _, tag := range []string{canaryTag, ownerTag, managedBuildDevTag} {
-					if strings.Contains(line, tag) {
-						t.Errorf("%s: a line that names %s names %s", name, managedBuildTarget, tag)
-					}
-				}
-			}
-			if named == 0 {
-				t.Errorf("%s has no line that names %s", name, managedBuildTarget)
+		row := instructionRow(t, "make managed-build")
+		requirePhrases(t, row, "`build/managed/`", "with no build tag", "No CI job uses it yet", "`./tests/ -run 'ManagedBuild\\|CanaryTag\\|OwnerChannelTag'`")
+		rules := agentInstructions(t)
+		requirePhrases(t, rules, "An agent never runs a file of `build/managed/`. Managed commands run only on an AI host, installed by root.")
+		for line := range strings.Lines(rules) {
+			if strings.Contains(line, managedBuildTarget) {
+				forbidPhrases(t, line, canaryTag, ownerTag, managedBuildDevTag)
 			}
 		}
 	})

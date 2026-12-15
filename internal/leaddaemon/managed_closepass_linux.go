@@ -17,8 +17,8 @@ import (
 )
 
 // This file holds the set of the roles whose launch is still closing, and the
-// loop that tries their closes again every closeRetry until the launcher has
-// answered and nothing of the launch is open (N7 section 7). A role in the set
+// loop that tries their closes again every closeRetry until the lifecycle has
+// proved the stop and both names are settled (N7 section 7). A role in the set
 // is refused a new start with restart-closing by the preflight, before any
 // card is asked for; other roles are not held. The drive's failed closes put
 // their role in it, and so does the restart pass. Nothing here touches the
@@ -31,6 +31,11 @@ type closeLife interface {
 
 // pendingClose is a role's launch still to be closed.
 type pendingClose struct {
+	// The drive and retry loop share one attempt at a time. A proven close
+	// stays with this launch even after its role leaves the pending set.
+	attempt sync.Mutex
+	proof   *leadlifecycle.CloseResult
+
 	launch assignment.LaunchID
 	rule   leadlifecycle.RetireRule
 	why    string
@@ -72,14 +77,16 @@ func (c *launchCloser) holds(role leadrole.Role) bool {
 }
 
 // pend puts the role's launch in the set, to be closed by the loop.
-func (c *launchCloser) pend(role leadrole.Role, launch assignment.LaunchID, rule leadlifecycle.RetireRule, why string) {
+func (c *launchCloser) pend(role leadrole.Role, launch assignment.LaunchID, rule leadlifecycle.RetireRule, why string) *pendingClose {
+	p := &pendingClose{launch: launch, rule: rule, why: why}
 	c.mu.Lock()
-	c.pending[role] = &pendingClose{launch: launch, rule: rule, why: why}
+	c.pending[role] = p
 	c.mu.Unlock()
 	select {
 	case c.kick <- struct{}{}:
 	default:
 	}
+	return p
 }
 
 // pendUnnamed puts the role in the set with no launch yet: the registry could
@@ -142,8 +149,8 @@ func (c *launchCloser) left() int {
 	return len(c.pending)
 }
 
-// closeCode is the code of one try of a close, for the log: "" for a close
-// that is done.
+// closeCode returns "" only when the attempt proved the stop and settled
+// both names. Other codes describe what prevented that proof.
 func closeCode(res leadlifecycle.CloseResult, err error) string {
 	switch {
 	case err != nil && errors.Is(err, leadunit.ErrUnavailable):
@@ -154,17 +161,21 @@ func closeCode(res leadlifecycle.CloseResult, err error) string {
 		return "still-open"
 	case !res.Closed():
 		return "name-open"
+	case !res.Stopped || res.Uncertain:
+		return "close-unproven"
 	}
 	return ""
 }
 
 // closeNow puts the role in the set and tries its close once. The role leaves
-// the set only when the close returned with both names closed and none still
-// open (or the launch is no longer the role's: then there is nothing of it to
+// the set only when the close proved the stop and settled both names
+// (or the launch is no longer the role's: then there is nothing of it to
 // close here); otherwise the loop tries again.
 func (c *launchCloser) closeNow(ctx context.Context, role leadrole.Role, launch assignment.LaunchID, rule leadlifecycle.RetireRule, why string) (leadlifecycle.CloseResult, error) {
-	c.pend(role, launch, rule, why)
-	return c.try(ctx, role)
+	// The drive needs proof for this exact launch even if the retry loop
+	// races this call and the role becomes startable again.
+	p := c.pend(role, launch, rule, why)
+	return c.tryPending(ctx, role, p)
 }
 
 // try is one close of the role's pending launch.
@@ -180,8 +191,31 @@ func (c *launchCloser) try(ctx context.Context, role leadrole.Role) (leadlifecyc
 			return leadlifecycle.CloseResult{}, nil
 		}
 	}
+	// A drive may hold the attempt until onStop cancels it. Leave that
+	// close to its owner so the loop can reach onStop.
+	if !p.attempt.TryLock() {
+		return leadlifecycle.CloseResult{Uncertain: true}, nil
+	}
+	defer p.attempt.Unlock()
+	return c.closeLocked(ctx, role, p)
+}
+
+// The drive waits for a racing retry so it can use that attempt's proof.
+func (c *launchCloser) tryPending(ctx context.Context, role leadrole.Role, p *pendingClose) (leadlifecycle.CloseResult, error) {
+	p.attempt.Lock()
+	defer p.attempt.Unlock()
+	return c.closeLocked(ctx, role, p)
+}
+
+func (c *launchCloser) closeLocked(ctx context.Context, role leadrole.Role, p *pendingClose) (leadlifecycle.CloseResult, error) {
+	if p.proof != nil {
+		return *p.proof, nil
+	}
 	res, err := c.life.CloseLaunch(ctx, role, p.launch, leadlifecycle.CloseOptions{Retire: p.rule})
 	code := closeCode(res, err)
+	if code == "" {
+		p.proof = &res
+	}
 	if code == "" || errors.Is(err, leadlifecycle.ErrLaunchMismatch) {
 		c.mu.Lock()
 		if c.pending[role] == p {

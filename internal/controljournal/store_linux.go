@@ -14,6 +14,8 @@ import (
 
 const tempName = FileName + ".tmp"
 
+const keyAddMarker = "key-add.used"
+
 // store is the file side: one directory, one journal file with its lock, one
 // write offset. It does no interpretation of records.
 type store struct {
@@ -94,6 +96,27 @@ func (s *store) openFile(name string, flags int) (*os.File, error) {
 		return nil, unsafeIfLink(&os.PathError{Op: "open", Path: filepath.Join(s.path, name), Err: err})
 	}
 	return os.NewFile(uintptr(fd), name), nil
+}
+
+// ensureKeyAddMarker makes the rollback warning durable before the journal
+// can gain a kind older readers reject. Repeat both syncs even if the file
+// exists, since a previous attempt may have failed after creating it.
+func (s *store) ensureKeyAddMarker() error {
+	f, err := s.openFile(keyAddMarker, syscall.O_WRONLY|syscall.O_CREAT)
+	if err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	if err == nil && (!privateOwned(info, false) || info.Size() != 0) {
+		err = fmt.Errorf("%w: %s must be a private empty file", ErrUnsafe, keyAddMarker)
+	}
+	if err == nil {
+		err = s.syncFile(f)
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return s.syncFile(s.dir)
 }
 
 // lock takes the exclusive lock on the file's own descriptor, without

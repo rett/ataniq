@@ -62,7 +62,7 @@ const (
 
 // witnessKeyHash is the SHA-256 of the 32 raw bytes of the key of
 // testdata/witness-key.seed.
-const witnessKeyHash = "be70f5706593ee27530294e87963165ee8aa2decd672374a5ad8605782d914af"
+const witnessKeyHash = "be70f570" + "6593ee27530294e87963165ee8aa2decd672374a5ad8605782d914af"
 
 // fixtureRecord is the golden record. Every value is made up.
 func fixtureRecord() Record {

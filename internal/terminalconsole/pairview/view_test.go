@@ -7,6 +7,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"ataniq/internal/approval/ownerwire"
+	"ataniq/internal/consoleclient"
+
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -1062,5 +1065,170 @@ func TestEightWordsLayInColumnsByWidth(t *testing.T) {
 	}
 	if WordCount%4 != 0 {
 		t.Errorf("the layouts of 4, 2 and 1 columns need a count they divide: %d", WordCount)
+	}
+}
+
+// A refusal from the pairing backend carries the daemon's code and fixed text.
+type testPairRefusal struct{ code, text string }
+
+func (r testPairRefusal) Error() string                    { return secretError }
+func (r testPairRefusal) PairingRefusal() (string, string) { return r.code, r.text }
+
+func TestStartRefusalGuidance(t *testing.T) {
+	for _, tc := range []struct {
+		code, want string
+	}{
+		{consoleclient.PairSeatConfirmNeeded, "A paired owner passkey must confirm."},
+		{consoleclient.PairOwnerRecovery, ownerwire.OwnerRecovery},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			b := &fakeBackend{startErr: &consoleclient.PairError{Code: tc.code}}
+			r := newRig(t, b, testOrigin, 100, 24)
+			r.init()
+			r.press("enter")
+			r.see(100, 24, tc.want, "Esc: close")
+			r.notSee(100, 24, errStart, "Enter: try again", "Enter: new code")
+			r.press("enter")
+			if b.count("start") != 1 {
+				t.Fatal("retried a refused pairing start")
+			}
+		})
+	}
+}
+
+func TestConfirmRefusalScreens(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		phase   Phase
+		want    string
+		restart bool
+	}{
+		{"expired at deadline", &consoleclient.PairError{Code: consoleclient.PairPairingExpired}, None, msgExpired, true},
+		{"no pairing", &consoleclient.PairError{Code: consoleclient.PairPairingNone}, None, msgGone, true},
+		{"success with lost reply", errBackend, None, "Pairing outcome unknown.", false},
+		{"uncertain first credential", &consoleclient.PairError{Code: consoleclient.PairOwnerRecovery, CredentialUncertain: true}, None, ownerwire.FirstCredentialRecovery, false},
+		{"other recovery", &consoleclient.PairError{Code: consoleclient.PairOwnerRecovery}, Pending, ownerwire.OwnerRecovery, false},
+		{"missing guidance", testPairRefusal{consoleclient.PairOwnerRecovery, ""}, Pending, ownerwire.OwnerRecovery, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &fakeBackend{}
+			r := newRig(t, b, testOrigin, 160, 24)
+			r.start()
+			r.pending()
+			r.press("c")
+			r.now = b.state.ExpiresAt
+			b.confErr, b.state.Phase = tc.err, tc.phase
+			reads := b.count("status")
+			r.press("y")
+			if tc.err != errBackend && b.count("status") != reads {
+				t.Fatal("requested status after a definitive refusal")
+			}
+			r.see(160, 24, tc.want)
+			r.notSee(160, 24, "1 lemon", "Paired.", secretError)
+			if tc.restart {
+				r.see(160, 24, "Enter: new code")
+				r.notSee(160, 24, "Restart the daemon")
+				r.press("enter")
+				if b.count("start") != 2 {
+					t.Fatal("new code was not requested")
+				}
+			} else {
+				r.notSee(160, 24, "Enter: new code", "Enter: try again")
+				for _, key := range []string{"enter", "c", "y", "x"} {
+					r.press(key)
+				}
+				r.see(160, 24, tc.want, "Esc: close")
+				if b.count("start") != 1 || b.count("confirm") != 1 {
+					t.Fatal("retried a pairing write")
+				}
+			}
+		})
+	}
+}
+
+func TestCardAndUnknownPhasesAreReadOnly(t *testing.T) {
+	for _, tc := range []struct {
+		phase Phase
+		want  string
+	}{
+		{Card, "held for a key-add card"},
+		{Phase(999), "Pairing outcome unknown."},
+	} {
+		for _, opening := range []bool{true, false} {
+			b := &fakeBackend{}
+			r := newRig(t, b, testOrigin, 80, 24)
+			if !opening {
+				r.start()
+				r.pending()
+				r.press("c")
+			}
+			b.state = State{Phase: tc.phase, PendingID: testPID, Words: testWords}
+			if opening {
+				r.init()
+			} else {
+				r.fire()
+			}
+			r.see(80, 24, tc.want, "Esc: close")
+			r.notSee(80, 24, "1 lemon", "Paired.", "confirm", "reject", "Enter:", "▒")
+			before := r.callList()
+			for _, k := range []string{"y", "c", "x", "enter"} {
+				r.press(k)
+			}
+			if r.callList() != before || r.m.pid != "" || r.m.wordsOK {
+				t.Fatalf("phase %d left a pairing action available", tc.phase)
+			}
+			r.press("esc")
+			if r.last.Kind != Close {
+				t.Fatal("could not close the view")
+			}
+		}
+	}
+}
+
+func TestFailedStatusDecodeDropsTheOldPrompt(t *testing.T) {
+	b := &fakeBackend{}
+	r := newRig(t, b, testOrigin, 80, 24)
+	r.start()
+	r.pending()
+	r.press("c")
+	b.statErr = errBackend
+	r.fire()
+	r.see(80, 24, errPoll)
+	r.notSee(80, 24, "1 lemon", "press y", secretError)
+	r.press("y")
+	r.press("x")
+	if len(b.ids) != 0 {
+		t.Fatalf("used a stale pending id: %v", b.ids)
+	}
+	b.statErr = nil
+	r.fire()
+	r.see(80, 24, "1 lemon", "c: confirm")
+	r.notSee(80, 24, errConfirm, "press y")
+}
+
+func TestLostConfirmReplyWaitsForFreshStatus(t *testing.T) {
+	b := &fakeBackend{}
+	r := newRig(t, b, testOrigin, 80, 24)
+	r.start()
+	r.pending()
+	stale := r.m.statusCmd()()
+	r.press("c")
+	r.now = r.now.Add(time.Second)
+	b.confErr, b.statErr = errBackend, errBackend
+	r.press("y")
+	r.send(stale)
+	r.see(80, 24, errPoll)
+	r.notSee(80, 24, "1 lemon", "Restart the daemon", "Enter: new code")
+	b.statErr, b.state = nil, State{Phase: None}
+	// A tick queued before the confirmation may arrive before the new one.
+	for i := 0; i < 2 && r.m.screen == scCheckingConfirm; i++ {
+		r.fire()
+	}
+	r.see(80, 24, "Pairing outcome unknown.", "check the paired passkeys", "seat control page", "owner key list", "Esc: close")
+	r.notSee(80, 24, msgGone, "Enter: new code")
+	r.press("enter")
+	if b.count("start") != 1 || b.count("confirm") != 1 {
+		t.Fatal("retried a pairing write after a lost reply")
 	}
 }

@@ -258,11 +258,14 @@ var refusedErrors = []struct {
 	{seatapp.ErrCannotDecide, "cannot-decide"},
 	{seatapp.ErrAssertionRefused, "assertion-refused"},
 	{seatapp.ErrKeyRevoked, "key-revoked"},
+	{seatapp.ErrKeyProbation, ownerwire.CodeKeyProbation},
+	{seatapp.ErrClockBack, ownerwire.CodeClockBack},
 	{seatapp.ErrKindRefused, "kind-refused"},
 	{seatapp.ErrBusy, "busy"},
 	{seatapp.ErrNotOffered, "not-offered"},
 	{seatapp.ErrDaemonUnavailable, "unavailable"},
 	{seatapp.ErrTooLarge, "too-large"},
+	{seatapp.ErrRemovalTargetUnavailable, ownerwire.CodeRemovalTargetUnavailable},
 	{seatapp.ErrControlStale, "control-stale"},
 	{seatapp.ErrNoCard, "no-card"},
 }
@@ -283,22 +286,18 @@ func resultOfError(err error) (result, code string) {
 }
 
 // act journals one of the seat's own acts on a desk after the inner port
-// answered it. An act is never refused or held for the journal: it is
-// written when the journal is usable, and a write that fails is logged and
-// makes the journal failed, and the act stands.
+// answered it. A key-removal request has already ensured the marker. A
+// failed write is logged and makes the journal failed, and the act stands.
 func (h *controlHook) act(a seatapp.ControlActRequest, res seatapp.ControlActResult, err error) {
 	if h == nil || h.j.status() != "" {
 		return
 	}
-	rec := &jAct{Kind: jkAct, Gate: h.gate, Act: a.Act, Principal: a.Principal}
-	if a.Act == seatapp.ControlActClose {
-		rec.Epoch = a.Epoch
-	}
+	rec := &jAct{Kind: jkAct, Gate: h.gate, Act: a.Act, Principal: a.Principal, Epoch: a.Epoch, RemoveKeyID: a.RemoveKeyID}
 	if err != nil {
 		rec.Result, rec.Code = resultOfError(err)
 	} else {
 		rec.Result = jrReported
-		if a.Act == seatapp.ControlActUnlock {
+		if a.Act == seatapp.ControlActUnlock || a.Act == seatapp.ControlActKeyRemove {
 			if ownerwire.ValidControlCardID(res.Card) {
 				rec.CardID = res.Card
 			} else {

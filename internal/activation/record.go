@@ -105,14 +105,17 @@ type Scope struct {
 }
 
 // Builds is the release name and the SHA-256 (64 lower hex) of each executable.
+// Render and RenderWitness are optional as a pair in both profiles.
 type Builds struct {
-	Release  string `json:"release"`
-	Ataniqd  string `json:"ataniqd"`
-	Holder   string `json:"ataniq-holder"`
-	Launcher string `json:"ataniq-launcher"`
-	Probe    string `json:"ataniq-probe"`
-	Hook     string `json:"ataniq-hook"`
-	Home     string `json:"ataniq-home"`
+	Release       string `json:"release"`
+	Ataniqd       string `json:"ataniqd"`
+	Holder        string `json:"ataniq-holder"`
+	Launcher      string `json:"ataniq-launcher"`
+	Probe         string `json:"ataniq-probe"`
+	Hook          string `json:"ataniq-hook"`
+	Home          string `json:"ataniq-home"`
+	Render        string `json:"ataniq-render,omitempty"`
+	RenderWitness string `json:"ataniq-render-witness,omitempty"`
 }
 
 // Provider is a provider pack and the build qualified for it.
@@ -319,23 +322,37 @@ func (r Record) validateBuilds() *Error {
 			return invalid("builds.%s: expected 64 lower hex", e)
 		}
 	}
+	if r.Builds.Render == "" && r.Builds.RenderWitness == "" {
+		return nil
+	}
+	for _, e := range renderExecutables {
+		if !lowerHex(r.Builds.hash(e), 64) {
+			return invalid("builds.%s: expected 64 lower hex", e)
+		}
+	}
 	return nil
 }
 
-// Executable names one of the six executables of the record's builds.
+// Executable names one of the executables of the record's builds.
 type Executable string
 
-// The six executables, by the member names of builds.
+// The six executables every record's builds holds, and the two of the render
+// pair it may also hold, by the member names of builds.
 const (
-	ExeAtaniqd  Executable = "ataniqd"
-	ExeHolder   Executable = "ataniq-holder"
-	ExeLauncher Executable = "ataniq-launcher"
-	ExeProbe    Executable = "ataniq-probe"
-	ExeHook     Executable = "ataniq-hook"
-	ExeHome     Executable = "ataniq-home"
+	ExeAtaniqd       Executable = "ataniqd"
+	ExeHolder        Executable = "ataniq-holder"
+	ExeLauncher      Executable = "ataniq-launcher"
+	ExeProbe         Executable = "ataniq-probe"
+	ExeHook          Executable = "ataniq-hook"
+	ExeHome          Executable = "ataniq-home"
+	ExeRender        Executable = "ataniq-render"
+	ExeRenderWitness Executable = "ataniq-render-witness"
 )
 
 var executables = []Executable{ExeAtaniqd, ExeHolder, ExeLauncher, ExeProbe, ExeHook, ExeHome}
+
+// renderExecutables are the render pair, in the order of builds' members.
+var renderExecutables = []Executable{ExeRender, ExeRenderWitness}
 
 // hash returns the build hash of e, or "" for a name that is not an executable.
 func (b Builds) hash(e Executable) string {
@@ -352,6 +369,10 @@ func (b Builds) hash(e Executable) string {
 		return b.Hook
 	case ExeHome:
 		return b.Home
+	case ExeRender:
+		return b.Render
+	case ExeRenderWitness:
+		return b.RenderWitness
 	}
 	return ""
 }

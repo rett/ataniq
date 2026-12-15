@@ -11,12 +11,13 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/launcher/brokerwire"
+	"ataniq/internal/launchhandoff/definition"
 	holderwire "ataniq/internal/leadholder/wire"
 )
 
 // The runtime folders of a launch (N2 3.5), under Layout.InstanceRun/<inst16>:
 //
-//	holder/<stem>/              root, 0755: launch.record and peer (root, the
+//	holder/<stem>/              root, 0755: launch.record, start.definition and peer (root, the
 //	                            holder's group, 0440), and ctl/
 //	holder/<stem>/ctl/          holder user, the daemon's group, 02750
 //	holder/<stem>/state/        holder user, the holder's group, 0700
@@ -143,8 +144,8 @@ func (lf *launchFolders) writeRoot(dir *os.File, name string, content []byte) er
 }
 
 // make makes both folders and what the holder finds in them: the signed line
-// (with its LF) as launch.record and the peer file. It removes what it made on a failure.
-func (lf *launchFolders) make(line []byte) (err error) {
+// (with its LF) as launch.record, the approved definition envelope and the peer file. It removes what it made on a failure.
+func (lf *launchFolders) make(line, approval []byte) (err error) {
 	run, rerr := relOf(lf.cfg.Layout.InstanceRun)
 	if rerr != nil {
 		return rerr
@@ -183,6 +184,9 @@ func (lf *launchFolders) make(line []byte) (err error) {
 	defer launch.Close()
 	if err := lf.writeRoot(launch, recordFileName, line); err != nil {
 		return fmt.Errorf("the record copy: %w", err)
+	}
+	if err := lf.writeRoot(launch, definition.FileName, approval); err != nil {
+		return fmt.Errorf("the approved definition: %w", err)
 	}
 	if err := lf.writeRoot(launch, holderwire.PeerFileName, peer); err != nil {
 		return fmt.Errorf("the peer file: %w", err)

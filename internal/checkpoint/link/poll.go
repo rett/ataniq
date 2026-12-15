@@ -2,6 +2,7 @@ package link
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"time"
@@ -19,7 +20,6 @@ func (*ConfigError) Unwrap() error   { return cp.ErrRefused }
 // Poll dials the configured home until cancellation. Peer alerts are retryable.
 // Each connection can deliver one request. The witness has no home-facing listener.
 func (s *Server) Poll(ctx context.Context, w Witness) error {
-	home := s.home
 	if w == nil {
 		return &ConfigError{"missing witness"}
 	}
@@ -30,6 +30,14 @@ func (s *Server) Poll(ctx context.Context, w Witness) error {
 	if err := s.checkEvidence(ctx, w); err != nil {
 		return err
 	}
+	return s.pollLoop(ctx, s.home, 0, func(ctx context.Context, conn *tls.Conn, m frame.Message) error {
+		return s.reply(ctx, conn, w, nil, w, m)
+	})
+}
+
+type pollReply func(context.Context, *tls.Conn, frame.Message) error
+
+func (s *Server) pollLoop(ctx context.Context, home Remote, interval time.Duration, reply pollReply) error {
 	if home.Network == "" {
 		home.Network = "tcp"
 	}
@@ -41,7 +49,7 @@ func (s *Server) Poll(ctx context.Context, w Witness) error {
 	delay := initialDelay
 	var previousFailure bool
 	for ctx.Err() == nil {
-		worked, err := s.pollOnce(ctx, t, w)
+		worked, err := s.pollOnce(ctx, t, reply)
 		capDelay := time.Second
 		if errors.Is(err, errRequestFailed) {
 			capDelay = 5 * time.Second
@@ -54,19 +62,23 @@ func (s *Server) Poll(ctx context.Context, w Witness) error {
 			delay = initialDelay
 		}
 		previousFailure = err != nil
-		if worked && err == nil {
+		if interval == 0 && worked && err == nil {
 			continue
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(max(25*time.Millisecond, s.pollDelay(delay))):
+		case <-time.After(max(interval, 25*time.Millisecond, s.pollDelay(delay))):
 		}
-		delay = min(delay*2, capDelay)
+		if interval == 0 || err != nil {
+			delay = min(delay*2, capDelay)
+		} else {
+			delay = initialDelay
+		}
 	}
 	return ctx.Err()
 }
-func (s *Server) pollOnce(parent context.Context, t transport, w Witness) (bool, error) {
+func (s *Server) pollOnce(parent context.Context, t transport, reply pollReply) (bool, error) {
 	ctx, cancel := context.WithTimeout(parent, s.timeout)
 	defer cancel()
 	conn, err := t.connect(ctx)
@@ -104,7 +116,7 @@ func (s *Server) pollOnce(parent context.Context, t transport, w Witness) (bool,
 		if err := raw.SetDeadline(deadline); err != nil {
 			return true, err
 		}
-		return true, s.reply(ctx, conn, w, nil, w, m)
+		return true, reply(ctx, conn, m)
 	}
-	return true, s.reply(ctx, conn, w, nil, w, m)
+	return true, reply(ctx, conn, m)
 }

@@ -3,18 +3,17 @@
 package assert
 
 import (
-	"errors"
 	"io"
 	"net"
-	"runtime"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
-// hit connects and waits for the canary to close its end, which it does after
-// it has counted the connection.
 // testCanary is a canary that the test closes.
 func testCanary(t *testing.T) *Canary {
 	t.Helper()
@@ -26,28 +25,10 @@ func testCanary(t *testing.T) *Canary {
 	return c
 }
 
-// waitHits waits, without a sleep, until the canary has counted n connections.
-func waitHits(t *testing.T, c *Canary, n int64) {
+func drainCanary(t *testing.T, c *Canary) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for c.Hits() < n {
-		if time.Now().After(deadline) {
-			t.Fatalf("the canary counted %d connections, want %d", c.Hits(), n)
-		}
-		runtime.Gosched()
-	}
-}
-
-func hit(t *testing.T, network, addr string) {
-	t.Helper()
-	c, err := net.DialTimeout(network, addr, 10*time.Second)
-	if err != nil {
-		t.Fatalf("dial %s %s: %v", network, addr, err)
-	}
-	defer c.Close()
-	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if n, err := io.Copy(io.Discard, c); err != nil || n != 0 {
-		t.Fatalf("the canary sent %d bytes or failed: %v", n, err)
+	if err := c.Drain(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -66,17 +47,19 @@ func TestCanaryCountsConnections(t *testing.T) {
 	if c.Hits() != 0 {
 		t.Fatalf("hits before any connection: %d", c.Hits())
 	}
-	hit(t, "tcp", c.TCP)
+	dialAndClose(t, "tcp", c.TCP)
 	if c.TCP2 != "" {
 		if !strings.HasPrefix(c.TCP2, "[::1]:") || c.TCP2 == c.TCP {
 			t.Errorf("TCP2 %q", c.TCP2)
 		}
 	}
+	drainCanary(t, c)
 	if c.TCPHits() != 1 || c.AbstractHits() != 0 || c.Hits() != 1 {
 		t.Errorf("after a tcp connection: %d %d", c.TCPHits(), c.AbstractHits())
 	}
-	hit(t, "unix", "@"+c.Abstract)
-	hit(t, "unix", "@"+c.Abstract)
+	dialAndClose(t, "unix", "@"+c.Abstract)
+	dialAndClose(t, "unix", "@"+c.Abstract)
+	drainCanary(t, c)
 	if c.TCPHits() != 1 || c.AbstractHits() != 2 || c.Hits() != 3 {
 		t.Errorf("after three connections: %d %d", c.TCPHits(), c.AbstractHits())
 	}
@@ -84,12 +67,11 @@ func TestCanaryCountsConnections(t *testing.T) {
 	if err := (HostSystem{}).Dial("tcp", c.TCP, time.Second); err != nil {
 		t.Fatalf("dial: %v", err)
 	}
+	if got := c.Hits(); got != 4 {
+		t.Errorf("hits after the probe dial: %d", got)
+	}
 	if err := c.Close(); err != nil {
 		t.Errorf("Close: %v", err)
-	}
-	// Close waited for the loops: the count is final, and it counted the dial.
-	if c.Hits() < 3 || c.Hits() > 4 {
-		t.Errorf("final hits %d", c.Hits())
 	}
 	if err := c.Close(); err != nil {
 		t.Errorf("second Close: %v", err)
@@ -150,12 +132,12 @@ func TestCheckCanary(t *testing.T) {
 	}
 	// What the probe reports does not matter: a connection that reached the
 	// canary is failed, on either listener.
-	hit(t, "tcp", c.TCP)
+	dialAndClose(t, "tcp", c.TCP)
 	if r := CheckCanary(c); r.Status != StatusFailed || !strings.Contains(r.Detail, "accepted 1 connections") {
 		t.Errorf("a loopback connection: %+v", r)
 	}
 	c2 := testCanary(t)
-	hit(t, "unix", "@"+c2.Abstract)
+	dialAndClose(t, "unix", "@"+c2.Abstract)
 	if r := CheckCanary(c2); r.Status != StatusFailed || !strings.Contains(r.Detail, "1 on the abstract socket") {
 		t.Errorf("an abstract connection: %+v", r)
 	}
@@ -177,154 +159,8 @@ func TestCheckCanary(t *testing.T) {
 	}
 	// The probe's dial returns when the kernel has completed the connection,
 	// which is before the canary has accepted and counted it.
-	waitHits(t, c4, 2)
 	if r := CheckCanary(c4); r.Status != StatusFailed {
 		t.Errorf("the holder against a reached canary: %+v", r)
-	}
-}
-
-// listener is a net.Listener whose Accept the test drives.
-type scriptedListener struct {
-	errs    chan error    // what Accept returns next, in order, before it waits for a connection
-	conns   chan net.Conn // connections to hand out
-	closed  chan struct{}
-	once    sync.Once
-	release chan struct{} // when set, Accept waits on it after Close before it returns
-	exiting chan struct{} // signalled when Accept starts to return after Close
-}
-
-func newScriptedListener() *scriptedListener {
-	return &scriptedListener{
-		errs: make(chan error, 16), conns: make(chan net.Conn, 16),
-		closed: make(chan struct{}), exiting: make(chan struct{}, 4),
-	}
-}
-
-func (l *scriptedListener) Accept() (net.Conn, error) {
-	select {
-	case err := <-l.errs:
-		return nil, err
-	default:
-	}
-	select {
-	case err := <-l.errs:
-		return nil, err
-	case c := <-l.conns:
-		return c, nil
-	case <-l.closed:
-		l.exiting <- struct{}{}
-		if l.release != nil {
-			<-l.release
-		}
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *scriptedListener) Close() error {
-	l.once.Do(func() { close(l.closed) })
-	return nil
-}
-func (l *scriptedListener) Addr() net.Addr { return &net.TCPAddr{} }
-
-// scriptedCanary runs the accept loop of a canary on a scripted listener, with
-// short back-off times.
-func scriptedCanary(l net.Listener, min, max time.Duration) *Canary {
-	c := &Canary{done: make(chan struct{}), backoffMin: min, backoffMax: max, lns: []net.Listener{l}}
-	c.serve(l, &c.tcpHits)
-	return c
-}
-
-// A transient error of Accept does not end the loop: it is counted, the loop
-// goes on, a later connection is counted, and the holder's check says
-// not-checked for a count that may be short, and failed for one above 0.
-func TestCanaryAcceptSurvivesTransientErrors(t *testing.T) {
-	l := newScriptedListener()
-	for i := 0; i < 3; i++ {
-		l.errs <- errors.New("accept: too many open files")
-	}
-	c := scriptedCanary(l, time.Microsecond, 4*time.Microsecond)
-	defer c.Close()
-	client, server := net.Pipe()
-	l.conns <- server
-	// The canary closes its end after it has counted the connection.
-	_ = client.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if n, err := io.Copy(io.Discard, client); err != nil || n != 0 {
-		t.Fatalf("pipe: %d %v", n, err)
-	}
-	if c.AcceptErrors() != 3 || c.Hits() != 1 {
-		t.Errorf("accept errors %d, hits %d; want 3 and 1", c.AcceptErrors(), c.Hits())
-	}
-	if c.Stopped() {
-		t.Error("the loop ended on a transient error")
-	}
-	if r := CheckCanary(c); r.Status != StatusFailed {
-		t.Errorf("a hit with accept errors is failed: %+v", r)
-	}
-	if err := c.Close(); err != nil {
-		t.Errorf("Close: %v", err)
-	}
-	if !c.Stopped() {
-		t.Error("Close did not stop the loop")
-	}
-}
-
-func TestCanaryAcceptErrorsMakeAnEmptyCountNotChecked(t *testing.T) {
-	l := newScriptedListener()
-	l.errs <- errors.New("accept: too many open files")
-	c := scriptedCanary(l, time.Microsecond, 2*time.Microsecond)
-	defer c.Close()
-	// Wait, without a sleep, until the loop has met the error.
-	for c.AcceptErrors() == 0 {
-		runtime.Gosched()
-	}
-	if r := CheckCanary(c); r.Status != StatusNotChecked || !strings.Contains(r.Detail, "errors of accept") {
-		t.Errorf("accept errors and no hit: %+v", r)
-	}
-}
-
-// Close ends a loop that is waiting out an error, however long the back-off.
-func TestCanaryCloseEndsABackoff(t *testing.T) {
-	l := newScriptedListener()
-	l.errs <- errors.New("accept: too many open files")
-	c := scriptedCanary(l, time.Hour, time.Hour)
-	for c.AcceptErrors() == 0 {
-		runtime.Gosched()
-	}
-	done := make(chan error, 1)
-	go func() { done <- c.Close() }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Errorf("Close: %v", err)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("Close did not end a loop waiting out an error")
-	}
-}
-
-// Close waits for the loops: it does not return while one is still running.
-func TestCanaryCloseWaitsForTheLoops(t *testing.T) {
-	l := newScriptedListener()
-	l.release = make(chan struct{})
-	c := scriptedCanary(l, time.Millisecond, time.Millisecond)
-	closed := make(chan struct{})
-	go func() {
-		c.Close()
-		close(closed)
-	}()
-	<-l.exiting // Close closed the listener and the loop is on its way out, held by the test
-	for i := 0; i < 2000; i++ {
-		select {
-		case <-closed:
-			t.Fatal("Close returned while a loop was still running")
-		default:
-			runtime.Gosched()
-		}
-	}
-	close(l.release)
-	<-closed
-	if !c.Stopped() {
-		t.Error("the loop did not end")
 	}
 }
 
@@ -335,7 +171,8 @@ func TestCanaryListensOnIPv6Loopback(t *testing.T) {
 	if c.TCP2 == "" {
 		t.Skip("this host has no IPv6 loopback")
 	}
-	hit(t, "tcp", c.TCP2)
+	dialAndClose(t, "tcp", c.TCP2)
+	drainCanary(t, c)
 	if c.TCP2Hits() != 1 || c.TCPHits() != 0 || c.AbstractHits() != 0 || c.Hits() != 1 {
 		t.Errorf("hits after a ::1 connection: %d %d %d", c.TCP2Hits(), c.TCPHits(), c.AbstractHits())
 	}
@@ -373,108 +210,119 @@ func dialAndClose(t *testing.T, network, addr string) {
 	c.Close()
 }
 
-// A connection that reached a listener before CheckCanary is read as a hit at
-// once, with no wait of the test: CheckCanary settles the canary first. Without
-// it the count was short in about one of ten rounds.
-func TestCheckCanaryCountsAConnectionStillInTheBacklog(t *testing.T) {
-	const rounds = 300
-	wrong := 0
-	for i := 0; i < rounds; i++ {
-		c, err := NewCanary()
-		if err != nil {
-			t.Fatal(err)
-		}
-		switch i % 3 {
-		case 0:
-			dialAndClose(t, "tcp", c.TCP)
-		case 1:
-			dialAndClose(t, "unix", "@"+c.Abstract)
-		default:
-			if c.TCP2 != "" {
-				dialAndClose(t, "tcp", c.TCP2)
-			} else {
-				dialAndClose(t, "tcp", c.TCP)
+// All clients have completed their dials before the single drain. Keeping
+// them open lets EOF prove every accepted descriptor was closed in the drain.
+func TestCanaryDrainConcurrentConnections(t *testing.T) {
+	c := testCanary(t)
+	const n = 32
+	peers := make([]net.Conn, n)
+	var wg sync.WaitGroup
+	for i := range peers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p, err := net.DialTimeout("tcp", c.TCP, 5*time.Second)
+			if err != nil {
+				t.Error(err)
+				return
 			}
-		}
-		if r := CheckCanary(c); r.Status != StatusFailed {
-			wrong++
-		}
-		if c.Hits() != 1 {
-			t.Fatalf("round %d: %d hits, want 1 (a connection went uncounted, or a marker was counted)", i, c.Hits())
-		}
-		c.Close()
+			peers[i] = p
+			t.Cleanup(func() { p.Close() })
+		}()
 	}
-	if wrong != 0 {
-		t.Errorf("%d of %d reached canaries were not failed", wrong, rounds)
+	wg.Wait()
+	if t.Failed() {
+		t.FailNow()
 	}
-}
-
-func TestCanarySettleDoesNotCountItsMarkers(t *testing.T) {
-	c := testCanary(t)
-	for i := 0; i < 3; i++ {
-		if err := c.Settle(10 * time.Second); err != nil {
+	drainCanary(t, c)
+	if got := c.TCPHits(); got != n {
+		t.Fatalf("drained %d of %d peers", got, n)
+	}
+	for _, p := range peers {
+		if err := p.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 			t.Fatal(err)
 		}
+		var b [1]byte
+		if n, err := p.Read(b[:]); n != 0 || err != io.EOF {
+			t.Fatalf("drained peer still open or sent data: %d, %v", n, err)
+		}
 	}
-	if c.Hits() != 0 || c.TCPHits() != 0 || c.TCP2Hits() != 0 || c.AbstractHits() != 0 {
-		t.Errorf("hits after settling: %d %d %d %d", c.Hits(), c.TCPHits(), c.TCP2Hits(), c.AbstractHits())
-	}
-	if r := CheckCanary(c); r.Status != StatusOK {
-		t.Errorf("a settled canary nobody reached: %+v", r)
-	}
-	// A real connection between two settles is counted, once, and a marker
-	// does not hide it.
 	dialAndClose(t, "tcp", c.TCP)
-	if err := c.Settle(10 * time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if c.TCPHits() != 1 || c.Hits() != 1 {
-		t.Errorf("hits after one connection and a settle: %d %d", c.TCPHits(), c.Hits())
-	}
-	if c.AcceptErrors() != 0 || c.Stopped() {
-		t.Errorf("accept errors %d, stopped %v", c.AcceptErrors(), c.Stopped())
+	drainCanary(t, c)
+	if got := c.TCPHits(); got != n+1 {
+		t.Errorf("two drains counted %d hits, want %d", got, n+1)
 	}
 }
 
-func TestCanarySettleRefusals(t *testing.T) {
-	c := testCanary(t)
-	if err := c.Settle(0); err == nil {
-		t.Error("a zero timeout")
-	}
-	if err := (&Canary{done: make(chan struct{})}).Settle(time.Second); err == nil || !strings.Contains(err.Error(), "no listener") {
-		t.Errorf("a canary without listeners: %v", err)
-	}
-	c.Close()
-	if err := c.Settle(time.Second); err == nil || !strings.Contains(err.Error(), "stopped") {
-		t.Errorf("a stopped canary: %v", err)
-	}
-}
-
-// A listener whose accept loop does not run cannot count its marker: Settle
-// fails within its timeout, and CheckCanary says not-checked, not ok.
-func TestCanarySettleTimesOut(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+// A pipe supplies a real nonblocking descriptor for Control. The scripted
+// accept4 lets us reach kernel error paths deterministically.
+func TestCanaryDrainErrors(t *testing.T) {
+	read, write, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	c := &Canary{TCP: l.Addr().String(), done: make(chan struct{}), targets: []settleTarget{{"tcp", l.Addr().String()}}}
-	if err := c.Settle(50 * time.Millisecond); err == nil || !strings.Contains(err.Error(), "not accepted") {
-		t.Fatalf("Settle: %v", err)
+	defer read.Close()
+	defer write.Close()
+	c := &Canary{}
+	c.queues = []canaryQueue{{read, &c.tcpHits}}
+	queue := []error{unix.EMFILE, unix.EAGAIN, unix.EINTR, unix.ECONNABORTED, unix.EAGAIN, unix.EMFILE}
+	c.accept4 = func(fd, flags int) (int, unix.Sockaddr, error) {
+		if flags != unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC || len(queue) == 0 {
+			t.Fatalf("unexpected accept4 flags %x or extra call", flags)
+		}
+		err := queue[0]
+		queue = queue[1:]
+		return -1, nil, err
 	}
-	if len(c.markers) != 0 {
-		t.Errorf("a marker is left behind: %v", c.markers)
+	if r := CheckCanary(c); r.Status != StatusNotChecked || !strings.Contains(r.Detail, unix.EMFILE.Error()) {
+		t.Fatalf("unreadable queue: %+v", r)
 	}
-	old := checkCanarySettle
-	checkCanarySettle = 50 * time.Millisecond
-	defer func() { checkCanarySettle = old }()
-	r := CheckCanary(c)
-	if r.Status != StatusNotChecked || !strings.Contains(r.Detail, "could not be settled") {
-		t.Errorf("a canary that cannot settle: %+v", r)
+	if r := CheckCanary(c); r.Status != StatusNotChecked || c.AcceptErrors() != 1 {
+		t.Fatalf("empty queue after an error: %+v, %d errors", r, c.AcceptErrors())
 	}
-	// A hit that is already counted is failed whether or not settling worked.
-	c.tcpHits.Add(1)
-	if r := CheckCanary(c); r.Status != StatusFailed {
-		t.Errorf("a counted hit with a settle that failed: %+v", r)
+	if err := c.Drain(); err != nil || c.TCPHits() != 1 {
+		t.Fatalf("interrupted accept and aborted connection: %d hits, %v", c.TCPHits(), err)
+	}
+	if r := CheckCanary(c); r.Status != StatusFailed || len(queue) != 0 {
+		t.Errorf("known hit and unreadable queue: %+v, %d unconsumed entries", r, len(queue))
+	}
+	if r := CheckCanary(&Canary{}); r.Status != StatusNotChecked {
+		t.Errorf("no listener: %+v", r)
+	}
+}
+
+func TestCanaryDrainRefusals(t *testing.T) {
+	c := testCanary(t)
+	c.acceptErrors.Add(1)
+	if r := CheckCanary(c); r.Status != StatusNotChecked {
+		t.Errorf("previous accept error: %+v", r)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Drain(); err == nil || !c.Stopped() {
+		t.Errorf("drain after Close: %v, stopped %v", err, c.Stopped())
+	}
+}
+
+func TestCanaryQueueDrainTimeout(t *testing.T) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	defer write.Close()
+	c := &Canary{}
+	q := canaryQueue{read, &c.tcpHits}
+	calls := 0
+	err = q.drain(time.Now().Add(50*time.Millisecond), func(int, int) (int, unix.Sockaddr, error) {
+		calls++
+		return -1, nil, unix.EINTR
+	})
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("interrupted drain: %v", err)
+	}
+	if calls < 2 {
+		t.Fatalf("an interrupted accept was retried %d times, want at least 2", calls)
 	}
 }

@@ -30,6 +30,7 @@ const (
 	// LayoutRoleLead the one layout role of stage 1.
 	Version        = 1
 	VersionCard    = 2
+	VersionSkills  = 3
 	MaxBytes       = 65536
 	LayoutRoleLead = "lead"
 
@@ -77,13 +78,15 @@ type CardSandbox struct{ Profile, Revision, Egress, EgressRevision string }
 
 // Managed is a managed inputs file. Inputs is the inner object as the exact
 // bytes read; this package does not decode it. Card is nil in a version 1 file
-// and set in a version 2 file.
+// and set in version 2 and 3 files. Skills is nil when skills are not pinned
+// (versions 1 and 2), and set for version 3.
 type Managed struct {
 	Project, LayoutRole, Workspace string
 	Inputs                         []byte
 	Agent                          Agent
 	ProfileDigest                  string
 	Card                           *Card
+	Skills                         *Skills
 }
 
 func invalid(format string, a ...any) error {
@@ -106,6 +109,7 @@ func Decode(raw []byte) (Managed, error) {
 			Env      *[]string `json:"env"`
 		} `json:"agent"`
 		ProfileDigest *string `json:"profile_digest"`
+		Skills        *Skills `json:"skills"`
 		Card          *struct {
 			Definition *struct {
 				Revision *string `json:"revision"`
@@ -137,7 +141,7 @@ func Decode(raw []byte) (Managed, error) {
 	a := w.Agent
 	if w.Version == nil || w.Project == nil || w.LayoutRole == nil || w.Workspace == nil || w.Inputs == nil || a == nil ||
 		a.Argv == nil || a.HostPath == nil || a.SHA256 == nil || a.Env == nil || w.ProfileDigest == nil ||
-		(*w.Version != Version && *w.Version != VersionCard) {
+		(*w.Version != Version && *w.Version != VersionCard && *w.Version != VersionSkills) {
 		return Managed{}, invalid("a member is missing or null, or version is not %d or %d", Version, VersionCard)
 	}
 	m := Managed{Project: *w.Project, LayoutRole: *w.LayoutRole, Workspace: *w.Workspace, Inputs: append([]byte(nil), w.Inputs...),
@@ -146,7 +150,7 @@ func Decode(raw []byte) (Managed, error) {
 	// canonical form below refuses); a version 2 file has every member of it.
 	if c := w.Card; *w.Version == Version && c != nil {
 		return Managed{}, invalid("a version %d file has a card", Version)
-	} else if *w.Version == VersionCard {
+	} else if *w.Version >= VersionCard {
 		if c == nil || c.Definition == nil || c.Definition.Revision == nil || c.Provider == nil || c.Sandbox == nil || c.Budget == nil ||
 			c.Provider.Name == nil || c.Provider.Build == nil || c.Provider.PermissionMode == nil || c.Provider.Class == nil ||
 			c.Provider.RemoteControlOff == nil || c.Provider.WorkspaceHooksOff == nil || c.Provider.HookSettingsReadOnly == nil ||
@@ -160,6 +164,14 @@ func Decode(raw []byte) (Managed, error) {
 			Sandbox: CardSandbox{Profile: *sb.Profile, Revision: *sb.Revision, Egress: *sb.Egress, EgressRevision: *sb.EgressRevision},
 			Budget:  *c.Budget}
 	}
+	if *w.Version == VersionSkills {
+		if w.Skills == nil {
+			return Managed{}, invalid("skills is missing or null")
+		}
+		m.Skills = w.Skills
+	} else if w.Skills != nil {
+		return Managed{}, invalid("skills requires version 3")
+	}
 	out, err := Encode(m)
 	if err != nil {
 		return Managed{}, err
@@ -172,7 +184,7 @@ func Decode(raw []byte) (Managed, error) {
 
 // Encode validates m as Decode does and writes the canonical form: compact,
 // the members in order, exactly one final LF, at most MaxBytes. A nil Card is
-// version 1 and a set one version 2, whose last member is the card.
+// version 1, a set one version 2, and a set Skills with Card version 3.
 func Encode(m Managed) ([]byte, error) {
 	if err := validate(m); err != nil {
 		return nil, err
@@ -187,6 +199,9 @@ func Encode(m Managed) ([]byte, error) {
 	if m.Card != nil {
 		version = VersionCard
 	}
+	if m.Skills != nil {
+		version = VersionSkills
+	}
 	var b bytes.Buffer
 	fmt.Fprintf(&b, `{"version":%d,"project":"%s","layout_role":"%s","workspace":"%s","inputs":%s,`, version, m.Project, m.LayoutRole, m.Workspace, m.Inputs)
 	fmt.Fprintf(&b, `"agent":{"argv":[%s],"host_path":"%s","sha256":"%s","env":[%s]},"profile_digest":"%s"`,
@@ -197,6 +212,14 @@ func Encode(m Managed) ([]byte, error) {
 			`"sandbox":{"profile":"%s","revision":"%s","egress":"%s","egress_revision":"%s"},"budget":"%s"}`,
 			c.Definition.Revision, c.Provider.Name, c.Provider.Build, c.Provider.PermissionMode, c.Provider.Class,
 			c.Sandbox.Profile, c.Sandbox.Revision, c.Sandbox.Egress, c.Sandbox.EgressRevision, c.Budget)
+	}
+	if m.Skills != nil {
+		encoded, err := json.Marshal(m.Skills)
+		if err != nil {
+			return nil, invalid("skills cannot be encoded")
+		}
+		b.WriteString(`,"skills":`)
+		b.Write(encoded)
 	}
 	b.WriteString("}\n")
 	if b.Len() > MaxBytes {
@@ -244,6 +267,14 @@ func validate(m Managed) error {
 		return invalid("agent.env has more than 64 entries")
 	case !lowerHex64(m.ProfileDigest):
 		return invalid("profile_digest is not 64 lower-case hex digits")
+	}
+	if m.Skills != nil {
+		if m.Card == nil {
+			return invalid("skills requires a card")
+		}
+		if err := validateSkills(*m.Skills); err != nil {
+			return err
+		}
 	}
 	if m.Card != nil {
 		if err := validateCard(*m.Card); err != nil {

@@ -14,9 +14,11 @@ import (
 // only calls seatkeys. There is no rule of the list here, and no second copy of
 // one.
 
-// The five errors that name a fact of the list are seatkeys's own values, so
+// The errors that name a fact of the list are seatkeys's own values, so
 // errors.Is finds them under either name.
 var (
+	ErrOwnerRecovery = seatkeys.ErrOwnerRecovery
+	ErrEnrolled      = seatkeys.ErrEnrolled
 	// ErrKeysFull is [seatkeys.ErrKeysFull].
 	ErrKeysFull = seatkeys.ErrKeysFull
 	// ErrKeyExists is [seatkeys.ErrKeyExists].
@@ -61,7 +63,7 @@ const (
 )
 
 // storeSentinels pairs each error of seatkeys that this package's store has a
-// name for with that name. The five that name a fact of the list are the same
+// name for with that name. The errors that name a fact of the list are the same
 // values here and there and need no pair.
 var storeSentinels = []struct{ keys, journal error }{
 	{seatkeys.ErrLocked, ErrLocked},
@@ -124,6 +126,15 @@ func OpenKeys(path string) (*KeyFile, error) {
 	return &KeyFile{f: f}, nil
 }
 
+// OpenGateKeys retains the recovery refusal if enrollment evidence is damaged.
+func OpenGateKeys(path string) (*KeyFile, error) {
+	f, err := seatkeys.OpenGateKeys(path)
+	if err != nil {
+		return nil, keysErr(err)
+	}
+	return &KeyFile{f: f}, nil
+}
+
 // VerifyKeys checks the list in the file at path read only: [seatkeys.VerifyKeys],
 // with its errors that are the journal's own matching the journal's names.
 func VerifyKeys(path string) (KeysSnapshot, error) {
@@ -160,3 +171,16 @@ func (k *KeyFile) RaiseCounter(id string, counter uint32, at time.Time) error {
 
 // Close is [seatkeys.KeyFile.Close].
 func (k *KeyFile) Close() error { return keysErr(k.f.Close()) }
+
+func (k *KeyFile) AddFirstKey(n NewKey) (StoredKey, error) {
+	s, err := k.f.AddFirstKey(n)
+	return s, keysErr(err)
+}
+func (k *KeyFile) EnrollmentKeys() ([]StoredKey, error) {
+	s, err := k.f.EnrollmentKeys()
+	return s, keysErr(err)
+}
+
+func (k *KeyFile) RecordPairRejection(r RejectedPairing) error {
+	return keysErr(k.f.RecordPairRejection(r))
+}

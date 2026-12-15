@@ -52,6 +52,7 @@ type Server struct {
 	home          Remote
 	slot          cp.Slot
 	polling       atomic.Bool
+	anchorPolling atomic.Bool
 	pollDelay     func(time.Duration) time.Duration
 	limits        limiter
 }
@@ -310,6 +311,18 @@ func (s *Server) dispatch(ctx context.Context, w Witness, a cp.Administration, e
 			prior = *v.Prior
 		}
 		return []frame.Message{frame.New(frame.View, current), frame.New(frame.Fresh, v.Fresh.Body, v.Fresh.Signature), frame.New(frame.Prior, prior.Body, prior.Signature)}, nil
+	case frame.OwnerAnchorEnroll, frame.OwnerAnchorStatus, frame.OwnerAnchorRetire:
+		owner, ok := a.(AnchorAdministration)
+		if w != nil {
+			return nil, cp.ErrRefused
+		}
+		if !ok {
+			return nil, frame.ErrProtocol
+		}
+		if !s.limits.allow(true, ordinary) {
+			return nil, cp.ErrUnavailable
+		}
+		return ownerAnchorReply(ctx, owner, evidence, m)
 	case frame.OwnerStatus, frame.OwnerAcknowledge:
 		admin, ok := a.(cp.RecoveryAdministration)
 		if w != nil || !ok {

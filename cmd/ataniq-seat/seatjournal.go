@@ -39,6 +39,7 @@ const (
 	journalFormat = "ataniq.seat-journal/1"
 	// journalFileName is the journal's file in its folder.
 	journalFileName = "seat-journal.v1.jsonl"
+	keyAddMarker    = "key-add.used"
 	// journalMaxLine caps a line, newline included.
 	journalMaxLine = 64 << 10
 	// journalMaxFile caps the file.
@@ -147,17 +148,18 @@ type (
 		State  string `json:"state,omitempty"`
 	}
 	jAct struct {
-		Act       string `json:"act"`
-		At        string `json:"at"`
-		CardID    string `json:"card_id,omitempty"`
-		Code      string `json:"code,omitempty"`
-		Epoch     int    `json:"epoch,omitempty"`
-		Gate      string `json:"gate"`
-		Kind      string `json:"kind"`
-		Principal string `json:"principal"`
-		Prev      string `json:"prev"`
-		Result    string `json:"result"`
-		Seq       int    `json:"seq"`
+		Act         string `json:"act"`
+		At          string `json:"at"`
+		CardID      string `json:"card_id,omitempty"`
+		Code        string `json:"code,omitempty"`
+		Epoch       int    `json:"epoch,omitempty"`
+		Gate        string `json:"gate"`
+		Kind        string `json:"kind"`
+		Principal   string `json:"principal"`
+		RemoveKeyID string `json:"remove_key_id,omitempty"`
+		Prev        string `json:"prev"`
+		Result      string `json:"result"`
+		Seq         int    `json:"seq"`
 	}
 	jTorn struct {
 		At   string `json:"at"`
@@ -200,6 +202,9 @@ var refusedCodes = map[string]bool{
 	"challenge-stale": true, "card-changed": true, "card-expired": true, "cannot-decide": true,
 	"assertion-refused": true, "key-revoked": true, "kind-refused": true, "busy": true,
 	"not-offered": true, "unavailable": true, "too-large": true, "control-stale": true, "no-card": true,
+	ownerwire.CodeRemovalTargetUnavailable: true,
+	ownerwire.CodeKeyProbation:             true,
+	ownerwire.CodeClockBack:                true,
 }
 
 // unknownCodes are the fixed codes of an unknown outcome or act: the call
@@ -238,7 +243,7 @@ func principalWord(s string) bool {
 
 func cardKindWord(s string) bool {
 	switch s {
-	case controlcard.KindWindow, controlcard.KindRenew, controlcard.KindStart, controlcard.KindUnlock:
+	case controlcard.KindWindow, controlcard.KindRenew, controlcard.KindStart, controlcard.KindUnlock, controlcard.KindKeyRemove, controlcard.KindKeyAdd:
 		return true
 	}
 	return false
@@ -246,7 +251,7 @@ func cardKindWord(s string) bool {
 
 func actWord(s string) bool {
 	switch s {
-	case "close", "lock", "brake-off", "unlock":
+	case "close", "lock", "brake-off", "unlock", controlcard.KindKeyRemove:
 		return true
 	}
 	return false
@@ -283,6 +288,7 @@ type chain struct {
 	list []*decSummary
 
 	records, approves, denies, acts int
+	keyAddUsed                      bool // a decision kind or refusal unreadable by an older seat
 }
 
 func newChain(keep bool) *chain {
@@ -404,7 +410,14 @@ func (c *chain) outcomeOK(r *jOutcome) bool {
 }
 
 func actOK(r *jAct) bool {
-	if !record.IsLowerHex(r.Gate, 64) || !actWord(r.Act) || !principalWord(r.Principal) || !resultCode(r.Result, r.Code) {
+	if !record.IsLowerHex(r.Gate, 64) || !actWord(r.Act) || !resultCode(r.Result, r.Code) {
+		return false
+	}
+	if r.Act == controlcard.KindKeyRemove {
+		if r.Principal != "" || !record.IsLowerHex(r.RemoveKeyID, ownerwire.KeyIDLength) {
+			return false
+		}
+	} else if !principalWord(r.Principal) || r.RemoveKeyID != "" {
 		return false
 	}
 	if r.Act == "close" {
@@ -414,10 +427,28 @@ func actOK(r *jAct) bool {
 	} else if r.Epoch != 0 {
 		return false
 	}
-	if r.Act == "unlock" && r.Result == jrReported {
+	if (r.Act == "unlock" || r.Act == controlcard.KindKeyRemove) && r.Result == jrReported {
 		return ownerwire.ValidControlCardID(r.CardID)
 	}
 	return r.CardID == ""
+}
+
+func keyAddCode(code string) bool {
+	return code == ownerwire.CodeKeyProbation || code == ownerwire.CodeClockBack
+}
+
+// The marker and the read-only rollback check must recognize the same
+// words, even when a refusal was returned for an unrelated operation.
+func usesKeyAdd(e entry) bool {
+	switch r := e.(type) {
+	case *jDecision:
+		return r.CardKind == controlcard.KindKeyAdd
+	case *jOutcome:
+		return keyAddCode(r.Code)
+	case *jAct:
+		return keyAddCode(r.Code)
+	}
+	return false
 }
 
 // apply takes a record that check returned and the line it was read from
@@ -426,6 +457,7 @@ func (c *chain) apply(e entry, line []byte) {
 	c.seq++
 	c.prev = record.Digest(line)
 	c.records++
+	c.keyAddUsed = c.keyAddUsed || usesKeyAdd(e)
 	switch r := e.(type) {
 	case *jDecision:
 		s := &decSummary{seq: r.Seq, at: r.At, gate: r.Gate, cardID: r.CardID, cardKind: r.CardKind, sha: r.CardSHA256,
@@ -516,13 +548,15 @@ type journalOptions struct {
 // configured; one made by unusableJournal is the journal whose open was
 // refused. Both refuse every control decision.
 type seatJournal struct {
-	mu   sync.Mutex
-	file *os.File
-	w    journalIO
-	st   *chain
-	size int64
-	max  int64
-	now  func() time.Time
+	mu         sync.Mutex
+	dir        *os.File
+	syncMarker func(*os.File) error // file and folder syncs, replaceable in tests
+	file       *os.File
+	w          journalIO
+	st         *chain
+	size       int64
+	max        int64
+	now        func() time.Time
 	// code is empty while the journal is usable.
 	code string
 	// uncertain are the seqs of the decisions without an outcome at open.
@@ -554,17 +588,52 @@ func (j *seatJournal) uncertainSeqs() []int {
 
 // Close releases the file and with it the lock.
 func (j *seatJournal) Close() error {
-	if j == nil || j.file == nil {
+	if j == nil {
 		return nil
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.file == nil {
+		return nil
+	}
 	if j.code == "" {
 		j.code = codeJournalUnusable
 	}
 	f := j.file
 	j.file = nil
-	return f.Close()
+	return errors.Join(f.Close(), j.dir.Close())
+}
+
+// ensureKeyMarker uses the same private folder as the locked journal. Even
+// an existing marker needs both syncs in case a previous attempt failed.
+func (j *seatJournal) ensureKeyMarker() error {
+	f, err := openJournalFile(j.dir, keyAddMarker, syscall.O_WRONLY|syscall.O_CREAT, 0o600, false)
+	if err != nil {
+		return errJournalFailed
+	}
+	fi, err := f.Stat()
+	if err != nil || fi.Size() != 0 || j.syncMarker(f) != nil {
+		f.Close()
+		return errJournalFailed
+	}
+	if f.Close() != nil || j.syncMarker(j.dir) != nil {
+		return errJournalFailed
+	}
+	return nil
+}
+
+// markRemovalRequest precedes the act, whose refusal code is known only
+// after the relay. Decisions have their own pre-relay write in append.
+func (j *seatJournal) markRemovalRequest() error {
+	if j == nil {
+		return errJournalOff
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.code != "" {
+		return j.errFor(j.code)
+	}
+	return j.ensureKeyMarker()
 }
 
 // append writes one record and syncs it before it returns its seq. The chain
@@ -594,6 +663,12 @@ func (j *seatJournal) append(e entry) (int, error) {
 	if j.size+int64(len(line)) > j.max {
 		j.code = codeJournalFull
 		return 0, errJournalFull
+	}
+	d, decision := parsed.(*jDecision)
+	if usesKeyAdd(parsed) || (decision && d.CardKind == controlcard.KindKeyRemove) {
+		if err := j.ensureKeyMarker(); err != nil {
+			return 0, err
+		}
 	}
 	if n, err := j.w.Write(line); err != nil || n != len(line) {
 		j.code = codeJournalFailed
@@ -641,18 +716,19 @@ func openSeatJournal(dir string, o journalOptions) (*seatJournal, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer df.Close()
-	wf, err := openJournalFile(df, syscall.O_WRONLY|syscall.O_APPEND|syscall.O_CREAT, 0o600, true)
+	wf, err := openJournalFile(df, journalFileName, syscall.O_WRONLY|syscall.O_APPEND|syscall.O_CREAT, 0o600, true)
 	if err != nil {
+		df.Close()
 		return nil, err
 	}
 	ok := false
 	defer func() {
 		if !ok {
 			wf.Close()
+			df.Close()
 		}
 	}()
-	rf, err := openJournalFile(df, syscall.O_RDONLY, 0, false)
+	rf, err := openJournalFile(df, journalFileName, syscall.O_RDONLY, 0, false)
 	if err != nil {
 		return nil, err
 	}
@@ -670,7 +746,10 @@ func openSeatJournal(dir string, o journalOptions) (*seatJournal, error) {
 		}
 		return nil, errOpenIO
 	}
-	j := &seatJournal{file: wf, st: res.chain, size: res.good, max: o.max, now: o.now}
+	j := &seatJournal{dir: df, syncMarker: (*os.File).Sync, file: wf, st: res.chain, size: res.good, max: o.max, now: o.now}
+	if res.keyAddUsed && j.ensureKeyMarker() != nil {
+		return nil, errOpenIO
+	}
 	j.w = wf
 	if o.wrap != nil {
 		j.w = o.wrap(wf)
@@ -739,23 +818,30 @@ func ownedByUs(fi os.FileInfo) bool {
 	return ok && int(st.Uid) == os.Getuid()
 }
 
-// openJournalFile opens the journal's file in the folder df, without
+func lockJournal(fd int) error {
+	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return errOpenLocked
+		}
+		return errOpenIO
+	}
+	return nil
+}
+
+// openJournalFile opens a journal file in the folder df, without
 // following a link and without waiting on a pipe, and refuses what is not a
 // regular file of this user with a mode of 0600 or less. With lock it takes
 // the exclusive lock, and refuses a second writer.
-func openJournalFile(df *os.File, flags int, mode uint32, lock bool) (*os.File, error) {
-	fd, err := syscall.Openat(int(df.Fd()), journalFileName,
+func openJournalFile(df *os.File, name string, flags int, mode uint32, lock bool) (*os.File, error) {
+	fd, err := syscall.Openat(int(df.Fd()), name,
 		flags|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, mode)
 	if err != nil {
 		return nil, errOpenFile
 	}
 	if lock {
-		if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if err := lockJournal(fd); err != nil {
 			syscall.Close(fd)
-			if errors.Is(err, syscall.EWOULDBLOCK) {
-				return nil, errOpenLocked
-			}
-			return nil, errOpenIO
+			return nil, err
 		}
 	}
 	if syscall.SetNonblock(fd, false) != nil {

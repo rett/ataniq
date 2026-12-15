@@ -1,0 +1,2 @@
+- pwhome ataniq-render root
++ pwhome ataniq-render other

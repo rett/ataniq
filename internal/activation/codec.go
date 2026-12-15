@@ -47,6 +47,22 @@ func nonNil[T any](l []T) []T {
 	return l
 }
 
+// buildsKeys are the members of every record's builds.
+var buildsKeys = []string{"release", "ataniqd", "ataniq-holder", "ataniq-launcher", "ataniq-probe", "ataniq-hook", "ataniq-home"}
+
+// buildsMembers requires both render members when either key is present.
+func buildsMembers(v any) []string {
+	keys := slices.Clone(buildsKeys)
+	if m, ok := v.(map[string]any); ok {
+		_, r := m[string(ExeRender)]
+		_, w := m[string(ExeRenderWitness)]
+		if r || w {
+			keys = append(keys, string(ExeRender), string(ExeRenderWitness))
+		}
+	}
+	return keys
+}
+
 // baseKeys are the members of every record. The profile adds its own and may
 // drop report_digest (see memberSet).
 var baseKeys = []string{"format", "schema", "activation_epoch", "instance", "home", "witness", "scope", "phase",
@@ -293,13 +309,16 @@ func build(v any) (Record, *Error) {
 		r.Scope = append(r.Scope, Scope{Home: d.str(o, "home"), Project: d.str(o, "project")})
 	}
 	r.Phase = d.integer(top, "phase")
-	b := d.child(top, "builds", "release", "ataniqd", "ataniq-holder", "ataniq-launcher", "ataniq-probe", "ataniq-hook", "ataniq-home")
+	b := d.child(top, "builds", buildsMembers(top.m["builds"])...)
 	if d.err != nil {
 		return Record{}, d.err
 	}
 	r.Builds = Builds{
 		Release: d.str(b, "release"), Ataniqd: d.str(b, "ataniqd"), Holder: d.str(b, "ataniq-holder"),
 		Launcher: d.str(b, "ataniq-launcher"), Probe: d.str(b, "ataniq-probe"), Hook: d.str(b, "ataniq-hook"), Home: d.str(b, "ataniq-home"),
+	}
+	if _, ok := b.m[string(ExeRender)]; ok {
+		r.Builds.Render, r.Builds.RenderWitness = d.str(b, string(ExeRender)), d.str(b, string(ExeRenderWitness))
 	}
 	for i, e := range d.list(top, "profile_digests") {
 		s, ok := e.(string)

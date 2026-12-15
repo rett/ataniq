@@ -2,6 +2,7 @@ package leadlifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -62,6 +63,36 @@ func TestCloseLaunch(t *testing.T) {
 		wantStopped(t, m.get(l.role))
 		if m.fake.Loaded(l.name(unitid.Holder)) {
 			t.Fatal("the holder is still loaded")
+		}
+	})
+
+	t.Run("UnobservedHolderClosedPermitsFreshStart", func(t *testing.T) {
+		m := newMRig(t)
+		role := dRole(t, "alpha", "")
+		m.define(role)
+		withWorkload(m)
+		m.setHow("holder-preflight-refused")
+		e, err := m.start(m.req(role))
+		isErr(t, err, ErrLaunchUncertain)
+		isErr(t, err, ErrHolderPreflight)
+		wantUnknown(t, e, "holder-preflight-refused")
+		first := m.launchOf(m.home.last())
+		res, err := m.closeLaunch(role, first.id, RetireWhenClosed)
+		noErr(t, err)
+		if !res.Stopped || !res.Closed() || res.Uncertain || res.Workload.Sent {
+			t.Fatalf("close %+v", res)
+		}
+		wantStopped(t, m.get(role))
+		m.setHow("")
+		req := m.req(role)
+		nextCard := *first.rec.Decision
+		nextCard.CardID, nextCard.CardSHA256 = "cc-0002", hex64("abcdef01")
+		req.Decision, err = json.Marshal(nextCard)
+		noErr(t, err)
+		second, err := m.start(req)
+		noErr(t, err)
+		if second.Intent == nil || second.Intent.Outcome != leadregistry.OutcomeLaunched || second.Intent.Epoch <= first.id.Epoch {
+			t.Fatalf("start with a new card: %+v", second.Intent)
 		}
 	})
 

@@ -715,3 +715,21 @@ func (e *env) resetRef() {
 	e.intake.refs[targetRef] = baseID
 	e.intake.mu.Unlock()
 }
+
+// enrolledEnv runs the normal first pairing against a disk-backed key list.
+func enrolledEnv(t *testing.T) (*env, *ownerjournal.KeyFile, string) {
+	t.Helper()
+	e := newEnv(t)
+	dir := filepath.Dir(e.path)
+	keys, err := ownerjournal.OpenKeys(filepath.Join(dir, ownerjournal.KeysFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.keys = keys
+	e.start()
+	e.pairedUp(newPhone(t, 1))
+	if _, err := e.confirm(); err != nil {
+		t.Fatal(err)
+	}
+	return e, keys, dir
+}

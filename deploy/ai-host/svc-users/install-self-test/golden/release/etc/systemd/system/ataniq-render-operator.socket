@@ -1,0 +1,14 @@
+[Unit]
+Description=Ataniq render broker operator socket
+
+[Socket]
+ListenStream=/run/ataniq-render-operator/operator.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+FileDescriptorName=ataniq-render-operator
+Accept=no
+Service=ataniq-render.service
+
+[Install]
+WantedBy=sockets.target

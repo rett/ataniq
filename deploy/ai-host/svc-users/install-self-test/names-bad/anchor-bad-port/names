@@ -1,0 +1,2 @@
+MODE release # hostlayout Mode
+ANCHOR_LISTEN_PORT 65536 # kit

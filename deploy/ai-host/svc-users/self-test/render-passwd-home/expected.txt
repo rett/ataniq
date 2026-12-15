@@ -1,0 +1,4 @@
+finding: BrokerFolderMode: ataniq-render's passwd home is not /, which the install sets
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

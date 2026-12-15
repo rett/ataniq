@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"ataniq/internal/homegate/frame"
+	"ataniq/internal/launchhandoff/definition"
 )
 
 const (
@@ -26,7 +27,7 @@ func sampleRequests() map[byte]Request {
 	line := `{"role":"p/lead"}`
 	name := "ataniq-m2-0123456789abcdef0123456789abcdef-holder.service"
 	return map[byte]Request{
-		KindStartHolder:   &StartHolderRequest{Seq: 1, Line: line, HolderSecret: testSecret()},
+		KindStartHolder:   &StartHolderRequest{Seq: 1, Line: line, HolderSecret: testSecret(), Definition: testDefinition()},
 		KindStartWorkload: &StartRequest{Seq: 2, Line: line},
 		KindRetire:        &StartRequest{Seq: 3, Line: line},
 		KindInspect:       &NameRequest{Seq: 4, Line: line, Name: name},
@@ -70,7 +71,7 @@ func TestBrokerwireRefusesWrongShapes(t *testing.T) {
 	if err := WriteRequest(&buf, KindStartHolder, &StartRequest{Seq: 1, Line: "x"}); err == nil {
 		t.Error("a start-holder written without its secret")
 	}
-	if err := WriteRequest(&buf, KindStartWorkload, &StartHolderRequest{Seq: 1, Line: "x", HolderSecret: testSecret()}); err == nil {
+	if err := WriteRequest(&buf, KindStartWorkload, &StartHolderRequest{Seq: 1, Line: "x", HolderSecret: testSecret(), Definition: testDefinition()}); err == nil {
 		t.Error("a secret written under the start-workload kind")
 	}
 	if err := WriteRequest(&buf, 77, &StartRequest{Seq: 1, Line: "x"}); !errors.Is(err, ErrUnknownKind) {
@@ -81,8 +82,8 @@ func TestBrokerwireRefusesWrongShapes(t *testing.T) {
 	}
 	bad := map[string]Request{
 		"empty line":    &StartRequest{Seq: 1},
-		"zero secret":   &StartHolderRequest{Seq: 1, Line: "x"},
-		"holder line":   &StartHolderRequest{Seq: 1, HolderSecret: testSecret()},
+		"zero secret":   &StartHolderRequest{Seq: 1, Line: "x", Definition: testDefinition()},
+		"holder line":   &StartHolderRequest{Seq: 1, HolderSecret: testSecret(), Definition: testDefinition()},
 		"LF in line":    &StartRequest{Seq: 1, Line: "a\nb"},
 		"long line":     &StartRequest{Seq: 1, Line: strings.Repeat("x", MaxLine+1)},
 		"empty name":    &NameRequest{Seq: 1, Line: "x"},
@@ -99,6 +100,16 @@ func TestBrokerwireRefusesWrongShapes(t *testing.T) {
 	}
 }
 
+func testDefinition() []byte {
+	digest := "123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0"
+	card := `{"kind":"start","schema":"ataniq.control-card/1","start":{"definition":{"sha256":"` + digest + `"}}}`
+	approval, err := definition.Encode(digest, card)
+	if err != nil {
+		panic(err)
+	}
+	return approval
+}
+
 // testSecret is the marker secret: 32 obvious test bytes.
 func testSecret() HolderSecret { return HolderSecret(bytes.Repeat([]byte{0x5a}, 32)) }
 
@@ -113,7 +124,7 @@ func secretForms() []string {
 func TestBrokerwireHolderSecret(t *testing.T) {
 	t.Run("FormatsRedacted", func(t *testing.T) {
 		s := testSecret()
-		req := &StartHolderRequest{Seq: 1, Line: "x", HolderSecret: testSecret()}
+		req := &StartHolderRequest{Seq: 1, Line: "x", HolderSecret: testSecret(), Definition: testDefinition()}
 		for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%x", "%X", "%q", "%d"} {
 			for what, v := range map[string]any{"secret": s, "pointer": &s, "request": req, "request value": *req} {
 				out := fmt.Sprintf(verb, v)
@@ -145,7 +156,7 @@ func TestBrokerwireHolderSecret(t *testing.T) {
 	t.Run("StrictHexOnly", func(t *testing.T) {
 		good := hex.EncodeToString(bytes.Repeat([]byte{0x5a}, 32))
 		member := func(v string) []byte {
-			return []byte(`{"holder_secret":` + v + `,"line":"x","seq":"1"}`)
+			return []byte(`{"definition":"` + base64.StdEncoding.EncodeToString(testDefinition()) + `","holder_secret":` + v + `,"line":"x","seq":"1"}`)
 		}
 		for what, v := range map[string]string{
 			"63 digits":       `"` + good[:63] + `"`,
@@ -193,6 +204,64 @@ func TestBrokerwireHolderSecret(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestBrokerwireApprovedDefinition(t *testing.T) {
+	req := sampleRequests()[KindStartHolder].(*StartHolderRequest)
+	req.Line = "x"
+	var buf bytes.Buffer
+	if err := WriteRequest(&buf, KindStartHolder, req); err != nil {
+		t.Fatal(err)
+	}
+	f, err := frame.Read(&buf, frame.MaxFrame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"definition":"AhI0VniavN7wEjRWeJq83vASNFZ4mrze8BI0VniavN7weyJraW5kIjoic3RhcnQiLCJzY2hlbWEiOiJhdGFuaXEuY29udHJvbC1jYXJkLzEiLCJzdGFydCI6eyJkZWZpbml0aW9uIjp7InNoYTI1NiI6IjEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAifX19","holder_secret":"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a","line":"x","seq":"1"}`
+	if f.Kind != 11 || string(f.Body) != want {
+		t.Fatalf("start request %d %s", f.Kind, f.Body)
+	}
+	if _, err := DecodeRequest(1, f.Body); !errors.Is(err, ErrUnknownKind) {
+		t.Fatal("accepted the retired start kind")
+	}
+	old := []byte(`{"holder_secret":"` + strings.Repeat("5a", 32) + `","line":"x","seq":"1"}`)
+	if _, err := DecodeRequest(KindStartHolder, old); !errors.Is(err, frame.ErrMalformed) {
+		t.Fatal("accepted a missing definition")
+	}
+	for name, mutate := range map[string]func([]byte) []byte{
+		"absent":       func([]byte) []byte { return nil },
+		"v1":           func(b []byte) []byte { b[0] = 1; return b },
+		"zero":         func(b []byte) []byte { clear(b[1:33]); return b },
+		"short":        func(b []byte) []byte { return b[:32] },
+		"mismatch":     func(b []byte) []byte { b[1] ^= 1; return b },
+		"missing card": func(b []byte) []byte { return b[:33] },
+	} {
+		req.Definition = mutate(testDefinition())
+		body, err := frame.Marshal(req, frame.MaxFrame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodeRequest(KindStartHolder, body); !errors.Is(err, frame.ErrMalformed) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// JSON whitespace keeps the same start card parseable at both lengths.
+	for _, size := range []int{definition.MaxSize, definition.MaxSize + 1} {
+		b := testDefinition()
+		req.Definition = append(b, bytes.Repeat([]byte(" "), size-len(b))...)
+		body, err := frame.Marshal(req, frame.MaxFrame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = DecodeRequest(KindStartHolder, body)
+		if size == definition.MaxSize && err != nil {
+			t.Errorf("definition at the limit: %v", err)
+		}
+		if size > definition.MaxSize && !errors.Is(err, frame.ErrMalformed) {
+			t.Errorf("definition one byte over the limit: %v", err)
+		}
+	}
 }
 
 func TestBrokerwireReplies(t *testing.T) {
@@ -286,7 +355,7 @@ func TestBrokerwireImports(t *testing.T) {
 		for _, imp := range f.Imports {
 			p, _ := strconv.Unquote(imp.Path.Value)
 			first, _, _ := strings.Cut(p, "/")
-			if p == "ataniq/internal/homegate/frame" {
+			if p == "ataniq/internal/homegate/frame" || p == "ataniq/internal/launchhandoff/definition" {
 				continue
 			}
 			if p == "C" || p == "unsafe" || strings.Contains(first, ".") || first == "ataniq" {

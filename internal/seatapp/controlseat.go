@@ -144,10 +144,31 @@ func (a *app) banner() *controlBanner {
 	return &b
 }
 
+// GateOffers is the last hello of a single pinned gate. These flags select
+// links only. Each page and act still checks its own live port.
+type GateOffers struct {
+	Known, Control, Projects, Leads bool
+}
+
+func (o GateOffers) showDesk() bool { return !o.Known || o.Control }
+
+func (o GateOffers) links(current string) *navView {
+	return &navView{Current: current, Control: o.showDesk(), Projects: o.Projects, Leads: o.Leads}
+}
+
 // newNav is a page's navigation: its section, the offers learned so far,
 // and the banner of an open control window.
-func (a *app) newNav(current string, projects, leads bool) *navView {
-	return &navView{Current: current, Projects: projects, Leads: leads, Control: a.controlOffered(), Banner: a.banner()}
+func (a *app) newNav(current string, projects bool) *navView {
+	if a.cfg.GateOffers != nil {
+		offers := a.cfg.GateOffers()
+		nav := offers.links(current)
+		if offers.Known && offers.Control {
+			nav.Banner = a.banner()
+		}
+		return nav
+	}
+	return &navView{Current: current, Projects: projects, Leads: current == navLeads || a.chatOffered(),
+		Control: current == navControl || a.controlOffered(), Banner: a.banner()}
 }
 
 // controlData is the data of the desk page.
@@ -163,14 +184,16 @@ type controlData struct {
 // controlNotes are the fixed words the desk page shows after an act, by the
 // note the redirect carries.
 var controlNotes = map[string]string{
-	"closed":      "The window was closed.",
-	"locked":      "The desk was locked. Its connections were ended.",
-	"brake-off":   "The brake was switched off for this desk.",
-	"stale":       "The window had changed. Nothing was done. Look at the desk again.",
-	"busy":        "The desk is busy. Try again in a minute.",
-	"unavailable": "The desk cannot be reached. Nothing was done.",
-	"failed":      "That could not be done. Look at the desk again.",
-	"too-many":    "Too many acts in a minute. Wait a minute, then try again.",
+	"closed":             "The window was closed.",
+	"locked":             "The desk was locked. Its connections were ended.",
+	"brake-off":          "The brake was switched off for this desk.",
+	"target-unavailable": "That passkey is no longer available for removal.",
+	"key-probation":      sayProbation,
+	"stale":              "The window had changed. Nothing was done. Look at the desk again.",
+	"busy":               "The desk is busy. Try again in a minute.",
+	"unavailable":        "The desk cannot be reached. Nothing was done.",
+	"failed":             "That could not be done. Look at the desk again.",
+	"too-many":           "Too many acts in a minute. Wait a minute, then try again.",
 }
 
 // controlPage answers GET /control/: the desks and their windows, the control
@@ -204,8 +227,12 @@ func (a *app) controlPage(w http.ResponseWriter, r *http.Request, s Session) {
 	st.Desks = capRows(desks, maxControlDesks)
 	st.Pending = capRows(st.Pending, maxControlPending)
 	st.Credentials = capRows(st.Credentials, maxControlKeys)
-	d := controlData{Title: pageTitles["control"], Now: a.cfg.Now(), State: st, Nav: &navView{Current: navControl, Projects: a.projectsOffered.Load(),
-		Leads: a.chatOffered(), Control: true, Banner: a.banner()}}
+	d := controlData{Title: pageTitles["control"], Now: a.cfg.Now(), State: st,
+		Nav: a.newNav(navControl, a.projectsOffered.Load())}
+	if !d.Nav.Control {
+		a.problem(w, r, problemNotOffered)
+		return
+	}
 	if n, ok := controlNotes[r.URL.Query().Get("note")]; ok {
 		d.Note = n
 	}
@@ -229,12 +256,18 @@ func (a *app) controlAct(w http.ResponseWriter, r *http.Request, s Session) {
 		a.seeOther(w, controlPath, "unavailable")
 		return
 	}
-	req := ControlActRequest{Act: r.PostForm.Get("act"), Principal: r.PostForm.Get("principal")}
-	if !validPrincipal(req.Principal) {
+	req := ControlActRequest{Credential: s.Credential, Act: r.PostForm.Get("act"), Principal: r.PostForm.Get("principal")}
+	if req.Act != ControlActKeyRemove && !validPrincipal(req.Principal) {
 		a.seeOther(w, controlPath, "failed")
 		return
 	}
 	switch req.Act {
+	case ControlActKeyRemove:
+		req.RemoveKeyID = r.PostForm.Get("remove_key_id")
+		if !validDisplayID(req.RemoveKeyID) || req.Principal != "" {
+			a.seeOther(w, controlPath, "failed")
+			return
+		}
 	case ControlActClose:
 		n, err := strconv.Atoi(r.PostForm.Get("epoch"))
 		if err != nil || n < 1 || n > maxControlCount || strconv.Itoa(n) != r.PostForm.Get("epoch") {
@@ -259,6 +292,16 @@ func (a *app) controlAct(w http.ResponseWriter, r *http.Request, s Session) {
 	a.controlForget()
 	switch {
 	case err == nil:
+	case errors.Is(err, ErrKeyRevoked):
+		a.endRevokedSessions(w, s)
+		a.problem(w, r, problem{http.StatusForbidden, "Passkey revoked", sayRevoked})
+		return
+	case errors.Is(err, ErrControlStale) && req.Act == ControlActKeyRemove:
+		a.seeOther(w, controlPath, "target-unavailable")
+		return
+	case errors.Is(err, ErrKeyProbation) && req.Act == ControlActKeyRemove:
+		a.seeOther(w, controlPath, "key-probation")
+		return
 	case errors.Is(err, ErrControlStale):
 		a.seeOther(w, controlPath, "stale")
 		return
@@ -272,7 +315,7 @@ func (a *app) controlAct(w http.ResponseWriter, r *http.Request, s Session) {
 		a.seeOther(w, controlPath, "failed")
 		return
 	}
-	if req.Act == ControlActUnlock {
+	if req.Act == ControlActUnlock || req.Act == ControlActKeyRemove {
 		if validControlID(res.Card) {
 			a.seeOther(w, cardHref(res.Card), "")
 			return

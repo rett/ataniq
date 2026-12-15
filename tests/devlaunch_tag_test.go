@@ -115,15 +115,20 @@ var devLaunchTaggedFiles = []string{
 	"internal/activation/profile_devlaunch.go",
 	"internal/launcher/devlaunch_linux.go",
 	"internal/leadholder/sandboxstart/devlaunch_linux.go",
+	"internal/leadholder/session/devlaunch_linux.go",
 	"internal/leaddaemon/devlaunch_expiry_linux.go",
+	"internal/leaddaemon/devlaunch_define_linux.go",
 	"internal/leaddaemon/devlaunch_pk4_linux.go",
 	"internal/leaddaemon/devlaunch_preflight_linux.go",
 	"cmd/ataniqd/devlaunch_linux.go",
 	"cmd/ataniqd/devlaunch_waiver_linux.go",
 	"cmd/ataniq-holder/devlaunch_linux.go",
+	"cmd/ataniq-holder/devlaunch_refusal_linux.go",
 	"cmd/ataniq-home/devlaunch_linux.go",
 	"cmd/ataniq-launcher/devlaunch_linux.go",
 	"cmd/ataniq-witness/devlaunch_linux.go",
+	"cmd/ataniq-render/devlaunch_linux.go",
+	"cmd/ataniq-render-witness/devlaunch_linux.go",
 }
 
 // devLaunchTags are the tags the rules of check 1 evaluate a constraint over,
@@ -931,10 +936,12 @@ func devLaunchCheckMark(fsys fs.FS, mark string) []string {
 	return problems
 }
 
-// devLaunchCommands are the commands built with the tag (design section 1.1,
-// make devlaunch-build builds all five, the witness's included): check (9)
-// reads each folder.
-var devLaunchCommands = []string{"cmd/ataniqd", "cmd/ataniq-holder", "cmd/ataniq-home", "cmd/ataniq-launcher", "cmd/ataniq-witness"}
+// devLaunchCommands are the commands built with the tag that have dev code
+// (design section 1.1; make devlaunch-build builds all seven, both witnesses
+// and the render broker included): check (9) reads each folder. The render broker's dev file also holds its stand-in switch
+// (devlaunch_standin_test.go holds its closure).
+var devLaunchCommands = []string{"cmd/ataniqd", "cmd/ataniq-holder", "cmd/ataniq-home", "cmd/ataniq-launcher", "cmd/ataniq-witness",
+	"cmd/ataniq-render", "cmd/ataniq-render-witness"}
 
 // devLaunchPendingEntry is a command whose dev build does not pass check (9)
 // yet, with the reason and the row that removes it from the list.
@@ -1721,6 +1728,8 @@ var devLaunchBuildRecipe = []string{
 	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-launcher-devlaunch ./cmd/ataniq-launcher",
 	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-home-devlaunch ./cmd/ataniq-home",
 	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-witness-devlaunch ./cmd/ataniq-witness",
+	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-render-devlaunch ./cmd/ataniq-render",
+	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-render-witness-devlaunch ./cmd/ataniq-render-witness",
 }
 
 // devLaunchTestRecipe is the recipe of make test-devlaunch. Its grep is the
@@ -1731,12 +1740,15 @@ var devLaunchTestRecipe = []string{
 	`@rc=0; files=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_devlaunch' .) || rc=$$?; \`,
 	`[ "$$rc" -le 1 ] || exit "$$rc"; \`,
 	`pkgs=$$(printf '%s\n' "$$files" | while IFS= read -r f; do [ -z "$$f" ] || dirname "$$f"; done | LC_ALL=C sort -u); \`,
-	"sh scripts/go-tool.sh test -tags ataniq_devlaunch $${pkgs:-./tests/}",
+	"sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_devlaunch $${pkgs:-./tests/}",
 }
 
 // devLaunchBuildCommands are the commands the build target builds, in recipe
-// order, each into build/devlaunch/ with the suffix -devlaunch.
-var devLaunchBuildCommands = []string{"./cmd/ataniqd", "./cmd/ataniq-holder", "./cmd/ataniq-launcher", "./cmd/ataniq-home", "./cmd/ataniq-witness"}
+// order, each into build/devlaunch/ with the suffix -devlaunch: the seven of
+// devLaunchCommands, the render broker and the render witness last (hostlayout
+// dev RenderExe and RenderWitnessExe).
+var devLaunchBuildCommands = []string{"./cmd/ataniqd", "./cmd/ataniq-holder", "./cmd/ataniq-launcher", "./cmd/ataniq-home", "./cmd/ataniq-witness",
+	"./cmd/ataniq-render", "./cmd/ataniq-render-witness"}
 
 var devLaunchGoBuild = regexp.MustCompile(`(go-tool\.sh|(^|[^A-Za-z0-9_-])go)\s+build\b`)
 
@@ -1947,8 +1959,8 @@ func devLaunchBuildDirProblems(lines []string) []string {
 
 // devLaunchBuildNameProblems reads the same lines and holds each build to its
 // command and its output name: the output base is the command's name and the
-// suffix -devlaunch, and each of the five commands (the witness's among them)
-// is built once.
+// suffix -devlaunch, and each of the seven commands (the witness's and the two
+// render commands among them) is built once.
 func devLaunchBuildNameProblems(lines []string) []string {
 	var problems []string
 	built := map[string]int{}
@@ -2108,15 +2120,8 @@ func devLaunchCheckCIJob(files map[string]string, makefile string, tagged bool) 
 			add("has the key %s, and nothing but %s is allowed", line.key, strings.Join(devLaunchJobKeys, ", "))
 		}
 	}
-	for _, line := range workflowLines(strings.Split(text, "\n")) {
-		switch {
-		case line.indent != 0:
-		case line.key == "":
-			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level line %q, which does not start with a key this check reads", line.text))
-		case !slices.Contains(canaryWorkflowKeys, line.key):
-			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level key %s, which applies to the %s job too, and nothing but %s is allowed", line.key, devLaunchTestTarget, strings.Join(canaryWorkflowKeys, ", ")))
-		}
-	}
+	_, keyProblems := checkWorkflowKeys(text)
+	problems = append(problems, keyProblems...)
 	for _, raw := range job {
 		key := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stripYAMLComment(raw)), "- "))
 		if canaryJobGuardKey.MatchString(key) {
@@ -2173,7 +2178,7 @@ func devLaunchCanaryRecipe() []string {
 	grep := strings.ReplaceAll(devLaunchGrepOf(strings.Join(devLaunchTestRecipe, "\n")), devLaunchTag, canaryTag)
 	return []string{
 		`@pkgs=$$(` + grep + ` | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \`,
-		"sh scripts/go-tool.sh test -tags ataniq_canary $${pkgs:-./tests/}",
+		"sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_canary $${pkgs:-./tests/}",
 	}
 }
 
@@ -2307,7 +2312,7 @@ esac
 	devLaunchLinkTool(t, path, "sort")
 	devLaunchGrepStub(t, path)
 	log := filepath.Join(t.TempDir(), "log")
-	cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", devLaunchTestTarget)
+	cmd := exec.Command(filepath.Join(path, "make"), "SHELL="+testShPath, testShEnv+"=", "TEST_TIMEOUT=40m", devLaunchTestTarget)
 	cmd.Dir = dir
 	cmd.Env = append(append(environWithoutTestSh(), "PATH="+path, "LOG="+log, "FAIL="+failPrefix), env...)
 	out, err := cmd.CombinedOutput()
@@ -2319,7 +2324,7 @@ esac
 // a file whose constraint names the tag, found at run time, and with no such
 // package runs ./tests/ alone, so that go test is never given an empty list.
 func TestDevLaunchTagMakeTarget(t *testing.T) {
-	const run = "test -tags ataniq_devlaunch "
+	const run = "test -timeout=40m -tags ataniq_devlaunch "
 	tagged := devLaunchHeader(devLaunchTag) + "\n\npackage a\n"
 	for _, tc := range []struct {
 		name  string
@@ -2370,7 +2375,7 @@ func TestDevLaunchTagMakeTarget(t *testing.T) {
 
 	t.Run("failing_run_fails", func(t *testing.T) {
 		files := map[string]string{"cmd/ataniqd/o.go": tagged}
-		got, out, err := devLaunchRunTestTarget(t, files, "-tags "+devLaunchTag)
+		got, out, err := devLaunchRunTestTarget(t, files, strings.TrimPrefix(run, "test "))
 		if err == nil {
 			t.Fatalf("make %s passed although the run failed:\n%s", devLaunchTestTarget, out)
 		}
@@ -2660,6 +2665,10 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 			{"name_of_another_command", devLaunchWith(devLaunchBuildRecipe, 1, build+"build/devlaunch/ataniq-home-devlaunch ./cmd/ataniqd"), "the output of ./cmd/ataniqd is ataniqd-devlaunch"},
 			{"suffix_twice", devLaunchWith(devLaunchBuildRecipe, 1, build+"build/devlaunch/ataniqd-devlaunch-devlaunch ./cmd/ataniqd"), "the output of ./cmd/ataniqd is ataniqd-devlaunch"},
 			{"command_missing", devLaunchWith(devLaunchBuildRecipe, 4), "./cmd/ataniq-home is built 0 times"},
+			{"render_missing", devLaunchWith(devLaunchBuildRecipe, 6), "./cmd/ataniq-render is built 0 times"},
+			{"render_witness_missing", devLaunchWith(devLaunchBuildRecipe, 7), "./cmd/ataniq-render-witness is built 0 times"},
+			{"render_release_name", devLaunchWith(devLaunchBuildRecipe, 6, build+"build/devlaunch/ataniq-render ./cmd/ataniq-render"), "a release name without the suffix -devlaunch"},
+			{"render_witness_twice", append(slices.Clone(devLaunchBuildRecipe), build+"build/devlaunch/ataniq-render-witness-devlaunch ./cmd/ataniq-render-witness"), "./cmd/ataniq-render-witness is built 2 times"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				devLaunchExpectOne(t, devLaunchBuildNameProblems(tc.recipe), tc.want)
@@ -2667,41 +2676,21 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 		}
 	})
 
-	// Both instruction files say what the two targets do, and AGENTS.md
-	// names the witness among the executables the build target makes.
 	t.Run("Instructions", func(t *testing.T) {
-		both := []string{
-			"`make devlaunch-build` is the one target that builds binaries with the `ataniq_devlaunch` tag",
-			"`build/devlaunch/`",
-			"`make test-devlaunch`",
-			"no release and no CI job uses it",
-			"an agent never runs a file of `build/devlaunch/`",
+		requireInstructionImport(t, "CLAUDE.md")
+		row := instructionRow(t, "make devlaunch-build")
+		requirePhrases(t, row, "Sole build with the dev tag", "`build/devlaunch/`", "No release, CI job or other target uses or depends on it",
+			"The deploy kit installs the dev authority-host witness (`ataniq-witness-devlaunch`) with the others. It has no unit. The lead may run it by hand on the scratch machine only, for the render-broker anchor only, with throwaway keys made there, each run logged",
+			"Its other keys, slot and certificate are the owner's", "daemon, holder, launcher, home, authority-host witness, render broker and render witness",
+			"The dev render units are installed by the dev install kit and never started by it", "`./tests/ -run 'DevLaunchTag\\|DevLaunchBuild'`")
+		rules := agentInstructions(t)
+		requirePhrases(t, rules, "An agent never runs a file of `build/devlaunch/`",
+			"The `ataniq_devlaunch` tag is for the scratch machine only", "Never pair it with the canary or owner channel tag",
 			"While dev-tagged code exists the whole suite is `make test`, `make test-canary`, `make test-ownerchannel` and `make test-devlaunch`",
-			"CI runs it as its fourth job, naming the target and never the tag",
-		}
-		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-			data, err := os.ReadFile(filepath.Join(root(t), name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			wants := both
-			if name == "AGENTS.md" {
-				wants = append(slices.Clone(both), "`sh scripts/go-tool.sh test ./tests/ -run 'DevLaunchTag|DevLaunchBuild'`", "`ataniq-witness-devlaunch`", "`cmd/ataniq-witness`")
-			}
-			for _, want := range wants {
-				if !strings.Contains(string(data), want) {
-					t.Errorf("%s does not hold %q", name, want)
-				}
-			}
-			if strings.Contains(string(data), "The dev witness is not built") {
-				t.Errorf("%s still says the dev witness is not built", name)
-			}
-			for _, stale := range []string{"no CI job runs it yet", "CI does not run it yet"} {
-				if strings.Contains(string(data), stale) {
-					t.Errorf("%s still says %q", name, stale)
-				}
-			}
-		}
+			"CI runs it as its fourth job, naming the target and never the tag")
+		guide := readFile(t, filepath.Join(root(t), "qualification/devlaunch/README.md"))
+		requirePhrases(t, guide, "`ataniq-witness-devlaunch`", "`cmd/ataniq-witness`")
+		forbidPhrases(t, rules, "The dev witness is not built", "no CI job runs it yet", "CI does not run it yet")
 	})
 }
 

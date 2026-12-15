@@ -26,7 +26,7 @@
 <h2 id="waiting">Control cards waiting</h2>
 {{with .State.Pending}}<ul class="cards">
 {{range .}}<li><a href="{{mount}}{{cardHref .ID}}">
-<span class="what">{{text .Kind maxName}} · desk {{text .Principal maxName}}</span>
+<span class="what">{{text .Kind maxName}}{{if .Principal}} · desk {{text .Principal maxName}}{{end}}</span>
 <span class="meta">{{text .ID maxID}}. Asked {{when .Asked}}. Ends {{until $.Now .Expires}}.</span>
 </a></li>
 {{end}}</ul>
@@ -37,7 +37,11 @@
 <p>The desk reports {{num (len .State.Credentials)}} paired {{if eq (len .State.Credentials) 1}}passkey{{else}}passkeys{{end}} {{template "reported"}}.</p>
 {{with .State.Credentials}}<ul class="rows">
 {{range .}}<li><span class="mono">{{text .ID maxID}}</span> <span class="meta">{{text .Kind maxName}} (claimed by the authenticator, not attested), paired {{when .Paired}}</span>
-{{if .New}}<span class="flag">New passkey, paired since you last looked. If you did not pair it, revoke it at the desk.</span>{{end}}</li>
+{{if .New}}<span class="flag">New passkey, paired since you last looked. If you did not pair it, review it for removal.</span>{{end}}
+<form method="post" action="{{mount}}/control/act">
+<input type="hidden" name="remove_key_id" value="{{text .ID maxID}}">
+<button type="submit" name="act" value="key-remove">Review passkey removal</button>
+</form></li>
 {{end}}</ul>
 {{end}}</section>
 <p><a id="back" href="{{mount}}/cards/">Back to the cards</a></p>

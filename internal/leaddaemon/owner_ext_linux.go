@@ -12,6 +12,7 @@ import (
 	"ataniq/internal/approval/ownerchannel"
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
+	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/clientapi"
 )
 
@@ -591,6 +592,14 @@ func (x *ownerExt) fail(err error) *clientapi.ErrorBody {
 		return &clientapi.ErrorBody{Code: ownerCodeUnavailable, Message: msgOwnerStopping}
 	case errors.Is(err, ownerchannel.ErrClosed), errors.Is(err, ownerchannel.ErrStopped):
 		return &clientapi.ErrorBody{Code: ownerCodeUnavailable, Message: msgOwnerStopped}
+	case errors.Is(err, ownerchannel.ErrOwnerRecovery):
+		x.oc.logf("owner channel: owner recovery: %s", SafeText(err.Error()))
+		if errors.Is(err, seatkeys.ErrFirstCredentialUncertain) {
+			return &clientapi.ErrorBody{Code: ownerwire.CodeOwnerRecovery, Message: FirstCredentialRecovery}
+		}
+		return &clientapi.ErrorBody{Code: ownerwire.CodeOwnerRecovery, Message: ownerwire.OwnerRecovery}
+	case errors.Is(err, ownerchannel.ErrEnrolled):
+		return &clientapi.ErrorBody{Code: AdminSeatConfirmNeeded, Message: "A paired owner passkey must confirm."}
 	case errors.Is(err, ownerchannel.ErrKeysUnavailable):
 		// The cause, which may name a path, is in the log and not in the
 		// answer.

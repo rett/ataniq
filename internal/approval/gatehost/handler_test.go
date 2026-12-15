@@ -244,6 +244,8 @@ func TestEveryServiceErrorMapsToItsCode(t *testing.T) {
 		{fmt.Errorf("%w: open /some/path: denied", svcErrKeysUnavailable), "keys-unavailable"},
 		{svcErrKeysUnavailable, "keys-unavailable"},
 		{svcErrKeysFull, "keys-full"},
+		{coded(ownerwire.CodeKeyProbation), "key-probation"},
+		{coded(ownerwire.CodeClockBack), "clock-back"},
 		{svcErrKeyUnknown, "key-unknown"},
 		{svcErrKeyAmbiguous, "key-ambiguous"},
 		{svcErrPairingOpen, "pairing-open"},
@@ -312,8 +314,8 @@ func TestEveryServiceErrorMapsToItsCode(t *testing.T) {
 // Every code a refusal can carry is valid on the wire, and the pairing codes
 // are the words the console knows.
 func TestTheCodesAreValidAndTheConsolesOwn(t *testing.T) {
-	if len(serviceWords) != 20 {
-		t.Errorf("%d service words, want the 20 of the service's codes", len(serviceWords))
+	if len(serviceWords) != 24 {
+		t.Errorf("%d service words, want the 24 of the service's codes", len(serviceWords))
 	}
 	for w := range serviceWords {
 		if !seatgate.ValidCode(w) {
@@ -331,16 +333,18 @@ func TestTheCodesAreValidAndTheConsolesOwn(t *testing.T) {
 		}
 	}
 	same := map[string]string{
-		CodeKeysUnavailable:   consoleclient.PairKeysUnavailable,
-		CodeKeysFull:          consoleclient.PairKeysFull,
-		CodeKeyUnknown:        consoleclient.PairKeyUnknown,
-		CodeKeyAmbiguous:      consoleclient.PairKeyAmbiguous,
-		CodePairingOpen:       consoleclient.PairPairingOpen,
-		CodePairingNone:       consoleclient.PairPairingNone,
-		CodePairingExpired:    consoleclient.PairPairingExpired,
-		CodePairingChanged:    consoleclient.PairPairingChanged,
-		CodePairingRefused:    consoleclient.PairPairingRefused,
-		CodeCredentialInvalid: consoleclient.PairCredentialInvalid,
+		ownerwire.CodeOwnerRecovery:     consoleclient.PairOwnerRecovery,
+		ownerwire.CodeSeatConfirmNeeded: consoleclient.PairSeatConfirmNeeded,
+		CodeKeysUnavailable:             consoleclient.PairKeysUnavailable,
+		CodeKeysFull:                    consoleclient.PairKeysFull,
+		CodeKeyUnknown:                  consoleclient.PairKeyUnknown,
+		CodeKeyAmbiguous:                consoleclient.PairKeyAmbiguous,
+		CodePairingOpen:                 consoleclient.PairPairingOpen,
+		CodePairingNone:                 consoleclient.PairPairingNone,
+		CodePairingExpired:              consoleclient.PairPairingExpired,
+		CodePairingChanged:              consoleclient.PairPairingChanged,
+		CodePairingRefused:              consoleclient.PairPairingRefused,
+		CodeCredentialInvalid:           consoleclient.PairCredentialInvalid,
 	}
 	for ours, console := range same {
 		if ours != console {

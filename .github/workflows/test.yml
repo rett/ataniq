@@ -19,6 +19,10 @@ concurrency:
   group: test-${{ github.ref }}
   cancel-in-progress: true
 
+# Leave time for Go to print goroutine stacks before Actions cancels the job.
+env:
+  TEST_TIMEOUT: 25m
+
 jobs:
   test:
     runs-on: ubuntu-24.04

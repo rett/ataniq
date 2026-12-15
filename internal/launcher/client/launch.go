@@ -11,6 +11,7 @@ import (
 
 	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/launcher/brokerwire"
+	"ataniq/internal/launchhandoff/definition"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/unitid"
 )
@@ -28,6 +29,7 @@ type Launch struct {
 	mu        sync.Mutex
 	secret    brokerwire.HolderSecret
 	hasSecret bool
+	approval  []byte
 }
 
 var (
@@ -62,9 +64,9 @@ func (c *Client) Launch(line []byte) (*Launch, error) {
 }
 
 // LaunchWithSecret is [Client.Launch] for a launch whose holder this handle
-// starts: the handle keeps a copy of the launch's secret and sends it once, in
-// the holder's start, and forgets it then. An all-zero secret is refused.
-func (c *Client) LaunchWithSecret(line []byte, secret brokerwire.HolderSecret) (*Launch, error) {
+// starts: it freezes the approved definition and keeps a copy of the secret for
+// one holder start. The start consumes the secret.
+func (c *Client) LaunchWithSecret(line []byte, secret brokerwire.HolderSecret, approval []byte) (*Launch, error) {
 	defer clear(secret[:])
 	if secret.IsZero() {
 		return nil, ErrZeroHolderSecret
@@ -73,7 +75,10 @@ func (c *Client) LaunchWithSecret(line []byte, secret brokerwire.HolderSecret) (
 	if err != nil {
 		return nil, err
 	}
-	l.secret, l.hasSecret = secret, true
+	if _, err := definition.Parse(approval); err != nil {
+		return nil, err
+	}
+	l.secret, l.hasSecret, l.approval = secret, true, bytes.Clone(approval)
 	return l, nil
 }
 
@@ -156,7 +161,7 @@ func (l *Launch) Start(ctx context.Context, spec leadunit.Spec) (leadunit.State,
 		if !has {
 			return leadunit.State{}, ErrNoHolderSecret
 		}
-		hr := &brokerwire.StartHolderRequest{Seq: l.c.nextSeq(), Line: l.line, HolderSecret: secret}
+		hr := &brokerwire.StartHolderRequest{Seq: l.c.nextSeq(), Line: l.line, HolderSecret: secret, Definition: l.approval}
 		defer clear(hr.HolderSecret[:])
 		req = hr
 	}

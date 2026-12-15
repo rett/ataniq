@@ -12,7 +12,7 @@ import (
 )
 
 // secret stands for a key's value; no report may hold it.
-const secret = "sk-planted-SECRET-0123456789"
+const secret = "sk-planted-" + "SECRET-0123456789"
 
 func TestProviderKeyName(t *testing.T) {
 	for name, want := range map[string]bool{

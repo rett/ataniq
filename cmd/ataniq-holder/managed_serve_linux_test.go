@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/hostlayout"
 	"ataniq/internal/launchhandoff"
 	"ataniq/internal/leadholder/buildid"
 	"ataniq/internal/leadholder/eventlog"
@@ -1604,10 +1605,19 @@ func managedServeCases(t *testing.T) {
 			rc.HostRoot != f.root || rc.Log == nil || rc.Load == nil {
 			t.Errorf("the seam was given %+v", rc)
 		}
-		if h.Release != r.release || h.InputsPath != f.inputsRel || h.Workspace != testWorkspace || h.LaunchFolder != f.dir ||
-			h.HookFolder != f.hookDir || h.Rule.Root != f.root || h.Unit.OwnCgroup != f.ownCgroup() ||
+		raw, err := os.ReadFile(f.inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Release != r.release || !bytes.Equal(h.InputsRaw, raw) || h.Workspace != testWorkspace || h.LaunchFolder != f.dir ||
+			h.HookFolder != f.hookDir || h.Unit.OwnCgroup != f.ownCgroup() ||
 			h.Unit.HolderUnit != f.base.Unit.Name || h.Records != nil || h.After != nil || h.Tuple != f.base.Tuple() {
 			t.Errorf("RunHolder was given %+v", h)
+		}
+		// The render gate folder is the layout's render socket folder, the
+		// one folder an inputs file may name as sources.render_gate_dir.
+		if want := hostlayout.Current().RenderSocketDir; want == "" || h.RenderGateDir != want {
+			t.Errorf("RunHolder was given the render gate folder %q, want %q", h.RenderGateDir, want)
 		}
 	})
 }

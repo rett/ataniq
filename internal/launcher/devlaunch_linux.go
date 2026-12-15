@@ -948,7 +948,7 @@ func (u *usesStore) beforeStart(rc *reqCtx, v launchrec.Verified, act *activatio
 // Nothing else appends. A stop is never refused, delayed or changed by the
 // store: a failed append marks the store failed (later starts are refused) and
 // the answer stands.
-func (u *usesStore) note(rc *reqCtx, kind byte, req brokerwire.Request, ok *brokerwire.OK, ref *Refusal) {
+func (u *usesStore) note(rc *reqCtx, id *connIdent, kind byte, req brokerwire.Request, ref *Refusal) {
 	if u.degraded {
 		// Nothing is written, and a record that did not replay has no state.
 		return
@@ -957,11 +957,11 @@ func (u *usesStore) note(rc *reqCtx, kind byte, req brokerwire.Request, ok *brok
 	switch kind {
 	case brokerwire.KindStartHolder:
 		if ref != nil {
-			u.refused(rc, usesOpStartHolder, req.(*brokerwire.StartHolderRequest).Line, ref)
+			u.refused(rc, id, usesOpStartHolder, req.(*brokerwire.StartHolderRequest).Line, ref)
 		}
 	case brokerwire.KindStartWorkload:
 		if ref != nil {
-			u.refused(rc, usesOpStartWork, req.(*brokerwire.StartRequest).Line, ref)
+			u.refused(rc, id, usesOpStartWork, req.(*brokerwire.StartRequest).Line, ref)
 		}
 	case brokerwire.KindSignal, brokerwire.DevExpirySignal:
 		if ref == nil {
@@ -1270,7 +1270,13 @@ func (u *usesStore) stopExpiredName(rc *reqCtx, line string, n *nameInfo, sig st
 }
 
 // refused appends the refused line of a refusal, once per (op, launch, code).
-func (u *usesStore) refused(rc *reqCtx, op, line string, ref *Refusal) {
+func (u *usesStore) refused(rc *reqCtx, id *connIdent, op, line string, ref *Refusal) {
+	// The holder wait and waiver expiry can both outlast the request's
+	// trust snapshot. Verify the audit line against the current instance.
+	rc.tr, rc.inst, _ = rc.s.requestTrust(id)
+	if rc.inst == nil {
+		return
+	}
 	v, bad := rc.verifyStop(line)
 	if bad != nil {
 		return

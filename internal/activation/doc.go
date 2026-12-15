@@ -4,9 +4,9 @@
 // one reader of the three fixed root-owned files.
 //
 // The record names the exact state the owner qualified (instance, home,
-// witness, scope, phase, builds, profiles, providers). Four parts each verify
-// it themselves, at the same fixed paths: the home, the daemon, the root
-// launcher and the holder. Before the owner signs one, no record exists, and
+// witness, scope, phase, builds, profiles, providers). The home, daemon, root
+// launcher, holder, render broker and render witness each verify it at the
+// same fixed paths. Before the owner signs one, no record exists, and
 // nothing managed starts. The paths are the build's layout
 // (internal/hostlayout): the reader takes them from hostlayout.Current and
 // nowhere else. RecordPath, SignaturePath and SignersPath are variables that

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"ataniq/internal/launcher/brokerwire"
+	"ataniq/internal/launchhandoff/definition"
 	holderwire "ataniq/internal/leadholder/wire"
 )
 
@@ -41,7 +42,7 @@ func TestLaunchFolders(t *testing.T) {
 		t.Fatal(ref)
 	}
 	line := []byte("a signed line\n")
-	if err := lf.make(line); err != nil {
+	if err := lf.make(line, rigDefinition()); err != nil {
 		t.Fatal(err)
 	}
 	mode := func(p string) os.FileMode {
@@ -63,13 +64,16 @@ func TestLaunchFolders(t *testing.T) {
 	if m := mode(filepath.Join(lf.launch, holderStateFolderName)); !m.IsDir() || m.Perm() != 0o700 || m&os.ModeSetgid != 0 {
 		t.Errorf("state folder %v", m)
 	}
-	for _, f := range []string{recordFileName, holderwire.PeerFileName} {
+	for _, f := range []string{recordFileName, definition.FileName, holderwire.PeerFileName} {
 		if m := mode(filepath.Join(lf.launch, f)); !m.IsRegular() || m.Perm() != 0o440 {
 			t.Errorf("%s %v", f, m)
 		}
 	}
 	if got := readFile(t, filepath.Join(lf.launch, recordFileName)); got != string(line) {
 		t.Errorf("record copy %q", got)
+	}
+	if got := readFile(t, filepath.Join(lf.launch, definition.FileName)); got != string(rigDefinition()) {
+		t.Error("launcher changed the approved definition")
 	}
 	peer, err := holderwire.DecodeEnrolledPeer([]byte(readFile(t, filepath.Join(lf.launch, holderwire.PeerFileName))))
 	want := holderwire.EnrolledPeer{Version: 1, UID: tDaemonUID, GID: tDaemonGID, Cgroup: tDaemonCgroup}
@@ -83,10 +87,10 @@ func TestLaunchFolders(t *testing.T) {
 		got = append(got, [2]int{c.uid, c.gid})
 		names = append(names, filepath.Base(c.name))
 	}
-	if exp := [][2]int{{root, -1}, {root, tHolderUID}, {root, tHolderUID}, {tHolderUID, tDaemonGID}, {tHolderUID, tHolderUID}, {tHolderUID, tWorkloadUID}}; !reflect.DeepEqual(got, exp) {
+	if exp := [][2]int{{root, -1}, {root, tHolderUID}, {root, tHolderUID}, {root, tHolderUID}, {tHolderUID, tDaemonGID}, {tHolderUID, tHolderUID}, {tHolderUID, tWorkloadUID}}; !reflect.DeepEqual(got, exp) {
 		t.Errorf("owners %v, want %v", got, exp)
 	}
-	if exp := []string{filepath.Base(lf.launch), recordFileName, holderwire.PeerFileName, holderwire.ControlFolderName, holderStateFolderName, filepath.Base(lf.hook)}; !reflect.DeepEqual(names, exp) {
+	if exp := []string{filepath.Base(lf.launch), recordFileName, definition.FileName, holderwire.PeerFileName, holderwire.ControlFolderName, holderStateFolderName, filepath.Base(lf.hook)}; !reflect.DeepEqual(names, exp) {
 		t.Errorf("chowned %v, want %v", names, exp)
 	}
 
@@ -94,7 +98,7 @@ func TestLaunchFolders(t *testing.T) {
 	if ref := lf.checkAbsent(); ref == nil || ref.Code != brokerwire.CodeFolderExists {
 		t.Errorf("checkAbsent after make: %v", ref)
 	}
-	if err := lf.make(line); err == nil {
+	if err := lf.make(line, rigDefinition()); err == nil {
 		t.Error("a second make over the folders")
 	}
 	// The failed second make removed nothing that was there before.
@@ -176,7 +180,7 @@ func TestLaunchFoldersRefusals(t *testing.T) {
 	t.Run("a failed make leaves nothing", func(t *testing.T) {
 		tr, lf, _ := folderRig(t)
 		os.Mkdir(lf.hook, 0o755) // the second folder cannot be made
-		if err := lf.make([]byte("line\n")); err == nil {
+		if err := lf.make([]byte("line\n"), rigDefinition()); err == nil {
 			t.Fatal("make over an existing hook folder")
 		}
 		if _, err := os.Lstat(lf.launch); !os.IsNotExist(err) {

@@ -18,6 +18,23 @@ type LedgerRef struct {
 	Digest   string `json:"digest"`
 	LedgerID string `json:"ledger_id"`
 	Sequence uint64 `json:"sequence,string"`
+	// RowsDigest identifies the complete set of rows at this checkpoint.
+	// Earlier define records only identify the selected row.
+	RowsDigest string `json:"rows_digest,omitempty"`
+}
+
+// checkAfter compares a full snapshot to the pinned ledger's last accepted
+// checkpoint. An older journal can supply a ledger digest alone.
+func (l LedgerRef) checkAfter(last LedgerRef) error {
+	switch {
+	case l.Sequence < last.Sequence:
+		return fmt.Errorf("%w: ledger sequence %d is below %d", ErrStaleRevision, l.Sequence, last.Sequence)
+	case l.Sequence == last.Sequence && l.Digest != last.Digest:
+		return fmt.Errorf("%w: conflicting ledger digest", ErrStaleRevision)
+	case l.Sequence == last.Sequence && last.RowsDigest != "" && l.RowsDigest != last.RowsDigest:
+		return fmt.Errorf("%w: conflicting snapshot rows", ErrStaleRevision)
+	}
+	return nil
 }
 
 // Assignment is what a define of a managed registry carries in place of a
@@ -51,6 +68,8 @@ func (a Assignment) validate() error {
 		return invalid("public digest is not a hex SHA-256")
 	case len(a.Ledger.Digest) != hashHexLen || !isLowerHex([]byte(a.Ledger.Digest)):
 		return invalid("ledger digest is not a hex SHA-256")
+	case a.Ledger.RowsDigest != "" && (len(a.Ledger.RowsDigest) != hashHexLen || !isLowerHex([]byte(a.Ledger.RowsDigest))):
+		return invalid("ledger rows digest is not a hex SHA-256")
 	case len(a.Ledger.LedgerID) != 32 || !isLowerHex([]byte(a.Ledger.LedgerID)):
 		return invalid("ledger id is not 32 lower-case hex characters")
 	case a.Ledger.Sequence == 0:

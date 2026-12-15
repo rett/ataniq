@@ -23,7 +23,7 @@ import (
 
 // This file is the daemon's root admin service (N4 1.1, 1.4, 2.3 and 4.2):
 // root's break-glass (a stop-only window in phase 1, never one that allows
-// start), the pairing of the first seat credential, and root's desk unlock
+// start), the pairing of seat credentials, and root's desk unlock
 // and brake-off. It serves the listener it is given, which the composition
 // takes with clientapi.ListenAdminSocket from the descriptor the system
 // manager passes in as ataniq-admin; it never opens a socket or a file
@@ -33,9 +33,8 @@ import (
 // operation or decides a card, and no port that could.
 //
 // It has no build tag but its _linux suffix: it is the managed path's, in
-// the release build. Nothing wires it into a running daemon yet. A dev launch
-// build adds one root request, in devlaunch_request_linux.go; this file knows
-// it only as the seam run takes for a kind it does not know.
+// the release build. The dev launch build also serves root's request to
+// define a managed lead, through the build-specific devOperation.
 
 // AdminDesk is what the admin service needs of the desk's control state: the
 // methods of a *deskcontrol.Desk it calls, and nothing that starts, admits or
@@ -62,9 +61,17 @@ type AdminPairing interface {
 
 var _ AdminPairing = (*seatauth.Auth)(nil)
 
+// Root can raise an add and replace one that still waits, never decide it.
+type adminKeyAdds interface {
+	checkKeyAdd(AdminPairCodeParams) error
+	addBlocked() error
+	raiseKeyAdd(seatkeys.NewKey) (CardRef, error)
+}
+
 // AdminConfig is what an [Admin] is made of. Every field is required but
 // Peer, Greet and Log.
 type AdminConfig struct {
+	devAdminConfig
 	// Desk is the desk's control state.
 	Desk AdminDesk
 	// Desks are the host's desks, 1 to 8: the list the control cards use.
@@ -75,6 +82,10 @@ type AdminConfig struct {
 	// writes, read here for the rule of the first credential.
 	Pairing AdminPairing
 	Keys    seatauth.KeyStore
+	// The card service shares authority with commits and pmu with seat.pair.
+	authority sync.Locker
+	pmu       sync.Locker
+	keyAdds   adminKeyAdds
 	// Journal writes a break-glass record durably; the composition passes
 	// (*controljournal.Journal).Event. It is called with the desk's mutex
 	// held and must not call into the desk.
@@ -100,6 +111,8 @@ type AdminConfig struct {
 // Admin is the root admin service.
 type Admin struct {
 	cfg AdminConfig
+	// hold is set only by a successful add start, under pmu.
+	hold func(string) (seatkeys.NewKey, error)
 }
 
 // The notices the admin service queues for the seat.
@@ -122,8 +135,8 @@ const (
 // a list of desks that is not 1 to 8 desks of the seat's grammar, none twice.
 func NewAdmin(cfg AdminConfig) (*Admin, error) {
 	switch {
-	case cfg.Desk == nil, cfg.Targets == nil, cfg.Pairing == nil, cfg.Keys == nil, cfg.Journal == nil,
-		cfg.SeatUp == nil, cfg.Notice == nil, cfg.Now == nil:
+	case cfg.Desk == nil, cfg.Targets == nil, cfg.Pairing == nil, cfg.Keys == nil, cfg.authority == nil, cfg.Journal == nil,
+		cfg.pmu == nil, cfg.keyAdds == nil, cfg.SeatUp == nil, cfg.Notice == nil, cfg.Now == nil:
 		return nil, errors.New("admin: a required field is missing")
 	case len(cfg.Desks) < 1 || len(cfg.Desks) > ownerwire.MaxControlDesks:
 		return nil, fmt.Errorf("admin: 1 to %d desks", ownerwire.MaxControlDesks)
@@ -218,12 +231,15 @@ func (s *Admin) ServeConn(ctx context.Context, c net.Conn) {
 	case err != nil:
 		return
 	}
-	result, err := s.run(f)
+	result, err := s.run(ctx, f)
 	s.reply(c, result, err)
 }
 
 // adminRefused is a refusal of an operation, with its word.
-type adminRefused struct{ word string }
+type adminRefused struct {
+	word                string
+	credentialUncertain bool
+}
 
 func (e *adminRefused) Error() string { return "admin: refused: " + e.word }
 
@@ -244,11 +260,11 @@ func (s *Admin) reply(c net.Conn, result any, err error) {
 		s.logf("admin: failed: %s", SafeText(err.Error()))
 		r = &adminRefused{word: AdminFailed}
 	}
-	_ = frame.WriteValue(c, AdminKindRefused, adminRefusal{Code: r.word}, frame.MaxFrame)
+	_ = frame.WriteValue(c, AdminKindRefused, adminRefusal{Code: r.word, CredentialUncertain: r.credentialUncertain}, frame.MaxFrame)
 }
 
 // run decodes the request's params strictly and runs its operation.
-func (s *Admin) run(f frame.Frame) (any, error) {
+func (s *Admin) run(ctx context.Context, f frame.Frame) (any, error) {
 	op, ok := adminOpOfKind(f.Kind)
 	if !ok {
 		return nil, refuse(AdminUnknownOp)
@@ -278,8 +294,10 @@ func (s *Admin) run(f frame.Frame) (any, error) {
 			return nil, err
 		}
 		return s.desk(op, p)
+	case AdminPairCode, AdminPairConfirm, AdminPairReject, AdminPairStatus:
+		return s.pair(op, decode)
 	}
-	return s.pair(op, decode)
+	return s.devOperation(ctx, op, decode)
 }
 
 // account returns the account of a principal among the desks.
@@ -403,6 +421,13 @@ func (s *Admin) open(p AdminOpenParams) (AdminOpened, error) {
 		Principal: conn.Principal, ConnHash: conn.ConnHash, Targets: targets, Ops: ops,
 		Duration: time.Duration(p.Minutes) * time.Minute,
 	}
+	if !slices.Equal(ops, []deskcontrol.Op{deskcontrol.OpStop}) {
+		s.cfg.authority.Lock()
+		defer s.cfg.authority.Unlock()
+		if _, err := s.cfg.Keys.EnrollmentKeys(); err != nil {
+			return AdminOpened{}, refuse(AdminOwnerRecovery)
+		}
+	}
 	w, err := s.cfg.Desk.BreakGlass(req, func(w deskcontrol.Window) error {
 		rec := controljournal.Record{
 			Kind: controljournal.KindBreakGlass, Issuer: w.Principal.Issuer, ClientID: w.Principal.ClientID,
@@ -494,6 +519,11 @@ func (s *Admin) desk(op AdminOp, p AdminDeskParams) (AdminEmpty, error) {
 	}
 	if !found {
 		return AdminEmpty{}, refuse(AdminDeskUnknown)
+	}
+	s.cfg.authority.Lock()
+	defer s.cfg.authority.Unlock()
+	if _, err := s.cfg.Keys.EnrollmentKeys(); err != nil {
+		return AdminEmpty{}, refuse(AdminOwnerRecovery)
 	}
 	if op == AdminDeskBrakeOff {
 		if err := s.cfg.Desk.BrakeOff(principal); err != nil {

@@ -13,14 +13,17 @@ import (
 	"ataniq/internal/unitid"
 )
 
+var (
+	authA = strings.Repeat("0123456789abcdef", 4)
+	authB = strings.Repeat("fedcba9876543210", 4)
+)
+
 const (
-	authA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	authB = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
-	incA  = "00112233445566778899aabbccddeeff"
-	incB  = "ffeeddccbbaa99887766554433221100"
-	intA  = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
-	intB  = "ffeeddccbbaa99887766554433221100"
-	intC  = "0f0e0d0c0b0a09080706050403020100"
+	incA = "00112233445566778899aabbccddeeff"
+	incB = "ffeeddccbbaa99887766554433221100"
+	intA = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+	intB = "ffeeddccbbaa99887766554433221100"
+	intC = "0f0e0d0c0b0a09080706050403020100"
 )
 
 func lead() unitid.Tuple {

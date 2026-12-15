@@ -1,0 +1,24 @@
+[Unit]
+Description=Ataniq render anchor relay
+
+[Service]
+Type=exec
+User=ataniq-render-anchor-relay
+Group=ataniq-render-anchor-relay
+ExecStart=/usr/lib/ataniq/ataniq-render anchor-relay
+NoNewPrivileges=yes
+Restart=no
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RuntimeDirectory=ataniq-render-anchor-relay
+RuntimeDirectoryMode=2750
+StateDirectory=ataniq-render-anchor-relay
+StateDirectoryMode=0700
+ExecStartPost=!/usr/bin/setpriv --reuid=ataniq-render-anchor-relay --regid=ataniq-render --clear-groups /bin/sh -ec 'cd /run/ataniq-render-anchor-relay; chgrp ataniq-render .; chmod 2750 .; exec find . -maxdepth 1 -type s -exec chgrp -h ataniq-render {} +'
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=2001:2::1
+SocketBindDeny=any
+SocketBindAllow=ipv4:tcp:9443
+SocketBindAllow=ipv6:tcp:9443

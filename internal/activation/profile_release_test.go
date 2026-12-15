@@ -3,6 +3,7 @@
 package activation
 
 import (
+	"crypto/ed25519"
 	"strings"
 	"testing"
 )
@@ -27,6 +28,32 @@ func init() {
 		// The release digest of the same bytes is not the dev digest.
 		if d := Digest(waiver); d == waiverGoldenDigest {
 			t.Fatal("the release digest of the waiver is its dev digest")
+		}
+	})
+
+	register("RenderBuilds", func(t *testing.T) { checkRenderBuilds(t, fixtureRecord(), fixtureFile(t)) })
+	register("SignedRenderBuilds", func(t *testing.T) {
+		rec := fixtureRecord()
+		rec.Builds.Render = strings.Repeat("7", 64)
+		rec.Builds.RenderWitness = strings.Repeat("8", 64)
+		file, err := Encode(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := signerKey(t)
+		pin := pinFor(key.Public().(ed25519.PublicKey))
+		sig := signRecord(t, key, Namespace, file)
+		got, err := Verify(file, sig, pin)
+		if err != nil || got.Record.Builds != rec.Builds {
+			t.Fatalf("signed render builds: %v, %v", got.Record.Builds, err)
+		}
+		rec.Builds.Render, rec.Builds.RenderWitness = rec.Builds.RenderWitness, rec.Builds.Render
+		swapped, err := Encode(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Verify(swapped, sig, pin); err == nil {
+			t.Fatal("signature accepted after exchanging the render hashes")
 		}
 	})
 }

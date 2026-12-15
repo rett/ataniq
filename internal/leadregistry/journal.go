@@ -49,6 +49,8 @@ const (
 	kindDispatch = "dispatch"
 	// kindInhibit is a record of version 3 and of no role: one inhibition.
 	kindInhibit = "inhibit"
+	// An unchanged managed row accepted at a new ledger checkpoint.
+	kindLedgerCheckpoint = "ledger-checkpoint"
 )
 
 // roleless reports whether records of the kind belong to no role.
@@ -544,6 +546,11 @@ func decodeLineIn(v3 bool, prev [sha256.Size]byte, wantSeq uint64, line []byte) 
 		p = &dispatchPayload{}
 	case kindInhibit:
 		p = &inhibitPayload{}
+	case kindLedgerCheckpoint:
+		if !v3 {
+			return record{}, zero, fmt.Errorf("ledger checkpoint outside a managed registry")
+		}
+		p = &Assignment{}
 	default:
 		return record{}, zero, fmt.Errorf("unknown record kind %q", env.Kind)
 	}
@@ -561,7 +568,7 @@ func decodeLineIn(v3 bool, prev [sha256.Size]byte, wantSeq uint64, line []byte) 
 	// A header, a home record and an inhibition name what they bind or
 	// inhibit, so a repeated member would make the decoded record another
 	// than the one written (an inhibition of the key that was not written).
-	if env.Kind == kindHeader || env.Kind == kindProjectHome || env.Kind == kindReplaceHome || env.Kind == kindInhibit {
+	if env.Kind == kindHeader || env.Kind == kindProjectHome || env.Kind == kindReplaceHome || env.Kind == kindInhibit || env.Kind == kindLedgerCheckpoint {
 		if repeated, err := repeatsMember(line); repeated || err != nil {
 			return record{}, zero, fmt.Errorf("ambiguous %s", env.Kind)
 		}

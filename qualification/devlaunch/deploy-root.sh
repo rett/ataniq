@@ -29,10 +29,12 @@
 # check refuses a host that shows any production marker of internal/hostlayout
 # (the list below is CheckHost's, in its order), a host without the dev
 # folders the owner made, and a dev folder or an ancestor that is a symbolic
-# link, not the expected owner's or writable by group or others.
+# link, not the expected owner's or writable by group or others. When a render
+# service is running, check and install both require a waiver inside its
+# signing window, before not_after and the dev sunset.
 #
 # install runs check again, then takes the stage (the lead's
-# HOME/STAGE folder: the manifest and exactly the nine executables), copies
+# HOME/STAGE folder: the manifest and exactly the eleven executables), copies
 # each executable into a temporary file in the dev executable folder, checks
 # its hash against the manifest and its build information (a dev executable
 # carries exactly the dev tag, a shared one no tag; the release seat is judged
@@ -41,26 +43,29 @@
 # for K_SEAT_PLATFORM, -buildmode=exe, CGO_ENABLED=0, -trimpath and no tag), and
 # prepares, still before any rename, the
 # two pins of the owner's rulings of 2026-12-01: the launcher's digests file
-# (the manifest's nine lines, the seat's among them) and, when the owner
-# installed a dev waiver, the waiver with only the six hashes of its builds
-# member replaced and its activation_epoch raised by exactly one. The waiver goes through the
+# (the manifest's eleven lines, the seat's among them) and, when the owner
+# installed a dev waiver, the waiver with only the eight hashes of its builds
+# member replaced (the render pair put in after the probe's when the waiver
+# has none) and its activation_epoch raised by exactly one. The waiver goes through the
 # freshly copied daemon's set-builds command, run as the lead's own user
 # (never as root), and its output is checked here, byte for byte, before it is
 # used. The seat is not a party of the waiver: its hash is never an argument of
 # set-builds and never in the waiver. Then it renames everything into place,
 # restarts the dev service units that were already running, the dev seat's
-# among them (try-restart only: a stopped unit stays stopped; the dev witness
+# and the render witness's and render broker's among them (a stopped unit stays
+# stopped, and a socket unit is never touched; the dev witness
 # is installed like the others but has no unit, so none is queried, restarted,
 # enabled or started for it), and looks for
 # the launcher's start line in its journal. It never installs a first waiver,
 # never changes another member of the waiver, never names the production pins
 # file, configures nothing of the seat (no unit file, account, origin, gate
-# entry, pin, decision-guard folder or TLS front), runs no executable it
-# installs, and starts, enables or creates no unit. Every start still needs the
-# seat decision.
+# entry, pin, decision-guard folder or TLS front). A legacy candidate is refused if the
+# gate holds keys.log or keys.enrolled. A key-add.used marker in control or
+# the seat journal requires the corresponding candidate's rollback synopsis.
+# Every start still needs the seat decision.
 #
-# The state of each of the four units is read once before the first rename and
-# once after the restarts, by one query (systemctl show of LoadState and
+# The state of each of the six services is read before the first rename and
+# after the restarts. Each read uses one query (systemctl show of LoadState and
 # ActiveState) whose exit status and output are both judged: a query that
 # failed, was cut short or said anything outside the known states is never
 # taken for a unit that is not there. Before the renames, a failed or
@@ -72,10 +77,11 @@
 # Output, one item per line:
 #   helper-sha256 HEX           first in every mode
 #   check: ok
-#   installed NAME HEX          nine lines, in order
+#   installed NAME HEX          eleven lines, in order
 #   pin digests written
 #   pin waiver written | pin waiver absent
-#   unit UNIT BEFORE AFTER ACTION   home, launcher, daemon, seat; BEFORE and
+#   unit UNIT BEFORE AFTER ACTION   home, launcher, daemon, seat, render
+#                               witness, render broker; BEFORE and
 #                               AFTER are the active states read by a query
 #                               that succeeded in full; ACTION is restarted,
 #                               would-restart (self-test only), not-active or
@@ -83,11 +89,12 @@
 #   startline UNIT ok|missing|not-restarted
 #   install: ok
 #   refused: CODE DETAIL        exit 2, nothing was renamed into place
-#   failed: DETAIL              exit 1, after a rename
+#   failed: DETAIL              exit 1 after a rename.
 # A signal exits 2 before the first rename and 1 from it on.
 # CODE is one of production-host, no-dev-config, no-dev-libdir, unsafe-dir,
-# unsafe-file, not-sudo, stage, manifest, build-info, waiver, unit-state, busy,
-# usage, self-test-as-root. POSIX sh only.
+# unsafe-file, not-sudo, stage, manifest, build-info, waiver, waiver-stale,
+# unit-state, busy, legacy-rollback, interrupted, usage, self-test-as-root.
+# POSIX sh only.
 
 # shellcheck disable=SC2034  # deploy.sh carries the same names block; not every name is used in both
 export LC_ALL=C
@@ -111,9 +118,14 @@ L_PROBE_EXE=ataniq-probe # hostlayout dev ProbeExe
 L_HOOK_EXE=ataniq-hook # hostlayout dev HookExe
 L_DESK_EXE=ataniq-desk # hostlayout dev DeskExe
 L_WITNESS_EXE=ataniq-witness-devlaunch # hostlayout dev WitnessExe
+L_RENDER_EXE=ataniq-render-devlaunch # hostlayout dev RenderExe
+L_RENDER_WITNESS_EXE=ataniq-render-witness-devlaunch # hostlayout dev RenderWitnessExe
 L_DAEMON_UNIT=ataniq-dev-daemon.service # hostlayout dev DaemonUnit
+K_DAEMON_STATE=/var/lib/ataniq-devlaunch-daemon # kit
 L_HOME_UNIT=ataniq-dev-home.service # hostlayout dev HomeUnit
 L_LAUNCHER_UNIT=ataniq-dev-launcher.service # hostlayout dev LauncherUnit
+L_RENDER_UNIT=ataniq-dev-render.service # hostlayout dev RenderUnit
+L_RENDER_WITNESS_UNIT=ataniq-dev-render-witness.service # hostlayout dev RenderWitnessUnit
 L_START_WORDS='DEV LAUNCH MODE' # hostlayout dev StartLine
 K_DEV_TAG=ataniq_devlaunch # kit
 K_HELPER=ataniq-devlaunch-deploy # kit
@@ -122,6 +134,8 @@ K_SEAT_EXE=ataniq-seat # kit
 K_SEAT_UNIT=ataniq-dev-seat.service # kit
 K_SEAT_PATH=ataniq/cmd/ataniq-seat # kit
 K_SEAT_PLATFORM=linux/amd64 # kit
+K_STATE=/var/lib/ataniq-devlaunch-seat # kit
+K_JOURNAL=$K_STATE/journal # kit
 
 # markers: hostlayout dev CheckHost, in its order
 L_MARKERS='
@@ -136,42 +150,60 @@ dir usr/lib/ataniq
 file etc/ataniq/roster-anchor
 '
 
-# The nine executables, in the order of every list and output line: the four
+# The eleven executables, in the order of every list and output line: the four
 # dev ones, the three every build shares, the dev witness (a dev build too),
-# then the release seat.
-EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $L_WITNESS_EXE $K_SEAT_EXE"
-DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_WITNESS_EXE"
-# The units, in the order of the restarts.
-UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT"
+# the render broker and the render witness (dev builds too), then the release
+# seat.
+EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE $K_SEAT_EXE"
+DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE"
+# The units, in the order of the restarts: the render witness before the render
+# broker, which reaches it. Only these services are queried or restarted; their
+# socket units never are.
+UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT $L_RENDER_WITNESS_UNIT $L_RENDER_UNIT"
 # The keys of the waiver's builds member, in their canonical order. The two
-# shared executables keep their names there; the other four are the release
-# names of the dev executables.
-BUILD_KEYS="ataniq-holder ataniq-home $L_HOOK_EXE ataniq-launcher $L_PROBE_EXE ataniqd"
+# shared executables keep their names there; the other six are the release
+# names of the dev executables. The render pair (ataniq-render and
+# ataniq-render-witness) is both or neither in a waiver: set-builds always
+# writes it, and a waiver from before it has none.
+BUILD_KEYS="ataniq-holder ataniq-home $L_HOOK_EXE ataniq-launcher $L_PROBE_EXE ataniq-render ataniq-render-witness ataniqd"
+BUILD_PAIR="ataniq-render ataniq-render-witness"
+# The UTC boundary enforced by internal/hostlayout.CheckSunset.
+DEV_SUNSET=2027-01-30T00:00:00Z
+# Seconds allowed before signed_at by the dev waiver loader.
+DEV_CLOCK_SKEW=300
 MAX_EPOCH=18446744073709551615
 STAGE_MAX=268435456 MANIFEST_MAX=4096 DIGESTS_MAX=65536 WAIVER_MAX=16384
 
 ME=deploy-root.sh
 MODE='' SELFTEST=0 ROOT='' STAGE='' UNITS_FILE='' JOURNAL_FILE='' OWNER='' STAGE_OWNER=''
 TMPS='' STDIR=''
-# The exit status of a signal: 2 until the first rename, 1 from it on.
-SIG_RC=2
+# The first temporary executable disappears at the first installation rename.
+first_copy=''
 # Which read of the units' states is under way, for the self-test's
 # query-failed-after: before the renames, or after the restarts.
 UNIT_PHASE=before
 
 say() { printf '%s\n' "$@"; }
+# Invoked by the EXIT trap on success, refusal, failure and signal.
+# shellcheck disable=SC2329
 cleanup() {
   for _f in $TMPS; do rm -f -- "$_f"; done
   TMPS=''
   [ -z "$STDIR" ] || rm -rf -- "$STDIR"
   STDIR=''
 }
-trap cleanup EXIT
-trap 'cleanup; exit $SIG_RC' HUP INT TERM
+# Invoked by the signal trap.
+# shellcheck disable=SC2329
+interrupted() {
+  if [ -z "$first_copy" ] || [ -e "$first_copy" ]; then refuse interrupted "before installation"; fi
+  failed "interrupted during installation"
+}
 # refuse CODE DETAIL: nothing was renamed; every temporary file goes.
-refuse() { cleanup; say "refused: $*"; exit 2; }
+refuse() { say "refused: $*"; exit 2; }
 # failed DETAIL: something was renamed into place already.
-failed() { cleanup; say "failed: $*"; exit 1; }
+failed() { say "failed: $*"; exit 1; }
+trap cleanup EXIT
+trap 'interrupted' HUP INT TERM
 usage() { say "refused: usage $ME check|install, or $ME --self-test [--root DIR --stage DIR [--units FILE] [--journal FILE] check|install]"; exit 2; }
 # show PATH: the path as the host names it, without the self-test's root.
 show() { _s=${1#"$ROOT"}; printf '%s' "${_s:-/}"; }
@@ -321,9 +353,11 @@ judge_seat() {
 # the operand "-") and NEW. With mode=epoch it prints OLD's activation_epoch
 # alone. With mode=check it builds, only to compare them, the bytes NEW must
 # be: OLD with the epoch E replaced by E+1 (a digit string, never an awk
-# number: doubles lose precision above 2^53) and the six hash values of builds
-# replaced by the installed ones, in the key order; it exits 0 only when NEW is
-# exactly those bytes. It writes nothing.
+# number: doubles lose precision above 2^53) and the eight hash values of
+# builds replaced by the installed ones, in the key order. OLD's builds holds
+# the render pair or none of it: without it, the pair's two members are put in
+# where the key order places them. It exits 0 only when NEW is exactly those
+# bytes. It writes nothing.
 WAIVER_AWK='
 function count(s, t,   n, p) { n = 0; while ((p = index(s, t)) > 0) { n++; s = substr(s, p + length(t)) } return n }
 function ishex(s) { return length(s) == 64 && s !~ /[^0-9a-f]/ }
@@ -347,7 +381,7 @@ function epoch_of(s,   p, r, e, i, c) {
   epos = p + length(ek)
   return e
 }
-BEGIN { split(keys, k, " "); ek = "\"activation_epoch\":\""; bk = "\"builds\":{\"" k[1] "\":\"" }
+BEGIN { nk = split(keys, k, " "); np = split(pair, pk, " "); ek = "\"activation_epoch\":\""; bk = "\"builds\":{\"" k[1] "\":\"" }
 FNR == 1 { f++ }
 f == 1 { oc++; old = $0; next }
 f == 2 { nc++; new = $0; next }
@@ -359,15 +393,25 @@ END {
   e = epoch_of(old); if (e == "") exit 1
   if (count(old, bk) != 1) exit 1
   bp = index(old, bk); if (bp < epos + length(e)) exit 1
-  if (split(hashes, hv, " ") != 6) exit 1
+  if (split(hashes, hv, " ") != nk || np != 2) exit 1
+  # The pair in OLD: both members once, or neither.
+  hp = count(old, "\"" pk[1] "\":\"")
+  if (hp > 1 || count(old, "\"" pk[2] "\":\"") != hp) exit 1
+  no = 0
+  for (i = 1; i <= nk; i++) if (hp || (k[i] != pk[1] && k[i] != pk[2])) ok[++no] = i
   q = bp + length(bk)
   want = substr(old, 1, epos - 1) inc(e) substr(old, epos + length(e), q - epos - length(e))
-  for (i = 1; i <= 6; i++) {
-    sep = (i < 6) ? "\",\"" k[i + 1] "\":\"" : "\",\"release\":\""
-    if (!ishex(substr(old, q, 64)) || !ishex(hv[i])) exit 1
+  # The builds of OLD: its hashes, in its own key order, then release.
+  for (j = 1; j <= no; j++) {
+    sep = (j < no) ? "\",\"" k[ok[j + 1]] "\":\"" : "\",\"release\":\""
+    if (!ishex(substr(old, q, 64))) exit 1
     if (substr(old, q + 64, length(sep)) != sep) exit 1
-    want = want hv[i] sep
     q += 64 + length(sep)
+  }
+  # The builds of NEW: the eight installed hashes, in the key order, then release.
+  for (i = 1; i <= nk; i++) {
+    if (!ishex(hv[i])) exit 1
+    want = want hv[i] ((i < nk) ? "\",\"" k[i + 1] "\":\"" : "\",\"release\":\"")
   }
   want = want substr(old, q)
   if (want != new) exit 1
@@ -377,7 +421,7 @@ END {
 waiver_awk() {
   _m=$1 _os=$2 _ns=$3 _hs=$4
   shift 4
-  awk -v mode="$_m" -v maxsize="$WAIVER_MAX" -v keys="$BUILD_KEYS" -v oldsize="$_os" -v newsize="$_ns" -v hashes="$_hs" "$WAIVER_AWK" "$@" 2>/dev/null
+  awk -v mode="$_m" -v maxsize="$WAIVER_MAX" -v keys="$BUILD_KEYS" -v pair="$BUILD_PAIR" -v oldsize="$_os" -v newsize="$_ns" -v hashes="$_hs" "$WAIVER_AWK" "$@" 2>/dev/null
 }
 
 # --- check --------------------------------------------------------------------
@@ -410,14 +454,92 @@ safe_dir() {
   done
 }
 
+# Use the same settled-state snapshot for the preflight and the restart list.
+read_unit_states() {
+  render_active=0
+  UNIT_PHASE=before
+  units=$UNITS_ORDER
+  if [ "$MODE" = check ]; then units="$L_RENDER_WITNESS_UNIT $L_RENDER_UNIT"; fi
+  for _u in $units; do
+    _s=$(unit_state "$_u")
+    _r=$?
+    [ "$_r" != 1 ] || refuse unit-state "$_u the state query failed"
+    [ "$_r" = 0 ] || refuse unit-state "$_u the state query was incomplete"
+    case $_s in
+      'loaded active' | *' inactive' | *' failed') ;;
+      *) refuse unit-state "$_u is $_s; deploy again when it has settled" ;;
+    esac
+    if [ "$_s" = 'loaded active' ] && { [ "$_u" = "$L_RENDER_UNIT" ] || [ "$_u" = "$L_RENDER_WITNESS_UNIT" ]; }; then
+      render_active=1
+    fi
+    eval "B_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')=\$_s"
+  done
+}
+
+# Compare the signing window, expiry and sunset to a single UTC clock read.
+# The final install check reads the verified copy that is about to be renamed.
+check_render_waiver() {
+  [ "$W_STATE" = present ] || refuse waiver-stale "waiver absent"
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ) || refuse waiver "cannot read the clock"
+  reason=$(WAIVER_NOW="$now" awk -v sunset="$DEV_SUNSET" -v skew="$DEV_CLOCK_SKEW" '
+    BEGIN { split("31 28 31 30 31 30 31 31 30 31 30 31", month_days) }
+    # Seconds since the start of year zero, or -1 for an invalid timestamp.
+    function seconds(s,    shape,y,m,d,h,min,sec,leap,days,i) {
+      shape = s
+      gsub(/[0-9]/, "0", shape)
+      if (shape != "0000-00-00T00:00:00Z") return -1
+      y = substr(s,1,4)+0; m = substr(s,6,2)+0; d = substr(s,9,2)+0
+      h = substr(s,12,2)+0; min = substr(s,15,2)+0; sec = substr(s,18,2)+0
+      if (m < 1 || m > 12 || h > 23 || min > 59 || sec > 59) return -1
+      leap = y%4 == 0 && (y%100 != 0 || y%400 == 0)
+      if (d < 1 || d > month_days[m] + (m == 2 && leap)) return -1
+      days = 365*y + int((y+3)/4) - int((y+99)/100) + int((y+399)/400)
+      for (i = 1; i < m; i++) days += month_days[i]
+      if (m > 2) days += leap
+      return ((days+d-1)*24+h)*3600 + min*60 + sec
+    }
+    function member(key,    a) {
+      if (split($0, a, "\"" key "\"[[:space:]]*:") != 2 ||
+          substr(a[2],1,1) != "\"" || substr(a[2],22,1) != "\"") return -1
+      return seconds(substr(a[2],2,20))
+    }
+    {
+      if (NR > 1) bad = "expected a single waiver line"
+      else if ((end = member("not_after")) < 0) bad = "cannot read not_after"
+      else if ((signed = member("signed_at")) < 0) bad = "cannot read signed_at"
+      if (bad) exit
+    }
+    END {
+      if (bad || NR != 1) { print (bad ? bad : "expected a single waiver line"); exit 1 }
+      now = seconds(ENVIRON["WAIVER_NOW"])
+      if (now < 0) { print "cannot read the clock"; exit 1 }
+      if (now < signed-skew) print "waiver not yet valid"
+      else if (now >= end) print "not_after reached"
+      else if (now >= seconds(sunset)) print "dev sunset reached"
+    }' < "${1:-$L_WAIVER}") || refuse waiver "${reason:-cannot read the waiver}"
+  [ -z "$reason" ] || refuse waiver-stale "$reason"
+}
+
 do_check() {
   for _m in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
-    if marker_hit "${_m%%:*}" "${_m#*:}"; then refuse production-host "${_m#*:}"; fi
+    # Escape newlines in ls output so command substitution preserves evidence of an entry.
+    if QUOTING_STYLE=escape marker_hit "${_m%%:*}" "${_m#*:}"; then refuse production-host "${_m#*:}"; fi
   done
   if [ ! -e "$L_CONFIG" ] && [ ! -L "$L_CONFIG" ]; then refuse no-dev-config "$(show "$L_CONFIG")"; fi
   if [ ! -e "${L_DIGESTS%/*}" ] && [ ! -L "${L_DIGESTS%/*}" ]; then refuse no-dev-config "$(show "${L_DIGESTS%/*}")"; fi
   if [ ! -e "$L_LIB" ] && [ ! -L "$L_LIB" ]; then refuse no-dev-libdir "$(show "$L_LIB")"; fi
   for _d in "$L_CONFIG" "${L_DIGESTS%/*}" "$L_LIB"; do safe_dir "$_d"; done
+  read_unit_states
+  if [ "$MODE" = install ] || [ "$render_active" = 1 ]; then
+    W_STATE=absent
+    if [ -e "$L_WAIVER" ] || [ -L "$L_WAIVER" ]; then
+      W_STATE=present
+      _s=$(stat -c '%u %h %a %s' -- "$L_WAIVER") || _s=bad
+      { [ -f "$L_WAIVER" ] && [ ! -L "$L_WAIVER" ] && pin_ok "$_s" "$WAIVER_MAX"; } || refuse unsafe-file "$(show "$L_WAIVER")"
+      W_MODE=$(stat -c %a -- "$L_WAIVER") || refuse unsafe-file "$(show "$L_WAIVER")"
+    fi
+    [ "$render_active" = 0 ] || check_render_waiver
+  fi
   say 'check: ok'
 }
 
@@ -504,16 +626,66 @@ unit_state() {
   unit_parse "$_ur" "$_uo"
 }
 
-# The set-builds runs: the freshly copied daemon, the six hashes in the order
-# of its usage line. In root mode it runs as the lead's own user, never as
+# The set-builds runs: the freshly copied daemon, the eight hashes in the
+# order of its usage line. In root mode it runs as the lead's own user, never as
 # root, with no new privileges, an empty environment and a time limit; its
 # standard input and output are the files root opened for it.
 set_builds_root() (
-  cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout 30 setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --no-new-privs -- "$1" activation set-builds --ataniqd "$2" --ataniq-holder "$3" --ataniq-launcher "$4" --ataniq-probe "$5" --ataniq-hook "$6" --ataniq-home "$7"
+  cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout 30 setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --no-new-privs -- "$1" activation set-builds --ataniqd "$2" --ataniq-holder "$3" --ataniq-launcher "$4" --ataniq-probe "$5" --ataniq-hook "$6" --ataniq-home "$7" --ataniq-render "$8" --ataniq-render-witness "$9"
 )
 set_builds_self() (
-  timeout 30 "$1" activation set-builds --ataniqd "$2" --ataniq-holder "$3" --ataniq-launcher "$4" --ataniq-probe "$5" --ataniq-hook "$6" --ataniq-home "$7"
+  timeout 30 "$1" activation set-builds --ataniqd "$2" --ataniq-holder "$3" --ataniq-launcher "$4" --ataniq-probe "$5" --ataniq-hook "$6" --ataniq-home "$7" --ataniq-render "$8" --ataniq-render-witness "$9"
 )
+
+# Probe only a verified candidate copy, with the lead's privileges.
+candidate_help() (
+  if [ "$SELFTEST" = 1 ]; then
+    timeout --kill-after=5 30 "$1" --help
+  else
+    cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout --kill-after=5 30 setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --no-new-privs -- "$1" --help
+  fi
+)
+
+# The scratch kit fixes state_dir in dev.names. Its ancestors are system
+# directories. Check them in order before looking into the daemon's state.
+check_legacy_gate() {
+  for dir in var var/lib "${K_DAEMON_STATE#/}"; do
+    marker_hit file "$dir" || return 0
+    if [ -L "$ROOT/$dir" ] || [ ! -d "$ROOT/$dir" ]; then
+      refuse legacy-rollback "cannot check the gate state folder"
+    fi
+  done
+  marker_hit file "${K_DAEMON_STATE#/}/gate" || return 0
+  # The daemon owns the gate entry. find -P checks it and its immediate
+  # children without following links, including a dangling enrollment marker.
+  entry=$(cd "$ROOT$K_DAEMON_STATE" && find -P gate -maxdepth 1 \
+    \( -path gate ! -type d -o -name keys.log -o -name keys.enrolled \) -print -quit) ||
+    refuse legacy-rollback "cannot check the gate state folder"
+  case $entry in
+    '') ;;
+    gate) refuse legacy-rollback "cannot check the gate state folder" ;;
+    *) refuse legacy-rollback "the seat gate holds ${entry##*/}" ;;
+  esac
+}
+
+# A missing journal has no marker. Refuse an uncheckable path, including a
+# link in place of a folder. As for gate, never follow a service-owned link.
+has_key_add() {
+  _ka_parent=${1%/*}
+  _ka_journal=${1##*/}
+  for _ka_dir in var var/lib "${_ka_parent#/}"; do
+    marker_hit file "$_ka_dir" || return 1
+    if [ -L "$ROOT/$_ka_dir" ] || [ ! -d "$ROOT/$_ka_dir" ] || [ ! -x "$ROOT/$_ka_dir" ]; then
+      refuse legacy-rollback "$2"
+    fi
+  done
+  marker_hit file "${1#/}" || return 1
+  _ka_entry=$(cd "$ROOT$_ka_parent" && find -P "$_ka_journal" -maxdepth 1 \
+    \( -path "$_ka_journal" \( ! -type d -o ! -executable \) -o -name key-add.used \) -print -quit 2>/dev/null) ||
+    refuse legacy-rollback "$2"
+  [ "$_ka_entry" != "$_ka_journal" ] || refuse legacy-rollback "$2"
+  [ -n "$_ka_entry" ]
+}
 
 do_install() {
   do_check
@@ -541,7 +713,7 @@ do_install() {
   fi
   _want=$(printf '%s\n' MANIFEST $EXES | sort)
   _got=$(ls -A -q . | sort)
-  [ "$_got" = "$_want" ] || refuse stage "the stage holds other entries than the manifest and the nine executables"
+  [ "$_got" = "$_want" ] || refuse stage "the stage holds other entries than the manifest and the eleven executables"
   for _n in MANIFEST $EXES; do
     _cap=$STAGE_MAX
     [ "$_n" != MANIFEST ] || _cap=$MANIFEST_MAX
@@ -559,14 +731,14 @@ do_install() {
       if (NR > n || length($0) != 66 + length(want[NR]) || h ~ /[^0-9a-f]/ || substr($0, 65, 2) != "  " || substr($0, 67) != want[NR]) bad = 1
       out = out (NR > 1 ? " " : "") h }
     END { if (NR != n || bad) print "bad"; else print out }')
-  [ "$HASHES" != bad ] || refuse manifest "not the nine lines HEX  NAME of the executables, in order"
+  [ "$HASHES" != bad ] || refuse manifest "not the eleven lines HEX  NAME of the executables, in order"
   _rebuilt='' _i=0
   for _n in $EXES; do
     _i=$((_i + 1))
     _h=$(printf '%s\n' "$HASHES" | cut -d' ' -f"$_i")
     _rebuilt="$_rebuilt$_h  $_n$NL"
   done
-  [ "$_rebuilt" = "$MAN" ] || refuse manifest "not exactly the nine lines"
+  [ "$_rebuilt" = "$MAN" ] || refuse manifest "not exactly the eleven lines"
 
   # The executables, each into a temporary file of the dev folder.
   _i=0
@@ -596,17 +768,11 @@ do_install() {
   done
 
   # The pins (the owner's rulings of 2026-12-01), still before any rename.
-  D_MODE=644 W_STATE=absent
+  D_MODE=644
   if [ -e "$L_DIGESTS" ] || [ -L "$L_DIGESTS" ]; then
     _s=$(stat -c '%u %h %a %s' -- "$L_DIGESTS") || _s=bad
     { [ -f "$L_DIGESTS" ] && [ ! -L "$L_DIGESTS" ] && pin_ok "$_s" "$DIGESTS_MAX"; } || refuse unsafe-file "$(show "$L_DIGESTS")"
     D_MODE=$(stat -c %a -- "$L_DIGESTS") || refuse unsafe-file "$(show "$L_DIGESTS")"
-  fi
-  if [ -e "$L_WAIVER" ] || [ -L "$L_WAIVER" ]; then
-    W_STATE=present
-    _s=$(stat -c '%u %h %a %s' -- "$L_WAIVER") || _s=bad
-    { [ -f "$L_WAIVER" ] && [ ! -L "$L_WAIVER" ] && pin_ok "$_s" "$WAIVER_MAX"; } || refuse unsafe-file "$(show "$L_WAIVER")"
-    W_MODE=$(stat -c %a -- "$L_WAIVER") || refuse unsafe-file "$(show "$L_WAIVER")"
   fi
   NEW_D=$(mktemp "${L_DIGESTS%/*}/.digests.XXXXXX") || refuse unsafe-dir "cannot make a temporary file beside the digests"
   addtmp "$NEW_D"
@@ -619,13 +785,13 @@ do_install() {
     [ "$_e" != "$MAX_EPOCH" ] || refuse waiver "epoch-max: the waiver's activation_epoch is the largest; the owner installs a new waiver"
     NEW_W=$(mktemp "${L_WAIVER%/*}/.waiver.XXXXXX") || refuse unsafe-dir "cannot make a temporary file beside the waiver"
     addtmp "$NEW_W"
-    # The six hashes in the order of set-builds' usage line: daemon, holder,
-    # launcher, probe, hook, home.
+    # The eight hashes in the order of set-builds' usage line: daemon, holder,
+    # launcher, probe, hook, home, render broker, render witness.
     # The command gets no descriptor of the lock.
     if [ "$SELFTEST" = 1 ]; then
-      set_builds_self "$T_1" "$H_1" "$H_2" "$H_3" "$H_5" "$H_6" "$H_4" < "$L_WAIVER" > "$NEW_W" 2>/dev/null 9<&-
+      set_builds_self "$T_1" "$H_1" "$H_2" "$H_3" "$H_5" "$H_6" "$H_4" "$H_9" "$H_10" < "$L_WAIVER" > "$NEW_W" 2>/dev/null 9<&-
     else
-      set_builds_root "$T_1" "$H_1" "$H_2" "$H_3" "$H_5" "$H_6" "$H_4" < "$L_WAIVER" > "$NEW_W" 2>/dev/null 9<&-
+      set_builds_root "$T_1" "$H_1" "$H_2" "$H_3" "$H_5" "$H_6" "$H_4" "$H_9" "$H_10" < "$L_WAIVER" > "$NEW_W" 2>/dev/null 9<&-
     fi
     _rc=$?
     [ "$_rc" = 0 ] && [ -s "$NEW_W" ] || refuse waiver "set-builds: it failed, timed out or printed nothing (exit $_rc)"
@@ -641,33 +807,50 @@ do_install() {
     _os=$(stat -c %s -- "$L_WAIVER") || refuse waiver changed
     _ns=$(stat -c %s -- "$NEW_W") || refuse waiver changed
     [ "$_ns" -le "$WAIVER_MAX" ] || refuse waiver "changed: the new waiver is over $WAIVER_MAX bytes"
-    # The six hashes in the key order of builds: holder, home, hook,
-    # launcher, probe, daemon.
-    waiver_awk check "$_os" "$_ns" "$H_2 $H_4 $H_6 $H_3 $H_5 $H_1" - "$NEW_W" < "$L_WAIVER" ||
-      refuse waiver "changed: the new waiver is not the old one with only the epoch raised by one and the six installed hashes"
+    # The eight hashes in the key order of builds: holder, home, hook,
+    # launcher, probe, render broker, render witness, daemon.
+    waiver_awk check "$_os" "$_ns" "$H_2 $H_4 $H_6 $H_3 $H_5 $H_9 $H_10 $H_1" - "$NEW_W" < "$L_WAIVER" ||
+      refuse waiver "changed: the new waiver is not the old one with only the epoch raised by one and the eight installed hashes"
     chmod "$W_MODE" "$NEW_W" || refuse waiver "cannot set the mode of the new waiver"
     if [ "$SELFTEST" = 0 ]; then chown root:root -- "$NEW_W" || refuse waiver "cannot set the owner of the new waiver"; fi
   fi
 
-  # The units, before: the last step before the first rename, so that the
-  # window between this read and the restarts is the smallest. A state the
-  # query could not give, and one that is not settled, refuse.
-  UNIT_PHASE=before
-  for _u in $UNITS_ORDER; do
-    _s=$(unit_state "$_u")
-    _r=$?
-    [ "$_r" != 1 ] || refuse unit-state "$_u the state query failed"
-    [ "$_r" = 0 ] || refuse unit-state "$_u the state query was incomplete"
-    case $_s in
-      'loaded active' | *' inactive' | *' failed') ;;
-      *) refuse unit-state "$_u is $_s; deploy again when it has settled" ;;
-    esac
-    eval "B_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')=\$_s"
-  done
+  help=$(mktemp "$L_LIB/.help.XXXXXX") || refuse stage "cannot capture the candidate usage"
+  addtmp "$help"
+  (ulimit -f 128 && candidate_help "$T_1") </dev/null > "$help" 2>/dev/null 9<&-
+  daemon_rc=$?
+  if [ "$daemon_rc" != 0 ] ||
+     ! grep -Eq '^[[:space:]]*ataniqd check-legacy-rollback --managed CONFIG$' "$help"; then
+    check_legacy_gate
+  fi
+  control_detail='the control journal holds key-add records'
+  if has_key_add "$K_DAEMON_STATE/control" "$control_detail"; then
+    if [ "$daemon_rc" != 0 ] ||
+       ! grep -Eq '^[[:space:]]*ataniqd check-key-add-rollback --managed CONFIG$' "$help"; then
+      refuse legacy-rollback "$control_detail"
+    fi
+  fi
+  rm -f -- "$help" || refuse stage "cannot remove the candidate usage"
+
+  # Only a marked seat needs a probe. Its flag parser prints usage on
+  # stderr and exits 2 for --help, before opening the journal or listening.
+  seat_detail='the seat journal holds key-add words'
+  if has_key_add "$K_JOURNAL" "$seat_detail"; then
+    help=$(mktemp "$L_LIB/.help.XXXXXX") || refuse stage "cannot capture the seat usage"
+    addtmp "$help"
+    (ulimit -f 128 && candidate_help "$T_11") </dev/null > "$help" 2>&1 9<&-
+    seat_rc=$?
+    if { [ "$seat_rc" != 2 ] && [ "$seat_rc" != 0 ]; } ||
+       ! grep -Eq "^[[:space:]]*$K_SEAT_EXE check-journal-rollback --seat-journal DIR$" "$help"; then
+      refuse legacy-rollback "$seat_detail"
+    fi
+    rm -f -- "$help" || refuse stage "cannot remove the seat usage"
+  fi
+
+  [ "$render_active" = 0 ] || check_render_waiver "$NEW_W"
 
   # Renames, in order: same file system, so a running process keeps its inode.
-  # From here on something may be in place: a signal exits 1.
-  SIG_RC=1
+  first_copy=$T_1
   _i=0
   for _n in $EXES; do
     _i=$((_i + 1))
@@ -756,7 +939,7 @@ st_hex() { printf '%064d' 0 | tr 0 "$1"; }
 
 # st_tree NAME [noconf]: a clean sample tree NAME/root with the dev folders
 # (with noconf, the executable folder alone), and a stage NAME/stage with the
-# nine executables and their manifest. The daemon is a script that prints
+# eleven executables and their manifest. The daemon is a script that prints
 # NAME/out; its tags line comes after its exit. The seat is a minimal ELF file
 # with the Go build information of the seat (st_elf), made at run time.
 st_tree() {
@@ -774,7 +957,7 @@ st_tree() {
       *) _tags="build$TAB-trimpath=true" ;;
     esac
     if [ "$_n" = "$L_DAEMON_EXE" ]; then
-      printf '#!/bin/sh\ncat -- %s\nexit 0\n%s\n' "$STDIR/$1/out" "$_tags" > "$_s/$_n"
+      printf '#!/bin/sh\nif [ "$1" = --help ]; then echo "ataniqd check-legacy-rollback --managed CONFIG"; exit 0; fi\ncat -- %s\nexit 0\n%s\n' "$STDIR/$1/out" "$_tags" > "$_s/$_n"
     else
       printf 'sample %s\n%s\n' "$_n" "$_tags" > "$_s/$_n"
     fi
@@ -851,21 +1034,32 @@ st_manifest() {
 }
 # st_hash NAME EXE: the staged hash of EXE.
 st_hash() { _h=$(sha256sum < "$STDIR/$1/stage/$2"); printf '%s' "${_h%% *}"; }
-# st_waiver EPOCH H1..H6: a sample waiver line with this epoch and these six
-# hashes of builds, in the key order.
+# st_waiver EPOCH H...: a sample waiver line with this epoch and these hashes
+# of builds, in the key order: eight, with the render pair, or six, the keys of
+# BUILD_KEYS but the pair's, for a waiver from before it.
 st_waiver() {
   _e=$1
   shift
-  set -- $BUILD_KEYS "$@"
-  printf '{"activation_epoch":"%s","builds":{"%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s","%s":"%s","release":"0.1.0-test"},"reason":"a sample","schema":1}\n' \
-    "$_e" "$1" "$7" "$2" "$8" "$3" "$9" "$4" "${10}" "$5" "${11}" "$6" "${12}"
+  _wn=$#
+  _wb=''
+  for _k in $BUILD_KEYS; do
+    case " $BUILD_PAIR " in *" $_k "*) [ "$_wn" = 8 ] || continue ;; esac
+    _wb=$_wb,$(printf '"%s":"%s"' "$_k" "$1")
+    shift
+  done
+  printf '{"activation_epoch":"%s","builds":{%s,"release":"0.1.0-test"},"not_after":"2026-01-09T03:04:05Z","reason":"a sample","schema":1,"signed_at":"2026-01-02T03:04:05Z"}\n' "$_e" "${_wb#,}"
 }
-# st_new NAME EPOCH: the waiver set-builds is to print for the tree NAME.
+# st_new NAME EPOCH: the waiver set-builds is to print for the tree NAME: the
+# eight installed hashes, the render pair's among them.
 st_new() {
   st_waiver "$2" "$(st_hash "$1" "$L_HOLDER_EXE")" "$(st_hash "$1" "$L_HOME_EXE")" "$(st_hash "$1" "$L_HOOK_EXE")" \
-    "$(st_hash "$1" "$L_LAUNCHER_EXE")" "$(st_hash "$1" "$L_PROBE_EXE")" "$(st_hash "$1" "$L_DAEMON_EXE")"
+    "$(st_hash "$1" "$L_LAUNCHER_EXE")" "$(st_hash "$1" "$L_PROBE_EXE")" "$(st_hash "$1" "$L_RENDER_EXE")" \
+    "$(st_hash "$1" "$L_RENDER_WITNESS_EXE")" "$(st_hash "$1" "$L_DAEMON_EXE")"
 }
+# st_old EPOCH: an installed waiver from before the render pair. st_old8 EPOCH:
+# one with it.
 st_old() { st_waiver "$1" "$(st_hex a)" "$(st_hex b)" "$(st_hex c)" "$(st_hex d)" "$(st_hex e)" "$(st_hex f)"; }
+st_old8() { st_waiver "$1" "$(st_hex a)" "$(st_hex b)" "$(st_hex c)" "$(st_hex d)" "$(st_hex e)" "$(st_hex 1)" "$(st_hex 2)" "$(st_hex f)"; }
 # st_run NAME MODE [UNITS]: runs one self-test mode over the tree, with the
 # units file UNITS (the common one by default); sets OUT and RC.
 st_run() {
@@ -920,13 +1114,26 @@ st_seatcase() {
 
 self_test_all() {
   STDIR=$(mktemp -d) || { say 'refused: self-test cannot make a temporary folder'; exit 2; }
-  printf '%s loaded active\n' "$L_HOME_UNIT" "$L_LAUNCHER_UNIT" "$L_DAEMON_UNIT" "$K_SEAT_UNIT" > "$STDIR/units"
+  # Keep the sample waiver and the sample clock in the same time window.
+  mkdir "$STDIR/bin" || st_fail 'cannot make the sample clock folder'
+  printf '#!/bin/sh\necho 2026-01-08T00:00:00Z\n' > "$STDIR/bin/date" || st_fail 'cannot write the sample clock'
+  chmod 0755 "$STDIR/bin/date" || st_fail 'cannot set the mode of the sample clock'
+  PATH="$STDIR/bin:$PATH"
+  : > "$STDIR/no-units"
+  for _u in $UNITS_ORDER; do printf '%s loaded active\n' "$_u"; done > "$STDIR/units"
   printf '%s %s\n' "$L_START_WORDS" 'sample start line' > "$STDIR/journal"
 
   st_tree clean
-  st_run clean check
+  st_run clean check "$STDIR/no-units"
   [ "$RC" = 0 ] && st_has 'check: ok' || st_fail "a clean tree: $OUT"
   st_ok 'a clean tree passes check'
+
+  st_tree stale
+  st_old 3 | sed 's/2026-01-09T03:04:05Z/2026-01-08T00:00:00Z/' > "$STDIR/stale/root$L_WAIVER"
+  cat < "$STDIR/stale/root$L_WAIVER" > "$STDIR/stale/old"
+  st_run stale install
+  { [ "$RC" = 2 ] && st_has 'refused: waiver-stale not_after reached' && st_untouched stale; } || st_fail "expired render waiver: $OUT"
+  st_ok 'an expired waiver with a running render service refuses before install'
 
   for _m in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
     _rel=${_m#*:}
@@ -955,18 +1162,180 @@ self_test_all() {
   { [ "$RC" = 0 ] && st_has 'pin digests written' && st_has 'pin waiver written' && st_has 'install: ok' &&
     [ "$(sha256sum < "$STDIR/ok/root$L_WAIVER")" = "$(sha256sum < "$STDIR/ok/out")" ] &&
     [ "$(sha256sum < "$STDIR/ok/root$L_DIGESTS")" = "$(sha256sum < "$STDIR/ok/stage/MANIFEST")" ] &&
-    [ "$(wc -l < "$STDIR/ok/root$L_DIGESTS")" -eq 9 ] &&
+    [ "$(wc -l < "$STDIR/ok/root$L_DIGESTS")" -eq 11 ] &&
     [ "$(grep -c -- "  $L_WITNESS_EXE$" "$STDIR/ok/root$L_DIGESTS")" -eq 1 ] &&
     [ "$(stat -c %a -- "$STDIR/ok/root$L_LIB/$L_WITNESS_EXE")" = 755 ] &&
     st_has "installed $L_WITNESS_EXE $(st_hash ok "$L_WITNESS_EXE")" &&
-    [ "$(printf '%s\n' "$OUT" | grep -c '^unit ')" -eq 4 ] && ! printf '%s\n' "$OUT" | grep -q -- "^unit .*witness" &&
+    [ "$(printf '%s\n' "$OUT" | awk '$1 == "unit" { printf "%s ", $2 }')" = "$UNITS_ORDER " ] &&
     [ "$(tail -n 1 -- "$STDIR/ok/root$L_DIGESTS")" = "$_sh  $K_SEAT_EXE" ] &&
     ! grep -q -- "$_sh" "$STDIR/ok/root$L_WAIVER" &&
+    ! grep -q -- "$(st_hash ok "$L_WITNESS_EXE")" "$STDIR/ok/root$L_WAIVER" &&
     st_has "unit $K_SEAT_UNIT active active would-restart"; } || st_fail "an install: $OUT"
-  st_ok 'an install passes, installs the dev witness without a unit line, and pins the digests (nine lines, the seat last) and the waiver (no seat)'
+  st_ok 'an install passes, installs the dev witness without a unit line, and pins the digests (eleven lines, the seat last) and the waiver (no seat)'
+  for _n in "$L_RENDER_EXE" "$L_RENDER_WITNESS_EXE"; do
+    _h=$(st_hash ok "$_n")
+    { [ "$(stat -c %a -- "$STDIR/ok/root$L_LIB/$_n")" = 755 ] && st_has "installed $_n $_h" &&
+      [ "$(grep -c -- "^$_h  $_n$" "$STDIR/ok/root$L_DIGESTS")" -eq 1 ] && grep -q -- "\"$_h\"" "$STDIR/ok/root$L_WAIVER"; } ||
+      st_fail "the install of $_n: $OUT"
+    st_ok "$_n is installed and pinned in the digests and the waiver"
+  done
+  for _u in "$L_RENDER_WITNESS_UNIT" "$L_RENDER_UNIT"; do
+    st_has "unit $_u active active would-restart" || st_fail "the unit $_u: $OUT"
+    st_ok "a running $_u would be restarted"
+  done
+
+  # An installed waiver that has the render pair: its pair is replaced like
+  # the other six, and nothing else but the epoch changes.
+  st_tree pair
+  st_old8 7 > "$STDIR/pair/root$L_WAIVER"
+  st_new pair 8 > "$STDIR/pair/out"
+  st_run pair install
+  { [ "$RC" = 0 ] && st_has 'pin waiver written' && [ "$(sha256sum < "$STDIR/pair/root$L_WAIVER")" = "$(sha256sum < "$STDIR/pair/out")" ]; } ||
+    st_fail "a waiver with the render pair: $OUT"
+  st_ok 'a waiver with the render pair has the pair replaced'
+
+  # A set-builds output that leaves out the pair, keeps the old pair, or has
+  # only one of it refuses, nothing renamed.
+  for _pc in drop keep half; do
+    st_tree "pair$_pc"
+    st_old8 7 > "$STDIR/pair$_pc/root$L_WAIVER"
+    st_old8 7 > "$STDIR/pair$_pc/old"
+    _rh=$(st_hash "pair$_pc" "$L_RENDER_EXE") _wh=$(st_hash "pair$_pc" "$L_RENDER_WITNESS_EXE")
+    case $_pc in
+      drop) st_new "pair$_pc" 8 | sed "s/,\"ataniq-render\":\"$_rh\",\"ataniq-render-witness\":\"$_wh\"//" ;;
+      keep) st_new "pair$_pc" 8 | sed "s/$_rh/$(st_hex 1)/; s/$_wh/$(st_hex 2)/" ;;
+      half) st_new "pair$_pc" 8 | sed "s/,\"ataniq-render-witness\":\"$_wh\"//" ;;
+    esac > "$STDIR/pair$_pc/out"
+    st_run "pair$_pc" install
+    { [ "$RC" = 2 ] && st_has 'refused: waiver changed: the new waiver is not the old one with only the epoch raised by one and the eight installed hashes' && st_untouched "pair$_pc"; } ||
+      st_fail "a set-builds output that does not pin the render pair, $_pc: $OUT"
+    st_ok "a set-builds output that does not pin the render pair refuses, $_pc, nothing renamed"
+  done
+
+  for trial in keys marker dangling gate-link pristine aware help-error help-timeout; do
+    st_tree "$trial"
+    base=$STDIR/$trial
+    gate=$base/root$K_DAEMON_STATE/gate
+    mkdir -p "$gate"
+    case $trial in
+      pristine) ;;
+      marker) : > "$gate/keys.enrolled" ;;
+      dangling) ln -s missing "$gate/keys.log" ;;
+      gate-link) mv "$gate" "$base/other"; ln -s "$base/other" "$gate" ;;
+      *) : > "$gate/keys.log" ;;
+    esac
+    candidate=$base/stage/$L_DAEMON_EXE
+    case $trial in
+      aware) ;;
+      help-error) sed '/--help/s/exit 0/exit 1/' "$candidate" > "$base/candidate" ;;
+      help-timeout)
+        sed "/--help/s/exit 0/trap '' TERM; exec sleep 60/" "$candidate" > "$base/candidate"
+        # Shorten the real deadlines only for the expected probe invocation.
+        mkdir "$base/bin"
+        real_timeout=$(command -v timeout)
+        cat > "$base/bin/timeout" <<EOF
+#!/bin/sh
+[ "\$1 \$2" = "--kill-after=5 30" ] || exec "$real_timeout" "\$@"
+shift 2
+command "$real_timeout" --kill-after=1 1 "\$@"
+rc=\$?
+echo "\$rc" > "$base/timeout-status"
+exit "\$rc"
+EOF
+        chmod 0755 "$base/bin/timeout" ;;
+      *) sed '/--help/d' "$candidate" > "$base/candidate" ;;
+    esac
+    if [ "$trial" != aware ]; then
+      mv "$base/candidate" "$candidate"
+      st_manifest "$trial"
+    fi
+    st_old 3 > "$base/old"
+    cat "$base/old" > "$STDIR/$trial/root$L_WAIVER"
+    st_new "$trial" 4 > "$base/out"
+    PATH="$base/bin:$PATH" st_run "$trial" install
+    case $trial in
+      pristine | aware)
+        { [ "$RC" = 0 ] && st_has 'install: ok' &&
+          [ "$(sha256sum < "$base/root$L_LIB/$L_DAEMON_EXE")" = "$(sha256sum < "$candidate")" ]; } ||
+          st_fail "$trial install (exit $RC): $OUT" ;;
+      *)
+        case $trial in
+          marker) detail='the seat gate holds keys.enrolled' ;;
+          gate-link) detail='cannot check the gate state folder' ;;
+          *) detail='the seat gate holds keys.log' ;;
+        esac
+        { [ "$RC" = 2 ] && st_has "refused: legacy-rollback $detail" && st_untouched "$trial"; } ||
+          st_fail "$trial rollback (exit $RC): $OUT"
+        if [ "$trial" = help-timeout ]; then
+          [ "$(cat "$base/timeout-status")" = 137 ] || st_fail "probe did not require KILL"
+        fi ;;
+    esac
+    st_ok "legacy rollback: $trial"
+  done
+
+  for side in control seat; do
+    for trial in old aware pristine unreadable folder-link marker-dir help-error; do
+      sample=$side-$trial
+      st_tree "$sample"
+      base=$STDIR/$sample
+      case $side in
+        control)
+          folder=$base/root$K_DAEMON_STATE/control
+          detail='the control journal holds key-add records'
+          if [ "$trial" = aware ] || [ "$trial" = help-error ]; then
+            candidate=$base/stage/$L_DAEMON_EXE
+            help_status=0
+            if [ "$trial" = help-error ]; then help_status=3; fi
+            sed '/--help/s/exit 0/echo "       ataniqd check-key-add-rollback --managed CONFIG"; exit '"$help_status"'/' "$candidate" > "$base/candidate"
+            mv "$base/candidate" "$candidate"
+            st_manifest "$sample"
+          fi ;;
+        seat)
+          folder=$base/root$K_JOURNAL
+          detail='the seat journal holds key-add words'
+          # The sample ELF has no program. Stand in for its help only,
+          # checking the verified temporary copy and the probe arguments.
+          mkdir "$base/bin"
+          real_timeout=$(command -v timeout)
+          cat > "$base/bin/timeout" <<EOF
+#!/bin/sh
+if [ "\${3%.*}" = "$base/root$L_LIB/.$K_SEAT_EXE" ]; then
+  [ "\$1 \$2 \$4 \$#" = "--kill-after=5 30 --help 4" ] || exit 1
+  echo "Usage: $K_SEAT_EXE" >&2
+  if [ "$trial" = aware ] || [ "$trial" = help-error ]; then echo "       $K_SEAT_EXE check-journal-rollback --seat-journal DIR" >&2; fi
+  if [ "$trial" = help-error ]; then exit 3; fi
+  exit 2
+fi
+exec "$real_timeout" "\$@"
+EOF
+          chmod 0755 "$base/bin/timeout" ;;
+      esac
+      mkdir -p "$folder" || st_fail "$sample folder"
+      case $trial in
+        pristine) ;;
+        unreadable) chmod 000 "$folder" || st_fail "$sample permissions" ;;
+        folder-link) mv "$folder" "$base/other" && ln -s "$base/other" "$folder" || st_fail "$sample link" ;;
+        marker-dir) mkdir "$folder/key-add.used" || st_fail "$sample marker" ;;
+        *) : > "$folder/key-add.used" ;;
+      esac
+      st_old 3 > "$base/old"
+      cat "$base/old" > "$STDIR/$sample/root$L_WAIVER"
+      st_new "$sample" 4 > "$base/out"
+      PATH="$base/bin:$PATH" st_run "$sample" install
+      if [ "$trial" = unreadable ]; then chmod 0700 "$folder"; fi
+      case $trial in
+        pristine | aware)
+          { [ "$RC" = 0 ] && st_has 'install: ok'; } || st_fail "$sample install (exit $RC): $OUT" ;;
+        *)
+          { [ "$RC" = 2 ] && st_has "refused: legacy-rollback $detail" && st_untouched "$sample"; } ||
+            st_fail "$sample rollback (exit $RC): $OUT" ;;
+      esac
+      st_ok "key-add rollback: $sample"
+    done
+  done
 
   st_tree nowaiver
-  st_run nowaiver install
+  st_run nowaiver install "$STDIR/no-units"
   { [ "$RC" = 0 ] && st_has 'pin waiver absent' && [ ! -e "$STDIR/nowaiver/root$L_WAIVER" ]; } || st_fail "an install with no waiver: $OUT"
   st_ok 'an install with no waiver passes and makes none'
 
@@ -975,7 +1344,7 @@ self_test_all() {
   st_old 3 > "$STDIR/outside/old"
   st_new outside 4 | sed 's/a sample/a sampLe/' > "$STDIR/outside/out"
   st_run outside install
-  { [ "$RC" = 2 ] && st_has 'refused: waiver changed: the new waiver is not the old one with only the epoch raised by one and the six installed hashes' && st_untouched outside; } || st_fail "a change outside builds: $OUT"
+  { [ "$RC" = 2 ] && st_has 'refused: waiver changed: the new waiver is not the old one with only the epoch raised by one and the eight installed hashes' && st_untouched outside; } || st_fail "a change outside builds: $OUT"
   st_ok 'a change outside builds and the epoch refuses, nothing renamed'
 
   st_tree sameepoch
@@ -983,7 +1352,7 @@ self_test_all() {
   st_old 3 > "$STDIR/sameepoch/old"
   st_new sameepoch 3 > "$STDIR/sameepoch/out"
   st_run sameepoch install
-  { [ "$RC" = 2 ] && st_has 'refused: waiver changed: the new waiver is not the old one with only the epoch raised by one and the six installed hashes' && st_untouched sameepoch; } || st_fail "the same epoch: $OUT"
+  { [ "$RC" = 2 ] && st_has 'refused: waiver changed: the new waiver is not the old one with only the epoch raised by one and the eight installed hashes' && st_untouched sameepoch; } || st_fail "the same epoch: $OUT"
   st_ok 'an epoch left as it was refuses'
 
   st_tree nines
@@ -998,7 +1367,7 @@ self_test_all() {
   st_tree linger
   st_old 3 > "$STDIR/linger/root$L_WAIVER"
   _w=$STDIR/linger/root$L_WAIVER _o=$STDIR/linger/out
-  printf '#!/bin/sh\ncat -- %s\n(_i=0; while [ "$_i" -lt 15 ] && [ "$(cat -- %s)" != "$(cat -- %s)" ]; do sleep 1; _i=$((_i + 1)); done; printf "LINGERED\\n"; : >%s) &\nexit 0\nbuild\t-tags=%s\n' \
+  printf '#!/bin/sh\nif [ "$1" = --help ]; then echo "ataniqd check-legacy-rollback --managed CONFIG"; exit 0; fi\ncat -- %s\n(_i=0; while [ "$_i" -lt 15 ] && [ "$(cat -- %s)" != "$(cat -- %s)" ]; do sleep 1; _i=$((_i + 1)); done; printf "LINGERED\\n"; : >%s) &\nexit 0\nbuild\t-tags=%s\n' \
     "$_o" "$_w" "$_o" "$STDIR/linger/done" "$K_DEV_TAG" > "$STDIR/linger/stage/$L_DAEMON_EXE"
   st_manifest linger
   st_new linger 4 > "$STDIR/linger/out"
@@ -1027,6 +1396,18 @@ self_test_all() {
   { [ "$RC" = 2 ] && st_has "refused: build-info $L_WITNESS_EXE" && st_untouched untaggedw; } || st_fail "an untagged dev witness: $OUT"
   st_ok 'an untagged dev witness refuses, nothing renamed'
 
+  for _rn in "$L_RENDER_EXE" "$L_RENDER_WITNESS_EXE"; do
+    st_tree untaggedr
+    printf 'sample\nbuild\t-trimpath=true\n' > "$STDIR/untaggedr/stage/$_rn"
+    st_manifest untaggedr
+    st_old 3 > "$STDIR/untaggedr/root$L_WAIVER"
+    st_old 3 > "$STDIR/untaggedr/old"
+    st_run untaggedr install
+    { [ "$RC" = 2 ] && st_has "refused: build-info $_rn" && st_untouched untaggedr; } || st_fail "an untagged $_rn: $OUT"
+    st_ok "an untagged $_rn refuses, nothing renamed"
+    rm -rf -- "$STDIR/untaggedr"
+  done
+
   st_seatcase dynseat 'a dynamic seat refuses, nothing renamed' "$(st_text | sed 's/CGO_ENABLED=0/CGO_ENABLED=1/')"
   st_seatcase tagseat 'a tagged seat refuses, nothing renamed' "$(st_text; printf 'build\t-tags=%s' "$K_DEV_TAG")"
   st_seatcase notrimseat 'a seat built without -trimpath refuses, nothing renamed' "$(st_text | sed '/-trimpath=true/d')"
@@ -1052,8 +1433,8 @@ self_test_all() {
   st_old 3 > "$STDIR/noseat/root$L_WAIVER"
   st_old 3 > "$STDIR/noseat/old"
   st_run noseat install
-  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the nine executables' && st_untouched noseat; } || st_fail "a stage without the seat: $OUT"
-  st_ok 'a stage of the eight executables without the seat refuses, nothing renamed'
+  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the eleven executables' && st_untouched noseat; } || st_fail "a stage without the seat: $OUT"
+  st_ok 'a stage of the ten executables without the seat refuses, nothing renamed'
 
   st_tree nowitness
   rm -f -- "$STDIR/nowitness/stage/$L_WITNESS_EXE"
@@ -1066,8 +1447,8 @@ self_test_all() {
   st_old 3 > "$STDIR/nowitness/root$L_WAIVER"
   st_old 3 > "$STDIR/nowitness/old"
   st_run nowitness install
-  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the nine executables' && st_untouched nowitness; } || st_fail "a stage without the dev witness: $OUT"
-  st_ok 'a stage of the eight executables without the dev witness refuses, nothing renamed'
+  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the eleven executables' && st_untouched nowitness; } || st_fail "a stage without the dev witness: $OUT"
+  st_ok 'a stage of the ten executables without the dev witness refuses, nothing renamed'
 
   st_tree link
   mv -- "$STDIR/link/stage/$L_HOOK_EXE" "$STDIR/link/hook"
@@ -1120,9 +1501,9 @@ self_test_all() {
   st_new lateq 4 > "$STDIR/lateq/out"
   st_units lateq "$K_SEAT_UNIT" query-failed-after
   st_run lateq install "$STDIR/units-lateq"
-  { [ "$RC" = 1 ] && [ "$(printf '%s\n' "$OUT" | grep -c '^installed ')" = 9 ] && ! st_has 'install: ok' &&
+  { [ "$RC" = 1 ] && [ "$(printf '%s\n' "$OUT" | grep -c '^installed ')" = 11 ] && ! st_has 'install: ok' &&
     [ "${OUT##*"$NL"}" = "failed: unit-state $K_SEAT_UNIT the state query failed after the restarts" ]; } || st_fail "a state query that fails after the restarts: $OUT"
-  st_ok 'a state query that fails after the restarts is a failure after the nine installs'
+  st_ok 'a state query that fails after the restarts is a failure after the eleven installs'
 
   say "self-test: ok, $ST_N cases"
 }
@@ -1130,7 +1511,11 @@ self_test_all() {
 # --- the modes ----------------------------------------------------------------
 
 if [ "$SELFTEST" = 1 ]; then
-  [ "$(id -u)" != 0 ] || { say 'refused: self-test-as-root the self-test runs as an unprivileged user'; exit 2; }
+  if [ "$(id -u)" = 0 ]; then
+    if [ -z "$MODE" ]; then say 'skip: key-add rollback: unreadable (root can read the sample folder)'; fi
+    say 'refused: self-test-as-root the self-test runs as an unprivileged user'
+    exit 2
+  fi
   _sha=$(helper_sha) || { say 'refused: usage cannot read the helper'; exit 2; }
   say "helper-sha256 $_sha"
   if [ -z "$MODE" ]; then

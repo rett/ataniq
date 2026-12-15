@@ -1,7 +1,13 @@
 # Ataniq
 
-Ataniq is a planned orchestration service for managing projects,
-agents, tools, and local or remote sessions through extensible feature packs.
+Ataniq is a planned orchestration service for managing projects, agents, tools,
+and local or remote sessions through extensible feature packs. The owner's
+ruling of 2026-12-05 directs Ataniq to manage persistent supervisors. Each is
+bound to a Qargi project and its skillset and dispatches Qargi's short-lived
+members. Qargi keeps tasks, skills, review and gates. Ataniq may define and change other agents
+and host fenced short-lived task agents with signed Qargi skillsets and
+owner-approved profile envelopes. This direction is not built yet.
+[The maturity table](docs/maturity.md) says what works today.
 
 ## Maturity
 
@@ -77,6 +83,10 @@ a scratch agent receives one injected message and one commit comes back through
 the intake, which the owner still runs by hand. It is not a qualification, it
 passes no case, and release builds do not contain it. See
 [the canary slice guide](docs/canary-slice.md).
+The render broker, `ataniq-render`, holds the paid generator keys and enforces
+the owner's signed budget envelopes for the managed leads' gates. It and its
+witness are provisional and unqualified, and only the dev launch build contains
+them. See [the render broker guide](docs/render-broker.md).
 
 ## Architecture decisions
 

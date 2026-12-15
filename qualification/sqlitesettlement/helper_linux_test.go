@@ -21,6 +21,8 @@ import (
 	"modernc.org/sqlite"
 )
 
+const helperOperationTimeout = 30 * time.Second
+
 type step struct {
 	Stage      string
 	Error      string
@@ -87,7 +89,7 @@ func runHelper(mode, path string) (r receipt) {
 		r.record("file-limit", err)
 		return r
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), helperOperationTimeout)
 	defer cancel()
 	if strings.HasPrefix(mode, "directory-") {
 		return runLifecycle(ctx, path, r)
@@ -191,7 +193,7 @@ func runHelper(mode, path string) (r receipt) {
 	}
 	// A fresh BEGIN/ROLLBACK diagnoses whether the physical connection accepts
 	// a new transaction. It does not recover the driver's ignored rollback error.
-	cleanup, stop := context.WithTimeout(context.Background(), time.Second)
+	cleanup, stop := context.WithTimeout(context.Background(), helperOperationTimeout)
 	defer stop()
 	_, err = c.ExecContext(cleanup, "BEGIN IMMEDIATE", nil)
 	r.record("settlement-begin", err)

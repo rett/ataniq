@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net"
+	"slices"
 	"sync"
 	"time"
 )
@@ -243,7 +244,7 @@ func (c *Client) Connected() (since time.Time, ok bool) {
 func (c *Client) Caps() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return append([]string(nil), c.caps...)
+	return slices.Clone(c.caps)
 }
 
 // LastError is the reason the client is not connected, or last was not: the

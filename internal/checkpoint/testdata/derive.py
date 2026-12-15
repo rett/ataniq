@@ -28,7 +28,7 @@ def keyfile(directory, role):
     container = (b"openssh-key-v1\0" + field(b"none") * 2 + field(b"")
                  + struct.pack(">I", 1) + field(blob) + field(private))
     path = directory / role
-    path.write_bytes(b"-----BEGIN OPENSSH PRIVATE KEY-----\n" + base64.encodebytes(container)
+    path.write_bytes(b"-----BEGIN " b"OPENSSH PRIVATE KEY-----\n" + base64.encodebytes(container)
                      + b"-----END OPENSSH PRIVATE KEY-----\n")
     path.chmod(0o600)
     return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unsafe"
 
 	"ataniq/internal/approval/record"
 )
@@ -43,7 +44,10 @@ func journalCheck(args []string, out, errout io.Writer) int {
 	if *sha != "" && !record.IsLowerHex(*sha, 64) {
 		return fail("--card-sha256 is not 64 lower-case hexadecimal digits")
 	}
-	res, err := readJournalOnly(*dir)
+	res, f, err := readJournalOnly(*dir, false)
+	if f != nil {
+		defer f.Close()
+	}
 	if err != nil {
 		var d *damageError
 		if errors.As(err, &d) {
@@ -96,6 +100,74 @@ func journalCheck(args []string, out, errout io.Writer) int {
 	return 0
 }
 
+const rollbackUsage = "ataniq-seat check-journal-rollback --seat-journal DIR"
+
+// checkJournalRollback reads the stopped seat's journal without creating
+// the marker or repairing the tail. Hold the writer's lock through the
+// marker check so a live seat cannot append between the two checks.
+func checkJournalRollback(args []string, out, errout io.Writer) int {
+	if len(args) != 2 || args[0] != "--seat-journal" || !filepath.IsAbs(args[1]) || filepath.Clean(args[1]) != args[1] {
+		fmt.Fprintln(errout, "Usage: "+rollbackUsage)
+		return 2
+	}
+	dir := args[1]
+	res, f, err := readJournalOnly(dir, true)
+	if f != nil {
+		defer f.Close()
+	}
+	if errors.Is(err, errOpenLocked) {
+		fmt.Fprintln(errout, "ataniq-seat check-journal-rollback: another writer holds the journal")
+		return 1
+	}
+	if err != nil || res.torn != 0 {
+		fmt.Fprintln(errout, "ataniq-seat check-journal-rollback: the journal cannot be read in full")
+		return 1
+	}
+	return f.checkRollback(res, out, errout)
+}
+
+type journalReader struct {
+	dir, file *os.File
+}
+
+func (r *journalReader) Close() {
+	r.file.Close()
+	r.dir.Close()
+}
+
+func (r *journalReader) checkRollback(res *replay, out, errout io.Writer) int {
+	// The path may now name another folder. Inspect the one that
+	// supplied the locked journal, including a marker that is a link.
+	err := statKeyAddMarker(r.dir)
+	if err != nil && !errors.Is(err, syscall.ENOENT) {
+		fmt.Fprintln(errout, "ataniq-seat check-journal-rollback: the marker cannot be checked")
+		return 1
+	}
+	if err == nil || res.keyAddUsed {
+		fmt.Fprintln(errout, "refused: legacy-rollback the seat journal holds key-add words")
+		return 1
+	}
+	fmt.Fprintln(out, "journal rollback check passed: no key-add marker or words")
+	return 0
+}
+
+// The standard library's syscall package has no Fstatat wrapper on
+// Linux/amd64. Keep the seat's system calls within the standard library.
+func statKeyAddMarker(dir *os.File) error {
+	const atSymlinkNoFollow = 0x100
+	name, err := syscall.BytePtrFromString(keyAddMarker)
+	if err != nil {
+		return err
+	}
+	var st syscall.Stat_t
+	_, _, errno := syscall.Syscall6(syscall.SYS_NEWFSTATAT, dir.Fd(),
+		uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&st)), atSymlinkNoFollow, 0, 0)
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
 // shortGate writes a gate's fingerprint as the card draws it: the first 6
 // digits and the last 2.
 func shortGate(g string) string {
@@ -106,24 +178,33 @@ func shortGate(g string) string {
 }
 
 // readJournalOnly replays the journal in dir for reading only: the folder and
-// the file are opened without following a link, nothing is locked, written or
-// cut, and a torn tail is reported, not repaired.
-func readJournalOnly(dir string) (*replay, error) {
+// the file are opened without following a link. A torn tail is reported,
+// never repaired. The caller closes the reader to release both descriptors
+// and any lock.
+func readJournalOnly(dir string, lock bool) (*replay, *journalReader, error) {
 	dfd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, errOpenFolder
+		return nil, nil, errOpenFolder
 	}
-	df := os.NewFile(uintptr(dfd), "folder")
-	defer df.Close()
+	df := os.NewFile(uintptr(dfd), dir)
 	fd, err := syscall.Openat(dfd, journalFileName, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, errOpenFile
+		df.Close()
+		return nil, nil, errOpenFile
 	}
 	f := os.NewFile(uintptr(fd), "journal")
-	defer f.Close()
+	reader := &journalReader{dir: df, file: f}
+	if lock {
+		if err := lockJournal(fd); err != nil {
+			reader.Close()
+			return nil, nil, err
+		}
+	}
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
-		return nil, errOpenFile
+		reader.Close()
+		return nil, nil, errOpenFile
 	}
-	return replayJournal(f, fi.Size(), journalMaxFile, true)
+	res, err := replayJournal(f, fi.Size(), journalMaxFile, true)
+	return res, reader, err
 }

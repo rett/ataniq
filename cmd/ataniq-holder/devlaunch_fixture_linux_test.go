@@ -88,6 +88,7 @@ func TestDevManagedFixture(t *testing.T) {
 		// pass either way, and the run ends at the empty seam.
 		for _, digest := range []string{hexOf('6', 64), hexOf('7', 64)} {
 			f.writeInputs(func(_ map[string]any, m *managedprovision.Managed) { m.ProfileDigest = digest })
+			f.approveInputs()
 			if out := f.refusedWith(codeNotReady, f.lineArgs()...); out != f.notReady() {
 				t.Errorf("inputs with profile digest %s: stderr %q, want %q", digest[:4], out, f.notReady())
 			}

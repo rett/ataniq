@@ -159,7 +159,9 @@ var (
 	ErrAssertionRefused = errors.New("seatapp: the assertion was not accepted")
 	// ErrKeyRevoked says that the session's credential is revoked or no
 	// longer on the daemon's list.
-	ErrKeyRevoked = errors.New("seatapp: the passkey is no longer paired")
+	ErrKeyRevoked   = errors.New("seatapp: the passkey is no longer paired")
+	ErrKeyProbation = errors.New("seatapp: credential probation prevents this key change")
+	ErrClockBack    = errors.New("seatapp: the gate clock is before the newest record")
 	// ErrKindRefused says that the card's project does not take decisions
 	// from the credential's kind.
 	ErrKindRefused = errors.New("seatapp: the project does not take this kind of passkey")

@@ -15,20 +15,29 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+type initOptions struct {
+	managed, restored, leaveJournal bool
+}
+
 func (a *app) initCmd(args []string) int {
 	var stateDir string
 	var label *string
-	var restored, leaveJournal bool
+	var opts initOptions
 	if code := a.flags("init", args, func(fs *flag.FlagSet) {
 		fs.StringVar(&stateDir, "state-dir", "", "state folder")
-		fs.BoolVar(&restored, "restored", false, "start a fresh store incarnation for a restored authority key")
-		fs.BoolVar(&leaveJournal, "leave-old-journal", false, "acknowledge that the journal left in place will be unusable after restore")
+		fs.BoolVar(&opts.managed, "managed", false, "initialize the identity for a managed daemon without creating its journal")
+		fs.BoolVar(&opts.restored, "restored", false, "start a fresh store incarnation for a restored authority key")
+		fs.BoolVar(&opts.leaveJournal, "leave-old-journal", false, "acknowledge that the journal left in place will be unusable after restore")
 		fs.Func("label", "display label", func(value string) error {
 			label = &value
 			return instanceid.ValidateLabel(value)
 		})
 	}); code >= 0 {
 		return code
+	}
+	if opts.managed && opts.restored {
+		fmt.Fprintln(a.stderr, "ataniqd init: --managed and --restored exclude each other")
+		return leaddaemon.ExitUsage
 	}
 	if os.Geteuid() == 0 {
 		fmt.Fprintln(a.stderr, "ataniqd init: refusing to initialize as root")
@@ -41,15 +50,15 @@ func (a *app) initCmd(args []string) int {
 			return leaddaemon.ExitConfig
 		}
 	}
-	if restored && label != nil {
+	if opts.restored && label != nil {
 		fmt.Fprintln(a.stderr, "ataniqd init: --restored and --label exclude each other")
 		return leaddaemon.ExitUsage
 	}
-	if leaveJournal && !restored {
+	if opts.leaveJournal && !opts.restored {
 		fmt.Fprintln(a.stderr, "ataniqd init: --leave-old-journal requires --restored")
 		return leaddaemon.ExitUsage
 	}
-	result, err := a.initializeInstance(stateDir, label, restored, leaveJournal)
+	result, err := a.initializeInstance(stateDir, label, opts)
 	if err != nil {
 		fmt.Fprintln(a.stderr, "ataniqd init:", leaddaemon.SafeText(err.Error()))
 		return leaddaemon.ExitState
@@ -62,14 +71,14 @@ func (a *app) initCmd(args []string) int {
 	switch result.Journal {
 	case "migrated":
 		fmt.Fprintf(a.stdout, "journal=migrated records=%d backup=%s/%s\n", result.Records, leaddaemon.RegistryDirName, leadregistry.LegacyFileName)
-	case "created", "existing":
+	case "none", "created", "existing":
 		fmt.Fprintf(a.stdout, "journal=%s\n", result.Journal)
 	}
 	return leaddaemon.ExitOK
 }
 
-func (a *app) initializeInstance(stateDir string, label *string, restored, leaveJournal bool) (leadregistry.InitResult, error) {
-	root, err := instanceid.OpenRoot(stateDir, !restored)
+func (a *app) initializeInstance(stateDir string, label *string, opts initOptions) (leadregistry.InitResult, error) {
+	root, err := instanceid.OpenRoot(stateDir, !opts.restored)
 	if err != nil {
 		return leadregistry.InitResult{}, err
 	}
@@ -81,14 +90,14 @@ func (a *app) initializeInstance(stateDir string, label *string, restored, leave
 	if err := a.cleanRegistryChecks(root); err != nil {
 		return leadregistry.InitResult{}, err
 	}
-	current, err := instanceid.CheckInit(root, restored)
+	current, err := instanceid.CheckInit(root, opts.restored)
 	if errors.Is(err, instanceid.ErrMissing) {
 		return leadregistry.InitResult{}, missingKeyError(stateDir, root)
 	}
 	if err != nil {
 		return leadregistry.InitResult{}, err
 	}
-	if restored {
+	if opts.restored {
 		lock, err := leadlock.Acquire(leadlock.DaemonPath(stateDir))
 		if err != nil {
 			return leadregistry.InitResult{}, err
@@ -100,7 +109,7 @@ func (a *app) initializeInstance(stateDir string, label *string, restored, leave
 		}
 		if header != nil {
 			warning := fmt.Sprintf("the journal at %s will be unusable in the new incarnation", journalPath(stateDir))
-			if !leaveJournal {
+			if !opts.leaveJournal {
 				return leadregistry.InitResult{}, fmt.Errorf("%s; move it offline or acknowledge with --leave-old-journal; see %s", warning, restoreGuide)
 			}
 			fmt.Fprintf(a.stderr, "ataniqd init: warning: %s; see %s\n", leaddaemon.SafeText(warning), restoreGuide)
@@ -115,7 +124,12 @@ func (a *app) initializeInstance(stateDir string, label *string, restored, leave
 	if label != nil {
 		display = *label
 	}
-	result, err := leadregistry.InitInstanceAt(root, leaddaemon.RegistryDirName, display)
+	var result leadregistry.InitResult
+	if opts.managed {
+		result, err = leadregistry.InitManagedInstanceAt(root, display)
+	} else {
+		result, err = leadregistry.InitInstanceAt(root, leaddaemon.RegistryDirName, display)
+	}
 	if err != nil {
 		if errors.Is(err, instanceid.ErrMissing) {
 			return result, missingKeyError(stateDir, root)

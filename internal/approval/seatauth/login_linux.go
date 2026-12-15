@@ -33,7 +33,7 @@ func (a *Auth) SeatLoginChallenge(_ context.Context, src ownerwire.Source, g own
 	}
 	allow := [][]byte{}
 	for i := len(keys) - 1; i >= 0 && len(allow) < ownerwire.MaxLoginAllow; i-- {
-		if k := keys[i]; !k.Revoked && keyOf(k, src.Principal) && a.KindAccepted(k.Kind, "") {
+		if k := keys[i]; !k.Revoked && k.Class == seatkeys.ClassOwner && keyOf(k, src.Principal) && a.KindAccepted(k.Kind, "") {
 			allow = append(allow, bytes.Clone(k.CredentialID))
 		}
 	}

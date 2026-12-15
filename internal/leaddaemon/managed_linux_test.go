@@ -31,6 +31,7 @@ import (
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadunit"
+	"ataniq/internal/managedprovision"
 	"ataniq/internal/seatgate"
 	"ataniq/internal/unitid"
 	"ataniq/internal/viewwire"
@@ -51,11 +52,13 @@ func (r *mrRig) requested(project string) ([]byte, leadregistry.Intent) {
 // rootGrant is an approved grant of the dev request's root desk for the lead
 // of project, which follows no launch.
 func (r *mrRig) rootGrant(project string) StartGrant {
-	return StartGrant{Principal: deskcontrol.Principal{Issuer: r.id.Authority, ClientID: "devlaunch-root"}, Root: true,
+	digest := strings.Repeat("12", 32)
+	card := `{"kind":"start","schema":"ataniq.control-card/1","start":{"definition":{"sha256":"` + digest + `"}}}`
+	return StartGrant{ApprovedCard: card, Principal: deskcontrol.Principal{Issuer: r.id.Authority, ClientID: "devlaunch-root"}, Root: true,
 		Epoch: 1, Target: r.target(project), Project: project, Role: "lead",
-		Start:   controlcard.Start{Key: controlcard.Key{Home: r.id.Authority, Project: project, Role: "lead"}, Role: "lead"},
-		Approve: true, Decision: controlcard.Decision{Kind: controlcard.DecisionKindSeatStart, CardID: "card-9",
-			CardSHA256: strings.Repeat("d5", 32), DecidedAt: "2026-03-04T05:06:07Z"}}
+		Start:   controlcard.Start{Definition: controlcard.Definition{SHA256: digest}, Key: controlcard.Key{Home: r.id.Authority, Project: project, Role: "lead"}, Role: "lead"},
+		Approve: true, Decision: controlcard.Decision{Kind: controlcard.DecisionKindSeatStart, CardID: "cc-card-9",
+			CardSHA256: managedprovision.Digest([]byte(card)), DecidedAt: "2026-03-04T05:06:07Z"}}
 }
 
 func wantExit(t *testing.T, x *mrRun, err error, code int, part string) {

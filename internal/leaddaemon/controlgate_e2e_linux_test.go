@@ -17,6 +17,7 @@ import (
 	"ataniq/internal/approval/ownerwire"
 	"ataniq/internal/approval/record"
 	"ataniq/internal/approval/seatauth"
+	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/approval/webauthntest"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/seatapp"
@@ -251,10 +252,10 @@ func init() {
 		if err != nil || card.Code != info.Code || card.Gate != r.gateID.Fingerprint() || card.Window == nil || len(card.Window.Leads) != 2 || card.Ended {
 			t.Fatalf("card %+v %v", card, err)
 		}
-		if _, err := link.ControlAct(dctx, seatapp.ControlActRequest{Act: seatapp.ControlActLock, Principal: cgOther.ClientID}); err != nil {
+		if _, err := link.ControlAct(dctx, seatapp.ControlActRequest{Credential: r.cred, Act: seatapp.ControlActLock, Principal: cgOther.ClientID}); err != nil {
 			t.Fatalf("lock: %v", err)
 		}
-		un, err := link.ControlAct(dctx, seatapp.ControlActRequest{Act: seatapp.ControlActUnlock, Principal: cgOther.ClientID})
+		un, err := link.ControlAct(dctx, seatapp.ControlActRequest{Credential: r.cred, Act: seatapp.ControlActUnlock, Principal: cgOther.ClientID})
 		if err != nil || !ownerwire.ValidControlCardID(un.Card) {
 			t.Fatalf("unlock: %+v %v", un, err)
 		}
@@ -373,9 +374,11 @@ func init() {
 		if code != "" {
 			t.Fatal(code)
 		}
-		if err := r.keys.RevokeKeys([]string{cred2}, cgStart); err != nil {
-			t.Fatal(err)
+		remove := r.removalCard(cred2)
+		if got, code := r.decideCard(remove, "approve"); code != "" || got.State != cgApproved {
+			t.Fatalf("signed removal %+v, %s", got, code)
 		}
+
 		if _, code := r.decide(ch.ChallengeID, ref.ID, d, "approve", cgSign(t, phone2, ch.Challenge)); code != ownerwire.CodeKeyRevoked {
 			t.Fatalf("revoked between challenge and decide: %s", code)
 		}
@@ -473,6 +476,57 @@ func init() {
 		}
 		if _, code := r.act(ownerwire.ControlActUnlock, cgOwner, 0); code != ownerwire.CodeNotLocked {
 			t.Fatalf("an unlock after the unlock: %s", code)
+		}
+	})
+
+	cgCase("TruncatedStartSkills", func(t *testing.T) {
+		r := newCGRig(t)
+		r.seatUp()
+		conn, epoch := r.openWindow(cgOwner, "tools")
+		start := cgStartBlock()
+		start.Skills = &controlcard.Skills{InstructionSHA256: strings.Repeat("a", 64), More: 1}
+		for i := 0; i < controlcard.MaxSkillRows; i++ {
+			start.Skills.Packs = append(start.Skills.Packs, controlcard.SkillPack{Name: fmt.Sprintf("pack-%02d", i), SHA256: strings.Repeat("b", 64)})
+		}
+		var decisions []bool
+		ref, err := r.svc.RaiseStart(cgOwner, conn, epoch, cgNonce, start, func(approve bool, _ controlcard.Decision, _ time.Time) error {
+			decisions = append(decisions, approve)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := r.digest(ref.ID)
+		if _, code := r.challenge(ref.ID, digest, "approve"); code != "decision-invalid" {
+			t.Fatalf("approval challenge: %q", code)
+		}
+		store := r.auth.Store()
+		if store.Len(seatauth.KindDecision) != 0 {
+			t.Fatal("approval challenge issued")
+		}
+		// Give the phone an otherwise valid outstanding approval challenge to
+		// exercise commit independently of challenge issuance.
+		nonce, err := store.DrawNonce(ownerwire.NonceBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch, err := ownerwire.ControlChallenge(r.gate.Instance, ref.ID, digest, "approve", nonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := &seatauth.Entry{Kind: seatauth.KindDecision, Session: r.seatID.Fingerprint()[:16], Nonce: nonce, Challenge: ch,
+			Ends: cgStart.Add(time.Minute), EndsWall: cgStart.Add(time.Minute), Credential: r.cred, Subject: ref.ID}
+		if err := store.Add(e, cgStart); err != nil {
+			t.Fatal(err)
+		}
+		if _, code := r.decide(e.ID, ref.ID, digest, "approve", cgSign(t, r.phone, ch)); code != "decision-invalid" {
+			t.Fatalf("signed approval: %q", code)
+		}
+		if len(decisions) != 0 || r.showState(ref.ID) != cgPending {
+			t.Fatal("approval changed the pending card")
+		}
+		if out, code := r.decideCard(ref.ID, "deny"); code != "" || out.State != cgDenied || !slices.Equal(decisions, []bool{false}) {
+			t.Fatalf("deny: %+v %s, decisions %v", out, code, decisions)
 		}
 	})
 
@@ -649,4 +703,252 @@ func init() {
 			}
 		}
 	})
+}
+
+func TestOwnerKeyRemovalDecision(t *testing.T) {
+	r := newCGRig(t)
+	id := r.removalCard(r.cred)
+	digest := r.digest(id)
+	challenge, code := r.challenge(id, digest, "approve")
+	if code != "" {
+		t.Fatal(code)
+	}
+	other, err := ownerwire.ControlChallenge(r.gate.Instance, id, digest, "approve", challenge.Nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(other, challenge.Challenge) {
+		t.Fatal("ordinary control domain reused")
+	}
+	if _, code = r.decide(challenge.ChallengeID, id, digest, "approve", cgSign(t, r.phone, other)); code != "assertion-invalid" {
+		t.Fatalf("control-domain assertion: %s", code)
+	}
+	if res, code := r.decideCard(id, "deny"); code != "" || res.State != cgDenied {
+		t.Fatalf("deny %+v %s", res, code)
+	}
+	if keys, err := r.keys.EnrollmentKeys(); err != nil || len(keys) != 1 || keys[0].Revoked {
+		t.Fatalf("after deny: %+v %v", keys, err)
+	}
+
+	// Both removals must be eligible when requested. Only the change in
+	// live count after the first decision should void the other card.
+	_, second := r.pair(cgStart.Add(-seatkeys.NewFor))
+	last := r.removalCard(r.cred)
+	if res, code := r.decideCard(r.removalCard(second), "approve"); code != "" || res.State != cgApproved {
+		t.Fatalf("remove other key: %+v %s", res, code)
+	}
+	if _, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: r.cred, RemoveKeyID: second}); code != "removal-target-unavailable" {
+		t.Fatalf("live caller, revoked target: %s", code)
+	}
+	if _, code := r.decideCard(last, "approve"); code != "approval-void" {
+		t.Fatalf("stale last-key warning: %s", code)
+	}
+	if res, code := r.decideCard(r.removalCard(r.cred), "approve"); code != "" || res.State != cgApproved {
+		t.Fatalf("remove last: %+v %s", res, code)
+	}
+	if _, err := r.keys.EnrollmentKeys(); !errors.Is(err, seatkeys.ErrOwnerRecovery) {
+		t.Fatalf("after removal: %v", err)
+	}
+	if _, code := r.act(ownerwire.ControlActLock, cgOwner, 0); code != ownerwire.CodeKeyRevoked {
+		t.Fatalf("revoked caller in recovery: %s", code)
+	}
+
+}
+
+func TestKeyRemovalProbationRequest(t *testing.T) {
+	r := newCGRig(t)
+	_, second := r.pair(cgStart)
+	_, third := r.pair(cgStart)
+	if _, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: r.cred, RemoveKeyID: r.cred}); code != "key-probation" {
+		t.Fatalf("leaving only probationary keys: %s", code)
+	}
+	if len(r.acts) != 0 || len(r.cardEvents()) != 0 || len(r.state().Pending) != 0 {
+		t.Fatal("refused removal recorded an act or raised a card")
+	}
+	// A probationary key can still request removal of another new key.
+	if _, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: second, RemoveKeyID: third}); code != "" {
+		t.Fatalf("leaving the first key: %s", code)
+	}
+	// Once the first key is gone, a clock step back into probation
+	// must not give its exemption to the oldest remaining key.
+	r.clk.advance(seatkeys.NewFor)
+	if res, code := r.decideCard(r.removalCard(r.cred), "approve"); code != "" || res.State != cgApproved {
+		t.Fatalf("remove first at the boundary: %+v %s", res, code)
+	}
+	r.clk.advance(-time.Second)
+	if _, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: second, RemoveKeyID: third}); code != "key-probation" {
+		t.Fatalf("leaving the second key after a clock step: %s", code)
+	}
+}
+
+func TestKeyRemovalAndKeyAddProbationChallenge(t *testing.T) {
+	r := newCGRig(t)
+	// Set the clock to the first credential's pairing time. Both keys
+	// are brand new, but the enrollment's first may approve immediately.
+	keys, err := r.keys.EnrollmentKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := keys[0].PairedAt
+	r.clk.advance(now.Sub(r.clk.now()))
+	phone, second := r.pair(now)
+	remove := r.removalCard(second)
+
+	// The daemon has no add ceremony yet. Publish a canonical add card
+	// directly to exercise the same challenge path as a removal.
+	expires := now.Add(5 * time.Minute)
+	add := controlcard.Card{Schema: controlcard.Schema, Kind: controlcard.KindKeyAdd, ID: "cc-add", Code: "P8A-6HJ",
+		Home: controlcard.Home{Name: cgHome, Gate: r.gate.Instance}, Requested: record.FormatTime(now), SeatKeys: 2,
+		AddKey: &controlcard.AddKey{Principal: "seat-1", ID: strings.Repeat("ab", 8), CredentialSHA256: strings.Repeat("ab", 32),
+			KeySHA256: strings.Repeat("cd", 32), Words: strings.Fields(cgWords), Kind: "passkey",
+			AAGUID: "00112233-4455-6677-8899-aabbccddeeff", Expires: record.FormatTime(expires)}}
+	if _, err := r.svc.store(&heldCard{asked: now, expires: expires}, add, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{remove, add.ID} {
+		d := r.digest(id)
+		before := r.auth.Store().Len(seatauth.KindDecision)
+		if _, code := r.challengeAs(id, d, "approve", second); code != "key-probation" {
+			t.Fatalf("%s approve: %s", id, code)
+		}
+		if r.auth.Store().Len(seatauth.KindDecision) != before {
+			t.Fatalf("%s stored a refused challenge", id)
+		}
+		if _, code := r.challenge(id, d, "approve"); code != "" {
+			t.Fatalf("%s first key: %s", id, code)
+		}
+		ch, code := r.challengeAs(id, d, "deny", second)
+		if code != "" {
+			t.Fatalf("%s deny: %s", id, code)
+		}
+		if id == remove {
+			if res, code := r.decide(ch.ChallengeID, id, d, "deny", cgSign(t, phone, ch.Challenge)); code != "" || res.State != cgDenied {
+				t.Fatalf("signed denial: %+v %s", res, code)
+			}
+		}
+	}
+}
+
+type cgRefuseRemoval struct {
+	*seatkeys.KeyFile
+	err error
+}
+
+func (k cgRefuseRemoval) RemoveOwnerKey(string, string, string, int, time.Time) error {
+	return k.err
+}
+
+func TestKeyRemovalApplyRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{seatkeys.ErrProbation, "key-probation"},
+		{seatkeys.ErrClockBack, "clock-back"},
+		{seatkeys.ErrKeyUnknown, "approval-void"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			r := newCGRig(t)
+			id := r.removalCard(r.cred)
+			// Inject at apply only. A real removal has no clock floor.
+			r.svc.cfg.Keys = cgRefuseRemoval{r.keys, fmt.Errorf("apply: %w", tc.err)}
+			if _, code := r.decideCard(id, "approve"); code != tc.want {
+				t.Fatalf("got %q, want %q", code, tc.want)
+			}
+			if state := r.showState(id); state != cgVoid {
+				t.Fatalf("card ended %s", state)
+			}
+		})
+	}
+}
+
+func (r *cgRig) removalCard(target string) string {
+	r.t.Helper()
+	res, code := r.call(ownerwire.SeatControlParams{Verb: "act", Act: "key-remove", Credential: r.cred, RemoveKeyID: target})
+	if code != "" {
+		r.t.Fatal(code)
+	}
+	return res.Acted.Card
+}
+
+type cgBeforeDecision struct {
+	ControlDesk
+	before func()
+}
+
+func (d cgBeforeDecision) DecideVerified(id deskcontrol.RequestID, approve bool, e deskcontrol.DecisionEvidence) (deskcontrol.Outcome, error) {
+	d.before()
+	return d.ControlDesk.DecideVerified(id, approve, e)
+}
+
+// Observe the verified removal assertion before it enters commit.
+type cgCounterSignal struct {
+	*seatkeys.KeyFile
+	verified chan struct{}
+}
+
+func (k cgCounterSignal) RaiseCounter(id string, count uint32, at time.Time) error {
+	err := k.KeyFile.RaiseCounter(id, count, at)
+	close(k.verified)
+	return err
+}
+
+func TestSignedRemovalAfterWindowDecision(t *testing.T) {
+	r := newCGRig(t)
+	signal := cgCounterSignal{r.keys, make(chan struct{})}
+	auth, err := seatauth.New(seatauth.Config{Keys: signal, Now: func() (time.Time, time.Time) { n := r.clk.now(); return n, n }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.svc.cfg.Auth = auth
+	r.seatUp()
+	conn, _ := r.connect(cgOwner)
+	_, window := r.raise(cgOwner, conn, "tools")
+	// Use a separate signing key for removal so only its assertion
+	// advances a counter. Remove the key signing the window decision.
+	signer, second := r.pair(cgStart.Add(-seatkeys.NewFor))
+	signer.CounterStep = 1
+	removal := r.removalCard(r.cred)
+	digest := r.digest(removal)
+	ch, code := r.challengeAs(removal, digest, "approve", second)
+	if code != "" {
+		t.Fatal(code)
+	}
+	sig := cgSign(t, signer, ch.Challenge)
+	removed := make(chan string, 1)
+	r.svc.cfg.Desk = cgBeforeDecision{r.desk, func() {
+		if r.svc.authority.TryLock() {
+			r.svc.authority.Unlock()
+			t.Fatal("window decision lost the removal lock before its effect")
+		}
+		go func() {
+			res, code := r.decide(ch.ChallengeID, removal, digest, "approve", sig)
+			if code != "" {
+				removed <- code
+			} else {
+				removed <- res.State
+			}
+		}()
+		select {
+		case <-signal.verified:
+		case result := <-removed:
+			t.Fatalf("removal returned before verification: %s", result)
+		case <-time.After(5 * time.Second):
+			t.Fatal("removal did not reach verification")
+		}
+		keys, err := r.keys.Keys()
+		if err != nil || len(keys) != 2 || keys[0].Revoked {
+			t.Fatalf("removal overtook the window decision: %+v %v", keys, err)
+		}
+	}}
+	if got, code := r.decideCard(window.ID, "approve"); code != "" || got.State != cgApproved {
+		t.Fatalf("window decision %+v %s", got, code)
+	}
+	if got := <-removed; got != cgApproved {
+		t.Fatalf("signed removal: %s", got)
+	}
+	keys, err := r.keys.EnrollmentKeys()
+	if err != nil || len(keys) != 2 || keys[0].ID != r.cred || !keys[0].Revoked || keys[1].Revoked || r.desk.State(cgOwner).Window == nil {
+		t.Fatalf("final keys %+v, %v, window %+v", keys, err, r.desk.State(cgOwner).Window)
+	}
 }

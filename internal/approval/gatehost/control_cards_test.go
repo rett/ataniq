@@ -87,7 +87,7 @@ func ccParams(t testing.TB, verb string) json.RawMessage {
 	case ownerwire.ControlVerbShow:
 		p.Card = ccCardID
 	case ownerwire.ControlVerbAct:
-		p.Act, p.Principal = ownerwire.ControlActLock, "desk:owner"
+		p.Act, p.Principal, p.Credential = ownerwire.ControlActLock, "desk:owner", "fedcba9876543210"
 	case ownerwire.ControlVerbChallenge:
 		p.Card, p.CardSHA256, p.Decision, p.Credential = ccCardID, ccDigest, "approve", "fedcba9876543210"
 	case ownerwire.ControlVerbDecide:
@@ -290,12 +290,16 @@ func TestControlCards(t *testing.T) {
 			{ccWord(ownerwire.CodeChallengeStale), ownerwire.ControlVerbDecide, "challenge-stale", false},
 			{ccWord(ownerwire.CodeChallengesFull), ownerwire.ControlVerbChallenge, "challenges-full", false},
 			{ccWord(ownerwire.CodeKeyRevoked), ownerwire.ControlVerbDecide, "key-revoked", false},
+			{ccWord(ownerwire.CodeKeyProbation), ownerwire.ControlVerbAct, "key-probation", false},
+			{ccWord(ownerwire.CodeKeyProbation), ownerwire.ControlVerbChallenge, "key-probation", false},
+			{ccWord(ownerwire.CodeClockBack), ownerwire.ControlVerbDecide, "clock-back", false},
 			{ccWord(ownerwire.CodeKindRefused), ownerwire.ControlVerbChallenge, "kind-refused", false},
 			{ccWord(CodeKeyUnknown), ownerwire.ControlVerbChallenge, "key-unknown", true},
 			{ccWord(ownerwire.CodeAssertionInvalid), ownerwire.ControlVerbDecide, "assertion-invalid", true},
 			{ccWord(CodeBadParams), ownerwire.ControlVerbDecide, "bad-params", true},
 			{ccWord(ownerwire.CodeKeyRevoked), ownerwire.ControlVerbState, "key-revoked", false},
 			{&record.Error{Code: record.CodeApprovalVoid}, ownerwire.ControlVerbShow, "approval-void", false},
+			{ccWord(ownerwire.CodeOwnerRecovery), ownerwire.ControlVerbAct, "owner-recovery-needed", false},
 			{ccWord(CodeKeysUnavailable), ownerwire.ControlVerbState, "keys-unavailable", false},
 		} {
 			port := &ccPort{err: tc.err}

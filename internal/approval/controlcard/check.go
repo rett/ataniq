@@ -35,14 +35,19 @@ func check(card *Card) error {
 	c.need(ValidCode(card.Code), "the code is not two groups of three Crockford base32 characters")
 	c.label(card.Home.Name, "home.name")
 	c.hex(card.Home.Gate, 64, "home.gate")
-	c.need(wordIn(card.Desk.Account, 32, '_'), "desk.account is not 1 to 32 lower-case letters, digits, dashes and underscores")
-	c.need(wordIn(card.Desk.Principal, 64, ':'), "desk.principal is not 1 to 64 lower-case letters, digits, dashes and colons")
+	keyChange := card.Kind == KindKeyRemove || card.Kind == KindKeyAdd
+	if keyChange {
+		c.need(card.Desk == (Desk{}), "key change has no desk")
+	} else {
+		c.need(wordIn(card.Desk.Account, 32, '_'), "desk.account is not 1 to 32 lower-case letters, digits, dashes and underscores")
+		c.need(wordIn(card.Desk.Principal, 64, ':'), "desk.principal is not 1 to 64 lower-case letters, digits, dashes and colons")
+	}
 	requested := c.time(card.Requested, "requested")
 	c.count(card.SeatKeys, 1, "seat_keys")
 
 	conn := card.Desk.Conn
-	if card.Kind == KindUnlock {
-		c.need(conn == nil, "an unlock has no connection")
+	if card.Kind == KindUnlock || keyChange {
+		c.need(conn == nil, "this card has no connection")
 	} else {
 		c.need(conn != nil, "the kind needs the desk's connection")
 	}
@@ -55,8 +60,16 @@ func check(card *Card) error {
 		c.count(conn.Count, 1, "desk.conn.count")
 	}
 
+	c.need((card.RemoveKeyID != "") == (card.Kind == KindKeyRemove), "unexpected or missing remove_key_id")
+	c.need((card.AddKey != nil) == (card.Kind == KindKeyAdd), "unexpected or missing add_key")
 	var want [4]bool // window, renew, start, unlock
 	switch card.Kind {
+	case KindKeyAdd:
+		if card.AddKey != nil {
+			c.addKey(card.AddKey, requested)
+		}
+	case KindKeyRemove:
+		c.hex(card.RemoveKeyID, ownerwire.KeyIDLength, "remove_key_id")
 	case KindWindow:
 		want = [4]bool{true, false, false, false}
 	case KindRenew:
@@ -66,7 +79,7 @@ func check(card *Card) error {
 	case KindUnlock:
 		want = [4]bool{false, false, false, true}
 	default:
-		c.need(false, "the kind is not window, renew, start or unlock")
+		c.need(false, "unknown control card kind")
 		return c.result()
 	}
 	have := [4]bool{card.Window != nil, card.Renew != nil, card.Start != nil, card.Unlock != nil}
@@ -86,6 +99,18 @@ func check(card *Card) error {
 		c.unlock(card.Unlock, requested)
 	}
 	return c.result()
+}
+
+func (c *checker) addKey(k *AddKey, requested time.Time) {
+	c.need(k.Principal == "" || record.ValidPrincipalID(k.Principal), "add_key.principal is not a seat principal")
+	c.hex(k.ID, ownerwire.KeyIDLength, "add_key.id")
+	c.hex(k.CredentialSHA256, 64, "add_key.credential_sha256")
+	c.need(len(k.CredentialSHA256) >= ownerwire.KeyIDLength && k.ID == k.CredentialSHA256[:ownerwire.KeyIDLength],
+		"add_key.id is not the display id of the credential")
+	c.hex(k.KeySHA256, 64, "add_key.key_sha256")
+	c.need(k.Kind == "passkey" || k.Kind == "platform-passkey" || k.Kind == "vault-passkey", "add_key.kind is not a passkey kind")
+	c.need(ownerwire.ValidPairClaim(k.Words, k.Kind, k.AAGUID, k.BackupEligible, k.BackupState), "add_key has invalid pairing words or claims")
+	c.need(c.time(k.Expires, "add_key.expires").Equal(requested.Add(5*time.Minute)), "add_key.expires is not five minutes after the request")
 }
 
 func (c *checker) window(w *Window, requested time.Time) {
@@ -166,6 +191,17 @@ func (c *checker) start(s *Start, requested time.Time) {
 	c.counter(s.Sandbox.EgressRevision, "start.sandbox.egress_revision")
 	c.label(s.Workspace, "start.workspace")
 	c.label(s.Budget, "start.budget")
+	if sk := s.Skills; sk != nil {
+		c.hex(sk.InstructionSHA256, 64, "start.skills.instruction_sha256")
+		c.need(sk.Packs != nil && len(sk.Packs) <= MaxSkillRows, "start.skills.packs is invalid")
+		c.need(sk.More >= 0 && sk.More <= 256 && (sk.More == 0 || len(sk.Packs) == MaxSkillRows) && len(sk.Packs)+sk.More <= 256, "start.skills.more is invalid")
+		prev := ""
+		for _, p := range sk.Packs {
+			c.need(wordIn(p.Name, 32, 0) && p.Name > prev && p.Name[0] != '-' && p.Name[len(p.Name)-1] != '-', "start.skills pack name is invalid")
+			c.hex(p.SHA256, 64, "start.skills.pack.sha256")
+			prev = p.Name
+		}
+	}
 }
 
 func (c *checker) unlock(u *Unlock, requested time.Time) {

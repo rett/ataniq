@@ -14,25 +14,47 @@ them up to date. It has two files:
 The kit also installs the release `ataniq-seat`, built from the deployed
 commit by the static recipe of `deploy/authority-host/DEPLOY.md`
 (`CGO_ENABLED=0`, `-trimpath`, no tag), into the dev executable folder
-beside the other eight, so that the dev seat runs from the deployed commit
+beside the other ten, so that the dev seat runs from the deployed commit
 and a deploy never leaves it on an older build than the daemon whose gate it
 talks to. The seat is pinned in the launcher's digests with the others and
 is not in the waiver's `builds`. The kit try-restarts the dev seat's unit,
 `ataniq-dev-seat.service`, only when that unit is already running.
 
+The dev build selects the dev layout in `internal/hostlayout` and the waiver
+profile in `internal/activation`. It builds the daemon, holder, launcher and
+home from their respective `cmd/` directories. The witness from
+`cmd/ataniq-witness` joined the kit after release 0.0.18, which refuses dev builds.
+The render broker from `cmd/ataniq-render` and its witness from
+`cmd/ataniq-render-witness` joined it with the render broker
+([the render broker guide](../../docs/render-broker.md)).
+
 The dev witness, built with the dev launch tag by `make devlaunch-build` as
-`ataniq-witness-devlaunch`, is one of the nine executables the kit installs,
+`ataniq-witness-devlaunch`, is one of the eleven executables the kit installs,
 with the same mode and owner as the others, and its hash is in the launcher's
 digests and the summary. It has no unit yet, so the kit queries, restarts,
-enables and starts none for it, and it is not one of the six hashes of the
+enables and starts none for it, and it is not one of the eight hashes of the
 waiver's `builds`. Its keys, its slot and its certificate are the owner's.
 
-What the kit does not do: it deploys no console, and it starts no witness. It
-configures nothing of the seat: no unit file, account, origin, gate entry,
-pin, decision-guard folder or TLS front; that is the dev seat's own setup. It runs no executable it installs. It
-creates, enables or starts no unit: a stopped unit stays stopped. It never
-installs a first waiver, never changes a member of the waiver but the six
-hashes of `builds` and its epoch, and never touches the production pins file.
+The dev render broker, `ataniq-render-devlaunch`, and the dev render witness,
+`ataniq-render-witness-devlaunch`, are the ninth and the tenth of the eleven,
+built with the dev launch tag by `make devlaunch-build` too, and installed
+like the other dev executables, with their hashes in the launcher's digests
+and the summary. Unlike the dev witness they have units
+(`ataniq-dev-render.service` and `ataniq-dev-render-witness.service`), which
+the kit queries and restarts only when they were already running, the render
+witness before the render broker. They are in the waiver's `builds` as
+`ataniq-render` and `ataniq-render-witness`, both or neither: `ataniqd
+activation set-builds` takes the two new flags `--ataniq-render HEX` and
+`--ataniq-render-witness HEX` beside the six it had, and a waiver from before
+the pair gains both at its next deploy.
+
+For the release seat's account, units, guard, origin and pins, follow the
+steps printed by `seat-kit.sh` in [The seat kit](#the-seat-kit).
+
+The deploy kit deploys no console and starts no witness. It restarts only the dev
+service units already running. It creates, enables and starts no unit. It never
+installs a first waiver, never changes a member of the waiver but the eight hashes of `builds` and its epoch, and never touches the production
+pins file.
 It never runs on a host that shows a production marker, and every start still
 needs the seat decision.
 
@@ -54,8 +76,8 @@ lead; its section is [The agent kit](#the-agent-kit).
   `deploy-root.sh` only with `--self-test`.
 - The lead types the configuration kit's `root, lead` steps (the next kit
   below) in the root shell the owner gives it on the scratch machine (step 3
-  below), on that machine only, each logged; the helper's sudo rule is for the
-  deploy alone.
+  below), on that machine only. The lead logs each step and records only the
+  outcome of pairing. The helper's sudo rule is for the deploy alone.
 - The owner does the one-time setup below, installs and renews the dev
   waiver, and takes no step per deploy.
 
@@ -103,6 +125,29 @@ As root, on the scratch machine only:
    as the seat's, needs this reinstall before the next deploy: a new
    `deploy.sh` meets an old helper as `helper-mismatch`, before any build.
 
+**After the key-add change merges**, the owner reinstalls the helper as
+root on the scratch machine from the reviewed checkout (step 2) before
+the lead's next deploy. The installed copy must have both journal probes.
+The lead deploys the matching seat and daemon together. Before the lead
+uses `admin pair --add`, check first that the running seat can display and
+journal the card, then that the running daemon supports the addition and
+probation. An older seat cannot decide the card. See
+[Add an owner passkey](../../docs/seat-gate.md#add-an-owner-passkey).
+
+Before replacing any binary, the installed helper checks the candidates'
+help as the lead. Each file below requires the corresponding usage line.
+
+| File present | Required line |
+| --- | --- |
+| `keys.log` or `keys.enrolled` in the daemon's gate folder | `ataniqd check-legacy-rollback --managed CONFIG` |
+| `key-add.used` in the daemon's control folder | `ataniqd check-key-add-rollback --managed CONFIG` |
+| `key-add.used` in the seat journal folder | `ataniq-seat check-journal-rollback --seat-journal DIR` |
+
+The helper refuses with `refused: legacy-rollback` if a required probe
+fails or lacks its line, or if it cannot check either journal folder.
+The helper checks the seat's help only for a marked seat. The lead keeps
+the markers and deploys a revision that understands the journals.
+
 ## After each deploy
 
 Nothing is the owner's after a deploy (the owner's rulings of 2026-12-01). In
@@ -110,9 +155,10 @@ the same run, after it installs the binaries and before any restart, the
 helper rewrites:
 
 - the launcher's digests, `/etc/ataniq-devlaunch/launcher/digests`, with the
-  nine installed hashes (the lines `sha256sum` prints, in the kit's order,
-  the dev witness's among them and the seat's last);
-- only the six hashes of `builds` of the dev waiver (the seat is not one),
+  eleven installed hashes (the lines `sha256sum` prints, in the kit's order,
+  the dev witness's and the render pair's among them and the seat's last);
+- only the eight hashes of `builds` of the dev waiver (the seat and the dev
+  witness are not among them),
   `/etc/ataniq-devlaunch/waiver.json`, and its `activation_epoch`, raised by
   exactly one, so that the launcher's rollback rule (the same epoch with a new
   digest is refused) accepts the new waiver after an earlier start. It does
@@ -120,7 +166,7 @@ helper rewrites:
   has just copied. It runs that command as the lead's own user (`setpriv`
   with the sudo caller's user and group, no new privileges), never as root,
   and checks its output itself: the new file must be the old one with exactly
-  the epoch value and the six hash values changed, the epoch the old one plus
+  the epoch value and the eight hash values changed, the epoch the old one plus
   one and each hash the installed one. It checks, and renames into place, a
   copy of that output it makes once the command has exited, so a process the
   command leaves behind cannot change the waiver after the check. The command
@@ -138,12 +184,50 @@ owner installs a new one. And every start still needs the seat decision.
 - He installs the first one, as root, by hand, with the hashes the first
   deploy prints. Until then the helper says `pin waiver absent` and the
   summary carries the hashes for its `builds`.
-- He renews it, and he changes any member but the six hashes of `builds`.
+- He renews it, and he changes any member but the eight hashes of `builds`.
 - A waiver or a digests file that breaks the reader's own rule (a symbolic
   link, a hard link, another owner, a mode looser than 0644, too large) is
   refused, not repaired.
 
 ## Running a deploy
+
+When the dev render broker or render witness is running, have the owner
+install or renew its waiver before `deploy.sh --run`. The helper checks the
+waiver before staging, at the start of install, and immediately before the
+first rename. If the waiver expires while the helper prepares the files or
+runs the help probe, install exits 2 and leaves the installed files in place.
+Renewal can extend the waiver up to the build’s dev sunset.
+
+**Before upgrading a pre-anchor render witness**, preserve its state. The new
+dev render witness refuses to open a journal whose genesis mark lacks
+`broker_key`. The deploy helper restarts running render services, so do this
+before `deploy.sh --run`. As lead in the root shell on the scratch machine,
+stop the sockets and services so socket activation cannot reopen the state.
+Choose a new `EVIDENCE_DIR` outside both state folders on the same filesystem.
+Move both folders there intact. Keep them as evidence. Never delete them or
+move them back.
+
+```sh
+systemctl stop ataniq-dev-render.socket ataniq-dev-render-operator.socket
+systemctl stop ataniq-dev-render.service
+systemctl stop ataniq-dev-render-witness.socket ataniq-dev-render-witness.service
+mkdir -m 0700 EVIDENCE_DIR
+mv /var/lib/ataniq-devlaunch-render /var/lib/ataniq-devlaunch-render-witness EVIDENCE_DIR/
+```
+
+Leave the pair stopped through the deploy. With both state folders fresh,
+the next broker start makes a new key (with remote anchoring enabled, the
+authority must answer first). For anchored use, the lead reads
+`broker_key_id` and the full `broker_public_key` line from the dev broker's
+journal on the scratch machine. The lead's work stays on scratch. On the
+authority host, the owner alone types `ataniq-witness anchor-enroll` as
+local root using that public key.
+The owner compares the returned slot and fingerprint with the recorded
+`broker_key_id` and pins the matching fingerprint as `broker_key_id` on
+Qargi's side before anchored use resumes. Starting over also requires
+re-provisioning the operator configuration and credentials and re-issuing
+envelopes under the new broker key. Only the owner enters provider keys.
+Follow the [anchor sitting](../../docs/render-broker.md#anchor-sitting).
 
 ```
 deploy.sh --run HOST [--rev REV]
@@ -160,18 +244,27 @@ scripts/go-tool.sh build -trimpath`, into `build/seat/`). It does no git
 write. It refuses before any copy when the preflight fails: the helper
 on `HOST` must answer its own hash, equal to this checkout's
 `deploy-root.sh`, and `check: ok`. It judges each executable's build
-information (the five dev ones, the witness among them, carry exactly the dev
-launch tag, the three shared ones no tag, and the seat is judged as below),
-copies the nine executables and their manifest into the lead's stage folder
+information (the seven dev ones, the witness and the render pair among them,
+carry exactly the dev launch tag, the three shared ones no tag, and the seat
+is judged as below),
+copies the eleven executables and their manifest into the lead's stage folder
 `~/.cache/ataniq-devlaunch/stage` on `HOST`, runs the helper's `install`,
 judges its reply (the smoke check), empties the stage and prints the commit,
-`HOST`, the nine hashes and what is now pinned. The smoke check holds that
+`HOST`, the eleven hashes and what is now pinned. The smoke check holds that
 the action of each unit line follows from its state before: a unit that was
 `active` was `restarted`, and one that was `inactive` or `failed` was
 `not-active` or `not-installed`; a line whose action does not follow is a
 smoke failure. So is a unit that was not running before the install and is
 running (or starting, reloading or stopping) after it, since
 it may run the old executable: restart that unit by hand, or deploy again.
+
+A running dev anchor relay keeps the old executable because neither
+`deploy.sh` nor `deploy-root.sh` restarts its unit. After the deploy, the lead restarts
+that running relay by hand as root on the scratch machine.
+
+```sh
+systemctl restart ataniq-dev-render-anchor-relay.service
+```
 
 The seat is judged by its Go build information, by the same function
 `judge_seat` in both scripts, and never by searching its bytes for lines of
@@ -214,12 +307,16 @@ One item per line, exactly:
 
 - `helper-sha256 HEX`: the sha256 of the helper's own file, first in every
   mode;
-- `check: ok`;
-- `installed NAME HEX`: nine lines, in order;
+- `check: ok` means both render units have settled. If either is active,
+  the helper also read the UTC clock and checked the waiver's signing
+  window, expiry and dev sunset.
+- `installed NAME HEX`: eleven lines, in order;
 - `pin digests written`;
 - `pin waiver written` or `pin waiver absent`;
-- `unit UNIT BEFORE AFTER ACTION`: four lines, the home, the launcher, the
-  daemon and the seat (`ataniq-dev-seat.service`); BEFORE and AFTER are the
+- `unit UNIT BEFORE AFTER ACTION`: six lines, the home, the launcher, the
+  daemon, the seat (`ataniq-dev-seat.service`), the render witness and the
+  render broker (`ataniq-dev-render-witness.service` and
+  `ataniq-dev-render.service`); BEFORE and AFTER are the
   active states read by a state query that succeeded in full (before the
   first rename and after the restarts); ACTION is `restarted`,
   `would-restart` (self-test only), `not-active` or `not-installed`;
@@ -244,19 +341,32 @@ The helper's refusal codes:
 - `unsafe-file`: the digests file or the waiver breaks the reader's rule;
 - `not-sudo`: not run as root through sudo from a plain account;
 - `stage`: the stage or a staged file is not as it must be;
-- `manifest`: the manifest is not the nine lines `HEX  NAME` (a stage and
-  manifest of an older kit's seven or eight, without the witness, are refused
-  too, `stage` or `manifest`);
+- `manifest`: the manifest is not the eleven lines `HEX  NAME` (a stage and
+  manifest of an older kit's seven to nine, without the witness or the render
+  pair, are refused too, `stage` or `manifest`);
 - `build-info`: an executable does not carry the build information it must;
   the seat is judged by its Go build information section `.go.buildinfo`,
   found by the ELF section headers: the command `ataniq/cmd/ataniq-seat`,
   linux/amd64, `-buildmode=exe`, `CGO_ENABLED=0`, `-trimpath`, no tag;
-- `waiver`: `set-builds` failed, timed out or printed nothing, its output
-  changed more than it may (`waiver changed`), or the epoch is the largest
-  (`waiver epoch-max`);
-- `unit-state`: the state of one of the four units could not be read as
-  systemd gives it, or the unit is changing state. The helper reads each
-  unit's state with one query of `LoadState` and `ActiveState`, and judges its
+- `waiver`: with an active render service, the clock read failed or returned
+  an invalid UTC timestamp, or the waiver was empty, spanned multiple lines,
+  or had a missing, unparsable or duplicate `not_after` or `signed_at`.
+  During install this code also means `set-builds` failed, timed out or
+  printed nothing, its output changed more than it may (`waiver changed`),
+  or the epoch is the largest (`waiver epoch-max`);
+- `waiver-stale`: a render service is loaded and active and the waiver is
+  absent, the clock is more than five minutes before `signed_at`,
+  its `not_after` has been reached, or the dev sunset has been
+  reached. The detail names the failed check. Before `deploy.sh --run`,
+  renew an expired waiver if either render service is running.
+- `legacy-rollback`: a candidate failed a required help check for the gate
+  files or a marked journal, or the helper could not check the folder.
+  The detail names the gate, the control journal or the seat journal.
+- `interrupted`: a signal arrived before installation;
+- `unit-state`: a unit state query failed or the unit has not settled.
+  The helper checks the two render units in check mode and all six units
+  in install mode. It reads each unit's state with one query of `LoadState`
+  and `ActiveState`, and judges its
   exit status and its output: a query that failed (`UNIT the state query
   failed`), or was cut short, or said a key twice or anything outside the
   states systemd defines (`UNIT the state query was incomplete`), is never
@@ -271,6 +381,72 @@ The helper's refusal codes:
 - `usage`: wrong arguments;
 - `self-test-as-root`: the self-test is run as root.
 
+## The render pair on the scratch machine
+
+The kit installs eleven executables, the dev render broker and the dev render
+witness (the ninth and the tenth) among them. This section is what the pair
+adds to a deploy and to a managed lead's start
+([the render broker guide](../../docs/render-broker.md)).
+
+**The waiver's `builds`.** The dev waiver's `builds` holds the render pair,
+`ataniq-render` and `ataniq-render-witness`, both or neither: a waiver with one
+of them is refused, and a release record holds neither. The helper keeps it
+current through `ataniqd activation set-builds` of the dev build, as the lead's
+own user and never as root, which reads the waiver on its standard input and
+writes the new one to its standard output:
+
+```
+ataniqd activation set-builds --ataniqd HEX --ataniq-holder HEX --ataniq-launcher HEX
+           --ataniq-probe HEX --ataniq-hook HEX --ataniq-home HEX
+           --ataniq-render HEX --ataniq-render-witness HEX
+```
+
+All eight flags are required, each once and 64 lower-case hex digits. The
+command writes the render pair whether or not the waiver held it, so a waiver
+from before the pair gains both at its next deploy, and raises
+`activation_epoch` by one. The helper runs it with the hashes it has just
+installed; it is not a step to type by hand for a deploy.
+
+**The gate opt-in.** A lead reaches the render broker's gate only when its
+managed inputs file names `sources.render_gate_dir`, which must be exactly the
+dev layout's render gate folder (`RENDER_RUN` of the dev names file). The
+holder then binds that folder read-only at `/ataniq/render` inside the sandbox,
+and the launcher adds the render gate group (`RENDER_GATE_GROUP`, which has no
+member) to that start's unit and to no other. The agent kit adds the opt-in to
+every inputs file it renders. The bind and the group admit no one: the gate
+peers file does ([the entry of a lead](#the-gate-peers-entry-of-a-lead)).
+
+**The order on the scratch machine.** The lead does each of these, logged,
+except where the owner is named:
+
+1. Upgrade the dev base: the install kit's `--phase base` with the dev names
+   file from the commit to deploy (the plan read, `--confirm HEX`, then
+   `systemctl daemon-reload`). It makes the render gate group, the render run
+   folders and the six render units, including the anchor relay.
+2. If upgrading a pre-anchor render witness, move the old render state
+   aside as described under [Running a deploy](#running-a-deploy).
+3. Deploy with `deploy.sh --run HOST` (it installs the eleven executables and
+   rewrites the digests and the waiver's `builds`).
+4. Write the dev signers file, the packs and the gate peers file (the dev
+   names' `RENDER_SIGNERS`, `RENDER_PACKS` and `RENDER_GATE_PEERS`, root's,
+   by hand). The owner keeps the owner pin key.
+5. For a scratch trial with remote anchoring, first configure the pins and firewall
+   as described in [the install guide](../../deploy/ai-host/svc-users/INSTALL.md#the-anchor-relay)
+   and start `ataniq-dev-render-anchor-relay.service`. A trial with the dev
+   anchor switched off can proceed directly to the sockets. Start the dev render units: the witness's socket, then the broker's gate and
+   operator sockets (the services start on use). The owner types
+   `ataniq-render key enter` for a provider key.
+6. Only now render the lead's inputs again (`agent-kit.sh --write`) and take a
+   new seat decision for each lead, since the inputs file, and so the start
+   card's definition, changed.
+
+Do not re-render before step 1 has made the render gate group and the run
+folder: an inputs file that names `sources.render_gate_dir` makes the launcher
+add a group, and the holder bind a folder, that do not exist yet, so every
+managed dev lead start breaks, whether or not that lead uses the broker. Start
+the render units (step 5) before the re-render too, so that the gate answers
+when a lead first uses it.
+
 ## Teardown
 
 In addition to the dev launch mode's own teardown, the owner removes:
@@ -278,6 +454,105 @@ In addition to the dev launch mode's own teardown, the owner removes:
 - the sudo rule: `rm /etc/sudoers.d/ataniq-devlaunch-deploy`;
 - the helper, which goes with `/usr/lib/ataniq-devlaunch`;
 - the lead's stage folder `~/.cache/ataniq-devlaunch` and the lead's account.
+
+## The seat kit
+
+`seat-kit.sh` renders the scratch machine's seat service and its HTTP front.
+The lead runs the kit unprivileged after a deploy of the release seat. Each
+root command in its output is for the lead to type on the scratch machine.
+Log the root steps except pairing. Rendering the files starts no unit.
+
+```text
+seat-kit.sh --dry
+seat-kit.sh --write OUT --gate-address ADDR:PORT [--front-port PORT]
+seat-kit.sh --self-test
+seat-kit.sh --self-test write ROOT OUT
+```
+
+Use the IPv4 loopback address printed by `--dry` for ADDR, with the daemon's
+`seat_gate_address` port. The front defaults to port 80. The two ports must
+differ and each must be a decimal from 1 to 65535 without leading zeroes.
+The daemon account binds the gate itself. Choose a free port at or above
+`net.ipv4.ip_unprivileged_port_start` on the scratch machine. Systemd binds
+the front port.
+Only the lead uses `--write`, on the scratch machine. Other agents use only
+`--dry` or `--self-test`. The preview prints the destinations and steps.
+The self-test compares the units, checksums, steps and refusal cases with
+the checked-in fixtures. Its sample write uses a private physical ROOT with
+a regular `.devlaunch-seat-kit-sample` marker, both dev folders below it and
+a new OUT under ROOT.
+
+For a write, give an absolute, clean OUT outside the checkout, with an
+existing parent. Its physical path must also be outside every production
+marker, including an absent marker or an empty marker directory.
+The kit refuses root, a production marker, a missing dev
+configuration or executable folder, or an existing OUT. Exit 0 means success,
+2 means usage or refusal before creating OUT, and 1 means a failed self-test
+or write. A partial OUT is kept for inspection.
+
+OUT is 0700. Its five files are 0600. Review the three units against the
+destinations in the preview and check their hashes against `SHA256SUMS`.
+`STEPS` holds the commands in order. Substitute the owner's private values
+only on the machine, including where the examples quote NAME or HEX.
+
+1. **Account and identity.** The lead creates the system account
+   `ataniq-seat-dev`, the root-owned configuration and decision-guard
+   folders, and the seat's 0700 state folder. Run `gate-init` once as that
+   account and save its one-line fingerprint outside the checkout. Root
+   writes the owner's `https://NAME` to the origin file. The journal for
+   control decisions lives beside the identity under
+   `/var/lib/ataniq-devlaunch-seat`. A `decisions.inhibit` entry in
+   `/var/lib/ataniq-devlaunch-seat-guard` pauses every decision.
+2. **Pin the seat on the daemon.** Add `seat_gate_address`, `seat_origin`
+   and `seat_pin` to the configuration kit's inputs. Use the identical origin
+   and the fingerprint from `gate-init`. Render a fresh configuration and
+   install its `managed.json` and `seat-pins` before the daemon's first
+   start or the restart of a daemon already running with the old configuration.
+3. **Pin the daemon on the seat.** Install `ataniq-dev-seat.service`,
+   `ataniq-dev-seat-front.socket` and `ataniq-dev-seat-front.service` and
+   reload systemd. With the witness and home running and the configuration
+   checks complete, the lead starts the desk and admin sockets. Start the
+   daemon for its first run, or restart it to load the new configuration if
+   it was already running. In the current invocation's journal, find the
+   `seat gate: listening on` line for the configured address. Continue only
+   when that line appears. Write its fingerprint to
+   `/etc/ataniq-devlaunch-seat/gate.pin` and compare it with the journal.
+4. **Check the route.** With the seat stopped, restrict access to the front
+   port to the owner's reverse proxy. That proxy
+   terminates TLS, preserves Host, Origin and Sec-Fetch-Site, and supplies the
+   actual client as the last X-Forwarded-For entry. Allow a read timeout over
+   30 seconds and disable buffering for `/api/watch` and `/api/watch/stream`.
+   The front passes the TCP stream to the seat's Unix socket using
+   `systemd-socket-proxyd`. Every name routed to that port reaches the seat.
+   Start only the front socket and confirm it is listening on the chosen
+   port. While the seat is still stopped, the owner checks that the proxy
+   can make a TCP connection and a host outside the proxy cannot. Stop if
+   the bind or either access check fails. After both checks pass, the lead
+   starts the seat and checks the local `/healthz` and journal messages in
+   `STEPS`. The owner then opens the HTTPS origin on the phone.
+5. **Pair.** The lead runs `admin pair` as root in an unrecorded terminal.
+   The owner scans its QR and makes the passkey on the phone. Log only the
+   outcome. Keep the one-time code and QR out of every log. Compare all
+   eight words in order.
+   The yes is typed once exactly one credential is shown and it is the one
+   the owner's phone just made. The first live lead then requires the separate
+   desk setup, the root definition after provisioning described below, an approved desk window and a start card.
+
+## Unit proof
+
+`unitproof.sh` checks system-manager and kernel behavior on the scratch machine.
+It exercises a go-file condition, including a failed condition skipping
+`ExecStart` and a job processed after the fence. It checks that `BindsTo`
+never runs a holder twice and that the workload stops with its holder.
+It tests the ptrace floor and hands a socket to the holder on standard input.
+
+One rehearsal goes through pasta, the installed dev probe's pass-through step
+and bubblewrap. It checks the gate connection and peer, the hook folder's group,
+end of file on the gate, the terminal relinquished and reacquired inside, relay
+and hangup. The proof writes no unit file. It stops and removes its own
+`ataniq-unitproof-RUNID-*` units. Dry mode prints the steps without running
+them. The self-test computes on samples and starts nothing. See the
+[run permissions and targeted check](../../AGENTS.md#builds-and-host-permissions).
 
 ## The configuration kit
 
@@ -434,8 +709,9 @@ given and the physical path of `OUT`, and the project numbers as they are. The
 write also saves the lines in `STEPS`.
 
 By the owner's rulings, the waiver, the production pins file, seat pairing and
-teardown are the owner's, and so are the dev witness's keys. On the scratch
-machine the lead types every other root step of the bring-up (`root, lead`), in
+teardown are the owner's, and so are the dev witness's keys. At pairing the
+lead runs the root command and the owner makes the passkey on the phone. On
+the scratch machine the lead types every other root step of the bring-up (`root, lead`), in
 the root shell the owner gives it there (step 3 of the owner's one-time steps),
 each logged to the drafts, among them the phases of `install.sh` with the dev
 names file, as the install kit's own instruction line says.
@@ -452,7 +728,7 @@ owner's enrollment and are listed in
 | `one-time` | root, owner | the deploy kit's one-time steps, above, and the root shell the owner gives the lead on this machine only; no command |
 | `deploy` | lead | `deploy.sh --run HOST` |
 | `base` | root, lead | `INSTALL --phase base`, the plan read, `--confirm HEX`, `systemctl daemon-reload` |
-| `daemon-init` | root, lead | `init` as the daemon account |
+| `daemon-init` | root, lead | `init --managed` as the daemon account |
 | `daemon-export` | root, lead | `identity export`, saved as `EXPORT` (a new file of the lead's, outside the checkout) |
 | `instance` | root, lead | `--phase instance --instance INST16`, `--confirm HEX`, `systemctl daemon-reload` |
 | `project` | root, lead | `--phase project --number NN`, `--confirm HEX`, once per project: before `write-home`, because the projects file needs the accounts it makes |
@@ -571,11 +847,12 @@ at `witness`.
     There is no deploy between `waiver` and `check`, because a deploy rewrites
     the waiver's builds and epoch.
 16. `enable` (root, lead): the launcher's socket and the home's unit.
-17. `daemon-units` (root, owner): the daemon's unit and its desk and admin
-    sockets. The dev build's `run --managed` serves them and the seat gate and
-    starts no lead. They are the owner's until he rules otherwise.
-18. `pair` (root, owner): seat pairing through the root admin socket, the dev
-    seat's own setup.
+17. `daemon-units` (root, lead): the lead starts the daemon's unit and its
+    desk and admin sockets. The dev build's `run --managed` serves them and
+    the seat gate and starts no lead.
+18. `pair` (root, lead): the lead runs `admin pair` through the root admin
+    socket in an unrecorded terminal. The owner makes the passkey on the
+    phone. Log only the outcome. [The seat kit](#the-seat-kit).
 
 Every start still needs the seat decision.
 
@@ -597,10 +874,18 @@ Every start still needs the seat decision.
 It takes what it renders from the configuration kit's `projects` file, the
 stand-in that `make canary-build` builds (`build/canary/ataniq-canary-standin`,
 or the file `--standin` names), the arguments below and its own constants (the
-runtime and its tested version, the never-mounted list `/home` and `/root`, the
+runtime and its tested version, the never-mounted list `/root` and `/var/lib` (paths that do not exist inside the sandbox; a person's home folder cannot be listed, because the sandbox has its own home folder below that name), the
 guard hook, and the profile digest of the golden, which a test of
 `internal/leadholder/sandboxstart` holds to what the holder computes). The
-inputs file is a version 2 file that carries root's words for the start card
+kit adds `sources.render_gate_dir` to every inputs file it renders: the dev
+layout's render gate folder, `RENDER_RUN` of the dev names file. That
+opts the lead in to the render broker's gate (a read-only bind of the folder
+at `/ataniq/render`, and the render gate group for its workload at each start;
+see [the render broker guide](../../docs/render-broker.md)). The folder is a
+constant of the dev layout, the same for every project on the host, and the
+gate peers file, not the inputs, decides which lead the broker admits (see
+[the gate peers entry of a lead](#the-gate-peers-entry-of-a-lead)). The
+version 3 inputs file pins the lead's skills and instructions and carries root's words for the start card
 (owner ruling O-pk4): the provider `standin` with the stand-in's hash as its
 build, the permission mode `none`, the class `stand-in`, the three launch rules
 true, the sandbox profile `ataniq lead sandbox` at the profile's revision, the
@@ -688,21 +973,43 @@ inputs is an absolute clean path of letters, digits and `. _ + - /`.
 Each file is rendered whole or not at all. In `OUT` each is mode 0600 and
 `OUT` is mode 0700; the destinations, owners and modes below are those the
 steps install them with. The kit installs none of them. `lead.json` is the
-canonical form `managedprovision` writes and `sandboxstart` judges: one line,
-version 2, the inner inputs with `canary` false, and the `card` member last.
+canonical version 3 file that `managedprovision` writes and `sandboxstart`
+judges. Its inner inputs have `canary` false. After `card`, the `skills`
+member names and hashes the manifest in the generation, hashes the bytes
+of `instructions.md`, and pins the `standin` pack (one file, zero executables).
+`MANIFEST_SHA256` below is the full lowercase SHA-256 of the compact JSON
+manifest including its final LF. The kit uses that digest to name the set
+directory in `OUT`. On the host the generation is
+`lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256`, relative to
+`lead.json`. Both digests cover the exact file bytes including the final LF.
+
+For this pack the kit hashes the path `SKILL.md`, a tab, the file's lowercase
+SHA-256, a tab, the exec bit `0`, and a final LF. Changing one byte in the
+sample skill changes its file hash, pack pin, manifest hash and set directory.
+The golden test recomputes the pack and manifest with the Go reader's format.
 
 | File | Destination | Owner, mode |
 |---|---|---|
 | `lead.json` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.json` | `root:root` 0644 |
 | `managed-settings.json` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/managed-settings.json` | `root:root` 0644 |
-| `instructions.md` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/instructions.md` | `root:root` 0644 |
+| `instructions.md` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/instructions.md` | `root:root` 0444 |
+| `lead.skills.json` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/lead.skills.json` | `root:root` 0444 |
+| `skills/sets/MANIFEST_SHA256/standin/SKILL.md` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/packs/standin/SKILL.md` | `root:root` 0444 |
 | `git-identity.config` | `/etc/ataniq-devlaunch/sandbox-inputs/PROJECT/lead.d/git-identity/config` | `root:root` 0644 |
 | `guard-hook` | `/usr/lib/ataniq-devlaunch-agents/qargi-standin/guard-hook` | `root:root` 0555 |
 | `ataniq-canary-standin` | `/usr/lib/ataniq-devlaunch-agents/standin/ataniq-canary-standin` | `root:root` 0555 |
 
+The `inputs` step creates the skill directories as `root:root` mode 0555.
+Root stages the named files in a private directory and checks their hashes,
+then publishes the directory without replacing an existing generation. A retry
+compares the existing files quietly. A mismatch prints `skill generation
+differs` and the operator stops before installing the inputs. An interrupted
+stage can leave an unpublished `.new.*` directory. The holder verifies the
+installed bytes, ownership and directory membership before every pinned start.
+
 The steps also make, and the kit does not render: the folders of the sandbox
 inputs (`PROJECT`, `lead.d`, `lead.d/git-identity` and the empty
-`lead.d/skills`, `lead.d/assignment` and `lead.d/projection`), the agents
+`lead.d/assignment` and `lead.d/projection`), the agents
 folder with `standin`, `qargi-standin` and `tools` (all `root:root` 0755),
 `tools/pasta` (`root:root` 0555), the lock `lead.lock` (`root`, the workload
 user's group, 0640, empty) and the stamp `lead.provisioned` (`root:root` 0644,
@@ -710,6 +1017,35 @@ empty). `OUT` holds no secret but a copy of the stand-in, and it stays out of
 the repository: the kit refuses an `OUT` that lies in its checkout, that
 exists, or whose parent is not an existing folder. The inputs and their
 sources are public on the host (N7 4.1).
+
+### The gate peers entry of a lead
+
+The render broker admits a lead only through the gate peers file, which the kit
+does not render: `/etc/ataniq-devlaunch/render-gate-peers` (`RENDER_GATE_PEERS`
+of the dev names file), a plain file of root's, mode 0644, that the lead writes
+by hand as root on the scratch machine only, logged, with the dev names. The
+format and the rules of the file are in
+[INSTALL.md](../../deploy/ai-host/svc-users/INSTALL.md#the-render-brokers-units).
+
+A managed workload's unit is derived anew for each launch
+(`ataniq-m2-`, 32 hex digits and `-workload.service`), so an entry that names
+one launch's unit exactly admits that launch only and refuses the next start.
+Write one entry per lead that names the lead's workload account and its
+instance slice, with `below` true:
+
+```json
+{"user": "ataniq-dev-wNN", "cgroup": "/ataniq.slice/ataniq-dev.slice/ataniq-dev-INST16.slice", "below": true, "project": "PROJECT", "role": "ROLE"}
+```
+
+`ataniq-dev-wNN` is the workload account of the project (`NN` is the project's
+number of the projects file), `INST16` the instance of the configuration kit,
+and `PROJECT` and `ROLE` the project and the role of the lead's requests. The
+holder's account runs in the same slice and is not the entry's `user`. Check the
+path once against a started lead: the line `0::PATH` of its workload's
+`/proc/PID/cgroup` is this path and the launch's unit. The broker reads the
+file once, at its start, so restart the dev render broker after a change. The
+entry admits nothing until the lead's inputs file names
+`sources.render_gate_dir`, which this kit adds to every inputs file it renders.
 
 ### The steps
 
@@ -724,15 +1060,28 @@ step exited 0, and a later re-provision starts by root removing it.
 | Step | Who | Text names |
 |---|---|---|
 | `after` | rule | what comes first: the configuration kit's `project` and `files` steps, a deploy that installed the probe, `make canary-build` |
-| `workspace` | root, lead | the workspace (mode 0700, the workload user's) and `state`, `run`, `state/mirrors`, `state/leads`, `state/leads/lead` |
+| `workspace` | root, lead | the workspace (mode 0700, the workload user's) and its private folders `state`, `run`, `state/mirrors`, `state/leads/lead`, `state/mailbox/lead` and `state/pub/PROJECT`, with their parents |
 | `mirror` | root, lead | `git clone --mirror` of `--upstream` as the workload user, then `remote remove origin` |
-| `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox |
+| `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox, and an empty `.git/info/exclude` created as the workload user for prepare |
 | `agent` | root, lead | the agents folder, the stand-in, the guard hook and the pasta copy, root-owned and read-only |
 | `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
 | `check` | lead | the installed files' hashes against `OUT/SHA256SUMS`, and their owners and modes |
 | `prepare` | root, lead | `ataniq-probe --managed-prepare --inputs INPUTS` as the workload user in the workspace; it must print one line and exit 0 |
 | `stamp` | root, lead | the stamp `lead.provisioned` |
 | `start` | rule | no step starts a unit, a holder or a lead; every start needs the seat decision |
+
+After the agent kit, root registers the enrolled and stamped project on the
+scratch machine. Run `/usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin define --project NAME`
+on the daemon's root admin socket. A successful request prints `defined`,
+`unchanged` or `updated` beside the role. On `define-refused`, read the
+`managed define` code in the daemon journal. Each request fetches a signed
+home snapshot after checking the provisioning stamp. The registry remembers
+the accepted ledger checkpoint across projects and daemon restarts, even
+when the command prints `unchanged`. A rollback or conflicting snapshot
+is refused as `stale-ledger`. Repeat the command after an assignment
+changes. The registry uses provider `claude` with model and
+version `standin` as a placeholder. Root's inputs select the actual program.
+At the desk select the row, press `w` for the window and `s` for a start card.
 
 The command that runs as the workload user starts with `runuser -u WORKLOAD --
 env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1

@@ -1,4 +1,4 @@
-finding: UnexpectedLaunchEntry: /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/extra is not a file of a launch folder (launch.record, peer, ctl)
+finding: UnexpectedLaunchEntry: /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/extra is not an entry of a launch folder (launch.record, start.definition, peer, ctl, state)
 findings: 1; stops: 0
 result: findings remain: fix them by hand, then run --check again
 exit: 1

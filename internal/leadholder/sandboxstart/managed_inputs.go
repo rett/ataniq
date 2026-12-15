@@ -112,6 +112,9 @@ func judgeManaged(m managedprovision.Managed, raw []byte, role string) (ManagedI
 	if within(install) {
 		return ManagedInputs{}, managedErr("sources.agent_install", "lies in the workspace, where the holder cannot hash the agent")
 	}
+	if m.Skills != nil && (within(in.Sources.LeadSkills) || within(in.Sources.InstructionFile)) {
+		return ManagedInputs{}, managedErr("sources.lead_skills", "pinned skills and instructions must lie outside the workspace")
+	}
 	if within(a.HostPath) {
 		return ManagedInputs{}, managedErr("agent.host_path", "lies in the workspace, where the holder cannot hash the agent")
 	}

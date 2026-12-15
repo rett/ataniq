@@ -8,7 +8,7 @@ import (
 
 // The errors of the seat's authentication, found with errors.Is. Each has a
 // fixed text, which begins "seatauth:" and holds nothing a caller sent, and
-// all but four carry the word the seat gate answers it with in a method
+// most carry the word the seat gate answers it with in a method
 //
 //	GateCode() string
 //
@@ -16,13 +16,17 @@ import (
 // words are literal strings or values of package ownerwire: this package
 // imports no package of the gate. [ErrNotSeat], [ErrPrincipal] and [ErrGate]
 // carry no word: they are mistakes of the daemon's, never of a seat, and the
-// gate answers them failed. The fourth wordless error is the random source's,
-// which is not exported.
+// gate answers them failed. The random source's error and the admin-only
+// [ErrNotEnrolled] also have no seat gate word.
 //
 // An error that wraps one of these keeps its cause for errors.Is, a check of
 // package credkind, an error of the list of keys or another fixed error of
 // this package, and its text is the sentinel's, a colon and the cause's.
 var (
+	ErrOwnerRecovery = wordErr("seatauth: owner recovery needed", ownerwire.CodeOwnerRecovery)
+	ErrEnrolled      = wordErr("seatauth: first enrollment already completed", ownerwire.CodeSeatConfirmNeeded)
+	// ErrNotEnrolled refuses an add before the first pairing.
+	ErrNotEnrolled = errors.New("seatauth: not-enrolled")
 	// ErrKeysUnavailable says the list of keys cannot be used: there is no
 	// store, or it is damaged, not private, or stopped after a failed write.
 	// Nothing is added to a list that cannot be read, and an unreadable list
@@ -74,7 +78,9 @@ var (
 	ErrAssertionInvalid = wordErr("seatauth: the assertion was not accepted", ownerwire.CodeAssertionInvalid)
 	// ErrKeyRevoked says the credential is on the list of deciding keys and
 	// revoked.
-	ErrKeyRevoked = wordErr("seatauth: the credential was revoked", ownerwire.CodeKeyRevoked)
+	ErrKeyRevoked   = wordErr("seatauth: the credential was revoked", ownerwire.CodeKeyRevoked)
+	ErrKeyProbation = wordErr("seatauth: credential probation prevents this key change", ownerwire.CodeKeyProbation)
+	ErrClockBack    = wordErr("seatauth: the clock is before the newest record", ownerwire.CodeClockBack)
 	// ErrKindRefused says the credential's stored kind is not a kind the
 	// verifier knows ("unverified" included), or not one the caller's policy
 	// accepts.

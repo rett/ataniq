@@ -9,4 +9,6 @@
 - stat d 988 989 2750 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/ctl
 - stat f 0 988 440 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/launch.record
 - stat f 0 988 440 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/peer
+- stat f 0 988 440 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/start.definition
+- stat d 988 988 700 /run/ataniq/0123456789abcdef/holder/ataniq-m2-00112233445566778899aabbccddeeff/state
 - stat d 988 987 2750 /run/ataniq/0123456789abcdef/hook/ataniq-m2-00112233445566778899aabbccddeeff

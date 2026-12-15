@@ -151,6 +151,9 @@ func Read(r Rule, inputsPath string) (Managed, []byte, error) {
 		return Managed{}, nil, ruleErr("the inputs file cannot be read within its size bound")
 	}
 	m, err := Decode(raw)
+	if err == nil && m.Skills != nil && m.Skills.ManifestPath != path.Join(path.Dir(inputsPath), "lead.d/skills", m.Skills.InstructionSHA256, "sets", m.Skills.ManifestSHA256, "lead.skills.json") {
+		err = invalid("skills manifest is outside the pinned generation of the inputs file")
+	}
 	if err == nil && m.Project != project {
 		err = ErrKey
 	}

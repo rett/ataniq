@@ -355,6 +355,10 @@
 // failure closes the launch and zeroes its secret; a restarted daemon stops
 // every managed launch it finds open, refusing its role a start till then.
 //
+// In the dev launch build, root's admin define records a single provisioned
+// lead from a fresh, admitted home snapshot. A repeat writes only on change.
+// The registry entry carries no window, start grant or launch.
+//
 // The root admin socket is off unless the admin service is made, and it is
 // made only with the control journal open, a desk (an entry of the desk map,
 // the desk socket taken, DeskOff empty) and the seat's trust source (a

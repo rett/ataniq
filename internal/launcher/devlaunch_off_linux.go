@@ -27,7 +27,7 @@ func (*usesStore) Close() {}
 func (*usesStore) checkpointDue() {}
 
 // note records nothing.
-func (*usesStore) note(*reqCtx, byte, brokerwire.Request, *brokerwire.OK, *Refusal) {}
+func (*usesStore) note(*reqCtx, *connIdent, byte, brokerwire.Request, *Refusal) {}
 
 // check refuses nothing: a release launcher has no per-start marker check and no
 // clock rule of its own.

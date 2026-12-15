@@ -225,9 +225,9 @@ func (r *mrRig) record(project string, mods ...func(*launchrec.Record)) []byte {
 
 // launch records the home's next record of project in the registry and
 // returns the line and its intent.
-func (r *mrRig) launch(project string) ([]byte, leadregistry.Intent) {
+func (r *mrRig) launch(project string, mods ...func(*launchrec.Record)) ([]byte, leadregistry.Intent) {
 	r.t.Helper()
-	line := r.record(project)
+	line := r.record(project, mods...)
 	in, err := r.reg.BeginLaunchBound(mrRole(r.t, project), line)
 	if err != nil {
 		r.t.Fatalf("BeginLaunchBound(%s): %v", project, err)
@@ -309,12 +309,14 @@ func (r *mrRig) homeConfig() homeclient.Config {
 // not loaded, and refuses every other request with unavailable, and counts the
 // requests by kind. down makes every dial fail.
 type mrBroker struct {
-	mu       sync.Mutex
-	consumed map[string]bool
-	absent   map[string]bool
-	down     bool
-	kinds    map[byte]int
-	asked    []string
+	holderRefusal string // optional preflight refusal detail
+	mu            sync.Mutex
+	consumed      map[string]bool
+	absent        map[string]bool
+	down          bool
+	kinds         map[byte]int
+	asked         []string
+	definition    []byte // the envelope received in the last holder start
 }
 
 func newMRBroker() *mrBroker {
@@ -372,6 +374,16 @@ func (b *mrBroker) serve(s net.Conn) {
 		return
 	}
 	seq := frame.Counter(req.RequestSeq())
+	if h, ok := req.(*brokerwire.StartHolderRequest); ok {
+		b.mu.Lock()
+		b.definition = bytes.Clone(h.Definition)
+		detail := b.holderRefusal
+		b.mu.Unlock()
+		if detail != "" {
+			brokerwire.WriteRefused(s, brokerwire.Refused{Seq: seq, Code: brokerwire.CodeHolderRefused, Detail: detail})
+			return
+		}
+	}
 	if cr, ok := req.(*brokerwire.ConsumedRequest); ok {
 		b.mu.Lock()
 		b.asked = append(b.asked, cr.Name)
@@ -632,7 +644,9 @@ type mrHomeGate struct {
 	// lines are the records lookup-launch serves, from sequence 1.
 	lines [][]byte
 	// bindBodies are the bind requests the fake refused.
+	ledger     *homegate.LedgerHead // optional checkpoint of the fixture rows
 	bindBodies []homegate.BindLaunchBody
+	bindReply  func(homegate.BindLaunchBody) (homegate.Raw, error)
 }
 
 const (
@@ -726,8 +740,12 @@ func (h *mrHomeGate) Snapshot(_ context.Context, _ homegate.Session, req homegat
 	h.snapshots.Add(1)
 	h.mu.Lock()
 	act, rows := h.act, h.rows
+	ledger := homegate.LedgerHead{Sequence: 5, Digest: mrHex("9a8b7c6d")}
+	if h.ledger != nil {
+		ledger = *h.ledger
+	}
 	h.mu.Unlock()
-	return homegate.SnapshotBody{Ledger: homegate.LedgerHead{Sequence: 5, Digest: mrHex("9a8b7c6d")}, Rows: rows,
+	return homegate.SnapshotBody{Ledger: ledger, Rows: rows,
 		LaunchLog: h.head(), Witness: h.view(req.Nonce != ""), Activation: act}, nil
 }
 
@@ -752,6 +770,9 @@ func (h *mrHomeGate) BindLaunch(_ context.Context, _ homegate.Session, body home
 	defer h.mu.Unlock()
 	h.bindBodies = append(h.bindBodies, body)
 	h.binds.Add(1)
+	if h.bindReply != nil {
+		return h.bindReply(body)
+	}
 	return nil, &homegate.Refusal{Code: homegate.CodeMalformed}
 }
 

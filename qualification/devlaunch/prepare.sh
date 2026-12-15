@@ -87,7 +87,7 @@ SQ="'"
 TAB=$(printf '\t')
 IFS=" $TAB$NL"
 # The names dev.names must hold, each once.
-NAMES_WANT='MODE LIB_DIR CONFIG_DIR MANAGED_CONFIG LAUNCHER_DIGESTS LAUNCHER_INSTANCES LAUNCHER_PROJECTS INSTANCE_RUN DAEMON_EXE HOME_EXE LAUNCHER_EXE HOLDER_EXE PROBE_EXE HOOK_EXE DESK_EXE DAEMON_USER HOME_USER HOLDER_PREFIX WORKLOAD_PREFIX DESK_USER DAEMON_UNIT HOME_UNIT LAUNCHER_SOCKET DESK_SOCKET_UNIT ADMIN_SOCKET_UNIT DAEMON_STATE DAEMON_RUN HOME_CONFIG HOME_ROOT HOME_RECORDS'
+NAMES_WANT='MODE LIB_DIR CONFIG_DIR MANAGED_CONFIG LAUNCHER_DIGESTS LAUNCHER_INSTANCES LAUNCHER_PROJECTS LAUNCHER_SOCK HOME_GATE INSTANCE_RUN RENDER_STATE RENDER_RUN RENDER_OPERATOR_RUN RENDER_WITNESS_STATE RENDER_WITNESS_RUN RENDER_SIGNERS RENDER_PACKS RENDER_GATE_PEERS DAEMON_EXE HOME_EXE LAUNCHER_EXE HOLDER_EXE RENDER_EXE RENDER_WITNESS_EXE PROBE_EXE HOOK_EXE DESK_EXE DAEMON_USER HOME_USER RENDER_USER RENDER_WITNESS_USER HOLDER_PREFIX WORKLOAD_PREFIX DESK_USER HOMEGATE_GROUP LAUNCH_GROUP DESK_GROUP RENDER_GATE_GROUP SLICE_PREFIX DAEMON_UNIT HOME_UNIT LAUNCHER_UNIT LAUNCHER_SOCKET RENDER_UNIT RENDER_SOCKET_UNIT RENDER_OPERATOR_SOCKET_UNIT RENDER_WITNESS_UNIT RENDER_WITNESS_SOCKET_UNIT DESK_SOCKET_UNIT ADMIN_SOCKET_UNIT DAEMON_STATE DAEMON_RUN HOME_CONFIG HOME_ROOT HOME_RECORDS RENDER_ANCHOR_RELAY_RUN RENDER_ANCHOR_PINS RENDER_ANCHOR_RELAY_USER RENDER_ANCHOR_RELAY_UNIT AUTHORITY_IP ANCHOR_LISTEN_PORT'
 
 ERR=''
 ROOT=/
@@ -182,7 +182,14 @@ read_names() {
         return 1
         ;;
     esac
-    case " $NAMES_WANT " in *" $_n "*) eval "N_$_n=\$_v" ;; esac
+    case $_n:$_v in
+      RENDER_*:*-dev | RENDER_*:*-devlaunch | RENDER_*:ataniq-dev-* | RENDER_*:*/ataniq-devlaunch[-/]*) ;;
+      RENDER_*:*) ERR="refused: names line $_ln: $_n does not match MODE devlaunch"; return 1 ;;
+    esac
+    case " $NAMES_WANT " in
+      *" $_n "*) eval "N_$_n=\$_v" ;;
+      *) ERR="refused: names line $_ln: unknown name $_n"; return 1 ;;
+    esac
   done < "$NAMES_FILE"
   for _w in $NAMES_WANT; do
     case $_seen in
@@ -876,7 +883,7 @@ step base "INSTALL and NAMES are root's own copies of install.sh and dev.names o
   "/bin/sh INSTALL --run --names NAMES --phase base --confirm HEX" \
   "systemctl daemon-reload"
 step daemon-init "as the daemon account: the daemon makes its state." \
-  "runuser -u $(shq "$N_DAEMON_USER") -- $(shq "$N_LIB_DIR/$N_DAEMON_EXE") init --state-dir $(shq "$N_DAEMON_STATE")"
+  "runuser -u $(shq "$N_DAEMON_USER") -- $(shq "$N_LIB_DIR/$N_DAEMON_EXE") init --managed --state-dir $(shq "$N_DAEMON_STATE")"
 step daemon-export "as the daemon account: the lead saves the one line it prints, with its LF, as $(shq "$S_EXPORT"), a new file of the lead's own, outside the checkout; INST16 is the first 16 hex digits of its authority." \
   "runuser -u $(shq "$N_DAEMON_USER") -- $(shq "$N_LIB_DIR/$N_DAEMON_EXE") identity export --state-dir $(shq "$N_DAEMON_STATE")"
 step instance "as base: the plan, its digest, then the unit files." \

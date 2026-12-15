@@ -19,10 +19,11 @@ import (
 // The seat of these tests: its relying party, its origin, the gate's own key
 // fingerprint and the gate session (the first 16 digits of the seat's pin).
 const (
-	seatRPID     = "seat.example"
-	seatOrigin   = "https://seat.example"
-	seatInstance = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
-	seatSession  = "a1b2c3d4e5f60718"
+	otherDisplayID = "0123456789abcdef"
+	seatRPID       = "seat.example"
+	seatOrigin     = "https://seat.example"
+	seatInstance   = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+	seatSession    = "a1b2c3d4e5f60718"
 )
 
 func newAuthenticator(t *testing.T) *webauthntest.Authenticator {
@@ -314,7 +315,7 @@ func TestAPhoneDecisionNeedsItsOwnEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		d.Seat.Credential = "0123456789abcdef"
+		d.Seat.Credential = otherDisplayID
 		b, err := record.EncodeDecision(d)
 		if err != nil {
 			t.Fatal(err)
@@ -471,7 +472,7 @@ func TestEvidenceThatDoesNotHoldIsDamage(t *testing.T) {
 	// The record of the last case names another credential, with the same
 	// assertion digest, so that only the credential differs.
 	otherKey := mustDecode(t, good.record)
-	otherKey.Seat.Credential = "0123456789abcdef"
+	otherKey.Seat.Credential = otherDisplayID
 	otherRecord, err := record.EncodeDecision(otherKey)
 	if err != nil {
 		t.Fatal(err)
