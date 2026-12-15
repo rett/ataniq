@@ -259,3 +259,30 @@ func TestWalkManagedWorkloadUnderItsSlice(t *testing.T) {
 		})
 	}
 }
+
+// A poll interrupted by a signal is repeated, not reported as a failed
+// admission; a real poll error is still returned.
+func TestAliveRetriesAnInterruptedPoll(t *testing.T) {
+	calls := 0
+	interrupted := func(p []unix.PollFd, _ int) (int, error) {
+		calls++
+		if calls < 3 {
+			return -1, unix.EINTR
+		}
+		return 0, nil
+	}
+	if alive, err := aliveWith(7, interrupted); !alive || err != nil || calls != 3 {
+		t.Fatalf("alive %v, err %v after %d polls; want true, nil after 3", alive, err, calls)
+	}
+	exited := func(p []unix.PollFd, _ int) (int, error) {
+		p[0].Revents = unix.POLLIN
+		return 1, nil
+	}
+	if alive, err := aliveWith(7, exited); alive || err != nil {
+		t.Fatalf("exited peer: alive %v, err %v", alive, err)
+	}
+	failed := func([]unix.PollFd, int) (int, error) { return -1, unix.EBADF }
+	if alive, err := aliveWith(7, failed); alive || !errors.Is(err, unix.EBADF) {
+		t.Fatalf("failed poll: alive %v, err %v", alive, err)
+	}
+}
