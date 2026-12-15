@@ -379,6 +379,12 @@ accepts only the sysctl `dev.tty.legacy_tiocsti` reading 0 (see
 [The start-up assertions](#the-start-up-assertions)). The digest of the named file
 is part of the profile digest.
 
+Any filter named in the profile must let a nested member sandbox use
+`clone` and `unshare` with `CLONE_NEWUSER`, `CLONE_NEWNS` and `CLONE_NEWPID`,
+mount `proc` and `tmpfs`, and call `pivot_root`. Otherwise qargi refuses every
+member dispatch inside a managed lead with `member-sandbox-off`. See
+[Nested sandboxes](#nested-sandboxes-owner-decision-r17).
+
 ## The file-system view
 
 The root is a tmpfs, and what the lead sees is the rows of the bind table

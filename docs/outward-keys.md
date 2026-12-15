@@ -10,7 +10,7 @@ in any owner store.
 | Git push | Touch | Touch | No | Git host's login keys |
 | qargi signs release tags, release files and the owner-trust bootstrap commit | PIN + touch | PIN + touch | No | `/etc/qargi/owner_signers` |
 | Signing commits by hand (optional) | PIN + touch | PIN + touch | No | Git host's signing keys and repository's allowed-signers file with `namespaces="git"` |
-| Managed desk login | PIN + touch | PIN + touch | No | Desk account's authorized keys on the AI host |
+| Managed desk login | PIN + touch | PIN + touch | test account only | Desk account's authorized keys on the AI host |
 
 Give each SSH role a separate resident credential (`-O resident`) with its
 own `-O application=ssh:NAME`. Use `-O verify-required` for qargi's owner
@@ -52,9 +52,13 @@ the AI host's export folder.
 
 ## How qargi signs releases
 
-qargi signs release tags and release files with the owner's resident
-`ssh:qargi-owner` credential, through `ssh-keygen -Y sign` and never through
-an agent. qargi's owner-keys guide says where the signature is made and how
+qargi signs release tags, release files and the owner-trust bootstrap commit
+with the owner's resident `ssh:qargi-owner` credential, through
+`ssh-keygen -Y sign` and never through an agent. Each signature requires
+PIN plus touch. qargi verifies release tags against `/etc/qargi/owner_signers`
+in the `git` namespace.
+
+qargi's owner-keys guide says where the signature is made and how
 the signed file reaches qargi; this page does not repeat it.
 
 ## Placeholders
@@ -101,8 +105,8 @@ Host managed-desk
     RequestTTY yes
 ```
 
-Type the hardware-key PIN only at the local SSH prompt for a desk login
-you just started. Refuse any unexpected prompt, including one drawn in a
+For a desk login you just started, type the hardware-key PIN only at the
+local SSH prompt. Refuse any unexpected prompt, including one drawn in a
 lead pane. The host enforces user verification and touch, accepts only the
 configured security-key algorithm and forces the desk program. The owner
 uses the [desk account kit](../deploy/ai-host/desk/README.md) to check
@@ -163,12 +167,18 @@ through the laptop's agent alone, forwarded for the one session that needs them.
 3. **Which confirmations to accept.** While the agent is forwarded, any process
    of your account on the development host can ask it to sign, every agent
    session included; within the `-h` limits that is a login, and the signing
-   key, which has no `-h`, signs anything. So accept a confirmation only right
-   after you started the step that causes it, one for each login or signature it
-   makes: a `git push`, or a signature you asked for. Refuse any other prompt,
-   and any prompt beyond that count, and treat it as an incident: something on
-   the development host is using the forwarded agent; stop, close the session
-   and find out what asked before the next one.
+   key, which has no `-h`, signs anything. Accept prompts only immediately
+   after you start the corresponding step.
+
+   - Accept one agent confirmation per login for a `git push` or per
+     signature you requested.
+   - In a forwarded session, the laptop's askpass program may also prompt
+     for the PIN of the commit- and tag-signing credential (`verify-required`).
+     Enter it only for the signature you just requested. qargi's release
+     signatures never go through the forwarded agent.
+
+   Refuse any extra or unexpected prompt and treat it as an incident. Stop,
+   close the session and find out what asked before the next one.
 
 4. **Tear it down** at once when the step is done, instead of waiting for `-t`:
    on the laptop remove every key from the outward agent,
@@ -317,9 +327,10 @@ stop signing commits.
      makes it unneeded, an older release key (see [the signing
      key](../deploy/authority-host/DEPLOY.md#the-signing-key), step 6).
 
-   An older host may still have a deploying account whose `authorized_keys`
-   holds a deploy key. Remove the account (see [the deploy
-   manual](../deploy/authority-host/DEPLOY.md#removing-the-deploying-account-of-an-older-host)).
+   On an older authority host, remove the old deploying account and its
+   key (see [the deploy manual](../deploy/authority-host/DEPLOY.md#removing-the-deploying-account-of-an-older-host)).
+   On the git host, add a new [deploy key](#git-fetch-and-push) for each
+   repository the AI host pushes to. Never reuse the old account's key.
 3. **Check the fingerprints for both roles on each owner key.** Run
    `ssh-keygen -lf PUSH-KEY` and, for commit signing, `ssh-keygen -lf SIGNING-KEY`
    (or use the `.pub` files). With both roles, expect two different
@@ -392,4 +403,5 @@ rulesets to `master` and to tags. Only the owner may bypass them. A
 repository's write-enabled deploy key gets no bypass, so the AI host can
 push only to other branches, and cannot create or move tags. Forbid force pushes
 and deletion on `master` and `develop`, and moving or deleting release tags.
-Nothing here sets or checks these protections.
+Push `develop` only after a feature is finished and merged into it. Never
+use a ruleset bypass for `develop`. Nothing here sets or checks these protections.

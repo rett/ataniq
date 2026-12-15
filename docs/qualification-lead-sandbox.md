@@ -669,6 +669,19 @@ read-only bind of the outer one; and the kernel release. If a nested sandbox doe
 not start, record that too: it is a fact about this host, and the plan's R17 note
 (nested sandboxes stay available) then does not describe it.
 
+For S8, also start qargi's member box inside the lead sandbox. Record
+the following observations.
+
+- Whether a per-call box (one new user namespace, new procfs, no network,
+  minimal `/dev`) and a process box both start and the box's self-check
+  reports `contained`.
+- Whether a Codex member's own sandbox starts inside the process box,
+  three levels deep.
+- Whether the lead's runtime folder, home and state are unreachable from
+  both boxes. Record any access that succeeds.
+- The user-namespace depth at each level and what the sandbox can reach
+  at the extra depth, using the same paths and sockets as above.
+
 ## Cleaning up
 
 A run closes the canary, removes the report FIFO and its folder, releases the pseudo-terminal
