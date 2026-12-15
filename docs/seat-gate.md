@@ -129,8 +129,10 @@ records the outcome. The seat sends no completion notice. While
 The lead checks for `key-add: applied` and the ID, words and kind on
 success, and logs only the outcome.
 If the daemon voids a card before approval because the signer was revoked,
-the card was invalid or the approval write failed, root's terminal and the
-journal show `withdrawn` and the seat shows that the card ended.
+the card was invalid or the approval write failed, the seat shows that the
+card ended. If the withdrawal is recorded, root's terminal and the journal
+show `withdrawn`. After a failed outcome write, follow
+[Interrupted additions](#interrupted-additions).
 
 Only one pairing or addition can be open. On `pairing-open` the lead can
 wait or run `ataniqd-devlaunch admin pair --add --replace` to end the

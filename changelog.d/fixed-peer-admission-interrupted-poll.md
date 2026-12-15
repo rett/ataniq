@@ -1,1 +1,0 @@
-- Peer admission no longer refuses a peer when a signal interrupts its liveness check; the check is repeated.

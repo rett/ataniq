@@ -6,6 +6,543 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.0.20] - 2026-12-15
+
+### Added
+
+- The authority-host witness can poll a pinned render-broker anchor peer and
+  sign receipts, challenged reads and refusals. Local root can enroll, inspect
+  and retire broker keys through the existing owner socket.
+- The control journal lists unfinished credential additions in the order
+  their cards were raised and tracks the latest record time across restarts.
+  It refuses out-of-order records and reuse of an ended card ID. Only an
+  approved addition can be recorded as applied or void.
+- The control journal records seat credential additions. It syncs
+  `key-add.used` before each `key-add` record and restores the marker on
+  open. Older daemons cannot read a journal containing these records.
+- In the dev launch build only, root can run
+  `ataniqd-devlaunch admin define --project NAME` after enrollment and
+  provisioning to list the held lead at the desk. A start requires a desk
+  window and an approved start card.
+- The dev launch holder also journals the failing step and the error text of a
+  refused managed start, cut to printable ASCII with long encoded runs removed
+  and bounded to 240 bytes. A release build does not.
+- A refused managed start now carries the judgement's problems in the text of the
+  error (the holder's words and the wire are unchanged), so the dev holder's
+  journal line names which check refused the start.
+- The dev launch holder reports the workload probe's refusal in its journal
+  when the first terminal line identifies why a managed start failed.
+- Added a dev seat kit that renders the scratch seat's service and HTTP front
+  and prints the steps for choosing a gate port the daemon account can bind,
+  starting or restarting the daemon, and pinning its current gate listener.
+  The owner checks proxy-only access before seat startup. Pairing uses an
+  unrecorded terminal and the lead logs only the outcome. The kit refuses an
+  output folder at or below a production marker. The kit and deploy helper
+  recognize newline-only filenames in marker directories.
+- `ataniqd admin pair --add` shows the new credential's claims and waits for
+  approval at the seat. Before installing an older daemon, run
+  `ataniqd check-key-add-rollback --managed CONFIG` on the stopped gate to
+  check for a key-add marker or journal record. Both commands also read
+  control journals upgraded in place from version 1.
+- Root can request an additional seat credential with `add` on `pair.code`.
+  Confirmation raises a five-minute approval card for the presenting principal
+  and leaves the key list unchanged. One of the 16 card slots is kept for root.
+  A valid `pair --add --replace` withdraws a pending card. After revocation
+  of the last owner key, plain `pair --replace` also withdraws it so owner
+  recovery can proceed. Pairing status clears when the card ends. If the
+  daemon cannot record the end, further adds wait for restart and recovery.
+- The gate records seat approval before adding an owner passkey. The seat and
+  root see the new key's ID, fingerprint words and kind on success. A denied,
+  expired or withdrawn card leaves the key list unchanged.
+- The seat pairing library can hold a confirmed credential for a key-add
+  card without adding it to the owner's keys. The pairing view shows this
+  phase and clears the confirmation prompt on an unknown phase.
+- On restart the gate withdraws unfinished pairing cards and checks approved
+  additions against the key list. Both the full credential ID digest and the
+  public key digest must match. The daemon logs whether the key was added.
+  The owner checks **Paired passkeys** at the seat. If any outcome write
+  fails, the gate refuses `pair --add` until restart, even if a later
+  withdrawal succeeds.
+- Add version 3 managed inputs with skill manifest and instruction file pins;
+  older inputs remain readable and report skills as unpinned.
+- Add a maturity table and describe the ruled Qargi and Ataniq direction in
+  the README and architecture brief.
+- The service-user install kit provisions the anchor relay account and unit.
+  The owner sets the authority IP and TCP port and supplies the relay pins.
+- Added `ataniq-render anchor-relay` and a broker client that verifies authority-witness receipts and challenged reads over the relay’s local socket.
+- The render broker, `ataniq-render serve`, and its witness,
+  `ataniq-render-witness serve`, are new provisional, unqualified programs for
+  the managed leads' Qargi gates: the broker holds the paid generator API keys
+  and enforces the owner's signed budget envelopes, and the witness, a
+  separate process under its own account, keeps the record that detects a
+  restore of the broker's store. The broker makes its instance key on its first
+  start and prints the fingerprint once for the owner to pin, reads the owner
+  pin from root's signers file, the packs from root's packs folder and the gate
+  peers from root's peers file, and serves a gate socket and, for root, an
+  operator socket whose `enter_key` request is the only way a provider key
+  enters (`ataniq-render key enter` sends it, and a key takes effect after a
+  restart). It reaches providers only by exact host names resolved over systemd-resolved's
+  Varlink socket, never to a private or its own address, follows no redirect
+  and sends the key on submit and poll only. The witness's phase 1 does not
+  detect a restore of both folders together. Until a qualify command exists,
+  only trial envelopes can be admitted on a new store with the shipped
+  commands. See `docs/render-broker.md`.
+- A test, `tests/namespace_registry_test.go`, holds every SSHSIG namespace the
+  repository signs or verifies in one table with its owner package, and fails
+  on a namespace missing from the table, on one that two packages use, and on a
+  row no code declares.
+- The installer's base phase now creates the render gate group (no members,
+  now or later) and writes the systemd units of the render broker and its
+  phase-1 witness: a socket and a service for each, and a third socket for the
+  broker, root's operator socket. Its `tmpfiles.d` file makes the three run
+  folders: the broker's owned by root with the gate group and the witness's by
+  root with the broker's own group, both 0750, and the operator socket's
+  owned by root with mode 0711. So the broker's socket is open to root and the
+  gate group, the witness's to the broker's account alone and the operator
+  socket to root alone; the broker may reach the internet but no local or
+  private address, and the witness has no network. The kit also makes the
+  broker's packs folder, empty and root's, and names the gate peers file, which
+  the owner writes by hand. The units are installed, never enabled or started,
+  and the owner's steps say to leave them so until their executables are
+  installed. The render state folders must now lie directly in `/var/lib`.
+- `make devlaunch-build` now also builds the dev render broker,
+  `ataniq-render-devlaunch`, and the dev render witness,
+  `ataniq-render-witness-devlaunch`. The dev deploy kit installs eleven
+  executables instead of nine, pins their hashes in the launcher's digests and
+  the dev waiver's `builds`, reports six unit lines and restarts the two render
+  units only when they were already running, the witness first. The dev
+  command `ataniqd activation set-builds` takes the two new flags
+  `--ataniq-render` and `--ataniq-render-witness`, and a waiver from before
+  them gains both at its next deploy. The dev agent kit adds
+  `sources.render_gate_dir` to every inputs file it renders.
+- The read-only service-user check now judges the render gate group and the
+  three render run folders. It refuses a missing `ataniq-render-gate` group
+  and any member of it, a service account or any other, since a workload gets
+  the group per start and nobody joins it, and it refuses a run folder that is
+  missing or has another owner, group or mode.
+- A managed lead whose root-owned inputs file names `sources.render_gate_dir`
+  now gets a read-only bind of the render broker's gate folder at
+  `/ataniq/render`, so its Qargi gate reaches `/ataniq/render/render.sock`,
+  and its workload gets the render gate group as one supplementary group of
+  its unit at that start. The row is opt-in and changes the profile digest only
+  with it; the folder must be exactly the host layout's, the group stays
+  memberless, and the broker's gate peers file still decides who it admits.
+- The installer's base phase now creates the system accounts of the render
+  broker and its phase-1 witness, each with its own group, no supplementary
+  group and no login shell, and a private state folder (mode 0700) for each.
+  The read-only service-user check checks both accounts and both folders.
+- The seat understands `key-add` cards and the `key-probation` and
+  `clock-back` refusals. It syncs `key-add.used` before relaying key changes
+  and before recording either refusal on any card or act.
+  Before installing an older seat, stop the seat and run
+  `ataniq-seat check-journal-rollback --seat-journal DIR`. Proceed only on
+  exit 0. The check refuses while a writer holds the journal lock and
+  checks the marker in the folder opened for that journal even if the
+  folder is renamed.
+- The seat shows the proposed owner passkey, its claimed model and all eight
+  fingerprint words on a key-add card. The kind, model, AAGUID and backup
+  flags are claims. A zero AAGUID shows as “none reported” and still
+  allows approval. A missing required field or a cut field leaves only
+  Deny available. The seat explains the 24-hour limit on key changes and
+  reports when the host clock prevents an addition.
+
+### Changed
+
+- The dev agent kit lists `/root` and `/var/lib` as the never-mounted paths of a
+  lead's inputs, not `/home`: the sandbox has its own home folder below that
+  name, so assertions 1 and 6 could never pass with `/home` on the list. The
+  dev holder's journal line now allows 720 bytes.
+- The dev agent kit now renders version 3 managed inputs that pin the stand-in skill pack and the lead's instruction file. Its printed provisioning steps install the read-only skill set and manifest.
+- In the dev launch build only, a managed lead's start card carries the
+  requested provider profile digest used by the home bind. The card still
+  signs the exact provisioning file, including its sandbox profile digest.
+- The outward keys guide clarifies when to enter a PIN, how qargi verifies
+  tags and which deploy keys to replace. The sandbox guides describe what
+  seccomp must allow and how to check nested member boxes in case S8.
+- The dev launch deploy helper refuses an older daemon or seat when its
+  journal has a `key-add.used` marker and its help lacks the corresponding
+  rollback check. It also refuses if it cannot check either journal folder.
+  The self-test covers linked folders, nonregular markers and failed help
+  probes on both sides.
+- The outward keys guide now covers the owner's daily and backup FIDO2 keys,
+  the test-only key and the rules for pushes from the AI host. It distinguishes
+  qargi's release signatures from optional Git commit signing. The deployment
+  guide keeps the authority host's passphrase-protected release key in place
+  pending a trial and design for phone approval with WebAuthn over NFC.
+  The render broker guide clarifies how to upgrade the dev witness.
+- Document the owner's two-host sitting for render-broker anchor enrollment,
+  when a restart restores service, and how to start over after an AI host
+  restore leaves the broker behind the authority's anchor.
+- Document how to set the old dev render state aside as evidence at the anchor
+  upgrade, start over with a new broker key, and enroll and pin it. The guide
+  also covers restarting a running dev relay. The authority-host and AI-host
+  guides cover witness rollback and recovery, the release names file and the
+  relay account on existing hosts.
+- The render broker releases reserved units when a submission is refused before
+  connecting (`TRANSPORT_REFUSED`) or its wall clock expires before dispatch
+  (`WALL_CLOCK_SPENT`). The call still counts. Any other submission without a
+  complete answer, including a failed or timed-out connection attempt, returns
+  `PROVIDER_NO_ANSWER`. The outcome is uncertain and the units stay reserved.
+  The witness independently checks owner signatures before registering an
+  envelope, reconciling spend or releasing quarantine. The new witness refuses
+  a version 1 document and the broker answers `BROKER_DOWN`.
+  Before the deploy on scratch, the lead stops the dev render sockets and
+  services and the owner installs or renews the dev waiver. If the witness
+  restarts against version 1 state, the smoke check can fail or the witness
+  can exit just after the deploy reports success. On the authority host, the
+  owner retires the old slot with `anchor-retire`. On scratch, the lead moves both
+  state folders aside intact, keeps them as evidence and starts the units,
+  including the sockets. The owner enrolls the new instance key on the
+  authority host and re-pins its verified fingerprint on Qargi's side. On
+  scratch, the lead restarts the broker and re-provisions the operator
+  configuration. The owner re-enters the credentials, the lead restarts the
+  broker to load them, and the owner signs a new envelope for the new key.
+  The lead registers it on scratch.
+  See [Upgrading the dev witness](docs/render-broker.md#upgrading-the-dev-witness).
+- `ataniq-render lookup` now prints the plain provider job id of the attempt,
+  as the owner decided, where it printed only that a job id was recorded.
+  Keys, URLs and every other field of the answer stay withheld, and a job id
+  that is not plain visible ASCII, or that holds a URL, prints as
+  `[withheld]`. See `docs/render-broker.md`.
+- Rolling back to 0.0.19 after running this release is not supported for a daemon that has written to its registry journal. The registry journal now records a `ledger-checkpoint` entry when a dev definition is accepted, and 0.0.19 refuses a journal that holds one (`unknown record kind`). `ataniqd init --managed` also no longer creates the managed journal: the daemon creates it, at version 3, on its first start with its home pins. Keep a copy of the daemon's state folder from before the upgrade if you may need to roll back, and restore that copy together with the 0.0.19 binaries.
+- The seat gate gives each passkey after the first a 24-hour wait before it
+  can approve a key change. A removal cannot leave only keys on probation.
+  The gate refuses additions when its clock is behind the newest key list
+  or control journal record. This clock check never blocks a removal.
+- The seat gate now reports `key-probation` before asking a key on probation
+  to approve a key change or opening a removal card that would leave only
+  keys on probation. A key on probation can still deny a change.
+  If the gate refuses a change at commit because of probation or a clock
+  rollback, it reports `key-probation` or `clock-back` respectively.
+- Start cards show skill pack and instruction file pins; approval is withheld when the pack list cannot be shown whole.
+- `make test` and all `test-*` targets now give each Go package 40 minutes
+  by default so that `./tests/` has time to finish under load. Override the
+  timeout with `TEST_TIMEOUT`, for example `make test TEST_TIMEOUT=20m`.
+
+### Fixed
+
+- The console shows an expired or closed pairing after confirmation and checks
+  fresh status if the reply was lost. If that status shows no open pairing,
+  the console reports an unknown outcome and directs the owner to check paired
+  passkeys on the seat control page or in the owner key list. It gives restart
+  and passkey guidance only for an uncertain first credential write. Other
+  recovery refusals use the same message on the console, owner channel and
+  admin pairing command.
+- The managed desk shows the holder's refusal code when the daemon proves the
+  holder stopped before the workload was sent. An unknown code displays as
+  `refused`.
+- On a narrow desk, a command receipt shows its full recovery ID below the
+  result.
+- The dev agent kit's printed steps create the lead's mailbox, the project's
+  published folder and the clone's empty `.git/info/exclude` as the workload
+  user, so the first managed start can use those sources.
+- With an active dev render service, the deploy helper refuses an unreadable
+  clock or waiver timestamp and enforces the loader's five-minute allowance
+  before `signed_at` during preflight. Install rechecks the prepared waiver
+  immediately before the first rename so expiry during staging leaves the
+  installed executables and pins in place.
+- Pair confirmation now logs the filesystem cause when the daemon cannot
+  open, inspect or read the enrollment marker.
+- If the gate commits the first enrollment record and then cannot write its
+  marker, pairing confirmation reports `owner-recovery-needed` immediately
+  and directs the operator to owner recovery.
+- An uncertain first credential write after enrollment is logged and reported
+  as `owner-recovery-needed`. Restart the daemon to reopen the list, then try
+  the passkey at login. Desk lists paired passkeys on a managed seat. Use
+  owner recovery if no usable key remains. The console checks fresh pairing
+  status before it offers confirmation again.
+- A managed start keeps the close proof for its launch when the daemon's
+  retry gets the answer first, so its receipt can report a proven refusal.
+- The dev launcher's waiver-uses record includes the refusal reported by the
+  holder even when the manager's start reply was lost.
+- If the daemon cannot record approval for a new passkey, it now refuses
+  further `admin pair --add` requests until restart, just as it does when it
+  cannot record a denial.
+- The managed gate can now raise a key-add card for an owner without a named
+  principal. The seat and daemon log identify that owner as "this gate's owner".
+- The service-user layout check accepts a regular `start.definition` owned by
+  root with a holder's group and mode 0440. It reports incorrect file metadata
+  as `LaunchFolderNotRootOwned`.
+- The managed holder can check assertion 3 under its socket filter. After the
+  probe reports, the holder counts queued loopback and abstract socket
+  connections on its existing listeners. It checks again just before writing the
+  release frame. A hit observed by either check refuses the start. A connection
+  arriving after a listener's last empty read is not counted before the frame.
+- Both managed setup kits now use `ataniqd init --managed` to prepare the
+  instance identity. The daemon creates its version 3 journal on first start.
+  Managed initialization refuses an existing scratch journal and preserves it.
+- The daemon logs the cause when confirming a first seat credential requires
+  owner recovery, including failures to write the enrollment marker or key.
+- The console shows owner recovery guidance even when a pairing confirmation
+  refusal supplies no text.
+- The admin pairing command, owner channel and console now explain that root
+  cannot pair a replacement when the gate requires owner recovery. When
+  pairing cannot start, the console shows the required passkey confirmation
+  or owner recovery guidance and offers only to close the view.
+- Peer admission no longer refuses a peer when a signal interrupts its liveness check; the check is repeated.
+- The stopped-daemon rollback check runs in every build. It requires an
+  existing state folder and daemon lock and preserves the lock file contents.
+- Daemon shutdown can now cancel a managed start whose holder refusal is still
+  being closed. Even after both launcher names settle, the daemon keeps
+  retrying the close until it proves the stop or the role's launch changes.
+  The live desk shows the submitted command ID with a command refusal.
+  On narrow desks the ID remains visible even when the refusal text
+  contains parentheses.
+  The dev launcher rechecks instance trust after processing waiver expiry
+  and before recording a start refusal.
+- An idle render broker verifies its authority slot every 30 minutes. A
+  matching mark keeps it running, a conflicting mark halts it immediately,
+  and 24 hours without verified contact still halts paid calls. Replacing a
+  full anchor store or re-provisioning the witness requires fresh broker keys,
+  pins and envelopes for every broker. The anchor firewall sitting now includes
+  updating the signed release's no-AI ruleset digest. A release switch also
+  pauses broker slot reads before startup takes a generation. After a storage
+  failure, `ataniq-witness anchor-status` reports that the store is broken.
+- The authority-host anchor sitting now uses one release switch that carries both the anchor-aware witness and the new firewall digest, and says to stay in the same sitting without a reboot until then. Enrolling an existing broker key is stated to be for the first adoption only.
+- A render broker write that disagrees with witness history and carries no
+  owner record or registration evidence halts the broker with `BROKER_DOWN`.
+  If the witness refuses an invalid owner record, the broker stays available.
+- The render broker can recover an outstanding attempt after a receipt was
+  prepared but its store write failed, even when the retry runs at a later time.
+- Submit and poll receipts record a null HTTP status when the required
+  response body is cut off in transit.
+- The render broker keeps the reservation if any provider address reached
+  a dial, even when a later address fails the socket policy check. A local
+  address refused before a connection attempt releases the reservation.
+- A render broker whose witness refuses the startup prepare reports the
+  witness’s code and stays down. Only the generation advances.
+- A submit deadline reached during the provider exchange keeps the reserved
+  units. A wall clock spent before dialing releases them.
+- The scratch gate refuses verified requests when it cannot open the deciding
+  keys. A damaged list requires owner recovery. A locked list reports unavailable
+  keys. In both cases the gate withdraws the request and releases the merge pin.
+- Scratch `owner.keys-off` and `owner.key-revoke` report `owner-recovery-needed`
+  for an unusable enrollment. The key listing still shows its historical
+  credentials.
+- The scratch owner channel refuses a verified request with
+  `owner-recovery-needed` when enrollment needs recovery before card
+  publication. It releases the admission and merge pin.
+- The seat link's control reference lists the refusal codes for an unknown or
+  revoked credential and for a key removal target that is unavailable.
+- The phone escapes the passkey ID in the removal form and its confirmation
+  card the same way it escapes IDs in the paired passkey list.
+- The seat journals the target and card ID when a phone opens a key removal.
+  It records and relays both approval and denial, and can replay either outcome.
+- With `--gate`, login opens Desk when the last hello offered control and
+  Cards when it omitted control. Desk, Projects and Leads links follow the
+  last hello through reconnects and remain available when Cards cannot load,
+  including when the card list reaches its read limit. The Leads pages also
+  keep the links at their read limit. Opening a section the gate has stopped
+  offering shows its unavailable page. With `--gate-entry`,
+  login opens Cards even for one entry. Its Desk is at `/g/FINGERPRINT/control/`.
+- The seat journal records `removal-target-unavailable` when the gate refuses
+  a passkey removal because the target is unavailable. The outcome remains
+  distinct from `control-stale` when the journal is reopened.
+- During owner recovery, the gate reports `key-revoked` when its readable
+  history identifies the requesting principal's credential as revoked.
+  A desk act with that credential ends all of its seat sessions. A live
+  caller who selects a removed key sees that the target is unavailable.
+- The holder refuses a pinned skill file that returns data beyond its reported
+  size, including a file pinned as empty.
+- Refuse skill packs with inconsistent ASCII letter case in file or directory
+  names, paths used as both files and directories, or paths deeper than 32
+  segments when computing a digest, writing a manifest or verifying a start.
+- The service-user layout check accepts the launcher's `holder/STEM/state/`
+  directory when the holder owns it with its own group and mode 0700.
+- When the gate reports an unknown caller key on a desk act, the seat closes
+  all sessions for that passkey and shows the same recovery advice it gives
+  for a revoked key.
+
+### Security
+
+- A signed last-key removal now takes effect in order with root desk unlocks and
+  break-glass windows. Root can still open a stop-only window during owner
+  recovery.
+- Replaying an enrolled seat key list now reports damage if a credential lacks
+  its owner class. Historical unbound passkeys remain readable.
+- An interrupted first seat enrollment now leaves a key list that earlier
+  daemons refuse before the enrollment marker is written.
+- The managed holder uses the inputs it checked before installing its filter
+  when it sends the workload its expected definition digest.
+- The managed holder checks pinned skills and instructions before releasing a
+  start, and refuses unpinned skills in release builds.
+- Managed holders refuse a start when the sandbox inputs have changed since
+  seat approval, even if the replacement skills match their own pins.
+- The scratch deploy helper refuses a pre-enrollment daemon while the gate
+  holds a key list (`keys.log`) or an enrollment marker (`keys.enrolled`).
+  On any other managed host, before rolling back to a pre-enrollment daemon,
+  stop the daemon and its activation sockets and run the installed daemon's
+  `ataniqd check-legacy-rollback --managed CONFIG` as the daemon user.
+  Proceed only if it verifies pristine enrollment.
+- The hook port and render broker now refuse peers whose cgroup paths contain
+  ASCII control bytes, including in subgroups of an allowed unit.
+- The release activation draft includes the render broker and witness hashes
+  when both executables are present. Both services and the anchor relay now
+  verify their running executable against the signed record (the waiver on
+  scratch) before opening state, keys or sockets.
+  On upgrade, a host with a six-hash record or no record cannot start either
+  render service or the relay until the owner drafts and signs a new record
+  with both render hashes. Stop the render units, install the record,
+  signature and signer pin, then start the units. A diagnostic now names the
+  cause before `refused: activation-render-hash`. For an invalid record it
+  includes the loader's reason code, such as `waiver-expired`.
+  On scratch, even a running broker's witness needs a live waiver to restart.
+  When the broker or witness is running, the dev deploy refuses before copying
+  files with `refused: waiver-stale` if the waiver is absent or expired, or
+  the build has reached its dev sunset. Renew an expired waiver before deploy.
+  When both render executables are absent, `ataniqd activation draft` writes
+  the six-hash record and prints its render startup restriction on stderr.
+- The render broker checks both local state folders against the authority
+  witness and anchors its generation before serving. It confirms owner events
+  and periodically anchors spending. A signed refusal or 24 hours without an
+  accepted advance halts paid calls. Release builds require the anchor pins.
+- The broker's service now asks its transport whether a key is on file, so with
+  no key file a launch is refused at admission with `CREDENTIAL_POLICY` instead
+  of being admitted and refused at send.
+- A file argument of the operator commands that cannot be read is named by its
+  position (`argument 2`), never by the value given, which may be a pasted
+  signed URL, and a reply is read by the exchange's one time limit, the witness
+  client's too.
+- The operator commands print only the answer kinds and codes the specification
+  and the server name, and each other value by its own form: an envelope id, an
+  attempt id and a key label print when they match the identifier grammar
+  exactly (lowercase letters, digits and hyphens, not starting with a hyphen,
+  at most 64 bytes) and as `[withheld]` otherwise (a
+  key-shaped value, mixed case, with an underscore or over 64 bytes, never
+  prints in one), and a vendor or plan tier prints when it is of that grammar or
+  plain bounded text that the credential store would not accept as a key.
+  `register` and `lookup` print the envelope and the attempt of the operator's
+  own record in preference to the broker's.
+- The service-account kit's base phase next steps name `key enter LABEL` of the
+  installed render executable as the way a provider key enters, in place of
+  saying no command sends one. Root pipes the key to the command, which refuses
+  terminal input.
+- Each request the broker sends to the provider now reads the clock just before
+  it goes out and is checked against the witness's clock floor, and the submit's
+  time limit and the envelope's validity window are judged at that same reading:
+  an envelope that expires while the send-time recheck runs is refused at send
+  with `ENVELOPE_EXPIRED`, and nothing is sent.
+- Once the broker is down, every write is refused as well: an operation whose
+  request was out when the broker went down records no receipt for the answer
+  and answers `BROKER_DOWN`, and the next start books the attempt
+  `RESTART_OUTCOME_UNKNOWN`.
+- An immediate launch whose submit is refused with `CLOCK_ROLLBACK` after its
+  admission committed can be executed once the clock recovers, as a deferred one
+  can, instead of answering `STALE_OPERATION` until a restart.
+- A write the broker makes once it is down answers `BROKER_DOWN` first, never
+  `CLOCK_ROLLBACK` or another refusal of the write itself.
+- A request to the provider is judged against the clock floor the witness has
+  taken, so a write still on its way to the witness, or one that failed, no
+  longer gets a request refused with `CLOCK_ROLLBACK`. The broker reads the
+  clock for each check of the clock floor and for each write only under the lock
+  that orders its writes, so a clock moving forward no longer answers
+  `CLOCK_ROLLBACK`, or takes the broker down after an accepted job, when another
+  envelope's write lands between the reading and its use.
+- The time limit a request to the provider carries is measured from the latest
+  clock reading of the operation, so a clock corrected back no longer gives a
+  request more than the launch's `wall_clock_seconds`.
+- A status poll that repeats a stored timeout reports `BROKER_DOWN` when another
+  envelope's write halted the broker while the poll was out.
+- Each request also consumes the operation's remaining time on a monotonic
+  clock, including time spent waiting for a paused fetch to resume.
+- Concurrent completions of one poll handle send one poll. The other completion
+  receives `STALE_OPERATION`.
+- Requests queued when the broker halts return BROKER_DOWN without issuing a
+  handle or serving receipts.
+- A paused completion keeps its handle across a clock rollback before work
+  begins.
+- Polls report PROVIDER_TIMEOUT when their budget expires during credential
+  lookup or the provider exchange.
+- A backwards elapsed-clock reading preserves the remaining budget across polls
+  and a paused fetch.
+- Key entry accepts one complete line from a pipe or regular file and refuses
+  terminal input.
+- A broker halt fences the first byte of each reply and prevents
+  credential-store writes.
+- A timely poll keeps its HTTP outcome when closing the response body takes it
+  past the deadline.
+- A completion refused before sending keeps the time already charged to its
+  handle on retry.
+- Registration refuses an invalid owner signature before locking either named
+  envelope.
+- A timely redirect stops the envelope even with an invalid Location or
+  unreadable body. Status-only outcomes skip the body.
+- Retrying an admission after a pre-send refusal uses its remaining time budget.
+- A halt before key rotation returns BROKER_DOWN. A committed rotation can lose
+  its acknowledgement. To resolve it, the owner enters the intended key again
+  under the same label and waits for ok.
+- The IPC reader clears partially received credential frames when a read fails.
+- Oversized submit and poll JSON stops the envelope with PROVIDER_MALFORMED and
+  keeps the reservation.
+- A provider JSON read interrupted before the deadline retains its HTTP status
+  and stops the envelope with PROVIDER_MALFORMED.
+- A key rotation requires a write deadline before storage and bounds its reply
+  prefix to two seconds.
+- A pre-send refusal charges both clock readings before attempting its receipt,
+  including when the validity window closes.
+- Required submit and poll reads that reach their deadline yield
+  PROVIDER_TIMEOUT and discard the body.
+- The elapsed deadline starts with the first monotonic sample even when the wall
+  clock is invalid.
+- Complete key frames keep the credential in clearable byte buffers on both
+  sides of the operator socket.
+- Interrupted reads preserve timely status, media type and overflow evidence
+  when judging a provider answer.
+- Each provider timeout and the submit validity check include time spent waiting
+  for a credential write before dispatch.
+- A late delivery after valid ready usage settles with FETCH_FAILED. Receipt
+  construction checks each code against its permitted outcome.
+- The key splitter clears and refuses a non-string credential field before
+  general JSON decoding.
+- The broker judges a body timeout by its own clock. A reader reporting a
+  deadline early follows the interrupted-read rules.
+- The client closes the connection and clears its request if it cannot set the
+  exchange deadline.
+- A forbidden stored receipt quarantines its envelope at startup. Healthy
+  envelopes and successor registration remain available.
+- Only headers observed strictly before the deadline can decide a submit, poll
+  or fetch by HTTP status.
+- Fetches refuse repeated, list-valued or malformed Content-Type fields with
+  OUTPUT_TYPE_MISMATCH and withhold the slot.
+- The IPC splitter refuses nested key members and clears the whole frame before
+  decoding request metadata.
+- The broker checks that each receipt declares the envelope state its outcome
+  permits.
+- The first excess body byte decides a size violation only if it arrives before
+  the deadline.
+- Fetches enforce HTTP media-type grammar, including parameter quoting and
+  whitespace, before publishing a slot.
+- History and retired status report the verified stop state after all owner
+  decisions.
+- Repeated decisions reuse verified receipt chains while checking the witness on
+  every gate.
+- Provider requests keep their original deadline across a delay between dispatch
+  and transport.
+- Stop replay requires the unresolved stops to agree with the signed decisions.
+- The render broker refuses to start if its store holds state and its witness
+  anchor is missing. The owner starts over with a new broker key, enrollment
+  and envelopes.
+- The render broker detects a changed witness between operations and stops
+  serving. A write-ahead anchor limits restart recovery to the pending witness
+  save or its abandon.
+- The render witness now requires signed receipts to prove each advance of an
+  envelope's receipt head and the resulting counters and stops, including a
+  pending release. Older dev witness journals require a fresh start.
+- The phone accepts only the three supported passkey kinds for a login.
+  First pairing now records durable enrollment. Losing the last owner key or
+  either copy of the enrollment evidence requires owner recovery.
+  Card authorization now checks the stored owner class.
+  Desk acts require the session's live owner credential and record its ID in
+  the control journal. The owner can remove a passkey from the phone by
+  signing its removal card. The scratch console reports when recovery or an
+  owner passkey is required. Removing the last key requires owner recovery.
+- Pinned starts require a root-owned generation for the pack tree, manifest
+  and instructions, with a size for every skill file and a 256 MiB total.
+  Reprovision older pinned inputs with the updated kit. Provisioning preserves
+  existing generations and reports differences without printing skill text.
+- The daemon refuses approval of a start card with more than 16 skill packs.
+  The seat can still deny the start.
+
 ## [0.0.19] - 2026-12-04
 
 ### Added
