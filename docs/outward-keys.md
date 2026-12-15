@@ -403,5 +403,8 @@ rulesets to `master` and to tags. Only the owner may bypass them. A
 repository's write-enabled deploy key gets no bypass, so the AI host can
 push only to other branches, and cannot create or move tags. Forbid force pushes
 and deletion on `master` and `develop`, and moving or deleting release tags.
-Push `develop` only after a feature is finished and merged into it. Never
-use a ruleset bypass for `develop`. Nothing here sets or checks these protections.
+Push `develop` only after merging a finished feature, release or applicable
+hotfix into it, as the [contributing guide](../CONTRIBUTING.md#branches)
+describes. If a release branch is open, merge the hotfix into that branch
+instead. Never use a ruleset bypass for `develop`. Nothing here sets or
+checks these protections.
