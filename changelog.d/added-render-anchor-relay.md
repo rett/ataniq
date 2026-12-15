@@ -1,1 +1,0 @@
-- Added `ataniq-render anchor-relay` and a broker client that verifies authority-witness receipts and challenged reads over the relay’s local socket.
