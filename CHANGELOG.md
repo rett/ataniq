@@ -406,7 +406,8 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The operator commands print only the answer kinds and codes the specification
   and the server name, and each other value by its own form: an envelope id, an
   attempt id and a key label print when they match the identifier grammar
-  exactly (`[a-z0-9][a-z0-9-]{0,63}`) and as `[withheld]` otherwise (a
+  exactly (lowercase letters, digits and hyphens, not starting with a hyphen,
+  at most 64 bytes) and as `[withheld]` otherwise (a
   key-shaped value, mixed case, with an underscore or over 64 bytes, never
   prints in one), and a vendor or plan tier prints when it is of that grammar or
   plain bounded text that the credential store would not accept as a key.
