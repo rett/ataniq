@@ -3618,8 +3618,10 @@ func svcInstallGuides(t *testing.T) {
 // that root enters a provider key with `ataniq-render key enter`, and none
 // still says that no command sends the request. The changelog entry is read
 // from its fragment while it waits to be folded, and from CHANGELOG.md once a
-// release has folded it. The install kit's own next step (install.sh) is
-// judged in svcInstallRenderOperatorSocket.
+// release has folded it; in CHANGELOG.md other entries may quote the old
+// wording to say what changed, so there only the command is required. The
+// install kit's own next step (install.sh) is judged in
+// svcInstallRenderOperatorSocket.
 func svcInstallKeyEntryGuides(t *testing.T) {
 	entry := "changelog.d/added-render-broker-service.md"
 	if _, err := os.Stat(filepath.Join(root(t), entry)); errors.Is(err, os.ErrNotExist) {
@@ -3635,7 +3637,7 @@ func svcInstallKeyEntryGuides(t *testing.T) {
 			t.Errorf("%s does not name ataniq-render key enter", path)
 		}
 		for _, stale := range []string{"no command sends", "No Ataniq command sends"} {
-			if strings.Contains(text, stale) {
+			if path != "CHANGELOG.md" && strings.Contains(text, stale) {
 				t.Errorf("%s still says %q", path, stale)
 			}
 		}
