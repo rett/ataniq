@@ -270,25 +270,18 @@ func (r *rig) waitReady() {
 func waitHolderReady(t *testing.T, errbuf *syncBuf, done chan int) {
 	t.Helper()
 	poll(t, func() string { return "the ready line; stderr: " + errbuf.String() }, func() bool {
-		if strings.Contains(errbuf.String(), "ready:") {
-			return true
-		}
 		select {
 		case code := <-done:
-			// A holder that prints its ready line and exits between two
-			// polls is ready: keep its status for wait.
-			if strings.Contains(errbuf.String(), "ready:") {
-				// Each holder sends once, so the receive freed the only slot.
-				select {
-				case done <- code:
-				default:
-				}
-				return true
+			if !strings.Contains(errbuf.String(), "ready:") {
+				t.Fatalf("the holder exited with %d before it was ready; stderr: %s", code, errbuf.String())
 			}
-			t.Fatalf("the holder exited with %d before it was ready; stderr: %s", code, errbuf.String())
+			// The holder became ready and exited between polls. It sends
+			// once, so the slot is free to save its status for wait.
+			done <- code
+			return true
 		default:
+			return strings.Contains(errbuf.String(), "ready:")
 		}
-		return false
 	})
 }
 
