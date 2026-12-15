@@ -12,21 +12,19 @@ there; correcting one of them is an edit of `CHANGELOG.md`.
 - The content is the entry as it appears in `CHANGELOG.md`: a list item
   starting with `- `, wrapped at about 80 columns with continuation lines
   indented by two spaces. No blank line and no heading.
-- Use absolute `https://` URLs for links in a fragment because the site is
-  built from the changelog.
+- The site is built from the changelog with a strict Markdown subset. Use
+  inline links to `https://` URLs, site paths starting with `/` or `#anchors`.
+  For example, write `[guide](/guide/)`. Keep the URL on one line. The site
+  rejects repository-relative paths, reference links, autolinks, images,
+  footnotes, `~~~` fences and raw HTML. Put literal examples in code spans.
 - No line starts with `<` after its leading spaces and any list or quote
   markers (`-`, `*`, `+`, `1.` or `1)` followed by a space, and `>`), in a
-  fragment or in `CHANGELOG.md`. The project's site renders `CHANGELOG.md`
-  with Kramdown, where a wrapped placeholder such as `<file>` first in a line
-  (or after a list or quote marker) can begin a raw HTML block and make the
-  site check fail. The changelog rule refuses every such line, which is
-  stricter than the site's own check (that one lets some through, such as a
-  comment or a line in a code fence), and so simple and always safe. Wrap the
-  line so that another word comes first, for example by keeping a code span
-  such as `<file>` on the line of the text before it. The fold refuses such a
-  fragment, and `make changelog-check` fails on such a line of
-  `CHANGELOG.md`, naming `CHANGELOG.md:N`, and is refused (exit 2) when
-  `CHANGELOG.md` is missing.
+  fragment or in `CHANGELOG.md`. This rule applies even inside code. Keep a
+  placeholder such as `<file>` on the same line as the text before it, so a
+  renderer cannot mistake it for a raw HTML block. The fold refuses a
+  fragment that breaks this rule. For an offending line in `CHANGELOG.md`,
+  `make changelog-check` fails and names `CHANGELOG.md:N`. It exits with
+  status 2 if `CHANGELOG.md` is missing.
 - `qargi release start VERSION` dates the changelog in the release branch's
   first commit, leaving a new empty `## [Unreleased]` above `## [VERSION] -
   DATE`. When the release's entries are all fragments, `[Unreleased]` is empty
