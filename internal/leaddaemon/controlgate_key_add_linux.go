@@ -64,11 +64,12 @@ func (s *ControlCards) addBlocked() error {
 	return s.keyAddSweepErr
 }
 
-// A failed end leaves the journal in need of reconciliation. Expiry can
-// run on a seat read without authority, so publish the failure under mu.
+// A failed decision write needs reconciliation even if a later withdrawal
+// succeeds. Expiry can run on a seat read without authority, so publish
+// the failure under mu.
 func (s *ControlCards) journalKeyAddDecision(r controljournal.Record) error {
 	err := s.cfg.Journal(r)
-	if err != nil && r.Reason != cgApproved {
+	if err != nil {
 		s.mu.Lock()
 		s.keyAddSweepErr = err
 		s.mu.Unlock()
@@ -84,9 +85,7 @@ func (s *ControlCards) checkKeyAdd(p AdminPairCodeParams) error {
 	recovering := false
 	if p.Replace && !p.Add {
 		keys, err := s.cfg.Keys.Keys()
-		recovering = err == nil && !slices.ContainsFunc(keys, func(k seatkeys.StoredKey) bool {
-			return !k.Revoked && k.Class == seatkeys.ClassOwner && s.cfg.Auth.KindAccepted(k.Kind, "")
-		})
+		recovering = err == nil && !seatkeys.HasLiveOwnerPasskey(keys)
 	}
 	s.mu.Lock()
 	if s.expiringAdd {

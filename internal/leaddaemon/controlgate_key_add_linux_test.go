@@ -305,6 +305,7 @@ func TestKeyAddReplaceAfterRevocation(t *testing.T) {
 	}{
 		{"another owner", AdminSeatConfirmNeeded},
 		{"last owner", AdminOwnerRecovery},
+		{"deciding", AdminPairingOpen},
 		{"withdrawal failed", AdminFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -320,6 +321,10 @@ func TestKeyAddReplaceAfterRevocation(t *testing.T) {
 			if _, word := adPairCode(t, s, false); word != AdminPairingOpen {
 				t.Fatalf("plain start: %s", word)
 			}
+			h := r.svc.cards[out.Card]
+			if tc.name == "deciding" {
+				h.state = cgDeciding
+			}
 			if tc.want == AdminFailed {
 				r.svc.cfg.Journal = func(rc controljournal.Record) error {
 					if rc.Reason != cgWithdrawn || rc.CardID != out.Card {
@@ -331,7 +336,13 @@ func TestKeyAddReplaceAfterRevocation(t *testing.T) {
 			if got, word := adPairCode(t, s, true); word != tc.want || got.Code != "" {
 				t.Fatalf("plain replacement: got %q, want %q", word, tc.want)
 			}
-			h := r.svc.cards[out.Card]
+			if tc.name == "deciding" {
+				checkAddRecords(t, dir, out.Card, "raised")
+				if h.state != cgDeciding || h.addKey == nil || adPairStatus(t, s).Phase != AdminPhaseCard {
+					t.Fatal("recovery replacement disturbed a claimed add")
+				}
+				return
+			}
 			if tc.want == AdminSeatConfirmNeeded {
 				checkAddRecords(t, dir, out.Card, "raised")
 				if h.state != cgPending || h.addKey == nil {
@@ -404,7 +415,7 @@ func TestKeyAddFailedWithdrawal(t *testing.T) {
 }
 
 func TestKeyAddFailedClose(t *testing.T) {
-	for _, end := range []string{cgExpired, cgWithdrawn, cgVoid, cgDenied, "applied"} {
+	for _, end := range []string{cgExpired, cgWithdrawn, cgVoid, cgDenied, cgApproved, "applied"} {
 		t.Run(end, func(t *testing.T) {
 			r := newCGRig(t)
 			dir := addJournal(t, r)
@@ -429,7 +440,7 @@ func TestKeyAddFailedClose(t *testing.T) {
 				r.decideCard(out.Card, "approve")
 			case cgDenied:
 				r.decideCard(out.Card, "deny")
-			case "applied":
+			case cgApproved, "applied":
 				r.decideCard(out.Card, "approve")
 			}
 			r.svc.cfg.Journal = journal
@@ -437,7 +448,7 @@ func TestKeyAddFailedClose(t *testing.T) {
 			addCode(t, s, true, AdminFailed)
 			if end == cgVoid || end == "applied" {
 				checkAddRecords(t, dir, out.Card, "raised", "approved")
-			} else if end == cgDenied {
+			} else if end == cgDenied || end == cgApproved {
 				checkAddRecords(t, dir, out.Card, "raised", "withdrawn")
 			} else {
 				checkAddRecords(t, dir, out.Card, "raised")
@@ -468,6 +479,45 @@ func TestKeyAddExpiryRacesPairCode(t *testing.T) {
 	}
 	checkAddRecords(t, dir, out.Card, "raised", "expired")
 	addCode(t, s, false, "")
+}
+
+func TestKeyAddFailedExpiryOnSeatRead(t *testing.T) {
+	r := newCGRig(t)
+	dir := addJournal(t, r)
+	s, out := pendingAddCard(t, r, "")
+	r.clk.advance(5 * time.Minute)
+	journal := r.svc.cfg.Journal
+	r.svc.cfg.Journal = func(rc controljournal.Record) error {
+		if rc.Reason != cgExpired || rc.CardID != out.Card {
+			t.Fatalf("unexpected expiry: %+v", rc)
+		}
+		return controljournal.ErrFull
+	}
+	if got, err := r.svc.show("", out.Card); err != nil || got.State != cgExpired {
+		t.Fatalf("expiry: %+v, %v", got, err)
+	}
+	r.svc.cfg.Journal = journal
+	checkAddEnd(t, r, out, cgExpired, 1)
+	addCode(t, s, false, AdminFailed)
+	addCode(t, s, true, AdminFailed)
+	checkAddRecords(t, dir, out.Card, "raised")
+}
+
+func TestKeyAddLatePairCardEnded(t *testing.T) {
+	r := newCGRig(t)
+	s, _ := pendingAddCard(t, r, "")
+	code := addCode(t, s, true, "")
+	// Deliver the old handoff's end again after publishing the replacement.
+	r.auth.PairCardEnded()
+	if got := adPairStatus(t, s).Phase; got != AdminPhaseWaiting {
+		t.Fatalf("replacement phase: %s", got)
+	}
+	if err := addPresent(r, "", code, addPhone(t)); err != nil {
+		t.Fatal(err)
+	}
+	if got := adPairStatus(t, s).Phase; got != AdminPhasePending {
+		t.Fatalf("replacement after presentation: %s", got)
+	}
 }
 
 func TestKeyAddRootSlot(t *testing.T) {

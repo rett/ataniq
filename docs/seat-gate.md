@@ -1522,6 +1522,15 @@ gate the daemon checks unfinished additions against the reopened list.
 The daemon never replays the approval. The journal holds digests and
 has no public key to append. An unusable list leaves `approved` open
 in `owner-recovery-needed`, with the admin socket and stop-only
-break-glass available. The owner follows the recovery ceremony. If the
-daemon cannot write an outcome, it leaves the record open and refuses
-`pair --add` until a later start closes it.
+break-glass available. The owner follows the recovery ceremony.
+
+If any outcome write fails, the daemon refuses `pair --add`, even with
+`--replace`, until it restarts. If an approval or denial write fails but
+the daemon then records a withdrawal, root's terminal can show `withdrawn`
+while additions remain blocked.
+
+Check the daemon log and fix the storage failure before restarting the
+daemon. At start-up it reconciles any record still open as described above.
+If the control journal has reached its size limit, keep the journal and
+its `key-add.used` marker. There is no rotation procedure yet, and a
+restart does not free journal space.

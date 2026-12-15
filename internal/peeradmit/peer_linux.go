@@ -133,10 +133,20 @@ func (Kernel) Cgroup(pid int, tid string) ([]byte, error) {
 	return readProc("/proc/"+strconv.Itoa(pid)+"/task/"+tid+"/cgroup", procLimit)
 }
 
-func (Kernel) Alive(fd int) (bool, error) {
+func (Kernel) Alive(fd int) (bool, error) { return aliveWith(fd, unix.Poll) }
+
+// aliveWith is Alive with the poll call supplied, so a test can make it fail
+// with EINTR. A signal that interrupts the poll says nothing about the peer,
+// so the poll is repeated.
+func aliveWith(fd int, pollFn func([]unix.PollFd, int) (int, error)) (bool, error) {
 	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	n, err := unix.Poll(poll, 0)
-	return n == 0 && err == nil, err
+	for {
+		n, err := pollFn(poll, 0)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		return n == 0 && err == nil, err
+	}
 }
 
 func (Kernel) CloseFD(fd int) error { return unix.Close(fd) }
