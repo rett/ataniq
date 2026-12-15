@@ -12,6 +12,8 @@ there; correcting one of them is an edit of `CHANGELOG.md`.
 - The content is the entry as it appears in `CHANGELOG.md`: a list item
   starting with `- `, wrapped at about 80 columns with continuation lines
   indented by two spaces. No blank line and no heading.
+- Use absolute `https://` URLs for links in a fragment because the site is
+  built from the changelog.
 - No line starts with `<` after its leading spaces and any list or quote
   markers (`-`, `*`, `+`, `1.` or `1)` followed by a space, and `>`), in a
   fragment or in `CHANGELOG.md`. The project's site renders `CHANGELOG.md`
