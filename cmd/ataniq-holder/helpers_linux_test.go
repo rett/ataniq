@@ -264,19 +264,28 @@ func (r *rig) runNow(args []string) int { return run(args, r.deps()) }
 // waitReady waits for the holder's ready line.
 func (r *rig) waitReady() {
 	r.t.Helper()
-	poll(r.t, func() string { return "the ready line; stderr: " + r.errbuf.String() }, func() bool {
-		if strings.Contains(r.errbuf.String(), "ready:") {
+	waitHolderReady(r.t, r.errbuf, r.done)
+}
+
+func waitHolderReady(t *testing.T, errbuf *syncBuf, done chan int) {
+	t.Helper()
+	poll(t, func() string { return "the ready line; stderr: " + errbuf.String() }, func() bool {
+		if strings.Contains(errbuf.String(), "ready:") {
 			return true
 		}
 		select {
-		case code := <-r.done:
+		case code := <-done:
 			// A holder that prints its ready line and exits between two
 			// polls is ready: keep its status for wait.
-			if strings.Contains(r.errbuf.String(), "ready:") {
-				r.done <- code
+			if strings.Contains(errbuf.String(), "ready:") {
+				// Each holder sends once, so the receive freed the only slot.
+				select {
+				case done <- code:
+				default:
+				}
 				return true
 			}
-			r.t.Fatalf("the holder exited with %d before it was ready; stderr: %s", code, r.errbuf.String())
+			t.Fatalf("the holder exited with %d before it was ready; stderr: %s", code, errbuf.String())
 		default:
 		}
 		return false
