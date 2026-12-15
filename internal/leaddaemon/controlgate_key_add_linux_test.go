@@ -481,6 +481,45 @@ func TestKeyAddExpiryRacesPairCode(t *testing.T) {
 	addCode(t, s, false, "")
 }
 
+func TestKeyAddFailedExpiryOnSeatRead(t *testing.T) {
+	r := newCGRig(t)
+	dir := addJournal(t, r)
+	s, out := pendingAddCard(t, r, "")
+	r.clk.advance(5 * time.Minute)
+	journal := r.svc.cfg.Journal
+	r.svc.cfg.Journal = func(rc controljournal.Record) error {
+		if rc.Reason != cgExpired || rc.CardID != out.Card {
+			t.Fatalf("unexpected expiry: %+v", rc)
+		}
+		return controljournal.ErrFull
+	}
+	if got, err := r.svc.show("", out.Card); err != nil || got.State != cgExpired {
+		t.Fatalf("expiry: %+v, %v", got, err)
+	}
+	r.svc.cfg.Journal = journal
+	checkAddEnd(t, r, out, cgExpired, 1)
+	addCode(t, s, false, AdminFailed)
+	addCode(t, s, true, AdminFailed)
+	checkAddRecords(t, dir, out.Card, "raised")
+}
+
+func TestKeyAddLatePairCardEnded(t *testing.T) {
+	r := newCGRig(t)
+	s, _ := pendingAddCard(t, r, "")
+	code := addCode(t, s, true, "")
+	// Deliver the old handoff's end again after publishing the replacement.
+	r.auth.PairCardEnded()
+	if got := adPairStatus(t, s).Phase; got != AdminPhaseWaiting {
+		t.Fatalf("replacement phase: %s", got)
+	}
+	if err := addPresent(r, "", code, addPhone(t)); err != nil {
+		t.Fatal(err)
+	}
+	if got := adPairStatus(t, s).Phase; got != AdminPhasePending {
+		t.Fatalf("replacement after presentation: %s", got)
+	}
+}
+
 func TestKeyAddRootSlot(t *testing.T) {
 	r := newCGRig(t)
 	s, _ := addAdmin(t, r)
