@@ -404,7 +404,7 @@ func TestKeyAddFailedWithdrawal(t *testing.T) {
 }
 
 func TestKeyAddFailedClose(t *testing.T) {
-	for _, end := range []string{cgExpired, cgWithdrawn, cgVoid, cgDenied, "applied"} {
+	for _, end := range []string{cgExpired, cgWithdrawn, cgVoid, cgDenied, cgApproved, "applied"} {
 		t.Run(end, func(t *testing.T) {
 			r := newCGRig(t)
 			dir := addJournal(t, r)
@@ -429,7 +429,7 @@ func TestKeyAddFailedClose(t *testing.T) {
 				r.decideCard(out.Card, "approve")
 			case cgDenied:
 				r.decideCard(out.Card, "deny")
-			case "applied":
+			case cgApproved, "applied":
 				r.decideCard(out.Card, "approve")
 			}
 			r.svc.cfg.Journal = journal
@@ -437,7 +437,7 @@ func TestKeyAddFailedClose(t *testing.T) {
 			addCode(t, s, true, AdminFailed)
 			if end == cgVoid || end == "applied" {
 				checkAddRecords(t, dir, out.Card, "raised", "approved")
-			} else if end == cgDenied {
+			} else if end == cgDenied || end == cgApproved {
 				checkAddRecords(t, dir, out.Card, "raised", "withdrawn")
 			} else {
 				checkAddRecords(t, dir, out.Card, "raised")
