@@ -50,12 +50,14 @@ func TestCtrlZIsNeverForwardedRawOrCooked(t *testing.T) {
 func TestSignalKeysHeldWhenCookedAndForwardedWhenRaw(t *testing.T) {
 	t.Run("cooked", func(t *testing.T) {
 		e := newEnv(t)
-		s := e.start("cooked; say READY; echo; wait")
+		s := e.start("cooked; say READY; echo 1; say NEXT; echo; wait")
 		waitScreen(t, s, "READY")
 		h := s.Input([]byte("a\x03\x1c\x1ab\n"))
 		if h.Err != nil || h.Signal != 2 || h.Suspend != 1 {
 			t.Fatalf("Held %+v, want 2 signal and 1 suspend", h)
 		}
+		// Wait past the RX line ending before the terminal echoes more input.
+		waitScreen(t, s, "NEXT")
 		waitRX(t, s, "ab\n")
 		// It lives: more input is read.
 		s.Input([]byte("c\n"))
