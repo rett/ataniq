@@ -158,6 +158,102 @@ func TestRepositoryDocumentationLinks(t *testing.T) {
 	}
 }
 
+// Keep newlines so a link after a code example still has its source line.
+func changelogProse(data string) string {
+	lines := strings.Split(data, "\n")
+	opener := regexp.MustCompile("^`{3,}|^~{3,}")
+	var fence string
+	for i, line := range lines {
+		s := strings.TrimSpace(line)
+		if fence == "" {
+			fence = opener.FindString(s)
+			if fence == "" || fence[0] == '`' && strings.Contains(s[len(fence):], "`") {
+				fence = ""
+				continue
+			}
+		} else if strings.HasPrefix(s, fence) && strings.Trim(s, fence[:1]) == "" {
+			fence = ""
+		}
+		lines[i] = ""
+	}
+
+	// Code spans close on a run of exactly as many backticks as opened
+	// them. An unmatched run is literal and must not hide later links.
+	prose := []byte(strings.Join(lines, "\n"))
+	runs := regexp.MustCompile("`+|\\n[ \\t]*\\n").FindAllIndex(prose, -1)
+	for i := 0; i < len(runs); i++ {
+		start := runs[i]
+		if prose[start[0]] == '\n' {
+			continue
+		}
+		for j := i + 1; j < len(runs); j++ {
+			end := runs[j]
+			if prose[end[0]] == '\n' {
+				break
+			}
+			if end[1]-end[0] != start[1]-start[0] {
+				continue
+			}
+			for k := start[0]; k < end[1]; k++ {
+				if prose[k] != '\n' {
+					prose[k] = ' '
+				}
+			}
+			i = j
+			break
+		}
+	}
+	return string(prose)
+}
+
+func unsafeChangelogLinks(data string) []string {
+	// Check inline destinations (including titled links) and reference
+	// definitions, where the actual target of a reference link is written.
+	link := regexp.MustCompile(`(?m)(?:\[[^\]]*\]\(\s*|^[ \t]*\[[^\]\n]+\]:\s*)(<[^>\n]*>|(?:[^\s()]|\([^()\s]*\))*)`)
+	allowed := regexp.MustCompile(`^(https://|http://|mailto:|/|#)`)
+	prose := changelogProse(data)
+	var problems []string
+	for _, m := range link.FindAllStringSubmatchIndex(prose, -1) {
+		target := strings.Trim(prose[m[2]:m[3]], "<>")
+		if !allowed.MatchString(target) {
+			line := 1 + strings.Count(prose[:m[2]], "\n")
+			problems = append(problems, fmt.Sprintf("%d: link target %q", line, target))
+		}
+	}
+	return problems
+}
+
+func TestChangelogLinksAreSiteSafe(t *testing.T) {
+	dir := root(t)
+	files, err := filepath.Glob(filepath.Join(dir, "changelog.d", "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range append(files, filepath.Join(dir, "CHANGELOG.md")) {
+		if filepath.Base(path) == "README.md" {
+			continue
+		}
+		data, err := readContained(dir, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, problem := range unsafeChangelogLinks(string(data)) {
+			t.Errorf("%s:%s must start with https://, http://, mailto:, / or #", path, problem)
+		}
+	}
+}
+
+func TestChangelogLinkExamples(t *testing.T) {
+	doc := "[a](https://example.org) [b](http://example.org) [c](mailto:a@example.org) [d](/guide) [e](#top)\n" +
+		"```md\n[example](local.md)\n```\n~~~\n[ref]: local.md\n~~~\n" +
+		"``a ` [example](local.md)\ncontinued`` and `[x](local.md)` [real](doc.md#part \"title\")\n" +
+		"[bad]: ftp://example.org\n"
+	want := `9: link target "doc.md#part", 10: link target "ftp://example.org"`
+	if got := strings.Join(unsafeChangelogLinks(doc), ", "); got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
 func TestHandoffWording(t *testing.T) {
 	for _, doc := range []struct{ path, heading string }{
 		{"design/roles-and-authority.md", "## Handoff"},
