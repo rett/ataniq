@@ -244,7 +244,9 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 					if s.view != nil {
 						endView()
 					} else {
-						s.view, closeView, err = openOutput(call, c, dial, s.row(), views, min(k.rows-6, deskgrid.MaxRows), min(k.cols, deskgrid.MaxCols))
+						row := s.row()
+						pane, _ := deskPane(row, min(k.rows, deskgrid.MaxRows), min(k.cols, deskgrid.MaxCols), 1)
+						s.view, closeView, err = openOutput(call, c, dial, row, views, pane.Rows, pane.Cols)
 						if err != nil {
 							s.note = "View unavailable"
 							err = nil
