@@ -603,10 +603,18 @@ func TestAddCountRefusesTheSessionsOwnNames(t *testing.T) {
 func TestEventLogHoldsNeitherTypedNorPrintedText(t *testing.T) {
 	const typed, printed, pasted = "TYPEDSECRETq7x", "PRINTEDSECRETk3m", "PASTEDSECRETw9z"
 	e := newEnv(t)
-	s := e.start("cooked; say " + printed + "; echo; wait")
+	s := e.start("cooked; say " + printed + "; echo 1; say NEXT; echo; wait")
 	waitScreen(t, s, printed)
-	s.Input([]byte(typed + "\x1a\x03\n"))
-	s.Paste(pasted + "\x1c\n")
+	if h := s.Input([]byte(typed + "\x1a\x03\n")); h != (Held{Suspend: 1, Signal: 1, Written: len(typed) + 1}) {
+		t.Fatalf("typed input: %+v", h)
+	}
+	// In cooked mode the first read gets the whole line. Wait for the
+	// following marker so the terminal cannot echo the paste between the
+	// CR and LF of the first RX report and overwrite it on screen.
+	waitScreen(t, s, "NEXT")
+	if h := s.Paste(pasted + "\x1c\n"); h != (Held{Signal: 1, Written: len(pasted) + 1}) {
+		t.Fatalf("paste: %+v", h)
+	}
 	waitRX(t, s, typed+"\n"+pasted+"\n")
 	s.Resize(80, 24)
 	_ = s.Inject(InjectRequest{MessageID: "m1", Sender: "owner", Digest: "sha256:00"})
