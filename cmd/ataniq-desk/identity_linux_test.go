@@ -1,0 +1,183 @@
+package main
+
+import (
+	"bytes"
+	"math"
+	"strings"
+	"testing"
+	"time"
+
+	"ataniq/internal/clientapi"
+	"ataniq/internal/terminalconsole/deskgrid"
+	"ataniq/internal/viewwire"
+)
+
+func TestDeskIdentityDetachAndReopen(t *testing.T) {
+	f := newControlPeer(t)
+	f.row.DisplayName = "Provider verified"
+	f.startTerminal()
+	f.ready()
+	want := "Recorded launch epoch 12  intent " + f.row.Launch.Intent + "  Provider unverified"
+	check := func(live bool) {
+		t.Helper()
+		f.sees(testRows-3, want)
+		label := f.line(2)
+		if strings.Contains(label, f.row.DisplayName) || strings.Contains(label, "live output") != live ||
+			strings.Contains(label, "greeting matched lead and epoch only") != live {
+			t.Fatalf("live %v, selection %q", live, label)
+		}
+	}
+	check(false)
+	f.key("v")
+	f.sees(4, paneText) // the hostile renderer fills more rows than it owns
+	check(true)
+	f.key("v")
+	select {
+	case <-f.viewPeerEOF:
+	case <-time.After(time.Second):
+		t.Fatal("detach left the viewer stream open")
+	}
+	waitFor(t, "pane closed", func() bool { return f.line(4) == "" && !strings.Contains(f.line(2), "live output") })
+	check(false)
+	f.key("v")
+	f.sees(4, paneText)
+	check(true)
+	f.checkOperations(0, viewwire.OpViewOpen, viewwire.OpViewOpen)
+}
+
+func TestDeskIdentityStaleReplacement(t *testing.T) {
+	f := newControlFixture(t)
+	f.ready()
+	f.key("v")
+	f.sees(4, paneText)
+	// Same target, epoch and abbreviated confirmation label. Only the last
+	// digit of the directory intent distinguishes these launches.
+	next := &clientapi.DirectoryLaunch{Epoch: 12, Intent: strings.Repeat("a", 31) + "b"}
+	f.mu.Lock()
+	f.afterRequest = func() {
+		f.row.Launch = next
+		f.row.Stale, f.row.StaleReason = true, "home-unreachable"
+	}
+	f.mu.Unlock()
+	f.key("w")
+	f.sees(testRows-3, "Stale launch epoch 12  intent "+next.Intent+"  Provider unverified")
+	if strings.Contains(f.line(4), paneText) || strings.Contains(f.line(2), "live output") || f.line(3) != "" {
+		t.Fatal("replacement inherited the old pane or seat code")
+	}
+	select {
+	case <-f.viewPeerEOF:
+	case <-time.After(time.Second):
+		t.Fatal("replacement left the old stream open")
+	}
+}
+
+func TestDeskIdentityWrongViewerEpoch(t *testing.T) {
+	f := newControlPeer(t)
+	f.row.Launch.Epoch = 13 // the viewer greeting says 12
+	w := f.worker()
+	w.press('v')
+	page := w.painted()
+	if w.screen.view != nil || !strings.Contains(page, "View unavailable") || strings.Contains(page, "greeting matched") ||
+		!strings.Contains(page, "Recorded launch epoch 13  intent "+f.row.Launch.Intent+"  Provider unverified") {
+		t.Fatalf("mismatched viewer changed the selection: %s", page)
+	}
+}
+
+func TestDeskIdentityDirectoryEvidence(t *testing.T) {
+	f := newControlPeer(t)
+	s := deskScreen{deskState: deskState{rows: []clientapi.DirectoryRow{f.row}}}
+	r := &s.rows[0]
+	r.LeadRole = strings.Repeat("a", testCols)
+	check := func(want string) {
+		t.Helper()
+		if !bytes.Contains(s.paint(testRows, testCols, time.Now()), bar(nil, testRows-3, testCols, want+"  Provider unverified")) {
+			t.Fatalf("missing trusted details for %q", want)
+		}
+	}
+	r.Stale = true
+	check("Stale launch epoch 12  intent " + r.Launch.Intent)
+	r.Launch = nil
+	check("Stale launch unknown")
+	r.Stale = false
+	check("No launch recorded")
+	r.Launch = &clientapi.DirectoryLaunch{Epoch: 1, Intent: "invalid"}
+	check("Launch unknown")
+	s.index = -1
+	page := string(s.paint(testRows, testCols, time.Now()))
+	if !strings.Contains(page, "No lead selected") || strings.Contains(page, "Provider") || strings.Contains(page, "launch") {
+		t.Fatal("vanished selection retained launch details")
+	}
+}
+
+func TestDeskIdentityResize(t *testing.T) {
+	f := newControlPeer(t)
+	w := f.worker()
+	w.press('w')
+	s := *w.screen
+	intent := f.row.Launch.Intent
+	for _, cols := range []int{80, 60, 39, 38, 24, 80} {
+		page := s.paint(testRows, cols, time.Now())
+		if !bytes.Contains(page, []byte("Provider unverified")) || !bytes.Contains(page, []byte("Recorded launch epoch 12")) ||
+			!bytes.Contains(page, []byte("K7Q-4MZ")) {
+			t.Fatalf("%d columns lost provider, launch or card", cols)
+		}
+		if cols >= len("intent "+intent) {
+			if !bytes.Contains(page, []byte(intent)) {
+				t.Errorf("%d columns lost the intent", cols)
+			}
+		} else if bytes.Contains(page, []byte(intent[:6])) || !bytes.Contains(page, []byte("Enlarge for intent")) {
+			t.Errorf("%d columns suggested a partial intent", cols)
+		}
+	}
+	w.press('b')
+	s = *w.screen
+	if page := s.paint(8, 80, time.Now()); !bytes.Contains(page, bar(nil, 5, 80, "Launch epoch 12  intent "+intent+"  Provider unverified")) {
+		t.Fatal("short screen lost the full intent during confirmation")
+	}
+	for _, cols := range []int{testCols, 24, testCols} {
+		page := s.paint(8, cols, time.Now())
+		if !bytes.Contains(page, bar(nil, 7, cols, s.confirm.Line())) || !bytes.Contains(page, []byte("Provider unverified")) ||
+			bytes.Contains(page, []byte("y confirm")) != (cols == testCols) {
+			t.Fatalf("%d columns changed confirmation rows: %s", cols, page)
+		}
+	}
+	const id = "0123456789abcdef0123456789abcdef"
+	s.note = "refused (" + id + ")"
+	page := s.paint(8, 24, time.Now())
+	for i, line := range []string{"refused", id[:24], id[24:]} {
+		if !bytes.Contains(page, deskgrid.Text(nil, 4+i, 1, 24, line)) {
+			t.Fatalf("launch details displaced receipt line %d", i)
+		}
+	}
+}
+
+func TestDeskIdentityBounds(t *testing.T) {
+	r := newControlPeer(t).row
+	r.Launch.Epoch = math.MaxUint64
+	s := deskScreen{deskState: deskState{rows: []clientapi.DirectoryRow{r}}}
+	for _, size := range [][2]int{{7, 80}, {8, 23}} {
+		if page := string(s.paint(size[0], size[1], time.Now())); !strings.Contains(page, "terminal too small") || strings.Contains(page, "Provider") {
+			t.Errorf("undersized frame: %s", page)
+		}
+	}
+	const epoch = "18446744073709551615"
+	for _, cols := range []int{24, 32, 33, 39, 41, 42, deskgrid.MaxCols} {
+		for _, rows := range []int{8, 9, 10, deskgrid.MaxRows} {
+			for notes := 1; notes <= 3; notes++ {
+				pane, details := deskPane(r, rows, cols, notes)
+				if pane.Rows < 0 || (notes == 1 && !pane.Valid()) || pane.Row+pane.Rows+len(details) != rows-1-notes {
+					t.Fatalf("%dx%d, %d notes: pane %+v, details %q", rows, cols, notes, pane, details)
+				}
+				for _, line := range details {
+					if len(line) > cols || (strings.Contains(line, "1844") && !strings.Contains(line, epoch)) {
+						t.Fatalf("%d columns clipped %q", cols, line)
+					}
+				}
+			}
+		}
+	}
+	page := s.paint(deskgrid.MaxRows+1, deskgrid.MaxCols+1, time.Now())
+	if !bytes.Contains(page, bar(nil, deskgrid.MaxRows-3, deskgrid.MaxCols, "Recorded launch epoch "+epoch+"  intent "+r.Launch.Intent+"  Provider unverified")) {
+		t.Fatal("oversized frame lost the full launch")
+	}
+}
