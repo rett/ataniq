@@ -163,7 +163,7 @@ type controlConn struct {
 	// views are the view streams that opened, by their own ID.
 	views map[ConnID]struct{}
 	// tokens are the view tokens issued and not yet used.
-	tokens map[string]Target
+	tokens map[string]TargetRef
 }
 
 type window struct {

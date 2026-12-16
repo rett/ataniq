@@ -134,8 +134,13 @@ type ViewStream struct {
 	cs     *connState
 	parent ConnID
 	target string
+	launch string
 	ctx    context.Context // producer context, independent of the transport on a graceful end
 }
+
+// Keep the launch intent and connection IDs out of diagnostics.
+func (ViewStream) String() string     { return "clientapi.ViewStream{redacted}" }
+func (v ViewStream) GoString() string { return v.String() }
 
 // ID returns the view stream's own connection ID.
 func (v *ViewStream) ID() ConnID { return v.cs.id }
@@ -146,6 +151,9 @@ func (v *ViewStream) Parent() ConnID { return v.parent }
 
 // Target returns the one target the stream carries.
 func (v *ViewStream) Target() string { return v.target }
+
+// Launch returns the opaque launch ID from the single-use grant.
+func (v *ViewStream) Launch() string { return v.launch }
 
 // Principal returns the principal that opened the stream: the one that the
 // gate resolved the token for, and the principal of its parent.
@@ -281,7 +289,7 @@ func (s *server) openDesk(ctx context.Context, conn net.Conn, cs *connState, f f
 			grant, err = gate.ResolveView(ctx, p, f.token)
 			return err
 		})
-		if err != nil || grant.Parent.IsZero() || grant.Target == "" {
+		if err != nil || grant.Parent.IsZero() || grant.Target == "" || grant.Launch == "" {
 			return forbidden
 		}
 		m.mu.Lock()
@@ -298,7 +306,7 @@ func (s *server) openDesk(ctx context.Context, conn net.Conn, cs *connState, f f
 			}
 			parent.children[cs] = struct{}{}
 			cs.parent, cs.kind = parent, KindViewStream
-			cs.view = &ViewStream{cs: cs, parent: grant.Parent, target: grant.Target, ctx: ctx}
+			cs.view = &ViewStream{cs: cs, parent: grant.Parent, target: grant.Target, launch: grant.Launch, ctx: ctx}
 			if grant.GracefulEnd && m.serveView != nil {
 				cs.view.ctx, cs.stopView = context.WithCancelCause(ctx)
 				cs.transportDone = ctx.Done()

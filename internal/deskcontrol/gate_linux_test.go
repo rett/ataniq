@@ -289,7 +289,7 @@ func init() {
 			t.Fatal("the second stream disturbed the first")
 		}
 
-		token, err := r.d.IssueView(deskP, st.Conn, "lead-a")
+		token, err := r.d.IssueView(deskP, st.Conn, ref("lead-a", "L1"))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -32,6 +32,8 @@ type vrInner struct{ rows *vrRows }
 
 const vrAggregate = "directory/test"
 
+const vrOpenParams = `{"v":2,"launch":"launch/7/` + vrIntent + `"}`
+
 func (h vrInner) Capabilities(ctx context.Context) (clientapi.TargetCapabilities, error) {
 	p, _ := clientapi.PrincipalFromContext(ctx)
 	caps := clientapi.TargetCapabilities{vrAggregate: {clientapi.OpDirectoryList}}
@@ -55,12 +57,12 @@ type vrTokens struct {
 	err    error
 }
 
-func (k *vrTokens) IssueView(p deskcontrol.Principal, conn clientapi.ConnID, t deskcontrol.Target) (string, error) {
+func (k *vrTokens) IssueView(p deskcontrol.Principal, conn clientapi.ConnID, ref deskcontrol.TargetRef) (string, error) {
 	k.issued.Add(1)
 	if k.err != nil {
 		return "", k.err
 	}
-	return k.d.IssueView(p, conn, t)
+	return k.d.IssueView(p, conn, ref)
 }
 
 func (k *vrTokens) State(p deskcontrol.Principal) deskcontrol.State { return k.d.State(p) }
@@ -114,11 +116,75 @@ func (pe *vrPeer) viewOpen(t *testing.T, target, params string) (string, clienta
 	return tok, ""
 }
 
+func TestBoundDeskViewReplacement(t *testing.T) {
+	for name, next := range map[string]wire.LaunchID{
+		"intent":  {Epoch: 7, Intent: vrIntent[:31] + "e"},
+		"epoch":   {Epoch: 8, Intent: vrIntent},
+		"missing": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := newViewOpenRig(t, nil)
+			target, h := r.holder(vrOwner, "alpha")
+			_, ctl := r.control(vrOwner)
+			tok, code := ctl.viewOpen(t, target, vrOpenParams)
+			if code != "" || tok == "" {
+				t.Fatalf("original open: %q", code)
+			}
+			// Replace both the current row and the holder before consuming
+			// the token. Even the same epoch can name another intent.
+			var current deskcontrol.LaunchID
+			if next.Epoch != 0 {
+				current = deskLaunchOf(next.Epoch, next.Intent)
+			}
+			r.rows.mu.Lock()
+			r.rows.m[vrOwner][deskcontrol.Target(target)] = current
+			r.rows.mu.Unlock()
+			h.launch = next
+			if stale, code := ctl.viewOpen(t, target, vrOpenParams); stale != "" || code != clientapi.CodeForbidden {
+				t.Fatalf("stale selection at issuance: %q", code)
+			}
+			r.mustView(vrOwner, tok).ended(t, viewwire.EndNoLaunch)
+			if _, err := r.openView(vrOwner, tok, false); err == nil {
+				t.Fatal("refused stream left the token reusable")
+			}
+			if tickets, dials := h.counts(); len(tickets) != 0 || dials != 0 {
+				t.Fatalf("replacement received %d tickets and %d dials", len(tickets), dials)
+			}
+			if current == "" {
+				return
+			}
+			// A fresh selection can view the replacement. Both the ticket
+			// and attach Hello must name that same full launch.
+			params, err := viewwire.OpenParams(clientapi.DirectoryLaunch{Epoch: next.Epoch, Intent: next.Intent})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fresh, code := ctl.viewOpen(t, target, string(params))
+			if code != "" || fresh == tok {
+				t.Fatalf("fresh open: %q", code)
+			}
+			v := r.mustView(vrOwner, fresh)
+			hc := h.accept(t)
+			hello := hc.hello(t)
+			tickets, dials := h.counts()
+			if len(tickets) != 1 || dials != 1 || hello.Bind == nil || hello.Bind.Launch != next || !hello.Bind.Equal(tickets[0].bind) {
+				t.Fatal("new viewer not bound to the replacement")
+			}
+			w := vrWelcome()
+			w.Epoch = next.Epoch
+			hc.send(t, wire.TypeWelcome, vrWelcomePayload(t, w))
+			v.frame(t, wire.TypeWelcome)
+			hc.c.Close()
+			v.ended(t, viewwire.EndHolderEnded)
+		})
+	}
+}
+
 func testViewOpenIssuesToken(t *testing.T) {
 	r, k := newViewOpenRig(t, nil)
 	target, h := r.holder(vrOwner, "alpha")
 	_, ctl := r.control(vrOwner)
-	tok, code := ctl.viewOpen(t, target, `{"v":1}`)
+	tok, code := ctl.viewOpen(t, target, vrOpenParams)
 	if code != "" || viewwire.CheckToken(tok) != nil || k.issued.Load() != 1 {
 		t.Fatalf("view.open: token %d characters, code %q", len(tok), code)
 	}
@@ -132,7 +198,7 @@ func testViewOpenIssuesToken(t *testing.T) {
 		t.Fatalf("%d tickets", len(tickets))
 	}
 	// Two asks give two tokens.
-	tok2, _ := ctl.viewOpen(t, target, `{"v":1}`)
+	tok2, _ := ctl.viewOpen(t, target, vrOpenParams)
 	if tok2 == "" || tok2 == tok {
 		t.Fatal("a second view.open did not give a new token")
 	}
@@ -161,10 +227,10 @@ func testViewOpenCapabilityOnLeadsOnly(t *testing.T) {
 	}
 	// Not on a target that is not a lead, nor on one the inner handler
 	// does not list.
-	if _, code := ctl.viewOpen(t, vrAggregate, `{"v":1}`); code != clientapi.CodeForbidden {
+	if _, code := ctl.viewOpen(t, vrAggregate, vrOpenParams); code != clientapi.CodeForbidden {
 		t.Fatalf("view.open on the aggregate: %q", code)
 	}
-	if _, code := ctl.viewOpen(t, vrTarget("gamma"), `{"v":1}`); code != clientapi.CodeForbidden {
+	if _, code := ctl.viewOpen(t, vrTarget("gamma"), vrOpenParams); code != clientapi.CodeForbidden {
 		t.Fatalf("view.open on an unlisted lead: %q", code)
 	}
 	// Other operations pass to the inner handler unchanged.
@@ -185,22 +251,25 @@ func testViewOpenRefusals(t *testing.T) {
 	target, _ := r.holder(vrOwner, "alpha")
 	_, ctl := r.control(vrOwner)
 	// No principal or connection in the context.
-	if _, fail := (ViewOpen{Tokens: k}).Wrap(vrInner{r.rows}).HandleManaged(context.Background(), target, viewwire.OpViewOpen, viewwire.OpenParams()); fail == nil || fail.Code != clientapi.CodeForbidden {
+	if _, fail := (ViewOpen{Tokens: k}).Wrap(vrInner{r.rows}).HandleManaged(context.Background(), target, viewwire.OpViewOpen, json.RawMessage(vrOpenParams)); fail == nil || fail.Code != clientapi.CodeForbidden {
 		t.Fatalf("no connection: %+v", fail)
 	}
 	// Bad params.
-	for _, p := range []string{"", `{}`, `{"v":2}`, `{"v":1,"x":1}`, `{"V":1}`, `{"v":null}`, `{"v":"1"}`} {
+	for _, p := range []string{"", `{}`, `{"v":1}`, `{"v":2}`, `{"v":1,"x":1}`, `{"V":1}`, `{"v":null}`, `{"v":"1"}`} {
 		if _, code := ctl.viewOpen(t, target, p); code != clientapi.CodeForbidden {
 			t.Fatalf("params %q: %q", p, code)
 		}
 	}
 	// Too many unused tokens.
+	if k.issued.Load() != 0 {
+		t.Fatal("invalid params reached token issuance")
+	}
 	for i := 0; i < deskcontrol.DefaultMaxViewTokens; i++ {
-		if _, code := ctl.viewOpen(t, target, `{"v":1}`); code != "" {
+		if _, code := ctl.viewOpen(t, target, vrOpenParams); code != "" {
 			t.Fatalf("token %d: %q", i, code)
 		}
 	}
-	if _, code := ctl.viewOpen(t, target, `{"v":1}`); code != viewwire.CodeViewBusy {
+	if _, code := ctl.viewOpen(t, target, vrOpenParams); code != viewwire.CodeViewBusy {
 		t.Fatalf("over the token limit: %q", code)
 	}
 	// A plain v2 stream (no control connection of the desk): forbidden.
@@ -214,7 +283,7 @@ func testViewOpenRefusals(t *testing.T) {
 		plain.ServeConn(context.Background(), srv)
 	}()
 	t.Cleanup(func() { cli.Close(); <-done })
-	if _, code := (&vrPeer{c: cli, br: bufio.NewReader(cli)}).viewOpen(t, target, `{"v":1}`); code != clientapi.CodeForbidden {
+	if _, code := (&vrPeer{c: cli, br: bufio.NewReader(cli)}).viewOpen(t, target, vrOpenParams); code != clientapi.CodeForbidden {
 		t.Fatalf("a plain stream: %q", code)
 	}
 
@@ -226,7 +295,7 @@ func testViewOpenRefusals(t *testing.T) {
 	<-ctl.ended
 	_, ctl2 := r.control(vrOwner)
 	before := k.issued.Load()
-	if _, code := ctl2.viewOpen(t, target, `{"v":1}`); code != clientapi.CodeForbidden {
+	if _, code := ctl2.viewOpen(t, target, vrOpenParams); code != clientapi.CodeForbidden {
 		t.Fatalf("locked: %q", code)
 	}
 	if k.issued.Load() != before {
@@ -237,7 +306,7 @@ func testViewOpenRefusals(t *testing.T) {
 	r, _ = newViewOpenRig(t, deskcontrol.ErrRandomness)
 	target, _ = r.holder(vrOwner, "alpha")
 	_, ctl = r.control(vrOwner)
-	if _, code := ctl.viewOpen(t, target, `{"v":1}`); code != clientapi.CodeInternal {
+	if _, code := ctl.viewOpen(t, target, vrOpenParams); code != clientapi.CodeInternal {
 		t.Fatalf("no randomness: %q", code)
 	}
 }

@@ -61,6 +61,44 @@ func mustFrame(t *testing.T, e *Encoder, typ byte, payload []byte) [][]byte {
 // goodLine is one well-formed line: a whole Output frame of 8 zero bytes.
 const goodLine = `{"protocol":"ataniq.client/2","frame":"view","seq":1,"type":"output","part":0,"last":true,"data":"AAAAAAAAAAA="}`
 
+func TestBoundDeskViewParams(t *testing.T) {
+	const intent = "0123456789abcdef0123456789abcdef"
+	const id = "launch/18446744073709551615/" + intent
+	const valid = `{"v":2,"launch":"` + id + `"}`
+	want := clientapi.DirectoryLaunch{Epoch: ^uint64(0), Intent: intent}
+	if raw, err := OpenParams(want); err != nil || string(raw) != valid {
+		t.Fatalf("params %s, %v", raw, err)
+	}
+	if got, err := DecodeOpenParams(json.RawMessage(valid)); err != nil || got != want {
+		t.Fatalf("decoded %v, %v", got, err)
+	}
+	for _, l := range []clientapi.DirectoryLaunch{{}, {Intent: intent}, {Epoch: 1, Intent: intent[:31]}} {
+		if raw, err := OpenParams(l); err == nil || raw != nil {
+			t.Error("encoded an invalid selection")
+		}
+	}
+	bad := []string{
+		`{"v":1}`, `{"v":2}`, `{"v":2,"launch":null}`, `{"v":2,"launch":7}`,
+		`{"v":2,"launch":{"epoch":7,"intent":"` + intent + `"}}`,
+		valid + `{}`, valid[:len(valid)-1] + `,"extra":0}`,
+		valid[:len(valid)-1] + `,"\u006caunch":"` + id + `"}`,
+	}
+	for _, version := range []string{`1`, `3`, `2.0`, `2e0`, `"2"`, `null`, `2,"v":2`} {
+		bad = append(bad, strings.Replace(valid, ":2", ":"+version, 1))
+	}
+	for _, epoch := range []string{"", "0", "01", "+1", "-1", "1.0", "18446744073709551616"} {
+		bad = append(bad, strings.Replace(valid, id, "launch/"+epoch+"/"+intent, 1))
+	}
+	for _, value := range []string{"", "1/" + intent, "launch/1/", id[:len(id)-1], id + "0", id + "/", strings.ToUpper(id), "launch/1/" + strings.ToUpper(intent)} {
+		bad = append(bad, strings.Replace(valid, id, value, 1))
+	}
+	for _, raw := range bad {
+		if got, err := DecodeOpenParams(json.RawMessage(raw)); !errors.Is(err, ErrLine) || got != (clientapi.DirectoryLaunch{}) || strings.Contains(err.Error(), intent) {
+			t.Errorf("invalid params %q returned %v, %v", raw, got, err)
+		}
+	}
+}
+
 func TestViewWire(t *testing.T) {
 	t.Run("RoundTripEveryType", func(t *testing.T) {
 		// The table is wire's holder-to-client set, with wire's names.
@@ -486,14 +524,19 @@ func TestViewWire(t *testing.T) {
 	})
 
 	t.Run("ViewOpenStrict", func(t *testing.T) {
-		if err := DecodeOpenParams(OpenParams()); err != nil {
+		launch := clientapi.DirectoryLaunch{Epoch: 7, Intent: strings.Repeat("ab", 16)}
+		params, err := OpenParams(launch)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if got, err := DecodeOpenParams(params); err != nil || got != launch {
+			t.Fatalf("open params: %v, %v", got, err)
 		}
 		for _, p := range []string{
 			``, `null`, `[]`, `{}`, `{"v":2}`, `{"v":"1"}`, `{"v":1.0}`, `{"v":null}`, `{"V":1}`,
 			`{"v":1,"v":1}`, `{"v":1,"x":0}`, `{"v":1}{}`,
 		} {
-			if err := DecodeOpenParams(json.RawMessage(p)); err == nil {
+			if _, err := DecodeOpenParams(json.RawMessage(p)); err == nil {
 				t.Errorf("params %s taken", p)
 			}
 		}

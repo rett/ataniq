@@ -12,6 +12,59 @@ import (
 	"ataniq/internal/viewwire"
 )
 
+func TestBoundDeskViewSelection(t *testing.T) {
+	row := newControlPeer(t).row
+	for _, launch := range []*clientapi.DirectoryLaunch{nil, {Intent: row.Launch.Intent}, {Epoch: 12, Intent: "bad"}} {
+		row.Launch = launch
+		// A missing or malformed selection must fail before RPC or dial.
+		if v, _, err := openOutput(t.Context(), nil, nil, row, nil, 1, 1); err == nil || v != nil {
+			t.Fatal("opened an invalid selection")
+		}
+	}
+}
+
+func TestBoundDeskViewDisconnectAndReopen(t *testing.T) {
+	f := newControlPeer(t)
+	w := f.worker()
+	w.press('v')
+	if w.screen.view == nil {
+		t.Fatal("no initial pane")
+	}
+	f.mu.Lock()
+	f.child.Close()
+	f.mu.Unlock()
+	w.next()
+	if w.screen.view != nil || strings.Contains(w.painted(), "live output") {
+		t.Fatal("child disconnect retained the pane")
+	}
+	f.checkOperations(0, viewwire.OpViewOpen)
+	w.press('v')
+	if w.screen.view == nil {
+		t.Fatal("explicit reopen did not create a view")
+	}
+	f.mu.Lock()
+	f.parent.Close()
+	f.mu.Unlock()
+	w.next()
+	if w.screen.view != nil || w.screen.row().Target != "" {
+		t.Fatal("parent disconnect retained a view or selection")
+	}
+	w.next()
+	if w.screen.view != nil || w.screen.row().Target == "" {
+		t.Fatal("reconnect did not restore just the directory")
+	}
+	f.checkOperations(0, viewwire.OpViewOpen, viewwire.OpViewOpen)
+	w.press('v')
+	if w.screen.view == nil {
+		t.Fatal("explicit reopen on the new parent failed")
+	}
+	w.press('v')
+	if w.screen.view != nil {
+		t.Fatal("detach retained a view")
+	}
+	f.checkOperations(0, viewwire.OpViewOpen, viewwire.OpViewOpen, viewwire.OpViewOpen)
+}
+
 func TestDeskIdentityDetachAndReopen(t *testing.T) {
 	f := newControlPeer(t)
 	f.row.DisplayName = "Provider verified"
@@ -69,6 +122,10 @@ func TestDeskIdentityStaleReplacement(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("replacement left the old stream open")
 	}
+	f.checkOperations(0, viewwire.OpViewOpen, clientapi.OpWindowRequest)
+	f.key("v")
+	f.sees(4, paneText)
+	f.checkOperations(0, viewwire.OpViewOpen, clientapi.OpWindowRequest, viewwire.OpViewOpen)
 }
 
 func TestDeskIdentityWrongViewerEpoch(t *testing.T) {

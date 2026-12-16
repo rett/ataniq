@@ -16,7 +16,7 @@ import (
 )
 
 // OpViewOpen is the view tier's operation that issues a view token for one
-// target on the live control connection. Its params are exactly {"v":1}
+// launch on the live control connection. Its params are {"v":2,"launch":ID}
 // ([OpenParams]); its result is exactly {"v":1,"token":T} ([OpenResult]).
 const OpViewOpen = "view.open"
 
@@ -748,20 +748,28 @@ func DecodeOpenAnswer(line []byte, requestID string) error {
 
 // ---- view.open ----
 
-// DecodeOpenParams checks the params of [OpViewOpen]: exactly {"v":1}.
-func DecodeOpenParams(raw json.RawMessage) error {
+// DecodeOpenParams requires the selected directory launch in version 2.
+func DecodeOpenParams(raw json.RawMessage) (clientapi.DirectoryLaunch, error) {
 	m, err := members(raw)
-	if err != nil {
-		return err
+	if err != nil || !exactly(m, "v", "launch") || string(m["v"]) != "2" {
+		return clientapi.DirectoryLaunch{}, lineErr("invalid view.open params")
 	}
-	if !exactly(m, "v") || string(m["v"]) != "1" {
-		return lineErr(`the params are not {"v":1}`)
+	id, ok := str(m["launch"])
+	launch, valid := clientapi.ParseDirectoryLaunchID(id)
+	if !ok || !valid {
+		return clientapi.DirectoryLaunch{}, lineErr("invalid view.open launch")
 	}
-	return nil
+	return launch, nil
 }
 
-// OpenParams returns the params of [OpViewOpen].
-func OpenParams() json.RawMessage { return json.RawMessage(`{"v":1}`) }
+// OpenParams binds [OpViewOpen] to the full ID of the selected launch.
+func OpenParams(launch clientapi.DirectoryLaunch) (json.RawMessage, error) {
+	if !launch.Valid() {
+		return nil, lineErr("invalid view.open launch")
+	}
+	// A valid ID contains only ASCII letters, digits and slashes.
+	return json.RawMessage(`{"v":2,"launch":"` + launch.ID() + `"}`), nil
+}
 
 // OpenResult is the result of [OpViewOpen]: {"v":1,"token":T}. Its String and
 // GoString leave the token out.

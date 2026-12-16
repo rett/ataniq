@@ -407,7 +407,8 @@ func (r *cgRig) connect(p deskcontrol.Principal) (deskcontrol.ConnID, *cgPeer) {
 // view opens a view stream of p for a target, under its control connection.
 func (r *cgRig) view(p deskcontrol.Principal, conn deskcontrol.ConnID, target deskcontrol.Target) *cgPeer {
 	r.t.Helper()
-	token, err := r.desk.IssueView(p, conn, target)
+	launch, _ := r.rows.Launch(p, target)
+	token, err := r.desk.IssueView(p, conn, deskcontrol.TargetRef{Target: target, Launch: launch})
 	if err != nil {
 		r.t.Fatal(err)
 	}

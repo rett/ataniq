@@ -169,11 +169,22 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 		if !publish(ctx, updates, &shown) {
 			return nil
 		}
+		var viewDone <-chan struct{}
+		if s.view != nil {
+			viewDone = s.view.Done()
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-c.Done():
 			return errDeskDropped
+		case <-viewDone:
+			// The child can disconnect while the parent stays live. A
+			// subsequent v must open a fresh stream for the displayed row.
+			if state := s.view.State(); state != StateClosed {
+				s.note = state
+			}
+			endView()
 		case <-tick.C:
 			if err := refresh(nil); err != nil {
 				return refreshError(err)
