@@ -157,8 +157,31 @@ kept to 4 KiB and never drawn.
 ## Using the managed view
 
 Select a directory row with `j` or `k`. The footer lists actions for that
-row. Press `v` to request live output for a recorded launch. The broker
-can draw output after the holder's snapshot position and clears the pane
+row. Check the broker's launch details just above the notes and confirmation
+rows. Compare both the launch epoch and the full 32-digit hexadecimal intent.
+The epoch in the top header belongs to the control window. The shorter
+intent in a confirmation can match more than one launch.
+
+Press `v` to view a recorded launch. Press `v` again to detach. Check the
+details before reopening the view with `v`. Neither detaching nor reopening
+stops or starts the lead. The details always describe the selected directory
+record. If a refresh shows a different target, epoch or intent, the broker
+closes the old pane. If the row disappears, its details disappear too.
+`No launch recorded` means a fresh row has no launch. A stale row shows the
+last recorded launch or `Stale launch unknown`.
+
+`Provider unverified` applies even when a lead's name or the dev registration
+suggests a provider. The broker checks the viewer role, lead and epoch in
+the holder's greeting. The greeting supplies no intent, and its runtime
+fields do not verify the provider. Treat text in the pane as lead output only.
+
+On a narrow terminal the details can span several rows. Enlarge the
+terminal if the epoch or intent is missing. The broker shows each value
+in full or omits it from these details. The seat code, receipts,
+confirmation and key hints keep their rows. On a short screen a wrapped
+receipt can leave no space for the pane or launch details.
+
+The broker draws output after the holder's snapshot position and clears the pane
 on each new snapshot. Once the daemon in the dev launch build has released the
 lead's start, it relays a read-only view of the holder's screen. Before release,
 after a stop, or after a daemon restart (which stops every managed lead), the

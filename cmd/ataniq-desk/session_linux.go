@@ -418,6 +418,75 @@ func noteRows(note string, cols int) []string {
 	return []string{result, id}
 }
 
+// launchRows describes the directory record, independent of the live pane.
+// Only fixed text and validated ASCII fields enter these bars. Never show a
+// partial epoch or intent, even when a receipt leaves only one free row.
+func launchRows(row clientapi.DirectoryRow, room, cols int) []string {
+	if row.Target == "" || room <= 0 {
+		return nil
+	}
+	const provider = "Provider unverified"
+	launch := "No launch recorded"
+	var intent string
+	switch {
+	case row.Launch != nil && row.Launch.Valid():
+		intent = "intent " + row.Launch.Intent
+		launch = fmt.Sprintf("Recorded launch epoch %d", row.Launch.Epoch)
+		if row.Stale {
+			launch = fmt.Sprintf("Stale launch epoch %d", row.Launch.Epoch)
+		} else if len(launch) > cols || (room == 1 && len(launch+"  "+intent+"  "+provider) > cols) {
+			// Keep the full intent on a short, 80-column screen.
+			launch = fmt.Sprintf("Launch epoch %d", row.Launch.Epoch)
+		}
+	case row.Stale:
+		launch = "Stale launch unknown"
+	case row.Launch != nil:
+		launch = "Launch unknown"
+	}
+	full := launch
+	if intent != "" {
+		full += "  " + intent
+	}
+	if line := full + "  " + provider; len(line) <= cols {
+		return []string{line}
+	}
+	summary := launch + "  " + provider
+	if room == 1 {
+		if len(summary) <= cols {
+			return []string{summary}
+		}
+		return []string{provider}
+	}
+	if len(full) <= cols {
+		return []string{full, provider}
+	}
+	if len(launch) > cols {
+		return []string{"Enlarge for launch", provider}
+	}
+	if len(intent) > cols {
+		intent = "Enlarge for intent"
+	}
+	if len(summary) <= cols {
+		return []string{summary, intent}
+	}
+	if room >= 3 {
+		return []string{launch, intent, provider}
+	}
+	return []string{launch, provider}
+}
+
+// At open, size the renderer for the ordinary one-line note. A wrapped
+// receipt or resize can temporarily clip the pane, down to zero rows.
+func deskPane(row clientapi.DirectoryRow, rows, cols, notes int) (deskgrid.Rect, []string) {
+	space := rows - 5 - notes // header, selection, card, confirmation and help
+	room := space
+	if room > 1 {
+		room-- // keep at least one line of output when possible
+	}
+	details := launchRows(row, room, cols)
+	return deskgrid.Rect{Row: 4, Col: 1, Rows: space - len(details), Cols: cols}, details
+}
+
 func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	if !deskFrameFits(rows, cols) {
 		return deskgrid.Text([]byte("\x1b[2J"), 1, 1, min(cols, 9999), "terminal too small")
@@ -446,23 +515,24 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		// connection-wide close.
 		header += "   window status unavailable"
 	}
-	// Lead cells occupy rows 4 through the row before the first note.
+	// Lead cells occupy rows 4 through the row before the launch details.
 	// Every other row is broker-owned and is painted after the pane.
 	var grid *deskgrid.Grid
 	label := "No lead selected"
-	if r := s.row(); r.Target != "" {
+	r := s.row()
+	if r.Target != "" {
 		label = fmt.Sprintf("%d/%d   %s   %s", s.index+1, len(s.rows), r.LeadRole, r.Authority)
 		if r.Stale {
-			label += "   stale: " + r.StaleReason
+			label = "stale   " + label + "   " + r.StaleReason
 		}
 	}
 	info := s.note
-	if s.view != nil {
-		if s.view.State() == StateRunning {
+	if s.view != nil && v.Ops.View {
+		if state := s.view.State(); state == StateRunning {
 			grid = s.view.Grid()
-			label += "   live output since attach"
+			label += "   live output (greeting matched lead and epoch only)"
 		} else {
-			info = s.view.State()
+			info = state
 		}
 	}
 	if info == "" && v.NoteCountUnknown {
@@ -473,7 +543,8 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	}
 	notes := noteRows(info, cols)
 	firstNote := rows - 1 - len(notes)
-	out := deskgrid.Draw(nil, deskgrid.Rect{Row: 4, Col: 1, Rows: firstNote - 4, Cols: cols}, grid)
+	pane, details := deskPane(r, rows, cols, len(notes))
+	out := deskgrid.Draw(nil, pane, grid)
 	out = bar(out, 1, cols, header)
 	out = deskgrid.Text(out, 2, 1, cols, label)
 	cardLine := ""
@@ -484,6 +555,9 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		}
 	}
 	out = bar(out, 3, cols, cardLine)
+	for i, detail := range details {
+		out = bar(out, firstNote-len(details)+i, cols, detail)
+	}
 	for i, note := range notes {
 		out = deskgrid.Text(out, firstNote+i, 1, cols, note)
 	}
