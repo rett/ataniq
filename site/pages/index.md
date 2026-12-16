@@ -35,10 +35,9 @@ A short form of the README's status table:
 
 ## 3. What is provisional and unqualified
 
-- `ataniqd` is a provisional, unqualified, read-only daemon skeleton. It starts, stops and manages no lead, except in a build with the `ataniq_canary` tag, under `--canary` or `--scratch`.
+- By default, `ataniqd run` serves read-only queries. The canary build adds attended canary and scratch lead modes. On the scratch machine only, the separate dev launch build can start a managed lead after a confirmed desk request, a seat decision for that start and checks including a valid waiver. Release builds refuse managed mode.
 - The terminal console is provisional and has three modes: a demo with sample cards, an attach view of a scratch agent's session from a holder (not managed by the daemon), and a read-only view of the daemon's leads. Only against a tagged daemon under `--scratch` does it also show a leads view that drives scratch leads. It has no provider integration. No mode is a qualification.
-- The lead sandbox is a proposal. Nothing uses it yet, except in a tagged build under `--canary` or `--scratch`.
-- The holder, the injection library and the intake are built side by side. None calls another, except in a tagged build under `--canary` or `--scratch`.
+- The lead sandbox remains unqualified. The [architecture](/architecture/) page explains which builds can start a holder and how those trials differ from the standalone scratch holder.
 - Live Claude and Codex attachment are unqualified. Current provider-specific coverage is Codex mock tests, alongside Linux/amd64 host and SQLite qualification fixtures.
 - Release builds of the daemon contain no owner channel and no canary mode.
 - Federation is planned. No live peers are enrolled.

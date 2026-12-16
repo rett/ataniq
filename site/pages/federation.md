@@ -14,7 +14,9 @@ Two pieces exist in the daemon:
 - An instance identity in the daemon's state root.
 - A recorded home for each project.
 
-Run these as the daemon user while the daemon is stopped:
+For a managed root, `ataniqd init --managed --state-dir DIR` prepares the identity. The first managed start creates the version 3 journal bound to the home pins. Release builds refuse managed starts.
+
+The following enrollment and recovery instructions apply to ordinary and scratch roots. Run these commands as the daemon user while the daemon is stopped.
 
 ```sh
 ataniqd init --state-dir DIR
@@ -29,7 +31,7 @@ To restore an instance, stop the daemon, keep the old root and journal offline, 
 
 ## 2. Project homes
 
-Choose one home instance for each project and its long-lived branches. Its lead owns coordination and integration. The other instance runs offered work, such as member runs and suites, and returns results and patches to the home lead.
+For ordinary and scratch roots, choose one home instance for each project and its long-lived branches. Its lead owns coordination and integration. The other instance runs offered work, such as member runs and suites, and returns results and patches to the home lead.
 
 - On the home, run `ataniqd project-home --state-dir DIR --home self PROJECT`.
 - On an executor, use the home's full authority ID in place of `self`.

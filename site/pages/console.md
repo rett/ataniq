@@ -80,6 +80,8 @@ Unless the session has the focus and has asked for the mouse, drag with the left
 
 ## 6. Approvals
 
+The [managed desk](https://github.com/rett/ataniq/blob/master/docs/desk-control.md) is a separate program. The dev launch daemon serves its control windows and start requests on the scratch machine. The console's approvals view cannot authorize those starts.
+
 A card is one request that waits for the owner's approval or denial. Press `g` to open the approvals view. It lists the waiting cards, the recent decisions and the standing rules. Enter opens a card. Below 80 columns by 24 rows a card is not offered for a decision.
 
 What a decision means depends on the mode:

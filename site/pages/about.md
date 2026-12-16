@@ -37,7 +37,7 @@ The pages use placeholders in capitals, such as `DIR`, `PROJECT` and `FILE`, for
 
 ## 5. Which release a page describes
 
-The site's configuration names the release the pages describe. The pages were written from the repository's `develop` branch, which can be ahead of that release. The releases page is generated from `CHANGELOG.md` at that release's tag and lists released versions only. If the release has no tag yet, the build uses `develop` instead, and the footer of each page says "unreleased". If you run a different release of Ataniq, check the [releases](/releases/) page for what changed since the release these pages describe.
+The site's configuration names the release the pages describe. The hand-written pages cover both release builds and explicitly marked development trials. The dev launch trial is confined to the scratch machine. The releases page is generated from `CHANGELOG.md` at that release's tag and lists released versions only. If the release has no tag yet, the build uses `develop` instead, and the footer of each page says "unreleased". If you run a different release of Ataniq, check the [releases](/releases/) page for what changed since the release these pages describe.
 
 ## 6. Report a problem
 

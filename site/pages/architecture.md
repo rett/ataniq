@@ -31,7 +31,7 @@ Provider-specific capabilities use namespaced, validated extensions. Declared su
 
 ## 3. Roles and authority
 
-This is the planned design, not shipped behavior. No Ataniq-managed lead exists yet.
+These roles describe the planned service. Managed starts are limited to the dev launch trial on the scratch machine.
 
 Each project is to have exactly one assigned lead, and one supervisory lead is to span projects.
 
@@ -42,31 +42,24 @@ Each record is to have one authoritative system. Ataniq must preserve qargi's ve
 
 ## 4. The lead daemon
 
-`ataniqd` is a provisional, unqualified, read-only daemon skeleton. It comes with the packages a later managed-lead daemon will use: a durable registry of lead roles, role names, locks, a unit manager for systemd, and the lifecycle logic that starts, stops and reconciles roles.
+The default `ataniqd run` answers `hello` and `status` on a local socket. It opens no network listener and starts or stops no lead. Its registry records roles and its lifecycle logic can reconcile them with the unit manager.
 
-What it does today:
+The build determines which other modes are available.
 
-- It answers two read-only questions on a local socket, `hello` and `status`.
-- It opens no network listener by default.
-- It starts, signals and stops no unit. No flag and no protocol operation can make it.
-- Against a fresh state folder it knows no role at all.
-- At start-up it opens the registry and runs one reconcile, which records what it finds about a role.
+- The canary build supports one throwaway role under `--canary` and up to eight scratch leads under `--scratch`.
+- The owner-channel build can serve an unqualified seat gate for scratch approvals. The scratch-seat build combines this with canary support.
+- On the scratch machine only, the dev launch build can serve a managed desk, a root admin socket and a configured seat gate under `run --managed CONFIG`. The desk can list leads, request a control window and show live output read-only.
+- Release builds refuse managed mode and omit the canary and scratch owner-channel modes.
 
-It runs on Linux only and refuses to run as root. Its unit manager expects a systemd user manager and a unified cgroup v2 hierarchy. Without the systemd tools it still serves, and shows the reconcile as not completed.
-
-There are two exceptions, both in a build with the `ataniq_canary` tag. Under `--canary` the daemon serves more operations for one throwaway role. Under `--scratch` it serves lead control for up to eight scratch leads. Release builds contain neither mode. A build with the `ataniq_ownerchannel` tag has an unqualified owner channel and a seat gate. The [safety](/safety/) page covers them.
-
-The full guide is [the lead daemon guide](https://github.com/rett/ataniq/blob/master/docs/lead-daemon.md). It ends with a list of what is not built. Among the items are a holder that the daemon starts, a sandbox for a lead, readiness, delivery of instructions, start at boot, and any mutating command outside the tagged modes.
+See the [lead daemon guide](https://github.com/rett/ataniq/blob/master/docs/lead-daemon.md) and [desk controls](https://github.com/rett/ataniq/blob/master/docs/desk-control.md) for the exact limits.
 
 ## 5. The lead holder
 
 A holder is one process for one hosted agent. It owns the agent's pseudo-terminal and a terminal emulator that mirrors the screen. It also owns two unix sockets, an event log and a final record. A console attaches to the holder, gets a snapshot of the screen and then follows the output. The console can go away and come back while the agent keeps running.
 
-The holder that exists is provisional and for a scratch agent only. A scratch agent has no project, no lead role and a disposable configuration.
+For a standalone scratch agent with no project or lead role, three commands take part.
 
-Three commands take part:
-
-- `ataniq-holder`, the holder. It refuses to run without `--scratch`; a build with the `ataniq_canary` tag has a second mode, `--canary`, which the daemon uses for canary and scratch leads.
+- `ataniq-holder --scratch` keeps the session.
 - `ataniq-scratch`, a development launcher that stands in for the daemon.
 - `ataniq-console --attach`, the console's attach client.
 
@@ -76,15 +69,9 @@ Nothing about real agents on the holder has been qualified. The guide names what
 
 ## 6. How the parts fit
 
-The daemon, the holder, the sandbox proposal, the injection library and the intake are built side by side. None calls another:
+In the canary build the daemon can start a holder for a sandboxed trial on a throwaway repository. The canary and scratch modes waive assertion 10. Neither qualifies the sandbox.
 
-- The daemon starts no holder.
-- The holder launches no sandbox and injects nothing.
-- The intake is run by hand.
-
-There are two exceptions, both in a build with the `ataniq_canary` tag. Under `--canary`, one attended session on a throwaway repository joins them. Under `--scratch`, the daemon starts, stops and messages up to eight scratch leads, each in the unqualified sandbox proposal, with one of its assertions waived, under the holder, on throwaway repositories. Neither is a qualification, neither is the week-long canary lead, and release builds contain neither.
-
-Sandbox qualification comes before any Ataniq-managed lead. A Codex lead is an interactive `codex` in its own session. Codex is the first live provider target, subject to version-specific capability and security evidence.
+The dev launch build has a separate managed path on the scratch machine. A start requires a desk control window, confirmation and a fresh seat decision for that start. The daemon checks the role, accounts and waiver before the home binds the start. Only then can it start the holder and request the workload. See the [dev launch guide](https://github.com/rett/ataniq/blob/master/qualification/devlaunch/README.md) for the remaining checks and limitations.
 
 ## 7. Authentication and authority
 

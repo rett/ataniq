@@ -1,6 +1,6 @@
 ---
 title: Build and check
-description: Set up a checkout of Ataniq, run make bootstrap and make doctor, run the three test suites and know which build targets are for the owner's trials.
+description: Set up a checkout of Ataniq, run make bootstrap and make doctor, run the four test suites and know which build targets are for the owner's trials.
 doctype: how-to
 ---
 This page is for a developer who wants to build Ataniq and run its checks. It follows the repository's `AGENTS.md`, which is the specification for setting up a checkout. Nothing here installs or runs a service.
@@ -46,19 +46,23 @@ Offline mode disables dependency and toolchain acquisition. It does not confine 
 
 ## 4. The test suites
 
-All test targets run doctor first. There are three suites, because some code is behind build tags:
+All test targets run doctor first. There are four suites, because some code is behind build tags:
 
 ```sh
 make test
 make test-canary
 make test-ownerchannel
+make test-devlaunch
 ```
 
-- `make test` is the offline whole suite and is built without any tag. It includes the tests of the patched terminal modules and of `./tests/`.
+- `make test` runs the untagged suite offline. It includes the tests of the patched terminal modules and of `./tests/`.
 - `make test-canary` runs the tests of code behind the `ataniq_canary` build tag.
 - `make test-ownerchannel` runs the tests of code behind the `ataniq_ownerchannel` tag, alone and together with the canary tag.
+- `make test-devlaunch` tests the dev launch code with its tag alone.
 
-While tagged code exists, the whole suite is all three, in that order. CI runs them as three jobs. Run the whole suite once after a set of related changes, not after every edit. While you work, run only the check that covers what you changed.
+While tagged code exists, run all four in that order. CI runs them as four jobs. Run the whole suite once after a set of related changes, not after every edit. While you work, run only the check that covers what you changed.
+
+Run `make test-dash` after a shell script or test stub change and before release. It runs the repository tests uncached with dash. It is separate from CI and the four suites.
 
 Two smaller targets exist. `make test-dev` runs the targeted development-tooling checks. `make test-patched` runs only the patched modules' own tests.
 
@@ -66,25 +70,28 @@ Two smaller targets exist. `make test-dev` runs the targeted development-tooling
 
 Building starts nothing. Every build target runs doctor first and writes into `build/` or a folder under it, which git ignores.
 
+- `make desk-build` builds the static Linux/amd64 desk broker and renderer. The desk is the desk account's login shell. The renderer requires Landlock.
+- `make managed-build` builds six untagged executables for root installation on the AI host. Its daemon refuses managed mode.
 - `make home-build` builds the Linux `ataniq-home` command into the folder `build/home`. It is part of the checkpoint home identity ceremony.
 - `make qualification-host-build` builds the static Linux/amd64 host probe and the explicit host driver.
 - `make qualification-leadsandbox-build` builds the static probe `build/ataniq-probe` and the opt-in harness `build/qualification-leadsandbox`.
 
 The two qualification targets only build the probes, the host driver and the lead sandbox harness. A coordinator alone runs the host driver and the harness, on a host the coordinator chose. The host software they exercise (systemd, bubblewrap, pasta, BPF) is a coordinator-only qualification input, not a developer prerequisite. Ordinary tests never launch services or namespaces.
 
-These targets are for the owner's attended trials only. No release and no CI job uses them:
+These targets build trial binaries. No release or CI job uses them.
 
 - `make canary-build` builds, with the `ataniq_canary` tag alone, the binaries of the attended canary run into `build/canary/`.
 - `make ownerchannel-build` builds only the daemon, with the `ataniq_ownerchannel` tag alone, into `build/owner/`, for the owner's trial of the unqualified owner channel.
 - `make scratch-seat-build` builds only the daemon, with both tags, into `build/scratch-seat/`, for the owner's trial of real scratch leads with the seat gate.
+- `make devlaunch-build` builds the dev launch executables for the scratch machine alone. Its tag is never combined with either of the other tags.
 
-A binary built by one of these three is provisional and unqualified. It is never a release's build.
+These four tagged builds are provisional and excluded from releases. Agents must never run the built desk binary or files from `build/managed/` or `build/devlaunch/`.
 
 The console and the daemon can also be built by hand with the repository's Go wrapper, as `docs/terminal-console.md` and `docs/lead-daemon.md` show.
 
-## 6. Scripts that run only by the owner's hand
+## 6. Script permissions
 
-Some scripts start real units, sandboxes and agents, delete folders or run sudo. An agent or a contributor runs them only in the safe forms below. The owner runs the other forms, by hand. `canary-run.sh` is run only with the lead present, and `ap14-level1.sh --check` only as root.
+Some scripts start units or sandboxes, remove state or run sudo. The list below gives the modes agents may run and covers only part of the [repository's run permissions](https://github.com/rett/ataniq/blob/master/AGENTS.md). Check that table for the exact actor, host and mode before using a kit. The lead's dev launch exceptions apply only on the scratch machine.
 
 - `qualification/canary/run/canary-run.sh`: only with `--dry` or `--self-test`. Never without one.
 - `qualification/canary/run/canary-prepare.sh`: only with `--dry` or `--self-test`.
@@ -98,7 +105,9 @@ The repository also holds owner-only runbooks and the records of qualification s
 
 ## 7. Changelog fragments
 
-A user-visible change adds a fragment file `changelog.d/SECTION-SLUG.md` in the same commit. It does not edit `CHANGELOG.md`. At a release, the fragments are folded into the dated section with `make changelog-fold`, and `make changelog-check` must pass. These two need no Go toolchain.
+A user-visible change adds `changelog.d/SECTION-SLUG.md` in the same commit. After the release is dated, fold the fragments with `make changelog-fold ARGS='--into VERSION'` and run `make changelog-check` before the pull request. Neither command needs Go.
+
+Follow the [fragment guide](https://github.com/rett/ataniq/blob/master/changelog.d/README.md). Use plain text for repository paths. The site generator checks link text and destinations again when it builds the releases page.
 
 ## See also
 
