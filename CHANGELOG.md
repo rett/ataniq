@@ -8,6 +8,14 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.0.21] - 2026-12-15
 
+### Fixed
+
+- Corrected a changelog link that blocked the documentation site build.
+  Repository checks now reject unsupported link targets and code blocks
+  in release notes.
+- Updated the capability table and contributor instructions to describe
+  the four test jobs and the separate dash check.
+
 ## [0.0.20] - 2026-12-15
 
 ### Added

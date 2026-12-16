@@ -1,6 +1,6 @@
 # Maturity
 
-As of 2026-12-05, reflecting release 0.0.19.
+This table describes [release 0.0.21](../CHANGELOG.md#0021---2026-12-15), including the managed lead changes introduced in 0.0.20.
 
 | Capability | Status | Source |
 | --- | --- | --- |
@@ -17,11 +17,12 @@ As of 2026-12-05, reflecting release 0.0.19.
 | Released console | Proposed | [Console guide](terminal-console.md) |
 | Console `--demo`, `--attach` live scratch holder, and `--daemon DIR` read-only daemon view | Scratch only, untagged, provisional | [Console guide](terminal-console.md) |
 | Scratch lead control in the console with an `ataniq_canary` daemon | Scratch only | [Console guide](terminal-console.md#lead-control-scratch-daemon-only) |
-| Provisional, unqualified, read-only daemon skeleton | Release | [Daemon guide](lead-daemon.md) |
+| Provisional daemon with read-only status by default, managed launch refused | Release | [Daemon guide](lead-daemon.md) |
 | Attended canary daemon and scratch leads, `ataniq_canary`, unqualified | Scratch only | [Scratch leads](scratch-leads.md) |
 | Managed dev launch with waiver and seat approval, `ataniq_devlaunch`, unqualified | Scratch only | [Daemon guide](lead-daemon.md) |
 | Owner channel and seat gate with stand-in door, `ataniq_ownerchannel`, unqualified | Scratch only | [Seat gate](seat-gate.md) |
-| Seat pairing and managed desk cards on the dev launch gate, `ataniq_devlaunch`, provisional | Scratch only | [Seat gate](seat-gate.md) |
+| Seat pairing, approval of additional passkeys and managed desk cards on the dev launch gate, `ataniq_devlaunch`, provisional | Scratch only | [Seat gate](seat-gate.md) |
+| Daemon and seat rollback checks for journals that have used key additions | Release | [Seat gate](seat-gate.md) |
 | Phone view of desk-enabled scratch lead replies, `ataniq_ownerchannel` and `ataniq_canary` | Scratch only | [Seat gate](seat-gate.md#leads) |
 | Desk broker binary (`ataniq-desk`), untagged | Release | [Desk guide](desk-control.md) |
 | Managed desk directory, control windows and live view, served only by the `ataniq_devlaunch` daemon | Scratch only | [Desk guide](desk-control.md) |
@@ -46,7 +47,12 @@ As of 2026-12-05, reflecting release 0.0.19.
 | Fenced message injection library, tested with recorded screens | Library | [Injection guide](lead-injection.md) |
 | Fenced message delivery by a scratch holder, `ataniq_canary`, unqualified | Scratch only | [Injection guide](lead-injection.md) |
 | Owner's manual intake, provisional and unqualified | Scratch only, untagged | [Intake guide](lead-intake.md) |
-| Dev agent and configuration kits | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
+| Render service accounts, folders and units installed without starting services | Release | [Install guide](../deploy/ai-host/svc-users/INSTALL.md) |
+| Authority-host witness polling a pinned render anchor peer and signing receipts, challenged reads and refusals | Release | [Render broker](render-broker.md) |
+| Render broker, local witness and anchor relay, provisional and unqualified | Scratch only | [Render broker](render-broker.md) |
+| Version 3 managed inputs pin the skill manifest and instruction file. Older inputs report unpinned skills. | Library | [Release 0.0.20](../CHANGELOG.md#0020---2026-12-15) |
+| Root lists an enrolled, provisioned lead at the desk with `admin define`, `ataniq_devlaunch` | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
+| Dev agent, seat and configuration kits | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
 | Deploy dev binaries to the scratch machine and update their pins | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
 | Dev unit-proof harness; host proof is separate | Scratch only | [Release 0.0.19](../CHANGELOG.md#0019---2026-12-04) |
 | Waiver-use audit, `ataniq_devlaunch`, root only | Scratch only | [Release 0.0.19](../CHANGELOG.md#0019---2026-12-04) |
