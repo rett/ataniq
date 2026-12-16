@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 )
 
 // This covers simple inline and explicit reference links and ATX heading anchors
@@ -155,6 +156,257 @@ func TestRepositoryDocumentationLinks(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Strip repeated quote and list markers. Longer numbers are ordinary text.
+var changelogPrefix = regexp.MustCompile(`^(?:[> \t]|(?:[-*+]|\p{Nd}{1,9}[.)])[ \t]+)*`)
+var changelogCell = regexp.MustCompile(`(?:\\.|[^|\\])+`)
+var changelogURL = regexp.MustCompile(`^(https://|http://|mailto:|#)`)
+
+func checkChangelogURL(target string) error {
+	switch {
+	case target == "":
+		return fmt.Errorf("link target %q is empty", target)
+	case strings.ContainsFunc(target, func(r rune) bool {
+		return unicode.IsSpace(r) || r < 0x20 || r == 0x7f || strings.ContainsRune("<>\"'`\\()\u200e\u200f", r) ||
+			r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069
+	}):
+		return fmt.Errorf("link target %q contains a forbidden character (no spaces, quotes, parentheses, controls or direction marks)", target)
+	case strings.HasPrefix(target, "//"):
+		return fmt.Errorf("link target %q is protocol-relative. Use https://", target)
+	case strings.HasPrefix(target, "/"):
+		return fmt.Errorf("site paths are not allowed in the changelog; use an https:// URL")
+	case !changelogURL.MatchString(target):
+		return fmt.Errorf("link target %q must start with https://, http://, mailto: or #", target)
+	}
+	return nil
+}
+
+// Spans and link labels may wrap within a paragraph. Keep their opening
+// lines so that a failure points to the start of the offending construct.
+type changelogInline struct {
+	problems        []string
+	ticks, spanLine int
+	linkLine        int
+	hasText         bool
+}
+
+func (c *changelogInline) problem(line int, message string) {
+	c.problems = append(c.problems, fmt.Sprintf("%d: %s", line, message))
+}
+
+func (c *changelogInline) endBlock() {
+	if c.ticks != 0 {
+		c.problem(c.spanLine, "unclosed code span")
+		c.ticks = 0
+	}
+	if c.linkLine != 0 {
+		c.problem(c.linkLine, "unclosed [ (use [text](url) or escape the bracket)")
+		c.linkLine = 0
+	}
+}
+
+// The first ) ends the target. Check it verbatim, without processing
+// escapes or interpreting any of its characters as inline markup.
+func (c *changelogInline) finishLink(s string, line int) string {
+	start := c.linkLine
+	c.linkLine = 0
+	if start == 0 {
+		c.problem(line, "stray ] (write \\] for a literal bracket)")
+		return s
+	}
+	if !strings.HasPrefix(s, "(") {
+		c.problem(start, "expected [text](url). Reference links and definitions are not supported")
+		return s
+	}
+	target, rest, ok := strings.Cut(s[1:], ")")
+	if !ok {
+		c.problem(start, "unclosed link target")
+		return ""
+	}
+	if err := checkChangelogURL(target); err != nil {
+		c.problem(start, err.Error())
+	} else if !c.hasText {
+		c.problem(start, "a link needs text")
+	}
+	return rest
+}
+
+func (c *changelogInline) scan(s string, line int) {
+	const punctuation = "\\`*_{}[]()#+-.!|<>~&\"'/:,;=?@$%^"
+	for len(s) > 0 {
+		if s[0] == '`' {
+			rest := strings.TrimLeft(s, "`")
+			run := len(s) - len(rest)
+			switch {
+			case c.ticks == 0:
+				c.ticks, c.spanLine = run, line
+			case c.ticks == run:
+				c.ticks = 0
+			default:
+				c.hasText = true
+			}
+			s = rest
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s)
+		s = s[size:]
+		if r == ']' && c.ticks == 0 {
+			s = c.finishLink(s, line)
+			continue
+		}
+		if c.linkLine != 0 && !unicode.IsSpace(r) {
+			c.hasText = true
+		}
+		if c.ticks != 0 {
+			continue
+		}
+		switch r {
+		case '\\':
+			if len(s) == 0 || !strings.ContainsRune(punctuation, rune(s[0])) {
+				c.problem(line, "a backslash escapes punctuation only")
+			} else {
+				s = s[1:]
+			}
+		case '<':
+			next, _ := utf8.DecodeRuneInString(s)
+			if unicode.IsLetter(next) || strings.ContainsRune("/!?", next) {
+				c.problem(line, "raw HTML and autolinks are not supported")
+			}
+		case '!':
+			if strings.HasPrefix(s, "[") {
+				c.problem(line, "images are not supported")
+			}
+		case '[':
+			if c.linkLine != 0 {
+				c.problem(line, "a link cannot contain a link")
+				c.linkLine = 0
+				return
+			}
+			if strings.HasPrefix(s, "^") {
+				c.problem(line, "footnotes are not supported")
+				return
+			}
+			c.linkLine, c.hasText = line, false
+		}
+	}
+}
+
+func unsafeChangelogLinks(data string) []string {
+	var c changelogInline
+	var quoteDepth int
+	for i, line := range strings.Split(data, "\n") {
+		n := i + 1
+		prefix := changelogPrefix.FindString(line)
+		s := strings.TrimRightFunc(line[len(prefix):], unicode.IsSpace)
+		depth := strings.Count(prefix, ">")
+		if depth != quoteDepth || strings.ContainsAny(prefix, "-*+.)") {
+			c.endBlock()
+		}
+		quoteDepth = depth
+		switch {
+		case s == "":
+			c.endBlock()
+		case strings.HasPrefix(s, "```"), strings.HasPrefix(s, "~~~"):
+			c.endBlock()
+			c.problem(n, "code blocks are not allowed in the changelog; use inline code")
+		case strings.HasPrefix(s, "#"):
+			c.endBlock()
+			c.scan(s, n)
+			c.endBlock()
+		case strings.HasPrefix(s, "|"):
+			// The generator splits cells before scanning inline code.
+			c.endBlock()
+			for _, cell := range changelogCell.FindAllString(s, -1) {
+				c.scan(strings.ReplaceAll(cell, `\|`, "|"), n)
+				c.endBlock()
+			}
+		default:
+			c.scan(s, n)
+		}
+	}
+	c.endBlock()
+	return c.problems
+}
+
+// At release the site generator rejects other unsupported syntax, including
+// malformed formatting in link labels.
+func TestChangelogLinksAreSiteSafe(t *testing.T) {
+	// The fold's section headings are release metadata. Match only whole
+	// headings in CHANGELOG.md and keep their newlines for diagnostics.
+	releaseHeading := regexp.MustCompile(`(?m)^## (?:\[Unreleased\]|\[\d+\.\d+\.\d+\] - \d{4}-\d{2}-\d{2})$`)
+	dir := root(t)
+	files, err := filepath.Glob(filepath.Join(dir, "changelog.d", "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changelog := filepath.Join(dir, "CHANGELOG.md")
+	for _, path := range append(files, changelog) {
+		if filepath.Base(path) == "README.md" {
+			continue
+		}
+		data, err := readContained(dir, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if path == changelog {
+			data = releaseHeading.ReplaceAll(data, nil)
+		}
+		for _, problem := range unsafeChangelogLinks(string(data)) {
+			t.Errorf("%s:%s", path, problem)
+		}
+	}
+}
+
+func TestChangelogLinkExamples(t *testing.T) {
+	for _, tc := range []struct{ name, doc, want string }{
+		{"allowed", "[a](https://example.org) [b](http://example.org) [c](mailto:a@example.org) [d](#top)", ""},
+		{"list fence", "- ```md\n  example\n  ```", "1: code blocks are not allowed in the changelog; use inline code"},
+		{"tilde fence", "- item\n  ~~~", "2: code blocks are not allowed in the changelog; use inline code"},
+		{"quoted list fence", "  > 123456789)\t- ```text", "1: code blocks are not allowed"},
+		{"ten digits are prose", "- 1700000000. ```text\n  output``` [x](README.md) ```more\n  1700000001. ```",
+			`2: link target "README.md"`},
+		{"code span", "`[x](docs/x.md)`", ""},
+		{"wrapped span", "``a ` [example](local.md)\ncontinued`` and `[x](local.md)` [real](doc.md#part \"title\")", `2: link target "doc.md#part \"title\""`},
+		{"unclosed span", "intro\n``[example](local.md)`", "2: unclosed code span"},
+		{"separate items", "- `one\n- [x](local.md)`", "1: unclosed code span"},
+		{"separate cells", "| `one | [x](local.md)` |\n| --- | --- |", "1: unclosed code span"},
+		{"escaped pipe", "| `one \\| [x](local.md)` |\n| --- |", ""},
+		{"escaped backtick", "\\` [x](docs/x.md) `code`", `1: link target "docs/x.md"`},
+		{"escaped punctuation", "\\` \\[literal\\] \\<tag> [a\\] `]`](#guide)", ""},
+		{"nested label", "[dev [v2]](docs/x.md)", "1: a link cannot contain a link"},
+		{"brackets in prose", "See [Unreleased]", "1: expected [text](url)"},
+		{"unclosed label", "See [guide", "1: unclosed ["},
+		{"reference", "[guide][ref]\n\n[ref]: docs/x.md \"Guide\"", "1: expected [text](url)"},
+		{"definition", "[ref]: https://example.org \"Guide\"", "1: expected [text](url)"},
+		{"autolink", "<ftp://example.org/guide>", "1: raw HTML and autolinks"},
+		{"html", "See <b>guide</b>", "1: raw HTML and autolinks"},
+		{"unicode tag", "See <é>", "1: raw HTML and autolinks"},
+		{"comment", "<!-- note -->", "1: raw HTML and autolinks"},
+		{"image", "![logo](/logo.png)", "1: images"},
+		{"footnote", "[^note]", "1: footnotes"},
+		{"empty label", "[ ](#guide)", "1: a link needs text"},
+		{"unclosed target", "[x](/guide", "1: unclosed link target"},
+		{"wrapped label", "[see\nguide](docs/x.md)", `1: link target "docs/x.md"`},
+		{"site path", "[guide](/guide/)", "1: site paths are not allowed in the changelog; use an https:// URL"},
+		{"protocol relative", "[x](//example.org)", `1: link target "//example.org"`},
+		{"unsupported scheme", "[x](ftp://example.org)", `1: link target "ftp://example.org"`},
+		{"empty", "[x]()", `1: link target ""`},
+		{"space", "[x](#a b)", "1: link target"},
+		{"angle brackets", "[x](<https://example.org>)", "1: link target"},
+		{"backslash", `[x](#a\b)`, "1: link target"},
+		{"quote", "[x](#a'b)", "1: link target"},
+		{"parenthesis", "[x](#a(b))", "1: link target"},
+		{"control", "[x](#a\x7f)", "1: link target"},
+		{"direction", "[x](#a\u2066)", "1: link target"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.Join(unsafeChangelogLinks(tc.doc), "\n")
+			if tc.want == "" && got != "" || !strings.HasPrefix(got, tc.want) {
+				t.Errorf("got %q, want prefix %q", got, tc.want)
+			}
+		})
 	}
 }
 
