@@ -137,10 +137,10 @@ would fail. A `GODEBUG` setting in the environment overrides that line; the
 broker starts the renderer with none. Before it reads a
 byte it makes itself non-dumpable, applies Landlock (every file right the kernel
 knows, none granted) and installs a seccomp allow list. If any of those cannot
-be done it exits with code 3 and the pane shows "view unavailable: confinement
-missing"; there is no fallback to seccomp alone. A renderer that is taken over
-can lie about its own lead's picture or die; it has no socket, no file, no exec
-and no signal.
+be done it exits with code 3 and the selection row shows
+`view unavailable: confinement missing`. There is no fallback to seccomp
+alone. A compromised renderer can lie about its own lead's picture or die.
+It has no socket, no file, no exec and no signal.
 
 The grid (`internal/terminalconsole/deskgrid`) is rows of cells: one printable
 rune, two colours and a set of attributes. It has no width and no escape
@@ -172,6 +172,12 @@ restores the directory. Press `v` to open a fresh stream after checking the
 selection again.
 `No launch recorded` means a fresh row has no launch. A stale row shows the
 last recorded launch or `Stale launch unknown`.
+
+The selection row shows `live output` or a view error before the lead role.
+The `stale` warning stays first even when the role is long. A refused open
+or renderer failure leaves the command receipt and its ID in place. Opening
+the view successfully or changing the selected lead or launch clears the
+view error.
 
 Upgrade the desk and daemon together. On the selected lead target, the
 desk sends `view.open` with exactly `{"v":2,"launch":"launch/EPOCH/INTENT"}`.

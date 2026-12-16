@@ -388,6 +388,7 @@ func bar(dst []byte, row, cols int, text string) []byte {
 type deskScreen struct {
 	deskState
 	view       *View
+	viewError  string // fixed broker text for this selection, independent of command receipts
 	waiting    string
 	submitting chan uint64 // receives the resize revision after the verified paint and flush
 }
@@ -522,19 +523,29 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	r := s.row()
 	if r.Target != "" {
 		label = fmt.Sprintf("%d/%d   %s   %s", s.index+1, len(s.rows), r.LeadRole, r.Authority)
+		// Keep view status ahead of long roles, including on the last
+		// repaint of a failed renderer before the worker drops the pane.
+		status := s.viewError
+		var greeting string
+		if s.view != nil && v.Ops.View {
+			status = s.view.State()
+			if status == StateRunning {
+				grid = s.view.Grid()
+				status = "live output"
+				greeting = "   (greeting matched lead and epoch only)"
+			}
+		}
+		if status != "" {
+			label = status + "   " + label
+		}
 		if r.Stale {
 			label = "stale   " + label + "   " + r.StaleReason
 		}
-	}
-	info := s.note
-	if s.view != nil && v.Ops.View {
-		if state := s.view.State(); state == StateRunning {
-			grid = s.view.Grid()
-			label += "   live output (greeting matched lead and epoch only)"
-		} else {
-			info = state
+		if greeting != "" && deskgrid.TextWidth(label)+len(greeting) <= cols {
+			label += greeting
 		}
 	}
+	info := s.note
 	if info == "" && v.NoteCountUnknown {
 		info = "Brake-stop unavailable: coordinator count unknown."
 	}
