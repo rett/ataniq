@@ -52,6 +52,7 @@ type controlFixture struct {
 	row              clientapi.DirectoryRow
 	mu               sync.Mutex
 	parent           net.Conn
+	child            net.Conn
 	client           net.Conn
 	refuseOpens      int
 	refuseLists      int
@@ -123,8 +124,7 @@ func (f *controlFixture) startTerminal() {
 	d, _, _ := testDeps(t, slave, slave, nil, 0)
 	f.signals = make(chan os.Signal)
 	d.signals = func() (<-chan os.Signal, func()) { return f.signals, func() {} }
-	views := NewViews()
-	views.exe = os.Args[0]
+	views := testViews()
 	views.args = []string{"hostile-grid"}
 	client, _ := f.dial()
 	f.client = client
@@ -181,6 +181,9 @@ func (f *controlFixture) dial() (net.Conn, error) {
 			return
 		}
 		if open.Kind == "view-stream" {
+			f.mu.Lock()
+			f.child = peer
+			f.mu.Unlock()
 			f.writeLead(peer)
 			return
 		}
@@ -294,7 +297,13 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 		}
 		return clientapi.DirectoryListResult{Rows: append(rows, f.others...)}
 	case "view.open":
-		return map[string]any{"v": 1, "token": strings.Repeat("c", 32)}
+		launch, err := viewwire.DecodeOpenParams(r.Params)
+		for _, row := range append([]clientapi.DirectoryRow{f.row}, f.others...) {
+			if err == nil && row.Target == r.Target && row.Launch != nil && launch == *row.Launch {
+				return map[string]any{"v": 1, "token": strings.Repeat("c", 32)}
+			}
+		}
+		return clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "view refused"}
 	case "window.status":
 		if f.approveOnStatus {
 			f.approveOnStatus, f.approved, f.pending = false, true, ""
@@ -545,7 +554,9 @@ func (f *controlFixture) startWorker() (*controlWorker, <-chan error) {
 	ctx, cancel := context.WithCancel(t.Context())
 	w.cancel = cancel
 	done := make(chan error, 1)
-	go func() { done <- manageDesk(ctx, conn, f.dial, NewViews(), w.updates, w.keys) }()
+	views := testViews()
+	views.args = []string{"hostile-grid"}
+	go func() { done <- manageDesk(ctx, conn, f.dial, views, w.updates, w.keys) }()
 	w.done = done
 	return w, done
 }

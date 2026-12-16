@@ -43,7 +43,7 @@ func testLockClosesViews(t *testing.T) {
 	var views []*peer
 	for _, target := range []Target{"a", "b", "slow"} {
 		r.rows.set(deskP, target, "L1")
-		token, err := r.d.IssueView(deskP, conn, target)
+		token, err := r.d.IssueView(deskP, conn, ref(target, "L1"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,7 +95,7 @@ func testLockMidStartAbandoned(t *testing.T) {
 	})
 	parent = r.connect(deskP)
 	w := r.window(deskP, parent, ref("a", "L1"))
-	token, err := r.d.IssueView(deskP, parent, "a")
+	token, err := r.d.IssueView(deskP, parent, ref("a", "L1"))
 	wantErr(t, err, nil)
 	view = ConnID{0xfa}
 	_, err = r.d.resolveView(deskP, view, token)

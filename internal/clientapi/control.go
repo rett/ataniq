@@ -60,11 +60,20 @@ func validCommandName(s string) bool {
 }
 
 func validDirectoryLaunch(s string) bool {
+	_, ok := ParseDirectoryLaunchID(s)
+	return ok
+}
+
+// ParseDirectoryLaunchID accepts only the canonical ID of a valid launch.
+func ParseDirectoryLaunchID(s string) (DirectoryLaunch, bool) {
 	rest, ok := strings.CutPrefix(s, "launch/")
 	epoch, intent, found := strings.Cut(rest, "/")
 	n, err := strconv.ParseUint(epoch, 10, 64)
 	l := DirectoryLaunch{Epoch: n, Intent: intent}
-	return ok && found && err == nil && l.Valid() && l.ID() == s
+	if !ok || !found || err != nil || !l.Valid() || l.ID() != s {
+		return DirectoryLaunch{}, false
+	}
+	return l, true
 }
 
 // LeadReceipt reports the journal's outcome. Launch is a full directory launch ID.

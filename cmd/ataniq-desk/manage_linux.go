@@ -98,6 +98,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			closeView = nil
 		}
 		s.view = nil
+		s.viewError = ""
 	}
 	defer endView()
 	// Every read reconciles the output stream against its previous binding
@@ -169,11 +170,23 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 		if !publish(ctx, updates, &shown) {
 			return nil
 		}
+		var viewDone <-chan struct{}
+		if s.view != nil {
+			viewDone = s.view.Done()
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-c.Done():
 			return errDeskDropped
+		case <-viewDone:
+			// The child can disconnect while the parent stays live. A
+			// subsequent v must open a fresh stream for the displayed row.
+			state := s.view.State()
+			endView()
+			if state != StateClosed {
+				s.viewError = state
+			}
 		case <-tick.C:
 			if err := refresh(nil); err != nil {
 				return refreshError(err)
@@ -247,8 +260,9 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 						row := s.row()
 						pane, _ := deskPane(row, min(k.rows, deskgrid.MaxRows), min(k.cols, deskgrid.MaxCols), 1)
 						s.view, closeView, err = openOutput(call, c, dial, row, views, pane.Rows, pane.Cols)
+						s.viewError = ""
 						if err != nil {
-							s.note = "View unavailable"
+							s.viewError = "View unavailable"
 							err = nil
 						}
 					}

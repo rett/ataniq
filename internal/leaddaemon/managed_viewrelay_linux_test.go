@@ -92,7 +92,7 @@ func (r *vrRows) set(p clientapi.Principal, target string) {
 	if r.m[p] == nil {
 		r.m[p] = map[deskcontrol.Target]deskcontrol.LaunchID{}
 	}
-	r.m[p][deskcontrol.Target(target)] = deskcontrol.LaunchID("launch/7/" + vrIntent)
+	r.m[p][deskcontrol.Target(target)] = deskLaunchOf(7, vrIntent)
 }
 
 func (r *vrRows) drop(p clientapi.Principal, target string) {
@@ -533,7 +533,8 @@ func (r *vrRig) control(p clientapi.Principal) (clientapi.ConnID, *vrPeer) {
 // token issues a view token for target on the control connection conn.
 func (r *vrRig) token(p clientapi.Principal, conn clientapi.ConnID, target string) string {
 	r.t.Helper()
-	tok, err := r.desk.IssueView(p, conn, deskcontrol.Target(target))
+	launch, _ := r.rows.Launch(p, deskcontrol.Target(target))
+	tok, err := r.desk.IssueView(p, conn, deskcontrol.TargetRef{Target: deskcontrol.Target(target), Launch: launch})
 	if err != nil {
 		r.t.Fatal(err)
 	}

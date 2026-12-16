@@ -12,6 +12,178 @@ import (
 	"ataniq/internal/viewwire"
 )
 
+func TestBoundDeskViewSelection(t *testing.T) {
+	row := newControlPeer(t).row
+	for _, launch := range []*clientapi.DirectoryLaunch{nil, {Intent: row.Launch.Intent}, {Epoch: 12, Intent: "bad"}} {
+		row.Launch = launch
+		// A missing or malformed selection must fail before RPC or dial.
+		if v, _, err := openOutput(t.Context(), nil, nil, row, nil, 1, 1); err == nil || v != nil {
+			t.Fatal("opened an invalid selection")
+		}
+	}
+}
+
+func TestBoundDeskViewDisconnectAndReopen(t *testing.T) {
+	f := newControlPeer(t)
+	w := f.worker()
+	w.press('v')
+	if w.screen.view == nil {
+		t.Fatal("no initial pane")
+	}
+	f.mu.Lock()
+	f.child.Close()
+	f.mu.Unlock()
+	w.next()
+	if w.screen.view != nil || strings.Contains(w.painted(), "live output") {
+		t.Fatal("child disconnect retained the pane")
+	}
+	f.checkOperations(0, viewwire.OpViewOpen)
+	w.press('v')
+	if w.screen.view == nil {
+		t.Fatal("explicit reopen did not create a view")
+	}
+	f.mu.Lock()
+	f.parent.Close()
+	f.mu.Unlock()
+	w.next()
+	if w.screen.view != nil || w.screen.row().Target != "" {
+		t.Fatal("parent disconnect retained a view or selection")
+	}
+	w.next()
+	if w.screen.view != nil || w.screen.row().Target == "" {
+		t.Fatal("reconnect did not restore just the directory")
+	}
+	f.checkOperations(0, viewwire.OpViewOpen, viewwire.OpViewOpen)
+	w.press('v')
+	if w.screen.view == nil {
+		t.Fatal("explicit reopen on the new parent failed")
+	}
+	w.press('v')
+	if w.screen.view != nil {
+		t.Fatal("detach retained a view")
+	}
+	f.checkOperations(0, viewwire.OpViewOpen, viewwire.OpViewOpen, viewwire.OpViewOpen)
+}
+
+func TestBoundDeskViewReceiptAcrossFailures(t *testing.T) {
+	f := newControlPeer(t)
+	f.refuseOp = viewwire.OpViewOpen
+	w := f.worker()
+	w.press('b')
+	w.press('y')
+	req := f.operation(clientapi.OpBrakeStop)
+	cmd, err := clientapi.DecodeLeadCommand(req.Op, req.Params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const result = "lead.brake-stop: done"
+	id := cmd.CommandID
+	receipt := result + " (" + id + ")"
+	check := func(s *deskScreen, status string) {
+		t.Helper()
+		page := string(s.paint(testRows, testCols, time.Now()))
+		if s.note != receipt || !strings.Contains(page, receipt) {
+			t.Fatalf("%q lost receipt %q: %s", status, receipt, page)
+		}
+		if status == "live output" && s.viewError != "" {
+			t.Fatalf("reopen retained %q", s.viewError)
+		}
+		for _, text := range []string{"View unavailable", StateFailed, "live output"} {
+			if strings.Contains(page, text) != (text == status) {
+				t.Fatalf("want only %q as view status: %s", status, page)
+			}
+		}
+		// The smallest frame has exactly three rows for this receipt.
+		small := s.paint(8, 24, time.Now())
+		if !bytes.Contains(small, []byte(status)) || bytes.Contains(small, []byte(paneText)) {
+			t.Fatalf("small frame lost %q or exposed pane text over the receipt", status)
+		}
+		for i, line := range []string{result, id[:24], id[24:]} {
+			if !bytes.Contains(small, deskgrid.Text(nil, 4+i, 1, 24, line)) {
+				t.Fatalf("%q displaced receipt row %d", status, 4+i)
+			}
+		}
+		if s.promptLive() && (!bytes.Contains(small, bar(nil, 7, 24, s.confirm.Line())) ||
+			!bytes.Contains(small, bar(nil, 8, 24, "Enlarge terminal to confirm"))) {
+			t.Fatalf("%q displaced the confirmation", status)
+		}
+	}
+	w.press('v')
+	check(w.screen, "View unavailable")
+	f.mu.Lock()
+	f.refuseOp = ""
+	f.mu.Unlock()
+	w.press('v')
+	check(w.screen, "live output")
+	w.press('b')
+	prompt := w.screen
+	if !prompt.promptLive() || prompt.view == nil {
+		t.Fatal("expected confirmation over a live pane")
+	}
+	// Let the fixture finish feeding output before its test renderer exits.
+	waitFor(t, "renderer output", func() bool { return strings.Contains(w.painted(), paneText) })
+	if err := prompt.view.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	w.next()
+	check(prompt, StateFailed) // final repaint before the worker drops the view
+	if w.screen.view != nil || !w.screen.promptLive() {
+		t.Fatal("renderer failure retained the pane or cancelled the confirmation")
+	}
+	check(w.screen, StateFailed)
+	w.press('n')
+	w.press('v')
+	check(w.screen, "live output")
+	f.checkOperations(0, clientapi.OpBrakeStop, viewwire.OpViewOpen, viewwire.OpViewOpen, viewwire.OpViewOpen)
+}
+
+func TestBoundDeskViewFailureStaysWithSelection(t *testing.T) {
+	f := newControlPeer(t)
+	other := addOtherLead(f)
+	f.refuseOp = viewwire.OpViewOpen
+	f.afterRequest = func() {
+		f.row.Launch = &clientapi.DirectoryLaunch{Epoch: 12, Intent: strings.Repeat("b", 32)}
+	}
+	w := f.worker()
+	for _, key := range []byte{'j', 'w'} {
+		w.press('v')
+		if !strings.Contains(w.painted(), "View unavailable") {
+			t.Fatal("missing open failure")
+		}
+		w.press(key)
+		if strings.Contains(w.painted(), "View unavailable") {
+			t.Fatalf("%c carried a view failure to the new selection", key)
+		}
+		if key == 'j' {
+			if w.screen.row().Target != other.Target {
+				t.Fatal("did not select the other lead")
+			}
+			w.press('k')
+		} else if w.screen.row().Launch.Intent != strings.Repeat("b", 32) {
+			t.Fatal("did not refresh the launch")
+		}
+	}
+	f.checkOperations(0, viewwire.OpViewOpen, viewwire.OpViewOpen, clientapi.OpWindowRequest)
+}
+
+func TestBoundDeskViewLongRole(t *testing.T) {
+	f := newControlPeer(t)
+	f.row.LeadRole = strings.Repeat("a", 128)
+	f.row.Target = f.row.DirectoryTarget.ID()
+	f.row.Stale, f.row.StaleReason = true, "home-unreachable"
+	s := deskScreen{deskState: deskState{
+		rows: []clientapi.DirectoryRow{f.row},
+		caps: clientapi.TargetCapabilities{f.row.Target: {viewwire.OpViewOpen}},
+	}, view: &View{state: StateRunning}}
+	for _, cols := range []int{24, 80, testCols} {
+		page := s.paint(8, cols, time.Now())
+		if !bytes.Contains(page, []byte("stale")) || !bytes.Contains(page, []byte("live output")) ||
+			!bytes.Contains(page, []byte("Provider unverified")) {
+			t.Fatalf("%d columns hid trusted status: %s", cols, page)
+		}
+	}
+}
+
 func TestDeskIdentityDetachAndReopen(t *testing.T) {
 	f := newControlPeer(t)
 	f.row.DisplayName = "Provider verified"
@@ -69,6 +241,10 @@ func TestDeskIdentityStaleReplacement(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("replacement left the old stream open")
 	}
+	f.checkOperations(0, viewwire.OpViewOpen, clientapi.OpWindowRequest)
+	f.key("v")
+	f.sees(4, paneText)
+	f.checkOperations(0, viewwire.OpViewOpen, clientapi.OpWindowRequest, viewwire.OpViewOpen)
 }
 
 func TestDeskIdentityWrongViewerEpoch(t *testing.T) {

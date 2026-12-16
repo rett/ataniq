@@ -145,8 +145,8 @@ type ControlGate interface {
 	// first one's window.
 	OpenControl(ctx context.Context, p Principal, id ConnID) error
 	// ResolveView maps the token that a new view stream of principal p
-	// presents to the control stream that issued it and the one target the
-	// stream will carry. A non-nil error refuses the stream. The server also
+	// presents to the issuing control stream, target and launch.
+	// A non-nil error refuses the stream. The server also
 	// checks that the parent is a live control stream of the same principal.
 	ResolveView(ctx context.Context, p Principal, token string) (ViewGrant, error)
 }
@@ -157,10 +157,16 @@ type ViewGrant struct {
 	Parent ConnID
 	// Target is the one target the view stream carries.
 	Target string
+	// Launch is the gate's opaque, nonempty launch ID at issuance.
+	Launch string
 	// GracefulEnd asks End to let the view producer send its final line
 	// under the server's write timeout before closing the transport.
 	GracefulEnd bool
 }
+
+// Keep the launch intent and connection ID out of diagnostics.
+func (ViewGrant) String() string     { return "clientapi.ViewGrant{redacted}" }
+func (v ViewGrant) GoString() string { return v.String() }
 
 // OpenResult is the result of an accepted [FrameOpen].
 type OpenResult struct {
