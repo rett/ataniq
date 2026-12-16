@@ -87,8 +87,8 @@
 // refuse) and what follows from it; the server only closes a refused stream.
 // A control stream then serves the requests of version 2 as before. A view
 // stream carries "token", asks [ControlGate.ResolveView] for the parent
-// control stream and the one target, and opens only when that parent is a
-// live control stream of the same principal. It accepts no request (a line
+// control stream, target and launch, and opens only with both IDs and a
+// live parent of the same principal. It accepts no request (a line
 // from the peer ends it with "forbidden"), carries only the frames that the
 // [ManagedOptions].ServeView callback sends with [ViewStream.Send], and ends
 // when its parent ends, with [CloseParent]. The callback reads the principal

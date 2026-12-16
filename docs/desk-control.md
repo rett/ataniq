@@ -137,10 +137,10 @@ would fail. A `GODEBUG` setting in the environment overrides that line; the
 broker starts the renderer with none. Before it reads a
 byte it makes itself non-dumpable, applies Landlock (every file right the kernel
 knows, none granted) and installs a seccomp allow list. If any of those cannot
-be done it exits with code 3 and the pane shows "view unavailable: confinement
-missing"; there is no fallback to seccomp alone. A renderer that is taken over
-can lie about its own lead's picture or die; it has no socket, no file, no exec
-and no signal.
+be done it exits with code 3 and the selection row shows
+`view unavailable: confinement missing`. There is no fallback to seccomp
+alone. A compromised renderer can lie about its own lead's picture or die.
+It has no socket, no file, no exec and no signal.
 
 The grid (`internal/terminalconsole/deskgrid`) is rows of cells: one printable
 rune, two colours and a set of attributes. It has no width and no escape
@@ -167,8 +167,31 @@ details before reopening the view with `v`. Neither detaching nor reopening
 stops or starts the lead. The details always describe the selected directory
 record. If a refresh shows a different target, epoch or intent, the broker
 closes the old pane. If the row disappears, its details disappear too.
+Losing the view stream or its parent also clears the pane. Reconnecting
+restores the directory. Press `v` to open a fresh stream after checking the
+selection again.
 `No launch recorded` means a fresh row has no launch. A stale row shows the
 last recorded launch or `Stale launch unknown`.
+
+The selection row shows `live output` or a view error before the lead role.
+The `stale` warning stays first even when the role is long. A refused open
+or renderer failure leaves the command receipt and its ID in place. Opening
+the view successfully or changing the selected lead or launch clears the
+view error.
+
+Upgrade the desk and daemon together. On the selected lead target, the
+desk sends `view.open` with exactly `{"v":2,"launch":"launch/EPOCH/INTENT"}`.
+The epoch is positive decimal without leading zeroes. The intent is all
+32 lowercase hexadecimal digits. Missing, duplicate or extra fields and
+version 1 requests are refused. There is no fallback to an unbound view.
+The reply remains `{"v":1,"token":T}`.
+
+The daemon checks the exact launch against the principal's directory when
+issuing the single-use token on the live control connection. On redemption
+it resolves the current holder and compares the epoch and full intent again
+before making a viewer ticket or dialing the holder. A missing or changed
+launch at that point consumes the token and ends the stream with `no-launch`
+without sending holder output. The broker reports `View unavailable`.
 
 `Provider unverified` applies even when a lead's name or the dev registration
 suggests a provider. The broker checks the viewer role, lead and epoch in

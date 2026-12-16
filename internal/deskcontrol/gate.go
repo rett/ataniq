@@ -45,7 +45,7 @@ func (d *Desk) openControl(p Principal, id ConnID) error {
 		d.emit(Event{Kind: EventSecondConn, Principal: p, Conn: id, Reason: reason})
 		return ErrSecondControl
 	}
-	ps.conn = &controlConn{id: id, opened: d.now(), views: map[ConnID]struct{}{}, tokens: map[string]Target{}}
+	ps.conn = &controlConn{id: id, opened: d.now(), views: map[ConnID]struct{}{}, tokens: map[string]TargetRef{}}
 	return nil
 }
 
@@ -69,23 +69,22 @@ func (d *Desk) resolveView(p Principal, vid ConnID, token string) (clientapi.Vie
 	if ps == nil || ps.conn == nil {
 		return clientapi.ViewGrant{}, ErrUnknownToken
 	}
-	target, ok := ps.conn.tokens[token]
+	ref, ok := ps.conn.tokens[token]
 	if !ok {
 		return clientapi.ViewGrant{}, ErrUnknownToken
 	}
 	delete(ps.conn.tokens, token)
 	ps.conn.views[vid] = struct{}{}
-	return clientapi.ViewGrant{Parent: ps.conn.id, Target: string(target), GracefulEnd: true}, nil
+	return clientapi.ViewGrant{Parent: ps.conn.id, Target: string(ref.Target), Launch: string(ref.Launch), GracefulEnd: true}, nil
 }
 
-// IssueView returns a view token for one target, bound to the control
+// IssueView returns a view token for one target and launch, bound to the control
 // connection conn of p. It is the view tier's "view.open": it needs no
-// window, only a live control connection and a target that is a current row of
-// the principal's directory. A token is used up by one view stream. A
-// connection holds at most [Limits].MaxViewTokens tokens that no stream has
-// used.
-func (d *Desk) IssueView(p Principal, conn ConnID, t Target) (string, error) {
-	if !validTarget(t) {
+// window. The selected launch must still match the principal's directory.
+// One stream consumes a token. A connection holds at most
+// [Limits].MaxViewTokens unused tokens.
+func (d *Desk) IssueView(p Principal, conn ConnID, ref TargetRef) (string, error) {
+	if !validTarget(ref.Target) || !validLaunch(ref.Launch, false) {
 		return "", ErrBadRequest
 	}
 	d.lock()
@@ -94,7 +93,10 @@ func (d *Desk) IssueView(p Principal, conn ConnID, t Target) (string, error) {
 	if ps == nil || ps.conn == nil || ps.conn.id != conn {
 		return "", ErrNoConnection
 	}
-	if _, ok := d.dir.Launch(p, t); !ok {
+	if ps.locked {
+		return "", ErrLocked
+	}
+	if launch, ok := d.dir.Launch(p, ref.Target); !ok || launch != ref.Launch {
 		return "", ErrNoTarget
 	}
 	if len(ps.conn.tokens) >= d.lim.MaxViewTokens {
@@ -104,7 +106,7 @@ func (d *Desk) IssueView(p Principal, conn ConnID, t Target) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ps.conn.tokens[token] = t
+	ps.conn.tokens[token] = ref
 	return token, nil
 }
 

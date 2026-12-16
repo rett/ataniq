@@ -22,7 +22,7 @@
 // closed and the request withdrawn, so a competing process of the desk's UID
 // cannot sit behind the owner's console. A view stream carries a token that
 // the control connection obtained with [Desk.IssueView]; the token is single
-// use and names one target.
+// use and names one target at the exact launch checked at issuance.
 //
 // # Targets and launch IDs
 //

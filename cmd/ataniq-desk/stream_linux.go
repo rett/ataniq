@@ -15,8 +15,16 @@ import (
 // A child stream has one authenticated open frame. After that point this
 // function only reads it. Only the selected renderer receives terminal bytes.
 func openOutput(ctx context.Context, c deskRPC, dial func() (net.Conn, error), row clientapi.DirectoryRow, views *Views, rows, cols int) (*View, func(), error) {
+	if row.Launch == nil || row.LeadRole == "" || row.Target != row.DirectoryTarget.ID() {
+		return nil, nil, errors.New("view needs a selected launch")
+	}
+	launch := *row.Launch
+	params, err := viewwire.OpenParams(launch)
+	if err != nil {
+		return nil, nil, err
+	}
 	var raw json.RawMessage
-	if err := c.Call(ctx, row.Target, viewwire.OpViewOpen, viewwire.OpenParams(), &raw); err != nil {
+	if err := c.Call(ctx, row.Target, viewwire.OpViewOpen, params, &raw); err != nil {
 		return nil, nil, err
 	}
 	token, err := viewwire.DecodeOpenResult(raw)
@@ -49,7 +57,7 @@ func openOutput(ctx context.Context, c deskRPC, dial func() (net.Conn, error), r
 		return nil, nil, errors.New("view refused")
 	}
 	w, err := wire.DecodeWelcome(f.Payload)
-	if err != nil || w.Version != wire.ProtocolVersion || w.Role != wire.RoleViewer || row.Launch == nil || w.Epoch != row.Launch.Epoch || w.Lead != row.LeadRole {
+	if err != nil || w.Version != wire.ProtocolVersion || w.Role != wire.RoleViewer || w.Epoch != launch.Epoch || w.Lead != row.LeadRole {
 		conn.Close()
 		return nil, nil, errors.New("view identity changed")
 	}

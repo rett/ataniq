@@ -71,7 +71,7 @@ func init() {
 				r := newRig(t)
 				r.rows.set(deskP, tgt, "L1")
 				conn := r.connect(deskP)
-				_, err := r.d.IssueView(deskP, conn, tgt)
+				_, err := r.d.IssueView(deskP, conn, ref(tgt, "L1"))
 				wantErr(t, err, ErrBadRequest)
 			})
 			t.Run("Request/"+name, func(t *testing.T) {
