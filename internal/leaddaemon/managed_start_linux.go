@@ -1023,7 +1023,9 @@ func (r *driveRun) prove(ctx context.Context, ent leadregistry.DispatchEntry) (*
 	r.writes = writes
 	if d.spec != nil {
 		in, err := d.spec(ctx, b)
-		if err != nil {
+		// The generic PK4 recheck omits the managed file and control
+		// checks. A configured producer must supply their evidence.
+		if err != nil || in.managed == nil {
 			r.end(resultNotDone, codeSpecMissing)
 			r.logf("D2: %s", codeSpecMissing)
 			return nil, false

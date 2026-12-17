@@ -23,8 +23,12 @@ import (
 // a full registry profile. No live registry admits the synthetic provider.
 func pk4ProducerTrial(t *testing.T, enabled bool) (pk4ManagedProducer, *pk4Delivery) {
 	t.Helper()
+	return pk4ProducerTrialFor(t, enabled, pk4TestBinding())
+}
+
+func pk4ProducerTrialFor(t *testing.T, enabled bool, b wire.LaunchBinding) (pk4ManagedProducer, *pk4Delivery) {
+	t.Helper()
 	d := pk4NewDelivery(t, enabled)
-	b := pk4TestBinding()
 	e := mpEntryOf("project", 4, mpIntentOf(b.Epoch, leadregistry.OutcomeLaunched))
 	e.Assignment.Head.Key.Home, e.Assignment.Head.BindingID = b.Home, b.BindingID
 	e.Epoch, e.Intent.ID = b.Epoch, b.Intent
@@ -49,7 +53,13 @@ func pk4ProducerTrial(t *testing.T, enabled bool) (pk4ManagedProducer, *pk4Deliv
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, err := lp.Decode(bytes.ReplaceAll(lp.Canonical(d.in.Policy), []byte("alpha-cli"), []byte(exe)), packtest.AlphaHelp())
+	var doc map[string]any
+	if err := json.Unmarshal(lp.Canonical(d.in.Policy), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["files"] = append(doc["files"].([]any), json.RawMessage(
+		`{"path_role":"startup-hooks","required":[{"path":["hook"],"type":"string","text":"guard"}],"allowed":[]}`))
+	policy, err := lp.Decode(bytes.ReplaceAll(encode(doc), []byte("alpha-cli"), []byte(exe)), packtest.AlphaHelp())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +67,7 @@ func pk4ProducerTrial(t *testing.T, enabled bool) (pk4ManagedProducer, *pk4Deliv
 		Binds: []pack.Bind{
 			{Role: pack.ProviderPolicy, Kind: "file", Inside: "/etc/sample/settings"},
 			{Role: pack.TreeOverlay, Kind: "folder", Inside: "local"},
+			{Role: pack.ConfigOverlay, Kind: "file", Inside: "/config/hooks.json"},
 		},
 		Launch: &pack.Launch{
 			Argv:            []string{exe, "--mode={permission_mode}", "--model={model}", "--effort={effort}"},
@@ -76,23 +87,35 @@ func pk4ProducerTrial(t *testing.T, enabled bool) (pk4ManagedProducer, *pk4Deliv
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Pin the hook document separately from the remote control policy.
+	hooks := lp.Measurement{
+		Dest: "/config/hooks.json", Kind: "file", BindRole: pack.ConfigOverlay,
+		Role: "startup-hooks", ReadOnly: true, SHA256: pk4Digest([]byte(`{"hook":"guard"}`)),
+	}
+	d.spec.PolicyFiles = append(d.spec.PolicyFiles, wire.PolicyFile{
+		Source: "rendered/hooks", Inside: hooks.Dest, SHA256: hooks.SHA256,
+	})
 	d.spec.Pack.DeclarationDigest = digest
+	d.spec.Epoch, d.spec.IntentID = b.Epoch, b.Intent
 	d.spec.RequestedProfile = encode(e.Requested)
 	d.spec.ProfileDigest = e.Intent.ProfileDigest
 	d.spec.Argv = agent.Argv
 	d.spec.Env = []wire.LaunchEnv{{Name: "ALPHA_HOME", Value: "/h"}, {Name: "ALPHA_OPT", Value: "1"}}
 	d.encode(t)
 	d.in.Want.Pack = d.spec.Pack
+	d.peer.binding = b
 	d.peer.want = d.in.Want
 	d.peer.hello.Packs = []wire.PackIdentity{d.spec.Pack}
 	want := d.expected(pk4Agreement{Pack: d.spec.Pack, SpecDigest: d.in.Want.SpecDigest}, d.spec)
+	want.Rows = append(want.Rows, hooks)
 	p := pk4ManagedProducer{
 		Approved: pk4Approved{
 			Binding: b, Definition: controlcard.Definition{Revision: "7", SHA256: pk4Digest(inputs)},
 			ProfileDigest: e.Intent.ProfileDigest, Provider: controlcard.Provider(card.Provider),
 			PolicyDigest: policy.Digest(), Recognizer: "plan", Want: d.in.Want, Manifest: want,
+			HookSettings: []lp.Measurement{hooks},
 		},
-		Registry: e, Inputs: inputs, Declaration: decl, Policy: policy, DecodeFile: pk4Settings,
+		Registry: e, Inputs: inputs, Declaration: decl, Policy: policy, DecodeFile: pk4ProducerSettings,
 	}
 	for i, f := range d.artifacts {
 		p.Files = append(p.Files, pk4Source{
@@ -100,7 +123,22 @@ func pk4ProducerTrial(t *testing.T, enabled bool) (pk4ManagedProducer, *pk4Deliv
 			Dest:   f.dest, Kind: f.kind, Role: f.role, BindRole: f.bind, ReadOnly: f.readOnly, Data: []byte(f.body),
 		})
 	}
+	p.Files = append(p.Files, pk4Source{
+		Source: "rendered/hooks", Dest: "/config/hooks.json", Kind: "file", BindRole: pack.ConfigOverlay,
+		Role: "startup-hooks", ReadOnly: true, Data: []byte(`{"hook":"guard"}`),
+	})
 	return p, d
+}
+
+func pk4ProducerSettings(role string, data []byte) ([]lp.Entry, error) {
+	if role != "startup-hooks" {
+		return pk4Settings(role, data)
+	}
+	// The synthetic hook format has exactly one valid rendering.
+	if string(data) != `{"hook":"guard"}` {
+		return nil, errPK4Managed
+	}
+	return []lp.Entry{{Path: []lp.Comp{"hook"}, Type: "string", Text: "guard"}}, nil
 }
 
 func TestPK4ManagedProducer(t *testing.T) {
@@ -153,6 +191,18 @@ func TestPK4ManagedProducer(t *testing.T) {
 		{"missing policy", func(p *pk4ManagedProducer) { p.Policy = nil }},
 		{"missing build", func(p *pk4ManagedProducer) { p.Approved.Want.Build.Revision = "" }},
 		{"missing hook", func(p *pk4ManagedProducer) { p.Approved.Want.HookFrame = 0 }},
+		{"no hook settings pins", func(p *pk4ManagedProducer) { p.Approved.HookSettings = nil }},
+		{"wrong hook document", func(p *pk4ManagedProducer) { p.Approved.HookSettings[0].Role = "other" }},
+		{"wrong hook settings bytes", func(p *pk4ManagedProducer) { p.Approved.HookSettings[0].SHA256 = mpProfile }},
+		{"helper as hook settings", func(p *pk4ManagedProducer) { p.Approved.HookSettings[0] = p.Approved.Manifest.Rows[3] }},
+		{"duplicate hook settings", func(p *pk4ManagedProducer) {
+			p.Approved.HookSettings = append(p.Approved.HookSettings, p.Approved.HookSettings[0])
+		}},
+		{"partial hook settings", func(p *pk4ManagedProducer) {
+			missing := p.Approved.HookSettings[0]
+			missing.Dest, missing.Role = "/etc/sample/hooks", "hooks"
+			p.Approved.HookSettings = append(p.Approved.HookSettings, missing)
+		}},
 		{"missing session", func(p *pk4ManagedProducer) { p.Approved.Want.Session = false }},
 		{"wrong policy", func(p *pk4ManagedProducer) { p.Approved.PolicyDigest = mpProfile }},
 		{"declaration bytes", func(p *pk4ManagedProducer) {
@@ -165,6 +215,7 @@ func TestPK4ManagedProducer(t *testing.T) {
 		{"duplicate", func(p *pk4ManagedProducer) { p.Files[1] = p.Files[0] }},
 		{"duplicate source", func(p *pk4ManagedProducer) { p.Files[1].Source = p.Files[0].Source }},
 		{"writable", func(p *pk4ManagedProducer) { p.Files[0].ReadOnly = false }},
+		{"writable hooks", func(p *pk4ManagedProducer) { p.Files[5].ReadOnly = false }},
 		{"changed settings", func(p *pk4ManagedProducer) { p.Files[0].Data = append(p.Files[0].Data, ' ') }},
 		{"changed overlay", func(p *pk4ManagedProducer) { p.Files[1].Data = []byte("x") }},
 		{"changed trust", func(p *pk4ManagedProducer) { p.Files[2].Data = []byte("[]") }},
@@ -178,6 +229,38 @@ func TestPK4ManagedProducer(t *testing.T) {
 			in, err := p.produce(t.Context(), pk4TestBinding())
 			if err == nil || !reflect.DeepEqual(in, pk4LaunchInput{}) {
 				t.Fatal("returned launch material despite mismatch")
+			}
+		})
+	}
+
+	for _, name := range []string{"missing", "optional"} {
+		t.Run(name+" hook settings bind", func(t *testing.T) {
+			p, d := pk4ProducerTrial(t, true)
+			// Re-pin the declaration, spec and delivery manifest together.
+			// The remaining policy and helpers are all measured read-only.
+			// Keep the independent hook expectation and the card unchanged.
+			raw := p.Declaration[pack.SandboxPath]
+			if name == "missing" {
+				raw = bytes.Replace(raw, []byte(`,{"role":"config-overlay","kind":"file","inside":"/config/hooks.json"}`), nil, 1)
+				p.Files = p.Files[:5]
+				p.Approved.Manifest.Rows = p.Approved.Manifest.Rows[:5]
+				d.spec.PolicyFiles = d.spec.PolicyFiles[:1]
+			} else {
+				raw = bytes.Replace(raw, []byte(`"inside":"/config/hooks.json"`), []byte(`"inside":"/config/hooks.json","optional":true`), 1)
+			}
+			p.Declaration[pack.SandboxPath] = raw
+			digest, err := pack.DeclarationDigest(p.Declaration)
+			if err != nil || digest == d.spec.Pack.DeclarationDigest {
+				t.Fatal("fixture did not change the settings bind")
+			}
+			d.spec.Pack.DeclarationDigest = digest
+			d.encode(t)
+			p.Approved.Want.Pack = d.spec.Pack
+			p.Approved.Want.SpecDigest = d.in.Want.SpecDigest
+			p.Approved.Manifest.Identity.DeclarationDigest = digest
+			p.Approved.Manifest.Identity.SpecDigest = d.in.Want.SpecDigest
+			if _, err := p.produce(t.Context(), pk4TestBinding()); !errors.Is(err, errPK4Managed) {
+				t.Fatalf("want refusal without a required settings bind, got %v", err)
 			}
 		})
 	}
@@ -262,16 +345,18 @@ func TestPK4ManagedProducer(t *testing.T) {
 		})
 	}
 
-	for _, name := range []string{"settings", "helper", "locator", "new digest", "file recheck", "holder", "policy"} {
+	for _, name := range []string{"settings", "changed hooks", "writable hooks", "helper", "locator", "new digest", "file recheck", "holder", "policy"} {
 		t.Run("before dial/"+name, func(t *testing.T) {
 			p, d := pk4ProducerTrial(t, true)
 			calls := 0
 			p.DecodeFile = func(role string, data []byte) ([]lp.Entry, error) {
-				calls++
-				if name == "file recheck" && calls == 2 {
-					return nil, nil
+				if role == "settings" {
+					calls++
+					if name == "file recheck" && calls == 2 {
+						return nil, nil
+					}
 				}
-				return pk4Settings(role, data)
+				return pk4ProducerSettings(role, data)
 			}
 			in, err := p.produce(t.Context(), pk4TestBinding())
 			if err != nil {
@@ -280,6 +365,10 @@ func TestPK4ManagedProducer(t *testing.T) {
 			switch name {
 			case "settings":
 				p.Files[0].Data[0] = ' '
+			case "changed hooks":
+				p.Files[5].Data[0] = ' '
+			case "writable hooks":
+				p.Files[5].ReadOnly = false
 			case "helper":
 				p.Files[4].Data[0] = ' '
 				p.Approved.Manifest.Rows[4].SHA256 = pk4Digest(p.Files[4].Data)

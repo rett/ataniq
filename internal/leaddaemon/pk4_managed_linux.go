@@ -33,6 +33,10 @@ type pk4Approved struct {
 	PolicyDigest, Recognizer string
 	Want                     wire.LaunchRequirements
 	Manifest                 lp.DeliveryEvidence
+	// The declaration names binds but does not identify hook documents.
+	// Pin the complete set of rendered hook settings for this exact build
+	// independently of the candidate inventory and the card's boolean.
+	HookSettings []lp.Measurement
 }
 
 // pk4ManagedProducer handles fresh terminal leads. It consumes the registry's
@@ -126,10 +130,11 @@ func (p pk4ManagedProducer) produce(ctx context.Context, b wire.LaunchBinding) (
 		spec.Env = append(spec.Env, wire.LaunchEnv{Name: name, Value: rendered.Env[name]})
 	}
 	// At most twelve wire binds, the trust entry and two helpers.
-	if len(a.Manifest.Rows) > 15 {
+	if len(a.Manifest.Rows) > 15 || len(a.HookSettings) == 0 || len(a.HookSettings) > len(build.Binds) {
 		return pk4LaunchInput{}, errPK4Managed
 	}
 	a.Manifest.Rows = slices.Clone(a.Manifest.Rows)
+	a.HookSettings = slices.Clone(a.HookSettings)
 	check := &pk4ManagedCheck{approved: a, files: p.Files, decode: p.DecodeFile, binds: build.Binds}
 	rows, err := check.render(&spec)
 	if err != nil {
@@ -156,9 +161,9 @@ func (p pk4ManagedProducer) produce(ctx context.Context, b wire.LaunchBinding) (
 	provider := controlcard.Provider{
 		Name: string(judged.Pack), Build: judged.Build, PermissionMode: judged.Mode, Class: string(judged.Class),
 		RemoteControlOff: judged.RemoteControlOff, WorkspaceHooksOff: judged.WorkspaceHooksOff,
-		HookSettingsReadOnly: true, // VerifyDelivery requires read-only rows.
+		HookSettingsReadOnly: check.hookSettingsReadOnly(rows),
 	}
-	if provider != a.Provider || judged.PolicyDigest != a.PolicyDigest {
+	if !provider.HookSettingsReadOnly || provider != a.Provider || judged.PolicyDigest != a.PolicyDigest {
 		return pk4LaunchInput{}, errPK4Managed
 	}
 	check.judged = judged
@@ -202,6 +207,8 @@ func (p pk4ManagedProducer) build(s lp.Snapshot, env []string) (pack.Sandbox, er
 // pk4Source is one complete in-memory candidate, including empty overlays.
 // Source is the wire locator for a policy, overlay or helper table. No path
 // is resolved here. Include every row, even a shadowing destination.
+// ReadOnly is a synthetic observation. Only Data is measured here.
+// Neither a matching manifest nor a declaration attests an actual mount.
 type pk4Source struct {
 	Source, Dest, Kind, Role string
 	BindRole                 pack.BindRole
@@ -327,6 +334,23 @@ func (c *pk4ManagedCheck) verify(s lp.Snapshot, spec wire.LaunchSpec, payload []
 	return inv, views, nil
 }
 
+// After VerifyDelivery, each measured row matches the pinned manifest.
+// Require every expected hook document at a mandatory file bind of the
+// pinned declaration. An unrelated policy file or helper cannot stand in.
+func (c *pk4ManagedCheck) hookSettingsReadOnly(rows []lp.Measurement) bool {
+	seen := make(map[string]bool)
+	for _, want := range c.approved.HookSettings {
+		if seen[want.Dest] || !want.ReadOnly || want.Kind != "file" ||
+			(want.BindRole != pack.ProviderPolicy && want.BindRole != pack.ConfigOverlay) ||
+			!slices.Contains(c.binds, pack.Bind{Role: want.BindRole, Kind: "file", Inside: want.Dest}) ||
+			!slices.Contains(rows, want) {
+			return false
+		}
+		seen[want.Dest] = true
+	}
+	return len(seen) != 0
+}
+
 // recheck runs in the real client before it dials. The spec is decoded
 // against Want and the original independent pins must still hold.
 func (c *pk4ManagedCheck) recheck(b wire.LaunchBinding, in pk4LaunchInput, spec wire.LaunchSpec, decoded lp.Spec) (lp.Verdict, error) {
@@ -344,6 +368,9 @@ func (c *pk4ManagedCheck) recheck(b wire.LaunchBinding, in pk4LaunchInput, spec 
 	inv, views, err := c.verify(in.Snapshot, spec, in.Spec, rows)
 	if err != nil {
 		return lp.Verdict{}, err
+	}
+	if !c.hookSettingsReadOnly(rows) {
+		return lp.Verdict{}, errPK4Managed
 	}
 	s := in.Snapshot
 	s.Requested = spec.RequestedProfile
