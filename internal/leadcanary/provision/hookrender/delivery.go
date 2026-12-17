@@ -4,7 +4,6 @@ package hookrender
 
 import (
 	"errors"
-	"fmt"
 	"path"
 	"regexp"
 	"slices"
@@ -26,20 +25,7 @@ type Delivery struct {
 	Rows      []Measurement
 }
 
-// Measurement describes one effective inside destination. BindRole names the
-// declared bind covering it, if any. Role distinguishes rendered documents
-// even within one bind role, and identifies the two helper files.
-//
-// SHA256 is lower-case hex over the complete file or, for a folder, the
-// sorted lines "relative-path file-sha256\n" for its regular files. Only
-// implied parent directories are allowed. An empty folder hashes zero bytes.
-type Measurement struct {
-	Dest, Kind string
-	ReadOnly   bool
-	BindRole   pack.BindRole
-	Role       string
-	SHA256     string
-}
+type Measurement = lp.Measurement
 
 // VerifyDelivery compares offline evidence with a fresh Preview and a trusted
 // helper pin supplied separately from the measurements. It neither measures a
@@ -60,22 +46,11 @@ func (src Source) VerifyDelivery(s lp.Snapshot, helperSHA256 string, measured De
 		return errors.New("unknown agent for delivery")
 	}
 
-	// Consume exactly one observation per expected destination. Equality
-	// includes kind and effective read-only status, even under writable roots.
-	rows := make(map[string]Measurement)
-	for _, row := range measured.Rows {
-		if _, found := rows[row.Dest]; found {
-			return errors.New("duplicate delivery destination")
-		}
-		rows[row.Dest] = row
-	}
-	check := func(dest, kind string, bind pack.BindRole, role, sum string) error {
-		want := Measurement{Dest: dest, Kind: kind, ReadOnly: true, BindRole: bind, Role: role, SHA256: sum}
-		if rows[dest] != want {
-			return fmt.Errorf("missing or mismatched delivery at %s", dest)
-		}
-		delete(rows, dest)
-		return nil
+	var expected []Measurement
+	add := func(dest, kind string, bind pack.BindRole, role, sum string) {
+		expected = append(expected, Measurement{
+			Dest: dest, Kind: kind, ReadOnly: true, BindRole: bind, Role: role, SHA256: sum,
+		})
 	}
 
 	// Preview requires a template for every declared policy/config file.
@@ -91,42 +66,18 @@ func (src Source) VerifyDelivery(s lp.Snapshot, helperSHA256 string, measured De
 		if role == "" && doc.Role != "trust-entry" {
 			return errors.New("rendered document lacks a declared bind")
 		}
-		if err := check(doc.Dest, "file", role, doc.Role, hash(doc.Content)); err != nil {
-			return err
-		}
+		add(doc.Dest, "file", role, doc.Role, hash(doc.Content))
 	}
 	for _, b := range build.Binds {
 		if b.Role != pack.ConfigOverlay || b.Kind != "folder" {
 			continue
 		}
-		if err := check(b.Inside, b.Kind, b.Role, "", folderHash(b.Inside, files.Documents)); err != nil {
-			return err
-		}
+		add(b.Inside, b.Kind, b.Role, "", lp.FolderDigest(b.Inside, expected))
 	}
 	for _, b := range files.TreeOverlays {
-		if err := check(path.Join(src.Layout.Tree, b.Inside), b.Kind, b.Role, "", hash("")); err != nil {
-			return err
-		}
+		add(path.Join(src.Layout.Tree, b.Inside), b.Kind, b.Role, "", hash(""))
 	}
-	if err := check("/ataniq/hook/table.json", "file", "", "helper-table", hash(files.HelperTable)); err != nil {
-		return err
-	}
-	if err := check("/ataniq/hook/ataniq-hook", "file", "", "helper-binary", helperSHA256); err != nil {
-		return err
-	}
-	if len(rows) != 0 {
-		return errors.New("unexpected delivery destination")
-	}
-	return nil
-}
-
-func folderHash(folder string, docs []Document) string {
-	var entries []string
-	for _, doc := range docs {
-		if rel, ok := strings.CutPrefix(doc.Dest, folder+"/"); ok {
-			entries = append(entries, rel+" "+hash(doc.Content)+"\n")
-		}
-	}
-	slices.Sort(entries)
-	return hash(strings.Join(entries, ""))
+	add("/ataniq/hook/table.json", "file", "", "helper-table", hash(files.HelperTable))
+	add("/ataniq/hook/ataniq-hook", "file", "", "helper-binary", helperSHA256)
+	return lp.CompareArtifacts(expected, measured.Rows)
 }
