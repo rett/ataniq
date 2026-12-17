@@ -122,13 +122,16 @@ type Desk struct {
 	// startLast and interruptLast are the last start request and the last
 	// admitted interrupt of each target, across every principal.
 	startLast, interruptLast map[Target]time.Time
+	startResume              time.Time
+	startSpent               func() error
 }
 
 type principal struct {
-	p        Principal
-	locked   bool
-	lockedBy string
-	brakeOff bool
+	p               Principal
+	locked          bool
+	lockedBy        string
+	brakeOff        bool
+	brakeUnrecorded bool
 	// lockGen is the last lock instance drawn for the principal: it rises
 	// when a desk that is not locked is locked and when a desk neither locked
 	// nor without its brake loses it. lockedAt is when it began, and
@@ -235,12 +238,19 @@ func New(cfg Config) (*Desk, error) {
 	if len(ops) == 0 {
 		ops = []Op{OpStop, OpStart}
 	}
-	return &Desk{
+	d := &Desk{
 		now: cfg.Now, rand: cfg.Rand, dir: cfg.Directory, sends: cfg.Sends, sink: cfg.Sink, appendEvent: cfg.AppendEvent,
 		endConn: cfg.EndConn, home: cfg.Home, admissions: cfg.Admissions, ops: ops, lim: lim, coder: controlcard.NewCoder(cfg.Rand),
 		pr: map[Principal]*principal{}, startLast: map[Target]time.Time{}, interruptLast: map[Target]time.Time{},
-		supersedes: cfg.LaunchSupersedes,
-	}, nil
+		supersedes: cfg.LaunchSupersedes, startSpent: cfg.StartSpent,
+	}
+	if cfg.Recover != nil {
+		now := d.now()
+		if err := cfg.Recover(func(r Restriction) error { return d.restore(r, now) }); err != nil {
+			return nil, err
+		}
+	}
+	return d, nil
 }
 
 // lock takes the mutex.

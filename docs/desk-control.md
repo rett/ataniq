@@ -361,9 +361,9 @@ The opening record binds that request and its new epoch to the seat key's
 display ID, the verified control challenge (`decision_digest`) and the digest
 of the signed assertion (`assertion_digest`). A failed append refuses the
 opening. Close and lock records identify the actor and reason. New journals
-use format 2. Opening an existing format 1 file preserves its history and
-writes the format change on the next run record. Older daemon versions will
-refuse the upgraded file. Format 2 requires every `lead2/` directory
+use format 2. Managed startup requires the matching
+[control pin](lead-daemon.md#managed-control-journal-recovery) and refuses
+legacy files without upgrading them. Format 2 requires every `lead2/` directory
 target, including a short printable one, to name a nonempty authority,
 project, role and binding with a positive generation. Format 1 replay
 treats printable journal identifiers up to 256 bytes as opaque. Longer
@@ -426,7 +426,12 @@ connection to viewing. Lock ends the streams and prevents another window
 request until the desk is unlocked. The receipt reports `effect` as `closed` or `locked` and
 `journal` as `available` or `unavailable`, including when there was no
 window or pending request to close. An unavailable journal can
-leave the effect unrecorded. Lock revokes the parent before writing its
+leave the effect unrecorded. Even when storage fails, a lock or brake-off
+takes effect immediately. The seat receives a failure and the admin
+brake-off returns the `journal` refusal if recording fails. A repeat
+brake-off still reports that failure. Keep the instance for owner review.
+The daemon refuses to recover control from an unsealed run.
+Lock revokes the parent before writing its
 receipt and ends the stream after that write attempt. Press `c` to close this
 desk's current window or withdraw its pending request at confirmation time, and
 `L` to lock. Confirm either action with `y`. The broker reconnects as a viewer
@@ -451,6 +456,44 @@ The daemon ends the locked connection's views together. Each live relay sends
 a final `closing` line before EOF. A stream that cannot finish within the
 server's write timeout is disconnected. The control connection closes after
 its views.
+
+### After a managed restart
+
+Before taking the desk listener the daemon verifies the
+[pinned control history](lead-daemon.md#managed-control-journal-recovery).
+It orders desk events and admissions by run and `desk_seq`. A gap,
+duplicate, ambiguous restriction or future restriction timestamp leaves
+the desk, admin listener and seat gate off. The same applies if more than
+1,024 records must wait for a missing sequence number.
+
+Locks, their generations and the brake-off switch survive a restart.
+The first lock and first brake-off retain their attribution. Only a synced
+`unlocked` event from root or an approved unlock card clears them. A seat
+request to unlock cannot clear either restriction. Connections, tokens,
+windows, pending requests and grants all expire at restart. Request fresh
+approval for control. Existing command IDs still identify their receipts.
+
+An orderly shutdown saves elapsed-time evidence in the control pin.
+Request and renewal counts, brake limits, stop counts and interrupt
+spacing retain their remaining intervals. An admitted brake counts once
+even if its notice is missing. Start requests spend spacing even before
+admission. After restart the most recent such request can block starts
+on every target for the remainder of two minutes. A start admission also
+counts against spacing for its target. Opening a window alone adds no
+cooldown. Unlocking replenishes none of these budgets.
+
+The daemon measures elapsed time with the Linux monotonic clock. It
+groups appends within a second at the latest time in that second.
+This can extend a wait by less than a second. Across a reboot it credits
+elapsed time through the last clean shutdown and the new boot's uptime.
+Suspended time and time powered off receive no credit. Wall-clock jumps
+cannot replenish quotas. A backwards monotonic reading in the same boot
+prevents recovery.
+
+Receipt lookup waits for the journal and pin checkpoint. If the journal
+breaks, the daemon reports known command IDs as `uncertain` with reason
+`journal-unavailable` and refuses new admissions. Preserve the admission
+ID for reconciliation. A retry cannot dispatch the command again.
 
 ## Host requirements
 

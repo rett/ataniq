@@ -542,6 +542,8 @@ func (s *Admin) desk(op AdminOp, p AdminDeskParams) (AdminEmpty, error) {
 
 func deskRefusal(err error) error {
 	switch {
+	case errors.Is(err, deskcontrol.ErrRevocationUnrecorded), errors.Is(err, deskcontrol.ErrJournal):
+		return refuse(AdminJournal)
 	case errors.Is(err, deskcontrol.ErrNotLocked):
 		return refuse(AdminNotLocked)
 	case errors.Is(err, deskcontrol.ErrBadRequest):

@@ -1,11 +1,16 @@
 package deskcontrol
 
 import (
+	"errors"
 	"sync"
 	"time"
 
 	"ataniq/internal/approval/controlcard"
 )
+
+// ErrRevocationUnrecorded means the restriction took effect immediately
+// but its durability cannot be confirmed.
+var ErrRevocationUnrecorded = errors.New("deskcontrol: restriction applied, journal unavailable")
 
 // BrakeGrant is what the brake may stop: the target and the exact launch ID
 // the directory records for it now. The stop goes to that launch ID through
@@ -30,8 +35,7 @@ func (d *Desk) LockFromConsoleWithReply(p Principal, conn ConnID, endAfterReply 
 	if ps == nil || ps.conn == nil || ps.conn.id != conn {
 		return ErrNoConnection
 	}
-	d.lockDesk(ps, controlcard.LockedByConsole, endAfterReply)
-	return nil
+	return d.lockDesk(ps, controlcard.LockedByConsole, endAfterReply)
 }
 
 // LockFromSeat is "lock this desk" from the seat. It needs no connection: the
@@ -44,8 +48,7 @@ func (d *Desk) LockFromSeat(p Principal) error {
 	}
 	d.lock()
 	defer d.unlock()
-	d.lockDesk(d.state(p), controlcard.LockedBySeat, nil)
-	return nil
+	return d.lockDesk(d.state(p), controlcard.LockedBySeat, nil)
 }
 
 // lockDesk closes the window, withdraws the request, ends every desk
@@ -54,7 +57,7 @@ func (d *Desk) LockFromSeat(p Principal) error {
 // lock's name. The connections are ended after the lock is
 // released; the principal's record no longer holds them, so their OnClose
 // finds nothing to do.
-func (d *Desk) lockDesk(ps *principal, by string, endAfterReply func() bool) {
+func (d *Desk) lockDesk(ps *principal, by string, endAfterReply func() bool) error {
 	d.expire(ps)
 	ev := Event{Kind: EventLocked, Principal: ps.p, Actor: by, Reason: string(CloseLock)}
 	if ps.window != nil {
@@ -94,7 +97,22 @@ func (d *Desk) lockDesk(ps *principal, by string, endAfterReply func() bool) {
 			}
 		})
 	}
-	d.emit(ev)
+	return d.revoke(ev)
+}
+
+// revoke records a restriction while still serialized, before any transport
+// cleanup or reply. Even a broken journal cannot veto a revocation. The
+// managed appender fences restart in that case.
+func (d *Desk) revoke(ev Event) error {
+	var err error
+	ev = d.number(ev)
+	if d.appendEvent != nil && d.appendEvent(ev) != nil {
+		err = ErrRevocationUnrecorded
+	}
+	if d.sink != nil {
+		d.post(func() { d.sink(ev) })
+	}
+	return err
 }
 
 // Unlock lifts a lock and brings the brake back. It is the effect of root's
@@ -130,9 +148,15 @@ func (d *Desk) unlockDesk(p Principal, check bool, gen uint64) error {
 	if check && ps.lockGen != gen {
 		return ErrLockChanged
 	}
-	ps.locked, ps.lockedBy, ps.brakeOff = false, "", false
+	by := "root"
+	if check {
+		by = controlcard.LockedBySeat
+	}
+	if err := d.commitDecision(Event{Kind: EventUnlocked, Principal: p, Reason: by}); err != nil {
+		return ErrJournal
+	}
+	ps.locked, ps.lockedBy, ps.brakeOff, ps.brakeUnrecorded = false, "", false, false
 	ps.lockedAt, ps.brakeOffBy = time.Time{}, ""
-	d.emit(Event{Kind: EventUnlocked, Principal: p})
 	return nil
 }
 
@@ -170,7 +194,10 @@ func (d *Desk) brakeOff(p Principal, by string) error {
 		}
 		ps.brakeOff = true
 		ps.brakeOffBy = by
-		d.emit(Event{Kind: EventBrakeOff, Principal: p})
+		ps.brakeUnrecorded = d.revoke(Event{Kind: EventBrakeOff, Principal: p, Actor: by}) != nil
+	}
+	if ps.brakeUnrecorded {
+		return ErrRevocationUnrecorded
 	}
 	return nil
 }

@@ -43,10 +43,10 @@ func (h *deskOperations) windowOperation(ctx context.Context, target, op string,
 	} else {
 		err = h.m.desk.CloseFromConsole(p, conn)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, deskcontrol.ErrRevocationUnrecorded) {
 		return nil, controlForbidden
 	}
-	if !h.m.journal.Available() {
+	if err != nil || !h.m.journal.Available() {
 		receipt.Journal = "unavailable"
 	}
 	return receipt, nil

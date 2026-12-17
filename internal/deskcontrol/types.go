@@ -473,8 +473,8 @@ type Config struct {
 	Sends Sends
 	// Sink hears of every [Event], after the lock is released. Nil drops them.
 	Sink func(Event)
-	// AppendEvent syncs audit evidence. At decision commit it runs with the
-	// desk mutex held, before granting control. It must not call the desk.
+	// AppendEvent syncs audit evidence. Decisions, locks, brake-off and
+	// unlocks call it under the mutex. It must not call the desk.
 	AppendEvent func(Event) error
 	// EndConn ends one desk connection (control or view stream) of a
 	// principal, as a lock does. It is called after the lock is released, and
@@ -490,6 +490,12 @@ type Config struct {
 	// Admissions records each control admission durably. It is called with the
 	// package's lock held. Required.
 	Admissions AdmissionLog
+	// Recover replays restrictions synchronously before New publishes a
+	// desk. It must return any replay or visitor error and retain no callback.
+	Recover func(visit func(Restriction) error) error
+	// StartSpent records timing for a start request before it is granted.
+	// Called under the mutex. A failure refuses the request.
+	StartSpent func() error
 	// Ops is the set of operations a window may allow in the phase that is
 	// built. Empty means stop and start (phase 1).
 	Ops []Op

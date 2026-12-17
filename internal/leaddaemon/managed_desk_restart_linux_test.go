@@ -1,0 +1,325 @@
+package leaddaemon
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"ataniq/internal/clientapi"
+	"ataniq/internal/controljournal"
+	"ataniq/internal/deskcontrol"
+	"ataniq/internal/homegate"
+)
+
+func TestManagedDeskRestart(t *testing.T) {
+	x, m, _ := stopFixture(t, false)
+	r := x.r
+	p := r.owner()
+	c := m.desk.State(p).Conn
+	ref := m.targetsOf(p)[0]
+	req := deskcontrol.AdmitRequest{CommandID: "brake1", Ref: ref, Op: deskcontrol.OpBrakeStop, PayloadDigest: mrHex("21")}
+	if _, err := m.desk.AdmitBrake(p, c, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.desk.BrakeOffFromSeat(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.desk.LockFromConsole(p, c); err != nil {
+		t.Fatal(err)
+	}
+	closeSweepStores(t, m)
+	next := newMRRun(t, r)
+	next.home.rows = []homegate.SnapshotRow{mrRow(t, r, "alpha")}
+	take := next.cfg.TakeDesk
+	next.cfg.TakeDesk = func(h clientapi.ManagedHandler, opts clientapi.ManagedOptions, desk clientapi.DeskOptions) (DeskServer, error) {
+		s := opts.Gate.(*deskcontrol.Desk).State(p)
+		if !s.Locked || !s.BrakeOff || s.LockGen != 2 || s.LockedBy != "console" || s.BrakeOffBy != "seat" || s.HasConn || s.Window != nil || s.Pending != nil {
+			t.Fatalf("state at listener handoff: %+v", s)
+		}
+		return take(h, opts, desk)
+	}
+	m = composeDeskFixture(t, next)
+	if next.desk == nil {
+		t.Fatal(next.log)
+	}
+	openOpsPeer(t, next, p)
+	c = m.desk.State(p).Conn
+	req.CommandID = "brake2"
+	if _, err := m.desk.AdmitBrake(p, c, req); !errors.Is(err, deskcontrol.ErrBrakeOff) {
+		t.Fatal(err)
+	}
+	if err := m.desk.UnlockAt(p, 1); !errors.Is(err, deskcontrol.ErrLockChanged) {
+		t.Fatal(err)
+	}
+	if err := m.desk.UnlockAt(p, 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.desk.AdmitBrake(p, c, req); !errors.Is(err, deskcontrol.ErrRate) {
+		t.Fatal(err)
+	}
+	closeSweepStores(t, m)
+	last := newMRRun(t, r)
+	m = composeDeskFixture(t, last)
+	if m.desk == nil {
+		t.Fatal(last.log)
+	}
+	if s := m.desk.State(p); s.Locked || s.BrakeOff || s.LockGen != 2 || s.HasConn {
+		t.Fatalf("explicit unlock: %+v", s)
+	}
+}
+
+func TestManagedDeskRestartRefusesUncertainEvidence(t *testing.T) {
+	for _, kind := range []string{"lock", "brake", "gap", "unlock", "interrupted seat lock"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newMRRig(t)
+			m := composeDeskFixture(t, newMRRun(t, r))
+			p := r.owner()
+			var err error
+			switch kind {
+			case "lock", "brake":
+				m.journal.Break()
+				if kind == "lock" {
+					err = m.desk.LockFromSeat(p)
+				} else {
+					err = m.desk.BrakeOff(p)
+				}
+				if !errors.Is(err, deskcontrol.ErrRevocationUnrecorded) {
+					t.Fatalf("lost failure: %v", err)
+				}
+				state := m.desk.State(p)
+				if kind == "lock" && !state.Locked || kind == "brake" && !state.BrakeOff {
+					t.Fatal(state)
+				}
+				err = nil
+			case "gap":
+				err = m.journal.Event(controljournal.Record{Kind: controljournal.KindBrakeOff, Issuer: p.Issuer, ClientID: p.ClientID, DeskSeq: 2})
+			case "unlock":
+				err = m.journal.Event(controljournal.Record{Kind: controljournal.KindUnlocked, Issuer: p.Issuer, ClientID: p.ClientID, DeskSeq: 1, Reason: "seat"})
+			case "interrupted seat lock":
+				err = m.journal.Event(controljournal.Record{Kind: controljournal.KindSeatAct, Issuer: p.Issuer, ClientID: p.ClientID, Reason: "lock", SeatKeyID: fixtureDecision.SeatKeyID})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			closeSweepStores(t, m)
+			x := newMRRun(t, r)
+			m = composeDeskFixture(t, x)
+			if m.desk != nil || x.desk != nil || m.adminL != nil || x.gate.served != 0 {
+				t.Fatal("accepted unverifiable history")
+			}
+		})
+	}
+}
+
+func TestManagedDeskRestartDiscardsWindow(t *testing.T) {
+	x, m, _ := stopFixture(t, false)
+	p := x.r.owner()
+	c := m.desk.State(p).Conn
+	q := deskcontrol.WindowRequest{Targets: m.targetsOf(p), Ops: []deskcontrol.Op{deskcontrol.OpStart}, Nonce: cgNonce}
+	req, err := m.desk.Request(p, c, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := m.desk.DecideVerified(req.ID, true, fixtureDecision)
+	if err != nil || out.Window == nil {
+		t.Fatal(err)
+	}
+	closeSweepStores(t, m)
+	next := newMRRun(t, x.r)
+	m = composeDeskFixture(t, next)
+	if m.desk == nil {
+		t.Fatal(next.log)
+	}
+	if s := m.desk.State(p); s.Window != nil || s.Pending != nil || s.HasConn {
+		t.Fatal(s)
+	}
+	if _, err := m.desk.DecideVerified(req.ID, true, fixtureDecision); !errors.Is(err, deskcontrol.ErrVoid) {
+		t.Fatal(err)
+	}
+}
+
+func TestManagedDeskRestartPinFailures(t *testing.T) {
+	for _, stage := range []string{"read", "write", "sync", "check", "crash"} {
+		t.Run(stage, func(t *testing.T) {
+			r := newMRRig(t)
+			m := composeDeskFixture(t, newMRRun(t, r))
+			p := r.owner()
+			j := m.journal
+			pin := filepath.Join(r.state, controlPin)
+			if stage == "crash" {
+				// Lose the process immediately after listener handoff, without Close.
+				if err := j.release(); err != nil {
+					t.Fatal(err)
+				}
+				j.active = false
+			} else {
+				j.fault = func(op string) error {
+					if op == stage {
+						return os.ErrPermission
+					}
+					return nil
+				}
+				if stage == "check" {
+					if err := os.Rename(pin, pin+".saved"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if stage == "write" || stage == "read" {
+					for range 2 {
+						word := adWord(adCall(t, m.admin, AdminDeskBrakeOff, AdminDeskParams{Account: "ataniq-desk-owner"}, &AdminEmpty{}))
+						if word != AdminJournal || !m.desk.State(p).BrakeOff {
+							t.Fatal(word, m.desk.State(p))
+						}
+					}
+				} else if err := m.desk.LockFromSeat(p); !errors.Is(err, deskcontrol.ErrRevocationUnrecorded) || !m.desk.State(p).Locked {
+					t.Fatal(err, m.desk.State(p))
+				}
+				if stage == "check" {
+					if err := os.Rename(pin+".saved", pin); err != nil {
+						t.Fatal(err)
+					}
+				}
+				j.fault = nil
+				if j.Available() || m.desk.Unlock(p) == nil {
+					t.Fatal("restored authority after uncertain restriction")
+				}
+			}
+			closeSweepStores(t, m)
+			before, err := os.ReadFile(pin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := newMRRun(t, r)
+			n := composeDeskFixture(t, next)
+			if n.desk != nil || next.desk != nil || n.adminL != nil || next.gate.served != 0 {
+				t.Fatal("served unsealed history")
+			}
+			if after, err := os.ReadFile(pin); err != nil || !bytes.Equal(before, after) {
+				t.Fatal("repaired unsealed pin")
+			}
+		})
+	}
+}
+
+func TestManagedJournalRestartOutcomeCheckpoint(t *testing.T) {
+	x, m, _ := stopFixture(t, false)
+	p := x.r.owner()
+	req := deskcontrol.AdmitRequest{CommandID: "retry", Ref: m.targetsOf(p)[0], Op: deskcontrol.OpBrakeStop, PayloadDigest: mrHex("4")}
+	adm, err := m.desk.AdmitBrake(p, m.desk.State(p).Conn, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := x.desk.h.(*deskOperations)
+	entered, release := make(chan struct{}), make(chan struct{})
+	m.journal.fault = func(stage string) error {
+		if stage == "sync" {
+			close(entered)
+			<-release
+			return os.ErrPermission
+		}
+		return nil
+	}
+	done := make(chan clientapi.Admitted, 1)
+	go func() { done <- h.finish(adm, clientapi.LeadReceipt{Result: resultDone}) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("missing checkpoint")
+	}
+	retry := make(chan previousCommand, 1)
+	go func() { old, _ := h.previous(p, req, ""); retry <- old }()
+	select {
+	case <-retry:
+		close(release)
+		t.Fatal("lookup passed unfinished checkpoint")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(release)
+	first := <-done
+	old := <-retry
+	if old.receipt == nil || first.Admission != old.receipt.Admission {
+		t.Fatal("lost admission")
+	}
+	for _, receipt := range []clientapi.Admitted{first, *old.receipt} {
+		if out := receipt.Receipt.(clientapi.LeadReceipt); out.Result != resultUncertain || out.Reason != "journal-unavailable" {
+			t.Fatal(out)
+		}
+	}
+	if _, err := m.desk.AdmitBrake(p, m.desk.State(p).Conn, req); err == nil {
+		t.Fatal("redispatched")
+	}
+	closeSweepStores(t, m)
+	if next := composeDeskFixture(t, newMRRun(t, x.r)); next.desk != nil {
+		t.Fatal("served failed checkpoint")
+	}
+}
+
+func TestManagedDeskRestartAfterDisconnect(t *testing.T) {
+	x, m, peer := stopFixture(t, false)
+	p := x.r.owner()
+	c := m.desk.State(p).Conn
+	a := m.targetsOf(p)[0]
+	req, err := m.desk.Request(p, c, deskcontrol.WindowRequest{Targets: []deskcontrol.TargetRef{a}, Ops: []deskcontrol.Op{deskcontrol.OpStart}, Nonce: cgNonce})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := m.desk.DecideVerified(req.ID, true, fixtureDecision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.desk.StartRequest(p, c, out.Window.Epoch, a, m.Clock.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	m.journal.mu.Lock()
+	before := m.journal.lines
+	m.journal.mu.Unlock()
+	peer.c.Close()
+	cgEventually(t, "disconnect", func() bool { return !m.desk.State(p).HasConn && m.journal.Available() && m.desk.State(p).Window == nil })
+	// The close event is delivered after releasing the desk mutex.
+	cgEventually(t, "close checkpoint", func() bool {
+		m.journal.mu.Lock()
+		defer m.journal.mu.Unlock()
+		return m.journal.lines == before+1
+	})
+	closeSweepStores(t, m)
+	next := newMRRun(t, x.r)
+	next.home.rows = []homegate.SnapshotRow{mrRow(t, x.r, "alpha")}
+	m = composeDeskFixture(t, next)
+	if m.desk == nil {
+		t.Fatal(next.log)
+	}
+	if st := m.desk.State(p); st.HasConn || st.Window != nil || st.Pending != nil {
+		t.Fatal(st)
+	}
+	openOpsPeer(t, next, p)
+	c = m.desk.State(p).Conn
+	req, err = m.desk.Request(p, c, deskcontrol.WindowRequest{Targets: []deskcontrol.TargetRef{a}, Ops: []deskcontrol.Op{deskcontrol.OpStart}, Nonce: cgNonce})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err = m.desk.DecideVerified(req.ID, true, fixtureDecision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = m.desk.CheckStartRequest(p, c, out.Window.Epoch, a); !errors.Is(err, deskcontrol.ErrRate) {
+		t.Fatal(err)
+	}
+}
+
+func TestManagedDeskRestartSeatAuthorizationWriteFailure(t *testing.T) {
+	r := newCGRig(t)
+	r.seatUp()
+	r.svc.cfg.Journal = func(controljournal.Record) error { return os.ErrPermission }
+	for _, act := range []string{"lock", "brake-off", "unlock"} {
+		if _, code := r.act(act, cgOwner, 0); code == "" {
+			t.Fatal("acknowledged", act)
+		}
+	}
+	if st := r.desk.State(cgOwner); !st.Locked || !st.BrakeOff || st.LockGen != 1 {
+		t.Fatal(st)
+	}
+}

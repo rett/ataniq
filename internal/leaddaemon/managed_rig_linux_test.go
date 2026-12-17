@@ -92,6 +92,9 @@ func newMRRig(t *testing.T) *mrRig {
 		t.Fatal(err)
 	}
 	id, err := instanceid.InitAt(f, "")
+	if err == nil {
+		err = InitManagedControl(f, id.Binding)
+	}
 	f.Close()
 	if err != nil {
 		t.Fatal(err)
