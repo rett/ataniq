@@ -223,6 +223,9 @@ func (p *replayer) accept(r Record) error {
 	case p.runs == 0:
 		return fmt.Errorf("a %s record before the first run record", r.Kind)
 	case r.Kind == KindKeyAdd:
+		if err := p.index.checkKeyAdd(r, true); err != nil {
+			return err
+		}
 		p.keyAddUsed = true
 	case r.Kind == KindAdmitted:
 		a := admittedOf(r)
@@ -402,7 +405,7 @@ func (j *Journal) appendLocked(r Record) error {
 		return fmt.Errorf("%w: the file of %d bytes takes no further %d", ErrFull, j.s.size, len(line))
 	}
 	if r.Kind == KindKeyAdd {
-		if err := j.index.checkKeyAdd(r); err != nil {
+		if err := j.index.checkKeyAdd(r, false); err != nil {
 			return err
 		}
 		// A marker refusal leaves the journal untouched and safe to retry.
@@ -517,9 +520,9 @@ type journalIndex struct {
 	endedAdds map[string]bool
 }
 
-// checkKeyAdd runs before append, under the journal lock. Replay can still
-// read older journals that closed an unapproved card with void.
-func (i *journalIndex) checkKeyAdd(r Record) error {
+// checkKeyAdd validates a transition before observe updates the index.
+// Only replay accepts older journals that closed a raised card with void.
+func (i *journalIndex) checkKeyAdd(r Record, replay bool) error {
 	card, open := i.keyAdds[r.CardID]
 	switch r.Reason {
 	case "raised":
@@ -532,6 +535,9 @@ func (i *journalIndex) checkKeyAdd(r Record) error {
 		}
 	case "applied", "void":
 		if open && card.Reason == "approved" {
+			return nil
+		}
+		if replay && r.Reason == "void" && open && card.Reason == "raised" {
 			return nil
 		}
 	}
