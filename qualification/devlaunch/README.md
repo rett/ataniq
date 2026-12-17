@@ -83,6 +83,16 @@ lead; its section is [The agent kit](#the-agent-kit).
 
 ## The owner's one-time steps on the scratch machine
 
+**Before updating a running daemon**, check the
+[managed control requirements](#managed-control-checks). A daemon still
+using the pre-seat configuration cannot pass a running deploy. Even with
+the seat service stopped, the daemon needs both inherited sockets, a
+configured seat gate and a trusted seat pin. Complete the daemon side
+of the [seat kit](#the-seat-kit) setup before a running update. Otherwise the
+restart can fail the smoke check **after replacement**. The helper does
+not inspect seat configuration during preflight. An inactive first install
+can still precede account creation, managed init and seat setup.
+
 As root, on the scratch machine only:
 
 1. Make the dev folders (the last is the folder of the launcher's digests):
@@ -148,6 +158,60 @@ fails or lacks its line, or if it cannot check either journal folder.
 The helper checks the seat's help only for a marked seat. The lead keeps
 the markers and deploys a revision that understands the journals.
 
+### Managed control checks
+
+The owner reinstalls the reviewed helper from step 2 with this change.
+Keep the two scripts together. An older daemon that lacks the startup
+line below cannot pass a running deploy.
+
+Both preflight and install check the kit's fixed daemon state folder.
+Install repeats the check after the rollback checks and before replacing
+anything. A failed daemon refuses even if the seat is stopped. Only an
+inactive daemon may have an absent or empty state folder. Use this
+exception only for a deliberate first install. The helper cannot distinguish
+a fresh machine from one whose entire store has disappeared.
+
+For a populated tree, the helper resolves the dev kit's fixed
+`ataniqd-dev` account through the host account database. An unknown or
+root UID refuses. That account must own the private state, gate and
+control directories and both private, single-link files, `control.pin`
+and `control/control.v1.jsonl`. The journal must be nonempty and neither
+file may have a partial publication. An active daemon requires exactly
+the live v2 pin length derived from the journal inode. A clean seal is
+incompatible with that state. An inactive daemon needs room for both
+the clock and the seal digest.
+
+This is a metadata check. It assumes the kit's unit, service account
+and state path are intact. It cannot verify file contents, authenticate
+the binding, exclude concurrent changes or replace daemon recovery.
+Preserve an incompatible store for owner review. There is no migration
+or automatic repair.
+
+A running daemon must restart with all four
+[managed components](../../docs/lead-daemon.md#managed-control-status)
+ready. The dev service requires both inherited sockets and its admin
+service depends on seat trust. Even an intentionally omitted seat gate
+cannot satisfy this check. A running seat also requires a running daemon.
+Stopped services stay stopped. A `not-restarted` result gives no evidence
+about control readiness.
+
+The helper checks the active main PID and systemd invocation ID. It
+requires a new invocation and reads up to two matching journal messages
+from that main process's output on this boot. It tries up to ten times,
+with a three-second timeout per journal query. It requires exactly
+
+```text
+ataniqd: managed-controls journal=ready desk=ready admin=ready seat_gate=ready
+```
+
+Missing or ambiguous evidence, a listener exit in those messages or a
+changed invocation at the final check fails the install after replacement.
+This relies on systemd's unit, invocation and PID metadata, journalctl
+with `--grep`, and an honest diagnostic from the reviewed daemon. It
+tests local startup only. It cannot prove continued service,
+peer reachability, pairing or approval. On failure the new files may be
+in place. Check status and the service journal before further action.
+
 ## After each deploy
 
 Nothing is the owner's after a deploy (the owner's rulings of 2026-12-01). In
@@ -190,6 +254,11 @@ owner installs a new one. And every start still needs the seat decision.
   refused, not repaired.
 
 ## Running a deploy
+
+For an active daemon, first check the
+[managed control requirements](#managed-control-checks). A pre-seat
+configuration leaves required controls off and fails after replacement.
+Resolve a failed daemon or incompatible store before deploying.
 
 When the dev render broker or render witness is running, have the owner
 install or renew its waiver before `deploy.sh --run`. The helper checks the
@@ -254,7 +323,9 @@ judges its reply (the smoke check), empties the stage and prints the commit,
 the action of each unit line follows from its state before: a unit that was
 `active` was `restarted`, and one that was `inactive` or `failed` was
 `not-active` or `not-installed`; a line whose action does not follow is a
-smoke failure. So is a unit that was not running before the install and is
+smoke failure. The daemon must stay inactive or return to active after
+restart. A failed daemon on either side fails the smoke check.
+So does a unit that was not running before the install and is
 running (or starting, reloading or stopping) after it, since
 it may run the old executable: restart that unit by hand, or deploy again.
 
@@ -307,7 +378,8 @@ One item per line, exactly:
 
 - `helper-sha256 HEX`: the sha256 of the helper's own file, first in every
   mode;
-- `check: ok` means both render units have settled. If either is active,
+- `check: ok` means the daemon, seat and both render units have settled.
+  If either render unit is active,
   the helper also read the UTC clock and checked the waiver's signing
   window, expiry and dev sunset.
 - `installed NAME HEX`: eleven lines, in order;
@@ -321,6 +393,8 @@ One item per line, exactly:
   first rename and after the restarts); ACTION is `restarted`,
   `would-restart` (self-test only), `not-active` or `not-installed`;
 - `startline ataniq-dev-launcher.service ok|missing|not-restarted`;
+- `controls ataniq-dev-daemon.service ready|not-restarted` must occur once
+  and agree with the daemon's restart action for the smoke check to pass.
 - `install: ok`;
 - `refused: CODE DETAIL`, exit 2: nothing was renamed into place;
 - `failed: DETAIL`, exit 1: after a rename. One of them is
@@ -329,6 +403,9 @@ One item per line, exactly:
   unit's state again after the restarts, and a state it cannot read then is a
   failure, not a missing unit. A state that is read but not settled is printed
   as read, and `deploy.sh` judges it.
+- `failed: controls` means the helper could not confirm daemon startup or
+  the daemon changed state. It omits `install: ok` and the caller reports
+  a smoke failure without a deployment summary.
 
 The helper's refusal codes:
 
@@ -362,18 +439,21 @@ The helper's refusal codes:
 - `legacy-rollback`: a candidate failed a required help check for the gate
   files or a marked journal, or the helper could not check the folder.
   The detail names the gate, the control journal or the seat journal.
+- `control-store` means the managed store failed the pre-replacement
+  metadata check or could not be inspected.
 - `interrupted`: a signal arrived before installation;
 - `unit-state`: a unit state query failed or the unit has not settled.
-  The helper checks the two render units in check mode and all six units
-  in install mode. It reads each unit's state with one query of `LoadState`
-  and `ActiveState`, and judges its
+  The helper checks the daemon, seat and two render units in check mode and all six units
+  in install mode. It confirms the daemon state again before replacement.
+  Each state query reads `LoadState` and `ActiveState`. The helper judges its
   exit status and its output: a query that failed (`UNIT the state query
   failed`), or was cut short, or said a key twice or anything outside the
   states systemd defines (`UNIT the state query was incomplete`), is never
   taken for a unit that is not there. A state that is not settled refuses too
   (`UNIT is LOAD ACTIVE; deploy again when it has settled`): the settled
   states are `loaded active`, and any load state with `inactive` or
-  `failed`, so `activating`, `deactivating`, `reloading`, `refreshing`,
+  `failed` (except that a failed daemon always refuses), so `activating`,
+  `deactivating`, `reloading`, `refreshing`,
   `maintenance`, and `active` of a unit that is not `loaded`, refuse. A unit
   systemd reports as not found is `not-installed`, not a refusal. The refusal
   comes before the first rename;

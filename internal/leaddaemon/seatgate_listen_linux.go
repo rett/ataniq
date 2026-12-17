@@ -289,6 +289,7 @@ type SeatGateListener struct {
 	// control cards' PeerUp, which knows from it whether a seat is reachable.
 	// It runs in the connection's goroutine and must return quickly.
 	Presence func(seatgate.Peer, bool)
+	onStop   func() // managed listener returned, including an unexpected nil return
 
 	serve    func(context.Context, net.Listener, seatgate.ServerConfig, seatgate.Handler) error // tests; nil means seatgate.Serve
 	stopWait time.Duration                                                                      // tests; 0 means seatGateStopWait
@@ -383,7 +384,11 @@ func (l *SeatGateListener) Serve(h seatgate.Handler, caps []string, serves strin
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		if err := serve(ctx, ln, cfg, h); err != nil {
+		err := serve(ctx, ln, cfg, h)
+		if l.onStop != nil {
+			l.onStop()
+		}
+		if err != nil {
 			l.logf("seat gate: stopped: %s", SafeText(err.Error()))
 		}
 	}()

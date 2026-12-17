@@ -8,9 +8,36 @@ import (
 )
 
 const (
-	OpWindowRequest = "window.request"
-	OpWindowStatus  = "window.status"
+	OpWindowRequest    = "window.request"
+	OpWindowStatus     = "window.status"
+	OpWindowStopStatus = "window.stop-status"
 )
+
+// DeskStopStatus describes only a root-opened Stop on this parent. It
+// carries no seat request, grant, comparison code or administrative data.
+type DeskStopStatus struct {
+	Version      int       `json:"v"`
+	Target       string    `json:"target"`
+	Launch       string    `json:"launch"`
+	Epoch        uint64    `json:"window_epoch"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	Coordinators *int      `json:"coordinator_count,omitempty"`
+}
+
+func DecodeDeskStopStatus(raw json.RawMessage, target, launch string) (DeskStopStatus, error) {
+	names := []string{"v", "target", "launch", "window_epoch", "expires_at"}
+	if rawField(raw, "coordinator_count") != nil {
+		names = append(names, "coordinator_count")
+	}
+	fields, ok := strictObject(raw, names...)
+	var s DeskStopStatus
+	if !ok || !strictVersion(fields["v"]) || json.Unmarshal(raw, &s) != nil ||
+		target == "" || s.Target != target || !validDirectoryLaunch(launch) || s.Launch != launch ||
+		s.Epoch == 0 || s.ExpiresAt.IsZero() || (s.Coordinators != nil && *s.Coordinators < 0) {
+		return DeskStopStatus{}, ErrBadResponse
+	}
+	return s, nil
+}
 
 // DeskWindowStatus is the projection the broker needs for the selected row.
 // It is read only when advertised. The count is unknown when omitted and
