@@ -58,6 +58,30 @@ func controlFiles(t *testing.T, state string) map[string][32]byte {
 	return files
 }
 
+func TestManagedControlInitClock(t *testing.T) {
+	// The command and its managed daemon use the wall clock, independently
+	// of the fake unit manager's clock in the test app.
+	before := time.Now()
+	r := newRunRig(t)
+	after := time.Now()
+	f, err := os.Open(filepath.Join(r.cfg.StateDir, managedControlDirName, controljournal.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var kinds []controljournal.Kind
+	err = controljournal.Replay(f, func(rec controljournal.Record) error {
+		kinds = append(kinds, rec.Kind)
+		if rec.At.Before(before) || rec.At.After(after) {
+			t.Errorf("%s timestamp %v outside managed init [%v, %v]", rec.Kind, rec.At, before, after)
+		}
+		return nil
+	})
+	if err != nil || len(kinds) != 2 || kinds[0] != controljournal.KindHeader || kinds[1] != controljournal.KindRun {
+		t.Fatalf("initial control records %v, error %v", kinds, err)
+	}
+}
+
 func TestManagedControlInitRetry(t *testing.T) {
 	r := newRunRig(t)
 	state := r.cfg.StateDir

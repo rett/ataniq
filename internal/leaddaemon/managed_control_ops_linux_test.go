@@ -59,6 +59,21 @@ var fixtureDecision = deskcontrol.DecisionEvidence{DecisionDigest: strings.Repea
 
 func composeDeskFixture(t *testing.T, x *mrRun) *managedDaemon {
 	t.Helper()
+	m := tryComposeDeskFixture(t, x)
+	x.requireDesk(t, m)
+	return m
+}
+
+func (x *mrRun) requireDesk(t *testing.T, m *managedDaemon) {
+	t.Helper()
+	if m.journal == nil || m.desk == nil || x.desk == nil || m.deskSrv != x.desk {
+		t.Fatalf("managed fixture did not open the control journal and desk\nlog:\n%s", x.log)
+	}
+}
+
+// Recovery refusal tests inspect the composition even when the desk stays off.
+func tryComposeDeskFixture(t *testing.T, x *mrRun) *managedDaemon {
+	t.Helper()
 	x.r.reg.Close()
 
 	m := &managedDaemon{cfg: x.cfg, daemon: daemon{Config: x.cfg.Config, log: x.log}}

@@ -74,7 +74,7 @@ func newStartFixture(t *testing.T, extraProjects ...string) *startFixture {
 
 func newStartFixtureWith(t *testing.T, before func(*mrRun), extraProjects ...string) *startFixture {
 	t.Helper()
-	r := newMRRig(t)
+	r := newControlRig(t)
 	r.define("alpha")
 	for _, project := range extraProjects {
 		r.define(project)

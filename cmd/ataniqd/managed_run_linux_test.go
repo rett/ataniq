@@ -231,7 +231,13 @@ func (c *composedRun) fakePorts(t *testing.T, mc *leaddaemon.ManagedConfig, anch
 		c.mu.Unlock()
 		return func() {}, nil
 	}
-	mc.Ready = func(string) { ready() }
+	mc.Ready = func(string) {
+		// Ready is also reported when journal recovery left control off.
+		if mc.DeskOff == "" && c.desks != 1 {
+			t.Errorf("managed fixture ready with %d desks, want one\nlog:\n%s", c.desks, c.text())
+		}
+		ready()
+	}
 }
 
 // runComposed runs the composition over mc with fake ports until it is ready,

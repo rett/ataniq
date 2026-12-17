@@ -93,6 +93,7 @@ func serveExpiryDaemon(t *testing.T, x *mrRun) *managedDaemon {
 	}
 	m.compose(ctx)
 	t.Cleanup(m.closeStores)
+	x.requireDesk(t, m)
 	done := make(chan struct{})
 	go func() { defer close(done); m.loop(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
@@ -101,11 +102,12 @@ func serveExpiryDaemon(t *testing.T, x *mrRun) *managedDaemon {
 
 func TestDevExpiry(t *testing.T) {
 	t.Run("StartsRefused", func(t *testing.T) {
-		r := newMRRig(t)
+		banner := bannerValue()
+		clock := leadunit.NewFakeClock(banner.NotAfter.Add(-time.Second))
+		r := newMRRigWithClock(t, clock.Now)
 		r.define("alpha")
 		x := newMRRun(t, r)
-		x.cfg.DevLaunch = bannerValue()
-		clock := leadunit.NewFakeClock(x.cfg.DevLaunch.NotAfter.Add(-time.Second))
+		x.cfg.DevLaunch = banner
 		x.cfg.Clock = clock
 		var calls atomic.Int32
 		x.cfg.Drive = func(context.Context, StartGrant, StartRechecks) error {
@@ -131,7 +133,9 @@ func TestDevExpiry(t *testing.T) {
 		})
 	})
 	t.Run("RunningLeadsStopped", func(t *testing.T) {
-		r := newMRRig(t)
+		banner := bannerValue()
+		clock := leadunit.NewFakeClock(banner.NotAfter.Add(-time.Second))
+		r := newMRRigWithClock(t, clock.Now)
 		role := r.define("alpha")
 		line, in := r.requested("alpha")
 		id := assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID}
@@ -149,9 +153,8 @@ func TestDevExpiry(t *testing.T) {
 			t.Fatal(err)
 		}
 		x := newMRRun(t, r)
-		x.cfg.DevLaunch = bannerValue()
+		x.cfg.DevLaunch = banner
 		x.cfg.Launcher.Dial = b.dial
-		clock := leadunit.NewFakeClock(x.cfg.DevLaunch.NotAfter.Add(-time.Second))
 		x.cfg.Clock = clock
 		m := serveExpiryDaemon(t, x)
 		if b.stopped.Load() {

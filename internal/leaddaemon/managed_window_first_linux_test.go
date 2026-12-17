@@ -22,7 +22,7 @@ import (
 
 func newFirstWindowFixture(t *testing.T) *windowFixture {
 	t.Helper()
-	r := newMRRig(t)
+	r := newControlRig(t)
 	r.define("alpha")
 	x := newMRRun(t, r)
 	w := &mrWitness{}

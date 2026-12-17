@@ -86,6 +86,18 @@ func mrTemp(t *testing.T) string {
 // registry.
 func newMRRig(t *testing.T) *mrRig {
 	t.Helper()
+	return newMRRigWithClock(t, time.Now)
+}
+
+// The initial header and run already set the clock floor for first startup.
+// Desk and seat fixtures start their fake clocks at cgStart.
+func newControlRig(t *testing.T) *mrRig {
+	t.Helper()
+	return newMRRigWithClock(t, func() time.Time { return cgStart })
+}
+
+func newMRRigWithClock(t *testing.T, now func() time.Time) *mrRig {
+	t.Helper()
 	state := filepath.Join(mrTemp(t), "s")
 	f, err := instanceid.OpenRoot(state, true)
 	if err != nil {
@@ -93,7 +105,7 @@ func newMRRig(t *testing.T) *mrRig {
 	}
 	id, err := instanceid.InitAt(f, "")
 	if err == nil {
-		err = InitManagedControl(f, id.Binding)
+		err = initManagedControl(f, id.Binding, now)
 	}
 	f.Close()
 	if err != nil {
