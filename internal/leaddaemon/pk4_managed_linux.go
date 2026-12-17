@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"ataniq/internal/approval/controlcard"
 	lp "ataniq/internal/launchpolicy"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadregistry"
@@ -27,9 +26,10 @@ import (
 // managedDrive.spec. An agreement grants neither a start nor a release.
 type pk4Approved struct {
 	Binding                  wire.LaunchBinding
-	Definition               controlcard.Definition
+	DefinitionRevision       string
+	DefinitionSHA256         string
 	ProfileDigest            string
-	Provider                 controlcard.Provider
+	Provider                 managedprovision.CardProvider
 	PolicyDigest, Recognizer string
 	Want                     wire.LaunchRequirements
 	Manifest                 lp.DeliveryEvidence
@@ -96,8 +96,8 @@ func (p pk4ManagedProducer) produce(ctx context.Context, b wire.LaunchBinding) (
 		return pk4LaunchInput{}, errPK4Managed
 	}
 	m, err := managedprovision.Decode(p.Inputs)
-	if err != nil || m.Card == nil || m.Project != e.Role.Project() || managedprovision.Digest(p.Inputs) != a.Definition.SHA256 ||
-		m.Card.Definition.Revision != a.Definition.Revision || controlcard.Provider(m.Card.Provider) != a.Provider {
+	if err != nil || m.Card == nil || m.Project != e.Role.Project() || managedprovision.Digest(p.Inputs) != a.DefinitionSHA256 ||
+		m.Card.Definition.Revision != a.DefinitionRevision || m.Card.Provider != a.Provider {
 		return pk4LaunchInput{}, errPK4Managed
 	}
 	// m.ProfileDigest pins the sandbox plan, distinct from Requested.
@@ -158,7 +158,7 @@ func (p pk4ManagedProducer) produce(ctx context.Context, b wire.LaunchBinding) (
 	if refusal != nil {
 		return pk4LaunchInput{}, refusal
 	}
-	provider := controlcard.Provider{
+	provider := managedprovision.CardProvider{
 		Name: string(judged.Pack), Build: judged.Build, PermissionMode: judged.Mode, Class: string(judged.Class),
 		RemoteControlOff: judged.RemoteControlOff, WorkspaceHooksOff: judged.WorkspaceHooksOff,
 		HookSettingsReadOnly: check.hookSettingsReadOnly(rows),
