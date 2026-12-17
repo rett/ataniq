@@ -49,7 +49,7 @@ package tests
 //     doctor", once, in .PHONY, with the recipe of make test-canary for the
 //     dev tag (the same grep, so that the tagged test targets stay in
 //     lockstep); and test.yml has one job test-devlaunch that runs only make
-//     -n bootstrap, make bootstrap, make doctor and make test-devlaunch, in
+//     -n bootstrap, make bootstrap and make test-devlaunch, in
 //     that order, uses only the checkout and setup-go actions, so that it
 //     builds and uploads nothing, never names the tag, holds no key that
 //     could change what it runs or keep it from failing, and has read-only
@@ -2040,7 +2040,7 @@ var devLaunchJobKeys = []string{devLaunchTestTarget, "runs-on", "timeout-minutes
 
 // devLaunchJobRuns are the only commands the job runs, in this order: it
 // builds nothing.
-var devLaunchJobRuns = []string{"make -n bootstrap", "make bootstrap", "make doctor", "make " + devLaunchTestTarget}
+var devLaunchJobRuns = []string{"make -n bootstrap", "make bootstrap", "make " + devLaunchTestTarget}
 
 // devLaunchJobCount counts the jobs of the workflow text that are named
 // test-devlaunch, read as workflowJobLines reads a job key.
@@ -3321,7 +3321,6 @@ jobs:
           go-version-file: .go-version
       - run: make -n bootstrap
       - run: make bootstrap
-      - run: make doctor
       - run: make test-devlaunch
 `
 )
@@ -3370,9 +3369,10 @@ func TestDevLaunchTagCIJobCheck(t *testing.T) {
 		{"names_the_tag_in_a_comment", whole(job(last, "      # ataniq_devlaunch\n"+last)), makefile, true, []string{"names the tag ataniq_devlaunch"}},
 		{"runs_the_build_target", whole(job(last, last+"      - run: make devlaunch-build\n")), makefile, true, []string{`runs "make devlaunch-build"`}},
 		{"runs_another_command", whole(job(last, last+"      - run: make test\n")), makefile, true, []string{`runs "make test"`}},
-		{"runs_out_of_order", whole(job("      - run: make bootstrap\n      - run: make doctor\n", "      - run: make doctor\n      - run: make bootstrap\n")), makefile, true,
+		{"runs_out_of_order", whole(job("      - run: make bootstrap\n"+last, last+"      - run: make bootstrap\n")), makefile, true,
 			[]string{"in that order, is required"}},
-		{"does_not_run_the_target", whole(job(last, "      - run: make doctor\n")), makefile, true, []string{"in that order, is required"}},
+		{"does_not_run_the_target", whole(job(last, "")), makefile, true, []string{"in that order, is required"}},
+		{"duplicate_doctor", whole(job(last, "      - run: make doctor\n"+last)), makefile, true, []string{`runs "make doctor"`}},
 		{"uploads", whole(job(last, last+"      - uses: actions/upload-artifact@v4\n")), makefile, true, []string{"uses actions/upload-artifact@v4"}},
 		{"local_action", whole(job(last, last+"      - uses: ./.github/actions/x\n")), makefile, true, []string{"uses ./.github/actions/x"}},
 		{"continue_on_error", whole(job(timeout, timeout+"    continue-on-error: true\n")), makefile, true, []string{

@@ -1189,8 +1189,77 @@ func TestWorkflowTestTimeout(t *testing.T) {
 	}
 }
 
+// CI relies on each test target to run doctor exactly once. A file named
+// doctor must not suppress the check, and a failed check must stop all tests.
+func TestCanaryTagMakeTargetWorkflowDoctor(t *testing.T) {
+	makefile, err := os.ReadFile(filepath.Join(root(t), "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := string(makefile)
+	if !managedBuildPhonyHas(mk, "doctor") {
+		t.Fatal("doctor must be phony")
+	}
+	data, err := os.ReadFile(filepath.Join(root(t), ".github/workflows/test.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		target string
+		runs   []string
+		tests  int
+	}{
+		{"test", []string{"make -n bootstrap", "make bootstrap", "make test", "make changelog-check"}, 2},
+		{"test-canary", canaryJobRuns, 1},
+		{ownerMakeTarget, ownerJobRuns, 2},
+		{devLaunchTestTarget, devLaunchJobRuns, 1},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			if rules := managedBuildRuleLines(mk, tc.target); !slices.Equal(rules, []string{tc.target + ": doctor"}) {
+				t.Errorf("want doctor as sole prerequisite, got %q", rules)
+			}
+			job, ok := workflowJobLines(string(data), tc.target)
+			if runs := workflowRunCommands(job); !ok || !slices.Equal(runs, tc.runs) {
+				t.Errorf("test.yml: got %q, want %q in order", runs, tc.runs)
+			}
+			dir, _ := devLaunchMakeFixture(t)
+			if err := os.WriteFile(filepath.Join(dir, "doctor"), nil, 0644); err != nil {
+				t.Fatal(err)
+			}
+			stub := testShebang + `echo "$1" >> calls
+if [ "$1" = doctor ]; then exit "$DOCTOR_STATUS"; fi
+`
+			if err := os.WriteFile(filepath.Join(dir, "scripts/go-tool.sh"), []byte(stub), 0644); err != nil {
+				t.Fatal(err)
+			}
+			bin := fakePath(t, "exit 10\n")
+			devLaunchLinkTool(t, bin, "sort")
+			for _, status := range []int{1, 0} {
+				cmd := exec.Command(filepath.Join(bin, "make"), "SHELL="+testShPath, tc.target)
+				cmd.Dir = dir
+				cmd.Env = []string{"PATH=" + bin, "DOCTOR_STATUS=" + strconv.Itoa(status)}
+				out, err := cmd.CombinedOutput()
+				if (err == nil) != (status == 0) {
+					t.Fatalf("doctor status %d, make returned %v\n%s", status, err, out)
+				}
+				calls := filepath.Join(dir, "calls")
+				want := "doctor\n"
+				if status == 0 {
+					want += strings.Repeat("test\n", tc.tests)
+				}
+				if got, err := os.ReadFile(calls); err != nil || string(got) != want {
+					t.Fatalf("doctor status %d, wrapper calls %q (%v), want %q", status, got, err, want)
+				}
+				if err := os.Remove(calls); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 // canaryJobRuns are the only commands the test-canary job runs.
-var canaryJobRuns = []string{"make -n bootstrap", "make bootstrap", "make doctor", "make test-canary"}
+var canaryJobRuns = []string{"make -n bootstrap", "make bootstrap", "make test-canary"}
 
 // canaryJobUses are the only actions the test-canary job uses. Anything else,
 // a composite action of the repository included, could keep build output or
@@ -2292,7 +2361,6 @@ jobs:
           go-version-file: .go-version
       - run: make -n bootstrap
       - run: make bootstrap
-      - run: make doctor
       - run: make test-canary
 `
 
@@ -2321,9 +2389,10 @@ func TestCanaryTagWorkflowCheck(t *testing.T) {
 		{"another workflow runs canary-build", map[string]string{"test.yml": goodWorkflow, "release.yml": "jobs:\n  b:\n    steps:\n      - run: make canary-build\n"}, true},
 		{"the first job runs canary-build", edit("- run: make test\n", "- run: make canary-build\n"), true},
 		{"a comment that names canary-build is not a run", map[string]string{"test.yml": goodWorkflow, "x.yml": "# make canary-build is for people\nname: x\n"}, false},
-		{"an extra step", edit("      - run: make doctor\n", "      - run: make doctor\n      - run: make test-patched\n"), true},
-		{"a block run with an extra command", edit("      - run: make doctor\n", "      - run: |\n          make doctor\n          make canary-build\n"), true},
-		{"a block run with the allowed commands", edit("      - run: make doctor\n", "      - run: |\n          make doctor\n"), false},
+		{"an extra step", edit("      - run: make bootstrap\n", "      - run: make bootstrap\n      - run: make test-patched\n"), true},
+		{"a block run with an extra command", edit("      - run: make bootstrap\n", "      - run: |\n          make bootstrap\n          make canary-build\n"), true},
+		{"a block run with the allowed commands", edit("      - run: make bootstrap\n", "      - run: |\n          make bootstrap\n"), false},
+		{"duplicate doctor", edit("      - run: make test-canary\n", "      - run: make doctor\n      - run: make test-canary\n"), true},
 		{"an artifact upload", edit("      - run: make test-canary\n", "      - run: make test-canary\n      - uses: actions/upload-artifact@v4\n"), true},
 		{"a cache save", edit("      - run: make test-canary\n", "      - run: make test-canary\n      - uses: actions/cache@v4\n"), true},
 		{"a cache save action", edit("      - run: make test-canary\n", "      - run: make test-canary\n      - uses: actions/cache/save@v4\n"), true},
@@ -2358,8 +2427,8 @@ func TestCanaryTagWorkflowCheck(t *testing.T) {
 		{"a double quoted run key with a space before the colon", map[string]string{"test.yml": goodWorkflow, "other.yml": "jobs:\n  b:\n    steps:\n      - \"run\" : sh qualification/canary/run/build.sh\n"}, true},
 		{"a quoted run key with a block value that runs the run kit", map[string]string{"test.yml": goodWorkflow, "other.yml": "jobs:\n  b:\n    steps:\n      - 'run': |\n          sh qualification/canary/run/build.sh\n"}, true},
 		{"a quoted run key that is not the run kit", map[string]string{"test.yml": goodWorkflow, "other.yml": "jobs:\n  b:\n    steps:\n      - 'run': make test\n"}, false},
-		{"a quoted run key in the job that is not on the list", edit("      - run: make doctor\n", "      - run: make doctor\n      - \"run\": sh qualification/canary/run/ship.sh\n"), true},
-		{"a quoted run key in the job that is on the list", edit("      - run: make doctor\n", "      - 'run': make doctor\n"), false},
+		{"a quoted run key in the job that is not on the list", edit("      - run: make bootstrap\n", "      - run: make bootstrap\n      - \"run\": sh qualification/canary/run/ship.sh\n"), true},
+		{"a quoted run key in the job that is on the list", edit("      - run: make bootstrap\n", "      - 'run': make bootstrap\n"), false},
 		{"a quoted run key in a composite action that runs the run kit", map[string]string{"test.yml": goodWorkflow, ".github/actions/b/action.yml": "runs:\n  using: composite\n  steps:\n    - 'run': sh qualification/canary/x.sh\n      shell: sh\n"}, true},
 		{"a quoted uses key for an action that is not on the list", edit("      - run: make test-canary\n", "      - run: make test-canary\n      - 'uses': actions/cache@v4\n"), true},
 		// A local action or a run line in a form other than a block key.
@@ -2400,13 +2469,13 @@ func TestCanaryTagWorkflowCheck(t *testing.T) {
 		{"a flow mapping step that runs in the job", edit("      - run: make test-canary\n", "      - run: make test-canary\n      - {run: make doctor}\n"), true},
 		{"a flow mapping step that guards the job", edit("      - run: make test-canary\n", "      - {if: always(), run: make test-canary}\n"), true},
 		{"a flow mapping step with a local action in the job", edit("      - run: make test-canary\n", "      - run: make test-canary\n      - {uses: ./tools/ship}\n"), true},
-		{"a flow sequence of steps in the job", edit("    steps:\n      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n      - uses: actions/setup-go@v5\n        with:\n          go-version-file: .go-version\n      - run: make -n bootstrap\n      - run: make bootstrap\n      - run: make doctor\n      - run: make test-canary\n", "    steps: [{run: make test-canary}]\n"), true},
+		{"a flow sequence of steps in the job", edit("    steps:\n      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n      - uses: actions/setup-go@v5\n        with:\n          go-version-file: .go-version\n      - run: make -n bootstrap\n      - run: make bootstrap\n      - run: make test-canary\n", "    steps: [{run: make test-canary}]\n"), true},
 		{"a flow mapping that holds the guard keys", edit("      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n", "      - uses: actions/checkout@v4\n        with: {persist-credentials: false}\n"), true},
 		{"a complex key in the job", edit("    timeout-minutes: 30\n", "    timeout-minutes: 30\n    ? if\n    : always()\n"), true},
 		{"a merge key in the job", edit("    timeout-minutes: 30\n", "    timeout-minutes: 30\n    <<: *guard\n"), true},
 		{"an alias in the job", edit("      - run: make test-canary\n", "      - run: make test-canary\n      - *extra\n"), true},
-		{"an anchor in the job", edit("      - run: make doctor\n", "      - run: &d make doctor\n"), true},
-		{"a YAML tag in the job", edit("      - run: make doctor\n", "      - run: !!str make doctor\n"), true},
+		{"an anchor in the job", edit("      - run: make bootstrap\n", "      - run: &d make bootstrap\n"), true},
+		{"a YAML tag in the job", edit("      - run: make bootstrap\n", "      - run: !!str make bootstrap\n"), true},
 		{"permissions written as a flow mapping stay allowed", edit("    permissions:\n      contents: read\n    steps", "    permissions: {contents: read}\n    steps"), false},
 		{"a local action outside .github in another workflow", map[string]string{"test.yml": goodWorkflow, "other.yml": "jobs:\n  b:\n    steps:\n      - uses: ./tools/ship\n"}, true},
 		{"a local action at the root in another workflow", map[string]string{"test.yml": goodWorkflow, "other.yml": "jobs:\n  b:\n    steps:\n      - uses: ./\n"}, true},
