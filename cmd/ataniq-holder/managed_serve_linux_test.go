@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/launchhandoff"
 	"ataniq/internal/leadholder/buildid"
@@ -139,6 +140,44 @@ type linkRig struct {
 	peers *fakePeers
 }
 
+func sampleIntent() sandboxstart.LaunchIntent {
+	return sandboxstart.LaunchIntent{Want: wire.LaunchRequirements{SpecDigest: sha256Hex([]byte("sample"))}}
+}
+
+func sampleBinding(t *testing.T) wire.LaunchBinding {
+	return launchBinding(launchrec.Verified{Record: firstLeadRecord(t)})
+}
+
+func TestLaunchLink(t *testing.T) {
+	b, intent := sampleBinding(t), sampleIntent()
+	link := newStartLink(-1, hookport.Managed{}, nil, activation.Verified{}, b, intent)
+	defer link.Close()
+	link.proofOpens = func(activation.Verified) bool { return true }
+	link.proven(serve.ProvenProof)
+	link.proven(serve.ProvenAgreement)
+	stale := b
+	stale.Epoch++
+	link.launch.Agreed(stale, intent.Want, "sample")
+	link.launch.Agreed(b, intent.Want, "substitution")
+	select {
+	case <-link.opened:
+		t.Fatal("opened without matching launch evidence")
+	default:
+	}
+	link.launch.Agreed(b, intent.Want, "sample")
+	select {
+	case <-link.opened:
+	default:
+		t.Fatal("missing agreement")
+	}
+	first := link.launch.Evidence()
+	link.launch.Agreed(stale, intent.Want, "sample")
+	link.proven(serve.ProvenProof)
+	if first == (sandboxstart.LaunchEvidence{}) || first != link.launch.Evidence() {
+		t.Fatal("lost or replaced the first agreement")
+	}
+}
+
 func newLinkRig(t *testing.T) *linkRig {
 	t.Helper()
 	fd, err := unix.Open(t.TempDir(), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
@@ -149,7 +188,7 @@ func newLinkRig(t *testing.T) *linkRig {
 	r := &linkRig{t: t, dirfd: fd, sock: fmt.Sprintf("/proc/self/fd/%d/%s", fd, hookport.StartSocket)}
 	unit := "/test.slice/" + stemPrefix + testHex32 + "-workload.service"
 	r.peers = &fakePeers{uid: testWorkloadUID, cgroup: unit}
-	r.link = newStartLink(fd, hookport.Managed{UID: testWorkloadUID, GID: testWorkloadGID, Unit: unit}, r.peers, activation.Verified{})
+	r.link = newStartLink(fd, hookport.Managed{UID: testWorkloadUID, GID: testWorkloadGID, Unit: unit}, r.peers, activation.Verified{}, sampleBinding(t), sampleIntent())
 	r.link.attach(r.listen(), r.identity())
 	t.Cleanup(func() { r.link.Close() })
 	return r
@@ -219,12 +258,23 @@ func TestManagedStartLink(t *testing.T) {
 		}{{"no rule", false, false}, {"a rule that says no", true, false}, {"a rule that says yes", true, true}} {
 			setProofOpens(t, c.set, c.open)
 			r := newLinkRig(t)
-			r.link.proven(serve.ProvenProof)
-			if r.isOpen() != c.open {
-				t.Errorf("%s: the proof opened the link: %v", c.name, r.isOpen())
+			if c.open {
+				// Only a link without a spec expectation may use the waiver.
+				proof := newStartLink(-1, hookport.Managed{}, nil, activation.Verified{}, sampleBinding(t), sandboxstart.LaunchIntent{})
+				proof.proven(serve.ProvenProof)
+				select {
+				case <-proof.opened:
+				default:
+					t.Error("the waived proof did not open the link")
+				}
 			}
+			r.link.proven(serve.ProvenProof)
 			r.link.proven(serve.ProvenAgreement)
-			r.link.proven(serve.ProvenAgreement)
+			if r.isOpen() {
+				t.Errorf("%s: a notification without spec bytes opened the link", c.name)
+			}
+			r.link.launch.Agreed(sampleBinding(t), sampleIntent().Want, "sample")
+			r.link.launch.Agreed(sampleBinding(t), sampleIntent().Want, "sample")
 			if !r.isOpen() {
 				t.Errorf("%s: the agreement did not open the link", c.name)
 			}
@@ -232,7 +282,7 @@ func TestManagedStartLink(t *testing.T) {
 	})
 	t.Run("AdmittedBeforeAnyByte", func(t *testing.T) {
 		r := newLinkRig(t)
-		r.link.proven(serve.ProvenAgreement)
+		r.link.launch.Agreed(sampleBinding(t), sampleIntent().Want, "sample")
 		d := r.dial()
 		c, err := r.link.Accept(context.Background())
 		if err != nil {
@@ -434,6 +484,9 @@ func newSRig(t *testing.T, f *mfix) *srig {
 			c.StreamWait = 50 * time.Millisecond // the holder closes a terminal the test keeps open
 		}
 		m := &d.managed
+		if proofOpensStart == nil || !proofOpensStart(*f.act.Verified) {
+			m.intent = sampleIntent()
+		}
 		m.carrier, m.handoffWait, m.peers, m.refusedWait, m.waitEnd = r.carrier.carrier, 10*time.Second, r.peers, r.refusedWait, r.waitEnd
 		m.host = func(rule managedprovision.Rule) sandboxstart.HolderHost {
 			return canaryHost{HolderHost: sandboxstart.NewHolderHost(rule), r: r}
@@ -587,7 +640,13 @@ func (r *srig) serving() {
 }
 
 // open is the daemon proven by kind.
-func (r *srig) open(kind serve.ProvenKind) { r.config().DaemonProven(kind) }
+func (r *srig) open(kind serve.ProvenKind) {
+	c := r.config()
+	if kind == serve.ProvenAgreement {
+		c.LaunchAgreed(c.LaunchAuth.Binding, c.Launch, "sample")
+	}
+	c.DaemonProven(kind)
+}
 
 func (r *srig) dial() net.Conn {
 	r.t.Helper()
@@ -1610,6 +1669,8 @@ func managedServeCases(t *testing.T) {
 			t.Fatal(err)
 		}
 		if h.Release != r.release || !bytes.Equal(h.InputsRaw, raw) || h.Workspace != testWorkspace || h.LaunchFolder != f.dir ||
+			h.Binding != launchBinding(rc.Record) || h.InputsSHA256 != managedprovision.Digest(raw) ||
+			h.Intent != sampleIntent() || h.Evidence == (sandboxstart.LaunchEvidence{}) ||
 			h.HookFolder != f.hookDir || h.Unit.OwnCgroup != f.ownCgroup() ||
 			h.Unit.HolderUnit != f.base.Unit.Name || h.Records != nil || h.After != nil || h.Tuple != f.base.Tuple() {
 			t.Errorf("RunHolder was given %+v", h)

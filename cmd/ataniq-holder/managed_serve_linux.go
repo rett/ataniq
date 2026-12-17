@@ -58,10 +58,8 @@ import (
 var managedRelease func(releaseContext) sandboxstart.Releaser
 
 // proofOpensStart, when set and true for the installed activation record,
-// lets the daemon's verified proof alone open start.sock. The untagged and
-// canary builds assign it nowhere (nil), so they open start.sock on the
-// agreement only; the dev launch build fills it in devlaunch_linux.go with the
-// dev rule (the proof opens it while the waiver lists pk4-client).
+// lets the daemon's verified proof alone open start.sock when no spec is
+// expected. Only the dev launch build fills it, for a waiver listing pk4-client.
 var proofOpensStart func(activation.Verified) bool
 
 // releaseContext is what the release seam is given to make its value. It
@@ -218,7 +216,8 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 		capture.report(out, refusal)
 	}()
 
-	link := newStartLink(l.hookFD, l.unit.peer, d.managed.peers, l.act)
+	binding, intent := launchBinding(rec), d.managed.intent
+	link := newStartLink(l.hookFD, l.unit.peer, d.managed.peers, l.act, binding, intent)
 	defer link.Close()
 	newServer := d.managed.newServer
 	if newServer == nil {
@@ -227,7 +226,8 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 	srv, err := newServer(serve.Config{
 		Session: sess, Enrolled: &serve.Enrolled{LaunchDir: launchDir}, Lead: rec.Role, Epoch: rec.RoleEpoch,
 		Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Log: log, Now: d.now, PackIdentities: registeredIdentities,
-		LaunchAuth:   &serve.LaunchAuth{Binding: launchBinding(rec), Secret: h.secret[:]},
+		LaunchAuth: &serve.LaunchAuth{Binding: binding, Secret: h.secret[:]},
+		Launch:     intent.Want, LaunchAgreed: link.launch.Agreed,
 		DaemonProven: link.proven, StatusServed: status.served,
 	})
 	clear(h.secret[:])
@@ -323,6 +323,7 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 		runHolder = sandboxstart.RunHolder
 	}
 	started, err := runHolder(ctx, sandboxstart.HolderConfig{
+		Binding: binding, InputsSHA256: l.in.mi.SHA256, Intent: intent, Evidence: link.launch.Evidence(),
 		Tuple: rec.Tuple(), InputsRaw: l.in.mi.Raw, Workspace: l.proj.workspace,
 		LaunchFolder: launchDir, HookFolder: l.hookPath, Host: host, Link: link, Status: status,
 		Unit:    assert.ManagedUnit{OwnCgroup: l.unit.cgroup, HolderUnit: rec.HolderUnit, Slice: l.unit.slice},
@@ -541,8 +542,8 @@ type startLink struct {
 	act        activation.Verified
 
 	mu       sync.Mutex
-	open     bool
-	opened   chan struct{}
+	launch   *sandboxstart.LaunchGate
+	opened   <-chan struct{}
 	ln       net.Listener
 	gate     startwire.FileID
 	incoming chan net.Conn
@@ -553,23 +554,17 @@ type startLink struct {
 // newStartLink is the link of the hook folder open at dirfd, for the
 // workload peer m, under the open rule of the build and the installed
 // activation record act. attach gives it its listener.
-func newStartLink(dirfd int, m hookport.Managed, peers hookport.PeerReader, act activation.Verified) *startLink {
+func newStartLink(dirfd int, m hookport.Managed, peers hookport.PeerReader, act activation.Verified, binding holderwire.LaunchBinding, intent sandboxstart.LaunchIntent) *startLink {
+	launch := sandboxstart.NewLaunchGate(binding, intent)
 	return &startLink{dirfd: dirfd, managed: m, peers: peers, proofOpens: proofOpensStart, act: act,
-		opened: make(chan struct{}), incoming: make(chan net.Conn), done: make(chan struct{})}
+		launch: launch, opened: launch.Opened(), incoming: make(chan net.Conn), done: make(chan struct{})}
 }
 
-// proven is the service's DaemonProven, the open rule: the agreement opens
-// the link, and the proof only when proofOpensStart says so. It returns at
-// once and reads no file.
+// Only the dev waiver can act on a proof. The agreement notification alone
+// carries no bytes and can never open the link.
 func (l *startLink) proven(kind serve.ProvenKind) {
-	if kind != serve.ProvenAgreement && (kind != serve.ProvenProof || l.proofOpens == nil || !l.proofOpens(l.act)) {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !l.open {
-		l.open = true
-		close(l.opened)
+	if kind == serve.ProvenProof && l.proofOpens != nil && l.proofOpens(l.act) {
+		l.launch.WaivedProof()
 	}
 }
 
@@ -588,10 +583,9 @@ func (l *startLink) acceptLoop(ln net.Listener) {
 		if err != nil {
 			return
 		}
-		l.mu.Lock()
-		open := l.open
-		l.mu.Unlock()
-		if !open {
+		select {
+		case <-l.opened:
+		default:
 			c.Close()
 			continue
 		}
@@ -632,6 +626,7 @@ func (l *startLink) Gate() startwire.FileID {
 func (l *startLink) Close() error {
 	var err error
 	l.once.Do(func() {
+		l.launch.Close()
 		close(l.done)
 		l.mu.Lock()
 		ln, gate := l.ln, l.gate
