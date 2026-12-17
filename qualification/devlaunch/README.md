@@ -148,6 +148,48 @@ fails or lacks its line, or if it cannot check either journal folder.
 The helper checks the seat's help only for a marked seat. The lead keeps
 the markers and deploys a revision that understands the journals.
 
+### Managed control checks
+
+The owner reinstalls the reviewed helper from step 2 with this change.
+Keep the two scripts together. An older daemon that lacks the startup
+line below cannot pass a running deploy.
+
+Both preflight and install check the kit's fixed daemon state folder.
+Install repeats the check after the rollback checks and before replacing
+anything. An absent or empty folder is allowed for an inactive daemon
+so the first deploy can precede managed init. Otherwise the helper requires
+private state, gate and control directories with matching ownership, a
+single-link private `control.pin` and nonempty `control/control.v1.jsonl`,
+and no partial pin or journal publication. It checks metadata only. A live
+pin can be unsealed. A stopped store needs room for a seal. This check
+cannot authenticate the files, verify their contents, detect concurrent
+changes or replace the daemon's recovery checks. Preserve an incompatible
+store for owner review. There is no migration or automatic repair.
+
+A running daemon must restart with all four
+[managed components](../../docs/lead-daemon.md#managed-control-status)
+ready. The dev service requires both inherited sockets and its admin
+service depends on seat trust. Even an intentionally omitted seat gate
+cannot satisfy this check. A running seat also requires a running daemon.
+Stopped services stay stopped. A `not-restarted` result gives no evidence
+about control readiness.
+
+The helper checks the active main PID and systemd invocation ID. It
+requires a new invocation and reads up to two matching journal messages
+from that main process's output on this boot. It tries up to ten times,
+with a three-second timeout per journal query. It requires exactly
+
+```text
+ataniqd: managed-controls journal=ready desk=ready admin=ready seat_gate=ready
+```
+
+Missing or ambiguous evidence, a listener exit in those messages or a
+changed invocation at the final check fails the install after replacement.
+This needs journal access, invocation metadata and journalctl with
+`--grep`. It tests local startup only. It cannot prove continued service,
+peer reachability, pairing or approval. On failure the new files may be
+in place. Check status and the service journal before further action.
+
 ## After each deploy
 
 Nothing is the owner's after a deploy (the owner's rulings of 2026-12-01). In
@@ -307,7 +349,8 @@ One item per line, exactly:
 
 - `helper-sha256 HEX`: the sha256 of the helper's own file, first in every
   mode;
-- `check: ok` means both render units have settled. If either is active,
+- `check: ok` means the daemon, seat and both render units have settled.
+  If either render unit is active,
   the helper also read the UTC clock and checked the waiver's signing
   window, expiry and dev sunset.
 - `installed NAME HEX`: eleven lines, in order;
@@ -321,6 +364,8 @@ One item per line, exactly:
   first rename and after the restarts); ACTION is `restarted`,
   `would-restart` (self-test only), `not-active` or `not-installed`;
 - `startline ataniq-dev-launcher.service ok|missing|not-restarted`;
+- `controls ataniq-dev-daemon.service ready|not-restarted` must occur once
+  and agree with the daemon's restart action for the smoke check to pass.
 - `install: ok`;
 - `refused: CODE DETAIL`, exit 2: nothing was renamed into place;
 - `failed: DETAIL`, exit 1: after a rename. One of them is
@@ -329,6 +374,9 @@ One item per line, exactly:
   unit's state again after the restarts, and a state it cannot read then is a
   failure, not a missing unit. A state that is read but not settled is printed
   as read, and `deploy.sh` judges it.
+- `failed: controls` means the helper could not confirm daemon startup or
+  the daemon changed state. It omits `install: ok` and the caller reports
+  a smoke failure without a deployment summary.
 
 The helper's refusal codes:
 
@@ -362,9 +410,11 @@ The helper's refusal codes:
 - `legacy-rollback`: a candidate failed a required help check for the gate
   files or a marked journal, or the helper could not check the folder.
   The detail names the gate, the control journal or the seat journal.
+- `control-store` means the managed store failed the pre-replacement
+  metadata check or could not be inspected.
 - `interrupted`: a signal arrived before installation;
 - `unit-state`: a unit state query failed or the unit has not settled.
-  The helper checks the two render units in check mode and all six units
+  The helper checks the daemon, seat and two render units in check mode and all six units
   in install mode. It reads each unit's state with one query of `LoadState`
   and `ActiveState`, and judges its
   exit status and its output: a query that failed (`UNIT the state query

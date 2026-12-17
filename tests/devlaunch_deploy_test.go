@@ -440,7 +440,7 @@ func devLaunchDeployInstallReply(f *devLaunchDeployFix, waiverLine string) strin
 	b.WriteString("unit " + devLaunchDeploySeatUnit + " active active restarted\n")
 	b.WriteString("unit " + f.n.renderWitnessUnit + " active active restarted\n")
 	b.WriteString("unit " + f.n.renderUnit + " inactive inactive not-active\n")
-	b.WriteString("startline " + f.n.launcherUnit + " ok\ninstall: ok\n")
+	b.WriteString("startline " + f.n.launcherUnit + " ok\ncontrols " + f.n.daemonUnit + " ready\ninstall: ok\n")
 	return b.String()
 }
 
@@ -484,11 +484,14 @@ func devLaunchDeployInRoot(f *devLaunchDeployFix, p string) string {
 	return filepath.Join(f.rootDir, p)
 }
 
+const devControlStart = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 123 ataniqd: managed-controls journal=ready desk=ready admin=ready seat_gate=ready\n"
+
 // tree makes the sample tree: the dev folders, a stage with the eleven
 // executables (the daemon the recording script) and their manifest, the units
 // and journal files, and CTL/out and CTL/rc for the daemon.
 func devLaunchDeployMakeTree(f *devLaunchDeployFix) {
 	f.t.Helper()
+	t := f.t
 	base := filepath.Join(f.ctl, "tree")
 	f.rootDir, f.stageDir = filepath.Join(base, "root"), filepath.Join(base, "stage")
 	for _, d := range []string{base, f.rootDir, f.stageDir} {
@@ -498,12 +501,20 @@ func devLaunchDeployMakeTree(f *devLaunchDeployFix) {
 	}
 	devLaunchDeployMkdirs(f, f.n.lib)
 	devLaunchDeployMkdirs(f, filepath.Dir(f.n.digests))
+	state := devLaunchDeployInRoot(f, svcInstallValues(t, "dev.names")["DAEMON_STATE"])
+	for _, name := range []string{"control", "gate"} {
+		if err := os.MkdirAll(filepath.Join(state, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	devLaunchDeployWrite(t, filepath.Join(state, "control.pin"), bytes.Repeat([]byte("x"), 320), 0600)
+	devLaunchDeployWrite(t, filepath.Join(state, "control", "control.v1.jsonl"), []byte("sample\n"), 0600)
 	devLaunchDeploySetExe(f, f.n.exes[0], devLaunchDeployGoodBody(f.n, f.n.exes[0], devLaunchDeployDaemonScript(f)))
 	devLaunchDeployStageAll(f)
 	f.unitsFile, f.journalFile = filepath.Join(f.ctl, "units"), filepath.Join(f.ctl, "journal")
 	devLaunchDeployCtlFile(f, "units", f.n.homeUnit+" loaded inactive\n"+f.n.launcherUnit+" not-found inactive\n"+f.n.daemonUnit+" loaded active\n"+devLaunchDeploySeatUnit+" loaded inactive\n"+
 		f.n.renderWitnessUnit+" loaded inactive\n")
-	devLaunchDeployCtlFile(f, "journal", f.n.startWords+" sample\n")
+	devLaunchDeployCtlFile(f, "journal", f.n.startWords+" sample\n"+devControlStart)
 	devLaunchDeployCtlFile(f, "rc", "0")
 	devLaunchDeployCtlFile(f, "out", "")
 }
@@ -693,6 +704,8 @@ func TestDevLaunchDeploy(t *testing.T) {
 		{"RestartsOnlyInstalledUnits", devLaunchDeployRestartsOnlyInstalledUnits},
 		{"OneDeployAtATime", devLaunchDeployOneDeployAtATime},
 		{"SmokeChecks", devLaunchDeploySmokeChecks},
+		{"ControlStore", devLaunchDeployControlStore},
+		{"ControlEvidence", devLaunchDeployControlEvidence},
 		{"InterruptedBeforeInstall", devLaunchDeployInterruptedBeforeInstall},
 		{"ReadmeSudoRule", devLaunchDeployReadmeSudoRule},
 		{"AgentRule", devLaunchDeployAgentRule},
@@ -2477,6 +2490,152 @@ func devLaunchDeployInterruptedBeforeInstall(t *testing.T) {
 	out, rc := devLaunchDeployRunKit(caller, "--run", "scratch")
 	if rc != 2 || !devLaunchDeployHas(out, refusal) || strings.Contains(out, "step 9") {
 		t.Errorf("caller: exit %d, want 2, refusal and no summary\n%s", rc, out)
+	}
+}
+
+func devLaunchDeployControlStore(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	for _, trial := range []string{"fresh", "empty", "active missing", "live pin", "stopped unsealed", "identity only", "lost pin", "pin link", "pin alias", "short pin", "partial seal", "lost journal", "control link"} {
+		t.Run(trial, func(t *testing.T) {
+			f := devLaunchDeployNewFix(t)
+			devLaunchDeployMakeTree(f)
+			state := devLaunchDeployInRoot(f, svcInstallValues(t, "dev.names")["DAEMON_STATE"])
+			pin := filepath.Join(state, "control.pin")
+			control := filepath.Join(state, "control")
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch trial {
+			case "fresh", "empty", "active missing", "identity only":
+				must(os.RemoveAll(state))
+				if trial == "empty" || trial == "identity only" {
+					must(os.Mkdir(state, 0700))
+				}
+				if trial == "identity only" {
+					devLaunchDeployWrite(t, filepath.Join(state, "instance.key"), []byte("sample"), 0600)
+				}
+			case "live pin", "stopped unsealed":
+				must(os.Truncate(pin, 210))
+			case "lost pin":
+				must(os.Remove(pin))
+			case "pin link":
+				must(os.Rename(pin, pin+".old"))
+				must(os.Symlink(pin+".old", pin))
+			case "pin alias":
+				must(os.Link(pin, pin+".other"))
+			case "short pin":
+				must(os.Truncate(pin, 0))
+			case "partial seal":
+				devLaunchDeployWrite(t, pin+".tmp", nil, 0600)
+			case "lost journal":
+				must(os.Remove(filepath.Join(control, "control.v1.jsonl")))
+			case "control link":
+				must(os.Rename(control, control+".old"))
+				must(os.Symlink(control+".old", control))
+			}
+			if trial != "active missing" && trial != "live pin" && trial != "lost pin" {
+				devLaunchDeployCtlFile(f, "units", "")
+			}
+			before := devLaunchDeploySnapshot(t, f.rootDir)
+			for _, mode := range []string{"check", "install"} {
+				out, rc := devLaunchDeployHelperRun(f, mode)
+				switch trial {
+				case "fresh", "empty", "live pin":
+					status := "not-restarted"
+					if trial == "live pin" {
+						status = "ready"
+					}
+					if rc != 0 || !devLaunchDeployHas(out, mode+": ok") || mode == "install" && !devLaunchDeployHas(out, "controls "+f.n.daemonUnit+" "+status) {
+						t.Fatal(out)
+					}
+				default:
+					code := "control-store"
+					if trial == "control link" && mode == "install" {
+						code = "legacy-rollback"
+					}
+					if rc != 2 || !strings.Contains(out, "refused: "+code+" ") || strings.Contains(out, "installed ") || !maps.Equal(before, devLaunchDeploySnapshot(t, f.rootDir)) {
+						t.Fatalf("%s exit %d, want untouched refusal\n%s", mode, rc, out)
+					}
+				}
+			}
+		})
+	}
+}
+
+func devLaunchDeployControlEvidence(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	t.Run("seat without daemon", func(t *testing.T) {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(f)
+		devLaunchDeployCtlFile(f, "units", devLaunchDeploySeatUnit+" loaded active\n")
+		for _, mode := range []string{"check", "install"} {
+			devLaunchDeployExpectRefusal(f, mode, "refused: unit-state a running seat requires a running daemon")
+		}
+	})
+	for name, evidence := range map[string]string{
+		"absent":         "ataniqd: listening on sample\n",
+		"old invocation": strings.ReplaceAll(devControlStart, strings.Repeat("b", 32), strings.Repeat("a", 32)),
+		"other pid":      strings.Replace(devControlStart, "123", "124", 1),
+		"duplicate":      devControlStart + devControlStart,
+		"stopped":        devControlStart + strings.Split(devControlStart, "journal=")[0] + "stopped=desk\n",
+		"disabled":       strings.Replace(devControlStart, "seat_gate=ready", "seat_gate=disabled", 1),
+		"degraded":       strings.Replace(devControlStart, "desk=ready", "desk=degraded", 1),
+		"unknown":        strings.Replace(devControlStart, "admin=ready", "admin=unknown", 1),
+		"truncated":      strings.Split(devControlStart, "seat_gate")[0],
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := devLaunchDeployNewFix(t)
+			devLaunchDeployMakeTree(f)
+			devLaunchDeployCtlFile(f, "journal", evidence)
+			out, rc := devLaunchDeployHelperRun(f, "install")
+			if rc != 1 || !strings.Contains(out, "failed: controls ") || strings.Contains(out, "install: ok") || strings.Count(out, "\ninstalled ") != 11 {
+				t.Fatalf("exit %d\n%s", rc, out)
+			}
+			devLaunchDeployPreflightOK(f)
+			devLaunchDeployCtlFile(f, "install.out", out)
+			devLaunchDeployCtlFile(f, "install.rc", strconv.Itoa(rc))
+			out, rc = devLaunchDeployRunKit(f, "--run", "scratch")
+			if rc != 1 || !strings.Contains(out, "\nsmoke: ") || strings.Contains(out, "step 9") {
+				t.Fatalf("caller exit %d\n%s", rc, out)
+			}
+		})
+	}
+	for _, value := range []string{"missing", "duplicate", "unknown", "not-restarted", "inactive", "false ready", "seat without daemon"} {
+		t.Run("reply "+value, func(t *testing.T) {
+			f := devLaunchDeployNewFix(t)
+			devLaunchDeployPreflightOK(f)
+			reply := devLaunchDeployInstallReply(f, "pin waiver written")
+			line := "controls " + f.n.daemonUnit + " ready\n"
+			replacement := "controls " + f.n.daemonUnit + " " + value + "\n"
+			switch value {
+			case "missing":
+				replacement = ""
+			case "duplicate":
+				replacement = line + line
+			case "inactive", "false ready", "seat without daemon":
+				reply = strings.Replace(reply, f.n.daemonUnit+" active active restarted", f.n.daemonUnit+" inactive inactive not-active", 1)
+				if value != "seat without daemon" {
+					reply = strings.Replace(reply, devLaunchDeploySeatUnit+" active active restarted", devLaunchDeploySeatUnit+" inactive inactive not-active", 1)
+				}
+				replacement = "controls " + f.n.daemonUnit + " not-restarted\n"
+				if value == "false ready" {
+					replacement = line
+				}
+			}
+			devLaunchDeployCtlFile(f, "install.out", strings.Replace(reply, line, replacement, 1))
+			devLaunchDeployCtlFile(f, "install.rc", "0")
+			out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
+			if value == "inactive" {
+				if rc != 0 || !strings.Contains(out, "step 9") {
+					t.Fatal(out)
+				}
+			} else if rc != 1 || !strings.Contains(out, "\nsmoke: ") || strings.Contains(out, "step 9") {
+				t.Fatalf("exit %d\n%s", rc, out)
+			}
+		})
 	}
 }
 

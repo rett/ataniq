@@ -44,7 +44,7 @@
 #     the dev waiver (raising its activation_epoch by one), restarts the dev
 #     service units that were already running (the dev seat's and the two
 #     render services' too; the dev witness has no unit and starts nothing),
-#     and looks for the launcher's start line; deploy.sh judges its reply (the
+#     and checks launcher and daemon startup; deploy.sh judges its reply (the
 #     smoke check). The seat is pinned in the launcher's digests with the
 #     others and is not in the waiver's builds; the render pair is in both;
 #  8. empties the stage, best effort;
@@ -310,7 +310,7 @@ judge_preflight() {
 # starting, reloading or stopping after it: it may have been started on the
 # old executable between the helper's read and its renames.
 judge_install() {
-  printf '%s\n' "$4" | awk -v rc="$1" -v hsha="$2" -v hashes="$3" -v names="$EXES" -v units="$UNITS_ORDER" -v lunit="$L_LAUNCHER_UNIT" '
+  printf '%s\n' "$4" | awk -v rc="$1" -v hsha="$2" -v hashes="$3" -v names="$EXES" -v units="$UNITS_ORDER" -v lunit="$L_LAUNCHER_UNIT" -v daemon="$L_DAEMON_UNIT" -v seat="$K_SEAT_UNIT" '
     BEGIN {
       nn = split(names, nm, " "); split(hashes, hs, " ")
       for (i = 1; i <= nn; i++) want[nm[i]] = hs[i]
@@ -318,24 +318,30 @@ judge_install() {
     }
     { n++; last = $0
       if (ref == "" && index($0, "refused: ") == 1) ref = $0
-      if ($1 == "helper-sha256") { if (NF != 2 || $2 != hsha) err = err "; the helper is not the one of the preflight" }
-      else if ($0 == "check: ok" || $0 == "install: ok") { }
+      if ($1 == "helper-sha256") { if (NR != 1 || NF != 2 || $2 != hsha) err = err "; the helper is not the one of the preflight"; helper++ }
+      else if ($0 == "check: ok") checks++
+      else if ($0 == "install: ok") installs++
       else if ($1 == "installed" && NF == 3 && ($2 in want)) { got[$2]++; if ($3 != want[$2]) err = err "; " $2 " was installed with another hash" }
       else if ($0 == "pin digests written") pd++
       else if ($0 == "pin waiver written") pw++
       else if ($0 == "pin waiver absent") pa++
       else if ($1 == "unit" && NF == 5 && ($2 in isunit)) {
         uc[$2]++
+        if ($2 == daemon) expected = ($3 == "active" ? "ready" : "not-restarted")
+        if ($2 == seat && $3 == "active") seatActive=1
         if ($3 == "active" && $4 != "active") err = err "; " $2 " was active and is " $4
         if ($3 != "active" && $4 != "inactive" && $4 != "failed") err = err "; " $2 " was " $3 " and is " $4 " after the install: it may run the old executable"
         if (!(($3 == "active" && $5 == "restarted") || (($3 == "inactive" || $3 == "failed") && ($5 == "not-active" || $5 == "not-installed")))) err = err "; the action of " $2 " does not follow from its state"
       }
       else if ($1 == "startline" && NF == 3 && $2 == lunit) { sc++; sl = $3 }
+      else if ($1 == "controls" && NF == 3 && $2 == daemon && $0 == "controls " daemon " " $3) { cc++; controls = $3 }
       else err = err "; an unexpected line: " $0
     }
     END {
-      if (rc == 2 && ref != "") { print ref; exit }
+      if (rc == 2 && ref != "" && last == ref && helper == 1 && checks <= 1 && n == 2 + checks) { print ref; exit }
       if (rc != 0) err = err "; the helper exited " rc
+      if (helper != 1 || checks != 1 || installs != 1) err = err "; incomplete or repeated helper response"
+      if (cc != 1 || controls != expected || (seatActive && controls != "ready")) err = err "; missing or inconsistent daemon controls"
       for (i = 1; i <= nn; i++) if (got[nm[i]] != 1) err = err "; not exactly one installed line for " nm[i]
       if (pd != 1) err = err "; not exactly one pin digests written"
       if (pw + pa != 1) err = err "; not exactly one of pin waiver written and pin waiver absent"
@@ -476,7 +482,7 @@ self_test() {
   _head="helper-sha256 $_s${NL}check: ok$_inst${NL}pin digests written"
   _units="unit $L_HOME_UNIT inactive inactive not-active${NL}unit $L_LAUNCHER_UNIT active active restarted${NL}unit $L_DAEMON_UNIT active active restarted${NL}unit $K_SEAT_UNIT active active restarted"
   _units="$_units${NL}unit $L_RENDER_WITNESS_UNIT active active restarted${NL}unit $L_RENDER_UNIT inactive inactive not-active"
-  _tail="startline $L_LAUNCHER_UNIT ok${NL}install: ok"
+  _tail="startline $L_LAUNCHER_UNIT ok${NL}controls $L_DAEMON_UNIT ready${NL}install: ok"
   st_case "$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$_units${NL}$_tail")" 'ok written' 'an install with pin waiver written'
   st_case "$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver absent${NL}$_units${NL}$_tail")" 'ok absent' 'an install with pin waiver absent'
   _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | sed "s/^installed $L_HOOK_EXE .*/installed $L_HOOK_EXE $(st_hex 9)/")")
@@ -487,7 +493,7 @@ self_test() {
   st_case "${_r%%:*}" smoke 'an active unit left inactive'
   _r=$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$(printf '%s' "$_units" | sed "s/^unit $L_DAEMON_UNIT active active restarted/unit $L_DAEMON_UNIT inactive active not-active/")${NL}$_tail")
   st_case "${_r%%:*}" smoke 'a unit that started during the install'
-  _r=$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$_units${NL}startline $L_LAUNCHER_UNIT missing${NL}install: ok")
+  _r=$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$_units${NL}startline $L_LAUNCHER_UNIT missing${NL}controls $L_DAEMON_UNIT ready${NL}install: ok")
   st_case "${_r%%:*}" smoke 'a missing start line'
   _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^installed $K_SEAT_EXE ")")
   st_case "${_r%%:*}" smoke 'an install reply without the seat installed line'
