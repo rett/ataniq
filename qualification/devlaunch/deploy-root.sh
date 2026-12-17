@@ -74,8 +74,8 @@
 # taken for a unit that is not there. Before the renames, a failed or
 # incomplete query refuses (unit-state), and so does a unit that is changing
 # state: the settled states are loaded and active, or any load state with
-# inactive or failed. A unit systemd reports as not found is not-installed, not
-# a refusal.
+# inactive or failed. A failed daemon always refuses before replacement.
+# An inactive unit systemd reports as not found is not-installed.
 #
 # Output, one item per line:
 #   helper-sha256 HEX           first in every mode
@@ -97,7 +97,7 @@
 # A signal exits 2 before the first rename and 1 from it on.
 # CODE is one of production-host, no-dev-config, no-dev-libdir, unsafe-dir,
 # unsafe-file, not-sudo, stage, manifest, build-info, waiver, waiver-stale,
-# unit-state, busy, legacy-rollback, interrupted, usage, self-test-as-root.
+# unit-state, control-store, busy, legacy-rollback, interrupted, usage, self-test-as-root.
 # POSIX sh only.
 
 # shellcheck disable=SC2034  # deploy.sh carries the same names block; not every name is used in both
@@ -125,6 +125,7 @@ L_WITNESS_EXE=ataniq-witness-devlaunch # hostlayout dev WitnessExe
 L_RENDER_EXE=ataniq-render-devlaunch # hostlayout dev RenderExe
 L_RENDER_WITNESS_EXE=ataniq-render-witness-devlaunch # hostlayout dev RenderWitnessExe
 L_DAEMON_UNIT=ataniq-dev-daemon.service # hostlayout dev DaemonUnit
+L_DAEMON_USER=ataniqd-dev # hostlayout dev DaemonUser
 K_DAEMON_STATE=/var/lib/ataniq-devlaunch-daemon # kit
 L_HOME_UNIT=ataniq-dev-home.service # hostlayout dev HomeUnit
 L_LAUNCHER_UNIT=ataniq-dev-launcher.service # hostlayout dev LauncherUnit
@@ -474,7 +475,7 @@ read_unit_states() {
       *) refuse unit-state "$_u is $_s; deploy again when it has settled" ;;
     esac
     if [ "$_u" = "$L_DAEMON_UNIT" ]; then daemon_before=${_s#* }; fi
-    if [ "$_u" = "$K_SEAT_UNIT" ] && [ "$_s" = 'loaded active' ] && [ "$daemon_before" != active ]; then
+    if [ "$_u" = "$K_SEAT_UNIT" ] && [ "$_s" = 'loaded active' ] && [ "$daemon_before" = inactive ]; then
       refuse unit-state 'a running seat requires a running daemon'
     fi
     if [ "$_s" = 'loaded active' ] && { [ "$_u" = "$L_RENDER_UNIT" ] || [ "$_u" = "$L_RENDER_WITNESS_UNIT" ]; }; then
@@ -735,28 +736,44 @@ control_store_ok() (
   cd "$ROOT$K_DAEMON_STATE" || exit 1
   entry=$(timeout --kill-after=1 5 find -P . -mindepth 1 -maxdepth 1 -printf x -quit) || exit 1
   if [ -z "$entry" ]; then [ "$daemon_before" = inactive ]; exit; fi
+  # Resolve the kit account independently of the tree. First deploy can
+  # precede account creation. Self-tests use only the sample owner's UID.
+  if [ "$SELFTEST" = 1 ]; then
+    uid=$OWNER
+  else
+    uid=$(timeout --kill-after=1 5 id -u "$L_DAEMON_USER") || exit 1
+  fi
+  case $uid in '' | 0* | *[!0-9]*) exit 1 ;; esac
   # Traverse only control, and emit no variable names or file data.
   meta=$(timeout --kill-after=1 5 find -P . -maxdepth 2 \
     \( -path . -o -path ./control -o -path ./gate -o -path ./control.pin \
        -o -path ./control.pin.tmp -o -path ./control/control.v1.jsonl \
-       -o -path ./control/control.v1.jsonl.tmp \) -printf '%p %y %U %m %n %s\n' , \
+       -o -path ./control/control.v1.jsonl.tmp \) -printf '%p %y %U %m %n %s %i\n' , \
     ! -path . ! -path ./control -prune) || exit 1
-  printf '%s\n' "$meta" | awk -v active="$daemon_before" '
-    { path=$1; kind=$2; owner=$3; mode=$4; links=$5; size=$6 }
-    NR==1 { uid=owner }
-    NF!=6 || owner!=uid { exit 1 }
+  printf '%s\n' "$meta" | awk -v active="$daemon_before" -v uid="$uid" '
+    { path=$1; kind=$2; owner=$3; mode=$4; links=$5; size=$6; inode=$7 }
+    NF!=7 || owner!=uid { exit 1 }
     path=="." || path=="./control" || path=="./gate" {
       if (kind!="d" || mode!="700") exit 1
       dirs++; next
     }
     kind!="f" || mode!="600" || links!=1 { exit 1 }
-    path=="./control.pin" && size>=201 && size<=524288 && (active=="active" || size>220) { pin++; next }
-    path=="./control/control.v1.jsonl" && size>0 && size<=268435456 { journal++; next }
+    path=="./control.pin" && size<=524288 { pin++; bytes=size; next }
+    path=="./control/control.v1.jsonl" && size>0 && size<=268435456 && inode~/^[0-9]+$/ {
+      journal++; live=200+length(inode); next
+    }
     { exit 1 }
-    END { if (dirs!=3 || pin!=1 || journal!=1) exit 1 }'
+    END {
+      if (dirs!=3 || pin!=1 || journal!=1) exit 1
+      # cleanValue adds a clock with at least one band (>=61 bytes),
+      # a 64-byte digest and two newlines. Only value fits a live run.
+      if (active=="active" ? bytes!=live : bytes<live+127) exit 1
+    }'
 )
 
 check_control_store() {
+  # In install mode give the candidate-specific rollback checks precedence.
+  [ "$daemon_before" != failed ] || refuse unit-state "$L_DAEMON_UNIT has failed"
   control_store_ok >/dev/null 2>&1 || refuse control-store 'missing or unsafe managed control store; preserve state for owner review'
 }
 
@@ -954,10 +971,13 @@ do_install() {
     rm -f -- "$help" || refuse stage "cannot remove the seat usage"
   fi
 
+  check_control_store
   if [ "$daemon_before" = active ]; then
     previous=$(unit_state "$L_DAEMON_UNIT" invocation) || refuse unit-state "$L_DAEMON_UNIT cannot identify running daemon"
+  else
+    state=$(unit_state "$L_DAEMON_UNIT") && [ "${state#* }" = inactive ] ||
+      refuse unit-state "$L_DAEMON_UNIT cannot confirm inactive daemon"
   fi
-  check_control_store
   [ "$render_active" = 0 ] || check_render_waiver "$NEW_W"
 
   # Renames, in order: same file system, so a running process keeps its inode.
@@ -1025,7 +1045,7 @@ do_install() {
     say "unit $_u ${_b#* } ${_a#* } $_act"
     if [ "$_u" = "$L_DAEMON_UNIT" ]; then
       case "$daemon_before $_a" in
-        'active loaded active' | 'inactive '*' inactive' | 'failed '*' failed') ;;
+        'active loaded active' | 'inactive '*' inactive') ;;
         *) failed controls 'daemon state changed during installation' ;;
       esac
     fi
@@ -1079,8 +1099,9 @@ st_tree() {
   _state=$_r$K_DAEMON_STATE
   mkdir -p "$_state/control" "$_state/gate" || st_fail "cannot make sample store"
   chmod 0700 "$_state" "$_state/control" "$_state/gate"
-  printf '%0320d' 0 > "$_state/control.pin"
   printf 'sample\n' > "$_state/control/control.v1.jsonl"
+  _ino=$(stat -c %i -- "$_state/control/control.v1.jsonl") || st_fail "cannot read sample inode"
+  printf '%0200d%s' 0 "$_ino" > "$_state/control.pin"
   chmod 0600 "$_state/control.pin" "$_state/control/control.v1.jsonl"
   for _n in $EXES; do
     if [ "$_n" = "$K_SEAT_EXE" ]; then
@@ -1260,6 +1281,7 @@ self_test_all() {
   printf '%s\n' 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 123 ataniqd: managed-controls journal=ready desk=ready admin=ready seat_gate=ready' >> "$STDIR/journal"
 
   st_tree clean
+  printf '%0160d' 0 >> "$STDIR/clean/root$K_DAEMON_STATE/control.pin"
   st_run clean check "$STDIR/no-units"
   [ "$RC" = 0 ] && st_has 'check: ok' || st_fail "a clean tree: $OUT"
   st_ok 'a clean tree passes check'
@@ -1471,6 +1493,7 @@ EOF
   done
 
   st_tree nowaiver
+  printf '%0160d' 0 >> "$STDIR/nowaiver/root$K_DAEMON_STATE/control.pin"
   st_run nowaiver install "$STDIR/no-units"
   { [ "$RC" = 0 ] && st_has 'pin waiver absent' && [ ! -e "$STDIR/nowaiver/root$L_WAIVER" ]; } || st_fail "an install with no waiver: $OUT"
   st_ok 'an install with no waiver passes and makes none'

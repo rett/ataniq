@@ -486,6 +486,22 @@ func devLaunchDeployInRoot(f *devLaunchDeployFix, p string) string {
 
 const devControlStart = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 123 ataniqd: managed-controls journal=ready desk=ready admin=ready seat_gate=ready\n"
 
+// Give the metadata fixture the same byte counts as managedJournal.value
+// and cleanValue. Neither file is opened by the deploy helper.
+func devLaunchDeployPin(f *devLaunchDeployFix, sealed bool) {
+	f.t.Helper()
+	state := devLaunchDeployInRoot(f, svcInstallValues(f.t, "dev.names")["DAEMON_STATE"])
+	info, err := os.Stat(filepath.Join(state, "control", "control.v1.jsonl"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	pin := fmt.Sprintf("v2 %064x %032x %d %032x %064x\n", 1, 2, info.Sys().(*syscall.Stat_t).Ino, 3, 4)
+	if sealed {
+		pin += `{"Boot":"","Tick":123456789,"Bands":[{"Through":2,"At":123456789}],"Start":null}` + "\n" + strings.Repeat("a", 64) + "\n"
+	}
+	devLaunchDeployWrite(f.t, filepath.Join(state, "control.pin"), []byte(pin), 0600)
+}
+
 // tree makes the sample tree: the dev folders, a stage with the eleven
 // executables (the daemon the recording script) and their manifest, the units
 // and journal files, and CTL/out and CTL/rc for the daemon.
@@ -507,8 +523,8 @@ func devLaunchDeployMakeTree(f *devLaunchDeployFix) {
 			t.Fatal(err)
 		}
 	}
-	devLaunchDeployWrite(t, filepath.Join(state, "control.pin"), bytes.Repeat([]byte("x"), 320), 0600)
 	devLaunchDeployWrite(t, filepath.Join(state, "control", "control.v1.jsonl"), []byte("sample\n"), 0600)
+	devLaunchDeployPin(f, false)
 	devLaunchDeploySetExe(f, f.n.exes[0], devLaunchDeployGoodBody(f.n, f.n.exes[0], devLaunchDeployDaemonScript(f)))
 	devLaunchDeployStageAll(f)
 	f.unitsFile, f.journalFile = filepath.Join(f.ctl, "units"), filepath.Join(f.ctl, "journal")
@@ -1054,6 +1070,7 @@ func devLaunchDeployWantBlock(t *testing.T, n devLaunchDeployNames) []string {
 		row("L_RENDER_EXE", "RenderExe"),
 		row("L_RENDER_WITNESS_EXE", "RenderWitnessExe"),
 		row("L_DAEMON_UNIT", "DaemonUnit"),
+		row("L_DAEMON_USER", "DaemonUser"),
 		"K_DAEMON_STATE=" + svcInstallValues(t, "dev.names")["DAEMON_STATE"] + " # kit",
 		row("L_HOME_UNIT", "HomeUnit"),
 		row("L_LAUNCHER_UNIT", "LauncherUnit"),
@@ -1104,6 +1121,9 @@ func devLaunchDeployCode(line string) bool {
 
 func devLaunchDeployNamesFromHostlayout(t *testing.T) {
 	n := devLaunchDeployLayout(t)
+	if n.fields["DaemonUser"] != svcInstallValues(t, "dev.names")["DAEMON_USER"] {
+		t.Fatal("daemon account differs between the dev layout and the install kit")
+	}
 	common := devLaunchDeployWantBlock(t, n)
 	if n.startWords != "DEV LAUNCH MODE" {
 		t.Errorf("the dev StartLine starts with %q", n.startWords)
@@ -1880,6 +1900,7 @@ func devLaunchDeployRenderWaiverPreflight(t *testing.T) {
 						unit = f.n.renderWitnessUnit
 					}
 					devLaunchDeployCtlFile(f, "units", unit+" loaded active\n")
+					devLaunchDeployPin(f, true)
 				}
 				refusal := active && tc.reason != ""
 				if refusal {
@@ -1964,6 +1985,7 @@ func devLaunchDeployExpectRefusal(f *devLaunchDeployFix, mode, want string) {
 func devLaunchDeployRenderWaiverExpiresDuringInstall(t *testing.T) {
 	devLaunchDeployUnprivileged(t)
 	r := devLaunchDeployUnitInstall(t, func(f *devLaunchDeployFix) string {
+		devLaunchDeployPin(f, true)
 		// The clock advances only once the candidate has reached its help probe.
 		devLaunchDeployClockStub(f, `if [ -f 'CTL/help-ran' ]; then
   echo 2026-01-09T03:04:05Z
@@ -2288,6 +2310,7 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 		}
 	}
 	// A running launcher is restarted and its start line looked for.
+	devLaunchDeployPin(f, true)
 	devLaunchDeployCtlFile(f, "units", f.n.launcherUnit+" loaded active\n")
 	out, _ = devLaunchDeployHelperRun(f, "install")
 	if !devLaunchDeployHas(out, "startline "+f.n.launcherUnit+" ok") {
@@ -2495,7 +2518,11 @@ func devLaunchDeployInterruptedBeforeInstall(t *testing.T) {
 
 func devLaunchDeployControlStore(t *testing.T) {
 	devLaunchDeployUnprivileged(t)
-	for _, trial := range []string{"fresh", "empty", "active missing", "live pin", "stopped unsealed", "identity only", "lost pin", "pin link", "pin alias", "short pin", "partial seal", "lost journal", "control link"} {
+	for _, trial := range []string{
+		"fresh", "empty", "active missing", "live pin", "active sealed", "active wrong length",
+		"stopped sealed", "stopped unsealed", "short seal", "wrong common owner", "wrong stopped owner",
+		"identity only", "lost pin", "pin link", "pin alias", "short pin", "partial seal", "lost journal", "control link",
+	} {
 		t.Run(trial, func(t *testing.T) {
 			f := devLaunchDeployNewFix(t)
 			devLaunchDeployMakeTree(f)
@@ -2508,6 +2535,14 @@ func devLaunchDeployControlStore(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			active := false
+			switch trial {
+			case "active missing", "live pin", "active sealed", "active wrong length", "lost pin", "wrong common owner":
+				active = true
+			default:
+				devLaunchDeployCtlFile(f, "units", "")
+				devLaunchDeployPin(f, true)
+			}
 			switch trial {
 			case "fresh", "empty", "active missing", "identity only":
 				must(os.RemoveAll(state))
@@ -2517,8 +2552,20 @@ func devLaunchDeployControlStore(t *testing.T) {
 				if trial == "identity only" {
 					devLaunchDeployWrite(t, filepath.Join(state, "instance.key"), []byte("sample"), 0600)
 				}
-			case "live pin", "stopped unsealed":
-				must(os.Truncate(pin, 210))
+			case "active sealed":
+				devLaunchDeployPin(f, true)
+			case "active wrong length":
+				must(os.Truncate(pin, int64(len(devLaunchDeployRead(t, pin))+1)))
+			case "stopped unsealed":
+				devLaunchDeployPin(f, false)
+			case "short seal":
+				must(os.Truncate(pin, 221))
+			case "wrong common owner", "wrong stopped owner":
+				// All five objects agree on a UID other than the simulated
+				// daemon's. Change only the metadata reported by find.
+				must(os.Rename(filepath.Join(f.tools, "find"), filepath.Join(f.tools, "fixture-find")))
+				devLaunchDeployStub(f, "find", fmt.Sprintf(`fixture-find "$@" | sed 's/^\(\.[^ ]* [df] \)[0-9][0-9]* /\1%d /'
+`, os.Geteuid()+1))
 			case "lost pin":
 				must(os.Remove(pin))
 			case "pin link":
@@ -2536,16 +2583,13 @@ func devLaunchDeployControlStore(t *testing.T) {
 				must(os.Rename(control, control+".old"))
 				must(os.Symlink(control+".old", control))
 			}
-			if trial != "active missing" && trial != "live pin" && trial != "lost pin" {
-				devLaunchDeployCtlFile(f, "units", "")
-			}
 			before := devLaunchDeploySnapshot(t, f.rootDir)
 			for _, mode := range []string{"check", "install"} {
 				out, rc := devLaunchDeployHelperRun(f, mode)
 				switch trial {
-				case "fresh", "empty", "live pin":
+				case "fresh", "empty", "live pin", "stopped sealed":
 					status := "not-restarted"
-					if trial == "live pin" {
+					if active {
 						status = "ready"
 					}
 					if rc != 0 || !devLaunchDeployHas(out, mode+": ok") || mode == "install" && !devLaunchDeployHas(out, "controls "+f.n.daemonUnit+" "+status) {
@@ -2567,6 +2611,33 @@ func devLaunchDeployControlStore(t *testing.T) {
 
 func devLaunchDeployControlEvidence(t *testing.T) {
 	devLaunchDeployUnprivileged(t)
+	t.Run("failed daemon", func(t *testing.T) {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(f)
+		devLaunchDeployPin(f, true)
+		devLaunchDeployCtlFile(f, "units", f.n.daemonUnit+" loaded failed\n")
+		for _, mode := range []string{"check", "install"} {
+			devLaunchDeployExpectRefusal(f, mode, "refused: unit-state "+f.n.daemonUnit+" has failed")
+		}
+		// Install must still give the more specific legacy gate refusal.
+		state := devLaunchDeployInRoot(f, svcInstallValues(t, "dev.names")["DAEMON_STATE"])
+		devLaunchDeployWrite(t, filepath.Join(state, "gate", "keys.log"), nil, 0600)
+		devLaunchDeploySetExe(f, f.n.exes[0], devLaunchDeployGoodBody(f.n, f.n.exes[0], ""))
+		devLaunchDeployStageAll(f)
+		devLaunchDeployExpectRefusal(f, "install", "refused: legacy-rollback the seat gate holds keys.log")
+	})
+	t.Run("inactive daemon fails during staging", func(t *testing.T) {
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployMakeTree(f)
+		devLaunchDeployPin(f, true)
+		devLaunchDeployCtlFile(f, "units", f.n.daemonUnit+" loaded inactive\n")
+		// Change only the sample unit state during the existing help probe.
+		body := strings.Replace(devLaunchDeployDaemonScript(f), "exit 0",
+			fmt.Sprintf("echo '%s loaded failed' > '%s'\n  exit 0", f.n.daemonUnit, f.unitsFile), 1)
+		devLaunchDeploySetExe(f, f.n.exes[0], devLaunchDeployGoodBody(f.n, f.n.exes[0], body))
+		devLaunchDeployStageAll(f)
+		devLaunchDeployExpectRefusal(f, "install", "refused: unit-state "+f.n.daemonUnit+" cannot confirm inactive daemon")
+	})
 	t.Run("seat without daemon", func(t *testing.T) {
 		f := devLaunchDeployNewFix(t)
 		devLaunchDeployMakeTree(f)
@@ -2580,6 +2651,8 @@ func devLaunchDeployControlEvidence(t *testing.T) {
 		"old invocation": strings.ReplaceAll(devControlStart, strings.Repeat("b", 32), strings.Repeat("a", 32)),
 		"other pid":      strings.Replace(devControlStart, "123", "124", 1),
 		"duplicate":      devControlStart + devControlStart,
+		"conflicting":    strings.Replace(devControlStart, "journal=ready", "journal=degraded", 1) + devControlStart,
+		"stale ready":    strings.ReplaceAll(devControlStart, strings.Repeat("b", 32), strings.Repeat("a", 32)) + strings.Replace(devControlStart, "desk=ready", "desk=unknown", 1),
 		"stopped":        devControlStart + strings.Split(devControlStart, "journal=")[0] + "stopped=desk\n",
 		"disabled":       strings.Replace(devControlStart, "seat_gate=ready", "seat_gate=disabled", 1),
 		"degraded":       strings.Replace(devControlStart, "desk=ready", "desk=degraded", 1),
@@ -2603,7 +2676,7 @@ func devLaunchDeployControlEvidence(t *testing.T) {
 			}
 		})
 	}
-	for _, value := range []string{"missing", "duplicate", "unknown", "not-restarted", "inactive", "false ready", "seat without daemon"} {
+	for _, value := range []string{"missing", "duplicate", "unknown", "not-restarted", "inactive", "false ready", "seat without daemon", "failed", "failed after"} {
 		t.Run("reply "+value, func(t *testing.T) {
 			f := devLaunchDeployNewFix(t)
 			devLaunchDeployPreflightOK(f)
@@ -2615,8 +2688,15 @@ func devLaunchDeployControlEvidence(t *testing.T) {
 				replacement = ""
 			case "duplicate":
 				replacement = line + line
-			case "inactive", "false ready", "seat without daemon":
+			case "inactive", "false ready", "seat without daemon", "failed", "failed after":
 				reply = strings.Replace(reply, f.n.daemonUnit+" active active restarted", f.n.daemonUnit+" inactive inactive not-active", 1)
+				if value == "failed" || value == "failed after" {
+					before := "failed"
+					if value == "failed after" {
+						before = "inactive"
+					}
+					reply = strings.Replace(reply, f.n.daemonUnit+" inactive inactive", f.n.daemonUnit+" "+before+" failed", 1)
+				}
 				if value != "seat without daemon" {
 					reply = strings.Replace(reply, devLaunchDeploySeatUnit+" active active restarted", devLaunchDeploySeatUnit+" inactive inactive not-active", 1)
 				}

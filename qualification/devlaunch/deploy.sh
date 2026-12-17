@@ -83,6 +83,7 @@ L_WITNESS_EXE=ataniq-witness-devlaunch # hostlayout dev WitnessExe
 L_RENDER_EXE=ataniq-render-devlaunch # hostlayout dev RenderExe
 L_RENDER_WITNESS_EXE=ataniq-render-witness-devlaunch # hostlayout dev RenderWitnessExe
 L_DAEMON_UNIT=ataniq-dev-daemon.service # hostlayout dev DaemonUnit
+L_DAEMON_USER=ataniqd-dev # hostlayout dev DaemonUser
 K_DAEMON_STATE=/var/lib/ataniq-devlaunch-daemon # kit
 L_HOME_UNIT=ataniq-dev-home.service # hostlayout dev HomeUnit
 L_LAUNCHER_UNIT=ataniq-dev-launcher.service # hostlayout dev LauncherUnit
@@ -327,7 +328,11 @@ judge_install() {
       else if ($0 == "pin waiver absent") pa++
       else if ($1 == "unit" && NF == 5 && ($2 in isunit)) {
         uc[$2]++
-        if ($2 == daemon) expected = ($3 == "active" ? "ready" : "not-restarted")
+        if ($2 == daemon) {
+          if ($3 == "active" && $4 == "active") expected = "ready"
+          else if ($3 == "inactive" && $4 == "inactive") expected = "not-restarted"
+          else err = err "; failed or changing daemon state"
+        }
         if ($2 == seat && $3 == "active") seatActive=1
         if ($3 == "active" && $4 != "active") err = err "; " $2 " was active and is " $4
         if ($3 != "active" && $4 != "inactive" && $4 != "failed") err = err "; " $2 " was " $3 " and is " $4 " after the install: it may run the old executable"
