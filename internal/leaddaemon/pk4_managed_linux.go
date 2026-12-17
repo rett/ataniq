@@ -33,6 +33,9 @@ type pk4Approved struct {
 	PolicyDigest, Recognizer string
 	Want                     wire.LaunchRequirements
 	Manifest                 lp.DeliveryEvidence
+	// Pin presence or absence for every optional destination independently
+	// of the candidate files and mutable stores.
+	OptionalBinds map[string]bool
 	// The declaration names binds but does not identify hook documents.
 	// Pin the complete set of rendered hook settings for this exact build
 	// independently of the candidate inventory and the card's boolean.
@@ -54,7 +57,10 @@ type pk4ManagedProducer struct {
 	Declaration map[string][]byte
 	Policy      *lp.Policy
 	Files       []pk4Source
-	DecodeFile  func(role string, data []byte) ([]lp.Entry, error)
+	// SessionStores are synthetic observations outside LaunchSpec. No
+	// store content or writable mount is conveyed by this comparison.
+	SessionStores []string
+	DecodeFile    func(role string, data []byte) ([]lp.Entry, error)
 }
 
 var errPK4Managed = errors.New("leaddaemon: managed launch evidence refused")
@@ -135,7 +141,11 @@ func (p pk4ManagedProducer) produce(ctx context.Context, b wire.LaunchBinding) (
 	}
 	a.Manifest.Rows = slices.Clone(a.Manifest.Rows)
 	a.HookSettings = slices.Clone(a.HookSettings)
-	check := &pk4ManagedCheck{approved: a, files: p.Files, decode: p.DecodeFile, binds: build.Binds}
+	a.OptionalBinds = maps.Clone(a.OptionalBinds)
+	check := &pk4ManagedCheck{
+		approved: a, files: p.Files, decode: p.DecodeFile,
+		binds: build.Binds, stores: p.SessionStores,
+	}
 	rows, err := check.render(&spec)
 	if err != nil {
 		return pk4LaunchInput{}, err
@@ -220,6 +230,7 @@ type pk4ManagedCheck struct {
 	approved pk4Approved
 	judged   lp.Managed
 	binds    []pack.Bind
+	stores   []string
 	files    []pk4Source
 	decode   func(string, []byte) ([]lp.Entry, error)
 }
@@ -273,7 +284,7 @@ func (c *pk4ManagedCheck) render(spec *wire.LaunchSpec) ([]lp.Measurement, error
 			return nil, errPK4Managed
 		}
 	}
-	if spec.TrustFile == nil || len(c.binds) != len(spec.PolicyFiles)+len(spec.TreeOverlays) {
+	if spec.TrustFile == nil {
 		return nil, errPK4Managed
 	}
 	return rows, nil
@@ -296,19 +307,12 @@ func (c *pk4ManagedCheck) verify(s lp.Snapshot, spec wire.LaunchSpec, payload []
 		ProfileDigest: managedprovision.Digest(spec.RequestedProfile), SpecDigest: managedprovision.Digest(payload),
 		Epoch: spec.Epoch, RegistryID: spec.RegistryID, IntentID: spec.IntentID, Config: id.Config, Tree: id.Tree,
 	}}
-	if lp.VerifyDelivery(id, a.Manifest, got) != nil {
-		return nil, nil, errPK4Managed
+	binds := lp.DeliveryBinds{
+		Layout:   pack.BindLayout{Config: id.Config, Tree: id.Tree},
+		Declared: c.binds, Optional: a.OptionalBinds,
 	}
-	for _, b := range c.binds {
-		dest := b.Inside
-		if b.Role == pack.TreeOverlay {
-			dest = id.Tree + "/" + dest
-		}
-		if !slices.ContainsFunc(rows, func(r lp.Measurement) bool {
-			return r.Dest == dest && r.Kind == b.Kind && r.BindRole == b.Role
-		}) {
-			return nil, nil, errPK4Managed
-		}
+	if lp.VerifyBindDelivery(id, binds, a.Manifest, got, c.stores) != nil {
+		return nil, nil, errPK4Managed
 	}
 	var inv lp.Inventory
 	var views []lp.FileView
@@ -334,7 +338,7 @@ func (c *pk4ManagedCheck) verify(s lp.Snapshot, spec wire.LaunchSpec, payload []
 	return inv, views, nil
 }
 
-// After VerifyDelivery, each measured row matches the pinned manifest.
+// After VerifyBindDelivery, each measured row matches the pinned manifest.
 // Require every expected hook document at a mandatory file bind of the
 // pinned declaration. An unrelated policy file or helper cannot stand in.
 func (c *pk4ManagedCheck) hookSettingsReadOnly(rows []lp.Measurement) bool {

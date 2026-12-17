@@ -140,6 +140,99 @@ func pk4ProducerSettings(role string, data []byte) ([]lp.Entry, error) {
 	return []lp.Entry{{Path: []lp.Comp{"hook"}, Type: "string", Text: "guard"}}, nil
 }
 
+func pk4RepinDeclaration(t *testing.T, p *pk4ManagedProducer, d *pk4Delivery, raw []byte) {
+	t.Helper()
+	p.Declaration[pack.SandboxPath] = raw
+	digest, err := pack.DeclarationDigest(p.Declaration)
+	if err != nil || digest == d.spec.Pack.DeclarationDigest {
+		t.Fatal("fixture did not change the declaration")
+	}
+	d.spec.Pack.DeclarationDigest = digest
+	d.encode(t)
+	p.Approved.Want.Pack = d.spec.Pack
+	p.Approved.Want.SpecDigest = d.in.Want.SpecDigest
+	p.Approved.Manifest.Identity.DeclarationDigest = digest
+	p.Approved.Manifest.Identity.SpecDigest = d.in.Want.SpecDigest
+}
+
+func TestPK4ManagedProducerDelivery(t *testing.T) {
+	for _, change := range []string{"match", "missing store", "extra store", "changed store", "optional undecided", "optional absent", "optional injected"} {
+		t.Run(change, func(t *testing.T) {
+			p, d := pk4ProducerTrial(t, true)
+			raw := bytes.Replace(p.Declaration[pack.SandboxPath], []byte(`"inside":"local"}`), []byte(
+				`"inside":"local","optional":true},`+
+					`{"role":"config-overlay","kind":"folder","inside":"/config/plugins","optional":true},`+
+					`{"role":"session-store","kind":"folder","inside":"/config/sessions"}`), 1)
+			pk4RepinDeclaration(t, &p, d, raw)
+			p.Approved.OptionalBinds = map[string]bool{"/tree/local": true, "/config/plugins": false}
+			p.SessionStores = []string{"/config/sessions"}
+			switch change {
+			case "missing store":
+				p.SessionStores = nil
+			case "extra store":
+				p.SessionStores = append(p.SessionStores, "/config/other")
+			case "changed store":
+				p.SessionStores[0] = "/config/trust"
+			case "optional undecided":
+				delete(p.Approved.OptionalBinds, "/config/plugins")
+			case "optional absent":
+				p.Approved.OptionalBinds["/config/plugins"] = true
+			case "optional injected":
+				p.Approved.OptionalBinds["/tree/local"] = false
+			}
+			decoded := 0
+			p.DecodeFile = func(role string, data []byte) ([]lp.Entry, error) {
+				decoded++
+				return pk4ProducerSettings(role, data)
+			}
+			b := pk4TestBinding()
+			in, err := p.produce(t.Context(), b)
+			if change != "match" {
+				if !errors.Is(err, errPK4Managed) || decoded != 0 || !reflect.DeepEqual(in, pk4LaunchInput{}) {
+					t.Fatal("expected refusal before policy decoding")
+				}
+				return
+			}
+			if err != nil || !bytes.Equal(in.Spec, d.in.Spec) || decoded != 2 {
+				t.Fatalf("want exact wire bytes and just two policy documents, got %d decodes, %v", decoded, err)
+			}
+			// Approval is frozen. Candidate store observations, like the file
+			// observations, must still agree before dial.
+			p.Approved.OptionalBinds["/tree/local"] = false
+			spec := pk4DecodedSpec(d.spec, pack.Terminal)
+			if _, err := in.managed.recheck(b, in, d.spec, spec); err != nil {
+				t.Fatal(err)
+			}
+			p.SessionStores[0] = "/config/other"
+			if _, err := in.managed.recheck(b, in, d.spec, spec); !errors.Is(err, errPK4Managed) {
+				t.Fatal("accepted a substituted session store at recheck")
+			}
+		})
+	}
+
+	t.Run("no config folder wire member", func(t *testing.T) {
+		p, d := pk4ProducerTrial(t, true)
+		raw := bytes.Replace(p.Declaration[pack.SandboxPath], []byte(`"binds":[`),
+			[]byte(`"binds":[{"role":"config-overlay","kind":"folder","inside":"/config/plugins"},`), 1)
+		pk4RepinDeclaration(t, &p, d, raw)
+		p.Files = append(p.Files, pk4Source{
+			Source: "rendered/plugins", Dest: "/config/plugins", Kind: "folder",
+			BindRole: pack.ConfigOverlay, ReadOnly: true, Data: []byte{},
+		})
+		p.Approved.Manifest.Rows = append(p.Approved.Manifest.Rows, lp.Measurement{
+			Dest: "/config/plugins", Kind: "folder", BindRole: pack.ConfigOverlay, ReadOnly: true, SHA256: pk4Digest(nil),
+		})
+		check := pk4ManagedCheck{approved: p.Approved, files: p.Files}
+		var spec wire.LaunchSpec
+		if _, err := check.render(&spec); !errors.Is(err, errPK4Managed) || len(spec.PolicyFiles) != len(d.spec.PolicyFiles) {
+			t.Fatal("config folder rendered as a wire policy file")
+		}
+		if _, err := p.produce(t.Context(), pk4TestBinding()); !errors.Is(err, errPK4Managed) {
+			t.Fatal("accepted unsupported config folder")
+		}
+	})
+}
+
 func TestPK4ManagedProducer(t *testing.T) {
 	t.Run("agreement on independently encoded bytes", func(t *testing.T) {
 		p, d := pk4ProducerTrial(t, true)
@@ -246,18 +339,9 @@ func TestPK4ManagedProducer(t *testing.T) {
 				d.spec.PolicyFiles = d.spec.PolicyFiles[:1]
 			} else {
 				raw = bytes.Replace(raw, []byte(`"inside":"/config/hooks.json"`), []byte(`"inside":"/config/hooks.json","optional":true`), 1)
+				p.Approved.OptionalBinds = map[string]bool{"/config/hooks.json": true}
 			}
-			p.Declaration[pack.SandboxPath] = raw
-			digest, err := pack.DeclarationDigest(p.Declaration)
-			if err != nil || digest == d.spec.Pack.DeclarationDigest {
-				t.Fatal("fixture did not change the settings bind")
-			}
-			d.spec.Pack.DeclarationDigest = digest
-			d.encode(t)
-			p.Approved.Want.Pack = d.spec.Pack
-			p.Approved.Want.SpecDigest = d.in.Want.SpecDigest
-			p.Approved.Manifest.Identity.DeclarationDigest = digest
-			p.Approved.Manifest.Identity.SpecDigest = d.in.Want.SpecDigest
+			pk4RepinDeclaration(t, &p, d, raw)
 			if _, err := p.produce(t.Context(), pk4TestBinding()); !errors.Is(err, errPK4Managed) {
 				t.Fatalf("want refusal without a required settings bind, got %v", err)
 			}
