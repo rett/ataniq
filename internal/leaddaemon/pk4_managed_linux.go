@@ -21,7 +21,7 @@ import (
 
 // pk4Approved is an offline comparison target. The caller must authenticate
 // the binding and card facts and independently pin the policy, requirements
-// (including the final byte digest) and complete manifest for that launch.
+// (including the final byte digest), profile layout and complete manifest.
 // Today's signed records alone cannot supply these. No composition sets
 // managedDrive.spec. An agreement grants neither a start nor a release.
 type pk4Approved struct {
@@ -33,6 +33,7 @@ type pk4Approved struct {
 	PolicyDigest, Recognizer string
 	Want                     wire.LaunchRequirements
 	Manifest                 lp.DeliveryEvidence
+	Layout                   pk4Layout
 	// Pin presence or absence for every optional destination independently
 	// of the candidate files and mutable stores.
 	OptionalBinds map[string]bool
@@ -40,6 +41,23 @@ type pk4Approved struct {
 	// Pin the complete set of rendered hook settings for this exact build
 	// independently of the candidate inventory and the card's boolean.
 	HookSettings []lp.Measurement
+}
+
+// pk4Layout pins inside paths independently of both inventories and the
+// declaration. Other holds all remaining occupied profile destinations.
+type pk4Layout struct {
+	Config, Tree, Skills, Instructions string
+	Other                              []string
+}
+
+func (l pk4Layout) bindLayout() (pack.BindLayout, error) {
+	if l.Skills == l.Instructions || path.Dir(l.Skills) != l.Config || path.Dir(l.Instructions) != l.Config {
+		return pack.BindLayout{}, errPK4Managed
+	}
+	return pack.BindLayout{
+		Config: l.Config, Tree: l.Tree,
+		CoreRows: append([]string{l.Config, l.Tree, "/ataniq/hook", l.Skills, l.Instructions}, l.Other...),
+	}, nil
 }
 
 // pk4ManagedProducer handles fresh terminal leads. It consumes the registry's
@@ -140,6 +158,7 @@ func (p pk4ManagedProducer) produce(ctx context.Context, b wire.LaunchBinding) (
 		return pk4LaunchInput{}, errPK4Managed
 	}
 	a.Manifest.Rows = slices.Clone(a.Manifest.Rows)
+	a.Layout.Other = slices.Clone(a.Layout.Other)
 	a.HookSettings = slices.Clone(a.HookSettings)
 	a.OptionalBinds = maps.Clone(a.OptionalBinds)
 	check := &pk4ManagedCheck{
@@ -184,21 +203,21 @@ func (p pk4ManagedProducer) produce(ctx context.Context, b wire.LaunchBinding) (
 // Select the template from the pinned bytes, never from a second description
 // of the declaration. Aliases do not select builds.
 func (p pk4ManagedProducer) build(s lp.Snapshot, env []string) (pack.Sandbox, error) {
-	id := p.Approved.Manifest.Identity
-	layout := pack.BindLayout{
-		Config: id.Config, Tree: id.Tree, CoreRows: []string{id.Config, id.Tree, "/ataniq/hook"},
-		CheckExtraEnv: func(values map[string]string) error {
-			if len(values) != len(env) {
+	layout, err := p.Approved.Layout.bindLayout()
+	if err != nil {
+		return pack.Sandbox{}, err
+	}
+	layout.CheckExtraEnv = func(values map[string]string) error {
+		if len(values) != len(env) {
+			return errPK4Managed
+		}
+		for _, pair := range env {
+			key, value, _ := strings.Cut(pair, "=")
+			if v, ok := values[key]; !ok || v != value {
 				return errPK4Managed
 			}
-			for _, pair := range env {
-				key, value, _ := strings.Cut(pair, "=")
-				if v, ok := values[key]; !ok || v != value {
-					return errPK4Managed
-				}
-			}
-			return nil
-		},
+		}
+		return nil
 	}
 	d, err := pack.DecodeDeclaration(p.Declaration, layout)
 	if err != nil || d.Manifest.Name != s.Pack || !slices.ContainsFunc(d.Manifest.Builds, func(b pack.Build) bool {
@@ -267,7 +286,7 @@ func (c *pk4ManagedCheck) render(spec *wire.LaunchSpec) ([]lp.Measurement, error
 			}
 			spec.PolicyFiles = append(spec.PolicyFiles, wire.PolicyFile{Source: f.Source, Inside: f.Dest, SHA256: hash})
 		case pack.TreeOverlay:
-			rel := strings.TrimPrefix(f.Dest, c.approved.Manifest.Identity.Tree+"/")
+			rel := strings.TrimPrefix(f.Dest, c.approved.Layout.Tree+"/")
 			spec.TreeOverlays = append(spec.TreeOverlays, wire.TreeOverlay{Rel: rel, Source: f.Source, Dir: f.Kind == "folder"})
 		case "":
 			switch f.Role {
@@ -294,12 +313,16 @@ func (c *pk4ManagedCheck) render(spec *wire.LaunchSpec) ([]lp.Measurement, error
 // handing any data to the file decoder. The declaration must cover every bind.
 func (c *pk4ManagedCheck) verify(s lp.Snapshot, spec wire.LaunchSpec, payload []byte, rows []lp.Measurement) (lp.Inventory, []lp.FileView, error) {
 	a := c.approved
+	layout, err := a.Layout.bindLayout()
+	if err != nil {
+		return nil, nil, err
+	}
 	id := lp.DeliveryIdentity{
 		Pack: pack.Name(a.Provider.Name), Version: a.Provider.Build, Transport: pack.Terminal,
 		Builtin: a.Want.Pack.Name, DeclarationDigest: a.Want.Pack.DeclarationDigest,
 		ProfileDigest: a.ProfileDigest, SpecDigest: a.Want.SpecDigest,
 		Epoch: a.Binding.Epoch, RegistryID: a.Binding.Role, IntentID: a.Binding.Intent,
-		Config: a.Manifest.Identity.Config, Tree: a.Manifest.Identity.Tree,
+		Config: layout.Config, Tree: layout.Tree,
 	}
 	got := lp.DeliveryEvidence{Rows: rows, Identity: lp.DeliveryIdentity{
 		Pack: s.Pack, Version: s.Version, Transport: s.Transport,
@@ -308,7 +331,7 @@ func (c *pk4ManagedCheck) verify(s lp.Snapshot, spec wire.LaunchSpec, payload []
 		Epoch: spec.Epoch, RegistryID: spec.RegistryID, IntentID: spec.IntentID, Config: id.Config, Tree: id.Tree,
 	}}
 	binds := lp.DeliveryBinds{
-		Layout:   pack.BindLayout{Config: id.Config, Tree: id.Tree},
+		Layout:   layout,
 		Declared: c.binds, Optional: a.OptionalBinds,
 	}
 	if lp.VerifyBindDelivery(id, binds, a.Manifest, got, c.stores) != nil {

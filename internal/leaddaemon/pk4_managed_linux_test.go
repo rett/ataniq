@@ -112,6 +112,10 @@ func pk4ProducerTrialFor(t *testing.T, enabled bool, b wire.LaunchBinding) (pk4M
 			Binding: b, DefinitionRevision: "7", DefinitionSHA256: pk4Digest(inputs),
 			ProfileDigest: e.Intent.ProfileDigest, Provider: card.Provider,
 			PolicyDigest: policy.Digest(), Recognizer: "plan", Want: d.in.Want, Manifest: want,
+			Layout: pk4Layout{
+				Config: "/config", Tree: "/tree", Skills: "/config/skills",
+				Instructions: "/config/instructions", Other: []string{"/etc/hosts"},
+			},
 			HookSettings: []lp.Measurement{hooks},
 		},
 		Registry: e, Inputs: inputs, Declaration: decl, Policy: policy, DecodeFile: pk4ProducerSettings,
@@ -153,6 +157,87 @@ func pk4RepinDeclaration(t *testing.T, p *pk4ManagedProducer, d *pk4Delivery, ra
 	p.Approved.Want.SpecDigest = d.in.Want.SpecDigest
 	p.Approved.Manifest.Identity.DeclarationDigest = digest
 	p.Approved.Manifest.Identity.SpecDigest = d.in.Want.SpecDigest
+}
+
+func TestPK4ManagedProducerReservedDelivery(t *testing.T) {
+	t.Run("other profile reservations", func(t *testing.T) {
+		p, _ := pk4ProducerTrial(t, true)
+		p.Approved.Layout.Other = []string{"/config/trust/child"}
+		if _, err := p.produce(t.Context(), pk4TestBinding()); !errors.Is(err, errPK4Managed) {
+			t.Fatal("accepted a trust entry above an occupied profile path")
+		}
+	})
+	t.Run("recheck", func(t *testing.T) {
+		p, d := pk4ProducerTrial(t, true)
+		b := pk4TestBinding()
+		in, err := p.produce(t.Context(), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Changing the caller's slice cannot change the approved layout.
+		p.Approved.Layout.Other[0] = "/config/trust"
+		spec := pk4DecodedSpec(d.spec, pack.Terminal)
+		if _, err := in.managed.recheck(b, in, d.spec, spec); err != nil {
+			t.Fatal(err)
+		}
+		// The trust destination is absent from the wire. Even matching
+		// inventories cannot move it onto the pinned instruction file.
+		p.Files[2].Dest = "/config/instructions"
+		in.managed.approved.Manifest.Rows[2].Dest = p.Files[2].Dest
+		if _, err := in.managed.recheck(b, in, d.spec, spec); !errors.Is(err, errPK4Managed) {
+			t.Fatal("accepted a reserved trust destination at recheck")
+		}
+	})
+	t.Run("store recheck", func(t *testing.T) {
+		p, d := pk4ProducerTrial(t, true)
+		b := pk4TestBinding()
+		in, err := p.produce(t.Context(), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Exercise verification independently of declaration decoding.
+		// A store has no wire row, even when the observation matches.
+		store := pack.Bind{Role: pack.SessionStore, Kind: "folder", Inside: "/config/skills/state"}
+		in.managed.binds = append(in.managed.binds, store)
+		in.managed.stores = []string{store.Inside}
+		if _, err := in.managed.recheck(b, in, d.spec, pk4DecodedSpec(d.spec, pack.Terminal)); !errors.Is(err, errPK4Managed) {
+			t.Fatal("accepted a store under skills at recheck")
+		}
+	})
+	for _, dest := range []string{"/config/skills", "/config/instructions"} {
+		t.Run("trust"+dest, func(t *testing.T) {
+			p, _ := pk4ProducerTrial(t, true)
+			p.Files[2].Dest, p.Approved.Manifest.Rows[2].Dest = dest, dest
+			if _, err := p.produce(t.Context(), pk4TestBinding()); !errors.Is(err, errPK4Managed) {
+				t.Fatal("accepted trust entry on a reserved path")
+			}
+		})
+		for _, optional := range []bool{false, true} {
+			name := "selected"
+			if optional {
+				name = "omitted"
+			}
+			t.Run(name+dest, func(t *testing.T) {
+				p, d := pk4ProducerTrial(t, true)
+				store := pack.Bind{Role: pack.SessionStore, Kind: "folder", Inside: dest, Optional: optional}
+				if optional {
+					p.Approved.OptionalBinds = map[string]bool{dest: false}
+				} else {
+					p.SessionStores = []string{dest}
+				}
+				row, err := json.Marshal(store)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw := bytes.Replace(p.Declaration[pack.SandboxPath], []byte(`"binds":[`),
+					[]byte(`"binds":[`+string(row)+","), 1)
+				pk4RepinDeclaration(t, &p, d, raw)
+				if _, err := p.produce(t.Context(), pk4TestBinding()); !errors.Is(err, errPK4Managed) {
+					t.Fatal("accepted a declared store on a reserved path")
+				}
+			})
+		}
+	}
 }
 
 func TestPK4ManagedProducerDelivery(t *testing.T) {
@@ -284,6 +369,10 @@ func TestPK4ManagedProducer(t *testing.T) {
 		{"missing build", func(p *pk4ManagedProducer) { p.Approved.Want.Build.Revision = "" }},
 		{"missing hook", func(p *pk4ManagedProducer) { p.Approved.Want.HookFrame = 0 }},
 		{"no hook settings pins", func(p *pk4ManagedProducer) { p.Approved.HookSettings = nil }},
+		{"missing skills path", func(p *pk4ManagedProducer) { p.Approved.Layout.Skills = "" }},
+		{"missing instruction path", func(p *pk4ManagedProducer) { p.Approved.Layout.Instructions = "" }},
+		{"same core path", func(p *pk4ManagedProducer) { p.Approved.Layout.Instructions = p.Approved.Layout.Skills }},
+		{"different tree pin", func(p *pk4ManagedProducer) { p.Approved.Layout.Tree = "/other" }},
 		{"wrong hook document", func(p *pk4ManagedProducer) { p.Approved.HookSettings[0].Role = "other" }},
 		{"wrong hook settings bytes", func(p *pk4ManagedProducer) { p.Approved.HookSettings[0].SHA256 = mpProfile }},
 		{"helper as hook settings", func(p *pk4ManagedProducer) { p.Approved.HookSettings[0] = p.Approved.Manifest.Rows[3] }},

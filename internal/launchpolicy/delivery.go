@@ -103,9 +103,14 @@ func (id DeliveryIdentity) valid() bool {
 	return id.Transport == pack.Terminal && versionPattern.MatchString(id.Version) && id.Epoch != 0
 }
 
+func deliveryOverlap(a, b string) bool {
+	return a == b || a == "/" || b == "/" ||
+		strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
 func (id DeliveryIdentity) validLayoutRoots() bool {
 	for _, root := range []string{id.Config, id.Tree} {
-		if !utf8.ValidString(root) || root == helperDir || strings.HasPrefix(root, helperDir+"/") {
+		if !utf8.ValidString(root) || deliveryOverlap(root, helperDir) {
 			return false
 		}
 	}
@@ -132,7 +137,8 @@ func VerifyDelivery(launch DeliveryIdentity, expected, observed DeliveryEvidence
 // maps each optional bind's absolute inside destination (including the tree
 // root for tree overlays) to its explicit selection. Supply the consumer's
 // layout including occupied profile paths. Config, Tree and the helper
-// directory are always reserved. CheckExtraEnv is never called.
+// directory are always reserved. The trust entry and helpers may share
+// their designated parent mount only. CheckExtraEnv is never called.
 type DeliveryBinds struct {
 	Layout   pack.BindLayout
 	Declared []pack.Bind
@@ -173,10 +179,22 @@ func (binds DeliveryBinds) compare(launch DeliveryIdentity, expected, observed [
 	if err != nil {
 		return err
 	}
-	// A trust entry is an immutable file outside the declaration. Reserve
-	// it against stores and even unselected optional binds.
+	// Declaration validation compares binds with core rows, never core
+	// rows with each other. Check the undeclared files first. measuredBinds
+	// already required their direct parents to be Config or helperDir.
 	core := slices.Clone(binds.Layout.CoreRows)
 	for _, row := range expected {
+		if row.BindRole != "" {
+			continue
+		}
+		parent := path.Dir(row.Dest)
+		for _, reserved := range binds.Layout.CoreRows {
+			if reserved != parent && deliveryOverlap(row.Dest, reserved) {
+				return fmt.Errorf("delivery %s overlaps core row %q", row.Role, reserved)
+			}
+		}
+		// helperDir is always reserved. Add the trust file to protect
+		// it from stores and even unselected optional binds.
 		if row.Role == "trust-entry" {
 			core = append(core, row.Dest)
 		}

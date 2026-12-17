@@ -2,6 +2,7 @@ package launchpolicy
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"ataniq/internal/pack"
@@ -75,6 +76,52 @@ func TestBindDeliveryInventory(t *testing.T) {
 	want.Rows = append(want.Rows, Measurement{"/config/extra", "folder", true, pack.ConfigOverlay, "", deliverySum("")})
 	if err := VerifyBindDelivery(want.Identity, b, want, want, stores[1:]); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBindDeliveryReservedArtifacts(t *testing.T) {
+	for _, tc := range []struct {
+		name, trust, reserved string
+		valid                 bool
+	}{
+		{"expected parents", "/config/trust", "/config/instructions", true},
+		{"component boundary", "/config/skills-old", helperDir + "/table.json-old", true},
+		{"trust at skills", "/config/skills", "/config/instructions", false},
+		{"trust at instructions", "/config/instructions", "/config/instructions", false},
+		{"trust over mount", "/config/trust", "/config/trust/nested", false},
+		{"trust under skills", "/config/skills/trust", "/config/instructions", false},
+		{"table at mount", "/config/trust", helperDir + "/table.json", false},
+		{"binary over mount", "/config/trust", helperDir + "/ataniq-hook/nested", false},
+		{"helpers under mount", "/config/trust", "/ataniq", false},
+		{"root mount", "/config/trust", "/", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, d, stores := deliverySelection()
+			b.Layout.CoreRows = append(b.Layout.CoreRows, b.Layout.Config, b.Layout.Tree, helperDir, tc.reserved)
+			d.Rows[3].Dest = tc.trust
+			s := Snapshot{Pack: d.Identity.Pack, Version: d.Identity.Version, Transport: pack.Terminal}
+			if err := b.CompareArtifacts(s, d.Rows, d.Rows, stores); (err == nil) != tc.valid {
+				t.Errorf("preview: %v", err)
+			}
+			if err := VerifyBindDelivery(d.Identity, b, d, d, stores); (err == nil) != tc.valid {
+				t.Errorf("launch: %v", err)
+			}
+		})
+	}
+}
+
+func TestBindDeliveryTreeOverHelpers(t *testing.T) {
+	b, d, stores := deliverySelection()
+	d.Identity.Tree, b.Layout.Tree = "/ataniq", "/ataniq"
+	for i, row := range d.Rows {
+		if row.BindRole == pack.TreeOverlay {
+			d.Rows[i].Dest = b.Layout.Tree + strings.TrimPrefix(row.Dest, "/tree")
+		}
+	}
+	delete(b.Optional, "/tree/.settings")
+	b.Optional["/ataniq/.settings"] = true
+	if VerifyBindDelivery(d.Identity, b, d, d, stores) == nil {
+		t.Fatal("accepted a tree mount above the helper directory")
 	}
 }
 
