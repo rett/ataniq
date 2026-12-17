@@ -684,7 +684,7 @@ var ownerJobKeys = []string{ownerWorkflowJob, "runs-on", "timeout-minutes", "per
 	"uses", "with", "run", "persist-credentials", "fetch-depth", "fetch-tags", "go-version-file"}
 
 // ownerJobRuns are the only commands the job runs.
-var ownerJobRuns = []string{"make -n bootstrap", "make bootstrap", "make doctor", "make " + ownerMakeTarget}
+var ownerJobRuns = []string{"make -n bootstrap", "make bootstrap", "make " + ownerMakeTarget}
 
 // checkOwnerWorkflow is check (6). Its input is every file under .github, as
 // for checkCanaryWorkflow. No file names the tag, even in a comment. test.yml
@@ -1342,7 +1342,6 @@ jobs:
           go-version-file: .go-version
       - run: make -n bootstrap
       - run: make bootstrap
-      - run: make doctor
       - run: make test-ownerchannel
 `
 
@@ -1363,7 +1362,8 @@ func TestOwnerChannelTagWorkflowCheck(t *testing.T) {
 		{"another workflow without the tag", map[string]string{"test.yml": ownerGoodWorkflow, "other.yml": "name: other\n"}, ""},
 		{"no test.yml", map[string]string{"other.yml": "name: other\n"}, "test.yml: missing"},
 		{"no job", edit("  test-ownerchannel:", "  other:"), "no job test-ownerchannel"},
-		{"the job does not run the target", edit(job, "      - run: make doctor\n"), "does not run make test-ownerchannel"},
+		{"the job does not run the target", edit(job, ""), "does not run make test-ownerchannel"},
+		{"duplicate doctor", edit(job, "      - run: make doctor\n"+job), `runs "make doctor"`},
 		{"the job runs the canary target instead", edit(job, "      - run: make test-canary\n"), "does not run make test-ownerchannel"},
 		{"the job names the tag", edit(job, job+"      - run: go test -tags ataniq_ownerchannel ./...\n"), "names the tag"},
 		{"the job names the tag in a comment", edit(job, "      # ataniq_ownerchannel\n"+job), "names the tag"},
@@ -1674,6 +1674,11 @@ func TestOwnerChannelTagMakeTarget(t *testing.T) {
 			t.Fatalf("make test-ownerchannel passed although the second run failed:\n%s", out)
 		}
 	})
+}
+
+func TestOwnerChannelTagMakeTargetScanFailures(t *testing.T) {
+	checkTagScanFailures(t, ownerMakeTarget, 1)
+	checkTagScanFailures(t, ownerMakeTarget, 2)
 }
 
 // make ownerchannel-build runs doctor, makes build/owner/ and runs one Go

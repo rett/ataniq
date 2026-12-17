@@ -38,7 +38,6 @@ jobs:
           go-version-file: .go-version
       - run: make -n bootstrap
       - run: make bootstrap
-      - run: make doctor
       - run: make test
       - name: changelog fragments are folded
         if: startsWith(github.head_ref || github.ref_name, 'release/') || startsWith(github.head_ref || github.ref_name, 'hotfix/')
@@ -59,7 +58,6 @@ jobs:
           go-version-file: .go-version
       - run: make -n bootstrap
       - run: make bootstrap
-      - run: make doctor
       - run: make test-canary
   test-ownerchannel:
     runs-on: ubuntu-24.04
@@ -77,7 +75,6 @@ jobs:
           go-version-file: .go-version
       - run: make -n bootstrap
       - run: make bootstrap
-      - run: make doctor
       - run: make test-ownerchannel
   test-devlaunch:
     runs-on: ubuntu-24.04
@@ -95,5 +92,4 @@ jobs:
           go-version-file: .go-version
       - run: make -n bootstrap
       - run: make bootstrap
-      - run: make doctor
       - run: make test-devlaunch

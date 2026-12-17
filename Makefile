@@ -37,6 +37,21 @@ test-dash: doctor
 test-patched: doctor
 	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) $(PATCHED_PACKAGES)
 
+# $(call tagged_packages,variable,tag pattern) sets a shell variable. Only
+# grep's no-match status with empty output selects the fallback. Check each
+# stage before using its output, even when a failed tool printed some paths.
+tagged_packages = \
+	if files=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*$(2)' .); then \
+		[ -n "$$files" ] || exit 1; \
+		dirs=$$(printf '%s\n' "$$files" | while IFS= read -r f; do dirname "$$f" || exit $$?; done) || exit $$?; \
+		$(1)=$$(printf '%s\n' "$$dirs" | LC_ALL=C sort -u) || exit $$?; \
+		[ -n "$${$(1)}" ] || exit 1; \
+	else \
+		rc=$$?; \
+		[ "$$rc" -eq 1 ] && [ -z "$$files" ] || exit "$$rc"; \
+		$(1)=./tests/; \
+	fi
+
 # The tests of the code behind the canary build tag, which make test does not
 # build. They run with the tag, over every package that holds a Go file whose
 # build constraint names it, found here by grep so that no list needs editing.
@@ -53,8 +68,8 @@ test-patched: doctor
 # empty list, which would test the current folder. It builds no binary and
 # runs nothing but tests.
 test-canary: doctor
-	@pkgs=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_canary' . | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \
-	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_canary $${pkgs:-./tests/}
+	@$(call tagged_packages,pkgs,ataniq_canary); \
+	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_canary $$pkgs
 
 # The tests of the code behind the owner channel's build tag, which make test
 # does not build, in two runs: with that tag alone, and with it and the canary
@@ -67,10 +82,10 @@ test-canary: doctor
 # runs nothing but tests (make ownerchannel-build and make scratch-seat-build
 # build the daemon).
 test-ownerchannel: doctor
-	@own=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_ownerchannel' . | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \
-	both=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_(canary|ownerchannel)' . | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \
-	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_ownerchannel $${own:-./tests/} && \
-	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_ownerchannel,ataniq_canary $${both:-./tests/}
+	@$(call tagged_packages,own,ataniq_ownerchannel); \
+	$(call tagged_packages,both,ataniq_(canary|ownerchannel)); \
+	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_ownerchannel $$own && \
+	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_ownerchannel,ataniq_canary $$both
 
 # The tests of the code behind the dev launch build tag, which make test does not
 # build. They run with that tag alone, over every package that holds a Go file
@@ -86,10 +101,8 @@ test-ownerchannel: doctor
 # before any test runs, so that a failed scan never selects ./tests/ and drops
 # the tagged packages' tests unseen.
 test-devlaunch: doctor
-	@rc=0; files=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_devlaunch' .) || rc=$$?; \
-	[ "$$rc" -le 1 ] || exit "$$rc"; \
-	pkgs=$$(printf '%s\n' "$$files" | while IFS= read -r f; do [ -z "$$f" ] || dirname "$$f"; done | LC_ALL=C sort -u); \
-	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_devlaunch $${pkgs:-./tests/}
+	@$(call tagged_packages,pkgs,ataniq_devlaunch); \
+	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_devlaunch $$pkgs
 
 # The daemon with the owner channel, built with the owner channel's build tag
 # into build/owner/, which git ignores, and nothing else: no console, no holder,
