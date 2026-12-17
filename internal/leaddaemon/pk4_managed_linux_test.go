@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"ataniq/internal/approval/controlcard"
 	lp "ataniq/internal/launchpolicy"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadregistry"
@@ -110,8 +109,8 @@ func pk4ProducerTrialFor(t *testing.T, enabled bool, b wire.LaunchBinding) (pk4M
 	want.Rows = append(want.Rows, hooks)
 	p := pk4ManagedProducer{
 		Approved: pk4Approved{
-			Binding: b, Definition: controlcard.Definition{Revision: "7", SHA256: pk4Digest(inputs)},
-			ProfileDigest: e.Intent.ProfileDigest, Provider: controlcard.Provider(card.Provider),
+			Binding: b, DefinitionRevision: "7", DefinitionSHA256: pk4Digest(inputs),
+			ProfileDigest: e.Intent.ProfileDigest, Provider: card.Provider,
 			PolicyDigest: policy.Digest(), Recognizer: "plan", Want: d.in.Want, Manifest: want,
 			HookSettings: []lp.Measurement{hooks},
 		},
@@ -265,7 +264,7 @@ func TestPK4ManagedProducer(t *testing.T) {
 		})
 	}
 
-	for _, name := range []string{"project", "argv", "env", "class", "no card"} {
+	for _, name := range []string{"project", "argv", "env", "revision", "card class", "class", "no card"} {
 		t.Run("pinned inputs/"+name, func(t *testing.T) {
 			p, _ := pk4ProducerTrial(t, true)
 			m, err := managedprovision.Decode(p.Inputs)
@@ -279,6 +278,10 @@ func TestPK4ManagedProducer(t *testing.T) {
 				m.Agent.Argv[2] = "--model=m1"
 			case "env":
 				m.Agent.Env[1] = "ALPHA_HOME=/h2"
+			case "revision":
+				m.Card.Definition.Revision = "8"
+			case "card class":
+				m.Card.Provider.Class = "ask"
 			case "class":
 				m.Card.Provider.Class = "ask"
 				p.Approved.Provider.Class = "ask"
@@ -289,7 +292,7 @@ func TestPK4ManagedProducer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			p.Approved.Definition.SHA256 = pk4Digest(p.Inputs)
+			p.Approved.DefinitionSHA256 = pk4Digest(p.Inputs)
 			if _, err := p.produce(t.Context(), pk4TestBinding()); !errors.Is(err, errPK4Managed) {
 				t.Fatalf("want refusal even with matching definition digest, got %v", err)
 			}
