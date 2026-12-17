@@ -64,11 +64,6 @@ func composeDeskFixture(t *testing.T, x *mrRun) *managedDaemon {
 	m := &managedDaemon{cfg: x.cfg, daemon: daemon{Config: x.cfg.Config, log: x.log}}
 	m.cfg.Rand = rand.Reader
 	ctx := context.Background()
-	for _, dir := range []string{m.cfg.ControlDir, m.cfg.GateDir} {
-		if err := ensureStateDir(dir); err != nil {
-			t.Fatal(err)
-		}
-	}
 	if err := m.openRegistry(ctx, mrBoot); err != nil {
 		t.Fatal(err)
 	}

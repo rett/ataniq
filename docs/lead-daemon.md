@@ -40,6 +40,33 @@ An approved and confirmed dev desk start that passes preflight reaches the
 home bind and can start the holder and the lead.
 See the [managed desk guide](desk-control.md).
 
+### Managed control journal recovery
+
+Only a fresh managed instance can start a new control history. Before
+creating the daemon lock or opening the registry, the daemon checks that
+`daemon.lock`, `registry/`, `gate/`, `control/` and `control.pin` are all
+absent from the initialized state folder. Under the daemon lock it creates
+the pin and both store directories exclusively. The private 0600 pin binds
+the instance authority and incarnation to the journal inode, journal ID and
+SHA-256 of the complete file. Each successful write syncs the journal and
+then the pin.
+
+On restart, the daemon checks the entire format 2 journal and the pin
+before opening for append. A missing store, mismatched or missing pin,
+inconsistent `key-add.used` marker, incomplete line or interrupted update
+between syncs leaves the desk, admin listener and seat gate off. Check
+the daemon log for `desk: off` even when read-only status is ready.
+
+There is no automatic adoption of existing unpinned installations, including
+format 2, and no in-place migration or reset command. Preserve the stopped
+instance and all approval and receipt evidence for owner review. Do not
+remove markers, regenerate the pin or copy a journal over another. Even
+a byte-identical copy on a new inode requires review. The pin relies on
+the private state root. It cannot detect coordinated rollback of all state,
+complete erasure of all startup evidence or a writer able to forge both files.
+
+### Managed start checks
+
 In the dev launch build, after the seat approves a start and before the home
 binds it, the daemon's start preflight checks that the role is a lead and its
 registry entry belongs to this daemon. The waiver must be valid for this

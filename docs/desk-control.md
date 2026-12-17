@@ -361,9 +361,9 @@ The opening record binds that request and its new epoch to the seat key's
 display ID, the verified control challenge (`decision_digest`) and the digest
 of the signed assertion (`assertion_digest`). A failed append refuses the
 opening. Close and lock records identify the actor and reason. New journals
-use format 2. Opening an existing format 1 file preserves its history and
-writes the format change on the next run record. Older daemon versions will
-refuse the upgraded file. Format 2 requires every `lead2/` directory
+use format 2. Managed startup requires the matching
+[control pin](lead-daemon.md#managed-control-journal-recovery) and refuses
+legacy files without upgrading them. Format 2 requires every `lead2/` directory
 target, including a short printable one, to name a nonempty authority,
 project, role and binding with a positive generation. Format 1 replay
 treats printable journal identifiers up to 256 bytes as opaque. Longer

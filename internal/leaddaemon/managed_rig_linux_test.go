@@ -98,6 +98,18 @@ func newMRRig(t *testing.T) *mrRig {
 	}
 	r := &mrRig{t: t, state: state, id: id,
 		pins: leadregistry.HomePins{Key: mrHomePub(), LedgerID: mrLedger, LaunchLogID: mrLog, BootID: mrBoot}}
+	// Tests prepopulate the registry. Provision its control store while
+	// the instance is still fresh, as a first managed start would.
+	m := &managedDaemon{daemon: daemon{Config: Config{StateDir: state, Clock: newMRSleeper()}},
+		cfg: ManagedConfig{Instance: id, Rand: rand.Reader, GateDir: filepath.Join(state, SeatGateDirName), ControlDir: filepath.Join(state, "control")}}
+	m.freshControl = m.firstManagedStart()
+	j, err := m.openJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
 	r.open()
 	return r
 }
