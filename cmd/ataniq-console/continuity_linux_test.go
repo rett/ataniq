@@ -21,12 +21,16 @@ import (
 // Pin the reviewed text, including the banner's exact build spelling. Read
 // declarations as data without importing a provider or injection package.
 type terminalFixture struct {
-	version, bannerVersion, digest string
+	version, bannerVersion, answer, digest string
 }
 
 var terminalFixtures = []terminalFixture{
-	{"2.1.325", "2.1.325", "ce61115aa35e4d17a84b09e5803983395c7b6a65bac4d2b1bce36e7bcd466e04"},
-	{"0.169", "0.169.0", "003beb5ebf0b5103ee4fe82a9fd73e5ed9d6d1a46361b93f74ed1001bf28dbc6"},
+	{"2.1.325", "2.1.325", "gets ACK N as the whole", "ce61115aa35e4d17a84b09e5803983395c7b6a65bac4d2b1bce36e7bcd466e04"},
+	{"0.169", "0.169.0", "• ACK N", "003beb5ebf0b5103ee4fe82a9fd73e5ed9d6d1a46361b93f74ed1001bf28dbc6"},
+}
+
+func (f terminalFixture) hasAnswer(text string) bool {
+	return strings.Count(text, f.answer) == 1
 }
 
 func (f terminalFixture) load(t *testing.T) (banner, screen string) {
@@ -91,8 +95,17 @@ func TestTerminalFixtures(t *testing.T) {
 			}
 			next.Write([]byte("RX:63\r\n"))
 			text := next.TextSnapshot().Text
+			// Stop at the end of the prompt, which itself quotes ACK N.
+			const promptEnd = "else, and use no tools for it."
+			before, _, ok := strings.Cut(text, promptEnd)
+			if !ok || !strings.Contains(before, "ACK N") {
+				t.Fatalf("missing recorded prompt:\n%s", text)
+			}
+			if f.hasAnswer(before + promptEnd) {
+				t.Fatalf("prompt alone matched the answer %q", f.answer)
+			}
 			if !strings.HasPrefix(text, "AFTER-DETACH\nRX:61\n") || strings.Count(text, banner) != 1 ||
-				!strings.Contains(text, "? for shortcuts") || !strings.Contains(text, "\nRX:62\nRX:63\n") {
+				!f.hasAnswer(text) || !strings.Contains(text, "? for shortcuts") || !strings.Contains(text, "\nRX:62\nRX:63\n") {
 				t.Fatalf("fixture or echoes lost:\n%s", text)
 			}
 		})
@@ -163,10 +176,10 @@ func TestTerminalContinuity(t *testing.T) {
 			}
 			expect := func(d *driver, marker, input string) {
 				t.Helper()
-				d.waitViewAll(banner, "ACK N", "? for shortcuts", marker)
+				d.waitViewAll(banner, f.answer, "? for shortcuts", marker)
 				d.waitReceived(hexOf(input))
 				view := d.view()
-				if strings.Count(view, banner) != 1 || strings.Count(view, marker) != 1 ||
+				if strings.Count(view, banner) != 1 || !f.hasAnswer(view) || strings.Count(view, marker) != 1 ||
 					(marker == "AFTER-DETACH" && strings.Contains(view, "BEFORE-DETACH")) {
 					t.Fatalf("stale or duplicated screen:\n%s", view)
 				}

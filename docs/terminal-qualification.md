@@ -9,16 +9,21 @@ sh scripts/go-tool.sh test ./cmd/ataniq-console/ -count=1 -run '^TestTerminalCon
 ```
 
 `TestTerminalContinuity` uses the [scratch attach](terminal-console.md#attaching-to-a-holder)
-console model and a real holder session. The test stands in for the daemon.
+console model and a real holder session. The test holds the daemon lock
+and registers tickets itself. No daemon runs.
 The PTY child is the test binary in fake-agent mode. It prints the recorded
 `idle-after-turn.txt` screen for each of the two [terminal builds](../packs/README.md)
 with screen evidence, 2.1.325 and 0.169 (banner alias 0.169.0).
 `TestTerminalFixtures` checks the same file digests, declaration sources,
 build spellings and pane snapshot restore without a PTY or socket.
+It also checks that the prompt alone, which quotes `ACK N`, fails the
+answer check for each recording.
 
-For each recording, the viewer and scratch writer see the build banner,
-acknowledgment and footer. The viewer tries keys and paste. While it is
-detached the writer advances a screen marker, then detaches too. The test
+On attach and reattach, the viewer and scratch writer must see the build
+banner, footer and exactly one copy of the recorded answer fragment
+(`gets ACK N as the whole` for 2.1.325 and `• ACK N` for 0.169).
+The viewer tries keys and paste, then detaches. The writer advances a
+screen marker while the viewer is away, then detaches too. The test
 checks clean detach events, empty client slots, the same live child, lead
 and epoch, and refusal of each spent ticket. Fresh tickets restore the
 updated screen. Both consoles must show exactly the writer's `abc` echoes
@@ -36,6 +41,7 @@ zero refused viewer inputs because the console should send none.
   lead and epoch. The desk still says `Provider unverified`.
 
 The scratch holder reports `fake 1.2.3`. The fixture banner is screen text
-only. These checks establish no live provider identity, launch, real
-terminal interaction, managed end-to-end continuity or recovery across a
-holder restart. There is no managed writer.
+only. This regression neither runs nor qualifies a native provider.
+It leaves live provider identity, launch, real terminal interaction,
+managed end-to-end continuity and recovery across a holder restart
+untested. There is no managed writer.
