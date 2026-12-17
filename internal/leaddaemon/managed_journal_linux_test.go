@@ -102,7 +102,7 @@ func TestManagedJournalRestart(t *testing.T) {
 				t.Fatal("stopped reader accepted damaged state")
 			}
 			x := newMRRun(t, r)
-			next := composeDeskFixture(t, x)
+			next := tryComposeDeskFixture(t, x)
 			if damage == "none" {
 				if next.desk == nil {
 					t.Fatal(x.log)
@@ -228,6 +228,30 @@ type restartClock struct {
 }
 
 func (c *restartClock) Now() time.Time { return c.now }
+
+func TestManagedJournalFirstStartClock(t *testing.T) {
+	r := newControlRig(t)
+	x := newMRRun(t, r)
+	clock := &restartClock{x.clock, cgStart.Add(-time.Nanosecond)}
+	x.cfg.Clock = clock
+	m := tryComposeDeskFixture(t, x)
+	if m.journal != nil || m.desk != nil || x.desk != nil || m.adminL != nil || x.gate.served != 0 ||
+		!strings.Contains(x.log.String(), "control clock behind sealed history") {
+		t.Fatalf("expected first start to refuse the future seal, log:\n%s", x.log)
+	}
+	if err := m.reg.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The refusal must leave the original two records ready for a retry.
+	clock.now = cgStart
+	next := newMRRun(t, r)
+	next.cfg.Clock = clock
+	m = composeDeskFixture(t, next)
+	if m.journal.lines != 3 || !m.journal.NewestAt().Equal(cgStart) {
+		t.Fatalf("retry: %d records, newest %v", m.journal.lines, m.journal.NewestAt())
+	}
+}
 
 func TestManagedJournalRestartSealedHistory(t *testing.T) {
 	for _, cause := range []string{"future restriction", "future seat act", "gap", "unmatched unlock", "unclean"} {
@@ -394,7 +418,7 @@ func TestManagedJournalRestartSealFailure(t *testing.T) {
 		t.Fatal("published unsynced seal", err)
 	}
 	closeSweepStores(t, m)
-	if next := composeDeskFixture(t, newMRRun(t, r)); next.desk != nil {
+	if next := tryComposeDeskFixture(t, newMRRun(t, r)); next.desk != nil {
 		t.Fatal("served failed shutdown")
 	}
 }

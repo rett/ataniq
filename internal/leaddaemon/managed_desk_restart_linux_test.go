@@ -108,7 +108,7 @@ func TestManagedDeskRestartRefusesUncertainEvidence(t *testing.T) {
 			}
 			closeSweepStores(t, m)
 			x := newMRRun(t, r)
-			m = composeDeskFixture(t, x)
+			m = tryComposeDeskFixture(t, x)
 			if m.desk != nil || x.desk != nil || m.adminL != nil || x.gate.served != 0 {
 				t.Fatal("accepted unverifiable history")
 			}
@@ -195,7 +195,7 @@ func TestManagedDeskRestartPinFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			next := newMRRun(t, r)
-			n := composeDeskFixture(t, next)
+			n := tryComposeDeskFixture(t, next)
 			if n.desk != nil || next.desk != nil || n.adminL != nil || next.gate.served != 0 {
 				t.Fatal("served unsealed history")
 			}
@@ -332,7 +332,7 @@ func TestManagedJournalRestartOutcomeCheckpoint(t *testing.T) {
 		t.Fatal("redispatched")
 	}
 	closeSweepStores(t, m)
-	if next := composeDeskFixture(t, newMRRun(t, x.r)); next.desk != nil {
+	if next := tryComposeDeskFixture(t, newMRRun(t, x.r)); next.desk != nil {
 		t.Fatal("served failed checkpoint")
 	}
 }

@@ -31,6 +31,10 @@ const controlSeal = controlPin + ".tmp"
 // it just created or explicitly restored, never on a retry with an existing
 // identity. A partial publication requires owner review.
 func InitManagedControl(root *os.File, binding instanceid.Binding) error {
+	return initManagedControl(root, binding, time.Now)
+}
+
+func initManagedControl(root *os.File, binding instanceid.Binding, now func() time.Time) error {
 	id, err := instanceid.LoadRoot(root)
 	if err != nil {
 		return err
@@ -48,7 +52,7 @@ func InitManagedControl(root *os.File, binding instanceid.Binding) error {
 			return fmt.Errorf("managed init: cannot establish absence of %s", name)
 		}
 	}
-	j, err := openManagedJournal(state, filepath.Join(state, "control"), filepath.Join(state, SeatGateDirName), binding, controljournal.Options{Now: time.Now, Rand: rand.Reader}, true, "", nil)
+	j, err := openManagedJournal(state, filepath.Join(state, "control"), filepath.Join(state, SeatGateDirName), binding, controljournal.Options{Now: now, Rand: rand.Reader}, true, "", nil)
 	if err != nil {
 		return err
 	}

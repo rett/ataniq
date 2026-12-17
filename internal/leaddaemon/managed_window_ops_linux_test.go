@@ -47,7 +47,7 @@ type windowFixture struct {
 
 func newWindowFixture(t *testing.T) *windowFixture {
 	t.Helper()
-	r := newMRRig(t)
+	r := newControlRig(t)
 	r.define("alpha")
 	_, in := r.requested("alpha")
 	return composeWindowFixture(t, newMRRun(t, r), fmt.Sprintf("launch/%d/%s", in.Epoch, in.ID))
