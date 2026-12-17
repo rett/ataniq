@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,17 +23,37 @@ func publish(ctx context.Context, updates chan<- *deskScreen, s *deskScreen) boo
 	}
 }
 
-// manageDesk discards all state (including pending keyboard input) before
-// trying the configured socket again. Every dial repeats the greeting check.
-func manageDesk(ctx context.Context, conn net.Conn, dial func() (net.Conn, error), views *Views, updates chan<- *deskScreen, keys <-chan deskKey) error {
+// Only the last notice and unresolved receipts survive a reconnect. Never
+// carry window state, grants, confirmations or keyboard input across it.
+type deskOutcome struct {
+	note    string
+	pending pendingCommands
+}
+
+func (o deskOutcome) viewer() deskState {
+	return deskState{note: o.note, pending: o.pending}
+}
+
+// Read only after the worker stops, including when the terminal failed
+// before it could paint the last submission. Never interpolate an error,
+// directory field, notice or payload from the peer into this diagnostic.
+func (o *deskOutcome) diagnostic() string {
+	var lines []string
+	for _, p := range o.pending.items[:o.pending.count] {
+		// Both fields are local: a binding constant and freshID().
+		lines = append(lines, p.Op+": Outcome unknown for command "+p.Command.CommandID)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (outcome *deskOutcome) manageDesk(ctx context.Context, conn net.Conn, dial func() (net.Conn, error), views *Views, updates chan<- *deskScreen, keys <-chan deskKey) error {
 	defer views.Close()
 	c, err := openDesk(ctx, conn)
 	if err != nil {
 		return err
 	}
-	var outcome string
 	for {
-		err = connectedDesk(ctx, c, dial, views, updates, keys, &outcome)
+		err = connectedDesk(ctx, c, dial, views, updates, keys, outcome)
 		c.Close()
 		if ctx.Err() != nil {
 			return nil
@@ -40,7 +61,7 @@ func manageDesk(ctx context.Context, conn net.Conn, dial func() (net.Conn, error
 		if !errors.Is(err, errDeskDropped) {
 			return err
 		}
-		if !publish(ctx, updates, &deskScreen{deskState: deskState{note: outcome}, waiting: "disconnected; reconnecting as viewer"}) {
+		if !publish(ctx, updates, &deskScreen{deskState: outcome.viewer(), waiting: "disconnected; reconnecting as viewer"}) {
 			return nil
 		}
 		c, err = reconnectDesk(ctx, dial)
@@ -89,8 +110,9 @@ func reconnectDesk(ctx context.Context, dial func() (net.Conn, error)) (*clienta
 
 var errDeskDropped = errors.New("desk connection ended")
 
-func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (net.Conn, error), views *Views, updates chan<- *deskScreen, keys <-chan deskKey, outcome *string) error {
-	s := deskScreen{deskState: deskState{note: *outcome}}
+func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (net.Conn, error), views *Views, updates chan<- *deskScreen, keys <-chan deskKey, outcome *deskOutcome) error {
+	s := deskScreen{deskState: outcome.viewer()}
+	defer func() { outcome.pending = s.pending }()
 	var closeView func()
 	endView := func() {
 		if closeView != nil {
@@ -127,7 +149,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 		for retries := 0; errors.Is(err, errStaleDirectory) && retries < maxRetries; retries++ {
 			s.confirm = desk.Confirmation{}
 			endView()
-			if !publish(read, updates, &deskScreen{deskState: deskState{note: s.note}, waiting: "refreshing directory"}) {
+			if !publish(read, updates, &deskScreen{deskState: deskState{note: s.note, pending: s.pending}, waiting: "refreshing directory"}) {
 				return read.Err()
 			}
 			err = readOnce(read)
@@ -220,7 +242,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 								cancel()
 								return call.Err()
 							}
-							err = s.submit(call, c, prompt, outcome)
+							err = s.submit(call, c, prompt, &outcome.note)
 							if err == nil && prompt.Op == clientapi.OpWindowClose {
 								err = readOnce(call)
 							}
@@ -233,6 +255,20 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 					if e := recoverCall(err); e != nil {
 						return e
 					}
+				}
+				continue
+			}
+			if k.key == 'n' && s.pending.canCycle() {
+				s.pending.next()
+				s.note, outcome.note = "", ""
+				continue
+			}
+			if k.key == 'r' && s.pending.current().Op != "" {
+				call, cancel := context.WithTimeout(ctx, 5*time.Second)
+				err := s.lookupReceipt(call, c, &outcome.note)
+				cancel()
+				if err != nil {
+					return err
 				}
 				continue
 			}

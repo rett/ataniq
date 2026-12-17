@@ -79,7 +79,9 @@ type controlFixture struct {
 	journalUnavailable bool
 	noRows             bool
 	// dropOp closes the parent's connection, once, when this operation arrives.
-	dropOp string
+	dropOp      string
+	lookupReply any
+	leadResult  string
 	// refuseCode is the error code of refuseOp's refusal (forbidden when empty).
 	refuseCode clientapi.ErrorCode
 	// badStatus answers window.status with a reply that is not a status.
@@ -273,6 +275,8 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 		ops = append(ops, "lead.start")
 	}
 	switch r.Op {
+	case clientapi.OpReceiptLookup:
+		return f.lookupReply
 	case "hello":
 		dir := fmt.Sprintf("dir-%d", f.directoryVersion)
 		caps := clientapi.TargetCapabilities{dir: {"directory.list", "window.close", "desk.lock"}, f.row.Target: ops}
@@ -391,7 +395,11 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 		if err != nil {
 			return nil
 		}
-		return clientapi.Admitted{CommandID: cmd.CommandID, Admission: "admission", Receipt: clientapi.LeadReceipt{Result: "done", Launch: cmd.Launch}}
+		result := f.leadResult
+		if result == "" {
+			result = "done"
+		}
+		return clientapi.Admitted{CommandID: cmd.CommandID, Admission: "admission", Receipt: clientapi.LeadReceipt{Result: result, Launch: cmd.Launch}}
 	}
 	return nil
 }
@@ -525,6 +533,7 @@ type controlWorker struct {
 	// stopped, so that the cleanup does not wait for a second one.
 	done    <-chan error
 	stopped bool
+	outcome deskOutcome // read only after done
 }
 
 func (f *controlFixture) worker() *controlWorker {
@@ -556,7 +565,7 @@ func (f *controlFixture) startWorker() (*controlWorker, <-chan error) {
 	done := make(chan error, 1)
 	views := testViews()
 	views.args = []string{"hostile-grid"}
-	go func() { done <- manageDesk(ctx, conn, f.dial, views, w.updates, w.keys) }()
+	go func() { done <- w.outcome.manageDesk(ctx, conn, f.dial, views, w.updates, w.keys) }()
 	w.done = done
 	return w, done
 }
@@ -976,7 +985,7 @@ func TestDeskStaleDirectoryLimit(t *testing.T) {
 		f.refuseLists = 10
 		conn, _ := f.dial()
 		updates := make(chan *deskScreen, 10)
-		err := manageDesk(t.Context(), conn, f.dial, NewViews(), updates, nil)
+		err := new(deskOutcome).manageDesk(t.Context(), conn, f.dial, NewViews(), updates, nil)
 		var refusal *clientapi.Error
 		if !errors.As(err, &refusal) || refusal.Code != clientapi.CodeForbidden {
 			t.Fatalf("permanent directory refusal: %v", err)
@@ -997,7 +1006,7 @@ func TestDeskForbiddenCommandIsNotRetried(t *testing.T) {
 	defer cancel()
 	w := &controlWorker{t: t, updates: make(chan *deskScreen), keys: make(chan deskKey)}
 	done := make(chan error, 1)
-	go func() { done <- manageDesk(ctx, conn, f.dial, NewViews(), w.updates, w.keys) }()
+	go func() { done <- w.outcome.manageDesk(ctx, conn, f.dial, NewViews(), w.updates, w.keys) }()
 	w.next()
 	w.press('b')
 	before := f.requestIndex()

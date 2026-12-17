@@ -244,28 +244,44 @@ func (h *deskOperations) finish(adm deskcontrol.Admission, out clientapi.LeadRec
 }
 
 func (h *deskOperations) RecoverReceipt(ctx context.Context, target, op string, params json.RawMessage) *clientapi.Admitted {
-	if op != clientapi.OpBrakeStop && op != clientapi.OpLeadStop && op != clientapi.OpLeadStart && op != clientapi.OpStartRequest {
-		return nil
-	}
 	p, pok := clientapi.PrincipalFromContext(ctx)
 	conn, cok := clientapi.ConnFromContext(ctx)
 	if !pok || !cok {
 		return nil
 	}
-	cmd, err := clientapi.DecodeLeadCommand(op, params)
-	if err == nil {
-		kind := deskcontrol.OpStop
-		if op == clientapi.OpLeadStart {
-			kind = deskcontrol.OpStart
+	// Never advertise lead.receipt as a dispatch capability. A miss, even
+	// for a malformed lookup, must not count against the live window.
+	if op == clientapi.OpReceiptLookup {
+		q, err := clientapi.DecodeReceiptLookup(params)
+		if err != nil {
+			return nil
 		}
-		if op == clientapi.OpBrakeStop {
-			kind = deskcontrol.OpBrakeStop
-		}
-		old, _ := h.previous(p, commandAdmission(cmd, target, kind), cmd.Card)
-		if old.receipt != nil {
-			return old.receipt
+		return h.lookupReceipt(p, target, q.Op, q.Command)
+	}
+	if op != clientapi.OpBrakeStop && op != clientapi.OpLeadStop && op != clientapi.OpLeadStart && op != clientapi.OpStartRequest {
+		return nil
+	}
+	if cmd, err := clientapi.DecodeLeadCommand(op, params); err == nil {
+		if receipt := h.lookupReceipt(p, target, op, cmd); receipt != nil {
+			return receipt
 		}
 	}
 	h.m.desk.NoteRefusal(p, conn)
 	return nil
+}
+
+func (h *deskOperations) lookupReceipt(p clientapi.Principal, target, op string, cmd clientapi.LeadCommand) *clientapi.Admitted {
+	var kind deskcontrol.Op
+	switch op {
+	case clientapi.OpLeadStart:
+		kind = deskcontrol.OpStart
+	case clientapi.OpLeadStop:
+		kind = deskcontrol.OpStop
+	case clientapi.OpBrakeStop:
+		kind = deskcontrol.OpBrakeStop
+	default:
+		return nil
+	}
+	old, _ := h.previous(p, commandAdmission(cmd, target, kind), cmd.Card)
+	return old.receipt
 }

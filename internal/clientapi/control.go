@@ -9,10 +9,11 @@ import (
 )
 
 const (
-	OpStartRequest = "lead.start-request"
-	OpLeadStart    = "lead.start"
-	OpLeadStop     = "lead.stop"
-	OpBrakeStop    = "lead.brake-stop"
+	OpStartRequest  = "lead.start-request"
+	OpLeadStart     = "lead.start"
+	OpLeadStop      = "lead.stop"
+	OpBrakeStop     = "lead.brake-stop"
+	OpReceiptLookup = "lead.receipt"
 )
 
 // LeadCommand carries the desk's stable command ID and the launch the
@@ -24,6 +25,28 @@ type LeadCommand struct {
 	CommandID   string `json:"command_id"`
 	Launch      string `json:"launch"`
 	WindowEpoch uint64 `json:"window_epoch,omitempty"`
+}
+
+// ReceiptLookup is sent to the original target under OpReceiptLookup only.
+// Op names the journal entry to compare, never an operation to dispatch.
+type ReceiptLookup struct {
+	Op      string      `json:"op"`
+	Command LeadCommand `json:"command"`
+}
+
+// DecodeReceiptLookup accepts only commands that carry an admission ID
+// in their reply. The command's own version and field rules apply.
+func DecodeReceiptLookup(raw json.RawMessage) (ReceiptLookup, error) {
+	fields, ok := strictObject(raw, "op", "command")
+	op, valid := strictString(fields["op"])
+	if !ok || !valid || (op != OpLeadStart && op != OpLeadStop && op != OpBrakeStop) {
+		return ReceiptLookup{}, errors.New("invalid receipt lookup")
+	}
+	cmd, err := DecodeLeadCommand(op, fields["command"])
+	if err != nil {
+		return ReceiptLookup{}, err
+	}
+	return ReceiptLookup{Op: op, Command: cmd}, nil
 }
 
 // DecodeLeadCommand requires the exact field set for this operation.
@@ -83,8 +106,9 @@ type LeadReceipt struct {
 	Launch string `json:"launch,omitempty"`
 }
 
-// ReceiptReader looks up a previous admission when the operation is no
-// longer advertised. Recovery must never dispatch an effect.
+// ReceiptReader looks up a previous admission for an unadvertised operation.
+// OpReceiptLookup always takes this path, even when the original command
+// is still offered. Recovery must never dispatch an effect.
 type ReceiptReader interface {
 	RecoverReceipt(ctx context.Context, target, op string, params json.RawMessage) *Admitted
 }
