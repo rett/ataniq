@@ -24,6 +24,7 @@ type deskState struct {
 	index      int
 	caps       clientapi.TargetCapabilities
 	status     statusRead
+	root       clientapi.DeskStopStatus
 	requestID  string
 	card       clientapi.DeskCard
 	startCard  string
@@ -33,8 +34,8 @@ type deskState struct {
 	pending    pendingCommands
 
 	// requestTarget and requestLaunch identify the held request after any
-	// observed rebind. Until the opening is observed, only the requested
-	// launch can establish that the request ended.
+	// observed rebind. Until the opening is observed, only seat status on
+	// the requested launch or a verified root window can settle it by read.
 	requestTarget, requestLaunch string
 	// Earliest observed request or card deadline, retained after the code
 	// is cleared so a replacement launch cannot pin selection indefinitely.
@@ -60,7 +61,18 @@ type deskState struct {
 
 // Screens derived from the same prompt share this cancellation flag. A new
 // prompt, even for the same command and selection, gets its own generation.
-type confirmationGeneration struct{ cancelled atomic.Bool }
+type confirmationGeneration struct {
+	cancelled   atomic.Bool
+	rootExpires time.Time // nonzero only for a Stop reviewed under root authority
+}
+
+func (s deskState) confirmationLine() string {
+	line := s.confirm.Line()
+	if line != "" && s.confirm.Op == clientapi.OpLeadStop && s.generation != nil && !s.generation.rootExpires.IsZero() {
+		return "ROOT stop-only   " + line
+	}
+	return line
+}
 
 func (s deskState) promptLive() bool {
 	return s.confirm.Op != "" && s.generation != nil && !s.generation.cancelled.Load()
@@ -72,12 +84,21 @@ func (s deskState) row() clientapi.DirectoryRow {
 	}
 	return clientapi.DirectoryRow{}
 }
+
 func (s deskState) selection() desk.Selection {
+	return s.selectionFor("")
+}
+
+func (s deskState) selectionFor(op string) desk.Selection {
 	in := s.viewInput(time.Now())
-	return desk.Selection{
+	sel := desk.Selection{
 		Target: in.Selected.Target, Launch: in.Selected.Launch, Role: s.row().LeadRole,
 		Count: in.count(), Epoch: in.ownEpoch(), CardID: s.startCard,
 	}
+	if op == clientapi.OpLeadStop && in.rootLive() {
+		sel.Epoch, sel.Count = in.Root.Epoch, in.confirmedCount(in.Root.Coordinators)
+	}
+	return sel
 }
 
 func (s deskState) offered(op string) bool {
@@ -106,6 +127,7 @@ func (s deskState) viewInput(now time.Time) viewInput {
 		DirectoryOps:   s.caps[s.directoryTarget()],
 		DirectoryCount: row.Coordinators,
 		Read:           s.status,
+		Root:           s.root,
 		Now:            now,
 		RequestRow:     clientapi.WindowTarget{Target: s.requestTarget, Launch: s.requestLaunch},
 		RequestID:      s.requestID,
@@ -135,6 +157,7 @@ func (s *deskState) clearCard() {
 }
 func (s *deskState) forgetSelection() {
 	s.status = statusRead{}
+	s.root = clientapi.DeskStopStatus{}
 	s.confirm = desk.Confirmation{}
 	if s.requestID == "" || s.card.ID != s.requestID {
 		s.clearCard()
@@ -175,6 +198,7 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	// window status, whatever the last pass read: a pass that fails leaves it
 	// unknown, so no card is shown from it.
 	s.status = statusRead{}
+	s.root = clientapi.DeskStopStatus{}
 	hello, err := c.Hello(ctx)
 	if err != nil {
 		return err
@@ -201,6 +225,7 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 	if s.startCard != "" && sel.Target != "" && (sel.Target != s.startTarget || sel.Launch != s.startLaunch) {
 		s.clearCard()
 	}
+	seatOffered := sel.Target != "" && s.offered(clientapi.OpWindowStatus)
 	if sel.Target == "" {
 		// Keep the card of the request, and a start card that still waits:
 		// neither is shown without a row, and the status of the lead
@@ -211,11 +236,15 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 		}
 	} else {
 		s.status.Target, s.status.Launch = sel.Target, sel.Launch
-		if !s.offered(clientapi.OpWindowStatus) {
+		if !seatOffered {
 			s.status.Outcome = notOffered
 		}
 	}
-	if sel.Target != "" && s.offered(clientapi.OpWindowStatus) {
+	if !seatOffered {
+		if err := s.readRootStop(ctx, c); err != nil {
+			return err
+		}
+	} else {
 		var raw json.RawMessage
 		err := c.Call(ctx, sel.Target, clientapi.OpWindowStatus, map[string]any{"v": 1, "launch": sel.Launch}, &raw)
 		received := time.Now()
@@ -260,6 +289,46 @@ func (s *deskState) refresh(ctx context.Context, c deskRPC) error {
 		} else {
 			s.confirm = desk.Confirmation{}
 		}
+	}
+	return nil
+}
+
+// A root window cannot coexist with a pending seat request or a seat
+// window. If stale seat state pins navigation on an uncovered (or vanished)
+// row, verify a covered row before retiring it. Never transfer that row's
+// authority to the selection.
+func (s *deskState) readRootStop(ctx context.Context, c deskRPC) error {
+	row := s.row()
+	if !rootStopOffered(s.caps[row.Target]) || row.Launch == nil {
+		if s.requestID == "" {
+			return nil
+		}
+		i := slices.IndexFunc(s.rows, func(r clientapi.DirectoryRow) bool {
+			return r.Launch != nil && rootStopOffered(s.caps[r.Target])
+		})
+		if i < 0 {
+			return nil
+		}
+		row = s.rows[i]
+	}
+	launch := row.Launch.ID()
+	var raw json.RawMessage
+	err := c.Call(ctx, row.Target, clientapi.OpWindowStopStatus, map[string]any{"v": 1, "launch": launch}, &raw)
+	var refusal *clientapi.Error
+	if errors.As(err, &refusal) && refusal.Code == clientapi.CodeForbidden {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	st, err := clientapi.DecodeDeskStopStatus(raw, row.Target, launch)
+	if err != nil || !time.Now().Before(st.ExpiresAt) {
+		return err
+	}
+	s.dropRequest()
+	s.clearCard()
+	if s.row().Target == row.Target {
+		s.root = st
 	}
 	return nil
 }
@@ -371,9 +440,12 @@ func (s deskState) canSubmit(c desk.Confirmation) bool {
 	switch c.Op {
 	case clientapi.OpWindowClose, clientapi.OpDeskLock:
 		return s.can(c.Op)
-	default:
-		return s.selection() == c.Selection && s.can(c.Op)
+	case clientapi.OpLeadStop:
+		if s.generation == nil || !s.generation.rootExpires.Equal(s.root.ExpiresAt) {
+			return false
+		}
 	}
+	return s.selectionFor(c.Op) == c.Selection && s.can(c.Op)
 }
 
 // errReadFailed marks a failed read that an action made before it acted. Such

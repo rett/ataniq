@@ -100,6 +100,7 @@ type controlFixture struct {
 	openingID      string // overrides the opening reported by status
 	omitHeldLaunch bool
 	windowLaunch   *string // window reference independent of the listing
+	rootStatus     *clientapi.DeskStopStatus
 }
 
 func newControlPeer(t *testing.T) *controlFixture {
@@ -286,7 +287,21 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 		for _, o := range f.others {
 			caps[o.Target] = append([]string{}, f.otherOps...)
 		}
+		if root := f.rootStatus; root != nil {
+			for _, row := range append([]clientapi.DirectoryRow{f.row}, f.others...) {
+				caps[row.Target] = []string{clientapi.OpBrakeStop}
+				if root.Target == row.Target {
+					caps[row.Target] = append(caps[row.Target], clientapi.OpLeadStop, clientapi.OpWindowStopStatus)
+				}
+			}
+		}
 		return clientapi.ManagedHelloResult{Protocols: []string{clientapi.ProtocolV2}, Capabilities: caps}
+	case clientapi.OpWindowStopStatus:
+		launch, ok := clientapi.DecodeWindowStatusParams(r.Params)
+		if !ok || f.rootStatus == nil || r.Target != f.rootStatus.Target || launch != f.rootStatus.Launch {
+			return clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "operation refused"}
+		}
+		return *f.rootStatus
 	case "directory.list":
 		if f.refuseLists > 0 {
 			f.refuseLists--
