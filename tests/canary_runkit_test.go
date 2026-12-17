@@ -964,7 +964,7 @@ func TestCanaryRunKitOnlyOneResultGetsTheEnter(t *testing.T) {
 // it is not a way to run a pass.
 func TestCanaryRunKitSelfTestRefusesBadArguments(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no name":            {},
+		"empty name":         {""},
 		"an unknown name":    {"step", "11"},
 		"too few values":     {"balance", "4294967296", "50", "1073741824"},
 		"too many values":    {"balance", "4294967296", "50", "1073741824", "6291456", "1"},
@@ -2523,6 +2523,7 @@ const (
 	canaryPrepareScript = "qualification/canary/run/canary-prepare.sh"
 	canaryResetScript   = "qualification/canary/run/canary-reset.sh"
 	canaryLibScript     = "qualification/canary/run/canary-lib.sh"
+	canaryVersionScript = "qualification/canary/run/canary-version.sh"
 	canaryStubDigest    = "abababababababababababababababababababababababababababababababab"
 )
 
@@ -2531,6 +2532,7 @@ func TestCanaryRunKitHelpersArePlainShell(t *testing.T) {
 	canaryPlainShell(t, canaryResetScript, true)
 	canaryPlainShell(t, canaryPreflightScript, true)
 	canaryPlainShell(t, canaryLibScript, false)
+	canaryPlainShell(t, canaryVersionScript, false)
 	// The kit's scripts are these and no others: a new one is listed here.
 	entries, err := os.ReadDir(filepath.Join(root(t), "qualification/canary/run"))
 	if err != nil {
@@ -2542,11 +2544,11 @@ func TestCanaryRunKitHelpersArePlainShell(t *testing.T) {
 			shells = append(shells, e.Name())
 		}
 	}
-	if want := []string{"canary-lib.sh", "canary-preflight.sh", "canary-prepare.sh", "canary-reset.sh", "canary-run.sh"}; !slices.Equal(shells, want) {
+	if want := []string{"canary-lib.sh", "canary-preflight.sh", "canary-prepare.sh", "canary-reset.sh", "canary-run.sh", "canary-version.sh"}; !slices.Equal(shells, want) {
 		t.Errorf("the scripts of the kit are %v, want %v", shells, want)
 	}
 	// The helpers never answer a prompt and start no unit, daemon or sandbox.
-	for _, rel := range []string{canaryPrepareScript, canaryResetScript, canaryPreflightScript, canaryLibScript} {
+	for _, rel := range []string{canaryPrepareScript, canaryResetScript, canaryPreflightScript, canaryLibScript, canaryVersionScript} {
 		data, err := os.ReadFile(filepath.Join(root(t), rel))
 		if err != nil {
 			t.Fatal(err)
@@ -5440,7 +5442,7 @@ func newCanaryPF(t *testing.T) *canaryPF {
 	}
 
 	// The checkout: the scripts, a template, the code's paths, one commit.
-	for _, name := range []string{"canary-lib.sh", "canary-preflight.sh", "canary-run.sh"} {
+	for _, name := range []string{"canary-lib.sh", "canary-preflight.sh", "canary-run.sh", "canary-version.sh"} {
 		data, err := os.ReadFile(filepath.Join(root(t), "qualification/canary/run", name))
 		if err != nil {
 			t.Fatal(err)

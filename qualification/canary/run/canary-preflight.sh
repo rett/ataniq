@@ -49,6 +49,8 @@ _d=$(cd -P -- "$_d" && pwd -P)
 REPO=$(cd -P -- "$_d/../../.." && pwd -P)
 # shellcheck source=canary-lib.sh
 . "$_d/canary-lib.sh"
+# shellcheck source=canary-version.sh
+. "$_d/canary-version.sh"
 
 ROOT=
 BIN=$REPO/build/canary
@@ -367,10 +369,10 @@ check_live_agent() {
     fix "mktemp -d failed: no home for claude --version" "mktemp -d"
     return 0
   }
-  _vrc=0
-  _vout=$(env -i HOME="$VHOME" "$_claude" --version 2>&1) || _vrc=$?
+  _version_ok=0
+  if cc_version_ok "$_want" env -i HOME="$VHOME" "$_claude" --version; then _version_ok=1; fi
   rmdir -- "$VHOME" 2>/dev/null && VHOME=
-  if [ "$_vrc" -eq 0 ] && [ -n "$_want" ] && printf '%s\n' "$_vout" | grep -qwF -- "$_want"; then
+  if [ "$_version_ok" -eq 1 ]; then
     ok "the claude copy prints the tested version $_want (--version with an empty environment): $_claude"
   else
     _vout=$(printf '%s\n' "$_vout" | awk 'NR == 1 { gsub(/[[:cntrl:]]/, ""); print substr($0, 1, 100); exit }')

@@ -2,6 +2,7 @@ package tests
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -187,7 +188,7 @@ func TestCanaryRunKitPassBPrepareRefuses(t *testing.T) {
 	}
 }
 
-// The copy's --version must name the tested version as a whole word; the output
+// The copy's --version must print the exact tested version line. The output
 // is shown, the root has no mark, and nothing else was made or run.
 func TestCanaryRunKitPassBPrepareRefusesAWrongVersion(t *testing.T) {
 	e := canaryStubKit(t)
@@ -377,6 +378,12 @@ func TestCanaryRunKitPassBNetcheckIsWrittenAndNeverRun(t *testing.T) {
 		"api.anthropic.com", "claude.ai", "platform.claude.com", "console.anthropic.com",
 		"-f -q --config-net -t none -u none -T none -U none --no-map-gw", "--unshare-all --share-net --unshare-user --uid 0 --gid 0", "--cap-drop ALL", "--remount-ro /",
 		"--ro-bind \"$INSTALL\" /ataniq/agent", "/ataniq/agent/claude --version",
+		readFileText(t, canaryVersionScript),
+		`if ! cc_version_ok "$VERSION" core /ataniq/agent/claude --version; then`,
+		`if cc_version_ok "$VERSION" "$@"; then`,
+		`version_line 'sandbox shape' "$SH" "$SELF" --core ver`,
+		`version_line 'under the unit limits' limited ver`,
+		"--pipe --quiet",
 		"systemd-run --user --wait --collect --pipe", "MemoryMax=4294967296", "MemorySwapMax=0", "TasksMax=512",
 		"PASS     ", "FINDING  ", "curl -sS -m 15 -o /dev/null",
 	} {
@@ -401,7 +408,7 @@ func TestCanaryRunKitPassBNetcheckIsWrittenAndNeverRun(t *testing.T) {
 	}
 	// Neither prepare nor any other script of the kit runs it: only prepare
 	// names it, to write it, parse it (sh -n) and say what the owner types.
-	for _, rel := range []string{canaryRunScript, canaryPreflightScript, canaryResetScript, canaryLibScript} {
+	for _, rel := range []string{canaryRunScript, canaryPreflightScript, canaryResetScript, canaryLibScript, canaryVersionScript} {
 		if strings.Contains(readFileText(t, rel), "netcheck") {
 			t.Errorf("%s names netcheck.sh", rel)
 		}
@@ -572,6 +579,89 @@ func TestCanaryRunKitPassBPreflightChecksTheLiveAgent(t *testing.T) {
 	}
 	if strings.Contains(out, "--pass A") {
 		t.Errorf("the preflight of a pass B root names --pass A:\n%s", out)
+	}
+}
+
+func TestCanaryRunKitPassBExactVersion(t *testing.T) {
+	tools := t.TempDir()
+	tr, err := exec.LookPath("tr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(tr, filepath.Join(tools, "tr")); err != nil {
+		t.Fatal(err)
+	}
+	for _, script := range []string{canaryPrepareScript, canaryRunScript} {
+		t.Run(filepath.Base(script), func(t *testing.T) {
+			cmd := exec.Command(testShPath, filepath.Join(root(t), script), "--self-test")
+			cmd.Dir = t.TempDir()
+			cmd.Env = []string{"PATH=" + tools, "HOME=" + cmd.Dir}
+			want := filepath.Base(script) + " self-test: pass B version checks passed\n"
+			if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+				t.Fatalf("version self-test: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+// Exercise preflight only in its stub checkout and step 9 only as an isolated
+// function. The fake executable writes bytes the shell would lose in $(...).
+func TestCanaryRunKitPassBVersionStages(t *testing.T) {
+	v := passBVersion
+	for _, tc := range []struct {
+		name, stdout, stderr string
+		status               int
+		valid                bool
+	}{
+		{"bare", v, "", 0, true},
+		{"label", v + " (Claude Code)\n", "", 0, true},
+		{"stderr only", "", v + "\n", 0, true},
+		{"suffix", v + "-beta\n", "", 0, false},
+		{"patch", v + ".1", "", 0, false},
+		{"two lines", v + "\nwarning\n", "", 0, false},
+		{"blank line", v + "\n\n", "", 0, false},
+		{"empty", "", "", 0, false},
+		{"NUL", v + "\x00 (Claude Code)\n", "", 0, false},
+		{"stderr", v + "\n", "warning\n", 0, false},
+		{"failure", v + "\n", "", 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, agent := passBPF(t)
+			body := fmt.Sprintf("printf '%%b' '%s'\nprintf '%%b' '%s' >&2\nexit %d\n",
+				strings.ReplaceAll(tc.stdout, "\x00", `\0000`), tc.stderr, tc.status)
+			canaryStub(t, filepath.Dir(agent), filepath.Base(agent), body)
+			out, code := p.run()
+			if tc.valid {
+				if code != 0 || !strings.Contains(out, "ok:   the claude copy prints the tested version "+v) {
+					t.Errorf("preflight refused the sample (%d):\n%s", code, out)
+				}
+			} else if code != 1 || !strings.Contains(out, fmt.Sprintf("does not print the tested version %s (exit status %d,", v, tc.status)) {
+				t.Errorf("missing preflight refusal (%d):\n%s", code, out)
+			}
+
+			dir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dir, "ev", "out"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			pre := fmt.Sprintf(`PASS=B CUR=9 AGENT_INSIDE=/ataniq/agent AGENT0=/ataniq/agent/claude RVERSION=%s
+agent_host() { echo '%s'; }
+mktemp() { mkdir "$HOME/empty" && echo "$HOME/empty"; }
+step_head() { :; }
+wait_key() { :; }
+affirm() { echo owner-check; }
+result() { :; }
+done_step() { echo step-done; }`, v, agent)
+			pre += "\n" + readFileText(t, canaryVersionScript)
+			real := []string{"out", "note", "fail", "check", "is_under_agent_bind", "is_rc", "chain_sfx", "runcap", "combined_output", "step_9"}
+			out, code = canaryStepHarness(t, dir, real, pre, "step_9")
+			if code != 0 || strings.Contains(out, "step-done") != tc.valid || strings.Contains(out, "owner-check") != tc.valid ||
+				strings.Contains(out, "FAILED at step 9") != !tc.valid {
+				t.Errorf("step 9 (%d), want valid=%v:\n%s", code, tc.valid, out)
+			}
+			if got := readPassB(t, dir, "ev/out/09-e1-agent-version.out"); got != tc.stdout+tc.stderr {
+				t.Errorf("step 9 version evidence = %q, want %q", got, tc.stdout+tc.stderr)
+			}
+		})
 	}
 }
 

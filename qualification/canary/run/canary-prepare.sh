@@ -62,6 +62,8 @@ _d=$(cd -P -- "$_d" && pwd -P)
 REPO=$(cd -P -- "$_d/../../.." && pwd -P)
 # shellcheck source=canary-lib.sh
 . "$_d/canary-lib.sh"
+# shellcheck source=canary-version.sh
+. "$_d/canary-version.sh"
 
 ROOT=
 PASS=A
@@ -131,54 +133,11 @@ usage() {
   exit 2
 }
 
-# Append the status before the pipe so command substitution preserves every
-# newline. Replace nonprinting bytes (especially NUL) with a disallowed
-# character before the shell captures the combined output.
-version_ok() {
-  _record=$(
-    {
-      _status=0
-      "$@" 2>&1 || _status=$?
-      printf ':%s' "$_status"
-    } | LC_ALL=C tr -c '[:print:]\n' '?'
-  ) || { _vrc=unknown; _vout='cannot read version output'; return 1; }
-  _vrc=${_record##*:}
-  _vout=${_record%:*}
-  # Strip at most one final LF.
-  _lf='
-'
-  _vout=${_vout%"$_lf"}
-  [ "$_vrc" = 0 ] || return 1
-  [ "$_vout" = "$RUNTIME_VERSION" ] || [ "$_vout" = "$RUNTIME_VERSION (Claude Code)" ]
-}
-
-# Exercise the same byte stream and status check with a shell function.
-version_sample() {
-  printf '%b' "$1"
-  printf '%b' "${3:-}" >&2
-  return "$2"
-}
-
-version_self_test() {
-  for _line in "$RUNTIME_VERSION" "$RUNTIME_VERSION (Claude Code)"; do
-    version_ok version_sample "$_line" 0 || cc_die "self-test refused $_line"
-    version_ok version_sample "$_line\n" 0 || cc_die "self-test refused $_line with LF"
-    if version_ok version_sample "$_line\n" 3; then cc_die 'self-test accepted a failed command'; fi
-    if version_ok version_sample "$_line\n" 0 'warning\n'; then cc_die 'self-test ignored stderr'; fi
-    for _bad in '' " $_line" "$_line " "version $_line" "1$_line" "$_line.1" "$_line-beta" \
-      "$_line (other)" "$_line\0000 (Claude Code)" "$_line\r\n" "\n$_line" "$_line\n\n" "$_line\n$_line" \
-      "warning\n$_line" "$_line\nwarning" "\0000$_line" "$_line\0000\n"; do
-      if version_ok version_sample "$_bad" 0; then cc_die "self-test accepted '$_bad'"; fi
-    done
-  done
-  cc_say "$CC_NAME self-test: pass B version checks passed"
-}
-
 # --self-test [NAME VALUE...]: the test entry. It computes and prints only.
 #   pasta-plan PATH   what the pasta choice does with PATH as the default:
 #                     "use PATH", "copy SOURCE", or a refusal
 if [ "${1:-}" = --self-test ]; then
-  if [ "$#" -eq 1 ]; then version_self_test; exit 0; fi
+  if [ "$#" -eq 1 ]; then cc_version_self_test "$RUNTIME_VERSION"; exit 0; fi
   case ${2:-} in
     pasta-plan)
       [ "$#" -eq 3 ] || usage
@@ -391,7 +350,7 @@ if [ "$PASS" = B ]; then
   chmod 0700 -- "$CLAUDE_COPY"
   _vh=$(mktemp -d) || cc_die 'mktemp -d failed: no home for the version check'
   _version_ok=0
-  if version_ok env -i HOME="$_vh" "$CLAUDE_COPY" --version; then _version_ok=1; fi
+  if cc_version_ok "$RUNTIME_VERSION" env -i HOME="$_vh" "$CLAUDE_COPY" --version; then _version_ok=1; fi
   rmdir -- "$_vh" 2>/dev/null || cc_say "note: the version check left files in $_vh; look at them and remove the folder yourself"
   if [ "$_version_ok" -ne 1 ]; then
     cc_say "claude --version (the copy $CLAUDE_COPY, exit status $_vrc) printed:"
@@ -589,8 +548,7 @@ chmod 0600 -- "$HINTFILE"
 
 # netcheck.sh, pass B only: the owner's hand-run check of the network and of
 # the executable in the shape of the sandbox. Prepare writes it and never runs
-# it. Its first lines carry the real values, single-quoted; the body is the
-# template netcheck.sh.in beside this file.
+# it. Embed the version check so the script needs no checkout.
 sq() { printf '%s' "$1" | sed "s/'/'\\\\''/g"; }
 NETCHECK=$ROOT/netcheck.sh
 if [ "$PASS" = B ]; then
@@ -600,7 +558,7 @@ if [ "$PASS" = B ]; then
     printf '%s\n' '#!/bin/sh' '# Written by canary-prepare.sh. Run it by hand, once, before pass B (README.md).' \
       "SELF='$_netcheck_path'" "PASTA='$(sq "$PASTA_USE")'" "BWRAP='$(sq "$BWRAP")'" \
       "INSTALL='$(sq "$ROOT/agent-install")'" "VERSION='$RUNTIME_VERSION'"
-    cat "$_d/netcheck.sh.in"
+    cat "$_d/canary-version.sh" "$_d/netcheck.sh.in"
   } >"$NETCHECK"
   chmod 0700 -- "$NETCHECK"
   sh -n "$NETCHECK" || cc_die "the netcheck script written does not parse: $NETCHECK"
