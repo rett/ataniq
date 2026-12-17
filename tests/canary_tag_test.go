@@ -55,9 +55,15 @@ var canaryAllowedPaths = []string{
 	"internal/hostlayout/devlaunch_conflict.go",
 }
 
-// Task 44 exercises the tagged renderer against the registered packs. Retire
-// this exact test-file entry when the renderer no longer needs the tag.
-var canaryAllowedTestFiles = []string{"packs/all/hookrender_test.go"}
+var canaryAllowedTestFiles = []string{
+	// Task 44 exercises the tagged renderer against the registered packs.
+	// Retire this entry when the renderer no longer needs the tag.
+	"packs/all/hookrender_test.go",
+	// The Linux policy delivery test uses canary provisioning to compare
+	// the previewed policy with the proposed sandbox bind. Retire this
+	// entry when the test no longer needs canary-only code.
+	"packs/all/policy_delivery_linux_test.go",
+}
 
 // canaryWholePaths hold packages that have no file outside the tag: an untagged
 // build cannot import them, and every Go file in them, tests included, carries
@@ -1585,6 +1591,12 @@ func TestCanaryTagPlacementCheck(t *testing.T) {
 			"internal/leadholder/serve/x": &fstest.MapFile{Data: []byte("not go")},
 		}, []string{"internal/other/x.go", "cmd/ataniqx/main.go", "internal/leadholder/x.go"}},
 		{"a test file in the wrong place", fstest.MapFS{"internal/other/x_test.go": goSource(hdrTagged)}, []string{"internal/other/x_test.go"}},
+		{"only the two named pack tests may use the tag", fstest.MapFS{
+			"packs/all/hookrender_test.go":            goSource("//go:build ataniq_canary"),
+			"packs/all/policy_delivery_linux_test.go": goSource(hdrTagged),
+			"packs/all/policy_delivery_test.go":       goSource(hdrTagged),
+			"packs/all/policy_delivery_linux.go":      goSource(hdrTagged),
+		}, []string{"packs/all/policy_delivery_test.go", "packs/all/policy_delivery_linux.go"}},
 		{"a negated mention counts as naming", fstest.MapFS{
 			"internal/other/x.go":            goSource(hdrNegated),
 			"internal/leadholder/serve/x.go": goSource(hdrNegated),
