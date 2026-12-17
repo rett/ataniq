@@ -48,7 +48,7 @@ func InitManagedControl(root *os.File, binding instanceid.Binding) error {
 			return fmt.Errorf("managed init: cannot establish absence of %s", name)
 		}
 	}
-	j, err := openManagedJournal(state, filepath.Join(state, "control"), filepath.Join(state, SeatGateDirName), binding, controljournal.Options{Now: time.Now, Rand: rand.Reader}, true, "")
+	j, err := openManagedJournal(state, filepath.Join(state, "control"), filepath.Join(state, SeatGateDirName), binding, controljournal.Options{Now: time.Now, Rand: rand.Reader}, true, "", nil)
 	if err != nil {
 		return err
 	}
@@ -102,18 +102,29 @@ func checkControlFile(f *os.File, uid uint32) (os.FileInfo, error) {
 	return info, nil
 }
 
-func (m *managedDaemon) openJournal() (*managedJournal, error) {
+func (m *managedDaemon) openJournal() (*managedJournal, *deskcontrol.Desk, error) {
 	boot, err := m.BootID()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if boot == "" {
-		return nil, errors.New("missing boot identity")
+		return nil, nil, errors.New("missing boot identity")
 	}
-	return openManagedJournal(m.StateDir, m.cfg.ControlDir, m.cfg.GateDir, m.cfg.Instance.Binding, controljournal.Options{Now: m.Clock.Now, Rand: m.cfg.Rand}, false, boot)
+	var desk *deskcontrol.Desk
+	restore := func(j *managedJournal) error {
+		var err error
+		desk, err = m.newDesk(j)
+		return err
+	}
+	opts := controljournal.Options{Now: m.Clock.Now, Rand: m.cfg.Rand}
+	j, err := openManagedJournal(m.StateDir, m.cfg.ControlDir, m.cfg.GateDir, m.cfg.Instance.Binding, opts, false, boot, restore)
+	if err != nil {
+		return nil, nil, err
+	}
+	return j, desk, nil
 }
 
-func openManagedJournal(state, dir, gate string, binding instanceid.Binding, opts controljournal.Options, create bool, boot string) (_ *managedJournal, err error) {
+func openManagedJournal(state, dir, gate string, binding instanceid.Binding, opts controljournal.Options, create bool, boot string, restore func(*managedJournal) error) (_ *managedJournal, err error) {
 	if dir != filepath.Join(state, "control") || gate != filepath.Join(state, SeatGateDirName) {
 		return nil, errors.New("invalid managed control or gate directory")
 	}
@@ -166,10 +177,9 @@ func openManagedJournal(state, dir, gate string, binding instanceid.Binding, opt
 		return nil, err
 	}
 	if !create {
-		if err = j.readClean(); err != nil {
-			return nil, err
-		}
-		if err = j.clock.resume(boot); err != nil {
+		// Open appends a run. A refusal during recovery must leave the
+		// previous run sealed so a corrected clock can retry it.
+		if err = j.recoverSealed(boot, opts.Now, restore); err != nil {
 			return nil, err
 		}
 		j.log, err = controljournal.Open(dir, opts)
@@ -193,6 +203,16 @@ func openManagedJournal(state, dir, gate string, binding instanceid.Binding, opt
 	// checkpoint stays armed, including after a successful unlock.
 	if err = j.checkpoint(); err != nil {
 		return nil, err
+	}
+	if !create {
+		// Recheck the live bytes and pin, including uniqueness of the new
+		// run ID, without applying the restrictions a second time.
+		if err = j.recoverDesk(func(deskcontrol.Restriction) error { return nil }); err != nil {
+			return nil, err
+		}
+		if err = j.verifyPin(); err != nil {
+			return nil, err
+		}
 	}
 	j.adds = j.log.OpenKeyAdds()
 	j.active = true
@@ -236,6 +256,9 @@ func (j *managedJournal) inspect(state string, binding instanceid.Binding) (stri
 	j.digest = sha256.New()
 	err = controljournal.Replay(io.TeeReader(j.history, j.digest), func(r controljournal.Record) error {
 		j.lines = r.N
+		if r.At.After(j.newest) {
+			j.newest = r.At
+		}
 		switch r.Kind {
 		case controljournal.KindHeader:
 			if r.Format != controljournal.Format {
@@ -322,10 +345,13 @@ func (j *managedJournal) value() string {
 }
 
 func (j *managedJournal) verifyPin() error {
+	return j.verifyValue(j.value())
+}
+
+func (j *managedJournal) verifyValue(want string) error {
 	if err := j.hit("read"); err != nil {
 		return err
 	}
-	want := j.value()
 	buf := make([]byte, len(want))
 	info, err := checkControlFile(j.pin, j.uid)
 	if err != nil {
@@ -423,7 +449,7 @@ func (j *managedJournal) appendDeskEvent(e deskcontrol.Event) error {
 	})
 }
 
-// recoverDesk is called once, before publishing any writer or listener.
+// recoverDesk checks that the replay used exactly the inspected bytes.
 func (j *managedJournal) recoverDesk(visit func(deskcontrol.Restriction) error) error {
 	sum := sha256.New()
 	src := io.TeeReader(io.NewSectionReader(j.history, 0, j.size), sum)
@@ -442,7 +468,7 @@ func (j *managedJournal) recoverDesk(visit func(deskcontrol.Restriction) error) 
 	if !bytes.Equal(sum.Sum(nil), j.digest.Sum(nil)) {
 		return errors.New("control journal changed during desk recovery")
 	}
-	return j.verifyPin()
+	return nil
 }
 
 func (j *managedJournal) AppendAdmitted(r deskcontrol.AdmittedRecord) error {

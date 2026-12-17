@@ -61,17 +61,16 @@ func Recover(src io.Reader, issuer string, visit func(deskcontrol.Restriction) e
 		if _, duplicate := pending[r.DeskSeq]; duplicate || r.DeskSeq <= seq {
 			return errors.New("deskevent: duplicate sequence")
 		}
-		if len(pending) >= 1024 {
-			return errors.New("deskevent: too many out-of-order records")
-		}
-		pending[r.DeskSeq] = r
-		for {
-			next, ok := pending[seq+1]
-			if !ok {
-				return nil
+		if r.DeskSeq != seq+1 {
+			if len(pending) >= 1024 {
+				return errors.New("deskevent: too many out-of-order records")
 			}
+			pending[r.DeskSeq] = r
+			return nil
+		}
+		next := r
+		for {
 			seq++
-			delete(pending, seq)
 			if err := restriction(next, prev, visit); err != nil {
 				return fmt.Errorf("deskevent: line %d: %w", next.N, err)
 			}
@@ -88,6 +87,12 @@ func Recover(src io.Reader, issuer string, visit func(deskcontrol.Restriction) e
 				delete(off, who)
 			}
 			prev = next
+			var ok bool
+			next, ok = pending[seq+1]
+			if !ok {
+				return nil
+			}
+			delete(pending, seq+1)
 		}
 	})
 	if err != nil {
