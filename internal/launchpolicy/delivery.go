@@ -137,8 +137,8 @@ func VerifyDelivery(launch DeliveryIdentity, expected, observed DeliveryEvidence
 // maps each optional bind's absolute inside destination (including the tree
 // root for tree overlays) to its explicit selection. Supply the consumer's
 // layout including occupied profile paths. Config, Tree and the helper
-// directory are always reserved. The trust entry and helpers may share
-// their designated parent mount only. CheckExtraEnv is never called.
+// directory are always reserved. Only the trust entry may also sit under
+// non-root ancestors of its designated mount. CheckExtraEnv is never called.
 type DeliveryBinds struct {
 	Layout   pack.BindLayout
 	Declared []pack.Bind
@@ -189,7 +189,13 @@ func (binds DeliveryBinds) compare(launch DeliveryIdentity, expected, observed [
 		}
 		parent := path.Dir(row.Dest)
 		for _, reserved := range binds.Layout.CoreRows {
-			if reserved != parent && deliveryOverlap(row.Dest, reserved) {
+			// Like config overlays, the trust entry may live in a Config
+			// mount nested under the home. Helpers have no such exception.
+			if reserved == parent || (row.Role == "trust-entry" &&
+				reserved != "/" && strings.HasPrefix(parent, reserved+"/")) {
+				continue
+			}
+			if deliveryOverlap(row.Dest, reserved) {
 				return fmt.Errorf("delivery %s overlaps core row %q", row.Role, reserved)
 			}
 		}

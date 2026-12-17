@@ -79,6 +79,38 @@ func TestBindDeliveryInventory(t *testing.T) {
 	}
 }
 
+func TestBindDeliveryTrustUnderNestedConfig(t *testing.T) {
+	const home = "/home/lead"
+	const config = home + "/.config"
+	d := syntheticDelivery()
+	d.Identity.Config = config
+	for i, row := range d.Rows {
+		if rel, ok := strings.CutPrefix(row.Dest, "/config/"); ok {
+			d.Rows[i].Dest = config + "/" + rel
+		}
+	}
+	b := DeliveryBinds{
+		Layout: pack.BindLayout{
+			Config: config, Tree: d.Identity.Tree,
+			CoreRows: []string{home, config, config + "/skills", config + "/instructions", d.Identity.Tree, helperDir},
+		},
+		Declared: []pack.Bind{
+			{Role: pack.ProviderPolicy, Kind: "file", Inside: "/etc/sample/settings"},
+			{Role: pack.ConfigOverlay, Kind: "folder", Inside: config + "/agents"},
+			{Role: pack.TreeOverlay, Kind: "folder", Inside: "local"},
+			{Role: pack.SessionStore, Kind: "folder", Inside: config + "/sessions"},
+		},
+	}
+	stores := []string{config + "/sessions"}
+	s := Snapshot{Pack: d.Identity.Pack, Version: d.Identity.Version, Transport: pack.Terminal}
+	if err := b.CompareArtifacts(s, d.Rows, d.Rows, stores); err != nil {
+		t.Errorf("preview: %v", err)
+	}
+	if err := VerifyBindDelivery(d.Identity, b, d, d, stores); err != nil {
+		t.Errorf("launch: %v", err)
+	}
+}
+
 func TestBindDeliveryReservedArtifacts(t *testing.T) {
 	for _, tc := range []struct {
 		name, trust, reserved string
