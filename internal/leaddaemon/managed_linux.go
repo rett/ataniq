@@ -24,8 +24,6 @@ import (
 	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/assignment"
 	"ataniq/internal/clientapi"
-	"ataniq/internal/controljournal"
-	"ataniq/internal/controljournal/deskevent"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/homegate"
@@ -126,8 +124,8 @@ type ManagedConfig struct {
 	SeatPins     string
 	RosterAnchor string
 	// GateDir is the gate's folder in the state folder (its identity and the
-	// seat's key list) and ControlDir the control journal's. Each is made
-	// with mode 0700 when missing.
+	// seat's key list) and ControlDir the control journal's. Only a fresh
+	// installation may create these stores.
 	GateDir    string
 	ControlDir string
 	// HomeName is the home's display name, which every card shows.
@@ -279,7 +277,7 @@ type managedDaemon struct {
 	dir      *DirectoryHandler
 	desk     *deskcontrol.Desk
 	deskSrv  DeskServer
-	journal  *controljournal.Journal
+	journal  *managedJournal
 	keys     *seatkeys.KeyFile
 	cards    atomic.Pointer[ControlCards]
 	admin    *Admin
@@ -397,10 +395,8 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	}
 
 	m.step(StepState)
-	for _, dir := range []string{m.StateDir, m.cfg.GateDir, m.cfg.ControlDir} {
-		if err := ensureStateDir(dir); err != nil {
-			return &StartupError{Step: StepState, Err: err}
-		}
+	if err := ensureStateDir(m.StateDir); err != nil {
+		return &StartupError{Step: StepState, Err: err}
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -874,7 +870,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		}
 	}()
 
-	journal, err := m.openJournal()
+	journal, desk, err := m.openJournal()
 	if err != nil {
 		m.logf("desk: off: the control journal cannot be opened: %s", SafeText(err.Error()))
 		m.trace("desk")
@@ -883,26 +879,6 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		return
 	}
 	m.journal = journal
-	appendEvent := deskevent.Appender(journal, func(err error) {
-		m.logf("control journal: broken, every later admission is refused: %s", SafeText(err.Error()))
-	})
-	desk, err := deskcontrol.New(deskcontrol.Config{
-		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: dir, Home: managedHomeView{m.home}, LaunchSupersedes: launchSupersedes,
-		Admissions: deskevent.Admissions(journal), EndConn: m.endConn,
-		AppendEvent: appendEvent,
-		Sink: func(e deskcontrol.Event) {
-			if c := m.cards.Load(); c != nil {
-				c.Observe(e)
-			}
-		},
-	})
-	if err != nil {
-		m.logf("desk: off: %s", SafeText(err.Error()))
-		m.trace("desk")
-		m.trace("admin")
-		m.trace("gate")
-		return
-	}
 	m.desk = desk
 	m.starter.desk = desk
 
@@ -1024,6 +1000,26 @@ func (m *managedDaemon) compose(ctx context.Context) {
 	m.trace("gate")
 }
 
+func (m *managedDaemon) newDesk(journal *managedJournal) (*deskcontrol.Desk, error) {
+	return deskcontrol.New(deskcontrol.Config{
+		Recover: journal.recoverDesk, StartSpent: journal.startSpent,
+		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: managedDeskDirectory{m}, Home: managedHomeView{m.home}, LaunchSupersedes: launchSupersedes,
+		Admissions: journal, EndConn: m.endConn,
+		AppendEvent: func(e deskcontrol.Event) error {
+			err := journal.appendDeskEvent(e)
+			if err != nil {
+				m.logf("control journal: broken, every later admission is refused: %s", SafeText(err.Error()))
+			}
+			return err
+		},
+		Sink: func(e deskcontrol.Event) {
+			if c := m.cards.Load(); c != nil {
+				c.Observe(e)
+			}
+		},
+	})
+}
+
 func slicesClone(d []ControlDeskName) []ControlDeskName { return append([]ControlDeskName(nil), d...) }
 
 // preflightFirst is the planner seam with the drive's preflight before it: a
@@ -1041,17 +1037,6 @@ func (m *managedDaemon) preflightFirst(plan func(project, role string) (StartPla
 		}
 		return managedPlanner{plan: plan}.PlanStart(project, role)
 	}
-}
-
-// openJournal opens the control journal in its folder, and makes it there
-// the first time.
-func (m *managedDaemon) openJournal() (*controljournal.Journal, error) {
-	opts := controljournal.Options{Now: m.Clock.Now, Rand: m.cfg.Rand}
-	j, err := controljournal.Open(m.cfg.ControlDir, opts)
-	if errors.Is(err, fs.ErrNotExist) {
-		j, err = controljournal.Create(m.cfg.ControlDir, opts)
-	}
-	return j, err
 }
 
 // endConn is the desk's EndConn: a lock ends every connection of the
@@ -1424,7 +1409,9 @@ func (m *managedDaemon) closeStores() {
 		m.keys.Close()
 	}
 	if m.journal != nil {
-		m.journal.Close()
+		if err := m.journal.Close(); err != nil {
+			m.logf("control journal shutdown: %s", SafeText(err.Error()))
+		}
 	}
 }
 

@@ -176,9 +176,9 @@ ataniq-scratch-NAME`); with `--direct` the holder's line is on your terminal.
 Once those checks have passed, the holder takes these signals:
 
 - SIGTERM, SIGINT, SIGQUIT, SIGUSR1 and SIGUSR2 stop it. It stops the agent as
-  `stop` does (SIGTERM, then SIGKILL after the grace), writes the final record
-  and exits 0. SIGQUIT and the two user signals do not end it at once. SIGKILL
-  cannot be handled and leaves no final record.
+  `stop` does (SIGTERM, then SIGKILL after the grace) and follows the usual
+  [shutdown and exit rules](#evidence). SIGQUIT and the two user signals do
+  not end it at once. SIGKILL cannot be handled and leaves no final record.
 - SIGHUP and SIGPIPE are ignored, so that the holder outlives the terminal of
   whoever started it.
 
@@ -452,12 +452,12 @@ its event log, the holder checks again that `state/` is still empty
 removed when it is a socket. A failure there is `managed-setup`, and a start
 the sequence refused ends as `start-refused` with its reason, served until its
 refused phase was served, 30 seconds passed, a stop signal came, or the service
-or the terminal ended. A released start ends with exit 0 when its terminal
-ends or a stop signal comes (a service that ended with the terminal is the
-terminal's end), and with `serve-ended`, exit 2, when its attach and control
-service ended by itself; either way the holder then closes the service, then
-the starter's connection, then the link, then the session. Not in this version:
-the release descriptor and the go.
+or the terminal ended. After release, a terminal end or a stop signal leads
+to exit 0 if the [final evidence checks](#evidence) pass. A service that ends
+with the terminal counts as a terminal end. If the attach and control service
+ends by itself, the holder reports `serve-ended` and exits 2. In either case
+the holder closes the service, then the starter's connection, then the link,
+then the session. This version lacks the release descriptor and the go.
 
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion
@@ -646,16 +646,17 @@ deliverer is called the holder checks that the first line of the text starts
 with nothing written, when it does not. See
 [the canary slice guide](canary-slice.md#the-result-and-its-evidence).
 
-**The final record**, `final.json`, is written once, when the agent's direct child
-has exited and the waits are over. It is written through a temporary file and a
-rename. It holds:
+**The final record**, `final.json`, is written once at the end of the session,
+after the waits are over. The holder syncs a temporary file, renames it to
+`final.json` and syncs the state directory.
 
-- the three lifetime facts and the exit status;
-- the status of the exit: how (`exit`, `signal` or `unknown`), the code or 128
-  plus the signal number, the signal's name, and whether it dumped core;
-- the last screen as text, cut at a row boundary at 256 KiB, with its size and
-  the output position it stands for;
-- the counters, as of the end.
+- The record gives the three lifetime facts.
+- When available, the direct child's status includes how it exited
+  (`exit`, `signal` or `unknown`), the code or 128 plus the signal number,
+  the signal's name and whether it dumped core.
+- The last screen is saved as text, cut at a row boundary at 256 KiB, with
+  its size and the output position it stands for.
+- The counters reflect the end of the session.
 
 The last screen is output: it can hold anything the agent showed, including a
 secret. The file is mode 0600 and is not the event log.
@@ -668,11 +669,27 @@ secret. The file is mode 0600 and is not the event log.
 - the TUI exited: the direct child of the holder;
 - the agent's process tree is gone. `unknown` when the 5-second wait ran out.
 
+The managed holder adopts a terminal. It has no direct child, so it records
+`unknown` for both `tui_exited` and `tree_gone`, omits the child status
+and sets `tree_method` to `none`.
 
-The holder exits 0 when the session ended and the final record was written, 1 on
-a holder failure, 2 on usage or a start-up refusal and 3 when the role is already
-held. In canary mode it exits 4 when the start sequence of the sandbox refused
-or failed.
+**Shutdown and exit status.** A visible `final.json` can still have uncertain
+durability if the holder failed to open, sync or close the directory after
+the rename. The file stays in place. After the session ends, `Session.Final`
+returns the record along with any errors writing it or syncing the event log
+after the exit event.
+
+The managed holder checks `Session.Final` after closing the session, even
+on a setup or start refusal after the session began. Scratch and canary
+holders check it when the attach and control service returns and also check
+a separate final sync of the event log. If any of these checks fail, the
+holder prints `cannot confirm that the final record and event log are durable`
+on standard error. It changes a successful exit from 0 to 1 and keeps any
+earlier failure status, including 2 for managed `serve-ended`.
+
+The holder exits 0 on clean shutdown, 1 on holder failure, 2 on usage or
+start-up refusal and 3 when the role is already held. In canary mode it exits
+4 when the sandbox start sequence refuses or fails.
 
 **The two proofs of "process tree gone"**, named in the final record
 (`tree_method`, and `tree_proof_is_weaker` for the second):

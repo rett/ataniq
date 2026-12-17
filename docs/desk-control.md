@@ -49,6 +49,7 @@ the header, whether the comparison code is shown, which of `v`, `w`, `s`, `x`,
 status it cannot read, or does not know, offers only what cannot open or start
 anything, as far as the daemon offers it: `v`, `b` (with a recorded launch and
 a known coordinator count), `c` (for a request or window it holds) and `L`.
+The [receipt keys](#recovering-a-lost-reply) work independently of row status.
 No window request, start request, start or stop is offered then, and no code is
 shown. `c` is offered exactly while the desk holds a request or a window. `j`
 and `k` do not move the selection while the desk holds a card, or a request
@@ -119,7 +120,8 @@ lead, and accepts only a grid back.
    open with increasing delays of up to two seconds. A fourth refused open
    ends the session. A failed credential check ends it immediately.
    A new parent starts with an empty selection of controls, cards and
-   confirmations. No command is replayed.
+   confirmations. The broker keeps unresolved commands for receipt lookup
+   in this login. It never replays them.
 
 It starts no process but its own renderers (from `/proc/self/exe`, with an empty
 environment) and imports no approval, owner-channel or scratch-writer package;
@@ -243,6 +245,8 @@ is used or forgotten.
 | `x` | Review a window stop for the recorded launch and its reported coordinator count. |
 | `b` | Review a brake-stop from the view tier, with the same launch and count checks. |
 | `s` | Request a start card. After seat approval, press `s` again to review the start. |
+| `r` | Read the receipt for the displayed unresolved command ID. |
+| `n` | Cycle through unresolved IDs or show one after a settled result. |
 | `c` | Close the control window or withdraw its pending request after confirmation. |
 | `L` | Lock the desk after confirmation. Unlocking requires the seat’s unlock card or root. |
 | `y` | Submit the displayed confirmation. Another key cancels it. |
@@ -294,11 +298,49 @@ desk clears the confirmation and refreshes on the same connection. It
 tries up to two fresh listings before ending the login on another refusal.
 A provider waiting on a dialog stays waiting. Phase 1 has no managed send
 or interrupt, held-send queue or release, permission card, or raw keyboard
-input to a lead. The owner can leave the lead waiting or stop it. If a
-reply is lost, the broker retains the command ID across a socket reconnect
-in the same process. If the daemon sends a malformed response to a submitted
-command, the diagnostic after terminal restoration includes the local command
-ID for reconciliation. A refusal needs an explicit string `request_id`, a
+input to a lead. The owner can leave the lead waiting or stop it.
+
+### Recovering a lost reply
+
+If a start, stop or brake-stop shows `unknown` or `uncertain`, **keep the
+login open**. Record the operation and all 32 hexadecimal digits of the
+command ID. At 24 columns, join the two ID lines without a space. Do not
+submit the action again. A fresh command gets a new ID and can cause a
+second effect.
+
+For example, if the connection drops after you confirm a stop with `x`
+and `y`, wait for the broker to reconnect as a viewer. Check the displayed
+`lead.stop` ID and press `r` when you see `r receipt`. You need no new
+window or seat approval. The broker looks up the receipt using the original target and launch
+even if you selected another lead or the row disappeared. Only `r` requests
+a receipt. Reconnect and refresh never do.
+
+`done` and `not-done` settle the command. A start displayed as `refused`
+is a `not-done` result. With `unknown`, `uncertain` or `Receipt unavailable.`,
+keep the ID and try `r` again later. A missing record or failed lookup
+cannot rule out an effect. If the outcome stays unresolved, have the
+operator check the control journal and launch evidence before deciding
+what to do.
+
+While any ID remains unresolved, the broker withholds both uses of `s`
+and ordinary stop (`x`). You can still view, close or lock when offered.
+For example, to brake a different lead, select it with `j` or `k`, press
+`b` if offered, check the launch and coordinator count and confirm with
+`y`. This brake gets its own ID. The broker blocks brakes on each unresolved
+target even if its launch changes. At eight unresolved commands, settle
+one before another brake. With several IDs, press `n` at `n next` to cycle
+through them. The counter shows your position. Changing the selected lead
+leaves the displayed ID alone. After a result settles, press `n` at
+`n pending` to display another outstanding ID before pressing `r`.
+
+On exit the broker discards the saved requests. After restoring the
+terminal it prints each unresolved operation and full local command ID,
+even after a failed reconnect. A dropped terminal can hide this diagnostic.
+A new login cannot recover the saved requests. Keep the IDs for operator
+reconciliation. See [Recover a lost desk reply](desk-receipts.md).
+
+A malformed response to a submitted command ends the session with the
+outcome unknown. A refusal needs an explicit string `request_id`, a
 Boolean `ok` of false and a well-formed error body. An `unsupported-protocol`
 reply must list the responding protocol and exclude the requested protocol.
 The connection-level codes `unauthorized`, `busy` and `too-large` require
@@ -307,8 +349,7 @@ request ID, or a reply with conflicting or misspelled members, requires
 reconciliation.
 A submitted start, stop or brake-stop
 can receive `forbidden` or `internal` after admission. The desk reports its
-outcome as unknown and names the local command ID. The ID lasts only for
-this SSH login.
+outcome as unknown and names the local command ID.
 
 ### Window requests and status
 
@@ -361,9 +402,9 @@ The opening record binds that request and its new epoch to the seat key's
 display ID, the verified control challenge (`decision_digest`) and the digest
 of the signed assertion (`assertion_digest`). A failed append refuses the
 opening. Close and lock records identify the actor and reason. New journals
-use format 2. Opening an existing format 1 file preserves its history and
-writes the format change on the next run record. Older daemon versions will
-refuse the upgraded file. Format 2 requires every `lead2/` directory
+use format 2. Managed startup requires the matching
+[control pin](lead-daemon.md#managed-control-journal-recovery) and refuses
+legacy files without upgrading them. Format 2 requires every `lead2/` directory
 target, including a short printable one, to name a nonempty authority,
 project, role and binding with a positive generation. Format 1 replay
 treats printable journal identifiers up to 256 bytes as opaque. Longer
@@ -404,10 +445,14 @@ read, even if the card expires during that decision. A pending reply for the
 same start card that arrives after expiry also preserves its ID for the next
 read. The expired code stays hidden. Once approval is visible,
 the approved ID replaces the pending evidence for that card. A different,
-newer pending card can coexist with an older live grant. A root break-glass window has no seat request
-ID, so this broker's status operation is unavailable for that window.
-Root's break-glass window can allow a stop for at most 30 minutes. It
-cannot grant a start.
+newer pending card can coexist with an older live grant.
+
+On the control protocol, a root break-glass window can authorize
+`lead.stop` on the covered connection and launch for up to 30 minutes.
+It cannot grant a start. The window has no seat request ID and the daemon
+suppresses `window.status`. The forced shell therefore shows
+`window status unavailable` and offers no ordinary stop (`x`) under that
+window. The view-tier brake (`b`) has separate authorization.
 
 The directory row and its status report `coordinator_count` when the
 registry can identify the managed coordinators its stop would visit.
@@ -426,7 +471,12 @@ connection to viewing. Lock ends the streams and prevents another window
 request until the desk is unlocked. The receipt reports `effect` as `closed` or `locked` and
 `journal` as `available` or `unavailable`, including when there was no
 window or pending request to close. An unavailable journal can
-leave the effect unrecorded. Lock revokes the parent before writing its
+leave the effect unrecorded. Even when storage fails, a lock or brake-off
+takes effect immediately. The seat receives a failure and the admin
+brake-off returns the `journal` refusal if recording fails. A repeat
+brake-off still reports that failure. Keep the instance for owner review.
+The daemon refuses to recover control from an unsealed run.
+Lock revokes the parent before writing its
 receipt and ends the stream after that write attempt. Press `c` to close this
 desk's current window or withdraw its pending request at confirmation time, and
 `L` to lock. Confirm either action with `y`. The broker reconnects as a viewer
@@ -451,6 +501,44 @@ The daemon ends the locked connection's views together. Each live relay sends
 a final `closing` line before EOF. A stream that cannot finish within the
 server's write timeout is disconnected. The control connection closes after
 its views.
+
+### After a managed restart
+
+Before taking the desk listener the daemon verifies the
+[pinned control history](lead-daemon.md#managed-control-journal-recovery).
+It orders desk events and admissions by run and `desk_seq`. A gap,
+duplicate, ambiguous restriction or future restriction timestamp leaves
+the desk, admin listener and seat gate off. The same applies if more than
+1,024 records must wait for a missing sequence number.
+
+Locks, their generations and the brake-off switch survive a restart.
+The first lock and first brake-off retain their attribution. Only a synced
+`unlocked` event from root or an approved unlock card clears them. A seat
+request to unlock cannot clear either restriction. Connections, tokens,
+windows, pending requests and grants all expire at restart. Request fresh
+approval for control. Existing command IDs still identify their receipts.
+
+An orderly shutdown saves elapsed-time evidence in the control pin.
+Request and renewal counts, brake limits, stop counts and interrupt
+spacing retain their remaining intervals. An admitted brake counts once
+even if its notice is missing. Start requests spend spacing even before
+admission. After restart the most recent such request can block starts
+on every target for the remainder of two minutes. A start admission also
+counts against spacing for its target. Opening a window alone adds no
+cooldown. Unlocking replenishes none of these budgets.
+
+The daemon measures elapsed time with the Linux monotonic clock. It
+groups appends within a second at the latest time in that second.
+This can extend a wait by less than a second. Across a reboot it credits
+elapsed time through the last clean shutdown and the new boot's uptime.
+Suspended time and time powered off receive no credit. Wall-clock jumps
+cannot replenish quotas. A backwards monotonic reading in the same boot
+prevents recovery.
+
+Receipt lookup waits for the journal and pin checkpoint. If the journal
+breaks, the daemon reports known command IDs as `uncertain` with reason
+`journal-unavailable` and refuses new admissions. Preserve the admission
+ID for reconciliation. A `lead.receipt` lookup never dispatches a command.
 
 ## Host requirements
 
@@ -484,9 +572,13 @@ encoding of the complete target. Desk requests always use the directory ID.
 An admitted reply carries the command and admission IDs and a receipt with
 `result` (`done`, `not-done` or `uncertain`). If the receipt includes
 `launch`, it must be a full directory launch ID. A malformed or null value
-leaves the outcome unknown. Use the same command ID and payload to recover
-a receipt.
-Reusing an ID with different parameters on an authorized operation returns
+leaves the outcome unknown. For [receipt recovery](#recovering-a-lost-reply),
+the broker sends `lead.receipt` on the authenticated control stream to the
+original directory target. Its `op` names the original operation and its
+`command` contains the original versioned payload. The daemon checks the
+authenticated principal, command ID, operation, target, launch, epoch and
+payload digest. A missing admission and a mismatch get the same refusal.
+Reusing an ID with different parameters on an authorized submission returns
 `command-conflict`.
 
 ## Managed start requests
@@ -510,8 +602,13 @@ or either grant limit passes before the daemon writes the bind to the home,
 the command settles as `not-done`, including when the final reconnect handshake fails after
 the deadline. A blocked writer checks the grant again when the home socket
 becomes writable. Once any part of the bind has been sent, the daemon looks up
-the same request ID to recover a lost reply. Repeat the
-identical command to read its receipt and any verified launch ID.
+the same request ID at the home to recover a lost bind reply. At the desk,
+use `r` for the unresolved `lead.start` ID. The lookup includes the original
+window epoch, launch (empty for a first launch) and approved card ID.
+A recovered launch ID in a protocol receipt proves the binding alone.
+The workload may never have been released.
+The broker displays the result and command ID. Check the directory for
+the current recorded launch before deciding on another action.
 
 When the holder reports a preflight refusal on its launch socket and the
 daemon proves the holder stopped and the workload was never sent, the desk
@@ -577,15 +674,17 @@ the same row prints `unchanged`. Select that lead at the desk, then use
    allows, press `s` again, compare the new code and approve that card on the
    phone. At the desk press `s` and confirm with `y`. A passing preflight
    allows the home bind and the holder and lead can start. Read the receipt.
-   If the result is uncertain, reconcile the original command using its command ID
-   and identical payload before deciding whether to try again. To check ordinary stop
-   on an available running trial, open a window covering that launch,
+   For a lost or uncertain start or stop reply, record the full ID and follow
+   [receipt recovery](#recovering-a-lost-reply) in this login. Leave an
+   unresolved outcome for operator reconciliation. To check ordinary stop
+   on a running trial, use a seat-approved window covering that launch,
    press `x`, check the launch and coordinator count, confirm with `y`
    and read the receipt.
 4. With the seat unreachable, brake-stop a recorded running trial from
-   the view tier using `b` and `y`. Repeat with the home down for a
-   recorded running trial. Check the launch, coordinator count and
-   receipt each time. An uncertain receipt leaves the outcome unresolved.
+   the view tier using `b` and `y`. Check the launch, coordinator count and
+   receipt. Once settled, check the brake with the home down on a recorded
+   running trial intended for that check. Use `r` for a lost or uncertain
+   reply and keep any unresolved ID for the operator.
 5. With the seat back and a window open, choose **Lock this desk** on
    the phone. Verify the old desk connection ends and a new one cannot
    request a window. Approve the unlock card before the next window test.

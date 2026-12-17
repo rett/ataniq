@@ -40,6 +40,7 @@ type viewInput struct {
 	Rows                           int
 	DirectoryCount                 *int
 	Waiting, StaleFirst            bool
+	AwaitReceipt, BrakeBlocked     bool
 	Now                            time.Time
 }
 
@@ -124,7 +125,7 @@ func deriveView(in viewInput) deskView {
 		Select:            in.Rows >= 2 && !cardHeld && !startHeld && (!held || in.Opened || epoch != 0) && !pending,
 		Ops: deskOps{
 			View:  launch && offered(viewwire.OpViewOpen),
-			Brake: in.Confirmable && launch && countKnown && offered(clientapi.OpBrakeStop),
+			Brake: !in.BrakeBlocked && in.Confirmable && launch && countKnown && offered(clientapi.OpBrakeStop),
 			Close: held && slices.Contains(in.DirectoryOps, clientapi.OpWindowClose),
 			Lock:  !locked && slices.Contains(in.DirectoryOps, clientapi.OpDeskLock),
 			Request: readable && !locked && st.Epoch == 0 && st.OpenedRequest == "" && !pending &&
@@ -133,6 +134,11 @@ func deriveView(in viewInput) deskView {
 			Start:        in.Confirmable && startHere && !in.StaleFirst && st.approves(in.StartID, in.Now) && !pending && !cardHeld && offered(clientapi.OpLeadStart),
 			Stop:         in.Confirmable && usable && launch && countKnown && offered(clientapi.OpLeadStop),
 		},
+	}
+	// Only an independently authorized brake on another target can
+	// submit a lead command while earlier replies are unresolved.
+	if in.AwaitReceipt {
+		v.Ops.Stop, v.Ops.Start, v.Ops.StartRequest = false, false, false
 	}
 	switch {
 	case locked:

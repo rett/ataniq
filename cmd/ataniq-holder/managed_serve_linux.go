@@ -135,9 +135,9 @@ func nilRelease(r sandboxstart.Releaser) bool {
 }
 
 // serveManaged is everything after the handoff. It returns the exit status:
-// 0 after a released start whose terminal ended or that was stopped, 2 after a
-// refusal.
-func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
+// 0 after a clean stop or terminal end, 1 if final evidence failed, and
+// 2 after a refusal even when final evidence also failed.
+func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int) {
 	defer h.drop()
 	sigc, stopSignals := d.signals()
 	defer stopSignals()
@@ -213,7 +213,8 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	}
 	var refusal holderwire.StartReason
 	defer func() {
-		sess.Close()
+		// Check Final once on every path, including a setup or start refusal.
+		code = closeManagedSession(sess, out, code)
 		capture.report(out, refusal)
 	}()
 
@@ -394,6 +395,19 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 		return end.say(out)
 	}
 	return exitOK
+}
+
+type managedSession interface {
+	Close() error
+	Final() (session.FinalRecord, error)
+}
+
+// Close waits for the session's final writes. On the released path the
+// ordered shutdown has already closed the session, so Close returns at once.
+func closeManagedSession(sess managedSession, out holderOut, code int) int {
+	sess.Close()
+	_, err := sess.Final()
+	return evidenceOutcome(out, code, err, nil)
 }
 
 // knownStartReason reports a reason of the closed list.

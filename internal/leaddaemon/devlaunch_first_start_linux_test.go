@@ -20,7 +20,7 @@ import (
 // First start from an empty registry, via root's command, a desk window and
 // the phone's decision. Only the host endpoints and policy verdict are fakes.
 func TestManagedFirstStartRealDigests(t *testing.T) {
-	r := newMRRig(t)
+	r := newControlRig(t)
 	x := newMRRun(t, r)
 	raw := provisionSample(t, x)
 	inputs, err := managedprovision.Decode(raw)

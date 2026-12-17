@@ -1161,6 +1161,14 @@ func (s *ControlCards) act(src ownerwire.Source, p ownerwire.SeatControlParams) 
 	// a stale act and records its own resulting state changes.
 	if err := s.cfg.Journal(controljournal.Record{Kind: controljournal.KindSeatAct, Issuer: d.Principal.Issuer, ClientID: d.Principal.ClientID,
 		Reason: p.Act, WindowEpoch: uint64(p.Epoch), SeatKeyID: p.Credential}); err != nil {
+		// Authenticated revocations still take effect if storage fails.
+		// Report failure to the seat. Never grant or unlock on this path.
+		switch p.Act {
+		case ownerwire.ControlActLock:
+			err = errors.Join(err, s.cfg.Desk.LockFromSeat(d.Principal))
+		case ownerwire.ControlActBrakeOff:
+			err = errors.Join(err, s.cfg.Desk.BrakeOffFromSeat(d.Principal))
+		}
 		return ownerwire.SeatControlActed{}, err
 	}
 	switch p.Act {

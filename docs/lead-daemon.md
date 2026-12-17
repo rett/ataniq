@@ -40,6 +40,62 @@ An approved and confirmed dev desk start that passes preflight reaches the
 home bind and can start the holder and the lead.
 See the [managed desk guide](desk-control.md).
 
+### Managed control journal recovery
+
+Managed startup opens only a provisioned control store. An empty folder,
+a leftover `daemon.lock` or an identity by itself cannot establish a new
+installation. On a fresh root `ataniqd init --managed` creates the identity,
+the gate and control folders, the control journal and its seal under the
+state folder and daemon locks. The registry, gate, control folder and pin
+must all be absent. A [clean restore](federation.md#restore-an-instance)
+provisions control under the same locks during `init --restored`, when
+the new incarnation is issued. Run `init --managed` next to verify it.
+
+Both `init --managed` and `init --restored` require a clean absolute path
+with no symbolic links. The daemon user must be able to read and search
+every ancestor. The state folder must belong to that user and have mode
+exactly 0700, with no special bits such as setgid. Before writing the
+daemon lock or identity, init uses
+`openat2` to check that the path still names the locked state folder.
+
+With an existing identity, `init --managed` checks the registry and
+verifies the sealed control store using the existing daemon lock. A
+failure during first-start registry setup can leave a registry directory
+or an empty file. Once the cause is resolved, retry with the same sealed
+store. Partial control initialization requires owner review.
+
+The private 0600 `control.pin` in the state folder binds the authority
+and incarnation to the journal inode, journal ID and SHA-256 of the
+complete format 2 journal. Startup verifies the closed pin and history,
+including agreement with `key-add.used`, before opening for append. It
+syncs a new run and an unsealed pin before handing off any control
+listener. Every live checkpoint syncs the journal and then the pin, which
+stays unsealed throughout service. After listeners and workers finish,
+a healthy shutdown writes and syncs `control.pin.tmp` with the
+[spending evidence](desk-control.md#after-a-managed-restart), renames it
+over the live pin and syncs the state folder. A leftover temporary file
+also prevents recovery.
+
+A crash, lost store, missing seal, broken journal or inconsistent marker
+leaves the desk, admin listener and seat gate off, even when the last
+visible journal line looks complete. Check the daemon log for
+`desk: off` even when read-only status is ready. For rollback, run
+`ataniqd check-key-add-rollback --managed CONFIG` as the configured
+daemon user. It checks the configured instance, takes the existing
+daemon lock read-only and verifies the sealed history against the
+configured UID, authority and incarnation. Either a failure or key-add
+history vetoes key-add rollback. Keep the service stopped through replacement.
+
+There is no automatic adoption of existing unpinned installations, older
+pins or copied journals, and no in-place migration or reset command.
+Preserve the stopped instance and all approval and receipt evidence for
+owner review. Do not remove markers, regenerate the pin or copy a journal
+over another. Even a byte-identical copy on a new inode requires review.
+The pin relies on the private state root. It cannot detect coordinated
+rollback of all state or a writer able to forge both files.
+
+### Managed start checks
+
 In the dev launch build, after the seat approves a start and before the home
 binds it, the daemon's start preflight checks that the role is a lead and its
 registry entry belongs to this daemon. The waiver must be valid for this
@@ -211,9 +267,10 @@ default root, `init` can omit `--state-dir`. See the
 
 For a managed root, use `ataniqd init --managed --state-dir DIR`
 so the daemon can create its version 3 journal with the home pins at first start.
-Managed init reports `journal=none` when the journal is absent and
+Managed init reports `journal=none` when the lead registry is absent and
 `journal=existing` for an empty file or this instance's version 3 journal.
-It refuses a version 1 or 2 journal and preserves its contents.
+It refuses a version 1 or 2 registry and preserves its contents.
+Both successful results require [sealed control](#managed-control-journal-recovery).
 
 For an ordinary, scratch or canary root, use `ataniqd init --state-dir DIR`.
 For scratch and canary, use the config's `state_root` after provisioning its

@@ -8,48 +8,10 @@ import (
 
 	"ataniq/internal/controljournal"
 	"ataniq/internal/leaddaemon"
-	"ataniq/internal/leadlock"
 	"golang.org/x/sys/unix"
 )
 
-// Neither leadlock.Acquire (creates and writes the pid) nor controljournal.Open
-// (repairs the tail and marker and appends a run) is a read-only operation.
-func checkKeyAddRollback(state string, uid uint32) error {
-	path := leadlock.DaemonPath(state)
-	lock, err := openKeyAddFile(unix.AT_FDCWD, path, uid)
-	if err != nil {
-		return fmt.Errorf("key-add rollback requires the existing daemon lock: %w", err)
-	}
-	defer lock.Close()
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return fmt.Errorf("cannot lock the stopped gate: %w", err)
-	}
-	held, err := lock.Stat()
-	if err != nil {
-		return err
-	}
-	if now, err := os.Lstat(path); err != nil || !os.SameFile(held, now) {
-		return leadlock.ErrReplaced
-	}
-
-	dir, err := openControlDir(state, uid)
-	if err != nil {
-		return err
-	}
-	defer unix.Close(dir)
-	var marker unix.Stat_t
-	if err := unix.Fstatat(dir, "key-add.used", &marker, unix.AT_SYMLINK_NOFOLLOW); err == nil {
-		return errors.New("rollback refused: the control journal has a key-add.used marker")
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return scanKeyAdds(dir, uid, func(controljournal.Record) error {
-		return errors.New("rollback refused: the control journal holds key-add records")
-	})
-}
-
-// Pin the control directory so the marker and journal checks see the same
-// directory. The admin command reads it as root. Follow no links.
+// The admin command reads the control journal as root. Follow no links.
 func openControlDir(state string, uid uint32) (int, error) {
 	path := filepath.Join(state, managedControlDirName)
 	fd, err := unix.Openat2(unix.AT_FDCWD, path, &unix.OpenHow{
@@ -92,7 +54,6 @@ func openKeyAddFile(dir int, path string, uid uint32) (*os.File, error) {
 }
 
 // Scan complete canonical lines, including the newline required by Decode.
-// A missing header, gap or incomplete tail cannot establish a safe rollback.
 func scanKeyAdds(dir int, uid uint32, visit func(controljournal.Record) error) error {
 	f, err := openKeyAddFile(dir, controljournal.FileName, uid)
 	if err != nil {

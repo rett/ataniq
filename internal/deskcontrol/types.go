@@ -39,6 +39,14 @@ type TargetRef struct {
 	Launch LaunchID
 }
 
+// A view token is only needed for the child dial and opening handshake.
+const viewTokenTTL = 30 * time.Second
+
+type viewToken struct {
+	ref    TargetRef
+	issued time.Time
+}
+
 // Op is an operation a window may allow.
 type Op string
 
@@ -234,6 +242,7 @@ var (
 	ErrStartRebind    = errors.New("deskcontrol: only a start under the window rebinds a target")
 	ErrRandomness     = errors.New("deskcontrol: no randomness")
 	ErrConnContext    = errors.New("deskcontrol: the context does not carry the connection ID")
+	errViewClock      = errors.New("deskcontrol: inconsistent view token clock")
 	errNilDirectory   = errors.New("deskcontrol: Config.Directory is required")
 	errNilRandom      = errors.New("deskcontrol: Config.Rand is required")
 	errNilClock       = errors.New("deskcontrol: Config.Now is required")
@@ -358,8 +367,8 @@ type Limits struct {
 	// BrakePerTarget is the spacing of the brake on one target. Default one
 	// minute.
 	BrakePerTarget time.Duration
-	// MaxViewTokens caps the view tokens a control connection has not yet
-	// used. Default 16.
+	// MaxViewTokens caps unused, unexpired tokens on a control connection.
+	// Default 16.
 	MaxViewTokens int
 	// StopsPerMinute caps the admitted stops of a principal in any minute.
 	// Default 10.
@@ -464,8 +473,8 @@ type Config struct {
 	Sends Sends
 	// Sink hears of every [Event], after the lock is released. Nil drops them.
 	Sink func(Event)
-	// AppendEvent syncs audit evidence. At decision commit it runs with the
-	// desk mutex held, before granting control. It must not call the desk.
+	// AppendEvent syncs audit evidence. Decisions, locks, brake-off and
+	// unlocks call it under the mutex. It must not call the desk.
 	AppendEvent func(Event) error
 	// EndConn ends one desk connection (control or view stream) of a
 	// principal, as a lock does. It is called after the lock is released, and
@@ -481,6 +490,12 @@ type Config struct {
 	// Admissions records each control admission durably. It is called with the
 	// package's lock held. Required.
 	Admissions AdmissionLog
+	// Recover replays restrictions synchronously before New publishes a
+	// desk. It must return any replay or visitor error and retain no callback.
+	Recover func(visit func(Restriction) error) error
+	// StartSpent records timing for a start request before it is granted.
+	// Called under the mutex. A failure refuses the request.
+	StartSpent func() error
 	// Ops is the set of operations a window may allow in the phase that is
 	// built. Empty means stop and start (phase 1).
 	Ops []Op
