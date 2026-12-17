@@ -79,7 +79,9 @@ type controlFixture struct {
 	journalUnavailable bool
 	noRows             bool
 	// dropOp closes the parent's connection, once, when this operation arrives.
-	dropOp string
+	dropOp      string
+	lookupReply any
+	leadResult  string
 	// refuseCode is the error code of refuseOp's refusal (forbidden when empty).
 	refuseCode clientapi.ErrorCode
 	// badStatus answers window.status with a reply that is not a status.
@@ -273,6 +275,8 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 		ops = append(ops, "lead.start")
 	}
 	switch r.Op {
+	case clientapi.OpReceiptLookup:
+		return f.lookupReply
 	case "hello":
 		dir := fmt.Sprintf("dir-%d", f.directoryVersion)
 		caps := clientapi.TargetCapabilities{dir: {"directory.list", "window.close", "desk.lock"}, f.row.Target: ops}
@@ -391,7 +395,11 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 		if err != nil {
 			return nil
 		}
-		return clientapi.Admitted{CommandID: cmd.CommandID, Admission: "admission", Receipt: clientapi.LeadReceipt{Result: "done", Launch: cmd.Launch}}
+		result := f.leadResult
+		if result == "" {
+			result = "done"
+		}
+		return clientapi.Admitted{CommandID: cmd.CommandID, Admission: "admission", Receipt: clientapi.LeadReceipt{Result: result, Launch: cmd.Launch}}
 	}
 	return nil
 }

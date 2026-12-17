@@ -40,6 +40,7 @@ type viewInput struct {
 	Rows                           int
 	DirectoryCount                 *int
 	Waiting, StaleFirst            bool
+	AwaitReceipt                   bool
 	Now                            time.Time
 }
 
@@ -133,6 +134,11 @@ func deriveView(in viewInput) deskView {
 			Start:        in.Confirmable && startHere && !in.StaleFirst && st.approves(in.StartID, in.Now) && !pending && !cardHeld && offered(clientapi.OpLeadStart),
 			Stop:         in.Confirmable && usable && launch && countKnown && offered(clientapi.OpLeadStop),
 		},
+	}
+	// A new lead command would overwrite the only unresolved command.
+	// Keep viewing, window management and desk lock independent of it.
+	if in.AwaitReceipt {
+		v.Ops.Brake, v.Ops.Stop, v.Ops.Start, v.Ops.StartRequest = false, false, false, false
 	}
 	switch {
 	case locked:

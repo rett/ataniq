@@ -413,6 +413,9 @@ func noteRows(note string, cols int) []string {
 	if !closed || len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" || deskgrid.TextWidth(note) <= cols {
 		return []string{note}
 	}
+	if len(result) > cols {
+		result = strings.TrimPrefix(result, "lead.")
+	}
 	if len(id) > cols {
 		return []string{result, id[:cols], id[cols:]}
 	}
@@ -546,11 +549,13 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		}
 	}
 	info := s.note
-	if info == "" && v.NoteCountUnknown {
-		info = "Brake-stop unavailable: coordinator count unknown."
-	}
-	if v.NoteDialogWaiting {
+	switch {
+	case s.pending.Op != "":
+		info = s.pending.message()
+	case info == "" && v.NoteDialogWaiting:
 		info = "Waiting on a dialog nobody can answer here."
+	case info == "" && v.NoteCountUnknown:
+		info = "Brake-stop unavailable: coordinator count unknown."
 	}
 	notes := noteRows(info, cols)
 	firstNote := rows - 1 - len(notes)
@@ -587,6 +592,12 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 			help = "Enlarge terminal to confirm"
 		}
 	} else {
+		if s.pending.Op != "" {
+			line = s.note
+			if s.waiting == "" {
+				help = "r receipt   " + help
+			}
+		}
 		var hints []string
 		for _, b := range bindings {
 			if v.Ops.has(b.op) {

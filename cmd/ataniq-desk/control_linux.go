@@ -30,6 +30,7 @@ type deskState struct {
 	confirm    desk.Confirmation
 	generation *confirmationGeneration
 	note       string
+	pending    pendingCommand
 
 	// requestTarget and requestLaunch identify the held request after any
 	// observed rebind. Until the opening is observed, only the requested
@@ -96,6 +97,7 @@ func (s deskState) viewInput(now time.Time) viewInput {
 	}
 	return viewInput{
 		Selected:       selected,
+		AwaitReceipt:   s.pending.Op != "",
 		Confirmable:    confirmable(row.LeadRole),
 		Rows:           len(s.rows),
 		StaleFirst:     row.Stale && row.Launch == nil,
@@ -379,6 +381,18 @@ func (s deskState) canSubmit(c desk.Confirmation) bool {
 // confirm.
 var errReadFailed = errors.New("read before the action failed")
 
+// A value copy goes into each published screen. The card and epoch here
+// are evidence for lookup only, independent of the current selection.
+type pendingCommand struct {
+	target string
+	clientapi.ReceiptLookup
+	result string
+}
+
+func (p pendingCommand) message() string {
+	return fmt.Sprintf("%s: %s (%s)", p.Op, p.result, p.Command.CommandID)
+}
+
 // submit uses the worker's refreshed facts and checks time-sensitive permissions
 // again after the verified screen has been published.
 func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmation, outcome *string) error {
@@ -399,23 +413,52 @@ func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmati
 		s.clearCard()
 	}
 	var raw json.RawMessage
-	*outcome = "Outcome unknown for command " + id
-	s.note = *outcome
+	s.pending = pendingCommand{shown.Target, clientapi.ReceiptLookup{Op: shown.Op, Command: cmd}, "unknown"}
+	s.note, *outcome = "", ""
 	if err := c.Call(ctx, shown.Target, shown.Op, cmd, &raw); err != nil {
 		var refused *clientapi.Error
 		if errors.As(err, &refused) {
+			s.pending = pendingCommand{}
 			*outcome = refused.Error() + " (" + id + ")"
 			s.note = *outcome
 			return nil
 		}
 		return err
 	}
-	receipt, err := clientapi.DecodeDeskReceipt(raw, id)
+	return s.readReceipt(raw, outcome)
+}
+
+func (s *deskState) readReceipt(raw json.RawMessage, outcome *string) error {
+	receipt, err := clientapi.DecodeDeskReceipt(raw, s.pending.Command.CommandID)
 	if err != nil {
 		return err
 	}
-	s.note = fmt.Sprintf("%s: %s (%s)", shown.Op, deskReceiptResult(shown.Op, receipt), id)
+	s.pending.result = deskReceiptResult(s.pending.Op, receipt)
+	s.note = ""
+	if receipt.Result == "uncertain" {
+		return nil
+	}
+	s.note = s.pending.message()
 	*outcome = s.note
+	s.pending = pendingCommand{}
+	return nil
+}
+
+// Only the explicit lookup key calls this. A refusal, malformed reply or
+// broken connection says nothing about the original command's outcome.
+func (s *deskState) lookupReceipt(ctx context.Context, c deskRPC, outcome *string) error {
+	var raw json.RawMessage
+	err := c.Call(ctx, s.pending.target, clientapi.OpReceiptLookup, s.pending.ReceiptLookup, &raw)
+	if err == nil {
+		err = s.readReceipt(raw, outcome)
+	}
+	if err != nil {
+		s.note = "Receipt unavailable."
+		var refusal *clientapi.Error
+		if !errors.As(err, &refusal) {
+			return errDeskDropped
+		}
+	}
 	return nil
 }
 
