@@ -28,6 +28,9 @@ type DeliveryIdentity struct {
 	Epoch             uint64
 	RegistryID        string
 	IntentID          string
+
+	// Inside mount roots from the launch profile, independent of the rows.
+	Config, Tree string
 }
 
 // DeliveryEvidence carries the identity recorded with an inventory. Include
@@ -53,6 +56,8 @@ type Measurement struct {
 	SHA256     string
 }
 
+const helperDir = "/ataniq/hook"
+
 var emptySHA256 = fmt.Sprintf("%x", sha256.Sum256(nil))
 
 func deliveryDigest(s string) bool {
@@ -73,6 +78,11 @@ func FolderDigest(folder string, rows []Measurement) string {
 }
 
 func (id DeliveryIdentity) valid() bool {
+	for _, root := range []string{id.Config, id.Tree} {
+		if !utf8.ValidString(root) || root == helperDir || strings.HasPrefix(root, helperDir+"/") {
+			return false
+		}
+	}
 	name, build, _ := strings.Cut(id.Builtin, "@")
 	sep := strings.LastIndexByte(build, '+')
 	if name != string(id.Pack) || len(id.Builtin) > 256 || sep < 0 {
@@ -97,51 +107,127 @@ func (id DeliveryIdentity) valid() bool {
 
 // VerifyDelivery checks both inventories against an independent launch
 // record. The caller supplies the complete expected set from trusted inputs
-// and pins the helper separately. A match grants no launch authority.
+// and pins the helper separately. The rows alone cannot authenticate the
+// declaration bytes or reveal omitted binds. A match grants no launch authority.
 func VerifyDelivery(launch DeliveryIdentity, expected, observed DeliveryEvidence) error {
 	if !launch.valid() || expected.Identity != launch || observed.Identity != launch {
 		return errors.New("missing or mismatched delivery identity")
 	}
-	if !slices.ContainsFunc(expected.Rows, func(m Measurement) bool { return m.BindRole == pack.ProviderPolicy }) {
+	roots, err := compareArtifacts(expected.Rows, observed.Rows)
+	if err != nil {
+		return err
+	}
+	return launch.checkBinds(roots)
+}
+
+func (id DeliveryIdentity) checkBinds(roots []Measurement) error {
+	layout := pack.BindLayout{
+		Config: id.Config, Tree: id.Tree,
+		CoreRows: []string{id.Config, id.Tree, helperDir},
+	}
+	var binds []pack.Bind
+	var policy bool
+	for _, row := range roots {
+		inside := row.Dest
+		switch row.BindRole {
+		case "":
+			if row.Role == "trust-entry" && path.Dir(inside) != id.Config {
+				return errors.New("delivery trust entry outside config root")
+			}
+			continue
+		case pack.ProviderPolicy:
+			policy = true
+		case pack.TreeOverlay:
+			// Pack declarations use tree-relative names, never absolute paths.
+			var ok bool
+			if inside, ok = strings.CutPrefix(inside, id.Tree+"/"); !ok {
+				return errors.New("delivery overlay outside tree")
+			}
+		}
+		binds = append(binds, pack.Bind{Role: row.BindRole, Kind: row.Kind, Inside: inside})
+	}
+	if !policy {
 		return errors.New("missing delivery policy")
 	}
-	return CompareArtifacts(expected.Rows, observed.Rows)
+	// The pack exposes its bind rules through Declaration.Validate. Wrap
+	// these binds in a minimal manifest solely for that structural check.
+	d := pack.Declaration{
+		Manifest: pack.Manifest{
+			Name: id.Pack, Class: "runtime", Vendor: "delivery", Display: string(id.Pack),
+			NoWordsReason: "bind validation only",
+			Builds:        []pack.Build{{Version: id.Version, Transports: []pack.Transport{id.Transport}, Source: "delivery"}},
+		},
+		Sandbox: map[string]pack.Sandbox{id.Version: {Binds: binds}},
+	}
+	return d.Validate(layout)
 }
 
 // CompareArtifacts compares candidate rows only. The canary renderer has
 // a preview before there is a launch record. Managed qualification must use
 // VerifyDelivery to bind both sets to the launch.
 func CompareArtifacts(expected, observed []Measurement) error {
-	rows := make(map[string]Measurement, len(observed))
-	for _, row := range observed {
+	_, err := compareArtifacts(expected, observed)
+	return err
+}
+
+// Return the top-level artifacts for bind validation. Files inside a
+// config folder contribute to its digest but do not claim separate binds.
+func compareArtifacts(expected, observed []Measurement) ([]Measurement, error) {
+	rows := make(map[string]Measurement, len(expected))
+	roles := make(map[string]bool)
+	for _, row := range expected {
+		if !row.valid() {
+			return nil, errors.New("invalid delivery artifact")
+		}
 		if _, found := rows[row.Dest]; found {
-			return errors.New("duplicate delivery destination")
+			return nil, errors.New("duplicate delivery destination")
+		}
+		if row.Role != "" {
+			if roles[row.Role] {
+				return nil, errors.New("duplicate delivery document role")
+			}
+			roles[row.Role] = true
 		}
 		rows[row.Dest] = row
 	}
-	var table, binary bool
+	if !roles["helper-table"] || !roles["helper-binary"] {
+		return nil, errors.New("missing delivery helper")
+	}
+	var roots []Measurement
 	for _, want := range expected {
-		if !want.valid() || want.Kind == "folder" && want.SHA256 != FolderDigest(want.Dest, expected) {
-			return errors.New("invalid delivery artifact")
+		covered := false
+		for p := path.Dir(want.Dest); p != "/"; p = path.Dir(p) {
+			parent, ok := rows[p]
+			if !ok {
+				continue
+			}
+			if parent.Kind != "folder" || parent.BindRole != pack.ConfigOverlay ||
+				want.Kind != "file" || want.BindRole != pack.ConfigOverlay {
+				return nil, errors.New("overlapping delivery artifacts")
+			}
+			covered = true
 		}
-		if rows[want.Dest] != want {
-			return fmt.Errorf("missing or mismatched delivery at %s", want.Dest)
+		if !covered {
+			roots = append(roots, want)
 		}
-		delete(rows, want.Dest)
-		switch want.Role {
-		case "helper-table":
-			table = true
-		case "helper-binary":
-			binary = true
+		if want.Kind == "folder" && want.SHA256 != FolderDigest(want.Dest, expected) {
+			return nil, errors.New("invalid delivery folder digest")
 		}
 	}
-	if !table || !binary {
-		return errors.New("missing delivery helper")
+	for _, got := range observed {
+		want, ok := rows[got.Dest]
+		if !ok {
+			return nil, errors.New("unexpected or duplicate delivery destination")
+		}
+		if got != want {
+			return nil, fmt.Errorf("mismatched delivery at %s", want.Dest)
+		}
+		delete(rows, got.Dest)
 	}
 	if len(rows) != 0 {
-		return errors.New("unexpected delivery destination")
+		return nil, errors.New("missing delivery destination")
 	}
-	return nil
+	return roots, nil
 }
 
 func (m Measurement) valid() bool {
@@ -163,9 +249,9 @@ func (m Measurement) valid() bool {
 	}
 	switch m.Role {
 	case "helper-table":
-		return m.BindRole == "" && m.Dest == "/ataniq/hook/table.json"
+		return m.BindRole == "" && m.Dest == helperDir+"/table.json"
 	case "helper-binary":
-		return m.BindRole == "" && m.Dest == "/ataniq/hook/ataniq-hook"
+		return m.BindRole == "" && m.Dest == helperDir+"/ataniq-hook"
 	case "trust-entry":
 		return m.BindRole == ""
 	default:
