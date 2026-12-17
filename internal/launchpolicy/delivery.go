@@ -78,10 +78,8 @@ func FolderDigest(folder string, rows []Measurement) string {
 }
 
 func (id DeliveryIdentity) valid() bool {
-	for _, root := range []string{id.Config, id.Tree} {
-		if !utf8.ValidString(root) || root == helperDir || strings.HasPrefix(root, helperDir+"/") {
-			return false
-		}
+	if !id.validLayoutRoots() {
+		return false
 	}
 	name, build, _ := strings.Cut(id.Builtin, "@")
 	sep := strings.LastIndexByte(build, '+')
@@ -105,6 +103,20 @@ func (id DeliveryIdentity) valid() bool {
 	return id.Transport == pack.Terminal && versionPattern.MatchString(id.Version) && id.Epoch != 0
 }
 
+func deliveryOverlap(a, b string) bool {
+	return a == b || a == "/" || b == "/" ||
+		strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+func (id DeliveryIdentity) validLayoutRoots() bool {
+	for _, root := range []string{id.Config, id.Tree} {
+		if !utf8.ValidString(root) || deliveryOverlap(root, helperDir) {
+			return false
+		}
+	}
+	return true
+}
+
 // VerifyDelivery checks both inventories against an independent launch
 // record. The caller supplies the complete expected set from trusted inputs
 // and pins the helper separately. The rows alone cannot authenticate the
@@ -113,17 +125,141 @@ func VerifyDelivery(launch DeliveryIdentity, expected, observed DeliveryEvidence
 	if !launch.valid() || expected.Identity != launch || observed.Identity != launch {
 		return errors.New("missing or mismatched delivery identity")
 	}
-	roots, err := compareArtifacts(expected.Rows, observed.Rows)
+	binds, err := launch.measuredBinds(expected.Rows, observed.Rows)
 	if err != nil {
 		return err
 	}
-	return launch.checkBinds(roots)
+	return launch.validateBinds(binds, nil)
 }
 
-func (id DeliveryIdentity) checkBinds(roots []Measurement) error {
-	layout := pack.BindLayout{
-		Config: id.Config, Tree: id.Tree,
-		CoreRows: []string{id.Config, id.Tree, helperDir},
+// DeliveryBinds describes the independently pinned selection for one exact
+// build. Declared includes every bind, even absent optional ones. Optional
+// maps each optional bind's absolute inside destination (including the tree
+// root for tree overlays) to its explicit selection. Supply the consumer's
+// layout including occupied profile paths. Config, Tree and the helper
+// directory are always reserved. Only the trust entry may also sit under
+// non-root ancestors of its designated mount. CheckExtraEnv is never called.
+type DeliveryBinds struct {
+	Layout   pack.BindLayout
+	Declared []pack.Bind
+	Optional map[string]bool
+}
+
+// VerifyBindDelivery adds exact declaration coverage to VerifyDelivery.
+// Supply the complete pinned and measured immutable inventories, including
+// each folder root and every regular file below it. Stores are independently
+// observed mutable folder destinations, never documents or wire policy files.
+// The caller authenticates the declaration, selected build, optional choices
+// and manifest. This checks no host state and grants no launch authority.
+func VerifyBindDelivery(launch DeliveryIdentity, binds DeliveryBinds, expected, observed DeliveryEvidence, stores []string) error {
+	if !launch.valid() || expected.Identity != launch || observed.Identity != launch ||
+		binds.Layout.Config != launch.Config || binds.Layout.Tree != launch.Tree {
+		return errors.New("missing or mismatched delivery identity")
+	}
+	return binds.compare(launch, expected.Rows, observed.Rows, stores)
+}
+
+// CompareArtifacts checks a preview before a wire spec exists. Only Pack,
+// Version and Transport of s identify the selected build here. The caller
+// must pin the corresponding declaration and rows. For a launch record use
+// VerifyBindDelivery to check both inventories against its identity too.
+func (binds DeliveryBinds) CompareArtifacts(s Snapshot, expected, observed []Measurement, stores []string) error {
+	id := DeliveryIdentity{
+		Pack: s.Pack, Version: s.Version, Transport: s.Transport,
+		Config: binds.Layout.Config, Tree: binds.Layout.Tree,
+	}
+	if s.Transport != pack.Terminal || !versionPattern.MatchString(s.Version) || !id.validLayoutRoots() {
+		return errors.New("invalid delivery preview")
+	}
+	return binds.compare(id, expected, observed, stores)
+}
+
+func (binds DeliveryBinds) compare(launch DeliveryIdentity, expected, observed []Measurement, stores []string) error {
+	measured, err := launch.measuredBinds(expected, observed)
+	if err != nil {
+		return err
+	}
+	// Declaration validation compares binds with core rows, never core
+	// rows with each other. Check the undeclared files first. measuredBinds
+	// already required their direct parents to be Config or helperDir.
+	core := slices.Clone(binds.Layout.CoreRows)
+	for _, row := range expected {
+		if row.BindRole != "" {
+			continue
+		}
+		parent := path.Dir(row.Dest)
+		for _, reserved := range binds.Layout.CoreRows {
+			// Like config overlays, the trust entry may live in a Config
+			// mount nested under the home. Helpers have no such exception.
+			if reserved == parent || (row.Role == "trust-entry" &&
+				reserved != "/" && strings.HasPrefix(parent, reserved+"/")) {
+				continue
+			}
+			if deliveryOverlap(row.Dest, reserved) {
+				return fmt.Errorf("delivery %s overlaps core row %q", row.Role, reserved)
+			}
+		}
+		// helperDir is always reserved. Add the trust file to protect
+		// it from stores and even unselected optional binds.
+		if row.Role == "trust-entry" {
+			core = append(core, row.Dest)
+		}
+	}
+	if err := launch.validateBinds(binds.Declared, core); err != nil {
+		return err
+	}
+
+	// After layout validation each destination identifies at most one bind.
+	// Match the whole row, retaining the declaration's tree-relative spelling.
+	selected := make(map[pack.Bind]bool)
+	choices := 0
+	for _, b := range binds.Declared {
+		if !utf8.ValidString(b.Inside) {
+			return errors.New("invalid delivery bind destination")
+		}
+		if b.Optional {
+			dest := b.Inside
+			if b.Role == pack.TreeOverlay {
+				dest = launch.Tree + "/" + dest
+			}
+			present, ok := binds.Optional[dest]
+			if !ok {
+				return fmt.Errorf("missing optional bind decision at %s", dest)
+			}
+			choices++
+			if !present {
+				continue
+			}
+			b.Optional = false
+		}
+		selected[b] = true
+	}
+	if choices != len(binds.Optional) {
+		return errors.New("unexpected optional bind decision")
+	}
+	for _, b := range measured {
+		if !selected[b] {
+			return fmt.Errorf("unexpected delivery bind at %s", b.Inside)
+		}
+		delete(selected, b)
+	}
+	for _, dest := range stores {
+		b := pack.Bind{Role: pack.SessionStore, Kind: "folder", Inside: dest}
+		if !selected[b] {
+			return errors.New("unexpected or duplicate session store")
+		}
+		delete(selected, b)
+	}
+	if len(selected) != 0 {
+		return errors.New("missing selected delivery bind")
+	}
+	return nil
+}
+
+func (launch DeliveryIdentity) measuredBinds(expected, observed []Measurement) ([]pack.Bind, error) {
+	roots, err := compareArtifacts(expected, observed)
+	if err != nil {
+		return nil, err
 	}
 	var binds []pack.Bind
 	var policy bool
@@ -131,8 +267,8 @@ func (id DeliveryIdentity) checkBinds(roots []Measurement) error {
 		inside := row.Dest
 		switch row.BindRole {
 		case "":
-			if row.Role == "trust-entry" && path.Dir(inside) != id.Config {
-				return errors.New("delivery trust entry outside config root")
+			if row.Role == "trust-entry" && path.Dir(inside) != launch.Config {
+				return nil, errors.New("delivery trust entry outside config root")
 			}
 			continue
 		case pack.ProviderPolicy:
@@ -140,14 +276,22 @@ func (id DeliveryIdentity) checkBinds(roots []Measurement) error {
 		case pack.TreeOverlay:
 			// Pack declarations use tree-relative names, never absolute paths.
 			var ok bool
-			if inside, ok = strings.CutPrefix(inside, id.Tree+"/"); !ok {
-				return errors.New("delivery overlay outside tree")
+			if inside, ok = strings.CutPrefix(inside, launch.Tree+"/"); !ok {
+				return nil, errors.New("delivery overlay outside tree")
 			}
 		}
 		binds = append(binds, pack.Bind{Role: row.BindRole, Kind: row.Kind, Inside: inside})
 	}
 	if !policy {
-		return errors.New("missing delivery policy")
+		return nil, errors.New("missing delivery policy")
+	}
+	return binds, nil
+}
+
+func (id DeliveryIdentity) validateBinds(binds []pack.Bind, core []string) error {
+	layout := pack.BindLayout{
+		Config: id.Config, Tree: id.Tree,
+		CoreRows: append([]string{id.Config, id.Tree, helperDir}, core...),
 	}
 	// The pack exposes its bind rules through Declaration.Validate. Wrap
 	// these binds in a minimal manifest solely for that structural check.
