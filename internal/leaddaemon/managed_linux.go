@@ -870,35 +870,9 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		}
 	}()
 
-	journal, err := m.openJournal()
+	journal, desk, err := m.openJournal()
 	if err != nil {
 		m.logf("desk: off: the control journal cannot be opened: %s", SafeText(err.Error()))
-		m.trace("desk")
-		m.trace("admin")
-		m.trace("gate")
-		return
-	}
-	desk, err := deskcontrol.New(deskcontrol.Config{
-		Recover: journal.recoverDesk, StartSpent: journal.startSpent,
-		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: dir, Home: managedHomeView{m.home}, LaunchSupersedes: launchSupersedes,
-		Admissions: journal, EndConn: m.endConn,
-		AppendEvent: func(e deskcontrol.Event) error {
-			err := journal.appendDeskEvent(e)
-			if err != nil {
-				m.logf("control journal: broken, every later admission is refused: %s", SafeText(err.Error()))
-			}
-			return err
-		},
-		Sink: func(e deskcontrol.Event) {
-			if c := m.cards.Load(); c != nil {
-				c.Observe(e)
-			}
-		},
-	})
-	if err != nil {
-		journal.Break()
-		journal.Close()
-		m.logf("desk: off: %s", SafeText(err.Error()))
 		m.trace("desk")
 		m.trace("admin")
 		m.trace("gate")
@@ -1024,6 +998,26 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		m.gateStop = stop
 	}
 	m.trace("gate")
+}
+
+func (m *managedDaemon) newDesk(journal *managedJournal) (*deskcontrol.Desk, error) {
+	return deskcontrol.New(deskcontrol.Config{
+		Recover: journal.recoverDesk, StartSpent: journal.startSpent,
+		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: managedDeskDirectory{m}, Home: managedHomeView{m.home}, LaunchSupersedes: launchSupersedes,
+		Admissions: journal, EndConn: m.endConn,
+		AppendEvent: func(e deskcontrol.Event) error {
+			err := journal.appendDeskEvent(e)
+			if err != nil {
+				m.logf("control journal: broken, every later admission is refused: %s", SafeText(err.Error()))
+			}
+			return err
+		},
+		Sink: func(e deskcontrol.Event) {
+			if c := m.cards.Load(); c != nil {
+				c.Observe(e)
+			}
+		},
+	})
 }
 
 func slicesClone(d []ControlDeskName) []ControlDeskName { return append([]ControlDeskName(nil), d...) }

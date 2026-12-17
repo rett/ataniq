@@ -159,6 +159,28 @@ func (j *managedJournal) seal() error {
 	return root.Sync()
 }
 
+func (j *managedJournal) recoverSealed(boot string, now func() time.Time, restore func(*managedJournal) error) error {
+	if err := j.readClean(); err != nil {
+		return err
+	}
+	// resume advances the in-memory spending evidence. Keep the exact
+	// original seal for the final check before opening for append.
+	seal := j.cleanValue()
+	if err := j.clock.resume(boot); err != nil {
+		return err
+	}
+	if err := restore(j); err != nil {
+		return err
+	}
+	if now().Before(j.newest) {
+		return errors.New("control clock behind sealed history")
+	}
+	if err := j.verifyValue(seal); err != nil {
+		return err
+	}
+	return j.checkHistorySize()
+}
+
 func (j *managedJournal) readClean() error {
 	info, err := checkControlFile(j.pin, j.uid)
 	if err != nil {
@@ -192,6 +214,10 @@ func (j *managedJournal) readClean() error {
 	if n != j.lines {
 		return bad
 	}
+	return j.checkHistorySize()
+}
+
+func (j *managedJournal) checkHistorySize() error {
 	history, err := checkControlFile(j.history, j.uid)
 	if err != nil || history.Size() != j.size {
 		return errors.New("control history changed during verification")

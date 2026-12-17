@@ -161,7 +161,7 @@ func TestManagedRestartBootstrapEvidence(t *testing.T) {
 		daemon: daemon{Config: Config{StateDir: state, Clock: newMRSleeper(), BootID: func() (string, error) { return mrBoot, nil }}},
 		cfg:    ManagedConfig{Instance: id, Rand: rand.Reader, GateDir: filepath.Join(state, SeatGateDirName), ControlDir: filepath.Join(state, "control")},
 	}
-	if _, err := m.openJournal(); err == nil {
+	if _, _, err := m.openJournal(); err == nil {
 		t.Fatal("bootstrapped without explicit evidence")
 	}
 	if err := InitManagedControl(root, old.Binding); err == nil {
@@ -183,7 +183,7 @@ func TestManagedRestartBootstrapEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.cfg.Instance = old
-	if _, err := m.openJournal(); err == nil {
+	if _, _, err := m.openJournal(); err == nil {
 		t.Fatal("old binding opened restored incarnation")
 	}
 	m.cfg.Instance = id
@@ -207,7 +207,7 @@ func TestManagedRestartBootstrapEvidence(t *testing.T) {
 	if used, err := VerifyStoppedControl(state, uid, id.Binding); err != nil || used {
 		t.Fatal(used, err)
 	}
-	j, err := m.openJournal()
+	j, _, err := m.openJournal()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,6 +219,95 @@ func TestManagedRestartBootstrapEvidence(t *testing.T) {
 	}
 	if used, err := VerifyStoppedControl(state, uid, id.Binding); err != nil || used {
 		t.Fatal(used, err)
+	}
+}
+
+type restartClock struct {
+	*mrSleeper
+	now time.Time
+}
+
+func (c *restartClock) Now() time.Time { return c.now }
+
+func TestManagedJournalRestartSealedHistory(t *testing.T) {
+	for _, cause := range []string{"future restriction", "future seat act", "gap", "unmatched unlock", "unclean"} {
+		t.Run(cause, func(t *testing.T) {
+			r := newMRRig(t)
+			clock := &restartClock{newMRSleeper(), time.Now().Add(time.Hour)}
+			m := &managedDaemon{
+				daemon: daemon{Config: Config{StateDir: r.state, Clock: clock, BootID: func() (string, error) { return mrBoot, nil }}},
+				cfg:    ManagedConfig{Instance: r.id, Rand: rand.Reader, GateDir: filepath.Join(r.state, SeatGateDirName), ControlDir: filepath.Join(r.state, "control")},
+			}
+			j, _, err := m.openJournal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := r.owner()
+			rec := controljournal.Record{Kind: controljournal.KindBrakeOff, Issuer: p.Issuer, ClientID: p.ClientID, DeskSeq: 1, Reason: "seat"}
+			switch cause {
+			case "gap":
+				rec.DeskSeq = 2
+			case "unmatched unlock":
+				rec.Kind = controljournal.KindUnlocked
+			}
+			clock.now = clock.now.Add(time.Hour)
+			if err := j.Event(rec); err != nil {
+				t.Fatal(err)
+			}
+			if cause == "future seat act" {
+				// A seat intent has no desk sequence. Its timestamp still
+				// contributes to the journal's wall-clock floor.
+				clock.now = clock.now.Add(time.Hour)
+				if err := j.Event(controljournal.Record{Kind: controljournal.KindSeatAct,
+					Issuer: p.Issuer, ClientID: p.ClientID, Reason: "unlock", SeatKeyID: fixtureDecision.SeatKeyID}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if cause == "unclean" {
+				j.Break()
+			}
+			if err := j.Close(); err != nil {
+				t.Fatal(err)
+			}
+			read := func(path string) []byte {
+				t.Helper()
+				b, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return b
+			}
+			pin := filepath.Join(r.state, controlPin)
+			history := filepath.Join(m.cfg.ControlDir, controljournal.FileName)
+			seal, data := read(pin), read(history)
+			behind := cause == "future restriction" || cause == "future seat act"
+			if behind {
+				clock.now = clock.now.Add(-time.Nanosecond)
+			}
+			if next, desk, err := m.openJournal(); err == nil || next != nil || desk != nil {
+				t.Fatal("opened invalid history")
+			}
+			if !bytes.Equal(seal, read(pin)) || !bytes.Equal(data, read(history)) {
+				t.Fatal("refusal changed the control pin or history")
+			}
+			if !behind {
+				return
+			}
+			clock.now = clock.now.Add(time.Nanosecond)
+			next, desk, err := m.openJournal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if next.lines != j.lines+1 || !bytes.HasPrefix(read(history), data) {
+				t.Fatal("retry did not append exactly one run")
+			}
+			if s := desk.State(p); !s.BrakeOff || s.BrakeOffBy != "seat" || s.LockGen != 1 {
+				t.Fatalf("lost restriction on retry: %+v", s)
+			}
+			if err := next.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
