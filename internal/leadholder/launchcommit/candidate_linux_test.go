@@ -162,7 +162,7 @@ func TestCandidateMeasurement(t *testing.T) {
 		clear(b)
 	}
 	x.c, x.f, x.holder = Candidate{}, Facts{}, wire.ControlHello{}
-	want := Expectation{Binds: x.derived.Binds, Manifest: x.derived.Manifest}
+	want := Expectation{Binds: x.derived.Binds, Manifest: x.derived.Manifest, want: x.derived.Want}
 	if !reflect.DeepEqual(pins, want) {
 		t.Fatal("lost or shared delivery pins")
 	}

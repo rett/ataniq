@@ -5,18 +5,28 @@ import (
 	"time"
 
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/delivery"
+	"ataniq/internal/leadsandbox/deliverywire"
 	"ataniq/internal/leadsandbox/evidencelink"
 )
 
 // Only the package's fake starter can substitute an exchange. HolderConfig
 // requires the concrete, single-use launchcommit verifier.
 type deliveryExchange interface {
-	Matches(wire.LaunchBinding, string, []byte, string, string) bool
+	Matches(wire.LaunchBinding, string, []byte, string, wire.LaunchRequirements) bool
 	Exchange(context.Context, []byte) (delivery.Evidence, error)
 }
 
 func (h *holder) verifyDelivery() error {
+	if !deliverywire.ValidLine(h.pl.Digest, h.line) {
+		for _, r := range h.results {
+			if r.Status == assert.StatusFailed {
+				return refused(wire.StartInsideFailed, "an inside check failed")
+			}
+		}
+		return refused(wire.StartNoRelease, "delivery requires a canonical all-OK report")
+	}
 	if err := h.beforeJudgement(); err != nil {
 		return err
 	}
@@ -26,7 +36,7 @@ func (h *holder) verifyDelivery() error {
 	}
 	// checkLaunch verified the binding, projection hash and spec bytes.
 	// verifyManaged matched the plan to the managed sandbox profile.
-	if !x.Matches(h.cfg.Binding, h.cfg.ApprovedWrapperSHA256, h.mi.Raw, h.pl.Digest, h.cfg.Intent.Want.SpecDigest) {
+	if !x.Matches(h.cfg.Binding, h.cfg.ApprovedWrapperSHA256, h.mi.Raw, h.pl.Digest, h.cfg.Intent.Want) {
 		return refused(wire.StartNoRelease, "no matching delivery exchange")
 	}
 	ctx, cancel := context.WithTimeout(h.ctx, evidencelink.MaxDuration)
