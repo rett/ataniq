@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -204,6 +205,18 @@ func TestManagedDeskRestartPinFailures(t *testing.T) {
 	}
 }
 
+func awaitCheckpoint[T any](t *testing.T, step string, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", step)
+		var zero T
+		return zero
+	}
+}
+
 func TestManagedJournalRestartOutcomeCheckpoint(t *testing.T) {
 	x, m, _ := stopFixture(t, false)
 	p := x.r.owner()
@@ -214,6 +227,8 @@ func TestManagedJournalRestartOutcomeCheckpoint(t *testing.T) {
 	}
 	h := x.desk.h.(*deskOperations)
 	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	m.journal.fault = func(stage string) error {
 		if stage == "sync" {
 			close(entered)
@@ -224,29 +239,47 @@ func TestManagedJournalRestartOutcomeCheckpoint(t *testing.T) {
 	}
 	done := make(chan clientapi.Admitted, 1)
 	go func() { done <- h.finish(adm, clientapi.LeadReceipt{Result: resultDone}) }()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		close(release)
-		t.Fatal("missing checkpoint")
-	}
+	awaitCheckpoint(t, "pin sync", entered)
+
+	// Probe the mutex shared by commit and Lookup from the retry itself.
+	// A sync.Mutex wait is not a durable block for synctest.Wait.
+	probed := make(chan bool, 1)
 	retry := make(chan previousCommand, 1)
-	go func() { old, _ := h.previous(p, req, ""); retry <- old }()
-	select {
-	case <-retry:
-		close(release)
-		t.Fatal("lookup passed unfinished checkpoint")
-	case <-time.After(20 * time.Millisecond):
+	go func() {
+		acquired := m.journal.mu.TryLock()
+		if acquired {
+			m.journal.mu.Unlock()
+		}
+		probed <- acquired
+		old, _ := h.previous(p, req, "")
+		retry <- old
+	}()
+	if awaitCheckpoint(t, "retry lock probe", probed) {
+		t.Error("pin sync left the journal mutex unlocked")
 	}
-	close(release)
-	first := <-done
-	old := <-retry
-	if old.receipt == nil || first.Admission != old.receipt.Admission {
-		t.Fatal("lost admission")
+	// The underlying index already says done. Neither caller may see it.
+	if cmd, ok := m.journal.log.Lookup(controljournal.Principal(p), req.CommandID); !ok || cmd.State != controljournal.StateDone {
+		t.Errorf("expected done in the index before pin sync, got %q", cmd.State)
+	}
+	select {
+	case <-done:
+		t.Fatal("finish returned before pin sync")
+	case <-retry:
+		t.Fatal("lookup passed unfinished checkpoint")
+	default:
+	}
+	unblock()
+	first := awaitCheckpoint(t, "finish after failed pin sync", done)
+	old := awaitCheckpoint(t, "retry after failed pin sync", retry)
+	if old.receipt == nil {
+		t.Fatal("retry lost admission")
 	}
 	for _, receipt := range []clientapi.Admitted{first, *old.receipt} {
-		if out := receipt.Receipt.(clientapi.LeadReceipt); out.Result != resultUncertain || out.Reason != "journal-unavailable" {
-			t.Fatal(out)
+		if receipt.CommandID != req.CommandID || receipt.Admission != adm.Record.AdmissionID {
+			t.Fatalf("lost original admission: %+v", receipt)
+		}
+		if out, ok := receipt.Receipt.(clientapi.LeadReceipt); !ok || out.Result != resultUncertain || out.Reason != "journal-unavailable" {
+			t.Fatalf("failed checkpoint must return journal-unavailable uncertainty, got %+v", receipt)
 		}
 	}
 	if _, err := m.desk.AdmitBrake(p, m.desk.State(p).Conn, req); err == nil {
