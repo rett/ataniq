@@ -11,10 +11,19 @@ import (
 	"time"
 
 	"ataniq/internal/leadsandbox/delivery"
+	"ataniq/internal/leadsandbox/deliverywire"
 	"ataniq/internal/leadsandbox/evidencelink"
 )
 
 const probeMode = "ATANIQ_TEST_DELIVERY_PROBE"
+
+func processReport(mode string) []byte {
+	if mode == "negative" {
+		// A valid report for another profile fails before filesystem measurement.
+		return reportForProfile("other sandbox plan", "original")
+	}
+	return probeReport("original")
+}
 
 func requireClosed(t *testing.T, file *os.File) {
 	t.Helper()
@@ -34,15 +43,14 @@ func TestDeliveryChild(t *testing.T) {
 	defer peer.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	line := probeReport("original")
+	line := processReport(mode)
 	if _, err := os.Stdout.Write(line); err != nil {
 		t.Fatal(err)
 	}
 	switch mode {
 	case "negative":
-		// Production measurement must fail without the synthetic mounts.
-		if err := ServeDelivery(ctx, peer, line); err != evidencelink.ErrLink {
-			t.Fatal("expected failed measurement", err)
+		if err := deliverywire.ServeDelivery(ctx, peer, line); err != evidencelink.ErrLink {
+			t.Fatal("expected profile refusal", err)
 		}
 	case "success", "substitute", "replay":
 		err := evidencelink.Serve(ctx, peer, func(_ context.Context, bootstrap, request []byte) (evidencelink.Response, error) {
@@ -62,7 +70,7 @@ func TestDeliveryChild(t *testing.T) {
 		t.Fatal("unknown scenario")
 	}
 	requireClosed(t, peer)
-	if ServeDelivery(ctx, peer, line) == nil {
+	if deliverywire.ServeDelivery(ctx, peer, line) == nil {
 		t.Fatal("reused inherited peer")
 	}
 }
@@ -99,13 +107,9 @@ func TestDeliveryProcess(t *testing.T) {
 	for _, mode := range []string{"success", "negative", "substitute", "replay"} {
 		t.Run(mode, func(t *testing.T) {
 			h, peer := newExchange(t)
-			executable, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, executable, "-test.run=^TestDeliveryChild$")
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDeliveryChild$")
 			cmd.Env = []string{probeMode + "=" + mode}
 			cmd.ExtraFiles = []*os.File{peer}
 			cmd.Stderr = os.Stderr
@@ -121,7 +125,7 @@ func TestDeliveryProcess(t *testing.T) {
 					t.Error(err)
 				}
 			}()
-			want := probeReport("original")
+			want := processReport(mode)
 			line := make([]byte, len(want))
 			if _, err = io.ReadFull(report, line); err != nil || !bytes.Equal(line, want) {
 				cancel()

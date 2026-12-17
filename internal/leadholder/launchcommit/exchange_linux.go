@@ -35,8 +35,9 @@ func (x DeliveryExchange) GoString() string { return x.String() }
 // Defer Close immediately, including on child start failure. Borrow the peer
 // solely for the trusted pre-exec probe's ExtraFiles. Do not duplicate it or
 // start another process with it. Have the probe write its original report
-// on the independent report descriptor before ServeDelivery. Bound that read,
-// retain the exact line including LF and call Exchange with it promptly.
+// on the independent report descriptor before deliverywire.ServeDelivery.
+// Bound that read, retain the exact line including LF and call Exchange
+// with it promptly.
 // Supervise and reap the child separately, enforcing a process deadline even
 // if filesystem measurement blocks. Any child or report error is terminal.
 func NewDeliveryExchange(c Candidate, f Facts, secret []byte) (*DeliveryExchange, *os.File, error) {
@@ -76,20 +77,16 @@ func prepareExchange(c Candidate, f Facts, secret []byte) (*exchangeState, error
 		HelperSHA256:         f.HelperSHA256,
 		PinsSHA256:           digest,
 	}
-	raw, err := json.Marshal(expected)
-	if err != nil {
-		return nil, ErrInvalid
-	}
 	holder, request, key, err := deliverywire.NewRequest(expected, id, binds, manifest)
 	if err != nil {
 		return nil, err
 	}
-	k, err := key.Take()
+	bootstrap, err := deliverywire.MarshalBootstrap(expected, key)
 	if err != nil {
+		_, _ = holder.Verify(nil, nil)
 		return nil, err
 	}
-	defer clear(k[:])
-	return &exchangeState{holder: holder, request: request, bootstrap: append(raw, k[:]...)}, nil
+	return &exchangeState{holder: holder, request: request, bootstrap: bootstrap}, nil
 }
 
 // discard runs only for the owner of the single attempt. A failed or
@@ -148,46 +145,4 @@ func (s *exchangeState) verify(ctx context.Context, response evidencelink.Respon
 		return delivery.Evidence{}, context.DeadlineExceeded
 	}
 	return got, nil
-}
-
-// ServeDelivery takes ownership of the inherited peer in the trusted probe,
-// in the final workload namespace with workload credentials, before any exec.
-// Supply the same stable, original LF-terminated bytes written to the holder.
-// The private pair is the trust boundary for provisioning the measurement key.
-// A failure (including cancellation) permits no retry or release.
-func ServeDelivery(ctx context.Context, peer *os.File, probeLine []byte) error {
-	return evidencelink.Serve(ctx, peer, func(ctx context.Context, bootstrap, request []byte) (evidencelink.Response, error) {
-		w, err := importWorkload(bootstrap)
-		if err != nil {
-			return evidencelink.Response{}, err
-		}
-		if err := ctx.Err(); err != nil {
-			return evidencelink.Response{}, err
-		}
-		reply, err := w.Respond(request, probeLine)
-		if err != nil {
-			return evidencelink.Response{}, err
-		}
-		return evidencelink.Response{Reply: reply, ProbeLine: probeLine}, nil
-	})
-}
-
-// The bootstrap is canonical Context JSON followed by the 32-byte key.
-// Neither value is taken from the request authenticated by Respond.
-func importWorkload(bootstrap []byte) (deliverywire.Workload, error) {
-	defer clear(bootstrap)
-	var expected deliverywire.Context
-	n := len(bootstrap) - 32
-	if n <= 0 || json.Unmarshal(bootstrap[:n], &expected) != nil {
-		return deliverywire.Workload{}, deliverywire.ErrRefused
-	}
-	raw, err := json.Marshal(expected)
-	if err != nil || !bytes.Equal(raw, bootstrap[:n]) {
-		return deliverywire.Workload{}, deliverywire.ErrRefused
-	}
-	key, err := deliverywire.ImportKey(bootstrap[n:])
-	if err != nil {
-		return deliverywire.Workload{}, err
-	}
-	return deliverywire.NewWorkload(expected, key)
 }

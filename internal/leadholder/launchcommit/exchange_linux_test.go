@@ -15,7 +15,11 @@ import (
 )
 
 func probeReport(detail string) []byte {
-	report := assert.Report{Version: assert.ReportVersion, Digest: sum([]byte("sandbox plan"))}
+	return reportForProfile("sandbox plan", detail)
+}
+
+func reportForProfile(profile, detail string) []byte {
+	report := assert.Report{Version: assert.ReportVersion, Digest: sum([]byte(profile))}
 	for _, a := range assert.Assertions() {
 		if a.HasInside() {
 			report.Results = append(report.Results, assert.Result{Number: a.Number, ID: a.ID, Status: assert.StatusOK, Detail: detail})
@@ -24,7 +28,7 @@ func probeReport(detail string) []byte {
 	return assert.EncodeLine(report)
 }
 
-// Only the test probe can substitute synthetic counts for delivery.Verify.
+// Construct protocol fixtures independently of the workload responder.
 func syntheticReply(bootstrap, request, line []byte) []byte {
 	req, probe := sha256.Sum256(request), sha256.Sum256(line)
 	frame := binary.BigEndian.AppendUint32(nil, 80)
@@ -86,17 +90,6 @@ func TestDeliveryPreparation(t *testing.T) {
 	other := prepared(t, newTrial(t))
 	if bytes.Equal(other.bootstrap, s.bootstrap) || bytes.Equal(other.request[4:36], s.request[4:36]) {
 		t.Fatal("repeated key or challenge")
-	}
-	for _, bad := range [][]byte{nil, raw, append(bytes.Clone(raw), make([]byte, 32)...), append([]byte(" "), s.bootstrap...)} {
-		if _, err := importWorkload(bad); err == nil {
-			t.Fatal("accepted invalid bootstrap")
-		}
-	}
-	if _, err := importWorkload(s.bootstrap); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(s.bootstrap, make([]byte, len(s.bootstrap))) {
-		t.Fatal("bootstrap retained after import")
 	}
 }
 
