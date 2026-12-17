@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ataniq/internal/leadholder/launchcommit"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/mountpoints"
@@ -60,6 +61,11 @@ type HolderConfig struct {
 	Records                  assert.QualificationRecords
 	Release                  Releaser
 	After                    func(time.Duration) <-chan time.Time
+	// Delivery belongs to this attempt. RunHolder closes it on every exit.
+	// ApprovedWrapperSHA256 is the independent approval for the complete
+	// v4 definition. InputsSHA256 still covers InputsRaw, its v3 projection.
+	Delivery              *launchcommit.DeliveryExchange
+	ApprovedWrapperSHA256 string
 	// RenderGateDir is the host layout's folder of the render broker's gate
 	// socket (hostlayout RenderSocketDir), which the holder's command gives:
 	// this package cannot import the layout, because the probe imports it. A
@@ -79,6 +85,7 @@ type holderSeams struct {
 	// policyAndDelivery lets the fake starter exercise the steps after
 	// revalidation. There is no production implementation.
 	policyAndDelivery func(wire.LaunchSpec) bool
+	delivery          deliveryExchange
 	// starterWatched is called once, on the sequence's goroutine, right
 	// after the starter's reader started, with its done channel.
 	starterWatched func(done <-chan struct{})
@@ -270,7 +277,8 @@ func (h *holder) starterCheck() error {
 // see, builds and verifies the plan with the gate, and makes the canary. It
 // then takes the starter's connection, sends start, checks ready and sends
 // launch; takes the gate connection, writes the admission byte and closes
-// start.sock; reads the report line, makes the outside checks and judges; and
+// start.sock; reads the report line, verifies delivery for a spec launch,
+// makes the outside checks and judges; and
 // only after the daemon was served the judged phase, start.sock is gone and
 // the release seam said so, writes one release frame bound to this attempt and
 // shuts its sending side, and calls the start released only once a gate read
@@ -284,6 +292,13 @@ func (h *holder) starterCheck() error {
 // connections and start.sock, and returns a *ManagedError. It starts no
 // process and asks no tool for its version.
 func RunHolder(ctx context.Context, cfg HolderConfig) (HolderStarted, error) {
+	if cfg.Delivery != nil {
+		// Keep the same attempt through matching, exchange and cleanup.
+		// Copies share cancellation and one-shot consumption.
+		attempt := *cfg.Delivery
+		cfg.Delivery = &attempt
+		defer attempt.Close()
+	}
 	if cfg.After == nil {
 		cfg.After = time.After
 	}
@@ -699,7 +714,11 @@ func (h *holder) readReport() error {
 		h.gateN, h.gateErr, h.gateAfter = n, err, h.releasing.Load()
 		close(h.gateDone)
 	}()
-	return nil
+	// checkLaunch already restricted proofOnly to an explicit dev waiver.
+	if h.cfg.Evidence.proofOnly {
+		return nil
+	}
+	return h.verifyDelivery()
 }
 
 // gateBeforeRelease is the refusal of a gate read that completed before the
@@ -736,7 +755,7 @@ func (h *holder) outside() error {
 	if len(problems) == 0 {
 		// The lock of assertion 9 is the starter's: a starter gone since
 		// ready is never judged.
-		if err := h.starterCheck(); err != nil {
+		if err := h.beforeJudgement(); err != nil {
 			return err
 		}
 		h.waiver = waiver
@@ -907,7 +926,15 @@ func (h *holder) release() error {
 // before decide returns, so that from then on the sequence's goroutine alone
 // looks at the readers and writes the gate.
 func (h *holder) decide(req ReleaseRequest) error {
-	actx, cancel := context.WithCancel(h.ctx)
+	return h.withPeers(h.ctx, func(ctx context.Context) error {
+		return (&releaseAsk{r: h.cfg.Release}).ask(ctx, req)
+	})
+}
+
+// withPeers cancels a synchronous operation when either reader ends.
+// The caller checks both readers again after the watcher exits.
+func (h *holder) withPeers(ctx context.Context, fn func(context.Context) error) error {
+	actx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	returned, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -920,7 +947,7 @@ func (h *holder) decide(req ReleaseRequest) error {
 		case <-returned:
 		}
 	}()
-	err := (&releaseAsk{r: h.cfg.Release}).ask(actx, req)
+	err := fn(actx)
 	close(returned)
 	<-stopped
 	return err

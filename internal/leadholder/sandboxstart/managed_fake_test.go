@@ -818,11 +818,15 @@ func (r *hRig) fireWait(w int) {
 
 // run runs the holder against the peer.
 func (r *hRig) run() (HolderStarted, error) {
+	return r.runContext(context.Background())
+}
+
+func (r *hRig) runContext(ctx context.Context) (HolderStarted, error) {
 	r.peerDone, r.ended = make(chan struct{}), make(chan struct{})
 	sc, hc := net.Pipe()
 	r.starter, r.hStarter = sc, &recConn{Conn: hc}
 	go r.peer(sc)
-	st, err := RunHolder(context.Background(), r.hcfg)
+	st, err := RunHolder(ctx, r.hcfg)
 	close(r.ended)
 	if err != nil {
 		sc.Close()
