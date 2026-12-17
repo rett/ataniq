@@ -37,6 +37,40 @@ func TestDeskReceiptLaunchEvidence(t *testing.T) {
 	}
 }
 
+func TestDeskStopStatus(t *testing.T) {
+	const launch = "launch/1/0123456789abcdef0123456789abcdef"
+	const base = `{"v":1,"target":"selected","launch":"` + launch + `","window_epoch":3,"expires_at":"2026-11-01T12:00:00Z"}`
+	explicit := strings.Replace(base, "}", `,"coordinator_count":0}`, 1)
+	for _, raw := range []string{base, explicit} {
+		s, err := DecodeDeskStopStatus([]byte(raw), "selected", launch)
+		if err != nil || s.Epoch != 3 || (s.Coordinators != nil) != (raw == explicit) {
+			t.Fatalf("status = %+v, %v", s, err)
+		}
+		if _, err := DecodeDeskWindowStatus([]byte(raw), "selected", launch); err == nil {
+			t.Fatal("root status accepted as seat status")
+		}
+	}
+	for _, bad := range []string{
+		strings.Replace(base, `"v":1`, `"v":2`, 1),
+		strings.Replace(base, "selected", "other", 1),
+		strings.Replace(base, "launch/1/", "launch/2/", 1),
+		strings.Replace(base, launch, "", 1),
+		strings.Replace(base, ":3,", ":0,", 1),
+		strings.Replace(base, "window_epoch", "Window_epoch", 1),
+		strings.Replace(base, "2026-11-01T12:00:00Z", "0001-01-01T00:00:00Z", 1),
+		strings.Replace(base, `,"expires_at":"2026-11-01T12:00:00Z"`, "", 1),
+		strings.Replace(base, "}", `,"window_epoch":3}`, 1),
+		strings.Replace(base, "}", `,"pending_id":""}`, 1),
+		strings.Replace(base, "}", `,"reason":"hidden"}`, 1),
+		strings.Replace(base, "}", `,"coordinator_count":null}`, 1),
+		strings.Replace(base, "}", `,"coordinator_count":-1}`, 1),
+	} {
+		if _, err := DecodeDeskStopStatus([]byte(bad), "selected", launch); !errors.Is(err, ErrBadResponse) {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
 func TestDeskWindowFacts(t *testing.T) {
 	const empty = `{"v":1,"target":"selected","launch":"","window_epoch":0,"window_request_id":"","pending_id":"","dialog_waiting":false}`
 	s, err := DecodeDeskWindowStatus([]byte(empty), "selected", "")

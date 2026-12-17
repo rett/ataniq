@@ -309,7 +309,10 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 					}
 				default:
 					s.generation = new(confirmationGeneration)
-					s.confirm = desk.Confirmation{Selection: s.selection(), Op: b.op}
+					if b.op == clientapi.OpLeadStop {
+						s.generation.rootExpires = s.root.ExpiresAt
+					}
+					s.confirm = desk.Confirmation{Selection: s.selectionFor(b.op), Op: b.op}
 				}
 				cancel()
 				if e := recoverCall(err); e != nil {

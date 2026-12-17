@@ -16,7 +16,8 @@ then not offered for it, and the desk selects the only remaining row as
 usual; while that status cannot be read the request is kept. A status the
 desk cannot read does not end the session: the daemon can refuse the read (the
 row can leave between the directory read and the status read), or stop offering
-`window.status` on the row (a root break-glass window opens). The desk stays
+`window.status` on the row. If neither seat status nor a verified
+[root Stop](#root-emergency-stop) is available, the desk stays
 connected, the header shows `window status unavailable`, no comparison code and
 no window controls are offered, `c` stays offered for the request it holds,
 and the next refresh reads the status again when the daemon offers it. If the
@@ -45,13 +46,13 @@ on the same row retires the superseded request.
 
 The desk derives what it shows and offers from its whole state in one place:
 the header, whether the comparison code is shown, which of `v`, `w`, `s`, `x`,
-`b`, `c` and `L` are offered, and whether `j` and `k` move the selection. A
-status it cannot read, or does not know, offers only what cannot open or start
+`b`, `c` and `L` are offered, and whether `j` and `k` move the selection. Without
+either kind of status, the desk offers only what cannot open or start
 anything, as far as the daemon offers it: `v`, `b` (with a recorded launch and
 a known coordinator count), `c` (for a request or window it holds) and `L`.
 The [receipt keys](#recovering-a-lost-reply) work independently of row status.
 No window request, start request, start or stop is offered then, and no code is
-shown. `c` is offered exactly while the desk holds a request or a window. `j`
+shown. `c` is offered exactly while the desk holds a seat request or seat window. `j`
 and `k` do not move the selection while the desk holds a card, or a request
 that its window has not opened (also after the card ran out, and on whichever
 lead is selected; once the window opened, a status the desk cannot read no
@@ -242,12 +243,12 @@ is used or forgotten.
 
 | Key | Action |
 | --- | --- |
-| `x` | Review a window stop for the recorded launch and its reported coordinator count. |
+| `x` | Review a seat or root window stop for the recorded launch and its reported coordinator count. |
 | `b` | Review a brake-stop from the view tier, with the same launch and count checks. |
 | `s` | Request a start card. After seat approval, press `s` again to review the start. |
 | `r` | Read the receipt for the displayed unresolved command ID. |
 | `n` | Cycle through unresolved IDs or show one after a settled result. |
-| `c` | Close the control window or withdraw its pending request after confirmation. |
+| `c` | Close the seat-approved window or withdraw its pending request after confirmation. |
 | `L` | Lock the desk after confirmation. Unlocking requires the seat’s unlock card or root. |
 | `y` | Submit the displayed confirmation. Another key cancels it. |
 | `q` | Leave the desk. |
@@ -447,21 +448,48 @@ read. The expired code stays hidden. Once approval is visible,
 the approved ID replaces the pending evidence for that card. A different,
 newer pending card can coexist with an older live grant.
 
-On the control protocol, a root break-glass window can authorize
-`lead.stop` on the covered connection and launch for up to 30 minutes.
-It cannot grant a start. The window has no seat request ID and the daemon
-suppresses `window.status`. The forced shell therefore shows
-`window status unavailable` and offers no ordinary stop (`x`) under that
-window. The view-tier brake (`b`) has separate authorization.
-
 The directory row and its status report `coordinator_count` when the
 registry can identify the managed coordinators its stop would visit.
 The count excludes never-launched coordinators and proven stops with no
-open dispatch. While a root break-glass window is open, the broker can
-still offer the view-tier brake using the selected directory row's count.
-When status is offered, its count must be present and agree with any count
-in the directory row. An unknown count leaves both confirmations unavailable.
+open dispatch. When the daemon offers seat status, both stop confirmations
+need its count and agreement with any count in the directory row.
 The daemon omits `dialog_waiting` while it has no provider dialog evidence.
+
+### Root emergency Stop
+
+An existing root break-glass window can authorize `lead.stop` for up to
+30 minutes. On a covered row, look for **ROOT stop-only** and the window
+epoch in the header. Press `x`, check that the confirmation also says
+**ROOT stop-only**, verify the role, launch and coordinator count, then
+press `y`. The desk cannot open or renew a root window. It offers no seat
+card, comparison code, start or window request under that window.
+
+The daemon suppresses `window.status` during break-glass. On the same
+authenticated control connection it advertises the read-only
+`window.stop-status` alongside `lead.stop` only for a live, unlocked root
+grant covering that target and its exact current launch. Read it with
+`v: 1` and the full nonempty `launch` on that target. The reply contains
+only `v: 1`, `target`, `launch`, a positive `window_epoch`, `expires_at`
+and, when known, `coordinator_count`. The deadline is the earlier of the
+idle and absolute deadlines. The daemon also enforces elapsed time.
+No reason, connection identifier or seat request accompanies the reply.
+
+Stop requires both offers, a live matching reply and an explicit count
+that agrees with any directory count. Missing seat status alone grants
+nothing. An older peer without the new read cannot enable root Stop.
+Before submission the desk refreshes the offers, directory and status.
+A change of authority, target, launch, role, count, epoch or root deadline
+cancels the confirmation. Expiry, lock, refusal or a dropped parent also
+withholds Stop. A new parent starts as a viewer. Use `r` for an unresolved
+receipt as usual. The view-tier brake (`b`) keeps its separate permission
+and uses the directory count when seat status is absent.
+
+A root window excludes any seat window or pending seat request on this
+parent. If a stale request pins selection, the desk can verify root status
+on a different covered row to discard that request and its cards. This
+frees `j` and `k`. Select the covered row to read its status for Stop.
+
+### Closing and locking
 
 Send `window.close` or `desk.lock` with empty parameters on a row or on
 the directory target. The broker checks the directory offer and sends both
@@ -478,7 +506,7 @@ brake-off still reports that failure. Keep the instance for owner review.
 The daemon refuses to recover control from an unsealed run.
 Lock revokes the parent before writing its
 receipt and ends the stream after that write attempt. Press `c` to close this
-desk's current window or withdraw its pending request at confirmation time, and
+desk's seat window or withdraw its pending request at confirmation time, and
 `L` to lock. Confirm either action with `y`. The broker reconnects as a viewer
 after a lock and shows the lock in the header when the row status reports it.
 The phone also offers **Close window** and **Lock this desk**. Quitting the broker

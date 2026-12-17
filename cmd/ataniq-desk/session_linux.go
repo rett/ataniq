@@ -505,6 +505,8 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		header += "   " + s.waiting
 	case headerOpen:
 		header = fmt.Sprintf(" ataniq-desk   control window open   epoch %d", v.Epoch)
+	case headerRootStop:
+		header = fmt.Sprintf(" ROOT stop-only   emergency window   epoch %d", v.Epoch)
 	case headerForeign:
 		header += "   control window unavailable"
 	case headerPending:
@@ -555,6 +557,8 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		info = pending.message()
 	case info == "" && v.NoteDialogWaiting:
 		info = "Waiting on a dialog nobody can answer here."
+	case info == "" && v.NoteStopCountUnknown:
+		info = "Root Stop needs a confirmed coordinator count."
 	case info == "" && v.NoteCountUnknown:
 		info = "Brake-stop unavailable: coordinator count unknown."
 	}
@@ -580,7 +584,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	}
 	line := ""
 	if s.promptLive() && v.Ops.has(s.confirm.Op) {
-		line = s.confirm.Line()
+		line = s.confirmationLine()
 	}
 	help := "q quit"
 	if v.Select {
@@ -631,7 +635,7 @@ func (s *deskScreen) viewAt(now time.Time) deskView {
 }
 
 func (s *deskScreen) fits(rows, cols int) bool {
-	return confirmationFits(rows, cols, len(s.confirm.Line()))
+	return confirmationFits(rows, cols, len(s.confirmationLine()))
 }
 
 func confirmationFits(rows, cols, width int) bool {
@@ -724,7 +728,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		}
 		var prompt inputPrompt
 		if s.promptLive() {
-			width := len(s.confirm.Line())
+			width := len(s.confirmationLine())
 			prompt = inputPrompt{
 				generation: s.generation, fits: confirmationFits(rows, cols, width), lineWidth: width,
 				outputFD: outputFD, rows: rows, cols: cols, resize: resize,

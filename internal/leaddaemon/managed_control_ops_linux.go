@@ -41,13 +41,18 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 	if !st.HasConn || st.Conn != conn {
 		return caps, nil
 	}
-	var current map[deskcontrol.TargetRef]bool
+	var current map[string]clientapi.DirectoryRow
 	if st.Window != nil && !st.Locked {
-		current = make(map[deskcontrol.TargetRef]bool)
+		current = make(map[string]clientapi.DirectoryRow)
 		for _, row := range h.m.rowsOf(p) {
 			if rowLaunchKnown(row) {
-				current[deskcontrol.TargetRef{Target: deskcontrol.Target(row.Target), Launch: rowLaunch(row)}] = true
+				current[row.Target] = row
 			}
+		}
+		// Reading the directory can outlive the window or the parent.
+		st = h.m.desk.State(p)
+		if !st.HasConn || st.Conn != conn {
+			return caps, nil
 		}
 	}
 	for target, ops := range caps {
@@ -67,9 +72,17 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 		if !st.BrakeOff {
 			ops = append(ops, clientapi.OpBrakeStop)
 		}
-		if w := st.Window; !st.Locked && w != nil && w.Conn == conn {
+		row, known := current[target]
+		if w := st.Window; known && !st.Locked && w != nil && w.Conn == conn {
+			if w.BreakGlass {
+				if _, ok := h.rootStopStatus(st, p, conn, row); ok {
+					ops = append(ops, clientapi.OpWindowStopStatus, clientapi.OpLeadStop)
+				}
+				caps[target] = ops
+				continue
+			}
 			for _, ref := range w.Targets {
-				if string(ref.Target) != target || !current[ref] {
+				if string(ref.Target) != target || ref.Launch != rowLaunch(row) {
 					continue
 				}
 				if h.starts != nil && slices.Contains(w.Ops, deskcontrol.OpStart) {
@@ -92,7 +105,7 @@ var controlForbidden = &clientapi.ErrorBody{Code: clientapi.CodeForbidden, Messa
 
 func (h *deskOperations) HandleManaged(ctx context.Context, target, op string, raw json.RawMessage) (any, *clientapi.ErrorBody) {
 	switch op {
-	case clientapi.OpWindowRequest, clientapi.OpWindowStatus, clientapi.OpWindowClose, clientapi.OpDeskLock:
+	case clientapi.OpWindowRequest, clientapi.OpWindowStatus, clientapi.OpWindowStopStatus, clientapi.OpWindowClose, clientapi.OpDeskLock:
 		return h.windowOperation(ctx, target, op, raw)
 	}
 	if op != clientapi.OpLeadStop && op != clientapi.OpBrakeStop && op != clientapi.OpLeadStart && op != clientapi.OpStartRequest {
