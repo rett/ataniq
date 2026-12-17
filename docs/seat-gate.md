@@ -156,15 +156,20 @@ markers. Never strip records or delete a marker to allow a rollback.
 **Daemon.** The owner stops the daemon, prevents socket activation through
 replacement and runs `ataniqd check-key-add-rollback --managed CONFIG` as
 the configured daemon user with the service's absolute configuration path.
-The check requires the existing daemon lock. It fails if the marker or
-any `key-add` record exists, or if it cannot check the marker and read
-the journal in full. Even a denied card leaves a `raised` record.
+The check requires the existing daemon lock and verifies the
+[sealed control journal](lead-daemon.md#managed-control-journal-recovery)
+against the configured instance and daemon UID. Missing or replaced
+history, a missing or mismatched seal, an inconsistent marker or any
+`key-add` history blocks rollback. This also protects history from
+before the first key addition. Even a denied card leaves a `raised` record.
 A daemon predating `key-add` cannot open that journal. The desk, admin socket
 and gate all stop, including break-glass.
 
 Before every `key-add` record the daemon ensures the empty marker
 `STATE/control/key-add.used` and syncs the file and folder. If that fails
-it refuses the write. It restores the marker on open if it finds the kind.
+it refuses the write. Managed startup checks marker and journal agreement
+before opening for append. A missing or unexpected marker leaves control
+off for owner review. Neither startup nor the rollback check repairs it.
 The [enrollment rollback check](#first-enrollment-and-owner-recovery)
 still applies to versions that predate enrollment.
 

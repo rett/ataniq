@@ -309,7 +309,13 @@ func (a *app) checkRollback(command, path string) int {
 	success := "legacy rollback check passed: seat enrollment is pristine"
 	if err == nil {
 		if command == "check-key-add-rollback" {
-			err = checkKeyAddRollback(c.StateDir, c.DaemonUID)
+			var used bool
+			used, err = leaddaemon.VerifyStoppedControl(c.StateDir, c.DaemonUID, instanceid.Binding(c.Instance))
+			if err != nil {
+				err = fmt.Errorf("rollback refused: cannot verify whether the control journal holds key-add records: %w", err)
+			} else if used {
+				err = errors.New("rollback refused: the control journal holds key-add records")
+			}
 			success = "key-add rollback check passed: no marker or key-add records"
 		} else {
 			err = leaddaemon.CheckLegacyRollback(c.StateDir)

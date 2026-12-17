@@ -57,13 +57,31 @@ type runRig struct {
 func newRunRig(t *testing.T) *runRig {
 	t.Helper()
 	base := shortDir(t)
+	initControlCLI(t, filepath.Join(base, "s"), leaddaemon.ExitOK, "--managed")
+	return runRigAt(t, base)
+}
+
+// Older installations had only an identity before the first start.
+func unsealedRunRig(t *testing.T) *runRig {
+	t.Helper()
+	base := shortDir(t)
 	state := filepath.Join(base, "s")
 	f, err := instanceid.OpenRoot(state, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := instanceid.InitAt(f, "")
+	_, err = instanceid.InitAt(f, "")
 	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runRigAt(t, base)
+}
+
+func runRigAt(t *testing.T, base string) *runRig {
+	t.Helper()
+	state := filepath.Join(base, "s")
+	id, err := instanceid.Load(state)
 	if err != nil {
 		t.Fatal(err)
 	}

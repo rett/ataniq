@@ -59,11 +59,11 @@ are refused at exit 2.
                           existing state folder and daemon lock and writes neither.
   check-key-add-rollback  check the stopped gate as the daemon user. Refuse
                           rollback if key-add.used or a key-add record exists
-                          or the control journal cannot be checked. Read only.
+                          or the sealed control journal cannot be verified. Read only.
   init     initialize the state root and its instance identity
-           --managed          leave journal creation to the first managed start
+           --managed          initialize sealed control, leaving the registry for first start
            --label TEXT       optional display label on first initialization
-           --restored         give a restored key a new store incarnation
+           --restored         give a restored key a new incarnation and seal control on a clean root
            --leave-old-journal  acknowledge the old journal will be unusable
   project-home   enroll or correct a project home with the daemon stopped
                  --home self uses this root's authority ID

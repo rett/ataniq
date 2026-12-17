@@ -11,9 +11,11 @@ Federation does not require a central instance or a shared provider.
 ## Instance identity
 
 Before the first run, initialize the state root as the daemon user. For a
-managed root, run `ataniqd init --managed --state-dir DIR`. This prepares the
-identity. The first managed start creates the version 3 journal with the home
-pins.
+managed root, run `ataniqd init --managed --state-dir DIR` in a fresh root.
+This creates the identity and [sealed control journal](lead-daemon.md#managed-control-journal-recovery).
+The first managed start creates the version 3 lead registry with the home
+pins. A repeat with an existing identity verifies the stopped control store.
+It cannot initialize an older unsealed installation or replace a lost store.
 
 For an ordinary or scratch root, run `ataniqd init --state-dir DIR`. Then,
 while the daemon is stopped, enroll each project with
@@ -72,7 +74,9 @@ bytes in that file.
 | `store.incarnation` | `ataniq-store-incarnation/1`, 16 random bytes, checksum. Restore replaces this file. |
 | `registry/registry.jsonl` | Active journal in the private `registry/` directory. Its header binds the authority and incarnation. The managed header (version 3) also binds the home pins. The daemon locks this file and replays the hash-chained records that follow. |
 | `registry/registry.jsonl.v1` | Private, byte-for-byte v1 backup saved during migration. Keep it offline with the old root when restoring. |
-| `daemon.lock` | Daemon singleton lock, also held during restore. Its PID text is a hint about the holder. |
+| `daemon.lock` | Daemon singleton lock, also held during managed initialization and restore. Its PID text is a hint about the holder. |
+| `control.pin` | Managed control seal binding the complete journal to this authority, incarnation and journal inode. |
+| `control/control.v1.jsonl` | Managed control history. Keep it together with the pin, the control folder's markers and the gate state. |
 
 Init stages writes under temporary names. These include `.instance-*` in
 the state root, and `.registry-*` and `.registry.jsonl.v1.tmp` inside
@@ -102,12 +106,19 @@ remain in place and fail its binding check. Both run and scratch
 `run --check` report exit 14 for that journal. Retain it
 offline for recovery and move it out of the registry directory.
 
-For a managed root, run `ataniqd init --managed --state-dir DIR` with the
-restored identity. The first managed start creates the version 3 journal with
-the home pins. For an ordinary or scratch root, run
+For managed recovery use a fresh directory containing only the restored key.
+Leave the entire old `registry/`, `gate/`, `control/`, `control.pin` and any
+temporary files offline with the old root. On a clean root `init --restored`
+seals a new control journal while creating the new incarnation, before the
+choice of registry. Run `ataniqd init --managed --state-dir DIR` next to
+verify it. The first managed start creates the version 3 registry with
+the home pins. Keeping the old registry directory prevents provisioning
+managed control, even with `--leave-old-journal`.
+
+For an ordinary or scratch root, run
 `ataniqd init --state-dir DIR` to bind a **new, empty** registry and enroll
-each project in it. Reconcile the old lead history before resuming work.
-Only the lead registry carries this binding today.
+each project in it. These modes leave any control store created by a clean
+restore unused. Reconcile the old lead history before resuming work.
 
 ### Sandbox identity
 

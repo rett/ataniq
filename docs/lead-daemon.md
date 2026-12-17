@@ -44,14 +44,18 @@ See the [managed desk guide](desk-control.md).
 
 Managed startup opens only a provisioned control store. An empty folder,
 a leftover `daemon.lock` or an identity by itself cannot establish a new
-installation. A managed initializer must call `InitManagedControl` while
-holding the state folder and daemon locks, only for an identity just
-created or explicitly restored into a fresh incarnation. The registry,
-gate, control folder and pin must all be absent. The initializer creates
-the stores exclusively before the first daemon start. A later failure
-during registry setup leaves that evidence available for retry. An
-interrupted initialization requires owner review. An initializer without
-this integration cannot provision managed control.
+installation. On a fresh root `ataniqd init --managed` creates the identity,
+the gate and control folders, the control journal and its seal under the
+state folder and daemon locks. The registry, gate, control folder and pin
+must all be absent. A [clean restore](federation.md#restore-an-instance)
+provisions control under the same locks during `init --restored`, when
+the new incarnation is issued. Run `init --managed` next to verify it.
+
+With an existing identity, `init --managed` checks the registry and
+verifies the sealed control store using the existing daemon lock. A
+failure during first-start registry setup can leave a registry directory
+or an empty file. Once the cause is resolved, retry with the same sealed
+store. Partial control initialization requires owner review.
 
 The private 0600 `control.pin` in the state folder binds the authority
 and incarnation to the journal inode, journal ID and SHA-256 of the
@@ -68,11 +72,12 @@ also prevents recovery.
 A crash, lost store, missing seal, broken journal or inconsistent marker
 leaves the desk, admin listener and seat gate off, even when the last
 visible journal line looks complete. Check the daemon log for
-`desk: off` even when read-only status is ready. For rollback,
-`VerifyStoppedControl` takes the existing daemon lock read-only and
-checks the configured daemon UID and instance binding. Either a failure
-or key-add history vetoes key-add rollback. Keep the service stopped
-through replacement.
+`desk: off` even when read-only status is ready. For rollback, run
+`ataniqd check-key-add-rollback --managed CONFIG` as the configured
+daemon user. It checks the configured instance, takes the existing
+daemon lock read-only and verifies the sealed history against the
+configured UID, authority and incarnation. Either a failure or key-add
+history vetoes key-add rollback. Keep the service stopped through replacement.
 
 There is no automatic adoption of existing unpinned installations, older
 pins or copied journals, and no in-place migration or reset command.
@@ -255,9 +260,10 @@ default root, `init` can omit `--state-dir`. See the
 
 For a managed root, use `ataniqd init --managed --state-dir DIR`
 so the daemon can create its version 3 journal with the home pins at first start.
-Managed init reports `journal=none` when the journal is absent and
+Managed init reports `journal=none` when the lead registry is absent and
 `journal=existing` for an empty file or this instance's version 3 journal.
-It refuses a version 1 or 2 journal and preserves its contents.
+It refuses a version 1 or 2 registry and preserves its contents.
+Both successful results require [sealed control](#managed-control-journal-recovery).
 
 For an ordinary, scratch or canary root, use `ataniqd init --state-dir DIR`.
 For scratch and canary, use the config's `state_root` after provisioning its

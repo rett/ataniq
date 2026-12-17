@@ -13,7 +13,7 @@ import (
 )
 
 func TestManagedLegacyRollback(t *testing.T) {
-	r := newRunRig(t)
+	r := unsealedRunRig(t)
 	args := []string{"check-legacy-rollback", "--managed", "/managed.conf"}
 	dir := filepath.Join(r.cfg.StateDir, leaddaemon.SeatGateDirName)
 	if err := os.Mkdir(dir, 0700); err != nil {
