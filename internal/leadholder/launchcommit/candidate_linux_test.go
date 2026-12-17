@@ -16,12 +16,12 @@ import (
 type trial struct {
 	c       Candidate
 	f       Facts
+	holder  wire.ControlHello
 	secret  []byte
 	derived Result
 }
 
-// Build a complete, mutually authenticated transcript, including for
-// substitutions that a peer with the right launch secret could send.
+// Model the holder sending its own hello before the transcript is copied.
 func (x *trial) seal(t *testing.T, binding wire.LaunchBinding, daemon, holder byte) {
 	t.Helper()
 	r := wire.VersionRange{Min: wire.ControlVersion, Max: wire.LaunchAuthVersion}
@@ -29,11 +29,7 @@ func (x *trial) seal(t *testing.T, binding wire.LaunchBinding, daemon, holder by
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := wire.ControlHello{
-		Build: x.derived.Want.Build, Packs: []wire.PackIdentity{x.derived.Want.Pack},
-		HookFrames: []uint16{1}, Session: true, SpecDigest: sum(x.c.Payload),
-	}
-	hello, err := wire.SealLaunchAuthHello(x.secret, offer, h, bytes.Repeat([]byte{holder}, wire.LaunchAuthNonceSize))
+	hello, err := wire.SealLaunchAuthHello(x.secret, offer, x.holder, bytes.Repeat([]byte{holder}, wire.LaunchAuthNonceSize))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +37,16 @@ func (x *trial) seal(t *testing.T, binding wire.LaunchBinding, daemon, holder by
 	if err != nil {
 		t.Fatal(err)
 	}
-	x.c.Offer, x.c.Hello, x.c.Proof = offer, hello, proof
+	raw, err := wire.EncodeLaunchAuthHello(hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.f.ActualHelloSHA256 = sum(raw)
+	x.c.Offer, x.c.Proof = offer, proof
+	x.c.Hello, err = wire.DecodeLaunchAuthHello(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func newTrial(t *testing.T) trial {
@@ -72,6 +77,10 @@ func newTrial(t *testing.T) trial {
 	}
 	x := trial{
 		derived: want, secret: bytes.Repeat([]byte{7}, wire.LaunchAuthSecretSize),
+		holder: wire.ControlHello{
+			Build: m.HolderBuild, Packs: []wire.PackIdentity{m.Pack},
+			HookFrames: []uint16{1}, Session: true, SpecDigest: want.Want.SpecDigest,
+		},
 		c: Candidate{Wrapper: wrapper, Manifest: manifest, Payload: bytes.Clone(want.Payload)},
 		f: Facts{
 			ApprovedSHA256: sum(wrapper), Binding: in.Binding, DirectoryRole: "project/lead",
@@ -86,27 +95,91 @@ func newTrial(t *testing.T) trial {
 	return x
 }
 
+func TestCandidateRequiresActualHello(t *testing.T) {
+	extra := wire.PackIdentity{Name: "beta@v2.0+abc123", DeclarationDigest: sum([]byte("beta"))}
+	for name, change := range map[string]func(*wire.ControlHello){
+		"session unavailable":   func(h *wire.ControlHello) { h.Session = false },
+		"hooks unavailable":     func(h *wire.ControlHello) { h.HookFrames = []uint16{} },
+		"missing required pack": func(h *wire.ControlHello) { h.Packs = []wire.PackIdentity{extra} },
+		"removed extra pack":    func(h *wire.ControlHello) { h.Packs = append(h.Packs, extra) },
+		"changed build":         func(h *wire.ControlHello) { h.Build.Modified = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newTrial(t)
+			substitute := x.c.Hello
+			change(&x.holder)
+			x.seal(t, x.f.Binding, 0x11, 0x22)
+			// Replace the actual hello with a sufficient one. Both MACs and
+			// negotiation still pass, even for the changed pack inventory.
+			x.c.Hello = substitute
+			local := wire.VersionRange{Min: wire.LaunchAuthVersion, Max: wire.LaunchAuthVersion}
+			if wire.VerifyLaunchAuthHello(x.secret, x.c.Offer, substitute) != nil ||
+				wire.VerifyLaunchAuthProof(x.secret, x.c.Offer, substitute, x.c.Proof) != nil {
+				t.Fatal("mutation unexpectedly broke authentication")
+			}
+			if _, err := wire.NegotiateLaunchAuth(local, &substitute, x.derived.Want, x.c.Payload); err != nil {
+				t.Fatal(err)
+			}
+			x.requireRefusal(t)
+		})
+	}
+}
+
+func (x trial) requireRefusal(t *testing.T) {
+	t.Helper()
+	got, err := VerifyCandidate(x.c, x.f, x.secret)
+	if err != ErrInvalid || !reflect.DeepEqual(got, Expectation{}) {
+		t.Fatalf("expected refusal with no delivery pins, got error %v", err)
+	}
+}
+
+// Compile the real workload call without inspecting the host's mounts.
+func ExampleExpectation_DeliveryInputs() {
+	var pins Expectation // supplied through a separate authenticated channel
+	evidence, err := delivery.Verify(pins.DeliveryInputs())
+	if err != nil {
+		return
+	}
+	_ = evidence // the report must bind these counts to the launch
+}
+
 func TestCandidateMeasurement(t *testing.T) {
 	x := newTrial(t)
 	if _, err := managedprovision.Decode(x.c.Wrapper); err == nil {
 		t.Fatal("ordinary managed decoder accepted version 4")
 	}
-	for _, failure := range []error{nil, delivery.ErrDelivery} {
-		calls := 0
-		counts := delivery.Evidence{Files: 6, Folders: 1, Stores: 1}
-		got, err := verifyCandidate(x.c, x.f, x.secret, func(id lp.DeliveryIdentity, binds lp.DeliveryBinds, manifest lp.DeliveryEvidence) (delivery.Evidence, error) {
-			calls++
-			if id != x.derived.Manifest.Identity || !reflect.DeepEqual(binds, x.derived.Binds) || !reflect.DeepEqual(manifest, x.derived.Manifest) {
-				t.Fatal("measurement lost independent launch or inventory pins")
-			}
-			return counts, failure
-		})
-		if failure != nil {
-			counts = delivery.Evidence{}
+	pins, err := VerifyCandidate(x.c, x.f, x.secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Discard holder inputs before simulating the separate workload check.
+	clear(x.secret)
+	clear(x.c.Wrapper)
+	clear(x.c.Manifest)
+	clear(x.c.Payload)
+	clear(x.f.Layout.Other)
+	for _, b := range x.f.Declaration {
+		clear(b)
+	}
+	x.c, x.f, x.holder = Candidate{}, Facts{}, wire.ControlHello{}
+	want := Expectation{Binds: x.derived.Binds, Manifest: x.derived.Manifest}
+	if !reflect.DeepEqual(pins, want) {
+		t.Fatal("lost or shared delivery pins")
+	}
+	observed, stores := x.derived.Manifest, x.derived.Stores
+	counts := delivery.Evidence{Files: 6, Folders: 1, Stores: 1}
+	measure := func(id lp.DeliveryIdentity, binds lp.DeliveryBinds, manifest lp.DeliveryEvidence) (delivery.Evidence, error) {
+		if lp.VerifyBindDelivery(id, binds, manifest, observed, stores) != nil {
+			return delivery.Evidence{}, delivery.ErrDelivery
 		}
-		if calls != 1 || err != failure || got != counts {
-			t.Fatalf("measurement calls %d, evidence %+v, error %v", calls, got, err)
-		}
+		return counts, nil
+	}
+	if got, err := measure(pins.DeliveryInputs()); err != nil || got != counts {
+		t.Fatalf("matching measurement: %+v, %v", got, err)
+	}
+	observed.Rows[0].SHA256 = sum([]byte("changed file"))
+	if got, err := measure(pins.DeliveryInputs()); err != delivery.ErrDelivery || got != (delivery.Evidence{}) {
+		t.Fatalf("changed measurement: %+v, %v", got, err)
 	}
 }
 
@@ -123,6 +196,7 @@ func TestCandidateRefusesBeforeMeasurement(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		x.holder.SpecDigest = sum(x.c.Payload)
 		x.seal(t, x.f.Binding, 0x11, 0x22)
 	}
 	for name, change := range map[string]func(*testing.T, *trial){
@@ -161,14 +235,27 @@ func TestCandidateRefusesBeforeMeasurement(t *testing.T) {
 		},
 		"missing actual build": func(_ *testing.T, x *trial) { x.f.ActualBuild = wire.HolderBuild{} },
 		"actual build":         func(_ *testing.T, x *trial) { x.f.ActualBuild.Modified = true },
-		"peer build":           func(_ *testing.T, x *trial) { x.c.Hello.Build.Modified = true },
-		"pack":                 func(_ *testing.T, x *trial) { x.c.Hello.Packs[0].DeclarationDigest = sum(nil) },
-		"capability":           func(_ *testing.T, x *trial) { x.c.Hello.Session = false },
-		"secret":               func(_ *testing.T, x *trial) { x.secret = nil },
-		"holder mac":           func(_ *testing.T, x *trial) { x.c.Hello.HolderMAC = sum(nil) },
-		"daemon mac":           func(_ *testing.T, x *trial) { x.c.Proof.DaemonMAC = sum(nil) },
-		"other daemon nonce":   func(t *testing.T, x *trial) { x.seal(t, x.f.Binding, 0x33, 0x22) },
-		"other holder nonce":   func(t *testing.T, x *trial) { x.seal(t, x.f.Binding, 0x11, 0x33) },
+		"missing hello pin":    func(_ *testing.T, x *trial) { x.f.ActualHelloSHA256 = "" },
+		"uppercase hello pin":  func(_ *testing.T, x *trial) { x.f.ActualHelloSHA256 = strings.ToUpper(x.f.ActualHelloSHA256) },
+		"added pack": func(_ *testing.T, x *trial) {
+			x.c.Hello.Packs = append(x.c.Hello.Packs, wire.PackIdentity{Name: "beta@v2.0+abc123", DeclarationDigest: sum(nil)})
+		},
+		"actual missing session": func(t *testing.T, x *trial) {
+			x.holder.Session = false
+			x.seal(t, x.f.Binding, 0x11, 0x22)
+		},
+		"actual missing hooks": func(t *testing.T, x *trial) {
+			x.holder.HookFrames = []uint16{}
+			x.seal(t, x.f.Binding, 0x11, 0x22)
+		},
+		"peer build":         func(_ *testing.T, x *trial) { x.c.Hello.Build.Modified = true },
+		"pack":               func(_ *testing.T, x *trial) { x.c.Hello.Packs[0].DeclarationDigest = sum(nil) },
+		"capability":         func(_ *testing.T, x *trial) { x.c.Hello.Session = false },
+		"secret":             func(_ *testing.T, x *trial) { x.secret = nil },
+		"holder mac":         func(_ *testing.T, x *trial) { x.c.Hello.HolderMAC = sum(nil) },
+		"daemon mac":         func(_ *testing.T, x *trial) { x.c.Proof.DaemonMAC = sum(nil) },
+		"other daemon nonce": func(t *testing.T, x *trial) { x.seal(t, x.f.Binding, 0x33, 0x22) },
+		"other holder nonce": func(t *testing.T, x *trial) { x.seal(t, x.f.Binding, 0x11, 0x33) },
 		"other binding": func(t *testing.T, x *trial) {
 			b := x.f.Binding
 			b.Holder.Store = "store-2"
@@ -182,6 +269,7 @@ func TestCandidateRefusesBeforeMeasurement(t *testing.T) {
 		"missing payload": func(_ *testing.T, x *trial) { x.c.Payload = nil },
 		"reserialized spec": func(t *testing.T, x *trial) {
 			x.c.Payload = append(x.c.Payload, ' ')
+			x.holder.SpecDigest = sum(x.c.Payload)
 			x.seal(t, x.f.Binding, 0x11, 0x22)
 		},
 		"authenticated other epoch": func(t *testing.T, x *trial) {
@@ -197,13 +285,7 @@ func TestCandidateRefusesBeforeMeasurement(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			x := newTrial(t)
 			change(t, &x)
-			got, err := verifyCandidate(x.c, x.f, x.secret, func(lp.DeliveryIdentity, lp.DeliveryBinds, lp.DeliveryEvidence) (delivery.Evidence, error) {
-				t.Fatal("measured a refused candidate")
-				return delivery.Evidence{}, nil
-			})
-			if err != ErrInvalid || got != (delivery.Evidence{}) {
-				t.Fatalf("expected closed refusal, got %+v, %v", got, err)
-			}
+			x.requireRefusal(t)
 		})
 	}
 }

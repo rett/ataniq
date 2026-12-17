@@ -104,12 +104,17 @@ Run the synthetic check without sockets, mounts or a provider.
 make doctor && sh scripts/go-tool.sh test ./internal/leadholder/launchcommit/
 ```
 
-The [candidate verifier](../internal/leadholder/launchcommit/candidate_linux.go)
-accepts a version 4 definition, a separate static launch commitment and
-one control version 3 exchange with the original launch spec bytes.
-The caller must independently verify the launch record, select the owner's
-approval for that launch and retain the per-launch secret and fresh nonces.
-Replaying a transcript alone cannot establish freshness.
+### In the holder
+
+[VerifyCandidate](../internal/leadholder/launchcommit/candidate_linux.go)
+checks a version 4 definition, a separate static launch commitment and
+the control version 3 offer, hello, daemon proof and original launch spec
+bytes. Keep the per-launch secret in the holder. Independently verify the
+launch record, select the owner's approval for that launch and retain the
+fresh nonces. When sending the actual holder hello, retain the lowercase
+hex SHA-256 of the complete `wire.EncodeLaunchAuthHello` output as
+`Facts.ActualHelloSHA256`. Computing this pin from the candidate would
+allow substitutions. A transcript alone cannot establish freshness.
 
 1. `DecodeCommitted` checks the externally approved SHA-256 of the entire
    wrapper. It extracts the exact version 3 managed definition, including
@@ -125,30 +130,50 @@ Replaying a transcript alone cannot establish freshness.
    the modified bit, and the profile's inside directories and reservations
    with the pins.
 3. Match the offer's full binding and both retained nonces. Verify the
-   holder and daemon MACs. `NegotiateLaunchAuth` checks version 3, the
-   holder build, pack, hook frame, session support and spec digest against
-   independent requirements. Compare every received spec byte with the
-   derived encoding. No peer value supplies an expectation.
-4. Only after agreement, pass the derived identity, bind selection and
-   immutable inventory to [delivery.Verify](../internal/leadsandbox/delivery/delivery_linux.go).
-   This requires the final mount namespace, workload credentials and stable
-   inputs before execution. It checks effective mounts, file and folder
-   hashes, absent optional paths and writable store destinations. Success
-   returns counts. Any failure returns zero evidence.
+   holder and daemon MACs. These MACs omit the holder build, pack list,
+   hook frames and session capability. Compare the canonical candidate
+   hello's digest with the independently retained pin, including when
+   the advertised capabilities would satisfy negotiation.
+4. `NegotiateLaunchAuth` checks version 3, build, pack, hook frame, session
+   support and spec digest against independent requirements. Compare every
+   received spec byte with the derived encoding. No peer value supplies
+   an expectation. Success does not attest a completed ACK exchange.
+
+Failure returns no pins. Success returns an owned `Expectation` containing
+only the delivery identity, bind selection and immutable inventory. It
+contains no launch template, file contents, transcript or secret. The
+holder performs no filesystem measurement here.
+
+### In the workload
+
+The boundary requires an authenticated transport that binds the pins
+and the returning report to the same fresh launch, approved commitment
+and exact spec. This transport is missing. The in-memory expectation
+provides no authentication across processes. Keep the secret, transcript
+and holder inputs out of the workload.
+
+After authenticating the pins, a separate measuring process would call
+[`delivery.Verify(pins.DeliveryInputs())`](../internal/leadsandbox/delivery/delivery_linux.go)
+in the final mount namespace with workload credentials and stable inputs
+before execution. It checks effective mounts, file and folder hashes,
+absent optional paths and writable store destinations. Success returns
+counts. Failure returns zero evidence.
 
 `TestCandidateMeasurement` uses a synthetic pack and a fake measurement
-that checks the exact arguments and exercises both success and failure.
-`TestCandidateRefusesBeforeMeasurement` checks substitutions, including
-valid MACs for another exchange or payload. Neither test measures a host.
+with matching and changed file hashes. `TestCandidateRequiresActualHello`
+exercises edits that pass both MACs and negotiation, including invented
+session and hook support. `TestCandidateRefusesBeforeMeasurement` checks
+other substitutions, including valid MACs for another exchange or payload.
+These tests measure no host.
 
 The [probe import guard](../cmd/ataniq-probe/imports_test.go) excludes
 direct imports of the verifier and delivery package. Only the managed
 file may import `sandboxstart`. The inside probe receives no authenticated
 delivery pins and its [report](../internal/leadsandbox/assert/report.go)
 has no delivery result bound to this launch and commitment. A missing
-report or delivery result cannot establish delivery. Keep the launch
-secret out of the workload. This offline check supplies no start permission,
-release frame, proof-only fallback or provider qualification.
+report or delivery result cannot establish delivery. This offline check
+supplies no start permission, release frame, proof-only fallback or
+provider qualification.
 
 ## Evidence the owner still needs
 
@@ -165,8 +190,8 @@ during attended qualification of each exact build.
    selected reviewer definition. Check Codex's isolated `--no-daemon`
    launch, requirements and separate hooks. Both shipped policies still
    refuse with `policy-unrecorded` and classify every current mode as `bypass`.
-2. Independently pin the release, actual holder build and declaration,
-   approved definition and commitment, requested and sandbox profiles,
+2. Independently pin the release, actual holder build, sent hello,
+   declaration, approved definition and commitment, both profile digests,
    original spec bytes, epoch, registry and intent, selected binds,
    complete inventory, hook settings and real helper binary. Check these
    against the approved launch and the holder's independent measurements.

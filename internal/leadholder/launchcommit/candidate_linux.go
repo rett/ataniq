@@ -6,7 +6,6 @@ import (
 
 	lp "ataniq/internal/launchpolicy"
 	"ataniq/internal/leadholder/wire"
-	"ataniq/internal/leadsandbox/delivery"
 	"ataniq/internal/managedprovision"
 )
 
@@ -27,13 +26,16 @@ func (c Candidate) GoString() string { return c.String() }
 // complete wrapper for Binding. DirectoryRole and DirectoryLaunch come
 // from the current directory selection. ActualBuild identifies the running
 // holder. The two nonce strings are the independently retained lower-case
-// hex values for this exchange. The caller is responsible for freshness.
+// hex values for this exchange. ActualHelloSHA256 is the lower-case SHA-256
+// of wire.EncodeLaunchAuthHello retained by the holder when it sent its
+// hello, never computed from Candidate. The caller ensures freshness.
 type Facts struct {
 	ApprovedSHA256       string
 	Binding              wire.LaunchBinding
 	DirectoryRole        string
 	DirectoryLaunch      wire.LaunchID
 	ActualBuild          wire.HolderBuild
+	ActualHelloSHA256    string
 	DaemonNonce          string
 	HolderNonce          string
 	RequestedDigest      string
@@ -47,20 +49,25 @@ type Facts struct {
 func (Facts) String() string     { return "launchcommit.Facts{redacted}" }
 func (f Facts) GoString() string { return f.String() }
 
-// VerifyCandidate checks one offline candidate using the independent
-// per-launch secret. It requires the workload credentials and final mount
-// namespace described by delivery.Verify. Keep all inputs stable throughout.
-// Success returns measurement counts only and grants no release authority.
-func VerifyCandidate(c Candidate, f Facts, secret []byte) (delivery.Evidence, error) {
-	return verifyCandidate(c, f, secret, delivery.Verify)
+// Expectation owns only the secret-free delivery pins. Crossing into the
+// workload requires separate authenticated transport bound to this launch.
+type Expectation struct {
+	Binds    lp.DeliveryBinds
+	Manifest lp.DeliveryEvidence
 }
 
-func verifyCandidate(c Candidate, f Facts, secret []byte,
-	measure func(lp.DeliveryIdentity, lp.DeliveryBinds, lp.DeliveryEvidence) (delivery.Evidence, error),
-) (delivery.Evidence, error) {
+// DeliveryInputs supplies delivery.Verify in the final workload namespace.
+func (e Expectation) DeliveryInputs() (lp.DeliveryIdentity, lp.DeliveryBinds, lp.DeliveryEvidence) {
+	return e.Manifest.Identity, e.Binds, e.Manifest
+}
+
+// VerifyCandidate runs only in the holder with the independent per-launch
+// secret. Keep inputs stable throughout. Agreement proves neither receipt
+// of an ACK nor delivery and grants no release authority.
+func VerifyCandidate(c Candidate, f Facts, secret []byte) (Expectation, error) {
 	body, pin, err := managedprovision.DecodeCommitted(c.Wrapper, f.ApprovedSHA256)
 	if err != nil || f.DirectoryRole != f.Binding.Role || f.DirectoryLaunch != f.Binding.Launch() {
-		return delivery.Evidence{}, ErrInvalid
+		return Expectation{}, ErrInvalid
 	}
 	expected, err := Derive(c.Manifest, pin, Inputs{
 		Binding: f.Binding, Definition: body, RequestedDigest: f.RequestedDigest,
@@ -68,28 +75,30 @@ func verifyCandidate(c Candidate, f Facts, secret []byte,
 		Policy: f.Policy, HelperSHA256: f.HelperSHA256,
 	})
 	if err != nil || f.ActualBuild != expected.Want.Build {
-		return delivery.Evidence{}, ErrInvalid
+		return Expectation{}, ErrInvalid
 	}
 	layout, err := f.Layout.bindLayout()
 	pinned := expected.Binds.Layout
 	if err != nil || layout.Config != pinned.Config || layout.Tree != pinned.Tree ||
 		!slices.Equal(layout.CoreRows, pinned.CoreRows) {
-		return delivery.Evidence{}, ErrInvalid
+		return Expectation{}, ErrInvalid
 	}
 
 	if c.Offer.Binding != f.Binding || c.Offer.DaemonNonce != f.DaemonNonce || c.Hello.HolderNonce != f.HolderNonce ||
 		wire.VerifyLaunchAuthHello(secret, c.Offer, c.Hello) != nil ||
 		wire.VerifyLaunchAuthProof(secret, c.Offer, c.Hello, c.Proof) != nil {
-		return delivery.Evidence{}, ErrInvalid
+		return Expectation{}, ErrInvalid
+	}
+	// The v3 MACs omit the build, packs and capabilities. Negotiation
+	// alone would accept an edited hello advertising extra support.
+	hello, err := wire.EncodeLaunchAuthHello(c.Hello)
+	if err != nil || managedprovision.Digest(hello) != f.ActualHelloSHA256 {
+		return Expectation{}, ErrInvalid
 	}
 	local := wire.VersionRange{Min: wire.LaunchAuthVersion, Max: wire.LaunchAuthVersion}
 	if _, err := wire.NegotiateLaunchAuth(local, &c.Hello, expected.Want, c.Payload); err != nil ||
 		!bytes.Equal(c.Payload, expected.Payload) {
-		return delivery.Evidence{}, ErrInvalid
+		return Expectation{}, ErrInvalid
 	}
-	evidence, err := measure(expected.Manifest.Identity, expected.Binds, expected.Manifest)
-	if err != nil {
-		return delivery.Evidence{}, delivery.ErrDelivery
-	}
-	return evidence, nil
+	return Expectation{Binds: expected.Binds, Manifest: expected.Manifest}, nil
 }
