@@ -484,6 +484,9 @@ type Config struct {
 	// Recover replays restrictions synchronously before New publishes a
 	// desk. It must return any replay or visitor error and retain no callback.
 	Recover func(visit func(Restriction) error) error
+	// StartSpent records timing for a start request before it is granted.
+	// Called under the mutex. A failure refuses the request.
+	StartSpent func() error
 	// Ops is the set of operations a window may allow in the phase that is
 	// built. Empty means stop and start (phase 1).
 	Ops []Op

@@ -100,7 +100,7 @@ func Recover(src io.Reader, issuer string, visit func(deskcontrol.Restriction) e
 }
 
 func restriction(r, prev controljournal.Record, visit func(deskcontrol.Restriction) error) error {
-	x := deskcontrol.Restriction{At: r.At, Principal: deskcontrol.Principal{Issuer: r.Issuer, ClientID: r.ClientID}, Kind: deskcontrol.EventKind(r.Kind)}
+	x := deskcontrol.Restriction{Line: r.N, At: r.At, Principal: deskcontrol.Principal{Issuer: r.Issuer, ClientID: r.ClientID}, Kind: deskcontrol.EventKind(r.Kind)}
 	switch r.Kind {
 	case controljournal.KindLocked:
 		x.Actor = r.Actor

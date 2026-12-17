@@ -42,28 +42,45 @@ See the [managed desk guide](desk-control.md).
 
 ### Managed control journal recovery
 
-Only a fresh managed instance can start a new control history. Before
-creating the daemon lock or opening the registry, the daemon checks that
-`daemon.lock`, `registry/`, `gate/`, `control/` and `control.pin` are all
-absent from the initialized state folder. Under the daemon lock it creates
-the pin and both store directories exclusively. The private 0600 pin binds
-the instance authority and incarnation to the journal inode, journal ID and
-SHA-256 of the complete file. Each successful write syncs the journal and
-then the pin.
+Managed startup opens only a provisioned control store. An empty folder,
+a leftover `daemon.lock` or an identity by itself cannot establish a new
+installation. A managed initializer must call `InitManagedControl` while
+holding the state folder and daemon locks, only for an identity just
+created or explicitly restored into a fresh incarnation. The registry,
+gate, control folder and pin must all be absent. The initializer creates
+the stores exclusively before the first daemon start. A later failure
+during registry setup leaves that evidence available for retry. An
+interrupted initialization requires owner review. An initializer without
+this integration cannot provision managed control.
 
-On restart, the daemon checks the entire format 2 journal and the pin
-before opening for append. A missing store, mismatched or missing pin,
-inconsistent `key-add.used` marker, incomplete line or interrupted update
-between syncs leaves the desk, admin listener and seat gate off. Check
-the daemon log for `desk: off` even when read-only status is ready.
+The private 0600 `control.pin` in the state folder binds the authority
+and incarnation to the journal inode, journal ID and SHA-256 of the
+complete format 2 journal. Startup verifies the closed pin and history,
+including agreement with `key-add.used`, before opening for append. It
+syncs a new run and an unsealed pin before handing off any control
+listener. Every live checkpoint syncs the journal and then the pin, which
+stays unsealed throughout service. After listeners and workers finish,
+a healthy shutdown writes and syncs `control.pin.tmp` with the
+[spending evidence](desk-control.md#after-a-managed-restart), renames it
+over the live pin and syncs the state folder. A leftover temporary file
+also prevents recovery.
 
-There is no automatic adoption of existing unpinned installations, including
-format 2, and no in-place migration or reset command. Preserve the stopped
-instance and all approval and receipt evidence for owner review. Do not
-remove markers, regenerate the pin or copy a journal over another. Even
-a byte-identical copy on a new inode requires review. The pin relies on
-the private state root. It cannot detect coordinated rollback of all state,
-complete erasure of all startup evidence or a writer able to forge both files.
+A crash, lost store, missing seal, broken journal or inconsistent marker
+leaves the desk, admin listener and seat gate off, even when the last
+visible journal line looks complete. Check the daemon log for
+`desk: off` even when read-only status is ready. For rollback,
+`VerifyStoppedControl` takes the existing daemon lock read-only and
+checks the configured daemon UID and instance binding. Either a failure
+or key-add history vetoes key-add rollback. Keep the service stopped
+through replacement.
+
+There is no automatic adoption of existing unpinned installations, older
+pins or copied journals, and no in-place migration or reset command.
+Preserve the stopped instance and all approval and receipt evidence for
+owner review. Do not remove markers, regenerate the pin or copy a journal
+over another. Even a byte-identical copy on a new inode requires review.
+The pin relies on the private state root. It cannot detect coordinated
+rollback of all state or a writer able to forge both files.
 
 ### Managed start checks
 

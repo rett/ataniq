@@ -2,6 +2,7 @@ package deskcontrol
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	"ataniq/internal/approval/controlcard"
@@ -11,6 +12,11 @@ import (
 // Kind denotes a desk event, Op an admission. Neither can install a window,
 // pending request, connection, command authorization or credential.
 type Restriction struct {
+	// Line is the source journal line. Age is a proven lower bound on
+	// elapsed time since spending (for windows, since possible start use).
+	// Zero charges the full interval when there is no timing proof.
+	Line      uint64
+	Age       time.Duration
 	Principal Principal
 	At        time.Time
 	Kind      EventKind
@@ -20,15 +26,15 @@ type Restriction struct {
 }
 
 // restore runs only while constructing a new desk. Replay is ordered by
-// run and desk sequence. Journal timestamps have no monotonic component.
-// Charge prior spends at startup (up to each cap) for a full interval so
-// that a clock step across a restart can never replenish a budget.
+// run and desk sequence. The pin supplies monotonic ages independently
+// of wall time and disk order.
 func (d *Desk) restore(r Restriction, now time.Time) error {
-	if !validPrincipal(r.Principal) || r.At.IsZero() || r.At.After(now) ||
+	if r.Age < 0 || !validPrincipal(r.Principal) || r.At.IsZero() || r.At.After(now) ||
 		(r.Kind == "") == (r.Op == "") {
 		return errors.New("deskcontrol: invalid recovery evidence")
 	}
 	ps := d.state(r.Principal)
+	spent := now.Add(-r.Age)
 	if r.Op != "" && !validTarget(r.Target) {
 		return ErrBadRequest
 	}
@@ -60,17 +66,14 @@ func (d *Desk) restore(r Restriction, now time.Time) error {
 		if ps.locked {
 			return ErrLocked
 		}
-		if len(ps.requests) < d.lim.RequestsPerHour {
-			ps.requests = append(ps.requests, now)
-		}
+		ps.requests = charge(ps.requests, spent, now.Add(-time.Hour), d.lim.RequestsPerHour)
 	case EventOpened, EventRenewed:
 		if ps.locked {
 			return ErrLocked
 		}
-		// A request for a start can spend spacing at any time under an
-		// open window, even if the card never reached admission. There is
-		// no durable timestamp for that spend. Wait out one full interval.
-		d.startResume = now.Add(d.lim.StartRequestSpacing)
+		if until := spent.Add(d.lim.StartRequestSpacing); until.After(d.startResume) {
+			d.startResume = until
+		}
 	case "":
 		if ps.locked && r.Op != OpBrakeStop {
 			return ErrLocked
@@ -80,18 +83,14 @@ func (d *Desk) restore(r Restriction, now time.Time) error {
 			if ps.brakeOff {
 				return ErrBrakeOff
 			}
-			if len(ps.brakes) < d.lim.BrakePerHour {
-				ps.brakes = append(ps.brakes, now)
-			}
-			ps.brakeLast[r.Target] = now
+			ps.brakes = charge(ps.brakes, spent, now.Add(-time.Hour), d.lim.BrakePerHour)
+			latest(ps.brakeLast, r.Target, spent)
 		case OpStop:
-			if len(ps.stops) < d.lim.StopsPerMinute {
-				ps.stops = append(ps.stops, now)
-			}
+			ps.stops = charge(ps.stops, spent, now.Add(-time.Minute), d.lim.StopsPerMinute)
 		case OpInterrupt:
-			d.interruptLast[r.Target] = now
+			latest(d.interruptLast, r.Target, spent)
 		case OpStart:
-			d.startLast[r.Target] = now
+			latest(d.startLast, r.Target, spent)
 		case OpSend:
 		default:
 			return ErrBadRequest
@@ -100,4 +99,24 @@ func (d *Desk) restore(r Restriction, now time.Time) error {
 		return ErrBadRequest
 	}
 	return nil
+}
+
+// Desk sequence and append order can differ. Retain the newest spends
+// in time order so pruning a rolling limit can never discard a newer one.
+func charge(times []time.Time, at, cut time.Time, limit int) []time.Time {
+	if !at.After(cut) {
+		return times
+	}
+	i, _ := slices.BinarySearchFunc(times, at, time.Time.Compare)
+	times = slices.Insert(times, i, at)
+	if len(times) > limit {
+		return times[1:]
+	}
+	return times
+}
+
+func latest(last map[Target]time.Time, key Target, at time.Time) {
+	if at.After(last[key]) {
+		last[key] = at
+	}
 }

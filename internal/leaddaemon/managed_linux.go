@@ -274,16 +274,15 @@ type managedDaemon struct {
 	holderSockets dialConfig
 	viewRelay     *ViewRelay
 
-	dir          *DirectoryHandler
-	desk         *deskcontrol.Desk
-	deskSrv      DeskServer
-	journal      *managedJournal
-	freshControl bool
-	keys         *seatkeys.KeyFile
-	cards        atomic.Pointer[ControlCards]
-	admin        *Admin
-	adminL       net.Listener
-	gateStop     func()
+	dir      *DirectoryHandler
+	desk     *deskcontrol.Desk
+	deskSrv  DeskServer
+	journal  *managedJournal
+	keys     *seatkeys.KeyFile
+	cards    atomic.Pointer[ControlCards]
+	admin    *Admin
+	adminL   net.Listener
+	gateStop func()
 }
 
 func (m *managedDaemon) trace(s string) {
@@ -399,7 +398,6 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	if err := ensureStateDir(m.StateDir); err != nil {
 		return &StartupError{Step: StepState, Err: err}
 	}
-	m.freshControl = m.firstManagedStart()
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -881,8 +879,8 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		return
 	}
 	desk, err := deskcontrol.New(deskcontrol.Config{
-		Recover: journal.recoverDesk,
-		Now:     m.Clock.Now, Rand: m.cfg.Rand, Directory: dir, Home: managedHomeView{m.home}, LaunchSupersedes: launchSupersedes,
+		Recover: journal.recoverDesk, StartSpent: journal.startSpent,
+		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: dir, Home: managedHomeView{m.home}, LaunchSupersedes: launchSupersedes,
 		Admissions: journal, EndConn: m.endConn,
 		AppendEvent: func(e deskcontrol.Event) error {
 			err := journal.appendDeskEvent(e)
@@ -898,6 +896,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		},
 	})
 	if err != nil {
+		journal.Break()
 		journal.Close()
 		m.logf("desk: off: %s", SafeText(err.Error()))
 		m.trace("desk")
@@ -1416,7 +1415,9 @@ func (m *managedDaemon) closeStores() {
 		m.keys.Close()
 	}
 	if m.journal != nil {
-		m.journal.Close()
+		if err := m.journal.Close(); err != nil {
+			m.logf("control journal shutdown: %s", SafeText(err.Error()))
+		}
 	}
 }
 

@@ -20,6 +20,49 @@ func replayRestrictions(records ...Restriction) func(*Config) {
 	}
 }
 
+func TestRecoverySpendAgesAndOrder(t *testing.T) {
+	r := newRig(t, func(c *Config) {
+		c.Limits.BrakePerHour = 2
+		c.Limits.RequestsPerHour = 1
+	}, replayRestrictions(
+		Restriction{Principal: deskP, Kind: EventRequested, Age: time.Hour},
+		Restriction{Principal: deskP, Kind: EventOpened, Age: time.Hour},
+		Restriction{Principal: deskP, Op: OpBrakeStop, Target: "a", Age: 10 * time.Second},
+		Restriction{Principal: deskP, Op: OpBrakeStop, Target: "b", Age: time.Hour - time.Second},
+		Restriction{Principal: deskP, Op: OpBrakeStop, Target: "a", Age: time.Hour},
+		Restriction{Principal: deskP, Kind: EventLocked, Actor: "console"},
+		Restriction{Principal: deskP, Kind: EventBrakeOff, Actor: "seat"},
+		Restriction{Principal: deskP, Kind: EventUnlocked, Actor: "root"},
+	))
+	if st := r.d.State(deskP); st.Locked || st.BrakeOff || st.Window != nil || st.HasConn || st.LockGen != 1 {
+		t.Fatal(st)
+	}
+	c := r.connect(deskP)
+	a := ref("a", "L1")
+	r.rows.set(deskP, "b", "L2")
+	w := r.windowOps(deskP, c, []Op{OpStart}, a)
+	wantErr(t, r.startRequest(deskP, c, w.Epoch, a), nil)
+	_, err := r.d.Brake(deskP, c, "b")
+	wantErr(t, err, ErrRate)
+	r.clk.advance(time.Second)
+	_, err = r.d.Brake(deskP, c, "a")
+	wantErr(t, err, ErrRate)
+	_, err = r.d.Brake(deskP, c, "b")
+	wantErr(t, err, nil)
+}
+
+func TestRecoveryRevocationFailure(t *testing.T) {
+	r := newRig(t, func(c *Config) { c.AppendEvent = func(Event) error { return errors.New("broken") } })
+	c := r.connect(deskP)
+	wantErr(t, r.d.LockFromConsole(deskP, c), ErrRevocationUnrecorded)
+	wantErr(t, r.d.BrakeOff(deskP), ErrRevocationUnrecorded)
+	wantErr(t, r.d.BrakeOffFromSeat(deskP), ErrRevocationUnrecorded)
+	wantErr(t, r.d.Unlock(deskP), ErrJournal)
+	if st := r.d.State(deskP); st.HasConn || !st.Locked || !st.BrakeOff || st.LockGen != 1 {
+		t.Fatal(st)
+	}
+}
+
 func TestRestartSpend(t *testing.T) {
 	r := newRig(t, allOps, manyRefusals, func(c *Config) {
 		c.Limits.StopsPerMinute = 1

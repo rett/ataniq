@@ -73,6 +73,9 @@ func (d *Desk) checkStartRequest(p Principal, conn ConnID, epoch uint64, ref Tar
 		return d.refuse(ps, conn, ErrRate)
 	}
 	if cardDeadline != nil {
+		if d.startSpent != nil && d.startSpent() != nil {
+			return ErrJournal
+		}
 		d.startLast[ref.Target] = now
 	}
 	return nil
