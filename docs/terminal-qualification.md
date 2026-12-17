@@ -96,6 +96,31 @@ encoded spec, authenticated manifest or launch approval. Even an agreed
 spec still encounters the [holder release gate](lead-sandbox.md#the-file-system-view)
 and stops with `no-release`.
 
+### Reading the candidate files on Linux
+
+```sh
+make doctor && sh scripts/go-tool.sh test ./internal/leadsandbox/delivery/ -run '^TestInventoryDelivery$'
+```
+
+[TestInventoryDelivery](../internal/leadsandbox/delivery/inventory_linux_test.go)
+checks the SHA-256 pins for each `files.golden` and its pack declaration.
+It writes the policy, overlays, helper table and an inert executable into
+a temporary directory. The delivery verifier opens real descriptors, walks
+the folders, hashes the files and checks execute access to the helper and
+write and search access to the separate session store. Store contents stay
+outside the counts.
+
+| Build | Files | Immutable folders | Stores | File bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 2.1.332 with reviewer | 7 | 3 | 1 | 9,198 |
+| 0.172.0 | 5 | 1 | 1 | 6,799 |
+
+Removing any file or folder, changing one byte in any file, adding an
+overlay entry, removing helper execute permission or replacing the store
+with a file returns `ErrDelivery` and zero evidence. The test uses synthetic
+launch labels and simulated mount metadata. It runs neither helper nor
+provider and does not qualify a mount namespace or a managed launch.
+
 ## Offline agreement and measurement on Linux
 
 Run the synthetic check without sockets, mounts or a provider.
