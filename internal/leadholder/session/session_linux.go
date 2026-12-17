@@ -265,6 +265,9 @@ type Config struct {
 	// leaves (drainHeld) calls it each time it has applied what was held,
 	// before it tries to let the reader apply again, holding no lock.
 	beforeDrainRelease func()
+	// Tests can fail individual durability steps at session end.
+	openFinalDir func(string) (syncCloser, error)
+	syncEvents   func() error
 }
 
 // Session is one hosted terminal session. Its methods are safe for
@@ -377,6 +380,12 @@ func Start(cfg Config) (_ *Session, err error) {
 	}()
 	if cfg.Log == nil {
 		return nil, errors.New("session: Config.Log is required")
+	}
+	if cfg.openFinalDir == nil {
+		cfg.openFinalDir = openFinalDir
+	}
+	if cfg.syncEvents == nil {
+		cfg.syncEvents = cfg.Log.Sync
 	}
 	if master != nil && (len(cfg.Argv) > 0 || len(cfg.Env) > 0 || cfg.Dir != "") {
 		return nil, errors.New("session: Config.AdoptedMaster excludes Argv, Env and Dir")
@@ -676,8 +685,8 @@ func (s *Session) Size() (cols, rows int) { return s.pane.Size() }
 // session over an adopted terminal, which has no child.
 func (s *Session) Pid() int { return s.host.Pid() }
 
-// Done is closed when the session is over: the TUI exited, the waits are done
-// and the final record is written (or its writing failed).
+// Done is closed once the session is over and Final can report the outcome
+// of writing the final record and syncing the event log.
 func (s *Session) Done() <-chan struct{} { return s.done }
 
 // Stop asks ptyhost to stop the agent: SIGTERM, Config.StopGrace, then
@@ -693,10 +702,10 @@ func (s *Session) Stop() {
 	s.host.Stop(s.cfg.StopGrace)
 }
 
-// Close stops the agent if it still runs, waits for the lifetime path (so the
-// final record exists), and releases everything: the pane, the PTY, the
-// goroutines and the role lock. It may be called more than once. It does not
-// close the event log.
+// Close stops the agent if it still runs, waits for Done and releases the
+// pane, the PTY, the goroutines and the role lock. It may be called more than
+// once. It does not close the event log. Call Final to check for errors
+// saving the evidence.
 func (s *Session) Close() error {
 	s.closeOnce.Do(func() {
 		s.Stop()
