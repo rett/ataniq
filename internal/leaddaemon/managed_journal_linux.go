@@ -485,8 +485,9 @@ func (j *managedJournal) Outcome(o controljournal.Outcome) error {
 func (j *managedJournal) Lookup(p controljournal.Principal, id string) (controljournal.Command, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	err := j.hit("lookup")
 	c, ok := j.log.Lookup(p, id)
-	if ok && !j.log.Available() {
+	if ok && (err != nil || !j.log.Available()) {
 		c.State, c.Reason, c.OutcomeLaunchID = controljournal.StateUncertain, "journal-unavailable", ""
 	}
 	return c, ok
