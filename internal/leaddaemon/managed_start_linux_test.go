@@ -270,18 +270,18 @@ func (s *dvSecrets) counts() (int, int, int) {
 
 // dvRig is one drive over the fakes.
 type dvRig struct {
-	t       *testing.T
-	r       *mrRig
-	role    leadrole.Role
-	life    *dvLife
-	d       *managedDrive
-	clock   *leadunit.FakeClock
-	secrets *dvSecrets
-	broker  *mrBroker
-	funcs   leadlifecycle.LauncherFuncs
-	net     *pk4Net
-	trial   *pk4Trial
-	floor   []byte
+	t        *testing.T
+	r        *mrRig
+	role     leadrole.Role
+	life     *dvLife
+	d        *managedDrive
+	clock    *leadunit.FakeClock
+	secrets  *dvSecrets
+	broker   *mrBroker
+	funcs    leadlifecycle.LauncherFuncs
+	net      *pk4Net
+	specPeer *pk4Fake
+	floor    []byte
 
 	mu      sync.Mutex
 	logs    []string
@@ -366,22 +366,20 @@ func (x *dvRig) at(phase wire.StartPhase, reason ...wire.StartReason) pk4Peer {
 // agree is a holder end that agrees to the trial's spec.
 func (x *dvRig) agree() pk4Peer {
 	return func(conn net.Conn, r *wire.Reader, s *pk4Seen) {
-		f := x.trial.fake(x.t)
-		x.mu.Lock()
-		f.binding = x.binding
-		x.mu.Unlock()
-		f.peer(conn, r, s)
+		x.specPeer.peer(conn, r, s)
 	}
 }
 
-// withSpec gives the drive a test spec producer: the PK-4 rig's trial, for
-// the bound launch.
+// withSpec uses the managed producer with synthetic approvals and files.
+// Take the fixture's binding from the fake lifecycle's launch record.
 func (x *dvRig) withSpec() {
-	x.trial = pk4NewTrial(x.t)
-	x.d.spec = func(_ context.Context, b wire.LaunchBinding) (pk4LaunchInput, error) {
-		x.trial.spec.Epoch, x.trial.spec.IntentID = b.Epoch, b.Intent
-		x.trial.encode(x.t)
-		return x.trial.in, nil
+	x.d.spec = func(ctx context.Context, b wire.LaunchBinding) (pk4LaunchInput, error) {
+		x.mu.Lock()
+		bound := x.binding
+		x.mu.Unlock()
+		p, d := pk4ProducerTrialFor(x.t, true, bound)
+		x.specPeer = d.peer
+		return p.produce(ctx, b)
 	}
 }
 
@@ -648,14 +646,30 @@ func TestManagedStartDrive(t *testing.T) {
 		x.wantClosed(res)
 	})
 
+	t.Run("GenericSpecWithoutManagedEvidence", func(t *testing.T) {
+		x := newDVRig(t)
+		trial := pk4NewTrial(t)
+		// The generic client would accept these bytes for this launch.
+		x.d.spec = func(_ context.Context, b wire.LaunchBinding) (pk4LaunchInput, error) {
+			trial.spec.Epoch, trial.spec.IntentID = b.Epoch, b.Intent
+			trial.encode(t)
+			return trial.in, nil
+		}
+		x.holder(x.at(wire.StartWaiting))
+		res := x.drive()
+		pk4NoDial(t, x.net)
+		wantResult(t, res, resultNotDone, codeSpecMissing)
+		if x.life.count("workload") != 0 {
+			t.Fatal("a workload was asked without managed evidence")
+		}
+		x.wantClosed(res)
+	})
+
 	t.Run("RefusalBeforeWorkloadFencesItsNameThenRetires", func(t *testing.T) {
 		x := newDVRig(t)
 		x.withSpec()
 		x.holder(func(conn net.Conn, r *wire.Reader, s *pk4Seen) {
-			f := x.trial.fake(x.t)
-			x.mu.Lock()
-			f.binding = x.binding
-			x.mu.Unlock()
+			f := x.specPeer
 			f.specAnswer = &wire.Response{Code: string(wire.RefusePack)}
 			f.peer(conn, r, s)
 		})
@@ -1022,10 +1036,7 @@ func TestManagedStartDrive(t *testing.T) {
 		x = newDVRig(t)
 		x.withSpec()
 		x.holder(func(conn net.Conn, r *wire.Reader, s *pk4Seen) {
-			f := x.trial.fake(x.t)
-			x.mu.Lock()
-			f.binding = x.binding
-			x.mu.Unlock()
+			f := x.specPeer
 			f.hello.Build.Version = marker
 			f.hello.Packs = append(f.hello.Packs, wire.PackIdentity{Name: marker + "@1.0+r1", DeclarationDigest: strings.Repeat("d", 64)})
 			f.peer(conn, r, s)
