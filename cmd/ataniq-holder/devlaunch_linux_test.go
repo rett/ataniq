@@ -675,6 +675,15 @@ func TestDevHolder(t *testing.T) {
 	})
 	t.Run("ProofAloneOpensStartOnlyWhilePK4Absent", func(t *testing.T) {
 		r := newDevRig(t)
+		b := launchBinding(r.d.rec)
+		if !r.d.WaivesLaunchSpec(b) {
+			t.Fatal("missing dev waiver")
+		}
+		stale := b
+		stale.Epoch++
+		if r.d.WaivesLaunchSpec(stale) {
+			t.Fatal("waiver accepted for another launch")
+		}
 		if !devProofOpens(r.d.act) {
 			t.Error("a waiver that lists pk4-client does not open start.sock on the proof")
 		}
@@ -683,6 +692,10 @@ func TestDevHolder(t *testing.T) {
 		})
 		if devProofOpens(*without.Verified) || devProofOpens(activation.Verified{}) {
 			t.Error("a waiver without pk4-client opens start.sock on the proof")
+		}
+		r.d.act = *without.Verified
+		if r.d.WaivesLaunchSpec(b) {
+			t.Error("release excused the spec without pk4-client")
 		}
 	})
 	t.Run("CheckNamesAreTheProfiles", func(t *testing.T) {

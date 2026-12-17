@@ -118,15 +118,17 @@
 // SetStart refuses there. The holder's command moves it with [Server.SetStart],
 // which allows only the steps of [wire.StartStepAllowed]: a phase is never
 // skipped, repeated or taken back, and nothing follows released or refused.
-// Nothing in this package reads the phase to decide anything. Two optional
+// A first spec agreement can be published only while waiting. The optional
 // callbacks of Config tell the command what the control socket saw.
 // DaemonProven is called once per kind in the server's life: ProvenProof at the
 // first verified proof, ProvenAgreement after the first agreed spec's ok answer
 // was written in full; a refused proof, a refused spec and a failed write tell
-// nothing. StatusServed is called after each ok status answer of an
+// nothing to DaemonProven. LaunchPending brackets the first ACK attempt.
+// LaunchAgreed gives the command that agreement's exact bytes before
+// ProvenAgreement. StatusServed is called after each ok status answer of an
 // authenticated daemon was written in full, with the phase that answer carried
-// (and not for a refusal, another operation or a write that failed). All three
-// run on the connection's goroutine, after the write, with no lock of the
+// (and not for a refusal, another operation or a write that failed). All
+// run on the connection's goroutine with no lock of the
 // server held and the connection's control slot held, so a callback returns
 // quickly and may call SetStart. The status callback is the holder's only
 // evidence of the write: it says nothing about whether the daemon read the
@@ -294,6 +296,17 @@ type Config struct {
 	// it must return quickly, and may call SetStart. It carries a kind and
 	// nothing else. New refuses it without a LaunchAuth.
 	DaemonProven func(kind ProvenKind)
+	// LaunchPending lets the start link hold a dial while the first
+	// authenticated, validated spec is being acknowledged. It receives
+	// the admission deadline and returns a completion callback, called
+	// even on a failed write. Neither callback conveys agreement.
+	// Both run under the same callback rules as DaemonProven.
+	LaunchPending func(time.Time) func()
+	// LaunchAgreed receives the authenticated binding, the requirements
+	// negotiated against this holder's hello and the exact payload as an
+	// immutable string. Called once after a full OK write, under the same
+	// callback rules as DaemonProven. The payload must never be logged.
+	LaunchAgreed func(wire.LaunchBinding, wire.LaunchRequirements, string)
 	// StatusServed, when set, is told after every ok status answer of an
 	// authenticated daemon was written in full, with the phase the written
 	// answer carried. It is the holder's only evidence of the write and says
@@ -436,11 +449,12 @@ type Server struct {
 	inj injectState
 
 	// start is the start status of a holder with a LaunchAuth, under mu; the
-	// zero value of a server without one is never read. The two Onces make
-	// each kind of Config.DaemonProven fire once.
+	// zero value of a server without one is never read. Only one connection
+	// can be writing the first agreement. Never hold mu over a write.
 	start           wire.StartStatus
 	provenProofOnce sync.Once
-	provenAgreeOnce sync.Once
+	agreeing        bool
+	agreed          bool
 
 	// The emulator state the clients were told of.
 	lastModes    sessionpane.ModeSet
