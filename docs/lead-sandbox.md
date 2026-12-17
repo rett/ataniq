@@ -452,6 +452,40 @@ to judge the inputs and verify skills. A missing approval or a different
 definition refuses the start with `sandbox-inputs` in both release and dev
 builds. Reprovisioning after approval requires a new start card.
 
+**Authenticated launch agreement.** The holder's version 3 control exchange
+can agree on a separate pack launch spec when the holder has independent
+launch requirements. Only a complete OK write while the holder is waiting
+passes the exact payload and launch binding to the start link. A competing
+write gets a busy response. An identical retry while waiting can recover the
+answer without replacing the first agreement.
+
+The daemon can read OK before the holder publishes the agreement. Once the
+holder has authenticated the daemon and validated the spec, it holds a
+starter connection arriving during that first acknowledgement without
+reading or writing. The wait ends at publication, link shutdown or the
+handshake timeout measured from the start of the acknowledgement. A failed
+write or stale agreement closes that connection even if a retry succeeds.
+Earlier dials to a closed gate are refused immediately. Publication still
+leaves the starter subject to peer admission and the sandbox checks.
+
+Before checking sources or accepting a starter, the sandbox sequence checks
+the binding against the verified launch and hashes the approved inputs again.
+It decodes the original payload against the expected spec digest and checks
+the pack, registry, epoch, intent, requested profile digest, arguments and
+environment. A mismatch gives `spec-refused`. The requested profile digest,
+the sandbox profile digest and the digest of the probe's spec serve separate
+purposes.
+
+Only tests supply the independent launch requirements. The signed record and
+`lead.json` supply no pack spec digest. Even a matching agreement stops with
+`no-release` before host checks in the sandbox sequence because the holder
+has no independent managed policy and delivery verification. Release builds
+still refuse managed starts with `managed-not-ready`. The dev build can use
+the daemon's verified proof alone under the `pk4-client` waiver only when
+there is no spec expectation. The dev release checks the waiver and binding
+again before the sandbox sequence touches the host. That path produces no
+spec agreement.
+
 For pinned version 3 managed inputs, the holder verifies the root-owned
 generation at `lead.d/skills/<instruction SHA-256>/sets/<manifest SHA-256>/`.
 Only its `packs/` directory and `instructions.md` are mounted. Their sibling

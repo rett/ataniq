@@ -54,6 +54,10 @@ type controlFixture struct {
 	parent           net.Conn
 	child            net.Conn
 	client           net.Conn
+	viewToken        string // consumed on the next view-stream open
+	viewSerial       int
+	viewStreams      [][]wire.Frame // optional, one greeting and its frames per open
+	renderer         string         // worker's test renderer, defaults to hostile-grid
 	refuseOpens      int
 	refuseLists      int
 	refuseOp         string
@@ -164,10 +168,25 @@ func (f *controlFixture) dial() (net.Conn, error) {
 		if json.Unmarshal(line, &open) != nil {
 			return
 		}
-		if open.Kind != "control" && (open.Kind != "view-stream" || open.Token != strings.Repeat("c", 32)) {
-			return
-		}
+		var frames []wire.Frame
 		f.mu.Lock()
+		if open.Kind != "control" {
+			want, err := viewwire.EncodeOpen(open.RequestID, f.viewToken)
+			if err != nil || !bytes.Equal(line, append(want, '\n')) {
+				f.mu.Unlock()
+				f.t.Error("unexpected view open or reused token")
+				return
+			}
+			f.viewToken = ""
+			if f.viewStreams != nil {
+				if f.viewSerial > len(f.viewStreams) {
+					f.mu.Unlock()
+					f.t.Error("unexpected extra view stream")
+					return
+				}
+				frames = f.viewStreams[f.viewSerial-1]
+			}
+		}
 		refuse := open.Kind == "control" && f.refuseOpens > 0
 		if refuse {
 			f.refuseOpens--
@@ -187,7 +206,7 @@ func (f *controlFixture) dial() (net.Conn, error) {
 			f.mu.Lock()
 			f.child = peer
 			f.mu.Unlock()
-			f.writeLead(peer)
+			f.writeLead(peer, br, frames)
 			return
 		}
 		f.mu.Lock()
@@ -319,7 +338,9 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 		launch, err := viewwire.DecodeOpenParams(r.Params)
 		for _, row := range append([]clientapi.DirectoryRow{f.row}, f.others...) {
 			if err == nil && row.Target == r.Target && row.Launch != nil && launch == *row.Launch {
-				return map[string]any{"v": 1, "token": strings.Repeat("c", 32)}
+				f.viewSerial++
+				f.viewToken = fmt.Sprintf("%032x", f.viewSerial)
+				return viewwire.OpenResult{V: 1, Token: f.viewToken}
 			}
 		}
 		return clientapi.ErrorBody{Code: clientapi.CodeForbidden, Message: "view refused"}
@@ -421,7 +442,7 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 
 const paneText = "PANE_ONLY y w s x"
 
-func (f *controlFixture) writeLead(c net.Conn) {
+func (f *controlFixture) writeLead(c net.Conn, br *bufio.Reader, frames []wire.Frame) {
 	var enc viewwire.Encoder
 	send := func(typ byte, b []byte) {
 		lines, err := enc.Frame(typ, b)
@@ -432,14 +453,20 @@ func (f *controlFixture) writeLead(c net.Conn) {
 			c.Write(append(l, '\n'))
 		}
 	}
-	w, _ := wire.EncodeWelcome(wire.Welcome{Version: wire.ProtocolVersion, Role: wire.RoleViewer, Lead: f.row.LeadRole, Epoch: 12, Runtime: "test", Caps: wire.DefaultCaps()})
-	send(wire.TypeWelcome, w)
-	snap, _ := wire.EncodeSnapshot(1, []byte("opaque"))
-	send(wire.TypeSnapshot, snap)
-	out, _ := wire.EncodeOutput(1, []byte("\x1b[1;1H\x1b[2J"+paneText+"\x1b]52;c;YQ==\a\r\ny\n"))
-	send(wire.TypeOutput, out)
+	if frames == nil {
+		w, _ := wire.EncodeWelcome(wire.Welcome{Version: wire.ProtocolVersion, Role: wire.RoleViewer, Lead: f.row.LeadRole, Epoch: 12, Runtime: "test", Caps: wire.DefaultCaps()})
+		send(wire.TypeWelcome, w)
+		snap, _ := wire.EncodeSnapshot(1, []byte("opaque"))
+		send(wire.TypeSnapshot, snap)
+		out, _ := wire.EncodeOutput(1, []byte("\x1b[1;1H\x1b[2J"+paneText+"\x1b]52;c;YQ==\a\r\ny\n"))
+		send(wire.TypeOutput, out)
+	} else {
+		for _, frame := range frames {
+			send(frame.Type, frame.Payload)
+		}
+	}
 	b := make([]byte, 1)
-	if n, err := c.Read(b); n != 0 {
+	if n, err := br.Read(b); n != 0 {
 		f.t.Error("lead stream received keyboard input")
 	} else if err == io.EOF {
 		select {
@@ -579,7 +606,11 @@ func (f *controlFixture) startWorker() (*controlWorker, <-chan error) {
 	w.cancel = cancel
 	done := make(chan error, 1)
 	views := testViews()
-	views.args = []string{"hostile-grid"}
+	if f.renderer == "" {
+		views.args = []string{"hostile-grid"}
+	} else {
+		views.exe = f.renderer
+	}
 	go func() { done <- w.outcome.manageDesk(ctx, conn, f.dial, views, w.updates, w.keys) }()
 	w.done = done
 	return w, done
@@ -599,10 +630,15 @@ func (w *controlWorker) next() {
 
 func (w *controlWorker) press(key byte) {
 	w.t.Helper()
+	w.pressAt(key, testRows, testCols)
+}
+
+func (w *controlWorker) pressAt(key byte, rows, cols int) {
+	w.t.Helper()
 	for {
 		select {
 		case w.screen = <-w.updates: // refresh raced the input
-		case w.keys <- deskKey{w.screen, key, testRows, testCols, 0}:
+		case w.keys <- deskKey{w.screen, key, rows, cols, 0}:
 			w.next()
 			if w.screen.submitting != nil {
 				w.next()

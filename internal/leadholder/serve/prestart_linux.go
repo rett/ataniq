@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"time"
 
 	"ataniq/internal/leadholder/buildid"
 	"ataniq/internal/leadholder/eventlog"
@@ -246,7 +247,9 @@ func (s *Server) launchAuth(conn net.Conn, reader *wire.Reader, offer *wire.Laun
 		return
 	}
 	// The daemon is proven. The callback runs before the next frame is read.
-	s.daemonProven(ProvenProof)
+	if s.cfg.DaemonProven != nil {
+		s.provenProofOnce.Do(func() { s.cfg.DaemonProven(ProvenProof) })
+	}
 	// One more frame: a legacy request, or the spec.
 	f, err = reader.Next()
 	if err != nil {
@@ -281,8 +284,55 @@ func (s *Server) launchAuth(conn net.Conn, reader *wire.Reader, offer *wire.Laun
 		s.launchAuthRefusal(conn, wire.RefuseBindingMismatch)
 		return
 	}
-	// Agreement on these bytes does not authorize starting an agent.
-	if s.respond(conn, wire.Response{OK: true}) == nil {
-		s.daemonProven(ProvenAgreement)
+	s.ackLaunch(conn, f.Payload)
+}
+
+// ackLaunch reserves the first ACK, then checks again after the blocking
+// write. An identical retry can recover an answer without republishing.
+// Neither the answer nor the evidence authorizes a release.
+func (s *Server) ackLaunch(conn net.Conn, payload []byte) {
+	s.mu.Lock()
+	switch {
+	case s.closed || s.finishing || s.start.Phase != wire.StartWaiting || s.agreeing:
+		s.mu.Unlock()
+		s.respond(conn, refusal(wire.CodeBusy, "the holder is not waiting for a spec"))
+		return
+	case s.agreed:
+		// NegotiateLaunchAuth already checked this retry against the
+		// same fixed digest. The server need not retain another copy.
+		s.mu.Unlock()
+		s.respond(conn, wire.Response{OK: true})
+		return
 	}
+	s.agreeing = true
+	s.mu.Unlock()
+
+	// Keep retries out until the link has resolved this attempt, including
+	// on failure. The daemon can see OK before the write even returns.
+	agreed := s.publishLaunch(conn, payload)
+	s.mu.Lock()
+	s.agreeing = false
+	s.mu.Unlock()
+	if agreed && s.cfg.DaemonProven != nil {
+		s.cfg.DaemonProven(ProvenAgreement)
+	}
+}
+
+func (s *Server) publishLaunch(conn net.Conn, payload []byte) bool {
+	if begin := s.cfg.LaunchPending; begin != nil {
+		finish := begin(time.Now().Add(s.cfg.HandshakeTimeout))
+		defer finish()
+	}
+	err := s.respond(conn, wire.Response{OK: true})
+	s.mu.Lock()
+	if err != nil || s.closed || s.finishing || s.start.Phase != wire.StartWaiting {
+		s.mu.Unlock()
+		return false
+	}
+	s.agreed = true
+	s.mu.Unlock()
+	if s.cfg.LaunchAgreed != nil {
+		s.cfg.LaunchAgreed(s.cfg.LaunchAuth.Binding, s.cfg.Launch, string(payload))
+	}
+	return true
 }

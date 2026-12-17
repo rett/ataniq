@@ -210,6 +210,9 @@ type managedConfig struct {
 // managedDeps are the seams of the managed mode. The zero value is the real
 // host. No flag, environment variable or file selects any of them.
 type managedDeps struct {
+	// Only tests supply an independent launch intent. Neither the signed
+	// record nor root's sandbox profile supplies the exact spec digest.
+	intent sandboxstart.LaunchIntent
 	// refusalFD is the pre-handoff carrier (standard input, or a test pair).
 	refusalFD int
 	// openWait, when set, is called once after the service's goroutine

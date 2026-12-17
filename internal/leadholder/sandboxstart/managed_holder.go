@@ -45,6 +45,10 @@ type HolderStatus interface {
 // ready), the qualification records, the release seam and the clock (nil is
 // time.After).
 type HolderConfig struct {
+	Binding                  wire.LaunchBinding // from the verified launch record
+	InputsSHA256             string             // checked against the approved definition
+	Intent                   LaunchIntent
+	Evidence                 LaunchEvidence
 	Tuple                    unitid.Tuple
 	InputsRaw                []byte
 	Workspace                string
@@ -72,6 +76,9 @@ type HolderConfig struct {
 // at an instant no outside step shows. Every member is nil in every build, no
 // non-test file sets one.
 type holderSeams struct {
+	// policyAndDelivery lets the fake starter exercise the steps after
+	// revalidation. There is no production implementation.
+	policyAndDelivery func(wire.LaunchSpec) bool
 	// starterWatched is called once, on the sequence's goroutine, right
 	// after the starter's reader started, with its done channel.
 	starterWatched func(done <-chan struct{})
@@ -354,6 +361,9 @@ func (h *holder) validate() error {
 	}
 	if h.mi, err = JudgeManaged(m, raw, h.cfg.Tuple); err != nil {
 		return inputsErr(err)
+	}
+	if err := h.checkLaunch(); err != nil {
+		return err
 	}
 	// The render gate is root's to name and the layout's to place: the
 	// starter reads the same bytes (start.inputs_sha256), so a folder the

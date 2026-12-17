@@ -658,6 +658,7 @@ func newHRigWith(t *testing.T, edit func(r *wRig, m *managedprovision.Managed)) 
 		Unit:    assert.ManagedUnit{OwnCgroup: "/system.slice/ataniq-sample.slice/" + unit, HolderUnit: unit, Slice: "ataniq-sample.slice"},
 		Records: &fakeRecords{s: r.host.fakeSystem}, Release: r.rel, After: r.clock.after,
 	}
+	r.installLaunch(t)
 	r.report = r.honestLine
 	return r
 }

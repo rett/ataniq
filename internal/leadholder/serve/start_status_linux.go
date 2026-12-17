@@ -32,6 +32,12 @@ func (c *Config) checkStartCallbacks() error {
 	if c.DaemonProven != nil {
 		return errors.New("serve: Config.DaemonProven requires Config.LaunchAuth")
 	}
+	if c.LaunchPending != nil {
+		return errors.New("serve: Config.LaunchPending requires Config.LaunchAuth")
+	}
+	if c.LaunchAgreed != nil {
+		return errors.New("serve: Config.LaunchAgreed requires Config.LaunchAuth")
+	}
 	if c.StatusServed != nil {
 		return errors.New("serve: Config.StatusServed requires Config.LaunchAuth")
 	}
@@ -70,20 +76,6 @@ func (s *Server) Start() (wire.StartStatus, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.start, true
-}
-
-// daemonProven tells Config.DaemonProven about a kind of proof, at most once
-// per kind in the server's life. It runs on the connection's goroutine with no
-// lock of the server held.
-func (s *Server) daemonProven(kind ProvenKind) {
-	if s.cfg.DaemonProven == nil {
-		return
-	}
-	once := &s.provenProofOnce
-	if kind == ProvenAgreement {
-		once = &s.provenAgreeOnce
-	}
-	once.Do(func() { s.cfg.DaemonProven(kind) })
 }
 
 // statusServed tells Config.StatusServed that the answer r was written in

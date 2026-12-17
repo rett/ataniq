@@ -26,6 +26,7 @@ import (
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadholder/eventlog"
 	"ataniq/internal/leadholder/sandboxstart"
+	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
 )
 
@@ -191,9 +192,15 @@ func devManagedRelease(rc releaseContext) sandboxstart.Releaser {
 
 // devProofOpens is the open rule of start.sock in the dev launch build: the
 // daemon's proof alone opens it only while the waiver lists pk4-client (N7
-// 2.6 step 2). The agreement opens it in every build.
+// 2.6 step 2) and the launch has no spec expectation.
 func devProofOpens(v activation.Verified) bool {
 	return slices.Contains(v.Record.Waiver.AbsentChecks, devCheckPK4Client)
+}
+
+// WaivesLaunchSpec rechecks the dev exception against the launch and
+// activation held by the release, independently of the start link.
+func (d *devRelease) WaivesLaunchSpec(b wire.LaunchBinding) bool {
+	return d != nil && launchBinding(d.rec) == b && d.act.Digest == d.rec.ActivationDigest && devProofOpens(d.act)
 }
 
 // devRefused is a refusal of the dev-local release: the check, in fixed words.

@@ -210,19 +210,31 @@ func (d *pk4Delivery) measure(raw []byte, spec wire.LaunchSpec) (lp.DeliveryEvid
 	return got, installed
 }
 
-func (d *pk4Delivery) recheck(t *testing.T, a pk4Agreement, spec wire.LaunchSpec, installed string) *lp.Refusal {
-	t.Helper()
-	file := spec.PolicyFiles[0]
+func pk4Settings(role string, raw []byte) ([]lp.Entry, error) {
+	if role != "settings" {
+		return nil, errors.New("unknown fixture document")
+	}
 	var settings struct {
 		Items map[string]bool `json:"items"`
 	}
-	if err := json.Unmarshal([]byte(installed), &settings, json.RejectUnknownMembers(true)); err != nil {
+	if err := json.Unmarshal(raw, &settings, json.RejectUnknownMembers(true)); err != nil {
+		return nil, err
+	}
+	var entries []lp.Entry
+	for key, value := range settings.Items {
+		entries = append(entries, lp.Entry{Path: []lp.Comp{"items", key}, Type: "bool", Text: strconv.FormatBool(value)})
+	}
+	return entries, nil
+}
+
+func (d *pk4Delivery) recheck(t *testing.T, a pk4Agreement, spec wire.LaunchSpec, installed string) *lp.Refusal {
+	t.Helper()
+	file := spec.PolicyFiles[0]
+	entries, err := pk4Settings("settings", []byte(installed))
+	if err != nil {
 		t.Fatal(err)
 	}
-	view := lp.FileView{PathRole: "settings", Dest: file.Inside, BytesSHA256: file.SHA256, InstalledSHA256: pk4Digest([]byte(installed))}
-	for key, value := range settings.Items {
-		view.Entries = append(view.Entries, lp.Entry{Path: []lp.Comp{"items", key}, Type: "bool", Text: strconv.FormatBool(value)})
-	}
+	view := lp.FileView{PathRole: "settings", Dest: file.Inside, BytesSHA256: file.SHA256, InstalledSHA256: pk4Digest([]byte(installed)), Entries: entries}
 	env := make(map[string]string)
 	for _, e := range spec.Env {
 		env[e.Name] = e.Value
