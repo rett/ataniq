@@ -1,11 +1,134 @@
 package deskcontrol
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"testing"
+	"time"
 )
+
+func TestViewTokenFailedDialsPreserveWindow(t *testing.T) {
+	r := newRig(t)
+	conn := r.connect(deskP)
+	target := ref("lead-a", "L1")
+	window := r.window(deskP, conn, target)
+	ev, holds := r.mark()
+
+	// A failed child dial leaves the token unused. No stream reached the
+	// gate, so there is no child OnClose to reclaim a slot.
+	var abandoned [16]string
+	for i := range abandoned {
+		token, err := r.d.IssueView(deskP, conn, target)
+		wantErr(t, err, nil)
+		abandoned[i] = token
+	}
+	r.clk.advance(30*time.Second - time.Nanosecond)
+	_, err := r.d.IssueView(deskP, conn, target)
+	wantErr(t, err, ErrTooManyTokens)
+	r.clk.advance(time.Nanosecond)
+	fresh, err := r.d.IssueView(deskP, conn, target)
+	wantErr(t, err, nil)
+	if got := len(r.d.pr[deskP].conn.tokens); got != 1 {
+		t.Fatalf("after pruning and issuing, got %d outstanding tokens, want 1", got)
+	}
+	for _, token := range abandoned {
+		_, err = r.d.resolveView(deskP, ConnID{41}, token)
+		wantErr(t, err, ErrUnknownToken)
+	}
+	grant, err := r.d.resolveView(deskP, ConnID{42}, fresh)
+	wantErr(t, err, nil)
+	if grant.Parent != conn || grant.Target != "lead-a" || grant.Launch != "L1" {
+		t.Fatal("reopened view lost its binding")
+	}
+	_, err = r.d.resolveView(deskP, ConnID{43}, fresh)
+	wantErr(t, err, ErrUnknownToken)
+	st := r.d.State(deskP)
+	if !st.HasConn || st.Conn != conn || st.Views != 1 || !reflect.DeepEqual(st.Window, window) {
+		t.Fatalf("reopening changed the control connection or window: %+v", st)
+	}
+	r.noneSince(ev, holds)
+}
+
+func TestViewTokenRedemptionBoundary(t *testing.T) {
+	r := newRig(t)
+	conn := r.connect(deskP)
+	target := ref("lead-a", "L1")
+	r.rows.set(deskP, target.Target, target.Launch)
+	first, err := r.d.IssueView(deskP, conn, target)
+	wantErr(t, err, nil)
+	r.clk.advance(time.Nanosecond)
+	second, err := r.d.IssueView(deskP, conn, target)
+	wantErr(t, err, nil)
+
+	// No intervening issue to prune the first token. The second has
+	// one nanosecond left.
+	r.clk.advance(30*time.Second - time.Nanosecond)
+	_, err = r.d.resolveView(deskP, ConnID{41}, first)
+	wantErr(t, err, ErrUnknownToken)
+	_, err = r.d.resolveView(deskP, ConnID{42}, second)
+	wantErr(t, err, nil)
+	r.clk.advance(-time.Nanosecond)
+	for _, token := range []string{first, second} {
+		_, err = r.d.resolveView(deskP, ConnID{43}, token)
+		wantErr(t, err, ErrUnknownToken)
+	}
+}
+
+func TestViewTokenClockInconsistency(t *testing.T) {
+	start := time.Now()
+	issued := start.Add(time.Second)
+	for _, op := range []string{"issue", "redeem"} {
+		for name, bad := range map[string]time.Time{
+			"rollback": issued.Add(-time.Nanosecond),
+			"zero":     {},
+			"wallOnly": issued.Round(0),
+		} {
+			t.Run(op+"/"+name, func(t *testing.T) {
+				now := start
+				r := newRig(t, func(c *Config) { c.Now = func() time.Time { return now } })
+				conn := r.connect(deskP)
+				target := ref("lead-a", "L1")
+				r.rows.set(deskP, target.Target, target.Launch)
+				now = issued
+				token, err := r.d.IssueView(deskP, conn, target)
+				wantErr(t, err, nil)
+				now = bad
+				if op == "issue" {
+					_, err = r.d.IssueView(deskP, conn, target)
+					wantErr(t, err, errViewClock)
+				} else {
+					_, err = r.d.resolveView(deskP, ConnID{41}, token)
+					wantErr(t, err, ErrUnknownToken)
+				}
+				now = issued
+				_, err = r.d.resolveView(deskP, ConnID{42}, token)
+				wantErr(t, err, ErrUnknownToken)
+			})
+		}
+	}
+}
+
+func TestViewTokenCollisionKeepsOriginalGrant(t *testing.T) {
+	r := newRig(t, func(c *Config) { c.Rand = bytes.NewReader(make([]byte, 32)) })
+	conn := r.connect(deskP)
+	r.rows.set(deskP, "lead-a", "L1")
+	token, err := r.d.IssueView(deskP, conn, ref("lead-a", "L1"))
+	wantErr(t, err, nil)
+	r.clk.advance(time.Second)
+	r.rows.set(deskP, "lead-a", "L2")
+	_, err = r.d.IssueView(deskP, conn, ref("lead-a", "L2"))
+	wantErr(t, err, ErrRandomness)
+	grant, err := r.d.resolveView(deskP, ConnID{42}, token)
+	wantErr(t, err, nil)
+	if grant.Launch != "L1" {
+		t.Fatal("duplicate token rebound to a different launch")
+	}
+	_, err = r.d.resolveView(deskP, ConnID{43}, token)
+	wantErr(t, err, ErrUnknownToken)
+}
 
 func TestBoundDeskViewToken(t *testing.T) {
 	r := newRig(t, func(c *Config) { c.Limits.MaxViewTokens = 1 })

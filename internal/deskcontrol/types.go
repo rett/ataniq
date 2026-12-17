@@ -39,6 +39,31 @@ type TargetRef struct {
 	Launch LaunchID
 }
 
+// A view token is only needed for the child dial and opening handshake.
+const viewTokenTTL = 30 * time.Second
+
+// Keep the issue time in the connection's private map key. Only the random
+// hex token goes on the wire. The offset from connection open preserves
+// elapsed time across wall clock steps and leaves TargetRef unchanged.
+func viewTokenKey(token string, issued time.Duration) string {
+	return token + ":" + strconv.FormatInt(int64(issued), 10)
+}
+
+func viewTokenIssued(key string) (time.Duration, error) {
+	_, offset, _ := strings.Cut(key, ":")
+	ns, err := strconv.ParseInt(offset, 10, 64)
+	return time.Duration(ns), err
+}
+
+func (c *controlConn) findViewToken(token string) (string, bool) {
+	for key := range c.tokens {
+		if id, _, _ := strings.Cut(key, ":"); id == token {
+			return key, true
+		}
+	}
+	return "", false
+}
+
 // Op is an operation a window may allow.
 type Op string
 
@@ -234,6 +259,7 @@ var (
 	ErrStartRebind    = errors.New("deskcontrol: only a start under the window rebinds a target")
 	ErrRandomness     = errors.New("deskcontrol: no randomness")
 	ErrConnContext    = errors.New("deskcontrol: the context does not carry the connection ID")
+	errViewClock      = errors.New("deskcontrol: inconsistent view token clock")
 	errNilDirectory   = errors.New("deskcontrol: Config.Directory is required")
 	errNilRandom      = errors.New("deskcontrol: Config.Rand is required")
 	errNilClock       = errors.New("deskcontrol: Config.Now is required")
@@ -358,8 +384,8 @@ type Limits struct {
 	// BrakePerTarget is the spacing of the brake on one target. Default one
 	// minute.
 	BrakePerTarget time.Duration
-	// MaxViewTokens caps the view tokens a control connection has not yet
-	// used. Default 16.
+	// MaxViewTokens caps unused, unexpired tokens on a control connection.
+	// Default 16.
 	MaxViewTokens int
 	// StopsPerMinute caps the admitted stops of a principal in any minute.
 	// Default 10.

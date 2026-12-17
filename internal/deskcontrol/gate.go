@@ -2,6 +2,8 @@ package deskcontrol
 
 import (
 	"context"
+	"math"
+	"time"
 
 	"ataniq/internal/clientapi"
 )
@@ -49,6 +51,32 @@ func (d *Desk) openControl(p Principal, id ConnID) error {
 	return nil
 }
 
+// pruneViewTokens runs under the desk lock on both issue and redemption.
+// If elapsed time is unreliable, discard the outstanding grants so they
+// cannot become valid again when the clock catches up.
+func (c *controlConn) pruneViewTokens(now time.Time) (time.Duration, error) {
+	// Sub falls back to wall time if either reading lacks a monotonic
+	// component. A fake clock may omit it consistently.
+	hasMonotonic := func(t time.Time) bool { return t != t.Round(0) }
+	elapsed := now.Sub(c.opened)
+	if c.opened.IsZero() || now.IsZero() || hasMonotonic(now) != hasMonotonic(c.opened) ||
+		elapsed < 0 || elapsed == math.MaxInt64 {
+		clear(c.tokens)
+		return 0, errViewClock
+	}
+	for key := range c.tokens {
+		issued, err := viewTokenIssued(key)
+		if err != nil || issued < 0 || issued > elapsed {
+			clear(c.tokens)
+			return 0, errViewClock
+		}
+		if elapsed-issued >= viewTokenTTL {
+			delete(c.tokens, key)
+		}
+	}
+	return elapsed, nil
+}
+
 // ResolveView is the [clientapi.ControlGate] decision for a new view stream.
 // The token must have been issued by [Desk.IssueView] on the live control
 // connection of p; it is used up by the first stream that presents it. The
@@ -69,11 +97,15 @@ func (d *Desk) resolveView(p Principal, vid ConnID, token string) (clientapi.Vie
 	if ps == nil || ps.conn == nil {
 		return clientapi.ViewGrant{}, ErrUnknownToken
 	}
-	ref, ok := ps.conn.tokens[token]
+	if _, err := ps.conn.pruneViewTokens(d.now()); err != nil {
+		return clientapi.ViewGrant{}, ErrUnknownToken
+	}
+	key, ok := ps.conn.findViewToken(token)
 	if !ok {
 		return clientapi.ViewGrant{}, ErrUnknownToken
 	}
-	delete(ps.conn.tokens, token)
+	ref := ps.conn.tokens[key]
+	delete(ps.conn.tokens, key)
 	ps.conn.views[vid] = struct{}{}
 	return clientapi.ViewGrant{Parent: ps.conn.id, Target: string(ref.Target), Launch: string(ref.Launch), GracefulEnd: true}, nil
 }
@@ -81,8 +113,8 @@ func (d *Desk) resolveView(p Principal, vid ConnID, token string) (clientapi.Vie
 // IssueView returns a view token for one target and launch, bound to the control
 // connection conn of p. It is the view tier's "view.open": it needs no
 // window. The selected launch must still match the principal's directory.
-// One stream consumes a token. A connection holds at most
-// [Limits].MaxViewTokens unused tokens.
+// One stream consumes a token. Unused tokens expire after 30 seconds.
+// A connection holds at most [Limits].MaxViewTokens live tokens.
 func (d *Desk) IssueView(p Principal, conn ConnID, ref TargetRef) (string, error) {
 	if !validTarget(ref.Target) || !validLaunch(ref.Launch, false) {
 		return "", ErrBadRequest
@@ -99,6 +131,10 @@ func (d *Desk) IssueView(p Principal, conn ConnID, ref TargetRef) (string, error
 	if launch, ok := d.dir.Launch(p, ref.Target); !ok || launch != ref.Launch {
 		return "", ErrNoTarget
 	}
+	issued, err := ps.conn.pruneViewTokens(d.now())
+	if err != nil {
+		return "", err
+	}
 	if len(ps.conn.tokens) >= d.lim.MaxViewTokens {
 		return "", ErrTooManyTokens
 	}
@@ -106,7 +142,10 @@ func (d *Desk) IssueView(p Principal, conn ConnID, ref TargetRef) (string, error
 	if err != nil {
 		return "", err
 	}
-	ps.conn.tokens[token] = ref
+	if _, exists := ps.conn.findViewToken(token); exists {
+		return "", ErrRandomness
+	}
+	ps.conn.tokens[viewTokenKey(token, issued)] = ref
 	return token, nil
 }
 
