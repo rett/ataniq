@@ -3,8 +3,8 @@
 // and the request for a window that waits for the owner's decision on the
 // seat.
 //
-// It is the state behind the control windows of the managed desk. All of it
-// lives in memory and dies with the process: a decision for a request that
+// The managed desk recovers locks, brake restrictions and quota spending
+// through [Config.Recover]. Authority dies with the process. A decision for a request that
 // this process does not know is void with no effect, which is how a daemon
 // restart ends every window and request. The package decides; it neither
 // speaks to the seat nor writes a journal. What happens is reported to the

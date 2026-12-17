@@ -69,7 +69,7 @@ func (d *Desk) checkStartRequest(p Principal, conn ConnID, epoch uint64, ref Tar
 	if cardDeadline != nil && !now.Before(*cardDeadline) {
 		return errors.New("deskcontrol: start card expired")
 	}
-	if d.soon(d.startLast, ref.Target, now, d.lim.StartRequestSpacing) {
+	if now.Before(d.startResume) || d.soon(d.startLast, ref.Target, now, d.lim.StartRequestSpacing) {
 		return d.refuse(ps, conn, ErrRate)
 	}
 	if cardDeadline != nil {

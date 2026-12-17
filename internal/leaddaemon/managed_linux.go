@@ -880,9 +880,9 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		m.trace("gate")
 		return
 	}
-	m.journal = journal
 	desk, err := deskcontrol.New(deskcontrol.Config{
-		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: dir, Home: managedHomeView{m.home}, LaunchSupersedes: launchSupersedes,
+		Recover: journal.recoverDesk,
+		Now:     m.Clock.Now, Rand: m.cfg.Rand, Directory: dir, Home: managedHomeView{m.home}, LaunchSupersedes: launchSupersedes,
 		Admissions: journal, EndConn: m.endConn,
 		AppendEvent: func(e deskcontrol.Event) error {
 			err := journal.appendDeskEvent(e)
@@ -898,12 +898,14 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		},
 	})
 	if err != nil {
+		journal.Close()
 		m.logf("desk: off: %s", SafeText(err.Error()))
 		m.trace("desk")
 		m.trace("admin")
 		m.trace("gate")
 		return
 	}
+	m.journal = journal
 	m.desk = desk
 	m.starter.desk = desk
 

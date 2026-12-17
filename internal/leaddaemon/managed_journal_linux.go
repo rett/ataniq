@@ -1,6 +1,7 @@
 package leaddaemon
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -42,6 +43,7 @@ type managedJournal struct {
 	mu           sync.Mutex
 	pin, history *os.File
 	prefix       string
+	issuer       string
 	digest       hash.Hash
 	size         int64
 }
@@ -166,6 +168,7 @@ func (m *managedDaemon) openJournal() (_ *managedJournal, err error) {
 		return nil, err
 	}
 	j.size = info.Size()
+	j.issuer = m.cfg.Instance.Authority
 	j.prefix = fmt.Sprintf("v1 %s %s %d %s ", m.cfg.Instance.Authority, m.cfg.Instance.Incarnation, st.Ino, id)
 	if !m.freshControl {
 		if err = j.verifyPin(); err != nil {
@@ -272,7 +275,34 @@ func (j *managedJournal) Event(r controljournal.Record) error {
 }
 
 func (j *managedJournal) appendDeskEvent(e deskcontrol.Event) error {
-	return j.commit(func() error { return deskevent.Appender(j.Journal, nil)(e) })
+	return j.commit(func() error {
+		// Revocations take effect even if the journal is broken. Invalidate
+		// the pin first. Only a successful append can make it valid again.
+		if e.Kind == deskcontrol.EventLocked || e.Kind == deskcontrol.EventBrakeOff {
+			if _, err := j.pin.WriteAt([]byte{'!'}, 0); err != nil {
+				j.Break()
+				return err
+			}
+			if err := j.pin.Sync(); err != nil {
+				j.Break()
+				return err
+			}
+		}
+		return deskevent.Appender(j.Journal, nil)(e)
+	})
+}
+
+// recoverDesk is called once, before publishing any writer or listener.
+func (j *managedJournal) recoverDesk(visit func(deskcontrol.Restriction) error) error {
+	sum := sha256.New()
+	src := io.TeeReader(io.NewSectionReader(j.history, 0, j.size), sum)
+	if err := deskevent.Recover(src, j.issuer, visit); err != nil {
+		return err
+	}
+	if !bytes.Equal(sum.Sum(nil), j.digest.Sum(nil)) {
+		return errors.New("control journal changed during desk recovery")
+	}
+	return j.verifyPin()
 }
 
 func (j *managedJournal) AppendAdmitted(r deskcontrol.AdmittedRecord) error {

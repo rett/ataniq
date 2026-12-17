@@ -426,7 +426,9 @@ connection to viewing. Lock ends the streams and prevents another window
 request until the desk is unlocked. The receipt reports `effect` as `closed` or `locked` and
 `journal` as `available` or `unavailable`, including when there was no
 window or pending request to close. An unavailable journal can
-leave the effect unrecorded. Lock revokes the parent before writing its
+leave the effect unrecorded. For a lock or brake-off the daemon invalidates
+the control pin before appending, so an interrupted write prevents recovery.
+Lock revokes the parent before writing its
 receipt and ends the stream after that write attempt. Press `c` to close this
 desk's current window or withdraw its pending request at confirmation time, and
 `L` to lock. Confirm either action with `y`. The broker reconnects as a viewer
@@ -451,6 +453,32 @@ The daemon ends the locked connection's views together. Each live relay sends
 a final `closing` line before EOF. A stream that cannot finish within the
 server's write timeout is disconnected. The control connection closes after
 its views.
+
+### After a managed restart
+
+Before taking the desk listener the daemon verifies the
+[pinned control history](lead-daemon.md#managed-control-journal-recovery).
+It orders desk events and admissions by run and `desk_seq`. A gap,
+duplicate, ambiguous restriction or future restriction timestamp leaves
+the desk, admin listener and seat gate off. The same applies if more than
+1,024 records must wait for a missing sequence number.
+
+Locks, their generations and the brake-off switch survive a restart.
+The first lock and first brake-off retain their attribution. Only a synced
+`unlocked` event from root or an approved unlock card clears them. A seat
+request to unlock cannot clear either restriction. Connections, tokens,
+windows, pending requests and grants all expire at restart. Request fresh
+approval for control. Existing command IDs still identify their receipts.
+
+The daemon cannot prove elapsed time across a restart from wall timestamps.
+It charges recorded spending again at startup, up to each cap. Even old
+requests and renewals or brakes can exhaust the first hour's budget on
+every restart. An admitted brake counts once even if its notice is missing.
+The same target must wait a minute. Stops count for the first minute and
+interrupts retain their target spacing. A start request can spend spacing
+without reaching admission, so any prior window opening or renewal triggers
+a two-minute wait for new start requests across all targets. Unlocking
+does not replenish any of these budgets.
 
 ## Host requirements
 
