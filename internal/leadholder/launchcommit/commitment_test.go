@@ -71,7 +71,7 @@ func fixture(t *testing.T) (Commitment, Inputs) {
 	}
 	profile := sum([]byte("sandbox plan"))
 	agent := managedprovision.Agent{Argv: []string{exe, "--mode=m-plan", "--model=m-x", "--effort=high"},
-		HostPath: "/usr/lib/sample/agent", SHA256: sum([]byte("agent")), Env: []string{"ALPHA_OPT=1", "ALPHA_HOME=/h"}}
+		HostPath: "/usr/lib/sample/agent", SHA256: sum([]byte("agent")), Env: []string{"ALPHA_HOME=/h", "ALPHA_OPT=1"}}
 	card := managedprovision.Card{
 		Definition: managedprovision.CardDefinition{Revision: "7"},
 		Provider: managedprovision.CardProvider{Name: "alpha", Build: "1.0", PermissionMode: "m-plan", Class: "plan",
@@ -147,9 +147,9 @@ func TestExactLaunch(t *testing.T) {
 	req := wire.LaunchRequirements{Build: c.HolderBuild, Pack: c.Pack, SpecDigest: sum(expected), HookFrame: 1, Session: true}
 	// Freeze both byte encodings. In particular a change to an embedded
 	// type must not silently change what a schema 1 pin covers.
-	if pin != "123809a370b32e04274af2d85f7844f9afb8c155dfda2dc1a85aecebe63401a9" ||
+	if pin != "41fea7de7f78f62bdda182f18baf480a92dd8ec6a7ecdee1affdfe8fff13a52b" ||
 		req.SpecDigest != "abf033a21a787fb6f5390744b9b86f39b0b58821df5270d9384320e9b36f5e6f" {
-		t.Fatal("commitment or launch encoding changed")
+		t.Fatalf("commitment or launch encoding changed: %s %s", pin, req.SpecDigest)
 	}
 	if !bytes.Equal(expected, got.Payload) || got.Want != req {
 		t.Fatal("incorrect launch bytes or requirements")
@@ -162,6 +162,9 @@ func TestExactLaunch(t *testing.T) {
 		Epoch: 7, RegistryID: "project/lead", IntentID: in.Binding.Intent, Config: "/config", Tree: "/tree"}
 	if got.Manifest.Identity != id || !slices.Equal(got.Stores, c.Stores) || len(got.Manifest.Rows) != len(c.Artifacts) {
 		t.Fatal("incorrect delivery identity or inventory")
+	}
+	if !slices.Equal(got.HookSettings, []lp.Measurement{c.Artifacts[1].Measurement}) {
+		t.Fatal("expected only the designated hook file")
 	}
 	for i, a := range c.Artifacts {
 		if got.Manifest.Rows[i] != a.Measurement {
@@ -189,6 +192,69 @@ func TestExactLaunch(t *testing.T) {
 	}
 }
 
+func TestOwnedDeliveryPins(t *testing.T) {
+	c, in := fixture(t)
+	// Exercise both hook file roles and an extra reserved path. Neither is
+	// recoverable from wire policy files alone.
+	c.Artifacts[0].HookSettings = true
+	c.Layout.Other = append(c.Layout.Other, "/reserved")
+	raw := encode(t, c)
+	pin := sum(raw)
+	got, err := Derive(raw, pin, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := Derive(raw, pin, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(raw)
+	clear(in.Definition)
+	for _, data := range in.Declaration {
+		clear(data)
+	}
+	other.Binds.Layout.CoreRows[0] = "/other"
+	other.Binds.Declared[0].Inside = "/etc/other"
+	other.Binds.Optional["/config/archive"] = true
+	other.HookSettings[0].Role = "other"
+	other.Manifest.Rows[1].Role = "other"
+	other.Stores[0] = "/other"
+
+	want := lp.DeliveryBinds{
+		Layout: pack.BindLayout{Config: "/config", Tree: "/tree", CoreRows: []string{
+			"/config", "/tree", "/ataniq/hook", "/config/skills", "/config/instructions", "/etc/hosts", "/reserved",
+		}},
+		Declared: []pack.Bind{
+			{Role: pack.ProviderPolicy, Kind: "file", Inside: "/etc/sample/settings"},
+			{Role: pack.ConfigOverlay, Kind: "file", Inside: "/config/hooks.json"},
+			{Role: pack.TreeOverlay, Kind: "folder", Inside: "local"},
+			{Role: pack.TreeOverlay, Kind: "file", Inside: ".settings", Optional: true},
+			{Role: pack.SessionStore, Kind: "folder", Inside: "/config/sessions"},
+			{Role: pack.SessionStore, Kind: "folder", Inside: "/config/archive", Optional: true},
+		},
+		Optional: c.Optional,
+	}
+	if !reflect.DeepEqual(got.Binds, want) || !slices.Equal(got.Stores, c.Stores) ||
+		!slices.Equal(got.HookSettings, []lp.Measurement{c.Artifacts[0].Measurement, c.Artifacts[1].Measurement}) {
+		t.Fatal("lost or shared delivery pins")
+	}
+	id := got.Manifest.Identity
+	measured := lp.DeliveryEvidence{Identity: id}
+	for _, a := range c.Artifacts {
+		measured.Rows = append(measured.Rows, a.Measurement)
+	}
+	if err := lp.VerifyBindDelivery(id, got.Binds, got.Manifest, measured, c.Stores); err != nil {
+		t.Fatal(err)
+	}
+	if lp.VerifyBindDelivery(id, got.Binds, got.Manifest, measured, []string{"/config/sessions", "/config/archive"}) == nil {
+		t.Fatal("accepted unselected archive")
+	}
+	got.HookSettings[0].SHA256 = sum([]byte("other"))
+	if got.Manifest.Rows[0] != measured.Rows[0] {
+		t.Fatal("hook pins alias manifest rows")
+	}
+}
+
 func refused(t *testing.T, raw []byte, pin string, in Inputs) {
 	t.Helper()
 	if got, err := Derive(raw, pin, in); err != ErrInvalid || !reflect.DeepEqual(got, Result{}) {
@@ -206,8 +272,13 @@ func TestExternalPin(t *testing.T) {
 	// These are internally consistent alternatives, including facts with
 	// no wire representation. Only the independent static pin rules them out.
 	for name, change := range map[string]func(*Commitment){
-		"pack release":      func(c *Commitment) { c.Pack.Name = "alpha@v2.1+abc123" },
+		"pack release": func(c *Commitment) {
+			c.HolderBuild.Version = "v2.1"
+			c.Pack.Name = "alpha@v2.1+abc123"
+		},
 		"holder":            func(c *Commitment) { c.HolderBuild.Modified = true },
+		"hook selection":    func(c *Commitment) { c.Artifacts[0].HookSettings = true },
+		"reservation":       func(c *Commitment) { c.Layout.Other[0] = "/reserved" },
 		"locator":           func(c *Commitment) { c.Template.PolicyFiles[0].Source = "other"; c.Artifacts[0].Source = "other" },
 		"table hash":        func(c *Commitment) { c.Artifacts[5].SHA256 = sum([]byte("other")) },
 		"trust destination": func(c *Commitment) { c.Artifacts[4].Dest = "/config/other" },
@@ -287,18 +358,46 @@ func TestRequestedBytes(t *testing.T) {
 	}
 }
 
+func TestDefinitionEnvironmentOrder(t *testing.T) {
+	c, in := fixture(t)
+	m, err := managedprovision.Decode(in.Definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(m.Agent.Env)
+	in.Definition, err = managedprovision.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.DefinitionSHA256 = sum(in.Definition)
+	// The same map in another order fails the sandbox's positional check.
+	raw := encode(t, c)
+	refused(t, raw, sum(raw), in)
+	// Even matching lists must use the producer's canonical name order.
+	slices.Reverse(c.Template.Env)
+	raw = encode(t, c)
+	refused(t, raw, sum(raw), in)
+}
+
 func TestInconsistentCommitment(t *testing.T) {
 	for name, change := range map[string]func(*Commitment){
-		"schema":              func(c *Commitment) { c.Schema = "ataniq.launch-commitment/2" },
-		"unstamped":           func(c *Commitment) { c.HolderBuild.Revision = "" },
-		"hook frame":          func(c *Commitment) { c.HookFrame = 0 },
-		"pack":                func(c *Commitment) { c.Pack.Name = "beta@v2.0+abc123" },
+		"schema":        func(c *Commitment) { c.Schema = "ataniq.launch-commitment/2" },
+		"unstamped":     func(c *Commitment) { c.HolderBuild.Revision = "" },
+		"hook frame":    func(c *Commitment) { c.HookFrame = 0 },
+		"pack":          func(c *Commitment) { c.Pack.Name = "beta@v2.0+abc123" },
+		"pack version":  func(c *Commitment) { c.Pack.Name = "alpha@v2.1+abc123" },
+		"pack revision": func(c *Commitment) { c.Pack.Name = "alpha@v2.0+def456" },
+		"ambiguous revision": func(c *Commitment) {
+			c.HolderBuild.Revision = "abc+123"
+			c.Pack.Name = "alpha@v2.0+abc+123"
+		},
 		"policy":              func(c *Commitment) { c.PolicyDigest = c.DefinitionSHA256 },
 		"recognizer":          func(c *Commitment) { c.Recognizer = "other" },
 		"definition revision": func(c *Commitment) { c.DefinitionRevision = "8" },
 		"argv":                func(c *Commitment) { c.Template.Argv[1] = "--mode=m-auto" },
 		"environment":         func(c *Commitment) { c.Template.Env[0].Value = "/other" },
 		"environment order":   func(c *Commitment) { slices.Reverse(c.Template.Env) },
+		"duplicate env name":  func(c *Commitment) { c.Template.Env[1].Name = c.Template.Env[0].Name },
 		"missing layout":      func(c *Commitment) { c.Layout.Other = nil },
 		"missing choices":     func(c *Commitment) { c.Optional = nil },
 		"oversized spec": func(c *Commitment) {

@@ -81,12 +81,16 @@ type Inputs struct {
 }
 
 // Result owns its bytes and inventories. Want.SpecDigest covers Payload
-// exactly. Manifest and Stores are expectations, never observations.
+// exactly. Binds includes unselected declarations and all optional decisions.
+// HookSettings is the pinned subset of Manifest marked for mandatory hooks.
+// Supply independent observations and store destinations to VerifyBindDelivery.
 type Result struct {
-	Payload  []byte
-	Want     wire.LaunchRequirements
-	Manifest lp.DeliveryEvidence
-	Stores   []string
+	Payload      []byte
+	Want         wire.LaunchRequirements
+	Binds        lp.DeliveryBinds
+	Manifest     lp.DeliveryEvidence
+	HookSettings []lp.Measurement
+	Stores       []string
 }
 
 // Derive requires an independently authenticated lowercase SHA-256 of raw.
@@ -133,14 +137,20 @@ func Derive(raw []byte, expectedSHA256 string, in Inputs) (Result, error) {
 		Build: want.Build, Packs: []wire.PackIdentity{want.Pack},
 		HookFrames: []uint16{want.HookFrame}, Session: want.Session, SpecDigest: want.SpecDigest,
 	})
-	if err != nil || want.Build.Revision == "" {
+	if err != nil {
 		return Result{}, ErrInvalid
 	}
 	manifest, err := c.delivery(spec, want.SpecDigest, binds, in.HelperSHA256)
 	if err != nil {
 		return Result{}, ErrInvalid
 	}
-	return Result{Payload: payload, Want: want, Manifest: manifest, Stores: c.Stores}, nil
+	result := Result{Payload: payload, Want: want, Binds: binds, Manifest: manifest, Stores: c.Stores}
+	for _, a := range c.Artifacts {
+		if a.HookSettings {
+			result.HookSettings = append(result.HookSettings, a.Measurement)
+		}
+	}
+	return result, nil
 }
 
 // Mirror only the current unextended leadregistry.Requested encoding. The
@@ -173,6 +183,10 @@ func (c Commitment) checkInputs(in Inputs) (lp.DeliveryBinds, error) {
 	if err != nil || role.Kind() != leadrole.KindLead || in.Policy == nil || in.Policy.Digest() != c.PolicyDigest {
 		return none, ErrInvalid
 	}
+	builtin, err := pack.BuiltinIdentity(c.Provider, c.HolderBuild.Version, c.HolderBuild.Revision)
+	if err != nil || builtin != c.Pack.Name {
+		return none, ErrInvalid
+	}
 	digest, view, err := requested(c.RequestedProfile)
 	if err != nil || digest != in.RequestedDigest || view.Pack != c.Provider || view.Version != c.Build {
 		return none, ErrInvalid
@@ -184,16 +198,15 @@ func (c Commitment) checkInputs(in Inputs) (lp.DeliveryBinds, error) {
 		!slices.Equal(m.Agent.Argv, c.Template.Argv) || len(m.Agent.Env) != len(c.Template.Env) {
 		return none, ErrInvalid
 	}
+	// The producer sorts by name and sandboxstart compares the definition
+	// positionally. Check both before projecting to the policy's map.
 	env := make(map[string]string, len(m.Agent.Env))
-	for _, pair := range m.Agent.Env {
-		name, value, _ := strings.Cut(pair, "=")
-		env[name] = value
-	}
 	for i, e := range c.Template.Env {
-		value, ok := env[e.Name]
-		if !ok || value != e.Value || (i > 0 && c.Template.Env[i-1].Name >= e.Name) {
+		name, value, _ := strings.Cut(m.Agent.Env[i], "=")
+		if name != e.Name || value != e.Value || (i > 0 && c.Template.Env[i-1].Name >= e.Name) {
 			return none, ErrInvalid
 		}
+		env[name] = value
 	}
 	layout, err := c.Layout.bindLayout()
 	if err != nil {
@@ -227,5 +240,8 @@ func (c Commitment) checkInputs(in Inputs) (lp.DeliveryBinds, error) {
 	if refusal != nil || p.Name != string(c.Provider) || p.Build != c.Build || p.PermissionMode != view.Mode || p.Class != string(v.Class) {
 		return none, ErrInvalid
 	}
+	// The two decoders and bindLayout allocate fresh collections per call.
+	// Keep the declaration-only environment callback out of delivery data.
+	layout.CheckExtraEnv = nil
 	return lp.DeliveryBinds{Layout: layout, Declared: build.Binds, Optional: c.Optional}, nil
 }
