@@ -94,8 +94,10 @@ If the daemon reports a damaged `store.incarnation`, stop the daemon, retain
 the old journal offline, delete the damaged `store.incarnation` and follow
 the restore steps below with the original key.
 
-To restore, stop the daemon and keep the old root and journal offline. In a
-private 0700 state directory, restore the original `instance.key` as a
+To restore, stop the daemon and keep the old root and journal offline.
+Use a state directory owned by the daemon user with mode exactly 0700.
+Choose a path without symbolic links where the daemon user can read and
+search every ancestor. Restore the original `instance.key` as a
 singly linked 0600 file owned by the daemon user. Run
 `ataniqd init --restored --state-dir DIR` once and record the printed
 incarnation. It preserves the authority and draws a new incarnation each

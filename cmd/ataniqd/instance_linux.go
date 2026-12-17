@@ -78,6 +78,12 @@ func (a *app) initCmd(args []string) int {
 }
 
 func (a *app) initializeInstance(stateDir string, label *string, opts initOptions) (leadregistry.InitResult, error) {
+	// Do not follow an alias to create directories or lock the wrong root.
+	if opts.managed || opts.restored {
+		if err := checkControlPath(stateDir); err != nil {
+			return leadregistry.InitResult{}, err
+		}
+	}
 	root, err := instanceid.OpenRoot(stateDir, !opts.restored)
 	if err != nil {
 		return leadregistry.InitResult{}, err
@@ -86,6 +92,11 @@ func (a *app) initializeInstance(stateDir string, label *string, opts initOption
 	// Serialize initializers, including restore on a root with no journal.
 	if err := unix.Flock(int(root.Fd()), unix.LOCK_EX); err != nil {
 		return leadregistry.InitResult{}, err
+	}
+	if opts.managed || opts.restored {
+		if err := checkPinnedControlRoot(root); err != nil {
+			return leadregistry.InitResult{}, err
+		}
 	}
 	if !opts.managed {
 		if err := a.cleanRegistryChecks(root); err != nil {

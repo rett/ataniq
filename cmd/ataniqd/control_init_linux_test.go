@@ -231,6 +231,93 @@ func TestManagedControlInitRefusals(t *testing.T) {
 	}
 }
 
+func TestControlInitUnsafeRoot(t *testing.T) {
+	for _, flag := range []string{"--managed", "--restored"} {
+		for _, problem := range []string{"intermediate symlink", "setgid", "search only"} {
+			t.Run(flag+"/"+problem, func(t *testing.T) {
+				var state string
+				if flag == "--restored" {
+					state = unsealedRunRig(t).cfg.StateDir
+					// Detect a rewritten PID as well as a replaced incarnation.
+					if err := os.WriteFile(leadlock.DaemonPath(state), []byte("42\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(filepath.Join(state, ".registry-check-123"), 0700); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					state = filepath.Join(shortDir(t), "s")
+					if err := os.Mkdir(state, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				parent := filepath.Dir(state)
+				path := state
+				switch problem {
+				case "intermediate symlink":
+					link := filepath.Join(shortDir(t), "link")
+					if err := os.Symlink(parent, link); err != nil {
+						t.Fatal(err)
+					}
+					path = filepath.Join(link, filepath.Base(state))
+				case "setgid":
+					if err := os.Chmod(state, os.ModeSetgid|0700); err != nil {
+						t.Fatal(err)
+					}
+				case "search only":
+					if err := os.Chmod(parent, 0100); err != nil {
+						t.Fatal(err)
+					}
+					defer os.Chmod(parent, 0700)
+				}
+				before := controlFiles(t, state)
+				initControlCLI(t, path, leaddaemon.ExitState, flag)
+				if !maps.Equal(before, controlFiles(t, state)) {
+					t.Fatal("unsafe root refusal changed state")
+				}
+			})
+		}
+	}
+}
+
+func TestControlInitMissingRoot(t *testing.T) {
+	parent := shortDir(t)
+	link := filepath.Join(shortDir(t), "link")
+	if err := os.Symlink(parent, link); err != nil {
+		t.Fatal(err)
+	}
+	before := controlFiles(t, parent)
+	initControlCLI(t, filepath.Join(link, "missing", "state"), leaddaemon.ExitState, "--managed")
+	if !maps.Equal(before, controlFiles(t, parent)) {
+		t.Fatal("created directories through a symlink")
+	}
+	if err := os.Chmod(parent, os.ModeSetgid|0700); err != nil {
+		t.Fatal(err)
+	}
+	initControlCLI(t, filepath.Join(parent, "missing", "state"), leaddaemon.ExitState, "--managed")
+	if !maps.Equal(before, controlFiles(t, parent)) {
+		t.Fatal("created directories that inherit setgid")
+	}
+}
+
+func TestControlInitReplacedRoot(t *testing.T) {
+	state := filepath.Join(shortDir(t), "s")
+	root, err := instanceid.OpenRoot(state, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := os.Rename(state, state+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPinnedControlRoot(root); err == nil {
+		t.Fatal("accepted a different directory at the pinned root's path")
+	}
+}
+
 func TestControlInitBeforeIdentity(t *testing.T) {
 	for _, name := range []string{"daemon.lock", "linked lock", "control", "control.pin", "control.pin.tmp", "gate", "registry"} {
 		t.Run(name, func(t *testing.T) {

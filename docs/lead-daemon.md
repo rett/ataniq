@@ -51,6 +51,13 @@ must all be absent. A [clean restore](federation.md#restore-an-instance)
 provisions control under the same locks during `init --restored`, when
 the new incarnation is issued. Run `init --managed` next to verify it.
 
+Both `init --managed` and `init --restored` require a clean absolute path
+with no symbolic links. The daemon user must be able to read and search
+every ancestor. The state folder must belong to that user and have mode
+exactly 0700, with no special bits such as setgid. Before writing the
+daemon lock or identity, init uses
+`openat2` to check that the path still names the locked state folder.
+
 With an existing identity, `init --managed` checks the registry and
 verifies the sealed control store using the existing daemon lock. A
 failure during first-start registry setup can leave a registry directory
