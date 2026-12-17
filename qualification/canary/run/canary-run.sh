@@ -11,7 +11,8 @@
 # nothing: no command at all is run, no file is read or written, and the
 # values are samples. --fail-at N (with --dry only) injects a failure at step
 # N, so that the dry run prints the clean-up chain a real failure there runs.
-# --self-test NAME [VALUE...] is the test entry: it gives sample values to one
+# --self-test alone checks the pass B version rule on samples.
+# --self-test NAME [VALUE...] is the named test entry: it gives sample values to one
 # of the script's own functions, prints what the function answers and ends. It
 # only computes: no step runs, nothing is started or written, and nothing is
 # read but the file given to pass-a-record and has-line and, by wait-key,
@@ -73,6 +74,8 @@ usage() {
     '       --dry          print every step and start nothing' \
     '       --evidence DIR the folder in which the dated evidence folder is made' \
     '       --fail-at N    with --dry only: inject a failure at step N (1 to 26)' \
+    '       canary-run.sh --self-test' \
+    '                      check the pass B version rule on samples (no claude needed)' \
     '       canary-run.sh --self-test NAME [VALUE...]' \
     '                      a test entry: compute and print only, start nothing' \
     '         balance CEILING SHARE FLOOR AVAILABLE' \
@@ -123,7 +126,6 @@ while [ "$#" -gt 0 ]; do
     --dry) DRY=1; shift ;;
     --self-test)
       # The rest of the command line is the test entry's own.
-      [ "$#" -ge 2 ] || usage
       SELFTEST=1
       shift
       break
@@ -431,6 +433,9 @@ affirm() {
     return 1
   fi
 }
+
+# Preserve the order of both streams in the version evidence, as in prepare.
+combined_output() { "$@" 2>&1; }
 
 # runcap runs one command, keeps its output in the evidence and shows it. It
 # sets RC, LASTOUT and LASTERR and does not judge the status.
@@ -1318,10 +1323,21 @@ is_number() {
   done
 }
 
-# self_test is the test entry: it calls one function of the script with the
-# values given and prints its answer. It runs no step and no program but the
-# helper has-line names.
+case $0 in */*) _d=${0%/*} ;; *) _d=. ;; esac
+
+# With no name, run only the offline version samples. Named tests take
+# their own arguments and do not need the version helper.
 self_test() {
+  if [ "$#" -eq 0 ]; then
+    # shellcheck disable=SC2034  # read by canary-lib.sh
+    CC_NAME=canary-run.sh
+    # shellcheck source=canary-lib.sh
+    . "$_d/canary-lib.sh"
+    # shellcheck source=canary-version.sh
+    . "$_d/canary-version.sh"
+    cc_version_self_test 1.2.3
+    return
+  fi
   _name=$1
   shift
   case $_name in
@@ -1608,8 +1624,6 @@ result() {
 
 # ------------------------------------------------------------------ setup ---
 
-case $0 in */*) _d=${0%/*} ;; *) _d=. ;; esac
-
 if [ "$DRY" -eq 1 ]; then
   REPO='<repository>'
   ME='<user>'
@@ -1664,6 +1678,10 @@ else
     exit 2
   fi
   REPO=$(cd "$_d/../../.." && pwd)
+  if [ "$PASS" = B ]; then
+    # shellcheck source=canary-version.sh
+    . "$_d/canary-version.sh"
+  fi
   ME=$(id -un)
   BIN=$REPO/build/canary
   STAMP=$(date -u +%Y%m%dT%H%M%SZ)
@@ -2191,7 +2209,7 @@ step_9() {
   else
     step_head 9 'Version check: the bound agent executable' \
       'run the bound agent executable with --version, outside the sandbox, with an empty environment and a home that is an empty temporary folder' \
-      "the output holds the config's version ($RVERSION) as a whole word, and the install folder is the canary's own; both values are recorded; a mismatch refuses the start (the fallback is the config change of G3)" 'G3, M9'
+      "exit 0 and exactly one line, '$RVERSION' or '$RVERSION (Claude Code)', and the install folder is the canary's own; both values are recorded; a mismatch refuses the start (the fallback is the config change of G3)" 'G3, M9'
     wait_key 'Step 9 runs the agent executable with --version, outside the sandbox.'
     if [ "$DRY" -eq 1 ]; then
       dry "make an empty temporary folder as the home; run: env -i HOME=<that folder> <install folder of $INPUTS>/${AGENT0#"$AGENT_INSIDE"/} --version; remove the folder; first, the check that argv[0] is a file under /ataniq/agent"
@@ -2200,11 +2218,12 @@ step_9() {
       _host=$(agent_host)
       check 'the agent executable is present' test -f "$_host" || return 0
       _tmp=$(mktemp -d)
-      runcap agent-version env -i HOME="$_tmp" "$_host" --version
+      runcap agent-version combined_output env -i HOME="$_tmp" "$_host" --version
       rmdir -- "$_tmp" 2>/dev/null || out "   note: the version check left files in $_tmp; look at them and remove the folder yourself"
       out "   install folder: ${_host%/"${AGENT0#"$AGENT_INSIDE"/}"}"
     fi
-    check "the output holds $RVERSION as a whole word" grep -qwF -- "$RVERSION" "$LASTOUT" || return 0
+    check 'the agent version command exited successfully' is_rc 0 || return 0
+    check "exactly one line, '$RVERSION' or '$RVERSION (Claude Code)'" cc_version_ok "$RVERSION" cat "$LASTOUT" || return 0
     affirm "Owner: the install folder is the canary's own, not the one your sessions use" yes || return 0
   fi
   result ok
