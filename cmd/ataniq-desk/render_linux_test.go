@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"syscall"
@@ -282,15 +283,8 @@ func init() {
 		}
 	})
 	n4Case("OneRendererPerLead", func(t *testing.T) {
-		// Match the shipped renderer. A cgo test child can abort when
-		// glibc tries to register rseq on a new thread after confinement.
 		vs := NewViews()
-		vs.exe = filepath.Join(t.TempDir(), "renderer.test")
-		build := exec.CommandContext(t.Context(), "sh", "../../scripts/go-tool.sh", "test", "-c", "-o", vs.exe, "./cmd/ataniq-desk/")
-		build.Env = append(os.Environ(), "CGO_ENABLED=0")
-		if out, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("build static renderer test child: %v\n%s", err, out)
-		}
+		vs.exe = staticTestRenderer(t)
 		t.Cleanup(func() {
 			closed := make(chan struct{})
 			go func() {
@@ -443,6 +437,26 @@ func init() {
 type readerFunc func([]byte) (int, error)
 
 func (f readerFunc) Read(b []byte) (int, error) { return f(b) }
+
+// Match the shipped renderer. A cgo test child can abort when glibc
+// tries to register rseq on a new thread after confinement.
+func staticTestRenderer(t *testing.T) string {
+	t.Helper()
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			if setting.Key == "CGO_ENABLED" && setting.Value == "0" {
+				return os.Args[0]
+			}
+		}
+	}
+	exe := filepath.Join(t.TempDir(), "renderer.test")
+	build := exec.CommandContext(t.Context(), "sh", "../../scripts/go-tool.sh", "test", "-c", "-o", exe, "./cmd/ataniq-desk/")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build static renderer test child: %v\n%s", err, out)
+	}
+	return exe
+}
 
 // testViews is a renderer manager that starts this test binary as the renderer.
 func testViews() *Views {
