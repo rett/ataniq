@@ -436,7 +436,8 @@ EOF
   if [ -n "$_live" ]; then
     cat <<EOF
   c. OWNER ONLY (runs the claude copy, in a new home in the root): H=\$(mktemp -d $ROOT/version-home.XXXXXX) && env -i HOME="\$H" $ROOT/agent-install/claude --version
-     must name $RUNTIME_VERSION.
+     Require exit 0 and exactly one line of combined output, either "$RUNTIME_VERSION" or "$RUNTIME_VERSION (Claude Code)".
+     Stop on any extra text, whitespace or blank line.
 EOF
   fi
   cat <<EOF
@@ -600,6 +601,13 @@ self_check() {
     case $_o in *'swap'* | *'mask --'* | *'unmask'* | *'record-trial'* | *'trial-restart'*) _fail 'the steps still swap, mask or record the trial' ;; esac
     case $_o in *'live-7'*) [ -n "$_m" ] || _fail 'the steps name a lead that is not configured' ;; esac
     case $_o in *'claude --version'*) [ -n "$_m" ] || _fail 'the steps run claude without a live lead' ;; esac
+    if [ -n "$_m" ]; then
+      case $_o in
+        *'c. OWNER ONLY'*'claude --version'*'exit 0 and exactly one line'*"\"$RUNTIME_VERSION\" or \"$RUNTIME_VERSION (Claude Code)\""*) ;;
+        *) _fail 'step c must give the owner both exact version lines and require success' ;;
+      esac
+      _n=$((_n + 1))
+    fi
     case $_o in *'drop rule'*'d on live-7'*) ;; *) [ -z "$_m" ] || _fail 'the live lead does not wait for the drop rule' ;; esac
     case $_o in *'Go on to step 8 only if the rule'"'"'s own check passed and this ended "netcheck: exit status 0"'*'d on live-7'*) ;;
       *) [ -z "$_m" ] || _fail 'step 7 does not stop the live lead unless the rule'"'"'s check passed and netcheck ended with exit status 0' ;;

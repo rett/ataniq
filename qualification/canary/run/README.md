@@ -432,7 +432,7 @@ sh qualification/canary/run/canary-prepare.sh --pass B --claude PATH [--model NA
 | --- | --- |
 | `--root DIR` | The folder that holds the whole set-up, an absolute path. The default is `ataniq-canary-a` in your cache folder. It must be new or empty. It is refused when it is a link, in `/tmp` or `/var/tmp`, or inside the repository checkout (or holds it), and when its path has a character outside letters, digits and `. _ / + -`. |
 | `--pass A` or `--pass B` | The pass; A is the default. A makes the stand-in set-up; B makes the live one and needs `--claude` (see "The set-up of pass B"). The default `--root` is `ataniq-canary-a`, or `ataniq-canary-b` for B, in your cache folder. |
-| `--claude PATH` | Pass B only: the tested claude executable, an absolute path to one regular file. A link, a folder or a file that is not executable is refused (the manager's `claude` is a shim or a link). It is copied to `ROOT/agent-install/claude` (mode 0700) and the copy's `--version` must name 2.1.325 (the version the config declares). |
+| `--claude PATH` | Pass B requires an absolute path to the tested claude executable, a single regular file. Prepare refuses links, folders and files without execute permission. It copies the file to `ROOT/agent-install/claude` (mode 0700) and checks the copy's exact `--version` output as described below. |
 | `--model NAME` | Pass B only: add `--model NAME` to `agent.argv` (letters, digits and `. _ : + -`, not starting with `-`, at most 64 characters). Without it there is no model flag and the agent runs its default: prepare says "Model: none chosen. Prepare a NEW root with --model NAME, or add \"--model\", \"NAME\" to agent.argv in config.json by hand (not pinned) and run preflight again", the preflight of a live root says FIX until `agent.argv` holds `--model`, and step 15 asks you to answer no when no model argument is shown. |
 | `--bin DIR` | The built binaries, `build/canary` of the checkout by default. All seven must be there; a missing one is named. |
 | `--build` | Run `make canary-build` first. Without it nothing is built. |
@@ -482,7 +482,12 @@ run `qualify-mirror`: that is yours, for this root (the end of step 1).
    the version manager's `claude` (a shim or a link), and not the folder you use
    for your sessions. Prepare copies it to `ROOT/agent-install/claude` and runs
    `env -i HOME="$(mktemp -d)" ROOT/agent-install/claude --version` on the copy,
-   as step 9 will, and stops with the output shown if it does not name 2.1.325.
+   as step 9 will. Prepare requires exit status 0 and exactly one line across
+   standard output and standard error, either `2.1.325` or `2.1.325 (Claude Code)`.
+   A single final line feed is optional. Extra text, spaces, blank lines,
+   carriage returns and NUL bytes all fail. On failure prepare shows up to
+   20 lines, replacing nonprinting bytes within each line with `?`, and stops
+   before writing the config.
    `--dry` prints what it would make and writes nothing.
    ```sh
    sh qualification/canary/run/canary-prepare.sh --pass B --claude PATH [--model NAME] [--root DIR] --dry
@@ -966,6 +971,7 @@ test entry:
 | `--self-test fields-hold FIELDS PATH=VALUE...` | `yes` when the lines `FIELDS`, which are what `ataniq-canary fields` prints for one line of a record, hold every `PATH=VALUE` as a whole line, and `no` otherwise. Step 12 matches the lines of its epoch with it. |
 | `--self-test has-line FILE PATH=VALUE...` | `yes` when one line of `FILE`, which holds one JSON object in each line, holds every `PATH=VALUE` as a whole line of what `ataniq-canary fields` prints for it, and `no` otherwise; a line that is not a whole JSON object is passed over. Step 12 finds the lines of its epoch with it. |
 | `--self-test open-runs LIST REPO`, `unread-runs LIST`, `list-scan LIST`, `loaded-units FILE`, `tracked-changes FILE`, `unit-facts FIELDS`, `plan-facts FIELDS`, `holder-start FIELDS VERSION DIGEST`, `upstream-id FILE NAME`, `lead-id FILE ROLE BRANCH` | What steps 1, 2, 3, 8, 12 and 20 read in place of the lead's word: the open runs of the project in a `qargi local list` text and the open runs whose `repo.path` cannot be read, the loaded units without slices, the lines of `git status --porcelain` that are not untracked, `ok ...` or `bad ...` for a fact report or `holder.json`, and the commit a `branches` text names for the upstream branch and for the lead's branch. |
+| `canary-prepare.sh --self-test` | Checks the pass B version rule with sample output and exit statuses. It never runs claude. |
 | `canary-prepare.sh --self-test pasta-plan PATH` | `use PATH` for a regular executable file, `copy SOURCE` for a link (SOURCE is the regular file it leads to), or a refusal. |
 | `canary-reset.sh --self-test typed-word WORD` | `go` when WORD is exactly `reset`, and `stop` otherwise. The prompt of the reset decides with it. |
 | `canary-reset.sh --self-test same-dir ENTERED NAME` | It enters `ENTERED` with `cd -P`, as the reset enters the root, and prints `same` when the folder `NAME` leads to now is that folder, and `different` otherwise: a folder moved away with a new one at the name, a link to another folder or to the folder entered, and a name that leads nowhere are `different`. `ENTERED` that cannot be entered is a refusal (exit status 1). The reset makes that check after it enters the root, after the deletion and right before `ataniq-intake`, with this function. |

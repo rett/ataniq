@@ -11,8 +11,8 @@
 #
 # Pass B is the live agent: --claude names the tested claude executable (one
 # regular file: not a link, not the version manager's shim), which is copied to
-# ROOT/agent-install/claude after `env -i HOME=<a new empty folder> COPY
-# --version` names the tested version the config declares (this is the one
+# ROOT/agent-install/claude. `env -i HOME=<a new empty folder> COPY --version`
+# must succeed and print exactly one tested version line (this is the one
 # program prepare runs besides ataniq-intake and ataniq-canary, and it runs it
 # only for pass B and only without --dry). The config is a live one (agent.kind
 # live, the executable as argv[0], DISABLE_AUTOUPDATER=1 and CLAUDE_CODE_NO_FLICKER=1 in agent.env,
@@ -115,7 +115,7 @@ usage() {
     '                     folder); it must be new or empty, outside /tmp and outside the checkout' \
     '       --pass A|B    the pass: A the stand-in (default), B the live agent (needs --claude)' \
     '       --claude PATH pass B: the tested claude executable, one regular file (a link is refused);' \
-    '                     it is copied to ROOT/agent-install/claude after its --version is checked' \
+    '                     prepare checks --version on the copy in ROOT/agent-install/claude' \
     '       --model NAME  pass B: add --model NAME to the agent command (default: no model flag; you pick)' \
     '       --bin DIR     the built binaries (default: build/canary of the checkout)' \
     '       --pasta PATH  a regular file to use as pasta (default: /usr/bin/pasta; a link is copied)' \
@@ -124,15 +124,61 @@ usage() {
     '       --template-review PATH, --unit-report PATH, --plan-summary PATH' \
     '                     an existing file the run script suggests at its path prompt (a hint)' \
     '       --dry         print what would be made and write nothing' \
+    '       canary-prepare.sh --self-test' \
+    '                     check the pass B version rule on samples (no claude needed)' \
     '       canary-prepare.sh --self-test pasta-plan PATH' \
     '                     what the pasta choice does with PATH as the default (computes only)' >&2
   exit 2
 }
 
-# --self-test NAME VALUE...: the test entry. It computes and prints only.
+# Append the status before the pipe so command substitution preserves every
+# newline. Replace nonprinting bytes (especially NUL) with a disallowed
+# character before the shell captures the combined output.
+version_ok() {
+  _record=$(
+    {
+      _status=0
+      "$@" 2>&1 || _status=$?
+      printf ':%s' "$_status"
+    } | LC_ALL=C tr -c '[:print:]\n' '?'
+  ) || { _vrc=unknown; _vout='cannot read version output'; return 1; }
+  _vrc=${_record##*:}
+  _vout=${_record%:*}
+  # Strip at most one final LF.
+  _lf='
+'
+  _vout=${_vout%"$_lf"}
+  [ "$_vrc" = 0 ] || return 1
+  [ "$_vout" = "$RUNTIME_VERSION" ] || [ "$_vout" = "$RUNTIME_VERSION (Claude Code)" ]
+}
+
+# Exercise the same byte stream and status check with a shell function.
+version_sample() {
+  printf '%b' "$1"
+  printf '%b' "${3:-}" >&2
+  return "$2"
+}
+
+version_self_test() {
+  for _line in "$RUNTIME_VERSION" "$RUNTIME_VERSION (Claude Code)"; do
+    version_ok version_sample "$_line" 0 || cc_die "self-test refused $_line"
+    version_ok version_sample "$_line\n" 0 || cc_die "self-test refused $_line with LF"
+    if version_ok version_sample "$_line\n" 3; then cc_die 'self-test accepted a failed command'; fi
+    if version_ok version_sample "$_line\n" 0 'warning\n'; then cc_die 'self-test ignored stderr'; fi
+    for _bad in '' " $_line" "$_line " "version $_line" "1$_line" "$_line.1" "$_line-beta" \
+      "$_line (other)" "$_line\0000 (Claude Code)" "$_line\r\n" "\n$_line" "$_line\n\n" "$_line\n$_line" \
+      "warning\n$_line" "$_line\nwarning" "\0000$_line" "$_line\0000\n"; do
+      if version_ok version_sample "$_bad" 0; then cc_die "self-test accepted '$_bad'"; fi
+    done
+  done
+  cc_say "$CC_NAME self-test: pass B version checks passed"
+}
+
+# --self-test [NAME VALUE...]: the test entry. It computes and prints only.
 #   pasta-plan PATH   what the pasta choice does with PATH as the default:
 #                     "use PATH", "copy SOURCE", or a refusal
 if [ "${1:-}" = --self-test ]; then
+  if [ "$#" -eq 1 ]; then version_self_test; exit 0; fi
   case ${2:-} in
     pasta-plan)
       [ "$#" -eq 3 ] || usage
@@ -279,7 +325,7 @@ if [ "$DRY" -eq 1 ]; then
   cc_say "[dry]   $ROOT/conf/replay-screens (idle-before-paste as 1, collapsed-paste-footer-c as 2, report.txt)"
   cc_say "[dry]   $ROOT/conf/managed-settings.json (valid JSON, naming the PreToolUse hook /ataniq/qargi/guard-hook, the text of the marker) and a no-op $ROOT/conf/guard-hook"
   if [ "$PASS" = B ]; then
-    cc_say "[dry]   run: env -i HOME=<a new empty folder> $ROOT/agent-install/claude --version, on the copy of $CLAUDE_SRC (the output must name $RUNTIME_VERSION); then $ROOT/agent-install/claude (0700) is the agent executable the sandbox binds"
+    cc_say "[dry]   run: env -i HOME=<a new empty folder> $ROOT/agent-install/claude --version, on the copy of $CLAUDE_SRC (exit 0, exactly one line: '$RUNTIME_VERSION' or '$RUNTIME_VERSION (Claude Code)'); then $ROOT/agent-install/claude (0700) is the agent executable the sandbox binds"
   else
     cc_say "[dry]   $ROOT/agent-install/ataniq-canary-standin, a copy of the built stand-in"
   fi
@@ -344,13 +390,13 @@ if [ "$PASS" = B ]; then
   cp -- "$CLAUDE_SRC" "$CLAUDE_COPY"
   chmod 0700 -- "$CLAUDE_COPY"
   _vh=$(mktemp -d) || cc_die 'mktemp -d failed: no home for the version check'
-  _vrc=0
-  _vout=$(env -i HOME="$_vh" "$CLAUDE_COPY" --version 2>&1) || _vrc=$?
+  _version_ok=0
+  if version_ok env -i HOME="$_vh" "$CLAUDE_COPY" --version; then _version_ok=1; fi
   rmdir -- "$_vh" 2>/dev/null || cc_say "note: the version check left files in $_vh; look at them and remove the folder yourself"
-  if [ "$_vrc" -ne 0 ] || ! printf '%s\n' "$_vout" | grep -qwF -- "$RUNTIME_VERSION"; then
+  if [ "$_version_ok" -ne 1 ]; then
     cc_say "claude --version (the copy $CLAUDE_COPY, exit status $_vrc) printed:"
     printf '%s\n' "$_vout" | head -n 20 | sed 's/^/    /'
-    cc_die "the copy does not name the tested version $RUNTIME_VERSION: give the executable of that version (the config and the inputs declare it)"
+    cc_die "the copy does not name the tested version $RUNTIME_VERSION: expected exit 0 and exactly one line, '$RUNTIME_VERSION' or '$RUNTIME_VERSION (Claude Code)'"
   fi
   cc_say "claude copy: $CLAUDE_COPY names $RUNTIME_VERSION in its --version"
 fi
@@ -549,9 +595,10 @@ sq() { printf '%s' "$1" | sed "s/'/'\\\\''/g"; }
 NETCHECK=$ROOT/netcheck.sh
 if [ "$PASS" = B ]; then
   [ -f "$_d/netcheck.sh.in" ] || cc_die "the netcheck template is missing: $_d/netcheck.sh.in"
+  _netcheck_path=$(sq "$NETCHECK")
   {
     printf '%s\n' '#!/bin/sh' '# Written by canary-prepare.sh. Run it by hand, once, before pass B (README.md).' \
-      "SELF='$(sq "$NETCHECK")'" "PASTA='$(sq "$PASTA_USE")'" "BWRAP='$(sq "$BWRAP")'" \
+      "SELF='$_netcheck_path'" "PASTA='$(sq "$PASTA_USE")'" "BWRAP='$(sq "$BWRAP")'" \
       "INSTALL='$(sq "$ROOT/agent-install")'" "VERSION='$RUNTIME_VERSION'"
     cat "$_d/netcheck.sh.in"
   } >"$NETCHECK"
