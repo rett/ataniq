@@ -3,8 +3,8 @@
 // holder and the starter each read it. A managed start makes nothing: it reads,
 // takes the lock and checks the stamp. The files are public on the host and hold
 // no token, key or private instruction; only the lock is closed to others (mode
-// 0640, the project's workload group). Stage 1 is lead roles only. The file has
-// three versions: version 2 adds root's start-card words; version 3 also pins
+// 0640, the project's workload group). Stage 1 is lead roles only. Decode
+// accepts three versions. Version 2 adds root's start-card words. Version 3 also pins
 // the instruction file and a canonical skill manifest. A nil Skills value
 // reports that the skills are not pinned. Verification of their contents is
 // the responsibility of a later consumer.
@@ -14,6 +14,11 @@
 // one digest. The inner "inputs" member is kept as the exact bytes read:
 // sandboxstart decodes and judges it, and the profile's rule for agent.env and
 // the placing of agent.host_path and argv[0] under the agent install.
+//
+// EncodeCommitted and DecodeCommitted handle an offline version 4 candidate.
+// It wraps the exact version 3 file with a static manifest digest. Approval
+// covers the wrapper, while the manifest can pin just the version 3 file.
+// The managed start path does not accept the wrapper.
 //
 // Import rule: the standard library, golang.org/x/sys/unix and the leaf packages
 // leadsandbox/safefile and leadrole (which import the same two). sandboxstart
