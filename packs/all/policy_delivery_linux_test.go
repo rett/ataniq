@@ -4,6 +4,7 @@ package all_test
 
 import (
 	"errors"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadsandbox/profile"
 	"ataniq/internal/pack"
+	"ataniq/packs/holder"
 )
 
 // All paths are synthetic. Leads and BuildInputs derive the scratch layout in
@@ -230,7 +232,7 @@ func TestScratchDelivery(t *testing.T) {
 			if rt == profile.Claude {
 				s.Agent = "reviewer"
 			}
-			fixture := fixtureDelivery(t, b)
+			fixture := fixtureDelivery(t, b, src.Layout.Tree, s.Agent)
 			policy := fixture.Rows[0]
 			in, err := provision.BuildInputs(cfg, sb, policy.SHA256)
 			if err != nil {
@@ -255,9 +257,8 @@ func TestScratchDelivery(t *testing.T) {
 					})
 				}
 				for _, companion := range fixture.Rows[1:] {
-					dest := strings.Replace(companion.Dest, "/work/sample/", src.Layout.Tree+"/", 1)
-					if row.Inside == dest {
-						t.Fatalf("unexpected scratch companion at %s", dest)
+					if row.Inside == companion.Dest {
+						t.Fatalf("unexpected scratch companion at %s", companion.Dest)
 					}
 				}
 			}
@@ -267,6 +268,199 @@ func TestScratchDelivery(t *testing.T) {
 			if err := src.VerifyDelivery(s, fixtureHelperPin, got); err == nil {
 				t.Fatal("accepted policy alone")
 			}
+
+			// Reserve every occupied profile destination, including optional
+			// host paths. The root setup/remount is scaffolding and the managed
+			// file is itself the policy under test.
+			src.Layout.CoreRows = []string{"/ataniq/hook"}
+			for _, row := range rows {
+				if row.Inside != "/" && row.SourceRole != profile.RoleManagedSettings {
+					src.Layout.CoreRows = append(src.Layout.CoreRows, row.Inside)
+				}
+			}
+			for _, dest := range []string{profile.HomeInside, src.Layout.Config, profile.SkillsInside(rt), profile.InstructionInside(rt), src.Layout.Tree} {
+				if !slices.Contains(src.Layout.CoreRows, dest) {
+					t.Fatalf("scratch profile missing %s", dest)
+				}
+			}
+			t.Run("default", func(t *testing.T) {
+				plain := s
+				plain.Agent = ""
+				checkBindDelivery(t, b, src, plain, got.Rows)
+			})
+			if rt == profile.Claude {
+				t.Run("reviewer", func(t *testing.T) {
+					checkBindDelivery(t, b, src, s, got.Rows)
+				})
+			}
 		})
+	}
+}
+
+// Measure a fresh preview independently of the golden reader. Read-only
+// status and the helper binary are simulated, never observed on a host.
+func previewRows(t *testing.T, src hookrender.Source, s lp.Snapshot) []lp.Measurement {
+	t.Helper()
+	files, err := src.Preview(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []lp.Measurement
+	add := func(dest, kind string, bind pack.BindRole, role, sum string) {
+		rows = append(rows, lp.Measurement{
+			Dest: dest, Kind: kind, ReadOnly: true, BindRole: bind, Role: role, SHA256: sum,
+		})
+	}
+	for _, doc := range files.Documents {
+		bind := pack.ConfigOverlay
+		switch doc.Role {
+		case "provider-policy", "managed-hooks":
+			bind = pack.ProviderPolicy
+		case "trust-entry":
+			bind = ""
+		}
+		add(doc.Dest, "file", bind, doc.Role, digest([]byte(doc.Content)))
+	}
+	for _, bind := range src.Declaration.Sandbox[s.Version].Binds {
+		if bind.Role == pack.ConfigOverlay && bind.Kind == "folder" {
+			add(bind.Inside, bind.Kind, bind.Role, "", lp.FolderDigest(bind.Inside, rows))
+		}
+	}
+	for _, bind := range files.TreeOverlays {
+		add(path.Join(src.Layout.Tree, bind.Inside), bind.Kind, bind.Role, "", digest(nil))
+	}
+	add("/ataniq/hook/table.json", "file", "", "helper-table", digest([]byte(files.HelperTable)))
+	add("/ataniq/hook/ataniq-hook", "file", "", "helper-binary", fixtureHelperPin)
+	return rows
+}
+
+func pinnedBinds(t *testing.T, b build, src hookrender.Source) (lp.DeliveryBinds, string) {
+	t.Helper()
+	raw := make(map[string][]byte)
+	for _, name := range []string{pack.ManifestPath, pack.HooksPath, pack.SandboxPath} {
+		raw[name] = read(t, path.Join("..", string(b.name), name))
+	}
+	pin, ok := holder.DeclarationDigest(b.name)
+	if sum, err := pack.DeclarationDigest(raw); !ok || err != nil || sum != pin {
+		t.Fatalf("declaration differs from holder pin: %s, %v", sum, err)
+	}
+	d, err := pack.DecodeDeclaration(raw, src.Layout)
+	if err != nil || !reflect.DeepEqual(d, src.Declaration) {
+		t.Fatalf("registered declaration differs from pinned files: %v", err)
+	}
+	// Neither exact build declares optional binds. Reviewer selection
+	// changes the contents of a required folder, never its presence.
+	return lp.DeliveryBinds{
+		Layout: src.Layout, Declared: d.Sandbox[b.version].Binds, Optional: map[string]bool{},
+	}, pin
+}
+
+func checkBindDelivery(t *testing.T, b build, src hookrender.Source, s lp.Snapshot, scratch []lp.Measurement) {
+	t.Helper()
+	binds, pin := pinnedBinds(t, b, src)
+	store := "/home/lead/.codex/sessions"
+	if b.name == "claude" {
+		store = "/home/lead/.claude/projects"
+	}
+	if slices.Contains(src.Layout.CoreRows, store) {
+		t.Fatalf("unexpected scratch store bind at %s", store)
+	}
+	stores := []string{store}
+
+	// The release, request and spec labels exercise identity matching only.
+	// There is no encoded spec or approved launch for either candidate.
+	label := string(b.name) + "/" + b.version + "/" + s.Agent
+	id := lp.DeliveryIdentity{
+		Pack: b.name, Version: b.version, Transport: pack.Terminal,
+		Builtin: string(b.name) + "@fixture+offline", DeclarationDigest: pin,
+		ProfileDigest: digest([]byte("fixture request " + label)), SpecDigest: digest([]byte("fixture spec " + label)),
+		Epoch: 1, RegistryID: s.Role, IntentID: "fixture-" + label, Config: src.Layout.Config, Tree: src.Layout.Tree,
+	}
+	want := lp.DeliveryEvidence{Identity: id, Rows: fixtureDelivery(t, b, id.Tree, s.Agent).Rows}
+	got := lp.DeliveryEvidence{Identity: id, Rows: previewRows(t, src, s)}
+	if err := lp.VerifyBindDelivery(id, binds, want, got, stores); err != nil {
+		t.Fatal(err)
+	}
+
+	refuse := func(label string, selection lp.DeliveryBinds, expected, observed lp.DeliveryEvidence, destinations []string) {
+		t.Helper()
+		if lp.VerifyBindDelivery(id, selection, expected, observed, destinations) == nil {
+			t.Errorf("accepted %s", label)
+		}
+	}
+	partial := lp.DeliveryEvidence{Identity: id, Rows: scratch}
+	refuse("scratch table", binds, want, partial, nil)
+	refuse("scratch even granting store", binds, want, partial, stores)
+	refuse("missing store", binds, want, got, nil)
+	refuse("duplicate store", binds, want, got, []string{store, store})
+	refuse("extra store", binds, want, got, []string{store, id.Config + "/extra"})
+	refuse("policy as store", binds, want, got, []string{scratch[0].Dest})
+	other := binds
+	other.Optional = map[string]bool{store: false}
+	refuse("optional choice for required store", other, want, got, stores)
+	stale := got
+	stale.Identity.Version = b.older
+	refuse("older screen build", binds, want, stale, stores)
+	stale = got
+	stale.Identity.DeclarationDigest = digest([]byte("changed declaration"))
+	refuse("matching stale declaration", binds, stale, stale, stores)
+
+	for i, row := range got.Rows {
+		bad := got
+		bad.Rows = slices.Delete(slices.Clone(got.Rows), i, i+1)
+		refuse("omitted "+row.Dest, binds, want, bad, stores)
+		if row.BindRole == pack.ProviderPolicy || row.Kind == "folder" {
+			refuse("both omit "+row.Dest, binds, bad, bad, stores)
+		}
+		bad.Rows = slices.Clone(got.Rows)
+		bad.Rows[i].SHA256 = digest([]byte("substitution"))
+		refuse("changed "+row.Dest, binds, want, bad, stores)
+		bad.Rows[i] = row
+		bad.Rows[i].ReadOnly = false
+		refuse("writable "+row.Dest, binds, want, bad, stores)
+		refuse("both writable "+row.Dest, binds, bad, bad, stores)
+	}
+	for _, extra := range []lp.Measurement{
+		{Dest: store, Kind: "folder", BindRole: pack.SessionStore, ReadOnly: true, SHA256: digest(nil)},
+		{Dest: store, Kind: "file", BindRole: pack.ProviderPolicy, Role: "store", ReadOnly: true, SHA256: digest([]byte("store"))},
+		{Dest: "/etc/extra", Kind: "file", BindRole: pack.ProviderPolicy, Role: "extra", ReadOnly: true, SHA256: digest([]byte("extra"))},
+	} {
+		bad := got
+		bad.Rows = append(slices.Clone(got.Rows), extra)
+		refuse("extra "+extra.Kind+" "+extra.Dest, binds, want, bad, stores)
+		refuse("both include "+extra.Kind+" "+extra.Dest, binds, bad, bad, stores)
+	}
+
+	// Change both sides together so a simple inventory comparison cannot
+	// catch the overlap. Only mutate copies of the decoded bind list.
+	rt := profile.Runtime(b.name)
+	overlaps := []string{profile.SkillsInside(rt), profile.InstructionInside(rt)}
+	for _, row := range got.Rows {
+		if row.BindRole == pack.ConfigOverlay && row.Kind == "folder" || row.Role == "trust-entry" {
+			overlaps = append(overlaps, row.Dest+"/state")
+		}
+	}
+	for i, bind := range binds.Declared {
+		switch bind.Role {
+		case pack.SessionStore:
+			for _, dest := range overlaps {
+				bad := binds
+				bad.Declared = slices.Clone(binds.Declared)
+				bad.Declared[i].Inside = dest
+				refuse("overlapping store "+dest, bad, want, got, []string{dest})
+			}
+		case pack.ProviderPolicy:
+			bad := binds
+			bad.Declared = slices.Clone(binds.Declared)
+			bad.Declared[i].Inside = "/etc/hosts"
+			moved := got
+			moved.Rows = slices.Clone(got.Rows)
+			for j, row := range moved.Rows {
+				if row.Dest == bind.Inside {
+					moved.Rows[j].Dest = "/etc/hosts"
+				}
+			}
+			refuse("policy over core file "+bind.Inside, bad, moved, moved, stores)
+		}
 	}
 }
