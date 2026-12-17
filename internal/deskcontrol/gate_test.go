@@ -115,12 +115,16 @@ func TestViewTokenCollisionKeepsOriginalGrant(t *testing.T) {
 	r := newRig(t, func(c *Config) { c.Rand = bytes.NewReader(make([]byte, 32)) })
 	conn := r.connect(deskP)
 	r.rows.set(deskP, "lead-a", "L1")
+	issued := r.clk.now()
 	token, err := r.d.IssueView(deskP, conn, ref("lead-a", "L1"))
 	wantErr(t, err, nil)
 	r.clk.advance(time.Second)
 	r.rows.set(deskP, "lead-a", "L2")
 	_, err = r.d.IssueView(deskP, conn, ref("lead-a", "L2"))
 	wantErr(t, err, ErrRandomness)
+	if got := r.d.pr[deskP].conn.tokens[token]; got.issued != issued {
+		t.Fatal("duplicate token changed the original issue time")
+	}
 	grant, err := r.d.resolveView(deskP, ConnID{42}, token)
 	wantErr(t, err, nil)
 	if grant.Launch != "L1" {

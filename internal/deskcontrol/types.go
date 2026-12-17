@@ -42,26 +42,9 @@ type TargetRef struct {
 // A view token is only needed for the child dial and opening handshake.
 const viewTokenTTL = 30 * time.Second
 
-// Keep the issue time in the connection's private map key. Only the random
-// hex token goes on the wire. The offset from connection open preserves
-// elapsed time across wall clock steps and leaves TargetRef unchanged.
-func viewTokenKey(token string, issued time.Duration) string {
-	return token + ":" + strconv.FormatInt(int64(issued), 10)
-}
-
-func viewTokenIssued(key string) (time.Duration, error) {
-	_, offset, _ := strings.Cut(key, ":")
-	ns, err := strconv.ParseInt(offset, 10, 64)
-	return time.Duration(ns), err
-}
-
-func (c *controlConn) findViewToken(token string) (string, bool) {
-	for key := range c.tokens {
-		if id, _, _ := strings.Cut(key, ":"); id == token {
-			return key, true
-		}
-	}
-	return "", false
+type viewToken struct {
+	ref    TargetRef
+	issued time.Time
 }
 
 // Op is an operation a window may allow.

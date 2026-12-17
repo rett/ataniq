@@ -47,14 +47,14 @@ func (d *Desk) openControl(p Principal, id ConnID) error {
 		d.emit(Event{Kind: EventSecondConn, Principal: p, Conn: id, Reason: reason})
 		return ErrSecondControl
 	}
-	ps.conn = &controlConn{id: id, opened: d.now(), views: map[ConnID]struct{}{}, tokens: map[string]TargetRef{}}
+	ps.conn = &controlConn{id: id, opened: d.now(), views: map[ConnID]struct{}{}, tokens: map[string]viewToken{}}
 	return nil
 }
 
 // pruneViewTokens runs under the desk lock on both issue and redemption.
 // If elapsed time is unreliable, discard the outstanding grants so they
 // cannot become valid again when the clock catches up.
-func (c *controlConn) pruneViewTokens(now time.Time) (time.Duration, error) {
+func (c *controlConn) pruneViewTokens(now time.Time) error {
 	// Sub falls back to wall time if either reading lacks a monotonic
 	// component. A fake clock may omit it consistently.
 	hasMonotonic := func(t time.Time) bool { return t != t.Round(0) }
@@ -62,19 +62,18 @@ func (c *controlConn) pruneViewTokens(now time.Time) (time.Duration, error) {
 	if c.opened.IsZero() || now.IsZero() || hasMonotonic(now) != hasMonotonic(c.opened) ||
 		elapsed < 0 || elapsed == math.MaxInt64 {
 		clear(c.tokens)
-		return 0, errViewClock
+		return errViewClock
 	}
-	for key := range c.tokens {
-		issued, err := viewTokenIssued(key)
-		if err != nil || issued < 0 || issued > elapsed {
+	for token, grant := range c.tokens {
+		if grant.issued.Before(c.opened) || grant.issued.After(now) {
 			clear(c.tokens)
-			return 0, errViewClock
+			return errViewClock
 		}
-		if elapsed-issued >= viewTokenTTL {
-			delete(c.tokens, key)
+		if now.Sub(grant.issued) >= viewTokenTTL {
+			delete(c.tokens, token)
 		}
 	}
-	return elapsed, nil
+	return nil
 }
 
 // ResolveView is the [clientapi.ControlGate] decision for a new view stream.
@@ -97,16 +96,16 @@ func (d *Desk) resolveView(p Principal, vid ConnID, token string) (clientapi.Vie
 	if ps == nil || ps.conn == nil {
 		return clientapi.ViewGrant{}, ErrUnknownToken
 	}
-	if _, err := ps.conn.pruneViewTokens(d.now()); err != nil {
+	if err := ps.conn.pruneViewTokens(d.now()); err != nil {
 		return clientapi.ViewGrant{}, ErrUnknownToken
 	}
-	key, ok := ps.conn.findViewToken(token)
+	grant, ok := ps.conn.tokens[token]
 	if !ok {
 		return clientapi.ViewGrant{}, ErrUnknownToken
 	}
-	ref := ps.conn.tokens[key]
-	delete(ps.conn.tokens, key)
+	delete(ps.conn.tokens, token)
 	ps.conn.views[vid] = struct{}{}
+	ref := grant.ref
 	return clientapi.ViewGrant{Parent: ps.conn.id, Target: string(ref.Target), Launch: string(ref.Launch), GracefulEnd: true}, nil
 }
 
@@ -131,8 +130,8 @@ func (d *Desk) IssueView(p Principal, conn ConnID, ref TargetRef) (string, error
 	if launch, ok := d.dir.Launch(p, ref.Target); !ok || launch != ref.Launch {
 		return "", ErrNoTarget
 	}
-	issued, err := ps.conn.pruneViewTokens(d.now())
-	if err != nil {
+	now := d.now()
+	if err := ps.conn.pruneViewTokens(now); err != nil {
 		return "", err
 	}
 	if len(ps.conn.tokens) >= d.lim.MaxViewTokens {
@@ -142,10 +141,10 @@ func (d *Desk) IssueView(p Principal, conn ConnID, ref TargetRef) (string, error
 	if err != nil {
 		return "", err
 	}
-	if _, exists := ps.conn.findViewToken(token); exists {
+	if _, exists := ps.conn.tokens[token]; exists {
 		return "", ErrRandomness
 	}
-	ps.conn.tokens[viewTokenKey(token, issued)] = ref
+	ps.conn.tokens[token] = viewToken{ref: ref, issued: now}
 	return token, nil
 }
 
