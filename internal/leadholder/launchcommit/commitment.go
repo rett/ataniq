@@ -1,6 +1,7 @@
 // Package launchcommit derives a fresh terminal lead's expected launch bytes
-// offline. It checks pinned data only. It neither measures a host nor judges
-// installed policy files, authenticates a launch record or permits a start.
+// offline. On Linux, VerifyCandidate checks authenticated agreement before
+// measuring delivery. Neither operation authenticates a launch record,
+// establishes provider behavior or permits a start.
 package launchcommit
 
 import (

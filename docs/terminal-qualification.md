@@ -91,17 +91,71 @@ no config folder inventory for Claude's `agents` and `plugins` or Codex's
 `rules`. A list of child files cannot establish a whole folder or its
 emptiness. The producer also requires a trust file and Codex renders
 trust inside `config.toml`. Store destinations and the helper binary pin
-stay outside the wire spec. No test identity here represents an encoded
-spec, authenticated manifest or launch approval. Even an agreed spec
-still encounters the [holder release gate](lead-sandbox.md#the-file-system-view)
+stay outside the wire spec. Neither provider inventory represents an
+encoded spec, authenticated manifest or launch approval. Even an agreed
+spec still encounters the [holder release gate](lead-sandbox.md#the-file-system-view)
 and stops with `no-release`.
+
+## Offline agreement and measurement on Linux
+
+Run the synthetic check without sockets, mounts or a provider.
+
+```sh
+make doctor && sh scripts/go-tool.sh test ./internal/leadholder/launchcommit/
+```
+
+The [candidate verifier](../internal/leadholder/launchcommit/candidate_linux.go)
+accepts a version 4 definition, a separate static launch commitment and
+one control version 3 exchange with the original launch spec bytes.
+The caller must independently verify the launch record, select the owner's
+approval for that launch and retain the per-launch secret and fresh nonces.
+Replaying a transcript alone cannot establish freshness.
+
+1. `DecodeCommitted` checks the externally approved SHA-256 of the entire
+   wrapper. It extracts the exact version 3 managed definition, including
+   its final LF, and the commitment digest. The commitment pins the version
+   3 bytes, avoiding a circular hash. Ordinary `managedprovision.Decode`
+   still refuses version 4.
+2. Check the directory role, epoch and intent against the verified binding.
+   `Derive` checks the commitment against the extracted digest and projection,
+   the original requested profile digest, the separate sandbox profile
+   digest, local pack declaration and policy, and the actual helper digest.
+   It fills in the verified epoch and intent and encodes the expected
+   version 1 launch spec. Compare the actual stamped holder build, including
+   the modified bit, and the profile's inside directories and reservations
+   with the pins.
+3. Match the offer's full binding and both retained nonces. Verify the
+   holder and daemon MACs. `NegotiateLaunchAuth` checks version 3, the
+   holder build, pack, hook frame, session support and spec digest against
+   independent requirements. Compare every received spec byte with the
+   derived encoding. No peer value supplies an expectation.
+4. Only after agreement, pass the derived identity, bind selection and
+   immutable inventory to [delivery.Verify](../internal/leadsandbox/delivery/delivery_linux.go).
+   This requires the final mount namespace, workload credentials and stable
+   inputs before execution. It checks effective mounts, file and folder
+   hashes, absent optional paths and writable store destinations. Success
+   returns counts. Any failure returns zero evidence.
+
+`TestCandidateMeasurement` uses a synthetic pack and a fake measurement
+that checks the exact arguments and exercises both success and failure.
+`TestCandidateRefusesBeforeMeasurement` checks substitutions, including
+valid MACs for another exchange or payload. Neither test measures a host.
+
+The [probe import guard](../cmd/ataniq-probe/imports_test.go) excludes
+direct imports of the verifier and delivery package. Only the managed
+file may import `sandboxstart`. The inside probe receives no authenticated
+delivery pins and its [report](../internal/leadsandbox/assert/report.go)
+has no delivery result bound to this launch and commitment. A missing
+report or delivery result cannot establish delivery. Keep the launch
+secret out of the workload. This offline check supplies no start permission,
+release frame, proof-only fallback or provider qualification.
 
 ## Evidence the owner still needs
 
 Neither build can be qualified by recording a hash alone. Managed tests
 on a host require support for the complete inventory and independent
-holder verification first. The owner still needs to do the following for
-each exact build during attended qualification.
+holder verification first. The following checks are for the owner alone
+during attended qualification of each exact build.
 
 1. Verify the installed executable and exact version, capture and hash its
    help (both main and exec for Codex), and resolve the pending vectors
@@ -111,7 +165,8 @@ each exact build during attended qualification.
    selected reviewer definition. Check Codex's isolated `--no-daemon`
    launch, requirements and separate hooks. Both shipped policies still
    refuse with `policy-unrecorded` and classify every current mode as `bypass`.
-2. Independently pin the release and declaration, requested profile,
+2. Independently pin the release, actual holder build and declaration,
+   approved definition and commitment, requested and sandbox profiles,
    original spec bytes, epoch, registry and intent, selected binds,
    complete inventory, hook settings and real helper binary. Check these
    against the approved launch and the holder's independent measurements.
