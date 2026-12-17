@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -214,6 +215,51 @@ func awaitCheckpoint[T any](t *testing.T, step string, ch <-chan T) T {
 		t.Fatalf("timed out waiting for %s", step)
 		var zero T
 		return zero
+	}
+}
+
+func TestManagedJournalLookupHoldsCheckpointMutex(t *testing.T) {
+	r := newMRRig(t)
+	j := composeDeskFixture(t, newMRRun(t, r)).journal
+	p := r.owner()
+	a := deskcontrol.AdmittedRecord{
+		Principal: p, Seq: 1, AdmissionID: strings.Repeat("a", 32), CommandID: "retry",
+		ConnHash: deskcontrol.HashConn(deskcontrol.ConnID{1}), Target: "alpha", Launch: "one",
+		Op: deskcontrol.OpBrakeStop, PayloadDigest: mrHex("4"),
+	}
+	if err := j.AppendAdmitted(a); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Outcome(controljournal.Outcome{
+		Issuer: p.Issuer, ClientID: p.ClientID, CommandID: a.CommandID, Result: controljournal.ResultDone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// With no writer or other reader, only Lookup can hold the checkpoint
+	// mutex at the index read. The concurrent retry below can be descheduled.
+	probed := false
+	j.fault = func(stage string) error {
+		if stage != "lookup" {
+			return nil
+		}
+		probed = true
+		if j.mu.TryLock() {
+			j.mu.Unlock()
+			t.Error("Lookup left the checkpoint mutex unlocked at the index read")
+		}
+		return os.ErrPermission
+	}
+	c, ok := j.Lookup(controljournal.Principal(p), a.CommandID)
+	j.fault = nil
+	if !probed {
+		t.Fatal("Lookup skipped the index read probe")
+	}
+	if !ok || c.AdmissionID != a.AdmissionID || c.State != controljournal.StateUncertain || c.Reason != "journal-unavailable" {
+		t.Fatalf("lookup fault must preserve the admission and withhold success, got %+v, found %v", c, ok)
+	}
+	if c, ok := j.Lookup(controljournal.Principal(p), a.CommandID); !ok || c.State != controljournal.StateDone {
+		t.Fatalf("expected the checkpointed outcome after clearing the fault, got %+v", c)
 	}
 }
 
