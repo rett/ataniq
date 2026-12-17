@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/managedprovision"
@@ -39,6 +40,15 @@ type LaunchGate struct {
 	once     sync.Once
 	opened   chan struct{}
 	evidence LaunchEvidence
+
+	mu      sync.Mutex
+	pending *launchACK
+}
+
+type launchACK struct {
+	deadline time.Time
+	done     chan struct{}
+	opened   bool // fixed before done closes, independent of any later retry
 }
 
 func NewLaunchGate(binding wire.LaunchBinding, intent LaunchIntent) *LaunchGate {
@@ -48,6 +58,50 @@ func NewLaunchGate(binding wire.LaunchBinding, intent LaunchIntent) *LaunchGate 
 func (g *LaunchGate) Opened() <-chan struct{} { return g.opened }
 
 func (g *LaunchGate) Close() { g.once.Do(func() {}) }
+
+// BeginACK brackets one attempt on the authenticated control connection.
+// The server serializes attempts through the completion callback. Snapshot
+// the result here so a subsequent successful retry cannot rescue a failed dial.
+func (g *LaunchGate) BeginACK(deadline time.Time) func() {
+	ack := &launchACK{deadline: deadline, done: make(chan struct{})}
+	g.mu.Lock()
+	g.pending = ack
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		g.pending = nil
+		ack.opened = g.Evidence().raw != ""
+		close(ack.done)
+		g.mu.Unlock()
+	}
+}
+
+// WaitOpen decides one dial. Only an ACK already in progress can delay
+// refusal. No proof, future attempt or failed write can satisfy that wait.
+func (g *LaunchGate) WaitOpen(stop <-chan struct{}) bool {
+	g.mu.Lock()
+	ack := g.pending
+	select {
+	case <-g.opened:
+		g.mu.Unlock()
+		return true
+	default:
+	}
+	g.mu.Unlock()
+	if ack == nil {
+		return false
+	}
+	timer := time.NewTimer(time.Until(ack.deadline))
+	defer timer.Stop()
+	select {
+	case <-stop:
+		return false
+	case <-timer.C:
+		return false
+	case <-ack.done:
+		return ack.opened && time.Now().Before(ack.deadline)
+	}
+}
 
 // Agreed is the authenticated service's post-write callback.
 func (g *LaunchGate) Agreed(b wire.LaunchBinding, want wire.LaunchRequirements, raw string) {

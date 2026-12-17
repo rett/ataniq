@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/session"
@@ -220,5 +221,70 @@ func TestLaunchACK(t *testing.T) {
 	c := Config{LaunchAgreed: func(wire.LaunchBinding, wire.LaunchRequirements, string) {}}
 	if c.checkLaunchAuth() == nil {
 		t.Fatal("callback without authentication")
+	}
+	c = Config{LaunchPending: (&sandboxstart.LaunchGate{}).BeginACK}
+	if c.checkLaunchAuth() == nil {
+		t.Fatal("pending callback without authentication")
+	}
+}
+
+func TestLaunchACKPublication(t *testing.T) {
+	for _, mode := range []string{"delayed", "failed", "stale"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg, raw := preStartConfig(t)
+				b := cf01Binding()
+				raw, cfg.Launch.SpecDigest = boundSpec(raw, b.Intent)
+				cfg.LaunchAuth = &LaunchAuth{Binding: b, Secret: cf01Secret(), Nonce: &seqReader{}}
+				gate := sandboxstart.NewLaunchGate(b, sandboxstart.LaunchIntent{Want: cfg.Launch})
+				cfg.LaunchPending = gate.BeginACK
+				hold, publish := context.WithCancel(context.Background())
+				cfg.LaunchAgreed = func(b wire.LaunchBinding, want wire.LaunchRequirements, raw string) {
+					<-hold.Done()
+					gate.Agreed(b, want, raw)
+				}
+				s, r := pipeLaunch(cfg)
+				d := r.dial(t)
+				defer publish()
+				d.handshake()
+				synctest.Wait()
+				if gate.WaitOpen(nil) {
+					t.Fatal("proof opened the link")
+				}
+				d.mustSend(raw)
+				if mode == "delayed" {
+					if string(d.read()) != `{"ok":true}` {
+						t.Fatal("missing agreement")
+					}
+				} else if _, err := io.ReadFull(d.c, make([]byte, 1)); err != nil {
+					t.Fatal(err)
+				}
+				// The daemon has read OK (or a prefix). A dial now must
+				// neither fail nor reach the starter until this ACK resolves.
+				result := make(chan bool, 1)
+				go func() { result <- gate.WaitOpen(nil) }()
+				synctest.Wait()
+				if len(result) != 0 || gate.Evidence() != (sandboxstart.LaunchEvidence{}) {
+					t.Fatal("premature admission decision or publication")
+				}
+				switch mode {
+				case "delayed":
+					publish()
+				case "failed":
+					d.c.Close()
+				case "stale":
+					if err := s.SetStart(wire.StartStatus{Phase: wire.StartRefused, Reason: wire.StartNoRelease}); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := io.ReadAll(d.c); err != nil {
+						t.Fatal(err)
+					}
+				}
+				synctest.Wait()
+				if len(result) != 1 || <-result != (mode == "delayed") {
+					t.Fatal("dial did not resolve with its ACK")
+				}
+			})
+		})
 	}
 }

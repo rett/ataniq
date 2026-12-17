@@ -12,8 +12,8 @@ package main
 //     session over the handed terminal, the attach and control service with
 //     the launch's binding and secret, start.sock in the hook folder, the
 //     canary of assertion 3 and the holder's filter, in that order;
-//   - the open rule: start.sock accepts no connection before the daemon is
-//     proven by an agreement (or by its proof, when proofOpensStart says so);
+//   - the open rule: start.sock hands off no connection before an agreement
+//     (or a proof, when proofOpensStart says so);
 //   - the start: RunHolder over the link and the status, then serving until
 //     the terminal ends or a stop comes (released; serve-ended when the
 //     service ends by itself) or until the refused phase was served
@@ -227,7 +227,7 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 		Session: sess, Enrolled: &serve.Enrolled{LaunchDir: launchDir}, Lead: rec.Role, Epoch: rec.RoleEpoch,
 		Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Log: log, Now: d.now, PackIdentities: registeredIdentities,
 		LaunchAuth: &serve.LaunchAuth{Binding: binding, Secret: h.secret[:]},
-		Launch:     intent.Want, LaunchAgreed: link.launch.Agreed,
+		Launch:     intent.Want, LaunchPending: link.launch.BeginACK, LaunchAgreed: link.launch.Agreed,
 		DaemonProven: link.proven, StatusServed: status.served,
 	})
 	clear(h.secret[:])
@@ -532,8 +532,8 @@ var (
 )
 
 // startLink is start.sock as the start sequence sees it: one acceptor for the
-// listener's life, which closes every connection with no byte while the link
-// is not open, and hands each one to Accept once it is.
+// listener's life. During the first authenticated ACK it holds a dial without
+// reading or writing. Otherwise it closes early dials immediately.
 type startLink struct {
 	dirfd      int
 	managed    hookport.Managed
@@ -583,9 +583,7 @@ func (l *startLink) acceptLoop(ln net.Listener) {
 		if err != nil {
 			return
 		}
-		select {
-		case <-l.opened:
-		default:
+		if !l.launch.WaitOpen(l.done) {
 			c.Close()
 			continue
 		}

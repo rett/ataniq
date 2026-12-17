@@ -20,6 +20,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -175,6 +176,83 @@ func TestLaunchLink(t *testing.T) {
 	link.proven(serve.ProvenProof)
 	if first == (sandboxstart.LaunchEvidence{}) || first != link.launch.Evidence() {
 		t.Fatal("lost or replaced the first agreement")
+	}
+}
+
+// oneDial models the starter's sole connection without a host socket.
+type oneDial struct {
+	net.Listener
+	conn net.Conn
+}
+
+func (l *oneDial) Accept() (net.Conn, error) {
+	if l.conn == nil {
+		return nil, net.ErrClosed
+	}
+	c := l.conn
+	l.conn = nil
+	return c, nil
+}
+
+func TestLaunchLinkAdmission(t *testing.T) {
+	for _, mode := range []string{"early", "published", "failed then retried", "shutdown", "timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			b, intent := sampleBinding(t), sampleIntent()
+			synctest.Test(t, func(t *testing.T) {
+				link := newStartLink(-1, hookport.Managed{}, nil, activation.Verified{}, b, intent)
+				defer link.Close()
+				now := time.Now()
+				var finish func()
+				if mode != "early" {
+					finish = link.launch.BeginACK(now.Add(time.Second))
+				}
+				starter, holder := net.Pipe()
+				defer starter.Close()
+				go link.acceptLoop(&oneDial{conn: holder})
+				synctest.Wait()
+				if mode != "early" {
+					// No bytes and no handoff until the validated ACK resolves.
+					if err := starter.SetReadDeadline(now.Add(time.Second)); err != nil {
+						t.Fatalf("lost dial during publication: %v", err)
+					}
+					select {
+					case <-link.incoming:
+						t.Fatal("handed off before publication")
+					default:
+					}
+				}
+				switch mode {
+				case "published":
+					link.launch.Agreed(b, intent.Want, "sample")
+					finish()
+					ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+					defer cancel()
+					c, err := link.Accept(ctx)
+					if err != nil || c.(*linkConn).Conn != holder {
+						t.Fatalf("lost the only dial: %v", err)
+					}
+					c.Close()
+				case "failed then retried":
+					finish()
+					retry := link.launch.BeginACK(now.Add(time.Second))
+					link.launch.Agreed(b, intent.Want, "sample")
+					retry()
+				case "shutdown":
+					link.Close()
+					defer finish()
+				case "timeout":
+					time.Sleep(time.Second)
+					defer finish()
+				}
+				synctest.Wait()
+				if mode != "timeout" && !time.Now().Equal(now) {
+					t.Fatal("waited for the deadline")
+				}
+				if err := starter.SetReadDeadline(time.Now()); !errors.Is(err, io.ErrClosedPipe) {
+					t.Fatalf("dial still held: %v", err)
+				}
+			})
+		})
 	}
 }
 
@@ -643,7 +721,9 @@ func (r *srig) serving() {
 func (r *srig) open(kind serve.ProvenKind) {
 	c := r.config()
 	if kind == serve.ProvenAgreement {
+		finish := c.LaunchPending(time.Now().Add(serve.DefaultHandshakeTimeout))
 		c.LaunchAgreed(c.LaunchAuth.Binding, c.Launch, "sample")
+		finish()
 	}
 	c.DaemonProven(kind)
 }

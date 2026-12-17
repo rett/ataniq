@@ -32,6 +32,9 @@ func (c *Config) checkStartCallbacks() error {
 	if c.DaemonProven != nil {
 		return errors.New("serve: Config.DaemonProven requires Config.LaunchAuth")
 	}
+	if c.LaunchPending != nil {
+		return errors.New("serve: Config.LaunchPending requires Config.LaunchAuth")
+	}
 	if c.LaunchAgreed != nil {
 		return errors.New("serve: Config.LaunchAgreed requires Config.LaunchAuth")
 	}

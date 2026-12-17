@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"time"
 
 	"ataniq/internal/leadholder/buildid"
 	"ataniq/internal/leadholder/eventlog"
@@ -306,19 +307,32 @@ func (s *Server) ackLaunch(conn net.Conn, payload []byte) {
 	s.agreeing = true
 	s.mu.Unlock()
 
-	err := s.respond(conn, wire.Response{OK: true})
+	// Keep retries out until the link has resolved this attempt, including
+	// on failure. The daemon can see OK before the write even returns.
+	agreed := s.publishLaunch(conn, payload)
 	s.mu.Lock()
 	s.agreeing = false
+	s.mu.Unlock()
+	if agreed && s.cfg.DaemonProven != nil {
+		s.cfg.DaemonProven(ProvenAgreement)
+	}
+}
+
+func (s *Server) publishLaunch(conn net.Conn, payload []byte) bool {
+	if begin := s.cfg.LaunchPending; begin != nil {
+		finish := begin(time.Now().Add(s.cfg.HandshakeTimeout))
+		defer finish()
+	}
+	err := s.respond(conn, wire.Response{OK: true})
+	s.mu.Lock()
 	if err != nil || s.closed || s.finishing || s.start.Phase != wire.StartWaiting {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	s.agreed = true
 	s.mu.Unlock()
 	if s.cfg.LaunchAgreed != nil {
 		s.cfg.LaunchAgreed(s.cfg.LaunchAuth.Binding, s.cfg.Launch, string(payload))
 	}
-	if s.cfg.DaemonProven != nil {
-		s.cfg.DaemonProven(ProvenAgreement)
-	}
+	return true
 }

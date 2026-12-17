@@ -459,6 +459,15 @@ passes the exact payload and launch binding to the start link. A competing
 write gets a busy response. An identical retry while waiting can recover the
 answer without replacing the first agreement.
 
+The daemon can read OK before the holder publishes the agreement. Once the
+holder has authenticated the daemon and validated the spec, it holds a
+starter connection arriving during that first acknowledgement without
+reading or writing. The wait ends at publication, link shutdown or the
+handshake timeout measured from the start of the acknowledgement. A failed
+write or stale agreement closes that connection even if a retry succeeds.
+Earlier dials to a closed gate are refused immediately. Publication still
+leaves the starter subject to peer admission and the sandbox checks.
+
 Before checking sources or accepting a starter, the sandbox sequence checks
 the binding against the verified launch and hashes the approved inputs again.
 It decodes the original payload against the expected spec digest and checks

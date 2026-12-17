@@ -123,8 +123,9 @@
 // DaemonProven is called once per kind in the server's life: ProvenProof at the
 // first verified proof, ProvenAgreement after the first agreed spec's ok answer
 // was written in full; a refused proof, a refused spec and a failed write tell
-// nothing. LaunchAgreed gives the command that agreement's exact bytes
-// before ProvenAgreement. StatusServed is called after each ok status answer of an
+// nothing to DaemonProven. LaunchPending brackets the first ACK attempt.
+// LaunchAgreed gives the command that agreement's exact bytes before
+// ProvenAgreement. StatusServed is called after each ok status answer of an
 // authenticated daemon was written in full, with the phase that answer carried
 // (and not for a refusal, another operation or a write that failed). All
 // run on the connection's goroutine with no lock of the
@@ -295,6 +296,12 @@ type Config struct {
 	// it must return quickly, and may call SetStart. It carries a kind and
 	// nothing else. New refuses it without a LaunchAuth.
 	DaemonProven func(kind ProvenKind)
+	// LaunchPending lets the start link hold a dial while the first
+	// authenticated, validated spec is being acknowledged. It receives
+	// the admission deadline and returns a completion callback, called
+	// even on a failed write. Neither callback conveys agreement.
+	// Both run under the same callback rules as DaemonProven.
+	LaunchPending func(time.Time) func()
 	// LaunchAgreed receives the authenticated binding, the requirements
 	// negotiated against this holder's hello and the exact payload as an
 	// immutable string. Called once after a full OK write, under the same
