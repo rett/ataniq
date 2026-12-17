@@ -355,8 +355,11 @@ func TestLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.Results[0].Status = assert.StatusFailed
+	failed := assert.EncodeLine(r)
+	r.Results[0].Status = assert.StatusNotChecked
 	for _, bad := range [][]byte{
-		nil, s.line[:len(s.line)-1], append(bytes.Clone(s.line), '\n'), assert.EncodeLine(r),
+		nil, s.line[:len(s.line)-1], append(bytes.Clone(s.line), '\n'), failed, assert.EncodeLine(r),
+		bytes.Replace(s.line, []byte("\n"), []byte("\r\n"), 1),
 		bytes.Replace(s.line, []byte("{"), []byte("{ "), 1),
 		bytes.Replace(s.line, []byte(s.c.SandboxProfileSHA256), []byte(sum("other")), 1),
 		bytes.Replace(s.line, []byte("holder-hidden"), []byte("other"), 1),

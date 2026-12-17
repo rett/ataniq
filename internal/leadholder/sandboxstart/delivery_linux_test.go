@@ -20,17 +20,20 @@ import (
 )
 
 type fakeDelivery struct {
-	binding                         wire.LaunchBinding
-	approval, inputs, profile, spec string
-	log                             *eventLog
-	reply                           func(context.Context) error
-	line                            []byte
-	calls                           int
+	binding                   wire.LaunchBinding
+	approval, inputs, profile string
+	want                      wire.LaunchRequirements
+	matches                   int
+	log                       *eventLog
+	reply                     func(context.Context) error
+	line                      []byte
+	calls                     int
 }
 
-func (f *fakeDelivery) Matches(b wire.LaunchBinding, approval string, projection []byte, profile, spec string) bool {
+func (f *fakeDelivery) Matches(b wire.LaunchBinding, approval string, projection []byte, profile string, want wire.LaunchRequirements) bool {
+	f.matches++
 	return f.binding == b && f.approval == approval && f.inputs == string(projection) &&
-		f.profile == profile && f.spec == spec
+		f.profile == profile && f.want == want
 }
 
 func (f *fakeDelivery) Exchange(ctx context.Context, line []byte) (delivery.Evidence, error) {
@@ -54,6 +57,7 @@ func (inertCanaryHost) NewCanary() (*assert.Canary, error) {
 func TestHolderDelivery(t *testing.T) {
 	for _, name := range []string{
 		"missing", "empty", "binding", "approval", "projection", "profile", "spec",
+		"build", "hook", "session", "pack", "inside failed", "unchecked", "CRLF", "space",
 		"failed", "late", "cancelled", "gate byte", "gate EOF", "starter end", "starter EOF", "outside",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -64,6 +68,7 @@ func TestHolderDelivery(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				want, calls := wire.StartNoRelease, 0
+				invalidLine := false
 				switch name {
 				case "missing":
 					r.hcfg.seams.delivery = nil
@@ -81,14 +86,35 @@ func TestHolderDelivery(t *testing.T) {
 				case "profile":
 					x.profile = r.hcfg.Intent.RequestedDigest
 				case "spec":
-					x.spec = r.m.ProfileDigest
+					x.want.SpecDigest = r.m.ProfileDigest
+				case "build":
+					x.want.Build.Modified = !x.want.Build.Modified
+				case "hook":
+					x.want.HookFrame++
+				case "session":
+					x.want.Session = !x.want.Session
+				case "pack":
+					x.want.Pack.DeclarationDigest = r.m.ProfileDigest
+				case "inside failed", "unchecked", "CRLF", "space":
+					invalidLine = true
+					if name == "inside failed" {
+						want = wire.StartInsideFailed
+					}
+					r.report = func(d string) []byte {
+						line := r.honestLine(d)
+						switch name {
+						case "CRLF":
+							return bytes.Replace(line, []byte("\n"), []byte("\r\n"), 1)
+						case "space":
+							return bytes.Replace(line, []byte("{"), []byte("{ "), 1)
+						case "unchecked":
+							return bytes.Replace(line, []byte(`"ok"`), []byte(`"not-checked"`), 1)
+						default:
+							return bytes.Replace(line, []byte(`"ok"`), []byte(`"failed"`), 1)
+						}
+					}
 				case "failed":
 					calls = 1
-					// Parsing accepts CRLF. Re-encoding would silently change
-					// the bytes the verifier must get and refuse.
-					r.report = func(d string) []byte {
-						return bytes.Replace(r.honestLine(d), []byte("\n"), []byte("\r\n"), 1)
-					}
 					x.reply = func(context.Context) error { return errors.New("private measurement") }
 				case "outside":
 					calls, want = 1, wire.StartOutsideFailed
@@ -98,6 +124,9 @@ func TestHolderDelivery(t *testing.T) {
 				_, err := r.runContext(ctx)
 				r.refusedWith(err, want, false)
 				r.notReleased()
+				if invalidLine && x.matches != 0 {
+					t.Error("invalid report reached the delivery verifier")
+				}
 				if !slices.Contains(r.phases(), wire.StartReported) || slices.Contains(r.phases(), wire.StartJudged) ||
 					strings.Contains(err.Error(), "private measurement") || x.calls != calls {
 					t.Fatalf("phases %v, calls %d, err %v", r.phases(), x.calls, err)

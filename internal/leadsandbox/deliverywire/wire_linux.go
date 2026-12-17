@@ -147,9 +147,9 @@ func NewWorkload(expected Context, key Key) (Workload, error) {
 	return Workload{expected, key}, nil
 }
 
-// Qualification accepts only a complete, canonical all-OK probe line for
+// ValidLine accepts only a complete, canonical all-OK probe line for
 // this sandbox profile. No optional assertion exceptions apply here.
-func validLine(profile string, line []byte) bool {
+func ValidLine(profile string, line []byte) bool {
 	r, err := assert.ParseProbeLine(line)
 	if err != nil || r.Digest != profile || !bytes.Equal(line, assert.EncodeLine(r)) {
 		return false
@@ -177,7 +177,7 @@ func (w Workload) respond(frame, line []byte, verify measure) ([]byte, error) {
 	}
 	body := open(requestLabel, key, frame)
 	if len(body) <= 64 || [32]byte(body) == [32]byte{} || [32]byte(body) == key ||
-		[32]byte(body[32:]) != w.context.hash() || !validLine(w.context.SandboxProfileSHA256, line) {
+		[32]byte(body[32:]) != w.context.hash() || !ValidLine(w.context.SandboxProfileSHA256, line) {
 		return nil, ErrRefused
 	}
 	request := sha256.Sum256(frame)
@@ -201,7 +201,7 @@ func (h Holder) Verify(frame, line []byte) (delivery.Evidence, error) {
 		return delivery.Evidence{}, ErrRefused
 	}
 	body := open(responseLabel, key, frame)
-	if body == nil || [32]byte(body) != h.request || !validLine(h.profile, line) ||
+	if body == nil || [32]byte(body) != h.request || !ValidLine(h.profile, line) ||
 		[32]byte(body[32:]) != sha256.Sum256(line) {
 		return delivery.Evidence{}, ErrRefused
 	}

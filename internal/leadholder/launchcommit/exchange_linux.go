@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/delivery"
 	"ataniq/internal/leadsandbox/deliverywire"
 	"ataniq/internal/leadsandbox/evidencelink"
@@ -19,6 +20,10 @@ import (
 type DeliveryExchange struct{ state *exchangeState }
 
 type exchangeState struct {
+	// Immutable even while the single consumer erases the transport buffers.
+	expected deliverywire.Context
+	want     wire.LaunchRequirements
+
 	link               *evidencelink.Holder
 	used, closed       atomic.Bool
 	holder             deliverywire.Holder
@@ -86,7 +91,10 @@ func prepareExchange(c Candidate, f Facts, secret []byte) (*exchangeState, error
 		_, _ = holder.Verify(nil, nil)
 		return nil, err
 	}
-	return &exchangeState{holder: holder, request: request, bootstrap: bootstrap}, nil
+	return &exchangeState{
+		expected: expected, want: pins.want,
+		holder: holder, request: request, bootstrap: bootstrap,
+	}, nil
 }
 
 // discard runs only for the owner of the single attempt. A failed or
@@ -121,6 +129,10 @@ func (x *DeliveryExchange) Exchange(ctx context.Context, probeLine []byte) (deli
 	defer s.discard()
 	ctx, cancel := context.WithTimeout(ctx, evidencelink.MaxDuration)
 	defer cancel()
+	if s.closed.Load() || !deliverywire.ValidLine(s.expected.SandboxProfileSHA256, probeLine) {
+		s.link.Close()
+		return delivery.Evidence{}, deliverywire.ErrRefused
+	}
 	response, err := s.link.Exchange(ctx, s.bootstrap, s.request)
 	if err != nil {
 		return delivery.Evidence{}, err

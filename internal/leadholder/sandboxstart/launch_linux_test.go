@@ -52,7 +52,7 @@ func (r *hRig) installLaunch(t *testing.T) {
 	c.ApprovedWrapperSHA256 = launchSum([]byte("approved wrapper"))
 	c.seams.delivery = &fakeDelivery{
 		binding: b, approval: c.ApprovedWrapperSHA256, inputs: string(r.raw),
-		profile: r.m.ProfileDigest, spec: launchSum(raw), log: r.log,
+		profile: r.m.ProfileDigest, want: c.Intent.Want, log: r.log,
 	}
 }
 
