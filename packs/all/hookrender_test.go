@@ -25,10 +25,11 @@ import (
 	"ataniq/packs/holder"
 )
 
-func source(t *testing.T, rt profile.Runtime) hookrender.Source {
+func source(t *testing.T, rt profile.Runtime, project string) hookrender.Source {
 	t.Helper()
-	layout := pack.BindLayout{Config: profile.ConfigInside(rt), Tree: profile.TreeInside("sample"),
-		CoreRows: []string{profile.HomeInside, profile.ConfigInside(rt), profile.SkillsInside(rt), profile.InstructionInside(rt), profile.TreeInside("sample")},
+	tree := profile.TreeInside(project)
+	layout := pack.BindLayout{Config: profile.ConfigInside(rt), Tree: tree,
+		CoreRows: []string{profile.HomeInside, profile.ConfigInside(rt), profile.SkillsInside(rt), profile.InstructionInside(rt), tree},
 		CheckExtraEnv: func(m map[string]string) error {
 			for k, v := range m {
 				if err := profile.CheckEnvName(k); err != nil {
@@ -146,7 +147,7 @@ func checkPinned(t *testing.T, rt profile.Runtime, version, agent string, inv lp
 	if !ok {
 		t.Fatal("missing pinned policy")
 	}
-	src := source(t, rt)
+	src := source(t, rt, "sample")
 	d := src.Declaration
 	s := lp.Snapshot{Pack: d.Manifest.Name, Version: version, Role: "sample/lead", Transport: pack.Terminal, Agent: agent}
 	candidate, err := src.Preview(s)
