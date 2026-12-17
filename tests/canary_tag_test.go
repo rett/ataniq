@@ -2649,6 +2649,74 @@ esac
 	}
 }
 
+// Inject failures only in package discovery. The wrapper also calls grep and
+// dirname during doctor. The second owner scan must finish before either test.
+func checkTagScanFailures(t *testing.T, target string, scan int) {
+	t.Helper()
+	for _, tc := range []struct {
+		tool, output string
+		status       int
+	}{
+		{"grep", "", 2},
+		{"grep", "./partial/a.go", 2},
+		{"grep", "./partial/a.go", 1},
+		{"dirname", "", 1},
+		{"dirname", "./partial", 1},
+		{"sort", "", 1},
+		{"sort", "./partial", 1},
+	} {
+		t.Run(fmt.Sprintf("scan%d/%s/status%d/partial=%t", scan, tc.tool, tc.status, tc.output != ""), func(t *testing.T) {
+			dir, pin := devLaunchMakeFixture(t)
+			bin := fakePathWithout(t, `case "$1" in
+version) printf 'go version go`+pin+` linux/amd64\n';;
+list|mod) :;;
+test) printf 'unexpected test %s\n' "$*" >&2;;
+*) exit 10;;
+esac
+`, "grep", "dirname")
+			for _, tool := range []string{"grep", "dirname", "sort"} {
+				real, err := exec.LookPath(tool)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Fail the first dirname only, so a later success cannot
+				// hide its status. Drain sort's input before failing.
+				script := testShebang + `tool=${0##*/}
+case "$tool:$1" in
+grep:-rl)
+    if [ -f scan ]; then echo 2 > scan; else echo 1 > scan; fi;;
+dirname:./first/a.go|sort:-u) ;;
+*) exec "` + real + `" "$@";;
+esac
+if [ "$tool" = "$FAIL_TOOL" ] && [ "$(cat scan)" = "$FAIL_SCAN" ]; then
+    if [ "$tool" = sort ]; then cat >/dev/null; fi
+    echo "injected failure" >&2
+    if [ -n "$PARTIAL" ]; then echo "$PARTIAL"; fi
+    exit "$STATUS"
+fi
+if [ "$tool" = grep ]; then printf '%s\n' ./first/a.go ./second/b.go; exit 0; fi
+exec "` + real + `" "$@"
+`
+				if err := os.WriteFile(filepath.Join(bin, tool), []byte(script), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command(filepath.Join(bin, "make"), "SHELL="+testShPath, testShEnv+"=", target)
+			cmd.Dir = dir
+			cmd.Env = append(environWithoutTestSh(), "PATH="+bin, "MAKEFLAGS=", "FAIL_SCAN="+strconv.Itoa(scan),
+				"FAIL_TOOL="+tc.tool, "PARTIAL="+tc.output, "STATUS="+strconv.Itoa(tc.status))
+			out, err := cmd.CombinedOutput()
+			if err == nil || !bytes.Contains(out, []byte("injected failure")) || bytes.Contains(out, []byte("unexpected test")) {
+				t.Fatalf("make %s must stop at the injected failure before any test: %v\n%s", target, err, out)
+			}
+		})
+	}
+}
+
+func TestCanaryTagMakeTargetScanFailures(t *testing.T) {
+	checkTagScanFailures(t, "test-canary", 1)
+}
+
 // test-canary is a phony target and, like the other test targets, depends on
 // doctor.
 func TestCanaryTagMakeTargetDeclaration(t *testing.T) {

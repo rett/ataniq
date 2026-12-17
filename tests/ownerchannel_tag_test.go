@@ -1676,6 +1676,11 @@ func TestOwnerChannelTagMakeTarget(t *testing.T) {
 	})
 }
 
+func TestOwnerChannelTagMakeTargetScanFailures(t *testing.T) {
+	checkTagScanFailures(t, ownerMakeTarget, 1)
+	checkTagScanFailures(t, ownerMakeTarget, 2)
+}
+
 // make ownerchannel-build runs doctor, makes build/owner/ and runs one Go
 // build of the daemon with the tag alone, writing into that folder. The Go
 // tool is replaced by one that logs a build and fails anything else.

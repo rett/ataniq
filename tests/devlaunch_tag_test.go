@@ -1732,15 +1732,23 @@ var devLaunchBuildRecipe = []string{
 	"@sh scripts/go-tool.sh build -tags ataniq_devlaunch -trimpath -o build/devlaunch/ataniq-render-witness-devlaunch ./cmd/ataniq-render-witness",
 }
 
-// devLaunchTestRecipe is the recipe of make test-devlaunch. Its grep is the
-// grep of make test-canary with the canary tag replaced by the dev tag; the
-// lines around the grep differ, since a failed scan (grep exits 2) must fail
-// the target while a scan that finds nothing (exit 1) falls back to ./tests/.
+// The shared scan is part of the recipe. Pin it as well as its callers so
+// moving commands into a Make variable cannot hide an extra step.
+const taggedPackages = `tagged_packages = \
+	if files=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*$(2)' .); then \
+		[ -n "$$files" ] || exit 1; \
+		dirs=$$(printf '%s\n' "$$files" | while IFS= read -r f; do dirname "$$f" || exit $$?; done) || exit $$?; \
+		$(1)=$$(printf '%s\n' "$$dirs" | LC_ALL=C sort -u) || exit $$?; \
+		[ -n "$${$(1)}" ] || exit 1; \
+	else \
+		rc=$$?; \
+		[ "$$rc" -eq 1 ] && [ -z "$$files" ] || exit "$$rc"; \
+		$(1)=./tests/; \
+	fi`
+
 var devLaunchTestRecipe = []string{
-	`@rc=0; files=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_devlaunch' .) || rc=$$?; \`,
-	`[ "$$rc" -le 1 ] || exit "$$rc"; \`,
-	`pkgs=$$(printf '%s\n' "$$files" | while IFS= read -r f; do [ -z "$$f" ] || dirname "$$f"; done | LC_ALL=C sort -u); \`,
-	"sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_devlaunch $${pkgs:-./tests/}",
+	`@$(call tagged_packages,pkgs,ataniq_devlaunch); \`,
+	`sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_devlaunch $$pkgs`,
 }
 
 // devLaunchBuildCommands are the commands the build target builds, in recipe
@@ -2015,11 +2023,11 @@ func devLaunchCheckTestTarget(text string, tagged bool) []string {
 		return problems
 	}
 	problems = devLaunchRecipeProblems(text, devLaunchTestTarget, devLaunchTestRecipe)
-	if canary := devLaunchRecipeOf(text, "test-canary"); len(canary) > 0 {
-		replaced := devLaunchGrepOf(strings.ReplaceAll(strings.Join(canary, "\n"), canaryTag, devLaunchTag))
-		if replaced == "" || replaced != devLaunchGrepOf(strings.Join(devLaunchTestRecipe, "\n")) {
-			problems = append(problems, "the grep of "+devLaunchTestTarget+" is not the grep of test-canary: the grep of test-canary with the dev tag in place of the canary tag is not the grep of "+devLaunchTestTarget)
-		}
+	if !strings.Contains("\n"+text, "\n"+taggedPackages+"\n") || strings.Count(text, "tagged_packages =") != 1 {
+		problems = append(problems, "expected exactly one definition of the shared tagged_packages scan")
+	}
+	if canary := devLaunchRecipeOf(text, "test-canary"); len(canary) > 0 && !slices.Equal(canary, devLaunchCanaryRecipe()) {
+		problems = append(problems, "test-canary and test-devlaunch must use the same scan and test recipe with their own tags")
 	}
 	return problems
 }
@@ -2156,30 +2164,13 @@ func devLaunchExpectOne(t *testing.T, got []string, want string) {
 	}
 }
 
-// devLaunchGrepOf is the grep command of a recipe, from "grep -rl" to the
-// folder it scans (the first "' ." after the pattern), or "" when there is
-// none.
-func devLaunchGrepOf(recipe string) string {
-	start := strings.Index(recipe, "grep -rl")
-	if start < 0 {
-		return ""
-	}
-	end := strings.Index(recipe[start:], "' .")
-	if end < 0 {
-		return ""
-	}
-	return recipe[start : start+end+len("' .")]
-}
-
-// devLaunchCanaryRecipe is the recipe of make test-canary as the Makefile
-// holds it: the dev recipe's grep with the canary tag, piped into the folder
-// list, in one command.
+// devLaunchCanaryRecipe differs only in the tag used for discovery and tests.
 func devLaunchCanaryRecipe() []string {
-	grep := strings.ReplaceAll(devLaunchGrepOf(strings.Join(devLaunchTestRecipe, "\n")), devLaunchTag, canaryTag)
-	return []string{
-		`@pkgs=$$(` + grep + ` | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \`,
-		"sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_canary $${pkgs:-./tests/}",
+	recipe := slices.Clone(devLaunchTestRecipe)
+	for i, line := range recipe {
+		recipe[i] = strings.ReplaceAll(line, devLaunchTag, canaryTag)
 	}
+	return recipe
 }
 
 // devLaunchRule joins a rule line and its recipe lines, each after one tab.
@@ -2195,6 +2186,7 @@ func TestDevLaunchTagTestTargetCheck(t *testing.T) {
 	const phony = ".PHONY: test-canary test-devlaunch"
 	const rule = "test-devlaunch: doctor"
 	canary := devLaunchRule("test-canary: doctor", devLaunchCanaryRecipe())
+	canary = append([]string{taggedPackages, ""}, canary...)
 	text := func(phony string, rest ...string) string {
 		return devLaunchMk(append(append([]string{phony, ""}, canary...), append([]string{""}, rest...)...)...)
 	}
@@ -2207,8 +2199,13 @@ func TestDevLaunchTagTestTargetCheck(t *testing.T) {
 		recipe[i] = strings.Replace(recipe[i], from, to, 1)
 		return devLaunchRule(rule, recipe)
 	}
-	differentCanary := slices.Clone(devLaunchCanaryRecipe())
-	differentCanary[0] = strings.Replace(differentCanary[0], " --exclude-dir=testdata", "", 1)
+	valid := text(phony, exact...)
+	editScan := func(from, to string) string {
+		if !strings.Contains(taggedPackages, from) {
+			t.Fatalf("scan lacks %q", from)
+		}
+		return strings.Replace(valid, from, to, 1)
+	}
 	for _, tc := range []struct {
 		name   string
 		text   string
@@ -2221,13 +2218,15 @@ func TestDevLaunchTagTestTargetCheck(t *testing.T) {
 		{"not_phony", text(".PHONY: test-canary", exact...), true, "test-devlaunch is not in a .PHONY line"},
 		{"second_rule", text(phony, append(append(slices.Clone(exact), ""), exact...)...), true, "2 rules of test-devlaunch"},
 		{"other_prerequisite", text(phony, devLaunchRule("test-devlaunch: doctor other", devLaunchTestRecipe)...), true, "nothing but \"test-devlaunch: doctor\" is allowed"},
-		{"recipe_drops_testdata_exclusion", text(phony, edit(0, " --exclude-dir=testdata", "")...), true, "the recipe of test-devlaunch"},
-		{"recipe_drops_plus_build_form", text(phony, edit(0, `|[[:space:]]*\+build`, "")...), true, "the recipe of test-devlaunch"},
-		{"recipe_without_fallback", text(phony, edit(3, ":-./tests/", "")...), true, "the recipe of test-devlaunch"},
-		{"recipe_scan_status_lost_to_a_pipe", text(phony, edit(0, ` .) || rc=$$?`, ` . || true)`)...), true, "the recipe of test-devlaunch"},
-		{"recipe_scan_status_not_held", text(phony, edit(1, "-le 1", "-le 2")...), true, "the recipe of test-devlaunch"},
+		{"recipe_drops_testdata_exclusion", editScan(" --exclude-dir=testdata", ""), true, "shared tagged_packages scan"},
+		{"recipe_drops_plus_build_form", editScan(`|[[:space:]]*\+build`, ""), true, "shared tagged_packages scan"},
+		{"recipe_without_fallback", editScan("=./tests/", "="), true, "shared tagged_packages scan"},
+		{"recipe_scan_status_lost_to_a_pipe", editScan(" .); then", " . | cat); then"), true, "shared tagged_packages scan"},
+		{"recipe_scan_status_not_held", editScan("-eq 1", "-le 2"), true, "shared tagged_packages scan"},
+		{"duplicate_scan", valid + taggedPackages + "\n", true, "shared tagged_packages scan"},
+		{"recipe_wrong_scan_tag", text(phony, edit(0, devLaunchTag, canaryTag)...), true, "the recipe of test-devlaunch"},
 		{"recipe_extra_line", text(phony, append(slices.Clone(exact), "\t@echo extra")...), true, "the recipe of test-devlaunch"},
-		{"differs_from_test_canary", devLaunchMk(append(append([]string{phony, ""}, devLaunchRule("test-canary: doctor", differentCanary)...), append([]string{""}, exact...)...)...), true, "the grep of test-devlaunch is not the grep of test-canary"},
+		{"differs_from_test_canary", strings.Replace(valid, "pkgs,"+canaryTag, "pkgs,other", 1), true, "must use the same scan"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			devLaunchExpectOne(t, devLaunchCheckTestTarget(tc.text, tc.tagged), tc.want)
@@ -2318,6 +2317,10 @@ esac
 	out, err := cmd.CombinedOutput()
 	got, _ := os.ReadFile(log)
 	return string(got), string(out), err
+}
+
+func TestDevLaunchTagMakeTargetScanFailures(t *testing.T) {
+	checkTagScanFailures(t, devLaunchTestTarget, 1)
 }
 
 // make test-devlaunch runs doctor, then the tests of every package that holds
