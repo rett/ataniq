@@ -48,9 +48,13 @@ func (c Context) valid() bool {
 	return true
 }
 
-func (c Context) hash() [32]byte {
+func (c Context) canonical() []byte {
 	raw, _ := json.Marshal(c) // strings only
-	return sha256.Sum256(raw)
+	return raw
+}
+
+func (c Context) hash() [32]byte {
+	return sha256.Sum256(c.canonical())
 }
 
 // The v1 projection has one copy of the common identity and layout roots.
