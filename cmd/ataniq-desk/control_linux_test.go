@@ -533,6 +533,7 @@ type controlWorker struct {
 	// stopped, so that the cleanup does not wait for a second one.
 	done    <-chan error
 	stopped bool
+	outcome deskOutcome // read only after done
 }
 
 func (f *controlFixture) worker() *controlWorker {
@@ -564,7 +565,7 @@ func (f *controlFixture) startWorker() (*controlWorker, <-chan error) {
 	done := make(chan error, 1)
 	views := testViews()
 	views.args = []string{"hostile-grid"}
-	go func() { done <- manageDesk(ctx, conn, f.dial, views, w.updates, w.keys) }()
+	go func() { done <- w.outcome.manageDesk(ctx, conn, f.dial, views, w.updates, w.keys) }()
 	w.done = done
 	return w, done
 }
@@ -984,7 +985,7 @@ func TestDeskStaleDirectoryLimit(t *testing.T) {
 		f.refuseLists = 10
 		conn, _ := f.dial()
 		updates := make(chan *deskScreen, 10)
-		err := manageDesk(t.Context(), conn, f.dial, NewViews(), updates, nil)
+		err := new(deskOutcome).manageDesk(t.Context(), conn, f.dial, NewViews(), updates, nil)
 		var refusal *clientapi.Error
 		if !errors.As(err, &refusal) || refusal.Code != clientapi.CodeForbidden {
 			t.Fatalf("permanent directory refusal: %v", err)
@@ -1005,7 +1006,7 @@ func TestDeskForbiddenCommandIsNotRetried(t *testing.T) {
 	defer cancel()
 	w := &controlWorker{t: t, updates: make(chan *deskScreen), keys: make(chan deskKey)}
 	done := make(chan error, 1)
-	go func() { done <- manageDesk(ctx, conn, f.dial, NewViews(), w.updates, w.keys) }()
+	go func() { done <- w.outcome.manageDesk(ctx, conn, f.dial, NewViews(), w.updates, w.keys) }()
 	w.next()
 	w.press('b')
 	before := f.requestIndex()

@@ -549,9 +549,10 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		}
 	}
 	info := s.note
+	pending := s.pending.current()
 	switch {
-	case s.pending.Op != "":
-		info = s.pending.message()
+	case pending.Op != "":
+		info = pending.message()
 	case info == "" && v.NoteDialogWaiting:
 		info = "Waiting on a dialog nobody can answer here."
 	case info == "" && v.NoteCountUnknown:
@@ -592,9 +593,15 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 			help = "Enlarge terminal to confirm"
 		}
 	} else {
-		if s.pending.Op != "" {
+		if pending.Op != "" {
 			line = s.note
-			if s.waiting == "" {
+		}
+		if s.waiting == "" && s.pending.count > 0 {
+			if pending.Op == "" {
+				help = "n pending   " + help
+			} else if s.pending.canCycle() {
+				help = fmt.Sprintf("r receipt  n next %d/%d   ", s.pending.cursor+1, s.pending.count) + help
+			} else {
 				help = "r receipt   " + help
 			}
 		}
@@ -643,12 +650,24 @@ var bindings = []struct {
 
 // session keeps terminal hangup and quit responsive during a slow handshake,
 // directory read or start. The worker owns the connections and view lifetimes.
-func (terminal *deskTerminal) session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views) error {
+func (terminal *deskTerminal) session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views) (err error) {
 	restore, err := makeRaw(d.stdin)
 	if err != nil {
 		return err
 	}
-	defer restore()
+	var outcome deskOutcome
+	defer func() {
+		restore()
+		// The alternate screen is gone and the worker has handed back
+		// every pending ID, even if a terminal failure ended the loop.
+		if diagnostic := outcome.diagnostic(); diagnostic != "" {
+			if err != nil {
+				err = errors.New(diagnostic)
+			} else {
+				say(d, "%s", diagnostic)
+			}
+		}
+	}()
 	sigs, stop := d.signals()
 	defer stop()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -657,7 +676,7 @@ func (terminal *deskTerminal) session(d *deps, conn net.Conn, dial func() (net.C
 	actions := make(chan deskKey)
 	ended := make(chan error, 1)
 	finished := make(chan struct{})
-	go func() { defer close(finished); ended <- manageDesk(ctx, conn, dial, views, updates, actions) }()
+	go func() { defer close(finished); ended <- outcome.manageDesk(ctx, conn, dial, views, updates, actions) }()
 	defer func() { cancel(); <-finished }()
 	return terminal.loop(d.stdout, sigs, keys, updates, actions, ended)
 }

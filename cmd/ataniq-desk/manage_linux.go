@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,26 +23,37 @@ func publish(ctx context.Context, updates chan<- *deskScreen, s *deskScreen) boo
 	}
 }
 
-// Only the last notice and unresolved receipt survive a reconnect. Never
+// Only the last notice and unresolved receipts survive a reconnect. Never
 // carry window state, grants, confirmations or keyboard input across it.
 type deskOutcome struct {
 	note    string
-	pending pendingCommand
+	pending pendingCommands
 }
 
 func (o deskOutcome) viewer() deskState {
 	return deskState{note: o.note, pending: o.pending}
 }
 
-func manageDesk(ctx context.Context, conn net.Conn, dial func() (net.Conn, error), views *Views, updates chan<- *deskScreen, keys <-chan deskKey) error {
+// Read only after the worker stops, including when the terminal failed
+// before it could paint the last submission. Never interpolate an error,
+// directory field, notice or payload from the peer into this diagnostic.
+func (o *deskOutcome) diagnostic() string {
+	var lines []string
+	for _, p := range o.pending.items[:o.pending.count] {
+		// Both fields are local: a binding constant and freshID().
+		lines = append(lines, p.Op+": Outcome unknown for command "+p.Command.CommandID)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (outcome *deskOutcome) manageDesk(ctx context.Context, conn net.Conn, dial func() (net.Conn, error), views *Views, updates chan<- *deskScreen, keys <-chan deskKey) error {
 	defer views.Close()
 	c, err := openDesk(ctx, conn)
 	if err != nil {
 		return err
 	}
-	var outcome deskOutcome
 	for {
-		err = connectedDesk(ctx, c, dial, views, updates, keys, &outcome)
+		err = connectedDesk(ctx, c, dial, views, updates, keys, outcome)
 		c.Close()
 		if ctx.Err() != nil {
 			return nil
@@ -246,7 +258,12 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 				}
 				continue
 			}
-			if k.key == 'r' && s.pending.Op != "" {
+			if k.key == 'n' && s.pending.canCycle() {
+				s.pending.next()
+				s.note, outcome.note = "", ""
+				continue
+			}
+			if k.key == 'r' && s.pending.current().Op != "" {
 				call, cancel := context.WithTimeout(ctx, 5*time.Second)
 				err := s.lookupReceipt(call, c, &outcome.note)
 				cancel()
