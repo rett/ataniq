@@ -29,3 +29,16 @@ Both policies ship with an empty fixture hash and pending terminal vectors. The 
 The Claude capture shows `reviewer` as a custom definition. Selecting it requires a reviewed definition in a required read-only agent overlay and a matching installed file in the renderer inventory.
 
 Claude managed settings must constrain the provider version to the exact build. The build capture and delta §6.1 give no key or encoding for that range. The Claude policy therefore withholds the `provider-policy` file rule. Even with synthetic recording, the required settings file receives `file-refused`.
+
+## Offline candidate delivery
+
+The canary-only [delivery verifier](../internal/leadcanary/provision/hookrender/delivery.go) checks an independently measured inventory against the exact terminal declaration and a fresh `Source.Preview`. Each inside destination must occur once with the expected file or folder kind, effective read-only status, bind and document roles, and SHA-256. Folder hashes cover the complete list of files, including a selected agent definition. Mutable session stores are outside this check.
+
+The tests measure synthetic contents from the reviewed file goldens. Both builds also require the exact helper table at `/ataniq/hook/table.json` and a separately pinned binary at `/ataniq/hook/ataniq-hook`. The tests use inert bytes and a test-only pin. Scratch supplies neither companion. Its writable config directory and work tree alone establish no read-only overlay.
+
+| Terminal build | What the scratch bind table can show | Missing candidate evidence beyond the helper files |
+| --- | --- | --- |
+| Claude 2.1.332 | The default managed-settings destination is `/etc/claude-code/managed-settings.json`. The candidate includes hooks in that document. The test grants the matching digest. | Under `/home/lead/.claude`, both `settings.json` and `settings.local.json`, the whole `.claude.json` trust entry, the `agents` overlay with `reviewer.md` when selected, and the empty `plugins` overlay. The required empty `.claude` folder over the project tree is also absent. |
+| Codex 0.172.0 | Scratch omits the managed-settings destination, so the profile refuses it. Supplying `/etc/codex/requirements.toml` and the matching digest on a test copy establishes only that row. | The separate `/etc/codex/hooks.json` document, `/home/lead/.codex/config.toml` and the empty `/home/lead/.codex/rules` overlay. This build declares no tree overlay. |
+
+A match provides no installation, mount or read-back evidence. It cannot show that a provider consumed policy or ran a hook. Launch still requires `Source.Render` and the policy checks above. The current Claude file rules cover only the agent, and the Codex rules cover only the requirements document. Neither admits its complete candidate file set.

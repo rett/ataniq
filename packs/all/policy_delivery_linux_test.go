@@ -20,7 +20,7 @@ import (
 
 // All paths are synthetic. Leads and BuildInputs derive the scratch layout in
 // memory without creating a repository, writing settings or starting a holder.
-func policyScratch(t *testing.T, version string) (leadcanary.Config, leadcanary.ScratchSandbox) {
+func policyScratch(t *testing.T, rt profile.Runtime, version string) (leadcanary.Config, leadcanary.ScratchSandbox) {
 	t.Helper()
 	s := leadcanary.ScratchConfig{
 		Version: leadcanary.ConfigVersion, StateRoot: "/sample/state", RuntimeRoot: "/sample/run", MaxRunning: 1,
@@ -37,11 +37,16 @@ func policyScratch(t *testing.T, version string) (leadcanary.Config, leadcanary.
 		Entries: []leadcanary.ScratchLead{{
 			Key: "sample", Source: "/sample/source", UpstreamBranch: "main",
 			Agent: leadcanary.AgentConfig{
-				Kind: leadcanary.AgentStandIn, Runtime: string(profile.Codex), RuntimeVersion: version,
+				Kind: leadcanary.AgentStandIn, Runtime: string(rt), RuntimeVersion: version,
 				FooterMode: "on-request", Argv: []string{"/sample/standin"},
 			},
 			Limits: leadcanary.Limits{MemoryMaxBytes: 4 << 30, TasksMax: 512, MemoryFloorBytes: 1 << 30, MemorySharePercent: 50},
 		}},
+	}
+	if rt == profile.Claude {
+		s.Entries[0].Agent.FooterMode = "manual"
+		s.Provision.ManagedSettings = "/sample/managed-settings.json"
+		s.Sandbox.ManagedMarker = "allowManagedHooksOnly"
 	}
 	leads, err := s.Leads()
 	if err != nil {
@@ -78,7 +83,7 @@ func declaredDocument(t *testing.T, files hookrender.Files, binds []pack.Bind, r
 // installed, mounted or read back, and no provider behavior is qualified.
 func TestCodexPolicyDelivery(t *testing.T) {
 	const version = "0.172.0"
-	cfg, sb := policyScratch(t, version)
+	cfg, sb := policyScratch(t, profile.Codex, version)
 	src := source(t, profile.Codex, cfg.Role.Project())
 	snap := lp.Snapshot{Pack: "codex", Version: version, Transport: pack.Terminal, Role: cfg.Role.String()}
 	files, err := src.Preview(snap)
@@ -210,4 +215,58 @@ func TestCodexPolicyDelivery(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Even granting the scratch profile the right policy digest (and supplying
+// the missing destination on a Codex test copy), its one managed file cannot
+// establish delivery of the complete set. No host file is read back.
+func TestScratchDelivery(t *testing.T) {
+	for _, b := range builds {
+		t.Run(string(b.name), func(t *testing.T) {
+			rt := profile.Runtime(b.name)
+			cfg, sb := policyScratch(t, rt, b.version)
+			src := source(t, rt, cfg.Role.Project())
+			s := lp.Snapshot{Pack: b.name, Version: b.version, Transport: pack.Terminal, Role: cfg.Role.String()}
+			if rt == profile.Claude {
+				s.Agent = "reviewer"
+			}
+			fixture := fixtureDelivery(t, b)
+			policy := fixture.Rows[0]
+			in, err := provision.BuildInputs(cfg, sb, policy.SHA256)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rt == profile.Codex {
+				in.Sources.ManagedSettingsInside = policy.Dest
+			}
+			rows, err := sandboxstart.BindTable(in, 1000, 1000)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := hookrender.Delivery{Pack: pack.Name(in.Runtime), Version: in.RuntimeVersion, Transport: pack.Terminal}
+			for _, row := range rows {
+				if row.SourceRole == profile.RoleManagedSettings {
+					if row.Source != in.Sources.ManagedSettings || row.IsDir {
+						t.Fatal("unexpected managed settings source or kind")
+					}
+					got.Rows = append(got.Rows, hookrender.Measurement{
+						Dest: row.Inside, Kind: "file", ReadOnly: row.Kind == profile.KindRoBind,
+						BindRole: pack.ProviderPolicy, Role: "provider-policy", SHA256: in.Sources.ManagedSettingsSHA256,
+					})
+				}
+				for _, companion := range fixture.Rows[1:] {
+					dest := strings.Replace(companion.Dest, "/work/sample/", src.Layout.Tree+"/", 1)
+					if row.Inside == dest {
+						t.Fatalf("unexpected scratch companion at %s", dest)
+					}
+				}
+			}
+			if !slices.Equal(got.Rows, []hookrender.Measurement{policy}) {
+				t.Fatal("expected the single matching policy row")
+			}
+			if err := src.VerifyDelivery(s, fixtureHelperPin, got); err == nil {
+				t.Fatal("accepted policy alone")
+			}
+		})
+	}
 }
