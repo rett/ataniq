@@ -423,6 +423,47 @@ type LeadStatus struct {
 	Identity string `json:"identity,omitempty"`
 }
 
+// ManagedControls describes local control components only. A ready listener
+// says nothing about a connected peer, authorization or launch eligibility.
+type ManagedControls struct {
+	Journal  string `json:"journal"`
+	Desk     string `json:"desk"`
+	Admin    string `json:"admin"`
+	SeatGate string `json:"seat_gate"`
+}
+
+const (
+	ControlReady    = "ready"
+	ControlDegraded = "degraded"
+	ControlDisabled = "disabled"
+	ControlUnknown  = "unknown"
+)
+
+func (c *ManagedControls) UnmarshalJSON(raw []byte) error {
+	var fields map[string]string
+	bad := errors.New("clientapi: invalid managed controls")
+	if json.Unmarshal(raw, &fields) != nil || len(fields) != 4 || repeatsKey(raw) {
+		return bad
+	}
+	for _, key := range []string{"journal", "desk", "admin", "seat_gate"} {
+		switch fields[key] {
+		case ControlReady:
+			if fields["journal"] != ControlReady {
+				return bad
+			}
+		case ControlDegraded, ControlUnknown:
+		case ControlDisabled:
+			if key != "admin" && key != "seat_gate" {
+				return bad
+			}
+		default:
+			return bad
+		}
+	}
+	*c = ManagedControls{Journal: fields["journal"], Desk: fields["desk"], Admin: fields["admin"], SeatGate: fields["seat_gate"]}
+	return nil
+}
+
 // StatusResult is the result of the status operation.
 type StatusResult struct {
 	// Daemon is the daemon block.
@@ -430,6 +471,8 @@ type StatusResult struct {
 	// Leads are the entries the registry holds: leads, the supervisor and
 	// coordinators, told apart by their Kind.
 	Leads []LeadStatus `json:"leads"`
+	// ManagedControls is absent on ordinary and older daemons.
+	ManagedControls *ManagedControls `json:"managed_controls,omitempty"`
 	// DevLaunch is present only on a daemon built for the dev launch mode, and
 	// never on a release daemon. See [DevLaunch].
 	DevLaunch *DevLaunch `json:"dev_launch,omitempty"`
@@ -779,14 +822,13 @@ func (d *DevLaunch) UnmarshalJSON(raw []byte) error {
 // of its result, before the member itself is read.
 var errDevLaunchMember = errors.New("clientapi: dev_launch: expected the member absent, or present once, spelled exactly, holding an object")
 
-// devLaunchMemberOK checks the `dev_launch` member of a hello or status result,
-// raw, on the result as a whole, which [DevLaunch.UnmarshalJSON] cannot do: it
-// is not called for a null, and sees one value of a repeated key. The member
-// may be absent; when it is there it is exactly "dev_launch", once, and its
-// value is a JSON object, never null. What is inside the object is the member's
+// optionalObjectOK checks the member on the result as a whole. A pointer's
+// decoder is not called for null and sees one value of a repeated key. The
+// member may be absent; when present it must be spelled exactly, occur once
+// and hold a JSON object. What is inside the object is the member's
 // own decoder's to check. A result that is not an object, or is not JSON, is
 // left to the decode that follows.
-func devLaunchMemberOK(raw []byte) bool {
+func optionalObjectOK(raw []byte, name string) bool {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || raw[0] != '{' {
 		return true
@@ -806,10 +848,10 @@ func devLaunchMemberOK(raw []byte) bool {
 		if dec.Decode(&value) != nil {
 			return true
 		}
-		if !strings.EqualFold(key, "dev_launch") {
+		if !strings.EqualFold(key, name) {
 			continue
 		}
-		if key != "dev_launch" || seen {
+		if key != name || seen {
 			return false
 		}
 		seen = true
