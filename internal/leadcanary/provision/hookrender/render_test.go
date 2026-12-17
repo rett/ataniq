@@ -223,3 +223,47 @@ func TestTOMLFieldsMatchEncodedKeys(t *testing.T) {
 	}
 	t.Fatal("missing admitted TOML settings")
 }
+
+// Hold measurements fixed while changing the declaration or template. In
+// particular, the tree destination must come from the independent layout.
+func TestDeliveryTracksSource(t *testing.T) {
+	x := synthetic(t, false)
+	x.s.Agent = ""
+	b := x.src.Declaration.Sandbox[x.s.Version]
+	b.Binds = append(b.Binds, pack.Bind{Role: pack.TreeOverlay, Inside: "local.json", Kind: "file"})
+	x.src.Declaration.Sandbox[x.s.Version] = b
+	sum := func(content string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(content))) }
+	const table = `{
+  "schema": "ataniq.pack-declaration/1",
+  "builds": {
+    "1.0": []
+  }
+}`
+	const policy = "{\n  \"items\": {\n    \"0\": true\n  }\n}\n"
+	pin := sum("test helper")
+	d := hookrender.Delivery{Pack: x.s.Pack, Version: x.s.Version, Transport: pack.Terminal, Rows: []hookrender.Measurement{
+		{Dest: settings, Kind: "file", ReadOnly: true, BindRole: pack.ProviderPolicy, Role: "settings", SHA256: sum(policy)},
+		{Dest: "/config/agents", Kind: "folder", ReadOnly: true, BindRole: pack.ConfigOverlay, SHA256: sum("")},
+		{Dest: "/tree/local.json", Kind: "file", ReadOnly: true, BindRole: pack.TreeOverlay, SHA256: sum("")},
+		{Dest: "/ataniq/hook/table.json", Kind: "file", ReadOnly: true, Role: "helper-table", SHA256: sum(table)},
+		{Dest: "/ataniq/hook/ataniq-hook", Kind: "file", ReadOnly: true, Role: "helper-binary", SHA256: sum("test helper")},
+	}}
+	if err := x.src.VerifyDelivery(x.s, pin, d); err != nil {
+		t.Fatal(err)
+	}
+	moved := x.src
+	moved.Layout.Tree = "/other"
+	moved.Layout.CoreRows = []string{"/config", "/other"}
+	if err := moved.VerifyDelivery(x.s, pin, d); err == nil {
+		t.Fatal("accepted old tree destination")
+	}
+	changed := x
+	changed.replace("true", "false")
+	if err := changed.src.VerifyDelivery(x.s, pin, d); err == nil {
+		t.Fatal("accepted old document bytes")
+	}
+	x.src.Declaration.Hooks[x.s.Version] = []pack.HookRow{{ID: "start", Event: "Start", Output: "none", TimeoutMS: 1}}
+	if err := x.src.VerifyDelivery(x.s, pin, d); err == nil {
+		t.Fatal("accepted old helper table")
+	}
+}

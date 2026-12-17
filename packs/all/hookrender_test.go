@@ -237,3 +237,147 @@ func checkPinned(t *testing.T, rt profile.Runtime, version, agent string, inv lp
 	}
 	golden(t, fixtures, version, "refusals", refusals.String())
 }
+
+// This pin is for inert fixture bytes only. No helper is built or executed.
+const fixtureHelperPin = "b6a57e19988c06dec1f6482c6eb6c1014ce66a99b456e0f3fcb0bbc510fd35ff"
+
+// Measure a synthetic delivery from the reviewed files.golden, independently
+// of the declaration, Preview and its matcher views. The golden formatter adds
+// one newline to the helper table but none to the documents.
+func fixtureDelivery(t *testing.T, b build) hookrender.Delivery {
+	t.Helper()
+	raw := read(t, path.Join("..", string(b.name), "sandbox/testdata", b.version, "files.golden"))
+	docs, table, ok := strings.Cut(string(raw), "=== helper table ===\n")
+	if !ok {
+		t.Fatal("missing helper table fixture")
+	}
+	d := hookrender.Delivery{Pack: b.name, Version: b.version, Transport: pack.Terminal}
+	add := func(dest, kind string, bind pack.BindRole, role, content string) string {
+		sum := digest([]byte(content))
+		d.Rows = append(d.Rows, hookrender.Measurement{
+			Dest: dest, Kind: kind, ReadOnly: true, BindRole: bind, Role: role, SHA256: sum,
+		})
+		return sum
+	}
+	file := func(dest string, bind pack.BindRole, role string) string {
+		t.Helper()
+		_, rest, ok := strings.Cut(docs, "=== "+role+" "+dest+" ===\n")
+		body, _, end := strings.Cut(rest, "=== ")
+		if !ok || !end || body == "" {
+			t.Fatal("missing fixture document", dest)
+		}
+		return add(dest, "file", bind, role, body)
+	}
+	switch b.name {
+	case "claude":
+		file("/etc/claude-code/managed-settings.json", pack.ProviderPolicy, "provider-policy")
+		file("/home/lead/.claude/settings.json", pack.ConfigOverlay, "user-settings")
+		file("/home/lead/.claude/settings.local.json", pack.ConfigOverlay, "local-settings")
+		file("/home/lead/.claude/.claude.json", "", "trust-entry")
+		agent := file("/home/lead/.claude/agents/reviewer.md", pack.ConfigOverlay, "agent")
+		add("/home/lead/.claude/agents", "folder", pack.ConfigOverlay, "", "reviewer.md "+agent+"\n")
+		add("/home/lead/.claude/plugins", "folder", pack.ConfigOverlay, "", "")
+		add("/work/sample/.claude", "folder", pack.TreeOverlay, "", "")
+	case "codex":
+		file("/etc/codex/requirements.toml", pack.ProviderPolicy, "provider-policy")
+		file("/etc/codex/hooks.json", pack.ProviderPolicy, "managed-hooks")
+		file("/home/lead/.codex/config.toml", pack.ConfigOverlay, "config")
+		add("/home/lead/.codex/rules", "folder", pack.ConfigOverlay, "", "")
+	default:
+		t.Fatal("missing delivery fixture", b.name)
+	}
+	add("/ataniq/hook/table.json", "file", "", "helper-table", strings.TrimSuffix(table, "\n"))
+	add("/ataniq/hook/ataniq-hook", "file", "", "helper-binary", "synthetic hook helper\n")
+	return d
+}
+
+func TestPinnedDelivery(t *testing.T) {
+	for _, b := range builds {
+		t.Run(string(b.name), func(t *testing.T) {
+			src := source(t, profile.Runtime(b.name), "sample")
+			s := lp.Snapshot{Pack: b.name, Version: b.version, Transport: pack.Terminal, Role: "sample/lead"}
+			if b.name == "claude" {
+				s.Agent = "reviewer"
+			}
+			d := fixtureDelivery(t, b)
+			if err := src.VerifyDelivery(s, fixtureHelperPin, d); err != nil {
+				t.Fatal(err)
+			}
+			refuse := func(t *testing.T, label string, snap lp.Snapshot, pin string, got hookrender.Delivery) {
+				t.Helper()
+				if err := src.VerifyDelivery(snap, pin, got); err == nil {
+					t.Errorf("accepted %s", label)
+				}
+			}
+			for i, row := range d.Rows {
+				t.Run(row.Dest, func(t *testing.T) {
+					change := func(label string, mutate func(*hookrender.Measurement)) {
+						t.Helper()
+						bad := d
+						bad.Rows = slices.Clone(d.Rows)
+						mutate(&bad.Rows[i])
+						refuse(t, label, s, fixtureHelperPin, bad)
+					}
+					bad := d
+					bad.Rows = slices.Delete(slices.Clone(d.Rows), i, i+1)
+					refuse(t, "omission", s, fixtureHelperPin, bad)
+					bad.Rows = append(slices.Clone(d.Rows), row)
+					refuse(t, "duplicate", s, fixtureHelperPin, bad)
+					bad.Rows[len(d.Rows)].ReadOnly = false
+					refuse(t, "writable shadow", s, fixtureHelperPin, bad)
+					change("writable", func(m *hookrender.Measurement) { m.ReadOnly = false })
+					change("other path", func(m *hookrender.Measurement) { m.Dest += ".other" })
+					change("role", func(m *hookrender.Measurement) { m.Role = "other" })
+					change("bind role", func(m *hookrender.Measurement) { m.BindRole = pack.SessionStore })
+					change("digest", func(m *hookrender.Measurement) { m.SHA256 = digest([]byte("other")) })
+					change("kind", func(m *hookrender.Measurement) {
+						if m.Kind == "file" {
+							m.Kind = "folder"
+						} else {
+							m.Kind = "file"
+						}
+					})
+				})
+			}
+			for _, dest := range []string{"/etc/extra", src.Layout.Config, "/ataniq/hook", src.Layout.Tree} {
+				bad := d
+				extra := hookrender.Measurement{Dest: dest, Kind: "folder", ReadOnly: dest == "/etc/extra", SHA256: digest(nil)}
+				bad.Rows = append(slices.Clone(d.Rows), extra)
+				refuse(t, "extra "+dest, s, fixtureHelperPin, bad)
+			}
+			versions := []string{b.older, b.version + "-unknown"}
+			if b.name == "codex" {
+				versions = append(versions, "0.169.0")
+				// Both files belong to the same provider-policy bind role.
+				bad := d
+				bad.Rows = slices.Clone(d.Rows)
+				bad.Rows[0].SHA256, bad.Rows[1].SHA256 = bad.Rows[1].SHA256, bad.Rows[0].SHA256
+				refuse(t, "swapped hooks and requirements", s, fixtureHelperPin, bad)
+			}
+			for _, version := range versions {
+				bad := d
+				bad.Version = version
+				refuse(t, "different measured build", s, fixtureHelperPin, bad)
+				other := s
+				other.Version = version
+				refuse(t, "missing exact declaration", other, fixtureHelperPin, bad)
+			}
+			bad := d
+			bad.Pack = "other"
+			refuse(t, "other pack", s, fixtureHelperPin, bad)
+			bad = d
+			bad.Transport = pack.Protocol
+			refuse(t, "other transport", s, fixtureHelperPin, bad)
+			other := s
+			other.Agent = "unknown"
+			refuse(t, "unknown agent", other, fixtureHelperPin, d)
+			refuse(t, "different helper pin", s, digest([]byte("different helper")), d)
+			for _, pin := range []string{"", strings.Repeat("0", 64), strings.Repeat("x", 64), digest(nil), strings.ToUpper(fixtureHelperPin)} {
+				bad := d
+				bad.Rows = slices.Clone(d.Rows)
+				bad.Rows[len(bad.Rows)-1].SHA256 = pin
+				refuse(t, "invalid pin even when echoed by measurement", s, pin, bad)
+			}
+		})
+	}
+}
