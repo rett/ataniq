@@ -274,15 +274,16 @@ type managedDaemon struct {
 	holderSockets dialConfig
 	viewRelay     *ViewRelay
 
-	dir      *DirectoryHandler
-	desk     *deskcontrol.Desk
-	deskSrv  DeskServer
-	journal  *managedJournal
-	keys     *seatkeys.KeyFile
-	cards    atomic.Pointer[ControlCards]
-	admin    *Admin
-	adminL   net.Listener
-	gateStop func()
+	dir                              *DirectoryHandler
+	desk                             *deskcontrol.Desk
+	deskSrv                          DeskServer
+	journal                          *managedJournal
+	keys                             *seatkeys.KeyFile
+	cards                            atomic.Pointer[ControlCards]
+	admin                            *Admin
+	adminL                           net.Listener
+	gateStop                         func()
+	deskEnded, adminEnded, gateEnded atomic.Bool
 }
 
 func (m *managedDaemon) trace(s string) {
@@ -522,9 +523,10 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	m.step(StepServe)
 	done := make(chan error, 1)
 	go func() {
-		done <- clientapi.Serve(serveCtx, l, &handler{reg: m.reg, version: m.Version, info: info, devLaunch: m.banner.Clone()}, m.Server)
+		done <- clientapi.Serve(serveCtx, l, &handler{reg: m.reg, version: m.Version, info: info, devLaunch: m.banner.Clone(), controls: m.controls}, m.Server)
 	}()
 	listeners := m.serveListeners(serveCtx)
+	m.logf("%s", controlLine(m.controls()))
 	loopCtx, loopCancel := context.WithCancel(serveCtx)
 	loopDone := make(chan struct{})
 	go func() {
@@ -986,6 +988,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			break
 		}
 		l := &SeatGateListener{Addr: m.cfg.Seat.Addr, Identity: trust.id, Pins: trust.pins, Log: m.logf, Presence: cards.PeerUp}
+		l.onStop = func() { m.listenerEnded(&m.gateEnded, "seat_gate") }
 		serve := m.cfg.ServeGate
 		if serve == nil {
 			serve = (*SeatGateListener).Serve
@@ -1329,6 +1332,43 @@ func (h managedHomeView) Current() deskcontrol.HomeView {
 	return v
 }
 
+// controls reads only local composition and observed failures. Never wait
+// behind journal I/O or inspect the on-disk seal during a live run.
+func (m *managedDaemon) controls() clientapi.ManagedControls {
+	journal := clientapi.ControlDegraded
+	if j := m.journal; j != nil {
+		if j.mu.TryLock() {
+			if j.active && j.log.Available() {
+				journal = clientapi.ControlReady
+			}
+			j.mu.Unlock()
+		} else {
+			journal = clientapi.ControlUnknown
+		}
+	}
+	listener := func(configured, taken bool, ended *atomic.Bool) string {
+		switch {
+		case !configured:
+			return clientapi.ControlDisabled
+		case !taken || ended.Load():
+			return clientapi.ControlDegraded
+		default:
+			return journal
+		}
+	}
+	return clientapi.ManagedControls{
+		Journal:  journal,
+		Desk:     listener(true, m.deskSrv != nil && m.deskSrv.Map().Len() > 0, &m.deskEnded),
+		Admin:    listener(m.cfg.AdminSocket != "", m.adminL != nil, &m.adminEnded),
+		SeatGate: listener(m.cfg.Seat != nil, m.gateStop != nil, &m.gateEnded),
+	}
+}
+
+func (m *managedDaemon) listenerEnded(ended *atomic.Bool, name string) {
+	ended.Store(true)
+	m.logf("managed-controls stopped=%s", name)
+}
+
 // managedListeners are the desk's and the admin's serving goroutines.
 type managedListeners struct {
 	deskCancel, adminCancel context.CancelFunc
@@ -1343,7 +1383,9 @@ func (m *managedDaemon) serveListeners(ctx context.Context) *managedListeners {
 	if m.deskSrv != nil {
 		go func() {
 			defer close(ls.deskDone)
-			if err := m.deskSrv.Serve(dctx); err != nil {
+			err := m.deskSrv.Serve(dctx)
+			m.listenerEnded(&m.deskEnded, "desk")
+			if err != nil {
 				m.logf("desk: stopped: %s", SafeText(err.Error()))
 			}
 		}()
@@ -1355,7 +1397,9 @@ func (m *managedDaemon) serveListeners(ctx context.Context) *managedListeners {
 	if m.adminL != nil {
 		go func() {
 			defer close(ls.adminDone)
-			if err := m.admin.Serve(actx, m.adminL); err != nil {
+			err := m.admin.Serve(actx, m.adminL)
+			m.listenerEnded(&m.adminEnded, "admin")
+			if err != nil {
 				m.logf("admin: stopped: %s", SafeText(err.Error()))
 			}
 		}()

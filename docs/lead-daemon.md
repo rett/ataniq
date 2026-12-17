@@ -40,6 +40,35 @@ An approved and confirmed dev desk start that passes preflight reaches the
 home bind and can start the holder and the lead.
 See the [managed desk guide](desk-control.md).
 
+### Managed control status
+
+A successful `ataniqd status` means the read-only daemon answered. Managed
+runs add a line such as
+
+```text
+managed-controls journal=ready desk=ready admin=ready seat_gate=ready
+```
+
+`status --json` gives the four strings in the top-level `managed_controls`
+object. Ordinary and older daemons omit it. Absence gives no evidence of
+control readiness. The daemon logs the same line once at startup after
+launching its listener goroutines. Later status requests take a fresh
+snapshot without opening a store or contacting a peer.
+
+- `ready` means the control journal opened and remains available. A ready
+  listener also required successful local setup and no observed server
+  exit. The desk needs a mapped principal.
+- `disabled` means the optional seat gate or admin socket was omitted.
+  A named admin socket still needs a desk and seat trust to serve.
+- `degraded` means a required component is unavailable. Journal failure
+  degrades all configured controls. Check the startup and listener logs.
+- `unknown` means the journal was busy. Retry status before relying on it.
+
+These are local observations. They give no assurance of successful accepts,
+seat connectivity, pairing, current home state, waiver validity or permission
+to start a lead. A startup line can become stale. Read-only status and the
+reconcile result remain available independently of control readiness.
+
 ### Managed control journal recovery
 
 Managed startup opens only a provisioned control store. An empty folder,
@@ -78,8 +107,8 @@ also prevents recovery.
 
 A crash, lost store, missing seal, broken journal or inconsistent marker
 leaves the desk, admin listener and seat gate off, even when the last
-visible journal line looks complete. Check the daemon log for
-`desk: off` even when read-only status is ready. For rollback, run
+visible journal line looks complete. Check `managed_controls` and the
+daemon log for `desk: off` even when status succeeds. For rollback, run
 `ataniqd check-key-add-rollback --managed CONFIG` as the configured
 daemon user. It checks the configured instance, takes the existing
 daemon lock read-only and verifies the sealed history against the
