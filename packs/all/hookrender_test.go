@@ -244,13 +244,19 @@ const fixtureHelperPin = "b6a57e19988c06dec1f6482c6eb6c1014ce66a99b456e0f3fcb0bb
 // Measure a synthetic delivery from the reviewed files.golden, independently
 // of the declaration, Preview and its matcher views. The golden formatter adds
 // one newline to the helper table but none to the documents.
-func fixtureDelivery(t *testing.T, b build) hookrender.Delivery {
+func fixtureDelivery(t *testing.T, b build, tree, agent string) hookrender.Delivery {
 	t.Helper()
 	raw := read(t, path.Join("..", string(b.name), "sandbox/testdata", b.version, "files.golden"))
 	docs, table, ok := strings.Cut(string(raw), "=== helper table ===\n")
 	if !ok {
 		t.Fatal("missing helper table fixture")
 	}
+	// Both goldens record the sample project in one quoted trust key.
+	// Scratch uses a different project, including inside these file bytes.
+	if strings.Count(docs, `"/work/sample"`) != 1 {
+		t.Fatal("expected one project trust key")
+	}
+	docs = strings.Replace(docs, `"/work/sample"`, `"`+tree+`"`, 1)
 	d := hookrender.Delivery{Pack: b.name, Version: b.version, Transport: pack.Terminal}
 	add := func(dest, kind string, bind pack.BindRole, role, content string) string {
 		sum := digest([]byte(content))
@@ -274,10 +280,14 @@ func fixtureDelivery(t *testing.T, b build) hookrender.Delivery {
 		file("/home/lead/.claude/settings.json", pack.ConfigOverlay, "user-settings")
 		file("/home/lead/.claude/settings.local.json", pack.ConfigOverlay, "local-settings")
 		file("/home/lead/.claude/.claude.json", "", "trust-entry")
-		agent := file("/home/lead/.claude/agents/reviewer.md", pack.ConfigOverlay, "agent")
-		add("/home/lead/.claude/agents", "folder", pack.ConfigOverlay, "", "reviewer.md "+agent+"\n")
+		var contents string
+		if agent == "reviewer" {
+			sum := file("/home/lead/.claude/agents/reviewer.md", pack.ConfigOverlay, "agent")
+			contents = "reviewer.md " + sum + "\n"
+		}
+		add("/home/lead/.claude/agents", "folder", pack.ConfigOverlay, "", contents)
 		add("/home/lead/.claude/plugins", "folder", pack.ConfigOverlay, "", "")
-		add("/work/sample/.claude", "folder", pack.TreeOverlay, "", "")
+		add(tree+"/.claude", "folder", pack.TreeOverlay, "", "")
 	case "codex":
 		file("/etc/codex/requirements.toml", pack.ProviderPolicy, "provider-policy")
 		file("/etc/codex/hooks.json", pack.ProviderPolicy, "managed-hooks")
@@ -299,7 +309,7 @@ func TestPinnedDelivery(t *testing.T) {
 			if b.name == "claude" {
 				s.Agent = "reviewer"
 			}
-			d := fixtureDelivery(t, b)
+			d := fixtureDelivery(t, b, "/work/sample", s.Agent)
 			if err := src.VerifyDelivery(s, fixtureHelperPin, d); err != nil {
 				t.Fatal(err)
 			}
