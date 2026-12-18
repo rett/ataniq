@@ -35,6 +35,7 @@ func NewGateV1() (*Holder, error) {
 // Supply the independently expected profile digest and the exact report
 // read from this gate, including LF. Keep both stable until return.
 // Even an ambiguous send consumes the attempt. Only success permits Exchange.
+// In strict mode this sends the endpoint only. Exchange verifies the receipt.
 func (h *Holder) SendPeer(ctx context.Context, gate syscall.Conn, profile string, line []byte) error {
 	if h == nil || h.state == nil || !h.state.CompareAndSwap(awaitingSend, sending) {
 		return ErrLink
@@ -68,6 +69,13 @@ func (h *Holder) send(ctx context.Context, gate syscall.Conn, profile string, li
 	}
 	// Pin both descriptors across sendmsg, even if Close races the call.
 	// Never retry, including EINTR, EAGAIN or a short write.
+	marker := peerMarkerV1
+	if h.recipient != nil {
+		if !h.recipient.live() {
+			return ErrLink
+		}
+		marker = strictMarkerV1
+	}
 	var sent bool
 	err = raw.Control(func(g uintptr) {
 		if !unixStream(int(g)) {
@@ -77,7 +85,7 @@ func (h *Holder) send(ctx context.Context, gate syscall.Conn, profile string, li
 			if !validPeer(p, g) || contextError(ctx) != nil || h.state.Load() != sending {
 				return
 			}
-			n, err := unix.SendmsgN(int(g), []byte{peerMarkerV1}, unix.UnixRights(int(p)), nil,
+			n, err := unix.SendmsgN(int(g), []byte{marker}, unix.UnixRights(int(p)), nil,
 				unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL)
 			sent = err == nil && n == 1
 		})
@@ -126,15 +134,16 @@ func validPeer(peer, gate uintptr) bool {
 
 // GateReceiver borrows the probe's gate. Copies share a single attempt.
 type GateReceiver struct {
-	gate syscall.Conn
-	used *atomic.Bool
+	gate   syscall.Conn
+	used   *atomic.Bool
+	marker byte
 }
 
 // NewGateReceiverV1 must be called exactly once per gate under NewGateV1's
 // prerequisites. The probe must have written its complete all-OK report
 // and must retain its exact bytes for the measurement and release checks.
 func NewGateReceiverV1(gate syscall.Conn) *GateReceiver {
-	return &GateReceiver{gate: gate, used: new(atomic.Bool)}
+	return &GateReceiver{gate: gate, used: new(atomic.Bool), marker: peerMarkerV1}
 }
 
 // Receive takes just the handoff, leaving the subsequent release on gate.
@@ -162,7 +171,7 @@ func (r *GateReceiver) Receive(ctx context.Context) (*os.File, error) {
 		var again bool
 		err := raw.Control(func(g uintptr) {
 			if unixStream(int(g)) && contextError(ctx) == nil {
-				peer, again = receivePeer(g)
+				peer, again = receivePeer(g, r.marker)
 			}
 		})
 		if cause := contextError(ctx); cause != nil || err != nil {
@@ -178,6 +187,12 @@ func (r *GateReceiver) Receive(ctx context.Context) (*os.File, error) {
 			if peer == nil {
 				return nil, ErrLink
 			}
+			if r.marker == strictMarkerV1 {
+				if err := sendReceipt(ctx, peer); err != nil {
+					peer.Close()
+					return nil, err
+				}
+			}
 			return peer, nil
 		}
 		select {
@@ -188,7 +203,7 @@ func (r *GateReceiver) Receive(ctx context.Context) (*os.File, error) {
 	}
 }
 
-func receivePeer(gate uintptr) (*os.File, bool) {
+func receivePeer(gate uintptr, marker byte) (*os.File, bool) {
 	// On Linux ancillary data is a stream barrier. One spare byte catches
 	// an oversized marker in this sendmsg without reading the next write.
 	var data [2]byte
@@ -203,7 +218,7 @@ func receivePeer(gate uintptr) (*os.File, bool) {
 	if fd < 0 {
 		return nil, false
 	}
-	if err != nil || n != 1 || data[0] != peerMarkerV1 || flags&(unix.MSG_CTRUNC|unix.MSG_TRUNC) != 0 ||
+	if err != nil || n != 1 || data[0] != marker || flags&(unix.MSG_CTRUNC|unix.MSG_TRUNC) != 0 ||
 		!validPeer(uintptr(fd), gate) {
 		unix.Close(fd)
 		return nil, false
