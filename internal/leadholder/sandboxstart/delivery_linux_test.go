@@ -11,10 +11,9 @@ import (
 	"time"
 
 	"ataniq/internal/hostlayout"
-	"ataniq/internal/leadholder/launchcommit"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
-	"ataniq/internal/leadsandbox/delivery"
+	"ataniq/internal/leadsandbox/deliverywire"
 	"ataniq/internal/leadsandbox/evidencelink"
 	"ataniq/internal/leadsandbox/startwire"
 )
@@ -27,8 +26,10 @@ type fakeDelivery struct {
 	log                       *eventLog
 	reply                     func(context.Context) error
 	line                      []byte
-	calls                     int
+	calls, closes             int
 }
+
+func (f *fakeDelivery) Close() { f.closes++ }
 
 func (f *fakeDelivery) Matches(b wire.LaunchBinding, approval string, projection []byte, profile string, want wire.LaunchRequirements) bool {
 	f.matches++
@@ -36,14 +37,40 @@ func (f *fakeDelivery) Matches(b wire.LaunchBinding, approval string, projection
 		f.profile == profile && f.want == want
 }
 
-func (f *fakeDelivery) Exchange(ctx context.Context, line []byte) (delivery.Evidence, error) {
+func (f *fakeDelivery) Exchange(ctx context.Context, line []byte) error {
 	f.calls++
 	f.log.add("delivery")
 	f.line = bytes.Clone(line)
 	if f.reply != nil {
-		return delivery.Evidence{}, f.reply(ctx)
+		return f.reply(ctx)
 	}
-	return delivery.Evidence{Files: 1}, nil
+	return nil
+}
+
+// The command cannot link either package. Compare both sides here so a
+// protocol change can't silently leave the holder accepting a different line.
+func TestDeliveryProtocol(t *testing.T) {
+	if deliveryLimit != evidencelink.MaxDuration {
+		t.Fatal("holder and evidence link deadlines differ")
+	}
+	r := newHRig(t)
+	profile := r.m.ProfileDigest
+	line := r.honestLine(profile)
+	for name, raw := range map[string][]byte{
+		"canonical":  line,
+		"profile":    r.honestLine(launchSum(nil)),
+		"missing LF": bytes.TrimSuffix(line, []byte("\n")),
+		"CRLF":       bytes.Replace(line, []byte("\n"), []byte("\r\n"), 1),
+		"space":      bytes.Replace(line, []byte("{"), []byte("{ "), 1),
+		"failed":     bytes.Replace(line, []byte(`"ok"`), []byte(`"failed"`), 1),
+		"unchecked":  bytes.Replace(line, []byte(`"ok"`), []byte(`"not-checked"`), 1),
+	} {
+		rep, err := assert.ParseProbeLine(raw)
+		got := err == nil && checkDeliveryReport(profile, raw, rep) == nil
+		if got != (name == "canonical") || got != deliverywire.ValidLine(profile, raw) {
+			t.Errorf("%s: holder accepted = %t, check delivery protocol", name, got)
+		}
+	}
 }
 
 // These cases use the complete starter protocol over pipes. No listeners
@@ -75,8 +102,8 @@ func TestHolderDelivery(t *testing.T) {
 					// Even a dev waiver cannot excuse delivery for a spec.
 					r.hcfg.Release = waivedRelease{r.rel, r.hcfg.Binding}
 				case "empty":
-					r.hcfg.seams.delivery = nil
-					r.hcfg.Delivery = &launchcommit.DeliveryExchange{}
+					x = &fakeDelivery{log: r.log}
+					r.hcfg.seams.delivery = x
 				case "binding":
 					x.binding.Holder.Store = "another-store"
 				case "approval":
@@ -124,6 +151,9 @@ func TestHolderDelivery(t *testing.T) {
 				_, err := r.runContext(ctx)
 				r.refusedWith(err, want, false)
 				r.notReleased()
+				if name != "missing" && x.closes != 1 {
+					t.Fatalf("exchange closed %d times", x.closes)
+				}
 				if invalidLine && x.matches != 0 {
 					t.Error("invalid report reached the delivery verifier")
 				}
@@ -190,12 +220,23 @@ func (r *hRig) interruptDelivery(name string, x *fakeDelivery, cancel context.Ca
 }
 
 func TestDeliveryRequiresSpecPolicy(t *testing.T) {
+	// The command cannot supply either check. Even a valid agreement and
+	// an explicit dev waiver must stop before the first host call.
 	r := newHRig(t)
 	r.hcfg.Host = nil
-	r.hcfg.seams.policyAndDelivery = nil
+	r.hcfg.seams = holderSeams{}
+	r.hcfg.Release = waivedRelease{r.rel, r.hcfg.Binding}
 	_, err := RunHolder(t.Context(), r.hcfg)
 	r.refusedWith(err, wire.StartNoRelease, false)
-	if slices.Contains(r.log.list(), "delivery") {
+
+	// A verifier alone must not substitute for pre-host policy.
+	r = newHRig(t)
+	x := r.hcfg.seams.delivery.(*fakeDelivery)
+	r.hcfg.Host = nil
+	r.hcfg.seams.policyAndDelivery = nil
+	_, err = RunHolder(t.Context(), r.hcfg)
+	r.refusedWith(err, wire.StartNoRelease, false)
+	if x.matches != 0 || x.closes != 1 || slices.Contains(r.log.list(), "delivery") {
 		t.Fatal("delivery substituted for pre-host policy")
 	}
 }

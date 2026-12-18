@@ -1,49 +1,61 @@
 package sandboxstart
 
 import (
+	"bytes"
 	"context"
 	"time"
 
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
-	"ataniq/internal/leadsandbox/delivery"
-	"ataniq/internal/leadsandbox/deliverywire"
-	"ataniq/internal/leadsandbox/evidencelink"
 )
 
-// Only the package's fake starter can substitute an exchange. HolderConfig
-// requires the concrete, single-use launchcommit verifier.
-type deliveryExchange interface {
+// DeliveryVerifier describes one attempt for the offline candidate adapter.
+// Only the package's tests can install one. Neither this interface nor a
+// successful exchange supplies the independent pre-host policy check.
+type DeliveryVerifier interface {
 	Matches(wire.LaunchBinding, string, []byte, string, wire.LaunchRequirements) bool
-	Exchange(context.Context, []byte) (delivery.Evidence, error)
+	Exchange(context.Context, []byte) error
+	Close()
 }
 
-func (h *holder) verifyDelivery() error {
-	if !deliverywire.ValidLine(h.pl.Digest, h.line) {
-		for _, r := range h.results {
-			if r.Status == assert.StatusFailed {
-				return refused(wire.StartInsideFailed, "an inside check failed")
-			}
+const deliveryLimit = 30 * time.Second
+
+// readReport has already required assert.ParseProbeLine on this exact line.
+// Delivery also requires the plan digest, canonical encoding and all OK,
+// even for a check the ordinary judgement would allow the probe to skip.
+func checkDeliveryReport(profile string, line []byte, rep assert.Report) error {
+	allOK := true
+	for _, r := range rep.Results {
+		if r.Status == assert.StatusFailed {
+			return refused(wire.StartInsideFailed, "an inside check failed")
 		}
+		if r.Status != assert.StatusOK {
+			allOK = false
+		}
+	}
+	if !allOK || rep.Digest != profile || !bytes.Equal(line, assert.EncodeLine(rep)) {
 		return refused(wire.StartNoRelease, "delivery requires a canonical all-OK report")
+	}
+	return nil
+}
+
+func (h *holder) verifyDelivery(rep assert.Report) error {
+	if err := checkDeliveryReport(h.pl.Digest, h.line, rep); err != nil {
+		return err
 	}
 	if err := h.beforeJudgement(); err != nil {
 		return err
 	}
 	x := h.cfg.seams.delivery
-	if x == nil {
-		x = h.cfg.Delivery
-	}
 	// checkLaunch verified the binding, projection hash and spec bytes.
 	// verifyManaged matched the plan to the managed sandbox profile.
-	if !x.Matches(h.cfg.Binding, h.cfg.ApprovedWrapperSHA256, h.mi.Raw, h.pl.Digest, h.cfg.Intent.Want) {
+	if x == nil || !x.Matches(h.cfg.Binding, h.cfg.ApprovedWrapperSHA256, h.mi.Raw, h.pl.Digest, h.cfg.Intent.Want) {
 		return refused(wire.StartNoRelease, "no matching delivery exchange")
 	}
-	ctx, cancel := context.WithTimeout(h.ctx, evidencelink.MaxDuration)
+	ctx, cancel := context.WithTimeout(h.ctx, deliveryLimit)
 	defer cancel()
 	err := h.withPeers(ctx, func(ctx context.Context) error {
-		_, err := x.Exchange(ctx, h.line)
-		return err
+		return x.Exchange(ctx, h.line)
 	})
 	if peerErr := h.beforeJudgement(); peerErr != nil {
 		return peerErr

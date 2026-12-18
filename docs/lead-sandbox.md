@@ -487,22 +487,26 @@ again before the sandbox sequence touches the host. That path produces no
 spec agreement.
 
 **Delivery after a spec agreement.** The [offline exchange](terminal-qualification.md#one-measurement-across-processes)
-and the holder's report checks exist. Only tests reach this step with
-a spec. After `reported`, before outside checks or `judged`, the holder
-requires the exact canonical probe line for its sandbox plan with every
-inside assertion OK. A failed assertion gives `inside-failed`. An unchecked
-result or a parseable alternative encoding such as CRLF gives `no-release`
-without calling the exchange. The dev proof-only exception above skips
-delivery and retains the ordinary assertion checks.
+implements the holder's verification interface outside the holder binary.
+`HolderConfig` exposes no way to install a verifier. A spec launch still
+fails before the first host call without independent policy verification.
+Only package tests supply both checks. After `reported`, before outside
+checks or `judged`, the holder requires the exact canonical probe line for
+its sandbox plan with every inside assertion OK. A failed assertion gives
+`inside-failed`. An unchecked result or a parseable alternative encoding
+such as CRLF gives `no-release` without calling the exchange. The dev
+proof-only exception above skips delivery and retains the ordinary
+assertion checks.
 
-The holder matches the unused exchange against the full binding, approved
+The holder requires a matching unused exchange for the full binding, approved
 version 4 wrapper digest, exact version 3 inputs, sandbox profile and
 complete negotiated requirements. The exchange checks the independent
 line again before sending the measurement key or request. It consumes
 the attempt even on failure. The holder watches the gate and starter
 during delivery and checks both again along with cancellation and expiry
-before accepting evidence. Success still requires outside checks,
-judgement and a separate release decision.
+before accepting evidence. The holder allows at most 30 seconds for the
+exchange and closes the attempt on every exit. Success still requires
+outside checks, judgement and a separate release decision.
 
 The live launch path lacks the approved commitment, independent policy
 verification and private descriptor handoff to a trusted measuring probe.
