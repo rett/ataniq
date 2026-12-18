@@ -12,6 +12,9 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // ErrLink covers all refusals except context cancellation and expiry.
@@ -21,10 +24,11 @@ var ErrLink = errors.New("evidence link failed")
 // MaxDuration bounds each endpoint even without a caller deadline.
 const MaxDuration = 30 * time.Second
 
-// Holder owns both local descriptors. Copies share the handoff and exchange.
+// Holder owns the socketpair and any recipient pin. Copies share one attempt.
 type Holder struct {
 	local, peer *os.File
 	state       *atomic.Uint32
+	recipient   *recipient
 }
 
 const (
@@ -66,6 +70,9 @@ func (h *Holder) Close() {
 		h.state.Store(spent)
 		h.peer.Close()
 		h.local.Close()
+		if h.recipient != nil {
+			h.recipient.pin.Close()
+		}
 	}
 }
 
@@ -80,14 +87,21 @@ type Response struct {
 // even on invalid input. Supply a fresh measurement-only key and context
 // in bootstrap, never a launch control secret. The caller owns those bytes
 // and should erase them after use. Exchange cannot inspect their meaning.
-// A gate holder refuses Exchange until SendPeer succeeds.
+// A gate holder refuses Exchange until SendPeer succeeds. A strict holder
+// waits for and verifies the receipt within the same deadline as the frames.
 func (h *Holder) Exchange(ctx context.Context, bootstrap, request []byte) (Response, error) {
 	if h == nil || h.state == nil || !h.state.CompareAndSwap(ready, spent) {
 		return Response{}, ErrLink
 	}
 	h.peer.Close()
+	if h.recipient != nil {
+		defer h.recipient.pin.Close()
+	}
 	var response Response
-	err := transact(ctx, h.local, func(context.Context) error {
+	err := transact(ctx, h.local, func(ctx context.Context) error {
+		if h.recipient != nil && (!h.recipient.prove(h.local) || contextError(ctx) != nil) {
+			return ErrLink
+		}
 		if toChild.write(h.local, bootstrap, request) != nil || !finishWrite(h.local) {
 			return ErrLink
 		}
@@ -151,16 +165,21 @@ func prepareChild(f *os.File) bool {
 
 func pairEndpoint(fd int) bool {
 	kind, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_TYPE)
-	local, lerr := syscall.Getsockname(fd)
-	peer, perr := syscall.Getpeername(fd)
 	return err == nil && kind == syscall.SOCK_STREAM &&
-		lerr == nil && perr == nil && unnamed(local) && unnamed(peer)
+		unnamed(fd, unix.SYS_GETSOCKNAME) && unnamed(fd, unix.SYS_GETPEERNAME)
 }
 
-// Linux syscall represents the unnamed address of a pair as "@".
-func unnamed(addr syscall.Sockaddr) bool {
-	a, ok := addr.(*syscall.SockaddrUnix)
-	return ok && (a.Name == "@" || a.Name == "")
+// Go decodes both an unnamed socket and the empty abstract name as "@".
+// Only the former returns just the family, with no sun_path bytes.
+func unnamed(fd int, op uintptr) bool {
+	var addr unix.RawSockaddrUnix
+	size := uint32(unsafe.Sizeof(addr))
+	_, _, errno := unix.Syscall(op, uintptr(fd), uintptr(unsafe.Pointer(&addr)), uintptr(unsafe.Pointer(&size)))
+	return errno == 0 && unnamedAddress(addr, size)
+}
+
+func unnamedAddress(addr unix.RawSockaddrUnix, size uint32) bool {
+	return addr.Family == unix.AF_UNIX && size == uint32(unsafe.Offsetof(addr.Path))
 }
 
 func finishWrite(f *os.File) bool {
