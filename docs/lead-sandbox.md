@@ -478,13 +478,40 @@ purposes.
 
 Only tests supply the independent launch requirements. The signed record and
 `lead.json` supply no pack spec digest. Even a matching agreement stops with
-`no-release` before host checks in the sandbox sequence because the holder
-has no independent managed policy and delivery verification. Release builds
+`no-release` before host checks because no live caller supplies the
+independent managed policy check. Release builds
 still refuse managed starts with `managed-not-ready`. The dev build can use
 the daemon's verified proof alone under the `pk4-client` waiver only when
 there is no spec expectation. The dev release checks the waiver and binding
 again before the sandbox sequence touches the host. That path produces no
 spec agreement.
+
+**Delivery after a spec agreement.** The [offline exchange](terminal-qualification.md#one-measurement-across-processes)
+implements the holder's verification interface outside the holder binary.
+`HolderConfig` exposes no way to install a verifier. A spec launch still
+fails before the first host call without independent policy verification.
+Only package tests supply both checks. After `reported`, before outside
+checks or `judged`, the holder requires the exact canonical probe line for
+its sandbox plan with every inside assertion OK. A failed assertion gives
+`inside-failed`. An unchecked result or a parseable alternative encoding
+such as CRLF gives `no-release` without calling the exchange. The dev
+proof-only exception above skips delivery and retains the ordinary
+assertion checks.
+
+The holder requires a matching unused exchange for the full binding, approved
+version 4 wrapper digest, exact version 3 inputs, sandbox profile and
+complete negotiated requirements. The exchange checks the independent
+line again before sending the measurement key or request. It consumes
+the attempt even on failure. The holder watches the gate and starter
+during delivery and checks both again along with cancellation and expiry
+before accepting evidence. The holder allows at most 30 seconds for the
+exchange and closes the attempt on every exit. Success still requires
+outside checks, judgement and a separate release decision.
+
+The live launch path lacks the approved commitment, independent policy
+verification and private descriptor handoff to a trusted measuring probe.
+The owner still needs [attended evidence](terminal-qualification.md#evidence-the-owner-still-needs)
+of effective mounts, policy and hook behavior for each exact build.
 
 For pinned version 3 managed inputs, the holder verifies the root-owned
 generation at `lead.d/skills/<instruction SHA-256>/sets/<manifest SHA-256>/`.
@@ -1056,11 +1083,10 @@ rejects canary inputs before any step and excuses no assertion.
 The eleven assertions of the design (revision 4, section 3.8) are the table in
 `assert`. The design lists the eleventh between 7 and 8; the table keeps its
 number, and it comes last. The probe makes the inside half of each that has one
-(1 to 8 and 11), once each, before it executes the agent. The holder would make
-the outside half of 1, 3, 5 and 7, then 9 and 10
-(`assert.RunOutside`; only the qualification harness calls it, and no holder
-does yet, except the holder in canary mode), after the probe has reported and
-before it accepts the start, add them to the probe's results and judge the whole. The report has no field that
+(1 to 8 and 11), once each, before it executes the agent. After the report
+and any required delivery check, the managed holder calls `assert.RunOutside`
+for the outside halves of 1, 3, 5 and 7, then 9 and 10. It adds them to
+the probe's results and judges the whole. The report has no field that
 says the sandbox as a whole passed or is supported.
 
 | No. | What is checked | Where |

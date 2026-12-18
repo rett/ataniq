@@ -3,6 +3,7 @@
 package all_test
 
 import (
+	"bytes"
 	"errors"
 	"path"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 	"ataniq/internal/leadcanary/provision"
 	"ataniq/internal/leadcanary/provision/hookrender"
 	"ataniq/internal/leadholder/sandboxstart"
+	"ataniq/internal/leadsandbox/deliverywire"
 	"ataniq/internal/leadsandbox/profile"
 	"ataniq/internal/pack"
 	"ataniq/packs/holder"
@@ -462,5 +464,238 @@ func checkBindDelivery(t *testing.T, b build, src hookrender.Source, s lp.Snapsh
 			}
 			refuse("policy over core file "+bind.Inside, bad, moved, moved, stores)
 		}
+	}
+}
+
+// TestDeliveryRequest stops at the holder's request. The common labels below
+// isolate the inventory pin across builds and reviewer choices. They represent
+// no approved binding, encoded spec, workload observation or launch authority.
+func TestDeliveryRequest(t *testing.T) {
+	var cases []deliveryRequest
+	for _, b := range builds {
+		agents := []string{""}
+		if b.name == "claude" {
+			agents = append(agents, "reviewer")
+		}
+		for _, agent := range agents {
+			cases = append(cases, requestInventory(t, b, agent))
+		}
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check(t)
+			for _, other := range cases {
+				if other.name != tc.name {
+					refuseDeliveryRequest(t, "pin from "+other.name, other.context, tc.binds, tc.preview)
+				}
+			}
+		})
+	}
+}
+
+type deliveryRequest struct {
+	name    string
+	context deliverywire.Context
+	binds   lp.DeliveryBinds
+	preview lp.DeliveryEvidence
+	scratch []lp.Measurement
+}
+
+func deliveryPin(t *testing.T, binds lp.DeliveryBinds, e lp.DeliveryEvidence) string {
+	t.Helper()
+	sum, err := deliverywire.PinsDigest(e.Identity, binds, e)
+	if err != nil || sum == "" {
+		t.Fatal("refused complete delivery pins")
+	}
+	return sum
+}
+
+func requestInventory(t *testing.T, b build, agent string) deliveryRequest {
+	t.Helper()
+	rt := profile.Runtime(b.name)
+	cfg, sb := policyScratch(t, rt, b.version)
+	src := source(t, rt, cfg.Role.Project())
+	s := lp.Snapshot{Pack: b.name, Version: b.version, Transport: pack.Terminal, Role: cfg.Role.String(), Agent: agent}
+	fixture := fixtureDelivery(t, b, src.Layout.Tree, agent)
+	policy := fixture.Rows[0]
+	in, err := provision.BuildInputs(cfg, sb, policy.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt == profile.Codex {
+		in.Sources.ManagedSettingsInside = policy.Dest // same concession as TestScratchDelivery
+	}
+	rows, err := sandboxstart.BindTable(in, 1000, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scratch []lp.Measurement
+	src.Layout.CoreRows = []string{"/ataniq/hook"}
+	for _, row := range rows {
+		if row.SourceRole == profile.RoleManagedSettings {
+			scratch = append(scratch, lp.Measurement{
+				Dest: row.Inside, Kind: "file", ReadOnly: row.Kind == profile.KindRoBind,
+				BindRole: pack.ProviderPolicy, Role: "provider-policy", SHA256: in.Sources.ManagedSettingsSHA256,
+			})
+		} else if row.Inside != "/" {
+			src.Layout.CoreRows = append(src.Layout.CoreRows, row.Inside)
+		}
+	}
+	if !slices.Equal(scratch, []lp.Measurement{policy}) {
+		t.Fatal("expected the single scratch policy row")
+	}
+	binds, declaration := pinnedBinds(t, b, src)
+	id := lp.DeliveryIdentity{
+		Pack: b.name, Version: b.version, Transport: pack.Terminal,
+		Builtin: string(b.name) + "@fixture+offline", DeclarationDigest: declaration,
+		ProfileDigest: digest([]byte("fixture request")), SpecDigest: digest([]byte("fixture spec")),
+		Epoch: 1, RegistryID: s.Role, IntentID: "fixture", Config: src.Layout.Config, Tree: src.Layout.Tree,
+	}
+	want := lp.DeliveryEvidence{Identity: id, Rows: slices.Clone(fixture.Rows)}
+	got := lp.DeliveryEvidence{Identity: id, Rows: previewRows(t, src, s)}
+	store := id.Config + "/sessions"
+	if rt == profile.Claude {
+		store = id.Config + "/projects"
+	}
+	if err := lp.VerifyBindDelivery(id, binds, want, got, []string{store}); err != nil {
+		t.Fatal(err)
+	}
+	// Preview visits the selected agent first. Give both independent lists
+	// the same order without dropping duplicates or copying any row across.
+	byDest := func(a, b lp.Measurement) int { return strings.Compare(a.Dest, b.Dest) }
+	slices.SortFunc(want.Rows, byDest)
+	slices.SortFunc(got.Rows, byDest)
+	if !slices.Equal(want.Rows, got.Rows) {
+		t.Fatal("preview differs from reviewed inventory")
+	}
+	c := deliverywire.Context{
+		BindingSHA256: digest([]byte("fixture binding")), WrapperSHA256: digest([]byte("fixture wrapper")),
+		ManifestSHA256: digest([]byte("fixture manifest")), SandboxProfileSHA256: digest([]byte("fixture sandbox")),
+		SpecSHA256: id.SpecDigest, HelperSHA256: fixtureHelperPin, PinsSHA256: deliveryPin(t, binds, want),
+	}
+	if deliveryPin(t, binds, got) != c.PinsSHA256 {
+		t.Fatal("preview pin differs from fixture")
+	}
+	name := string(b.name) + "/" + b.version
+	if agent != "" {
+		name += "/" + agent
+	}
+	return deliveryRequest{name, c, binds, got, scratch}
+}
+
+func refuseDeliveryRequest(t *testing.T, label string, ctx deliverywire.Context, selection lp.DeliveryBinds, e lp.DeliveryEvidence) {
+	t.Helper()
+	h, frame, key, err := deliverywire.NewRequest(ctx, e.Identity, selection, e)
+	if err != deliverywire.ErrRefused || h != (deliverywire.Holder{}) || frame != nil || key != (deliverywire.Key{}) {
+		t.Errorf("%s: expected refusal without holder, frame or key", label)
+	}
+}
+
+func (tc deliveryRequest) check(t *testing.T) {
+	c, binds, got := tc.context, tc.binds, tc.preview
+	id := got.Identity
+	h, frame, key, err := deliverywire.NewRequest(c, id, binds, got)
+	// The v1 frame places the canonical pins after length, challenge and
+	// context digest, before the MAC. Check the bytes actually sent.
+	const start, mac = 4 + 32 + 32, 32
+	if err != nil || h == (deliverywire.Holder{}) || len(frame) <= start+mac || len(frame) > deliverywire.MaxRequestBytes {
+		t.Fatal("missing complete delivery request")
+	}
+	if digest(frame[start:len(frame)-mac]) != c.PinsSHA256 {
+		t.Fatal("request does not carry the fixture pins")
+	}
+	copyKey := key
+	raw, err := key.Take()
+	if err != nil || raw == [32]byte{} || bytes.Contains(frame, raw[:]) {
+		t.Fatal("missing or exposed measurement key")
+	}
+	clear(raw[:])
+	if again, err := copyKey.Take(); err != deliverywire.ErrRefused || again != [32]byte{} {
+		t.Fatal("key copy survived consumption")
+	}
+
+	invalid := func(label string, selection lp.DeliveryBinds, e lp.DeliveryEvidence) {
+		t.Helper()
+		if sum, err := deliverywire.PinsDigest(id, selection, e); err != deliverywire.ErrRefused || sum != "" {
+			t.Errorf("%s: pinned invalid inventory", label)
+		}
+		refuseDeliveryRequest(t, label, c, selection, e)
+	}
+	changed := func(label string, selection lp.DeliveryBinds, e lp.DeliveryEvidence) string {
+		t.Helper()
+		sum := deliveryPin(t, selection, e)
+		if sum == c.PinsSHA256 {
+			t.Errorf("%s: unchanged pin", label)
+		}
+		refuseDeliveryRequest(t, label, c, selection, e)
+		return sum
+	}
+	// Scratch supplies at most the policy (TestScratchDelivery). Even
+	// granting every other file cannot replace a required folder root.
+	bad := got
+	bad.Rows = tc.scratch
+	invalid("scratch policy alone", binds, bad)
+	bad.Rows = slices.Clone(got.Rows)
+	bad.Rows[0], bad.Rows[1] = bad.Rows[1], bad.Rows[0]
+	changed("row order", binds, bad)
+	less := binds
+	less.Layout.CoreRows = slices.DeleteFunc(slices.Clone(binds.Layout.CoreRows), func(dest string) bool {
+		return dest == "/etc/hosts"
+	})
+	changed("missing core reservation", less, got)
+	stale := got
+	stale.Identity.DeclarationDigest = digest([]byte("other declaration"))
+	changed("other declaration", binds, stale)
+	for i, row := range got.Rows {
+		bad.Rows = slices.Clone(got.Rows)
+		bad.Rows[i].SHA256 = digest([]byte("changed content"))
+		switch {
+		case row.Kind == "folder" || row.Role == "agent":
+			invalid("inconsistent folder digest "+row.Dest, binds, bad)
+		case row.Role == "helper-binary":
+			// Even a new inventory pin cannot replace the separate helper pin.
+			other := c
+			other.PinsSHA256 = changed("helper binary", binds, bad)
+			refuseDeliveryRequest(t, "repinned helper binary", other, binds, bad)
+		default:
+			changed("changed "+row.Dest, binds, bad)
+		}
+		bad.Rows = slices.Delete(slices.Clone(got.Rows), i, i+1)
+		if row.Role == "agent" || row.Role == "trust-entry" {
+			// Neither file has a bind of its own. A consistent omission
+			// is structurally possible but must change the approved pin.
+			for j, parent := range bad.Rows {
+				if parent.Kind == "folder" {
+					bad.Rows[j].SHA256 = lp.FolderDigest(parent.Dest, bad.Rows)
+				}
+			}
+			changed("missing "+row.Dest, binds, bad)
+		} else {
+			invalid("missing "+row.Dest, binds, bad)
+		}
+	}
+	for i, d := range binds.Declared {
+		if d.Role != pack.SessionStore {
+			continue
+		}
+		other := binds
+		other.Declared = slices.Delete(slices.Clone(binds.Declared), i, i+1)
+		changed("missing store declaration", other, got)
+		other.Declared = slices.Clone(binds.Declared)
+		other.Declared[i].Inside += "-other"
+		changed("moved store", other, got)
+		// Neither declaration has optional binds. Exercise both decisions
+		// on a copy only, holding every immutable measurement fixed.
+		other.Declared[i] = d
+		other.Declared[i].Optional = true
+		invalid("missing store choice", other, got)
+		other.Optional = map[string]bool{d.Inside: true}
+		selected := c
+		selected.PinsSHA256 = changed("optional store selected", other, got)
+		other.Optional[d.Inside] = false
+		if changed("optional store omitted", other, got) == selected.PinsSHA256 {
+			t.Error("optional store decision left the pin unchanged")
+		}
+		refuseDeliveryRequest(t, "changed store choice", selected, other, got)
 	}
 }

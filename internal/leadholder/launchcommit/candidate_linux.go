@@ -49,11 +49,12 @@ type Facts struct {
 func (Facts) String() string     { return "launchcommit.Facts{redacted}" }
 func (f Facts) GoString() string { return f.String() }
 
-// Expectation owns only the secret-free delivery pins. Crossing into the
+// Expectation owns the secret-free pins and derived requirements. Crossing into the
 // workload requires separate authenticated transport bound to this launch.
 type Expectation struct {
 	Binds    lp.DeliveryBinds
 	Manifest lp.DeliveryEvidence
+	want     wire.LaunchRequirements
 }
 
 // DeliveryInputs supplies delivery.Verify in the final workload namespace.
@@ -100,5 +101,5 @@ func VerifyCandidate(c Candidate, f Facts, secret []byte) (Expectation, error) {
 		!bytes.Equal(c.Payload, expected.Payload) {
 		return Expectation{}, ErrInvalid
 	}
-	return Expectation{Binds: expected.Binds, Manifest: expected.Manifest}, nil
+	return Expectation{Binds: expected.Binds, Manifest: expected.Manifest, want: expected.Want}, nil
 }

@@ -493,7 +493,7 @@ func TestManagedHolderStart(t *testing.T) {
 				got = append(got, e)
 			}
 		}
-		if want := []string{"report read", "outside", "judged", "judged-served", "release asked", "release written"}; !slices.Equal(got, want) {
+		if want := []string{"report read", "delivery", "outside", "judged", "judged-served", "release asked", "release written"}; !slices.Equal(got, want) {
 			t.Errorf("events %v, want %v", got, want)
 		}
 	})

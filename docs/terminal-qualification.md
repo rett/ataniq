@@ -123,10 +123,13 @@ provider and does not qualify a mount namespace or a managed launch.
 
 ## Offline agreement and measurement on Linux
 
-Run the synthetic check without sockets, mounts or a provider.
+Run the synthetic holder checks without sockets, mounts or a provider.
 
 ```sh
-make doctor && sh scripts/go-tool.sh test ./internal/leadholder/launchcommit/
+make doctor && sh scripts/go-tool.sh test ./internal/leadholder/launchcommit/ \
+  -run '^Test(Candidate|DeliveryMatches|DeliveryInvalidLineConsumes|DeliveryVerification|DeliveryPreparation|DeliveryForHolder)'
+sh scripts/go-tool.sh test ./internal/leadholder/sandboxstart/ \
+  -run '^Test(HolderDelivery|DeliveryProtocol|DeliveryRequiresSpecPolicy|DeliveryDevProof)$'
 ```
 
 ### In the holder
@@ -164,41 +167,70 @@ allow substitutions. A transcript alone cannot establish freshness.
    received spec byte with the derived encoding. No peer value supplies
    an expectation. Success does not attest a completed ACK exchange.
 
-Failure returns no pins. Success returns an owned `Expectation` containing
-only the delivery identity, bind selection and immutable inventory. It
-contains no launch template, file contents, transcript or secret. The
-holder performs no filesystem measurement here.
+Failure returns no pins. Success retains the derived launch requirements
+privately. `DeliveryInputs` supplies only the delivery identity, bind
+selection and immutable inventory. The holder performs no filesystem
+measurement here.
 
-### In the workload
+### One measurement across processes
 
-The boundary requires an authenticated transport that binds the pins
-and the returning report to the same fresh launch, approved commitment
-and exact spec. This transport is missing. The in-memory expectation
-provides no authentication across processes. Keep the secret, transcript
-and holder inputs out of the workload.
+[`NewDeliveryExchange`](../internal/leadholder/launchcommit/exchange_linux.go)
+verifies the candidate and creates a private socket pair for one trusted
+pre-exec child. The holder keeps a separate snapshot of the requirements
+and seven digests covering the binding, approved wrapper, commitment,
+sandbox profile, launch spec, helper and delivery pins.
+[`Matches`](../internal/leadholder/launchcommit/match_linux.go) checks
+the binding, wrapper approval, exact version 3 projection including LF,
+sandbox profile and every launch requirement, including build, pack,
+hook frame, session and spec digest. It neither reads the bootstrap key
+nor reserves the attempt. All copies share closure and consumption.
 
-After authenticating the pins, a separate measuring process would call
-[`delivery.Verify(pins.DeliveryInputs())`](../internal/leadsandbox/delivery/delivery_linux.go)
-in the final mount namespace with workload credentials and stable inputs
-before execution. It checks effective mounts, file and folder hashes,
-absent optional paths and writable store destinations. Success returns
-counts. Failure returns zero evidence.
+The [offline adapter](../internal/leadholder/launchcommit/holder_linux.go)
+snapshots the attempt in `ForHolder` and returns only the verification
+verdict from `Exchange`. The compiler checks the adapter against the
+holder's interface. The [holder import guard](../cmd/ataniq-holder/imports_test.go)
+keeps the adapter and measurement packages out of the command. Only the
+holder package's tests can supply a verifier to `RunHolder`. They use a
+fake exchange over the simulated start sequence and compare the report
+rules and deadline with the offline protocol.
+
+The child writes its report on the independent report channel first.
+For a spec launch, the [holder](../internal/leadholder/sandboxstart/delivery_linux.go)
+checks the original bytes before matching. `Exchange` repeats the check
+before sending anything. Both require a canonical LF-terminated probe line
+for the sandbox profile with every inside result OK. An invalid line
+consumes the exchange and closes the link without sending the bootstrap.
+
+The private link provisions the context and a fresh measurement key.
+Keep the launch secret and transcript in the holder. The authenticated
+request binds a fresh challenge, context and pins.
+[`ServeDelivery`](../internal/leadsandbox/deliverywire/serve_linux.go)
+checks the request and the child's original report before calling
+[`delivery.Verify`](../internal/leadsandbox/delivery/delivery_linux.go).
+Measurement requires the final mount namespace, workload credentials
+and stable inputs. It checks effective mounts, file and folder hashes,
+absent optional paths and writable store destinations. The reply binds
+the request and exact report line to the counts. The holder compares the
+returned line byte for byte with the independent copy and verifies the
+reply. Failure or late cancellation yields no evidence and no retry.
 
 `TestCandidateMeasurement` uses a synthetic pack and a fake measurement
 with matching and changed file hashes. `TestCandidateRequiresActualHello`
 exercises edits that pass both MACs and negotiation, including invented
 session and hook support. `TestCandidateRefusesBeforeMeasurement` checks
 other substitutions, including valid MACs for another exchange or payload.
-These tests measure no host.
+The separate `TestDeliveryProcess` and `TestDeliveryWireProcess` checks
+use inherited sockets and test children with synthetic replies or
+measurements. These checks do not exercise a live sandbox.
 
 The [probe import guard](../cmd/ataniq-probe/imports_test.go) excludes
 direct imports of the verifier and delivery package. Only the managed
-file may import `sandboxstart`. The inside probe receives no authenticated
-delivery pins and its [report](../internal/leadsandbox/assert/report.go)
-has no delivery result bound to this launch and commitment. A missing
-report or delivery result cannot establish delivery. This offline check
-supplies no start permission, release frame, proof-only fallback or
-provider qualification.
+file may import `sandboxstart`. The managed commands do not provision
+the approved candidate and independent policy check, pass the private
+endpoint through the sandbox or run the responder in the inside probe.
+The ordinary [report](../internal/leadsandbox/assert/report.go) alone
+cannot establish delivery. The exchange grants no start permission,
+release frame, proof-only fallback or provider qualification.
 
 ## Evidence the owner still needs
 

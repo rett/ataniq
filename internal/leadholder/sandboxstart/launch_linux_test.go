@@ -49,6 +49,11 @@ func (r *hRig) installLaunch(t *testing.T) {
 	g.Agreed(b, c.Intent.Want, string(raw))
 	c.Evidence = g.Evidence()
 	c.seams.policyAndDelivery = func(got wire.LaunchSpec) bool { return reflect.DeepEqual(got, spec) }
+	c.ApprovedWrapperSHA256 = launchSum([]byte("approved wrapper"))
+	c.seams.delivery = &fakeDelivery{
+		binding: b, approval: c.ApprovedWrapperSHA256, inputs: string(r.raw),
+		profile: r.m.ProfileDigest, want: c.Intent.Want, log: r.log,
+	}
 }
 
 func TestLaunchRevalidation(t *testing.T) {
