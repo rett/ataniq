@@ -512,11 +512,15 @@ func unavailable(t *testing.T, reason string) {
 	t.Skip(reason)
 }
 
-// runBin runs this test binary as a child mode, with a pipe on stdin that
-// holds bytes, and returns its output and exit code.
+// runBin runs a test child with a pipe on stdin that holds bytes and
+// returns its output and exit code.
 func runBin(t *testing.T, mode string, env []string) (string, int) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], mode)
+	exe := os.Args[0]
+	if mode == "confined" {
+		exe = staticTestRenderer(t)
+	}
+	cmd := exec.Command(exe, mode)
 	cmd.Env = env
 	cmd.Dir = t.TempDir()
 	cmd.Stdin = strings.NewReader("data")
@@ -532,7 +536,7 @@ func runBin(t *testing.T, mode string, env []string) (string, int) {
 		code = ee.ExitCode()
 	}
 	if code != 0 && code != 77 {
-		t.Fatalf("child %s: exit %d\n%s%s", mode, code, out.String(), stderr.String())
+		t.Fatalf("child %s: exit %d (%s)\n%s%s", mode, code, cmd.ProcessState, out.String(), stderr.String())
 	}
 	return out.String(), code
 }
