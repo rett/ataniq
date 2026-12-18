@@ -126,7 +126,10 @@ provider and does not qualify a mount namespace or a managed launch.
 Run the synthetic holder checks without sockets, mounts or a provider.
 
 ```sh
-make doctor && sh scripts/go-tool.sh test ./internal/leadholder/launchcommit/ -run '^Test(Candidate|DeliveryMatches|DeliveryInvalidLineConsumes|DeliveryVerification|DeliveryPreparation)'
+make doctor && sh scripts/go-tool.sh test ./internal/leadholder/launchcommit/ \
+  -run '^Test(Candidate|DeliveryMatches|DeliveryInvalidLineConsumes|DeliveryVerification|DeliveryPreparation|DeliveryForHolder)'
+sh scripts/go-tool.sh test ./internal/leadholder/sandboxstart/ \
+  -run '^Test(HolderDelivery|DeliveryProtocol|DeliveryRequiresSpecPolicy|DeliveryDevProof)$'
 ```
 
 ### In the holder
@@ -181,6 +184,15 @@ the binding, wrapper approval, exact version 3 projection including LF,
 sandbox profile and every launch requirement, including build, pack,
 hook frame, session and spec digest. It neither reads the bootstrap key
 nor reserves the attempt. All copies share closure and consumption.
+
+The [offline adapter](../internal/leadholder/launchcommit/holder_linux.go)
+snapshots the attempt in `ForHolder` and returns only the verification
+verdict from `Exchange`. The compiler checks the adapter against the
+holder's interface. The [holder import guard](../cmd/ataniq-holder/imports_test.go)
+keeps the adapter and measurement packages out of the command. Only the
+holder package's tests can supply a verifier to `RunHolder`. They use a
+fake exchange over the simulated start sequence and compare the report
+rules and deadline with the offline protocol.
 
 The child writes its report on the independent report channel first.
 For a spec launch, the [holder](../internal/leadholder/sandboxstart/delivery_linux.go)

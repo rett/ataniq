@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"ataniq/internal/leadholder/launchcommit"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/mountpoints"
@@ -61,10 +60,8 @@ type HolderConfig struct {
 	Records                  assert.QualificationRecords
 	Release                  Releaser
 	After                    func(time.Duration) <-chan time.Time
-	// Delivery belongs to this attempt. RunHolder closes it on every exit.
 	// ApprovedWrapperSHA256 is the independent approval for the complete
 	// v4 definition. InputsSHA256 still covers InputsRaw, its v3 projection.
-	Delivery              *launchcommit.DeliveryExchange
 	ApprovedWrapperSHA256 string
 	// RenderGateDir is the host layout's folder of the render broker's gate
 	// socket (hostlayout RenderSocketDir), which the holder's command gives:
@@ -85,7 +82,7 @@ type holderSeams struct {
 	// policyAndDelivery lets the fake starter exercise the steps after
 	// revalidation. There is no production implementation.
 	policyAndDelivery func(wire.LaunchSpec) bool
-	delivery          deliveryExchange
+	delivery          DeliveryVerifier
 	// starterWatched is called once, on the sequence's goroutine, right
 	// after the starter's reader started, with its done channel.
 	starterWatched func(done <-chan struct{})
@@ -292,11 +289,7 @@ func (h *holder) starterCheck() error {
 // connections and start.sock, and returns a *ManagedError. It starts no
 // process and asks no tool for its version.
 func RunHolder(ctx context.Context, cfg HolderConfig) (HolderStarted, error) {
-	if cfg.Delivery != nil {
-		// Keep the same attempt through matching, exchange and cleanup.
-		// Copies share cancellation and one-shot consumption.
-		attempt := *cfg.Delivery
-		cfg.Delivery = &attempt
+	if attempt := cfg.seams.delivery; attempt != nil {
 		defer attempt.Close()
 	}
 	if cfg.After == nil {
@@ -718,7 +711,7 @@ func (h *holder) readReport() error {
 	if h.cfg.Evidence.proofOnly {
 		return nil
 	}
-	return h.verifyDelivery()
+	return h.verifyDelivery(rep)
 }
 
 // gateBeforeRelease is the refusal of a gate read that completed before the
