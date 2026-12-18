@@ -51,17 +51,38 @@ func New() (*Holder, *os.File, error) {
 }
 
 func newHolder(initial uint32) (*Holder, error) {
+	pair, err := newSocketPair()
+	if err != nil {
+		return nil, err
+	}
+	return pair.holder(initial, nil), nil
+}
+
+// An unbound pair has no transfer or exchange operations.
+type socketPair struct {
+	local, peer *os.File
+}
+
+func newSocketPair() (*socketPair, error) {
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC|syscall.SOCK_NONBLOCK, 0)
 	if err != nil {
 		return nil, ErrLink
 	}
-	h := &Holder{
+	return &socketPair{
 		local: os.NewFile(uintptr(fds[0]), "evidence-holder"),
 		peer:  os.NewFile(uintptr(fds[1]), "evidence-child"),
-		state: new(atomic.Uint32),
-	}
+	}, nil
+}
+
+func (p *socketPair) close() {
+	p.peer.Close()
+	p.local.Close()
+}
+
+func (p *socketPair) holder(initial uint32, pin *recipient) *Holder {
+	h := &Holder{local: p.local, peer: p.peer, state: new(atomic.Uint32), recipient: pin}
 	h.state.Store(initial)
-	return h, nil
+	return h
 }
 
 // Close abandons the exchange. It is safe to call repeatedly.

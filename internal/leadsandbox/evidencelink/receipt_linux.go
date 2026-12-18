@@ -21,43 +21,92 @@ type recipient struct {
 	uid uint32
 }
 
-// NewStrictGateV1 adds a mandatory recipient check to NewGateV1. Supply an
-// independently authenticated live probe PID, process pidfd and UID in the
-// holder's namespaces. The pidfd is borrowed only during construction.
-// Defer Close immediately. Never fall back to NewGateV1 on failure.
+// StrictGateReservation owns an armed pair for one attempt. Copies share
+// ownership. Exactly one BindRecipient or Close can claim the pair.
+type StrictGateReservation struct {
+	pending *atomic.Pointer[socketPair]
+}
+
+// ReserveStrictGateV1 creates and arms the private pair before the holder
+// filter denies socketpair. Defer Close immediately. After the final probe
+// identity is known, call BindRecipient once. Never fall back to NewGateV1.
 //
 // All NewGateV1 prerequisites still apply. Trusted exclusive gate inheritance
-// is essential: a receipt identifies a writer, cannot exclude other readers
-// or later forwarding, and assumes no privilege to forge credentials. The
-// fresh private pair binds the receipt to this attempt. Use SendPeer then
-// Exchange, with NewStrictGateReceiverV1 in the probe.
-func NewStrictGateV1(pid int, pidfd *os.File, uid uint32) (*Holder, error) {
-	if pid <= 0 || int(int32(pid)) != pid || pid == os.Getpid() || pidfd == nil || uid == ^uint32(0) {
+// is essential. A receipt identifies a writer and assumes no privilege to
+// forge credentials. It cannot exclude other readers or later forwarding.
+// The fresh private pair binds the receipt to this attempt.
+func ReserveStrictGateV1() (*StrictGateReservation, error) {
+	pair, err := newSocketPair()
+	if err != nil {
+		return nil, err
+	}
+	if !receiptOptions(int(pair.local.Fd()), 1) {
+		pair.close()
 		return nil, ErrLink
+	}
+	r := &StrictGateReservation{pending: new(atomic.Pointer[socketPair])}
+	r.pending.Store(pair)
+	return r, nil
+}
+
+func (r *StrictGateReservation) take() *socketPair {
+	if r == nil || r.pending == nil {
+		return nil
+	}
+	return r.pending.Swap(nil)
+}
+
+// Close abandons an unclaimed pair. If BindRecipient wins the race it
+// owns cleanup, including on failure. Close the returned Holder separately.
+func (r *StrictGateReservation) Close() {
+	if pair := r.take(); pair != nil {
+		pair.close()
+	}
+}
+
+// BindRecipient consumes the reservation even on invalid input. Supply an
+// independently authenticated live probe PID, process pidfd and UID in the
+// holder's namespaces. The pidfd is borrowed only during this call.
+// On success defer Holder.Close, then use SendPeer followed by Exchange,
+// with NewStrictGateReceiverV1 in the probe.
+func (r *StrictGateReservation) BindRecipient(pid int, pidfd *os.File, uid uint32) (*Holder, error) {
+	pair := r.take()
+	if pair == nil {
+		return nil, ErrLink
+	}
+	pin := pinRecipient(pid, pidfd, uid)
+	if pin == nil {
+		pair.close()
+		return nil, ErrLink
+	}
+	return pair.holder(awaitingSend, pin), nil
+}
+
+// NewStrictGateV1 combines ReserveStrictGateV1 and BindRecipient when the
+// independently authenticated probe is already known before filtering.
+func NewStrictGateV1(pid int, pidfd *os.File, uid uint32) (*Holder, error) {
+	r, err := ReserveStrictGateV1()
+	if err != nil {
+		return nil, err
+	}
+	return r.BindRecipient(pid, pidfd, uid)
+}
+
+func pinRecipient(pid int, pidfd *os.File, uid uint32) *recipient {
+	if pid <= 0 || int(int32(pid)) != pid || pid == os.Getpid() || pidfd == nil || uid == ^uint32(0) {
+		return nil
 	}
 	// Retain our own handle only if it names the same live kernel object.
 	// PID reuse between authentication and pidfd_open must fail closed.
 	fd, err := unix.PidfdOpen(pid, 0)
 	if err != nil {
-		return nil, ErrLink
+		return nil
 	}
 	if !sameProcess(pidfd, fd) {
 		unix.Close(fd)
-		return nil, ErrLink
+		return nil
 	}
-	h, err := newHolder(awaitingSend)
-	if err != nil {
-		unix.Close(fd)
-		return nil, ErrLink
-	}
-	h.recipient = &recipient{pin: os.NewFile(uintptr(fd), "evidence-probe"), pid: pid, uid: uid}
-	// No other reference to the pair exists yet. Arm the holder before
-	// even a racing probe could send its first byte.
-	if !receiptOptions(int(h.local.Fd()), 1) {
-		h.Close()
-		return nil, ErrLink
-	}
-	return h, nil
+	return &recipient{pin: os.NewFile(uintptr(fd), "evidence-probe"), pid: pid, uid: uid}
 }
 
 func receiptOptions(fd, value int) bool {

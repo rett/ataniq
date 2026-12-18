@@ -190,11 +190,35 @@ func (p *receiptProcess) wait(t *testing.T) {
 	}
 }
 
+func reserveStrict(t *testing.T) *StrictGateReservation {
+	t.Helper()
+	r, err := ReserveStrictGateV1()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.Close)
+	return r
+}
+
+func checkReceiptOptions(t *testing.T, local *os.File) {
+	t.Helper()
+	for _, opt := range []int{unix.SO_PASSCRED, unix.SO_PASSPIDFD} {
+		if got, err := unix.GetsockoptInt(int(local.Fd()), unix.SOL_SOCKET, opt); err != nil || got != 1 {
+			t.Fatal("missing receipt option before transfer")
+		}
+	}
+}
+
 func TestStrictGate(t *testing.T) {
 	for _, mode := range []string{
 		"intended", "substitute", "uid", "dead", "silent", "cancel", "close", "bad", "extra", "rights",
 	} {
 		t.Run(mode, func(t *testing.T) {
+			r := reserveStrict(t)
+			pair := r.pending.Load()
+			checkCloexec(t, pair.local)
+			checkCloexec(t, pair.peer)
+			checkReceiptOptions(t, pair.local)
 			child := startReceiptProcess(t, mode)
 			expected := child
 			if mode == "substitute" {
@@ -204,18 +228,23 @@ func TestStrictGate(t *testing.T) {
 			if mode == "uid" {
 				uid ^= 1
 			}
-			h, err := NewStrictGateV1(expected.cmd.Process.Pid, expected.pin, uid)
+			copyR := *r
+			h, err := r.BindRecipient(expected.cmd.Process.Pid, expected.pin, uid)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer h.Close()
+			if h.local != pair.local || h.peer != pair.peer || h.recipient == nil {
+				t.Fatal("binding replaced the reserved pair or omitted proof")
+			}
+			if other, err := copyR.BindRecipient(expected.cmd.Process.Pid, expected.pin, uid); other != nil || err != ErrLink {
+				other.Close()
+				t.Fatal("rebound reservation")
+			}
+			copyR.Close() // must not close the bound holder
 			copyH := *h
 			expected.pin.Close() // the attempt must retain its own live pin
-			for _, opt := range []int{unix.SO_PASSCRED, unix.SO_PASSPIDFD} {
-				if got, err := unix.GetsockoptInt(int(h.local.Fd()), unix.SOL_SOCKET, opt); err != nil || got != 1 {
-					t.Fatal("missing receipt option before transfer")
-				}
-			}
+			checkReceiptOptions(t, h.local)
 			if _, err := h.Exchange(t.Context(), []byte("measurement"), []byte("request")); err != ErrLink {
 				t.Fatal("premature exchange")
 			}
@@ -272,6 +301,114 @@ func TestStrictGate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStrictReservationRefusal(t *testing.T) {
+	child := startReceiptProcess(t, "idle")
+	pid, uid := child.cmd.Process.Pid, uint32(os.Getuid())
+	refuse := func(t *testing.T, r *StrictGateReservation, pid int, pin *os.File, uid uint32) {
+		t.Helper()
+		if h, err := r.BindRecipient(pid, pin, uid); h != nil || err != ErrLink {
+			h.Close()
+			t.Fatal("accepted invalid or spent reservation")
+		}
+	}
+	for _, r := range []*StrictGateReservation{nil, {}} {
+		r.Close()
+		refuse(t, r, pid, child.pin, uid)
+	}
+	for _, mode := range []string{"close", "pid", "uid", "pin"} {
+		t.Run(mode, func(t *testing.T) {
+			r := reserveStrict(t)
+			copyR := *r
+			pair := r.pending.Load()
+			switch mode {
+			case "close":
+				r.Close()
+				r.Close()
+			case "pid":
+				refuse(t, r, 0, child.pin, uid)
+			case "uid":
+				refuse(t, r, pid, child.pin, ^uint32(0))
+			case "pin":
+				refuse(t, r, pid, child.gate, uid)
+			}
+			checkClosed(t, pair.local, pair.peer)
+			refuse(t, &copyR, pid, child.pin, uid)
+		})
+	}
+	child.wait(t)
+}
+
+func TestStrictGateNoDowngrade(t *testing.T) {
+	child := startReceiptProcess(t, "idle")
+	r := reserveStrict(t)
+	h, err := r.BindRecipient(child.cmd.Process.Pid, child.pin, uint32(os.Getuid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	sender, probe := gatePair(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := h.SendPeer(ctx, sender, gateProfile, gateLine()); err != nil {
+		t.Fatal(err)
+	}
+	if peer, err := NewGateReceiverV1(probe).Receive(ctx); peer != nil || err != ErrLink {
+		t.Fatal("legacy receiver accepted strict transfer")
+	}
+	if _, err := h.Exchange(ctx, []byte("measurement"), []byte("request")); err != ErrLink {
+		t.Fatal("expected refusal after discarded handoff")
+	}
+	checkClosed(t, h.local, h.peer, h.recipient.pin)
+	child.wait(t)
+}
+
+func TestStrictReservationRace(t *testing.T) {
+	child := startReceiptProcess(t, "idle")
+	for _, mode := range []string{"bind", "close"} {
+		t.Run(mode, func(t *testing.T) {
+			r := reserveStrict(t)
+			pair := r.pending.Load()
+			start := make(chan struct{})
+			results := make(chan *Holder, 2)
+			for i := range 2 {
+				copyR := *r
+				go func() {
+					<-start
+					if mode == "close" && i == 0 {
+						copyR.Close()
+						results <- nil
+						return
+					}
+					h, err := copyR.BindRecipient(child.cmd.Process.Pid, child.pin, uint32(os.Getuid()))
+					if (h == nil && err != ErrLink) || (h != nil && err != nil) {
+						t.Errorf("inconsistent bind result: %v", err)
+					}
+					results <- h
+				}()
+			}
+			close(start)
+			a, b := <-results, <-results
+			defer a.Close()
+			defer b.Close()
+			if a != nil && b != nil || mode == "bind" && a == nil && b == nil {
+				t.Fatal("wrong number of owners")
+			}
+			for _, h := range []*Holder{a, b} {
+				if h != nil {
+					if h.local != pair.local || h.peer != pair.peer || h.recipient == nil ||
+						!h.recipient.live() || h.state.Load() != awaitingSend {
+						t.Fatal("incomplete binding")
+					}
+					h.Close()
+					checkClosed(t, h.recipient.pin)
+				}
+			}
+			checkClosed(t, pair.local, pair.peer)
+		})
+	}
+	child.wait(t)
 }
 
 func TestStrictPin(t *testing.T) {
