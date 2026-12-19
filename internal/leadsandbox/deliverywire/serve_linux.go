@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"syscall"
 
 	"ataniq/internal/leadsandbox/delivery"
 	"ataniq/internal/leadsandbox/evidencelink"
@@ -25,13 +26,39 @@ func MarshalBootstrap(expected Context, key Key) ([]byte, error) {
 	return append(expected.canonical(), k[:]...), nil
 }
 
-// ServeDelivery takes ownership of the inherited peer in the trusted probe,
+// ServeDelivery takes ownership of the private peer in the trusted probe,
 // in the final workload namespace with workload credentials, before any exec.
 // Supply the same stable, original LF-terminated bytes written to the holder.
 // The private pair is the trust boundary for provisioning the measurement key.
 // A failure (including cancellation) permits no retry or release.
 func ServeDelivery(ctx context.Context, peer *os.File, probeLine []byte) error {
 	return serve(ctx, peer, probeLine, delivery.Verify)
+}
+
+// ServeStrictGateV1 is the opt-in offline gate form of ServeDelivery.
+// Call once in the final trusted probe after writing the exact all-OK line
+// for the independently expected profile. Both ends must select strict v1.
+// Only this process may inherit the probe end of the authenticated private
+// Unix stream. Exclude aliases, buffered reads, forwarding and concurrent
+// release. A receipt identifies a writer and cannot exclude other readers.
+//
+// Receive and measurement share one deadline. The gate stays with the caller
+// for the separate release check. Any failure is terminal, with no fallback.
+func ServeStrictGateV1(ctx context.Context, gate syscall.Conn, profile string, probeLine []byte) error {
+	return serveStrictGateV1(ctx, gate, profile, probeLine, delivery.Verify)
+}
+
+func serveStrictGateV1(ctx context.Context, gate syscall.Conn, profile string, probeLine []byte, verify measure) error {
+	ctx, cancel := context.WithTimeout(ctx, evidencelink.MaxDuration)
+	defer cancel()
+	if !ValidLine(profile, probeLine) {
+		return ErrRefused
+	}
+	peer, err := evidencelink.NewStrictGateReceiverV1(gate).Receive(ctx)
+	if err != nil {
+		return err
+	}
+	return serve(ctx, peer, probeLine, verify)
 }
 
 func serve(ctx context.Context, peer *os.File, probeLine []byte, verify measure) error {

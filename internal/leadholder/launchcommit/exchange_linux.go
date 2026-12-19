@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"ataniq/internal/leadholder/wire"
@@ -25,6 +26,7 @@ type exchangeState struct {
 	want     wire.LaunchRequirements
 
 	link               *evidencelink.Holder
+	gate               syscall.Conn // borrowed only for a strict handoff
 	used, closed       atomic.Bool
 	holder             deliverywire.Holder
 	bootstrap, request []byte
@@ -119,19 +121,26 @@ func (x *DeliveryExchange) Close() {
 }
 
 // Exchange consumes the attempt even on cancellation or failure. Keep the
-// independently received probeLine stable throughout. The earlier of ctx's
-// deadline and evidencelink.MaxDuration bounds acceptance.
+// independently received probeLine stable throughout. For a strict attempt
+// this must be the exact line from the bound gate, including LF. The earlier
+// of ctx's deadline and evidencelink.MaxDuration bounds the entire handoff,
+// receipt, exchange and verification.
 func (x *DeliveryExchange) Exchange(ctx context.Context, probeLine []byte) (delivery.Evidence, error) {
 	if x == nil || x.state == nil || x.state.used.Swap(true) {
 		return delivery.Evidence{}, deliverywire.ErrRefused
 	}
 	s := x.state
 	defer s.discard()
+	defer s.link.Close()
 	ctx, cancel := context.WithTimeout(ctx, evidencelink.MaxDuration)
 	defer cancel()
 	if s.closed.Load() || !deliverywire.ValidLine(s.expected.SandboxProfileSHA256, probeLine) {
-		s.link.Close()
 		return delivery.Evidence{}, deliverywire.ErrRefused
+	}
+	if s.gate != nil {
+		if err := s.link.SendPeer(ctx, s.gate, s.expected.SandboxProfileSHA256, probeLine); err != nil {
+			return delivery.Evidence{}, err
+		}
 	}
 	response, err := s.link.Exchange(ctx, s.bootstrap, s.request)
 	if err != nil {
