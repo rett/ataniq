@@ -180,7 +180,7 @@ the artifact's digest without parsing the setting or duplicating the file.
 - Codex embeds the setting in the mandatory `config.toml` config overlay
   with role `config`. Even a selected optional file cannot carry trust.
 
-The canary [`TestManagedInventoryPreview`](../packs/all/managed_inventory_linux_test.go)
+The canary [`TestManagedInventoryPreview`](../packs/all/policy_delivery_linux_test.go)
 builds expectations from the holder's declaration pin and historical
 `files.golden` before calling `Source.Preview`. It checks Claude Code
 2.1.332 with and without `reviewer` and Codex 0.172.0 against independently
