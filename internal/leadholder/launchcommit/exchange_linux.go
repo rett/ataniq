@@ -119,6 +119,11 @@ func (x *DeliveryExchange) Close() {
 	}
 	s := x.state
 	s.closed.Store(true)
+	// A strict recheck may be waiting only on its context. Wake it even
+	// when Exchange owns the buffers and will discard them on return.
+	if s.cancel != nil {
+		s.cancel()
+	}
 	s.link.Close()
 	if !s.used.Swap(true) {
 		s.discard()

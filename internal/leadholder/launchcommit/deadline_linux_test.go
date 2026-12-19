@@ -79,7 +79,7 @@ func TestProbeDeadlineDelayedObservation(t *testing.T) {
 }
 
 func TestProbeDeadlineExchange(t *testing.T) {
-	for _, mode := range []string{"expire", "cancel", "shorten", "in flight"} {
+	for _, mode := range []string{"expire", "cancel", "shorten", "in flight", "alias close"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				x := newTrial(t)
@@ -108,6 +108,22 @@ func TestProbeDeadlineExchange(t *testing.T) {
 						t.Fatal("lost earlier exchange deadline")
 					}
 					return
+				case "alias close":
+					// Model Exchange owning the buffers while a copy closes.
+					s.used.Store(true)
+					combined, release := s.exchangeContext(ctx)
+					defer release()
+					bootstrap, request := bytes.Clone(s.bootstrap), bytes.Clone(s.request)
+					alias := *h
+					alias.Close()
+					synctest.Wait()
+					if s.bound.Err() != context.Canceled || combined.Err() != context.Canceled || ctx.Err() != nil {
+						t.Fatal("alias close did not promptly cancel only the attempt")
+					}
+					if !bytes.Equal(s.bootstrap, bootstrap) || !bytes.Equal(s.request, request) {
+						t.Fatal("alias erased buffers owned by Exchange")
+					}
+					return
 				case "in flight":
 					combined, release := s.exchangeContext(ctx)
 					defer release()
@@ -134,6 +150,82 @@ func TestProbeDeadlineExchange(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestProbeDeadlineAliasClose(t *testing.T) {
+	if !unprivilegedPeer(t) {
+		return
+	}
+	x := newTrial(t)
+	child := startGateProbe(t, "recheck")
+	l := peerLauncher(t, x.f, child.pid())
+	pin, owned := l.issue(t, child.pin)
+	h, err := reserveGate(t).Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, child.gate, pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	requireClosed(t, owned)
+	line := make([]byte, len(processReport("recheck")))
+	if _, err := io.ReadFull(child.gate, line); err != nil {
+		t.Fatal(err)
+	}
+
+	// The second observation has no socket read for transport closure to wake.
+	entered := make(chan struct{})
+	observed := make(chan error, 1)
+	l.onRead = func(ctx context.Context) error {
+		close(entered)
+		<-ctx.Done()
+		observed <- ctx.Err()
+		return nil // even a matching observation must now fail
+	}
+	done := make(chan struct{})
+	var got delivery.Evidence
+	go func() {
+		got, err = h.Exchange(t.Context(), line)
+		close(done)
+	}()
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatal("exchange ended before recheck", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing recheck")
+	}
+	alias := *h
+	closed := make(chan struct{})
+	go func() {
+		alias.Close()
+		close(closed)
+	}()
+	timeout := time.After(2 * time.Second)
+	for _, finished := range []chan struct{}{closed, done} {
+		select {
+		case <-finished:
+		case <-timeout:
+			t.Fatal("close or exchange stalled during recheck")
+		}
+	}
+	select {
+	case cause := <-observed:
+		if cause != context.Canceled {
+			t.Fatal("observer missed cancellation", cause)
+		}
+	case <-timeout:
+		t.Fatal("observer still waiting after close")
+	}
+	if err != context.Canceled || got != (delivery.Evidence{}) || l.calls != 2 {
+		t.Fatal("expected cancellation at recheck", err, l.calls)
+	}
+	if !bytes.Equal(h.state.bootstrap, make([]byte, len(h.state.bootstrap))) ||
+		!bytes.Equal(h.state.request, make([]byte, len(h.state.request))) {
+		t.Fatal("exchange retained private buffers")
+	}
+	if _, err := alias.Exchange(t.Context(), line); err != deliverywire.ErrRefused {
+		t.Fatal("reused cancelled exchange", err)
+	}
+	child.wait(t) // EOF before any bootstrap byte
 }
 
 // Exercise the real reservation, pidfd and private return on a socket-capable runner.

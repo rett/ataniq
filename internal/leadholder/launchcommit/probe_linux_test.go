@@ -386,7 +386,7 @@ func TestFinalProbeRecheck(t *testing.T) {
 			}
 			got, err := h.Exchange(ctx, line)
 			want := evidencelink.ErrLink
-			if mode == "cancel" {
+			if mode == "cancel" || mode == "close" {
 				want = context.Canceled
 			}
 			if err != want || got != (delivery.Evidence{}) || l.calls != 2 {
