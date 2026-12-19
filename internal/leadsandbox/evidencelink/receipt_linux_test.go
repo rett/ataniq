@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"testing"
@@ -12,6 +13,72 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestProbeLiveness(t *testing.T) {
+	invalid := []int{-1}
+	if math.MaxInt > math.MaxInt32 {
+		invalid = append(invalid, math.MaxInt)
+	}
+	for _, fd := range invalid {
+		if aliveWith(fd, func([]unix.PollFd, int) (int, error) {
+			t.Fatalf("polled invalid fd %d", fd)
+			return 0, nil
+		}) {
+			t.Fatalf("accepted invalid fd %d", fd)
+		}
+	}
+
+	type result struct {
+		n       int
+		revents int16
+		err     error
+	}
+	intr := result{n: -1, err: unix.EINTR}
+	exit := result{n: 1, revents: unix.POLLIN}
+	for _, tc := range []struct {
+		name  string
+		polls []result
+		want  bool
+	}{
+		{"live", []result{{}}, true},
+		{"live after interruption", []result{intr, {}}, true},
+		{"live on last attempt", []result{intr, intr, intr, {}}, true},
+		{"exhausted", []result{intr, intr, intr, intr}, false},
+		{"exit", []result{exit}, false},
+		{"exit after interruption", []result{intr, exit}, false},
+		{"hangup", []result{{revents: unix.POLLHUP}}, false},
+		{"poll error", []result{{revents: unix.POLLERR}}, false},
+		{"invalid", []result{{revents: unix.POLLNVAL}}, false},
+		{"unexpected event", []result{{revents: unix.POLLOUT}}, false},
+		{"interrupted with event", []result{{n: -1, revents: unix.POLLIN, err: unix.EINTR}}, false},
+		{"count without event", []result{{n: 1}}, false},
+		{"negative count", []result{{n: -1}}, false},
+		{"bad descriptor", []result{{n: -1, err: unix.EBADF}}, false},
+		{"other error after interruption", []result{intr, {err: unix.EAGAIN}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const fd = 17
+			calls := 0
+			got := aliveWith(fd, func(fds []unix.PollFd, timeout int) (int, error) {
+				if calls >= len(tc.polls) {
+					t.Fatal("unexpected extra poll")
+				}
+				want := unix.PollFd{Fd: fd, Events: unix.POLLIN}
+				if timeout != 0 || len(fds) != 1 || fds[0] != want {
+					t.Fatalf("poll %d got %+v, timeout %d, want [%+v], timeout 0", calls+1, fds, timeout, want)
+				}
+				r := tc.polls[calls]
+				calls++
+				// Clobber the inputs so a retry must rebuild the poll data.
+				fds[0] = unix.PollFd{Revents: r.revents}
+				return r.n, r.err
+			})
+			if got != tc.want || calls != len(tc.polls) {
+				t.Fatalf("got %v after %d polls, want %v after %d", got, calls, tc.want, len(tc.polls))
+			}
+		})
+	}
+}
 
 func TestUnnamedAddress(t *testing.T) {
 	a := unix.RawSockaddrUnix{Family: unix.AF_UNIX}
