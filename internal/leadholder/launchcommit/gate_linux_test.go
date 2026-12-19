@@ -322,6 +322,9 @@ func (p *gateProbe) wait(t *testing.T) {
 }
 
 func TestStrictDeliveryProcess(t *testing.T) {
+	if !unprivilegedPeer(t) {
+		return
+	}
 	for _, mode := range []string{"success", "alias", "changed", "replay", "old receiver", "substitute", "uid", "gid",
 		"profile", "failed", "space", "cancelled", "closed", "send failure", "cancel", "close", "deadline"} {
 		t.Run(mode, func(t *testing.T) {
@@ -334,7 +337,7 @@ func TestStrictDeliveryProcess(t *testing.T) {
 			if mode == "substitute" {
 				expected = startGateProbe(t, "idle")
 			}
-			launcher := syntheticLauncher(t, x.f, expected.pid())
+			launcher := peerLauncher(t, x.f, expected.pid())
 			if mode == "uid" {
 				launcher.want.uid++
 				launcher.got.child.uid++
