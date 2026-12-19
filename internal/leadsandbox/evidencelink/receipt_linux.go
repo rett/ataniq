@@ -19,6 +19,9 @@ type recipient struct {
 	pin *os.File
 	pid int
 	uid uint32
+	// Only set together by BindRecipientCheckedV2.
+	gid   uint32
+	check func(context.Context) bool
 }
 
 // StrictGateReservation owns an armed pair for one attempt. Copies share

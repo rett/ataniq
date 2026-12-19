@@ -16,6 +16,45 @@ import (
 
 const privateChild = "ATANIQ_TEST_PRIVATE_CHILD"
 
+func TestFinalProbeConfirmation(t *testing.T) {
+	// Model pidfd poll readiness with a pipe. The checked binding has
+	// already authenticated a process pidfd before reaching confirm.
+	for _, mode := range []string{"live", "exit before", "exit during", "cancel", "closed", "refused"} {
+		t.Run(mode, func(t *testing.T) {
+			pin, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pin.Close()
+			defer writer.Close()
+			if mode == "exit before" {
+				writer.Close()
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := 0
+			r := recipient{pin: pin, pid: 7, uid: 8, gid: 9, check: func(context.Context) bool {
+				calls++
+				switch mode {
+				case "exit during":
+					writer.Close()
+				case "cancel":
+					cancel()
+				case "closed":
+					pin.Close()
+				}
+				return mode != "refused"
+			}}
+			if !r.credentials(7, 8, 9) || r.credentials(7, 8, 10) || r.credentials(7, 9, 9) || r.credentials(8, 8, 9) {
+				t.Fatal("wrong credential check")
+			}
+			if r.confirm(ctx) != (mode == "live") || (calls == 0) != (mode == "exit before") {
+				t.Fatal("observation not bracketed by liveness checks")
+			}
+		})
+	}
+}
+
 func signalPrivate(t *testing.T, sync *os.File) {
 	t.Helper()
 	if _, err := sync.Write([]byte{1}); err != nil {
