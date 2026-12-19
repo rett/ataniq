@@ -12,6 +12,9 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // ErrLink covers all refusals except context cancellation and expiry.
@@ -21,35 +24,83 @@ var ErrLink = errors.New("evidence link failed")
 // MaxDuration bounds each endpoint even without a caller deadline.
 const MaxDuration = 30 * time.Second
 
-// Holder owns both local descriptors. Copies share the one exchange.
+// Holder owns the socketpair and any recipient pin. Copies share one attempt.
 type Holder struct {
 	local, peer *os.File
-	used        *atomic.Bool
+	state       *atomic.Uint32
+	recipient   *recipient
+	// V2 only. All copies can interrupt the rendezvous or the private
+	// exchange. A nil value inside active means Close won the race.
+	active *atomic.Pointer[os.File]
 }
+
+const (
+	awaitingSend uint32 = iota
+	sending
+	ready
+	spent
+)
 
 // New creates a private stream socketpair. Defer Holder.Close immediately,
 // including for a failed child start. The returned file is borrowed solely
 // for the trusted child's ExtraFiles. Do not duplicate it or pass it to
 // any other process. Call Exchange as soon as that child has started.
 func New() (*Holder, *os.File, error) {
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC|syscall.SOCK_NONBLOCK, 0)
+	h, err := newHolder(ready)
 	if err != nil {
-		return nil, nil, ErrLink
-	}
-	h := &Holder{
-		local: os.NewFile(uintptr(fds[0]), "evidence-holder"),
-		peer:  os.NewFile(uintptr(fds[1]), "evidence-child"),
-		used:  new(atomic.Bool),
+		return nil, nil, err
 	}
 	return h, h.peer, nil
 }
 
+func newHolder(initial uint32) (*Holder, error) {
+	pair, err := newSocketPair()
+	if err != nil {
+		return nil, err
+	}
+	return pair.holder(initial, nil), nil
+}
+
+// An unbound pair has no transfer or exchange operations.
+type socketPair struct {
+	local, peer *os.File
+}
+
+func newSocketPair() (*socketPair, error) {
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC|syscall.SOCK_NONBLOCK, 0)
+	if err != nil {
+		return nil, ErrLink
+	}
+	return &socketPair{
+		local: os.NewFile(uintptr(fds[0]), "evidence-holder"),
+		peer:  os.NewFile(uintptr(fds[1]), "evidence-child"),
+	}, nil
+}
+
+func (p *socketPair) close() {
+	p.peer.Close()
+	p.local.Close()
+}
+
+func (p *socketPair) holder(initial uint32, pin *recipient) *Holder {
+	h := &Holder{local: p.local, peer: p.peer, state: new(atomic.Uint32), recipient: pin}
+	h.state.Store(initial)
+	return h
+}
+
 // Close abandons the exchange. It is safe to call repeatedly.
 func (h *Holder) Close() {
-	if h != nil && h.used != nil {
-		h.used.Store(true)
+	if h != nil && h.state != nil {
+		h.state.Store(spent)
 		h.peer.Close()
-		h.local.Close()
+		if h.active == nil {
+			h.local.Close()
+		} else if f := h.active.Swap(nil); f != nil {
+			f.Close()
+		}
+		if h.recipient != nil {
+			h.recipient.pin.Close()
+		}
 	}
 }
 
@@ -59,23 +110,42 @@ type Response struct {
 	Reply, ProbeLine []byte
 }
 
-// Exchange drops the holder's copy of the child's endpoint, sends the
+// Exchange drops any remaining copy of the child's endpoint, sends the
 // bootstrap and request, and consumes one response. It closes the link
 // even on invalid input. Supply a fresh measurement-only key and context
 // in bootstrap, never a launch control secret. The caller owns those bytes
 // and should erase them after use. Exchange cannot inspect their meaning.
+// A gate holder refuses Exchange until SendPeer succeeds. A strict holder
+// verifies the receipt (V1) or private return (V2) within the frame deadline.
 func (h *Holder) Exchange(ctx context.Context, bootstrap, request []byte) (Response, error) {
-	if h == nil || h.used == nil || !h.used.CompareAndSwap(false, true) {
+	if h == nil || h.state == nil || !h.state.CompareAndSwap(ready, spent) {
 		return Response{}, ErrLink
 	}
 	h.peer.Close()
+	if h.recipient != nil {
+		defer h.recipient.pin.Close()
+	}
+	local := h.local
+	if h.active != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, MaxDuration)
+		defer cancel()
+		var err error
+		local, err = h.receivePrivate(ctx)
+		if err != nil {
+			return Response{}, err
+		}
+	}
 	var response Response
-	err := transact(ctx, h.local, func(context.Context) error {
-		if toChild.write(h.local, bootstrap, request) != nil || !finishWrite(h.local) {
+	err := transact(ctx, local, func(ctx context.Context) error {
+		if h.recipient != nil && (!h.verified(local) || contextError(ctx) != nil) {
+			return ErrLink
+		}
+		if toChild.write(local, bootstrap, request) != nil || !finishWrite(local) {
 			return ErrLink
 		}
 		var err error
-		response.Reply, response.ProbeLine, err = toHolder.read(h.local)
+		response.Reply, response.ProbeLine, err = toHolder.read(local)
 		return err
 	})
 	if err != nil {
@@ -84,11 +154,20 @@ func (h *Holder) Exchange(ctx context.Context, bootstrap, request []byte) (Respo
 	return response, nil
 }
 
+func (h *Holder) verified(local *os.File) bool {
+	if h.active == nil {
+		return h.recipient.prove(local)
+	}
+	// V2 has already verified both identities. Recheck liveness immediately
+	// before writing, and never write to the rendezvous.
+	return local != h.local && h.active.Load() == local && h.recipient.live()
+}
+
 // Measure must honor the context and authenticate the request before use.
 // Its inputs are borrowed only for this call. Its errors stay in the child.
 type Measure func(ctx context.Context, bootstrap, request []byte) (Response, error)
 
-// Serve takes exclusive ownership of the file inherited from New, restores
+// Serve takes exclusive ownership of the inherited or received peer, restores
 // close-on-exec before measurement and closes it on every return. Call this
 // once in the trusted child before starting any other process. Measure runs
 // synchronously, only after the complete request and EOF.
@@ -127,19 +206,28 @@ func prepareChild(f *os.File) bool {
 	var ok bool
 	err = raw.Control(func(fd uintptr) {
 		_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, fd, syscall.F_SETFD, syscall.FD_CLOEXEC)
-		kind, err := syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_TYPE)
-		local, lerr := syscall.Getsockname(int(fd))
-		peer, perr := syscall.Getpeername(int(fd))
-		ok = errno == 0 && err == nil && kind == syscall.SOCK_STREAM &&
-			lerr == nil && perr == nil && unnamed(local) && unnamed(peer)
+		ok = errno == 0 && pairEndpoint(int(fd))
 	})
 	return err == nil && ok
 }
 
-// Linux syscall represents the unnamed address of a pair as "@".
-func unnamed(addr syscall.Sockaddr) bool {
-	a, ok := addr.(*syscall.SockaddrUnix)
-	return ok && (a.Name == "@" || a.Name == "")
+func pairEndpoint(fd int) bool {
+	kind, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_TYPE)
+	return err == nil && kind == syscall.SOCK_STREAM &&
+		unnamed(fd, unix.SYS_GETSOCKNAME) && unnamed(fd, unix.SYS_GETPEERNAME)
+}
+
+// Go decodes both an unnamed socket and the empty abstract name as "@".
+// Only the former returns just the family, with no sun_path bytes.
+func unnamed(fd int, op uintptr) bool {
+	var addr unix.RawSockaddrUnix
+	size := uint32(unsafe.Sizeof(addr))
+	_, _, errno := unix.Syscall(op, uintptr(fd), uintptr(unsafe.Pointer(&addr)), uintptr(unsafe.Pointer(&size)))
+	return errno == 0 && unnamedAddress(addr, size)
+}
+
+func unnamedAddress(addr unix.RawSockaddrUnix, size uint32) bool {
+	return addr.Family == unix.AF_UNIX && size == uint32(unsafe.Offsetof(addr.Path))
 }
 
 func finishWrite(f *os.File) bool {
@@ -168,12 +256,19 @@ func transact(parent context.Context, f *os.File, exchange func(context.Context)
 	stop := context.AfterFunc(ctx, func() { f.Close() })
 	defer stop()
 	err := exchange(ctx)
-	if cause := ctx.Err(); cause != nil {
+	if cause := contextError(ctx); cause != nil {
 		return cause
 	}
+	return err
+}
+
+func contextError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// The I/O deadline may fire before the context timer runs.
-	if !time.Now().Before(deadline) {
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
 		return context.DeadlineExceeded
 	}
-	return err
+	return nil
 }

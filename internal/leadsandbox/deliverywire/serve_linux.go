@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"syscall"
 
 	"ataniq/internal/leadsandbox/delivery"
 	"ataniq/internal/leadsandbox/evidencelink"
@@ -25,13 +26,41 @@ func MarshalBootstrap(expected Context, key Key) ([]byte, error) {
 	return append(expected.canonical(), k[:]...), nil
 }
 
-// ServeDelivery takes ownership of the inherited peer in the trusted probe,
+// ServeDelivery takes ownership of the private peer in the trusted probe,
 // in the final workload namespace with workload credentials, before any exec.
 // Supply the same stable, original LF-terminated bytes written to the holder.
 // The private pair is the trust boundary for provisioning the measurement key.
 // A failure (including cancellation) permits no retry or release.
 func ServeDelivery(ctx context.Context, peer *os.File, probeLine []byte) error {
 	return serve(ctx, peer, probeLine, delivery.Verify)
+}
+
+// ServeStrictGateV2 is the opt-in offline gate form of ServeDelivery.
+// Call once in the confined, independently pinned final probe after writing
+// the exact all-OK line for the independently expected profile. Both ends
+// must select V2 and authenticate the private connected Unix stream gate.
+// Trust the holder and keep its endpoints exclusive. Exclude buffered reads
+// and concurrent release.
+// The probe must be able to create a socketpair and send one endpoint back.
+// Do not forward, duplicate or allow inheritance of the private endpoints.
+//
+// Receive and measurement share one deadline. The gate stays with the caller
+// for the separate release check. Any failure is terminal, with no fallback.
+func ServeStrictGateV2(ctx context.Context, gate syscall.Conn, profile string, probeLine []byte) error {
+	return serveStrictGateV2(ctx, gate, profile, probeLine, delivery.Verify)
+}
+
+func serveStrictGateV2(ctx context.Context, gate syscall.Conn, profile string, probeLine []byte, verify measure) error {
+	ctx, cancel := context.WithTimeout(ctx, evidencelink.MaxDuration)
+	defer cancel()
+	if !ValidLine(profile, probeLine) {
+		return ErrRefused
+	}
+	peer, err := evidencelink.NewStrictGateReceiverV2(gate).Receive(ctx)
+	if err != nil {
+		return err
+	}
+	return serve(ctx, peer, probeLine, verify)
 }
 
 func serve(ctx context.Context, peer *os.File, probeLine []byte, verify measure) error {
