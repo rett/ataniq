@@ -34,6 +34,42 @@ func ReserveStrictGateV2() (*StrictGateReservation, error) {
 	return reserveStrictGate(true)
 }
 
+// BindRecipientCheckedV2 consumes a V2 reservation like BindRecipient, also
+// checking the GID on both kernel proofs. The trusted, bounded check must
+// honor its context and authenticate the same process on every call. It runs
+// once here and again after the private return proofs, before any frame.
+func (r *StrictGateReservation) BindRecipientCheckedV2(ctx context.Context, pid int, pidfd *os.File, uid, gid uint32, check func(context.Context) bool) (*Holder, error) {
+	if r == nil || !r.privateReturn || check == nil || gid == ^uint32(0) {
+		r.Close()
+		return nil, ErrLink
+	}
+	h, err := r.BindRecipient(pid, pidfd, uid)
+	if err != nil {
+		return nil, err
+	}
+	h.recipient.gid, h.recipient.check = gid, check
+	if !h.recipient.confirm(ctx) {
+		h.Close()
+		return nil, ErrLink
+	}
+	return h, nil
+}
+
+func (r *recipient) confirm(ctx context.Context) bool {
+	if r.check == nil {
+		return r.live()
+	}
+	if contextError(ctx) != nil || !r.live() {
+		return false
+	}
+	ok := r.check(ctx)
+	return r.live() && ok && contextError(ctx) == nil
+}
+
+func (r *recipient) credentials(pid, uid, gid uint32) bool {
+	return pid == uint32(r.pid) && uid == r.uid && (r.check == nil || gid == r.gid)
+}
+
 // NewStrictGateReceiverV2 borrows the authenticated gate once, after
 // confinement and the complete all-OK report. Receive returns the probe's
 // exclusive measurement endpoint for Serve. Keep the same caller deadline
@@ -143,7 +179,7 @@ func (r *recipient) readReturn(rendezvous uintptr) (*os.File, bool) {
 // process. Linux records both peer identities at socketpair creation.
 func (r *recipient) createdByProbe(fd int) bool {
 	cred, err := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED)
-	if err != nil || int(cred.Pid) != r.pid || cred.Uid != r.uid {
+	if err != nil || !r.credentials(uint32(cred.Pid), cred.Uid, cred.Gid) {
 		return false
 	}
 	pidfd, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_PEERPIDFD)
@@ -179,8 +215,7 @@ func (r *recipient) takeReturn(control []byte) int {
 		switch h.Type {
 		case unix.SCM_CREDENTIALS:
 			valid = valid && !credentials && len(data) == unix.SizeofUcred &&
-				binary.NativeEndian.Uint32(data) == uint32(r.pid) &&
-				binary.NativeEndian.Uint32(data[4:]) == r.uid
+				r.credentials(binary.NativeEndian.Uint32(data), binary.NativeEndian.Uint32(data[4:]), binary.NativeEndian.Uint32(data[8:]))
 			credentials = true
 		case unix.SCM_RIGHTS, unix.SCM_PIDFD:
 			valid = valid && len(data) == 4
