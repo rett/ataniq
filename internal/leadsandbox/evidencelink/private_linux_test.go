@@ -3,6 +3,7 @@ package evidencelink
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -254,14 +255,15 @@ func TestPrivateReturnExchange(t *testing.T) {
 				forwardPrivate(t, sync, alias)
 			}
 			awaitPrivate(t, sync)
+			if mode == "dead" {
+				child.wait(t) // Reap before starting the exchange deadline.
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 			want := ErrLink
 			switch mode {
 			case "success", "alias":
 				want = nil
-			case "dead":
-				child.wait(t)
 			case "silent":
 				short, stop := context.WithTimeout(ctx, 50*time.Millisecond)
 				defer stop()
@@ -301,6 +303,14 @@ func TestPrivateReturnExchange(t *testing.T) {
 			checkClosed(t, h.peer, h.local, h.recipient.pin)
 			if _, err := h.Exchange(t.Context(), nil, nil); err != ErrLink {
 				t.Fatal("exchange replay")
+			}
+			if mode == "dead" {
+				// The failed liveness check leaves the return and its right
+				// unread. Linux may report one reset before EOF on the alias.
+				var b [1]byte
+				if n, err := alias.Read(b[:]); n != 0 || (err != io.EOF && !errors.Is(err, unix.ECONNRESET)) {
+					t.Fatalf("expected empty alias after probe exit, got %d, %v", n, err)
+				}
 			}
 			if mode != "success" {
 				expectEOF(t, alias) // no frame header, bootstrap or request
