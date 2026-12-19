@@ -29,6 +29,9 @@ type Holder struct {
 	local, peer *os.File
 	state       *atomic.Uint32
 	recipient   *recipient
+	// V2 only. All copies can interrupt the rendezvous or the private
+	// exchange. A nil value inside active means Close won the race.
+	active *atomic.Pointer[os.File]
 }
 
 const (
@@ -90,7 +93,11 @@ func (h *Holder) Close() {
 	if h != nil && h.state != nil {
 		h.state.Store(spent)
 		h.peer.Close()
-		h.local.Close()
+		if h.active == nil {
+			h.local.Close()
+		} else if f := h.active.Swap(nil); f != nil {
+			f.Close()
+		}
 		if h.recipient != nil {
 			h.recipient.pin.Close()
 		}
@@ -109,7 +116,7 @@ type Response struct {
 // in bootstrap, never a launch control secret. The caller owns those bytes
 // and should erase them after use. Exchange cannot inspect their meaning.
 // A gate holder refuses Exchange until SendPeer succeeds. A strict holder
-// waits for and verifies the receipt within the same deadline as the frames.
+// verifies the receipt (V1) or private return (V2) within the frame deadline.
 func (h *Holder) Exchange(ctx context.Context, bootstrap, request []byte) (Response, error) {
 	if h == nil || h.state == nil || !h.state.CompareAndSwap(ready, spent) {
 		return Response{}, ErrLink
@@ -118,22 +125,42 @@ func (h *Holder) Exchange(ctx context.Context, bootstrap, request []byte) (Respo
 	if h.recipient != nil {
 		defer h.recipient.pin.Close()
 	}
+	local := h.local
+	if h.active != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, MaxDuration)
+		defer cancel()
+		var err error
+		local, err = h.receivePrivate(ctx)
+		if err != nil {
+			return Response{}, err
+		}
+	}
 	var response Response
-	err := transact(ctx, h.local, func(ctx context.Context) error {
-		if h.recipient != nil && (!h.recipient.prove(h.local) || contextError(ctx) != nil) {
+	err := transact(ctx, local, func(ctx context.Context) error {
+		if h.recipient != nil && (!h.verified(local) || contextError(ctx) != nil) {
 			return ErrLink
 		}
-		if toChild.write(h.local, bootstrap, request) != nil || !finishWrite(h.local) {
+		if toChild.write(local, bootstrap, request) != nil || !finishWrite(local) {
 			return ErrLink
 		}
 		var err error
-		response.Reply, response.ProbeLine, err = toHolder.read(h.local)
+		response.Reply, response.ProbeLine, err = toHolder.read(local)
 		return err
 	})
 	if err != nil {
 		return Response{}, err
 	}
 	return response, nil
+}
+
+func (h *Holder) verified(local *os.File) bool {
+	if h.active == nil {
+		return h.recipient.prove(local)
+	}
+	// V2 has already verified both identities. Recheck liveness immediately
+	// before writing, and never write to the rendezvous.
+	return local != h.local && h.active.Load() == local && h.recipient.live()
 }
 
 // Measure must honor the context and authenticate the request before use.

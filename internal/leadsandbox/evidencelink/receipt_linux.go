@@ -24,7 +24,8 @@ type recipient struct {
 // StrictGateReservation owns an armed pair for one attempt. Copies share
 // ownership. Exactly one BindRecipient or Close can claim the pair.
 type StrictGateReservation struct {
-	pending *atomic.Pointer[socketPair]
+	pending       *atomic.Pointer[socketPair]
+	privateReturn bool
 }
 
 // ReserveStrictGateV1 creates and arms the private pair before the holder
@@ -36,6 +37,10 @@ type StrictGateReservation struct {
 // forge credentials. It cannot exclude other readers or later forwarding.
 // The fresh private pair binds the receipt to this attempt.
 func ReserveStrictGateV1() (*StrictGateReservation, error) {
+	return reserveStrictGate(false)
+}
+
+func reserveStrictGate(privateReturn bool) (*StrictGateReservation, error) {
 	pair, err := newSocketPair()
 	if err != nil {
 		return nil, err
@@ -44,7 +49,7 @@ func ReserveStrictGateV1() (*StrictGateReservation, error) {
 		pair.close()
 		return nil, ErrLink
 	}
-	r := &StrictGateReservation{pending: new(atomic.Pointer[socketPair])}
+	r := &StrictGateReservation{pending: new(atomic.Pointer[socketPair]), privateReturn: privateReturn}
 	r.pending.Store(pair)
 	return r, nil
 }
@@ -68,7 +73,7 @@ func (r *StrictGateReservation) Close() {
 // independently authenticated live probe PID, process pidfd and UID in the
 // holder's namespaces. The pidfd is borrowed only during this call.
 // On success defer Holder.Close, then use SendPeer followed by Exchange,
-// with NewStrictGateReceiverV1 in the probe.
+// with the matching version of NewStrictGateReceiver in the probe.
 func (r *StrictGateReservation) BindRecipient(pid int, pidfd *os.File, uid uint32) (*Holder, error) {
 	pair := r.take()
 	if pair == nil {
@@ -79,7 +84,12 @@ func (r *StrictGateReservation) BindRecipient(pid int, pidfd *os.File, uid uint3
 		pair.close()
 		return nil, ErrLink
 	}
-	return pair.holder(awaitingSend, pin), nil
+	h := pair.holder(awaitingSend, pin)
+	if r.privateReturn {
+		h.active = new(atomic.Pointer[os.File])
+		h.active.Store(h.local)
+	}
+	return h, nil
 }
 
 // NewStrictGateV1 combines ReserveStrictGateV1 and BindRecipient when the
