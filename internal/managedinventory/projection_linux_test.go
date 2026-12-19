@@ -350,3 +350,90 @@ func TestProjectionHolder(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectionTotalBytes(t *testing.T) {
+	a, r := fixture(false)
+	// Reuse one backing array. Every destination still counts in full.
+	data := make([]byte, delivery.MaxFileBytes)
+	full := sum(data)
+	for _, i := range []int{binary, table, policy} {
+		r.Sources[i].Data = data
+		a.Artifacts[i].SHA256 = full
+	}
+	a.HelperSHA256 = full
+	left := delivery.MaxTotalBytes - 3*len(data) - len(r.Sources[child].Data) - len(r.Sources[nested].Data)
+	setTrust := func(n int) {
+		a.TrustFile = data[:n]
+		r.Sources[config].Data = data[:n]
+		a.Artifacts[config].SHA256 = sum(data[:n])
+	}
+	setTrust(left)
+	project(t, a, r)
+	setTrust(left + 1)
+	p, err := mi.Project(a, r)
+	refused(t, p, err)
+}
+
+func TestProjectionEntryLimits(t *testing.T) {
+	// Add sorted children before "a". All share the implied directory "0".
+	// Each numbered subtree contributes its own distinct implied parents.
+	expand := func(count, parents int) (mi.Approval, mi.Rendered) {
+		a, r := fixture(false)
+		var files []mi.Source
+		var pins []mi.Artifact
+		var listing strings.Builder
+		for i := range count {
+			depth := parents / count
+			if i < parents%count {
+				depth++
+			}
+			rel := fmt.Sprintf("0/%03d/", i) + strings.Repeat("d/", depth-1) + "file"
+			m := mi.Mapping{
+				Source: "docs/" + rel, Dest: "/config/docs/" + rel, Kind: "file",
+				Role: fmt.Sprintf("file-%d", i), BindRole: pack.ConfigOverlay, ReadOnly: true,
+			}
+			files = append(files, mi.Source{Mapping: m, Data: []byte("x")})
+			pins = append(pins, mi.Artifact{Mapping: m, SHA256: sum([]byte("x"))})
+			fmt.Fprintln(&listing, rel, sum([]byte("x")))
+		}
+		fmt.Fprintln(&listing, "a", a.Artifacts[child].SHA256)
+		fmt.Fprintln(&listing, "sub/b", a.Artifacts[nested].SHA256)
+		a.Artifacts[folder].SHA256 = sum([]byte(listing.String()))
+		a.Artifacts = slices.Insert(a.Artifacts, child, pins...)
+		r.Sources = slices.Insert(r.Sources, child, files...)
+		return a, r
+	}
+	base, _ := fixture(false)
+	rows := mi.MaxRows - len(base.Artifacts)
+	// The store and the shared "0" and existing "sub" directories count
+	// even though they have no immutable rows.
+	parents := delivery.MaxEntries - mi.MaxRows - len(base.Stores) - 2
+	a, r := expand(rows, parents)
+	project(t, a, r)
+	for _, tc := range []struct{ rows, parents int }{
+		{rows, parents + 1},     // one extra implied directory
+		{rows + 1, parents - 1}, // one extra row at the same entry count
+	} {
+		a, r := expand(tc.rows, tc.parents)
+		p, err := mi.Project(a, r)
+		refused(t, p, err)
+	}
+}
+
+func TestProjectionOptionalTrust(t *testing.T) {
+	a, r := fixture(false)
+	p := project(t, a, r)
+	for i, d := range a.Binds.Declared {
+		if d.Inside == a.Trust.Dest {
+			a.Binds.Declared[i].Optional = true
+			a.Binds.Optional[d.Inside] = true
+		}
+	}
+	// Even a selected optional file with complete delivery evidence
+	// cannot carry the embedded trust decision.
+	if err := lp.VerifyBindDelivery(p.Identity, a.Binds, p.Evidence, p.Evidence, r.Stores); err != nil {
+		t.Fatal(err)
+	}
+	got, err := mi.Project(a, r)
+	refused(t, got, err)
+}
