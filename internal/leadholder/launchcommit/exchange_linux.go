@@ -124,7 +124,7 @@ func (x *DeliveryExchange) Close() {
 // independently received probeLine stable throughout. For a strict attempt
 // this must be the exact line from the bound gate, including LF. The earlier
 // of ctx's deadline and evidencelink.MaxDuration bounds the entire handoff,
-// receipt, exchange and verification.
+// private endpoint return, exchange and verification.
 func (x *DeliveryExchange) Exchange(ctx context.Context, probeLine []byte) (delivery.Evidence, error) {
 	if x == nil || x.state == nil || x.state.used.Swap(true) {
 		return delivery.Evidence{}, deliverywire.ErrRefused

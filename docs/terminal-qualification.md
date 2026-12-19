@@ -232,6 +232,65 @@ The ordinary [report](../internal/leadsandbox/assert/report.go) alone
 cannot establish delivery. The exchange grants no start permission,
 release frame, proof-only fallback or provider qualification.
 
+### Strict V2 gate handoff (offline only)
+
+The coordinator can exercise the adapters with test children and private
+Unix sockets on Linux with pidfs and pidfds for both messages and peers.
+
+```sh
+make doctor && sh scripts/go-tool.sh test ./internal/leadholder/launchcommit/ ./internal/leadsandbox/deliverywire/ -count=1 -run '^TestStrict'
+```
+
+Both ends select V2 before the attempt. A V1 receipt can identify a
+writer while another reader still holds a copy of the delivered socket.
+In V2 the [holder](../internal/leadholder/launchcommit/gate_linux.go)
+reserves a rendezvous with `ReserveStrictGateV2`. After the exact all-OK
+report, it sends only a marker and a rendezvous descriptor on the inherited
+gate. The confined [probe](../internal/leadsandbox/deliverywire/serve_linux.go)
+calls `ServeStrictGateV2`, creates a fresh private socket pair and returns
+one end over the rendezvous. A reader peeking the gate can copy the
+probe side of the rendezvous and disrupt the attempt. The returned
+descriptor travels in the opposite direction, to the holder alone.
+
+The [transport](../internal/leadsandbox/evidencelink/private_linux.go)
+checks the return sender's kernel credentials and pidfd and the socket
+creator's peer credentials and pidfd against the same live probe pin.
+The holder closes the rendezvous and rechecks liveness before writing.
+Only the private pair carries the bootstrap with its fresh measurement
+key, request and reply. Neither the inherited gate nor the rendezvous
+ever carries that secret. The launch secret stays in the holder.
+The handoff, measurement and verification share the caller's time limit
+of at most 30 seconds. Failure spends the attempt without retry, downgrade
+or release. The borrowed gate remains separate for a bound release frame.
+
+These adapters have no live caller. All of the following remain unqualified.
+
+- Authenticate the trusted holder and private connected gate for this
+  launch. Keep the holder's gate and rendezvous ends exclusive. Require
+  the approved candidate, independent managed policy check and a fresh
+  `LaunchGate.Evidence` snapshot from the authenticated service's completed
+  ACK write. Bind the exact launch, requirements and payload. A candidate
+  transcript or proof-only waiver cannot supply this evidence.
+- Require an independent authenticated launcher pin for the actual live
+  final inside probe before provider exec. Check its PID, process pidfd
+  and workload UID in the holder's view. Verify the executable, systemd
+  unit and final namespaces against the intended launch. Neither the
+  connector's identity nor a self-claimed PID establishes this pin.
+  Exclude credential forgery, ptrace, forwarding,
+  copying and inheritance of the private endpoints. Kernel identity checks
+  alone cannot establish those conditions.
+- Reserve before the holder filter denies `socketpair`. Verify that the
+  confined probe can still create an `AF_UNIX` stream socket pair and
+  that both sides' filters permit `sendmsg` and `recvmsg` with `SCM_RIGHTS`.
+  Check pidfs, `SO_PASSCRED`, `SO_PASSPIDFD`, `SO_PEERCRED` and `SO_PEERPIDFD`
+  under the actual filters and namespace mappings.
+- Demonstrate live descriptor cleanup through confinement, failure,
+  cancellation and exec. Keep the reverse gate noise watch active, avoid
+  buffered reads and concurrent release, enforce a separate process deadline
+  and reap the child. Verify that no measurement descriptor reaches the
+  provider. Success still requires outside checks, judgement, a separate
+  release decision and the owner's attended qualification below.
+
 ## Evidence the owner still needs
 
 Neither build can be qualified by recording a hash alone. Managed tests

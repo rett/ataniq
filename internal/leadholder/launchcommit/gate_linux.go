@@ -17,16 +17,16 @@ type StrictGateReservation struct {
 	pending *atomic.Pointer[evidencelink.StrictGateReservation]
 }
 
-// ReserveStrictGateV1 arms the private pair before the holder filter denies
-// socketpair. Defer Close immediately. Never retry or downgrade to an
-// inherited endpoint or an ordinary gate on any failure.
-func ReserveStrictGateV1() (*StrictGateReservation, error) {
-	pair, err := evidencelink.ReserveStrictGateV1()
+// ReserveStrictGateV2 arms a rendezvous before the holder filter denies
+// socketpair. Only the probe-created pair carries measurement frames.
+// Defer Close immediately. Never retry or downgrade on any failure.
+func ReserveStrictGateV2() (*StrictGateReservation, error) {
+	rendezvous, err := evidencelink.ReserveStrictGateV2()
 	if err != nil {
 		return nil, err
 	}
 	r := &StrictGateReservation{pending: new(atomic.Pointer[evidencelink.StrictGateReservation])}
-	r.pending.Store(pair)
+	r.pending.Store(rendezvous)
 	return r, nil
 }
 
@@ -47,24 +47,24 @@ func (r *StrictGateReservation) Close() {
 // that callback, never one constructed from the candidate. VerifyCandidate's
 // freshness, independent facts and stable input requirements still apply.
 //
-// Independently authenticate the live final probe PID, process pidfd and UID
-// in the holder's namespaces. Do not use an intermediary, gate creator or
-// report claim. The pidfd is borrowed only for Bind. Only the trusted final
-// probe may inherit the other end of this private connected Unix stream.
-// Exclude aliases, forwarding and credential forgery. The receipt identifies
-// a writer and cannot rule out other readers.
+// Require an independent authenticated launcher pin for the live final
+// inside probe (PID, process pidfd and UID in the holder's view, executable,
+// unit and namespaces). Neither a connector nor a report can supply it.
+// Bind borrows the pidfd. Keep the trusted holder's gate and rendezvous
+// exclusive. Exclude forwarding, ptrace, private pair aliases and credential
+// forgery. The return sender and pair creator checks cannot prove confinement.
 //
 // Defer Close on the returned exchange. Keep the borrowed gate stable and
 // unbuffered through Exchange, with the reverse noise reader active and no
-// concurrent release. Use deliverywire.ServeStrictGateV1 in the probe.
+// concurrent release. Use deliverywire.ServeStrictGateV2 in the probe.
 // Supervise and reap it separately. Success grants no release authority.
 func (r *StrictGateReservation) Bind(ack sandboxstart.LaunchEvidence, c Candidate, f Facts, secret []byte,
 	gate syscall.Conn, pid int, pidfd *os.File, uid uint32) (*DeliveryExchange, error) {
-	pair := r.take()
-	if pair == nil {
+	rendezvous := r.take()
+	if rendezvous == nil {
 		return nil, deliverywire.ErrRefused
 	}
-	defer pair.Close()
+	defer rendezvous.Close()
 	if gate == nil {
 		return nil, deliverywire.ErrRefused
 	}
@@ -76,7 +76,7 @@ func (r *StrictGateReservation) Bind(ack sandboxstart.LaunchEvidence, c Candidat
 		s.discard()
 		return nil, deliverywire.ErrRefused
 	}
-	s.link, err = pair.BindRecipient(pid, pidfd, uid)
+	s.link, err = rendezvous.BindRecipient(pid, pidfd, uid)
 	if err != nil {
 		s.discard()
 		return nil, err

@@ -64,7 +64,7 @@ func TestStrictDeliveryACK(t *testing.T) {
 
 func reserveGate(t *testing.T) *StrictGateReservation {
 	t.Helper()
-	r, err := ReserveStrictGateV1()
+	r, err := ReserveStrictGateV2()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +133,36 @@ func expectGateEOF(t *testing.T, file *os.File) {
 	}
 }
 
+// Model another reader peeking the right without consuming the handoff.
+func peekRendezvous(t *testing.T, gate *os.File) *os.File {
+	t.Helper()
+	raw, err := gate.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marker [1]byte
+	control := make([]byte, unix.CmsgSpace(4))
+	var n, size, flags int
+	var recvErr error
+	err = raw.Read(func(fd uintptr) bool {
+		n, size, flags, _, recvErr = unix.Recvmsg(int(fd), marker[:], control,
+			unix.MSG_PEEK|unix.MSG_DONTWAIT|unix.MSG_CMSG_CLOEXEC)
+		return recvErr != unix.EAGAIN
+	})
+	if err != nil || recvErr != nil || n != 1 || flags&unix.MSG_CTRUNC != 0 {
+		t.Fatal("missing rendezvous", err, recvErr)
+	}
+	msgs, err := unix.ParseSocketControlMessage(control[:size])
+	if err != nil || len(msgs) != 1 {
+		t.Fatal("missing control message", err)
+	}
+	rights, err := unix.ParseUnixRights(&msgs[0])
+	if err != nil || len(rights) != 1 {
+		t.Fatal("expected one rendezvous", err)
+	}
+	return os.NewFile(uintptr(rights[0]), "rendezvous-alias")
+}
+
 // The child inherits only the private gate. Even a substitute process
 // running this same binary as the same user must see no bootstrap bytes.
 func TestStrictDeliveryChild(t *testing.T) {
@@ -156,8 +186,19 @@ func TestStrictDeliveryChild(t *testing.T) {
 	case "profile", "failed", "space", "cancelled", "closed", "send failure":
 		expectGateEOF(t, gate)
 		return
+	case "old receiver":
+		if peer, err := evidencelink.NewStrictGateReceiverV1(gate).Receive(ctx); peer != nil || err != evidencelink.ErrLink {
+			t.Fatal("V1 receiver accepted handoff", err)
+		}
+		expectGateEOF(t, gate)
+		return
 	}
-	peer, err := evidencelink.NewStrictGateReceiverV1(gate).Receive(ctx)
+	var alias *os.File
+	if mode == "alias" {
+		alias = peekRendezvous(t, gate)
+		defer alias.Close()
+	}
+	peer, err := evidencelink.NewStrictGateReceiverV2(gate).Receive(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +206,7 @@ func TestStrictDeliveryChild(t *testing.T) {
 	switch mode {
 	case "substitute", "uid":
 		expectGateEOF(t, peer)
-	case "cancel", "close":
+	case "cancel", "close", "deadline":
 		// Wait for the complete request and hold the response until the
 		// holder abandons the in-flight exchange.
 		if n, err := io.Copy(io.Discard, peer); err != nil || n == 0 {
@@ -174,17 +215,25 @@ func TestStrictDeliveryChild(t *testing.T) {
 		if _, err := os.Stdout.Write([]byte{1}); err != nil {
 			t.Fatal(err)
 		}
-	case "success", "changed":
+	case "success", "alias", "changed", "replay":
 		err := evidencelink.Serve(ctx, peer, func(_ context.Context, bootstrap, request []byte) (evidencelink.Response, error) {
 			if mode == "changed" {
 				line = probeReport("different")
+			}
+			if mode == "replay" {
+				stale := prepared(t, newTrial(t))
+				bootstrap, request = stale.bootstrap, stale.request
 			}
 			return evidencelink.Response{Reply: syntheticReply(bootstrap, request, line), ProbeLine: line}, nil
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if mode == "success" {
+		requireClosed(t, peer)
+		if alias != nil {
+			expectGateEOF(t, alias)
+		}
+		if mode == "success" || mode == "alias" {
 			if got, err := io.ReadAll(gate); err != nil || !bytes.Equal(got, gateRelease(t, line)) {
 				t.Fatal("lost or altered release", err)
 			}
@@ -249,9 +298,10 @@ func (p *gateProbe) wait(t *testing.T) {
 }
 
 func TestStrictDeliveryProcess(t *testing.T) {
-	for _, mode := range []string{"success", "changed", "substitute", "uid", "profile", "failed", "space",
-		"cancelled", "closed", "send failure", "cancel", "close"} {
+	for _, mode := range []string{"success", "alias", "changed", "replay", "old receiver", "substitute", "uid",
+		"profile", "failed", "space", "cancelled", "closed", "send failure", "cancel", "close", "deadline"} {
 		t.Run(mode, func(t *testing.T) {
+			success := mode == "success" || mode == "alias"
 			r := reserveGate(t)
 			x := newTrial(t)
 			m := x.matchInputs(t)
@@ -285,7 +335,11 @@ func TestStrictDeliveryProcess(t *testing.T) {
 			if _, err := io.ReadFull(probe.gate, line); err != nil || !bytes.Equal(line, processReport(mode)) {
 				t.Fatal("missing independent report", err)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			timeout := 5 * time.Second
+			if mode == "deadline" {
+				timeout = time.Second
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
 			copyH := *h
 			switch mode {
@@ -302,7 +356,7 @@ func TestStrictDeliveryProcess(t *testing.T) {
 			go func() {
 				got, err := h.Exchange(ctx, line)
 				want := delivery.Evidence{}
-				if mode == "success" {
+				if success {
 					want = delivery.Evidence{Files: 6, Folders: 1, Stores: 1, Bytes: 17}
 				}
 				if got != want {
@@ -310,26 +364,29 @@ func TestStrictDeliveryProcess(t *testing.T) {
 				}
 				done <- err
 			}()
-			if mode == "cancel" || mode == "close" {
+			if mode == "cancel" || mode == "close" || mode == "deadline" {
 				var b [1]byte
 				if _, err := io.ReadFull(probe.ready, b[:]); err != nil || b[0] != 1 {
 					t.Fatal("child did not receive request", err)
 				}
 				if mode == "cancel" {
 					cancel()
-				} else {
+				} else if mode == "close" {
 					copyH.Close()
 				}
 			}
 			err = <-done
-			if (err == nil) != (mode == "success") || err == context.DeadlineExceeded {
+			if (err == nil) != success || (err == context.DeadlineExceeded) != (mode == "deadline") {
 				t.Fatal("unexpected exchange result", err)
 			}
 			if (mode == "cancel" || mode == "cancelled") && err != context.Canceled {
 				t.Fatal("lost cancellation", err)
 			}
-			if (mode == "send failure" || mode == "uid" || mode == "substitute") && err != evidencelink.ErrLink {
+			if (mode == "send failure" || mode == "uid" || mode == "substitute" || mode == "old receiver") && err != evidencelink.ErrLink {
 				t.Fatal("expected transport refusal", err)
+			}
+			if (mode == "changed" || mode == "replay") && err != deliverywire.ErrRefused {
+				t.Fatal("expected verification refusal", err)
 			}
 			if _, err := copyH.Exchange(ctx, line); err != deliverywire.ErrRefused || m.matches(h) {
 				t.Fatal("reused strict exchange")
@@ -342,7 +399,7 @@ func TestStrictDeliveryProcess(t *testing.T) {
 			if _, err := probe.gate.Stat(); err != nil {
 				t.Fatal("closed borrowed gate", err)
 			}
-			if mode == "success" {
+			if success {
 				if _, err := probe.gate.Write(gateRelease(t, line)); err != nil {
 					t.Fatal(err)
 				}
