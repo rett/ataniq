@@ -35,26 +35,28 @@ func ServeDelivery(ctx context.Context, peer *os.File, probeLine []byte) error {
 	return serve(ctx, peer, probeLine, delivery.Verify)
 }
 
-// ServeStrictGateV1 is the opt-in offline gate form of ServeDelivery.
-// Call once in the final trusted probe after writing the exact all-OK line
-// for the independently expected profile. Both ends must select strict v1.
-// Only this process may inherit the probe end of the authenticated private
-// Unix stream. Exclude aliases, buffered reads, forwarding and concurrent
-// release. A receipt identifies a writer and cannot exclude other readers.
+// ServeStrictGateV2 is the opt-in offline gate form of ServeDelivery.
+// Call once in the confined, independently pinned final probe after writing
+// the exact all-OK line for the independently expected profile. Both ends
+// must select V2 and authenticate the private connected Unix stream gate.
+// Trust the holder and keep its endpoints exclusive. Exclude buffered reads
+// and concurrent release.
+// The probe must be able to create a socketpair and send one endpoint back.
+// Do not forward, duplicate or allow inheritance of the private endpoints.
 //
 // Receive and measurement share one deadline. The gate stays with the caller
 // for the separate release check. Any failure is terminal, with no fallback.
-func ServeStrictGateV1(ctx context.Context, gate syscall.Conn, profile string, probeLine []byte) error {
-	return serveStrictGateV1(ctx, gate, profile, probeLine, delivery.Verify)
+func ServeStrictGateV2(ctx context.Context, gate syscall.Conn, profile string, probeLine []byte) error {
+	return serveStrictGateV2(ctx, gate, profile, probeLine, delivery.Verify)
 }
 
-func serveStrictGateV1(ctx context.Context, gate syscall.Conn, profile string, probeLine []byte, verify measure) error {
+func serveStrictGateV2(ctx context.Context, gate syscall.Conn, profile string, probeLine []byte, verify measure) error {
 	ctx, cancel := context.WithTimeout(ctx, evidencelink.MaxDuration)
 	defer cancel()
 	if !ValidLine(profile, probeLine) {
 		return ErrRefused
 	}
-	peer, err := evidencelink.NewStrictGateReceiverV1(gate).Receive(ctx)
+	peer, err := evidencelink.NewStrictGateReceiverV2(gate).Receive(ctx)
 	if err != nil {
 		return err
 	}

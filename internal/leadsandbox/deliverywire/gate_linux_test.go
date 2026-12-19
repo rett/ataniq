@@ -26,12 +26,17 @@ func TestStrictGatePreconditions(t *testing.T) {
 	}
 	defer gate.Close()
 	defer writer.Close()
-	if err := ServeStrictGateV1(ctx, gate, sum("other"), s.line); err != ErrRefused {
+	if err := ServeStrictGateV2(ctx, gate, sum("other"), s.line); err != ErrRefused {
 		t.Fatal("wrong report reached receive", err)
 	}
 	cancel()
-	if err := ServeStrictGateV1(ctx, gate, s.c.SandboxProfileSHA256, s.line); err != context.Canceled {
+	if err := ServeStrictGateV2(ctx, gate, s.c.SandboxProfileSHA256, s.line); err != context.Canceled {
 		t.Fatal("lost cancellation", err)
+	}
+	expired, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer stop()
+	if err := ServeStrictGateV2(expired, gate, s.c.SandboxProfileSHA256, s.line); err != context.DeadlineExceeded {
+		t.Fatal("lost caller deadline", err)
 	}
 	if _, err := gate.Stat(); err != nil {
 		t.Fatal("closed borrowed gate", err)
@@ -51,7 +56,7 @@ func TestStrictGateRefusesOrdinaryMarker(t *testing.T) {
 	if err := link.SendPeer(ctx, gate, s.c.SandboxProfileSHA256, s.line); err != nil {
 		t.Fatal(err)
 	}
-	if err := ServeStrictGateV1(ctx, probe, s.c.SandboxProfileSHA256, s.line); err != evidencelink.ErrLink {
+	if err := ServeStrictGateV2(ctx, probe, s.c.SandboxProfileSHA256, s.line); err != evidencelink.ErrLink {
 		t.Fatal("ordinary marker did not fail immediately", err)
 	}
 }
@@ -83,10 +88,11 @@ func (s sample) releaseFrame(t *testing.T) []byte {
 	return frame
 }
 
-// Only the test gate is inherited. The real receiver sends the receipt,
-// authenticates the request and returns a reply with synthetic measurements.
+// Only the test gate is inherited. The real V2 receiver returns a private
+// endpoint, authenticates the request and replies with synthetic measurements.
 func TestStrictGateChild(t *testing.T) {
-	if os.Getenv(childMode) != "strict" {
+	mode := os.Getenv(childMode)
+	if mode != "strict" && mode != "old holder" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -97,7 +103,17 @@ func TestStrictGateChild(t *testing.T) {
 	if _, err := gate.Write(s.line); err != nil {
 		t.Fatal(err)
 	}
-	if err := serveStrictGateV1(ctx, gate, s.c.SandboxProfileSHA256, s.line, success); err != nil {
+	err := serveStrictGateV2(ctx, gate, s.c.SandboxProfileSHA256, s.line, success)
+	if mode == "old holder" {
+		if err != evidencelink.ErrLink {
+			t.Fatal("accepted strict V1 marker", err)
+		}
+		if got, err := io.ReadAll(gate); err != nil || len(got) != 0 {
+			t.Fatal("unexpected gate traffic after refusal", err)
+		}
+		return
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	if got, err := io.ReadAll(gate); err != nil || !bytes.Equal(got, s.releaseFrame(t)) {
@@ -106,6 +122,15 @@ func TestStrictGateChild(t *testing.T) {
 }
 
 func TestStrictGateDelivery(t *testing.T) {
+	testStrictGate(t, "strict", evidencelink.ReserveStrictGateV2)
+}
+
+func TestStrictGateRefusesV1Marker(t *testing.T) {
+	testStrictGate(t, "old holder", evidencelink.ReserveStrictGateV1)
+}
+
+func testStrictGate(t *testing.T, mode string, reserve func() (*evidencelink.StrictGateReservation, error)) {
+	t.Helper()
 	s := fixture(t)
 	h, request, key := s.issue(t)
 	bootstrap, err := MarshalBootstrap(s.c, key)
@@ -113,7 +138,7 @@ func TestStrictGateDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer clear(bootstrap)
-	r, err := evidencelink.ReserveStrictGateV1()
+	r, err := reserve()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +147,7 @@ func TestStrictGateDelivery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStrictGateChild$")
-	cmd.Env = []string{childMode + "=strict"}
+	cmd.Env = []string{childMode + "=" + mode}
 	cmd.ExtraFiles = []*os.File{child}
 	cmd.Stderr = os.Stderr
 	var fd int
@@ -152,14 +177,23 @@ func TestStrictGateDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	response, err := link.Exchange(ctx, bootstrap, request)
-	if err != nil || !bytes.Equal(response.ProbeLine, line) {
-		t.Fatal("missing exact response line", err)
-	}
-	if got, err := h.Verify(response.Reply, line); err != nil || got != counts() {
-		t.Fatal("wrong authenticated evidence", err)
-	}
-	if _, err := gate.Write(s.releaseFrame(t)); err != nil {
-		t.Fatal(err)
+	if mode == "old holder" {
+		if err != evidencelink.ErrLink || response.Reply != nil || response.ProbeLine != nil {
+			t.Fatal("mismatched gate did not fail closed", err)
+		}
+	} else {
+		if err != nil || !bytes.Equal(response.ProbeLine, line) {
+			t.Fatal("missing exact response line", err)
+		}
+		if got, err := h.Verify(response.Reply, line); err != nil || got != counts() {
+			t.Fatal("wrong authenticated evidence", err)
+		}
+		if _, err := h.Verify(response.Reply, line); err != ErrRefused {
+			t.Fatal("accepted replay", err)
+		}
+		if _, err := gate.Write(s.releaseFrame(t)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	gate.Close()
 	if err := cmd.Wait(); err != nil {
