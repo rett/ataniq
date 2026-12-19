@@ -56,7 +56,7 @@ func TestStrictDeliveryACK(t *testing.T) {
 	}
 	for _, empty := range []*StrictGateReservation{nil, {}} {
 		empty.Close()
-		if h, err := empty.Bind(x.agreement(), x.c, x.f, x.secret, nil, nil); h != nil || err != deliverywire.ErrRefused {
+		if h, err := empty.Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, nil, nil); h != nil || err != deliverywire.ErrRefused {
 			t.Fatal("empty reservation bound")
 		}
 	}
@@ -118,7 +118,7 @@ func TestStrictDeliveryBindRefusal(t *testing.T) {
 			case "observer":
 				pin.pending.Load().observe = nil
 			}
-			if h, err := r.Bind(ack, c, f, x.secret, gate, pin); h != nil || err != want {
+			if h, err := r.Bind(t.Context(), ack, c, f, x.secret, gate, pin); h != nil || err != want {
 				h.Close()
 				t.Fatal("wrong bind refusal", err)
 			}
@@ -127,7 +127,7 @@ func TestStrictDeliveryBindRefusal(t *testing.T) {
 				t.Fatal("refusal did not spend pin")
 			}
 			fresh, duplicate := launcher.issue(t, child.pin)
-			if h, err := alias.Bind(x.agreement(), x.c, x.f, x.secret, child.gate, fresh); h != nil || err != deliverywire.ErrRefused {
+			if h, err := alias.Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, child.gate, fresh); h != nil || err != deliverywire.ErrRefused {
 				h.Close()
 				t.Fatal("retried failed bind", err)
 			}
@@ -322,6 +322,9 @@ func (p *gateProbe) wait(t *testing.T) {
 }
 
 func TestStrictDeliveryProcess(t *testing.T) {
+	if !unprivilegedPeer(t) {
+		return
+	}
 	for _, mode := range []string{"success", "alias", "changed", "replay", "old receiver", "substitute", "uid", "gid",
 		"profile", "failed", "space", "cancelled", "closed", "send failure", "cancel", "close", "deadline"} {
 		t.Run(mode, func(t *testing.T) {
@@ -334,7 +337,7 @@ func TestStrictDeliveryProcess(t *testing.T) {
 			if mode == "substitute" {
 				expected = startGateProbe(t, "idle")
 			}
-			launcher := syntheticLauncher(t, x.f, expected.pid())
+			launcher := peerLauncher(t, x.f, expected.pid())
 			if mode == "uid" {
 				launcher.want.uid++
 				launcher.got.child.uid++
@@ -346,13 +349,13 @@ func TestStrictDeliveryProcess(t *testing.T) {
 			pin, owned := launcher.issue(t, expected.pin)
 			copyPin := *pin
 			alias := *r
-			h, err := r.Bind(x.agreement(), x.c, x.f, x.secret, probe.gate, pin)
+			h, err := r.Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, probe.gate, pin)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer h.Close()
 			requireClosed(t, owned)
-			if retry, err := alias.Bind(x.agreement(), x.c, x.f, x.secret, probe.gate, &copyPin); retry != nil || err != deliverywire.ErrRefused {
+			if retry, err := alias.Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, probe.gate, &copyPin); retry != nil || err != deliverywire.ErrRefused {
 				retry.Close()
 				t.Fatal("bound one reservation twice", err)
 			}

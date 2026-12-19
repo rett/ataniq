@@ -47,6 +47,10 @@ func (r *StrictGateReservation) Close() {
 // that callback, never one constructed from the candidate. VerifyCandidate's
 // freshness, independent facts and stable input requirements still apply.
 //
+// Keep ctx live through Exchange. Its deadline or evidencelink.MaxDuration
+// from Bind, whichever comes first, bounds both observations, the intervening
+// wait and the exchange. Bound the independent gate read separately.
+//
 // Bind also consumes the independent FinalProbePin, even on refusal.
 // Keep the trusted holder's gate and rendezvous exclusive. Exclude forwarding,
 // ptrace, private pair aliases and credential forgery. The return sender and
@@ -56,7 +60,7 @@ func (r *StrictGateReservation) Close() {
 // unbuffered through Exchange, with the reverse noise reader active and no
 // concurrent release. Use deliverywire.ServeStrictGateV2 in the probe.
 // Supervise and reap it separately. Success grants no release authority.
-func (r *StrictGateReservation) Bind(ack sandboxstart.LaunchEvidence, c Candidate, f Facts, secret []byte,
+func (r *StrictGateReservation) Bind(ctx context.Context, ack sandboxstart.LaunchEvidence, c Candidate, f Facts, secret []byte,
 	gate syscall.Conn, pin *FinalProbePin) (*DeliveryExchange, error) {
 	rendezvous := r.take()
 	defer rendezvous.Close()
@@ -67,21 +71,33 @@ func (r *StrictGateReservation) Bind(ack sandboxstart.LaunchEvidence, c Candidat
 	// The transport retains its own independently matched live pidfd on
 	// success. No path needs the issuer's duplicate beyond this call.
 	defer probe.fd.Close()
-	if rendezvous == nil || gate == nil || probe.observe == nil {
+	if ctx == nil || rendezvous == nil || gate == nil || probe.observe == nil {
 		return nil, deliverywire.ErrRefused
+	}
+	bound, cancel := context.WithTimeout(ctx, evidencelink.MaxDuration)
+	if err := contextError(bound); err != nil {
+		cancel()
+		return nil, err
 	}
 	s, err := prepareExchange(c, f, secret)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
+	s.bound, s.cancel = bound, cancel
 	w := probe.want
 	if !s.matchesACK(ack, f.Binding, c.Payload) || !w.valid(f) {
 		s.discard()
 		return nil, deliverywire.ErrRefused
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), evidencelink.MaxDuration)
-	defer cancel()
-	s.link, err = rendezvous.BindRecipientCheckedV2(ctx, w.pid, probe.fd, w.uid, w.gid, probe.check)
+	s.link, err = rendezvous.BindRecipientCheckedV2(bound, w.pid, probe.fd, w.uid, w.gid, func(ctx context.Context) bool {
+		// Cancellation of Bind can precede its propagation to Exchange.
+		return contextError(bound) == nil && probe.check(ctx) && contextError(bound) == nil
+	})
+	if cause := contextError(bound); cause != nil {
+		s.link.Close()
+		err = cause
+	}
 	if err != nil {
 		s.discard()
 		return nil, err

@@ -48,7 +48,7 @@ func syntheticLauncher(t *testing.T, f Facts, pid int) *testLauncher {
 	}
 	w := probeIdentity{
 		launch: launchOf(f), pid: pid, starter: pid + 1, connector: pid + 2,
-		startTicks: 103, execGeneration: 3, uid: uint32(os.Getuid()), gid: uint32(os.Getgid()),
+		startTicks: 103, execGeneration: 3, uid: 1001, gid: 1002,
 		executable: probeFile{3, 4}, insidePath: "/ataniq/probe", digest: sum([]byte("probe")),
 		boot: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", unit: unit, invocation: strings.Repeat("a", 32),
 		group:      probeGroup{parent + slice + "/" + unit, probeFile{1, 2}, 0},
@@ -58,6 +58,37 @@ func syntheticLauncher(t *testing.T, f Facts, pid int) *testLauncher {
 		child: w, authenticated: true, supervised: true, inside: true, finalExec: true,
 		children: 1, loaded: true, active: "active", unitNames: []string{unit}, membership: w.group,
 	}}
+}
+
+// Only tests crossing the private return need the child's inherited IDs.
+func peerLauncher(t *testing.T, f Facts, pid int) *testLauncher {
+	t.Helper()
+	l := syntheticLauncher(t, f, pid)
+	l.want.uid, l.want.gid = uint32(os.Getuid()), uint32(os.Getgid())
+	l.got.child = l.want
+	return l
+}
+
+// A privileged runner must see a terminal refusal before any observation.
+// Use an idle child so it also checks that no handoff reached the gate.
+func unprivilegedPeer(t *testing.T) bool {
+	t.Helper()
+	if os.Getuid() != 0 && os.Getgid() != 0 {
+		return true
+	}
+	x := newTrial(t)
+	child := startGateProbe(t, "idle")
+	l := peerLauncher(t, x.f, child.pid())
+	pin, owned := l.issue(t, child.pin)
+	r := reserveGate(t)
+	h, err := r.Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, child.gate, pin)
+	if h != nil || err != deliverywire.ErrRefused || l.calls != 0 || r.take() != nil || pin.take() != nil {
+		h.Close()
+		t.Fatal("expected terminal refusal of zero UID or GID", err, l.calls)
+	}
+	requireClosed(t, owned)
+	child.wait(t)
+	return false
 }
 
 func (l *testLauncher) observe(ctx context.Context, pid int) (probeObservation, error) {
@@ -228,11 +259,15 @@ func TestFinalProbeExitDuringObservation(t *testing.T) {
 	child := startGateProbe(t, "idle")
 	l := syntheticLauncher(t, x.f, child.pid())
 	l.onRead = func(context.Context) error {
-		child.wait(t)
+		child.gate.Close()
+		if err := child.cmd.Wait(); err != nil {
+			t.Error("idle child failed", err)
+			return err
+		}
 		return nil // even a matching readback is stale now
 	}
 	pin, owned := l.issue(t, child.pin)
-	h, err := r.Bind(x.agreement(), x.c, x.f, x.secret, child.gate, pin)
+	h, err := r.Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, child.gate, pin)
 	if h != nil || err != evidencelink.ErrLink || l.calls != 1 {
 		h.Close()
 		t.Fatal("process exit missed", err, l.calls)
@@ -241,9 +276,12 @@ func TestFinalProbeExitDuringObservation(t *testing.T) {
 }
 
 func TestFinalProbeBindRace(t *testing.T) {
+	if !unprivilegedPeer(t) {
+		return
+	}
 	x := newTrial(t)
 	child := startGateProbe(t, "success")
-	l := syntheticLauncher(t, x.f, child.pid())
+	l := peerLauncher(t, x.f, child.pid())
 	pin, owned := l.issue(t, child.pin)
 	child.pin.Close()
 	wins := make(chan *DeliveryExchange, 8)
@@ -253,7 +291,7 @@ func TestFinalProbeBindRace(t *testing.T) {
 		r := reserveGate(t)
 		alias := *pin
 		wg.Go(func() {
-			h, err := r.Bind(ack, x.c, x.f, x.secret, child.gate, &alias)
+			h, err := r.Bind(t.Context(), ack, x.c, x.f, x.secret, child.gate, &alias)
 			if err == nil {
 				wins <- h
 			} else if err != deliverywire.ErrRefused {
@@ -287,16 +325,19 @@ func TestFinalProbeBindRace(t *testing.T) {
 }
 
 func TestFinalProbeRecheck(t *testing.T) {
+	if !unprivilegedPeer(t) {
+		return
+	}
 	for _, mode := range []string{"exec", "image", "digest", "uid", "gid", "invocation", "boot", "cgroup", "mount", "net", "supervision", "error", "cancel", "close"} {
 		t.Run(mode, func(t *testing.T) {
 			x := newTrial(t)
 			r := reserveGate(t)
 			child := startGateProbe(t, "recheck")
-			l := syntheticLauncher(t, x.f, child.pid())
+			l := peerLauncher(t, x.f, child.pid())
 			pin, owned := l.issue(t, child.pin)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			h, err := r.Bind(x.agreement(), x.c, x.f, x.secret, child.gate, pin)
+			h, err := r.Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, child.gate, pin)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -345,7 +386,7 @@ func TestFinalProbeRecheck(t *testing.T) {
 			}
 			got, err := h.Exchange(ctx, line)
 			want := evidencelink.ErrLink
-			if mode == "cancel" {
+			if mode == "cancel" || mode == "close" {
 				want = context.Canceled
 			}
 			if err != want || got != (delivery.Evidence{}) || l.calls != 2 {

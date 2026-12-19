@@ -26,7 +26,9 @@ type exchangeState struct {
 	want     wire.LaunchRequirements
 
 	link               *evidencelink.Holder
-	gate               syscall.Conn // borrowed only for a strict handoff
+	gate               syscall.Conn    // borrowed only for a strict handoff
+	bound              context.Context // strict attempt lifetime, starting at Bind
+	cancel             context.CancelFunc
 	used, closed       atomic.Bool
 	holder             deliverywire.Holder
 	bootstrap, request []byte
@@ -102,6 +104,9 @@ func prepareExchange(c Candidate, f Facts, secret []byte) (*exchangeState, error
 // discard runs only for the owner of the single attempt. A failed or
 // abandoned transport must also spend the holder's private verification key.
 func (s *exchangeState) discard() {
+	if s.cancel != nil {
+		s.cancel()
+	}
 	clear(s.bootstrap)
 	clear(s.request)
 	_, _ = s.holder.Verify(nil, nil)
@@ -114,6 +119,11 @@ func (x *DeliveryExchange) Close() {
 	}
 	s := x.state
 	s.closed.Store(true)
+	// A strict recheck may be waiting only on its context. Wake it even
+	// when Exchange owns the buffers and will discard them on return.
+	if s.cancel != nil {
+		s.cancel()
+	}
 	s.link.Close()
 	if !s.used.Swap(true) {
 		s.discard()
@@ -122,9 +132,9 @@ func (x *DeliveryExchange) Close() {
 
 // Exchange consumes the attempt even on cancellation or failure. Keep the
 // independently received probeLine stable throughout. For a strict attempt
-// this must be the exact line from the bound gate, including LF. The earlier
-// of ctx's deadline and evidencelink.MaxDuration bounds the entire handoff,
-// private endpoint return, exchange and verification.
+// this must be the exact line from the bound gate, including LF. The caller
+// can shorten the deadline set by Bind. Either caller can cancel. Without
+// Bind, evidencelink.MaxDuration starts here.
 func (x *DeliveryExchange) Exchange(ctx context.Context, probeLine []byte) (delivery.Evidence, error) {
 	if x == nil || x.state == nil || x.state.used.Swap(true) {
 		return delivery.Evidence{}, deliverywire.ErrRefused
@@ -132,21 +142,54 @@ func (x *DeliveryExchange) Exchange(ctx context.Context, probeLine []byte) (deli
 	s := x.state
 	defer s.discard()
 	defer s.link.Close()
-	ctx, cancel := context.WithTimeout(ctx, evidencelink.MaxDuration)
+	if ctx == nil {
+		return delivery.Evidence{}, deliverywire.ErrRefused
+	}
+	ctx, cancel := s.exchangeContext(ctx)
 	defer cancel()
 	if s.closed.Load() || !deliverywire.ValidLine(s.expected.SandboxProfileSHA256, probeLine) {
 		return delivery.Evidence{}, deliverywire.ErrRefused
 	}
-	if s.gate != nil {
-		if err := s.link.SendPeer(ctx, s.gate, s.expected.SandboxProfileSHA256, probeLine); err != nil {
-			return delivery.Evidence{}, err
-		}
+	if err := s.attemptError(ctx); err != nil {
+		return delivery.Evidence{}, err
 	}
-	response, err := s.link.Exchange(ctx, s.bootstrap, s.request)
+	var response evidencelink.Response
+	var err error
+	if s.gate != nil {
+		err = s.link.SendPeer(ctx, s.gate, s.expected.SandboxProfileSHA256, probeLine)
+	}
+	if err == nil {
+		response, err = s.link.Exchange(ctx, s.bootstrap, s.request)
+	}
+	if cause := s.attemptError(ctx); cause != nil {
+		return delivery.Evidence{}, cause
+	}
 	if err != nil {
 		return delivery.Evidence{}, err
 	}
 	return s.verify(ctx, response, probeLine)
+}
+
+func (s *exchangeState) exchangeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if s.bound == nil {
+		return context.WithTimeout(ctx, evidencelink.MaxDuration)
+	}
+	deadline, _ := s.bound.Deadline()
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	stop := context.AfterFunc(s.bound, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+func (s *exchangeState) attemptError(ctx context.Context) error {
+	if s.bound != nil {
+		if err := contextError(s.bound); err != nil {
+			return err
+		}
+	}
+	return contextError(ctx)
 }
 
 func (s *exchangeState) verify(ctx context.Context, response evidencelink.Response, probeLine []byte) (delivery.Evidence, error) {
@@ -157,13 +200,19 @@ func (s *exchangeState) verify(ctx context.Context, response evidencelink.Respon
 	if err != nil || s.closed.Load() {
 		return delivery.Evidence{}, deliverywire.ErrRefused
 	}
-	// Verification can outlast a successful transport. The timer callback
-	// can also lag the actual deadline.
-	if err := ctx.Err(); err != nil {
+	if err := s.attemptError(ctx); err != nil {
 		return delivery.Evidence{}, err
 	}
-	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
-		return delivery.Evidence{}, context.DeadlineExceeded
-	}
 	return got, nil
+}
+
+func contextError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A timer callback can lag the actual deadline.
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
