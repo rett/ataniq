@@ -35,7 +35,7 @@ func NewGateV1() (*Holder, error) {
 // Supply the independently expected profile digest and the exact report
 // read from this gate, including LF. Keep both stable until return.
 // Even an ambiguous send consumes the attempt. Only success permits Exchange.
-// In strict mode this sends the endpoint only. Exchange verifies the receipt.
+// In strict V2 this sends only a rendezvous. Exchange verifies the return.
 func (h *Holder) SendPeer(ctx context.Context, gate syscall.Conn, profile string, line []byte) error {
 	if h == nil || h.state == nil || !h.state.CompareAndSwap(awaitingSend, sending) {
 		return ErrLink
@@ -75,6 +75,9 @@ func (h *Holder) send(ctx context.Context, gate syscall.Conn, profile string, li
 			return ErrLink
 		}
 		marker = strictMarkerV1
+		if h.active != nil {
+			marker = strictMarkerV2
+		}
 	}
 	var sent bool
 	err = raw.Control(func(g uintptr) {
@@ -187,6 +190,9 @@ func (r *GateReceiver) Receive(ctx context.Context) (*os.File, error) {
 			if peer == nil {
 				return nil, ErrLink
 			}
+			if r.marker == strictMarkerV2 {
+				return returnPrivate(ctx, peer)
+			}
 			if r.marker == strictMarkerV1 {
 				if err := sendReceipt(ctx, peer); err != nil {
 					peer.Close()
@@ -210,7 +216,7 @@ func receivePeer(gate uintptr, marker byte) (*os.File, bool) {
 	control := make([]byte, unix.CmsgSpace(4))
 	n, size, flags, _, err := unix.Recvmsg(int(gate), data[:], control, unix.MSG_DONTWAIT|unix.MSG_CMSG_CLOEXEC)
 	if err != nil && size == 0 {
-		return nil, err == unix.EAGAIN || err == unix.EINTR
+		return nil, err == unix.EAGAIN || (marker != strictMarkerV2 && err == unix.EINTR)
 	}
 	// Take responsibility for installed rights even on truncation, a bad
 	// marker or EOF. Linux discards any rights that didn't fit.
