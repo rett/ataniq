@@ -81,7 +81,7 @@ func unprivilegedPeer(t *testing.T) bool {
 	l := peerLauncher(t, x.f, child.pid())
 	pin, owned := l.issue(t, child.pin)
 	r := reserveGate(t)
-	h, err := r.Bind(x.agreement(), x.c, x.f, x.secret, child.gate, pin)
+	h, err := r.Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, child.gate, pin)
 	if h != nil || err != deliverywire.ErrRefused || l.calls != 0 || r.take() != nil || pin.take() != nil {
 		h.Close()
 		t.Fatal("expected terminal refusal of zero UID or GID", err, l.calls)
@@ -259,11 +259,15 @@ func TestFinalProbeExitDuringObservation(t *testing.T) {
 	child := startGateProbe(t, "idle")
 	l := syntheticLauncher(t, x.f, child.pid())
 	l.onRead = func(context.Context) error {
-		child.wait(t)
+		child.gate.Close()
+		if err := child.cmd.Wait(); err != nil {
+			t.Error("idle child failed", err)
+			return err
+		}
 		return nil // even a matching readback is stale now
 	}
 	pin, owned := l.issue(t, child.pin)
-	h, err := r.Bind(x.agreement(), x.c, x.f, x.secret, child.gate, pin)
+	h, err := r.Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, child.gate, pin)
 	if h != nil || err != evidencelink.ErrLink || l.calls != 1 {
 		h.Close()
 		t.Fatal("process exit missed", err, l.calls)
@@ -287,7 +291,7 @@ func TestFinalProbeBindRace(t *testing.T) {
 		r := reserveGate(t)
 		alias := *pin
 		wg.Go(func() {
-			h, err := r.Bind(ack, x.c, x.f, x.secret, child.gate, &alias)
+			h, err := r.Bind(t.Context(), ack, x.c, x.f, x.secret, child.gate, &alias)
 			if err == nil {
 				wins <- h
 			} else if err != deliverywire.ErrRefused {
@@ -333,7 +337,7 @@ func TestFinalProbeRecheck(t *testing.T) {
 			pin, owned := l.issue(t, child.pin)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			h, err := r.Bind(x.agreement(), x.c, x.f, x.secret, child.gate, pin)
+			h, err := r.Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, child.gate, pin)
 			if err != nil {
 				t.Fatal(err)
 			}

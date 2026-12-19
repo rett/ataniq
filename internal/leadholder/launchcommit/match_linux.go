@@ -26,5 +26,6 @@ func (x *DeliveryExchange) Matches(binding wire.LaunchBinding, approval string, 
 		return false
 	}
 	wrapper, err := managedprovision.EncodeCommitted(projection, c.ManifestSHA256)
-	return err == nil && managedprovision.Digest(wrapper) == approval && !s.closed.Load() && !s.used.Load()
+	return err == nil && managedprovision.Digest(wrapper) == approval && !s.closed.Load() && !s.used.Load() &&
+		(s.bound == nil || contextError(s.bound) == nil)
 }

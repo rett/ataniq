@@ -47,6 +47,8 @@ type finalProbe struct {
 	want probeIdentity
 	// Read fresh authenticated supervision evidence for the pinned PID.
 	// Never fill gaps from want. Honor cancellation and the deadline.
+	// A late observer may outlive the attempt. It must own its inputs
+	// independently of the pidfd and transport.
 	observe func(context.Context, int) (probeObservation, error)
 }
 
@@ -101,7 +103,25 @@ type probeObservation struct {
 }
 
 func (p *finalProbe) check(ctx context.Context) bool {
-	got, err := p.observe(ctx, p.want.pid)
+	if contextError(ctx) != nil {
+		return false
+	}
+	// Never hold the transport open waiting for a delayed observation.
+	// Only the caller can accept a result, and only while still live.
+	result := make(chan bool, 1)
+	go func() {
+		got, err := p.observe(ctx, p.want.pid)
+		result <- p.matches(got, err)
+	}()
+	select {
+	case <-ctx.Done():
+		return false
+	case ok := <-result:
+		return ok && contextError(ctx) == nil
+	}
+}
+
+func (p *finalProbe) matches(got probeObservation, err error) bool {
 	return err == nil && got.authenticated && got.supervised && got.inside && got.finalExec &&
 		got.children == 1 && got.loaded && got.active == "active" &&
 		len(got.unitNames) == 1 && got.unitNames[0] == p.want.unit &&
