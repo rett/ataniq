@@ -871,6 +871,11 @@ func (h *holder) release() error {
 	}
 	sum := sha256.Sum256(h.line)
 	req := ReleaseRequest{ProfileDigest: h.pl.Digest, SpecDigest: h.pl.Digest, ReportSHA256: hex.EncodeToString(sum[:]), Waiver: h.waiver, Results: h.results}
+	// A loss since the last look, inside Gone included, asks nothing: the
+	// watcher that cancels base may not have run yet.
+	if !h.supervisionHolds() {
+		return unsupervised()
+	}
 	askErr := h.decide(base, req)
 	var frame []byte
 	frameErr := askErr

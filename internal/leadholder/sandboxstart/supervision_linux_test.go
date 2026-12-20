@@ -78,6 +78,17 @@ func (p shortPipe) Write(b []byte) (int, error) {
 	return p.halfConn.Write(b)
 }
 
+// goneLink runs f inside Gone, the last step before the release is asked.
+type goneLink struct {
+	StartLink
+	f func()
+}
+
+func (l goneLink) Gone() (bool, error) {
+	l.f()
+	return l.StartLink.Gone()
+}
+
 // noReleased is a status that does not take the phase released.
 type noReleased struct{ *fakeStatus }
 
@@ -144,10 +155,11 @@ func TestSupervisedRelease(t *testing.T) {
 		setup           func(r *supervisedRig)
 		reason          wire.StartReason // "" is released
 		wrote           int
+		asks            int // of the release seam
 		binds, confirms int
 		wait            time.Duration // of the one shared deadline
 	}{
-		{name: "released in order", setup: func(*supervisedRig) {}, binds: 1, confirms: 1},
+		{name: "released in order", setup: func(*supervisedRig) {}, asks: 1, binds: 1, confirms: 1},
 		{name: "no supervision", setup: func(r *supervisedRig) { r.hcfg.seams.supervision = nil },
 			reason: wire.StartNoRelease, binds: 1},
 		{name: "claim refused", setup: func(r *supervisedRig) { r.guard.claims = 1 },
@@ -181,59 +193,65 @@ func TestSupervisedRelease(t *testing.T) {
 		{name: "expired while judged pending", setup: func(r *supervisedRig) {
 			r.status.served = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 		}, reason: wire.StartNoRelease, binds: 1, wait: deliveryLimit},
+		{name: "lost in Gone", setup: func(r *supervisedRig) {
+			r.hcfg.Link = goneLink{strictLink{r.link}, func() { lost(r) }}
+		}, reason: wire.StartNoRelease, binds: 1},
+		{name: "cancelled in Gone", setup: func(r *supervisedRig) {
+			r.hcfg.Link = goneLink{strictLink{r.link}, func() { cancelled(r) }}
+		}, reason: wire.StartNoRelease, binds: 1},
 		{name: "lost during decision", setup: func(r *supervisedRig) {
 			r.decide(func(ctx context.Context) error { lost(r); <-ctx.Done(); return ctx.Err() })
-		}, reason: wire.StartNoRelease, binds: 1},
+		}, reason: wire.StartNoRelease, asks: 1, binds: 1},
 		{name: "go after loss", setup: func(r *supervisedRig) {
 			r.decide(func(context.Context) error { lost(r); return nil })
-		}, reason: wire.StartNoRelease, binds: 1},
+		}, reason: wire.StartNoRelease, asks: 1, binds: 1},
 		{name: "cancelled during decision", setup: func(r *supervisedRig) {
 			r.decide(func(ctx context.Context) error { cancelled(r); <-ctx.Done(); return nil })
-		}, reason: wire.StartNoRelease, binds: 1},
+		}, reason: wire.StartNoRelease, asks: 1, binds: 1},
 		{name: "expired during decision", setup: func(r *supervisedRig) {
 			r.decide(func(ctx context.Context) error { <-ctx.Done(); return nil })
-		}, reason: wire.StartNoRelease, binds: 1, wait: deliveryLimit},
+		}, reason: wire.StartNoRelease, asks: 1, binds: 1, wait: deliveryLimit},
 		{name: "lost at afterChecks", setup: func(r *supervisedRig) {
 			r.hcfg.seams.afterChecks = func(<-chan struct{}) { lost(r) }
-		}, reason: wire.StartNoRelease, binds: 1},
+		}, reason: wire.StartNoRelease, asks: 1, binds: 1},
 		{name: "cancelled at afterChecks", setup: func(r *supervisedRig) {
 			r.hcfg.seams.afterChecks = func(<-chan struct{}) { cancelled(r) }
-		}, reason: wire.StartNoRelease, binds: 1},
+		}, reason: wire.StartNoRelease, asks: 1, binds: 1},
 		{name: "gate end at afterChecks", setup: func(r *supervisedRig) {
 			r.hcfg.seams.afterChecks = func(done <-chan struct{}) { r.gatePeer.CloseWrite(); <-done }
-		}, reason: wire.StartGateNoise, binds: 1},
+		}, reason: wire.StartGateNoise, asks: 1, binds: 1},
 		{name: "lost during blocked write", setup: func(r *supervisedRig) { r.duringWrite(func() { lost(r) }) },
-			reason: wire.StartGateUnclosed, wrote: attempted, binds: 1},
+			reason: wire.StartGateUnclosed, wrote: attempted, asks: 1, binds: 1},
 		{name: "cancelled during blocked write", setup: func(r *supervisedRig) { r.duringWrite(func() { cancelled(r) }) },
-			reason: wire.StartGateUnclosed, wrote: attempted, binds: 1},
+			reason: wire.StartGateUnclosed, wrote: attempted, asks: 1, binds: 1},
 		{name: "expired during blocked write", setup: func(r *supervisedRig) { r.duringWrite(func() {}) },
-			reason: wire.StartGateUnclosed, wrote: attempted, binds: 1, wait: deliveryLimit},
+			reason: wire.StartGateUnclosed, wrote: attempted, asks: 1, binds: 1, wait: deliveryLimit},
 		{name: "short write", setup: func(r *supervisedRig) { r.hcfg.Link = shortLink{strictLink{r.link}} },
-			reason: wire.StartGateUnclosed, wrote: attempted, binds: 1},
+			reason: wire.StartGateUnclosed, wrote: attempted, asks: 1, binds: 1},
 		{name: "shutdown failed", setup: func(r *supervisedRig) {
 			r.gateShutErr = errors.New("sample")
 			r.afterFrame = func(g *halfConn) { g.CloseWrite() }
-		}, reason: wire.StartGateUnclosed, wrote: attempted, binds: 1},
+		}, reason: wire.StartGateUnclosed, wrote: attempted, asks: 1, binds: 1},
 		{name: "lost while gate open", setup: func(r *supervisedRig) { r.afterFrame = func(*halfConn) { lost(r) } },
-			reason: wire.StartGateUnclosed, wrote: attempted, binds: 1},
+			reason: wire.StartGateUnclosed, wrote: attempted, asks: 1, binds: 1},
 		{name: "cancelled while gate open", setup: func(r *supervisedRig) { r.afterFrame = func(*halfConn) { cancelled(r) } },
-			reason: wire.StartGateUnclosed, wrote: attempted, binds: 1},
+			reason: wire.StartGateUnclosed, wrote: attempted, asks: 1, binds: 1},
 		{name: "expired while gate open", setup: func(r *supervisedRig) { r.afterFrame = func(*halfConn) {} },
-			reason: wire.StartGateUnclosed, wrote: attempted, binds: 1, wait: deliveryLimit},
+			reason: wire.StartGateUnclosed, wrote: attempted, asks: 1, binds: 1, wait: deliveryLimit},
 		{name: "lost confirmation", setup: func(r *supervisedRig) {
 			r.guard.confirm = func(context.Context) error { return errors.New("private confirmation") }
-		}, reason: wire.StartGateUnclosed, wrote: attempted, binds: 1, confirms: 1},
+		}, reason: wire.StartGateUnclosed, wrote: attempted, asks: 1, binds: 1, confirms: 1},
 		{name: "lost during confirmation", setup: func(r *supervisedRig) {
 			r.guard.confirm = func(context.Context) error { lost(r); return nil }
-		}, reason: wire.StartGateUnclosed, wrote: attempted, binds: 1, confirms: 1},
+		}, reason: wire.StartGateUnclosed, wrote: attempted, asks: 1, binds: 1, confirms: 1},
 		{name: "cancelled during confirmation", setup: func(r *supervisedRig) {
 			r.guard.confirm = func(context.Context) error { cancelled(r); return nil }
-		}, reason: wire.StartGateUnclosed, wrote: attempted, binds: 1, confirms: 1},
+		}, reason: wire.StartGateUnclosed, wrote: attempted, asks: 1, binds: 1, confirms: 1},
 		{name: "late confirmation", setup: func(r *supervisedRig) {
 			r.guard.confirm = func(context.Context) error { time.Sleep(deliveryLimit); return nil }
-		}, reason: wire.StartGateUnclosed, wrote: attempted, binds: 1, confirms: 1, wait: deliveryLimit},
+		}, reason: wire.StartGateUnclosed, wrote: attempted, asks: 1, binds: 1, confirms: 1, wait: deliveryLimit},
 		{name: "released phase not set", setup: func(r *supervisedRig) { r.hcfg.Status = noReleased{r.status} },
-			reason: wire.StartGateUnclosed, wrote: attempted, binds: 1, confirms: 1},
+			reason: wire.StartGateUnclosed, wrote: attempted, asks: 1, binds: 1, confirms: 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -258,11 +276,14 @@ func TestSupervisedRelease(t *testing.T) {
 				if r.guard.ctx != nil && r.guard.ctx.Err() == nil {
 					t.Error("the claimed context outlived the start")
 				}
+				if r.rel.asks != c.asks {
+					t.Errorf("%d asks, want %d", r.rel.asks, c.asks)
+				}
 				if c.reason == "" {
 					r.releasedInOrder(st, err)
 					return
 				}
-				r.refusedWith(err, c.reason, c.wrote == attempted || r.rel.asks != 0)
+				r.refusedWith(err, c.reason, c.asks != 0)
 				if slices.Contains(r.phases(), wire.StartReleased) {
 					t.Error("released was set:", r.phases())
 				}
@@ -277,8 +298,8 @@ func TestSupervisedRelease(t *testing.T) {
 					return
 				}
 				// The admission byte and one attempt: nothing is written again.
-				if r.rel.asks != 1 || len(r.gate.writes) != 2 || r.gate.writes[1][0] != assert.ReleasePrefix[0] {
-					t.Errorf("%d asks, writes %q", r.rel.asks, r.gate.writes)
+				if len(r.gate.writes) != 2 || r.gate.writes[1][0] != assert.ReleasePrefix[0] {
+					t.Errorf("writes %q", r.gate.writes)
 				}
 			})
 		})
