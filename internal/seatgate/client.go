@@ -216,6 +216,7 @@ func (c *Client) Close() error {
 		c.mu.Lock()
 		c.closed = true
 		s := c.sess
+		c.sess = nil // Close does not wait for Run to clear it.
 		c.mu.Unlock()
 		close(c.stop)
 		if s != nil {
@@ -282,7 +283,9 @@ func (c *Client) run(ctx context.Context, first *session) {
 	// stood: it grows with every failed attempt and every connection lost
 	// before DeadAfter, and starts over after one that stood that long.
 	attempt := 0
-	for ctx.Err() == nil {
+	// Dial already installed first and started its workers. Even if Close
+	// won the race to cancel, we still own that session and must join it.
+	for first != nil || ctx.Err() == nil {
 		s := first
 		first = nil
 		if s == nil {
