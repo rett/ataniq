@@ -307,33 +307,58 @@ release frame, proof-only fallback or provider qualification.
 
 ### Strict V2 gate handoff (offline only)
 
-Here V2 refers to the descriptor handoff. Run the ACK comparison, probe
-identity, ownership and liveness tests without sockets on Linux.
+V2 refers to the descriptor handoff. These Linux checks need no sockets.
 
 ```sh
 make doctor
 sh scripts/go-tool.sh test ./internal/leadholder/launchcommit/ -count=1 -run '^Test(StrictDeliveryACK|FinalProbeIdentity|FinalProbeOwnership)$'
+sh scripts/go-tool.sh test ./internal/leadholder/launchcommit/ -count=1 -run '^TestDeferredProbe(Unresolved|Resolved|LateReturn|Deadline|Ownership)$'
 sh scripts/go-tool.sh test ./internal/leadsandbox/evidencelink/ -count=1 -run '^TestFinalProbeConfirmation$'
 ```
 
-The coordinator can exercise the adapters with test children and private
-Unix sockets after doctor on Linux with pidfs and pidfds for both messages
-and peers.
+After doctor, the Linux coordinator runs the socket checks unprivileged.
+The adapters use test children, private Unix sockets, pidfs and pidfds for
+both messages and peers. `TestDeferredProbeProcess` registers before the
+child exists and checks that a substitute gate peer fails.
+`TestSupervisedRelease` uses fake delivery and supervision but opens real
+loopback TCP and abstract Unix canary listeners.
 
 ```sh
 sh scripts/go-tool.sh test ./internal/leadholder/launchcommit/ ./internal/leadsandbox/evidencelink/ ./internal/leadsandbox/deliverywire/ \
   -count=1 -run '^Test(Strict|FinalProbe|PrivateReturn)'
+sh scripts/go-tool.sh test ./internal/leadholder/launchcommit/ -count=1 -run '^TestDeferredProbeProcess$'
+sh scripts/go-tool.sh test ./internal/leadholder/sandboxstart/ -count=1 -run '^TestSupervisedRelease$'
 ```
+
+#### One probe per attempt
 
 Both ends select V2 before the attempt. A V1 receipt can identify a
 writer while another reader still holds a copy of the delivered socket.
 In V2 the [holder](../internal/leadholder/launchcommit/gate_linux.go)
-reserves a rendezvous with `ReserveStrictGateV2`. `Bind` consumes both
-the reservation and a [`FinalProbePin`](../internal/leadholder/launchcommit/probe_linux.go)
-even on refusal. The pin owns a close-on-exec duplicate of the process
-pidfd. Copies share one use or close. The holder compares the candidate
-against independent facts and requires a matching `LaunchGate.Evidence`
-snapshot for the exact binding, requirements and payload.
+reserves a rendezvous with `ReserveStrictGateV2` before the holder filter
+blocks `socketpair`. The [adapter](../internal/leadholder/launchcommit/holder_linux.go)
+accepts one of two inputs.
+
+- `ForHolder` takes a preissued [`FinalProbePin`](../internal/leadholder/launchcommit/probe_linux.go),
+  as does direct `Bind`. The pin owns a close-on-exec duplicate of the
+  process pidfd.
+- `ForHolderDeferred` registers a [`DeferredProbe`](../internal/leadholder/launchcommit/deferred_linux.go)
+  before the workload exists. `BindDelivery` calls its resolver at most
+  once. It passes only a context. Independent supervision alone names
+  the final child.
+
+Both paths verify the candidate against independent facts and compare
+`LaunchGate.Evidence` from the authenticated service's completed ACK
+write with the exact binding, requirements and payload. Any mismatch
+or a missing, stale or proof-only ACK stops the bind before resolution.
+A resolver error, missing or spent pin, or identity mismatch ends the
+attempt. Neither path permits a retry, fallback or downgrade.
+
+Copies share one bind or close. Refusal spends the reservation and its
+pin or resolver. Closing an unused resolver never calls it. Cancellation
+stops the wait even if the resolver keeps running. The adapter closes
+pins returned late or with an error. The issuer owns anything it never
+returns.
 
 The [test launcher](../internal/leadholder/launchcommit/probe_linux_test.go)
 is the only pin issuer. It models a pinned plan and a separate authenticated
@@ -347,7 +372,9 @@ membership, and final namespaces including pasta's network namespace.
 These supervision facts are synthetic even when the child and sockets
 are real.
 
-The first observation occurs at binding. After the exact all-OK report,
+Both paths require the first observation at binding. Resolution, both
+observations and the exchange share a deadline of at most 30 seconds
+from binding, shorter if the caller requires it. After the exact all-OK report,
 the holder sends only a marker and a rendezvous descriptor on the inherited
 gate. The [probe](../internal/leadsandbox/deliverywire/serve_linux.go)
 calls `ServeStrictGateV2`, creates a fresh private socket pair and returns
@@ -365,9 +392,47 @@ can still stop the exchange with zero evidence and no bootstrap bytes.
 Only the private pair carries the bootstrap with its fresh measurement
 key, request and reply. Neither the inherited gate nor the rendezvous
 ever carries that secret. The launch secret stays in the holder.
-During `Exchange`, the handoff, measurement and verification share the caller's
-time limit of at most 30 seconds. Failure spends the attempt without retry, downgrade
-or release. The borrowed gate remains separate for a bound release frame.
+The adapter borrows the report gate. Measurement alone grants no release
+authority.
+
+#### Supervision through release in tests
+
+Only tests can give the [holder](../internal/leadholder/sandboxstart/managed_holder.go)
+separate [release supervision](../internal/leadholder/sandboxstart/supervision_linux.go).
+Without it, measurement can succeed but strict release fails with `no-release`.
+The holder reads and checks the canonical all-OK report before claiming
+supervision once. A failed claim stops the attempt before `BindDelivery`.
+One deadline of at most 30 seconds from the claim covers delivery,
+outside checks, judgement, the release decision, writing the frame,
+gate EOF and confirmation.
+
+Once the judged answer has been served and `start.sock` is gone, the
+holder rechecks supervision before asking the separate `Releaser` once.
+It checks the canary, gate, starter and supervision again before writing.
+If the holder detects loss, expiry or cancellation before writing, it
+sends no frame. Outside checks run to completion. The holder waits for
+supervision and decision callbacks that ignore cancellation. The starter
+watch ends at the write.
+
+**A partial release frame can reach the probe.** The last check and the
+write are separate. Loss, expiry or cancellation closes the gate during
+a blocked write but cannot recall bytes. The holder must write one whole
+bound frame, shut its sending side and see clean EOF after the release
+mark. It then asks once for confirmation that supervision held throughout
+and must set the `released` phase. Supervision can still lapse between
+confirmation and that status update.
+
+From the write attempt onward, any refusal (`gate-unclosed` or `gate-noise`)
+leaves release uncertain, even on a short write or failed confirmation.
+Never ask or write again. Reconcile the outcome and leave any unresolved
+decision to the operator.
+
+No build has a live issuer for pins, resolvers or release supervision.
+These tests launch no managed workload on a host and grant no activation
+or qualification. Independent proof of managed provider policy and
+delivery remains pending. Even with a valid spec ACK and a dev waiver,
+[startup](../internal/leadholder/sandboxstart/launch_linux.go) still
+refuses with `no-release` before the first host call.
 
 ### Missing live proof
 
