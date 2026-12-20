@@ -3,6 +3,7 @@ package sandboxstart
 import (
 	"bytes"
 	"context"
+	"syscall"
 	"time"
 
 	"ataniq/internal/leadholder/wire"
@@ -15,6 +16,15 @@ import (
 type DeliveryVerifier interface {
 	Matches(wire.LaunchBinding, string, []byte, string, wire.LaunchRequirements) bool
 	Exchange(context.Context, []byte) error
+	Close()
+}
+
+// DeliveryBinder owns one offline reservation until BindDelivery or Close.
+// BindDelivery borrows the admitted report gate and receives the authenticated
+// ACK snapshot. The holder owns any returned verifier. Both operations must
+// honor the same context through Exchange. Only tests can install a binder.
+type DeliveryBinder interface {
+	BindDelivery(context.Context, LaunchEvidence, syscall.Conn) (DeliveryVerifier, error)
 	Close()
 }
 
@@ -46,21 +56,50 @@ func (h *holder) verifyDelivery(rep assert.Report) error {
 	if err := h.beforeJudgement(); err != nil {
 		return err
 	}
-	x := h.cfg.seams.delivery
-	// checkLaunch verified the binding, projection hash and spec bytes.
-	// verifyManaged matched the plan to the managed sandbox profile.
-	if x == nil || !x.Matches(h.cfg.Binding, h.cfg.ApprovedWrapperSHA256, h.mi.Raw, h.pl.Digest, h.cfg.Intent.Want) {
-		return refused(wire.StartNoRelease, "no matching delivery exchange")
-	}
 	ctx, cancel := context.WithTimeout(h.ctx, deliveryLimit)
 	defer cancel()
-	err := h.withPeers(ctx, func(ctx context.Context) error {
-		return x.Exchange(ctx, h.line)
-	})
+	err := h.withPeers(ctx, h.exchangeDelivery)
 	if peerErr := h.beforeJudgement(); peerErr != nil {
 		return peerErr
 	}
-	if err != nil || expired(ctx) {
+	if err != nil {
+		return err
+	}
+	if expired(ctx) {
+		return refused(wire.StartNoRelease, "delivery verification failed")
+	}
+	return nil
+}
+
+// Never substitute a previously prepared exchange for a failed strict bind.
+// The report gate is the one admitted after launch, still watched for noise.
+func (h *holder) exchangeDelivery(ctx context.Context) error {
+	// Neither the binder nor the verifier supplies diagnostic text.
+	x := h.cfg.seams.delivery
+	if pending := h.cfg.seams.strictDelivery; pending != nil {
+		gate, ok := h.gate.(syscall.Conn)
+		if !ok || x != nil || expired(ctx) {
+			return refused(wire.StartNoRelease, "no exclusive delivery gate")
+		}
+		var err error
+		x, err = pending.BindDelivery(ctx, h.cfg.Evidence, gate)
+		if x != nil {
+			defer x.Close()
+		}
+		if err != nil {
+			return refused(wire.StartNoRelease, "delivery binding failed")
+		}
+	}
+	// checkLaunch verified the binding, projection hash and spec bytes.
+	// verifyManaged matched the plan to the managed sandbox profile.
+	if x == nil || expired(ctx) ||
+		!x.Matches(h.cfg.Binding, h.cfg.ApprovedWrapperSHA256, h.mi.Raw, h.pl.Digest, h.cfg.Intent.Want) {
+		return refused(wire.StartNoRelease, "no matching delivery exchange")
+	}
+	if err := h.beforeJudgement(); err != nil {
+		return err
+	}
+	if expired(ctx) || x.Exchange(ctx, h.line) != nil {
 		return refused(wire.StartNoRelease, "delivery verification failed")
 	}
 	return nil

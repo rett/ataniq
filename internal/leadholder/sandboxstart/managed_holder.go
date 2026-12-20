@@ -83,6 +83,7 @@ type holderSeams struct {
 	// revalidation. There is no production implementation.
 	policyAndDelivery func(wire.LaunchSpec) bool
 	delivery          DeliveryVerifier
+	strictDelivery    DeliveryBinder // mutually exclusive with delivery
 	// starterWatched is called once, on the sequence's goroutine, right
 	// after the starter's reader started, with its done channel.
 	starterWatched func(done <-chan struct{})
@@ -291,6 +292,9 @@ func (h *holder) starterCheck() error {
 func RunHolder(ctx context.Context, cfg HolderConfig) (HolderStarted, error) {
 	if attempt := cfg.seams.delivery; attempt != nil {
 		defer attempt.Close()
+	}
+	if pending := cfg.seams.strictDelivery; pending != nil {
+		defer pending.Close()
 	}
 	if cfg.After == nil {
 		cfg.After = time.After

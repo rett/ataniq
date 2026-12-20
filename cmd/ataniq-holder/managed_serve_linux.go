@@ -32,6 +32,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -669,6 +670,19 @@ func (c *linkConn) Admit() error {
 	}
 	c.admitted.Store(true)
 	return nil
+}
+
+// SyscallConn borrows the admitted Unix socket for delivery's sendmsg.
+// Keep the same connection (and its gate-noise reader) throughout.
+func (c *linkConn) SyscallConn() (syscall.RawConn, error) {
+	if c == nil || !c.admitted.Load() {
+		return nil, errNotAdmitted
+	}
+	u, ok := c.Conn.(*net.UnixConn)
+	if !ok || u == nil {
+		return nil, errors.New("start.sock's connection is not a unix connection")
+	}
+	return u.SyscallConn()
 }
 
 func (c *linkConn) Read(p []byte) (int, error) {
