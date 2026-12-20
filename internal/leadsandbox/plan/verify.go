@@ -415,7 +415,7 @@ func (v *verifier) gate(p *Plan, opt Options) {
 // inner checks the probe command line against the options: the fixed head
 // (the probe, --spec and the spec file, --report-fd with its number, and with
 // a gate --release-fd with its number and --release-expect with the binding,
-// then --) and the agent argv.
+// the explicit strict delivery option if selected, then --) and the agent argv.
 func (v *verifier) inner(p *Plan, opt Options, digest string) {
 	i := p.Inner
 	want := probeCommand(opt, digest)
@@ -430,6 +430,10 @@ func (v *verifier) inner(p *Plan, opt Options, digest string) {
 	}
 	for n := 0; n < head; n++ {
 		if i[n] == want[n] {
+			continue
+		}
+		if opt.Gate != nil && (want[n] == ProbeStrictDeliveryV2 || i[n] == ProbeStrictDeliveryV2) {
+			v.add(ProbGate, "element %d of the probe command line disagrees with the gate's delivery mode", n)
 			continue
 		}
 		if opt.Gate != nil && n >= 3 && n < head-1 {
