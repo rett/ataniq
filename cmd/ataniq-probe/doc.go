@@ -10,13 +10,14 @@
 // profile and safefile in every mode (it uses assert, and safefile for the
 // walks of the pass-through mode and the dial of the managed modes), the
 // leaves sockpin and startwire in the pass-through mode and the managed modes
-// (for the gate connection and the start connection), and sandboxstart in the
-// managed modes only. The design is the lead-hosting design, sections 1.1, 3.6
+// (for the gate connection and the start connection), deliverywire in the
+// inside mode for strict delivery only, and sandboxstart in the managed modes
+// only. The design is the lead-hosting design, sections 1.1, 3.6
 // and 3.8, and for the managed modes the managed launch note.
 //
 // # Inside mode
 //
-//	ataniq-probe --spec PATH --report-fd N [--release-fd M [--release-expect EPOCH:INTENT:DIGEST]] -- AGENT ARGV...
+//	ataniq-probe --spec PATH --report-fd N [--release-fd M [--release-expect EPOCH:INTENT:DIGEST [--strict-delivery-v2]]] -- AGENT ARGV...
 //
 // The probe runs inside the sandbox, as the program the launch plan starts
 // last. PATH and AGENT are absolute paths and N and M are descriptors from 3
@@ -44,10 +45,11 @@
 //     a datagram or sequenced-packet socket, a socket of another family, a
 //     listening socket and a second socket are refused. A refusal is exit 98
 //     with one line, before the agent check and the spec, so no report is
-//     written; the probe does not close a descriptor it refused. From here on the probe closes M
-//     exactly once on every path: unread when steps 3 to 6 end the run (a frame
-//     already in the pipe, or on the connection, stays there), after the wait
-//     of step 7 otherwise.
+//     written. Strict delivery also checks N for read and write access and
+//     checks that the socket has a peer. The probe leaves refused descriptors
+//     open. From acceptance on, it closes M (and in strict mode N) exactly
+//     once on every path. When steps 3 to 6 end the run, any bytes already
+//     queued for the probe stay unread.
 //  3. Checks that AGENT is an executable regular file (stat, following a
 //     link, and faccessat with X_OK for the effective ids), before the checks
 //     run. Otherwise it is exit 98 and no report is written: the holder sees
@@ -73,7 +75,8 @@
 //  7. With --release-fd only: computes the frame this attempt expects,
 //     assert.ReleaseFrame of the spec's digest and the report line it wrote,
 //     or with --release-expect assert.BoundReleaseFrame of the binding and the
-//     report line it wrote (a failure is exit 98), closes descriptor N (the one line is written),
+//     report line it wrote (a failure is exit 98), serves strict delivery
+//     when selected (see below), closes descriptor N,
 //     waits for that frame on M (see "The release channel") and closes M.
 //     Without a complete matching frame it is exit 95 with one line, "not
 //     released: REASON; the agent is not started", and nothing is executed.
@@ -115,7 +118,7 @@
 // channel. So the probe writes exactly one line, the report, to descriptor N in
 // every path that writes a report, and nothing else, ever: it writes no second
 // line, no marker and no status to it, whether the checks pass or fail, and
-// after the write it only closes its copy, or has it closed by the exec. The
+// after the write only strict delivery reads on N before closure. The
 // descriptor is close-on-exec from the first step, in the process that is
 // executed and in the child of the waiting parent, so the agent has no copy;
 // copies that other processes of the sandbox hold (bubblewrap's) are not the
@@ -130,8 +133,8 @@
 // # The release channel
 //
 // The release descriptor is opt-in: without --release-fd the agent is started
-// at once after a report that passes, and nothing passes the option yet. With
-// it, M must be the reading end of a pipe or a FIFO, open read-only, and the
+// at once after a report that passes. With --release-fd alone,
+// M must be the reading end of a pipe or a FIFO, open read-only, and the
 // probe starts the agent only after one complete release frame on it: the
 // bytes of assert.ReleaseFrame, "ATANIQ-PROBE-RELEASE v1 spec=SPEC
 // report=REPORT" and a newline, assert.ReleaseFrameBytes (166) long, where
@@ -177,8 +180,23 @@
 // connection itself, which the pass-through step made to the pinned start
 // socket and the holder admitted by user and control group. Whether the holder
 // sees end of file once the probe closed N and M depends on the other copies
-// of the connection in the chain: a qualification item [qualify]. Nothing runs
-// a plan with a gate yet, so this says nothing about a managed start working.
+// of the connection in the chain: a qualification item [qualify].
+//
+// # Internal strict delivery
+//
+// --strict-delivery-v2 is allowed once before -- and requires --release-expect
+// and --release-fd. Both sides must select it independently before the attempt.
+// It assumes a separately pinned final probe and a trusted holder on a private,
+// authenticated gate. The option establishes none of these facts. Current
+// managed and waiver paths leave it off. No peer bytes select the mode.
+//
+// After a passing report the probe lends N to deliverywire.ServeStrictGateV2
+// once with DIGEST from the binding and the original line including its LF.
+// Delivery requires every check to be OK. The probe receives a rendezvous
+// on N and uses a private socket pair for measurement. Failure or expiry
+// closes both accepted descriptors and exits 98 without retry or fallback.
+// Success still requires the separate bound release on M. The delivery
+// deadline never applies to that wait. This adds no launch authorization.
 //
 // # Pass-through mode
 //
