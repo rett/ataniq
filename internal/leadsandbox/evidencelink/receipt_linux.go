@@ -19,6 +19,9 @@ type recipient struct {
 	pin *os.File
 	pid int
 	uid uint32
+	// Only set together by BindRecipientCheckedV2.
+	gid   uint32
+	check func(context.Context) bool
 }
 
 // StrictGateReservation owns an armed pair for one attempt. Copies share
@@ -152,11 +155,29 @@ func sendReceipt(ctx context.Context, peer *os.File) error {
 	return nil
 }
 
-// Zero-time poll catches exit even before reap. Any event or error refuses.
+// Zero-time poll catches exit even before reap. The caller keeps fd stable
+// throughout the check. Only the poll can repeat if a signal interrupts it.
 func alive(fd int) bool {
-	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	n, err := unix.Poll(poll, 0)
-	return err == nil && n == 0
+	return aliveWith(fd, unix.Poll)
+}
+
+func aliveWith(fd int, poll func([]unix.PollFd, int) (int, error)) bool {
+	// Poll silently ignores negative descriptors.
+	if fd < 0 || int(int32(fd)) != fd {
+		return false
+	}
+	const maxAttempts = 4
+	for range maxAttempts {
+		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		n, err := poll(fds, 0)
+		if fds[0].Revents != 0 || n > 0 {
+			return false
+		}
+		if err != unix.EINTR {
+			return err == nil && n == 0
+		}
+	}
+	return false
 }
 
 func (r *recipient) live() bool {

@@ -56,7 +56,7 @@ func TestStrictDeliveryACK(t *testing.T) {
 	}
 	for _, empty := range []*StrictGateReservation{nil, {}} {
 		empty.Close()
-		if h, err := empty.Bind(x.agreement(), x.c, x.f, x.secret, nil, 0, nil, 0); h != nil || err != deliverywire.ErrRefused {
+		if h, err := empty.Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, nil, nil); h != nil || err != deliverywire.ErrRefused {
 			t.Fatal("empty reservation bound")
 		}
 	}
@@ -75,13 +75,14 @@ func reserveGate(t *testing.T) *StrictGateReservation {
 func TestStrictDeliveryBindRefusal(t *testing.T) {
 	x := newTrial(t)
 	child := startGateProbe(t, "idle")
-	for _, mode := range []string{"closed", "ack", "candidate", "facts", "gate", "pidfd"} {
+	for _, mode := range []string{"closed", "ack", "candidate", "facts", "gate", "pidfd", "missing", "spent", "observer", "identity", "stale"} {
 		t.Run(mode, func(t *testing.T) {
 			r := reserveGate(t)
 			alias := *r
 			ack, c, f := x.agreement(), x.c, x.f
 			var gate syscall.Conn = child.gate
-			pin := child.pin
+			launcher := syntheticLauncher(t, x.f, child.pid())
+			source := child.pin
 			var want error = deliverywire.ErrRefused
 			switch mode {
 			case "closed":
@@ -97,17 +98,40 @@ func TestStrictDeliveryBindRefusal(t *testing.T) {
 			case "gate":
 				gate = nil
 			case "pidfd":
-				pin = child.gate
+				source = child.gate
 				want = evidencelink.ErrLink
+			case "identity":
+				launcher.got.child.execGeneration++
+				want = evidencelink.ErrLink
+			case "stale":
+				launcher.want.launch.holderNonce = sum(nil)
+				launcher.got.child = launcher.want
 			}
-			if h, err := r.Bind(ack, c, f, x.secret, gate, child.pid(), pin, uint32(os.Getuid())); h != nil || err != want {
+			pin, owned := launcher.issue(t, source)
+			copyPin := *pin
+			switch mode {
+			case "missing":
+				pin.Close()
+				pin = nil
+			case "spent":
+				copyPin.Close()
+			case "observer":
+				pin.pending.Load().observe = nil
+			}
+			if h, err := r.Bind(t.Context(), ack, c, f, x.secret, gate, pin); h != nil || err != want {
 				h.Close()
 				t.Fatal("wrong bind refusal", err)
 			}
-			if h, err := alias.Bind(x.agreement(), x.c, x.f, x.secret, child.gate, child.pid(), child.pin, uint32(os.Getuid())); h != nil || err != deliverywire.ErrRefused {
+			requireClosed(t, owned)
+			if copyPin.take() != nil {
+				t.Fatal("refusal did not spend pin")
+			}
+			fresh, duplicate := launcher.issue(t, child.pin)
+			if h, err := alias.Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, child.gate, fresh); h != nil || err != deliverywire.ErrRefused {
 				h.Close()
 				t.Fatal("retried failed bind", err)
 			}
+			requireClosed(t, duplicate)
 		})
 	}
 	child.wait(t)
@@ -204,7 +228,7 @@ func TestStrictDeliveryChild(t *testing.T) {
 	}
 	defer peer.Close()
 	switch mode {
-	case "substitute", "uid":
+	case "substitute", "uid", "gid", "recheck":
 		expectGateEOF(t, peer)
 	case "cancel", "close", "deadline":
 		// Wait for the complete request and hold the response until the
@@ -298,7 +322,10 @@ func (p *gateProbe) wait(t *testing.T) {
 }
 
 func TestStrictDeliveryProcess(t *testing.T) {
-	for _, mode := range []string{"success", "alias", "changed", "replay", "old receiver", "substitute", "uid",
+	if !unprivilegedPeer(t) {
+		return
+	}
+	for _, mode := range []string{"success", "alias", "changed", "replay", "old receiver", "substitute", "uid", "gid",
 		"profile", "failed", "space", "cancelled", "closed", "send failure", "cancel", "close", "deadline"} {
 		t.Run(mode, func(t *testing.T) {
 			success := mode == "success" || mode == "alias"
@@ -310,17 +337,25 @@ func TestStrictDeliveryProcess(t *testing.T) {
 			if mode == "substitute" {
 				expected = startGateProbe(t, "idle")
 			}
-			uid := uint32(os.Getuid())
+			launcher := peerLauncher(t, x.f, expected.pid())
 			if mode == "uid" {
-				uid ^= 1
+				launcher.want.uid++
+				launcher.got.child.uid++
 			}
+			if mode == "gid" {
+				launcher.want.gid++
+				launcher.got.child.gid++
+			}
+			pin, owned := launcher.issue(t, expected.pin)
+			copyPin := *pin
 			alias := *r
-			h, err := r.Bind(x.agreement(), x.c, x.f, x.secret, probe.gate, expected.pid(), expected.pin, uid)
+			h, err := r.Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, probe.gate, pin)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer h.Close()
-			if retry, err := alias.Bind(x.agreement(), x.c, x.f, x.secret, probe.gate, expected.pid(), expected.pin, uid); retry != nil || err != deliverywire.ErrRefused {
+			requireClosed(t, owned)
+			if retry, err := alias.Bind(t.Context(), x.agreement(), x.c, x.f, x.secret, probe.gate, &copyPin); retry != nil || err != deliverywire.ErrRefused {
 				retry.Close()
 				t.Fatal("bound one reservation twice", err)
 			}
@@ -382,8 +417,11 @@ func TestStrictDeliveryProcess(t *testing.T) {
 			if (mode == "cancel" || mode == "cancelled") && err != context.Canceled {
 				t.Fatal("lost cancellation", err)
 			}
-			if (mode == "send failure" || mode == "uid" || mode == "substitute" || mode == "old receiver") && err != evidencelink.ErrLink {
+			if (mode == "send failure" || mode == "uid" || mode == "gid" || mode == "substitute" || mode == "old receiver") && err != evidencelink.ErrLink {
 				t.Fatal("expected transport refusal", err)
+			}
+			if success && launcher.calls != 2 || (mode == "uid" || mode == "gid" || mode == "substitute") && launcher.calls != 1 {
+				t.Fatal("observation outside authenticated handoff", launcher.calls)
 			}
 			if (mode == "changed" || mode == "replay") && err != deliverywire.ErrRefused {
 				t.Fatal("expected verification refusal", err)

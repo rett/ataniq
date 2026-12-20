@@ -138,7 +138,7 @@ func (h *Holder) Exchange(ctx context.Context, bootstrap, request []byte) (Respo
 	}
 	var response Response
 	err := transact(ctx, local, func(ctx context.Context) error {
-		if h.recipient != nil && (!h.verified(local) || contextError(ctx) != nil) {
+		if h.recipient != nil && (!h.verified(ctx, local) || contextError(ctx) != nil) {
 			return ErrLink
 		}
 		if toChild.write(local, bootstrap, request) != nil || !finishWrite(local) {
@@ -154,13 +154,13 @@ func (h *Holder) Exchange(ctx context.Context, bootstrap, request []byte) (Respo
 	return response, nil
 }
 
-func (h *Holder) verified(local *os.File) bool {
+func (h *Holder) verified(ctx context.Context, local *os.File) bool {
 	if h.active == nil {
 		return h.recipient.prove(local)
 	}
 	// V2 has already verified both identities. Recheck liveness immediately
 	// before writing, and never write to the rendezvous.
-	return local != h.local && h.active.Load() == local && h.recipient.live()
+	return local != h.local && h.active.Load() == local && h.recipient.confirm(ctx) && h.active.Load() == local
 }
 
 // Measure must honor the context and authenticate the request before use.

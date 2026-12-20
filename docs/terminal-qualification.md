@@ -1,5 +1,16 @@
 # Offline terminal qualification
 
+Evidence belongs to the exact build tested. None of these checks qualifies
+a live managed launch.
+
+| Evidence in this repository | Claude Code | Codex |
+| --- | --- | --- |
+| Recorded screens for continuity tests | 2.1.325 | 0.169 (alias 0.169.0) |
+| Historical file previews and unrecorded launch policies | 2.1.332 | 0.172.0 |
+| Candidates with no build declaration, managed policy or recordings | 2.1.351 | 0.178.0 |
+
+## Scratch terminal continuity
+
 On Linux the coordinator can run the scratch regression with a local PTY
 and private Unix sockets.
 
@@ -62,7 +73,7 @@ It leaves live provider identity, launch, real terminal interaction,
 managed end-to-end continuity and recovery across a holder restart
 untested. There is no managed writer.
 
-## Candidate delivery for the newer builds
+## Delivery of the historical previews
 
 This Linux check needs no sockets, provider or host mount.
 
@@ -84,19 +95,23 @@ as shipped. Supplying the requirements path and digest on a copy gives
 only that file. Neither table supplies the remaining overlays, helpers or
 a distinct store bind. These are in-memory profile results.
 
-The [managed producer](../internal/leaddaemon/pk4_managed_linux.go) supports
-individual policy and config files and empty tree overlays. The
-[version 1 launch spec](../internal/leadholder/wire/launch_spec.go) has
-no config folder inventory for Claude's `agents` and `plugins` or Codex's
-`rules`. A list of child files cannot establish a whole folder or its
-emptiness. The producer also requires a trust file and Codex renders
-trust inside `config.toml`. Store destinations and the helper binary pin
-stay outside the wire spec. Neither provider inventory represents an
-encoded spec, authenticated manifest or launch approval. Even an agreed
-spec still encounters the [holder release gate](lead-sandbox.md#the-file-system-view)
-and stops with `no-release`.
+### Limits of the version 1 launch spec
 
-### Reading the candidate files on Linux
+The [managed producer](../internal/leaddaemon/pk4_managed_linux.go) and
+[holder commitment](../internal/leadholder/launchcommit/delivery.go) still
+support only individual policy and config files and empty tree overlays
+for these binds. The [v1 wire spec](../internal/leadholder/wire/launch_spec.go)
+has no config folder inventory for Claude's `agents` and `plugins` or Codex's
+`rules`. A list of child files cannot establish a whole folder or its
+emptiness. The producer requires a separate `trust-entry` with the whole
+file in `TrustFile`. Codex embeds trust in `config.toml` instead.
+Store destinations and the helper binary pin stay outside the wire spec.
+Neither preview represents an encoded v1 spec, authenticated manifest
+or launch approval. Even after agreement, the
+[holder release gate](lead-sandbox.md#the-file-system-view) stops the
+launch with `no-release`.
+
+### Reading the historical files on Linux
 
 ```sh
 make doctor && sh scripts/go-tool.sh test ./internal/leadsandbox/delivery/ -run '^TestInventoryDelivery$'
@@ -121,6 +136,61 @@ with a file returns `ErrDelivery` and zero evidence. The test uses synthetic
 launch labels and simulated mount metadata. It runs neither helper nor
 provider and does not qualify a mount namespace or a managed launch.
 
+## Offline managed inventory v2 on Linux
+
+These tests need no socket, mount or provider. Only the preview test
+needs the canary tag.
+
+```sh
+make doctor
+sh scripts/go-tool.sh test ./internal/managedinventory/ -count=1 -run '^TestProjection'
+sh scripts/go-tool.sh test -tags ataniq_canary ./packs/all/ -count=1 -run '^TestManagedInventoryPreview$'
+```
+
+[`managedinventory`](../internal/managedinventory/projection_linux.go) uses
+a separate canonical JSON format, `ataniq.managed-inventory/2`. The v1
+wire decoder rejects it. The caller must authenticate the independent
+`Approval`, including the declaration and complete bind selection, and
+keep inputs stable during each comparison.
+
+1. `managedinventory.Project` compares the rendered launch and source bytes
+   with the approval. The payload includes the full launch binding, exact
+   build and pack identity, original requested profile bytes, argv, sorted
+   environment, layout reservations, declared binds and optional decisions.
+   It records source and destination mappings, roles, read-only flags,
+   `HookSettings` markers and hashes in destination order. Each config
+   folder has a root digest covering every regular file by relative path
+   and hash. Each file also has its own row. Empty roots remain explicit.
+   The inventory includes the helper table and independently pinned binary.
+   Mutable stores contribute only their ordered destinations.
+2. `managedinventory.Verify` reconstructs the expected bytes from approval
+   alone. It checks the independently pinned delivery identity, exact payload,
+   fresh measurements and store destinations. Even a rehashed alternate encoding
+   fails. Both paths check declaration coverage with `VerifyBindDelivery`.
+   On success, `Identity.SpecDigest` hashes the exact payload and
+   `PinsSHA256` covers identity, binds and immutable evidence through
+   `deliverywire.PinsDigest`. A mismatch returns `ErrInvalid` and a zero result.
+
+The trust selector names the inside workspace and exactly one artifact
+by destination and role. In both cases `Approval.TrustFile` supplies the
+entire reviewed file. `Project` checks its exact bytes. The payload uses
+the artifact's digest without parsing the setting or duplicating the file.
+
+- Claude Code uses a standalone `trust-entry` for `.claude.json`.
+- Codex embeds the setting in the mandatory `config.toml` config overlay
+  with role `config`. Even a selected optional file cannot carry trust.
+
+The canary [`TestManagedInventoryPreview`](../packs/all/policy_delivery_linux_test.go)
+builds expectations from the holder's declaration pin and historical
+`files.golden` before calling `Source.Preview`. It checks Claude Code
+2.1.332 with and without `reviewer` and Codex 0.172.0 against independently
+constructed v2 bytes and pins, then checks a `deliverywire.NewRequest`
+frame in memory. Changing trust or dropping the reviewer fails even with
+updated file or folder hashes.
+The launch inputs, staging paths, read-only observations and helper are
+synthetic. Neither function measures a live filesystem or judges policy.
+There is no production caller or change to the v1 launch path.
+
 ## Offline agreement and measurement on Linux
 
 Run the synthetic holder checks without sockets, mounts or a provider.
@@ -133,6 +203,9 @@ sh scripts/go-tool.sh test ./internal/leadholder/sandboxstart/ \
 ```
 
 ### In the holder
+
+The following agreement and gate checks use the v1 launch spec. They
+do not deliver the offline v2 inventory.
 
 [VerifyCandidate](../internal/leadholder/launchcommit/candidate_linux.go)
 checks a version 4 definition, a separate static launch commitment and
@@ -234,36 +307,73 @@ release frame, proof-only fallback or provider qualification.
 
 ### Strict V2 gate handoff (offline only)
 
-The coordinator can exercise the adapters with test children and private
-Unix sockets on Linux with pidfs and pidfds for both messages and peers.
+Here V2 refers to the descriptor handoff. Run the ACK comparison, probe
+identity, ownership and liveness tests without sockets on Linux.
 
 ```sh
-make doctor && sh scripts/go-tool.sh test ./internal/leadholder/launchcommit/ ./internal/leadsandbox/deliverywire/ -count=1 -run '^TestStrict'
+make doctor
+sh scripts/go-tool.sh test ./internal/leadholder/launchcommit/ -count=1 -run '^Test(StrictDeliveryACK|FinalProbeIdentity|FinalProbeOwnership)$'
+sh scripts/go-tool.sh test ./internal/leadsandbox/evidencelink/ -count=1 -run '^TestFinalProbeConfirmation$'
+```
+
+The coordinator can exercise the adapters with test children and private
+Unix sockets after doctor on Linux with pidfs and pidfds for both messages
+and peers.
+
+```sh
+sh scripts/go-tool.sh test ./internal/leadholder/launchcommit/ ./internal/leadsandbox/evidencelink/ ./internal/leadsandbox/deliverywire/ \
+  -count=1 -run '^Test(Strict|FinalProbe|PrivateReturn)'
 ```
 
 Both ends select V2 before the attempt. A V1 receipt can identify a
 writer while another reader still holds a copy of the delivered socket.
 In V2 the [holder](../internal/leadholder/launchcommit/gate_linux.go)
-reserves a rendezvous with `ReserveStrictGateV2`. After the exact all-OK
-report, it sends only a marker and a rendezvous descriptor on the inherited
-gate. The confined [probe](../internal/leadsandbox/deliverywire/serve_linux.go)
+reserves a rendezvous with `ReserveStrictGateV2`. `Bind` consumes both
+the reservation and a [`FinalProbePin`](../internal/leadholder/launchcommit/probe_linux.go)
+even on refusal. The pin owns a close-on-exec duplicate of the process
+pidfd. Copies share one use or close. The holder compares the candidate
+against independent facts and requires a matching `LaunchGate.Evidence`
+snapshot for the exact binding, requirements and payload.
+
+The [test launcher](../internal/leadholder/launchcommit/probe_linux_test.go)
+is the only pin issuer. It models a pinned plan and a separate authenticated
+observation of exactly one supervised child at its final inside exec.
+The plan binds the launch, approved wrapper digest, both nonces and actual
+hello digest. The observation must match the probe PID (distinct from
+starter, connector and holder), start ticks, exec generation, workload UID
+and GID in the holder's view, executable path, device, inode and digest,
+boot, active systemd workload unit and invocation, cgroup identity and
+membership, and final namespaces including pasta's network namespace.
+These supervision facts are synthetic even when the child and sockets
+are real.
+
+The first observation occurs at binding. After the exact all-OK report,
+the holder sends only a marker and a rendezvous descriptor on the inherited
+gate. The [probe](../internal/leadsandbox/deliverywire/serve_linux.go)
 calls `ServeStrictGateV2`, creates a fresh private socket pair and returns
 one end over the rendezvous. A reader peeking the gate can copy the
 probe side of the rendezvous and disrupt the attempt. The returned
 descriptor travels in the opposite direction, to the holder alone.
 
 The [transport](../internal/leadsandbox/evidencelink/private_linux.go)
-checks the return sender's kernel credentials and pidfd and the socket
-creator's peer credentials and pidfd against the same live probe pin.
-The holder closes the rendezvous and rechecks liveness before writing.
+checks the return sender and socket creator against the same live process
+using kernel PID, UID, GID and pidfd evidence. After these checks and
+before the first bootstrap byte, it requires a second fresh observation.
+It checks liveness before and after each observation. A pidfd survives
+exec. `TestFinalProbeRecheck` shows that a changed image or lost supervision
+can still stop the exchange with zero evidence and no bootstrap bytes.
 Only the private pair carries the bootstrap with its fresh measurement
 key, request and reply. Neither the inherited gate nor the rendezvous
 ever carries that secret. The launch secret stays in the holder.
-The handoff, measurement and verification share the caller's time limit
-of at most 30 seconds. Failure spends the attempt without retry, downgrade
+During `Exchange`, the handoff, measurement and verification share the caller's
+time limit of at most 30 seconds. Failure spends the attempt without retry, downgrade
 or release. The borrowed gate remains separate for a bound release frame.
 
-These adapters have no live caller. All of the following remain unqualified.
+### Missing live proof
+
+There is no production caller or live pin issuer. The tests construct
+agreement evidence and simulate launcher observations. They cannot
+establish their origin or freshness on a host.
 
 - Authenticate the trusted holder and private connected gate for this
   launch. Keep the holder's gate and rendezvous ends exclusive. Require
@@ -271,14 +381,14 @@ These adapters have no live caller. All of the following remain unqualified.
   `LaunchGate.Evidence` snapshot from the authenticated service's completed
   ACK write. Bind the exact launch, requirements and payload. A candidate
   transcript or proof-only waiver cannot supply this evidence.
-- Require an independent authenticated launcher pin for the actual live
-  final inside probe before provider exec. Check its PID, process pidfd
-  and workload UID in the holder's view. Verify the executable, systemd
-  unit and final namespaces against the intended launch. Neither the
-  connector's identity nor a self-claimed PID establishes this pin.
-  Exclude credential forgery, ptrace, forwarding,
-  copying and inheritance of the private endpoints. Kernel identity checks
-  alone cannot establish those conditions.
+- A trusted launcher must pin the expected launch and image in advance,
+  supervise the lineage through every exec and supply fresh authenticated
+  observations independently of the connector, candidate, gate and probe
+  report. Never fill missing observations from expectations. Confinement
+  remains unproven. Through measurement and release it must prevent another
+  exec, migration, credential or namespace changes, credential forgery,
+  ptrace, forwarding, copying and inheritance of the private endpoints.
+  Even the second observation cannot rule out later changes.
 - Reserve before the holder filter denies `socketpair`. Verify that the
   confined probe can still create an `AF_UNIX` stream socket pair and
   that both sides' filters permit `sendmsg` and `recvmsg` with `SCM_RIGHTS`.
@@ -293,10 +403,12 @@ These adapters have no live caller. All of the following remain unqualified.
 
 ## Evidence the owner still needs
 
-Neither build can be qualified by recording a hash alone. Managed tests
-on a host require support for the complete inventory and independent
-holder verification first. The following checks are for the owner alone
-during attended qualification of each exact build.
+No offline result grants activation, policy approval or release. Claude
+Code 2.1.351 and Codex 0.178.0 need their own declarations, managed
+policies and recordings. The historical previews cannot establish any
+of these. Managed tests on a host require support for the complete
+inventory and independent holder verification first. The following checks
+are for the owner alone during attended qualification of each exact build.
 
 1. Verify the installed executable and exact version, capture and hash its
    help (both main and exec for Codex), and resolve the pending vectors
@@ -304,8 +416,9 @@ during attended qualification of each exact build.
    remote-control and workspace-hook restrictions, and rules covering
    every rendered file. Verify Claude's exact version constraint and any
    selected reviewer definition. Check Codex's isolated `--no-daemon`
-   launch, requirements and separate hooks. Both shipped policies still
-   refuse with `policy-unrecorded` and classify every current mode as `bypass`.
+   launch, requirements and separate hooks. The historical 2.1.332 and
+   0.172.0 policies still refuse with `policy-unrecorded` and classify
+   their modes as `bypass`.
 2. Independently pin the release, actual holder build, sent hello,
    declaration, approved definition and commitment, both profile digests,
    original spec bytes, epoch, registry and intent, selected binds,
