@@ -37,9 +37,7 @@ func (p *FinalProbePin) take() *finalProbe {
 
 // Close abandons an unused pin. A winning Bind owns cleanup.
 func (p *FinalProbePin) Close() {
-	if probe := p.take(); probe != nil {
-		probe.fd.Close()
-	}
+	p.take().close()
 }
 
 type finalProbe struct {
@@ -50,6 +48,14 @@ type finalProbe struct {
 	// A late observer may outlive the attempt. It must own its inputs
 	// independently of the pidfd and transport.
 	observe func(context.Context, int) (probeObservation, error)
+}
+
+func (p *finalProbe) usable() bool { return p != nil && p.fd != nil && p.observe != nil }
+
+func (p *finalProbe) close() {
+	if p != nil {
+		p.fd.Close()
+	}
 }
 
 type probeLaunch struct {

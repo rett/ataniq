@@ -38,21 +38,41 @@ func (h holderDelivery) Exchange(ctx context.Context, line []byte) error {
 // of the original reservation and pin, even if the caller replaces either
 // handle. Defer Close immediately. Bind's trust and supervision rules apply.
 func (r *StrictGateReservation) ForHolder(c Candidate, f Facts, secret []byte, pin *FinalProbePin) sandboxstart.DeliveryBinder {
-	in := &strictInputs{candidate: c, facts: f, secret: bytes.Clone(secret)}
-	if r != nil {
-		in.reservation = *r
-	}
+	in := &strictInputs{}
 	if pin != nil {
 		in.pin = *pin
+	}
+	return r.holder(in, c, f, secret)
+}
+
+// ForHolderDeferred is ForHolder for a workload that does not exist yet.
+// BindDelivery resolves late at most once, only after the facts, candidate
+// and ACK agree, and within the same deadline as the observations and the
+// exchange. The resolved pin then meets every check of a preissued one.
+// Failure to resolve is terminal. There is no retry and no fallback.
+func (r *StrictGateReservation) ForHolderDeferred(c Candidate, f Facts, secret []byte, late *DeferredProbe) sandboxstart.DeliveryBinder {
+	in := &strictInputs{}
+	if late != nil {
+		in.late = *late
+	}
+	return r.holder(in, c, f, secret)
+}
+
+func (r *StrictGateReservation) holder(in *strictInputs, c Candidate, f Facts, secret []byte) *strictHolder {
+	in.candidate, in.facts, in.secret = c, f, bytes.Clone(secret)
+	if r != nil {
+		in.reservation = *r
 	}
 	h := new(strictHolder)
 	h.pending.Store(in)
 	return h
 }
 
+// Only one of pin and late is ever set.
 type strictInputs struct {
 	reservation StrictGateReservation
 	pin         FinalProbePin
+	late        DeferredProbe
 	candidate   Candidate
 	facts       Facts
 	secret      []byte
@@ -67,6 +87,7 @@ func (h *strictHolder) Close() {
 		clear(in.secret)
 		in.reservation.Close()
 		in.pin.Close()
+		in.late.Close()
 	}
 }
 
@@ -76,7 +97,7 @@ func (h *strictHolder) BindDelivery(ctx context.Context, ack sandboxstart.Launch
 		return nil, deliverywire.ErrRefused
 	}
 	defer clear(in.secret)
-	x, err := in.reservation.Bind(ctx, ack, in.candidate, in.facts, in.secret, gate, &in.pin)
+	x, err := in.reservation.bind(ctx, ack, in.candidate, in.facts, in.secret, gate, in.pin.take(), in.late.take())
 	if err != nil {
 		return nil, err
 	}

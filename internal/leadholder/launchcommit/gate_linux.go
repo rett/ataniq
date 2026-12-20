@@ -62,16 +62,22 @@ func (r *StrictGateReservation) Close() {
 // Supervise and reap it separately. Success grants no release authority.
 func (r *StrictGateReservation) Bind(ctx context.Context, ack sandboxstart.LaunchEvidence, c Candidate, f Facts, secret []byte,
 	gate syscall.Conn, pin *FinalProbePin) (*DeliveryExchange, error) {
+	return r.bind(ctx, ack, c, f, secret, gate, pin.take(), nil)
+}
+
+// bind owns the rendezvous and whichever one of probe and late it is given.
+// Neither can stand in for the other.
+func (r *StrictGateReservation) bind(ctx context.Context, ack sandboxstart.LaunchEvidence, c Candidate, f Facts, secret []byte,
+	gate syscall.Conn, probe *finalProbe, late *deferredProbe) (*DeliveryExchange, error) {
 	rendezvous := r.take()
 	defer rendezvous.Close()
-	probe := pin.take()
-	if probe == nil || probe.fd == nil {
-		return nil, deliverywire.ErrRefused
-	}
 	// The transport retains its own independently matched live pidfd on
 	// success. No path needs the issuer's duplicate beyond this call.
-	defer probe.fd.Close()
-	if ctx == nil || rendezvous == nil || gate == nil || probe.observe == nil {
+	defer func() { probe.close() }()
+	if probe != nil && late != nil || late == nil && !probe.usable() || late != nil && late.resolve == nil {
+		return nil, deliverywire.ErrRefused
+	}
+	if ctx == nil || rendezvous == nil || gate == nil {
 		return nil, deliverywire.ErrRefused
 	}
 	bound, cancel := context.WithTimeout(ctx, evidencelink.MaxDuration)
@@ -85,11 +91,23 @@ func (r *StrictGateReservation) Bind(ctx context.Context, ack sandboxstart.Launc
 		return nil, err
 	}
 	s.bound, s.cancel = bound, cancel
-	w := probe.want
-	if !s.matchesACK(ack, f.Binding, c.Payload) || !w.valid(f) {
+	if !s.matchesACK(ack, f.Binding, c.Payload) {
 		s.discard()
 		return nil, deliverywire.ErrRefused
 	}
+	// Ask supervision only once the launch itself is established. Discarding
+	// the attempt cancels bound, which releases a late answer.
+	if late != nil {
+		if probe, err = late.await(bound); err != nil {
+			s.discard()
+			return nil, err
+		}
+	}
+	if !probe.usable() || !probe.want.valid(f) {
+		s.discard()
+		return nil, deliverywire.ErrRefused
+	}
+	w := probe.want
 	s.link, err = rendezvous.BindRecipientCheckedV2(bound, w.pid, probe.fd, w.uid, w.gid, func(ctx context.Context) bool {
 		// Cancellation of Bind can precede its propagation to Exchange.
 		return contextError(bound) == nil && probe.check(ctx) && contextError(bound) == nil
