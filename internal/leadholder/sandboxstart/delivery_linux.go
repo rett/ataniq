@@ -58,6 +58,14 @@ func (h *holder) verifyDelivery(rep assert.Report) error {
 	}
 	ctx, cancel := context.WithTimeout(h.ctx, deliveryLimit)
 	defer cancel()
+	// A supervised strict delivery measures under the claim's context instead:
+	// it outlives this step and its one deadline also bounds the release.
+	if guard := h.cfg.seams.supervision; guard != nil && h.cfg.seams.strictDelivery != nil {
+		if err := h.claimSupervision(guard); err != nil {
+			return err
+		}
+		ctx = h.supervision.ctx
+	}
 	err := h.withPeers(ctx, h.exchangeDelivery)
 	if peerErr := h.beforeJudgement(); peerErr != nil {
 		return peerErr
@@ -118,6 +126,9 @@ func (h *holder) beforeJudgement() error {
 	}
 	if expired(h.ctx) {
 		return refused(wire.StartNoRelease, "the start was cancelled before judgement")
+	}
+	if !h.supervisionHolds() {
+		return refused(wire.StartNoRelease, "the release supervision ended before the release")
 	}
 	return nil
 }
