@@ -239,7 +239,7 @@ func TestStrictDeliveryChild(t *testing.T) {
 		if _, err := os.Stdout.Write([]byte{1}); err != nil {
 			t.Fatal(err)
 		}
-	case "success", "alias", "changed", "replay":
+	case "success", "alias", "changed", "replay", "admitted":
 		err := evidencelink.Serve(ctx, peer, func(_ context.Context, bootstrap, request []byte) (evidencelink.Response, error) {
 			if mode == "changed" {
 				line = probeReport("different")

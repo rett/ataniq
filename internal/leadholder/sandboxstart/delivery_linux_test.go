@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -258,4 +259,159 @@ func TestDeliveryDevProof(t *testing.T) {
 	}
 	_, err := r.run()
 	r.refusedWith(err, wire.StartOutsideFailed, false)
+}
+
+// Only the pipe playing the gate advertises the raw capability. The fake
+// binder checks its identity without performing any descriptor operations.
+type admittedPipe struct {
+	*halfConn
+	syscall.Conn
+}
+
+type strictLink struct{ StartLink }
+
+func (l strictLink) Accept(ctx context.Context) (LinkConn, error) {
+	c, err := l.StartLink.Accept(ctx)
+	if p, ok := c.(*halfConn); ok {
+		return admittedPipe{halfConn: p}, err
+	}
+	return c, err
+}
+
+type fakeBinder struct {
+	bind          func(context.Context, LaunchEvidence, syscall.Conn) (DeliveryVerifier, error)
+	calls, closes int
+}
+
+func (b *fakeBinder) Close() { b.closes++ }
+
+func (b *fakeBinder) BindDelivery(ctx context.Context, ack LaunchEvidence, gate syscall.Conn) (DeliveryVerifier, error) {
+	b.calls++
+	return b.bind(ctx, ack, gate)
+}
+
+func TestStrictAdmittedDelivery(t *testing.T) {
+	for _, name := range []string{
+		"policy", "proof", "no raw gate", "both", "noncanonical", "unchecked", "failed report",
+		"bind error", "missing verifier", "projection", "exchange error", "outside",
+		"cancelled", "late", "gate byte", "gate EOF", "starter EOF", "exchange deadline",
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newHRig(t)
+				r.hcfg.Host = inertCanaryHost{r.hh}
+				r.hcfg.Link = strictLink{r.link}
+				x := r.hcfg.seams.delivery.(*fakeDelivery)
+				b := new(fakeBinder)
+				r.hcfg.seams.delivery, r.hcfg.seams.strictDelivery = nil, b
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				want := wire.StartNoRelease
+				binds, exchanges, closes := 1, 0, 1
+				var duringBind func(context.Context) error
+				switch name {
+				case "policy", "proof":
+					if name == "proof" {
+						r.hcfg.Intent = LaunchIntent{}
+						g := NewLaunchGate(r.hcfg.Binding, r.hcfg.Intent)
+						g.WaivedProof()
+						r.hcfg.Evidence = g.Evidence()
+						r.hcfg.Release = waivedRelease{r.rel, r.hcfg.Binding}
+						want = wire.StartSpecRefused
+					}
+					r.hcfg.seams.policyAndDelivery = nil
+					r.hcfg.Host = nil
+					_, err := RunHolder(ctx, r.hcfg)
+					r.refusedWith(err, want, false)
+					if b.calls != 0 || b.closes != 1 {
+						t.Fatal("reservation bypassed policy or leaked")
+					}
+					return
+				case "no raw gate":
+					r.hcfg.Link = r.link
+					binds, closes = 0, 0
+				case "both":
+					r.hcfg.seams.delivery = x
+					binds = 0
+				case "noncanonical", "unchecked", "failed report":
+					binds, closes = 0, 0
+					if name == "failed report" {
+						want = wire.StartInsideFailed
+					}
+					r.report = func(d string) []byte {
+						line := r.honestLine(d)
+						if name == "noncanonical" {
+							return bytes.Replace(line, []byte("{"), []byte("{ "), 1)
+						}
+						status := "not-checked"
+						if name == "failed report" {
+							status = "failed"
+						}
+						return bytes.Replace(line, []byte(`"ok"`), []byte(`"`+status+`"`), 1)
+					}
+				case "bind error":
+					duringBind = func(context.Context) error { return errors.New("private bind") }
+				case "missing verifier":
+					closes = 0
+				case "projection":
+					x.inputs += " "
+				case "outside":
+					exchanges, want = 1, wire.StartOutsideFailed
+				case "exchange error", "exchange deadline":
+					exchanges = 1
+				default:
+					want = r.interruptDelivery(name, x, cancel)
+					duringBind, x.reply = x.reply, nil
+				}
+				b.bind = func(bound context.Context, ack LaunchEvidence, gate syscall.Conn) (DeliveryVerifier, error) {
+					if gate != (admittedPipe{halfConn: r.gate}) || !r.gate.admitted || ack != r.hcfg.Evidence ||
+						r.status.last().Phase != wire.StartReported {
+						t.Fatal("bind did not receive the admitted report gate and ACK")
+					}
+					end, ok := bound.Deadline()
+					if !ok || time.Until(end) != deliveryLimit {
+						t.Fatal("missing bind deadline")
+					}
+					if name == "missing verifier" {
+						return nil, nil
+					}
+					if duringBind != nil {
+						return x, duringBind(bound)
+					}
+					if name == "exchange deadline" {
+						time.Sleep(deliveryLimit - time.Second)
+					}
+					x.reply = func(exchange context.Context) error {
+						if exchange != bound || expired(exchange) {
+							t.Fatal("exchange lost the live bind context")
+						}
+						if name == "exchange error" {
+							return errors.New("private exchange")
+						}
+						if name == "exchange deadline" {
+							<-exchange.Done()
+							if !time.Now().Equal(end) {
+								t.Fatal("exchange restarted the deadline")
+							}
+						}
+						return nil
+					}
+					return x, nil
+				}
+				_, err := r.runContext(ctx)
+				r.refusedWith(err, want, false)
+				r.notReleased()
+				if b.calls != binds || b.closes != 1 || x.calls != exchanges || x.closes != closes {
+					t.Fatalf("bind %d/%d, exchange %d/%d (calls/closes)", b.calls, b.closes, x.calls, x.closes)
+				}
+				if exchanges != 0 && !bytes.Equal(x.line, r.honestLine(r.m.ProfileDigest)) {
+					t.Fatal("lost original gate report")
+				}
+				if strings.Contains(err.Error(), "private") || slices.Contains(r.phases(), wire.StartJudged) ||
+					slices.Contains(r.log.list(), "outside") != (name == "outside") {
+					t.Fatal("unexpected judgement or diagnostic", r.phases(), err)
+				}
+			})
+		})
+	}
 }
