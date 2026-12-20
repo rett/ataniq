@@ -84,6 +84,9 @@ type holderSeams struct {
 	policyAndDelivery func(wire.LaunchSpec) bool
 	delivery          DeliveryVerifier
 	strictDelivery    DeliveryBinder // mutually exclusive with delivery
+	// supervision is what a strict delivery is released under. Without it
+	// a strict delivery is measured and never released.
+	supervision releaseSupervision
 	// starterWatched is called once, on the sequence's goroutine, right
 	// after the starter's reader started, with its done channel.
 	starterWatched func(done <-chan struct{})
@@ -233,6 +236,9 @@ type holder struct {
 	// waiver is the text of the waiver the judgement applied (managedJudge,
 	// in devlaunch_linux.go and devlaunch_off_linux.go), "" when none.
 	waiver string
+	// supervision is the claimed authority of a strict delivery, nil
+	// without one.
+	supervision *supervised
 }
 
 // refusal is a step's refusal: the reason, and the cause in the holder's own
@@ -286,6 +292,8 @@ func (h *holder) starterCheck() error {
 // none in time, is gate-unclosed. From launch to the release write the
 // starter's connection is watched: the starter gone is workload-silent, an
 // end or another frame from it starter-refused.
+// A strict delivery, which only tests can install, is released only while a
+// separate supervision holds (releaseSupervision).
 // Every refusal sets the phase refused with its reason, closes both
 // connections and start.sock, and returns a *ManagedError. It starts no
 // process and asks no tool for its version.
@@ -296,6 +304,9 @@ func RunHolder(ctx context.Context, cfg HolderConfig) (HolderStarted, error) {
 	if pending := cfg.seams.strictDelivery; pending != nil {
 		defer pending.Close()
 	}
+	if guard := cfg.seams.supervision; guard != nil {
+		defer guard.Close()
+	}
 	if cfg.After == nil {
 		cfg.After = time.After
 	}
@@ -305,6 +316,11 @@ func RunHolder(ctx context.Context, cfg HolderConfig) (HolderStarted, error) {
 	h := &holder{ctx: ctx, cfg: cfg, stopAcc: func() {}}
 	starterTimer := cfg.After(starterLimit)
 	defer func() { h.stopAcc() }()
+	defer func() {
+		if h.supervision != nil {
+			h.supervision.end()
+		}
+	}()
 	steps := []struct {
 		name string
 		fn   func() error
@@ -807,15 +823,27 @@ func problemText(problems []string) string {
 // release (the daemon's receipt is then uncertain); a byte that arrives while
 // the decision is pending writes no frame. Only a read that completes
 // after the mark and before the write itself is taken for one after the release.
+//
+// A strict delivery also needs its claimed supervision in every wait and check,
+// and the authority's confirmation before released (releaseSupervision).
 func (h *holder) release() error {
-	sctx, cancel := context.WithCancel(h.ctx)
+	base, lapsed := h.ctx, (<-chan struct{})(nil) // nil is never ready
+	if s := h.supervision; s != nil {
+		base, lapsed = s.ctx, s.ctx.Done()
+	} else if h.cfg.seams.strictDelivery != nil {
+		return refused(wire.StartNoRelease, "a strict delivery has no release supervision")
+	}
+	unsupervised := func() error {
+		return refused(wire.StartNoRelease, "the release supervision ended before the release")
+	}
+	sctx, cancel := context.WithCancel(base)
 	defer cancel()
 	served := make(chan error, 1)
 	go func() { served <- h.cfg.Status.JudgedServed(sctx) }()
 	timer := h.cfg.After(servedLimit)
 	select {
 	case err := <-served:
-		if err != nil {
+		if err != nil && h.supervisionHolds() {
 			return refused(wire.StartDaemonSilent, "the judged answer was not served")
 		}
 	case <-h.gateDone:
@@ -824,8 +852,12 @@ func (h *holder) release() error {
 		return h.starterEnded()
 	case <-timer:
 		return refused(wire.StartDaemonSilent, "no judged answer was served in time")
+	case <-lapsed:
 	}
 	cancel()
+	if !h.supervisionHolds() {
+		return unsupervised()
+	}
 	if gone, err := h.cfg.Link.Gone(); err != nil || !gone {
 		return refused(wire.StartNoRelease, "start.sock is not gone")
 	}
@@ -839,7 +871,7 @@ func (h *holder) release() error {
 	}
 	sum := sha256.Sum256(h.line)
 	req := ReleaseRequest{ProfileDigest: h.pl.Digest, SpecDigest: h.pl.Digest, ReportSHA256: hex.EncodeToString(sum[:]), Waiver: h.waiver, Results: h.results}
-	askErr := h.decide(req)
+	askErr := h.decide(base, req)
 	var frame []byte
 	frameErr := askErr
 	if askErr == nil {
@@ -857,6 +889,8 @@ func (h *holder) release() error {
 		return err
 	}
 	switch {
+	case !h.supervisionHolds():
+		return unsupervised()
 	case askErr != nil:
 		return refused(wire.StartNoRelease, "the release seam gave no release")
 	case frameErr != nil:
@@ -888,17 +922,34 @@ func (h *holder) release() error {
 	if h.cfg.seams.afterChecks != nil {
 		h.cfg.seams.afterChecks(h.gateDone)
 	}
-	h.releasing.Store(true)
-	if _, err := h.gate.Write(frame); err != nil {
-		return refused(wire.StartGateUnclosed, "the release frame could not be written")
+	// The last look before a strict release: the peers, the caller's
+	// cancellation and the authority.
+	if h.supervision != nil {
+		if err := h.beforeJudgement(); err != nil {
+			return err
+		}
 	}
-	if h.gate.CloseWrite() != nil {
-		return refused(wire.StartGateUnclosed, "the gate's sending side could not be shut")
+	h.releasing.Store(true)
+	if h.supervision != nil {
+		if err := h.writeSupervised(frame); err != nil {
+			return err
+		}
+	} else {
+		if _, err := h.gate.Write(frame); err != nil {
+			return refused(wire.StartGateUnclosed, "the release frame could not be written")
+		}
+		if h.gate.CloseWrite() != nil {
+			return refused(wire.StartGateUnclosed, "the gate's sending side could not be shut")
+		}
 	}
 	select {
 	case <-h.gateDone:
 	case <-h.cfg.After(endLimit):
 		return refused(wire.StartGateUnclosed, "the gate did not end after the release")
+	case <-lapsed:
+	}
+	if !h.supervisionHolds() {
+		return refused(wire.StartGateUnclosed, "the release supervision ended after the write, so the release is uncertain")
 	}
 	switch {
 	case !h.gateAfter:
@@ -910,7 +961,13 @@ func (h *holder) release() error {
 		// Only end of file proves the inside probe closed its end.
 		return refused(wire.StartGateUnclosed, "the gate did not end after the release")
 	}
-	h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartReleased})
+	if err := h.confirmRelease(); err != nil {
+		return err
+	}
+	// Under supervision a phase that was not taken is not a confirmed release.
+	if err := h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartReleased}); err != nil && h.supervision != nil {
+		return refused(wire.StartGateUnclosed, "the released phase was not set, so the release is uncertain")
+	}
 	h.gate.Close()
 	return nil
 }
@@ -922,8 +979,8 @@ func (h *holder) release() error {
 // (Releaser). Once the ask returned, the watcher is stopped and has exited
 // before decide returns, so that from then on the sequence's goroutine alone
 // looks at the readers and writes the gate.
-func (h *holder) decide(req ReleaseRequest) error {
-	return h.withPeers(h.ctx, func(ctx context.Context) error {
+func (h *holder) decide(ctx context.Context, req ReleaseRequest) error {
+	return h.withPeers(ctx, func(ctx context.Context) error {
 		return (&releaseAsk{r: h.cfg.Release}).ask(ctx, req)
 	})
 }
