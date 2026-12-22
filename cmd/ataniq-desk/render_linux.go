@@ -11,6 +11,7 @@ import (
 
 	"ataniq/internal/sandboxfilter"
 	"ataniq/internal/terminalconsole/deskgrid"
+	"ataniq/internal/terminalconsole/sessionpane/snapshotcodec"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -32,6 +33,27 @@ const (
 // handles open, read, write, execute and every create, remove and link right;
 // the AI host's kernel is checked by the account kit.
 const minLandlockABI = 1
+
+// The frames and the decoder agree on the most bytes of a snapshot, and a
+// screen the decoder accepts fits a grid. A constant below zero does not
+// compile.
+const (
+	_ = uint(deskgrid.SnapshotLimit - snapshotcodec.MaxSnapshotBytes)
+	_ = uint(snapshotcodec.MaxSnapshotBytes - deskgrid.SnapshotLimit)
+	_ = uint(deskgrid.MaxRows - snapshotcodec.MaxRows)
+	_ = uint(deskgrid.MaxCols - snapshotcodec.MaxCols)
+)
+
+// Why a frame was refused, as the log says it. The texts are fixed: the
+// decoder's own error may describe what a lead put on its screen, so it is
+// dropped where it is found.
+var (
+	errSnapshotFrames = errors.New("snapshot frames refused")
+	errSnapshotDecode = errors.New("snapshot not decoded")
+	errSnapshotState  = errors.New("snapshot state refused")
+	errResize         = errors.New("resize refused")
+	errKind           = errors.New("frame kind refused")
+)
 
 // renderDeps are the renderer's steps that touch the process, so that a test
 // can show it does not read a byte when one of them refuses.
@@ -120,8 +142,10 @@ func confine() error {
 }
 
 // runRenderer reads frames from in, keeps one terminal picture, and writes a
-// grid to out after each frame. Its confinement is installed before it reads
-// the first byte; if it cannot be, nothing is read and the exit code says so.
+// grid to out after each operation: a bytes, resize or reset frame, or all the
+// frames of one snapshot. Its confinement is installed before it reads the
+// first byte; if it cannot be, nothing is read and the exit code says so. A
+// frame it refuses ends it, with no grid for that frame.
 // The log gets short fixed messages only: it is bounded by the broker and never
 // shown as text. It returns the exit code.
 func runRenderer(in io.Reader, out, logw io.Writer, d renderDeps) int {
@@ -147,14 +171,9 @@ func runRenderer(in io.Reader, out, logw io.Writer, d renderDeps) int {
 			logf("frame: %v", err)
 			return renderFailed
 		}
-		switch f.Kind {
-		case deskgrid.KindBytes:
-			p.write(f.Payload)
-		case deskgrid.KindResize:
-			rows, cols, _ := deskgrid.ParseResize(f.Payload)
-			p.resize(rows, cols)
-		case deskgrid.KindReset:
-			p.reset()
+		if err := p.apply(in, f); err != nil {
+			logf("%v", err)
+			return renderFailed
 		}
 		if err := deskgrid.EncodeGrid(out, p.grid()); err != nil {
 			logf("grid: %v", err)
@@ -165,12 +184,16 @@ func runRenderer(in io.Reader, out, logw io.Writer, d renderDeps) int {
 
 // picture is the renderer's one terminal.
 type picture struct {
+	// rows and cols are the terminal's size: the last resize's or, after a
+	// snapshot, the snapshot's.
 	rows, cols int
-	emu        *vt.Emulator
+	// paneRows and paneCols are the last resize's, which a reset goes back to.
+	paneRows, paneCols int
+	emu                *vt.Emulator
 }
 
 func newPicture(rows, cols int) *picture {
-	p := &picture{rows: rows, cols: cols}
+	p := &picture{rows: rows, cols: cols, paneRows: rows, paneCols: cols}
 	p.start()
 	return p
 }
@@ -179,20 +202,70 @@ func newPicture(rows, cols int) *picture {
 // output: the answers go nowhere.
 func (p *picture) start() {
 	e := vt.NewEmulator(p.cols, p.rows)
+	// Only the visible screen is ever sent, so no row that scrolls off is kept.
+	e.SetScrollbackSize(0)
 	p.emu = e
 	go io.Copy(io.Discard, e)
 }
 
 func (p *picture) close() { p.emu.Close() }
 
+// apply does what one frame asks for, reading the rest of a snapshot from in.
+// Its error is one of the fixed ones above.
+func (p *picture) apply(in io.Reader, f deskgrid.Frame) error {
+	switch f.Kind {
+	case deskgrid.KindSnapshot:
+		data, err := deskgrid.ReadSnapshot(in, f)
+		if err != nil {
+			return errSnapshotFrames
+		}
+		st, _, err := snapshotcodec.Decode(data)
+		if err != nil {
+			return errSnapshotDecode
+		}
+		return p.restore(st)
+	case deskgrid.KindBytes:
+		p.write(f.Payload)
+	case deskgrid.KindResize:
+		rows, cols, err := deskgrid.ParseResize(f.Payload)
+		if err != nil {
+			return errResize
+		}
+		p.resize(rows, cols)
+	case deskgrid.KindReset:
+		p.reset()
+	default:
+		return errKind
+	}
+	return nil
+}
+
 func (p *picture) write(b []byte) { p.emu.Write(b) }
 
+// restore replaces the terminal with st, at the size st has: the output that
+// follows was written for that size, and the broker clips the grid to its
+// pane. A refused state leaves the picture as it was.
+func (p *picture) restore(st vt.State) error {
+	if p.emu.SetState(st) != nil {
+		return errSnapshotState
+	}
+	p.rows, p.cols = st.Height, st.Width
+	return nil
+}
+
+// resize changes the terminal's size. The emulator's own resize drops the
+// scroll margins and the tab stops, so one to the same size is not passed on.
 func (p *picture) resize(rows, cols int) {
+	p.paneRows, p.paneCols = rows, cols
+	if p.rows == rows && p.cols == cols {
+		return
+	}
 	p.rows, p.cols = rows, cols
 	p.emu.Resize(cols, rows)
 }
 
 func (p *picture) reset() {
+	p.rows, p.cols = p.paneRows, p.paneCols
 	p.emu.Close()
 	p.start()
 }
