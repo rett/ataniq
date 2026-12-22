@@ -487,6 +487,14 @@ func (v *View) State() string {
 	return v.state
 }
 
+// display is State and Grid read together. A failed renderer must not look live
+// because its last grid and its state were read on two sides of the failure.
+func (v *View) display() (string, *deskgrid.Grid) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.state, v.grid
+}
+
 // Updated receives a value when a new grid arrived or the state changed.
 func (v *View) Updated() <-chan struct{} { return v.updated }
 
