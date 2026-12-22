@@ -35,8 +35,10 @@ const (
 	renderStartTimeout = 15 * time.Second
 )
 
-// quietAfter is how long the holder may send nothing before the desk says so. It
-// ends nothing: a quiet lead and a dead connection look alike.
+// quietAfter is how long the holder may send nothing before the desk says so. A
+// healthy holder sends a check about every five seconds, also for a quiet lead,
+// so this normally means a stalled holder, relay or connection. It ends nothing:
+// the view takes up again at the next frame.
 const quietAfter = 30 * time.Second
 
 // The states of a view, which the broker may show as they are. They are fixed

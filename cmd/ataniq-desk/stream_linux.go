@@ -17,7 +17,9 @@ import (
 )
 
 // How long a stream may take. A view that has its screen and waits for the next
-// frame has no limit: a quiet lead may say nothing for hours.
+// frame has no limit here. A healthy holder sends a check about every five
+// seconds, even for a quiet lead, so a long silence shows as a quiet view (see
+// quietAfter) and does not end the stream.
 const (
 	// openTimeout is for the open frame, its answer and the greeting together.
 	openTimeout = 5 * time.Second
