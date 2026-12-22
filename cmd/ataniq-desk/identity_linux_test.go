@@ -114,6 +114,7 @@ func TestBoundDeskViewReceiptAcrossFailures(t *testing.T) {
 	f.refuseOp = ""
 	f.mu.Unlock()
 	w.press('v')
+	waitFor(t, "the first picture", func() bool { return w.screen.view.Grid() != nil })
 	check(w.screen, "live output")
 	w.press('b')
 	prompt := w.screen
@@ -133,6 +134,7 @@ func TestBoundDeskViewReceiptAcrossFailures(t *testing.T) {
 	check(w.screen, StateFailed)
 	w.press('n')
 	w.press('v')
+	waitFor(t, "the first picture", func() bool { return w.screen.view.Grid() != nil })
 	check(w.screen, "live output")
 	f.checkOperations(0, clientapi.OpBrakeStop, viewwire.OpViewOpen, viewwire.OpViewOpen, viewwire.OpViewOpen)
 }
@@ -174,7 +176,7 @@ func TestBoundDeskViewLongRole(t *testing.T) {
 	s := deskScreen{deskState: deskState{
 		rows: []clientapi.DirectoryRow{f.row},
 		caps: clientapi.TargetCapabilities{f.row.Target: {viewwire.OpViewOpen}},
-	}, view: &View{state: StateRunning}}
+	}, view: &View{state: StateRunning, grid: &deskgrid.Grid{}}}
 	for _, cols := range []int{24, 80, testCols} {
 		page := s.paint(8, cols, time.Now())
 		if !bytes.Contains(page, []byte("stale")) || !bytes.Contains(page, []byte("live output")) ||
