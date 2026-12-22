@@ -12,6 +12,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"ataniq/internal/enrollment"
 )
 
 const usage = `usage: ataniq-home identity-init|pins|check|status|retire --config FILE
@@ -281,7 +283,14 @@ func execute(env *managedEnv, cmd command, out, diag io.Writer, uid int) error {
 	defer clear(pair.home.key)
 	switch cmd.op {
 	case "prepare", "resume", "finalize":
-		return enroll(context.Background(), cmd, c, pair, out)
+		err := enroll(context.Background(), cmd, c, pair, out)
+		// The other refusals of a ceremony can come from the wrong transfer
+		// file, which the steps for an enrolled store do not fit.
+		var e *enrollment.Error
+		if errors.As(err, &e) && e.Reason == enrollment.EnrollmentFailed {
+			return storeAction(err)
+		}
+		return err
 	}
 	ep, err := homeEndpoint(c, pair)
 	if err != nil {
