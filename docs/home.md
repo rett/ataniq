@@ -227,11 +227,11 @@ activation record; see [Managed serving](#managed-serving).
    `home ahead`, and different digests at the same sequence give `fork`.
    A plain copy, a btrfs snapshot or another filesystem at the enrolled path
    gives `store identity mismatch` before head comparison. A reboot does
-   not on ext4 or btrfs. A block-level copy of the whole filesystem (an LVM
-   snapshot or a `dd` image) keeps the identifier and the inodes, so this check
-   accepts it, also on another device. Only the head comparison can detect such
-   a copy, and only when it is outdated. Nothing detects a copy at the same
-   head. Only the witness session keeps two from running at once.
+   not on ext4 or btrfs. There a block-level copy of the whole filesystem (an
+   LVM snapshot or a `dd` image) keeps the identifier and the inodes, so this
+   check accepts it, also on another device. Only the head comparison can
+   detect such a copy, and only when it is outdated. Nothing detects a copy at
+   the same head. Only the witness session keeps two from running at once.
    Restoring both sides to the same earlier advance can leave their heads
    equal. The newer independent archive then detects the rollback. Stop on
    unexplained evidence and retain the original files.
@@ -339,9 +339,13 @@ comparison for the ledger file, `events.v1.jsonl` in the state root, with
   reconcile.
 - If a device is the same as in the binding, do not retire either. The number
   did not change, so something else is wrong.
-- If both inodes match and only the devices differ, the number changed or a
-  btrfs snapshot is at the path. A snapshot has the same inodes, so make sure
-  that the path holds the original subvolume before you retire.
+- If both inodes match and only the devices differ, the number changed, or a
+  btrfs snapshot or a block-level copy of the whole filesystem (an LVM snapshot
+  or a `dd` image) is at the path. Each has the same inodes, so make sure that
+  the path holds the original before you retire. `findmnt -T DIR` names the
+  mounted device. It must be the original volume: a block-level copy has the
+  same UUID. On btrfs, run `btrfs subvolume show` as root on the subvolume that
+  holds DIR. A snapshot has a `Parent UUID`.
 
 A home whose `status` still reports `binding=valid` does not need this check.
 
@@ -379,10 +383,11 @@ file, `events.v1.jsonl` in the state root. Compare the results with
 - If an identifier is the same as in the binding, do not retire either. The
   identifier did not change, so something else is wrong.
 - If both inodes match and only the identifiers differ, the block device number
-  changed or another filesystem is at the path. Make sure that the path holds
-  the original filesystem before you retire. Then enroll at the next epoch on
-  a device whose number does not change between boots, or on another
-  filesystem, as described under the configuration.
+  changed, or a block-level copy on another device or another filesystem is at
+  the path. Make sure with `findmnt -T DIR` that the path holds the original
+  volume before you retire. Then enroll at the next epoch on a device whose
+  number does not change between boots, or on another filesystem, as described
+  under the configuration.
 
 To retire the home and enroll again, follow the steps in
 [Homes with a version 1 binding](#homes-with-a-version-1-binding).
@@ -522,13 +527,15 @@ advance is retried and never yielded.
   identity mismatch or a retirement: keep the state root and the binding
   directory as evidence and reconcile; never edit the files by hand. An
   identity mismatch means a plain copy, a btrfs snapshot or another filesystem
-  at the path. It does not show a block-level copy of the whole filesystem.
-  A [version 1 binding](#homes-with-a-version-1-binding) also gives it when a
-  reboot changed the device number. A version 2 binding on xfs gives it when a
-  reboot changed the block device number. Retirement cannot be undone, so make
-  the check in the section for your binding first:
-  [version 1](#homes-with-a-version-1-binding) or
-  [version 2 on xfs](#version-2-homes-on-xfs).
+  at the path, or a key, ledger header, launch log or witness slot that does not
+  match the binding. A version 1 binding, and a version 2 binding on xfs, also
+  give it for a block-level copy on another device and when a reboot changed the
+  device number. Retirement cannot be undone, so make the check in the section
+  for your binding first: [version 1](#homes-with-a-version-1-binding) or
+  [version 2 on xfs](#version-2-homes-on-xfs). A version 2 binding on ext4 or
+  btrfs holds no number that a reboot changes, and does not detect a block-level
+  copy. On any filesystem but xfs, do not retire a version 2 home for this
+  refusal: keep the root as evidence and reconcile.
 - A witness inhibited after an unclean stop: follow the
   [authority-host recovery procedure](authority-host-witness.md#storage-error-and-interrupted-publication).
 

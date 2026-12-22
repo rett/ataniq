@@ -877,14 +877,37 @@ that reads them on the host.
 
 A daemon whose state folder predates `control.pin` can be neither deployed to
 nor adopted: the managed control checks refuse it, and nothing migrates,
-resets or re-pins it. The one route is a restore into a fresh folder. Keep the
-old folder aside, whole and offline. Put only the old `instance.key` into the
-fresh folder, run `ataniqd init --restored --state-dir DIR` as the daemon
-account, then `ataniqd init --managed --state-dir DIR` to verify. The
-authority stays and the incarnation changes, so the seat must be paired again
-(step `pair` below), and the files rendered from the old export, which name
-the old incarnation, are rendered again from a new export. The rules of the
-folder, the key and the old journal are in
+resets or re-pins it. The one route is a restore into a fresh folder. The
+authority stays and the incarnation changes, and the fresh folder gets a new
+gate key and holds no passkey. Count the cost before you choose it:
+
+- **The home** pins the old incarnation and refuses the restored daemon. With no
+  project enrolled, `client enroll --replace` pins the new one (step
+  `client-enroll` below). Enrolled projects name the old incarnation and cannot
+  be moved. Such a home is retired, which cannot be undone, and a fresh home is
+  enrolled at the next epoch with the owner's witness steps (**Lost roots** in
+  [Managed serving](../../docs/home.md#managed-serving)).
+- **The rendered files** `INST16.conf`, `managed.json` and `waiver.draft.json`
+  name the old incarnation. Render them again from a new export and the home's
+  current pins, and install them again (steps `files`, `managed-config`,
+  `waiver` and `check` below). The waiver stays the owner's. The install kit
+  refuses an instance file that is there with other bytes, so root replaces it
+  by hand with the reviewed text
+  ([Upgrades](../../deploy/ai-host/svc-users/INSTALL.md#upgrades-are-not-this-kits)).
+- **The launcher** can hold open names of the old incarnation, which refuse the
+  next start of their role. Once the new instance file is in place, root stops
+  the launcher's socket and service and runs its `settle --instance INST16`
+  ([launcher](../../internal/launcher/doc.go)).
+- **The seat** pins the old gate key. Write the new fingerprint to its
+  `gate.pin` before the seat starts (steps `gate-listener` and `gate-pin` of
+  [the seat kit](#the-seat-kit)). Then the seat must be paired again (step
+  `pair` below).
+
+To restore, keep the old folder aside, whole and offline, and a retired home's
+folders too. Put only the old `instance.key` into the fresh folder, run
+`ataniqd init --restored --state-dir DIR` as the daemon account, then
+`ataniqd init --managed --state-dir DIR` to verify. The rules of the folder,
+the key and the old journal are in
 [Restore an instance](../../docs/federation.md#restore-an-instance) and
 [Managed control journal recovery](../../docs/lead-daemon.md#managed-control-journal-recovery);
 they are not repeated here. The lead types the root commands in the root shell
@@ -985,8 +1008,15 @@ once the one before it is up:
 3. The desk and admin sockets (`ataniq-dev-desk.socket` and
    `ataniq-dev-admin.socket`): root, lead.
 4. The daemon (`ataniq-dev-daemon.service`): root, lead.
-5. The seat (`ataniq-dev-seat.service`): root, lead.
+5. The seat (`ataniq-dev-seat.service`): root, lead. First make sure that the
+   rule that restricts the front port to the owner's proxy survived the reboot.
+   If it did not, leave the seat stopped and go through `front-start`,
+   `front-access` (the owner's) and `seat-start` of [the seat kit](#the-seat-kit)
+   in place of this step and the next.
 6. The seat's front socket (`ataniq-dev-seat-front.socket`): root, lead.
+
+If the machine uses the render pair, its units start as in step 5 of
+[The render pair on the scratch machine](#the-render-pair-on-the-scratch-machine).
 
 The lead types the root, lead starts in the root shell the owner gives it,
 each logged, as above. Every start still needs the seat decision.

@@ -556,7 +556,8 @@ func inOrder(t *testing.T, text string, parts ...string) {
 
 // TestIdentityMismatchAction: the reason has more causes than a changed device
 // number and a retirement cannot be undone, so the check comes before it. The
-// members it names for the version 1 check are those of a version 1 document.
+// members it names for the version 1 check are those of a version 1 document,
+// and the step gives that check to no other binding.
 func TestIdentityMismatchAction(t *testing.T) {
 	var doc struct {
 		Binding struct{ Identity map[string]uint64 }
@@ -567,13 +568,24 @@ func TestIdentityMismatchAction(t *testing.T) {
 			t.Fatal("a version 1 binding has no", name)
 		}
 	}
-	inOrder(t, Action(refuse(IdentityMismatch, nil)),
+	step := Action(refuse(IdentityMismatch, nil))
+	inOrder(t, step,
+		"the root is not the enrolled one, or a key, the ledger header, the launch log or the witness's slot does not match",
 		"a plain copy, a btrfs snapshot or another filesystem", "keep it as evidence",
-		"a version 2 binding on xfs", "docs/home.md",
-		"cannot be undone", "only that number changed", "stat -c %d and stat -c %i", "state root and of its ledger file",
+		"cannot be undone", "the check for your binding first",
+		"A version 2 binding on ext4 or btrfs", "on any filesystem but xfs, do not retire a version 2 home for this refusal", "reconcile",
+		"A version 2 binding on xfs", "a block-level copy on another device", "docs/home.md",
+		"A version 1 binding", "a block-level copy on another device",
+		"stat -c %d and stat -c %i", "state root and of its ledger file",
 		"RootDevice, RootInode, LedgerDevice and LedgerInode",
 		"If either inode differs, or a device is the same, do not retire", "reconcile",
-		"If both inodes match, only the devices differ", "retire that home")
+		"If both inodes match, only the devices differ and the path holds the original, not a snapshot or a block-level copy", "retire that home")
+	others, _, _ := strings.Cut(step, "A version 1 binding")
+	for _, part := range []string{"stat -c", "RootDevice", ", retire that home"} {
+		if strings.Contains(others, part) {
+			t.Fatalf("the step gives %q to other bindings than version 1: %q", part, others)
+		}
+	}
 }
 
 func TestVersion1RefusesAnotherStore(t *testing.T) {

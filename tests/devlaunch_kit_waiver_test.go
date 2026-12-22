@@ -330,10 +330,16 @@ func devLaunchKitWaiverReader(t *testing.T) {
 	if err := os.WriteFile(overlayPath, overlay, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(canaryGoTool(t), "test", "-count=1", "-tags", devLaunchTag, "-overlay="+overlayPath, "-run", "^TestKitDrafts$", "./internal/activation/")
+	cmd := exec.Command(canaryGoTool(t), "test", "-count=1", "-v", "-tags", devLaunchTag, "-overlay="+overlayPath, "-run", "^TestKitDrafts$", "./internal/activation/")
 	cmd.Dir = root(t)
-	cmd.Env = append(canaryGoEnv(), "KIT_DRAFTS="+list)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Errorf("the dev waiver reader of internal/activation: %v\n%s", err, out)
+	// PWD names the folder the overlay's key is made from. Without it go takes
+	// the physical path, which the key does not match in a checkout reached
+	// through a symbolic link.
+	cmd.Env = append(canaryGoEnv(), "PWD="+root(t), "KIT_DRAFTS="+list)
+	// go test also exits 0 when it finds no test to run, so the probe's own
+	// verdict is what counts.
+	out, err := cmd.CombinedOutput()
+	if err != nil || !bytes.Contains(out, []byte("--- PASS: TestKitDrafts ")) {
+		t.Errorf("the dev waiver reader of internal/activation did not run and pass TestKitDrafts: %v\n%s", err, out)
 	}
 }
