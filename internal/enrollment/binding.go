@@ -139,6 +139,9 @@ func WriteBinding(path string, b Binding) error {
 	return publishDocument(path, raw)
 }
 
+// oldBindingAt answers for a version 1 binding without writing one. Finalize
+// refuses an unfinished version 1 ceremony, and ValidateBinding verifies the
+// enrollment receipt, so the enrollment is finished when no file exists here.
 func oldBindingAt(path string, b Binding) error {
 	if err := ValidateBinding(b); err != nil {
 		return err
@@ -156,7 +159,7 @@ func oldBindingAt(path string, b Binding) error {
 		return err
 	}
 	if raw == nil {
-		return refuse(EnrollmentFailed, errOldCeremony)
+		return refuse(EnrollmentFailed, errOldBinding)
 	}
 	if err = dir.dir.Sync(); err != nil {
 		return err

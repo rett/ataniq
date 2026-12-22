@@ -37,6 +37,7 @@ type completedRecord struct {
 var (
 	errNoIdentifier = errors.New("the filesystem gives no identifier to pin. Put the state directory on ext4 or btrfs")
 	errOldCeremony  = errors.New("the ceremony has a version 1 record, which pins the device number")
+	errOldBinding   = errors.New("the finished enrollment has a version 1 record, and its binding file is not at the configured path")
 )
 
 func exactJSON(raw []byte, dst any) error {
