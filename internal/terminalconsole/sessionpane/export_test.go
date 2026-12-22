@@ -4,6 +4,8 @@ import (
 	"image/color"
 	"strings"
 
+	"ataniq/internal/terminalconsole/sessionpane/snapshotcodec"
+
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/vt"
 )
@@ -21,7 +23,7 @@ func ScreenText(p *Pane) string {
 
 // CleanTitle is cleanTitle, for tests.
 func CleanTitle(b []byte) string {
-	s, _ := cleanTitle(b)
+	s, _ := snapshotcodec.CleanTitle(b)
 	return s
 }
 

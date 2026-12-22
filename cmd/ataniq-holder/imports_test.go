@@ -56,6 +56,7 @@ var scratchRepoDeps = []string{
 	"ataniq/internal/peercred",  // the managed holder reads its one peer through the shared leaf (leadholder/serve).
 	"ataniq/internal/peeradmit", // the hook port admits its peers through the shared admission walk (leadholder/hookport).
 	"ataniq/internal/terminalconsole/sessionpane",
+	"ataniq/internal/terminalconsole/sessionpane/snapshotcodec",
 	"ataniq/internal/unitid", // the managed command line checks the launch folder's stem as a holder unit name (managed_linux.go).
 	"ataniq/packs/holder",    // D35: the command registers the built-in holder parts for its hello.
 
@@ -71,8 +72,9 @@ func forbiddenRepoDep(pkg string) string {
 	switch {
 	case under(module + "/qualification"):
 		return "nothing under qualification/ may be in the holder"
-	case under(module+"/internal/terminalconsole") && pkg != module+"/internal/terminalconsole/sessionpane":
-		return "of the console only sessionpane may be in the holder"
+	case under(module+"/internal/terminalconsole") && pkg != module+"/internal/terminalconsole/sessionpane" &&
+		pkg != module+"/internal/terminalconsole/sessionpane/snapshotcodec":
+		return "of the console only sessionpane and its snapshotcodec may be in the holder"
 	case under(module + "/internal/leadcanary"):
 		return "internal/leadcanary is the daemon's side of the canary slice"
 	case under(module + "/internal/instanceid"):
@@ -160,8 +162,9 @@ func guardGoEnv() []string {
 // of the command (go list -deps, offline, without the tests' own imports), not
 // the direct imports: the packages of this repository in it are exactly the
 // list of this build (guardRepoDeps), and nothing under qualification/, no
-// console package beyond sessionpane, internal/leadcanary, internal/leaddaemon
-// and the fake agent are ever among them.
+// console package beyond sessionpane and its snapshotcodec (the pane's
+// decoder, which imports nothing else of this repository), internal/leadcanary,
+// internal/leaddaemon and the fake agent are ever among them.
 func TestImportGuard(t *testing.T) {
 	args := append([]string{"list", "-deps"}, guardListFlags...)
 	cmd := exec.Command(guardGoTool(t), append(args, ".")...)
@@ -241,6 +244,8 @@ func TestImportGuardCheck(t *testing.T) {
 		{module + "/qualification/host", "qualification/"},
 		{module + "/internal/terminalconsole", "only sessionpane"},
 		{module + "/internal/terminalconsole/toolkit", "only sessionpane"},
+		{module + "/internal/terminalconsole/sessionpane/other", "only sessionpane"},
+		{module + "/internal/terminalconsole/sessionpane/snapshotcodec/other", "only sessionpane"},
 		{module + "/internal/leadcanary", "leadcanary"},
 		{module + "/internal/leadcanary/provision", "leadcanary"},
 		{module + "/internal/leaddaemon", "daemon"},
