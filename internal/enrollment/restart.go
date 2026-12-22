@@ -403,7 +403,7 @@ var actions = map[Reason]string{
 	HomeBehind:         "the home is behind the witness: keep the old root as evidence and reconcile with the owner record",
 	HomeAhead:          "the home is ahead of the witness: keep the old root as evidence and reconcile with the owner record",
 	Fork:               "the home and the witness have forked: keep the old root as evidence and reconcile with the owner record",
-	IdentityMismatch:   "the root is not the enrolled one: this may be a plain copy, a btrfs snapshot or another filesystem at the path; keep it as evidence. A version 1 binding also refuses when a reboot changed the device number, as on btrfs. Retirement cannot be undone, so first confirm that only that number changed: compare stat -c %d and stat -c %i of the state root with RootDevice and RootInode in the binding. If the inode differs too, or the device is the same, do not retire; keep the root as evidence and reconcile. If only the device differs and the path is not a snapshot, retire that home and enroll a new empty root at the next epoch",
+	IdentityMismatch:   "the root is not the enrolled one: this may be a plain copy, a btrfs snapshot or another filesystem at the path; keep it as evidence. A version 1 binding also refuses when a reboot changed the device number, as on btrfs, and a version 2 binding on xfs when the block device number changed; the check for version 2 is in docs/home.md. Retirement cannot be undone, so first confirm that only that number changed: compare stat -c %d and stat -c %i of the state root and of its ledger file with RootDevice, RootInode, LedgerDevice and LedgerInode in the binding. If either inode differs, or a device is the same, do not retire; keep the root as evidence and reconcile. If both inodes match, only the devices differ and the path is not a snapshot, retire that home and enroll a new empty root at the next epoch",
 	Retired:            "this identity is retired: enroll afresh in a new empty root",
 
 	// The launch log's refusals are all the owner's. Keep the state root, the
@@ -418,12 +418,14 @@ var actions = map[Reason]string{
 }
 
 // oldCeremonyAction is the step for an unfinished version 1 ceremony, and
-// oldBindingAction the step for a finished one whose binding file is absent.
+// oldBindingAction the step for a finished one whose binding file is absent
+// from the configured path. Only a repeated finalize reaches it, so the file
+// may have been moved or may never have been written.
 // Other failures with the reason EnrollmentFailed can be recoverable and carry
 // no step.
 const (
 	oldCeremonyAction = "keep this root as evidence and start the ceremony again in a new empty root; if the witness already registered the request, retire that registration first and enroll at the next epoch"
-	oldBindingAction  = "this home is already enrolled and only its binding file is missing: check that the configured binding path is right and that the file was not moved, and restore that file from its backup. Only if it is truly lost, keep this root as evidence, retire the home and its registration, and start the ceremony again in a new empty root at the next epoch"
+	oldBindingAction  = "this home is already enrolled and only its binding file is missing: check that the configured binding path is right and that the file was not moved, and restore that file from its backup. The file may also never have been written, if finalize stopped after the enrollment finished and before it wrote the binding. Only if it is truly lost or was never written, keep this root as evidence, retire the home and its registration, and start the ceremony again in a new empty root at the next epoch"
 )
 
 func launchOwnerStep(what string) string {

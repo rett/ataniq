@@ -556,22 +556,24 @@ func inOrder(t *testing.T, text string, parts ...string) {
 
 // TestIdentityMismatchAction: the reason has more causes than a changed device
 // number and a retirement cannot be undone, so the check comes before it. The
-// members it names are those of a version 1 document.
+// members it names for the version 1 check are those of a version 1 document.
 func TestIdentityMismatchAction(t *testing.T) {
 	var doc struct {
 		Binding struct{ Identity map[string]uint64 }
 	}
 	check(t, json.Unmarshal(golden(t, "binding.json"), &doc))
-	for _, name := range []string{"RootDevice", "RootInode"} {
+	for _, name := range []string{"RootDevice", "RootInode", "LedgerDevice", "LedgerInode"} {
 		if _, found := doc.Binding.Identity[name]; !found {
 			t.Fatal("a version 1 binding has no", name)
 		}
 	}
 	inOrder(t, Action(refuse(IdentityMismatch, nil)),
 		"a plain copy, a btrfs snapshot or another filesystem", "keep it as evidence",
-		"cannot be undone", "only that number changed", "stat -c %d and stat -c %i", "RootDevice and RootInode",
-		"If the inode differs too, or the device is the same, do not retire", "reconcile",
-		"If only the device differs", "retire that home")
+		"a version 2 binding on xfs", "docs/home.md",
+		"cannot be undone", "only that number changed", "stat -c %d and stat -c %i", "state root and of its ledger file",
+		"RootDevice, RootInode, LedgerDevice and LedgerInode",
+		"If either inode differs, or a device is the same, do not retire", "reconcile",
+		"If both inodes match, only the devices differ", "retire that home")
 }
 
 func TestVersion1RefusesAnotherStore(t *testing.T) {
@@ -728,7 +730,7 @@ func TestVersion1BindingIsNeverWritten(t *testing.T) {
 	}
 	// The home is enrolled, so the file is looked for before anything is given up.
 	inOrder(t, Action(err), "already enrolled", "configured binding path is right", "not moved",
-		"restore that file from its backup", "Only if it is truly lost", "retire")
+		"restore that file from its backup", "never have been written", "Only if it is truly lost or was never written", "retire")
 	if errors.Is(err, errOldCeremony) || !strings.Contains(err.Error(), "not at the configured path") {
 		t.Fatal(err)
 	}
@@ -737,6 +739,12 @@ func TestVersion1BindingIsNeverWritten(t *testing.T) {
 	}
 	_, err = EncodeBinding(b)
 	want(t, err, EnrollmentFailed)
+	if !errors.Is(err, errOldEncode) || errors.Is(err, errOldCeremony) || Action(err) != "" {
+		t.Fatal("encoding a version 1 binding gave", err)
+	}
+	if !strings.Contains(err.Error(), "never written again") {
+		t.Fatal(err)
+	}
 }
 
 func TestMixedVersionsRefuse(t *testing.T) {

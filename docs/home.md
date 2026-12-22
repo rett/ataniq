@@ -331,13 +331,17 @@ you can.
 changed. Retirement cannot be undone, and `store identity mismatch` also covers
 a changed ledger header, wrong keys, the launch log and a replaced path
 component. Compare `stat -c %d DIR` and `stat -c %i DIR` for the state root with
-`RootDevice` and `RootInode` under `Identity` in the binding:
+`RootDevice` and `RootInode` under `Identity` in the binding. Make the same
+comparison for the ledger file, `events.v1.jsonl` in the state root, with
+`LedgerDevice` and `LedgerInode`:
 
-- If the inode differs too, or the device is the same, do not retire. Keep the
-  root as evidence and reconcile.
-- If only the device differs, the number changed or a btrfs snapshot is at the
-  path. A snapshot has the same inode, so make sure that the path holds the
-  original subvolume before you retire.
+- If either inode differs, do not retire. Keep the root as evidence and
+  reconcile.
+- If a device is the same as in the binding, do not retire either. The number
+  did not change, so something else is wrong.
+- If both inodes match and only the devices differ, the number changed or a
+  btrfs snapshot is at the path. A snapshot has the same inodes, so make sure
+  that the path holds the original subvolume before you retire.
 
 A home whose `status` still reports `binding=valid` does not need this check.
 
@@ -353,6 +357,35 @@ To retire the home and enroll again:
 
 A reclaim record names the digest of the pinned identity. Version 1 and version
 2 bindings use different digest labels, so their digests always differ.
+
+### Version 2 homes on xfs
+
+A version 2 binding has `RootFilesystem`, `RootInode`, `LedgerFilesystem` and
+`LedgerInode` under `Identity`. On xfs the filesystem identifier follows the
+block device number, so a reboot that changes that number gives
+`store identity mismatch`. No command accepts the new identifier.
+
+**Before you retire a refused home,** confirm that only the identifier
+changed. Retirement cannot be undone, and `store identity mismatch` also covers
+a changed ledger header, wrong keys, the launch log and a replaced path
+component. Run `printf '%u\n' "0x$(stat -f -c %i DIR)"` for the state root. It
+converts the hexadecimal identifier to the decimal number that the binding
+holds. Run `stat -c %i DIR` too, then make the same two checks for the ledger
+file, `events.v1.jsonl` in the state root. Compare the results with
+`RootFilesystem`, `RootInode`, `LedgerFilesystem` and `LedgerInode`:
+
+- If either inode differs, do not retire. Keep the root as evidence and
+  reconcile.
+- If an identifier is the same as in the binding, do not retire either. The
+  identifier did not change, so something else is wrong.
+- If both inodes match and only the identifiers differ, the block device number
+  changed or another filesystem is at the path. Make sure that the path holds
+  the original filesystem before you retire. Then enroll at the next epoch on
+  a device whose number does not change between boots, or on another
+  filesystem, as described under the configuration.
+
+To retire the home and enroll again, follow the steps in
+[Homes with a version 1 binding](#homes-with-a-version-1-binding).
 
 ## Managed serving
 
@@ -491,8 +524,11 @@ advance is retried and never yielded.
   identity mismatch means a plain copy, a btrfs snapshot or another filesystem
   at the path. It does not show a block-level copy of the whole filesystem.
   A [version 1 binding](#homes-with-a-version-1-binding) also gives it when a
-  reboot changed the device number, and so does any binding on xfs. Retirement
-  cannot be undone, so make the check in that section first.
+  reboot changed the device number. A version 2 binding on xfs gives it when a
+  reboot changed the block device number. Retirement cannot be undone, so make
+  the check in the section for your binding first:
+  [version 1](#homes-with-a-version-1-binding) or
+  [version 2 on xfs](#version-2-homes-on-xfs).
 - A witness inhibited after an unclean stop: follow the
   [authority-host recovery procedure](authority-host-witness.md#storage-error-and-interrupted-publication).
 
