@@ -194,12 +194,12 @@ func start(ctx context.Context, root LedgerStore, b Binding, client checkpoint.C
 }
 
 func (s *Store) start(ctx context.Context, header []byte) error {
-	r, identity, err := s.files.readLedger()
+	r, live, err := s.files.readLedger()
 	if err != nil {
 		return err
 	}
-	if identity != s.b.Identity {
-		return refuse(IdentityMismatch, nil)
+	if err := live.match(s.b.Identity); err != nil {
+		return err
 	}
 	ledger, last, err := replay(r, header, s.verifier)
 	if err != nil {

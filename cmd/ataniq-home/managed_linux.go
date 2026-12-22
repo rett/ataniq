@@ -170,7 +170,7 @@ func managedPreflight(c config, name string, exclusive bool) (*managedSetup, err
 	}
 	_, b, err := bindingStatus(c, s.pairing.home.key.Public().(ed25519.PublicKey))
 	if err != nil {
-		return fail(err)
+		return fail(storeAction(err))
 	}
 	if b == nil {
 		return fail(fmt.Errorf("binding: %s requires a finalized enrollment", name))
@@ -193,10 +193,19 @@ type managedHome struct {
 	done    chan error
 }
 
-// managedRefusal adds the owner's step to a refusal that keeps the home down.
-func managedRefusal(err error) error {
+// storeAction adds the owner's step that the store names for its refusal, if
+// it names one.
+func storeAction(err error) error {
 	if action := enrollment.Action(err); action != "" {
 		return fmt.Errorf("%w\nowner action: %s", err, action)
+	}
+	return err
+}
+
+// managedRefusal adds the owner's step to a refusal that keeps the home down.
+func managedRefusal(err error) error {
+	if enrollment.Action(err) != "" {
+		return storeAction(err)
 	}
 	return ownerAction(err)
 }
