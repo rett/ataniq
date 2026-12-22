@@ -1,4 +1,4 @@
-package sessionpane
+package snapshotcodec
 
 import (
 	"fmt"
@@ -10,14 +10,14 @@ import (
 	"github.com/charmbracelet/x/vt"
 )
 
+// maxStyles is the most styles a snapshot has: one for every cell of both
+// screens, and the four pens, at the largest size.
+const maxStyles = 2*MaxCols*MaxRows + 4
+
 // maxLinkWait is the most refusals the emulator waits before it recounts the
 // links of a screen: the cells of the largest screen over its recount
 // interval (256).
 const maxLinkWait = MaxCols * MaxRows / 256
-
-// maxStyles is the most styles a snapshot has: one for every cell of both
-// screens, and the four pens.
-const maxStyles = 2*MaxCols*MaxRows + 4
 
 // A recorded mode as the table of the emulator names it.
 type modeKey struct {
@@ -129,21 +129,21 @@ func (d *decoder) str(what string, lo, hi int) string {
 
 func (d *decoder) colour() color.Color {
 	switch tag := d.u8(); tag {
-	case colNone:
+	case ColorNone:
 		return nil
-	case colBasic:
+	case ColorBasic:
 		if v := d.u8(); v > 15 {
 			d.fail("basic colour %d", v)
 		} else {
 			return ansi.BasicColor(v)
 		}
-	case colIndexed:
+	case ColorIndexed:
 		return ansi.IndexedColor(d.u8())
-	case colRGBA:
+	case ColorRGBA:
 		return color.RGBA{R: d.u8(), G: d.u8(), B: d.u8(), A: d.u8()}
-	case colCMYK:
+	case ColorCMYK:
 		return color.CMYK{C: d.u8(), M: d.u8(), Y: d.u8(), K: d.u8()}
-	case colAlpha:
+	case ColorAlpha:
 		hi := d.u8()
 		return color.Alpha16{A: uint16(hi)<<8 | uint16(d.u8())}
 	default:
@@ -179,15 +179,16 @@ func (d *decoder) style() uv.Style {
 	return s
 }
 
-// decodeSnapshot parses and checks a snapshot. It allocates at most what a
-// pane of the largest size holds, whatever the input says.
-func decodeSnapshot(b []byte) (st vt.State, title string, err error) {
+// Decode parses and checks a snapshot. It allocates at most what a
+// pane of the largest size holds, whatever the input says. A refusal wraps
+// ErrBadSnapshot and returns the zero state.
+func Decode(b []byte) (st vt.State, title string, err error) {
 	if len(b) > MaxSnapshotBytes {
 		return st, "", fmt.Errorf("%w: %d bytes, at most %d", ErrBadSnapshot, len(b), MaxSnapshotBytes)
 	}
 	d := &decoder{b: b}
-	if v := d.u8(); d.err == nil && v != snapshotVersion {
-		d.fail("version %d, want %d", v, snapshotVersion)
+	if v := d.u8(); d.err == nil && v != Version {
+		d.fail("version %d, want %d", v, Version)
 	}
 	cols := d.in("columns", MinCols, MaxCols)
 	rows := d.in("rows", MinRows, MaxRows)
@@ -270,7 +271,7 @@ func decodeSnapshot(b []byte) (st vt.State, title string, err error) {
 
 	title = d.str("title", 0, MaxTitle)
 	if d.err == nil {
-		if clean, cut := cleanTitle([]byte(title)); cut || clean != title {
+		if clean, cut := CleanTitle([]byte(title)); cut || clean != title {
 			d.fail("title is not a clean title")
 		}
 	}

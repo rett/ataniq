@@ -5,6 +5,8 @@ import (
 	"sync"
 	"time"
 
+	"ataniq/internal/terminalconsole/sessionpane/snapshotcodec"
+
 	"github.com/charmbracelet/x/vt"
 )
 
@@ -13,10 +15,10 @@ import (
 // shrinks below MinCols by MinRows, the smallest grid that still holds one
 // wide character.
 const (
-	MinCols = 2
-	MinRows = 1
-	MaxCols = 500
-	MaxRows = 200
+	MinCols = snapshotcodec.MinCols
+	MinRows = snapshotcodec.MinRows
+	MaxCols = snapshotcodec.MaxCols
+	MaxRows = snapshotcodec.MaxRows
 )
 
 // replyBuffer is the size of the drain goroutine's read buffer. Any size
