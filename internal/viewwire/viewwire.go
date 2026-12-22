@@ -45,7 +45,8 @@ const (
 	// EndNoLaunch: the target is not a current row of the principal's
 	// directory, or has no launch.
 	EndNoLaunch = "no-launch"
-	// EndHolderUnreachable: the holder could not be reached.
+	// EndHolderUnreachable: the holder could not be reached, or the daemon
+	// could not make the ticket that it needs to attach to the holder.
 	EndHolderUnreachable = "holder-unreachable"
 	// EndHolderBusy: the holder's viewer place stayed taken.
 	EndHolderBusy = "holder-busy"
