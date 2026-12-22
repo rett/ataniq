@@ -34,6 +34,11 @@ type completedRecord struct {
 	Receipt  []byte   `json:"receipt"`
 }
 
+var (
+	errNoIdentifier = errors.New("the filesystem gives no identifier to pin. Put the state directory on ext4 or btrfs")
+	errOldCeremony  = errors.New("the ceremony has a version 1 record, which pins the device number")
+)
+
 func exactJSON(raw []byte, dst any) error {
 	if len(raw) > ceremonyLimit || json.Unmarshal(raw, dst) != nil {
 		return checkpoint.ErrRefused
@@ -300,6 +305,9 @@ func finish(f lockedLedger, p Prepared, q checkpoint.Enrollment, raw []byte, r c
 		if err = exactJSON(stage, &rec); err != nil {
 			return Binding{}, err
 		}
+		if rec.Identity.version1 {
+			return Binding{}, refuse(EnrollmentFailed, errOldCeremony)
+		}
 		expected, _ := json.Marshal(preparedRecord{p, rec.Identity})
 		if !bytes.Equal(stage, expected) {
 			return Binding{}, refuse(IdentityMismatch, nil)
@@ -346,12 +354,12 @@ func finish(f lockedLedger, p Prepared, q checkpoint.Enrollment, raw []byte, r c
 }
 
 func checkGenesis(f lockedLedger, pin Identity, header []byte) error {
-	r, identity, err := f.readLedger()
+	r, live, err := f.readLedger()
 	if err != nil {
 		return err
 	}
-	if identity != pin {
-		return refuse(IdentityMismatch, nil)
+	if err = live.match(pin); err != nil {
+		return err
 	}
 	got, err := io.ReadAll(io.LimitReader(r, int64(len(header))+1))
 	if err != nil {

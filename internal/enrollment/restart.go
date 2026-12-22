@@ -174,10 +174,18 @@ func leaseCovers(lease, f time.Duration) bool {
 }
 
 // rootDigest is the digest of the pinned root identity that a reclaim names.
+// The label names the version of the pin, so that an owner who compares two
+// reclaims does not read digests of different kinds as different roots.
 func rootDigest(i Identity) string {
+	label := "ataniq.enrollment.root-identity.v2\x00"
+	members := []uint64{i.RootFilesystem, i.RootInode, i.LedgerFilesystem, i.LedgerInode}
+	if i.version1 {
+		label = "ataniq.enrollment.root-identity.v1\x00"
+		members = []uint64{i.device.RootDevice, i.device.RootInode, i.device.LedgerDevice, i.device.LedgerInode}
+	}
 	h := sha256.New()
-	h.Write([]byte("ataniq.enrollment.root-identity.v1\x00"))
-	for _, v := range []uint64{i.RootDevice, i.RootInode, i.LedgerDevice, i.LedgerInode} {
+	h.Write([]byte(label))
+	for _, v := range members {
 		h.Write(binary.BigEndian.AppendUint64(nil, v))
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -395,7 +403,7 @@ var actions = map[Reason]string{
 	HomeBehind:         "the home is behind the witness: keep the old root as evidence and reconcile with the owner record",
 	HomeAhead:          "the home is ahead of the witness: keep the old root as evidence and reconcile with the owner record",
 	Fork:               "the home and the witness have forked: keep the old root as evidence and reconcile with the owner record",
-	IdentityMismatch:   "the root is not the enrolled one: this may be a copy; keep it as evidence",
+	IdentityMismatch:   "the root is not the enrolled one: this may be a copy, a snapshot or another filesystem at the path; keep it as evidence. A version 1 binding also refuses when a reboot changed the device number, as on btrfs: retire that home and enroll a new empty root at the next epoch",
 	Retired:            "this identity is retired: enroll afresh in a new empty root",
 
 	// The launch log's refusals are all the owner's. Keep the state root, the
@@ -409,6 +417,10 @@ var actions = map[Reason]string{
 	LaunchLogMissing:  launchOwnerStep("the head file is present and the launch log is absent from the state root"),
 }
 
+// oldCeremonyAction is the step for a version 1 ceremony alone. Other failures
+// with the reason EnrollmentFailed can be recoverable and carry no step.
+const oldCeremonyAction = "keep this root as evidence and start the ceremony again in a new empty root; if the witness already registered the request, retire that registration first and enroll at the next epoch"
+
 func launchOwnerStep(what string) string {
 	return what + ": keep the state root, the binding directory and the registry as evidence, compare launches.head with the launch log and the registry, and reconcile; never edit either file by hand"
 }
@@ -416,6 +428,9 @@ func launchOwnerStep(what string) string {
 // Action is the owner's next step for a refusal that keeps the home down, or ""
 // for a failure that needs none. It reads the same for a wrapped error.
 func Action(err error) string {
+	if errors.Is(err, errOldCeremony) {
+		return oldCeremonyAction
+	}
 	var e *Error
 	if errors.As(err, &e) {
 		return actions[e.Reason]
