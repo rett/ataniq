@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,7 +18,8 @@ import (
 // binary, through /proc, so that the broker runs no other program.
 const selfExe = "/proc/self/exe"
 
-// The restart cap of a lead's renderer: at most maxRestarts in restartWindow.
+// The restart cap of a lead's renderer: at most maxRestarts after a failure in
+// restartWindow.
 const (
 	maxRestarts   = 3
 	restartWindow = 10 * time.Minute
@@ -48,7 +50,7 @@ const (
 	StateLost = "view connection lost"
 )
 
-// ErrRestartCap is returned when a lead's renderer has been started too often.
+// ErrRestartCap is returned when a lead's renderer has failed too often.
 var ErrRestartCap = errors.New("renderer restarted too often")
 
 // errViewInUse is returned by an exclusive open of a lead whose renderer has
@@ -69,9 +71,10 @@ type Views struct {
 	// The limits of a view's stream (see the constants of the same names).
 	snapshotTimeout, frameTimeout time.Duration
 
-	mu      sync.Mutex
-	views   map[string]*View
-	started map[string][]time.Time
+	mu    sync.Mutex
+	views map[string]*View
+	// failed holds, for each lead, when its renderers that failed were started.
+	failed map[string][]time.Time
 }
 
 // NewViews returns the broker's renderers manager.
@@ -79,15 +82,17 @@ func NewViews() *Views {
 	return &Views{
 		exe: selfExe, args: []string{renderArg}, now: time.Now,
 		snapshotTimeout: snapshotTimeout, frameTimeout: frameTimeout,
-		views: map[string]*View{}, started: map[string][]time.Time{},
+		views: map[string]*View{}, failed: map[string][]time.Time{},
 	}
 }
 
 // Open returns the view of lead, starting its renderer at the given pane size
 // if it has none running. A second Open of a lead with a running renderer
 // returns that one: there is never more than one process for a lead. A lead
-// whose renderer ended gets a new one, up to maxRestarts in restartWindow;
-// after that Open returns ErrRestartCap and the view stays failed.
+// whose renderer ended gets a new one. After a failure that is a restart, of
+// which there are at most maxRestarts in restartWindow; after that Open returns
+// ErrRestartCap. A view that ended for another reason, such as a detach or a
+// lost connection, does not count.
 func (vs *Views) Open(lead string, rows, cols int) (*View, error) {
 	return vs.open(lead, rows, cols, true)
 }
@@ -98,28 +103,31 @@ func (vs *Views) Open(lead string, rows, cols int) (*View, error) {
 func (vs *Views) open(lead string, rows, cols int, reuse bool) (*View, error) {
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
-	if v := vs.views[lead]; v != nil && !v.ended() {
-		if !reuse {
-			return nil, errViewInUse
-		}
-		return v, nil
-	}
 	now := vs.now()
-	recent := vs.started[lead][:0:0]
-	for _, t := range vs.started[lead] {
-		if now.Sub(t) < restartWindow {
-			recent = append(recent, t)
+	if v := vs.views[lead]; v != nil {
+		if !v.ended() {
+			if !reuse {
+				return nil, errViewInUse
+			}
+			return v, nil
+		}
+		// Its state is final. It leaves the map, so it is counted once.
+		delete(vs.views, lead)
+		if state := v.State(); state == StateFailed || state == StateNoConfine {
+			vs.failed[lead] = append(vs.failed[lead], v.started)
 		}
 	}
-	if len(recent) > maxRestarts { // the first start is not a restart
-		vs.started[lead] = recent
+	vs.failed[lead] = slices.DeleteFunc(vs.failed[lead], func(started time.Time) bool {
+		return now.Sub(started) >= restartWindow
+	})
+	if len(vs.failed[lead]) > maxRestarts { // the first start is not a restart
 		return nil, ErrRestartCap
 	}
 	v, err := startView(vs.exe, vs.args, rows, cols)
 	if err != nil {
 		return nil, err
 	}
-	vs.started[lead] = append(recent, now)
+	v.started = now
 	vs.views[lead] = v
 	return v, nil
 }
@@ -145,6 +153,8 @@ func (vs *Views) Close() {
 type View struct {
 	cmd *exec.Cmd
 	in  *os.File
+
+	started time.Time // by the clock of Views, whose mutex guards it
 
 	// The limits of an answer: startTimeout for the first one, answerTimeout
 	// for every other.

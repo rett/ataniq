@@ -155,8 +155,10 @@ explicitly before every row; the fixed header and footer are drawn last. Text
 the daemon sends that a lead may have written passes through one printable-text
 filter before it is drawn.
 
-A lead's renderer is restarted at most three times in ten minutes. Its log is
-kept to 4 KiB and never drawn.
+A lead's renderer that failed is restarted at most three times in ten minutes.
+After that the desk shows `View unavailable` until the oldest failed start is
+ten minutes old. A view that you detach, that got no screen in time or that lost
+its connection does not count. A renderer's log is kept to 4 KiB and never drawn.
 
 ## Using the managed view
 
