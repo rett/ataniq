@@ -459,16 +459,18 @@ ends by itself, the holder reports `serve-ended` and exits 2. In either case
 the holder closes the service, then the starter's connection, then the link,
 then the session. This version lacks the release descriptor and the go.
 
-When the terminal has ended, the holder first waits up to 750 ms for the
-service to return by itself. In that time the service sends each viewer the
-Exit frame, as the last one, and closes its connection. A viewer that does not
-take its last frames within 500 ms is cut off, so it cannot use up the wait.
+When the terminal has ended, the holder first waits up to 750 ms, in all, for
+the session to write its final record and then for the service to return by
+itself. Once the record is written, the service sends each viewer the Exit
+frame, as the last one, and closes its connection. A viewer that does not take
+its last frames within 500 ms is cut off, so it cannot use up the whole wait.
 An ordinary stop ends the workload before it signals the holder, so it takes
-this path too, and a stop signal during the wait changes nothing. The final
-record is already on disk, and more than a second of the unit's stop time of
-2 seconds is left for the closes. When a stop signal comes while the terminal
-still lives, the holder closes the service at once and the viewers get no Exit
-frame.
+this path too, also when the signal comes before the final record is written. A
+stop signal during the wait changes nothing. If the wait runs out, the holder
+goes on with the closes, and a viewer that has no Exit frame yet gets none.
+More than a second of the unit's stop time of 2 seconds is left for the closes.
+When a stop signal comes before the holder has read the end of the terminal, it
+closes the service at once and the viewers get no Exit frame.
 
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion

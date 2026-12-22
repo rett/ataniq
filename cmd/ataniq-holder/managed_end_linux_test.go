@@ -17,8 +17,10 @@ import (
 
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/serve"
+	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadunit"
+	"ataniq/internal/terminalconsole/sessionpane"
 )
 
 // The end of a released start whose terminal has ended: the holder lets the
@@ -160,6 +162,28 @@ func (r *endRig) waiting() {
 	}
 }
 
+// endWithoutRecord ends the terminal and returns once the session knows it,
+// with the session's final write held until write is called. It needs no seam:
+// the session reads its last screen under its output lock before it writes the
+// record, and Screen holds that lock.
+func (r *endRig) endWithoutRecord() (write func()) {
+	r.t.Helper()
+	sess := r.config().Session
+	locked, let := make(chan struct{}), make(chan struct{})
+	write = sync.OnceFunc(func() { close(let) })
+	r.t.Cleanup(write)
+	go sess.Screen(func(*sessionpane.Pane, uint64) { close(locked); <-let })
+	<-locked
+	r.slave.Close()
+	poll(r.t, func() string { return "the end of the stream in the session's facts" }, func() bool {
+		return sess.Facts().StreamEnded == session.Yes
+	})
+	if isClosed(sess.Done()) {
+		r.t.Fatal("the session is done while its final write is held")
+	}
+	return write
+}
+
 // ends are the recorded calls of the end.
 func (r *endRig) ends() (out []string) {
 	for _, c := range r.calls() {
@@ -272,6 +296,80 @@ func TestManagedTerminalEnd(t *testing.T) {
 				r.endedInOrder(servedEnd...)
 			})
 		}
+	})
+
+	// The terminal has ended and the session has not written its final record
+	// when the stop signal comes. The one wait covers the record and the
+	// service.
+	for _, tc := range []struct {
+		name string
+		// written: the record is written before the wait's bound is reached.
+		written bool
+		want    []string
+	}{
+		{"StopSignalBeforeTheRecordAndNoRecordAtTheBound", false,
+			[]string{"close service, session done false", "close starter", "close link"}},
+		{"StopSignalBeforeTheRecordAndNoServiceAtTheBound", true, boundEnd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			made, _ := held(t)
+			r := newEndRig(t, made)
+			if r == nil {
+				return
+			}
+			r.serving()
+			r.open(serve.ProvenAgreement)
+			<-r.started
+			write := r.endWithoutRecord()
+			r.signal(syscall.SIGTERM)
+			r.waiting()
+			if tc.written {
+				write()
+				<-r.config().Session.Done()
+			}
+			select {
+			case r.fire <- time.Time{}:
+			case <-r.srv.closed:
+				t.Fatal("the holder closed the service before the bound")
+			case <-time.After(patience):
+				t.Fatal("the holder does not wait for its timer")
+			}
+			select {
+			case <-r.srv.closed:
+			case <-time.After(patience):
+				t.Fatal("the holder does not go on after the bound")
+			}
+			write()
+			r.endedInOrder(tc.want...)
+			if len(r.waits) != 0 {
+				t.Error("the holder asked for a second timer")
+			}
+		})
+	}
+
+	t.Run("SecondStopSignalBeforeTheRecord", func(t *testing.T) {
+		made, let := held(t)
+		r := newEndRig(t, made)
+		if r == nil {
+			return
+		}
+		r.sigc = make(chan os.Signal, 2) // the holder need not take the second one
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		<-r.started
+		write := r.endWithoutRecord()
+		r.signal(syscall.SIGTERM)
+		r.waiting()
+		r.signal(syscall.SIGTERM)
+		// As above: only a holder that reacts closes the service in this time.
+		select {
+		case <-r.srv.closed:
+			t.Fatal("a second stop signal ended the wait")
+		case <-time.After(100 * time.Millisecond):
+		}
+		write()
+		let()
+		r.endedInOrder(servedEnd...)
 	})
 
 	t.Run("StopSignalWithALiveTerminal", func(t *testing.T) {
@@ -422,6 +520,33 @@ func TestManagedViewerGetsTheExit(t *testing.T) {
 		return
 	}
 	r.slave.Close()
+	v.lastIsTheExit()
+	r.waiting()
+	r.endedInOrder(servedEnd...)
+}
+
+// The viewer gets the same end when an ordinary stop signals the holder before
+// the session has written its final record.
+func TestManagedViewerGetsTheExitOfAStop(t *testing.T) {
+	r, v := serveRealViewer(t, "LAST WORDS", false, func(c *serve.Config) { c.FlushWait = time.Hour })
+	if r == nil {
+		return
+	}
+	write := r.endWithoutRecord()
+	r.signal(syscall.SIGTERM) // returns once the holder took it
+	r.waiting()
+	write()
+	v.lastIsTheExit()
+	r.endedInOrder(servedEnd...)
+	if len(r.waits) != 0 {
+		t.Error("the holder asked for a second timer")
+	}
+}
+
+// lastIsTheExit reads up to the end of the connection and requires that the
+// last frame is the Exit with the terminal's last words.
+func (v *endViewer) lastIsTheExit() {
+	v.t.Helper()
 	var last wire.Frame
 	for {
 		f, ok := v.next()
@@ -431,12 +556,10 @@ func TestManagedViewerGetsTheExit(t *testing.T) {
 		last = wire.Frame{Type: f.Type, Payload: bytes.Clone(f.Payload)}
 	}
 	if last.Type != wire.TypeExit {
-		t.Errorf("the viewer's last frame is %q, want the Exit", wire.TypeName(last.Type))
+		v.t.Errorf("the viewer's last frame is %q, want the Exit", wire.TypeName(last.Type))
 	} else if x, err := wire.DecodeExit(last.Payload); err != nil || !strings.Contains(x.LastScreen, "LAST WORDS") {
-		t.Errorf("the Exit's last screen is %q, %v", x.LastScreen, err)
+		v.t.Errorf("the Exit's last screen is %q, %v", x.LastScreen, err)
 	}
-	r.waiting()
-	r.endedInOrder(servedEnd...)
 }
 
 // A viewer that never reads leaves the service with frames that it cannot send.
