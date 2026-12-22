@@ -124,19 +124,22 @@ func follow(conn net.Conn, br *bufio.Reader, rd *viewwire.Reader, v *View, views
 	// is due: at the start and after a resync.
 	var position uint64
 	live := false
+	// dropped is whether the holder said that it dropped this desk, for reading
+	// too slowly or not at all. Only the reason of that notice is kept.
+	dropped := false
 	for {
 		if live {
 			// The next frame may be in the buffer already, whole or in part.
 			// Otherwise wait for its first byte for as long as it takes.
 			conn.SetReadDeadline(time.Time{})
 			if _, err := br.Peek(1); err != nil {
-				return endState(err)
+				return endState(err, dropped)
 			}
 			conn.SetReadDeadline(time.Now().Add(views.frameTimeout))
 		}
 		frame, err := rd.Next()
 		if err != nil {
-			return endState(err)
+			return endState(err, dropped)
 		}
 		v.hear(views.now())
 		switch frame.Type {
@@ -157,6 +160,9 @@ func follow(conn net.Conn, br *bufio.Reader, rd *viewwire.Reader, v *View, views
 			notice, err := wire.DecodeNotice(frame.Payload)
 			if err != nil {
 				return StateLost
+			}
+			if notice.Reason == wire.ReasonTooSlow || notice.Reason == wire.ReasonStalled {
+				dropped = true
 			}
 			if notice.Reason != wire.ReasonResync {
 				continue
@@ -196,16 +202,23 @@ func follow(conn net.Conn, br *bufio.Reader, rd *viewwire.Reader, v *View, views
 	}
 }
 
-// endState is the state of a view whose stream could not be read further. The
-// normal end of a lead is the holder's exit frame, which follow has returned on
-// already. So an end line is normal only when the daemon says that it closes the
-// view. With any other reason the view was lost, for example because the holder
-// dropped a desk that was too slow. The reason is only compared, never shown.
-func endState(err error) string {
+// endState is the state of a view whose stream could not be read further.
+// dropped is whether the holder had said that it dropped this desk.
+//
+// The normal end of a lead is the holder's exit frame, which follow has returned
+// on already. An end line is normal when the daemon says that it closes the
+// view. The end line "holder-ended" says only that the holder closed the
+// connection without an exit frame. That is what a stop of a managed lead does
+// now, so it is not a lost view, unless the holder had said that it dropped this
+// desk. With any other reason the view was lost. A reason is only compared,
+// never shown.
+func endState(err error, dropped bool) string {
 	var end *viewwire.EndError
 	switch {
 	case errors.As(err, &end) && end.Reason == viewwire.EndClosing:
 		return StateClosed
+	case errors.As(err, &end) && end.Reason == viewwire.EndHolderEnded && !dropped:
+		return StateHolderEnded
 	case errors.Is(err, os.ErrDeadlineExceeded):
 		return StateNotReceived
 	}

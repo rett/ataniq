@@ -52,9 +52,14 @@ const (
 	// StateNotReceived is a snapshot or the rest of a frame that did not come
 	// in time.
 	StateNotReceived = "screen not received"
-	// StateLost is a stream that broke a rule, a connection that dropped or an
-	// end that the daemon did not give as its own closing of the view.
+	// StateLost is a stream that broke a rule, a connection that dropped, an
+	// end that the daemon did not give as its own closing of the view, or a
+	// holder that said it dropped this desk.
 	StateLost = "view connection lost"
+	// StateHolderEnded is a holder that closed the view without an exit frame.
+	// That is all that is known: an ordinary stop of a managed lead does it, and
+	// so does a holder that crashed.
+	StateHolderEnded = "view ended by the holder"
 )
 
 // ErrRestartCap is returned when a lead's renderer has failed too often.

@@ -261,16 +261,26 @@ When a view cannot go on, the desk closes it, clears the pane and shows why:
 | Selection row | What happened |
 | --- | --- |
 | `screen not received` | A snapshot, or the rest of a frame that had started, did not arrive in time. |
-| `view connection lost` | The connection dropped, the holder ended without reporting that the lead had ended, the holder disconnected a desk that read too slowly, or the daemon or the holder broke the view protocol. |
+| `view ended by the holder` | The holder closed the view without reporting that the lead had ended. A managed holder that is stopped does this, and so does a holder that crashed. |
+| `view connection lost` | The connection dropped, the holder disconnected a desk that read too slowly or not at all, or the daemon or the holder broke the view protocol. |
 | `view failed` | The renderer failed or stalled, or could not restore a snapshot. |
 | `view unavailable: confinement missing` | The renderer could not be confined. |
 
 These texts are fixed. The desk never shows a text that the daemon or the holder
 sent as the reason. It gives no reason after you detach, when the holder reports
-that the lead has ended, or when the daemon says that it is closing the view. Any
-other end from the daemon shows `view connection lost`. That includes a holder
-that was killed during a stop before it could report the end of its lead. Press
-`v` to open the view again.
+that the lead has ended, or when the daemon says that it is closing the view.
+
+A managed holder does not yet report the end of its lead when it is stopped. It
+closes its service first, so an ordinary stop of a viewed lead shows
+`view ended by the holder`. The desk cannot tell that from a holder that crashed,
+and says only what it knows. The same text shows when the daemon says that the
+holder ended and the holder had not said that it dropped the desk. If the holder
+did say that it dropped the desk, because it read too slowly or not at all, the
+view shows `view connection lost`. Any other end from the daemon shows
+`view connection lost` too.
+
+Either text stays on the selection row until you press `v` to open the view
+again, select another lead, or the lead starts a new launch.
 
 ### Asking for control
 
