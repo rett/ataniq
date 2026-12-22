@@ -413,6 +413,7 @@ func TestDevLaunchKit(t *testing.T) {
 		{"ReadmeLaterSteps", devLaunchKitReadmeLaterSteps},
 		{"NeverRunsAManagedExecutable", devLaunchKitNeverRuns},
 		{"ReadmeSection", devLaunchKitReadmeSection},
+		{"ReadmeRestoreAndReboot", devLaunchKitReadmeRestoreAndReboot},
 		{"AgentRule", devLaunchKitAgentRule},
 		{"NoPrivateNames", devLaunchKitNoPrivateNames},
 	}
@@ -2047,8 +2048,12 @@ func devLaunchKitReadmeLaterSteps(t *testing.T) {
 		t.Fatal("the section has no ### After the dev witness")
 	}
 	body := section[k+1:]
+	// Only the part on the start after a reboot follows the later steps.
+	if j := strings.Index(body, "\n### After a reboot\n"); j >= 0 {
+		body = body[:j+1]
+	}
 	if strings.Contains(body[len("### After the dev witness"):], "\n### ") {
-		t.Error("another subsection follows ### After the dev witness: it is the section's last")
+		t.Error("another subsection but ### After a reboot follows ### After the dev witness: they are the section's last")
 	}
 	if strings.Contains(body, "--run") || strings.Contains(body, "--dry") {
 		t.Error("the later steps hold a command line (--run or --dry): they are prose")
