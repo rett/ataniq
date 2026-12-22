@@ -86,6 +86,7 @@ func TestDeskAgainstHolderService(t *testing.T) {
 		{"too slow", holderTooSlow},
 		{"detach and open again", holderReopen},
 		{"the lead exits", holderExit},
+		{"the holder stops", holderStops},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.run(newHolderRig(t, exe)) })
 	}
@@ -219,7 +220,8 @@ func holderResync(r *holderRig) {
 
 // A desk that still does not read when the service has dropped its queue once is
 // disconnected. The view was lost then, and must not look like one that ended in
-// the normal way.
+// the normal way. The holder says so in a notice before it closes the
+// connection, which is what sets this end apart from a plain stop of the holder.
 //
 // The service's own counters say that its queue overflowed twice. resyncs counts
 // a first overflow, after which the service sends the client no output until it
@@ -259,6 +261,12 @@ func holderTooSlow(r *holderRig) {
 	}
 	if r.received(wire.TypeExit) != 0 {
 		r.t.Fatal("the service sent an exit")
+	}
+	if !slices.ContainsFunc(r.frames(), func(f wire.Frame) bool {
+		n, err := wire.DecodeNotice(f.Payload)
+		return f.Type == wire.TypeNotice && err == nil && n.Reason == wire.ReasonTooSlow
+	}) {
+		r.t.Fatal("the service gave no notice that the desk was too slow")
 	}
 
 	// The lead is still there for a desk that reads.
@@ -304,6 +312,40 @@ func holderExit(r *holderRig) {
 	}
 }
 
+// A holder that closes its service while the lead still runs, as a stopped
+// managed holder does before it can send an exit, ends the view as one that the
+// holder ended. The desk was not told that the lead had ended, so the view is
+// not closed, and it was not dropped for reading too slowly, so it is not lost.
+func holderStops(r *holderRig) {
+	r.print("STILL RUNNING")
+	v, conn := r.open()
+	r.shows(v, "STILL RUNNING")
+	r.srv.Close()
+	waitClosed(r.t, v.Done(), "the end of the view")
+	if v.State() != StateHolderEnded || v.Grid() != nil {
+		r.t.Fatalf("after the stop: %q, picture %v", v.State(), v.Grid() != nil)
+	}
+	if reason := conn.endReason(); reason != viewwire.EndHolderEnded {
+		r.t.Fatalf("the daemon ended the view with %q", reason)
+	}
+	// The service never said that the lead ended or that the desk was dropped.
+	for _, f := range r.frames() {
+		if f.Type == wire.TypeExit {
+			r.t.Fatal("the service sent an exit")
+		}
+		if n, err := wire.DecodeNotice(f.Payload); f.Type == wire.TypeNotice && err == nil &&
+			(n.Reason == wire.ReasonTooSlow || n.Reason == wire.ReasonStalled) {
+			r.t.Fatalf("the service sent a notice of %q", n.Reason)
+		}
+	}
+	// The lead was still running.
+	select {
+	case <-r.sess.Done():
+		r.t.Fatal("the lead ended")
+	default:
+	}
+}
+
 // holderRig is a lead with its holder's service, and the daemon's stream server
 // and view relay in front of it. It is the server's gate and handler, and the
 // relay's directory.
@@ -311,6 +353,7 @@ type holderRig struct {
 	t     *testing.T
 	root  string
 	sess  *session.Session
+	srv   *serve.Server
 	row   clientapi.DirectoryRow
 	views *Views
 	clock *testClock // the clock of views
@@ -409,6 +452,7 @@ func (r *holderRig) startHolder(lead string, epoch uint64) {
 		HandshakeTimeout: holderPatience, Stall: time.Hour, OverflowWindow: time.Hour,
 	})
 	check(err)
+	r.srv = srv
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve() }()
 	t.Cleanup(func() {

@@ -77,13 +77,26 @@ func TestSnapshotStreamInterruption(t *testing.T) {
 	// greeting. The desk reads the others too, so they follow the same rule.
 	for _, reason := range viewwire.EndReasons() {
 		state := StateLost
-		if reason == viewwire.EndClosing {
+		switch reason {
+		case viewwire.EndClosing:
 			state = StateClosed
+		case viewwire.EndHolderEnded:
+			state = StateHolderEnded
 		}
 		send := func(f *controlFixture, h holderFrames) []byte { return f.endLine(reason) }
 		cases = append(cases,
 			interruption{name: "end line " + reason, state: state, send: send},
 			interruption{name: "end line " + reason + " before the first snapshot", state: state, send: send, early: true})
+	}
+	// A holder that said that it dropped the desk did not end the view in the
+	// ordinary way, whatever its end line says afterwards.
+	for _, notice := range []wire.Reason{wire.ReasonTooSlow, wire.ReasonStalled} {
+		send := func(f *controlFixture, h holderFrames) []byte {
+			return append(f.lines(h.notice(notice)), f.endLine(viewwire.EndHolderEnded)...)
+		}
+		cases = append(cases,
+			interruption{name: "notice " + string(notice) + " then end line holder-ended", state: StateLost, send: send},
+			interruption{name: "notice " + string(notice) + " then end line holder-ended before the first snapshot", state: StateLost, send: send, early: true})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -133,7 +146,7 @@ func TestSnapshotStreamInterruption(t *testing.T) {
 
 // The first thing that ends a view is why it ended, whatever comes after it.
 func TestFirstCauseWins(t *testing.T) {
-	for _, first := range []string{StateNotReceived, StateLost, StateFailed, StateClosed} {
+	for _, first := range []string{StateNotReceived, StateLost, StateHolderEnded, StateFailed, StateClosed} {
 		p := play(t, renderTimeout, renderTimeout)
 		if first != StateFailed {
 			p.mu.Lock()
@@ -142,7 +155,7 @@ func TestFirstCauseWins(t *testing.T) {
 		}
 		p.answers.Close() // the renderer's output ends, which is a failure if nothing came before
 		waitClosed(t, p.Done(), "the end of the view")
-		for _, later := range []string{StateLost, StateNotReceived, StateClosed} {
+		for _, later := range []string{StateLost, StateHolderEnded, StateNotReceived, StateClosed} {
 			p.end(later)
 		}
 		p.Close()
