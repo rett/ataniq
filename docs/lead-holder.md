@@ -468,9 +468,12 @@ An ordinary stop ends the workload before it signals the holder, so it takes
 this path too, also when the signal comes before the final record is written. A
 stop signal during the wait changes nothing. If the wait runs out, the holder
 goes on with the closes, and a viewer that has no Exit frame yet gets none.
-More than a second of the unit's stop time of 2 seconds is left for the closes.
-When a stop signal comes before the holder has read the end of the terminal, it
-closes the service at once and the viewers get no Exit frame.
+Two limits end the holder with SIGKILL after a stop signal: the unit's
+`TimeoutStopSec` when systemd stops it, and the daemon's own wait after its
+SIGTERM (`leadlifecycle.TermWait`). Both are 2 seconds, so more than a second is
+left for the closes. When a stop signal comes before the holder has read the end
+of the terminal, it closes the service at once and the viewers get no Exit
+frame.
 
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion

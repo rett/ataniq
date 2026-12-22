@@ -98,8 +98,10 @@ const (
 
 // The bounds of the end of a released start whose terminal has ended. An
 // ordinary stop ends the workload first and signals the holder second, so the
-// unit's stop time (2 s, leadunit.FixedProperties, and then SIGKILL) can start
-// to run at any moment of them.
+// stop time can start to run at any moment of them. Two limits set the stop
+// time, and SIGKILL follows each: the unit's TimeoutStopSec
+// (leadunit.FixedProperties) when systemd stops the unit, and
+// leadlifecycle.TermWait when the daemon does. Both are 2 s today.
 const (
 	// serveReturnWait is the longest the holder then waits, in all, for the
 	// session to be done (its final record is written) and for the service to

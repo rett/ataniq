@@ -19,6 +19,7 @@ import (
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/terminalconsole/sessionpane"
 )
@@ -411,9 +412,11 @@ func TestManagedTerminalEnd(t *testing.T) {
 			}
 		}
 		// A viewer's bound ends before the holder's, and that leaves more than
-		// half of the unit's stop time.
-		if !(managedFlushWait < serveReturnWait && serveReturnWait < stop/2) {
-			t.Errorf("the bounds are %v and %v in a stop time of %v", managedFlushWait, serveReturnWait, stop)
+		// half of the stop time, whoever stops the unit: systemd by its own
+		// limit, or the daemon by its own.
+		if limit := min(stop, leadlifecycle.TermWait); !(managedFlushWait < serveReturnWait && serveReturnWait < limit/2) {
+			t.Errorf("the bounds are %v and %v in a stop time of %v (unit) and %v (daemon)",
+				managedFlushWait, serveReturnWait, stop, leadlifecycle.TermWait)
 		}
 	})
 }
