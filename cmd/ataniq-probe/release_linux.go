@@ -3,9 +3,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 
 	"golang.org/x/sys/unix"
 
@@ -34,6 +36,14 @@ func acceptRelease(a insideArgs, stderr io.Writer) int {
 	kind := releaseKind(fd)
 	if a.Expect != nil {
 		kind = releaseSocket(fd, a.ReportFD)
+		if kind == nil && a.StrictDeliveryV2 {
+			// Delivery also reads from the report descriptor. Check its
+			// access mode separately before taking ownership of the pair.
+			if err := releaseSocket(a.ReportFD, fd); err != nil {
+				return fail(stderr, exitSetup, "cannot use the report descriptor %d: %v", a.ReportFD, err)
+			}
+			_, kind = unix.Getpeername(fd)
+		}
 	}
 	if kind != nil {
 		return fail(stderr, exitSetup, "cannot use the release descriptor %d: %v", fd, kind)
@@ -196,8 +206,8 @@ func pollIn(fd int) error {
 }
 
 // releaseThenLaunch is the end of the inside mode with a release descriptor,
-// after a report that passes: compute the frame of this attempt, close the
-// report descriptor (the one line is written), wait for the frame, close the
+// after a report that passes: compute the frame of this attempt, serve strict
+// delivery if selected, close the report descriptor, wait for the frame, close the
 // release descriptor, and only then launch the agent, with -1 for the report
 // descriptor, which is already closed. The release descriptor is closed
 // exactly once on every path, before anything else is done.
@@ -213,14 +223,32 @@ func releaseThenLaunch(a insideArgs, spec assert.Spec, line []byte, stderr io.Wr
 		frame, err = assert.ReleaseFrame(spec.Digest, line)
 	}
 	if err != nil {
+		if a.StrictDeliveryV2 {
+			unix.Close(a.ReportFD)
+		}
 		unix.Close(a.ReleaseFD)
 		return fail(stderr, exitSetup, "cannot compute the release frame: %v", err)
 	}
-	unix.Close(a.ReportFD)
+	if a.StrictDeliveryV2 {
+		// Transfer the accepted report number to a single owner. The
+		// exchange borrows it under its own deadline. Never wrap, change
+		// flags on or set a deadline on the separate release number.
+		report := os.NewFile(uintptr(a.ReportFD), "strict-report")
+		err = d.serveStrict(context.Background(), report, a.Expect.Digest, line)
+		if closeErr := report.Close(); err != nil || closeErr != nil {
+			unix.Close(a.ReleaseFD)
+			return fail(stderr, exitSetup, "strict delivery failed; the agent is not started")
+		}
+	} else {
+		unix.Close(a.ReportFD)
+	}
 	err = waitRelease(a.ReleaseFD, frame)
-	unix.Close(a.ReleaseFD)
+	closeErr := unix.Close(a.ReleaseFD)
 	if err != nil {
 		return fail(stderr, exitNotReleased, "not released: %v; the agent is not started", err)
+	}
+	if a.StrictDeliveryV2 && closeErr != nil {
+		return fail(stderr, exitSetup, "cannot close the release descriptor: %v", closeErr)
 	}
 	return d.launch(a.Agent, d.environ(), -1, stderr)
 }

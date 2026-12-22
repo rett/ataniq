@@ -312,6 +312,67 @@ func (r *linkRig) isOpen() bool {
 	}
 }
 
+func TestStrictAdmittedUnixGate(t *testing.T) {
+	r := newLinkRig(t)
+	r.link.launch.Agreed(sampleBinding(t), sampleIntent().Want, "sample")
+	for _, deny := range []bool{true, false} {
+		r.peers.setDeny(deny)
+		d := r.dial()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		c, err := r.link.Accept(ctx)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		gate := c.(syscall.Conn)
+		if raw, err := gate.SyscallConn(); raw != nil || err != errNotAdmitted {
+			t.Fatal("socket exposed before admission", err)
+		}
+		if (c.Admit() != nil) != deny {
+			t.Fatal("unexpected admission decision")
+		}
+		raw, err := gate.SyscallConn()
+		if deny {
+			if raw != nil || err != errNotAdmitted {
+				t.Fatal("refused socket exposed", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var writeErr error
+		if err := raw.Control(func(fd uintptr) {
+			_, writeErr = unix.Write(int(fd), []byte{42})
+		}); err != nil || writeErr != nil {
+			t.Fatal("cannot use admitted gate", err, writeErr)
+		}
+		d.SetReadDeadline(time.Now().Add(5 * time.Second))
+		var b [1]byte
+		if _, err := io.ReadFull(d, b[:]); err != nil || b[0] != 42 {
+			t.Fatal("wrong gate", err)
+		}
+	}
+}
+
+func TestStrictAdmittedNonUnix(t *testing.T) {
+	// Even a connection advertising syscall.Conn must be a UnixConn.
+	type rawGate interface{ syscall.Conn }
+	type other struct {
+		net.Conn
+		rawGate
+	}
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	c := &linkConn{Conn: other{a, nil}}
+	c.admitted.Store(true)
+	if raw, err := c.SyscallConn(); raw != nil || err == nil {
+		t.Fatal("non-Unix connection exposed")
+	}
+}
+
 // TestManagedStartLink holds the link's rules, called directly: nothing
 // before the open, the open rule, the admission before any byte, and the
 // unlink by identity.

@@ -209,6 +209,10 @@ type Options struct {
 	// --connect, and the probe inside gets both descriptor numbers and the
 	// binding it expects of the release. Without one every rule above stands.
 	Gate *Gate
+
+	// StrictDeliveryV2 requires a Gate and an independently pinned final
+	// probe. Only an explicit selection changes the probe command line.
+	StrictDeliveryV2 bool
 }
 
 // FileMode says how the pass-through step opens a file.
@@ -335,7 +339,7 @@ type Plan struct {
 	Bwrap []string
 	// Inner is the probe command line: /ataniq/probe --spec FILE --report-fd
 	// FD -- AGENT..., and with a gate /ataniq/probe --spec FILE --report-fd FD
-	// --release-fd FD2 --release-expect EPOCH:INTENT:DIGEST -- AGENT...
+	// --release-fd FD2 --release-expect EPOCH:INTENT:DIGEST [--strict-delivery-v2] -- AGENT...
 	Inner []string
 
 	// Env is the environment allowlist with values, sorted by name. The
@@ -564,8 +568,11 @@ func probeCommand(opt Options, digest string) []string {
 	if g := opt.Gate; g != nil {
 		head := []string{profile.ProbeInside, "--spec", profile.SpecFileInside,
 			ProbeReportFD, strconv.Itoa(g.ReportFD), ProbeReleaseFD, strconv.Itoa(g.ReleaseFD),
-			ProbeReleaseExpect, g.bindingArg(digest), "--"}
-		return append(head, opt.AgentArgv...)
+			ProbeReleaseExpect, g.bindingArg(digest)}
+		if opt.StrictDeliveryV2 {
+			head = append(head, ProbeStrictDeliveryV2)
+		}
+		return append(append(head, "--"), opt.AgentArgv...)
 	}
 	return append([]string{profile.ProbeInside, "--spec", profile.SpecFileInside, ProbeReportFD, strconv.Itoa(opt.ReportFD), "--"}, opt.AgentArgv...)
 }
@@ -618,6 +625,9 @@ func (o Options) check(in profile.Inputs, f *facts) (string, error) {
 	}
 	if err := o.checkSeccomp(in); err != nil {
 		return "", err
+	}
+	if o.StrictDeliveryV2 && o.Gate == nil {
+		return "", refuse("strict delivery", "requires a gate")
 	}
 	if o.Gate != nil {
 		if err := o.checkGate(in, f.table); err != nil {

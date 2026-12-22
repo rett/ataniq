@@ -151,7 +151,9 @@ func (h *holder) checkLaunch() error {
 		return bad()
 	}
 	if e.proofOnly {
-		if intent == (LaunchIntent{}) && e.raw == "" && e.want == (wire.LaunchRequirements{}) && devProofAllowed(c) {
+		// A strict reservation always requires a spec ACK, even in dev.
+		if c.seams.strictDelivery == nil && intent == (LaunchIntent{}) && e.raw == "" &&
+			e.want == (wire.LaunchRequirements{}) && devProofAllowed(c) {
 			return nil
 		}
 		return bad()

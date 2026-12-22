@@ -3,14 +3,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/leadsandbox/assert"
+	"ataniq/internal/leadsandbox/deliverywire"
 )
 
 // newSystem makes the System the inside checks run against. It is the one
@@ -29,16 +32,18 @@ type launchFunc func(agent, env []string, reportFD int, stderr io.Writer) int
 
 // insideDeps is what the inside mode needs from the world.
 type insideDeps struct {
-	system  func(assert.Spec) assert.System
-	environ func() []string
-	launch  launchFunc
+	system      func(assert.Spec) assert.System
+	environ     func() []string
+	launch      launchFunc
+	serveStrict func(context.Context, syscall.Conn, string, []byte) error
 }
 
 func hostInsideDeps() insideDeps {
 	return insideDeps{
-		system:  func(s assert.Spec) assert.System { return newSystem(s) },
-		environ: os.Environ,
-		launch:  launchAgent,
+		system:      func(s assert.Spec) assert.System { return newSystem(s) },
+		environ:     os.Environ,
+		launch:      launchAgent,
+		serveStrict: deliverywire.ServeStrictGateV2,
 	}
 }
 
@@ -47,8 +52,9 @@ func hostInsideDeps() insideDeps {
 // close-on-exec and check its kind (with --release-expect, that it is the
 // gate connection); check that the agent is an executable
 // regular file; read the spec; run the inside checks; write the report line,
-// in full; decide from the report; with a release descriptor, close the report
-// descriptor, wait for one release frame and close the release descriptor;
+// in full; decide from the report; serve strict delivery if selected;
+// with a release descriptor, close the report descriptor, wait for one
+// release frame and close the release descriptor;
 // give the agent its session; close the other descriptors; execute the agent.
 // It never issues TIOCSTI, never creates or writes a file, and never adds,
 // removes or changes an environment variable (what it passes on is os.Environ,
@@ -74,14 +80,16 @@ func runInside(args []string, stderr io.Writer, d insideDeps) int {
 		return d.launch(a.Agent, d.environ(), a.ReportFD, stderr)
 	}
 	// Before the agent check and the spec, so that a refused descriptor
-	// leaves no report. A refused descriptor is not closed; an accepted one is
-	// closed exactly once on every path from here: unread when the run ends
-	// before the wait, after the wait otherwise.
+	// leaves no report. Acceptance transfers the release descriptor and,
+	// for strict delivery, the report descriptor. Close each exactly once.
 	if code := acceptRelease(a, stderr); code != 0 {
 		return code
 	}
 	spec, line, code := checkAndReport(a, stderr, d)
 	if code != 0 {
+		if a.StrictDeliveryV2 {
+			unix.Close(a.ReportFD)
+		}
 		unix.Close(a.ReleaseFD)
 		return code
 	}
