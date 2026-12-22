@@ -211,7 +211,12 @@ func TestDeskIdentityDetachAndReopen(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("detach left the viewer stream open")
 	}
-	waitFor(t, "pane closed", func() bool { return f.line(4) == "" && !strings.Contains(f.line(2), "live output") })
+	// The old page can be repainted with its ended view before the worker has a
+	// new page. A key for the old one is dropped, so wait until neither is left.
+	waitFor(t, "pane closed", func() bool {
+		label := f.line(2)
+		return f.line(4) == "" && !strings.Contains(label, "live output") && !strings.Contains(label, StateClosed)
+	})
 	check(false)
 	f.key("v")
 	f.sees(4, paneText)
