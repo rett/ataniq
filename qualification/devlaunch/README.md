@@ -679,7 +679,10 @@ prepare.sh --write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE]
   `OUT`, `NEW_OUT`, `INPUTS`, `EXPORT`, `INST16`) and the file table, reads only
   `dev.names` and runs no program but `id`. `--self-test`
   renders two sample sets of `prepare-self-test/` and compares every file with
-  its golden, byte for byte, runs every case of `prepare-self-test/bad/`
+  its golden, byte for byte, renders the waiver draft of the full sample again
+  with the render pair in its digests file and compares it with its golden,
+  runs every case of `prepare-self-test/bad/` and every refusal of
+  `prepare-self-test/waiver/bad/`
   and prints `self-test: ok CASE` per check and `prepare.sh self-test: N checks
   passed`; it reads only the kit's own files, writes nothing and uses a fixed
   clock.
@@ -767,6 +770,16 @@ the steps install them with. The kit installs none of them.
 | `waiver.draft.json` | `/etc/ataniq-devlaunch/waiver.json` | `root:root` 0644, the owner's | the export, the pins, the witness pair, the waiver inputs, a readable `etc/machine-id`, the launcher's digests and the production pins file |
 
 `DAEMON_GROUP` is the name of the daemon account's primary group. The waiver
+draft's `builds` pins the six release executables, and it also pins the render
+pair, `ataniq-render` and `ataniq-render-witness`, when the launcher's digests
+file pins both dev executables of the pair (`RENDER_EXE` and
+`RENDER_WITNESS_EXE` of `dev.names`), each exactly once, which a deploy of this
+checkout does. A digests file that pins neither gives a draft without the pair,
+as a record holds it from before the pair. With only one of the two, one of
+them twice or one with a digest that is not 64 lower-case hex digits the kit
+prints `skipped waiver.draft.json: REASON` and writes no draft, because `builds`
+holds both of the pair or neither. Without the pair a waiver installed as
+drafted would block the render broker until the next deploy. The waiver
 draft is unsigned and is the owner's to read, change and install: the kit never
 installs it, and the production pins file `/etc/ataniq-devlaunch/production-pins`
 is the owner's act as well. `SHA256SUMS` (in the form `sha256sum -c` takes, the
@@ -860,6 +873,24 @@ DevLaunchKit` after doctor, with the five readers' own tests
 `internal/launcher` and `internal/clientapi`) holding the goldens to the code
 that reads them on the host.
 
+### A daemon folder from before `control.pin`
+
+A daemon whose state folder predates `control.pin` can be neither deployed to
+nor adopted: the managed control checks refuse it, and nothing migrates,
+resets or re-pins it. The one route is a restore into a fresh folder. Keep the
+old folder aside, whole and offline. Put only the old `instance.key` into the
+fresh folder, run `ataniqd init --restored --state-dir DIR` as the daemon
+account, then `ataniqd init --managed --state-dir DIR` to verify. The
+authority stays and the incarnation changes, so the seat must be paired again
+(step `pair` below), and the files rendered from the old export, which name
+the old incarnation, are rendered again from a new export. The rules of the
+folder, the key and the old journal are in
+[Restore an instance](../../docs/federation.md#restore-an-instance) and
+[Managed control journal recovery](../../docs/lead-daemon.md#managed-control-journal-recovery);
+they are not repeated here. The lead types the root commands in the root shell
+the owner gives it, each logged, as for the `root, lead` steps above; pairing
+stays the lead's root command with the owner's passkey.
+
 ### After the dev witness
 
 The steps below follow the owner's witness enrollment. They are listed in
@@ -935,6 +966,30 @@ at `witness`.
     phone. Log only the outcome. [The seat kit](#the-seat-kit).
 
 Every start still needs the seat decision.
+
+### After a reboot
+
+Nothing starts the dev witness at boot: it has no unit. It must run before
+the home. The home's unit, `ataniq-dev-home.service`, waits for
+`network-online.target`, which waits for nothing on a host whose wait-online
+service is masked or disabled. The home can then start before its listen
+address exists, fail with `bind: cannot assign requested address` and stay
+failed, because the unit has `Restart=no`. Start the units in this order, each
+once the one before it is up:
+
+1. The dev witness. It is the owner's: its keys, slot and certificate are
+   his, and the kit prints no command for it.
+2. The launcher's socket and the home (`ataniq-dev-launcher.socket` and
+   `ataniq-dev-home.service`): root, lead. A home that failed with the bind
+   error is started again once its address exists.
+3. The desk and admin sockets (`ataniq-dev-desk.socket` and
+   `ataniq-dev-admin.socket`): root, lead.
+4. The daemon (`ataniq-dev-daemon.service`): root, lead.
+5. The seat (`ataniq-dev-seat.service`): root, lead.
+6. The seat's front socket (`ataniq-dev-seat-front.socket`): root, lead.
+
+The lead types the root, lead starts in the root shell the owner gives it,
+each logged, as above. Every start still needs the seat decision.
 
 ## The agent kit
 
