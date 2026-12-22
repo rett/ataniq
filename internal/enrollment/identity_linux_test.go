@@ -728,7 +728,7 @@ func TestVersion1BindingIsNeverWritten(t *testing.T) {
 	}
 	// The home is enrolled, so the file is looked for before anything is given up.
 	inOrder(t, Action(err), "already enrolled", "configured binding path is right", "not moved",
-		"restore that file from its backup", "Only if it is truly lost", "retire")
+		"restore that file from its backup", "never have been written", "Only if it is truly lost or was never written", "retire")
 	if errors.Is(err, errOldCeremony) || !strings.Contains(err.Error(), "not at the configured path") {
 		t.Fatal(err)
 	}
@@ -737,6 +737,12 @@ func TestVersion1BindingIsNeverWritten(t *testing.T) {
 	}
 	_, err = EncodeBinding(b)
 	want(t, err, EnrollmentFailed)
+	if !errors.Is(err, errOldEncode) || errors.Is(err, errOldCeremony) || Action(err) != "" {
+		t.Fatal("encoding a version 1 binding gave", err)
+	}
+	if !strings.Contains(err.Error(), "never written again") {
+		t.Fatal(err)
+	}
 }
 
 func TestMixedVersionsRefuse(t *testing.T) {

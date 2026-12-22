@@ -418,12 +418,14 @@ var actions = map[Reason]string{
 }
 
 // oldCeremonyAction is the step for an unfinished version 1 ceremony, and
-// oldBindingAction the step for a finished one whose binding file is absent.
+// oldBindingAction the step for a finished one whose binding file is absent
+// from the configured path. Only a repeated finalize reaches it, so the file
+// may have been moved or may never have been written.
 // Other failures with the reason EnrollmentFailed can be recoverable and carry
 // no step.
 const (
 	oldCeremonyAction = "keep this root as evidence and start the ceremony again in a new empty root; if the witness already registered the request, retire that registration first and enroll at the next epoch"
-	oldBindingAction  = "this home is already enrolled and only its binding file is missing: check that the configured binding path is right and that the file was not moved, and restore that file from its backup. Only if it is truly lost, keep this root as evidence, retire the home and its registration, and start the ceremony again in a new empty root at the next epoch"
+	oldBindingAction  = "this home is already enrolled and only its binding file is missing: check that the configured binding path is right and that the file was not moved, and restore that file from its backup. The file may also never have been written, if finalize stopped after the enrollment finished and before it wrote the binding. Only if it is truly lost or was never written, keep this root as evidence, retire the home and its registration, and start the ceremony again in a new empty root at the next epoch"
 )
 
 func launchOwnerStep(what string) string {
