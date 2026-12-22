@@ -158,7 +158,7 @@ func TestReopenDoesNotSpendRestarts(t *testing.T) {
 	const rounds = maxRestarts + 2 // one more than the cap would allow
 	f := newControlPeer(t)
 	clock := newTestClock()
-	f.tuneViews = func(vs *Views) { vs.snapshotTimeout, vs.now = 300*time.Millisecond, clock.now }
+	f.tuneViews = func(vs *Views) { vs.now = clock.now }
 	h := holderFrames{t, f}
 	for range rounds {
 		// Without frames the fixture sends its own screen and output.
@@ -184,7 +184,13 @@ func TestReopenDoesNotSpendRestarts(t *testing.T) {
 	}
 	for range rounds {
 		detach()
-		w.viewEnded(w.view(), StateNotReceived)
+		// The limit is short only for the view that gets no screen. The others
+		// need the time in which their renderer starts. The worker reads the
+		// limit between the key and its next screen, so this is no race.
+		f.views.snapshotTimeout = 300 * time.Millisecond
+		silent := w.view()
+		f.views.snapshotTimeout = snapshotTimeout
+		w.viewEnded(silent, StateNotReceived)
 		f.peerEOF()
 		v := open()
 		f.mu.Lock()
