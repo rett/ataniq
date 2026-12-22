@@ -679,7 +679,10 @@ prepare.sh --write OUT --inputs FILE [--daemon-export FILE] [--home-pins FILE]
   `OUT`, `NEW_OUT`, `INPUTS`, `EXPORT`, `INST16`) and the file table, reads only
   `dev.names` and runs no program but `id`. `--self-test`
   renders two sample sets of `prepare-self-test/` and compares every file with
-  its golden, byte for byte, runs every case of `prepare-self-test/bad/`
+  its golden, byte for byte, renders the waiver draft of the full sample again
+  with the render pair in its digests file and compares it with its golden,
+  runs every case of `prepare-self-test/bad/` and every refusal of
+  `prepare-self-test/waiver/bad/`
   and prints `self-test: ok CASE` per check and `prepare.sh self-test: N checks
   passed`; it reads only the kit's own files, writes nothing and uses a fixed
   clock.
@@ -767,6 +770,16 @@ the steps install them with. The kit installs none of them.
 | `waiver.draft.json` | `/etc/ataniq-devlaunch/waiver.json` | `root:root` 0644, the owner's | the export, the pins, the witness pair, the waiver inputs, a readable `etc/machine-id`, the launcher's digests and the production pins file |
 
 `DAEMON_GROUP` is the name of the daemon account's primary group. The waiver
+draft's `builds` pins the six release executables, and it also pins the render
+pair, `ataniq-render` and `ataniq-render-witness`, when the launcher's digests
+file pins both dev executables of the pair (`RENDER_EXE` and
+`RENDER_WITNESS_EXE` of `dev.names`), each exactly once, which a deploy of this
+checkout does. A digests file that pins neither gives a draft without the pair,
+as a record holds it from before the pair. With only one of the two, one of
+them twice or one with a digest that is not 64 lower-case hex digits the kit
+prints `skipped waiver.draft.json: REASON` and writes no draft, because `builds`
+holds both of the pair or neither. Without the pair a waiver installed as
+drafted would block the render broker until the next deploy. The waiver
 draft is unsigned and is the owner's to read, change and install: the kit never
 installs it, and the production pins file `/etc/ataniq-devlaunch/production-pins`
 is the owner's act as well. `SHA256SUMS` (in the form `sha256sum -c` takes, the
