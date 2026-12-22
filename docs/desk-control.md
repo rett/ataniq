@@ -275,7 +275,10 @@ closing the view.
 An ordinary stop ends the lead first and its holder second, and a managed holder
 reports the end of its lead before it closes. So an ordinary stop of a viewed
 lead shows `lead ended`, as when the lead exits by itself. The holder waits less
-than a second for a desk to take the report.
+than a second, in all, to write its final record and for a desk to take the
+report. The desk shows `view ended by the holder` if the final record takes
+longer than that, or if the stop signal comes before the holder has read the end
+of the lead's terminal.
 
 `view ended by the holder` shows when the daemon says that the holder closed the
 view, no report came, and the holder had not said that it dropped the desk. The
