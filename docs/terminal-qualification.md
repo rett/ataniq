@@ -81,8 +81,11 @@ same pane code, not from a live lead.
 - `TestSnapshotStreamInterruption` ends a live view in eight ways: a lost
   connection, also inside a snapshot, an end line inside a snapshot, a line
   left out, a line that is not a frame, an end line, an exit frame and a
-  killed renderer. It checks the end state of each. The next open of the same
-  lead shows the screen again.
+  killed renderer. It checks the end state of each. It sends an end line with
+  each reason the daemon can give, also before the first snapshot. Only
+  `closing` ends the view without a reason on the desk. Every other one ends it
+  as `view connection lost`. The next open of the same lead shows the screen
+  again.
 - `TestManagedSnapshotOrder` sends the frames of a holder in order, with a
   second snapshot at the same position after a resync, and checks the second
   screen at its new width. It then breaks one rule at a time, such as a

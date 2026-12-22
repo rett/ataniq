@@ -196,12 +196,15 @@ func follow(conn net.Conn, br *bufio.Reader, rd *viewwire.Reader, v *View, views
 	}
 }
 
-// endState is the state of a view whose stream could not be read further. An
-// end line is the daemon's normal end, and its reason is not shown.
+// endState is the state of a view whose stream could not be read further. The
+// normal end of a lead is the holder's exit frame, which follow has returned on
+// already. So an end line is normal only when the daemon says that it closes the
+// view. With any other reason the view was lost, for example because the holder
+// dropped a desk that was too slow. The reason is only compared, never shown.
 func endState(err error) string {
 	var end *viewwire.EndError
 	switch {
-	case errors.As(err, &end):
+	case errors.As(err, &end) && end.Reason == viewwire.EndClosing:
 		return StateClosed
 	case errors.Is(err, os.ErrDeadlineExceeded):
 		return StateNotReceived

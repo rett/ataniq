@@ -52,7 +52,8 @@ const (
 	// StateNotReceived is a snapshot or the rest of a frame that did not come
 	// in time.
 	StateNotReceived = "screen not received"
-	// StateLost is a stream that broke a rule or a connection that dropped.
+	// StateLost is a stream that broke a rule, a connection that dropped or an
+	// end that the daemon did not give as its own closing of the view.
 	StateLost = "view connection lost"
 )
 

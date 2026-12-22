@@ -260,14 +260,16 @@ When a view cannot go on, the desk closes it, clears the pane and shows why:
 | Selection row | What happened |
 | --- | --- |
 | `screen not received` | A snapshot, or the rest of a frame that had started, did not arrive in time. |
-| `view connection lost` | The connection dropped, or the daemon or the holder broke the view protocol. |
+| `view connection lost` | The connection dropped, the holder ended without reporting that the lead had ended, the holder disconnected a desk that read too slowly, or the daemon or the holder broke the view protocol. |
 | `view failed` | The renderer failed or stalled, or could not restore a snapshot. |
 | `view unavailable: confinement missing` | The renderer could not be confined. |
 
 These texts are fixed. The desk never shows a text that the daemon or the holder
-sent as the reason. It gives no reason after you detach, or when the daemon ends
-the view in the normal way, as it does when the lead has ended. Press `v` to open
-the view again.
+sent as the reason. It gives no reason after you detach, when the holder reports
+that the lead has ended, or when the daemon says that it is closing the view. Any
+other end from the daemon shows `view connection lost`. That includes a holder
+that was killed during a stop before it could report the end of its lead. Press
+`v` to open the view again.
 
 ### Asking for control
 

@@ -45,15 +45,17 @@ func TestSnapshotStreamInterruption(t *testing.T) {
 		}
 		return lines[:bytes.LastIndexByte(lines[:len(lines)-1], '\n')+1]
 	}
-	for _, tc := range []struct {
+	type interruption struct {
 		name   string
 		state  string
 		send   func(*controlFixture, holderFrames) []byte
 		hangup bool // the peer then closes the connection
-	}{
-		{"connection lost", StateLost, func(*controlFixture, holderFrames) []byte { return nil }, true},
-		{"connection lost inside a snapshot", StateLost, half, true},
-		{"end line inside a snapshot", StateLost, func(f *controlFixture, h holderFrames) []byte {
+		early  bool // the stream has only its greeting yet
+	}
+	cases := []interruption{
+		{name: "connection lost", state: StateLost, send: func(*controlFixture, holderFrames) []byte { return nil }, hangup: true},
+		{name: "connection lost inside a snapshot", state: StateLost, send: half, hangup: true},
+		{name: "end line inside a snapshot", state: StateLost, send: func(f *controlFixture, h holderFrames) []byte {
 			b := half(f, h)
 			// The encoder counted the line that is left out.
 			end := f.endLine(viewwire.EndClosing)
@@ -62,25 +64,42 @@ func TestSnapshotStreamInterruption(t *testing.T) {
 				t.Fatalf("end line %s", end)
 			}
 			return append(b, next...)
-		}, false},
-		{"line left out", StateLost, func(f *controlFixture, h holderFrames) []byte {
+		}},
+		{name: "line left out", state: StateLost, send: func(f *controlFixture, h holderFrames) []byte {
 			f.lines(h.modes())
 			return f.lines(h.modes())
-		}, false},
-		{"not a line", StateLost, func(*controlFixture, holderFrames) []byte { return []byte("text of the peer\n") }, false},
-		{"end line", StateClosed, func(f *controlFixture, h holderFrames) []byte { return f.endLine(viewwire.EndHolderEnded) }, false},
-		{"exit", StateClosed, func(f *controlFixture, h holderFrames) []byte { return f.lines(h.exit()) }, false},
-		{"renderer", StateFailed, nil, false},
-	} {
+		}},
+		{name: "not a line", state: StateLost, send: func(*controlFixture, holderFrames) []byte { return []byte("text of the peer\n") }},
+		{name: "exit", state: StateClosed, send: func(f *controlFixture, h holderFrames) []byte { return f.lines(h.exit()) }},
+		{name: "renderer", state: StateFailed},
+	}
+	// The daemon's relay gives holder-ended, holder-protocol or closing after the
+	// greeting. The desk reads the others too, so they follow the same rule.
+	for _, reason := range viewwire.EndReasons() {
+		state := StateLost
+		if reason == viewwire.EndClosing {
+			state = StateClosed
+		}
+		send := func(f *controlFixture, h holderFrames) []byte { return f.endLine(reason) }
+		cases = append(cases,
+			interruption{name: "end line " + reason, state: state, send: send},
+			interruption{name: "end line " + reason + " before the first snapshot", state: state, send: send, early: true})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newControlPeer(t)
 			f.renderer = exe
 			h := holderFrames{t, f}
 			stream := []wire.Frame{h.hello(), h.snapshot(5, snapshotOf(t, 80, 24, "SCREEN ")), h.output(5, "SHOWN")}
 			f.viewStreams = [][]wire.Frame{stream, stream}
+			if tc.early {
+				f.viewStreams[0] = stream[:1]
+			}
 			w := f.worker()
 			v := w.view()
-			waitGrid(t, v, "SCREEN SHOWN")
+			if !tc.early {
+				waitGrid(t, v, "SCREEN SHOWN")
+			}
 			if tc.send == nil {
 				if err := v.cmd.Process.Kill(); err != nil {
 					t.Fatal(err)

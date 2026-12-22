@@ -157,7 +157,8 @@ func TestBufferedResumeAndSilence(t *testing.T) {
 	waitGrid(t, v, "AGAIN THREE")
 	silence()
 	// The end line comes with the last frame, and the connection ends at once.
-	if err := f.sendRaw(append(f.lines(h.output(26, " LAST")), f.endLine(viewwire.EndHolderEnded)...)); err != nil {
+	// A connection that ended without the line would be a lost one.
+	if err := f.sendRaw(append(f.lines(h.output(26, " LAST")), f.endLine(viewwire.EndClosing)...)); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
