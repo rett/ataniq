@@ -57,8 +57,8 @@ const (
 	// holder that said it dropped this desk.
 	StateLost = "view connection lost"
 	// StateHolderEnded is a holder that closed the view without an exit frame.
-	// That is all that is known: an ordinary stop of a managed lead does it, and
-	// so does a holder that crashed.
+	// That is all that is known: a holder that is stopped before its lead has
+	// ended does it, and so does one that was killed or crashed.
 	StateHolderEnded = "view ended by the holder"
 	// StateLeadEnded is the holder's exit frame. The desk cannot tell whether the
 	// lead exited or was stopped, so the text does not say.

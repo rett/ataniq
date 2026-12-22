@@ -312,10 +312,10 @@ func holderExit(r *holderRig) {
 	}
 }
 
-// A holder that closes its service while the lead still runs, as a stopped
-// managed holder does before it can send an exit, ends the view as one that the
-// holder ended. The desk was not told that the lead had ended, so the view is
-// not closed, and it was not dropped for reading too slowly, so it is not lost.
+// A holder that closes its service while the lead still runs, as one does that is
+// signalled before its lead has ended, ends the view as one that the holder
+// ended. The desk was not told that the lead had ended, so it does not say that,
+// and it was not dropped for reading too slowly, so the view is not lost.
 func holderStops(r *holderRig) {
 	r.print("STILL RUNNING")
 	v, conn := r.open()

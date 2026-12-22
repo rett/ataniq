@@ -262,7 +262,7 @@ When a view cannot go on, the desk closes it, clears the pane and shows why:
 | --- | --- |
 | `lead ended` | The holder reported that the lead has ended. The desk cannot tell whether the lead exited by itself or was stopped. |
 | `screen not received` | A snapshot, or the rest of a frame that had started, did not arrive in time. |
-| `view ended by the holder` | The holder closed the view without reporting that the lead had ended. A managed holder that is stopped does this, and so does a holder that crashed. |
+| `view ended by the holder` | The holder closed the view without reporting that the lead had ended. A holder that was stopped before its lead had ended does this, and so does one that was killed or crashed. |
 | `view connection lost` | The connection dropped, the holder disconnected a desk that read too slowly or not at all, or the daemon or the holder broke the view protocol. |
 | `view failed` | The renderer failed or stalled, or could not restore a snapshot. |
 | `view unavailable: confinement missing` | The renderer could not be confined. |
@@ -272,13 +272,16 @@ sent as the reason, and it does not read what the holder's report of the end
 contains. It gives no reason after you detach, or when the daemon says that it is
 closing the view.
 
-A managed holder does not yet report the end of its lead when it is stopped. It
-closes its service first, so an ordinary stop of a viewed lead shows
-`view ended by the holder`. The desk cannot tell that from a holder that crashed,
-and says only what it knows. The same text shows when the daemon says that the
-holder ended and the holder had not said that it dropped the desk. If the holder
-did say that it dropped the desk, because it read too slowly or not at all, the
-view shows `view connection lost`. Any other end from the daemon shows
+An ordinary stop ends the lead first and its holder second, and a managed holder
+reports the end of its lead before it closes. So an ordinary stop of a viewed
+lead shows `lead ended`, as when the lead exits by itself. The holder waits less
+than a second for a desk to take the report.
+
+`view ended by the holder` shows when the daemon says that the holder closed the
+view, no report came, and the holder had not said that it dropped the desk. The
+desk cannot tell why there was no report, and says only what it knows. If the
+holder did say that it dropped the desk, because it read too slowly or not at
+all, the view shows `view connection lost`. Any other end from the daemon shows
 `view connection lost` too.
 
 The text stays on the selection row until you press `v` to open the view
