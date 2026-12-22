@@ -297,14 +297,14 @@ func holderReopen(r *holderRig) {
 	}
 }
 
-// The end of the lead is the normal end of its view.
+// The end of the lead ends its view, and the desk says so.
 func holderExit(r *holderRig) {
 	r.print("LAST WORDS")
 	v, _ := r.open()
 	r.shows(v, "LAST WORDS")
 	r.run("exit 3")
 	waitClosed(r.t, v.Done(), "the end of the view")
-	if v.State() != StateClosed || v.Grid() != nil {
+	if v.State() != StateLeadEnded || v.Grid() != nil {
 		r.t.Fatalf("after the exit: %q, picture %v", v.State(), v.Grid() != nil)
 	}
 	if frames := r.frames(); frames[len(frames)-1].Type != wire.TypeExit {

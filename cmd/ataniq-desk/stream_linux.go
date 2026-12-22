@@ -195,7 +195,8 @@ func follow(conn net.Conn, br *bufio.Reader, rd *viewwire.Reader, v *View, views
 				return StateLost
 			}
 		case wire.TypeExit:
-			return StateClosed
+			// The frame alone says it. Nothing in it is read, kept or shown.
+			return StateLeadEnded
 		case wire.TypeWelcome:
 			return StateLost
 		}

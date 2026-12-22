@@ -201,7 +201,7 @@ func (w *controlWorker) viewEnded(v *View, state string) {
 	if !strings.Contains(page, shown) || strings.Contains(page, "text of the peer") {
 		w.t.Fatalf("after %q:\n%s", state, page)
 	}
-	for _, not := range []string{"live output", "waiting for screen", StateClosed, StateFailed, StateNotReceived, StateLost, StateHolderEnded} {
+	for _, not := range []string{"live output", "waiting for screen", StateClosed, StateFailed, StateNotReceived, StateLost, StateHolderEnded, StateLeadEnded} {
 		if not != shown && strings.Contains(page, not) {
 			w.t.Fatalf("after %q the desk shows %q", state, not)
 		}

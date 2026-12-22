@@ -82,9 +82,11 @@ same pane code, not from a live lead.
   connection, also inside a snapshot, an end line inside a snapshot, a line
   left out, a line that is not a frame, an end line, an exit frame and a
   killed renderer. It checks the end state of each, and that the selection row
-  shows its text. It sends an end line with each reason the daemon can give,
-  also before the first snapshot. Only `closing` ends the view without a reason
-  on the desk. `holder-ended` ends it as `view ended by the holder`, unless the
+  shows its text. An exit frame ends the view as `lead ended`, also before the
+  first snapshot, and also when its content does not decode, because the desk
+  does not read it. The test sends an end line with each reason the daemon can
+  give, also before the first snapshot. Only `closing` ends the view without a
+  reason on the desk. `holder-ended` ends it as `view ended by the holder`, unless the
   holder had sent a notice with the reason `too-slow` or `stalled` first: the
   test sends each of those before the end line, also before the first snapshot,
   and the view then ends as `view connection lost`. Every other reason ends it
@@ -108,8 +110,9 @@ the real holder service through the daemon's own view relay. The service makes
 every frame from a real terminal, in which a scripted program stands for the
 lead. The cases are a quiet lead, output with split sequences, the service's
 checks, size changes, a resync, a desk that is too slow, a detach with a new
-view, the exit of the lead and a holder that stops. For the desk that is too
-slow, the test holds its reads back until the service has counted a resync and
+view, the exit of the lead and a holder that stops. After the exit of the lead
+the view must end as `lead ended` with no picture left, and the service's last
+frame must be its exit frame. For the desk that is too slow, the test holds its reads back until the service has counted a resync and
 then a disconnect. The view must end as `view connection lost` with no picture
 left, because the service sent its notice that the desk was too slow before it
 closed the connection. For the holder that stops, the test closes the service

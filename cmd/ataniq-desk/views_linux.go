@@ -60,6 +60,9 @@ const (
 	// That is all that is known: an ordinary stop of a managed lead does it, and
 	// so does a holder that crashed.
 	StateHolderEnded = "view ended by the holder"
+	// StateLeadEnded is the holder's exit frame. The desk cannot tell whether the
+	// lead exited or was stopped, so the text does not say.
+	StateLeadEnded = "lead ended"
 )
 
 // ErrRestartCap is returned when a lead's renderer has failed too often.
