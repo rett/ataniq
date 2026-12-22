@@ -81,8 +81,11 @@ same pane code, not from a live lead.
 - `TestSnapshotStreamInterruption` ends a live view in eight ways: a lost
   connection, also inside a snapshot, an end line inside a snapshot, a line
   left out, a line that is not a frame, an end line, an exit frame and a
-  killed renderer. It checks the end state of each. The next open of the same
-  lead shows the screen again.
+  killed renderer. It checks the end state of each. It sends an end line with
+  each reason the daemon can give, also before the first snapshot. Only
+  `closing` ends the view without a reason on the desk. Every other one ends it
+  as `view connection lost`. The next open of the same lead shows the screen
+  again.
 - `TestManagedSnapshotOrder` sends the frames of a holder in order, with a
   second snapshot at the same position after a resync, and checks the second
   screen at its new width. It then breaks one rule at a time, such as a
@@ -95,6 +98,20 @@ same pane code, not from a live lead.
   finish, ends the view as `screen not received`, and not before the limit.
   Notices that keep coming do not extend the limit. The test uses a limit of
   300 milliseconds, not the shipped 30 seconds.
+
+`TestDeskAgainstHolderService`, in the same package, joins the desk's view to
+the real holder service through the daemon's own view relay. The service makes
+every frame from a real terminal, in which a scripted program stands for the
+lead. The cases are a quiet lead, output with split sequences, the service's
+checks, size changes, a resync, a desk that is too slow, a detach with a new
+view, and the exit of the lead. For the desk that is too slow, the test holds
+its reads back until the service has counted a resync and then a disconnect.
+The view must end as `view connection lost` with no picture left.
+
+The holder is a scratch one, which refuses the binding in the relay's greeting,
+so the test takes that out. The holder's binding checks are therefore not
+covered here. The view tokens and the directory are the test's own, and no
+provider takes part.
 
 - `TestN4ViewRelay` in the holder service, daemon and attach client checks
   viewer-only behavior and fresh snapshots in separate harnesses.

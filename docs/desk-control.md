@@ -149,9 +149,10 @@ It has no socket, no file, no exec and no signal.
 The grid (`internal/terminalconsole/deskgrid`) is rows of cells: one printable
 rune, two colours and a set of attributes. It has no width and no escape
 sequence. The broker checks every rune (no control, format, separator,
-private-use or unassigned character), measures it with its own width table,
-clips the picture to the pane it gave the renderer, and moves the cursor
-explicitly before every row; the fixed header and footer are drawn last. Text
+private-use or unassigned character), measures it with its own width table and
+moves the cursor explicitly before every row; the fixed header and footer are
+drawn last. The renderer's terminal takes the size of the snapshot, not of the
+pane, and the broker clips the picture to its own pane at each repaint. Text
 the daemon sends that a lead may have written passes through one printable-text
 filter before it is drawn.
 
@@ -260,14 +261,16 @@ When a view cannot go on, the desk closes it, clears the pane and shows why:
 | Selection row | What happened |
 | --- | --- |
 | `screen not received` | A snapshot, or the rest of a frame that had started, did not arrive in time. |
-| `view connection lost` | The connection dropped, or the daemon or the holder broke the view protocol. |
+| `view connection lost` | The connection dropped, the holder ended without reporting that the lead had ended, the holder disconnected a desk that read too slowly, or the daemon or the holder broke the view protocol. |
 | `view failed` | The renderer failed or stalled, or could not restore a snapshot. |
 | `view unavailable: confinement missing` | The renderer could not be confined. |
 
 These texts are fixed. The desk never shows a text that the daemon or the holder
-sent as the reason. It gives no reason after you detach, or when the daemon ends
-the view in the normal way, as it does when the lead has ended. Press `v` to open
-the view again.
+sent as the reason. It gives no reason after you detach, when the holder reports
+that the lead has ended, or when the daemon says that it is closing the view. Any
+other end from the daemon shows `view connection lost`. That includes a holder
+that was killed during a stop before it could report the end of its lead. Press
+`v` to open the view again.
 
 ### Asking for control
 

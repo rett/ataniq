@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -19,6 +20,15 @@ func TestStreamLimits(t *testing.T) {
 	}
 }
 
+// cutLast cuts the last line of b in half.
+func cutLast(b []byte) []byte {
+	last := bytes.LastIndexByte(b[:len(b)-1], '\n') + 1
+	return b[:(last+len(b))/2]
+}
+
+// The limit of a first snapshot runs while the renderer starts. No case with one
+// needs the renderer to be in time: each expects the view to end at the limit.
+// A replacement has the short limit only from the first picture on.
 func TestSnapshotDeadlines(t *testing.T) {
 	const limit = 300 * time.Millisecond
 	exe := staticTestRenderer(t)
@@ -37,24 +47,30 @@ func TestSnapshotDeadlines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newControlPeer(t)
 			f.renderer = exe
-			f.streamLimits(limit, time.Hour) // so only the limit of a snapshot can end it
 			h := holderFrames{t, f}
-			frames := []wire.Frame{h.hello()}
-			if tc.resync {
-				frames = append(frames, h.snapshot(5, snapshotOf(t, 80, 24, "FIRST SCREEN")))
+			frames, first := []wire.Frame{h.hello()}, limit
+			switch {
+			case tc.resync:
+				frames, first = append(frames, h.snapshot(5, snapshotOf(t, 80, 24, "FIRST SCREEN"))), time.Hour
+			case tc.part:
+				frames = append(frames, h.snapshot(5, fixtureSnapshot(t, 80, 24)))
+				f.joinStream = cutLast
 			}
+			f.streamLimits(first, time.Hour) // so only the limit of a snapshot can end it
 			f.viewStreams = [][]wire.Frame{frames}
 			w := f.worker()
 			began := time.Now()
 			v := w.view()
 			if tc.resync {
 				waitGrid(t, v, "FIRST SCREEN")
+				// The stream reads the limit next when it has the notice.
+				f.views.snapshotTimeout = limit
+				lines := f.lines(h.notice(wire.ReasonResync))
+				if tc.part {
+					lines = append(lines, cutLast(f.lines(h.snapshot(5, fixtureSnapshot(t, 80, 24))))...)
+				}
 				began = time.Now()
-				f.send(h.notice(wire.ReasonResync))
-			}
-			if tc.part {
-				lines := f.lines(h.snapshot(5, fixtureSnapshot(t, 80, 24)))
-				if err := f.sendRaw(lines[:len(lines)/2]); err != nil {
+				if err := f.sendRaw(lines); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -132,16 +148,21 @@ func TestStartedFrameHasDeadline(t *testing.T) {
 
 // Frames that arrive together are all read, and a silence after them has no
 // limit: neither the one of the snapshot nor the one of the last frame.
+//
+// The first silence is about the limit of the first snapshot, so that limit must
+// be short although the start of the renderer is part of it. The desk therefore
+// gets the first frames in one write with the greeting: they are in its buffer
+// before the limit begins, and are read even if it has run out by then.
 func TestBufferedResumeAndSilence(t *testing.T) {
 	const limit = 500 * time.Millisecond
 	f := newControlPeer(t)
 	f.renderer = staticTestRenderer(t)
 	f.streamLimits(limit, limit)
 	h := holderFrames{t, f}
-	f.viewStreams = [][]wire.Frame{{h.hello()}}
+	f.viewStreams = [][]wire.Frame{{h.hello(), h.snapshot(5, snapshotOf(t, 80, 24, "SCREEN")), h.output(5, " ONE")}}
+	f.joinStream = func(b []byte) []byte { return b }
 	w := f.worker()
 	v := w.view()
-	f.send(h.snapshot(5, snapshotOf(t, 80, 24, "SCREEN")), h.output(5, " ONE"))
 	waitGrid(t, v, "SCREEN ONE")
 	silence := func() {
 		t.Helper()
@@ -157,7 +178,8 @@ func TestBufferedResumeAndSilence(t *testing.T) {
 	waitGrid(t, v, "AGAIN THREE")
 	silence()
 	// The end line comes with the last frame, and the connection ends at once.
-	if err := f.sendRaw(append(f.lines(h.output(26, " LAST")), f.endLine(viewwire.EndHolderEnded)...)); err != nil {
+	// A connection that ended without the line would be a lost one.
+	if err := f.sendRaw(append(f.lines(h.output(26, " LAST")), f.endLine(viewwire.EndClosing)...)); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()

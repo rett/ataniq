@@ -83,6 +83,7 @@ func TestDeskAgainstHolderService(t *testing.T) {
 		{"checks of a quiet lead", holderChecks},
 		{"size changes between output", holderSizes},
 		{"resync", holderResync},
+		{"too slow", holderTooSlow},
 		{"detach and open again", holderReopen},
 		{"the lead exits", holderExit},
 	} {
@@ -173,26 +174,11 @@ func holderResync(r *holderRig) {
 	v, conn := r.open()
 	r.shows(v, "OLD SCREEN")
 
-	title := "\x1b]2;" + strings.Repeat("what the desk misses ", 400)
-	file := filepath.Join(r.root, "output")
-	if err := os.WriteFile(file, []byte(title), 0o600); err != nil {
-		r.t.Fatal(err)
-	}
-	step := func() {
-		before := r.position()
-		r.run("printfile " + file)
-		r.until("the step's output", func() bool { return r.position() == before+uint64(len(title)) })
-	}
+	step := r.printer("\x1b]2;" + strings.Repeat("what the desk misses ", 400))
 	release := conn.holdBack()
 	r.t.Cleanup(release)
 	r.resize(90, 20)
-	// The kernel's buffer fills first, then the queue.
-	for steps := 0; r.count("resyncs") == 0; steps++ {
-		if steps == 4096 {
-			r.t.Fatal("the service did not drop its queue")
-		}
-		step()
-	}
+	r.overflow("resyncs", step)
 	step()
 	r.resize(110, 25)
 	r.print("\a\x1b[2J\x1b[4;4HFINAL \x1b[3")
@@ -229,6 +215,56 @@ func holderResync(r *holderRig) {
 	// The view goes on from the new screen.
 	r.print("\x1b[6;4HNEXT")
 	r.shows(v, "NEXT")
+}
+
+// A desk that still does not read when the service has dropped its queue once is
+// disconnected. The view was lost then, and must not look like one that ended in
+// the normal way.
+//
+// The service's own counters say that its queue overflowed twice. resyncs counts
+// a first overflow, after which the service sends the client no output until it
+// has queued a new snapshot. too_slow_disconnects counts only an overflow that
+// comes while that snapshot is unsent or within the window after the first one.
+// Here it is both: the desk reads nothing, and the window is longer than the
+// test. One client is attached, so both counts are its own.
+func holderTooSlow(r *holderRig) {
+	r.print("\x1b[2J\x1b[HOLD SCREEN")
+	r.views.frameTimeout = time.Hour // the hold must not end the view by itself
+	v, conn := r.open()
+	r.shows(v, "OLD SCREEN")
+
+	step := r.printer(strings.Repeat("what the desk misses ", 400))
+	release := conn.holdBack()
+	r.t.Cleanup(release)
+	r.overflow("resyncs", step)
+	r.until("the new snapshot", func() bool { return r.count("snapshots_taken") == 2 })
+	if r.count("too_slow_disconnects") != 0 {
+		r.t.Fatal("the first overflow disconnected the desk")
+	}
+	r.overflow("too_slow_disconnects", step)
+	if n := r.count("resyncs"); n != 1 {
+		r.t.Fatalf("%d resyncs before the disconnect", n)
+	}
+	if v.State() != StateRunning || v.Grid() == nil {
+		r.t.Fatalf("the desk was not held back: %q", v.State())
+	}
+	release()
+	waitClosed(r.t, v.Done(), "the end of the view")
+	if v.State() != StateLost || v.Grid() != nil {
+		r.t.Fatalf("after the disconnect: %q, picture %v", v.State(), v.Grid() != nil)
+	}
+	// It was the daemon's end line, not a dropped connection or a bad frame.
+	if reason := conn.endReason(); reason != viewwire.EndHolderEnded {
+		r.t.Fatalf("the daemon ended the view with %q", reason)
+	}
+	if r.received(wire.TypeExit) != 0 {
+		r.t.Fatal("the service sent an exit")
+	}
+
+	// The lead is still there for a desk that reads.
+	r.print("\x1b[2J\x1b[HSTILL HERE")
+	v, _ = r.open()
+	r.shows(v, "STILL HERE")
 }
 
 // A view that was closed leaves the holder free for the next one, which starts
@@ -369,7 +405,8 @@ func (r *holderRig) startHolder(lead string, epoch uint64) {
 	srv, err := serve.New(serve.Config{
 		Session: r.sess, Dir: r.sockets(), Lead: lead, Epoch: epoch, Runtime: "fake", Log: events, DaemonLock: lock.Name(),
 		CheckInterval: holderCheck, PollInterval: holderCheck, QueueBytes: holderQueue,
-		HandshakeTimeout: holderPatience, Stall: time.Hour,
+		// A loaded host must not end the window between two overflows.
+		HandshakeTimeout: holderPatience, Stall: time.Hour, OverflowWindow: time.Hour,
 	})
 	check(err)
 	served := make(chan error, 1)
@@ -515,12 +552,36 @@ type deskConn struct {
 	net.Conn
 	reading sync.Mutex
 	detach  func() // ends the view and its connection
+
+	mu  sync.Mutex
+	got []byte // what the desk read
 }
 
 func (c *deskConn) Read(b []byte) (int, error) {
 	c.reading.Lock() // waits while the reads are held back
 	c.reading.Unlock()
-	return c.Conn.Read(b)
+	n, err := c.Conn.Read(b)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.got = append(c.got, b[:n]...)
+	return n, err
+}
+
+// endReason is the reason of the end line that the desk read, or "" if there is
+// none.
+func (c *deskConn) endReason() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rd := viewwire.NewReader(bufio.NewReader(bytes.NewReader(c.got)))
+	err := rd.OpenAnswer("view")
+	for err == nil {
+		_, err = rd.Next()
+	}
+	var end *viewwire.EndError
+	if !errors.As(err, &end) {
+		return ""
+	}
+	return end.Reason
 }
 
 // holdBack stops the desk's reads, after one that is waiting already, until the
@@ -568,6 +629,35 @@ func (r *holderRig) print(s string) {
 	before := r.position()
 	r.run("print " + hex.EncodeToString([]byte(s)))
 	r.until("the lead's output", func() bool { return r.position() == before+uint64(len(s)) })
+}
+
+// printer returns a function that does what print does, for one s that is too
+// long for a script.
+func (r *holderRig) printer(s string) func() {
+	r.t.Helper()
+	file := filepath.Join(r.root, "output")
+	if err := os.WriteFile(file, []byte(s), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+	return func() {
+		r.t.Helper()
+		before := r.position()
+		r.run("printfile " + file)
+		r.until("the lead's output", func() bool { return r.position() == before+uint64(len(s)) })
+	}
+}
+
+// overflow makes the lead write with step until the service, whose client does
+// not read, has counted its first event of that name. The kernel's buffer fills
+// first, then the queue.
+func (r *holderRig) overflow(counter string, step func()) {
+	r.t.Helper()
+	for steps := 0; r.count(counter) == 0; steps++ {
+		if steps == 4096 {
+			r.t.Fatalf("the service counted no %s", counter)
+		}
+		step()
+	}
 }
 
 func (r *holderRig) resize(cols, rows int) {
