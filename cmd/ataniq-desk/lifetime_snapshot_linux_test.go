@@ -70,7 +70,12 @@ func TestSnapshotStreamInterruption(t *testing.T) {
 			return f.lines(h.modes())
 		}},
 		{name: "not a line", state: StateLost, send: func(*controlFixture, holderFrames) []byte { return []byte("text of the peer\n") }},
-		{name: "exit", state: StateClosed, send: func(f *controlFixture, h holderFrames) []byte { return f.lines(h.exit()) }},
+		{name: "exit", state: StateLeadEnded, send: func(f *controlFixture, h holderFrames) []byte { return f.lines(h.exit()) }},
+		{name: "exit before the first snapshot", state: StateLeadEnded, early: true, send: func(f *controlFixture, h holderFrames) []byte { return f.lines(h.exit()) }},
+		// The payload is not looked at, so one that does not decode changes nothing.
+		{name: "exit that does not decode", state: StateLeadEnded, send: func(f *controlFixture, h holderFrames) []byte {
+			return f.lines(h.frame(wire.TypeExit, []byte("text of the peer"), nil))
+		}},
 		{name: "renderer", state: StateFailed},
 	}
 	// The daemon's relay gives holder-ended, holder-protocol or closing after the
@@ -146,7 +151,7 @@ func TestSnapshotStreamInterruption(t *testing.T) {
 
 // The first thing that ends a view is why it ended, whatever comes after it.
 func TestFirstCauseWins(t *testing.T) {
-	for _, first := range []string{StateNotReceived, StateLost, StateHolderEnded, StateFailed, StateClosed} {
+	for _, first := range []string{StateNotReceived, StateLost, StateHolderEnded, StateLeadEnded, StateFailed, StateClosed} {
 		p := play(t, renderTimeout, renderTimeout)
 		if first != StateFailed {
 			p.mu.Lock()
@@ -155,7 +160,7 @@ func TestFirstCauseWins(t *testing.T) {
 		}
 		p.answers.Close() // the renderer's output ends, which is a failure if nothing came before
 		waitClosed(t, p.Done(), "the end of the view")
-		for _, later := range []string{StateLost, StateHolderEnded, StateNotReceived, StateClosed} {
+		for _, later := range []string{StateLost, StateHolderEnded, StateLeadEnded, StateNotReceived, StateClosed} {
 			p.end(later)
 		}
 		p.Close()
@@ -175,7 +180,7 @@ func TestReopenDoesNotSpendRestarts(t *testing.T) {
 	h := holderFrames{t, f}
 	for range rounds {
 		// Without frames the fixture sends its own screen and output.
-		f.viewStreams = append(f.viewStreams, nil, []wire.Frame{h.hello()}, nil)
+		f.viewStreams = append(f.viewStreams, nil, []wire.Frame{h.hello()}, nil, nil)
 	}
 	for range maxRestarts + 1 {
 		f.viewStreams = append(f.viewStreams, nil, nil)
@@ -210,6 +215,10 @@ func TestReopenDoesNotSpendRestarts(t *testing.T) {
 		f.child.Close()
 		f.mu.Unlock()
 		w.viewEnded(v, StateLost)
+		v = open()
+		f.send(h.exit())
+		w.viewEnded(v, StateLeadEnded)
+		f.peerEOF()
 	}
 	for range maxRestarts + 1 {
 		detach() // neither counts nor makes up for a failure

@@ -96,6 +96,25 @@ const (
 	refusedServeWait = 30 * time.Second
 )
 
+// The bounds of the end of a released start whose terminal has ended. An
+// ordinary stop ends the workload first and signals the holder second, so the
+// unit's stop time (2 s, leadunit.FixedProperties, and then SIGKILL) can start
+// to run at any moment of them.
+const (
+	// serveReturnWait is the longest the holder then waits for the service to
+	// return, which it does once each viewer has taken the Exit frame. It runs
+	// from the terminal's end and not from a signal, so it takes at most
+	// 750 ms of the stop time. The rest is left for the closes that follow; the
+	// final record is on disk before the wait begins.
+	serveReturnWait = 750 * time.Millisecond
+	// managedFlushWait is the longest the service waits for one viewer to take
+	// its last frames before it closes that connection. The viewers' times run
+	// together. It is well below serveReturnWait, so a viewer that does not
+	// read is closed by the service itself, which can still return in time;
+	// the service's default is as long as the whole stop time.
+	managedFlushWait = 500 * time.Millisecond
+)
+
 // managedLaunch is what the checks before the seam found.
 type managedLaunch struct {
 	root     string
@@ -229,7 +248,7 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 		Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Log: log, Now: d.now, PackIdentities: registeredIdentities,
 		LaunchAuth: &serve.LaunchAuth{Binding: binding, Secret: h.secret[:]},
 		Launch:     intent.Want, LaunchPending: link.launch.BeginACK, LaunchAgreed: link.launch.Agreed,
-		DaemonProven: link.proven, StatusServed: status.served,
+		DaemonProven: link.proven, StatusServed: status.served, FlushWait: managedFlushWait,
 	})
 	clear(h.secret[:])
 	if err != nil {
@@ -376,13 +395,16 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 	case <-sess.Done():
 	case <-stop.c:
 	case <-serveEnded:
-		// The service also ends when the session does, after its Done has
-		// closed, so both may be ready here: the terminal's end wins.
-		select {
-		case <-sess.Done():
-		default:
-			end = fault(codeServeEnded, "the attach and control service ended by itself after the release")
-		}
+		end = fault(codeServeEnded, "the attach and control service ended by itself after the release")
+	}
+	// The service also ends when the session does, after its Done has closed,
+	// and a stop signal can come at the same moment, so more than one may have
+	// been ready there: the terminal's end wins.
+	select {
+	case <-sess.Done():
+		end = nil
+		awaitServe(serveEnded, d.managed.serveTimer)
+	default:
 	}
 	// The order of the serve brief, whatever ended the wait: the service,
 	// the starter's connection (when the starter sees it end, it stops the
@@ -397,6 +419,21 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 		return end.say(out)
 	}
 	return exitOK
+}
+
+// awaitServe gives the service, which ends by itself once the session is done,
+// the time to send its viewers the Exit frame: a Close now would cut them off
+// before it. It returns when the service has returned, or after serveReturnWait
+// by the timer (nil is time.After). A stop signal changes nothing: an ordinary
+// stop signals the holder at just this moment.
+func awaitServe(serveEnded <-chan struct{}, timer func(time.Duration) <-chan time.Time) {
+	if timer == nil {
+		timer = time.After
+	}
+	select {
+	case <-serveEnded:
+	case <-timer(serveReturnWait):
+	}
 }
 
 type managedSession interface {

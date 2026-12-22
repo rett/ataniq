@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"ataniq/internal/clientapi"
@@ -37,6 +38,7 @@ func TestN4ViewRelay(t *testing.T) {
 	t.Run("RelayInOrder", testViewRelayInOrder)
 	t.Run("HolderBusyRetried", testViewHolderBusyRetried)
 	t.Run("NoLaunchNoDial", testViewNoLaunchNoDial)
+	t.Run("NoTicketNoDial", testViewNoTicketNoDial)
 	t.Run("HolderProtocolEnds", testViewHolderProtocolEnds)
 	t.Run("SlowDeskEnds", testViewSlowDeskEnds)
 	t.Run("RelayCap", testViewRelayCap)
@@ -1005,6 +1007,19 @@ func testViewNoLaunchNoDial(t *testing.T) {
 			r.waitReturned()
 		})
 	}
+}
+
+// A daemon that cannot draw a ticket never reaches the holder. It does not close
+// the view on its own account, so the end is not "closing".
+func testViewNoTicketNoDial(t *testing.T) {
+	r := newVRRig(t, vrOpts{relay: func(c *ViewRelayConfig) { c.Rand = iotest.ErrReader(errors.New("no randomness")) }})
+	target, h := r.holder(vrOwner, "alpha")
+	conn, _ := r.control(vrOwner)
+	r.mustView(vrOwner, r.token(vrOwner, conn, target)).ended(t, viewwire.EndHolderUnreachable)
+	if tickets, dials := h.counts(); len(tickets) != 0 || dials != 0 {
+		t.Fatalf("%d tickets, %d dials", len(tickets), dials)
+	}
+	r.waitReturned()
 }
 
 func testViewHolderProtocolEnds(t *testing.T) {

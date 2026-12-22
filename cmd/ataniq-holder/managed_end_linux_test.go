@@ -1,0 +1,497 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"ataniq/internal/leadholder/sandboxstart"
+	"ataniq/internal/leadholder/serve"
+	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadunit"
+)
+
+// The end of a released start whose terminal has ended: the holder lets the
+// service return, so that a viewer gets the Exit frame, before it closes
+// anything. The holder's timer is the test's in every case but one, so no case
+// depends on how fast the host is.
+
+// endServer is the holder's service with its end recorded: the holder's log of
+// calls gets "serve returned" when Serve returned and "close service" at the
+// first Close, and closed is closed then.
+type endServer struct {
+	managedServer
+	r      *endRig
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (s *endServer) Serve() error {
+	err := s.managedServer.Serve()
+	s.r.note("serve returned")
+	return err
+}
+
+func (s *endServer) Close() error {
+	s.once.Do(func() {
+		s.r.note(fmt.Sprintf("close service, session done %v", isClosed(s.r.config().Session.Done())))
+		close(s.closed)
+	})
+	return s.managedServer.Close()
+}
+
+// heldServer is a service whose Serve returns only when the test lets it, also
+// after a Close.
+type heldServer struct {
+	*fakeServer
+	let chan struct{}
+}
+
+func (s *heldServer) Serve() error {
+	close(s.serving)
+	<-s.let
+	return nil
+}
+
+func (s *heldServer) Close() error { return nil }
+
+// endRig is a released start of the rig with an endServer, whose other closes
+// are recorded too, and a timer of the test's.
+type endRig struct {
+	*srig
+	srv *endServer
+	// waits gets the bound of each wait for the service, and fire ends one.
+	waits chan time.Duration
+	fire  chan time.Time
+	// realTimer gives the holder a real timer. Set before begin.
+	realTimer bool
+}
+
+// newEndRig returns nil in a build that refuses --managed. made returns the
+// service for the holder's configuration.
+func newEndRig(t *testing.T, made func(*endRig, serve.Config) (managedServer, error)) *endRig {
+	t.Helper()
+	f := newMFix(t)
+	if f.underTag(f.lineArgs()...) {
+		return nil
+	}
+	r := &endRig{srig: newSRig(t, f), waits: make(chan time.Duration, 4), fire: make(chan time.Time)}
+	r.srv = &endServer{r: r, closed: make(chan struct{})}
+	r.sigc = make(chan os.Signal) // a send returns only once the holder took it
+	r.listened = func(ln net.Listener) net.Listener {
+		return markListener{ln, sync.OnceFunc(func() { r.note("close link") })}
+	}
+	r.start = r.released
+	tweak := f.tweak
+	f.tweak = func(d *deps) {
+		tweak(d)
+		record := d.managed.newServer
+		d.managed.newServer = func(c serve.Config) (managedServer, error) {
+			if _, err := record(c); err != nil {
+				return nil, err
+			}
+			srv, err := made(r, c)
+			if err != nil {
+				t.Errorf("the service: %v", err)
+				return nil, err
+			}
+			r.srv.managedServer = srv
+			return r.srv, nil
+		}
+		d.managed.serveTimer = func(bound time.Duration) <-chan time.Time {
+			r.waits <- bound
+			if r.realTimer {
+				return time.After(bound)
+			}
+			return r.fire
+		}
+	}
+	return r
+}
+
+// released is releaseStart with the link left open for the holder to close, and
+// the closes of the link and of the starter's connection recorded.
+func (r *endRig) released(s *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+	cfg.Link = keepLink{cfg.Link}
+	hs, err := releaseStart(s, ctx, cfg)
+	if hs.Starter != nil {
+		hs.Starter.LinkConn = orderConn{hs.Starter.LinkConn.(pipeConn), sync.OnceFunc(func() { r.note("close starter") })}
+	}
+	return hs, err
+}
+
+// held is the service of a rig that returns when let is called.
+func held(t *testing.T) (made func(*endRig, serve.Config) (managedServer, error), let func()) {
+	ch := make(chan struct{})
+	let = sync.OnceFunc(func() { close(ch) })
+	t.Cleanup(let)
+	return func(r *endRig, _ serve.Config) (managedServer, error) { return &heldServer{r.srig.srv, ch}, nil }, let
+}
+
+// waiting requires that the holder began to wait for the service, with its
+// bound, before it closed it.
+func (r *endRig) waiting() {
+	r.t.Helper()
+	var bound time.Duration
+	select {
+	case bound = <-r.waits:
+	case <-r.srv.closed:
+		// The wait may have been over already, but it came first.
+		select {
+		case bound = <-r.waits:
+		default:
+			r.t.Fatalf("the holder closed the service without a wait: %q", r.ends())
+		}
+	case <-time.After(patience):
+		r.t.Fatal("the holder neither waits for the service nor closes it")
+	}
+	if bound != serveReturnWait {
+		r.t.Errorf("the holder waits %v for the service, want %v", bound, serveReturnWait)
+	}
+}
+
+// ends are the recorded calls of the end.
+func (r *endRig) ends() (out []string) {
+	for _, c := range r.calls() {
+		if c == "serve returned" || strings.HasPrefix(c, "close ") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (r *endRig) endedInOrder(want ...string) {
+	r.t.Helper()
+	r.endedWith(exitOK, "", "")
+	if got := r.ends(); !slices.Equal(got, want) {
+		r.t.Errorf("the end was %q, want %q", got, want)
+	}
+}
+
+// The end with a service that returned first, and the end without that.
+var (
+	servedEnd = []string{"serve returned", "close service, session done true", "close starter", "close link"}
+	boundEnd  = servedEnd[1:]
+)
+
+func TestManagedTerminalEnd(t *testing.T) {
+	t.Run("ClosesAfterServeReturned", func(t *testing.T) {
+		made, let := held(t)
+		r := newEndRig(t, made)
+		if r == nil {
+			return
+		}
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		starter := <-r.started
+		r.slave.Close()
+		r.waiting()
+		if _, err := starter.Write([]byte{1}); err != nil {
+			t.Errorf("the starter's connection is closed while the holder waits: %v", err)
+		}
+		let()
+		r.endedInOrder(servedEnd...)
+	})
+
+	t.Run("GoesOnAtTheBound", func(t *testing.T) {
+		made, _ := held(t)
+		r := newEndRig(t, made)
+		if r == nil {
+			return
+		}
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		<-r.started
+		r.slave.Close()
+		r.waiting()
+		select {
+		case r.fire <- time.Time{}:
+		case <-r.srv.closed:
+			t.Fatal("the holder closed the service before the bound")
+		case <-time.After(patience):
+			t.Fatal("the holder does not wait for its timer")
+		}
+		r.endedInOrder(boundEnd...)
+	})
+
+	t.Run("StopSignalDuringTheWait", func(t *testing.T) {
+		made, let := held(t)
+		r := newEndRig(t, made)
+		if r == nil {
+			return
+		}
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		<-r.started
+		r.slave.Close()
+		r.waiting()
+		r.signal(syscall.SIGTERM) // returns once the holder took it
+		// A holder that reacts closes the service now. The time is only its
+		// chance to do so: a slow host cannot make this fail.
+		select {
+		case <-r.srv.closed:
+			t.Fatal("a stop signal ended the wait for the service")
+		case <-time.After(100 * time.Millisecond):
+		}
+		let()
+		r.endedInOrder(servedEnd...)
+	})
+
+	// The stop signal has been taken and the terminal has ended before the
+	// holder looks at either.
+	t.Run("StopSignalAndTerminalEndTogether", func(t *testing.T) {
+		// select picks at random among ready cases: 20 tries make a miss about 2^-20.
+		for try := range 20 {
+			t.Run(fmt.Sprint(try), func(t *testing.T) {
+				made, let := held(t)
+				r := newEndRig(t, made)
+				if r == nil {
+					return
+				}
+				r.start = func(s *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+					s.signal(syscall.SIGTERM)
+					<-ctx.Done() // the holder has seen the signal: nothing else ended yet
+					s.slave.Close()
+					<-s.config().Session.Done()
+					return r.released(s, ctx, cfg)
+				}
+				r.serving()
+				r.open(serve.ProvenAgreement)
+				r.waiting()
+				let()
+				r.endedInOrder(servedEnd...)
+			})
+		}
+	})
+
+	t.Run("StopSignalWithALiveTerminal", func(t *testing.T) {
+		made, _ := held(t)
+		r := newEndRig(t, made)
+		if r == nil {
+			return
+		}
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		<-r.started
+		r.stillServing()
+		r.signal(syscall.SIGTERM)
+		r.endedInOrder("close service, session done false", "close starter", "close link")
+		if len(r.waits) != 0 {
+			t.Error("the holder waited for the service")
+		}
+	})
+
+	t.Run("Bounds", func(t *testing.T) {
+		made, let := held(t)
+		r := newEndRig(t, made)
+		if r == nil {
+			return
+		}
+		r.serving()
+		if got := r.config().FlushWait; got != managedFlushWait {
+			t.Errorf("the service's FlushWait is %v, want %v", got, managedFlushWait)
+		}
+		r.stopped()
+		let()
+		var stop time.Duration
+		for _, p := range leadunit.FixedProperties() {
+			if p.Name == "TimeoutStopSec" {
+				var err error
+				if stop, err = time.ParseDuration(p.Value); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		// A viewer's bound ends before the holder's, and that leaves more than
+		// half of the unit's stop time.
+		if !(managedFlushWait < serveReturnWait && serveReturnWait < stop/2) {
+			t.Errorf("the bounds are %v and %v in a stop time of %v", managedFlushWait, serveReturnWait, stop)
+		}
+	})
+}
+
+// endViewer is a viewer of the real service, which the test reads by hand.
+type endViewer struct {
+	t    *testing.T
+	conn *net.UnixConn
+	rd   *wire.Reader
+}
+
+// next is the next frame, or false at the end of the connection.
+func (v *endViewer) next() (wire.Frame, bool) {
+	v.t.Helper()
+	_ = v.conn.SetReadDeadline(time.Now().Add(patience))
+	f, err := v.rd.Next()
+	if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		v.t.Fatal("the service neither sends nor closes")
+	}
+	return f, err == nil
+}
+
+// serveRealViewer runs the holder with the real service on its session, up to a
+// viewer that has its first snapshot and has the terminal's words in it. The
+// service uses the scratch rule for its sockets, because the managed one needs
+// a launch folder of root: the session, the end of Serve and FlushWait are the
+// managed holder's. realTimer gives the holder a real timer, and mod changes the
+// service's configuration.
+func serveRealViewer(t *testing.T, words string, realTimer bool, mod func(*serve.Config)) (*endRig, *endViewer) {
+	t.Helper()
+	var sockets *rig
+	r := newEndRig(t, func(r *endRig, c serve.Config) (managedServer, error) {
+		cfg := serve.Config{
+			Session: c.Session, Dir: sockets.runtime, DaemonLock: sockets.daemonLock, Lead: c.Lead, Epoch: testEpoch,
+			Runtime: c.Runtime, RuntimeVersion: c.RuntimeVersion, Log: c.Log, FlushWait: c.FlushWait,
+			HandshakeTimeout: patience, Stall: time.Hour,
+		}
+		mod(&cfg)
+		srv, err := serve.New(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return &servingServer{srv, r.srig.srv.serving}, nil
+	})
+	if r == nil {
+		return nil, nil
+	}
+	r.realTimer = realTimer
+	sockets = newRig(t)
+	r.serving()
+	r.open(serve.ProvenAgreement)
+	<-r.started
+	if _, err := r.slave.WriteString(words); err != nil {
+		t.Fatal(err)
+	}
+	sess := r.config().Session
+	poll(t, func() string { return "the terminal's words in the session" }, func() bool {
+		return sess.Counters()["output_bytes"] >= uint64(len(words))
+	})
+
+	ticket := sockets.newTicket(wire.RoleViewer)
+	conn, err := sockets.sockDial(serve.AttachSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	hello, err := wire.EncodeHello(wire.Hello{Version: wire.ProtocolVersion, Ticket: ticket, Name: "test-viewer", Columns: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.Write(conn, wire.ToHolder, wire.TypeHello, hello); err != nil {
+		t.Fatal(err)
+	}
+	v := &endViewer{t, conn, wire.NewReader(conn, wire.ToClient)}
+	for {
+		f, ok := v.next()
+		if !ok {
+			t.Fatal("the service closed the viewer before its snapshot")
+		}
+		if f.Type == wire.TypeSnapshot {
+			return r, v
+		}
+	}
+}
+
+// servingServer is the real service, which tells the rig that it serves.
+type servingServer struct {
+	*serve.Server
+	serving chan struct{}
+}
+
+func (s *servingServer) Serve() error {
+	close(s.serving)
+	return s.Server.Serve()
+}
+
+// A viewer of the real service gets the Exit as its last frame when the
+// terminal ends, and only then does the holder close the service.
+func TestManagedViewerGetsTheExit(t *testing.T) {
+	// The viewer reads, so the service's bound has no part here: a loaded host
+	// must not reach it.
+	r, v := serveRealViewer(t, "LAST WORDS", false, func(c *serve.Config) { c.FlushWait = time.Hour })
+	if r == nil {
+		return
+	}
+	r.slave.Close()
+	var last wire.Frame
+	for {
+		f, ok := v.next()
+		if !ok {
+			break
+		}
+		last = wire.Frame{Type: f.Type, Payload: bytes.Clone(f.Payload)}
+	}
+	if last.Type != wire.TypeExit {
+		t.Errorf("the viewer's last frame is %q, want the Exit", wire.TypeName(last.Type))
+	} else if x, err := wire.DecodeExit(last.Payload); err != nil || !strings.Contains(x.LastScreen, "LAST WORDS") {
+		t.Errorf("the Exit's last screen is %q, %v", x.LastScreen, err)
+	}
+	r.waiting()
+	r.endedInOrder(servedEnd...)
+}
+
+// A viewer that never reads leaves the service with frames that it cannot send.
+// The service's own bound ends that, and the holder's does when the service's
+// does not.
+func TestManagedViewerThatNeverReads(t *testing.T) {
+	const output = 1 << 20 // more than the kernel holds for the viewer
+	for _, tc := range []struct {
+		name  string
+		flush time.Duration // 0 is the holder's own
+		timer bool          // the holder has a real timer
+		want  []string
+	}{
+		{"TheServiceClosesIt", 0, false, servedEnd},
+		{"TheHolderGoesOn", time.Hour, true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, v := serveRealViewer(t, "LAST WORDS", tc.timer, func(c *serve.Config) {
+				if tc.flush != 0 {
+					c.FlushWait = tc.flush
+				}
+				c.QueueBytes = 4 * output // the viewer is not dropped for reading too slowly
+			})
+			if r == nil {
+				return
+			}
+			sess := r.config().Session
+			before := sess.Counters()["output_bytes"]
+			if _, err := r.slave.Write(bytes.Repeat([]byte("unread. "), output/8)); err != nil {
+				t.Fatal(err)
+			}
+			poll(t, func() string { return "the output in the session" }, func() bool {
+				return sess.Counters()["output_bytes"] >= before+output
+			})
+			r.slave.Close()
+			r.waiting()
+			if tc.want != nil {
+				r.endedInOrder(tc.want...)
+			} else {
+				// Serve returns because of the Close here, while the closes go on.
+				r.endedWith(exitOK, "", "")
+				if ends := r.ends(); ends[0] != boundEnd[0] {
+					t.Errorf("the end was %q, want it to begin with %q", ends, boundEnd[0])
+				}
+			}
+			// What the viewer did not read is still a stream without an Exit.
+			for {
+				f, ok := v.next()
+				if !ok {
+					return
+				}
+				if f.Type == wire.TypeExit {
+					t.Fatal("the viewer was sent everything: it did not hold the service")
+				}
+			}
+		})
+	}
+}

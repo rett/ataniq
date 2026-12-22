@@ -234,7 +234,7 @@ func (r *ViewRelay) Serve(ctx context.Context, v *clientapi.ViewStream) {
 	}
 	ticket, err := r.newTicket()
 	if err != nil {
-		end(viewwire.EndClosing)
+		end(viewwire.EndHolderUnreachable)
 		return
 	}
 	// The binding names the view stream's own connection: one stream is one

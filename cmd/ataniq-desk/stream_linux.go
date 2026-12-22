@@ -195,7 +195,8 @@ func follow(conn net.Conn, br *bufio.Reader, rd *viewwire.Reader, v *View, views
 				return StateLost
 			}
 		case wire.TypeExit:
-			return StateClosed
+			// The frame alone says it. Nothing in it is read, kept or shown.
+			return StateLeadEnded
 		case wire.TypeWelcome:
 			return StateLost
 		}
@@ -208,10 +209,10 @@ func follow(conn net.Conn, br *bufio.Reader, rd *viewwire.Reader, v *View, views
 // The normal end of a lead is the holder's exit frame, which follow has returned
 // on already. An end line is normal when the daemon says that it closes the
 // view. The end line "holder-ended" says only that the holder closed the
-// connection without an exit frame. That is what a stop of a managed lead does
-// now, so it is not a lost view, unless the holder had said that it dropped this
-// desk. With any other reason the view was lost. A reason is only compared,
-// never shown.
+// connection without an exit frame. A holder that is stopped before its lead has
+// ended does that, so it is not a lost view, unless the holder had said that it
+// dropped this desk. With any other reason the view was lost. A reason is only
+// compared, never shown.
 func endState(err error, dropped bool) string {
 	var end *viewwire.EndError
 	switch {
