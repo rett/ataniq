@@ -16,8 +16,9 @@ import (
 	"ataniq/internal/checkpoint"
 )
 
-// Version 1 stores the installation record in declaration order, using Go's
-// compact JSON encoding (including padded base64 for byte slices).
+// The document stores the installation record in declaration order, using Go's
+// compact JSON encoding (including padded base64 for byte slices). Version 2
+// pins filesystem identifiers and inodes, version 1 device numbers and inodes.
 type bindingFile struct {
 	Version int     `json:"version"`
 	Binding Binding `json:"binding"`
@@ -49,12 +50,12 @@ func ValidateBinding(b Binding) error {
 		return err
 	}
 	defer f.close()
-	r, identity, err := f.readLedger()
+	r, live, err := f.readLedger()
 	if err != nil {
 		return err
 	}
-	if identity != b.Identity {
-		return refuse(IdentityMismatch, nil)
+	if err = live.match(b.Identity); err != nil {
+		return err
 	}
 	header := make([]byte, len(q.HeaderBytes))
 	if _, err = io.ReadFull(r, header); err != nil || !bytes.Equal(header, q.HeaderBytes) {
@@ -63,21 +64,26 @@ func ValidateBinding(b Binding) error {
 	return f.check()
 }
 
-// EncodeBinding validates the binding against the ledger before encoding it.
+// EncodeBinding validates the binding against the ledger before encoding it as
+// version 2. It refuses a binding with a version 1 pin.
 func EncodeBinding(b Binding) ([]byte, error) {
+	if b.Identity.version1 {
+		return nil, refuse(EnrollmentFailed, errOldCeremony)
+	}
 	if err := ValidateBinding(b); err != nil {
 		return nil, err
 	}
-	return json.Marshal(bindingFile{1, b})
+	return json.Marshal(bindingFile{2, b})
 }
 
-// DecodeBinding accepts an exact v1 document and verifies its ledger pin.
+// DecodeBinding accepts an exact document of version 1 or 2, whose pin has the
+// form of that version, and verifies the pin against the ledger.
 func DecodeBinding(raw []byte) (Binding, error) {
 	var doc bindingFile
 	if err := exactJSON(raw, &doc); err != nil {
 		return Binding{}, err
 	}
-	if doc.Version != 1 {
+	if doc.Version != doc.Binding.Identity.version() {
 		return Binding{}, checkpoint.ErrRefused
 	}
 	if err := ValidateBinding(doc.Binding); err != nil {
@@ -116,7 +122,13 @@ func outsideRoot(path, root string) error {
 
 // WriteBinding exclusively publishes and syncs a mode-0600 binding in a
 // separately protected restore domain. An existing destination is preserved.
+// A version 1 binding is never written. Where a document already exists, the
+// answer is os.ErrExist as for any binding, so that a repeated finalize of an
+// enrolled version 1 home still recognises its own.
 func WriteBinding(path string, b Binding) error {
+	if b.Identity.version1 {
+		return oldBindingAt(path, b)
+	}
 	raw, err := EncodeBinding(b)
 	if err != nil {
 		return err
@@ -127,13 +139,41 @@ func WriteBinding(path string, b Binding) error {
 	return publishDocument(path, raw)
 }
 
+// oldBindingAt answers for a version 1 binding without writing one. Finalize
+// refuses an unfinished version 1 ceremony, and ValidateBinding verifies the
+// enrollment receipt, so the enrollment is finished when no file exists here.
+func oldBindingAt(path string, b Binding) error {
+	if err := ValidateBinding(b); err != nil {
+		return err
+	}
+	if err := outsideRoot(path, b.RootPath); err != nil {
+		return err
+	}
+	dir, err := documentParent(path)
+	if err != nil {
+		return err
+	}
+	defer dir.close()
+	raw, err := dir.readOptional(filepath.Base(path))
+	if err != nil {
+		return err
+	}
+	if raw == nil {
+		return refuse(EnrollmentFailed, errOldBinding)
+	}
+	if err = dir.dir.Sync(); err != nil {
+		return err
+	}
+	return os.ErrExist
+}
+
 func publishDocument(path string, raw []byte) error {
 	dir, err := documentParent(path)
 	if err != nil {
 		return err
 	}
 	defer dir.close()
-	if err = dir.publish(filepath.Base(path), func(syscall.Stat_t) ([]byte, error) { return raw, nil }); err != nil {
+	if err = dir.publish(filepath.Base(path), func(*os.File) ([]byte, error) { return raw, nil }); err != nil {
 		// A retry can find the name just after a previous link succeeded
 		// but before its directory sync. Confirm durability before reporting
 		// an existing document that the caller may accept as its own.

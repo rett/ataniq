@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 const ledgerName = "events.v1.jsonl"
@@ -20,6 +22,30 @@ const receiptName = "advance.receipt"
 // the directory serializes cooperating enrollments, writers and starters.
 type FileRoot struct {
 	Path string
+}
+
+// What identifies an open file. Only tests replace these, to stand for a
+// reboot that renumbers devices or for another filesystem at the path.
+var (
+	fstat   = syscall.Fstat
+	fstatfs = unix.Fstatfs
+)
+
+// filesystemID reads f_fsid of the filesystem that holds the open file.
+func filesystemID(f *os.File) (uint64, error) {
+	var st unix.Statfs_t
+	if err := fstatfs(int(f.Fd()), &st); err != nil {
+		return 0, fmt.Errorf("filesystem identifier: %w", err)
+	}
+	return fsidOf(st), nil
+}
+
+// fsidOf joins the two 32-bit words of f_fsid, the first one high, which is the
+// order in which stat -f -c %i prints them. Go gives the words as signed
+// integers. Each is taken as unsigned first, so that a high bit in the second
+// does not reach the first. The order is part of the version 2 records.
+func fsidOf(st unix.Statfs_t) uint64 {
+	return uint64(uint32(st.Fsid.Val[0]))<<32 | uint64(uint32(st.Fsid.Val[1]))
 }
 
 const directoryFlags = syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_NOFOLLOW | syscall.O_CLOEXEC
@@ -65,7 +91,10 @@ func (root FileRoot) openRoot() (*fileLedger, error) {
 	if err != nil {
 		return nil, errors.Join(err, l.close())
 	}
-	l.identity = Identity{RootDevice: uint64(st.Dev), RootInode: st.Ino}
+	l.live.device = identityV1{RootDevice: uint64(st.Dev), RootInode: st.Ino}
+	l.live.filesystem.RootInode = st.Ino
+	// A version 1 store needs no identifier, so a failure waits for a use.
+	l.live.filesystem.RootFilesystem, l.live.err = filesystemID(l.dir)
 	return l, nil
 }
 
@@ -91,7 +120,7 @@ type fileLedger struct {
 	path        string
 	parents     []*os.File
 	dir, ledger *os.File
-	identity    Identity
+	live        liveIdentity
 	size        int64
 	changed     syscall.Timespec
 	fault       Fault
@@ -99,7 +128,7 @@ type fileLedger struct {
 
 func inspect(f *os.File, directory bool) (syscall.Stat_t, error) {
 	var st syscall.Stat_t
-	if err := syscall.Fstat(int(f.Fd()), &st); err != nil {
+	if err := fstat(int(f.Fd()), &st); err != nil {
 		return st, refuse(Insecure, err)
 	}
 	return st, checkOwnerMode(st, directory, f.Name())
@@ -169,27 +198,31 @@ func (f *fileLedger) createFile(name string, data []byte, op string) (*os.File, 
 	return file, nil
 }
 
-func (f *fileLedger) readLedger() (io.Reader, Identity, error) {
+func (f *fileLedger) readLedger() (io.Reader, liveIdentity, error) {
 	file, st, err := f.open(ledgerName, syscall.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
 		// A scratch registry is never a candidate for automatic conversion.
 		legacy, _, e := f.open("registry.jsonl", syscall.O_RDONLY)
 		if e == nil {
 			_ = legacy.Close()
-			return nil, Identity{}, refuse(Legacy, nil)
+			return nil, liveIdentity{}, refuse(Legacy, nil)
 		}
-		return nil, Identity{}, refuse(MissingHeader, err)
+		return nil, liveIdentity{}, refuse(MissingHeader, err)
 	}
 	if err != nil {
-		return nil, Identity{}, refuse(Insecure, err)
+		return nil, liveIdentity{}, refuse(Insecure, err)
 	}
 	if f.ledger != nil {
 		_ = f.ledger.Close()
 	}
 	f.ledger = file
 	f.size, f.changed = st.Size, st.Ctim
-	f.identity.LedgerDevice, f.identity.LedgerInode = uint64(st.Dev), st.Ino
-	return file, f.identity, nil
+	f.live.device.LedgerDevice, f.live.device.LedgerInode = uint64(st.Dev), st.Ino
+	f.live.filesystem.LedgerInode = st.Ino
+	f.live.filesystem.LedgerFilesystem, err = filesystemID(file)
+	live := f.live
+	live.err = errors.Join(live.err, err)
+	return file, live, nil
 }
 
 // Check the name as well as the open descriptor across calls to the witness.
@@ -242,8 +275,10 @@ func (f *fileLedger) checkPath() error {
 	return nil
 }
 
+// checkLedger compares a file with the ledger this process opened. The device
+// number is sound here: it cannot change while the descriptor is open.
 func (f *fileLedger) checkLedger(st syscall.Stat_t) error {
-	if uint64(st.Dev) != f.identity.LedgerDevice || st.Ino != f.identity.LedgerInode || st.Size != f.size || st.Ctim != f.changed {
+	if uint64(st.Dev) != f.live.device.LedgerDevice || st.Ino != f.live.device.LedgerInode || st.Size != f.size || st.Ctim != f.changed {
 		return refuse(IdentityMismatch, nil)
 	}
 	return nil

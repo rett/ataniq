@@ -26,20 +26,24 @@ func PendingForRestart(root FileRoot, bindingPath string, slot checkpoint.Slot, 
 	if err != nil || raw == nil {
 		return nil, err
 	}
-	r, identity, err := f.readLedger()
+	r, live, err := f.readLedger()
 	if err != nil {
 		return nil, err
 	}
 	var receipt checkpoint.Receipt
+	var pin Identity // what a retained enrollment record must hold
 	if bindingPath != "" {
 		b, err := ReadBinding(bindingPath)
 		if err != nil {
 			return nil, err
 		}
-		if b.RootPath != root.Path || b.Identity != identity {
+		if b.RootPath != root.Path {
 			return nil, refuse(IdentityMismatch, nil)
 		}
-		receipt = b.Receipt
+		if err := live.match(b.Identity); err != nil {
+			return nil, err
+		}
+		receipt, pin = b.Receipt, b.Identity
 	} else {
 		raw, err := f.receipt()
 		if err != nil {
@@ -48,6 +52,7 @@ func PendingForRestart(root FileRoot, bindingPath string, slot checkpoint.Slot, 
 		var genesis completedRecord
 		if exactJSON(raw, &genesis) == nil {
 			receipt, err = unpackReceipt(genesis.Receipt)
+			pin = live.like(genesis.Identity)
 		} else {
 			err = exactJSON(raw, &receipt)
 		}
@@ -79,7 +84,7 @@ func PendingForRestart(root FileRoot, bindingPath string, slot checkpoint.Slot, 
 		return nil, err
 	}
 	var p staged
-	return p.classifyStage(f, raw, last, ledger.Checkpoint(), ack.State, receipt, identity)
+	return p.classifyStage(f, raw, last, ledger.Checkpoint(), ack.State, receipt, pin)
 }
 
 // ReadLocalStatus takes a read-only snapshot. A reservation also counts as a
@@ -101,15 +106,17 @@ func ReadLocalStatus(root FileRoot, home ed25519.PublicKey, binding *Binding) (p
 			break
 		}
 	}
-	r, identity, err := f.readLedger()
+	r, live, err := f.readLedger()
 	if binding == nil && errors.Is(err, os.ErrNotExist) {
 		return prepared, nil, f.checkPath()
 	}
 	if err != nil {
 		return prepared, nil, err
 	}
-	if binding != nil && binding.Identity != identity {
-		return prepared, nil, refuse(IdentityMismatch, nil)
+	if binding != nil {
+		if err := live.match(binding.Identity); err != nil {
+			return prepared, nil, err
+		}
 	}
 	reader := bufio.NewReaderSize(r, 64<<10)
 	raw, err := readFrame(reader)

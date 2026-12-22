@@ -5,7 +5,10 @@
 // A valid shorter prefix and a backup made
 // at that prefix produce the same HomeBehind observation. Restoring both home
 // and witness to the same point is undetectable without a newer outside record.
-// An ordinary directory copy changes the pinned device/inode identities.
+// The binding pins the root and the ledger by filesystem identifier and inode.
+// An ordinary directory copy changes the inodes. A btrfs snapshot keeps them,
+// but is another subvolume with another identifier. A reboot changes neither.
+// On xfs the identifier follows the block device number.
 // An offline clone preserving those identities, the credentials and all
 // witness evidence cannot be distinguished locally. Likewise an equal ledger
 // head alone cannot expose a witness-only rollback of session history.
@@ -26,10 +29,15 @@
 // Retrying Finalize at genesis recovers the same binding after a lost return.
 //
 // WriteBinding and ReadBinding use a separate owner-protected restore domain.
-// The version-1 binding document has version and binding members in that order.
+// The version-2 binding document has version and binding members in that order.
 // Its binding object uses the exported Binding field names in declaration order,
 // with byte slices in padded standard base64 and the enrollment ID as 32 octets.
-// Both operations verify the configured root and ledger inodes and the header.
+// Both operations verify the configured root and ledger identities and the
+// header. A version-1 document pins device numbers (st_dev) in place of the
+// filesystem identifiers. It is still read exactly and compared strictly, so a
+// changed device number refuses. Nothing rewrites it and none is written anew.
+// Records of different versions never match. A ceremony that an earlier version
+// prepared cannot be finished: start it again in a new root.
 //
 // Start acquires a local lock, replays read-only, compares a challenged witness
 // read and inspects staged evidence before its first witness mutation, the
@@ -214,9 +222,6 @@ func witnessError(err error) error {
 	}
 }
 
-// Identity pins the locked root and regular ledger file at enrollment.
-type Identity struct{ RootDevice, RootInode, LedgerDevice, LedgerInode uint64 }
-
 // Binding is the owner's installation record. Finalize issues it after
 // durable header creation and authenticated create-only registration.
 type Binding struct {
@@ -245,7 +250,7 @@ type lockedLedger interface {
 	prepared() ([]byte, error)
 	complete([]byte) error
 	clearPrepared() error
-	readLedger() (io.Reader, Identity, error)
+	readLedger() (io.Reader, liveIdentity, error)
 	check() error           // recheck the locked root and the ledger observed by replay
 	stage() ([]byte, error) // nil for absent
 	receipt() ([]byte, error)
