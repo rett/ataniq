@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -856,6 +857,95 @@ func TestClientCallEndsWhenTheServerGoes(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the call did not end when the server went")
+	}
+}
+
+func clientWithSession(t *testing.T) (*Client, *session) {
+	t.Helper()
+	c, err := NewClient("gate.invalid:1", ClientConfig{TLS: &tls.Config{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, peer := net.Pipe()
+	t.Cleanup(func() { raw.Close(); peer.Close() })
+	s := &session{c: c, raw: raw, caps: []string{"owner.read"}, dead: make(chan struct{})}
+	c.mu.Lock()
+	c.running = true
+	c.install(s)
+	c.mu.Unlock()
+	return c, s
+}
+
+func TestClientCloseBeforeSupervisor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Dial has installed its first session. Force cancellation before
+		// run starts, without relying on Close to fail the session for it.
+		c, s := clientWithSession(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		s.wg.Add(1) // hold one session worker until we check the join
+		c.runDone = make(chan struct{})
+		go func() {
+			defer close(c.runDone)
+			c.run(ctx, s)
+		}()
+		synctest.Wait()
+		select {
+		case <-c.runDone:
+			t.Error("supervisor returned before the session worker finished")
+		default:
+		}
+		s.wg.Done()
+		<-c.runDone
+		if err := s.cause(); err != ErrClosed {
+			t.Errorf("session ended with %v, want ErrClosed", err)
+		}
+		if c.sess != nil {
+			t.Error("supervisor left the first session installed")
+		}
+		c.Close()
+		if _, ok := c.Connected(); ok {
+			t.Error("connected after Close")
+		}
+	})
+}
+
+func TestClientCloseBeforeRunRetiresSession(t *testing.T) {
+	// Run has no runDone for Close to wait on. Hold the supervisor back
+	// so it cannot clear the session before we observe Close's result.
+	c, s := clientWithSession(t)
+	c.Close()
+	c.Close()
+	if since, ok := c.Connected(); ok || !since.IsZero() || c.sess != nil {
+		t.Error("session still installed after Close")
+	}
+	if err := s.cause(); err != ErrClosed {
+		t.Errorf("session ended with %v, want ErrClosed", err)
+	}
+	if caps := c.Caps(); len(caps) != 1 || caps[0] != "owner.read" {
+		t.Errorf("caps after Close: %v", caps)
+	}
+	if err := c.Call(context.Background(), "owner.list", nil, nil); err != ErrClosed {
+		t.Errorf("call after Close: %v", err)
+	}
+}
+
+func TestClientRunAlreadyCancelled(t *testing.T) {
+	c, err := NewClient("gate.invalid:1", ClientConfig{
+		TLS: &tls.Config{},
+		Dial: func(context.Context, string) (net.Conn, error) {
+			t.Error("dialled with an already cancelled context")
+			return nil, context.Canceled
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := c.Run(ctx); err != context.Canceled {
+		t.Fatalf("Run: %v", err)
 	}
 }
 

@@ -27,6 +27,10 @@ import (
 // stays out: it is the holder's side (it resolves real paths, makes mount
 // points and reads the tree's git files), and the probe needs none of that.
 //
+// Only inside_linux.go wires deliverywire into the final probe. It needs the
+// existing one-shot strict receiver and measurement checks on the inherited
+// gate. No other mode needs them or direct access to the underlying transport.
+//
 // The pass-through file, passfds_linux.go, may also import sockpin and
 // startwire: two leaves over the standard library and golang.org/x/sys/unix
 // that start no process and use no net. sockpin is the one way a managed
@@ -48,6 +52,8 @@ import (
 const (
 	passThroughFile = "passfds_linux.go"
 	managedFile     = "managed_linux.go"
+	insideFile      = "inside_linux.go"
+	deliveryWire    = "ataniq/internal/leadsandbox/deliverywire"
 )
 
 // importAllowed is the one rule: whether the file named may import p.
@@ -66,6 +72,8 @@ func importAllowed(file, p string) bool {
 			return file == passThroughFile || file == managedFile
 		case "ataniq/internal/leadholder/sandboxstart":
 			return file == managedFile
+		case deliveryWire:
+			return file == insideFile
 		}
 		return false
 	case strings.Contains(first, "."):
@@ -146,7 +154,7 @@ func TestImportGuard(t *testing.T) {
 		}
 	})
 
-	t.Run("InsideKeepsThreePackages", func(t *testing.T) {
+	t.Run("InsideKeepsThreePackagesPlusStrictReceiver", func(t *testing.T) {
 		const assert, profile, safefile = "ataniq/internal/leadsandbox/assert", "ataniq/internal/leadsandbox/profile", "ataniq/internal/leadsandbox/safefile"
 		for _, file := range []string{"inside_linux.go", "release_linux.go", "session_linux.go", "args.go", "main_linux.go"} {
 			for _, p := range []string{assert, profile, safefile} {
@@ -163,8 +171,7 @@ func TestImportGuard(t *testing.T) {
 				}
 			}
 		}
-		// The real files of the inside mode import nothing of the module but
-		// those three.
+		// Check the real imports independently of importAllowed.
 		entries, err := os.ReadDir(".")
 		if err != nil {
 			t.Fatal(err)
@@ -177,8 +184,11 @@ func TestImportGuard(t *testing.T) {
 			}
 			checked++
 			for _, p := range importsOf(t, name) {
+				if name == insideFile && p == deliveryWire {
+					continue
+				}
 				if strings.HasPrefix(p, "ataniq/") && !slices.Contains([]string{assert, profile, safefile}, p) {
-					t.Errorf("%s imports %s, which only the pass-through or the managed file may", name, p)
+					t.Errorf("%s imports %s outside its inside-mode allowance", name, p)
 				}
 			}
 		}
@@ -215,6 +225,23 @@ func TestImportGuard(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestStrictProbeImports(t *testing.T) {
+	const wire = "ataniq/internal/leadsandbox/deliverywire"
+	if !importAllowed("inside_linux.go", wire) || !slices.Contains(importsOf(t, "inside_linux.go"), wire) {
+		t.Fatal("the final probe must use deliverywire")
+	}
+	for _, file := range []string{managedFile, passThroughFile, "release_linux.go", "args.go", "other_linux.go"} {
+		if importAllowed(file, wire) {
+			t.Errorf("%s may import deliverywire", file)
+		}
+	}
+	for _, p := range []string{wire + "/other", "ataniq/internal/leadsandbox/delivery", "ataniq/internal/leadsandbox/evidencelink"} {
+		if importAllowed("inside_linux.go", p) {
+			t.Errorf("inside_linux.go may import %s", p)
+		}
+	}
 }
 
 // closureGoTool finds the Go executable the way scripts/go-tool.sh does: the
