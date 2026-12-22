@@ -35,6 +35,10 @@ const (
 	renderStartTimeout = 15 * time.Second
 )
 
+// quietAfter is how long the holder may send nothing before the desk says so. It
+// ends nothing: a quiet lead and a dead connection look alike.
+const quietAfter = 30 * time.Second
+
 // The states of a view, which the broker may show as they are. They are fixed
 // texts: nothing a renderer wrote is ever one of them.
 const (
@@ -174,6 +178,7 @@ type View struct {
 	watch   *time.Timer
 	watchBy time.Time
 	state   string
+	heard   time.Time // when the latest frame of the holder came; zero without a stream
 	log     []byte
 	done    chan struct{}
 	updated chan struct{}
@@ -515,6 +520,20 @@ func (v *View) display() (string, *deskgrid.Grid) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.state, v.grid
+}
+
+// hear notes that a frame of the holder came at now.
+func (v *View) hear(now time.Time) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.heard = now
+}
+
+// quiet reports whether the holder has sent no frame for quietAfter.
+func (v *View) quiet(now time.Time) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return !v.heard.IsZero() && now.Sub(v.heard) >= quietAfter
 }
 
 // Updated receives a value when a new grid arrived or the state changed.

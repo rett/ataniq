@@ -136,6 +136,7 @@ func follow(conn net.Conn, br *bufio.Reader, rd *viewwire.Reader, v *View, views
 		if err != nil {
 			return endState(err)
 		}
+		v.hear(views.now())
 		switch frame.Type {
 		case wire.TypeSnapshot:
 			// The bytes are a lead's: only the renderer decodes them.

@@ -27,10 +27,12 @@ func viewScreen(t *testing.T, g *deskgrid.Grid) *deskScreen {
 }
 
 // painted is what a terminal of that size shows after a paint, row by row.
-func (s *deskScreen) painted(rows, cols int) []string {
+func (s *deskScreen) painted(rows, cols int) []string { return s.paintedAt(rows, cols, time.Now()) }
+
+func (s *deskScreen) paintedAt(rows, cols int, now time.Time) []string {
 	e := vt.NewEmulator(cols, rows)
 	defer e.Close()
-	e.Write(append([]byte("\x1b[?7l"), s.paint(rows, cols, time.Now())...))
+	e.Write(append([]byte("\x1b[?7l"), s.paint(rows, cols, now)...))
 	lines := make([]string, rows)
 	for y := range lines {
 		var b strings.Builder

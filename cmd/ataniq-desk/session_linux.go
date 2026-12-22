@@ -581,6 +581,8 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 				status = "live output"
 				if grid == nil {
 					status = "waiting for screen"
+				} else if s.view.quiet(now) {
+					status += "   no update for 30s or more"
 				}
 				// Ahead of the role too: rows that are not shown matter more.
 				var hidden int

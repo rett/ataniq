@@ -230,6 +230,12 @@ and then `live output`. If a view falls behind, the holder drops output and
 sends a new snapshot. The desk clears the pane at once and shows
 `waiting for screen` again until the new one is drawn.
 
+After 30 seconds without a frame from the holder the row says
+`live output   no update for 30s or more`. That is not a failure: the view stays
+open, and the row goes back to `live output` at the next frame. Any frame counts,
+also a check that the holder sends while the lead is quiet. The row cannot tell a
+quiet lead from a dead connection. If in doubt, detach and open the view again.
+
 Only the holder changes the size of the lead's terminal. The size of your window
 only changes how much of it the pane shows. A screen that is too wide is cut at
 the right. If it is too tall, the pane ends at the last row with content, and
