@@ -297,14 +297,14 @@ func holderReopen(r *holderRig) {
 	}
 }
 
-// The end of the lead is the normal end of its view.
+// The end of the lead ends its view, and the desk says so.
 func holderExit(r *holderRig) {
 	r.print("LAST WORDS")
 	v, _ := r.open()
 	r.shows(v, "LAST WORDS")
 	r.run("exit 3")
 	waitClosed(r.t, v.Done(), "the end of the view")
-	if v.State() != StateClosed || v.Grid() != nil {
+	if v.State() != StateLeadEnded || v.Grid() != nil {
 		r.t.Fatalf("after the exit: %q, picture %v", v.State(), v.Grid() != nil)
 	}
 	if frames := r.frames(); frames[len(frames)-1].Type != wire.TypeExit {
@@ -312,10 +312,10 @@ func holderExit(r *holderRig) {
 	}
 }
 
-// A holder that closes its service while the lead still runs, as a stopped
-// managed holder does before it can send an exit, ends the view as one that the
-// holder ended. The desk was not told that the lead had ended, so the view is
-// not closed, and it was not dropped for reading too slowly, so it is not lost.
+// A holder that closes its service while the lead still runs, as one does that is
+// signalled before its lead has ended, ends the view as one that the holder
+// ended. The desk was not told that the lead had ended, so it does not say that,
+// and it was not dropped for reading too slowly, so the view is not lost.
 func holderStops(r *holderRig) {
 	r.print("STILL RUNNING")
 	v, conn := r.open()

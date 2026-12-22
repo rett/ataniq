@@ -82,9 +82,11 @@ same pane code, not from a live lead.
   connection, also inside a snapshot, an end line inside a snapshot, a line
   left out, a line that is not a frame, an end line, an exit frame and a
   killed renderer. It checks the end state of each, and that the selection row
-  shows its text. It sends an end line with each reason the daemon can give,
-  also before the first snapshot. Only `closing` ends the view without a reason
-  on the desk. `holder-ended` ends it as `view ended by the holder`, unless the
+  shows its text. An exit frame ends the view as `lead ended`, also before the
+  first snapshot, and also when its content does not decode, because the desk
+  does not read it. The test sends an end line with each reason the daemon can
+  give, also before the first snapshot. Only `closing` ends the view without a
+  reason on the desk. `holder-ended` ends it as `view ended by the holder`, unless the
   holder had sent a notice with the reason `too-slow` or `stalled` first: the
   test sends each of those before the end line, also before the first snapshot,
   and the view then ends as `view connection lost`. Every other reason ends it
@@ -108,19 +110,29 @@ the real holder service through the daemon's own view relay. The service makes
 every frame from a real terminal, in which a scripted program stands for the
 lead. The cases are a quiet lead, output with split sequences, the service's
 checks, size changes, a resync, a desk that is too slow, a detach with a new
-view, the exit of the lead and a holder that stops. For the desk that is too
-slow, the test holds its reads back until the service has counted a resync and
-then a disconnect. The view must end as `view connection lost` with no picture
-left, because the service sent its notice that the desk was too slow before it
-closed the connection. For the holder that stops, the test closes the service
-while the lead still runs, as a managed holder does when it is stopped. The
-view must end as `view ended by the holder` with no picture left, and the
-service must not have sent an exit frame or a notice that dropped the desk.
+view, the exit of the lead and a holder that stops. After the exit of the lead
+the view must end as `lead ended` with no picture left, and the service's last
+frame must be its exit frame. For the desk that is too slow, the test holds its
+reads back until the service has counted a resync and then a disconnect. The
+view must end as `view connection lost` with no picture left, because the
+service sent its notice that the desk was too slow before it closed the
+connection. For the holder that stops, the test closes the service while the
+lead still runs, which stands for a holder that is signalled before its lead
+has ended, or killed. The view must end as `view ended by the holder` with no
+picture left, and the service must not have sent an exit frame or a notice that
+dropped the desk.
 
 The holder is a scratch one, which refuses the binding in the relay's greeting,
 so the test takes that out. The holder's binding checks are therefore not
 covered here. The view tokens and the directory are the test's own, and no
 provider takes part.
+
+Two sets of tests in `./cmd/ataniq-holder/` check that a managed holder lets its
+service send the exit frame before it closes, both over a real terminal.
+`TestManagedTerminalEnd` has a service of the test's own that returns when the
+test lets it. The `TestManagedViewer` tests attach a viewer to the real service,
+one that reads and one that never does. The test plays the launcher and the
+starter in both.
 
 - `TestN4ViewRelay` in the holder service, daemon and attach client checks
   viewer-only behavior and fresh snapshots in separate harnesses.

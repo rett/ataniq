@@ -259,6 +259,9 @@ type managedDeps struct {
 	newServer   func(serve.Config) (managedServer, error)
 	runHolder   func(context.Context, sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error)
 	refusedWait time.Duration
+	// serveTimer is the timer of the wait for the service after the terminal
+	// ended; nil is time.After. Tests only.
+	serveTimer func(time.Duration) <-chan time.Time
 	// waitEnd reads a released start's last frame from the starter; nil is
 	// (*sandboxstart.StarterConn).WaitEnd.
 	waitEnd func(*sandboxstart.StarterConn) (startwire.End, error)
