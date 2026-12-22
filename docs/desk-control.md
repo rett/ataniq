@@ -267,6 +267,8 @@ sent as the reason. It gives no reason after you detach, or when the daemon ends
 the view in the normal way, as it does when the lead has ended. Press `v` to open
 the view again.
 
+### Asking for control
+
 Press `w` to request stop and start for the selected target at its current launch,
 including a fresh row awaiting its first launch. Compare the code in the fixed row with the code on the phone before
 approving there. After raising either kind of card, the desk reads status again.
