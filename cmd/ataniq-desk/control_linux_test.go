@@ -57,7 +57,11 @@ type controlFixture struct {
 	viewToken        string // consumed on the next view-stream open
 	viewSerial       int
 	viewStreams      [][]wire.Frame // optional, one greeting and its frames per open
-	renderer         string         // worker's test renderer, defaults to hostile-grid
+	snapshot         []byte         // the screen of a stream that is not in viewStreams
+	sendMu           sync.Mutex     // held while frames are written to child
+	enc              *viewwire.Encoder
+	tuneViews        func(*Views) // optional, before the worker starts
+	renderer         string       // worker's test renderer, defaults to hostile-grid
 	refuseOpens      int
 	refuseLists      int
 	refuseOp         string
@@ -112,6 +116,7 @@ func newControlPeer(t *testing.T) *controlFixture {
 	f.viewPeerEOF = make(chan struct{}, 1)
 	f.row = clientapi.DirectoryRow{DirectoryTarget: clientapi.DirectoryTarget{Authority: "test-home", ProjectID: "tools", LeadRole: "tools/lead", Generation: 1, BindingID: "binding"}, Launch: &clientapi.DirectoryLaunch{Epoch: 12, Intent: strings.Repeat("a", 32)}}
 	f.row.Target = f.row.DirectoryTarget.ID()
+	f.snapshot = fixtureSnapshot(t, testCols, 7)
 	return f
 }
 
@@ -443,7 +448,9 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 const paneText = "PANE_ONLY y w s x"
 
 func (f *controlFixture) writeLead(c net.Conn, br *bufio.Reader, frames []wire.Frame) {
-	var enc viewwire.Encoder
+	enc := new(viewwire.Encoder)
+	f.sendMu.Lock()
+	f.enc = enc
 	send := func(typ byte, b []byte) {
 		lines, err := enc.Frame(typ, b)
 		if err != nil {
@@ -456,7 +463,7 @@ func (f *controlFixture) writeLead(c net.Conn, br *bufio.Reader, frames []wire.F
 	if frames == nil {
 		w, _ := wire.EncodeWelcome(wire.Welcome{Version: wire.ProtocolVersion, Role: wire.RoleViewer, Lead: f.row.LeadRole, Epoch: 12, Runtime: "test", Caps: wire.DefaultCaps()})
 		send(wire.TypeWelcome, w)
-		snap, _ := wire.EncodeSnapshot(1, []byte("opaque"))
+		snap, _ := wire.EncodeSnapshot(1, f.snapshot)
 		send(wire.TypeSnapshot, snap)
 		out, _ := wire.EncodeOutput(1, []byte("\x1b[1;1H\x1b[2J"+paneText+"\x1b]52;c;YQ==\a\r\ny\n"))
 		send(wire.TypeOutput, out)
@@ -465,6 +472,7 @@ func (f *controlFixture) writeLead(c net.Conn, br *bufio.Reader, frames []wire.F
 			send(frame.Type, frame.Payload)
 		}
 	}
+	f.sendMu.Unlock()
 	b := make([]byte, 1)
 	if n, err := br.Read(b); n != 0 {
 		f.t.Error("lead stream received keyboard input")
@@ -610,6 +618,9 @@ func (f *controlFixture) startWorker() (*controlWorker, <-chan error) {
 		views.args = []string{"hostile-grid"}
 	} else {
 		views.exe = f.renderer
+	}
+	if f.tuneViews != nil {
+		f.tuneViews(views)
 	}
 	go func() { done <- w.outcome.manageDesk(ctx, conn, f.dial, views, w.updates, w.keys) }()
 	w.done = done

@@ -41,6 +41,11 @@ const (
 	StateFailed      = "view failed"
 	StateClosed      = "view closed"
 	StateRestartsCap = "view failed: too many restarts"
+	// StateNotReceived is a snapshot or the rest of a frame that did not come
+	// in time.
+	StateNotReceived = "screen not received"
+	// StateLost is a stream that broke a rule or a connection that dropped.
+	StateLost = "view connection lost"
 )
 
 // ErrRestartCap is returned when a lead's renderer has been started too often.
@@ -61,6 +66,9 @@ type Views struct {
 	args []string
 	now  func() time.Time
 
+	// The limits of a view's stream (see the constants of the same names).
+	snapshotTimeout, frameTimeout time.Duration
+
 	mu      sync.Mutex
 	views   map[string]*View
 	started map[string][]time.Time
@@ -68,7 +76,11 @@ type Views struct {
 
 // NewViews returns the broker's renderers manager.
 func NewViews() *Views {
-	return &Views{exe: selfExe, args: []string{renderArg}, now: time.Now, views: map[string]*View{}, started: map[string][]time.Time{}}
+	return &Views{
+		exe: selfExe, args: []string{renderArg}, now: time.Now,
+		snapshotTimeout: snapshotTimeout, frameTimeout: frameTimeout,
+		views: map[string]*View{}, started: map[string][]time.Time{},
+	}
 }
 
 // Open returns the view of lead, starting its renderer at the given pane size
@@ -128,8 +140,8 @@ func (vs *Views) Close() {
 // The renderer answers each operation it is sent (a bytes, resize or reset
 // frame, or all the frames of one snapshot) with exactly one grid, in order,
 // so counting tells which operation a grid answers. The state is StateRunning
-// until the first of two things: a failure or Close. Only a running view has a
-// picture, takes an operation or has a timer.
+// until the first thing that ends the view: a failure, the end of its stream or
+// Close. Only a running view has a picture, takes an operation or has a timer.
 type View struct {
 	cmd *exec.Cmd
 	in  *os.File
@@ -510,13 +522,17 @@ func (v *View) Log() string {
 	return deskgrid.FilterText(string(v.log))
 }
 
-// Close ends the renderer: its input is closed, which ends a healthy one, and
-// the process is killed. It returns when the process has ended. A view that had
-// failed keeps that state. Close may be called again, and at any time.
-func (v *View) Close() {
+// Close ends the view because it is not wanted any more. It may be called again,
+// and at any time.
+func (v *View) Close() { v.end(StateClosed) }
+
+// end ends the renderer: its input is closed, which ends a healthy one, and the
+// process is killed. It returns when the process has ended. The state says why
+// a running view ended; a view that had ended keeps the state it has.
+func (v *View) end(state string) {
 	v.mu.Lock()
 	if v.state == StateRunning {
-		v.endLocked(StateClosed)
+		v.endLocked(state)
 	}
 	v.mu.Unlock()
 	v.in.Close()

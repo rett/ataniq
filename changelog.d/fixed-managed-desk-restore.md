@@ -1,0 +1,4 @@
+- A managed desk view shows the lead's current screen as soon as it opens and
+  after a resync, even if the lead is quiet. The desk also says when it is
+  waiting for the screen, when the screen did not arrive in time and when the
+  view connection was lost.
