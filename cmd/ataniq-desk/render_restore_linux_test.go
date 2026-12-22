@@ -267,10 +267,10 @@ func TestRendererRestoresConfined(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer v.Close()
-	in := &frames{t: t}
-	in.snapshot(snapshotOf(t, cols, rows, denseScreen(rows, cols)+"\x1b[200;1H"))
-	in.output("READY")
-	if _, err := v.in.Write(in.Bytes()); err != nil {
+	if err := v.restore(snapshotOf(t, cols, rows, denseScreen(rows, cols)+"\x1b[200;1H")); err != nil {
+		t.Fatalf("%v (log %q)", err, v.Log())
+	}
+	if err := v.Feed([]byte("READY")); err != nil {
 		t.Fatalf("%v (log %q)", err, v.Log())
 	}
 	waitGrid(t, v, "READY")
