@@ -541,6 +541,39 @@ func TestVersion1StoreReclaims(t *testing.T) {
 	}
 }
 
+// inOrder requires each part of an owner's step after the one before it.
+func inOrder(t *testing.T, text string, parts ...string) {
+	t.Helper()
+	rest := text
+	for _, part := range parts {
+		_, after, found := strings.Cut(rest, part)
+		if !found {
+			t.Fatalf("no %q in its place in %q", part, text)
+		}
+		rest = after
+	}
+}
+
+// TestIdentityMismatchAction: the reason has more causes than a changed device
+// number and a retirement cannot be undone, so the check comes before it. The
+// members it names are those of a version 1 document.
+func TestIdentityMismatchAction(t *testing.T) {
+	var doc struct {
+		Binding struct{ Identity map[string]uint64 }
+	}
+	check(t, json.Unmarshal(golden(t, "binding.json"), &doc))
+	for _, name := range []string{"RootDevice", "RootInode"} {
+		if _, found := doc.Binding.Identity[name]; !found {
+			t.Fatal("a version 1 binding has no", name)
+		}
+	}
+	inOrder(t, Action(refuse(IdentityMismatch, nil)),
+		"a plain copy, a btrfs snapshot or another filesystem", "keep it as evidence",
+		"cannot be undone", "only that number changed", "stat -c %d and stat -c %i", "RootDevice and RootInode",
+		"If the inode differs too, or the device is the same, do not retire", "reconcile",
+		"If only the device differs", "retire that home")
+}
+
 func TestVersion1RefusesAnotherStore(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -692,6 +725,12 @@ func TestVersion1BindingIsNeverWritten(t *testing.T) {
 	want(t, err, EnrollmentFailed)
 	if !strings.Contains(Action(err), "start the ceremony again in a new empty root") {
 		t.Fatal("owner action", Action(err))
+	}
+	// The home is enrolled, so the file is looked for before anything is given up.
+	inOrder(t, Action(err), "already enrolled", "configured binding path is right", "not moved",
+		"restore that file from its backup", "Only if it is truly lost", "retire")
+	if errors.Is(err, errOldCeremony) || !strings.Contains(err.Error(), "not at the configured path") {
+		t.Fatal(err)
 	}
 	if _, err = os.Lstat(lost); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("a version 1 binding was written", err)
