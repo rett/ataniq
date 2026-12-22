@@ -116,7 +116,9 @@ const (
 	// together. It is well below serveReturnWait, so a viewer that does not
 	// read is closed by the service itself, which can still return in time
 	// unless the final record took the rest; the service's default is as long
-	// as the whole stop time.
+	// as the whole stop time. The same bound applies at any time to the final
+	// notice of a viewer that the service removes, as one that is too slow: such
+	// a viewer may see its connection close without the notice.
 	managedFlushWait = 500 * time.Millisecond
 )
 
