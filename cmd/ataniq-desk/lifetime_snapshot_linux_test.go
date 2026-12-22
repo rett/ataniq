@@ -1,0 +1,219 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/terminalconsole/deskgrid"
+	"ataniq/internal/viewwire"
+)
+
+func init() {
+	// A renderer that cannot be confined, after the broker wrote its size.
+	childModes["no-confine"] = func() int {
+		deskgrid.ReadFrame(os.Stdin)
+		return renderNoConfine
+	}
+}
+
+// testClock is a clock that a test moves.
+type testClock struct {
+	start time.Time
+	moved atomic.Int64
+}
+
+func newTestClock() *testClock { return &testClock{start: time.Now()} }
+
+func (c *testClock) now() time.Time { return c.start.Add(time.Duration(c.moved.Load())) }
+
+func (c *testClock) advance(d time.Duration) { c.moved.Add(int64(d)) }
+
+// Every way a stream ends has its state, clears the picture, and leaves the lead
+// free to be opened again.
+func TestSnapshotStreamInterruption(t *testing.T) {
+	exe := staticTestRenderer(t)
+	// half is a resync and the first of the two lines of a snapshot.
+	half := func(f *controlFixture, h holderFrames) []byte {
+		lines := f.lines(h.notice(wire.ReasonResync), h.snapshot(5, bytes.Repeat([]byte("x"), viewwire.MaxPartBytes)))
+		if n := bytes.Count(lines, []byte("\n")); n != 3 {
+			t.Fatalf("%d lines", n)
+		}
+		return lines[:bytes.LastIndexByte(lines[:len(lines)-1], '\n')+1]
+	}
+	for _, tc := range []struct {
+		name   string
+		state  string
+		send   func(*controlFixture, holderFrames) []byte
+		hangup bool // the peer then closes the connection
+	}{
+		{"connection lost", StateLost, func(*controlFixture, holderFrames) []byte { return nil }, true},
+		{"connection lost inside a snapshot", StateLost, half, true},
+		{"end line inside a snapshot", StateLost, func(f *controlFixture, h holderFrames) []byte {
+			b := half(f, h)
+			// The encoder counted the line that is left out.
+			end := f.endLine(viewwire.EndClosing)
+			next := bytes.Replace(end, []byte(`"seq":7`), []byte(`"seq":6`), 1)
+			if bytes.Equal(next, end) {
+				t.Fatalf("end line %s", end)
+			}
+			return append(b, next...)
+		}, false},
+		{"line left out", StateLost, func(f *controlFixture, h holderFrames) []byte {
+			f.lines(h.modes())
+			return f.lines(h.modes())
+		}, false},
+		{"not a line", StateLost, func(*controlFixture, holderFrames) []byte { return []byte("text of the peer\n") }, false},
+		{"end line", StateClosed, func(f *controlFixture, h holderFrames) []byte { return f.endLine(viewwire.EndHolderEnded) }, false},
+		{"exit", StateClosed, func(f *controlFixture, h holderFrames) []byte { return f.lines(h.exit()) }, false},
+		{"renderer", StateFailed, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newControlPeer(t)
+			f.renderer = exe
+			h := holderFrames{t, f}
+			stream := []wire.Frame{h.hello(), h.snapshot(5, snapshotOf(t, 80, 24, "SCREEN ")), h.output(5, "SHOWN")}
+			f.viewStreams = [][]wire.Frame{stream, stream}
+			w := f.worker()
+			v := w.view()
+			waitGrid(t, v, "SCREEN SHOWN")
+			if tc.send == nil {
+				if err := v.cmd.Process.Kill(); err != nil {
+					t.Fatal(err)
+				}
+			} else if b := tc.send(f, h); len(b) > 0 {
+				if err := f.sendRaw(b); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.hangup {
+				f.mu.Lock()
+				f.child.Close()
+				f.mu.Unlock()
+			} else {
+				f.peerEOF()
+			}
+			w.viewEnded(v, tc.state)
+
+			v = w.view()
+			waitGrid(t, v, "SCREEN SHOWN")
+			if w.screen.viewError != "" {
+				t.Fatalf("the new view kept %q", w.screen.viewError)
+			}
+			w.press('v')
+			f.peerEOF()
+			w.viewEnded(v, StateClosed)
+			f.checkOperations(0, viewwire.OpViewOpen, viewwire.OpViewOpen)
+		})
+	}
+}
+
+// The first thing that ends a view is why it ended, whatever comes after it.
+func TestFirstCauseWins(t *testing.T) {
+	for _, first := range []string{StateNotReceived, StateLost, StateFailed, StateClosed} {
+		p := play(t, renderTimeout, renderTimeout)
+		if first != StateFailed {
+			p.mu.Lock()
+			p.endLocked(first)
+			p.mu.Unlock()
+		}
+		p.answers.Close() // the renderer's output ends, which is a failure if nothing came before
+		waitClosed(t, p.Done(), "the end of the view")
+		for _, later := range []string{StateLost, StateNotReceived, StateClosed} {
+			p.end(later)
+		}
+		p.Close()
+		if p.State() != first {
+			t.Errorf("%q became %q", first, p.State())
+		}
+	}
+}
+
+// Only a renderer that failed spends a restart. The clock stands still, so
+// nothing leaves the window by itself.
+func TestReopenDoesNotSpendRestarts(t *testing.T) {
+	const rounds = maxRestarts + 2 // one more than the cap would allow
+	f := newControlPeer(t)
+	clock := newTestClock()
+	f.tuneViews = func(vs *Views) { vs.snapshotTimeout, vs.now = 300*time.Millisecond, clock.now }
+	h := holderFrames{t, f}
+	for range rounds {
+		// Without frames the fixture sends its own screen and output.
+		f.viewStreams = append(f.viewStreams, nil, []wire.Frame{h.hello()}, nil)
+	}
+	for range maxRestarts + 1 {
+		f.viewStreams = append(f.viewStreams, nil, nil)
+	}
+	f.viewStreams = append(f.viewStreams, nil, nil, nil) // refused by the cap, twice, and after the window
+	w := f.worker()
+	open := func() *View {
+		t.Helper()
+		v := w.view()
+		waitFor(t, "the picture", func() bool { return v.Grid() != nil })
+		return v
+	}
+	detach := func() {
+		t.Helper()
+		v := open()
+		w.press('v')
+		f.peerEOF()
+		w.viewEnded(v, StateClosed)
+	}
+	for range rounds {
+		detach()
+		w.viewEnded(w.view(), StateNotReceived)
+		f.peerEOF()
+		v := open()
+		f.mu.Lock()
+		f.child.Close()
+		f.mu.Unlock()
+		w.viewEnded(v, StateLost)
+	}
+	for range maxRestarts + 1 {
+		detach() // neither counts nor makes up for a failure
+		v := open()
+		if err := v.cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		w.viewEnded(v, StateFailed)
+		f.peerEOF()
+	}
+	for range 2 {
+		w.press('v')
+		if w.screen.view != nil || w.screen.viewError != "View unavailable" {
+			t.Fatalf("after %d failures: view %v, %q", maxRestarts+1, w.screen.view != nil, w.screen.viewError)
+		}
+		f.peerEOF()
+	}
+	clock.advance(restartWindow)
+	detach()
+}
+
+func TestUnconfinedRendererSpendsRestarts(t *testing.T) {
+	vs := testViews()
+	vs.args = []string{"no-confine"}
+	vs.now = newTestClock().now
+	defer vs.Close()
+	for i := range maxRestarts + 1 {
+		v, err := vs.open("one", 24, 80, false)
+		if err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+		waitClosed(t, v.Done(), "the end of the renderer")
+		if v.State() != StateNoConfine {
+			t.Fatalf("start %d: %q", i, v.State())
+		}
+	}
+	for range 2 {
+		if _, err := vs.open("one", 24, 80, false); !errors.Is(err, ErrRestartCap) {
+			t.Fatalf("one start too many: %v", err)
+		}
+	}
+	if _, err := vs.open("other", 24, 80, false); err != nil {
+		t.Fatalf("another lead: %v", err)
+	}
+}

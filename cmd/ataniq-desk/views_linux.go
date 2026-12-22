@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,7 +18,8 @@ import (
 // binary, through /proc, so that the broker runs no other program.
 const selfExe = "/proc/self/exe"
 
-// The restart cap of a lead's renderer: at most maxRestarts in restartWindow.
+// The restart cap of a lead's renderer: at most maxRestarts after a failure in
+// restartWindow.
 const (
 	maxRestarts   = 3
 	restartWindow = 10 * time.Minute
@@ -33,6 +35,10 @@ const (
 	renderStartTimeout = 15 * time.Second
 )
 
+// quietAfter is how long the holder may send nothing before the desk says so. It
+// ends nothing: a quiet lead and a dead connection look alike.
+const quietAfter = 30 * time.Second
+
 // The states of a view, which the broker may show as they are. They are fixed
 // texts: nothing a renderer wrote is ever one of them.
 const (
@@ -41,9 +47,14 @@ const (
 	StateFailed      = "view failed"
 	StateClosed      = "view closed"
 	StateRestartsCap = "view failed: too many restarts"
+	// StateNotReceived is a snapshot or the rest of a frame that did not come
+	// in time.
+	StateNotReceived = "screen not received"
+	// StateLost is a stream that broke a rule or a connection that dropped.
+	StateLost = "view connection lost"
 )
 
-// ErrRestartCap is returned when a lead's renderer has been started too often.
+// ErrRestartCap is returned when a lead's renderer has failed too often.
 var ErrRestartCap = errors.New("renderer restarted too often")
 
 // errViewInUse is returned by an exclusive open of a lead whose renderer has
@@ -61,21 +72,31 @@ type Views struct {
 	args []string
 	now  func() time.Time
 
-	mu      sync.Mutex
-	views   map[string]*View
-	started map[string][]time.Time
+	// The limits of a view's stream (see the constants of the same names).
+	snapshotTimeout, frameTimeout time.Duration
+
+	mu    sync.Mutex
+	views map[string]*View
+	// failed holds, for each lead, when its renderers that failed were started.
+	failed map[string][]time.Time
 }
 
 // NewViews returns the broker's renderers manager.
 func NewViews() *Views {
-	return &Views{exe: selfExe, args: []string{renderArg}, now: time.Now, views: map[string]*View{}, started: map[string][]time.Time{}}
+	return &Views{
+		exe: selfExe, args: []string{renderArg}, now: time.Now,
+		snapshotTimeout: snapshotTimeout, frameTimeout: frameTimeout,
+		views: map[string]*View{}, failed: map[string][]time.Time{},
+	}
 }
 
 // Open returns the view of lead, starting its renderer at the given pane size
 // if it has none running. A second Open of a lead with a running renderer
 // returns that one: there is never more than one process for a lead. A lead
-// whose renderer ended gets a new one, up to maxRestarts in restartWindow;
-// after that Open returns ErrRestartCap and the view stays failed.
+// whose renderer ended gets a new one. After a failure that is a restart, of
+// which there are at most maxRestarts in restartWindow; after that Open returns
+// ErrRestartCap. A view that ended for another reason, such as a detach or a
+// lost connection, does not count.
 func (vs *Views) Open(lead string, rows, cols int) (*View, error) {
 	return vs.open(lead, rows, cols, true)
 }
@@ -86,28 +107,31 @@ func (vs *Views) Open(lead string, rows, cols int) (*View, error) {
 func (vs *Views) open(lead string, rows, cols int, reuse bool) (*View, error) {
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
-	if v := vs.views[lead]; v != nil && !v.ended() {
-		if !reuse {
-			return nil, errViewInUse
-		}
-		return v, nil
-	}
 	now := vs.now()
-	recent := vs.started[lead][:0:0]
-	for _, t := range vs.started[lead] {
-		if now.Sub(t) < restartWindow {
-			recent = append(recent, t)
+	if v := vs.views[lead]; v != nil {
+		if !v.ended() {
+			if !reuse {
+				return nil, errViewInUse
+			}
+			return v, nil
+		}
+		// Its state is final. It leaves the map, so it is counted once.
+		delete(vs.views, lead)
+		if state := v.State(); state == StateFailed || state == StateNoConfine {
+			vs.failed[lead] = append(vs.failed[lead], v.started)
 		}
 	}
-	if len(recent) > maxRestarts { // the first start is not a restart
-		vs.started[lead] = recent
+	vs.failed[lead] = slices.DeleteFunc(vs.failed[lead], func(started time.Time) bool {
+		return now.Sub(started) >= restartWindow
+	})
+	if len(vs.failed[lead]) > maxRestarts { // the first start is not a restart
 		return nil, ErrRestartCap
 	}
 	v, err := startView(vs.exe, vs.args, rows, cols)
 	if err != nil {
 		return nil, err
 	}
-	vs.started[lead] = append(recent, now)
+	v.started = now
 	vs.views[lead] = v
 	return v, nil
 }
@@ -128,11 +152,13 @@ func (vs *Views) Close() {
 // The renderer answers each operation it is sent (a bytes, resize or reset
 // frame, or all the frames of one snapshot) with exactly one grid, in order,
 // so counting tells which operation a grid answers. The state is StateRunning
-// until the first of two things: a failure or Close. Only a running view has a
-// picture, takes an operation or has a timer.
+// until the first thing that ends the view: a failure, the end of its stream or
+// Close. Only a running view has a picture, takes an operation or has a timer.
 type View struct {
 	cmd *exec.Cmd
 	in  *os.File
+
+	started time.Time // by the clock of Views, whose mutex guards it
 
 	// The limits of an answer: startTimeout for the first one, answerTimeout
 	// for every other.
@@ -152,6 +178,7 @@ type View struct {
 	watch   *time.Timer
 	watchBy time.Time
 	state   string
+	heard   time.Time // when the latest frame of the holder came; zero without a stream
 	log     []byte
 	done    chan struct{}
 	updated chan struct{}
@@ -449,9 +476,6 @@ func (v *View) Resize(rows, cols int) error {
 	return v.send(deskgrid.KindResize, p)
 }
 
-// Reset empties the picture.
-func (v *View) Reset() error { return v.send(deskgrid.KindReset, nil) }
-
 // restore replaces the picture with a snapshot, whose grid is the next one
 // shown. A snapshot of a size the frames cannot carry is refused with
 // deskgrid.ErrFrame and changes nothing.
@@ -495,6 +519,20 @@ func (v *View) display() (string, *deskgrid.Grid) {
 	return v.state, v.grid
 }
 
+// hear notes that a frame of the holder came at now.
+func (v *View) hear(now time.Time) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.heard = now
+}
+
+// quiet reports whether the holder has sent no frame for quietAfter.
+func (v *View) quiet(now time.Time) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return !v.heard.IsZero() && now.Sub(v.heard) >= quietAfter
+}
+
 // Updated receives a value when a new grid arrived or the state changed.
 func (v *View) Updated() <-chan struct{} { return v.updated }
 
@@ -510,13 +548,17 @@ func (v *View) Log() string {
 	return deskgrid.FilterText(string(v.log))
 }
 
-// Close ends the renderer: its input is closed, which ends a healthy one, and
-// the process is killed. It returns when the process has ended. A view that had
-// failed keeps that state. Close may be called again, and at any time.
-func (v *View) Close() {
+// Close ends the view because it is not wanted any more. It may be called again,
+// and at any time.
+func (v *View) Close() { v.end(StateClosed) }
+
+// end ends the renderer: its input is closed, which ends a healthy one, and the
+// process is killed. It returns when the process has ended. The state says why
+// a running view ended; a view that had ended keeps the state it has.
+func (v *View) end(state string) {
 	v.mu.Lock()
 	if v.state == StateRunning {
-		v.endLocked(StateClosed)
+		v.endLocked(state)
 	}
 	v.mu.Unlock()
 	v.in.Close()
