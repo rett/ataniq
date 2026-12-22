@@ -476,9 +476,6 @@ func (v *View) Resize(rows, cols int) error {
 	return v.send(deskgrid.KindResize, p)
 }
 
-// Reset empties the picture.
-func (v *View) Reset() error { return v.send(deskgrid.KindReset, nil) }
-
 // restore replaces the picture with a snapshot, whose grid is the next one
 // shown. A snapshot of a size the frames cannot carry is refused with
 // deskgrid.ErrFrame and changes nothing.
