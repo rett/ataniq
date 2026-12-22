@@ -68,6 +68,7 @@ const (
 	pkgBoundedExec  = "internal/exchange/boundedexec"
 	pkgConsole      = "internal/terminalconsole"
 	pkgSessionPane  = "internal/terminalconsole/sessionpane"
+	pkgSnapCodec    = "internal/terminalconsole/sessionpane/snapshotcodec"
 	pkgSessionPlay  = "internal/terminalconsole/sessionreplay"
 	pkgPager        = "internal/terminalconsole/pager"
 	pkgArrival      = "internal/terminalconsole/arrival"
@@ -113,6 +114,8 @@ var boundaryTable = map[string][]string{
 	pkgQR:           {},
 	pkgPairView:     {pkgQR},
 	pkgDeskGrid:     {},
+	pkgSessionPane:  {pkgSnapCodec},
+	pkgSnapCodec:    {},
 	pkgLeadWire:     {},
 	pkgCredKind:     {},
 	pkgWebAuthnTest: {},
@@ -868,6 +871,18 @@ func TestConsoleFirstBoundaryImportTable(t *testing.T) {
 	}),
 		pkgOwnerWire+"/a.go", pkgCard+"/a.go", pkgDemo+"/a.go", pkgConsole+"/a.go", pkgConsoleCmd+"/a.go",
 		pkgPager+"/a.go", pkgDoor+"/a.go")
+	// The pane imports its snapshot codec and nothing else of this repository;
+	// the codec imports nothing of this repository, the pane included.
+	expectFindings(t, ruleTable, boundarySample(t, map[string]string{
+		pkgSessionPane + "/ok.go":   boundarySource("strings", "/"+pkgSnapCodec),
+		pkgSessionPane + "/a.go":    boundarySource("/" + pkgSessionPlay),
+		pkgSessionPane + "/b.go":    boundarySource("/" + pkgSnapCodec + "/other"),
+		pkgSnapCodec + "/ok.go":     boundarySource("strings", "example.org/module"),
+		pkgSnapCodec + "/a.go":      boundarySource("/" + pkgSessionPane),
+		pkgSnapCodec + "/b.go":      boundarySource("/" + pkgSnapCodec),
+		pkgSnapCodec + "/c.go":      boundarySource("/" + pkgLeadWire),
+		pkgSnapCodec + "/d_test.go": boundarySource("/" + pkgSessionPane),
+	}), pkgSessionPane+"/a.go", pkgSessionPane+"/b.go", pkgSnapCodec+"/a.go", pkgSnapCodec+"/b.go", pkgSnapCodec+"/c.go")
 	// The console's client may import the owner connection's wire package and
 	// the values of the approvals backend, and no package that acts.
 	expectFindings(t, ruleTable, boundarySample(t, map[string]string{

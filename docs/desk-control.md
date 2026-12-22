@@ -92,7 +92,8 @@ streams on the daemon's desk socket, reads the keyboard and draws the screen. A 
 `render`, given only by the broker to a copy of itself) turns the output of one
 lead into a grid of cells. Lead output is hostile text, so the broker never
 parses it: it hands the bytes to the lead's own renderer, one process per viewed
-lead, and accepts only a grid back.
+lead, and accepts only a grid back. A snapshot of the lead's screen is hostile
+too, so only the renderer decodes it.
 
 ### What the broker does
 
@@ -148,14 +149,17 @@ It has no socket, no file, no exec and no signal.
 The grid (`internal/terminalconsole/deskgrid`) is rows of cells: one printable
 rune, two colours and a set of attributes. It has no width and no escape
 sequence. The broker checks every rune (no control, format, separator,
-private-use or unassigned character), measures it with its own width table,
-clips the picture to the pane it gave the renderer, and moves the cursor
-explicitly before every row; the fixed header and footer are drawn last. Text
+private-use or unassigned character), measures it with its own width table and
+moves the cursor explicitly before every row; the fixed header and footer are
+drawn last. The renderer's terminal takes the size of the snapshot, not of the
+pane, and the broker clips the picture to its own pane at each repaint. Text
 the daemon sends that a lead may have written passes through one printable-text
 filter before it is drawn.
 
-A lead's renderer is restarted at most three times in ten minutes. Its log is
-kept to 4 KiB and never drawn.
+A lead's renderer that failed is restarted at most three times in ten minutes.
+After that the desk shows `View unavailable` until the oldest failed start is
+ten minutes old. A view that you detach, that got no screen in time or that lost
+its connection does not count. A renderer's log is kept to 4 KiB and never drawn.
 
 ## Using the managed view
 
@@ -176,9 +180,10 @@ selection again.
 `No launch recorded` means a fresh row has no launch. A stale row shows the
 last recorded launch or `Stale launch unknown`.
 
-The selection row shows `live output` or a view error before the lead role.
+The selection row shows `waiting for screen`, `live output` or a view error
+before the lead role. See [the screen of a view](#the-screen-of-a-view).
 The `stale` warning stays first even when the role is long. A refused open
-or renderer failure leaves the command receipt and its ID in place. Opening
+or a view that failed leaves the command receipt and its ID in place. Opening
 the view successfully or changing the selected lead or launch clears the
 view error.
 
@@ -207,13 +212,77 @@ in full or omits it from these details. The seat code, receipts,
 confirmation and key hints keep their rows. On a short screen a wrapped
 receipt can leave no space for the pane or launch details.
 
-The broker draws output after the holder's snapshot position and clears the pane
-on each new snapshot. Once the daemon in the dev launch build has released the
+Once the daemon in the dev launch build has released the
 lead's start, it relays a read-only view of the holder's screen. Before release,
 after a stop, or after a daemon restart (which stops every managed lead), the
 view ends `no-launch` and the broker reports `View unavailable`. A release
 build reports the same for every view. Directory browsing and stop confirmations
 do not depend on the pane.
+
+### The screen of a view
+
+When you open a view, the holder sends a snapshot of the lead's screen as it is
+now. The renderer restores the text, the cursor and the rest of the terminal's
+state from it, and later output goes on from there. A quiet lead needs no key
+press and no redraw.
+
+The selection row shows `waiting for screen` until the first snapshot is drawn,
+and then `live output`. If a view falls behind, the holder drops output and
+sends a new snapshot. The desk clears the pane at once and shows
+`waiting for screen` again until the new one is drawn.
+
+After 30 seconds without a frame from the holder the row says
+`live output   no update for 30s or more`. The view stays open, and the row goes
+back to `live output` at the next frame. Any frame counts. A healthy holder sends
+a check about every five seconds, also when its lead is quiet, at the next quiet
+point of the terminal. So a quiet lead does not cause this text. It normally
+means that the holder, the daemon's relay or the connection has stalled. If it
+stays, detach and open the view again.
+
+Only the holder changes the size of the lead's terminal. The size of your window
+only changes how much of it the pane shows. A screen that is too wide is cut at
+the right. If it is too tall, the pane ends at the last row with content, and
+the selection row says how many rows are missing, as in `12 rows hidden above`.
+
+A snapshot has 30 seconds to arrive, counted from the start of the view or from
+the notice that a new one follows. Other frames that arrive meanwhile do not
+extend that. In a live view, a frame that has started has 30 seconds to finish.
+Between frames there is no limit, so the view of a quiet lead stays open. The
+renderer has five seconds for each picture it owes and 15 seconds for its first.
+
+The broker takes a snapshot only when one is due, and never one from an earlier
+position in the output. It takes output, size changes and the holder's checks
+only once it has the snapshot, and output and checks only at the exact position.
+It does not compare the digest in a check, because it does not have the holder's
+full terminal state.
+
+When a view cannot go on, the desk closes it, clears the pane and shows why:
+
+| Selection row | What happened |
+| --- | --- |
+| `screen not received` | A snapshot, or the rest of a frame that had started, did not arrive in time. |
+| `view ended by the holder` | The holder closed the view without reporting that the lead had ended. A managed holder that is stopped does this, and so does a holder that crashed. |
+| `view connection lost` | The connection dropped, the holder disconnected a desk that read too slowly or not at all, or the daemon or the holder broke the view protocol. |
+| `view failed` | The renderer failed or stalled, or could not restore a snapshot. |
+| `view unavailable: confinement missing` | The renderer could not be confined. |
+
+These texts are fixed. The desk never shows a text that the daemon or the holder
+sent as the reason. It gives no reason after you detach, when the holder reports
+that the lead has ended, or when the daemon says that it is closing the view.
+
+A managed holder does not yet report the end of its lead when it is stopped. It
+closes its service first, so an ordinary stop of a viewed lead shows
+`view ended by the holder`. The desk cannot tell that from a holder that crashed,
+and says only what it knows. The same text shows when the daemon says that the
+holder ended and the holder had not said that it dropped the desk. If the holder
+did say that it dropped the desk, because it read too slowly or not at all, the
+view shows `view connection lost`. Any other end from the daemon shows
+`view connection lost` too.
+
+Either text stays on the selection row until you press `v` to open the view
+again, select another lead, or the lead starts a new launch.
+
+### Asking for control
 
 Press `w` to request stop and start for the selected target at its current launch,
 including a fresh row awaiting its first launch. Compare the code in the fixed row with the code on the phone before

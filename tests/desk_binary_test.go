@@ -27,6 +27,7 @@ var deskAllowedOwn = []string{
 	deskInternal + "viewwire",
 	deskInternal + "sandboxfilter",
 	deskInternal + "terminalconsole/deskgrid",
+	deskInternal + "terminalconsole/sessionpane/snapshotcodec",
 }
 
 // deskForbidden are the packages and folders the closure never holds, named so

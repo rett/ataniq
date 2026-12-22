@@ -3,6 +3,8 @@ package sessionpane
 import (
 	"fmt"
 
+	"ataniq/internal/terminalconsole/sessionpane/snapshotcodec"
+
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -78,7 +80,7 @@ func (p *Pane) Restore(snapshot []byte) error {
 	}
 	// Decoding takes no pane state, so it runs outside the lock: a large
 	// snapshot does not keep a Write waiting.
-	st, title, err := decodeSnapshot(snapshot)
+	st, title, err := snapshotcodec.Decode(snapshot)
 	if err != nil {
 		return err
 	}

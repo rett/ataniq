@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"image/color"
 
+	"ataniq/internal/terminalconsole/sessionpane/snapshotcodec"
+
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
@@ -59,7 +61,7 @@ import (
 //
 // A hyperlink with no URL is no hyperlink: the parameters of one are not
 // kept (OSC 8 sets both, so a lone parameter string never matters).
-const snapshotVersion = 1
+const snapshotVersion = snapshotcodec.Version
 
 // MaxSnapshotBytes is the most bytes a snapshot has, and the most Restore
 // reads. It is a computed bound and not a round number: the largest snapshot
@@ -74,7 +76,7 @@ const snapshotVersion = 1
 // screen; the second screen of the same size is what makes the bound larger.
 // A test computes the bound field by field, builds the state that has every
 // field at its largest, and checks the cap against both.
-const MaxSnapshotBytes = 19<<20 - 8
+const MaxSnapshotBytes = snapshotcodec.MaxSnapshotBytes
 
 // Errors of the snapshot functions; test with errors.Is.
 var (
@@ -93,7 +95,7 @@ var (
 	ErrUnsupportedState = errors.New("sessionpane: state the snapshot cannot carry")
 	// ErrBadSnapshot is returned by Restore for bytes that are not a
 	// snapshot, or that hold a value over a limit of the pane.
-	ErrBadSnapshot = errors.New("sessionpane: invalid snapshot")
+	ErrBadSnapshot = snapshotcodec.ErrBadSnapshot
 	// ErrEnded is returned by Restore after End or Close.
 	ErrEnded = errors.New("sessionpane: the pane has ended or is closed")
 )
@@ -105,19 +107,9 @@ var (
 // rewrites the whole span of a wide cell it overwrites).
 const maxCellWidth = vt.MaxCellWidth
 
-// Colour tags.
-const (
-	colNone = iota
-	colBasic
-	colIndexed
-	colRGBA
-	colCMYK
-	colAlpha
-)
-
 // styleBytes is the longest encoded style: two bytes, and three colours of a
 // tag and four bytes.
-const styleBytes = 2 + 3*5
+const styleBytes = snapshotcodec.StyleBytes
 
 type styleKey [styleBytes]byte
 
@@ -125,17 +117,17 @@ type styleKey [styleBytes]byte
 func appendColour(b []byte, c color.Color) ([]byte, bool) {
 	switch c := c.(type) {
 	case nil:
-		return append(b, colNone), true
+		return append(b, snapshotcodec.ColorNone), true
 	case ansi.BasicColor:
-		return append(b, colBasic, byte(c)), true
+		return append(b, snapshotcodec.ColorBasic, byte(c)), true
 	case ansi.IndexedColor:
-		return append(b, colIndexed, byte(c)), true
+		return append(b, snapshotcodec.ColorIndexed, byte(c)), true
 	case color.RGBA:
-		return append(b, colRGBA, c.R, c.G, c.B, c.A), true
+		return append(b, snapshotcodec.ColorRGBA, c.R, c.G, c.B, c.A), true
 	case color.CMYK:
-		return append(b, colCMYK, c.C, c.M, c.Y, c.K), true
+		return append(b, snapshotcodec.ColorCMYK, c.C, c.M, c.Y, c.K), true
 	case color.Alpha16:
-		return append(b, colAlpha, byte(c.A>>8), byte(c.A)), true
+		return append(b, snapshotcodec.ColorAlpha, byte(c.A>>8), byte(c.A)), true
 	}
 	return b, false
 }

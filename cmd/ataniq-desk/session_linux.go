@@ -491,6 +491,34 @@ func deskPane(row clientapi.DirectoryRow, rows, cols, notes int) (deskgrid.Rect,
 	return deskgrid.Rect{Row: 4, Col: 1, Rows: space - len(details), Cols: cols}, details
 }
 
+// bottomRows is the part of a grid that a pane of so many rows shows, and how
+// many rows are hidden above it. A grid can be taller than the pane, and a
+// prompt is at the end of what a lead wrote, so the part ends at the last row
+// with content unless that fits from the top. The grid is shared with its view:
+// the result has its own slice of the same rows.
+func bottomRows(g *deskgrid.Grid, rows int) (*deskgrid.Grid, int) {
+	if g == nil {
+		return nil, 0
+	}
+	end := len(g.Rows)
+	for end > 0 && blankRow(g.Rows[end-1]) {
+		end--
+	}
+	hidden := max(end-max(rows, 0), 0)
+	return &deskgrid.Grid{Rows: g.Rows[hidden:]}, hidden
+}
+
+// blankRow reports whether nothing of a row shows on a plain screen.
+func blankRow(row []deskgrid.Cell) bool {
+	for _, c := range row {
+		if c.Rune != ' ' && c.Rune != 0 || c.BG != deskgrid.Default ||
+			c.Attrs&(deskgrid.Reverse|deskgrid.Underline|deskgrid.Strike) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	if !deskFrameFits(rows, cols) {
 		return deskgrid.Text([]byte("\x1b[2J"), 1, 1, min(cols, 9999), "terminal too small")
@@ -521,35 +549,6 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		// connection-wide close.
 		header += "   window status unavailable"
 	}
-	// Lead cells occupy rows 4 through the row before the launch details.
-	// Every other row is broker-owned and is painted after the pane.
-	var grid *deskgrid.Grid
-	label := "No lead selected"
-	r := s.row()
-	if r.Target != "" {
-		label = fmt.Sprintf("%d/%d   %s   %s", s.index+1, len(s.rows), r.LeadRole, r.Authority)
-		// Keep view status ahead of long roles, including on the last
-		// repaint of a failed renderer before the worker drops the pane.
-		status := s.viewError
-		var greeting string
-		if s.view != nil && v.Ops.View {
-			status = s.view.State()
-			if status == StateRunning {
-				grid = s.view.Grid()
-				status = "live output"
-				greeting = "   (greeting matched lead and epoch only)"
-			}
-		}
-		if status != "" {
-			label = status + "   " + label
-		}
-		if r.Stale {
-			label = "stale   " + label + "   " + r.StaleReason
-		}
-		if greeting != "" && deskgrid.TextWidth(label)+len(greeting) <= cols {
-			label += greeting
-		}
-	}
 	info := s.note
 	pending := s.pending.current()
 	switch {
@@ -564,7 +563,47 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	}
 	notes := noteRows(info, cols)
 	firstNote := rows - 1 - len(notes)
-	pane, details := deskPane(r, rows, cols, len(notes))
+	pane, details := deskPane(s.row(), rows, cols, len(notes))
+	// Lead cells occupy rows 4 through the row before the launch details.
+	// Every other row is broker-owned and is painted after the pane.
+	var grid *deskgrid.Grid
+	label := "No lead selected"
+	r := s.row()
+	if r.Target != "" {
+		label = fmt.Sprintf("%d/%d   %s   %s", s.index+1, len(s.rows), r.LeadRole, r.Authority)
+		// Keep view status ahead of long roles, including on the last
+		// repaint of a failed renderer before the worker drops the pane.
+		status := s.viewError
+		var greeting string
+		if s.view != nil && v.Ops.View {
+			status, grid = s.view.display()
+			if status == StateRunning {
+				status = "live output"
+				if grid == nil {
+					status = "waiting for screen"
+				} else if s.view.quiet(now) {
+					status += "   no update for 30s or more"
+				}
+				// Ahead of the role too: rows that are not shown matter more.
+				var hidden int
+				if grid, hidden = bottomRows(grid, pane.Rows); hidden == 1 {
+					status += "   1 row hidden above"
+				} else if hidden > 1 {
+					status += fmt.Sprintf("   %d rows hidden above", hidden)
+				}
+				greeting = "   (greeting matched lead and epoch only)"
+			}
+		}
+		if status != "" {
+			label = status + "   " + label
+		}
+		if r.Stale {
+			label = "stale   " + label + "   " + r.StaleReason
+		}
+		if greeting != "" && deskgrid.TextWidth(label)+len(greeting) <= cols {
+			label += greeting
+		}
+	}
 	out := deskgrid.Draw(nil, pane, grid)
 	out = bar(out, 1, cols, header)
 	out = deskgrid.Text(out, 2, 1, cols, label)

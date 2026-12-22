@@ -48,7 +48,8 @@ func TestDeskTerminalContinuity(t *testing.T) {
 			stale.Epoch--
 			other.Lead = "tools/other"
 			writer.Role = wire.RoleWriter
-			// Only live output following the snapshot reaches the renderer.
+			// Each open starts with the first half of the screen in the
+			// holder's snapshot, under a private title, and the rest is output.
 			// The peer redraws at a later position while the launch stays put.
 			before := "BEFORE-DETACH\r\n" + screen
 			after := "AFTER-DETACH\r\n" + screen
@@ -61,6 +62,9 @@ func TestDeskTerminalContinuity(t *testing.T) {
 			}
 			w := f.worker()
 			const rows = 50
+			if pane, _ := deskPane(f.row, rows, testCols, 1); pane.Rows != continuityPane {
+				t.Fatalf("a pane of %d rows", pane.Rows)
+			}
 			press := func(key byte) { w.pressAt(key, rows, testCols) }
 			page := func() string { return string(w.screen.paint(rows, testCols, time.Now())) }
 			details := "Recorded launch epoch 12  intent " + launch.Intent + "  Provider unverified"
@@ -101,7 +105,7 @@ func TestDeskTerminalContinuity(t *testing.T) {
 				}
 				if strings.Contains(text, "SNAPSHOT-TEXT") || strings.Contains(text, "View unavailable") ||
 					(marker == "AFTER-DETACH" && strings.Contains(text, "BEFORE-DETACH")) {
-					t.Fatal("view exposed snapshot bytes, stale output or a previous failure")
+					t.Fatal("view exposed the title, stale output or a previous failure")
 				}
 			}
 
@@ -142,6 +146,11 @@ func TestDeskTerminalContinuity(t *testing.T) {
 	}
 }
 
+// continuityPane is the height of the pane on the test's 50 rows.
+const continuityPane = 43
+
+// recordedView is a stream that shows output: half of it in the snapshot at pos,
+// which is a real pane's, and the rest after it.
 func recordedView(t *testing.T, greeting wire.Welcome, pos uint64, output string) []wire.Frame {
 	t.Helper()
 	welcome, err := wire.EncodeWelcome(greeting)
@@ -152,11 +161,13 @@ func recordedView(t *testing.T, greeting wire.Welcome, pos uint64, output string
 	if output == "" {
 		return frames
 	}
-	snap, err := wire.EncodeSnapshot(pos, []byte("SNAPSHOT-TEXT"))
+	lines := strings.SplitAfter(output, "\n")
+	half := strings.Join(lines[:len(lines)/2], "")
+	snap, err := wire.EncodeSnapshot(pos, snapshotOf(t, testCols, continuityPane, "\x1b]2;SNAPSHOT-TEXT\a"+half))
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := wire.EncodeOutput(pos, []byte(output))
+	out, err := wire.EncodeOutput(pos, []byte(output[len(half):]))
 	if err != nil {
 		t.Fatal(err)
 	}

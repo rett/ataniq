@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,13 +18,28 @@ import (
 // binary, through /proc, so that the broker runs no other program.
 const selfExe = "/proc/self/exe"
 
-// The restart cap of a lead's renderer: at most maxRestarts in restartWindow.
+// The restart cap of a lead's renderer: at most maxRestarts after a failure in
+// restartWindow.
 const (
 	maxRestarts   = 3
 	restartWindow = 10 * time.Minute
 	// maxLog bounds what is kept of a renderer's log; the rest is read and dropped.
 	maxLog = 4 << 10
 )
+
+// How long a renderer that owes an answer may go without giving one.
+const (
+	renderTimeout = 5 * time.Second
+	// renderStartTimeout holds until the first answer, which the start of the
+	// process and its confinement come before.
+	renderStartTimeout = 15 * time.Second
+)
+
+// quietAfter is how long the holder may send nothing before the desk says so. A
+// healthy holder sends a check about every five seconds, also for a quiet lead,
+// so this normally means a stalled holder, relay or connection. It ends nothing:
+// the view takes up again at the next frame.
+const quietAfter = 30 * time.Second
 
 // The states of a view, which the broker may show as they are. They are fixed
 // texts: nothing a renderer wrote is ever one of them.
@@ -33,10 +49,25 @@ const (
 	StateFailed      = "view failed"
 	StateClosed      = "view closed"
 	StateRestartsCap = "view failed: too many restarts"
+	// StateNotReceived is a snapshot or the rest of a frame that did not come
+	// in time.
+	StateNotReceived = "screen not received"
+	// StateLost is a stream that broke a rule, a connection that dropped, an
+	// end that the daemon did not give as its own closing of the view, or a
+	// holder that said it dropped this desk.
+	StateLost = "view connection lost"
+	// StateHolderEnded is a holder that closed the view without an exit frame.
+	// That is all that is known: an ordinary stop of a managed lead does it, and
+	// so does a holder that crashed.
+	StateHolderEnded = "view ended by the holder"
 )
 
-// ErrRestartCap is returned when a lead's renderer has been started too often.
+// ErrRestartCap is returned when a lead's renderer has failed too often.
 var ErrRestartCap = errors.New("renderer restarted too often")
+
+// errViewInUse is returned by an exclusive open of a lead whose renderer has
+// not ended.
+var errViewInUse = errors.New("lead already has a renderer")
 
 // Views holds the renderers, one for each lead being viewed. A lead's bytes
 // go to its own renderer and to no other, so lead A's output can never touch
@@ -49,43 +80,66 @@ type Views struct {
 	args []string
 	now  func() time.Time
 
-	mu      sync.Mutex
-	views   map[string]*View
-	started map[string][]time.Time
+	// The limits of a view's stream (see the constants of the same names).
+	snapshotTimeout, frameTimeout time.Duration
+
+	mu    sync.Mutex
+	views map[string]*View
+	// failed holds, for each lead, when its renderers that failed were started.
+	failed map[string][]time.Time
 }
 
 // NewViews returns the broker's renderers manager.
 func NewViews() *Views {
-	return &Views{exe: selfExe, args: []string{renderArg}, now: time.Now, views: map[string]*View{}, started: map[string][]time.Time{}}
+	return &Views{
+		exe: selfExe, args: []string{renderArg}, now: time.Now,
+		snapshotTimeout: snapshotTimeout, frameTimeout: frameTimeout,
+		views: map[string]*View{}, failed: map[string][]time.Time{},
+	}
 }
 
 // Open returns the view of lead, starting its renderer at the given pane size
 // if it has none running. A second Open of a lead with a running renderer
 // returns that one: there is never more than one process for a lead. A lead
-// whose renderer ended gets a new one, up to maxRestarts in restartWindow;
-// after that Open returns ErrRestartCap and the view stays failed.
+// whose renderer ended gets a new one. After a failure that is a restart, of
+// which there are at most maxRestarts in restartWindow; after that Open returns
+// ErrRestartCap. A view that ended for another reason, such as a detach or a
+// lost connection, does not count.
 func (vs *Views) Open(lead string, rows, cols int) (*View, error) {
+	return vs.open(lead, rows, cols, true)
+}
+
+// open is Open when reuse is true. When it is false the open is exclusive, for
+// a stream that owns its renderer until that ends: a lead whose renderer has
+// not ended gets errViewInUse, never a view that another stream feeds.
+func (vs *Views) open(lead string, rows, cols int, reuse bool) (*View, error) {
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
-	if v := vs.views[lead]; v != nil && !v.ended() {
-		return v, nil
-	}
 	now := vs.now()
-	recent := vs.started[lead][:0:0]
-	for _, t := range vs.started[lead] {
-		if now.Sub(t) < restartWindow {
-			recent = append(recent, t)
+	if v := vs.views[lead]; v != nil {
+		if !v.ended() {
+			if !reuse {
+				return nil, errViewInUse
+			}
+			return v, nil
+		}
+		// Its state is final. It leaves the map, so it is counted once.
+		delete(vs.views, lead)
+		if state := v.State(); state == StateFailed || state == StateNoConfine {
+			vs.failed[lead] = append(vs.failed[lead], v.started)
 		}
 	}
-	if len(recent) > maxRestarts { // the first start is not a restart
-		vs.started[lead] = recent
+	vs.failed[lead] = slices.DeleteFunc(vs.failed[lead], func(started time.Time) bool {
+		return now.Sub(started) >= restartWindow
+	})
+	if len(vs.failed[lead]) > maxRestarts { // the first start is not a restart
 		return nil, ErrRestartCap
 	}
 	v, err := startView(vs.exe, vs.args, rows, cols)
 	if err != nil {
 		return nil, err
 	}
-	vs.started[lead] = append(recent, now)
+	v.started = now
 	vs.views[lead] = v
 	return v, nil
 }
@@ -102,19 +156,47 @@ func (vs *Views) Close() {
 }
 
 // View is one lead's renderer and its latest picture.
+//
+// The renderer answers each operation it is sent (a bytes, resize or reset
+// frame, or all the frames of one snapshot) with exactly one grid, in order,
+// so counting tells which operation a grid answers. The state is StateRunning
+// until the first thing that ends the view: a failure, the end of its stream or
+// Close. Only a running view has a picture, takes an operation or has a timer.
 type View struct {
 	cmd *exec.Cmd
 	in  *os.File
 
-	wmu sync.Mutex // one frame at a time into the pipe
+	started time.Time // by the clock of Views, whose mutex guards it
 
-	mu      sync.Mutex
-	grid    *deskgrid.Grid
+	// The limits of an answer: startTimeout for the first one, answerTimeout
+	// for every other.
+	startTimeout, answerTimeout time.Duration
+
+	wmu sync.Mutex // one operation at a time into the pipe; taken before mu
+
+	mu   sync.Mutex
+	grid *deskgrid.Grid
+	// sent counts the operations and seen the answers. An answer below floor,
+	// the number of the latest snapshot, is from before that snapshot and is
+	// not shown; while waiting is true no answer is.
+	sent, seen, floor uint64
+	waiting           bool
+	writing           bool // an operation is being written to the pipe
+	// watch ends the renderer at watchBy. It is nil when nothing is owed.
+	watch   *time.Timer
+	watchBy time.Time
 	state   string
+	heard   time.Time // when the latest frame of the holder came; zero without a stream
 	log     []byte
 	done    chan struct{}
 	updated chan struct{}
-	closing bool
+}
+
+func newView(cmd *exec.Cmd, in *os.File) *View {
+	return &View{
+		cmd: cmd, in: in, startTimeout: renderStartTimeout, answerTimeout: renderTimeout,
+		state: StateRunning, done: make(chan struct{}), updated: make(chan struct{}, 1),
+	}
 }
 
 // startView starts one renderer: the executable with exactly three descriptors
@@ -128,7 +210,7 @@ func startView(exe string, args []string, rows, cols int) (*View, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := &View{cmd: cmd, in: in, state: StateRunning, done: make(chan struct{}), updated: make(chan struct{}, 1)}
+	v := newView(cmd, in)
 	go v.readLog(logr)
 	go v.readGrids(out)
 	if err := v.Resize(rows, cols); err != nil {
@@ -193,6 +275,93 @@ func (v *View) readLog(r *os.File) {
 	}
 }
 
+// armLocked starts the time limit of the next answer, in place of the one
+// before. A write to the pipe has the same limit, so that one which blocks ends
+// even if the pipe does not break; if the pipe takes no deadline, the timer
+// still ends the renderer, which breaks the pipe.
+func (v *View) armLocked() {
+	v.disarmLocked()
+	limit := v.answerTimeout
+	if v.seen == 0 {
+		limit = v.startTimeout
+	}
+	v.watchBy = time.Now().Add(limit)
+	v.in.SetWriteDeadline(v.watchBy)
+	var timer *time.Timer
+	timer = time.AfterFunc(limit, func() {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		// An answer, a failure or Close may have come while this waited.
+		if v.watch == timer {
+			v.failLocked()
+			v.cmd.Process.Kill()
+		}
+	})
+	v.watch = timer
+}
+
+func (v *View) disarmLocked() {
+	if v.watch == nil {
+		return
+	}
+	v.watch.Stop()
+	v.watch = nil
+	v.in.SetWriteDeadline(time.Time{})
+}
+
+// failLocked ends the life of a running view: the picture goes at once, before
+// the process has ended, and the state stays a failure whatever closes the view
+// later. The caller ends the process.
+func (v *View) failLocked() {
+	if v.state == StateRunning {
+		v.endLocked(StateFailed)
+	}
+}
+
+// endLocked also ends a write in progress, whatever becomes of the pipe.
+func (v *View) endLocked(state string) {
+	v.state = state
+	v.grid = nil
+	v.disarmLocked()
+	v.in.SetWriteDeadline(time.Now())
+	v.notify()
+}
+
+// notify tells the reader of Updated that the picture or the state changed.
+func (v *View) notify() {
+	select {
+	case v.updated <- struct{}{}:
+	default:
+	}
+}
+
+// acceptGrid takes g as the answer to the oldest operation without one, and
+// shows it unless a snapshot or invalidate has made it stale. It reports false
+// when the view is over: it had ended, no answer was owed, or the answer came
+// after its limit, even if the timer has not run yet.
+func (v *View) acceptGrid(g *deskgrid.Grid) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.state != StateRunning {
+		return false
+	}
+	if v.seen == v.sent || v.watch != nil && !time.Now().Before(v.watchBy) {
+		v.failLocked()
+		return false
+	}
+	v.seen++
+	if v.seen < v.sent || v.writing {
+		v.armLocked() // this answer is progress: the next has a full limit
+	} else {
+		v.disarmLocked()
+	}
+	if !v.waiting && v.seen >= v.floor {
+		v.grid = g
+		v.notify()
+	}
+	return true
+}
+
 // readGrids decodes grids until the renderer's output ends or breaks a rule,
 // then waits for the process and sets the state from how it ended.
 func (v *View) readGrids(r *os.File) {
@@ -200,37 +369,28 @@ func (v *View) readGrids(r *os.File) {
 	br := bufio.NewReaderSize(r, 64<<10)
 	for {
 		g, err := deskgrid.DecodeGrid(br)
-		if err != nil {
+		if err != nil || !v.acceptGrid(g) {
 			break
 		}
-		v.mu.Lock()
-		v.grid = g
-		v.mu.Unlock()
-		select {
-		case v.updated <- struct{}{}:
-		default:
-		}
 	}
+	// The picture goes before the pipe is drained, which can take longer than
+	// the next repaint.
+	v.mu.Lock()
+	v.failLocked()
+	v.mu.Unlock()
 	// A renderer that wrote a grid that breaks a rule is killed: its output is
 	// no longer read, and it must not block on a full pipe.
 	v.cmd.Process.Kill()
 	io.Copy(io.Discard, br)
 	err := v.cmd.Wait()
+	v.in.Close()
 	v.mu.Lock()
-	switch {
-	case v.closing:
-		v.state = StateClosed
-	case exitCode(err) == renderNoConfine:
+	if v.state == StateFailed && exitCode(err) == renderNoConfine {
 		v.state = StateNoConfine
-	default:
-		v.state = StateFailed
 	}
 	v.mu.Unlock()
 	close(v.done)
-	select {
-	case v.updated <- struct{}{}:
-	default:
-	}
+	v.notify()
 }
 
 func exitCode(err error) int {
@@ -253,10 +413,53 @@ func (v *View) ended() bool {
 	}
 }
 
+// reserveLocked counts one operation, which one answer will follow. A snapshot
+// replaces the picture, so the one before it goes now.
+func (v *View) reserveLocked(kind deskgrid.Kind) {
+	v.sent++
+	if kind == deskgrid.KindSnapshot {
+		v.floor = v.sent
+		v.waiting = false
+		v.grid = nil
+		v.notify()
+	}
+}
+
+// send writes one operation, every frame of it. Its callers check the payload
+// first, so an error here is the renderer's or its pipe's and fails the view,
+// unless Close came first.
 func (v *View) send(kind deskgrid.Kind, payload []byte) error {
 	v.wmu.Lock()
 	defer v.wmu.Unlock()
-	return deskgrid.WriteFrame(v.in, kind, payload)
+	v.mu.Lock()
+	if v.state != StateRunning {
+		v.mu.Unlock()
+		return io.ErrClosedPipe
+	}
+	v.reserveLocked(kind)
+	v.writing = true
+	if v.watch == nil {
+		v.armLocked()
+	}
+	v.mu.Unlock()
+
+	var err error
+	if kind == deskgrid.KindSnapshot {
+		err = deskgrid.WriteSnapshot(v.in, payload)
+	} else {
+		err = deskgrid.WriteFrame(v.in, kind, payload)
+	}
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.writing = false
+	if err != nil {
+		v.failLocked()
+		v.cmd.Process.Kill()
+	} else if v.seen == v.sent {
+		v.disarmLocked()
+	}
+	return err
 }
 
 // Feed gives the renderer bytes of its lead's output, in frames of at most
@@ -281,10 +484,28 @@ func (v *View) Resize(rows, cols int) error {
 	return v.send(deskgrid.KindResize, p)
 }
 
-// Reset empties the picture.
-func (v *View) Reset() error { return v.send(deskgrid.KindReset, nil) }
+// restore replaces the picture with a snapshot, whose grid is the next one
+// shown. A snapshot of a size the frames cannot carry is refused with
+// deskgrid.ErrFrame and changes nothing.
+func (v *View) restore(b []byte) error {
+	if len(b) == 0 || len(b) > deskgrid.SnapshotLimit {
+		return fmt.Errorf("%w: snapshot of %d bytes", deskgrid.ErrFrame, len(b))
+	}
+	return v.send(deskgrid.KindSnapshot, b)
+}
 
-// Grid is the latest grid the renderer sent, or nil before the first.
+// invalidate takes the picture away and shows no other until a restore. It does
+// not wait for an operation that is being written.
+func (v *View) invalidate() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.grid = nil
+	v.waiting = true
+	v.notify()
+}
+
+// Grid is the picture: the latest grid the renderer sent, or nil when there is
+// none to show, as before the first and after the end of the view.
 func (v *View) Grid() *deskgrid.Grid {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -296,6 +517,28 @@ func (v *View) State() string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.state
+}
+
+// display is State and Grid read together. A failed renderer must not look live
+// because its last grid and its state were read on two sides of the failure.
+func (v *View) display() (string, *deskgrid.Grid) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.state, v.grid
+}
+
+// hear notes that a frame of the holder came at now.
+func (v *View) hear(now time.Time) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.heard = now
+}
+
+// quiet reports whether the holder has sent no frame for quietAfter.
+func (v *View) quiet(now time.Time) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return !v.heard.IsZero() && now.Sub(v.heard) >= quietAfter
 }
 
 // Updated receives a value when a new grid arrived or the state changed.
@@ -313,11 +556,18 @@ func (v *View) Log() string {
 	return deskgrid.FilterText(string(v.log))
 }
 
-// Close ends the renderer: its input is closed, which ends a healthy one, and
-// the process is killed.
-func (v *View) Close() {
+// Close ends the view because it is not wanted any more. It may be called again,
+// and at any time.
+func (v *View) Close() { v.end(StateClosed) }
+
+// end ends the renderer: its input is closed, which ends a healthy one, and the
+// process is killed. It returns when the process has ended. The state says why
+// a running view ended; a view that had ended keeps the state it has.
+func (v *View) end(state string) {
 	v.mu.Lock()
-	v.closing = true
+	if v.state == StateRunning {
+		v.endLocked(state)
+	}
 	v.mu.Unlock()
 	v.in.Close()
 	v.cmd.Process.Kill()

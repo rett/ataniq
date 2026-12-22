@@ -51,13 +51,76 @@ sh scripts/go-tool.sh test ./cmd/ataniq-desk/ -count=1 -run '^TestDeskTerminalCo
 ```
 
 `TestDeskTerminalContinuity` uses a fake control peer and the same two
-digest-checked recordings. The desk displays live output after the snapshot
-and discards the snapshot text. Detach clears the pane. Stale epoch,
+digest-checked recordings. Each open sends the first half of the recording
+in a snapshot, under a private window title, and the rest as later output.
+The snapshot comes from the terminal pane code that the holder uses. The
+desk restores the first half from the snapshot and draws the rest from the
+output. It never draws the title. Detach clears the pane. Stale epoch,
 wrong lead and writer greetings each fail closed. Reopening the same
 selection shows the later marker, banner and answer once each. Changing
 only the directory intent closes the stream. The peer sees five view
 opens and no control action. The greeting matches viewer role, lead and
 epoch. The intent comes from the directory and the provider stays unverified.
+
+The desk's restore tests are in the same package. Run them with
+`-run '^(TestDeskQuietReattach|TestDeskPipeResync|TestSnapshotStreamInterruption|TestManagedSnapshotOrder|TestSnapshotDeadlines)$'`.
+They use a simulated control peer and the confined test renderer, as above.
+No real holder, daemon or provider takes part. The snapshots come from the
+same pane code, not from a live lead.
+
+- `TestDeskQuietReattach` opens the view four times on a quiet lead. The
+  stream carries a snapshot only, or a snapshot and some output. The pane shows
+  the holder's own text each time, with the full pane height. Output that
+  follows a snapshot lands where the holder's cursor was.
+- `TestDeskPipeResync` uses a screen larger than the pane, whose snapshot
+  takes several frames. After a resync notice the old picture goes and the row
+  says `waiting for screen`. The replacement then matches the holder's text.
+  A fresh view shows the same screen. Pane widths of 80, 96 and the test width
+  cut the picture and do not change it. Rows hidden above are counted, and the
+  window title is not drawn.
+- `TestSnapshotStreamInterruption` ends a live view in eight ways: a lost
+  connection, also inside a snapshot, an end line inside a snapshot, a line
+  left out, a line that is not a frame, an end line, an exit frame and a
+  killed renderer. It checks the end state of each, and that the selection row
+  shows its text. It sends an end line with each reason the daemon can give,
+  also before the first snapshot. Only `closing` ends the view without a reason
+  on the desk. `holder-ended` ends it as `view ended by the holder`, unless the
+  holder had sent a notice with the reason `too-slow` or `stalled` first: the
+  test sends each of those before the end line, also before the first snapshot,
+  and the view then ends as `view connection lost`. Every other reason ends it
+  as `view connection lost`. The next open of the same lead shows the screen
+  again.
+- `TestManagedSnapshotOrder` sends the frames of a holder in order, with a
+  second snapshot at the same position after a resync, and checks the second
+  screen at its new width. It then breaks one rule at a time, such as a
+  snapshot or output that nobody asked for, a position that goes back, a check
+  or size out of place, a second greeting or a writer role. The same stream
+  stays open without the bad frame. With it the view ends as
+  `view connection lost`.
+- `TestSnapshotDeadlines` checks the time limit of a snapshot, from the start
+  of the view and from a resync. A snapshot that does not arrive, or does not
+  finish, ends the view as `screen not received`, and not before the limit.
+  Notices that keep coming do not extend the limit. The test uses a limit of
+  300 milliseconds, not the shipped 30 seconds.
+
+`TestDeskAgainstHolderService`, in the same package, joins the desk's view to
+the real holder service through the daemon's own view relay. The service makes
+every frame from a real terminal, in which a scripted program stands for the
+lead. The cases are a quiet lead, output with split sequences, the service's
+checks, size changes, a resync, a desk that is too slow, a detach with a new
+view, the exit of the lead and a holder that stops. For the desk that is too
+slow, the test holds its reads back until the service has counted a resync and
+then a disconnect. The view must end as `view connection lost` with no picture
+left, because the service sent its notice that the desk was too slow before it
+closed the connection. For the holder that stops, the test closes the service
+while the lead still runs, as a managed holder does when it is stopped. The
+view must end as `view ended by the holder` with no picture left, and the
+service must not have sent an exit frame or a notice that dropped the desk.
+
+The holder is a scratch one, which refuses the binding in the relay's greeting,
+so the test takes that out. The holder's binding checks are therefore not
+covered here. The view tokens and the directory are the test's own, and no
+provider takes part.
 
 - `TestN4ViewRelay` in the holder service, daemon and attach client checks
   viewer-only behavior and fresh snapshots in separate harnesses.

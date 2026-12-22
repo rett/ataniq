@@ -56,8 +56,14 @@ type controlFixture struct {
 	client           net.Conn
 	viewToken        string // consumed on the next view-stream open
 	viewSerial       int
-	viewStreams      [][]wire.Frame // optional, one greeting and its frames per open
-	renderer         string         // worker's test renderer, defaults to hostile-grid
+	viewStreams      [][]wire.Frame      // optional, one greeting and its frames per open
+	joinStream       func([]byte) []byte // optional, see writeLead
+	snapshot         []byte              // the screen of a stream that is not in viewStreams
+	sendMu           sync.Mutex          // held while frames are written to child
+	enc              *viewwire.Encoder
+	tuneViews        func(*Views) // optional, before the worker starts
+	views            *Views       // the worker's, once it started
+	renderer         string       // worker's test renderer, defaults to hostile-grid
 	refuseOpens      int
 	refuseLists      int
 	refuseOp         string
@@ -112,6 +118,7 @@ func newControlPeer(t *testing.T) *controlFixture {
 	f.viewPeerEOF = make(chan struct{}, 1)
 	f.row = clientapi.DirectoryRow{DirectoryTarget: clientapi.DirectoryTarget{Authority: "test-home", ProjectID: "tools", LeadRole: "tools/lead", Generation: 1, BindingID: "binding"}, Launch: &clientapi.DirectoryLaunch{Epoch: 12, Intent: strings.Repeat("a", 32)}}
 	f.row.Target = f.row.DirectoryTarget.ID()
+	f.snapshot = fixtureSnapshot(t, testCols, 7)
 	return f
 }
 
@@ -442,21 +449,32 @@ func (f *controlFixture) resultLocked(r clientapi.Request) any {
 
 const paneText = "PANE_ONLY y w s x"
 
+// writeLead writes a view stream, one line at a time. With joinStream it writes
+// what that returns for all the lines, in one write. The desk then has the whole
+// of it in its buffer with the greeting, before it starts the renderer. So it
+// reads all of it even if the snapshot's limit ran out while the renderer started.
 func (f *controlFixture) writeLead(c net.Conn, br *bufio.Reader, frames []wire.Frame) {
-	var enc viewwire.Encoder
+	enc := new(viewwire.Encoder)
+	f.sendMu.Lock()
+	f.enc = enc
+	var out io.Writer = c
+	var joined bytes.Buffer
+	if f.joinStream != nil {
+		out = &joined
+	}
 	send := func(typ byte, b []byte) {
 		lines, err := enc.Frame(typ, b)
 		if err != nil {
 			return
 		}
 		for _, l := range lines {
-			c.Write(append(l, '\n'))
+			out.Write(append(l, '\n'))
 		}
 	}
 	if frames == nil {
 		w, _ := wire.EncodeWelcome(wire.Welcome{Version: wire.ProtocolVersion, Role: wire.RoleViewer, Lead: f.row.LeadRole, Epoch: 12, Runtime: "test", Caps: wire.DefaultCaps()})
 		send(wire.TypeWelcome, w)
-		snap, _ := wire.EncodeSnapshot(1, []byte("opaque"))
+		snap, _ := wire.EncodeSnapshot(1, f.snapshot)
 		send(wire.TypeSnapshot, snap)
 		out, _ := wire.EncodeOutput(1, []byte("\x1b[1;1H\x1b[2J"+paneText+"\x1b]52;c;YQ==\a\r\ny\n"))
 		send(wire.TypeOutput, out)
@@ -465,6 +483,14 @@ func (f *controlFixture) writeLead(c net.Conn, br *bufio.Reader, frames []wire.F
 			send(frame.Type, frame.Payload)
 		}
 	}
+	if f.joinStream != nil {
+		b := f.joinStream(joined.Bytes())
+		if len(b) > 64<<10 {
+			f.t.Errorf("a joined stream of %d bytes is larger than the desk's buffer", len(b))
+		}
+		c.Write(b)
+	}
+	f.sendMu.Unlock()
 	b := make([]byte, 1)
 	if n, err := br.Read(b); n != 0 {
 		f.t.Error("lead stream received keyboard input")
@@ -611,6 +637,10 @@ func (f *controlFixture) startWorker() (*controlWorker, <-chan error) {
 	} else {
 		views.exe = f.renderer
 	}
+	if f.tuneViews != nil {
+		f.tuneViews(views)
+	}
+	f.views = views
 	go func() { done <- w.outcome.manageDesk(ctx, conn, f.dial, views, w.updates, w.keys) }()
 	w.done = done
 	return w, done
