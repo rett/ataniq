@@ -1089,3 +1089,30 @@ func FuzzRestore(f *testing.F) {
 		k.unchanged("a restore of the first snapshot")
 	})
 }
+
+func TestSnapshotStylesBoundedByGeometry(t *testing.T) {
+	s := blankSpec(2, 1)
+	// Two cells per screen plus four cursor pens can name at most eight styles.
+	for i := 1; i <= 9; i++ {
+		s.styles = append(s.styles, []byte{byte(i), 0, 0, 0, 0})
+	}
+	p := newPane(t, 2, 1, sessionpane.Options{})
+	before := p.Digest()
+	if err := p.Restore(s.bytes()); !errors.Is(err, sessionpane.ErrBadSnapshot) || p.Digest() != before {
+		t.Fatalf("impossible style table: %v", err)
+	}
+}
+
+func BenchmarkRejectTruncatedStyleTable(b *testing.B) {
+	s := blankSpec(500, 200)
+	s.styleCount = 200004
+	data := s.bytes()
+	p := sessionpane.New(2, 1, sessionpane.Options{})
+	defer p.Close()
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := p.Restore(data); !errors.Is(err, sessionpane.ErrBadSnapshot) {
+			b.Fatal(err)
+		}
+	}
+}

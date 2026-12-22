@@ -10,10 +10,6 @@ import (
 	"github.com/charmbracelet/x/vt"
 )
 
-// maxStyles is the most styles a snapshot has: one for every cell of both
-// screens, and the four pens, at the largest size.
-const maxStyles = 2*MaxCols*MaxRows + 4
-
 // maxLinkWait is the most refusals the emulator waits before it recounts the
 // links of a screen: the cells of the largest screen over its recount
 // interval (256).
@@ -180,8 +176,10 @@ func (d *decoder) style() uv.Style {
 }
 
 // Decode parses and checks a snapshot. It allocates at most what a
-// pane of the largest size holds, whatever the input says. A refusal wraps
-// ErrBadSnapshot and returns the zero state.
+// pane of the largest size holds, whatever the input says, and it allocates
+// the style table and the screens only after the header, the modes, the title
+// and the style count have passed. A refusal wraps ErrBadSnapshot and returns
+// the zero state.
 func Decode(b []byte) (st vt.State, title string, err error) {
 	if len(b) > MaxSnapshotBytes {
 		return st, "", fmt.Errorf("%w: %d bytes, at most %d", ErrBadSnapshot, len(b), MaxSnapshotBytes)
@@ -276,11 +274,15 @@ func Decode(b []byte) (st vt.State, title string, err error) {
 		}
 	}
 
-	nStyles := d.in("styles", 0, maxStyles)
+	// The encoder can name only the cells of both screens and four pens.
+	nStyles := d.in("styles", 0, 2*cols*rows+4)
 	if d.err == nil && nStyles*5 > len(b)-d.off {
 		d.fail("truncated")
 	}
-	styles := make([]uv.Style, 1, 1+max(nStyles, 0))
+	if d.err != nil {
+		return vt.State{}, "", d.err
+	}
+	styles := make([]uv.Style, 1, 1+nStyles)
 	seen := make(map[styleKey]bool, nStyles)
 	for i := 0; i < nStyles && d.err == nil; i++ {
 		start := d.off
@@ -361,6 +363,9 @@ func (d *decoder) screen(cols, rows int, styles []uv.Style) vt.ScreenState {
 	}
 	sc.LinkWait = d.in("link wait", 0, maxLinkWait)
 
+	if d.err != nil {
+		return vt.ScreenState{}
+	}
 	cells := make([]uv.Cell, cols*rows)
 	for k := 0; k < len(cells) && d.err == nil; {
 		run := d.in("run", 1, len(cells)-k)

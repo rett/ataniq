@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime"
 	"strconv"
 	"testing"
 
@@ -209,6 +210,51 @@ func countEnd(cols, rows, count int) int {
 	return 1 + varintLen(cols) + varintLen(rows) + 1 + 3 + 4 + 1 + 3 + 1 + (cols+7)/8 + 1 + 1 + varintLen(count)
 }
 
+// The style table has at most one style for every cell of both screens and
+// one for each of the four pens, which is all the encoder can name.
+func TestDecodeStyleLimit(t *testing.T) {
+	for _, g := range []struct{ cols, rows int }{{2, 1}, {3, 2}, {8, 3}, {20, 6}} {
+		limit := 2*g.cols*g.rows + 4
+		t.Run(fmt.Sprintf("%dx%d", g.cols, g.rows), func(t *testing.T) {
+			st, _, err := snapshotcodec.Decode(blank(g.cols, g.rows, limit, limit))
+			if err != nil {
+				t.Fatalf("%d styles, the limit: %v", limit, err)
+			}
+			if st.Width != g.cols || st.Height != g.rows || len(st.Screens[0].Cells) != g.cols*g.rows {
+				t.Errorf("decoded %dx%d with %d cells", st.Width, st.Height, len(st.Screens[0].Cells))
+			}
+			// The count is judged before the table is read: one over the limit
+			// is refused as such, with the table present or not.
+			want := badSnapshot(fmt.Sprintf("styles %d outside 0..%d", limit+1, limit), countEnd(g.cols, g.rows, limit+1))
+			refused(t, blank(g.cols, g.rows, limit+1, limit+1), want)
+			refused(t, blank(g.cols, g.rows, limit+1, 0), want)
+		})
+	}
+	// The limit of the largest pane is no limit of a small one.
+	count := 2*sessionpane.MaxCols*sessionpane.MaxRows + 4
+	refused(t, blank(2, 1, count, 0), badSnapshot(fmt.Sprintf("styles %d outside 0..8", count), countEnd(2, 1, count)))
+}
+
+// A claimed style table that the input cannot hold is refused before anything
+// of its size is allocated, whatever the geometry says it could be.
+func TestDecodeRejectsBeforeAllocating(t *testing.T) {
+	const maxStyles = 2*sessionpane.MaxCols*sessionpane.MaxRows + 4
+	b := blank(sessionpane.MaxCols, sessionpane.MaxRows, maxStyles, 0)
+	refused(t, b, badSnapshot("truncated", countEnd(sessionpane.MaxCols, sessionpane.MaxRows, maxStyles)))
+	const runs = 50
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range runs {
+		snapshotcodec.Decode(b)
+	}
+	runtime.ReadMemStats(&after)
+	// A table of this many styles is several MiB; the refusal takes well under
+	// a KiB, and the bound leaves room for the runtime's own allocation.
+	if per := (after.TotalAlloc - before.TotalAlloc) / runs; per > 64<<10 {
+		t.Errorf("a refused style table allocated %d bytes", per)
+	}
+}
+
 // The varints are of their shortest form and fit 64 bits: a longer or a larger
 // one is refused as such, a value that fits but is out of range is refused by
 // its range, and one that stops short is truncated.
@@ -289,6 +335,7 @@ func FuzzDecode(f *testing.F) {
 		f.Add(snap)
 	}
 	f.Add(blank(2, 1, 8, 8))
+	f.Add(blank(2, 1, 9, 9))
 	f.Add(blank(sessionpane.MaxCols, sessionpane.MaxRows, 2*sessionpane.MaxCols*sessionpane.MaxRows+4, 0))
 	f.Add([]byte{})
 	f.Add([]byte{snapshotcodec.Version})
