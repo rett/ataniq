@@ -9,11 +9,14 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/serve"
@@ -546,6 +549,41 @@ func TestManagedViewerGetsTheExitOfAStop(t *testing.T) {
 	}
 }
 
+// setServiceSendBuffer sets the send buffer of the service's end of the
+// connection. What a viewer has not read counts against that buffer, so it
+// bounds what the kernel holds for the viewer on every host. The service's end
+// is in this process: it is the connected socket with the name that the viewer
+// is connected to.
+func (v *endViewer) setServiceSendBuffer(size int) {
+	v.t.Helper()
+	name := v.conn.RemoteAddr().String()
+	fds, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		v.t.Fatal(err)
+	}
+	set := 0
+	for _, e := range fds {
+		fd, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		sa, err := unix.Getsockname(fd)
+		if un, ok := sa.(*unix.SockaddrUnix); err != nil || !ok || un.Name != name {
+			continue
+		}
+		if listens, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ACCEPTCONN); err != nil || listens != 0 {
+			continue
+		}
+		if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SNDBUF, size); err != nil {
+			v.t.Fatal(err)
+		}
+		set++
+	}
+	if set != 1 {
+		v.t.Fatalf("%d sockets are the service's end of the viewer's connection, want 1", set)
+	}
+}
+
 // lastIsTheExit reads up to the end of the connection and requires that the
 // last frame is the Exit with the terminal's last words.
 func (v *endViewer) lastIsTheExit() {
@@ -569,7 +607,10 @@ func (v *endViewer) lastIsTheExit() {
 // The service's own bound ends that, and the holder's does when the service's
 // does not.
 func TestManagedViewerThatNeverReads(t *testing.T) {
-	const output = 1 << 20 // more than the kernel holds for the viewer
+	const (
+		sendBuffer = 64 << 10 // the kernel doubles it
+		output     = 1 << 20  // so this is far more than the kernel holds for the viewer
+	)
 	for _, tc := range []struct {
 		name  string
 		flush time.Duration // 0 is the holder's own
@@ -589,6 +630,7 @@ func TestManagedViewerThatNeverReads(t *testing.T) {
 			if r == nil {
 				return
 			}
+			v.setServiceSendBuffer(sendBuffer)
 			sess := r.config().Session
 			before := sess.Counters()["output_bytes"]
 			if _, err := r.slave.Write(bytes.Repeat([]byte("unread. "), output/8)); err != nil {
@@ -604,7 +646,7 @@ func TestManagedViewerThatNeverReads(t *testing.T) {
 			} else {
 				// Serve returns because of the Close here, while the closes go on.
 				r.endedWith(exitOK, "", "")
-				if ends := r.ends(); ends[0] != boundEnd[0] {
+				if ends := r.ends(); len(ends) == 0 || ends[0] != boundEnd[0] {
 					t.Errorf("the end was %q, want it to begin with %q", ends, boundEnd[0])
 				}
 			}
