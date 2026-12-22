@@ -149,9 +149,10 @@ It has no socket, no file, no exec and no signal.
 The grid (`internal/terminalconsole/deskgrid`) is rows of cells: one printable
 rune, two colours and a set of attributes. It has no width and no escape
 sequence. The broker checks every rune (no control, format, separator,
-private-use or unassigned character), measures it with its own width table,
-clips the picture to the pane it gave the renderer, and moves the cursor
-explicitly before every row; the fixed header and footer are drawn last. Text
+private-use or unassigned character), measures it with its own width table and
+moves the cursor explicitly before every row; the fixed header and footer are
+drawn last. The renderer's terminal takes the size of the snapshot, not of the
+pane, and the broker clips the picture to its own pane at each repaint. Text
 the daemon sends that a lead may have written passes through one printable-text
 filter before it is drawn.
 

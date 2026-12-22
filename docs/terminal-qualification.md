@@ -99,6 +99,20 @@ same pane code, not from a live lead.
   Notices that keep coming do not extend the limit. The test uses a limit of
   300 milliseconds, not the shipped 30 seconds.
 
+`TestDeskAgainstHolderService`, in the same package, joins the desk's view to
+the real holder service through the daemon's own view relay. The service makes
+every frame from a real terminal, in which a scripted program stands for the
+lead. The cases are a quiet lead, output with split sequences, the service's
+checks, size changes, a resync, a desk that is too slow, a detach with a new
+view, and the exit of the lead. For the desk that is too slow, the test holds
+its reads back until the service has counted a resync and then a disconnect.
+The view must end as `view connection lost` with no picture left.
+
+The holder is a scratch one, which refuses the binding in the relay's greeting,
+so the test takes that out. The holder's binding checks are therefore not
+covered here. The view tokens and the directory are the test's own, and no
+provider takes part.
+
 - `TestN4ViewRelay` in the holder service, daemon and attach client checks
   viewer-only behavior and fresh snapshots in separate harnesses.
   `TestManagedViewHolders` checks the bound viewer ticket for a released launch.
