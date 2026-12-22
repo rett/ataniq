@@ -1,6 +1,7 @@
 package main
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"path/filepath"
@@ -9,10 +10,12 @@ import (
 	"testing"
 )
 
+const snapshotCodec = "ataniq/internal/terminalconsole/sessionpane/snapshotcodec"
+
 // allowedOwn are the packages of this repository the command imports directly:
 // the authenticated desk and view protocols, the control display, the
-// peer-credential leaf, the grid codec and the renderer's confinement.
-// What the closure may hold is checked from tests/.
+// peer-credential leaf, the grid codec, the renderer's snapshot decoder and its
+// confinement. What the closure may hold is checked from tests/.
 var allowedOwn = map[string]bool{
 	"ataniq/internal/clientapi":                    true,
 	"ataniq/internal/leadholder/wire":              true,
@@ -21,6 +24,7 @@ var allowedOwn = map[string]bool{
 	"ataniq/internal/sandboxfilter":                true,
 	"ataniq/internal/peercred":                     true,
 	"ataniq/internal/terminalconsole/deskgrid":     true,
+	snapshotCodec:                                  true,
 }
 
 var allowedModules = map[string]bool{
@@ -62,5 +66,81 @@ func TestImportGuard(t *testing.T) {
 	}
 	if n < 5 {
 		t.Fatalf("read %d files", n)
+	}
+}
+
+// namesSnapshotDecode reports whether a file uses Decode of the snapshot
+// codec, called or as a value, under whatever name it imports the package. A
+// dot import counts as a use, since its names cannot be told apart here.
+func namesSnapshotDecode(f *ast.File) bool {
+	names := map[string]bool{}
+	for _, imp := range f.Imports {
+		if p, _ := strconv.Unquote(imp.Path.Value); p != snapshotCodec {
+			continue
+		}
+		switch {
+		case imp.Name == nil:
+			names["snapshotcodec"] = true
+		case imp.Name.Name == ".":
+			return true
+		default:
+			names[imp.Name.Name] = true
+		}
+	}
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Decode" {
+			if x, ok := sel.X.(*ast.Ident); ok && names[x.Name] {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// A snapshot is a lead's bytes, so only the confined renderer decodes one. The
+// broker may use the codec's limits.
+func TestSnapshotDecodedOnlyInRenderer(t *testing.T) {
+	for src, want := range map[string]bool{
+		`import "` + snapshotCodec + `"; var _, _, _ = snapshotcodec.Decode(nil)`:  true,
+		`import "` + snapshotCodec + `"; var decode = snapshotcodec.Decode`:        true,
+		`import codec "` + snapshotCodec + `"; var _, _, _ = codec.Decode(nil)`:    true,
+		`import . "` + snapshotCodec + `"; var _, _, _ = Decode(nil)`:              true,
+		`import "` + snapshotCodec + `"; const most = snapshotcodec.MaxCols`:       false,
+		`import snapshotcodec "example.test/x"; var _ = snapshotcodec.Decode(nil)`: false,
+	} {
+		f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package x; "+src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := namesSnapshotDecode(f); got != want {
+			t.Errorf("%s: %v, want %v", src, got, want)
+		}
+	}
+
+	const renderer = "render_linux.go"
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inRenderer := false
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch uses := namesSnapshotDecode(f); {
+		case name == renderer:
+			inRenderer = uses
+		case uses:
+			t.Errorf("%s decodes a snapshot; only %s may", name, renderer)
+		}
+	}
+	if !inRenderer {
+		t.Errorf("%s does not decode a snapshot: the check looks at the wrong name", renderer)
 	}
 }
