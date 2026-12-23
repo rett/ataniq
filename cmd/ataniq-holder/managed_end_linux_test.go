@@ -5,9 +5,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,11 +22,13 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ataniq/internal/leadholder/eventlog"
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadlifecycle"
+	"ataniq/internal/leadsandbox/startwire"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/terminalconsole/sessionpane"
 )
@@ -391,6 +397,20 @@ func TestManagedTerminalEnd(t *testing.T) {
 		if len(r.waits) != 0 {
 			t.Error("the holder waited for the service")
 		}
+		// The terminal is still open, so the record says that its stream did
+		// not end. The rig's StreamWait is short; Bounds checks the holder's.
+		b, err := os.ReadFile(filepath.Join(r.stateDir, session.FinalName))
+		if err != nil {
+			t.Fatalf("the final record: %v", err)
+		}
+		var rec session.FinalRecord
+		if err := json.Unmarshal(b, &rec); err != nil {
+			t.Fatalf("the final record: %v", err)
+		}
+		if rec.Role != r.base.Role || rec.Facts.StreamEnded != session.No {
+			t.Errorf("the final record is of %q with the stream ended %q, want %q and %q",
+				rec.Role, rec.Facts.StreamEnded, r.base.Role, session.No)
+		}
 	})
 
 	t.Run("Bounds", func(t *testing.T) {
@@ -403,6 +423,12 @@ func TestManagedTerminalEnd(t *testing.T) {
 		if got := r.config().FlushWait; got != managedFlushWait {
 			t.Errorf("the service's FlushWait is %v, want %v", got, managedFlushWait)
 		}
+		if got := r.config().NoticeWait; got != managedNoticeWait {
+			t.Errorf("the service's NoticeWait is %v, want %v", got, managedNoticeWait)
+		}
+		if got := r.sessionConfig().StreamWait; got != managedStreamWait {
+			t.Errorf("the session's StreamWait is %v, want %v", got, managedStreamWait)
+		}
 		r.stopped()
 		let()
 		var stop time.Duration
@@ -414,13 +440,187 @@ func TestManagedTerminalEnd(t *testing.T) {
 				}
 			}
 		}
-		// A viewer's bound ends before the holder's, and that leaves more than
-		// half of the stop time, whoever stops the unit: systemd by its own
-		// limit, or the daemon by its own.
-		if limit := min(stop, leadlifecycle.TermWait); !(managedFlushWait < serveReturnWait && serveReturnWait < limit/2) {
-			t.Errorf("the bounds are %v and %v in a stop time of %v (unit) and %v (daemon)",
-				managedFlushWait, serveReturnWait, stop, leadlifecycle.TermWait)
+		// The stop time, whoever stops the unit: systemd by its own limit, or the
+		// daemon by its own.
+		limit := min(stop, leadlifecycle.TermWait)
+		// A viewer's bound ends before the holder's, and that and the two waits
+		// for the start-end line leave more than half of the stop time.
+		if !(managedFlushWait < serveReturnWait && serveReturnWait+2*startEndWait < limit/2) {
+			t.Errorf("the bounds are %v, %v and twice %v in a stop time of %v (unit) and %v (daemon)",
+				managedFlushWait, serveReturnWait, startEndWait, stop, leadlifecycle.TermWait)
 		}
+		// The wait for the stream of a live terminal leaves at least half of it
+		// for the final record.
+		if managedStreamWait > limit/2 {
+			t.Errorf("the wait for the stream is %v in a stop time of %v (unit) and %v (daemon)",
+				managedStreamWait, stop, leadlifecycle.TermWait)
+		}
+	})
+}
+
+// startEndWaits replaces the timer of the waits for the start-end line. It
+// returns a channel with one entry for each wait, which says what was closed
+// when it began. The bound that the holder asks for must be startEndWait, and it
+// gets actual instead. Call it before the holder runs.
+func (r *endRig) startEndWaits(actual time.Duration) <-chan string {
+	began := make(chan string, 4)
+	old := startEndTimer
+	startEndTimer = func(bound time.Duration) <-chan time.Time {
+		if bound != startEndWait {
+			r.t.Errorf("the holder waits %v for the start-end line, want %v", bound, startEndWait)
+		}
+		began <- fmt.Sprintf("starter closed %v, session done %v",
+			slices.Contains(r.ends(), "close starter"), isClosed(r.config().Session.Done()))
+		return time.After(actual)
+	}
+	r.t.Cleanup(func() { startEndTimer = old })
+	return began
+}
+
+// The two waits for the start-end line: before the starter's connection is
+// closed, and before the event log is.
+const (
+	beforeStarter = "starter closed false, session done true"
+	beforeLog     = "starter closed true, session done true"
+)
+
+// endWaits requires that the holder, which has returned, waited for the
+// start-end line exactly as in want.
+func (r *endRig) endWaits(began <-chan string, want ...string) {
+	r.t.Helper()
+	var got []string
+	for len(began) > 0 {
+		got = append(got, <-began)
+	}
+	if !slices.Equal(got, want) {
+		r.t.Errorf("the holder's waits for the start-end line were %q, want %q", got, want)
+	}
+}
+
+// startEndLines are the reasons of the start-end lines in the event log.
+func (r *endRig) startEndLines() (out []string) {
+	r.t.Helper()
+	for _, e := range r.events() {
+		if e.Event == eventlog.EventState && e.State == "start-end" {
+			out = append(out, e.Reason)
+		}
+	}
+	return out
+}
+
+// The line start-end of the event log: the holder waits for it before it closes
+// the log, and never longer than its bound.
+func TestManagedStartEndLine(t *testing.T) {
+	// released is a released start whose waits for the line get the bound actual.
+	released := func(t *testing.T, actual time.Duration, waitEnd func(*sandboxstart.StarterConn) (startwire.End, error)) (*endRig, <-chan string) {
+		r := newEndRig(t, func(r *endRig, _ serve.Config) (managedServer, error) { return r.srig.srv, nil })
+		if r == nil {
+			return nil, nil
+		}
+		r.serveEndsWithSession = true
+		r.waitEnd = waitEnd
+		began := r.startEndWaits(actual)
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		return r, began
+	}
+
+	// The End comes after the terminal's end, when the holder has closed the
+	// service: it waits before it closes the starter's connection.
+	t.Run("EndAfterTheTerminalEnded", func(t *testing.T) {
+		r, began := released(t, patience, func(s *sandboxstart.StarterConn) (startwire.End, error) {
+			_, err := io.ReadFull(s, make([]byte, 1)) // an error once the holder closed it
+			return startwire.End{Code: startwire.CodeExited}, err
+		})
+		if r == nil {
+			return
+		}
+		starter := <-r.started
+		r.slave.Close()
+		select {
+		case got := <-began:
+			if got != beforeStarter {
+				t.Errorf("the first wait began with %s, want %s", got, beforeStarter)
+			}
+		case <-time.After(patience):
+			t.Fatal("the holder does not wait for the start-end line")
+		}
+		if _, err := starter.Write([]byte{1}); err != nil {
+			t.Fatalf("the starter's connection is closed while the holder waits: %v", err)
+		}
+		r.endedInOrder(servedEnd...)
+		r.endWaits(began, beforeLog)
+		if got := r.startEndLines(); !slices.Equal(got, []string{startwire.CodeExited}) {
+			t.Errorf("the start-end lines are %q, want one %q", got, startwire.CodeExited)
+		}
+	})
+
+	// A stop signal finds the terminal alive. The holder closes the starter's
+	// connection at once, and an End that was read is still logged.
+	t.Run("EndAlreadyReadAtAStop", func(t *testing.T) {
+		r, began := released(t, patience, func(s *sandboxstart.StarterConn) (startwire.End, error) {
+			_, _ = io.ReadAll(s)
+			return startwire.End{Code: startwire.CodeExited}, nil
+		})
+		if r == nil {
+			return
+		}
+		<-r.started
+		r.stillServing()
+		r.signal(syscall.SIGTERM)
+		r.endedWith(exitOK, "", "")
+		r.endWaits(began, beforeLog)
+		if got := r.startEndLines(); !slices.Equal(got, []string{startwire.CodeExited}) {
+			t.Errorf("the start-end lines are %q, want one %q", got, startwire.CodeExited)
+		}
+	})
+
+	t.Run("NoEndEver", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			end  func(*endRig)
+			want []string
+		}{
+			{"TerminalEnded", func(r *endRig) { r.slave.Close() }, []string{beforeStarter, beforeLog}},
+			{"StopSignal", func(r *endRig) { r.stillServing(); r.signal(syscall.SIGTERM) }, []string{beforeLog}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				never := make(chan struct{})
+				defer close(never)
+				r, began := released(t, startEndWait, func(*sandboxstart.StarterConn) (startwire.End, error) {
+					<-never
+					return startwire.End{}, errors.New("the test is over")
+				})
+				if r == nil {
+					return
+				}
+				<-r.started
+				tc.end(r)
+				r.endedWith(exitOK, "", "") // within the rig's patience, so at the bound
+				r.endWaits(began, tc.want...)
+				if got := r.startEndLines(); len(got) != 0 {
+					t.Errorf("the start-end lines are %q, want none", got)
+				}
+			})
+		}
+	})
+
+	t.Run("NoStarter", func(t *testing.T) {
+		r := newEndRig(t, func(r *endRig, _ serve.Config) (managedServer, error) { return r.srig.srv, nil })
+		if r == nil {
+			return
+		}
+		r.serveEndsWithSession = true
+		r.start = func(r *srig, _ context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			cfg.Link.Close()
+			r.slave.Close() // here, so that it never comes before the start
+			return sandboxstart.HolderStarted{}, nil
+		}
+		began := r.startEndWaits(patience)
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		r.endedWith(exitOK, "", "")
+		r.endWaits(began)
 	})
 }
 
@@ -445,16 +645,16 @@ func (v *endViewer) next() (wire.Frame, bool) {
 // serveRealViewer runs the holder with the real service on its session, up to a
 // viewer that has its first snapshot and has the terminal's words in it. The
 // service uses the scratch rule for its sockets, because the managed one needs
-// a launch folder of root: the session, the end of Serve and FlushWait are the
-// managed holder's. realTimer gives the holder a real timer, and mod changes the
-// service's configuration.
+// a launch folder of root: the session, the end of Serve, FlushWait and
+// NoticeWait are the managed holder's. realTimer gives the holder a real timer,
+// and mod changes the service's configuration.
 func serveRealViewer(t *testing.T, words string, realTimer bool, mod func(*serve.Config)) (*endRig, *endViewer) {
 	t.Helper()
 	var sockets *rig
 	r := newEndRig(t, func(r *endRig, c serve.Config) (managedServer, error) {
 		cfg := serve.Config{
 			Session: c.Session, Dir: sockets.runtime, DaemonLock: sockets.daemonLock, Lead: c.Lead, Epoch: testEpoch,
-			Runtime: c.Runtime, RuntimeVersion: c.RuntimeVersion, Log: c.Log, FlushWait: c.FlushWait,
+			Runtime: c.Runtime, RuntimeVersion: c.RuntimeVersion, Log: c.Log, FlushWait: c.FlushWait, NoticeWait: c.NoticeWait,
 			HandshakeTimeout: patience, Stall: time.Hour,
 		}
 		mod(&cfg)
@@ -625,6 +825,7 @@ func TestManagedViewerThatNeverReads(t *testing.T) {
 				if tc.flush != 0 {
 					c.FlushWait = tc.flush
 				}
+				c.NoticeWait = time.Hour  // the end does not use it
 				c.QueueBytes = 4 * output // the viewer is not dropped for reading too slowly
 			})
 			if r == nil {
@@ -662,4 +863,50 @@ func TestManagedViewerThatNeverReads(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A viewer that is dropped as too slow and reads again later than FlushWait, but
+// within NoticeWait, still gets the reason as its last frame. FlushWait is the
+// managed holder's own. NoticeWait is wide here, so that a loaded suite cannot
+// close the viewer first. Its real value is held by the Bounds case above and
+// by TestRemovedClientHasNoticeWait in internal/leadholder/serve.
+func TestManagedSlowViewerGetsTheReason(t *testing.T) {
+	const buffers = 64 << 10 // of the kernel (which doubles it) and of the queue
+	r, v := serveRealViewer(t, "LAST WORDS", false, func(c *serve.Config) {
+		c.QueueBytes = buffers
+		c.NoticeWait = time.Minute
+	})
+	if r == nil {
+		return
+	}
+	v.setServiceSendBuffer(buffers)
+	// The viewer's time begins at the drop, which comes well before the terminal
+	// has taken all the output of a slow host. So the test looks for it meanwhile.
+	written := make(chan error, 1)
+	go func() {
+		_, err := r.slave.Write(bytes.Repeat([]byte("unread. "), 1<<17))
+		written <- err
+	}()
+	poll(t, func() string { return "the viewer to be dropped as too slow" }, func() bool {
+		return r.config().Session.Counters()["too_slow_disconnects"] == 1
+	})
+	time.Sleep(managedFlushWait + 200*time.Millisecond)
+	var last wire.Frame
+	for {
+		f, ok := v.next()
+		if !ok {
+			break
+		}
+		last = wire.Frame{Type: f.Type, Payload: bytes.Clone(f.Payload)}
+	}
+	if last.Type != wire.TypeNotice {
+		t.Errorf("the viewer's last frame is %q, want the notice", wire.TypeName(last.Type))
+	} else if n, err := wire.DecodeNotice(last.Payload); err != nil || n.Reason != wire.ReasonTooSlow {
+		t.Errorf("the viewer's last notice is %+v, %v, want the reason %q", n, err, wire.ReasonTooSlow)
+	}
+	if err := <-written; err != nil {
+		t.Error(err)
+	}
+	r.signal(syscall.SIGTERM)
+	r.endedWith(exitOK, "", "")
 }

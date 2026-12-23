@@ -206,7 +206,7 @@ func TestManagedRendererIsExclusive(t *testing.T) {
 func TestRendererDiscardsPartialSequence(t *testing.T) {
 	exe := staticTestRenderer(t)
 	for _, partial := range []string{"\x1b[3;", "\x1b]2;HIDDEN", "\xe2\x82"} {
-		v, err := startView(exe, []string{renderArg}, 24, 80)
+		v, err := startView(exe, []string{renderArg}, 24, 80, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -273,7 +273,7 @@ func TestDeskPipeInterrupted(t *testing.T) {
 		{"late", "", StateClosed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v, err := startView(exe, []string{renderArg}, 20, 80)
+			v, err := startView(exe, []string{renderArg}, 20, 80, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -419,7 +419,7 @@ func TestIdleViewHasNoLimit(t *testing.T) {
 func TestStalledReplacementAfterResize(t *testing.T) {
 	const limit = 500 * time.Millisecond
 	snap := fixtureSnapshot(t, 90, 30)
-	v, err := startView(os.Args[0], []string{"stall-on-snapshot"}, 24, 80)
+	v, err := startView(os.Args[0], []string{"stall-on-snapshot"}, 24, 80, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +636,7 @@ func TestCloseTwiceAndWithExpiry(t *testing.T) {
 
 // startView closes the view whose first resize fails.
 func TestFailedStartLeavesNothing(t *testing.T) {
-	v, err := startView(os.Args[0], []string{"consume-no-grid"}, 0, 80)
+	v, err := startView(os.Args[0], []string{"consume-no-grid"}, 0, 80, nil)
 	if v != nil || !errors.Is(err, deskgrid.ErrFrame) {
 		t.Fatalf("a start without rows: %v, %v", v, err)
 	}
@@ -679,7 +679,7 @@ func TestTwoFullScreensAcrossRenderer(t *testing.T) {
 		t.Fatalf("snapshots of %d and %d bytes, the limit is %d", len(first), len(second), deskgrid.SnapshotLimit)
 	}
 
-	v, err := startView(staticTestRenderer(t), []string{renderArg}, 24, 80)
+	v, err := startView(staticTestRenderer(t), []string{renderArg}, 24, 80, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

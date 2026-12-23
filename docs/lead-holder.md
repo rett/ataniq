@@ -464,16 +464,32 @@ the session to write its final record and then for the service to return by
 itself. Once the record is written, the service sends each viewer the Exit
 frame, as the last one, and closes its connection. A viewer that does not take
 its last frames within 500 ms is cut off, so it cannot use up the whole wait.
+A viewer that the holder removed earlier, because it read too slowly, has 2
+seconds to take the notice that says why. It gets the reason if it reads again
+within 2 s. This time does not make the end longer: the holder does not wait for
+a removed viewer and closes its connection.
 An ordinary stop ends the workload before it signals the holder, so it takes
 this path too, also when the signal comes before the final record is written. A
 stop signal during the wait changes nothing. If the wait runs out, the holder
 goes on with the closes, and a viewer that has no Exit frame yet gets none.
+Before it closes the starter's connection, the holder waits up to 100 ms for the
+starter to report how the lead ended. The report is the line `start-end` in the
+event log. After it has closed the session, the holder waits up to 100 ms again,
+so that a report it has read is in the log.
 Two limits end the holder with SIGKILL after a stop signal: the unit's
 `TimeoutStopSec` when systemd stops it, and the daemon's own wait after its
 SIGTERM (`leadlifecycle.TermWait`). Both are 2 seconds, so more than a second is
 left for the closes. When a stop signal comes before the holder has read the end
 of the terminal, it closes the service at once and the viewers get no Exit
-frame.
+frame. The holder then waits up to 1 second for the terminal's stream to end,
+and writes the final record after that. This leaves about 1 second for the
+record. If the lead needs longer than 1 second to end, the record says that the
+stream did not end. In this case the event log has the line `start-end` only if
+the holder had already read the starter's report. The last screen in the record
+is then the one at the end of that second. As soon as the record is written, the
+holder closes the terminal. So a lead that is still ending loses its terminal
+before the 2 seconds that its starter gives it are over, and the record does not
+show what it writes in that time.
 
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion
@@ -687,7 +703,8 @@ secret. The file is mode 0600 and is not the event log.
 
 The managed holder adopts a terminal. It has no direct child, so it records
 `unknown` for both `tui_exited` and `tree_gone`, omits the child status
-and sets `tree_method` to `none`.
+and sets `tree_method` to `none`. When it is stopped while the terminal is
+open, it waits up to 1 second for the stream to end, not 2.
 
 **Shutdown and exit status.** A visible `final.json` can still have uncertain
 durability if the holder failed to open, sync or close the directory after

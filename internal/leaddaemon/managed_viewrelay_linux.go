@@ -210,7 +210,7 @@ func (r *ViewRelay) Serve(ctx context.Context, v *clientapi.ViewStream) {
 			reason = viewwire.EndClosing
 		}
 		if line, err := enc.End(reason); err == nil {
-			_ = v.Send(line)
+			_ = v.SendEnd(line)
 		}
 		v.Close()
 	}

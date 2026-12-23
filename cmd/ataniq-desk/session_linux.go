@@ -78,7 +78,22 @@ type keyMsg struct {
 	generation uint64
 	data       []byte
 	err        error
-	quitPrompt *confirmationGeneration // prompt cancelled by this quit read
+	prompt     *confirmationGeneration // prompt that data was typed at, if any; a quit read cancelled it
+}
+
+// missedKey is a key that was read and then dropped, because the worker was
+// busy with a refresh or a new screen had been painted. It never acts later.
+type missedKey struct {
+	key        byte
+	prompt     *confirmationGeneration // the prompt it was typed at, if any
+	generation uint64                  // the paint it was typed at
+}
+
+func (k keyMsg) missed() missedKey {
+	if len(k.data) != 1 {
+		return missedKey{}
+	}
+	return missedKey{k.data[0], k.prompt, k.generation}
 }
 
 type deskTerminal struct {
@@ -98,6 +113,7 @@ type deskTerminal struct {
 	dwellUntil  time.Time               // nonzero until the arming flush completes
 	cancellable bool                    // stays true across refits after the initial dwell
 	drainedQuit *confirmationGeneration // owner of a decoded quit consumed by a flush
+	drainedKey  missedKey               // the last single key consumed by a flush
 }
 
 type inputPrompt struct {
@@ -198,10 +214,7 @@ func (t *deskTerminal) readKey(gen uint64, buf []byte) keyMsg {
 		return keyMsg{err: err}
 	}
 	key, err = t.promptKey(key, n)
-	msg := keyMsg{generation: gen, data: key, err: err}
-	if isQuit(key) {
-		msg.quitPrompt = t.prompt.generation
-	}
+	msg := keyMsg{generation: gen, data: key, err: err, prompt: t.prompt.generation}
 	if !t.dwellUntil.IsZero() && !readAt.Before(t.dwellUntil) {
 		// The reader got the lock before the dwell timer. This read and
 		// everything still queued precede arming for confirmation.
@@ -261,8 +274,12 @@ func (t *deskTerminal) drainInput() error {
 		if err != nil {
 			return err
 		}
-		if key, _ := t.promptKey(key, n); isQuit(key) {
+		key, _ = t.promptKey(key, n)
+		if isQuit(key) {
 			t.drainedQuit = t.prompt.generation
+		}
+		if len(key) == 1 {
+			t.drainedKey = missedKey{key[0], t.prompt.generation, t.painted.Load()}
 		}
 		batches++
 	}
@@ -307,6 +324,14 @@ func (t *deskTerminal) checkDwell() (time.Duration, *confirmationGeneration, err
 	quit := t.drainedQuit
 	t.drainedQuit = nil
 	return remaining, quit, err
+}
+
+func (t *deskTerminal) takeDrainedKey() missedKey {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	k := t.drainedKey
+	t.drainedKey = missedKey{}
+	return k
 }
 
 func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
@@ -391,7 +416,47 @@ type deskScreen struct {
 	viewError  string // fixed broker text for this selection, independent of command receipts
 	waiting    string
 	submitting chan uint64 // receives the resize revision after the verified paint and flush
+	missed     bool        // a key for this screen was dropped; only the terminal loop's copy sets it
 }
+
+const (
+	// missedNote fits the narrowest screen, 24 columns.
+	missedNote = "Key missed. Press again."
+	// missedPromptNote is the whole footer of a prompt that has no room for
+	// missedNote ahead of its keys. It is shorter than any confirmation line.
+	missedPromptNote = "Missed. y again, other key cancels"
+)
+
+// wants reports whether k, which was dropped, would mean something if it were
+// pressed again on this screen. A key that was typed at another prompt, or
+// before the prompt was shown, does not: the user has to read the prompt first.
+func (s *deskScreen) wants(k missedKey, now time.Time) bool {
+	switch {
+	case s.promptLive():
+		// A quit typed at this prompt has cancelled it.
+		return k.key == 'y' && k.prompt == s.generation
+	case isQuit([]byte{k.key}):
+		return true
+	case k.key == 0 || s.waiting != "" || s.submitting != nil:
+		return false
+	}
+	v := s.viewAt(now)
+	switch k.key {
+	case 'j', 'k':
+		return v.Select
+	case 'n':
+		return s.pending.canCycle()
+	case 'r':
+		return s.pending.current().Op != ""
+	}
+	for _, b := range bindings {
+		if b.key == k.key && v.Ops.has(b.op) {
+			return true
+		}
+	}
+	return false
+}
+
 type deskKey struct {
 	screen     *deskScreen
 	key        byte
@@ -661,6 +726,13 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	if s.submitting != nil {
 		help = "q quit"
 	}
+	if s.missed {
+		// In the footer it hides no receipt, code or confirmation.
+		help = missedNote + "   " + help
+		if s.promptLive() && len(help) > cols {
+			help = missedPromptNote // the way to cancel stays visible
+		}
+	}
 	out = bar(out, rows-1, cols, line)
 	return bar(out, rows, cols, help)
 }
@@ -754,6 +826,22 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			return nil, false
 		}
 	}
+	// missed is the dropped key that the footer tells the user about, until the
+	// worker takes a key or this one would mean nothing. taken is the last key
+	// the worker took, at the paint takenAt. The same key again is only a repeat
+	// while the worker acts on that, and also later if it was typed at that paint,
+	// before its result was shown: pressed once more, a v would close its view.
+	var missed missedKey
+	var taken deskKey
+	var takenAt uint64
+	drop := func(k missedKey) bool {
+		repeat := k.key == taken.key && (taken.screen == s || k.generation <= takenAt)
+		if repeat || !s.wants(k, time.Now()) {
+			return false
+		}
+		missed = k
+		return true
+	}
 	for {
 		resize := t.resize.Load()
 		rows, cols, known := t.size(outputFD)
@@ -773,7 +861,15 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				outputFD: outputFD, rows: rows, cols: cols, resize: resize,
 			}
 		}
-		if _, err := out.Write(s.paint(rows, cols, now)); err != nil {
+		// Only y is wanted at a prompt, and it cancels one that does not fit.
+		if !s.wants(missed, now) || (prompt.generation != nil && !prompt.fits) {
+			missed = missedKey{}
+		}
+		// The note is no part of the published screen or of its prompt, so it
+		// neither flushes input nor starts a new wait.
+		frame := *s
+		frame.missed = missed.key != 0
+		if _, err := out.Write(frame.paint(rows, cols, now)); err != nil {
 			return nil
 		}
 		if painted != s || paintedPrompt != prompt {
@@ -793,6 +889,9 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 					s.submitting <- t.resize.Load()
 				}
 				painted, paintedPrompt = s, prompt
+				if drop(t.takeDrainedKey()) {
+					continue // show the note now, not at the next tick
+				}
 			case errInputBusy:
 				if s.generation != nil {
 					s.generation.cancelled.Store(true)
@@ -824,7 +923,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if k.err != nil {
 				return nil
 			}
-			if isQuit(k.data) && k.quitPrompt != nil && k.quitPrompt == s.generation {
+			if isQuit(k.data) && k.prompt != nil && k.prompt == s.generation {
 				return nil
 			}
 			if painted == nil {
@@ -834,7 +933,11 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if isQuit(k.data) && samePaint {
 				return nil
 			}
-			if !samePaint || (prompt.generation != nil && prompt.resize != t.resize.Load()) {
+			if prompt.generation != nil && prompt.resize != t.resize.Load() {
+				continue
+			}
+			if !samePaint {
+				drop(k.missed())
 				continue
 			}
 			key := byte(0)
@@ -861,9 +964,15 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				key = 0 // this key cancels the prompt; it cannot open another
 			}
 			if deskFrameFits(rows, cols) {
+				action := deskKey{s, key, rows, cols, prompt.resize}
 				select {
-				case actions <- deskKey{s, key, rows, cols, prompt.resize}:
+				case actions <- action:
+					if key != 0 {
+						taken, takenAt, missed = action, k.generation, missedKey{}
+					}
 				default:
+					// The worker is reading, or acting on an earlier key.
+					drop(missedKey{key, k.prompt, k.generation})
 				}
 			}
 		case s = <-updates:

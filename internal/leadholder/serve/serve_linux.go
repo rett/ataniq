@@ -350,10 +350,15 @@ type Config struct {
 	// SnapshotHold is how long, with mode 2026 set, a snapshot waits after the
 	// parser first became quiescent.
 	SnapshotHold time.Duration
-	// FlushWait is how long a client that is being disconnected gets to take
-	// its last frames (a final notice, the Exit record) before its connection
-	// is closed.
+	// FlushWait is how long a client gets at the end of the session to take its
+	// last frames (the Exit record) before its connection is closed.
 	FlushWait time.Duration
+	// NoticeWait is how long a client that the service removes before the end
+	// of the session gets to take its final notice before its connection is
+	// closed; zero means FlushWait. It never holds up the end of the service,
+	// nor a drain that names the client's desk connection: both close the
+	// connection themselves.
+	NoticeWait time.Duration
 	// PollInterval is how often the lifetime facts are read while clients
 	// are attached.
 	PollInterval time.Duration
