@@ -5,11 +5,13 @@ package sandboxstart
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 func stepNames(recs []StepRecord) []string {
@@ -313,6 +315,39 @@ func TestRunPinnedDigest(t *testing.T) {
 }
 
 // TestRunRefusesAnOldBubblewrap shows the release check of the harness.
+// A scratch or canary start keeps the open network: its unit has no address
+// filter, so any other policy is refused before the host is asked anything.
+func TestRunKeepsTheOpenNetwork(t *testing.T) {
+	for _, name := range []sandboxnet.PolicyName{sandboxnet.PolicyDropLocal, "drop-local/2", "OPEN"} {
+		w := newWorld(t)
+		w.in.Network = name
+		_, err := w.run_()
+		var ie *InputsError
+		if !errors.As(err, &ie) || ie.Field != "network policy" {
+			t.Errorf("%q: the scratch start gave %v, want the refusal of the network policy", name, err)
+		}
+		if n, calls := w.lch.launches(), w.sys.callList(); n != 0 || len(calls) != 0 {
+			t.Errorf("%q: %d launches, calls %v", name, n, calls)
+		}
+	}
+	digests := map[string]bool{}
+	for _, name := range []sandboxnet.PolicyName{"", sandboxnet.PolicyOpen} {
+		w := newWorld(t)
+		w.in.Network = name
+		st, err := w.run_()
+		if err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+		digests[st.ProfileDigest] = true
+		if got, want := st.Plan.Pasta[1:], sandboxnet.PastaArgs(); !slices.Equal(got, want) {
+			t.Errorf("%q: pasta arguments %q, want %q", name, got, want)
+		}
+	}
+	if len(digests) != 1 {
+		t.Errorf("no name and open give two digests: %v", digests)
+	}
+}
+
 func TestRunRefusesAnOldBubblewrap(t *testing.T) {
 	w := newWorld(t)
 	w.sys.versions.Bwrap = "bubblewrap 0.9.0"

@@ -4,6 +4,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // IdentityMode says who the lead is inside the sandbox.
@@ -121,6 +123,13 @@ type Inputs struct {
 	// ResolvConf is the resolv.conf file the holder wrote.
 	ResolvConf string
 
+	// Network names the network policy of the sandbox. Empty means
+	// sandboxnet.PolicyOpen, the policy of scratch, canary and qualification
+	// starts; a managed start names sandboxnet.PolicyDropLocal. Any other name
+	// is refused. NetworkPolicy resolves it: read the policy there and not
+	// from this field.
+	Network sandboxnet.PolicyName
+
 	// RenderGateDir is the host folder of the render broker's gate socket
 	// (the host layout's RenderSocketDir), bound read-only at
 	// RenderGateInside so that Qargi's gate inside reaches the socket
@@ -185,6 +194,21 @@ func (in Inputs) ManagedInside() string {
 		return in.ManagedSettingsInside
 	}
 	return ManagedSettingsDefaultInside(in.Runtime)
+}
+
+// NetworkPolicy is the network policy the inputs name: the one place that
+// gives the empty name its meaning, sandboxnet.PolicyOpen. An unknown name is
+// a *Refusal of the field.
+func (in Inputs) NetworkPolicy() (sandboxnet.Policy, error) {
+	name := in.Network
+	if name == "" {
+		name = sandboxnet.PolicyOpen
+	}
+	p, err := sandboxnet.LookupPolicy(name)
+	if err != nil {
+		return sandboxnet.Policy{}, refuse("network policy", "must be %q or %q (empty means %q)", sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyOpen)
+	}
+	return p, nil
 }
 
 // SeccompEnabled says a reviewed BPF file is named.
@@ -257,6 +281,9 @@ func (in Inputs) check() error {
 		return err
 	}
 	if err := in.checkRenderGate(); err != nil {
+		return err
+	}
+	if _, err := in.NetworkPolicy(); err != nil {
 		return err
 	}
 	return in.checkEnv()

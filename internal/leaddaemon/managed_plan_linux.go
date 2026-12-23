@@ -26,7 +26,9 @@ import (
 //
 // Root's words. The provider, sandbox, egress, definition revision and budget
 // of the card are root's statement in the inputs file, not values this daemon
-// or anyone else checked. The owner accepted that for the dev launch build
+// checked. The holder and the starter refuse a start whose egress text or
+// egress revision differs from the network policy of managed starts; the other
+// values nobody checks. The owner accepted that for the dev launch build
 // (ruling O-pk4 (b)): the card shows them bound by the file's digest, which is
 // the definition's digest, so the seat signs the SHA-256 of the exact bytes
 // the planner read. A start of a release build needs the design row

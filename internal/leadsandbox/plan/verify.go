@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"ataniq/internal/leadsandbox/profile"
-	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // ProblemKind names what a Problem is about.
@@ -18,7 +17,7 @@ const (
 	ProbOptions      ProblemKind = "options"          // the options are refused
 	ProbShape        ProblemKind = "shape"            // a plan with missing or inconsistent parts
 	ProbExecutable   ProblemKind = "executable"       // pasta or bubblewrap path is not the one of the options
-	ProbPasta        ProblemKind = "pasta"            // pasta arguments differ from sandboxnet.PastaArgs
+	ProbPasta        ProblemKind = "pasta"            // not the pasta arguments of the inputs' network policy
 	ProbPassFDs      ProblemKind = "pass-fds"         // the pass-through step or the list of descriptors
 	ProbReport       ProblemKind = "report"           // the report channel
 	ProbForbidden    ProblemKind = "forbidden-flag"   // an option of profile.ForbiddenFlags
@@ -235,7 +234,7 @@ func Verify(p *Plan, in profile.Inputs, opt Options) []Problem {
 		return v.out
 	}
 	v.shape(p)
-	v.pasta(p, opt)
+	v.pasta(p, in, opt)
 	v.passFDs(p, in, opt, f)
 	v.gate(p, opt)
 	v.inner(p, opt, f.digest)
@@ -277,17 +276,22 @@ func (v *verifier) shape(p *Plan) {
 	}
 }
 
-func (v *verifier) pasta(p *Plan, opt Options) {
+func (v *verifier) pasta(p *Plan, in profile.Inputs, opt Options) {
 	if len(p.Pasta) == 0 {
 		return
 	}
 	if p.Pasta[0] != opt.PastaPath {
 		v.add(ProbExecutable, "the pasta executable is not the one of the options")
 	}
-	want := sandboxnet.PastaArgs()
+	network, err := in.NetworkPolicy()
+	if err != nil {
+		v.add(ProbInputs, "%s", err)
+		return
+	}
+	want := network.PastaArgs()
 	got := p.Pasta[1:]
 	if !equal(got, want) {
-		v.add(ProbPasta, "the pasta arguments are not the %d of sandboxnet.PastaArgs", len(want))
+		v.add(ProbPasta, "the pasta arguments are not the %d of the network policy %s", len(want), network.Name())
 	}
 }
 

@@ -248,7 +248,7 @@ with the reason when the fact is not true; the lead types nothing for it:
 - Step 3: the checkout's commit is the commit of `develop`, and no tracked
   file has a change (untracked files are reported and do not fail the step).
 - Step 8: the output of `ataniq-intake branches` names the upstream branch.
-- Step 12: `holder.json` says the sandbox started, has profile version 4 and
+- Step 12: `holder.json` says the sandbox started, has profile version 5 and
   the profile digest of the config's `holder.profile_digest`.
 - Step 20: the upstream branch is at the commit of the lead's branch, by the
   intake's list and by `git rev-parse` on the mirror.

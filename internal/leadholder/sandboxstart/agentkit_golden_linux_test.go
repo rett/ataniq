@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/managedprovision"
 )
 
@@ -103,7 +104,8 @@ func TestAgentKitGolden(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the changed inputs do not parse: %v", err)
 			}
-			in.AgentArgv, in.AgentEnv = mi.Inputs.AgentArgv, mi.Inputs.AgentEnv
+			// What JudgeManaged fills and the digest covers.
+			in.Network, in.AgentArgv, in.AgentEnv = mi.Inputs.Network, mi.Inputs.AgentArgv, mi.Inputs.AgentEnv
 			d, err := ProfileDigest(in, 0, 0)
 			if err != nil {
 				t.Fatalf("the changed inputs have no digest: %v", err)
@@ -153,6 +155,21 @@ func TestAgentKitGolden(t *testing.T) {
 		m, _ := readAgentKitGolden(t)
 		if m.Card == nil || m.Card.Sandbox.Revision != strconv.Itoa(profile.Version) {
 			t.Errorf("the card's sandbox revision is not the profile version %d", profile.Version)
+		}
+	})
+
+	t.Run("CardEgressIsTheNetworkPolicys", func(t *testing.T) {
+		m, raw := readAgentKitGolden(t)
+		mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := sandboxnet.LookupPolicy(mi.Inputs.Network)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Card == nil || m.Card.Sandbox.Egress != p.CardText() || m.Card.Sandbox.EgressRevision != p.CardEgressRevision() {
+			t.Errorf("the card's egress is not the text %q and the revision %q of the network policy (set K_EGRESS and K_EGRESS_REVISION of the kit)", p.CardText(), p.CardEgressRevision())
 		}
 	})
 }

@@ -7,8 +7,8 @@
 # installed dev probe's pass-through step, bubblewrap) with stand-in programs
 # at both ends. Every case is a fact the design marks "to verify" (N2 and N7
 # of the design notes) and that the first dev start would otherwise find out.
-# A second group of cases, network, proves the planned network limit of managed
-# leads (policy drop-local/1) before any product code holds it.
+# A second group of cases, network, proves the network limit of managed leads
+# (policy drop-local/1 of internal/leadsandbox/sandboxnet; a test compares).
 #
 #   unitproof.sh --run --holder-user NAME --workload-user NAME [--results DIR]
 #       [--group launch|network|all] [--dns-name NAME] [--tcp-target ADDRESS:PORT]

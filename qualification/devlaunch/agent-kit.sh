@@ -94,9 +94,9 @@ K_STANDIN_DIR=standin # the stand-in's folder below the agents folder (N7 4.4)
 K_HOOK_DIR=qargi-standin # the guard hook's folder below the agents folder; the inputs' qargi_install
 K_PASTA_NAME=pasta # the copy of the file --pasta leads to is named pasta so that passt runs as pasta
 K_SANDBOX_PROFILE='ataniq lead sandbox' # the card's sandbox.profile
-K_SANDBOX_REVISION=4 # internal/leadsandbox/profile Version, the card's sandbox.revision
-K_EGRESS='pasta, stated by root, not checked' # the card's sandbox.egress
-K_EGRESS_REVISION=1 # the card's sandbox.egress_revision
+K_SANDBOX_REVISION=5 # internal/leadsandbox/profile Version, the card's sandbox.revision
+K_EGRESS='IPv4 internet open; private, metadata and host addresses denied; checked at start' # the card's sandbox.egress: the card text of drop-local/1, internal/leadsandbox/sandboxnet; the holder refuses another
+K_EGRESS_REVISION=2 # the card's sandbox.egress_revision: the card revision of the same policy
 K_BUDGET='stand-in: no provider calls' # the card's budget
 K_CARD_NAME=standin # the card's provider.name
 K_CARD_MODE=none # the card's provider.permission_mode
@@ -107,7 +107,7 @@ K_CARD_CLASS=stand-in # the card's provider.class
 # sources.render_gate_dir (dev.names RENDER_RUN) adds to every file the kit
 # renders. It is not computed here: a test of
 # internal/leadholder/sandboxstart holds it to ProfileDigest.
-K_PROFILE_DIGEST=7b18067986ac701a6284b59fe8aa18bd06d24be9664085210c01ba30ae31780e
+K_PROFILE_DIGEST=9edbf5b0baac3cf4883fd2f5da8b118f239cd6f536e010f544ad83bbaf6060fa
 
 ME=agent-kit.sh
 NL='

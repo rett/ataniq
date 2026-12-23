@@ -750,7 +750,7 @@ Stated plainly, because the slice proves none of these:
    limits, is what checks it.
 2. **The holder** is provisional and was built for a scratch agent. Its
    control-group proof has only run against a fake tree.
-3. **The sandbox profile, version 4,** is a candidate the owner has approved to
+3. **The sandbox profile, version 5,** is a candidate the owner has approved to
    qualify, not a qualified profile. Its descriptor binds, the status pasta
    passes on, tools as UID 0 and the device-number comparison are open
    qualification items.

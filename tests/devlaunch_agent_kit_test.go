@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // The dev agent kit (qualification/devlaunch/agent-kit.sh): it renders root's
@@ -1628,7 +1629,9 @@ func dlakFixedValues(t *testing.T) {
 		} `json:"agent"`
 		Card struct {
 			Sandbox struct {
-				Revision string `json:"revision"`
+				Revision       string `json:"revision"`
+				Egress         string `json:"egress"`
+				EgressRevision string `json:"egress_revision"`
 			} `json:"sandbox"`
 		} `json:"card"`
 	}
@@ -1649,6 +1652,18 @@ func dlakFixedValues(t *testing.T) {
 	}
 	if v := dlakGoConst(t, "internal/leadsandbox/profile/digest.go", "Version"); golden.Card.Sandbox.Revision != v {
 		t.Errorf("the card's sandbox revision %q is not the profile version %s", golden.Card.Sandbox.Revision, v)
+	}
+	// The card's words for the network are those of the policy of a managed
+	// start, and the README quotes them.
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.PolicyDropLocal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := golden.Card.Sandbox; s.Egress != policy.CardText() || s.EgressRevision != policy.CardEgressRevision() {
+		t.Errorf("the card's egress %q at revision %q is not the network policy's %q at %q", s.Egress, s.EgressRevision, policy.CardText(), policy.CardEgressRevision())
+	}
+	if flat := strings.Join(strings.Fields(string(dlakRead(t, dlakReadme))), " "); !strings.Contains(flat, "`"+policy.CardText()+"` at the egress revision "+policy.CardEgressRevision()) {
+		t.Error("the README does not quote the card's egress text and revision")
 	}
 	g := regexp.MustCompile(`(?m)^RUNTIME_VERSION=(\S+)$`).FindStringSubmatch(string(dlakRead(t, "qualification/canary/run/canary-prepare.sh")))
 	if g == nil || golden.Inputs.RuntimeVersion != g[1] {
