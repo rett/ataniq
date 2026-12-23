@@ -31,6 +31,9 @@ import (
 // suiteTimeout is the time limit of the Makefile's TEST_TIMEOUT.
 const suiteTimeout = "40m"
 
+// suiteDoctorLine is what make -n prints first for a target that needs doctor.
+const suiteDoctorLine = "sh scripts/go-tool.sh doctor"
+
 // suiteTestsNames are the groups that share ./tests/, and suiteMakeNames the
 // groups that are make targets, each in the script's order.
 var (
@@ -86,15 +89,27 @@ func suiteMakeDry(t *testing.T, path string, args ...string) []string {
 	return strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
 }
 
-// suiteGoTestLines are the lines that run go test through the wrapper.
-func suiteGoTestLines(lines []string) []string {
-	var found []string
-	for _, line := range lines {
-		if strings.Contains(line, "go-tool.sh test ") {
-			found = append(found, line)
+// suiteNoGroup are the test targets of the Makefile that are no group: the
+// shell tests again under dash, and those of the development tooling.
+var suiteNoGroup = []string{"test-dash", "test-dev"}
+
+// suiteMakefileTargets are the targets named test-* that the Makefile has a
+// rule for, but suiteNoGroup, sorted.
+func suiteMakefileTargets(mk string) []string {
+	var names []string
+	for _, line := range strings.Split(mk, "\n") {
+		m := makeRuleLine.FindStringSubmatch(line)
+		if m == nil || makePhony.MatchString(line) {
+			continue
+		}
+		for _, name := range strings.Fields(m[1]) {
+			if strings.HasPrefix(name, "test-") && !slices.Contains(suiteNoGroup, name) {
+				names = append(names, name)
+			}
 		}
 	}
-	return found
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // suiteNumber reports whether a text is a whole number from 1.
@@ -157,6 +172,12 @@ func TestSuiteGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	mk := string(data)
+
+	// Each test target of the Makefile is a group, so that a new one is not
+	// left out of the suite unseen.
+	if got, want := slices.Sorted(slices.Values(names[len(names)-len(suiteMakeNames):])), suiteMakefileTargets(mk); !slices.Equal(got, want) {
+		t.Errorf("the make targets among the groups are %q, and the Makefile has rules for %q", got, want)
+	}
 
 	// The commands, whole.
 	var patterns []string
@@ -294,15 +315,15 @@ func TestSuiteGroups(t *testing.T) {
 		}
 	}
 
-	// What make test runs is what the groups hold: ./tests/ and ./..., and the
-	// patched packages exactly as make test-patched runs them.
+	// What make test runs, whole, is what the groups hold: ./tests/ and ./...,
+	// and the patched packages exactly as make test-patched runs them.
 	path := os.Getenv("PATH")
-	inTest := suiteGoTestLines(suiteMakeDry(t, path, "test"))
-	inPatched := suiteGoTestLines(suiteMakeDry(t, path, "test-patched"))
-	if len(inPatched) != 1 {
-		t.Fatalf("make test-patched runs %q, want one go test", inPatched)
+	inTest := suiteMakeDry(t, path, "test")
+	inPatched := suiteMakeDry(t, path, "test-patched")
+	if len(inPatched) != 2 || inPatched[0] != suiteDoctorLine || !strings.HasPrefix(inPatched[1], "sh scripts/go-tool.sh test ") {
+		t.Fatalf("make test-patched runs %q, want doctor and one go test", inPatched)
 	}
-	if want := []string{"sh scripts/go-tool.sh test -timeout=" + suiteTimeout + " ./tests/ ./...", inPatched[0]}; !slices.Equal(inTest, want) {
+	if want := []string{suiteDoctorLine, "sh scripts/go-tool.sh test -timeout=" + suiteTimeout + " ./tests/ ./...", inPatched[1]}; !slices.Equal(inTest, want) {
 		t.Errorf("make test runs %q, want %q: a run added there needs a group in %s", inTest, want, devLaunchSuiteScript)
 	}
 	for _, name := range suiteMakeNames {
@@ -324,13 +345,12 @@ func TestSuiteMakeTarget(t *testing.T) {
 	if !managedBuildPhonyHas(mk, "suite") {
 		t.Error("suite is not phony")
 	}
-	const doctor = "sh scripts/go-tool.sh doctor"
 	path := fakePath(t, "exit 99\n")
 	lines := suiteMakeDry(t, path, "suite")
-	if len(lines) != 2 || lines[0] != doctor || !strings.Contains(lines[1], "TEST_TIMEOUT="+suiteTimeout+" sh "+devLaunchSuiteScript) {
+	if len(lines) != 2 || lines[0] != suiteDoctorLine || !strings.Contains(lines[1], "TEST_TIMEOUT="+suiteTimeout+" sh "+devLaunchSuiteScript) {
 		t.Errorf("make -n suite prints %q", lines)
 	}
-	want := []string{doctor, "TEST_TIMEOUT=17m sh " + devLaunchSuiteScript + " code"}
+	want := []string{suiteDoctorLine, "TEST_TIMEOUT=17m sh " + devLaunchSuiteScript + " code"}
 	if lines := suiteMakeDry(t, path, "suite", "GROUP=code", "TEST_TIMEOUT=17m"); !slices.Equal(lines, want) {
 		t.Errorf("make -n suite GROUP=code TEST_TIMEOUT=17m prints %q, want %q", lines, want)
 	}
@@ -431,6 +451,8 @@ start_many() {
 printf 'begin %s args=%s GOMAXPROCS=%s SH=%s TIMEOUT=%s MAKEFLAGS=%s MAKELEVEL=%s\n' "$g" "$*" "${GOMAXPROCS-unset}" "${ATANIQ_TEST_SH-unset}" "${TEST_TIMEOUT-unset}" "${MAKEFLAGS-unset}" "${MAKELEVEL-unset}" >> "$SUITE_STUB_LOG"
 pass='ok  \tataniq/stub\t0.010s\n'
 if has "$g:fail"; then
+  printf "$pass"
+  printf 'FAIL\tataniq/other\t0.010s\n'
   printf 'end %s\n' "$g" >> "$SUITE_STUB_LOG"
   exit 3
 elif has "$g:cached"; then
@@ -441,6 +463,9 @@ elif has "$g:notests"; then
   printf 'ok  \tataniq/tests\t0.010s [no tests to run]\n'
 elif has "$g:nomatch"; then
   printf 'go: warning: "./x/..." matched no packages\n'
+  printf "$pass"
+elif has "$g:nopackages"; then
+  printf 'no packages to test\n'
   printf "$pass"
 elif has "$g:killparent"; then
   kill -9 "$PPID"
@@ -675,7 +700,8 @@ func TestSuiteRun(t *testing.T) {
 	})
 
 	// One group does not pass: the suite fails, that group's line says why,
-	// and every other group ran and passed.
+	// and every other group ran and passed. A group that fails has a package
+	// that passed in its output too, as a run of go test has.
 	for _, tc := range []struct{ group, what, want string }{
 		{"code", "fail", "FAIL (exit status 3)"},
 		{"test-canary", "fail", "FAIL (exit status 3)"},
@@ -685,8 +711,11 @@ func TestSuiteRun(t *testing.T) {
 		// not read.
 		{"tests-hostkits", "killparent", "FAIL (not run)"},
 		{"test-patched", "killparent", "FAIL (not run)"},
+		{"tests-hostkits", "notests", "FAIL (no test ran)"},
+		{"tests-devkits", "notests", "FAIL (no test ran)"},
 		{"tests-rest", "notests", "FAIL (no test ran)"},
 		{"code", "nomatch", "FAIL (a pattern matched no package)"},
+		{"code", "nopackages", "FAIL (a pattern matched no package)"},
 	} {
 		t.Run(tc.group+"_"+tc.what, func(t *testing.T) {
 			f := suiteNewFixture(t)
