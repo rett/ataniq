@@ -611,14 +611,14 @@ func TestManagedStartEndLine(t *testing.T) {
 			return
 		}
 		r.serveEndsWithSession = true
-		r.start = func(_ *srig, _ context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+		r.start = func(r *srig, _ context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
 			cfg.Link.Close()
+			r.slave.Close() // here, so that it never comes before the start
 			return sandboxstart.HolderStarted{}, nil
 		}
 		began := r.startEndWaits(patience)
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		r.slave.Close()
 		r.endedWith(exitOK, "", "")
 		r.endWaits(began)
 	})
