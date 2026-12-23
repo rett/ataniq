@@ -1191,7 +1191,7 @@ What to know before a Claude lead's first start:
 ### Modes and who runs each
 
 ```
-agent-kit.sh --dry [--agent standin|claude]
+agent-kit.sh --dry
 agent-kit.sh --self-test
 agent-kit.sh --self-test case DIR
 agent-kit.sh --self-test write ROOT OUT [standin|claude]
@@ -1205,8 +1205,10 @@ agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FI
   dev folders or the probe. Any other agent runs the kit only with `--dry` and
   `--self-test`.
 - `--dry` prints the steps of one agent with placeholders and the file table; it
-  reads only `dev.names`, writes nothing and runs no program but `id`. It prints
-  no model and no budget, which only `lead.json` holds.
+  reads only `dev.names`, writes nothing and runs no program but `id`. The agent
+  is the stand-in, or the one of `--agent standin` or `--agent claude` given as
+  the last argument. It prints no model and no budget, which only `lead.json`
+  holds.
 - `--self-test` judges the two sample sets of `agent-kit-self-test/`, renders
   them, compares every file with its golden byte for byte (the Claude lead's
   settings and guard hook with the pack's own files), and runs every case of
