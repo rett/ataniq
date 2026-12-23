@@ -2,4 +2,5 @@
   runtime, version and permission mode of root's inputs file when the card's
   provider class is `provider`. It records `in-definition` for the model and
   the effort. A `stand-in` lead's record is unchanged. Define refuses any other
-  class and a file without a card.
+  class and a file without a card. A start card is refused while the record
+  differs from the file, and the journal says to run define again.

@@ -218,6 +218,21 @@ func (m *managedDaemon) publishDefinition(role leadrole.Role, requested leadregi
 	return outcome, nil
 }
 
+func init() { planRecordCheck = devRecordCheck }
+
+// devRecordCheck is the planner's comparison of a lead's record with root's
+// inputs file: the record must be the one define makes of the file now.
+func devRecordCheck(recorded leadregistry.Requested, file managedprovision.Managed) error {
+	want, err := devRequested(file)
+	if err != nil {
+		return err
+	}
+	if recorded != want {
+		return ErrPlanRecord
+	}
+	return nil
+}
+
 func defineRegistryError(err error) error {
 	switch {
 	case errors.Is(err, leadregistry.ErrTooManyRoles):

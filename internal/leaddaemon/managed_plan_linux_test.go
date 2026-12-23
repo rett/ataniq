@@ -254,6 +254,8 @@ func TestManagedPlan(t *testing.T) {
 		p := newManagedPlanner(w, w.startAllowed, mpDir{w}, w.read, mpAuthority, nil)
 		if want := hostlayout.Mode == "devlaunch"; p.rootWords != want {
 			t.Fatalf("rootWords = %v in the %q build", p.rootWords, hostlayout.Mode)
+		} else if (p.checkRecord != nil) != want {
+			t.Fatalf("a record check is set: %v in the %q build", p.checkRecord != nil, hostlayout.Mode)
 		}
 		if w.counts() != [6]int{} {
 			t.Fatalf("making the planner called a port: %v", w.counts())
@@ -615,6 +617,31 @@ func TestManagedPlan(t *testing.T) {
 		w.rows = []clientapi.DirectoryRow{mpRowOf(mpEntryOf("tools", 4, mpIntentOf(6, leadregistry.OutcomeLaunched)), 4)}
 		_, err = w.plan()
 		w.refusedAs("another epoch", err, ErrPlanInvalid, "registry-moved")
+	})
+
+	t.Run("RecordCheck", func(t *testing.T) {
+		w := newMPWorld(t)
+		var answer error
+		calls := 0
+		w.p.checkRecord = func(r leadregistry.Requested, m managedprovision.Managed) error {
+			calls++
+			if r != w.entry.Requested || m.Project != "tools" || m.Card == nil {
+				t.Errorf("compared %+v with the file of %q", r, m.Project)
+			}
+			return answer
+		}
+		if _, err := w.plan(); err != nil || calls != 1 {
+			t.Fatalf("an equal record: %v, %d calls", err, calls)
+		}
+		answer = ErrPlanRecord
+		_, err := w.plan()
+		w.refusedAs("another record", err, ErrPlanRecord, "record-differs, run define again")
+		if !errors.Is(err, ErrPlanInvalid) || !strings.Contains(err.Error(), "run define again") {
+			t.Errorf("the refusal is %v", err)
+		}
+		w.log, answer = nil, errors.New("sent-code")
+		_, err = w.plan()
+		w.refusedAs("a file without a record", err, ErrPlanInvalid, "sent-code")
 	})
 
 	t.Run("RootWordsUnchanged", func(t *testing.T) {

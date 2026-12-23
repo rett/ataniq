@@ -242,6 +242,85 @@ func TestManagedDefineProfile(t *testing.T) {
 	})
 }
 
+// The desk's start request makes the card, through the composed planner.
+func TestStartCardComparesTheRecord(t *testing.T) {
+	setup := func(t *testing.T, define func(r *mrRig)) (*mrRun, *startFixture) {
+		t.Helper()
+		r := newControlRig(t)
+		if define != nil {
+			define(r)
+		}
+		x := newMRRun(t, r)
+		provisionSample(t, x)
+		f := newStartHarness(t, x)
+		x.home.rows = []homegate.SnapshotRow{mrRow(t, r, "sample")}
+		f.compose(t)
+		return x, f
+	}
+	refused := func(t *testing.T, x *mrRun, f *startFixture, code string) {
+		t.Helper()
+		before := x.log.String()
+		if r := f.request(); r.OK {
+			t.Fatalf("a card was made: %+v", r)
+		}
+		if log := strings.TrimPrefix(x.log.String(), before); !strings.Contains(log, "start plan of sample/lead: refused "+code+"\n") {
+			t.Fatalf("journal %q, want %q", log, code)
+		}
+	}
+	const again = "record-differs, run define again"
+	t.Run("ChangedFileNeedsANewDefine", func(t *testing.T) {
+		x, f := setup(t, nil)
+		provisionWords(t, x, "provider", "claude", "plan", sampleRuntime)
+		defineSample(t, f.m, "defined")
+		f.openWindow(t, "sample")
+		for _, w := range [][2]string{
+			{"default", sampleRuntime},
+			{"plan", `"runtime":"claude","runtime_version":"2.1.326"`},
+			{"plan", `"runtime":"codex","runtime_version":"2.1.325"`},
+		} {
+			provisionWords(t, x, "provider", "claude", w[0], w[1])
+			refused(t, x, f, again)
+		}
+		provisionWords(t, x, "ask", "claude", "plan", sampleRuntime)
+		refused(t, x, f, "card-class")
+		provisionDefineProject(t, x, "sample", sampleInputs(t))
+		refused(t, x, f, again)
+
+		raw := provisionWords(t, x, "provider", "claude", "default", sampleRuntime)
+		refused(t, x, f, again)
+		defineSample(t, f.m, "updated")
+		card, _ := f.pendingStartCard(f.card())
+		if card.Start.ProfileDigest != sampleRequested(t, f.m).Digest() || card.Start.Definition.SHA256 != managedprovision.Digest(raw) {
+			t.Fatalf("card %+v", card.Start)
+		}
+	})
+	// A lead registered before define read the file: its journal holds the
+	// constant, and no new define is needed.
+	present := func(r *mrRig) {
+		a := leadregistry.Assignment{Head: r.head("sample"), PublicDigest: mrHex("1d2c3b4a"),
+			Ledger: leadregistry.LedgerRef{Digest: mrHex("9a8b7c6d"), LedgerID: mrLedger, Sequence: 5}}
+		if _, err := r.reg.DefineBound(mrRole(r.t, "sample"), leadregistry.ManagerAtaniq, leadregistry.Requested{
+			Provider: "claude", Version: "standin", Model: "standin", Effort: "none", PermissionMode: "none", AccessMode: "workspace",
+		}, a); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	t.Run("StandInOfThePresentRelease", func(t *testing.T) {
+		_, f := setup(t, present)
+		f.openWindow(t, "sample")
+		card, _ := f.pendingStartCard(f.card())
+		if card.Start.ProfileDigest != standInDigest {
+			t.Fatalf("card profile digest %s", card.Start.ProfileDigest)
+		}
+	})
+	t.Run("ProviderOfThePresentRelease", func(t *testing.T) {
+		x, f := setup(t, present)
+		provisionWords(t, x, "provider", "claude", "plan", sampleRuntime)
+		f.openWindow(t, "sample")
+		refused(t, x, f, again)
+	})
+}
+
 func TestManagedDefine(t *testing.T) {
 	setup := defineFixture
 	checkHome := func(t *testing.T, m *managedDaemon) {
