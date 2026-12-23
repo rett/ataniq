@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,7 +88,7 @@ func TestDevGuardHook(t *testing.T) {
 	}
 	for b := byte(1); b < ' '; b++ {
 		if b != '\t' && b != '\n' && b != '\r' {
-			cases = append(cases, hookCase{"control byte " + string('a'+rune(b)/26) + string('a'+rune(b)%26), call("echo " + string(rune(b))), "not JSON text"})
+			cases = append(cases, hookCase{fmt.Sprintf("control byte %02x", b), call("echo " + string(rune(b))), "not JSON text"})
 		}
 	}
 
@@ -132,7 +133,7 @@ func TestDevGuardHook(t *testing.T) {
 // A hook whose standard input cannot be read at all denies too.
 func TestDevGuardHookUnreadableStdin(t *testing.T) {
 	for _, sh := range hookShells(t) {
-		dir, err := os.Open(t.TempDir())
+		dir, err := os.Open(".")
 		if err != nil {
 			t.Fatal(err)
 		}
