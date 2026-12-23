@@ -436,6 +436,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 		client := w + " env CLAUDE_CONFIG_DIR=" + v.ws + "/" + cfg + " DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 TERM=xterm-256color " + agent
 		maps.Copy(want, map[string][]string{
 			"off-check": {
+				"cat /proc/sys/net/vsock/child_ns_mode",
 				`grep -c -F -e '"allowManagedMcpServersOnly": true' -e '"allowedMcpServers": []' -e '"disableClaudeAiConnectors": true' -e '"disableRemoteControl": true' -e '"enableAllProjectMcpServers": false' -e '"enableArtifact": false' -- ` + src + "/managed-settings.json",
 				w + ` sh -c 'test -d "$0" && test ! -e "$0/.mcp.json" && test ! -L "$0/.mcp.json" && test ! -e "$0/.claude" && test ! -L "$0/.claude" && echo neither is there' state/leads/lead/tree`,
 				w + " ls -A " + cfg,
@@ -1450,9 +1451,10 @@ func dlakClaudeSignIn(t *testing.T) {
 	}
 
 	for id, phrases := range map[string][]string{
-		"off-check": {"must print 6", "meant to keep connectors", "That is on paper. The first start shows whether the client honours them.", "On anything else stop and report. Do not sign in."},
-		"trust":     {"never overwrite the file"},
-		"account":   {"cannot end one login alone, stop, do not sign in, and tell the lead"},
+		"off-check": {"The first command must print local.", "The other host needs are in docs/managed-provisioning.md, under What the network limit needs on the host. Check them before the sign-in too.",
+			"The second must print 6:", "The third must print the words neither is there:", "The fourth must print exactly CLAUDE.md and skills,", "meant to keep connectors", "That is on paper. The first start shows whether the client honours them.", "On anything else stop and report. Do not sign in."},
+		"trust":   {"never overwrite the file"},
+		"account": {"cannot end one login alone, stop, do not sign in, and tell the lead"},
 		"sign-in": {"No agent types this step.", "Sign in only while no stamp exists and no lead has run in this workspace.",
 			"The first command must not show .credentials.json.", "If it asks for anything else, stop.",
 			"Once the code was entered, count it as a sign-in, however the client ends. Before a second try, or if you give up, do the first two commands of sign-in-check, then end-login and remove-login."},
@@ -1507,8 +1509,8 @@ func dlakClaudePaths(t *testing.T) {
 		n    int
 		want string
 	}{
-		{"off-check", 1, "' " + rel(l.Tree())},
-		{"off-check", 2, "ls -A " + rel(cfg)},
+		{"off-check", 2, "' " + rel(l.Tree())},
+		{"off-check", 3, "ls -A " + rel(cfg)},
 		{"sign-in", 0, "ls -A " + rel(cfg)},
 		{"sign-in-check", 0, "-- " + rel(cfg) + "/.credentials.json"},
 		{"sign-in-check", 1, "ls -A " + rel(cfg)},
@@ -1532,15 +1534,15 @@ func dlakClaudePaths(t *testing.T) {
 }
 
 // dlakClaudeOffCheck: each fixed string of off-check matches one line of the
-// pack's settings, so the command prints 6 on the file the kit installs.
+// pack's settings, so the second command prints 6 on the file the kit installs.
 func dlakClaudeOffCheck(t *testing.T) {
 	cmds := dlakStepByID(dlakClaudeSteps(t), "off-check").cmds
-	if len(cmds) == 0 {
-		t.Fatal("off-check has no command")
+	if len(cmds) < 2 {
+		t.Fatal("off-check has no second command")
 	}
 	settings := strings.Split(string(dlakRead(t, dlakPack+"managed-settings.json")), "\n")
 	matched := map[int]bool{}
-	args := regexp.MustCompile(` -e '([^']*)'`).FindAllStringSubmatch(cmds[0], -1)
+	args := regexp.MustCompile(` -e '([^']*)'`).FindAllStringSubmatch(cmds[1], -1)
 	for _, g := range args {
 		n := 0
 		for i, l := range settings {
@@ -1716,10 +1718,10 @@ func dlakClaudeTrustCheck(t *testing.T) {
 	}
 }
 
-// dlakClaudeOffCheckTree: the second command of off-check says its words only for
+// dlakClaudeOffCheckTree: the third command of off-check says its words only for
 // a tree that is there and holds neither name, not even as a dangling link.
 func dlakClaudeOffCheckTree(t *testing.T) {
-	inner := dlakInner(t, "off-check", 1)
+	inner := dlakInner(t, "off-check", 2)
 	for _, c := range []struct {
 		name  string
 		make  func(tree string) error
@@ -2251,13 +2253,11 @@ func dlakDocSafeModes(t *testing.T) {
 	row := instructionRow(t, "qualification/devlaunch/agent-kit.sh")
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only, never as root")
 	requirePhrases(t, row,
-		"It writes into a new folder outside the checkout",
-		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host",
-		"The kit refuses a production marker of `internal/hostlayout` or missing dev folders or probe",
-		"The kit never runs as root and runs none of the printed steps",
-		"It installs no file, writes no unit file, starts no unit and runs no agent and no executable of the managed path",
-		"It never runs `git`, `runuser` or `install` itself",
+		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host, into a new folder outside the checkout",
+		"It refuses production markers and missing dev folders or probe",
+		"It never runs as root, runs no printed step, agent, `git`, `runuser`, `install` or managed-path executable, installs no file and writes or starts no unit",
 		"No agent types a printed `owner` or `root, owner` step (the sign-in and its end).",
+		"Outside the sandbox none reads anything below a signed-in workspace's state folder or runs the installed agent.",
 		"Every start needs the seat decision", "`./tests/ -run DevLaunchAgentKit`", "(qualification/devlaunch/README.md#the-agent-kit)")
 	forbidPhrases(t, row, strings.Fields("deploy.sh deploy-root.sh prepare.sh unitproof.sh install.sh canary-prepare.sh canary-run.sh canary-reset.sh qualify.sh ap14-level1.sh svc-users.sh desk-kit.sh scratch-seat")...)
 	requirePhrases(t, string(dlakRead(t, dlakReadme)), "stand-in that `make canary-build` builds")
@@ -2267,9 +2267,8 @@ func dlakDocWho(t *testing.T) {
 	const who = "on the scratch machine they are the lead's, each logged; on every other host they are the owner's hand, as root"
 	const outside = "outside those printed steps no agent runs the prepare mode on a host"
 	row := instructionRow(t, "qualification/devlaunch/agent-kit.sh")
-	requirePhrases(t, row, "The lead types the printed root steps on scratch, each logged",
-		"On every other host only the owner types them by hand as root", "The printed steps run `ataniq-probe --managed-prepare` as the workload user",
-		"Outside those printed steps no agent runs the prepare mode on a host")
+	requirePhrases(t, row, "The lead types the printed root steps on scratch, each logged, elsewhere only the owner by hand as root",
+		"Only these steps run `ataniq-probe --managed-prepare` on a host, as the workload user")
 	forbidPhrases(t, strings.ToLower(row), "never by an agent")
 	readme := string(dlakRead(t, dlakReadme))
 	i := strings.Index(readme, "\n## The agent kit\n")

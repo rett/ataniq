@@ -159,6 +159,11 @@ fails or lacks its line, or if it cannot check either journal folder.
 The helper checks the seat's help only for a marked seat. The lead keeps
 the markers and deploys a revision that understands the journals.
 
+A start card whose permission mode has a capital letter, for example
+`acceptEdits`, sets no marker, so the helper does not see it. Once the owner
+approved or denied such a card, deploy only a seat that knows these modes. See
+[Before rolling back the daemon or seat](../../docs/seat-gate.md#before-rolling-back-the-daemon-or-seat).
+
 ### Managed control checks
 
 The owner reinstalls the reviewed helper from step 2 with this change.
@@ -641,10 +646,17 @@ them. The self-test computes on samples and starts nothing. See the
 A second group of cases proves the network limit of managed leads, policy
 `drop-local/1`. `internal/leadsandbox/sandboxnet` holds the policy. The script
 has a copy of its values (`NET_DENY4` and the other `NET_` values at the top),
-and a test compares the two. The limit is a systemd address filter on the
-workload's unit and three more pasta options: `-4`, and `--dns-forward` and
-`--dns-host`, which hand queries for one documentation address to the host's stub
-resolver. A managed start gives pasta these options and writes the one resolver
+and a test compares the two. The limit has three parts:
+
+- a systemd address filter on the workload's unit;
+- three more pasta options: `-4`, and `--dns-forward` and `--dns-host`, which hand
+  queries for one documentation address to the host's stub resolver;
+- the host's vsock setting, `net.vsock.child_ns_mode = local`.
+
+This group exercises neither the vsock setting nor the vsock part of assertion
+12: see
+[the network limit](../../docs/lead-sandbox.md#the-network-limit-of-a-managed-lead).
+A managed start gives pasta the options above and writes the one resolver
 line. The launcher sets the address filter of every managed workload unit in the
 call that starts it: the policy's two lists, and in the deny list also the
 host's own IPv4 addresses that the policy does not deny already, except loopback.
@@ -1117,6 +1129,11 @@ once the one before it is up:
 If the machine uses the render pair, its units start as in step 5 of
 [The render pair on the scratch machine](#the-render-pair-on-the-scratch-machine).
 
+After each boot, and before a start card is asked for, also check the host's
+vsock setting: `cat /proc/sys/net/vsock/child_ns_mode` must print `local`.
+Without it no managed lead starts. See
+[What the network limit needs on the host](../../docs/managed-provisioning.md#what-the-network-limit-needs-on-the-host).
+
 The lead types the root, lead starts in the root shell the owner gives it,
 each logged, as above. Every start still needs the seat decision.
 
@@ -1165,9 +1182,11 @@ provider calls`. The egress text and its revision are those of the network
 policy `drop-local/1` (`internal/leadsandbox/sandboxnet`). The code that judges
 the inputs file, in the prepare step, the holder and the starter, refuses a file
 that says anything else there. The filter that denies the addresses belongs to
-the workload unit; neither this kit nor the inputs file sets it. The other
-values of the card are root's statement for the dev build, not checked values;
-`--revision` sets the definition's revision.
+the workload unit; neither this kit nor the inputs file sets it. At define, at the
+start card and at each recheck the daemon holds a card of the class `stand-in` to
+this name, build and mode, and to an agent without arguments or environment. The
+other values of the card are root's statement for the dev build; `--revision` sets
+the definition's revision.
 
 The Claude lead's profile differs in these values. The rest, with the sandbox
 and egress words, is the same.
@@ -1193,6 +1212,9 @@ What to know before a Claude lead's first start:
 - Use a new project and workspace, never a stand-in's. Never use a Claude lead's
   workspace for a stand-in afterwards either. The project must not be in the
   render gate's peers file.
+- No managed lead starts unless `cat /proc/sys/net/vsock/child_ns_mode` prints
+  `local` on the host. Check this and the other host needs before the sign-in:
+  see [What the network limit needs on the host](../../docs/managed-provisioning.md#what-the-network-limit-needs-on-the-host).
 - The trust entry and the owner's sign-in come before the first start. The kit
   prints the steps: see [The owner's sign-in](#the-owners-sign-in).
 - Keep a `.mcp.json` and a `.claude` out of the tree: `off-check` stops on
@@ -1204,8 +1226,9 @@ What to know before a Claude lead's first start:
 - The guard hook stops only its test word. Proof that hooks run: the command
   `echo ataniqguardprobe` is denied. The allow list is not a security boundary;
   the sandbox is.
-- The card's words, the budget included, are root's statement. Nothing enforces
-  the budget.
+- The daemon holds the card's name, build and permission mode to the inputs file
+  and to the lead's record. That the class is that of the mode is root's
+  statement, and so is the budget. Nothing enforces the budget.
 - `tools/pasta` is shared: the `agent` step replaces it for every lead on the
   host.
 
@@ -1469,14 +1492,19 @@ types either, the lead included. The lead types `off-check` and `trust`.
 **From the sign-in until the workspace is gone, no agent, the lead included,
 opens, searches, copies or archives the config folder or anything else below the
 workspace's state folder.** Root can, but does not. A failed start is searched
-through the journals of the holder, the launcher and the daemon.
+through the journals of the holder, the launcher and the daemon. The rule ends
+only when the workspace is removed. That is the owner's decision. It is done as
+root, after `remove-login`, and no kit prints a command for it yet.
 
 Five steps come after `prepare` and before `stamp`:
 
-1. `off-check` (root, lead): the installed settings hold the six lines below, the
-   lead's tree has no `.mcp.json` and no `.claude`, and the config folder holds
-   only the two mount points that `prepare` made, `CLAUDE.md` and `skills`. On
-   anything else nobody signs in.
+1. `off-check` (root, lead): the host's `net.vsock.child_ns_mode` is `local`, the
+   installed settings hold the six lines below, the lead's tree has no `.mcp.json`
+   and no `.claude`, and the config folder holds only the two mount points that
+   `prepare` made, `CLAUDE.md` and `skills`. On anything else nobody signs in. The
+   other host needs are in
+   [What the network limit needs on the host](../../docs/managed-provisioning.md#what-the-network-limit-needs-on-the-host)
+   and are checked before the sign-in too.
 2. `trust` (root, lead): the lead's first-run entry, `.claude.json` in the config
    folder. It says that onboarding is done and that the tree is trusted. The
    command never overwrites a file.
@@ -1513,8 +1541,9 @@ Two steps come after `start`, because they belong after the run:
    nothing and does not print the words: tell the lead. If the sign-in stored
    nothing, the failure only says that there was nothing to remove.
 
-What `off-check` shows: the installed settings hold these lines, which are meant
-to keep connectors, other tool servers, Remote Control and artifacts off.
+What `off-check` shows of the settings: the installed file holds these lines,
+which are meant to keep connectors, other tool servers, Remote Control and
+artifacts off.
 
 - `"allowManagedMcpServersOnly": true`
 - `"allowedMcpServers": []`
@@ -1523,7 +1552,7 @@ to keep connectors, other tool servers, Remote Control and artifacts off.
 - `"enableAllProjectMcpServers": false`
 - `"enableArtifact": false`
 
-It shows them on paper only. The first start shows whether the client honours
+It shows these on paper only. The first start shows whether the client honours
 them. The `check` step has already held the installed file to the kit's copy by
 its hash.
 
