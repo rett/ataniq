@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"ataniq/internal/assignment"
+	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homegate"
 	"ataniq/internal/homegate/frame"
 	"ataniq/internal/hostlayout"
@@ -93,9 +94,9 @@ func refuseDefine(t *testing.T, x *mrRun, m *managedDaemon, project, code string
 // sampleRuntime is the runtime and version of the golden's inputs object.
 const sampleRuntime = `"runtime":"claude","runtime_version":"2.1.325"`
 
-// provisionWords rewrites the sample's inputs file with a card class, a card
-// name, a permission mode and the runtime members of the inputs object.
-func provisionWords(t *testing.T, x *mrRun, class, name, mode, runtime string) []byte {
+// provisionWords rewrites the sample's inputs file with the card's class, name,
+// build and permission mode and the runtime members of the inputs object.
+func provisionWords(t *testing.T, x *mrRun, class, name, build, mode, runtime string) []byte {
 	t.Helper()
 	m, err := managedprovision.Decode(sampleInputs(t))
 	if err != nil {
@@ -104,7 +105,8 @@ func provisionWords(t *testing.T, x *mrRun, class, name, mode, runtime string) [
 	if !bytes.Contains(m.Inputs, []byte(sampleRuntime)) {
 		t.Fatal("the golden's runtime members moved")
 	}
-	m.Card.Provider.Class, m.Card.Provider.Name, m.Card.Provider.PermissionMode = class, name, mode
+	p := &m.Card.Provider
+	p.Class, p.Name, p.Build, p.PermissionMode = class, name, build, mode
 	m.Inputs = bytes.Replace(m.Inputs, []byte(sampleRuntime), []byte(runtime), 1)
 	raw, err := managedprovision.Encode(m)
 	if err != nil {
@@ -147,20 +149,21 @@ func TestManagedDefineProfile(t *testing.T) {
 				PermissionMode: mode, AccessMode: "workspace"}
 		}
 		// The class alone chooses: the other words do not turn a stand-in into
-		// a provider, or a provider into a stand-in.
+		// a provider, and a stand-in's name and build are not the runtime's.
 		for _, c := range []struct {
-			name, class, card, mode, runtime string
-			want                             leadregistry.Requested
+			name, class, card, build, mode, runtime string
+			want                                    leadregistry.Requested
 		}{
-			{"stand-in", "stand-in", "standin", "none", sampleRuntime, devStandInRequested()},
-			{"stand-in with provider words", "stand-in", "claude", "plan", sampleRuntime, devStandInRequested()},
-			{"claude", "provider", "claude", "plan", sampleRuntime, provider("claude", "2.1.325", "plan")},
-			{"codex", "provider", "codex", "default", `"runtime":"codex","runtime_version":"0.99.1"`, provider("codex", "0.99.1", "default")},
-			{"provider with stand-in words", "provider", "standin", "none", sampleRuntime, provider("claude", "2.1.325", "none")},
+			{"stand-in", "stand-in", "standin", "sample build", "none", sampleRuntime, devStandInRequested()},
+			{"stand-in with provider words", "stand-in", "claude", "2.1.325", "plan", sampleRuntime, devStandInRequested()},
+			{"ask", "ask", "claude", "2.1.325", "manual", sampleRuntime, provider("claude", "2.1.325", "manual")},
+			{"plan", "plan", "claude", "2.1.325", "plan", sampleRuntime, provider("claude", "2.1.325", "plan")},
+			{"accept-edits", "accept-edits", "claude", "2.1.325", "acceptEdits", sampleRuntime, provider("claude", "2.1.325", "acceptEdits")},
+			{"codex", "ask", "codex", "0.99.1", "default", `"runtime":"codex","runtime_version":"0.99.1"`, provider("codex", "0.99.1", "default")},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				x, m := setup(t)
-				provisionWords(t, x, c.class, c.card, c.mode, c.runtime)
+				provisionWords(t, x, c.class, c.card, c.build, c.mode, c.runtime)
 				defineSample(t, m, "defined")
 				if got := sampleRequested(t, m); got != c.want {
 					t.Fatalf("recorded %+v, want %+v", got, c.want)
@@ -172,7 +175,7 @@ func TestManagedDefineProfile(t *testing.T) {
 	t.Run("ChangedFileUpdates", func(t *testing.T) {
 		x, m := setup(t)
 		defineSample(t, m, "defined")
-		provisionWords(t, x, "provider", "claude", "plan", sampleRuntime)
+		provisionWords(t, x, "plan", "claude", "2.1.325", "plan", sampleRuntime)
 		defineSample(t, m, "updated")
 		if got := sampleRequested(t, m); got.Version != "2.1.325" || got.PermissionMode != "plan" {
 			t.Fatalf("recorded %+v", got)
@@ -185,20 +188,34 @@ func TestManagedDefineProfile(t *testing.T) {
 	})
 	t.Run("Refusals", func(t *testing.T) {
 		x, m := setup(t)
-		for _, c := range []struct{ class, runtime, code string }{
-			{"ask", sampleRuntime, "card-class"},
-			{"standin", sampleRuntime, "card-class"},
-			{"provider", `"runtime":"other","runtime_version":"1"`, "provider-refused"},
-			{"provider", `"runtime":"","runtime_version":"1"`, "provider-refused"},
-			{"provider", `"runtime":"claude"`, "inputs-runtime"},
-			{"provider", `"Runtime":"claude","runtime_version":"1"`, "inputs-runtime"},
-			{"provider", `"runtime":null,"runtime_version":"1"`, "inputs-runtime"},
-			{"provider", `"runtime":"claude","runtime_version":1`, "inputs-runtime"},
-			{"provider", `"runtime":"claude","runtime_version":""`, "profile-refused"},
-			{"provider", `"runtime":"claude","runtime_version":"1\n"`, "profile-refused"},
-			{"provider", `"runtime":"claude","runtime_version":"` + strings.Repeat("1", leadregistry.MaxFieldBytes+1) + `"`, "profile-refused"},
+		const v1 = `"runtime":"claude","runtime_version":"1"`
+		for _, c := range []struct{ class, name, build, runtime, code string }{
+			// Each of these but its class is a truthful provider lead.
+			{"no-prompt", "claude", "2.1.325", sampleRuntime, "card-class"},
+			{"bypass", "claude", "2.1.325", sampleRuntime, "card-class"},
+			{"provider", "claude", "2.1.325", sampleRuntime, "card-class"},
+			{"standin", "claude", "2.1.325", sampleRuntime, "card-class"},
+			{"acceptedits", "claude", "2.1.325", sampleRuntime, "card-class"},
+			{"plan", "other", "1", `"runtime":"other","runtime_version":"1"`, "provider-refused"},
+			{"plan", "claude", "1", `"runtime":"","runtime_version":"1"`, "provider-refused"},
+			{"plan", "claude", "1", `"runtime":"claude"`, "inputs-runtime"},
+			{"plan", "claude", "1", `"Runtime":"claude","runtime_version":"1"`, "inputs-runtime"},
+			{"plan", "claude", "1", `"runtime":null,"runtime_version":"1"`, "inputs-runtime"},
+			{"plan", "claude", "1", `"runtime":"claude","runtime_version":1`, "inputs-runtime"},
+			// The card names another provider or build than the inputs start.
+			{"plan", "claude", "1", `"runtime":"codex","runtime_version":"1"`, "card-provider"},
+			{"plan", "codex", "1", v1, "card-provider"},
+			{"plan", "standin", "1", v1, "card-provider"},
+			{"ask", "codex", "1", v1, "card-provider"},
+			{"accept-edits", "codex", "1", v1, "card-provider"},
+			{"plan", "claude", "2", v1, "card-provider"},
+			{"plan", "claude", "1.0", v1, "card-provider"},
+			{"plan", "claude", "1 ", v1, "card-provider"},
+			{"plan", "claude", "claude 1", v1, "card-provider"},
+			{"plan", "claude", "1", `"runtime":"claude","runtime_version":""`, "card-provider"},
+			{"plan", "claude", "1", `"runtime":"claude","runtime_version":"1\n"`, "card-provider"},
 		} {
-			provisionWords(t, x, c.class, "claude", "plan", c.runtime)
+			provisionWords(t, x, c.class, c.name, c.build, "plan", c.runtime)
 			refuseDefine(t, x, m, "sample", c.code)
 		}
 		if _, err := m.reg.Get(mrRole(t, "sample")); !errors.Is(err, leadregistry.ErrNoRole) {
@@ -207,7 +224,7 @@ func TestManagedDefineProfile(t *testing.T) {
 	})
 	t.Run("BadModeWords", func(t *testing.T) {
 		x, m := setup(t)
-		good := provisionWords(t, x, "provider", "claude", "plan", sampleRuntime)
+		good := provisionWords(t, x, "plan", "claude", "2.1.325", "plan", sampleRuntime)
 		// The file's grammar refuses these before define reads the mode.
 		for _, mode := range []string{"", "accept_edits", "a b", strings.Repeat("a", 33)} {
 			raw := bytes.Replace(good, []byte(`"permission_mode":"plan"`), []byte(`"permission_mode":"`+mode+`"`), 1)
@@ -270,23 +287,23 @@ func TestStartCardComparesTheRecord(t *testing.T) {
 	const again = "record-differs, run define again"
 	t.Run("ChangedFileNeedsANewDefine", func(t *testing.T) {
 		x, f := setup(t, nil)
-		provisionWords(t, x, "provider", "claude", "plan", sampleRuntime)
+		provisionWords(t, x, "plan", "claude", "2.1.325", "plan", sampleRuntime)
 		defineSample(t, f.m, "defined")
 		f.openWindow(t, "sample")
-		for _, w := range [][2]string{
-			{"default", sampleRuntime},
-			{"plan", `"runtime":"claude","runtime_version":"2.1.326"`},
-			{"plan", `"runtime":"codex","runtime_version":"2.1.325"`},
+		for _, w := range [][4]string{
+			{"claude", "2.1.325", "default", sampleRuntime},
+			{"claude", "2.1.326", "plan", `"runtime":"claude","runtime_version":"2.1.326"`},
+			{"codex", "2.1.325", "plan", `"runtime":"codex","runtime_version":"2.1.325"`},
 		} {
-			provisionWords(t, x, "provider", "claude", w[0], w[1])
+			provisionWords(t, x, "plan", w[0], w[1], w[2], w[3])
 			refused(t, x, f, again)
 		}
-		provisionWords(t, x, "ask", "claude", "plan", sampleRuntime)
+		provisionWords(t, x, "no-prompt", "claude", "2.1.325", "plan", sampleRuntime)
 		refused(t, x, f, "card-class")
 		provisionDefineProject(t, x, "sample", sampleInputs(t))
 		refused(t, x, f, again)
 
-		raw := provisionWords(t, x, "provider", "claude", "default", sampleRuntime)
+		raw := provisionWords(t, x, "ask", "claude", "2.1.325", "default", sampleRuntime)
 		refused(t, x, f, again)
 		defineSample(t, f.m, "updated")
 		card, _ := f.pendingStartCard(f.card())
@@ -294,6 +311,76 @@ func TestStartCardComparesTheRecord(t *testing.T) {
 			t.Fatalf("card %+v", card.Start)
 		}
 	})
+	// The record equals the file in both cases below: the card's words alone
+	// are untrue, and the journal's code shows that the rule on them refused.
+	truthful := func(t *testing.T, x *mrRun) {
+		t.Helper()
+		provisionWords(t, x, "accept-edits", "claude", "2.1.325", "acceptEdits", sampleRuntime)
+	}
+	untrue := map[string]func(*testing.T, *mrRun){
+		"name": func(t *testing.T, x *mrRun) {
+			provisionWords(t, x, "accept-edits", "codex", "2.1.325", "acceptEdits", sampleRuntime)
+		},
+		"build": func(t *testing.T, x *mrRun) {
+			provisionWords(t, x, "accept-edits", "claude", "2.1.326", "acceptEdits", sampleRuntime)
+		},
+	}
+	const cardLine = "start plan of sample/lead: refused card-provider\n"
+	for name, change := range untrue {
+		t.Run("UntrueCardAfterDefine/"+name, func(t *testing.T) {
+			x, f := setup(t, nil)
+			truthful(t, x)
+			defineSample(t, f.m, "defined")
+			f.openWindow(t, "sample")
+			change(t, x)
+			refused(t, x, f, "card-provider")
+
+			truthful(t, x)
+			id := f.card()
+			card, _ := f.pendingStartCard(id)
+			if p := card.Start.Provider; p.Name != "claude" || p.Build != "2.1.325" || p.PermissionMode != "acceptEdits" || p.Class != "accept-edits" {
+				t.Fatalf("the card's provider is %+v", p)
+			}
+			f.approve(id)
+			change(t, x)
+			before := x.log.String()
+			if r := f.start(id, "changed-file"); r.OK || len(f.home.calls) != 0 {
+				t.Fatalf("a start of a changed file: %+v, binds %d", r, len(f.home.calls))
+			}
+			if log := strings.TrimPrefix(x.log.String(), before); !strings.Contains(log, cardLine) {
+				t.Fatalf("journal %q", log)
+			}
+		})
+		t.Run("UntrueCardAtTheRechecks/"+name, func(t *testing.T) {
+			x, f := setup(t, nil)
+			truthful(t, x)
+			defineSample(t, f.m, "defined")
+			f.openWindow(t, "sample")
+			id := f.card()
+			f.approve(id)
+			driven := false
+			f.driveWith(func(ctx context.Context, _ StartGrant, rc StartRechecks, adm *deskcontrol.Admission) DriveResult {
+				driven = true
+				if err := rc.recheck(ctx, adm, true); err != nil {
+					t.Errorf("the recheck of an unchanged file: %v", err)
+				}
+				change(t, x)
+				for _, beforeBind := range []bool{true, false} {
+					before := x.log.String()
+					err := rc.recheck(ctx, adm, beforeBind)
+					if log := strings.TrimPrefix(x.log.String(), before); err == nil || !strings.Contains(log, cardLine) {
+						t.Errorf("recheck before the bind %v: %v, journal %q", beforeBind, err, log)
+					}
+				}
+				return DriveResult{Result: resultNotDone, Reason: startTargetMoved}
+			})
+			f.start(id, "rechecked")
+			f.m.startWorkers.Wait()
+			if !driven {
+				t.Fatal("the start did not reach the drive")
+			}
+		})
+	}
 	// A lead registered before define read the file: its journal holds the
 	// constant, and no new define is needed.
 	present := func(r *mrRig) {
@@ -315,7 +402,7 @@ func TestStartCardComparesTheRecord(t *testing.T) {
 	})
 	t.Run("ProviderOfThePresentRelease", func(t *testing.T) {
 		x, f := setup(t, present)
-		provisionWords(t, x, "provider", "claude", "plan", sampleRuntime)
+		provisionWords(t, x, "plan", "claude", "2.1.325", "plan", sampleRuntime)
 		f.openWindow(t, "sample")
 		refused(t, x, f, again)
 	})

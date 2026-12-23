@@ -16,6 +16,7 @@ import (
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/managedprovision"
+	"ataniq/internal/pack"
 )
 
 // AdminDefine lets root define the held lead once. The row grants nothing.
@@ -59,36 +60,46 @@ func (s *Admin) devOperation(ctx context.Context, op AdminOp, decode func(any) e
 	return AdminDefined{Outcome: outcome}, nil
 }
 
-// The classes of root's card that define knows, and the word it records where
-// the value is only in the definition: the model and the effort of a provider
-// are words of the agent's command line, whose grammar is the provider pack's.
+// devClassStandIn is the one class of root's card that is not a class of the
+// launch policy. devInDefinition is the word define records where the value is
+// only in the definition: the model and the effort of a provider are words of
+// the agent's command line, whose grammar is the provider pack's.
 const (
-	devClassStandIn  = "stand-in"
-	devClassProvider = "provider"
-	devInDefinition  = "in-definition"
+	devClassStandIn = "stand-in"
+	devInDefinition = "in-definition"
 )
 
 // The define codes of an inputs file that gives no profile. A version 1 file
 // has no card and gives the planner's planFactsAbsent.
 const (
-	defineCardClass = "card-class"
-	defineRuntime   = "inputs-runtime"
-	defineProvider  = "provider-refused"
-	defineProfile   = "profile-refused"
+	defineCardClass    = "card-class"
+	defineCardProvider = "card-provider"
+	defineRuntime      = "inputs-runtime"
+	defineProvider     = "provider-refused"
+	defineProfile      = "profile-refused"
 )
 
 // devRequested is the profile the registry records for the lead of root's
 // inputs file, or an error whose text is a define code. The card's class alone
 // chooses the form. The registry judges the values when they are recorded.
+//
+// The owner approves a start by the card, so a provider lead's card has the
+// words of the launch policy: the name is the runtime, the build its version,
+// and the class one of the policy's. Define refuses a name or a build that is
+// not the one the inputs start. It has no policy, so it cannot say whether the
+// mode is one of the provider's or the class is that mode's.
 func devRequested(m managedprovision.Managed) (leadregistry.Requested, error) {
 	if m.Card == nil {
 		return leadregistry.Requested{}, errors.New(planFactsAbsent)
 	}
-	switch m.Card.Provider.Class {
+	card := m.Card.Provider
+	switch pack.ModeClass(card.Class) {
 	case devClassStandIn:
 		return devStandInRequested(), nil
-	case devClassProvider:
+	case pack.Ask, pack.Plan, pack.AcceptEdits:
 	default:
+		// The policy's other classes, no-prompt and bypass, are refused with
+		// the unknown words: a dev lead without prompts is not offered here.
 		return leadregistry.Requested{}, errors.New(defineCardClass)
 	}
 	// A map keeps the member names exact. The holder refuses unknown and
@@ -103,8 +114,11 @@ func devRequested(m managedprovision.Managed) (leadregistry.Requested, error) {
 	if p != leadregistry.ProviderClaude && p != leadregistry.ProviderCodex {
 		return leadregistry.Requested{}, errors.New(defineProvider)
 	}
+	if card.Name != *runtime || card.Build != *version {
+		return leadregistry.Requested{}, errors.New(defineCardProvider)
+	}
 	return leadregistry.Requested{Provider: p, Version: *version, Model: devInDefinition, Effort: devInDefinition,
-		PermissionMode: m.Card.Provider.PermissionMode, AccessMode: "workspace"}, nil
+		PermissionMode: card.PermissionMode, AccessMode: "workspace"}, nil
 }
 
 // The dev stand-in has no provider. Its actual executable is root's input.
@@ -221,7 +235,9 @@ func (m *managedDaemon) publishDefinition(role leadrole.Role, requested leadregi
 func init() { planRecordCheck = devRecordCheck }
 
 // devRecordCheck is the planner's comparison of a lead's record with root's
-// inputs file: the record must be the one define makes of the file now.
+// inputs file: the record must be the one define makes of the file now. It
+// runs at the start card and at each recheck, so a file changed after define
+// is refused there with define's own codes.
 func devRecordCheck(recorded leadregistry.Requested, file managedprovision.Managed) error {
 	want, err := devRequested(file)
 	if err != nil {

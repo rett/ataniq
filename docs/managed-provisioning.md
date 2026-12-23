@@ -96,6 +96,25 @@ printable ASCII (no quote, backslash, angle bracket or ampersand):
 The three rules must be `true`: a file cannot state a start the card refuses. A
 refusal names the member and never its value.
 
+For a provider lead the four words of `provider` are those of the launch policy:
+
+| Word | Value for a provider lead |
+|---|---|
+| `name` | the `runtime` of `inputs`, exactly |
+| `build` | the `runtime_version` of `inputs`, exactly |
+| `permission_mode` | the provider's own name of the mode, for example `acceptEdits` |
+| `class` | the policy's class of that mode: `ask`, `plan` or `accept-edits` |
+
+The dev launch build's `admin define` refuses a `name` or a `build` that is not
+the one in `inputs` (`card-provider` in the daemon's journal). It refuses the
+policy's classes `no-prompt` and `bypass` and every unknown class
+(`card-class`), because a dev lead without prompts is not offered. The start
+card and each recheck of a start apply the same rules, so a file changed after
+define is refused there too. Define has no launch policy: whether the mode is
+one of the provider's, and whether the class is that mode's, stays root's
+statement. The class `stand-in` is the one exception. It marks the stand-in
+agent, whose other words are not compared.
+
 ## Root's words on the start card
 
 The daemon of the dev launch build reads the file by the same rule to plan a
@@ -104,7 +123,10 @@ of the registry's requested provider profile in `profile_digest`. The card
 shows the file's `card` and `workspace`. Its `definition.sha256` covers the
 exact file bytes, including the sandbox profile digest. A changed file
 changes the plan and voids the grant. The card's role is the canonical role
-text, `P/lead`. These are root's statement, not checked values. A release build
+text, `P/lead`. Define records the profile of the lead's next start. A lead that
+runs keeps the profile of its own launch, which its launch record holds. Except
+for a provider lead's `name` and `build` (above), the words of `card` are root's
+statement, not checked values. A release build
 refuses to plan a start from them (`start-facts-unchecked`, before it reads
 anything) until the provider, sandbox, definition and budget have their own
 design. A version 1 file raises no card.
