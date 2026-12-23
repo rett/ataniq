@@ -47,13 +47,23 @@ type sendHolderFake struct {
 	statuses int
 	injects  []sendInject
 	answer   func(id, text string) (wire.Response, error)
+	// ctx is the context of the latest status request: an authenticated
+	// request's, with its principal and connection.
+	ctx context.Context
+	// inStatus, when set, runs in each status request before it answers.
+	inStatus func()
 }
 
-func (f *sendHolderFake) takesMessages(_ context.Context, _ clientapi.Principal, _ string, _ deskcontrol.LaunchID) bool {
+func (f *sendHolderFake) takesMessages(ctx context.Context, _ clientapi.Principal, _ string, _ deskcontrol.LaunchID) bool {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.statuses++
-	return f.takes
+	f.ctx = ctx
+	takes, hook := f.takes, f.inStatus
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return takes
 }
 
 func (f *sendHolderFake) inject(_ context.Context, _ clientapi.Principal, target string, launch deskcontrol.LaunchID, id, text string) (wire.Response, error) {
@@ -266,6 +276,7 @@ func TestManagedSend(t *testing.T) {
 	t.Run("UncertainLocksTheLaunch", testSendLock)
 	t.Run("RestartReadsTheLocks", testSendRestart)
 	t.Run("LockAfterALostOutcome", testSendLockLostOutcome)
+	t.Run("TwoSendsAtOnce", testSendAtOnce)
 	t.Run("NotOfferedSpendsNothing", testSendNotOffered)
 	t.Run("WaiverCheckedAtEachSend", testSendPermit)
 	t.Run("SixAMinute", testSendRate)
@@ -580,6 +591,210 @@ func testSendLockLostOutcome(t *testing.T) {
 			t.Fatalf("locks after the restart %v, want s2", got)
 		}
 	})
+}
+
+// sendReply is the answer of a direct call of the handler.
+type sendReply struct {
+	receipt   clientapi.LeadReceipt
+	admission string
+}
+
+// waitFor reads ch, or fails the test after ten seconds of real time.
+func waitFor[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(10 * time.Second):
+		t.Fatalf("no %s within ten seconds", what)
+		panic("unreachable")
+	}
+}
+
+// waitIn reads ch in a goroutine that is not the test's, or reports an error
+// after ten seconds of real time and returns false.
+func waitIn[T any](t *testing.T, ch <-chan T, what string) (T, bool) {
+	select {
+	case v := <-ch:
+		return v, true
+	case <-time.After(10 * time.Second):
+		t.Errorf("no %s within ten seconds", what)
+		var zero T
+		return zero, false
+	}
+}
+
+// quiet holds that ch gives nothing for a short real time: the call it
+// answers is still waiting.
+func quiet[T any](t *testing.T, ch <-chan T, what string) {
+	t.Helper()
+	select {
+	case v := <-ch:
+		t.Fatalf("%s answered early: %v", what, v)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// atOnce is a desk whose sends can be called side by side: one connection
+// answers one request at a time, so the handler is called directly, with
+// the context of an authenticated request that the holder fake kept.
+type atOnce struct {
+	*sendFixture
+	ctx context.Context
+	ops *deskOperations
+	// entered gets the message ID of each inject request that blocks, and
+	// release its answer.
+	entered chan string
+	release chan func(string, string) (wire.Response, error)
+}
+
+func newAtOnce(t *testing.T) *atOnce {
+	f := newSendFixture(t)
+	f.openWindow(deskcontrol.OpSend)
+	f.want("w0", "", resultDone, "")
+	f.holder.mu.Lock()
+	ctx := f.holder.ctx
+	f.holder.mu.Unlock()
+	ops, ok := f.x.desk.h.(*deskOperations)
+	if ctx == nil || !ok {
+		t.Fatal("no request context or no handler")
+	}
+	a := &atOnce{sendFixture: f, ctx: ctx, ops: ops, entered: make(chan string, 4), release: make(chan func(string, string) (wire.Response, error))}
+	return a
+}
+
+// blockInject makes the inject request for id wait for release; every other
+// is submitted.
+func (a *atOnce) blockInject(id string) {
+	a.holder.set(true, func(got, text string) (wire.Response, error) {
+		if got != id {
+			return injectSubmitted(got, text)
+		}
+		a.entered <- got
+		answer, ok := waitIn(a.t, a.release, "release of "+got)
+		if !ok {
+			return wire.Response{}, errors.New("never released")
+		}
+		return answer(got, text)
+	})
+}
+
+// call runs one send in its own goroutine.
+func (a *atOnce) call(id, uncertain string) <-chan sendReply {
+	out := make(chan sendReply, 1)
+	raw := json.RawMessage(a.params(id, uncertain, "hello"))
+	go func() {
+		v, fail := a.ops.send(a.ctx, a.target, raw)
+		if fail != nil {
+			out <- sendReply{receipt: clientapi.LeadReceipt{Result: "refused " + string(fail.Code)}}
+			return
+		}
+		b, err := json.Marshal(v)
+		got, derr := clientapi.DecodeDeskReceipt(b, id)
+		var adm struct {
+			Admission string `json:"admission"`
+		}
+		if err != nil || derr != nil || json.Unmarshal(b, &adm) != nil {
+			out <- sendReply{receipt: clientapi.LeadReceipt{Result: fmt.Sprintf("unreadable %s", b)}}
+			return
+		}
+		out <- sendReply{got, adm.Admission}
+	}()
+	return out
+}
+
+func (a *atOnce) injects() int { return len(a.holder.calls()) }
+
+// testSendAtOnce holds sends that arrive while another is in progress.
+func testSendAtOnce(t *testing.T) {
+	done := clientapi.LeadReceipt{Result: resultDone}
+	// The same command twice, the second while the first is in the holder's
+	// status call: the second waits for the first and gets its receipt.
+	t.Run("SameIDWhileInStatus", func(t *testing.T) {
+		a := newAtOnce(t)
+		inStatus, out := make(chan struct{}), make(chan struct{})
+		a.holder.mu.Lock()
+		a.holder.inStatus = func() {
+			a.holder.mu.Lock()
+			a.holder.inStatus = nil
+			a.holder.mu.Unlock()
+			close(inStatus)
+			waitIn(t, out, "the end of the status call")
+		}
+		a.holder.mu.Unlock()
+		first := a.call("c1", "")
+		waitFor(t, inStatus, "the status call")
+		second := a.call("c1", "")
+		quiet(t, second, "the second send")
+		close(out)
+		r1, r2 := waitFor(t, first, "the first reply"), waitFor(t, second, "the second reply")
+		done.Launch = a.launch
+		if r1.receipt != done || r2 != r1 || r1.admission == "" {
+			t.Fatalf("replies %+v and %+v", r1, r2)
+		}
+		if n := a.injects(); n != 2 {
+			t.Fatalf("%d inject requests, want 2 (w0 and c1)", n)
+		}
+	})
+
+	// The same command twice, the second while the first is in the
+	// holder's inject call: the second gets the admitted command's pending
+	// receipt at once, and a repeat after the first ended its receipt.
+	t.Run("SameIDWhileInHolder", func(t *testing.T) {
+		a := newAtOnce(t)
+		a.blockInject("c1")
+		first := a.call("c1", "")
+		waitFor(t, a.entered, "the inject request")
+		r2 := waitFor(t, a.call("c1", ""), "the second reply")
+		if r2.receipt != (clientapi.LeadReceipt{Result: resultUncertain, Reason: "in-progress"}) {
+			t.Fatalf("the second reply %+v", r2)
+		}
+		a.release <- injectSubmitted
+		r1 := waitFor(t, first, "the first reply")
+		done.Launch = a.launch
+		if r1.receipt != done || r2.admission != r1.admission {
+			t.Fatalf("replies %+v and %+v", r1, r2)
+		}
+		if r3 := waitFor(t, a.call("c1", ""), "the repeat"); r3 != r1 {
+			t.Fatalf("the repeat %+v, want %+v", r3, r1)
+		}
+		if n := a.injects(); n != 2 {
+			t.Fatalf("%d inject requests, want 2 (w0 and c1)", n)
+		}
+	})
+
+	// Another send to the same launch while the first is in the holder waits
+	// for it, and then sees its result.
+	for _, c := range []struct {
+		name   string
+		answer func(string, string) (wire.Response, error)
+		first  clientapi.LeadReceipt
+		second clientapi.LeadReceipt
+		calls  int
+	}{
+		{"FirstUncertain", func(string, string) (wire.Response, error) { return wire.Response{}, errors.New("lost") },
+			clientapi.LeadReceipt{Result: resultUncertain, Reason: sendUnproven},
+			clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled}, 2},
+		{"FirstDone", injectSubmitted, clientapi.LeadReceipt{Result: resultDone}, clientapi.LeadReceipt{Result: resultDone}, 3},
+	} {
+		t.Run("OtherIDWhileInHolder"+c.name, func(t *testing.T) {
+			a := newAtOnce(t)
+			a.blockInject("d1")
+			first := a.call("d1", "")
+			waitFor(t, a.entered, "the inject request")
+			second := a.call("d2", "")
+			quiet(t, second, "the second send")
+			a.release <- c.answer
+			r1, r2 := waitFor(t, first, "the first reply"), waitFor(t, second, "the second reply")
+			c.first.Launch, c.second.Launch = a.launch, a.launch
+			if r1.receipt != c.first || r2.receipt != c.second {
+				t.Fatalf("replies %+v and %+v, want %+v and %+v", r1.receipt, r2.receipt, c.first, c.second)
+			}
+			if n := a.injects(); n != c.calls {
+				t.Fatalf("%d inject requests, want %d", n, c.calls)
+			}
+		})
+	}
 }
 
 func testSendNotOffered(t *testing.T) {
