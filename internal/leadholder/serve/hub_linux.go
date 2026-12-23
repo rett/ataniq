@@ -63,6 +63,10 @@ type client struct {
 	pid  int
 	cmd  string        // set before the client is claimed, and never changed
 	done chan struct{} // closed when the sender returned
+	// recorder marks the holder's own recorder (record_linux.go): it has no
+	// ticket and no slot, and its own check interval and poll. Set before it
+	// is registered, and never changed.
+	recorder bool
 
 	// Guarded by Server.mu.
 	deskConn     string // a managed holder's: the desk connection of the ticket's binding, set at the claim
@@ -328,7 +332,11 @@ func (s *Server) pointLocked(p *sessionpane.Pane, end uint64, now time.Time) {
 }
 
 func (s *Server) pushCheckLocked(c *client, end uint64, digest string, now time.Time) bool {
-	c.nextCheck = now.Add(s.cfg.CheckInterval)
+	every := s.cfg.CheckInterval
+	if c.recorder {
+		every = RecordCheckInterval
+	}
+	c.nextCheck = now.Add(every)
 	cp, err := wire.EncodeCheck(wire.Check{Position: end, Digest: digest})
 	if err != nil {
 		return false
