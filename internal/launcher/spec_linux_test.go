@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -96,6 +97,11 @@ func TestBuildSpec(t *testing.T) {
 	}
 	w := build(coord, unitid.Workload)
 	w.Stdio = &leadunit.Stdio{Input: pipe, Output: pipe, Error: pipe}
+	// A workload's spec without a network limit is for a comparison only.
+	if err := w.Validate(); !errors.Is(err, leadunit.ErrInvalidSpec) {
+		t.Errorf("the workload's spec without a network limit: %v", err)
+	}
+	w.Network = networkGolden()
 	if err := w.Validate(); err != nil {
 		t.Errorf("the workload's spec does not validate: %v", err)
 	}
@@ -110,6 +116,37 @@ func TestBuildSpec(t *testing.T) {
 	if _, err := buildSpec(specInput{Tuple: lead, Purpose: "other", Inst: inst, Proj: proj, Layout: tr.lay, Root: tr.root}); err == nil {
 		t.Error("a purpose that is neither holder nor workload")
 	}
+	// The network limit goes into a workload's spec as a copy, and a holder's
+	// never has one.
+	for _, tp := range []unitid.Tuple{lead, coord} {
+		n := networkGolden("203.0.113.7/32")
+		in := specInput{Tuple: tp, Purpose: unitid.Workload, Inst: inst, Proj: proj, Layout: tr.lay, Root: tr.root,
+			GoFile: tr.goFile(name(tp, unitid.Workload)), Network: n}
+		s, err := buildSpec(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.Deny[0], n.Allow[0] = n.Deny[1], n.Deny[1]
+		if !reflect.DeepEqual(s.Network, networkGolden("203.0.113.7/32")) {
+			t.Errorf("the workload of %s has the limit %+v", tp.Role, s.Network)
+		}
+		in.Purpose, in.GoFile = unitid.Holder, tr.goFile(name(tp, unitid.Holder))
+		if _, err := buildSpec(in); err == nil {
+			t.Errorf("the holder of %s was given a network limit", tp.Role)
+		}
+	}
+}
+
+// networkGolden is the network limit of a started workload, written out: the
+// denied prefixes of the policy drop-local/1, then the prefixes of the host's
+// own addresses, and the one allowed prefix.
+func networkGolden(host ...string) *leadunit.Network {
+	n := &leadunit.Network{Allow: []netip.Prefix{netip.MustParsePrefix("::1/128")}}
+	for _, p := range append([]string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "168.63.129.16/32", "169.254.0.0/16", "172.16.0.0/12",
+		"192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4", "::/0"}, host...) {
+		n.Deny = append(n.Deny, netip.MustParsePrefix(p))
+	}
+	return n
 }
 
 // testBuildSpecInputs checks the workload's last two arguments: the flag, and

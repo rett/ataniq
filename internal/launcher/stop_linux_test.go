@@ -466,8 +466,12 @@ func (rg *rig) specOfPurpose(t *testing.T, tp unitid.Tuple, p unitid.Purpose) le
 	if p == unitid.Workload {
 		stdio = &leadunit.Stdio{Input: r, Output: w, Error: w}
 	}
-	spec, err := buildSpec(specInput{Tuple: tp, Purpose: p, Inst: trust.instances[tInst16], Proj: trust.projects[tProject],
-		Layout: rg.tree.lay, Root: rg.tree.root, GoFile: rg.srv.cfg.GoFiles.Path(name), Stdio: stdio})
+	in := specInput{Tuple: tp, Purpose: p, Inst: trust.instances[tInst16], Proj: trust.projects[tProject],
+		Layout: rg.tree.lay, Root: rg.tree.root, GoFile: rg.srv.cfg.GoFiles.Path(name), Stdio: stdio}
+	if p == unitid.Workload {
+		in.Network = networkGolden()
+	}
+	spec, err := buildSpec(in)
 	if err != nil {
 		t.Fatal(err)
 	}

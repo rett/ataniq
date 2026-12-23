@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"sync"
@@ -34,6 +35,9 @@ type Server struct {
 	// slaves are the PTY slaves held for a holder name between start-holder
 	// and start-workload. A restart of the launcher loses them.
 	slaves map[string]*os.File
+	// journal is where the launcher writes the line of each network proof:
+	// its standard error, which the service manager keeps in the journal.
+	journal io.Writer
 }
 
 // New makes a Server. It reads the trust root (a failure is the error), makes
@@ -59,10 +63,16 @@ func New(cfg Config) (*Server, error) {
 	if cfg.PtraceScope == nil {
 		cfg.PtraceScope = ReadPtraceScope
 	}
+	if cfg.HostAddrs == nil {
+		cfg.HostAddrs = ReadHostAddrs
+	}
+	if cfg.NetProof == nil {
+		cfg.NetProof = ProveNetwork
+	}
 	if _, err := loadTrust(cfg.Root, cfg.Layout); err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, slaves: map[string]*os.File{}}
+	s := &Server{cfg: cfg, slaves: map[string]*os.File{}, journal: os.Stderr}
 	if s.cfg.GoFiles == nil {
 		s.cfg.GoFiles = newDiskGoFiles(&s.cfg)
 	}
@@ -243,8 +253,12 @@ func (s *Server) requestTrust(id *connIdent) (*trustRoot, *instanceConf, error) 
 }
 
 // handle serves one request and audits its final reply under the server's
-// mutex. Only the holder handoff waits outside the mutex. drop is true when
-// root's files no longer name the peer as the instance's daemon.
+// mutex. Only the holder's handoff and the proof of a started workload's network
+// limit wait outside the mutex: the launcher serves a stop of any launch
+// meanwhile, the same one included. The daemon's own stop of the role that
+// starts still waits for this reply, because the daemon holds the role's lock
+// during the start. drop is true when root's files no longer name the peer as
+// the instance's daemon.
 func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req brokerwire.Request) (ok *brokerwire.OK, ref *Refusal, drop bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -267,15 +281,18 @@ func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req broke
 		var wait *handoffWait
 		ok, ref, wait = rc.startHolder(req.(*brokerwire.StartHolderRequest))
 		if wait != nil {
-			s.mu.Unlock()
-			reported := wait.run(ctx)
-			s.mu.Lock()
-			if reported != nil {
+			if reported := s.unlocked(ctx, wait.run); reported != nil {
 				ok, ref = nil, reported
 			}
 		}
 	case brokerwire.KindStartWorkload:
-		ok, ref = rc.startWorkload(req.(*brokerwire.StartRequest))
+		var wait *networkWait
+		ok, ref, wait = rc.startWorkload(req.(*brokerwire.StartRequest))
+		if wait != nil {
+			if reported := s.unlocked(ctx, wait.run); reported != nil {
+				ok, ref = nil, reported
+			}
+		}
 	case brokerwire.KindConsumed:
 		ok, ref = rc.consumed(req.(*brokerwire.ConsumedRequest))
 	default:
@@ -283,6 +300,14 @@ func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req broke
 	}
 	s.uses.note(rc, id, kind, req, ref)
 	return ok, ref, false
+}
+
+// unlocked runs the continuation of a start outside the server's mutex, which
+// the caller holds, and takes the mutex again before it returns.
+func (s *Server) unlocked(ctx context.Context, run func(context.Context) *Refusal) *Refusal {
+	s.mu.Unlock()
+	defer s.mu.Lock()
+	return run(ctx)
 }
 
 // expect is what both launchrec checks need, from the instance file and the
