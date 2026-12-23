@@ -599,8 +599,8 @@ type sendReply struct {
 	admission string
 }
 
-// waitFor reads ch, or fails the test after ten seconds of real time.
-func waitFor[T any](t *testing.T, ch <-chan T, what string) T {
+// sendWait reads ch, or fails the test after ten seconds of real time.
+func sendWait[T any](t *testing.T, ch <-chan T, what string) T {
 	t.Helper()
 	select {
 	case v := <-ch:
@@ -611,9 +611,9 @@ func waitFor[T any](t *testing.T, ch <-chan T, what string) T {
 	}
 }
 
-// waitIn reads ch in a goroutine that is not the test's, or reports an error
+// sendWaitIn reads ch in a goroutine that is not the test's, or reports an error
 // after ten seconds of real time and returns false.
-func waitIn[T any](t *testing.T, ch <-chan T, what string) (T, bool) {
+func sendWaitIn[T any](t *testing.T, ch <-chan T, what string) (T, bool) {
 	select {
 	case v := <-ch:
 		return v, true
@@ -624,9 +624,9 @@ func waitIn[T any](t *testing.T, ch <-chan T, what string) (T, bool) {
 	}
 }
 
-// quiet holds that ch gives nothing for a short real time: the call it
+// sendQuiet holds that ch gives nothing for a short real time: the call it
 // answers is still waiting.
-func quiet[T any](t *testing.T, ch <-chan T, what string) {
+func sendQuiet[T any](t *testing.T, ch <-chan T, what string) {
 	t.Helper()
 	select {
 	case v := <-ch:
@@ -671,7 +671,7 @@ func (a *atOnce) blockInject(id string) {
 			return injectSubmitted(got, text)
 		}
 		a.entered <- got
-		answer, ok := waitIn(a.t, a.release, "release of "+got)
+		answer, ok := sendWaitIn(a.t, a.release, "release of "+got)
 		if !ok {
 			return wire.Response{}, errors.New("never released")
 		}
@@ -719,15 +719,15 @@ func testSendAtOnce(t *testing.T) {
 			a.holder.inStatus = nil
 			a.holder.mu.Unlock()
 			close(inStatus)
-			waitIn(t, out, "the end of the status call")
+			sendWaitIn(t, out, "the end of the status call")
 		}
 		a.holder.mu.Unlock()
 		first := a.call("c1", "")
-		waitFor(t, inStatus, "the status call")
+		sendWait(t, inStatus, "the status call")
 		second := a.call("c1", "")
-		quiet(t, second, "the second send")
+		sendQuiet(t, second, "the second send")
 		close(out)
-		r1, r2 := waitFor(t, first, "the first reply"), waitFor(t, second, "the second reply")
+		r1, r2 := sendWait(t, first, "the first reply"), sendWait(t, second, "the second reply")
 		done.Launch = a.launch
 		if r1.receipt != done || r2 != r1 || r1.admission == "" {
 			t.Fatalf("replies %+v and %+v", r1, r2)
@@ -744,18 +744,18 @@ func testSendAtOnce(t *testing.T) {
 		a := newAtOnce(t)
 		a.blockInject("c1")
 		first := a.call("c1", "")
-		waitFor(t, a.entered, "the inject request")
-		r2 := waitFor(t, a.call("c1", ""), "the second reply")
+		sendWait(t, a.entered, "the inject request")
+		r2 := sendWait(t, a.call("c1", ""), "the second reply")
 		if r2.receipt != (clientapi.LeadReceipt{Result: resultUncertain, Reason: "in-progress"}) {
 			t.Fatalf("the second reply %+v", r2)
 		}
 		a.release <- injectSubmitted
-		r1 := waitFor(t, first, "the first reply")
+		r1 := sendWait(t, first, "the first reply")
 		done.Launch = a.launch
 		if r1.receipt != done || r2.admission != r1.admission {
 			t.Fatalf("replies %+v and %+v", r1, r2)
 		}
-		if r3 := waitFor(t, a.call("c1", ""), "the repeat"); r3 != r1 {
+		if r3 := sendWait(t, a.call("c1", ""), "the repeat"); r3 != r1 {
 			t.Fatalf("the repeat %+v, want %+v", r3, r1)
 		}
 		if n := a.injects(); n != 2 {
@@ -781,11 +781,11 @@ func testSendAtOnce(t *testing.T) {
 			a := newAtOnce(t)
 			a.blockInject("d1")
 			first := a.call("d1", "")
-			waitFor(t, a.entered, "the inject request")
+			sendWait(t, a.entered, "the inject request")
 			second := a.call("d2", "")
-			quiet(t, second, "the second send")
+			sendQuiet(t, second, "the second send")
 			a.release <- c.answer
-			r1, r2 := waitFor(t, first, "the first reply"), waitFor(t, second, "the second reply")
+			r1, r2 := sendWait(t, first, "the first reply"), sendWait(t, second, "the second reply")
 			c.first.Launch, c.second.Launch = a.launch, a.launch
 			if r1.receipt != c.first || r2.receipt != c.second {
 				t.Fatalf("replies %+v and %+v, want %+v and %+v", r1.receipt, r2.receipt, c.first, c.second)
