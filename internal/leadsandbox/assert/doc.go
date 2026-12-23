@@ -293,12 +293,12 @@
 //     ::1, where the send gives EADDRNOTAVAIL.
 //   - The vsock part of assertion 12 rests on the host's setting
 //     net.vsock.child_ns_mode, which gives a new namespace its mode and which
-//     root's launcher is to read. The mode file is there only on a kernel with
-//     vsock namespaces and while its vsock module is loaded. The vsock loopback path (CID 1 and the
-//     machine's own CID) and the path to other guests have no sentinel, because
-//     a refused connection there looks the same in both modes: they rest on
-//     the mode and on root's read. The part shows that the namespace refuses,
-//     not that there is no listener.
+//     root's launcher reads. The mode file is there only on a kernel with
+//     vsock namespaces and while its vsock module is loaded. The vsock
+//     loopback path (CID 1 and the machine's own CID) and the path to other
+//     guests have no sentinel, because a refused connection there looks the
+//     same in both modes: they rest on the mode and on root's read. The part
+//     shows that the namespace refuses, not that there is no listener.
 //   - The checks run once, before the agent starts. They say nothing about
 //     what the agent does after it.
 package assert

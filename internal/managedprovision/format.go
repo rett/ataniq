@@ -51,11 +51,16 @@ type Agent struct {
 	Env      []string
 }
 
-// Card is root's words for the four groups of a lead's start card (version 2
-// of the file): the definition's revision, the provider, the sandbox and egress
-// labels and the budget. They are root's statement, not checked values; the
+// Card is root's words for the four groups of a lead's start card (versions 2
+// and 3 of the file): the definition's revision, the provider, the sandbox and
+// egress labels and the budget. This package checks their grammar only; the
 // members mirror the start card's, whose grammars validate repeats (this
-// package does not import the card's).
+// package does not import the card's). Two readers hold some of the words to
+// other values. The start sequence refuses a file whose egress text or egress
+// revision is not that of the network policy of a managed start. The dev launch
+// build's define holds the provider's name, build and mode to other words of
+// the file and refuses some classes. The other words, and whether the class is
+// that mode's, stay root's statement, not checked values.
 type Card struct {
 	Definition CardDefinition
 	Provider   CardProvider
