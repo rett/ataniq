@@ -3,6 +3,7 @@ package claude_test
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -11,7 +12,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"text/template"
 	"time"
+
+	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/pack"
+	"ataniq/packs/claude/sandbox"
 )
 
 // The dev profile's files for one exact build. Nothing embeds them.
@@ -156,4 +162,125 @@ func TestDevGuardHookShebang(t *testing.T) {
 	if !bytes.HasPrefix(b, []byte("#!/bin/sh\n")) || slices.Contains(b, '\r') {
 		t.Error("the hook does not start with #!/bin/sh, or holds a carriage return")
 	}
+}
+
+// devDifferences is every difference between the dev profile's settings and the
+// pack's template rendered without hook rows. An empty side has no such setting.
+// All other settings are equal. A failure here after a change to the template
+// means that the dev profile needs the same decision.
+var devDifferences = map[string]struct{ template, dev string }{
+	// The template accepts only a managed list of tool servers but sets no
+	// list, and an unset list blocks no server.
+	"/allowedMcpServers": {"", `[]`},
+
+	"/disableClaudeAiConnectors": {"", `true`},
+	"/syncClaudeAiPlugins":       {"", `false`},
+	"/syncClaudeAiSkills":        {"", `false`},
+
+	"/requiredMaximumVersion": {"", `"2.1.351"`},
+	"/requiredMinimumVersion": {"", `"2.1.351"`},
+
+	"/hooks/PreToolUse": {"", `[{"hooks":[{"args":[],"command":"` + profile.QargiInside + `/guard-hook","onFailure":"block","timeout":10,"type":"command"}]}]`},
+
+	"/permissions/allow": {"", `["Bash(git status *)","Bash(git diff *)","Bash(git log *)","Bash(git show *)","Bash(git add *)","Bash(git commit *)","Bash(./check.sh)"]`},
+	// Two slashes start an absolute path in a rule.
+	"/permissions/deny":                   {"", `["Read(/` + profile.ConfigInside(profile.Claude) + `/.credentials.json)","WebFetch","WebSearch"]`},
+	"/permissions/defaultMode":            {`"default"`, `"acceptEdits"`},
+	"/permissions/denyInsteadOfPrompting": {"", `true`},
+}
+
+func TestDevSettings(t *testing.T) {
+	raw, err := os.ReadFile(devProfile + "managed-settings.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A kit can carry this text through a shell variable and lose nothing.
+	if !bytes.HasSuffix(raw, []byte("}\n")) || bytes.ContainsFunc(raw, func(r rune) bool { return r != '\n' && (r < ' ' || r > '~') }) {
+		t.Error("the file is not printable ASCII that ends in one newline")
+	}
+	// The sandbox start searches the file for the managed marker and reads at
+	// most 1 MiB of it.
+	if len(raw) > 1<<20 || !bytes.Contains(raw, []byte("guard-hook")) {
+		t.Error("the file is over 1 MiB or lacks the marker guard-hook")
+	}
+	var dev map[string]any
+	if err := json.Unmarshal(raw, &dev); err != nil { // refuses a repeated name
+		t.Fatal(err)
+	}
+
+	got, base := map[string]string{}, map[string]string{}
+	flattenSettings(t, "", dev, got)
+	flattenSettings(t, "", templateSettings(t), base)
+	names := map[string]bool{}
+	for _, m := range []map[string]string{got, base} {
+		for name := range m {
+			names[name] = true
+		}
+	}
+	for name := range names {
+		want, listed := devDifferences[name]
+		if !listed {
+			want.template, want.dev = base[name], base[name]
+		}
+		if base[name] != want.template || got[name] != want.dev {
+			t.Errorf("%s: the template has %s and the dev profile %s; want %s and %s (listed as a difference: %t)",
+				name, base[name], got[name], want.template, want.dev, listed)
+		}
+	}
+	for name := range devDifferences {
+		if !names[name] {
+			t.Errorf("%s is listed as a difference and is in neither file", name)
+		}
+	}
+}
+
+// templateSettings is the managed settings of the pack's template rendered with
+// no hook rows, by the functions and fields that hookrender gives it.
+func templateSettings(t *testing.T) map[string]any {
+	t.Helper()
+	const name = "2.1.332.tmpl"
+	tmpl, err := template.New(name).Option("missingkey=error").Funcs(template.FuncMap{
+		"quote":   func(s string) (string, error) { b, err := json.Marshal(s); return string(b), err },
+		"seconds": func(ms int32) int32 { return ms / 1000 },
+	}).ParseFS(sandbox.Files(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	err = tmpl.Execute(&b, struct {
+		Tree                  string
+		Rows                  []pack.HookRow
+		RemoteControlDisabled bool
+	}{Tree: "/work/sample", RemoteControlDisabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var docs map[string]struct {
+		Values map[string]any `json:"values"`
+	}
+	if err := json.Unmarshal(b.Bytes(), &docs); err != nil {
+		t.Fatal(err)
+	}
+	values := docs[profile.ClaudeManagedInside].Values
+	if len(values) == 0 {
+		t.Fatal("the template has no managed settings")
+	}
+	return values
+}
+
+// flattenSettings writes each setting below v to out by its path, as compact
+// JSON. A list is one setting. An object without members sets nothing.
+func flattenSettings(t *testing.T, name string, v any, out map[string]string) {
+	t.Helper()
+	if members, ok := v.(map[string]any); ok {
+		for member, v := range members {
+			flattenSettings(t, name+"/"+member, v, out)
+		}
+		return
+	}
+	b, err := json.Marshal(v, json.Deterministic(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out[name] = string(b)
 }
