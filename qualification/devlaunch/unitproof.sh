@@ -25,13 +25,22 @@
 # address in the documentation range of the forwarded address (192.0.2.0/24) is
 # a usage error. Both options belong to the network group only.
 #
-# What the network group sends, from the scratch machine: one empty UDP datagram
-# to port 9 of one address in each private or special-use range of NET_TARGETS,
-# which can lie on the local network. The filter should stop them, but the
-# control unit has no filter and really sends them, three times each (once from
-# each place). Then one empty datagram to port 9 of a documentation address from
-# each place, one DNS query through the host's stub resolver, dials of two other
-# ports of the address that stands for it, and the --tcp-target dial if given.
+# What the network group sends, from the scratch machine. An empty datagram is
+# one empty UDP datagram to port 9.
+# - Both units, from each of the three places: an empty datagram to one address
+#   in each private or special-use range of NET_TARGETS, which can lie on the
+#   local network, and one to 2001:db8::9, a documentation address. The filter
+#   should stop them, but the control unit has no filter and really sends them,
+#   the IPv6 one where there is an IPv6 route.
+# - The filtered unit, from each of the three places: an empty datagram to
+#   192.0.2.1, a documentation address that no list denies.
+# - The filtered unit, inside pasta and inside bubblewrap: UDP and TCP on both
+#   loopback addresses, which stay inside the sandbox.
+# - The filtered unit, inside bubblewrap only: one DNS query through the host's
+#   stub resolver, TCP dials of two other ports of the address that stands for
+#   it, an empty datagram to the sandbox's own address and a TCP dial of a
+#   listener there, and the --tcp-target dial if given. pasta copies the own
+#   address from the host, and the report does not write it.
 #
 # Who runs what. --run is the lead's to run, as root, on the scratch machine
 # only, never on the authority host or the AI host, and each run is logged to
@@ -113,8 +122,8 @@
 # out of the host meanwhile (net-discards), the kernel's programs
 # (net-filter-programs), port 853 of the forwarded address (net-dns-853), one
 # other port of it, on which the unit listens on the host's stub address
-# (net-dns-other-port), and a dial to the sandbox's own address, which is named
-# nowhere (net-own-address).
+# (net-dns-other-port), and a datagram to and a dial of the sandbox's own
+# address, which is named nowhere (net-own-address).
 #
 # Observations (printed as "observe NAME VALUE", never a failure): the
 # system manager, kernel and tool versions, the sysctls that matter, the dev
@@ -2499,7 +2508,8 @@ network_cases() {
   step net-filter "the same unit with the address lists of drop-local/1, and what else the limit must allow and refuse"
   if [ "$DRY" = 1 ]; then
     say "    sends: the same datagrams to the denied IPv4 addresses, which the filter should refuse; one empty datagram to port 9 of $NET_ALLOWED and of $NET_V6 from each place" \
-      "    sends: from inside bubblewrap only: one DNS query for DNS-NAME to $NET_DNS (pasta hands it to the host's stub resolver), a TCP connect to ports 853 and $NET_OTHER_PORT of $NET_DNS, one to the sandbox's own address, and one to TCP-ADDRESS:TCP-PORT (skipped, with a reason, without --tcp-target)"
+      "    sends: from inside pasta and from inside bubblewrap: UDP and TCP on $NET_LOOP, which stay inside the sandbox" \
+      "    sends: from inside bubblewrap only: one DNS query for DNS-NAME to $NET_DNS (pasta hands it to the host's stub resolver), a TCP connect to ports 853 and $NET_OTHER_PORT of $NET_DNS, one empty datagram to port 9 of the sandbox's own address and a TCP connect to a listener there, and a TCP connect to TCP-ADDRESS:TCP-PORT (skipped, with a reason, without --tcp-target)"
   fi
   net_launch net filtered
   NET_FRC=$START_RC

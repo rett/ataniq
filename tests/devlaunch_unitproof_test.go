@@ -2787,7 +2787,8 @@ echo "status $?"
 	}
 }
 
-// The README names every case and option of the group and what it sends.
+// The README names every case and option of the group. The README, the header of
+// the script and --dry name what it sends.
 func devLaunchUnitProofNetReadme(t *testing.T) {
 	text := string(mustRead(t, filepath.Join(root(t), "qualification/devlaunch/README.md")))
 	_, part, ok := strings.Cut(text, "\n## Unit proof\n")
@@ -2803,4 +2804,32 @@ func devLaunchUnitProofNetReadme(t *testing.T) {
 	flat := strings.Join(strings.Fields(part), " ")
 	requirePhrases(t, flat, "`--group launch|network|all`", "`--dns-name NAME`", "`--tcp-target ADDRESS:PORT`", "`design point false`", "exit status 3",
 		"sends empty datagrams to private addresses", "can lie on the local network", "one DNS query")
+	// Both lists name the two documentation addresses and the sandbox's own.
+	between := func(name, text, from, to string) string {
+		_, list, ok := strings.Cut(text, from)
+		list, _, end := strings.Cut(list, to)
+		if !ok || !end {
+			t.Fatalf("%s has no list from %q to %q", name, from, to)
+		}
+		return strings.Join(strings.Fields(strings.ReplaceAll(list, "\n#", "\n")), " ")
+	}
+	for name, list := range map[string]string{
+		"the README": between("the README", part, "**What it sends.**", "**The places.**"),
+		"the header": between("the header", devLaunchUnitProofRead(t), "\n# What the network group sends", "\n# Who runs what."),
+	} {
+		for _, want := range []string{devLaunchUnitProofNet.DeniedIPv6Sentinel().String(), devLaunchUnitProofNet.AllowedSentinel().String(), "own address"} {
+			if !regexp.MustCompile(regexp.QuoteMeta(want) + `([^0-9A-Za-z]|$)`).MatchString(list) {
+				t.Errorf("what the network group sends, in %s, does not name %q", name, want)
+			}
+		}
+	}
+	dry := devLaunchUnitProofDry(t, "--group", "network")
+	for _, want := range []string{
+		fmt.Sprintf("one empty datagram to port %d of the sandbox's own address and a TCP connect to a listener there", devLaunchUnitProofNet.SentinelPort()),
+		"UDP and TCP on " + devLaunchUnitProofNetLoop + ", which stay inside the sandbox",
+	} {
+		if !strings.Contains(dry, want) {
+			t.Errorf("--dry does not print %q", want)
+		}
+	}
 }

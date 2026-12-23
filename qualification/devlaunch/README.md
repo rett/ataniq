@@ -664,13 +664,23 @@ unitproof.sh --holder-user NAME --workload-user NAME --group network \
   error. Without the option the case is skipped and a `skip` line gives the
   reason.
 
-**What it sends.** The group sends empty datagrams to private addresses: one to
-port 9 of one fixed address in each range of `NET_TARGETS`, from each of three
-places. The filter should stop them, but the control unit has no filter and
-sends them for real, and some of these addresses can lie on the local network.
-It also sends one empty datagram to a documentation address from each place, one
-DNS query, a dial of ports 853 and 10053 of the forwarded address, and the
-`--tcp-target` dial.
+**What it sends.** The group sends empty datagrams to private addresses, and
+some of these addresses can lie on the local network. Each empty datagram goes
+to port 9.
+
+- Both units, from each of the three places: one empty datagram to one fixed
+  address in each range of `NET_TARGETS`, and one to the documentation address
+  `2001:db8::9`. The filter should stop them. The control unit has no filter and
+  sends them for real, the IPv6 datagram too where there is an IPv6 route.
+- The filtered unit, from each of the three places: one empty datagram to the
+  documentation address `192.0.2.1`, which no list denies.
+- The filtered unit, inside pasta and inside bubblewrap: UDP and TCP on both
+  loopback addresses, which stay inside the sandbox.
+- The filtered unit, inside bubblewrap only: one DNS query to the forwarded
+  address, a TCP dial of its ports 853 and 10053, one empty datagram to the
+  sandbox's own address and a TCP dial of a listener there, and the
+  `--tcp-target` dial if given. pasta copies the own address from the host, and
+  the report does not write it.
 
 **The places.** `outside` is the unit's own process. `pasta` is inside pasta.
 `bwrap` is inside pasta, the installed probe's pass-through step and bubblewrap,
