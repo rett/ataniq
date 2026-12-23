@@ -28,6 +28,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"sync"
@@ -379,20 +380,32 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 	if runHolder == nil {
 		runHolder = sandboxstart.RunHolder
 	}
-	started, err := runHolder(ctx, sandboxstart.HolderConfig{
-		Binding: binding, InputsSHA256: l.in.mi.SHA256, Intent: intent, Evidence: link.launch.Evidence(),
-		Tuple: rec.Tuple(), InputsRaw: l.in.mi.Raw, Workspace: l.proj.workspace,
-		LaunchFolder: launchDir, HookFolder: l.hookPath, Host: host, Link: link, Status: status,
-		Unit:    assert.ManagedUnit{OwnCgroup: l.unit.cgroup, HolderUnit: rec.HolderUnit, Slice: l.unit.slice},
-		Release: rel,
-		// The render broker's gate folder of this build's layout: an inputs
-		// file that names sources.render_gate_dir must name exactly it.
-		RenderGateDir: l.lay.RenderSocketDir,
-		// The recordings folder of this build's layout, below the root as the
-		// launcher names it on the starter's command line: a holder path
-		// that both halves hide by path.
-		RecordingsDir: hostJoin(l.root, l.lay.RecordingsDir),
-	})
+	// The recordings folder of this build's layout, below the root as the
+	// launcher names it on the starter's command line: a holder path that
+	// both halves hide by path. A folder that exists as a link, or below
+	// one, would let a bind reach it under another path, so the start is
+	// refused here as RunHolder refuses one at validation, before the
+	// workload runs; a missing folder hides nothing yet and goes on.
+	recordings := hostJoin(l.root, l.lay.RecordingsDir)
+	var started sandboxstart.HolderStarted
+	recordingsBad := checkRecordingsFolder(recordings) != nil
+	if recordingsBad {
+		_ = status.Set(holderwire.StartStatus{Phase: holderwire.StartRefused, Reason: holderwire.StartNotQualified})
+		link.Close()
+		err = &sandboxstart.ManagedError{Reason: holderwire.StartNotQualified, Step: recordingsStep, Err: errRecordingsFolder}
+	} else {
+		started, err = runHolder(ctx, sandboxstart.HolderConfig{
+			Binding: binding, InputsSHA256: l.in.mi.SHA256, Intent: intent, Evidence: link.launch.Evidence(),
+			Tuple: rec.Tuple(), InputsRaw: l.in.mi.Raw, Workspace: l.proj.workspace,
+			LaunchFolder: launchDir, HookFolder: l.hookPath, Host: host, Link: link, Status: status,
+			Unit:    assert.ManagedUnit{OwnCgroup: l.unit.cgroup, HolderUnit: rec.HolderUnit, Slice: l.unit.slice},
+			Release: rel,
+			// The render broker's gate folder of this build's layout: an inputs
+			// file that names sources.render_gate_dir must name exactly it.
+			RenderGateDir: l.lay.RenderSocketDir,
+			RecordingsDir: recordings,
+		})
+	}
 	if err != nil {
 		reason := holderwire.StartNoRelease
 		var me *sandboxstart.ManagedError
@@ -413,7 +426,11 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 		case <-serveEnded:
 		case <-sess.Done():
 		}
-		status := fault(codeStartRefused, "%s: the managed start was refused; nothing was released", reason).say(out)
+		text := "the managed start was refused; nothing was released"
+		if recordingsBad {
+			text = recordingsFolderText
+		}
+		status := fault(codeStartRefused, "%s: %s", reason, text).say(out)
 		// The optional dev line follows the ordinary one, so a journal with room for
 		// one line still gets the ordinary refusal.
 		devRefusedAt(out, err)
@@ -522,6 +539,38 @@ func closeManagedSession(sess managedSession, out holderOut, code int) int {
 	sess.Close()
 	_, err := sess.Final()
 	return evidenceOutcome(out, code, err, nil)
+}
+
+// recordingsStep is the step of the holder's own refusal of the recordings
+// folder, before RunHolder; recordingsFolderText is its fault text, after the
+// reason not-qualified, which names no path.
+const (
+	recordingsStep       = "recordings-folder"
+	recordingsFolderText = "the host's recordings folder is a symbolic link, lies below one or cannot be checked; nothing was released"
+)
+
+// errRecordingsFolder is the cause of that refusal.
+var errRecordingsFolder = errors.New("the recordings folder is not its own real path")
+
+// checkRecordingsFolder refuses a recordings folder that exists and is not
+// its own real path: a symbolic link itself, a folder reached through a link
+// of an ancestor, or one whose look-up fails for any reason but its absence.
+// The sandbox start compares the holder paths as written and never resolves
+// them, so only a folder whose real path is the path as written is hidden by
+// it. A missing folder hides nothing yet and is not refused; nothing here
+// makes one, and nothing is opened.
+func checkRecordingsFolder(dir string) error {
+	var st unix.Stat_t
+	switch err := unix.Lstat(dir, &st); {
+	case errors.Is(err, unix.ENOENT):
+		return nil
+	case err != nil, st.Mode&unix.S_IFMT == unix.S_IFLNK:
+		return errRecordingsFolder
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err != nil || resolved != dir {
+		return errRecordingsFolder
+	}
+	return nil
 }
 
 // knownStartReason reports a reason of the closed list.

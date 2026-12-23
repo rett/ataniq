@@ -460,7 +460,8 @@ the holder closes the service, then the starter's connection, then the link,
 then the session. This version lacks the release descriptor and the go.
 The host's recordings folder of the layout is a holder path that the start
 hides from the workload, named by the holder and by the starter's command
-line.
+line, and a folder that exists as a symbolic link or below one is refused as
+`start-refused` with the reason `not-qualified` before the workload runs.
 
 When the terminal has ended, the holder first waits up to 750 ms, in all, for
 the session to write its final record and then for the service to return by
