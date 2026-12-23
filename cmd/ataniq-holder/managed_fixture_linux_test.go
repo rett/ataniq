@@ -354,7 +354,7 @@ type actSpec struct {
 	// taken, for a file that Encode itself would refuse to make.
 	editFile func([]byte) []byte
 	// unverifiable makes a record the build's reader refuses (unverifiable,
-	// in the fixture's split files): another signer, or a dev waiver's phase 2.
+	// in the fixture's split files): another signer, or a dev waiver's phase 3.
 	unverifiable bool
 }
 

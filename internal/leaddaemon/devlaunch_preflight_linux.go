@@ -106,7 +106,7 @@ func (p *devPreflight) check(ctx context.Context, role leadrole.Role, e leadregi
 	if r.CheckInstance(p.authority, p.incarnation) != nil {
 		return preflightInstance
 	}
-	if r.Phase != 1 || r.CheckPhase(activation.OpStart) != nil {
+	if (r.Phase != 1 && r.Phase != 2) || r.CheckPhase(activation.OpStart) != nil {
 		return preflightPhase
 	}
 	if r.CheckScope(key.Home, project) != nil {

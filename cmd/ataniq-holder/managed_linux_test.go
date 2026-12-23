@@ -308,9 +308,10 @@ func TestManagedHolder(t *testing.T) {
 	})
 
 	// The installed record's phase must allow a start. activation.Verify refuses
-	// every phase that would fail the holder's check today (release 1 or 2, the
-	// dev launch waiver 1), so the check is defence in depth against a later
-	// phase, and these cases reach it through the activation seam: the refusal
+	// every phase that would fail the holder's check today (1 or 2, in a release
+	// record and a dev launch waiver alike), so the check is defence in depth
+	// against a later phase, and these cases reach it through the activation
+	// seam: the refusal
 	// comes before the instance file, the launch folder and the executables are
 	// opened (they are gone here).
 	t.Run("ActivationPhaseRefusedZeroSteps", func(t *testing.T) {
@@ -342,17 +343,10 @@ func TestManagedHolder(t *testing.T) {
 			}
 			f.expect(codeActivationInvalid, "invalid")
 		})
-		// A dev waiver allows phase 1 only: one with phase 2 is invalid.
-		if !fixtureSigned {
-			t.Run("a waiver with phase 2 is invalid", func(t *testing.T) {
-				f := newMFix(t)
-				f.installActivation(actSpec{unverifiable: true})
-				f.expect(codeActivationInvalid, "invalid")
-			})
-			return
-		}
-		// Phase 2 allows a start: the launch goes on to the end of the checks.
-		t.Run("a record signed with phase 2 reaches not-ready", func(t *testing.T) {
+		// Phase 2 allows a start, in a release record and a dev launch waiver
+		// alike: the launch goes on to the end of the checks. A canary build
+		// refuses the managed line before it reads the record, at any phase.
+		t.Run("a record with phase 2 reaches not-ready", func(t *testing.T) {
 			f := newMFix(t)
 			if f.underTag(f.lineArgs()...) {
 				return
