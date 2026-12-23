@@ -1487,15 +1487,16 @@ agent_text() { printf '%s' 'h() { echo hup >> /ataniq/m/agent; exit 0; }; trap h
 inside_text() {
   printf '%s' "if [ -t 0 ]; then t=yes; else t=no; fi; echo inside tty=\$t >> /ataniq/m/inside; echo report $NONCE >&3; read -r rel <&4; echo inside release=\$rel >> /ataniq/m/inside; exec 3>&- 4>&-; AGENT=\"$(agent_text)\"; exec $PYTHON3 -I -S /ataniq/up.py agent /ataniq/m $NONCE \"\$AGENT\""
 }
-# chain_argv DEV:INO: the sandbox's chain as one command (the words separated
-# by the unit separator), in the order of the plan: pasta, the pass-through step
-# of the installed probe with the gate connection, bubblewrap with the
-# profile's flag set and host rows, and the inside. pasta and bubblewrap are
-# named here and nowhere else.
-chain_argv() {
-  if [ "$DRY" = 1 ]; then _pasta=PASTA-PATH _bwrap=BWRAP-PATH; else _pasta=$(command -v pasta) _bwrap=$(command -v bwrap); fi
-  printf '%s\037' "$_pasta" -f -q --config-net -t none -u none -T none -U none --no-map-gw --
-  printf '%s\037' "$L_PROBE" pass-fds --connect 3,4 "$1" "$RUN/hook/start.sock" --
+# pasta_words [OPTION...], bwrap_words: the two programs of the chain with their
+# arguments (the words separated by the unit separator): pasta with today's
+# arguments, then OPTION; bubblewrap with the profile's flag set and host rows.
+# pasta and bubblewrap are named here and nowhere else.
+pasta_words() {
+  if [ "$DRY" = 1 ]; then _pasta=PASTA-PATH; else _pasta=$(command -v pasta); fi
+  printf '%s\037' "$_pasta" -f -q --config-net -t none -u none -T none -U none --no-map-gw "$@" --
+}
+bwrap_words() {
+  if [ "$DRY" = 1 ]; then _bwrap=BWRAP-PATH; else _bwrap=$(command -v bwrap); fi
   printf '%s\037' "$_bwrap" --die-with-parent --unshare-all --share-net --unshare-user --uid "$WUID" --gid "$WGID" --cap-drop ALL --clearenv --ro-bind /usr /usr
   if [ "$DRY" = 1 ]; then
     printf '%s\037' --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/sbin /sbin
@@ -1504,7 +1505,16 @@ chain_argv() {
       if [ -L "$_l" ]; then printf '%s\037' --symlink "$(readlink "$_l")" "$_l"; elif [ -d "$_l" ]; then printf '%s\037' --ro-bind "$_l" "$_l"; fi
     done
   fi
-  printf '%s\037' --dev /dev --proc /proc --tmpfs /tmp --ro-bind "$RUN/up.py" /ataniq/up.py --bind "$RUN/marks-w" /ataniq/m --chdir / --remount-ro / -- /bin/sh -c "$(inside_text)"
+  printf '%s\037' --dev /dev --proc /proc --tmpfs /tmp
+}
+# chain_argv DEV:INO: the sandbox's chain as one command (the words separated
+# by the unit separator), in the order of the plan: pasta, the pass-through step
+# of the installed probe with the gate connection, bubblewrap, and the inside.
+chain_argv() {
+  pasta_words
+  printf '%s\037' "$L_PROBE" pass-fds --connect 3,4 "$1" "$RUN/hook/start.sock" --
+  bwrap_words
+  printf '%s\037' --ro-bind "$RUN/up.py" /ataniq/up.py --bind "$RUN/marks-w" /ataniq/m --chdir / --remount-ro / -- /bin/sh -c "$(inside_text)"
 }
 
 # sfact LINE: a fact of the step, into RUN/facts-step; sfail NAME: the step
