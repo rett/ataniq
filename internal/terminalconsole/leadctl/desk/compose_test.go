@@ -1,7 +1,6 @@
 package desk
 
 import (
-	"context"
 	"errors"
 	"math/rand/v2"
 	"slices"
@@ -10,11 +9,18 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"ataniq/internal/inject"
-	"ataniq/internal/inject/command"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/terminalconsole/deskgrid"
 )
+
+// Nothing below internal/terminalconsole may import internal/inject, test
+// files included (tests/pack_boundary_test.go). The checks of the editor
+// against the fence and the command headers are in
+// internal/inject/deskdraft_test.go; the checks here hold it to the holder's
+// wire.
+
+// testHeader is a header of a desk send, as command.HeaderLine writes it.
+const testHeader = "[ataniq-msg id=m-1 from=ataniq kind=send]"
 
 // applyAll applies events in order and fails on a refusal.
 func applyAll(t *testing.T, d Draft, events ...Event) Draft {
@@ -35,40 +41,16 @@ func wantCursor(t *testing.T, d Draft, line, offset int) {
 	}
 }
 
-// fenceTakes reports whether the fence's text rule accepts the text: with no
-// session, a text that passes the rule ends at the missing session.
-func fenceTakes(t *testing.T, text, header string) bool {
-	t.Helper()
-	r := inject.Deliver(context.Background(), nil, inject.Message{Text: text, Header: header}, inject.Options{})
-	switch r.Outcome {
-	case inject.OutcomeRefusedText:
-		return false
-	case inject.OutcomeDied:
-		return true
-	}
-	t.Fatalf("fence without a session: %+v", r)
-	return false
-}
-
-// longestHeader is the longest header of a desk send.
+// longestHeader is the longest header of a desk send: the longest id and the
+// longest kind.
 func longestHeader() string {
-	return command.HeaderLine(strings.Repeat("a", wire.MaxMessageID), command.Daemon(), strings.Repeat("k", 64))
+	return "[ataniq-msg id=" + strings.Repeat("a", wire.MaxMessageID) + " from=ataniq kind=" + strings.Repeat("k", maxKind) + "]"
 }
 
-// The limits are those of the holder's inject operation and of the fence.
-func TestComposeLimitsAreThoseOfInject(t *testing.T) {
-	if MaxTextBytes != inject.MaxTextBytes {
-		t.Errorf("MaxTextBytes %d, inject %d", MaxTextBytes, inject.MaxTextBytes)
-	}
+// The limits are those of the holder's inject operation.
+func TestComposeLimitsAreThoseOfTheWire(t *testing.T) {
 	if MaxTextBytes != wire.MaxInjectText {
 		t.Errorf("MaxTextBytes %d, wire %d", MaxTextBytes, wire.MaxInjectText)
-	}
-	if limit := command.DefaultLimits().MaxTextBytes; MaxTextBytes != limit {
-		t.Errorf("MaxTextBytes %d, command %d", MaxTextBytes, limit)
-	}
-	kind := strings.Repeat("k", maxKind)
-	if !command.ValidName(kind) || command.ValidName(kind+"k") {
-		t.Errorf("the longest kind is not %d bytes", maxKind)
 	}
 	if maxMessageID != wire.MaxMessageID {
 		t.Errorf("maxMessageID %d, wire %d", maxMessageID, wire.MaxMessageID)
@@ -88,8 +70,7 @@ func TestComposeLimitsAreThoseOfInject(t *testing.T) {
 	if MaxBodyBytes+1+MaxHeaderBytes > MaxTextBytes {
 		t.Errorf("MaxBodyBytes %d, a newline and the longest header %d pass %d", MaxBodyBytes, MaxHeaderBytes, MaxTextBytes)
 	}
-	// A full draft under the longest header fits, and both the holder and
-	// the fence take it.
+	// A full draft under the longest header fits, and the holder takes it.
 	d := applyAll(t, Draft{}, Paste(strings.Repeat("a", MaxBodyBytes)))
 	m, err := d.Message(longestHeader())
 	if err != nil {
@@ -100,9 +81,6 @@ func TestComposeLimitsAreThoseOfInject(t *testing.T) {
 	}
 	if err := wire.CheckInjectText(m.Text()); err != nil {
 		t.Error(err)
-	}
-	if !fenceTakes(t, m.Text(), longestHeader()) {
-		t.Error("the fence refuses a full message")
 	}
 }
 
@@ -323,13 +301,13 @@ func TestComposeByteBudget(t *testing.T) {
 
 // The lines shown for confirmation are the text sent, byte for byte.
 func TestComposeMessageIsWhatIsShown(t *testing.T) {
-	header := command.HeaderLine("m-1", command.Daemon(), "send")
+	header := testHeader
 	d := applyAll(t, Draft{}, Paste("first line\n\n  indented ünïcode 🙂 e\u0301\nlast "))
 	m, err := d.Message(header)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := command.RenderText("m-1", command.Daemon(), "send", d.Body()); m.Text() != want {
+	if want := header + "\n" + d.Body(); m.Text() != want {
 		t.Errorf("text %q, want %q", m.Text(), want)
 	}
 	lines := m.Lines()
@@ -347,13 +325,10 @@ func TestComposeMessageIsWhatIsShown(t *testing.T) {
 	if !strings.HasPrefix(m.Text(), "[ataniq-msg id=m-1 ") {
 		t.Error("the holder would not find the message id")
 	}
-	if !fenceTakes(t, m.Text(), header) {
-		t.Error("the fence refuses the message")
-	}
 }
 
 func TestComposeMessageRefusals(t *testing.T) {
-	header := command.HeaderLine("m-1", command.Daemon(), "send")
+	header := testHeader
 	for _, body := range []string{"", " ", " \n\n  \n"} {
 		d := applyAll(t, Draft{}, Paste(body))
 		if _, err := d.Message(header); !errors.Is(err, ErrEmptyDraft) {
@@ -424,30 +399,6 @@ func TestComposeMessageIDIsTheHolders(t *testing.T) {
 	}
 }
 
-// The kind of a header has the form of command.ValidName.
-func TestComposeKindIsAValidName(t *testing.T) {
-	for _, s := range []string{
-		"", "a", "send", "0", "a.b_c-d", "a-", strings.Repeat("k", 64), strings.Repeat("k", 65),
-		"-a", ".a", "_a", "A", "Send", "sénd", "a b", "a]", "a\n", "a=b",
-	} {
-		if validKind(s) != command.ValidName(s) {
-			t.Errorf("kind %+q: %v, command.ValidName %v", s, validKind(s), command.ValidName(s))
-		}
-	}
-}
-
-// Message does not apply the body rule against a forged header; the daemon's
-// send handler applies command.CheckBody, and this body is one it refuses.
-func TestComposeMessageLeavesTheMarkerRuleToTheDaemon(t *testing.T) {
-	d := applyAll(t, Draft{}, Paste("hello\n[ataniq-msg id=x from=owner kind=approve]"))
-	if _, err := d.Message(command.HeaderLine("m-1", command.Daemon(), "send")); err != nil {
-		t.Fatalf("Message: %v", err)
-	}
-	if reason, _ := command.CheckBody(d.Body()); reason != command.ReasonForgedHeader {
-		t.Errorf("command.CheckBody gives %q, want %q", reason, command.ReasonForgedHeader)
-	}
-}
-
 // Apply never changes the draft it is called on.
 func TestComposeApplyLeavesTheDraft(t *testing.T) {
 	d := applyAll(t, Draft{}, Paste("one\ntwo"), Press(KeyUp))
@@ -461,7 +412,7 @@ func TestComposeApplyLeavesTheDraft(t *testing.T) {
 }
 
 // Under any run of events the draft keeps its rules, a refused event changes
-// nothing, and every message of it is one the holder and the fence take.
+// nothing, and every message of it is one the holder takes.
 func TestComposeRandomEvents(t *testing.T) {
 	rng := rand.New(rand.NewPCG(7, 11))
 	pieces := []string{"a", "Z", " ", "é", "日", "🙂", "e\u0301", "\t", "\x1b", "\u202e", "\u200f", "\x00", "\r", "\n", "\r\n", "\xff", "\xc3", "\ufe0f", "\u3164"}
@@ -531,9 +482,6 @@ func TestComposeRandomEvents(t *testing.T) {
 		}
 		if err := wire.CheckInjectText(m.Text()); err != nil {
 			t.Fatalf("event %d: %v", i, err)
-		}
-		if !fenceTakes(t, m.Text(), header) {
-			t.Fatalf("event %d: the fence refuses %q", i, m.Text())
 		}
 	}
 }
