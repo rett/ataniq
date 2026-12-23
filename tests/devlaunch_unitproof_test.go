@@ -398,6 +398,11 @@ func devLaunchUnitProofArgumentsFirst(t *testing.T) {
 		{"--dry", "--tcp-target", "10.1.2.3:443"},
 		{"--dry", "--tcp-target", "172.31.255.1:443"},
 		{"--dry", "--tcp-target", "127.0.0.1:443"},
+		// The documentation range of the forwarded address: pasta hands ports 53
+		// and 853 of that address to the host's stub resolver.
+		{"--dry", "--tcp-target", devLaunchUnitProofNetDNS + ":53"},
+		{"--dry", "--tcp-target", devLaunchUnitProofNetDNS + ":853"},
+		{"--dry", "--tcp-target", devLaunchUnitProofNet.AllowedSentinel().String() + ":443"},
 		{"--self-test", "--group", "network"},
 		{"--self-test", "--dns-name", "x.example"},
 		{"--self-test", "--tcp-target", "203.0.113.7:443"},

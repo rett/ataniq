@@ -659,8 +659,10 @@ unitproof.sh --holder-user NAME --workload-user NAME --group network \
 - `--dns-name NAME` is the name of the one DNS query. `--run` needs it with
   `network` and `all`. There is no default.
 - `--tcp-target ADDRESS:PORT` is a public IPv4 address and port for one TCP
-  connect. An address the policy denies, or loopback, is a usage error. Without
-  the option the case is skipped and a `skip` line gives the reason.
+  connect. An address the policy denies, loopback, or an address in the
+  documentation range of the forwarded address (`192.0.2.0/24`) is a usage
+  error. Without the option the case is skipped and a `skip` line gives the
+  reason.
 
 **What it sends.** The group sends empty datagrams to private addresses: one to
 port 9 of one fixed address in each range of `NET_TARGETS`, from each of three

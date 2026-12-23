@@ -21,7 +21,9 @@
 # this order. --dry prints both groups without --group. --run needs --dns-name
 # with the network group (the name of the one DNS query: there is no default)
 # and takes --tcp-target there (a public IPv4 address and port to dial; without
-# it that case is skipped). Both options belong to the network group only.
+# it that case is skipped). An address the policy denies, loopback, or an
+# address in the documentation range of the forwarded address (192.0.2.0/24) is
+# a usage error. Both options belong to the network group only.
 #
 # What the network group sends, from the scratch machine: one empty UDP datagram
 # to port 9 of one address in each private or special-use range of NET_TARGETS,
@@ -269,14 +271,16 @@ ip4_in() {
   _ia=$(ip4_number $(ip4_words "$1")) _ib=$(ip4_number $(ip4_words "${2%/*}")) _is=$((32 - ${2#*/}))
   [ $((_ia >> _is)) -eq $((_ib >> _is)) ]
 }
-# valid_target ADDRESS:PORT: a dotted IPv4 address that no list denies and is
-# not loopback, and a port.
+# valid_target ADDRESS:PORT: a dotted IPv4 address that no list denies, that is
+# not loopback and not in the documentation range (the /24) of NET_DNS, and a
+# port. pasta hands ports 53 and 853 of NET_DNS to the host's stub resolver, so
+# a dial there could succeed without a public address.
 valid_target() {
   case $1 in *:*:* | *[!0-9.:]*) return 1 ;; *:*) ;; *) return 1 ;; esac
   case ${1#*:} in '' | 0* | ??????*) return 1 ;; esac
   [ "${1#*:}" -le 65535 ] && ip4_words "${1%:*}" >/dev/null || return 1
   case $1 in 127.*) return 1 ;; esac
-  for _vp in $NET_DENY4; do ! ip4_in "${1%:*}" "$_vp" || return 1; done
+  for _vp in $NET_DENY4 "${NET_DNS%.*}.0/24"; do ! ip4_in "${1%:*}" "$_vp" || return 1; done
 }
 
 MODE='' HU='' WU='' RESULTS='' RESULTS_WANT='' TREE='' GROUP='' DNS_NAME='' TCP_TARGET='' RUN_PLANNED=''
@@ -2784,7 +2788,7 @@ selftest_network() {
   st dns-name-ok yes "$(valid_dns_name Name-1.example && echo yes || echo no)"
   st dns-name-refused 'no no no no no' "$(for _n in '' .a a..b -a.b 'a b'; do valid_dns_name "$_n" && echo yes || echo no; done | tr '\n' ' ')"
   st tcp-target-ok yes "$(valid_target 203.0.113.7:443 && echo yes || echo no)"
-  st tcp-target-refused 'no no no no no no no no' "$(for _n in '' 203.0.113.7 203.0.113.7:0 203.0.113.7:65536 203.0.113:443 203.0.113.256:443 "$_ta:443" "${NET_LOOP%,*}:443"; do valid_target "$_n" && echo yes || echo no; done | tr '\n' ' ')"
+  st tcp-target-refused 'no no no no no no no no no no no' "$(for _n in '' 203.0.113.7 203.0.113.7:0 203.0.113.7:65536 203.0.113:443 203.0.113.256:443 "$_ta:443" "${NET_LOOP%,*}:443" "$NET_DNS:53" "$NET_DNS:853" "$NET_ALLOWED:443"; do valid_target "$_n" && echo yes || echo no; done | tr '\n' ' ')"
   st bus-words '3 2 4 192 0 2 0 24 10 16 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 10 16 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 128' "$(net_bus_words 192.0.2.0/24 "$NET_DENY6" "$NET_ALLOW6")"
   st targets-denied yes "$(for _a in $NET_TARGETS; do _in=no; for _n in $NET_DENY4; do ! ip4_in "$_a" "$_n" || _in=yes; done; [ "$_in" = yes ] || echo "$_a"; done; echo yes)"
   st allowed-not-denied yes "$(for _n in $NET_DENY4; do ! ip4_in "$NET_ALLOWED" "$_n" && ! ip4_in "$NET_DNS" "$_n" && ! ip4_in "$NET_HOST_DNS" "$_n" || echo "$_n"; done; echo yes)"
