@@ -736,7 +736,10 @@ the current instance and boot after waiver expiry processing.
 While its waiver lists `pk4-client`, the dev daemon raises the seat's
 start card from root's words in the managed inputs file. The file's digest
 binds those words to the card. They are root's statement about the launch
-and have not been verified against launch policy. Before raising the card
+and have not been verified against launch policy. The daemon does not check
+them. The holder and the starter refuse a start whose egress text or egress
+revision differs from the network policy of managed starts. The other card values
+stay root's statement. Before raising the card
 and again at the bind, the daemon checks the waiver it booted with, the
 host, the phase and the project's scope. Any other build answers an eligible
 request with `policy-unavailable` and raises no card. Approving the window
@@ -775,7 +778,8 @@ the same row prints `unchanged`. Select that lead at the desk, then use
    start card's code on the phone with the desk's code row. Check the lead,
    the launch it supersedes or the first-launch wording, and the four groups on the card (definition,
    provider, sandbox and egress, and budget). On the dev build these are
-   root's words. Deny the card and check that a start at the desk is refused.
+   root's words, and the holder and the starter check only the egress text and
+   its revision. Deny the card and check that a start at the desk is refused.
    Continue only for a trial lead you intend to start. Once the request spacing
    allows, press `s` again, compare the new code and approve that card on the
    phone. At the desk press `s` and confirm with `y`. A passing preflight

@@ -344,8 +344,10 @@
 // plans a start card (managed_plan_linux.go) from the registry, the ledger row
 // and root's version 2 inputs file: the provider, sandbox, egress, definition
 // revision and budget are root's words, bound by the file's digest (the card's
-// definition digest), not checked values; every other build refuses to plan
-// before it reads anything (start-facts-unchecked).
+// definition digest), and the daemon does not check them (the holder and the
+// starter refuse a start whose egress text or egress revision differs from the
+// network policy; the other card values stay root's statement); every other
+// build refuses to plan before it reads anything (start-facts-unchecked).
 //
 // A root desk's grant goes to the drive (managed_start_linux.go): the ptrace
 // floor, the bound start, the holder dialled only through root's ctl/ folder

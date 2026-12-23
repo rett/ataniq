@@ -48,8 +48,9 @@ Built, each unqualified:
 - `profile`: the runtimes, the fixed inside paths, the host layout of one lead,
   the bind table, the environment allowlist, the never-mounted check and the
   profile digest. It does no I/O.
-- `sandboxnet`: the arguments of pasta and the derivation of the sandbox's
-  `resolv.conf`. It reads only through a small file-system interface that tests replace.
+- `sandboxnet`: the named network policies, the arguments of pasta and the
+  derivation of the sandbox's `resolv.conf`. It reads only through a small
+  file-system interface that tests replace.
 - `plan`: the whole launch command, built from the profile, with the walk of
   every bind source Ataniq supplies, and `Verify`, which parses a plan back and
   compares it with the inputs. It starts nothing.
@@ -400,7 +401,7 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | `/lib64`, `/sbin` | symbolic links to `usr/lib64` and `usr/sbin`, only if the host has such a path | link, optional |
 | `/etc/ssl`, `/etc/ca-certificates`, `/etc/nsswitch.conf`, `/etc/localtime` | the host's own, only if present | read-only, optional |
 | `/etc/hosts`, `/etc/passwd`, `/etc/group` | the host's own | read-only |
-| `/etc/resolv.conf` | the file the holder derived (see [Network and DNS](#network-and-dns)) | read-only |
+| `/etc/resolv.conf` | the file the start wrote: derived from the host's, or the fixed line of `drop-local/1` (see [Network and DNS](#network-and-dns)) | read-only |
 | `/dev`, `/proc` | bubblewrap's own `--dev` and `--proc` | as bubblewrap makes them |
 | `/tmp` | a new tmpfs | read-write |
 | `/ataniq/probe` | the static probe binary | read-only |
@@ -914,6 +915,16 @@ flow verbs inside, records the variables each tool needs and settles the list.
 
 ## Network and DNS
 
+This chapter describes the network policy `open`, which scratch, canary and
+qualification starts use. Managed starts use `drop-local/1`
+(`sandboxnet.LookupPolicy`), which has the same pasta arguments and adds IPv4
+only and one fixed resolver line in place of the derived `resolv.conf`. It also
+lists the addresses to deny. The address filter of the workload's unit enforces
+those lists. That filter is a separate part: nothing in the packages described
+here sets it. A managed start has one exception to "no forwarding from the
+sandbox to the host's loopback": pasta forwards DNS queries to the host's stub
+resolver.
+
 **pasta.** `sandboxnet.PastaArgs` returns `-f -q --config-net -t none -u none -T
 none -U none --no-map-gw --`. That gives a private network namespace with
 outbound traffic through NAT, no port forwarding from the host into the sandbox
@@ -927,7 +938,7 @@ The stated limits:
   sandbox can reach.
 - NAT reaches the host's own non-loopback addresses, so a host service bound to
   all interfaces is reachable, and so is the LAN. Cases S2 and S14 record what is
-  reachable; the network policy is an open owner decision.
+  reachable.
 
 **The `resolv.conf`.** The holder writes the file the sandbox gets, from
 `sandboxnet.Derive`:
@@ -1259,7 +1270,8 @@ someone with owner rights to the folder behind the handle.
 ## The profile digest
 
 `profile.Digest` is the SHA-256 of a canonical, versioned encoding. The profile
-version is 4: the layout of revision 4 of the design, in which every table has
+version is 5: the digest names the network policy. The tables are those of
+version 4, the layout of revision 4 of the design, in which every table has
 the rows of the four parent folders and of the Qargi records, and the git
 identity is bound as its folder. The digest covers the
 profile version, the runtime and its pinned version, the identity mode; the
@@ -1267,7 +1279,9 @@ bubblewrap flag set; the bind table (every row's kind, inside path, source role,
 link target and flags, with the project replaced by a token and a host path by its
 role); every environment name and the value of every variable whose value the
 profile defines; the SHA-256 of the seccomp file (or "none") and of the
-managed-settings file, as the caller gives them; and the pasta arguments.
+managed-settings file, as the caller gives them; and the network policy: its
+pasta arguments, its name, its deny and allow lists, its fixed resolver line and
+its sentinels with their port.
 
 The digest includes the managed `QARGI_LEAD` naming rule. The concrete lead
 name is supplied at launch. Recompute existing profile digest pins before
@@ -1279,10 +1293,12 @@ login name, the values the host terminal or the lead gives (`TERM`, `COLORTERM`,
 `LANG`, `TZ`, and `USER` and `LOGNAME` in the owner mode), or the
 content of the folders and files bound from the host except the two whose
 SHA-256 the caller gives (the lead skills, the instruction file, the agent and
-Qargi installs, the probe, the spec, the git identity file, the derived
-`resolv.conf` and the records). The package does not compare the two given
+Qargi installs, the probe, the spec, the git identity file and the records).
+The content of a `resolv.conf` derived from the host's is not covered; the fixed
+resolver line of `drop-local/1` is. The package does not compare the two given
 digests with the files. It does not cover what the host really is, or what the
-sandbox then allows: the pasta arguments are covered, not what the network reaches.
+sandbox then allows: the network policy is covered as it is asked for, not what
+the network reaches.
 
 So a digest names a profile, not a host. It is the key a qualification record is
 kept under, and the record says what was checked.
@@ -1298,9 +1314,9 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
    measures it.
 3. **Tools as UID 0 (O, Q).** The default identity is UID 0 inside; tools that
    run as UID 0 are untested. The owner mode is the fallback.
-4. **The network policy (O, Q).** Outbound traffic is not narrowed, and the host's
-   non-loopback addresses and the LAN are reachable (cases S2, S14).
-5. **The DNS policy bypass (O).** The derived `resolv.conf` skips the host
+4. **The network policy `open` (O, Q).** Outbound traffic is not narrowed, and the
+   host's non-loopback addresses and the LAN are reachable (cases S2, S14).
+5. **The DNS policy bypass (O).** The derived `resolv.conf` of `open` skips the host
    resolver's policy (DNS over TLS, split DNS, filtering), and a nameserver on one
    of the host's own addresses is not detected.
 6. **The environment allowlist and the refusal list (O, Q).** Both are a starting
