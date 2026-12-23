@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 func TestSpecRoundTrip(t *testing.T) {
@@ -211,6 +213,10 @@ func TestSpecValidate(t *testing.T) {
 		{"second loopback port zero", func(s *Spec) { s.LoopbackTCP2 = "[::1]:0" }, "loopback_tcp_2"},
 		{"second loopback is not an address", func(s *Spec) { s.LoopbackTCP2 = "localhost:80" }, "loopback_tcp_2"},
 		{"second loopback is the first", func(s *Spec) { s.LoopbackTCP2 = s.LoopbackTCP }, "loopback_tcp_2"},
+		{"network policy empty", func(s *Spec) { s.NetworkPolicy = "" }, "network_policy"},
+		{"network policy unknown", func(s *Spec) { s.NetworkPolicy = "drop-local/2" }, "network_policy"},
+		{"denied address beside open", func(s *Spec) { s.NetworkDenied = []string{"10.0.0.9"} }, "network_denied"},
+		{"allowed address beside open", func(s *Spec) { s.NetworkAllowed = "192.0.2.1" }, "network_allowed"},
 		{"optional outside", func(s *Spec) { s.Optional = []int{9} }, "optional"},
 		{"optional zero", func(s *Spec) { s.Optional = []int{0} }, "optional"},
 		{"optional twice", func(s *Spec) { s.Optional = []int{4, 4} }, "optional"},
@@ -241,6 +247,70 @@ func TestSpecValidate(t *testing.T) {
 				t.Error("no reason")
 			}
 		})
+	}
+}
+
+// The form of a limiting policy's addresses.
+func TestSpecValidateNetworkSentinels(t *testing.T) {
+	const last = 8 // the IPv6 sentinel
+	for _, tc := range []struct {
+		name   string
+		mutate func(s *Spec)
+		field  string
+	}{
+		{"no address at all", func(s *Spec) { s.NetworkDenied, s.NetworkAllowed = nil, "" }, "network_denied"},
+		{"no denied IPv4", func(s *Spec) { s.NetworkDenied = s.NetworkDenied[last:] }, "network_denied"},
+		{"no denied IPv6", func(s *Spec) { s.NetworkDenied = s.NetworkDenied[:last] }, "network_denied"},
+		{"two denied IPv6", func(s *Spec) { s.NetworkDenied = append(s.NetworkDenied, "2001:db8::a") }, "network_denied"},
+		{"too many", func(s *Spec) {
+			for i := len(s.NetworkDenied); i <= MaxNetworkDenied; i++ {
+				s.NetworkDenied = append(s.NetworkDenied, fmt.Sprintf("10.1.0.%d", i))
+			}
+		}, "network_denied"},
+		{"denied twice", func(s *Spec) { s.NetworkDenied[3] = s.NetworkDenied[0] }, "network_denied[3]"},
+		{"denied is no address", func(s *Spec) { s.NetworkDenied[1] = "example.org" }, "network_denied[1]"},
+		{"denied is empty", func(s *Spec) { s.NetworkDenied[1] = "" }, "network_denied[1]"},
+		{"denied has a port", func(s *Spec) { s.NetworkDenied[1] = "10.0.0.9:9" }, "network_denied[1]"},
+		{"denied is a prefix", func(s *Spec) { s.NetworkDenied[1] = "10.0.0.0/8" }, "network_denied[1]"},
+		{"denied has a zone", func(s *Spec) { s.NetworkDenied[last] = "fe80::9%eth0" }, "network_denied[8]"},
+		{"denied is mapped", func(s *Spec) { s.NetworkDenied[last] = "::ffff:10.0.0.9" }, "network_denied[8]"},
+		{"denied is not canonical", func(s *Spec) { s.NetworkDenied[last] = "2001:DB8:0::9" }, "network_denied[8]"},
+		{"denied is IPv4 loopback", func(s *Spec) { s.NetworkDenied[2] = "127.0.0.9" }, "network_denied[2]"},
+		{"denied is IPv6 loopback", func(s *Spec) { s.NetworkDenied[last] = "::1" }, "network_denied[8]"},
+		{"denied is unspecified", func(s *Spec) { s.NetworkDenied[2] = "0.0.0.0" }, "network_denied[2]"},
+		{"denied is IPv6 unspecified", func(s *Spec) { s.NetworkDenied[last] = "::" }, "network_denied[8]"},
+		{"denied is multicast", func(s *Spec) { s.NetworkDenied[2] = "224.0.0.9" }, "network_denied[2]"},
+		{"denied is IPv6 multicast", func(s *Spec) { s.NetworkDenied[last] = "ff02::9" }, "network_denied[8]"},
+		{"denied is broadcast", func(s *Spec) { s.NetworkDenied[2] = "255.255.255.255" }, "network_denied[2]"},
+		{"no allowed", func(s *Spec) { s.NetworkAllowed = "" }, "network_allowed"},
+		{"allowed is IPv6", func(s *Spec) { s.NetworkAllowed = "2001:db8::1" }, "network_allowed"},
+		{"allowed is denied", func(s *Spec) { s.NetworkAllowed = s.NetworkDenied[4] }, "network_allowed"},
+		{"allowed is loopback", func(s *Spec) { s.NetworkAllowed = "127.0.0.1" }, "network_allowed"},
+		{"allowed is mapped", func(s *Spec) { s.NetworkAllowed = "::ffff:192.0.2.1" }, "network_allowed"},
+		{"the addresses under the name open", func(s *Spec) { s.NetworkPolicy = sandboxnet.PolicyOpen }, "network_denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := limitedSpec()
+			tc.mutate(&s)
+			err := s.Validate()
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if r := refusalOf(t, err); r.Field != tc.field || r.Reason == "" {
+				t.Errorf("field %q (%s), want %q", r.Field, r.Reason, tc.field)
+			}
+		})
+	}
+	// The policy's own list, and one of exactly the bound.
+	s := limitedSpec()
+	for i := len(s.NetworkDenied); ; i++ {
+		if err := s.Validate(); err != nil {
+			t.Fatalf("%d denied addresses: %v", len(s.NetworkDenied), err)
+		}
+		if len(s.NetworkDenied) == MaxNetworkDenied {
+			break
+		}
+		s.NetworkDenied = append(s.NetworkDenied, fmt.Sprintf("10.1.0.%d", i))
 	}
 }
 
@@ -386,6 +456,48 @@ func TestNewSpec(t *testing.T) {
 			}
 			if _, err := DecodeSpecBytes(data); err != nil {
 				t.Errorf("DecodeSpecBytes: %v", err)
+			}
+		})
+	}
+}
+
+// The policy and its sentinels come from the inputs alone, and the name is
+// always written.
+func TestNewSpecNetworkPolicy(t *testing.T) {
+	limited := limitedSpec()
+	for _, tc := range []struct {
+		name    string
+		network sandboxnet.PolicyName
+		want    sandboxnet.PolicyName
+		denied  []string
+		allowed string
+	}{
+		{"no policy named", "", sandboxnet.PolicyOpen, nil, ""},
+		{"open", sandboxnet.PolicyOpen, sandboxnet.PolicyOpen, nil, ""},
+		{"drop-local", sandboxnet.PolicyDropLocal, sandboxnet.PolicyDropLocal, limited.NetworkDenied, limited.NetworkAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := profileInputs(profile.Claude)
+			in.Network = tc.network
+			s, err := NewSpec(in, insideEnv(t, in), HostFacts{
+				HolderPaths: []string{"/run/example/holder.sock"}, LoopbackTCP: "127.0.0.1:40123",
+				AbstractSocket: "example-canary-1", ProviderHost: "api.example.org", ManagedMarker: "m",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.NetworkPolicy != tc.want || !slices.Equal(s.NetworkDenied, tc.denied) || s.NetworkAllowed != tc.allowed {
+				t.Errorf("policy %q, denied %q, allowed %q", s.NetworkPolicy, s.NetworkDenied, s.NetworkAllowed)
+			}
+			data, err := EncodeSpec(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if back, err := DecodeSpecBytes(data); err != nil || !reflect.DeepEqual(s, back) {
+				t.Errorf("the spec changed in a round trip: %+v, %v", back, err)
+			}
+			if !bytes.Contains(data, []byte(`"network_policy": "`+string(tc.want)+`"`)) {
+				t.Error("the spec does not name the policy")
 			}
 		})
 	}
