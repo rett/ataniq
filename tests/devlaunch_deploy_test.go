@@ -2837,16 +2837,16 @@ func devLaunchDeployAgentRule(t *testing.T) {
 	helper := instructionRow(t, "qualification/devlaunch/deploy-root.sh")
 	requireAgentModeDeclaration(t, helper, "`--self-test` only")
 	requirePhrases(t, helper, "The standalone self-test makes its own sample trees",
-		"Go tests exercise it only in self-test mode on sample trees",
-		"It derives the launcher and waiver hashes from the binaries it installed",
+		"Go tests exercise only that mode, on sample trees",
+		"It derives the launcher and waiver hashes from the installed binaries",
 		"Other modes run only through the lead's `deploy.sh --run`, which invokes the owner-installed copy `/usr/lib/ataniq-devlaunch/ataniq-devlaunch-deploy` as root through the owner's sudo rule on the scratch machine only, never on the authority host or the AI host",
 		"The helper refuses production markers or missing dev folders",
-		"It installs the eleven executables into `/usr/lib/ataniq-devlaunch/`",
-		"It installs the witness with the others' mode and owner and includes its hash in the digests and summary",
+		"It installs the eleven executables into `/usr/lib/ataniq-devlaunch/`, the witness with the others' mode and owner and its hash in the digests and summary",
 		"It never queries, restarts, enables or starts a witness unit",
 		"It rewrites only the launcher's digests and the dev waiver's `builds` and epoch (+1), never production pins",
-		"It restarts only running dev service units and creates, enables or starts no unit",
-		"It refuses with `refused: legacy-rollback` if a candidate's help probe fails or omits its rollback check while the gate holds `keys.log` or `keys.enrolled`, or the daemon's control folder or seat journal folder holds `key-add.used` or cannot be checked")
+		"It restarts only running dev service units and creates, enables or starts none",
+		"It refuses with `refused: legacy-rollback` if a candidate's help probe fails or omits its rollback check while the gate holds `keys.log` or `keys.enrolled`, or the daemon's control folder or seat journal folder holds `key-add.used`",
+		"It always refuses either folder if it cannot check it")
 	rules := agentInstructions(t)
 	requirePhrases(t, rules, "`ataniqd activation set-builds` only as the lead's user, never as root")
 	forbidPhrases(t, rules, "writes neither the waiver")

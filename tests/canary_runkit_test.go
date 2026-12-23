@@ -1102,11 +1102,11 @@ func TestCanaryRunKitPassAExpectsNotNow(t *testing.T) {
 	t.Error("the dry run of pass A has no step 17")
 }
 
-// Where the owner supplies the message himself, the instruction must produce
-// the act the next step checks: the stand-in commits only from a bracketed
-// paste followed by Enter, and the body has two lines. So the script tells
-// him to paste the file it names as one paste and to press Enter once, and
-// never to type the message.
+// Where the owner supplies the message, the instruction must produce the act
+// the next step checks: the stand-in commits only from a bracketed paste
+// followed by Enter, and the body has two lines. So the script tells the owner
+// to paste the file it names as one paste and to press Enter once, and never
+// to type the message.
 func TestCanaryRunKitOwnerPastesTheMessage(t *testing.T) {
 	text := canaryScriptText(t)
 	funcs := canaryFuncs(t, text)
