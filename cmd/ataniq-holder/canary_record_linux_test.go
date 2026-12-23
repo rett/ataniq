@@ -43,11 +43,14 @@ func fastRecorder(d *deps, got chan<- *screenrec.Recorder) {
 }
 
 // recorderAfter holds the recorder back until the pane shows text, so that
-// pair 0001 is never the blank pane of an agent that has not drawn yet: the
+// pair 0001 is not the blank pane of an agent that has not drawn yet: the
 // recorder takes the pane as it first sees it, once it stood still for Settle.
-// It replaces recorderStarted, so call it after fastRecorder. It runs on the
-// holder's goroutine and never calls t: a pane that never shows the text is
-// reported by the test's own wait for the first pair.
+// It waits for half of patience at most and then hands the recorder over all
+// the same; a pane that never shows the text is reported by the test's own
+// wait for the first pair. That a recorder's first look can take a pane with
+// no output is an open point of the product: this helper works around it for
+// these tests and does not judge it. It replaces recorderStarted, so call it
+// after fastRecorder. It runs on the holder's goroutine and never calls t.
 func recorderAfter(d *deps, text string, got chan<- *screenrec.Recorder) {
 	start := d.canary.startSession
 	var sess atomic.Pointer[session.Session]
