@@ -231,7 +231,9 @@ func devLaunchDeployNewFix(t *testing.T) *devLaunchDeployFix {
 }
 
 // devLaunchDeployKitStubs writes the stubs deploy.sh's --run meets: ssh and
-// scp, which record their arguments and answer from the control folder, git,
+// scp, which record their arguments and answer from the control folder (ssh
+// answers the lead guard's listing with its end line alone, no unit, when the
+// folder holds no leads.out), git,
 // which resolves every revision to one commit and archives a sample tree,
 // and make, which writes the Makefile's outputs from the control folder.
 func devLaunchDeployKitStubs(f *devLaunchDeployFix) {
@@ -244,7 +246,8 @@ n=$((n + 1))
 printf '%s' "$n" > 'CTL/ssh.n'
 printf '%s\n' "$@" > "CTL/ssh.argv.$n"
 cat > "CTL/ssh.stdin.$n"
-case $last in check) k=preflight ;; install) k=install ;; *) k=stage ;; esac
+case $last in check) k=preflight ;; install) k=install ;; *list-units*) k=leads ;; *) k=stage ;; esac
+[ "$k" != leads ] || [ -f 'CTL/leads.out' ] || printf '%s\n' '`+devLaunchDeployLeadsEnd+`'
 [ ! -f "CTL/$k.out" ] || cat "CTL/$k.out"
 rc=0
 [ ! -f "CTL/$k.rc" ] || rc=$(cat "CTL/$k.rc")
@@ -833,6 +836,7 @@ func devLaunchDeployDryLines(t *testing.T, n devLaunchDeployNames, host string) 
 		"mkdir -p TMPTREE/build/hook TMPTREE/build/seat",
 		devLaunchDeployHookLine(t),
 		"cd TMPTREE && " + devLaunchDeploySeatBuild(t),
+		"ssh -T -o BatchMode=yes " + host + " '" + devLaunchDeployLeadsCmd(n) + "'",
 		"ssh -T -o BatchMode=yes " + host + " 'umask 077 && mkdir -p " + devLaunchDeployStage + " && cd " + devLaunchDeployStage + " && rm -f ./*'",
 		"scp -q -B -- " + strings.Join(files, " ") + " TMPTREE/MANIFEST " + host + ":" + devLaunchDeployStage + "/",
 		"ssh -T -o BatchMode=yes " + host + " sudo -n " + helper + " install",
@@ -1177,7 +1181,14 @@ func devLaunchDeployNamesFromHostlayout(t *testing.T) {
 	}
 	for _, s := range []string{devLaunchDeployKit, devLaunchDeployHelper} {
 		block, markers, other := devLaunchDeploySplit(t, s)
-		want := common
+		want := slices.Clone(common)
+		if s == devLaunchDeployKit {
+			// The lead guard's prefix, which the helper does not carry.
+			if n.fields["UnitPrefix"] == "" {
+				t.Fatal("hostlayout's dev column has no UnitPrefix")
+			}
+			want = append(want, "L_UNIT_PREFIX="+n.fields["UnitPrefix"]+" # hostlayout dev UnitPrefix")
+		}
 		if s == devLaunchDeployHelper {
 			seat, _, _ := devLaunchDeploySplit(t, devSeatScript)
 			for _, line := range []string{"K_STATE=/var/lib/ataniq-devlaunch-seat # kit", "K_JOURNAL=$K_STATE/journal # kit"} {
@@ -2381,6 +2392,10 @@ func devLaunchDeployRestartsOnlyInstalledUnits(t *testing.T) {
 				continue
 			}
 			for _, m := range regexp.MustCompile(`systemctl(\s+\S+)?`).FindAllStringSubmatch(line, -1) {
+				// deploy.sh's one listing is the lead guard's (see LeadGuard).
+				if w := strings.TrimSpace(m[1]); w == "list-units" && s == devLaunchDeployKit && strings.HasPrefix(line, "LEADS_CMD=") {
+					continue
+				}
 				if w := strings.TrimSpace(m[1]); w != "show" && w != "try-restart" {
 					t.Errorf("%s:%d runs systemctl %s: %s", s, i+1, w, line)
 				}
@@ -3778,4 +3793,319 @@ func devLaunchDeployUnitActionFollowsState(t *testing.T) {
 	if out, rc := devLaunchDeployRunKit(g, "--run", "scratch"); rc != 0 {
 		t.Errorf("the good reply: exit %d\n%s", rc, out)
 	}
+}
+
+// --- the lead guard ----------------------------------------------------------------
+
+// devLaunchDeployLeadsEnd is the line the lead guard's listing ends with, and
+// that only a listing that succeeded prints.
+const devLaunchDeployLeadsEnd = "leads: listed"
+
+// devLaunchDeployLeadsCmd is the lead guard's remote command: one read-only
+// listing of every loaded unit of the dev unit prefix, then the end line.
+func devLaunchDeployLeadsCmd(n devLaunchDeployNames) string {
+	return `systemctl list-units --all --plain --no-legend "` + n.fields["UnitPrefix"] + `*" && echo ` + devLaunchDeployLeadsEnd
+}
+
+// devLaunchDeployLeadUnits are two managed unit names of one launch, as the
+// launcher derives them.
+func devLaunchDeployLeadUnits(n devLaunchDeployNames) (holder, workload string) {
+	const digest = "0123456789abcdef0123456789abcdef"
+	return n.fields["UnitPrefix"] + digest + "-holder.service", n.fields["UnitPrefix"] + digest + "-workload.service"
+}
+
+// devLaunchDeploySSHCmds are the remote commands of the ssh calls, in order:
+// the arguments after -T -o BatchMode=yes HOST, joined by spaces.
+func devLaunchDeploySSHCmds(f *devLaunchDeployFix) []string {
+	f.t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.ctl, "ssh.n"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	cnt, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var out []string
+	for i := 1; i <= cnt; i++ {
+		argv := strings.Split(strings.TrimRight(string(devLaunchDeployRead(f.t, filepath.Join(f.ctl, "ssh.argv."+strconv.Itoa(i)))), "\n"), "\n")
+		if len(argv) < 5 || !slices.Equal(argv[:3], []string{"-T", "-o", "BatchMode=yes"}) {
+			f.t.Fatalf("ssh call %d has the arguments %q", i, argv)
+		}
+		out = append(out, strings.Join(argv[4:], " "))
+	}
+	return out
+}
+
+// devLaunchDeployLeadsReply sets the stub's reply to the listing.
+func devLaunchDeployLeadsReply(f *devLaunchDeployFix, out, rc string) {
+	devLaunchDeployCtlFile(f, "leads.out", out)
+	devLaunchDeployCtlFile(f, "leads.rc", rc)
+}
+
+// The lead guard of deploy.sh: before anything is copied, one listing of the
+// loaded managed units on HOST, over the ssh the script uses and without sudo;
+// a listed unit or an answer that cannot be read refuses before any copy,
+// unless --end-leads, which takes the refusal away and nothing else.
+func TestDevLaunchDeployLeadGuard(t *testing.T) {
+	devLaunchDeployUnprivileged(t)
+	n := devLaunchDeployLayout(t)
+	holder, workload := devLaunchDeployLeadUnits(n)
+	leadsCmd := devLaunchDeployLeadsCmd(n)
+	ends := "the install's restart of the running dev daemon (" + n.daemonUnit + ") ends every running lead, and deploy.sh stops no lead"
+	stageCmd := "umask 077 && mkdir -p " + devLaunchDeployStage + " && cd " + devLaunchDeployStage + " && rm -f ./*"
+	cleanCmd := "umask 077 && cd " + devLaunchDeployStage + " && rm -f ./*"
+	helper := n.lib + "/" + devLaunchDeployHelp
+	loaded := holder + " loaded active running holder\n" + workload + " loaded active running workload\n" + devLaunchDeployLeadsEnd + "\n"
+	unreadable := []struct{ name, out, rc string }{
+		{"ssh failing", "", "255"},
+		{"no systemctl", "", "127"},
+		{"systemctl failing", "", "1"},
+		{"an empty reply", "", "0"},
+		{"a listing without the end line", holder + " loaded active running holder\n", "0"},
+		{"the end line and a failed status", devLaunchDeployLeadsEnd + "\n", "1"},
+		{"text after the end line", devLaunchDeployLeadsEnd + "\nmore\n", "0"},
+		{"the end line twice", devLaunchDeployLeadsEnd + "\n" + devLaunchDeployLeadsEnd + "\n", "0"},
+		{"another end line", devLaunchDeployLeadsEnd + ".\n", "0"},
+		{"an end line with a carriage return", devLaunchDeployLeadsEnd + "\r\n", "0"},
+		{"an end line with a trailing space", devLaunchDeployLeadsEnd + " \n", "0"},
+	}
+
+	// refusedBeforeCopying holds a refusal to the listing: exit 2, the line,
+	// and no ssh after the listing, so no stage, scp, install or clean-up.
+	refusedBeforeCopying := func(t *testing.T, f *devLaunchDeployFix, name, out string, rc int, prefix string) {
+		t.Helper()
+		var line string
+		for _, l := range strings.Split(out, "\n") {
+			if strings.HasPrefix(l, "refused: ") {
+				line = l
+			}
+		}
+		if rc != 2 || !strings.HasPrefix(line, prefix) || !strings.Contains(line, ends) || !strings.Contains(line, "--end-leads") || !strings.Contains(line, "a lead may be running") {
+			t.Errorf("%s: exit %d and the refusal %q, want 2 and a line starting %q that names the restart, --end-leads and a lead that may run\n%s", name, rc, line, prefix, out)
+		}
+		if got, want := devLaunchDeploySSHCmds(f), []string{"sudo -n " + helper + " check", leadsCmd}; !slices.Equal(got, want) {
+			t.Errorf("%s: the ssh commands are %q, want %q", name, got, want)
+		}
+		if devLaunchDeployRan(f, "scp") {
+			t.Errorf("%s: scp ran", name)
+		}
+		if strings.Contains(out, "step 7") || strings.Contains(out, "step 9") {
+			t.Errorf("%s: the deploy went on after the refusal\n%s", name, out)
+		}
+		devLaunchDeployEmptyFolders(f, name)
+	}
+
+	t.Run("NoUnitDeploys", func(t *testing.T) {
+		t.Parallel()
+		f := devLaunchDeployNewFix(t)
+		devLaunchDeployPreflightOK(f)
+		devLaunchDeployCtlFile(f, "install.out", devLaunchDeployInstallReply(f, "pin waiver written"))
+		out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
+		if rc != 0 || !devLaunchDeployHas(out, "  no managed unit is loaded on scratch") || !strings.Contains(out, "\nstep 9") {
+			t.Fatalf("exit %d, want 0, the guard's line and the summary\n%s", rc, out)
+		}
+		// One listing, the second ssh, exactly the command, with nothing on
+		// its standard input and no sudo.
+		argv := strings.Split(strings.TrimRight(string(devLaunchDeployRead(t, filepath.Join(f.ctl, "ssh.argv.2"))), "\n"), "\n")
+		if want := []string{"-T", "-o", "BatchMode=yes", "scratch", leadsCmd}; !slices.Equal(argv, want) {
+			t.Errorf("the listing's ssh got %q, want %q", argv, want)
+		}
+		if b := devLaunchDeployRead(t, filepath.Join(f.ctl, "ssh.stdin.2")); len(b) != 0 {
+			t.Errorf("the listing's ssh read %q on its standard input", b)
+		}
+		want := []string{"sudo -n " + helper + " check", leadsCmd, stageCmd, "sudo -n " + helper + " install", cleanCmd}
+		if got := devLaunchDeploySSHCmds(f); !slices.Equal(got, want) {
+			t.Errorf("the ssh commands are %q, want %q", got, want)
+		}
+		// After the build, before anything is copied.
+		calls := devLaunchDeployCalls(f)
+		listing, lastBuild, firstScp := -1, -1, -1
+		for i, c := range calls {
+			switch {
+			case strings.HasPrefix(c, "ssh ") && strings.Contains(c, "list-units"):
+				listing = i
+			case strings.HasPrefix(c, "make ") || strings.HasPrefix(c, "go-tool "):
+				lastBuild = i
+			case strings.HasPrefix(c, "scp ") && firstScp < 0:
+				firstScp = i
+			}
+		}
+		if listing < 0 || lastBuild < 0 || firstScp < 0 || !(lastBuild < listing && listing < firstScp) {
+			t.Errorf("the listing is call %d, the build's last %d and the first scp %d: want the listing after the build and before any copy\n%q", listing, lastBuild, firstScp, calls)
+		}
+	})
+
+	t.Run("LoadedRefuses", func(t *testing.T) {
+		t.Parallel()
+		for _, c := range []struct{ name, out, names string }{
+			{"a holder and a workload", loaded, holder + " " + workload},
+			{"a failed unit", holder + " loaded failed failed holder\n" + devLaunchDeployLeadsEnd + "\n", holder},
+			{"a name with a control character", n.fields["UnitPrefix"] + "\x1b]0;x\x07 loaded active running\n" + devLaunchDeployLeadsEnd + "\n", "?"},
+		} {
+			f := devLaunchDeployNewFix(t)
+			devLaunchDeployPreflightOK(f)
+			devLaunchDeployLeadsReply(f, c.out, "0")
+			out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
+			k := len(strings.Fields(c.names))
+			refusedBeforeCopying(t, f, c.name, out, rc, "refused: leads-loaded on scratch, "+strconv.Itoa(k)+" loaded managed unit(s): "+c.names+"; ")
+			if strings.ContainsAny(out, "\x1b\x07") {
+				t.Errorf("%s: the output holds a control character of the reply\n%q", c.name, out)
+			}
+		}
+	})
+
+	t.Run("UnreadableRefuses", func(t *testing.T) {
+		t.Parallel()
+		for _, c := range unreadable {
+			f := devLaunchDeployNewFix(t)
+			devLaunchDeployPreflightOK(f)
+			devLaunchDeployLeadsReply(f, c.out, c.rc)
+			out, rc := devLaunchDeployRunKit(f, "--run", "scratch")
+			refusedBeforeCopying(t, f, c.name, out, rc, "refused: leads-unknown the managed units on scratch could not be listed (ssh exited "+c.rc+", ")
+		}
+	})
+
+	t.Run("EndLeadsTakesOnlyTheRefusalAway", func(t *testing.T) {
+		t.Parallel()
+		for _, c := range []struct {
+			name, out, rc, line string
+			args                []string
+		}{
+			{"loaded units", loaded, "0", "  --end-leads: on scratch, 2 loaded managed unit(s): " + holder + " " + workload + "; " + ends, []string{"--run", "scratch", "--end-leads"}},
+			{"no unit", devLaunchDeployLeadsEnd + "\n", "0", "  no managed unit is loaded on scratch", []string{"--end-leads", "--run", "scratch"}},
+		} {
+			f := devLaunchDeployNewFix(t)
+			devLaunchDeployPreflightOK(f)
+			devLaunchDeployCtlFile(f, "install.out", devLaunchDeployInstallReply(f, "pin waiver written"))
+			devLaunchDeployLeadsReply(f, c.out, c.rc)
+			out, rc := devLaunchDeployRunKit(f, c.args...)
+			if rc != 0 || !devLaunchDeployHas(out, c.line) || strings.Contains(out, "refused: ") || !strings.Contains(out, "\nstep 9") {
+				t.Errorf("%s: exit %d, want 0, the line %q and the summary\n%s", c.name, rc, c.line, out)
+			}
+			// The script asks once and runs nothing more on HOST: no stop of a
+			// unit, no second listing.
+			want := []string{"sudo -n " + helper + " check", leadsCmd, stageCmd, "sudo -n " + helper + " install", cleanCmd}
+			if got := devLaunchDeploySSHCmds(f); !slices.Equal(got, want) {
+				t.Errorf("%s: the ssh commands are %q, want %q", c.name, got, want)
+			}
+		}
+		for _, c := range unreadable {
+			f := devLaunchDeployNewFix(t)
+			devLaunchDeployPreflightOK(f)
+			devLaunchDeployCtlFile(f, "install.out", devLaunchDeployInstallReply(f, "pin waiver written"))
+			devLaunchDeployLeadsReply(f, c.out, c.rc)
+			out, rc := devLaunchDeployRunKit(f, "--run", "scratch", "--end-leads")
+			line := "  --end-leads: the managed units on scratch could not be listed (ssh exited " + c.rc + ", or the reply has not the end line): " + ends
+			if rc != 0 || !devLaunchDeployHas(out, line) || !strings.Contains(out, "\nstep 9") {
+				t.Errorf("%s with --end-leads: exit %d, want 0, the line %q and the summary\n%s", c.name, rc, line, out)
+			}
+			if got := devLaunchDeploySSHCmds(f); len(got) != 5 {
+				t.Errorf("%s with --end-leads: %d ssh calls, want 5: %q", c.name, len(got), got)
+			}
+		}
+	})
+
+	t.Run("Usage", func(t *testing.T) {
+		t.Parallel()
+		f := devLaunchDeployNewFix(t)
+		for _, args := range [][]string{{"--end-leads"}, {"--self-test", "--end-leads"}, {"--end-leads", "--self-test"},
+			{"--run", "scratch", "--end-leads", "--end-leads"}, {"--dry", "--end-leads", "--end-leads"}, {"--end-leads", "scratch"}} {
+			out, rc := devLaunchDeployRunKit(f, args...)
+			if rc != 2 || !strings.Contains(out, "usage:") || !strings.Contains(out, "[--end-leads]") {
+				t.Errorf("%q: exit %d, want 2 and the usage with [--end-leads]\n%s", args, rc, out)
+			}
+		}
+		devLaunchDeployNothingRan(f, "--end-leads misused")
+	})
+
+	t.Run("Dry", func(t *testing.T) {
+		t.Parallel()
+		const given = "  --end-leads is given: a loaded unit or an answer that cannot be read is printed and does not refuse"
+		for _, c := range []struct {
+			args  []string
+			host  string
+			given bool
+		}{
+			{[]string{"--dry", "scratch"}, "scratch", false},
+			{[]string{"--dry", "scratch", "--end-leads"}, "scratch", true},
+			{[]string{"--end-leads", "--dry"}, "HOST", true},
+		} {
+			f := devLaunchDeployNewFix(t)
+			out, rc := devLaunchDeployRunKit(f, c.args...)
+			if rc != 0 {
+				t.Fatalf("%q: exit %d\n%s", c.args, rc, out)
+			}
+			devLaunchDeployNothingRan(f, fmt.Sprintf("%q", c.args))
+			pos := 0
+			for _, want := range devLaunchDeployDryLines(t, n, c.host) {
+				i := strings.Index(out[pos:], want)
+				if i < 0 {
+					t.Fatalf("%q: the output does not hold, after the previous step, the line\n  %s\noutput:\n%s", c.args, want, out)
+				}
+				pos += i + len(want)
+			}
+			if devLaunchDeployHas(out, given) != c.given {
+				t.Errorf("%q: the line %q is printed %v, want %v\n%s", c.args, given, !c.given, c.given, out)
+			}
+			for _, w := range []string{"leads-loaded", "leads-unknown", "ends every running lead", "deploy.sh stops no lead"} {
+				if !strings.Contains(out, w) {
+					t.Errorf("%q: the step of the lead guard does not say %q\n%s", c.args, w, out)
+				}
+			}
+		}
+	})
+
+	t.Run("OneReadOnlyListing", func(t *testing.T) {
+		t.Parallel()
+		// deploy.sh's only systemctl is the listing, which sudo does not run;
+		// one code line runs it, over the ssh of the other calls.
+		var sys, runs []string
+		for _, l := range devLaunchDeployCodeLines(t, devLaunchDeployKit) {
+			if strings.Contains(l, "systemctl") {
+				sys = append(sys, l)
+			}
+			if strings.Contains(l, `"$LEADS_CMD"`) && !strings.Contains(l, "cmdline ") {
+				runs = append(runs, strings.TrimSpace(l))
+			}
+		}
+		want := `LEADS_CMD="systemctl list-units --all --plain --no-legend \"$L_UNIT_PREFIX*\" && echo $LEADS_END"`
+		if len(sys) != 1 || sys[0] != want {
+			t.Errorf("deploy.sh's code lines that name systemctl are %q, want only\n%s", sys, want)
+		}
+		if len(runs) != 1 || runs[0] != `_reply=$(ssh -T -o BatchMode=yes "$HOST" "$LEADS_CMD" < /dev/null 2>/dev/null)` {
+			t.Errorf("deploy.sh runs the listing on the lines %q, want one plain ssh", runs)
+		}
+		// The helper carries none of the guard.
+		helperText := string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployHelper)))
+		for _, w := range []string{"end-leads", "LEADS_", "list-units"} {
+			if strings.Contains(helperText, w) {
+				t.Errorf("deploy-root.sh names %q", w)
+			}
+		}
+		// The header describes the flag and the guard.
+		header, _, _ := strings.Cut(string(devLaunchDeployRead(t, filepath.Join(root(t), devLaunchDeployKit))), "\nexport ")
+		for _, w := range []string{"deploy.sh --run HOST [--rev REV] [--end-leads]", "deploy.sh --dry [HOST] [--rev REV] [--end-leads]",
+			"# The lead guard.", "refused: leads-loaded", "refused: leads-unknown", "ends every running lead", "deploy.sh itself stops no lead"} {
+			if !strings.Contains(header, w) {
+				t.Errorf("deploy.sh's header does not say %q", w)
+			}
+		}
+	})
+
+	t.Run("SelfTestJudgesTheGuard", func(t *testing.T) {
+		t.Parallel()
+		f := devLaunchDeployNewFix(t)
+		out, rc := devLaunchDeployRunKit(f, "--self-test")
+		if rc != 0 {
+			t.Fatalf("--self-test: exit %d\n%s", rc, out)
+		}
+		if got := len(regexp.MustCompile(`(?m)^case \d+ ok: the lead guard: `).FindAllString(out, -1)); got != 6+10 {
+			t.Errorf("--self-test judged %d lead guard samples, want 16\n%s", got, out)
+		}
+		devLaunchDeployNothingRan(f, "--self-test")
+	})
 }
