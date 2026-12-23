@@ -15,12 +15,12 @@ import (
 
 // Nothing below internal/terminalconsole may import internal/inject, test
 // files included (tests/pack_boundary_test.go). The checks of the editor
-// against the fence and the command headers are in
-// internal/inject/deskdraft_test.go; the checks here hold it to the holder's
-// wire.
+// against the fence, the command headers and the send request are in
+// TestDeskSendAgreement of internal/inject; the checks here hold it to the
+// holder's wire.
 
 // testHeader is a header of a desk send, as command.HeaderLine writes it.
-const testHeader = "[ataniq-msg id=m-1 from=ataniq kind=send]"
+const testHeader = "[ataniq-msg id=m-1 from=ataniq kind=desk]"
 
 // applyAll applies events in order and fails on a refusal.
 func applyAll(t *testing.T, d Draft, events ...Event) Draft {
@@ -42,9 +42,9 @@ func wantCursor(t *testing.T, d Draft, line, offset int) {
 }
 
 // longestHeader is the longest header of a desk send: the longest id and the
-// longest kind.
+// kind desk.
 func longestHeader() string {
-	return "[ataniq-msg id=" + strings.Repeat("a", wire.MaxMessageID) + " from=ataniq kind=" + strings.Repeat("k", maxKind) + "]"
+	return "[ataniq-msg id=" + strings.Repeat("a", wire.MaxMessageID) + " from=ataniq kind=desk]"
 }
 
 // The limits are those of the holder's inject operation.
@@ -59,8 +59,8 @@ func TestComposeLimitsAreThoseOfTheWire(t *testing.T) {
 	if wire.CheckMessageID(id) != nil || wire.CheckMessageID(id+"a") == nil {
 		t.Errorf("the longest message id is not %d bytes", wire.MaxMessageID)
 	}
-	if got := len(longestHeader()); got != MaxHeaderBytes {
-		t.Errorf("the longest header is %d bytes, MaxHeaderBytes %d", got, MaxHeaderBytes)
+	if got := len(longestHeader()); got != MaxHeaderBytes || MaxHeaderBytes != 102 {
+		t.Errorf("the longest header is %d bytes, MaxHeaderBytes %d, want 102", got, MaxHeaderBytes)
 	}
 	// The budget is the send wire's 4096 less 256 for the header line, and
 	// it fits under the longest header.
@@ -335,28 +335,38 @@ func TestComposeMessageRefusals(t *testing.T) {
 			t.Errorf("body %q: %v", body, err)
 		}
 	}
-	long := longestHeader()
-	long = long[:len(long)-1] + "k]"
+	// One byte over the longest id.
+	long := "[ataniq-msg id=" + strings.Repeat("a", wire.MaxMessageID+1) + " from=ataniq kind=desk]"
 	d := applyAll(t, Draft{}, Type("hello"))
 	for _, h := range []string{
 		"", " ", "hello", long,
-		"[ataniq-msg id=m-1 from=ataniq kind=send",
-		"ataniq-msg id=m-1 from=ataniq kind=send]",
-		"[ataniq-msg id=m-1\nfrom=ataniq kind=send]",
-		"[ataniq-msg id=m-1 from=ataniq\tkind=send]",
+		// Any other kind than desk: the old kind of the tests, a prefix, an
+		// extension, other letter case, a space, an empty kind and a kind
+		// that is a valid name.
+		"[ataniq-msg id=m-1 from=ataniq kind=send]",
+		"[ataniq-msg id=m-1 from=ataniq kind=des]",
+		"[ataniq-msg id=m-1 from=ataniq kind=deskk]",
+		"[ataniq-msg id=m-1 from=ataniq kind=Desk]",
+		"[ataniq-msg id=m-1 from=ataniq kind= desk]",
+		"[ataniq-msg id=m-1 from=ataniq kind=desk ]",
+		"[ataniq-msg id=m-1 from=ataniq kind=approve]",
+		"[ataniq-msg id=m-1 from=ataniq kind=desk",
+		"ataniq-msg id=m-1 from=ataniq kind=desk]",
+		"[ataniq-msg id=m-1\nfrom=ataniq kind=desk]",
+		"[ataniq-msg id=m-1 from=ataniq\tkind=desk]",
 		"[ataniq-msg id=m-1 from=ataniq kind=sénd]",
-		"[ataniq-msg id=m-1 from=ataniq kind=send]\x1b",
-		"[ataniq-msg id=m-1 from=owner kind=send]",
-		"[ataniq-msg id=m-1 from=supervisor kind=send]",
+		"[ataniq-msg id=m-1 from=ataniq kind=desk]\x1b",
+		"[ataniq-msg id=m-1 from=owner kind=desk]",
+		"[ataniq-msg id=m-1 from=supervisor kind=desk]",
 		"[ataniq-msg id=m-1 from=ataniq]",
 		"[ataniq-msg id=m-1 from=ataniq kind=]",
-		"[ataniq-msg id=m 1 from=ataniq kind=send]",
-		"[ataniq-msg id= from=ataniq kind=send]",
-		"[ataniq-msg id=M-1 from=ataniq kind=send]",
-		"[ataniq-msg id=m-1 from=ataniq kind=send extra=1]",
-		"[ataniq-msg id=m-1 extra=1 from=ataniq kind=send]",
-		"[ataniq-msg id=m-1 from=ataniq kind=send]]",
-		"[ataniq-msg  id=m-1 from=ataniq kind=send]",
+		"[ataniq-msg id=m 1 from=ataniq kind=desk]",
+		"[ataniq-msg id= from=ataniq kind=desk]",
+		"[ataniq-msg id=M-1 from=ataniq kind=desk]",
+		"[ataniq-msg id=m-1 from=ataniq kind=desk extra=1]",
+		"[ataniq-msg id=m-1 extra=1 from=ataniq kind=desk]",
+		"[ataniq-msg id=m-1 from=ataniq kind=desk]]",
+		"[ataniq-msg  id=m-1 from=ataniq kind=desk]",
 	} {
 		if m, err := d.Message(h); !errors.Is(err, ErrHeader) || m.Text() != "" {
 			t.Errorf("header %+q: %v", h, err)

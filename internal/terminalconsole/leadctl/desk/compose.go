@@ -23,15 +23,15 @@ const (
 	MaxTextBytes = 4096
 
 	// MaxHeaderBytes is the longest header a desk send can carry,
-	// "[ataniq-msg id=<id> from=ataniq kind=<kind>]" with the longest message
-	// id the holder accepts (maxMessageID) and the longest kind (maxKind).
-	MaxHeaderBytes = len(headerStart) + maxMessageID + len(headerMiddle) + maxKind + len(headerEnd)
+	// "[ataniq-msg id=<id> from=ataniq kind=desk]" with the longest message
+	// id the holder accepts (maxMessageID): 102 bytes.
+	MaxHeaderBytes = len(headerStart) + maxMessageID + len(headerMiddle) + len(sendKind) + len(headerEnd)
 
 	// MaxBodyBytes is the byte budget of a draft: the limit of the desk's
 	// send request (3840 bytes, MaxTextBytes less 256 kept for the header
-	// line); the screen change adds the test that the two constants are
-	// equal. A draft never holds more than the request takes, and every
-	// draft fits beside any header that Message accepts (a test checks that
+	// line). The test in internal/inject holds it to clientapi.MaxSendText.
+	// A draft never holds more than the request takes, and every draft fits
+	// beside any header that Message accepts (a test checks that
 	// MaxBodyBytes, a newline and MaxHeaderBytes fit in MaxTextBytes).
 	MaxBodyBytes = 3840
 )
@@ -46,9 +46,9 @@ const (
 	// maxMessageID is the longest message id the holder accepts, the
 	// holder's wire.MaxMessageID (a test checks that they agree).
 	maxMessageID = 64
-	// maxKind is the longest message kind of a header, as for
-	// command.ValidName.
-	maxKind = 64
+	// sendKind is the kind of the header of every desk send. The test in
+	// internal/inject holds it to clientapi.SendKind.
+	sendKind = "desk"
 )
 
 // Key is an editing key of a draft.
@@ -283,26 +283,30 @@ var (
 	ErrHeader = errors.New("desk: the header is not a header of a desk send")
 )
 
-// Message is a draft under its header: the whole text a send carries. It is
-// made only by Draft.Message.
+// Message is a draft under its header, as the owner confirms it and as the
+// lead receives it: Text. It is made only by Draft.Message. The send request
+// does not carry it: see Draft.Message.
 type Message struct {
 	text string
 }
 
 // Message puts the draft under header, the header line of the send. The
-// header must be exactly "[ataniq-msg id=<id> from=ataniq kind=<kind>]" (the
-// form of command.HeaderLine with the sender Ataniq): an id the holder takes
-// (validMessageID, the rule of wire.CheckMessageID) and a kind of 1 to 64
-// lower-case letters, digits, dots, underscores and hyphens that starts with a
-// letter or a digit (the form of command.ValidName). It refuses an empty draft (ErrEmptyDraft) and
-// any other header (ErrHeader). The text of the message is the header, a
-// newline and the body as it is: nothing is trimmed or added.
+// header must be exactly "[ataniq-msg id=<id> from=ataniq kind=desk]" (the
+// form of command.HeaderLine with the sender Ataniq and the kind of a desk
+// send): an id the holder takes (validMessageID, the rule of
+// wire.CheckMessageID) and no other kind. It refuses an empty draft
+// (ErrEmptyDraft) and any other header (ErrHeader). Text of the message is the
+// header, a newline and the body as it is: nothing is trimmed or added.
+//
+// Text is what the owner confirms and what the lead receives. The send
+// request carries Body as its text (clientapi.LeadSend.Text), never Text,
+// because the daemon puts the header before it.
 //
 // Message does not apply the body rule of command.CheckBody, which refuses a
 // body that holds the marker word ataniq-msg in any spelling (so a body line
 // cannot pass for a second header). The desk cannot import that rule. The
-// daemon's send handler applies command.CheckBody before anything is sent,
-// and the desk shows the daemon's refusal.
+// holder, not the daemon, applies it against a forged header before anything
+// is written, and the desk shows the refusal.
 func (d Draft) Message(header string) (Message, error) {
 	if strings.Trim(d.body, " \n") == "" {
 		return Message{}, ErrEmptyDraft
@@ -312,7 +316,7 @@ func (d Draft) Message(header string) (Message, error) {
 		fields, ok = strings.CutSuffix(fields, headerEnd)
 	}
 	id, kind, cut := strings.Cut(fields, headerMiddle)
-	if !ok || !cut || !validMessageID(id) || !validKind(kind) {
+	if !ok || !cut || !validMessageID(id) || kind != sendKind {
 		return Message{}, ErrHeader
 	}
 	return Message{text: header + "\n" + d.body}, nil
@@ -321,16 +325,8 @@ func (d Draft) Message(header string) (Message, error) {
 // validMessageID reports whether s is a message id the holder takes: the
 // grammar [a-z0-9][a-z0-9._-]{0,63} of wire.CheckMessageID (a test holds the
 // two to the same answers).
-func validMessageID(s string) bool { return validName(s, maxMessageID) }
-
-// validKind reports whether s is a message kind: the grammar
-// [a-z0-9][a-z0-9._-]{0,63} of command.ValidName.
-func validKind(s string) bool { return validName(s, maxKind) }
-
-// validName reports whether s is 1 to most bytes of lower-case letters,
-// digits, dots, underscores and hyphens, the first a letter or a digit.
-func validName(s string, most int) bool {
-	if len(s) == 0 || len(s) > most {
+func validMessageID(s string) bool {
+	if len(s) == 0 || len(s) > maxMessageID {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
@@ -343,10 +339,12 @@ func validName(s string, most int) bool {
 	return true
 }
 
-// Text is the whole text to send.
+// Text is the header, a newline and the body: what the owner confirms and what
+// the lead receives. It is not the text of the send request, which is the
+// body (see Draft.Message).
 func (m Message) Text() string { return m.text }
 
 // Lines are the lines to show for confirmation: Text split at its newlines,
 // the header first. Joined with newlines they are Text, byte for byte, so what
-// is confirmed is what is sent.
+// is confirmed is what the lead receives.
 func (m Message) Lines() []string { return strings.Split(m.text, "\n") }
