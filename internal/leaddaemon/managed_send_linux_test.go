@@ -16,9 +16,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"ataniq/internal/approval/controlcard"
 	"ataniq/internal/clientapi"
 	"ataniq/internal/controljournal"
 	"ataniq/internal/deskcontrol"
@@ -752,7 +754,20 @@ func testSendOffer(t *testing.T) {
 func testSendPorts(t *testing.T) {
 	f := newSendFixture(t)
 	f.openWindow(deskcontrol.OpStop, deskcontrol.OpSend)
-	kinds, cards := f.kinds(), f.seat.pendingIDs()
+	// A card that a send could decide: a start card under the open window,
+	// pending on the seat, whose decider counts its calls.
+	p := f.x.r.owner()
+	var decided atomic.Int64
+	decider := func(bool, controlcard.Decision, time.Time) error { decided.Add(1); return nil }
+	if _, err := f.seat.svc.RaiseStart(p, f.m.desk.State(p).Conn, f.epoch, cgNonce, cgStartBlock(), decider); err != nil {
+		t.Fatal(err)
+	}
+	cards, events, desk := f.seat.state().Pending, f.seat.cardEvents(), f.m.desk.State(p)
+	if len(cards) != 1 || cards[0].Kind != "start" || desk.Window == nil ||
+		len(events) == 0 || events[len(events)-1].Kind != CardRaised || events[len(events)-1].Card != cards[0].ID {
+		t.Fatalf("no pending card: %v, events %v, desk %+v", cards, events, desk)
+	}
+	kinds := f.kinds()
 	brokerKinds, _ := f.x.broker.counts()
 	binds := f.x.home.binds.Load()
 	// Every result: done, not-done, uncertain, unsettled and the settling send.
@@ -782,9 +797,22 @@ func testSendPorts(t *testing.T) {
 	if !reflect.DeepEqual(brokerKinds, nowKinds) || f.x.home.binds.Load() != binds {
 		t.Error("a send reached the launcher or bound a start at the home")
 	}
-	if !slices.Equal(cards, f.seat.pendingIDs()) {
-		t.Error("a send raised or ended a seat card")
+	// The card is still pending and undecided, the seat saw no decision or
+	// any other card event, and the window is the one the sends used.
+	if got := f.seat.state().Pending; !reflect.DeepEqual(cards, got) {
+		t.Errorf("pending cards %v, then %v", cards, got)
 	}
+	if got := f.seat.cardEvents(); !reflect.DeepEqual(events, got) {
+		t.Errorf("card events %v, then %v", events, got)
+	}
+	if n := decided.Load(); n != 0 {
+		t.Errorf("the card's decider ran %d times", n)
+	}
+	if now := f.m.desk.State(p); now.Window == nil || now.Window.Epoch != desk.Window.Epoch || now.Pending != nil {
+		t.Errorf("desk %+v, then %+v", desk, now)
+	}
+	// The managed build has no intake port: lead intake is the exchange
+	// mirror's own command, and this daemon reaches nothing of it.
 }
 
 // checkNoSend holds a desk composed without send: a window request that names
