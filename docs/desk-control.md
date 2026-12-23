@@ -305,9 +305,11 @@ all, the view shows `view connection lost`. Any other end from the daemon shows
 `view connection lost` too.
 
 A desk that reads nothing can miss what the holder says. The holder waits about
-2 seconds for a desk that it drops to take the notice with the reason, and half
-a second for a desk to take its last output and the report that the lead has
-ended. Then it closes the connection. The daemon sees only that the holder
+2 seconds for a desk that it drops because it read too slowly (its queue
+overflowed) to take the notice with the reason. A desk that has taken nothing
+for 30 seconds is dropped with about a tenth of a second to take anything. The
+holder waits half a second for a desk to take its last output and the report
+that the lead has ended. Then it closes the connection. The daemon sees only that the holder
 closed it, so the desk shows `view ended by the holder`, although it was too slow
 or the lead has ended.
 
@@ -411,7 +413,9 @@ when the missed key would no longer do anything, or when the prompt no longer
 fits. A dropped key without a meaning shows nothing, nor does a repeat of a key
 that the desk has taken, typed before the desk showed the result. The keys
 dropped in the first 600 ms of a prompt or because of a resize show nothing
-either.
+either. One case differs: a `y` that the desk had already read when the terminal
+was resized shows the note if the prompt still fits, and the first 600 ms of the
+prompt begin again.
 
 A provider waiting on a dialog stays waiting. Phase 1 has no managed send
 or interrupt, held-send queue or release, permission card, or raw keyboard
