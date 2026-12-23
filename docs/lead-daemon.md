@@ -616,6 +616,34 @@ shown `uncertain` with the reason `daemon-restart` in the control journal. The
 close writes nothing there; keep the command's ID as
 [recovering a lost reply](desk-control.md#recovering-a-lost-reply) says.
 
+**A launch that was bound and never sent.** A launch the daemon bound and never
+requested has no unit to stop. Before the closes above, the daemon asks the
+launcher whether either of its two names was consumed, and asks it nothing
+else. If neither was, it closes the launch `abandoned` with the reason
+`never-sent`, and logs
+
+```text
+restart: the launch of demo/lead at role epoch 3 (sequence 7) was never sent: closed abandoned, never-sent
+```
+
+The close with the reason `daemon-restart` follows, and logs a `managed close`
+line like the one above, here with `holder not consumed, workload not consumed,
+stopped true` and `retire retire-not-due`. That close finds no open entry, so it
+writes nothing to the role: `ataniqd status` keeps showing it `starting` with
+the reason `launch-intent`, also after more restarts, and a start request is
+refused with `lead-running`. Nothing runs. A desk stop of that launch (see
+[managed lead stops](desk-control.md#managed-lead-stops)) shows the role
+`stopped`. If the launcher had consumed a name, the launch stays pending, its
+key is inhibited (`unit-without-record`), the owner is told, and the daemon logs
+
+```text
+restart: the launcher consumed a unit name of the launch of demo/lead at role epoch 3 (sequence 7): it stays pending and its key is inhibited
+```
+
+No close is made for it, so the log has no `managed close` line, and the role
+keeps refusing a start. If the launcher does not answer, nothing is written and
+the daemon asks again.
+
 **When a role stays `unknown`.** A try that cannot prove the stop logs its code
 (`launcher-unavailable`, `close-failed`, `still-open`, `name-open` or
 `close-unproven`) and shows the role `unknown` with the reason `stop-unproven`,
@@ -628,7 +656,9 @@ that launch runs the same sequence. Either moves the role from `unknown` to
 loaded and unbound keeps its role `unknown` until it is gone; report it, and do
 not remove it by hand. A launcher that reports its consumed record as not
 trusted refuses the consumed question, so the close cannot finish until root has
-repaired that record, which this guide does not cover.
+repaired that record, which this guide does not cover. A role that stays
+`starting` with the reason `launch-intent` is not `unknown`: see "A launch that
+was bound and never sent" above.
 
 **A state this procedure does not clear.** Everything above assumes that the
 daemon which comes back has the incarnation and the home log that the launcher's
