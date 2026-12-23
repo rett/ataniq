@@ -483,7 +483,8 @@ the slice of the name before its last dash, so the release slice is a child of
 parent.
 
 The executables sit in the layout's folder, which is not in `PATH`, so every
-command below names its folder. The names in capitals are the install kit's:
+command below names its folder. The names in capitals stand for the values of
+this table, and most are the install kit's:
 
 | Name | Release names | Dev launch names |
 | --- | --- | --- |
@@ -494,7 +495,7 @@ command below names its folder. The names in capitals are the install kit's:
 | `DAEMON_UNIT` | `ataniqd.service` | `ataniq-dev-daemon.service` |
 | The desk and admin socket units of the daemon | `ataniqd-desk.socket`, `ataniqd-admin.socket` | `ataniq-dev-desk.socket`, `ataniq-dev-admin.socket` |
 | `LAUNCHER_SOCKET` and `LAUNCHER_UNIT` | `ataniq-launcher.socket`, `ataniq-launcher.service` | `ataniq-dev-launcher.socket`, `ataniq-dev-launcher.service` |
-| The slice of an instance | `ataniq-INST16.slice` | `ataniq-dev-INST16.slice` |
+| `INSTANCE_SLICE`, the slice of the instance, with `INST16` filled in | `ataniq-INST16.slice` | `ataniq-dev-INST16.slice` |
 | `LAUNCHER_INSTANCES`, the launcher's instances folder | `/etc/ataniq/launcher/instances` | `/etc/ataniq-devlaunch/launcher/instances` |
 | The managed configuration | `/etc/ataniq/managed.json` | `/etc/ataniq-devlaunch/managed.json` |
 | `DAEMON_STATE` and `DAEMON_RUN`, as the kit makes them | `/var/lib/ataniqd`, `/run/ataniqd` | `/var/lib/ataniq-devlaunch-daemon`, `/run/ataniq-devlaunch-daemon` |
@@ -526,23 +527,23 @@ names files (`deploy/ai-host/names/`).
 2. **List what runs.**
 
    ```sh
-   systemctl status ataniq-INST16.slice
+   systemctl status INSTANCE_SLICE
    systemctl list-units --all 'ataniq-m2-*'
    ```
 
    The first shows the units in this slice, the second every one-use unit of
    every instance on the host. For each unit of the first that you mean to end,
-   `systemctl show -p Slice -p User UNIT` must show `ataniq-INST16.slice` and a
+   `systemctl show -p Slice -p User UNIT` must show `INSTANCE_SLICE` and a
    holder or workload account of a lead. A unit of another slice is not yours:
    stop here. Keep the list: the registry's proof text will name the same units.
    With no unit, there is nothing to end; go to step 5.
 3. **Stop the slice.**
 
    ```sh
-   systemctl stop ataniq-INST16.slice
+   systemctl stop INSTANCE_SLICE
    ```
 
-   Type the whole name, never a shorter one or a pattern. It stops every unit in
+   Type the whole name of `INSTANCE_SLICE`, never a shorter one or a pattern. It stops every unit in
    the slice: the holder and the workload of every lead of the instance. A unit
    gets SIGTERM and, after the unit's `TimeoutStopSec` of 2 s, SIGKILL (see
    [properties of a unit](#properties-of-a-unit)). A workload is ordered after
@@ -626,12 +627,16 @@ else. If neither was, it closes the launch `abandoned` with the reason
 restart: the launch of demo/lead at role epoch 3 (sequence 7) was never sent: closed abandoned, never-sent
 ```
 
-The close with the reason `daemon-restart` follows, and logs a `managed close`
-line like the one above, here with `holder not consumed, workload not consumed,
-stopped true` and `retire retire-not-due`. That close finds no open entry, so it
-writes nothing to the role: `ataniqd status` keeps showing it `starting` with
-the reason `launch-intent`, also after more restarts, and a start request is
-refused with `lead-running`. Nothing runs. A desk stop of that launch (see
+When the launcher answered at start-up, the close with the reason
+`daemon-restart` follows at once, and logs a `managed close` line like the one
+above, here with `holder not consumed, workload not consumed, stopped true` and
+`retire retire-not-due`. That close finds no open entry, so it writes nothing to
+the role. When the launcher answered only later, the daemon's next round writes
+the outcome and the log line above, and no close and no `managed close` line
+follow until the next restart; the role is shown the same either way.
+`ataniqd status` keeps showing it `starting` with the reason `launch-intent`,
+also after more restarts, and a start request is refused with `lead-running`.
+Nothing runs. A desk stop of that launch (see
 [managed lead stops](desk-control.md#managed-lead-stops)) shows the role
 `stopped`. If the launcher had consumed a name, the launch stays pending, its
 key is inhibited (`unit-without-record`), the owner is told, and the daemon logs
