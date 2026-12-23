@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // fixture returns valid inputs for a runtime. Every path is an invented
@@ -62,6 +63,12 @@ func ownerMode(in profile.Inputs) profile.Inputs {
 func withSeccomp(in profile.Inputs) profile.Inputs {
 	in.SeccompFile = "/opt/ataniq/seccomp/lead.bpf"
 	in.SeccompSHA256 = strings.Repeat("5e", 32)
+	return in
+}
+
+// dropLocal names the network policy of a managed start.
+func dropLocal(in profile.Inputs) profile.Inputs {
+	in.Network = sandboxnet.PolicyDropLocal
 	return in
 }
 

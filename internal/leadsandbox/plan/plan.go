@@ -438,8 +438,12 @@ func Build(in profile.Inputs, opt Options) (*Plan, error) {
 	}
 
 	files := wantFiles(in, opt)
+	network, err := in.NetworkPolicy()
+	if err != nil {
+		return nil, err
+	}
 	p := &Plan{
-		Pasta:   append([]string{opt.PastaPath}, sandboxnet.PastaArgs()...),
+		Pasta:   append([]string{opt.PastaPath}, network.PastaArgs()...),
 		PassFDs: passFDs(in.ProbeBinary, files, walks, opt.Gate),
 		Bwrap:   append([]string{opt.BwrapPath}, e.args...),
 		Inner:   probeCommand(opt, digest),
@@ -1118,6 +1122,16 @@ func notes(in profile.Inputs, opt Options, workDir string, left []string) []stri
 	} else {
 		n = append(n, noteReport(opt.ReportFD), NotePWD(workDir))
 	}
-	n = append(n, "network: pasta arguments of sandboxnet.PastaArgs (outbound NAT, no port forwarding); outbound traffic is not narrowed", NoteSession)
+	n = append(n, noteNetwork(in), NoteSession)
 	return append(n, left...)
+}
+
+// noteNetwork is the note about the network policy.
+func noteNetwork(in profile.Inputs) string {
+	// The error is Validate's to report: Build and Verify refuse such inputs.
+	p, _ := in.NetworkPolicy()
+	if p.Name() == sandboxnet.PolicyOpen {
+		return "network: pasta arguments of sandboxnet.PastaArgs (outbound NAT, no port forwarding); outbound traffic is not narrowed"
+	}
+	return fmt.Sprintf("network: policy %s: pasta gives IPv4 only, forwards DNS to the host's stub resolver and forwards no port; the policy's address filter belongs to the workload unit, the root launcher sets it, and this plan does not show it", p.Name())
 }

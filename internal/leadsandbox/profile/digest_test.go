@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"errors"
 	"reflect"
 	"regexp"
 	"strings"
@@ -486,6 +487,47 @@ func TestDigestCoversTheManagedSettingsAndTheNetwork(t *testing.T) {
 	d.Network[0] = "changed"
 	if sandboxnet.PastaArgs()[0] == "changed" {
 		t.Error("the definition shares the pasta argument slice")
+	}
+}
+
+// The empty name and "open" are one policy and one digest; drop-local/1 is
+// another profile; any other name is refused by its field.
+func TestTheNetworkPolicyOfTheInputs(t *testing.T) {
+	for _, rt := range Runtimes() {
+		named := func(n sandboxnet.PolicyName) Inputs {
+			in := fixture(rt)
+			in.Network = n
+			return in
+		}
+		base := mustDigest(t, named(""))
+		if mustDigest(t, named(sandboxnet.PolicyOpen)) != base {
+			t.Errorf("%s: no name and open give two digests", rt)
+		}
+		if mustDigest(t, named(sandboxnet.PolicyDropLocal)) == base {
+			t.Errorf("%s: drop-local/1 keeps the digest of open", rt)
+		}
+		for name, want := range map[sandboxnet.PolicyName]sandboxnet.PolicyName{
+			"": sandboxnet.PolicyOpen, sandboxnet.PolicyOpen: sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal: sandboxnet.PolicyDropLocal,
+		} {
+			p, err := named(name).NetworkPolicy()
+			if err != nil || p.Name() != want {
+				t.Errorf("%s: %q resolves to %q, %v", rt, name, p.Name(), err)
+			}
+			if d := named(name).definition(); !reflect.DeepEqual(d.Network, p.PastaArgs()) {
+				t.Errorf("%s: %q: network = %q", rt, name, d.Network)
+			}
+		}
+		for _, name := range []sandboxnet.PolicyName{"drop-local/2", "OPEN", "drop-local"} {
+			in := named(name)
+			_, derr := in.Digest()
+			_, perr := in.NetworkPolicy()
+			for what, err := range map[string]error{"Validate": in.Validate(), "Digest": derr, "NetworkPolicy": perr} {
+				var r *Refusal
+				if !errors.As(err, &r) || r.Field != "network policy" {
+					t.Errorf("%s: %s of %q gives %v, want a refusal of the network policy", rt, what, name, err)
+				}
+			}
+		}
 	}
 }
 

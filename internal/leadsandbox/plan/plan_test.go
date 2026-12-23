@@ -42,6 +42,10 @@ func TestGolden(t *testing.T) {
 			in := fixture(profile.Claude)
 			return mustBuild(t, in, options(in, without(allPresent(t, in), absent...)))
 		}},
+		{"claude-root-drop-local", func(t *testing.T) *Plan {
+			in := dropLocal(fixture(profile.Claude))
+			return mustBuild(t, in, options(in, allPresent(t, in)))
+		}},
 		{"claude-owner-seccomp", func(t *testing.T) *Plan {
 			in := withSeccomp(ownerMode(fixture(profile.Claude)))
 			return mustBuild(t, in, options(in, allPresent(t, in)))

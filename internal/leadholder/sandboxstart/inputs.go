@@ -18,6 +18,7 @@ import (
 
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // AuthorityTagEnv is the public authority tag in the holder unit's launch
@@ -175,6 +176,13 @@ type Inputs struct {
 	ProviderHost     string   `json:"provider_host"`
 	Terminal         Terminal `json:"terminal"`
 	TimeLimitSeconds int      `json:"time_limit_seconds"`
+
+	// Network names the network policy of the start. It is not a key of the
+	// file, and ReadInputs refuses a file that names it, so no file can choose
+	// a policy. Empty means sandboxnet.PolicyOpen, and Run refuses any other:
+	// the unit of a scratch or canary start has no address filter, so the name
+	// of another policy would be false there.
+	Network sandboxnet.PolicyName `json:"-"`
 
 	// AuthorityTag comes from the daemon through the holder unit environment.
 	AuthorityTag string `json:"-"`

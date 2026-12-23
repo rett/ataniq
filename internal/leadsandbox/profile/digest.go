@@ -5,8 +5,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"sort"
-
-	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // Version is the profile version. It is part of the digest: change it when
@@ -76,6 +74,8 @@ func (in Inputs) definition() definition {
 	if in.SeccompEnabled() {
 		seccomp = in.SeccompSHA256
 	}
+	// The error is Validate's to report: it has passed.
+	network, _ := in.NetworkPolicy()
 	return definition{
 		Version:         Version,
 		Runtime:         in.Runtime,
@@ -87,7 +87,7 @@ func (in Inputs) definition() definition {
 		EnvValues:       in.profileEnvValues(),
 		Seccomp:         seccomp,
 		ManagedSettings: in.ManagedSettingsSHA256,
-		Network:         sandboxnet.PastaArgs(),
+		Network:         network.PastaArgs(),
 	}
 }
 
@@ -159,7 +159,7 @@ func (d definition) digest() string {
 // name, the value of every variable whose value the profile defines (the
 // fixed values, PATH, SHELL, the config variable, the git and Go variables,
 // every extra variable), the seccomp file digest (or "none"), the digest of
-// the managed-settings file, and the pasta arguments of sandboxnet.PastaArgs.
+// the managed-settings file, and the pasta arguments of the network policy.
 // The state
 // root, the role, the project and every host path are not in it, nor are the
 // values the host terminal or the lead gives (TERM, COLORTERM, LANG, TZ,

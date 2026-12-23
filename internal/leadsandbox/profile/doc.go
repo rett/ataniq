@@ -11,7 +11,7 @@
 //
 // It is pure. It performs no I/O, makes no system call, reads no environment
 // variable and imports only the standard library and the network package of
-// this feature (sandboxnet), whose PastaArgs is a constant list. Every host
+// this feature (sandboxnet), whose policies are constant data. Every host
 // path is a string the caller gives; the checks on those strings are
 // lexical, so the caller resolves symbolic links before it hands a path over,
 // and the checks cannot see what a path will be at run time. Other packages of
@@ -166,7 +166,7 @@
 //     extra variable as declared;
 //   - the SHA-256 of the seccomp file (or "none"), as the caller gives it;
 //   - the SHA-256 of the managed-settings file, as the caller gives it;
-//   - the argument vector of sandboxnet.PastaArgs, the network boundary.
+//   - the pasta arguments of the network policy (Inputs.NetworkPolicy).
 //
 // # What the digest does not cover
 //
