@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path"
+	"slices"
 	"strings"
 
 	"ataniq/internal/assignment"
@@ -75,6 +76,7 @@ const (
 const (
 	defineCardClass    = "card-class"
 	defineCardProvider = "card-provider"
+	defineCardMode     = "card-mode"
 	defineRuntime      = "inputs-runtime"
 	defineProvider     = "provider-refused"
 	defineProfile      = "profile-refused"
@@ -85,10 +87,13 @@ const (
 // chooses the form. The registry judges the values when they are recorded.
 //
 // The owner approves a start by the card, so a provider lead's card has the
-// words of the launch policy: the name is the runtime, the build its version,
-// and the class one of the policy's. Define refuses a name or a build that is
-// not the one the inputs start. It has no policy, so it cannot say whether the
-// mode is one of the provider's or the class is that mode's.
+// words of the launch policy. The rules hold root's file to itself and no more.
+// The name and the build are the runtime and the version that the inputs state,
+// not what the executable is. The mode is a word of the agent's arguments, but
+// the other arguments are not judged and can contradict it. Whether the class
+// is that mode's stays root's statement until the launch policy judges the
+// arguments. The approval binds the executable's hash through the definition's
+// digest, and a provider lead's card does not show that hash.
 func devRequested(m managedprovision.Managed) (leadregistry.Requested, error) {
 	if m.Card == nil {
 		return leadregistry.Requested{}, errors.New(planFactsAbsent)
@@ -121,8 +126,18 @@ func devRequested(m managedprovision.Managed) (leadregistry.Requested, error) {
 	if card.Name != *runtime || card.Build != *version {
 		return leadregistry.Requested{}, errors.New(defineCardProvider)
 	}
+	if !devModeInArgv(card.PermissionMode, m.Agent.Argv) {
+		return leadregistry.Requested{}, errors.New(defineCardMode)
+	}
 	return leadregistry.Requested{Provider: p, Version: *version, Model: devInDefinition, Effort: devInDefinition,
 		PermissionMode: card.PermissionMode, AccessMode: "workspace"}, nil
+}
+
+// devModeInArgv reports whether an argument of the agent is the mode or ends in
+// "=" and the mode. It needs no grammar of a provider, so it does not know
+// which option the word belongs to.
+func devModeInArgv(mode string, argv []string) bool {
+	return len(argv) > 1 && slices.ContainsFunc(argv[1:], func(w string) bool { return w == mode || strings.HasSuffix(w, "="+mode) })
 }
 
 // devStandInShape reports whether the file is a stand-in as the agent kit

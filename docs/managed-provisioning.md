@@ -102,17 +102,27 @@ For a provider lead the four words of `provider` are those of the launch policy:
 |---|---|
 | `name` | the `runtime` of `inputs`, exactly |
 | `build` | the `runtime_version` of `inputs`, exactly |
-| `permission_mode` | the provider's own name of the mode, for example `acceptEdits` |
+| `permission_mode` | the provider's own name of the mode, for example `acceptEdits`; an argument of `agent.argv` is this word or ends in `=` and this word |
 | `class` | the policy's class of that mode: `ask`, `plan` or `accept-edits` |
 
 The dev launch build's `admin define` refuses a `name` or a `build` that is not
-the one in `inputs` (`card-provider` in the daemon's journal). It refuses the
-policy's classes `no-prompt` and `bypass` and every unknown class
-(`card-class`), because a dev lead without prompts is not offered. The start
-card and each recheck of a start apply the same rules, so a file changed after
-define is refused there too. Define has no launch policy: whether the mode is
-one of the provider's, and whether the class is that mode's, stays root's
-statement.
+the one in `inputs` (`card-provider` in the daemon's journal) and a mode that no
+argument carries (`card-mode`). It refuses the policy's classes `no-prompt` and
+`bypass` and every unknown class (`card-class`), because a dev lead without
+prompts is not offered. The start card and each recheck of a start apply the
+same rules, so a file changed after define is refused there too.
+
+These rules hold root's file to itself and no more:
+
+- `name` and `build` are held to two other words of the file, not to the
+  executable.
+- The mode's word is found in the arguments, whichever option it belongs to. The
+  other arguments are not judged, and one of them can contradict the card.
+- The executable's hash (`agent.sha256`) is in the definition that the owner's
+  approval binds. The card of a provider lead does not show it.
+
+The rest, with the class, is root's statement until the launch policy judges the
+arguments.
 
 The class `stand-in` is the one class that is not the policy's. It is accepted
 only in the shape the agent kit writes: `name` is `standin`, `permission_mode` is
@@ -131,9 +141,9 @@ shows the file's `card` and `workspace`. Its `definition.sha256` covers the
 exact file bytes, including the sandbox profile digest. A changed file
 changes the plan and voids the grant. The card's role is the canonical role
 text, `P/lead`. Define records the profile of the lead's next start. A lead that
-runs keeps the profile of its own launch, which its launch record holds. Except
-for a provider lead's `name` and `build` (above), the words of `card` are root's
-statement, not checked values. A release build
+runs keeps the profile of its own launch, which its launch record holds. Apart
+from the rules above, which compare the file with itself, the words of `card` are
+root's statement, not checked values. A release build
 refuses to plan a start from them (`start-facts-unchecked`, before it reads
 anything) until the provider, sandbox, definition and budget have their own
 design. A version 1 file raises no card.

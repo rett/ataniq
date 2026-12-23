@@ -111,7 +111,8 @@ func provisionEdited(t *testing.T, x *mrRun, edit func(*managedprovision.Managed
 }
 
 // provisionWords rewrites the sample's inputs file with the card's class, name,
-// build and permission mode and the runtime members of the inputs object.
+// build and permission mode and the runtime members of the inputs object. The
+// agent's one argument carries the card's mode.
 func provisionWords(t *testing.T, x *mrRun, class, name, build, mode, runtime string) []byte {
 	t.Helper()
 	return provisionEdited(t, x, func(m *managedprovision.Managed) {
@@ -121,6 +122,18 @@ func provisionWords(t *testing.T, x *mrRun, class, name, build, mode, runtime st
 		p := &m.Card.Provider
 		p.Class, p.Name, p.Build, p.PermissionMode = class, name, build, mode
 		m.Inputs = bytes.Replace(m.Inputs, []byte(sampleRuntime), []byte(runtime), 1)
+		m.Agent.Argv = append(m.Agent.Argv, "--sample-mode="+mode)
+	})
+}
+
+// provisionArgs is a truthful provider lead's file with the mode plan on its
+// card and the arguments args.
+func provisionArgs(t *testing.T, x *mrRun, args ...string) []byte {
+	t.Helper()
+	return provisionEdited(t, x, func(m *managedprovision.Managed) {
+		p := &m.Card.Provider
+		p.Class, p.Name, p.Build, p.PermissionMode = "plan", "claude", "2.1.325", "plan"
+		m.Agent.Argv = append(m.Agent.Argv, args...)
 	})
 }
 
@@ -189,6 +202,39 @@ func TestManagedDefineProfile(t *testing.T) {
 				}
 				defineSample(t, m, "unchanged")
 			})
+		}
+	})
+	t.Run("ModeInTheArguments", func(t *testing.T) {
+		x, m := setup(t)
+		for _, args := range [][]string{
+			nil,
+			{"--permission-mode=bypassPermissions"},
+			{"--permission-mode", "bypassPermissions"},
+			{"--permission-mode=Plan"},
+			{"--permission-mode=planned"},
+			{"--permission-mode=myplan"},
+			{"--plan"},
+			{"--permission-mode=", "--model=sample"},
+		} {
+			provisionArgs(t, x, args...)
+			refuseDefine(t, x, m, "sample", "card-mode")
+		}
+		// The agent's own path is not an argument.
+		provisionEdited(t, x, func(m *managedprovision.Managed) {
+			p := &m.Card.Provider
+			p.Class, p.Name, p.Build, p.PermissionMode = "plan", "claude", "2.1.325", "plan"
+			m.Agent.Argv = []string{"/ataniq/agent/x=plan"}
+		})
+		refuseDefine(t, x, m, "sample", "card-mode")
+		outcome := "defined"
+		for _, args := range [][]string{
+			{"--permission-mode=plan"},
+			{"--permission-mode", "plan"},
+			{"--model=sample", "--permission-mode=plan", "--verbose"},
+		} {
+			provisionArgs(t, x, args...)
+			defineSample(t, m, outcome)
+			outcome = "unchanged"
 		}
 	})
 	// The kit's own golden is the stand-in's one shape.
@@ -377,6 +423,13 @@ func TestStartCardComparesTheRecord(t *testing.T) {
 			provisionWords(t, x, "accept-edits", "claude", "2.1.326", "acceptEdits", sampleRuntime)
 		}, providerShown},
 	}
+	plan := func(t *testing.T, x *mrRun) { provisionArgs(t, x, "--permission-mode=plan") }
+	planShown := [4]string{"claude", "2.1.325", "plan", "plan"}
+	cases = append(cases,
+		untrueCard{"another mode in the arguments", "card-mode", plan,
+			func(t *testing.T, x *mrRun) { provisionArgs(t, x, "--permission-mode=bypassPermissions") }, planShown},
+		untrueCard{"no mode in the arguments", "card-mode", plan,
+			func(t *testing.T, x *mrRun) { provisionArgs(t, x) }, planShown})
 	for name, edit := range standInEdits {
 		cases = append(cases, untrueCard{"stand-in with " + name, "card-provider", standIn,
 			func(t *testing.T, x *mrRun) { provisionEdited(t, x, edit) },
