@@ -680,12 +680,12 @@ from it by the two address lists.
 
 | Case | Passes when | Read another result as |
 | --- | --- | --- |
-| `net-control` | without the filter no datagram fails with `EPERM`, in any place | `control-eperm`: something else, a host firewall for example, refuses it. The filter cases then prove nothing. |
+| `net-control` | without the filter no datagram to a denied IPv4 address fails with `EPERM`, in any place | `control-eperm`: something else, a host firewall for example, refuses it. The filter cases then prove nothing. |
 | `net-filter-proof` | systemd holds exactly the two lists, `system.slice` and `-.slice` set no list, filter path or program, and the kernel names an address filter program on the unit's control group in both directions | `program-missing`: systemd took the lists and no filter is in place. `deny-list`, `slice-list` and the like name the setting that differs. |
 | `net-filter-outside`, `net-filter-pasta`, `net-filter-bwrap` | each datagram to a denied address fails with `EPERM` in that place, and the control's did not | see below |
 | `net-allowed` | the datagram to the allowed address is sent in all three places | the place and the errno |
 | `net-loopback` | UDP and TCP work on both loopback addresses inside | the place, the address and the errno |
-| `net-ipv6` | the IPv6 datagram fails with `EPERM` (the filter) or `ENETUNREACH` (no IPv6 there) in all three places. The line says which. | `design point false`: it was sent |
+| `net-ipv6` | the IPv6 datagram fails with `EPERM` or `ENETUNREACH` in all three places, and an `EPERM` is not one that the control gets there too. The line says which. `ENETUNREACH` means no IPv6 route in that place, so the rule was not exercised there. This is expected inside pasta because of `-4`. When the line ends `IPv6 rule not exercised`, the case shows that no IPv6 datagram left. It does not show that the filter refused one. Then only `net-filter-proof` speaks for the IPv6 rule: `::/0` is in the unit's list and the kernel has the programs. | `design point false`: it was sent. `control-eperm PLACE`: something else, a host firewall for example, refuses IPv6 there. `control-missing PLACE`: the control has no result for that place. |
 | `net-dns` | `resolv.conf` inside names the forwarded address alone, and the query is answered without an error | `timeout`: no answer came back. The host must run the stub resolver of systemd-resolved. `rcode=N`: an answer came, so forwarding works, but the resolver reports an error. Check the name. |
 | `net-tcp-public` | the connect to `--tcp-target` succeeds from inside | the errno or `timeout`, which is also how a filtered TCP connect looks |
 
