@@ -5,9 +5,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -391,6 +393,20 @@ func TestManagedTerminalEnd(t *testing.T) {
 		if len(r.waits) != 0 {
 			t.Error("the holder waited for the service")
 		}
+		// The terminal is still open, so the record says that its stream did
+		// not end. The rig's StreamWait is short; Bounds checks the holder's.
+		b, err := os.ReadFile(filepath.Join(r.stateDir, session.FinalName))
+		if err != nil {
+			t.Fatalf("the final record: %v", err)
+		}
+		var rec session.FinalRecord
+		if err := json.Unmarshal(b, &rec); err != nil {
+			t.Fatalf("the final record: %v", err)
+		}
+		if rec.Role != r.base.Role || rec.Facts.StreamEnded != session.No {
+			t.Errorf("the final record is of %q with the stream ended %q, want %q and %q",
+				rec.Role, rec.Facts.StreamEnded, r.base.Role, session.No)
+		}
 	})
 
 	t.Run("Bounds", func(t *testing.T) {
@@ -403,6 +419,9 @@ func TestManagedTerminalEnd(t *testing.T) {
 		if got := r.config().FlushWait; got != managedFlushWait {
 			t.Errorf("the service's FlushWait is %v, want %v", got, managedFlushWait)
 		}
+		if got := r.sessionConfig().StreamWait; got != managedStreamWait {
+			t.Errorf("the session's StreamWait is %v, want %v", got, managedStreamWait)
+		}
 		r.stopped()
 		let()
 		var stop time.Duration
@@ -414,12 +433,20 @@ func TestManagedTerminalEnd(t *testing.T) {
 				}
 			}
 		}
+		// The stop time, whoever stops the unit: systemd by its own limit, or the
+		// daemon by its own.
+		limit := min(stop, leadlifecycle.TermWait)
 		// A viewer's bound ends before the holder's, and that leaves more than
-		// half of the stop time, whoever stops the unit: systemd by its own
-		// limit, or the daemon by its own.
-		if limit := min(stop, leadlifecycle.TermWait); !(managedFlushWait < serveReturnWait && serveReturnWait < limit/2) {
+		// half of the stop time.
+		if !(managedFlushWait < serveReturnWait && serveReturnWait < limit/2) {
 			t.Errorf("the bounds are %v and %v in a stop time of %v (unit) and %v (daemon)",
 				managedFlushWait, serveReturnWait, stop, leadlifecycle.TermWait)
+		}
+		// The wait for the stream of a live terminal leaves at least half of it
+		// for the final record.
+		if managedStreamWait > limit/2 {
+			t.Errorf("the wait for the stream is %v in a stop time of %v (unit) and %v (daemon)",
+				managedStreamWait, stop, leadlifecycle.TermWait)
 		}
 	})
 }

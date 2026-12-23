@@ -473,7 +473,10 @@ Two limits end the holder with SIGKILL after a stop signal: the unit's
 SIGTERM (`leadlifecycle.TermWait`). Both are 2 seconds, so more than a second is
 left for the closes. When a stop signal comes before the holder has read the end
 of the terminal, it closes the service at once and the viewers get no Exit
-frame.
+frame. The holder then waits up to 1 second for the terminal's stream to end,
+and writes the final record after that. This leaves about 1 second for the
+record. If the lead needs longer than 1 second to end, the record says that the
+stream did not end.
 
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion
@@ -687,7 +690,8 @@ secret. The file is mode 0600 and is not the event log.
 
 The managed holder adopts a terminal. It has no direct child, so it records
 `unknown` for both `tui_exited` and `tree_gone`, omits the child status
-and sets `tree_method` to `none`.
+and sets `tree_method` to `none`. When it is stopped while the terminal is
+open, it waits up to 1 second for the stream to end, not 2.
 
 **Shutdown and exit status.** A visible `final.json` can still have uncertain
 durability if the holder failed to open, sync or close the directory after

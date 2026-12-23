@@ -96,10 +96,10 @@ const (
 	refusedServeWait = 30 * time.Second
 )
 
-// The bounds of the end of a released start whose terminal has ended. An
-// ordinary stop ends the workload first and signals the holder second, so the
-// stop time can start to run at any moment of them. Two limits set the stop
-// time, and SIGKILL follows each: the unit's TimeoutStopSec
+// The bounds of the end of a released start; managedStreamWait is for a terminal
+// that still lives, and the others are for one that has ended. An ordinary stop
+// ends the workload first and signals the holder second, so the stop time can
+// start to run at any moment of the others. Two limits set the stop time, and SIGKILL follows each: the unit's TimeoutStopSec
 // (leadunit.FixedProperties) when systemd stops the unit, and
 // leadlifecycle.TermWait when the daemon does. Both are 2 s today.
 const (
@@ -120,6 +120,14 @@ const (
 	// notice of a viewer that the service removes, as one that is too slow: such
 	// a viewer may see its connection close without the notice.
 	managedFlushWait = 500 * time.Millisecond
+	// managedStreamWait is the longest the session waits for the terminal's
+	// stream to end when the holder closes it while the terminal still lives,
+	// as after a stop signal. The final record is written only after that wait.
+	// The session's default is as long as the whole stop time, so the holder
+	// could be killed before it wrote the record. This bound leaves half of the
+	// stop time for the record. A terminal that ended by itself has no stream
+	// left to wait for.
+	managedStreamWait = 1 * time.Second
 )
 
 // managedLaunch is what the checks before the seam found.
@@ -219,6 +227,7 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 	scfg := session.Config{
 		Role: rec.Role, Epoch: epoch, Build: build.Token(), AdoptedMaster: h.master,
 		Cols: managedCols, Rows: managedRows, RoleLock: path.Join(stateDir, managedRoleLock), StateDir: stateDir, Log: log,
+		StreamWait: managedStreamWait,
 	}
 	var capture startRefusal
 	capture.install(&scfg)
