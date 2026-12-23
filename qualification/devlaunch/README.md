@@ -1473,10 +1473,13 @@ through the journals of the holder, the launcher and the daemon.
 
 Five steps come after `prepare` and before `stamp`:
 
-1. `off-check` (root, lead): the installed settings hold the six lines below, the
-   lead's tree has no `.mcp.json` and no `.claude`, and the config folder holds
-   only the two mount points that `prepare` made, `CLAUDE.md` and `skills`. On
-   anything else nobody signs in.
+1. `off-check` (root, lead): the host's `net.vsock.child_ns_mode` is `local`, the
+   installed settings hold the six lines below, the lead's tree has no `.mcp.json`
+   and no `.claude`, and the config folder holds only the two mount points that
+   `prepare` made, `CLAUDE.md` and `skills`. On anything else nobody signs in. The
+   other host needs are in
+   [What the network limit needs on the host](../../docs/managed-provisioning.md#what-the-network-limit-needs-on-the-host)
+   and are checked before the sign-in too.
 2. `trust` (root, lead): the lead's first-run entry, `.claude.json` in the config
    folder. It says that onboarding is done and that the tree is trusted. The
    command never overwrites a file.
@@ -1513,8 +1516,9 @@ Two steps come after `start`, because they belong after the run:
    nothing and does not print the words: tell the lead. If the sign-in stored
    nothing, the failure only says that there was nothing to remove.
 
-What `off-check` shows: the installed settings hold these lines, which are meant
-to keep connectors, other tool servers, Remote Control and artifacts off.
+What `off-check` shows of the settings: the installed file holds these lines,
+which are meant to keep connectors, other tool servers, Remote Control and
+artifacts off.
 
 - `"allowManagedMcpServersOnly": true`
 - `"allowedMcpServers": []`
@@ -1523,7 +1527,7 @@ to keep connectors, other tool servers, Remote Control and artifacts off.
 - `"enableAllProjectMcpServers": false`
 - `"enableArtifact": false`
 
-It shows them on paper only. The first start shows whether the client honours
+It shows these on paper only. The first start shows whether the client honours
 them. The `check` step has already held the installed file to the kit's copy by
 its hash.
 
