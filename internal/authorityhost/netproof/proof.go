@@ -1,8 +1,22 @@
 //go:build linux
 
-// Package netproof proves from the kernel, before the fetch client starts,
-// that address filters are attached to the fetch unit's control group, and
-// that systemd was asked for exactly the one address the fetch may reach.
+// Package netproof proves from the kernel that address filters are attached to
+// a unit's control group, and that systemd was asked for exactly the address
+// lists the caller names. It has two callers:
+//
+//   - the authority host's switch (cmd/ah-switch) runs [Prove] on the fetch
+//     unit before the fetch client starts: everything is denied but the one
+//     address the fetch may reach. The fetch client starts only after a proof.
+//   - the root launcher of managed leads (internal/launcher) runs [ProveLists]
+//     on a lead's workload unit after its start: the denied prefixes are the
+//     named network policy's and the host's own addresses, everything else is
+//     open. The daemon gets no OK for the workload without a proof.
+//
+// Both run the same reads in the same order and differ in the check of the two
+// address lists alone. Each rests on the settings check for what the attached
+// programs filter (below), and the launcher's also on systemd compiling both
+// lists into the one program of each direction. Neither sees an address the
+// host gets later.
 //
 // What the proof shows. Prove reads the unit's settings with systemctl show
 // and requires: IPAccounting=no, so no accounting program is attached; empty
@@ -25,14 +39,17 @@
 // least one in each direction, each of type BPF_PROG_TYPE_CGROUP_SKB. It reads
 // the settings again after the query and requires the same invocation, main
 // process and cgroup, so the query was of the unit that was checked.
+// ProveLists requires the same, but that IPAddressDeny and IPAddressAllow are
+// each equal, as a whole set, to the list it was given.
 //
 // What the proof cannot show. The kernel says that cgroup_skb programs are
 // attached to the unit's cgroup in both directions, with their ids, tags and
 // names. It does not say who attached them or what they filter: that they are
 // systemd's firewall programs and that they let through only the given
-// address rests on the settings check (with accounting, custom filters and
-// BPFProgram off and no interface restriction, systemd attaches nothing else
-// of that type to the unit's cgroup), not on the kernel. The query is of programs
+// address, or refuse the given lists, rests on the settings check (with
+// accounting, custom filters and BPFProgram off and no interface restriction,
+// systemd attaches nothing else of that type to the unit's cgroup), not on the
+// kernel. The query is of programs
 // attached to that cgroup itself (flags 0), not of programs inherited from
 // parent cgroups. The allow list of a parent slice is added by systemd to the
 // unit's program, and
@@ -58,7 +75,8 @@ import (
 )
 
 // ErrRefused is wrapped by every error of the proof: the proof did not pass,
-// and the fetch client must not start.
+// and the fetch client must not start (or the workload is not taken as
+// started).
 var ErrRefused = errors.New("netproof refused")
 
 // ShowProperties is the list of properties the proof asks systemctl show for,
@@ -174,41 +192,9 @@ func Prove(src Source, unitID string, allow netip.Addr) (string, error) {
 		return "", refuse("the allowed address %s is not one plain IPv4 or IPv6 address", field(allow.String()))
 	}
 	want := netip.PrefixFrom(allow, allow.BitLen())
-	before, err := settings(src, unitID, want, "before the query")
+	before, got, err := prove(src, unitID, onlyAddress(want))
 	if err != nil {
 		return "", err
-	}
-	text, err := src.ProcCgroup(before.pid)
-	if err != nil {
-		return "", fmt.Errorf("%w: reading /proc/%d/cgroup: %w", ErrRefused, before.pid, err)
-	}
-	cg, err := peercred.ParseCgroup(text)
-	if err != nil {
-		return "", refuse("/proc/%d/cgroup names no live cgroup2 path", before.pid)
-	}
-	if cg != before.cgroup {
-		return "", refuse("the main process %d is in %s, not in the unit's ControlGroup %s", before.pid, field(cg), field(before.cgroup))
-	}
-	got, err := src.Query(before.cgroup)
-	if err != nil {
-		if errors.Is(err, ErrRefused) {
-			return "", err
-		}
-		return "", fmt.Errorf("%w: %w", ErrRefused, err)
-	}
-	if err := checkDirection("ingress", got.Ingress); err != nil {
-		return "", err
-	}
-	if err := checkDirection("egress", got.Egress); err != nil {
-		return "", err
-	}
-	after, err := settings(src, unitID, want, "after the query")
-	if err != nil {
-		return "", err
-	}
-	if after != before {
-		return "", refuse("the unit changed during the query (invocation %s, main process %d, cgroup %s, slices %s before; %s, %d, %s, %s after)",
-			field(before.invocation), before.pid, field(before.cgroup), field(before.slices), field(after.invocation), after.pid, field(after.cgroup), field(after.slices))
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "netproof ok: unit %s invocation %s cgroup %s allow %s\n", field(unitID), before.invocation, field(before.cgroup), want)
@@ -223,14 +209,61 @@ func Prove(src Source, unitID string, allow netip.Addr) (string, error) {
 	return b.String(), nil
 }
 
+// listCheck checks the two address lists of the unit's settings. It is the one
+// step in which the callers of prove differ.
+type listCheck func(show map[string]string) error
+
+// prove is the body of Prove and ProveLists: it reads the settings, the main
+// process's cgroup, the kernel's programs and the settings again, and returns
+// the unit and the programs of a full proof. The unit's name has been checked.
+func prove(src Source, unitID string, lists listCheck) (unit, Cgroup, error) {
+	before, err := settings(src, unitID, lists, "before the query")
+	if err != nil {
+		return unit{}, Cgroup{}, err
+	}
+	text, err := src.ProcCgroup(before.pid)
+	if err != nil {
+		return unit{}, Cgroup{}, fmt.Errorf("%w: reading /proc/%d/cgroup: %w", ErrRefused, before.pid, err)
+	}
+	cg, err := peercred.ParseCgroup(text)
+	if err != nil {
+		return unit{}, Cgroup{}, refuse("/proc/%d/cgroup names no live cgroup2 path", before.pid)
+	}
+	if cg != before.cgroup {
+		return unit{}, Cgroup{}, refuse("the main process %d is in %s, not in the unit's ControlGroup %s", before.pid, field(cg), field(before.cgroup))
+	}
+	got, err := src.Query(before.cgroup)
+	if err != nil {
+		if errors.Is(err, ErrRefused) {
+			return unit{}, Cgroup{}, err
+		}
+		return unit{}, Cgroup{}, fmt.Errorf("%w: %w", ErrRefused, err)
+	}
+	if err := checkDirection("ingress", got.Ingress); err != nil {
+		return unit{}, Cgroup{}, err
+	}
+	if err := checkDirection("egress", got.Egress); err != nil {
+		return unit{}, Cgroup{}, err
+	}
+	after, err := settings(src, unitID, lists, "after the query")
+	if err != nil {
+		return unit{}, Cgroup{}, err
+	}
+	if after != before {
+		return unit{}, Cgroup{}, refuse("the unit changed during the query (invocation %s, main process %d, cgroup %s, slices %s before; %s, %d, %s, %s after)",
+			field(before.invocation), before.pid, field(before.cgroup), field(before.slices), field(after.invocation), after.pid, field(after.cgroup), field(after.slices))
+	}
+	return before, got, nil
+}
+
 // settings reads and checks the unit's settings once, and those of its
 // parent slices.
-func settings(src Source, unitID string, want netip.Prefix, when string) (unit, error) {
+func settings(src Source, unitID string, lists listCheck, when string) (unit, error) {
 	out, err := src.Show(unitID)
 	if err != nil {
 		return unit{}, fmt.Errorf("%w: systemctl show %s: %w", ErrRefused, when, err)
 	}
-	u, err := checkShow(out, unitID, want, when)
+	u, err := checkShow(out, unitID, lists, when)
 	if err != nil {
 		return unit{}, err
 	}
@@ -313,8 +346,25 @@ func checkSlice(out, slice, when string) (string, error) {
 	return p["Slice"], nil
 }
 
-// checkShow parses the systemctl show output as a whole and checks it.
-func checkShow(out, unitID string, want netip.Prefix, when string) (unit, error) {
+// onlyAddress is the check of Prove: everything is denied and exactly the one
+// address is allowed.
+func onlyAddress(want netip.Prefix) listCheck {
+	return func(p map[string]string) error {
+		deny, ok := prefixSet(p["IPAddressDeny"], true)
+		if !ok || len(deny) != 2 || !deny[netip.MustParsePrefix("0.0.0.0/0")] || !deny[netip.MustParsePrefix("::/0")] {
+			return refuse("IPAddressDeny is %s, not any (0.0.0.0/0 ::/0)", field(p["IPAddressDeny"]))
+		}
+		allowed, ok := prefixSet(p["IPAddressAllow"], false)
+		if !ok || len(allowed) != 1 || !allowed[want] {
+			return refuse("IPAddressAllow is %s, not exactly %s", field(p["IPAddressAllow"]), want)
+		}
+		return nil
+	}
+}
+
+// checkShow parses the systemctl show output as a whole and checks it, the
+// two address lists with lists.
+func checkShow(out, unitID string, lists listCheck, when string) (unit, error) {
 	p, err := parseShow(out, ShowProperties, showOptional)
 	if err != nil {
 		return unit{}, refuse("systemctl show %s: %v", when, err)
@@ -336,13 +386,8 @@ func checkShow(out, unitID string, want netip.Prefix, when string) (unit, error)
 			return unit{}, refuse("%s is %s, not empty: a program of its own would count as a filter", key, field(v))
 		}
 	}
-	deny, ok := prefixSet(p["IPAddressDeny"], true)
-	if !ok || len(deny) != 2 || !deny[netip.MustParsePrefix("0.0.0.0/0")] || !deny[netip.MustParsePrefix("::/0")] {
-		return unit{}, refuse("IPAddressDeny is %s, not any (0.0.0.0/0 ::/0)", field(p["IPAddressDeny"]))
-	}
-	allowed, ok := prefixSet(p["IPAddressAllow"], false)
-	if !ok || len(allowed) != 1 || !allowed[want] {
-		return unit{}, refuse("IPAddressAllow is %s, not exactly %s", field(p["IPAddressAllow"]), want)
+	if err := lists(p); err != nil {
+		return unit{}, err
 	}
 	inv := p["InvocationID"]
 	if !invocationID.MatchString(inv) {
