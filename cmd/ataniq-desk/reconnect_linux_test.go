@@ -24,7 +24,7 @@ func TestRestoredStateFollowsTerminal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			control := newPicture(24, 80)
 			defer control.close()
-			v, err := startView(exe, []string{renderArg}, 17, 60)
+			v, err := startView(exe, []string{renderArg}, 17, 60, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

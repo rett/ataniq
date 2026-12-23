@@ -34,9 +34,8 @@ func fixture(t *testing.T) (config, string) {
 	c := config{Identity: durable.Identity{Witness: "witness", Store: "directory", Incarnation: "first", Epoch: 7},
 		Slot:  cp.Slot{Witness: "witness", Authority: "authority", Store: "ledger"},
 		State: filepath.Join(dir, "state"), Seed: filepath.Join(dir, "seed"),
-		Socket: filepath.Join(dir, "run", "admin.sock"), ServiceTLS: filepath.Join(dir, "tls"), OwnerTLS: filepath.Join(dir, "owner"),
+		Socket: shortSocket(t, "admin.sock"), ServiceTLS: filepath.Join(dir, "tls"), OwnerTLS: filepath.Join(dir, "owner"),
 		Home: "192.0.2.4:7443", HomePin: strings.Repeat("a", 64)}
-	must(t, os.Mkdir(filepath.Dir(c.Socket), 0700))
 	must(t, os.Mkdir(c.State, 0700))
 	must(t, os.MkdirAll(filepath.Join(dir, guardDirectory), 0755))
 	service, err := seatgate.WriteIdentityFiles(c.ServiceTLS, "witness")

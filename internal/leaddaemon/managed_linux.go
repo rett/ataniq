@@ -81,6 +81,20 @@ const (
 	managedRefreshEvery = 60 * time.Second
 )
 
+// deskViewWrite is how long a desk may leave one line of a view unread. A desk
+// reads nothing while its renderer starts, for which it allows 15 seconds, so
+// the general write limit of 5 seconds would lose a view that starts slowly.
+//
+// The relay reads nothing from the holder while a line waits, and the holder
+// removes a viewer that takes nothing of a 16 KiB chunk for 30 seconds. One line
+// stays within that. A holder frame can be many lines (a snapshot is up to
+// 19 MiB, a line carries at most 512 KiB), so a desk that is slow on several
+// lines in a row can still lose its view to the holder. So can one whose lead
+// writes much meanwhile: the holder removes a viewer whose queue of 1 MiB
+// overflows a second time within 10 seconds. The longer limit helps with a lead
+// that writes little.
+const deskViewWrite = 20 * time.Second
+
 // managedKeysFile is the seat's key list in the gate's folder (seatkeys keeps
 // its head beside it).
 const managedKeysFile = "keys.log"
@@ -898,7 +912,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			replyTime: replyClock(m.Clock.Now),
 		}
 		srv, err := take(ops,
-			clientapi.ManagedOptions{Gate: desk, ServeView: relay.Serve, OnClose: desk.OnClose}, m.cfg.Desk)
+			clientapi.ManagedOptions{Gate: desk, ServeView: relay.Serve, OnClose: desk.OnClose, ViewWriteTimeout: deskViewWrite}, m.cfg.Desk)
 		if err != nil {
 			m.logf("desk: off: the desk socket was not taken: %s", SafeText(err.Error()))
 		} else {

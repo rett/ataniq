@@ -214,6 +214,8 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 				return refreshError(err)
 			}
 		case k := <-keys:
+			// A key for a superseded screen never acts. The terminal's loop
+			// drops such keys before this and tells the user (see missedKey).
 			if k.screen != &shown {
 				continue
 			}
@@ -299,6 +301,9 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 						s.viewError = ""
 						if err != nil {
 							s.viewError = "View unavailable"
+							if errors.Is(err, ErrRestartCap) {
+								s.viewError = StateRestartsCap
+							}
 							err = nil
 						}
 					}

@@ -113,7 +113,7 @@ func TestWitnessAttendedEnrollment(t *testing.T) {
 	cert := seatgate.ServerTLS(id, nil).Certificates[0].Certificate[0]
 	home, err := link.NewEndpoint(homeID, cert, store.Pin, c.Identity.Epoch, c.Slot, link.TrustSources{netip.MustParsePrefix("192.0.2.1/32")})
 	must(t, err)
-	hl := privateListener(t, filepath.Join(filepath.Dir(path), "home.sock"))
+	hl := privateListener(t, shortSocket(t, "home.sock"))
 	defer hl.Close()
 	ol := privateListener(t, c.Socket)
 	homeDone := make(chan error, 1)

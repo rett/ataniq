@@ -324,7 +324,7 @@ func TestDeskCrossedQuitDuringUnfinishedPaint(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				d := newArmedDeskPTY(t)
 				quit := d.readAcrossResize(t, tc.key, 8, 100)
-				if quit.err != nil || string(quit.data) != tc.key || quit.quitPrompt != d.prompt.generation {
+				if quit.err != nil || string(quit.data) != tc.key || quit.prompt != d.prompt.generation {
 					t.Fatalf("crossed quit: %+v", quit)
 				}
 				// Keep a byte readable at every queue check, so the resize repaint

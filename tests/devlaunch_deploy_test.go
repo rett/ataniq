@@ -154,11 +154,21 @@ func devLaunchDeployRead(t *testing.T, p string) []byte {
 	return b
 }
 
+// devLaunchDeployWrite writes a file, which a script may execute later. The
+// cases run beside each other: a child that another case forks while this file
+// is open for writing holds a copy of the descriptor until its exec, and
+// running the file in that time fails ("text file busy"). So the file is open
+// only under the read side of syscall.ForkLock, which os/exec takes
+// exclusively while it forks. The release is deferred: t.Fatal leaves the
+// function, and a lock left held would stop every later fork. Nothing here may
+// start a process, which would wait for this same lock for ever.
 func devLaunchDeployWrite(t *testing.T, p string, b []byte, mode os.FileMode) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
 	if err := os.WriteFile(p, b, mode); err != nil {
 		t.Fatal(err)
 	}
@@ -690,7 +700,21 @@ func devLaunchDeployHas(out, line string) bool {
 
 // --- the test ---------------------------------------------------------------------
 
+// devLaunchDeployAtOnce is how many cases run at the same time.
+const devLaunchDeployAtOnce = 4
+
+// The cases, but for one, run beside each other, devLaunchDeployAtOnce at a
+// time (fewer when go test's -parallel is lower). Each has its own fixtures:
+// its own tools, folders and copy of the helper, whose file is the lock of an
+// install. What the cases share they only read, but for the seat's
+// executables, which are built under a mutex. So a case must not set an
+// environment variable, the working folder or the umask, nor write in the
+// repository. The test itself is not parallel: no other test of the package
+// runs beside its cases. The time go test -v prints for a case includes its
+// wait for a slot, and the time it prints for the whole test leaves the
+// parallel cases out.
 func TestDevLaunchDeploy(t *testing.T) {
+	slots := make(chan struct{}, devLaunchDeployAtOnce)
 	for _, c := range []struct {
 		name string
 		f    func(*testing.T)
@@ -750,7 +774,20 @@ func TestDevLaunchDeploy(t *testing.T) {
 		{"SeatStructureRefused", devLaunchDeploySeatStructureRefused},
 		{"SeatJudgedAlikeInBoth", devLaunchDeploySeatJudgedAlikeInBoth},
 	} {
-		t.Run(c.name, c.f)
+		if c.name == "SelfTestComputesOnly" {
+			// This case runs alone, before the others: the helper's whole
+			// self-test is by far the longest script, and other cases beside
+			// it would bring it nearer to the time limit of a script (see
+			// devLaunchDeployRunScript) on a busy machine.
+			t.Run(c.name, c.f)
+			continue
+		}
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			c.f(t)
+		})
 	}
 }
 
@@ -923,6 +960,11 @@ func devLaunchDeploySelfTestComputesOnly(t *testing.T) {
 					}
 				}
 			}
+		}
+		// The mark of a seat that ran (see SeatNeverRun): NothingRan requires
+		// the working folder to be empty, so only the control folder is left.
+		if _, err := os.Stat(filepath.Join(f.ctl, "seat-ran")); err == nil {
+			t.Errorf("%s --self-test: the seat was executed (a mark in %s)", c.script, f.ctl)
 		}
 		devLaunchDeployNothingRan(f, c.script+" --self-test")
 	}
@@ -3391,11 +3433,10 @@ func devLaunchDeploySeatNeverRun(t *testing.T) {
 	if out, rc := devLaunchDeployHelperRun(f, "install"); rc != 0 {
 		t.Fatalf("install: exit %d\n%s", rc, out)
 	}
-	if out, rc := devLaunchDeployRunScript(f, f.helper, "--self-test"); rc != 0 {
-		t.Fatalf("the helper's --self-test: exit %d\n%s", rc, out)
-	}
 	// The fixture seat leaves a mark in its $HOME, the scripts' working folder,
 	// if anything ever runs it; the control folder is where a stub would.
+	// SelfTestComputesOnly looks for the mark after the helper's --self-test,
+	// which makes its own trees and seats and reads nothing prepared here.
 	for _, dir := range []string{f.cwd, f.ctl} {
 		if _, err := os.Stat(filepath.Join(dir, "seat-ran")); err == nil {
 			t.Errorf("the seat was executed (a mark in %s)", dir)

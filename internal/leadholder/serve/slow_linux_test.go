@@ -192,6 +192,75 @@ func TestStalledClient(t *testing.T) {
 	w2.waitSnapshots(1)
 }
 
+// removedSlow is a service with one client that stopped reading and was removed
+// as too slow. Unless the host held up its sender, that is caught in a write, and
+// only the service's own close or the client's reading ends the write.
+func removedSlow(t *testing.T, flushWait, noticeWait time.Duration) (*env, *tclient) {
+	t.Helper()
+	e := newEnv(t, "raw; say READY; echo 1; flood 0 2000000 3; wait", func(o *envOpts) {
+		o.cfg = func(c *Config) {
+			c.FlushWait, c.NoticeWait = flushWait, noticeWait
+			c.Stall = time.Hour
+			c.QueueBytes = smallQueue
+		}
+	})
+	waitScreen(t, e.sess, "READY")
+	w := e.attach(wire.RoleWriter)
+	w.waitSnapshots(1)
+	w.pause()
+	w.input("x")
+	e.waitCount(cntTooSlow, 1)
+	return e, w
+}
+
+// A removed client has NoticeWait to take its notice, not FlushWait.
+func TestRemovedClientHasNoticeWait(t *testing.T) {
+	const flushWait = 50 * time.Millisecond
+	_, w := removedSlow(t, flushWait, time.Hour)
+	time.Sleep(6 * flushWait) // a close after FlushWait has come by now
+	w.resume()
+	w.waitNotice(wire.ReasonTooSlow)
+	w.waitEnd()
+}
+
+// With no NoticeWait a removed client has FlushWait. That a client which reads
+// again within FlushWait gets its notice is TestSlowClientResyncedOnceThenTooSlow.
+func TestNoticeWaitIsFlushWaitByDefault(t *testing.T) {
+	e, w := removedSlow(t, 100*time.Millisecond, 0)
+	poll(t, func() string { return "the service to close the client that does not read" }, func() bool {
+		e.srv.mu.Lock()
+		defer e.srv.mu.Unlock()
+		return len(e.srv.conns) == 0
+	})
+	w.resume()
+	w.waitEnd()
+}
+
+// The end of the service does not wait for a removed client that still has time
+// for its notice, and an attached client gets the Exit as ever.
+func TestRemovedClientDoesNotHoldTheEnd(t *testing.T) {
+	e, w := removedSlow(t, 3*time.Second, time.Hour)
+	v := e.attach(wire.RoleViewer)
+	v.waitSnapshots(1)
+	e.sess.Stop()
+	select {
+	case err := <-e.served:
+		if err != nil {
+			t.Errorf("Serve: %v", err)
+		}
+	case <-time.After(patience):
+		t.Fatal("the removed client holds the end of the service")
+	}
+	v.waitEnd()
+	v.mu.Lock()
+	if v.exit == nil {
+		t.Error("the attached client got no Exit")
+	}
+	v.mu.Unlock()
+	w.resume()
+	w.waitEnd()
+}
+
 // connPair is one end of a connected pair of unix sockets; the other end is
 // closed with the test.
 func connPair(t *testing.T) *net.UnixConn {

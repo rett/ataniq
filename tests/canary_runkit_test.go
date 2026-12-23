@@ -1657,15 +1657,29 @@ func (w *canaryKeyWait) text() string {
 	return w.out.String()
 }
 
-// waitFor waits until the output holds the text n times.
+// canaryKeyPatience is how long a test waits for a script it types keys into:
+// a bound for a script that hangs, not a time a test measures.
+const canaryKeyPatience = 2 * time.Minute
+
+// waitFor waits until the output holds the text n times. A script that ends
+// without it is reported at once.
 func (w *canaryKeyWait) waitFor(text string, n int) {
 	w.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	limit := time.NewTimer(canaryKeyPatience)
+	defer limit.Stop()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
 	for strings.Count(w.text(), text) < n {
-		if time.Now().After(deadline) {
+		select {
+		case <-w.done:
+			// The output is whole now: it is looked at once more.
+			if strings.Count(w.text(), text) < n {
+				w.t.Fatalf("the script ended, and the output does not hold %q %d times:\n%s", text, n, w.text())
+			}
+		case <-limit.C:
 			w.t.Fatalf("the output does not hold %q %d times:\n%s", text, n, w.text())
+		case <-tick.C:
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -1682,7 +1696,7 @@ func (w *canaryKeyWait) ended(within time.Duration) bool {
 // finish waits for the script to end and returns its exit status.
 func (w *canaryKeyWait) finish() int {
 	w.t.Helper()
-	if !w.ended(10 * time.Second) {
+	if !w.ended(canaryKeyPatience) {
 		w.t.Fatalf("the script did not end:\n%s", w.text())
 	}
 	err := w.cmd.Wait()
@@ -3558,22 +3572,37 @@ func canaryTyped(t *testing.T, scriptCmd string, e canaryHelperEnv, r, word stri
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	asked := false
-	for i := 0; i < 100 && !asked; i++ {
-		time.Sleep(100 * time.Millisecond)
-		asked = strings.Contains(buf.String(), "Type the word reset")
-	}
-	if !asked {
-		cmd.Process.Kill()
-		cmd.Wait()
-		t.Fatalf("the script did not ask for the word:\n%s", buf.String())
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	limit := time.NewTimer(2 * time.Minute)
+	defer limit.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for !strings.Contains(buf.String(), "Type the word reset") {
+		select {
+		case err := <-ended:
+			t.Fatalf("the script ended before the word was typed: %v\n%s", err, buf.String())
+		case <-limit.C:
+			cmd.Process.Kill()
+			<-ended
+			t.Fatalf("the script did not ask for the word:\n%s", buf.String())
+		case <-tick.C:
+		}
 	}
 	if during != nil {
 		during()
 	}
 	io.WriteString(wr, word+"\n")
-	err = cmd.Wait()
-	return buf.String(), err
+	limit.Reset(2 * time.Minute)
+	select {
+	case err := <-ended:
+		return buf.String(), err
+	case <-limit.C:
+		cmd.Process.Kill()
+		<-ended
+		t.Fatalf("the script did not end after the word was typed:\n%s", buf.String())
+	}
+	return "", nil
 }
 
 // The word typed in a terminal deletes, and the script's part is what it

@@ -96,31 +96,60 @@ const (
 	refusedServeWait = 30 * time.Second
 )
 
-// The bounds of the end of a released start whose terminal has ended. An
-// ordinary stop ends the workload first and signals the holder second, so the
-// stop time can start to run at any moment of them. Two limits set the stop
-// time, and SIGKILL follows each: the unit's TimeoutStopSec
-// (leadunit.FixedProperties) when systemd stops the unit, and
-// leadlifecycle.TermWait when the daemon does. Both are 2 s today.
+// The bounds of the end of a released start; managedStreamWait is for a terminal
+// that still lives, and the others are for one that has ended. An ordinary stop
+// ends the workload first and signals the holder second, so the stop time can
+// start to run at any moment of the others. Two limits set the stop time, and
+// SIGKILL follows each: the unit's TimeoutStopSec (leadunit.FixedProperties)
+// when systemd stops the unit, and leadlifecycle.TermWait when the daemon does.
+// Both are 2 s today.
 const (
-	// serveReturnWait is the longest the holder then waits, in all, for the
-	// session to be done (its final record is written) and for the service to
-	// return, which it does once each viewer has taken the Exit frame. The time
-	// begins when the session is done, or at a stop signal that comes between
-	// the terminal's end and that. So it takes at most 750 ms of the stop time.
-	// The rest is left for the closes that follow, and for a final record that
-	// is still not written.
+	// serveReturnWait is the longest the holder waits, once the terminal has
+	// ended, for the session to be done (its final record is written) and for
+	// the service to return, which it does once each viewer has taken the Exit
+	// frame. The time begins when the session is done, or at a stop signal that
+	// comes between the terminal's end and that. So it takes at most 750 ms of
+	// the stop time. The two waits of startEndWait take at most 200 ms more. The
+	// rest is left for the closes, and for a final record that is still not
+	// written.
 	serveReturnWait = 750 * time.Millisecond
+	// startEndWait is the longest the holder waits, each time, for the line
+	// start-end of the event log. Once the terminal has ended it waits before it
+	// closes the starter's connection, because that close loses an End that has
+	// not been read. In every case it waits after the session is closed, for an
+	// End that was read and is not logged yet. A starter may never send its End.
+	startEndWait = 100 * time.Millisecond
 	// managedFlushWait is the longest the service waits for one viewer to take
 	// its last frames before it closes that connection. The viewers' times run
 	// together. It is well below serveReturnWait, so a viewer that does not
 	// read is closed by the service itself, which can still return in time
 	// unless the final record took the rest; the service's default is as long
-	// as the whole stop time. The same bound applies at any time to the final
-	// notice of a viewer that the service removes, as one that is too slow: such
-	// a viewer may see its connection close without the notice.
+	// as the whole stop time.
 	managedFlushWait = 500 * time.Millisecond
+	// managedNoticeWait is the longest the service waits, at any time before
+	// the end, for a viewer that it removes, as one that is too slow, to take
+	// the notice that says why. A viewer that does not read again in that time
+	// sees its connection close without the notice. It takes nothing of the stop
+	// time: the end of the service waits for no removed viewer and closes its
+	// connection.
+	managedNoticeWait = 2 * time.Second
+	// managedStreamWait is the longest the session waits for the terminal's
+	// stream to end when the holder closes it while the terminal still lives,
+	// as after a stop signal. The final record is written only after that wait.
+	// The session's default is as long as the whole stop time, so the holder
+	// could be killed before it wrote the record. This bound leaves half of the
+	// stop time for the record. A terminal that ended by itself has no stream
+	// left to wait for.
+	//
+	// The session's Close also closes the terminal once the record is written.
+	// So a lead that is still ending then loses its terminal before the 2 s that
+	// its starter gives it (assert.StopTermWait) are over, and the last screen
+	// in the record is the one at the end of this wait.
+	managedStreamWait = 1 * time.Second
 )
+
+// startEndTimer is the timer of the waits of startEndWait. Only tests replace it.
+var startEndTimer = time.After
 
 // managedLaunch is what the checks before the seam found.
 type managedLaunch struct {
@@ -219,6 +248,7 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 	scfg := session.Config{
 		Role: rec.Role, Epoch: epoch, Build: build.Token(), AdoptedMaster: h.master,
 		Cols: managedCols, Rows: managedRows, RoleLock: path.Join(stateDir, managedRoleLock), StateDir: stateDir, Log: log,
+		StreamWait: managedStreamWait,
 	}
 	var capture startRefusal
 	capture.install(&scfg)
@@ -255,7 +285,7 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 		Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Log: log, Now: d.now, PackIdentities: registeredIdentities,
 		LaunchAuth: &serve.LaunchAuth{Binding: binding, Secret: h.secret[:]},
 		Launch:     intent.Want, LaunchPending: link.launch.BeginACK, LaunchAgreed: link.launch.Agreed,
-		DaemonProven: link.proven, StatusServed: status.served, FlushWait: managedFlushWait,
+		DaemonProven: link.proven, StatusServed: status.served, FlushWait: managedFlushWait, NoticeWait: managedNoticeWait,
 	})
 	clear(h.secret[:])
 	if err != nil {
@@ -386,12 +416,15 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 		return status
 	}
 	refusal = ""
+	var startEnd chan struct{} // closed once the start-end line is logged or cannot be; nil without a starter
 	if started.Starter != nil {
 		waitEnd := d.managed.waitEnd
 		if waitEnd == nil {
 			waitEnd = (*sandboxstart.StarterConn).WaitEnd
 		}
+		startEnd = make(chan struct{})
 		go func() {
+			defer close(startEnd)
 			if end, err := waitEnd(started.Starter); err == nil {
 				_ = log.Append(eventlog.KindHolder, eventlog.EventState, eventlog.Fields{Role: rec.Role, Epoch: epoch, State: "start-end", Reason: end.Code})
 			}
@@ -425,10 +458,20 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 	// lead), the link, the session. The deferred closes then return at once.
 	srv.Close()
 	if started.Starter != nil {
+		if terminalEnded {
+			// The starter sends its End once the lead has exited, which is
+			// close to the terminal's end. With a live terminal there is
+			// nothing to wait for: this close is what stops the lead.
+			awaitStartEnd(startEnd)
+		}
 		started.Starter.Close()
 	}
 	link.Close()
 	sess.Close()
+	if startEnd != nil {
+		// Before the event log is closed, and after the final record.
+		awaitStartEnd(startEnd)
+	}
 	if end != nil {
 		return end.say(out)
 	}
@@ -453,6 +496,14 @@ func awaitServe(done, serveEnded <-chan struct{}, timer func(time.Duration) <-ch
 		case <-bound:
 			return
 		}
+	}
+}
+
+// awaitStartEnd waits for logged, for at most startEndWait.
+func awaitStartEnd(logged <-chan struct{}) {
+	select {
+	case <-logged:
+	case <-startEndTimer(startEndWait):
 	}
 }
 

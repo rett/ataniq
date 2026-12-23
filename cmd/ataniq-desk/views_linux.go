@@ -44,10 +44,12 @@ const quietAfter = 30 * time.Second
 // The states of a view, which the broker may show as they are. They are fixed
 // texts: nothing a renderer wrote is ever one of them.
 const (
-	StateRunning     = "running"
-	StateNoConfine   = "view unavailable: confinement missing"
-	StateFailed      = "view failed"
-	StateClosed      = "view closed"
+	StateRunning   = "running"
+	StateNoConfine = "view unavailable: confinement missing"
+	StateFailed    = "view failed"
+	StateClosed    = "view closed"
+	// StateRestartsCap is shown for a view that is not opened (ErrRestartCap).
+	// No View has it.
 	StateRestartsCap = "view failed: too many restarts"
 	// StateNotReceived is a snapshot or the rest of a frame that did not come
 	// in time.
@@ -72,6 +74,10 @@ var ErrRestartCap = errors.New("renderer restarted too often")
 // not ended.
 var errViewInUse = errors.New("lead already has a renderer")
 
+// errDiedAtStart is a renderer that was started and failed before it took its
+// first size.
+var errDiedAtStart = errors.New("renderer died at its start")
+
 // Views holds the renderers, one for each lead being viewed. A lead's bytes
 // go to its own renderer and to no other, so lead A's output can never touch
 // lead B's picture.
@@ -82,6 +88,9 @@ type Views struct {
 	exe  string
 	args []string
 	now  func() time.Time
+	// beforeSize, if a test sets it, runs between the start of a renderer and its
+	// first size.
+	beforeSize func(*View)
 
 	// The limits of a view's stream (see the constants of the same names).
 	snapshotTimeout, frameTimeout time.Duration
@@ -108,6 +117,12 @@ func NewViews() *Views {
 // which there are at most maxRestarts in restartWindow; after that Open returns
 // ErrRestartCap. A view that ended for another reason, such as a detach or a
 // lost connection, does not count.
+//
+// A renderer that was started and died before it took its first size counts as a
+// failure too. A process that could not be started at all does not: no renderer
+// ran, so there is nothing to restart, and the next Open may try again as soon as
+// the host can start a process. Nor does a size that no renderer was asked to
+// take.
 func (vs *Views) Open(lead string, rows, cols int) (*View, error) {
 	return vs.open(lead, rows, cols, true)
 }
@@ -118,17 +133,44 @@ func (vs *Views) Open(lead string, rows, cols int) (*View, error) {
 func (vs *Views) open(lead string, rows, cols int, reuse bool) (*View, error) {
 	vs.mu.Lock()
 	defer vs.mu.Unlock()
-	now := vs.now()
-	if v := vs.views[lead]; v != nil {
-		if !v.ended() {
-			if !reuse {
-				return nil, errViewInUse
-			}
-			return v, nil
+	if v := vs.views[lead]; v != nil && !v.ended() {
+		if !reuse {
+			return nil, errViewInUse
 		}
+		return v, nil
+	}
+	now := vs.now()
+	if err := vs.checkCapLocked(lead, now); err != nil {
+		return nil, err
+	}
+	v, err := startView(vs.exe, vs.args, rows, cols, vs.beforeSize)
+	if err != nil {
+		if errors.Is(err, errDiedAtStart) {
+			vs.failed[lead] = append(vs.failed[lead], now)
+		}
+		return nil, err
+	}
+	v.started = now
+	vs.views[lead] = v
+	return v, nil
+}
+
+// checkCap returns ErrRestartCap if an open of lead would. A stream asks before
+// it spends a view token and a connection to the holder on a view that open
+// then refuses.
+func (vs *Views) checkCap(lead string) error {
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	return vs.checkCapLocked(lead, vs.now())
+}
+
+// checkCapLocked counts the view of lead if that has failed, drops the failures
+// that have left the window, and returns ErrRestartCap if too many are left.
+func (vs *Views) checkCapLocked(lead string, now time.Time) error {
+	if v := vs.views[lead]; v != nil && v.ended() {
 		// Its state is final. It leaves the map, so it is counted once.
 		delete(vs.views, lead)
-		if state := v.State(); state == StateFailed || state == StateNoConfine {
+		if v.hasFailed() {
 			vs.failed[lead] = append(vs.failed[lead], v.started)
 		}
 	}
@@ -136,15 +178,9 @@ func (vs *Views) open(lead string, rows, cols int, reuse bool) (*View, error) {
 		return now.Sub(started) >= restartWindow
 	})
 	if len(vs.failed[lead]) > maxRestarts { // the first start is not a restart
-		return nil, ErrRestartCap
+		return ErrRestartCap
 	}
-	v, err := startView(vs.exe, vs.args, rows, cols)
-	if err != nil {
-		return nil, err
-	}
-	v.started = now
-	vs.views[lead] = v
-	return v, nil
+	return nil
 }
 
 // Close ends every renderer.
@@ -207,8 +243,8 @@ func newView(cmd *exec.Cmd, in *os.File) *View {
 // and "/" as its folder. The broker marks the descriptors it inherited above
 // stderr close-on-exec at startup (closeInheritedOnExec) and opens its own
 // close-on-exec, so the renderer inherits no others, and the renderer checks
-// that it received only its three pipes.
-func startView(exe string, args []string, rows, cols int) (*View, error) {
+// that it received only its three pipes. beforeSize is nil or the hook of Views.
+func startView(exe string, args []string, rows, cols int, beforeSize func(*View)) (*View, error) {
 	cmd, in, out, logr, err := spawn(exe, args)
 	if err != nil {
 		return nil, err
@@ -216,11 +252,27 @@ func startView(exe string, args []string, rows, cols int) (*View, error) {
 	v := newView(cmd, in)
 	go v.readLog(logr)
 	go v.readGrids(out)
-	if err := v.Resize(rows, cols); err != nil {
-		v.Close()
+	if beforeSize != nil {
+		beforeSize(v)
+	}
+	if err := v.firstSize(rows, cols); err != nil {
 		return nil, err
 	}
 	return v, nil
+}
+
+// firstSize gives a new renderer its first size and closes the view if that
+// fails. The error is an errDiedAtStart if it is the renderer that failed.
+func (v *View) firstSize(rows, cols int) error {
+	err := v.Resize(rows, cols)
+	if err == nil {
+		return nil
+	}
+	v.Close()
+	if v.hasFailed() {
+		return fmt.Errorf("%w: %w", errDiedAtStart, err)
+	}
+	return err
 }
 
 // spawn starts the renderer process and returns the broker's ends of its three
@@ -520,6 +572,12 @@ func (v *View) State() string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.state
+}
+
+// hasFailed reports whether it is the renderer's failure that ended the view.
+func (v *View) hasFailed() bool {
+	state := v.State()
+	return state == StateFailed || state == StateNoConfine
 }
 
 // display is State and Grid read together. A failed renderer must not look live

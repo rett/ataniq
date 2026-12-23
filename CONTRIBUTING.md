@@ -14,7 +14,7 @@ The branching model is git-flow, as its author described it.
 ## Tests
 
 - While working on a task, run the targeted check that covers your change.
-- Once related changes are merged into a feature, run the full offline suite once before merging the feature into `develop`. Run `make test` (untagged, including patched packages), then `make test-canary`, `make test-ownerchannel` and `make test-devlaunch`, in that order. The owner-channel target checks the owner tag alone and paired with canary. The dev launch target tests its tag alone.
+- Once related changes are merged into a feature, run the full offline suite once before merging the feature into `develop`. Run `make test` (untagged, including patched packages). It prints nothing until `./tests/` has ended, which takes several minutes. Then run `make test-canary`, `make test-ownerchannel` and `make test-devlaunch`, in that order. The owner-channel target checks the owner tag alone and paired with canary. The dev launch target tests its tag alone.
 - Run `make test-dash` separately after changing a shell script or test stub and before release. See [test selection](AGENTS.md#test-selection).
 
 ## Release documentation review

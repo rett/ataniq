@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,6 +22,9 @@ func init() {
 		deskgrid.ReadFrame(os.Stdin)
 		return renderNoConfine
 	}
+	// Renderers that end before they read their size.
+	childModes["exit-at-once"] = func() int { return 1 }
+	childModes["exit-no-confine"] = func() int { return renderNoConfine }
 }
 
 // testClock is a clock that a test moves.
@@ -185,7 +191,7 @@ func TestReopenDoesNotSpendRestarts(t *testing.T) {
 	for range maxRestarts + 1 {
 		f.viewStreams = append(f.viewStreams, nil, nil)
 	}
-	f.viewStreams = append(f.viewStreams, nil, nil, nil) // refused by the cap, twice, and after the window
+	f.viewStreams = append(f.viewStreams, nil) // after the window; the cap opens none
 	w := f.worker()
 	open := func() *View {
 		t.Helper()
@@ -229,15 +235,143 @@ func TestReopenDoesNotSpendRestarts(t *testing.T) {
 		w.viewEnded(v, StateFailed)
 		f.peerEOF()
 	}
-	for range 2 {
-		w.press('v')
-		if w.screen.view != nil || w.screen.viewError != "View unavailable" {
-			t.Fatalf("after %d failures: view %v, %q", maxRestarts+1, w.screen.view != nil, w.screen.viewError)
-		}
-		f.peerEOF()
-	}
+	w.capped(f)
 	clock.advance(restartWindow)
 	detach()
+}
+
+// capped tries twice to open the view of a lead whose renderer has failed too
+// often. The desk says so, and asks the daemon for nothing.
+func (w *controlWorker) capped(f *controlFixture) {
+	w.t.Helper()
+	before := f.requestIndex()
+	for range 2 {
+		w.press('v')
+		if w.screen.view != nil || w.screen.viewError != StateRestartsCap || !strings.Contains(w.painted(), StateRestartsCap) {
+			w.t.Fatalf("over the cap: view %v, %q", w.screen.view != nil, w.screen.viewError)
+		}
+	}
+	f.checkOperations(before)
+}
+
+// The text of the cap is whole down to 30 columns. The narrowest screen cuts it
+// at its end.
+func TestRestartCapOnNarrowScreens(t *testing.T) {
+	s := viewScreen(t, nil)
+	s.view, s.viewError = nil, StateRestartsCap
+	for cols, want := range map[int]string{
+		testCols: StateRestartsCap + "   1/1", 40: StateRestartsCap + "   1/1",
+		30: StateRestartsCap, 24: "view failed: too many re",
+	} {
+		if got := s.painted(testRows, cols)[1]; !strings.HasPrefix(got, want) {
+			t.Errorf("%d columns: %q, want %q", cols, got, want)
+		}
+	}
+}
+
+// awaitDeath makes startView give a renderer whose program ends at once its first
+// size only when it is dead. Otherwise the size nearly always goes into the pipe
+// before that.
+func awaitDeath(v *View) { <-v.Done() }
+
+func TestDeadAtStartSpendsRestarts(t *testing.T) {
+	for _, mode := range []string{"exit-at-once", "exit-no-confine"} {
+		t.Run(mode, func(t *testing.T) {
+			vs := testViews()
+			clock := newTestClock()
+			vs.args, vs.now, vs.beforeSize = []string{mode}, clock.now, awaitDeath
+			defer vs.Close()
+			for i := range maxRestarts + 1 {
+				if v, err := vs.open("one", 24, 80, false); v != nil || !errors.Is(err, errDiedAtStart) {
+					t.Fatalf("start %d: view %v, %v", i, v != nil, err)
+				}
+			}
+			for range 2 {
+				if _, err := vs.open("one", 24, 80, false); !errors.Is(err, ErrRestartCap) {
+					t.Fatalf("one start too many: %v", err)
+				}
+			}
+			clock.advance(restartWindow)
+			if _, err := vs.open("one", 24, 80, false); !errors.Is(err, errDiedAtStart) {
+				t.Fatalf("after the window: %v", err)
+			}
+		})
+	}
+	// The same when it is the write of the size that finds the pipe broken.
+	t.Run("broken pipe", func(t *testing.T) {
+		p := play(t, time.Hour, time.Hour)
+		p.requests.Close()
+		result := make(chan error, 1)
+		go func() { result <- p.firstSize(24, 80) }()
+		waitClosed(t, p.gone, "the end of the process")
+		p.answers.Close()
+		if err := writeResult(t, result); !errors.Is(err, errDiedAtStart) || !errors.Is(err, syscall.EPIPE) {
+			t.Fatalf("a size that nobody can read: %v", err)
+		}
+	})
+	t.Run("on the desk", func(t *testing.T) {
+		f := newControlPeer(t)
+		clock := newTestClock()
+		f.tuneViews = func(vs *Views) {
+			vs.args, vs.now, vs.beforeSize = []string{"exit-at-once"}, clock.now, awaitDeath
+		}
+		w := f.worker()
+		for i := range maxRestarts + 1 {
+			w.press('v')
+			if w.screen.view != nil || w.screen.viewError != "View unavailable" {
+				t.Fatalf("start %d: view %v, %q", i, w.screen.view != nil, w.screen.viewError)
+			}
+			f.peerEOF()
+		}
+		w.capped(f)
+	})
+}
+
+// What never ran as a renderer is no failure of one.
+func TestNoProcessSpendsNoRestart(t *testing.T) {
+	vs := testViews()
+	vs.args, vs.now = []string{"consume-no-grid"}, newTestClock().now
+	defer vs.Close()
+	exe := vs.exe
+	for range maxRestarts + 2 {
+		vs.exe = filepath.Join(t.TempDir(), "missing")
+		if _, err := vs.open("one", 24, 80, false); !errors.Is(err, os.ErrNotExist) || errors.Is(err, errDiedAtStart) {
+			t.Fatalf("a program that is not there: %v", err)
+		}
+		vs.exe = exe
+		if _, err := vs.open("one", 0, 80, false); !errors.Is(err, deskgrid.ErrFrame) || errors.Is(err, errDiedAtStart) {
+			t.Fatalf("a pane without rows: %v", err)
+		}
+	}
+	if _, err := vs.open("one", 24, 80, false); err != nil {
+		t.Fatalf("a renderer that can start: %v", err)
+	}
+}
+
+// A failure counts once, however often the cap is looked at before the next
+// open.
+func TestRestartCheckCountsOnce(t *testing.T) {
+	vs := testViews()
+	vs.args, vs.now = []string{"no-confine"}, newTestClock().now
+	defer vs.Close()
+	for i := range maxRestarts + 1 {
+		for range maxRestarts + 2 {
+			if err := vs.checkCap("one"); err != nil {
+				t.Fatalf("after %d failures: %v", i, err)
+			}
+		}
+		v, err := vs.open("one", 24, 80, false)
+		if err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+		waitClosed(t, v.Done(), "the end of the renderer")
+	}
+	if err := vs.checkCap("one"); !errors.Is(err, ErrRestartCap) {
+		t.Fatalf("after %d failures: %v", maxRestarts+1, err)
+	}
+	if err := vs.checkCap("other"); err != nil {
+		t.Fatalf("another lead: %v", err)
+	}
 }
 
 func TestUnconfinedRendererSpendsRestarts(t *testing.T) {
