@@ -206,11 +206,11 @@ type Recorder struct {
 	stopOnce sync.Once
 	done     chan struct{}
 	started  atomic.Bool
-	muted    atomic.Bool
 
-	mu   sync.Mutex
-	st   Status
-	rate rate
+	mu    sync.Mutex
+	st    Status
+	rate  rate
+	muted bool // Stop was called: no more state lines
 
 	// The rest belongs to the loop's goroutine.
 	jobs   chan *job
@@ -266,11 +266,19 @@ func (r *Recorder) Start() {
 // Stop ends the recording and waits for the recorder at most budget. It closes
 // the connection at once, so the hub never waits for the recorder, and leaves
 // a hung file operation behind: the segment may lose its tail. It reports
-// whether the recorder ended within the budget. No state line starts after
-// Stop returns.
+// whether the recorder's loop ended within the budget.
+//
+// Stop mutes the state lines first: no state change made after Stop was
+// called is delivered. A line that was being delivered when Stop was called
+// may still run when Stop returns false; when it returns true, none runs, as
+// the lines run on the loop's goroutine. Either way the worker may still
+// finish the one file operation it is in (a hung one returns when the disk
+// does) and close the files it was handed.
 func (r *Recorder) Stop(budget time.Duration) bool {
+	r.mu.Lock()
+	r.muted = true
+	r.mu.Unlock()
 	r.stopOnce.Do(func() { close(r.stop) })
-	defer r.muted.Store(true)
 	if !r.started.Load() {
 		return true
 	}
@@ -316,8 +324,12 @@ func (r *Recorder) setState(code string) {
 	r.st.State = code
 	s := r.st
 	s.BytesPerHour = r.rate.hour(now)
+	deliver := r.cfg.OnState != nil && !r.muted
 	r.mu.Unlock()
-	if r.cfg.OnState != nil && !r.muted.Load() {
+	// The decision is made under the lock that Stop takes to mute, so a
+	// change after Stop is never delivered; OnState itself runs unlocked so
+	// that Stop never waits for it.
+	if deliver {
 		r.cfg.OnState(s)
 	}
 }

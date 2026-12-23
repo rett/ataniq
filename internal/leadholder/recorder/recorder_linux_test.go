@@ -676,6 +676,48 @@ func TestStopWithinBudget(t *testing.T) {
 	r.eventually("the connection closed", c.closed)
 }
 
+// A state line that blocks does not hold Stop past its budget: Stop reports
+// that the loop did not end in time. A state change made after Stop is never
+// delivered, and the loop ends once the line returns.
+func TestStopMutesStateLines(t *testing.T) {
+	r := newRig(t, Limits{})
+	r.cfg.Clock = SystemClock{}
+	release := make(chan struct{})
+	calls := make(chan string, 8)
+	r.cfg.OnState = func(s Status) {
+		calls <- s.State
+		if s.State == StateSwitchOff {
+			<-release
+		}
+	}
+	must(t, os.Remove(r.switchF))
+	r.start()
+	if s := <-calls; s != StateSwitchOff {
+		t.Fatalf("first state line %q", s)
+	}
+	// The loop is now inside the blocked line.
+	const budget = 100 * time.Millisecond
+	t0 := time.Now()
+	if r.rec.Stop(budget) {
+		t.Fatal("Stop reports the loop ended while its state line blocks")
+	}
+	if d := time.Since(t0); d > budget+500*time.Millisecond {
+		t.Fatalf("Stop took %v", d)
+	}
+	r.rec.setState(StateNotAttached)
+	close(release)
+	select {
+	case <-r.rec.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the loop did not end after its state line returned")
+	}
+	select {
+	case s := <-calls:
+		t.Fatalf("a state line after Stop: %q", s)
+	default:
+	}
+}
+
 // The hub refusing the recorder is retried once a minute.
 func TestRetryOnceAMinute(t *testing.T) {
 	r := newRig(t, Limits{})
