@@ -88,8 +88,9 @@ type Views struct {
 	exe  string
 	args []string
 	now  func() time.Time
-	// start is startView, unless a test starts a renderer in another way.
-	start func(exe string, args []string, rows, cols int) (*View, error)
+	// beforeSize, if a test sets it, runs between the start of a renderer and its
+	// first size.
+	beforeSize func(*View)
 
 	// The limits of a view's stream (see the constants of the same names).
 	snapshotTimeout, frameTimeout time.Duration
@@ -103,7 +104,7 @@ type Views struct {
 // NewViews returns the broker's renderers manager.
 func NewViews() *Views {
 	return &Views{
-		exe: selfExe, args: []string{renderArg}, now: time.Now, start: startView,
+		exe: selfExe, args: []string{renderArg}, now: time.Now,
 		snapshotTimeout: snapshotTimeout, frameTimeout: frameTimeout,
 		views: map[string]*View{}, failed: map[string][]time.Time{},
 	}
@@ -142,7 +143,7 @@ func (vs *Views) open(lead string, rows, cols int, reuse bool) (*View, error) {
 	if err := vs.checkCapLocked(lead, now); err != nil {
 		return nil, err
 	}
-	v, err := vs.start(vs.exe, vs.args, rows, cols)
+	v, err := startView(vs.exe, vs.args, rows, cols, vs.beforeSize)
 	if err != nil {
 		if errors.Is(err, errDiedAtStart) {
 			vs.failed[lead] = append(vs.failed[lead], now)
@@ -242,8 +243,8 @@ func newView(cmd *exec.Cmd, in *os.File) *View {
 // and "/" as its folder. The broker marks the descriptors it inherited above
 // stderr close-on-exec at startup (closeInheritedOnExec) and opens its own
 // close-on-exec, so the renderer inherits no others, and the renderer checks
-// that it received only its three pipes.
-func startView(exe string, args []string, rows, cols int) (*View, error) {
+// that it received only its three pipes. beforeSize is nil or the hook of Views.
+func startView(exe string, args []string, rows, cols int, beforeSize func(*View)) (*View, error) {
 	cmd, in, out, logr, err := spawn(exe, args)
 	if err != nil {
 		return nil, err
@@ -251,6 +252,9 @@ func startView(exe string, args []string, rows, cols int) (*View, error) {
 	v := newView(cmd, in)
 	go v.readLog(logr)
 	go v.readGrids(out)
+	if beforeSize != nil {
+		beforeSize(v)
+	}
 	if err := v.firstSize(rows, cols); err != nil {
 		return nil, err
 	}

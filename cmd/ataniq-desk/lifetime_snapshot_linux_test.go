@@ -269,30 +269,17 @@ func TestRestartCapOnNarrowScreens(t *testing.T) {
 	}
 }
 
-// deadStart starts a renderer whose program ends at once, and gives it its first
+// awaitDeath makes startView give a renderer whose program ends at once its first
 // size only when it is dead. Otherwise the size nearly always goes into the pipe
 // before that.
-func deadStart(exe string, args []string, rows, cols int) (*View, error) {
-	cmd, in, out, logr, err := spawn(exe, args)
-	if err != nil {
-		return nil, err
-	}
-	v := newView(cmd, in)
-	go v.readLog(logr)
-	go v.readGrids(out)
-	<-v.Done()
-	if err := v.firstSize(rows, cols); err != nil {
-		return nil, err
-	}
-	return v, nil
-}
+func awaitDeath(v *View) { <-v.Done() }
 
 func TestDeadAtStartSpendsRestarts(t *testing.T) {
 	for _, mode := range []string{"exit-at-once", "exit-no-confine"} {
 		t.Run(mode, func(t *testing.T) {
 			vs := testViews()
 			clock := newTestClock()
-			vs.args, vs.now, vs.start = []string{mode}, clock.now, deadStart
+			vs.args, vs.now, vs.beforeSize = []string{mode}, clock.now, awaitDeath
 			defer vs.Close()
 			for i := range maxRestarts + 1 {
 				if v, err := vs.open("one", 24, 80, false); v != nil || !errors.Is(err, errDiedAtStart) {
@@ -326,7 +313,7 @@ func TestDeadAtStartSpendsRestarts(t *testing.T) {
 		f := newControlPeer(t)
 		clock := newTestClock()
 		f.tuneViews = func(vs *Views) {
-			vs.args, vs.now, vs.start = []string{"exit-at-once"}, clock.now, deadStart
+			vs.args, vs.now, vs.beforeSize = []string{"exit-at-once"}, clock.now, awaitDeath
 		}
 		w := f.worker()
 		for i := range maxRestarts + 1 {

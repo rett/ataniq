@@ -277,8 +277,8 @@ When a view cannot go on, the desk closes it, clears the pane and shows why:
 | --- | --- |
 | `lead ended` | The holder reported that the lead has ended. The desk cannot tell whether the lead exited by itself or was stopped. |
 | `screen not received` | A snapshot, or the rest of a frame that had started, did not arrive in time. |
-| `view ended by the holder` | The holder closed the view without reporting that the lead had ended. A holder that was stopped before its lead had ended does this, and so does one that was killed or crashed. |
-| `view connection lost` | The connection dropped, the daemon or the holder disconnected a desk that read too slowly or not at all, or the daemon or the holder broke the view protocol. |
+| `view ended by the holder` | The holder closed the view without reporting that the lead had ended. A holder that was stopped before its lead had ended does this, and so does one that was killed or crashed. A desk that read nothing for more than about 2 seconds, or half a second when the lead ends, can show this too, although it was too slow or the lead has ended. |
+| `view connection lost` | The connection dropped, the daemon or the holder broke the view protocol, or the desk read too slowly or not at all. In the last case either the daemon dropped the desk, or the holder did and the desk still received its notice. |
 | `view failed` | The renderer failed or stalled, or could not restore a snapshot. |
 | `view failed: too many restarts` | The desk did not open the view, because the lead's renderer failed too often in the last ten minutes. See [what a renderer does](#what-a-renderer-does). |
 | `view unavailable: confinement missing` | The renderer could not be confined. |
@@ -303,6 +303,13 @@ desk cannot tell why there was no report, and says only what it knows. If the
 holder did say that it dropped the desk, because it read too slowly or not at
 all, the view shows `view connection lost`. Any other end from the daemon shows
 `view connection lost` too.
+
+A desk that reads nothing can miss what the holder says. The holder waits about
+2 seconds for a desk that it drops to take the notice with the reason, and half
+a second for a desk to take its last output and the report that the lead has
+ended. Then it closes the connection. The daemon sees only that the holder
+closed it, so the desk shows `view ended by the holder`, although it was too slow
+or the lead has ended.
 
 The text stays on the selection row until you press `v` to open the view
 again, select another lead, or the lead starts a new launch.
@@ -391,6 +398,21 @@ to offer the operation.
 If the daemon refuses a directory list because its target changed, the
 desk clears the confirmation and refreshes on the same connection. It
 tries up to two fresh listings before ending the login on another refusal.
+
+The desk takes no key while it reads the directory and status again, about every
+two seconds, or while it still acts on an earlier key. A key that comes then, or
+that was typed at a screen the desk has replaced since, is dropped and never acts
+later. If that key would have done something, the footer starts with
+`Key missed. Press again.`: a `y` for the prompt that is still shown, or a key
+that the desk offers. The prompt stays as it is, and nothing was sent. Press the
+key again. At a prompt on a terminal narrower than 60 columns the footer is
+`Missed. y again, other key cancels`. The note goes when the desk takes a key,
+when the missed key would no longer do anything, or when the prompt no longer
+fits. A dropped key without a meaning shows nothing, nor does a repeat of a key
+that the desk has taken, typed before the desk showed the result. The keys
+dropped in the first 600 ms of a prompt or because of a resize show nothing
+either.
+
 A provider waiting on a dialog stays waiting. Phase 1 has no managed send
 or interrupt, held-send queue or release, permission card, or raw keyboard
 input to a lead. The owner can leave the lead waiting or stop it.
