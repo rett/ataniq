@@ -1,10 +1,10 @@
-//go:build linux && ataniq_canary
+//go:build linux && (ataniq_canary || ataniq_devlaunch)
 
 // Package screenrec is the holder's screen recorder, for the owner who makes
 // the fixtures of a new agent version by hand (docs/lead-injection.md, "Adding
-// a version"). It is compiled in canary mode only, and the holder uses it only
-// when it was given --record-dir (a scratch lead whose config says
-// "record_screens": true).
+// a version"). It is compiled only with the canary tag or the dev launch tag,
+// never in a release build. Only the canary build's holder uses it, when it was
+// given --record-dir (a scratch lead whose config says "record_screens": true).
 //
 // # What it writes
 //

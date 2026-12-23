@@ -90,11 +90,14 @@ What the slice does not do, so that nobody reads it into the pieces:
 
 **The build tag.** Canary mode exists only in a build with the Go build tag
 `ataniq_canary`. Every file of canary mode starts with
-`//go:build linux && ataniq_canary`, and four library packages
-(`internal/leadcanary` with its sub-packages,
-`internal/leadholder/injectbridge`, `internal/leadholder/canaryroot` and
-`internal/leadcontrol`, the command table of scratch mode) have no untagged
-file, so an untagged build cannot import them. The sandbox start core,
+`//go:build linux && ataniq_canary`, and three library packages
+(`internal/leadcanary` with its sub-packages, `internal/leadholder/canaryroot`
+and `internal/leadcontrol`, the command table of scratch mode) have no untagged
+file, so an untagged build cannot import them. The bridge
+`internal/leadholder/injectbridge`, the screen recorder
+`internal/leadholder/screenrec` and the holder's inject handler build with the
+canary tag or the dev launch tag, never in a build without a tag; only canary
+mode uses them. The sandbox start core,
 `internal/leadholder/sandboxstart`, is untagged so that the managed path can
 use it; only its `canary_linux.go` holds canary mode, and its untagged
 `canary_off_linux.go` refuses canary inputs and excuses nothing. **Release builds do not contain canary mode.** Without the
