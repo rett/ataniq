@@ -1216,10 +1216,12 @@ func TestAuthorityHostFetch(t *testing.T) {
 				t.Errorf("%s: exit %d\n%s", c.ctl, code, out)
 			}
 			f.never("ah-switch [--from]")
-			if !f.kept() || len(f.stageDirs()) != 1 {
-				t.Errorf("%s: the stage is not kept: %v", c.ctl, f.stageDirs())
+			dirs := f.stageDirs()
+			if !f.kept() || len(dirs) != 1 {
+				t.Errorf("%s: the stage is not kept: %v", c.ctl, dirs)
+				continue
 			}
-			sig := filepath.Join(f.stageDirs()[0], "SHA256SUMS.sig")
+			sig := filepath.Join(dirs[0], "SHA256SUMS.sig")
 			if c.ctl != "dry-fail" && f.exists(sig) {
 				t.Errorf("%s: a signature is left", c.ctl)
 			}
