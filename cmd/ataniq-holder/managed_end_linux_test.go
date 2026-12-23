@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -20,11 +22,13 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ataniq/internal/leadholder/eventlog"
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadlifecycle"
+	"ataniq/internal/leadsandbox/startwire"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/terminalconsole/sessionpane"
 )
@@ -436,11 +440,11 @@ func TestManagedTerminalEnd(t *testing.T) {
 		// The stop time, whoever stops the unit: systemd by its own limit, or the
 		// daemon by its own.
 		limit := min(stop, leadlifecycle.TermWait)
-		// A viewer's bound ends before the holder's, and that leaves more than
-		// half of the stop time.
-		if !(managedFlushWait < serveReturnWait && serveReturnWait < limit/2) {
-			t.Errorf("the bounds are %v and %v in a stop time of %v (unit) and %v (daemon)",
-				managedFlushWait, serveReturnWait, stop, leadlifecycle.TermWait)
+		// A viewer's bound ends before the holder's, and that and the two waits
+		// for the start-end line leave more than half of the stop time.
+		if !(managedFlushWait < serveReturnWait && serveReturnWait+2*startEndWait < limit/2) {
+			t.Errorf("the bounds are %v, %v and twice %v in a stop time of %v (unit) and %v (daemon)",
+				managedFlushWait, serveReturnWait, startEndWait, stop, leadlifecycle.TermWait)
 		}
 		// The wait for the stream of a live terminal leaves at least half of it
 		// for the final record.
@@ -448,6 +452,172 @@ func TestManagedTerminalEnd(t *testing.T) {
 			t.Errorf("the wait for the stream is %v in a stop time of %v (unit) and %v (daemon)",
 				managedStreamWait, stop, leadlifecycle.TermWait)
 		}
+	})
+}
+
+// startEndWaits replaces the timer of the waits for the start-end line. It
+// returns a channel with one entry for each wait, which says what was closed
+// when it began. The bound that the holder asks for must be startEndWait, and it
+// gets actual instead. Call it before the holder runs.
+func (r *endRig) startEndWaits(actual time.Duration) <-chan string {
+	began := make(chan string, 4)
+	old := startEndTimer
+	startEndTimer = func(bound time.Duration) <-chan time.Time {
+		if bound != startEndWait {
+			r.t.Errorf("the holder waits %v for the start-end line, want %v", bound, startEndWait)
+		}
+		began <- fmt.Sprintf("starter closed %v, session done %v",
+			slices.Contains(r.ends(), "close starter"), isClosed(r.config().Session.Done()))
+		return time.After(actual)
+	}
+	r.t.Cleanup(func() { startEndTimer = old })
+	return began
+}
+
+// The two waits for the start-end line: before the starter's connection is
+// closed, and before the event log is.
+const (
+	beforeStarter = "starter closed false, session done true"
+	beforeLog     = "starter closed true, session done true"
+)
+
+// endWaits requires that the holder, which has returned, waited for the
+// start-end line exactly as in want.
+func (r *endRig) endWaits(began <-chan string, want ...string) {
+	r.t.Helper()
+	var got []string
+	for len(began) > 0 {
+		got = append(got, <-began)
+	}
+	if !slices.Equal(got, want) {
+		r.t.Errorf("the holder's waits for the start-end line were %q, want %q", got, want)
+	}
+}
+
+// startEndLines are the reasons of the start-end lines in the event log.
+func (r *endRig) startEndLines() (out []string) {
+	r.t.Helper()
+	for _, e := range r.events() {
+		if e.Event == eventlog.EventState && e.State == "start-end" {
+			out = append(out, e.Reason)
+		}
+	}
+	return out
+}
+
+// The line start-end of the event log: the holder waits for it before it closes
+// the log, and never longer than its bound.
+func TestManagedStartEndLine(t *testing.T) {
+	// released is a released start whose waits for the line get the bound actual.
+	released := func(t *testing.T, actual time.Duration, waitEnd func(*sandboxstart.StarterConn) (startwire.End, error)) (*endRig, <-chan string) {
+		r := newEndRig(t, func(r *endRig, _ serve.Config) (managedServer, error) { return r.srig.srv, nil })
+		if r == nil {
+			return nil, nil
+		}
+		r.serveEndsWithSession = true
+		r.waitEnd = waitEnd
+		began := r.startEndWaits(actual)
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		return r, began
+	}
+
+	// The End comes after the terminal's end, when the holder has closed the
+	// service: it waits before it closes the starter's connection.
+	t.Run("EndAfterTheTerminalEnded", func(t *testing.T) {
+		r, began := released(t, patience, func(s *sandboxstart.StarterConn) (startwire.End, error) {
+			_, err := io.ReadFull(s, make([]byte, 1)) // an error once the holder closed it
+			return startwire.End{Code: startwire.CodeExited}, err
+		})
+		if r == nil {
+			return
+		}
+		starter := <-r.started
+		r.slave.Close()
+		select {
+		case got := <-began:
+			if got != beforeStarter {
+				t.Errorf("the first wait began with %s, want %s", got, beforeStarter)
+			}
+		case <-time.After(patience):
+			t.Fatal("the holder does not wait for the start-end line")
+		}
+		if _, err := starter.Write([]byte{1}); err != nil {
+			t.Fatalf("the starter's connection is closed while the holder waits: %v", err)
+		}
+		r.endedInOrder(servedEnd...)
+		r.endWaits(began, beforeLog)
+		if got := r.startEndLines(); !slices.Equal(got, []string{startwire.CodeExited}) {
+			t.Errorf("the start-end lines are %q, want one %q", got, startwire.CodeExited)
+		}
+	})
+
+	// A stop signal finds the terminal alive. The holder closes the starter's
+	// connection at once, and an End that was read is still logged.
+	t.Run("EndAlreadyReadAtAStop", func(t *testing.T) {
+		r, began := released(t, patience, func(s *sandboxstart.StarterConn) (startwire.End, error) {
+			_, _ = io.ReadAll(s)
+			return startwire.End{Code: startwire.CodeExited}, nil
+		})
+		if r == nil {
+			return
+		}
+		<-r.started
+		r.stillServing()
+		r.signal(syscall.SIGTERM)
+		r.endedWith(exitOK, "", "")
+		r.endWaits(began, beforeLog)
+		if got := r.startEndLines(); !slices.Equal(got, []string{startwire.CodeExited}) {
+			t.Errorf("the start-end lines are %q, want one %q", got, startwire.CodeExited)
+		}
+	})
+
+	t.Run("NoEndEver", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			end  func(*endRig)
+			want []string
+		}{
+			{"TerminalEnded", func(r *endRig) { r.slave.Close() }, []string{beforeStarter, beforeLog}},
+			{"StopSignal", func(r *endRig) { r.stillServing(); r.signal(syscall.SIGTERM) }, []string{beforeLog}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				never := make(chan struct{})
+				defer close(never)
+				r, began := released(t, startEndWait, func(*sandboxstart.StarterConn) (startwire.End, error) {
+					<-never
+					return startwire.End{}, errors.New("the test is over")
+				})
+				if r == nil {
+					return
+				}
+				<-r.started
+				tc.end(r)
+				r.endedWith(exitOK, "", "") // within the rig's patience, so at the bound
+				r.endWaits(began, tc.want...)
+				if got := r.startEndLines(); len(got) != 0 {
+					t.Errorf("the start-end lines are %q, want none", got)
+				}
+			})
+		}
+	})
+
+	t.Run("NoStarter", func(t *testing.T) {
+		r := newEndRig(t, func(r *endRig, _ serve.Config) (managedServer, error) { return r.srig.srv, nil })
+		if r == nil {
+			return
+		}
+		r.serveEndsWithSession = true
+		r.start = func(_ *srig, _ context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+			cfg.Link.Close()
+			return sandboxstart.HolderStarted{}, nil
+		}
+		began := r.startEndWaits(patience)
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		r.slave.Close()
+		r.endedWith(exitOK, "", "")
+		r.endWaits(began)
 	})
 }
 

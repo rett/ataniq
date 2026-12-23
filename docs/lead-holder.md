@@ -468,6 +468,10 @@ An ordinary stop ends the workload before it signals the holder, so it takes
 this path too, also when the signal comes before the final record is written. A
 stop signal during the wait changes nothing. If the wait runs out, the holder
 goes on with the closes, and a viewer that has no Exit frame yet gets none.
+Before it closes the starter's connection, the holder waits up to 100 ms for the
+starter to report how the lead ended. The report is the line `start-end` in the
+event log. After it has closed the session, the holder waits up to 100 ms again,
+so that a report it has read is in the log.
 Two limits end the holder with SIGKILL after a stop signal: the unit's
 `TimeoutStopSec` when systemd stops it, and the daemon's own wait after its
 SIGTERM (`leadlifecycle.TermWait`). Both are 2 seconds, so more than a second is
@@ -476,7 +480,8 @@ of the terminal, it closes the service at once and the viewers get no Exit
 frame. The holder then waits up to 1 second for the terminal's stream to end,
 and writes the final record after that. This leaves about 1 second for the
 record. If the lead needs longer than 1 second to end, the record says that the
-stream did not end.
+stream did not end. In this case the event log has the line `start-end` only if
+the holder had already read the starter's report.
 
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion
