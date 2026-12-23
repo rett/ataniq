@@ -875,9 +875,13 @@ func TestManagedSlowViewerGetsTheReason(t *testing.T) {
 		return
 	}
 	v.setServiceSendBuffer(buffers)
-	if _, err := r.slave.Write(bytes.Repeat([]byte("unread. "), 1<<17)); err != nil {
-		t.Fatal(err)
-	}
+	// The viewer's time begins at the drop, which comes well before the terminal
+	// has taken all the output of a slow host. So the test looks for it meanwhile.
+	written := make(chan error, 1)
+	go func() {
+		_, err := r.slave.Write(bytes.Repeat([]byte("unread. "), 1<<17))
+		written <- err
+	}()
 	poll(t, func() string { return "the viewer to be dropped as too slow" }, func() bool {
 		return r.config().Session.Counters()["too_slow_disconnects"] == 1
 	})
@@ -894,6 +898,9 @@ func TestManagedSlowViewerGetsTheReason(t *testing.T) {
 		t.Errorf("the viewer's last frame is %q, want the notice", wire.TypeName(last.Type))
 	} else if n, err := wire.DecodeNotice(last.Payload); err != nil || n.Reason != wire.ReasonTooSlow {
 		t.Errorf("the viewer's last notice is %+v, %v, want the reason %q", n, err, wire.ReasonTooSlow)
+	}
+	if err := <-written; err != nil {
+		t.Error(err)
 	}
 	r.signal(syscall.SIGTERM)
 	r.endedWith(exitOK, "", "")
