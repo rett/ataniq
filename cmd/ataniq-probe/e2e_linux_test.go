@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/leadsandbox/assert"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // The end-to-end tests run the test binary again as the probe (TestMain, with
@@ -258,6 +259,9 @@ func oneLine(t *testing.T, text string) {
 
 func TestInsideRealSystemFailsAndStartsNothing(t *testing.T) {
 	spec := testSpec(t)
+	if spec.NetworkPolicy != sandboxnet.PolicyOpen {
+		t.Fatalf("the real system would send datagrams for the network policy %s", spec.NetworkPolicy)
+	}
 	r := startInside(t, runOpts{mode: modeReal, leak: 1}, writeSpec(t, spec), "3")
 	line := r.readReport()
 	if code := r.wait(); code != exitFailed {
@@ -267,7 +271,7 @@ func TestInsideRealSystemFailsAndStartsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the report line is refused: %v\n%q", err, line)
 	}
-	if rep.Digest != spec.Digest || len(rep.Results) != 9 {
+	if rep.Digest != spec.Digest || len(rep.Results) != 10 {
 		t.Errorf("report %+v", rep)
 	}
 	if !assert.Failed(rep, spec) {

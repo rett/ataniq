@@ -20,7 +20,8 @@ import (
 const DefaultMountInfoPath = "/proc/self/mountinfo"
 
 // HostSystem is the real System, for Linux. The zero value is ready to use.
-// It starts no process, creates no file and sends no byte on a connection.
+// It starts no process, creates no file and sends no byte on a connection. For
+// assertion 12 it sends empty datagrams and asks for vsock connections.
 type HostSystem struct {
 	// MountInfoPath overrides DefaultMountInfoPath (tests give a file).
 	MountInfoPath string

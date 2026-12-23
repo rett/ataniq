@@ -76,9 +76,11 @@ func (id FileIdentity) String() string { return fmt.Sprintf("%d:%d", id.Device, 
 // System is what the inside checks may do: ask about files, folders, the mount
 // table and the environment, dial and resolve with a deadline, ask the kernel
 // whether a path is writable without writing, send one empty datagram and ask
-// for one vsock connection. It has no way to create a file, to start a process
-// or to send a byte on a connection. [HostSystem] is the real one (Linux);
-// tests pass a fake.
+// for one vsock connection. The last two are for assertion 12, which sends one
+// empty datagram to each sentinel and asks for two vsock connections that must
+// be refused. It has no way to create a file, to start a process or to send a
+// byte on a connection. [HostSystem] is the real one (Linux); tests pass a
+// fake.
 type System interface {
 	// Lstat reports on the path itself: a symbolic link is reported, not
 	// followed. Every check refuses a link where it expects a file or a

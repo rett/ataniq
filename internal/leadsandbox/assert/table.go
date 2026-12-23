@@ -15,8 +15,9 @@ const (
 // Assertion is one row of the table of start-up assertions (the lead-hosting
 // design, section 3.8).
 type Assertion struct {
-	// Number is the number of the assertion, 1 to 11. The design lists the
-	// eleventh between 7 and 8; here it keeps its number and comes last.
+	// Number is the number of the assertion, 1 to 12. The design lists the
+	// eleventh between 7 and 8; here it keeps its number and comes after the
+	// tenth. The twelfth came with the network policies and is the last.
 	Number int
 	// ID is a stable name for the assertion. It is the ID of the result of
 	// the inside half (or of the only half). The result of the outside half
@@ -36,7 +37,7 @@ type Assertion struct {
 const OutsideSuffix = ".outside"
 
 // NumAssertions is the number of assertions.
-const NumAssertions = 11
+const NumAssertions = 12
 
 // The IDs of the assertions.
 const (
@@ -51,6 +52,7 @@ const (
 	IDRoleLockLingering   = "role-lock-lingering"
 	IDQualificationRecord = "qualification-record"
 	IDParentFolders       = "parent-folders"
+	IDNetworkLimits       = "network-limits"
 )
 
 var assertions = [NumAssertions]Assertion{
@@ -66,6 +68,9 @@ var assertions = [NumAssertions]Assertion{
 	{10, IDQualificationRecord, "A current qualification record exists for this runtime, version and profile digest. A missing or stale record blocks the start and shows as unsupported.", Outside, []string{"S11"}},
 	// The case of assertion 11 is S1, by amendment H2 of the coordinator note.
 	{11, IDParentFolders, "The four parent folders of 3.3 are present; /ataniq/mailbox and /coord are not writable inside, and no coordinator's tree or home is visible.", Inside, []string{"S1"}},
+	// S14 is not an automated case of the qualification harness: a run with the
+	// policy open, which asks for nothing, never reads as a passed case.
+	{12, IDNetworkLimits, "Each denied sentinel address of the network policy refuses an empty datagram and the allowed one is sent; the namespace's vsock mode is local and a vsock connection to the hypervisor and the host is refused. The policy open asks for no limit.", Inside, []string{"S14"}},
 }
 
 // Assertions returns the table, in order of number. The caller may change the
@@ -79,7 +84,7 @@ func Assertions() []Assertion {
 	return out
 }
 
-// ByNumber returns the assertion with the number n (1 to 11).
+// ByNumber returns the assertion with the number n (1 to 12).
 func ByNumber(n int) (Assertion, bool) {
 	if n < 1 || n > NumAssertions {
 		return Assertion{}, false

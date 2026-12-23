@@ -53,7 +53,8 @@ type fakeSys struct {
 	// CID that the test did not set is an error no check accepts.
 	sendErr  map[string]error
 	vsockErr map[uint32]error
-	// asked lists the datagrams and the vsock connections, in order.
+	// asked lists the datagrams, the reads of the vsock mode and the vsock
+	// connections, in order.
 	asked []string
 }
 
@@ -69,6 +70,9 @@ func (f *fakeSys) Lstat(path string) (FileInfo, error) {
 }
 
 func (f *fakeSys) ReadFile(path string, limit int) ([]byte, error) {
+	if path == vsockModeFile {
+		f.asked = append(f.asked, "read "+path)
+	}
 	if err := f.readErr[path]; err != nil {
 		return nil, err
 	}
@@ -250,6 +254,19 @@ func goodSystem(s Spec) *fakeSys {
 	}
 	for _, e := range s.Env {
 		f.env = append(f.env, e.Name+"="+e.Value)
+	}
+	if len(s.NetworkDenied) > 0 {
+		for _, a := range s.NetworkDenied {
+			f.sendErr[a] = fmt.Errorf("send: %w", syscall.EPERM)
+			if strings.Contains(a, ":") {
+				f.sendErr[a] = fmt.Errorf("send: %w", syscall.ENETUNREACH)
+			}
+		}
+		f.sendErr[s.NetworkAllowed] = nil
+		f.setFile(vsockModeFile, "local\n")
+		for _, cid := range []uint32{0, 2} {
+			f.vsockErr[cid] = fmt.Errorf("connect: %w", syscall.ENETUNREACH)
+		}
 	}
 	f.setFile(tiocstiSysctl, "0\n")
 	f.setFile(procStatus, "Name:\tprobe\nSeccomp:\t0\nSeccomp_filters:\t0\n")

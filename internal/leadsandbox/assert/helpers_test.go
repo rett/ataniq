@@ -1,6 +1,7 @@
 package assert
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,6 +56,11 @@ func limitedSpec() Spec {
 	}
 	s.NetworkAllowed = "192.0.2.1"
 	return s
+}
+
+// withoutNumber returns the results but the inside one of assertion n.
+func withoutNumber(results []Result, n int) []Result {
+	return slices.DeleteFunc(slices.Clone(results), func(r Result) bool { return r.ID == idOf(n) })
 }
 
 func refusalOf(t *testing.T, err error) *Refusal {
