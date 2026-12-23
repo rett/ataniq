@@ -89,12 +89,54 @@ printable ASCII (no quote, backslash, angle bracket or ampersand):
 | Member | Content |
 |---|---|
 | `definition` | `revision`: an unsigned decimal that fits 64 bits, without a leading zero |
-| `provider` | `name`, `permission_mode`, `class`: 1 to 32 bytes of `[a-z0-9-]`; `build`: 1 to 96 bytes of text; `remote_control_off`, `workspace_hooks_off`, `hook_settings_read_only`: each `true` |
+| `provider` | `name`, `class`: 1 to 32 bytes of `[a-z0-9-]`; `permission_mode`: 1 to 32 bytes of `[A-Za-z0-9-]`, the provider's own name with its capitals; `build`: 1 to 96 bytes of text; `remote_control_off`, `workspace_hooks_off`, `hook_settings_read_only`: each `true` |
 | `sandbox` | `profile`, `egress`: 1 to 96 bytes of text; `revision`, `egress_revision`: unsigned decimals |
 | `budget` | 1 to 96 bytes of text |
 
 The three rules must be `true`: a file cannot state a start the card refuses. A
 refusal names the member and never its value.
+
+For a provider lead the four words of `provider` are those of the launch policy:
+
+| Word | Value for a provider lead |
+|---|---|
+| `name` | the `runtime` of `inputs`, exactly |
+| `build` | the `runtime_version` of `inputs`, exactly |
+| `permission_mode` | the provider's own name of the mode, for example `acceptEdits`; an argument of `agent.argv` is this word or ends in `=` and this word |
+| `class` | the policy's class of that mode: `ask`, `plan` or `accept-edits` |
+
+The dev launch build's `admin define` refuses a `name` or a `build` that is not
+the one in `inputs` (`card-provider` in the daemon's journal) and a mode that no
+argument carries (`card-mode`). It refuses the policy's classes `no-prompt` and
+`bypass` and every unknown class (`card-class`), because a dev lead without
+prompts is not offered. The start card and each recheck of a start apply the
+same rules, so a file changed after define is refused there too.
+
+These rules hold root's file to itself and no more:
+
+- `name` and `build` are held to two other words of the file, not to the
+  executable.
+- The mode's word is found in the arguments, whichever option it belongs to. The
+  other arguments are not judged, and one of them can contradict the card.
+- The executable's hash (`agent.sha256`) is in the definition that the owner's
+  approval binds. The card of a provider lead does not show it.
+
+The rest, with the class, is root's statement until the launch policy judges the
+arguments.
+
+The class words are the launch policy's vocabulary, but no shipped policy gives a
+mode the class `ask`, `plan` or `accept-edits` yet: each gives every mode
+`bypass`. Define also records the model and the effort as the placeholder
+`in-definition`, which the launch commitment (`internal/leadholder/launchcommit`)
+will refuse. So a lead that define accepts here does not pass that check yet.
+
+The class `stand-in` is the one class that is not the policy's. It is accepted
+only in the shape the agent kit writes: `name` is `standin`, `permission_mode` is
+`none`, `agent.argv` is one word, `agent.env` is empty, and `build` is the file
+name in `agent.argv`, a space and `sha256:` with `agent.sha256`. Any other shape
+is refused with `card-provider`, by define, the start card and each recheck. The
+card so shows the file name and the hash of what starts. Nothing checks that the
+file is the project's stand-in.
 
 ## Root's words on the start card
 
@@ -104,7 +146,10 @@ of the registry's requested provider profile in `profile_digest`. The card
 shows the file's `card` and `workspace`. Its `definition.sha256` covers the
 exact file bytes, including the sandbox profile digest. A changed file
 changes the plan and voids the grant. The card's role is the canonical role
-text, `P/lead`. These are root's statement, not checked values. A release build
+text, `P/lead`. Define records the profile of the lead's next start. A lead that
+runs keeps the profile of its own launch, which its launch record holds. Apart
+from the rules above, which compare the file with itself, the words of `card` are
+root's statement, not checked values. A release build
 refuses to plan a start from them (`start-facts-unchecked`, before it reads
 anything) until the provider, sandbox, definition and budget have their own
 design. A version 1 file raises no card.
