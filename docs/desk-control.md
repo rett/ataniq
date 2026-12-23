@@ -157,9 +157,16 @@ the daemon sends that a lead may have written passes through one printable-text
 filter before it is drawn.
 
 A lead's renderer that failed is restarted at most three times in ten minutes.
-After that the desk shows `View unavailable` until the oldest failed start is
-ten minutes old. A view that you detach, that got no screen in time or that lost
-its connection does not count. A renderer's log is kept to 4 KiB and never drawn.
+After that the desk shows `view failed: too many restarts` when you press `v`,
+until the oldest failed start is ten minutes old. It asks the daemon for nothing
+then, so no view token and no connection to the holder is used. On a screen
+narrower than 30 columns the end of the text is cut.
+
+What counts is a renderer that failed, stalled or could not be confined, also one
+that died before it took its first size. A view that you detach, that got no
+screen in time or that lost its connection does not count. Nor does a renderer
+whose process could not be started at all: the desk shows `View unavailable`, and
+you can try again at once. A renderer's log is kept to 4 KiB and never drawn.
 
 ## Using the managed view
 
@@ -250,6 +257,14 @@ extend that. In a live view, a frame that has started has 30 seconds to finish.
 Between frames there is no limit, so the view of a quiet lead stays open. The
 renderer has five seconds for each picture it owes and 15 seconds for its first.
 
+The desk may read nothing from the daemon while its renderer starts. So the
+daemon waits up to 20 seconds for the desk to take a line of the view before it
+drops the view. The limit is for each line, and a large snapshot has many. The
+end line of a view and every reply on the control connection have five seconds.
+The holder has its own limits: it disconnects a viewer that takes nothing for 30
+seconds, or whose queue of 1 MiB overflows twice within ten seconds. A view that
+starts slowly can therefore still be lost if the lead writes much meanwhile.
+
 The broker takes a snapshot only when one is due, and never one from an earlier
 position in the output. It takes output, size changes and the holder's checks
 only once it has the snapshot, and output and checks only at the exact position.
@@ -263,8 +278,9 @@ When a view cannot go on, the desk closes it, clears the pane and shows why:
 | `lead ended` | The holder reported that the lead has ended. The desk cannot tell whether the lead exited by itself or was stopped. |
 | `screen not received` | A snapshot, or the rest of a frame that had started, did not arrive in time. |
 | `view ended by the holder` | The holder closed the view without reporting that the lead had ended. A holder that was stopped before its lead had ended does this, and so does one that was killed or crashed. |
-| `view connection lost` | The connection dropped, the holder disconnected a desk that read too slowly or not at all, or the daemon or the holder broke the view protocol. |
+| `view connection lost` | The connection dropped, the daemon or the holder disconnected a desk that read too slowly or not at all, or the daemon or the holder broke the view protocol. |
 | `view failed` | The renderer failed or stalled, or could not restore a snapshot. |
+| `view failed: too many restarts` | The desk did not open the view, because the lead's renderer failed too often in the last ten minutes. See [what a renderer does](#what-a-renderer-does). |
 | `view unavailable: confinement missing` | The renderer could not be confined. |
 
 These texts are fixed. The desk never shows a text that the daemon or the holder

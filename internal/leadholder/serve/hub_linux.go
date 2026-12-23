@@ -458,7 +458,11 @@ func (s *Server) removeLocked(c *client, reason string, finReason wire.Reason, f
 	if finReason != "" {
 		if p, err := wire.EncodeNotice(wire.Notice{Reason: finReason, Text: finText}); err == nil {
 			c.fin = p
-			time.AfterFunc(s.cfg.FlushWait, func() { c.conn.Close() })
+			wait := s.cfg.NoticeWait
+			if wait <= 0 {
+				wait = s.cfg.FlushWait
+			}
+			time.AfterFunc(wait, func() { c.conn.Close() })
 		}
 	}
 	if c.deskConn != "" {
