@@ -124,6 +124,12 @@ These rules hold root's file to itself and no more:
 The rest, with the class, is root's statement until the launch policy judges the
 arguments.
 
+The class words are the launch policy's vocabulary, but no shipped policy gives a
+mode the class `ask`, `plan` or `accept-edits` yet: each gives every mode
+`bypass`. Define also records the model and the effort as the placeholder
+`in-definition`, which the launch commitment (`internal/leadholder/launchcommit`)
+will refuse. So a lead that define accepts here does not pass that check yet.
+
 The class `stand-in` is the one class that is not the policy's. It is accepted
 only in the shape the agent kit writes: `name` is `standin`, `permission_mode` is
 `none`, `agent.argv` is one word, `agent.env` is empty, and `build` is the file
