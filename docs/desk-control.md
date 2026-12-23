@@ -398,6 +398,18 @@ to offer the operation.
 If the daemon refuses a directory list because its target changed, the
 desk clears the confirmation and refreshes on the same connection. It
 tries up to two fresh listings before ending the login on another refusal.
+
+The desk takes no key while it reads the directory and status again, about every
+two seconds, or while it still acts on an earlier key. A key that comes then, or
+that was typed at a screen the desk has replaced since, is dropped and never acts
+later. If that key would have done something, the footer starts with
+`Key missed. Press again.`: a `y` for the prompt that is still shown, or a key
+that the desk offers. The prompt stays as it is, and nothing was sent. Press the
+key again. The note goes when the desk takes a key, or when the missed key would
+no longer do anything. A dropped key without a meaning shows nothing, nor does a
+repeat of the key that the desk is acting on. The keys dropped in the first 600 ms
+of a prompt or because of a resize show nothing either.
+
 A provider waiting on a dialog stays waiting. Phase 1 has no managed send
 or interrupt, held-send queue or release, permission card, or raw keyboard
 input to a lead. The owner can leave the lead waiting or stop it.
