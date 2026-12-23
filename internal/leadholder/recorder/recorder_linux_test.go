@@ -617,6 +617,38 @@ func TestDiskFull(t *testing.T) {
 	}
 }
 
+// A segment file whose header or snapshot record could not be written is
+// removed: no segment without a snapshot stays behind, and the next try
+// records.
+func TestNoSegmentWithoutSnapshot(t *testing.T) {
+	for name, at := range map[string]int{"header": 1, "snapshot": 2} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, Limits{})
+			r.disk.set(func(d *fakeDisk) { d.segFailAt, d.segErr = at, syscall.ENOSPC })
+			r.start()
+			c := r.conn()
+			c.welcome()
+			c.snapshot(0, size100x30)
+			r.waitState(StateDiskFull)
+			r.eventually("the file removed", func() bool { return len(r.segments()) == 0 })
+			r.idle()
+			r.disk.set(func(d *fakeDisk) { d.segFailAt = 0 })
+			r.clk.advance(time.Minute)
+			c2 := r.conn()
+			c2.welcome()
+			c2.snapshot(0, size100x30)
+			r.eventually("the snapshot", func() bool { return r.rec.Status().Records >= 3 })
+			segs := r.segments()
+			if len(segs) != 1 {
+				t.Fatalf("segments %v", segs)
+			}
+			if _, recs := r.readSegment(segs[0]); len(recs) == 0 || recs[0].Frame.Type != wire.TypeSnapshot {
+				t.Fatalf("segment without its snapshot: %d records", len(recs))
+			}
+		})
+	}
+}
+
 // Another write error turns the recording off as disk-failed.
 func TestWriteFailed(t *testing.T) {
 	r := newRig(t, Limits{})

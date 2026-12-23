@@ -107,8 +107,12 @@ type fakeDisk struct {
 	writeErr error         // every write fails with it while set
 	hang     chan struct{} // every write waits for it to close while set
 	hanging  atomic.Int32  // writes that wait on hang
-	uid      map[string]uint32
-	gid      map[string]uint32
+	// segFailAt is the write to each segment file, counted from 1, that
+	// fails with segErr; 0 is none.
+	segFailAt int
+	segErr    error
+	uid       map[string]uint32
+	gid       map[string]uint32
 }
 
 func newDisk() *fakeDisk {
@@ -148,7 +152,7 @@ func (d *fakeDisk) Create(path string, perm fs.FileMode) (File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &fakeFile{d: d, f: f}, nil
+	return &fakeFile{d: d, f: f, seg: strings.HasSuffix(path, SegmentSuffix)}, nil
 }
 
 func (d *fakeDisk) set(f func(*fakeDisk)) {
@@ -158,13 +162,21 @@ func (d *fakeDisk) set(f func(*fakeDisk)) {
 }
 
 type fakeFile struct {
-	d *fakeDisk
-	f File
+	d      *fakeDisk
+	f      File
+	seg    bool // a segment file
+	writes int
 }
 
 func (f *fakeFile) Write(p []byte) (int, error) {
 	f.d.mu.Lock()
 	err, hang := f.d.writeErr, f.d.hang
+	if f.seg {
+		f.writes++
+		if f.writes == f.d.segFailAt {
+			err = f.d.segErr
+		}
+	}
 	f.d.mu.Unlock()
 	if hang != nil {
 		f.d.hanging.Add(1)

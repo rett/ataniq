@@ -217,7 +217,7 @@ type Recorder struct {
 
 	// The rest belongs to the loop's goroutine.
 	jobs   chan *job
-	closes chan File
+	closes chan closing
 	hung   *job
 	length time.Duration
 	period time.Time // zero while the project has no period-start file
@@ -246,7 +246,7 @@ func New(cfg Config) (*Recorder, error) {
 		cfg: cfg, lim: cfg.Limits.withDefaults(), clock: cfg.Clock, disk: cfg.Disk,
 		project: filepath.Join(cfg.Folder, cfg.Project),
 		stop:    make(chan struct{}), done: make(chan struct{}),
-		jobs: make(chan *job), closes: make(chan File, maxCloses),
+		jobs: make(chan *job), closes: make(chan closing, maxCloses),
 	}
 	if r.clock == nil {
 		r.clock = SystemClock{}
@@ -412,22 +412,22 @@ type job struct {
 	res     chan struct{}
 }
 
-// worker runs the file operations one at a time, and closes the files the
-// loop let go of. A close waits behind an operation that hangs on the same
-// file, and the loop never waits for it.
+// worker runs the file operations one at a time, and closes (and removes)
+// the files the loop let go of. A close waits behind an operation that hangs
+// on the same file, and the loop never waits for it.
 func (r *Recorder) worker() {
 	for {
 		var j *job
 		select {
-		case f := <-r.closes:
-			_ = f.Close()
+		case c := <-r.closes:
+			c.run(r.disk)
 			continue
 		case next, ok := <-r.jobs:
 			if !ok {
 				for {
 					select {
-					case f := <-r.closes:
-						_ = f.Close()
+					case c := <-r.closes:
+						c.run(r.disk)
 					default:
 						return
 					}
@@ -852,7 +852,8 @@ func (c *conn) open(size wire.Size) string {
 		h.Size = fallbackSize
 	}
 	for range tryNames {
-		f, err := r.create(filepath.Join(r.project, SegmentName(h.Start)))
+		path := filepath.Join(r.project, SegmentName(h.Start))
+		f, err := r.create(path)
 		if errors.Is(err, fs.ErrExist) {
 			h.Start = h.Start.Add(time.Millisecond)
 			continue
@@ -863,15 +864,20 @@ func (c *conn) open(size wire.Size) string {
 		bw := &boundedWriter{r: r, f: f}
 		w, err := leadrecord.NewWriter(bw, h)
 		if err != nil {
-			r.closeFile(f)
+			r.discard(f, path)
 			return errCode(err)
 		}
 		r.count(func(s *Status) { s.Segments++ })
 		c.seg = &segment{bw: bw, w: w, first: first, offset: first.Round(0).Sub(h.Start)}
 		held := c.held
 		c.held = nil
-		for _, s := range held {
+		for i, s := range held {
 			if code := c.append(s.at, s.f); code != "" {
+				if i == 0 {
+					// The snapshot did not get in.
+					c.seg = nil
+					r.discard(f, path)
+				}
 				return code
 			}
 		}
@@ -949,12 +955,35 @@ func (r *Recorder) create(path string) (File, error) {
 	return f, nil
 }
 
+// closing is a file the loop let go of. remove, when set, is its path: the
+// file holds no snapshot and goes.
+type closing struct {
+	f      File
+	remove string
+}
+
+func (c closing) run(d Disk) {
+	_ = c.f.Close()
+	if c.remove != "" {
+		_ = d.Remove(c.remove)
+	}
+}
+
 // closeFile hands f to the worker to close and does not wait.
-func (r *Recorder) closeFile(f File) {
+func (r *Recorder) closeFile(f File) { r.letGo(closing{f: f}) }
+
+// discard hands f to the worker to close and remove: a segment file without
+// a snapshot record (no header, a cut header, or a header alone) plays
+// nothing.
+func (r *Recorder) discard(f File, path string) { r.letGo(closing{f: f, remove: path}) }
+
+// letGo queues c for the worker. The queue holds more than the one segment a
+// connection has; should it be full, a goroutine of its own does it.
+func (r *Recorder) letGo(c closing) {
 	select {
-	case r.closes <- f:
+	case r.closes <- c:
 	default:
-		go func() { _ = f.Close() }()
+		go c.run(r.disk)
 	}
 }
 

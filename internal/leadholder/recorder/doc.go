@@ -88,7 +88,8 @@
 // recorder waits for it at most [Limits].OpTimeout by the injected clock. A
 // failed, full, hung or too full disk ends the segment and the connection and
 // turns the recording off with one state line, and the recorder tries again
-// once a minute. While a hung operation has not returned, no other one starts.
+// once a minute. A segment file whose header or snapshot record could not be
+// written is removed, so every segment that stays starts with its snapshot. While a hung operation has not returned, no other one starts.
 // [Recorder.Stop] closes the connection at once and waits at most the budget
 // the caller passes.
 //
