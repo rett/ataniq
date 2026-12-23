@@ -636,12 +636,15 @@ them. The self-test computes on samples and starts nothing. See the
 
 ### The network cases
 
-A second group of cases proves the planned network limit of managed leads,
-policy `drop-local/1`, before any product code holds it. The limit is a systemd
-address filter on the workload's unit (the lists `NET_DENY4`, `NET_DENY6` and
-`NET_ALLOW6` at the top of the script are its one copy) and four more pasta
-arguments: `-4`, and `--dns-forward` and `--dns-host`, which hand queries for one
-documentation address to the host's stub resolver.
+A second group of cases proves the network limit of managed leads, policy
+`drop-local/1`. `internal/leadsandbox/sandboxnet` holds the policy. The script
+has a copy of its values (`NET_DENY4` and the other `NET_` values at the top),
+and a test compares the two. The limit is a systemd address filter on the
+workload's unit and three more pasta options: `-4`, and `--dns-forward` and
+`--dns-host`, which hand queries for one documentation address to the host's stub
+resolver. A managed start gives pasta these options and writes the one resolver
+line. The address filter of a managed unit is still a separate part: this
+proof sets the filter on its own unit only.
 
 ```
 unitproof.sh --run --holder-user NAME --workload-user NAME --group network \
