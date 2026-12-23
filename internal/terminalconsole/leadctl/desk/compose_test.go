@@ -70,6 +70,9 @@ func TestComposeLimitsAreThoseOfInject(t *testing.T) {
 	if !command.ValidName(kind) || command.ValidName(kind+"k") {
 		t.Errorf("the longest kind is not %d bytes", maxKind)
 	}
+	if maxMessageID != wire.MaxMessageID {
+		t.Errorf("maxMessageID %d, wire %d", maxMessageID, wire.MaxMessageID)
+	}
 	id := strings.Repeat("a", wire.MaxMessageID)
 	if wire.CheckMessageID(id) != nil || wire.CheckMessageID(id+"a") == nil {
 		t.Errorf("the longest message id is not %d bytes", wire.MaxMessageID)
@@ -386,6 +389,38 @@ func TestComposeMessageRefusals(t *testing.T) {
 	}
 	if _, err := d.Message(longestHeader()); err != nil {
 		t.Errorf("longest header: %v", err)
+	}
+}
+
+// The local check of a message id answers as wire.CheckMessageID does: on a
+// table of each of its rules, and on every byte at each place of a 3-byte id.
+func TestComposeMessageIDIsTheHolders(t *testing.T) {
+	same := func(s string) {
+		t.Helper()
+		if validMessageID(s) != (wire.CheckMessageID(s) == nil) {
+			t.Errorf("id %+q: %v, wire.CheckMessageID %v", s, validMessageID(s), wire.CheckMessageID(s))
+		}
+	}
+	for _, s := range []string{
+		// Length: empty, one byte, the longest, one over.
+		"", "a", strings.Repeat("a", wire.MaxMessageID), strings.Repeat("a", wire.MaxMessageID+1),
+		// Accepted classes: lower-case letters and digits anywhere, the three
+		// signs after the first byte, also last.
+		"z", "0", "9", "a9z0", "a.b_c-d", "a.", "a_", "a-", "0-.",
+		// The three signs first.
+		".a", "_a", "-a",
+		// Refused classes: upper case, space, other ASCII signs, controls,
+		// DEL and bytes above ASCII.
+		"A", "aB", "a b", " a", "a/", "a+", "a:", "a=", "a]", "~a", "a\x00", "a\n", "a\x7f", "a\xff", "é", "aé",
+	} {
+		same(s)
+	}
+	for place := range 3 {
+		for c := range 256 {
+			b := []byte("a0a")
+			b[place] = byte(c)
+			same(string(b))
+		}
 	}
 }
 

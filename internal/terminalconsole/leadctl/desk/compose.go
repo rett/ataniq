@@ -5,8 +5,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"ataniq/internal/leadholder/wire"
 )
 
 // The limits of a draft are those of what it becomes: one text of the
@@ -14,17 +12,20 @@ import (
 // pastes. That text is a header line, a newline and the body. Neither the wire
 // nor the fence limits the number of lines, so a draft has no line limit of
 // its own: the byte budget bounds it.
+//
+// The package imports nothing of this repository, so the values it takes from
+// the holder's wire (internal/leadholder/wire) are copied here, and a test
+// holds each to its source.
 const (
 	// MaxTextBytes is the most bytes of one whole text, header included: the
 	// holder's wire.MaxInjectText, which is the fence's inject.MaxTextBytes
 	// (a test checks that they agree).
-	MaxTextBytes = wire.MaxInjectText
+	MaxTextBytes = 4096
 
 	// MaxHeaderBytes is the longest header a desk send can carry,
 	// "[ataniq-msg id=<id> from=ataniq kind=<kind>]" with the longest message
-	// id the holder accepts (wire.MaxMessageID) and the longest kind
-	// (maxKind).
-	MaxHeaderBytes = len(headerStart) + wire.MaxMessageID + len(headerMiddle) + maxKind + len(headerEnd)
+	// id the holder accepts (maxMessageID) and the longest kind (maxKind).
+	MaxHeaderBytes = len(headerStart) + maxMessageID + len(headerMiddle) + maxKind + len(headerEnd)
 
 	// MaxBodyBytes is the byte budget of a draft: the limit of the desk's
 	// send request (3840 bytes, MaxTextBytes less 256 kept for the header
@@ -42,6 +43,9 @@ const (
 	// as the owner.
 	headerMiddle = " from=ataniq kind="
 	headerEnd    = "]"
+	// maxMessageID is the longest message id the holder accepts, the
+	// holder's wire.MaxMessageID (a test checks that they agree).
+	maxMessageID = 64
 	// maxKind is the longest message kind of a header, as for
 	// command.ValidName.
 	maxKind = 64
@@ -288,9 +292,9 @@ type Message struct {
 // Message puts the draft under header, the header line of the send. The
 // header must be exactly "[ataniq-msg id=<id> from=ataniq kind=<kind>]" (the
 // form of command.HeaderLine with the sender Ataniq): an id the holder takes
-// (wire.CheckMessageID) and a kind of 1 to 64 lower-case letters, digits,
-// dots, underscores and hyphens that starts with a letter or a digit (the
-// form of command.ValidName). It refuses an empty draft (ErrEmptyDraft) and
+// (validMessageID, the rule of wire.CheckMessageID) and a kind of 1 to 64
+// lower-case letters, digits, dots, underscores and hyphens that starts with a
+// letter or a digit (the form of command.ValidName). It refuses an empty draft (ErrEmptyDraft) and
 // any other header (ErrHeader). The text of the message is the header, a
 // newline and the body as it is: nothing is trimmed or added.
 //
@@ -308,16 +312,25 @@ func (d Draft) Message(header string) (Message, error) {
 		fields, ok = strings.CutSuffix(fields, headerEnd)
 	}
 	id, kind, cut := strings.Cut(fields, headerMiddle)
-	if !ok || !cut || wire.CheckMessageID(id) != nil || !validKind(kind) {
+	if !ok || !cut || !validMessageID(id) || !validKind(kind) {
 		return Message{}, ErrHeader
 	}
 	return Message{text: header + "\n" + d.body}, nil
 }
 
+// validMessageID reports whether s is a message id the holder takes: the
+// grammar [a-z0-9][a-z0-9._-]{0,63} of wire.CheckMessageID (a test holds the
+// two to the same answers).
+func validMessageID(s string) bool { return validName(s, maxMessageID) }
+
 // validKind reports whether s is a message kind: the grammar
 // [a-z0-9][a-z0-9._-]{0,63} of command.ValidName.
-func validKind(s string) bool {
-	if len(s) == 0 || len(s) > maxKind {
+func validKind(s string) bool { return validName(s, maxKind) }
+
+// validName reports whether s is 1 to most bytes of lower-case letters,
+// digits, dots, underscores and hyphens, the first a letter or a digit.
+func validName(s string, most int) bool {
+	if len(s) == 0 || len(s) > most {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
