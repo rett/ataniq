@@ -37,6 +37,14 @@ func TestEncodeLineShape(t *testing.T) {
 	}
 }
 
+// The versions themselves, written out: the other tests count from the
+// constants and would follow one that is set back.
+func TestFormatVersions(t *testing.T) {
+	if SpecVersion != 3 || ReportVersion != 3 {
+		t.Errorf("spec version %d and report version %d, want 3 and 3", SpecVersion, ReportVersion)
+	}
+}
+
 func TestReportHasNoVerdictField(t *testing.T) {
 	// The report and result types carry facts only: no field that says the
 	// sandbox passed or is supported.
@@ -124,6 +132,7 @@ func TestParseLineRefusals(t *testing.T) {
 		{"not json", mk("version=1"), "not a report"},
 		{"wrong version", replace(version, fmt.Sprintf(`"version":%d`, ReportVersion+1)), "version"},
 		{"the version before", replace(version, fmt.Sprintf(`"version":%d`, ReportVersion-1)), "version"},
+		{"version 2, written out", replace(version, `"version":2`), "version"},
 		{"bad digest", replace(strings.Repeat("ab", 32), "xyz"), "digest"},
 		{"upper case digest", replace(strings.Repeat("ab", 32), strings.Repeat("AB", 32)), "digest"},
 		{"bad status", replace(`"status":"ok"`, `"status":"passed"`), "status"},

@@ -3,6 +3,7 @@ package assert
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"strings"
 	"syscall"
@@ -27,7 +28,9 @@ const (
 // 12. The network limits of the spec's policy hold. For the policy open there
 // is none, and the check asks nothing: it sends no datagram, reads no file and
 // makes no socket. For any other policy it asks the datagrams and then vsock,
-// the second whatever the first found.
+// the second whatever the first found. Each part has its own place in the
+// detail, so that many findings of the datagrams never hide the one of vsock,
+// which comes first because a long detail is cut at its end.
 func (c *checker) networkLimits() Result {
 	policy, err := sandboxnet.LookupPolicy(c.spec.NetworkPolicy)
 	switch {
@@ -37,10 +40,18 @@ func (c *checker) networkLimits() Result {
 	case policy.Name() == sandboxnet.PolicyOpen:
 		return result(12, StatusOK, "the network policy is %s: no limit asked for", policy.Name())
 	}
-	var t tally
-	datagrams := c.sentinels(&t, policy.SentinelPort())
-	vsock := c.vsockLimit(&t)
-	return t.result(12, datagrams+"; "+vsock)
+	var datagrams, vsock tally
+	datagramsOK := c.sentinels(&datagrams, policy.SentinelPort())
+	vsockOK := c.vsockLimit(&vsock)
+	v, d := vsock.result(12, vsockOK), datagrams.result(12, datagramsOK)
+	status := StatusOK
+	switch {
+	case v.Status == StatusFailed || d.Status == StatusFailed:
+		status = StatusFailed
+	case v.Status != StatusOK || d.Status != StatusOK:
+		status = StatusNotChecked
+	}
+	return result(12, status, "%s; %s", v.Detail, d.Detail)
 }
 
 // sentinels sends one empty datagram to each denied address, in order, and
@@ -60,7 +71,7 @@ func (c *checker) sentinels(t *tally, port uint16) string {
 		}
 		how, proves := proof(err)
 		if !proves {
-			t.skip("denied address %s: the send failed in a way that does not show the limit: %v", text, err)
+			t.skip("denied address %s: no proof of the limit: %v", text, err)
 			continue
 		}
 		refused++
@@ -118,7 +129,12 @@ func deniedIPv6(err error) (how string, proves bool) {
 // It returns what it saw for the ok detail.
 func (c *checker) vsockLimit(t *tally) string {
 	data, err := c.sys.ReadFile(vsockModeFile, maxVsockModeBytes)
-	if err != nil {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		t.skip("the kernel's vsock module is not loaded or the kernel has no vsock namespaces; "+
+			"load the module and set net.vsock.child_ns_mode=local on the host: %v", err)
+		return ""
+	case err != nil:
 		t.skip("the vsock mode of the namespace cannot be read: %v", err)
 		return ""
 	}
@@ -126,7 +142,7 @@ func (c *checker) vsockLimit(t *tally) string {
 	switch mode := strings.TrimSuffix(string(data), "\n"); mode {
 	case "local":
 	case "global":
-		t.fail("the vsock mode of the namespace is global, not local")
+		t.fail("the vsock mode of the namespace is global, not local: set net.vsock.child_ns_mode=local on the host")
 		return ""
 	default:
 		t.skip("the vsock mode of the namespace is %q, which is neither local nor global", mode)

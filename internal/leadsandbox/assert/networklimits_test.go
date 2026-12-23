@@ -140,8 +140,8 @@ func TestNetworkLimitsVsock(t *testing.T) {
 	}{
 		{"local without a line feed", mode("local"), StatusOK, "vsock mode local", both},
 		{"no transport to a hypervisor", answer(0, syscall.ENODEV), StatusOK, "vsock mode local, no transport to a hypervisor", hyper},
-		{"global", mode("global\n"), StatusFailed, "is global", none},
-		{"no file", func(f *fakeSys) { delete(f.nodes, vsockModeFile) }, StatusNotChecked, "cannot be read", none},
+		{"global", mode("global\n"), StatusFailed, "is global, not local: set net.vsock.child_ns_mode=local on the host", none},
+		{"no file", func(f *fakeSys) { delete(f.nodes, vsockModeFile) }, StatusNotChecked, "the kernel's vsock module is not loaded or the kernel has no vsock namespaces; load the module and set net.vsock.child_ns_mode=local on the host", none},
 		{"unreadable", func(f *fakeSys) { f.readErr[vsockModeFile] = syscall.EACCES }, StatusNotChecked, "cannot be read", none},
 		{"17 bytes", mode("local" + strings.Repeat("\n", 12)), StatusNotChecked, "larger than the limit", none},
 		{"a blank after local", mode("local \n"), StatusNotChecked, `"local "`, none},
@@ -184,6 +184,45 @@ func TestNetworkLimitsBothPartsFail(t *testing.T) {
 	})
 	if r.Status != StatusFailed || !strings.Contains(r.Detail, "10.0.0.9 was sent") || !strings.Contains(r.Detail, "is global") {
 		t.Errorf("%+v", r)
+	}
+}
+
+// However many datagrams have a finding, the one of vsock is in the detail, and
+// so is the count of the datagrams' own: nothing is cut. The errors have the
+// text of the real system's.
+func TestNetworkLimitsVsockIsNeverHidden(t *testing.T) {
+	unreachable := func(f *fakeSys) {
+		for a := range f.sendErr {
+			f.sendErr[a] = fmt.Errorf("assert: send: %w", syscall.ENETUNREACH)
+		}
+	}
+	sent := func(f *fakeSys) { clearErrors(f.sendErr) }
+	noMode := func(f *fakeSys) { delete(f.nodes, vsockModeFile) }
+	for _, tc := range []struct {
+		name         string
+		sends, vsock func(f *fakeSys)
+		want         Status
+		words        []string
+	}{
+		{"no route and no mode file", unreachable, noMode, StatusNotChecked, []string{"vsock module is not loaded", "10.0.0.9", "and 6 more"}},
+		{"all sent and the hypervisor connected", sent, func(f *fakeSys) { f.vsockErr[0] = nil }, StatusFailed, []string{"to the hypervisor (CID 0)", "10.0.0.9 was sent", "and 6 more"}},
+		{"all sent and no mode file", sent, noMode, StatusFailed, []string{"vsock module is not loaded", "10.0.0.9 was sent", "and 6 more"}},
+		{"no route and the mode global", unreachable, func(f *fakeSys) { f.setFile(vsockModeFile, "global\n") }, StatusFailed, []string{"is global", "10.0.0.9", "and 6 more"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := assertion12(t, func(f *fakeSys) { tc.sends(f); tc.vsock(f) })
+			if r.Status != tc.want {
+				t.Errorf("status %s, want %s", r.Status, tc.want)
+			}
+			for _, words := range tc.words {
+				if !strings.Contains(r.Detail, words) {
+					t.Errorf("detail %q does not contain %q", r.Detail, words)
+				}
+			}
+			if strings.HasSuffix(r.Detail, "...") {
+				t.Errorf("the detail is cut: %q", r.Detail)
+			}
+		})
 	}
 }
 

@@ -705,6 +705,11 @@ func (h *holder) checkNetwork(spec assert.Spec) error {
 		return refused(wire.StartSpecRefused, "the holder's own network policy is not the one of managed starts")
 	}
 	denied, allowed := assert.NetworkSentinels(policy)
+	// The same lock by content: a policy without sentinels, whatever its name,
+	// would agree with a spec that asks the probe to check nothing.
+	if len(denied) == 0 || allowed == "" {
+		return refused(wire.StartSpecRefused, "the holder's own network policy has no sentinel to check")
+	}
 	if spec.NetworkPolicy != policy.Name() || !slices.Equal(spec.NetworkDenied, denied) || spec.NetworkAllowed != allowed {
 		return refused(wire.StartSpecRefused, "the starter's spec does not hold the network policy's sentinels")
 	}

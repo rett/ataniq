@@ -173,7 +173,8 @@ func (HostSystem) Dial(network, address string, timeout time.Duration) error {
 // SendDatagram makes one sendto(2) with an empty payload on a new UDP socket.
 // It does not go through the net package, which sets SO_BROADCAST on a UDP
 // socket and whose connected socket can report the ICMP error of an earlier
-// datagram as its own.
+// datagram as its own. The error of the send does not repeat the address, which
+// the caller has: a detail has room for few words.
 func (HostSystem) SendDatagram(addr netip.AddrPort) error {
 	var (
 		family int
@@ -192,7 +193,7 @@ func (HostSystem) SendDatagram(addr netip.AddrPort) error {
 		return noSocket("UDP", err)
 	}
 	defer unix.Close(fd)
-	return callError(fmt.Sprintf("send to %s", addr), retryEINTR(func() error { return unix.Sendto(fd, nil, 0, to) }))
+	return callError("send", retryEINTR(func() error { return unix.Sendto(fd, nil, 0, to) }))
 }
 
 // VsockConnect makes one connect(2) on a new, non-blocking vsock socket.

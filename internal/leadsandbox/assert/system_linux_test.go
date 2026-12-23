@@ -211,7 +211,23 @@ func TestHostSystemDial(t *testing.T) {
 	}
 }
 
-// SendDatagram on loopback only: the listener gets one datagram, of length 0.
+// openFDs are the descriptors of the process. The one that reads the folder is
+// among them, with the lowest free number.
+func openFDs(t *testing.T) map[string]bool {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fds := map[string]bool{}
+	for _, e := range entries {
+		fds[e.Name()] = true
+	}
+	return fds
+}
+
+// SendDatagram on loopback only: the listener gets one datagram, of length 0,
+// and the call leaves no descriptor open.
 func TestHostSystemSendDatagram(t *testing.T) {
 	for _, tc := range []struct{ name, network, addr string }{
 		{"IPv4", "udp4", "127.0.0.1:0"},
@@ -227,8 +243,14 @@ func TestHostSystemSendDatagram(t *testing.T) {
 			}
 			defer l.Close()
 			to := l.LocalAddr().(*net.UDPAddr).AddrPort()
+			before := openFDs(t)
 			if err := (HostSystem{}).SendDatagram(to); err != nil {
 				t.Fatalf("SendDatagram: %v", err)
+			}
+			for fd := range openFDs(t) {
+				if !before[fd] {
+					t.Errorf("descriptor %s is open after the call", fd)
+				}
 			}
 			// A second datagram, with a payload, comes after the first: what is
 			// read before it is all that SendDatagram sent.
