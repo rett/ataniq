@@ -1510,7 +1510,10 @@ Five steps come after `prepare` and before `stamp`:
    command never overwrites a file.
 3. `account` (owner): the account's own settings page must list the logins one by
    one, so that one can be ended alone. If it cannot do that, stop: there is no
-   sign-in. The owner notes the time of the sign-in, to know the entry again.
+   sign-in. The login of a Claude lead is one of the Claude Code entries there,
+   not a web, desktop or phone session. The owner writes down the Claude Code
+   entries that are there before the sign-in, and notes the time of the sign-in,
+   to know the new entry again.
 4. `sign-in` (root, owner): the owner first sees that the config folder holds no
    login yet, then signs in as the workload user, with that folder. The client
    gets the clean environment of the kit's workload commands and six names:
@@ -1523,18 +1526,22 @@ Five steps come after `prepare` and before `stamp`:
    `sign-in-check`, `end-login` and `remove-login`.
 5. `sign-in-check` (root, owner): the login file's owner, mode and type, the
    names in the config folder, the trust entry, and the client's own words on the
-   sign-in. No command shows the login. A name that starts with settings, or
-   `agents` or `plugins`, stops the run before the client is started again. Then
-   the owner looks at the account's page again: the new entry with the noted time
-   must be there and be told apart from the others. Without that there is no stamp
-   and no start, because nobody could end this login alone. The owner ends no
-   entry by guess, does `remove-login` and tells the lead.
+   sign-in. No command shows the login. A folder `backups` is expected there: this
+   build of the client makes it. A name that starts with settings, or `agents` or
+   `plugins`, stops the run before the client is started again. Then the owner
+   looks at the Claude Code entries on the account's page again: the new entry
+   with the noted time must be there and be told apart from the others. Without
+   that there is no stamp and no start, because nobody could end this login alone.
+   The owner ends no entry by guess, does `remove-login` and tells the lead.
 
 Two steps come after `start`, because they belong after the run:
 
-6. `end-login` (owner): the owner ends this one login on the account's own page
-   and sees that the entry is gone. The page is the only evidence. It does not
-   prove that the stored login stopped working.
+6. `end-login` (owner): the owner ends this one login, the Claude Code entry with
+   the noted time, on the account's own page. They see that the entry is gone and
+   that their other sessions are still there. Ending a web, desktop or phone
+   session in its place signs the owner out there and leaves this login working.
+   The page is the only evidence. It does not prove that the stored login stopped
+   working.
 7. `remove-login` (root, owner): the owner removes the stored login from the
    lead's folder. The command prints `the stored login is gone` only after it
    removed a file of that name. On a missing name, a link or a folder it removes
@@ -1579,13 +1586,15 @@ and before the stamp:
 
 - do `end-login`;
 - type the fourth command of `sign-in-check` once more, to see whether the client
-  still calls itself signed in. The command may only read the stored file. Then it
-  shows nothing about the account;
+  still calls itself signed in. It did when this was tried. That proves nothing
+  about the provider, because the command may only read the stored file;
 - do `remove-login`, `sign-in` and `sign-in-check`.
 
 How the login ends:
 
-- End only this login, on the account's own page, right after the run.
+- End only this login, the Claude Code entry on the account's own page, right
+  after the run. The provider's support article says the same: to log out of
+  Claude Code and stay signed in everywhere else, remove its authorization token.
 - If the entry cannot be found or cannot be ended, `remove-login` comes all the
   same, and the lead is told at once.
 - Never use the control that signs out every session, but for one case: a lead has
@@ -1599,24 +1608,31 @@ How the login ends:
 - `remove-login` removes the stored copy and ends nothing by itself. It removes
   one name. Copies that a program of the lead made under other names stay in the
   workspace, and so does the file with the trust entry, which may hold details of
-  the account. Nothing here removes the workspace.
+  the account. What the folder `backups` holds was not looked at. `remove-login`
+  does not remove it. Nothing here removes the workspace.
 
 The third command of `sign-in-check` finds the tree's name and both members with
 the value true. It does not show that the true value belongs to this tree. Only
 the first start shows that.
 
-Nobody has yet observed these on this version. The first sitting shows them:
+A first sitting with 2.1.351 showed these:
 
-- that `auth login` and `auth status --text` exist and work with a pasted code on
-  a host without a browser, without a home folder and with the six names above;
-- that the sign-in works with `DISABLE_TELEMETRY` and
-  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set;
-- that the client stores the login as `.credentials.json` in the config folder,
-  with mode 0600, and which other names it puts there;
-- that it reads `.claude.json` from the config folder, keeps a file written
-  before the sign-in, and needs no more than the two members;
-- that the account's page lists the logins one by one and can end one alone;
-- that ending the entry makes the stored login useless, its renewal included;
+- `auth login` and `auth status --text` work with a pasted code on a host without
+  a browser, without a home folder and with the six names above;
+- the client stores the login as `.credentials.json` in the config folder, with
+  mode 0600, and makes the folder `backups` there;
+- it keeps the trust entry of a `.claude.json` written before the sign-in;
+- the account's page lists web sessions and Claude Code entries. One Claude Code
+  entry can be ended alone. Ending a web session does not end the Claude Code
+  login;
+- the login's end date was about four weeks after the sign-in.
+
+Nobody has yet observed these on this version:
+
+- that a start reads `.claude.json` from the config folder and needs no more than
+  the two members;
+- that ending the entry makes the stored login useless, its renewal included, and
+  how soon;
 - that the client honours the six lines of `off-check`.
 
 ### Refusals and exit codes
