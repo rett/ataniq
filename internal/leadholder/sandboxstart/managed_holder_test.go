@@ -15,6 +15,7 @@ import (
 
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadsandbox/startwire"
 	"ataniq/internal/managedprovision"
 )
@@ -91,6 +92,26 @@ func editSpec(t *testing.T, edit func(*assert.Spec)) func(*startwire.Ready) {
 	}
 }
 
+// lineWith is the honest report line with another status for assertion n.
+func (r *hRig) lineWith(n int, st assert.Status) func(digest string) []byte {
+	return func(digest string) []byte {
+		rep, err := assert.ParseProbeLine(r.honestLine(digest))
+		if err != nil {
+			r.t.Error(err)
+		}
+		found := false
+		for i := range rep.Results {
+			if rep.Results[i].Number == n {
+				rep.Results[i].Status, found = st, true
+			}
+		}
+		if !found {
+			r.t.Errorf("the honest report has no assertion %d", n)
+		}
+		return assert.EncodeLine(rep)
+	}
+}
+
 // nowHook is a host whose clock runs f once before it answers: the outside
 // step (step 6) is the only caller of Now on the managed path, so f runs at
 // its start, on the sequence's goroutine.
@@ -103,6 +124,35 @@ type nowHook struct {
 func (n *nowHook) Now() time.Time {
 	n.once.Do(n.f)
 	return n.HolderHost.Now()
+}
+
+// openNetwork gives a spec the network policy that limits nothing.
+func openNetwork(s *assert.Spec) {
+	s.NetworkPolicy, s.NetworkDenied, s.NetworkAllowed = sandboxnet.PolicyOpen, nil, ""
+}
+
+// A holder whose own pin were open must not agree with a starter whose spec is
+// open: checkReady refuses the pair, though each matches the other.
+func TestCheckReadyRefusesAnOpenPin(t *testing.T) {
+	r := newHRig(t)
+	pin, err := r.pin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	canary := &assert.Canary{TCP: "127.0.0.1:40123", Abstract: "sample"}
+	h := &holder{cfg: r.hcfg, pin: pin, pl: r.expected(), canary: canary, holderPaths: managedHolderPaths(r.hcfg.LaunchFolder, r.hook, pin)}
+	h.ready = r.honestReady(startwire.Start{HolderFacts: startwire.HolderFacts{Canary: startwire.Canary{TCP: canary.TCP, Abstract: canary.Abstract}}})
+	if err := h.checkReady(); err != nil {
+		t.Fatalf("the honest pair: %v", err)
+	}
+	editSpec(t, openNetwork)(&h.ready)
+	for _, name := range []sandboxnet.PolicyName{"", sandboxnet.PolicyOpen} {
+		h.pin.Network = name
+		var re *refusal
+		if err := h.checkReady(); !errors.As(err, &re) || re.reason != wire.StartSpecRefused || !strings.Contains(err.Error(), "the holder's own network policy") {
+			t.Errorf("a pin and a spec for the open policy (%q): %v", name, err)
+		}
+	}
 }
 
 func TestManagedHolderStart(t *testing.T) {
@@ -124,6 +174,35 @@ func TestManagedHolderStart(t *testing.T) {
 		{"SpecSeccompNotThePinsRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
 			// Assertion 5's outside half reads the expectation from the spec.
 			r.editReady = editSpec(t, func(s *assert.Spec) { s.SeccompExpected = !s.SeccompExpected })
+		}},
+		{"SpecWithoutOneDeniedAddressRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
+			r.editReady = editSpec(t, func(s *assert.Spec) { s.NetworkDenied = s.NetworkDenied[1:] })
+		}},
+		{"SpecWithDeniedAddressesSwappedRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
+			r.editReady = editSpec(t, func(s *assert.Spec) {
+				s.NetworkDenied[0], s.NetworkDenied[1] = s.NetworkDenied[1], s.NetworkDenied[0]
+			})
+		}},
+		{"SpecWithAnotherDeniedAddressRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
+			r.editReady = editSpec(t, func(s *assert.Spec) { s.NetworkDenied[0] = "10.0.0.10" })
+		}},
+		{"SpecWithOneMoreDeniedAddressRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
+			r.editReady = editSpec(t, func(s *assert.Spec) { s.NetworkDenied = append(s.NetworkDenied, "10.0.0.10") })
+		}},
+		{"SpecWithTheOpenPolicyRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
+			r.editReady = editSpec(t, openNetwork)
+		}},
+		{"SpecWithAnotherAllowedAddressRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
+			r.editReady = editSpec(t, func(s *assert.Spec) { s.NetworkAllowed = "192.0.2.2" })
+		}},
+		{"SpecWithAnOptionalAssertionRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
+			r.editReady = editSpec(t, func(s *assert.Spec) { s.Optional = []int{assert.OptionalAssertion} })
+		}},
+		{"FailedNetworkLimitsZeroReleases", wire.StartInsideFailed, func(t *testing.T, r *hRig) {
+			r.report = r.lineWith(12, assert.StatusFailed)
+		}},
+		{"NetworkLimitsNotCheckedZeroReleases", wire.StartNoRelease, func(t *testing.T, r *hRig) {
+			r.report = r.lineWith(12, assert.StatusNotChecked)
 		}},
 		{"StartSockNotClosedNoRelease", wire.StartNoRelease, func(t *testing.T, r *hRig) {
 			r.link.closeErr = errors.New("sample")
