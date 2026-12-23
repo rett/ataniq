@@ -25,11 +25,13 @@ func bNetwork() *Network {
 	return &Network{Deny: prefixList("192.0.2.0/24", "::/0"), Allow: prefixList("::1/128")}
 }
 
-// manyPrefixes returns n IPv4 prefixes that do not overlap.
-func manyPrefixes(n int) []netip.Prefix {
+// manyPrefixes returns n single addresses, at most 256, of the /24 that starts
+// at base.
+func manyPrefixes(base string, n int) []netip.Prefix {
+	a := netip.MustParseAddr(base).As4()
 	out := make([]netip.Prefix, n)
 	for i := range out {
-		out[i] = netip.PrefixFrom(netip.AddrFrom4([4]byte{198, 51, byte(i / 256), byte(i % 256)}), 32)
+		out[i] = netip.PrefixFrom(netip.AddrFrom4([4]byte{a[0], a[1], a[2], byte(i)}), 32)
 	}
 	return out
 }
@@ -39,10 +41,9 @@ func TestNetworkValidate(t *testing.T) {
 		"the fixture":              *bNetwork(),
 		"allow inside deny":        {Deny: prefixList("::/0", "0.0.0.0/0"), Allow: prefixList("::1/128", "127.0.0.0/8")},
 		"allow outside deny":       {Deny: prefixList("192.0.2.0/24"), Allow: prefixList("198.51.100.4/32")},
-		"the same entry in both":   {Deny: prefixList("192.0.2.0/24"), Allow: prefixList("192.0.2.0/24")},
 		"neighbours":               {Deny: prefixList("192.0.2.0/25", "192.0.2.128/25"), Allow: prefixList("::1/128")},
 		"IPv4 any beside IPv6":     {Deny: prefixList("0.0.0.0/0", "::/1"), Allow: prefixList("::1/128")},
-		"the most entries":         {Deny: manyPrefixes(128), Allow: manyPrefixes(128)},
+		"the most entries":         {Deny: manyPrefixes("198.51.100.0", 128), Allow: manyPrefixes("203.0.113.0", 128)},
 		"one address of each kind": {Deny: prefixList("192.0.2.4/32"), Allow: prefixList("2001:db8::4/128")},
 	}
 	for what, n := range good {
@@ -56,7 +57,7 @@ func TestNetworkValidate(t *testing.T) {
 	bad := map[string][]netip.Prefix{
 		"nil":                  nil,
 		"empty":                {},
-		"too many":             manyPrefixes(129),
+		"too many":             manyPrefixes("198.51.100.0", 129),
 		"invalid":              {netip.Prefix{}},
 		"no prefix length":     {netip.PrefixFrom(netip.MustParseAddr("192.0.2.1"), -1)},
 		"unmasked IPv4":        prefixList("192.0.2.1/24"),
@@ -79,6 +80,25 @@ func TestNetworkValidate(t *testing.T) {
 			if err := n.Validate(); err == nil || !strings.Contains(err.Error(), name) {
 				t.Errorf("%s %s: %v does not name the list", name, what, err)
 			}
+		}
+	}
+}
+
+// The manager lets a packet pass on any allow entry first, so a deny entry that
+// an allow entry equals or holds denies nothing and is refused.
+func TestNetworkDenyWithoutEffect(t *testing.T) {
+	for what, n := range map[string]Network{
+		"equal IPv4":             {Deny: prefixList("192.0.2.0/24"), Allow: prefixList("192.0.2.0/24")},
+		"equal IPv6":             {Deny: prefixList("::/0"), Allow: prefixList("::/0")},
+		"inside an allow entry":  {Deny: prefixList("192.0.2.4/32"), Allow: prefixList("192.0.2.0/24")},
+		"inside IPv6":            {Deny: prefixList("2001:db8::/32"), Allow: prefixList("::/0")},
+		"at the end of the list": {Deny: prefixList("::/0", "198.51.100.0/24", "192.0.2.128/25"), Allow: prefixList("::1/128", "192.0.2.0/24")},
+	} {
+		s := bSpec(t, bLead(), unitid.Workload)
+		s.Network = &n
+		bWantInvalid(t, what, s)
+		if err := n.Validate(); err == nil || !strings.Contains(err.Error(), "has no effect") {
+			t.Errorf("%s: %v", what, err)
 		}
 	}
 }

@@ -20,8 +20,10 @@ const MaxNetworkEntries = 128
 type Network struct {
 	// Deny is the denied prefixes, 1 to [MaxNetworkEntries].
 	Deny []netip.Prefix
-	// Allow is the allowed prefixes, 1 to [MaxNetworkEntries]. An entry inside
-	// an entry of Deny is right: the longer prefix wins.
+	// Allow is the allowed prefixes, 1 to [MaxNetworkEntries]. systemd lets a
+	// packet pass on any match here before it looks at Deny, whatever the
+	// lengths of the prefixes. So an entry inside an entry of Deny is right, and
+	// an entry that holds an entry of Deny would cancel it.
 	Allow []netip.Prefix
 }
 
@@ -29,12 +31,23 @@ type Network struct {
 // [MaxNetworkEntries] entries, every entry is a valid, masked prefix without a
 // zone that is not an IPv4-in-IPv6 address, and no entry equals or overlaps
 // another one of its list. The manager may merge entries that overlap, and the
-// check of a started unit compares whole sets.
+// check of a started unit compares whole sets. No entry of Deny may equal an
+// entry of Allow or lie inside one: it would deny nothing.
 func (n Network) Validate() error {
 	if err := validPrefixes("deny", n.Deny); err != nil {
 		return err
 	}
-	return validPrefixes("allow", n.Allow)
+	if err := validPrefixes("allow", n.Allow); err != nil {
+		return err
+	}
+	for i, d := range n.Deny {
+		for _, a := range n.Allow {
+			if a.Bits() <= d.Bits() && a.Contains(d.Addr()) {
+				return fmt.Errorf("%w: network deny[%d] %s has no effect: the allow entry %s holds it", ErrInvalidSpec, i, d, a)
+			}
+		}
+	}
+	return nil
 }
 
 func validPrefixes(name string, list []netip.Prefix) error {
