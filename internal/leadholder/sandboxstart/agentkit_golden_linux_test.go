@@ -14,26 +14,39 @@ import (
 	"ataniq/internal/managedprovision"
 )
 
-// agentKitGolden is the managed inputs file the dev agent kit renders for its
-// sample project (qualification/devlaunch/agent-kit.sh). The code that reads
-// root's file on the host judges it here, and the profile digest the kit pins
-// is the one the holder computes.
-const agentKitGolden = "../../../qualification/devlaunch/agent-kit-self-test/golden/lead.json"
-
-func readAgentKitGolden(t *testing.T) (managedprovision.Managed, []byte) {
-	t.Helper()
-	raw, err := os.ReadFile(agentKitGolden)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, err := managedprovision.Decode(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return m, raw
+// agentKitGoldens are the managed inputs files the dev agent kit renders for its
+// sample project (qualification/devlaunch/agent-kit.sh), one for each agent,
+// with the runtime version of each, the kit's constant that pins its profile
+// digest, and whether it opts in to the render gate. The code that reads root's
+// file on the host judges them here, and the profile digest the kit pins is the
+// one the holder computes.
+var agentKitGoldens = []struct {
+	name, file, version, constant string
+	gate                          bool
+}{
+	{"StandIn", "../../../qualification/devlaunch/agent-kit-self-test/golden/lead.json", "2.1.325", "K_PROFILE_DIGEST", true},
+	{"Claude", "../../../qualification/devlaunch/agent-kit-self-test/golden-claude/lead.json", "2.1.351", "K_CLAUDE_PROFILE_DIGEST", false},
 }
 
 func TestAgentKitGolden(t *testing.T) {
+	for _, g := range agentKitGoldens {
+		t.Run(g.name, func(t *testing.T) { testAgentKitGolden(t, g.file, g.version, g.constant, g.gate) })
+	}
+}
+
+func testAgentKitGolden(t *testing.T, file, version, constant string, gate bool) {
+	readAgentKitGolden := func(t *testing.T) (managedprovision.Managed, []byte) {
+		t.Helper()
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := managedprovision.Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m, raw
+	}
 	t.Run("InnerInputsParse", func(t *testing.T) {
 		m, _ := readAgentKitGolden(t)
 		in, err := parseInputs(m.Inputs)
@@ -64,6 +77,9 @@ func TestAgentKitGolden(t *testing.T) {
 		if e.Pasta == e.Bwrap || e.Pasta == e.Probe || e.Bwrap == e.Probe || e.Pasta == "" || e.Bwrap == "" || e.Probe == "" {
 			t.Errorf("the three executables are not three different paths: %+v", e)
 		}
+		if (in.Sources.RenderGateDir != "") != gate {
+			t.Errorf("the render gate folder is %q, want one: %v", in.Sources.RenderGateDir, gate)
+		}
 	})
 
 	t.Run("JudgedGood", func(t *testing.T) {
@@ -88,7 +104,7 @@ func TestAgentKitGolden(t *testing.T) {
 			t.Fatal(err)
 		}
 		if d != m.ProfileDigest {
-			t.Errorf("the profile digest is %s, the golden pins %s (set K_PROFILE_DIGEST of the kit and render the golden again)", d, m.ProfileDigest)
+			t.Errorf("the profile digest is %s, the golden pins %s (set %s of the kit and render the golden again)", d, m.ProfileDigest, constant)
 		}
 	})
 
@@ -142,7 +158,7 @@ func TestAgentKitGolden(t *testing.T) {
 			}
 		}
 		for name, changed := range map[string]string{
-			"the runtime version":           swap(inner, `"runtime_version":"2.1.325"`, `"runtime_version":"2.1.326"`),
+			"the runtime version":           swap(inner, `"runtime_version":"`+version+`"`, `"runtime_version":"2.1.326"`),
 			"the managed settings' SHA-256": swapFirstDigit(inner),
 		} {
 			if got := digestOf(changed); got == base {

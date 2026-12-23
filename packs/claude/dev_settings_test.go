@@ -177,6 +177,9 @@ var devDifferences = map[string]struct{ template, dev string }{
 	"/syncClaudeAiPlugins":       {"", `false`},
 	"/syncClaudeAiSkills":        {"", `false`},
 
+	// Publishing an artifact is a way out through the account.
+	"/enableArtifact": {"", `false`},
+
 	"/requiredMaximumVersion": {"", `"2.1.351"`},
 	"/requiredMinimumVersion": {"", `"2.1.351"`},
 

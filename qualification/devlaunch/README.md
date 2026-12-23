@@ -63,8 +63,9 @@ deploy kit does not write and prints the bring-up steps in order; its section
 is [The configuration kit](#the-configuration-kit).
 
 A third kit, `agent-kit.sh`, renders a managed lead's inputs file, its sources
-and a copy of the stand-in agent and prints the root steps that provision that
-lead; its section is [The agent kit](#the-agent-kit).
+and a copy of its agent, which is the stand-in or one pinned Claude Code build,
+and prints the root steps that provision that lead; its section is
+[The agent kit](#the-agent-kit).
 
 ## Who runs what
 
@@ -493,8 +494,9 @@ dev layout's render gate folder (`RENDER_RUN` of the dev names file). The
 holder then binds that folder read-only at `/ataniq/render` inside the sandbox,
 and the launcher adds the render gate group (`RENDER_GATE_GROUP`, which has no
 member) to that start's unit and to no other. The agent kit adds the opt-in to
-every inputs file it renders. The bind and the group admit no one: the gate
-peers file does ([the entry of a lead](#the-gate-peers-entry-of-a-lead)).
+every stand-in inputs file, and to no Claude lead's. The bind and the group admit
+no one: the gate peers file does
+([the entry of a lead](#the-gate-peers-entry-of-a-lead)).
 
 **The order on the scratch machine.** The lead does each of these, logged,
 except where the owner is named:
@@ -1105,25 +1107,31 @@ each logged, as above. Every start still needs the seat decision.
 ## The agent kit
 
 `agent-kit.sh` provisions the first managed lead of a project on the scratch
-machine with the stand-in as its agent (N7 4.1, 4.3 and 4.4). For one project
-it renders root's managed inputs file, its sources and a copy of the stand-in
-into a new folder, and prints the root steps that put them in place, with the
-workspace and the lead's clone before them and the prepare mode and the stamp
-after. It runs none of those steps. It never runs as root, never runs `git`,
-`runuser`, `install`, `chown`, the prepare mode, the stand-in, pasta or
+machine (N7 4.1, 4.3 and 4.4). It writes one of two profiles, by `--agent`:
+
+- `standin` (the default): the stand-in, which calls no provider.
+- `claude`: a real Claude Code lead of one pinned build, 2.1.351, with the
+  settings and the guard hook of
+  [the pack's dev profile](../../packs/claude/sandbox/dev/2.1.351/README.md).
+
+For one project it renders root's managed inputs file, its sources and a copy of
+the agent into a new folder, and prints the root steps that put them in place,
+with the workspace and the lead's clone before them and the prepare mode and the
+stamp after. It runs none of those steps. It never runs as root, never runs `git`,
+`runuser`, `install`, `chown`, the prepare mode, the agent, pasta or
 bubblewrap, never starts, enables or reloads a unit, and runs no file of the
 dev executable folder. It does not touch the deploy kit's root helper, the
 deploy kit's executables or the dev executable folder: the agent's copy lives
 below `/usr/lib/ataniq-devlaunch-agents`, outside `/usr/lib/ataniq-devlaunch`.
 Every start still needs the seat decision.
 
-It takes what it renders from the configuration kit's `projects` file, the
-stand-in that `make canary-build` builds (`build/canary/ataniq-canary-standin`,
+For the stand-in it takes what it renders from the configuration kit's
+`projects` file, the stand-in that `make canary-build` builds (`build/canary/ataniq-canary-standin`,
 or the file `--standin` names), the arguments below and its own constants (the
 runtime and its tested version, the never-mounted list `/root` and `/var/lib` (paths that do not exist inside the sandbox; a person's home folder cannot be listed, because the sandbox has its own home folder below that name), the
 guard hook, and the profile digest of the golden, which a test of
 `internal/leadholder/sandboxstart` holds to what the holder computes). The
-kit adds `sources.render_gate_dir` to every inputs file it renders: the dev
+kit adds `sources.render_gate_dir` to every stand-in inputs file: the dev
 layout's render gate folder, `RENDER_RUN` of the dev names file. That
 opts the lead in to the render broker's gate (a read-only bind of the folder
 at `/ataniq/render`, and the render gate group for its workload at each start;
@@ -1145,14 +1153,54 @@ the workload unit; neither this kit nor the inputs file sets it. The other
 values of the card are root's statement for the dev build, not checked values;
 `--revision` sets the definition's revision.
 
+The Claude lead's profile differs in these values. The rest, with the sandbox
+and egress words, is the same.
+
+| Value | Claude lead |
+|---|---|
+| Agent | the executable that `--agent-file` names. It must have the SHA-256 `cfd667c3c11e5d8678bc2230a69553bd3941332fb163b201dca7187584440850` |
+| Runtime version | `2.1.351` |
+| Folders on the host | its own for the agent and for the guard hook, in the second table of The files below |
+| Arguments | `--model=` with `--model`'s value, `--effort=medium`, `--permission-mode=acceptEdits`, `--strict-mcp-config` and a fixed prompt to do the task in the instructions |
+| Environment | `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `CLAUDE_CODE_NO_FLICKER`, each `1` |
+| Terminal | also `colorterm` `truecolor` and `lang` `C.UTF-8` |
+| Settings and guard hook | the pack's two files, copied byte for byte. Each must have the SHA-256 that `agent-kit-self-test/golden-claude/SHA256SUMS` holds for it |
+| Instructions | the text of `--task` |
+| Skills | none: an empty pack list |
+| Git identity | `Ataniq lead (PROJECT)`, `PROJECT-lead@invalid` |
+| Start card | the name `claude`, the build `2.1.351`, the permission mode `acceptEdits`, the class `accept-edits` and the budget of `--budget` |
+| Render gate | none: the inputs name no `sources.render_gate_dir` |
+| Profile digest | its own constant, held to the holder's by the same test |
+
+What to know before a Claude lead's first start:
+
+- Use a new project and workspace, never a stand-in's. Never use a Claude lead's
+  workspace for a stand-in afterwards either. The project must not be in the
+  render gate's peers file.
+- The trust entry and the owner's sign-in come before the first start. This kit
+  does not have those steps yet.
+- Keep a `.mcp.json` out of the tree until a first start has shown whether it
+  prompts. Nobody can answer a prompt.
+- The task text is readable on the host, so it holds no secret. It may ask only
+  for `./check.sh` without arguments. That file must be executable at the root
+  of the tree.
+- The guard hook stops only its test word. Proof that hooks run: the command
+  `echo ataniqguardprobe` is denied. The allow list is not a security boundary;
+  the sandbox is.
+- The card's words, the budget included, are root's statement. Nothing enforces
+  the budget.
+- `tools/pasta` is shared: the `agent` step replaces it for every lead on the
+  host.
+
 ### Modes and who runs each
 
 ```
 agent-kit.sh --dry
 agent-kit.sh --self-test
 agent-kit.sh --self-test case DIR
-agent-kit.sh --self-test write ROOT OUT
+agent-kit.sh --self-test write ROOT OUT [standin|claude]
 agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]
+agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]
 ```
 
 - `--write` is the lead's to run, on the scratch machine only, never on the
@@ -1160,19 +1208,25 @@ agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provid
   shows a production marker of `internal/hostlayout`, and one that lacks the
   dev folders or the probe. Any other agent runs the kit only with `--dry` and
   `--self-test`.
-- `--dry` prints the steps with placeholders and the file table; it reads only
-  `dev.names`, writes nothing and runs no program but `id`.
-- `--self-test` judges the sample set of `agent-kit-self-test/`, renders it,
-  compares every file with its golden byte for byte, and runs every case of
+- `--dry` prints the steps of one agent with placeholders and the file table; it
+  reads only `dev.names`, writes nothing and runs no program but `id`. The agent
+  is the stand-in, or the one of `--agent standin` or `--agent claude` given as
+  the last argument. It prints no model and no budget, which only `lead.json`
+  holds.
+- `--self-test` judges the two sample sets of `agent-kit-self-test/`, renders
+  them, compares every file with its golden byte for byte (the Claude lead's
+  settings and guard hook with the pack's own files), and runs every case of
   `bad/`; it writes nothing. `--self-test case DIR` runs one case folder from
   anywhere. `--self-test write ROOT OUT` is the code of `--write` over a
-  sample root, with the sample's arguments and the reserved provider host:
+  sample root, with the sample's arguments and the reserved provider host, for
+  the stand-in or the agent named after `OUT`:
   `ROOT` must hold the regular file `.devlaunch-agent-kit-sample`, and `OUT`
   lies below it. The Go tests reach the write code only this way.
 - With `--write`, in order and with nothing made before the last check passed:
-  the arguments and the projects file are judged first (a refusal there reads
-  nothing of the host); then `OUT`; then the host; then `OUT` is made (mode
-  0700), the stand-in is copied into it (mode 0600) and hashed there, and the
+  the arguments, the projects file, the task and the pack's files are judged
+  first (a refusal there reads nothing else of the host); then `OUT`; then the
+  host, with the hash of a Claude lead's agent last; then `OUT` is made (mode
+  0700), the agent is copied into it (mode 0600) and hashed there, and the
   files, `SHA256SUMS` (in the form `sha256sum -c` takes, in the order of the
   table below) and `STEPS` are written, each mode 0600.
 
@@ -1183,6 +1237,7 @@ required one is `refused: usage`. A refusal names the option and the rule,
 never the value. Every path the kit puts in a printed command or in the
 inputs is an absolute clean path of letters, digits and `. _ + - /`.
 
+- `--agent standin|claude` (default `standin`): the profile.
 - `--projects FILE`: the configuration kit's rendered `projects` file, at most
   8 KiB of printable ASCII and LF, every line ending in LF (no CR, no tab). A
   line is empty, a comment, or the seven members `project`, `holder`,
@@ -1204,7 +1259,8 @@ inputs is an absolute clean path of letters, digits and `. _ + - /`.
 - `--provider-host NAME` (required, no default): a lower-case host name of at
   least two labels (1 to 63 bytes of letters, digits and inner hyphens), at
   most 253 bytes, no trailing dot, the last label not all digits. The stand-in
-  sends nothing to it; the start makes one name lookup of it. With `--write` a
+  sends nothing to it; the start makes one name lookup of it. For a Claude lead
+  give the host of the provider's API. With `--write` a
   name equal to or ending in `.invalid`, `.test`, `.example` or `.localhost` is
   refused (`provider-host`); the goldens and the self-test keep one under
   `.invalid`.
@@ -1220,6 +1276,19 @@ inputs is an absolute clean path of letters, digits and `. _ + - /`.
   checkout): a regular, non-empty file, not a link. The kit hashes the copy it
   makes in `OUT`, so the hashed file is the file the step installs.
 
+These four are for `--agent claude` only, where each is required and has no
+default, because root states them. `--standin` is refused there.
+
+- `--agent-file PATH`: an absolute clean path to a regular, non-empty file, not a
+  link: the pinned executable. The kit compares its hash before it makes `OUT`,
+  and the hash of its copy after. It never runs the file.
+- `--model NAME`: 1 to 64 bytes of letters, digits and `. _ : + -`, not starting
+  with `-`.
+- `--task FILE`: the lead's instructions, 2 bytes to 16 KiB of printable ASCII
+  and LF with exactly one final LF and no blank last line.
+- `--budget WORDS`: the card's budget, 1 to 96 bytes of printable ASCII without
+  `"`, `\`, `<`, `>` and `&`.
+
 ### The files
 
 Each file is rendered whole or not at all. In `OUT` each is mode 0600 and
@@ -1228,14 +1297,15 @@ steps install them with. The kit installs none of them. `lead.json` is the
 canonical version 3 file that `managedprovision` writes and `sandboxstart`
 judges. Its inner inputs have `canary` false. After `card`, the `skills`
 member names and hashes the manifest in the generation, hashes the bytes
-of `instructions.md`, and pins the `standin` pack (one file, zero executables).
+of `instructions.md`, and pins the stand-in's `standin` pack (one file, zero
+executables) or, for a Claude lead, an empty list.
 `MANIFEST_SHA256` below is the full lowercase SHA-256 of the compact JSON
 manifest including its final LF. The kit uses that digest to name the set
 directory in `OUT`. On the host the generation is
 `lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256`, relative to
 `lead.json`. Both digests cover the exact file bytes including the final LF.
 
-For this pack the kit hashes the path `SKILL.md`, a tab, the file's lowercase
+For the `standin` pack the kit hashes the path `SKILL.md`, a tab, the file's lowercase
 SHA-256, a tab, the exec bit `0`, and a final LF. Changing one byte in the
 sample skill changes its file hash, pack pin, manifest hash and set directory.
 The golden test recomputes the pack and manifest with the Go reader's format.
@@ -1251,6 +1321,17 @@ The golden test recomputes the pack and manifest with the Go reader's format.
 | `guard-hook` | `/usr/lib/ataniq-devlaunch-agents/qargi-standin/guard-hook` | `root:root` 0555 |
 | `ataniq-canary-standin` | `/usr/lib/ataniq-devlaunch-agents/standin/ataniq-canary-standin` | `root:root` 0555 |
 
+A Claude lead has no `SKILL.md`, and these two rows replace the last two. The
+hook has its own folder, so the stand-in's is never replaced:
+
+| File | Destination | Owner, mode |
+|---|---|---|
+| `guard-hook` | `/usr/lib/ataniq-devlaunch-agents/qargi-claude-2.1.351/guard-hook` | `root:root` 0555 |
+| `claude` | `/usr/lib/ataniq-devlaunch-agents/claude-2.1.351/claude` | `root:root` 0555 |
+
+The holder hashes the agent and the settings at each start. It does not hash the
+guard hook: only the `check` step compares that.
+
 The `inputs` step creates the skill directories as `root:root` mode 0555.
 Root stages the named files in a private directory and checks their hashes,
 then publishes the directory without replacing an existing generation. A retry
@@ -1262,10 +1343,10 @@ installed bytes, ownership and directory membership before every pinned start.
 The steps also make, and the kit does not render: the folders of the sandbox
 inputs (`PROJECT`, `lead.d`, `lead.d/git-identity` and the empty
 `lead.d/assignment` and `lead.d/projection`), the agents
-folder with `standin`, `qargi-standin` and `tools` (all `root:root` 0755),
+folder with the agent's folder, the guard hook's and `tools` (all `root:root` 0755),
 `tools/pasta` (`root:root` 0555), the lock `lead.lock` (`root`, the workload
 user's group, 0640, empty) and the stamp `lead.provisioned` (`root:root` 0644,
-empty). `OUT` holds no secret but a copy of the stand-in, and it stays out of
+empty). `OUT` holds no secret but a copy of the agent, and it stays out of
 the repository: the kit refuses an `OUT` that lies in its checkout, that
 exists, or whose parent is not an existing folder. The inputs and their
 sources are public on the host (N7 4.1).
@@ -1297,7 +1378,8 @@ path once against a started lead: the line `0::PATH` of its workload's
 `/proc/PID/cgroup` is this path and the launch's unit. The broker reads the
 file once, at its start, so restart the dev render broker after a change. The
 entry admits nothing until the lead's inputs file names
-`sources.render_gate_dir`, which this kit adds to every inputs file it renders.
+`sources.render_gate_dir`, which this kit adds to every stand-in inputs file. A
+Claude lead's file does not name it, and its project has no entry.
 
 ### The steps
 
@@ -1311,15 +1393,15 @@ step exited 0, and a later re-provision starts by root removing it.
 
 | Step | Who | Text names |
 |---|---|---|
-| `after` | rule | what comes first: the configuration kit's `project` and `files` steps, a deploy that installed the probe, `make canary-build` |
+| `after` | rule | what comes first: the configuration kit's `project` and `files` steps, a deploy that installed the probe, and `make canary-build` or the pinned Claude Code executable |
 | `workspace` | root, lead | the workspace (mode 0700, the workload user's) and its private folders `state`, `run`, `state/mirrors`, `state/leads/lead`, `state/mailbox/lead` and `state/pub/PROJECT`, with their parents |
 | `mirror` | root, lead | `git clone --mirror` of `--upstream` as the workload user, then `remote remove origin` |
 | `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox, and an empty `.git/info/exclude` created as the workload user for prepare |
-| `agent` | root, lead | the agents folder, the stand-in, the guard hook and the pasta copy, root-owned and read-only |
+| `agent` | root, lead | the agents folder, the agent, the guard hook and the pasta copy, root-owned and read-only |
 | `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
 | `check` | lead | the installed files' hashes against `OUT/SHA256SUMS`, and their owners and modes |
 | `prepare` | root, lead | `ataniq-probe --managed-prepare --inputs INPUTS` as the workload user in the workspace; it must print one line and exit 0 |
-| `stamp` | root, lead | the stamp `lead.provisioned` |
+| `stamp` | root, lead | the stamp `lead.provisioned`; for a Claude lead also that the sign-in and the trust entry are still missing |
 | `start` | rule | no step starts a unit, a holder or a lead; every start needs the seat decision |
 
 After the agent kit, root registers the enrolled and stamped project on the
@@ -1331,8 +1413,19 @@ home snapshot after checking the provisioning stamp. The registry remembers
 the accepted ledger checkpoint across projects and daemon restarts, even
 when the command prints `unchanged`. A rollback or conflicting snapshot
 is refused as `stale-ledger`. Repeat the command after an assignment
-changes. The registry uses provider `claude` with model and
-version `standin` as a placeholder. Root's inputs select the actual program.
+changes.
+
+Define records the lead by the class of the card in root's inputs file. For
+`stand-in` the registry records provider `claude` with model and version
+`standin`. For `ask`, `plan` and `accept-edits` it records the inputs' `runtime`
+and `runtime_version` and the card's permission mode, with `in-definition` for
+the model and the effort. Any other class, or a file without a card, is refused.
+So is a card whose name and build are not the inputs' runtime and version, or
+whose mode is in none of the agent's arguments. After a change of these values
+run define again: until then a start card is refused and the daemon journal says
+`record-differs, run define again`. The desk shows only the general refusal for
+a differing record. The reason is in the daemon's journal.
+
 At the desk select the row, press `w` for the window and `s` for a start card.
 
 The command that runs as the workload user starts with `runuser -u WORKLOAD --
@@ -1352,8 +1445,15 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
 - `usage`: wrong arguments or a missing required one;
 - `projects`: a rule of the projects file, or the project twice in it;
 - `project`: the project's name, or the project is not in the file;
-- `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool` and
-  `standin`: the rule of that argument or file;
+- `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool`,
+  `standin`, `agent`, `model`, `task` and `budget`: the rule of that argument or
+  file;
+- `agent-file`: the rule of that argument, or the file could not be read or is
+  not the pinned executable;
+- `pack`: the pack's `managed-settings.json` or `guard-hook` in the checkout is
+  missing, is a link or is empty, holds a byte that is not printable ASCII or
+  LF, does not end in exactly one LF, or does not have the SHA-256 that
+  `agent-kit-self-test/golden-claude/SHA256SUMS` holds for it;
 - `out`: `OUT` is not an absolute clean path that does not exist, in an
   existing folder, outside the checkout, or its physical path holds a blank or
   a byte that is not printable ASCII;

@@ -1,0 +1,1 @@
+refused: budget --budget is not 1 to 96 bytes of printable ASCII

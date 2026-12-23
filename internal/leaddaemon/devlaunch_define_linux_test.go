@@ -246,6 +246,21 @@ func TestManagedDefineProfile(t *testing.T) {
 			t.Fatalf("recorded %+v", got)
 		}
 	})
+	// The kit's golden of a provider lead, as the kit writes it.
+	t.Run("ProviderOfTheKit", func(t *testing.T) {
+		x, m := setup(t)
+		raw, err := os.ReadFile("../../qualification/devlaunch/agent-kit-self-test/golden-claude/lead.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		provisionDefineProject(t, x, "sample", raw)
+		defineSample(t, m, "defined")
+		want := leadregistry.Requested{Provider: "claude", Version: "2.1.351", Model: "in-definition", Effort: "in-definition",
+			PermissionMode: "acceptEdits", AccessMode: "workspace"}
+		if got := sampleRequested(t, m); got != want {
+			t.Fatalf("recorded %+v, want %+v", got, want)
+		}
+	})
 	t.Run("StandInOfAnotherShape", func(t *testing.T) {
 		x, m := setup(t)
 		for name, edit := range standInEdits {
