@@ -1,0 +1,1 @@
+the launcher digests file pins ataniq-render-devlaunch with a digest that is not 64 lower-case hex digits

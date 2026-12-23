@@ -88,7 +88,9 @@ test-ownerchannel: doctor
 	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_ownerchannel,ataniq_canary $$both
 
 # The tests of the code behind the dev launch build tag, which make test does not
-# build. They run with that tag alone, over every package that holds a Go file
+# build, except that one check of ./tests/ runs the waiver reader of
+# ./internal/activation/ with the tag. This target runs the tests with that tag
+# alone, over every package that holds a Go file
 # whose build constraint names it, found here by the same grep as make
 # test-canary (it reads the same folders and the same line forms), so that no
 # list needs editing. With no tagged package the target runs ./tests/ alone, so
