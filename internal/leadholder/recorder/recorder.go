@@ -61,6 +61,9 @@ const (
 	// StartFileName is the file in the project's folder that holds the start
 	// of the project's recording period.
 	StartFileName = "period-start"
+	// StartTempName is the name period-start is written under before it is
+	// linked to its own name. It is never a period-start or a segment.
+	StartTempName = "period-start.tmp"
 	// SegmentSuffix ends the name of every segment file.
 	SegmentSuffix = ".seg"
 
@@ -595,19 +598,12 @@ func (r *Recorder) check(now time.Time) verdict {
 		pi.Mode&(fs.ModeType|fs.ModePerm|fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != projectMode {
 		return verdict{code: StateFolder}
 	}
-	var period time.Time
-	data, fi, err = r.disk.ReadSmall(filepath.Join(r.project, StartFileName), maxStartFile)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil || !fi.Mode.IsRegular() || fi.UID != r.cfg.HolderUID || fi.Mode.Perm()&0o022 != 0:
-		return verdict{code: StateStartFile}
-	default:
-		if period, ok = parseStart(data); !ok {
-			return verdict{code: StateStartFile}
-		}
-		if !now.Before(period.Add(length)) {
-			return verdict{code: StatePeriodOver}
-		}
+	period, code := r.readStart()
+	if code != "" {
+		return verdict{code: code}
+	}
+	if !period.IsZero() && !now.Before(period.Add(length)) {
+		return verdict{code: StatePeriodOver}
 	}
 	free, total, err := r.disk.Free(r.project)
 	if err != nil {
@@ -833,10 +829,11 @@ func (c *conn) open(size wire.Size) string {
 	first := c.held[0].at
 	start := time.UnixMilli(first.UnixMilli()).UTC()
 	if r.period.IsZero() {
-		if code := r.writeStart(start); code != "" {
+		period, code := r.writeStart(start)
+		if code != "" {
 			return code
 		}
-		r.period = start
+		r.period = period
 	}
 	if !first.Before(r.period.Add(r.length)) {
 		return StatePeriodOver
@@ -956,12 +953,46 @@ func (r *Recorder) closeFile(f File) {
 	}
 }
 
-// writeStart makes the period-start file. A file that could not be written
-// whole is removed, so that it does not stop the recording for good.
-func (r *Recorder) writeStart(start time.Time) string {
+// readStart reads the period-start file in the worker: the zero time when
+// there is none, else its time or the code that stops the recording.
+func (r *Recorder) readStart() (time.Time, string) {
+	data, fi, err := r.disk.ReadSmall(filepath.Join(r.project, StartFileName), maxStartFile)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return time.Time{}, ""
+	case err != nil || !fi.Mode.IsRegular() || fi.UID != r.cfg.HolderUID || fi.Mode.Perm()&0o022 != 0:
+		return time.Time{}, StateStartFile
+	}
+	period, ok := parseStart(data)
+	if !ok {
+		return time.Time{}, StateStartFile
+	}
+	return period, ""
+}
+
+// writeStart makes the period-start file atomically and returns the start of
+// the period, or the code that stops the recording. The line is written to
+// StartTempName (exclusively, without following a link, mode 0640), synced
+// and closed, and then linked to period-start, which fails when period-start
+// exists: then that one is read and judged as the check does, and never
+// replaced. A temporary name left by a crash, whatever it is, is unlinked
+// first (unlink never follows a link), so it never redirects the write and
+// never counts as a failure.
+func (r *Recorder) writeStart(start time.Time) (time.Time, string) {
 	path := filepath.Join(r.project, StartFileName)
+	tmp := filepath.Join(r.project, StartTempName)
+	var period time.Time
+	var code string
 	err := r.do(func() error {
-		f, err := r.disk.Create(path, filePerm)
+		if err := r.disk.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			code = StateStartFile // a folder, or a name the holder may not remove
+			return nil
+		}
+		f, err := r.disk.Create(tmp, filePerm)
+		if errors.Is(err, fs.ErrExist) {
+			code = StateStartFile // planted again between the unlink and the create
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -970,21 +1001,32 @@ func (r *Recorder) writeStart(start time.Time) string {
 		if err == nil && n < len(line) {
 			err = io.ErrShortWrite
 		}
+		if err == nil {
+			err = f.Sync()
+		}
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}
-		if err != nil {
-			_ = r.disk.Remove(path)
+		if err == nil {
+			err = r.disk.Link(tmp, path)
 		}
-		return err
+		_ = r.disk.Remove(tmp)
+		switch {
+		case err == nil:
+			period = start
+		case errors.Is(err, fs.ErrExist):
+			if period, code = r.readStart(); code == "" && period.IsZero() {
+				code = StateStartFile
+			}
+		default:
+			return err
+		}
+		return nil
 	}, nil)
-	switch {
-	case err == nil:
-		return ""
-	case errors.Is(err, fs.ErrExist):
-		return StateStartFile
+	if err != nil {
+		return time.Time{}, errCode(err)
 	}
-	return errCode(err)
+	return period, code
 }
 
 // enforceCap removes the oldest segments of the project's folder until they

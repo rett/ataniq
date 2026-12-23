@@ -113,6 +113,15 @@ func (OSDisk) Remove(path string) error {
 	return nil
 }
 
+// Link makes newpath a hard link of oldpath with link(2), which follows no
+// link at oldpath and fails with EEXIST when newpath exists.
+func (OSDisk) Link(oldpath, newpath string) error {
+	if err := unix.Linkat(unix.AT_FDCWD, oldpath, unix.AT_FDCWD, newpath, 0); err != nil {
+		return &fs.PathError{Op: "link", Path: newpath, Err: err}
+	}
+	return nil
+}
+
 // Free reads the file system that holds path.
 func (OSDisk) Free(path string) (uint64, uint64, error) {
 	var st unix.Statfs_t

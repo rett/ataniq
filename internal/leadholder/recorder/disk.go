@@ -46,6 +46,8 @@ type Info struct {
 // File is a file the recorder created and writes.
 type File interface {
 	io.Writer
+	// Sync flushes the file to the disk; only period-start uses it.
+	Sync() error
 	Close() error
 }
 
@@ -65,8 +67,12 @@ type Disk interface {
 	Create(path string, perm fs.FileMode) (File, error)
 	// List returns the names in a folder.
 	List(dir string) ([]string, error)
-	// Remove removes a file.
+	// Remove removes a file, or a link itself, never a folder.
 	Remove(path string) error
+	// Link gives the file oldpath the new name newpath, without following a
+	// link at oldpath. It fails when newpath exists, so it never replaces a
+	// file.
+	Link(oldpath, newpath string) error
 	// Free returns the bytes free for an unprivileged writer and the size of
 	// the file system that holds path.
 	Free(path string) (free, total uint64, err error)

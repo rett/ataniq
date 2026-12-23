@@ -48,12 +48,21 @@
 // time of the project's first segment. The recorder keeps it in the file
 // period-start ([StartFileName]) in the project's folder: one line of the UTC
 // time to the millisecond, as 2026-01-02T03:04:05.678Z, owned by the holder,
-// mode 0640, created exclusively and without following a link when the first
-// segment is made, and never changed. The size cap never removes it, so
-// deleting old segments never moves the start. When it is missing, the next
-// segment starts a new period; when it is malformed, wrongly owned or a link,
-// nothing is recorded. An age rule that removes old files in the folder must
-// leave period-start alone, or it starts a new period.
+// mode 0640, made when the first segment is made and never changed. The size
+// cap never removes it, so deleting old segments never moves the start. When
+// it is missing, the next segment starts a new period; when it is malformed,
+// wrongly owned or a link, nothing is recorded.
+//
+// The file appears whole or not at all. The line is written to the temporary
+// name period-start.tmp ([StartTempName]) in the project's folder, created
+// exclusively and without following a link, mode 0640, synced and closed, and
+// then hard-linked to period-start, which fails when period-start exists:
+// then the existing one is read and judged as above, and never replaced. The
+// temporary name is unlinked after the link. A temporary name left by a crash,
+// a link or a file of another owner included, is unlinked before the write and
+// the write is done again; it is never a period-start, a segment or a failure.
+// An age rule that removes old files in the folder must leave period-start
+// and period-start.tmp alone, or it starts a new period.
 //
 // The recorder reads the switch before each segment and once a minute while it
 // records, so a removed switch or a used-up length ends the recording within a

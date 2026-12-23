@@ -176,6 +176,7 @@ func (f *fakeFile) Write(p []byte) (int, error) {
 	return f.f.Write(p)
 }
 
+func (f *fakeFile) Sync() error  { return f.f.Sync() }
 func (f *fakeFile) Close() error { return f.f.Close() }
 
 // fakeHub is the attach function: it hands each connection to the test.
