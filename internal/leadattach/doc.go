@@ -156,8 +156,10 @@
 // dropped, counted in client-input-fenced (a size counts as one) and said once
 // in an input-fenced notice. On a fenced connection the queue takes nothing,
 // and the sink counts what is typed as refused, until a Role frame makes the
-// client the writer again; nothing queued for one connection is ever sent on
-// another. A frame the sender had already taken from the queue is written
+// client the writer again. That frame lifts the fence before the status says
+// writer, so input typed as soon as the status says writer is sent; a frame
+// that demotes the client changes the status first and fences after. Nothing
+// queued for one connection is ever sent on another. A frame the sender had already taken from the queue is written
 // whole, for the holder to refuse. With [Config.ReconnectAsViewer] the client
 // is also a viewer from then on, and also after a writer connection ends: its
 // next connections ask for [Config.ViewerTickets] (before the dial, like the

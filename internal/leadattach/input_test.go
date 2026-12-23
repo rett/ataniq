@@ -11,6 +11,7 @@ import (
 	"ataniq/internal/leadattach"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/terminalconsole"
+	"ataniq/internal/terminalconsole/sessionpane"
 )
 
 // barrier returns when the client has applied every frame the holder sent so
@@ -361,6 +362,111 @@ func TestInputStopsWhenTheWriterRoleIsLost(t *testing.T) {
 	e.sink.Key(key('b', 0, "b"))
 	if got := hc.input(1); got != "b" {
 		t.Errorf("sent %q", got)
+	}
+}
+
+// startWaking starts the client of an env made with noStart, as env.start
+// does, with a wake-up that also calls on with the status it reads. The client
+// calls the wake-up as soon as it has changed the status and released its
+// lock, so on sees each status at the moment it begins, as a cockpit would.
+func (e *env) startWaking(on func(terminalconsole.LiveStatus)) {
+	e.t.Helper()
+	sink, err := e.c.Start(terminalconsole.LiveStart{
+		Pane: e.pane, Cols: 80, Rows: 24,
+		Colours: sessionpane.NeutralColours,
+		Wake: func() {
+			on(e.c.Status())
+			select {
+			case e.wake <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.sink = sink
+}
+
+// keyOnWake arms a wake-up that types key once, from the first wake-up that
+// sees role after arm is called, and says how much RefusedInput grew by it.
+type keyOnWake struct {
+	armed   atomic.Bool
+	refused chan uint64
+}
+
+func (e *env) startKeyOnWake(role terminalconsole.LiveRole, k uv.KeyPressEvent) *keyOnWake {
+	e.t.Helper()
+	w := &keyOnWake{refused: make(chan uint64, 1)}
+	e.startWaking(func(st terminalconsole.LiveStatus) {
+		if st.Role != role || !w.armed.CompareAndSwap(true, false) {
+			return
+		}
+		e.sink.Key(k)
+		w.refused <- e.c.Status().RefusedInput - st.RefusedInput
+	})
+	return w
+}
+
+// typed waits for the armed key and returns how much RefusedInput grew by it.
+func (w *keyOnWake) typed(t *testing.T) uint64 {
+	t.Helper()
+	select {
+	case n := <-w.refused:
+		return n
+	case <-time.After(wait):
+		t.Fatal("no wake-up saw the role")
+	}
+	return 0
+}
+
+// The input is open from the first moment the status says writer again: a
+// key typed by a wake-up that sees the writer status, the earliest a cockpit
+// can see it, is sent and not refused for the fence of the lost role.
+func TestRoleRegainSendsAKeyTypedTheMomentTheStatusSaysWriter(t *testing.T) {
+	leakCheck(t)
+	e := newEnv(t, setup{mode: leadattach.ModeWriter, noStart: true})
+	w := e.startKeyOnWake(terminalconsole.LiveWriter, key('b', 0, "b"))
+	hc := e.attach(wire.RoleWriter)
+	hc.roleFrame(wire.RoleViewer, "another")
+	e.until("viewer", func(st terminalconsole.LiveStatus) bool { return st.Role == terminalconsole.LiveViewer })
+	w.armed.Store(true)
+	hc.roleFrame(wire.RoleWriter, "test console") // the role comes back
+	if n := w.typed(t); n != 0 {
+		t.Fatalf("the key typed when the status said writer was refused (%d)", n)
+	}
+	if got := hc.input(1); got != "b" {
+		t.Errorf("sent %q", got)
+	}
+	if st := e.c.Status(); st.RefusedInput != 0 || st.InputFenced != 0 {
+		t.Errorf("refused %d, fenced %d; want none", st.RefusedInput, st.InputFenced)
+	}
+}
+
+// The other direction stays closed: a key typed by a wake-up that sees the
+// viewer status, the earliest a cockpit can see it, is refused and counted,
+// and never reaches the holder.
+func TestRoleLossRefusesAKeyTypedTheMomentTheStatusSaysViewer(t *testing.T) {
+	leakCheck(t)
+	e := newEnv(t, setup{mode: leadattach.ModeWriter, noStart: true})
+	w := e.startKeyOnWake(terminalconsole.LiveViewer, key('z', 0, "z"))
+	hc := e.attach(wire.RoleWriter)
+	w.armed.Store(true)
+	hc.roleFrame(wire.RoleViewer, "another")
+	if n := w.typed(t); n != 1 {
+		t.Fatalf("the key typed when the status said viewer grew the refused count by %d, want 1", n)
+	}
+	// Give the role back and wait until the client has applied it, then type:
+	// the first input the holder gets is this key, not the one refused.
+	hc.roleFrame(wire.RoleWriter, "test console")
+	e.until("writer", func(st terminalconsole.LiveStatus) bool { return st.Role == terminalconsole.LiveWriter })
+	e.barrier(hc)
+	e.sink.Key(key('b', 0, "b"))
+	if got := hc.input(1); got != "b" {
+		t.Errorf("sent %q, want only the key typed as the writer", got)
+	}
+	if st := e.c.Status(); st.RefusedInput != 1 || st.InputFenced != 0 {
+		t.Errorf("refused %d, fenced %d; want 1 and none", st.RefusedInput, st.InputFenced)
 	}
 }
 
