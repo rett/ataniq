@@ -4,4 +4,5 @@
   the network they had. Every pinned profile digest must be made again, and a
   managed inputs file needs the policy's egress text and egress revision on its
   card: the holder, the starter and the prepare step refuse an older card. The
-  policy lists the addresses to deny, but this change alone blocks none.
+  policy lists the addresses to deny. The address filter of the workload's unit,
+  a separate entry, blocks them.
