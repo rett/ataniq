@@ -467,7 +467,8 @@ a lead that must end sooner.
 **Who.** The owner, by hand, as root, on an AI host. An agent never runs it. On
 the scratch machine, who may type it is for the
 [dev launch guide](../qualification/devlaunch/README.md#who-runs-what), which names
-no such step today. The dev build's names differ (below).
+no such step today. The dev build's names differ; the table under "The names"
+gives both builds.
 
 **The names.** The launcher starts the holder and the workload of every launch
 as one-use units of the system manager, `ataniq-m2-<32 hex digits>-holder.service`
@@ -481,16 +482,41 @@ the slice of the name before its last dash, so the release slice is a child of
 `ataniq.slice` and the dev slice a child of `ataniq-dev.slice`; stop neither
 parent.
 
-1. **Check the daemon and the instance.** The daemon's unit
-   (`ataniqd.service` with the release names) must not be active. If the desk
-   socket or the root admin socket is enabled, a connection to it makes systemd
-   try to start the daemon (see [the install kit](../deploy/ai-host/svc-users/INSTALL.md)).
-   As the daemon's own account, never as root (the command exits 10),
-   `ataniqd identity export --state-dir DIR` prints the authority and the
-   incarnation (see [what `identity export` prints](#what-identity-export-prints));
+The executables sit in the layout's folder, which is not in `PATH`, so every
+command below names its folder. The names in capitals are the install kit's:
+
+| Name | Release names | Dev launch names |
+| --- | --- | --- |
+| `LIB_DIR`, the folder of the executables | `/usr/lib/ataniq` | `/usr/lib/ataniq-devlaunch` |
+| `DAEMON_EXE`, the daemon | `ataniqd` | `ataniqd-devlaunch` |
+| `LAUNCHER_EXE`, the launcher | `ataniq-launcher` | `ataniq-launcher-devlaunch` |
+| `DAEMON_USER`, the daemon's account | `ataniqd` | `ataniqd-dev` |
+| `DAEMON_UNIT` | `ataniqd.service` | `ataniq-dev-daemon.service` |
+| The desk and admin socket units of the daemon | `ataniqd-desk.socket`, `ataniqd-admin.socket` | `ataniq-dev-desk.socket`, `ataniq-dev-admin.socket` |
+| `LAUNCHER_SOCKET` and `LAUNCHER_UNIT` | `ataniq-launcher.socket`, `ataniq-launcher.service` | `ataniq-dev-launcher.socket`, `ataniq-dev-launcher.service` |
+| The slice of an instance | `ataniq-INST16.slice` | `ataniq-dev-INST16.slice` |
+| `LAUNCHER_INSTANCES`, the launcher's instances folder | `/etc/ataniq/launcher/instances` | `/etc/ataniq-devlaunch/launcher/instances` |
+| The managed configuration | `/etc/ataniq/managed.json` | `/etc/ataniq-devlaunch/managed.json` |
+| `DAEMON_STATE` and `DAEMON_RUN`, as the kit makes them | `/var/lib/ataniqd`, `/run/ataniqd` | `/var/lib/ataniq-devlaunch-daemon`, `/run/ataniq-devlaunch-daemon` |
+
+The state and runtime folders in use are the `state_dir` and `runtime_dir` of the
+managed configuration; read them there. The names come from
+[`internal/hostlayout`](../internal/hostlayout/layout.go) and the install kit's
+names files (`deploy/ai-host/names/`).
+
+1. **Check the daemon and the instance.** The daemon's unit (`DAEMON_UNIT`) must
+   not be active. If the desk socket or the root admin socket is enabled, a
+   connection to it makes systemd try to start the daemon (see
+   [the install kit](../deploy/ai-host/svc-users/INSTALL.md)). As the daemon's
+   own account, never as root (the command exits 10), print the authority and
+   the incarnation (see [what `identity export` prints](#what-identity-export-prints)):
+
+   ```sh
+   runuser -u DAEMON_USER -- LIB_DIR/DAEMON_EXE identity export --state-dir DAEMON_STATE
+   ```
+
    `INST16` is the first 16 digits of the authority. Root's launcher knows the
-   instance by a file `INST16.conf` in its instances folder
-   (`/etc/ataniq/launcher/instances/` with the release names). Its `authority`
+   instance by a file `INST16.conf` in `LAUNCHER_INSTANCES`. Its `authority`
    line must start with `INST16` and its `incarnation` line must be the one
    printed. If the incarnation differs, read the last part of this section
    first. If the folder holds more than one file, the host serves more than one
@@ -545,9 +571,17 @@ folder and the control journal.
 **What the next daemon start does.** Only a build that runs managed mode does
 this, the dev launch build today. Its reconcile writes nothing for a managed
 role, so until the first close has finished `ataniqd status` still shows the
-state from before. A restart resumes nothing and adopts nothing: it puts every
-managed role whose newest launch may still hold a unit or an open name in the
-closing set with the reason `daemon-restart`, and logs
+state from before. Ask it once the daemon serves, as the daemon's own account,
+because the socket answers no other user (see [who may connect](#who-may-connect)):
+
+```sh
+runuser -u DAEMON_USER -- LIB_DIR/DAEMON_EXE status --socket DAEMON_RUN/daemon.sock
+```
+
+`DAEMON_RUN` is the `runtime_dir` of the managed configuration. A restart
+resumes nothing and adopts nothing: it puts every managed role whose newest
+launch may still hold a unit or an open name in the closing set with the reason
+`daemon-restart`, and logs
 
 ```text
 restart: 1 managed launch(es) may still hold a unit or an open name; each is closed (daemon-restart), and its role refuses a start until then
@@ -605,9 +639,16 @@ and the new registry holds no entry for them. They stay open at the launcher,
 which refuses the role's next start with `open-predecessor`; only root's settle
 closes the names of another incarnation or log, and stopping the slice does not.
 The slice must be stopped first, since the settle leaves a loaded unit open. The
-command is `ataniq-launcher settle --instance INST16`, run as root with the
-launcher's socket and service stopped, because it takes the consumed record's
-lock. For each open name of the instance that belongs to another incarnation or
+settle takes the consumed record's lock, so root runs it with the launcher's
+socket and service stopped, and starts the socket again afterwards:
+
+```sh
+systemctl stop LAUNCHER_SOCKET LAUNCHER_UNIT
+LIB_DIR/LAUNCHER_EXE settle --instance INST16
+systemctl start LAUNCHER_SOCKET
+```
+
+For each open name of the instance that belongs to another incarnation or
 log, it removes the go-file and closes the name `fenced` when its unit is not
 loaded; it reports a loaded unit, and a unit it cannot inspect, and leaves the
 name open (see [the settle](../internal/launcher/settle_linux.go)). No guide
