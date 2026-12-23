@@ -24,6 +24,7 @@ var closureRepoDeps = []string{
 	"ataniq/internal/assignment",             // the types of a launch record (launchrec)
 	"ataniq/internal/assignment/launchrec",   // VerifyForStart, VerifyForStop
 	"ataniq/internal/assignment/wire",        // canonical JSON and the home key's reader
+	"ataniq/internal/authorityhost/netproof", // the proof of a workload's network limit
 	"ataniq/internal/buildtags",              // the build information of an executable
 	"ataniq/internal/cgroupsig",              // the cgroup-pinned signal of systemdmgr
 	"ataniq/internal/homegate/frame",         // the frame codec of the broker wire
@@ -55,11 +56,13 @@ var forbiddenUnder = []string{
 
 // allowedUnder are the packages under a forbidden-by-prefix folder that are
 // allowed: of internal/leadholder only the peer file's wire, of internal/homegate
-// only the frame codec, of internal/leadsandbox only the network policies.
+// only the frame codec, of internal/leadsandbox only the network policies, of
+// internal/authorityhost only the proof of a unit's address filter.
 var allowedUnder = map[string]string{
-	"internal/leadholder":  "internal/leadholder/wire",
-	"internal/homegate":    "internal/homegate/frame",
-	"internal/leadsandbox": "internal/leadsandbox/sandboxnet",
+	"internal/leadholder":    "internal/leadholder/wire",
+	"internal/authorityhost": "internal/authorityhost/netproof",
+	"internal/homegate":      "internal/homegate/frame",
+	"internal/leadsandbox":   "internal/leadsandbox/sandboxnet",
 }
 
 // pinnedGo finds the Go executable as scripts/go-tool.sh does: the one on PATH

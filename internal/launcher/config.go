@@ -53,6 +53,13 @@ type GoFiles interface {
 	Path(name string) string
 }
 
+// NetworkProof names the unit a passed [Config.NetProof] was about: the
+// invocation and the control group that were read.
+type NetworkProof struct {
+	InvocationID string
+	ControlGroup string
+}
+
 // Config configures a [Server] and [Settle]. Root and Layout are the only
 // source of a host path: every path the launcher reads, writes or hands to the
 // manager is Root joined with a path of Layout.
@@ -100,6 +107,13 @@ type Config struct {
 	// addresses it chose. It is called once by each start-workload, as its
 	// last check, and by nothing else: no stop needs the host's addresses.
 	HostAddrs func() ([]netip.Addr, error)
+	// NetProof proves that the running unit has exactly the network limit and
+	// that the kernel holds its filter, and names the invocation and the
+	// control group it proved. It must end by the deadline of ctx. Production
+	// is [ProveNetwork], which New fills in for a nil one; a test returns what
+	// it chose. It is called once after each start of a workload that is
+	// running, outside the server's mutex, and by nothing else.
+	NetProof func(ctx context.Context, unit string, want leadunit.Network) (NetworkProof, error)
 	// SelfSHA256 is the SHA-256 (64 lower hex digits) of the launcher's own
 	// running executable, which the command takes from the descriptor of its
 	// own tag check. An empty or malformed value is not a New failure (the

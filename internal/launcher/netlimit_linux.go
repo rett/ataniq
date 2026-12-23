@@ -1,19 +1,25 @@
 package launcher
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
+	"time"
 
+	"ataniq/internal/authorityhost/netproof"
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadunit"
 )
 
 // The network limit of a workload (see "The network limit" in the package
-// documentation): the lists its unit is started with.
+// documentation): the lists its unit is started with, and the proof on the
+// running unit after the start.
 
 // networkPolicy is the network policy of every workload the launcher starts.
 // Nothing in a request, a file or the configuration names another one.
@@ -110,4 +116,160 @@ func (rc *reqCtx) hostNetwork() (*leadunit.Network, int, *Refusal) {
 		return nil, 0, refuse(brokerwire.CodeUnavailable, "%s", err)
 	}
 	return n, added, nil
+}
+
+// networkBudget bounds the wait for a started workload to run and the proof of
+// its network limit together, and networkPoll is the time between two
+// inspections of the wait. A test shortens them.
+var (
+	networkBudget = 10 * time.Second
+	networkPoll   = 50 * time.Millisecond
+)
+
+// maxNetworkReason bounds the reason in the journal line of a failed proof.
+const maxNetworkReason = 512
+
+// networkWait proves the network limit of a workload that was started. The
+// server runs it outside its mutex, before it writes the reply. It holds only
+// values that were fixed before the mutex was released: it reads neither the
+// consumed record nor the trust root and writes nothing but its journal line.
+//
+// A failure is start-lost, whatever it was: the unit was sent, and the daemon
+// would read unavailable or unbound as a start that was not. The launcher
+// signals nothing. The daemon does not adopt a unit whose start was lost: it
+// stores the start as unknown (internal/leadlifecycle) and closes the launch by
+// fence, signal and proof of emptiness (internal/leaddaemon). The holder
+// releases the agent only in answer to a poll that comes after the OK, so no
+// agent runs under a limit that is not proven.
+type networkWait struct {
+	units   Units
+	prove   func(ctx context.Context, unit string, want leadunit.Network) (NetworkProof, error)
+	journal io.Writer
+	// spec is the spec that was sent, without its descriptors, which are
+	// closed.
+	spec leadunit.Spec
+	// invocation and group are the ones of the first observation.
+	invocation string
+	group      string
+	// added is how many addresses of the host the deny list holds.
+	added int
+}
+
+// networkWait is the continuation of a workload's start that answered OK with
+// this state.
+func (rc *reqCtx) networkWait(spec leadunit.Spec, state leadunit.State, added int) *networkWait {
+	spec.Stdio = nil
+	return &networkWait{units: rc.cfg.Units, prove: rc.cfg.NetProof, journal: rc.s.journal, spec: spec,
+		invocation: state.InvocationID, group: state.ControlGroup, added: added}
+}
+
+// run waits until the unit runs, proves its limit and writes the one journal
+// line. It returns nil only for a passed proof of the observed unit.
+func (w *networkWait) run(ctx context.Context) *Refusal {
+	ctx, cancel := context.WithTimeout(ctx, networkBudget)
+	defer cancel()
+	err := w.running(ctx)
+	if err == nil {
+		err = w.proven(ctx)
+	}
+	// The daemon keeps only the code, so the journal is where the reason
+	// stays. The line does not list the host's addresses.
+	subject := fmt.Sprintf("unit %s policy %s host addresses added %d", w.spec.Unit, networkPolicy, w.added)
+	if err != nil {
+		fmt.Fprintf(w.journal, "ataniq-launcher: network limit not proven: %s: %s\n", subject, printable(err.Error(), maxNetworkReason))
+		return refuse(brokerwire.CodeStartLost, "the network limit is not proven: %s", err)
+	}
+	fmt.Fprintf(w.journal, "ataniq-launcher: network limit proven: %s\n", subject)
+	return nil
+}
+
+// running inspects the unit, at once and then every networkPoll, until it is
+// active with a main process: the start call returns while the unit may still
+// be activating, and the proof needs a running main process. Anything but a
+// unit of the launch, of the observed invocation, on its way there ends it.
+func (w *networkWait) running(ctx context.Context) error {
+	tick := time.NewTicker(networkPoll)
+	defer tick.Stop()
+	for {
+		st, err := w.units.Inspect(ctx, w.spec.Unit)
+		switch {
+		case ctx.Err() != nil:
+			return overBudget(ctx)
+		case err != nil:
+			return errors.New("the unit cannot be inspected")
+		case !st.Loaded:
+			return errors.New("the unit ended before the proof")
+		case leadunit.MatchBound(w.spec, st, nil) != nil:
+			return errors.New("the unit is not shown to be the unit of the launch")
+		case st.InvocationID != w.invocation:
+			return errors.New("the unit has another invocation than the observed one")
+		case st.Active == leadunit.ActiveActive && st.MainPID > 0:
+			return nil
+		case st.Active != leadunit.ActiveActive && st.Active != leadunit.ActiveActivating:
+			return errors.New("the unit ended before the proof")
+		}
+		select {
+		case <-ctx.Done():
+			return overBudget(ctx)
+		case <-tick.C:
+		}
+	}
+}
+
+// proven runs the proof with the lists that were sent and holds it to the
+// observed unit. A proof that passes only after the budget is refused.
+func (w *networkWait) proven(ctx context.Context) error {
+	got, err := w.prove(ctx, w.spec.Unit, *w.spec.Network)
+	switch {
+	case err != nil:
+		return err
+	case got.InvocationID != w.invocation:
+		return errors.New("the proof is of another invocation than the observed one")
+	case got.ControlGroup != w.group:
+		return errors.New("the proof is of another control group than the observed one")
+	case ctx.Err() != nil:
+		return overBudget(ctx)
+	}
+	return nil
+}
+
+// overBudget says why ctx ended.
+func overBudget(ctx context.Context) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return errors.New("the unit was not running and proven in time")
+	}
+	return errors.New("the launcher is stopping")
+}
+
+// printable makes s one line of at most limit bytes of printable ASCII; any
+// other byte becomes '?', as in a refusal's detail (brokerwire.Detail). A reason
+// can hold the text of another program's error, which nothing has escaped.
+func printable(s string, limit int) string {
+	b := []byte(s[:min(len(s), limit)])
+	for i, c := range b {
+		if c < 0x20 || c >= 0x7f {
+			b[i] = '?'
+		}
+	}
+	return string(b)
+}
+
+// ProveNetwork proves the network limit of a running unit of this host with
+// systemctl show, /proc and the kernel's own list of the attached programs
+// (internal/authorityhost/netproof). It is the production [Config.NetProof] and
+// needs root.
+func ProveNetwork(ctx context.Context, unit string, want leadunit.Network) (NetworkProof, error) {
+	// No deadline is the zero time, which netproof reads as none.
+	deadline, _ := ctx.Deadline()
+	return proveNetworkOf(netproof.System{Deadline: deadline}, unit, want)
+}
+
+// proveNetworkOf is the proof over a source of the host's facts. Its error is
+// netproof's reason without the package's fixed beginning.
+func proveNetworkOf(src netproof.Source, unit string, want leadunit.Network) (NetworkProof, error) {
+	p, err := netproof.ProveLists(src, unit, netproof.Lists{Deny: want.Deny, Allow: want.Allow})
+	if err != nil {
+		return NetworkProof{}, errors.New(strings.TrimPrefix(err.Error(), netproof.ErrRefused.Error()+": "))
+	}
+	return NetworkProof{InvocationID: p.InvocationID, ControlGroup: p.ControlGroup}, nil
 }

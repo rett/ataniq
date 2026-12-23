@@ -517,7 +517,9 @@ func (rc *reqCtx) abortStart(v launchrec.Verified, folders *launchFolders, maste
 // leadunit.MatchBound does not accept or whose inspection names no
 // invocation or control group yet (a job still queued); the daemon inspects
 // and fences. A start answers OK only for a loaded unit that MatchBound
-// accepts and whose first observation is recorded. The one exception is a
+// accepts and whose first observation is recorded; the OK of a workload also
+// needs the proof of its network limit, which follows this function
+// (networkWait). The one exception is a
 // start the manager refused before it ran anything, which is positive
 // evidence that nothing started: its failed result keeps its refusal.
 func (rc *reqCtx) afterStart(name string, spec leadunit.Spec, state leadunit.State, startErr error) (*brokerwire.OK, *Refusal) {
