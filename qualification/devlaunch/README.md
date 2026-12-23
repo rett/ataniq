@@ -645,8 +645,12 @@ and a test compares the two. The limit is a systemd address filter on the
 workload's unit and three more pasta options: `-4`, and `--dns-forward` and
 `--dns-host`, which hand queries for one documentation address to the host's stub
 resolver. A managed start gives pasta these options and writes the one resolver
-line. The address filter of a managed unit is still a separate part: this
-proof sets the filter on its own unit only.
+line. The launcher sets the address filter of every managed workload unit in the
+call that starts it: the policy's two lists, and in the deny list also the
+host's own IPv4 addresses that the policy does not deny already, except loopback.
+It reports the start as done only after it has proved the lists and the kernel's
+programs on the running unit. This proof sets the policy's two lists on its own
+unit only.
 
 ```
 unitproof.sh --holder-user NAME --workload-user NAME --group network \
