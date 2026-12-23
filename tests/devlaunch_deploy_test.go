@@ -2848,6 +2848,10 @@ func devLaunchDeployNoPrivateNames(t *testing.T) {
 				}
 			}
 			for _, m := range ipv4.FindAllString(s, -1) {
+				// The unit proof holds the public ranges of the network limit it proves.
+				if rel == devLaunchUnitProofScript && devLaunchUnitProofNetAddresses[m] {
+					continue
+				}
 				// The dev seat connects to its daemon on this exact loopback address.
 				if m == "127.0.0.1" && (rel == devSeatScript || strings.HasPrefix(rel, devSeatFixtures+"/")) {
 					continue
