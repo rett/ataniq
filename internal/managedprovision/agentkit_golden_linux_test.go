@@ -13,24 +13,36 @@ import (
 	"ataniq/internal/managedprovision"
 )
 
-// agentKitGolden is the managed inputs file the dev agent kit renders for its
-// sample project (qualification/devlaunch/agent-kit.sh). This package reads it
-// as the code that reads root's file on the host does: the kit's output must be
-// a version 3 file in the form this package writes.
-const agentKitGolden = "../../qualification/devlaunch/agent-kit-self-test/golden/lead.json"
-
-func readAgentKitGolden(t *testing.T) []byte {
-	t.Helper()
-	raw, err := os.ReadFile(agentKitGolden)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return raw
+// agentKitGoldens are the folders of the managed inputs files the dev agent kit
+// renders for its sample project (qualification/devlaunch/agent-kit.sh), one
+// for each agent, with the number of skill packs of each. This package reads
+// them as the code that reads root's file on the host does: the kit's output
+// must be a version 3 file in the form this package writes.
+var agentKitGoldens = []struct {
+	name, dir string
+	packs     int
+}{
+	{"StandIn", "../../qualification/devlaunch/agent-kit-self-test/golden", 1},
+	{"Claude", "../../qualification/devlaunch/agent-kit-self-test/golden-claude", 0},
 }
 
 func TestAgentKitGolden(t *testing.T) {
+	for _, g := range agentKitGoldens {
+		t.Run(g.name, func(t *testing.T) { testAgentKitGolden(t, g.dir, g.packs) })
+	}
+}
+
+func testAgentKitGolden(t *testing.T, dir string, packs int) {
+	read := func(t *testing.T, name string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
 	t.Run("IsVersionThree", func(t *testing.T) {
-		raw := readAgentKitGolden(t)
+		raw := read(t, "lead.json")
 		m, err := managedprovision.Decode(raw)
 		if err != nil {
 			t.Fatal(err)
@@ -55,29 +67,29 @@ func TestAgentKitGolden(t *testing.T) {
 	})
 
 	t.Run("PinsRenderedBytes", func(t *testing.T) {
-		m, err := managedprovision.Decode(readAgentKitGolden(t))
-		if err != nil || m.Skills == nil || len(m.Skills.Packs) != 1 {
-			t.Fatalf("expected one pinned pack: %+v, %v", m.Skills, err)
-		}
-		read := func(name string) []byte {
-			t.Helper()
-			b, err := os.ReadFile(filepath.Join(filepath.Dir(agentKitGolden), name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			return b
+		m, err := managedprovision.Decode(read(t, "lead.json"))
+		if err != nil || m.Skills == nil || len(m.Skills.Packs) != packs {
+			t.Fatalf("expected %d pinned packs: %+v, %v", packs, m.Skills, err)
 		}
 		pins := m.Skills
-		raw := read("lead.skills.json")
+		raw := read(t, "lead.skills.json")
 		if got := managedprovision.Digest(raw); got != pins.ManifestSHA256 {
 			t.Fatalf("manifest SHA-256 = %s, pinned %s", got, pins.ManifestSHA256)
 		}
-		if got := managedprovision.Digest(read("instructions.md")); got != pins.InstructionSHA256 {
+		if got := managedprovision.Digest(read(t, "instructions.md")); got != pins.InstructionSHA256 {
 			t.Errorf("instruction SHA-256 = %s, pinned %s", got, pins.InstructionSHA256)
 		}
 
+		if packs == 0 {
+			manifest, err := managedprovision.EncodeManifest(managedprovision.SkillManifest{Packs: []managedprovision.ManifestPack{}})
+			if err != nil || !bytes.Equal(manifest, raw) {
+				t.Fatalf("Go computed the empty manifest %s, kit rendered %s: %v", manifest, raw, err)
+			}
+			return
+		}
+
 		// Derive both pins from the actual skill bytes using the Go writers.
-		skill := read(filepath.Join("skills/sets", pins.ManifestSHA256, "standin/SKILL.md"))
+		skill := read(t, filepath.Join("skills/sets", pins.ManifestSHA256, "standin/SKILL.md"))
 		digests := func(content []byte) (managedprovision.SkillPack, []byte) {
 			t.Helper()
 			files := []managedprovision.SkillFile{{Path: "SKILL.md", SHA256: managedprovision.Digest(content), Size: int64(len(content))}}
@@ -111,7 +123,7 @@ func TestAgentKitGolden(t *testing.T) {
 	})
 
 	t.Run("AgentIsTheHashedInstallFile", func(t *testing.T) {
-		raw := readAgentKitGolden(t)
+		raw := read(t, "lead.json")
 		m, err := managedprovision.Decode(raw)
 		if err != nil {
 			t.Fatal(err)
