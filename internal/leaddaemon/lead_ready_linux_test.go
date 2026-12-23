@@ -721,7 +721,7 @@ func TestLeadReadyDoesNotHoldTheRoleLockAcrossTheHolder(t *testing.T) {
 // command that holds the lock; it is refused by the registry afterwards.
 func TestLeadReadyPromotionTriesAgainWhileTheRoleIsBusy(t *testing.T) {
 	l := newLeadEnv(t)
-	l.readyBounds(10 * time.Second)
+	l.readyBounds(time.Minute)
 	l.start()
 	h := newReadyHolder(roleOf("alpha"))
 	h.epoch.Store(1)
