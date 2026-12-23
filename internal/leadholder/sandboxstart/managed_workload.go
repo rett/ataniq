@@ -58,8 +58,8 @@ type WorkloadChild interface {
 	Close() error
 }
 
-// WorkloadConfig is what the probe gives RunWorkload: HookDir and InputsPath
-// from its command line (nothing comes from the holder), the dialed start.sock
+// WorkloadConfig is what the probe gives RunWorkload: HookDir, InputsPath and
+// RecordingsDir from its command line (nothing comes from the holder), the dialed start.sock
 // and the identity it pinned, the identities of the working folder and of its
 // own executable, its group (the lock's), the read rule (RootRule in
 // production), the host, the launcher and the clock (nil is time.After).
@@ -73,6 +73,20 @@ type WorkloadConfig struct {
 	Host                WorkloadHost
 	Launcher            WorkloadLauncher
 	After               func(time.Duration) <-chan time.Time
+	// RecordingsDir is the host layout's folder of the leads' recordings
+	// (hostlayout RecordingsDir), the root above every project's folder, which
+	// the probe's command line gives: this package cannot import the layout,
+	// because the probe imports it, and the probe is the one build every
+	// layout shares. Set, it must be an absolute, clean path other than "/",
+	// or the start is refused before the first frame, and it is a holder path
+	// of the spec and of the starter's own outside check. The holder compares
+	// the spec's holder paths with its own (HolderConfig.RecordingsDir), so
+	// the two halves must name the same folder or both none. Empty, the holder
+	// paths are the ones without it. The path is compared as written, never
+	// resolved: the caller must give a folder whose real path is itself, and
+	// the change that wires the field refuses a start when the folder exists
+	// and is a symbolic link or resolves elsewhere.
+	RecordingsDir string
 
 	build managedPlanFunc // nil is buildManagedPlan
 }
@@ -149,7 +163,7 @@ func RunWorkload(ctx context.Context, cfg WorkloadConfig) WorkloadResult {
 		w.cfg.build = buildManagedPlan
 	}
 	defer w.closeAll()
-	if w.conn == nil || w.host == nil || w.cfg.Launcher == nil {
+	if w.conn == nil || w.host == nil || w.cfg.Launcher == nil || checkRecordingsDir(w.cfg.RecordingsDir) != nil {
 		return WorkloadResult{Code: startwire.CodeCheckFailed, Step: stepHello}
 	}
 	w.rd = startwire.NewStarterReader(w.conn)
@@ -438,16 +452,22 @@ func (w *workload) facts() error {
 		return errors.New("the ptrace floor is below 2 or cannot be read")
 	case assert.CheckTIOCSTIOutside(sys, w.pin.SeccompEnabled()).Status != assert.StatusOK:
 		return errors.New("TIOCSTI is not blocked")
-	case err == nil && assert.CheckHolderBinds(binds, []string{w.launchDir, w.cfg.HookDir}).Status != assert.StatusOK:
-		return errors.New("the plan binds a holder path")
+	case err == nil:
+		err = checkHolderPaths(binds, w.pl, w.holderPaths())
 	}
 	return err
+}
+
+// holderPaths are the holder paths of the starter's spec and of its own outside
+// check: the same list the holder builds from its own command.
+func (w *workload) holderPaths() []string {
+	return managedHolderPaths(w.launchDir, w.cfg.HookDir, w.cfg.RecordingsDir, w.pin)
 }
 
 func (w *workload) writeSpec() error {
 	in, c := w.mi.Inputs, w.start.HolderFacts.Canary
 	facts := assert.HostFacts{
-		HolderPaths: managedHolderPaths(w.launchDir, w.cfg.HookDir, w.pin),
+		HolderPaths: w.holderPaths(),
 		LoopbackTCP: c.TCP, LoopbackTCP2: c.TCP2, AbstractSocket: c.Abstract,
 		ProviderHost: in.ProviderHost, ManagedMarker: in.Sources.ManagedMarker,
 	}

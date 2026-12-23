@@ -96,6 +96,8 @@ func TestLayout(t *testing.T) {
 			InstanceRun:        "/run/ataniq",
 			DeskState:          "/var/lib/ataniq-desk",
 			WitnessGuard:       "/var/lib/authority-host",
+			RecordingsDir:      "/var/lib/ataniq-recordings",
+			RecordingSwitchDir: "/etc/ataniq/recording",
 
 			RenderStateDir:             "/var/lib/ataniq-render",
 			RenderSocketDir:            "/run/ataniq-render",
