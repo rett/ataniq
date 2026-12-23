@@ -55,16 +55,15 @@ func TestDigestShape(t *testing.T) {
 }
 
 const (
-	goldenClaude = "89b1f8a2eddf83873b6b4b9362786b0ae959b96967b42ae2a5461738bceb6b7f"
-	goldenCodex  = "a4f78d7d1ea3b224dce875cebbd55e50dfe53041388adcfdc1ad69396cf8a5c5"
+	goldenClaude = "3fbe468316860459dddb7c952a1b6bf1413bb9fb625d30b778cbf750f0ea0153"
+	goldenCodex  = "8d4d40450312b7534d87819a6a472ccc5e7daa69080839fd358e5edc5071e5a0"
 )
 
-func TestVersionIsFour(t *testing.T) {
-	// The layout of the lead-hosting design, revision 4: the requests,
-	// mailbox, mail and coordinator rows and the records row are in every
-	// table, and the git identity is bound as its folder.
-	if Version != 4 {
-		t.Errorf("Version = %d, want 4", Version)
+func TestVersionIsFive(t *testing.T) {
+	// The digest names the network policy, its lists, its resolver line and
+	// its sentinels.
+	if Version != 5 {
+		t.Errorf("Version = %d, want 5", Version)
 	}
 }
 
@@ -281,16 +280,115 @@ func TestDigestChangesWithEveryPartOfTheDefinition(t *testing.T) {
 		{"a network argument removed", func(d *definition) { d.Network = d.Network[:len(d.Network)-1] }},
 		{"network arguments reordered", func(d *definition) { d.Network[0], d.Network[1] = d.Network[1], d.Network[0] }},
 		{"no network arguments", func(d *definition) { d.Network = nil }},
+		{"the policy name", func(d *definition) { d.Policy += "x" }},
+		{"an IPv4 deny prefix", func(d *definition) { d.DenyIPv4 = []string{"192.0.2.0/24"} }},
+		{"an IPv6 deny prefix", func(d *definition) { d.DenyIPv6 = []string{"192.0.2.0/24"} }},
+		{"an allow prefix", func(d *definition) { d.Allow = []string{"192.0.2.0/24"} }},
+		{"the resolver line", func(d *definition) { d.ResolvConf = "192.0.2.9" }},
+		{"a denied sentinel", func(d *definition) { d.DeniedSentinels = []string{"192.0.2.9"} }},
+		{"the IPv6 sentinel", func(d *definition) { d.IPv6Sentinel = "192.0.2.9" }},
+		{"the allowed sentinel", func(d *definition) { d.AllowedSentinel = "192.0.2.9" }},
+		{"the sentinel port", func(d *definition) { d.SentinelPort = 9 }},
 	}
+	seen := map[string]string{base: "the base"}
 	for _, tt := range tests {
 		d := def()
 		tt.mutate(&d)
-		if d.digest() == base {
-			t.Errorf("%s does not change the digest", tt.name)
+		// No two of them give one digest either: a value moved from one
+		// member to the next is a change.
+		got := d.digest()
+		if prev, dup := seen[got]; dup {
+			t.Errorf("%s gives the digest of %s", tt.name, prev)
 		}
+		seen[got] = tt.name
 	}
 	if def().digest() != base {
 		t.Error("definition is not repeatable")
+	}
+}
+
+// Every part of drop-local/1 is in its definition, and each one, changed
+// alone, changes the digest.
+func TestDigestCoversEveryPartOfTheNetworkPolicy(t *testing.T) {
+	in := fixture(Claude)
+	in.Network = sandboxnet.PolicyDropLocal
+	p, err := in.NetworkPolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := in.definition()
+	base := d.digest()
+	if base != mustDigest(t, in) {
+		t.Fatal("the definition is not the digest's")
+	}
+	if d.Policy != "drop-local/1" || d.ResolvConf != p.ResolvConf() || d.SentinelPort != int(p.SentinelPort()) ||
+		d.IPv6Sentinel != p.DeniedIPv6Sentinel().String() || d.AllowedSentinel != p.AllowedSentinel().String() {
+		t.Errorf("the definition is not the policy's: %+v", d)
+	}
+	lists := []struct {
+		name string
+		of   func(*definition) *[]string
+		want []string
+	}{
+		{"IPv4 deny list", func(d *definition) *[]string { return &d.DenyIPv4 }, textsOf(p.DenyIPv4())},
+		{"IPv6 deny list", func(d *definition) *[]string { return &d.DenyIPv6 }, textsOf(p.DenyIPv6())},
+		{"allow list", func(d *definition) *[]string { return &d.Allow }, textsOf(p.Allow())},
+		{"denied sentinels", func(d *definition) *[]string { return &d.DeniedSentinels }, textsOf(p.DeniedSentinels())},
+	}
+	for _, l := range lists {
+		if got := *l.of(&d); len(got) == 0 || !reflect.DeepEqual(got, l.want) {
+			t.Errorf("%s = %q, want %q", l.name, got, l.want)
+		}
+		for i := range l.want {
+			c := in.definition()
+			list := l.of(&c)
+			*list = append((*list)[:i:i], (*list)[i+1:]...)
+			if c.digest() == base {
+				t.Errorf("%s without entry %d keeps the digest", l.name, i)
+			}
+		}
+	}
+	for name, mutate := range map[string]func(*definition){
+		"policy name":      func(d *definition) { d.Policy = "open" },
+		"resolver line":    func(d *definition) { d.ResolvConf = "" },
+		"IPv6 sentinel":    func(d *definition) { d.IPv6Sentinel = "" },
+		"allowed sentinel": func(d *definition) { d.AllowedSentinel = "" },
+		"sentinel port":    func(d *definition) { d.SentinelPort = 0 },
+		"pasta arguments":  func(d *definition) { d.Network = sandboxnet.PastaArgs() },
+	} {
+		c := in.definition()
+		mutate(&c)
+		if c.digest() == base {
+			t.Errorf("another %s keeps the digest", name)
+		}
+	}
+	// The card's words are the inputs file's to cover.
+	if strings.Contains(string(d.encode()), p.CardText()) {
+		t.Error("the encoding holds the card text")
+	}
+}
+
+// What open does not have is an empty list, an empty string or 0, and not the
+// words an absent address prints as.
+func TestDefinitionOfTheOpenPolicy(t *testing.T) {
+	for _, rt := range Runtimes() {
+		d := fixture(rt).definition()
+		if d.Policy != "open" {
+			t.Errorf("%s: policy = %q, want the resolved name", rt, d.Policy)
+		}
+		if n := len(d.DenyIPv4) + len(d.DenyIPv6) + len(d.Allow) + len(d.DeniedSentinels); n != 0 {
+			t.Errorf("%s: open has %d list entries", rt, n)
+		}
+		if d.ResolvConf != "" || d.IPv6Sentinel != "" || d.AllowedSentinel != "" || d.SentinelPort != 0 {
+			t.Errorf("%s: open has a resolver line or a sentinel: %+v", rt, d)
+		}
+		enc := string(d.encode())
+		if strings.Contains(enc, "invalid") {
+			t.Errorf("%s: the encoding holds the text of an absent address", rt)
+		}
+		if tail := "\x04open" + strings.Repeat("\x00", 8); !strings.HasSuffix(enc, tail) {
+			t.Errorf("%s: the encoding ends %q, want %q", rt, enc[len(enc)-len(tail):], tail)
+		}
 	}
 }
 

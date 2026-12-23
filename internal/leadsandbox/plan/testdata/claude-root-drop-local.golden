@@ -189,7 +189,7 @@ fd 30 dir /coord /state pub/demo
 fd 31 dir /ataniq/assignment /opt/ataniq/assignment demo
 fd 32 dir /ataniq/projection /opt/ataniq/projection demo
 # digest
-d3a402264695ad7e7953d6e04b8fac0d887d0c802f0914dbeeded3e0e625a9b7
+83ef38e627f9f722f012e1cf2967f00462d772fb5bd08c34873d8427c8b8fab5
 # workdir
 /work/demo
 # set-controlling-terminal

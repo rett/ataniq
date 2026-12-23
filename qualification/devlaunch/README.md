@@ -1132,9 +1132,15 @@ version 3 inputs file pins the lead's skills and instructions and carries root's
 (owner ruling O-pk4): the provider `standin` with the stand-in's hash as its
 build, the permission mode `none`, the class `stand-in`, the three launch rules
 true, the sandbox profile `ataniq lead sandbox` at the profile's revision, the
-egress label `pasta, stated by root, not checked` and the budget `stand-in: no
-provider calls`. They are root's statement for the dev build, not checked
-values; `--revision` sets the definition's revision.
+egress text `IPv4 internet open; private, metadata and host addresses denied;
+checked at start` at the egress revision 2, and the budget `stand-in: no
+provider calls`. The egress text and its revision are those of the network
+policy `drop-local/1` (`internal/leadsandbox/sandboxnet`). The code that judges
+the inputs file, in the prepare step, the holder and the starter, refuses a file
+that says anything else there. The filter that denies the addresses belongs to
+the workload unit; neither this kit nor the inputs file sets it. The other
+values of the card are root's statement for the dev build, not checked values;
+`--revision` sets the definition's revision.
 
 ### Modes and who runs each
 

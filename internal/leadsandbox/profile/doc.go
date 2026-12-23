@@ -166,7 +166,10 @@
 //     extra variable as declared;
 //   - the SHA-256 of the seccomp file (or "none"), as the caller gives it;
 //   - the SHA-256 of the managed-settings file, as the caller gives it;
-//   - the pasta arguments of the network policy (Inputs.NetworkPolicy).
+//   - the network policy (Inputs.NetworkPolicy): its pasta arguments, its name,
+//     its deny and allow lists, its fixed resolver line, and its sentinels with
+//     their port. All of them are constants of the policy, so no address of a
+//     host is in the digest.
 //
 // # What the digest does not cover
 //
@@ -183,11 +186,15 @@
 //     of the other folders and files bound from the host (the agent and Qargi
 //     installs, the probe, the spec, the assignment and projection), the
 //     content of the git identity file GIT_CONFIG_GLOBAL names (it can set
-//     hooks and helpers that run), the derived resolv.conf, and the Qargi
-//     records.
+//     hooks and helpers that run), and the Qargi records.
+//   - The content of a resolv.conf derived from the host's, which the policy
+//     open uses. The fixed resolver line of drop-local/1 is covered.
+//   - The card text of the network policy and its revision, which the digest of
+//     the managed inputs file covers.
 //   - What the package does not know: the real state of the host, and what the
-//     resulting sandbox allows. The network argument vector is covered, not
-//     what the network then reaches.
+//     resulting sandbox allows. The network policy is covered as data, not
+//     what the network then reaches, nor whether the workload unit has the
+//     filter that the deny lists are for.
 //
 // So a digest names a profile, not a host: it is the key a qualification
 // record is kept under, and the record says what was checked.

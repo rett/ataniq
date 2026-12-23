@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"ataniq/internal/leadsandbox/sandboxnet"
+	"ataniq/internal/leadsandbox/startwire"
 	"ataniq/internal/managedprovision"
 )
 
@@ -84,6 +86,101 @@ func TestManagedInputsJudge(t *testing.T) {
 		}
 		if mi.Workspace != m.Workspace || mi.AgentHostPath != m.Agent.HostPath || mi.AgentSHA256 != m.Agent.SHA256 {
 			t.Errorf("agent %q %q", mi.AgentHostPath, mi.AgentSHA256)
+		}
+	})
+	// policyCard is the golden with a card whose egress is the policy's.
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.PolicyDropLocal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyCard := func() managedprovision.Managed {
+		m := editInner(t, gm, func(map[string]any) {})
+		m.Card = &managedprovision.Card{
+			Definition: managedprovision.CardDefinition{Revision: "1"},
+			Provider:   managedprovision.CardProvider{Name: "sample", Build: "sample-build", PermissionMode: "none", Class: "sample", RemoteControlOff: true, WorkspaceHooksOff: true, HookSettingsReadOnly: true},
+			Sandbox: managedprovision.CardSandbox{Profile: "sample-profile", Revision: "1",
+				Egress: policy.CardText(), EgressRevision: policy.CardEgressRevision()},
+			Budget: "sample-budget",
+		}
+		return m
+	}
+	t.Run("NetworkIsThePolicyOfManagedStarts", func(t *testing.T) {
+		if gm.Card != nil {
+			t.Fatal("the golden has a card: this case needs a version 1 file")
+		}
+		// With a card and without one (a version 1 file, which says nothing
+		// of the network).
+		for name, m := range map[string]managedprovision.Managed{"with a card": policyCard(), "version 1": gm} {
+			mi, err := JudgeManaged(m, encodeManaged(t, m), tup)
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+				continue
+			}
+			if mi.Inputs.Network != sandboxnet.PolicyDropLocal {
+				t.Errorf("%s: the network policy is %q", name, mi.Inputs.Network)
+			}
+			// Both halves take the profile from managedPin, which knows no
+			// other policy.
+			pin, err := managedPin(mi.Inputs)
+			if err != nil || pin.Network != sandboxnet.PolicyDropLocal {
+				t.Errorf("%s: managedPin gives %q, %v", name, pin.Network, err)
+			}
+			for _, other := range []sandboxnet.PolicyName{"", sandboxnet.PolicyOpen, "drop-local/2"} {
+				in := mi.Inputs
+				in.Network = other
+				if _, err := managedPin(in); err == nil {
+					t.Errorf("%s: managedPin takes the policy %q", name, other)
+				}
+			}
+		}
+	})
+	t.Run("CardOfAnotherNetworkRefused", func(t *testing.T) {
+		const mark = "zqmark"
+		for _, c := range []struct {
+			name, member string
+			edit         func(s *managedprovision.CardSandbox)
+		}{
+			{"text", "card.sandbox.egress", func(s *managedprovision.CardSandbox) { s.Egress = mark }},
+			{"text with one more word", "card.sandbox.egress", func(s *managedprovision.CardSandbox) { s.Egress += " " + mark }},
+			{"revision", "card.sandbox.egress_revision", func(s *managedprovision.CardSandbox) { s.EgressRevision = "918273" }},
+		} {
+			m := policyCard()
+			c.edit(&m.Card.Sandbox)
+			refused(t, m, c.member)
+			_, err := JudgeManaged(m, encodeManaged(t, m), tup)
+			if s := err.Error(); strings.Contains(s, mark) || strings.Contains(s, "918273") || strings.Contains(s, policy.CardText()) {
+				t.Errorf("%s: the refusal carries a value: %v", c.name, err)
+			}
+		}
+		// The other values of the card stay root's statement.
+		m := policyCard()
+		m.Card.Sandbox.Profile, m.Card.Sandbox.Revision, m.Card.Budget = "other", "77", "other"
+		if _, err := JudgeManaged(m, encodeManaged(t, m), tup); err != nil {
+			t.Errorf("another value of the card is judged: %v", err)
+		}
+	})
+	t.Run("PrepareRefusesTheOldCard", func(t *testing.T) {
+		r, cfg, h := newPRig(t, true)
+		r.m.Card = policyCard().Card
+		r.m.Card.Sandbox.Egress = "sample-egress"
+		writeFile(t, r.root+rigInputs, encodeManaged(t, r.m), 0o644)
+		prepareRefused(t, cfg, startwire.CodeInputsRefused)
+		if len(h.calls) != 0 {
+			t.Errorf("the host was asked %v", h.calls)
+		}
+		r.m.Card.Sandbox.Egress = policy.CardText()
+		writeFile(t, r.root+rigInputs, encodeManaged(t, r.m), 0o644)
+		if code, err := PrepareWorkspace(cfg); code != "" || err != nil {
+			t.Errorf("the policy's card is refused: %q %v", code, err)
+		}
+	})
+	t.Run("NoFileNamesThePolicy", func(t *testing.T) {
+		for _, key := range []string{"network", "Network", "network_policy", "policy"} {
+			m := editInner(t, gm, func(o map[string]any) { o[key] = string(sandboxnet.PolicyDropLocal) })
+			refused(t, m, "inputs")
+			if _, err := parseInputs(m.Inputs); err == nil || !strings.Contains(err.Error(), "unknown key") {
+				t.Errorf("%s: %v, want an unknown key", key, err)
+			}
 		}
 	})
 	t.Run("OwnerIdentityRefused", func(t *testing.T) {

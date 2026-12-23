@@ -61,7 +61,8 @@ type System interface {
 	CheckMountPoints(in profile.Inputs) (mountpoints.Report, error)
 
 	// DeriveResolv derives the resolv.conf the sandbox gets from the host's
-	// (step resolv-conf).
+	// (step resolv-conf). Only Run asks it: a managed start writes the fixed
+	// line of its network policy, and WorkloadHost has no such method.
 	DeriveResolv() (sandboxnet.Result, error)
 	// MakeBound makes the folder of the files the plan binds, "bound" in the
 	// runtime folder of the role, with the folder "spec" in it, both 0700 and

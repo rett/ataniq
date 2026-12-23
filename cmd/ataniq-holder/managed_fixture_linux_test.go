@@ -33,6 +33,7 @@ import (
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/managedprovision"
 )
 
@@ -565,7 +566,9 @@ var (
 	testSettingsBytes = []byte("{\"obvious\":\"test bytes\"}\n")
 )
 
-// goldenInputs reads the managed inputs golden with a start card.
+// goldenInputs reads the managed inputs golden with a start card. The golden's
+// egress is a sample; the card it returns, a copy, has the text and revision
+// of the network policy of a managed start, as the holder requires.
 func goldenInputs(t *testing.T) managedprovision.Managed {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "managedprovision", "testdata", "inputs-card.golden"))
@@ -576,6 +579,13 @@ func goldenInputs(t *testing.T) managedprovision.Managed {
 	if err != nil {
 		t.Fatal(err)
 	}
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.PolicyDropLocal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := *m.Card
+	card.Sandbox.Egress, card.Sandbox.EgressRevision = policy.CardText(), policy.CardEgressRevision()
+	m.Card = &card
 	return m
 }
 

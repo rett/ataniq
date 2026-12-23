@@ -179,9 +179,10 @@ type Inputs struct {
 
 	// Network names the network policy of the start. It is not a key of the
 	// file, and ReadInputs refuses a file that names it, so no file can choose
-	// a policy. Empty means sandboxnet.PolicyOpen, and Run refuses any other:
-	// the unit of a scratch or canary start has no address filter, so the name
-	// of another policy would be false there.
+	// a policy. JudgeManaged sets sandboxnet.PolicyDropLocal, the one policy of
+	// a managed start. Empty means sandboxnet.PolicyOpen, and Run refuses any
+	// other: the unit of a scratch or canary start has no address filter, so
+	// the name of another policy would be false there.
 	Network sandboxnet.PolicyName `json:"-"`
 
 	// AuthorityTag comes from the daemon through the holder unit environment.

@@ -128,8 +128,12 @@ func isStem(s string) bool {
 }
 
 // managedPin is the profile inputs of judged inputs, as both halves compute
-// them: the checks of trial, then the lead identity of the authority tag.
+// them: the network policy of a managed start and no other, the checks of
+// trial, then the lead identity of the authority tag.
 func managedPin(in Inputs) (profile.Inputs, error) {
+	if in.Network != managedPolicy {
+		return profile.Inputs{}, inputsErr("network policy", "is not the policy of a managed start")
+	}
 	pin, err := in.trial(0, 0)
 	if err != nil {
 		return profile.Inputs{}, err
