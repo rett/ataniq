@@ -128,8 +128,9 @@ rollback of all state or a writer able to forge both files.
 In the dev launch build, after the seat approves a start and before the home
 binds it, the daemon's start preflight checks that the role is a lead and its
 registry entry belongs to this daemon. The waiver must be valid for this
-instance and project, allow a phase 1 start and list the checks this build
-lacks (`assertion-10`, `s3-provider-facts` and `s6-qualification`). The dev
+instance and project, be of phase 1 or 2 (both allow a start) and list the
+checks this build lacks (`assertion-10`, `s3-provider-facts` and
+`s6-qualification`). The dev
 accounts must exist and the daemon must run as its own user. Each preflight
 reads the current user mappings from the host's root-owned `/etc/passwd`.
 Any malformed row, or two accounts sharing a name or a UID anywhere in the file,
