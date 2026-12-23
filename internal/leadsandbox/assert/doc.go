@@ -256,8 +256,8 @@
 //     ([Spec.NetworkDenied]) and to the allowed one ([Spec.NetworkAllowed]), on
 //     the policy's port. A denied IPv4 address must refuse it with EPERM, the
 //     answer of the unit's address filter; the denied IPv6 address with EPERM
-//     or ENETUNREACH, because a managed lead has no IPv6; and the allowed
-//     address must take it. A denied address that takes it, and an allowed one
+//     or ENETUNREACH, because a managed lead has no route for IPv6 (pasta
+//     runs with -4); and the allowed address must take it. A denied address that takes it, and an allowed one
 //     that gives EPERM, fail the assertion; any other answer (EACCES, no route
 //     to an IPv4 address, no socket) is not-checked. In the second part the
 //     vsock mode of the network namespace (/proc/sys/net/vsock/ns_mode) must
@@ -279,10 +279,22 @@
 //     holder's comparison of the sentinels with the policy covers the bytes
 //     that were sent. The launcher's proof as root (internal/launcher, "The
 //     network limit") is the stronger evidence.
+//   - The IPv6 datagram of assertion 12 does not exercise the unit's IPv6
+//     deny. Under pasta's -4 it fails for want of a route before a filter sees
+//     it, so that the sandbox has no IPv6 rests on -4 and on the launcher's
+//     comparison of the lists.
+//   - Assertion 12 sends real datagrams. The allowed one leaves the host at
+//     every managed start, and in a start without the filter the denied ones
+//     are sent too, before the start is refused.
+//   - Assertion 12 needs AF_INET6 and AF_VSOCK sockets inside, and it is strict
+//     by decision. A kernel without IPv6 (ipv6.disable=1), or a seccomp filter
+//     that refuses either family, leaves it not-checked and so refuses every
+//     managed start. So does a namespace without any IPv6 address, not even
+//     ::1, where the send gives EADDRNOTAVAIL.
 //   - The vsock part of assertion 12 rests on the host's setting
 //     net.vsock.child_ns_mode, which gives a new namespace its mode and which
-//     root's launcher is to read. The mode file is there only while the
-//     kernel's vsock module is loaded. The vsock loopback path (CID 1 and the
+//     root's launcher is to read. The mode file is there only on a kernel with
+//     vsock namespaces and while its vsock module is loaded. The vsock loopback path (CID 1 and the
 //     machine's own CID) and the path to other guests have no sentinel, because
 //     a refused connection there looks the same in both modes: they rest on
 //     the mode and on root's read. The part shows that the namespace refuses,
