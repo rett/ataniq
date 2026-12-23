@@ -28,7 +28,8 @@ package tests
 //  3. the Makefile and the scripts: the tag is named only in the recipes of
 //     make devlaunch-build and make test-devlaunch, never with another tag,
 //     nothing else names either target, and nothing under scripts or deploy
-//     names the tag or a target outside a comment line;
+//     names the tag or a target outside a comment line, but scripts/suite.sh,
+//     the runner of make suite, which names the test target on one line;
 //  4. the workflow names neither the tag nor make devlaunch-build;
 //  5. closures: the test closure of ./tests/ and the closure of the desk
 //     binary, listed with the dev tag alone as well as untagged, hold no file
@@ -151,6 +152,12 @@ const (
 	devLaunchTestTarget    = "test-devlaunch"
 	devLaunchManagedTarget = "managed-build"
 )
+
+// devLaunchSuiteScript is the one file under scripts that may name the test
+// target outside a comment line: the runner of make suite, which runs the
+// target by its name, as CI's fourth job does. It names it on one line, the
+// list of the make targets it runs, and never the build target or the tag.
+const devLaunchSuiteScript = "scripts/suite.sh"
 
 // devLaunchHeader returns the build constraint line the go command reads.
 func devLaunchHeader(expr string) string { return "//go:" + "build " + expr }
@@ -601,7 +608,8 @@ func devLaunchCheckMakefile(text string) []string {
 
 // devLaunchCheckNoMentionUnder is the second half of check (3): no file under
 // the folders names the tag, anywhere, and none names either target outside a
-// comment line. A folder that is not there passes.
+// comment line, but scripts/suite.sh, the runner of make suite, which names the
+// test target on one line. A folder that is not there passes.
 func devLaunchCheckNoMentionUnder(fsys fs.FS, folders ...string) []string {
 	var problems []string
 	for _, folder := range folders {
@@ -624,9 +632,16 @@ func devLaunchCheckNoMentionUnder(fsys fs.FS, folders ...string) []string {
 }
 
 // devLaunchMentions reports each line of a file's text that names the tag
-// anywhere, and each line outside a comment line that names either target.
+// anywhere, and each line outside a comment line that names either target, but
+// scripts/suite.sh, the runner of make suite, which names the test target on
+// one line: that line is no problem, and a second one is. The name is the
+// file's slash path below the root of the tree.
 func devLaunchMentions(name, text string) []string {
 	var problems []string
+	allowed := 0
+	if name == devLaunchSuiteScript {
+		allowed = 1
+	}
 	for i, line := range strings.Split(text, "\n") {
 		if strings.Contains(line, devLaunchTag) {
 			problems = append(problems, fmt.Sprintf("%s:%d: names %s", name, i+1, devLaunchTag))
@@ -636,9 +651,14 @@ func devLaunchMentions(name, text string) []string {
 			continue
 		}
 		for _, target := range []string{devLaunchBuildTarget, devLaunchTestTarget} {
-			if strings.Contains(line, target) {
-				problems = append(problems, fmt.Sprintf("%s:%d: names %s", name, i+1, target))
+			if !strings.Contains(line, target) {
+				continue
 			}
+			if target == devLaunchTestTarget && allowed > 0 {
+				allowed--
+				continue
+			}
+			problems = append(problems, fmt.Sprintf("%s:%d: names %s", name, i+1, target))
 		}
 	}
 	return problems
@@ -1631,6 +1651,12 @@ func TestDevLaunchTagNoMentionUnderCheck(t *testing.T) {
 		{"scripts_names_the_tag", fstest.MapFS{"scripts/x.sh": {Data: []byte("# -tags ataniq_devlaunch\n")}}, "scripts/x.sh:1: names ataniq_devlaunch"},
 		{"deploy_names_the_target", fstest.MapFS{"deploy/a/run.sh": {Data: []byte("echo\nmake devlaunch-build\n")}}, "deploy/a/run.sh:2: names devlaunch-build"},
 		{"comment_line_names_the_target", fstest.MapFS{"scripts/y.sh": {Data: []byte("# make test-devlaunch runs it\n\t  # and devlaunch-build builds\n")}}, ""},
+		{"suite_script_names_the_test_target_once", fstest.MapFS{"scripts/suite.sh": {Data: []byte("#!/bin/sh\n# make test-devlaunch is a group\ntargets='test-patched test-devlaunch'\n")}}, ""},
+		{"suite_script_names_the_test_target_twice", fstest.MapFS{"scripts/suite.sh": {Data: []byte("make test-devlaunch\nmake test-devlaunch\n")}}, "scripts/suite.sh:2: names test-devlaunch"},
+		{"suite_script_names_the_build_target", fstest.MapFS{"scripts/suite.sh": {Data: []byte("make devlaunch-build\n")}}, "scripts/suite.sh:1: names devlaunch-build"},
+		{"suite_script_names_the_tag_in_a_comment", fstest.MapFS{"scripts/suite.sh": {Data: []byte("# -tags ataniq_devlaunch\n")}}, "scripts/suite.sh:1: names ataniq_devlaunch"},
+		{"another_script_names_the_test_target", fstest.MapFS{"scripts/x.sh": {Data: []byte("make test-devlaunch\n")}}, "scripts/x.sh:1: names test-devlaunch"},
+		{"a_suite_script_elsewhere_names_the_test_target", fstest.MapFS{"deploy/scripts/suite.sh": {Data: []byte("make test-devlaunch\n")}}, "deploy/scripts/suite.sh:1: names test-devlaunch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := devLaunchCheckNoMentionUnder(tc.files, "scripts", "deploy")
