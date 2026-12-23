@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"testing"
 	"time"
 )
@@ -224,26 +225,28 @@ func TestViewEndsDuringBlockedWrite(t *testing.T) {
 		name     string
 		graceful bool
 		end      func(*viewDesk)
-		reason   CloseReason
+		reasons  []CloseReason
 	}{
-		{"graceful end", true, end(view), CloseEndedByDaemon},
-		{"end", false, end(view), CloseEndedByDaemon},
-		{"end of the control stream", true, end(parent), CloseParent},
-		{"cancelled context", true, func(d *viewDesk) { d.stop() }, CloseShutdown},
+		{"graceful end", true, end(view), []CloseReason{CloseEndedByDaemon}},
+		{"end", false, end(view), []CloseReason{CloseEndedByDaemon}},
+		{"end of the control stream", true, end(parent), []CloseReason{CloseParent}},
+		// The Send that the cancellation fails gives its own reason, if it is
+		// ahead of the end of the stream.
+		{"cancelled context", true, func(d *viewDesk) { d.stop() }, []CloseReason{CloseShutdown, CloseEnded}},
 		{"line of the desk", true, func(d *viewDesk) {
 			d.peer.SetWriteDeadline(time.Now().Add(writePatience))
 			if _, err := io.WriteString(d.peer, "text\n"); err != nil {
 				d.t.Fatal(err)
 			}
-		}, CloseEnded},
+		}, []CloseReason{CloseEnded}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newViewDesk(t, shortWrite, farWrite, tc.graceful)
 			result := d.blocked()
 			tc.end(d)
 			d.over(result)
-			if r := d.reason(); r != tc.reason {
-				t.Fatalf("the view ended with %q, want %q", r, tc.reason)
+			if r := d.reason(); !slices.Contains(tc.reasons, r) {
+				t.Fatalf("the view ended with %q, want one of %q", r, tc.reasons)
 			}
 		})
 	}
