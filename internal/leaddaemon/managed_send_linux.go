@@ -86,9 +86,14 @@ type managedSends struct {
 	now     func() time.Time
 
 	mu sync.Mutex
-	// locks holds, for each launch whose latest send is uncertain, that
-	// send's command ID. A send to a locked launch proceeds only when it
-	// names that ID in UncertainID.
+	// locks holds, for each locked launch, the command ID of the launch's
+	// latest send that the journal holds uncertain, whether or not it
+	// reached the holder: after a lost outcome record that may be a send
+	// that the lock refused. A later send that went to the holder replaces
+	// or clears it; one that the lock refused, with its not-done outcome
+	// recorded, leaves it. A send to a locked launch proceeds only when it
+	// names that ID in UncertainID. A restart reads the same rule back from
+	// the journal (sendLocks).
 	locks map[sendLaunch]string
 	// spent holds the admission times of each principal's sends in the last
 	// minute.
@@ -108,11 +113,14 @@ func newManagedSends(permit func() error, holders sendHolders, now func() time.T
 	return &managedSends{permit: permit, holders: holders, now: now, locks: locks, spent: map[clientapi.Principal][]time.Time{}}, nil
 }
 
-// sendLocks reads the launches that a restart leaves locked: of each launch's
-// sends, in admission order, the latest one that went to the holder (a send
-// refused as unsettled did not), when the journal holds it uncertain, which a
-// send admitted in an earlier run with no outcome is. An uncertain send that a
-// later send of the same launch settled locks nothing.
+// sendLocks reads the launches that a restart leaves locked, by the rule of
+// [managedSends].locks: of each launch's sends, in admission order, every one
+// but those with a recorded not-done outcome of "unsettled" (the lock refused
+// them and they changed nothing); the latest of these locks the launch when
+// the journal holds it uncertain, which a send admitted in an earlier run with
+// no outcome is, also one that the lock refused and never reached the holder.
+// An uncertain send that a later send of the same launch settled locks
+// nothing.
 func (j *managedJournal) sendLocks() (map[sendLaunch]string, error) {
 	type key struct {
 		p  controljournal.Principal
@@ -176,9 +184,10 @@ func (s *managedSends) allow(p clientapi.Principal, now time.Time) bool {
 	return len(kept) < maxSendsPerMinute
 }
 
-// settle replaces the lock of a launch by the result of a send that went to
-// the holder, and drops the locks of the target's other launches, which have
-// ended: the directory shows the admitted one.
+// settle replaces the lock of a launch by the result of a send of that launch
+// that counts for the lock (one that went to the holder, or one that the
+// journal holds uncertain), and drops the locks of the target's other
+// launches, which have ended: the directory shows the admitted one.
 func (s *managedSends) settle(at sendLaunch, commandID, result string) {
 	for l := range s.locks {
 		if l.target == at.target && l.launch != at.launch {
@@ -255,11 +264,15 @@ func (h *deskOperations) send(ctx context.Context, target string, raw json.RawMe
 		}
 	}
 	receipt := h.finish(adm, out)
-	if proceeds {
-		result := resultUncertain
-		if r, ok := receipt.Receipt.(clientapi.LeadReceipt); ok {
-			result = r.Result
-		}
+	result := resultUncertain
+	if r, ok := receipt.Receipt.(clientapi.LeadReceipt); ok {
+		result = r.Result
+	}
+	// A send that the lock refused leaves the lock as it is when its
+	// not-done outcome is recorded. When that record is lost, the journal
+	// holds this send uncertain, and the lock moves to it, as a restart
+	// would read it back.
+	if proceeds || result == resultUncertain {
 		ss.settle(at, s.CommandID, result)
 	}
 	return receipt, nil

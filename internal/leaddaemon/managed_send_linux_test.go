@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -262,6 +263,7 @@ func TestManagedSend(t *testing.T) {
 	t.Run("ResultWords", testSendResultWords)
 	t.Run("UncertainLocksTheLaunch", testSendLock)
 	t.Run("RestartReadsTheLocks", testSendRestart)
+	t.Run("LockAfterALostOutcome", testSendLockLostOutcome)
 	t.Run("NotOfferedSpendsNothing", testSendNotOffered)
 	t.Run("WaiverCheckedAtEachSend", testSendPermit)
 	t.Run("SixAMinute", testSendRate)
@@ -445,6 +447,137 @@ func testSendRestart(t *testing.T) {
 	if n := len(f.holder.calls()); n != 3 {
 		t.Fatalf("%d holder requests, want 3", n)
 	}
+}
+
+// sends is the send state of the composed desk.
+func (f *sendFixture) sends() *managedSends {
+	f.t.Helper()
+	ops, ok := f.x.desk.h.(*deskOperations)
+	if !ok || ops.sends == nil {
+		f.t.Fatal("the desk has no send state")
+	}
+	return ops.sends
+}
+
+// locks is the running daemon's locks.
+func (f *sendFixture) locks() map[sendLaunch]string {
+	ss := f.sends()
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	return maps.Clone(ss.locks)
+}
+
+// lockOf is the lock that names the send id on its launch alone, as the
+// journal names the launch.
+func (f *sendFixture) lockOf(id string) map[sendLaunch]string {
+	f.t.Helper()
+	return map[sendLaunch]string{{deskcontrol.Target(f.target).JournalID(), f.command(id).LaunchID}: id}
+}
+
+// loseNextOutcome makes the next command's outcome record fail as on a
+// closed journal, after its admission was synced: the outcome writes nothing.
+// keepJournal opens the journal for writing again.
+func (f *sendFixture) loseNextOutcome() {
+	j := f.m.journal
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.fault = func(stage string) error {
+		// The admission's last step: commit holds j.mu.
+		if stage == "sync" {
+			j.active, j.fault = false, nil
+		}
+		return nil
+	}
+}
+
+func (f *sendFixture) keepJournal() {
+	j := f.m.journal
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.active = true
+}
+
+// testSendLockLostOutcome holds one lock rule for a running daemon and a
+// restart: the lock names the launch's latest send that the journal holds
+// uncertain, also a send that the lock refused when its not-done outcome
+// was not recorded.
+func testSendLockLostOutcome(t *testing.T) {
+	// lockedThenLost leaves u1 uncertain and then s2, which the lock refused
+	// and whose outcome is lost.
+	lockedThenLost := func(t *testing.T) *sendFixture {
+		f := newSendFixture(t)
+		f.openWindow(deskcontrol.OpSend)
+		f.holder.set(true, func(string, string) (wire.Response, error) { return wire.Response{}, errors.New("lost") })
+		f.want("u1", "", resultUncertain, sendUnproven)
+		f.holder.set(true, injectSubmitted)
+		f.loseNextOutcome()
+		f.want("s2", "", resultUncertain, "journal-unavailable")
+		f.keepJournal()
+		if c := f.command("s2"); c.State != controljournal.StatePending {
+			t.Fatalf("s2 in the journal: %+v", c)
+		}
+		if n := len(f.holder.calls()); n != 1 {
+			t.Fatalf("%d holder requests, want 1", n)
+		}
+		return f
+	}
+
+	t.Run("Running", func(t *testing.T) {
+		f := lockedThenLost(t)
+		if got := f.locks(); !reflect.DeepEqual(got, f.lockOf("s2")) {
+			t.Fatalf("locks %v, want s2", got)
+		}
+		// A send that names u1 is refused; its recorded refusal leaves the
+		// lock on s2.
+		f.want("s3", "u1", resultNotDone, clientapi.SendUnsettled)
+		if got := f.locks(); !reflect.DeepEqual(got, f.lockOf("s2")) {
+			t.Fatalf("locks %v after a refused send", got)
+		}
+		f.want("s4", "s2", resultDone, "")
+		f.want("s5", "", resultDone, "")
+		if n := len(f.holder.calls()); n != 3 {
+			t.Fatalf("%d holder requests, want 3", n)
+		}
+	})
+
+	t.Run("Restart", func(t *testing.T) {
+		f := lockedThenLost(t)
+		f.restart()
+		if got := f.locks(); !reflect.DeepEqual(got, f.lockOf("s2")) {
+			t.Fatalf("locks after the restart %v, want s2", got)
+		}
+		f.openWindow(deskcontrol.OpSend)
+		f.want("r1", "u1", resultNotDone, clientapi.SendUnsettled)
+		if n := len(f.holder.calls()); n != 1 {
+			t.Fatalf("%d holder requests, want 1", n)
+		}
+		f.want("r2", "s2", resultDone, "")
+	})
+
+	// A send that the lock refused, admitted with no outcome record at all,
+	// as the daemon's stop between its admission and its outcome leaves it:
+	// the restart's lock names it.
+	t.Run("NoOutcomeRecord", func(t *testing.T) {
+		f := newSendFixture(t)
+		f.openWindow(deskcontrol.OpSend)
+		f.holder.set(true, func(string, string) (wire.Response, error) { return wire.Response{}, errors.New("lost") })
+		f.want("u1", "", resultUncertain, sendUnproven)
+		f.holder.set(true, injectSubmitted)
+		f.loseNextOutcome()
+		f.send("s2", "", "hello")
+		f.keepJournal()
+		before := f.kinds()
+		f.restart()
+		if c := f.command("s2"); c.State != controljournal.StateUncertain || c.Reason != controljournal.ReasonRestart {
+			t.Fatalf("s2 after the restart: %+v", c)
+		}
+		if after := f.kinds(); after[string(controljournal.KindOutcome)] != before[string(controljournal.KindOutcome)] {
+			t.Fatalf("outcome records %d, then %d", before[string(controljournal.KindOutcome)], after[string(controljournal.KindOutcome)])
+		}
+		if got := f.locks(); !reflect.DeepEqual(got, f.lockOf("s2")) {
+			t.Fatalf("locks after the restart %v, want s2", got)
+		}
+	})
 }
 
 func testSendNotOffered(t *testing.T) {

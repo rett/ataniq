@@ -808,9 +808,12 @@ that nothing was written, and the usual `journal-unavailable` or
 `daemon-restart`. An uncertain send locks its launch. Every later send to that
 launch ends `not-done` with `unsettled`, and writes nothing, until a send names
 the uncertain command ID in `uncertain_id`, after the operator has checked
-what the lead received. Only the latest admitted send of a launch counts, and
-a new launch has no lock. The daemon rebuilds the locks from the control
-journal at a restart.
+what the lead received. The owner names the latest uncertain command of the
+launch. After a lost outcome record this may be a send that never reached
+the holder: a send that the lock refused, and whose `not-done` was not
+recorded, is uncertain and moves the lock to itself. A new launch has no
+lock. The daemon rebuilds the same locks from the control journal at a
+restart.
 
 To recover a lost reply, send `lead.receipt` with `op` `lead.send` and the
 send's record as `command`: the same fields with `text_sha256`, the SHA-256 of
