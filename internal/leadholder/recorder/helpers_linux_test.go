@@ -297,10 +297,44 @@ func (r *rig) start() {
 	r.rec = rec
 	rec.Start()
 	r.t.Cleanup(func() {
-		if !rec.Stop(time.Second) {
-			r.t.Error("the recorder did not end within its budget")
+		// Stop's budget runs on the rig's clock, which nothing moves here,
+		// so the wait for it has a deadline of real time: a recorder that
+		// does not end is reported, not left to the test binary's timeout.
+		ended := make(chan bool, 1)
+		go func() { ended <- rec.Stop(time.Second) }()
+		select {
+		case ok := <-ended:
+			if !ok {
+				r.t.Error("the recorder did not end within its budget")
+			}
+		case <-time.After(10 * time.Second):
+			r.t.Error("Stop did not return within 10 s of real time")
 		}
 	})
+}
+
+// nextConn waits for the recorder's next connection, moving the clock on a
+// minute each time the recorder waits on its minute timer with no file
+// operation running. While a connection is open the recorder never attaches
+// again (no segment is open to rotate), so a new connection shows that the
+// recorder handled the old one's end.
+func (r *rig) nextConn() *hubConn {
+	r.t.Helper()
+	var hc *hubConn
+	r.eventually("the next connection", func() bool {
+		select {
+		case c := <-r.hub.conns:
+			hc = &hubConn{t: r.t, c: c}
+			r.t.Cleanup(func() { c.Close() })
+			return true
+		default:
+		}
+		if r.clk.pending(r.rec.lim.Retry) == 1 && r.clk.pending(r.rec.lim.OpTimeout) == 0 {
+			r.clk.advance(time.Minute)
+		}
+		return false
+	})
+	return hc
 }
 
 // eventually waits up to ten seconds of real time for cond.

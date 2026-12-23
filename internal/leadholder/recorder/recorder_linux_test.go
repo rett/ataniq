@@ -89,9 +89,22 @@ func earlyFrame(t *testing.T, frames []wire.Frame, after string) {
 	}
 	r.eventually("the early frames", func() bool { return r.rec.Status().Early == uint64(1+len(frames)) })
 	_ = c.c.Close()
-	r.waitState(after)
-	if after == StateRecording {
-		r.idle()
+	// Wait for what only the connection's end causes: the Exit ends the
+	// recorder; otherwise it attaches again after its minute's wait.
+	if after == StateEnded {
+		select {
+		case <-r.rec.done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the recorder did not end")
+		}
+	} else {
+		r.nextConn()
+		if n := r.hub.attempts(); n != 2 {
+			t.Fatalf("%d attach calls", n)
+		}
+	}
+	if got := r.state(); got != after {
+		t.Fatalf("state %q, want %q", got, after)
 	}
 	st := r.rec.Status()
 	if st.Failures != 0 || st.Refused != 0 || st.Records != 0 || st.Segments != 0 || st.Bytes != 0 {
@@ -695,20 +708,7 @@ func TestHungWrite(t *testing.T) {
 	close(hang)
 	// The write returns in its own time: the recorder tries each minute
 	// until it did.
-	var c2 *hubConn
-	r.eventually("a connection after the write returned", func() bool {
-		select {
-		case c := <-r.hub.conns:
-			c2 = &hubConn{t: t, c: c}
-			t.Cleanup(func() { c.Close() })
-			return true
-		default:
-		}
-		if r.clk.pending(r.rec.lim.Retry) == 1 && r.clk.pending(r.rec.lim.OpTimeout) == 0 {
-			r.clk.advance(time.Minute)
-		}
-		return false
-	})
+	c2 := r.nextConn()
 	c2.welcome()
 	c2.snapshot(0, size100x30)
 	r.eventually("the second segment", func() bool { return r.rec.Status().Segments == 2 })
