@@ -262,7 +262,7 @@ func TestRendererHasNoScrollback(t *testing.T) {
 // real confined child restores the largest screen.
 func TestRendererRestoresConfined(t *testing.T) {
 	const rows, cols = snapshotcodec.MaxRows, snapshotcodec.MaxCols
-	v, err := startView(staticTestRenderer(t), []string{renderArg}, 24, 80)
+	v, err := startView(staticTestRenderer(t), []string{renderArg}, 24, 80, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
