@@ -2,10 +2,10 @@
 # deploy.sh: the dev launch deploy kit. It builds the dev launch binaries from
 # a commit of this checkout and installs them on the scratch machine HOST,
 # through the root helper the owner installed there (deploy-root.sh beside
-# this file) and his sudo rule for it. Read README.md beside this file first.
+# this file) and the owner's sudo rule for it. Read README.md beside this file first.
 #
-#   deploy.sh --run HOST [--rev REV]
-#   deploy.sh --dry [HOST] [--rev REV]
+#   deploy.sh --run HOST [--rev REV] [--end-leads]
+#   deploy.sh --dry [HOST] [--rev REV] [--end-leads]
 #   deploy.sh --self-test
 #
 # Who runs what. --run is the lead's to run, on the scratch machine only,
@@ -37,7 +37,8 @@
 #     headers, and not by searching its bytes: it must be the seat's command
 #     (K_SEAT_PATH), built for K_SEAT_PLATFORM, -buildmode=exe, CGO_ENABLED=0,
 #     -trimpath and no tag;
-#  6. copies the eleven executables and the manifest into the lead's stage
+#  6. asks HOST for its loaded managed units (the lead guard, below) and then
+#     copies the eleven executables and the manifest into the lead's stage
 #     folder on HOST;
 #  7. runs the helper's install, which installs them into the dev executable
 #     folder, rewrites the launcher's digests and only the builds member of
@@ -49,6 +50,20 @@
 #     others and is not in the waiver's builds; the render pair is in both;
 #  8. empties the stage, best effort;
 #  9. prints the commit, HOST, the eleven hashes and what is now pinned.
+#
+# The lead guard. Before anything is copied, deploy.sh asks HOST once, as the
+# lead's own user over the same ssh and without sudo, for a read-only listing
+# of the loaded managed units (systemctl list-units of L_UNIT_PREFIX*: the
+# holder and the workload unit of every managed launch), ended by a fixed line.
+# A listed unit refuses (refused: leads-loaded), and so does an answer that
+# cannot be read: a failed ssh or systemctl, or a reply without its end line
+# (refused: leads-unknown). Either way a lead may be running, and the install's
+# restart of the running dev daemon ends every running lead. --end-leads takes
+# the refusal away and nothing else: the deploy goes on and prints what the
+# listing found; deploy.sh itself stops no lead. The guard is one look: a lead
+# started after it and before the install still ends with the restart, and
+# a daemon restart outside a deploy is not guarded.
+#
 # The kit configures nothing of the seat (no unit file, account, origin, gate
 # entry, pin, decision-guard folder or TLS front) and refuses a legacy daemon while
 # the gate holds keys.log or keys.enrolled. Every start still needs the seat decision.
@@ -97,6 +112,8 @@ K_SEAT_EXE=ataniq-seat # kit
 K_SEAT_UNIT=ataniq-dev-seat.service # kit
 K_SEAT_PATH=ataniq/cmd/ataniq-seat # kit
 K_SEAT_PLATFORM=linux/amd64 # kit
+# The lead guard's name, which the helper does not carry.
+L_UNIT_PREFIX=ataniq-m2- # hostlayout dev UnitPrefix
 
 ME=deploy.sh
 # The eleven executables, in the order of every list and output line: the four
@@ -111,11 +128,15 @@ MAKE_TARGETS='devlaunch-build desk-build qualification-leadsandbox-build'
 # The stage commands: fixed strings, HOST is never inside one.
 STAGE_CMD="umask 077 && mkdir -p $K_STAGE && cd $K_STAGE && rm -f ./*"
 CLEAN_CMD="umask 077 && cd $K_STAGE && rm -f ./*"
+# The lead guard's listing: every loaded unit of the managed prefix, whatever
+# its state, and then the end line, which only a listing that succeeded prints.
+LEADS_END='leads: listed'
+LEADS_CMD="systemctl list-units --all --plain --no-legend \"$L_UNIT_PREFIX*\" && echo $LEADS_END"
 SUDO_RULE="LEAD ALL=(root) NOPASSWD: $HELPER_ON_HOST check, $HELPER_ON_HOST install"
 
 say() { printf '%s\n' "$@"; }
 usage() {
-  printf '%s\n' "usage: $ME --run HOST [--rev REV]" "       $ME --dry [HOST] [--rev REV]" "       $ME --self-test" >&2
+  printf '%s\n' "usage: $ME --run HOST [--rev REV] [--end-leads]" "       $ME --dry [HOST] [--rev REV] [--end-leads]" "       $ME --self-test" >&2
   exit 2
 }
 TMPTREE=''
@@ -301,6 +322,31 @@ judge_preflight() {
     }'
 }
 
+# judge_leads RC REPLY: the lead guard's judgment of the listing's reply and
+# ssh's exit status. Prints none when ssh exited 0, the last line is the end
+# line and no line before it lists a unit (a blank line lists none); "loaded N
+# NAMES" when N lines before the end line list a unit, each name the first word
+# of its line that starts with the unit prefix, or ? when none does or that
+# word holds a character outside [A-Za-z0-9@._-]; unknown for any other reply
+# (a failed ssh or systemctl, no end line, text after it, the end line twice),
+# which cannot be read and so does not say that no lead runs.
+judge_leads() {
+  printf '%s\n' "$2" | awk -v rc="$1" -v endl="$LEADS_END" -v pre="$L_UNIT_PREFIX" '
+    { n++; line[n] = $0 }
+    END {
+      if (rc != 0 || n == 0 || line[n] != endl) { print "unknown"; exit }
+      k = 0; names = ""
+      for (i = 1; i < n; i++) {
+        if (line[i] == endl) { print "unknown"; exit }
+        if (line[i] !~ /[^ \t]/) continue
+        nm = "?"; m = split(line[i], w, " ")
+        for (j = 1; j <= m; j++) if (index(w[j], pre) == 1) { if (w[j] ~ /^[A-Za-z0-9@._-]+$/) nm = w[j]; break }
+        k++; names = names " " nm
+      }
+      print (k == 0 ? "none" : "loaded " k names)
+    }'
+}
+
 # judge_install RC HELPER-HASH HASHES REPLY: the install reply against the
 # helper's grammar; prints "ok written", "ok absent", the helper's refusal
 # line (exit 2 of the helper) or "smoke: DETAIL". The action of a unit line
@@ -392,7 +438,11 @@ steps() {
   say "  cd $(cmdline "$_T") && $(cmdline CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o "$(place "$L_HOOK_EXE")" "./cmd/$L_HOOK_EXE")"
   say "  cd $(cmdline "$_T") && $(cmdline CGO_ENABLED=0 sh scripts/go-tool.sh build -trimpath -o "$(place "$K_SEAT_EXE")" "./cmd/$K_SEAT_EXE")"
   say "step 5: the build information of each executable, and the manifest $_T/MANIFEST (sha256sum of each, in order)"
-  say "step 6: the stage"
+  say "step 6: the lead guard, then the stage; a loaded $L_UNIT_PREFIX* unit, or an answer without the end line '$LEADS_END', refuses (leads-loaded, leads-unknown) unless --end-leads: the install's restart of the running dev daemon ends every running lead, and deploy.sh stops no lead"
+  say "  $(cmdline ssh -T -o BatchMode=yes "$_H" "$LEADS_CMD")"
+  if [ "$END_LEADS" = 1 ]; then
+    say "  --end-leads is given: a loaded unit or an answer that cannot be read is printed and does not refuse"
+  fi
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" "$STAGE_CMD")"
   # shellcheck disable=SC2086
   say "  $(cmdline scp -q -B -- $_files "$_T/MANIFEST" "$_H:$K_STAGE/")"
@@ -475,6 +525,20 @@ self_test() {
   st_case "$(judge_preflight 0 "$_s" "helper-sha256 $_s${NL}check: ok")" ok 'a preflight that passes'
   st_case "$(judge_preflight 2 "$_s" "helper-sha256 $_s${NL}refused: production-host etc/authority-host")" 'refused: production-host etc/authority-host' 'a preflight the helper refuses'
   st_case "$(judge_preflight 0 "$_s" "helper-sha256 $(st_hex 6)${NL}check: ok")" 'refused: helper-mismatch' 'a preflight with another helper'
+
+  # The lead guard.
+  _u1=${L_UNIT_PREFIX}$(printf '%032d' 1)-holder.service _u2=${L_UNIT_PREFIX}$(printf '%032d' 1)-workload.service
+  st_case "$(judge_leads 0 "$LEADS_END")" none 'the lead guard: a listing of no unit'
+  st_case "$(judge_leads 0 " ${NL}$LEADS_END")" none 'the lead guard: a blank line lists no unit'
+  st_case "$(judge_leads 0 "$_u1 loaded active running x${NL}$LEADS_END")" "loaded 1 $_u1" 'the lead guard: a loaded holder unit'
+  st_case "$(judge_leads 0 "$_u1 loaded active running x${NL}$_u2 loaded failed failed y${NL}$LEADS_END")" "loaded 2 $_u1 $_u2" 'the lead guard: two units, one of them failed'
+  st_case "$(judge_leads 0 "other.service loaded active running${NL}$LEADS_END")" 'loaded 1 ?' 'the lead guard: a line without the prefix still counts'
+  st_case "$(judge_leads 0 "${L_UNIT_PREFIX}a\$b loaded active running${NL}$LEADS_END")" 'loaded 1 ?' 'the lead guard: a name with another character is not printed'
+  _cr=$(printf '\r')
+  for _v in "255:" "0:" "1:$LEADS_END" ":$LEADS_END" "0:$_u1 loaded active running x" "0:$LEADS_END${NL}x" "0:$LEADS_END${NL}$LEADS_END" "0:leads: listed." \
+    "0:$LEADS_END$_cr" "0:$LEADS_END "; do
+    st_case "$(judge_leads "${_v%%:*}" "${_v#*:}")" unknown "the lead guard: an answer that cannot be read, status and reply $(printf '%s' "$_v" | tr '\n\r' '/~')"
+  done
 
   # The install.
   _hs='' _inst=''
@@ -583,7 +647,26 @@ run() {
   done
   printf '%s' "$MAN" > "$TMPTREE/MANIFEST" || refuse build 'cannot write the manifest'
 
-  say "step 6: the stage on $HOST"
+  say "step 6: the lead guard, then the stage on $HOST"
+  # The listing's standard error is dropped, so nothing the host writes there
+  # reaches the terminal uncleaned; a refusal gives ssh's exit status instead.
+  _reply=$(ssh -T -o BatchMode=yes "$HOST" "$LEADS_CMD" < /dev/null 2>/dev/null)
+  _rc=$?
+  _j=$(judge_leads "$_rc" "$_reply")
+  _ends="the install's restart of the running dev daemon ($L_DAEMON_UNIT) ends every running lead, and $ME stops no lead"
+  case $_j in
+    none) say "  no managed unit is loaded on $HOST" ;;
+    'loaded '*)
+      _n=${_j#loaded } _names=${_j#loaded * }
+      _n=${_n%% *}
+      [ "$END_LEADS" = 1 ] || refuse leads-loaded "on $HOST, $_n loaded managed unit(s): $_names; so a lead may be running: $_ends; end the leads first, or give --end-leads to deploy anyway"
+      say "  --end-leads: on $HOST, $_n loaded managed unit(s): $_names; $_ends"
+      ;;
+    *)
+      [ "$END_LEADS" = 1 ] || refuse leads-unknown "the managed units on $HOST could not be listed (ssh exited $_rc, or the reply has not the end line), so a lead may be running: $_ends; give --end-leads to deploy anyway"
+      say "  --end-leads: the managed units on $HOST could not be listed (ssh exited $_rc, or the reply has not the end line): $_ends"
+      ;;
+  esac
   ssh -T -o BatchMode=yes "$HOST" "$STAGE_CMD" < /dev/null || refuse stage "cannot prepare the stage on $HOST"
   _ifs=$IFS
   IFS=$NL
@@ -617,10 +700,11 @@ run() {
 
 [ "$(id -u)" != 0 ] || refuse root "$ME runs as the lead's own user, never as root"
 
-MODE='' HOST='' HOST_SET=0 REV=HEAD REV_SET=0
+MODE='' HOST='' HOST_SET=0 REV=HEAD REV_SET=0 END_LEADS=0
 while [ $# -gt 0 ]; do
   case $1 in
     --run | --dry | --self-test) [ -z "$MODE" ] || usage; MODE=${1#--} ;;
+    --end-leads) [ "$END_LEADS" = 0 ] || usage; END_LEADS=1 ;;
     --rev)
       [ $# -ge 2 ] && [ "$REV_SET" = 0 ] || usage
       REV=$2 REV_SET=1
@@ -632,7 +716,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$MODE" ] || usage
-[ "$MODE" != self-test ] || { [ "$HOST_SET" = 0 ] && [ "$REV_SET" = 0 ]; } || usage
+[ "$MODE" != self-test ] || { [ "$HOST_SET" = 0 ] && [ "$REV_SET" = 0 ] && [ "$END_LEADS" = 0 ]; } || usage
 [ "$MODE" != run ] || [ "$HOST_SET" = 1 ] || usage
 if [ "$HOST_SET" = 1 ]; then valid_host "$HOST" || refuse host "HOST is not an ssh name ([user@]name)"; fi
 valid_rev "$REV" || refuse rev "REV holds a character outside [A-Za-z0-9._/@^~-] or starts with -"
