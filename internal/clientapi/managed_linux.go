@@ -14,7 +14,12 @@ type ManagedOptions struct {
 	MaxConns     int
 	IdleTimeout  time.Duration
 	WriteTimeout time.Duration
-	Counters     *Counters
+	// ViewWriteTimeout bounds the write of one frame of a view stream
+	// ([ViewStream.Send]); zero means WriteTimeout. It allows for a peer that
+	// reads nothing while it gets ready to show the view. The end line of a
+	// view and every other write keep WriteTimeout.
+	ViewWriteTimeout time.Duration
+	Counters         *Counters
 	// ResolvePrincipal must verify current enrollment from the authenticated
 	// connection and respect cancellation. A missing or incomplete proof
 	// refuses dispatch and delivery.
@@ -63,6 +68,7 @@ type ManagedServer struct {
 	onClose   func(Principal, ConnID, string, CloseReason)
 	gate      ControlGate
 	serveView func(ctx context.Context, v *ViewStream)
+	viewWrite time.Duration // the limit of one ViewStream.Send
 
 	liveInterval, liveTimeout time.Duration
 
@@ -88,7 +94,11 @@ func NewManagedServer(h ManagedHandler, opts ManagedOptions) *ManagedServer {
 	if timeout >= interval {
 		timeout = interval / 2
 	}
-	return &ManagedServer{s: s, liveInterval: interval, liveTimeout: timeout, slots: make(chan struct{}, s.maxConns), onClose: opts.OnClose,
+	viewWrite := opts.ViewWriteTimeout
+	if viewWrite <= 0 {
+		viewWrite = s.write
+	}
+	return &ManagedServer{s: s, viewWrite: viewWrite, liveInterval: interval, liveTimeout: timeout, slots: make(chan struct{}, s.maxConns), onClose: opts.OnClose,
 		gate: opts.Gate, serveView: opts.ServeView, streams: map[ConnID]*connState{}}
 }
 
@@ -126,7 +136,8 @@ func (m *ManagedServer) ServeConn(ctx context.Context, conn net.Conn) {
 // [CloseEndedByDaemon], and returns true. It returns false for an ID it does
 // not hold or one already ending, and ends nothing then. A view whose grant
 // requests GracefulEnd gets up to the write timeout to send its final line
-// and close. The stream producer itself uses ViewStream.Close. Ending a
+// and close, also when a frame is being written that may take longer than
+// that. The stream producer itself uses ViewStream.Close. Ending a
 // control connection never waits for its handler. OnClose runs once in
 // the connection's goroutine.
 //
