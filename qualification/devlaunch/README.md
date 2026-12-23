@@ -1444,8 +1444,8 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool`,
   `standin`, `agent`, `model`, `task` and `budget`: the rule of that argument or
   file;
-- `agent-file`: the rule of that argument, or the file is not the pinned
-  executable;
+- `agent-file`: the rule of that argument, or the file could not be read or is
+  not the pinned executable;
 - `pack`: the pack's `managed-settings.json` or `guard-hook` in the checkout is
   missing, is a link or is empty, holds a byte that is not printable ASCII or
   LF, does not end in exactly one LF, or does not have the SHA-256 that

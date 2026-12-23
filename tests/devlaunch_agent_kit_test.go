@@ -1099,6 +1099,19 @@ func dlakClaudePin(t *testing.T) {
 	}
 	p.noStubCalled(t, "the refused agent")
 
+	// A file the kit may not read. This test does not run as root, who could.
+	if err := os.Chmod(filepath.Join(tree, dlakSamples, dlakClaude.sample), 0); err != nil {
+		t.Fatal(err)
+	}
+	text, code, p = dlakSampleRun(t, kit, r, out, "claude")
+	if want := "refused: agent-file --agent-file could not be read\n"; code != 2 || text != want {
+		t.Errorf("an unreadable agent: exit %d, %q, want %q", code, text, want)
+	}
+	if _, err := os.Lstat(out); err == nil {
+		t.Error("an unreadable agent: OUT was made")
+	}
+	p.noStubCalled(t, "the unreadable agent")
+
 	// The file is the pinned one when it is checked and another when it is
 	// copied.
 	p = dlakQuiet(t)

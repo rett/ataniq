@@ -1167,9 +1167,15 @@ host_checks() {
     ERR='refused: upstream --upstream is not a folder'
     return 1
   fi
-  if [ -n "$V_PIN" ] && [ "$(sha_stdin < "$AGENT_SRC")" != "$V_PIN" ]; then
-    ERR="refused: $V_OPTION --$V_OPTION is not the pinned executable of $V_WHAT: its SHA-256 is another"
-    return 1
+  if [ -n "$V_PIN" ]; then
+    if [ ! -r "$AGENT_SRC" ] || ! _ah=$(sha_stdin < "$AGENT_SRC"); then
+      ERR="refused: $V_OPTION --$V_OPTION could not be read"
+      return 1
+    fi
+    if [ "$_ah" != "$V_PIN" ]; then
+      ERR="refused: $V_OPTION --$V_OPTION is not the pinned executable of $V_WHAT: its SHA-256 is another"
+      return 1
+    fi
   fi
   return 0
 }
