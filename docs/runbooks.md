@@ -407,11 +407,15 @@ are the canary's, applied here and not confirmed on a scratch lead.
 
 ### 3.2 The before and after check on the provider's account page
 
-Revocation is unverified so far. In pass B run 1 the account page listed Claude
-Code logins as rows named Unknown and none could be matched to the login made in
-the pass. The owner believes that login had already been revoked, which is why
-nothing matched. That belief is not verified, and whether the page can revoke a
-single login is not known. So every login is checked before and after.
+One Claude Code login can be ended alone. The owner has done it on the provider's
+account page for the login of a managed lead, and their other sessions stayed. A
+lead's login is one of the Claude Code entries there. It is not a web, desktop or
+phone session, and ending such a session leaves the lead's login working. How
+soon the provider refuses an ended login is not known. In pass B run 1 the page
+listed Claude Code logins as rows named Unknown and none could be matched to the
+login made in the pass. The owner believes that login had already been revoked,
+which is why nothing matched. That belief is not verified. So every login is
+checked before and after.
 
 1. **Before you log in:** on the provider's account page, write down the rows
    the page lists now. (The kit's step 5 asks for the word `confirmed` for
@@ -422,17 +426,23 @@ single login is not known. So every login is checked before and after.
 3. **After the login:** reload the account page. Note the new row and its
    last-active time. It should fall in the time you logged in. (The kit's step
    15.)
-4. **To revoke:** revoke only that row. If you cannot tell which row it is, say
-   so plainly (the kit accepts `cannot-identify: <what you see>`, and counts it
-   as a finding). A separate throwaway account for the login makes this easy: on
-   it, "log out of all devices" revokes the login completely.
+4. **To revoke:** revoke only that row, the Claude Code entry with the time you
+   noted. Do not end a web, desktop or phone session in its place. If you cannot
+   tell which row it is, say so plainly (the kit accepts
+   `cannot-identify: <what you see>`, and counts it as a finding). A separate
+   throwaway account for the login makes this easy: on it, "log out of all
+   devices" revokes the login completely.
 5. **Confirm after the revoke:** the row is gone from the page. While the lead
    is still running, also press `v` and look (send nothing): the session in the
    sandbox should no longer work. The run kit's step 23 comes after the sandbox
    was stopped, so there only the row can be confirmed.
-6. **If the row is still there, or the session still works:** the revoke did not
-   take. Do it again in the provider's console, and check again. If it still
-   does not work, stop the lead (step 1.7) and go to section 6. Use "log out
+6. **If the row is still there, or the session still works:** how soon the
+   provider refuses an ended login has not been observed, so a session that
+   still works may only be a delay. If the row is gone, wait a few minutes and
+   look again (send nothing) before you conclude anything. If the row is still
+   there, or the session still works after that wait, the revoke did not take.
+   Do it again in the provider's console, and check again. If it still does not
+   work, stop the lead (step 1.7) and go to section 6. Use "log out
    of all devices" only on a separate throwaway account that is used for this
    login alone, never on an account that holds your own sessions.
 

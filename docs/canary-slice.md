@@ -719,13 +719,13 @@ Pass B (one live agent, one run) gave these facts:
   next pass got. The owner's paste is the path that works until then.
 - The agent needed one turn to commit.
 - The unit's memory peak was 450 MB of the 4 GiB ceiling.
-- Revocation is unverified. In run 1 the account page listed Claude Code logins
+- The pass did not show a revocation. The account page listed Claude Code logins
   as rows named Unknown and none matched the login made in the pass. The owner
-  believes the login was already revoked in the provider's console when he
-  revoked it, so no row was left (not checked; whether the page revokes one
-  login is not known). Steps 5 and 23 are a before/after check: the rows before
-  the login, the new row after it, its absence and a dead session after the
-  revoke; `cannot-identify: <what you see>` is still accepted as a finding.
+  believes it was already revoked when they revoked it (not checked). Later one
+  login of a managed lead was ended alone there. How soon the provider refuses
+  it is not known. Steps 5 and 23 are a before/after check: the rows before the
+  login, the new row after it, its absence and a dead session after the revoke;
+  `cannot-identify: <what you see>` is still accepted as a finding.
 
 ## Undo
 
