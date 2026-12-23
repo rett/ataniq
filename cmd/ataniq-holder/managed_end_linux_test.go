@@ -866,11 +866,16 @@ func TestManagedViewerThatNeverReads(t *testing.T) {
 }
 
 // A viewer that is dropped as too slow and reads again later than FlushWait, but
-// within NoticeWait, still gets the reason as its last frame. Both are the
-// managed holder's own.
+// within NoticeWait, still gets the reason as its last frame. FlushWait is the
+// managed holder's own. NoticeWait is wide here, so that a loaded suite cannot
+// close the viewer first. Its real value is held by the Bounds case above and
+// by TestRemovedClientHasNoticeWait in internal/leadholder/serve.
 func TestManagedSlowViewerGetsTheReason(t *testing.T) {
 	const buffers = 64 << 10 // of the kernel (which doubles it) and of the queue
-	r, v := serveRealViewer(t, "LAST WORDS", false, func(c *serve.Config) { c.QueueBytes = buffers })
+	r, v := serveRealViewer(t, "LAST WORDS", false, func(c *serve.Config) {
+		c.QueueBytes = buffers
+		c.NoticeWait = time.Minute
+	})
 	if r == nil {
 		return
 	}
