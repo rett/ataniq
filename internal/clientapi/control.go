@@ -56,7 +56,9 @@ func DecodeReceiptLookup(raw json.RawMessage) (ReceiptLookup, error) {
 
 // DecodeLeadCommand requires the exact field set for this operation. For
 // [OpLeadSend] that is the record of a send, which has the digest of the text.
-// The request to send has the text itself. [DecodeLeadSend] reads it.
+// The request to send has the text itself. [DecodeLeadSend] reads it. The
+// command ID of a send, and its uncertain ID, are message IDs (see
+// [SendHeader]), so that every accepted send has a header line.
 func DecodeLeadCommand(op string, raw json.RawMessage) (LeadCommand, error) {
 	names := []string{"v", "command_id", "launch"}
 	switch op {
@@ -81,8 +83,8 @@ func DecodeLeadCommand(op string, raw json.RawMessage) (LeadCommand, error) {
 		(op != OpBrakeStop && cmd.WindowEpoch == 0) ||
 		(op != OpStartRequest && !validCommandName(cmd.CommandID)) ||
 		(op == OpStartRequest && !controlHex(cmd.Nonce, 16, 64)) ||
-		(op == OpLeadSend && (!controlHex(cmd.TextSHA256, 64, 64) || cmd.UncertainID == cmd.CommandID ||
-			(fields["uncertain_id"] != nil && !validCommandName(cmd.UncertainID)))) ||
+		(op == OpLeadSend && (!controlHex(cmd.TextSHA256, 64, 64) || !validMessageID(cmd.CommandID) || cmd.UncertainID == cmd.CommandID ||
+			(fields["uncertain_id"] != nil && !validMessageID(cmd.UncertainID)))) ||
 		(op == OpLeadStart && (!strings.HasPrefix(cmd.Card, "cc-") || !controlHex(cmd.Card[3:], 32, 32))) {
 		return LeadCommand{}, errors.New("invalid lead command")
 	}

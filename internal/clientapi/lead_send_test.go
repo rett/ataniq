@@ -277,6 +277,80 @@ func TestLeadSendRefusesPointerParams(t *testing.T) {
 	}
 }
 
+func TestLeadSendHeader(t *testing.T) {
+	longestID := "a" + strings.Repeat("9._-", 15) + "zzz"
+	if len(longestID) != 64 {
+		t.Fatalf("the longest ID is %d bytes", len(longestID))
+	}
+	for _, id := range []string{sendID, "a", "0", longestID} {
+		got, err := SendHeader(id)
+		if want := "[ataniq-msg id=" + id + " from=ataniq kind=desk]"; err != nil || got != want {
+			t.Errorf("header of %q is %q, %v", id, got, err)
+		}
+	}
+	if SendKind != "desk" {
+		t.Errorf("kind %q", SendKind)
+	}
+	for _, id := range []string{"", "-a", ".a", "_a", "A", "aB", "a b", "a/b", "a:b", "a]", "a\n", "\u00e9", longestID + "a"} {
+		if got, err := SendHeader(id); got != "" || !errors.Is(err, ErrSendCommandID) {
+			t.Errorf("header of %q is %q, %v", id, got, err)
+		}
+	}
+
+	// The whole text, for the longest text and the longest ID, fits the 4096
+	// bytes of the injection library.
+	s := testSend()
+	s.CommandID, s.Text = longestID, strings.Repeat("a", MaxSendText)
+	whole, err := SendText(s)
+	header, _ := SendHeader(longestID)
+	if err != nil || whole != header+"\n"+s.Text || len(whole) > 4096 || len(header) != 102 {
+		t.Fatalf("whole text of %d bytes with a header of %d, %v", len(whole), len(header), err)
+	}
+	for name, change := range map[string]func(*LeadSend){
+		"command ID": func(s *LeadSend) { s.CommandID = "Secret" },
+		"text":       func(s *LeadSend) { s.Text = "secret\x1b" },
+		"long text":  func(s *LeadSend) { s.Text = "secret" + strings.Repeat("a", MaxSendText) },
+	} {
+		bad := testSend()
+		change(&bad)
+		if got, err := SendText(bad); got != "" || err == nil || strings.Contains(strings.ToLower(err.Error()), "secret") {
+			t.Errorf("%s: %q, %v", name, got, err)
+		}
+	}
+}
+
+// A command ID that a stop accepts need not be a message ID. A send, and the
+// lookup of one, take only a message ID, so that every accepted send has a
+// header.
+func TestLeadSendCommandIDIsMessageID(t *testing.T) {
+	const send = `{"v":1,"command_id":"ID","launch":"` + sendLaunch + `","window_epoch":8,"text":"secret"}`
+	const record = `{"v":1,"command_id":"ID","launch":"` + sendLaunch + `","window_epoch":8,"text_sha256":"` + sendDigest + `"}`
+	const stop = `{"v":1,"command_id":"ID","launch":"` + sendLaunch + `","window_epoch":8}`
+	for _, id := range []string{"Upper", "a/b", "a:b", "-a", "a]", "a" + strings.Repeat("b", 64)} {
+		if _, err := DecodeLeadSend([]byte(strings.Replace(send, "ID", id, 1))); err == nil {
+			t.Errorf("a send with command ID %q accepted", id)
+		}
+		if _, err := DecodeLeadCommand(OpLeadSend, []byte(strings.Replace(record, "ID", id, 1))); err == nil {
+			t.Errorf("a send record with command ID %q accepted", id)
+		}
+		named := strings.Replace(strings.Replace(send, "ID", "a", 1), `"v":1`, `"v":1,"uncertain_id":"`+id+`"`, 1)
+		if _, err := DecodeLeadSend([]byte(named)); err == nil {
+			t.Errorf("a send naming uncertain ID %q accepted", id)
+		}
+	}
+	for _, id := range []string{"Upper", "a/b", "a:b", "-a", "a]"} {
+		if _, err := DecodeLeadCommand(OpLeadStop, []byte(strings.Replace(stop, "ID", id, 1))); err != nil {
+			t.Errorf("a stop with command ID %q refused: %v", id, err)
+		}
+	}
+	// The desk refuses such a send before it writes anything.
+	s := testSend()
+	s.CommandID = "Upper"
+	if line, _, err := deskCall(t, OpLeadSend, s, ""); line != "" || !errors.Is(err, ErrSendCommandID) {
+		t.Fatalf("sent %q, %v", line, err)
+	}
+}
+
 func TestLeadSendReceipt(t *testing.T) {
 	for _, want := range []LeadReceipt{
 		{Result: "done", Launch: sendLaunch},

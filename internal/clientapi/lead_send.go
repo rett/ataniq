@@ -12,9 +12,76 @@ import (
 )
 
 // MaxSendText is the longest text of a [LeadSend], in bytes. The whole text
-// that reaches a lead is at most 4096 bytes and starts with a header line. 256
-// bytes are kept for that line, so a text accepted here is never too long later.
+// that reaches a lead, [SendText], is at most 4096 bytes and starts with the
+// header line and a newline. 256 bytes are kept for those, and the longest
+// header line, with a command ID of 64 bytes, is 102 bytes, so a text accepted
+// here is never too long later.
 const MaxSendText = 4096 - 256
+
+// SendKind is the kind word of the header line of a desk send.
+const SendKind = "desk"
+
+// maxMessageID is the longest message ID of the holder's inject operation.
+const maxMessageID = 64
+
+// ErrSendCommandID is the error of [SendHeader] and [SendText] for a command
+// ID that is not a message ID.
+var ErrSendCommandID = errors.New("clientapi: the command ID of a send is not a message ID")
+
+// validMessageID reports whether s is a message ID of the holder's inject
+// operation: [a-z0-9][a-z0-9._-]{0,63}. It is the rule of CheckMessageID in
+// internal/leadholder/wire, written here because this package may import no
+// other package of the repository but peercred. It is also the name grammar
+// of the injection library's header. Every such ID is a valid command ID.
+func validMessageID(s string) bool {
+	if len(s) < 1 || len(s) > maxMessageID {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		alnum := c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+		if !alnum && (i == 0 || (c != '.' && c != '_' && c != '-')) {
+			return false
+		}
+	}
+	return true
+}
+
+// SendHeader returns the header line that the daemon puts before the text of
+// a [LeadSend], without its newline:
+//
+//	[ataniq-msg id=<commandID> from=ataniq kind=desk]
+//
+// The command ID is the message ID. A command ID that is not a message ID is
+// [ErrSendCommandID]. The desk shows this line before the text when it asks
+// to confirm a send, and the daemon writes it, so the two cannot differ.
+//
+// This package may not import the injection library. The daemon's send
+// handler must therefore check, with a test of its own, that SendHeader
+// equals that library's header line for the same ID, the sender ataniq and
+// the kind [SendKind]. It must also still apply the library's body rule
+// (command.CheckBody) to the text, which [CheckSendText] does not.
+func SendHeader(commandID string) (string, error) {
+	if !validMessageID(commandID) {
+		return "", ErrSendCommandID
+	}
+	return "[ataniq-msg id=" + commandID + " from=ataniq kind=" + SendKind + "]", nil
+}
+
+// SendText returns the whole text that reaches the lead: [SendHeader] of the
+// command ID, a newline and the text. A text that [CheckSendText] refuses is
+// its error, so the result is never over 4096 bytes. No error repeats the
+// text.
+func SendText(s LeadSend) (string, error) {
+	header, err := SendHeader(s.CommandID)
+	if err != nil {
+		return "", err
+	}
+	if err := CheckSendText(s.Text); err != nil {
+		return "", err
+	}
+	return header + "\n" + s.Text, nil
+}
 
 // The reasons of a send's receipt with the result "not-done": nothing was
 // written to the lead. A send can also end with a reason that other commands

@@ -184,8 +184,9 @@ var errSubmitPointer = fmt.Errorf("%w: a submitted lead command must be a LeadCo
 
 // Call retains the local reconciliation ID on an ambiguous response to a
 // submitted lead command. The broker propagates this error after terminal
-// restoration, when the pending-command display is already gone. A text that
-// [CheckSendText] refuses is never sent, and the error is [ErrSendText].
+// restoration, when the pending-command display is already gone. A send that
+// [SendText] refuses, for its text or its command ID, is never sent, and the
+// error is that of [SendText].
 //
 // The ID is read from a [LeadCommand] or a [LeadSend] value. A pointer to
 // either, for one of the four submitting operations, and any params of
@@ -199,7 +200,7 @@ func (d *DeskClient) Call(ctx context.Context, target, op string, params, result
 	case LeadCommand:
 		id, submits = cmd.CommandID, commands
 	case LeadSend:
-		if err := CheckSendText(cmd.Text); err != nil {
+		if _, err := SendText(cmd); err != nil {
 			return err
 		}
 		id, submits = cmd.CommandID, op == OpLeadSend
