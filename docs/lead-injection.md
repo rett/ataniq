@@ -1044,9 +1044,10 @@ bluntly as we can state them.
   with no queue, no journal and no retry.
 - A holder that implements `Session`, `Locked` and `View`. The scratch-only
   holder of [the lead holder guide](lead-holder.md) has the PTY, the emulator
-  and the input lock, and does not implement them. A build with the
-  `ataniq_canary` tag has the bridge `internal/leadholder/injectbridge`, which
-  does, for canary mode only.
+  and the input lock, and does not implement them. The bridge
+  `internal/leadholder/injectbridge` does. It builds with the `ataniq_canary`
+  or the `ataniq_devlaunch` tag, never in a build without a tag, and only
+  canary mode uses it.
 - Delivery confirmation from the agent's conversation file, and the rules for
   the daemon that go with it (see [Durable commands](#durable-commands)). None
   of it is built.
@@ -1065,7 +1066,10 @@ bluntly as we can state them.
   answers with a result, except in a build with the `ataniq_canary` tag, in
   canary mode with `--inject`: there it checks the header against the message
   ID, delivers one message at a time and answers ok with the result (see
-  [the canary slice guide](canary-slice.md#the-result-and-its-evidence)).
+  [the canary slice guide](canary-slice.md#the-result-and-its-evidence)). The
+  handler that does this builds with the `ataniq_canary` or the
+  `ataniq_devlaunch` tag, never in a build without a tag, and only canary mode
+  gives it a deliverer.
 - The notices to the owner, including "this lead is waiting for an approval".
 - The sandbox. [The lead sandbox guide](lead-sandbox.md) describes a proposal,
   unqualified, that nothing here runs in, except in canary mode.

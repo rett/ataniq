@@ -589,7 +589,7 @@ keeps. A cap that is hit is counted, not silent.
 | One PTY read | 64 KiB; a longer burst is several chunks | none |
 | Terminal replies waiting for the input lock | 64 KiB | `reply_dropped_chunks`, `reply_dropped_bytes` |
 | Output the reader holds while a fence has the input lock | 4 MiB; the reader waits for room and drops nothing | `held_output_full` |
-| Connections | one writer and one viewer; at most 4 connections waiting for their Hello; at most 4 tickets waiting for their Hello, and in practice 2, because the holder keeps one ticket for each place; 8 control requests at once | `attach_refused_busy` (the place is taken), `attach_refused_handshake_full`, `control_refused_other` (a control request that is refused, a ticket refused with `busy` and the 8-request cap included, and a request that cannot be read; a wrong epoch and a peer that is not the daemon have counters of their own, and a refused `inject` is logged but not counted, except in a build with the `ataniq_canary` tag whose holder has a deliverer: there the `busy` and `bad-request` refusals of `inject` are counted here) |
+| Connections | one writer and one viewer; at most 4 connections waiting for their Hello; at most 4 tickets waiting for their Hello, and in practice 2, because the holder keeps one ticket for each place; 8 control requests at once | `attach_refused_busy` (the place is taken), `attach_refused_handshake_full`, `control_refused_other` (a control request that is refused, a ticket refused with `busy` and the 8-request cap included, and a request that cannot be read; a wrong epoch and a peer that is not the daemon have counters of their own, and a refused `inject` is logged but not counted, except in a build with the `ataniq_canary` or the `ataniq_devlaunch` tag whose holder has a deliverer (only canary mode gives one): there the `busy` and `bad-request` refusals of `inject` are counted here) |
 | Send buffer | 1 MiB of output for each client, plus one queued snapshot outside it | `resyncs`, `too_slow_disconnects`, `stalled_disconnects` |
 | Frame payload | 64 KiB from a client, 1 MiB from the holder, 64 KiB on the control socket | `bad_frames`; the connection is closed |
 | Snapshot frame | 19 MiB | the snapshot is not taken (`snapshot_errors`) |
@@ -665,8 +665,9 @@ that could take them. Its sequence number starts at 1 in each holder process, so
 a restart shows as the number going back to 1. An event is one write and
 survives a crash of the holder, but is not synced to disk each time.
 
-In a build with the `ataniq_canary` tag, whose holder was given a deliverer
-(canary mode with `--inject`), an accepted `inject` request logs up to three
+In a build with the `ataniq_canary` or the `ataniq_devlaunch` tag, whose
+holder was given a deliverer (only canary mode with `--inject` gives one; a
+build without a tag has none), an accepted `inject` request logs up to three
 `inject` events, each with the message ID, the command ID and the SHA-256 of
 the text in hex, never the text: one with the outcome `started`; one with the
 answer, its outcome and reason and the state `written-` and the amount written;

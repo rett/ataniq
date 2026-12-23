@@ -61,7 +61,7 @@ What it does not do:
 operations, the router's canary half, the config, provisioning, the owner's two
 commands and the flag) starts with `//go:build linux && ataniq_canary`, and the package that
 holds the command table, `internal/leadcontrol`, has no untagged file, like the
-canary's four library packages. The router's lifecycle half
+canary's other library packages. The router's lifecycle half
 (`internal/leaddaemon/router_linux.go`: the role map, the preflight, the holder
 command with the authority tag, the limits) is untagged and has no untagged
 caller yet. The wire values and the console's side (the
