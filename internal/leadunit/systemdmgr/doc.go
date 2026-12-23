@@ -117,8 +117,10 @@
 //     a(sbbs), with one entry: ConditionPathExists, trigger false, negate
 //     false, the go-file as its parameter, and, only for a workload whose spec
 //     has one, SupplementaryGroups, signature as, with exactly one entry, the
-//     decimal id of the launcher's render gate group) and the stdio
-//     descriptors; then the description (display text), the working
+//     decimal id of the launcher's render gate group); for a workload
+//     [leadunit.NetworkProperties], IPAddressDeny and IPAddressAllow, signature
+//     a(iayu), one entry per prefix: the address family, the address bytes and
+//     the prefix length; and the stdio descriptors; then the description (display text), the working
 //     directory, the environment and the command, as at user scope. The descriptors are the numbered "h"
 //     arguments of busctl: a holder has StandardInputFileDescriptor h 3 and, so
 //     that its input descriptor does not also become its output (systemd
@@ -179,7 +181,10 @@
 // the strings of a local busctl and libsystemd-shared (systemd 262) and not
 // from a run: busctl's numbered descriptor arguments (the oldest version that
 // has them is not known); Conditions a(sbbs) and the Standard*FileDescriptor
-// properties on a transient system service; that a failed condition leaves the
+// properties on a transient system service; that systemd takes the two address
+// lists a(iayu) as written here and filters by them (the unit proof of
+// qualification/devlaunch sets them in the same form, in a call of its own, and
+// the launcher proves them after each start); that a failed condition leaves the
 // unit inactive without running ExecStart; and that the holder's explicit
 // journal outputs keep the terminal's master off its standard output. Each is a
 // case for the qualification run on a disposable host (N2 section 8).

@@ -106,6 +106,9 @@ func (s Spec) validateUnbound() error {
 	if len(s.SupplementaryGroups) != 0 {
 		return fmt.Errorf("%w: supplementary groups are set on a spec that is not bound", ErrInvalidSpec)
 	}
+	if s.Network != nil {
+		return fmt.Errorf("%w: a network limit is set on a spec that is not bound", ErrInvalidSpec)
+	}
 	return nil
 }
 
@@ -127,7 +130,22 @@ func (s Spec) validateBound() error {
 	if err := s.validateGroups(); err != nil {
 		return err
 	}
+	if err := s.validateNetwork(); err != nil {
+		return err
+	}
 	return s.validateStdio()
+}
+
+// validateNetwork checks the network limit of a bound spec: a holder never has
+// one, and a workload's must be of the form [Network.Validate] accepts.
+func (s Spec) validateNetwork() error {
+	switch {
+	case s.Network == nil:
+		return nil
+	case s.Bound.Purpose != unitid.Workload:
+		return fmt.Errorf("%w: a network limit is set on a %s; only a workload has one", ErrInvalidSpec, s.Bound.Purpose)
+	}
+	return s.Network.Validate()
 }
 
 // validateGroups checks the supplementary groups of a bound spec: none, or,
@@ -151,10 +169,10 @@ func (s Spec) validateGroups() error {
 // validateBoundIdentity checks the members of a bound spec that say which unit
 // it is: the tuple, the purpose, the derived name, the epoch, the intent, the
 // parent, the user and the slice. It does not look at the group, the go-file,
-// the stdio, the argv or the working directory, which a caller that only
-// recognises a unit (the check before a signal, after a restart that lost the
-// descriptors) does not have. Every refusal wraps [ErrInvalidSpec] and names
-// the member.
+// the stdio, the network limit, the argv or the working directory, which a
+// caller that only recognises a unit (the check before a signal, after a
+// restart that lost the descriptors) does not have. Every refusal wraps
+// [ErrInvalidSpec] and names the member.
 func (s Spec) validateBoundIdentity() error {
 	b := s.Bound
 	if err := b.Tuple.Validate(); err != nil {
@@ -271,7 +289,8 @@ func validGoFilePath(p string) error {
 // ConditionPathExists, the last with the go-file path as its value, and, only
 // for a spec with [Spec.SupplementaryGroups], SupplementaryGroups with the ids
 // in decimal, separated by single blanks (a valid spec has exactly one). It
-// returns nil for an unbound spec. The stdio descriptors are not properties:
+// returns nil for an unbound spec. The network limit of a workload has its own
+// list, [NetworkProperties]. The stdio descriptors are not properties:
 // the manager that starts the unit hands them over by its own call. The caller
 // owns the returned slice. ManagedProperties does not validate the spec:
 // [Spec.Validate] does.
@@ -304,9 +323,9 @@ func ManagedProperties(s Spec) []Property {
 // It returns an error wrapping [ErrInvalidSpec] when spec is not a bound spec
 // whose identity members are valid (the tuple, the purpose, the derived name,
 // the epoch, the intent, the parent, the user and the slice; the group, the
-// go-file, the stdio, the argv and the working directory are not looked at, so
-// a spec rebuilt after a restart, with no descriptors, can be checked), one
-// wrapping [ErrNotLoaded] when st is not loaded, and otherwise nil
+// go-file, the stdio, the network limit, the argv and the working directory are
+// not looked at, so a spec rebuilt after a restart, with no descriptors, can be
+// checked), one wrapping [ErrNotLoaded] when st is not loaded, and otherwise nil
 // only when all of these hold, each failure wrapping [ErrUnbound] and naming
 // the check:
 //

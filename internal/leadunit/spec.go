@@ -3,6 +3,7 @@ package leadunit
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"path"
 	"strconv"
 	"strings"
@@ -190,8 +191,8 @@ type Spec struct {
 	// Bound is set for a unit of a managed launch: the U1 tuple and the
 	// purpose its name derives from (see [Bound]). It is nil for every other
 	// unit, a scratch lead's included, which is started and checked as before.
-	// The members after it (User, Group, Slice, GoFile, Stdio and
-	// SupplementaryGroups) are for a bound spec only: on an unbound spec each
+	// The members after it (User, Group, Slice, GoFile, Stdio,
+	// SupplementaryGroups and Network) are for a bound spec only: on an unbound spec each
 	// must be zero, and [Spec.Validate] refuses it otherwise.
 	Bound *Bound
 	// User is the account the unit runs as: 1 to 31 bytes of [a-z0-9_-]
@@ -217,6 +218,11 @@ type Spec struct {
 	// on a bound workload spec only, with exactly one id that [ValidGroupID]
 	// accepts; [ManagedProperties] lists it as SupplementaryGroups.
 	SupplementaryGroups []uint32
+	// Network is the network limit of a bound workload unit. A holder and a
+	// spec that is not bound never have one. It is no part of the unit's
+	// identity: [MatchBound] does not look at it, so a stop never depends on
+	// it. See [Network].
+	Network *Network
 }
 
 // The bounds of [ValidGroupID]: the most a canonical id may be, and the range
@@ -309,9 +315,10 @@ func validEnvName(name string) bool {
 // Validate returns an error wrapping [ErrInvalidSpec] when the spec is not one
 // a unit may be started from. A spec with [Spec.Bound] set must also satisfy
 // every rule of [Bound], the name derived by internal/unitid among them;
-// a spec without it must have User, Group, Slice, GoFile, Stdio and
-// SupplementaryGroups all zero, and only a bound workload spec may have
-// SupplementaryGroups, with exactly one id that [ValidGroupID] accepts.
+// a spec without it must have User, Group, Slice, GoFile, Stdio,
+// SupplementaryGroups and Network all zero, and only a bound workload spec may
+// have SupplementaryGroups, with exactly one id that [ValidGroupID] accepts,
+// and a Network, whose lists [Network.Validate] accepts.
 // The rules for the rest are: a unit name that [ValidateUnitName] refuses; an
 // epoch of 0; an intent that is empty, longer than 128 bytes or outside
 // [A-Za-z0-9:_.@-] (the intent is read back from the description, which has
@@ -449,6 +456,9 @@ func (s Spec) clone() Spec {
 	if s.Limits != nil {
 		l := *s.Limits
 		s.Limits = &l
+	}
+	if s.Network != nil {
+		s.Network = &Network{Deny: append([]netip.Prefix(nil), s.Network.Deny...), Allow: append([]netip.Prefix(nil), s.Network.Allow...)}
 	}
 	if s.Bound != nil {
 		b := *s.Bound

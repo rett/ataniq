@@ -37,9 +37,12 @@
 // Group, Slice, GoFile (the ConditionPathExists of the one-use unit) and the
 // descriptors of its [Stdio], and a workload may carry one supplementary group
 // ([Spec.SupplementaryGroups], the launcher's render gate group);
-// [ManagedProperties] lists all but the descriptors as properties. A
-// supplementary group is not part of what [MatchBound] compares: it is set at
-// the start and is no part of the unit's identity. A spec without Bound is a
+// [ManagedProperties] lists all but the descriptors as properties. A workload
+// also carries its network limit ([Network]), the address prefixes its control
+// group is denied and allowed, which [NetworkProperties] lists as the two
+// properties it sets; a holder never has one. Neither the supplementary group
+// nor the network limit is part of what [MatchBound] compares: both are set at
+// the start and are no part of the unit's identity. A spec without Bound is a
 // scratch lead's: it keeps its legacy name and its v1 description, and a unit
 // of a legacy name is never taken for a managed one.
 //
