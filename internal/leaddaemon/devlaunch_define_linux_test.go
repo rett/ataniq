@@ -94,26 +94,49 @@ func refuseDefine(t *testing.T, x *mrRun, m *managedDaemon, project, code string
 // sampleRuntime is the runtime and version of the golden's inputs object.
 const sampleRuntime = `"runtime":"claude","runtime_version":"2.1.325"`
 
-// provisionWords rewrites the sample's inputs file with the card's class, name,
-// build and permission mode and the runtime members of the inputs object.
-func provisionWords(t *testing.T, x *mrRun, class, name, build, mode, runtime string) []byte {
+// provisionEdited writes the sample's inputs file with an edit of its members.
+func provisionEdited(t *testing.T, x *mrRun, edit func(*managedprovision.Managed)) []byte {
 	t.Helper()
 	m, err := managedprovision.Decode(sampleInputs(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(m.Inputs, []byte(sampleRuntime)) {
-		t.Fatal("the golden's runtime members moved")
-	}
-	p := &m.Card.Provider
-	p.Class, p.Name, p.Build, p.PermissionMode = class, name, build, mode
-	m.Inputs = bytes.Replace(m.Inputs, []byte(sampleRuntime), []byte(runtime), 1)
+	edit(&m)
 	raw, err := managedprovision.Encode(m)
 	if err != nil {
 		t.Fatal(err)
 	}
 	provisionDefineProject(t, x, "sample", raw)
 	return raw
+}
+
+// provisionWords rewrites the sample's inputs file with the card's class, name,
+// build and permission mode and the runtime members of the inputs object.
+func provisionWords(t *testing.T, x *mrRun, class, name, build, mode, runtime string) []byte {
+	t.Helper()
+	return provisionEdited(t, x, func(m *managedprovision.Managed) {
+		if !bytes.Contains(m.Inputs, []byte(sampleRuntime)) {
+			t.Fatal("the golden's runtime members moved")
+		}
+		p := &m.Card.Provider
+		p.Class, p.Name, p.Build, p.PermissionMode = class, name, build, mode
+		m.Inputs = bytes.Replace(m.Inputs, []byte(sampleRuntime), []byte(runtime), 1)
+	})
+}
+
+// standInEdits each take one part of the kit's stand-in shape away.
+var standInEdits = map[string]func(*managedprovision.Managed){
+	"another name": func(m *managedprovision.Managed) { m.Card.Provider.Name = "claude" },
+	"another mode": func(m *managedprovision.Managed) { m.Card.Provider.PermissionMode = "plan" },
+	"an argument": func(m *managedprovision.Managed) {
+		m.Agent.Argv = append(m.Agent.Argv, "--permission-mode=bypassPermissions")
+	},
+	"an environment":          func(m *managedprovision.Managed) { m.Agent.Env = []string{"SAMPLE_MODE=1"} },
+	"another agent's hash":    func(m *managedprovision.Managed) { m.Agent.SHA256 = strings.Repeat("ab", 32) },
+	"another agent's file":    func(m *managedprovision.Managed) { m.Agent.Argv[0] = "/ataniq/agent/claude" },
+	"a build without a hash":  func(m *managedprovision.Managed) { m.Card.Provider.Build = "ataniq-canary-standin" },
+	"a build without a file":  func(m *managedprovision.Managed) { m.Card.Provider.Build = "sha256:" + m.Agent.SHA256 },
+	"a build with more words": func(m *managedprovision.Managed) { m.Card.Provider.Build += " " },
 }
 
 func sampleRequested(t *testing.T, m *managedDaemon) leadregistry.Requested {
@@ -148,14 +171,10 @@ func TestManagedDefineProfile(t *testing.T) {
 			return leadregistry.Requested{Provider: p, Version: version, Model: "in-definition", Effort: "in-definition",
 				PermissionMode: mode, AccessMode: "workspace"}
 		}
-		// The class alone chooses: the other words do not turn a stand-in into
-		// a provider, and a stand-in's name and build are not the runtime's.
 		for _, c := range []struct {
 			name, class, card, build, mode, runtime string
 			want                                    leadregistry.Requested
 		}{
-			{"stand-in", "stand-in", "standin", "sample build", "none", sampleRuntime, devStandInRequested()},
-			{"stand-in with provider words", "stand-in", "claude", "2.1.325", "plan", sampleRuntime, devStandInRequested()},
 			{"ask", "ask", "claude", "2.1.325", "manual", sampleRuntime, provider("claude", "2.1.325", "manual")},
 			{"plan", "plan", "claude", "2.1.325", "plan", sampleRuntime, provider("claude", "2.1.325", "plan")},
 			{"accept-edits", "accept-edits", "claude", "2.1.325", "acceptEdits", sampleRuntime, provider("claude", "2.1.325", "acceptEdits")},
@@ -171,6 +190,28 @@ func TestManagedDefineProfile(t *testing.T) {
 				defineSample(t, m, "unchanged")
 			})
 		}
+	})
+	// The kit's own golden is the stand-in's one shape.
+	t.Run("StandInOfTheKit", func(t *testing.T) {
+		x, m := setup(t)
+		provisionDefineProject(t, x, "sample", sampleInputs(t))
+		defineSample(t, m, "defined")
+		if got := sampleRequested(t, m); got != devStandInRequested() || got.Digest() != standInDigest {
+			t.Fatalf("recorded %+v", got)
+		}
+	})
+	t.Run("StandInOfAnotherShape", func(t *testing.T) {
+		x, m := setup(t)
+		for name, edit := range standInEdits {
+			t.Run(name, func(t *testing.T) {
+				provisionEdited(t, x, edit)
+				refuseDefine(t, x, m, "sample", "card-provider")
+			})
+		}
+		t.Run("provider words", func(t *testing.T) {
+			provisionWords(t, x, "stand-in", "claude", "2.1.325", "plan", sampleRuntime)
+			refuseDefine(t, x, m, "sample", "card-provider")
+		})
 	})
 	t.Run("ChangedFileUpdates", func(t *testing.T) {
 		x, m := setup(t)
@@ -311,38 +352,54 @@ func TestStartCardComparesTheRecord(t *testing.T) {
 			t.Fatalf("card %+v", card.Start)
 		}
 	})
-	// The record equals the file in both cases below: the card's words alone
-	// are untrue, and the journal's code shows that the rule on them refused.
-	truthful := func(t *testing.T, x *mrRun) {
+	// The record a define would make of the changed file is the lead's own in
+	// every case below, so the journal's code shows that a rule on the card's
+	// words refused, and not the comparison of the records.
+	provider := func(t *testing.T, x *mrRun) {
 		t.Helper()
 		provisionWords(t, x, "accept-edits", "claude", "2.1.325", "acceptEdits", sampleRuntime)
 	}
-	untrue := map[string]func(*testing.T, *mrRun){
-		"name": func(t *testing.T, x *mrRun) {
-			provisionWords(t, x, "accept-edits", "codex", "2.1.325", "acceptEdits", sampleRuntime)
-		},
-		"build": func(t *testing.T, x *mrRun) {
-			provisionWords(t, x, "accept-edits", "claude", "2.1.326", "acceptEdits", sampleRuntime)
-		},
+	standIn := func(t *testing.T, x *mrRun) {
+		t.Helper()
+		provisionDefineProject(t, x, "sample", sampleInputs(t))
 	}
-	const cardLine = "start plan of sample/lead: refused card-provider\n"
-	for name, change := range untrue {
-		t.Run("UntrueCardAfterDefine/"+name, func(t *testing.T) {
+	type untrueCard struct {
+		name, code       string
+		truthful, change func(*testing.T, *mrRun)
+		shown            [4]string // the truthful card's name, build, mode and class
+	}
+	providerShown := [4]string{"claude", "2.1.325", "acceptEdits", "accept-edits"}
+	cases := []untrueCard{
+		{"name", "card-provider", provider, func(t *testing.T, x *mrRun) {
+			provisionWords(t, x, "accept-edits", "codex", "2.1.325", "acceptEdits", sampleRuntime)
+		}, providerShown},
+		{"build", "card-provider", provider, func(t *testing.T, x *mrRun) {
+			provisionWords(t, x, "accept-edits", "claude", "2.1.326", "acceptEdits", sampleRuntime)
+		}, providerShown},
+	}
+	for name, edit := range standInEdits {
+		cases = append(cases, untrueCard{"stand-in with " + name, "card-provider", standIn,
+			func(t *testing.T, x *mrRun) { provisionEdited(t, x, edit) },
+			[4]string{"standin", "ataniq-canary-standin sha256:bd2566bb70eeb7b525c14247b83f80e8457f1a344dc71dbd9dd67ae81e83a39c", "none", "stand-in"}})
+	}
+	for _, c := range cases {
+		cardLine := "start plan of sample/lead: refused " + c.code + "\n"
+		t.Run("UntrueCardAfterDefine/"+c.name, func(t *testing.T) {
 			x, f := setup(t, nil)
-			truthful(t, x)
+			c.truthful(t, x)
 			defineSample(t, f.m, "defined")
 			f.openWindow(t, "sample")
-			change(t, x)
-			refused(t, x, f, "card-provider")
+			c.change(t, x)
+			refused(t, x, f, c.code)
 
-			truthful(t, x)
+			c.truthful(t, x)
 			id := f.card()
 			card, _ := f.pendingStartCard(id)
-			if p := card.Start.Provider; p.Name != "claude" || p.Build != "2.1.325" || p.PermissionMode != "acceptEdits" || p.Class != "accept-edits" {
+			if p := card.Start.Provider; [4]string{p.Name, p.Build, p.PermissionMode, p.Class} != c.shown {
 				t.Fatalf("the card's provider is %+v", p)
 			}
 			f.approve(id)
-			change(t, x)
+			c.change(t, x)
 			before := x.log.String()
 			if r := f.start(id, "changed-file"); r.OK || len(f.home.calls) != 0 {
 				t.Fatalf("a start of a changed file: %+v, binds %d", r, len(f.home.calls))
@@ -351,9 +408,9 @@ func TestStartCardComparesTheRecord(t *testing.T) {
 				t.Fatalf("journal %q", log)
 			}
 		})
-		t.Run("UntrueCardAtTheRechecks/"+name, func(t *testing.T) {
+		t.Run("UntrueCardAtTheRechecks/"+c.name, func(t *testing.T) {
 			x, f := setup(t, nil)
-			truthful(t, x)
+			c.truthful(t, x)
 			defineSample(t, f.m, "defined")
 			f.openWindow(t, "sample")
 			id := f.card()
@@ -364,7 +421,7 @@ func TestStartCardComparesTheRecord(t *testing.T) {
 				if err := rc.recheck(ctx, adm, true); err != nil {
 					t.Errorf("the recheck of an unchanged file: %v", err)
 				}
-				change(t, x)
+				c.change(t, x)
 				for _, beforeBind := range []bool{true, false} {
 					before := x.log.String()
 					err := rc.recheck(ctx, adm, beforeBind)

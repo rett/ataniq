@@ -112,8 +112,15 @@ policy's classes `no-prompt` and `bypass` and every unknown class
 card and each recheck of a start apply the same rules, so a file changed after
 define is refused there too. Define has no launch policy: whether the mode is
 one of the provider's, and whether the class is that mode's, stays root's
-statement. The class `stand-in` is the one exception. It marks the stand-in
-agent, whose other words are not compared.
+statement.
+
+The class `stand-in` is the one class that is not the policy's. It is accepted
+only in the shape the agent kit writes: `name` is `standin`, `permission_mode` is
+`none`, `agent.argv` is one word, `agent.env` is empty, and `build` is the file
+name in `agent.argv`, a space and `sha256:` with `agent.sha256`. Any other shape
+is refused with `card-provider`, by define, the start card and each recheck. The
+card so shows the file name and the hash of what starts. Nothing checks that the
+file is the project's stand-in.
 
 ## Root's words on the start card
 

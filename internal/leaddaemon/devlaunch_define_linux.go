@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path"
 	"strings"
 
 	"ataniq/internal/assignment"
@@ -95,6 +96,9 @@ func devRequested(m managedprovision.Managed) (leadregistry.Requested, error) {
 	card := m.Card.Provider
 	switch pack.ModeClass(card.Class) {
 	case devClassStandIn:
+		if !devStandInShape(card, m.Agent) {
+			return leadregistry.Requested{}, errors.New(defineCardProvider)
+		}
 		return devStandInRequested(), nil
 	case pack.Ask, pack.Plan, pack.AcceptEdits:
 	default:
@@ -119,6 +123,16 @@ func devRequested(m managedprovision.Managed) (leadregistry.Requested, error) {
 	}
 	return leadregistry.Requested{Provider: p, Version: *version, Model: devInDefinition, Effort: devInDefinition,
 		PermissionMode: card.PermissionMode, AccessMode: "workspace"}, nil
+}
+
+// devStandInShape reports whether the file is a stand-in as the agent kit
+// (qualification/devlaunch/agent-kit.sh) writes it. The class comes from the
+// file the rules limit, so without this the one word would switch them off. The
+// agent has no argument and no environment, and the card's build names its file
+// and its hash.
+func devStandInShape(card managedprovision.CardProvider, agent managedprovision.Agent) bool {
+	return card.Name == "standin" && card.PermissionMode == "none" && len(agent.Argv) == 1 && len(agent.Env) == 0 &&
+		card.Build == path.Base(agent.Argv[0])+" sha256:"+agent.SHA256
 }
 
 // The dev stand-in has no provider. Its actual executable is root's input.
