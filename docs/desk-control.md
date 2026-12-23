@@ -485,7 +485,8 @@ outcome as unknown and names the local command ID.
 
 On the authenticated parent stream, `window.request` takes `targets`
 (each with the directory's `target` and full `launch_id`), `ops` (stop,
-start or both) and a hexadecimal `nonce`. The selected target must appear in
+start or both, and `send` where the row's status offers it; see
+[when send is offered](#when-send-is-offered)) and a hexadecimal `nonce`. The selected target must appear in
 the list. For a lead awaiting its first launch, send an empty `launch_id`. Only
 a row confirmed by a fresh home snapshot qualifies. If that first-launch row
 becomes stale, hello and the desk withhold both start controls until it is fresh again. The seat card shows
@@ -779,7 +780,10 @@ a durable admitted record in the control journal. The daemon never sends a
 message again by itself: there is no retry, queue or timer. The expected turn
 of the admission is zero. A principal may have six sends admitted in any
 minute; this count starts again at a daemon restart. A refused, malformed or
-unoffered send writes nothing to the lead.
+unoffered send writes nothing to the lead. The daemon takes one send at a
+time for all leads, so a holder that does not answer delays every other
+send, for up to twice the holder's 30-second control timeout plus the
+connect.
 
 The text exists only for the length of the request. The control journal, the
 receipt, the log and every error hold the command ID, the launch, the SHA-256

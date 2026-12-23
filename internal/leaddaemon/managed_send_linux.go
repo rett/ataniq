@@ -78,13 +78,18 @@ type sendHolders interface {
 // ID and the launch ID.
 type sendLaunch struct{ target, launch string }
 
-// managedSends is the state of lead.send. mu serializes sends, so that a send
-// sees the result of the one before it.
+// managedSends is the state of lead.send.
 type managedSends struct {
 	permit  func() error
 	holders sendHolders
 	now     func() time.Time
 
+	// mu serializes sends, so that a send sees the result of the one before
+	// it. It is one mutex for the daemon, held across the holder's status
+	// call, the admission and the inject call: one holder that does not
+	// answer delays every lead's send, from any principal, by up to twice
+	// managedControlTimeout plus the dial, and a request that waits for mu
+	// does not watch its context.
 	mu sync.Mutex
 	// locks holds, for each locked launch, the command ID of the launch's
 	// latest send that the journal holds uncertain, whether or not it
