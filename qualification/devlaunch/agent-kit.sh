@@ -772,8 +772,12 @@ judge_task() {
 # load_pack: the pack's settings and guard hook, as T_MS and T_GH without the
 # final LF. The kit writes them back with one LF, so a file is refused unless
 # that gives its bytes again. A CR LF ending would pass that and leave a hook
-# that cannot run, hence plain_text.
+# that cannot run, hence plain_text. Each file must also be the one whose line
+# golden-claude/SHA256SUMS holds: nothing after this kit judges the hook, and the
+# holder would refuse other settings only at the start.
 load_pack() {
+  _ps=$ST/golden-claude/SHA256SUMS _psums=''
+  if [ ! -L "$_ps" ] && [ -f "$_ps" ] && [ -r "$_ps" ]; then _psums=$NL$(cat < "$_ps")$NL; fi
   for _pf in managed-settings.json guard-hook; do
     _pp=$REPO/$K_CLAUDE_PACK/$_pf
     if [ -L "$_pp" ] || [ ! -f "$_pp" ] || [ ! -r "$_pp" ]; then
@@ -789,6 +793,13 @@ load_pack() {
       ERR="refused: pack $_pf does not end in exactly one LF, or could not be hashed"
       return 1
     fi
+    case $_psums in
+      *"$NL$_ph  $_pf$NL"*) ;;
+      *)
+        ERR="refused: pack $_pf does not have the SHA-256 that agent-kit-self-test/golden-claude/SHA256SUMS holds for it"
+        return 1
+        ;;
+    esac
     case $_pf in
       guard-hook) T_GH=$_pt ;;
       *) T_MS=$_pt ;;

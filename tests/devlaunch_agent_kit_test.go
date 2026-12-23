@@ -524,9 +524,15 @@ func dlakWriteRefused(t *testing.T, want string, args ...string) {
 // dlakWriteRefusedAs is dlakWriteRefused with an id that prints 0 when asked.
 func dlakWriteRefusedAs(t *testing.T, idZero bool, want string, args ...string) {
 	t.Helper()
+	dlakWriteRefusedBy(t, "", idZero, want, args...)
+}
+
+// dlakWriteRefusedBy is dlakWriteRefusedAs with the kit of a copied tree.
+func dlakWriteRefusedBy(t *testing.T, script string, idZero bool, want string, args ...string) {
+	t.Helper()
 	p := dlakPath(t, append(slices.Clone(dlakForbidden), "stat", "ls", "mkdir", "cp"), idZero)
 	out := filepath.Join(t.TempDir(), "out")
-	text, code := dlakRun(t, dlakRunOpts{plain: p}, append([]string{"--write", out}, args...)...)
+	text, code := dlakRun(t, dlakRunOpts{script: script, plain: p}, append([]string{"--write", out}, args...)...)
 	if code != 2 || !strings.HasPrefix(text, want) {
 		t.Errorf("the write with %q exited %d with %q, want exit 2 and %q", args, code, text, want)
 	}
@@ -1171,6 +1177,57 @@ func dlakClaudePackFiles(t *testing.T) {
 		if err := os.WriteFile(path, good, 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// A file that could be written back and run, but is not the one whose hash
+	// the golden sums hold: an edited file, sums without its line, no sums. The
+	// live write refuses it too.
+	sumsPath := filepath.Join(tree, dlakSamples, "golden-claude/SHA256SUMS")
+	sums := dlakClaude.golden(t, "SHA256SUMS")
+	restore := func(path, content string) {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := dlakLiveArgs(t, "--provider-host", "host.sample", "--agent", "claude", "--model", "sample-model-1", "--budget", "sample",
+		"--agent-file", "/srv/sample/claude", "--task", filepath.Join(root(t), dlakSamples, "sample-claude/task"))
+	for _, f := range dlakPackFiles {
+		path := filepath.Join(tree, dlakPack, f)
+		text := string(dlakRead(t, dlakPack+f))
+		edited := strings.Replace(text, "true", "false", 1) // a setting
+		if f == "guard-hook" {
+			edited = strings.Replace(text, "\nLC_ALL=C\n", "\nexit 0\n", 1)
+		}
+		line := dlakSha([]byte(text)) + "  " + f + "\n"
+		if edited == text || !strings.Contains(sums, line) {
+			t.Fatalf("%s: the text to edit or its line in the golden sums is missing", f)
+		}
+		want := "refused: pack " + f + " does not have the SHA-256 that agent-kit-self-test/golden-claude/SHA256SUMS holds for it\n"
+		refused := func(what string) {
+			t.Helper()
+			got, code, p := dlakSampleRun(t, kit, r, out, "claude")
+			if code != 2 || got != want {
+				t.Errorf("%s, %s: exit %d, %q, want %q", f, what, code, got, want)
+			}
+			if _, err := os.Lstat(out); err == nil {
+				t.Fatalf("%s, %s: OUT was made", f, what)
+			}
+			p.noStubCalled(t, what)
+			dlakWriteRefusedBy(t, kit, false, want, live...)
+		}
+		restore(path, edited)
+		refused("edited")
+		restore(path, text)
+		restore(sumsPath, strings.Replace(sums, line, "", 1))
+		refused("no line in the sums")
+		restore(sumsPath, strings.Replace(sums, line, dlakSha([]byte(edited))+"  "+f+"\n", 1))
+		refused("another hash in the sums")
+		restore(sumsPath, sums)
+	}
+	if err := os.Remove(sumsPath); err != nil {
+		t.Fatal(err)
+	}
+	if text, code, _ := dlakSampleRun(t, kit, r, out, "claude"); code != 2 || !strings.HasPrefix(text, "refused: pack managed-settings.json does not have the SHA-256 ") {
+		t.Errorf("no golden sums: exit %d, %q", code, text)
 	}
 	for _, f := range dlakPackFiles {
 		if err := os.Remove(filepath.Join(tree, dlakPack, f)); err != nil {

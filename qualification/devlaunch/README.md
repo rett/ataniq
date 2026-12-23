@@ -1161,7 +1161,7 @@ and egress words, is the same.
 | Agent | the executable that `--agent-file` names. It must have the SHA-256 `cfd667c3c11e5d8678bc2230a69553bd3941332fb163b201dca7187584440850` |
 | Arguments | `--model=` with `--model`'s value, `--effort=medium`, `--permission-mode=acceptEdits`, `--strict-mcp-config` and a fixed prompt to do the task in the instructions |
 | Environment | `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `CLAUDE_CODE_NO_FLICKER`, each `1` |
-| Settings and guard hook | the pack's two files, copied byte for byte |
+| Settings and guard hook | the pack's two files, copied byte for byte. Each must have the SHA-256 that `agent-kit-self-test/golden-claude/SHA256SUMS` holds for it |
 | Instructions | the text of `--task` |
 | Skills | none: an empty pack list |
 | Git identity | `Ataniq lead (PROJECT)`, `PROJECT-lead@invalid` |
@@ -1448,7 +1448,8 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
   executable;
 - `pack`: the pack's `managed-settings.json` or `guard-hook` in the checkout is
   missing, is a link or is empty, holds a byte that is not printable ASCII or
-  LF, or does not end in exactly one LF;
+  LF, does not end in exactly one LF, or does not have the SHA-256 that
+  `agent-kit-self-test/golden-claude/SHA256SUMS` holds for it;
 - `out`: `OUT` is not an absolute clean path that does not exist, in an
   existing folder, outside the checkout, or its physical path holds a blank or
   a byte that is not printable ASCII;
