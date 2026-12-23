@@ -8,7 +8,7 @@ them up to date. It has two files:
   binaries of a commit and copies them to the scratch machine named `HOST`;
 - `deploy-root.sh`, the root helper the owner installs once on the scratch
   machine as `/usr/lib/ataniq-devlaunch/ataniq-devlaunch-deploy` and names in
-  his sudo rule there: it checks the machine, installs the binaries, rewrites
+  their sudo rule there: it checks the machine, installs the binaries, rewrites
   the pins and restarts the dev units that were already running.
 
 The kit also installs the release `ataniq-seat`, built from the deployed
@@ -246,10 +246,10 @@ owner installs a new one. And every start still needs the seat decision.
 
 ## The waiver stays the owner's act
 
-- He installs the first one, as root, by hand, with the hashes the first
+- They install the first one, as root, by hand, with the hashes the first
   deploy prints. Until then the helper says `pin waiver absent` and the
   summary carries the hashes for its `builds`.
-- He renews it, and he changes any member but the eight hashes of `builds`.
+- They renew it, and they change any member but the eight hashes of `builds`.
 - A waiver or a digests file that breaks the reader's own rule (a symbolic
   link, a hard link, another owner, a mode looser than 0644, too large) is
   refused, not repaired.
@@ -1068,9 +1068,9 @@ at `witness`.
 12. `managed-config` (root, lead): `managed.json` installed.
 13. `seat-desk` (root, lead): `seat-pins`, `desks` and `desk.conf` installed.
 14. `waiver` (root, owner): the owner reads the draft on the laptop, changes it
-    only if he means to, and installs the final file as root at the waiver's
-    path. He records its SHA-256 on the laptop (`sha256sum` of the final file)
-    and gives the lead that value. The waiver is the owner's, and the kit never
+    only if they mean to, and installs the final file as root at the waiver's
+    path. They record its SHA-256 on the laptop (`sha256sum` of the final file)
+    and give the lead that value. The waiver is the owner's, and the kit never
     installs it.
 15. `check` (root, lead): `activation check` as the daemon account and
     `activation show` as the home account must each exit 0 and print one same
@@ -1100,7 +1100,7 @@ failed, because the unit has `Restart=no`. Start the units in this order, each
 once the one before it is up:
 
 1. The dev witness. It is the owner's: its keys, slot and certificate are
-   his, and the kit prints no command for it.
+   theirs, and the kit prints no command for it.
 2. The launcher's socket and the home (`ataniq-dev-launcher.socket` and
    `ataniq-dev-home.service`): root, lead. A home that failed with the bind
    error is started again once its address exists.
@@ -1195,8 +1195,9 @@ What to know before a Claude lead's first start:
   render gate's peers file.
 - The trust entry and the owner's sign-in come before the first start. The kit
   prints the steps: see [The owner's sign-in](#the-owners-sign-in).
-- Keep a `.mcp.json` out of the tree until a first start has shown whether it
-  prompts. Nobody can answer a prompt.
+- Keep a `.mcp.json` and a `.claude` out of the tree: `off-check` stops on
+  either. No first start has shown yet whether they prompt, and nobody can answer
+  a prompt.
 - The task text is readable on the host, so it holds no secret. It may ask only
   for `./check.sh` without arguments. That file must be executable at the root
   of the tree.
@@ -1465,6 +1466,11 @@ path in a lead's workspace.
 step that only the owner types, on every host, in their own terminal. No agent
 types either, the lead included. The lead types `off-check` and `trust`.
 
+**From the sign-in until the workspace is gone, no agent, the lead included,
+opens, searches, copies or archives the config folder or anything else below the
+workspace's state folder.** Root can, but does not. A failed start is searched
+through the journals of the holder, the launcher and the daemon.
+
 Five steps come after `prepare` and before `stamp`:
 
 1. `off-check` (root, lead): the installed settings hold the six lines below, the
@@ -1477,22 +1483,38 @@ Five steps come after `prepare` and before `stamp`:
 3. `account` (owner): the account's own settings page must list the logins one by
    one, so that one can be ended alone. If it cannot do that, stop: there is no
    sign-in. The owner notes the time of the sign-in, to know the entry again.
-4. `sign-in` (root, owner): the owner signs in once, as the workload user, with
-   the lead's config folder. The address and the code go into no log, chat or
-   file.
+4. `sign-in` (root, owner): the owner first sees that the config folder holds no
+   login yet, then signs in as the workload user, with that folder. The client
+   gets the clean environment of the kit's workload commands and six names:
+   `CLAUDE_CONFIG_DIR`, `TERM`, and four that the lead's own environment sets to
+   `1` too, `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`
+   and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`. `sign-in-check` gives the same
+   six. The address and the code go into no log, chat or file. If the client asks for anything but
+   the code, stop. Once the code was entered it counts as a sign-in, however the
+   client ends: before a second try come the first two commands of
+   `sign-in-check`, `end-login` and `remove-login`.
 5. `sign-in-check` (root, owner): the login file's owner, mode and type, the
    names in the config folder, the trust entry, and the client's own words on the
    sign-in. No command shows the login. A name that starts with settings, or
-   `agents` or `plugins`, stops the run before the client is started again.
+   `agents` or `plugins`, stops the run before the client is started again. Then
+   the owner looks at the account's page again: the new entry with the noted time
+   must be there and be told apart from the others. Without that there is no stamp
+   and no start, because nobody could end this login alone. The owner ends no
+   entry by guess, does `remove-login` and tells the lead.
 
 Two steps come after `start`, because they belong after the run:
 
-6. `end-login` (owner): the owner ends this one login on the account's own page.
+6. `end-login` (owner): the owner ends this one login on the account's own page
+   and sees that the entry is gone. The page is the only evidence. It does not
+   prove that the stored login stopped working.
 7. `remove-login` (root, owner): the owner removes the stored login from the
-   lead's folder.
+   lead's folder. The command prints `the stored login is gone` only after it
+   removed a file of that name. On a missing name, a link or a folder it removes
+   nothing and does not print the words: tell the lead. If the sign-in stored
+   nothing, the failure only says that there was nothing to remove.
 
-What `off-check` shows: the installed settings hold these lines, which keep
-connectors, other tool servers, Remote Control and artifacts off.
+What `off-check` shows: the installed settings hold these lines, which are meant
+to keep connectors, other tool servers, Remote Control and artifacts off.
 
 - `"allowManagedMcpServersOnly": true`
 - `"allowedMcpServers": []`
@@ -1501,8 +1523,9 @@ connectors, other tool servers, Remote Control and artifacts off.
 - `"enableAllProjectMcpServers": false`
 - `"enableArtifact": false`
 
-It shows them on paper only. The `check` step has already held the installed file
-to the kit's copy by its hash.
+It shows them on paper only. The first start shows whether the client honours
+them. The `check` step has already held the installed file to the kit's copy by
+its hash.
 
 Where the login lives: in the config folder
 `WORKSPACE/state/leads/lead/config/claude`, the workload user's, mode 0700. The
@@ -1511,23 +1534,35 @@ the login. The network limit does not keep it in: the internet stays open.
 
 When the client may run on that folder:
 
-- The sign-in happens once per workspace, before the stamp, when no start is
-  possible.
+- The sign-in comes before the stamp, when no start is possible. The login that
+  the lead uses is the workspace's last one.
 - After a lead has run, nobody runs the client on that folder outside the
   sandbox, for any reason. The lead can write there, and the client reads its
   settings there. A planted setting could run a program outside the sandbox. So
   the kit prints no client command to sign out, and a new login needs a new
   workspace.
 - While no stamp exists and no lead has run, `end-login`, `remove-login`,
-  `sign-in` and `sign-in-check` may be repeated in this order, for example to try
-  the way out once before the task is given. `trust` is not repeated: its file
-  stays.
+  `sign-in` and `sign-in-check` may be repeated in this order. `trust` is not
+  repeated: its file stays.
+
+At the first sitting the owner must try the way out once, after `sign-in-check`
+and before the stamp:
+
+- do `end-login`;
+- type the fourth command of `sign-in-check` once more, to see whether the client
+  still calls itself signed in. The command may only read the stored file. Then it
+  shows nothing about the account;
+- do `remove-login`, `sign-in` and `sign-in-check`.
 
 How the login ends:
 
-- End only this login, on the account's own page, right after the run. Never use
-  the control that signs out every session: it would end the owner's other
-  sessions too.
+- End only this login, on the account's own page, right after the run.
+- If the entry cannot be found or cannot be ended, `remove-login` comes all the
+  same, and the lead is told at once.
+- Never use the control that signs out every session, but for one case: a lead has
+  run and the entry cannot be found or ended. A program of the lead may have
+  copied the login, so that control is then the only way left. Only the owner
+  decides to use it, because it ends the owner's other sessions too.
 - If a run is called off after a sign-in, at `sign-in-check` or later,
   `end-login` and `remove-login` come at once. The sign-in comes before the stamp
   and before root's define, so a refused define costs one `end-login` and one
@@ -1544,13 +1579,15 @@ the first start shows that.
 Nobody has yet observed these on this version. The first sitting shows them:
 
 - that `auth login` and `auth status --text` exist and work with a pasted code on
-  a host without a browser, without a home folder and with the few names of the
-  environment that the step gives;
+  a host without a browser, without a home folder and with the six names above;
+- that the sign-in works with `DISABLE_TELEMETRY` and
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set;
 - that the client stores the login as `.credentials.json` in the config folder,
   with mode 0600, and which other names it puts there;
 - that it reads `.claude.json` from the config folder, keeps a file written
   before the sign-in, and needs no more than the two members;
 - that the account's page lists the logins one by one and can end one alone;
+- that ending the entry makes the stored login useless, its renewal included;
 - that the client honours the six lines of `off-check`.
 
 ### Refusals and exit codes

@@ -37,6 +37,12 @@
 # owner's alone on every host: no agent types one, the lead included. Every start
 # still needs the seat decision.
 #
+# A Claude lead's workspace holds a login of the owner's account. From the
+# sign-in until the workspace is gone no agent, the lead included, opens,
+# searches, copies or archives the config folder or anything else below the
+# workspace's state folder. Root can, but does not. A failed start is searched
+# through the journals of the holder, the launcher and the daemon.
+#
 # Exit status: 0 done (the self-test: all checks passed); 1 the self-test
 # failed, or a write failed after OUT was made (failed: DETAIL, OUT kept);
 # 2 refused before anything was made (refused: CODE DETAIL), or usage.
@@ -309,7 +315,7 @@ set_agent() {
       V_TERMINAL="\"term\":\"$K_TERM\"" V_DIGEST=$K_PROFILE_DIGEST
       V_CARD_NAME=$K_CARD_NAME V_CARD_MODE=$K_CARD_MODE V_CARD_CLASS=$K_CARD_CLASS
       V_PIN='' V_AFTER='build the stand-in with make canary-build before --write.' V_STAMP=''
-      V_WHO=$K_WHO
+      V_WHO=$K_WHO V_LEGEND=''
       ;;
     claude)
       V_NOUN=agent V_OPTION=agent-file V_WHAT="Claude Code $K_CLAUDE_VERSION"
@@ -321,6 +327,7 @@ set_agent() {
       V_AFTER="the --agent-file of --write is the executable of Claude Code $K_CLAUDE_VERSION, SHA-256 $K_CLAUDE_SHA256."
       V_STAMP=' The step sign-in-check must have passed too.'
       V_WHO=$K_CLAUDE_WHO
+      V_LEGEND=" owner is the owner, with no command here, and root, owner is a root step. Both are the owner's alone, on every host. No agent types them, the lead included."
       ;;
     *)
       ERR='refused: agent --agent is not standin or claude'
@@ -1022,7 +1029,7 @@ all_steps() {
 steps() {
   _skill=''
   [ "$AGENT" = claude ] || _skill=" $D_SKILLS/standin/SKILL.md"
-  step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; $V_AFTER Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
+  step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; $V_AFTER Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host.$V_LEGEND"
   step workspace "make the workspace folder of the workload user, mode 0700, and in it state, run, the mirror folder, the lead's folder and mailbox, and the project's published folder."
   cmd "mkdir -m 0700 -- $S_WS"
   cmd "chown -- $S_WUID:$S_WGID $S_WS"
@@ -1071,17 +1078,20 @@ steps() {
     _cfg=state/leads/$K_LAYOUT_ROLE/config/$K_RUNTIME
     _tree=state/leads/$K_LAYOUT_ROLE/tree
     _trusted=$K_CLAUDE_WORK_INSIDE/$S_PROJECT
-    _client="$S_W env CLAUDE_CONFIG_DIR=$S_WS/$_cfg DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 TERM=$K_TERM $D_AGENT"
-    step off-check "before the sign-in, show that the lead's client will have no connector, no other tool server, no Remote Control and no artifacts, and that its config folder is new. The first command must print 6: the installed settings hold the six lines that keep them off. The second must print the words neither is there: the lead's tree has no .mcp.json and no .claude, and no dangling link of either name. The third must print exactly CLAUDE.md and skills, the two mount points that prepare made. On anything else stop and report. Do not sign in."
+    # The four names with the value 1 are those of K_CLAUDE_ENV that make the
+    # client do less over the network. A test holds them to it.
+    _client="$S_W env CLAUDE_CONFIG_DIR=$S_WS/$_cfg DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 TERM=$K_TERM $D_AGENT"
+    step off-check "before the sign-in, check the installed settings, the lead's tree and that its config folder is new. The first command must print 6: the installed settings hold the six lines meant to keep connectors, other tool servers, Remote Control and artifacts off. That is on paper. The first start shows whether the client honours them. The second must print the words neither is there: the lead's tree has no .mcp.json and no .claude, and no dangling link of either name. The third must print exactly CLAUDE.md and skills, the two mount points that prepare made. On anything else stop and report. Do not sign in."
     cmd "grep -c -F -e '\"allowManagedMcpServersOnly\": true' -e '\"allowedMcpServers\": []' -e '\"disableClaudeAiConnectors\": true' -e '\"disableRemoteControl\": true' -e '\"enableAllProjectMcpServers\": false' -e '\"enableArtifact\": false' -- $D_MS"
     cmd "$S_W sh -c 'test -d \"\$0\" && test ! -e \"\$0/.mcp.json\" && test ! -L \"\$0/.mcp.json\" && test ! -e \"\$0/.claude\" && test ! -L \"\$0/.claude\" && echo neither is there' $_tree"
     cmd "$S_W ls -A $_cfg"
     step trust "write the lead's first-run entry as the workload user: onboarding is done and the tree $_trusted is trusted. The command makes the file only if it does not exist. If it fails, the folder is not new: stop and report, and never overwrite the file."
     cmd "$S_W sh -c 'set -C && printf \"%s\\n\" \"\$1\" > \"\$0\"' $_cfg/.claude.json '{\"hasCompletedOnboarding\":true,\"projects\":{\"$_trusted\":{\"hasTrustDialogAccepted\":true}}}'"
     step account "the owner, before the sign-in, on the account's own settings page: find the list that shows this account's logins one by one, so that one of them can be ended alone. If the page has no such list, or cannot end one login alone, stop, do not sign in, and tell the lead. Note the time when you sign in. You will know this login by it."
-    step sign-in "the owner signs in once, by hand, as the workload user, with the lead's config folder. Use your own terminal on this host, not recorded, with no agent session attached. The client shows a sign-in address and asks for a code. Neither goes into a log, a chat or a file. Sign in only while no stamp exists and no lead has run in this workspace. No agent types this step."
+    step sign-in "the owner signs in by hand, as the workload user, with the lead's config folder. Use your own terminal on this host, not recorded, with no agent session attached. Sign in only while no stamp exists and no lead has run in this workspace. The first command must not show .credentials.json. If it does, stop and tell the lead. The second is the sign-in. The client should show a sign-in address and ask for a code. If it asks for anything else, stop. Neither the address nor the code goes into a log, a chat or a file. Once the code was entered, count it as a sign-in, however the client ends. Before a second try, or if you give up, do the first two commands of sign-in-check, then end-login and remove-login. No agent types this step."
+    cmd "$S_W ls -A $_cfg"
     cmd "$_client auth login"
-    step sign-in-check "the owner checks the result without reading the login. The first command must print $S_WUID:$S_WGID 600 regular file. The second must show .claude.json, .credentials.json, CLAUDE.md and skills. The client may add folders of its own. Stop if it shows a name that starts with settings, or agents or plugins, and do not type the fourth command then. The third must print the words trust entry kept. The fourth shows the state of the sign-in on your own terminal. Note an end date if it shows one. On anything else stop and tell the lead: no stamp and no start. If you stop after a sign-in, do end-login at once. remove-login removes only the file that the first command names, so tell the lead which names the second command showed, never their content."
+    step sign-in-check "the owner checks the result without reading the login. The first command must print $S_WUID:$S_WGID 600 regular file. The second must show .claude.json, .credentials.json, CLAUDE.md and skills. The client may add folders of its own. Stop if it shows a name that starts with settings, or agents or plugins, and do not type the fourth command then. The third must print the words trust entry kept. The fourth shows the state of the sign-in on your own terminal. Note an end date if it shows one. Then look at the account's page again: the new entry with the noted time must be there, and you must be able to tell it apart from the others. On anything else stop and tell the lead: no stamp and no start. If you stop after a sign-in, do end-login and remove-login at once. If you cannot tell the new entry apart, end none by guess and do remove-login only. remove-login removes only the file that the first command names, so tell the lead which names the second command showed, never their content. At the first sitting try the way out once before the stamp, as the README says."
     cmd "$S_W stat -c '%u:%g %a %F' -- $_cfg/.credentials.json"
     cmd "$S_W ls -A $_cfg"
     cmd "$S_W sh -c 'grep -q -F \"\$1\" \"\$0\" && grep -q \"\$2\" \"\$0\" && grep -q \"\$3\" \"\$0\" && echo trust entry kept' $_cfg/.claude.json '\"$_trusted\"' '\"hasTrustDialogAccepted\": *true' '\"hasCompletedOnboarding\": *true'"
@@ -1091,9 +1101,9 @@ steps() {
   cmd "install -o root -g root -m 0644 /dev/null $D_STAMP"
   step start "no step here starts a unit, a holder or a lead; every start needs the seat decision. On every host but the scratch machine each root, lead step above is the owner's hand, as root."
   if [ "$AGENT" = claude ]; then
-    step end-login "right after the lead has ended and its units are gone, or as soon as the run is called off after a sign-in, the owner ends this one login on the account's own settings page: the entry with the time noted at the sign-in. Never use the control that signs out every session. It would end the owner's other sessions too. Do not run the client on the lead's folder again. A lead has written in it. Then look at the page again. The entry must be gone."
-    step remove-login "after end-login the owner removes the stored login from the lead's folder as the workload user. The command must exit 0. It removes a file and ends no login. A copy that a program of the lead made stays valid until end-login has taken effect. Once a lead has run here, this workspace is not started again and gets no new sign-in. A new login then needs a new workspace."
-    cmd "$S_W rm -f -- $_cfg/.credentials.json"
+    step end-login "right after the lead has ended and its units are gone, or as soon as the run is called off after a sign-in, the owner ends this one login on the account's own settings page: the entry with the time noted at the sign-in. Then look at the page again. The entry must be gone. The page is the only evidence this step gives. It does not prove that the stored login stopped working. If the entry cannot be found or cannot be ended, do remove-login all the same and tell the lead at once. Never use the control that signs out every session, but for one case: a lead has run here and this entry cannot be found or ended. Then that control is the only way left, and only the owner decides to use it, because it ends the owner's other sessions too. Once a lead has run here, never run the client on the lead's folder again, because the lead can write there."
+    step remove-login "after end-login the owner removes the stored login from the lead's folder as the workload user. The command must print exactly the words the stored login is gone. On anything else the stored login is not a file under this name: tell the lead. If the sign-in stored nothing, so that sign-in-check found no such file, the failure only says that there was nothing to remove. If the command asks before it removes a write-protected file, answer y. The command removes a file and ends no login. A copy that a program of the lead made stays valid until end-login has taken effect. Once a lead has run here, this workspace is not started again and gets no new sign-in. A new login then needs a new workspace."
+    cmd "$S_W sh -c 'test ! -L \"\$0\" && rm -- \"\$0\" && test ! -e \"\$0\" && test ! -L \"\$0\" && echo the stored login is gone' $_cfg/.credentials.json"
   fi
 }
 

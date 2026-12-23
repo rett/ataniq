@@ -33,9 +33,9 @@ import (
 // its write code only through --self-test write on sample trees in temporary
 // folders, and run --write in exactly one helper, where the kit refuses it at
 // its first step: never a real git, runuser, install or sudo, and never a
-// managed executable. Two tests run the inner sh words of a printed command, of
-// the trust step and of sign-in-check, on files in temporary folders and with
-// nothing but sh and grep on their PATH.
+// managed executable. Four tests run the inner sh words of a printed command, of
+// off-check, trust, sign-in-check and remove-login, on files in temporary folders
+// and with nothing but sh, grep and rm on their PATH.
 
 const (
 	dlakScript  = "qualification/devlaunch/agent-kit.sh"
@@ -53,15 +53,17 @@ var dlakPackFiles = []string{"managed-settings.json", "guard-hook"}
 
 // dlakAgent is one of the kit's two agents: --agent's word, the suffix of its
 // sample and golden folders, its file's name and the folders of the file and of
-// its guard hook below the agents folder, its sample file, and what the first
-// and the agent step say of it.
-type dlakAgent struct{ name, suffix, exe, dir, hookDir, sample, after, what string }
+// its guard hook below the agents folder, its sample file, what the first and
+// the agent step say of it, and what the first step says of the owner's steps,
+// which only the Claude lead has.
+type dlakAgent struct{ name, suffix, exe, dir, hookDir, sample, after, what, legend string }
 
 var (
 	dlakStandin = dlakAgent{"standin", "", "ataniq-canary-standin", "standin", "qargi-standin", "sample/standin",
-		"build the stand-in with make canary-build before --write.", "the stand-in"}
+		"build the stand-in with make canary-build before --write.", "the stand-in", ""}
 	dlakClaude = dlakAgent{"claude", "-claude", "claude", "claude-2.1.351", "qargi-claude-2.1.351", "sample-claude/agent",
-		"the --agent-file of --write is the executable of Claude Code 2.1.351, SHA-256 " + dlakClaudeSHA256 + ".", "Claude Code 2.1.351"}
+		"the --agent-file of --write is the executable of Claude Code 2.1.351, SHA-256 " + dlakClaudeSHA256 + ".", "Claude Code 2.1.351",
+		" owner is the owner, with no command here, and root, owner is a root step. Both are the owner's alone, on every host. No agent types them, the lead included."}
 	dlakAgents = []dlakAgent{dlakStandin, dlakClaude}
 )
 
@@ -431,7 +433,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 	}
 	if a == dlakClaude {
 		const cfg = "state/leads/lead/config/claude"
-		client := w + " env CLAUDE_CONFIG_DIR=" + v.ws + "/" + cfg + " DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 TERM=xterm-256color " + agent
+		client := w + " env CLAUDE_CONFIG_DIR=" + v.ws + "/" + cfg + " DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 TERM=xterm-256color " + agent
 		maps.Copy(want, map[string][]string{
 			"off-check": {
 				`grep -c -F -e '"allowManagedMcpServersOnly": true' -e '"allowedMcpServers": []' -e '"disableClaudeAiConnectors": true' -e '"disableRemoteControl": true' -e '"enableAllProjectMcpServers": false' -e '"enableArtifact": false' -- ` + src + "/managed-settings.json",
@@ -442,7 +444,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 				w + ` sh -c 'set -C && printf "%s\n" "$1" > "$0"' ` + cfg + `/.claude.json '{"hasCompletedOnboarding":true,"projects":{"/work/` + v.project + `":{"hasTrustDialogAccepted":true}}}'`,
 			},
 			"account": nil,
-			"sign-in": {client + " auth login"},
+			"sign-in": {w + " ls -A " + cfg, client + " auth login"},
 			"sign-in-check": {
 				w + " stat -c '%u:%g %a %F' -- " + cfg + "/.credentials.json",
 				w + " ls -A " + cfg,
@@ -450,7 +452,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 				client + " auth status --text",
 			},
 			"end-login":    nil,
-			"remove-login": {w + " rm -f -- " + cfg + "/.credentials.json"},
+			"remove-login": {w + ` sh -c 'test ! -L "$0" && rm -- "$0" && test ! -e "$0" && test ! -L "$0" && echo the stored login is gone' ` + cfg + "/.credentials.json"},
 		})
 	}
 	return want
@@ -474,8 +476,8 @@ func dlakCheckSteps(t *testing.T, a dlakAgent, what string, got []dlakStep, v dl
 			t.Errorf("%s: the commands of %s are\n%s\nwant\n%s", what, g.id, strings.Join(g.cmds, "\n"), strings.Join(want[g.id], "\n"))
 		}
 	}
-	if text := dlakStepByID(got, "after").text; !strings.Contains(text, a.after) {
-		t.Errorf("%s: the after step does not say %q: %s", what, a.after, text)
+	if text := dlakStepByID(got, "after").text; !strings.Contains(text, a.after) || !strings.HasSuffix(text, " as root, on every other host."+a.legend) {
+		t.Errorf("%s: the after step does not say %q and end with %q: %s", what, a.after, a.legend, text)
 	}
 	if text := dlakStepByID(got, "agent").text; !strings.Contains(text, "the agent's copy: "+a.what+", the guard hook") {
 		t.Errorf("%s: the agent step does not name %s: %s", what, a.what, text)
@@ -754,6 +756,8 @@ func TestDevLaunchAgentKit(t *testing.T) {
 		{"ClaudeSignInSteps", dlakClaudeSignIn},
 		{"ClaudeSignInPaths", dlakClaudePaths},
 		{"ClaudeOffCheckLinesAreThePacks", dlakClaudeOffCheck},
+		{"ClaudeOffCheckTreeCommand", dlakClaudeOffCheckTree},
+		{"ClaudeRemoveLoginCommand", dlakClaudeRemoveLogin},
 		{"ClaudeTrustEntryIsThePacks", dlakClaudeTrustEntry},
 		{"ClaudeTrustCommandWritesOnce", dlakClaudeTrustCommand},
 		{"ClaudeTrustCheckCommand", dlakClaudeTrustCheck},
@@ -1422,27 +1426,47 @@ func dlakClaudeSignIn(t *testing.T) {
 	}
 	if want := []string{
 		"sign-in-check: stat -c '%u:%g %a %F' -- state/leads/lead/config/claude/.credentials.json",
-		"remove-login: rm -f -- state/leads/lead/config/claude/.credentials.json",
+		`remove-login: sh -c 'test ! -L "$0" && rm -- "$0" && test ! -e "$0" && test ! -L "$0" && echo the stored login is gone' state/leads/lead/config/claude/.credentials.json`,
 	}; !slices.Equal(login, want) {
 		t.Errorf("the commands that name the stored login are %q, want %q", login, want)
 	}
 
-	// The sign-in gets four names beyond the clean environment, and nothing else.
-	if got, want := strings.Fields(dlakInner(t, "sign-in", 0)), []string{"env", "CLAUDE_CONFIG_DIR=" + dlakSampleVals.ws + "/state/leads/lead/config/claude",
-		"DISABLE_UPDATES=1", "DISABLE_INSTALLATION_CHECKS=1", "TERM=xterm-256color", agent, "auth", "login"}; !slices.Equal(got, want) {
+	// The printed words of the sign-in give the client six names beyond those of
+	// the clean environment. The shell of the prefix adds a few of its own, such
+	// as PWD and OLDPWD. The four names with the value 1 are the lead's own.
+	var lead struct{ Agent struct{ Env []string } }
+	if err := json.Unmarshal([]byte(dlakClaude.golden(t, "lead.json")), &lead); err != nil {
+		t.Fatal(err)
+	}
+	own := []string{"DISABLE_UPDATES=1", "DISABLE_INSTALLATION_CHECKS=1", "DISABLE_TELEMETRY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}
+	for _, e := range own {
+		if !slices.Contains(lead.Agent.Env, e) {
+			t.Errorf("the lead's environment %q has no %s, which the sign-in gives", lead.Agent.Env, e)
+		}
+	}
+	if got, want := strings.Fields(dlakInner(t, "sign-in", 1)), slices.Concat([]string{"env", "CLAUDE_CONFIG_DIR=" + dlakSampleVals.ws + "/state/leads/lead/config/claude"},
+		own, []string{"TERM=xterm-256color", agent, "auth", "login"}); !slices.Equal(got, want) {
 		t.Errorf("the sign-in is %q, want %q", got, want)
 	}
 
 	for id, phrases := range map[string][]string{
-		"off-check": {"must print 6", "On anything else stop and report. Do not sign in."},
+		"off-check": {"must print 6", "meant to keep connectors", "That is on paper. The first start shows whether the client honours them.", "On anything else stop and report. Do not sign in."},
 		"trust":     {"never overwrite the file"},
 		"account":   {"cannot end one login alone, stop, do not sign in, and tell the lead"},
-		"sign-in":   {"No agent types this step.", "Sign in only while no stamp exists and no lead has run in this workspace."},
+		"sign-in": {"No agent types this step.", "Sign in only while no stamp exists and no lead has run in this workspace.",
+			"The first command must not show .credentials.json.", "If it asks for anything else, stop.",
+			"Once the code was entered, count it as a sign-in, however the client ends. Before a second try, or if you give up, do the first two commands of sign-in-check, then end-login and remove-login."},
 		"sign-in-check": {"must print 1201:1201 600 regular file", "Stop if it shows a name that starts with settings, or agents or plugins", "no stamp and no start",
-			"If you stop after a sign-in, do end-login at once. remove-login removes only the file that the first command names, so tell the lead which names the second command showed, never their content."},
-		"end-login": {"Never use the control that signs out every session. It would end the owner's other sessions too.",
-			"Do not run the client on the lead's folder again. A lead has written in it."},
-		"remove-login": {"It removes a file and ends no login.", "A new login then needs a new workspace."},
+			"the new entry with the noted time must be there, and you must be able to tell it apart from the others. On anything else stop",
+			"If you stop after a sign-in, do end-login and remove-login at once.", "end none by guess and do remove-login only",
+			"try the way out once before the stamp", "remove-login removes only the file that the first command names, so tell the lead which names the second command showed, never their content."},
+		"end-login": {"It does not prove that the stored login stopped working.",
+			"If the entry cannot be found or cannot be ended, do remove-login all the same and tell the lead at once.",
+			"Never use the control that signs out every session, but for one case: a lead has run here and this entry cannot be found or ended.",
+			"only the owner decides to use it, because it ends the owner's other sessions too",
+			"Once a lead has run here, never run the client on the lead's folder again, because the lead can write there."},
+		"remove-login": {"must print exactly the words the stored login is gone.", "tell the lead", "removes a file and ends no login.",
+			"If the sign-in stored nothing, so that sign-in-check found no such file, the failure only says that there was nothing to remove.", "A new login then needs a new workspace."},
 	} {
 		for _, p := range phrases {
 			if text := dlakStepByID(steps, id).text; !strings.Contains(text, p) {
@@ -1485,15 +1509,16 @@ func dlakClaudePaths(t *testing.T) {
 	}{
 		{"off-check", 1, "' " + rel(l.Tree())},
 		{"off-check", 2, "ls -A " + rel(cfg)},
+		{"sign-in", 0, "ls -A " + rel(cfg)},
 		{"sign-in-check", 0, "-- " + rel(cfg) + "/.credentials.json"},
 		{"sign-in-check", 1, "ls -A " + rel(cfg)},
-		{"remove-login", 0, "-- " + rel(cfg) + "/.credentials.json"},
+		{"remove-login", 0, "' " + rel(cfg) + "/.credentials.json"},
 	} {
 		if got := dlakInner(t, c.id, c.n); !strings.HasSuffix(got, c.want) {
 			t.Errorf("command %d of %s is %q, want it to end with %q", c.n+1, c.id, got, c.want)
 		}
 	}
-	for id, n := range map[string]int{"sign-in": 0, "sign-in-check": 3} {
+	for id, n := range map[string]int{"sign-in": 1, "sign-in-check": 3} {
 		if got := dlakInner(t, id, n); !strings.Contains(got, " "+lead.Inputs.Runtime.ConfigEnvName()+"="+cfg+" ") {
 			t.Errorf("the client's config folder in %s is not %s: %s", id, cfg, got)
 		}
@@ -1691,6 +1716,78 @@ func dlakClaudeTrustCheck(t *testing.T) {
 	}
 }
 
+// dlakClaudeOffCheckTree: the second command of off-check says its words only for
+// a tree that is there and holds neither name, not even as a dangling link.
+func dlakClaudeOffCheckTree(t *testing.T) {
+	inner := dlakInner(t, "off-check", 1)
+	for _, c := range []struct {
+		name  string
+		make  func(tree string) error
+		clean bool
+	}{
+		{"a clean tree", func(tree string) error { return os.WriteFile(filepath.Join(tree, "check.sh"), nil, 0o700) }, true},
+		{"a file .mcp.json", func(tree string) error { return os.WriteFile(filepath.Join(tree, ".mcp.json"), nil, 0o600) }, false},
+		{"a folder .claude", func(tree string) error { return os.Mkdir(filepath.Join(tree, ".claude"), 0o700) }, false},
+		{"a dangling link .mcp.json", func(tree string) error { return os.Symlink("nowhere", filepath.Join(tree, ".mcp.json")) }, false},
+		{"a dangling link .claude", func(tree string) error { return os.Symlink("nowhere", filepath.Join(tree, ".claude")) }, false},
+		{"no tree", os.Remove, false},
+	} {
+		dir := t.TempDir()
+		tree := filepath.Join(dir, "state/leads/lead/tree")
+		if err := os.MkdirAll(tree, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.make(tree); err != nil {
+			t.Fatal(err)
+		}
+		out, code := dlakRunInner(t, dir, inner)
+		if c.clean && (code != 0 || out != "neither is there\n") || !c.clean && (code == 0 || out != "") {
+			t.Errorf("%s: exit %d, %q", c.name, code, out)
+		}
+	}
+}
+
+// dlakClaudeRemoveLogin: remove-login says that the login is gone only when it
+// removed a file of that name, so not for a missing name. It leaves a link and a folder in place,
+// because what they lead to is still there.
+func dlakClaudeRemoveLogin(t *testing.T) {
+	inner := dlakInner(t, "remove-login", 0)
+	const content = "sample\n"
+	for _, c := range []struct {
+		name string
+		make func(login, other string) error
+		gone bool
+	}{
+		{"a file", func(login, _ string) error { return os.WriteFile(login, []byte(content), 0o600) }, true},
+		{"a missing name", func(string, string) error { return nil }, false},
+		{"a link", func(login, other string) error { return os.Symlink(other, login) }, false},
+		{"a dangling link", func(login, _ string) error { return os.Symlink("nowhere", login) }, false},
+		{"a folder", func(login, _ string) error { return os.Mkdir(login, 0o700) }, false},
+	} {
+		dir, entry := dlakConfigFolder(t)
+		login := filepath.Join(filepath.Dir(entry), ".credentials.json")
+		other := filepath.Join(dir, "other")
+		if err := os.WriteFile(other, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.make(login, other); err != nil {
+			t.Fatal(err)
+		}
+		_, before := os.Lstat(login)
+		out, code := dlakRunInner(t, dir, inner, "rm")
+		if c.gone && (code != 0 || out != "the stored login is gone\n") || !c.gone && (code == 0 || out != "") {
+			t.Errorf("%s: exit %d, %q", c.name, code, out)
+		}
+		_, after := os.Lstat(login)
+		if c.gone && !os.IsNotExist(after) || !c.gone && (before == nil) != (after == nil) {
+			t.Errorf("%s: before %v, after %v", c.name, before, after)
+		}
+		if b, err := os.ReadFile(other); err != nil || string(b) != content {
+			t.Errorf("%s: another file changed: %q %v", c.name, b, err)
+		}
+	}
+}
+
 // dlakClaudeLoginUnread: the kit names the stored login only in what it prints.
 func dlakClaudeLoginUnread(t *testing.T) {
 	const login = ".credentials.json"
@@ -1700,7 +1797,7 @@ func dlakClaudeLoginUnread(t *testing.T) {
 		t.Errorf("the kit names %s %d times, %d of them where it prints the steps", login, strings.Count(script, login), n)
 	}
 	for _, l := range strings.Split(steps, "\n") {
-		if l = strings.TrimSpace(l); strings.Contains(l, login) && !strings.HasPrefix(l, "cmd \"") && !strings.HasPrefix(l, "step sign-in-check \"") {
+		if l = strings.TrimSpace(l); strings.Contains(l, login) && !strings.HasPrefix(l, "cmd \"") && !strings.HasPrefix(l, "step ") {
 			t.Errorf("a line that prints nothing names %s: %s", login, l)
 		}
 	}
