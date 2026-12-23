@@ -398,6 +398,11 @@ func devLaunchUnitProofArgumentsFirst(t *testing.T) {
 		{"--dry", "--tcp-target", "10.1.2.3:443"},
 		{"--dry", "--tcp-target", "172.31.255.1:443"},
 		{"--dry", "--tcp-target", "127.0.0.1:443"},
+		// The documentation range of the forwarded address: pasta hands ports 53
+		// and 853 of that address to the host's stub resolver.
+		{"--dry", "--tcp-target", devLaunchUnitProofNetDNS + ":53"},
+		{"--dry", "--tcp-target", devLaunchUnitProofNetDNS + ":853"},
+		{"--dry", "--tcp-target", devLaunchUnitProofNet.AllowedSentinel().String() + ":443"},
 		{"--self-test", "--group", "network"},
 		{"--self-test", "--dns-name", "x.example"},
 		{"--self-test", "--tcp-target", "203.0.113.7:443"},
@@ -2491,6 +2496,7 @@ func devLaunchUnitProofNetGroup(t *testing.T) {
 	for _, want := range []string{
 		"\ngroup launch: ", "\ngroup network: only with --group network or all", "\nplanned: " + launch + "\n", "\nplanned network: " + devLaunchUnitProofNetPlanned + "\n",
 		fmt.Sprintf("sends: one empty datagram to port %d of each of %s, from each of the three places, for real", devLaunchUnitProofNet.SentinelPort(), strings.ReplaceAll(devLaunchUnitProofNetTargets, " ", ",")),
+		fmt.Sprintf("sends: one empty datagram to port %d of %s from each of the three places, for real, without a filter", devLaunchUnitProofNet.SentinelPort(), devLaunchUnitProofNet.DeniedIPv6Sentinel()),
 		"some can lie on the local network", "one DNS query for DNS-NAME", "(skipped, with a reason, without --tcp-target)",
 		"net.py query /system.slice/ataniq-unitproof-RUNID-network-filtered.service ", " -- system.slice\n", " -- -.slice\n",
 	} {
@@ -2534,8 +2540,8 @@ func devLaunchUnitProofNetGroup(t *testing.T) {
 
 // Both units run the three places in order. pasta has the policy's arguments,
 // twice; the chain of bwrap goes on through the installed probe's pass-through
-// step and the profile's flag set. The control unit sends the same datagrams
-// and nothing else.
+// step and the profile's flag set. The control unit sends the same datagrams to
+// the denied addresses, IPv4 and IPv6, from each place and nothing else.
 func devLaunchUnitProofNetChain(t *testing.T) {
 	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
 	wrapped := "PASTA-PATH " + strings.Join(devLaunchUnitProofNet.PastaArgs(), " ") + " "
@@ -2552,10 +2558,11 @@ func devLaunchUnitProofNetChain(t *testing.T) {
 			" PYTHON3-PATH -I -S /ataniq/net.py probe /ataniq/m/net-" + kind + "-bwrap" + udp + inBwrap
 	}
 	allowed, dns, other := devLaunchUnitProofNet.AllowedSentinel().String(), devLaunchUnitProofNetDNS, devLaunchUnitProofNetOtherPort
-	out := " allowed=" + allowed + " v6=" + devLaunchUnitProofNet.DeniedIPv6Sentinel().String()
+	v6 := " v6=" + devLaunchUnitProofNet.DeniedIPv6Sentinel().String()
+	out := " allowed=" + allowed + v6
 	in := out + " loop=" + devLaunchUnitProofNetLoop
 	wants := map[string]string{
-		"control": want("control", "none", "", "", ""),
+		"control": want("control", "none", v6, v6, v6),
 		"filtered": want("filtered", devLaunchUnitProofNetHostDNS+":"+other, out, in, in+" own="+allowed+","+deny+" dns="+dns+",DNS-NAME dial=dns-853,"+dns+
 			",853 dial=dns-other,"+dns+","+other+" dial=public,TCP-ADDRESS,TCP-PORT"),
 	}
@@ -2646,7 +2653,10 @@ func devLaunchUnitProofNetSelfTest(t *testing.T) {
 	for _, n := range strings.Fields("net-control-passes net-control-eperm-fails net-filter-outside-passes net-filter-pasta-passes net-filter-bwrap-passes " +
 		"net-filter-outside-sent-false net-filter-pasta-dropped-later-false net-filter-pasta-not-dropped-false net-filter-bwrap-later-unknown-false " +
 		"net-filter-eacces-not-checked net-filter-no-route-not-checked net-filter-control-eperm-fails " +
-		"net-allowed-passes net-loopback-passes net-ipv6-passes net-ipv6-sent-false net-dns-passes net-dns-timeout-fails net-tcp-passes net-tcp-no-target-skips " +
+		"net-allowed-passes net-loopback-passes net-ipv6-passes net-ipv6-sent-false " +
+		"net-ipv6-control-eperm-fails net-ipv6-control-no-route-passes net-ipv6-control-no-route-not-exercised net-ipv6-control-no-route-places-listed net-ipv6-control-eperm-elsewhere-passes " +
+		"net-ipv6-not-exercised-said net-ipv6-exercised-not-said net-ipv6-no-control-fails net-ipv6-malformed-control-fails net-ipv6-no-control-no-route-fails " +
+		"net-dns-passes net-dns-timeout-fails net-tcp-passes net-tcp-no-target-skips " +
 		"net-proof-passes net-proof-short-deny-list-fails net-proof-long-deny-list-fails net-proof-allow-list-fails net-proof-slice-list-fails net-proof-root-slice-program-fails " +
 		"net-proof-missing-program-fails net-proof-query-refused-fails net-proof-unit-changed-fails") {
 		if !strings.Contains("\n"+out, "\nok "+n+"\n") {
@@ -2659,7 +2669,8 @@ func devLaunchUnitProofNetSelfTest(t *testing.T) {
 // not made and no program of the proof runs; the stub writes the facts the
 // units would. It proves the path from the facts to the report: a design that
 // holds, one that is false inside pasta (its own result and exit status), a unit that
-// was refused and a place whose chain stopped.
+// was refused, a place whose chain stopped and an IPv6 refusal that the control
+// gets too.
 func devLaunchUnitProofNetCases(t *testing.T) {
 	devLaunchUnitProofUnprivileged(t)
 	script := devLaunchUnitProofRead(t)
@@ -2694,7 +2705,9 @@ start_unit() {
   echo "start $1 $3"
   START_RC=0 START_OUT=''
   case $3 in
-    control) put control-outside "$CO"; put control-pasta "$CP"; put control-bwrap "$CB"; put control-drive "$CD" ;;
+    control)
+      if [ "$SCENE" = control-v6 ]; then CO=$(swapl "$CO" 'v6 ' "v6 $NET_V6 EPERM"); fi
+      put control-outside "$CO"; put control-pasta "$CP"; put control-bwrap "$CB"; put control-drive "$CD" ;;
     filtered)
       if [ "$SCENE" = refused ]; then START_RC=1 START_OUT='no such property'; return; fi
       if [ "$SCENE" = accepted ]; then FP=$(sample_facts sent sent ENETUNREACH) FD=$(swapl "$FD" 'chain pasta ' 'chain pasta exit=0 before=13 after=21'); fi
@@ -2757,6 +2770,11 @@ echo "status $?"
 			"case net-filter-bwrap fail setup filtered-bwrap exit-1 (its output: marks-w.net-filtered-bwrap.out)\n",
 			"case net-dns fail setup filtered-bwrap exit-1 ", "status 1\n",
 		}},
+		{"control-v6", nil, []string{
+			" " + devLaunchUnitProofNet.DeniedIPv6Sentinel().String() + "=EPERM\nobserve net-errno control-pasta ",
+			"case net-control pass no-eperm\n", "case net-filter-outside pass eperm\n",
+			"case net-ipv6 fail control-eperm outside\n", "status 1\n",
+		}},
 	} {
 		out := run(c.scene, c.args...)
 		for _, want := range c.want {
@@ -2770,7 +2788,8 @@ echo "status $?"
 	}
 }
 
-// The README names every case and option of the group and what it sends.
+// The README names every case and option of the group. The README, the header of
+// the script and --dry name what it sends.
 func devLaunchUnitProofNetReadme(t *testing.T) {
 	text := string(mustRead(t, filepath.Join(root(t), "qualification/devlaunch/README.md")))
 	_, part, ok := strings.Cut(text, "\n## Unit proof\n")
@@ -2786,4 +2805,32 @@ func devLaunchUnitProofNetReadme(t *testing.T) {
 	flat := strings.Join(strings.Fields(part), " ")
 	requirePhrases(t, flat, "`--group launch|network|all`", "`--dns-name NAME`", "`--tcp-target ADDRESS:PORT`", "`design point false`", "exit status 3",
 		"sends empty datagrams to private addresses", "can lie on the local network", "one DNS query")
+	// Both lists name the two documentation addresses and the sandbox's own.
+	between := func(name, text, from, to string) string {
+		_, list, ok := strings.Cut(text, from)
+		list, _, end := strings.Cut(list, to)
+		if !ok || !end {
+			t.Fatalf("%s has no list from %q to %q", name, from, to)
+		}
+		return strings.Join(strings.Fields(strings.ReplaceAll(list, "\n#", "\n")), " ")
+	}
+	for name, list := range map[string]string{
+		"the README": between("the README", part, "**What it sends.**", "**The places.**"),
+		"the header": between("the header", devLaunchUnitProofRead(t), "\n# What the network group sends", "\n# Who runs what."),
+	} {
+		for _, want := range []string{devLaunchUnitProofNet.DeniedIPv6Sentinel().String(), devLaunchUnitProofNet.AllowedSentinel().String(), "own address"} {
+			if !regexp.MustCompile(regexp.QuoteMeta(want) + `([^0-9A-Za-z]|$)`).MatchString(list) {
+				t.Errorf("what the network group sends, in %s, does not name %q", name, want)
+			}
+		}
+	}
+	dry := devLaunchUnitProofDry(t, "--group", "network")
+	for _, want := range []string{
+		fmt.Sprintf("one empty datagram to port %d of the sandbox's own address and a TCP connect to a listener there", devLaunchUnitProofNet.SentinelPort()),
+		"UDP and TCP on " + devLaunchUnitProofNetLoop + ", which stay inside the sandbox",
+	} {
+		if !strings.Contains(dry, want) {
+			t.Errorf("--dry does not print %q", want)
+		}
+	}
 }

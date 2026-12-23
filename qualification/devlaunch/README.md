@@ -645,8 +645,12 @@ and a test compares the two. The limit is a systemd address filter on the
 workload's unit and three more pasta options: `-4`, and `--dns-forward` and
 `--dns-host`, which hand queries for one documentation address to the host's stub
 resolver. A managed start gives pasta these options and writes the one resolver
-line. The address filter of a managed unit is still a separate part: this
-proof sets the filter on its own unit only.
+line. The launcher sets the address filter of every managed workload unit in the
+call that starts it: the policy's two lists, and in the deny list also the
+host's own IPv4 addresses that the policy does not deny already, except loopback.
+It reports the start as done only after it has proved the lists and the kernel's
+programs on the running unit. This proof sets the policy's two lists on its own
+unit only.
 
 ```
 unitproof.sh --holder-user NAME --workload-user NAME --group network \
@@ -659,16 +663,28 @@ unitproof.sh --holder-user NAME --workload-user NAME --group network \
 - `--dns-name NAME` is the name of the one DNS query. `--run` needs it with
   `network` and `all`. There is no default.
 - `--tcp-target ADDRESS:PORT` is a public IPv4 address and port for one TCP
-  connect. An address the policy denies, or loopback, is a usage error. Without
-  the option the case is skipped and a `skip` line gives the reason.
+  connect. An address the policy denies, loopback, or an address in the
+  documentation range of the forwarded address (`192.0.2.0/24`) is a usage
+  error. Without the option the case is skipped and a `skip` line gives the
+  reason.
 
-**What it sends.** The group sends empty datagrams to private addresses: one to
-port 9 of one fixed address in each range of `NET_TARGETS`, from each of three
-places. The filter should stop them, but the control unit has no filter and
-sends them for real, and some of these addresses can lie on the local network.
-It also sends one empty datagram to a documentation address from each place, one
-DNS query, a dial of ports 853 and 10053 of the forwarded address, and the
-`--tcp-target` dial.
+**What it sends.** The group sends empty datagrams to private addresses, and
+some of these addresses can lie on the local network. Each empty datagram goes
+to port 9.
+
+- Both units, from each of the three places: one empty datagram to one fixed
+  address in each range of `NET_TARGETS`, and one to the documentation address
+  `2001:db8::9`. The filter should stop them. The control unit has no filter and
+  sends them for real, the IPv6 datagram too where there is an IPv6 route.
+- The filtered unit, from each of the three places: one empty datagram to the
+  documentation address `192.0.2.1`, which no list denies.
+- The filtered unit, inside pasta and inside bubblewrap: UDP and TCP on both
+  loopback addresses, which stay inside the sandbox.
+- The filtered unit, inside bubblewrap only: one DNS query to the forwarded
+  address, a TCP dial of its ports 853 and 10053, one empty datagram to the
+  sandbox's own address and a TCP dial of a listener there, and the
+  `--tcp-target` dial if given. pasta copies the own address from the host, and
+  the report does not write it.
 
 **The places.** `outside` is the unit's own process. `pasta` is inside pasta.
 `bwrap` is inside pasta, the installed probe's pass-through step and bubblewrap,
@@ -678,12 +694,12 @@ from it by the two address lists.
 
 | Case | Passes when | Read another result as |
 | --- | --- | --- |
-| `net-control` | without the filter no datagram fails with `EPERM`, in any place | `control-eperm`: something else, a host firewall for example, refuses it. The filter cases then prove nothing. |
+| `net-control` | without the filter no datagram to a denied IPv4 address fails with `EPERM`, in any place | `control-eperm`: something else, a host firewall for example, refuses it. The filter cases then prove nothing. |
 | `net-filter-proof` | systemd holds exactly the two lists, `system.slice` and `-.slice` set no list, filter path or program, and the kernel names an address filter program on the unit's control group in both directions | `program-missing`: systemd took the lists and no filter is in place. `deny-list`, `slice-list` and the like name the setting that differs. |
 | `net-filter-outside`, `net-filter-pasta`, `net-filter-bwrap` | each datagram to a denied address fails with `EPERM` in that place, and the control's did not | see below |
 | `net-allowed` | the datagram to the allowed address is sent in all three places | the place and the errno |
 | `net-loopback` | UDP and TCP work on both loopback addresses inside | the place, the address and the errno |
-| `net-ipv6` | the IPv6 datagram fails with `EPERM` (the filter) or `ENETUNREACH` (no IPv6 there) in all three places. The line says which. | `design point false`: it was sent |
+| `net-ipv6` | the IPv6 datagram fails with `EPERM` or `ENETUNREACH` in all three places, and the control gets no `EPERM` where this unit gets one. The line says which. An `EPERM` counts as the filter's only where the control's datagram was sent. Where it failed with another error, the line names the place and the error after `control not sent in:`. `ENETUNREACH` means no IPv6 route in that place, so the rule was not exercised there. This is expected inside pasta because of `-4`. When the line ends `IPv6 rule not exercised`, no place has an `EPERM` that counts, and the case shows that no IPv6 datagram left. It does not show that the filter refused one. Then only `net-filter-proof` speaks for the IPv6 rule: `::/0` is in the unit's list and the kernel has the programs. | `design point false`: it was sent. `control-eperm PLACE`: something else, a host firewall for example, refuses IPv6 there. `control-missing PLACE`: the control has no readable result for that place. |
 | `net-dns` | `resolv.conf` inside names the forwarded address alone, and the query is answered without an error | `timeout`: no answer came back. The host must run the stub resolver of systemd-resolved. `rcode=N`: an answer came, so forwarding works, but the resolver reports an error. Check the name. |
 | `net-tcp-public` | the connect to `--tcp-target` succeeds from inside | the errno or `timeout`, which is also how a filtered TCP connect looks |
 
