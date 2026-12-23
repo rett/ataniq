@@ -1833,10 +1833,11 @@ func managedServeCases(t *testing.T) {
 }
 
 // testRecordingsFolder is the holder's check of the layout's recordings
-// folder before RunHolder: a folder that exists and is a symbolic link, or
-// lies below one, is refused with the reason not-qualified and the check's
-// own fault text, RunHolder never runs and start.sock is gone; a plain folder
-// and a missing one go on to RunHolder with the path as written.
+// folder before RunHolder: a folder that is a symbolic link or lies below one,
+// existing or missing, and one that cannot be checked, are refused with the
+// reason not-qualified and the check's own fault text, RunHolder never runs
+// and start.sock is gone; a plain folder, and a missing one below plain
+// folders, go on to RunHolder with the path as written.
 func testRecordingsFolder(t *testing.T) {
 	// rig is a serve rig on a test root without a link on its way, so that
 	// only the case's own link is one.
@@ -1965,19 +1966,75 @@ func testRecordingsFolder(t *testing.T) {
 			t.Errorf("the holder left something at the folder's path: %v", err)
 		}
 	})
-	t.Run("AMissingFolderBelowALinkedParentGoesOn", func(t *testing.T) {
+	t.Run("AMissingFolderBelowPlainFoldersGoesOn", func(t *testing.T) {
 		r, dir, skip := rig(t)
 		if skip {
 			return
 		}
-		// Nothing is there to hide yet, whatever the parent is.
+		// The parent exists as a plain folder; only the folder is missing.
+		mkdirAll(t, filepath.Dir(dir))
+		wentOn(t, r, dir)
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the holder left something at the folder's path: %v", err)
+		}
+	})
+	t.Run("AMissingFolderBelowALinkedParentRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		// A lead definition could bind the link's target, in which the folder
+		// would appear once root makes it.
 		realDir := filepath.Join(r.root, "elsewhere", "lib")
 		mkdirAll(t, realDir)
 		mkdirAll(t, filepath.Dir(filepath.Dir(dir)))
 		if err := os.Symlink(realDir, filepath.Dir(dir)); err != nil {
 			t.Fatal(err)
 		}
-		wentOn(t, r, dir)
+		refused(t, r)
+	})
+	t.Run("AMissingFolderBelowALinkFurtherUpRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		// The parent is missing too; the grandparent is the link.
+		grand := filepath.Dir(filepath.Dir(dir))
+		realDir := filepath.Join(r.root, "elsewhere", "var")
+		mkdirAll(t, realDir)
+		mkdirAll(t, filepath.Dir(grand))
+		if err := os.Symlink(realDir, grand); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, r)
+	})
+	t.Run("AMissingFolderBelowADanglingLinkRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		mkdirAll(t, filepath.Dir(filepath.Dir(dir)))
+		if err := os.Symlink(filepath.Join(r.root, "nowhere"), filepath.Dir(dir)); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, r)
+	})
+	t.Run("AParentThatIsAFileRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		// The look-up fails with ENOTDIR, which is not the folder's absence:
+		// the folder cannot be checked.
+		mkdirAll(t, filepath.Dir(filepath.Dir(dir)))
+		if err := os.WriteFile(filepath.Dir(dir), []byte("not a folder\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var st unix.Stat_t
+		if err := unix.Lstat(dir, &st); !errors.Is(err, unix.ENOTDIR) {
+			t.Fatalf("the look-up gives %v, want ENOTDIR: the case proves nothing", err)
+		}
+		refused(t, r)
 	})
 }
 

@@ -70,7 +70,14 @@ type mhost struct {
 
 func newMHost(t *testing.T) *mhost {
 	t.Helper()
-	return newMHostIn(t, filepath.Join(t.TempDir(), "host"))
+	// The temporary folder is resolved once, so that the test root is its own
+	// real path: the holder refuses a recordings folder whose deepest existing
+	// path is reached through a link (checkRecordingsFolder).
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newMHostIn(t, filepath.Join(base, "host"))
 }
 
 // newMHostIn makes the test root at root, a folder that does not exist yet.

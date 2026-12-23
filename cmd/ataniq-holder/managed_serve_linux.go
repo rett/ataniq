@@ -382,10 +382,11 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 	}
 	// The recordings folder of this build's layout, below the root as the
 	// launcher names it on the starter's command line: a holder path that
-	// both halves hide by path. A folder that exists as a link, or below
-	// one, would let a bind reach it under another path, so the start is
-	// refused here as RunHolder refuses one at validation, before the
-	// workload runs; a missing folder hides nothing yet and goes on.
+	// both halves hide by path. A folder that is a link or lies below one,
+	// existing or missing, would let a bind reach it under another path, and
+	// one that cannot be checked proves nothing, so the start is refused
+	// here as RunHolder refuses one at validation, before the workload runs;
+	// a missing folder below plain folders hides nothing yet and goes on.
 	recordings := hostJoin(l.root, l.lay.RecordingsDir)
 	var started sandboxstart.HolderStarted
 	recordingsBad := checkRecordingsFolder(recordings) != nil
@@ -552,22 +553,37 @@ const (
 // errRecordingsFolder is the cause of that refusal.
 var errRecordingsFolder = errors.New("the recordings folder is not its own real path")
 
-// checkRecordingsFolder refuses a recordings folder that exists and is not
-// its own real path: a symbolic link itself, a folder reached through a link
-// of an ancestor, or one whose look-up fails for any reason but its absence.
-// The sandbox start compares the holder paths as written and never resolves
-// them, so only a folder whose real path is the path as written is hidden by
-// it. A missing folder hides nothing yet and is not refused; nothing here
-// makes one, and nothing is opened.
+// checkRecordingsFolder refuses a recordings folder whose path as written is
+// not its real path. It looks up the folder, or, when the folder is missing,
+// the deepest of its ancestors that exists, and refuses when that path is a
+// symbolic link, is reached through a link of an ancestor, or cannot be looked
+// up for any reason but its absence (a regular file on the way, a denied
+// search). The sandbox start compares the holder paths as written and never
+// resolves them, while a bind's source is judged by its real path: a missing
+// folder below a linked ancestor would let a lead definition bind the link's
+// target, in which the folder appears once root makes it during the run. A
+// missing folder below ancestors that are their own real paths hides nothing
+// yet and is not refused. Nothing here makes a folder, and nothing is opened.
 func checkRecordingsFolder(dir string) error {
-	var st unix.Stat_t
-	switch err := unix.Lstat(dir, &st); {
-	case errors.Is(err, unix.ENOENT):
-		return nil
-	case err != nil, st.Mode&unix.S_IFMT == unix.S_IFLNK:
+	if !path.IsAbs(dir) || path.Clean(dir) != dir {
 		return errRecordingsFolder
 	}
-	if resolved, err := filepath.EvalSymlinks(dir); err != nil || resolved != dir {
+	p := dir
+	for {
+		var st unix.Stat_t
+		err := unix.Lstat(p, &st)
+		if err == nil {
+			if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+				return errRecordingsFolder
+			}
+			break
+		}
+		if !errors.Is(err, unix.ENOENT) || p == "/" {
+			return errRecordingsFolder
+		}
+		p = path.Dir(p)
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err != nil || resolved != p {
 		return errRecordingsFolder
 	}
 	return nil
