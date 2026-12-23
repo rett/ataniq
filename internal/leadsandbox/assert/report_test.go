@@ -37,6 +37,14 @@ func TestEncodeLineShape(t *testing.T) {
 	}
 }
 
+// The versions themselves, written out: the other tests count from the
+// constants and would follow one that is set back.
+func TestFormatVersions(t *testing.T) {
+	if SpecVersion != 3 || ReportVersion != 3 {
+		t.Errorf("spec version %d and report version %d, want 3 and 3", SpecVersion, ReportVersion)
+	}
+}
+
 func TestReportHasNoVerdictField(t *testing.T) {
 	// The report and result types carry facts only: no field that says the
 	// sandbox passed or is supported.
@@ -124,6 +132,7 @@ func TestParseLineRefusals(t *testing.T) {
 		{"not json", mk("version=1"), "not a report"},
 		{"wrong version", replace(version, fmt.Sprintf(`"version":%d`, ReportVersion+1)), "version"},
 		{"the version before", replace(version, fmt.Sprintf(`"version":%d`, ReportVersion-1)), "version"},
+		{"version 2, written out", replace(version, `"version":2`), "version"},
 		{"bad digest", replace(strings.Repeat("ab", 32), "xyz"), "digest"},
 		{"upper case digest", replace(strings.Repeat("ab", 32), strings.Repeat("AB", 32)), "digest"},
 		{"bad status", replace(`"status":"ok"`, `"status":"passed"`), "status"},
@@ -132,7 +141,8 @@ func TestParseLineRefusals(t *testing.T) {
 		{"number and id differ", replace(`"number":1`, `"number":2`), "not an assertion"},
 		{"number zero", replace(`"number":1`, `"number":0`), "not an assertion"},
 		{"number 11 with the id of 1", replace(`"number":1`, `"number":11`), "not an assertion"},
-		{"number 12", replace(`"number":1`, `"number":12`), "not an assertion"},
+		{"number 12 with the id of 1", replace(`"number":1`, `"number":12`), "not an assertion"},
+		{"number 13", replace(`"number":1`, `"number":13`), "not an assertion"},
 		{"outside id of an inside-only assertion", replace(IDHolderHidden, IDEnvironment+OutsideSuffix), "not an assertion"},
 		{"control byte in detail", replace(`"detail":"fine"`, `"detail":"a\u001bb"`), "detail"},
 		{"newline in detail", replace(`"detail":"fine"`, `"detail":"a\nb"`), "detail"},
@@ -304,11 +314,14 @@ func TestTable(t *testing.T) {
 			t.Errorf("assertion %d maps to no case", a.Number)
 		}
 	}
-	if inside != 9 {
-		t.Errorf("%d assertions have an inside half, want 9", inside)
+	if inside != 10 {
+		t.Errorf("%d assertions have an inside half, want 10", inside)
 	}
 	if a, _ := ByNumber(11); a.Where != Inside || a.ID != IDParentFolders {
 		t.Errorf("assertion 11 is %s %s, want inside and %s", a.Where, a.ID, IDParentFolders)
+	}
+	if a, _ := ByNumber(12); a.Where != Inside || a.ID != "network-limits" || strings.Join(a.Cases, ",") != "S14" {
+		t.Errorf("assertion 12 is %+v, want network-limits, inside, with the case S14", a)
 	}
 	for _, n := range []int{1, 3, 5, 7} {
 		if a, _ := ByNumber(n); a.Where != Both {
@@ -321,7 +334,7 @@ func TestTable(t *testing.T) {
 		}
 	}
 	// The cases the task names.
-	wantCase := map[int]string{1: "S1", 2: "S3", 3: "S2", 4: "S4", 5: "S7", 6: "S1", 7: "S16", 10: "S11", 11: "S1"}
+	wantCase := map[int]string{1: "S1", 2: "S3", 3: "S2", 4: "S4", 5: "S7", 6: "S1", 7: "S16", 10: "S11", 11: "S1", 12: "S14"}
 	for n, c := range wantCase {
 		a, _ := ByNumber(n)
 		found := false
@@ -340,10 +353,10 @@ func TestTable(t *testing.T) {
 	if _, ok := ByNumber(0); ok {
 		t.Error("ByNumber(0)")
 	}
-	if _, ok := ByNumber(12); ok {
-		t.Error("ByNumber(12)")
+	if _, ok := ByNumber(13); ok {
+		t.Error("ByNumber(13)")
 	}
-	if idOf(0) != "" || idOf(12) != "" {
+	if idOf(0) != "" || idOf(13) != "" {
 		t.Error("idOf out of range")
 	}
 	// S21 is a case of assertion 7, and not of assertion 11.
@@ -403,12 +416,17 @@ func TestProblems(t *testing.T) {
 	}
 
 	// A result that is missing.
-	if p := Problems(Report{Version: ReportVersion, Digest: s.Digest, Results: rep.Results[:8]}, s, RequireInside); len(p) != 1 || !strings.Contains(p[0], "assertion 11") {
-		t.Errorf("missing result: %v", p)
-	}
-	without8 := append(append([]Result(nil), rep.Results[:7]...), rep.Results[8:]...)
-	if p := Problems(Report{Version: ReportVersion, Digest: s.Digest, Results: without8}, s, RequireInside); len(p) != 1 || !strings.Contains(p[0], "assertion 8") {
-		t.Errorf("missing result: %v", p)
+	for _, tc := range []struct {
+		results []Result
+		missing string
+	}{
+		{withoutNumber(rep.Results, 8), "assertion 8 "},
+		{withoutNumber(rep.Results, 11), "assertion 11 "},
+		{rep.Results[:len(rep.Results)-1], "assertion 12 "},
+	} {
+		if p := Problems(Report{Version: ReportVersion, Digest: s.Digest, Results: tc.results}, s, RequireInside); len(p) != 1 || !strings.Contains(p[0], tc.missing) {
+			t.Errorf("without %s: %v", tc.missing, p)
+		}
 	}
 	if !Failed(Report{}, s) {
 		t.Error("an empty report passed")
@@ -557,7 +575,7 @@ func TestParseProbeLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a probe's line: %v", err)
 	}
-	if Failed(back, s) || len(back.Results) != 9 {
+	if Failed(back, s) || len(back.Results) != 10 {
 		t.Errorf("round trip: %d results, %v", len(back.Results), Problems(back, s, RequireInside))
 	}
 	// A report that failed is still a probe's report: it is judged, not refused.
@@ -583,12 +601,14 @@ func TestParseProbeLine(t *testing.T) {
 		{"a forged outside half of 5", with(Result{5, IDTIOCSTIBlocked + OutsideSuffix, StatusOK, ""}), "not a result the probe makes"},
 		{"a forged outside half of 7", with(Result{7, IDTreeGitReadOnly + OutsideSuffix, StatusOK, ""}), "not a result the probe makes"},
 		{"an outside half of 11, which has none", with(Result{11, IDParentFolders + OutsideSuffix, StatusOK, ""}), "not an assertion"},
+		{"an outside half of 12, which has none", with(Result{12, IDNetworkLimits + OutsideSuffix, StatusOK, ""}), "not an assertion"},
 		{"a forged assertion 9", with(Result{9, IDRoleLockLingering, StatusOK, ""}), "not a result the probe makes"},
 		{"a forged assertion 10", with(Result{10, IDQualificationRecord, StatusOK, ""}), "not a result the probe makes"},
 		{"an inside id twice", with(Result{2, IDEnvironment, StatusOK, ""}), "twice"},
 		{"the first assertion missing", without(0), "assertion 1"},
 		{"assertion 8 missing", without(7), "assertion 8"},
-		{"the last assertion missing", without(8), "assertion 11"},
+		{"assertion 11 missing", without(8), "assertion 11"},
+		{"the last assertion missing", without(9), "assertion 12"},
 		{"no results", EncodeLine(Report{Version: ReportVersion, Digest: s.Digest}), "has no result"},
 		{"not a report", []byte("hello\n"), "does not start"},
 	} {

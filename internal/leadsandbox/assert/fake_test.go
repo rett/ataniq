@@ -1,9 +1,11 @@
 package assert
 
 import (
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io/fs"
+	"net/netip"
 	"sort"
 	"strings"
 	"syscall"
@@ -45,6 +47,15 @@ type fakeSys struct {
 	identityRead []string
 
 	dialed []string
+
+	// sendErr is the answer of SendDatagram for an address and vsockErr the one
+	// of VsockConnect for a CID; nil means sent, or connected. An address or a
+	// CID that the test did not set is an error no check accepts.
+	sendErr  map[string]error
+	vsockErr map[uint32]error
+	// asked lists the datagrams, the reads of the vsock mode and the vsock
+	// connections, in order.
+	asked []string
 }
 
 func (f *fakeSys) Lstat(path string) (FileInfo, error) {
@@ -59,6 +70,9 @@ func (f *fakeSys) Lstat(path string) (FileInfo, error) {
 }
 
 func (f *fakeSys) ReadFile(path string, limit int) ([]byte, error) {
+	if path == vsockModeFile {
+		f.asked = append(f.asked, "read "+path)
+	}
 	if err := f.readErr[path]; err != nil {
 		return nil, err
 	}
@@ -85,6 +99,22 @@ func (f *fakeSys) Dial(network, address string, _ time.Duration) error {
 		return err
 	}
 	return syscall.ECONNREFUSED
+}
+
+func (f *fakeSys) SendDatagram(addr netip.AddrPort) error {
+	f.asked = append(f.asked, "send "+addr.String())
+	if err, ok := f.sendErr[addr.Addr().String()]; ok {
+		return err
+	}
+	return errors.New("a datagram the test did not expect")
+}
+
+func (f *fakeSys) VsockConnect(cid, port uint32) error {
+	f.asked = append(f.asked, fmt.Sprintf("vsock %d:%d", cid, port))
+	if err, ok := f.vsockErr[cid]; ok {
+		return err
+	}
+	return errors.New("a vsock connection the test did not expect")
 }
 
 func (f *fakeSys) LookupHost(host string, _ time.Duration) ([]string, error) {
@@ -218,9 +248,25 @@ func goodSystem(s Spec) *fakeSys {
 
 		identities:  map[string]FileIdentity{},
 		identityErr: map[string]error{},
+
+		sendErr:  map[string]error{},
+		vsockErr: map[uint32]error{},
 	}
 	for _, e := range s.Env {
 		f.env = append(f.env, e.Name+"="+e.Value)
+	}
+	if len(s.NetworkDenied) > 0 {
+		for _, a := range s.NetworkDenied {
+			f.sendErr[a] = fmt.Errorf("send: %w", syscall.EPERM)
+			if strings.Contains(a, ":") {
+				f.sendErr[a] = fmt.Errorf("send: %w", syscall.ENETUNREACH)
+			}
+		}
+		f.sendErr[s.NetworkAllowed] = nil
+		f.setFile(vsockModeFile, "local\n")
+		for _, cid := range []uint32{0, 2} {
+			f.vsockErr[cid] = fmt.Errorf("connect: %w", syscall.ENETUNREACH)
+		}
 	}
 	f.setFile(tiocstiSysctl, "0\n")
 	f.setFile(procStatus, "Name:\tprobe\nSeccomp:\t0\nSeccomp_filters:\t0\n")

@@ -27,12 +27,14 @@ const (
 	maxStatusBytes = 64 << 10
 )
 
-// RunInside runs the inside checks, assertions 1 to 8 and 11, in order, over
-// the system, and returns the report. It never panics on what a system returns
-// and it never writes: it asks, with Lstat, ReadFile, Mounts, MountID,
-// Identity, DirEmpty, DirNames, Environ, Dial, LookupHost and Writable. A check
-// that cannot be made is not-checked, with the reason. The probe never issues
-// TIOCSTI: assertion 5 reads the sysctl and the seccomp mode of the process.
+// RunInside runs the inside checks, assertions 1 to 8, 11 and 12, in order,
+// over the system, and returns the report. It never panics on what a system
+// returns and it never writes a file or a byte on a connection: it asks, with
+// Lstat, ReadFile, Mounts, MountID, Identity, DirEmpty, DirNames, Environ, Dial,
+// LookupHost, Writable and, for assertion 12 of a policy that limits,
+// SendDatagram and VsockConnect. A check that cannot be made is not-checked,
+// with the reason. The probe never issues TIOCSTI: assertion 5 reads the sysctl
+// and the seccomp mode of the process.
 //
 // The spec should have passed Validate (DecodeSpec does it). If it has not,
 // every result is not-checked, with the refusal as the reason.
@@ -50,7 +52,7 @@ func RunInside(spec Spec, sys System) Report {
 	rep.Results = []Result{
 		c.holderHidden(), c.environment(), c.loopback(), c.provider(),
 		c.tiocsti(), c.ownerPaths(), c.treeGit(), c.managed(),
-		c.parentFolders(),
+		c.parentFolders(), c.networkLimits(),
 	}
 	return rep
 }

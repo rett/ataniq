@@ -235,8 +235,8 @@ func TestAfterReportListsAtMostTheCap(t *testing.T) {
 	if strings.ContainsRune(out.String(), 0x1b) {
 		t.Errorf("an escape reached standard error: %q", &out)
 	}
-	if n := strings.Count(out.String(), "\n"); n != 10 {
-		t.Errorf("%d lines, want a header and 9 problems: %q", n, &out)
+	if n := strings.Count(out.String(), "\n"); n != 11 {
+		t.Errorf("%d lines, want a header and 10 problems: %q", n, &out)
 	}
 	// A report of another digest is a failure too.
 	rep2 := assert.RunInside(spec, passSystem(spec))

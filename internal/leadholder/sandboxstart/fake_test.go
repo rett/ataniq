@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"syscall"
@@ -405,6 +406,12 @@ func (f *fakeAssertSystem) ReadFile(p string, limit int) ([]byte, error) {
 func (f *fakeAssertSystem) Mounts() ([]assert.Mount, error) { return nil, errors.New("not a sandbox") }
 func (f *fakeAssertSystem) Environ() []string               { return nil }
 func (f *fakeAssertSystem) Dial(string, string, time.Duration) error {
+	return errors.New("no network in a test")
+}
+func (f *fakeAssertSystem) SendDatagram(netip.AddrPort) error {
+	return errors.New("no network in a test")
+}
+func (f *fakeAssertSystem) VsockConnect(uint32, uint32) error {
 	return errors.New("no network in a test")
 }
 func (f *fakeAssertSystem) LookupHost(string, time.Duration) ([]string, error) {

@@ -275,6 +275,16 @@ func TestManagedWorkload(t *testing.T) {
 			!slices.Contains(spec.ForbiddenIdentities, assert.FileIdentity{Device: 7, Inode: 70}) {
 			t.Errorf("holder paths %q, identities %v", spec.HolderPaths, spec.ForbiddenIdentities)
 		}
+		// Every sentinel of the policy, and no assertion that may go unchecked.
+		policy := dropLocalPolicy(t)
+		var denied []string
+		for _, a := range append(policy.DeniedSentinels(), policy.DeniedIPv6Sentinel()) {
+			denied = append(denied, a.String())
+		}
+		if spec.NetworkPolicy != sandboxnet.PolicyDropLocal || len(denied) != 9 || !slices.Equal(spec.NetworkDenied, denied) ||
+			spec.NetworkAllowed != policy.AllowedSentinel().String() || len(spec.Optional) != 0 {
+			t.Errorf("network policy %q, denied %q, allowed %q, optional %v", spec.NetworkPolicy, spec.NetworkDenied, spec.NetworkAllowed, spec.Optional)
+		}
 		if !rdy.LockHeld || !rdy.Walk.Made || rdy.Walk.Problems != 0 || rdy.Plan != planRef(r.expected()) || spec.Digest != rdy.Plan.Digest {
 			t.Errorf("ready %+v", rdy)
 		}
