@@ -372,6 +372,48 @@ func (f *ahfFix) run(stdin string, args ...string) (string, int) {
 	return "", -1
 }
 
+// ahfPatience is how long a case waits for a helper it has started to come to
+// a prompt, or to end: a bound for a helper that hangs, not a time a case
+// measures.
+const ahfPatience = 2 * time.Minute
+
+// reach waits until reached says that the started helper is where the case
+// wants it. A helper that ends first is reported at once, with its output;
+// missing says what was not reached.
+func (f *ahfFix) reach(cmd *exec.Cmd, done <-chan error, out *lockedBuf, missing string, reached func() bool) {
+	f.t.Helper()
+	limit := time.NewTimer(ahfPatience)
+	defer limit.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for !reached() {
+		select {
+		case err := <-done:
+			f.t.Fatalf("%s: the helper ended first: %v\n%s", missing, err, out.String())
+		case <-limit.C:
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			f.t.Fatalf("%s\n%s", missing, out.String())
+		case <-tick.C:
+		}
+	}
+}
+
+// end waits for the started helper to end and returns how it ended; late says
+// that it did not.
+func (f *ahfFix) end(cmd *exec.Cmd, done <-chan error, out *lockedBuf, late string) error {
+	f.t.Helper()
+	limit := time.NewTimer(ahfPatience)
+	defer limit.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-limit.C:
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		f.t.Fatalf("%s\n%s", late, out.String())
+	}
+	return nil
+}
+
 func (f *ahfFix) callLines() []string {
 	if _, err := os.Stat(f.calls); err != nil {
 		return nil
@@ -1263,7 +1305,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 		f.ctlSet("sign-wait", "")
 		cmd := f.command("yes\n", ahfID)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		var out bytes.Buffer
+		var out lockedBuf
 		cmd.Stdout, cmd.Stderr = &out, &out
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -1271,27 +1313,16 @@ func TestAuthorityHostFetch(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
 		ready := filepath.Join(f.ctl, "sign-ready")
-		for i := 0; i < 300 && !f.exists(ready); i++ {
-			time.Sleep(50 * time.Millisecond)
-		}
-		if !f.exists(ready) {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			t.Fatalf("the passphrase prompt was not reached\n%s", out.String())
-		}
+		f.reach(cmd, done, &out, "the passphrase prompt was not reached", func() bool { return f.exists(ready) })
 		if len(f.stageDirs()) != 1 {
 			t.Fatalf("no stage at the prompt: %v", f.stageDirs())
 		}
 		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
 			t.Fatal(err)
 		}
-		select {
-		case err := <-done:
-			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
-				t.Errorf("want exit 130, got %v\n%s", err, out.String())
-			}
-		case <-time.After(20 * time.Second):
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			t.Fatalf("the helper did not end\n%s", out.String())
+		ended := f.end(cmd, done, &out, "the helper did not end")
+		if exit, ok := ended.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
+			t.Errorf("want exit 130, got %v\n%s", ended, out.String())
 		}
 		f.never("ah-switch [--dry]", "ah-switch [--from]", "ssh-keygen [-Y] [verify]")
 		if f.kept() {
@@ -1324,27 +1355,16 @@ func TestAuthorityHostFetch(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
 		question := "switch to " + ahfID + " now?"
-		for i := 0; i < 300 && !strings.Contains(out.String(), question); i++ {
-			time.Sleep(50 * time.Millisecond)
-		}
-		if !strings.Contains(out.String(), question) {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			t.Fatalf("the question was not reached\n%s", out.String())
-		}
+		f.reach(cmd, done, &out, "the question was not reached", func() bool { return strings.Contains(out.String(), question) })
 		if len(f.stageDirs()) != 1 {
 			t.Fatalf("no stage at the question: %v", f.stageDirs())
 		}
 		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
 			t.Fatal(err)
 		}
-		select {
-		case err := <-done:
-			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
-				t.Errorf("want exit 130, got %v\n%s", err, out.String())
-			}
-		case <-time.After(20 * time.Second):
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			t.Fatalf("the helper did not end\n%s", out.String())
+		ended := f.end(cmd, done, &out, "the helper did not end")
+		if exit, ok := ended.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
+			t.Errorf("want exit 130, got %v\n%s", ended, out.String())
 		}
 		_ = in.Close()
 		if len(f.called("ah-switch [--dry]")) != 1 {
@@ -1406,24 +1426,13 @@ func TestAuthorityHostFetch(t *testing.T) {
 				}
 				return strings.Contains(out.String(), "switch to "+ahfID+" now?")
 			}
-			for i := 0; i < 300 && !reached(); i++ {
-				time.Sleep(50 * time.Millisecond)
-			}
-			if !reached() {
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				t.Fatalf("%s: the prompt was not reached\n%s", c.name, out.String())
-			}
+			f.reach(cmd, done, &out, c.name+": the prompt was not reached", reached)
 			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case err := <-done:
-				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
-					t.Errorf("%s: want exit 130, got %v\n%s", c.name, err, out.String())
-				}
-			case <-time.After(20 * time.Second):
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				t.Fatalf("%s: the helper did not end\n%s", c.name, out.String())
+			ended := f.end(cmd, done, &out, c.name+": the helper did not end")
+			if exit, ok := ended.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
+				t.Errorf("%s: want exit 130, got %v\n%s", c.name, ended, out.String())
 			}
 			_ = in.Close()
 			f.never("ah-switch [--from]")
@@ -1490,7 +1499,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 		f.ctlSet("switch-wait", "")
 		cmd := f.command("yes\n", ahfID)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		var out bytes.Buffer
+		var out lockedBuf
 		cmd.Stdout, cmd.Stderr = &out, &out
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -1498,13 +1507,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
 		ready := filepath.Join(f.ctl, "switch-ready")
-		for i := 0; i < 300 && !f.exists(ready); i++ {
-			time.Sleep(50 * time.Millisecond)
-		}
-		if !f.exists(ready) {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			t.Fatalf("the switch did not start\n%s", out.String())
-		}
+		f.reach(cmd, done, &out, "the switch did not start", func() bool { return f.exists(ready) })
 		for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM} {
 			if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
 				t.Fatal(err)
@@ -1519,14 +1522,8 @@ func TestAuthorityHostFetch(t *testing.T) {
 		if err := os.Remove(filepath.Join(f.ctl, "switch-wait")); err != nil {
 			t.Fatal(err)
 		}
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("the helper: %v\n%s", err, out.String())
-			}
-		case <-time.After(20 * time.Second):
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			t.Fatalf("the helper did not end\n%s", out.String())
+		if err := f.end(cmd, done, &out, "the helper did not end"); err != nil {
+			t.Errorf("the helper: %v\n%s", err, out.String())
 		}
 		if !f.exists(filepath.Join(f.ctl, "switch-survived")) {
 			t.Error("the switch did not live through the hangup")
