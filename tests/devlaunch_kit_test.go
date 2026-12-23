@@ -401,6 +401,11 @@ func TestDevLaunchKit(t *testing.T) {
 		{"PrintedPathsArePrintable", devLaunchKitPrintedPaths},
 		{"KeysAndHashesAgreeWithGo", devLaunchKitKeysAndHashes},
 		{"WaiverDraftHasTheFixturesMembers", devLaunchKitWaiverMembers},
+		{"WaiverDraftRenderPair", devLaunchKitWaiverPair},
+		{"WaiverDraftWithoutRenderPair", devLaunchKitWaiverAbsent},
+		{"WaiverDraftRefusesHalfAPair", devLaunchKitWaiverRefused},
+		{"WaiverRenderPairSelfTest", devLaunchKitWaiverSelfTest},
+		{"WaiverRenderPairPassesTheActivationReader", devLaunchKitWaiverReader},
 		{"SeatPinsAndDeskFilesFollowTheirRules", devLaunchKitSeatAndDesk},
 		{"PrintsRootSteps", devLaunchKitPrintsSteps},
 		{"StepsQuoteEveryPath", devLaunchKitStepsQuoteEveryPath},
@@ -408,6 +413,7 @@ func TestDevLaunchKit(t *testing.T) {
 		{"ReadmeLaterSteps", devLaunchKitReadmeLaterSteps},
 		{"NeverRunsAManagedExecutable", devLaunchKitNeverRuns},
 		{"ReadmeSection", devLaunchKitReadmeSection},
+		{"ReadmeRestoreAndReboot", devLaunchKitReadmeRestoreAndReboot},
 		{"AgentRule", devLaunchKitAgentRule},
 		{"NoPrivateNames", devLaunchKitNoPrivateNames},
 	}
@@ -2042,8 +2048,16 @@ func devLaunchKitReadmeLaterSteps(t *testing.T) {
 		t.Fatal("the section has no ### After the dev witness")
 	}
 	body := section[k+1:]
+	// Only the part on the start after a reboot follows the later steps.
+	const reboot = "\n### After a reboot\n"
+	if j := strings.Index(body, reboot); j >= 0 {
+		if strings.Contains(body[j+len(reboot):], "\n### ") {
+			t.Error("a subsection follows ### After a reboot: it is the section's last")
+		}
+		body = body[:j+1]
+	}
 	if strings.Contains(body[len("### After the dev witness"):], "\n### ") {
-		t.Error("another subsection follows ### After the dev witness: it is the section's last")
+		t.Error("another subsection but ### After a reboot follows ### After the dev witness: the two are the section's last")
 	}
 	if strings.Contains(body, "--run") || strings.Contains(body, "--dry") {
 		t.Error("the later steps hold a command line (--run or --dry): they are prose")
