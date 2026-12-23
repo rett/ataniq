@@ -1160,7 +1160,7 @@ and egress words, is the same.
 |---|---|
 | Agent | the executable that `--agent-file` names. It must have the SHA-256 `cfd667c3c11e5d8678bc2230a69553bd3941332fb163b201dca7187584440850` |
 | Runtime version | `2.1.351` |
-| Folders on the host | its own for the agent and for the guard hook ([The files](#the-files)) |
+| Folders on the host | its own for the agent and for the guard hook, in the second table of The files below |
 | Arguments | `--model=` with `--model`'s value, `--effort=medium`, `--permission-mode=acceptEdits`, `--strict-mcp-config` and a fixed prompt to do the task in the instructions |
 | Environment | `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `CLAUDE_CODE_NO_FLICKER`, each `1` |
 | Terminal | also `colorterm` `truecolor` and `lang` `C.UTF-8` |
