@@ -2654,7 +2654,8 @@ func devLaunchUnitProofNetSelfTest(t *testing.T) {
 		"net-filter-outside-sent-false net-filter-pasta-dropped-later-false net-filter-pasta-not-dropped-false net-filter-bwrap-later-unknown-false " +
 		"net-filter-eacces-not-checked net-filter-no-route-not-checked net-filter-control-eperm-fails " +
 		"net-allowed-passes net-loopback-passes net-ipv6-passes net-ipv6-sent-false " +
-		"net-ipv6-control-eperm-fails net-ipv6-control-no-route-passes net-ipv6-not-exercised-said net-ipv6-exercised-not-said net-ipv6-no-control-fails net-ipv6-no-control-no-route-fails " +
+		"net-ipv6-control-eperm-fails net-ipv6-control-no-route-passes net-ipv6-control-no-route-not-exercised net-ipv6-control-no-route-places-listed net-ipv6-control-eperm-elsewhere-passes " +
+		"net-ipv6-not-exercised-said net-ipv6-exercised-not-said net-ipv6-no-control-fails net-ipv6-malformed-control-fails net-ipv6-no-control-no-route-fails " +
 		"net-dns-passes net-dns-timeout-fails net-tcp-passes net-tcp-no-target-skips " +
 		"net-proof-passes net-proof-short-deny-list-fails net-proof-long-deny-list-fails net-proof-allow-list-fails net-proof-slice-list-fails net-proof-root-slice-program-fails " +
 		"net-proof-missing-program-fails net-proof-query-refused-fails net-proof-unit-changed-fails") {

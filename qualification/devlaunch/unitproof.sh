@@ -115,7 +115,7 @@
 #   net-filter-bwrap (drop-local/1): the same inside pasta and bubblewrap
 #   net-allowed (drop-local/1): a datagram to an allowed address is sent, in all three places
 #   net-loopback (drop-local/1): UDP and TCP work on both loopback addresses inside pasta and inside bubblewrap
-#   net-ipv6 (drop-local/1): an IPv6 datagram fails with EPERM or ENETUNREACH, in all three places, and the control gets no EPERM where this unit gets one; the line says so when no place met the IPv6 rule
+#   net-ipv6 (drop-local/1): an IPv6 datagram fails with EPERM or ENETUNREACH, in all three places, and the control gets no EPERM where this unit gets one; an EPERM counts as the filter's only where the control's datagram was sent, and the line says so when no place has such an EPERM
 #   net-dns (drop-local/1): inside, resolv.conf names the forwarded address only, and one query through it is answered
 #   net-tcp-public (drop-local/1): inside, a TCP connect to --tcp-target succeeds; without the option a "skip" line with the reason stands for the case
 # Its observations: every errno (net-errno), what the kernel refused on the way
@@ -1601,9 +1601,11 @@ judge_net_loopback() {
 }
 # judge_net_ipv6 FO FP FB CO CP CB: with the filter the IPv6 datagram failed
 # with EPERM or ENETUNREACH in each place; one that was sent makes the design
-# point false. An EPERM is the filter's only when the control did not get one in
-# that place too. ENETUNREACH means no IPv6 route there, so the datagram never
-# met the rule: a pass without any EPERM says so.
+# point false. An EPERM counts as the filter's only where the control's datagram
+# was sent: an EPERM of the control fails the case, and any other error of it is
+# named. ENETUNREACH means no IPv6 route there, so the datagram never met the
+# rule. A pass without an EPERM that counts says so. A control result that is
+# not one plain word is no result.
 judge_net_ipv6() {
   _pc=outside _ot='' _st='' _wr=''
   for _pf in "$1" "$2" "$3"; do
@@ -1619,18 +1621,21 @@ judge_net_ipv6() {
   done
   [ -z "$_st" ] || { say "false IPv6 accepted in:$_st"; return 0; }
   [ -z "$_wr" ] || { say "fail not-checked$_wr"; return 0; }
-  _pc=outside _ne=', IPv6 rule not exercised'
+  _pc=outside _cn='' _ne=', IPv6 rule not exercised'
   for _pf in "$4" "$5" "$6"; do
     _r=$(fline "$_pf" v6 "$NET_V6")
-    [ -n "$_r" ] || { say "fail control-missing $_pc"; return 0; }
+    case $_r in '' | *[!A-Za-z0-9_-]*) say "fail control-missing $_pc"; return 0 ;; esac
     case "$_ot " in
       *" $_pc=EPERM "*)
-        [ "$_r" != EPERM ] || { say "fail control-eperm $_pc"; return 0; }
-        _ne='' ;;
+        case $_r in
+          EPERM) say "fail control-eperm $_pc"; return 0 ;;
+          sent) _ne='' ;;
+          *) _cn="$_cn $_pc=$_r" ;;
+        esac ;;
     esac
     case $_pc in outside) _pc=pasta ;; *) _pc=bwrap ;; esac
   done
-  say "pass$_ot$_ne"
+  say "pass$_ot${_cn:+, control not sent in:$_cn}$_ne"
 }
 # judge_net_dns FB: inside, resolv.conf holds the forwarded address and nothing
 # else, and the one query was answered without an error.
@@ -2556,7 +2561,7 @@ network_cases() {
   net_setup filtered pasta bwrap
   finish net-loopback "UDP and TCP work on $NET_LOOP inside pasta and inside bubblewrap" judge_net_loopback "$FP" "$FB"
   net_setup filtered outside pasta bwrap
-  finish net-ipv6 "the datagram to $NET_V6 failed with EPERM or ENETUNREACH in all three places, and the control's did not fail with EPERM where this one did; without any EPERM the line says that the IPv6 rule was not exercised; one that was sent is reported as design point false" \
+  finish net-ipv6 "the datagram to $NET_V6 failed with EPERM or ENETUNREACH in all three places, and the control's did not fail with EPERM where this one did; an EPERM counts as the filter's only where the control's datagram was sent, and without one that counts the line says that the IPv6 rule was not exercised; one that was sent is reported as design point false" \
     judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" "$CB"
   net_setup filtered bwrap
   finish net-dns "resolv.conf inside is nameserver $NET_DNS alone and the one query was answered with rcode 0" judge_net_dns "$FB"
@@ -2843,8 +2848,12 @@ selftest_network() {
   st net-ipv6-sent-false 'false IPv6 accepted in: pasta' "$(judge_net_ipv6 "$FO" "$(swapl "$FP" 'v6 ' "v6 $NET_V6 sent")" "$FB" "$CO" "$CP" "$CB")"
   st net-ipv6-other-error-not-checked 'fail not-checked outside=EACCES' "$(judge_net_ipv6 "$(swapl "$FO" 'v6 ' "v6 $NET_V6 EACCES")" "$FP" "$FB" "$CO" "$CP" "$CB")"
   st net-ipv6-control-eperm-fails 'fail control-eperm outside' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$(swapl "$CO" 'v6 ' "v6 $NET_V6 EPERM")" "$CP" "$CB")"
-  st net-ipv6-control-no-route-passes 'pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$(swapl "$CO" 'v6 ' "v6 $NET_V6 ENETUNREACH")" "$CP" "$CB")"
   # The mark after the result shows where the line ends.
+  _nc=$(swapl "$CO" 'v6 ' "v6 $NET_V6 ENETUNREACH")
+  st net-ipv6-control-no-route-passes 'pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH, control not sent in: outside=ENETUNREACH|' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$_nc" "$CP" "$CB")|"
+  st net-ipv6-control-no-route-not-exercised 'pass outside=EPERM pasta=ENETUNREACH bwrap=ENETUNREACH, control not sent in: outside=ENETUNREACH, IPv6 rule not exercised|' "$(judge_net_ipv6 "$FO" "$FB" "$FB" "$_nc" "$CP" "$CB")|"
+  st net-ipv6-control-no-route-places-listed 'pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH, control not sent in: outside=ENETUNREACH pasta=ENETUNREACH, IPv6 rule not exercised|' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$_nc" "$_nc" "$CB")|"
+  st net-ipv6-control-eperm-elsewhere-passes 'pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH|' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" "$(swapl "$CB" 'v6 ' "v6 $NET_V6 EPERM")")|"
   st net-ipv6-not-exercised-said 'pass outside=ENETUNREACH pasta=ENETUNREACH bwrap=ENETUNREACH, IPv6 rule not exercised|' "$(judge_net_ipv6 "$FB" "$FB" "$FB" "$CO" "$CP" "$CB")|"
   st net-ipv6-exercised-not-said 'pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH|' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" "$CB")|"
   st net-dns-passes 'pass answered rcode=0' "$(judge_net_dns "$FB")"
@@ -2992,6 +3001,7 @@ selftest_missing() {
   st net-loopback-empty-fails "fail $_fmiss" "$(judge_net_loopback '' "$FB")"
   st net-ipv6-empty-fails "fail $_fmiss" "$(judge_net_ipv6 "$FO" "$FP" '' "$CO" "$CP" "$CB")"
   st net-ipv6-no-control-fails 'fail control-missing outside' "$(judge_net_ipv6 "$FO" "$FP" "$FB" '' "$CP" "$CB")"
+  st net-ipv6-malformed-control-fails 'fail control-missing outside' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$(swapl "$CO" 'v6 ' "v6 $NET_V6 ENETUNREACH, x")" "$CP" "$CB")"
   st net-ipv6-no-control-no-route-fails 'fail control-missing bwrap' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" '')"
   st net-dns-empty-fails "fail $_fmiss" "$(judge_net_dns '')"
   st net-dns-no-resolv-fails "fail $_fmiss" "$(judge_net_dns 'dns rcode=0 answers=1')"
