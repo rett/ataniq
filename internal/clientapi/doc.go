@@ -75,6 +75,21 @@
 // the receipt, so that an effect that happened is not reported as a refusal.
 // Any other result keeps the full recheck.
 //
+// # Sending a message to a lead
+//
+// [OpLeadSend] carries a [LeadSend], the only request of this package with
+// the text of a message. Its record, [LeadSend.Command], holds the text's
+// SHA-256 instead: a receipt, a [ReceiptLookup], an error and a log line carry
+// the digest, the length, the time and the outcome, never the text.
+// [CheckSendText] applies the body rules except the one against a forged
+// header, which this package cannot apply: the daemon's send handler must.
+//
+// The window status of a row names the operations a window request for it may
+// name in "offered_ops". A daemon includes the member only when it offers an
+// operation beyond stop and start, and such a daemon needs a desk of the same
+// release or newer: an older desk refuses the whole status when the member is
+// present. A status without it offers stop and start only.
+//
 // # Desk stream kinds
 //
 // A [ManagedServer] with a [ManagedOptions].Gate serves two kinds of stream.
