@@ -43,7 +43,7 @@ trust dialog or the approval of a project's MCP servers, and nobody can answer
 either one.
 
 - The trust entry for the work tree must be in the lead's `.claude.json` before
-  the first unattended start. A later step writes it.
+  the first unattended start. The agent kit's `trust` step writes it.
 - The first start uses a tree without a `.mcp.json`. Nobody has checked yet
   whether one prompts under these settings.
 

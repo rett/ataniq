@@ -5,8 +5,10 @@
 # agent into a new folder of the lead's, and prints the root steps
 # that provision that lead: the workspace and the lead's clone, the agent's
 # copy, the sandbox inputs file with its sources and lock, a read-back check,
-# the prepare mode run as the workload user, and the stamp. It runs none of
-# them. Read README.md beside this file first (the section The agent kit).
+# the prepare mode run as the workload user, and the stamp. For a Claude lead it
+# also prints the owner's sign-in, the checks around it and the way to end that
+# one login. It runs none of them. Read README.md beside this file first (the
+# section The agent kit).
 #
 # The agent is the stand-in (the default) or, with --agent claude, a real
 # Claude Code lead of one pinned build, with the settings and the guard hook of
@@ -29,9 +31,17 @@
 # runs as root, never runs git, runuser, install, chown or the prepare mode,
 # never runs the agent or any executable of the managed path, and never
 # starts, enables or reloads a unit: those words appear only in the text of the
-# steps it prints. On the scratch machine the lead types each root step, logged;
-# on every other host the steps are the owner's hand, as root. Every start still
-# needs the seat decision.
+# steps it prints. It reads no path in a lead's workspace. On the scratch machine
+# the lead types each root, lead step, logged; on every other host those steps
+# are the owner's hand, as root. A step marked owner or root, owner is the
+# owner's alone on every host: no agent types one, the lead included. Every start
+# still needs the seat decision.
+#
+# A Claude lead's workspace holds a login of the owner's account. From the
+# sign-in until the workspace is gone no agent, the lead included, opens,
+# searches, copies or archives the config folder or anything else below the
+# workspace's state folder. Root can, but does not. A failed start is searched
+# through the journals of the holder, the launcher and the daemon.
 #
 # Exit status: 0 done (the self-test: all checks passed); 1 the self-test
 # failed, or a write failed after OUT was made (failed: DETAIL, OUT kept);
@@ -131,6 +141,30 @@ K_CLAUDE_PROMPT='Do the task in your user instructions now. Commit the result on
 K_CLAUDE_ENV='"DISABLE_UPDATES=1","DISABLE_INSTALLATION_CHECKS=1","DISABLE_TELEMETRY=1","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","CLAUDE_CODE_NO_FLICKER=1"' # agent.env; the last selects the renderer the screen recogniser reads (canary-prepare.sh, pass B)
 K_CLAUDE_COLORTERM=truecolor # terminal.colorterm of canary pass B
 K_CLAUDE_LANG=C.UTF-8 # terminal.lang of canary pass B
+K_CLAUDE_WORK_INSIDE=/work # internal/leadsandbox/profile WorkRootInside; the lead's tree is WorkRootInside/PROJECT, the folder that the trust entry names
+# The steps of the Claude lead, in the form of K_WHO: its ten, and the seven of
+# the sign-in. Two more words say who types a step: root, owner (a root step that
+# only the owner types, on every host) and owner (the owner, with no command on
+# the host).
+K_CLAUDE_WHO='
+after rule
+workspace root, lead
+mirror root, lead
+clone root, lead
+agent root, lead
+inputs root, lead
+check lead
+prepare root, lead
+off-check root, lead
+trust root, lead
+account owner
+sign-in root, owner
+sign-in-check root, owner
+stamp root, lead
+start rule
+end-login owner
+remove-login root, owner
+'
 # The digest of golden-claude/, as K_PROFILE_DIGEST is that of golden/. It
 # covers the settings' SHA-256, the version, the environment and the network
 # policy: a change of one needs a new value here and new goldens.
@@ -281,6 +315,7 @@ set_agent() {
       V_TERMINAL="\"term\":\"$K_TERM\"" V_DIGEST=$K_PROFILE_DIGEST
       V_CARD_NAME=$K_CARD_NAME V_CARD_MODE=$K_CARD_MODE V_CARD_CLASS=$K_CARD_CLASS
       V_PIN='' V_AFTER='build the stand-in with make canary-build before --write.' V_STAMP=''
+      V_WHO=$K_WHO V_LEGEND=''
       ;;
     claude)
       V_NOUN=agent V_OPTION=agent-file V_WHAT="Claude Code $K_CLAUDE_VERSION"
@@ -290,7 +325,9 @@ set_agent() {
       V_PIN=$K_CLAUDE_SHA256
       if [ "$ST_MODE" = 1 ]; then V_PIN=$K_CLAUDE_SAMPLE_SHA256; fi
       V_AFTER="the --agent-file of --write is the executable of Claude Code $K_CLAUDE_VERSION, SHA-256 $K_CLAUDE_SHA256."
-      V_STAMP=" The owner's sign-in and the trust entry of the lead's tree come before the first start. This kit does not print them yet."
+      V_STAMP=' The step sign-in-check must have passed too.'
+      V_WHO=$K_CLAUDE_WHO
+      V_LEGEND=" owner is the owner, with no command here, and root, owner is a root step. Both are the owner's alone, on every host. No agent types them, the lead included."
       ;;
     *)
       ERR='refused: agent --agent is not standin or claude'
@@ -939,9 +976,9 @@ render() {
 
 # --- the steps ----------------------------------------------------------------------
 
-# step ID TEXT: one line of the steps, the who from K_WHO.
+# step ID TEXT: one line of the steps, the who from the agent's table.
 step() {
-  _who=$(printf '%s\n' "$K_WHO" | while read -r _a _b; do
+  _who=$(printf '%s\n' "$V_WHO" | while read -r _a _b; do
     if [ "$_a" = "$1" ]; then printf '%s\n' "$_b"; fi
   done)
   printf 'step %s (%s): %s\n' "$1" "$_who" "$2"
@@ -975,11 +1012,24 @@ all_steps() {
 }
 
 # steps: every line is a call of step or cmd, or its continuation, but for what
-# only the stand-in has: its skill file.
+# only one agent has: the stand-in its skill file, the Claude lead the seven
+# steps of the owner's sign-in.
+#
+# Only sign-in and sign-in-check print a command that runs the agent, and both
+# come before the stamp, so before any start. Once a lead has run, its config
+# folder is lead-written: a planted setting could run a program as the workload
+# user, outside the sandbox and the network limit. So no later step runs the
+# client on that folder, not even to sign out, and no command prints, copies,
+# hashes or measures the stored login.
+#
+# sign-in-check stops on a name that starts with settings and on agents and
+# plugins. Those are the names the pack's delivery for 2.1.332 covers with files
+# of its own (packs/claude/sandbox/2.1.332.tmpl and packs/README.md). A managed
+# lead has no such cover, so none may be there.
 steps() {
   _skill=''
   [ "$AGENT" = claude ] || _skill=" $D_SKILLS/standin/SKILL.md"
-  step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; $V_AFTER Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
+  step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; $V_AFTER Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host.$V_LEGEND"
   step workspace "make the workspace folder of the workload user, mode 0700, and in it state, run, the mirror folder, the lead's folder and mailbox, and the project's published folder."
   cmd "mkdir -m 0700 -- $S_WS"
   cmd "chown -- $S_WUID:$S_WGID $S_WS"
@@ -1024,9 +1074,37 @@ steps() {
   cmd "stat -c '%U:%G %a %n' -- $D_JSON $D_MS $D_INS $D_MANIFEST$_skill $D_GI $D_HOOK $D_AGENT $D_LOCK"
   step prepare "run the prepare mode as the workload user, in the workspace; it takes the lock, makes the lead's folders and mount points, runs no git and writes no stamp. It must print one line and exit 0; on anything else stop, change nothing and report. It may be run again after a fix while no stamp exists."
   cmd "$S_W $D_PROBE --managed-prepare --inputs $D_JSON"
+  if [ "$AGENT" = claude ]; then
+    _cfg=state/leads/$K_LAYOUT_ROLE/config/$K_RUNTIME
+    _tree=state/leads/$K_LAYOUT_ROLE/tree
+    _trusted=$K_CLAUDE_WORK_INSIDE/$S_PROJECT
+    # The four names with the value 1 are the lead's own, from K_CLAUDE_ENV. A test
+    # holds them to it.
+    _client="$S_W env CLAUDE_CONFIG_DIR=$S_WS/$_cfg DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 TERM=$K_TERM $D_AGENT"
+    step off-check "before the sign-in, check the installed settings, the lead's tree and that its config folder is new. The first command must print 6: the installed settings hold the six lines meant to keep connectors, other tool servers, Remote Control and artifacts off. That is on paper. The first start shows whether the client honours them. The second must print the words neither is there: the lead's tree has no .mcp.json and no .claude, and no dangling link of either name. The third must print exactly CLAUDE.md and skills, the two mount points that prepare made. On anything else stop and report. Do not sign in."
+    cmd "grep -c -F -e '\"allowManagedMcpServersOnly\": true' -e '\"allowedMcpServers\": []' -e '\"disableClaudeAiConnectors\": true' -e '\"disableRemoteControl\": true' -e '\"enableAllProjectMcpServers\": false' -e '\"enableArtifact\": false' -- $D_MS"
+    cmd "$S_W sh -c 'test -d \"\$0\" && test ! -e \"\$0/.mcp.json\" && test ! -L \"\$0/.mcp.json\" && test ! -e \"\$0/.claude\" && test ! -L \"\$0/.claude\" && echo neither is there' $_tree"
+    cmd "$S_W ls -A $_cfg"
+    step trust "write the lead's first-run entry as the workload user: onboarding is done and the tree $_trusted is trusted. The command makes the file only if it does not exist. If it fails, the folder is not new: stop and report, and never overwrite the file."
+    cmd "$S_W sh -c 'set -C && printf \"%s\\n\" \"\$1\" > \"\$0\"' $_cfg/.claude.json '{\"hasCompletedOnboarding\":true,\"projects\":{\"$_trusted\":{\"hasTrustDialogAccepted\":true}}}'"
+    step account "the owner, before the sign-in, on the account's own settings page: find the list that shows this account's logins one by one, so that one of them can be ended alone. If the page has no such list, or cannot end one login alone, stop, do not sign in, and tell the lead. Note the time when you sign in. You will know this login by it."
+    step sign-in "the owner signs in by hand, as the workload user, with the lead's config folder. Use your own terminal on this host, not recorded, with no agent session attached. Sign in only while no stamp exists and no lead has run in this workspace. The first command must not show .credentials.json. If it does, stop and tell the lead. The second is the sign-in. The client should show a sign-in address and ask for a code. If it asks for anything else, stop. Neither the address nor the code goes into a log, a chat or a file. Once the code was entered, count it as a sign-in, however the client ends. Before a second try, or if you give up, do the first two commands of sign-in-check, then end-login and remove-login. No agent types this step."
+    cmd "$S_W ls -A $_cfg"
+    cmd "$_client auth login"
+    step sign-in-check "the owner checks the result without reading the login. The first command must print $S_WUID:$S_WGID 600 regular file. The second must show .claude.json, .credentials.json, CLAUDE.md and skills. The client may add folders of its own. Stop if it shows a name that starts with settings, or agents or plugins, and do not type the fourth command then. The third must print the words trust entry kept. The fourth shows the state of the sign-in on your own terminal. Note an end date if it shows one. Then look at the account's page again: the new entry with the noted time must be there, and you must be able to tell it apart from the others. On anything else stop and tell the lead: no stamp and no start. If you stop after a sign-in, do end-login and remove-login at once. If you cannot tell the new entry apart, end none by guess and do remove-login only. remove-login removes only the file that the first command names, so tell the lead which names the second command showed, never their content. At the first sitting try the way out once before the stamp, as the README says."
+    cmd "$S_W stat -c '%u:%g %a %F' -- $_cfg/.credentials.json"
+    cmd "$S_W ls -A $_cfg"
+    cmd "$S_W sh -c 'grep -q -F \"\$1\" \"\$0\" && grep -q \"\$2\" \"\$0\" && grep -q \"\$3\" \"\$0\" && echo trust entry kept' $_cfg/.claude.json '\"$_trusted\"' '\"hasTrustDialogAccepted\": *true' '\"hasCompletedOnboarding\": *true'"
+    cmd "$_client auth status --text"
+  fi
   step stamp "write the stamp, only after prepare exited 0; it is the last write, and a later re-provision starts by root removing it.$V_STAMP"
   cmd "install -o root -g root -m 0644 /dev/null $D_STAMP"
   step start "no step here starts a unit, a holder or a lead; every start needs the seat decision. On every host but the scratch machine each root, lead step above is the owner's hand, as root."
+  if [ "$AGENT" = claude ]; then
+    step end-login "right after the lead has ended and its units are gone, or as soon as the run is called off after a sign-in, the owner ends this one login on the account's own settings page: the entry with the time noted at the sign-in. Then look at the page again. The entry must be gone. The page is the only evidence this step gives. It does not prove that the stored login stopped working. If the entry cannot be found or cannot be ended, do remove-login all the same and tell the lead at once. Never use the control that signs out every session, but for one case: a lead has run here and this entry cannot be found or ended. Then that control is the only way left, and only the owner decides to use it, because it ends the owner's other sessions too. Once a lead has run here, never run the client on the lead's folder again, because the lead can write there."
+    step remove-login "after end-login the owner removes the stored login from the lead's folder as the workload user. The command must print exactly the words the stored login is gone. On anything else the stored login is not a file under this name: tell the lead. If the sign-in stored nothing, so that sign-in-check found no such file, the failure only says that there was nothing to remove. If the command asks before it removes a write-protected file, answer y. The command removes a file and ends no login. A copy that a program of the lead made stays valid until end-login has taken effect. Once a lead has run here, this workspace is not started again and gets no new sign-in. A new login then needs a new workspace."
+    cmd "$S_W sh -c 'test ! -L \"\$0\" && rm -- \"\$0\" && test ! -e \"\$0\" && test ! -L \"\$0\" && echo the stored login is gone' $_cfg/.credentials.json"
+  fi
 }
 
 # --- --dry ---------------------------------------------------------------------
@@ -1382,17 +1460,18 @@ st_bad_cases() {
   done
 }
 
-# st_steps AGENT: K_WHO and steps() name the same steps in the same order.
+# st_steps AGENT TABLE COUNT: the agent's table, named TABLE, and steps() name the
+# same COUNT steps in the same order.
 st_steps() {
   sample_of "$1"
   set_agent "$1"
   set_placeholders
-  _want=$(printf '%s\n' "$K_WHO" | awk 'NF { print $1 }')
+  _want=$(printf '%s\n' "$V_WHO" | awk 'NF { print $1 }')
   _got=$(all_steps | sed -n 's/^step \([a-z-]*\) (.*/\1/p')
-  if [ "$_want" = "$_got" ] && [ "$(printf '%s\n' "$_want" | wc -l | tr -d ' ')" = 10 ]; then
-    st_ok "steps$SFX: the 10 ids of K_WHO, in order"
+  if [ "$_want" = "$_got" ] && [ "$(printf '%s\n' "$_want" | wc -l | tr -d ' ')" = "$3" ]; then
+    st_ok "steps$SFX: the $3 ids of $2, in order"
   else
-    st_bad "steps$SFX: steps() and K_WHO differ"
+    st_bad "steps$SFX: steps() and $2 differ"
   fi
 }
 
@@ -1415,8 +1494,8 @@ st_digest() {
 self_test() {
   st_ok "names: dev.names read, MODE $N_MODE"
   st_markers
-  st_steps standin
-  st_steps claude
+  st_steps standin K_WHO 10
+  st_steps claude K_CLAUDE_WHO 17
   st_digest K_PROFILE_DIGEST "$K_PROFILE_DIGEST"
   st_digest K_CLAUDE_PROFILE_DIGEST "$K_CLAUDE_PROFILE_DIGEST"
   st_digest K_CLAUDE_SHA256 "$K_CLAUDE_SHA256"
