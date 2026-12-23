@@ -977,7 +977,9 @@ lists [what the limit needs on the host](managed-provisioning.md#what-the-networ
 --dns-host 127.0.0.53`. With `-4` the sandbox has IPv4 only. `192.0.2.53` is a
 documentation address and stands for no real host. pasta hands a DNS query for it
 to the host's stub resolver at `127.0.0.53`. The forwarded address is the one way
-from the sandbox to a service on the host's loopback.
+from the sandbox to a service on the host's loopback. pasta forwards its port 853
+too. Whether another port of the stub's address can be reached through it is not
+settled here: the unit proof records it without an expectation.
 
 **The `resolv.conf`.** The starter writes one fixed line, `nameserver
 192.0.2.53`, and derives nothing from the host. The host must have a resolver at
@@ -998,11 +1000,15 @@ changes the lists.
 | Allowed | `::1/128` |
 
 An address in neither list is allowed. Loopback (`127.0.0.0/8` and `::1`) is not
-denied. Inside the sandbox it is the sandbox's own loopback, where the lead's
-test servers listen, and pasta reaches the host's stub resolver there. The
-launcher reads the host's addresses once for each start of a workload, before it
-sends the start. It refuses with `unavailable`, and sends nothing, when it cannot
-read them, when there is none, or when it would add more than 64.
+denied, and there are two of them. Inside the sandbox it is the sandbox's own,
+where the lead's test servers listen. Outside, pasta runs in the same unit and
+reaches the stub resolver on the host's loopback. So the filter does not close
+the host's loopback. pasta's arguments keep the lead from it, except through the
+forwarded address.
+
+The launcher reads the host's addresses once for each start of a workload, before
+it sends the start. It refuses with `unavailable`, and sends nothing, when it
+cannot read them, when there is none, or when it would add more than 64.
 
 **vsock.** The address filter does not cover vsock, by which a virtual machine
 can reach its host or the hypervisor. The host's setting
@@ -1037,7 +1043,9 @@ line that begins with `ataniq-launcher: start refused: unit`.
    policy's, and a file with other words is refused (see
    [the card member](managed-provisioning.md#the-card-member)).
 
-No stop depends on the filter, on the vsock value or on a check.
+No stop depends on the filter, on the vsock value or on a check. But the daemon's
+own stop of a lead whose start is still being proven waits for the launcher's
+reply to that start, up to the ten seconds.
 
 **What the limit does not do.**
 
@@ -1053,16 +1061,23 @@ No stop depends on the filter, on the vsock value or on a check.
 - The filter matches addresses. It does not match ports or names.
 - The lead can send any DNS query to the host's resolver. That resolver can know
   more than public names: the host's own name, local names and the names of a
-  VPN. The addresses in the answers stay denied, but names can leave this way,
-  and data can leave slowly through DNS.
+  VPN. An address in an answer is denied only where the lists hold it (see the
+  machines with a public address below). Names can leave this way, and data can
+  leave slowly through DNS.
 - An address that the host gets after the start is not covered.
 - Another machine with a public address is not covered, also when it is the
   owner's or stands in the same network. The limit keeps a lead off the other
   hosts only where they have private addresses. An address that reaches the host
   through address translation, such as a forwarded port of a router, is not
   covered either, because no interface of the host has it.
+- What the filter programs in the kernel filter rests on the settings that systemd
+  shows, not on the kernel's answer. The kernel says only that they are attached.
 - The vsock setting closes vsock for the sandbox only. The holder and the unit's
   own programs outside the sandbox stay in the host's network namespace.
+- The launcher reads the vsock value of its own network namespace. That is the
+  right one only while the launcher's unit shares the network namespace of PID 1.
+  The value shows what a new namespace would get, not that the agent runs in one.
+  Assertion 12 reads the mode of the sandbox's namespace itself.
 - The checks are made at the start. Nothing checks the limit again while the lead
   runs.
 - Inside the sandbox the host's own address is the sandbox's own, because pasta
@@ -1337,6 +1352,9 @@ What the checks do and do not show, from the package:
   - "Sent" means only that the kernel took the datagram, because UDP gives no
     answer.
   - It says nothing about the host's own address.
+  - The starter writes the probe's spec file apart from the bytes it sends to the
+    holder, and the report carries only the profile digest. So the holder's
+    comparison covers the bytes that were sent, not the file that the probe read.
   - A firewall of root on the host can give `EPERM` too. So the check shows that
     an address is refused, not who refuses it. The launcher's proof is the
     evidence for the unit's filter.
@@ -1375,6 +1393,13 @@ holder refuses a starter's spec that lists any assertion as optional
 (`spec-refused`). The text of a detail may quote what a lead or the host
 controls, so it is escaped and cut to a bounded length. The checks run once,
 before the agent starts; they say nothing about what the agent does after.
+
+**Where the reason of a refused managed start is.** The dev launch build writes
+the step and its detail to the journal of the holder's unit, in the line that
+begins with `ataniq-holder: dev: refused at`. It sends that line once and does not
+wait for the journal. While no qualification record exists, a start that an
+assertion refuses is answered `not-qualified`, whatever assertion caused it. So
+the journal line is the place to look.
 
 ## Reading lead-writable folders without following links
 
@@ -1578,7 +1603,8 @@ and no field says that the profile passed. It is opt-in: `make test` does not
 reach it, and building it with `make qualification-leadsandbox-build` runs
 nothing. bubblewrap and pasta are qualification subjects, not developer tools.
 The harness starts the plan as a process without a unit, so it records facts for
-the policy `open` only (see the guide). The
+the policy `open` only (see
+[what it is and is not](qualification-lead-sandbox.md#what-it-is-and-is-not)). The
 automated and attended cases (S1 to S20 of the design, section 7.3, and case
 S21, which exercises the walk before every start: the harness plants a symbolic
 link and an entry of the wrong type at the bind targets in scratch folders,

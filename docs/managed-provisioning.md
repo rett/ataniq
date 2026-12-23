@@ -222,19 +222,40 @@ with the path of the inputs file.
 ## What the network limit needs on the host
 
 [The network limit](lead-sandbox.md#the-network-limit-of-a-managed-lead) needs
-four things of the host. Without any one of them no managed lead starts:
+five things of the host. Without any one of them no managed lead starts:
 
-- a kernel with vsock namespaces, that is, one that has `net.vsock.ns_mode` and
-  `net.vsock.child_ns_mode`;
-- the kernel's vsock module loaded at boot, before
-  `net.vsock.child_ns_mode = local` is applied: one file for `modules-load.d` and
-  one for `sysctl.d`. The kernel keeps the first value written until a reboot, so
-  reboot if another value was written;
+- A kernel with vsock namespaces, that is, one that has `net.vsock.ns_mode` and
+  `net.vsock.child_ns_mode`. The reason of a refusal is in the launcher's journal,
+  in the line that begins with `ataniq-launcher: start refused: unit`.
+- The kernel's vsock module loaded at boot, before
+  `net.vsock.child_ns_mode = local` is applied. The kernel keeps the first value
+  written until a reboot, so reboot if another value was written. The reason is
+  in the same line of the launcher's journal.
+- systemd accounts no IP traffic for the workload's unit, which is the default
+  (`DefaultIPAccounting=no`). No slice above the unit sets IP accounting, an
+  address list, a filter path or a BPF program. Otherwise the launcher's proof
+  refuses and the start is lost. The reason is in the launcher's journal, in the
+  line that begins with `ataniq-launcher: network limit not proven`.
 - IPv6 not disabled in the kernel. `ipv6.disable=1` refuses every managed start,
-  although a managed lead has no IPv6. This is by decision: the check is strict;
-- a resolver at `127.0.0.53`, which is the stub of systemd-resolved.
+  although a managed lead has no IPv6. This is by decision: the check is strict.
+  The reason is in the journal of the holder's unit.
+- A resolver at `127.0.0.53`, which is the stub of systemd-resolved. The reason is
+  in the journal of the holder's unit.
 
-Root sets the vsock value. The launcher and the probe only read.
+The dev launch build writes the reasons in the holder's journal, in the line that
+begins with `ataniq-holder: dev: refused at`.
+
+Root sets the vsock value. The launcher and the probe only read. Two files do it,
+for example:
+
+| A file in | Its one line |
+|---|---|
+| `/etc/modules-load.d` | `vsock` |
+| `/etc/sysctl.d` | `net.vsock.child_ns_mode = local` |
+
+Check the value before a start card is asked for, and after each boot:
+`cat /proc/sys/net/vsock/child_ns_mode` prints `local`. A start that is refused
+for it still uses up the owner's approval.
 
 ## Who makes the files, and in what order
 
