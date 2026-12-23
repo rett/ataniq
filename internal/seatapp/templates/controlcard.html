@@ -30,7 +30,8 @@
 <dt>Code</dt><dd><span class="mono">{{text .Code maxControl}}</span> <span class="meta">{{if .RemoveKeyID}}check the passkey ID before approving{{else}}approve only if the console shows the same code{{end}}</span></dd>
 {{end}}{{with .Window}}<dt>Leads</dt><dd>{{range .Leads}}{{text .Project maxControl}} / {{text .Role maxControl}} @ {{headDigits .Authority 6}} · {{if .Launch}}launch <span class="mono">{{text .Launch maxControl}}</span>{{else}}no launch yet{{end}}<br>{{end}}</dd>
 <dt>Allows</dt><dd>{{opsLine .Ops}}</dd>
-<dt>Closes</dt><dd>after {{span .IdleSeconds}} without an operation that changed a lead, at {{hhmm .ClosesBy}} at the latest ({{span .AbsoluteSeconds}}), or when the ssh session ends</dd>
+{{if .AllowsSend}}<dt>Messages</dt><dd>The desk may send messages to the leads named above until the window closes. A message approves nothing.</dd>
+{{end}}<dt>Closes</dt><dd>after {{span .IdleSeconds}} without an operation that changed a lead, at {{hhmm .ClosesBy}} at the latest ({{span .AbsoluteSeconds}}), or when the ssh session ends</dd>
 <dt>Requested</dt><dd>{{hhmm $.Card.Requested}}</dd>
 <dt>Now</dt><dd>{{if .OtherWindowOpen}}another window is open{{else}}no other window open{{end}}{{if not .LastClosed.IsZero}} · last window closed {{hhmm .LastClosed}} ({{text .LastClosedReason maxControl}}){{end}}</dd>
 <dt>Held sends</dt><dd>{{num .Held}} waiting (release them at the console after this window opens) {{template "reported"}}</dd>
