@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ataniq/internal/clientapi"
+	"ataniq/internal/terminalconsole/leadctl/desk"
 
 	"golang.org/x/sys/unix"
 )
@@ -115,10 +116,31 @@ func (l *missedKeyLoop) press(k keyMsg) {
 	synctest.Wait()
 }
 
+// take presses key and lets the worker take it.
+func (l *missedKeyLoop) take(key byte) {
+	l.t.Helper()
+	l.keys <- l.typed(key, nil)
+	if k := <-l.actions; k.key != key {
+		l.t.Fatalf("the worker took %q, want %q", k.key, key)
+	}
+	synctest.Wait()
+}
+
+// queue leaves key unread in the terminal, for the flush of the next paint.
+func (l *missedKeyLoop) queue(key string) {
+	l.t.Helper()
+	if _, err := l.master.WriteString(key); err != nil {
+		l.t.Fatal(err)
+	}
+	if n, err := unix.Poll([]unix.PollFd{{Fd: l.terminal.fd, Events: unix.POLLIN}}, 1000); n != 1 || err != nil {
+		l.t.Fatalf("queued %q: poll returned %d, %v", key, n, err)
+	}
+}
+
 func (l *missedKeyLoop) check(when string, note bool) {
 	l.t.Helper()
 	line := (&controlFixture{screen: &l.out.sink}).line(8)
-	if strings.HasPrefix(line, missedNote) != note {
+	if (strings.HasPrefix(line, missedNote) || line == missedPromptNote) != note {
 		l.t.Errorf("%s: footer %q, note wanted: %v", when, line, note)
 	}
 }
@@ -182,15 +204,50 @@ func TestDeskMissedKeyNote(t *testing.T) {
 		"flushed": func(t *testing.T) {
 			s := lockScreen()
 			l := newMissedKeyLoop(t, s)
-			if _, err := l.master.WriteString("y"); err != nil {
-				t.Fatal(err)
-			}
-			if n, err := unix.Poll([]unix.PollFd{{Fd: l.terminal.fd, Events: unix.POLLIN}}, 1000); n != 1 || err != nil {
-				t.Fatalf("queued y: poll returned %d, %v", n, err)
-			}
+			l.queue("y")
 			next := *s
 			l.show(&next)
 			l.check("read by the flush of a paint", true)
+		},
+		// The second tap of a v arrives when the view of the first is shown.
+		// Pressed once more, it would close that view.
+		"repeat after the result": func(t *testing.T) {
+			s := viewScreen(t, nil)
+			l := newMissedKeyLoop(t, s)
+			second := l.typed('v', nil)
+			l.take('v')
+			next := *s
+			l.show(&next)
+			l.press(second)
+			l.check("typed before the result", false)
+			l.press(l.typed('v', nil))
+			l.check("typed at the result", true)
+		},
+		"flushed repeat": func(t *testing.T) {
+			s := viewScreen(t, nil)
+			l := newMissedKeyLoop(t, s)
+			l.take('v')
+			l.queue("v")
+			next := *s
+			l.show(&next)
+			l.check("flushed by the paint of the result", false)
+			l.queue("v")
+			later := *s
+			l.show(&later)
+			l.check("flushed by a later paint", true)
+		},
+		"the prompt no longer fits": func(t *testing.T) {
+			s := lockScreen()
+			l := newMissedKeyLoop(t, s)
+			l.press(l.typed('y', s.generation))
+			l.check("fits", true)
+			resizeDeskPTY(t, l.out.tty, 8, 40)
+			time.Sleep(time.Second) // the next repaint
+			synctest.Wait()
+			l.check("too narrow", false)
+			if !s.promptLive() {
+				t.Error("the resize cancelled the prompt")
+			}
 		},
 		"bound key": func(t *testing.T) {
 			l := newMissedKeyLoop(t, ordinaryScreen())
@@ -229,6 +286,54 @@ func TestDeskMissedKeyNote(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) { synctest.Test(t, test) })
+	}
+}
+
+// checkMissedFooter paints the prompt of s with the note, at the narrowest width
+// where the prompt fits and around 60 columns. How to confirm and how to cancel
+// are both whole at every width.
+func checkMissedFooter(t *testing.T, s *deskScreen) {
+	t.Helper()
+	frame := *s
+	frame.missed = true
+	narrowest := len(s.confirmationLine())
+	if narrowest == 0 || !s.fits(testRows, narrowest) || s.fits(testRows, narrowest-1) {
+		t.Fatalf("%q does not fit first at %d columns", s.confirmationLine(), narrowest)
+	}
+	for _, cols := range []int{narrowest, 59, 60} {
+		want := missedPromptNote
+		if cols >= 60 {
+			want = missedNote + "   y confirm   any other key cancels"
+		}
+		if cols < narrowest {
+			continue
+		}
+		if got := strings.TrimSpace(frame.painted(testRows, cols)[testRows-1]); got != want {
+			t.Errorf("%q at %d columns: footer %q, want %q", s.confirmationLine(), cols, got, want)
+		}
+	}
+}
+
+// TestDeskConfirmationsFitSixtyColumns does the same for the lead commands.
+func TestDeskMissedNoteKeepsCancel(t *testing.T) {
+	s := lockScreen()
+	checkMissedFooter(t, s)
+	s.requestID = "request"
+	s.caps["directory"] = append(s.caps["directory"], clientapi.OpWindowClose)
+	s.confirm.Op = clientapi.OpWindowClose
+	checkMissedFooter(t, s)
+	// No role or launch makes a line that fits where the footer does not.
+	launch := "launch/1/" + strings.Repeat("a", 32)
+	for _, sel := range []desk.Selection{
+		{Role: "a", Launch: launch, Epoch: 1, Count: 1, CardID: "card"},
+		{Role: "a", Epoch: 1, Count: -1, CardID: "card"},
+	} {
+		for _, op := range []string{clientapi.OpLeadStop, clientapi.OpBrakeStop, clientapi.OpLeadStart} {
+			line := desk.Confirmation{Selection: sel, Op: op}.Line()
+			if line != "" && len(line) < len(missedPromptNote) {
+				t.Errorf("%q is shorter than the footer %q", line, missedPromptNote)
+			}
+		}
 	}
 }
 

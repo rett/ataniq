@@ -614,6 +614,7 @@ func TestDeskConfirmationsFitSixtyColumns(t *testing.T) {
 		if page := string(w.screen.paint(testRows, 60, time.Now())); line == "" || !w.screen.fits(testRows, 60) || !strings.Contains(page, "y confirm") || strings.Contains(page, "Enlarge terminal") {
 			t.Fatalf("%s prompt %q (%d bytes) on 60 columns: %s", what, line, len(line), page)
 		}
+		checkMissedFooter(t, w.screen)
 		w.press('n')
 	}
 	for _, first := range []bool{false, true} {

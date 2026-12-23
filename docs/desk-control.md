@@ -405,10 +405,13 @@ that was typed at a screen the desk has replaced since, is dropped and never act
 later. If that key would have done something, the footer starts with
 `Key missed. Press again.`: a `y` for the prompt that is still shown, or a key
 that the desk offers. The prompt stays as it is, and nothing was sent. Press the
-key again. The note goes when the desk takes a key, or when the missed key would
-no longer do anything. A dropped key without a meaning shows nothing, nor does a
-repeat of the key that the desk is acting on. The keys dropped in the first 600 ms
-of a prompt or because of a resize show nothing either.
+key again. At a prompt on a terminal narrower than 60 columns the footer is
+`Missed. y again, other key cancels`. The note goes when the desk takes a key,
+when the missed key would no longer do anything, or when the prompt no longer
+fits. A dropped key without a meaning shows nothing, nor does a repeat of a key
+that the desk has taken, typed before the desk showed the result. The keys
+dropped in the first 600 ms of a prompt or because of a resize show nothing
+either.
 
 A provider waiting on a dialog stays waiting. Phase 1 has no managed send
 or interrupt, held-send queue or release, permission card, or raw keyboard

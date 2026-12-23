@@ -84,15 +84,16 @@ type keyMsg struct {
 // missedKey is a key that was read and then dropped, because the worker was
 // busy with a refresh or a new screen had been painted. It never acts later.
 type missedKey struct {
-	key    byte
-	prompt *confirmationGeneration // the prompt it was typed at, if any
+	key        byte
+	prompt     *confirmationGeneration // the prompt it was typed at, if any
+	generation uint64                  // the paint it was typed at
 }
 
 func (k keyMsg) missed() missedKey {
 	if len(k.data) != 1 {
 		return missedKey{}
 	}
-	return missedKey{k.data[0], k.prompt}
+	return missedKey{k.data[0], k.prompt, k.generation}
 }
 
 type deskTerminal struct {
@@ -278,7 +279,7 @@ func (t *deskTerminal) drainInput() error {
 			t.drainedQuit = t.prompt.generation
 		}
 		if len(key) == 1 {
-			t.drainedKey = missedKey{key[0], t.prompt.generation}
+			t.drainedKey = missedKey{key[0], t.prompt.generation, t.painted.Load()}
 		}
 		batches++
 	}
@@ -418,18 +419,23 @@ type deskScreen struct {
 	missed     bool        // a key for this screen was dropped; only the terminal loop's copy sets it
 }
 
-// missedNote fits the narrowest screen, 24 columns.
-const missedNote = "Key missed. Press again."
+const (
+	// missedNote fits the narrowest screen, 24 columns.
+	missedNote = "Key missed. Press again."
+	// missedPromptNote is the whole footer of a prompt that has no room for
+	// missedNote ahead of its keys. It is shorter than any confirmation line.
+	missedPromptNote = "Missed. y again, other key cancels"
+)
 
 // wants reports whether k, which was dropped, would mean something if it were
 // pressed again on this screen. A key that was typed at another prompt, or
 // before the prompt was shown, does not: the user has to read the prompt first.
 func (s *deskScreen) wants(k missedKey, now time.Time) bool {
-	quit := isQuit([]byte{k.key})
 	switch {
 	case s.promptLive():
-		return (k.key == 'y' || quit) && k.prompt == s.generation
-	case quit:
+		// A quit typed at this prompt has cancelled it.
+		return k.key == 'y' && k.prompt == s.generation
+	case isQuit([]byte{k.key}):
 		return true
 	case k.key == 0 || s.waiting != "" || s.submitting != nil:
 		return false
@@ -723,6 +729,9 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	if s.missed {
 		// In the footer it hides no receipt, code or confirmation.
 		help = missedNote + "   " + help
+		if s.promptLive() && len(help) > cols {
+			help = missedPromptNote // the way to cancel stays visible
+		}
 	}
 	out = bar(out, rows-1, cols, line)
 	return bar(out, rows, cols, help)
@@ -819,12 +828,15 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	}
 	// missed is the dropped key that the footer tells the user about, until the
 	// worker takes a key or this one would mean nothing. taken is the last key
-	// the worker took. While it acts on that, the same key again on the same
-	// screen is only a repeat: a note to press y again would be wrong then.
+	// the worker took, at the paint takenAt. The same key again is only a repeat
+	// while the worker acts on that, and also later if it was typed at that paint,
+	// before its result was shown: pressed once more, a v would close its view.
 	var missed missedKey
 	var taken deskKey
+	var takenAt uint64
 	drop := func(k missedKey) bool {
-		if taken.screen == s && taken.key == k.key || !s.wants(k, time.Now()) {
+		repeat := k.key == taken.key && (taken.screen == s || k.generation <= takenAt)
+		if repeat || !s.wants(k, time.Now()) {
 			return false
 		}
 		missed = k
@@ -849,7 +861,8 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				outputFD: outputFD, rows: rows, cols: cols, resize: resize,
 			}
 		}
-		if !s.wants(missed, now) {
+		// Only y is wanted at a prompt, and it cancels one that does not fit.
+		if !s.wants(missed, now) || (prompt.generation != nil && !prompt.fits) {
 			missed = missedKey{}
 		}
 		// The note is no part of the published screen or of its prompt, so it
@@ -955,11 +968,11 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				select {
 				case actions <- action:
 					if key != 0 {
-						taken, missed = action, missedKey{}
+						taken, takenAt, missed = action, k.generation, missedKey{}
 					}
 				default:
 					// The worker is reading, or acting on an earlier key.
-					drop(missedKey{key, k.prompt})
+					drop(missedKey{key, k.prompt, k.generation})
 				}
 			}
 		case s = <-updates:
