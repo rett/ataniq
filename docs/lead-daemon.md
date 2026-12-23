@@ -123,6 +123,18 @@ over another. Even a byte-identical copy on a new inode requires review.
 The pin relies on the private state root. It cannot detect coordinated
 rollback of all state or a writer able to forge both files.
 
+### Managed send checks
+
+In the dev launch build with a verified waiver of phase 2 at startup, the
+managed desk also serves `lead.send`, which hands one message to a running
+lead's holder (see
+[managed sends](desk-control.md#managed-sends-dev-launch-build)). The daemon
+reads the waiver again at each send and refuses the send when the waiver no
+longer permits it. The log line `send: on` says that the desk was composed
+with send. If the control journal's sends cannot be read, the line is
+`send: off` with the reason, and no window can allow send. No build serves an
+interrupt. Every other build, and a phase 1 waiver, composes no send.
+
 ### Managed start checks
 
 In the dev launch build, after the seat approves a start and before the home

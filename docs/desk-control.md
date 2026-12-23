@@ -423,9 +423,12 @@ either. One case differs: a `y` that the desk had already read when the terminal
 was resized shows the note if the prompt still fits, and the first 600 ms of the
 prompt begin again.
 
-A provider waiting on a dialog stays waiting. Phase 1 has no managed send
-or interrupt, held-send queue or release, permission card, or raw keyboard
-input to a lead. The owner can leave the lead waiting or stop it.
+A provider waiting on a dialog stays waiting. The daemon has no managed
+interrupt, held-send queue or release, permission card, or raw keyboard
+input to a lead. A [managed send](#managed-sends-dev-launch-build) exists only
+in the dev launch build under a phase 2 waiver, and a send to a lead that
+waits on a dialog ends `not-done` with `blocked`. The owner can leave the
+lead waiting or stop it.
 
 ### Recovering a lost reply
 
@@ -734,6 +737,129 @@ authenticated principal, command ID, operation, target, launch, epoch and
 payload digest. A missing admission and a mismatch get the same refusal.
 Reusing an ID with different parameters on an authorized submission returns
 `command-conflict`.
+
+## Managed sends (dev launch build)
+
+A send puts one message from the desk into a running managed lead's composer.
+The daemon serves `lead.send` only in the dev launch build, and only while the
+installed, verified waiver is of phase 2. Every other build, and a phase 1
+waiver, gives the desk no send operation: a window request that names `send`
+is refused, and `lead.send` answers as an unknown operation does. The daemon
+checks the waiver's phase again at each send. A message is an instruction to
+the lead. It approves nothing and is never a decision.
+
+### When send is offered
+
+`window.status` carries `offered_ops` only when the row offers more than stop
+and start. It is `["stop", "start", "send"]` while the waiver permits send, the
+row has a launch, the desk is not locked and the lead's holder says in its
+status that it takes messages (`takes_messages`; absent means no, and an older
+holder never sets it). Without the member the row offers stop and start only.
+A window request may name `send` only for targets that offer it, and the seat
+card then says that the desk may send messages to the leads it names. A send
+to a lead whose holder does not take messages is refused before admission and
+spends nothing.
+
+### The request
+
+On the authenticated control stream, call `lead.send` on the directory target
+with `v: 1`, a `command_id`, the full directory `launch`, the current
+`window_epoch` and the `text`. The command ID is also the message ID: 1 to 64
+characters of lower-case letters, digits, `.`, `_` and `-`, starting with a
+letter or digit. The text is 1 to 3840 bytes of valid UTF-8 with printable
+characters and newlines only, and not only spaces and newlines. The window
+must allow send on that launch. The daemon puts a fixed header line first:
+
+```text
+[ataniq-msg id=COMMAND_ID from=ataniq kind=desk]
+```
+
+One send makes one authenticated `inject` request to the lead's holder, after
+a durable admitted record in the control journal. The daemon never sends a
+message again by itself: there is no retry, queue or timer. The expected turn
+of the admission is zero. A principal may have six sends admitted in any
+minute; this count starts again at a daemon restart. A refused, malformed or
+unoffered send writes nothing to the lead.
+
+The text exists only for the length of the request. The control journal, the
+receipt, the log and every error hold the command ID, the launch, the SHA-256
+of the text and the outcome, never the text.
+
+### Results
+
+The receipt's `result` is `done` only when the holder says the message was
+submitted. `not-done` means that nothing was written, with one of these
+reasons:
+
+- `not-ready`: the lead is working, or its screen does not take a message. The
+  desk keeps the text, and the same text may be sent again later.
+- `blocked`: the lead waits for an answer to a dialog.
+- `untested`: the lead's runtime and version are not in the holder's send
+  table.
+- `text`: the holder cannot deliver this text, for example because it holds a
+  line that looks like the header.
+- `disabled`: the lead's holder takes no messages.
+- `unsettled`: an earlier send to this launch is uncertain, and this send does
+  not name it.
+
+Every other answer is `uncertain`: `not-submitted` or `died` from the holder,
+`send-unproven` when the holder's answer is missing, unreadable or does not say
+that nothing was written, and the usual `journal-unavailable` or
+`daemon-restart`. An uncertain send locks its launch. Every later send to that
+launch ends `not-done` with `unsettled`, and writes nothing, until a send names
+the uncertain command ID in `uncertain_id`, after the operator has checked
+what the lead received. Only the latest admitted send of a launch counts, and
+a new launch has no lock. The daemon rebuilds the locks from the control
+journal at a restart.
+
+To recover a lost reply, send `lead.receipt` with `op` `lead.send` and the
+send's record as `command`: the same fields with `text_sha256`, the SHA-256 of
+the text in lower-case hexadecimal, in place of `text`. See
+[recover a lost desk reply](desk-receipts.md).
+
+### What the holder must hold
+
+The daemon checks none of these itself and relies on the lead's holder for
+each:
+
+- It refuses a text with a forged header line before it writes anything.
+- Its fence writes the header first, pastes the text once into an idle and
+  empty composer, checks the screen again and presses Enter once.
+- A refused request, `not-now` and `refused` mean that nothing was written.
+- `submitted` means that the whole message was sent.
+- It delivers at most one message for one message ID.
+- Its status says it takes messages only when the lead's runtime, version,
+  permission mode and settings digest match a row of its send table.
+
+### Departures from the send design
+
+This first version departs from the accepted desk-control design for sends,
+for the dev launch build on the scratch machine only. Do not read it as the
+whole design:
+
+1. No queue and no held sends. A lead that is not idle gives `not-done` and
+   the desk keeps the draft. Nothing is held, no text is kept on disk, and
+   there is no show, release, drop or expiry.
+2. No turn rule. The expected turn is recorded as zero.
+3. Permission prompts are not routed to the seat. Send is offered only for a
+   lead whose client denies instead of prompting and whose settings deny the
+   three dialog tools, matched by runtime, version, permission mode and
+   settings digest in the holder's send table. The check that no permission
+   request is outstanding has no source. The fence's own recognizer of a
+   dialog is the only guard.
+4. A candidate row in a dev build stands in for the full qualification of a
+   provider version. The design's hook cases (P12 and P16 to P21) do not
+   apply. Its other cases are checked at a sitting.
+5. The freshness of the authority host's view is not checked for a send, as
+   it is not for a stop.
+6. The limit of six sends a minute is per principal, in the daemon's handler.
+7. There is no interrupt operation.
+8. The operation is named `lead.send`.
+
+The rest of the design's send rules hold: the header first, one paste of
+printable text into an idle empty composer, one Enter after a second check, a
+durable admitted record before the effect, the results `done`, `not-done` and
+`uncertain`, and nothing sent again by itself.
 
 ## Managed start requests
 

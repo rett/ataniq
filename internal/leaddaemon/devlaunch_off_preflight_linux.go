@@ -9,3 +9,7 @@ import "ataniq/internal/leadlifecycle"
 func (*managedDaemon) lifecyclePreflight(*managedDrive) leadlifecycle.Preflight {
 	return refusePreflight{}
 }
+
+// These builds compose no send: the desk's operations never list it, and
+// lead.send answers as an unknown operation does.
+func (*managedDaemon) sendPermit() func() error { return nil }
