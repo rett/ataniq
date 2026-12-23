@@ -47,9 +47,12 @@
 # command and the targets' grep leave out. Tests of some packages of code walk
 # the repository too and run beside ./tests/, as they do in make test.
 #
-# The load is held by two numbers. code runs SUITE_CODE_P packages at a time
-# (5), and the make targets run with GOMAXPROCS at SUITE_TAGGED_PROCS (4),
-# which is also their go test -p. Lower them on a smaller or busier machine.
+# Two numbers limit the load of code and of the make targets. code runs
+# SUITE_CODE_P packages at a time (5), and the make targets run with GOMAXPROCS
+# at SUITE_TAGGED_PROCS (4), which is also their go test -p. Lower them on a
+# smaller or busier machine. They do not reach the three tests groups: what
+# limits those is the GOMAXPROCS of the caller, which each of them takes for
+# itself, as code does.
 # Never loosen a test's time limit for this script.
 set -u
 CDPATH=
