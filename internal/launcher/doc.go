@@ -40,14 +40,16 @@
 // the peer check (UID and control group against the instance file, before a
 // byte is read), launchrec.VerifyForStart against an Expect made from the
 // instance file and the clock, the activation record, root's policy (whose
-// last check is the kernel's ptrace floor: kernel.yama.ptrace_scope below 2, or
-// unreadable, refuses the start with ptrace-scope, at start-holder before any
-// name is consumed and at start-workload before the start is sent), the
-// consumed-name index, the runtime folders, and only then the durable
-// consumed record, the go-file and the one start call. A workload's start also
-// reads the host's addresses as its last check and, after the start call and
-// the records of it, proves the network limit (see "The network limit"). A stop
-// runs
+// last two checks are the kernel's ptrace floor, where kernel.yama.ptrace_scope
+// below 2, or unreadable, refuses the start with ptrace-scope, and then the
+// host's vsock mode for new network namespaces, where net.vsock.child_ns_mode
+// other than local, or unreadable, refuses it with unavailable; both run at
+// start-holder before any name is consumed and at start-workload before the
+// start is sent), the consumed-name index, the runtime folders, and only then
+// the durable consumed record, the go-file and the one start call. A workload's
+// start also reads the host's addresses as its last check and, after the start
+// call and the records of it, proves the network limit (see "The network
+// limit"). A stop runs
 // launchrec.VerifyForStop (no expiry, no decision) and acts only on the two
 // names of the verified record, and only on a unit that leadunit.MatchBound
 // shows is the unit of the launch; any other loaded unit is unbound and gets
@@ -142,6 +144,20 @@
 // or refused, writes one line to the launcher's journal, with the unit, the
 // policy, the number of added host addresses and a refusal's reason.
 //
+// The filter does not see vsock, by which a virtual machine can reach its host
+// or the hypervisor. The host's namespace mode closes it for the sandbox: with
+// net.vsock.child_ns_mode = local, every network namespace made afterwards from
+// the host's, the one pasta makes for the sandbox included, has a vsock of its
+// own that reaches neither. Root sets the mode on the host, and the kernel keeps
+// the first value written until a reboot. The launcher only reads it
+// (Config.VsockMode), at both starts, and refuses the start with unavailable and
+// one journal line unless it is local. No mode, request or file turns the check
+// off. The read shows that such a namespace would be local, not that the agent
+// runs in one. It is of the launcher's own network namespace, so it is right
+// only while the launcher's unit shares the network namespace of PID 1. A host
+// without the file (an older kernel, or the vsock module not loaded) refuses
+// every managed start. No stop depends on the read.
+//
 // Not covered:
 //
 //   - an address the host gets after the start;
@@ -151,9 +167,10 @@
 //   - an address that reaches the host through address translation, such as a
 //     router's forwarded port or a cloud's public address: no interface of the
 //     host has it;
-//   - sockets that are neither IPv4 nor IPv6, which the filter does not see.
-//     AF_VSOCK is one: on a virtual machine it can reach the host itself or the
-//     hypervisor;
+//   - sockets that are neither IPv4 nor IPv6, which the filter does not see. The
+//     host's namespace mode closes vsock for the sandbox only: the holder and
+//     the unit's own programs outside it stay in the host's network namespace,
+//     where vsock is unchanged;
 //   - a change that root makes to the filter after the proof;
 //   - what the attached programs filter, which rests on the settings that
 //     systemd shows and not on the kernel's answer (see netproof).

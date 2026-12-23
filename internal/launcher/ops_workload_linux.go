@@ -27,7 +27,7 @@ func (rc *reqCtx) startWorkload(req *brokerwire.StartRequest) (*brokerwire.OK, *
 	if ref != nil {
 		return nil, ref, nil
 	}
-	proj, ref := rc.policy(v, act, exeUse{rc.cfg.Layout.ProbeExe, activation.ExeProbe})
+	proj, ref := rc.policy(v, v.WorkloadUnit, act, exeUse{rc.cfg.Layout.ProbeExe, activation.ExeProbe})
 	if ref != nil {
 		return nil, ref, nil
 	}

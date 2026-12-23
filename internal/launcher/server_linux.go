@@ -35,8 +35,9 @@ type Server struct {
 	// slaves are the PTY slaves held for a holder name between start-holder
 	// and start-workload. A restart of the launcher loses them.
 	slaves map[string]*os.File
-	// journal is where the launcher writes the line of each network proof:
-	// its standard error, which the service manager keeps in the journal.
+	// journal is where the launcher writes the line of each network proof and
+	// of each start refused for the host's vsock mode: its standard error,
+	// which the service manager keeps in the journal.
 	journal io.Writer
 }
 
@@ -62,6 +63,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.PtraceScope == nil {
 		cfg.PtraceScope = ReadPtraceScope
+	}
+	if cfg.VsockMode == nil {
+		cfg.VsockMode = ReadVsockMode
 	}
 	if cfg.HostAddrs == nil {
 		cfg.HostAddrs = ReadHostAddrs
