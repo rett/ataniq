@@ -1655,8 +1655,9 @@ func givenRecordings(t *testing.T, r *mdRig, args []string) string {
 
 // TestProbeManagedStartRecordings is the start mode's --recordings option:
 // the parser's rules, the launcher's golden read by the parser, and the
-// holder paths that the folder from the command line adds to the starter's
-// own check of the binds.
+// folder the real command line hands RunWorkload, with the option and
+// without it, for both layouts. The refusals those inputs lead to are the
+// sandboxstart tests named at CommandLineGivesRunWorkloadItsFolder.
 func TestProbeManagedStartRecordings(t *testing.T) {
 	hook := "/r/i/hook/" + sampleStem(t)
 	in := "/etc/x/sandbox-inputs/p/lead.json"
@@ -1730,114 +1731,53 @@ func TestProbeManagedStartRecordings(t *testing.T) {
 		}
 	})
 
-	t.Run("LaunchersGoldenGivesTheLayoutsFolder", func(t *testing.T) {
+	t.Run("LaunchersGoldenParsesToTheLayoutsFolder", func(t *testing.T) {
 		for _, lay := range recordingsLayouts {
 			t.Run(lay.name, func(t *testing.T) {
 				r := newMDRig(t, true)
-				args := launcherVector(t, r, lay.dir)
-				a, err := parseManagedStart(args)
+				a, err := parseManagedStart(launcherVector(t, r, lay.dir))
 				if err != nil {
 					t.Fatalf("the launcher's command line is refused: %v", err)
 				}
 				if a.Recordings != lay.dir || a.HookDir != r.hook || a.Inputs != testInputs {
 					t.Errorf("parsed %+v, want the folder %q", a, lay.dir)
 				}
-				// The same vector through the start mode: RunWorkload gets the
-				// folder from the command line and from nowhere else.
-				if got := givenRecordings(t, r, args); got != lay.dir {
+			})
+		}
+	})
+
+	// The probe's part of the proof: the real command line, through the
+	// parser, the dial and runManagedStart, hands RunWorkload exactly the
+	// folder it names, and none without the option. The refusals that follow
+	// from those inputs are the sequence's, and are proven at the base in
+	// internal/leadholder/sandboxstart/recordings_test.go: a start in which
+	// only one half names the folder by TestRecordingsHolder/
+	// OnlyTheHolderNamesOneRefused and TestRecordingsHolder/
+	// OnlyTheStarterNamesOneRefused (spec-refused at the comparison, before
+	// the launch order); a bind of the folder, of a path below it and of its
+	// parent by TestRecordingsWorkload/BindOfTheFolderRefused,
+	// TestRecordingsWorkload/BindOfBelowItRefused and TestRecordingsWorkload/
+	// BindOfItsParentRefused (and the same three names under
+	// TestRecordingsHolder).
+	t.Run("CommandLineGivesRunWorkloadItsFolder", func(t *testing.T) {
+		for _, lay := range recordingsLayouts {
+			t.Run(lay.name+"/WithTheOption", func(t *testing.T) {
+				r := newMDRig(t, true)
+				if got := givenRecordings(t, r, launcherVector(t, r, lay.dir)); got != lay.dir {
 					t.Errorf("RunWorkload was given the recordings folder %q, want %q", got, lay.dir)
 				}
 			})
-		}
-		t.Run("WithoutTheOptionNone", func(t *testing.T) {
-			r := newMDRig(t, true)
-			if got := givenRecordings(t, r, r.args()); got != "" {
-				t.Errorf("RunWorkload was given the recordings folder %q without the option", got)
-			}
-		})
-	})
-
-	// A launcher and a holder of one deploy both name the layout's folder. In
-	// a mixed deploy one half names it and the other none, and the holder
-	// refuses the starter's spec at its comparison of the holder paths
-	// (sandboxstart checkReady, reason spec-refused, before the launch order,
-	// so before the workload runs; covered by sandboxstart's
-	// TestRecordingsHolder OnlyTheHolderNamesOneRefused and
-	// OnlyTheStarterNamesOneRefused). Here: the starter's half of each case,
-	// through the real command line, gives exactly the starter's input of
-	// those cases.
-	t.Run("OneHalfOnlyGivesTheComparisonsInputs", func(t *testing.T) {
-		for _, lay := range recordingsLayouts {
-			t.Run(lay.name, func(t *testing.T) {
-				// A launcher without the option and a holder that names the
-				// folder: the starter names none.
+			t.Run(lay.name+"/WithoutTheOption", func(t *testing.T) {
 				r := newMDRig(t, true)
-				older := launcherVector(t, r, lay.dir)
-				at := slices.Index(older, optRecordings)
+				args := launcherVector(t, r, lay.dir)
+				at := slices.Index(args, optRecordings)
 				if at < 0 {
-					t.Fatalf("the launcher's vector %q has no %s", older, optRecordings)
+					t.Fatalf("the launcher's vector %q has no %s", args, optRecordings)
 				}
-				older = slices.Delete(older, at, at+2)
-				if got := givenRecordings(t, r, older); got != "" {
-					t.Errorf("without the option the starter names %q", got)
-				}
-				// The launcher with the option and a holder that names none:
-				// the starter names the folder.
-				r = newMDRig(t, true)
-				if got := givenRecordings(t, r, launcherVector(t, r, lay.dir)); got != lay.dir {
-					t.Errorf("with the option the starter names %q, want %q", got, lay.dir)
+				if got := givenRecordings(t, r, slices.Delete(args, at, at+2)); got != "" {
+					t.Errorf("RunWorkload was given the recordings folder %q without the option", got)
 				}
 			})
-		}
-	})
-
-	// The starter's own outside check of the binds (the first half of
-	// sandboxstart checkHolderPaths, assert.CheckHolderBinds over the binds
-	// of the lead's definition) with the holder paths the command line gives:
-	// a lead definition that binds the folder, a path below it or its parent
-	// is refused once the command line names the folder, for each layout, and
-	// passes without it.
-	t.Run("BindsReachingTheFolderRefused", func(t *testing.T) {
-		for _, lay := range recordingsLayouts {
-			for _, src := range []struct{ name, path string }{
-				{"TheFolder", lay.dir},
-				{"BelowIt", lay.dir + "/sample"},
-				{"ItsParent", filepath.Dir(lay.dir)},
-			} {
-				t.Run(lay.name+"/"+src.name, func(t *testing.T) {
-					f := newPlanFixture(t, profile.Runtimes()[0], false)
-					f.in.LeadSkills = src.path
-					binds, err := f.in.Binds()
-					must(t, err)
-					if !slices.ContainsFunc(binds, func(b profile.Bind) bool { return b.Source == src.path }) {
-						t.Fatalf("no bind takes its source from %s: the case proves nothing", src.path)
-					}
-					for _, given := range []bool{true, false} {
-						r := newMDRig(t, true)
-						args := launcherVector(t, r, lay.dir)
-						if !given {
-							at := slices.Index(args, optRecordings)
-							args = slices.Delete(args, at, at+2)
-						}
-						dir := givenRecordings(t, r, args)
-						launchDir, err := sandboxstart.LaunchFolderOf(r.hook)
-						must(t, err)
-						// The starter's holder paths: the launch and hook
-						// folders, the pin's holder folder, then the folder.
-						paths := []string{launchDir, r.hook, f.in.Layout().Holder()}
-						if dir != "" {
-							paths = append(paths, dir)
-						}
-						res := assert.CheckHolderBinds(binds, paths)
-						switch {
-						case given && res.Status != assert.StatusFailed:
-							t.Errorf("with the folder named: %+v, want a refusal", res)
-						case !given && res.Status != assert.StatusOK:
-							t.Errorf("without the folder: %+v, want the binds to pass", res)
-						}
-					}
-				})
-			}
 		}
 	})
 }

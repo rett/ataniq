@@ -1410,14 +1410,17 @@ func managedReadOnlyCases(t *testing.T) {
 			}
 			return lines[i+1]
 		}
-		subst := strings.NewReplacer("@SANDBOX_INPUTS@", lay.SandboxInputs, "@ROLE@", "demo/lead", "@RECORDINGS@", lay.RecordingsDir)
+		subst := strings.NewReplacer("@SANDBOX_INPUTS@", lay.SandboxInputs, "@ROLE@", "demo/lead")
 		if got := subst.Replace(valueOf(managedprovision.InputsFlag)); got != want {
 			t.Errorf("the launcher's workload line names %q, the holder reads %q", got, want)
 		}
-		// The recordings folder of the starter's command line is the one the
-		// holder gives RunHolder from the same layout.
-		if got := subst.Replace(valueOf("--recordings")); lay.RecordingsDir == "" || got != lay.RecordingsDir {
-			t.Errorf("the launcher's workload line names the recordings folder %q, the holder's layout %q", got, lay.RecordingsDir)
+		// This pins only the golden's recordings line: the value after
+		// --recordings is the layout folder's placeholder and nothing else,
+		// and this build's layout has a folder. What the holder itself gives
+		// RunHolder (the layout's folder below the root) is held by the
+		// RecordingsDir assertion of ReleaseSeamGetsTheLaunch.
+		if got := valueOf("--recordings"); got != "@RECORDINGS@" || lay.RecordingsDir == "" {
+			t.Errorf("the launcher's recordings line is %q (want the placeholder @RECORDINGS@), the layout's folder %q", got, lay.RecordingsDir)
 		}
 		f := newMFix(t)
 		if f.inputsRel != want {
