@@ -536,8 +536,9 @@ func deskKitCleanFixturePasses(t *testing.T) {
 		}
 	}
 	// The second run reads the fixtures in place, as the first does, and
-	// changes nothing the first compares: start it, run the first on this
-	// goroutine (kept by an earlier test, it costs nothing), then judge both.
+	// changes nothing the first compares: start it, make the first on this
+	// goroutine when no earlier case did, so that the two overlap, then judge
+	// both. The first run's result is kept for SelfTestWritesNothing.
 	other := deskKitStart(t, t.TempDir(), filepath.Join(root(t), deskKitScript), "--self-test")
 	full := deskKitFullSelfTest(t)
 	check("from the repository root", full.out, full.code)
