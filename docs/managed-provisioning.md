@@ -89,7 +89,7 @@ printable ASCII (no quote, backslash, angle bracket or ampersand):
 | Member | Content |
 |---|---|
 | `definition` | `revision`: an unsigned decimal that fits 64 bits, without a leading zero |
-| `provider` | `name`, `permission_mode`, `class`: 1 to 32 bytes of `[a-z0-9-]`; `build`: 1 to 96 bytes of text; `remote_control_off`, `workspace_hooks_off`, `hook_settings_read_only`: each `true` |
+| `provider` | `name`, `class`: 1 to 32 bytes of `[a-z0-9-]`; `permission_mode`: 1 to 32 bytes of `[A-Za-z0-9-]`, the provider's own name with its capitals; `build`: 1 to 96 bytes of text; `remote_control_off`, `workspace_hooks_off`, `hook_settings_read_only`: each `true` |
 | `sandbox` | `profile`, `egress`: 1 to 96 bytes of text; `revision`, `egress_revision`: unsigned decimals |
 | `budget` | 1 to 96 bytes of text |
 

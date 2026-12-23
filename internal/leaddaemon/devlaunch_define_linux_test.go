@@ -209,7 +209,7 @@ func TestManagedDefineProfile(t *testing.T) {
 		x, m := setup(t)
 		good := provisionWords(t, x, "provider", "claude", "plan", sampleRuntime)
 		// The file's grammar refuses these before define reads the mode.
-		for _, mode := range []string{"", "acceptEdits", "a b", strings.Repeat("a", 33)} {
+		for _, mode := range []string{"", "accept_edits", "a b", strings.Repeat("a", 33)} {
 			raw := bytes.Replace(good, []byte(`"permission_mode":"plan"`), []byte(`"permission_mode":"`+mode+`"`), 1)
 			if bytes.Equal(raw, good) {
 				t.Fatal("the mode was not replaced")
