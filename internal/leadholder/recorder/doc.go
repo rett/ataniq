@@ -31,15 +31,15 @@
 //     folder, is a folder owned by the holder, of the desk group, mode 2750.
 //
 // A wrong folder means "not recorded" with a state line; it never refuses a
-// start.
+// start. This package does not import the host layout: in the holder the
+// folders are hostlayout RecordingsDir and RecordingSwitchDir.
 //
 // Exactly one recorder uses a project's folder at a time, and the caller must
 // hold that: in the holder, one holder per project and one recorder per
 // holder. The recorder takes no lock of its own. A second recorder on the
 // same folder would see the first one's open segment as a closed one, so its
 // size cap could remove it while it is written: the first recorder would
-// write on into a file that no longer has a name, and that recording is lost. This package does not import the host layout: in the holder the
-// folders are hostlayout RecordingsDir and RecordingSwitchDir.
+// write on into a file that no longer has a name, and that recording is lost.
 //
 // # The switch
 //
