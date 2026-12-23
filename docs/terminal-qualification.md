@@ -89,9 +89,13 @@ same pane code, not from a live lead.
   reason on the desk. `holder-ended` ends it as `view ended by the holder`, unless the
   holder had sent a notice with the reason `too-slow` or `stalled` first: the
   test sends each of those before the end line, also before the first snapshot,
-  and the view then ends as `view connection lost`. Every other reason ends it
-  as `view connection lost`. The next open of the same lead shows the screen
-  again.
+  and the view then ends as `view connection lost`. In these cases the desk
+  always reads the notice. A desk that reads nothing for longer than the holder
+  waits gets no notice, and its view ends as `view ended by the holder`, although
+  the holder dropped it as too slow. See
+  [the screen of a view](desk-control.md#the-screen-of-a-view) for the holder's
+  waits. Every other reason ends it as `view connection lost`. The next open of
+  the same lead shows the screen again.
 - `TestManagedSnapshotOrder` sends the frames of a holder in order, with a
   second snapshot at the same position after a resync, and checks the second
   screen at its new width. It then breaks one rule at a time, such as a
@@ -116,7 +120,10 @@ frame must be its exit frame. For the desk that is too slow, the test holds its
 reads back until the service has counted a resync and then a disconnect. The
 view must end as `view connection lost` with no picture left, because the
 service sent its notice that the desk was too slow before it closed the
-connection. For the holder that stops, the test closes the service while the
+connection. The test lets the desk read again at once, inside the service's wait
+for that notice. No case here keeps the desk silent past that wait, so the end
+`view ended by the holder` for a desk that was too slow is not exercised in this
+package. For the holder that stops, the test closes the service while the
 lead still runs, which stands for a holder that is signalled before its lead
 has ended, or killed. The view must end as `view ended by the holder` with no
 picture left, and the service must not have sent an exit frame or a notice that
