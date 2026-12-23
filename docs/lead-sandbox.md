@@ -1399,7 +1399,13 @@ the step and its detail to the journal of the holder's unit, in the line that
 begins with `ataniq-holder: dev: refused at`. It sends that line once and does not
 wait for the journal. While no qualification record exists, a start that an
 assertion refuses is answered `not-qualified`, whatever assertion caused it. So
-the journal line is the place to look.
+the journal line is the place to look. A starter that refuses early, for example
+for a missing stamp or a held lock, can end the workload's unit before the
+launcher's proof: the desk then shows the start as `uncertain`, and the
+launcher's journal says `network limit not proven` with the reason `the unit
+ended before the proof`. The starter's own reason, a code and a step, is in the
+journal of the holder's unit, in the line that begins with
+`ataniq-holder: dev: the workload said:`.
 
 ## Reading lead-writable folders without following links
 

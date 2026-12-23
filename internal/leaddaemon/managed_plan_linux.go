@@ -25,13 +25,18 @@ import (
 // 2 (the workspace, the definition hash and the four groups of the card).
 //
 // Root's words. The provider, sandbox, egress, definition revision and budget
-// of the card are root's statement in the inputs file, not values this daemon
-// checked. The holder and the starter refuse a start whose egress text or
-// egress revision differs from the network policy of managed starts; the other
-// values nobody checks. The owner accepted that for the dev launch build
-// (ruling O-pk4 (b)): the card shows them bound by the file's digest, which is
-// the definition's digest, so the seat signs the SHA-256 of the exact bytes
-// the planner read. A start of a release build needs the design row
+// of the card are root's words in the inputs file. checkRecord holds a provider
+// lead's name, build and permission mode to the rest of the file and to the
+// lead's record, and refuses a class that is not ask, plan or accept-edits. For
+// the class stand-in it checks the stand-in's shape instead. The holder and the
+// starter refuse a start whose egress text or egress revision differs from the
+// network policy of managed starts. Nobody checks the rest, which stays root's
+// statement: that a provider's name and build are the executable's, that the
+// class is that of the mode, the three launch rules, the definition's revision,
+// the sandbox profile and its revision, and the budget. The owner accepted that
+// for the dev launch build (ruling O-pk4 (b)): the card shows them bound by the
+// file's digest, which is the definition's digest, so the seat signs the SHA-256
+// of the exact bytes the planner read. A start of a release build needs the design row
 // pk4-launch-spec (N7 10.1), which builds the provider block from the launch
 // policy's verdict and checks the rest; until then every build but the dev
 // launch build refuses to plan, before it reads anything.

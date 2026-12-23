@@ -192,6 +192,15 @@ The seat also syncs the marker before recording either new refusal code
 for any card or act.
 On opening the journal it restores the marker if it finds a new word.
 
+**The seat and a provider's own permission mode.** This one-way door has no
+marker, and `check-journal-rollback` does not see it. The seat writes the whole
+start card to its journal when the owner approves or denies it, before the
+decision goes to the daemon. A card that was only raised or shown is not in the
+journal. An older seat does not know a permission mode with a capital letter,
+for example `acceptEdits`. It treats a journal with such a card as damaged and
+refuses all control decisions. Once the owner approved or denied such a card,
+install only a seat that knows these modes, even if the check exits 0.
+
 ## Order of a first setup
 
 1. Build and key both ends ([Keys](#keys)).
