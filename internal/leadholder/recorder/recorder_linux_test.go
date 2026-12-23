@@ -150,6 +150,50 @@ func TestExitEndsTheRecorder(t *testing.T) {
 	}
 }
 
+// An Exit never ends its segment for size or age: the session is over, so the
+// recorder waits for the connection's end and then ends, with one attach.
+func TestNoRotationAfterExit(t *testing.T) {
+	cases := map[string]struct {
+		lim  Limits
+		exit func(r *rig, c *hubConn)
+	}{
+		"crosses-the-size": {Limits{SegmentBytes: 300}, func(r *rig, c *hubConn) {
+			c.must(wire.TypeExit, []byte(`{"pad":"`+strings.Repeat("x", 400)+`"}`))
+		}},
+		// The minute check comes only every hour, so no tick comes before
+		// the Exit.
+		"after-the-age": {Limits{SegmentAge: 10 * time.Minute, Retry: time.Hour}, func(r *rig, c *hubConn) {
+			r.clk.advance(11 * time.Minute)
+			c.must(wire.TypeExit, []byte(`{}`))
+		}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, tc.lim)
+			r.start()
+			c := r.conn()
+			c.welcome()
+			c.snapshot(0, size100x30)
+			r.eventually("the snapshot", func() bool { return r.rec.Status().Records == 3 })
+			tc.exit(r, c)
+			r.eventually("the Exit", func() bool { return r.rec.Status().Records == 4 })
+			_ = c.c.Close()
+			r.waitState(StateEnded)
+			select {
+			case <-r.rec.done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the recorder did not end")
+			}
+			if n := r.hub.attempts(); n != 1 {
+				t.Fatalf("%d attach calls", n)
+			}
+			if got := r.lines(); !slices.Equal(got, []string{StateRecording, StateEnded}) {
+				t.Fatalf("state lines %v", got)
+			}
+		})
+	}
+}
+
 // A frame that the format refuses after the snapshot is counted and skipped;
 // the recording goes on.
 func TestRefusedRecord(t *testing.T) {

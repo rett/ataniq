@@ -747,15 +747,20 @@ func (r *Recorder) connection() (outcome, string) {
 			if code := c.frame(fr.at, fr.f); code != "" {
 				return outOff, code
 			}
-			if c.full(fr.at) {
+			// After an Exit the session is over: a new connection would be
+			// refused, so the segment is never ended for its size or age,
+			// and the recorder waits for the connection's end.
+			if !c.exit && c.full(fr.at) {
 				return outRotate, ""
 			}
 		case <-tick.C():
-			if code := r.ready(); code != "" {
-				return outOff, code
-			}
-			if c.full(r.clock.Now()) {
-				return outRotate, ""
+			if !c.exit {
+				if code := r.ready(); code != "" {
+					return outOff, code
+				}
+				if c.full(r.clock.Now()) {
+					return outRotate, ""
+				}
 			}
 			tick = r.clock.NewTimer(r.lim.Retry)
 		}
