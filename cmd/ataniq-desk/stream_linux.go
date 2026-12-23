@@ -41,6 +41,9 @@ func openOutput(ctx context.Context, c deskRPC, dial func() (net.Conn, error), r
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := views.checkCap(row.Target); err != nil {
+		return nil, nil, err
+	}
 	var raw json.RawMessage
 	if err := c.Call(ctx, row.Target, viewwire.OpViewOpen, params, &raw); err != nil {
 		return nil, nil, err

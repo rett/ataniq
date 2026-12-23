@@ -157,9 +157,16 @@ the daemon sends that a lead may have written passes through one printable-text
 filter before it is drawn.
 
 A lead's renderer that failed is restarted at most three times in ten minutes.
-After that the desk shows `View unavailable` until the oldest failed start is
-ten minutes old. A view that you detach, that got no screen in time or that lost
-its connection does not count. A renderer's log is kept to 4 KiB and never drawn.
+After that the desk shows `view failed: too many restarts` when you press `v`,
+until the oldest failed start is ten minutes old. It asks the daemon for nothing
+then, so no view token and no connection to the holder is used. On a screen
+narrower than 30 columns the end of the text is cut.
+
+What counts is a renderer that failed, stalled or could not be confined, also one
+that died before it took its first size. A view that you detach, that got no
+screen in time or that lost its connection does not count. Nor does a renderer
+whose process could not be started at all: the desk shows `View unavailable`, and
+you can try again at once. A renderer's log is kept to 4 KiB and never drawn.
 
 ## Using the managed view
 
@@ -273,6 +280,7 @@ When a view cannot go on, the desk closes it, clears the pane and shows why:
 | `view ended by the holder` | The holder closed the view without reporting that the lead had ended. A holder that was stopped before its lead had ended does this, and so does one that was killed or crashed. |
 | `view connection lost` | The connection dropped, the daemon or the holder disconnected a desk that read too slowly or not at all, or the daemon or the holder broke the view protocol. |
 | `view failed` | The renderer failed or stalled, or could not restore a snapshot. |
+| `view failed: too many restarts` | The desk did not open the view, because the lead's renderer failed too often in the last ten minutes. See [what a renderer does](#what-a-renderer-does). |
 | `view unavailable: confinement missing` | The renderer could not be confined. |
 
 These texts are fixed. The desk never shows a text that the daemon or the holder
