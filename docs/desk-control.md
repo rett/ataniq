@@ -394,8 +394,9 @@ queued input, checking for an empty queue twice in succession. A cancellation
 in the flush still belongs to the preceding prompt. If continuous input prevents
 the flush from finishing, the desk cancels the confirmation and retries the flush. Type the key after its
 prompt appears. A key read just before the desk is ready for it waits, for that
-same screen only. A new screen, a later key or, at a prompt, a resize notice
-discards it. The desk re-reads the selection, count,
+same screen only. A new screen or, at a prompt, a resize notice discards it. A
+later key takes its place, unless a resize, a newer paint or a terminal that is
+too small stops that key first. The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
 including the one after a card request, closes a pane whose target, launch or

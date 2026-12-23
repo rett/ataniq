@@ -1079,6 +1079,7 @@ func TestDeskKeyWaitsForWorker(t *testing.T) {
 				case "new screen":
 					d.updates <- lockScreen()
 				case "later key":
+					// This does not pin deliver = nil: the worker's place is still full.
 					d.queue(t, "n")
 					d.keys <- d.read()
 				}
