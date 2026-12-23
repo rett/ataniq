@@ -17,9 +17,15 @@ import (
 
 // Bounds on the files that are hashed.
 const (
+	// maxExecutableBytes bounds pasta, bwrap and the probe.
 	maxExecutableBytes = 256 << 20
-	maxSeccompBytes    = 64 << 10
-	maxManagedBytes    = 1 << 20
+	// maxAgentBytes bounds the agent's executable alone. A provider ships its
+	// agent as one large executable (the one the first provider lead uses is
+	// about 317 MB), so the agent has twice the bound of the tools. It is the
+	// bound the launcher uses for any executable it hashes.
+	maxAgentBytes   = 512 << 20
+	maxSeccompBytes = 64 << 10
+	maxManagedBytes = 1 << 20
 )
 
 // CheckHost implements System. It looks at the host for what the inputs name,

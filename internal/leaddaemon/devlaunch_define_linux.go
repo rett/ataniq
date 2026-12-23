@@ -4,6 +4,7 @@ package leaddaemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -58,7 +59,56 @@ func (s *Admin) devOperation(ctx context.Context, op AdminOp, decode func(any) e
 	return AdminDefined{Outcome: outcome}, nil
 }
 
+// The classes of root's card that define knows, and the word it records where
+// the value is only in the definition: the model and the effort of a provider
+// are words of the agent's command line, whose grammar is the provider pack's.
+const (
+	devClassStandIn  = "stand-in"
+	devClassProvider = "provider"
+	devInDefinition  = "in-definition"
+)
+
+// The define codes of an inputs file that gives no profile. A version 1 file
+// has no card and gives the planner's planFactsAbsent.
+const (
+	defineCardClass = "card-class"
+	defineRuntime   = "inputs-runtime"
+	defineProvider  = "provider-refused"
+	defineProfile   = "profile-refused"
+)
+
+// devRequested is the profile the registry records for the lead of root's
+// inputs file, or an error whose text is a define code. The card's class alone
+// chooses the form. The registry judges the values when they are recorded.
+func devRequested(m managedprovision.Managed) (leadregistry.Requested, error) {
+	if m.Card == nil {
+		return leadregistry.Requested{}, errors.New(planFactsAbsent)
+	}
+	switch m.Card.Provider.Class {
+	case devClassStandIn:
+		return devStandInRequested(), nil
+	case devClassProvider:
+	default:
+		return leadregistry.Requested{}, errors.New(defineCardClass)
+	}
+	// A map keeps the member names exact. The holder refuses unknown and
+	// repeated members before a start.
+	var in map[string]json.RawMessage
+	var runtime, version *string
+	if json.Unmarshal(m.Inputs, &in) != nil || json.Unmarshal(in["runtime"], &runtime) != nil ||
+		json.Unmarshal(in["runtime_version"], &version) != nil || runtime == nil || version == nil {
+		return leadregistry.Requested{}, errors.New(defineRuntime)
+	}
+	p := leadregistry.Provider(*runtime)
+	if p != leadregistry.ProviderClaude && p != leadregistry.ProviderCodex {
+		return leadregistry.Requested{}, errors.New(defineProvider)
+	}
+	return leadregistry.Requested{Provider: p, Version: *version, Model: devInDefinition, Effort: devInDefinition,
+		PermissionMode: m.Card.Provider.PermissionMode, AccessMode: "workspace"}, nil
+}
+
 // The dev stand-in has no provider. Its actual executable is root's input.
+// The words are fixed: leads are registered with this profile's digest.
 func devStandInRequested() leadregistry.Requested {
 	return leadregistry.Requested{Provider: leadregistry.ProviderClaude, Version: "standin", Model: "standin",
 		Effort: "none", PermissionMode: "none", AccessMode: "workspace"}
@@ -76,7 +126,8 @@ func (m *managedDaemon) defineManaged(ctx context.Context, project string) (stri
 		return "", errors.New(planInputsRole)
 	}
 	rule := m.cfg.provisionRule()
-	if _, _, err := managedprovision.Read(rule, path); err != nil {
+	inputs, _, err := managedprovision.Read(rule, path)
+	if err != nil {
 		return "", errors.New(inputsErrorCode(err))
 	}
 	stamp, err := managedprovision.StampPath(path)
@@ -89,6 +140,10 @@ func (m *managedDaemon) defineManaged(ctx context.Context, project string) (stri
 	}
 	if !present {
 		return "", errors.New("stamp-absent")
+	}
+	requested, err := devRequested(inputs)
+	if err != nil {
+		return "", err
 	}
 
 	var outcome string
@@ -115,7 +170,7 @@ func (m *managedDaemon) defineManaged(ctx context.Context, project string) (stri
 			return defineRegistryError(err)
 		}
 		a := leadregistry.Assignment{Head: h, PublicDigest: row.PublicDigest, Ledger: ledger}
-		outcome, err = m.publishDefinition(role, a)
+		outcome, err = m.publishDefinition(role, requested, a)
 		return err
 	})
 	var gate *homeclient.Error
@@ -127,9 +182,8 @@ func (m *managedDaemon) defineManaged(ctx context.Context, project string) (stri
 
 // publishDefinition runs inside WithHeldLedger, serialized with other defines
 // and with publication of a new home snapshot.
-func (m *managedDaemon) publishDefinition(role leadrole.Role, a leadregistry.Assignment) (string, error) {
+func (m *managedDaemon) publishDefinition(role leadrole.Role, requested leadregistry.Requested, a leadregistry.Assignment) (string, error) {
 	var outcome string
-	requested := devStandInRequested()
 	e, err := m.reg.Get(role)
 	switch {
 	case errors.Is(err, leadregistry.ErrNoRole):
@@ -152,11 +206,31 @@ func (m *managedDaemon) publishDefinition(role leadrole.Role, a leadregistry.Ass
 		err = m.reg.ConfirmBound(role, a)
 	} else {
 		_, err = m.reg.DefineBound(role, leadregistry.ManagerAtaniq, requested, a)
+		if errors.Is(err, leadregistry.ErrInvalid) && requested != devStandInRequested() {
+			// The head, the ledger and the provider passed their checks above:
+			// the registry's rules refuse the version or the mode.
+			return "", errors.New(defineProfile)
+		}
 	}
 	if err != nil {
 		return "", defineRegistryError(err)
 	}
 	return outcome, nil
+}
+
+func init() { planRecordCheck = devRecordCheck }
+
+// devRecordCheck is the planner's comparison of a lead's record with root's
+// inputs file: the record must be the one define makes of the file now.
+func devRecordCheck(recorded leadregistry.Requested, file managedprovision.Managed) error {
+	want, err := devRequested(file)
+	if err != nil {
+		return err
+	}
+	if recorded != want {
+		return ErrPlanRecord
+	}
+	return nil
 }
 
 func defineRegistryError(err error) error {

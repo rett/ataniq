@@ -446,6 +446,185 @@ the kernel releases the locks, and a socket file may stay behind, which the
 next daemon removes after it holds both locks. A lock file that stays behind is
 no obstacle: the lock is the `flock`, not the file.
 
+### Ending the managed leads of one instance while the daemon is down
+
+This is a runbook for the owner. **It has not been run on a host.** What it
+says about the daemon comes from the code and from tests against fakes. What it
+says about stopping a slice rests on how systemd treats a slice, which no test
+of this repository covers: the [unit proof](../qualification/devlaunch/README.md#unit-proof)
+shows a workload stopping with its holder and says nothing of a slice. A release
+daemon runs no managed lead yet (see [the top of this guide](#what-this-is-and-is-not)),
+so on a release host the listing in step 2 finds nothing.
+
+**When.** The daemon cannot be started and a lead must end. With a running
+daemon the desk's stop is the way: it proves the stop and records it (see
+[managed lead stops](desk-control.md#managed-lead-stops)). The procedure here
+ends units and proves and records nothing. In the dev launch build the launcher
+also ends open leads by itself when the waiver's deadline passes (see
+[the desk guide](desk-control.md#managed-start-requests)); this procedure is for
+a lead that must end sooner.
+
+**Who.** The owner, by hand, as root, on an AI host. An agent never runs it. On
+the scratch machine, who may type it is for the
+[dev launch guide](../qualification/devlaunch/README.md#who-runs-what), which names
+no such step today. The dev build's names differ (below).
+
+**The names.** The launcher starts the holder and the workload of every launch
+as one-use units of the system manager, `ataniq-m2-<32 hex digits>-holder.service`
+and `ataniq-m2-<32 hex digits>-workload.service`, and puts each in the slice of
+its instance: `ataniq-INST16.slice` with the release names and
+`ataniq-dev-INST16.slice` with the dev names. `INST16` is the first 16 hex digits
+of the daemon's authority. The unit names are digests and say nothing of the
+instance, so the slice is the only mark of it. No unit file the install kits
+write is placed in these slices. systemd puts a slice named with dashes below
+the slice of the name before its last dash, so the release slice is a child of
+`ataniq.slice` and the dev slice a child of `ataniq-dev.slice`; stop neither
+parent.
+
+1. **Check the daemon and the instance.** The daemon's unit
+   (`ataniqd.service` with the release names) must not be active. If the desk
+   socket or the root admin socket is enabled, a connection to it makes systemd
+   try to start the daemon (see [the install kit](../deploy/ai-host/svc-users/INSTALL.md)).
+   As the daemon's own account, never as root (the command exits 10),
+   `ataniqd identity export --state-dir DIR` prints the authority and the
+   incarnation (see [what `identity export` prints](#what-identity-export-prints));
+   `INST16` is the first 16 digits of the authority. Root's launcher knows the
+   instance by a file `INST16.conf` in its instances folder
+   (`/etc/ataniq/launcher/instances/` with the release names). Its `authority`
+   line must start with `INST16` and its `incarnation` line must be the one
+   printed. If the incarnation differs, read the last part of this section
+   first. If the folder holds more than one file, the host serves more than one
+   instance, and the full slice name is all that separates them. If you cannot
+   run `identity export`, do not guess: take `INST16` from whoever set the
+   instance up.
+2. **List what runs.**
+
+   ```sh
+   systemctl status ataniq-INST16.slice
+   systemctl list-units --all 'ataniq-m2-*'
+   ```
+
+   The first shows the units in this slice, the second every one-use unit of
+   every instance on the host. For each unit of the first that you mean to end,
+   `systemctl show -p Slice -p User UNIT` must show `ataniq-INST16.slice` and a
+   holder or workload account of a lead. A unit of another slice is not yours:
+   stop here. Keep the list: the registry's proof text will name the same units.
+   With no unit, there is nothing to end; go to step 5.
+3. **Stop the slice.**
+
+   ```sh
+   systemctl stop ataniq-INST16.slice
+   ```
+
+   Type the whole name, never a shorter one or a pattern. It stops every unit in
+   the slice: the holder and the workload of every lead of the instance. A unit
+   gets SIGTERM and, after the unit's `TimeoutStopSec` of 2 s, SIGKILL (see
+   [properties of a unit](#properties-of-a-unit)). A workload is ordered after
+   its holder, so systemd stops it first.
+4. **Check.** Repeat both listings. No unit of the slice may be loaded. If one
+   is, run the stop once more. If it stays, leave the daemon down and report it;
+   do not go on by other means (see "What not to do").
+5. **Then** do nothing to a record or a folder. When the daemon can be started,
+   start it as usual.
+
+**What it ends, and what it does not touch.** It ends the workload and the holder
+of every lead of the instance, whether or not the registry knows of them. It
+does not touch the home, the seat, the witness, the launcher or the render
+units, nor the daemon's unit (it runs in `system.slice`), nor any record or
+folder.
+
+**What is lost, and what is kept.** Lost: the terminal session of every lead
+that ran, with its screen, the conversation in it and any work not yet saved to
+a file; and perhaps the holder's final record, since a holder that gets SIGKILL
+leaves none (see [the lead holder guide](lead-holder.md#managed-mode)). Nothing
+here promises that record, and this guide does not say what an agent keeps on
+disk for itself. Kept: the lead's work tree, the registry, the launcher's
+consumed record (its ledger), the launch folders under the instance's run
+folder and the control journal.
+
+**What the next daemon start does.** Only a build that runs managed mode does
+this, the dev launch build today. Its reconcile writes nothing for a managed
+role, so until the first close has finished `ataniqd status` still shows the
+state from before. A restart resumes nothing and adopts nothing: it puts every
+managed role whose newest launch may still hold a unit or an open name in the
+closing set with the reason `daemon-restart`, and logs
+
+```text
+restart: 1 managed launch(es) may still hold a unit or an open name; each is closed (daemon-restart), and its role refuses a start until then
+```
+
+Once serving, the daemon tries each close at once and again every 10 s until it
+has the proof. Each try asks the launcher, for every unit of the launch, whether
+it is loaded; a unit that is not loaded is closed `gone` when the control group
+it recorded is proven empty or gone. It asks the home nothing. With both units
+closed, the role is shown `stopped`, with the reason `stopped` and the detail
+`stopped on request`, though nobody asked, and the launch is closed:
+
+```text
+role=demo/lead kind=lead state=stopped reason=stopped epoch=3 desired=stopped manager=ataniq detail="stopped on request"
+managed close of demo/lead, launch 3/INTENT (daemon-restart): closed; holder closed gone, workload closed gone, stopped true, still open false, uncertain false, retire retire-not-due
+```
+
+The first line is the status and the second the daemon's log; the values are
+synthetic. The registry's journal also holds the proof, `managed stop: ` and one part for each
+unit, such as `invocation ID gone, its control group proven empty`; `status`
+does not print it. A unit whose first sight was never recorded is closed
+`fenced` instead (nothing loaded, its go-file gone). The launch's folders stay:
+the retire is not due for a launch whose workload was sent. On the desk, the
+lead's view ends with `no-launch` and the broker shows `View unavailable` (see
+[the managed view](desk-control.md#using-the-managed-view)). While the registry
+shows anything but `stopped`, `desired` or `ended`, the daemon answers a start
+request with `lead-running` ("the target must be stopped"). Once it shows
+`stopped` but the close is still held, the daemon refuses a start card with
+`restart-closing` and logs `managed start of ROLE: no card is asked for: restart-closing`.
+A desk command admitted before the daemon went away and without an outcome is
+shown `uncertain` with the reason `daemon-restart` in the control journal. The
+close writes nothing there; keep the command's ID as
+[recovering a lost reply](desk-control.md#recovering-a-lost-reply) says.
+
+**When a role stays `unknown`.** A try that cannot prove the stop logs its code
+(`launcher-unavailable`, `close-failed`, `still-open`, `name-open` or
+`close-unproven`) and shows the role `unknown` with the reason `stop-unproven`,
+or `unbound-unit` when a loaded unit of the launch's name is not shown to be the
+recorded one (it then gets no signal). The detail names the unit and the check
+that failed. The daemon tries again every 10 s while it runs, and a desk stop of
+that launch runs the same sequence. Either moves the role from `unknown` to
+`stopped` once the proof is made, and nothing else does: no command reaches
+`ResolveUnknown` (see [`ResolveUnknown`](#resolveunknown)). So a unit that stays
+loaded and unbound keeps its role `unknown` until it is gone; report it, and do
+not remove it by hand. A launcher that reports its consumed record as not
+trusted refuses the consumed question, so the close cannot finish until root has
+repaired that record, which this guide does not cover.
+
+**A state this procedure does not clear.** Everything above assumes that the
+daemon which comes back has the incarnation and the home log that the launcher's
+instance file names. After a [restore](federation.md#restore-an-instance), which
+draws a new incarnation and starts a new registry, it has not. The launcher
+checks a stop against the instance file, so it refuses a stop of the old names,
+and the new registry holds no entry for them. They stay open at the launcher,
+which refuses the role's next start with `open-predecessor`; only root's settle
+closes the names of another incarnation or log, and stopping the slice does not.
+The slice must be stopped first, since the settle leaves a loaded unit open. The
+command is `ataniq-launcher settle --instance INST16`, run as root with the
+launcher's socket and service stopped, because it takes the consumed record's
+lock. For each open name of the instance that belongs to another incarnation or
+log, it removes the go-file and closes the name `fenced` when its unit is not
+loaded; it reports a loaded unit, and a unit it cannot inspect, and leaves the
+name open (see [the settle](../internal/launcher/settle_linux.go)). No guide
+describes it yet. A home enrolled again leaves the instance file naming another
+log in the same way; this guide does not follow what the daemon's registry then
+shows.
+
+**What not to do.** Do not kill single processes, with `kill` or `systemctl
+kill`: the unit is what the launcher and the daemon check, and the proof asks for
+the unit's whole control group to be empty. Do not delete or move runtime
+folders: the launcher reads them under its trust rules and removes them itself
+when it retires a launch. Do not edit a record, the registry's journal, the
+control journal and its pin, the launcher's consumed record or the waiver-uses
+record: each is chained or pinned, and a changed one stops the daemon or makes
+the launcher refuse every start (see [managed control journal recovery](#managed-control-journal-recovery)).
+Do not stop `ataniq.slice`, `ataniq-dev.slice` or a pattern of slice names.
+
 ## The managed configuration and the activation record
 
 Only the dev launch build runs `run --managed CONFIG`, on the scratch
