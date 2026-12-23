@@ -485,7 +485,11 @@ frame. The holder then waits up to 1 second for the terminal's stream to end,
 and writes the final record after that. This leaves about 1 second for the
 record. If the lead needs longer than 1 second to end, the record says that the
 stream did not end. In this case the event log has the line `start-end` only if
-the holder had already read the starter's report.
+the holder had already read the starter's report. The last screen in the record
+is then the one at the end of that second. As soon as the record is written, the
+holder closes the terminal. So a lead that is still ending loses its terminal
+before the 2 seconds that its starter gives it are over, and the record does not
+show what it writes in that time.
 
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion

@@ -140,6 +140,11 @@ const (
 	// could be killed before it wrote the record. This bound leaves half of the
 	// stop time for the record. A terminal that ended by itself has no stream
 	// left to wait for.
+	//
+	// The session's Close also closes the terminal once the record is written.
+	// So a lead that is still ending then loses its terminal before the 2 s that
+	// its starter gives it (assert.StopTermWait) are over, and the last screen
+	// in the record is the one at the end of this wait.
 	managedStreamWait = 1 * time.Second
 )
 
