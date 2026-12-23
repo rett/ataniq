@@ -27,6 +27,10 @@
 # start or did not end is "not run", which fails the suite like any failure.
 # Every group runs even after another has failed, so one run shows them all.
 #
+# INT, TERM, HUP and an output that nobody reads any more end the run. It then
+# stops every process its groups started, prints what each group had come to,
+# keeps the folder with their logs and prints its path.
+#
 # code and the three tests groups start together ("start" in the list). The
 # make targets run beside them, one after another ("in-turn"): the first
 # starts with the other groups, each next one when the one before it has
@@ -110,7 +114,9 @@ command_of() {
 
 # start NAME runs the group in the background. Its output goes to NAME.log,
 # and its exit status and its seconds go to NAME.status when it has ended.
+# $started names the groups that were started.
 start() {
+  started="$started $1"
   (
     began=$(date +%s)
     command_of "$1" > "$tmp/$1.log" 2>&1 < /dev/null
@@ -162,66 +168,143 @@ report() {
   printf '== suite: %s: %s, %s s\n' "$1" "$verdict" "$seconds"
 }
 
-# below prints the process IDs under this script, read from /proc (Linux). It
-# prints nothing where /proc is not there.
+# The functions from here to interrupted stop the groups of an interrupted run.
+# They hold a process as a word PID:START, where START is the time it started,
+# so that a later look can tell it from another process with its number.
+
+# below WORDS prints the processes under the given ones, which are words or
+# process IDs, as /proc has them now (Linux). It leaves out the given ones, the
+# subshell that runs it, and a process that has ended.
 # shellcheck disable=SC2317,SC2329 # reached from the signal traps
 below() {
-  (
-    known=" $$ "
-    pairs=
-    for f in /proc/[0-9]*/stat; do
-      { read -r line < "$f"; } 2>/dev/null || continue
-      rest=${line##*) }
-      # shellcheck disable=SC2086 # the fields of the line
-      set -- $rest
-      pairs="$pairs${line%% *}:${2-} "
+  { read -r self line < /proc/self/stat; } 2>/dev/null || return 0
+  known=' '
+  for word in $1; do known="$known${word%%:*} "; done
+  table=
+  for f in /proc/[0-9]*/stat; do
+    { read -r line < "$f"; } 2>/dev/null || continue
+    # shellcheck disable=SC2086 # the fields after the name: state, parent, ...
+    set -- ${line##*) }
+    case ${1-Z} in Z | X) continue ;; esac
+    [ "${line%% *}" = "$self" ] || table="$table${line%% *}:${2-}:${20-} "
+  done
+  grown=1
+  while [ "$grown" = 1 ]; do
+    grown=0
+    for row in $table; do
+      pid=${row%%:*}
+      parent=${row#*:}
+      case $known in *" $pid "*) continue ;; esac
+      case $known in
+        *" ${parent%:*} "*)
+          known="$known$pid "
+          grown=1
+          printf '%s:%s ' "$pid" "${row##*:}"
+          ;;
+      esac
     done
-    grown=1
-    while [ "$grown" = 1 ]; do
-      grown=0
-      for pair in $pairs; do
-        case $known in *" ${pair%:*} "*) continue ;; esac
-        case $known in
-          *" ${pair#*:} "*)
-            known="$known${pair%:*} "
-            grown=1
-            ;;
-        esac
-      done
-    done
-    for pid in $known; do
-      [ "$pid" = "$$" ] || printf '%s\n' "$pid"
-    done
-  )
+  done
 }
 
-# stop ends what the groups started: every process under this script is asked
-# to end, and what is left after two seconds is killed. Where /proc is not
-# there it can ask only the first process of each group. A process that has
-# left the tree (its parent ended first) is out of its reach.
+# left WORDS prints those of the processes that have not ended.
+# shellcheck disable=SC2317,SC2329 # reached from the signal traps
+left() {
+  for word in $1; do
+    { read -r line < "/proc/${word%%:*}/stat"; } 2>/dev/null || continue
+    # shellcheck disable=SC2086 # the fields after the name
+    set -- ${line##*) }
+    case ${1-Z} in Z | X) continue ;; esac
+    [ "${20-}" != "${word#*:}" ] || printf '%s ' "$word"
+  done
+}
+
+# signal NAME WORDS sends the signal to each of the processes.
+# shellcheck disable=SC2317,SC2329 # reached from the signal traps
+signal() {
+  for word in $2; do kill "-$1" "${word%%:*}" 2>/dev/null; done
+}
+
+# collect adds to $victims every process under this script and under those that
+# are in it already. Each one found is stopped, so that it starts no other and
+# does not end and leave its children without a parent, and the tree is walked
+# again for what was started in the meantime, until a walk finds nothing new.
+# shellcheck disable=SC2317,SC2329 # reached from the signal traps
+collect() {
+  walks=0
+  while [ "$walks" -lt 5 ]; do
+    new=$(below "$$ $victims")
+    [ -n "$new" ] || return 0
+    signal STOP "$new"
+    victims="$victims$new"
+    walks=$((walks + 1))
+  done
+}
+
+# settle waits up to two seconds for the processes of $victims to end and
+# leaves in it those that have not. Linux, which has /proc, has a sleep that
+# takes a fraction.
+# shellcheck disable=SC2317,SC2329 # reached from the signal traps
+settle() {
+  tries=0
+  victims=$(left "$victims")
+  while [ -n "$victims" ] && [ "$tries" -lt 20 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+    victims=$(left "$victims")
+  done
+}
+
+# stop ends what the groups started. Every process under this script is
+# collected and stopped, then asked to end, and let run again to do so. What is
+# left after two seconds is killed, with what it has started since. Only
+# processes found under this script are signalled, never one found by a name.
+# Out of reach is a process whose parent had ended before the first walk, and
+# one whose parent starts it in answer to TERM and then ends. Where /proc is
+# not there, only the first process of each group that has not ended is asked
+# to end.
 # shellcheck disable=SC2317,SC2329 # reached from the signal traps
 stop() {
-  victims=$(below)
-  if [ -z "$victims" ]; then
+  if ! [ -r /proc/self/stat ]; then
     for f in "$tmp"/*.pid; do
-      [ -f "$f" ] && victims="$victims $(cat "$f")"
+      [ ! -f "$f" ] || [ -f "${f%.pid}.status" ] || kill "$(cat "$f")" 2>/dev/null
     done
+    wait
+    return 0
   fi
+  victims=
+  collect
+  signal TERM "$victims"
+  signal CONT "$victims"
+  settle
   [ -n "$victims" ] || return 0
-  # shellcheck disable=SC2086 # a list of process IDs
-  kill $victims 2>/dev/null
-  sleep 2
-  victims=$(below)
-  # shellcheck disable=SC2086 # a list of process IDs
-  [ -z "$victims" ] || kill -9 $victims 2>/dev/null
-  wait
+  signal STOP "$victims"
+  collect
+  signal KILL "$victims"
+  settle
 }
 
+# interrupted STATUS ends a run that a signal cut short, or whose output has no
+# reader any more. The groups are stopped before anything is written, and PIPE
+# is ignored, so that a write that fails cannot leave them running. The folder
+# with the logs stays, and its path is the last line on standard error.
 # shellcheck disable=SC2317,SC2329 # the action of the signal traps
 interrupted() {
-  trap '' INT TERM HUP
-  echo 'suite: interrupted, stopping the groups; nothing passed' >&2
+  trap '' INT TERM HUP PIPE
+  trap - EXIT
   stop
+  {
+    printf '== suite: interrupted; the groups that had started:\n'
+    for g in $started; do
+      if [ -f "$tmp/$g.status" ]; then
+        judge "$g"
+        printf '%-18s %s, %s s\n' "$g" "$verdict" "$seconds"
+      else
+        printf '%-18s had not ended\n' "$g"
+      fi
+    done
+  } 2>/dev/null
+  echo 'suite: interrupted; the groups are stopped and the suite did not pass' >&2
+  printf 'suite: the logs of the groups are in %s\n' "$tmp" >&2
   exit "$1"
 }
 
@@ -263,10 +346,12 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/suite.XXXXXX") || {
   echo 'suite: cannot make the folder for the logs' >&2
   exit 1
 }
+started=
 trap 'rm -rf "$tmp"' EXIT
 trap 'interrupted 130' INT
 trap 'interrupted 143' TERM
 trap 'interrupted 129' HUP
+trap 'interrupted 141' PIPE
 began_all=$(date +%s)
 
 if [ "$list" = "$all" ]; then
@@ -297,6 +382,9 @@ for g in $list; do
   [ "$verdict" = ok ] || failed=1
 done
 ended_all=$(date +%s)
+# Every group has ended. A signal from here on changes nothing, so that a run
+# never says that it passed and then that it was interrupted.
+trap '' INT TERM HUP
 if [ "$failed" = 0 ]; then
   printf '== suite: passed in %s s\n' "$((ended_all - began_all))"
 else

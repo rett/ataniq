@@ -15,9 +15,9 @@ import (
 	"go/token"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -397,7 +397,11 @@ func TestSuiteScriptShell(t *testing.T) {
 // suiteStubBody does what SUITE_STUB_CASE says for it: words GROUP:WHAT. Each
 // call is logged at its begin and at its end. The last make target leaves a
 // mark after its end is logged, and a group with the word waits ends only
-// after that mark.
+// after that mark. The words from pass to all:hang are those of
+// TestSuiteInterrupt: a group logs ready when it does what its word says, and
+// then runs until it is stopped, or for released until the test makes a file.
+// The number of processes a group starts is limited, for a script that does not
+// stop it.
 const (
 	suiteGoToolStub = `case " $* " in
   *' -skip '*) g=tests-rest ;;
@@ -410,6 +414,19 @@ esac
 	suiteStubBody = `has() {
   case " ${SUITE_STUB_CASE-} " in *" $1 "*) return 0 ;; esac
   return 1
+}
+ready() {
+  printf 'ready %s\n' "$g" >> "$SUITE_STUB_LOG"
+}
+start_many() {
+  ready
+  n=0
+  while [ "$n" -lt 1000 ]; do
+    sleep 300 &
+    sleep 0.01
+    n=$((n + 1))
+  done
+  wait
 }
 printf 'begin %s args=%s GOMAXPROCS=%s SH=%s TIMEOUT=%s MAKEFLAGS=%s MAKELEVEL=%s\n' "$g" "$*" "${GOMAXPROCS-unset}" "${ATANIQ_TEST_SH-unset}" "${TEST_TIMEOUT-unset}" "${MAKEFLAGS-unset}" "${MAKELEVEL-unset}" >> "$SUITE_STUB_LOG"
 pass='ok  \tataniq/stub\t0.010s\n'
@@ -438,9 +455,25 @@ elif has "$g:waits"; then
   done
   [ -e "$SUITE_STUB_LOG.chain" ] || exit 4
   printf "$pass"
-elif has "$g:hang" || has all:hang; then
+elif has "$g:pass"; then
+  printf "$pass"
+elif has "$g:released"; then
+  ready
+  while [ ! -e "$SUITE_STUB_LOG.release" ]; do sleep 0.05; done
+  printf "$pass"
+elif has "$g:stubborn"; then
+  trap '' TERM
   sleep 300 &
-  printf '%s %s\n' "$$" "$!" >> "$SUITE_STUB_PIDS"
+  ready
+  wait
+elif has "$g:starts"; then
+  start_many
+elif has "$g:stubborn-starts"; then
+  trap '' TERM
+  start_many
+elif has all:hang; then
+  sleep 300 &
+  ready
   wait
 else
   printf "$pass"
@@ -454,7 +487,7 @@ printf 'end %s\n' "$g" >> "$SUITE_STUB_LOG"
 // stub go-tool.sh, a PATH folder with a stub make, a private TMPDIR, and the
 // files the stubs write.
 type suiteFixture struct {
-	dir, bin, tmp, log, pids string
+	dir, bin, tmp, log string
 }
 
 func suiteNewFixture(t *testing.T) suiteFixture {
@@ -462,7 +495,7 @@ func suiteNewFixture(t *testing.T) suiteFixture {
 	dir := t.TempDir()
 	f := suiteFixture{
 		dir: filepath.Join(dir, "checkout"), tmp: filepath.Join(dir, "tmp"),
-		log: filepath.Join(dir, "log"), pids: filepath.Join(dir, "pids"),
+		log: filepath.Join(dir, "log"),
 		// The real make is left out, so that the stub is a new file and not
 		// a write through a link to the host's make.
 		bin: fakePathWithout(t, "", "make"),
@@ -500,7 +533,7 @@ func (f suiteFixture) command(stubCase string, env []string, args ...string) *ex
 	cmd := exec.Command(testShPath, append([]string{filepath.Join(f.dir, devLaunchSuiteScript)}, args...)...)
 	cmd.Dir = f.dir
 	cmd.Env = append([]string{
-		"PATH=" + f.bin, "TMPDIR=" + f.tmp, "SUITE_STUB_LOG=" + f.log, "SUITE_STUB_PIDS=" + f.pids,
+		"PATH=" + f.bin, "TMPDIR=" + f.tmp, "SUITE_STUB_LOG=" + f.log,
 		"SUITE_STUB_CASE=" + stubCase, "MAKEFLAGS=-j4", "MAKELEVEL=3",
 	}, env...)
 	return cmd
@@ -533,7 +566,7 @@ func (f suiteFixture) checkTmpEmpty(t *testing.T) {
 func (f suiteFixture) logLines(t *testing.T) []string {
 	t.Helper()
 	data, err := os.ReadFile(f.log)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) || err == nil && len(data) == 0 {
 		return nil
 	}
 	if err != nil {
@@ -545,9 +578,15 @@ func (f suiteFixture) logLines(t *testing.T) []string {
 // begun are the groups whose stub was called, sorted.
 func (f suiteFixture) begun(t *testing.T) []string {
 	t.Helper()
+	return f.logged(t, "begin")
+}
+
+// logged are the groups with a line of the kind, sorted.
+func (f suiteFixture) logged(t *testing.T, kind string) []string {
+	t.Helper()
 	var names []string
 	for _, line := range f.logLines(t) {
-		if fields := strings.Fields(line); fields[0] == "begin" {
+		if fields := strings.Fields(line); fields[0] == kind {
 			names = append(names, fields[1])
 		}
 	}
@@ -723,102 +762,201 @@ func TestSuiteRun(t *testing.T) {
 	})
 }
 
-// An interrupted run stops what its groups started and does not pass. The
-// time limits are wide, because the suite runs this test under load.
-func TestSuiteInterrupt(t *testing.T) {
-	f := suiteNewFixture(t)
-	cmd := f.command("all:hang", nil)
-	// Files and not pipes: a process that outlives the script would hold a
-	// pipe open, and Wait would wait for it.
-	outPath, errPath := filepath.Join(t.TempDir(), "out"), filepath.Join(t.TempDir(), "err")
-	for _, o := range []struct {
-		path string
-		set  func(*os.File)
-	}{{outPath, func(w *os.File) { cmd.Stdout = w }}, {errPath, func(w *os.File) { cmd.Stderr = w }}} {
-		w, err := os.Create(o.path)
-		if err != nil {
-			t.Fatal(err)
+// processes are the living processes that a run of the fixture started, the
+// script among them, found by the log's path in their environment, so that one
+// that has lost its parent is found too. A process that has ended has no
+// environment. It finds none where /proc is not there.
+func (f suiteFixture) processes() []int {
+	var pids []int
+	files, _ := filepath.Glob("/proc/[0-9]*/environ")
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil || !bytes.Contains(append([]byte{0}, data...), []byte("\x00SUITE_STUB_LOG="+f.log+"\x00")) {
+			continue
 		}
-		defer w.Close()
-		o.set(w)
-	}
-	// recorded are the processes the stubs wrote down, two on each line.
-	recorded := func() (lines int, pids []int) {
-		data, _ := os.ReadFile(f.pids)
-		for _, field := range strings.Fields(string(data)) {
-			pid, err := strconv.Atoi(field)
-			if err != nil || pid <= 1 {
-				t.Fatalf("the stubs wrote the process ID %q", field)
-			}
+		if pid, err := strconv.Atoi(filepath.Base(filepath.Dir(file))); err == nil && pid > 1 {
 			pids = append(pids, pid)
 		}
-		return strings.Count(string(data), "\n"), pids
 	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	go func() {
-		cmd.Wait()
-		close(done)
-	}()
-	stopped := false
-	t.Cleanup(func() {
-		if stopped {
-			return
-		}
-		cmd.Process.Kill()
-		<-done
-		_, pids := recorded()
-		for _, pid := range pids {
-			syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
-	// code, the three tests groups and the first make target.
-	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if lines, _ := recorded(); lines == 5 {
-			break
-		}
+	return pids
+}
+
+// suiteWaitFor waits until the condition holds. The limit is wide, because the
+// suite runs these tests under load.
+func suiteWaitFor(t *testing.T, what string, holds func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(60 * time.Second); !holds(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("the five groups that start at once did not start")
+			t.Fatalf("after 60 s: %s", what)
 		}
 	}
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
+}
+
+// An interrupted run stops every process its groups started, says what each
+// group had come to, keeps the logs and does not pass. So does a run whose
+// output has lost its reader.
+func TestSuiteInterrupt(t *testing.T) {
+	first := append([]string{"code"}, append(slices.Clone(suiteTestsNames), "test-patched")...)
+	const hung = "had not ended"
+	for _, tc := range []struct {
+		name, stubCase string
+		signal         syscall.Signal // 0: the lost reader ends the run
+		noReader       bool           // the reader is gone before the signal
+		code           int
+		ended          map[string]string // the verdicts of the groups that ended
+	}{
+		{"term", "code:fail tests-devkits:pass all:hang", syscall.SIGTERM, false, 143, map[string]string{"code": "FAIL (exit status 3)", "tests-devkits": "ok"}},
+		{"int", "all:hang", syscall.SIGINT, false, 130, nil},
+		{"hup", "all:hang", syscall.SIGHUP, false, 129, nil},
+		{"reader_gone_before_the_signal", "all:hang", syscall.SIGTERM, true, 143, nil},
+		{"reader_gone_in_a_run", "test-patched:released all:hang", 0, true, 141, map[string]string{"test-patched": "ok"}},
+		{"children_ignore_term", "code:stubborn test-patched:stubborn all:hang", syscall.SIGTERM, false, 143, nil},
+		{"children_start_others", "code:starts test-patched:starts all:hang", syscall.SIGTERM, false, 143, nil},
+		{"children_ignore_term_and_start_others", "code:stubborn-starts all:hang", syscall.SIGTERM, false, 143, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := suiteNewFixture(t)
+			cmd := f.command(tc.stubCase, nil)
+			// Standard error is a file, so that a process that outlives the
+			// script holds no pipe that Wait would wait for. Standard output
+			// is a file too, or a pipe whose reading end the test closes.
+			dir := t.TempDir()
+			stdoutPath, stderrPath := filepath.Join(dir, "out"), filepath.Join(dir, "err")
+			stdout, err1 := os.Create(stdoutPath)
+			stderr, err2 := os.Create(stderrPath)
+			reader, pipe, err3 := os.Pipe()
+			if err := errors.Join(err1, err2, err3); err != nil {
+				t.Fatal(err)
+			}
+			defer stdout.Close()
+			defer stderr.Close()
+			defer reader.Close()
+			defer pipe.Close()
+			cmd.Stdout, cmd.Stderr = stdout, stderr
+			if tc.noReader {
+				cmd.Stdout = pipe
+			}
+			// A signal that the test process was started with as ignored, as a
+			// background job of a shell ignores INT, would be ignored in the
+			// script too, and a shell cannot trap it then. One that the test
+			// process handles has its default action in the script.
+			handled := make(chan os.Signal, 1)
+			signal.Notify(handled, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+			err := cmd.Start()
+			signal.Stop(handled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pipe.Close()
+			done := make(chan struct{})
+			go func() {
+				cmd.Wait()
+				close(done)
+			}()
+			t.Cleanup(func() {
+				cmd.Process.Kill()
+				<-done
+				// None is left unless the test has failed.
+				for range 100 {
+					pids := f.processes()
+					if len(pids) == 0 {
+						return
+					}
+					for _, pid := range pids {
+						syscall.Kill(pid, syscall.SIGKILL)
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			})
+
+			// The groups that start at once are where the case wants them.
+			var ready []string
+			for _, name := range first {
+				if tc.ended[name] == "" || strings.Contains(tc.stubCase, name+":released") {
+					ready = append(ready, name)
+				}
+			}
+			slices.Sort(ready)
+			suiteWaitFor(t, "the groups that start at once are not all there", func() bool {
+				for name := range tc.ended {
+					if slices.Contains(ready, name) {
+						continue
+					}
+					found, _ := filepath.Glob(filepath.Join(f.tmp, "suite.*", name+".status"))
+					if len(found) != 1 {
+						return false
+					}
+					if data, err := os.ReadFile(found[0]); err != nil || !strings.HasSuffix(string(data), "\n") {
+						return false
+					}
+				}
+				return slices.Equal(f.logged(t, "ready"), ready)
+			})
+			if tc.noReader {
+				reader.Close()
+			}
+			if tc.signal != 0 {
+				err = cmd.Process.Signal(tc.signal)
+			} else {
+				err = os.WriteFile(f.log+".release", nil, 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-done:
+			case <-time.After(60 * time.Second):
+				t.Fatal("the script did not end")
+			}
+			if code := cmd.ProcessState.ExitCode(); code != tc.code {
+				t.Errorf("the script ended with %v, want exit status %d", cmd.ProcessState, tc.code)
+			}
+			// What was killed may take a moment to be gone.
+			suiteWaitFor(t, "a process of the run outlived the script", func() bool { return len(f.processes()) == 0 })
+
+			out, err1 := os.ReadFile(stdoutPath)
+			errOut, err2 := os.ReadFile(stderrPath)
+			if err := errors.Join(err1, err2); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(errOut), "suite: interrupted") || strings.Contains(string(out), "passed") {
+				t.Errorf("standard output:\n%s\nstandard error:\n%s", out, errOut)
+			}
+			// The logs stay, and the last line says where.
+			left, err := filepath.Glob(filepath.Join(f.tmp, "*"))
+			if err != nil || len(left) != 1 || !strings.HasSuffix(string(errOut), " "+left[0]+"\n") {
+				t.Fatalf("TMPDIR holds %q (%v), want one folder that standard error names last:\n%s", left, err, errOut)
+			}
+			for _, name := range first {
+				if _, err := os.Stat(filepath.Join(left[0], name+".log")); err != nil {
+					t.Error(err)
+				}
+			}
+			if tc.noReader {
+				return
+			}
+			_, table, ok := strings.Cut(string(out), "== suite: interrupted; the groups that had started:\n")
+			if !ok {
+				t.Fatalf("the output does not say what the groups had come to:\n%s", out)
+			}
+			var got, want []string
+			for _, line := range strings.Split(strings.TrimSuffix(table, "\n"), "\n") {
+				if m := suiteResultLine.FindStringSubmatch(line); m != nil {
+					got = append(got, m[1]+" "+m[2])
+				} else {
+					got = append(got, strings.Join(strings.Fields(line), " "))
+				}
+			}
+			for _, name := range first {
+				verdict := tc.ended[name]
+				if verdict == "" {
+					verdict = hung
+				}
+				want = append(want, name+" "+verdict)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the groups had come to %q, want %q", got, want)
+			}
+		})
 	}
-	select {
-	case <-done:
-	case <-time.After(60 * time.Second):
-		t.Fatal("the script did not end after SIGTERM")
-	}
-	if code := cmd.ProcessState.ExitCode(); code != 143 {
-		t.Errorf("the script ended with %v, want exit status 143", cmd.ProcessState)
-	}
-	stdout, err1 := os.ReadFile(outPath)
-	stderr, err2 := os.ReadFile(errPath)
-	if err := errors.Join(err1, err2); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(stderr), "interrupted") || strings.Contains(string(stdout), "passed") {
-		t.Errorf("standard output:\n%s\nstandard error:\n%s", stdout, stderr)
-	}
-	f.checkTmpEmpty(t)
-	// The script finds the processes below it in /proc, which Linux has.
-	if runtime.GOOS != "linux" {
-		return
-	}
-	lines, pids := recorded()
-	if lines != 5 {
-		t.Errorf("%d groups had started, want 5: a make target started after the signal", lines)
-	}
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		pids = slices.DeleteFunc(pids, func(pid int) bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) })
-		if len(pids) == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the processes %v outlived the script", pids)
-		}
-	}
-	stopped = true
 }
