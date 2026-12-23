@@ -71,6 +71,24 @@ func inputsPath(root string, lay hostlayout.Layout, role string) string {
 	return hostJoin(root, lay.SandboxInputs, role+".json")
 }
 
+// recordingsFolder is the layout's folder of the leads' recordings below the
+// root, which the workload's command line names (--recordings). The launcher
+// never opens, makes or checks it: the hiding is by path, and the holder
+// refuses a start when the folder exists and is not its own real path.
+func recordingsFolder(root string, lay hostlayout.Layout) string {
+	return hostJoin(root, lay.RecordingsDir)
+}
+
+// checkRecordingsFolder refuses a layout whose recordings folder is not an
+// absolute, clean path other than the root. The error names the field and not
+// its value.
+func checkRecordingsFolder(lay hostlayout.Layout) error {
+	if p := lay.RecordingsDir; !path.IsAbs(p) || path.Clean(p) != p || p == "/" {
+		return fmt.Errorf("launcher: the layout's RecordingsDir is not an absolute, clean folder below the root")
+	}
+	return nil
+}
+
 // checkInputsFolder refuses a layout whose sandbox inputs folder is not an
 // absolute, clean path other than the root. The error names the field and not
 // its value.
@@ -98,9 +116,9 @@ func parentHolderName(t unitid.Tuple) (string, error) {
 // account (each account has its own primary group, so the group is the user),
 // the slice of the instance, the limits of the project, the environment, the
 // working directory and the go-file. No other field is set, and Hardening stays
-// empty. The workload's fixed flags name the hook folder and root's inputs file,
-// both from the layout and the verified tuple: no request, holder or projects-file
-// line sets either. A workload's one supplementary group is GateGID when it is
+// empty. The workload's fixed flags name the hook folder, the recordings folder
+// and root's inputs file, all from the layout and the verified tuple: no
+// request, holder or projects-file line sets any of them. A workload's one supplementary group is GateGID when it is
 // not 0, which only the start of a workload passes; a holder's spec never has
 // one, and a GateGID given for a holder is an error. The network limit follows
 // the same rule: Network is copied into a workload's spec when it is given and
@@ -156,12 +174,20 @@ func buildSpec(in specInput) (leadunit.Spec, error) {
 		if err := checkInputsFolder(in.Layout); err != nil {
 			return leadunit.Spec{}, err
 		}
+		if err := checkRecordingsFolder(in.Layout); err != nil {
+			return leadunit.Spec{}, err
+		}
 		// The starter takes the inputs path from this argument and from nowhere
 		// else; buildSpec reads nothing there (the starter and the holder each
 		// read the file themselves, and only a workload's start reads its
 		// render gate member, from the bytes the holder pinned, before
 		// buildSpec, see renderGateGID).
-		spec.Argv = []string{hostJoin(in.Root, in.Layout.LibDir, in.Layout.ProbeExe), "--managed-start", "--hook-dir", hf, "--inputs", inputsPath(in.Root, in.Layout, tuple.Role)}
+		// The recordings folder is the layout's, below the root like every
+		// other path here: the starter lists it as a holder path, and the
+		// holder names the same folder from its own layout, so a start in
+		// which only one half names it is refused by their comparison.
+		spec.Argv = []string{hostJoin(in.Root, in.Layout.LibDir, in.Layout.ProbeExe), "--managed-start", "--hook-dir", hf,
+			"--recordings", recordingsFolder(in.Root, in.Layout), "--inputs", inputsPath(in.Root, in.Layout, tuple.Role)}
 		spec.WorkDir = hostJoin(in.Root, in.Proj.Workspace)
 		spec.User, spec.Group = in.Proj.WorkloadUser, in.Proj.WorkloadUser
 		spec.Parent = holder

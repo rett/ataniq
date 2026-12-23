@@ -82,9 +82,10 @@ type HolderConfig struct {
 	// holder paths are not its own, so the two halves must name the same
 	// folder or both none. Empty, the holder paths and the identities are the
 	// ones without it. The path is compared as written, never resolved: the
-	// caller must give a folder whose real path is itself, and the change that
-	// wires the field refuses a start when the folder exists and is a symbolic
-	// link or resolves elsewhere.
+	// caller must give a folder whose real path is itself. The managed holder
+	// (cmd/ataniq-holder, checkRecordingsFolder) refuses the start before it
+	// calls RunHolder when the folder, or its deepest existing ancestor, is a
+	// symbolic link, resolves elsewhere or cannot be looked up.
 	RecordingsDir string
 
 	build managedPlanFunc // nil is buildManagedPlan

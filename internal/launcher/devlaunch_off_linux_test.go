@@ -49,10 +49,12 @@ func acceptsOwnTag(string) bool { return false }
 type goldenNames struct {
 	holderUser, workloadUser, slicePrefix        string
 	libDir, holderExe, instRun, launcherRun, cfg string
+	recordings                                   string
 }
 
 func profileNames() goldenNames {
-	return goldenNames{"ataniq-h01", "ataniq-w01", "ataniq-", "usr/lib/ataniq", "ataniq-holder", "run/ataniq", "run/ataniq-launcher", "etc/ataniq"}
+	return goldenNames{"ataniq-h01", "ataniq-w01", "ataniq-", "usr/lib/ataniq", "ataniq-holder", "run/ataniq", "run/ataniq-launcher", "etc/ataniq",
+		"var/lib/ataniq-recordings"}
 }
 
 func TestWaiverUsesOff(t *testing.T) { runSuite(t, "waiver-uses-off") }
