@@ -63,12 +63,13 @@ LF follows the object:
 
 | Member | Content |
 |---|---|
-| `version` | the number `1`, or `2` (a version 2 file has `card`) |
+| `version` | the number `1`, `2` (the file has `card`) or `3` (it has `card` and `skills`) |
 | `project`, `layout_role`, `workspace` | the file's key (`layout_role` is `lead`), and the project's absolute, clean workspace folder, not `/` |
 | `inputs` | the sandbox inputs object, version 1, with `"canary":false`, kept as the exact bytes: the package checks only that it is a compact JSON object, and the start sequence decodes and judges it |
 | `agent` | `argv` (1 to 64 entries, the first an absolute clean path: the agent's image inside the sandbox), `host_path` (the agent file on the host, an absolute clean path), `sha256` (64 lower-case hex digits) and `env` (at most 64 entries of `NAME=VALUE`, each at most 128 bytes, a name of upper-case letters, digits and underscores that does not start with a digit, once only) |
 | `profile_digest` | 64 lower-case hex digits: the pinned profile digest |
-| `card` | version 2 only, last: root's words for a lead's start card, below; a `card` (even `null`) in a version 1 file is refused, and a version 2 file needs every member of it |
+| `card` | versions 2 and 3, after `profile_digest`: root's words for a lead's start card, below; a `card` (even `null`) in a version 1 file is refused, and a version 2 or 3 file needs every member of it |
+| `skills` | version 3 only, last: the pins of the lead's skills and instruction file. It holds `manifest_path`, `manifest_sha256`, `instruction_sha256` and `packs`, a list sorted by name in which each pack has `name`, `sha256`, `files`, `exec` and, if given, `qargi_approval`. A `skills` in a version 1 or 2 file is refused |
 
 Every string outside `inputs` is printable ASCII without `"`, `\`, `<`, `>` or
 `&`, so the canonical form needs no escape. The decoder is strict: an unknown,
@@ -95,6 +96,19 @@ printable ASCII (no quote, backslash, angle bracket or ampersand):
 
 The three rules must be `true`: a file cannot state a start the card refuses. A
 refusal names the member and never its value.
+
+Two words of `sandbox` are held to the network policy of a managed start,
+`drop-local/1` (`internal/leadsandbox/sandboxnet`): `egress` is
+`IPv4 internet open; private, metadata and host addresses denied; checked at start`,
+and `egress_revision` is `2`. The code that judges the inputs file, in the prepare
+mode, the holder and the starter, refuses a file that says anything else there.
+The daemon does not compare these words, so the holder's refusal
+(`sandbox-inputs`) comes after the owner has approved the start card. So every
+`lead.json` is written again after the policy changes, before a start card is
+asked for (see [who makes the files](#who-makes-the-files-and-in-what-order)).
+The text says what the start enforces and no more: the internet stays open, the
+limit is for managed leads only, and a managed lead has no IPv6 (see
+[the network limit](lead-sandbox.md#the-network-limit-of-a-managed-lead)).
 
 For a provider lead the four words of `provider` are those of the launch policy:
 
@@ -148,8 +162,9 @@ exact file bytes, including the sandbox profile digest. A changed file
 changes the plan and voids the grant. The card's role is the canonical role
 text, `P/lead`. Define records the profile of the lead's next start. A lead that
 runs keeps the profile of its own launch, which its launch record holds. Apart
-from the rules above, which compare the file with itself, the words of `card` are
-root's statement, not checked values. A release build
+from the rules above, the words of `card` are root's statement, not checked
+values. Those rules compare the provider's words with the file itself, and the
+egress text and its revision with the network policy. A release build
 refuses to plan a start from them (`start-facts-unchecked`, before it reads
 anything) until the provider, sandbox, definition and budget have their own
 design. A version 1 file raises no card.
@@ -203,6 +218,23 @@ The prepare mode's argument vector is four arguments, pinned by
 
 A kit fills `@PROBE@` with the inputs file's `executables.probe` and `@INPUTS@`
 with the path of the inputs file.
+
+## What the network limit needs on the host
+
+[The network limit](lead-sandbox.md#the-network-limit-of-a-managed-lead) needs
+four things of the host. Without any one of them no managed lead starts:
+
+- a kernel with vsock namespaces, that is, one that has `net.vsock.ns_mode` and
+  `net.vsock.child_ns_mode`;
+- the kernel's vsock module loaded at boot, before
+  `net.vsock.child_ns_mode = local` is applied: one file for `modules-load.d` and
+  one for `sysctl.d`. The kernel keeps the first value written until a reboot, so
+  reboot if another value was written;
+- IPv6 not disabled in the kernel. `ipv6.disable=1` refuses every managed start,
+  although a managed lead has no IPv6. This is by decision: the check is strict;
+- a resolver at `127.0.0.53`, which is the stub of systemd-resolved.
+
+Root sets the vsock value. The launcher and the probe only read.
 
 ## Who makes the files, and in what order
 

@@ -970,7 +970,8 @@ Two limits of the derivation are stated and not detected:
 A managed start uses the policy `drop-local/1`. It denies the sandbox the host's
 own addresses, private and metadata addresses and IPv6. The internet stays open.
 Three things set the limit: the arguments of pasta, an address filter on the
-workload's unit, and a vsock setting of the host.
+workload's unit, and a vsock setting of the host. The managed provisioning guide
+lists [what the limit needs on the host](managed-provisioning.md#what-the-network-limit-needs-on-the-host).
 
 **pasta.** The arguments are those of `open`, then `-4 --dns-forward 192.0.2.53
 --dns-host 127.0.0.53`. With `-4` the sandbox has IPv4 only. `192.0.2.53` is a
