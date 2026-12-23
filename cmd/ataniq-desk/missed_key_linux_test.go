@@ -177,6 +177,26 @@ func TestDeskMissedKeyNote(t *testing.T) {
 			l.press(l.typed('y', s.generation))
 			l.check("repeat", false)
 		},
+		// A key that waited for the worker was taken, not missed.
+		"taken late": func(t *testing.T) {
+			s := lockScreen()
+			l := newMissedKeyLoop(t, s)
+			l.press(l.typed('y', s.generation))
+			l.check("busy worker", true)
+			select {
+			case k := <-l.actions:
+				if k.key != 'y' || k.screen != s {
+					t.Fatalf("the worker took %q", k.key)
+				}
+			default:
+				t.Fatal("no key waits for the worker")
+			}
+			synctest.Wait()
+			l.check("taken", false)
+			// The worker acts on it now, so a repeat is not missed.
+			l.press(l.typed('y', s.generation))
+			l.check("repeat", false)
+		},
 		"the prompt ends": func(t *testing.T) {
 			s := lockScreen()
 			l := newMissedKeyLoop(t, s)

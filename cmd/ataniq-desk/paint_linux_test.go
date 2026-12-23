@@ -71,6 +71,7 @@ type armedDeskPTY struct {
 	keys           chan keyMsg
 	sigs           chan os.Signal
 	actions        chan deskKey
+	updates        chan *deskScreen
 	done           chan struct{}
 	advance        func(time.Duration)
 }
@@ -98,6 +99,7 @@ func newDeskPTY(t *testing.T) *armedDeskPTY {
 	d.advance = fakePromptClock(&d.terminal)
 	d.terminal.keyboard(input)
 	updates := make(chan *deskScreen)
+	d.updates = updates
 	end := make(chan error)
 	d.done = make(chan struct{})
 	go func() {
@@ -1054,4 +1056,54 @@ func testQuitAtRefitDeadline(t *testing.T, replacement, timerFirst, crossed bool
 			}
 		}
 	})
+}
+
+// A key read before the worker waits for one is handed over when the worker
+// arrives. A resize notice, a new screen or a later key retires it first.
+func TestDeskKeyWaitsForWorker(t *testing.T) {
+	for _, event := range []string{"worker arrives", "resize notice", "new screen", "later key"} {
+		t.Run(event, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newArmedDeskPTY(t)
+				d.actions <- deskKey{key: '!'} // the worker is not receiving yet
+				d.queue(t, "y")
+				msg := d.read()
+				if msg.err != nil || string(msg.data) != "y" {
+					t.Fatalf("armed read: %q, %v", msg.data, msg.err)
+				}
+				d.keys <- msg
+				synctest.Wait()
+				switch event {
+				case "resize notice":
+					d.sigs <- syscall.SIGWINCH
+				case "new screen":
+					d.updates <- lockScreen()
+				case "later key":
+					// This does not pin deliver = nil: the worker's place is still full.
+					d.queue(t, "n")
+					d.keys <- d.read()
+				}
+				synctest.Wait()
+				if k := <-d.actions; k.key != '!' {
+					t.Fatalf("worker's place held %q", k.key)
+				}
+				synctest.Wait()
+				var got deskKey
+				select {
+				case got = <-d.actions:
+				default:
+				}
+				switch {
+				case event == "worker arrives":
+					if got.key != 'y' || got.screen != d.prompt || !d.prompt.promptLive() {
+						t.Fatalf("waiting confirmation: key %q, screen %p (want %p), prompt live %v", got.key, got.screen, d.prompt, d.prompt.promptLive())
+					}
+				case got.key != 0:
+					t.Fatalf("retired confirmation reached the worker as %q", got.key)
+				case event == "later key" && (got.screen != d.prompt || d.prompt.promptLive()):
+					t.Fatalf("cancelling key: screen %p (want %p), prompt live %v", got.screen, d.prompt, d.prompt.promptLive())
+				}
+			})
+		})
+	}
 }

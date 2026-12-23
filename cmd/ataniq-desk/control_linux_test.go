@@ -140,6 +140,9 @@ func (f *controlFixture) startTerminal() {
 	d.signals = func() (<-chan os.Signal, func()) { return f.signals, func() {} }
 	views := testViews()
 	views.args = []string{"hostile-grid"}
+	if f.tuneViews != nil {
+		f.tuneViews(views)
+	}
 	client, _ := f.dial()
 	f.client = client
 	done := make(chan error, 1)
@@ -1241,7 +1244,10 @@ func TestDeskCancelDuringConfirmedReread(t *testing.T) {
 }
 
 func testDeskCancelDuringConfirmedReread(t *testing.T, event string) {
-	f := newControlFixture(t)
+	f := newControlPeer(t)
+	// Only key-driven reads: the paused status read is the pre-submit one.
+	f.tuneViews = func(v *Views) { v.refreshEvery = time.Hour }
+	f.startTerminal()
 	f.ready()
 	f.key("b")
 	f.sees(testRows, "y confirm")
@@ -1294,6 +1300,8 @@ func testDeskCancellationBeforeDelivery(t *testing.T, at string) {
 		t.Fatal(err)
 	}
 	f.master, f.screen = master, newSink(master)
+	// Only key-driven reads: the paused status read is the pre-submit one.
+	f.tuneViews = func(v *Views) { v.refreshEvery = time.Hour }
 	w, workerDone := f.startWorker()
 	var terminal deskTerminal
 	f.ticks = make(chan time.Time)

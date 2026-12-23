@@ -364,8 +364,11 @@ that interval on its monotonic clock after it finishes writing the prompt and
 flushing input. While the prompt fits, the desk silently drops all keys during
 this initial wait, including quit and keys read across a resize. Before arming
 the prompt it also discards input still queued at the terminal.
-Afterward, `y` confirms and any other key cancels, even during a
-directory read. Over SSH the broker cannot observe when the client draws a frame.
+Afterward, `y` confirms and any other key cancels. A cancelling key works at any
+time, also while the desk refreshes its data. A `y` pressed during a refresh can
+be dropped. Then nothing is sent, the prompt stays, and you press `y` again (see
+the missed key note below).
+Over SSH the broker cannot observe when the client draws a frame.
 The broker samples the output size before and after each key read. If either
 sample differs from the painted size, it drops that `y`. If the full operation
 fit at both samples and permission is still current, the broker repaints it,
@@ -390,7 +393,10 @@ finished writing. When a new screen or prompt is painted, the desk discards
 queued input, checking for an empty queue twice in succession. A cancellation
 in the flush still belongs to the preceding prompt. If continuous input prevents
 the flush from finishing, the desk cancels the confirmation and retries the flush. Type the key after its
-prompt appears. The desk re-reads the selection, count,
+prompt appears. A key read just before the desk is ready for it waits, for that
+same screen only. A new screen or, at a prompt, a resize notice discards it. A
+later key takes its place, unless a resize, a newer paint or a terminal that is
+too small stops that key first. The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
 including the one after a card request, closes a pane whose target, launch or
