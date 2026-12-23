@@ -464,6 +464,10 @@ the session to write its final record and then for the service to return by
 itself. Once the record is written, the service sends each viewer the Exit
 frame, as the last one, and closes its connection. A viewer that does not take
 its last frames within 500 ms is cut off, so it cannot use up the whole wait.
+A viewer that the holder removed earlier, because it read too slowly, has 2
+seconds to take the notice that says why. It gets the reason if it reads again
+within 2 s. This time does not make the end longer: the holder does not wait for
+a removed viewer and closes its connection.
 An ordinary stop ends the workload before it signals the holder, so it takes
 this path too, also when the signal comes before the final record is written. A
 stop signal during the wait changes nothing. If the wait runs out, the holder

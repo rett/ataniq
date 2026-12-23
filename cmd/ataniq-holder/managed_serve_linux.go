@@ -124,10 +124,15 @@ const (
 	// together. It is well below serveReturnWait, so a viewer that does not
 	// read is closed by the service itself, which can still return in time
 	// unless the final record took the rest; the service's default is as long
-	// as the whole stop time. The same bound applies at any time to the final
-	// notice of a viewer that the service removes, as one that is too slow: such
-	// a viewer may see its connection close without the notice.
+	// as the whole stop time.
 	managedFlushWait = 500 * time.Millisecond
+	// managedNoticeWait is the longest the service waits, at any time before
+	// the end, for a viewer that it removes, as one that is too slow, to take
+	// the notice that says why. A viewer that does not read again in that time
+	// sees its connection close without the notice. It takes nothing of the stop
+	// time: the end of the service waits for no removed viewer and closes its
+	// connection.
+	managedNoticeWait = 2 * time.Second
 	// managedStreamWait is the longest the session waits for the terminal's
 	// stream to end when the holder closes it while the terminal still lives,
 	// as after a stop signal. The final record is written only after that wait.
@@ -275,7 +280,7 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 		Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Log: log, Now: d.now, PackIdentities: registeredIdentities,
 		LaunchAuth: &serve.LaunchAuth{Binding: binding, Secret: h.secret[:]},
 		Launch:     intent.Want, LaunchPending: link.launch.BeginACK, LaunchAgreed: link.launch.Agreed,
-		DaemonProven: link.proven, StatusServed: status.served, FlushWait: managedFlushWait,
+		DaemonProven: link.proven, StatusServed: status.served, FlushWait: managedFlushWait, NoticeWait: managedNoticeWait,
 	})
 	clear(h.secret[:])
 	if err != nil {

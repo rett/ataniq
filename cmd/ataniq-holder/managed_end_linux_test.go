@@ -423,6 +423,9 @@ func TestManagedTerminalEnd(t *testing.T) {
 		if got := r.config().FlushWait; got != managedFlushWait {
 			t.Errorf("the service's FlushWait is %v, want %v", got, managedFlushWait)
 		}
+		if got := r.config().NoticeWait; got != managedNoticeWait {
+			t.Errorf("the service's NoticeWait is %v, want %v", got, managedNoticeWait)
+		}
 		if got := r.sessionConfig().StreamWait; got != managedStreamWait {
 			t.Errorf("the session's StreamWait is %v, want %v", got, managedStreamWait)
 		}
@@ -642,16 +645,16 @@ func (v *endViewer) next() (wire.Frame, bool) {
 // serveRealViewer runs the holder with the real service on its session, up to a
 // viewer that has its first snapshot and has the terminal's words in it. The
 // service uses the scratch rule for its sockets, because the managed one needs
-// a launch folder of root: the session, the end of Serve and FlushWait are the
-// managed holder's. realTimer gives the holder a real timer, and mod changes the
-// service's configuration.
+// a launch folder of root: the session, the end of Serve, FlushWait and
+// NoticeWait are the managed holder's. realTimer gives the holder a real timer,
+// and mod changes the service's configuration.
 func serveRealViewer(t *testing.T, words string, realTimer bool, mod func(*serve.Config)) (*endRig, *endViewer) {
 	t.Helper()
 	var sockets *rig
 	r := newEndRig(t, func(r *endRig, c serve.Config) (managedServer, error) {
 		cfg := serve.Config{
 			Session: c.Session, Dir: sockets.runtime, DaemonLock: sockets.daemonLock, Lead: c.Lead, Epoch: testEpoch,
-			Runtime: c.Runtime, RuntimeVersion: c.RuntimeVersion, Log: c.Log, FlushWait: c.FlushWait,
+			Runtime: c.Runtime, RuntimeVersion: c.RuntimeVersion, Log: c.Log, FlushWait: c.FlushWait, NoticeWait: c.NoticeWait,
 			HandshakeTimeout: patience, Stall: time.Hour,
 		}
 		mod(&cfg)
@@ -822,6 +825,7 @@ func TestManagedViewerThatNeverReads(t *testing.T) {
 				if tc.flush != 0 {
 					c.FlushWait = tc.flush
 				}
+				c.NoticeWait = time.Hour  // the end does not use it
 				c.QueueBytes = 4 * output // the viewer is not dropped for reading too slowly
 			})
 			if r == nil {
@@ -859,4 +863,38 @@ func TestManagedViewerThatNeverReads(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A viewer that is dropped as too slow and reads again later than FlushWait, but
+// within NoticeWait, still gets the reason as its last frame. Both are the
+// managed holder's own.
+func TestManagedSlowViewerGetsTheReason(t *testing.T) {
+	const buffers = 64 << 10 // of the kernel (which doubles it) and of the queue
+	r, v := serveRealViewer(t, "LAST WORDS", false, func(c *serve.Config) { c.QueueBytes = buffers })
+	if r == nil {
+		return
+	}
+	v.setServiceSendBuffer(buffers)
+	if _, err := r.slave.Write(bytes.Repeat([]byte("unread. "), 1<<17)); err != nil {
+		t.Fatal(err)
+	}
+	poll(t, func() string { return "the viewer to be dropped as too slow" }, func() bool {
+		return r.config().Session.Counters()["too_slow_disconnects"] == 1
+	})
+	time.Sleep(managedFlushWait + 200*time.Millisecond)
+	var last wire.Frame
+	for {
+		f, ok := v.next()
+		if !ok {
+			break
+		}
+		last = wire.Frame{Type: f.Type, Payload: bytes.Clone(f.Payload)}
+	}
+	if last.Type != wire.TypeNotice {
+		t.Errorf("the viewer's last frame is %q, want the notice", wire.TypeName(last.Type))
+	} else if n, err := wire.DecodeNotice(last.Payload); err != nil || n.Reason != wire.ReasonTooSlow {
+		t.Errorf("the viewer's last notice is %+v, %v, want the reason %q", n, err, wire.ReasonTooSlow)
+	}
+	r.signal(syscall.SIGTERM)
+	r.endedWith(exitOK, "", "")
 }
