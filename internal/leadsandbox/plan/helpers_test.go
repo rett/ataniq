@@ -54,6 +54,9 @@ func fixture(rt profile.Runtime) profile.Inputs {
 	return in
 }
 
+// defaultFixture returns the inputs of the runtime the network tests use.
+func defaultFixture() profile.Inputs { return fixture(profile.Claude) }
+
 func ownerMode(in profile.Inputs) profile.Inputs {
 	in.Identity = profile.IdentityOwner
 	in.OwnerUID, in.OwnerGID, in.OwnerUser = 1000, 1001, "owner"

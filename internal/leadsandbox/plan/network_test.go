@@ -24,7 +24,7 @@ func TestPastaArgumentsAreThePolicys(t *testing.T) {
 	for _, c := range []struct{ named, want sandboxnet.PolicyName }{
 		{"", sandboxnet.PolicyOpen}, {sandboxnet.PolicyOpen, sandboxnet.PolicyOpen}, {sandboxnet.PolicyDropLocal, sandboxnet.PolicyDropLocal},
 	} {
-		in := fixture(profile.Claude)
+		in := defaultFixture()
 		in.Network = c.named
 		o := options(in, allPresent(t, in))
 		p := mustBuild(t, in, o)
@@ -35,7 +35,7 @@ func TestPastaArgumentsAreThePolicys(t *testing.T) {
 			t.Errorf("%q: %v", c.named, probs)
 		}
 	}
-	in := fixture(profile.Claude)
+	in := defaultFixture()
 	in.Network = "drop-local/2"
 	if _, err := Build(in, options(in, nil)); err == nil || !strings.Contains(err.Error(), "network policy") {
 		t.Errorf("an unknown policy gives %v", err)
@@ -55,7 +55,7 @@ func TestVerifyHoldsPastaToThePolicy(t *testing.T) {
 			t.Errorf("%s: %v, want the one problem %s", name, probs, ProbPasta)
 		}
 	}
-	plain, local := fixture(profile.Claude), dropLocal(fixture(profile.Claude))
+	plain, local := defaultFixture(), dropLocal(defaultFixture())
 	check("drop-local arguments under open", plain, drop)
 	check("open arguments under drop-local", local, open)
 	for _, w := range []string{"-4", "--dns-forward", sandboxnet.ForwardedNameserver, "--dns-host", sandboxnet.StubNameserver} {
@@ -79,10 +79,10 @@ func TestNetworkNote(t *testing.T) {
 		t.Fatal("no network note")
 		return ""
 	}
-	if got := note(fixture(profile.Claude)); !strings.HasSuffix(got, "outbound traffic is not narrowed") {
+	if got := note(defaultFixture()); !strings.HasSuffix(got, "outbound traffic is not narrowed") {
 		t.Errorf("open: %q", got)
 	}
-	got := note(dropLocal(fixture(profile.Claude)))
+	got := note(dropLocal(defaultFixture()))
 	for _, w := range []string{"policy drop-local/1", "IPv4 only", "stub resolver", "forwards no port", "workload unit", "root launcher", "does not show"} {
 		if !strings.Contains(got, w) {
 			t.Errorf("drop-local: %q lacks %q", got, w)
