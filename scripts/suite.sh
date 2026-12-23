@@ -375,19 +375,28 @@ else
 fi
 
 failed=0
+passed=0
 printf '== suite: results\n'
 for g in $list; do
   judge "$g"
   printf '%-18s %s, %s s\n' "$g" "$verdict" "$seconds"
-  [ "$verdict" = ok ] || failed=1
+  if [ "$verdict" = ok ]; then
+    passed=$((passed + 1))
+  else
+    failed=1
+  fi
 done
 ended_all=$(date +%s)
 # Every group has ended. A signal from here on changes nothing, so that a run
 # never says that it passed and then that it was interrupted.
 trap '' INT TERM HUP
-if [ "$failed" = 0 ]; then
-  printf '== suite: passed in %s s\n' "$((ended_all - began_all))"
+took=$((ended_all - began_all))
+# The words "suite: passed" stand only at the end of a whole run that passed.
+if [ "$failed" != 0 ]; then
+  printf '== suite: FAILED in %s s\n' "$took"
+elif [ "$list" = "$all" ]; then
+  printf '== suite: passed in %s s (all %s groups)\n' "$took" "$passed"
 else
-  printf '== suite: FAILED in %s s\n' "$((ended_all - began_all))"
+  printf '== suite: one group passed in %s s: %s; the other groups did not run\n' "$took" "$list"
 fi
 exit "$failed"

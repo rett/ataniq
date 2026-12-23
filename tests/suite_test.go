@@ -596,6 +596,13 @@ func (f suiteFixture) logged(t *testing.T, kind string) []string {
 
 var suiteResultLine = regexp.MustCompile(`^(\S+) +(\S.*), (?:[0-9]+|-) s$`)
 
+// The last line of a whole run that passed, which a record of a run is
+// searched for, and that of a run of one group.
+var (
+	suitePassedLine   = regexp.MustCompile(`^== suite: passed in [0-9]+ s \(all 8 groups\)$`)
+	suiteOneGroupLine = regexp.MustCompile(`^== suite: one group passed in [0-9]+ s: tests-rest; the other groups did not run$`)
+)
+
 // suiteResults reads the table at the end of the script's output: the groups
 // in its order, the verdict of each, and the last line.
 func suiteResults(t *testing.T, out string) (names []string, verdicts map[string]string, last string) {
@@ -624,7 +631,7 @@ func TestSuiteRun(t *testing.T) {
 		f := suiteNewFixture(t)
 		out, stderr, code := f.run(t, "tests-rest:waits test-patched:slow", nil)
 		names, verdicts, last := suiteResults(t, out)
-		if code != 0 || !strings.HasPrefix(last, "== suite: passed") || !slices.Equal(names, suiteNames()) {
+		if code != 0 || !suitePassedLine.MatchString(last) || !slices.Equal(names, suiteNames()) {
 			t.Errorf("exit status %d, groups %q, last line %q\n%s%s", code, names, last, out, stderr)
 		}
 		// tests-rest is ok only when the last make target ended beside it.
@@ -685,7 +692,7 @@ func TestSuiteRun(t *testing.T) {
 			f := suiteNewFixture(t)
 			out, _, code := f.run(t, tc.group+":"+tc.what, nil)
 			names, verdicts, last := suiteResults(t, out)
-			if code != 1 || !strings.HasPrefix(last, "== suite: FAILED") || !slices.Equal(names, suiteNames()) {
+			if code != 1 || !strings.HasPrefix(last, "== suite: FAILED") || strings.Contains(out, "suite: passed") || !slices.Equal(names, suiteNames()) {
 				t.Errorf("exit status %d, groups %q, last line %q\n%s", code, names, last, out)
 			}
 			for _, name := range suiteNames() {
@@ -707,8 +714,11 @@ func TestSuiteRun(t *testing.T) {
 		f := suiteNewFixture(t)
 		out, stderr, code := f.run(t, "", nil, "tests-rest")
 		names, verdicts, last := suiteResults(t, out)
-		if code != 0 || !strings.HasPrefix(last, "== suite: passed") || !slices.Equal(names, []string{"tests-rest"}) || verdicts["tests-rest"] != "ok" {
+		if code != 0 || !suiteOneGroupLine.MatchString(last) || !slices.Equal(names, []string{"tests-rest"}) || verdicts["tests-rest"] != "ok" {
 			t.Errorf("exit status %d, results %v, last line %q\n%s%s", code, verdicts, last, out, stderr)
+		}
+		if strings.Contains(out, "suite: passed") {
+			t.Errorf("a run of one group says that the suite passed:\n%s", out)
 		}
 		if got := f.begun(t); !slices.Equal(got, []string{"tests-rest"}) {
 			t.Errorf("the groups that ran are %q, want tests-rest alone", got)
