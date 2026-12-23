@@ -647,8 +647,8 @@ line. The address filter of a managed unit is still a separate part: this
 proof sets the filter on its own unit only.
 
 ```
-unitproof.sh --run --holder-user NAME --workload-user NAME --group network \
-    --dns-name NAME [--tcp-target ADDRESS:PORT] [--results DIR]
+unitproof.sh --holder-user NAME --workload-user NAME --group network \
+    --dns-name NAME [--tcp-target ADDRESS:PORT] [--results DIR] --run
 ```
 
 - `--group launch|network|all` picks the cases. Without it `--run` runs
