@@ -100,6 +100,7 @@ func TestStartRefusesABadNetwork(t *testing.T) {
 	unmasked := []netip.Prefix{netip.MustParsePrefix("10.0.0.1/8")}
 	repeated := []netip.Prefix{good.Deny[0], good.Deny[0]}
 	for what, spec := range map[string]leadunit.Spec{
+		"no network limit":   with(f.leadWorkload, nil),
 		"both lists empty":   with(f.leadWorkload, &leadunit.Network{}),
 		"empty deny list":    with(f.leadWorkload, &leadunit.Network{Allow: good.Allow}),
 		"empty allow list":   with(f.leadWorkload, &leadunit.Network{Deny: good.Deny}),
@@ -116,6 +117,15 @@ func TestStartRefusesABadNetwork(t *testing.T) {
 	} {
 		if argv, err := startArgv(SystemScope(), with(f.leadWorkload, n), DefaultTimeout); err == nil {
 			t.Errorf("%s: renders %q", what, argv)
+		}
+	}
+	for what, spec := range map[string]leadunit.Spec{
+		"a lead's workload without one":        with(f.leadWorkload, nil),
+		"a coordinator's workload without one": with(f.coordWorkload, nil),
+		"a holder with one":                    with(f.leadHolder, good),
+	} {
+		if argv, err := startArgv(SystemScope(), spec, DefaultTimeout); !errors.Is(err, leadunit.ErrInvalidSpec) || argv != nil {
+			t.Errorf("%s: startArgv %q %v", what, argv, err)
 		}
 	}
 	r := newRig(t)

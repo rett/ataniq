@@ -59,6 +59,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.PtraceScope == nil {
 		cfg.PtraceScope = ReadPtraceScope
 	}
+	if cfg.HostAddrs == nil {
+		cfg.HostAddrs = ReadHostAddrs
+	}
 	if _, err := loadTrust(cfg.Root, cfg.Layout); err != nil {
 		return nil, err
 	}

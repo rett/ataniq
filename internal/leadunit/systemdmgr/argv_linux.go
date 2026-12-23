@@ -64,8 +64,10 @@ func userManagerGroupArgv() []string {
 // bound spec [leadunit.ManagedProperties] (User, Group, Slice, the go-file
 // condition and, for a workload that has one, its one supplementary group, see
 // [managedProperty]), for a workload [leadunit.NetworkProperties]
-// (IPAddressDeny and IPAddressAllow, see [networkProperty]), and then the stdio
-// descriptors (see [stdioSlots]); and the description, the working directory, the environment
+// (IPAddressDeny and IPAddressAllow, see [networkProperty]; a workload without a
+// network limit and a holder with one are errors here too, whatever
+// [leadunit.Spec.Validate] said), and then the stdio descriptors (see
+// [stdioSlots]); and the description, the working directory, the environment
 // and the command. The user-scope call of an unbound spec carries none of the
 // bound spec's properties and is byte for byte what it always was.
 func startArgv(scope Scope, spec leadunit.Spec, timeout time.Duration) ([]string, error) {
@@ -110,6 +112,9 @@ func startArgv(scope Scope, spec leadunit.Spec, timeout time.Duration) ([]string
 				return nil, err
 			}
 			add(parts...)
+		}
+		if (spec.Bound.Purpose == unitid.Workload) != (spec.Network != nil) {
+			return nil, fmt.Errorf("%w: a workload has a network limit, and only a workload", leadunit.ErrInvalidSpec)
 		}
 		if spec.Network != nil {
 			for _, p := range leadunit.NetworkProperties(*spec.Network) {

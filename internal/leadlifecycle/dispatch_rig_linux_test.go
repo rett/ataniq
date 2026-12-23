@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -718,6 +719,7 @@ func (d *dRig) spec(l *dLaunch, p unitid.Purpose) leadunit.Spec {
 		s.User, s.Group = "test-w", "test-w"
 		f := d.openFile()
 		s.Stdio = &leadunit.Stdio{Input: f, Output: f, Error: f}
+		s.Network = &leadunit.Network{Deny: []netip.Prefix{netip.MustParsePrefix("::/0")}, Allow: []netip.Prefix{netip.MustParsePrefix("::1/128")}}
 		hn := l.name(unitid.Holder)
 		s.Parent = hn
 	}

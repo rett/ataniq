@@ -218,8 +218,9 @@ type Spec struct {
 	// on a bound workload spec only, with exactly one id that [ValidGroupID]
 	// accepts; [ManagedProperties] lists it as SupplementaryGroups.
 	SupplementaryGroups []uint32
-	// Network is the network limit of a bound workload unit. A holder and a
-	// spec that is not bound never have one. It is no part of the unit's
+	// Network is the network limit of a bound workload unit, which every one
+	// must have to be started. A holder and a spec that is not bound never
+	// have one. It is no part of the unit's
 	// identity: [MatchBound] does not look at it, so a stop never depends on
 	// it. See [Network].
 	Network *Network
@@ -318,7 +319,7 @@ func validEnvName(name string) bool {
 // a spec without it must have User, Group, Slice, GoFile, Stdio,
 // SupplementaryGroups and Network all zero, and only a bound workload spec may
 // have SupplementaryGroups, with exactly one id that [ValidGroupID] accepts,
-// and a Network, whose lists [Network.Validate] accepts.
+// and must have a Network, whose lists [Network.Validate] accepts.
 // The rules for the rest are: a unit name that [ValidateUnitName] refuses; an
 // epoch of 0; an intent that is empty, longer than 128 bytes or outside
 // [A-Za-z0-9:_.@-] (the intent is read back from the description, which has

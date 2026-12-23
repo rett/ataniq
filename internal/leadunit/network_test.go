@@ -83,13 +83,17 @@ func TestNetworkValidate(t *testing.T) {
 	}
 }
 
-// Only a bound workload may have a network limit.
+// A bound workload must have a network limit, and nothing else may have one.
 func TestNetworkOnlyOnAWorkload(t *testing.T) {
 	for _, tuple := range []unitid.Tuple{bLead(), bCoord()} {
 		w := bSpec(t, tuple, unitid.Workload)
 		if err := w.Validate(); err != nil {
 			t.Errorf("workload of %s: %v", tuple.Role, err)
 		}
+		w.Network = nil
+		bWantInvalid(t, "workload of "+tuple.Role+" without a network limit", w)
+		w.Network = &Network{}
+		bWantInvalid(t, "workload of "+tuple.Role+" with an empty network limit", w)
 		h := bSpec(t, tuple, unitid.Holder)
 		if err := h.Validate(); err != nil {
 			t.Errorf("holder of %s: %v", tuple.Role, err)

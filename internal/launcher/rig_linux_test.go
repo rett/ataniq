@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -144,6 +145,10 @@ type rig struct {
 	failRemove func(name string) error
 	// ptrace is what Config.PtraceScope returns; "2\n" by default.
 	ptrace func() ([]byte, error)
+	// addrs is what Config.HostAddrs returns, one private address by default
+	// (tHostAddr), which the policy denies already; addrReads counts its calls.
+	addrs     func() ([]netip.Addr, error)
+	addrReads int
 	// holders are the fake holders of the starts, and play what the next one
 	// does (nil: it says it is ready and reads the handoff).
 	holders []*fakeHolder
@@ -187,6 +192,14 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 	rg.cfg.PtraceScope = func() ([]byte, error) {
 		rg.mu.Lock()
 		f := rg.ptrace
+		rg.mu.Unlock()
+		return f()
+	}
+	rg.addrs = hostAddrs(tHostAddr)
+	rg.cfg.HostAddrs = func() ([]netip.Addr, error) {
+		rg.mu.Lock()
+		rg.addrReads++
+		f := rg.addrs
 		rg.mu.Unlock()
 		return f()
 	}

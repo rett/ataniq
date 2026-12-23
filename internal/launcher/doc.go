@@ -91,6 +91,28 @@
 // this start reads the file: the stops' rebuilt spec has no group, which
 // leadunit.MatchBound does not compare.
 //
+// # The network limit
+//
+// Every workload is started with a network limit on its own transient unit:
+// systemd's IPAddressDeny and IPAddressAllow, in the one start call, so no
+// process of the unit runs before the manager has them. The launcher alone
+// chooses the lists. They are the network policy drop-local/1 of
+// internal/leadsandbox/sandboxnet, and after its denied prefixes each IPv4
+// address of the host's own interfaces, as one /32, that the policy does not
+// deny already; a loopback address is never added, and IPv6 is denied whole. No
+// request, file or configuration key changes the lists or turns them off, and a
+// workload's spec without them does not validate (leadunit.Spec.Validate). A
+// holder never has a limit, and the spec that the stops compare a unit with has
+// none either: no stop reads the host's addresses.
+//
+// start-workload reads the addresses once (Config.HostAddrs), as its last
+// check, before the go-file is placed and anything is written. When they cannot
+// be read, one does not parse, there is none, or more than 64 would be added,
+// it answers unavailable: nothing was sent, the slave is still held, and the
+// same launch can start its workload later.
+//
+// Not covered: an address the host gets after the start.
+//
 // # The launch secret
 //
 // start-holder carries the launch's secret, which the daemon drew and keeps in

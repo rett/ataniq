@@ -226,24 +226,34 @@ func (w *handoffWait) drop() {
 }
 
 // specOf builds the spec of a unit of the verified launch, without a
-// supplementary group: the spec every comparison with an inspection uses.
+// supplementary group and without a network limit: the spec every comparison
+// with an inspection uses.
 func (rc *reqCtx) specOf(v launchrec.Verified, proj *projectConf, purpose unitid.Purpose, stdio *leadunit.Stdio) (leadunit.Spec, *Refusal) {
 	name := v.HolderUnit
 	if purpose == unitid.Workload {
 		name = v.WorkloadUnit
 	}
-	return rc.specOfTuple(v.Record.Tuple(), proj, purpose, rc.s.cfg.GoFiles.Path(name), stdio, 0)
+	return rc.specOfTuple(v.Record.Tuple(), proj, purpose, rc.s.cfg.GoFiles.Path(name), stdio, 0, nil)
 }
 
 // workloadStartSpec builds the spec of the workload the start sends: specOf's,
 // with the render gate group's gid as its one supplementary group when gateGID
-// is not 0 (renderGateGID).
-func (rc *reqCtx) workloadStartSpec(v launchrec.Verified, proj *projectConf, stdio *leadunit.Stdio, gateGID uint32) (leadunit.Spec, *Refusal) {
-	return rc.specOfTuple(v.Record.Tuple(), proj, unitid.Workload, rc.s.cfg.GoFiles.Path(v.WorkloadUnit), stdio, gateGID)
+// is not 0 (renderGateGID), and with the network limit (hostNetwork). The spec
+// it returns validates: no workload is sent, and no go-file placed, for one
+// that would not.
+func (rc *reqCtx) workloadStartSpec(v launchrec.Verified, proj *projectConf, stdio *leadunit.Stdio, gateGID uint32, network *leadunit.Network) (leadunit.Spec, *Refusal) {
+	spec, ref := rc.specOfTuple(v.Record.Tuple(), proj, unitid.Workload, rc.s.cfg.GoFiles.Path(v.WorkloadUnit), stdio, gateGID, network)
+	if ref != nil {
+		return leadunit.Spec{}, ref
+	}
+	if err := spec.Validate(); err != nil {
+		return leadunit.Spec{}, refuse(brokerwire.CodeUnavailable, "the unit's spec cannot be built")
+	}
+	return spec, nil
 }
 
-func (rc *reqCtx) specOfTuple(t unitid.Tuple, proj *projectConf, purpose unitid.Purpose, goFile string, stdio *leadunit.Stdio, gateGID uint32) (leadunit.Spec, *Refusal) {
-	spec, err := buildSpec(specInput{Tuple: t, Purpose: purpose, Inst: rc.inst, Proj: proj, Layout: rc.cfg.Layout, Root: rc.cfg.Root, GoFile: goFile, Stdio: stdio, GateGID: gateGID})
+func (rc *reqCtx) specOfTuple(t unitid.Tuple, proj *projectConf, purpose unitid.Purpose, goFile string, stdio *leadunit.Stdio, gateGID uint32, network *leadunit.Network) (leadunit.Spec, *Refusal) {
+	spec, err := buildSpec(specInput{Tuple: t, Purpose: purpose, Inst: rc.inst, Proj: proj, Layout: rc.cfg.Layout, Root: rc.cfg.Root, GoFile: goFile, Stdio: stdio, GateGID: gateGID, Network: network})
 	if err != nil {
 		return leadunit.Spec{}, refuse(brokerwire.CodeUnavailable, "the unit's spec cannot be built")
 	}
@@ -611,7 +621,7 @@ func (rc *reqCtx) parentLive(v launchrec.Verified, proj *projectConf) *Refusal {
 		Authority: rc.inst.Authority, Incarnation: lead.incarnation, Role: lead.role,
 		Launch: unitid.Launch{Epoch: uint64(lead.launchID.RoleEpoch), Intent: lead.launchID.Intent},
 	}
-	spec, ref := rc.specOfTuple(tuple, proj, unitid.Holder, rc.s.cfg.GoFiles.Path(h.name), nil, 0)
+	spec, ref := rc.specOfTuple(tuple, proj, unitid.Holder, rc.s.cfg.GoFiles.Path(h.name), nil, 0, nil)
 	if ref != nil {
 		return ref
 	}

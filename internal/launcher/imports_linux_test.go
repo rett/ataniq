@@ -20,26 +20,27 @@ const module = "ataniq"
 // the daemon's.
 var closureRepoDeps = []string{
 	"ataniq/cmd/ataniq-launcher",
-	"ataniq/internal/activation",           // the managed activation record, its reader and its checks
-	"ataniq/internal/assignment",           // the types of a launch record (launchrec)
-	"ataniq/internal/assignment/launchrec", // VerifyForStart, VerifyForStop
-	"ataniq/internal/assignment/wire",      // canonical JSON and the home key's reader
-	"ataniq/internal/buildtags",            // the build information of an executable
-	"ataniq/internal/cgroupsig",            // the cgroup-pinned signal of systemdmgr
-	"ataniq/internal/homegate/frame",       // the frame codec of the broker wire
-	"ataniq/internal/hostlayout",           // every fixed host path, account and prefix
-	"ataniq/internal/launcher",             // this package
-	"ataniq/internal/launcher/brokerwire",  // the broker wire
-	"ataniq/internal/launcher/client",      // the daemon's client (in the closure of ./internal/launcher/...)
-	"ataniq/internal/launchhandoff",        // the ready and handoff messages to the holder
-	"ataniq/internal/leadholder/wire",      // the peer file's codec
-	"ataniq/internal/leadrole",             // the project names the activation record's scope holds
-	"ataniq/internal/leadunit",             // Manager, Spec, State, MatchBound
-	"ataniq/internal/leadunit/systemdmgr",  // the system-scope manager
-	"ataniq/internal/peercred",             // the peer of a connection
-	"ataniq/internal/pidfd",                // the boot identity
-	"ataniq/internal/systemd",              // systemdmgr's parser of properties
-	"ataniq/internal/unitid",               // the tuple and the unit names
+	"ataniq/internal/activation",             // the managed activation record, its reader and its checks
+	"ataniq/internal/assignment",             // the types of a launch record (launchrec)
+	"ataniq/internal/assignment/launchrec",   // VerifyForStart, VerifyForStop
+	"ataniq/internal/assignment/wire",        // canonical JSON and the home key's reader
+	"ataniq/internal/buildtags",              // the build information of an executable
+	"ataniq/internal/cgroupsig",              // the cgroup-pinned signal of systemdmgr
+	"ataniq/internal/homegate/frame",         // the frame codec of the broker wire
+	"ataniq/internal/hostlayout",             // every fixed host path, account and prefix
+	"ataniq/internal/launcher",               // this package
+	"ataniq/internal/launcher/brokerwire",    // the broker wire
+	"ataniq/internal/launcher/client",        // the daemon's client (in the closure of ./internal/launcher/...)
+	"ataniq/internal/launchhandoff",          // the ready and handoff messages to the holder
+	"ataniq/internal/leadholder/wire",        // the peer file's codec
+	"ataniq/internal/leadrole",               // the project names the activation record's scope holds
+	"ataniq/internal/leadsandbox/sandboxnet", // the lists of the network policy of a workload
+	"ataniq/internal/leadunit",               // Manager, Spec, State, MatchBound
+	"ataniq/internal/leadunit/systemdmgr",    // the system-scope manager
+	"ataniq/internal/peercred",               // the peer of a connection
+	"ataniq/internal/pidfd",                  // the boot identity
+	"ataniq/internal/systemd",                // systemdmgr's parser of properties
+	"ataniq/internal/unitid",                 // the tuple and the unit names
 
 	"ataniq/internal/launchhandoff/definition", // the approved definition of a managed start
 }
@@ -54,10 +55,11 @@ var forbiddenUnder = []string{
 
 // allowedUnder are the packages under a forbidden-by-prefix folder that are
 // allowed: of internal/leadholder only the peer file's wire, of internal/homegate
-// only the frame codec.
+// only the frame codec, of internal/leadsandbox only the network policies.
 var allowedUnder = map[string]string{
-	"internal/leadholder": "internal/leadholder/wire",
-	"internal/homegate":   "internal/homegate/frame",
+	"internal/leadholder":  "internal/leadholder/wire",
+	"internal/homegate":    "internal/homegate/frame",
+	"internal/leadsandbox": "internal/leadsandbox/sandboxnet",
 }
 
 // pinnedGo finds the Go executable as scripts/go-tool.sh does: the one on PATH
@@ -242,8 +244,10 @@ func TestImports(t *testing.T) {
 		paths, dirs := closure(t, "", "./internal/launcher/client/")
 		for _, p := range paths {
 			// The client checks nothing a daemon could vouch for: it never reads
-			// the activation record.
-			if rel(p) == "internal/launcher" || underFolder(p, "internal/leadunit/systemdmgr") || underFolder(p, "internal/activation") {
+			// the activation record. The network limit of a workload is the
+			// launcher's alone: the client neither chooses nor proves it.
+			if rel(p) == "internal/launcher" || underFolder(p, "internal/leadunit/systemdmgr") || underFolder(p, "internal/activation") ||
+				underFolder(p, "internal/leadsandbox") || underFolder(p, "internal/authorityhost") {
 				t.Errorf("the client's closure holds %s", p)
 			}
 		}

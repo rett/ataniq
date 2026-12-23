@@ -90,6 +90,12 @@ func (rc *reqCtx) startWorkload(req *brokerwire.StartRequest) (*brokerwire.OK, *
 	case present:
 		return nil, refuse(brokerwire.CodeGoFilePresent, "the workload's go-file exists")
 	}
+	// The last check: the host's addresses of this moment, which the workload
+	// is denied beside the policy's prefixes. Without them nothing starts.
+	network, _, ref := rc.hostNetwork()
+	if ref != nil {
+		return nil, ref
+	}
 	// The workload's terminal is handed blocking, as interactive programs
 	// expect of their stdio, through a duplicate whose mode no later Fd call
 	// changes. A failure keeps the held slave as it is.
@@ -97,7 +103,7 @@ func (rc *reqCtx) startWorkload(req *brokerwire.StartRequest) (*brokerwire.OK, *
 	if err != nil {
 		return nil, refuse(brokerwire.CodeUnavailable, "the pseudo-terminal cannot be handed over")
 	}
-	spec, ref := rc.workloadStartSpec(v, proj, &leadunit.Stdio{Input: hand, Output: hand, Error: hand}, gateGID)
+	spec, ref := rc.workloadStartSpec(v, proj, &leadunit.Stdio{Input: hand, Output: hand, Error: hand}, gateGID, network)
 	if ref != nil {
 		hand.Close()
 		return nil, ref

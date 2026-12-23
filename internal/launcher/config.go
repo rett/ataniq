@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path"
 	"syscall"
@@ -93,6 +94,12 @@ type Config struct {
 	// once by each start-holder and start-workload, as the last check of
 	// root's policy, and by nothing else.
 	PtraceScope func() ([]byte, error)
+	// HostAddrs reads the host's own addresses, which a workload is denied
+	// beside the prefixes of the network policy. Production is
+	// [ReadHostAddrs], which New fills in for a nil one; a test returns the
+	// addresses it chose. It is called once by each start-workload, as its
+	// last check, and by nothing else: no stop needs the host's addresses.
+	HostAddrs func() ([]netip.Addr, error)
 	// SelfSHA256 is the SHA-256 (64 lower hex digits) of the launcher's own
 	// running executable, which the command takes from the descriptor of its
 	// own tag check. An empty or malformed value is not a New failure (the

@@ -38,7 +38,7 @@
 // descriptors of its [Stdio], and a workload may carry one supplementary group
 // ([Spec.SupplementaryGroups], the launcher's render gate group);
 // [ManagedProperties] lists all but the descriptors as properties. A workload
-// also carries its network limit ([Network]), the address prefixes its control
+// also must carry its network limit ([Network]), the address prefixes its control
 // group is denied and allowed, which [NetworkProperties] lists as the two
 // properties it sets; a holder never has one. Neither the supplementary group
 // nor the network limit is part of what [MatchBound] compares: both are set at

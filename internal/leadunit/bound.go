@@ -136,14 +136,17 @@ func (s Spec) validateBound() error {
 	return s.validateStdio()
 }
 
-// validateNetwork checks the network limit of a bound spec: a holder never has
-// one, and a workload's must be of the form [Network.Validate] accepts.
+// validateNetwork checks the network limit of a bound spec: a workload must
+// have one, of the form [Network.Validate] accepts, so that none can start
+// without it, and a holder never has one.
 func (s Spec) validateNetwork() error {
 	switch {
-	case s.Network == nil:
-		return nil
-	case s.Bound.Purpose != unitid.Workload:
+	case s.Bound.Purpose != unitid.Workload && s.Network != nil:
 		return fmt.Errorf("%w: a network limit is set on a %s; only a workload has one", ErrInvalidSpec, s.Bound.Purpose)
+	case s.Bound.Purpose != unitid.Workload:
+		return nil
+	case s.Network == nil:
+		return fmt.Errorf("%w: a workload has no network limit", ErrInvalidSpec)
 	}
 	return s.Network.Validate()
 }
