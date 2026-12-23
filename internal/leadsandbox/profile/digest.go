@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"net/netip"
 	"sort"
 )
@@ -80,7 +81,7 @@ func addrText(a netip.Addr) string {
 	return a.String()
 }
 
-func textsOf[T interface{ String() string }](list []T) []string {
+func textsOf[T fmt.Stringer](list []T) []string {
 	out := make([]string, len(list))
 	for i, v := range list {
 		out[i] = v.String()
