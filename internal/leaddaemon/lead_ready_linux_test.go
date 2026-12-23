@@ -613,21 +613,20 @@ func TestLeadReadyNotPromotedWhenStoppedMeanwhile(t *testing.T) {
 	l.start()
 	h := newReadyHolder(roleOf("alpha"))
 	h.epoch.Store(1)
-	var once sync.Once
-	stopped := make(chan struct{})
-	leadReadyHook = func(stage string) {
-		once.Do(func() {
-			want(t, l.stopLead("alpha", 1), leadwire.StatusDone, "")
-			close(stopped)
-		})
-	}
+	answered, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	pause := sync.OnceFunc(func() { close(answered); <-resume })
+	leadReadyHook = func(string) { pause() }
 	t.Cleanup(func() { leadReadyHook = nil })
-	l.upWith("alpha", h)
+	l.upWith("alpha", h) // the start has returned: the role's lock is free
 	select {
-	case <-stopped:
+	case <-answered:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the hook never ran")
 	}
+	want(t, l.stopLead("alpha", 1), leadwire.StatusDone, "")
+	release()
 	l.stays("alpha", "stopped", 200*time.Millisecond)
 	if _, code, _, _ := l.shown("alpha"); code == "holder-ready" {
 		t.Fatalf("the stopped lead carries the ready reason %q", code)
@@ -734,8 +733,14 @@ func TestLeadReadyPromotionTriesAgainWhileTheRoleIsBusy(t *testing.T) {
 	// hold the role's lock.
 	t.Cleanup(func() { leadActHook = nil; leadReadyHook = nil })
 	secondDone := make(chan struct{})
+	// The holder can answer while the first start still holds the role's lock:
+	// the hook makes the second one only once the first has returned.
+	started := make(chan struct{})
+	begin := sync.OnceFunc(func() { close(started) })
+	defer begin()
 	leadReadyHook = func(stage string) {
 		hookOnce.Do(func() {
+			<-started
 			leadActHook = func(op string) {
 				if op == "start" {
 					close(held)
@@ -754,6 +759,7 @@ func TestLeadReadyPromotionTriesAgainWhileTheRoleIsBusy(t *testing.T) {
 		})
 	}
 	l.upWith("alpha", h)
+	begin()
 	select {
 	case <-held:
 	case <-time.After(10 * time.Second):
