@@ -29,6 +29,21 @@ the provider's own tools and the commands it recognizes. A script can still open
 the login file. The boundaries are the sandbox, the separate user and the
 network rule.
 
+Artifacts are off (`enableArtifact`). Publishing one is a way out of the sandbox
+through the account. From 2.1.337 the built-in `claude-artifacts` server loads
+without an allow entry, so the empty `allowedMcpServers` list does not stop it.
+
+## What can still prompt
+
+`denyInsteadOfPrompting` covers tool calls. It does not cover the workspace
+trust dialog or the approval of a project's MCP servers, and nobody can answer
+either one.
+
+- The trust entry for the work tree must be in the lead's `.claude.json` before
+  the first unattended start. A later step writes it.
+- The first start uses a tree without a `.mcp.json`. Nobody has checked yet
+  whether one prompts under these settings.
+
 ## The guard hook
 
 The hook shows that hooks run. It denies a call that holds the word
