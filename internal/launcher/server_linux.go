@@ -254,9 +254,11 @@ func (s *Server) requestTrust(id *connIdent) (*trustRoot, *instanceConf, error) 
 
 // handle serves one request and audits its final reply under the server's
 // mutex. Only the holder's handoff and the proof of a started workload's network
-// limit wait outside the mutex: a stop of any launch, the same one included, may
-// be served meanwhile. drop is true when
-// root's files no longer name the peer as the instance's daemon.
+// limit wait outside the mutex: the launcher serves a stop of any launch
+// meanwhile, the same one included. The daemon's own stop of the role that
+// starts still waits for this reply, because the daemon holds the role's lock
+// during the start. drop is true when root's files no longer name the peer as
+// the instance's daemon.
 func (s *Server) handle(ctx context.Context, id *connIdent, kind byte, req brokerwire.Request) (ok *brokerwire.OK, ref *Refusal, drop bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

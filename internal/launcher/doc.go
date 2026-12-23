@@ -124,9 +124,13 @@
 // unit's control group in both directions. The proof must be of the observed
 // invocation and control group. Only then is the answer OK. The wait and the
 // proof have ten seconds together and run outside the server's mutex, as the
-// holder's wait for ready does: only that reply waits, and a stop, fence or
-// retire of the same launch may be served meanwhile. A stop that comes in
-// between ends the unit, and the start then fails.
+// holder's wait for ready does: only that reply waits, and the launcher serves
+// a stop, fence or retire meanwhile, of the same launch too. The daemon's own
+// stop of the same role still waits for the reply, up to the ten seconds,
+// because the daemon holds the role's lock during the start. A stop that ends
+// the unit before the proof's last read of it makes the start fail; after that
+// read the start still answers OK, as it does for a stop that follows the
+// answer.
 //
 // The two kinds of failure differ in what the daemon may conclude. Before the
 // send it is unavailable: nothing was started. After the send every failure,
@@ -138,10 +142,21 @@
 // or refused, writes one line to the launcher's journal, with the unit, the
 // policy, the number of added host addresses and a refusal's reason.
 //
-// Not covered: an address the host gets after the start; a change that root
-// makes to the filter after the proof; and what the attached programs
-// filter, which rests on the settings that systemd shows and not on the
-// kernel's answer (see netproof).
+// Not covered:
+//
+//   - an address the host gets after the start;
+//   - other machines on the host's own local network, when that network is
+//     outside the policy's ranges: only the host's own address is added, as one
+//     /32, and not its network;
+//   - an address that reaches the host through address translation, such as a
+//     router's forwarded port or a cloud's public address: no interface of the
+//     host has it;
+//   - sockets that are neither IPv4 nor IPv6, which the filter does not see.
+//     AF_VSOCK is one: on a virtual machine it can reach the host itself or the
+//     hypervisor;
+//   - a change that root makes to the filter after the proof;
+//   - what the attached programs filter, which rests on the settings that
+//     systemd shows and not on the kernel's answer (see netproof).
 //
 // The kernel query exists only for amd64 and arm64, so the launcher builds only
 // there.
