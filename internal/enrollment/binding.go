@@ -68,7 +68,7 @@ func ValidateBinding(b Binding) error {
 // version 2. It refuses a binding with a version 1 pin.
 func EncodeBinding(b Binding) ([]byte, error) {
 	if b.Identity.version1 {
-		return nil, refuse(EnrollmentFailed, errOldCeremony)
+		return nil, refuse(EnrollmentFailed, errOldEncode)
 	}
 	if err := ValidateBinding(b); err != nil {
 		return nil, err

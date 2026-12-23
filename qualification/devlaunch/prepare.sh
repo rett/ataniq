@@ -762,6 +762,11 @@ f_desk_conf() {
 # The release names of the six executables the waiver's builds member pins.
 BUILDS_NAMES='DAEMON_EXE:ataniqd HOLDER_EXE:ataniq-holder LAUNCHER_EXE:ataniq-launcher PROBE_EXE:ataniq-probe HOOK_EXE:ataniq-hook HOME_EXE:ataniq-home'
 
+# The render pair, which builds holds both or neither (the record rule of
+# internal/activation): the draft pins both when the digests file pins both, and
+# neither when it pins neither. In the order of builds' sorted members.
+RENDER_NAMES='RENDER_EXE:ataniq-render RENDER_WITNESS_EXE:ataniq-render-witness'
+
 f_waiver() {
   NM=waiver.draft.json
   need_identity || return 1
@@ -792,6 +797,33 @@ f_waiver() {
     _b="$_b${_pair#*:}=$_h "
   done
   _bv() { printf '%s\n' "$_b" | tr ' ' '\n' | awk -F= -v n="$1" '$1 == n { print $2 }'; }
+  _rp=''
+  _rhave=''
+  _rmiss=''
+  for _pair in $RENDER_NAMES; do
+    eval "_exe=\$N_${_pair%%:*}"
+    _r=$(awk -v n="$_exe" '$2 == n { c++; if (length($1) == 64 && $1 !~ /[^0-9a-f]/) h = $1; else h = "-" } END { print c + 0, h }' "$F_DIGESTS")
+    _h=${_r#* }
+    case ${_r%% *} in
+      0) _rmiss=$_exe ;;
+      1)
+        if [ "$_h" = - ]; then
+          WHY="the launcher digests file pins $_exe with a digest that is not 64 lower-case hex digits"
+          return 1
+        fi
+        _rhave=$_exe
+        _rp="$_rp,\"${_pair#*:}\":\"$_h\""
+        ;;
+      *)
+        WHY="the launcher digests file pins $_exe more than once"
+        return 1
+        ;;
+    esac
+  done
+  if [ -n "$_rhave" ] && [ -n "$_rmiss" ]; then
+    WHY="the launcher digests file pins $_rhave but not $_rmiss: the render pair is pinned both or neither"
+    return 1
+  fi
   if [ ! -f "$F_PPINS" ] || [ ! -r "$F_PPINS" ]; then
     WHY='no production pins file: the owner writes it first'
     return 1
@@ -809,8 +841,8 @@ f_waiver() {
   _wsha=$(sha_hex_bytes "$(iv witness_public_key)")
   _scope=$(ivs project | awk -v h="$P_LAUTH" '{ n++; nm[n] = $1 } END { for (i = 2; i <= n; i++) { t = nm[i]; for (j = i - 1; j >= 1 && nm[j] > t; j--) nm[j + 1] = nm[j]; nm[j + 1] = t } for (i = 1; i <= n; i++) printf "%s{\"home\":\"%s\",\"project\":\"%s\"}", (i > 1 ? "," : ""), h, nm[i] }')
   _notafter=$(add_days "$CLOCK" "$(iv waiver_days)")
-  CT=$(printf '{"absent_checks":["assertion-10","g12-go","pk4-client","s3-provider-facts","s6-qualification","sb2-holder"],"activation_epoch":"%s","builds":{"ataniq-holder":"%s","ataniq-home":"%s","ataniq-hook":"%s","ataniq-launcher":"%s","ataniq-probe":"%s","ataniqd":"%s","release":"%s"},"format":"ataniq-devlaunch-waiver","home":{"incarnation":"%s","key_id":"%s","ledger_id":"%s","store":"%s"},"instance":{"authority":"%s","incarnation":"%s"},"machine":"%s","not_after":"%s","phase":1,"production_pins_sha256":"%s","profile_digests":[],"providers":[],"reason":"%s","schema":1,"scope":[%s],"signed_at":"%s","witness":{"public_key_sha256":"%s","slot":{"authority":"%s","store":"%s","witness":"%s"},"slot_epoch":"%s"}}' \
-    "$(iv waiver_epoch)" "$(_bv ataniq-holder)" "$(_bv ataniq-home)" "$(_bv ataniq-hook)" "$(_bv ataniq-launcher)" "$(_bv ataniq-probe)" "$(_bv ataniqd)" "$(iv waiver_release)" \
+  CT=$(printf '{"absent_checks":["assertion-10","g12-go","pk4-client","s3-provider-facts","s6-qualification","sb2-holder"],"activation_epoch":"%s","builds":{"ataniq-holder":"%s","ataniq-home":"%s","ataniq-hook":"%s","ataniq-launcher":"%s","ataniq-probe":"%s"%s,"ataniqd":"%s","release":"%s"},"format":"ataniq-devlaunch-waiver","home":{"incarnation":"%s","key_id":"%s","ledger_id":"%s","store":"%s"},"instance":{"authority":"%s","incarnation":"%s"},"machine":"%s","not_after":"%s","phase":1,"production_pins_sha256":"%s","profile_digests":[],"providers":[],"reason":"%s","schema":1,"scope":[%s],"signed_at":"%s","witness":{"public_key_sha256":"%s","slot":{"authority":"%s","store":"%s","witness":"%s"},"slot_epoch":"%s"}}' \
+    "$(iv waiver_epoch)" "$(_bv ataniq-holder)" "$(_bv ataniq-home)" "$(_bv ataniq-hook)" "$(_bv ataniq-launcher)" "$(_bv ataniq-probe)" "$_rp" "$(_bv ataniqd)" "$(iv waiver_release)" \
     "$P_LINC" "$P_KEYID" "$P_LID" "$P_LSTORE" "$X_AUTH" "$X_INC" "$_mach" "$_notafter" "$_pph" "$(iv waiver_reason)" "$_scope" "$CLOCK" \
     "$_wsha" "$(iv slot_authority)" "$(iv slot_store)" "$(iv slot_witness)" "$(iv slot_epoch)")
   return 0
@@ -1236,6 +1268,55 @@ st_nolog() {
   esac
 }
 
+# st_waiver_pair: the full sample with the render pair in its digests file renders
+# a waiver draft that pins both, byte for byte its golden; the pair in one member
+# only, twice or with a digest of the wrong length draws the reason of its
+# expected.txt and no draft. (The full sample, with no pair, is the pair-absent
+# case of st_golden.)
+st_waiver_pair() {
+  sample_set full
+  F_PASSWD=$ST/full/passwd F_MACHINE_ID=$ST/full/machine-id F_PPINS=$ST/full/production-pins
+  F_DIGESTS=$ST/waiver/pair/digests
+  if ! judge_all; then
+    st_bad "waiver pair: the sample is refused: ${ERR#refused: }"
+    return 0
+  fi
+  build
+  eval "_nm=\$R_NM8 _why=\$R_WHY8 _ct=\$R_CT8"
+  _g=$ST/waiver/pair/$_nm
+  if [ -n "$_why" ]; then
+    st_bad "waiver pair: $_nm is skipped: $_why"
+  elif [ -L "$_g" ] || [ ! -f "$_g" ]; then
+    st_bad "waiver pair: no golden $_nm"
+  elif [ "$(cat "$_g")" != "$_ct" ] || [ "$(wc -c < "$_g" | tr -d ' ')" -ne $((${#_ct} + 1)) ]; then
+    st_bad "waiver pair: $_nm differs from its golden"
+  else
+    case $_ct in
+      *'"ataniq-render":"'*'"ataniq-render-witness":"'*) st_ok "golden waiver pair/$_nm" ;;
+      *) st_bad "waiver pair: $_nm does not pin the pair" ;;
+    esac
+  fi
+  set +f
+  set -- "$ST"/waiver/bad/*/
+  set -f
+  for _d in "$@"; do
+    [ -d "$_d" ] || continue
+    _d=${_d%/}
+    _c=${_d##*/}
+    F_DIGESTS=$_d/digests
+    build
+    eval "_why=\$R_WHY8 _ct=\$R_CT8"
+    if [ ! -f "$_d/digests" ] || [ ! -f "$_d/expected.txt" ]; then
+      st_bad "waiver bad $_c: no digests and expected.txt"
+    elif [ -n "$_ct" ] || [ "$_why" != "$(cat "$_d/expected.txt")" ]; then
+      st_bad "waiver bad $_c: drawn as '$_why'"
+    else
+      st_ok "waiver bad $_c"
+    fi
+  done
+  F_DIGESTS=$ST/full/digests
+}
+
 # st_bad_cases: every folder of bad/ holds one of the three inputs and the
 # refusal it must draw.
 st_bad_cases() {
@@ -1325,6 +1406,7 @@ self_test() {
   st_golden early
   st_golden full
   st_nolog
+  st_waiver_pair
   st_bad_cases
   if [ "$ST_FAIL" -ne 0 ]; then
     say "$ME self-test: $ST_FAIL of $ST_N checks failed"
