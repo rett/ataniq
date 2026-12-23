@@ -204,6 +204,11 @@ type ManagedConfig struct {
 	stopped  func(string)
 	// driveSeams changes the composed drive before it is completed.
 	driveSeams func(*managedDrive)
+	// sendPermit, when set, stands in for the dev launch build's waiver
+	// check of lead.send (sendPermit of the build), and sendHolders, when
+	// set, for the holders a send reaches.
+	sendPermit  func() error
+	sendHolders sendHolders
 }
 
 // ManagedSeat is the seat gate's address and the seat origin of the managed
@@ -298,6 +303,9 @@ type managedDaemon struct {
 	adminL                           net.Listener
 	gateStop                         func()
 	deskEnded, adminEnded, gateEnded atomic.Bool
+	// sendBuilt says that the desk was composed with send among its
+	// operations: only the dev launch build with a waiver that permits it.
+	sendBuilt bool
 }
 
 func (m *managedDaemon) trace(s string) {
@@ -886,6 +894,14 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		}
 	}()
 
+	// Send is among the desk's operations only when the build's waiver check
+	// passes now; the handler checks it again at each send.
+	sendPermit := m.sendPermit()
+	if m.cfg.sendPermit != nil {
+		sendPermit = m.cfg.sendPermit
+	}
+	m.sendBuilt = sendPermit != nil && sendPermit() == nil
+
 	journal, desk, err := m.openJournal()
 	if err != nil {
 		m.logf("desk: off: the control journal cannot be opened: %s", SafeText(err.Error()))
@@ -897,6 +913,18 @@ func (m *managedDaemon) compose(ctx context.Context) {
 	m.journal = journal
 	m.desk = desk
 	m.starter.desk = desk
+	var sends *managedSends
+	if m.sendBuilt {
+		var sh sendHolders = managedSendHolders{views: holders}
+		if m.cfg.sendHolders != nil {
+			sh = m.cfg.sendHolders
+		}
+		if sends, err = newManagedSends(sendPermit, sh, m.Clock.Now, journal); err != nil {
+			m.logf("send: off: the sends of the control journal cannot be read: %s", SafeText(err.Error()))
+		} else {
+			m.logf("send: on: a control window may allow send to a lead whose holder takes messages")
+		}
+	}
 
 	var desks []ControlDeskName
 	if m.cfg.DeskOff != "" {
@@ -909,7 +937,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			}
 		}
 		ops := &deskOperations{ManagedHandler: ViewOpen{Tokens: desk}.Wrap(m.dir), m: m, starts: m.deskStarts(planner),
-			replyTime: replyClock(m.Clock.Now),
+			sends: sends, replyTime: replyClock(m.Clock.Now),
 		}
 		srv, err := take(ops,
 			clientapi.ManagedOptions{Gate: desk, ServeView: relay.Serve, OnClose: desk.OnClose, ViewWriteTimeout: deskViewWrite}, m.cfg.Desk)
@@ -1018,7 +1046,12 @@ func (m *managedDaemon) compose(ctx context.Context) {
 }
 
 func (m *managedDaemon) newDesk(journal *managedJournal) (*deskcontrol.Desk, error) {
+	var ops []deskcontrol.Op // stop and start
+	if m.sendBuilt {
+		ops = []deskcontrol.Op{deskcontrol.OpStop, deskcontrol.OpStart, deskcontrol.OpSend}
+	}
 	return deskcontrol.New(deskcontrol.Config{
+		Ops:     ops,
 		Recover: journal.recoverDesk, StartSpent: journal.startSpent,
 		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: managedDeskDirectory{m}, Home: managedHomeView{m.home}, LaunchSupersedes: launchSupersedes,
 		Admissions: journal, EndConn: m.endConn,

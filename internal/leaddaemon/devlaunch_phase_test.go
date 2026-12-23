@@ -16,9 +16,10 @@ import (
 )
 
 // A dev waiver may say phase 1 or 2. A waiver of phase 2 passes the dev start
-// checks as one of phase 1 does, and adds no operation: the desk's windows
-// still allow stop and start alone, so the phase makes nothing sendable by
-// itself.
+// checks as one of phase 1 does, and adds one operation, send: the desk's
+// windows may then allow send beside stop and start, never interrupt. The
+// phase alone sends nothing: a window must list send, and the lead's holder
+// must say it takes messages (devlaunch_send_linux_test.go).
 
 // phaseTwoDrive is preflightDevDrive with a valid waiver of phase 2.
 func phaseTwoDrive(x *mrRun) {
@@ -75,7 +76,7 @@ func TestDevWaiverPhaseTwo(t *testing.T) {
 		}
 	})
 
-	t.Run("AddsNoOperation", func(t *testing.T) {
+	t.Run("AddsSendOnly", func(t *testing.T) {
 		f := newStartFixtureWith(t, phaseTwoDrive)
 		if st := f.m.drive.readActivation(); st.Verified == nil || st.Verified.Record.Phase != 2 {
 			t.Fatalf("the composed drive reads %+v, want a waiver of phase 2", st)
@@ -86,18 +87,24 @@ func TestDevWaiverPhaseTwo(t *testing.T) {
 			_, err := f.m.desk.Request(p, f.m.desk.State(p).Conn, deskcontrol.WindowRequest{Ops: ops, Targets: targets, Nonce: cgNonce})
 			return err
 		}
-		// A request that names send or interrupt is malformed for this desk.
+		// A request that names interrupt is malformed for this desk.
 		for _, ops := range [][]deskcontrol.Op{
-			{deskcontrol.OpSend}, {deskcontrol.OpInterrupt}, {deskcontrol.OpStop, deskcontrol.OpSend},
-			{deskcontrol.OpStart, deskcontrol.OpInterrupt}, {deskcontrol.OpStop, deskcontrol.OpStart, deskcontrol.OpSend, deskcontrol.OpInterrupt},
+			{deskcontrol.OpInterrupt}, {deskcontrol.OpStart, deskcontrol.OpInterrupt},
+			{deskcontrol.OpStop, deskcontrol.OpStart, deskcontrol.OpSend, deskcontrol.OpInterrupt},
 		} {
 			if err := request(ops...); !errors.Is(err, deskcontrol.ErrBadRequest) {
 				t.Errorf("a window request for %v: %v, want %v", ops, err, deskcontrol.ErrBadRequest)
 			}
 		}
-		// Stop and start pass that check and meet the open window instead.
-		if err := request(deskcontrol.OpStop, deskcontrol.OpStart); !errors.Is(err, deskcontrol.ErrWindowOpen) {
-			t.Errorf("a window request for stop and start: %v, want %v", err, deskcontrol.ErrWindowOpen)
+		// Stop, start and send pass that check and meet the open window
+		// instead.
+		for _, ops := range [][]deskcontrol.Op{
+			{deskcontrol.OpStop, deskcontrol.OpStart}, {deskcontrol.OpSend}, {deskcontrol.OpStop, deskcontrol.OpSend},
+			{deskcontrol.OpStop, deskcontrol.OpStart, deskcontrol.OpSend},
+		} {
+			if err := request(ops...); !errors.Is(err, deskcontrol.ErrWindowOpen) {
+				t.Errorf("a window request for %v: %v, want %v", ops, err, deskcontrol.ErrWindowOpen)
+			}
 		}
 		if w := f.m.desk.State(p).Window; w == nil || !slices.Equal(w.Ops, []deskcontrol.Op{deskcontrol.OpStart}) {
 			t.Errorf("the open window is %+v, want one that allows start alone", w)

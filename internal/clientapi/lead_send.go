@@ -56,11 +56,11 @@ func validMessageID(s string) bool {
 // [ErrSendCommandID]. The desk shows this line before the text when it asks
 // to confirm a send, and the daemon writes it, so the two cannot differ.
 //
-// This package may not import the injection library. The daemon's send
-// handler must therefore check, with a test of its own, that SendHeader
-// equals that library's header line for the same ID, the sender ataniq and
-// the kind [SendKind]. It must also still apply the library's body rule
-// (command.CheckBody) to the text, which [CheckSendText] does not.
+// This package may not import the injection library. A test in that library
+// holds that SendHeader equals its header line for the same ID, the sender
+// ataniq and the kind [SendKind]. The library's body rule (command.CheckBody),
+// which [CheckSendText] does not apply, is applied to the text by the lead's
+// holder before it writes anything.
 func SendHeader(commandID string) (string, error) {
 	if !validMessageID(commandID) {
 		return "", ErrSendCommandID
@@ -140,9 +140,8 @@ var ErrSendText = errors.New("clientapi: the text cannot be sent")
 // only spaces and newlines. These are the rules for the body of an injected
 // message except one: this package does NOT apply the rule against a forged
 // header (command.CheckBody), because it may not import the injection
-// library. The daemon's send handler must apply it, with its own test, before
-// it writes the header. The error wraps [ErrSendText] and never repeats any of
-// the text.
+// library. The lead's holder applies that rule before it writes anything. The
+// error wraps [ErrSendText] and never repeats any of the text.
 func CheckSendText(text string) error {
 	switch {
 	case len(text) > MaxSendText:

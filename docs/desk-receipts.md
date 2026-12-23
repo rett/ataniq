@@ -49,8 +49,10 @@ Only `r` sends `lead.receipt` on the authenticated control stream. The target
 is the original directory ID. The parameters contain `op` and `command`.
 The latter is the original versioned payload with the command ID and launch
 (including the empty first launch), the window epoch for start or stop, and
-the approved card ID for start. See [desk control](desk-control.md) for
-the command fields.
+the approved card ID for start. For a send (`lead.send`, dev launch build
+only) it is the send's record: the same fields with `text_sha256`, the SHA-256
+of the text, in place of the text, and `uncertain_id` when the send named one.
+See [desk control](desk-control.md) for the command fields.
 
 The daemon reads the admission for the authenticated issuer, client and
 command ID. It checks the operation, target, launch, epoch and payload digest.
