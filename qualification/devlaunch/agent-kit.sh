@@ -1078,8 +1078,8 @@ steps() {
     _cfg=state/leads/$K_LAYOUT_ROLE/config/$K_RUNTIME
     _tree=state/leads/$K_LAYOUT_ROLE/tree
     _trusted=$K_CLAUDE_WORK_INSIDE/$S_PROJECT
-    # The four names with the value 1 are those of K_CLAUDE_ENV that make the
-    # client do less over the network. A test holds them to it.
+    # The four names with the value 1 are the lead's own, from K_CLAUDE_ENV. A test
+    # holds them to it.
     _client="$S_W env CLAUDE_CONFIG_DIR=$S_WS/$_cfg DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 TERM=$K_TERM $D_AGENT"
     step off-check "before the sign-in, check the installed settings, the lead's tree and that its config folder is new. The first command must print 6: the installed settings hold the six lines meant to keep connectors, other tool servers, Remote Control and artifacts off. That is on paper. The first start shows whether the client honours them. The second must print the words neither is there: the lead's tree has no .mcp.json and no .claude, and no dangling link of either name. The third must print exactly CLAUDE.md and skills, the two mount points that prepare made. On anything else stop and report. Do not sign in."
     cmd "grep -c -F -e '\"allowManagedMcpServersOnly\": true' -e '\"allowedMcpServers\": []' -e '\"disableClaudeAiConnectors\": true' -e '\"disableRemoteControl\": true' -e '\"enableAllProjectMcpServers\": false' -e '\"enableArtifact\": false' -- $D_MS"
