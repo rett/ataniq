@@ -71,6 +71,17 @@ func recorderAfter(d *deps, text string, got chan<- *screenrec.Recorder) {
 	}
 }
 
+// recorderUp waits for the holder to hand over its recorder. A recorder that
+// cannot open its folder is never handed over: the holder says so on stderr.
+func (c *canaryRig) recorderUp(recs <-chan *screenrec.Recorder) {
+	c.t.Helper()
+	select {
+	case <-recs:
+	case <-time.After(patience):
+		c.t.Fatalf("the recorder never started; stderr: %s", c.errbuf.String())
+	}
+}
+
 func readFile(t *testing.T, p string) string {
 	t.Helper()
 	b, err := os.ReadFile(p)
@@ -199,7 +210,7 @@ func TestCanaryRecordsScreensTitlesAndReports(t *testing.T) {
 	recorderAfter(&d, "hello recorder", recs)
 	go func() { c.done <- run(c.spec(digest).set("record-dir", c.recordDir()).build(), d) }()
 	c.waitReady()
-	<-recs
+	c.recorderUp(recs)
 
 	dir := c.recordDir()
 	poll(t, func() string { return "the first pair" }, func() bool {
@@ -316,7 +327,7 @@ func TestCanaryRecordingOffChangesNoGoldenOfTheStart(t *testing.T) {
 	fastRecorder(&d, recs)
 	go func() { c.done <- run(c.spec(digest).set("record-dir", c.recordDir()).build(), d) }()
 	c.waitReady()
-	<-recs
+	c.recorderUp(recs)
 	c.stopAndWait()
 
 	ls, seen := c.launches(), c.sys.inputs()
@@ -421,7 +432,7 @@ func TestCanaryRecordingIsFlushedWhenTheSessionEnds(t *testing.T) {
 	recorderAfter(&d, "first screen", recs)
 	go func() { c.done <- run(c.spec(digest).set("record-dir", c.recordDir()).build(), d) }()
 	c.waitReady()
-	<-recs
+	c.recorderUp(recs)
 	dir := c.recordDir()
 	poll(t, func() string { return "the first pair" }, func() bool {
 		b, err := os.ReadFile(filepath.Join(dir, "0001.txt"))
