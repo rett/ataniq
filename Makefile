@@ -16,8 +16,12 @@ bootstrap:
 doctor:
 	@sh scripts/go-tool.sh doctor
 
+# ./tests/ is named first: go starts the packages in the order of the patterns
+# and runs one that two patterns name once, so the same packages run and the
+# slowest, ./tests/, starts first instead of last. Go prints the results in
+# that order too, so nothing is printed until ./tests/ ends.
 test: doctor
-	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) ./...
+	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) ./tests/ ./...
 	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) $(PATCHED_PACKAGES)
 
 # The shell tests of ./tests/ again, under dash, the shell CI's /bin/sh is, from
