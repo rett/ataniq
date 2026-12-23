@@ -418,6 +418,36 @@ func TestMakefileTestTimeout(t *testing.T) {
 	}
 }
 
+// The first run of make test names ./tests/ before ./...: go starts the
+// packages in the order of the patterns and runs a package named twice once,
+// so the slowest package starts first. The run still ends with ./... .
+func TestMakefileTestOrder(t *testing.T) {
+	cmd := exec.Command("make", "-n", "test")
+	cmd.Dir = root(t)
+	// Keep the caller's TEST_TIMEOUT and MAKEFLAGS out of the check.
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n test: %v\n%s", err, out)
+	}
+	var runs []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "sh scripts/go-tool.sh test ") && strings.Contains(line, " -timeout=") {
+			runs = append(runs, line)
+		}
+	}
+	if len(runs) != 2 {
+		t.Fatalf("make -n test: want 2 runs, got %d\n%s", len(runs), out)
+	}
+	fields := strings.Fields(runs[0])
+	if len(fields) < 2 || fields[len(fields)-1] != "./..." || fields[len(fields)-2] != "./tests/" {
+		t.Errorf("make -n test: the first run must end with ./tests/ ./... in that order\n%s", runs[0])
+	}
+	if strings.Count(runs[0], "./tests/") != 1 || strings.Count(runs[0], "./...") != 1 {
+		t.Errorf("make -n test: the first run names ./tests/ and ./... once each\n%s", runs[0])
+	}
+}
+
 // Build the Linux home command only after the offline toolchain check.
 // Keep the dry run in a fixture with a failing Go driver.
 func TestHomeBuild(t *testing.T) {

@@ -359,7 +359,9 @@ func TestProbeNeverWritesHitsTheTimeLimit(t *testing.T) {
 	r := execute(t, f, func(req harness.LaunchRequest, p *harness.FakeProcess) harness.Exit {
 		<-p.Stop()
 		return harness.Exit{Code: -1, Signal: "SIGTERM"}
-	}, func(o *harness.Options) { o.TimeLimit = 80 * time.Millisecond })
+	}, func(o *harness.Options) {
+		o.TimeLimit, o.StopTermWait = 80*time.Millisecond, 10*time.Second
+	})
 	mustNoErr(t, r)
 	o := r.out
 	wantStep(t, o, harness.StepReadReport, harness.StepTimeout)
@@ -394,9 +396,19 @@ func TestStopEscalatesToKill(t *testing.T) {
 	approved(f)
 	r := execute(t, f, func(req harness.LaunchRequest, p *harness.FakeProcess) harness.Exit {
 		p.IgnoreTerm()
-		<-p.Stop()
+		// A SIGTERM sent before IgnoreTerm ran is passed on all the same:
+		// only SIGKILL ends the behavior.
+		for sig := range p.Stop() {
+			if sig == syscall.SIGKILL {
+				break
+			}
+		}
 		return harness.Exit{Code: -1, Signal: "SIGKILL"}
-	}, func(o *harness.Options) { o.TimeLimit = 60 * time.Millisecond })
+	}, func(o *harness.Options) {
+		// The wait after SIGTERM (50 ms) must run out; the one after SIGKILL
+		// must not.
+		o.TimeLimit, o.StopKillWait = 60*time.Millisecond, 10*time.Second
+	})
 	mustNoErr(t, r)
 	sigs := r.fake.Process(0).Signals()
 	if r.out.Summary.Stop.State != harness.StopByKill || !hasSignal(sigs, syscall.SIGTERM) || !hasSignal(sigs, syscall.SIGKILL) {
@@ -845,7 +857,7 @@ func TestLineIsAcceptedWhileTheProcessIsStillRunning(t *testing.T) {
 		_ = harness.WriteReportLine(req, harnesstest.ProbeLine(req.Plan.Digest, assert.StatusOK, 0))
 		<-p.Stop()
 		return harness.Exit{Code: -1, Signal: "SIGTERM"}
-	}, func(o *harness.Options) { o.TimeLimit = 150 * time.Millisecond })
+	}, func(o *harness.Options) { o.TimeLimit = 2 * time.Second }) // the line must come within it, and it must run out
 	mustNoErr(t, r)
 	wantStep(t, r.out, harness.StepReadReport, harness.StepOK)
 	wantStep(t, r.out, harness.StepWaitExit, harness.StepTimeout)

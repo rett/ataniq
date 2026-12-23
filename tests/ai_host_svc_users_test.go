@@ -9,6 +9,7 @@ package tests
 // ai_host_svc_users_agents_test.go.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -400,24 +401,61 @@ func svcUsersCheckRefusesFixtureArgs(t *testing.T) {
 	}
 }
 
+// svcUsersProc is a run of the script that has started: its folder and its
+// environment were made on the test goroutine, and only wait judges it there.
+type svcUsersProc struct {
+	t    *testing.T
+	env  []string
+	out  bytes.Buffer
+	err  error
+	done chan struct{}
+}
+
+// svcUsersStart starts the script by a path relative to dir, with the shell of the
+// tests, and returns at once. It makes the environment and starts the command
+// on the test goroutine (t.TempDir and t.Fatal are for that goroutine alone);
+// a goroutine only waits for the command. The run is waited for on every path,
+// also when the test stops before it calls wait.
+func svcUsersStart(t *testing.T, dir, rel string, args ...string) *svcUsersProc {
+	t.Helper()
+	p := &svcUsersProc{t: t, env: svcUsersEnv(t), done: make(chan struct{})}
+	cmd := exec.Command(testShPath, append([]string{rel}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = p.env
+	cmd.Stdout = &p.out
+	cmd.Stderr = &p.out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { <-p.done })
+	go func() {
+		p.err = cmd.Wait()
+		close(p.done)
+	}()
+	return p
+}
+
+// wait waits for the run, checks that it left TMPDIR empty and returns its
+// output and exit status. Call it on the test goroutine.
+func (p *svcUsersProc) wait() (string, int) {
+	p.t.Helper()
+	<-p.done
+	svcUsersEmpty(p.t, p.env)
+	if p.err == nil {
+		return p.out.String(), 0
+	}
+	exit, ok := p.err.(*exec.ExitError)
+	if !ok {
+		p.t.Fatal(p.err)
+	}
+	return p.out.String(), exit.ExitCode()
+}
+
 // svcUsersRelative runs the script by a path relative to dir, with the shell of
 // the tests.
 func svcUsersRelative(t *testing.T, dir, rel string, args ...string) (string, int) {
 	t.Helper()
-	env := svcUsersEnv(t)
-	cmd := exec.Command(testShPath, append([]string{rel}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	svcUsersEmpty(t, env)
-	if err == nil {
-		return string(out), 0
-	}
-	exit, ok := err.(*exec.ExitError)
-	if !ok {
-		t.Fatal(err)
-	}
-	return string(out), exit.ExitCode()
+	return svcUsersStart(t, dir, rel, args...).wait()
 }
 
 // svcUsersCaseFolders lists the case folders beside the script.
@@ -493,9 +531,14 @@ func svcUsersCleanFixturePasses(t *testing.T) {
 			t.Errorf("%s: a FAIL line:\n%s", where, out)
 		}
 	}
+	// The second run reads the fixtures in place, as the first does, and
+	// changes nothing the first compares: start it, make the first on this
+	// goroutine when no earlier case did, so that the two overlap, then judge
+	// both. The first run's result is kept for SelfTestWritesNothing.
+	other := svcUsersStart(t, t.TempDir(), filepath.Join(root(t), svcUsersScript), "--self-test")
 	full := svcUsersFullSelfTest(t)
 	check("from the repository root", full.out, full.code)
-	out, code = svcUsersRelative(t, t.TempDir(), filepath.Join(root(t), svcUsersScript), "--self-test")
+	out, code = other.wait()
 	check("from another folder", out, code)
 }
 
