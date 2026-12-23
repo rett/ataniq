@@ -1453,8 +1453,8 @@ func dlakClaudeSignIn(t *testing.T) {
 	for id, phrases := range map[string][]string{
 		"off-check": {"The first command must print local.", "The other host needs are in docs/managed-provisioning.md, under What the network limit needs on the host. Check them before the sign-in too.",
 			"The second must print 6:", "The third must print the words neither is there:", "The fourth must print exactly CLAUDE.md and skills,", "meant to keep connectors", "That is on paper. The first start shows whether the client honours them.", "On anything else stop and report. Do not sign in."},
-		"trust":     {"never overwrite the file"},
-		"account":   {"cannot end one login alone, stop, do not sign in, and tell the lead"},
+		"trust":   {"never overwrite the file"},
+		"account": {"cannot end one login alone, stop, do not sign in, and tell the lead"},
 		"sign-in": {"No agent types this step.", "Sign in only while no stamp exists and no lead has run in this workspace.",
 			"The first command must not show .credentials.json.", "If it asks for anything else, stop.",
 			"Once the code was entered, count it as a sign-in, however the client ends. Before a second try, or if you give up, do the first two commands of sign-in-check, then end-login and remove-login."},
