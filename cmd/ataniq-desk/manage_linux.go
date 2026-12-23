@@ -182,7 +182,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 	if err := refresh(nil); err != nil {
 		return refreshError(err)
 	}
-	tick := time.NewTicker(2 * time.Second)
+	tick := time.NewTicker(views.refreshEvery)
 	defer tick.Stop()
 	for {
 		if !s.promptLive() {
