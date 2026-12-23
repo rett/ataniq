@@ -2160,6 +2160,7 @@ func dlakDocSafeModes(t *testing.T) {
 		"The kit never runs as root and runs none of the printed steps",
 		"It installs no file, writes no unit file, starts no unit and runs no agent and no executable of the managed path",
 		"It never runs `git`, `runuser` or `install` itself",
+		"No agent types a printed `owner` or `root, owner` step (the sign-in and its end).",
 		"Every start needs the seat decision", "`./tests/ -run DevLaunchAgentKit`", "(qualification/devlaunch/README.md#the-agent-kit)")
 	forbidPhrases(t, row, strings.Fields("deploy.sh deploy-root.sh prepare.sh unitproof.sh install.sh canary-prepare.sh canary-run.sh canary-reset.sh qualify.sh ap14-level1.sh svc-users.sh desk-kit.sh scratch-seat")...)
 	requirePhrases(t, string(dlakRead(t, dlakReadme)), "stand-in that `make canary-build` builds")
