@@ -13,6 +13,7 @@ const (
 	OpLeadStart     = "lead.start"
 	OpLeadStop      = "lead.stop"
 	OpBrakeStop     = "lead.brake-stop"
+	OpLeadSend      = "lead.send"
 	OpReceiptLookup = "lead.receipt"
 )
 
@@ -25,6 +26,10 @@ type LeadCommand struct {
 	CommandID   string `json:"command_id"`
 	Launch      string `json:"launch"`
 	WindowEpoch uint64 `json:"window_epoch,omitempty"`
+
+	// Only the record of a send has these. See [LeadSend.Command].
+	TextSHA256  string `json:"text_sha256,omitempty"`
+	UncertainID string `json:"uncertain_id,omitempty"`
 }
 
 // ReceiptLookup is sent to the original target under OpReceiptLookup only.
@@ -39,7 +44,7 @@ type ReceiptLookup struct {
 func DecodeReceiptLookup(raw json.RawMessage) (ReceiptLookup, error) {
 	fields, ok := strictObject(raw, "op", "command")
 	op, valid := strictString(fields["op"])
-	if !ok || !valid || (op != OpLeadStart && op != OpLeadStop && op != OpBrakeStop) {
+	if !ok || !valid || (op != OpLeadStart && op != OpLeadStop && op != OpBrakeStop && op != OpLeadSend) {
 		return ReceiptLookup{}, errors.New("invalid receipt lookup")
 	}
 	cmd, err := DecodeLeadCommand(op, fields["command"])
@@ -49,7 +54,9 @@ func DecodeReceiptLookup(raw json.RawMessage) (ReceiptLookup, error) {
 	return ReceiptLookup{Op: op, Command: cmd}, nil
 }
 
-// DecodeLeadCommand requires the exact field set for this operation.
+// DecodeLeadCommand requires the exact field set for this operation. For
+// [OpLeadSend] that is the record of a send, which has the digest of the text.
+// The request to send has the text itself. [DecodeLeadSend] reads it.
 func DecodeLeadCommand(op string, raw json.RawMessage) (LeadCommand, error) {
 	names := []string{"v", "command_id", "launch"}
 	switch op {
@@ -59,6 +66,11 @@ func DecodeLeadCommand(op string, raw json.RawMessage) (LeadCommand, error) {
 		names = append(names, "window_epoch", "card_id")
 	case OpStartRequest:
 		names = []string{"v", "window_epoch", "launch", "nonce"}
+	case OpLeadSend:
+		names = append(names, "window_epoch", "text_sha256")
+		if rawField(raw, "uncertain_id") != nil {
+			names = append(names, "uncertain_id")
+		}
 	case OpBrakeStop:
 	default:
 		return LeadCommand{}, errors.New("unknown lead command")
@@ -69,6 +81,8 @@ func DecodeLeadCommand(op string, raw json.RawMessage) (LeadCommand, error) {
 		(op != OpBrakeStop && cmd.WindowEpoch == 0) ||
 		(op != OpStartRequest && !validCommandName(cmd.CommandID)) ||
 		(op == OpStartRequest && !controlHex(cmd.Nonce, 16, 64)) ||
+		(op == OpLeadSend && (!controlHex(cmd.TextSHA256, 64, 64) || cmd.UncertainID == cmd.CommandID ||
+			(fields["uncertain_id"] != nil && !validCommandName(cmd.UncertainID)))) ||
 		(op == OpLeadStart && (!strings.HasPrefix(cmd.Card, "cc-") || !controlHex(cmd.Card[3:], 32, 32))) {
 		return LeadCommand{}, errors.New("invalid lead command")
 	}
