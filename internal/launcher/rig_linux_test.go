@@ -145,6 +145,8 @@ type rig struct {
 	failRemove func(name string) error
 	// ptrace is what Config.PtraceScope returns; "2\n" by default.
 	ptrace func() ([]byte, error)
+	// vsock is what Config.VsockMode returns; "local\n" by default.
+	vsock func() ([]byte, error)
 	// addrs is what Config.HostAddrs returns, one private address by default
 	// (tHostAddr), which the policy denies already; addrReads counts its calls.
 	addrs     func() ([]netip.Addr, error)
@@ -198,6 +200,13 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 	rg.cfg.PtraceScope = func() ([]byte, error) {
 		rg.mu.Lock()
 		f := rg.ptrace
+		rg.mu.Unlock()
+		return f()
+	}
+	rg.vsock = func() ([]byte, error) { return []byte("local\n"), nil }
+	rg.cfg.VsockMode = func() ([]byte, error) {
+		rg.mu.Lock()
+		f := rg.vsock
 		rg.mu.Unlock()
 		return f()
 	}

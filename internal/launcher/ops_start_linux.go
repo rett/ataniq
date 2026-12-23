@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -84,10 +85,12 @@ type exeUse struct {
 // with the activation record's builds (N6 3.3): the peer daemon's first (through
 // the peer's pidfd), then each executable that names a build, so every refusal
 // of the rows before keeps its code. A swap of a file between its hash and the
-// manager's exec needs root, which is inside the trust boundary. Its last check
-// reads the kernel's ptrace floor (N7 5.3), once: at start-holder before any
-// name is consumed, at start-workload before the start is sent.
-func (rc *reqCtx) policy(v launchrec.Verified, act *activation.Verified, exes ...exeUse) (*projectConf, *Refusal) {
+// manager's exec needs root, which is inside the trust boundary. Its last two
+// checks read the kernel's ptrace floor (N7 5.3) and then the host's vsock mode
+// for new network namespaces, each once: at start-holder before any name is
+// consumed, at start-workload before the start is sent. unit is the unit that
+// is to start, for the journal.
+func (rc *reqCtx) policy(v launchrec.Verified, unit string, act *activation.Verified, exes ...exeUse) (*projectConf, *Refusal) {
 	proj, ref := rc.project(v.Role)
 	if ref != nil {
 		return nil, ref
@@ -128,6 +131,9 @@ func (rc *reqCtx) policy(v launchrec.Verified, act *activation.Verified, exes ..
 	if ref := rc.ptraceFloor(); ref != nil {
 		return nil, ref
 	}
+	if ref := rc.vsockLocal(unit); ref != nil {
+		return nil, ref
+	}
 	return proj, nil
 }
 
@@ -147,6 +153,32 @@ func (rc *reqCtx) ptraceFloor() *Refusal {
 		return refuse(brokerwire.CodePtraceScope, "the kernel's ptrace floor is below 2")
 	}
 	return nil
+}
+
+// vsockLocal refuses the start of unit unless net.vsock.child_ns_mode of the
+// host is exactly local, optionally followed by one LF: only then does every
+// network namespace made afterwards from the host's, pasta's for the sandbox
+// included, have a vsock of its own that reaches neither the host nor the
+// hypervisor. It does not show that the agent runs in one. The daemon keeps
+// only the code, so each refusal also writes one line to the journal. Neither
+// the detail nor the line holds the bytes that were read or the reader's error.
+func (rc *reqCtx) vsockLocal(unit string) *Refusal {
+	var mode []byte
+	err := errors.New("no reader")
+	if rc.cfg.VsockMode != nil {
+		mode, err = rc.cfg.VsockMode()
+	}
+	var why string
+	switch {
+	case err != nil:
+		why = "the host's vsock namespace mode cannot be read"
+	case string(mode) != "local" && string(mode) != "local\n":
+		why = "the host's vsock namespace mode is not local"
+	default:
+		return nil
+	}
+	fmt.Fprintf(rc.s.journal, "ataniq-launcher: start refused: unit %s: %s\n", unit, why)
+	return refuse(brokerwire.CodeUnavailable, "%s", why)
 }
 
 // parsePtraceScope reads the floor as one ASCII digit 0 to 3, optionally
@@ -307,8 +339,8 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartHolderRequest) (*brokerwire.O
 	if ref != nil {
 		return nil, ref, nil
 	}
-	// 3. Root's policy, the ptrace floor last.
-	proj, ref := rc.policy(v, act, exeUse{rc.cfg.Layout.HolderExe, activation.ExeHolder}, exeUse{name: rc.cfg.Layout.ProbeExe})
+	// 3. Root's policy, the ptrace floor and the vsock mode last.
+	proj, ref := rc.policy(v, v.HolderUnit, act, exeUse{rc.cfg.Layout.HolderExe, activation.ExeHolder}, exeUse{name: rc.cfg.Layout.ProbeExe})
 	if ref != nil {
 		return nil, ref, nil
 	}

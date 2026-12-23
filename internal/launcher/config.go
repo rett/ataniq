@@ -98,9 +98,15 @@ type Config struct {
 	// PtraceScope reads the bytes of the kernel's ptrace floor,
 	// kernel.yama.ptrace_scope. Production is [ReadPtraceScope], which New
 	// fills in for a nil one; a test returns the bytes it chose. It is called
-	// once by each start-holder and start-workload, as the last check of
-	// root's policy, and by nothing else.
+	// once by each start-holder and start-workload, in root's policy right
+	// before VsockMode, and by nothing else.
 	PtraceScope func() ([]byte, error)
+	// VsockMode reads the bytes of the host's vsock mode for new network
+	// namespaces, net.vsock.child_ns_mode. Production is [ReadVsockMode],
+	// which New fills in for a nil one; a test returns the bytes it chose. It
+	// is called once by each start-holder and start-workload, as the last
+	// check of root's policy, and by nothing else: no stop depends on it.
+	VsockMode func() ([]byte, error)
 	// HostAddrs reads the host's own addresses, which a workload is denied
 	// beside the prefixes of the network policy. Production is
 	// [ReadHostAddrs], which New fills in for a nil one; a test returns the
