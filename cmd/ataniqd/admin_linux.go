@@ -27,12 +27,12 @@ import (
 // and desk unlock and brake-off. They run as root on a managed host, check the
 // socket's path, dial it, check that the daemon's hello came from the
 // configured daemon user, and make one call per connection. No command starts
-// a lead: break-glass never allows start. A build with either tag refuses
-// every admin command before it reads anything.
+// a lead or writes to one: break-glass allows only stop. A build with either
+// tag refuses every admin command before it reads anything.
 
 const adminUsage = `ataniqd admin break-glass list [--config CONFIG]
        ataniqd admin break-glass open --conn CONN --lead TARGET [--lead TARGET]...
-           --minutes N --ops OP[,OP] [--reason TEXT] [--config CONFIG]
+           --minutes N --ops stop [--reason TEXT] [--config CONFIG]
        ataniqd admin pair [--replace] [--config CONFIG]
        ataniqd admin pair --add [--replace] [--config CONFIG]
        ataniqd admin desk unlock --desk ACCOUNT [--config CONFIG]
@@ -81,6 +81,7 @@ var adminExplain = map[string]string{
 	leaddaemon.AdminWindowOpen:        "a window is open or a request waits on that connection; close it from the console first",
 	leaddaemon.AdminTargetUnknown:     "a lead is not in the desk's directory, or has no launch",
 	leaddaemon.AdminStartNever:        "break-glass never starts a lead",
+	leaddaemon.AdminStopOnly:          "break-glass only stops a lead; it never sends to one or interrupts it",
 	leaddaemon.AdminOpNotBuilt:        "an operation is not in this build's phase",
 	leaddaemon.AdminMinutes:           "a break-glass window lasts 1 to 30 minutes",
 	leaddaemon.AdminReasonNeeded:      "the seat is up: give a --reason, or decide from the seat",
@@ -266,12 +267,14 @@ func (a *app) adminParse(args []string) (adminRequest, int) {
 		if ops == "" {
 			return a.adminUsageExit("--ops is required")
 		}
-		req.ops = strings.Split(ops, ",")
-		for i, op := range req.ops {
-			if op != "stop" && op != "send" && op != "interrupt" || slices.Contains(req.ops[:i], op) {
-				return a.adminUsageExit("--ops takes stop, send and interrupt, each at most once, separated by commas")
-			}
+		words := strings.Split(ops, ",")
+		if slices.Contains(words, "send") || slices.Contains(words, "interrupt") {
+			return a.adminUsageExit("--ops takes only stop: break-glass never sends to a lead or interrupts one")
 		}
+		if ops != "stop" {
+			return a.adminUsageExit("--ops takes only stop")
+		}
+		req.ops = []string{ops}
 		n, ok := adminMinutes(minutes)
 		if !ok {
 			return a.adminUsageExit("--minutes is a whole number from 1 to 30, written without a sign or a leading zero")
