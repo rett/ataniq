@@ -16,8 +16,8 @@ type ManagedOptions struct {
 	WriteTimeout time.Duration
 	// ViewWriteTimeout bounds the write of one frame of a view stream
 	// ([ViewStream.Send]); zero means WriteTimeout. It allows for a peer that
-	// reads nothing while it gets ready to show the view. The end line of a
-	// view and every other write keep WriteTimeout.
+	// reads nothing while it gets ready to show the view. The last frame of a
+	// view ([ViewStream.SendEnd]) and every other write keep WriteTimeout.
 	ViewWriteTimeout time.Duration
 	Counters         *Counters
 	// ResolvePrincipal must verify current enrollment from the authenticated

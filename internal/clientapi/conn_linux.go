@@ -165,8 +165,8 @@ func (v *ViewStream) Principal() Principal {
 // closes it. It may be called more than once, from any goroutine.
 func (v *ViewStream) Close() { v.cs.closeNow(CloseEnded) }
 
-// ErrBadFrame is returned by [ViewStream.Send] for a frame that is not one
-// line within the response cap.
+// ErrBadFrame is returned by [ViewStream.Send] and [ViewStream.SendEnd] for a
+// frame that is not one line within the response cap.
 var ErrBadFrame = errors.New("clientapi: a stream frame must be one line within the response limit")
 
 // ErrViewClosing is the cause of the view producer's context when the
@@ -174,28 +174,27 @@ var ErrBadFrame = errors.New("clientapi: a stream frame must be one line within 
 // still send its end line before closing the stream.
 var ErrViewClosing = errors.New("clientapi: the daemon is closing the view")
 
-// viewEndHead is how the end line of a view stream starts, as package viewwire
-// writes it. That package imports this one, so the text is repeated here. The
-// relay's tests in package leaddaemon check that it still matches.
-var viewEndHead = []byte(`{"protocol":"` + ProtocolV2 + `","frame":"view-end",`)
-
 // Send writes one frame to the peer: the bytes of frame followed by an LF.
 // The frame must hold no LF and be within [MaxResponseBytes] with its LF. A
 // failed write ends the stream, and Send returns its error; so does a Send
-// after the stream ended.
-//
-// The write may take [ManagedOptions].ViewWriteTimeout. Only the end line has
-// the shorter WriteTimeout: nothing follows it, so a peer that does not read
-// must not hold the producer's place any longer than that.
+// after the stream ended. The write may take [ManagedOptions].ViewWriteTimeout.
 func (v *ViewStream) Send(frame []byte) error {
+	return v.sendWithin(frame, v.cs.m.viewWrite)
+}
+
+// SendEnd is Send for the last frame of the stream, with the general
+// [ManagedOptions].WriteTimeout: nothing follows it, so a peer that does not
+// read must not hold the producer's place any longer than that. It does not
+// close the stream; the producer does that with [ViewStream.Close].
+func (v *ViewStream) SendEnd(frame []byte) error {
+	return v.sendWithin(frame, v.cs.m.s.write)
+}
+
+func (v *ViewStream) sendWithin(frame []byte, limit time.Duration) error {
 	if len(frame)+1 > MaxResponseBytes || bytes.IndexByte(frame, '\n') >= 0 {
 		return ErrBadFrame
 	}
 	line := append(append(make([]byte, 0, len(frame)+1), frame...), '\n')
-	limit := v.cs.m.viewWrite
-	if bytes.HasPrefix(frame, viewEndHead) {
-		limit = v.cs.m.s.write
-	}
 	if err := v.cs.writeWithin(line, limit); err != nil {
 		v.cs.closeNow(CloseEnded)
 		return err

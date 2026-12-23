@@ -1145,8 +1145,7 @@ func testViewLockDuringSlowStart(t *testing.T) {
 }
 
 // The end line has the general limit, so that a desk that does not read it gives
-// the relay's place back as soon as before. This also holds the text by which
-// clientapi knows an end line to the one that viewwire writes.
+// the relay's place back as soon as before.
 func testViewEndLineNotRead(t *testing.T) {
 	o := vrSlow
 	o.relay = func(c *ViewRelayConfig) { c.MaxRelays = 1 }

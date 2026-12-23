@@ -203,6 +203,33 @@ func TestViewWriteLimit(t *testing.T) {
 	}
 }
 
+// The last frame has the general limit, and is otherwise sent as every other.
+func TestViewSendEnd(t *testing.T) {
+	t.Run("not read", func(t *testing.T) {
+		d := newViewDesk(t, shortWrite, farWrite, true)
+		result := make(chan error, 1)
+		go func() { result <- d.stream.SendEnd([]byte("the end")) }()
+		if err := d.over(result); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("a last frame nobody reads: %v", err)
+		}
+	})
+	t.Run("read", func(t *testing.T) {
+		d := newViewDesk(t, shortWrite, farWrite, true)
+		if err := d.stream.SendEnd([]byte("two\nlines")); !errors.Is(err, ErrBadFrame) {
+			t.Fatalf("a frame of two lines: %v", err)
+		}
+		result := make(chan error, 1)
+		go func() { result <- d.stream.SendEnd([]byte("the end")) }()
+		d.peer.SetReadDeadline(time.Now().Add(writePatience))
+		if got := d.line(); got != "the end\n" {
+			t.Fatalf("the desk read %q", got)
+		}
+		if err := <-result; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // Nothing that ends the view waits for a frame that is being written.
 func TestViewEndsDuringBlockedWrite(t *testing.T) {
 	end := func(id func(*viewDesk) ConnID) func(*viewDesk) {
