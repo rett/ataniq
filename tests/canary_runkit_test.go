@@ -3558,21 +3558,28 @@ func canaryTyped(t *testing.T, scriptCmd string, e canaryHelperEnv, r, word stri
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	asked := false
-	for i := 0; i < 100 && !asked; i++ {
-		time.Sleep(100 * time.Millisecond)
-		asked = strings.Contains(buf.String(), "Type the word reset")
-	}
-	if !asked {
-		cmd.Process.Kill()
-		cmd.Wait()
-		t.Fatalf("the script did not ask for the word:\n%s", buf.String())
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	limit := time.NewTimer(2 * time.Minute)
+	defer limit.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for !strings.Contains(buf.String(), "Type the word reset") {
+		select {
+		case err := <-ended:
+			t.Fatalf("the script ended before the word was typed: %v\n%s", err, buf.String())
+		case <-limit.C:
+			cmd.Process.Kill()
+			<-ended
+			t.Fatalf("the script did not ask for the word:\n%s", buf.String())
+		case <-tick.C:
+		}
 	}
 	if during != nil {
 		during()
 	}
 	io.WriteString(wr, word+"\n")
-	err = cmd.Wait()
+	err = <-ended
 	return buf.String(), err
 }
 
