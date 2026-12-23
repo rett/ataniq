@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -1399,9 +1400,24 @@ func managedReadOnlyCases(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		line6 := strings.Split(readLauncherSource(t, "testdata/workload-argv.golden"), "\n")[5]
-		if got := strings.NewReplacer("@SANDBOX_INPUTS@", lay.SandboxInputs, "@ROLE@", "demo/lead").Replace(line6); got != want {
+		lines := strings.Split(readLauncherSource(t, "testdata/workload-argv.golden"), "\n")
+		// valueOf is the line after the flag line, the flag's value.
+		valueOf := func(flag string) string {
+			t.Helper()
+			i := slices.Index(lines, flag)
+			if i < 0 || i+1 >= len(lines) {
+				t.Fatalf("the launcher's workload lines %q have no value of %s", lines, flag)
+			}
+			return lines[i+1]
+		}
+		subst := strings.NewReplacer("@SANDBOX_INPUTS@", lay.SandboxInputs, "@ROLE@", "demo/lead", "@RECORDINGS@", lay.RecordingsDir)
+		if got := subst.Replace(valueOf(managedprovision.InputsFlag)); got != want {
 			t.Errorf("the launcher's workload line names %q, the holder reads %q", got, want)
+		}
+		// The recordings folder of the starter's command line is the one the
+		// holder gives RunHolder from the same layout.
+		if got := subst.Replace(valueOf("--recordings")); lay.RecordingsDir == "" || got != lay.RecordingsDir {
+			t.Errorf("the launcher's workload line names the recordings folder %q, the holder's layout %q", got, lay.RecordingsDir)
 		}
 		f := newMFix(t)
 		if f.inputsRel != want {

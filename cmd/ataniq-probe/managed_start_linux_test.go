@@ -454,17 +454,18 @@ func TestProbeManagedStart(t *testing.T) {
 			t.Fatal("the golden has a CR or no final LF")
 		}
 		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
-		if len(lines) != 6 {
-			t.Fatalf("the golden has %d lines, want 6", len(lines))
+		if len(lines) != 8 {
+			t.Fatalf("the golden has %d lines, want 8", len(lines))
 		}
-		for i, want := range []string{optManagedStart, optHookDir, optInputs} {
-			if got := lines[[]int{1, 2, 4}[i]]; got != want {
-				t.Errorf("line %d is %q, want %q", []int{2, 3, 5}[i], got, want)
+		for i, want := range []string{optManagedStart, optHookDir, optRecordings, optInputs} {
+			if got := lines[[]int{1, 2, 4, 6}[i]]; got != want {
+				t.Errorf("line %d is %q, want %q", []int{2, 3, 5, 7}[i], got, want)
 			}
 		}
 		stem := sampleStem(t)
 		probe, hook := "/usr/lib/x/ataniq-probe", "/r/i/hook/"+stem
-		subst := strings.NewReplacer("@PROBE@", probe, "@HOOKDIR@", hook, "@SANDBOX_INPUTS@", "/etc/x/sandbox-inputs", "@ROLE@", "p/lead")
+		subst := strings.NewReplacer("@PROBE@", probe, "@HOOKDIR@", hook, "@RECORDINGS@", "/var/lib/x-recordings",
+			"@SANDBOX_INPUTS@", "/etc/x/sandbox-inputs", "@ROLE@", "p/lead")
 		vec := strings.Split(subst.Replace(strings.TrimSuffix(string(raw), "\n")), "\n")
 		if vec[0] != probe {
 			t.Fatalf("the first line is %q, want the probe", vec[0])
@@ -473,21 +474,21 @@ func TestProbeManagedStart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the launcher's command line is refused: %v", err)
 		}
-		if a.HookDir != hook || a.Inputs != "/etc/x/sandbox-inputs/p/lead.json" {
+		if a.HookDir != hook || a.Inputs != "/etc/x/sandbox-inputs/p/lead.json" || a.Recordings != "/var/lib/x-recordings" {
 			t.Errorf("paths %+v", a)
 		}
 		if _, err := sandboxstart.LaunchFolderOf(a.HookDir); err != nil {
 			t.Errorf("the hook folder fails the stem check: %v", err)
 		}
-		// Without one of the three lines the parser refuses; with the two
-		// options swapped it accepts.
-		for _, drop := range []int{1, 2, 4} {
+		// Without one of the required lines, or with a flag line alone dropped,
+		// the parser refuses; with the options swapped it accepts.
+		for _, drop := range []int{1, 2, 4, 6} {
 			cut := slices.Delete(slices.Clone(vec[1:]), drop-1, drop)
 			if _, err := parseManagedStart(cut); err == nil {
 				t.Errorf("accepted without line %d", drop+1)
 			}
 		}
-		swapped := []string{vec[1], vec[4], vec[5], vec[2], vec[3]}
+		swapped := []string{vec[1], vec[6], vec[7], vec[4], vec[5], vec[2], vec[3]}
 		if got, err := parseManagedStart(swapped); err != nil || got != a {
 			t.Errorf("swapped options: %+v, %v", got, err)
 		}
@@ -1608,6 +1609,235 @@ func wrongBinding(t *testing.T, rt profile.Runtime) {
 		}
 		if a := r.agent(); len(a.FDs) != 0 {
 			t.Errorf("the agent has descriptors above 2: %+v", a.FDs)
+		}
+	})
+}
+
+// The recordings folders of the two layouts, written out: the release
+// layout's (internal/hostlayout/production.go:28, RecordingsDir) and the dev
+// launch layout's (internal/hostlayout/layout_devlaunch.go:55). The probe
+// imports no layout, so the values stand here and a change of either is a
+// change of this test too.
+var recordingsLayouts = []struct{ name, dir string }{
+	{"release", "/var/lib/ataniq-recordings"},
+	{"devlaunch", "/var/lib/ataniq-devlaunch-recordings"},
+}
+
+// launcherVector is the launcher's golden vector of the workload with the
+// rig's hook folder, the command lines' inputs path and recordings as its
+// recordings folder, without the program.
+func launcherVector(t *testing.T, r *mdRig, recordings string) []string {
+	t.Helper()
+	raw, err := os.ReadFile("../../internal/launcher/testdata/workload-argv.golden")
+	must(t, err)
+	subst := strings.NewReplacer("@PROBE@", "/usr/lib/x/ataniq-probe", "@HOOKDIR@", r.hook, "@RECORDINGS@", recordings,
+		"@SANDBOX_INPUTS@", filepath.Dir(filepath.Dir(testInputs)), "@ROLE@", "sample/lead")
+	vec := strings.Split(subst.Replace(strings.TrimSuffix(string(raw), "\n")), "\n")
+	if strings.Contains(strings.Join(vec, "\n"), "@") {
+		t.Fatalf("the golden has a placeholder this test does not fill: %q", vec)
+	}
+	return vec[1:]
+}
+
+// givenRecordings runs the start mode in process on args, through the real
+// parser and the real dial, and returns the recordings folder RunWorkload
+// was given.
+func givenRecordings(t *testing.T, r *mdRig, args []string) string {
+	t.Helper()
+	if code, line := r.runArgs(args); code != 0 || line != "" {
+		t.Fatalf("exit %d, stderr %q", code, line)
+	}
+	if r.cfg == nil {
+		t.Fatal("RunWorkload was not called")
+	}
+	return r.cfg.RecordingsDir
+}
+
+// TestProbeManagedStartRecordings is the start mode's --recordings option:
+// the parser's rules, the launcher's golden read by the parser, and the
+// holder paths that the folder from the command line adds to the starter's
+// own check of the binds.
+func TestProbeManagedStartRecordings(t *testing.T) {
+	hook := "/r/i/hook/" + sampleStem(t)
+	in := "/etc/x/sandbox-inputs/p/lead.json"
+	rec := recordingsLayouts[0].dir
+	ok := func(opts ...string) []string { return append([]string{optManagedStart}, opts...) }
+
+	t.Run("ParserAcceptsItOnceAnywhere", func(t *testing.T) {
+		for _, c := range []struct {
+			name string
+			args []string
+		}{
+			{"between", ok(optHookDir, hook, optRecordings, rec, optInputs, in)},
+			{"first", ok(optRecordings, rec, optHookDir, hook, optInputs, in)},
+			{"last", ok(optHookDir, hook, optInputs, in, optRecordings, rec)},
+			{"after the inputs first", ok(optInputs, in, optRecordings, rec, optHookDir, hook)},
+		} {
+			a, err := parseManagedStart(c.args)
+			if err != nil || a != (managedStartArgs{HookDir: hook, Inputs: in, Recordings: rec}) {
+				t.Errorf("%s: %+v, %v", c.name, a, err)
+			}
+		}
+		// Absent is no folder: the comparison of the two halves, not the
+		// parser, refuses a start in which only one half names it.
+		a, err := parseManagedStart(ok(optHookDir, hook, optInputs, in))
+		if err != nil || a != (managedStartArgs{HookDir: hook, Inputs: in}) {
+			t.Errorf("without the option: %+v, %v", a, err)
+		}
+	})
+
+	t.Run("ParserRefusals", func(t *testing.T) {
+		for _, c := range []struct {
+			name string
+			args []string
+		}{
+			{"twice", ok(optHookDir, hook, optRecordings, rec, optRecordings, rec, optInputs, in)},
+			{"twice with another folder", ok(optRecordings, rec, optHookDir, hook, optInputs, in, optRecordings, "/var/lib/other")},
+			{"value missing at the end", ok(optHookDir, hook, optInputs, in, optRecordings)},
+			{"value missing before an option", ok(optHookDir, hook, optRecordings, optInputs, in)},
+			{"value starts with two hyphens", ok(optHookDir, hook, optRecordings, "--x", optInputs, in)},
+			{"relative", ok(optHookDir, hook, optRecordings, "var/lib/ataniq-recordings", optInputs, in)},
+			{"empty", ok(optHookDir, hook, optRecordings, "", optInputs, in)},
+			{"the root", ok(optHookDir, hook, optRecordings, "/", optInputs, in)},
+			{"dot-dot", ok(optHookDir, hook, optRecordings, "/var/lib/../rec", optInputs, in)},
+			{"a dot", ok(optHookDir, hook, optRecordings, "/var/lib/./rec", optInputs, in)},
+			{"a trailing slash", ok(optHookDir, hook, optRecordings, rec+"/", optInputs, in)},
+			{"a double slash", ok(optHookDir, hook, optRecordings, "/var//lib/rec", optInputs, in)},
+			{"without the hook folder", ok(optRecordings, rec, optInputs, in)},
+			{"without the inputs", ok(optHookDir, hook, optRecordings, rec)},
+			{"a positional after it", ok(optHookDir, hook, optRecordings, rec, "extra", optInputs, in)},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				var buf bytes.Buffer
+				code := runManagedStart(c.args, &buf, tripwire(t))
+				if code != exitSetup {
+					t.Errorf("exit %d, want %d", code, exitSetup)
+				}
+				oneLine(t, buf.String())
+				if !strings.HasPrefix(buf.String(), "ataniq-probe: usage: managed-start: ") {
+					t.Errorf("stderr %q", buf.String())
+				}
+			})
+		}
+		// The prepare mode has no recordings folder.
+		for _, args := range [][]string{
+			{optManagedPrepare, optRecordings, rec, optInputs, in},
+			{optManagedPrepare, optInputs, in, optRecordings, rec},
+		} {
+			if _, err := parseManagedPrepare(args); err == nil {
+				t.Errorf("the prepare mode accepted %q", args)
+			}
+		}
+	})
+
+	t.Run("LaunchersGoldenGivesTheLayoutsFolder", func(t *testing.T) {
+		for _, lay := range recordingsLayouts {
+			t.Run(lay.name, func(t *testing.T) {
+				r := newMDRig(t, true)
+				args := launcherVector(t, r, lay.dir)
+				a, err := parseManagedStart(args)
+				if err != nil {
+					t.Fatalf("the launcher's command line is refused: %v", err)
+				}
+				if a.Recordings != lay.dir || a.HookDir != r.hook || a.Inputs != testInputs {
+					t.Errorf("parsed %+v, want the folder %q", a, lay.dir)
+				}
+				// The same vector through the start mode: RunWorkload gets the
+				// folder from the command line and from nowhere else.
+				if got := givenRecordings(t, r, args); got != lay.dir {
+					t.Errorf("RunWorkload was given the recordings folder %q, want %q", got, lay.dir)
+				}
+			})
+		}
+		t.Run("WithoutTheOptionNone", func(t *testing.T) {
+			r := newMDRig(t, true)
+			if got := givenRecordings(t, r, r.args()); got != "" {
+				t.Errorf("RunWorkload was given the recordings folder %q without the option", got)
+			}
+		})
+	})
+
+	// A launcher and a holder of one deploy both name the layout's folder. In
+	// a mixed deploy one half names it and the other none, and the holder
+	// refuses the starter's spec at its comparison of the holder paths
+	// (sandboxstart checkReady, reason spec-refused, before the launch order,
+	// so before the workload runs; covered by sandboxstart's
+	// TestRecordingsHolder OnlyTheHolderNamesOneRefused and
+	// OnlyTheStarterNamesOneRefused). Here: the starter's half of each case,
+	// through the real command line, gives exactly the starter's input of
+	// those cases.
+	t.Run("OneHalfOnlyGivesTheComparisonsInputs", func(t *testing.T) {
+		for _, lay := range recordingsLayouts {
+			t.Run(lay.name, func(t *testing.T) {
+				// A launcher without the option and a holder that names the
+				// folder: the starter names none.
+				r := newMDRig(t, true)
+				older := launcherVector(t, r, lay.dir)
+				at := slices.Index(older, optRecordings)
+				if at < 0 {
+					t.Fatalf("the launcher's vector %q has no %s", older, optRecordings)
+				}
+				older = slices.Delete(older, at, at+2)
+				if got := givenRecordings(t, r, older); got != "" {
+					t.Errorf("without the option the starter names %q", got)
+				}
+				// The launcher with the option and a holder that names none:
+				// the starter names the folder.
+				r = newMDRig(t, true)
+				if got := givenRecordings(t, r, launcherVector(t, r, lay.dir)); got != lay.dir {
+					t.Errorf("with the option the starter names %q, want %q", got, lay.dir)
+				}
+			})
+		}
+	})
+
+	// The starter's own outside check of the binds (the first half of
+	// sandboxstart checkHolderPaths, assert.CheckHolderBinds over the binds
+	// of the lead's definition) with the holder paths the command line gives:
+	// a lead definition that binds the folder, a path below it or its parent
+	// is refused once the command line names the folder, for each layout, and
+	// passes without it.
+	t.Run("BindsReachingTheFolderRefused", func(t *testing.T) {
+		for _, lay := range recordingsLayouts {
+			for _, src := range []struct{ name, path string }{
+				{"TheFolder", lay.dir},
+				{"BelowIt", lay.dir + "/sample"},
+				{"ItsParent", filepath.Dir(lay.dir)},
+			} {
+				t.Run(lay.name+"/"+src.name, func(t *testing.T) {
+					f := newPlanFixture(t, profile.Runtimes()[0], false)
+					f.in.LeadSkills = src.path
+					binds, err := f.in.Binds()
+					must(t, err)
+					if !slices.ContainsFunc(binds, func(b profile.Bind) bool { return b.Source == src.path }) {
+						t.Fatalf("no bind takes its source from %s: the case proves nothing", src.path)
+					}
+					for _, given := range []bool{true, false} {
+						r := newMDRig(t, true)
+						args := launcherVector(t, r, lay.dir)
+						if !given {
+							at := slices.Index(args, optRecordings)
+							args = slices.Delete(args, at, at+2)
+						}
+						dir := givenRecordings(t, r, args)
+						launchDir, err := sandboxstart.LaunchFolderOf(r.hook)
+						must(t, err)
+						// The starter's holder paths: the launch and hook
+						// folders, the pin's holder folder, then the folder.
+						paths := []string{launchDir, r.hook, f.in.Layout().Holder()}
+						if dir != "" {
+							paths = append(paths, dir)
+						}
+						res := assert.CheckHolderBinds(binds, paths)
+						switch {
+						case given && res.Status != assert.StatusFailed:
+							t.Errorf("with the folder named: %+v, want a refusal", res)
+						case !given && res.Status != assert.StatusOK:
+							t.Errorf("without the folder: %+v, want the binds to pass", res)
+						}
+					}
+				})
+			}
 		}
 	})
 }

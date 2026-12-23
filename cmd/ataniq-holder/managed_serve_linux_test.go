@@ -1821,6 +1821,12 @@ func managedServeCases(t *testing.T) {
 		if want := hostlayout.Current().RenderSocketDir; want == "" || h.RenderGateDir != want {
 			t.Errorf("RunHolder was given the render gate folder %q, want %q", h.RenderGateDir, want)
 		}
+		// The recordings folder is the layout's below the root, the path the
+		// launcher names on the starter's command line (--recordings), so the
+		// holder paths of the two halves agree.
+		if want := hostJoin(f.root, hostlayout.Current().RecordingsDir); hostlayout.Current().RecordingsDir == "" || h.RecordingsDir != want {
+			t.Errorf("RunHolder was given the recordings folder %q, want %q", h.RecordingsDir, want)
+		}
 	})
 }
 
