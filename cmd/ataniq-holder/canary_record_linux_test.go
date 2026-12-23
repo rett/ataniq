@@ -11,11 +11,15 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"ataniq/internal/leadholder/screenrec"
 	"ataniq/internal/leadholder/serve"
+	"ataniq/internal/leadholder/session"
+	"ataniq/internal/terminalconsole/sessionpane"
 )
 
 // recordDir is the folder the daemon gives a recording holder.
@@ -36,6 +40,35 @@ func fastRecorder(d *deps, got chan<- *screenrec.Recorder) {
 		c.PollInterval, c.PairInterval, c.Settle = 5*time.Millisecond, 20*time.Millisecond, 10*time.Millisecond
 	}
 	d.canary.recorderStarted = func(r *screenrec.Recorder) { got <- r }
+}
+
+// recorderAfter holds the recorder back until the pane shows text, so that
+// pair 0001 is never the blank pane of an agent that has not drawn yet: the
+// recorder takes the pane as it first sees it, once it stood still for Settle.
+// It replaces recorderStarted, so call it after fastRecorder. It runs on the
+// holder's goroutine and never calls t: a pane that never shows the text is
+// reported by the test's own wait for the first pair.
+func recorderAfter(d *deps, text string, got chan<- *screenrec.Recorder) {
+	start := d.canary.startSession
+	var sess atomic.Pointer[session.Session]
+	d.canary.startSession = func(cfg session.Config) (*session.Session, error) {
+		s, err := start(cfg)
+		if err == nil {
+			sess.Store(s)
+		}
+		return s, err
+	}
+	d.canary.recorderStarted = func(r *screenrec.Recorder) {
+		s := sess.Load()
+		for end := time.Now().Add(patience / 2); s != nil && time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+			shown := false
+			s.Screen(func(p *sessionpane.Pane, _ uint64) { shown = strings.Contains(p.TextSnapshot().Text, text) })
+			if shown {
+				break
+			}
+		}
+		got <- r
+	}
 }
 
 func readFile(t *testing.T, p string) string {
@@ -163,6 +196,7 @@ func TestCanaryRecordsScreensTitlesAndReports(t *testing.T) {
 	recs := make(chan *screenrec.Recorder, 1)
 	d := c.deps()
 	fastRecorder(&d, recs)
+	recorderAfter(&d, "hello recorder", recs)
 	go func() { c.done <- run(c.spec(digest).set("record-dir", c.recordDir()).build(), d) }()
 	c.waitReady()
 	<-recs
@@ -370,15 +404,21 @@ func TestCanaryRecordingIsFlushedWhenTheSessionEnds(t *testing.T) {
 	digest := c.digest()
 	first := "\x1b]2;first title\x07\x1b[2J\x1b[Hfirst screen"
 	last := "\x1b[?1049h\x1b[2J\x1b[Hlast screen \x1b[2mfaint hint\x1b[22m\x1b[2;5H\x1b]2;last title\x07"
+	// The agent waits in the open of the gate until the test has seen the first
+	// pair and writes the last screen into it.
+	gate := filepath.Join(c.agentFiles, "gate")
+	if err := syscall.Mkfifo(gate, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	c.script = "raw; print " + hex.EncodeToString([]byte(first)) + "; print " + hexOSC("state=idle") +
-		"; sleep 300ms; print " + hex.EncodeToString([]byte(last)) + "; print " + hexOSC("state=working") + "; wait"
+		"; printfile " + gate + "; print " + hexOSC("state=working") + "; wait"
 	recs := make(chan *screenrec.Recorder, 1)
 	d := c.deps()
 	d.canary.tweakRecorder = func(c *screenrec.Config) {
 		// One pair an hour: after the first, only the look at the end takes one.
 		c.PollInterval, c.PairInterval, c.Settle = 5*time.Millisecond, time.Hour, 10*time.Millisecond
 	}
-	d.canary.recorderStarted = func(r *screenrec.Recorder) { recs <- r }
+	recorderAfter(&d, "first screen", recs)
 	go func() { c.done <- run(c.spec(digest).set("record-dir", c.recordDir()).build(), d) }()
 	c.waitReady()
 	<-recs
@@ -387,6 +427,21 @@ func TestCanaryRecordingIsFlushedWhenTheSessionEnds(t *testing.T) {
 		b, err := os.ReadFile(filepath.Join(dir, "0001.txt"))
 		return err == nil && strings.Contains(string(b), "first screen")
 	})
+	var w *os.File
+	poll(t, func() string { return "the agent at the gate" }, func() bool {
+		f, err := os.OpenFile(gate, os.O_WRONLY|syscall.O_NONBLOCK, 0) // ENXIO until the agent has it open
+		if err != nil {
+			return false
+		}
+		w = f
+		return true
+	})
+	if _, err := w.WriteString(last); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
 	poll(t, func() string { return "the second report" }, func() bool { return c.status().Counters[counterReports] == 2 })
 	c.stopAndWait()
 
