@@ -1,0 +1,90 @@
+// Package recorder records a lead's screen into segment files of package
+// leadrecord, as the holder serves it to a console. Nothing imports it yet.
+//
+// # The stream
+//
+// The caller gives an attach function: serve.Server.Record in the holder. For
+// each segment the recorder makes a fresh net.Pipe, calls attach with one end
+// and reads frames from the other with the wire reader (direction ToClient).
+// Ending a segment is closing that connection and calling attach again, so
+// each segment has its own connection and starts at that connection's first
+// snapshot.
+//
+// The recorder drops each connection's Welcome and every frame that comes
+// before its first Snapshot: a Notice that the snapshot is waiting, or a State
+// and an Exit when the session ends first. Dropping them is no disk failure,
+// does not turn the recording off and is no refused record; they are counted
+// as early frames. A segment file is made at the first Snapshot, so a
+// connection that ends before it leaves no file. The header takes the
+// terminal's size from the Size frame that follows the snapshot, or 80x24
+// when another frame comes first.
+//
+// # Folders
+//
+// The caller gives the recordings folder, the switch folder, the project key
+// and the uids of root and of the holder and the gid of the desk group. The
+// recorder checks every folder before each segment, without following a link:
+//
+//   - The recordings folder and the switch folder are folders owned by root
+//     and writable by no group and no other user.
+//   - The project's folder, named by the project key in the recordings
+//     folder, is a folder owned by the holder, of the desk group, mode 2750.
+//
+// A wrong folder means "not recorded" with a state line; it never refuses a
+// start. This package does not import the host layout: in the holder the
+// folders are hostlayout RecordingsDir and RecordingSwitchDir.
+//
+// # The switch
+//
+// Recording is off unless root switches it on for the project: a regular file
+// in the switch folder named by the project key, owned by root and writable by
+// no group and no other user, holding one line with a length: a whole number
+// and the unit d (days) or h (hours), as "7d", from one hour to 366 days, with
+// or without a newline at its end. It never holds an end date. A missing,
+// malformed, wrongly owned or linked switch file means "not recorded".
+//
+// The recording runs while the time is before the start of the project's
+// recording period plus that length. The start of the period is the header
+// time of the project's first segment. The recorder keeps it in the file
+// period-start ([StartFileName]) in the project's folder: one line of the UTC
+// time to the millisecond, as 2026-01-02T03:04:05.678Z, owned by the holder,
+// mode 0640, created exclusively and without following a link when the first
+// segment is made, and never changed. The size cap never removes it, so
+// deleting old segments never moves the start. When it is missing, the next
+// segment starts a new period; when it is malformed, wrongly owned or a link,
+// nothing is recorded. An age rule that removes old files in the folder must
+// leave period-start alone, or it starts a new period.
+//
+// The recorder reads the switch before each segment and once a minute while it
+// records, so a removed switch or a used-up length ends the recording within a
+// minute.
+//
+// # Segments and limits
+//
+// A segment file is named by its header time in UTC to the millisecond, as
+// 20260102T030405.678Z.seg, so that the names sort as the starts; it is mode
+// 0640, of the desk group by the folder's setgid bit, and created exclusively
+// without following a link. A segment ends after 4 MiB or one hour. Before a
+// segment is made, the oldest segments are removed until they and one more
+// full segment fit in 1 GiB; the folder therefore exceeds the cap by at most
+// the part of one record over the 4 MiB. Nothing is recorded while the file
+// system has less free space than the larger of 5 GiB and 10 percent of its
+// size. The limits are [Limits] and can be set.
+//
+// # Failures
+//
+// Recording never slows, blocks or ends the lead. The hub never waits for the
+// recorder: a recorder that reads slowly is resynced or dropped by the hub as
+// any slow client. Every file operation runs in one worker goroutine and the
+// recorder waits for it at most [Limits].OpTimeout by the injected clock. A
+// failed, full, hung or too full disk ends the segment and the connection and
+// turns the recording off with one state line, and the recorder tries again
+// once a minute. While a hung operation has not returned, no other one starts.
+// [Recorder.Stop] closes the connection at once and waits at most the budget
+// the caller passes.
+//
+// A state line ([Status]) is a code and counts only: no path and no recorded
+// byte reaches it, nor any log. Its BytesPerHour is the bytes written in the
+// last 60 minutes. A segment holds the raw screen of the lead and so every
+// secret that the screen showed.
+package recorder
