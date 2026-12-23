@@ -399,6 +399,9 @@ var ownerGoToolVerb = regexp.MustCompile(`go-tool\.sh\s+(\S+)`)
 // but a comment, the .PHONY line and the rule line that defines it, and an
 // include, whose file this check does not read. The limit of a text check is a
 // name that is assembled at run time or by make's own expansion.
+// A script that a recipe runs is not read here either: scripts/suite.sh, the
+// runner of make suite, runs test-ownerchannel by name, as CI's third job
+// does; the checks below keep the tag and both build targets out of it.
 func checkOwnerMakefile(text string) []string {
 	var problems []string
 	var targets []string
