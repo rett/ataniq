@@ -52,6 +52,8 @@ var dev = Layout{
 	InstanceRun:        "/run/ataniq-devlaunch-instance",
 	DeskState:          "/var/lib/ataniq-devlaunch-desk",
 	WitnessGuard:       "/var/lib/ataniq-devlaunch-witness",
+	RecordingsDir:      "/var/lib/ataniq-devlaunch-recordings",
+	RecordingSwitchDir: "/etc/ataniq-devlaunch/recording",
 
 	RenderStateDir:             "/var/lib/ataniq-devlaunch-render",
 	RenderSocketDir:            "/run/ataniq-devlaunch-render",
