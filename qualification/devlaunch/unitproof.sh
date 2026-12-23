@@ -79,9 +79,10 @@
 # OpenFile= delivers a file (N7 5.3's fallback).
 #
 # Output: the first line is "unitproof: run RUNID"; then "step", "observe"
-# and "case" lines; the last is "unitproof: ok, 19 cases" or "unitproof:
-# failed, F of 19 cases". The run fails unless each planned case reported
-# pass or fail exactly once. The report and one evidence file per case go to
+# and "case" lines; the last is "unitproof: ok, N cases", "unitproof: failed, F
+# of N cases" or, when nothing failed but the design does not hold, "unitproof:
+# design point false, D of N cases". The run fails unless each planned case
+# reported exactly once. The report and one evidence file per case go to
 # the results folder (--results DIR, a new folder, default
 # /root/devlaunch-unitproof/RUNID, kept). Nothing there is secret: the nonces
 # and the handoff's 32 bytes are test bytes, and the 32 bytes are written
@@ -90,7 +91,8 @@
 #
 # Exit status: 0 every planned case reported and passed; 1 a case failed or
 # did not report (after the clean-up); 2 usage, or refused before any unit or
-# file was made (refused: CODE DETAIL). POSIX sh only.
+# file was made (refused: CODE DETAIL); 3 every planned case reported, none
+# failed, and a design point is false. POSIX sh only.
 
 export LC_ALL=C
 unset CDPATH ENV BASH_ENV
@@ -671,23 +673,28 @@ judge_units() {
 }
 
 # judge_tally PLANNED REPORTED: REPORTED is words NAME:VERDICT. Prints the
-# run's last line; status 0 only when each planned case reported pass or fail
-# exactly once, none failed and nothing else reported.
+# run's last line; status 0 only when each planned case passed, reported exactly
+# once, and nothing else reported; status 3 when the only cases that did not
+# pass reported false, a design point that does not hold; else status 1.
 judge_tally() {
   [ -n "$1" ] || { say "unitproof: failed, no planned cases"; return 1; }
-  _n=0 _f=0
+  _n=0 _f=0 _d=0
   for _c in $1; do
     _n=$((_n + 1)) _k=0 _v=''
     for _r in $2; do
       if [ "${_r%%:*}" = "$_c" ]; then _k=$((_k + 1)) _v=${_r#*:}; fi
     done
-    case $_k:$_v in 1:pass) ;; *) _f=$((_f + 1)) ;; esac
+    case $_k:$_v in 1:pass) ;; 1:false) _d=$((_d + 1)) ;; *) _f=$((_f + 1)) ;; esac
   done
   for _r in $2; do
     case " $1 " in *" ${_r%%:*} "*) ;; *) _f=$((_f + 1)) ;; esac
   done
-  if [ "$_f" = 0 ]; then say "unitproof: ok, $_n cases"; return 0; fi
-  say "unitproof: failed, $_f of $_n cases"
+  case $_f:$_d in
+    0:0) say "unitproof: ok, $_n cases"; return 0 ;;
+    0:*) say "unitproof: design point false, $_d of $_n cases"; return 3 ;;
+    *:0) say "unitproof: failed, $_f of $_n cases" ;;
+    *) say "unitproof: failed, $_f of $_n cases; design point false, $_d" ;;
+  esac
   return 1
 }
 
@@ -1054,7 +1061,9 @@ obs_val() {
   rep "observe $_on $_ov"
 }
 # finish CASE CRITERION CMD...: the case's verdict: a reason already given
-# fails it; else CMD (a judgment) prints "pass DETAIL" or "fail REASON". While
+# fails it; else CMD (a judgment) prints "pass DETAIL", "fail REASON" or "false
+# DETAIL" (the case did its work and showed that a design point does not hold:
+# a result of its own, never printed as a failure of the script). While
 # RSETUP holds a setup failure ("setup STEP", the rehearsal's), every case its
 # facts cannot judge (its judgment says facts-missing, or gives no verdict)
 # fails with that reason: the facts it lacks are missing because the setup
@@ -1067,16 +1076,17 @@ finish() {
   if [ -n "$WHY" ]; then _fv="fail $WHY"; else _fv=$("$@"); fi
   _fv=$(printf "%s" "$_fv" | tr -c "[:print:]\n" "?")
   WHY=''
-  case $_fv in pass | pass\ * | fail\ ?*) ;; *) _fv=no-verdict ;; esac
+  case $_fv in pass | pass\ * | fail\ ?* | false\ ?*) ;; *) _fv=no-verdict ;; esac
   case $_fv in "fail facts-missing" | no-verdict) [ -z "$RSETUP" ] || _fv="fail $RSETUP" ;; esac
   case $_fv in
     pass | pass\ *) _fo=pass _fd=${_fv#pass} ;;
     fail\ *) _fo=fail _fd=${_fv#fail} ;;
+    false\ *) _fo=false _fd=${_fv#false} ;;
     *) _fo=fail _fd=" no-verdict" ;;
   esac
   REPORTED="$REPORTED $_fc:$_fo"
   [ "$_fo" = pass ] || FAILS=$((FAILS + 1))
-  rep "case $_fc $_fo${_fd:+ ${_fd# }}"
+  if [ "$_fo" = false ]; then rep "case $_fc design point false:$_fd"; else rep "case $_fc $_fo${_fd:+ ${_fd# }}"; fi
   evid "$_fc" "verdict: $_fo${_fd:+ ${_fd# }} (criterion: $_fcr)"
 }
 
@@ -1701,6 +1711,11 @@ selftest_judgments() {
   st tally-duplicate-fails 'unitproof: failed, 1 of 3 cases' "$(judge_tally "$_p" 'aa:pass bb:pass bb:pass cc:pass')"
   st tally-skip-fails 'unitproof: failed, 1 of 3 cases' "$(judge_tally "$_p" 'aa:pass bb:skip cc:pass')"
   st tally-unknown-fails 'unitproof: failed, 1 of 3 cases' "$(judge_tally "$_p" 'aa:pass bb:pass cc:pass dd:pass')"
+  # A design point that is false is a result of its own, in the case's line, in
+  # the last line and in the status.
+  st tally-false-is-its-own 'unitproof: design point false, 1 of 3 cases 3' "$(judge_tally "$_p" 'aa:pass bb:false cc:pass' | tr '\n' ' '; judge_tally "$_p" 'aa:pass bb:false cc:pass' >/dev/null; echo $?)"
+  st tally-false-and-fail 'unitproof: failed, 1 of 3 cases; design point false, 1 1' "$(judge_tally "$_p" 'aa:fail bb:false cc:pass' | tr '\n' ' '; judge_tally "$_p" 'aa:fail bb:false cc:pass' >/dev/null; echo $?)"
+  st finish-false-is-its-own 'case aa design point false: accepted X' "$(DRY=0 RESULTS='' WHY='' RSETUP='' finish aa crit say 'false accepted X')"
   # The accounts.
   _hp='holder-user:x:990:990::/:/usr/sbin/nologin' _wp='workload-user:x:991:991::/:/usr/sbin/nologin' _wgr='workload-group:x:991:'
   st accounts-ok ok "$(judge_accounts holder-user workload-user "$_hp" "$_wp" "$_wgr" 1000)"

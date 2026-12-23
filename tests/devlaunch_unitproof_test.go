@@ -1282,7 +1282,7 @@ func devLaunchUnitProofNeverTouches(t *testing.T) {
 
 // devLaunchUnitProofSelfTestNames are the judgment cases the self-test names.
 var devLaunchUnitProofSelfTestNames = strings.Fields("results-parent-ok results-parent-other-owner-refused results-parent-group-write-refused results-parent-other-write-refused results-parent-link-refused " +
-	"tally-all-pass tally-missing-fails tally-duplicate-fails tally-skip-fails tally-unknown-fails show-transient-ok show-fragment-fails show-not-found-read jobs-waiting-read jobs-running-not-waiting marks-zero marks-two accounts-ok accounts-root-refused accounts-same-name-refused accounts-same-uid-refused accounts-missing-refused accounts-invoker-refused accounts-holder-in-workload-group-refused accounts-same-primary-group-refused managed-units-loaded-refused managed-units-none-ok ttynr-decodes-pts ttynr-zero-none unit-name-form unit-name-not-managed-prefix ptrace-two-refused-passes ptrace-three-passes ptrace-one-fails ptrace-opened-fails ptrace-unreadable-fails holder-end-stops-workload-passes holder-end-workload-still-active-fails holder-end-second-run-fails fdinfo-nonblock-read handoff-ok-passes handoff-stdin-not-socket-fails handoff-no-ready-fails handoff-short-fails handoff-two-fds-fails handoff-not-master-fails wstdio-passes wstdio-not-terminal-fails wstdio-other-slave-fails wstdio-wrong-uid-fails gate-connect-passes gate-connect-no-accept-fails gate-connect-same-netns-fails gate-connect-probe-line-recorded gate-peer-passes gate-peer-wrong-uid-fails gate-peer-wrong-gid-fails gate-peer-other-cgroup-fails gate-peer-one-task-elsewhere-fails gate-peer-no-tasks-fails gate-peer-no-pidfd-fails hook-group-passes hook-group-other-bits-fails hook-group-owner-workload-fails hook-group-wrong-group-fails hook-group-without-connect-fails gate-eof-passes gate-unclosed-fails gate-noise-fails ctty-given-up-passes ctty-never-had-passes ctty-had-not-given-up-fails ctty-sctty-refused-fails ctty-inside-not-slave-fails ctty-holder-owns-fails ctty-facts-missing-fails relay-cr-stripped relay-got-before-ready-fails relay-wrong-nonce-fails hangup-passes hangup-missing-fails hangup-before-close-fails")
+	"tally-all-pass tally-missing-fails tally-duplicate-fails tally-skip-fails tally-unknown-fails tally-false-is-its-own tally-false-and-fail finish-false-is-its-own show-transient-ok show-fragment-fails show-not-found-read jobs-waiting-read jobs-running-not-waiting marks-zero marks-two accounts-ok accounts-root-refused accounts-same-name-refused accounts-same-uid-refused accounts-missing-refused accounts-invoker-refused accounts-holder-in-workload-group-refused accounts-same-primary-group-refused managed-units-loaded-refused managed-units-none-ok ttynr-decodes-pts ttynr-zero-none unit-name-form unit-name-not-managed-prefix ptrace-two-refused-passes ptrace-three-passes ptrace-one-fails ptrace-opened-fails ptrace-unreadable-fails holder-end-stops-workload-passes holder-end-workload-still-active-fails holder-end-second-run-fails fdinfo-nonblock-read handoff-ok-passes handoff-stdin-not-socket-fails handoff-no-ready-fails handoff-short-fails handoff-two-fds-fails handoff-not-master-fails wstdio-passes wstdio-not-terminal-fails wstdio-other-slave-fails wstdio-wrong-uid-fails gate-connect-passes gate-connect-no-accept-fails gate-connect-same-netns-fails gate-connect-probe-line-recorded gate-peer-passes gate-peer-wrong-uid-fails gate-peer-wrong-gid-fails gate-peer-other-cgroup-fails gate-peer-one-task-elsewhere-fails gate-peer-no-tasks-fails gate-peer-no-pidfd-fails hook-group-passes hook-group-other-bits-fails hook-group-owner-workload-fails hook-group-wrong-group-fails hook-group-without-connect-fails gate-eof-passes gate-unclosed-fails gate-noise-fails ctty-given-up-passes ctty-never-had-passes ctty-had-not-given-up-fails ctty-sctty-refused-fails ctty-inside-not-slave-fails ctty-holder-owns-fails ctty-facts-missing-fails relay-cr-stripped relay-got-before-ready-fails relay-wrong-nonce-fails hangup-passes hangup-missing-fails hangup-before-close-fails")
 
 func devLaunchUnitProofSelfTestNamesIt(t *testing.T) {
 	f := devLaunchUnitProofNew(t)
@@ -1968,6 +1968,7 @@ judge_none() { say "fail facts-missing"; }
 judge_good() { say "pass fine"; }
 judge_real() { say "fail gate-unclosed"; }
 judge_mute() { :; }
+judge_false() { say "false accepted X"; }
 finish alpha crit judge_none
 finish beta crit judge_good
 finish delta crit judge_real
@@ -1975,11 +1976,12 @@ finish epsilon crit judge_mute
 RSETUP=''
 finish gamma crit judge_none
 finish zeta crit judge_mute
+finish eta crit judge_false
 say "reported:$REPORTED fails=$FAILS"`)
 	// Only a case its facts cannot judge (facts-missing, or no verdict) carries
 	// the setup step; a verdict judged on facts it has stays its own.
 	want := "case alpha fail setup hp-start\ncase beta pass fine\ncase delta fail gate-unclosed\ncase epsilon fail setup hp-start\n" +
-		"case gamma fail facts-missing\ncase zeta fail no-verdict\nreported: alpha:fail beta:pass delta:fail epsilon:fail gamma:fail zeta:fail fails=5\n"
+		"case gamma fail facts-missing\ncase zeta fail no-verdict\ncase eta design point false: accepted X\nreported: alpha:fail beta:pass delta:fail epsilon:fail gamma:fail zeta:fail eta:false fails=6\n"
 	if out != want {
 		t.Errorf("finish under a setup failure:\n%s\nwant:\n%s", out, want)
 	}
