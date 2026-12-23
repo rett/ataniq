@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"path"
 	"strconv"
 	"strings"
@@ -22,6 +23,11 @@ var (
 	// ErrNoMountID: the kernel gives no mount ID for a path (statx without
 	// STATX_MNT_ID, before Linux 5.8, or not at all).
 	ErrNoMountID = errors.New("assert: the kernel gives no mount ID")
+	// ErrNoSocket: SendDatagram or VsockConnect got no socket, so nothing was
+	// asked of the network. The text names the cause, and the cause is not
+	// wrapped: a seccomp filter that refuses socket() with EPERM says nothing
+	// about an address filter.
+	ErrNoSocket = errors.New("assert: no socket")
 )
 
 // FileInfo is what the checks need to know about a path: its type and mode
@@ -68,10 +74,11 @@ type FileIdentity struct {
 func (id FileIdentity) String() string { return fmt.Sprintf("%d:%d", id.Device, id.Inode) }
 
 // System is what the inside checks may do: ask about files, folders, the mount
-// table and the environment, dial and resolve with a deadline, and ask the kernel
-// whether a path is writable without writing. It has no way to create a file,
-// to start a process or to send a byte on a connection. [HostSystem] is the
-// real one (Linux); tests pass a fake.
+// table and the environment, dial and resolve with a deadline, ask the kernel
+// whether a path is writable without writing, send one empty datagram and ask
+// for one vsock connection. It has no way to create a file, to start a process
+// or to send a byte on a connection. [HostSystem] is the real one (Linux);
+// tests pass a fake.
 type System interface {
 	// Lstat reports on the path itself: a symbolic link is reported, not
 	// followed. Every check refuses a link where it expects a file or a
@@ -92,6 +99,18 @@ type System interface {
 	// connection was made. The network is "tcp" or "unix"; an abstract socket
 	// is "@name".
 	Dial(network, address string, timeout time.Duration) error
+	// SendDatagram sends one empty UDP datagram to the address, from a fresh
+	// socket that is not connected. Nil means that the kernel took the
+	// datagram, not that it arrived. An error that wraps ErrNoSocket says there
+	// was no socket to send from; any other wraps the errno of the send.
+	SendDatagram(addr netip.AddrPort) error
+	// VsockConnect asks once for a vsock stream connection to the port of the
+	// CID, from a fresh socket and without waiting, and closes the socket at
+	// once. Nil means the connection was made, and an error that wraps
+	// EINPROGRESS that the request is on its way. An error that wraps
+	// ErrNoSocket says there was no socket to ask with; any other wraps the
+	// errno of the connect.
+	VsockConnect(cid, port uint32) error
 	// LookupHost resolves a name within the timeout.
 	LookupHost(host string, timeout time.Duration) ([]string, error)
 	// MountID returns the ID of the mount that holds the path, the number

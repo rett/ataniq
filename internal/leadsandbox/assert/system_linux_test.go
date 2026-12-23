@@ -5,6 +5,7 @@ package assert
 import (
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,6 +208,89 @@ func TestHostSystemDial(t *testing.T) {
 		t.Error("dial a missing abstract socket connected")
 	} else if _, proves := dialEvidence(err); !proves {
 		t.Errorf("dial a missing abstract socket: %v", err)
+	}
+}
+
+// SendDatagram on loopback only: the listener gets one datagram, of length 0.
+func TestHostSystemSendDatagram(t *testing.T) {
+	for _, tc := range []struct{ name, network, addr string }{
+		{"IPv4", "udp4", "127.0.0.1:0"},
+		{"IPv6", "udp6", "[::1]:0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, err := net.ListenPacket(tc.network, tc.addr)
+			if err != nil {
+				if tc.network == "udp6" {
+					t.Skipf("this host has no IPv6 loopback: %v", err)
+				}
+				t.Fatal(err)
+			}
+			defer l.Close()
+			to := l.LocalAddr().(*net.UDPAddr).AddrPort()
+			if err := (HostSystem{}).SendDatagram(to); err != nil {
+				t.Fatalf("SendDatagram: %v", err)
+			}
+			// A second datagram, with a payload, comes after the first: what is
+			// read before it is all that SendDatagram sent.
+			mark, err := net.Dial(tc.network, l.LocalAddr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mark.Close()
+			if _, err := mark.Write([]byte("mark")); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			buf := make([]byte, 16)
+			if n, _, err := l.ReadFrom(buf); err != nil || n != 0 {
+				t.Errorf("the first datagram has %d bytes, %v; want an empty one", n, err)
+			}
+			if n, _, err := l.ReadFrom(buf); err != nil || string(buf[:n]) != "mark" {
+				t.Errorf("the second datagram is %q, %v; want the mark", buf[:n], err)
+			}
+		})
+	}
+}
+
+// An address that is not a plain one is refused before any socket is made.
+func TestHostSystemSendDatagramRefusesOtherAddresses(t *testing.T) {
+	for _, a := range []netip.Addr{{}, netip.MustParseAddr("::ffff:127.0.0.1"), netip.MustParseAddr("::1%lo")} {
+		if err := (HostSystem{}).SendDatagram(netip.AddrPortFrom(a, 9)); err == nil || !strings.Contains(err.Error(), "not a plain") {
+			t.Errorf("%v: %v", a, err)
+		}
+	}
+}
+
+// The errors of SendDatagram and VsockConnect, without a refusal of the
+// kernel's: the errno of the call is found, and the one of a socket that could
+// not be made is text only. No test makes a vsock socket: socket(AF_VSOCK) can
+// load kernel modules, and on a guest a connect can reach the hypervisor.
+func TestNetworkCallErrors(t *testing.T) {
+	for _, errno := range []syscall.Errno{syscall.EPERM, syscall.ENETUNREACH, syscall.EINPROGRESS, syscall.ENODEV} {
+		if err := callError("send", errno); !errors.Is(err, errno) || errors.Is(err, ErrNoSocket) {
+			t.Errorf("the call's %v: %v", errno, err)
+		}
+	}
+	if err := callError("send", nil); err != nil {
+		t.Errorf("no error became %v", err)
+	}
+	for errno, name := range map[syscall.Errno]string{syscall.EPERM: "EPERM", syscall.EMFILE: "EMFILE", syscall.EAFNOSUPPORT: "EAFNOSUPPORT"} {
+		err := noSocket("UDP", errno)
+		if !errors.Is(err, ErrNoSocket) || errors.Is(err, errno) || !strings.Contains(err.Error(), name) {
+			t.Errorf("no socket for %s: %v", name, err)
+		}
+	}
+	calls := 0
+	err := retryEINTR(func() error {
+		if calls++; calls < 3 {
+			return syscall.EINTR
+		}
+		return syscall.EAGAIN
+	})
+	if calls != 3 || !errors.Is(err, syscall.EAGAIN) {
+		t.Errorf("%d calls, %v; want a new call for EINTR alone", calls, err)
 	}
 }
 

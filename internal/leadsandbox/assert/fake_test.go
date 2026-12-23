@@ -1,9 +1,11 @@
 package assert
 
 import (
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io/fs"
+	"net/netip"
 	"sort"
 	"strings"
 	"syscall"
@@ -45,6 +47,14 @@ type fakeSys struct {
 	identityRead []string
 
 	dialed []string
+
+	// sendErr is the answer of SendDatagram for an address and vsockErr the one
+	// of VsockConnect for a CID; nil means sent, or connected. An address or a
+	// CID that the test did not set is an error no check accepts.
+	sendErr  map[string]error
+	vsockErr map[uint32]error
+	// asked lists the datagrams and the vsock connections, in order.
+	asked []string
 }
 
 func (f *fakeSys) Lstat(path string) (FileInfo, error) {
@@ -85,6 +95,22 @@ func (f *fakeSys) Dial(network, address string, _ time.Duration) error {
 		return err
 	}
 	return syscall.ECONNREFUSED
+}
+
+func (f *fakeSys) SendDatagram(addr netip.AddrPort) error {
+	f.asked = append(f.asked, "send "+addr.String())
+	if err, ok := f.sendErr[addr.Addr().String()]; ok {
+		return err
+	}
+	return errors.New("a datagram the test did not expect")
+}
+
+func (f *fakeSys) VsockConnect(cid, port uint32) error {
+	f.asked = append(f.asked, fmt.Sprintf("vsock %d:%d", cid, port))
+	if err, ok := f.vsockErr[cid]; ok {
+		return err
+	}
+	return errors.New("a vsock connection the test did not expect")
 }
 
 func (f *fakeSys) LookupHost(host string, _ time.Duration) ([]string, error) {
@@ -218,6 +244,9 @@ func goodSystem(s Spec) *fakeSys {
 
 		identities:  map[string]FileIdentity{},
 		identityErr: map[string]error{},
+
+		sendErr:  map[string]error{},
+		vsockErr: map[uint32]error{},
 	}
 	for _, e := range s.Env {
 		f.env = append(f.env, e.Name+"="+e.Value)

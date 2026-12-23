@@ -4,9 +4,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -184,6 +186,14 @@ func (f *fakeSystem) Mounts() ([]assert.Mount, error) { return f.mounts, nil }
 func (f *fakeSystem) Environ() []string               { return f.env }
 func (f *fakeSystem) Dial(network, address string, _ time.Duration) error {
 	return syscall.ECONNREFUSED
+}
+
+// The spec of these tests asks for no network limit, so nothing is sent.
+func (f *fakeSystem) SendDatagram(netip.AddrPort) error {
+	return errors.New("no network in a test")
+}
+func (f *fakeSystem) VsockConnect(uint32, uint32) error {
+	return errors.New("no network in a test")
 }
 func (f *fakeSystem) LookupHost(string, time.Duration) ([]string, error) {
 	return []string{"192.0.2.1"}, nil
