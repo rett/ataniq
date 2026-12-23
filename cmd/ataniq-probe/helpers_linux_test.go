@@ -343,9 +343,36 @@ func agentMain(args []string) int {
 	return exit
 }
 
+// closeInheritedOnExec sets close-on-exec on every descriptor from 3 up that
+// lacks it, so that no process the tests start inherits one the test process
+// itself did not give. It runs before any test; the helper processes the test
+// binary is executed as (modeEnv set) never call it: for them the descriptors
+// are the test's own subject.
+func closeInheritedOnExec() {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "test main:", err)
+		os.Exit(120)
+	}
+	for _, e := range entries {
+		fd, err := strconv.Atoi(e.Name())
+		if err != nil || fd < 3 {
+			continue
+		}
+		if flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err == nil && flags&unix.FD_CLOEXEC == 0 {
+			unix.CloseOnExec(fd)
+		}
+	}
+}
+
 func TestMain(m *testing.M) {
 	mode := os.Getenv(modeEnv)
 	if mode == "" {
+		// The test process proper: no process a test starts may inherit a
+		// descriptor the program that started `go test` left open (a lock
+		// held on one, say). The tests of the probe's descriptor checks take
+		// what the test process hands on as their subject.
+		closeInheritedOnExec()
 		os.Exit(m.Run())
 	}
 	if mode == modeRawEnv {
