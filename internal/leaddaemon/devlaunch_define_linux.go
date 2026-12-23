@@ -4,7 +4,10 @@ package leaddaemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"path"
+	"slices"
 	"strings"
 
 	"ataniq/internal/assignment"
@@ -15,6 +18,7 @@ import (
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
 	"ataniq/internal/managedprovision"
+	"ataniq/internal/pack"
 )
 
 // AdminDefine lets root define the held lead once. The row grants nothing.
@@ -58,7 +62,96 @@ func (s *Admin) devOperation(ctx context.Context, op AdminOp, decode func(any) e
 	return AdminDefined{Outcome: outcome}, nil
 }
 
+// devClassStandIn is the one class of root's card that is not a class of the
+// launch policy. devInDefinition is the word define records where the value is
+// only in the definition: the model and the effort of a provider are words of
+// the agent's command line, whose grammar is the provider pack's.
+const (
+	devClassStandIn = "stand-in"
+	devInDefinition = "in-definition"
+)
+
+// The define codes of an inputs file that gives no profile. A version 1 file
+// has no card and gives the planner's planFactsAbsent.
+const (
+	defineCardClass    = "card-class"
+	defineCardProvider = "card-provider"
+	defineCardMode     = "card-mode"
+	defineRuntime      = "inputs-runtime"
+	defineProvider     = "provider-refused"
+	defineProfile      = "profile-refused"
+)
+
+// devRequested is the profile the registry records for the lead of root's
+// inputs file, or an error whose text is a define code. The card's class alone
+// chooses the form. The registry judges the values when they are recorded.
+//
+// The owner approves a start by the card, so a provider lead's card has the
+// words of the launch policy. The rules hold root's file to itself and no more.
+// The name and the build are the runtime and the version that the inputs state,
+// not what the executable is. The mode is a word of the agent's arguments, but
+// the other arguments are not judged and can contradict it. Whether the class
+// is that mode's stays root's statement until the launch policy judges the
+// arguments. The approval binds the executable's hash through the definition's
+// digest, and a provider lead's card does not show that hash.
+func devRequested(m managedprovision.Managed) (leadregistry.Requested, error) {
+	if m.Card == nil {
+		return leadregistry.Requested{}, errors.New(planFactsAbsent)
+	}
+	card := m.Card.Provider
+	switch pack.ModeClass(card.Class) {
+	case devClassStandIn:
+		if !devStandInShape(card, m.Agent) {
+			return leadregistry.Requested{}, errors.New(defineCardProvider)
+		}
+		return devStandInRequested(), nil
+	case pack.Ask, pack.Plan, pack.AcceptEdits:
+	default:
+		// The policy's other classes, no-prompt and bypass, are refused with
+		// the unknown words: a dev lead without prompts is not offered here.
+		return leadregistry.Requested{}, errors.New(defineCardClass)
+	}
+	// A map keeps the member names exact. The holder refuses unknown and
+	// repeated members before a start.
+	var in map[string]json.RawMessage
+	var runtime, version *string
+	if json.Unmarshal(m.Inputs, &in) != nil || json.Unmarshal(in["runtime"], &runtime) != nil ||
+		json.Unmarshal(in["runtime_version"], &version) != nil || runtime == nil || version == nil {
+		return leadregistry.Requested{}, errors.New(defineRuntime)
+	}
+	p := leadregistry.Provider(*runtime)
+	if p != leadregistry.ProviderClaude && p != leadregistry.ProviderCodex {
+		return leadregistry.Requested{}, errors.New(defineProvider)
+	}
+	if card.Name != *runtime || card.Build != *version {
+		return leadregistry.Requested{}, errors.New(defineCardProvider)
+	}
+	if !devModeInArgv(card.PermissionMode, m.Agent.Argv) {
+		return leadregistry.Requested{}, errors.New(defineCardMode)
+	}
+	return leadregistry.Requested{Provider: p, Version: *version, Model: devInDefinition, Effort: devInDefinition,
+		PermissionMode: card.PermissionMode, AccessMode: "workspace"}, nil
+}
+
+// devModeInArgv reports whether an argument of the agent is the mode or ends in
+// "=" and the mode. It needs no grammar of a provider, so it does not know
+// which option the word belongs to.
+func devModeInArgv(mode string, argv []string) bool {
+	return len(argv) > 1 && slices.ContainsFunc(argv[1:], func(w string) bool { return w == mode || strings.HasSuffix(w, "="+mode) })
+}
+
+// devStandInShape reports whether the file is a stand-in as the agent kit
+// (qualification/devlaunch/agent-kit.sh) writes it. The class comes from the
+// file the rules limit, so without this the one word would switch them off. The
+// agent has no argument and no environment, and the card's build names its file
+// and its hash.
+func devStandInShape(card managedprovision.CardProvider, agent managedprovision.Agent) bool {
+	return card.Name == "standin" && card.PermissionMode == "none" && len(agent.Argv) == 1 && len(agent.Env) == 0 &&
+		card.Build == path.Base(agent.Argv[0])+" sha256:"+agent.SHA256
+}
+
 // The dev stand-in has no provider. Its actual executable is root's input.
+// The words are fixed: leads are registered with this profile's digest.
 func devStandInRequested() leadregistry.Requested {
 	return leadregistry.Requested{Provider: leadregistry.ProviderClaude, Version: "standin", Model: "standin",
 		Effort: "none", PermissionMode: "none", AccessMode: "workspace"}
@@ -76,7 +169,8 @@ func (m *managedDaemon) defineManaged(ctx context.Context, project string) (stri
 		return "", errors.New(planInputsRole)
 	}
 	rule := m.cfg.provisionRule()
-	if _, _, err := managedprovision.Read(rule, path); err != nil {
+	inputs, _, err := managedprovision.Read(rule, path)
+	if err != nil {
 		return "", errors.New(inputsErrorCode(err))
 	}
 	stamp, err := managedprovision.StampPath(path)
@@ -89,6 +183,10 @@ func (m *managedDaemon) defineManaged(ctx context.Context, project string) (stri
 	}
 	if !present {
 		return "", errors.New("stamp-absent")
+	}
+	requested, err := devRequested(inputs)
+	if err != nil {
+		return "", err
 	}
 
 	var outcome string
@@ -115,7 +213,7 @@ func (m *managedDaemon) defineManaged(ctx context.Context, project string) (stri
 			return defineRegistryError(err)
 		}
 		a := leadregistry.Assignment{Head: h, PublicDigest: row.PublicDigest, Ledger: ledger}
-		outcome, err = m.publishDefinition(role, a)
+		outcome, err = m.publishDefinition(role, requested, a)
 		return err
 	})
 	var gate *homeclient.Error
@@ -127,9 +225,8 @@ func (m *managedDaemon) defineManaged(ctx context.Context, project string) (stri
 
 // publishDefinition runs inside WithHeldLedger, serialized with other defines
 // and with publication of a new home snapshot.
-func (m *managedDaemon) publishDefinition(role leadrole.Role, a leadregistry.Assignment) (string, error) {
+func (m *managedDaemon) publishDefinition(role leadrole.Role, requested leadregistry.Requested, a leadregistry.Assignment) (string, error) {
 	var outcome string
-	requested := devStandInRequested()
 	e, err := m.reg.Get(role)
 	switch {
 	case errors.Is(err, leadregistry.ErrNoRole):
@@ -152,11 +249,33 @@ func (m *managedDaemon) publishDefinition(role leadrole.Role, a leadregistry.Ass
 		err = m.reg.ConfirmBound(role, a)
 	} else {
 		_, err = m.reg.DefineBound(role, leadregistry.ManagerAtaniq, requested, a)
+		if errors.Is(err, leadregistry.ErrInvalid) && requested != devStandInRequested() {
+			// The head, the ledger and the provider passed their checks above:
+			// the registry's rules refuse the version or the mode.
+			return "", errors.New(defineProfile)
+		}
 	}
 	if err != nil {
 		return "", defineRegistryError(err)
 	}
 	return outcome, nil
+}
+
+func init() { planRecordCheck = devRecordCheck }
+
+// devRecordCheck is the planner's comparison of a lead's record with root's
+// inputs file: the record must be the one define makes of the file now. It
+// runs at the start card and at each recheck, so a file changed after define
+// is refused there with define's own codes.
+func devRecordCheck(recorded leadregistry.Requested, file managedprovision.Managed) error {
+	want, err := devRequested(file)
+	if err != nil {
+		return err
+	}
+	if recorded != want {
+		return ErrPlanRecord
+	}
+	return nil
 }
 
 func defineRegistryError(err error) error {

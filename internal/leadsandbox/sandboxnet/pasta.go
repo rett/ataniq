@@ -4,8 +4,9 @@ package sandboxnet
 // returns.
 const PastaProgram = "pasta"
 
-// PastaArgs returns the arguments that follow the pasta executable, ending in
-// the "--" that separates them from the command pasta wraps:
+// PastaArgs returns the arguments of [PolicyOpen]: those that follow the pasta
+// executable, ending in the "--" that separates them from the command pasta
+// wraps:
 //
 //	pasta -f -q --config-net -t none -u none -T none -U none --no-map-gw --
 //
@@ -17,14 +18,19 @@ const PastaProgram = "pasta"
 // forwarding in either direction, and the host's loopback not mapped, so a
 // host loopback service is not reachable.
 //
-// Stated limits of the first profile, which this function does not change:
+// Scratch, canary and qualification starts use this list. The list of managed
+// starts, [PolicyDropLocal], is built from it: it adds the words that turn IPv6
+// off and forward DNS.
+//
+// Stated limits of open, which this function does not change:
 //
 //   - Outbound traffic is not narrowed to the providers' hosts. Nothing here
 //     restricts which destinations the sandbox can reach.
 //   - NAT also reaches the host's own non-loopback addresses, so a host
 //     service bound to all interfaces is reachable, and so is the LAN
-//     (design cases S2 and S14 record what is reachable; the policy is an
-//     open owner decision).
+//     (design cases S2 and S14 record what is reachable). The deny lists of
+//     [PolicyDropLocal] are data for the workload unit's address filter:
+//     pasta takes no such list, and nothing in this package enforces one.
 //
 // This list is a proposal and is unqualified: it says what is passed to pasta,
 // not what the resulting network allows.

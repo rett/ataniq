@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // HostFacts are the parts of a spec that the profile inputs do not hold: what
@@ -63,6 +64,11 @@ type HostFacts struct {
 // coordinators' paths are the two roots of the inputs' layout
 // (profile.Layout.CoordsDir and CoordLoginDir) and the facts' own.
 //
+// The network policy's name and its sentinels come from the inputs too
+// (profile.Inputs.NetworkPolicy), so inputs that name no policy give the name
+// open, never an empty one. They are not host facts: nothing a caller passes
+// beside the inputs can change or shorten them.
+//
 // The expected environment is the caller's, not derived from the inputs
 // alone: bubblewrap keeps and sets PWD, from --chdir, even with --clearenv, so
 // the environment inside is the profile's allowlist plus PWD, and a spec made
@@ -76,6 +82,11 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 	if err != nil {
 		return Spec{}, err
 	}
+	network, err := in.NetworkPolicy()
+	if err != nil {
+		return Spec{}, err
+	}
+	denied, allowed := NetworkSentinels(network)
 	s := Spec{
 		Version:         SpecVersion,
 		Digest:          digest,
@@ -93,6 +104,9 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 		LoopbackTCP:      h.LoopbackTCP,
 		LoopbackTCP2:     h.LoopbackTCP2,
 		AbstractSocket:   h.AbstractSocket,
+		NetworkPolicy:    network.Name(),
+		NetworkDenied:    denied,
+		NetworkAllowed:   allowed,
 		ProviderHost:     h.ProviderHost,
 		SeccompExpected:  in.SeccompEnabled(),
 		Tree:             profile.TreeInside(in.Project),
@@ -112,6 +126,24 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 		return Spec{}, err
 	}
 	return s, nil
+}
+
+// NetworkSentinels are the sentinels of a network policy as a spec writes them
+// ([Spec].NetworkDenied and NetworkAllowed): the denied IPv4 addresses in the
+// policy's order, then the denied IPv6 address, and the allowed address. Both
+// are empty for a policy that limits nothing. The holder makes its own value
+// with it, from its own pin, to compare a starter's spec with.
+func NetworkSentinels(p sandboxnet.Policy) (denied []string, allowed string) {
+	for _, a := range p.DeniedSentinels() {
+		denied = append(denied, a.String())
+	}
+	if a := p.DeniedIPv6Sentinel(); a.IsValid() {
+		denied = append(denied, a.String())
+	}
+	if a := p.AllowedSentinel(); a.IsValid() {
+		allowed = a.String()
+	}
+	return denied, allowed
 }
 
 // dedupe joins the lists, first occurrence first, without repeats.

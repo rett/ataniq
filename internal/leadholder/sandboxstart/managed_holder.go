@@ -654,8 +654,11 @@ func (h *holder) converse(starterTimer <-chan time.Time) error {
 // holder's; its spec carries the plan's digest, exactly the holder paths, the
 // identities and the canary the holder sent, and the runtime and the seccomp
 // expectation of the holder's own pin (the outside checks of assertions 5 and
-// 10 read them from the spec); both version lines pass the
-// bubblewrap rule; it holds the lock; its walk was made and found nothing.
+// 10 read them from the spec); its spec names the pin's network policy, which
+// must be the one of managed starts, with exactly that policy's sentinels in
+// their order, and marks no assertion optional (assertion 12 is only as good as
+// the addresses the probe was given); both version lines pass the bubblewrap
+// rule; it holds the lock; its walk was made and found nothing.
 func (h *holder) checkReady() error {
 	r := h.ready
 	if r.Plan != planRef(h.pl) {
@@ -673,6 +676,12 @@ func (h *holder) checkReady() error {
 			return refused(wire.StartSpecRefused, "the starter's spec lacks an identity the holder sent")
 		}
 	}
+	if err := h.checkNetwork(spec); err != nil {
+		return err
+	}
+	if len(spec.Optional) != 0 {
+		return refused(wire.StartSpecRefused, "the starter's spec marks an assertion optional")
+	}
 	h.spec = spec
 	for _, line := range []string{r.Versions.Pasta, r.Versions.Bwrap} {
 		if _, err := checkBwrapBindFD(line); err != nil {
@@ -681,6 +690,28 @@ func (h *holder) checkReady() error {
 	}
 	if !r.LockHeld || !r.Walk.Made || r.Walk.Problems != 0 {
 		return refused(wire.StartStarterRefused, "the starter holds no lock, or its walk was not made or found a problem")
+	}
+	return nil
+}
+
+// checkNetwork compares the network policy and the sentinels of the starter's
+// spec with the holder's own, made from its pin. managedPin already refuses a
+// pin with another policy than managedPolicy; this is the second lock, without
+// which a pin and a spec that are both open would agree, and the start would
+// pass with no limit checked.
+func (h *holder) checkNetwork(spec assert.Spec) error {
+	policy, err := h.pin.NetworkPolicy()
+	if err != nil || policy.Name() != managedPolicy {
+		return refused(wire.StartSpecRefused, "the holder's own network policy is not the one of managed starts")
+	}
+	denied, allowed := assert.NetworkSentinels(policy)
+	// The same lock by content: a policy without sentinels, whatever its name,
+	// would agree with a spec that asks the probe to check nothing.
+	if len(denied) == 0 || allowed == "" {
+		return refused(wire.StartSpecRefused, "the holder's own network policy has no sentinel to check")
+	}
+	if spec.NetworkPolicy != policy.Name() || !slices.Equal(spec.NetworkDenied, denied) || spec.NetworkAllowed != allowed {
+		return refused(wire.StartSpecRefused, "the starter's spec does not hold the network policy's sentinels")
 	}
 	return nil
 }

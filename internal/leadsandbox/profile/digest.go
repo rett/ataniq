@@ -4,9 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
+	"net/netip"
 	"sort"
-
-	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // Version is the profile version. It is part of the digest: change it when
@@ -23,7 +23,9 @@ import (
 //	   rows /ataniq/requests, /ataniq/mailbox, /ataniq/mail and /coord and
 //	   the row of the Qargi records, and the git identity is bound as its
 //	   folder, at /ataniq/git
-const Version = 4
+//	5  the digest names the network policy, its address lists, its fixed
+//	   resolver line and its sentinels
+const Version = 5
 
 const (
 	digestMagic   = "ataniq-lead-sandbox-profile"
@@ -54,6 +56,37 @@ type definition struct {
 	// caller gave. Network is the argument vector for pasta.
 	ManagedSettings string
 	Network         []string
+	// The rest of the network policy: its resolved name (never empty), its
+	// address lists, its fixed resolv.conf content, and its sentinels with
+	// their port. What a policy does not have is an empty list, the empty
+	// string or 0. The card text of the policy and its revision are not here:
+	// the digest of the managed inputs file covers them.
+	Policy          string
+	DenyIPv4        []string
+	DenyIPv6        []string
+	Allow           []string
+	ResolvConf      string
+	DeniedSentinels []string
+	IPv6Sentinel    string
+	AllowedSentinel string
+	SentinelPort    int
+}
+
+// addrText is the address as text, and "" for the zero Addr, which prints as
+// words.
+func addrText(a netip.Addr) string {
+	if !a.IsValid() {
+		return ""
+	}
+	return a.String()
+}
+
+func textsOf[T fmt.Stringer](list []T) []string {
+	out := make([]string, len(list))
+	for i, v := range list {
+		out[i] = v.String()
+	}
+	return out
 }
 
 // definition builds the host-independent definition of the profile. The
@@ -76,6 +109,8 @@ func (in Inputs) definition() definition {
 	if in.SeccompEnabled() {
 		seccomp = in.SeccompSHA256
 	}
+	// The error is Validate's to report: it has passed.
+	network, _ := in.NetworkPolicy()
 	return definition{
 		Version:         Version,
 		Runtime:         in.Runtime,
@@ -87,7 +122,16 @@ func (in Inputs) definition() definition {
 		EnvValues:       in.profileEnvValues(),
 		Seccomp:         seccomp,
 		ManagedSettings: in.ManagedSettingsSHA256,
-		Network:         sandboxnet.PastaArgs(),
+		Network:         network.PastaArgs(),
+		Policy:          string(network.Name()),
+		DenyIPv4:        textsOf(network.DenyIPv4()),
+		DenyIPv6:        textsOf(network.DenyIPv6()),
+		Allow:           textsOf(network.Allow()),
+		ResolvConf:      network.ResolvConf(),
+		DeniedSentinels: textsOf(network.DeniedSentinels()),
+		IPv6Sentinel:    addrText(network.DeniedIPv6Sentinel()),
+		AllowedSentinel: addrText(network.AllowedSentinel()),
+		SentinelPort:    int(network.SentinelPort()),
 	}
 }
 
@@ -101,6 +145,12 @@ func (d definition) encode() []byte {
 		b = append(b, s...)
 	}
 	num := func(n int) { b = binary.AppendUvarint(b, uint64(n)) }
+	strs := func(list []string) {
+		num(len(list))
+		for _, s := range list {
+			str(s)
+		}
+	}
 	flag := func(v bool) {
 		if v {
 			b = append(b, 1)
@@ -139,10 +189,16 @@ func (d definition) encode() []byte {
 	}
 	str(d.Seccomp)
 	str(d.ManagedSettings)
-	num(len(d.Network))
-	for _, a := range d.Network {
-		str(a)
-	}
+	strs(d.Network)
+	str(d.Policy)
+	strs(d.DenyIPv4)
+	strs(d.DenyIPv6)
+	strs(d.Allow)
+	str(d.ResolvConf)
+	strs(d.DeniedSentinels)
+	str(d.IPv6Sentinel)
+	str(d.AllowedSentinel)
+	num(d.SentinelPort)
 	return b
 }
 
@@ -159,8 +215,10 @@ func (d definition) digest() string {
 // name, the value of every variable whose value the profile defines (the
 // fixed values, PATH, SHELL, the config variable, the git and Go variables,
 // every extra variable), the seccomp file digest (or "none"), the digest of
-// the managed-settings file, and the pasta arguments of sandboxnet.PastaArgs.
-// The state
+// the managed-settings file, and the network policy: its pasta arguments, its
+// name, its address lists, its fixed resolver line and its sentinels with
+// their port. An empty policy name counts as open. The card text of the policy
+// is not in it; the digest of the managed inputs file covers that. The state
 // root, the role, the project and every host path are not in it, nor are the
 // values the host terminal or the lead gives (TERM, COLORTERM, LANG, TZ,
 // and USER and LOGNAME in owner mode, which are in it by name

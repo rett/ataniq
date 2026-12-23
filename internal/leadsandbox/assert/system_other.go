@@ -4,6 +4,7 @@ package assert
 
 import (
 	"errors"
+	"net/netip"
 	"time"
 )
 
@@ -24,6 +25,8 @@ func (HostSystem) ReadFile(string, int) ([]byte, error)     { return nil, errors
 func (HostSystem) Mounts() ([]Mount, error)                 { return nil, errors.ErrUnsupported }
 func (HostSystem) Environ() []string                        { return nil }
 func (HostSystem) Dial(string, string, time.Duration) error { return errors.ErrUnsupported }
+func (HostSystem) SendDatagram(netip.AddrPort) error        { return errors.ErrUnsupported }
+func (HostSystem) VsockConnect(uint32, uint32) error        { return errors.ErrUnsupported }
 func (HostSystem) LookupHost(string, time.Duration) ([]string, error) {
 	return nil, errors.ErrUnsupported
 }

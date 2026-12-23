@@ -49,10 +49,27 @@ type HolderHost interface {
 func NewHolderHost(r managedprovision.Rule) HolderHost { return holderHost{rule: r} }
 
 // holderHost is the real HolderHost; lstat is the lookup of an optional
-// symbolic-link row, nil meaning unix.Lstat.
+// symbolic-link row, nil meaning unix.Lstat. toolMax and agentMax are the
+// bounds of the tools' files and of the agent's file; zero means
+// maxExecutableBytes and maxAgentBytes. Only a test sets them, to look at the
+// edges of a bound without hashing hundreds of megabytes.
 type holderHost struct {
-	rule  managedprovision.Rule
-	lstat func(path string, st *unix.Stat_t) error
+	rule     managedprovision.Rule
+	lstat    func(path string, st *unix.Stat_t) error
+	toolMax  int64
+	agentMax int64
+}
+
+// bounds returns the size bounds of the tools' files and of the agent's file.
+func (h holderHost) bounds() (tool, agent int64) {
+	tool, agent = h.toolMax, h.agentMax
+	if tool == 0 {
+		tool = maxExecutableBytes
+	}
+	if agent == 0 {
+		agent = maxAgentBytes
+	}
+	return tool, agent
 }
 
 func (holderHost) NewCanary() (*assert.Canary, error) { return assert.NewCanary() }
@@ -70,11 +87,12 @@ type hostSource struct {
 
 func (h holderHost) CheckSources(in Inputs, agentPath, agentSHA256 string) ([]ExeRecord, error) {
 	s := in.Sources
+	toolMax, agentMax := h.bounds()
 	list := []hostSource{
-		{field: "pasta", path: in.Executables.Pasta, hash: true, exe: true, max: maxExecutableBytes},
-		{field: "bwrap", path: in.Executables.Bwrap, hash: true, exe: true, max: maxExecutableBytes},
-		{field: "probe", path: in.Executables.Probe, hash: true, exe: true, max: maxExecutableBytes},
-		{field: "agent", path: agentPath, hash: true, exe: true, sha: agentSHA256, max: maxExecutableBytes},
+		{field: "pasta", path: in.Executables.Pasta, hash: true, exe: true, max: toolMax},
+		{field: "bwrap", path: in.Executables.Bwrap, hash: true, exe: true, max: toolMax},
+		{field: "probe", path: in.Executables.Probe, hash: true, exe: true, max: toolMax},
+		{field: "agent", path: agentPath, hash: true, exe: true, sha: agentSHA256, max: agentMax},
 		{field: "sources.managed_settings", path: s.ManagedSettings, hash: true, sha: s.ManagedSettingsSHA256, max: maxManagedBytes},
 		{field: "sources.instruction_file", path: s.InstructionFile, max: maxManagedBytes},
 	}

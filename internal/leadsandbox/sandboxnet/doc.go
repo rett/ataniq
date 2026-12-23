@@ -1,6 +1,7 @@
 // Package sandboxnet derives the network inputs of the lead sandbox: the
-// resolv.conf the holder writes for the sandbox ([Derive], [DeriveFromFS]), and
-// the argument list of the pasta network wrapper ([PastaArgs]); the lead-hosting
+// resolv.conf the holder writes for the sandbox ([Derive], [DeriveFromFS]), the
+// argument list of the pasta network wrapper ([PastaArgs]), and the closed set
+// of named network policies ([Policy], [LookupPolicy]); the lead-hosting
 // design, section 3.2.
 //
 // The package is pure. Functions take file content as bytes, or read through
@@ -8,9 +9,13 @@
 // a process, creates a namespace or writes a file, and input that a host or a
 // lead could write is bounded before any of it is kept.
 //
-// It does not narrow outbound traffic: the pasta arguments give outbound NAT
-// with no port forwarding, and the host's non-loopback addresses and the LAN
-// stay reachable (see [PastaArgs]).
+// [PolicyOpen] does not narrow outbound traffic: its arguments ([PastaArgs])
+// give outbound NAT with no port forwarding, and the host's non-loopback
+// addresses and the LAN stay reachable. Its resolv.conf is derived from the
+// host's. [PolicyDropLocal] adds the words that turn IPv6 off and forward DNS
+// to the host's stub resolver, and has one fixed resolver line in place of the
+// derived file. Its deny lists are data for the workload unit's address filter:
+// this package enforces nothing.
 //
 // Two limits of the resolv.conf derivation are stated here and not detected:
 //

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"syscall"
@@ -141,6 +142,9 @@ func (r *fakeRecords) lookups() []recordAsk {
 
 // ---- the fake system ----
 
+// derivedResolv is the resolv.conf the fake host gives.
+const derivedResolv = "nameserver 203.0.113.53\n"
+
 // fakeSystem is a System that touches nothing: it answers from the world, keeps
 // a list of its calls and what it opened, and fails a call when told to.
 type fakeSystem struct {
@@ -259,11 +263,13 @@ func (s *fakeSystem) CheckMountPoints(in profile.Inputs) (mountpoints.Report, er
 	return mountpoints.Report{}, nil
 }
 
+// DeriveResolv gives a server that is not the one of drop-local/1, so that a
+// managed start that wrote a derived file would be seen by its bytes.
 func (s *fakeSystem) DeriveResolv() (sandboxnet.Result, error) {
 	if err := s.hit("DeriveResolv"); err != nil {
 		return sandboxnet.Result{}, err
 	}
-	return sandboxnet.Result{Content: []byte("nameserver 192.0.2.53\n")}, nil
+	return sandboxnet.Result{Content: []byte(derivedResolv)}, nil
 }
 
 func (s *fakeSystem) MakeBound(runtimeRoot, layoutRole string) (Bound, error) {
@@ -400,6 +406,12 @@ func (f *fakeAssertSystem) ReadFile(p string, limit int) ([]byte, error) {
 func (f *fakeAssertSystem) Mounts() ([]assert.Mount, error) { return nil, errors.New("not a sandbox") }
 func (f *fakeAssertSystem) Environ() []string               { return nil }
 func (f *fakeAssertSystem) Dial(string, string, time.Duration) error {
+	return errors.New("no network in a test")
+}
+func (f *fakeAssertSystem) SendDatagram(netip.AddrPort) error {
+	return errors.New("no network in a test")
+}
+func (f *fakeAssertSystem) VsockConnect(uint32, uint32) error {
 	return errors.New("no network in a test")
 }
 func (f *fakeAssertSystem) LookupHost(string, time.Duration) ([]string, error) {

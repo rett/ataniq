@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/managedprovision"
 	"ataniq/internal/unitid"
 )
@@ -48,7 +49,9 @@ func managedErr(member, reason string) error {
 // cannot see the workspace); agent.host_path lies below
 // sources.agent_install and agent.argv[0] is its image under the agent-install
 // bind (the file that is hashed is the file that runs); the agent's
-// environment passes the profile's name rule. It fills the agent's command
+// environment passes the profile's name rule; the card's egress text and
+// egress revision are the network policy's. It fills the network policy of a
+// managed start (managedPolicy), which no member chooses, the agent's command
 // line and environment, the pinned digest (profile_digest) and the authority
 // tag, the first 16 hex digits of the tuple's authority. Every refusal wraps
 // ErrManagedInputs and names the member.
@@ -69,6 +72,28 @@ func JudgeManaged(m managedprovision.Managed, raw []byte, t unitid.Tuple) (Manag
 	}
 	mi.Inputs.AuthorityTag = tag
 	return mi, nil
+}
+
+// managedPolicy is the network policy of every managed start.
+const managedPolicy = sandboxnet.PolicyDropLocal
+
+// checkEgress holds what the start card says of the network to the policy: the
+// owner approves those words, so they must be true of the start. The other
+// values of the card stay root's statement. A file without a card says nothing
+// (the daemon plans no start card from it).
+func checkEgress(c *managedprovision.Card) error {
+	p, err := sandboxnet.LookupPolicy(managedPolicy)
+	switch {
+	case err != nil:
+		return managedErr("inputs", "the network policy of a managed start is unknown")
+	case c == nil:
+		return nil
+	case c.Sandbox.Egress != p.CardText():
+		return managedErr("card.sandbox.egress", "is not the text of the network policy of a managed start")
+	case c.Sandbox.EgressRevision != p.CardEgressRevision():
+		return managedErr("card.sandbox.egress_revision", "is not the revision of the network policy of a managed start")
+	}
+	return nil
 }
 
 // judgeManaged is JudgeManaged for a role given as its key, <project>/lead: the
@@ -130,6 +155,10 @@ func judgeManaged(m managedprovision.Managed, raw []byte, role string) (ManagedI
 			return ManagedInputs{}, managedErr("agent.env", "names a variable the profile refuses")
 		}
 	}
+	if err := checkEgress(m.Card); err != nil {
+		return ManagedInputs{}, err
+	}
+	in.Network = managedPolicy
 	in.AgentArgv = append([]string(nil), a.Argv...)
 	in.AgentEnv = env
 	in.ExpectedDigest = m.ProfileDigest

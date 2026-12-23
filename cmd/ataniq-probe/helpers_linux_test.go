@@ -4,9 +4,11 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,6 +21,7 @@ import (
 
 	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // testEnv is the environment a test gives the probe: what the agent must see,
@@ -52,7 +55,9 @@ const testLoopback = "127.0.0.1:40123"
 // real one it fails whatever listens at the loopback address (the tree is not
 // there, so assertion 7 fails on any developer host), and the provider host
 // is one that resolves from the hosts file, so that a real run touches
-// nothing outside the machine.
+// nothing outside the machine. For the same reason the network policy is open
+// and must stay so: for any other the real system sends datagrams and asks for
+// vsock connections.
 func testSpec(t *testing.T) assert.Spec {
 	t.Helper()
 	rt := profile.Claude
@@ -75,6 +80,7 @@ func testSpec(t *testing.T) assert.Spec {
 		CoordinatorIdentities: []assert.FileIdentity{{Device: 9, Inode: 90}},
 		LoopbackTCP:           testLoopback,
 		AbstractSocket:        fmt.Sprintf("ataniq-probe-test-%d-%d", os.Getpid(), time.Now().UnixNano()),
+		NetworkPolicy:         sandboxnet.PolicyOpen,
 		ProviderHost:          "localhost",
 		Tree:                  "/work/ataniq",
 		GitReadOnly:           []string{"/work/ataniq/.git/config", "/work/ataniq/.git/hooks", "/work/ataniq/.git/info"},
@@ -184,6 +190,14 @@ func (f *fakeSystem) Mounts() ([]assert.Mount, error) { return f.mounts, nil }
 func (f *fakeSystem) Environ() []string               { return f.env }
 func (f *fakeSystem) Dial(network, address string, _ time.Duration) error {
 	return syscall.ECONNREFUSED
+}
+
+// The spec of these tests asks for no network limit, so nothing is sent.
+func (f *fakeSystem) SendDatagram(netip.AddrPort) error {
+	return errors.New("no network in a test")
+}
+func (f *fakeSystem) VsockConnect(uint32, uint32) error {
+	return errors.New("no network in a test")
 }
 func (f *fakeSystem) LookupHost(string, time.Duration) ([]string, error) {
 	return []string{"192.0.2.1"}, nil
@@ -343,9 +357,36 @@ func agentMain(args []string) int {
 	return exit
 }
 
+// closeInheritedOnExec sets close-on-exec on every descriptor from 3 up that
+// lacks it, so that no process the tests start inherits one the test process
+// itself did not give. It runs before any test; the helper processes the test
+// binary is executed as (modeEnv set) never call it: for them the descriptors
+// are the test's own subject.
+func closeInheritedOnExec() {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "test main:", err)
+		os.Exit(120)
+	}
+	for _, e := range entries {
+		fd, err := strconv.Atoi(e.Name())
+		if err != nil || fd < 3 {
+			continue
+		}
+		if flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err == nil && flags&unix.FD_CLOEXEC == 0 {
+			unix.CloseOnExec(fd)
+		}
+	}
+}
+
 func TestMain(m *testing.M) {
 	mode := os.Getenv(modeEnv)
 	if mode == "" {
+		// The test process proper: no process a test starts may inherit a
+		// descriptor the program that started `go test` left open (a lock
+		// held on one, say). The tests of the probe's descriptor checks take
+		// what the test process hands on as their subject.
+		closeInheritedOnExec()
 		os.Exit(m.Run())
 	}
 	if mode == modeRawEnv {

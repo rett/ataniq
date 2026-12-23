@@ -3,6 +3,7 @@ package launcher
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"ataniq/internal/hostlayout"
@@ -28,6 +29,11 @@ type specInput struct {
 	// workload whose root inputs name the gate folder (renderGateGID), and 0
 	// for every other spec. buildSpec refuses it for a holder.
 	GateGID uint32
+	// Network is the network limit for the start of a workload (hostNetwork),
+	// and nil for every other spec: one that is only compared with an
+	// inspection has none, so a stop never needs the host's addresses.
+	// buildSpec refuses it for a holder.
+	Network *leadunit.Network
 }
 
 // hostJoin joins the root and layout paths.
@@ -96,7 +102,10 @@ func parentHolderName(t unitid.Tuple) (string, error) {
 // both from the layout and the verified tuple: no request, holder or projects-file
 // line sets either. A workload's one supplementary group is GateGID when it is
 // not 0, which only the start of a workload passes; a holder's spec never has
-// one, and a GateGID given for a holder is an error.
+// one, and a GateGID given for a holder is an error. The network limit follows
+// the same rule: Network is copied into a workload's spec when it is given and
+// refused for a holder. A workload's spec without one is for a comparison only:
+// it does not validate, so no start can use it.
 func buildSpec(in specInput) (leadunit.Spec, error) {
 	name, err := in.Tuple.UnitName(in.Purpose)
 	if err != nil {
@@ -139,6 +148,9 @@ func buildSpec(in specInput) (leadunit.Spec, error) {
 		if in.GateGID != 0 {
 			return leadunit.Spec{}, fmt.Errorf("launcher: a holder never gets the render gate group")
 		}
+		if in.Network != nil {
+			return leadunit.Spec{}, fmt.Errorf("launcher: a holder never gets a network limit")
+		}
 	case unitid.Workload:
 		hf := hookFolder(in.Root, in.Layout, in.Inst.Inst16, stem)
 		if err := checkInputsFolder(in.Layout); err != nil {
@@ -155,6 +167,9 @@ func buildSpec(in specInput) (leadunit.Spec, error) {
 		spec.Parent = holder
 		if in.GateGID != 0 {
 			spec.SupplementaryGroups = []uint32{in.GateGID}
+		}
+		if n := in.Network; n != nil {
+			spec.Network = &leadunit.Network{Deny: slices.Clone(n.Deny), Allow: slices.Clone(n.Allow)}
 		}
 	default:
 		return leadunit.Spec{}, fmt.Errorf("launcher: purpose %q is not holder or workload", in.Purpose)

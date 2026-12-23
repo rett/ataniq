@@ -8,7 +8,7 @@ them up to date. It has two files:
   binaries of a commit and copies them to the scratch machine named `HOST`;
 - `deploy-root.sh`, the root helper the owner installs once on the scratch
   machine as `/usr/lib/ataniq-devlaunch/ataniq-devlaunch-deploy` and names in
-  his sudo rule there: it checks the machine, installs the binaries, rewrites
+  their sudo rule there: it checks the machine, installs the binaries, rewrites
   the pins and restarts the dev units that were already running.
 
 The kit also installs the release `ataniq-seat`, built from the deployed
@@ -63,8 +63,9 @@ deploy kit does not write and prints the bring-up steps in order; its section
 is [The configuration kit](#the-configuration-kit).
 
 A third kit, `agent-kit.sh`, renders a managed lead's inputs file, its sources
-and a copy of the stand-in agent and prints the root steps that provision that
-lead; its section is [The agent kit](#the-agent-kit).
+and a copy of its agent, which is the stand-in or one pinned Claude Code build,
+and prints the root steps that provision that lead; its section is
+[The agent kit](#the-agent-kit).
 
 ## Who runs what
 
@@ -158,6 +159,11 @@ fails or lacks its line, or if it cannot check either journal folder.
 The helper checks the seat's help only for a marked seat. The lead keeps
 the markers and deploys a revision that understands the journals.
 
+A start card whose permission mode has a capital letter, for example
+`acceptEdits`, sets no marker, so the helper does not see it. Once the owner
+approved or denied such a card, deploy only a seat that knows these modes. See
+[Before rolling back the daemon or seat](../../docs/seat-gate.md#before-rolling-back-the-daemon-or-seat).
+
 ### Managed control checks
 
 The owner reinstalls the reviewed helper from step 2 with this change.
@@ -245,10 +251,10 @@ owner installs a new one. And every start still needs the seat decision.
 
 ## The waiver stays the owner's act
 
-- He installs the first one, as root, by hand, with the hashes the first
+- They install the first one, as root, by hand, with the hashes the first
   deploy prints. Until then the helper says `pin waiver absent` and the
   summary carries the hashes for its `builds`.
-- He renews it, and he changes any member but the eight hashes of `builds`.
+- They renew it, and they change any member but the eight hashes of `builds`.
 - A waiver or a digests file that breaks the reader's own rule (a symbolic
   link, a hard link, another owner, a mode looser than 0644, too large) is
   refused, not repaired.
@@ -493,8 +499,9 @@ dev layout's render gate folder (`RENDER_RUN` of the dev names file). The
 holder then binds that folder read-only at `/ataniq/render` inside the sandbox,
 and the launcher adds the render gate group (`RENDER_GATE_GROUP`, which has no
 member) to that start's unit and to no other. The agent kit adds the opt-in to
-every inputs file it renders. The bind and the group admit no one: the gate
-peers file does ([the entry of a lead](#the-gate-peers-entry-of-a-lead)).
+every stand-in inputs file, and to no Claude lead's. The bind and the group admit
+no one: the gate peers file does
+([the entry of a lead](#the-gate-peers-entry-of-a-lead)).
 
 **The order on the scratch machine.** The lead does each of these, logged,
 except where the owner is named:
@@ -633,6 +640,110 @@ and hangup. The proof writes no unit file. It stops and removes its own
 `ataniq-unitproof-RUNID-*` units. Dry mode prints the steps without running
 them. The self-test computes on samples and starts nothing. See the
 [run permissions and targeted check](../../AGENTS.md#builds-and-host-permissions).
+
+### The network cases
+
+A second group of cases proves the network limit of managed leads, policy
+`drop-local/1`. `internal/leadsandbox/sandboxnet` holds the policy. The script
+has a copy of its values (`NET_DENY4` and the other `NET_` values at the top),
+and a test compares the two. The limit has three parts:
+
+- a systemd address filter on the workload's unit;
+- three more pasta options: `-4`, and `--dns-forward` and `--dns-host`, which hand
+  queries for one documentation address to the host's stub resolver;
+- the host's vsock setting, `net.vsock.child_ns_mode = local`.
+
+This group exercises neither the vsock setting nor the vsock part of assertion
+12: see
+[the network limit](../../docs/lead-sandbox.md#the-network-limit-of-a-managed-lead).
+A managed start gives pasta the options above and writes the one resolver
+line. The launcher sets the address filter of every managed workload unit in the
+call that starts it: the policy's two lists, and in the deny list also the
+host's own IPv4 addresses that the policy does not deny already, except loopback.
+It reports the start as done only after it has proved the lists and the kernel's
+programs on the running unit. This proof sets the policy's two lists on its own
+unit only.
+
+```
+unitproof.sh --holder-user NAME --workload-user NAME --group network \
+    --dns-name NAME [--tcp-target ADDRESS:PORT] [--results DIR] --run
+```
+
+- `--group launch|network|all` picks the cases. Without it `--run` runs
+  `launch`, the cases described above, and sends nothing. `network` runs the
+  network cases alone. `--dry` prints both groups without it.
+- `--dns-name NAME` is the name of the one DNS query. `--run` needs it with
+  `network` and `all`. There is no default.
+- `--tcp-target ADDRESS:PORT` is a public IPv4 address and port for one TCP
+  connect. An address the policy denies, loopback, or an address in the
+  documentation range of the forwarded address (`192.0.2.0/24`) is a usage
+  error. Without the option the case is skipped and a `skip` line gives the
+  reason.
+
+**What it sends.** The group sends empty datagrams to private addresses, and
+some of these addresses can lie on the local network. Each empty datagram goes
+to port 9.
+
+- Both units, from each of the three places: one empty datagram to one fixed
+  address in each range of `NET_TARGETS`, and one to the documentation address
+  `2001:db8::9`. The filter should stop them. The control unit has no filter and
+  sends them for real, the IPv6 datagram too where there is an IPv6 route.
+- The filtered unit, from each of the three places: one empty datagram to the
+  documentation address `192.0.2.1`, which no list denies.
+- The filtered unit, inside pasta and inside bubblewrap: UDP and TCP on both
+  loopback addresses, which stay inside the sandbox.
+- The filtered unit, inside bubblewrap only: one DNS query to the forwarded
+  address, a TCP dial of its ports 853 and 10053, one empty datagram to the
+  sandbox's own address and a TCP dial of a listener there, and the
+  `--tcp-target` dial if given. pasta copies the own address from the host, and
+  the report does not write it.
+
+**The places.** `outside` is the unit's own process. `pasta` is inside pasta.
+`bwrap` is inside pasta, the installed probe's pass-through step and bubblewrap,
+as a managed workload is started, without its holder, gate and terminal. One
+unit, `network-control`, has no filter. The other, `network-filtered`, differs
+from it by the two address lists.
+
+| Case | Passes when | Read another result as |
+| --- | --- | --- |
+| `net-control` | without the filter no datagram to a denied IPv4 address fails with `EPERM`, in any place | `control-eperm`: something else, a host firewall for example, refuses it. The filter cases then prove nothing. |
+| `net-filter-proof` | systemd holds exactly the two lists, `system.slice` and `-.slice` set no list, filter path or program, and the kernel names an address filter program on the unit's control group in both directions | `program-missing`: systemd took the lists and no filter is in place. `deny-list`, `slice-list` and the like name the setting that differs. |
+| `net-filter-outside`, `net-filter-pasta`, `net-filter-bwrap` | each datagram to a denied address fails with `EPERM` in that place, and the control's did not | see below |
+| `net-allowed` | the datagram to the allowed address is sent in all three places | the place and the errno |
+| `net-loopback` | UDP and TCP work on both loopback addresses inside | the place, the address and the errno |
+| `net-ipv6` | the IPv6 datagram fails with `EPERM` or `ENETUNREACH` in all three places, and the control gets no `EPERM` where this unit gets one. The line says which. An `EPERM` counts as the filter's only where the control's datagram was sent. Where it failed with another error, the line names the place and the error after `control not sent in:`. `ENETUNREACH` means no IPv6 route in that place, so the rule was not exercised there. This is expected inside pasta because of `-4`. When the line ends `IPv6 rule not exercised`, no place has an `EPERM` that counts, and the case shows that no IPv6 datagram left. It does not show that the filter refused one. Then only `net-filter-proof` speaks for the IPv6 rule: `::/0` is in the unit's list and the kernel has the programs. | `design point false`: it was sent. `control-eperm PLACE`: something else, a host firewall for example, refuses IPv6 there. `control-missing PLACE`: the control has no readable result for that place. |
+| `net-dns` | `resolv.conf` inside names the forwarded address alone, and the query is answered without an error | `timeout`: no answer came back. The host must run the stub resolver of systemd-resolved. `rcode=N`: an answer came, so forwarding works, but the resolver reports an error. Check the name. |
+| `net-tcp-public` | the connect to `--tcp-target` succeeds from inside | the errno or `timeout`, which is also how a filtered TCP connect looks |
+
+A filter case has three other results:
+
+- `design point false: accepted in PLACE: ADDRESSES`. The kernel took the
+  datagram there, so the program in the sandbox does not see a refusal. The rest
+  of the line says what became of it: `dropped later` when the host refused at
+  least as many datagrams on their way out as were accepted, `not seen dropped
+  later` when it did not. That count (`OutDiscards`) is the whole host's:
+  compare it with the control's `net-discards` line. This is a result about the
+  design and not a failure of the script.
+- `not-checked ADDRESS=ERRNO`. The datagram failed for another reason and never
+  met the filter: `EACCES` can come from a broadcast address, `ENETUNREACH` from
+  a missing route. The case fails, and shows nothing about the filter.
+- `control-eperm` or `control-missing`. The control does not support it.
+
+`setup STEP` in place of a reason means that the facts are missing because that
+step stopped. The output of its programs is in the results folder.
+
+Every errno is in the report, on `observe net-errno UNIT-PLACE` lines. Four more
+observations carry no expectation: `net-dns-853` (port 853 of the forwarded
+address, which pasta forwards too), `net-dns-other-port`, `net-own-address` and
+`net-discards`. For `net-dns-other-port` the unit itself listens on port 10053 of
+the host's stub address. `seen=yes` means that the sandbox can reach other
+services there through the forwarded address. `net-own-address` is a datagram
+to, and a dial of, the sandbox's own address. pasta copies that address from
+the host, so the report does not write it, only whether a denied range holds it.
+
+The last line is `unitproof: ok`, `unitproof: failed` or, when every case
+reported, none failed and a design point is false, `unitproof: design point
+false`, with exit status 3.
 
 ## The configuration kit
 
@@ -969,9 +1080,9 @@ at `witness`.
 12. `managed-config` (root, lead): `managed.json` installed.
 13. `seat-desk` (root, lead): `seat-pins`, `desks` and `desk.conf` installed.
 14. `waiver` (root, owner): the owner reads the draft on the laptop, changes it
-    only if he means to, and installs the final file as root at the waiver's
-    path. He records its SHA-256 on the laptop (`sha256sum` of the final file)
-    and gives the lead that value. The waiver is the owner's, and the kit never
+    only if they mean to, and installs the final file as root at the waiver's
+    path. They record its SHA-256 on the laptop (`sha256sum` of the final file)
+    and give the lead that value. The waiver is the owner's, and the kit never
     installs it.
 15. `check` (root, lead): `activation check` as the daemon account and
     `activation show` as the home account must each exit 0 and print one same
@@ -1001,7 +1112,7 @@ failed, because the unit has `Restart=no`. Start the units in this order, each
 once the one before it is up:
 
 1. The dev witness. It is the owner's: its keys, slot and certificate are
-   his, and the kit prints no command for it.
+   theirs, and the kit prints no command for it.
 2. The launcher's socket and the home (`ataniq-dev-launcher.socket` and
    `ataniq-dev-home.service`): root, lead. A home that failed with the bind
    error is started again once its address exists.
@@ -1018,31 +1129,42 @@ once the one before it is up:
 If the machine uses the render pair, its units start as in step 5 of
 [The render pair on the scratch machine](#the-render-pair-on-the-scratch-machine).
 
+After each boot, and before a start card is asked for, also check the host's
+vsock setting: `cat /proc/sys/net/vsock/child_ns_mode` must print `local`.
+Without it no managed lead starts. See
+[What the network limit needs on the host](../../docs/managed-provisioning.md#what-the-network-limit-needs-on-the-host).
+
 The lead types the root, lead starts in the root shell the owner gives it,
 each logged, as above. Every start still needs the seat decision.
 
 ## The agent kit
 
 `agent-kit.sh` provisions the first managed lead of a project on the scratch
-machine with the stand-in as its agent (N7 4.1, 4.3 and 4.4). For one project
-it renders root's managed inputs file, its sources and a copy of the stand-in
-into a new folder, and prints the root steps that put them in place, with the
-workspace and the lead's clone before them and the prepare mode and the stamp
-after. It runs none of those steps. It never runs as root, never runs `git`,
-`runuser`, `install`, `chown`, the prepare mode, the stand-in, pasta or
+machine (N7 4.1, 4.3 and 4.4). It writes one of two profiles, by `--agent`:
+
+- `standin` (the default): the stand-in, which calls no provider.
+- `claude`: a real Claude Code lead of one pinned build, 2.1.351, with the
+  settings and the guard hook of
+  [the pack's dev profile](../../packs/claude/sandbox/dev/2.1.351/README.md).
+
+For one project it renders root's managed inputs file, its sources and a copy of
+the agent into a new folder, and prints the root steps that put them in place,
+with the workspace and the lead's clone before them and the prepare mode and the
+stamp after. It runs none of those steps. It never runs as root, never runs `git`,
+`runuser`, `install`, `chown`, the prepare mode, the agent, pasta or
 bubblewrap, never starts, enables or reloads a unit, and runs no file of the
 dev executable folder. It does not touch the deploy kit's root helper, the
 deploy kit's executables or the dev executable folder: the agent's copy lives
 below `/usr/lib/ataniq-devlaunch-agents`, outside `/usr/lib/ataniq-devlaunch`.
 Every start still needs the seat decision.
 
-It takes what it renders from the configuration kit's `projects` file, the
-stand-in that `make canary-build` builds (`build/canary/ataniq-canary-standin`,
+For the stand-in it takes what it renders from the configuration kit's
+`projects` file, the stand-in that `make canary-build` builds (`build/canary/ataniq-canary-standin`,
 or the file `--standin` names), the arguments below and its own constants (the
 runtime and its tested version, the never-mounted list `/root` and `/var/lib` (paths that do not exist inside the sandbox; a person's home folder cannot be listed, because the sandbox has its own home folder below that name), the
 guard hook, and the profile digest of the golden, which a test of
 `internal/leadholder/sandboxstart` holds to what the holder computes). The
-kit adds `sources.render_gate_dir` to every inputs file it renders: the dev
+kit adds `sources.render_gate_dir` to every stand-in inputs file: the dev
 layout's render gate folder, `RENDER_RUN` of the dev names file. That
 opts the lead in to the render broker's gate (a read-only bind of the folder
 at `/ataniq/render`, and the render gate group for its workload at each start;
@@ -1054,9 +1176,61 @@ version 3 inputs file pins the lead's skills and instructions and carries root's
 (owner ruling O-pk4): the provider `standin` with the stand-in's hash as its
 build, the permission mode `none`, the class `stand-in`, the three launch rules
 true, the sandbox profile `ataniq lead sandbox` at the profile's revision, the
-egress label `pasta, stated by root, not checked` and the budget `stand-in: no
-provider calls`. They are root's statement for the dev build, not checked
-values; `--revision` sets the definition's revision.
+egress text `IPv4 internet open; private, metadata and host addresses denied;
+checked at start` at the egress revision 2, and the budget `stand-in: no
+provider calls`. The egress text and its revision are those of the network
+policy `drop-local/1` (`internal/leadsandbox/sandboxnet`). The code that judges
+the inputs file, in the prepare step, the holder and the starter, refuses a file
+that says anything else there. The filter that denies the addresses belongs to
+the workload unit; neither this kit nor the inputs file sets it. At define, at the
+start card and at each recheck the daemon holds a card of the class `stand-in` to
+this name, build and mode, and to an agent without arguments or environment. The
+other values of the card are root's statement for the dev build; `--revision` sets
+the definition's revision.
+
+The Claude lead's profile differs in these values. The rest, with the sandbox
+and egress words, is the same.
+
+| Value | Claude lead |
+|---|---|
+| Agent | the executable that `--agent-file` names. It must have the SHA-256 `cfd667c3c11e5d8678bc2230a69553bd3941332fb163b201dca7187584440850` |
+| Runtime version | `2.1.351` |
+| Folders on the host | its own for the agent and for the guard hook, in the second table of The files below |
+| Arguments | `--model=` with `--model`'s value, `--effort=medium`, `--permission-mode=acceptEdits`, `--strict-mcp-config` and a fixed prompt to do the task in the instructions |
+| Environment | `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `CLAUDE_CODE_NO_FLICKER`, each `1` |
+| Terminal | also `colorterm` `truecolor` and `lang` `C.UTF-8` |
+| Settings and guard hook | the pack's two files, copied byte for byte. Each must have the SHA-256 that `agent-kit-self-test/golden-claude/SHA256SUMS` holds for it |
+| Instructions | the text of `--task` |
+| Skills | none: an empty pack list |
+| Git identity | `Ataniq lead (PROJECT)`, `PROJECT-lead@invalid` |
+| Start card | the name `claude`, the build `2.1.351`, the permission mode `acceptEdits`, the class `accept-edits` and the budget of `--budget` |
+| Render gate | none: the inputs name no `sources.render_gate_dir` |
+| Profile digest | its own constant, held to the holder's by the same test |
+
+What to know before a Claude lead's first start:
+
+- Use a new project and workspace, never a stand-in's. Never use a Claude lead's
+  workspace for a stand-in afterwards either. The project must not be in the
+  render gate's peers file.
+- No managed lead starts unless `cat /proc/sys/net/vsock/child_ns_mode` prints
+  `local` on the host. Check this and the other host needs before the sign-in:
+  see [What the network limit needs on the host](../../docs/managed-provisioning.md#what-the-network-limit-needs-on-the-host).
+- The trust entry and the owner's sign-in come before the first start. The kit
+  prints the steps: see [The owner's sign-in](#the-owners-sign-in).
+- Keep a `.mcp.json` and a `.claude` out of the tree: `off-check` stops on
+  either. No first start has shown yet whether they prompt, and nobody can answer
+  a prompt.
+- The task text is readable on the host, so it holds no secret. It may ask only
+  for `./check.sh` without arguments. That file must be executable at the root
+  of the tree.
+- The guard hook stops only its test word. Proof that hooks run: the command
+  `echo ataniqguardprobe` is denied. The allow list is not a security boundary;
+  the sandbox is.
+- The daemon holds the card's name, build and permission mode to the inputs file
+  and to the lead's record. That the class is that of the mode is root's
+  statement, and so is the budget. Nothing enforces the budget.
+- `tools/pasta` is shared: the `agent` step replaces it for every lead on the
+  host.
 
 ### Modes and who runs each
 
@@ -1064,8 +1238,9 @@ values; `--revision` sets the definition's revision.
 agent-kit.sh --dry
 agent-kit.sh --self-test
 agent-kit.sh --self-test case DIR
-agent-kit.sh --self-test write ROOT OUT
+agent-kit.sh --self-test write ROOT OUT [standin|claude]
 agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]
+agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]
 ```
 
 - `--write` is the lead's to run, on the scratch machine only, never on the
@@ -1073,19 +1248,25 @@ agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provid
   shows a production marker of `internal/hostlayout`, and one that lacks the
   dev folders or the probe. Any other agent runs the kit only with `--dry` and
   `--self-test`.
-- `--dry` prints the steps with placeholders and the file table; it reads only
-  `dev.names`, writes nothing and runs no program but `id`.
-- `--self-test` judges the sample set of `agent-kit-self-test/`, renders it,
-  compares every file with its golden byte for byte, and runs every case of
+- `--dry` prints the steps of one agent with placeholders and the file table; it
+  reads only `dev.names`, writes nothing and runs no program but `id`. The agent
+  is the stand-in, or the one of `--agent standin` or `--agent claude` given as
+  the last argument. It prints no model and no budget, which only `lead.json`
+  holds.
+- `--self-test` judges the two sample sets of `agent-kit-self-test/`, renders
+  them, compares every file with its golden byte for byte (the Claude lead's
+  settings and guard hook with the pack's own files), and runs every case of
   `bad/`; it writes nothing. `--self-test case DIR` runs one case folder from
   anywhere. `--self-test write ROOT OUT` is the code of `--write` over a
-  sample root, with the sample's arguments and the reserved provider host:
+  sample root, with the sample's arguments and the reserved provider host, for
+  the stand-in or the agent named after `OUT`:
   `ROOT` must hold the regular file `.devlaunch-agent-kit-sample`, and `OUT`
   lies below it. The Go tests reach the write code only this way.
 - With `--write`, in order and with nothing made before the last check passed:
-  the arguments and the projects file are judged first (a refusal there reads
-  nothing of the host); then `OUT`; then the host; then `OUT` is made (mode
-  0700), the stand-in is copied into it (mode 0600) and hashed there, and the
+  the arguments, the projects file, the task and the pack's files are judged
+  first (a refusal there reads nothing else of the host); then `OUT`; then the
+  host, with the hash of a Claude lead's agent last; then `OUT` is made (mode
+  0700), the agent is copied into it (mode 0600) and hashed there, and the
   files, `SHA256SUMS` (in the form `sha256sum -c` takes, in the order of the
   table below) and `STEPS` are written, each mode 0600.
 
@@ -1096,6 +1277,7 @@ required one is `refused: usage`. A refusal names the option and the rule,
 never the value. Every path the kit puts in a printed command or in the
 inputs is an absolute clean path of letters, digits and `. _ + - /`.
 
+- `--agent standin|claude` (default `standin`): the profile.
 - `--projects FILE`: the configuration kit's rendered `projects` file, at most
   8 KiB of printable ASCII and LF, every line ending in LF (no CR, no tab). A
   line is empty, a comment, or the seven members `project`, `holder`,
@@ -1117,7 +1299,8 @@ inputs is an absolute clean path of letters, digits and `. _ + - /`.
 - `--provider-host NAME` (required, no default): a lower-case host name of at
   least two labels (1 to 63 bytes of letters, digits and inner hyphens), at
   most 253 bytes, no trailing dot, the last label not all digits. The stand-in
-  sends nothing to it; the start makes one name lookup of it. With `--write` a
+  sends nothing to it; the start makes one name lookup of it. For a Claude lead
+  give the host of the provider's API. With `--write` a
   name equal to or ending in `.invalid`, `.test`, `.example` or `.localhost` is
   refused (`provider-host`); the goldens and the self-test keep one under
   `.invalid`.
@@ -1133,6 +1316,19 @@ inputs is an absolute clean path of letters, digits and `. _ + - /`.
   checkout): a regular, non-empty file, not a link. The kit hashes the copy it
   makes in `OUT`, so the hashed file is the file the step installs.
 
+These four are for `--agent claude` only, where each is required and has no
+default, because root states them. `--standin` is refused there.
+
+- `--agent-file PATH`: an absolute clean path to a regular, non-empty file, not a
+  link: the pinned executable. The kit compares its hash before it makes `OUT`,
+  and the hash of its copy after. It never runs the file.
+- `--model NAME`: 1 to 64 bytes of letters, digits and `. _ : + -`, not starting
+  with `-`.
+- `--task FILE`: the lead's instructions, 2 bytes to 16 KiB of printable ASCII
+  and LF with exactly one final LF and no blank last line.
+- `--budget WORDS`: the card's budget, 1 to 96 bytes of printable ASCII without
+  `"`, `\`, `<`, `>` and `&`.
+
 ### The files
 
 Each file is rendered whole or not at all. In `OUT` each is mode 0600 and
@@ -1141,14 +1337,15 @@ steps install them with. The kit installs none of them. `lead.json` is the
 canonical version 3 file that `managedprovision` writes and `sandboxstart`
 judges. Its inner inputs have `canary` false. After `card`, the `skills`
 member names and hashes the manifest in the generation, hashes the bytes
-of `instructions.md`, and pins the `standin` pack (one file, zero executables).
+of `instructions.md`, and pins the stand-in's `standin` pack (one file, zero
+executables) or, for a Claude lead, an empty list.
 `MANIFEST_SHA256` below is the full lowercase SHA-256 of the compact JSON
 manifest including its final LF. The kit uses that digest to name the set
 directory in `OUT`. On the host the generation is
 `lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256`, relative to
 `lead.json`. Both digests cover the exact file bytes including the final LF.
 
-For this pack the kit hashes the path `SKILL.md`, a tab, the file's lowercase
+For the `standin` pack the kit hashes the path `SKILL.md`, a tab, the file's lowercase
 SHA-256, a tab, the exec bit `0`, and a final LF. Changing one byte in the
 sample skill changes its file hash, pack pin, manifest hash and set directory.
 The golden test recomputes the pack and manifest with the Go reader's format.
@@ -1164,6 +1361,17 @@ The golden test recomputes the pack and manifest with the Go reader's format.
 | `guard-hook` | `/usr/lib/ataniq-devlaunch-agents/qargi-standin/guard-hook` | `root:root` 0555 |
 | `ataniq-canary-standin` | `/usr/lib/ataniq-devlaunch-agents/standin/ataniq-canary-standin` | `root:root` 0555 |
 
+A Claude lead has no `SKILL.md`, and these two rows replace the last two. The
+hook has its own folder, so the stand-in's is never replaced:
+
+| File | Destination | Owner, mode |
+|---|---|---|
+| `guard-hook` | `/usr/lib/ataniq-devlaunch-agents/qargi-claude-2.1.351/guard-hook` | `root:root` 0555 |
+| `claude` | `/usr/lib/ataniq-devlaunch-agents/claude-2.1.351/claude` | `root:root` 0555 |
+
+The holder hashes the agent and the settings at each start. It does not hash the
+guard hook: only the `check` step compares that.
+
 The `inputs` step creates the skill directories as `root:root` mode 0555.
 Root stages the named files in a private directory and checks their hashes,
 then publishes the directory without replacing an existing generation. A retry
@@ -1175,10 +1383,10 @@ installed bytes, ownership and directory membership before every pinned start.
 The steps also make, and the kit does not render: the folders of the sandbox
 inputs (`PROJECT`, `lead.d`, `lead.d/git-identity` and the empty
 `lead.d/assignment` and `lead.d/projection`), the agents
-folder with `standin`, `qargi-standin` and `tools` (all `root:root` 0755),
+folder with the agent's folder, the guard hook's and `tools` (all `root:root` 0755),
 `tools/pasta` (`root:root` 0555), the lock `lead.lock` (`root`, the workload
 user's group, 0640, empty) and the stamp `lead.provisioned` (`root:root` 0644,
-empty). `OUT` holds no secret but a copy of the stand-in, and it stays out of
+empty). `OUT` holds no secret but a copy of the agent, and it stays out of
 the repository: the kit refuses an `OUT` that lies in its checkout, that
 exists, or whose parent is not an existing folder. The inputs and their
 sources are public on the host (N7 4.1).
@@ -1210,7 +1418,8 @@ path once against a started lead: the line `0::PATH` of its workload's
 `/proc/PID/cgroup` is this path and the launch's unit. The broker reads the
 file once, at its start, so restart the dev render broker after a change. The
 entry admits nothing until the lead's inputs file names
-`sources.render_gate_dir`, which this kit adds to every inputs file it renders.
+`sources.render_gate_dir`, which this kit adds to every stand-in inputs file. A
+Claude lead's file does not name it, and its project has no entry.
 
 ### The steps
 
@@ -1222,17 +1431,21 @@ workload user, in the workspace, and outside those printed steps no agent runs
 the prepare mode on a host. The stamp is the last write, only after the prepare
 step exited 0, and a later re-provision starts by root removing it.
 
+Both profiles print the ten steps of this table. The Claude lead's prints seven
+more, before the stamp and after the start: see
+[The owner's sign-in](#the-owners-sign-in).
+
 | Step | Who | Text names |
 |---|---|---|
-| `after` | rule | what comes first: the configuration kit's `project` and `files` steps, a deploy that installed the probe, `make canary-build` |
+| `after` | rule | what comes first: the configuration kit's `project` and `files` steps, a deploy that installed the probe, and `make canary-build` or the pinned Claude Code executable |
 | `workspace` | root, lead | the workspace (mode 0700, the workload user's) and its private folders `state`, `run`, `state/mirrors`, `state/leads/lead`, `state/mailbox/lead` and `state/pub/PROJECT`, with their parents |
 | `mirror` | root, lead | `git clone --mirror` of `--upstream` as the workload user, then `remote remove origin` |
 | `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox, and an empty `.git/info/exclude` created as the workload user for prepare |
-| `agent` | root, lead | the agents folder, the stand-in, the guard hook and the pasta copy, root-owned and read-only |
+| `agent` | root, lead | the agents folder, the agent, the guard hook and the pasta copy, root-owned and read-only |
 | `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
 | `check` | lead | the installed files' hashes against `OUT/SHA256SUMS`, and their owners and modes |
 | `prepare` | root, lead | `ataniq-probe --managed-prepare --inputs INPUTS` as the workload user in the workspace; it must print one line and exit 0 |
-| `stamp` | root, lead | the stamp `lead.provisioned` |
+| `stamp` | root, lead | the stamp `lead.provisioned`; for a Claude lead also that `sign-in-check` must have passed |
 | `start` | rule | no step starts a unit, a holder or a lead; every start needs the seat decision |
 
 After the agent kit, root registers the enrolled and stamped project on the
@@ -1244,8 +1457,19 @@ home snapshot after checking the provisioning stamp. The registry remembers
 the accepted ledger checkpoint across projects and daemon restarts, even
 when the command prints `unchanged`. A rollback or conflicting snapshot
 is refused as `stale-ledger`. Repeat the command after an assignment
-changes. The registry uses provider `claude` with model and
-version `standin` as a placeholder. Root's inputs select the actual program.
+changes.
+
+Define records the lead by the class of the card in root's inputs file. For
+`stand-in` the registry records provider `claude` with model and version
+`standin`. For `ask`, `plan` and `accept-edits` it records the inputs' `runtime`
+and `runtime_version` and the card's permission mode, with `in-definition` for
+the model and the effort. Any other class, or a file without a card, is refused.
+So is a card whose name and build are not the inputs' runtime and version, or
+whose mode is in none of the agent's arguments. After a change of these values
+run define again: until then a start card is refused and the daemon journal says
+`record-differs, run define again`. The desk shows only the general refusal for
+a differing record. The reason is in the daemon's journal.
+
 At the desk select the row, press `w` for the window and `s` for a start card.
 
 The command that runs as the workload user starts with `runuser -u WORKLOAD --
@@ -1253,6 +1477,147 @@ env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1
 GIT_CONFIG_GLOBAL=/dev/null sh -c 'umask 077 && cd -- "$0" && exec "$@"'
 WORKSPACE`; the prepare step's words after it are the four lines of
 `internal/managedprovision/testdata/prepare-argv.golden`.
+
+### The owner's sign-in
+
+A Claude lead works with the owner's own account. Seven steps of the Claude
+profile put one login of that account into the lead's folder and take it out
+again. The kit prints them and runs none. It never runs the agent and reads no
+path in a lead's workspace.
+
+`owner` is the owner alone, with no command on the host. `root, owner` is a root
+step that only the owner types, on every host, in their own terminal. No agent
+types either, the lead included. The lead types `off-check` and `trust`.
+
+**From the sign-in until the workspace is gone, no agent, the lead included,
+opens, searches, copies or archives the config folder or anything else below the
+workspace's state folder.** Root can, but does not. A failed start is searched
+through the journals of the holder, the launcher and the daemon. The rule ends
+only when the workspace is removed. That is the owner's decision. It is done as
+root, after `remove-login`, and no kit prints a command for it yet.
+
+Five steps come after `prepare` and before `stamp`:
+
+1. `off-check` (root, lead): the host's `net.vsock.child_ns_mode` is `local`, the
+   installed settings hold the six lines below, the lead's tree has no `.mcp.json`
+   and no `.claude`, and the config folder holds only the two mount points that
+   `prepare` made, `CLAUDE.md` and `skills`. On anything else nobody signs in. The
+   other host needs are in
+   [What the network limit needs on the host](../../docs/managed-provisioning.md#what-the-network-limit-needs-on-the-host)
+   and are checked before the sign-in too.
+2. `trust` (root, lead): the lead's first-run entry, `.claude.json` in the config
+   folder. It says that onboarding is done and that the tree is trusted. The
+   command never overwrites a file.
+3. `account` (owner): the account's own settings page must list the logins one by
+   one, so that one can be ended alone. If it cannot do that, stop: there is no
+   sign-in. The owner notes the time of the sign-in, to know the entry again.
+4. `sign-in` (root, owner): the owner first sees that the config folder holds no
+   login yet, then signs in as the workload user, with that folder. The client
+   gets the clean environment of the kit's workload commands and six names:
+   `CLAUDE_CONFIG_DIR`, `TERM`, and four that the lead's own environment sets to
+   `1` too, `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`
+   and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`. `sign-in-check` gives the same
+   six. The address and the code go into no log, chat or file. If the client asks for anything but
+   the code, stop. Once the code was entered it counts as a sign-in, however the
+   client ends: before a second try come the first two commands of
+   `sign-in-check`, `end-login` and `remove-login`.
+5. `sign-in-check` (root, owner): the login file's owner, mode and type, the
+   names in the config folder, the trust entry, and the client's own words on the
+   sign-in. No command shows the login. A name that starts with settings, or
+   `agents` or `plugins`, stops the run before the client is started again. Then
+   the owner looks at the account's page again: the new entry with the noted time
+   must be there and be told apart from the others. Without that there is no stamp
+   and no start, because nobody could end this login alone. The owner ends no
+   entry by guess, does `remove-login` and tells the lead.
+
+Two steps come after `start`, because they belong after the run:
+
+6. `end-login` (owner): the owner ends this one login on the account's own page
+   and sees that the entry is gone. The page is the only evidence. It does not
+   prove that the stored login stopped working.
+7. `remove-login` (root, owner): the owner removes the stored login from the
+   lead's folder. The command prints `the stored login is gone` only after it
+   removed a file of that name. On a missing name, a link or a folder it removes
+   nothing and does not print the words: tell the lead. If the sign-in stored
+   nothing, the failure only says that there was nothing to remove.
+
+What `off-check` shows of the settings: the installed file holds these lines,
+which are meant to keep connectors, other tool servers, Remote Control and
+artifacts off.
+
+- `"allowManagedMcpServersOnly": true`
+- `"allowedMcpServers": []`
+- `"disableClaudeAiConnectors": true`
+- `"disableRemoteControl": true`
+- `"enableAllProjectMcpServers": false`
+- `"enableArtifact": false`
+
+It shows these on paper only. The first start shows whether the client honours
+them. The `check` step has already held the installed file to the kit's copy by
+its hash.
+
+Where the login lives: in the config folder
+`WORKSPACE/state/leads/lead/config/claude`, the workload user's, mode 0700. The
+folder's mode keeps other accounts out. Root and the lead's own programs can read
+the login. The network limit does not keep it in: the internet stays open.
+
+When the client may run on that folder:
+
+- The sign-in comes before the stamp, when no start is possible. The login that
+  the lead uses is the workspace's last one.
+- After a lead has run, nobody runs the client on that folder outside the
+  sandbox, for any reason. The lead can write there, and the client reads its
+  settings there. A planted setting could run a program outside the sandbox. So
+  the kit prints no client command to sign out, and a new login needs a new
+  workspace.
+- While no stamp exists and no lead has run, `end-login`, `remove-login`,
+  `sign-in` and `sign-in-check` may be repeated in this order. `trust` is not
+  repeated: its file stays.
+
+At the first sitting the owner must try the way out once, after `sign-in-check`
+and before the stamp:
+
+- do `end-login`;
+- type the fourth command of `sign-in-check` once more, to see whether the client
+  still calls itself signed in. The command may only read the stored file. Then it
+  shows nothing about the account;
+- do `remove-login`, `sign-in` and `sign-in-check`.
+
+How the login ends:
+
+- End only this login, on the account's own page, right after the run.
+- If the entry cannot be found or cannot be ended, `remove-login` comes all the
+  same, and the lead is told at once.
+- Never use the control that signs out every session, but for one case: a lead has
+  run and the entry cannot be found or ended. A program of the lead may have
+  copied the login, so that control is then the only way left. Only the owner
+  decides to use it, because it ends the owner's other sessions too.
+- If a run is called off after a sign-in, at `sign-in-check` or later,
+  `end-login` and `remove-login` come at once. The sign-in comes before the stamp
+  and before root's define, so a refused define costs one `end-login` and one
+  `remove-login`.
+- `remove-login` removes the stored copy and ends nothing by itself. It removes
+  one name. Copies that a program of the lead made under other names stay in the
+  workspace, and so does the file with the trust entry, which may hold details of
+  the account. Nothing here removes the workspace.
+
+The third command of `sign-in-check` finds the tree's name and both members with
+the value true. It does not show that the true value belongs to this tree. Only
+the first start shows that.
+
+Nobody has yet observed these on this version. The first sitting shows them:
+
+- that `auth login` and `auth status --text` exist and work with a pasted code on
+  a host without a browser, without a home folder and with the six names above;
+- that the sign-in works with `DISABLE_TELEMETRY` and
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set;
+- that the client stores the login as `.credentials.json` in the config folder,
+  with mode 0600, and which other names it puts there;
+- that it reads `.claude.json` from the config folder, keeps a file written
+  before the sign-in, and needs no more than the two members;
+- that the account's page lists the logins one by one and can end one alone;
+- that ending the entry makes the stored login useless, its renewal included;
+- that the client honours the six lines of `off-check`.
 
 ### Refusals and exit codes
 
@@ -1265,8 +1630,15 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
 - `usage`: wrong arguments or a missing required one;
 - `projects`: a rule of the projects file, or the project twice in it;
 - `project`: the project's name, or the project is not in the file;
-- `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool` and
-  `standin`: the rule of that argument or file;
+- `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool`,
+  `standin`, `agent`, `model`, `task` and `budget`: the rule of that argument or
+  file;
+- `agent-file`: the rule of that argument, or the file could not be read or is
+  not the pinned executable;
+- `pack`: the pack's `managed-settings.json` or `guard-hook` in the checkout is
+  missing, is a link or is empty, holds a byte that is not printable ASCII or
+  LF, does not end in exactly one LF, or does not have the SHA-256 that
+  `agent-kit-self-test/golden-claude/SHA256SUMS` holds for it;
 - `out`: `OUT` is not an absolute clean path that does not exist, in an
   existing folder, outside the checkout, or its physical path holds a blank or
   a byte that is not printable ASCII;

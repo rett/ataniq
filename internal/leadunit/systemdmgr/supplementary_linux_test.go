@@ -28,11 +28,11 @@ func TestStartArgvSupplementaryGroups(t *testing.T) {
 	}
 
 	want := f.wantLeadWorkloadArgv(t)
-	at := slices.Index(want, "StandardInputFileDescriptor")
-	if at < 0 || want[12] != "22" {
+	at := slices.Index(want, "IPAddressDeny")
+	if at < 0 || want[12] != "24" {
 		t.Fatalf("the golden changed: %q", want)
 	}
-	want[12] = "23"
+	want[12] = "25"
 	want = slices.Insert(want, at, "SupplementaryGroups", "as", "1", fixGateGID)
 
 	w := f.leadWorkload

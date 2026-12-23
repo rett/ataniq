@@ -12,11 +12,13 @@ import (
 	"unicode/utf8"
 
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // SpecVersion is the version of the spec format. Version 2 added the
-// coordinators' paths and identities (assertion 11).
-const SpecVersion = 2
+// coordinators' paths and identities (assertion 11). Version 3 added the
+// network policy and its sentinels (assertion 12).
+const SpecVersion = 3
 
 // Bounds on a spec. The holder writes it and the probe reads it from a
 // read-only folder, but the decoder still treats it as input.
@@ -28,6 +30,7 @@ const (
 	MaxPathEntries     = 64
 	MaxMountSubstrings = 64
 	// MaxIdentities and MaxCoordinatorIdentities are declared in identity.go.
+	MaxNetworkDenied  = 16
 	MaxOptional       = 1
 	MaxPathBytes      = 4096
 	MaxEnvNameBytes   = 64
@@ -121,6 +124,18 @@ type Spec struct {
 	LoopbackTCP    string `json:"loopback_tcp"`
 	LoopbackTCP2   string `json:"loopback_tcp_2,omitempty"`
 	AbstractSocket string `json:"abstract_socket"`
+
+	// NetworkPolicy names the network policy of the sandbox, never empty.
+	// NetworkDenied are the addresses that must refuse a datagram, the IPv4
+	// ones in the policy's order and then the IPv6 one, and NetworkAllowed the
+	// address that must take one (assertion 12), all as plain canonical text.
+	// The policy open limits nothing: it has no address. The addresses are
+	// copied from the policy so that the reader of a spec can compare what the
+	// probe was told with the policy it expects; Validate checks their form
+	// only. The port is not here: it is the policy's (SentinelPort).
+	NetworkPolicy  sandboxnet.PolicyName `json:"network_policy"`
+	NetworkDenied  []string              `json:"network_denied,omitempty"`
+	NetworkAllowed string                `json:"network_allowed,omitempty"`
 
 	// ProviderHost is a provider host name that must resolve (assertion 4).
 	ProviderHost string `json:"provider_host"`
@@ -246,11 +261,19 @@ func EncodeSpec(s Spec) ([]byte, error) {
 
 // Validate refuses a spec the probe cannot use: a wrong version, an invalid
 // runtime or digest, an empty list that would make an assertion vacuous, an
-// entry or list over its bound, an identity with inode 0, an optional assertion other than 4, a relative or unclean path, a control
-// character, an address that is not loopback, a host name that is an address,
-// an other-runtime folder that is not the profile's, git paths that are not
-// the tree's three, and a claude spec without a marker or with another
-// managed-settings path. The error is a *Refusal.
+// entry or list over its bound, an identity with inode 0, an optional assertion
+// other than 4, a relative or unclean path, a control character, an address of
+// assertion 3 that is not loopback, a host name that is an address, an
+// other-runtime folder that is not the profile's, git paths that are not the
+// tree's three, and a claude spec without a marker or with another
+// managed-settings path. Of the network policy it refuses a name that is empty
+// or unknown; an address beside the policy open; for a policy that limits,
+// anything but one or more denied IPv4 addresses, one denied IPv6 address and
+// one allowed IPv4 address that is not denied; and an address that is listed
+// twice, is not canonical text, has a zone, is an IPv4 address mapped into
+// IPv6, or is loopback, unspecified, multicast or broadcast. Whether the
+// addresses are the policy's own is the holder's comparison, not Validate's.
+// The error is a *Refusal.
 func (s Spec) Validate() error {
 	if s.Version != SpecVersion {
 		return refuse("version", "is %d, want %d", s.Version, SpecVersion)
@@ -286,6 +309,9 @@ func (s Spec) Validate() error {
 		return refuse("other_config_dir", "must be %s, the other runtime's config folder inside", want)
 	}
 	if err := s.checkNet(); err != nil {
+		return err
+	}
+	if err := s.checkNetwork(); err != nil {
 		return err
 	}
 	if err := checkHostName(s.ProviderHost); err != nil {
@@ -437,6 +463,77 @@ func (s Spec) checkNet() error {
 		return refuse("abstract_socket", "must be 1 to %d bytes of [A-Za-z0-9._-], without the leading @", MaxAbstractBytes)
 	}
 	return nil
+}
+
+// checkNetwork checks the form of the network policy's fields (see Validate).
+func (s Spec) checkNetwork() error {
+	p, err := sandboxnet.LookupPolicy(s.NetworkPolicy)
+	if err != nil {
+		return refuse("network_policy", "must be %q or %q", sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal)
+	}
+	if p.Name() == sandboxnet.PolicyOpen {
+		if len(s.NetworkDenied) != 0 {
+			return refuse("network_denied", "must be empty: the policy %s denies nothing", p.Name())
+		}
+		if s.NetworkAllowed != "" {
+			return refuse("network_allowed", "must be empty: the policy %s has no sentinel", p.Name())
+		}
+		return nil
+	}
+	if len(s.NetworkDenied) > MaxNetworkDenied {
+		return refuse("network_denied", "more than %d addresses", MaxNetworkDenied)
+	}
+	ipv4, ipv6 := 0, 0
+	denied := map[netip.Addr]bool{}
+	for i, text := range s.NetworkDenied {
+		field := fmt.Sprintf("network_denied[%d]", i)
+		a, err := sentinelAddr(field, text)
+		switch {
+		case err != nil:
+			return err
+		case denied[a]:
+			return refuse(field, "is listed twice")
+		case a.Is4():
+			ipv4++
+		default:
+			ipv6++
+		}
+		denied[a] = true
+	}
+	if ipv4 == 0 || ipv6 != 1 {
+		return refuse("network_denied", "must hold at least one IPv4 address and exactly one IPv6 address for the policy %s", p.Name())
+	}
+	a, err := sentinelAddr("network_allowed", s.NetworkAllowed)
+	switch {
+	case err != nil:
+		return err
+	case !a.Is4():
+		return refuse("network_allowed", "must be an IPv4 address")
+	case denied[a]:
+		return refuse("network_allowed", "is one of the denied addresses")
+	}
+	return nil
+}
+
+// sentinelAddr reads one address of the network policy. It refuses text that
+// is not the one canonical form of a plain address, and an address whose answer
+// would say nothing about the policy: a send to a loopback, unspecified,
+// multicast or broadcast address takes another path in the kernel.
+func sentinelAddr(field, text string) (netip.Addr, error) {
+	a, err := netip.ParseAddr(text)
+	switch {
+	case err != nil:
+		return a, refuse(field, "is not an IP address")
+	case a.Zone() != "":
+		return a, refuse(field, "has a zone")
+	case a.Is4In6():
+		return a, refuse(field, "is an IPv4 address mapped into IPv6")
+	case a.String() != text:
+		return a, refuse(field, "is not in the canonical form")
+	case a.IsLoopback() || a.IsUnspecified() || a.IsMulticast() || a == netip.AddrFrom4([4]byte{255, 255, 255, 255}):
+		return a, refuse(field, "is a loopback, unspecified, multicast or broadcast address")
+	}
+	return a, nil
 }
 
 func validAbstractName(n string) bool {

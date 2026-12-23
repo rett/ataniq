@@ -484,6 +484,9 @@ var makePhony = regexp.MustCompile(`^\.PHONY\s*:`)
 // managed-build, continuations included, that names a build tag in any form is
 // a problem of its own, whichever tag it names. The limit of a text check is
 // a name that is assembled at run time or by make's own expansion.
+// A script that a recipe runs is not read here either: scripts/suite.sh, the
+// runner of make suite, runs test-canary and test-ownerchannel by name, as
+// CI's jobs do, and checkNoCanaryTagUnder keeps the tag out of it.
 func checkMakefileTag(text string) []string {
 	var problems []string
 	var targets []string

@@ -92,11 +92,12 @@ internal/leadcanary/provision/instructions.go claude codex # Migration: Replace 
 internal/leadcanary/provision/provisiontest/world.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
 internal/leadcanary/scratchconfig.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
 internal/leadcanary/scratchconfig_test.go claude # Migration: Replace legacy runtime-specific provisioning and qualification inputs at cutover.
-internal/leaddaemon/devlaunch_define_linux.go claude # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
-internal/leaddaemon/devlaunch_define_linux_test.go claude # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
+internal/leaddaemon/devlaunch_define_linux.go claude codex # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
+internal/leaddaemon/devlaunch_define_linux_test.go claude codex # Migration: Remove the legacy registry provider defaults and use synthetic names in their tests at cutover.
 internal/leaddaemon/helpers_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leaddaemon/managed_rig_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leaddaemon/status_linux_test.go claude fable # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
+internal/leadholder/sandboxstart/agentkit_golden_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leadholder/screenrec/recorder_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leadholder/wire/codec_test.go claude codex # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/leadholder/wire/version_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
@@ -157,6 +158,7 @@ internal/leadsandbox/profile/inside.go claude codex # Migration: Replace the san
 internal/leadsandbox/profile/layout.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
 internal/leadsandbox/profile/nevermounted_test.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
 internal/leadsandbox/profile/runtime.go claude codex # Migration: Replace the sandbox enum, paths and fixtures with declared pack inputs at cutover.
+internal/managedprovision/agentkit_golden_linux_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/terminalconsole/live_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 internal/terminalconsole/panels.go codex # Migration: Use provider-neutral console help at cutover.
 qualification/codex/catalog_test.go codex # Migration: Move this runtime qualification case into the pack at cutover.
@@ -193,6 +195,7 @@ tests/canary_runkit_test.go anthropic claude codex # Migration: Replace existing
 tests/canary_runkit_version_test.go claude codex # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/console_first_boundary_test.go anthropic claude codex fable gpt haiku openai opus sonnet # Migration: Move the guard's vendor vocabulary into pack-owned test data at cutover.
 tests/desk_binary_test.go claude # Migration: Remove the literal repository instruction filename from this tooling check at cutover.
+tests/devlaunch_agent_kit_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/devlaunch_tag_test.go claude # Migration: Remove the literal repository instruction filename from this tooling check at cutover.
 tests/ownerchannel_tag_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.
 tests/patched_ansi_input_test.go claude # Migration: Replace existing runtime-specific test inputs and expectations at cutover.

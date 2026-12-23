@@ -94,6 +94,8 @@ type Views struct {
 
 	// The limits of a view's stream (see the constants of the same names).
 	snapshotTimeout, frameTimeout time.Duration
+	// refreshEvery is how often the desk worker reads the directory and status again.
+	refreshEvery time.Duration
 
 	mu    sync.Mutex
 	views map[string]*View
@@ -106,7 +108,8 @@ func NewViews() *Views {
 	return &Views{
 		exe: selfExe, args: []string{renderArg}, now: time.Now,
 		snapshotTimeout: snapshotTimeout, frameTimeout: frameTimeout,
-		views: map[string]*View{}, failed: map[string][]time.Time{},
+		refreshEvery: 2 * time.Second,
+		views:        map[string]*View{}, failed: map[string][]time.Time{},
 	}
 }
 

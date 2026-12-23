@@ -1,0 +1,58 @@
+#!/bin/sh
+# guard-hook: the PreToolUse hook of the dev profile. It reads one tool call as
+# JSON on stdin and answers with its exit status. 0 with no output makes no
+# decision, so the permission rules decide. 2 blocks the call.
+#
+# It denies a call that holds one fixed, harmless test word, so that a person
+# can see that the hook runs. It guards nothing else: no command, file or host.
+#
+# It also denies input it cannot read: empty input, input over the limit, text
+# that does not start with { and end with }, and a byte that JSON text cannot
+# hold (a raw control character, or one that never occurs in UTF-8). It does not
+# parse the JSON. The shell drops a NUL byte as it reads, so the hook does not
+# see one, and one cannot hide the word.
+#
+# JSON may escape a character. The provider writes lower-case letters as they
+# are, so the word holds nothing else.
+#
+# It needs only the shell, which knows a line's length once it has read the
+# line. The hook's timeout in the settings ends a line that never ends.
+LC_ALL=C
+word=ataniqguardprobe
+limit=1048576 # bytes; each line counts its newline
+
+deny() {
+  printf 'guard-hook: denied: %s\n' "$1" >&2
+  exit 2
+}
+
+# A tab and a carriage return may stand between JSON tokens.
+control=$(printf '\001-\010\013\014\016-\037') || deny 'the hook failed'
+never=$(printf '\300\301\365-\377') || deny 'the hook failed'
+
+size=0
+first=yes
+last=
+more=yes
+while [ -n "$more" ]; do
+  # read fails at the end of the input and still sets a line without a newline.
+  IFS= read -r line || more=
+  size=$((size + ${#line} + 1))
+  [ "$size" -le "$limit" ] || deny 'the input is over the size limit'
+  case $line in
+    '') continue ;;
+    *"$word"*) deny 'the call holds the test word' ;;
+    *[$control$never]*) deny 'the input is not JSON text' ;;
+  esac
+  if [ -n "$first" ]; then
+    case $line in
+      '{'*) first= ;;
+      *) deny 'the input is not a JSON object' ;;
+    esac
+  fi
+  last=$line
+done
+case $last in
+  *'}') exit 0 ;;
+esac
+deny 'the input is empty or cut short'

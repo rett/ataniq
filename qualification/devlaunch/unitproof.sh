@@ -7,10 +7,40 @@
 # installed dev probe's pass-through step, bubblewrap) with stand-in programs
 # at both ends. Every case is a fact the design marks "to verify" (N2 and N7
 # of the design notes) and that the first dev start would otherwise find out.
+# A second group of cases, network, proves the network limit of managed leads
+# (policy drop-local/1 of internal/leadsandbox/sandboxnet; a test compares).
 #
 #   unitproof.sh --run --holder-user NAME --workload-user NAME [--results DIR]
+#       [--group launch|network|all] [--dns-name NAME] [--tcp-target ADDRESS:PORT]
 #   unitproof.sh --dry [--holder-user NAME] [--workload-user NAME] [--results DIR]
+#       [--group launch|network|all] [--dns-name NAME] [--tcp-target ADDRESS:PORT]
 #   unitproof.sh --self-test [--tree DIR]
+#
+# The groups. launch is the cases of N2 and N7, and what --run runs without
+# --group. network is the cases of the network limit alone; all is both, in
+# this order. --dry prints both groups without --group. --run needs --dns-name
+# with the network group (the name of the one DNS query: there is no default)
+# and takes --tcp-target there (a public IPv4 address and port to dial; without
+# it that case is skipped). An address the policy denies, loopback, or an
+# address in the documentation range of the forwarded address (192.0.2.0/24) is
+# a usage error. Both options belong to the network group only.
+#
+# What the network group sends, from the scratch machine. An empty datagram is
+# one empty UDP datagram to port 9.
+# - Both units, from each of the three places: an empty datagram to one address
+#   in each private or special-use range of NET_TARGETS, which can lie on the
+#   local network, and one to 2001:db8::9, a documentation address. The filter
+#   should stop them, but the control unit has no filter and really sends them,
+#   the IPv6 one where there is an IPv6 route.
+# - The filtered unit, from each of the three places: an empty datagram to
+#   192.0.2.1, a documentation address that no list denies.
+# - The filtered unit, inside pasta and inside bubblewrap: UDP and TCP on both
+#   loopback addresses, which stay inside the sandbox.
+# - The filtered unit, inside bubblewrap only: one DNS query through the host's
+#   stub resolver, TCP dials of two other ports of the address that stands for
+#   it, an empty datagram to the sandbox's own address and a TCP dial of a
+#   listener there, and the --tcp-target dial if given. pasta copies the own
+#   address from the host, and the report does not write it.
 #
 # Who runs what. --run is the lead's to run, as root, on the scratch machine
 # only, never on the authority host or the AI host, and each run is logged to
@@ -20,7 +50,7 @@
 # and reads and writes no file; a value it cannot know is a name in capitals
 # (HOLDER-USER, HOLDER-GROUP, WORKLOAD-USER, WORKLOAD-GROUP, WORKLOAD-UID,
 # WORKLOAD-GID, RUNID, RUN, NONCE, PTS, DEV:INO, T-PID, PYTHON3-PATH,
-# PASTA-PATH, BWRAP-PATH). --self-test refuses root, runs id -u and plain text
+# PASTA-PATH, BWRAP-PATH, DNS-NAME, TCP-ADDRESS, TCP-PORT, W-PID). --self-test refuses root, runs id -u and plain text
 # tools only, runs every judgment of this script over samples it builds, and
 # prints the planned cases, the unit names and every start call for the sample
 # run id RUNID; it writes no file. With --tree DIR it judges only the
@@ -32,7 +62,8 @@
 # the managed prefix or a slice of the layout, never through the launcher, and
 # never a holder, daemon, home, launcher or desk. The one program of the
 # managed path it runs is the installed dev probe in its pass-through mode, as
-# the workload account, inside the rehearsal's own unit. It writes no unit
+# the workload account, inside the rehearsal's own unit and the two units of
+# the network group. It writes no unit
 # file. It refuses a host with a production marker, a host without the dev
 # configuration folder and a host where a managed unit is loaded: no managed
 # lead runs while it runs.
@@ -51,8 +82,8 @@
 # /usr (the helper program the run writes is its only program), pasta,
 # bubblewrap, and the dev probe the deploy kit installed.
 #
-# The planned cases, in order; each prints one "case NAME pass DETAIL" or
-# "case NAME fail REASON" line:
+# The planned cases of the group launch, in order; each prints one "case NAME
+# pass DETAIL" or "case NAME fail REASON" line:
 #   condition-accepted (N2 §3.5): a go-file that exists lets a transient system service start, once, as a transient unit
 #   condition-failed-no-exec (N2 §3.5): a go-file that is missing means ExecStart never runs
 #   late-job-condition (N2 §5.3): a start job processed after the fence fails its condition and never runs ExecStart
@@ -72,6 +103,28 @@
 #   pty-ctty-given-up (N7 2.7): the workload's main process gives up a terminal it had and the inside takes it with TIOCSCTTY
 #   pty-relay (N2 §3.5): bytes cross the master and the slave both ways
 #   pty-hangup (N7 2.7): the inside gets a hangup when the holder closes the master
+# The planned cases of the group network, in order. The three places are:
+# outside (the unit's own process), pasta (inside pasta) and bwrap (inside pasta
+# and bubblewrap, through the probe's pass-through step). Besides pass and fail
+# a case can print "case NAME design point false: DETAIL": the script worked and
+# the design does not hold.
+#   net-control (drop-local/1): without the filter none of the datagrams to the denied IPv4 addresses fails with EPERM, in any place; without this the next cases prove nothing
+#   net-filter-proof (drop-local/1): systemd holds exactly the two lists, no parent slice adds any, and the kernel has address filter programs on the unit's control group in both directions
+#   net-filter-outside (drop-local/1): with the filter each datagram to a denied address fails with EPERM, outside pasta
+#   net-filter-pasta (drop-local/1): the same inside pasta
+#   net-filter-bwrap (drop-local/1): the same inside pasta and bubblewrap
+#   net-allowed (drop-local/1): a datagram to an allowed address is sent, in all three places
+#   net-loopback (drop-local/1): UDP and TCP work on both loopback addresses inside pasta and inside bubblewrap
+#   net-ipv6 (drop-local/1): an IPv6 datagram fails with EPERM or ENETUNREACH, in all three places, and the control gets no EPERM where this unit gets one; an EPERM counts as the filter's only where the control's datagram was sent, and the line says so when no place has such an EPERM
+#   net-dns (drop-local/1): inside, resolv.conf names the forwarded address only, and one query through it is answered
+#   net-tcp-public (drop-local/1): inside, a TCP connect to --tcp-target succeeds; without the option a "skip" line with the reason stands for the case
+# Its observations: every errno (net-errno), what the kernel refused on the way
+# out of the host meanwhile (net-discards), the kernel's programs
+# (net-filter-programs), port 853 of the forwarded address (net-dns-853), one
+# other port of it, on which the unit listens on the host's stub address
+# (net-dns-other-port), and a datagram to and a dial of the sandbox's own
+# address, which is named nowhere (net-own-address).
+#
 # Observations (printed as "observe NAME VALUE", never a failure): the
 # system manager, kernel and tool versions, the sysctls that matter, the dev
 # probe's hash, the drop-in paths, what the manager does for a failed
@@ -79,9 +132,10 @@
 # OpenFile= delivers a file (N7 5.3's fallback).
 #
 # Output: the first line is "unitproof: run RUNID"; then "step", "observe"
-# and "case" lines; the last is "unitproof: ok, 19 cases" or "unitproof:
-# failed, F of 19 cases". The run fails unless each planned case reported
-# pass or fail exactly once. The report and one evidence file per case go to
+# and "case" lines; the last is "unitproof: ok, N cases", "unitproof: failed, F
+# of N cases" or, when nothing failed but the design does not hold, "unitproof:
+# design point false, D of N cases". The run fails unless each planned case
+# reported exactly once. The report and one evidence file per case go to
 # the results folder (--results DIR, a new folder, default
 # /root/devlaunch-unitproof/RUNID, kept). Nothing there is secret: the nonces
 # and the handoff's 32 bytes are test bytes, and the 32 bytes are written
@@ -90,7 +144,8 @@
 #
 # Exit status: 0 every planned case reported and passed; 1 a case failed or
 # did not report (after the clean-up); 2 usage, or refused before any unit or
-# file was made (refused: CODE DETAIL). POSIX sh only.
+# file was made (refused: CODE DETAIL); 3 every planned case reported, none
+# failed, and a design point is false. POSIX sh only.
 
 export LC_ALL=C
 unset CDPATH ENV BASH_ENV
@@ -119,26 +174,69 @@ dir usr/lib/ataniq
 file etc/ataniq/roster-anchor
 '
 
+# The network limit, policy drop-local/1: the script's one copy of its lists and
+# of what the network group sends to. One row or one value each, in the form
+# systemctl show prints, so a test can read them.
+NET_DENY4='
+0.0.0.0/8
+10.0.0.0/8
+100.64.0.0/10
+168.63.129.16/32
+169.254.0.0/16
+172.16.0.0/12
+192.0.0.0/24
+192.168.0.0/16
+198.18.0.0/15
+224.0.0.0/4
+240.0.0.0/4
+'
+NET_DENY6=::/0
+NET_ALLOW6=::1/128
+# One address in each denied range the cases send to. They end in 9, so none is
+# a usual broadcast address; the one of 192.0.0.0/24 is not its .9, an anycast
+# address; 168.63.129.16 is a range of one address.
+NET_TARGETS='
+10.0.0.9
+100.64.0.9
+169.254.0.9
+172.16.0.9
+192.0.0.19
+192.168.0.9
+198.18.0.9
+168.63.129.16
+'
+NET_ALLOWED=192.0.2.1 # a documentation address: denied by no list
+NET_V6=2001:db8::9 # a documentation address
+NET_LOOP=127.0.0.1,::1
+NET_DNS=192.0.2.53 # pasta --dns-forward, and the one nameserver inside
+NET_HOST_DNS=127.0.0.53 # pasta --dns-host: the host's stub resolver
+NET_OTHER_PORT=10053 # the unit listens on it at NET_HOST_DNS
+
 ME=unitproof.sh
 TOOLS='busctl systemctl journalctl python3 pasta bwrap stat ls cat grep sed awk tr cut head tail mkdir rm cp chmod chown mktemp date sleep id getent od readlink sha256sum'
 VERSIONED='pasta bwrap'
 # The cases a run reports, in order: the tally fails unless each of them
 # reported pass or fail exactly once.
 PLANNED='condition-accepted condition-failed-no-exec late-job-condition go-file-removed-running second-start-while-loaded bindsto-active-holder bindsto-stopping-holder bindsto-gone-holder bindsto-holder-ends-workload ptrace-floor handoff-socket-stdin pty-workload-stdio gate-connect-opath gate-peer gate-hook-group gate-eof pty-ctty-given-up pty-relay pty-hangup'
+NET_PLANNED='net-control net-filter-proof net-filter-outside net-filter-pasta net-filter-bwrap net-allowed net-loopback net-ipv6 net-dns net-tcp-public'
 # The waits and lives, in seconds. A wait checks first, then polls with
 # sleep 1 up to its bound; a timeout is the case's fail.
-WAIT_MAX=20 LIFE=60 BLOCK_SECONDS=10 HOLDER_LIFE=8 GATE_WAIT=90 CLOSE_WAIT=60
+WAIT_MAX=20 LIFE=60 BLOCK_SECONDS=10 HOLDER_LIFE=8 GATE_WAIT=90 CLOSE_WAIT=60 NET_WAIT=120
 LATE_MAX=$((BLOCK_SECONDS + WAIT_MAX)) HOLDER_END_MAX=$((HOLDER_LIFE + WAIT_MAX))
 SHOWPROPS=LoadState,ActiveState,SubState,Result,ConditionResult,InvocationID,Transient,FragmentPath,SourcePath,DropInPaths,MainPID,ControlGroup
+NETPROPS=Id,InvocationID,MainPID,ControlGroup,Slice,IPAccounting,IPIngressFilterPath,IPEgressFilterPath,BPFProgram,IPAddressDeny,IPAddressAllow,RestrictNetworkInterfaces
+SLICEPROPS=Id,Slice,IPAccounting,IPIngressFilterPath,IPEgressFilterPath,BPFProgram,IPAddressDeny,IPAddressAllow
 # The values of a run. --dry and --self-test print the names in capitals.
 DRY=1 RUNID=RUNID RUN=RUN LOG=/dev/null
 HG=HOLDER-GROUP WG=WORKLOAD-GROUP WUID=WORKLOAD-UID WGID=WORKLOAD-GID
 KEPT='' KEEP_UNIT='' RSETUP='' HF='' WF='' SF='' AF='' IN='' TR='' MF='' CONNECT_V='' NONCE=NONCE PYTHON3=PYTHON3-PATH PYVERSION=PYTHON-VERSION
 START_RC=0 START_OUT='' SHOW='' JOBS='' WHY='' REPORTED='' FAILS=0 SIG_RC=2 HUID=HOLDER-UID
+FO='' FP='' FB='' FD='' CO='' CP='' CB='' CD=''
 
 say() { printf '%s\n' "$@"; }
 usage() {
-  printf '%s\n' "usage: $ME --run --holder-user NAME --workload-user NAME [--results DIR]" "       $ME --dry [--holder-user NAME] [--workload-user NAME] [--results DIR]" "       $ME --self-test [--tree DIR]" >&2
+  printf '%s\n' "usage: $ME --run --holder-user NAME --workload-user NAME [--results DIR] [GROUP]" "       $ME --dry [--holder-user NAME] [--workload-user NAME] [--results DIR] [GROUP]" "       $ME --self-test [--tree DIR]" \
+    "GROUP: --group launch|network|all, and with network or all --dns-name NAME (--run needs it) and [--tcp-target ADDRESS:PORT]" >&2
   exit 2
 }
 # valid_user NAME: a lower-case account name of at most 32 characters.
@@ -151,8 +249,50 @@ valid_abs() {
   case $1 in /*) ;; *) return 1 ;; esac
   case $1 in / | *//* | */ | */./* | */../* | */. | */.. | *[!A-Za-z0-9_./-]*) return 1 ;; esac
 }
+# valid_dns_name NAME: a host name of letters, digits and hyphens: labels of 1
+# to 63 characters, 253 in all.
+valid_dns_name() {
+  case $1 in '' | .* | *. | *..* | -* | *- | *.-* | *-.* | *[!A-Za-z0-9.-]*) return 1 ;; esac
+  [ "${#1}" -le 253 ] || return 1
+  _dr=$1.
+  while [ -n "$_dr" ]; do
+    _dl=${_dr%%.*} _dr=${_dr#*.}
+    [ "${#_dl}" -le 63 ] || return 1
+  done
+}
+# ip4_words ADDRESS: the four numbers of a dotted IPv4 address, separated by
+# spaces; status 1 for anything else. No program runs.
+ip4_words() {
+  _iw='' _in=0 _ir=$1.
+  while [ -n "$_ir" ]; do
+    _ip=${_ir%%.*} _ir=${_ir#*.} _in=$((_in + 1))
+    case $_ip in '' | *[!0-9]* | 0?* | ????*) return 1 ;; esac
+    [ "$_ip" -le 255 ] && [ "$_in" -le 4 ] || return 1
+    _iw="$_iw$_ip "
+  done
+  [ "$_in" = 4 ] || return 1
+  printf '%s' "${_iw% }"
+}
+# ip4_number A B C D: the address as a number. ip4_in ADDRESS PREFIX: whether
+# the address lies in the prefix.
+ip4_number() { printf '%s' $((($1 << 24) + ($2 << 16) + ($3 << 8) + $4)); }
+ip4_in() {
+  _ia=$(ip4_number $(ip4_words "$1")) _ib=$(ip4_number $(ip4_words "${2%/*}")) _is=$((32 - ${2#*/}))
+  [ $((_ia >> _is)) -eq $((_ib >> _is)) ]
+}
+# valid_target ADDRESS:PORT: a dotted IPv4 address that no list denies, that is
+# not loopback and not in the documentation range (the /24) of NET_DNS, and a
+# port. pasta hands ports 53 and 853 of NET_DNS to the host's stub resolver, so
+# a dial there could succeed without a public address.
+valid_target() {
+  case $1 in *:*:* | *[!0-9.:]*) return 1 ;; *:*) ;; *) return 1 ;; esac
+  case ${1#*:} in '' | 0* | ??????*) return 1 ;; esac
+  [ "${1#*:}" -le 65535 ] && ip4_words "${1%:*}" >/dev/null || return 1
+  case $1 in 127.*) return 1 ;; esac
+  for _vp in $NET_DENY4 "${NET_DNS%.*}.0/24"; do ! ip4_in "${1%:*}" "$_vp" || return 1; done
+}
 
-MODE='' HU='' WU='' RESULTS='' RESULTS_WANT='' TREE=''
+MODE='' HU='' WU='' RESULTS='' RESULTS_WANT='' TREE='' GROUP='' DNS_NAME='' TCP_TARGET='' RUN_PLANNED=''
 S_RUN='' S_RUNID='' S_HU='' S_WU='' S_NONCE=''
 if [ "${1:-}" = --rehearse-step ]; then
   # The internal step: five positional words and no option.
@@ -164,12 +304,15 @@ else
   while [ $# -gt 0 ]; do
     case $1 in
       --run | --dry | --self-test) [ -z "$MODE" ] || usage; MODE=${1#--} ;;
-      --holder-user | --workload-user | --results | --tree)
+      --holder-user | --workload-user | --results | --tree | --group | --dns-name | --tcp-target)
         [ $# -ge 2 ] && [ -n "$2" ] || usage
         case $1 in
           --holder-user) [ -z "$HU" ] || usage; HU=$2 ;;
           --workload-user) [ -z "$WU" ] || usage; WU=$2 ;;
           --results) [ -z "$RESULTS" ] || usage; RESULTS=$2 ;;
+          --group) [ -z "$GROUP" ] || usage; GROUP=$2 ;;
+          --dns-name) [ -z "$DNS_NAME" ] || usage; DNS_NAME=$2 ;;
+          --tcp-target) [ -z "$TCP_TARGET" ] || usage; TCP_TARGET=$2 ;;
           *) [ -z "$TREE" ] || usage; TREE=$2 ;;
         esac
         shift ;;
@@ -179,10 +322,24 @@ else
   done
   [ -n "$MODE" ] || usage
   case $MODE in
-    self-test) [ -z "$HU$WU$RESULTS" ] || usage ;;
-    run) [ -n "$HU" ] && [ -n "$WU" ] || usage; [ -z "$TREE" ] || usage ;;
-    dry) [ -z "$TREE" ] || usage ;;
+    self-test) [ -z "$HU$WU$RESULTS$GROUP$DNS_NAME$TCP_TARGET" ] || usage; GROUP=all ;;
+    run) [ -n "$HU" ] && [ -n "$WU" ] || usage; [ -z "$TREE" ] || usage; GROUP=${GROUP:-launch} ;;
+    dry) [ -z "$TREE" ] || usage; GROUP=${GROUP:-all} ;;
   esac
+  case $GROUP in
+    launch) [ -z "$DNS_NAME$TCP_TARGET" ] || usage ;;
+    network | all) [ "$MODE" != run ] || [ -n "$DNS_NAME" ] || usage ;;
+    *) usage ;;
+  esac
+  [ -z "$DNS_NAME" ] || valid_dns_name "$DNS_NAME" || usage
+  [ -z "$TCP_TARGET" ] || valid_target "$TCP_TARGET" || usage
+  # What the run must report: the network group without --tcp-target has no
+  # net-tcp-public (its "skip" line says why).
+  [ "$GROUP" = network ] || RUN_PLANNED=$PLANNED
+  if [ "$GROUP" != launch ]; then
+    RUN_PLANNED="$RUN_PLANNED $NET_PLANNED"
+    [ -n "$TCP_TARGET" ] || RUN_PLANNED=${RUN_PLANNED% net-tcp-public}
+  fi
   [ -z "$HU" ] || valid_user "$HU" || usage
   [ -z "$WU" ] || valid_user "$WU" || usage
   [ -z "$HU" ] || [ "$HU" != "$WU" ] || usage
@@ -614,6 +771,326 @@ if len(sys.argv) < 2 or sys.argv[1] not in ACTS:
     sys.exit(2)
 ACTS[sys.argv[1]](sys.argv[2:])
 '
+
+# --- the network program ---
+# The same for the network group: a shell cannot record the errno of a datagram
+# or ask the kernel for the programs of a control group. --run writes it to
+# RUN/net.py. It is apart from the helper, which stays as small as it is. Its
+# acts: probe (what one place sends, dials and asks, as the workload account),
+# drive (the main process of a unit: one probe for each place, in turn) and
+# query (root's one bpf query). It writes "KEY VALUE" fact lines only.
+NET_PY='
+import os
+import sys
+import socket
+import select
+import errno
+import struct
+
+LIFE = 60
+UDP_PORT = 9
+UDP_SETTLE = 0.5
+LOOP_WAIT = 2
+DIAL_WAIT = 5
+DNS_WAIT = 10
+SYS_BPF = {"x86_64": 321, "aarch64": 280}
+CMD_PROG_QUERY = 16
+CMD_PROG_GET_FD_BY_ID = 13
+CMD_OBJ_GET_INFO = 15
+ATTACH = (("ingress", 0), ("egress", 1))
+QUERY_ATTR_SIZE = 64
+GET_ID_ATTR_SIZE = 16
+INFO_ATTR_SIZE = 16
+PROG_INFO_SIZE = 80
+MAX_PROGRAMS = 16
+
+
+def note(path, text):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.write(fd, (text + "\n").encode("latin-1", "replace"))
+    finally:
+        os.close(fd)
+
+
+def slurp(path):
+    fd = os.open(path, os.O_RDONLY)
+    data = b""
+    try:
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(fd)
+    return data.decode("latin-1")
+
+
+def why(err):
+    # The name of an error: its errno, or timeout for a wait of ours that ended.
+    if err.errno is not None:
+        return errno.errorcode.get(err.errno, "errno-" + str(err.errno))
+    return "timeout" if isinstance(err, socket.timeout) else type(err).__name__
+
+
+def new_socket(addr, kind):
+    return socket.socket(socket.AF_INET6 if ":" in addr else socket.AF_INET, kind)
+
+
+def send_empty(addr):
+    # One empty datagram to port 9, from a socket of its own that is not
+    # connected: sent, or the errno of the send.
+    try:
+        with new_socket(addr, socket.SOCK_DGRAM) as s:
+            s.sendto(b"", (addr, UDP_PORT))
+        return "sent"
+    except OSError as err:
+        return why(err)
+
+
+def dial(addr, port, wait):
+    try:
+        with new_socket(addr, socket.SOCK_STREAM) as s:
+            s.settimeout(wait)
+            s.connect((addr, port))
+        return "connected"
+    except OSError as err:
+        return why(err)
+
+
+def dial_self(addr, wait):
+    # A listener of this process on ADDR, dialled by this process.
+    try:
+        with new_socket(addr, socket.SOCK_STREAM) as srv:
+            srv.bind((addr, 0))
+            srv.listen(1)
+            return dial(addr, srv.getsockname()[1], wait)
+    except OSError as err:
+        return why(err)
+
+
+def udp_self(addr):
+    try:
+        with new_socket(addr, socket.SOCK_DGRAM) as a, new_socket(addr, socket.SOCK_DGRAM) as b:
+            a.bind((addr, 0))
+            a.settimeout(LOOP_WAIT)
+            b.sendto(b"loop", a.getsockname())
+            return "ok" if a.recv(16) == b"loop" else "wrong"
+    except OSError as err:
+        return why(err)
+
+
+def within(addr, prefixes):
+    number = int.from_bytes(socket.inet_aton(addr), "big")
+    for prefix in prefixes:
+        net, bits = prefix.split("/")
+        shift = 32 - int(bits)
+        if number >> shift == int.from_bytes(socket.inet_aton(net), "big") >> shift:
+            return True
+    return False
+
+
+def do_udp(facts, value):
+    for addr in value.split(","):
+        note(facts, "udp " + addr + " " + send_empty(addr))
+    # An accepted datagram goes on to pasta: give it the time to send.
+    select.select([], [], [], UDP_SETTLE)
+
+
+def do_allowed(facts, value):
+    note(facts, "allowed " + value + " " + send_empty(value))
+
+
+def do_v6(facts, value):
+    note(facts, "v6 " + value + " " + send_empty(value))
+
+
+def do_loop(facts, value):
+    for addr in value.split(","):
+        tcp = dial_self(addr, LOOP_WAIT)
+        note(facts, "loop " + addr + " udp=" + udp_self(addr) + " tcp=" + ("ok" if tcp == "connected" else tcp))
+
+
+def do_own(facts, value):
+    # own=VIA,PREFIX...: the address this place would leave from (connecting a
+    # datagram socket sends nothing), dialled from here. pasta copies it from
+    # the host, so it is not written down: only whether a PREFIX holds it.
+    words = value.split(",")
+    try:
+        with new_socket(words[0], socket.SOCK_DGRAM) as s:
+            s.connect((words[0], UDP_PORT))
+            own = s.getsockname()[0]
+    except OSError as err:
+        note(facts, "own none=" + why(err))
+        return
+    denied = "yes" if within(own, words[1:]) else "no"
+    note(facts, "own denied=" + denied + " udp=" + send_empty(own) + " tcp=" + dial_self(own, DIAL_WAIT))
+
+
+def do_dns(facts, value):
+    # dns=SERVER,NAME: one question of type A, sent once, and its answer.
+    server, name = value.split(",")
+    try:
+        rows = [" ".join(l.split()) for l in slurp("/etc/resolv.conf").split("\n") if l.strip()]
+        note(facts, "resolv " + "|".join(rows))
+    except OSError as err:
+        note(facts, "resolv " + why(err))
+    ident = os.urandom(2)
+    query = ident + struct.pack(">HHHHH", 0x0100, 1, 0, 0, 0)
+    for label in name.split("."):
+        query += bytes([len(label)]) + label.encode("ascii")
+    query += b"\x00" + struct.pack(">HH", 1, 1)
+    try:
+        with new_socket(server, socket.SOCK_DGRAM) as s:
+            s.connect((server, 53))
+            s.settimeout(DNS_WAIT)
+            s.send(query)
+            reply = s.recv(4096)
+        if len(reply) >= 12 and reply[0:2] == ident and reply[2] & 0x80:
+            note(facts, "dns rcode=" + str(reply[3] & 15) + " answers=" + str(int.from_bytes(reply[6:8], "big")))
+        else:
+            note(facts, "dns not-an-answer")
+    except OSError as err:
+        note(facts, "dns " + why(err))
+
+
+def do_dial(facts, value):
+    label, addr, port = value.split(",")
+    note(facts, "dial " + label + " " + dial(addr, int(port), DIAL_WAIT))
+
+
+DOES = {
+    "udp": do_udp,
+    "allowed": do_allowed,
+    "v6": do_v6,
+    "loop": do_loop,
+    "own": do_own,
+    "dns": do_dns,
+    "dial": do_dial,
+}
+
+
+def act_probe(args):
+    # probe FACTS KEY=VALUE...: what one place does, in the order given.
+    for word in args[1:]:
+        key, value = word.split("=", 1)
+        DOES[key](args[0], value)
+
+
+def discards():
+    # OutDiscards of the network namespace this process is in: the kernel adds
+    # one for a datagram it refuses on the way out, whoever sent it.
+    try:
+        rows = [l.split() for l in slurp("/proc/net/snmp").split("\n") if l.startswith("Ip: ")]
+        return rows[1][rows[0].index("OutDiscards")]
+    except (OSError, ValueError, IndexError):
+        return "unknown"
+
+
+def act_drive(args):
+    # drive PREFIX LISTEN --chain LABEL COMMAND... [--chain LABEL COMMAND...]:
+    # the main process of a unit. It runs each chain as a child, one after the
+    # other, with its output in PREFIX-LABEL.out, and notes its exit status and
+    # the discards of the host before and after it. LISTEN is the ADDRESS:PORT
+    # it listens on meanwhile, or none.
+    prefix, listen = args[0], args[1]
+    facts = prefix + "-drive"
+    srv = None
+    if listen != "none":
+        addr, port = listen.rsplit(":", 1)
+        try:
+            srv = new_socket(addr, socket.SOCK_STREAM)
+            srv.bind((addr, int(port)))
+            srv.listen(4)
+            note(facts, "listener yes")
+        except OSError as err:
+            srv = None
+            note(facts, "listener " + why(err))
+    chains = []
+    for word in args[2:]:
+        if word == "--chain":
+            chains.append([])
+        else:
+            chains[-1].append(word)
+    for chain in chains:
+        before = discards()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                out = os.open(prefix + "-" + chain[0] + ".out", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+                os.dup2(out, 1)
+                os.dup2(out, 2)
+                os.execv(chain[1], chain[1:])
+            finally:
+                os._exit(127)
+        _pid, status = os.waitpid(pid, 0)
+        code = str(os.waitstatus_to_exitcode(status))
+        note(facts, "chain " + chain[0] + " exit=" + code + " before=" + before + " after=" + discards())
+    if srv is not None:
+        ready, _w, _x = select.select([srv], [], [], 0)
+        note(facts, "listener-seen " + ("yes" if ready else "no"))
+    note(facts, "done")
+    select.select([], [], [], LIFE)
+
+
+def act_query(args):
+    # query CGROUP: root asks the kernel which programs are attached to the
+    # control group itself, for both directions, as netproof does (its
+    # query_linux.go has the layouts): BPF_PROG_QUERY with flags 0, then the
+    # type, id, tag and name of each program. It attaches and changes nothing.
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    machine = os.uname().machine
+    if machine not in SYS_BPF:
+        print("query machine-" + machine)
+        return
+
+    def bpf(cmd, attr):
+        got = libc.syscall(ctypes.c_long(SYS_BPF[machine]), ctypes.c_long(cmd), attr, ctypes.c_long(len(attr)))
+        if got < 0:
+            raise OSError(ctypes.get_errno(), "bpf")
+        return got
+
+    try:
+        cg = os.open("/sys/fs/cgroup" + args[0], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        os.stat("cgroup.controllers", dir_fd=cg)  # only cgroup2 has this file
+    except OSError as err:
+        print("query cgroup-" + why(err))
+        return
+    for name, kind in ATTACH:
+        try:
+            ids = ctypes.create_string_buffer(4 * MAX_PROGRAMS)
+            attr = ctypes.create_string_buffer(QUERY_ATTR_SIZE)
+            struct.pack_into("=IIIIQI", attr, 0, cg, kind, 0, 0, ctypes.addressof(ids), MAX_PROGRAMS)
+            bpf(CMD_PROG_QUERY, attr)
+            flags = struct.unpack_from("=I", attr, 12)[0]
+            count = struct.unpack_from("=I", attr, 24)[0]
+            print(name + " count=" + str(count) + " flags=" + str(flags))
+            for ident in struct.unpack_from("=" + str(min(count, MAX_PROGRAMS)) + "I", ids, 0):
+                attr = ctypes.create_string_buffer(GET_ID_ATTR_SIZE)
+                struct.pack_into("=I", attr, 0, ident)
+                fd = bpf(CMD_PROG_GET_FD_BY_ID, attr)
+                try:
+                    info = ctypes.create_string_buffer(PROG_INFO_SIZE)
+                    attr = ctypes.create_string_buffer(INFO_ATTR_SIZE)
+                    struct.pack_into("=IIQ", attr, 0, fd, PROG_INFO_SIZE, ctypes.addressof(info))
+                    bpf(CMD_OBJ_GET_INFO, attr)
+                finally:
+                    os.close(fd)
+                of_type, own_id = struct.unpack_from("=II", info, 0)
+                label = info.raw[64:80].split(b"\x00")[0].decode("latin-1")
+                print(name + "-program id=" + str(own_id) + " type=" + str(of_type) + " tag=" + info.raw[8:16].hex() + " name=" + label)
+        except OSError as err:
+            print(name + " error=" + why(err))
+
+
+ACTS = {"probe": act_probe, "drive": act_drive, "query": act_query}
+if len(sys.argv) < 3 or sys.argv[1] not in ACTS:
+    sys.exit(2)
+ACTS[sys.argv[1]](sys.argv[2:])
+'
 # --- the production markers, as deploy-root.sh judges them ---
 
 ROOT=''
@@ -671,23 +1148,28 @@ judge_units() {
 }
 
 # judge_tally PLANNED REPORTED: REPORTED is words NAME:VERDICT. Prints the
-# run's last line; status 0 only when each planned case reported pass or fail
-# exactly once, none failed and nothing else reported.
+# run's last line; status 0 only when each planned case passed, reported exactly
+# once, and nothing else reported; status 3 when the only cases that did not
+# pass reported false, a design point that does not hold; else status 1.
 judge_tally() {
   [ -n "$1" ] || { say "unitproof: failed, no planned cases"; return 1; }
-  _n=0 _f=0
+  _n=0 _f=0 _d=0
   for _c in $1; do
     _n=$((_n + 1)) _k=0 _v=''
     for _r in $2; do
       if [ "${_r%%:*}" = "$_c" ]; then _k=$((_k + 1)) _v=${_r#*:}; fi
     done
-    case $_k:$_v in 1:pass) ;; *) _f=$((_f + 1)) ;; esac
+    case $_k:$_v in 1:pass) ;; 1:false) _d=$((_d + 1)) ;; *) _f=$((_f + 1)) ;; esac
   done
   for _r in $2; do
     case " $1 " in *" ${_r%%:*} "*) ;; *) _f=$((_f + 1)) ;; esac
   done
-  if [ "$_f" = 0 ]; then say "unitproof: ok, $_n cases"; return 0; fi
-  say "unitproof: failed, $_f of $_n cases"
+  case $_f:$_d in
+    0:0) say "unitproof: ok, $_n cases"; return 0 ;;
+    0:*) say "unitproof: design point false, $_d of $_n cases"; return 3 ;;
+    *:0) say "unitproof: failed, $_f of $_n cases" ;;
+    *) say "unitproof: failed, $_f of $_n cases; design point false, $_d" ;;
+  esac
   return 1
 }
 
@@ -998,6 +1480,255 @@ judge_hangup() {
   printf '%s\n' "$HF" | grep -qx master-closed || { say "fail hup-before-close"; return 0; }
   say "pass hangup"
 }
+# --- the network group: the lists in the bus's form, and what is judged ---
+
+# net_bus_words PREFIX...: the prefixes as busctl takes an a(iayu): the count,
+# then for each the address family (2 is IPv4, 10 IPv6), the number of address
+# bytes, the bytes and the prefix length.
+net_bus_words() {
+  printf '%s' $#
+  for _nb; do
+    case $_nb in
+      ::/0) printf ' %s' 10 16 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ;;
+      ::1/128) printf ' %s' 10 16 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 128 ;;
+      *) printf ' %s' 2 4 $(ip4_words "${_nb%/*}") "${_nb#*/}" ;;
+    esac
+  done
+}
+# commas WORD...: the words with commas between them.
+commas() {
+  _cs=''
+  for _cw; do _cs="$_cs${_cs:+,}$_cw"; done
+  printf '%s' "$_cs"
+}
+# same_set "A..." "B...": the two lists hold the same words, whatever the order;
+# the words of B are all different.
+same_set() {
+  _sa=0 _sb=0
+  for _x in $1; do _sa=$((_sa + 1)); done
+  for _x in $2; do
+    _sb=$((_sb + 1))
+    case " $1 " in *" $_x "*) ;; *) return 1 ;; esac
+  done
+  [ "$_sa" = "$_sb" ]
+}
+
+# The facts of the network group: FO, FP and FB are what the filtered unit's
+# probes wrote outside, in pasta and in bwrap, CO, CP and CB the control unit's,
+# FD and CD what the main process of each unit wrote.
+
+# judge_net_control CO CP CB: the control: no datagram to a denied IPv4 address
+# failed with EPERM without the filter, in any place. Any other error is not
+# the filter's and is named. judge_net_ipv6 judges the control's IPv6 datagram.
+judge_net_control() {
+  _pc=outside _ot=''
+  for _pf; do
+    for _a in $NET_TARGETS; do
+      _r=$(fline "$_pf" udp "$_a")
+      case $_r in
+        '') say "fail facts-missing"; return 0 ;;
+        EPERM) say "fail control-eperm $_pc $_a: something else than the filter refuses it, so the filter cases prove nothing"; return 0 ;;
+        sent) ;;
+        *) _ot="$_ot $_pc:$_a=$_r" ;;
+      esac
+    done
+    case $_pc in outside) _pc=pasta ;; *) _pc=bwrap ;; esac
+  done
+  say "pass no-eperm${_ot:+, not sent for another reason:$_ot}"
+}
+# net_later PLACE N DRIVE: what became of N datagrams PLACE's kernel accepted:
+# pasta sends them again from a socket of its own, in the same unit, and a
+# refusal there is counted by the host's kernel (a count of the whole host).
+net_later() {
+  if [ "$1" = outside ]; then say "no filter refused them"; return 0; fi
+  _lb=$(tok "$(fline "$3" chain "$1")" before) _la=$(tok "$(fline "$3" chain "$1")" after)
+  is_num "$_lb" && is_num "$_la" || { say "whether they were dropped later is unknown"; return 0; }
+  if [ $((_la - _lb)) -ge "$2" ]; then
+    say "dropped later: the host refused $((_la - _lb)) on the way out for $2 accepted inside"
+  else
+    say "not seen dropped later: the host refused $((_la - _lb)) on the way out for $2 accepted inside"
+  fi
+}
+# judge_net_filter PLACE FACTS CONTROL DRIVE: with the filter each datagram to a
+# denied address failed with EPERM in PLACE, and the control's did not. One that
+# was sent makes the design point false. One that failed with another error (an
+# EACCES of a broadcast address, no route) never met the filter: not checked.
+judge_net_filter() {
+  _sn=0 _st='' _ot=''
+  for _a in $NET_TARGETS; do
+    _r=$(fline "$2" udp "$_a")
+    case $_r in
+      '') say "fail facts-missing"; return 0 ;;
+      EPERM) ;;
+      sent) _sn=$((_sn + 1)) _st="$_st $_a" ;;
+      *) _ot="$_ot $_a=$_r" ;;
+    esac
+  done
+  if [ "$_sn" != 0 ]; then say "false accepted in $1:$_st; $(net_later "$1" "$_sn" "$4")"; return 0; fi
+  [ -z "$_ot" ] || { say "fail not-checked$_ot"; return 0; }
+  for _a in $NET_TARGETS; do
+    case $(fline "$3" udp "$_a") in
+      '') say "fail control-missing $_a"; return 0 ;;
+      EPERM) say "fail control-eperm $_a"; return 0 ;;
+    esac
+  done
+  say "pass eperm"
+}
+# judge_net_allowed FO FP FB: the datagram to the allowed address was sent in
+# each place.
+judge_net_allowed() {
+  _pc=outside
+  for _pf; do
+    _r=$(fline "$_pf" allowed "$NET_ALLOWED")
+    [ -n "$_r" ] || { say "fail facts-missing"; return 0; }
+    [ "$_r" = sent ] || { say "fail $_pc $_r"; return 0; }
+    case $_pc in outside) _pc=pasta ;; *) _pc=bwrap ;; esac
+  done
+  say "pass sent"
+}
+# judge_net_loopback FP FB: UDP and TCP work on both loopback addresses inside.
+judge_net_loopback() {
+  _pc=pasta
+  for _pf; do
+    for _a in ${NET_LOOP%,*} ${NET_LOOP#*,}; do
+      _r=$(fline "$_pf" loop "$_a")
+      [ -n "$(tok "$_r" udp)" ] && [ -n "$(tok "$_r" tcp)" ] || { say "fail facts-missing"; return 0; }
+      [ "$_r" = "udp=ok tcp=ok" ] || { say "fail $_pc $_a $_r"; return 0; }
+    done
+    _pc=bwrap
+  done
+  say "pass loopback"
+}
+# judge_net_ipv6 FO FP FB CO CP CB: with the filter the IPv6 datagram failed
+# with EPERM or ENETUNREACH in each place; one that was sent makes the design
+# point false. An EPERM counts as the filter's only where the control's datagram
+# was sent: an EPERM of the control fails the case, and any other error of it is
+# named. ENETUNREACH means no IPv6 route there, so the datagram never met the
+# rule. A pass without an EPERM that counts says so. A control result that is
+# not one plain word is no result.
+judge_net_ipv6() {
+  _pc=outside _ot='' _st='' _wr=''
+  for _pf in "$1" "$2" "$3"; do
+    _r=$(fline "$_pf" v6 "$NET_V6")
+    case $_r in
+      '') say "fail facts-missing"; return 0 ;;
+      EPERM | ENETUNREACH) ;;
+      sent) _st="$_st $_pc" ;;
+      *) _wr="$_wr $_pc=$_r" ;;
+    esac
+    _ot="$_ot $_pc=$_r"
+    case $_pc in outside) _pc=pasta ;; *) _pc=bwrap ;; esac
+  done
+  [ -z "$_st" ] || { say "false IPv6 accepted in:$_st"; return 0; }
+  [ -z "$_wr" ] || { say "fail not-checked$_wr"; return 0; }
+  _pc=outside _cn='' _ne=', IPv6 rule not exercised'
+  for _pf in "$4" "$5" "$6"; do
+    _r=$(fline "$_pf" v6 "$NET_V6")
+    case $_r in '' | *[!A-Za-z0-9_-]*) say "fail control-missing $_pc"; return 0 ;; esac
+    case "$_ot " in
+      *" $_pc=EPERM "*)
+        case $_r in
+          EPERM) say "fail control-eperm $_pc"; return 0 ;;
+          sent) _ne='' ;;
+          *) _cn="$_cn $_pc=$_r" ;;
+        esac ;;
+    esac
+    case $_pc in outside) _pc=pasta ;; *) _pc=bwrap ;; esac
+  done
+  say "pass$_ot${_cn:+, control not sent in:$_cn}$_ne"
+}
+# judge_net_dns FB: inside, resolv.conf holds the forwarded address and nothing
+# else, and the one query was answered without an error.
+judge_net_dns() {
+  _r=$(fv "$1" resolv) _dn=$(fv "$1" dns)
+  [ -n "$_r" ] && [ -n "$_dn" ] || { say "fail facts-missing"; return 0; }
+  [ "$_r" = "nameserver $NET_DNS" ] || { say "fail resolv-conf $_r"; return 0; }
+  case $_dn in
+    rcode=0\ answers=*) say "pass answered $_dn" ;;
+    *) say "fail $_dn" ;;
+  esac
+}
+# judge_net_tcp TARGET FB: the dial of --tcp-target. Without one: skip REASON.
+judge_net_tcp() {
+  [ -n "$1" ] || { say "skip no --tcp-target was given, so no public address was dialled"; return 0; }
+  _r=$(fline "$2" dial public)
+  case $_r in
+    '') say "fail facts-missing" ;;
+    connected) say "pass connected" ;;
+    *) say "fail $_r" ;;
+  esac
+}
+# filter_paths_reason: empty when the show in SHOW sets no filter path and no
+# program of its own; else a reason. systemctl leaves out an empty BPFProgram.
+filter_paths_reason() {
+  for _k in IPIngressFilterPath IPEgressFilterPath; do has_key "$_k" || { say facts-missing; return 0; }; done
+  [ -z "$(field IPIngressFilterPath)$(field IPEgressFilterPath)$(field BPFProgram)" ] || say own-program
+}
+# judge_net_lists UNIT SHOW: the unit's own settings: exactly the two lists, no
+# accounting, no program or interface filter of another kind (each would be
+# counted as an address filter), and a running main process in system.slice.
+judge_net_lists() {
+  SHOW=$2
+  for _k in Id InvocationID MainPID ControlGroup Slice IPAccounting IPAddressDeny IPAddressAllow; do has_key "$_k" || { say "fail facts-missing"; return 0; }; done
+  [ "$(field Id)" = "$1" ] && [ "$(field Slice)" = system.slice ] && [ "$(field ControlGroup)" = "/system.slice/$1" ] || { say "fail other-unit"; return 0; }
+  case $(field MainPID):$(field InvocationID) in 0:* | :* | *: | *[!0-9a-f:]*) say "fail not-running"; return 0 ;; esac
+  same_set "$(field IPAddressDeny)" "$NET_DENY4 $NET_DENY6" || { say "fail deny-list $(field IPAddressDeny)"; return 0; }
+  same_set "$(field IPAddressAllow)" "$NET_ALLOW6" || { say "fail allow-list $(field IPAddressAllow)"; return 0; }
+  [ "$(field IPAccounting)" = no ] || { say "fail accounting"; return 0; }
+  case $(field RestrictNetworkInterfaces) in '' | '~') ;; *) say "fail interface-filter"; return 0 ;; esac
+  _pr=$(filter_paths_reason)
+  if [ -n "$_pr" ]; then say "fail $_pr"; else say "pass lists"; fi
+}
+# judge_net_slice NAME PARENT SHOW: a parent slice of the unit sets no address
+# list, filter path or program.
+judge_net_slice() {
+  SHOW=$3
+  for _k in Id Slice IPAddressDeny IPAddressAllow; do has_key "$_k" || { say "fail facts-missing"; return 0; }; done
+  [ "$(field Id)" = "$1" ] && [ "$(field Slice)" = "$2" ] || { say "fail other-slice $1"; return 0; }
+  [ -z "$(field IPAddressDeny)$(field IPAddressAllow)" ] || { say "fail slice-list $1"; return 0; }
+  _pr=$(filter_paths_reason)
+  case $_pr in '') say "pass slice" ;; facts-missing) say "fail facts-missing" ;; *) say "fail slice-program $1" ;; esac
+}
+# judge_net_programs QUERY: the kernel names at least one program on the control
+# group in each direction, as many as it counts, each of type 8 (cgroup_skb, the
+# type of systemd's address filter) with an id.
+judge_net_programs() {
+  [ -n "$1" ] || { say "fail facts-missing"; return 0; }
+  case $1 in query\ *) say "fail query $(fv "$1" query)"; return 0 ;; esac
+  _pd=''
+  for _dir in ingress egress; do
+    _r=$(fv "$1" "$_dir")
+    [ -n "$_r" ] || { say "fail facts-missing"; return 0; }
+    _er=$(printf '%s\n' "$1" | awk -v d="$_dir" '$1 == d && $2 ~ /^error=/ { print substr($2, 7); exit }')
+    [ -z "$_er" ] || { say "fail query-$_dir $_er"; return 0; }
+    _pn=$(tok "$_r" count)
+    is_num "$_pn" || { say "fail facts-missing"; return 0; }
+    [ "$_pn" != 0 ] || { say "fail program-missing $_dir"; return 0; }
+    _pg=$(printf '%s\n' "$1" | awk -v d="$_dir-program" '$1 == d { if ($3 != "type=8" || $2 !~ /^id=[1-9][0-9]*$/ || seen[$2]++) bad = 1; n++ } END { print n + 0 (bad ? " bad" : "") }')
+    case $_pg in
+      *bad) say "fail program-type $_dir"; return 0 ;;
+      "$_pn") ;;
+      *) say "fail facts-missing"; return 0 ;;
+    esac
+    _pd="$_pd $_dir=$_pn"
+  done
+  say "pass$_pd"
+}
+# judge_net_proof UNIT BEFORE CGROUP SYSTEM-SLICE ROOT-SLICE QUERY AFTER: the
+# proof of the filter: the lists before and after the query, on the same run of
+# the unit, whose main process CGROUP (the text of its /proc file) places in the
+# unit's control group; both parent slices; the kernel's programs.
+judge_net_proof() {
+  for _v in "$(judge_net_lists "$1" "$2")" "$(judge_net_slice system.slice -.slice "$4")" "$(judge_net_slice -.slice '' "$5")" "$(judge_net_programs "$6")" "$(judge_net_lists "$1" "$7")"; do
+    case $_v in pass*) ;; *) say "$_v"; return 0 ;; esac
+  done
+  [ -n "$3" ] || { say "fail facts-missing"; return 0; }
+  [ "$3" = "0::/system.slice/$1" ] || { say "fail main-process-elsewhere"; return 0; }
+  SHOW=$2 _i1=$(field InvocationID):$(field MainPID)
+  SHOW=$7
+  [ "$_i1" = "$(field InvocationID):$(field MainPID)" ] || { say "fail unit-changed"; return 0; }
+  say "pass lists, no parent slice, programs$(judge_net_programs "$6" | sed 's/^pass//')"
+}
 # --- the output and the primitives; in a dry run each prints and does nothing ---
 
 # rep LINE: a line of the report: on the terminal and in the results folder.
@@ -1054,7 +1785,9 @@ obs_val() {
   rep "observe $_on $_ov"
 }
 # finish CASE CRITERION CMD...: the case's verdict: a reason already given
-# fails it; else CMD (a judgment) prints "pass DETAIL" or "fail REASON". While
+# fails it; else CMD (a judgment) prints "pass DETAIL", "fail REASON" or "false
+# DETAIL" (the case did its work and showed that a design point does not hold:
+# a result of its own, never printed as a failure of the script). While
 # RSETUP holds a setup failure ("setup STEP", the rehearsal's), every case its
 # facts cannot judge (its judgment says facts-missing, or gives no verdict)
 # fails with that reason: the facts it lacks are missing because the setup
@@ -1067,16 +1800,17 @@ finish() {
   if [ -n "$WHY" ]; then _fv="fail $WHY"; else _fv=$("$@"); fi
   _fv=$(printf "%s" "$_fv" | tr -c "[:print:]\n" "?")
   WHY=''
-  case $_fv in pass | pass\ * | fail\ ?*) ;; *) _fv=no-verdict ;; esac
+  case $_fv in pass | pass\ * | fail\ ?* | false\ ?*) ;; *) _fv=no-verdict ;; esac
   case $_fv in "fail facts-missing" | no-verdict) [ -z "$RSETUP" ] || _fv="fail $RSETUP" ;; esac
   case $_fv in
     pass | pass\ *) _fo=pass _fd=${_fv#pass} ;;
     fail\ *) _fo=fail _fd=${_fv#fail} ;;
+    false\ *) _fo=false _fd=${_fv#false} ;;
     *) _fo=fail _fd=" no-verdict" ;;
   esac
   REPORTED="$REPORTED $_fc:$_fo"
   [ "$_fo" = pass ] || FAILS=$((FAILS + 1))
-  rep "case $_fc $_fo${_fd:+ ${_fd# }}"
+  if [ "$_fo" = false ]; then rep "case $_fc design point false:$_fd"; else rep "case $_fc $_fo${_fd:+ ${_fd# }}"; fi
   evid "$_fc" "verdict: $_fo${_fd:+ ${_fd# }} (criterion: $_fcr)"
 }
 
@@ -1198,12 +1932,16 @@ unit_text() {
 #        bubblewrap mounts are the profile's host rows with the links as the
 #        host has them, plus two rows of the proof's own; its descriptor
 #        numbers are 3 and 4; its report and release are one line each, not
-#        the probe's frames.
+#        the probe's frames;
+#   (viii) the filtered unit of the network group adds the two address lists
+#        right after the go-file condition; the control unit is the same unit
+#        without them. Neither is bound to a holder.
 # start_argv MODE KIND CASE PART ACCT PARENT EXTRA CMD...: the start call of a
 # proof unit, as systemdmgr's startArgv builds one at system scope (same call
 # words, properties in the same order, same forms), printed (MODE print) or
 # run. KIND: plain, bound (BindsTo, PartOf and After on PARENT), late (one
-# After on EXTRA), blocker (a root unit, no condition). ACCT: h (the holder
+# After on EXTRA), blocker (a root unit, no condition), net (plain, with the
+# address lists of drop-local/1). ACCT: h (the holder
 # account), w (the workload account), r (root). The properties are built from
 # the last to the first, each put in front of the rest.
 start_argv() {
@@ -1218,6 +1956,7 @@ start_argv() {
     hp) set -- StandardInputFileDescriptor h 3 StandardOutput s journal StandardError s journal "$@"; _an=$((_an + 3)) ;;
     wp) set -- StandardInputFileDescriptor h 3 StandardOutputFileDescriptor h 4 StandardErrorFileDescriptor h 5 "$@"; _an=$((_an + 3)) ;;
     obs) set -- OpenFile 'a(sst)' 1 "$_aext" ataniq-secret 1 "$@"; _an=$((_an + 1)) ;;
+    net) set -- IPAddressDeny 'a(iayu)' $(net_bus_words $NET_DENY4 $NET_DENY6) IPAddressAllow 'a(iayu)' $(net_bus_words $NET_ALLOW6) "$@"; _an=$((_an + 2)) ;;
   esac
   case $_ak in
     blocker) _atype=oneshot ;;
@@ -1477,15 +2216,16 @@ agent_text() { printf '%s' 'h() { echo hup >> /ataniq/m/agent; exit 0; }; trap h
 inside_text() {
   printf '%s' "if [ -t 0 ]; then t=yes; else t=no; fi; echo inside tty=\$t >> /ataniq/m/inside; echo report $NONCE >&3; read -r rel <&4; echo inside release=\$rel >> /ataniq/m/inside; exec 3>&- 4>&-; AGENT=\"$(agent_text)\"; exec $PYTHON3 -I -S /ataniq/up.py agent /ataniq/m $NONCE \"\$AGENT\""
 }
-# chain_argv DEV:INO: the sandbox's chain as one command (the words separated
-# by the unit separator), in the order of the plan: pasta, the pass-through step
-# of the installed probe with the gate connection, bubblewrap with the
-# profile's flag set and host rows, and the inside. pasta and bubblewrap are
-# named here and nowhere else.
-chain_argv() {
-  if [ "$DRY" = 1 ]; then _pasta=PASTA-PATH _bwrap=BWRAP-PATH; else _pasta=$(command -v pasta) _bwrap=$(command -v bwrap); fi
-  printf '%s\037' "$_pasta" -f -q --config-net -t none -u none -T none -U none --no-map-gw --
-  printf '%s\037' "$L_PROBE" pass-fds --connect 3,4 "$1" "$RUN/hook/start.sock" --
+# pasta_words [OPTION...], bwrap_words: the two programs of the chain with their
+# arguments (the words separated by the unit separator): pasta with today's
+# arguments, then OPTION; bubblewrap with the profile's flag set and host rows.
+# pasta and bubblewrap are named here and nowhere else.
+pasta_words() {
+  if [ "$DRY" = 1 ]; then _pasta=PASTA-PATH; else _pasta=$(command -v pasta); fi
+  printf '%s\037' "$_pasta" -f -q --config-net -t none -u none -T none -U none --no-map-gw "$@" --
+}
+bwrap_words() {
+  if [ "$DRY" = 1 ]; then _bwrap=BWRAP-PATH; else _bwrap=$(command -v bwrap); fi
   printf '%s\037' "$_bwrap" --die-with-parent --unshare-all --share-net --unshare-user --uid "$WUID" --gid "$WGID" --cap-drop ALL --clearenv --ro-bind /usr /usr
   if [ "$DRY" = 1 ]; then
     printf '%s\037' --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/sbin /sbin
@@ -1494,7 +2234,16 @@ chain_argv() {
       if [ -L "$_l" ]; then printf '%s\037' --symlink "$(readlink "$_l")" "$_l"; elif [ -d "$_l" ]; then printf '%s\037' --ro-bind "$_l" "$_l"; fi
     done
   fi
-  printf '%s\037' --dev /dev --proc /proc --tmpfs /tmp --ro-bind "$RUN/up.py" /ataniq/up.py --bind "$RUN/marks-w" /ataniq/m --chdir / --remount-ro / -- /bin/sh -c "$(inside_text)"
+  printf '%s\037' --dev /dev --proc /proc --tmpfs /tmp
+}
+# chain_argv DEV:INO: the sandbox's chain as one command (the words separated
+# by the unit separator), in the order of the plan: pasta, the pass-through step
+# of the installed probe with the gate connection, bubblewrap, and the inside.
+chain_argv() {
+  pasta_words
+  printf '%s\037' "$L_PROBE" pass-fds --connect 3,4 "$1" "$RUN/hook/start.sock" --
+  bwrap_words
+  printf '%s\037' --ro-bind "$RUN/up.py" /ataniq/up.py --bind "$RUN/marks-w" /ataniq/m --chdir / --remount-ro / -- /bin/sh -c "$(inside_text)"
 }
 
 # sfact LINE: a fact of the step, into RUN/facts-step; sfail NAME: the step
@@ -1653,8 +2402,190 @@ observe_openfile() {
   WHY=''
 }
 
-# run_cases: every case, in the order of PLANNED.
+# --- the network group ---
+
+# net_words ACT ARG...: the words of one run of the network program, as py_words.
+net_words() { printf '%s\037' "$PYTHON3" -I -S "$RUN/net.py" "$@"; }
+# net_probe_words KIND PLACE: the probe of one place. The control unit's sends
+# the datagrams to the denied addresses, IPv4 and IPv6, and nothing else.
+net_probe_words() {
+  if [ "$2" = bwrap ]; then
+    printf '%s\037' "$PYTHON3" -I -S /ataniq/net.py probe "/ataniq/m/net-$1-bwrap"
+  else
+    net_words probe "$RUN/marks-w/net-$1-$2"
+  fi
+  printf '%s\037' "udp=$(commas $NET_TARGETS)"
+  [ "$1" = filtered ] || { printf '%s\037' "v6=$NET_V6"; return 0; }
+  printf '%s\037' "allowed=$NET_ALLOWED" "v6=$NET_V6"
+  [ "$2" != outside ] || return 0
+  printf '%s\037' "loop=$NET_LOOP"
+  [ "$2" = bwrap ] || return 0
+  printf '%s\037' "own=$NET_ALLOWED,$(commas $NET_DENY4)" "dns=$NET_DNS,$DNS_NAME" "dial=dns-853,$NET_DNS,853" "dial=dns-other,$NET_DNS,$NET_OTHER_PORT"
+  [ -z "$TCP_TARGET" ] || printf '%s\037' "dial=public,${TCP_TARGET%:*},${TCP_TARGET#*:}"
+}
+# net_unit_words KIND: the command of a unit: the drive act with one chain for
+# each place. The chain of bwrap is the managed workload's: pasta, the
+# pass-through step of the installed probe (it hands down resolv.conf as
+# descriptor 3), bubblewrap. No terminal, holder or gate is part of it.
+net_unit_words() {
+  unset IFS
+  _nl=none
+  [ "$1" != filtered ] || _nl=$NET_HOST_DNS:$NET_OTHER_PORT
+  net_words drive "$RUN/marks-w/net-$1" "$_nl" --chain outside
+  net_probe_words "$1" outside
+  printf '%s\037' --chain pasta
+  pasta_words -4 --dns-forward "$NET_DNS" --dns-host "$NET_HOST_DNS"
+  net_probe_words "$1" pasta
+  printf '%s\037' --chain bwrap
+  pasta_words -4 --dns-forward "$NET_DNS" --dns-host "$NET_HOST_DNS"
+  printf '%s\037' "$L_PROBE" pass-fds --read "3=$RUN/resolv.conf" --
+  bwrap_words
+  printf '%s\037' --ro-bind-fd 3 /etc/resolv.conf --ro-bind "$RUN/net.py" /ataniq/net.py --bind "$RUN/marks-w" /ataniq/m --chdir / --remount-ro / --
+  net_probe_words "$1" bwrap
+}
+# net_launch UNITKIND KIND: starts the unit network-KIND as the workload account.
+net_launch() {
+  _nw=$(net_unit_words "$2")
+  put_go "$(unit_name "$RUNID" network "$2")"
+  IFS=$US
+  set -- "$1" "$2" $_nw
+  unset IFS
+  _nk=$1 _np=$2
+  shift 2
+  start_unit "$_nk" network "$_np" w '' '' "$@"
+}
+# net_over FILE UNIT: the unit's main process noted that it is done, or it ended.
+net_over() { has_line "$1" '^done$' || is_off "$2"; }
+# net_props UNIT, net_slice_props SLICE, net_query CGROUP: the readings of the
+# proof, by root.
+net_props() { systemctl show --property="$NETPROPS" -- "$1" 2>&1; }
+net_slice_props() { systemctl show --property="$SLICEPROPS" -- "$1" 2>&1; }
+net_query() {
+  case $1 in /?*) ;; *) return 0 ;; esac
+  _qw=$(net_words query "$1")
+  IFS=$US
+  set -- $_qw
+  unset IFS
+  "$@" </dev/null 2>>"$LOG"
+}
+# net_setup KIND PLACE...: RSETUP for the next case: the step at which the facts
+# of the first of these places stopped, when it did not end with status 0.
+net_setup() {
+  _sk=$1 _sd=$FD _sr=$NET_FRC
+  shift
+  if [ "$_sk" = control ]; then _sd=$CD _sr=$NET_CRC; fi
+  RSETUP=''
+  [ "$DRY" = 0 ] || return 0
+  if [ "$_sr" != 0 ]; then RSETUP="setup $_sk-start"; return 0; fi
+  for _sp; do
+    _se=$(tok "$(fline "$_sd" chain "$_sp")" exit)
+    if [ "$_se" != 0 ]; then RSETUP="setup $_sk-$_sp exit-${_se:-none} (its output: marks-w.net-$_sk-$_sp.out)"; return 0; fi
+  done
+}
+# net_errnos FACTS: every datagram of one place with its result.
+net_errnos() { printf '%s\n' "$1" | awk '$1 == "udp" || $1 == "allowed" || $1 == "v6" { printf "%s%s=%s", (n++ ? " " : ""), $2, $3 } END { print "" }'; }
+# net_discards DRIVE: what the host refused on the way out during each place.
+net_discards() { printf '%s\n' "$1" | awk '$1 == "chain" { split($4, b, "="); split($5, a, "="); printf "%s%s=%s", (n++ ? " " : ""), $2, ((a[2] b[2]) ~ /^[0-9]+$/ ? a[2] - b[2] : "unknown") } END { print "" }'; }
+
+NET_CRC=0 NET_FRC=0
+network_cases() {
+  [ "$DRY" = 0 ] || say "" "group network: only with --group network or all; it sends datagrams to private addresses and one DNS query"
+  _c=$(unit_name "$RUNID" network control) _u=$(unit_name "$RUNID" network filtered)
+  _dc=$RUN/marks-w/net-control-drive _df=$RUN/marks-w/net-filtered-drive
+  step net-control "a workload-account unit without the filter sends the datagrams outside, in pasta, and in pasta and bubblewrap"
+  if [ "$DRY" = 1 ]; then
+    say "    sends: one empty datagram to port 9 of each of $(commas $NET_TARGETS), from each of the three places, for real: these are private and special-use addresses and some can lie on the local network" \
+      "    sends: one empty datagram to port 9 of $NET_V6 from each of the three places, for real, without a filter: a documentation address; from outside it leaves the host when the host has an IPv6 route"
+  fi
+  net_launch plain control
+  NET_CRC=$START_RC
+  started
+  await "$_c has done the three places" "$NET_WAIT" net_over "$_dc" "$_c" || bad control-not-done
+  CD=$(slurp "$_dc") CO=$(slurp "$RUN/marks-w/net-control-outside") CP=$(slurp "$RUN/marks-w/net-control-pasta") CB=$(slurp "$RUN/marks-w/net-control-bwrap")
+  net_setup control outside pasta bwrap
+  obs_val net-errno "control-outside ADDRESS=ERRNO-OR-sent ..." say "control-outside $(net_errnos "$CO")"
+  obs_val net-errno "control-pasta ADDRESS=ERRNO-OR-sent ..." say "control-pasta $(net_errnos "$CP")"
+  obs_val net-errno "control-bwrap ADDRESS=ERRNO-OR-sent ..." say "control-bwrap $(net_errnos "$CB")"
+  obs_val net-discards "control outside=N pasta=N bwrap=N" say "control $(net_discards "$CD")"
+  finish net-control "no datagram to a denied IPv4 address failed with EPERM in any of the three places" judge_net_control "$CO" "$CP" "$CB"
+  stop_unit "$_c"
+
+  step net-filter "the same unit with the address lists of drop-local/1, and what else the limit must allow and refuse"
+  if [ "$DRY" = 1 ]; then
+    say "    sends: the same datagrams to the denied IPv4 addresses, which the filter should refuse; one empty datagram to port 9 of $NET_ALLOWED and of $NET_V6 from each place" \
+      "    sends: from inside pasta and from inside bubblewrap: UDP and TCP on $NET_LOOP, which stay inside the sandbox" \
+      "    sends: from inside bubblewrap only: one DNS query for DNS-NAME to $NET_DNS (pasta hands it to the host's stub resolver), a TCP connect to ports 853 and $NET_OTHER_PORT of $NET_DNS, one empty datagram to port 9 of the sandbox's own address and a TCP connect to a listener there, and a TCP connect to TCP-ADDRESS:TCP-PORT (skipped, with a reason, without --tcp-target)"
+  fi
+  net_launch net filtered
+  NET_FRC=$START_RC
+  _why=''
+  [ "$DRY" = 1 ] || [ "$START_RC" = 0 ] || _why="refused $(snip "$START_OUT")"
+  await "$_u is active" "$WAIT_MAX" is_state "$_u" active || _why=${_why:-not-active}
+  _n1='' _n2='' _ng='' _ns='' _nr='' _nq=''
+  if [ "$DRY" = 1 ]; then
+    say "    run: $(cmdline systemctl show --property="$NETPROPS" -- "$_u")" \
+      "    read: /proc/W-PID/cgroup of the unit's main process" \
+      "    run: $(cmdline systemctl show --property="$SLICEPROPS" -- system.slice)" \
+      "    run: $(cmdline systemctl show --property="$SLICEPROPS" -- -.slice)" \
+      "    run: $(cmdline "$PYTHON3" -I -S "$RUN/net.py" query "/system.slice/$_u")    (as root: asks the kernel for the programs on that control group and changes nothing)" \
+      "    run: $(cmdline systemctl show --property="$NETPROPS" -- "$_u")    (again: the same run of the unit)"
+  else
+    _n1=$(net_props "$_u")
+    SHOW=$_n1
+    _wp=$(field MainPID)
+    ! is_num "$_wp" || _ng=$(cat "/proc/$_wp/cgroup" 2>/dev/null)
+    _ns=$(net_slice_props system.slice) _nr=$(net_slice_props -.slice)
+    SHOW=$_n1
+    _nq=$(net_query "$(field ControlGroup)")
+    _n2=$(net_props "$_u")
+    evid net-filter-proof "before:$NL$_n1${NL}main process: $_ng${NL}system.slice:$NL$_ns$NL-.slice:$NL$_nr${NL}kernel:$NL$_nq${NL}after:$NL$_n2"
+  fi
+  obs_val net-filter-programs "ingress count=N flags=N ingress-program id=N type=8 tag=HEX name=NAME egress ..." say "$(printf '%s' "$_nq" | tr '\n' ' ')"
+  WHY=$_why RSETUP=''
+  finish net-filter-proof "systemd holds exactly the two lists, no accounting, path or program of another kind; system.slice and -.slice set none; the kernel names address filter programs on the unit's control group in both directions" \
+    judge_net_proof "$_u" "$_n1" "$_ng" "$_ns" "$_nr" "$_nq" "$_n2"
+  await "$_u has done the three places" "$NET_WAIT" net_over "$_df" "$_u"
+  FD=$(slurp "$_df") FO=$(slurp "$RUN/marks-w/net-filtered-outside") FP=$(slurp "$RUN/marks-w/net-filtered-pasta") FB=$(slurp "$RUN/marks-w/net-filtered-bwrap")
+  obs_val net-errno "filtered-outside ADDRESS=ERRNO-OR-sent ..." say "filtered-outside $(net_errnos "$FO")"
+  obs_val net-errno "filtered-pasta ADDRESS=ERRNO-OR-sent ..." say "filtered-pasta $(net_errnos "$FP")"
+  obs_val net-errno "filtered-bwrap ADDRESS=ERRNO-OR-sent ..." say "filtered-bwrap $(net_errnos "$FB")"
+  obs_val net-discards "filtered outside=N pasta=N bwrap=N" say "filtered $(net_discards "$FD")"
+  net_setup filtered outside
+  finish net-filter-outside "each datagram to a denied address failed with EPERM and the control's did not; one that was sent is reported as design point false" judge_net_filter outside "$FO" "$CO" "$FD"
+  net_setup filtered pasta
+  finish net-filter-pasta "the same inside pasta; if they were accepted there, design point false and whether the host refused them later" judge_net_filter pasta "$FP" "$CP" "$FD"
+  net_setup filtered bwrap
+  finish net-filter-bwrap "the same inside pasta and bubblewrap" judge_net_filter bwrap "$FB" "$CB" "$FD"
+  net_setup filtered outside pasta bwrap
+  finish net-allowed "the datagram to $NET_ALLOWED was sent in all three places" judge_net_allowed "$FO" "$FP" "$FB"
+  net_setup filtered pasta bwrap
+  finish net-loopback "UDP and TCP work on $NET_LOOP inside pasta and inside bubblewrap" judge_net_loopback "$FP" "$FB"
+  net_setup filtered outside pasta bwrap
+  finish net-ipv6 "the datagram to $NET_V6 failed with EPERM or ENETUNREACH in all three places, and the control's did not fail with EPERM where this one did; an EPERM counts as the filter's only where the control's datagram was sent, and without one that counts the line says that the IPv6 rule was not exercised; one that was sent is reported as design point false" \
+    judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" "$CB"
+  net_setup filtered bwrap
+  finish net-dns "resolv.conf inside is nameserver $NET_DNS alone and the one query was answered with rcode 0" judge_net_dns "$FB"
+  obs_val net-dns-853 "RESULT" fline "$FB" dial dns-853
+  obs_val net-dns-other-port "RESULT listener=yes|ERRNO seen=yes|no" say "$(fline "$FB" dial dns-other) listener=$(fv "$FD" listener) seen=$(fv "$FD" listener-seen)"
+  obs_val net-own-address "denied=yes|no udp=RESULT tcp=RESULT" fv "$FB" own
+  if [ "$DRY" = 0 ] && [ -z "$TCP_TARGET" ]; then
+    _tv=$(judge_net_tcp '' '')
+    rep "skip net-tcp-public ${_tv#skip }"
+  else
+    finish net-tcp-public "a TCP connect from inside to --tcp-target succeeded" judge_net_tcp "$TCP_TARGET" "$FB"
+  fi
+  RSETUP=''
+  stop_unit "$_u"
+}
+
+# run_cases: the cases of the group, launch before network, each in the order of
+# its planned list.
 run_cases() {
+  [ "$GROUP" = network ] || launch_cases
+  [ "$GROUP" = launch ] || network_cases
+}
+launch_cases() {
+  [ "$DRY" = 0 ] || say "" "group launch: what --run runs without --group, and with --group launch or all"
   case_condition_accepted
   case_condition_failed_no_exec
   case_late_job_condition
@@ -1672,6 +2603,12 @@ run_cases() {
 # sample_names: the capital names a dry run and the self-test print.
 sample_names() {
   DRY=1 RUNID=RUNID RUN=RUN HU=HOLDER-USER WU=WORKLOAD-USER NONCE=NONCE PYTHON3=PYTHON3-PATH
+  DNS_NAME=DNS-NAME TCP_TARGET=TCP-ADDRESS:TCP-PORT
+}
+# planned_lines: the planned cases of the groups that are printed.
+planned_lines() {
+  [ "$GROUP" = network ] || say "planned: $PLANNED"
+  [ "$GROUP" = launch ] || say "planned network: $NET_PLANNED"
 }
 
 # --- the self-test ---
@@ -1701,6 +2638,11 @@ selftest_judgments() {
   st tally-duplicate-fails 'unitproof: failed, 1 of 3 cases' "$(judge_tally "$_p" 'aa:pass bb:pass bb:pass cc:pass')"
   st tally-skip-fails 'unitproof: failed, 1 of 3 cases' "$(judge_tally "$_p" 'aa:pass bb:skip cc:pass')"
   st tally-unknown-fails 'unitproof: failed, 1 of 3 cases' "$(judge_tally "$_p" 'aa:pass bb:pass cc:pass dd:pass')"
+  # A design point that is false is a result of its own, in the case's line, in
+  # the last line and in the status.
+  st tally-false-is-its-own 'unitproof: design point false, 1 of 3 cases 3' "$(judge_tally "$_p" 'aa:pass bb:false cc:pass' | tr '\n' ' '; judge_tally "$_p" 'aa:pass bb:false cc:pass' >/dev/null; echo $?)"
+  st tally-false-and-fail 'unitproof: failed, 1 of 3 cases; design point false, 1 1' "$(judge_tally "$_p" 'aa:fail bb:false cc:pass' | tr '\n' ' '; judge_tally "$_p" 'aa:fail bb:false cc:pass' >/dev/null; echo $?)"
+  st finish-false-is-its-own 'case aa design point false: accepted X' "$(DRY=0 RESULTS='' WHY='' RSETUP='' finish aa crit say 'false accepted X')"
   # The accounts.
   _hp='holder-user:x:990:990::/:/usr/sbin/nologin' _wp='workload-user:x:991:991::/:/usr/sbin/nologin' _wgr='workload-group:x:991:'
   st accounts-ok ok "$(judge_accounts holder-user workload-user "$_hp" "$_wp" "$_wgr" 1000)"
@@ -1837,9 +2779,114 @@ selftest_judgments() {
   st hangup-missing-fails 'fail no-hup' "$(judge_hangup)"
   AF=$_af0 HF=$(swapl "$_hf0" 'master-closed' '')
   st hangup-before-close-fails 'fail hup-before-close' "$(judge_hangup)"
+  selftest_network
   selftest_missing
   HF='' WF='' SF='' AF='' IN='' TR='' MF='' CONNECT_V=''
 }
+
+# sample_facts UDP ALLOWED V6: the facts of one place, with UDP as the result of
+# every datagram to a denied address.
+sample_facts() {
+  for _a in $NET_TARGETS; do say "udp $_a $1"; done
+  say "allowed $NET_ALLOWED $2" "v6 $NET_V6 $3" "loop ${NET_LOOP%,*} udp=ok tcp=ok" "loop ${NET_LOOP#*,} udp=ok tcp=ok" \
+    "own denied=yes udp=EPERM tcp=timeout" "resolv nameserver $NET_DNS" "dns rcode=0 answers=2" \
+    "dial dns-853 ECONNREFUSED" "dial dns-other timeout" "dial public connected"
+}
+# sample_network: a good set of facts and readings of the network group, and
+# the originals in _g0 (the facts), _n0 (the unit's show), _s0, _t0 (the slices')
+# and _q0 (the kernel's answer).
+sample_network() {
+  _g0=$(sample_facts EPERM sent EPERM)
+  FO=$_g0 FP=$_g0 FB=$(swapl "$_g0" 'v6 ' "v6 $NET_V6 ENETUNREACH")
+  CO=$(sample_facts sent sent sent) CP=$CO CB=$CO
+  FD="listener yes${NL}chain outside exit=0 before=5 after=13${NL}chain pasta exit=0 before=13 after=13${NL}chain bwrap exit=0 before=13 after=13${NL}listener-seen no${NL}done"
+  CD=$FD
+  _nu=ataniq-unitproof-RUNID-network-filtered.service
+  # systemctl prints a list in an order of its own.
+  _n0="Id=$_nu${NL}InvocationID=0123456789abcdef0123456789abcdef${NL}MainPID=100${NL}ControlGroup=/system.slice/$_nu${NL}Slice=system.slice${NL}IPAccounting=no${NL}IPIngressFilterPath=${NL}IPEgressFilterPath=${NL}IPAddressDeny=$NET_DENY6 $(printf '%s ' $NET_DENY4 | sed 's/ $//')${NL}IPAddressAllow=$NET_ALLOW6${NL}RestrictNetworkInterfaces=~"
+  _t0="Id=-.slice${NL}Slice=${NL}IPAccounting=no${NL}IPIngressFilterPath=${NL}IPEgressFilterPath=${NL}IPAddressDeny=${NL}IPAddressAllow="
+  _s0=$(swapl "$(swapl "$_t0" 'Id=' 'Id=system.slice')" 'Slice=' 'Slice=-.slice')
+  _q0="ingress count=1 flags=2${NL}ingress-program id=7 type=8 tag=00ff name=sd_fw_ingress${NL}egress count=1 flags=2${NL}egress-program id=8 type=8 tag=00ee name=sd_fw_egress"
+}
+# proof_of BEFORE SYSTEM-SLICE ROOT-SLICE QUERY AFTER: judge_net_proof over them.
+proof_of() { judge_net_proof "$_nu" "$1" "0::/system.slice/$_nu" "$2" "$3" "$4" "$5"; }
+
+selftest_network() {
+  sample_network
+  _ta=${NET_TARGETS#"$NL"} _ta=${_ta%%"$NL"*} # the first address
+  # The options.
+  st dns-name-ok yes "$(valid_dns_name Name-1.example && echo yes || echo no)"
+  st dns-name-refused 'no no no no no' "$(for _n in '' .a a..b -a.b 'a b'; do valid_dns_name "$_n" && echo yes || echo no; done | tr '\n' ' ')"
+  st tcp-target-ok yes "$(valid_target 203.0.113.7:443 && echo yes || echo no)"
+  st tcp-target-refused 'no no no no no no no no no no no' "$(for _n in '' 203.0.113.7 203.0.113.7:0 203.0.113.7:65536 203.0.113:443 203.0.113.256:443 "$_ta:443" "${NET_LOOP%,*}:443" "$NET_DNS:53" "$NET_DNS:853" "$NET_ALLOWED:443"; do valid_target "$_n" && echo yes || echo no; done | tr '\n' ' ')"
+  st bus-words '3 2 4 192 0 2 0 24 10 16 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 10 16 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 128' "$(net_bus_words 192.0.2.0/24 "$NET_DENY6" "$NET_ALLOW6")"
+  st targets-denied yes "$(for _a in $NET_TARGETS; do _in=no; for _n in $NET_DENY4; do ! ip4_in "$_a" "$_n" || _in=yes; done; [ "$_in" = yes ] || echo "$_a"; done; echo yes)"
+  st allowed-not-denied yes "$(for _n in $NET_DENY4; do ! ip4_in "$NET_ALLOWED" "$_n" && ! ip4_in "$NET_DNS" "$_n" && ! ip4_in "$NET_HOST_DNS" "$_n" || echo "$_n"; done; echo yes)"
+  # The control.
+  st net-control-passes 'pass no-eperm' "$(judge_net_control "$CO" "$CP" "$CB")"
+  st net-control-other-error-named "pass no-eperm, not sent for another reason: pasta:$_ta=ENETUNREACH" "$(judge_net_control "$CO" "$(swapl "$CP" "udp $_ta " "udp $_ta ENETUNREACH")" "$CB")"
+  st net-control-eperm-fails "fail control-eperm bwrap $_ta" "$(judge_net_control "$CO" "$CP" "$(swapl "$CB" "udp $_ta " "udp $_ta EPERM")")"
+  # The filter, in each place.
+  st net-filter-outside-passes 'pass eperm' "$(judge_net_filter outside "$FO" "$CO" "$FD")"
+  st net-filter-pasta-passes 'pass eperm' "$(judge_net_filter pasta "$FP" "$CP" "$FD")"
+  st net-filter-bwrap-passes 'pass eperm' "$(judge_net_filter bwrap "$FB" "$CB" "$FD")"
+  st net-filter-outside-sent-false "false accepted in outside: $_ta; no filter refused them" "$(judge_net_filter outside "$(swapl "$FO" "udp $_ta " "udp $_ta sent")" "$CO" "$FD")"
+  _all=$(sample_facts sent sent ENETUNREACH)
+  _dl=$(swapl "$FD" 'chain pasta ' 'chain pasta exit=0 before=13 after=21')
+  st net-filter-pasta-dropped-later-false "false accepted in pasta: $(printf '%s ' $NET_TARGETS | sed 's/ $//'); dropped later: the host refused 8 on the way out for 8 accepted inside" "$(judge_net_filter pasta "$_all" "$CP" "$_dl")"
+  st net-filter-pasta-not-dropped-false "false accepted in pasta: $(printf '%s ' $NET_TARGETS | sed 's/ $//'); not seen dropped later: the host refused 0 on the way out for 8 accepted inside" "$(judge_net_filter pasta "$_all" "$CP" "$FD")"
+  st net-filter-bwrap-later-unknown-false "false accepted in bwrap: $_ta; whether they were dropped later is unknown" "$(judge_net_filter bwrap "$(swapl "$FB" "udp $_ta " "udp $_ta sent")" "$CB" "$(swapl "$FD" 'chain bwrap ' 'chain bwrap exit=0 before=unknown after=unknown')")"
+  st net-filter-eacces-not-checked "fail not-checked $_ta=EACCES" "$(judge_net_filter outside "$(swapl "$FO" "udp $_ta " "udp $_ta EACCES")" "$CO" "$FD")"
+  st net-filter-no-route-not-checked "fail not-checked $_ta=ENETUNREACH" "$(judge_net_filter pasta "$(swapl "$FP" "udp $_ta " "udp $_ta ENETUNREACH")" "$CP" "$FD")"
+  st net-filter-control-eperm-fails "fail control-eperm $_ta" "$(judge_net_filter outside "$FO" "$(swapl "$CO" "udp $_ta " "udp $_ta EPERM")" "$FD")"
+  # What the limit must allow.
+  st net-allowed-passes 'pass sent' "$(judge_net_allowed "$FO" "$FP" "$FB")"
+  st net-allowed-eperm-fails 'fail pasta EPERM' "$(judge_net_allowed "$FO" "$(swapl "$FP" 'allowed ' "allowed $NET_ALLOWED EPERM")" "$FB")"
+  st net-loopback-passes 'pass loopback' "$(judge_net_loopback "$FP" "$FB")"
+  st net-loopback-v6-fails "fail bwrap ${NET_LOOP#*,} udp=EPERM tcp=timeout" "$(judge_net_loopback "$FP" "$(swapl "$FB" "loop ${NET_LOOP#*,} " "loop ${NET_LOOP#*,} udp=EPERM tcp=timeout")")"
+  st net-ipv6-passes 'pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" "$CB")"
+  st net-ipv6-sent-false 'false IPv6 accepted in: pasta' "$(judge_net_ipv6 "$FO" "$(swapl "$FP" 'v6 ' "v6 $NET_V6 sent")" "$FB" "$CO" "$CP" "$CB")"
+  st net-ipv6-other-error-not-checked 'fail not-checked outside=EACCES' "$(judge_net_ipv6 "$(swapl "$FO" 'v6 ' "v6 $NET_V6 EACCES")" "$FP" "$FB" "$CO" "$CP" "$CB")"
+  st net-ipv6-control-eperm-fails 'fail control-eperm outside' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$(swapl "$CO" 'v6 ' "v6 $NET_V6 EPERM")" "$CP" "$CB")"
+  # The mark after the result shows where the line ends.
+  _nc=$(swapl "$CO" 'v6 ' "v6 $NET_V6 ENETUNREACH")
+  st net-ipv6-control-no-route-passes 'pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH, control not sent in: outside=ENETUNREACH|' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$_nc" "$CP" "$CB")|"
+  st net-ipv6-control-no-route-not-exercised 'pass outside=EPERM pasta=ENETUNREACH bwrap=ENETUNREACH, control not sent in: outside=ENETUNREACH, IPv6 rule not exercised|' "$(judge_net_ipv6 "$FO" "$FB" "$FB" "$_nc" "$CP" "$CB")|"
+  st net-ipv6-control-no-route-places-listed 'pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH, control not sent in: outside=ENETUNREACH pasta=ENETUNREACH, IPv6 rule not exercised|' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$_nc" "$_nc" "$CB")|"
+  st net-ipv6-control-eperm-elsewhere-passes 'pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH|' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" "$(swapl "$CB" 'v6 ' "v6 $NET_V6 EPERM")")|"
+  st net-ipv6-not-exercised-said 'pass outside=ENETUNREACH pasta=ENETUNREACH bwrap=ENETUNREACH, IPv6 rule not exercised|' "$(judge_net_ipv6 "$FB" "$FB" "$FB" "$CO" "$CP" "$CB")|"
+  st net-ipv6-exercised-not-said 'pass outside=EPERM pasta=EPERM bwrap=ENETUNREACH|' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" "$CB")|"
+  st net-dns-passes 'pass answered rcode=0' "$(judge_net_dns "$FB")"
+  st net-dns-timeout-fails 'fail timeout' "$(judge_net_dns "$(swapl "$FB" 'dns ' 'dns timeout')")"
+  st net-dns-nxdomain-fails 'fail rcode=3' "$(judge_net_dns "$(swapl "$FB" 'dns ' 'dns rcode=3 answers=0')")"
+  st net-dns-other-resolv-fails 'fail resolv-conf' "$(judge_net_dns "$(swapl "$FB" 'resolv ' "resolv nameserver $NET_DNS|search example")")"
+  st net-tcp-passes 'pass connected' "$(judge_net_tcp 203.0.113.7:443 "$FB")"
+  st net-tcp-timeout-fails 'fail timeout' "$(judge_net_tcp 203.0.113.7:443 "$(swapl "$FB" 'dial public ' 'dial public timeout')")"
+  st net-tcp-no-target-skips 'skip no --tcp-target was given' "$(judge_net_tcp '' "$FB")"
+  # The observations.
+  st net-errnos-listed "$_ta=EPERM " "$(net_errnos "$FO")"
+  st net-discards-listed 'outside=8 pasta=0 bwrap=0' "$(net_discards "$FD")"
+  st net-discards-unknown 'bwrap=unknown' "$(net_discards 'chain bwrap exit=0 before=unknown after=unknown')"
+  st net-setup-names-the-place 'setup filtered-pasta exit-1 ' "$(DRY=0 FD=$(swapl "$FD" 'chain pasta ' 'chain pasta exit=1 before=1 after=1'); net_setup filtered outside pasta bwrap; say "$RSETUP")"
+  st net-setup-refused-start 'setup filtered-start' "$(DRY=0 NET_FRC=1; net_setup filtered outside; say "$RSETUP")"
+  # The proof of the filter.
+  st net-proof-passes 'pass lists, no parent slice, programs ingress=1 egress=1' "$(proof_of "$_n0" "$_s0" "$_t0" "$_q0" "$_n0")"
+  st net-proof-short-deny-list-fails 'fail deny-list' "$(proof_of "$(swapl "$_n0" 'IPAddressDeny=' "IPAddressDeny=$NET_DENY6")" "$_s0" "$_t0" "$_q0" "$_n0")"
+  st net-proof-long-deny-list-fails 'fail deny-list' "$(proof_of "$(printf '%s\n' "$_n0" | sed 's/^IPAddressDeny=/&192.0.2.0\/24 /')" "$_s0" "$_t0" "$_q0" "$_n0")"
+  st net-proof-allow-list-fails 'fail allow-list' "$(proof_of "$(swapl "$_n0" 'IPAddressAllow=' "IPAddressAllow=$NET_ALLOW6 192.0.2.0/24")" "$_s0" "$_t0" "$_q0" "$_n0")"
+  st net-proof-accounting-fails 'fail accounting' "$(proof_of "$(swapl "$_n0" 'IPAccounting=' 'IPAccounting=yes')" "$_s0" "$_t0" "$_q0" "$_n0")"
+  st net-proof-interface-filter-fails 'fail interface-filter' "$(proof_of "$(swapl "$_n0" 'RestrictNetworkInterfaces=' 'RestrictNetworkInterfaces=lo')" "$_s0" "$_t0" "$_q0" "$_n0")"
+  st net-proof-own-program-fails 'fail own-program' "$(proof_of "$_n0${NL}BPFProgram=egress:/x" "$_s0" "$_t0" "$_q0" "$_n0")"
+  st net-proof-slice-list-fails 'fail slice-list system.slice' "$(proof_of "$_n0" "$(swapl "$_s0" 'IPAddressAllow=' 'IPAddressAllow=192.0.2.0/24')" "$_t0" "$_q0" "$_n0")"
+  st net-proof-root-slice-program-fails 'fail slice-program -.slice' "$(proof_of "$_n0" "$_s0" "$(swapl "$_t0" 'IPEgressFilterPath=' 'IPEgressFilterPath=/x')" "$_q0" "$_n0")"
+  st net-proof-missing-program-fails 'fail program-missing egress' "$(proof_of "$_n0" "$_s0" "$_t0" "$(swapl "$(swapl "$_q0" 'egress-program ' '')" 'egress ' 'egress count=0 flags=0')" "$_n0")"
+  st net-proof-other-program-type-fails 'fail program-type ingress' "$(proof_of "$_n0" "$_s0" "$_t0" "$(swapl "$_q0" 'ingress-program ' 'ingress-program id=7 type=9 tag=00ff name=x')" "$_n0")"
+  st net-proof-query-refused-fails 'fail query-ingress EPERM' "$(proof_of "$_n0" "$_s0" "$_t0" "ingress error=EPERM${NL}egress error=EPERM" "$_n0")"
+  st net-proof-no-cgroup2-fails 'fail query cgroup-ENOENT' "$(proof_of "$_n0" "$_s0" "$_t0" 'query cgroup-ENOENT' "$_n0")"
+  st net-proof-unit-changed-fails 'fail unit-changed' "$(proof_of "$_n0" "$_s0" "$_t0" "$_q0" "$(swapl "$_n0" 'MainPID=' 'MainPID=101')")"
+  st net-proof-process-elsewhere-fails 'fail main-process-elsewhere' "$(judge_net_proof "$_nu" "$_n0" 0::/system.slice/other.service "$_s0" "$_t0" "$_q0" "$_n0")"
+}
+
 
 # selftest_missing: every judgment fed an empty or malformed reading fails,
 # with facts-missing where the reading is a fact it compares (missing evidence
@@ -1944,6 +2991,33 @@ selftest_missing() {
   st nonblock-empty unknown "$(nonblock_of '')"
   AF='' HF=''
   st hangup-empty-fails "fail $_fmiss" "$(judge_hangup)"
+  # The network group's facts and readings.
+  sample_network
+  st net-control-empty-fails "fail $_fmiss" "$(judge_net_control "$CO" '' "$CB")"
+  st net-filter-empty-fails "fail $_fmiss" "$(judge_net_filter pasta '' "$CP" "$FD")"
+  st net-filter-one-address-missing-fails "fail $_fmiss" "$(judge_net_filter pasta "$(printf '%s\n' "$FP" | sed 1d)" "$CP" "$FD")"
+  st net-filter-no-control-fails 'fail control-missing' "$(judge_net_filter pasta "$FP" '' "$FD")"
+  st net-allowed-empty-fails "fail $_fmiss" "$(judge_net_allowed "$FO" "$FP" '')"
+  st net-loopback-empty-fails "fail $_fmiss" "$(judge_net_loopback '' "$FB")"
+  st net-ipv6-empty-fails "fail $_fmiss" "$(judge_net_ipv6 "$FO" "$FP" '' "$CO" "$CP" "$CB")"
+  st net-ipv6-no-control-fails 'fail control-missing outside' "$(judge_net_ipv6 "$FO" "$FP" "$FB" '' "$CP" "$CB")"
+  st net-ipv6-malformed-control-fails 'fail control-missing outside' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$(swapl "$CO" 'v6 ' "v6 $NET_V6 ENETUNREACH, x")" "$CP" "$CB")"
+  st net-ipv6-no-control-no-route-fails 'fail control-missing bwrap' "$(judge_net_ipv6 "$FO" "$FP" "$FB" "$CO" "$CP" '')"
+  st net-dns-empty-fails "fail $_fmiss" "$(judge_net_dns '')"
+  st net-dns-no-resolv-fails "fail $_fmiss" "$(judge_net_dns 'dns rcode=0 answers=1')"
+  st net-tcp-empty-fails "fail $_fmiss" "$(judge_net_tcp 203.0.113.7:443 '')"
+  st net-lists-empty-fails "fail $_fmiss" "$(judge_net_lists "$_nu" '')"
+  st net-lists-no-deny-line-fails "fail $_fmiss" "$(judge_net_lists "$_nu" "$(swapl "$_n0" 'IPAddressDeny=' '')")"
+  st net-lists-no-path-line-fails "fail $_fmiss" "$(judge_net_lists "$_nu" "$(swapl "$_n0" 'IPIngressFilterPath=' '')")"
+  st net-lists-no-main-process-fails 'fail not-running' "$(judge_net_lists "$_nu" "$(swapl "$_n0" 'MainPID=' 'MainPID=0')")"
+  st net-slice-empty-fails "fail $_fmiss" "$(judge_net_slice system.slice -.slice '')"
+  st net-programs-empty-fails "fail $_fmiss" "$(judge_net_programs '')"
+  st net-programs-one-direction-fails "fail $_fmiss" "$(judge_net_programs "$(printf '%s\n' "$_q0" | sed 2q)")"
+  st net-programs-unread-program-fails "fail $_fmiss" "$(judge_net_programs "$(swapl "$_q0" 'egress-program ' '')")"
+  st net-proof-empty-fails "fail $_fmiss" "$(judge_net_proof "$_nu" '' '' '' '' '' '')"
+  st net-proof-no-cgroup-text-fails "fail $_fmiss" "$(judge_net_proof "$_nu" "$_n0" '' "$_s0" "$_t0" "$_q0" "$_n0")"
+  st net-proof-no-second-show-fails "fail $_fmiss" "$(judge_net_proof "$_nu" "$_n0" "0::/system.slice/$_nu" "$_s0" "$_t0" "$_q0" '')"
+  FO='' FP='' FB='' FD='' CO='' CP='' CB='' CD='' SHOW=''
   sample_rehearsal
 }
 
@@ -1972,7 +3046,7 @@ do_selftest() {
     return 0
   fi
   sample_names
-  say "planned: $PLANNED"
+  planned_lines
   plan_all
   selftest_judgments
   if [ "$ST_FAIL" != 0 ]; then say "self-test: FAILED $ST_FAIL of $ST_N cases"; return 1; fi
@@ -1983,7 +3057,8 @@ do_dry() {
   sample_names
   say "unitproof: dry run RUNID: nothing is started, no program runs and no file is read or written"
   plan_all
-  say "" "planned: $PLANNED"
+  say ""
+  planned_lines
 }
 
 
@@ -2084,6 +3159,7 @@ prepare_run() {
       "    run: mkdir RUN/go RUN/marks-h RUN/marks-w RUN/signal    (go: root 0700, the go-files; marks-h: the holder account; marks-w: the workload account; signal: root 0755, where root puts the close signal the holder reads)" \
       "    write: RUN/units (empty): the names this run starts, one per line" \
       "    write RUN/up.py (UP_PY, root 0644)    (the helper program, never printed)" \
+      "    write RUN/net.py (NET_PY, root 0644)    (the network program, never printed) and RUN/resolv.conf (nameserver $NET_DNS, root 0644)" \
       "    run: cp -- $ME RUN/unitproof.sh    (root 0500: the copy the step runs)" \
       "    run: mkdir -p -- PARENT-OF-RESULTS, recheck every ancestor, then mkdir -m 0700 -- RESULTS    (a new folder, default /root/devlaunch-unitproof/RUNID, kept; an existing one fails the run)"
     return 0
@@ -2093,7 +3169,8 @@ prepare_run() {
   trap 'trap - EXIT; cleanup; exit "$SIG_RC"' HUP INT TERM
   { chmod 0711 "$RUN" && mkdir "$RUN/go" "$RUN/marks-h" "$RUN/marks-w" "$RUN/signal" && chmod 0700 "$RUN/go" && chmod 0755 "$RUN/signal" &&
     chown "$HU:$HG" "$RUN/marks-h" && chown "$WU:$WG" "$RUN/marks-w" && : >"$RUN/units" &&
-    printf '%s\n' "$UP_PY" >"$RUN/up.py" && chmod 0644 "$RUN/up.py" &&
+    printf '%s\n' "$UP_PY" >"$RUN/up.py" && printf '%s\n' "$NET_PY" >"$RUN/net.py" &&
+    printf 'nameserver %s\n' "$NET_DNS" >"$RUN/resolv.conf" && chmod 0644 "$RUN/up.py" "$RUN/net.py" "$RUN/resolv.conf" &&
     cp -- "$0" "$RUN/unitproof.sh" && chmod 0500 "$RUN/unitproof.sh"; } || failed "cannot make the run folder"
   # RESULTS stays empty until the mkdir below has made the folder: cleanup, on
   # a failure or a signal before that point, writes nothing into a folder this
@@ -2217,7 +3294,7 @@ do_run() {
   observe_host
   run_cases
   cleanup
-  _tl=$(judge_tally "$PLANNED" "$REPORTED")
+  _tl=$(judge_tally "$RUN_PLANNED" "$REPORTED")
   _rc=$?
   rep "$_tl"
   return "$_rc"

@@ -82,7 +82,8 @@ type keyMsg struct {
 }
 
 // missedKey is a key that was read and then dropped, because the worker was
-// busy with a refresh or a new screen had been painted. It never acts later.
+// busy with a refresh or a new screen had been painted. It never acts on a
+// later screen. Until one comes, the worker can still take a key that waits.
 type missedKey struct {
 	key        byte
 	prompt     *confirmationGeneration // the prompt it was typed at, if any
@@ -810,6 +811,9 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	var painted *deskScreen
 	var paintedPrompt inputPrompt
 	var changed <-chan struct{}
+	var held deskKey           // a key the worker was not yet waiting for
+	var heldAt uint64          // the paint that held was typed at
+	var deliver chan<- deskKey // actions while held waits, otherwise nil
 	ticks := t.ticks
 	if ticks == nil {
 		tick := time.NewTicker(time.Second)
@@ -912,7 +916,19 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		if prompt.generation != nil && prompt.resize != t.resize.Load() {
 			continue // the flush observed another resize during this paint
 		}
+		// This is the loop's own rule and is not complete by itself. Without a live
+		// prompt prompt.resize is 0, so the y of a dismissed prompt can still reach
+		// the worker, and so can one with a resize notice pending. The worker refuses
+		// it: by its current screen, promptLive and the resize of the verified paint.
+		if deliver != nil && (held.screen != s || held.resize != prompt.resize) {
+			deliver = nil // a new screen, or a resize at a prompt, retires the key that waits
+		}
 		select {
+		case deliver <- held:
+			deliver = nil
+			if held.key != 0 {
+				taken, takenAt, missed = held, heldAt, missedKey{}
+			}
 		case <-dwell:
 		case sig := <-sigs:
 			if sig != syscall.SIGWINCH {
@@ -965,13 +981,15 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			}
 			if deskFrameFits(rows, cols) {
 				action := deskKey{s, key, rows, cols, prompt.resize}
+				deliver = nil // a key that gets this far replaces one that still waits
 				select {
 				case actions <- action:
 					if key != 0 {
 						taken, takenAt, missed = action, k.generation, missedKey{}
 					}
 				default:
-					// The worker is reading, or acting on an earlier key.
+					// The worker is reading, acts on an earlier key, or does not wait yet.
+					held, heldAt, deliver = action, k.generation, actions
 					drop(missedKey{key, k.prompt, k.generation})
 				}
 			}

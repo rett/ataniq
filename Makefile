@@ -110,6 +110,20 @@ test-devlaunch: doctor
 	@$(call tagged_packages,pkgs,ataniq_devlaunch); \
 	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_devlaunch $$pkgs
 
+# The whole suite on one machine, as groups side by side: the tests of make
+# test and of the three tagged test targets, each test and each package in
+# exactly one group, none from Go's test cache. scripts/suite.sh holds the
+# groups, their order and their load limits, prints each group's output,
+# result and time, and fails when a group fails or did not run. GROUP=NAME
+# runs one group; sh scripts/suite.sh --list prints them. The four targets
+# above and CI's four jobs stay as they are: CI has a runner for each job.
+# The recipe is one line without a make call, so make -n prints it and runs
+# nothing.
+GROUP =
+.PHONY: suite
+suite: doctor
+	@TEST_TIMEOUT=$(TEST_TIMEOUT) sh scripts/suite.sh $(GROUP)
+
 # The daemon with the owner channel, built with the owner channel's build tag
 # into build/owner/, which git ignores, and nothing else: no console, no holder,
 # no other command. The owner channel is provisional and unqualified, so this

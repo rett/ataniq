@@ -54,7 +54,7 @@ func (f *boundFix) wantCoordHolderArgv(t *testing.T) []string {
 }
 
 // wantCoordWorkloadArgv is the whole system-scope argv of the coordinator's
-// workload, written out. It binds to the coordinator's own holder. 22
+// workload, written out. It binds to the coordinator's own holder. 24
 // properties.
 func (f *boundFix) wantCoordWorkloadArgv(t *testing.T) []string {
 	t.Helper()
@@ -65,7 +65,7 @@ func (f *boundFix) wantCoordWorkloadArgv(t *testing.T) []string {
 	return []string{
 		"busctl", "--system", "--timeout=5s", "--", "call",
 		"org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
-		"StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail", "22",
+		"StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail", "24",
 		"Type", "s", "exec",
 		"CollectMode", "s", "inactive-or-failed",
 		"KillMode", "s", "control-group",
@@ -81,6 +81,11 @@ func (f *boundFix) wantCoordWorkloadArgv(t *testing.T) []string {
 		"Group", "s", f.user.workload,
 		"Slice", "s", f.slc,
 		"Conditions", "a(sbbs)", "1", "ConditionPathExists", "false", "false", l.LauncherRun + "/go/" + unit,
+		"IPAddressDeny", "a(iayu)", "2",
+		"2", "4", "192", "0", "2", "0", "24",
+		"10", "16", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0",
+		"IPAddressAllow", "a(iayu)", "1",
+		"10", "16", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1", "128",
 		"StandardInputFileDescriptor", "h", "3",
 		"StandardOutputFileDescriptor", "h", "4",
 		"StandardErrorFileDescriptor", "h", "5",
@@ -123,7 +128,7 @@ func withParent(names []string) []string {
 func workloadProps() []string {
 	out := withParent(leadHolderProps)
 	i := indexOf(out, "StandardInputFileDescriptor")
-	repl := []string{"StandardInputFileDescriptor", "StandardOutputFileDescriptor", "StandardErrorFileDescriptor"}
+	repl := []string{"IPAddressDeny", "IPAddressAllow", "StandardInputFileDescriptor", "StandardOutputFileDescriptor", "StandardErrorFileDescriptor"}
 	return append(append(append([]string(nil), out[:i]...), repl...), out[i+3:]...)
 }
 
@@ -187,6 +192,12 @@ func parseStartProps(t *testing.T, argv []string) []startProp {
 			take(num())
 		case "a(sbbs)":
 			take(4 * num())
+		case "a(iayu)":
+			for n := num(); n > 0; n-- {
+				take(1)
+				take(num())
+				take(1)
+			}
 		case "a(sasas)":
 			for n := num(); n > 0; n-- {
 				take(1)

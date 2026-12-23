@@ -51,11 +51,16 @@ type Agent struct {
 	Env      []string
 }
 
-// Card is root's words for the four groups of a lead's start card (version 2
-// of the file): the definition's revision, the provider, the sandbox and egress
-// labels and the budget. They are root's statement, not checked values; the
+// Card is root's words for the four groups of a lead's start card (versions 2
+// and 3 of the file): the definition's revision, the provider, the sandbox and
+// egress labels and the budget. This package checks their grammar only; the
 // members mirror the start card's, whose grammars validate repeats (this
-// package does not import the card's).
+// package does not import the card's). Two readers hold some of the words to
+// other values. The start sequence refuses a file whose egress text or egress
+// revision is not that of the network policy of a managed start. The dev launch
+// build's define holds the provider's name, build and mode to other words of
+// the file and refuses some classes. The other words, and whether the class is
+// that mode's, stay root's statement, not checked values.
 type Card struct {
 	Definition CardDefinition
 	Provider   CardProvider
@@ -309,10 +314,13 @@ func validateCard(c Card) error {
 			return invalid("%s is not an unsigned decimal that fits 64 bits without a leading zero", r.name)
 		}
 	}
-	for _, w := range []struct{ name, v string }{{"card.provider.name", p.Name}, {"card.provider.permission_mode", p.PermissionMode}, {"card.provider.class", p.Class}} {
+	for _, w := range []struct{ name, v string }{{"card.provider.name", p.Name}, {"card.provider.class", p.Class}} {
 		if !cardWord(w.v) {
 			return invalid("%s is not 1 to 32 bytes of lower-case letters, digits and dashes", w.name)
 		}
+	}
+	if !cardMode(p.PermissionMode) {
+		return invalid("card.provider.permission_mode is not 1 to 32 bytes of letters, digits and dashes")
 	}
 	for _, l := range []struct{ name, v string }{{"card.provider.build", p.Build}, {"card.sandbox.profile", s.Profile}, {"card.sandbox.egress", s.Egress}, {"card.budget", c.Budget}} {
 		if len(l.v) < 1 || len(l.v) > 96 || !printable(l.v) {
@@ -325,8 +333,16 @@ func validateCard(c Card) error {
 	return nil
 }
 
+const cardWordBytes = "abcdefghijklmnopqrstuvwxyz0123456789-"
+
 func cardWord(s string) bool {
-	return len(s) >= 1 && len(s) <= 32 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyz0123456789-") == ""
+	return len(s) >= 1 && len(s) <= 32 && strings.Trim(s, cardWordBytes) == ""
+}
+
+// cardMode is cardWord with capitals: the mode is the provider's own name for
+// it, which the launch policy compares byte for byte.
+func cardMode(s string) bool {
+	return len(s) >= 1 && len(s) <= 32 && strings.Trim(s, cardWordBytes+"ABCDEFGHIJKLMNOPQRSTUVWXYZ") == ""
 }
 
 // compactObject reports whether b is a compact JSON object.

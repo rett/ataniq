@@ -364,8 +364,11 @@ that interval on its monotonic clock after it finishes writing the prompt and
 flushing input. While the prompt fits, the desk silently drops all keys during
 this initial wait, including quit and keys read across a resize. Before arming
 the prompt it also discards input still queued at the terminal.
-Afterward, `y` confirms and any other key cancels, even during a
-directory read. Over SSH the broker cannot observe when the client draws a frame.
+Afterward, `y` confirms and any other key cancels. A cancelling key works at any
+time, also while the desk refreshes its data. A `y` pressed during a refresh can
+be dropped. Then nothing is sent, the prompt stays, and you press `y` again (see
+the missed key note below).
+Over SSH the broker cannot observe when the client draws a frame.
 The broker samples the output size before and after each key read. If either
 sample differs from the painted size, it drops that `y`. If the full operation
 fit at both samples and permission is still current, the broker repaints it,
@@ -390,7 +393,10 @@ finished writing. When a new screen or prompt is painted, the desk discards
 queued input, checking for an empty queue twice in succession. A cancellation
 in the flush still belongs to the preceding prompt. If continuous input prevents
 the flush from finishing, the desk cancels the confirmation and retries the flush. Type the key after its
-prompt appears. The desk re-reads the selection, count,
+prompt appears. A key read just before the desk is ready for it waits, for that
+same screen only. A new screen or, at a prompt, a resize notice discards it. A
+later key takes its place, unless a resize, a newer paint or a terminal that is
+too small stops that key first. The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
 including the one after a card request, closes a pane whose target, launch or
@@ -777,8 +783,17 @@ the current instance and boot after waiver expiry processing.
 
 While its waiver lists `pk4-client`, the dev daemon raises the seat's
 start card from root's words in the managed inputs file. The file's digest
-binds those words to the card. They are root's statement about the launch
-and have not been verified against launch policy. Before raising the card
+binds those words to the card. They have not been verified against launch
+policy. At define, at the start card and at each recheck the daemon holds a
+provider lead's name, build and permission mode to the rest of the file and to
+the lead's record. It takes only the classes `ask`, `plan` and `accept-edits`,
+and `stand-in`, for which it checks the stand-in's fixed shape instead (see
+[the card member](managed-provisioning.md#the-card-member)). The holder and
+the starter refuse a start whose egress text or egress revision differs from the
+network policy of managed starts. The rest stays root's statement: that a
+provider's name and build are the executable's, that the class is that of the
+mode, the three launch rules, the definition's revision, the sandbox profile
+and its revision, and the budget. Before raising the card
 and again at the bind, the daemon checks the waiver it booted with, the
 host, the phase and the project's scope. Any other build answers an eligible
 request with `policy-unavailable` and raises no card. Approving the window
@@ -817,7 +832,9 @@ the same row prints `unchanged`. Select that lead at the desk, then use
    start card's code on the phone with the desk's code row. Check the lead,
    the launch it supersedes or the first-launch wording, and the four groups on the card (definition,
    provider, sandbox and egress, and budget). On the dev build these are
-   root's words. Deny the card and check that a start at the desk is refused.
+   root's words. The daemon checks the provider's name, build and mode against
+   the inputs file, and the holder and the starter check the egress text and its
+   revision. Deny the card and check that a start at the desk is refused.
    Continue only for a trial lead you intend to start. Once the request spacing
    allows, press `s` again, compare the new code and approve that card on the
    phone. At the desk press `s` and confirm with `y`. A passing preflight

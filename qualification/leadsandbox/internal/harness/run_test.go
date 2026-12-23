@@ -179,7 +179,7 @@ func TestFullRunWritesEveryEvidenceFile(t *testing.T) {
 			// The report is the probe's own, and the outside results join it.
 			var rep harness.ReportEvidence
 			readJSON(t, o.Dir+"/report.json", &rep)
-			if rep.Outcome != harness.ReportLineRead || len(rep.Results) != 9 || rep.DigestMatches == nil || !*rep.DigestMatches {
+			if rep.Outcome != harness.ReportLineRead || len(rep.Results) != 10 || rep.DigestMatches == nil || !*rep.DigestMatches {
 				t.Errorf("report: %+v", rep)
 			}
 			var out harness.OutsideEvidence

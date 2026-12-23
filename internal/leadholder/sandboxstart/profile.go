@@ -38,6 +38,7 @@ func (in Inputs) profileInputs(uid, gid uint32) (profile.Inputs, error) {
 		QargiRecordsInside: in.Sources.QargiRecordsInside,
 		AssignmentDir:      in.Sources.AssignmentDir, ProjectionDir: in.Sources.ProjectionDir,
 		ResolvConf:   boundResolv(in.RuntimeRoot, in.LayoutRole),
+		Network:      in.Network,
 		NeverMounted: append([]string(nil), in.NeverMounted...),
 		Term:         in.Terminal.Term, ColorTerm: in.Terminal.ColorTerm, Lang: in.Terminal.Lang, TZ: in.Terminal.TZ,
 		ExtraEnv: append([]profile.EnvVar(nil), in.AgentEnv...),

@@ -288,7 +288,21 @@ const systemctlPath = "/usr/bin/systemctl"
 type System struct {
 	// Systemctl is the absolute path of systemctl; empty is /usr/bin/systemctl.
 	Systemctl string
+	// Deadline, when it is set, bounds all the reads of a proof together: no
+	// systemctl call runs past it, and none, nor a kernel query, begins once
+	// it has passed. The zero value bounds each systemctl call by
+	// systemd.MaxCall alone.
+	Deadline time.Time
 }
+
+// errDeadline is the failure of a read that would begin after System.Deadline.
+var errDeadline = errors.New("the deadline of the proof has passed")
+
+// now is the clock of the deadline; a test replaces it.
+var now = time.Now
+
+// expired reports whether the deadline is set and has passed.
+func (s System) expired() bool { return !s.Deadline.IsZero() && !now().Before(s.Deadline) }
 
 // Show runs systemctl --system show --property=ShowProperties -- UNIT with a
 // fixed locale and no other environment, bounded in time and output.
@@ -310,8 +324,15 @@ func (s System) show(properties, name string) (string, error) {
 	if !path.IsAbs(exe) {
 		return "", errors.New("systemctl path is not absolute")
 	}
+	if s.expired() {
+		return "", errDeadline
+	}
+	deadline := now().Add(systemd.MaxCall)
+	if !s.Deadline.IsZero() && s.Deadline.Before(deadline) {
+		deadline = s.Deadline
+	}
 	args := []string{"--system", "show", "--property=" + properties, "--", name}
-	return systemd.Run(exe, args, time.Now().Add(systemd.MaxCall), []string{"LANG=C", "LC_ALL=C"}, MaxShow)
+	return systemd.Run(exe, args, deadline, []string{"LANG=C", "LC_ALL=C"}, MaxShow)
 }
 
 // maxProcCgroup bounds the /proc/PID/cgroup text read.
@@ -336,9 +357,12 @@ func (System) ProcCgroup(pid int) (string, error) {
 
 // Query asks the kernel for the programs attached to the control group's
 // directory under the cgroup2 mount.
-func (System) Query(controlGroup string) (Cgroup, error) {
+func (s System) Query(controlGroup string) (Cgroup, error) {
 	if !cleanCgroup(controlGroup) {
 		return Cgroup{}, refuse("the ControlGroup %s is not a plain cgroup path", field(controlGroup))
+	}
+	if s.expired() {
+		return Cgroup{}, errDeadline
 	}
 	return query(kernel{}, cgroupMount+controlGroup)
 }

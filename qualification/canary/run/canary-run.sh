@@ -228,7 +228,7 @@ MIRROR_ROOT_INSIDE=/ataniq/mirror
 CAP_SECONDS=1800
 CAP_TURNS=10
 PAGE=4096
-PROFILE_VERSION=4
+PROFILE_VERSION=5
 
 out() { printf '%s\n' "$*"; }
 
@@ -2365,7 +2365,7 @@ step_11() {
 step_12() {
   step_head 12 "Read the holder's start record" \
     "read holder.json and the event log in the holder's state folder, and the start line of the daemon's evidence file" \
-    'the probe reported once; every assertion is ok except 10, which is waived by name; the profile is version 4 with the pinned digest; the waiver shows in holder.json, the event log, the evidence and the status line' 'G5'
+    'the probe reported once; every assertion is ok except 10, which is waived by name; the profile is version 5 with the pinned digest; the waiver shows in holder.json, the event log, the evidence and the status line' 'G5'
   wait_key "Step 12 reads the holder's files."
   if [ "$DRY" -eq 1 ]; then
     dry "wait until $HSTATE/holder.json names the epoch of the start of step 11 and says sandbox_started is true (the holder writes the file twice, before and after its start; the folder still holds the last epoch's file until the new holder writes its own), for up to 90 s, or until the unit is no longer active; fail when it never does, with the unit's journal printed first"

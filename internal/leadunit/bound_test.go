@@ -83,6 +83,7 @@ func bSpec(t *testing.T, tuple unitid.Tuple, p unitid.Purpose) Spec {
 		f := bFile(t)
 		s.Stdio = &Stdio{Input: f, Output: f, Error: f}
 		s.Parent = bName(t, tuple, unitid.Holder)
+		s.Network = bNetwork()
 	}
 	return s
 }

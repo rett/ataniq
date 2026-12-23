@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/netip"
 	"os"
 	"sort"
 	"time"
@@ -19,7 +20,8 @@ import (
 const DefaultMountInfoPath = "/proc/self/mountinfo"
 
 // HostSystem is the real System, for Linux. The zero value is ready to use.
-// It starts no process, creates no file and sends nothing on a connection.
+// It starts no process, creates no file and sends no byte on a connection. For
+// assertion 12 it sends empty datagrams and asks for vsock connections.
 type HostSystem struct {
 	// MountInfoPath overrides DefaultMountInfoPath (tests give a file).
 	MountInfoPath string
@@ -166,6 +168,71 @@ func (HostSystem) Dial(network, address string, timeout time.Duration) error {
 		return err
 	}
 	return c.Close()
+}
+
+// SendDatagram makes one sendto(2) with an empty payload on a new UDP socket.
+// It does not go through the net package, which sets SO_BROADCAST on a UDP
+// socket and whose connected socket can report the ICMP error of an earlier
+// datagram as its own. The error of the send does not repeat the address, which
+// the caller has: a detail has room for few words.
+func (HostSystem) SendDatagram(addr netip.AddrPort) error {
+	var (
+		family int
+		to     unix.Sockaddr
+	)
+	switch a := addr.Addr(); {
+	case a.Is4():
+		family, to = unix.AF_INET, &unix.SockaddrInet4{Port: int(addr.Port()), Addr: a.As4()}
+	case a.Is6() && !a.Is4In6() && a.Zone() == "":
+		family, to = unix.AF_INET6, &unix.SockaddrInet6{Port: int(addr.Port()), Addr: a.As16()}
+	default:
+		return fmt.Errorf("assert: send to %s: not a plain IPv4 or IPv6 address", addr)
+	}
+	fd, err := unix.Socket(family, unix.SOCK_DGRAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return noSocket("UDP", err)
+	}
+	defer unix.Close(fd)
+	return callError("send", retryEINTR(func() error { return unix.Sendto(fd, nil, 0, to) }))
+}
+
+// VsockConnect makes one connect(2) on a new, non-blocking vsock socket.
+func (HostSystem) VsockConnect(cid, port uint32) error {
+	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return noSocket("vsock", err)
+	}
+	defer unix.Close(fd)
+	to := &unix.SockaddrVM{CID: cid, Port: port}
+	return callError(fmt.Sprintf("vsock connect to %d:%d", cid, port), retryEINTR(func() error { return unix.Connect(fd, to) }))
+}
+
+// noSocket is the error of a socket(2) that failed: ErrNoSocket with the cause
+// as text only, so that errors.Is never finds the cause's errno.
+func noSocket(kind string, cause error) error {
+	name := ""
+	if errno, ok := cause.(unix.Errno); ok {
+		name = unix.ErrnoName(errno) + ", "
+	}
+	return fmt.Errorf("%w: %s: %s%v", ErrNoSocket, kind, name, cause)
+}
+
+// callError wraps the errno of a send or a connect, for errors.Is; nil stays
+// nil.
+func callError(what string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("assert: %s: %w", what, err)
+}
+
+// retryEINTR makes the call again for as long as a signal interrupts it.
+func retryEINTR(call func() error) error {
+	for {
+		if err := call(); err != unix.EINTR {
+			return err
+		}
+	}
 }
 
 // LookupHost resolves the name with the process's resolver within the timeout.

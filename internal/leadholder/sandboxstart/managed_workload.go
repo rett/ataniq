@@ -15,7 +15,6 @@ import (
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/plan"
 	"ataniq/internal/leadsandbox/profile"
-	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadsandbox/startwire"
 	"ataniq/internal/managedprovision"
 	"ataniq/internal/unitid"
@@ -23,14 +22,14 @@ import (
 
 // WorkloadHost is the methods of System the starter's steps need, with the
 // same signatures: none prepares, opens a report channel, makes a canary or
-// asks a role lock or lingering.
+// asks a role lock or lingering, and none reads the host's resolv.conf. The
+// starter has no way to the host's servers: it writes the policy's own line.
 type WorkloadHost interface {
 	IDs() (uid, gid uint32)
 	CheckHost(in Inputs) ([]ExeRecord, error)
 	ToolVersions(ctx context.Context, tools ToolPaths) ToolVersions
 	CheckOwnClone(in profile.Inputs, uid uint32) (mountpoints.Report, error)
 	CheckMountPoints(in profile.Inputs) (mountpoints.Report, error)
-	DeriveResolv() (sandboxnet.Result, error)
 	MakeBound(runtimeRoot, layoutRole string) (Bound, error)
 	ResolveSources(in profile.Inputs) (mountpoints.Resolution, error)
 	HostHas(path string) bool
@@ -363,15 +362,20 @@ func (w *workload) checkWalk() error {
 	return err
 }
 
+// resolv writes the fixed resolv.conf of the network policy into the bound
+// folder. A policy without one refuses the start: the starter derives none.
 func (w *workload) resolv() error {
-	res, err := w.host.DeriveResolv()
+	network, err := w.pin.NetworkPolicy()
+	if err == nil && network.ResolvConf() == "" {
+		err = errors.New("the network policy has no fixed resolv.conf")
+	}
 	if err == nil {
 		w.bound, err = w.host.MakeBound(w.mi.Inputs.RuntimeRoot, w.mi.Inputs.LayoutRole)
 	}
 	if err != nil {
 		return err
 	}
-	return w.bound.WriteResolv(res.Content)
+	return w.bound.WriteResolv([]byte(network.ResolvConf()))
 }
 
 func (w *workload) resolve() (err error) {

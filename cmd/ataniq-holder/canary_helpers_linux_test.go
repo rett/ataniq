@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -571,6 +572,12 @@ func (fakeAssertSystem) ReadFile(p string, limit int) ([]byte, error) {
 func (fakeAssertSystem) Mounts() ([]assert.Mount, error) { return nil, errors.New("not a sandbox") }
 func (fakeAssertSystem) Environ() []string               { return nil }
 func (fakeAssertSystem) Dial(string, string, time.Duration) error {
+	return errors.New("no network in a test")
+}
+func (fakeAssertSystem) SendDatagram(netip.AddrPort) error {
+	return errors.New("no network in a test")
+}
+func (fakeAssertSystem) VsockConnect(uint32, uint32) error {
 	return errors.New("no network in a test")
 }
 func (fakeAssertSystem) LookupHost(string, time.Duration) ([]string, error) {

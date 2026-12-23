@@ -125,6 +125,7 @@ import (
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/plan"
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // The descriptor numbers Run gives the plan. They are constants of the
@@ -408,6 +409,11 @@ func (a *attempt) validate() error {
 		// holder pinned the folder to the host layout's: a scratch start has
 		// no layout to pin it to.
 		return inputsErr("sources.render_gate_dir", "is given for a scratch start; only a managed start binds the render gate")
+	}
+	if n := a.in.Network; n != "" && n != sandboxnet.PolicyOpen {
+		// The unit of a scratch or canary start has no address filter, so the
+		// name of another policy, in the digest and the plan, would be false.
+		return inputsErr("network policy", "is not open; the unit of a scratch start has no address filter")
 	}
 	pin, err := a.in.trial(a.uid, a.gid)
 	if err != nil {

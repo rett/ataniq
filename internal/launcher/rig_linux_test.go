@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -144,6 +145,18 @@ type rig struct {
 	failRemove func(name string) error
 	// ptrace is what Config.PtraceScope returns; "2\n" by default.
 	ptrace func() ([]byte, error)
+	// vsock is what Config.VsockMode returns; "local\n" by default.
+	vsock func() ([]byte, error)
+	// addrs is what Config.HostAddrs returns, one private address by default
+	// (tHostAddr), which the policy denies already; addrReads counts its calls.
+	addrs     func() ([]netip.Addr, error)
+	addrReads int
+	// proof is what Config.NetProof does; nil passes with the observed
+	// invocation and control group of the unit. proofs are its calls.
+	proof  func(ctx context.Context, unit string, want leadunit.Network) (NetworkProof, error)
+	proofs []proofCall
+	// journal takes the lines the server writes to its journal.
+	journal *journalBuffer
 	// holders are the fake holders of the starts, and play what the next one
 	// does (nil: it says it is ready and reads the handoff).
 	holders []*fakeHolder
@@ -189,6 +202,32 @@ func newRig(t *testing.T, opts ...rigOption) *rig {
 		f := rg.ptrace
 		rg.mu.Unlock()
 		return f()
+	}
+	rg.vsock = func() ([]byte, error) { return []byte("local\n"), nil }
+	rg.cfg.VsockMode = func() ([]byte, error) {
+		rg.mu.Lock()
+		f := rg.vsock
+		rg.mu.Unlock()
+		return f()
+	}
+	rg.addrs = hostAddrs(tHostAddr)
+	rg.cfg.HostAddrs = func() ([]netip.Addr, error) {
+		rg.mu.Lock()
+		rg.addrReads++
+		f := rg.addrs
+		rg.mu.Unlock()
+		return f()
+	}
+	rg.journal = &journalBuffer{}
+	rg.cfg.NetProof = func(ctx context.Context, unit string, want leadunit.Network) (NetworkProof, error) {
+		rg.mu.Lock()
+		rg.proofs = append(rg.proofs, proofCall{unit, want})
+		f := rg.proof
+		rg.mu.Unlock()
+		if f == nil {
+			return rg.observedProof(unit), nil
+		}
+		return f(ctx, unit, want)
 	}
 	rg.units.holder = rg.fakeHolderStart
 	t.Cleanup(rg.waitHolders)
@@ -239,6 +278,7 @@ func (rg *rig) start() {
 	}
 	gs.diskGoFiles = newDiskGoFiles(&srv.cfg)
 	srv.cfg.GoFiles = gs
+	srv.journal = rg.journal
 	rg.srv = srv
 	rg.t.Cleanup(func() { srv.Close() })
 }

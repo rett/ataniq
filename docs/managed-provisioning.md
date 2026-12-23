@@ -63,12 +63,13 @@ LF follows the object:
 
 | Member | Content |
 |---|---|
-| `version` | the number `1`, or `2` (a version 2 file has `card`) |
+| `version` | the number `1`, `2` (the file has `card`) or `3` (it has `card` and `skills`) |
 | `project`, `layout_role`, `workspace` | the file's key (`layout_role` is `lead`), and the project's absolute, clean workspace folder, not `/` |
 | `inputs` | the sandbox inputs object, version 1, with `"canary":false`, kept as the exact bytes: the package checks only that it is a compact JSON object, and the start sequence decodes and judges it |
 | `agent` | `argv` (1 to 64 entries, the first an absolute clean path: the agent's image inside the sandbox), `host_path` (the agent file on the host, an absolute clean path), `sha256` (64 lower-case hex digits) and `env` (at most 64 entries of `NAME=VALUE`, each at most 128 bytes, a name of upper-case letters, digits and underscores that does not start with a digit, once only) |
 | `profile_digest` | 64 lower-case hex digits: the pinned profile digest |
-| `card` | version 2 only, last: root's words for a lead's start card, below; a `card` (even `null`) in a version 1 file is refused, and a version 2 file needs every member of it |
+| `card` | versions 2 and 3, after `profile_digest`: root's words for a lead's start card, below; a `card` (even `null`) in a version 1 file is refused, and a version 2 or 3 file needs every member of it |
+| `skills` | version 3 only, last: the pins of the lead's skills and instruction file. It holds `manifest_path`, `manifest_sha256`, `instruction_sha256` and `packs`, a list sorted by name in which each pack has `name`, `sha256`, `files`, `exec` and, if given, `qargi_approval`. A `skills` in a version 1 or 2 file is refused |
 
 Every string outside `inputs` is printable ASCII without `"`, `\`, `<`, `>` or
 `&`, so the canonical form needs no escape. The decoder is strict: an unknown,
@@ -89,12 +90,67 @@ printable ASCII (no quote, backslash, angle bracket or ampersand):
 | Member | Content |
 |---|---|
 | `definition` | `revision`: an unsigned decimal that fits 64 bits, without a leading zero |
-| `provider` | `name`, `permission_mode`, `class`: 1 to 32 bytes of `[a-z0-9-]`; `build`: 1 to 96 bytes of text; `remote_control_off`, `workspace_hooks_off`, `hook_settings_read_only`: each `true` |
+| `provider` | `name`, `class`: 1 to 32 bytes of `[a-z0-9-]`; `permission_mode`: 1 to 32 bytes of `[A-Za-z0-9-]`, the provider's own name with its capitals; `build`: 1 to 96 bytes of text; `remote_control_off`, `workspace_hooks_off`, `hook_settings_read_only`: each `true` |
 | `sandbox` | `profile`, `egress`: 1 to 96 bytes of text; `revision`, `egress_revision`: unsigned decimals |
 | `budget` | 1 to 96 bytes of text |
 
 The three rules must be `true`: a file cannot state a start the card refuses. A
 refusal names the member and never its value.
+
+Two words of `sandbox` are held to the network policy of a managed start,
+`drop-local/1` (`internal/leadsandbox/sandboxnet`): `egress` is
+`IPv4 internet open; private, metadata and host addresses denied; checked at start`,
+and `egress_revision` is `2`. The code that judges the inputs file, in the prepare
+mode, the holder and the starter, refuses a file that says anything else there.
+The daemon does not compare these words, so the holder's refusal
+(`sandbox-inputs`) comes after the owner has approved the start card. So every
+`lead.json` is written again after the policy changes, before a start card is
+asked for (see [who makes the files](#who-makes-the-files-and-in-what-order)).
+The text says what the start enforces and no more: the internet stays open, the
+limit is for managed leads only, and a managed lead has no IPv6 (see
+[the network limit](lead-sandbox.md#the-network-limit-of-a-managed-lead)).
+
+For a provider lead the four words of `provider` are those of the launch policy:
+
+| Word | Value for a provider lead |
+|---|---|
+| `name` | the `runtime` of `inputs`, exactly |
+| `build` | the `runtime_version` of `inputs`, exactly |
+| `permission_mode` | the provider's own name of the mode, for example `acceptEdits`; an argument of `agent.argv` is this word or ends in `=` and this word |
+| `class` | the policy's class of that mode: `ask`, `plan` or `accept-edits` |
+
+The dev launch build's `admin define` refuses a `name` or a `build` that is not
+the one in `inputs` (`card-provider` in the daemon's journal) and a mode that no
+argument carries (`card-mode`). It refuses the policy's classes `no-prompt` and
+`bypass` and every unknown class (`card-class`), because a dev lead without
+prompts is not offered. The start card and each recheck of a start apply the
+same rules, so a file changed after define is refused there too.
+
+These rules hold root's file to itself and no more:
+
+- `name` and `build` are held to two other words of the file, not to the
+  executable.
+- The mode's word is found in the arguments, whichever option it belongs to. The
+  other arguments are not judged, and one of them can contradict the card.
+- The executable's hash (`agent.sha256`) is in the definition that the owner's
+  approval binds. The card of a provider lead does not show it.
+
+The rest, with the class, is root's statement until the launch policy judges the
+arguments.
+
+The class words are the launch policy's vocabulary, but no shipped policy gives a
+mode the class `ask`, `plan` or `accept-edits` yet: each gives every mode
+`bypass`. Define also records the model and the effort as the placeholder
+`in-definition`, which the launch commitment (`internal/leadholder/launchcommit`)
+will refuse. So a lead that define accepts here does not pass that check yet.
+
+The class `stand-in` is the one class that is not the policy's. It is accepted
+only in the shape the agent kit writes: `name` is `standin`, `permission_mode` is
+`none`, `agent.argv` is one word, `agent.env` is empty, and `build` is the file
+name in `agent.argv`, a space and `sha256:` with `agent.sha256`. Any other shape
+is refused with `card-provider`, by define, the start card and each recheck. The
+card so shows the file name and the hash of what starts. Nothing checks that the
+file is the project's stand-in.
 
 ## Root's words on the start card
 
@@ -104,7 +160,11 @@ of the registry's requested provider profile in `profile_digest`. The card
 shows the file's `card` and `workspace`. Its `definition.sha256` covers the
 exact file bytes, including the sandbox profile digest. A changed file
 changes the plan and voids the grant. The card's role is the canonical role
-text, `P/lead`. These are root's statement, not checked values. A release build
+text, `P/lead`. Define records the profile of the lead's next start. A lead that
+runs keeps the profile of its own launch, which its launch record holds. Apart
+from the rules above, the words of `card` are root's statement, not checked
+values. Those rules compare the provider's words with the file itself, and the
+egress text and its revision with the network policy. A release build
 refuses to plan a start from them (`start-facts-unchecked`, before it reads
 anything) until the provider, sandbox, definition and budget have their own
 design. A version 1 file raises no card.
@@ -158,6 +218,44 @@ The prepare mode's argument vector is four arguments, pinned by
 
 A kit fills `@PROBE@` with the inputs file's `executables.probe` and `@INPUTS@`
 with the path of the inputs file.
+
+## What the network limit needs on the host
+
+[The network limit](lead-sandbox.md#the-network-limit-of-a-managed-lead) needs
+five things of the host. Without any one of them no managed lead starts:
+
+- A kernel with vsock namespaces, that is, one that has `net.vsock.ns_mode` and
+  `net.vsock.child_ns_mode`. The reason of a refusal is in the launcher's journal,
+  in the line that begins with `ataniq-launcher: start refused: unit`.
+- The kernel's vsock module loaded at boot, before
+  `net.vsock.child_ns_mode = local` is applied. The kernel keeps the first value
+  written until a reboot, so reboot if another value was written. The reason is
+  in the same line of the launcher's journal.
+- systemd accounts no IP traffic for the workload's unit, which is the default
+  (`DefaultIPAccounting=no`). No slice above the unit sets IP accounting, an
+  address list, a filter path or a BPF program. Otherwise the launcher's proof
+  refuses and the start is lost. The reason is in the launcher's journal, in the
+  line that begins with `ataniq-launcher: network limit not proven`.
+- IPv6 not disabled in the kernel. `ipv6.disable=1` refuses every managed start,
+  although a managed lead has no IPv6. This is by decision: the check is strict.
+  The reason is in the journal of the holder's unit.
+- A resolver at `127.0.0.53`, which is the stub of systemd-resolved. The reason is
+  in the journal of the holder's unit.
+
+The dev launch build writes the reasons in the holder's journal, in the line that
+begins with `ataniq-holder: dev: refused at`.
+
+Root sets the vsock value. The launcher and the probe only read. Two files do it,
+for example:
+
+| A file in | Its one line |
+|---|---|
+| `/etc/modules-load.d` | `vsock` |
+| `/etc/sysctl.d` | `net.vsock.child_ns_mode = local` |
+
+Check the value before a start card is asked for, and after each boot:
+`cat /proc/sys/net/vsock/child_ns_mode` prints `local`. A start that is refused
+for it still uses up the owner's approval.
 
 ## Who makes the files, and in what order
 

@@ -40,11 +40,16 @@
 // the peer check (UID and control group against the instance file, before a
 // byte is read), launchrec.VerifyForStart against an Expect made from the
 // instance file and the clock, the activation record, root's policy (whose
-// last check is the kernel's ptrace floor: kernel.yama.ptrace_scope below 2, or
-// unreadable, refuses the start with ptrace-scope, at start-holder before any
-// name is consumed and at start-workload before the start is sent), the
-// consumed-name index, the runtime folders, and only then the durable
-// consumed record, the go-file and the one start call. A stop runs
+// last two checks are the kernel's ptrace floor, where kernel.yama.ptrace_scope
+// below 2, or unreadable, refuses the start with ptrace-scope, and then the
+// host's vsock mode for new network namespaces, where net.vsock.child_ns_mode
+// other than local, or unreadable, refuses it with unavailable; both run at
+// start-holder before any name is consumed and at start-workload before the
+// start is sent), the consumed-name index, the runtime folders, and only then
+// the durable consumed record, the go-file and the one start call. A workload's
+// start also reads the host's addresses as its last check and, after the start
+// call and the records of it, proves the network limit (see "The network
+// limit"). A stop runs
 // launchrec.VerifyForStop (no expiry, no decision) and acts only on the two
 // names of the verified record, and only on a unit that leadunit.MatchBound
 // shows is the unit of the launch; any other loaded unit is unbound and gets
@@ -90,6 +95,88 @@
 // scratch lead and every service unit never get the group, and nothing but
 // this start reads the file: the stops' rebuilt spec has no group, which
 // leadunit.MatchBound does not compare.
+//
+// # The network limit
+//
+// Every workload is started with a network limit on its own transient unit:
+// systemd's IPAddressDeny and IPAddressAllow, in the one start call, so no
+// process of the unit runs before the manager has them. The launcher alone
+// chooses the lists. They are the network policy drop-local/1 of
+// internal/leadsandbox/sandboxnet, and after its denied prefixes each IPv4
+// address of the host's own interfaces, as one /32, that the policy does not
+// deny already; a loopback address is never added, and IPv6 is denied whole. No
+// request, file or configuration key changes the lists or turns them off, and a
+// workload's spec without them does not validate (leadunit.Spec.Validate). A
+// holder never has a limit, and the spec that the stops compare a unit with has
+// none either: no stop reads the host's addresses.
+//
+// start-workload reads the addresses once (Config.HostAddrs), as its last
+// check, before the go-file is placed and anything is written. When they cannot
+// be read, one does not parse, there is none, or more than 64 would be added,
+// it answers unavailable: nothing was sent, the slave is still held, and the
+// same launch can start its workload later.
+//
+// After the start the launcher proves the limit as root, on the running unit
+// (Config.NetProof, internal/authorityhost/netproof). start-workload records
+// the result and the first observation and removes the go-file, as for every
+// start; then it waits until the unit is active with a main process, and
+// proves that systemd shows exactly the two lists that were sent, that neither
+// the unit nor a slice above it sets another filter, address list or
+// accounting, and that the kernel has address filter programs attached to the
+// unit's control group in both directions. The proof must be of the observed
+// invocation and control group. Only then is the answer OK. The wait and the
+// proof have ten seconds together and run outside the server's mutex, as the
+// holder's wait for ready does: only that reply waits, and the launcher serves
+// a stop, fence or retire meanwhile, of the same launch too. The daemon's own
+// stop of the same role still waits for the reply, up to the ten seconds,
+// because the daemon holds the role's lock during the start. A stop that ends
+// the unit before the proof's last read of it makes the start fail; after that
+// read the start still answers OK, as it does for a stop that follows the
+// answer.
+//
+// The two kinds of failure differ in what the daemon may conclude. Before the
+// send it is unavailable: nothing was started. After the send every failure,
+// of the wait and of the proof, is start-lost, never unavailable or unbound:
+// the unit may run, so the daemon does not adopt it and closes the launch by
+// fence, signal and proof of emptiness. The holder releases the agent only
+// after the OK. The launcher itself signals nothing after a failed proof, and
+// no stop reads the limit, runs the proof or waits for one. Each proof, passed
+// or refused, writes one line to the launcher's journal, with the unit, the
+// policy, the number of added host addresses and a refusal's reason.
+//
+// The filter does not see vsock, by which a virtual machine can reach its host
+// or the hypervisor. The host's namespace mode closes it for the sandbox: with
+// net.vsock.child_ns_mode = local, every network namespace made afterwards from
+// the host's, the one pasta makes for the sandbox included, has a vsock of its
+// own that reaches neither. Root sets the mode on the host, and the kernel keeps
+// the first value written until a reboot. The launcher only reads it
+// (Config.VsockMode), at both starts, and refuses the start with unavailable and
+// one journal line unless it is local. No mode, request or file turns the check
+// off. The read shows that such a namespace would be local, not that the agent
+// runs in one. It is of the launcher's own network namespace, so it is right
+// only while the launcher's unit shares the network namespace of PID 1. A host
+// without the file (an older kernel, or the vsock module not loaded) refuses
+// every managed start. No stop depends on the read.
+//
+// Not covered:
+//
+//   - an address the host gets after the start;
+//   - other machines on the host's own local network, when that network is
+//     outside the policy's ranges: only the host's own address is added, as one
+//     /32, and not its network;
+//   - an address that reaches the host through address translation, such as a
+//     router's forwarded port or a cloud's public address: no interface of the
+//     host has it;
+//   - sockets that are neither IPv4 nor IPv6, which the filter does not see. The
+//     host's namespace mode closes vsock for the sandbox only: the holder and
+//     the unit's own programs outside it stay in the host's network namespace,
+//     where vsock is unchanged;
+//   - a change that root makes to the filter after the proof;
+//   - what the attached programs filter, which rests on the settings that
+//     systemd shows and not on the kernel's answer (see netproof).
+//
+// The kernel query exists only for amd64 and arm64, so the launcher builds only
+// there.
 //
 // # The launch secret
 //

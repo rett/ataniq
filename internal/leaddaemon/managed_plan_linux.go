@@ -2,6 +2,7 @@ package leaddaemon
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 
 	"ataniq/internal/approval/controlcard"
@@ -24,11 +25,18 @@ import (
 // 2 (the workspace, the definition hash and the four groups of the card).
 //
 // Root's words. The provider, sandbox, egress, definition revision and budget
-// of the card are root's statement in the inputs file, not values this daemon
-// or anyone else checked. The owner accepted that for the dev launch build
-// (ruling O-pk4 (b)): the card shows them bound by the file's digest, which is
-// the definition's digest, so the seat signs the SHA-256 of the exact bytes
-// the planner read. A start of a release build needs the design row
+// of the card are root's words in the inputs file. checkRecord holds a provider
+// lead's name, build and permission mode to the rest of the file and to the
+// lead's record, and refuses a class that is not ask, plan or accept-edits. For
+// the class stand-in it checks the stand-in's shape instead. The holder and the
+// starter refuse a start whose egress text or egress revision differs from the
+// network policy of managed starts. Nobody checks the rest, which stays root's
+// statement: that a provider's name and build are the executable's, that the
+// class is that of the mode, the three launch rules, the definition's revision,
+// the sandbox profile and its revision, and the budget. The owner accepted that
+// for the dev launch build (ruling O-pk4 (b)): the card shows them bound by the
+// file's digest, which is the definition's digest, so the seat signs the SHA-256
+// of the exact bytes the planner read. A start of a release build needs the design row
 // pk4-launch-spec (N7 10.1), which builds the provider block from the launch
 // policy's verdict and checks the rest; until then every build but the dev
 // launch build refuses to plan, before it reads anything.
@@ -58,6 +66,9 @@ var (
 	// ErrPlanInvalid: the sources do not make a plan: the registry moved, or
 	// the inputs file is absent, refused, of version 1 or for another project.
 	ErrPlanInvalid = errors.New("leaddaemon: the start plan is not valid")
+	// ErrPlanRecord is an ErrPlanInvalid: the registry's record of the lead is
+	// not the one define makes of the inputs file as it is now.
+	ErrPlanRecord = fmt.Errorf("%w: the lead's record differs from the inputs file, run define again", ErrPlanInvalid)
 )
 
 // The log codes of the planner (one per refusal; the project and role are
@@ -75,6 +86,7 @@ const (
 	planInputsRole       = "inputs-role"
 	planInputsInvalid    = "inputs-invalid"
 	planInputsUnreadable = "inputs-unreadable"
+	planRecordDiffers    = "record-differs, run define again"
 
 	// planRoleWord is the one role word of stage 1 (N7 4.1: lead roles only).
 	planRoleWord = "lead"
@@ -98,6 +110,12 @@ type planDirectory interface {
 
 var _ planDirectory = (*DirectoryHandler)(nil)
 
+// planRecordCheck compares the registry's profile of a lead with the inputs
+// file. It is ErrPlanRecord for a difference, or an error whose text is a log
+// code. Only the dev launch build sets it, beside its define step; it is nil
+// in every other build, which plans nothing.
+var planRecordCheck func(recorded leadregistry.Requested, file managedprovision.Managed) error
+
 // startPlanner makes the plan of a start. Every port is a field a test
 // replaces.
 type startPlanner struct {
@@ -111,6 +129,8 @@ type startPlanner struct {
 	logf       func(format string, a ...any)
 	// rootWords says whether this build takes root's words for a start card.
 	rootWords bool
+	// checkRecord is planRecordCheck.
+	checkRecord func(leadregistry.Requested, managedprovision.Managed) error
 }
 
 // newManagedPlanner makes the planner of a composition. It reads nothing when
@@ -119,7 +139,7 @@ type startPlanner struct {
 func newManagedPlanner(reg planRegistry, startAllowed func(assignment.Key) error, dir planDirectory,
 	readInputs func(leadrole.Role) (managedprovision.Managed, []byte, error), authority string, logf func(string, ...any)) *startPlanner {
 	return &startPlanner{reg: reg, startAllowed: startAllowed, dir: dir, readInputs: readInputs, authority: authority, logf: logf,
-		rootWords: hostlayout.Mode == "devlaunch"}
+		rootWords: hostlayout.Mode == "devlaunch", checkRecord: planRecordCheck}
 }
 
 // readInputs reads the project's trusted inputs file: the path of
@@ -232,6 +252,14 @@ func (p *startPlanner) readPlan(project, role string, beforeBind bool) (StartPla
 		return p.refuse(project, role, planInputsKey, ErrPlanInvalid)
 	case m.Card == nil:
 		return p.refuse(project, role, planFactsAbsent, ErrPlanInvalid)
+	}
+	if p.checkRecord != nil {
+		switch err := p.checkRecord(e.Requested, m); {
+		case errors.Is(err, ErrPlanRecord):
+			return p.refuse(project, role, planRecordDiffers, ErrPlanRecord)
+		case err != nil:
+			return p.refuse(project, role, err.Error(), ErrPlanInvalid)
+		}
 	}
 	c := m.Card
 	start := controlcard.Start{

@@ -10,9 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/plan"
+	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadsandbox/startwire"
 	"ataniq/internal/managedprovision"
 )
@@ -52,6 +55,15 @@ func dropGate(mp managedPlanInput) (*plan.Plan, plan.Options, error) {
 	p, o, err := buildManagedPlan(mp)
 	p.Gate, o.Gate = nil, nil
 	return p, o, err
+}
+
+func dropLocalPolicy(t *testing.T) sandboxnet.Policy {
+	t.Helper()
+	p, err := sandboxnet.LookupPolicy(sandboxnet.PolicyDropLocal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 func problemAt(kind error, p string) []mountpoints.Report {
@@ -169,6 +181,83 @@ func TestManagedWorkload(t *testing.T) {
 			t.Errorf("last frame %+v", r.frames[len(r.frames)-1])
 		}
 	})
+	t.Run("WritesThePolicysResolverLine", func(t *testing.T) {
+		r := newWRig(t, nil)
+		var steps []startwire.Step
+		r.onReady = func(c net.Conn, got startwire.Ready) bool { steps = got.Steps; c.Close(); return true }
+		r.run()
+		want := dropLocalPolicy(t).ResolvConf()
+		if want == derivedResolv {
+			t.Fatal("the fake host derives the policy's own line: this case proves nothing")
+		}
+		if len(r.host.bounds) != 1 || string(r.host.bounds[0].resolv) != want {
+			t.Fatalf("the starter did not write the resolver line %q", want)
+		}
+		if calls := r.host.callList(); slices.Contains(calls, "DeriveResolv") {
+			t.Errorf("a managed start asked for the host's resolver: %v", calls)
+		}
+		if !slices.ContainsFunc(steps, func(s startwire.Step) bool { return s.Name == StepResolv }) {
+			t.Errorf("no step %s in %v", StepResolv, steps)
+		}
+	})
+	t.Run("PolicyWithoutAResolverLineRefused", func(t *testing.T) {
+		r := newWRig(t, nil)
+		for _, name := range []sandboxnet.PolicyName{"", sandboxnet.PolicyOpen, "drop-local/2"} {
+			w := &workload{host: r.host, pin: profile.Inputs{Network: name}}
+			if err := w.resolv(); err == nil || w.bound != nil {
+				t.Errorf("%q: the step gives %v", name, err)
+			}
+		}
+		if calls := r.host.callList(); len(calls) != 0 {
+			t.Errorf("the host was asked %v", calls)
+		}
+	})
+	t.Run("BothHalvesBuildThePolicysPlan", func(t *testing.T) {
+		h := newHRig(t)
+		var plans []*plan.Plan
+		record := func(mp managedPlanInput) (*plan.Plan, plan.Options, error) {
+			p, o, err := buildManagedPlan(mp)
+			plans = append(plans, p)
+			return p, o, err
+		}
+		h.hcfg.build, h.cfg.build = record, record
+		h.released(h.run())
+		h.onReady = func(c net.Conn, _ startwire.Ready) bool { c.Close(); return true }
+		h.wRig.run()
+		if len(plans) != 2 || plans[0] == nil || plans[1] == nil {
+			t.Fatalf("%d plans, want the holder's and the starter's", len(plans))
+		}
+		want := dropLocalPolicy(t).PastaArgs()
+		for i, p := range plans {
+			if !slices.Equal(p.Pasta[1:], want) {
+				t.Errorf("plan %d: pasta arguments %q, want %q", i, p.Pasta[1:], want)
+			}
+		}
+		if planRef(plans[0]) != planRef(plans[1]) {
+			t.Error("the two halves build different plans")
+		}
+	})
+	t.Run("PinForTheOpenPolicyRefused", func(t *testing.T) {
+		h := newHRig(t)
+		mi, err := JudgeManaged(h.m, h.raw, h.tup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := mi.Inputs
+		in.Network = ""
+		open, err := ProfileDigest(in, 0, 0)
+		if err != nil || open == h.m.ProfileDigest {
+			t.Fatalf("the digest for open is %q, %v; the pinned one %q", open, err, h.m.ProfileDigest)
+		}
+		h.m.ProfileDigest = open
+		h.raw = encodeManaged(t, h.m)
+		h.hcfg.InputsRaw = h.raw
+		h.installLaunch(t)
+		writeFile(t, h.root+rigInputs, h.raw, 0o644)
+		h.refusedAt(h.wRig.run(), startwire.CodePlanMismatch, StepVerify)
+		_, err = h.run()
+		h.refusedWith(err, wire.StartPlanMismatch, false)
+	})
 	t.Run("ReadyCarriesTheSpecItWrote", func(t *testing.T) {
 		r := newWRig(t, nil)
 		var rdy startwire.Ready
@@ -185,6 +274,16 @@ func TestManagedWorkload(t *testing.T) {
 		if len(spec.HolderPaths) < 2 || spec.HolderPaths[0] != launchDir || spec.HolderPaths[1] != r.hook ||
 			!slices.Contains(spec.ForbiddenIdentities, assert.FileIdentity{Device: 7, Inode: 70}) {
 			t.Errorf("holder paths %q, identities %v", spec.HolderPaths, spec.ForbiddenIdentities)
+		}
+		// Every sentinel of the policy, and no assertion that may go unchecked.
+		policy := dropLocalPolicy(t)
+		var denied []string
+		for _, a := range append(policy.DeniedSentinels(), policy.DeniedIPv6Sentinel()) {
+			denied = append(denied, a.String())
+		}
+		if spec.NetworkPolicy != sandboxnet.PolicyDropLocal || len(denied) != 9 || !slices.Equal(spec.NetworkDenied, denied) ||
+			spec.NetworkAllowed != policy.AllowedSentinel().String() || len(spec.Optional) != 0 {
+			t.Errorf("network policy %q, denied %q, allowed %q, optional %v", spec.NetworkPolicy, spec.NetworkDenied, spec.NetworkAllowed, spec.Optional)
 		}
 		if !rdy.LockHeld || !rdy.Walk.Made || rdy.Walk.Problems != 0 || rdy.Plan != planRef(r.expected()) || spec.Digest != rdy.Plan.Digest {
 			t.Errorf("ready %+v", rdy)

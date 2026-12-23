@@ -2762,12 +2762,39 @@ esac
 	return e
 }
 
-// run runs the script with the arguments, with the stub tools before the
+// canaryPrepareCopy copies canary-prepare.sh and the two files it sources to
+// their places below a new folder outside /tmp and returns that folder and
+// the copy of the script. The copy finds its checkout as the kit does, from
+// its own place, so the folder is the checkout it refuses a root in. A test
+// that needs a folder inside a checkout makes it there and never in the
+// repository, which other tests and the make targets of make suite read
+// while this test runs.
+func canaryPrepareCopy(t *testing.T) (checkout, script string) {
+	t.Helper()
+	checkout = filepath.Join(canaryOffTmp(t), "checkout")
+	for _, rel := range []string{canaryPrepareScript, canaryLibScript, canaryVersionScript} {
+		data, err := os.ReadFile(filepath.Join(root(t), rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		canaryWrite(t, checkout, rel, string(data))
+	}
+	return checkout, filepath.Join(checkout, canaryPrepareScript)
+}
+
+// run runs the kit's script with the arguments, with the stub tools before the
 // host's on PATH, and returns the output and the exit status.
 func (e canaryHelperEnv) run(t *testing.T, rel string, stdin string, args ...string) (string, int) {
 	t.Helper()
+	return e.runScript(t, filepath.Join(root(t), rel), stdin, args...)
+}
+
+// runScript is run for a script given by its path: the kit's own, or a copy of
+// it that lies in a checkout of its own (canaryPrepareCopy).
+func (e canaryHelperEnv) runScript(t *testing.T, script string, stdin string, args ...string) (string, int) {
+	t.Helper()
 	home := filepath.Join(e.dir, "home")
-	cmd := exec.Command(testShPath, append([]string{filepath.Join(root(t), rel)}, args...)...)
+	cmd := exec.Command(testShPath, append([]string{script}, args...)...)
 	cmd.Dir = e.dir
 	cmd.Env = []string{"PATH=" + e.tools + ":/usr/bin:/bin", "HOME=" + home, "TMPDIR=" + t.TempDir(), "XDG_RUNTIME_DIR=" + filepath.Join(e.dir, "run")}
 	cmd.Stdin = strings.NewReader(stdin)
@@ -3014,11 +3041,31 @@ func TestCanaryRunKitPrepareRefuses(t *testing.T) {
 	if err := os.Symlink(nonEmpty, link); err != nil {
 		t.Fatal(err)
 	}
-	inRepo, err := os.MkdirTemp(root(t), "canary-prepare-test-")
-	if err != nil {
+	// A root inside a checkout, with a folder that exists above it, is tried
+	// on a copy of the kit in a checkout of its own: this test makes nothing
+	// in the repository.
+	copyCheckout, copyScript := canaryPrepareCopy(t)
+	inCopy := filepath.Join(copyCheckout, "inside")
+	if err := os.MkdirAll(inCopy, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(inRepo) })
+	// The kit in its own place refuses a root below the repository too. No
+	// part of this path below the repository's root exists, before or after.
+	absent := filepath.Join(root(t), "canary-prepare-test-absent")
+	if _, err := os.Lstat(absent); err == nil {
+		t.Fatalf("%s exists, and this test needs a name that is not there: remove it", absent)
+	}
+	t.Cleanup(func() {
+		// Only a kit that no longer refuses leaves it. A prepared root has
+		// read-only folders: open them first.
+		filepath.WalkDir(absent, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				os.Chmod(p, 0o700)
+			}
+			return nil
+		})
+		os.RemoveAll(absent)
+	})
 	tmpRoot, err := os.MkdirTemp("/tmp", "canary-prepare-test-")
 	if err != nil {
 		t.Skip("no /tmp to try")
@@ -3029,6 +3076,8 @@ func TestCanaryRunKitPrepareRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	canaryWrite(t, noBin, "ataniqd", "x")
+	// The cases that run the copy of the kit; every other case runs the kit.
+	onCopy := []string{"a root in a checkout", "the checkout itself"}
 	for _, c := range []struct {
 		name string
 		args []string
@@ -3036,7 +3085,9 @@ func TestCanaryRunKitPrepareRefuses(t *testing.T) {
 	}{
 		{"a root that is not empty", e.prepareArgs(t, nonEmpty), "not empty"},
 		{"a root that is not empty names no delete command", e.prepareArgs(t, nonEmpty), "was not made by canary-prepare.sh; check it before you remove anything"},
-		{"a root in the repository", e.prepareArgs(t, filepath.Join(inRepo, "root")), "repository checkout"},
+		{"a root in a checkout", e.prepareArgs(t, filepath.Join(inCopy, "root")), "repository checkout"},
+		{"the checkout itself", e.prepareArgs(t, copyCheckout), "repository checkout"},
+		{"a root in the repository", e.prepareArgs(t, filepath.Join(absent, "root")), "repository checkout"},
 		{"the repository itself", e.prepareArgs(t, root(t)), "repository checkout"},
 		{"a root in /tmp", e.prepareArgs(t, filepath.Join(tmpRoot, "root")), "/tmp"},
 		{"a root that is /tmp itself", e.prepareArgs(t, "/tmp"), "/tmp"},
@@ -3050,8 +3101,12 @@ func TestCanaryRunKitPrepareRefuses(t *testing.T) {
 		{"an unknown argument", []string{"--root", filepath.Join(e.dir, "e"), "--yes"}, "usage:"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			script := filepath.Join(root(t), canaryPrepareScript)
+			if slices.Contains(onCopy, c.name) {
+				script = copyScript
+			}
 			for _, dry := range [][]string{nil, {"--dry"}} {
-				out, code := e.run(t, canaryPrepareScript, "", append(slices.Clone(c.args), dry...)...)
+				out, code := e.runScript(t, script, "", append(slices.Clone(c.args), dry...)...)
 				if code == 0 || !strings.Contains(out, c.want) {
 					t.Errorf("dry %v: exit status %d, want a refusal naming %q:\n%s", dry, code, c.want, out)
 				}
@@ -3070,8 +3125,11 @@ func TestCanaryRunKitPrepareRefuses(t *testing.T) {
 	if names, _ := os.ReadDir(nonEmpty); len(names) != 1 {
 		t.Errorf("the refused root was changed: %v", names)
 	}
-	if _, err := os.Stat(filepath.Join(inRepo, "root")); err == nil {
-		t.Error("a root was made in the repository")
+	if names, err := os.ReadDir(inCopy); err != nil || len(names) != 0 {
+		t.Errorf("a root was made in the checkout of the copy: %v %v", names, err)
+	}
+	if _, err := os.Lstat(absent); err == nil {
+		t.Errorf("a root was made in the repository: %s", absent)
 	}
 }
 

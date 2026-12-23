@@ -96,12 +96,35 @@ const maxPtraceScope = 16
 // without Yama has no such file, which is an error. It is the production
 // [Config.PtraceScope].
 func ReadPtraceScope() ([]byte, error) {
-	fd, err := unix.Open(ptraceScopePath, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	return readKernelValue(ptraceScopePath, "the ptrace floor", maxPtraceScope)
+}
+
+// vsockModePath is the vsock mode that the kernel gives a network namespace
+// made from the reader's own one. It is a kernel interface, not a layout path,
+// so it is read directly, as the ptrace floor is.
+const vsockModePath = "/proc/sys/net/vsock/child_ns_mode"
+
+// maxVsockMode is the most bytes ReadVsockMode reads.
+const maxVsockMode = 16
+
+// ReadVsockMode reads the bytes of net.vsock.child_ns_mode in the launcher's
+// own network namespace, as ReadPtraceScope reads the ptrace floor: read-only,
+// without following a link, at most 16 bytes. A kernel without the setting, or
+// without the vsock module loaded, has no such file, which is an error. It
+// makes no socket and writes nothing. It is the production [Config.VsockMode].
+func ReadVsockMode() ([]byte, error) {
+	return readKernelValue(vsockModePath, "the vsock namespace mode", maxVsockMode)
+}
+
+// readKernelValue reads at most limit bytes of the kernel file at path, opened
+// read-only without following a link. what names the value in an error.
+func readKernelValue(path, what string, limit int) ([]byte, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, fmt.Errorf("launcher: the ptrace floor: %w", err)
+		return nil, fmt.Errorf("launcher: %s: %w", what, err)
 	}
 	defer unix.Close(fd)
-	buf := make([]byte, maxPtraceScope)
+	buf := make([]byte, limit)
 	n := 0
 	for n < len(buf) {
 		m, err := unix.Read(fd, buf[n:])
@@ -109,7 +132,7 @@ func ReadPtraceScope() ([]byte, error) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("launcher: the ptrace floor: %w", err)
+			return nil, fmt.Errorf("launcher: %s: %w", what, err)
 		}
 		if m == 0 {
 			break
