@@ -1159,8 +1159,11 @@ and egress words, is the same.
 | Value | Claude lead |
 |---|---|
 | Agent | the executable that `--agent-file` names. It must have the SHA-256 `cfd667c3c11e5d8678bc2230a69553bd3941332fb163b201dca7187584440850` |
+| Runtime version | `2.1.351` |
+| Folders on the host | its own for the agent and for the guard hook ([The files](#the-files)) |
 | Arguments | `--model=` with `--model`'s value, `--effort=medium`, `--permission-mode=acceptEdits`, `--strict-mcp-config` and a fixed prompt to do the task in the instructions |
 | Environment | `DISABLE_UPDATES`, `DISABLE_INSTALLATION_CHECKS`, `DISABLE_TELEMETRY`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `CLAUDE_CODE_NO_FLICKER`, each `1` |
+| Terminal | also `colorterm` `truecolor` and `lang` `C.UTF-8` |
 | Settings and guard hook | the pack's two files, copied byte for byte. Each must have the SHA-256 that `agent-kit-self-test/golden-claude/SHA256SUMS` holds for it |
 | Instructions | the text of `--task` |
 | Skills | none: an empty pack list |
@@ -1171,8 +1174,9 @@ and egress words, is the same.
 
 What to know before a Claude lead's first start:
 
-- Use a new project and workspace, never a stand-in's. The project must not be
-  in the render gate's peers file.
+- Use a new project and workspace, never a stand-in's. Never use a Claude lead's
+  workspace for a stand-in afterwards either. The project must not be in the
+  render gate's peers file.
 - The trust entry and the owner's sign-in come before the first start. This kit
   does not have those steps yet.
 - Keep a `.mcp.json` out of the tree until a first start has shown whether it
@@ -1280,8 +1284,8 @@ default, because root states them. `--standin` is refused there.
   and the hash of its copy after. It never runs the file.
 - `--model NAME`: 1 to 64 bytes of letters, digits and `. _ : + -`, not starting
   with `-`.
-- `--task FILE`: the lead's instructions, 1 byte to 16 KiB of printable ASCII and
-  LF with exactly one final LF and no blank last line.
+- `--task FILE`: the lead's instructions, 2 bytes to 16 KiB of printable ASCII
+  and LF with exactly one final LF and no blank last line.
 - `--budget WORDS`: the card's budget, 1 to 96 bytes of printable ASCII without
   `"`, `\`, `<`, `>` and `&`.
 
