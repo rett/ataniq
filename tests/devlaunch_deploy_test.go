@@ -924,6 +924,11 @@ func devLaunchDeploySelfTestComputesOnly(t *testing.T) {
 				}
 			}
 		}
+		// The mark of a seat that ran (see SeatNeverRun): NothingRan requires
+		// the working folder to be empty, so only the control folder is left.
+		if _, err := os.Stat(filepath.Join(f.ctl, "seat-ran")); err == nil {
+			t.Errorf("%s --self-test: the seat was executed (a mark in %s)", c.script, f.ctl)
+		}
 		devLaunchDeployNothingRan(f, c.script+" --self-test")
 	}
 	f := devLaunchDeployNewFix(t)
@@ -3387,11 +3392,10 @@ func devLaunchDeploySeatNeverRun(t *testing.T) {
 	if out, rc := devLaunchDeployHelperRun(f, "install"); rc != 0 {
 		t.Fatalf("install: exit %d\n%s", rc, out)
 	}
-	if out, rc := devLaunchDeployRunScript(f, f.helper, "--self-test"); rc != 0 {
-		t.Fatalf("the helper's --self-test: exit %d\n%s", rc, out)
-	}
 	// The fixture seat leaves a mark in its $HOME, the scripts' working folder,
 	// if anything ever runs it; the control folder is where a stub would.
+	// SelfTestComputesOnly looks for the mark after the helper's --self-test,
+	// which makes its own trees and seats and reads nothing prepared here.
 	for _, dir := range []string{f.cwd, f.ctl} {
 		if _, err := os.Stat(filepath.Join(dir, "seat-ran")); err == nil {
 			t.Errorf("the seat was executed (a mark in %s)", dir)
