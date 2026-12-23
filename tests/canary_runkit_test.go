@@ -3579,8 +3579,16 @@ func canaryTyped(t *testing.T, scriptCmd string, e canaryHelperEnv, r, word stri
 		during()
 	}
 	io.WriteString(wr, word+"\n")
-	err = <-ended
-	return buf.String(), err
+	limit.Reset(2 * time.Minute)
+	select {
+	case err := <-ended:
+		return buf.String(), err
+	case <-limit.C:
+		cmd.Process.Kill()
+		<-ended
+		t.Fatalf("the script did not end after the word was typed:\n%s", buf.String())
+	}
+	return "", nil
 }
 
 // The word typed in a terminal deletes, and the script's part is what it
