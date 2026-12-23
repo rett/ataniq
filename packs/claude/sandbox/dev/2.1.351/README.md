@@ -1,7 +1,10 @@
 # Dev profile for Claude Code 2.1.351
 
 These are the fixed managed settings and the guard hook of the first real
-provider lead on a scratch machine. Nothing installs or embeds them yet.
+provider lead on a scratch machine. The
+[dev agent kit](../../../../../qualification/devlaunch/README.md#the-agent-kit)
+copies both files as they are and prints the steps that install them. Nothing
+embeds them.
 
 | File | Path in the lead's sandbox |
 | --- | --- |

@@ -2,26 +2,32 @@
 # agent-kit.sh: the dev agent kit of the scratch machine. For one project's
 # lead it renders root's managed inputs file (format version 3, with pinned
 # skills and root's start card words), the role's sources and a copy of the
-# stand-in agent into a new folder of the lead's, and prints the root steps
+# agent into a new folder of the lead's, and prints the root steps
 # that provision that lead: the workspace and the lead's clone, the agent's
 # copy, the sandbox inputs file with its sources and lock, a read-back check,
 # the prepare mode run as the workload user, and the stamp. It runs none of
 # them. Read README.md beside this file first (the section The agent kit).
 #
-#   agent-kit.sh --dry
+# The agent is the stand-in (the default) or, with --agent claude, a real
+# Claude Code lead of one pinned build, with the settings and the guard hook of
+# packs/claude/sandbox/dev/.
+#
+#   agent-kit.sh --dry [--agent standin|claude]
 #   agent-kit.sh --self-test
 #   agent-kit.sh --self-test case DIR
-#   agent-kit.sh --self-test write ROOT OUT
+#   agent-kit.sh --self-test write ROOT OUT [standin|claude]
 #   agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH
 #                --provider-host NAME [--branch NAME] [--revision N]
 #                [--pasta PATH] [--bwrap PATH] [--standin PATH]
+#   agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME
+#                --task FILE --budget WORDS, and the options above but --standin
 #
 # Who runs what. --write is the lead's to run, on the scratch machine only,
 # never on the authority host or the AI host: it refuses a host that shows a
 # production marker of internal/hostlayout or that lacks the dev folders. Any
 # other agent runs this script only with --dry or --self-test. The kit never
 # runs as root, never runs git, runuser, install, chown or the prepare mode,
-# never runs the stand-in or any executable of the managed path, and never
+# never runs the agent or any executable of the managed path, and never
 # starts, enables or reloads a unit: those words appear only in the text of the
 # steps it prints. On the scratch machine the lead types each root step, logged;
 # on every other host the steps are the owner's hand, as root. Every start still
@@ -103,11 +109,32 @@ K_CARD_MODE=none # the card's provider.permission_mode
 K_CARD_CLASS=stand-in # the card's provider.class
 # The profile digest of the golden inputs: the digest the holder computes from
 # them. It holds no host path, role, project or provider host, so one constant
-# serves every project on the host; it does hold the render gate row, which
-# sources.render_gate_dir (dev.names RENDER_RUN) adds to every file the kit
-# renders. It is not computed here: a test of
-# internal/leadholder/sandboxstart holds it to ProfileDigest.
+# for each profile serves every project on the host. The stand-in's holds the
+# render gate row, which sources.render_gate_dir (dev.names RENDER_RUN) adds to
+# its inputs only. No digest is computed here: a test of
+# internal/leadholder/sandboxstart holds both to ProfileDigest.
 K_PROFILE_DIGEST=9edbf5b0baac3cf4883fd2f5da8b118f239cd6f536e010f544ad83bbaf6060fa
+
+# The values the kit fixes for the Claude lead (--agent claude). The constants
+# above that no line below replaces serve both agents.
+K_CLAUDE_VERSION=2.1.351 # the one build: inputs.runtime_version, the card's provider.build and the requiredMinimumVersion and requiredMaximumVersion of the pack's settings
+K_CLAUDE_PACK=packs/claude/sandbox/dev/$K_CLAUDE_VERSION # the settings and the guard hook, copied and never typed again here
+K_CLAUDE_SHA256=cfd667c3c11e5d8678bc2230a69553bd3941332fb163b201dca7187584440850 # the executable of that build, 316924672 bytes
+K_CLAUDE_SAMPLE_SHA256=3e5e63621bb8ec564077c0c09fa8a7da7ae45eba6b6eed9bbb71cc9aad2d5632 # sample-claude/agent, the pin of the self-test only
+K_CLAUDE_AGENT_NAME=claude # the executable's file name
+K_CLAUDE_DIR=claude-$K_CLAUDE_VERSION # its folder below the agents folder
+K_CLAUDE_HOOK_DIR=qargi-claude-$K_CLAUDE_VERSION # its guard hook's own folder, so that the stand-in's hook is never replaced
+K_CLAUDE_EFFORT=medium # agent.argv
+K_CLAUDE_MODE=acceptEdits # agent.argv, the card's provider.permission_mode and the settings' defaultMode
+K_CLAUDE_CLASS=accept-edits # the card's provider.class: the launch policy's class of that mode
+K_CLAUDE_PROMPT='Do the task in your user instructions now. Commit the result on this branch, show the commit and the check result, then stop.' # agent.argv, last
+K_CLAUDE_ENV='"DISABLE_UPDATES=1","DISABLE_INSTALLATION_CHECKS=1","DISABLE_TELEMETRY=1","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","CLAUDE_CODE_NO_FLICKER=1"' # agent.env; the last selects the renderer the screen recogniser reads (canary-prepare.sh, pass B)
+K_CLAUDE_COLORTERM=truecolor # terminal.colorterm of canary pass B
+K_CLAUDE_LANG=C.UTF-8 # terminal.lang of canary pass B
+# The digest of golden-claude/, as K_PROFILE_DIGEST is that of golden/. It
+# covers the settings' SHA-256, the version, the environment and the network
+# policy: a change of one needs a new value here and new goldens.
+K_CLAUDE_PROFILE_DIGEST=b64dff6245f56d0c73f949348023da65cdaf98b0580f9b61a1a239d78723e259
 
 ME=agent-kit.sh
 NL='
@@ -129,7 +156,9 @@ REPO=''
 HERE=''
 ST=''
 PROJECTS_FILE=''
-STANDIN=''
+AGENT=''
+AGENT_SRC=''
+TASK_FILE=''
 
 # --- messages -----------------------------------------------------------------
 
@@ -148,7 +177,7 @@ refuse_err() {
 }
 
 usage() {
-  refuse usage "$ME --dry | --self-test | --self-test case DIR | --self-test write ROOT OUT | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]"
+  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude] | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin"
 }
 
 # --- the host's marker judge: byte for byte deploy-root.sh's -----------------------
@@ -239,6 +268,38 @@ read_names() {
   return 0
 }
 
+# --- the agent ----------------------------------------------------------------
+
+# set_agent NAME: the values of one agent, from the two tables of constants. It
+# runs no program.
+set_agent() {
+  AGENT=$1
+  case $AGENT in
+    standin)
+      V_NOUN='stand-in' V_OPTION=standin V_WHAT='the stand-in'
+      V_VERSION=$K_RUNTIME_VERSION V_NAME=$K_AGENT_NAME V_DIR=$K_STANDIN_DIR V_HOOK_DIR=$K_HOOK_DIR
+      V_TERMINAL="\"term\":\"$K_TERM\"" V_DIGEST=$K_PROFILE_DIGEST
+      V_CARD_NAME=$K_CARD_NAME V_CARD_MODE=$K_CARD_MODE V_CARD_CLASS=$K_CARD_CLASS
+      V_PIN='' V_AFTER='build the stand-in with make canary-build before --write.' V_STAMP=''
+      ;;
+    claude)
+      V_NOUN=agent V_OPTION=agent-file V_WHAT="Claude Code $K_CLAUDE_VERSION"
+      V_VERSION=$K_CLAUDE_VERSION V_NAME=$K_CLAUDE_AGENT_NAME V_DIR=$K_CLAUDE_DIR V_HOOK_DIR=$K_CLAUDE_HOOK_DIR
+      V_TERMINAL="\"term\":\"$K_TERM\",\"colorterm\":\"$K_CLAUDE_COLORTERM\",\"lang\":\"$K_CLAUDE_LANG\"" V_DIGEST=$K_CLAUDE_PROFILE_DIGEST
+      V_CARD_NAME=$K_RUNTIME V_CARD_MODE=$K_CLAUDE_MODE V_CARD_CLASS=$K_CLAUDE_CLASS
+      V_PIN=$K_CLAUDE_SHA256
+      if [ "$ST_MODE" = 1 ]; then V_PIN=$K_CLAUDE_SAMPLE_SHA256; fi
+      V_AFTER="the --agent-file of --write is the executable of Claude Code $K_CLAUDE_VERSION, SHA-256 $K_CLAUDE_SHA256."
+      V_STAMP=" The owner's sign-in and the trust entry of the lead's tree come before the first start. This kit does not print them yet."
+      ;;
+    *)
+      ERR='refused: agent --agent is not standin or claude'
+      return 1
+      ;;
+  esac
+  return 0
+}
+
 # --- judging text -----------------------------------------------------------------
 
 # bad_bytes ALLOWED VALUE: the number of bytes of VALUE outside the tr set
@@ -274,6 +335,7 @@ below_or_equal() {
 reset_args() {
   A_PROJECT='' A_UPSTREAM='' A_BRANCH='' A_PROVIDER='' A_REVISION='' A_PASTA='' A_BWRAP=''
   A_PROJECTS_SET='' A_STANDIN_SET=''
+  A_AGENT='' A_AGENT_FILE='' A_MODEL='' A_TASK='' A_BUDGET=''
   S_PROJECT='' S_WS='' S_WU='' S_WUID='' S_WGID=''
 }
 
@@ -282,13 +344,13 @@ parse_opts() {
   while [ $# -gt 0 ]; do
     _o=$1
     case $_o in
-      --projects | --standin)
+      --projects | --standin | --agent-file | --task)
         if [ "$ST_MODE" = 1 ]; then
           ERR="refused: usage $_o is the self-test's own: the sample files stand in for it"
           return 1
         fi
         ;;
-      --project | --upstream | --branch | --provider-host | --revision | --pasta | --bwrap) ;;
+      --project | --upstream | --branch | --provider-host | --revision | --pasta | --bwrap | --agent | --model | --budget) ;;
       *)
         ERR='refused: usage an option is not one of the closed list'
         return 1
@@ -313,6 +375,11 @@ parse_opts() {
       --revision) [ -z "$A_REVISION" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_REVISION=$_v ;;
       --pasta) [ -z "$A_PASTA" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_PASTA=$_v ;;
       --bwrap) [ -z "$A_BWRAP" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_BWRAP=$_v ;;
+      --agent) [ -z "$A_AGENT" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_AGENT=$_v ;;
+      --agent-file) [ -z "$A_AGENT_FILE" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_AGENT_FILE=$_v ;;
+      --model) [ -z "$A_MODEL" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_MODEL=$_v ;;
+      --task) [ -z "$A_TASK" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_TASK=$_v ;;
+      --budget) [ -z "$A_BUDGET" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_BUDGET=$_v ;;
     esac
     shift 2
   done
@@ -421,11 +488,46 @@ judge_workspace() {
   return 0
 }
 
+# judge_agent: --agent, and the options that belong to one agent only. Root
+# states the four of the Claude lead, so none of them has a default.
+judge_agent() {
+  set_agent "${A_AGENT:-standin}" || return 1
+  _only='' _need=''
+  if [ "$AGENT" = standin ]; then
+    [ -z "$A_BUDGET" ] || _only=--budget
+    [ -z "$A_TASK" ] || _only=--task
+    [ -z "$A_MODEL" ] || _only=--model
+    [ -z "$A_AGENT_FILE" ] || _only=--agent-file
+    if [ -n "$_only" ]; then
+      ERR="refused: usage $_only is for --agent claude only"
+      return 1
+    fi
+    return 0
+  fi
+  if [ -n "$A_STANDIN_SET" ]; then
+    ERR='refused: usage --standin is for --agent standin only'
+    return 1
+  fi
+  [ -n "$A_BUDGET" ] || _need=--budget
+  [ -n "$A_MODEL" ] || _need=--model
+  if [ "$ST_MODE" = 0 ]; then
+    [ -n "$A_TASK" ] || _need=--task
+    [ -n "$A_AGENT_FILE" ] || _need=--agent-file
+  fi
+  if [ -n "$_need" ]; then
+    ERR="refused: usage $_need is required with --agent claude"
+    return 1
+  fi
+  return 0
+}
+
 # judge_all ARGS: step 1 of --write. Everything that needs no read of the host
-# but the projects file: the arguments and that file.
+# but the files the arguments name for it, the projects file and the task: the
+# arguments, those files and, for the Claude lead, the checkout's pack.
 judge_all() {
   reset_args
   parse_opts "$@" || return 1
+  judge_agent || return 1
   S_PROJECT=$A_PROJECT
   if [ "$ST_MODE" = 0 ]; then
     [ -n "$A_PROJECTS_SET" ] || { ERR='refused: usage --projects is required'; return 1; }
@@ -438,9 +540,12 @@ judge_all() {
   [ -n "$A_REVISION" ] || A_REVISION=1
   [ -n "$A_PASTA" ] || A_PASTA=/usr/bin/pasta
   [ -n "$A_BWRAP" ] || A_BWRAP=/usr/bin/bwrap
-  if [ "$ST_MODE" = 0 ]; then
-    STANDIN=${A_STANDIN_SET:-$REPO/build/canary/$K_AGENT_NAME}
-  fi
+  case $AGENT$ST_MODE in
+    standin0) AGENT_SRC=${A_STANDIN_SET:-$REPO/build/canary/$K_AGENT_NAME} ;;
+    standin1) AGENT_SRC=$ST/sample/standin ;;
+    claude0) AGENT_SRC=$A_AGENT_FILE TASK_FILE=$A_TASK ;;
+    claude1) AGENT_SRC=$ST/sample-claude/agent ;;
+  esac
   judge_project || return 1
   judge_projects || return 1
   judge_workspace || return 1
@@ -449,6 +554,12 @@ judge_all() {
   judge_provider || return 1
   judge_revision || return 1
   judge_tools || return 1
+  if [ "$AGENT" = claude ]; then
+    judge_model || return 1
+    judge_budget || return 1
+    judge_task || return 1
+    load_pack || return 1
+  fi
   return 0
 }
 
@@ -567,7 +678,7 @@ judge_revision() {
   return 0
 }
 
-# judge_tools: the paths of pasta and bubblewrap, and the stand-in's.
+# judge_tools: the paths of pasta and bubblewrap, and the agent's.
 judge_tools() {
   if ! plain_path "$A_PASTA"; then
     ERR='refused: tool --pasta is not an absolute clean path of letters, digits and . _ + - /'
@@ -577,19 +688,112 @@ judge_tools() {
     ERR='refused: tool --bwrap is not an absolute clean path of letters, digits and . _ + - /'
     return 1
   fi
-  case $STANDIN in
+  case $AGENT_SRC in
     /*) ;;
     *)
-      ERR='refused: standin --standin is not an absolute path'
+      ERR="refused: $V_OPTION --$V_OPTION is not an absolute path"
       return 1
       ;;
   esac
-  case $STANDIN in
+  case $AGENT_SRC in
     / | */ | *//* | */./* | */../* | */. | */.. | *' '* | *"'"* | *'"'*)
-      ERR='refused: standin --standin is not a clean path without a blank or a quote'
+      ERR="refused: $V_OPTION --$V_OPTION is not a clean path without a blank or a quote"
       return 1
       ;;
   esac
+  return 0
+}
+
+# judge_model: the --model value, the grammar of canary-prepare.sh.
+judge_model() {
+  case $A_MODEL in
+    -*)
+      ERR='refused: model --model starts with a hyphen'
+      return 1
+      ;;
+  esac
+  if [ "${#A_MODEL}" -gt 64 ] || [ "$(bad_bytes 'A-Za-z0-9._:+-' "$A_MODEL")" -ne 0 ]; then
+    ERR='refused: model --model is not 1 to 64 bytes of letters, digits and . _ : + -'
+    return 1
+  fi
+  return 0
+}
+
+# judge_budget: the card's budget, a label of managedprovision: the file's form
+# has no escape.
+judge_budget() {
+  if [ "${#A_BUDGET}" -gt 96 ] || [ "$(bad_bytes ' -~' "$A_BUDGET")" -ne 0 ]; then
+    ERR='refused: budget --budget is not 1 to 96 bytes of printable ASCII'
+    return 1
+  fi
+  case $A_BUDGET in
+    *'"'* | *\\* | *'<'* | *'>'* | *'&'*)
+      ERR='refused: budget --budget holds a double quote, a backslash or one of < > &'
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+# plain_text FILE: FILE is not empty and holds only printable ASCII and LF.
+plain_text() {
+  [ -s "$1" ] && [ "$(($(tr -d '\012 -~' < "$1" | wc -c)))" -eq 0 ]
+}
+
+# judge_task: the lead's instructions, as T_TASK without the final LF.
+judge_task() {
+  if [ ! -f "$TASK_FILE" ] || [ ! -r "$TASK_FILE" ]; then
+    ERR='refused: task the file is not a readable regular file'
+    return 1
+  fi
+  _tsz=$(wc -c < "$TASK_FILE")
+  if [ $((_tsz + 0)) -gt 16384 ]; then
+    ERR='refused: task the file is over 16 KiB'
+    return 1
+  fi
+  if ! plain_text "$TASK_FILE"; then
+    ERR='refused: task the file is empty or holds a byte that is not printable ASCII or LF (a CR or a tab, say)'
+    return 1
+  fi
+  T_TASK=$(cat < "$TASK_FILE")
+  if [ $((_tsz + 0)) -eq "${#T_TASK}" ]; then
+    ERR='refused: task the last line has no LF'
+    return 1
+  fi
+  _tl=blank
+  case ${T_TASK##*"$NL"} in *[!\ ]*) _tl=text ;; esac
+  if [ $((_tsz + 0)) -ne $((${#T_TASK} + 1)) ] || [ "$_tl" = blank ]; then
+    ERR='refused: task the last line is blank'
+    return 1
+  fi
+  return 0
+}
+
+# load_pack: the pack's settings and guard hook, as T_MS and T_GH without the
+# final LF. The kit writes them back with one LF, so a file is refused unless
+# that gives its bytes again. A CR LF ending would pass that and leave a hook
+# that cannot run, hence plain_text.
+load_pack() {
+  for _pf in managed-settings.json guard-hook; do
+    _pp=$REPO/$K_CLAUDE_PACK/$_pf
+    if [ -L "$_pp" ] || [ ! -f "$_pp" ] || [ ! -r "$_pp" ]; then
+      ERR="refused: pack $_pf is not a readable regular file of the pack (a link is refused)"
+      return 1
+    fi
+    if ! plain_text "$_pp"; then
+      ERR="refused: pack $_pf is empty or holds a byte that is not printable ASCII or LF (a CR or a tab, say)"
+      return 1
+    fi
+    _pt=$(cat < "$_pp")
+    if ! _ph=$(sha_stdin < "$_pp") || [ "$_ph" != "$(sha_text "$_pt")" ]; then
+      ERR="refused: pack $_pf does not end in exactly one LF, or could not be hashed"
+      return 1
+    fi
+    case $_pf in
+      guard-hook) T_GH=$_pt ;;
+      *) T_MS=$_pt ;;
+    esac
+  done
   return 0
 }
 
@@ -640,55 +844,86 @@ set_dests() {
   D_SKILLS=$D_GEN/packs
   D_ASSIGN=$D_SRC/assignment
   D_PROJ=$D_SRC/projection
-  D_AGENT_DIR=$L_AGENTS/$K_STANDIN_DIR
-  D_AGENT=$D_AGENT_DIR/$K_AGENT_NAME
-  D_HOOK_DIR=$L_AGENTS/$K_HOOK_DIR
+  D_AGENT_DIR=$L_AGENTS/$V_DIR
+  D_AGENT=$D_AGENT_DIR/$V_NAME
+  D_HOOK_DIR=$L_AGENTS/$V_HOOK_DIR
   D_HOOK=$D_HOOK_DIR/guard-hook
   D_TOOLS=$L_AGENTS/tools
   D_PASTA=$D_TOOLS/$K_PASTA_NAME
 }
 
-# render STANDIN_FILE: the rendered files, from the judged values, with the
-# agent's hash taken from STANDIN_FILE (the copy in OUT when it is written).
-render() {
+# render_standin: the stand-in's own part of what render joins: its sources,
+# with one sample skill, and the parts of lead.json that differ. It opts in to
+# the render gate.
+render_standin() {
   R_SKILL='This sample skill belongs to the dev stand-in.'
   S_FILE_SHA=$(sha_text "$R_SKILL") || return 1
   # managedprovision.PackDigest hashes path TAB file hash TAB exec bit LF.
   _pack_sha=$(sha_text "SKILL.md${TAB}${S_FILE_SHA}${TAB}0") || return 1
   R_MANIFEST=$(printf '{"packs":[{"name":"standin","files":[{"path":"SKILL.md","sha256":"%s","exec":false,"size":%d}]}]}' "$S_FILE_SHA" "$((${#R_SKILL} + 1))")
-  S_MANIFEST_SHA=$(sha_text "$R_MANIFEST") || return 1
-  R_AHASH=$(sha_stdin < "$1") || return 1
   R_MS=$(printf '{"permissions":{"defaultMode":"default"},"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"%s/%s"}]}]}}' "$K_QARGI_INSIDE" "$K_MARKER")
   R_INS='This lead is the dev stand-in. It follows no instruction.'
   R_GI="[user]${NL}${TAB}name = Dev Stand-in${NL}${TAB}email = standin@invalid"
   R_GH="#!/bin/sh${NL}exit 0"
+  _gate=$(printf ',"render_gate_dir":"%s"' "$N_RENDER_RUN")
+  _argv=$(printf '"%s/%s"' "$K_AGENT_INSIDE" "$V_NAME")
+  _env=''
+  _build="$V_NAME sha256:$R_AHASH"
+  _budget=$K_BUDGET
+  _packs=$(printf '{"name":"standin","sha256":"%s","files":1,"exec":0}' "$_pack_sha")
+}
+
+# render_claude: the same for the Claude lead: the pack's two files, the task as
+# the instructions, no skill, since the sample one would reach a real agent, and
+# no render gate.
+render_claude() {
+  R_MANIFEST='{"packs":[]}'
+  R_MS=$T_MS R_GH=$T_GH R_INS=$T_TASK
+  R_GI="[user]${NL}${TAB}name = Ataniq lead ($S_PROJECT)${NL}${TAB}email = $S_PROJECT-lead@invalid"
+  _gate=''
+  _argv=$(printf '"%s/%s","--model=%s","--effort=%s","--permission-mode=%s","--strict-mcp-config","%s"' \
+    "$K_AGENT_INSIDE" "$V_NAME" "$A_MODEL" "$K_CLAUDE_EFFORT" "$K_CLAUDE_MODE" "$K_CLAUDE_PROMPT")
+  _env=$K_CLAUDE_ENV
+  _build=$K_CLAUDE_VERSION
+  _budget=$A_BUDGET
+  _packs=''
+}
+
+# render AGENT_FILE: the rendered files, from the judged values, with the
+# agent's hash taken from AGENT_FILE (the copy in OUT when it is written).
+render() {
+  R_AHASH=$(sha_stdin < "$1") || return 1
+  if [ "$AGENT" = claude ]; then render_claude; else render_standin || return 1; fi
+  S_MANIFEST_SHA=$(sha_text "$R_MANIFEST") || return 1
   _msh=$(sha_text "$R_MS") || return 1
   S_INS_SHA=$(sha_text "$R_INS") || return 1
   set_dests
   R_INNER=$(printf '{"version":1,"canary":false,"project":"%s","layout_role":"%s","state_root":"%s/state","runtime_root":"%s/run","runtime":"%s","runtime_version":"%s",' \
-    "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$S_WS" "$K_RUNTIME" "$K_RUNTIME_VERSION")
+    "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$S_WS" "$K_RUNTIME" "$V_VERSION")
   R_INNER=$R_INNER$(printf '"executables":{"pasta":"%s","bwrap":"%s","probe":"%s"},' "$D_PASTA" "$A_BWRAP" "$D_PROBE")
-  R_INNER=$R_INNER$(printf '"sources":{"agent_install":"%s","managed_settings":"%s","managed_settings_sha256":"%s","managed_marker":"%s","lead_skills":"%s","instruction_file":"%s","git_identity_dir":"%s","qargi_install":"%s","qargi_records_inside":"%s","assignment_dir":"%s","projection_dir":"%s","render_gate_dir":"%s"},' \
-    "$D_AGENT_DIR" "$D_MS" "$_msh" "$K_MARKER" "$D_SKILLS" "$D_INS" "$D_GIDIR" "$D_HOOK_DIR" "$K_RECORDS_INSIDE" "$D_ASSIGN" "$D_PROJ" "$N_RENDER_RUN")
-  R_INNER=$R_INNER$(printf '"never_mounted":["%s","%s"],"provider_host":"%s","terminal":{"term":"%s"},"time_limit_seconds":%s}' \
-    "$K_NEVER_1" "$K_NEVER_2" "$A_PROVIDER" "$K_TERM" "$K_TIME_LIMIT")
+  R_INNER=$R_INNER$(printf '"sources":{"agent_install":"%s","managed_settings":"%s","managed_settings_sha256":"%s","managed_marker":"%s","lead_skills":"%s","instruction_file":"%s","git_identity_dir":"%s","qargi_install":"%s","qargi_records_inside":"%s","assignment_dir":"%s","projection_dir":"%s"%s},' \
+    "$D_AGENT_DIR" "$D_MS" "$_msh" "$K_MARKER" "$D_SKILLS" "$D_INS" "$D_GIDIR" "$D_HOOK_DIR" "$K_RECORDS_INSIDE" "$D_ASSIGN" "$D_PROJ" "$_gate")
+  R_INNER=$R_INNER$(printf '"never_mounted":["%s","%s"],"provider_host":"%s","terminal":{%s},"time_limit_seconds":%s}' \
+    "$K_NEVER_1" "$K_NEVER_2" "$A_PROVIDER" "$V_TERMINAL" "$K_TIME_LIMIT")
   R_LEAD=$(printf '{"version":3,"project":"%s","layout_role":"%s","workspace":"%s","inputs":%s,' "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$R_INNER")
-  R_LEAD=$R_LEAD$(printf '"agent":{"argv":["%s/%s"],"host_path":"%s","sha256":"%s","env":[]},"profile_digest":"%s",' \
-    "$K_AGENT_INSIDE" "$K_AGENT_NAME" "$D_AGENT" "$R_AHASH" "$K_PROFILE_DIGEST")
-  R_LEAD=$R_LEAD$(printf '"card":{"definition":{"revision":"%s"},"provider":{"name":"%s","build":"%s sha256:%s","permission_mode":"%s","class":"%s","remote_control_off":true,"workspace_hooks_off":true,"hook_settings_read_only":true},' \
-    "$A_REVISION" "$K_CARD_NAME" "$K_AGENT_NAME" "$R_AHASH" "$K_CARD_MODE" "$K_CARD_CLASS")
+  R_LEAD=$R_LEAD$(printf '"agent":{"argv":[%s],"host_path":"%s","sha256":"%s","env":[%s]},"profile_digest":"%s",' \
+    "$_argv" "$D_AGENT" "$R_AHASH" "$_env" "$V_DIGEST")
+  R_LEAD=$R_LEAD$(printf '"card":{"definition":{"revision":"%s"},"provider":{"name":"%s","build":"%s","permission_mode":"%s","class":"%s","remote_control_off":true,"workspace_hooks_off":true,"hook_settings_read_only":true},' \
+    "$A_REVISION" "$V_CARD_NAME" "$_build" "$V_CARD_MODE" "$V_CARD_CLASS")
   R_LEAD=$R_LEAD$(printf '"sandbox":{"profile":"%s","revision":"%s","egress":"%s","egress_revision":"%s"},"budget":"%s"},' \
-    "$K_SANDBOX_PROFILE" "$K_SANDBOX_REVISION" "$K_EGRESS" "$K_EGRESS_REVISION" "$K_BUDGET")
-  R_LEAD=$R_LEAD$(printf '"skills":{"manifest_path":"%s","manifest_sha256":"%s","instruction_sha256":"%s","packs":[{"name":"standin","sha256":"%s","files":1,"exec":0}]}}' \
-    "$D_MANIFEST" "$S_MANIFEST_SHA" "$S_INS_SHA" "$_pack_sha")
-  R_FILES="lead.json:R_LEAD managed-settings.json:R_MS instructions.md:R_INS lead.skills.json:R_MANIFEST $SKILL_REL:R_SKILL git-identity.config:R_GI guard-hook:R_GH"
+    "$K_SANDBOX_PROFILE" "$K_SANDBOX_REVISION" "$K_EGRESS" "$K_EGRESS_REVISION" "$_budget")
+  R_LEAD=$R_LEAD$(printf '"skills":{"manifest_path":"%s","manifest_sha256":"%s","instruction_sha256":"%s","packs":[%s]}}' \
+    "$D_MANIFEST" "$S_MANIFEST_SHA" "$S_INS_SHA" "$_packs")
+  R_FILES='lead.json:R_LEAD managed-settings.json:R_MS instructions.md:R_INS lead.skills.json:R_MANIFEST'
+  [ "$AGENT" = claude ] || R_FILES="$R_FILES $SKILL_REL:R_SKILL"
+  R_FILES="$R_FILES git-identity.config:R_GI guard-hook:R_GH"
   R_SUMS=''
   for _f in $R_FILES; do
     eval "_ct=\$${_f#*:}"
     _sha=$(sha_text "$_ct") || return 1
     R_SUMS="$R_SUMS$_sha  ${_f%%:*}$NL"
   done
-  R_SUMS="$R_SUMS$R_AHASH  $K_AGENT_NAME"
+  R_SUMS="$R_SUMS$R_AHASH  $V_NAME"
 }
 
 # --- the steps ----------------------------------------------------------------------
@@ -728,9 +963,12 @@ all_steps() {
   steps
 }
 
-# steps: every line is a call of step or cmd, or its continuation.
+# steps: every line is a call of step or cmd, or its continuation, but for what
+# only the stand-in has: its skill file.
 steps() {
-  step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; build the stand-in with make canary-build before --write. Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
+  _skill=''
+  [ "$AGENT" = claude ] || _skill=" $D_SKILLS/standin/SKILL.md"
+  step after "run after the configuration kit's project and files steps (the workload account and the projects file $N_LAUNCHER_PROJECTS exist) and after a deploy that installed $D_PROBE; $V_AFTER Each step below names who types it: root, lead is a root step that the lead types on the scratch machine, each logged to the drafts, and that is the owner's hand, as root, on every other host."
   step workspace "make the workspace folder of the workload user, mode 0700, and in it state, run, the mirror folder, the lead's folder and mailbox, and the project's published folder."
   cmd "mkdir -m 0700 -- $S_WS"
   cmd "chown -- $S_WUID:$S_WGID $S_WS"
@@ -743,9 +981,9 @@ steps() {
   cmd "$S_W git -C state/leads/$K_LAYOUT_ROLE/tree remote set-url origin $K_MIRROR_INSIDE/$S_PROJECT.git"
   cmd "$S_W mkdir state/leads/$K_LAYOUT_ROLE/tree/.git/info"
   cmd "$S_W touch state/leads/$K_LAYOUT_ROLE/tree/.git/info/exclude"
-  step agent "install the agent's copy: the stand-in, the guard hook and a copy of the file the pasta path leads to, named pasta, root-owned and read-only, below $L_AGENTS and outside $N_LIB_DIR."
+  step agent "install the agent's copy: $V_WHAT, the guard hook and a copy of the file the pasta path leads to, named pasta, root-owned and read-only, below $L_AGENTS and outside $N_LIB_DIR."
   cmd "install -d -o root -g root -m 0755 $L_AGENTS $D_AGENT_DIR $D_HOOK_DIR $D_TOOLS"
-  cmd "install -o root -g root -m 0555 $S_OUT/$K_AGENT_NAME $D_AGENT"
+  cmd "install -o root -g root -m 0555 $S_OUT/$V_NAME $D_AGENT"
   cmd "install -o root -g root -m 0555 $S_OUT/guard-hook $D_HOOK"
   cmd "install -o root -g root -m 0555 $S_PASTA $D_PASTA"
   step inputs "install the role's sources, the lock and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock is root's with the workload group, mode 0640, and empty."
@@ -753,11 +991,17 @@ steps() {
   cmd "install -o root -g root -m 0644 $S_OUT/managed-settings.json $D_MS"
   cmd "test ! -L $D_SRC/skills && test ! -L $D_SRC/skills/$S_INS_SHA && test ! -L $D_SETS && install -d -o root -g root -m 0555 $D_SRC/skills $D_SRC/skills/$S_INS_SHA $D_SETS"
   cmd "stage=\$(mktemp -d -- $D_SETS/.new.XXXXXXXX)"
-  cmd 'install -d -o root -g root -m 0555 "$stage/packs" "$stage/packs/standin"'
-  cmd "install -T -o root -g root -m 0444 $S_OUT/$SKILL_REL \"\$stage/packs/standin/SKILL.md\""
+  if [ "$AGENT" = claude ]; then
+    cmd 'install -d -o root -g root -m 0555 "$stage/packs"'
+    _staged=''
+  else
+    cmd 'install -d -o root -g root -m 0555 "$stage/packs" "$stage/packs/standin"'
+    cmd "install -T -o root -g root -m 0444 $S_OUT/$SKILL_REL \"\$stage/packs/standin/SKILL.md\""
+    _staged="'$S_FILE_SHA  packs/standin/SKILL.md' "
+  fi
   cmd "install -T -o root -g root -m 0444 $S_OUT/instructions.md \"\$stage/instructions.md\""
   cmd "install -T -o root -g root -m 0444 $S_OUT/lead.skills.json \"\$stage/lead.skills.json\""
-  cmd "(cd -- \"\$stage\" && printf '%s\n' '$S_FILE_SHA  packs/standin/SKILL.md' '$S_MANIFEST_SHA  lead.skills.json' '$S_INS_SHA  instructions.md' | sha256sum --check --status)"
+  cmd "(cd -- \"\$stage\" && printf '%s\n' $_staged'$S_MANIFEST_SHA  lead.skills.json' '$S_INS_SHA  instructions.md' | sha256sum --check --status)"
   cmd "chmod 0555 -- \"\$stage\" && mv -nT -- \"\$stage\" $D_GEN"
   cmd 'if test -d "$stage"; then rm -r -- "$stage"; fi'
   cmd "test ! -L $D_GEN && cmp -s -- $S_OUT/instructions.md $D_INS && cmp -s -- $S_OUT/lead.skills.json $D_MANIFEST && diff -qr --no-dereference -- $S_OUT/$SET_REL $D_SKILLS >/dev/null 2>&1 || { echo 'skill generation differs' >&2; false; }"
@@ -765,11 +1009,11 @@ steps() {
   cmd "install -o root -g $S_WGID -m 0640 /dev/null $D_LOCK"
   cmd "install -o root -g root -m 0644 $S_OUT/lead.json $D_JSON"
   step check "read back what was installed, as the lead's own account: each file's hash is the HEX of its line in $S_OUT/SHA256SUMS, and the owners and modes are the table's of the README."
-  cmd "sha256sum -- $D_JSON $D_MS $D_INS $D_MANIFEST $D_SKILLS/standin/SKILL.md $D_GI $D_HOOK $D_AGENT"
-  cmd "stat -c '%U:%G %a %n' -- $D_JSON $D_MS $D_INS $D_MANIFEST $D_SKILLS/standin/SKILL.md $D_GI $D_HOOK $D_AGENT $D_LOCK"
+  cmd "sha256sum -- $D_JSON $D_MS $D_INS $D_MANIFEST$_skill $D_GI $D_HOOK $D_AGENT"
+  cmd "stat -c '%U:%G %a %n' -- $D_JSON $D_MS $D_INS $D_MANIFEST$_skill $D_GI $D_HOOK $D_AGENT $D_LOCK"
   step prepare "run the prepare mode as the workload user, in the workspace; it takes the lock, makes the lead's folders and mount points, runs no git and writes no stamp. It must print one line and exit 0; on anything else stop, change nothing and report. It may be run again after a fix while no stamp exists."
   cmd "$S_W $D_PROBE --managed-prepare --inputs $D_JSON"
-  step stamp "write the stamp, only after prepare exited 0; it is the last write, and a later re-provision starts by root removing it."
+  step stamp "write the stamp, only after prepare exited 0; it is the last write, and a later re-provision starts by root removing it.$V_STAMP"
   cmd "install -o root -g root -m 0644 /dev/null $D_STAMP"
   step start "no step here starts a unit, a holder or a lead; every start needs the seat decision. On every host but the scratch machine each root, lead step above is the owner's hand, as root."
 }
@@ -782,10 +1026,10 @@ file_table() {
   say "file managed-settings.json -> $D_MS root:root 0644"
   say "file instructions.md -> $D_INS root:root 0444"
   say "file lead.skills.json -> $D_MANIFEST root:root 0444"
-  say "file $SKILL_REL -> $D_SKILLS/standin/SKILL.md root:root 0444"
+  [ "$AGENT" = claude ] || say "file $SKILL_REL -> $D_SKILLS/standin/SKILL.md root:root 0444"
   say "file git-identity.config -> $D_GI root:root 0644"
   say "file guard-hook -> $D_HOOK root:root 0555"
-  say "file $K_AGENT_NAME -> $D_AGENT root:root 0555"
+  say "file $V_NAME -> $D_AGENT root:root 0555"
   say "made lead.lock -> $D_LOCK root:$S_WGID 0640"
   say "made lead.provisioned -> $D_STAMP root:root 0644"
 }
@@ -795,7 +1039,9 @@ after_provisioning() {
   say "Select the lead at the desk, press w for its window, then s for its start card."
 }
 
+# do_dry AGENT
 do_dry() {
+  set_agent "$1" || refuse_err
   set_placeholders
   all_steps
   file_table
@@ -806,7 +1052,7 @@ do_dry() {
 # --- the write path ------------------------------------------------------------
 
 # check_out: OUT is an absolute clean path that does not exist, in an existing
-# folder, outside the checkout (the stand-in's copy and the rendered files never
+# folder, outside the checkout (the agent's copy and the rendered files never
 # land where they could be committed), and the physical path of its parent holds
 # no blank or control byte.
 check_out() {
@@ -867,7 +1113,8 @@ check_out() {
 }
 
 # host_checks: a production marker, then the dev folders, the probe, the stamp,
-# the tools, the stand-in and the upstream.
+# the tools, the agent's file, the upstream and, last because it reads the whole
+# file, the agent's pin.
 host_checks() {
   for _m in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
     if marker_hit "${_m%%:*}" "${_m#*:}"; then
@@ -899,12 +1146,18 @@ host_checks() {
     ERR='refused: tool --pasta does not lead to a file'
     return 1
   fi
-  if [ -L "$STANDIN" ] || [ ! -f "$STANDIN" ] || [ ! -s "$STANDIN" ]; then
-    ERR='refused: standin --standin is not a regular, non-empty file (a link is refused; make canary-build builds it)'
+  if [ -L "$AGENT_SRC" ] || [ ! -f "$AGENT_SRC" ] || [ ! -s "$AGENT_SRC" ]; then
+    _hint=''
+    [ "$AGENT" = claude ] || _hint='; make canary-build builds it'
+    ERR="refused: $V_OPTION --$V_OPTION is not a regular, non-empty file (a link is refused$_hint)"
     return 1
   fi
   if [ ! -d "$ROOTP$A_UPSTREAM" ]; then
     ERR='refused: upstream --upstream is not a folder'
+    return 1
+  fi
+  if [ -n "$V_PIN" ] && [ "$(sha_stdin < "$AGENT_SRC")" != "$V_PIN" ]; then
+    ERR="refused: $V_OPTION --$V_OPTION is not the pinned executable of $V_WHAT: its SHA-256 is another"
     return 1
   fi
   return 0
@@ -920,9 +1173,16 @@ do_write() {
   check_out || refuse_err
   host_checks || refuse_err
   mkdir -m 0700 -- "$OUT" || refuse out 'OUT could not be made'
-  cp -- "$STANDIN" "$OUT/$K_AGENT_NAME" && chmod 0600 -- "$OUT/$K_AGENT_NAME" || failed 'the copy of the stand-in could not be made'
-  render "$OUT/$K_AGENT_NAME" || failed 'could not hash the managed inputs or sources'
-  mkdir -p -- "$OUT/$SET_REL/standin" || failed 'the skill set directory could not be made'
+  cp -- "$AGENT_SRC" "$OUT/$V_NAME" && chmod 0600 -- "$OUT/$V_NAME" || failed "the copy of the $V_NOUN could not be made"
+  render "$OUT/$V_NAME" || failed 'could not hash the managed inputs or sources'
+  if [ -n "$V_PIN" ] && [ "$R_AHASH" != "$V_PIN" ]; then
+    failed "the copy of the agent is not the pinned executable of $V_WHAT"
+  fi
+  # The Claude lead has no skill: its set is an empty folder, which the inputs
+  # step compares.
+  _set=$SET_REL
+  [ "$AGENT" = claude ] || _set=$SET_REL/standin
+  mkdir -p -- "$OUT/$_set" || failed 'the skill set directory could not be made'
   S_OUT=$OUT
   set_step_values
   S_STEPS=$(all_steps)
@@ -935,7 +1195,7 @@ do_write() {
     _sha=$(sha_text "$_ct") || failed "the file $_nm could not be hashed"
     say "wrote $_nm sha256 $_sha"
   done
-  say "wrote $K_AGENT_NAME sha256 $R_AHASH"
+  say "wrote $V_NAME sha256 $R_AHASH"
   if ! printf '%s\n' "$R_SUMS" > "$OUT/SHA256SUMS" || ! chmod 0600 -- "$OUT/SHA256SUMS" ||
     ! printf '%s\n' "$S_STEPS" > "$OUT/STEPS" || ! chmod 0600 -- "$OUT/STEPS"; then
     failed 'SHA256SUMS or STEPS could not be written'
@@ -947,8 +1207,24 @@ do_write() {
 
 # --- the sample write ----------------------------------------------------------
 
-# sample_write ROOT OUT: the write path over a sample tree.
+# sample_of AGENT: the suffix of an agent's sample and golden folders.
+sample_of() {
+  case $1 in
+    standin) SFX='' ;;
+    claude) SFX=-claude ;;
+    *) usage ;;
+  esac
+}
+
+# sample_files: the files the options of --write name. judge_all takes the
+# sample's agent.
+sample_files() {
+  PROJECTS_FILE=$ST/sample/projects TASK_FILE=$ST/sample-claude/task
+}
+
+# sample_write ROOT OUT AGENT: the write path over a sample tree.
 sample_write() {
+  sample_of "$3"
   ROOT=$1 OUT=$2
   case $ROOT in
     /) refuse sample 'ROOT is the root of the host' ;;
@@ -960,8 +1236,8 @@ sample_write() {
     refuse sample 'ROOT holds no regular file .devlaunch-agent-kit-sample'
   fi
   ROOTP=$ROOT SAMPLE=1 LIVE=0 ST_MODE=1
-  PROJECTS_FILE=$ST/sample/projects STANDIN=$ST/sample/standin
-  judge_file "$ST/sample/args" || refuse_err
+  sample_files
+  judge_file "$ST/sample$SFX/args" || refuse_err
   do_write
 }
 
@@ -990,34 +1266,45 @@ st_bad() {
   say "FAIL $*"
 }
 
-# st_cmp NAME TEXT: TEXT and one LF are the golden NAME, byte for byte.
+# st_cmp NAME TEXT: TEXT and one LF are the golden NAME, byte for byte. The
+# goldens of the Claude lead leave out the two files of the pack on purpose:
+# those are compared with the pack's own, SHA256SUMS holds their hashes, and a
+# copy of one among the goldens is a stray file.
 st_cmp() {
-  _g=$ST/golden/$1
+  _gn="golden$SFX $1" _g=$ST/golden$SFX/$1
+  case $AGENT:$1 in
+    claude:managed-settings.json | claude:guard-hook) _gn="pack $1" _g=$REPO/$K_CLAUDE_PACK/$1 ;;
+    *) _names="$_names$1 " ;;
+  esac
   if [ -L "$_g" ] || [ ! -f "$_g" ]; then
-    st_bad "golden $1: there is no golden"
+    st_bad "$_gn: there is no golden"
     return 0
   fi
   _gsz=$(wc -c < "$_g")
   if [ "$(cat "$_g")" != "$2" ] || [ $((_gsz + 0)) -ne $((${#2} + 1)) ]; then
-    st_bad "golden $1: differs from its golden"
+    st_bad "$_gn: differs from its golden"
   else
-    st_ok "golden $1"
+    st_ok "$_gn"
   fi
 }
 
-# st_golden: renders the sample and compares every file with its golden.
+# st_golden AGENT: renders the sample and compares every file with its golden.
 st_golden() {
   ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1
-  PROJECTS_FILE=$ST/sample/projects STANDIN=$ST/sample/standin
-  if [ -L "$STANDIN" ] || [ ! -s "$STANDIN" ]; then
-    st_bad 'sample: the stand-in sample is missing or empty'
+  sample_of "$1"
+  sample_files
+  if ! judge_file "$ST/sample$SFX/args"; then
+    st_bad "sample$SFX: the sample is refused: ${ERR#refused: }"
     return 0
   fi
-  if ! judge_file "$ST/sample/args"; then
-    st_bad "sample: the sample is refused: ${ERR#refused: }"
+  if [ -L "$AGENT_SRC" ] || [ ! -s "$AGENT_SRC" ]; then
+    st_bad "sample$SFX: the $V_NOUN sample is missing or empty"
     return 0
   fi
-  render "$STANDIN" || { st_bad 'could not hash the sample'; return; }
+  render "$AGENT_SRC" || { st_bad 'could not hash the sample'; return; }
+  if [ -n "$V_PIN" ] && [ "$R_AHASH" != "$V_PIN" ]; then
+    st_bad "sample$SFX: the agent sample is not the pinned one"
+  fi
   S_OUT=OUT
   set_step_values
   _steps=$(all_steps)
@@ -1025,36 +1312,35 @@ st_golden() {
   for _f in $R_FILES; do
     _nm=${_f%%:*}
     eval "_ct=\$${_f#*:}"
-    _names="$_names$_nm "
     st_cmp "$_nm" "$_ct"
   done
-  _names="$_names""SHA256SUMS STEPS "
   st_cmp SHA256SUMS "$R_SUMS"
   st_cmp STEPS "$_steps"
   case $_steps in
     *"diff -qr --no-dereference -- "*" >/dev/null 2>&1 || { echo 'skill generation differs'"*) st_ok 'skill comparison has a fixed diagnostic' ;;
     *) st_bad 'skill comparison could disclose file contents' ;;
   esac
-  _entries=$(find "$ST/golden" ! -type d -print) || { st_bad 'could not list the goldens'; return; }
+  _entries=$(find "$ST/golden$SFX" ! -type d -print) || { st_bad 'could not list the goldens'; return; }
   while IFS= read -r _g; do
-    _rel=${_g#"$ST/golden/"}
+    _rel=${_g#"$ST/golden$SFX/"}
     case $_names in
       *" $_rel "*) ;;
-      *) st_bad "the golden $_rel is no file the kit renders" ;;
+      *) st_bad "the golden$SFX $_rel is no file the kit renders" ;;
     esac
   done <<EOF
 $_entries
 EOF
 }
 
-# st_bad_one DIR: one case folder: args, optionally projects, and expected.txt,
-# the one refusal line.
+# st_bad_one DIR: one case folder: args, optionally projects and task, and
+# expected.txt, the one refusal line.
 st_bad_one() {
   _d=${1%/}
   _c=${_d##*/}
   ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1
-  PROJECTS_FILE=$ST/sample/projects STANDIN=$ST/sample/standin
+  sample_files
   [ ! -f "$_d/projects" ] || PROJECTS_FILE=$_d/projects
+  [ ! -f "$_d/task" ] || TASK_FILE=$_d/task
   if [ ! -f "$_d/args" ] || [ ! -f "$_d/expected.txt" ]; then
     st_bad "bad $_c: no args or no expected.txt"
     return 0
@@ -1079,15 +1365,17 @@ st_bad_cases() {
   done
 }
 
-# st_steps: K_WHO and steps() name the same steps in the same order.
+# st_steps AGENT: K_WHO and steps() name the same steps in the same order.
 st_steps() {
+  sample_of "$1"
+  set_agent "$1"
   set_placeholders
   _want=$(printf '%s\n' "$K_WHO" | awk 'NF { print $1 }')
   _got=$(all_steps | sed -n 's/^step \([a-z-]*\) (.*/\1/p')
   if [ "$_want" = "$_got" ] && [ "$(printf '%s\n' "$_want" | wc -l | tr -d ' ')" = 10 ]; then
-    st_ok 'steps: the 10 ids of K_WHO, in order'
+    st_ok "steps$SFX: the 10 ids of K_WHO, in order"
   else
-    st_bad 'steps: steps() and K_WHO differ'
+    st_bad "steps$SFX: steps() and K_WHO differ"
   fi
 }
 
@@ -1097,12 +1385,12 @@ st_markers() {
   if [ "$_nm" = 9 ]; then st_ok 'markers: nine rows'; else st_bad "markers: $_nm rows, want 9"; fi
 }
 
-# st_digest: the constant is 64 lower-case hex digits and equals the golden's.
+# st_digest NAME VALUE: the constant is 64 lower-case hex digits.
 st_digest() {
-  case $K_PROFILE_DIGEST in
-    *[!0-9a-f]*) st_bad 'K_PROFILE_DIGEST is not lower-case hex' ;;
+  case $2 in
+    *[!0-9a-f]*) st_bad "$1 is not lower-case hex" ;;
     *)
-      if [ "${#K_PROFILE_DIGEST}" -eq 64 ]; then st_ok 'K_PROFILE_DIGEST: 64 lower-case hex digits'; else st_bad 'K_PROFILE_DIGEST is not 64 digits'; fi
+      if [ "${#2}" -eq 64 ]; then st_ok "$1: 64 lower-case hex digits"; else st_bad "$1 is not 64 digits"; fi
       ;;
   esac
 }
@@ -1110,9 +1398,13 @@ st_digest() {
 self_test() {
   st_ok "names: dev.names read, MODE $N_MODE"
   st_markers
-  st_steps
-  st_digest
-  st_golden
+  st_steps standin
+  st_steps claude
+  st_digest K_PROFILE_DIGEST "$K_PROFILE_DIGEST"
+  st_digest K_CLAUDE_PROFILE_DIGEST "$K_CLAUDE_PROFILE_DIGEST"
+  st_digest K_CLAUDE_SHA256 "$K_CLAUDE_SHA256"
+  st_golden standin
+  st_golden claude
   st_bad_cases
   if [ "$ST_FAIL" -ne 0 ]; then
     say "$ME self-test: $ST_FAIL of $ST_N checks failed"
@@ -1138,8 +1430,13 @@ read_names || refuse_err
 
 case ${1-} in
   --dry)
-    [ $# -eq 1 ] || usage
-    do_dry
+    if [ $# -eq 1 ]; then
+      do_dry standin
+    elif [ $# -eq 3 ] && [ "$2" = --agent ]; then
+      do_dry "$3"
+    else
+      usage
+    fi
     ;;
   --self-test)
     if [ $# -eq 1 ]; then
@@ -1147,8 +1444,8 @@ case ${1-} in
     elif [ $# -eq 3 ] && [ "$2" = case ]; then
       st_bad_one "$3"
       [ "$ST_FAIL" -eq 0 ] || exit 1
-    elif [ $# -eq 4 ] && [ "$2" = write ]; then
-      sample_write "$3" "$4"
+    elif { [ $# -eq 4 ] || [ $# -eq 5 ]; } && [ "$2" = write ]; then
+      sample_write "$3" "$4" "${5-standin}"
     else
       usage
     fi

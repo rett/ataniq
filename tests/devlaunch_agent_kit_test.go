@@ -24,8 +24,9 @@ import (
 )
 
 // The dev agent kit (qualification/devlaunch/agent-kit.sh): it renders root's
-// managed inputs file (version 3), its sources and a copy of the stand-in, and
-// prints the root steps that provision a managed lead. These tests run its
+// managed inputs file (version 3), its sources and a copy of the agent (the
+// stand-in or the pinned Claude Code), and prints the root steps that provision
+// a managed lead. These tests run its
 // modes with a PATH that holds nothing but failing recording stubs of every
 // program the kit must not run and recording wrappers of the plain tools, run
 // its write code only through --self-test write on sample trees in temporary
@@ -40,26 +41,62 @@ const (
 	dlakNames   = "deploy/ai-host/names/dev.names"
 	dlakMarker  = ".devlaunch-agent-kit-sample"
 	dlakSample  = "sample"
+	dlakPack    = "packs/claude/sandbox/dev/2.1.351/"
 )
+
+// dlakPackFiles are the files of the pack that the kit copies for the Claude
+// lead.
+var dlakPackFiles = []string{"managed-settings.json", "guard-hook"}
+
+// dlakAgent is one of the kit's two agents: --agent's word, the suffix of its
+// sample and golden folders, its file's name and the folders of the file and of
+// its guard hook below the agents folder, its sample file, and what the first
+// and the agent step say of it.
+type dlakAgent struct{ name, suffix, exe, dir, hookDir, sample, after, what string }
+
+var (
+	dlakStandin = dlakAgent{"standin", "", "ataniq-canary-standin", "standin", "qargi-standin", "sample/standin",
+		"build the stand-in with make canary-build before --write.", "the stand-in"}
+	dlakClaude = dlakAgent{"claude", "-claude", "claude", "claude-2.1.351", "qargi-claude-2.1.351", "sample-claude/agent",
+		"the --agent-file of --write is the executable of Claude Code 2.1.351, SHA-256 " + dlakClaudeSHA256 + ".", "Claude Code 2.1.351"}
+	dlakAgents = []dlakAgent{dlakStandin, dlakClaude}
+)
+
+// dlakClaudeSHA256 is the SHA-256 of the one executable a live write takes for
+// the Claude lead.
+const dlakClaudeSHA256 = "cfd667c3c11e5d8678bc2230a69553bd3941332fb163b201dca7187584440850"
 
 // dlakForbidden are the programs the kit never runs, in any mode, and the two
 // names of the managed path's executables a stub guards.
-var dlakForbidden = strings.Fields("git runuser install chown chgrp systemctl systemd-run busctl loginctl sudo su setpriv ssh scp getent useradd groupadd usermod kill curl wget pasta passt bwrap ataniq-probe ataniq-canary-standin ataniqd-devlaunch ataniq-holder-devlaunch ataniq-launcher-devlaunch")
+var dlakForbidden = strings.Fields("git runuser install chown chgrp systemctl systemd-run busctl loginctl sudo su setpriv ssh scp getent useradd groupadd usermod kill curl wget pasta passt bwrap ataniq-probe ataniq-canary-standin claude ataniqd-devlaunch ataniq-holder-devlaunch ataniq-launcher-devlaunch")
 
 // dlakExtras are plain tools the kit does not use: a wrapper records a call of
 // each, so that a call outside TOOLS shows.
 var dlakExtras = strings.Fields("date base64 rm head tail grep sort uniq cut tee dirname basename ln mv touch readlink realpath xxd od basenc cmp diff expr")
 
-// dlakFiles are the files of the file table that the kit renders, in its
-// order.
-func dlakFiles(manifestSHA string) []string {
-	return []string{"lead.json", "managed-settings.json", "instructions.md", "lead.skills.json",
-		"skills/sets/" + manifestSHA + "/standin/SKILL.md", "git-identity.config", "guard-hook", "ataniq-canary-standin"}
+// files are the files of the file table that the kit renders, in its order. The
+// Claude lead has no skill.
+func (a dlakAgent) files(manifestSHA string) []string {
+	files := []string{"lead.json", "managed-settings.json", "instructions.md", "lead.skills.json"}
+	if a == dlakStandin {
+		files = append(files, "skills/sets/"+manifestSHA+"/standin/SKILL.md")
+	}
+	return append(files, "git-identity.config", "guard-hook", a.exe)
 }
 
-func dlakGoldenFiles(t *testing.T) []string {
+func (a dlakAgent) goldenFiles(t *testing.T) []string {
 	t.Helper()
-	return dlakFiles(dlakSha(dlakRead(t, dlakSamples+"/golden/lead.skills.json")))
+	return a.files(dlakSha([]byte(a.golden(t, "lead.skills.json"))))
+}
+
+// golden is a file of the agent's golden folder, or the pack's own file for the
+// two that the Claude lead's folder leaves out.
+func (a dlakAgent) golden(t *testing.T, name string) string {
+	t.Helper()
+	if a == dlakClaude && slices.Contains(dlakPackFiles, name) {
+		return string(dlakRead(t, dlakPack+name))
+	}
+	return string(dlakRead(t, dlakSamples+"/golden"+a.suffix+"/"+name))
 }
 
 // dlakWho is the table of the steps of the brief: the ids in order and who
@@ -71,7 +108,7 @@ var dlakWho = [][2]string{
 }
 
 // dlakCodes are the refusal codes the README lists.
-var dlakCodes = strings.Fields("root names usage projects project workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample")
+var dlakCodes = strings.Fields("root names usage projects project workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample agent agent-file model task budget pack")
 
 func dlakRead(t *testing.T, rel string) []byte {
 	t.Helper()
@@ -297,22 +334,32 @@ func dlakW(v dlakVals) string {
 	return "runuser -u " + v.wu + " -- env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null sh -c 'umask 077 && cd -- \"$0\" && exec \"$@\"' " + v.ws
 }
 
-// dlakWant is the commands of each step, as the brief's table gives them.
-func dlakWant(t *testing.T, v dlakVals) map[string][]string {
+// dlakWant is the commands of each step of an agent, as the brief's table gives
+// them.
+func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 	t.Helper()
 	c := dlakConstsOf(t)
 	w := dlakW(v)
 	d := c.inputs + "/" + v.project
 	src := d + "/lead.d"
-	hook := c.agents + "/qargi-standin/guard-hook"
-	agent := c.agents + "/standin/ataniq-canary-standin"
+	hook := c.agents + "/" + a.hookDir + "/guard-hook"
+	agent := c.agents + "/" + a.dir + "/" + a.exe
 	insTree := src + "/skills/INSTRUCTION_SHA256"
 	sets := insTree + "/sets"
 	set := sets + "/MANIFEST_SHA256"
 	packs := set + "/packs"
 	skill := packs + "/standin/SKILL.md"
 	manifest := set + "/lead.skills.json"
-	files := strings.Join([]string{d + "/lead.json", src + "/managed-settings.json", set + "/instructions.md", manifest, skill, src + "/git-identity/config", hook, agent}, " ")
+	stage := []string{
+		`install -d -o root -g root -m 0555 "$stage/packs" "$stage/packs/standin"`,
+		"install -T -o root -g root -m 0444 " + v.out + `/skills/sets/MANIFEST_SHA256/standin/SKILL.md "$stage/packs/standin/SKILL.md"`,
+	}
+	skillSum, skillFile := "'SKILL_SHA256  packs/standin/SKILL.md' ", " "+skill
+	if a == dlakClaude {
+		stage = []string{`install -d -o root -g root -m 0555 "$stage/packs"`}
+		skillSum, skillFile = "", ""
+	}
+	files := d + "/lead.json " + src + "/managed-settings.json " + set + "/instructions.md " + manifest + skillFile + " " + src + "/git-identity/config " + hook + " " + agent
 	return map[string][]string{
 		"after": nil,
 		"workspace": {
@@ -331,28 +378,27 @@ func dlakWant(t *testing.T, v dlakVals) map[string][]string {
 			w + " touch state/leads/lead/tree/.git/info/exclude",
 		},
 		"agent": {
-			"install -d -o root -g root -m 0755 " + c.agents + " " + c.agents + "/standin " + c.agents + "/qargi-standin " + c.agents + "/tools",
-			"install -o root -g root -m 0555 " + v.out + "/ataniq-canary-standin " + agent,
+			"install -d -o root -g root -m 0755 " + c.agents + " " + c.agents + "/" + a.dir + " " + c.agents + "/" + a.hookDir + " " + c.agents + "/tools",
+			"install -o root -g root -m 0555 " + v.out + "/" + a.exe + " " + agent,
 			"install -o root -g root -m 0555 " + v.out + "/guard-hook " + hook,
 			"install -o root -g root -m 0555 " + v.pasta + " " + c.agents + "/tools/pasta",
 		},
-		"inputs": {
+		"inputs": slices.Concat([]string{
 			"install -d -o root -g root -m 0755 " + c.inputs + " " + d + " " + src + " " + src + "/git-identity " + src + "/assignment " + src + "/projection",
 			"install -o root -g root -m 0644 " + v.out + "/managed-settings.json " + src + "/managed-settings.json",
 			"test ! -L " + src + "/skills && test ! -L " + insTree + " && test ! -L " + sets + " && install -d -o root -g root -m 0555 " + src + "/skills " + insTree + " " + sets,
 			"stage=$(mktemp -d -- " + sets + "/.new.XXXXXXXX)",
-			`install -d -o root -g root -m 0555 "$stage/packs" "$stage/packs/standin"`,
-			"install -T -o root -g root -m 0444 " + v.out + `/skills/sets/MANIFEST_SHA256/standin/SKILL.md "$stage/packs/standin/SKILL.md"`,
+		}, stage, []string{
 			"install -T -o root -g root -m 0444 " + v.out + `/instructions.md "$stage/instructions.md"`,
 			"install -T -o root -g root -m 0444 " + v.out + `/lead.skills.json "$stage/lead.skills.json"`,
-			`(cd -- "$stage" && printf '%s\n' 'SKILL_SHA256  packs/standin/SKILL.md' 'MANIFEST_SHA256  lead.skills.json' 'INSTRUCTION_SHA256  instructions.md' | sha256sum --check --status)`,
+			`(cd -- "$stage" && printf '%s\n' ` + skillSum + `'MANIFEST_SHA256  lead.skills.json' 'INSTRUCTION_SHA256  instructions.md' | sha256sum --check --status)`,
 			`chmod 0555 -- "$stage" && mv -nT -- "$stage" ` + set,
 			`if test -d "$stage"; then rm -r -- "$stage"; fi`,
 			"test ! -L " + set + " && cmp -s -- " + v.out + "/instructions.md " + set + "/instructions.md && cmp -s -- " + v.out + "/lead.skills.json " + manifest + " && diff -qr --no-dereference -- " + v.out + "/skills/sets/MANIFEST_SHA256 " + packs + " >/dev/null 2>&1 || { echo 'skill generation differs' >&2; false; }",
 			"install -o root -g root -m 0644 " + v.out + "/git-identity.config " + src + "/git-identity/config",
 			"install -o root -g " + v.gid + " -m 0640 /dev/null " + d + "/lead.lock",
 			"install -o root -g root -m 0644 " + v.out + "/lead.json " + d + "/lead.json",
-		},
+		}),
 		"check": {
 			"sha256sum -- " + files,
 			"stat -c '%U:%G %a %n' -- " + files + " " + d + "/lead.lock",
@@ -364,9 +410,9 @@ func dlakWant(t *testing.T, v dlakVals) map[string][]string {
 }
 
 // dlakCheckSteps compares printed steps with the table of the brief.
-func dlakCheckSteps(t *testing.T, what string, got []dlakStep, v dlakVals) {
+func dlakCheckSteps(t *testing.T, a dlakAgent, what string, got []dlakStep, v dlakVals) {
 	t.Helper()
-	want := dlakWant(t, v)
+	want := dlakWant(t, a, v)
 	if len(got) != len(dlakWho) {
 		t.Fatalf("%s prints %d steps, want %d", what, len(got), len(dlakWho))
 	}
@@ -379,6 +425,16 @@ func dlakCheckSteps(t *testing.T, what string, got []dlakStep, v dlakVals) {
 		if !slices.Equal(g.cmds, want[g.id]) {
 			t.Errorf("%s: the commands of %s are\n%s\nwant\n%s", what, g.id, strings.Join(g.cmds, "\n"), strings.Join(want[g.id], "\n"))
 		}
+	}
+	if text := dlakStepByID(got, "after").text; !strings.Contains(text, a.after) {
+		t.Errorf("%s: the after step does not say %q: %s", what, a.after, text)
+	}
+	if text := dlakStepByID(got, "agent").text; !strings.Contains(text, "the agent's copy: "+a.what+", the guard hook") {
+		t.Errorf("%s: the agent step does not name %s: %s", what, a.what, text)
+	}
+	const missing = "The owner's sign-in and the trust entry of the lead's tree come before the first start. This kit does not print them yet."
+	if text := dlakStepByID(got, "stamp").text; strings.Contains(text, missing) != (a == dlakClaude) {
+		t.Errorf("%s: the stamp step says of the missing steps: %s", what, text)
 	}
 }
 
@@ -447,11 +503,12 @@ func dlakRoot(t *testing.T, at string, o dlakRootOpts) string {
 	return r
 }
 
-// dlakSampleRun runs the sample write over a ROOT and an OUT.
-func dlakSampleRun(t *testing.T, script, root_, out string) (string, int, dlakPlain) {
+// dlakSampleRun runs the sample write over a ROOT and an OUT, of the stand-in
+// or of the agent given.
+func dlakSampleRun(t *testing.T, script, root_, out string, agent ...string) (string, int, dlakPlain) {
 	t.Helper()
 	p := dlakQuiet(t)
-	text, code := dlakRun(t, dlakRunOpts{script: script, plain: p}, "--self-test", "write", root_, out)
+	text, code := dlakRun(t, dlakRunOpts{script: script, plain: p}, append([]string{"--self-test", "write", root_, out}, agent...)...)
 	return text, code, p
 }
 
@@ -518,8 +575,8 @@ func dlakSnapshot(t *testing.T, dir string) map[string]string {
 	return m
 }
 
-// dlakTree copies the kit, its samples and the names file into a new
-// repository-shaped folder and returns it.
+// dlakTree copies the kit, its samples, the names file and the two files of the
+// pack into a new repository-shaped folder and returns it.
 func dlakTree(t *testing.T) string {
 	t.Helper()
 	tree, err := filepath.EvalSymlinks(t.TempDir())
@@ -537,6 +594,9 @@ func dlakTree(t *testing.T) string {
 	}
 	copyFile(dlakScript)
 	copyFile(dlakNames)
+	for _, f := range dlakPackFiles {
+		copyFile(dlakPack + f)
+	}
 	err = filepath.WalkDir(filepath.Join(root(t), dlakSamples), func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -619,10 +679,10 @@ func dlakFirstRuntime(t *testing.T) string {
 	return dlakGoConst(t, "internal/leadsandbox/profile/runtime.go", first)
 }
 
-// dlakGolden is a file of the golden folder.
+// dlakGolden is a file of the stand-in's golden folder.
 func dlakGolden(t *testing.T, name string) string {
 	t.Helper()
-	return string(dlakRead(t, dlakSamples+"/golden/"+name))
+	return dlakStandin.golden(t, name)
 }
 
 func TestDevLaunchAgentKit(t *testing.T) {
@@ -633,6 +693,10 @@ func TestDevLaunchAgentKit(t *testing.T) {
 		{"DryPrintsEveryStepAndRunsNothing", dlakDry},
 		{"SelfTestComputesOnly", dlakSelfTest},
 		{"InputsFileIsTheDraftGolden", dlakInputsGolden},
+		{"ClaudeInputs", dlakClaudeInputs},
+		{"ClaudeAgentIsPinned", dlakClaudePin},
+		{"ClaudePackFiles", dlakClaudePackFiles},
+		{"AgentOptions", dlakAgentOptions},
 		{"RequiredStateBindSources", dlakRequiredStateBindSources},
 		{"RenderGateDirIsTheDevGateFolder", dlakRenderGateDir},
 		{"LiveProviderHostRequired", dlakProviderRequired},
@@ -666,38 +730,66 @@ func TestDevLaunchAgentKit(t *testing.T) {
 
 func dlakDry(t *testing.T) {
 	dlakUnprivileged(t)
-	p := dlakQuiet(t)
-	out, code := dlakRun(t, dlakRunOpts{plain: p}, "--dry")
-	if code != 0 {
-		t.Fatalf("--dry exited %d:\n%s", code, out)
+	dry := func(a dlakAgent, args ...string) string {
+		p := dlakQuiet(t)
+		what := strings.Join(append([]string{"--dry"}, args...), " ")
+		out, code := dlakRun(t, dlakRunOpts{plain: p}, append([]string{"--dry"}, args...)...)
+		if code != 0 {
+			t.Fatalf("%s exited %d:\n%s", what, code, out)
+		}
+		dlakCheckSteps(t, a, what, dlakSteps(out), dlakDryVals)
+		dlakFileTable(t, a, what, out)
+		if n := p.names(p.used); !slices.Equal(n, []string{"id"}) {
+			t.Errorf("%s ran %v, want only id", what, n)
+		}
+		p.noStubCalled(t, what)
+		return out
 	}
-	dlakCheckSteps(t, "--dry", dlakSteps(out), dlakDryVals)
+	if dry(dlakStandin) != dry(dlakStandin, "--agent", "standin") {
+		t.Error("--dry is not --dry --agent standin")
+	}
+	dry(dlakClaude, "--agent", "claude")
+	for want, args := range map[string][]string{
+		"refused: agent --agent is not standin or claude\n": {"--agent", "other"},
+		"refused: usage ":                    {"--agent"},
+		"refused: usage agent-kit.sh --dry ": {"--model", "sample"},
+	} {
+		if out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, append([]string{"--dry"}, args...)...); code != 2 || !strings.HasPrefix(out, want) {
+			t.Errorf("--dry %v: exit %d, %q", args, code, out)
+		}
+	}
+}
+
+// dlakFileTable checks the file table that --dry prints for an agent.
+func dlakFileTable(t *testing.T, a dlakAgent, what, out string) {
+	t.Helper()
 	c := dlakConstsOf(t)
 	d := c.inputs + "/PROJECT"
-	lines := strings.Split(out, "\n")
-	pos := -1
-	for _, want := range []string{
+	set := d + "/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/"
+	want := []string{
 		"file lead.json -> " + d + "/lead.json root:root 0644",
 		"file managed-settings.json -> " + d + "/lead.d/managed-settings.json root:root 0644",
-		"file instructions.md -> " + d + "/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/instructions.md root:root 0444",
-		"file lead.skills.json -> " + d + "/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/lead.skills.json root:root 0444",
-		"file skills/sets/MANIFEST_SHA256/standin/SKILL.md -> " + d + "/lead.d/skills/INSTRUCTION_SHA256/sets/MANIFEST_SHA256/packs/standin/SKILL.md root:root 0444",
-		"file git-identity.config -> " + d + "/lead.d/git-identity/config root:root 0644",
-		"file guard-hook -> " + c.agents + "/qargi-standin/guard-hook root:root 0555",
-		"file ataniq-canary-standin -> " + c.agents + "/standin/ataniq-canary-standin root:root 0555",
-		"made lead.lock -> " + d + "/lead.lock root:WORKLOAD_GID 0640",
-		"made lead.provisioned -> " + d + "/lead.provisioned root:root 0644",
-	} {
-		i := slices.Index(lines, want)
-		if i < 0 || i < pos {
-			t.Errorf("the file table lacks %q or has it out of order", want)
+		"file instructions.md -> " + set + "instructions.md root:root 0444",
+		"file lead.skills.json -> " + set + "lead.skills.json root:root 0444",
+	}
+	if a == dlakStandin {
+		want = append(want, "file skills/sets/MANIFEST_SHA256/standin/SKILL.md -> "+set+"packs/standin/SKILL.md root:root 0444")
+	}
+	want = append(want,
+		"file git-identity.config -> "+d+"/lead.d/git-identity/config root:root 0644",
+		"file guard-hook -> "+c.agents+"/"+a.hookDir+"/guard-hook root:root 0555",
+		"file "+a.exe+" -> "+c.agents+"/"+a.dir+"/"+a.exe+" root:root 0555",
+		"made lead.lock -> "+d+"/lead.lock root:WORKLOAD_GID 0640",
+		"made lead.provisioned -> "+d+"/lead.provisioned root:root 0644")
+	var got []string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "file ") || strings.HasPrefix(l, "made ") {
+			got = append(got, l)
 		}
-		pos = i
 	}
-	if n := p.names(p.used); !slices.Equal(n, []string{"id"}) {
-		t.Errorf("--dry ran %v, want only id", n)
+	if !slices.Equal(got, want) {
+		t.Errorf("%s: the file table is\n%s\nwant\n%s", what, strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	p.noStubCalled(t, "--dry")
 }
 
 func dlakSelfTest(t *testing.T) {
@@ -722,9 +814,10 @@ func dlakSelfTest(t *testing.T) {
 	}
 	n, _ := strconv.Atoi(g[1])
 	goldens, _ := os.ReadDir(filepath.Join(root(t), dlakSamples, "golden"))
+	claudes, _ := os.ReadDir(filepath.Join(root(t), dlakSamples, "golden-claude"))
 	bads, _ := os.ReadDir(filepath.Join(root(t), dlakSamples, "bad"))
-	if n < len(goldens)+len(bads) || len(bads) < 20 {
-		t.Errorf("%d checks for %d goldens and %d bad cases", n, len(goldens), len(bads))
+	if n < len(goldens)+len(claudes)+len(bads) || len(claudes) == 0 || len(bads) < 20 {
+		t.Errorf("%d checks for %d and %d goldens and %d bad cases", n, len(goldens), len(claudes), len(bads))
 	}
 	p.onlyUsed(t, "--self-test", tools...)
 	p.noStubCalled(t, "--self-test")
@@ -738,16 +831,26 @@ func dlakSelfTest(t *testing.T) {
 
 func dlakInputsGolden(t *testing.T) {
 	dlakUnprivileged(t)
+	for _, a := range dlakAgents {
+		t.Run(a.name, func(t *testing.T) { dlakAgentGolden(t, a) })
+	}
+}
+
+func dlakAgentGolden(t *testing.T, a dlakAgent) {
 	r := dlakRoot(t, "", dlakRootOpts{})
 	out := filepath.Join(r, "out")
-	text, code, p := dlakSampleRun(t, "", r, out)
+	var word []string
+	if a != dlakStandin { // the stand-in is the default
+		word = []string{a.name}
+	}
+	text, code, p := dlakSampleRun(t, "", r, out, word...)
 	if code != 0 {
 		t.Fatalf("the sample write exited %d:\n%s", code, text)
 	}
 	if !strings.HasSuffix(text, "write: ok\n") {
 		t.Errorf("the sample write does not end with write: ok")
 	}
-	files := dlakGoldenFiles(t)
+	files := a.goldenFiles(t)
 	for _, f := range files {
 		if !strings.Contains(text, "wrote "+f+" sha256 ") {
 			t.Errorf("the sample write does not say it wrote %s", f)
@@ -758,7 +861,7 @@ func dlakInputsGolden(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(got) != dlakGolden(t, f) {
+		if string(got) != a.golden(t, f) {
 			t.Errorf("OUT/%s differs from its golden", f)
 		}
 	}
@@ -793,13 +896,14 @@ func dlakInputsGolden(t *testing.T) {
 	if !slices.Equal(keys, strings.Fields("version project layout_role workspace inputs agent profile_digest card skills")) {
 		t.Errorf("the members of lead.json are %v, want the card followed by the skills pins", keys)
 	}
-	digest := regexp.MustCompile(`(?m)^K_PROFILE_DIGEST=([0-9a-f]{64})$`).FindStringSubmatch(string(dlakRead(t, dlakScript)))
+	constant := map[string]string{"standin": "K_PROFILE_DIGEST", "claude": "K_CLAUDE_PROFILE_DIGEST"}[a.name]
+	digest := regexp.MustCompile(`(?m)^` + constant + `=([0-9a-f]{64})$`).FindStringSubmatch(string(dlakRead(t, dlakScript)))
 	if digest == nil || !bytes.Contains(lead, []byte(`"profile_digest":"`+digest[1]+`","card":`)) {
-		t.Errorf("lead.json's profile_digest is not the kit's K_PROFILE_DIGEST")
+		t.Errorf("lead.json's profile_digest is not the kit's %s", constant)
 	}
-	standin, err := os.ReadFile(filepath.Join(out, "ataniq-canary-standin"))
-	if err != nil || !bytes.Equal(standin, dlakRead(t, dlakSamples+"/sample/standin")) {
-		t.Errorf("OUT/ataniq-canary-standin is not the sample's stand-in: %v", err)
+	exe, err := os.ReadFile(filepath.Join(out, a.exe))
+	if err != nil || !bytes.Equal(exe, dlakRead(t, dlakSamples+"/"+a.sample)) {
+		t.Errorf("OUT/%s is not the sample's agent: %v", a.exe, err)
 	}
 	var sums strings.Builder
 	for _, f := range files {
@@ -809,12 +913,26 @@ func dlakInputsGolden(t *testing.T) {
 		}
 		sums.WriteString(dlakSha(b) + "  " + f + "\n")
 	}
-	if got, _ := os.ReadFile(filepath.Join(out, "SHA256SUMS")); string(got) != sums.String() || sums.String() != dlakGolden(t, "SHA256SUMS") {
+	if got, _ := os.ReadFile(filepath.Join(out, "SHA256SUMS")); string(got) != sums.String() || sums.String() != a.golden(t, "SHA256SUMS") {
 		t.Errorf("SHA256SUMS is not the hashes of the files in the table's order, as the golden holds them")
 	}
 	steps, _ := os.ReadFile(filepath.Join(out, "STEPS"))
-	if strings.ReplaceAll(string(steps), out, "OUT") != dlakGolden(t, "STEPS") {
+	if strings.ReplaceAll(string(steps), out, "OUT") != a.golden(t, "STEPS") {
 		t.Errorf("STEPS differs from its golden")
+	}
+	manifest, instructions := dlakSha([]byte(a.golden(t, "lead.skills.json"))), dlakSha([]byte(a.golden(t, "instructions.md")))
+	generic := strings.NewReplacer(out, "OUT", manifest, "MANIFEST_SHA256", instructions, "INSTRUCTION_SHA256",
+		dlakSha([]byte("This sample skill belongs to the dev stand-in.\n")), "SKILL_SHA256").Replace(string(steps))
+	dlakCheckSteps(t, a, "STEPS", dlakSteps(generic), dlakSampleVals)
+	// The compare command of the inputs step reads this folder.
+	if info, err := os.Stat(filepath.Join(out, "skills/sets", manifest)); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Errorf("OUT has no private folder of the skill set: %v %v", info, err)
+	}
+	// OUT holds nothing else.
+	for rel, v := range dlakSnapshot(t, out) {
+		if !strings.HasPrefix(v, "d") && !slices.Contains(append(files, "SHA256SUMS", "STEPS"), rel) {
+			t.Errorf("OUT holds %s", rel)
+		}
 	}
 	for _, f := range append(files, "SHA256SUMS", "STEPS") {
 		if info, err := os.Lstat(filepath.Join(out, f)); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
@@ -825,6 +943,282 @@ func dlakInputsGolden(t *testing.T) {
 		t.Errorf("OUT is not mode 0700: %v %v", info, err)
 	}
 	p.noStubCalled(t, "the sample write")
+}
+
+// dlakClaudeInputs checks what the Claude lead's inputs file says against the
+// pack's settings and the kit's own words, and that it takes nothing of the
+// stand-in's.
+func dlakClaudeInputs(t *testing.T) {
+	var lead struct {
+		Inputs struct {
+			Runtime        string
+			RuntimeVersion string `json:"runtime_version"`
+			Sources        map[string]string
+			Terminal       map[string]string
+		}
+		Agent struct {
+			Argv, Env []string
+			HostPath  string `json:"host_path"`
+			SHA256    string
+		}
+		Card struct {
+			Provider struct {
+				Name, Build, Class   string
+				PermissionMode       string `json:"permission_mode"`
+				RemoteControlOff     bool   `json:"remote_control_off"`
+				WorkspaceHooksOff    bool   `json:"workspace_hooks_off"`
+				HookSettingsReadOnly bool   `json:"hook_settings_read_only"`
+			}
+			Sandbox map[string]string
+			Budget  string
+		}
+		Skills struct{ Packs []any }
+	}
+	raw := dlakClaude.golden(t, "lead.json")
+	if err := json.Unmarshal([]byte(raw), &lead); err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		Permissions struct{ DefaultMode string }
+		Min         string `json:"requiredMinimumVersion"`
+		Max         string `json:"requiredMaximumVersion"`
+	}
+	if err := json.Unmarshal([]byte(dlakClaude.golden(t, "managed-settings.json")), &settings); err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]string{}
+	lines := strings.Split(strings.TrimRight(string(dlakRead(t, dlakSamples+"/sample-claude/args")), "\n"), "\n")
+	for i := 0; i+1 < len(lines); i += 2 {
+		args[lines[i]] = lines[i+1]
+	}
+
+	if want := []string{"/ataniq/agent/claude", "--model=" + args["--model"], "--effort=medium", "--permission-mode=" + settings.Permissions.DefaultMode, "--strict-mcp-config",
+		"Do the task in your user instructions now. Commit the result on this branch, show the commit and the check result, then stop."}; !slices.Equal(lead.Agent.Argv, want) {
+		t.Errorf("the arguments are %q, want %q", lead.Agent.Argv, want)
+	}
+	if want := []string{"DISABLE_UPDATES=1", "DISABLE_INSTALLATION_CHECKS=1", "DISABLE_TELEMETRY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_NO_FLICKER=1"}; !slices.Equal(lead.Agent.Env, want) {
+		t.Errorf("the environment is %q, want %q", lead.Agent.Env, want)
+	}
+	if want := map[string]string{"term": "xterm-256color", "colorterm": "truecolor", "lang": "C.UTF-8"}; !maps.Equal(lead.Inputs.Terminal, want) {
+		t.Errorf("the terminal is %v, want %v", lead.Inputs.Terminal, want)
+	}
+
+	v := lead.Inputs.RuntimeVersion
+	p := lead.Card.Provider
+	if v == "" || v != settings.Min || v != settings.Max || v != p.Build || !strings.HasSuffix(dlakPack, "/"+v+"/") {
+		t.Errorf("runtime_version %q, the settings' %q to %q, the card's build %q and the pack's folder %s are not one version", v, settings.Min, settings.Max, p.Build, dlakPack)
+	}
+	if lead.Inputs.Runtime != dlakFirstRuntime(t) || p.Name != lead.Inputs.Runtime {
+		t.Errorf("the runtime %q and the card's name %q are not the profile's first runtime", lead.Inputs.Runtime, p.Name)
+	}
+	if settings.Permissions.DefaultMode != "acceptEdits" || p.PermissionMode != settings.Permissions.DefaultMode || p.Class != "accept-edits" {
+		t.Errorf("the settings' mode %q and the card's mode %q and class %q are not acceptEdits and accept-edits", settings.Permissions.DefaultMode, p.PermissionMode, p.Class)
+	}
+	if !p.RemoteControlOff || !p.WorkspaceHooksOff || !p.HookSettingsReadOnly || lead.Card.Budget != args["--budget"] {
+		t.Errorf("the card is %+v", lead.Card)
+	}
+	if lead.Agent.SHA256 != dlakSha(dlakRead(t, dlakSamples+"/"+dlakClaude.sample)) {
+		t.Error("the inputs do not hold the agent's hash")
+	}
+
+	c := dlakConstsOf(t)
+	src := lead.Inputs.Sources
+	if src["agent_install"] != c.agents+"/claude-"+v || lead.Agent.HostPath != c.agents+"/claude-"+v+"/claude" || src["qargi_install"] != c.agents+"/qargi-claude-"+v {
+		t.Errorf("the agent %q in %q and the hook's folder %q are not below %s by the version", lead.Agent.HostPath, src["agent_install"], src["qargi_install"], c.agents)
+	}
+	if _, ok := src["render_gate_dir"]; ok || strings.Contains(raw, "render") {
+		t.Error("the inputs name the render gate")
+	}
+	if src["managed_settings_sha256"] != dlakSha(dlakRead(t, dlakPack+"managed-settings.json")) {
+		t.Error("the inputs do not hold the hash of the pack's settings")
+	}
+	if lead.Skills.Packs == nil || len(lead.Skills.Packs) != 0 || dlakClaude.golden(t, "lead.skills.json") != "{\"packs\":[]}\n" {
+		t.Errorf("the lead has skills: %v", lead.Skills.Packs)
+	}
+	if dlakClaude.golden(t, "instructions.md") != string(dlakRead(t, dlakSamples+"/sample-claude/task")) {
+		t.Error("the instructions are not the task")
+	}
+	if got := dlakClaude.golden(t, "git-identity.config"); got != "[user]\n\tname = Ataniq lead (sample)\n\temail = sample-lead@invalid\n" {
+		t.Errorf("the git identity is %q", got)
+	}
+
+	// The network's words are the stand-in's.
+	var standin struct {
+		Card struct{ Sandbox map[string]string }
+	}
+	if err := json.Unmarshal([]byte(dlakGolden(t, "lead.json")), &standin); err != nil || !maps.Equal(lead.Card.Sandbox, standin.Card.Sandbox) {
+		t.Errorf("the card's sandbox is %v, the stand-in's %v: %v", lead.Card.Sandbox, standin.Card.Sandbox, err)
+	}
+	// A copy of a pack file among the goldens would hide a change of the pack.
+	for _, f := range dlakPackFiles {
+		if _, err := os.Lstat(filepath.Join(root(t), dlakSamples, "golden-claude", f)); err == nil {
+			t.Errorf("golden-claude holds a copy of the pack's %s", f)
+		}
+	}
+	if dlakClaude.dir == dlakStandin.dir || dlakClaude.hookDir == dlakStandin.hookDir {
+		t.Error("the two agents share a folder")
+	}
+}
+
+// dlakClaudePin: a live write takes one executable only, the kit's sample pin
+// is the self-test's alone, and a file that is not the pinned one is refused
+// before OUT exists, or fails the write when only the copy differs.
+func dlakClaudePin(t *testing.T) {
+	dlakUnprivileged(t)
+	script := string(dlakRead(t, dlakScript))
+	sample := dlakSha(dlakRead(t, dlakSamples+"/"+dlakClaude.sample))
+	if !strings.Contains(script, "\nK_CLAUDE_SHA256="+dlakClaudeSHA256+" # ") || !strings.Contains(script, "\nK_CLAUDE_SAMPLE_SHA256="+sample+" # ") {
+		t.Error("the kit's pins are not the executable's and the sample's")
+	}
+	if strings.Count(script, "$K_CLAUDE_SAMPLE_SHA256") != 1 || !strings.Contains(script, `
+      V_PIN=$K_CLAUDE_SHA256
+      if [ "$ST_MODE" = 1 ]; then V_PIN=$K_CLAUDE_SAMPLE_SHA256; fi
+`) || !strings.Contains(dlakFunc(script, "real_write"), " ST_MODE=0\n  judge_all ") {
+		t.Error("the sample's pin is not the self-test's alone")
+	}
+
+	tree := dlakTree(t)
+	kit := filepath.Join(tree, dlakScript)
+	if err := os.WriteFile(filepath.Join(tree, dlakSamples, dlakClaude.sample), []byte("other bytes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := dlakRoot(t, "", dlakRootOpts{})
+	out := filepath.Join(r, "out")
+	text, code, p := dlakSampleRun(t, kit, r, out, "claude")
+	if want := "refused: agent-file --agent-file is not the pinned executable of Claude Code 2.1.351: its SHA-256 is another\n"; code != 2 || text != want {
+		t.Errorf("another agent: exit %d, %q, want %q", code, text, want)
+	}
+	if _, err := os.Lstat(out); err == nil {
+		t.Error("another agent: OUT was made")
+	}
+	p.noStubCalled(t, "the refused agent")
+
+	// The file is the pinned one when it is checked and another when it is
+	// copied.
+	p = dlakQuiet(t)
+	cp, err := exec.LookPath("cp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.dir, "cp"), []byte(testShebang+"'"+cp+"' \"$@\" && echo more >> \"$3\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	text, code = dlakRun(t, dlakRunOpts{plain: p}, "--self-test", "write", r, out, "claude")
+	if want := "failed: the copy of the agent is not the pinned executable of Claude Code 2.1.351\n"; code != 1 || text != want {
+		t.Errorf("another copy: exit %d, %q, want %q", code, text, want)
+	}
+	if ents, err := os.ReadDir(out); err != nil || len(ents) != 1 || ents[0].Name() != dlakClaude.exe {
+		t.Errorf("another copy: OUT holds %v, %v, want only the copy", ents, err)
+	}
+	p.noStubCalled(t, "the failed copy")
+}
+
+// dlakClaudePackFiles: the kit takes the two files of the pack only as they can
+// be written back and run, and only for the Claude lead.
+func dlakClaudePackFiles(t *testing.T) {
+	dlakUnprivileged(t)
+	tree := dlakTree(t)
+	kit := filepath.Join(tree, dlakScript)
+	r := dlakRoot(t, "", dlakRootOpts{})
+	out := filepath.Join(r, "out")
+	for _, f := range dlakPackFiles {
+		path := filepath.Join(tree, dlakPack, f)
+		good := dlakRead(t, dlakPack+f)
+		text := string(good)
+		aside := filepath.Join(tree, "aside")
+		if err := os.WriteFile(aside, good, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		const (
+			notFile  = " is not a readable regular file of the pack (a link is refused)\n"
+			badBytes = " is empty or holds a byte that is not printable ASCII or LF (a CR or a tab, say)\n"
+			ending   = " does not end in exactly one LF, or could not be hashed\n"
+		)
+		for _, c := range []struct{ name, content, want string }{
+			{"missing", "", notFile},
+			{"a link", "", notFile},
+			{"empty", "", badBytes},
+			{"a CR LF ending", strings.TrimSuffix(text, "\n") + "\r\n", badBytes},
+			{"CR LF lines", strings.ReplaceAll(text, "\n", "\r\n"), badBytes},
+			{"a CR ending", strings.TrimSuffix(text, "\n") + "\r", badBytes},
+			{"a tab", "\t" + text, badBytes},
+			{"no final LF", strings.TrimSuffix(text, "\n"), ending},
+			{"two final LFs", text + "\n", ending},
+		} {
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			switch c.name {
+			case "missing":
+			case "a link":
+				err = os.Symlink(aside, path)
+			default:
+				err = os.WriteFile(path, []byte(c.content), 0o644)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, code, p := dlakSampleRun(t, kit, r, out, "claude")
+			if want := "refused: pack " + f + c.want; code != 2 || got != want {
+				t.Errorf("%s, %s: exit %d, %q, want %q", f, c.name, code, got, want)
+			}
+			if _, err := os.Lstat(out); err == nil {
+				t.Fatalf("%s, %s: OUT was made", f, c.name)
+			}
+			p.noStubCalled(t, c.name)
+		}
+		if err := os.WriteFile(path, good, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range dlakPackFiles {
+		if err := os.Remove(filepath.Join(tree, dlakPack, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if text, code, _ := dlakSampleRun(t, kit, r, out); code != 0 {
+		t.Errorf("the stand-in without the pack: exit %d:\n%s", code, text)
+	}
+}
+
+// dlakAgentOptions: the live rules on the options of one agent, which a
+// self-test case cannot reach. The kit refuses each before it reads the host.
+func dlakAgentOptions(t *testing.T) {
+	dlakUnprivileged(t)
+	task := filepath.Join(root(t), dlakSamples, "sample-claude/task")
+	standin := func(extra ...string) []string {
+		return append(dlakLiveArgs(t, "--provider-host", "host.sample"), extra...)
+	}
+	claude := func(extra ...string) []string {
+		return standin(append([]string{"--agent", "claude", "--model", "sample-model-1", "--budget", "sample"}, extra...)...)
+	}
+	const file = "/srv/sample/claude"
+	for _, c := range []struct {
+		want string
+		args []string
+	}{
+		{"usage --agent-file is required with --agent claude", claude("--task", task)},
+		{"usage --task is required with --agent claude", claude("--agent-file", file)},
+		{"usage --standin is for --agent standin only", claude("--agent-file", file, "--task", task, "--standin", "/srv/sample/standin")},
+		{"usage --agent-file is for --agent claude only", standin("--agent-file", file)},
+		{"usage --task is for --agent claude only", standin("--task", task)},
+		{"usage --task is for --agent claude only", standin("--agent", "standin", "--task", task)},
+		{"usage --agent-file is given twice", claude("--agent-file", file, "--agent-file", file, "--task", task)},
+		{"usage --task is given twice", claude("--agent-file", file, "--task", task, "--task", task)},
+		{"agent-file --agent-file is not an absolute path", claude("--agent-file", "claude", "--task", task)},
+		{"agent-file --agent-file is not a clean path without a blank or a quote", claude("--agent-file", "/srv/../claude", "--task", task)},
+		{"agent-file --agent-file is not a clean path without a blank or a quote", claude("--agent-file", "/srv/a b/claude", "--task", task)},
+		{"task the file is not a readable regular file", claude("--agent-file", file, "--task", filepath.Dir(task))},
+		{"task the file is not a readable regular file", claude("--agent-file", file, "--task", task+".missing")},
+	} {
+		dlakWriteRefused(t, "refused: "+c.want+"\n", c.args...)
+	}
+	// The sample write takes the two agents' words only.
+	r := dlakRoot(t, "", dlakRootOpts{})
+	if text, code, _ := dlakSampleRun(t, "", r, filepath.Join(r, "out"), "other"); code != 2 || !strings.HasPrefix(text, "refused: usage ") {
+		t.Errorf("the sample write of another agent: exit %d, %q", code, text)
+	}
 }
 
 func dlakProviderRequired(t *testing.T) {
@@ -1240,7 +1634,7 @@ func dlakDocSafeModes(t *testing.T) {
 		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host",
 		"The kit refuses a production marker of `internal/hostlayout` or missing dev folders or probe",
 		"The kit never runs as root and runs none of the printed steps",
-		"It installs no file, writes no unit file, starts no unit and runs no executable of the managed path",
+		"It installs no file, writes no unit file, starts no unit and runs no agent and no executable of the managed path",
 		"It never runs `git`, `runuser` or `install` itself",
 		"Every start needs the seat decision", "`./tests/ -run DevLaunchAgentKit`", "(qualification/devlaunch/README.md#the-agent-kit)")
 	forbidPhrases(t, row, strings.Fields("deploy.sh deploy-root.sh prepare.sh unitproof.sh install.sh canary-prepare.sh canary-run.sh canary-reset.sh qualify.sh ap14-level1.sh svc-users.sh desk-kit.sh scratch-seat")...)
@@ -1271,7 +1665,7 @@ func dlakDocWho(t *testing.T) {
 func dlakRefusesRoot(t *testing.T) {
 	dlakUnprivileged(t)
 	dir := t.TempDir()
-	for _, args := range [][]string{{"--dry"}, {"--self-test"}, {"--self-test", "case", dir}, {"--self-test", "write", dir, filepath.Join(dir, "out")}} {
+	for _, args := range [][]string{{"--dry"}, {"--dry", "--agent", "claude"}, {"--self-test"}, {"--self-test", "case", dir}, {"--self-test", "write", dir, filepath.Join(dir, "out")}} {
 		p := dlakPath(t, dlakForbidden, true)
 		out, code := dlakRun(t, dlakRunOpts{plain: p}, args...)
 		if code != 2 || !strings.HasPrefix(out, "refused: root") {
@@ -1503,7 +1897,7 @@ func dlakPhysicalOutPrintable(t *testing.T) {
 		t.Fatalf("OUT through a link to a plain folder: exit %d: %s", code, text)
 	}
 	p.noStubCalled(t, "OUT through a link to a plain folder")
-	for _, f := range append(dlakGoldenFiles(t), "SHA256SUMS", "STEPS") {
+	for _, f := range append(dlakStandin.goldenFiles(t), "SHA256SUMS", "STEPS") {
 		if _, err := os.Stat(filepath.Join(r, "plain", "out", f)); err != nil {
 			t.Errorf("OUT through a link to a plain folder: %v", err)
 		}
@@ -1539,22 +1933,59 @@ func dlakBadCases(t *testing.T) {
 	sampleLine := strings.Split(string(dlakRead(t, dlakSamples+"/sample/projects")), "\n")[0]
 	nonPrint := "refused: projects the file holds a byte that is not printable ASCII or LF (a CR or a tab, say)"
 	home := "/" + "home" + "/sample"
+	fixture := func(name, sample, file, content, want string) {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), name)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for f, b := range map[string][]byte{file: []byte(content), "args": dlakRead(t, dlakSamples+"/"+sample+"/args"), "expected.txt": []byte(want + "\n")} {
+			if err := os.WriteFile(filepath.Join(dir, f), b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run(dir, name)
+	}
 	for _, c := range []struct{ name, projects, want string }{
 		{"carriage-return", sampleLine + "\r\n", nonPrint},
 		{"tab", strings.Replace(sampleLine, " holder=", "\tholder=", 1) + "\n", nonPrint},
 		{"no-final-lf", sampleLine, "refused: projects the last line has no LF"},
 		{"workspace-under-never-mounted", strings.Replace(sampleLine, "/srv/ataniq-dev/sample", home, 1) + "\n", "refused: workspace is a folder of the system or a person (never mounted, or the system's)"},
 	} {
-		dir := filepath.Join(t.TempDir(), c.name)
-		if err := os.Mkdir(dir, 0o755); err != nil {
+		fixture(c.name, "sample", "projects", c.projects, c.want)
+	}
+	// The task file of the Claude lead, for the same reason or because of its
+	// size.
+	const (
+		taskBytes = "refused: task the file is empty or holds a byte that is not printable ASCII or LF (a CR or a tab, say)"
+		taskBlank = "refused: task the last line is blank"
+	)
+	for _, c := range []struct{ name, task, want string }{
+		{"task-empty", "", taskBytes},
+		{"task-with-cr", "Do it.\r\n", taskBytes},
+		{"task-with-tab", "Do\tit.\n", taskBytes},
+		{"task-with-nul", "Do\x00it.\n", taskBytes},
+		{"task-not-ascii", "Do it \u2014 now.\n", taskBytes},
+		{"task-without-final-lf", "Do it.", "refused: task the last line has no LF"},
+		{"task-with-two-final-lfs", "Do it.\n\n", taskBlank},
+		{"task-with-a-last-line-of-blanks", "Do it.\n  \n", taskBlank},
+		{"task-of-one-lf", "\n", taskBlank},
+		{"task-over-16-kib", strings.Repeat("a", 16384) + "\n", "refused: task the file is over 16 KiB"},
+	} {
+		fixture(c.name, "sample-claude", "task", c.task, c.want)
+	}
+	// A task of the full size is taken.
+	dir := filepath.Join(t.TempDir(), "task-of-16-kib")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for f, b := range map[string]string{"task": strings.Repeat("a", 16383) + "\n", "args": string(dlakRead(t, dlakSamples+"/sample-claude/args")), "expected.txt": "none\n"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte(b), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		for f, b := range map[string][]byte{"projects": []byte(c.projects), "args": dlakRead(t, dlakSamples+"/sample/args"), "expected.txt": []byte(c.want + "\n")} {
-			if err := os.WriteFile(filepath.Join(dir, f), b, 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		run(dir, c.name)
+	}
+	if out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--self-test", "case", dir); code != 1 || out != "FAIL bad task-of-16-kib: not refused\n" {
+		t.Errorf("a task of 16 KiB: exit %d, %q", code, out)
 	}
 }
 
@@ -1564,15 +1995,18 @@ func dlakNeverRuns(t *testing.T) {
 	p := dlakQuiet(t)
 	plains = append(plains, p)
 	dlakRun(t, dlakRunOpts{plain: p}, "--dry")
+	dlakRun(t, dlakRunOpts{plain: p}, "--dry", "--agent", "claude")
 	p = dlakQuiet(t)
 	plains = append(plains, p)
 	dlakRun(t, dlakRunOpts{plain: p}, "--self-test")
 	r := dlakRoot(t, "", dlakRootOpts{})
-	_, code, p := dlakSampleRun(t, "", r, filepath.Join(r, "out"))
-	if code != 0 {
-		t.Errorf("the sample write exited %d", code)
+	for _, a := range dlakAgents {
+		_, code, p := dlakSampleRun(t, "", r, filepath.Join(r, "out-"+a.name), a.name)
+		if code != 0 {
+			t.Errorf("the sample write of %s exited %d", a.name, code)
+		}
+		plains = append(plains, p)
 	}
-	plains = append(plains, p)
 	for _, p := range plains {
 		p.noStubCalled(t, "a mode")
 	}
@@ -1686,7 +2120,9 @@ func dlakReadmeSection(t *testing.T) {
 		t.Error("the introduction does not name agent-kit.sh and link its section")
 	}
 	for _, mode := range []string{"agent-kit.sh --dry", "agent-kit.sh --self-test", "--self-test case DIR", "--self-test write ROOT OUT",
-		"agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]"} {
+		"agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]",
+		"agent-kit.sh --dry [--agent standin|claude]", "--self-test write ROOT OUT [standin|claude]",
+		"agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]"} {
 		if !strings.Contains(section, mode) {
 			t.Errorf("the section does not name the mode %s", mode)
 		}
@@ -1698,7 +2134,9 @@ func dlakReadmeSection(t *testing.T) {
 	}
 	flat := strings.Join(strings.Fields(section), " ")
 	for _, want := range []string{"- 0:", "- 1:", "- 2:", "never on the authority host or the AI host", "only with `--dry` and `--self-test`",
-		"owner ruling O-pk4", "root's statement", "stays out of the repository", "make canary-build", "does not touch the deploy kit's root helper"} {
+		"owner ruling O-pk4", "root's statement", "stays out of the repository", "make canary-build", "does not touch the deploy kit's root helper",
+		"`echo ataniqguardprobe`", "The allow list is not a security boundary", "Nothing enforces the budget", "record-differs, run define again",
+		"The trust entry and the owner's sign-in come before the first start", dlakClaudeSHA256} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("the section does not say: %s", want)
 		}
@@ -1709,9 +2147,14 @@ func dlakReadmeSection(t *testing.T) {
 			t.Errorf("the section does not name %s", p)
 		}
 	}
-	for _, f := range dlakFiles("MANIFEST_SHA256") {
-		if !strings.Contains(section, "| `"+f+"` |") {
-			t.Errorf("the file table does not list %s", f)
+	for _, a := range dlakAgents {
+		for _, f := range a.files("MANIFEST_SHA256") {
+			if !strings.Contains(section, "| `"+f+"` |") {
+				t.Errorf("the file table does not list %s", f)
+			}
+		}
+		if p := c.agents + "/" + a.hookDir + "/guard-hook"; !strings.Contains(section, p) {
+			t.Errorf("the file table does not name %s", p)
 		}
 	}
 	for _, m := range []string{"0444", "0644", "0555", "0640", "0600", "0700"} {
