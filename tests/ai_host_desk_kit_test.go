@@ -10,6 +10,7 @@ package tests
 // deskKit or TestDeskKit.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -404,24 +405,61 @@ func deskKitCheckRefusesFixtureArgs(t *testing.T) {
 	}
 }
 
+// deskKitProc is a run of the script that has started: its folder and its
+// environment were made on the test goroutine, and only wait judges it there.
+type deskKitProc struct {
+	t    *testing.T
+	env  []string
+	out  bytes.Buffer
+	err  error
+	done chan struct{}
+}
+
+// deskKitStart starts the script by a path relative to dir, with the shell of the
+// tests, and returns at once. It makes the environment and starts the command
+// on the test goroutine (t.TempDir and t.Fatal are for that goroutine alone);
+// a goroutine only waits for the command. The run is waited for on every path,
+// also when the test stops before it calls wait.
+func deskKitStart(t *testing.T, dir, rel string, args ...string) *deskKitProc {
+	t.Helper()
+	p := &deskKitProc{t: t, env: deskKitEnv(t), done: make(chan struct{})}
+	cmd := exec.Command(testShPath, append([]string{rel}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = p.env
+	cmd.Stdout = &p.out
+	cmd.Stderr = &p.out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { <-p.done })
+	go func() {
+		p.err = cmd.Wait()
+		close(p.done)
+	}()
+	return p
+}
+
+// wait waits for the run, checks that it left TMPDIR empty and returns its
+// output and exit status. Call it on the test goroutine.
+func (p *deskKitProc) wait() (string, int) {
+	p.t.Helper()
+	<-p.done
+	deskKitEmpty(p.t, p.env)
+	if p.err == nil {
+		return p.out.String(), 0
+	}
+	exit, ok := p.err.(*exec.ExitError)
+	if !ok {
+		p.t.Fatal(p.err)
+	}
+	return p.out.String(), exit.ExitCode()
+}
+
 // deskKitRelative runs the script by a path relative to dir, with the shell of
 // the tests.
 func deskKitRelative(t *testing.T, dir, rel string, args ...string) (string, int) {
 	t.Helper()
-	env := deskKitEnv(t)
-	cmd := exec.Command(testShPath, append([]string{rel}, args...)...)
-	cmd.Dir = dir
-	cmd.Env = env
-	out, err := cmd.CombinedOutput()
-	deskKitEmpty(t, env)
-	if err == nil {
-		return string(out), 0
-	}
-	exit, ok := err.(*exec.ExitError)
-	if !ok {
-		t.Fatal(err)
-	}
-	return string(out), exit.ExitCode()
+	return deskKitStart(t, dir, rel, args...).wait()
 }
 
 // deskKitCaseFolders lists the case folders beside the script.
@@ -497,9 +535,13 @@ func deskKitCleanFixturePasses(t *testing.T) {
 			t.Errorf("%s: a FAIL line:\n%s", where, out)
 		}
 	}
+	// The second run reads the fixtures in place, as the first does, and
+	// changes nothing the first compares: start it, run the first on this
+	// goroutine (kept by an earlier test, it costs nothing), then judge both.
+	other := deskKitStart(t, t.TempDir(), filepath.Join(root(t), deskKitScript), "--self-test")
 	full := deskKitFullSelfTest(t)
 	check("from the repository root", full.out, full.code)
-	out, code = deskKitRelative(t, t.TempDir(), filepath.Join(root(t), deskKitScript), "--self-test")
+	out, code = other.wait()
 	check("from another folder", out, code)
 }
 
