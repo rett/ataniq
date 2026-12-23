@@ -1193,8 +1193,8 @@ What to know before a Claude lead's first start:
 - Use a new project and workspace, never a stand-in's. Never use a Claude lead's
   workspace for a stand-in afterwards either. The project must not be in the
   render gate's peers file.
-- The trust entry and the owner's sign-in come before the first start. This kit
-  does not have those steps yet.
+- The trust entry and the owner's sign-in come before the first start. The kit
+  prints the steps: see [The owner's sign-in](#the-owners-sign-in).
 - Keep a `.mcp.json` out of the tree until a first start has shown whether it
   prompts. Nobody can answer a prompt.
 - The task text is readable on the host, so it holds no secret. It may ask only
@@ -1407,6 +1407,10 @@ workload user, in the workspace, and outside those printed steps no agent runs
 the prepare mode on a host. The stamp is the last write, only after the prepare
 step exited 0, and a later re-provision starts by root removing it.
 
+Both profiles print the ten steps of this table. The Claude lead's prints seven
+more, before the stamp and after the start: see
+[The owner's sign-in](#the-owners-sign-in).
+
 | Step | Who | Text names |
 |---|---|---|
 | `after` | rule | what comes first: the configuration kit's `project` and `files` steps, a deploy that installed the probe, and `make canary-build` or the pinned Claude Code executable |
@@ -1417,7 +1421,7 @@ step exited 0, and a later re-provision starts by root removing it.
 | `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
 | `check` | lead | the installed files' hashes against `OUT/SHA256SUMS`, and their owners and modes |
 | `prepare` | root, lead | `ataniq-probe --managed-prepare --inputs INPUTS` as the workload user in the workspace; it must print one line and exit 0 |
-| `stamp` | root, lead | the stamp `lead.provisioned`; for a Claude lead also that the sign-in and the trust entry are still missing |
+| `stamp` | root, lead | the stamp `lead.provisioned`; for a Claude lead also that `sign-in-check` must have passed |
 | `start` | rule | no step starts a unit, a holder or a lead; every start needs the seat decision |
 
 After the agent kit, root registers the enrolled and stamped project on the
@@ -1449,6 +1453,105 @@ env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1
 GIT_CONFIG_GLOBAL=/dev/null sh -c 'umask 077 && cd -- "$0" && exec "$@"'
 WORKSPACE`; the prepare step's words after it are the four lines of
 `internal/managedprovision/testdata/prepare-argv.golden`.
+
+### The owner's sign-in
+
+A Claude lead works with the owner's own account. Seven steps of the Claude
+profile put one login of that account into the lead's folder and take it out
+again. The kit prints them and runs none. It never runs the agent and reads no
+path in a lead's workspace.
+
+`owner` is the owner alone, with no command on the host. `root, owner` is a root
+step that only the owner types, on every host, in their own terminal. No agent
+types either, the lead included. The lead types `off-check` and `trust`.
+
+Five steps come after `prepare` and before `stamp`:
+
+1. `off-check` (root, lead): the installed settings hold the six lines below, the
+   lead's tree has no `.mcp.json` and no `.claude`, and the config folder holds
+   only the two mount points that `prepare` made, `CLAUDE.md` and `skills`. On
+   anything else nobody signs in.
+2. `trust` (root, lead): the lead's first-run entry, `.claude.json` in the config
+   folder. It says that onboarding is done and that the tree is trusted. The
+   command never overwrites a file.
+3. `account` (owner): the account's own settings page must list the logins one by
+   one, so that one can be ended alone. If it cannot do that, stop: there is no
+   sign-in. The owner notes the time of the sign-in, to know the entry again.
+4. `sign-in` (root, owner): the owner signs in once, as the workload user, with
+   the lead's config folder. The address and the code go into no log, chat or
+   file.
+5. `sign-in-check` (root, owner): the login file's owner, mode and type, the
+   names in the config folder, the trust entry, and the client's own words on the
+   sign-in. No command shows the login. A name that starts with settings, or
+   `agents` or `plugins`, stops the run before the client is started again.
+
+Two steps come after `start`, because they belong after the run:
+
+6. `end-login` (owner): the owner ends this one login on the account's own page.
+7. `remove-login` (root, owner): the owner removes the stored login from the
+   lead's folder.
+
+What `off-check` shows: the installed settings hold these lines, which keep
+connectors, other tool servers, Remote Control and artifacts off.
+
+- `"allowManagedMcpServersOnly": true`
+- `"allowedMcpServers": []`
+- `"disableClaudeAiConnectors": true`
+- `"disableRemoteControl": true`
+- `"enableAllProjectMcpServers": false`
+- `"enableArtifact": false`
+
+It shows them on paper only. The `check` step has already held the installed file
+to the kit's copy by its hash.
+
+Where the login lives: in the config folder
+`WORKSPACE/state/leads/lead/config/claude`, the workload user's, mode 0700. The
+folder's mode keeps other accounts out. Root and the lead's own programs can read
+the login. The network limit does not keep it in: the internet stays open.
+
+When the client may run on that folder:
+
+- The sign-in happens once per workspace, before the stamp, when no start is
+  possible.
+- After a lead has run, nobody runs the client on that folder outside the
+  sandbox, for any reason. The lead can write there, and the client reads its
+  settings there. A planted setting could run a program outside the sandbox. So
+  the kit prints no client command to sign out, and a new login needs a new
+  workspace.
+- While no stamp exists and no lead has run, `end-login`, `remove-login`,
+  `sign-in` and `sign-in-check` may be repeated in this order, for example to try
+  the way out once before the task is given. `trust` is not repeated: its file
+  stays.
+
+How the login ends:
+
+- End only this login, on the account's own page, right after the run. Never use
+  the control that signs out every session: it would end the owner's other
+  sessions too.
+- If a run is called off after a sign-in, at `sign-in-check` or later,
+  `end-login` and `remove-login` come at once. The sign-in comes before the stamp
+  and before root's define, so a refused define costs one `end-login` and one
+  `remove-login`.
+- `remove-login` removes the stored copy and ends nothing by itself. It removes
+  one name. Copies that a program of the lead made under other names stay in the
+  workspace, and so does the file with the trust entry, which may hold details of
+  the account. Nothing here removes the workspace.
+
+The third command of `sign-in-check` finds the tree's name and both members with
+the value true. It does not show that the true value belongs to this tree. Only
+the first start shows that.
+
+Nobody has yet observed these on this version. The first sitting shows them:
+
+- that `auth login` and `auth status --text` exist and work with a pasted code on
+  a host without a browser, without a home folder and with the few names of the
+  environment that the step gives;
+- that the client stores the login as `.credentials.json` in the config folder,
+  with mode 0600, and which other names it puts there;
+- that it reads `.claude.json` from the config folder, keeps a file written
+  before the sign-in, and needs no more than the two members;
+- that the account's page lists the logins one by one and can end one alone;
+- that the client honours the six lines of `off-check`.
 
 ### Refusals and exit codes
 

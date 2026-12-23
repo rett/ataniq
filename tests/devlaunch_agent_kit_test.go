@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -32,7 +33,9 @@ import (
 // its write code only through --self-test write on sample trees in temporary
 // folders, and run --write in exactly one helper, where the kit refuses it at
 // its first step: never a real git, runuser, install or sudo, and never a
-// managed executable.
+// managed executable. Two tests run the inner sh words of a printed command, of
+// the trust step and of sign-in-check, on files in temporary folders and with
+// nothing but sh and grep on their PATH.
 
 const (
 	dlakScript  = "qualification/devlaunch/agent-kit.sh"
@@ -68,7 +71,7 @@ const dlakClaudeSHA256 = "cfd667c3c11e5d8678bc2230a69553bd3941332fb163b201dca718
 
 // dlakForbidden are the programs the kit never runs, in any mode, and the two
 // names of the managed path's executables a stub guards.
-var dlakForbidden = strings.Fields("git runuser install chown chgrp systemctl systemd-run busctl loginctl sudo su setpriv ssh scp getent useradd groupadd usermod kill curl wget pasta passt bwrap ataniq-probe ataniq-canary-standin claude ataniqd-devlaunch ataniq-holder-devlaunch ataniq-launcher-devlaunch")
+var dlakForbidden = strings.Fields("git runuser install chown chgrp flock systemctl systemd-run busctl loginctl sudo su setpriv ssh scp getent useradd groupadd usermod kill curl wget pasta passt bwrap ataniq-probe ataniq-canary-standin claude ataniqd-devlaunch ataniq-holder-devlaunch ataniq-launcher-devlaunch")
 
 // dlakExtras are plain tools the kit does not use: a wrapper records a call of
 // each, so that a call outside TOOLS shows.
@@ -105,6 +108,25 @@ var dlakWho = [][2]string{
 	{"after", "rule"}, {"workspace", "root, lead"}, {"mirror", "root, lead"}, {"clone", "root, lead"},
 	{"agent", "root, lead"}, {"inputs", "root, lead"}, {"check", "lead"}, {"prepare", "root, lead"},
 	{"stamp", "root, lead"}, {"start", "rule"},
+}
+
+// dlakClaudeWho is the same table for the Claude lead: the ten steps and the
+// seven of the owner's sign-in.
+var dlakClaudeWho = [][2]string{
+	{"after", "rule"}, {"workspace", "root, lead"}, {"mirror", "root, lead"}, {"clone", "root, lead"},
+	{"agent", "root, lead"}, {"inputs", "root, lead"}, {"check", "lead"}, {"prepare", "root, lead"},
+	{"off-check", "root, lead"}, {"trust", "root, lead"}, {"account", "owner"},
+	{"sign-in", "root, owner"}, {"sign-in-check", "root, owner"},
+	{"stamp", "root, lead"}, {"start", "rule"},
+	{"end-login", "owner"}, {"remove-login", "root, owner"},
+}
+
+// who is the table of the agent's steps.
+func (a dlakAgent) who() [][2]string {
+	if a == dlakClaude {
+		return dlakClaudeWho
+	}
+	return dlakWho
 }
 
 // dlakCodes are the refusal codes the README lists.
@@ -360,7 +382,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 		skillSum, skillFile = "", ""
 	}
 	files := d + "/lead.json " + src + "/managed-settings.json " + set + "/instructions.md " + manifest + skillFile + " " + src + "/git-identity/config " + hook + " " + agent
-	return map[string][]string{
+	want := map[string][]string{
 		"after": nil,
 		"workspace": {
 			"mkdir -m 0700 -- " + v.ws,
@@ -407,16 +429,42 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 		"stamp":   {"install -o root -g root -m 0644 /dev/null " + d + "/lead.provisioned"},
 		"start":   nil,
 	}
+	if a == dlakClaude {
+		const cfg = "state/leads/lead/config/claude"
+		client := w + " env CLAUDE_CONFIG_DIR=" + v.ws + "/" + cfg + " DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 TERM=xterm-256color " + agent
+		maps.Copy(want, map[string][]string{
+			"off-check": {
+				`grep -c -F -e '"allowManagedMcpServersOnly": true' -e '"allowedMcpServers": []' -e '"disableClaudeAiConnectors": true' -e '"disableRemoteControl": true' -e '"enableAllProjectMcpServers": false' -e '"enableArtifact": false' -- ` + src + "/managed-settings.json",
+				w + ` sh -c 'test -d "$0" && test ! -e "$0/.mcp.json" && test ! -L "$0/.mcp.json" && test ! -e "$0/.claude" && test ! -L "$0/.claude" && echo neither is there' state/leads/lead/tree`,
+				w + " ls -A " + cfg,
+			},
+			"trust": {
+				w + ` sh -c 'set -C && printf "%s\n" "$1" > "$0"' ` + cfg + `/.claude.json '{"hasCompletedOnboarding":true,"projects":{"/work/` + v.project + `":{"hasTrustDialogAccepted":true}}}'`,
+			},
+			"account": nil,
+			"sign-in": {client + " auth login"},
+			"sign-in-check": {
+				w + " stat -c '%u:%g %a %F' -- " + cfg + "/.credentials.json",
+				w + " ls -A " + cfg,
+				w + ` sh -c 'grep -q -F "$1" "$0" && grep -q "$2" "$0" && grep -q "$3" "$0" && echo trust entry kept' ` + cfg + `/.claude.json '"/work/` + v.project + `"' '"hasTrustDialogAccepted": *true' '"hasCompletedOnboarding": *true'`,
+				client + " auth status --text",
+			},
+			"end-login":    nil,
+			"remove-login": {w + " rm -f -- " + cfg + "/.credentials.json"},
+		})
+	}
+	return want
 }
 
 // dlakCheckSteps compares printed steps with the table of the brief.
 func dlakCheckSteps(t *testing.T, a dlakAgent, what string, got []dlakStep, v dlakVals) {
 	t.Helper()
 	want := dlakWant(t, a, v)
-	if len(got) != len(dlakWho) {
-		t.Fatalf("%s prints %d steps, want %d", what, len(got), len(dlakWho))
+	who := a.who()
+	if len(got) != len(who) {
+		t.Fatalf("%s prints %d steps, want %d", what, len(got), len(who))
 	}
-	for i, w := range dlakWho {
+	for i, w := range who {
 		g := got[i]
 		if g.id != w[0] || g.who != w[1] {
 			t.Errorf("%s: step %d is %s (%s), want %s (%s)", what, i+1, g.id, g.who, w[0], w[1])
@@ -432,9 +480,9 @@ func dlakCheckSteps(t *testing.T, a dlakAgent, what string, got []dlakStep, v dl
 	if text := dlakStepByID(got, "agent").text; !strings.Contains(text, "the agent's copy: "+a.what+", the guard hook") {
 		t.Errorf("%s: the agent step does not name %s: %s", what, a.what, text)
 	}
-	const missing = "The owner's sign-in and the trust entry of the lead's tree come before the first start. This kit does not print them yet."
-	if text := dlakStepByID(got, "stamp").text; strings.Contains(text, missing) != (a == dlakClaude) {
-		t.Errorf("%s: the stamp step says of the missing steps: %s", what, text)
+	const checked = "The step sign-in-check must have passed too."
+	if text := dlakStepByID(got, "stamp").text; !strings.Contains(text, "only after prepare exited 0") || strings.Contains(text, checked) != (a == dlakClaude) || strings.Contains(text, "does not print them yet") {
+		t.Errorf("%s: the stamp step says of the steps before it: %s", what, text)
 	}
 }
 
@@ -702,6 +750,14 @@ func TestDevLaunchAgentKit(t *testing.T) {
 		{"ClaudeInputs", dlakClaudeInputs},
 		{"ClaudeAgentIsPinned", dlakClaudePin},
 		{"ClaudePackFiles", dlakClaudePackFiles},
+		{"ClaudeWhoTableAgrees", dlakClaudeWhoTable},
+		{"ClaudeSignInSteps", dlakClaudeSignIn},
+		{"ClaudeSignInPaths", dlakClaudePaths},
+		{"ClaudeOffCheckLinesAreThePacks", dlakClaudeOffCheck},
+		{"ClaudeTrustEntryIsThePacks", dlakClaudeTrustEntry},
+		{"ClaudeTrustCommandWritesOnce", dlakClaudeTrustCommand},
+		{"ClaudeTrustCheckCommand", dlakClaudeTrustCheck},
+		{"KitNeverReadsTheLogin", dlakClaudeLoginUnread},
 		{"AgentOptions", dlakAgentOptions},
 		{"RequiredStateBindSources", dlakRequiredStateBindSources},
 		{"RenderGateDirIsTheDevGateFolder", dlakRenderGateDir},
@@ -1249,6 +1305,404 @@ func dlakClaudePackFiles(t *testing.T) {
 	}
 	if text, code, _ := dlakSampleRun(t, kit, r, out); code != 0 {
 		t.Errorf("the stand-in without the pack: exit %d:\n%s", code, text)
+	}
+}
+
+// dlakClaudeWhoTable: the kit's table of the Claude lead's steps, the printed
+// steps and the golden's agree with the brief's, and the README lists the seven
+// steps of the sign-in with the same who, in the same order.
+func dlakClaudeWhoTable(t *testing.T) {
+	var kit [][2]string
+	for _, l := range dlakBlock(string(dlakRead(t, dlakScript)), "K_CLAUDE_WHO") {
+		id, who, _ := strings.Cut(l, " ")
+		kit = append(kit, [2]string{id, who})
+	}
+	pairs := func(steps []dlakStep) (p [][2]string) {
+		for _, s := range steps {
+			p = append(p, [2]string{s.id, s.who})
+		}
+		return p
+	}
+	dry, _ := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--dry", "--agent", "claude")
+	for what, got := range map[string][][2]string{
+		"K_CLAUDE_WHO": kit, "--dry --agent claude": pairs(dlakSteps(dry)), "the golden STEPS": pairs(dlakClaudeSteps(t)),
+	} {
+		if !slices.Equal(got, dlakClaudeWho) {
+			t.Errorf("%s: the steps are %v, want %v", what, got, dlakClaudeWho)
+		}
+	}
+	var want, listed [][2]string
+	for _, w := range dlakClaudeWho {
+		if !slices.Contains(dlakWho, w) {
+			want = append(want, w)
+		}
+	}
+	for _, g := range regexp.MustCompile("(?m)^[0-9]+\\. `([a-z-]+)` \\(([a-z, ]+)\\): ").FindAllStringSubmatch(dlakSignInPart(t), -1) {
+		listed = append(listed, [2]string{g[1], g[2]})
+	}
+	if len(want) != 7 || !slices.Equal(listed, want) {
+		t.Errorf("the README's sign-in part lists %v, want %v", listed, want)
+	}
+}
+
+// dlakSignInPart is the README's part on the owner's sign-in.
+func dlakSignInPart(t *testing.T) string {
+	t.Helper()
+	_, part, ok := strings.Cut(string(dlakRead(t, dlakReadme)), "\n### The owner's sign-in\n")
+	if !ok {
+		t.Fatal("the README has no part ### The owner's sign-in")
+	}
+	part, _, _ = strings.Cut(part, "\n### ")
+	return part
+}
+
+// dlakClaudeSteps are the steps of the Claude lead's golden.
+func dlakClaudeSteps(t *testing.T) []dlakStep {
+	t.Helper()
+	return dlakSteps(dlakClaude.golden(t, "STEPS"))
+}
+
+// dlakInner is a printed command of the Claude golden without the prefix that
+// runs it as the workload user.
+func dlakInner(t *testing.T, id string, n int) string {
+	t.Helper()
+	cmds := dlakStepByID(dlakClaudeSteps(t), id).cmds
+	if n >= len(cmds) {
+		t.Fatalf("the step %s has %d commands", id, len(cmds))
+	}
+	inner, ok := strings.CutPrefix(cmds[n], dlakW(dlakSampleVals)+" ")
+	if !ok {
+		t.Fatalf("command %d of %s does not run as the workload user: %s", n+1, id, cmds[n])
+	}
+	return inner
+}
+
+// dlakClaudeSignIn: the order of the sign-in, who may run the client and when,
+// what the sign-in's environment holds, and the words no step may lose.
+func dlakClaudeSignIn(t *testing.T) {
+	steps := dlakClaudeSteps(t)
+	at := map[string]int{}
+	lastCmd := ""
+	for i, s := range steps {
+		at[s.id] = i
+		if i < at["start"] || at["start"] == 0 {
+			if len(s.cmds) > 0 {
+				lastCmd = s.id
+			}
+		}
+	}
+	order := strings.Fields("prepare off-check trust account sign-in sign-in-check stamp start end-login remove-login")
+	for i := 1; i < len(order); i++ {
+		if at[order[i]] != at[order[i-1]]+1 {
+			t.Errorf("%s does not come right after %s", order[i], order[i-1])
+		}
+	}
+	if lastCmd != "stamp" {
+		t.Errorf("the last step with a command before start is %s, want stamp", lastCmd)
+	}
+
+	agent := dlakConstsOf(t).agents + "/" + dlakClaude.dir + "/" + dlakClaude.exe
+	var login []string
+	for _, s := range steps {
+		named := strings.Contains(s.text, agent)
+		for _, c := range s.cmds {
+			named = named || strings.Contains(c, agent)
+			for _, bad := range []string{"logout", "setup-token", "flock"} {
+				if strings.Contains(c, bad) {
+					t.Errorf("the step %s prints a command with %s: %s", s.id, bad, c)
+				}
+			}
+			if strings.Contains(c, ".credentials.json") {
+				login = append(login, s.id+": "+strings.TrimPrefix(c, dlakW(dlakSampleVals)+" "))
+			}
+		}
+		if want := slices.Contains([]string{"agent", "check", "sign-in", "sign-in-check"}, s.id); named != want {
+			t.Errorf("the step %s names the agent's path: %v, want %v", s.id, named, want)
+		}
+	}
+	if want := []string{
+		"sign-in-check: stat -c '%u:%g %a %F' -- state/leads/lead/config/claude/.credentials.json",
+		"remove-login: rm -f -- state/leads/lead/config/claude/.credentials.json",
+	}; !slices.Equal(login, want) {
+		t.Errorf("the commands that name the stored login are %q, want %q", login, want)
+	}
+
+	// The sign-in gets four names beyond the clean environment, and nothing else.
+	if got, want := strings.Fields(dlakInner(t, "sign-in", 0)), []string{"env", "CLAUDE_CONFIG_DIR=" + dlakSampleVals.ws + "/state/leads/lead/config/claude",
+		"DISABLE_UPDATES=1", "DISABLE_INSTALLATION_CHECKS=1", "TERM=xterm-256color", agent, "auth", "login"}; !slices.Equal(got, want) {
+		t.Errorf("the sign-in is %q, want %q", got, want)
+	}
+
+	for id, phrases := range map[string][]string{
+		"off-check": {"must print 6", "On anything else stop and report. Do not sign in."},
+		"trust":     {"never overwrite the file"},
+		"account":   {"cannot end one login alone, stop, do not sign in, and tell the lead"},
+		"sign-in":   {"No agent types this step.", "Sign in only while no stamp exists and no lead has run in this workspace."},
+		"sign-in-check": {"must print 1201:1201 600 regular file", "Stop if it shows a name that starts with settings, or agents or plugins", "no stamp and no start",
+			"If you stop after a sign-in, do end-login at once. remove-login removes only the file that the first command names, so tell the lead which names the second command showed, never their content."},
+		"end-login": {"Never use the control that signs out every session. It would end the owner's other sessions too.",
+			"Do not run the client on the lead's folder again. A lead has written in it."},
+		"remove-login": {"It removes a file and ends no login.", "A new login then needs a new workspace."},
+	} {
+		for _, p := range phrases {
+			if text := dlakStepByID(steps, id).text; !strings.Contains(text, p) {
+				t.Errorf("the step %s does not say %q: %s", id, p, text)
+			}
+		}
+	}
+}
+
+// dlakClaudePaths: the folders in the printed commands are the layout's, and the
+// trusted folder is the lead's tree as the sandbox shows it.
+func dlakClaudePaths(t *testing.T) {
+	var lead struct {
+		Project, Workspace string
+		Inputs             struct {
+			Role      string `json:"layout_role"`
+			StateRoot string `json:"state_root"`
+			Runtime   profile.Runtime
+		}
+	}
+	if err := json.Unmarshal([]byte(dlakClaude.golden(t, "lead.json")), &lead); err != nil {
+		t.Fatal(err)
+	}
+	l := profile.Layout{StateRoot: lead.Inputs.StateRoot, Role: lead.Inputs.Role, Project: lead.Project}
+	cfg, err := l.ConfigDir(lead.Inputs.Runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := func(p string) string {
+		r, ok := strings.CutPrefix(p, lead.Workspace+"/")
+		if !ok {
+			t.Fatalf("%s is not below the workspace", p)
+		}
+		return r
+	}
+	for _, c := range []struct {
+		id   string
+		n    int
+		want string
+	}{
+		{"off-check", 1, "' " + rel(l.Tree())},
+		{"off-check", 2, "ls -A " + rel(cfg)},
+		{"sign-in-check", 0, "-- " + rel(cfg) + "/.credentials.json"},
+		{"sign-in-check", 1, "ls -A " + rel(cfg)},
+		{"remove-login", 0, "-- " + rel(cfg) + "/.credentials.json"},
+	} {
+		if got := dlakInner(t, c.id, c.n); !strings.HasSuffix(got, c.want) {
+			t.Errorf("command %d of %s is %q, want it to end with %q", c.n+1, c.id, got, c.want)
+		}
+	}
+	for id, n := range map[string]int{"sign-in": 0, "sign-in-check": 3} {
+		if got := dlakInner(t, id, n); !strings.Contains(got, " "+lead.Inputs.Runtime.ConfigEnvName()+"="+cfg+" ") {
+			t.Errorf("the client's config folder in %s is not %s: %s", id, cfg, got)
+		}
+	}
+	for id, n := range map[string]int{"trust": 0, "sign-in-check": 2} {
+		got := dlakInner(t, id, n)
+		if !strings.Contains(got, "' "+rel(cfg)+"/.claude.json '") || !strings.Contains(got, `"`+profile.TreeInside(lead.Project)+`"`) || strings.Count(got, profile.WorkRootInside+"/") != 1 {
+			t.Errorf("command %d of %s does not name the entry in %s and the tree %s: %s", n+1, id, cfg, profile.TreeInside(lead.Project), got)
+		}
+	}
+}
+
+// dlakClaudeOffCheck: each fixed string of off-check matches one line of the
+// pack's settings, so the command prints 6 on the file the kit installs.
+func dlakClaudeOffCheck(t *testing.T) {
+	cmds := dlakStepByID(dlakClaudeSteps(t), "off-check").cmds
+	if len(cmds) == 0 {
+		t.Fatal("off-check has no command")
+	}
+	settings := strings.Split(string(dlakRead(t, dlakPack+"managed-settings.json")), "\n")
+	matched := map[int]bool{}
+	args := regexp.MustCompile(` -e '([^']*)'`).FindAllStringSubmatch(cmds[0], -1)
+	for _, g := range args {
+		n := 0
+		for i, l := range settings {
+			if strings.Contains(l, g[1]) {
+				n++
+				matched[i] = true
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s matches %d lines of the pack's settings, want 1", g[1], n)
+		}
+	}
+	if len(args) != 6 || len(matched) != 6 {
+		t.Errorf("off-check has %d strings that match %d lines, want 6 and 6", len(args), len(matched))
+	}
+	part := dlakSignInPart(t)
+	for _, g := range args {
+		if !strings.Contains(part, "`"+g[1]+"`") {
+			t.Errorf("the README's sign-in part does not name the line %s", g[1])
+		}
+	}
+}
+
+// dlakPackTrustEntry is the trust entry of the pack's template, rendered for the
+// tree of the sample project.
+func dlakPackTrustEntry(t *testing.T) string {
+	t.Helper()
+	_, block, ok := strings.Cut(string(dlakRead(t, "packs/claude/sandbox/testdata/2.1.332/files.golden")), "\n=== trust-entry ")
+	if !ok {
+		t.Fatal("the pack's golden has no trust entry")
+	}
+	_, block, _ = strings.Cut(block, "\n")
+	block, _, _ = strings.Cut(block, "\n=== ")
+	return block + "\n"
+}
+
+// dlakTrustJSON is the entry the trust step writes.
+func dlakTrustJSON(t *testing.T) string {
+	t.Helper()
+	g := regexp.MustCompile(` '(\{[^']*\})'$`).FindStringSubmatch(dlakInner(t, "trust", 0))
+	if g == nil {
+		t.Fatal("the trust step has no entry")
+	}
+	return g[1]
+}
+
+func dlakClaudeTrustEntry(t *testing.T) {
+	var got, want map[string]any
+	if err := json.Unmarshal([]byte(dlakTrustJSON(t)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(dlakPackTrustEntry(t)), &want); err != nil {
+		t.Fatal(err)
+	}
+	projects, _ := got["projects"].(map[string]any)
+	if _, ok := projects["/work/sample"]; !ok || !reflect.DeepEqual(got, want) {
+		t.Errorf("the trust step writes %v, the pack's entry is %v", got, want)
+	}
+}
+
+// dlakRunInner runs the sh words of a printed command, without the prefix that
+// makes it the workload user's, in dir and with umask 077. The PATH holds only
+// the test shell and tools.
+func dlakRunInner(t *testing.T, dir, inner string, tools ...string) (string, int) {
+	t.Helper()
+	if !strings.HasPrefix(inner, "sh -c '") {
+		t.Fatalf("the command is not a run of sh: %s", inner)
+	}
+	bin := testShDir(t)
+	for _, n := range tools {
+		p, err := exec.LookPath(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(p, filepath.Join(bin, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(testShPath, "-c", "umask 077 && "+inner)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + bin}
+	var out strings.Builder
+	cmd.Stdout = &out
+	err := cmd.Run()
+	if _, ok := err.(*exec.ExitError); err != nil && !ok {
+		t.Fatal(err)
+	}
+	return out.String(), cmd.ProcessState.ExitCode()
+}
+
+// dlakConfigFolder makes the lead's config folder below a temporary folder and
+// returns that folder and the path of the trust entry.
+func dlakConfigFolder(t *testing.T) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "state/leads/lead/config/claude")
+	if err := os.MkdirAll(cfg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir, filepath.Join(cfg, ".claude.json")
+}
+
+func dlakClaudeTrustCommand(t *testing.T) {
+	inner := dlakInner(t, "trust", 0)
+	want := dlakTrustJSON(t) + "\n"
+	dir, file := dlakConfigFolder(t)
+	if out, code := dlakRunInner(t, dir, inner); code != 0 || out != "" {
+		t.Fatalf("the trust command exited %d: %q", code, out)
+	}
+	info, err := os.Lstat(file)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Errorf("the entry is not a file of mode 0600: %v %v", info, err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != want {
+		t.Errorf("the entry is %q, want %q", b, want)
+	}
+	// A file that is there stays as it is.
+	const kept = "kept\n"
+	if err := os.WriteFile(file, []byte(kept), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, code := dlakRunInner(t, dir, inner); code == 0 {
+		t.Error("a second run did not fail")
+	}
+	if b, _ := os.ReadFile(file); string(b) != kept {
+		t.Errorf("a second run changed the file to %q", b)
+	}
+	// So does a dangling link: nothing is written through it.
+	target := filepath.Join(dir, "elsewhere")
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, file); err != nil {
+		t.Fatal(err)
+	}
+	if _, code := dlakRunInner(t, dir, inner); code == 0 {
+		t.Error("a run on a dangling link did not fail")
+	}
+	if _, err := os.Lstat(target); err == nil {
+		t.Error("a run on a dangling link wrote the link's target")
+	}
+}
+
+func dlakClaudeTrustCheck(t *testing.T) {
+	inner := dlakInner(t, "sign-in-check", 2)
+	entry, packs := dlakTrustJSON(t)+"\n", dlakPackTrustEntry(t)
+	edit := func(text, old, repl string) string {
+		if strings.Count(text, old) != 1 {
+			t.Fatalf("%q is not once in %q", old, text)
+		}
+		return strings.Replace(text, old, repl, 1)
+	}
+	for _, c := range []struct {
+		name, content string
+		kept          bool
+	}{
+		{"the entry of the trust step", entry, true},
+		{"the pack's indented entry", packs, true},
+		{"trust false", edit(entry, `Accepted":true`, `Accepted":false`), false},
+		{"onboarding false", edit(entry, `Onboarding":true`, `Onboarding":false`), false},
+		{"indented, trust false", edit(packs, `Accepted": true`, `Accepted": false`), false},
+		{"indented, onboarding false", edit(packs, `Onboarding": true`, `Onboarding": false`), false},
+		{"another tree", edit(entry, "/work/sample", "/work/sample-2"), false},
+	} {
+		dir, file := dlakConfigFolder(t)
+		if err := os.WriteFile(file, []byte(c.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, code := dlakRunInner(t, dir, inner, "grep")
+		if c.kept && (code != 0 || out != "trust entry kept\n") || !c.kept && (code == 0 || out != "") {
+			t.Errorf("%s: exit %d, %q", c.name, code, out)
+		}
+	}
+}
+
+// dlakClaudeLoginUnread: the kit names the stored login only in what it prints.
+func dlakClaudeLoginUnread(t *testing.T) {
+	const login = ".credentials.json"
+	script := string(dlakRead(t, dlakScript))
+	steps := dlakFunc(script, "steps")
+	if n := strings.Count(steps, login); n == 0 || strings.Count(script, login) != n {
+		t.Errorf("the kit names %s %d times, %d of them where it prints the steps", login, strings.Count(script, login), n)
+	}
+	for _, l := range strings.Split(steps, "\n") {
+		if l = strings.TrimSpace(l); strings.Contains(l, login) && !strings.HasPrefix(l, "cmd \"") && !strings.HasPrefix(l, "step sign-in-check \"") {
+			t.Errorf("a line that prints nothing names %s: %s", login, l)
+		}
 	}
 }
 
@@ -2077,8 +2531,10 @@ func dlakNeverRuns(t *testing.T) {
 		}
 		plains = append(plains, p)
 	}
+	tools := strings.Fields(dlakQuoted(t, string(dlakRead(t, dlakScript)), "TOOLS"))
 	for _, p := range plains {
 		p.noStubCalled(t, "a mode")
+		p.onlyUsed(t, "a mode", tools...)
 	}
 	dlakWriteRefused(t, "refused: provider-host reserved", dlakLiveArgs(t, "--provider-host", "api.provider.invalid")...)
 	dlakWriteRefused(t, "refused: usage", dlakLiveArgs(t)...)
