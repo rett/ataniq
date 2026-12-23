@@ -634,6 +634,84 @@ and hangup. The proof writes no unit file. It stops and removes its own
 them. The self-test computes on samples and starts nothing. See the
 [run permissions and targeted check](../../AGENTS.md#builds-and-host-permissions).
 
+### The network cases
+
+A second group of cases proves the planned network limit of managed leads,
+policy `drop-local/1`, before any product code holds it. The limit is a systemd
+address filter on the workload's unit (the lists `NET_DENY4`, `NET_DENY6` and
+`NET_ALLOW6` at the top of the script are its one copy) and four more pasta
+arguments: `-4`, and `--dns-forward` and `--dns-host`, which hand queries for one
+documentation address to the host's stub resolver.
+
+```
+unitproof.sh --run --holder-user NAME --workload-user NAME --group network \
+    --dns-name NAME [--tcp-target ADDRESS:PORT] [--results DIR]
+```
+
+- `--group launch|network|all` picks the cases. Without it `--run` runs
+  `launch`, the cases described above, and sends nothing. `network` runs the
+  network cases alone. `--dry` prints both groups without it.
+- `--dns-name NAME` is the name of the one DNS query. `--run` needs it with
+  `network` and `all`. There is no default.
+- `--tcp-target ADDRESS:PORT` is a public IPv4 address and port for one TCP
+  connect. An address the policy denies, or loopback, is a usage error. Without
+  the option the case is skipped and a `skip` line gives the reason.
+
+**What it sends.** The group sends empty datagrams to private addresses: one to
+port 9 of one fixed address in each range of `NET_TARGETS`, from each of three
+places. The filter should stop them, but the control unit has no filter and
+sends them for real, and some of these addresses can lie on the local network.
+It also sends one empty datagram to a documentation address from each place, one
+DNS query, a dial of ports 853 and 10053 of the forwarded address, and the
+`--tcp-target` dial.
+
+**The places.** `outside` is the unit's own process. `pasta` is inside pasta.
+`bwrap` is inside pasta, the installed probe's pass-through step and bubblewrap,
+as a managed workload is started, without its holder, gate and terminal. One
+unit, `network-control`, has no filter. The other, `network-filtered`, differs
+from it by the two address lists.
+
+| Case | Passes when | Read another result as |
+| --- | --- | --- |
+| `net-control` | without the filter no datagram fails with `EPERM`, in any place | `control-eperm`: something else, a host firewall for example, refuses it. The filter cases then prove nothing. |
+| `net-filter-proof` | systemd holds exactly the two lists, `system.slice` and `-.slice` set no list, filter path or program, and the kernel names an address filter program on the unit's control group in both directions | `program-missing`: systemd took the lists and no filter is in place. `deny-list`, `slice-list` and the like name the setting that differs. |
+| `net-filter-outside`, `net-filter-pasta`, `net-filter-bwrap` | each datagram to a denied address fails with `EPERM` in that place, and the control's did not | see below |
+| `net-allowed` | the datagram to the allowed address is sent in all three places | the place and the errno |
+| `net-loopback` | UDP and TCP work on both loopback addresses inside | the place, the address and the errno |
+| `net-ipv6` | the IPv6 datagram fails with `EPERM` (the filter) or `ENETUNREACH` (no IPv6 there) in all three places. The line says which. | `design point false`: it was sent |
+| `net-dns` | `resolv.conf` inside names the forwarded address alone, and the query is answered without an error | `timeout`: no answer came back. The host must run the stub resolver of systemd-resolved. `rcode=N`: an answer came, so forwarding works, but the resolver reports an error. Check the name. |
+| `net-tcp-public` | the connect to `--tcp-target` succeeds from inside | the errno or `timeout`, which is also how a filtered TCP connect looks |
+
+A filter case has three other results:
+
+- `design point false: accepted in PLACE: ADDRESSES`. The kernel took the
+  datagram there, so the program in the sandbox does not see a refusal. The rest
+  of the line says what became of it: `dropped later` when the host refused at
+  least as many datagrams on their way out as were accepted, `not seen dropped
+  later` when it did not. That count (`OutDiscards`) is the whole host's:
+  compare it with the control's `net-discards` line. This is a result about the
+  design and not a failure of the script.
+- `not-checked ADDRESS=ERRNO`. The datagram failed for another reason and never
+  met the filter: `EACCES` can come from a broadcast address, `ENETUNREACH` from
+  a missing route. The case fails, and shows nothing about the filter.
+- `control-eperm` or `control-missing`. The control does not support it.
+
+`setup STEP` in place of a reason means that the facts are missing because that
+step stopped. The output of its programs is in the results folder.
+
+Every errno is in the report, on `observe net-errno UNIT-PLACE` lines. Four more
+observations carry no expectation: `net-dns-853` (port 853 of the forwarded
+address, which pasta forwards too), `net-dns-other-port`, `net-own-address` and
+`net-discards`. For `net-dns-other-port` the unit itself listens on port 10053 of
+the host's stub address. `seen=yes` means that the sandbox can reach other
+services there through the forwarded address. `net-own-address` is a datagram
+to, and a dial of, the sandbox's own address. pasta copies that address from
+the host, so the report does not write it, only whether a denied range holds it.
+
+The last line is `unitproof: ok`, `unitproof: failed` or, when every case
+reported, none failed and a design point is false, `unitproof: design point
+false`, with exit status 3.
+
 ## The configuration kit
 
 `prepare.sh` is the dev configuration kit of the scratch machine. The deploy
