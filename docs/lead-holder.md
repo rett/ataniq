@@ -815,8 +815,9 @@ The table and final JSON line give raw counts and wakes per second for each
 holder and the group. A temporary Go build overlay counts the timekeeper's
 timer and kick, the sender's wake channel and the canary counter pump's ticker.
 The timer column covers the hour timer with no client and the poll or check
-deadline with a client. The holder polls lifetime facts at 100 ms while
-attached. A facts poll occurs inside a timekeeper wake and is counted separately
+deadline with a client. The holder polls lifetime facts at 100 ms while a
+console is attached, and only at its recorder's slower wakes while the recorder
+is its only client. A facts poll occurs inside a timekeeper wake and is counted separately
 from the wake total. Rates cover those holder goroutines only.
 
 ## What needs a check before anyone relies on it

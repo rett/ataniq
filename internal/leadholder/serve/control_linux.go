@@ -190,7 +190,7 @@ func (s *Server) execute(req wire.Request) wire.Response {
 	case wire.OpInject:
 		// What a build does with it is in inject_off_linux.go (a release
 		// build: the disabled answer) or inject_canary_linux.go (a build with
-		// the ataniq_canary tag).
+		// the ataniq_canary or the ataniq_devlaunch tag).
 		return s.inject(req)
 	case wire.OpDrain:
 		return s.drain(req)
