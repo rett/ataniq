@@ -2253,13 +2253,11 @@ func dlakDocSafeModes(t *testing.T) {
 	row := instructionRow(t, "qualification/devlaunch/agent-kit.sh")
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only, never as root")
 	requirePhrases(t, row,
-		"It writes into a new folder outside the checkout",
-		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host",
-		"The kit refuses a production marker of `internal/hostlayout` or missing dev folders or probe",
-		"The kit never runs as root and runs none of the printed steps",
-		"It installs no file, writes no unit file, starts no unit and runs no agent and no executable of the managed path",
-		"It never runs `git`, `runuser` or `install` itself",
+		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host, into a new folder outside the checkout",
+		"It refuses production markers and missing dev folders or probe",
+		"It never runs as root, runs no printed step, agent, `git`, `runuser`, `install` or managed-path executable, installs no file and writes or starts no unit",
 		"No agent types a printed `owner` or `root, owner` step (the sign-in and its end).",
+		"Outside the sandbox none reads anything below a signed-in workspace's state folder or runs the installed agent.",
 		"Every start needs the seat decision", "`./tests/ -run DevLaunchAgentKit`", "(qualification/devlaunch/README.md#the-agent-kit)")
 	forbidPhrases(t, row, strings.Fields("deploy.sh deploy-root.sh prepare.sh unitproof.sh install.sh canary-prepare.sh canary-run.sh canary-reset.sh qualify.sh ap14-level1.sh svc-users.sh desk-kit.sh scratch-seat")...)
 	requirePhrases(t, string(dlakRead(t, dlakReadme)), "stand-in that `make canary-build` builds")
@@ -2269,9 +2267,8 @@ func dlakDocWho(t *testing.T) {
 	const who = "on the scratch machine they are the lead's, each logged; on every other host they are the owner's hand, as root"
 	const outside = "outside those printed steps no agent runs the prepare mode on a host"
 	row := instructionRow(t, "qualification/devlaunch/agent-kit.sh")
-	requirePhrases(t, row, "The lead types the printed root steps on scratch, each logged",
-		"On every other host only the owner types them by hand as root", "The printed steps run `ataniq-probe --managed-prepare` as the workload user",
-		"Outside those printed steps no agent runs the prepare mode on a host")
+	requirePhrases(t, row, "The lead types the printed root steps on scratch, each logged, elsewhere only the owner by hand as root",
+		"Only these steps run `ataniq-probe --managed-prepare` on a host, as the workload user")
 	forbidPhrases(t, strings.ToLower(row), "never by an agent")
 	readme := string(dlakRead(t, dlakReadme))
 	i := strings.Index(readme, "\n## The agent kit\n")
