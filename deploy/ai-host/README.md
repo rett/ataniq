@@ -17,7 +17,7 @@ You run it in host sitting A, as root, on each AI host. It takes about 10 to
 15 minutes per host, edits included. Agents never run `--check`; they run
 only `--self-test`.
 
-This guide covers sudo only. The desk kit (`desk/desk-kit.sh`) is the read-only
+This guide covers sudo and the standing-grants register. The desk kit (`desk/desk-kit.sh`) is the read-only
 check of the desk accounts, their files, sshd settings, keys and session end.
 You run it as root at sitting S5, and again after the hardware-key sitting. Its
 guide is [desk/README.md](desk/README.md).
