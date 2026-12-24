@@ -11,25 +11,36 @@ import (
 	"ataniq/internal/intake/policy"
 )
 
+// readSmallFile reads the file at path, which may be relative, through safefs:
+// a symlink as the file or as its folder is refused, and more than max bytes
+// are an error. what names the file in an error.
+func readSmallFile(what, path string, max int64) ([]byte, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	root, err := safefs.OpenRoot(filepath.Dir(abs))
+	if err != nil {
+		return nil, fmt.Errorf("%s: cannot open its folder: %w", what, err)
+	}
+	defer root.Close()
+	data, err := root.ReadFile(filepath.Base(abs), max)
+	if err != nil {
+		return nil, fmt.Errorf("%s: cannot read it: %w", what, err)
+	}
+	return data, nil
+}
+
 // loadTemplate reads the sandbox template at path and returns it as a
 // planner, with the bytes it parsed. The file is the owner's. It is opened
-// through safefs, so a symlink as the file is refused, and at most
+// by readSmallFile, so a symlink as the file is refused, and at most
 // sandboxplan.MaxTemplateBytes are read. The template says which commands run
 // and the command trusts it: it is not a statement that the commands confine
 // anything.
 func loadTemplate(path string) (sandboxplan.Planner, []byte, error) {
-	abs, err := filepath.Abs(path)
+	data, err := readSmallFile("sandbox template", path, sandboxplan.MaxTemplateBytes)
 	if err != nil {
-		return nil, nil, fmt.Errorf("sandbox template: %w", err)
-	}
-	root, err := safefs.OpenRoot(filepath.Dir(abs))
-	if err != nil {
-		return nil, nil, fmt.Errorf("sandbox template: cannot open its folder: %w", err)
-	}
-	defer root.Close()
-	data, err := root.ReadFile(filepath.Base(abs), sandboxplan.MaxTemplateBytes)
-	if err != nil {
-		return nil, nil, fmt.Errorf("sandbox template: cannot read it: %w", err)
+		return nil, nil, err
 	}
 	t, err := sandboxplan.ParseTemplate(data)
 	if err != nil {

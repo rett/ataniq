@@ -17,6 +17,9 @@ The two halves of a remote fetch, which you do not type:
   connect   the collecting side's launcher; git starts it from the template
   serve     serve one exchange connection on the lead's side; a unit starts it
 
+Before a merge, under a policy:
+  classify  list the changed paths of the merge that come to the owner
+
 Flags of init, fetch, branches, review, verify and integrate:
   --state DIR      the Ataniq state root, an absolute path (required)
   --project NAME   the project name (required)
@@ -38,6 +41,13 @@ the paths that the rules flag and the rule that flagged each. A list that
 flags other paths makes the digest differ, and integrate refuses. A rule that
 flags nothing changes nothing.
 
+Policy: with --policy FILE, review, verify and integrate work under the
+project's intake policy, a file that root owns. It lists the paths that are
+ordinary, and every other changed path is the owner's; it also holds the gates,
+the template, the targets and the bounds of a small change. Give the same
+policy to all three: the review digest and the verification record name it.
+The flag selects the form by being given, and an empty path is a usage error.
+
 Text from a lead is shown escaped, on indented lines, under a heading that
 says "unverified lead data". A line that starts in the first column is the
 command's own. There is one exception: the patch that review --diff prints. It
@@ -56,11 +66,12 @@ are the same folder or one is inside the other, with symlinks resolved. --state
 must be a real folder that you own.
 
 Exit status: 0 success (also with a warning on standard error); 1 a refusal you
-can act on (sign-off incomplete, not verified, moved, nothing to integrate, a
-limit, a hostile tree, a commit that names an encoding other than UTF-8 or is
-not in the form git writes, a template path that exists on the host, busy, no
-usable sandbox); 2 usage; 3 any other failure, among them an update whose
-outcome is unknown.
+can act on (sign-off incomplete, not verified, not ordinary, moved, nothing to
+integrate, a limit, a hostile tree, a commit that names an encoding other than
+UTF-8 or is not in the form git writes, a template path that exists on the
+host, busy, no usable sandbox, a policy, template or target that is refused);
+2 usage; 3 any other failure, among them an update whose
+outcome is unknown. classify gives them another meaning: see its usage.
 
 Run 'ataniq-intake <subcommand> -h' for the flags of a subcommand.
 
@@ -69,6 +80,57 @@ Usage: ataniq-intake branches --state DIR --project NAME [--role ROLE]
 
 List the lead branches (role, branch, commit) and the upstream branches of the
 mirror. Names from a lead are printed escaped.
+
+=== ataniq-intake help classify
+Usage: ataniq-intake classify --policy FILE [--records DIR] [--allow-empty] < FILE.raw
+
+List the changed paths of a merge that come to the owner: every path that is
+not ordinary by itself under the policy, with its flags and their reasons. It
+reads the changes from standard input, as raw records in the form that review
+itself reads. It needs no state root and no git, and it starts nothing. Make
+the input with this script, where TIP is what is merged into BASE:
+
+  B=$(git --no-replace-objects rev-parse --verify 'BASE^{commit}') || exit 3
+  T=$(git --no-replace-objects rev-parse --verify 'TIP^{commit}') || exit 3
+  M=$(git --no-replace-objects merge-base "$B" "$T") || exit 3
+  git --no-replace-objects diff-tree -r -z --raw --no-renames --no-ext-diff \
+    --no-textconv --ignore-submodules=none --full-index \
+    --end-of-options "$M" "$T" > FILE.raw || exit 3
+  ataniq-intake classify --policy FILE < FILE.raw
+
+Merge exactly the commit $T, not the name TIP, which can move after the
+listing, and keep $B and $T with the listing. Each git command ends the script
+by itself when it fails: merge-base, too, ends with status 1, when there is no
+common ancestor, and that must not pass for the status 1 of classify.
+
+Never use the porcelain 'git diff --raw' for it: that follows the setting
+diff.renames and shortens the ids. Keep --ignore-submodules=none: without it a
+.gitmodules can hide a changed submodule. Use a file and no pipe: a shell keeps
+only the last status of a pipe, and an input that git cut short would pass for
+a whole one.
+
+  --policy FILE    the policy (required). Its owner is not checked: give the
+                   tracked file as it is at BASE, never as it is at TIP.
+  --records DIR    a records folder: under each listed path, also name the
+                   intakes that signed it, and list the intakes of the policy's
+                   project that were made under another policy or under none
+  --allow-empty    take an input of no bytes as a merge that changes no path
+
+Each flag may be given once. The input is at most 16 MiB and 100000 records.
+The last line counts what was listed: "Listed: 2 of 5 changed paths; 1 intake
+records of another policy", or without --records only the paths.
+
+The listing judges the net change, one entry at a time. It does not see a path
+that was added and removed again, the folder that a symbolic link stands for,
+a size or a binary file: the review of each intake judges those.
+
+Exit status, of classify alone and not of the git commands before it:
+0 nothing is listed; 1 something is: read the listing; 2 usage;
+3 everything else, with nothing on standard output: a policy, a records folder
+or a record that cannot be read, an input over its bounds or in another form,
+or an empty one without --allow-empty. One case of 3 can leave a part of a
+listing: when standard output itself cannot be written. A whole listing ends
+with the line "Listed: ...".
 
 === ataniq-intake help connect
 Usage: ataniq-intake connect --socket PATH --project NAME --role NAME [--measure] [REPOSITORY]
@@ -136,6 +198,7 @@ created. It refuses when the mirror exists.
 Usage: ataniq-intake integrate --state DIR --project NAME --role ROLE --branch BRANCH
                               --target TARGET --tip ID --digest DIGEST --accept-change
                               [--accept-path PATH]... [--path-rule PATTERN]... --records DIR
+                              [--policy FILE [--ordinary]]
 
 Move the upstream branch TARGET to the tip of the lead branch, fast-forward
 only, in the mirror. Your working checkout is not touched.
@@ -148,6 +211,22 @@ only, in the mirror. Your working checkout is not touched.
                       one for each path under "Needs your sign-off"
   --path-rule PATTERN the same list that you gave to review
   --records DIR       your records folder (required)
+  --policy FILE       integrate under the project's intake policy, owned by
+                      root: the one that review and verify were given. A target
+                      that it does not allow is refused before anything else,
+                      and develop, master, main and every branch below release/
+                      or hotfix/ always are. The newest verification of the tip
+                      must be a pass made under this policy. --path-rule does
+                      not go with it.
+  --ordinary          with --policy: the ordinary form. It integrates only a
+                      change whose verdict is ordinary (see 'review -h') and
+                      takes no --accept-path; --accept-change is still needed.
+                      Any other change is refused, with the reasons:
+                      "refused: needs-owner: flagged 1, too-large 1".
+
+Under a policy without --ordinary it is the owner's form: each flagged path
+needs its --accept-path, and the size of the change does not matter. The record
+holds the form and the policy's digest, and both are printed.
 
 It refuses, and lists everything missing with the exact arguments to add,
 when the sign-off is incomplete. A missing --accept-change is such a refusal,
@@ -170,7 +249,7 @@ written: keep the output of the command as the record of that intake.
 === ataniq-intake help review
 Usage: ataniq-intake review --state DIR --project NAME --role ROLE --branch BRANCH
                            --target TARGET [--path-rule PATTERN]... [--diff]
-                           [--records DIR]
+                           [--records DIR] [--policy FILE]
 
 Review the lead branch ROLE/BRANCH against the upstream branch TARGET. Nothing
 is checked out. It prints the base and tip commit ids, the review digest, the
@@ -198,6 +277,28 @@ lead has to commit the branch again.
   --diff              also print the sanitised patch of the change, after its
                       own heading, not indented and with tabs kept (the one
                       exception to the indented lead text)
+  --policy FILE       review under the project's intake policy, owned by root.
+                      Its rules hold (so --path-rule does not go with it), a
+                      path that is not on its ordinary list and an executable
+                      file are flagged as exec-config, an odd path as odd-path,
+                      and the digest covers the policy. A policy that cannot be
+                      read, or is for another project or role, is refused.
+
+Under a policy the review also prints the policy's digest and a verdict:
+"Verdict: ordinary", or "Verdict: needs-owner: " and each reason that applies
+with its count. The exit status is 0 in both cases. The reasons:
+
+  flagged    flags of the paths under "Needs your sign-off"
+  binary     changed files that are binary
+  too-large  bounds of the policy that the change passes, of commits, paths,
+             bytes of patch and bytes of the largest new file; a change too
+             large to measure passes them, and so does one whose measurement
+             was stopped by its time limit, so that running the command again
+             can change the verdict
+  target     the policy does not allow the upstream branch as a target
+  gates      the pass ran other gates than the policy's
+  no-pass    the newest verification of the tip is no clean pass made under this
+             policy, or --records was not given
 
 Names and paths are printed escaped, and the command unescapes what you type
 for --branch, --target and --accept-path, so that a name with odd bytes can be
@@ -222,8 +323,8 @@ A refusal writes "refused CODE" to standard error and exit status 1.
 
 === ataniq-intake help verify
 Usage: ataniq-intake verify --state DIR --project NAME --role ROLE --branch BRANCH
-                           --gate NAME=COMMAND... --sandbox FILE --records DIR --work DIR
-                           [--timeout D]
+                           {--gate NAME=COMMAND... | --policy FILE} --sandbox FILE
+                           --records DIR --work DIR [--timeout D]
 
 Run the gates on the tip of the lead branch in the verification sandbox of the
 template FILE, in a scratch clone taken from the mirror. Each COMMAND is run
@@ -240,5 +341,10 @@ folder and the outcome and the tail of the output are printed, escaped.
   --work DIR           your work folder for the scratch folders: absolute,
                        mode 0700, outside the state root (required)
   --timeout D          time limit of the whole run, such as 30m
+  --policy FILE        run exactly the gates of the project's intake policy,
+                       owned by root, with the template that it names; another
+                       template is refused before anything runs. The record
+                       holds the policy's digest, which is printed too. Without
+                       it at least one --gate is required.
 
 Exit status 0 only for a pass. A pass is evidence, not proof.

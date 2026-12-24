@@ -22,6 +22,7 @@ var headings = map[string]bool{
 	"Ref updates (unverified lead data):":                                     true,
 	"Output tail (unverified lead data):":                                     true,
 	"Signed paths (unverified lead data):":                                    true,
+	"Changed paths that come to the owner (unverified lead data):":            true,
 }
 
 // patchLine matches the lines that a git patch can start with in the first
@@ -33,6 +34,8 @@ var ownLines = regexp.MustCompile(`^(Review of a lead branch|Verification of a l
 	`Mirror (before|after)|Added by this fetch|Duration:|Base: [0-9a-f]+$|Tip: [0-9a-f]+$|Digest: [0-9a-f]{64}$|` +
 	`Gates: |Outcome: (pass|fail)$|Exit status: |Stopped: |Output: cut$|Stored: |Path rules added|` +
 	`To sign off the change|To integrate, give|Give integrate the same|The first line below|Upstream branches:|` +
+	`Policy digest: [0-9a-f]{64}$|Form: (ordinary|owner)$|Verdict: (ordinary|needs-owner: [-a-z0-9, ]+)$|` +
+	`Listed: \d+ of \d+ changed paths|Intake records of another policy \(your records, shown escaped\):$|` +
 	`Integrated: |Old: |New: |Record: |Review digest: |Verification: |Your working checkout|` +
 	`\d+ earlier lines are not shown|\d+ earlier records are not shown|Refs outside|` +
 	`Gates that the pass stands for \(your records, shown escaped\):$|Verification of this tip \(your records, shown escaped\):$)`)

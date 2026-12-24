@@ -115,6 +115,9 @@ type Request struct {
 	WorkRoot string
 	// Limits bound the run. A zero field means its default.
 	Limits Limits
+	// PolicyDigest is the digest of the policy that the gates and the
+	// template were taken from, empty without one. Run only passes it on.
+	PolicyDigest string
 }
 
 // Result is what a run found. It says nothing about the code beyond what the
@@ -126,6 +129,8 @@ type Result struct {
 	Base        string
 	// PlanDigest is [PlanDigest] of the gates that were run.
 	PlanDigest string
+	// PolicyDigest is the request's.
+	PolicyDigest string
 	// Passed is true only when the command exited 0 by itself, was not
 	// stopped, the output cap was not hit and both folders were removed.
 	Passed bool
@@ -209,7 +214,8 @@ func Run(ctx context.Context, req Request) (res Result, err error) {
 	if err != nil {
 		return Result{}, err
 	}
-	res = Result{Tip: req.Tip, TipRef: req.TipRef, Merge: req.Merge, Base: req.Base, PlanDigest: PlanDigest(req.Gates), Exit: -1}
+	res = Result{Tip: req.Tip, TipRef: req.TipRef, Merge: req.Merge, Base: req.Base, PlanDigest: PlanDigest(req.Gates),
+		PolicyDigest: req.PolicyDigest, Exit: -1}
 
 	wr, err := openWorkRoot(req.WorkRoot)
 	if err != nil {

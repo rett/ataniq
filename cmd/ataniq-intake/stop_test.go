@@ -108,15 +108,16 @@ func TestStopContextAllIgnored(t *testing.T) {
 	}
 }
 
-// TestCommandContextLeavesSignalsToConnectAndServe: the context of connect and
-// serve does not take a stop signal, so that its default action ends the
-// process; the context of every other command ends on it. The backstop keeps
+// TestCommandContextLeavesSignalsToTheStreamReaders: the context of connect,
+// serve and classify does not take a stop signal, so that its default action
+// ends the process; the context of every other command ends on it. The backstop keeps
 // the signal from ending the test binary.
-func TestCommandContextLeavesSignalsToConnectAndServe(t *testing.T) {
+func TestCommandContextLeavesSignalsToTheStreamReaders(t *testing.T) {
 	backstop := make(chan os.Signal, 1)
 	signal.Notify(backstop, syscall.SIGTERM)
 	defer signal.Stop(backstop)
-	for _, args := range [][]string{{"connect", "--measure"}, {"serve"}, {"fetch"}, {"verify"}, {}} {
+	readers := map[string]bool{"connect": true, "serve": true, "classify": true}
+	for _, args := range [][]string{{"connect", "--measure"}, {"serve"}, {"classify", "--allow-empty"}, {"fetch"}, {"verify"}, {}} {
 		ctx, stop := commandContext(args)
 		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 			t.Fatal(err)
@@ -126,7 +127,7 @@ func TestCommandContextLeavesSignalsToConnectAndServe(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("the terminate did not arrive")
 		}
-		if len(args) > 0 && (args[0] == "connect" || args[0] == "serve") {
+		if len(args) > 0 && readers[args[0]] {
 			select {
 			case <-ctx.Done():
 				t.Errorf("%q: the context took the terminate", args)

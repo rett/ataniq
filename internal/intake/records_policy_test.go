@@ -28,7 +28,7 @@ func TestIntakeRecordPolicyFields(t *testing.T) {
 	s.commit("docs\n")
 	s.finish()
 	g := newRig(t, s)
-	g.record(nil)
+	g.record(func(r *verify.Result) { r.PolicyDigest = policyDigest })
 	review := Request{BaseRef: upstreamRef, TipRef: leadRef, Ordinary: docsOnly, OrdinaryID: policyDigest, Strict: true}
 	rev, err := Inspect(context.Background(), s.source(), review)
 	if err != nil {
@@ -97,7 +97,7 @@ func TestIntakeRecordPolicyFields(t *testing.T) {
 	// Empty fields are left out, and such a record, as every older one,
 	// reads back with both empty.
 	plain := stored[0]
-	plain.Form, plain.PolicyDigest = "", ""
+	plain.Form, plain.PolicyDigest, plain.Verification.PolicyDigest = "", "", ""
 	data, err = json.Marshal(plain)
 	if err != nil {
 		t.Fatal(err)

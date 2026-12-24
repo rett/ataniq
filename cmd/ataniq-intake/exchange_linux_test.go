@@ -333,11 +333,11 @@ func TestServeRefusesOutsideAView(t *testing.T) {
 	}
 }
 
-// TestServeAndConnectAloneReadStandardInput: every subcommand is on one side
+// TestOnlyNamedSubcommandsReadStandardInput: every subcommand is on one side
 // by name. Each of the others runs a whole intake with the reader that fails
 // the test when it is read.
-func TestServeAndConnectAloneReadStandardInput(t *testing.T) {
-	readers := map[string]bool{"connect": true, "serve": true}
+func TestOnlyNamedSubcommandsReadStandardInput(t *testing.T) {
+	readers := map[string]bool{"connect": true, "serve": true, "classify": true}
 	order := []string{"init", "fetch", "branches", "review", "verify", "integrate"}
 	for name := range commands {
 		if readers[name] == slices.Contains(order, name) {

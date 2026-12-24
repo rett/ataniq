@@ -100,9 +100,10 @@ func usagef(format string, args ...any) error {
 	return &usageError{msg: fmt.Sprintf(format, args...)}
 }
 
-// run is the whole command. Only connect and serve read stdin: they are the
-// two halves of a remote fetch, and their standard streams carry git's
-// stream. The other subcommands never read it: the command is not
+// run is the whole command. Only connect, serve and classify read stdin. The
+// first two are the halves of a remote fetch, and their standard streams carry
+// git's stream; classify reads the records of a merge that git wrote to a
+// file. The other subcommands never read it: the command is not
 // interactive and the sign-off is what the owner types as arguments.
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, d deps) int {
 	e := &env{ctx: ctx, stdin: stdin, stdout: stdout, stderr: stderr, deps: d}
@@ -133,6 +134,7 @@ var commands = map[string]func(e *env, args []string) int{
 	"integrate": (*env).cmdIntegrate,
 	"connect":   (*env).cmdConnect,
 	"serve":     (*env).cmdServe,
+	"classify":  (*env).cmdClassify,
 }
 
 // help prints the usage of the command or of one subcommand.

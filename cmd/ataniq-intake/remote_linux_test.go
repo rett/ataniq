@@ -262,6 +262,13 @@ func remoteWorld(t *testing.T) *world {
 	t.Helper()
 	w := newWorld(t)
 	w.withRealLoader()
+	w.withPolicyOfAnyOwner()
+	w.initMirror()
+	return w
+}
+
+// withPolicyOfAnyOwner makes the world read a policy without the owner check.
+func (w *world) withPolicyOfAnyOwner() {
 	w.loadPolicy = func(path string) (*policy.Policy, error) {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -269,8 +276,6 @@ func remoteWorld(t *testing.T) *world {
 		}
 		return policy.Parse(data)
 	}
-	w.initMirror()
-	return w
 }
 
 // writeJSON writes v as a file of the world's other folder and returns its

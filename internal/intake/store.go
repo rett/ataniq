@@ -203,7 +203,7 @@ func (s *Store) put(name string, data []byte) error {
 // no Base; a merge-mode result must name a pin under [PendingPrefix] and have
 // the Base the merge was built against. The other combinations are refused,
 // so that a record never names a ref of the other mode. The record keeps
-// Merge and Base.
+// Merge and Base, and the digest of the policy that the result names, if any.
 //
 // PutVerification records what it is given, also a failure. Whether a record
 // allows an integration is decided by [Integrate].
@@ -217,7 +217,7 @@ func (s *Store) PutVerification(project string, res verify.Result, gates []verif
 	sum := sha256.Sum256(res.Output)
 	rec := VerificationRecord{
 		Version: recordVersion, Project: project, TipRef: res.TipRef, Tip: res.Tip,
-		Merge: res.Merge, Base: res.Base, PlanDigest: res.PlanDigest, Gates: slices.Clone(gates),
+		Merge: res.Merge, Base: res.Base, PlanDigest: res.PlanDigest, PolicyDigest: res.PolicyDigest, Gates: slices.Clone(gates),
 		Passed: res.Passed, Exit: res.Exit, Stopped: res.Stopped,
 		OutputSHA256: hex.EncodeToString(sum[:]), OutputBytes: int64(len(res.Output)), OutputCut: res.OutputCut,
 		Started: res.Started, DurationMS: res.Duration.Milliseconds(),

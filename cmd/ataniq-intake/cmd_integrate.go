@@ -2,25 +2,30 @@ package main
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 
 	"ataniq/internal/exchange/gitenv"
 	"ataniq/internal/exchange/leadtext"
 	"ataniq/internal/intake"
+	"ataniq/internal/intake/policy"
 )
 
 // digestLen is the length of a review digest: a hex SHA-256.
 const digestLen = 64
 
 // cmdIntegrate moves the upstream branch to a reviewed, verified lead tip.
+// It has three forms: without a policy; under one, the owner's form; and with
+// --ordinary the ordinary form, which takes only a change that the policy's
+// verdict calls ordinary.
 func (e *env) cmdIntegrate(args []string) int {
 	fs := flagSet("integrate")
 	var c common
 	c.bind(fs)
 	var (
-		role, branch, target, tip, digest, records string
-		acceptChange                               bool
-		acceptPaths, rules                         listFlag
+		role, branch, target, tip, digest, records, policyPath string
+		acceptChange, ordinary                                 bool
+		acceptPaths, rules                                     listFlag
 	)
 	fs.StringVar(&role, "role", "", "")
 	fs.StringVar(&branch, "branch", "", "")
@@ -31,9 +36,13 @@ func (e *env) cmdIntegrate(args []string) int {
 	fs.Var(&acceptPaths, "accept-path", "")
 	fs.Var(&rules, "path-rule", "")
 	fs.StringVar(&records, "records", "", "")
+	fs.StringVar(&policyPath, "policy", "", "")
+	fs.BoolVar(&ordinary, "ordinary", false, "")
 	if code, done := e.parse("integrate", fs, args); done {
 		return code
 	}
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	if err := e.check(c); err != nil {
 		return e.fail("integrate", err)
 	}
@@ -47,6 +56,18 @@ func (e *env) cmdIntegrate(args []string) int {
 	t, err := branchArg("target", target)
 	if err != nil {
 		return e.fail("integrate", err)
+	}
+	underPolicy, err := policyForm(given, policyPath)
+	if err != nil {
+		return e.fail("integrate", err)
+	}
+	switch {
+	case given["ordinary"] && !underPolicy:
+		return e.fail("integrate", usagef("--ordinary needs --policy FILE: the policy says what is ordinary"))
+	case underPolicy && given["path-rule"]:
+		return e.fail("integrate", usagef("--path-rule does not go with --policy: the rules are the policy's"))
+	case ordinary && given["accept-path"]:
+		return e.fail("integrate", usagef("--accept-path does not go with --ordinary: an ordinary change has no path to accept"))
 	}
 	if err := need("tip", tip, "digest", digest, "records", records); err != nil {
 		return e.fail("integrate", err)
@@ -76,6 +97,26 @@ func (e *env) cmdIntegrate(args []string) int {
 	if err := owned("records", records, c.state); err != nil {
 		return e.fail("integrate", err)
 	}
+	req := intake.IntegrateRequest{
+		Project: c.project,
+		Review:  intake.Request{BaseRef: baseRef, TipRef: tipRef, Rules: set},
+		SignOff: intake.SignOff{Tip: tip, Digest: digest, Change: acceptChange, Paths: paths},
+		Now:     e.deps.Now,
+	}
+	var pol *policy.Policy
+	if underPolicy {
+		if pol, err = e.projectPolicy(policyPath, c.project, role); err != nil {
+			return e.fail("integrate", err)
+		}
+		if !pol.TargetAllowed(baseRef) {
+			return e.fail("integrate", refusalf("refused: target: the policy does not allow an intake into the upstream branch %s; nothing was moved", quote(t)))
+		}
+		req.Review = policyRequest(pol, baseRef, tipRef)
+		req.Form, req.PolicyDigest, req.PlanDigest = intake.FormOwner, pol.Digest(), pol.PlanDigest()
+		if ordinary {
+			req.Form = intake.FormOrdinary
+		}
+	}
 	m, err := e.mirrorOf(c)
 	if err != nil {
 		return e.fail("integrate", err)
@@ -85,14 +126,16 @@ func (e *env) cmdIntegrate(args []string) int {
 		return e.fail("integrate", err)
 	}
 	defer store.Close()
+	req.Store = store
 
-	rec, err := e.deps.integrate(e.ctx, sourceOf(e, m), intake.IntegrateRequest{
-		Project: c.project,
-		Review:  intake.Request{BaseRef: baseRef, TipRef: tipRef, Rules: set},
-		SignOff: intake.SignOff{Tip: tip, Digest: digest, Change: acceptChange, Paths: paths},
-		Store:   store,
-		Now:     e.deps.Now,
-	})
+	src := sourceOf(e, m)
+	var rec intake.IntakeRecord
+	if req.Form == intake.FormOrdinary {
+		err = e.requireOrdinary(src, req, pol)
+	}
+	if err == nil {
+		rec, err = e.deps.integrate(e.ctx, src, req)
+	}
 	var (
 		sg *intake.SignOffError
 		re *intake.RecordError
@@ -126,6 +169,37 @@ func (e *env) cmdIntegrate(args []string) int {
 		return exitOK
 	}
 	return e.fail("integrate", err)
+}
+
+// requireOrdinary reviews the change as intake.Integrate will, and returns
+// nil only when that review is the one that was signed and the policy's
+// verdict on it is ordinary. Integrate then reviews again and holds the same
+// tip and digest, so what it moves is what was judged here. A review of
+// another tip or digest is intake.ErrMoved and never goes on to Integrate,
+// and neither does a lead branch that is at the target already.
+func (e *env) requireOrdinary(src intake.Source, req intake.IntegrateRequest, pol *policy.Policy) error {
+	rev, err := intake.Inspect(e.ctx, src, req.Review)
+	var nff *intake.NotFastForwardError
+	switch {
+	case errors.As(err, &nff):
+		return fmt.Errorf("%w: the sign-off is for tip %s: %w", intake.ErrMoved, req.SignOff.Tip, err)
+	case err != nil:
+		return err
+	case rev.Base == rev.Tip:
+		return intake.ErrNothingToIntegrate
+	case rev.Tip != req.SignOff.Tip:
+		return fmt.Errorf("%w: the sign-off is for tip %s and the lead branch is now at %s", intake.ErrMoved, req.SignOff.Tip, rev.Tip)
+	case rev.Digest() != req.SignOff.Digest:
+		return fmt.Errorf("%w: the sign-off is for review %s and the review under this policy is %s", intake.ErrMoved, req.SignOff.Digest, rev.Digest())
+	}
+	v, err := e.policyVerdict(src, rev, pol, req.Store)
+	if err != nil {
+		return err
+	}
+	if !v.Ordinary {
+		return refusalf("refused: %s; nothing was moved", verdictText(v))
+	}
+	return nil
 }
 
 // warnRecorded says on standard error what is doubtful about a write that
@@ -193,6 +267,10 @@ func (e *env) printIntegrated(rec intake.IntakeRecord, role, branch, target, mir
 	p.f("New: %s", rec.Tip)
 	p.f("Record: intake of %s, %d commits, %d changed paths, %d signed paths", utc(rec.Time), rec.Commits, rec.Paths, len(rec.SignedPaths))
 	p.f("Review digest: %s", rec.ReviewDigest)
+	if rec.Form != "" {
+		p.f("Form: %s", rec.Form)
+		p.f("Policy digest: %s", rec.PolicyDigest)
+	}
 	p.f("Verification: a pass of %s, plan digest %s, output sha256 %s", utc(rec.Verification.Started), rec.Verification.PlanDigest, rec.Verification.OutputSHA256)
 	p.f("%s", gatesHeading)
 	printGates(p, indent, rec.Verification.Gates)

@@ -17,15 +17,17 @@ is untrusted. The owner's design decision R18 says how it comes out:
   fast-forward only. The owner signs off the execution-config paths one by
   one, and the gates run in a sandbox.
 
-`ataniq-intake` is the owner's command for this. It has eight subcommands.
-You type six of them: `init`, `fetch`, `branches`, `review`, `verify` and
-`integrate`. The other two, `connect` and `serve`, are the two halves of a
+`ataniq-intake` is the owner's command for this. It has nine subcommands.
+Six of them make the intake: `init`, `fetch`, `branches`, `review`, `verify` and
+`integrate`. Two, `connect` and `serve`, are the two halves of a
 fetch from a lead whose clone you cannot see, and you do not type them: git
 starts `connect` as the launcher that a sandbox template names, and a unit
-starts `serve` on the lead's side for each connection. Only those two read
-standard input, which carries git's stream. The command never asks a
-question and never reads a terminal. The sign-off is made of arguments you
-type.
+starts `serve` on the lead's side for each connection. The ninth, `classify`,
+lists the changed paths of a merge that come to the owner under a policy (see
+[the merge listing](#the-merge-listing)). Only those last three read standard
+input: for `connect` and `serve` it carries git's stream, and `classify` reads
+from it the changes that git listed. The command never asks a question. The
+sign-off is made of arguments you type.
 
 **Status: provisional.** Read these limits before you rely on it.
 
@@ -47,7 +49,8 @@ The code is in `cmd/ataniq-intake` and in these packages: `internal/mirror`
 (the mirror and the fetch), `internal/intake` (review, sign-off, records and
 integration), `internal/intake/verify` (the gates),
 `internal/intake/execconfig` (the execution-config set),
-`internal/intake/policy` (the owner's policy file of a remote fetch),
+`internal/intake/policy` (the project's policy file, and its verdict whether
+a change is ordinary or comes to the owner first),
 `internal/intake/screen` (the screen of what a remote fetch brought) and
 `internal/exchange` (git environment, sandbox plan, safe file access, text
 escaping, bounded processes, and the two halves of a remote fetch with the
@@ -464,8 +467,9 @@ lead's, and ends with the kind limit, with no other word.
 
 The steps are `review`, `verify` and `integrate`. `ataniq-intake help` and
 `ataniq-intake help SUBCOMMAND` print the exact flags and exit statuses of
-each; this guide does not repeat them. Every subcommand that you type takes
-`--state` and `--project`.
+each; this guide does not repeat them. The six subcommands of the intake take
+`--state` and `--project`. `classify` takes neither: it reads no state root and
+no mirror.
 
 ### review
 
@@ -478,15 +482,17 @@ It prints:
 
 - the base and tip commit ids and the **review digest**, a hash over the base,
   the tip, the two ref names, the changed paths with their modes and ids, and
-  the flags (kind, path and matching pattern). A change in any of them changes
-  the digest;
+  the flags (kind, path and matching pattern). Under a policy it also covers
+  the policy's digest. A change in any of them changes the digest;
 - the commits between the base and the tip, newest first;
 - the changed paths of the net change, with status and modes;
 - with the optional `--records DIR`, the newest three verification records of
   the project for this tip, newest first, each with its outcome, its start
   time, its plan digest and its **gates** (name and command), before the
   sign-off, and a count of the earlier ones that are not shown; or a line that
-  says that none is recorded. The newest record decides, as for `integrate`;
+  says that none is recorded. The newest record decides, as for `integrate`.
+  Under a policy, the line of a pass that does not count for it says "not made
+  under this policy";
 - the section **Needs your sign-off**: each path that needs its own sign-off,
   with the kind of each flag, its reason and the exact `--accept-path`
   argument to type.
@@ -533,16 +539,37 @@ commits with `git rev-list`, checks the size of each object with
   of the call and the caller's context are checked between the commits that
   are parsed, so a branch of such commits is refused when the time is used up.
 
-A path can carry several flags. These are the kinds (`odd-path` is for the merge mode only, see [merge mode](#merge-mode-of-verification)):
+**Under a policy.** `review --policy FILE` reviews the change under the
+project's intake policy, the file that root owns (see
+[policy mode](#policy-mode-and-the-merge-listing)). A policy that cannot be read, or is for
+another project or role, is refused ("refused: policy"). The execution-config
+rules are then the policy's, the built-in ones and its `owner_first` patterns,
+so `--path-rule` does not go with it. A changed path that is not on the
+policy's `ordinary` list is flagged, and so are an executable file and an odd
+path. After "Needs your sign-off", and before the patch of `--diff`, the review
+prints the policy's digest and a verdict: `Verdict: ordinary`, or
+`Verdict: needs-owner:` and each reason that applies, with its count. The exit
+status is 0 in both cases. The reasons, in the order they are printed:
+
+| Reason | What it counts |
+| --- | --- |
+| `flagged` | The flags of the review, of any kind. |
+| `binary` | The changed files that are binary. |
+| `too-large` | The bounds of the policy's small change that are passed: commits, paths, bytes of patch, and bytes of the largest new file. A change too large to measure passes the bound it was measured for. So does one whose measurement was stopped by its time limit, so running the command again can change the verdict. |
+| `target` | 1 when the policy does not allow the upstream branch as a target. |
+| `gates` | 1 when the pass ran other gates than the policy's. |
+| `no-pass` | 1 when the newest verification of the tip is not a clean pass made under this very policy. Without `--records` the review sees no pass, and this reason is always there. |
+
+A path can carry several flags. These are the kinds:
 
 | Kind | Why it exists |
 | --- | --- |
-| `exec-config` | The path is in the execution-config set (see [the next section](#the-execution-config-set)). Code at that path can run as the owner when the tree is next used without a sandbox. |
+| `exec-config` | The path is in the execution-config set (see [the next section](#the-execution-config-set)). Code at that path can run as the owner when the tree is next used without a sandbox. Under a policy also: the path is not on the policy's `ordinary` list, or the entry is, or was, an executable file. |
 | `symlink` | The entry is, or was, a symbolic link. A link can make a checkout reach an execution-config path through another name. |
 | `submodule` | The entry is, or was, a submodule. A submodule fetches and runs other code. |
 | `aliased` | A symbolic link whose own path is execution config stands for a folder, and this path lies in that folder. A link that points out of the repository, at an absolute path, or through too long a chain of links, is flagged on its own path. |
-| `history-only` | The path is execution config, a link or a submodule, or lies in a folder that a link stands for, in the change of some commit of the branch, and the net change does not show it: it was added and removed again, or changed and changed back, or it was a link or a submodule in a commit and is neither at the tip. It still enters upstream history, so it needs a sign-off too. |
-| `odd-path` | The matcher cannot be trusted with the path: it holds bytes that are not UTF-8, a control or format character, a colon, a `~` followed by a digit, or it is not in Unicode normalization form C, so another file system could read it as a different name. Merge mode only: the review of a merge the host built flags it, and the review of a lead branch never does. |
+| `history-only` | The path is execution config, a link or a submodule, or lies in a folder that a link stands for, in the change of some commit of the branch, and the net change does not show it: it was added and removed again, or changed and changed back, or it was a link or a submodule in a commit and is neither at the tip. It still enters upstream history, so it needs a sign-off too. Under a policy also a path that is not on the `ordinary` list, or an executable file, that only a commit of the branch shows. |
+| `odd-path` | The matcher cannot be trusted with the path: it holds bytes that are not UTF-8, a control or format character, a colon, a `~` followed by a digit, or it is not in Unicode normalization form C, so another file system could read it as a different name. The review of a merge the host built flags it (see [merge mode](#merge-mode-of-verification)), and so does a review under a policy, of a lead branch too. The review of a lead branch without a policy does not. |
 
 ### verify
 
@@ -567,10 +594,17 @@ ends the run.
   code is correct, safe or free of hostile behaviour. A line
   `ataniq-verify: gate NAME` in the output can be imitated by a gate and
   proves nothing.
+- **Under a policy.** `verify --policy FILE` runs exactly the gates of the
+  project's policy, in its order, so `--gate` does not go with it. The template
+  must be the one whose SHA-256 the policy names: another one is refused
+  ("refused: template") before anything runs. The output has the policy's
+  digest after the line of the gates, and the record holds it. It says which
+  policy the command was given; a run made without `--policy`, with the same
+  gates, has none and does not count under the policy.
 - **The records.** The result is written to the records folder as a JSON file
   named `<UTC time>-verification-<id>.json`. It holds the project, the lead ref,
-  the tip, the gates, the digest of the plan, the outcome and the hash and
-  length of the output. The raw output, if there was any, is written beside it
+  the tip, the gates, the digest of the plan, the digest of the policy when
+  there was one, the outcome and the hash and length of the output. The raw output, if there was any, is written beside it
   with the suffix `.out`. Nothing ever overwrites or deletes a record. The
   command prints the outcome and the last 40 lines of the output, escaped. A
   failed run is recorded too: the newest record decides, so a later failure
@@ -642,7 +676,8 @@ fails:
 4. The newest verification record for this project and this tip must be a
    clean pass. A pass whose output was cut, or that was stopped, is not clean.
    Any pass for this tip counts, whatever gates it ran: the command does not
-   compare the record's gates with anything. `review --records` shows the
+   compare the record's gates with anything. (Under a policy it does: see
+   below.) `review --records` shows the
    gates of the records before you sign off, and `integrate` prints the gates
    of the pass it used after the move. Read them; the command cannot judge
    them.
@@ -652,6 +687,28 @@ fails:
    forces, and writes no ref but the target.
 6. An intake record is written to the records folder, with the digest, the
    signed paths and the verification record that allowed the move.
+
+**Under a policy.** `integrate --policy FILE` has two forms. Both take the
+policy that `review` and `verify` were given, and `--path-rule` does not go
+with it. Before the mirror and the records are opened, both refuse a target
+that the policy does not allow ("refused: target"). The review of step 1 is the
+review under the policy, so the digest of a review made without it, or under
+another one, is refused in step 2. In step 4 the newest verification record
+must be a pass with the policy's gates that was made under this very policy: a
+later run without the policy takes the place of an earlier pass under it.
+
+- **The owner's form**, `--policy FILE` alone, wants the sign-off of step 3, one
+  `--accept-path` for each flagged path. The size of the change does not
+  matter.
+- **The ordinary form**, `--policy FILE --ordinary`, takes only a change that
+  the policy's verdict calls ordinary (see [review](#review)). Any other change
+  is refused with the reasons, such as "refused: needs-owner: flagged 1,
+  too-large 1; nothing was moved". There is no path to accept, so
+  `--accept-path` does not go with it. `--accept-change` is still needed, and a
+  tip or digest that is not the reviewed one is refused before the verdict.
+
+The intake record holds the form (`ordinary` or `owner`) and the policy's
+digest, and the command prints both after the review digest.
 
 If the branch moved and the record cannot be written, the command says so and
 prints the record: keep that output.
@@ -951,6 +1008,110 @@ own checkout then gets the commit with its own fetch from the mirror.
 The records folder now holds a verification record, its `.out` file and an
 intake record.
 
+## Policy mode and the merge listing
+
+A policy is one file for each project and lead role. It says which changes are
+ordinary and which come to the owner first. `fetch --remote`, `review`,
+`verify` and `integrate` take it with `--policy FILE`. Root owns the file and
+its folder, and neither may be writable by their group or others; these four
+refuse any other file. Its format is in the package comment of
+`internal/intake/policy`. A policy is named by its digest, the SHA-256 of its
+bytes. The review digest covers it, and the verification record and the intake
+record hold it.
+
+- **An allow list.** A path is the owner's unless it is on the policy's
+  `ordinary` list. A pattern of the list is anchored at the root of the
+  repository and matches a whole path. The execution-config rules, with the
+  policy's `owner_first` patterns, flag a path also when it is on the list.
+- **The targets.** A target is a branch name of one or more elements separated
+  by `/`, each of the letters `a` to `z`, digits and dashes, at most 200 bytes in
+  all. A pattern of the policy's `targets` must match it: `NAME` exactly, or
+  `NAME/*` with exactly one more element, so `accepted/*` matches
+  `accepted/one`, and neither `accepted/a/b` nor `accepted`. `develop`,
+  `master`, `main` and every branch below `release/` or `hotfix/` are refused
+  whatever the policy says. A merge into those is never an intake under a
+  policy.
+- **The accepted line.** `accepted/TOPIC` is the line of the reviewed commits
+  of one topic. Its first commit is put there by a plain `git fetch` of your own
+  repository into the mirror, as in [the worked example](#a-worked-example),
+  with `refs/heads/accepted/TOPIC` as the destination. After that only
+  `integrate` moves it. The coordinating lead's own commits go on its feature
+  branch, never on the accepted line.
+- **The two forms of `integrate`** are described [above](#integrate).
+
+What the forms do not do: the command cannot tell who typed it, and the mirror
+and the records belong to the account that runs it. That account can name the
+owner's form, move a branch without the command, or write a record. The
+ordinary form keeps an agent from integrating an owner-first change by a slip
+or by being misled. It is not a fence against an agent that means to pass it.
+The fence is the merge listing below, read before a merge into `develop`, and
+the owner's own merge.
+
+### The merge listing
+
+`classify --policy FILE` lists the changed paths of a merge that come to the
+owner, whatever the intakes before it said. It reads the change from standard
+input, as the raw records that git writes and the review itself reads. `BASE` is
+the branch the merge goes to and `TIP` is what is merged. Run this as a script,
+because `exit` ends the shell:
+
+```sh
+B=$(git --no-replace-objects rev-parse --verify 'BASE^{commit}') || exit 3
+T=$(git --no-replace-objects rev-parse --verify 'TIP^{commit}') || exit 3
+M=$(git --no-replace-objects merge-base "$B" "$T") || exit 3
+git --no-replace-objects diff-tree -r -z --raw --no-renames --no-ext-diff \
+  --no-textconv --ignore-submodules=none --full-index \
+  --end-of-options "$M" "$T" > FILE.raw || exit 3
+ataniq-intake classify --policy FILE < FILE.raw
+```
+
+- **Ids, not names.** The first two commands turn the names into full commit
+  ids, `$B` and `$T`, and the others use only those. Merge exactly the commit
+  `$T`: the name `TIP` can move after the listing. Keep both ids with the
+  listing, so that it says what it was made of.
+- **A failure of git is handled on its own.** Each git command ends the script
+  with status 3 when it fails. `git merge-base` ends with status 1 when there is
+  no common ancestor, and that must not pass for the status 1 of `classify`.
+- **The words of `git diff-tree`** are the review's own. A checkout can hold what
+  the bare mirror does not: `--ignore-submodules=none` lists a changed submodule
+  that a `.gitmodules` or the configuration says to ignore, and
+  `--no-replace-objects` reads the real objects where a replacement is set.
+- **Never the porcelain `git diff --raw`**: it follows the setting
+  `diff.renames` and shortens the ids, and `classify` refuses its records.
+- **A file, and no pipe**: `sh` keeps only the last status of a pipe, so a
+  listing that git cut short could pass for a whole one.
+
+What `classify` does with it:
+
+- **The policy.** A merge gate gives `classify` the tracked policy file as it is
+  at `develop`, never the feature's own copy, which the feature may have
+  changed. `classify` does not check that root owns it.
+- **The rule** is the review's: each entry is judged as `review` judges it under
+  the same policy, one at a time.
+- **The output.** The first line is the policy's digest. Then comes one line
+  for each path that is not ordinary by itself: its flags, each with its
+  reason, a colon and the escaped path, which is the last thing on the line.
+  The last line counts what was listed, for example "Listed: 2 of 5 changed
+  paths".
+- **With `--records DIR`** it also reads the intake records of the policy's
+  project. Below a listed path it names each intake that signed that very path,
+  with its time, tip and form. A second section lists each intake that was made
+  under another policy, or under none.
+- **The status**, of `classify` alone and not of the git commands before it.
+  0: nothing is listed. 1: something is, so read the listing.
+  2: an error in the arguments. 3: everything else, with nothing on standard
+  output, such as a policy or a record that cannot be read, an input in another
+  form or over 16 MiB or 100 000 records, or an input of no bytes. For a merge
+  that changes no path, give `--allow-empty`. One case of 3 can leave a part of
+  a listing: when standard output itself cannot be written. A whole listing ends
+  with its "Listed:" line.
+
+What `classify` does not see: it judges the net change, entry by entry. A path
+that was added and removed again inside the range, the folder that a symbolic
+link stands for, sizes and binary files are judged by the review of each
+intake, and not by the listing. A records folder also holds the records of
+earlier work, so a record made under an older policy is listed again each time.
+
 ## Limits, and what is not built
 
 - **No quota.** The size of the mirror is a check made before and after a
@@ -961,9 +1122,12 @@ intake record.
   objects came from that role's clone. A lead can point a ref at any commit in
   the mirror, such as another lead's, because the mirror is readable by every
   lead and a check would protect nothing. Commit authorship is lead text.
-- **A pass is evidence, not proof.** The record of a pass is not compared with
-  your project's gates. `review --records` shows the gates before the sign-off
-  and `integrate` prints them after the move. Read them yourself.
+- **A pass is evidence, not proof.** Without a policy, the record of a pass is
+  not compared with your project's gates. `review --records` shows the gates
+  before the sign-off and `integrate` prints them after the move. Read them
+  yourself. Under a policy the newest pass must have run the policy's gates and
+  name the policy. It is still evidence only: the tip's own files decide what
+  a gate does, and the record is a file of the account that ran `verify`.
 - **After "outcome unknown", the branch may have moved without a record.** When
   `integrate` says the outcome of the update is unknown (exit status 3), look
   at the upstream branch with `ataniq-intake branches`. If it is at the tip,
@@ -972,9 +1136,14 @@ intake record.
 - **Intermediate commits enter history.** A fast-forward brings every commit of
   the branch, not only the net change. That is why `history-only` exists.
 - **No project registry.** The execution-config additions are options you must
-  repeat on `review` and `integrate`. Nothing stores them for a project.
+  repeat on `review` and `integrate`. Nothing stores them for a project. A
+  policy holds a project's rules, ordinary paths, targets and gates in one
+  file, but nothing says that a project has one: you give its path each time,
+  and a command without `--policy` does not know that there is a policy.
 - **No owner channel.** The sign-off is typed arguments, and the command cannot
-  tell who typed them. The lead cannot run `integrate`, because the mirror is
+  tell who typed them. That holds for both forms under a policy: a record with
+  the form `owner` says which form was typed, not who typed it. The lead whose
+  work it is cannot run `integrate`, because the mirror is
   read-only in its sandbox and the records folder is not mounted there. That is
   a job of the sandbox profile and is not checked here. The profile that
   [the lead sandbox guide](lead-sandbox.md) proposes binds the mirror
