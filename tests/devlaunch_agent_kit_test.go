@@ -6689,7 +6689,9 @@ func dlakMemGuide(t *testing.T) {
 	}
 	for _, want := range []string{"at most 16 KiB of printable ASCII and LF", "at most 128 names, none twice, each at most 100 bytes", "of 1 byte to 64 KiB", "at most 1 MiB",
 		"`MEMORY.md` must be among the names", "a trial lead gets nothing real", "the memory is seeded once", "`SHA256SUMS` does not list them",
-		"`OUT` then holds private notes. Remove `OUT/memory` after the lead's first start.", "The kit prints no step for these files yet."} {
+		"the workspace's own path, which the kit takes as the projects file writes it",
+		"C1 controls, bidirectional and zero-width characters pass", "for example `cat -v`",
+		"`OUT` then holds private notes. Remove `OUT/memory` after the lead's first start, and at once after a write that failed: `OUT` is kept as evidence then and still holds the notes.", "The kit prints no step for these files yet."} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("the README's agent kit section does not say: %s", want)
 		}

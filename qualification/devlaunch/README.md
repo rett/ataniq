@@ -1431,7 +1431,9 @@ refuses them because the memory is seeded once: from then on it is the lead's
 own. `--dry` takes no such option. The kit prints no step for these files yet.
 
 - `--memory-dir DIR`: an absolute clean path to a folder, not a link, that is not
-  the workspace and does not lie below it, also not through a link on the way.
+  the workspace and does not lie below it. Both the path as given and its
+  physical path are compared with the workspace's own path, which the kit takes
+  as the projects file writes it and does not resolve.
 - `--memory-list FILE`: an absolute clean path, not in the workspace either, to a
   regular file, not a link, of at most 16 KiB of printable ASCII and LF, every
   line ending in LF. Each line is the name of one file directly in `DIR`: at most
@@ -1441,8 +1443,10 @@ own. `--dry` takes no such option. The kit prints no step for these files yet.
   `MEMORY.md` must be among the names: it is the index the client reads first, and
   without it the others are never found.
 - Each file is a readable regular file, not a link, of 1 byte to 64 KiB, and all
-  of them together are at most 1 MiB. A file holds no control byte but LF and
-  tab (no CR, no DEL). Text that is not ASCII is allowed.
+  of them together are at most 1 MiB. A file holds no ASCII control byte but LF
+  and tab (no CR, no DEL). Text that is not ASCII is allowed, and the check does
+  not cover it: C1 controls, bidirectional and zero-width characters pass. Read
+  a note with a viewer that shows them, for example `cat -v`.
 
 A refusal (`memory`) of a line or of its file names the line's number and never
 the name. The self-test's sample with the options, `sample-claude-memory/`,
@@ -1502,7 +1506,8 @@ above lists:
 `SHA256SUMS` does not list them: it holds what the `check` step finds installed.
 The kit prints the names and the hashes and never a word of a file's content,
 and nothing of these files gets into `STEPS`. `OUT` then holds private notes.
-Remove `OUT/memory` after the lead's first start.
+Remove `OUT/memory` after the lead's first start, and at once after a write that
+failed: `OUT` is kept as evidence then and still holds the notes.
 
 The holder hashes the agent and the settings at each start. It does not hash the
 guard hook: only the `check` step compares that.
