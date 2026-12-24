@@ -2,9 +2,12 @@ package deskgrid
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -215,5 +218,130 @@ func TestScrollFrame(t *testing.T) {
 		}
 		_, err = ReadFrame(bytes.NewReader(kindFrame(KindScroll, c.payload)))
 		wantFrameError(t, err, c.want)
+	}
+}
+
+// placeTrailer is the five bytes after a grid's last row, unchecked.
+func placeTrailer(above, kept uint16, flags byte) []byte {
+	b := binary.BigEndian.AppendUint16(nil, above)
+	return append(binary.BigEndian.AppendUint16(b, kept), flags)
+}
+
+func TestGridPlace(t *testing.T) {
+	rows := [][]Cell{{{Rune: 'x'}}}
+	body := rawGrid(rawCell('x', 0, 0, 0))
+	for _, c := range []struct {
+		name    string
+		grid    Grid
+		trailer []byte
+	}{
+		{"above", Grid{Above: 1}, placeTrailer(1, 0, 0)},
+		{"above at its bound with none kept", Grid{Above: MaxRows}, placeTrailer(256, 0, 0)},
+		{"kept", Grid{Kept: 1}, placeTrailer(0, 1, 0)},
+		{"kept at its bound", Grid{Kept: MaxKept}, placeTrailer(0, 2000, 0)},
+		{"full screen", Grid{FullScreen: true}, placeTrailer(0, 0, 1)},
+		{"oldest", Grid{Above: 1, Oldest: true}, placeTrailer(1, 0, 2)},
+		{"all at their bounds", Grid{Above: MaxKept + MaxRows, Kept: MaxKept, FullScreen: true, Oldest: true}, placeTrailer(2256, 2000, 3)},
+	} {
+		g := c.grid
+		g.Rows = rows
+		var b bytes.Buffer
+		if err := EncodeGrid(&b, &g); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if want := rawFrame(append(bytes.Clone(body), c.trailer...)); !bytes.Equal(b.Bytes(), want) {
+			t.Errorf("%s: bytes %x, want %x", c.name, b.Bytes(), want)
+		}
+		got, err := DecodeGrid(&b)
+		if err != nil || b.Len() != 0 || !reflect.DeepEqual(got, &g) {
+			t.Errorf("%s: came back as %+v, %v", c.name, got, err)
+		}
+	}
+
+	// What Check refuses is not written, and is refused when a peer sends it.
+	// A number that does not fit the trailer has no bytes to send.
+	for _, c := range []struct {
+		name    string
+		grid    Grid
+		trailer []byte
+	}{
+		{"kept over its bound", Grid{Kept: MaxKept + 1}, placeTrailer(0, 2001, 0)},
+		{"above over its bound with none kept", Grid{Above: MaxRows + 1}, placeTrailer(257, 0, 0)},
+		{"above over its bound", Grid{Above: MaxKept + MaxRows + 1, Kept: MaxKept}, placeTrailer(2257, 2000, 0)},
+		{"oldest at the live part", Grid{Kept: 5, Oldest: true}, placeTrailer(0, 5, 2)},
+		{"oldest alone", Grid{Oldest: true}, placeTrailer(0, 0, 2)},
+		{"negative kept", Grid{Kept: -1}, nil},
+		{"negative above", Grid{Above: -1, Kept: 5}, nil},
+		{"above past two bytes", Grid{Above: 1<<16 + 1, Kept: 5}, nil},
+	} {
+		g := c.grid
+		g.Rows = rows
+		if err := g.Check(); !errors.Is(err, ErrGrid) {
+			t.Errorf("%s: Check gave %v", c.name, err)
+		}
+		var b bytes.Buffer
+		if err := EncodeGrid(&b, &g); !errors.Is(err, ErrGrid) || b.Len() != 0 {
+			t.Errorf("%s: %d bytes written, %v", c.name, b.Len(), err)
+		}
+		if c.trailer == nil {
+			continue
+		}
+		got, err := DecodeGrid(bytes.NewReader(rawFrame(append(bytes.Clone(body), c.trailer...))))
+		if got != nil || !errors.Is(err, ErrGrid) {
+			t.Errorf("%s: decoded as %+v, %v", c.name, got, err)
+		}
+	}
+
+	// Trailers that no grid has.
+	good := placeTrailer(1, 1, 0)
+	for name, trailer := range map[string][]byte{
+		"of zeros":            placeTrailer(0, 0, 0),
+		"with flag bit 2":     placeTrailer(1, 1, 1<<2),
+		"of flag bit 2 alone": placeTrailer(0, 0, 1<<2),
+		"with flag bit 7":     placeTrailer(1, 1, 1<<7),
+		"of one byte":         good[:1],
+		"of four bytes":       good[:4],
+		"of six bytes":        append(bytes.Clone(good), 0),
+		"that is there twice": append(bytes.Clone(good), good...),
+	} {
+		got, err := DecodeGrid(bytes.NewReader(rawFrame(append(bytes.Clone(body), trailer...))))
+		if got != nil || !errors.Is(err, ErrGrid) {
+			t.Errorf("a trailer %s: decoded as %+v, %v", name, got, err)
+		}
+	}
+
+	// The largest grid with a trailer is exactly the largest body.
+	full := &Grid{Above: 1}
+	for range MaxRows {
+		full.Rows = append(full.Rows, slices.Repeat([]Cell{{Rune: 'x'}}, MaxCols))
+	}
+	var b bytes.Buffer
+	if err := EncodeGrid(&b, full); err != nil || b.Len() != 4+MaxGridBytes {
+		t.Fatalf("full grid: %d bytes, want %d, %v", b.Len(), 4+MaxGridBytes, err)
+	}
+	if got, err := DecodeGrid(&b); err != nil || !reflect.DeepEqual(got, full) {
+		t.Fatalf("full grid did not come back: %v", err)
+	}
+
+	// The place changes nothing that is drawn.
+	pane := Rect{Row: 2, Col: 3, Rows: 2, Cols: 4}
+	placed := &Grid{Rows: rows, Above: 7, Kept: 9, FullScreen: true, Oldest: true}
+	if got, want := Draw(nil, pane, placed), Draw(nil, pane, &Grid{Rows: rows}); !bytes.Equal(got, want) {
+		t.Errorf("drawn as %q, want %q", got, want)
+	}
+}
+
+func TestGridWithoutPlaceUnchanged(t *testing.T) {
+	g := &Grid{Rows: [][]Cell{{{Rune: 'a', FG: Indexed(9), BG: RGB(1, 2, 3), Attrs: Bold | Underline}, {Rune: 'b'}}}}
+	want := rawFrame(rawGrid(rawCell('a', 1<<24|9, 2<<24|1<<16|2<<8|3, 1|8), rawCell('b', 0, 0, 0)))
+	var b bytes.Buffer
+	if err := EncodeGrid(&b, g); err != nil || !bytes.Equal(b.Bytes(), want) {
+		t.Fatalf("bytes %x, want %x, %v", b.Bytes(), want, err)
+	}
+	if got, err := DecodeGrid(&b); err != nil || !reflect.DeepEqual(got, g) {
+		t.Fatalf("came back as %+v, %v", got, err)
+	}
+	if err := EncodeGrid(&b, &Grid{}); err != nil || !bytes.Equal(b.Bytes(), rawFrame([]byte{0, 0})) {
+		t.Fatalf("empty grid: %x, %v", b.Bytes(), err)
 	}
 }

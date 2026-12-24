@@ -14,7 +14,10 @@
 // ([WriteHistory], [ReadHistory]): bytes this package does not look into, in
 // chunks that nothing may interrupt, as a snapshot goes. A scroll
 // ([ScrollPayload], [ParseScroll]) goes in to ask for an older part, a newer
-// one or the live one, and says how many rows the pane shows.
+// one or the live one, and says how many rows the pane shows. The grid that
+// comes back says how far up it is and how many rows the renderer keeps
+// ([Grid]). The broker treats these numbers as the renderer's claim and uses
+// them for words only, never for a position on the screen.
 //
 // The broker lays a grid out itself ([Draw]): it measures every rune with its
 // own table, clips the picture to the pane it gave that renderer (not to the
