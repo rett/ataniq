@@ -69,7 +69,7 @@ func TestSendPerLaunchOtherLeadDuringInject(t *testing.T) {
 		t.Fatalf("the send to beta: %+v, want %+v", other.receipt, want)
 	}
 	sendQuiet(t, first, "the send to alpha")
-	a.release <- injectSubmitted
+	sendGive(t, a.release, injectSubmitted, "the answer to a1")
 	if got := sendWait(t, first, "the reply of the send to alpha"); got.receipt != (clientapi.LeadReceipt{Result: resultDone, Launch: a.launch}) {
 		t.Fatalf("the send to alpha: %+v", got.receipt)
 	}
@@ -82,7 +82,7 @@ func TestSendPerLaunchOtherLeadDuringQuestion(t *testing.T) {
 	a.setAtStatus(func(target string) {
 		if target == a.target {
 			close(asked)
-			sendWaitIn(t, out, "the end of the question to alpha")
+			sendWaitIn(a.ended, out)
 		}
 	})
 	first := a.call("a1", "")
@@ -114,7 +114,7 @@ func TestSendPerLaunchSameLaunchWaits(t *testing.T) {
 	}
 	sendQuiet(t, second, "the second send to alpha")
 	before := a.injectsTo(a.target)
-	a.release <- sendLost
+	sendGive(t, a.release, sendLost, "the answer to a1")
 	r1, r2 := sendWait(t, first, "the first reply"), sendWait(t, second, "the second reply")
 	if r1.receipt != (clientapi.LeadReceipt{Result: resultUncertain, Reason: sendUnproven, Launch: a.launch}) ||
 		r2.receipt != (clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled, Launch: a.launch}) {
@@ -137,7 +137,7 @@ func TestSendPerLaunchSameIDOtherLead(t *testing.T) {
 			return
 		}
 		close(asked)
-		sendWaitIn(t, out, "the end of the question to alpha")
+		sendWaitIn(a.ended, out)
 	})
 	first := a.call("c1", "")
 	sendWait(t, asked, "the question to alpha")
@@ -178,7 +178,7 @@ func TestSendPerLaunchRateAcrossLeads(t *testing.T) {
 			if asked.Add(1) == 2 {
 				close(both)
 			}
-			sendWaitIn(t, both, "the second question")
+			sendWaitIn(a.ended, both)
 		})
 		toAlpha, toBeta := a.call(fmt.Sprintf("a%d", round), ""), a.callTo(beta, fmt.Sprintf("b%d", round), "")
 		r1, r2 := sendWait(t, toAlpha, "the reply of the send to alpha").receipt, sendWait(t, toBeta, "the reply of the send to beta").receipt
