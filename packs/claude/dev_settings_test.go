@@ -169,13 +169,19 @@ func TestDevGuardHookShebang(t *testing.T) {
 // All other settings are equal. A failure here after a change to the template
 // means that the dev profile needs the same decision.
 var devDifferences = map[string]struct{ template, dev string }{
-	// The template accepts only a managed list of tool servers but sets no
-	// list, and an unset list blocks no server.
-	"/allowedMcpServers": {"", `[]`},
+	// The dev agent kit sets these switches in the lead's environment. Its
+	// settings file gets them, and the refusal of every marketplace, in a step
+	// of its own, because a row of the send table is bound to the hash of that
+	// file.
+	"/strictKnownMarketplaces":                                  {`[]`, ""},
+	"/env/CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":             {`"1"`, ""},
+	"/env/CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": {`"1"`, ""},
+	"/env/DISABLE_ERROR_REPORTING":                              {`"1"`, ""},
+	"/env/DISABLE_TELEMETRY":                                    {`"1"`, ""},
+	"/env/DISABLE_UPDATES":                                      {`"1"`, ""},
 
-	"/disableClaudeAiConnectors": {"", `true`},
-	"/syncClaudeAiPlugins":       {"", `false`},
-	"/syncClaudeAiSkills":        {"", `false`},
+	"/syncClaudeAiPlugins": {"", `false`},
+	"/syncClaudeAiSkills":  {"", `false`},
 
 	// Publishing an artifact is a way out through the account.
 	"/enableArtifact": {"", `false`},
@@ -189,7 +195,7 @@ var devDifferences = map[string]struct{ template, dev string }{
 	// Two slashes start an absolute path in a rule. Nobody can answer a
 	// question or approve a plan, so the three tools that open such a dialog
 	// are denied by name, whatever denyInsteadOfPrompting leaves out.
-	"/permissions/deny":                   {"", `["Read(/` + profile.ConfigInside(profile.Claude) + `/.credentials.json)","WebFetch","WebSearch","AskUserQuestion","EnterPlanMode","ExitPlanMode"]`},
+	"/permissions/deny":                   {`["WebFetch","WebSearch"]`, `["Read(/` + profile.ConfigInside(profile.Claude) + `/.credentials.json)","WebFetch","WebSearch","AskUserQuestion","EnterPlanMode","ExitPlanMode"]`},
 	"/permissions/defaultMode":            {`"default"`, `"acceptEdits"`},
 	"/permissions/denyInsteadOfPrompting": {"", `true`},
 }
@@ -239,11 +245,14 @@ func TestDevSettings(t *testing.T) {
 	}
 }
 
+// settingsTemplate is the pack's one template.
+const settingsTemplate = "2.1.332.tmpl"
+
 // templateSettings is the managed settings of the pack's template rendered with
 // no hook rows, by the functions and fields that hookrender gives it.
 func templateSettings(t *testing.T) map[string]any {
 	t.Helper()
-	const name = "2.1.332.tmpl"
+	const name = settingsTemplate
 	tmpl, err := template.New(name).Option("missingkey=error").Funcs(template.FuncMap{
 		"quote":   func(s string) (string, error) { b, err := json.Marshal(s); return string(b), err },
 		"seconds": func(ms int32) int32 { return ms / 1000 },

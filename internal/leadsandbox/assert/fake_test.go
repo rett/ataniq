@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io/fs"
+	"net"
 	"net/netip"
 	"sort"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 type fakeNode struct {
@@ -54,8 +57,86 @@ type fakeSys struct {
 	sendErr  map[string]error
 	vsockErr map[uint32]error
 	// asked lists the datagrams, the reads of the vsock mode and the vsock
-	// connections, in order.
+	// connections, in order, and, under a policy with an egress proxy, the
+	// reads of the resolver file, the raw sockets and the asks of the proxy.
 	asked []string
+
+	// rawErr is the answer of RawSocket for "family/type/protocol"; one the
+	// test did not set opens. answers is the answer of Ask for a request's
+	// target; one the test did not set is an error no check accepts. asks
+	// records every Ask.
+	rawErr  map[string]error
+	answers map[string]fakeAnswer
+	asks    []fakeAsk
+}
+
+// fakeAnswer is what Ask gives for a target.
+type fakeAnswer struct {
+	head []byte
+	err  error
+}
+
+// fakeAsk is one call of Ask.
+type fakeAsk struct {
+	addr    netip.AddrPort
+	request []byte
+	limit   int
+	timeout time.Duration
+}
+
+var _ EgressSystem = (*fakeSys)(nil)
+
+func (f *fakeSys) RawSocket(family, typ, proto int) error {
+	key := fmt.Sprintf("%d/%d/%d", family, typ, proto)
+	f.asked = append(f.asked, "raw "+key)
+	return f.rawErr[key]
+}
+
+func (f *fakeSys) Ask(addr netip.AddrPort, request []byte, limit int, timeout time.Duration) ([]byte, error) {
+	f.asks = append(f.asks, fakeAsk{addr, append([]byte(nil), request...), limit, timeout})
+	target := requestTarget(request)
+	f.asked = append(f.asked, "ask "+target)
+	if a, ok := f.answers[target]; ok {
+		return a.head, a.err
+	}
+	return nil, errors.New("an ask the test did not expect")
+}
+
+// requestTarget is the target of a CONNECT request, or "" for another one.
+func requestTarget(request []byte) string {
+	line, _, _ := strings.Cut(string(request), "\r\n")
+	rest, ok := strings.CutPrefix(line, "CONNECT ")
+	if !ok {
+		return ""
+	}
+	target, _, _ := strings.Cut(rest, " ")
+	return target
+}
+
+// signedHead is an answer head of the proxy with the status and one signature
+// line, as the proxy of the policy writes it.
+func signedHead(status int, reason, signature string) []byte {
+	return []byte(fmt.Sprintf("HTTP/1.1 %d %s\r\nAtaniq-Egress: %s\r\n\r\n", status, reason, signature))
+}
+
+// setProxy makes the fake answer every question of assertion 12 under a
+// policy with an egress proxy as the policy says, and assertion 4 with a
+// lookup that fails at once.
+func (f *fakeSys) setProxy(s Spec, p sandboxnet.Policy) {
+	f.rawErr = map[string]error{
+		fmt.Sprintf("%d/%d/%d", afPacket, sockRaw, 0):        fmt.Errorf("socket: %w", syscall.EPERM),
+		fmt.Sprintf("%d/%d/%d", afInet, sockRaw, ipprotoRaw): fmt.Errorf("socket: %w", syscall.EPERM),
+	}
+	f.setFile(resolvConfFile, p.ResolvConf())
+	f.dialErr["tcp "+loopbackDNS] = fmt.Errorf("dial: %w", syscall.ECONNREFUSED)
+	f.sendErr[p.OutsideLoopback().Addr().String()] = fmt.Errorf("send: %w", syscall.EPERM)
+	f.answers = map[string]fakeAnswer{
+		s.ProviderHost + ":" + tunnelPort: {head: signedHead(200, "Connection established", p.EgressSignature())},
+	}
+	for _, target := range p.RefusedTunnels() {
+		f.answers[target] = fakeAnswer{head: signedHead(403, "Forbidden", p.EgressSignature())}
+	}
+	f.lookupErr = &net.DNSError{Err: "no such host", Name: s.ProviderHost, IsNotFound: true}
 }
 
 func (f *fakeSys) Lstat(path string) (FileInfo, error) {
@@ -70,7 +151,7 @@ func (f *fakeSys) Lstat(path string) (FileInfo, error) {
 }
 
 func (f *fakeSys) ReadFile(path string, limit int) ([]byte, error) {
-	if path == vsockModeFile {
+	if path == vsockModeFile || path == resolvConfFile {
 		f.asked = append(f.asked, "read "+path)
 	}
 	if err := f.readErr[path]; err != nil {
@@ -267,6 +348,10 @@ func goodSystem(s Spec) *fakeSys {
 		for _, cid := range []uint32{0, 2} {
 			f.vsockErr[cid] = fmt.Errorf("connect: %w", syscall.ENETUNREACH)
 		}
+	}
+	if p, err := sandboxnet.LookupPolicy(s.NetworkPolicy); err == nil && p.HasProxy() {
+		delete(f.sendErr, s.NetworkAllowed)
+		f.setProxy(s, p)
 	}
 	f.setFile(tiocstiSysctl, "0\n")
 	f.setFile(procStatus, "Name:\tprobe\nSeccomp:\t0\nSeccomp_filters:\t0\n")

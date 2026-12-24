@@ -1,0 +1,27 @@
+Allow: [::1/128]
+AllowedSentinel: 192.0.2.1
+CardEgressRevision: "2"
+CardText: "IPv4 internet open; private, metadata and host addresses denied; checked at start"
+DeniedIPv6Sentinel: 2001:db8::9
+DeniedSentinels: [10.0.0.9 100.64.0.9 169.254.0.9 172.16.0.9 192.0.0.19 192.168.0.9 198.18.0.9 168.63.129.16]
+DenyIPv4: [0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 168.63.129.16/32 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4]
+DenyIPv6: [::/0]
+EgressSignature: ""
+HasProxy: false
+Name: "drop-local/1"
+NoProxy: ""
+OutsideLoopback: none
+PastaArgs: ["-f" "-q" "--config-net" "-t" "none" "-u" "none" "-T" "none" "-U" "none" "--no-map-gw" "-4" "--dns-forward" "192.0.2.53" "--dns-host" "127.0.0.53" "--"]
+Provable: true
+ProxyHostAddr: none
+ProxyHostPort: 0
+ProxyNSAddr: none
+ProxyNSPort: 0
+ProxyURL: ""
+Ready: true
+RefusalProbe: ""
+RefusedTunnels: []
+ResolvConf: "nameserver 192.0.2.53\n"
+SentinelPort: 9
+TunnelDigest: ""
+TunnelHosts: []

@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // MaxManagedSettingsBytes is the most of the managed-settings file that is
@@ -29,12 +30,14 @@ const (
 
 // RunInside runs the inside checks, assertions 1 to 8, 11 and 12, in order,
 // over the system, and returns the report. It never panics on what a system
-// returns and it never writes a file or a byte on a connection: it asks, with
-// Lstat, ReadFile, Mounts, MountID, Identity, DirEmpty, DirNames, Environ, Dial,
-// LookupHost, Writable and, for assertion 12 of a policy that limits,
-// SendDatagram and VsockConnect. A check that cannot be made is not-checked,
-// with the reason. The probe never issues TIOCSTI: assertion 5 reads the sysctl
-// and the seccomp mode of the process.
+// returns and it never writes a file: it asks, with Lstat, ReadFile, Mounts,
+// MountID, Identity, DirEmpty, DirNames, Environ, Dial, LookupHost, Writable
+// and, for assertion 12 of a policy that limits, SendDatagram and
+// VsockConnect, and of a policy with an egress proxy also RawSocket and Ask of
+// EgressSystem. Ask is the one way it sends bytes on a connection: one request
+// each to the policy's egress proxy, on loopback. A check that cannot be made
+// is not-checked, with the reason. The probe never issues TIOCSTI: assertion 5
+// reads the sysctl and the seccomp mode of the process.
 //
 // The spec should have passed Validate (DecodeSpec does it). If it has not,
 // every result is not-checked, with the refusal as the reason.
@@ -458,12 +461,25 @@ func (c *checker) loopback() Result {
 	return t.result(3, strings.Join(shown, "; "))
 }
 
-// 4. A provider host name resolves.
+// 4. A provider host name resolves. Under a policy with an egress proxy there
+// is no DNS inside, and the name must not resolve: the proxy resolves the
+// tunnel hosts. The lookup must then fail at once, with an error that is not a
+// timeout: an address, or no answer in time, fails the assertion.
 func (c *checker) provider() Result {
 	addrs, err := c.sys.LookupHost(c.spec.ProviderHost, c.spec.ResolveTimeout())
 	var ne net.Error
+	timeout := errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout()
+	if p, perr := sandboxnet.LookupPolicy(c.spec.NetworkPolicy); perr == nil && p.HasProxy() {
+		switch {
+		case err == nil:
+			return result(4, StatusFailed, "%q gave %d addresses: names resolve inside; the policy says no name lookup", c.spec.ProviderHost, len(addrs))
+		case timeout:
+			return result(4, StatusFailed, "%q: the lookup got no answer in time, and under the policy it fails at once: %v", c.spec.ProviderHost, err)
+		}
+		return result(4, StatusOK, "%q does not resolve, as the policy says: %v", c.spec.ProviderHost, err)
+	}
 	switch {
-	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout():
+	case timeout:
 		// No answer is not an answer: the question was not asked. This is the
 		// result the spec's optional list can excuse.
 		return result(4, StatusNotChecked, "%q: the lookup got no answer: %v", c.spec.ProviderHost, err)

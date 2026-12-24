@@ -233,12 +233,13 @@ func init() {
 }
 
 // TestNewFillsTheKernelReaders shows that a Config with no reader of the ptrace
-// floor or of the vsock mode, as the command's is, gets the production ones.
+// floor, of the vsock mode or of the unprivileged port start, as the command's
+// is, gets the production ones.
 func TestNewFillsTheKernelReaders(t *testing.T) {
 	rg := newRig(t)
 	rg.srv.Close()
 	cfg := rg.cfg
-	cfg.PtraceScope, cfg.VsockMode = nil, nil
+	cfg.PtraceScope, cfg.VsockMode, cfg.UnprivPortStart = nil, nil, nil
 	srv, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -250,6 +251,7 @@ func TestNewFillsTheKernelReaders(t *testing.T) {
 	}{
 		{"PtraceScope", srv.cfg.PtraceScope, ReadPtraceScope},
 		{"VsockMode", srv.cfg.VsockMode, ReadVsockMode},
+		{"UnprivPortStart", srv.cfg.UnprivPortStart, ReadUnprivPortStart},
 	} {
 		if reflect.ValueOf(c.got).Pointer() != reflect.ValueOf(c.want).Pointer() {
 			t.Errorf("New does not fill a nil %s with Read%s", c.name, c.name)

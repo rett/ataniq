@@ -29,10 +29,13 @@
 //     kernel with access(W_OK) and read from the read-only flag of the mount
 //     that statx names, and both must say read-only (or, for the two parent
 //     folders the lead writes, both must say writable). They never issue
-//     TIOCSTI, never send a byte on a connection, and start no process: the
-//     package imports no os/exec. Assertion 12 sends one empty datagram to
-//     each sentinel of the network policy and asks for two vsock connections
-//     that must be refused.
+//     TIOCSTI and start no process: the package imports no os/exec.
+//     Under a policy without an egress proxy, assertion 12 sends one empty
+//     datagram to each sentinel of the network policy and asks for two vsock
+//     connections that must be refused; under a policy with one it asks more
+//     (see below). The one way a check sends bytes on a connection is
+//     [EgressSystem]'s Ask, under a policy with an egress proxy only, and only
+//     to that proxy on loopback.
 //   - The outside checks (assertions 9 and 10, and the outside halves of 1, 3,
 //     5 and 7): [CheckRoleLockAndLingering], [CheckQualification],
 //     [CheckHolderBinds], [CheckCanary], [CheckTIOCSTIOutside] and
@@ -269,6 +272,19 @@
 //     that is ok, and the host is not asked, since the kernel would send that
 //     request to loopback. A connection that is made or in progress fails the
 //     assertion; any other answer is not-checked.
+//   - Under a policy with an egress proxy there is no allowed address, and
+//     assertion 12 has five parts, in this order in its detail: vsock as
+//     above; the datagrams to the denied addresses alone; a packet socket and
+//     a raw IPv4 socket, which must give EPERM; no DNS (the resolver file is
+//     the policy's byte for byte, 127.0.0.1:53 refuses a connection, and the
+//     policy's outside loopback address refuses a datagram with EPERM); and
+//     the forwarded proxy port, which must open a tunnel to the provider host
+//     and refuse each of the policy's refused tunnels, each answer signed for
+//     the policy. Through the last four parts any answer that does not prove
+//     the limit fails the assertion, and no detail quotes the proxy's answer.
+//     The checks need [EgressSystem] for this: a [System] without it fails
+//     the assertion. Assertion 4 then requires that the provider host does
+//     not resolve: an address or a timeout fails it.
 //   - What assertion 12 does not show. UDP gives no answer: sent means only
 //     that the kernel took the datagram. The check says nothing about the
 //     host's own address, which pasta copies inside, so that a send to it
@@ -285,7 +301,9 @@
 //     comparison of the lists.
 //   - Assertion 12 sends real datagrams. The allowed one leaves the host at
 //     every managed start, and in a start without the filter the denied ones
-//     are sent too, before the start is refused.
+//     are sent too, before the start is refused. Under a policy with an egress
+//     proxy, the proxy opens one real tunnel to the provider host at every
+//     start, and three refused tunnels are asked for.
 //   - Assertion 12 needs AF_INET6 and AF_VSOCK sockets inside, and it is strict
 //     by decision. A kernel without IPv6 (ipv6.disable=1), or a seccomp filter
 //     that refuses either family, leaves it not-checked and so refuses every

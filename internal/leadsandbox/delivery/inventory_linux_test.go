@@ -23,9 +23,9 @@ func TestInventoryDelivery(t *testing.T) {
 	for _, pin := range []inventoryPin{
 		{
 			version:     "2.1.332",
-			golden:      "b8ab1ac952624d365ce652dab697c7b820083082ec66865226477b85a41af91b",
+			golden:      "23067c1217154676c9e96833066caac6280418a5da356a8d5a6a7e7c256b5297",
 			declaration: "c78cee3a4cb9fa3476b47caa19784edce0203a82b9a9ac971ff47e80b5d8213e",
-			counts:      Evidence{Files: 7, Folders: 3, Stores: 1, Bytes: 9198},
+			counts:      Evidence{Files: 7, Folders: 3, Stores: 1, Bytes: 9564},
 		},
 		{
 			version:     "0.172.0",
