@@ -37,6 +37,8 @@ import (
 //     due waits for a quiet point, the timekeeper wakes once a second.
 //   - It gets no still picture (see SnapshotStill), because a recording holds
 //     only screens that output can follow.
+//   - It never gets a History: the recent rows stay in memory and go to no
+//     file.
 //
 // A recorder that reads too slowly, or not at all, is treated as any slow
 // client: an overflow resyncs it once and then drops it as too slow, a socket

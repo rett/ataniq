@@ -40,8 +40,10 @@ func (w *stallWriter) Write(p []byte) (int, error) {
 
 // sender is the one goroutine that writes to a client's socket. It takes the
 // frames from the queue in order, encodes them off the hub lock and writes
-// them. When the client is removed or the session is over it writes the last
-// notice, if there is one, and closes the connection.
+// them. A History that cannot be encoded is counted and dropped, and the queue
+// goes on: a view never ends because of its older rows. When the client is
+// removed or the session is over it writes the last notice, if there is one,
+// and closes the connection.
 func (c *client) sender() {
 	s := c.s
 	defer s.senderReturned(c)
@@ -61,14 +63,18 @@ func (c *client) sender() {
 		s.mu.Unlock()
 		if have {
 			p, err := it.payload()
-			if err == nil {
-				err = w.WriteFrame(it.typ, p)
+			if err != nil && it.typ == wire.TypeHistory {
+				s.count(cntSnapshotErrors)
+			} else {
+				if err == nil {
+					err = w.WriteFrame(it.typ, p)
+				}
+				if err != nil {
+					s.senderFailed(c, err)
+					return
+				}
 			}
-			if err != nil {
-				s.senderFailed(c, err)
-				return
-			}
-			if it.snap {
+			if it.last {
 				s.mu.Lock()
 				c.snapUnsent = false
 				s.mu.Unlock()

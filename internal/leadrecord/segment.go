@@ -102,7 +102,7 @@ func (o *order) check(at time.Duration, typ byte) error {
 		}
 	default:
 		// This includes a Welcome, which belongs to one connection, and a
-		// History, which no holder sends yet.
+		// History, which the holder never gives its recorder.
 		return fmt.Errorf("frame type 0x%02x does not belong in a recording", typ)
 	}
 	return nil

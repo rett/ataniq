@@ -55,8 +55,14 @@
 // [DecodeHistory]). Its decoder is strict and bounded ([MaxHistoryPayload],
 // [MaxHistoryRows], [MaxHistoryRowBytes]) and another version is
 // [ErrHistoryVersion]; [History.Fit] cuts a ring that is over the caps from
-// its oldest end and says so in the oldest number. The holder does not send
-// the frame yet, and a client treats one as out of order.
+// its oldest end and says so in the oldest number.
+//
+// The holder sends the frame directly after a Snapshot, a still picture
+// included, when its pane keeps a ring and the ring has rows. Its position
+// equals the Snapshot's. Only a viewer gets it: a writer and the holder's
+// recorder do not. No field of the Hello or the Welcome tells a client of the
+// frame, and a client that does not take it treats one as out of order: such a
+// client is not given a holder whose pane keeps a ring.
 //
 // # Protocol errors
 //

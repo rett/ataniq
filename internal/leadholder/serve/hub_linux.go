@@ -25,18 +25,21 @@ const _ = uint(wire.MaxSnapshotData - sessionpane.MaxSnapshotBytes)
 const posLen = 8
 
 // item is one queued frame. An Output or Snapshot item holds the raw data and
-// its position (the sender encodes the payload, off the hub lock); any other
-// item holds its encoded payload in data.
+// its position, and a History item holds the rows in hist (the sender encodes
+// the payload, off the hub lock); any other item holds its encoded payload in
+// data.
 type item struct {
 	typ  byte
 	pos  uint64
 	data []byte
-	snap bool // a snapshot: not counted against the queue's bound
+	hist *wire.History // the rows of a History, shared with the pane and never written; not counted either
+	snap bool          // a snapshot: not counted against the queue's bound
+	last bool          // the picture it belongs to is out once it is written: snapUnsent ends
 }
 
 func (it *item) cost() int {
 	switch {
-	case it.snap:
+	case it.snap, it.hist != nil:
 		return 0
 	case it.typ == wire.TypeOutput:
 		return posLen + len(it.data)
@@ -50,6 +53,8 @@ func (it *item) payload() ([]byte, error) {
 		return wire.EncodeOutput(it.pos, it.data)
 	case wire.TypeSnapshot:
 		return wire.EncodeSnapshot(it.pos, it.data)
+	case wire.TypeHistory:
+		return wire.EncodeHistory(*it.hist)
 	}
 	return it.data, nil
 }
@@ -90,7 +95,7 @@ type client struct {
 	noticed      bool       // the snapshot-waiting notice was sent
 	still        stillState // what became of the still picture of this wait
 	streaming    bool       // gets Output from now on
-	snapUnsent   bool       // a snapshot is queued or being written
+	snapUnsent   bool       // a snapshot, or a still picture or its History, is queued or being written
 	lastOverflow time.Time
 	nextCheck    time.Time
 	viewerLogged bool
@@ -101,6 +106,10 @@ type client struct {
 	fin          []byte // encoded Notice to write last, best effort
 	reason       string // why the client left
 }
+
+// getsHistory is whether the client gets the recent rows after a snapshot: a
+// viewer does, a writer and the recorder do not.
+func (c *client) getsHistory() bool { return c.role == wire.RoleViewer && !c.recorder }
 
 func (c *client) poke() {
 	select {
@@ -291,8 +300,10 @@ func (s *Server) pointLocked(p *sessionpane.Pane, end uint64, now time.Time) {
 	}
 	var ready []*client
 	for c := range s.clients {
-		// A client whose still picture is not written out yet is looked at
-		// later, so that no second screen is queued behind it.
+		// A client whose still picture, with its recent rows, is not written
+		// out yet is looked at later, so that no second screen is queued
+		// behind it: that snapshot would be unsent for as long as the rows
+		// take, and output in that time would end the client as too slow.
 		if !c.wantSnap || c.snapUnsent {
 			continue
 		}
@@ -373,9 +384,27 @@ func checkSnapshotLen(buf []byte, err error) error {
 	return err
 }
 
+// recentHistory is the recent rows that p keeps, as a History of position end
+// cut to the caps of the frame, or nil when p has none. The rows are shared
+// with the pane and must not be changed.
+func recentHistory(p *sessionpane.Pane, end uint64) *wire.History {
+	r := p.Recent()
+	if len(r.Entries) == 0 {
+		return nil
+	}
+	h := wire.History{Position: end, Oldest: r.Oldest, Approximate: r.Approximate, Entries: make([]wire.HistoryEntry, len(r.Entries))}
+	for i, e := range r.Entries {
+		h.Entries[i] = wire.HistoryEntry{Row: e.Row, Omitted: uint32(e.Omitted)}
+	}
+	h = h.Fit()
+	return &h
+}
+
 // stillLocked queues the still picture that AppendStill gave, buf and err, for
 // client c, which goes on waiting for its snapshot point: it does not stream
-// and gets no Check. A picture that failed costs the client nothing.
+// and gets no Check. A viewer gets the pane's recent rows with it: they have
+// scrolled off, so the sequence that is open changes none of them. A picture
+// that failed costs the client nothing and brings no rows.
 func (s *Server) stillLocked(c *client, end uint64, buf []byte, err error) {
 	if checkSnapshotLen(buf, err) != nil {
 		c.still = stillFailed
@@ -384,14 +413,26 @@ func (s *Server) stillLocked(c *client, end uint64, buf []byte, err error) {
 	}
 	c.still = stillQueued
 	s.count(cntStillPictures)
-	s.pushScreenLocked(c, end, buf)
+	var hist *wire.History
+	if c.getsHistory() {
+		hist = recentHistory(s.pane, end)
+	}
+	s.pushScreenLocked(c, end, buf, hist, true)
 }
 
 // pushScreenLocked queues a screen of position end and the frames that go with
-// it.
-func (s *Server) pushScreenLocked(c *client, end uint64, buf []byte) {
+// it, first the recent rows when hist is not nil. still is whether the screen
+// is a still picture. Then snapUnsent lasts until its rows are out too, so that
+// the next snapshot does not wait behind them. After an ordinary snapshot it
+// ends with the Snapshot frame: the client streams already, and an overflow
+// while the rows are written is an ordinary one.
+func (s *Server) pushScreenLocked(c *client, end uint64, buf []byte, hist *wire.History, still bool) {
 	c.snapUnsent = true
-	s.pushLocked(c, item{typ: wire.TypeSnapshot, pos: end, data: buf, snap: true}, true)
+	histLast := still && hist != nil
+	s.pushLocked(c, item{typ: wire.TypeSnapshot, pos: end, data: buf, snap: true, last: !histLast}, true)
+	if hist != nil {
+		s.pushLocked(c, item{typ: wire.TypeHistory, hist: hist, last: histLast}, true)
+	}
 	s.pushLocked(c, item{typ: wire.TypeModes, data: s.modesPayload}, true)
 	s.pushLocked(c, item{typ: wire.TypeSize, data: s.sizePayload}, true)
 	s.pushLocked(c, item{typ: wire.TypeState, data: s.statePayload}, true)
@@ -403,7 +444,8 @@ func (s *Server) pushScreenLocked(c *client, end uint64, buf []byte) {
 // snapshotLocked takes one snapshot at the point and queues it, with the
 // frames that go with it, for each client in ready. A client that has a still
 // picture of this wait is told first that a new snapshot follows. One that has
-// none is not: the notice means that the screen it has is out of date.
+// none is not: the notice means that the screen it has is out of date. The
+// pane's recent rows are read once, and only when a viewer is in ready.
 func (s *Server) snapshotLocked(p *sessionpane.Pane, end uint64, now time.Time, ready []*client, getDigest func() string) {
 	buf, err := p.AppendSnapshot(make([]byte, 0, s.snapHint))
 	if err = checkSnapshotLen(buf, err); err != nil {
@@ -419,6 +461,10 @@ func (s *Server) snapshotLocked(p *sessionpane.Pane, end uint64, now time.Time, 
 	}
 	s.snapHint = len(buf)
 	digest := getDigest()
+	var recent *wire.History
+	if slices.ContainsFunc(ready, (*client).getsHistory) {
+		recent = recentHistory(p, end)
+	}
 	for _, c := range ready {
 		if c.still == stillQueued {
 			if it, ok := s.notice(wire.ReasonResync, "the output reached a quiet point; a new snapshot follows"); ok {
@@ -427,7 +473,11 @@ func (s *Server) snapshotLocked(p *sessionpane.Pane, end uint64, now time.Time, 
 		}
 		c.wantSnap, c.streaming = false, true
 		s.count(cntSnapshotsTaken)
-		s.pushScreenLocked(c, end, buf)
+		var hist *wire.History
+		if c.getsHistory() {
+			hist = recent
+		}
+		s.pushScreenLocked(c, end, buf, hist, false)
 		if s.pushCheckLocked(c, end, digest, now) {
 			s.count(cntChecks)
 		}
