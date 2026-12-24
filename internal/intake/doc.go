@@ -214,6 +214,24 @@
 // The lead mode is unchanged: a [Request] without Merge takes a tip under
 // refs/leads/ only, and a pin is refused there as a ref name.
 //
+// # Under a policy
+//
+// A review is made in one of two modes. Without a policy (Ordinary nil,
+// OrdinaryID empty, Strict false) it is the review above, and its digest is
+// what it always was. Under a project's policy the command sets
+// [Request.Ordinary] to the policy's list of ordinary paths and
+// [Request.OrdinaryID] to the policy's digest, and sets [Request.Strict]. A
+// changed path that is not on the list, and a regular file with an execute
+// bit on either side, get the flag exec-config in the net change, and the
+// flag history-only when they are only in the change of some commit of the
+// branch. An odd path gets [FlagOddPath] on a lead branch too. The built-in
+// rules and [Request.Rules] still apply. [JudgeEntry] is the judgement of one
+// entry by itself, and every listing that judges entries one by one calls it.
+// Both Strict and OrdinaryID are in the digest, so a sign-off made in one
+// mode, or under one list, cannot integrate a review made in another. The
+// policy itself, and the verdict whether a change is ordinary, are package
+// policy's; this package does not import it.
+//
 // # The summary
 //
 // [Summarize] gives the fuller account that the owner's card shows, from the
@@ -232,8 +250,9 @@
 // path: bytes that are not UTF-8, a control or invisible character, a colon, a
 // "~" and a digit, or a form that is not NFC. The module carries no
 // normalization tables, so the NFC test is a superset (it also flags a path
-// with a combining mark that is in form C). Merge mode flags such a path
-// [FlagOddPath], so it needs its own sign-off whatever the matcher says of it.
+// with a combining mark that is in form C). Merge mode and the strict review
+// flag such a path [FlagOddPath], so it needs its own sign-off whatever the
+// matcher says of it.
 //
 // # What it does not do
 //
