@@ -62,15 +62,18 @@
 #
 # A Claude lead's workspace holds a login of the owner's account. From the
 # sign-in until the workspace is gone no agent, the lead included, opens,
-# searches, copies or archives the config folder or anything else below the
-# workspace's state folder. Root could, and only these steps of the owner,
-# typed as root through the workload user, do: sign-in itself (an ls -A
-# of the config folder and the client's sign-in), sign-in-check (a stat of the
-# login file, an ls -A of the config folder, a grep of its first-run entry and
-# the client's auth status), renew-swap (one stat of the config folder and one
-# move of the new login into it) and remove-login (an rm of the stored login,
-# with a test of that name before and after). A failed start is
-# searched through the journals of the holder, the launcher and the daemon.
+# searches, copies or archives the config folder, anything else below the
+# workspace's state folder, or anything in WORKSPACE/sign-in, the fresh folder
+# of a renewal. In that fresh folder only the owner's steps renew-sign-in,
+# renew-swap and renew-call-off act. Below the state folder root could, and
+# only these steps of the owner, typed as root through the workload user, do:
+# sign-in itself (an ls -A of the config folder and the client's sign-in),
+# sign-in-check (a stat of the login file, an ls -A of the config folder, a
+# grep of its first-run entry and the client's auth status), renew-swap (one
+# stat of the config folder and one move of the new login into it) and
+# remove-login (an rm of the stored login, with a test of that name before and
+# after). A failed start is searched through the journals of the holder, the
+# launcher and the daemon.
 #
 # Exit status: 0 done (the self-test: all checks passed); 1 the self-test
 # failed, or a write failed after OUT was made (failed: DETAIL, OUT kept);
@@ -208,19 +211,19 @@ K_HOOK_DIR=qargi-standin # the guard hook's folder below the agents folder; the 
 K_PASTA_NAME=pasta # the copy of the file --pasta leads to is named pasta so that passt runs as pasta
 K_SANDBOX_PROFILE='ataniq lead sandbox' # the card's sandbox.profile
 K_SANDBOX_REVISION=5 # internal/leadsandbox/profile Version, the card's sandbox.revision
-K_EGRESS='IPv4 internet open; private, metadata and host addresses denied; checked at start' # the card's sandbox.egress: the card text of drop-local/1, internal/leadsandbox/sandboxnet; the holder refuses another
-K_EGRESS_REVISION=2 # the card's sandbox.egress_revision: the card revision of the same policy
+K_EGRESS='HTTPS only to 2 provider hosts (list 1550e2ea) via host proxy; no DNS; checked at start' # the card's sandbox.egress: the card text of provider-only/1, internal/leadsandbox/sandboxnet; the holder refuses another
+K_EGRESS_REVISION=3 # the card's sandbox.egress_revision: the card revision of the same policy
 K_BUDGET='stand-in: no provider calls' # the card's budget
 K_CARD_NAME=standin # the card's provider.name
 K_CARD_MODE=none # the card's provider.permission_mode
 K_CARD_CLASS=stand-in # the card's provider.class
 # The profile digest of the golden inputs: the digest the holder computes from
 # them. It holds no host path, role, project or provider host, so one constant
-# for each profile serves every project on the host. The stand-in's holds the
-# render gate row, which sources.render_gate_dir (dev.names RENDER_RUN) adds to
-# its inputs only. No digest is computed here: a test of
+# for each profile serves every project on the host. It covers the network
+# policy, provider-only/1, with the proxy variables that the profile itself sets
+# for the agent; the kit names none. No digest is computed here: a test of
 # internal/leadholder/sandboxstart holds both to ProfileDigest.
-K_PROFILE_DIGEST=9edbf5b0baac3cf4883fd2f5da8b118f239cd6f536e010f544ad83bbaf6060fa
+K_PROFILE_DIGEST=531f77776b9474ccbc4108e436459e31f1cb1bdd0f1bbf79a253ad5d8a777d6a
 # The paragraph that ends the instructions of every lead, after one empty line:
 # the stand-in's sentence or the Claude lead's task comes first. It is the same
 # for every lead, and no text of a command line or a file becomes part of it.
@@ -242,7 +245,11 @@ K_CLAUDE_EFFORT=medium # agent.argv
 K_CLAUDE_MODE=acceptEdits # agent.argv, the card's provider.permission_mode and the settings' defaultMode
 K_CLAUDE_CLASS=accept-edits # the card's provider.class: the launch policy's class of that mode
 K_CLAUDE_PROMPT='Do the task in your user instructions now. Commit the result on this branch, show the commit and the check result, then stop.' # agent.argv, last
-K_CLAUDE_ENV='"DISABLE_UPDATES=1","DISABLE_INSTALLATION_CHECKS=1","DISABLE_TELEMETRY=1","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","CLAUDE_CODE_NO_FLICKER=1"' # agent.env; the last selects the renderer the screen recogniser reads (canary-prepare.sh, pass B)
+# Three of the switches below turn off the automatic plugin marketplace of the
+# client, its error reports and the crash uploads of its runtime. The last of
+# the three is an enable switch, so it is 0. They bind the client, not a
+# program the lead runs.
+K_CLAUDE_ENV='"DISABLE_UPDATES=1","DISABLE_INSTALLATION_CHECKS=1","DISABLE_TELEMETRY=1","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1","DISABLE_ERROR_REPORTING=1","BUN_ENABLE_CRASH_REPORTING=0","CLAUDE_CODE_NO_FLICKER=1"' # agent.env; the last selects the renderer the screen recogniser reads (canary-prepare.sh, pass B)
 K_CLAUDE_COLORTERM=truecolor # terminal.colorterm of canary pass B
 K_CLAUDE_LANG=C.UTF-8 # terminal.lang of canary pass B
 K_CLAUDE_WORK_INSIDE=/work # internal/leadsandbox/profile WorkRootInside; the lead's tree is WorkRootInside/PROJECT, the folder that the trust entry names
@@ -287,7 +294,7 @@ recordings-age-off root, lead
 # The digest of golden-claude/, as K_PROFILE_DIGEST is that of golden/. It
 # covers the settings' SHA-256, the version, the environment and the network
 # policy: a change of one needs a new value here and new goldens.
-K_CLAUDE_PROFILE_DIGEST=32d1664610cef1f972695fb635fd95d72c7cc181ef63a7d660e229b601d6cd29
+K_CLAUDE_PROFILE_DIGEST=516a944a14e1e85d02452ca32eaec7bf95bdbdb95450721c6408161737c74e12
 
 # The values of the update mode (--update). The prompt of --start continue is
 # this constant alone: no text of a command line or a file becomes part of it.
@@ -317,7 +324,7 @@ NL='
 TAB=$(printf '\t')
 IFS=" $TAB$NL"
 # The names dev.names must hold, each once.
-NAMES_WANT='MODE LIB_DIR CONFIG_DIR DAEMON_EXE PROBE_EXE WORKLOAD_PREFIX LAUNCHER_PROJECTS RENDER_RUN DESK_GROUP'
+NAMES_WANT='MODE LIB_DIR CONFIG_DIR DAEMON_EXE PROBE_EXE WORKLOAD_PREFIX LAUNCHER_PROJECTS DESK_GROUP'
 
 ERR=''
 ROOT=/
@@ -1332,8 +1339,9 @@ set_dests() {
 }
 
 # render_standin: the stand-in's own part of what render joins: its sources,
-# with one sample skill, and the parts of lead.json that differ. It opts in to
-# the render gate.
+# with one sample skill, and the parts of lead.json that differ. Neither agent
+# names a render gate (sources.render_gate_dir): the profile refuses one under
+# provider-only/1.
 render_standin() {
   R_SKILL='This sample skill belongs to the dev stand-in.'
   S_FILE_SHA=$(sha_text "$R_SKILL") || return 1
@@ -1344,7 +1352,6 @@ render_standin() {
   R_INS="This lead is the dev stand-in. It follows no instruction.$NL$NL$K_LEAD_MESSAGES"
   R_GI="[user]${NL}${TAB}name = Dev Stand-in${NL}${TAB}email = standin@invalid"
   R_GH="#!/bin/sh${NL}exit 0"
-  _gate=$(printf ',"render_gate_dir":"%s"' "$N_RENDER_RUN")
   _argv=$(printf '"%s/%s"' "$K_AGENT_INSIDE" "$V_NAME")
   _env=''
   _build="$V_NAME sha256:$R_AHASH"
@@ -1353,13 +1360,12 @@ render_standin() {
 }
 
 # render_claude: the same for the Claude lead: the pack's two files, the task and
-# the fixed paragraph as the instructions, no skill, since the sample one would
-# reach a real agent, and no render gate.
+# the fixed paragraph as the instructions, and no skill, since the sample one
+# would reach a real agent.
 render_claude() {
   R_MANIFEST='{"packs":[]}'
   R_MS=$T_MS R_GH=$T_GH R_INS="$T_TASK$NL$NL$K_LEAD_MESSAGES"
   R_GI="[user]${NL}${TAB}name = Ataniq lead ($S_PROJECT)${NL}${TAB}email = $S_PROJECT-lead@invalid"
-  _gate=''
   # --start continue: the client's --continue and the fixed prompt, a constant.
   _cont='' _prompt=$K_CLAUDE_PROMPT
   if [ "$A_START" = continue ]; then _cont='"--continue",' _prompt=$K_CLAUDE_CONTINUE_PROMPT; fi
@@ -1383,8 +1389,8 @@ render() {
   R_INNER=$(printf '{"version":1,"canary":false,"project":"%s","layout_role":"%s","state_root":"%s/state","runtime_root":"%s/run","runtime":"%s","runtime_version":"%s",' \
     "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$S_WS" "$K_RUNTIME" "$V_VERSION")
   R_INNER=$R_INNER$(printf '"executables":{"pasta":"%s","bwrap":"%s","probe":"%s"},' "$D_PASTA" "$A_BWRAP" "$D_PROBE")
-  R_INNER=$R_INNER$(printf '"sources":{"agent_install":"%s","managed_settings":"%s","managed_settings_sha256":"%s","managed_marker":"%s","lead_skills":"%s","instruction_file":"%s","git_identity_dir":"%s","qargi_install":"%s","qargi_records_inside":"%s","assignment_dir":"%s","projection_dir":"%s"%s},' \
-    "$D_AGENT_DIR" "$D_MS" "$_msh" "$K_MARKER" "$D_SKILLS" "$D_INS" "$D_GIDIR" "$D_HOOK_DIR" "$K_RECORDS_INSIDE" "$D_ASSIGN" "$D_PROJ" "$_gate")
+  R_INNER=$R_INNER$(printf '"sources":{"agent_install":"%s","managed_settings":"%s","managed_settings_sha256":"%s","managed_marker":"%s","lead_skills":"%s","instruction_file":"%s","git_identity_dir":"%s","qargi_install":"%s","qargi_records_inside":"%s","assignment_dir":"%s","projection_dir":"%s"},' \
+    "$D_AGENT_DIR" "$D_MS" "$_msh" "$K_MARKER" "$D_SKILLS" "$D_INS" "$D_GIDIR" "$D_HOOK_DIR" "$K_RECORDS_INSIDE" "$D_ASSIGN" "$D_PROJ")
   R_INNER=$R_INNER$(printf '"never_mounted":["%s","%s"],"provider_host":"%s","terminal":{%s},"time_limit_seconds":%s}' \
     "$K_NEVER_1" "$K_NEVER_2" "$A_PROVIDER" "$V_TERMINAL" "$K_TIME_LIMIT")
   R_LEAD=$(printf '{"version":3,"project":"%s","layout_role":"%s","workspace":"%s","inputs":%s,' "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$R_INNER")
@@ -1597,14 +1603,14 @@ steps() {
   cmd "install -o root -g root -m 0644 /dev/null $D_STAMP"
   start_step
   if [ "$AGENT" = claude ]; then
-    step renew-sign-in "only when the desk shows the lead stopped and both of its units gone. Before the login ends, the owner makes a new one for this lead in a fresh folder, $S_WS/sign-in, as the workload user. Use your own terminal on this host, not recorded, with no agent session attached. No lead could ever have written that folder: the binds of a lead's sandbox lie in root's sandbox inputs, the agents folder, the dev executable folder (the probe), host files below /etc, the render gate folder, below the state root $S_WS/state and in $S_WS/run/leads/$K_LAYOUT_ROLE/bound of the runtime root, and the fresh folder is below neither the state root nor the runtime root $S_WS/run. The first command lists every loaded unit of the managed prefix on this host, whatever its state, and then the line leads: listed. It must print that line and nothing else. Any listed unit, or an answer without that line, means stop: a unit's name does not tell which lead it belongs to, so the check is for the whole host. The second makes the fresh folder and must fail if the folder exists: then stop, and if an earlier renewal left it, do renew-call-off first. Before the third, write down the Claude Code entries on the account's page and note the time when you sign in. The third is the sign-in on the fresh folder, with the six names of sign-in. The client should show a sign-in address and ask for a code. If it asks for anything else, stop. Neither the address nor the code goes into a log, a chat or a file. Once the code was entered, count it as a sign-in, however the client ends. The fourth must print $S_WUID:$S_WGID 600 regular file. The fifth shows the state of the new login on your own terminal: note its end date, and renew again before it. The sixth lists the names in the fresh folder, never what they hold. It must show only .credentials.json and .claude.json, and may show the folder backups. On any other name do not go on to renew-swap or renew-call-off: end the new entry on the account's page, remove nothing by hand, and tell the lead the name, never the content. The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the second command fails. Then the new entry with the noted time must be on the account's page, and you must be able to tell it apart from the old one. On anything else do renew-call-off. No agent types this step."
+    step renew-sign-in "only when the desk shows the lead stopped and both of its units gone. Before the login ends, the owner makes a new one for this lead in a fresh folder, $S_WS/sign-in, as the workload user. Use your own terminal on this host, not recorded, with no agent session attached. No lead could ever have written that folder: the binds of a lead's sandbox lie in root's sandbox inputs, the agents folder, the dev executable folder (the probe), host files below /etc, the render gate folder, below the state root $S_WS/state and in $S_WS/run/leads/$K_LAYOUT_ROLE/bound of the runtime root, and the fresh folder is below neither the state root nor the runtime root $S_WS/run. The first command lists every loaded unit of the managed prefix on this host, whatever its state, and then the line leads: listed. It must print that line and nothing else. Any listed unit, or an answer without that line, means stop: a unit's name does not tell which lead it belongs to, so the check is for the whole host. The second makes the fresh folder and must fail if the folder exists: then stop, because an earlier renewal left it. If that renewal had printed the new login is in place, the lead's folder already holds that login: type only the third command of renew-swap again, and end no entry on the account's page for that folder. Otherwise do renew-call-off first. Once the words the sign-in folder is gone were printed, begin this step again. Before the third, write down the Claude Code entries on the account's page and note the time when you sign in. The third is the sign-in on the fresh folder, with the six names of sign-in. The client should show a sign-in address and ask for a code. If it asks for anything else, stop. Neither the address nor the code goes into a log, a chat or a file. Once the code was entered, count it as a sign-in, however the client ends. The fourth must print $S_WUID:$S_WGID 600 regular file. The fifth shows the state of the new login on your own terminal: note its end date, and renew again before it. The sixth lists the names in the fresh folder, never what they hold. It must show only .credentials.json and .claude.json, and may show the folder backups. On any other name do not go on to renew-swap or renew-call-off: end the new entry on the account's page, remove nothing by hand, and tell the lead the name, never the content. The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the second command fails. Then the new entry with the noted time must be on the account's page, and you must be able to tell it apart from the old one. On anything else do renew-call-off. No agent types this step."
     cmd "$_units"
     cmd "$S_W mkdir -m 0700 -- sign-in"
     cmd "$_fresh auth login"
     cmd "$S_W stat -c '%u:%g %a %F' -- sign-in/.credentials.json"
     cmd "$_fresh auth status --text"
     cmd "$S_W ls -A -- sign-in"
-    step renew-swap "only after renew-sign-in passed, while the lead is still stopped. The owner moves the new login, and only that file, onto the lead's login, as the workload user. The first command must again print only the line leads: listed. On anything else stop. The second checks that this mv knows --no-copy, so that it only renames and never copies, that the new login is a regular file of the workload user with mode 0600 and one link, not a link, and that the lead's config folder $_cfg is a folder, not a link. Then it renames the file onto the lead's login. A rename replaces a file or a link of that name and follows no link, and with --no-copy it fails when the two folders lie on different file systems. It must print exactly the words the new login is in place. On anything else nothing was moved: stop and do renew-call-off. If mv asks before it replaces a write-protected file, answer y. Nothing here reads a login. Below the state folder this step makes only the one stat of the config folder and the one move. The third removes the fresh folder, which may hold only what the client made there: .claude.json and the folder backups. It removes those and the folder, and must print exactly the words the sign-in folder is gone. If it names anything else, stop, remove nothing by hand, and tell the lead the name, never the content. The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the mkdir of renew-sign-in fails. Then start the lead with its usual start card: every start needs the seat decision. The first start shows whether the client takes the moved login. Nobody has seen that yet."
+    step renew-swap "only after renew-sign-in passed, while the lead is still stopped. The owner moves the new login, and only that file, onto the lead's login, as the workload user. The first command must again print only the line leads: listed. On anything else stop. The second checks that this mv knows --no-copy, so that it only renames and never copies, that the new login is a regular file of the workload user with mode 0600 and one link, not a link, and that the lead's config folder $_cfg is a folder, not a link. Then it renames the file onto the lead's login. A rename replaces a file or a link of that name and follows no link, and with --no-copy it fails when the two folders lie on different file systems. It must print exactly the words the new login is in place. On anything else nothing was moved: stop and do renew-call-off. If mv asks before it replaces a write-protected file, answer y. Nothing here reads a login. Below the state folder this step makes only the one stat of the config folder and the one move. The third removes the fresh folder, which may hold only what the client made there: .claude.json and the folder backups. It removes those and the folder, and must print exactly the words the sign-in folder is gone. If it names anything else, stop, remove nothing by hand, and tell the lead the name, never the content. The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the mkdir of renew-sign-in fails. Once the second command has printed its words, the new login is in place, whatever the third prints: do not do renew-call-off then, because it ends the new login. If the third did not print its words, keep this lead stopped until you have decided whether it may start. No bind of a lead's sandbox names the fresh folder, so a started lead cannot read what stays there. After the third command's words, or after your yes, start the lead with its usual start card: every start needs the seat decision. The first start shows whether the client takes the moved login. Nobody has seen that yet."
     cmd "$_units"
     cmd "$S_W sh -c 'case \$(mv --help) in *--no-copy*) ;; *) echo this mv has no --no-copy: nothing was moved >&2; exit 1 ;; esac && test ! -L \"\$0\" && test \"\$(stat -c \"%u %h %a %F\" -- \"\$0\")\" = \"$S_WUID 1 600 regular file\" && test \"\$(stat -c %F -- \"\$1\")\" = directory && mv --no-copy -T -- \"\$0\" \"\$1/.credentials.json\" && echo the new login is in place' sign-in/.credentials.json $_cfg"
     cmd "$S_W sh -c 'set -f && test ! -L \"\$0\" && test -d \"\$0\" && for n in \$(ls -A -- \"\$0\"); do case \$n in .claude.json | backups) ;; *) echo \"stop: \$0 holds \$n\" >&2; exit 1 ;; esac; done && rm -r -f -- \"\$0/.claude.json\" \"\$0/backups\" && rmdir -- \"\$0\" && echo the sign-in folder is gone' sign-in"
@@ -1636,7 +1642,7 @@ recording_steps() {
   cmd "chown -- $S_HUID:$N_DESK_GROUP $_rd"
   cmd "chmod 2750 -- $_rd"
   cmd "stat -c '%u:%G %a %F' -- $_rd"
-  step recordings-age "make the age rule of the recordings: one systemd-tmpfiles file of the kit's own name, $K_TMPFILES, root's with mode 0644, made only if it does not exist.$V_EARLY Its first line removes every file below a project's folder $K_AGE_DAYS days after its last write: the age rule also removes capture files $K_AGE_DAYS days after their last write. The two x lines keep only the period file and its temporary name, so a quiet month does not start a new week. When an earlier project's step made the file already, the first command fails at test ! -e: that is expected; the lead types the stat and the three checks only, and goes on when they print what they must. The second must print 0:0 644 regular file. The third is a dry run of the clean over this file alone: on the day of the step the dry run lists nothing, because no file is $K_AGE_DAYS days old; it shows only that the file is read, and names a line it cannot parse. A host whose systemd-tmpfiles knows no age-by prefix must not keep this file: the dry run fails there on the line, and the lead removes the file with rm -- $K_TMPFILES and stops. The fourth must print static and the fifth active: the clean timer runs 15 minutes after boot and then once a day. Nothing here starts or reloads a unit, and the dry run removes nothing.$_tail"
+  step recordings-age "make the age rule of the recordings: one systemd-tmpfiles file of the kit's own name, $K_TMPFILES, root's with mode 0644, made only if it does not exist.$V_EARLY Its first line removes every file below a project's folder $K_AGE_DAYS days after its last write: the age rule also removes capture files $K_AGE_DAYS days after their last write. The two x lines keep only the period file and its temporary name, so a quiet month does not start a new week. When an earlier project's step made the file already, the first command fails at test ! -e: that is expected; the lead types the stat and the three checks only, and goes on when they print what they must. The second must print 0:0 644 regular file. The third is a dry run of the clean over this file alone: on the day of the step the dry run lists nothing, because no file is $K_AGE_DAYS days old; it shows only that the file is read, and names a line it cannot parse. The dry run needs systemd 256 or later: an older systemd-tmpfiles does not know the option --dry-run. A host where the dry run fails, on the option or on a line of the file, must not keep this file: the lead removes the file with rm -- $K_TMPFILES and stops. The fourth must print static and the fifth active: the clean timer runs 15 minutes after boot and then once a day. Nothing here starts or reloads a unit, and the dry run removes nothing.$_tail"
   cmd "test ! -e $K_TMPFILES && test ! -L $K_TMPFILES && printf '%s\n' 'e $L_RECORDINGS/* - - - m:${K_AGE_DAYS}d' 'x $L_RECORDINGS/*/$K_PERIOD_START' 'x $L_RECORDINGS/*/$K_PERIOD_TEMP' > $K_TMPFILES && chmod 0644 -- $K_TMPFILES"
   cmd "stat -c '%u:%g %a %F' -- $K_TMPFILES"
   cmd "systemd-tmpfiles --clean --dry-run --prefix=$L_RECORDINGS $K_TMPFILES"

@@ -18,6 +18,7 @@ import (
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/plan"
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadsandbox/startwire"
 	"ataniq/internal/managedprovision"
 	"ataniq/internal/unitid"
@@ -730,6 +731,16 @@ func (h *holder) checkReady() error {
 	return nil
 }
 
+// networkLock is the lock of checkNetwork by content: a policy that no check
+// from inside can prove ([sandboxnet.Policy.Provable]), whatever its name,
+// would agree with a spec that asks the probe to check nothing.
+func networkLock(policy sandboxnet.Policy) error {
+	if !policy.Provable() {
+		return refused(wire.StartSpecRefused, "the holder's own network policy has nothing to check")
+	}
+	return nil
+}
+
 // checkNetwork compares the network policy and the sentinels of the starter's
 // spec with the holder's own, made from its pin. managedPin already refuses a
 // pin with another policy than managedPolicy; this is the second lock, without
@@ -740,12 +751,10 @@ func (h *holder) checkNetwork(spec assert.Spec) error {
 	if err != nil || policy.Name() != managedPolicy {
 		return refused(wire.StartSpecRefused, "the holder's own network policy is not the one of managed starts")
 	}
-	denied, allowed := assert.NetworkSentinels(policy)
-	// The same lock by content: a policy without sentinels, whatever its name,
-	// would agree with a spec that asks the probe to check nothing.
-	if len(denied) == 0 || allowed == "" {
-		return refused(wire.StartSpecRefused, "the holder's own network policy has no sentinel to check")
+	if err := networkLock(policy); err != nil {
+		return err
 	}
+	denied, allowed := assert.NetworkSentinels(policy)
 	if spec.NetworkPolicy != policy.Name() || !slices.Equal(spec.NetworkDenied, denied) || spec.NetworkAllowed != allowed {
 		return refused(wire.StartSpecRefused, "the starter's spec does not hold the network policy's sentinels")
 	}

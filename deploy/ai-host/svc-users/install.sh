@@ -86,6 +86,10 @@ FD_RENDER_WITNESS=ataniq-render-witness
 RENDER_SOCK=render.sock
 RENDER_OPERATOR_SOCK=operator.sock
 RENDER_WITNESS_SOCK=witness.sock
+# The egress proxy's descriptor name and its port on the host's loopback (a
+# test holds both equal to the Go constants).
+FD_EGRESS=ataniq-render-egress
+EGRESS_HOST_PORT=841
 # The addresses the render broker may never reach: it talks to the generator
 # providers on the internet and to nothing local. Literal ranges, never names
 # resolved at install time.
@@ -325,6 +329,9 @@ key RENDER_ANCHOR_RELAY_USER:RenderAnchorRelayUser:account
 key RENDER_ANCHOR_RELAY_UNIT:RenderAnchorRelayUnit:service
 key AUTHORITY_IP:-:ip
 key ANCHOR_LISTEN_PORT:-:port
+key RENDER_EGRESS_USER:RenderEgressUser:account
+key RENDER_EGRESS_UNIT:RenderEgressUnit:service
+key RENDER_EGRESS_SOCKET_UNIT:RenderEgressSocketUnit:socket
 
 # An awk program is built one line at a time (a), so that no string of the
 # script spans lines.
@@ -521,6 +528,9 @@ load_names() {
       RENDER_ANCHOR_RELAY_UNIT) N_RENDER_ANCHOR_RELAY_UNIT=$_v ;;
       AUTHORITY_IP) N_AUTHORITY_IP=$_v ;;
       ANCHOR_LISTEN_PORT) N_ANCHOR_LISTEN_PORT=$_v ;;
+      RENDER_EGRESS_USER) N_RENDER_EGRESS_USER=$_v ;;
+      RENDER_EGRESS_UNIT) N_RENDER_EGRESS_UNIT=$_v ;;
+      RENDER_EGRESS_SOCKET_UNIT) N_RENDER_EGRESS_SOCKET_UNIT=$_v ;;
       MODE) N_MODE=$_v ;;
       LIB_DIR) N_LIB_DIR=$_v ;;
       CONFIG_DIR) N_CONFIG_DIR=$_v ;;
@@ -806,6 +816,62 @@ r_anchor_relay() {
   tx "SocketBindAllow=ipv6:tcp:$N_ANCHOR_LISTEN_PORT"
 }
 
+# The egress proxy of the managed leads: one per host, activated by its socket,
+# a TCP socket on the host's loopback (so it has no owner, group or mode, which
+# are for socket files). The IP lists are split between the two units, as
+# systemd.resource-control(5) says: the socket unit's list "applies to all
+# sockets associated with it directly", and "the IP access list configured for
+# the service is not applied to any sockets passed into the service via socket
+# activation". So the socket unit admits 127.0.0.1 alone, and the service, for
+# the connections it dials outward, denies the local and private addresses. The
+# service binds nothing and writes nothing. Its address families are those of
+# the render broker's transport, whose dialer it uses.
+# With Accept=no and Restart=no systemd holds the port while the service is
+# down, and starts the service again for a waiting connection until the
+# service's start limit, when the socket unit fails.
+r_render_egress_socket() {
+  T=
+  tx '[Unit]'
+  tx 'Description=Ataniq egress proxy socket'
+  tx ''
+  tx '[Socket]'
+  tx "ListenStream=127.0.0.1:$EGRESS_HOST_PORT"
+  tx "FileDescriptorName=$FD_EGRESS"
+  tx 'Accept=no'
+  tx "Service=$N_RENDER_EGRESS_UNIT"
+  tx 'IPAddressDeny=any'
+  tx 'IPAddressAllow=127.0.0.1'
+  tx ''
+  tx '[Install]'
+  tx 'WantedBy=sockets.target'
+}
+
+r_render_egress() {
+  T=
+  tx '[Unit]'
+  tx 'Description=Ataniq egress proxy'
+  tx "Requires=$N_RENDER_EGRESS_SOCKET_UNIT"
+  tx "After=$N_RENDER_EGRESS_SOCKET_UNIT"
+  tx ''
+  tx '[Service]'
+  tx 'Type=exec'
+  tx "User=$N_RENDER_EGRESS_USER"
+  tx "Group=$N_RENDER_EGRESS_USER"
+  tx "Sockets=$N_RENDER_EGRESS_SOCKET_UNIT"
+  tx "ExecStart=$N_LIB_DIR/$N_RENDER_EXE egress"
+  tx 'NoNewPrivileges=yes'
+  tx 'Restart=no'
+  tx 'ProtectSystem=strict'
+  tx 'ProtectHome=yes'
+  tx 'PrivateTmp=yes'
+  tx 'PrivateDevices=yes'
+  tx 'CapabilityBoundingSet='
+  tx 'AmbientCapabilities='
+  tx 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK'
+  tx "IPAddressDeny=$RENDER_DENY"
+  tx 'SocketBindDeny=any'
+}
+
 # The render witness: it holds the broker's generation counter, and only the
 # broker's account (by its own group) may connect to its socket, whose folder
 # the base tmpfiles.d file makes (root and the broker's own group, 0750). It
@@ -937,6 +1003,8 @@ text_for() {
     base.unit.render-witness-socket) r_render_witness_socket ;;
     base.unit.render-witness) r_render_witness ;;
     base.unit.render-anchor-relay) r_anchor_relay ;;
+    base.unit.render-egress-socket) r_render_egress_socket ;;
+    base.unit.render-egress) r_render_egress ;;
     instance.file.tmpfiles) r_tmpfiles_inst ;;
     instance.unit.slice) r_inst_slice ;;
     instance.unit.desk-socket) r_desk_socket ;;
@@ -1971,6 +2039,7 @@ plan_base() {
   account_step base.account.render "$N_RENDER_USER"
   account_step base.account.render-witness "$N_RENDER_WITNESS_USER"
   account_step base.account.render-anchor-relay "$N_RENDER_ANCHOR_RELAY_USER"
+  account_step base.account.render-egress "$N_RENDER_EGRESS_USER"
   folder_step base.folder.lib "$N_LIB_DIR" root root 0755
   folder_step base.folder.config "$N_CONFIG_DIR" root root 0755
   folder_step base.folder.launcher-config "$LAUNCHER_CONFIG" root root 0755
@@ -2009,6 +2078,8 @@ plan_base() {
   fstep base.unit.render-witness-socket "$UNIT_DIR/$N_RENDER_WITNESS_SOCKET_UNIT" root root 0644
   fstep base.unit.render-witness "$UNIT_DIR/$N_RENDER_WITNESS_UNIT" root root 0644
   fstep base.unit.render-anchor-relay "$UNIT_DIR/$N_RENDER_ANCHOR_RELAY_UNIT" root root 0644
+  fstep base.unit.render-egress-socket "$UNIT_DIR/$N_RENDER_EGRESS_SOCKET_UNIT" root root 0644
+  fstep base.unit.render-egress "$UNIT_DIR/$N_RENDER_EGRESS_UNIT" root root 0644
 }
 
 # markers N prints the first N markers of L_MARKERS as absolute paths.
@@ -2206,6 +2277,7 @@ next_base() {
   say "- Then phase files: $ME --run --names FILE --phase files --instance INST16 --instance-file FILE --projects-file FILE"
   say "- Enable and start the launcher's socket and the home once the home is configured: systemctl enable --now $N_LAUNCHER_SOCKET $N_HOME_UNIT"
   say "- Leave the render broker's units disabled and stopped ($N_RENDER_SOCKET_UNIT, $N_RENDER_OPERATOR_SOCKET_UNIT, $N_RENDER_UNIT, $N_RENDER_WITNESS_SOCKET_UNIT, $N_RENDER_WITNESS_UNIT, $N_RENDER_ANCHOR_RELAY_UNIT): $N_LIB_DIR holds no $N_RENDER_EXE or $N_RENDER_WITNESS_EXE yet, and the group $N_RENDER_GATE_GROUP has no member."
+  say "- Leave the egress proxy's units disabled and stopped ($N_RENDER_EGRESS_SOCKET_UNIT, $N_RENDER_EGRESS_UNIT) until $N_LIB_DIR holds a $N_RENDER_EXE whose managed network policy has an egress proxy."
   say "- A provider key enters the broker only through its operator socket $RENDER_OPERATOR_PATH, root's alone, as an enter_key request. Run systemd-ask-password 'Key:' | $N_LIB_DIR/$N_RENDER_EXE key enter LABEL. The command reads one line from a pipe or regular file and refuses a terminal before reading. Never pass the key as an argument. Restart the broker after the first key enters. The kit never writes a key."
   say "- The render packs are yours: install each pack by hand as root as a folder in $N_RENDER_PACKS, every folder and file root's, none writable by its group or others, no link and no file with a second link. The kit makes the folder empty and never installs a pack."
   say "- The render gate peers file is yours: before the broker first starts, write $N_RENDER_GATE_PEERS by hand as root, a regular file of root's with one link and mode 0644, naming the peers the gate admits (an empty peers list admits no one). The kit never makes or writes it."
@@ -2497,6 +2569,8 @@ self_test() {
     st_cmp "$_m" base.unit.render-witness-socket "$UNIT_DIR/$N_RENDER_WITNESS_SOCKET_UNIT"
     st_cmp "$_m" base.unit.render-witness "$UNIT_DIR/$N_RENDER_WITNESS_UNIT"
     st_cmp "$_m" base.unit.render-anchor-relay "$UNIT_DIR/$N_RENDER_ANCHOR_RELAY_UNIT"
+    st_cmp "$_m" base.unit.render-egress-socket "$UNIT_DIR/$N_RENDER_EGRESS_SOCKET_UNIT"
+    st_cmp "$_m" base.unit.render-egress "$UNIT_DIR/$N_RENDER_EGRESS_UNIT"
     st_cmp "$_m" instance.unit.slice "$UNIT_DIR/$INST_SLICE"
     st_cmp "$_m" instance.unit.desk-socket "$UNIT_DIR/$N_DESK_SOCKET_UNIT"
     st_cmp "$_m" instance.unit.admin-socket "$UNIT_DIR/$N_ADMIN_SOCKET_UNIT"

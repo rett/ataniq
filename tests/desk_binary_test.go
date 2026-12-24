@@ -240,7 +240,7 @@ func TestDeskBuild(t *testing.T) {
 	if !phony {
 		t.Error("desk-build must be phony")
 	}
-	requireInstructionImport(t, "CLAUDE.md")
+	requireInstructionImport(t, instructionEntry)
 	requirePhrases(t, instructionRow(t, "make desk-build"), "`build/desk/`", "(docs/desk-control.md)")
 	requirePhrases(t, agentInstructions(t), "An agent never runs the built desk binary")
 }
