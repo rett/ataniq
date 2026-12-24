@@ -67,6 +67,7 @@ const (
 	codeStatusLost             = "status-lost"
 	codeRestartClosing         = "restart-closing"
 	codePtraceScope            = "ptrace-scope"
+	codeVsockMode              = "vsock-mode"
 	codePtyLost                = "pty-lost"
 	codeHolderNotLive          = "holder-not-live"
 	codeNotNewest              = "not-newest"
@@ -163,6 +164,7 @@ type managedDrive struct {
 	clock          leadunit.Clock
 	logf           func(format string, a ...any)
 	ptrace         func() ([]byte, error)
+	vsock          func() ([]byte, error)
 	openDial       func(ctx context.Context, holder, cgroup string) (holderDialer, error)
 	// spec, when set, produces the launch's spec input: nil in every
 	// composition (pk4-launch-spec is its row), set by tests only.
@@ -201,6 +203,9 @@ type drawnLaunch struct {
 func newManagedDrive(d *managedDrive) *managedDrive {
 	if d.ptrace == nil {
 		d.ptrace = readPtraceScope
+	}
+	if d.vsock == nil {
+		d.vsock = readVsockMode
 	}
 	if d.readActivation == nil {
 		d.readActivation = activation.Load
@@ -276,9 +281,27 @@ const ptraceScopeFile = "/proc/sys/kernel/yama/ptrace_scope"
 // following a link, as the launcher reads it (launcher.ReadPtraceScope, which
 // the daemon does not import).
 func readPtraceScope() ([]byte, error) {
-	fd, err := unix.Open(ptraceScopeFile, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	return readKernelValue(ptraceScopeFile, "the ptrace floor")
+}
+
+// vsockModeFile is the vsock mode that the kernel gives a network namespace
+// made from the reader's own one: a kernel interface, as the ptrace floor is.
+const vsockModeFile = "/proc/sys/net/vsock/child_ns_mode"
+
+// readVsockMode reads that mode as the launcher reads it
+// (launcher.ReadVsockMode, which the daemon does not import). A kernel without
+// the setting, or without the vsock module loaded, has no such file, which is
+// an error.
+func readVsockMode() ([]byte, error) {
+	return readKernelValue(vsockModeFile, "the vsock mode")
+}
+
+// readKernelValue reads at most 16 bytes of the kernel file at path, without
+// following a link. Its errors are fixed words that name the value by what.
+func readKernelValue(path, what string) ([]byte, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, errors.New("leaddaemon: the ptrace floor cannot be opened")
+		return nil, errors.New("leaddaemon: " + what + " cannot be opened")
 	}
 	defer unix.Close(fd)
 	buf := make([]byte, 16)
@@ -289,7 +312,7 @@ func readPtraceScope() ([]byte, error) {
 			continue
 		}
 		if err != nil {
-			return nil, errors.New("leaddaemon: the ptrace floor cannot be read")
+			return nil, errors.New("leaddaemon: " + what + " cannot be read")
 		}
 		if m == 0 {
 			break
@@ -315,16 +338,28 @@ func ptraceFloorOK(b []byte) bool {
 	return err == nil && v >= 2
 }
 
+// vsockModeOK says whether the mode's bytes are exactly local, with at most one
+// line feed after it: the values the launcher accepts.
+func vsockModeOK(b []byte) bool {
+	return string(b) == "local" || string(b) == "local\n"
+}
+
 // Preflight is the drive's check before a start card is asked for, and again
 // before the bind (N7 section 7): the kernel's ptrace floor must be 2 or more
-// (ptrace-scope; a value it cannot read is the same), and the role must not be
-// one the restart pass has not closed yet (restart-closing). It reads nothing
-// else, calls nothing and writes nothing. It is not a trusted check: the
-// launcher's read at both starts is; it spares the owner a card that the
-// launcher would refuse after the grant was spent.
+// (ptrace-scope; a value it cannot read is the same), the host's vsock mode for
+// new network namespaces must be local (vsock-mode; the same), and the role
+// must not be one the restart pass has not closed yet (restart-closing). It
+// reads these two kernel files and nothing else, calls nothing and writes
+// nothing, and its refusal holds neither the bytes read nor a reader's error.
+// It is not a trusted check: the launcher's reads of both values at both starts
+// are; it spares the owner a card that the launcher would refuse after the
+// grant was spent.
 func (d *managedDrive) Preflight(role leadrole.Role) error {
 	if b, err := d.ptrace(); err != nil || !ptraceFloorOK(b) {
 		return &DriveRefusal{Code: codePtraceScope}
+	}
+	if b, err := d.vsock(); err != nil || !vsockModeOK(b) {
+		return &DriveRefusal{Code: codeVsockMode}
 	}
 	if d.closer.holds(role) {
 		return &DriveRefusal{Code: codeRestartClosing}

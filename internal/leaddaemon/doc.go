@@ -354,12 +354,13 @@
 // it reads anything (start-facts-unchecked).
 //
 // A root desk's grant goes to the drive (managed_start_linux.go): the ptrace
-// floor, the bound start, the holder dialled only through root's ctl/ folder
-// with its peer (ctl/'s owner, the recorded control group) checked before a
-// byte, the secret's proof, one workload start and the authenticated status
-// until judged and released. It writes no journal record and no holder text; a
-// failure closes the launch and zeroes its secret; a restarted daemon stops
-// every managed launch it finds open, refusing its role a start till then.
+// floor and the host's vsock mode for new network namespaces, the bound start,
+// the holder dialled only through root's ctl/ folder with its peer (ctl/'s
+// owner, the recorded control group) checked before a byte, the secret's proof,
+// one workload start and the authenticated status until judged and released. It
+// writes no journal record and no holder text; a failure closes the launch and
+// zeroes its secret; a restarted daemon stops every managed launch it finds
+// open, refusing its role a start till then.
 //
 // In the dev launch build, root's admin define records a single provisioned
 // lead from a fresh, admitted home snapshot. A repeat writes only on change.

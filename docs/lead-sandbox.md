@@ -1014,12 +1014,15 @@ cannot read them, when there is none, or when it would add more than 64.
 can reach its host or the hypervisor. The host's setting
 `net.vsock.child_ns_mode = local` does. With it, every network namespace that is
 made afterwards from the host's, the one that pasta makes included, has a vsock
-of its own that reaches neither. Root sets the value. The launcher and the probe
-only read and set nothing. The launcher reads it before the start of the holder
-and again before the start of the workload. Another value, a missing file or an
-error refuses the start with `unavailable`. The daemon keeps only that code, so
-the desk shows general words. The reason is in the launcher's journal, in the
-line that begins with `ataniq-launcher: start refused: unit`.
+of its own that reaches neither. Root sets the value. The daemon, the launcher
+and the probe only read and set nothing. The daemon reads it before it asks for a
+start card and again before the bind. Another value, a missing file or an error
+refuses the start, with `no card is asked for: vsock-mode` in the daemon's log.
+The launcher's check is the trusted one. It reads the value before the start of
+the holder and again before the start of the workload, and refuses with
+`unavailable` if it changed after the daemon's check. The daemon keeps only that
+code, so the desk shows general words. The reason is then in the launcher's
+journal, in the line that begins with `ataniq-launcher: start refused: unit`.
 
 **The checks at each start.** Three parties check the limit:
 
