@@ -70,7 +70,7 @@ func TestOriginFileAndNoDefaultOrigin(t *testing.T) {
 		t.Errorf("origin file: %+v %v", o, ok)
 	}
 	big := filepath.Join(dir, "big")
-	os.WriteFile(big, bytes.Repeat([]byte("a"), maxOriginFile+1), 0o600)
+	os.WriteFile(big, bytes.Repeat([]byte("a"), 1<<10+1), 0o600)
 	if _, _, ok := parse([]string{"--origin-file", big, "--socket", "/x", "--client-addr-header", "X-Real-IP"}, io.Discard); ok {
 		t.Error("a large origin file was accepted")
 	}
@@ -92,6 +92,75 @@ func TestOriginFileAndNoDefaultOrigin(t *testing.T) {
 		if code != 2 || ready {
 			t.Errorf("%s: code %d, ready %v", origin, code, ready)
 		}
+	}
+}
+
+func TestOriginFileRules(t *testing.T) {
+	const origin = "https://private-origin.example"
+	// Every path below has this folder's name in it.
+	dir := filepath.Join(t.TempDir(), "private-folder")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := func(name, content string, mode os.FileMode) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+		// The process's umask may have cleared bits.
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	link := func(name, target string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	args := func(path string) []string {
+		return []string{"--origin-file", path, "--socket", filepath.Join(dir, "sock"), "--client-addr-header", "X-Real-IP"}
+	}
+	good := file("good", origin+"\n", 0o644)
+	for name, path := range map[string]string{
+		"mode 0644":     good,
+		"mode 0600":     file("private", origin+"\n", 0o600),
+		"a second line": file("two", origin+"\nhttps://second.example\n", 0o600),
+	} {
+		var out bytes.Buffer
+		if o, _, ok := parse(args(path), &out); !ok || o.origin != origin || o.rpid != "private-origin.example" {
+			t.Errorf("%s: origin %q, rpid %q: %s", name, o.origin, o.rpid, out.String())
+		}
+	}
+	for _, c := range []struct{ name, path, want string }{
+		{"a link", link("link", good), "ownerlocal: the file is not a regular file"},
+		{"a dangling link", link("dangling", filepath.Join(dir, "nowhere")), "ownerlocal: the file is not a regular file"},
+		{"mode 0620", file("group", origin+"\n", 0o620), "ownerlocal: the file can be written by its group or by others"},
+		{"mode 0602", file("others", origin+"\n", 0o602), "ownerlocal: the file can be written by its group or by others"},
+		{"too big", file("big", origin+"\n"+strings.Repeat("x", 1<<10), 0o600), "ownerlocal: the file is larger than 1 KiB"},
+		{"an empty first line", file("empty", "\n"+origin+"\n", 0o600), "the first line is empty"},
+		{"a missing file", filepath.Join(dir, "missing"), "file does not exist"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var out bytes.Buffer
+			ready := false
+			code := run(t.Context(), args(c.path), &out, func(net.Addr) { ready = true })
+			if code != 2 || ready {
+				t.Errorf("code %d, ready %v", code, ready)
+			}
+			if want := "ataniq-seat: --origin-file: " + c.want + "\n" + usageLine + "\n"; out.String() != want {
+				t.Errorf("got %q, want %q", out.String(), want)
+			}
+			for _, word := range []string{"private-folder", "private-origin"} {
+				if strings.Contains(out.String(), word) {
+					t.Errorf("%q is in the output %q", word, out.String())
+				}
+			}
+		})
 	}
 }
 

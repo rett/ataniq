@@ -297,10 +297,12 @@ in [the seat origin](design/seat-gate.md#the-seat-origin).)
   that is a link, is not a regular file, is larger than 1 KiB or can be written
   by group or other; use mode 0600. The first line is the origin.
 - **Seat host.** The seat reads the origin from `--origin-file PATH`, or takes it
-  from `--origin`; give exactly one. The file must be a regular file of at most
-  1 KiB. The seat takes the whole file, trimmed of space, so write the origin and
-  a newline and nothing more: a second line makes the seat refuse to start.
-  Use mode 0600 here too; the seat does not check the mode.
+  from `--origin`; give exactly one. The rules are those of the lead host: a
+  regular file, not a link, of at most 1 KiB and not writable by group or others.
+  The first line is the origin; the seat ignores the rest. The seat's own user
+  must be able to read the file: make it root-owned with mode 0644, or owned by
+  that user with mode 0600. The seat refuses to start when the file is missing,
+  breaks a rule or has an empty first line.
 
 Without a usable origin file the daemon still starts and its gate serves the
 pairing and the reads only; the phone then says the desk does not take phone
@@ -1367,8 +1369,11 @@ At the daemon's start:
 At the seat's start (exit 2 with a message on standard error): `--gate-pin-file:`
 followed by "cannot be read, or is a link", "is writable by group or other" or "does
 not hold exactly one fingerprint of 64 lower-case hex digits"; `--origin-file:`
-"is not a small regular file"; `--identity:` the key cannot be used; `--socket needs
---client-addr-header`.
+followed by "file does not exist", "the first line is empty", "ownerlocal: the file
+is not a regular file" (a link too), "ownerlocal: the file is larger than 1 KiB",
+"ownerlocal: the file can be written by its group or by others" or "ownerlocal: the
+file cannot be read" (for example, the seat's user may not read it); `--identity:`
+the key cannot be used; `--socket needs --client-addr-header`.
 
 What the phone shows, by the code the seat's API answers:
 

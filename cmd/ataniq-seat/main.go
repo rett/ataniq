@@ -12,8 +12,9 @@
 //
 // The origin is the address the reverse proxy serves the app on, https on
 // port 443, and has no default: it comes from --origin or from the first line
-// of an owner-local file named by --origin-file. The app itself speaks plain
-// HTTP behind the proxy.
+// of the file named by --origin-file, which is read by the rules of package
+// ownerlocal: no link, a regular file of at most 1 KiB, not writable by group
+// or others. The app itself speaks plain HTTP behind the proxy.
 //
 // --socket needs --client-addr-header, the header the proxy sets to the
 // client's address on every request: a client of a Unix socket has no address
@@ -125,6 +126,7 @@ import (
 	"syscall"
 	"time"
 
+	"ataniq/internal/ownerlocal"
 	"ataniq/internal/seatapp"
 	"ataniq/internal/seatgate"
 	"ataniq/internal/seatlink"
@@ -140,9 +142,6 @@ const gateInitUsage = "Usage: ataniq-seat gate-init --identity DIR\n" +
 
 // identityName is the name in the certificate of the seat's gate identity.
 const identityName = "ataniq-seat"
-
-// maxOriginFile bounds the origin file.
-const maxOriginFile = 1 << 10
 
 // maxPinFile bounds the gate's pin file.
 const maxPinFile = 1 << 10
@@ -330,11 +329,15 @@ func parse(args []string, errout io.Writer) (o options, code int, ok bool) {
 		return fail("give exactly one of --origin and --origin-file")
 	}
 	if o.originFile != "" {
-		b, err := readSmallFile(o.originFile)
+		// The reader's errors hold neither the path nor the content.
+		line, err := ownerlocal.ReadFirstLine(o.originFile)
 		if err != nil {
 			return fail("--origin-file: " + err.Error())
 		}
-		o.origin = strings.TrimSpace(string(b))
+		if line == "" {
+			return fail("--origin-file: the first line is empty")
+		}
+		o.origin = line
 	}
 	u, err := url.Parse(o.origin)
 	if err != nil || u.Hostname() == "" {
@@ -460,20 +463,6 @@ func serverName(addr string) string {
 		return ""
 	}
 	return host
-}
-
-// readSmallFile reads a regular file of at most maxOriginFile bytes.
-func readSmallFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, errors.New("cannot be read")
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxOriginFile {
-		return nil, errors.New("is not a small regular file")
-	}
-	return io.ReadAll(io.LimitReader(f, maxOriginFile))
 }
 
 // checkLoopback refuses an address that is not an IP literal of the loopback

@@ -1,7 +1,9 @@
 // Package ownerlocal reads the owner's own local settings: small files in the
 // owner's configuration folder, under ataniq/owner-local, that no lead, agent
-// or seat can set through the daemon's wire. It is the Go standard library
-// only, so that the daemon and the console can both import it.
+// or seat can set through the daemon's wire. The seat command reads the origin
+// file named by its --origin-file flag, on its own host, by the same rules. The
+// package is the Go standard library only, so that the daemon, the console and
+// the seat command can all import it.
 //
 // A file here is a claim of the owner's account and nothing more: a process
 // that runs as the same user can write it. What the package does is refuse a
@@ -70,10 +72,21 @@ func SeatOrigin(getenv func(string) string) (string, error) {
 	if path == "" {
 		return "", nil
 	}
-	first, err := lstatChecked(path)
+	line, err := ReadFirstLine(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
+	return line, err
+}
+
+// ReadFirstLine returns the first line of the file at path, with the space
+// around it trimmed; it is "" when that line is empty. A file that does not
+// exist gives [fs.ErrNotExist] itself. A file that is a link, is not a regular
+// file, is larger than 1 KiB, can be written by its group or by others or
+// cannot be read gives an error of this package. Neither the path nor the
+// content is in an error.
+func ReadFirstLine(path string) (string, error) {
+	first, err := lstatChecked(path)
 	if err != nil {
 		return "", err
 	}
