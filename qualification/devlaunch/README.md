@@ -920,12 +920,13 @@ installs it, and the production pins file `/etc/ataniq-devlaunch/production-pins
 is the owner's act as well. The draft says `"phase":1`. With
 `--waiver-phase 2` it says `"phase":2` and the kit prints one line after its
 `wrote waiver.draft.json` line: `waiver phase 2: with this waiver the desk may
-send messages to a running lead when a control window lists send. A message
-approves nothing.` Any other value, or the option twice, is refused
+send messages to a running lead when a control window lists send, and may
+interrupt one when a window lists interrupt. A message or an interrupt approves
+nothing.` Any other value, or the option twice, is refused
 (`refused: usage --waiver-phase is given at most once, as 1 or 2`) before
 anything is made. The phase alone makes nothing sendable: the draft is still
-unsigned and the owner's to install, and a message needs a control window that
-lists send. `SHA256SUMS` (in the form `sha256sum -c` takes, the
+unsigned and the owner's to install, a message needs a control window that
+lists send, and an interrupt needs one that lists interrupt. `SHA256SUMS` (in the form `sha256sum -c` takes, the
 files in the table's order) and `STEPS` (the step lines the write printed) are
 written beside them. `OUT` holds live identities and stays out of the
 repository: the kit refuses an `OUT` that lies in its checkout, that exists, or
