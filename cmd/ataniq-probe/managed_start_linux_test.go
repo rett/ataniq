@@ -29,6 +29,7 @@ import (
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/plan"
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadsandbox/startwire"
 	"ataniq/internal/managedprovision"
 	"ataniq/internal/sockpin"
@@ -272,8 +273,9 @@ func (r *mdRig) refused(code int, line, want string) {
 }
 
 // stageInputs stages root's inputs file, the golden of the managed provision
-// with its workspace replaced by a workspace of the test's, below a rule root
-// of the test's, at DIR/lead.json (with the stamp beside it when stamp is
+// with its workspace replaced by a workspace of the test's and, when the
+// managed policy has an egress proxy, its provider host by the first tunnel host
+// of that policy, below a rule root of the test's, at DIR/lead.json (with the stamp beside it when stamp is
 // true), the folders of mode 0755; it points the deps' rule, working folder
 // and own user at them and returns the file's bytes and the workspace.
 func (r *mdRig) stageInputs(dir string, stamp bool) (raw []byte, ws string) {
@@ -285,6 +287,11 @@ func (r *mdRig) stageInputs(dir string, stamp bool) (raw []byte, ws string) {
 	golden, err := os.ReadFile("../../internal/managedprovision/testdata/inputs.golden")
 	must(t, err)
 	raw = []byte(strings.ReplaceAll(string(golden), "/srv/sample/ws", ws))
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
+	must(t, err)
+	if policy.HasProxy() {
+		raw = bytes.Replace(raw, []byte(`"provider_host":"provider.example.invalid"`), []byte(`"provider_host":"`+policy.TunnelHosts()[0]+`"`), 1)
+	}
 	root := filepath.Join(r.base, "root")
 	must(t, os.MkdirAll(filepath.Join(root, dir), 0o755))
 	for p := filepath.Join(root, dir); len(p) >= len(root); p = filepath.Dir(p) {

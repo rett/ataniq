@@ -473,7 +473,11 @@ host, not recorded, with no agent session attached. The detail is in
    `leads: listed`. If it lists a unit, or does not print that line, stop: a
    lead may still run on this host. The second makes the fresh folder
    `sign-in` in the workspace. If it says the folder exists, an earlier
-   renewal left it: do `renew-call-off` first. Before the third, write down the
+   renewal left it. If that renewal had printed `the new login is in place`,
+   type only the third command of `renew-swap` again, and end no entry on the
+   account's page for that folder: the lead's folder already holds that login.
+   Otherwise do `renew-call-off` first. Once `the sign-in folder is gone` was
+   printed, begin this step again. Before the third, write down the
    Claude Code entries on your account's page and note the time. The third is
    the sign-in: paste the code, and copy neither the address nor the code
    anywhere. The fourth must print the workload user's ids and
@@ -489,7 +493,11 @@ host, not recorded, with no agent session attached. The detail is in
    second must print `the new login is in place`. The third must print
    `the sign-in folder is gone`. If the third names anything else, stop, remove
    nothing by hand and tell the lead the name, never what is in it. The folder
-   then stays, and a later renewal waits until the kit knows that name.
+   then stays, and a later renewal waits until the kit knows that name. Once
+   `the new login is in place` was printed, do not do `renew-call-off`: it ends
+   the new login. If the third did not print its words, the lead stays stopped
+   until you have decided whether it may start. A started lead cannot read what
+   stays in that folder.
 4. **Start the lead** with its usual start card and the seat decision. Press `v`
    and look (send nothing): the agent must work. Nobody has seen yet whether
    the client takes a moved login, so look closely the first time.

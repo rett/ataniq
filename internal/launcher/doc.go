@@ -106,8 +106,8 @@
 // Every workload is started with a network limit on its own transient unit:
 // systemd's IPAddressDeny and IPAddressAllow, in the one start call, so no
 // process of the unit runs before the manager has them. The launcher alone
-// chooses the lists. They are the network policy drop-local/1 of
-// internal/leadsandbox/sandboxnet, and after its denied prefixes each IPv4
+// chooses the lists. They are those of the network policy that
+// sandboxnet.ManagedPolicy names, and after its denied prefixes each IPv4
 // address of the host's own interfaces, as one /32, that the policy does not
 // deny already; a loopback address is never added, and IPv6 is denied whole. No
 // request, file or configuration key changes the lists or turns them off, and a

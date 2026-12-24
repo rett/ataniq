@@ -524,9 +524,10 @@ managed inputs file names `sources.render_gate_dir`, which must be exactly the
 dev layout's render gate folder (`RENDER_RUN` of the dev names file). The
 holder then binds that folder read-only at `/ataniq/render` inside the sandbox,
 and the launcher adds the render gate group (`RENDER_GATE_GROUP`, which has no
-member) to that start's unit and to no other. The agent kit adds the opt-in to
-every stand-in inputs file, and to no Claude lead's. The bind and the group admit
-no one: the gate peers file does
+member) to that start's unit and to no other. While the managed policy has an
+egress proxy, as `provider-only/1` has, the profile refuses the opt-in, so the
+agent kit adds it to no inputs file (the owner's default EG-1). The bind and the
+group admit no one: the gate peers file does
 ([the entry of a lead](#the-gate-peers-entry-of-a-lead)).
 
 **The order on the scratch machine.** The lead does each of these, logged,
@@ -560,10 +561,12 @@ except where the owner is named:
    new seat decision for each lead, since the inputs file, and so the start
    card's definition, changed.
 
-Do not re-render before step 1 has made the render gate group and the run
-folder: an inputs file that names `sources.render_gate_dir` makes the launcher
-add a group, and the holder bind a folder, that do not exist yet, so every
-managed dev lead start breaks, whether or not that lead uses the broker. Start
+This matters only for a build whose managed policy has no egress proxy: under
+`provider-only/1` no inputs file names `sources.render_gate_dir`. Do not
+re-render before step 1 has made the render gate group and the run folder: an
+inputs file that names `sources.render_gate_dir` makes the launcher add a group,
+and the holder bind a folder, that do not exist yet, so every managed dev lead
+start breaks, whether or not that lead uses the broker. Start
 the render units (step 5) before the re-render too, so that the gate answers
 when a lead first uses it.
 
@@ -676,8 +679,9 @@ them. The self-test computes on samples and starts nothing. See the
 
 ### The network cases
 
-A second group of cases proves the network limit of managed leads, policy
-`drop-local/1`. `internal/leadsandbox/sandboxnet` holds the policy. The script
+A second group of cases proves `drop-local/1`, the previous network policy of
+managed leads, and not the policy of managed starts.
+`internal/leadsandbox/sandboxnet` holds the values of `drop-local/1`. The script
 has a copy of its values (`NET_DENY4` and the other `NET_` values at the top),
 and a test compares the two. The limit has three parts:
 
@@ -1240,22 +1244,23 @@ or the file `--standin` names), the arguments below and its own constants (the
 runtime and its tested version, the never-mounted list `/root` and `/var/lib` (paths that do not exist inside the sandbox; a person's home folder cannot be listed, because the sandbox has its own home folder below that name), the
 guard hook, and the profile digest of the golden, which a test of
 `internal/leadholder/sandboxstart` holds to what the holder computes). The
-kit adds `sources.render_gate_dir` to every stand-in inputs file: the dev
-layout's render gate folder, `RENDER_RUN` of the dev names file. That
-opts the lead in to the render broker's gate (a read-only bind of the folder
-at `/ataniq/render`, and the render gate group for its workload at each start;
-see [the render broker guide](../../docs/render-broker.md)). The folder is a
-constant of the dev layout, the same for every project on the host, and the
-gate peers file, not the inputs, decides which lead the broker admits (see
-[the gate peers entry of a lead](#the-gate-peers-entry-of-a-lead)). The
-version 3 inputs file pins the lead's skills and instructions and carries root's words for the start card
+stand-in's file names no render gate (`sources.render_gate_dir`) while the
+managed policy has an egress proxy (the owner's default EG-1): the profile
+refuses one there, because the gate is a way out that neither the address filter
+nor the proxy holds. See
+[the render broker guide](../../docs/render-broker.md) and
+[the gate peers entry of a lead](#the-gate-peers-entry-of-a-lead). Every start
+under `provider-only/1`, the stand-in's too, makes the host's egress proxy open
+one TCP connection to the lead's provider host for the start check, and nothing
+is sent on it. The version 3 inputs file pins the lead's skills and instructions
+and carries root's words for the start card
 (owner ruling O-pk4): the provider `standin` with the stand-in's hash as its
 build, the permission mode `none`, the class `stand-in`, the three launch rules
 true, the sandbox profile `ataniq lead sandbox` at the profile's revision, the
-egress text `IPv4 internet open; private, metadata and host addresses denied;
-checked at start` at the egress revision 2, and the budget `stand-in: no
+egress text `HTTPS only to 2 provider hosts (list 1550e2ea) via host proxy; no
+DNS; checked at start` at the egress revision 3, and the budget `stand-in: no
 provider calls`. The egress text and its revision are those of the network
-policy `drop-local/1` (`internal/leadsandbox/sandboxnet`). The code that judges
+policy `provider-only/1` (`internal/leadsandbox/sandboxnet`). The code that judges
 the inputs file, in the prepare step, the holder and the starter, refuses a file
 that says anything else there. The filter that denies the addresses belongs to
 the workload unit; neither this kit nor the inputs file sets it. At define, at the
@@ -1280,7 +1285,6 @@ and egress words, is the same.
 | Skills | none: an empty pack list |
 | Git identity | `Ataniq lead (PROJECT)`, `PROJECT-lead@invalid` |
 | Start card | the name `claude`, the build `2.1.351`, the permission mode `acceptEdits`, the class `accept-edits` and the budget of `--budget` |
-| Render gate | none: the inputs name no `sources.render_gate_dir` |
 | Profile digest | its own constant, held to the holder's by the same test |
 
 The switches in the environment bind the client's own features and are no
@@ -1401,11 +1405,15 @@ inputs is an absolute clean path of letters, digits and `. _ + - /`.
 - `--provider-host NAME` (required, no default): a lower-case host name of at
   least two labels (1 to 63 bytes of letters, digits and inner hyphens), at
   most 253 bytes, no trailing dot, the last label not all digits. The stand-in
-  sends nothing to it; the start makes one name lookup of it. For a Claude lead
-  give the host of the provider's API. With `--write` a
-  name equal to or ending in `.invalid`, `.test`, `.example` or `.localhost` is
-  refused (`provider-host`); the goldens and the self-test keep one under
-  `.invalid`.
+  sends nothing to it; the start check makes one name lookup of it, which has to
+  fail under `provider-only/1`. For a Claude lead give the host of the
+  provider's API. In a live write it must be one of the hosts in
+  `internal/leadsandbox/sandboxnet/provider_hosts.go`, because the prepare step
+  refuses any other. The update mode prints no prepare step, so there only the
+  holder refuses an unlisted host, after the card was approved: compare the
+  name with that file before the `inputs` step. With `--write` a name equal to
+  or ending in `.invalid`, `.test`, `.example` or `.localhost` is refused
+  (`provider-host`); the goldens and the self-test keep one under `.invalid`.
 - `--revision N` (default `1`): the card's `definition.revision`, a canonical
   unsigned decimal that fits 64 bits.
 - `--pasta PATH` (default `/usr/bin/pasta`) and `--bwrap PATH` (default
@@ -1537,8 +1545,9 @@ path once against a started lead: the line `0::PATH` of its workload's
 `/proc/PID/cgroup` is this path and the launch's unit. The broker reads the
 file once, at its start, so restart the dev render broker after a change. The
 entry admits nothing until the lead's inputs file names
-`sources.render_gate_dir`, which this kit adds to every stand-in inputs file. A
-Claude lead's file does not name it, and its project has no entry.
+`sources.render_gate_dir`, which this kit adds to no inputs file while the
+managed policy has an egress proxy. A Claude lead's file does not name it, and
+its project has no entry.
 
 ### The steps
 
@@ -1712,8 +1721,13 @@ lead that runs longer, while the lead is stopped anyway:
    `the sign-in folder is gone`. Any other name there stops it, and nothing is
    removed. The fresh folder then stays, nothing in it is removed by hand, and
    the owner tells the lead the name, never the content. A later renewal waits
-   until the kit knows that name. Then the lead is started with its usual start
-   card.
+   until the kit knows that name. Once the new login is in place,
+   `renew-call-off` is not done any more, because it ends the new login. If the
+   last command did not print its words, the lead stays stopped until the owner
+   has decided whether it may start. No bind of the lead's sandbox names the
+   fresh folder, so a started lead cannot read what stays there. After that
+   command's words, or after the owner's yes, the lead is started with its usual
+   start card.
 8. `renew-end-old` (owner): after the lead has started once with the new login,
    the owner ends the old login on the account's own page: the older Claude Code
    entry, known by its noted time, never the new one. If the start shows that the
@@ -1762,7 +1776,10 @@ its hash.
 Where the login lives: in the config folder
 `WORKSPACE/state/leads/lead/config/claude`, the workload user's, mode 0700. The
 folder's mode keeps other accounts out. Root and the lead's own programs can read
-the login. The network limit does not keep it in: the internet stays open.
+the login. The network limit lets it reach only the provider's listed hosts; a
+misled lead can still pass it to either listed host, under any account or key,
+and nothing on the host can tell the difference (docs/lead-sandbox.md, What the
+limit does not do).
 
 When the client may run on that folder:
 
@@ -1884,7 +1901,7 @@ update mode prints none of them.
 exited 0 and no step of the sign-in. For a Claude lead the kit prints them after
 `sign-in-check`, right before the stamp, but the lead types them right after
 `prepare`, before `off-check` and the owner's sign-in. A stop in one of them (a
-project's folder that exists, a host whose systemd-tmpfiles knows no age prefix,
+project's folder that exists, a host where the dry run of the age rule fails,
 too little space) then comes while no login is on the host.
 
 - `recordings`: `install -d` makes the recordings folder and the switch folder
@@ -1928,9 +1945,10 @@ too little space) then comes while no login is on the host.
   the file's owner and mode, `systemd-tmpfiles --clean --dry-run` over this file
   alone, which on the day of the step lists nothing, since no file is 30 days
   old, and names a line it cannot parse, and the clean timer, which must be
-  `static` and `active` (it runs 15 minutes after boot and then once a day). A
-  host whose systemd-tmpfiles knows no age prefix must not keep the file: the
-  lead removes it and stops. The kit starts and reloads nothing. The form was
+  `static` and `active` (it runs 15 minutes after boot and then once a day). The
+  dry run needs systemd 256 or later. A host where it fails, on the option or on
+  a line of the file, must not keep the file: the lead removes it and stops. The
+  kit starts and reloads nothing. The form was
   tried on the scratch machine with a throwaway folder: the dry run named a
   segment file 40 days old, one that had been read that day, and an old capture
   file two levels down, and neither period file; a real clean there removed

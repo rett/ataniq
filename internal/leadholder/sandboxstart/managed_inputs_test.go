@@ -191,7 +191,6 @@ func TestManagedInputsJudge(t *testing.T) {
 		const mark = "zqmark"
 		base := editInner(t, gm, func(o map[string]any) {
 			o["never_mounted"] = []any{"/srv/" + mark + "/checkout"}
-			o["provider_host"] = mark + ".example.invalid"
 		})
 		cases := map[string]func(*managedprovision.Managed){
 			"canary": func(m *managedprovision.Managed) {
@@ -231,6 +230,20 @@ func TestManagedInputsJudge(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), mark) {
 				t.Errorf("%s: the refusal carries a value: %v", name, err)
+			}
+			// The last check of all, which nothing earlier may hide.
+			if name == "reserved" && !strings.Contains(err.Error(), ": agent.env: the profile refuses the inputs") {
+				t.Errorf("%s: %v, want the profile's refusal of agent.env", name, err)
+			}
+		}
+		// Only a policy with an egress proxy holds the provider host to a list.
+		if policy.HasProxy() {
+			host := mark + ".example.invalid"
+			m := editInner(t, base, func(o map[string]any) { o["provider_host"] = host })
+			_, err := JudgeManaged(m, []byte(mark), tup)
+			providerHostRefused(t, err, host)
+			if err != nil && strings.Contains(err.Error(), mark) {
+				t.Errorf("provider host: the refusal carries a value: %v", err)
 			}
 		}
 	})

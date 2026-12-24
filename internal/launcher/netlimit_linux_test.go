@@ -10,10 +10,11 @@ import (
 
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/leadsandbox/sandboxnet"
+	"ataniq/internal/leadunit"
 )
 
-// tHostAddr is the rig's one host address: a private one of the policy, so the
-// started limit is the policy's lists alone.
+// tHostAddr is the rig's one host address: a private one that the policy
+// denies, so the started limit is the policy's lists alone.
 const tHostAddr = "10.0.0.9"
 
 // hostAddrs returns a Config.HostAddrs that answers with the addresses.
@@ -32,7 +33,7 @@ func (rg *rig) setAddrs(f func() ([]netip.Addr, error)) {
 	rg.addrs = f
 }
 
-// manyAddrs returns n addresses that no policy prefix holds.
+// manyAddrs returns n public addresses, in order.
 func manyAddrs(n int) []string {
 	out := make([]string, n)
 	for i := range out {
@@ -41,32 +42,82 @@ func manyAddrs(n int) []string {
 	return out
 }
 
-// The started workload's limit is the policy's lists and the host's own public
-// IPv4 addresses, each once, as /32 and sorted.
-func TestWorkloadNetworkLists(t *testing.T) {
-	many := manyAddrs(64)
-	for i := range many {
-		many[i] += "/32"
+// manyPrefixes are the same addresses as /32.
+func manyPrefixes(n int) []string {
+	out := manyAddrs(n)
+	for i := range out {
+		out[i] += "/32"
 	}
-	for _, c := range []struct {
-		name  string
-		addrs []string
-		want  []string
-	}{
-		{"a private address", []string{"10.0.0.9"}, nil},
-		{"one of each denied range", []string{"192.168.0.9", "172.16.0.9", "100.64.0.9", "169.254.0.9", "198.18.0.9"}, nil},
-		{"a public address", []string{"203.0.113.7"}, []string{"203.0.113.7/32"}},
-		{"two public ones, sorted and once", []string{"203.0.113.7", "198.51.100.4", "10.0.0.9", "203.0.113.7"}, []string{"198.51.100.4/32", "203.0.113.7/32"}},
-		{"numbers and not text are sorted", []string{"203.0.113.10", "203.0.113.9"}, []string{"203.0.113.9/32", "203.0.113.10/32"}},
-		{"loopback", []string{"127.0.0.1", "127.5.0.1", "::1"}, nil},
-		{"IPv6", []string{"2001:db8::7", "fe80::1", "fe80::1%eth0"}, nil},
-		{"IPv4 in IPv6", []string{"::ffff:203.0.113.7", "203.0.113.7", "::ffff:127.0.0.1", "::ffff:10.0.0.9"}, []string{"203.0.113.7/32"}},
-		{"the most addresses", append(manyAddrs(64), "10.0.0.9", "203.0.113.1"), nil},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if c.name == "the most addresses" {
-				c.want = many
+	return out
+}
+
+// hostAddrCases are the addresses of a host and the prefixes, written out, that
+// they add to a policy that leaves the public IPv4 addresses open.
+var hostAddrCases = []struct {
+	name  string
+	addrs []string
+	added []string
+}{
+	{"a private address", []string{"10.0.0.9"}, nil},
+	{"one of each denied range", []string{"192.168.0.9", "172.16.0.9", "100.64.0.9", "169.254.0.9", "198.18.0.9"}, nil},
+	{"a public address", []string{"203.0.113.7"}, []string{"203.0.113.7/32"}},
+	{"two public ones, sorted and once", []string{"203.0.113.7", "198.51.100.4", "10.0.0.9", "203.0.113.7"}, []string{"198.51.100.4/32", "203.0.113.7/32"}},
+	{"numbers and not text are sorted", []string{"203.0.113.10", "203.0.113.9"}, []string{"203.0.113.9/32", "203.0.113.10/32"}},
+	{"loopback", []string{"127.0.0.1", "127.5.0.1", "::1"}, nil},
+	{"IPv6", []string{"2001:db8::7", "fe80::1", "fe80::1%eth0"}, nil},
+	{"IPv4 in IPv6", []string{"::ffff:203.0.113.7", "203.0.113.7", "::ffff:127.0.0.1", "::ffff:10.0.0.9"}, []string{"203.0.113.7/32"}},
+	{"the most addresses", append(manyAddrs(64), "10.0.0.9", "203.0.113.1"), manyPrefixes(64)},
+}
+
+// The limit is the policy's lists and those of the host's own public IPv4
+// addresses that the policy does not deny already, each once, as /32 and
+// sorted, 64 at most. drop-local/1 leaves public addresses open, so it shows
+// each rule; provider-only/1 denies all of IPv4, so it gets none of them, and
+// no host has too many.
+func TestWorkloadNetworkOfAPolicy(t *testing.T) {
+	addrs := func(list []string) []netip.Addr {
+		out, _ := hostAddrs(list...)()
+		return out
+	}
+	open, closed := lookupPolicy(sandboxnet.PolicyDropLocal), lookupPolicy(sandboxnet.PolicyProviderOnly)
+	for _, c := range hostAddrCases {
+		for _, p := range []struct {
+			policy sandboxnet.Policy
+			added  []string
+		}{{open, c.added}, {closed, nil}} {
+			got, n, err := workloadNetwork(p.policy, addrs(c.addrs))
+			if want := networkOf(p.policy, p.added...); err != nil || n != len(p.added) || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s, %s: %d added, %v\n got  %+v\n want %+v", p.policy.Name(), c.name, n, err, got, want)
 			}
+		}
+	}
+	many := addrs(manyAddrs(65))
+	if got, n, err := workloadNetwork(open, many); got != nil || n != 0 || err == nil || err.Error() != "the host has more than 64 addresses to deny" {
+		t.Errorf("%s, 65 addresses: %+v, %d added, %v", open.Name(), got, n, err)
+	}
+	if got, n, err := workloadNetwork(closed, many); err != nil || n != 0 || !reflect.DeepEqual(got, networkOf(closed)) {
+		t.Errorf("%s, 65 addresses: %+v, %d added, %v", closed.Name(), got, n, err)
+	}
+}
+
+// managedNetwork is the limit of a workload under the launcher's own policy on
+// a host with these addresses, and how many of them it adds.
+// TestWorkloadNetworkOfAPolicy holds the function it takes them from.
+func managedNetwork(t *testing.T, list ...string) (*leadunit.Network, int) {
+	t.Helper()
+	host, _ := hostAddrs(list...)()
+	n, added, err := workloadNetwork(launcherPolicy(), host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n, added
+}
+
+// A started workload has the limit of the launcher's policy and of the host's
+// addresses, read once and only for the workload.
+func TestWorkloadNetworkLists(t *testing.T) {
+	for _, c := range hostAddrCases {
+		t.Run(c.name, func(t *testing.T) {
 			rg := newRig(t)
 			rg.setAddrs(hostAddrs(c.addrs...))
 			l := rg.startLead(1, 'a')
@@ -75,7 +126,7 @@ func TestWorkloadNetworkLists(t *testing.T) {
 			}
 			rg.mustOK(rg.startWorkload(l.line))
 			w := rg.lastSpec()
-			if want := networkGolden(c.want...); w.Unit != l.workload || !reflect.DeepEqual(w.Network, want) {
+			if want, _ := managedNetwork(t, c.addrs...); w.Unit != l.workload || !reflect.DeepEqual(w.Network, want) {
 				t.Errorf("%s has the limit\n got  %+v\n want %+v", w.Unit, w.Network, want)
 			}
 			if rg.addrReads != 1 {
@@ -101,7 +152,6 @@ func TestWorkloadNetworkUnreadable(t *testing.T) {
 		{"a read error", func() ([]netip.Addr, error) { return []netip.Addr{good}, errors.New("planted\nfailure") }, "the host's addresses cannot be read"},
 		{"no address", list(), "the host names no address"},
 		{"an address that does not parse", list(good, netip.Addr{}), "an address of the host does not parse"},
-		{"too many addresses", hostAddrs(manyAddrs(65)...), "the host has more than 64 addresses to deny"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rg := newRig(t)
@@ -128,7 +178,8 @@ func TestWorkloadNetworkUnreadable(t *testing.T) {
 			}
 			rg.setAddrs(hostAddrs("203.0.113.7"))
 			rg.mustOK(rg.startWorkload(l.line))
-			if w := rg.lastSpec(); w.Unit != l.workload || !reflect.DeepEqual(w.Network, networkGolden("203.0.113.7/32")) {
+			want, _ := managedNetwork(t, "203.0.113.7")
+			if w := rg.lastSpec(); w.Unit != l.workload || !reflect.DeepEqual(w.Network, want) {
 				t.Errorf("the later start: %s %+v", w.Unit, w.Network)
 			}
 		})
