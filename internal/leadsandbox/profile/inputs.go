@@ -123,12 +123,13 @@ type Inputs struct {
 	// ResolvConf is the resolv.conf file the holder wrote.
 	ResolvConf string
 
-	// Network names the network policy of the sandbox. Empty means
-	// sandboxnet.PolicyOpen, the policy of scratch, canary and qualification
-	// starts; a managed start names sandboxnet.ManagedPolicy. The third name
-	// is sandboxnet.PolicyProviderOnly; any other name is refused.
-	// NetworkPolicy resolves it: read the policy there and not from this
-	// field.
+	// Network names the network policy of the sandbox: one that
+	// sandboxnet.LookupPolicy knows, which are sandboxnet.PolicyOpen,
+	// PolicyDropLocal (drop-local/1) and PolicyProviderOnly
+	// (provider-only/1). Any other name is refused. Empty means PolicyOpen,
+	// the policy of scratch, canary and qualification starts; a managed start
+	// names sandboxnet.ManagedPolicy. NetworkPolicy resolves it: read the
+	// policy there and not from this field.
 	Network sandboxnet.PolicyName
 
 	// RenderGateDir is the host folder of the render broker's gate socket
