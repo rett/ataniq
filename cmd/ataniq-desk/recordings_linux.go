@@ -302,3 +302,72 @@ func validRecordingProject(name string) bool {
 	}
 	return true
 }
+
+// recordingWatch is the worker's side of the listings: the result it waits
+// for and the deadline of that listing.
+type recordingWatch struct {
+	src    *recordings // nil without the key recordings
+	result <-chan recordingState
+	late   <-chan time.Time
+}
+
+// poll gives the selection of s its recording state: at once when no listing
+// is needed or a listing is late, and otherwise by a listing it starts, unless
+// one runs. Without the key it does nothing.
+func (w *recordingWatch) poll(s *deskState, now time.Time) {
+	row := s.row()
+	if w.src == nil || row.Target == "" {
+		return
+	}
+	tag := recordingTagOf(row)
+	switch {
+	case row.Launch == nil || !row.Launch.Valid():
+		s.recording = recordingState{tag, recordingNone}
+		return
+	case !validRecordingProject(row.ProjectID):
+		s.recording = recordingState{tag, recordingUnknown}
+		return
+	}
+	if w.result == nil {
+		ch, late := w.src.start(tag, row.ProjectID, *row.Launch, now)
+		if ch != nil {
+			w.result, w.late = ch, time.After(recordingDeadline)
+			return
+		}
+		if late {
+			s.recording = recordingState{tag, recordingUnknown}
+		}
+		return
+	}
+	if w.src.late() {
+		s.recording = recordingState{tag, recordingUnknown}
+	}
+}
+
+// take is the answer of the listing the worker waited for. An answer for a
+// lead or launch that is no longer selected is dropped, and the selection
+// gets a listing of its own.
+func (w *recordingWatch) take(s *deskState, r recordingState, now time.Time) {
+	w.result, w.late = nil, nil
+	if r.recordingTag == recordingTagOf(s.row()) && s.row().Target != "" {
+		s.recording = r
+		return
+	}
+	w.poll(s, now)
+}
+
+// expire is the deadline of the listing the worker waits for.
+func (w *recordingWatch) expire(s *deskState, now time.Time) {
+	w.late = nil
+	w.poll(s, now)
+}
+
+// recordingText is the text the selection row shows, and empty until a state
+// for the selected lead and launch has come.
+func (s deskState) recordingText() string {
+	row := s.row()
+	if row.Target == "" || s.recording.recordingTag != recordingTagOf(row) {
+		return ""
+	}
+	return s.recording.text
+}

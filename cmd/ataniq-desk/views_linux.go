@@ -96,6 +96,9 @@ type Views struct {
 	snapshotTimeout, frameTimeout time.Duration
 	// refreshEvery is how often the desk worker reads the directory and status again.
 	refreshEvery time.Duration
+	// recordings is the recordings folder of desk.conf, nil without the key:
+	// the worker then starts no listing.
+	recordings *recordings
 
 	mu    sync.Mutex
 	views map[string]*View

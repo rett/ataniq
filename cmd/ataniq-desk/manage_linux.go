@@ -182,6 +182,10 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 	if err := refresh(nil); err != nil {
 		return refreshError(err)
 	}
+	// The recording state is listed off this goroutine, which never waits
+	// for the disk; without the key recordings nothing is listed.
+	watch := recordingWatch{src: views.recordings}
+	watch.poll(&s.deskState, views.now())
 	tick := time.NewTicker(views.refreshEvery)
 	defer tick.Stop()
 	for {
@@ -213,6 +217,11 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			if err := refresh(nil); err != nil {
 				return refreshError(err)
 			}
+			watch.poll(&s.deskState, views.now())
+		case r := <-watch.result:
+			watch.take(&s.deskState, r, views.now())
+		case <-watch.late:
+			watch.expire(&s.deskState, views.now())
 		case k := <-keys:
 			// A key for a superseded screen never acts. The terminal's loop
 			// drops such keys before this and tells the user (see missedKey).
@@ -293,6 +302,7 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 				if err := refresh(nil); err != nil {
 					return refreshError(err)
 				}
+				watch.poll(&s.deskState, views.now())
 				continue
 			}
 			for _, b := range bindings {
