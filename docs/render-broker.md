@@ -573,8 +573,9 @@ the TLS bytes.
   tunnel has no total time limit.
 - It takes exactly one inherited listening IPv4 socket, named
   `ataniq-render-egress` in `LISTEN_FDNAMES`, on the configured address and
-  port, and refuses any other. It refuses to run as root or as the broker's,
-  the witness's or the anchor relay's account.
+  port, and refuses any other. Once it holds that socket it unsets
+  `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES`. It refuses to run as root
+  or as the broker's, the witness's or the anchor relay's account.
 - One proxy serves every managed lead with one connection limit, so one lead
   can hold the connections the others need. A listener per lead is the later
   fix.

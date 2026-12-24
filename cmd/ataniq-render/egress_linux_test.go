@@ -597,6 +597,77 @@ func TestEgressServesWithTestConfig(t *testing.T) {
 	}
 }
 
+func TestEgressWireUnsetsListenVariables(t *testing.T) {
+	l := hostlayout.Current()
+	const pid = 4711
+	unset := func(h *fakeHost) string {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return strings.Join(h.unset, " ")
+	}
+	noDial := dialFunc(func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("no") })
+	// A socket refused before or after it is taken leaves them set.
+	for _, tc := range []struct {
+		name string
+		fds  string
+		addr func(netip.AddrPort) netip.AddrPort
+	}{
+		{"LISTEN_FDS 2", "2", func(a netip.AddrPort) netip.AddrPort { return a }},
+		{"wrong address", "1", func(a netip.AddrPort) netip.AddrPort {
+			return netip.AddrPortFrom(netip.MustParseAddr("127.0.0.2"), a.Port())
+		}},
+	} {
+		ln, addr := listen4(t)
+		vars := activationVars(pid)
+		vars["LISTEN_FDS"] = tc.fds
+		h := egressHost(l, 200)
+		env := &fakeEgressEnv{t: t, vars: vars, pid: pid, ln: ln}
+		if code, diag := runEgress(t, t.Context(), h, l, egressOptions{config: testEgressConfig(noDial, tc.addr(addr)), env: env}); code != 1 {
+			t.Fatalf("%s: exit %d: %q", tc.name, code, diag)
+		}
+		if got := unset(h); got != "" {
+			t.Fatalf("%s: a refused start unset %q", tc.name, got)
+		}
+	}
+
+	// Once the socket is taken, the three are unset before the proxy
+	// answers.
+	ln, addr := listen4(t)
+	h := egressHost(l, 200)
+	env := &fakeEgressEnv{t: t, vars: activationVars(pid), pid: pid, ln: ln}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var diag syncBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- run(ctx, []string{"egress"}, &diag, h, l, options{egress: egressOptions{config: testEgressConfig(noDial, addr), env: env}})
+	}()
+	c, err := net.Dial("tcp4", addr.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(20 * time.Second))
+	if _, err := io.WriteString(c, "GET / HTTP/1.1\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := bufio.NewReader(c).ReadString('\n'); err != nil || line != "HTTP/1.1 405 Method Not Allowed\r\n" {
+		t.Fatalf("answer %q, %v", line, err)
+	}
+	if got := unset(h); got != "LISTEN_PID LISTEN_FDS LISTEN_FDNAMES" {
+		t.Fatalf("unset %q while serving, want LISTEN_PID LISTEN_FDS LISTEN_FDNAMES", got)
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("exit %d: %q", code, diag.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the egress command did not stop")
+	}
+}
+
 // clientHelloRecord is the first TLS record crypto/tls sends for name,
 // taken from a pipe; the handshake is then abandoned.
 func clientHelloRecord(t *testing.T, name string) []byte {

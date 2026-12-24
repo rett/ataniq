@@ -147,8 +147,8 @@ func (realEgressEnv) Listener(fd int) (net.Listener, error) {
 // verifies its running image, refuses root and the render accounts, takes
 // its configuration (the real one refuses a managed policy without a ready
 // egress proxy, before any descriptor is touched), takes its one inherited
-// socket, which must listen on the configured IPv4 address and port, and
-// serves. Every refusal's text
+// socket, which must listen on the configured IPv4 address and port, unsets
+// the activation variables, as serve does, and serves. Every refusal's text
 // starts with "refused:". Journal lines go to stderr unless the
 // configuration names its own Log.
 func serveEgress(ctx context.Context, stderr io.Writer, h host, l hostlayout.Layout, o egressOptions) error {
@@ -178,6 +178,11 @@ func serveEgress(ctx context.Context, stderr io.Writer, h host, l hostlayout.Lay
 		return err
 	}
 	defer ln.Close()
+	for _, k := range []string{"LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"} {
+		if err := h.Unsetenv(k); err != nil {
+			return fmt.Errorf("refused: unsetting %s: %w", k, err)
+		}
+	}
 	c := setup.Config
 	if c.Log == nil {
 		out := &lockedWriter{w: stderr}
