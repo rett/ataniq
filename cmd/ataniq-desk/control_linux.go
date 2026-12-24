@@ -67,6 +67,11 @@ type deskState struct {
 	draftRow clientapi.WindowTarget
 	// send is the send a confirmation of lead.send shows.
 	send sendPrompt
+
+	// recording is the recording state of the lead and launch it names, from
+	// the last listing for them (see recordingWatch). The selection row shows
+	// it only while that lead and launch are selected.
+	recording recordingState
 }
 
 // Screens derived from the same prompt share this cancellation flag. A new
@@ -172,6 +177,7 @@ func (s *deskState) forgetSelection() {
 	s.root = clientapi.DeskStopStatus{}
 	s.confirm = desk.Confirmation{}
 	s.send = sendPrompt{}
+	s.recording = recordingState{}
 	s.closeCompose()
 	if s.requestID == "" || s.card.ID != s.requestID {
 		s.clearCard()

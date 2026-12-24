@@ -89,9 +89,20 @@ func run(args []string, d *deps) int {
 	}
 	defer conn.Close()
 	d.step("session")
-	if err := new(deskTerminal).session(d, conn, dial, NewViews()); err != nil {
+	if err := new(deskTerminal).session(d, conn, dial, viewsFor(c, d.confOwner)); err != nil {
 		say(d, "%v", err)
 		return exitFailed
 	}
 	return exitOK
+}
+
+// viewsFor is the session's renderers manager. With the key recordings it
+// also reads the recording state of the selected lead from that folder, which
+// owner (root, as for desk.conf) must own; without it nothing is read.
+func viewsFor(c conf, owner uint32) *Views {
+	views := NewViews()
+	if c.recordings != "" {
+		views.recordings = newRecordings(c.recordings, owner)
+	}
+	return views
 }

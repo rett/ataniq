@@ -657,6 +657,11 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	r := s.row()
 	if r.Target != "" {
 		label = fmt.Sprintf("%d/%d   %s   %s", s.index+1, len(s.rows), r.LeadRole, r.Authority)
+		// The recording state goes after the whole view status and ahead of
+		// the row's identity, whose authority alone can fill the row.
+		if recording := s.recordingText(); recording != "" {
+			label = recording + "   " + label
+		}
 		// Keep view status ahead of long roles, including on the last
 		// repaint of a failed renderer before the worker drops the pane.
 		status := s.viewError

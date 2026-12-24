@@ -104,7 +104,16 @@ too, so only the renderer decodes it.
 3. Requires terminals on both stdin and stdout.
 4. Reads `/etc/ataniq/desk.conf`: lines `socket=ABSOLUTE_PATH` and `uid=NUMBER`,
    each once, `#` comments allowed. The file must be a regular file, opened
-   without following a link, owned by root and writable by no one else.
+   without following a link, owned by root and writable by no one else. An
+   optional line `recordings=ABSOLUTE_PATH`, at most once, names the folder
+   of the holders' recordings, so that the selection row can say whether the
+   selected lead is being recorded (see
+   [using the managed view](#using-the-managed-view)). The path must be
+   absolute and clean (no empty, `.` or `..` element and no trailing slash).
+   Any other key, or a key given twice, stops the desk before it connects.
+   Without the line the desk reads no recording and every screen is as
+   before. The AI-host desk kit's check does not know the key yet and
+   refuses a file that has it.
 5. Connects to the socket and reads the socket's own credentials from the kernel
    through `internal/peercred`. The socket must be root's: the system manager
    makes it and the daemon only inherits it, so the kernel names root, not the
@@ -189,7 +198,43 @@ last recorded launch or `Stale launch unknown`.
 
 The selection row shows `waiting for screen`, `live output` or a view error
 before the lead role. See [the screen of a view](#the-screen-of-a-view).
-The `stale` warning stays first even when the role is long. A refused open
+The `stale` warning stays first even when the role is long.
+
+With the `recordings` line of `desk.conf`, the selection row also shows the
+selected lead's recording state after the view status and before the row's
+number. It is one of four texts:
+
+- `recording`: the newest segment of this launch was last written at most
+  two minutes ago. The holder writes a check at least once a minute, also
+  for a quiet lead.
+- `last screen recorded TIME`: a segment of this launch exists and its last
+  write is older. TIME is that write in UTC, as `2026-01-02T03:04:05Z`. The
+  desk cannot read the switch or the holder's state, so it never says that
+  a recording stopped.
+- `not recorded`: the project's folder holds no segment of this launch, or
+  a newer segment of another launch, or there is no folder for the project.
+  A row without a launch, or with a launch that is not valid, is not
+  recorded too, and the desk reads nothing for it.
+- `recording state unknown`: the recordings folder is missing, or it or the
+  project's folder is wrongly owned, of the wrong mode, a link or
+  unreadable, the project's folder holds more than 4096 entries, a segment
+  cannot be opened, more segment names remain after the eight newest gave
+  no segment, the project's name is not a valid project key, or the listing
+  takes longer than a second. While a
+  listing is late, no other starts, and any lead you select shows this text
+  until it answers.
+
+The launch comes from each segment's header, never from its name alone. A
+damaged header, a cut-off one, one of another format version, a link and
+anything but a regular file count as no segment. A segment whose header was
+written and whose snapshot was not counts as one. The desk reads the
+folders without following a link and only the headers of the newest
+segments, writes nothing there and never shows a path or a name from them.
+The listing runs off the screen and off the keyboard, once per refresh and
+at most one at a time. Until its answer for the selected lead and launch
+has come, after the start of the session and after `j` or `k`, the row
+shows no recording text. The compose and confirmation screens replace the
+row as before. A refused open
 or a view that failed leaves the command receipt and its ID in place. Opening
 the view successfully or changing the selected lead or launch clears the
 view error.
