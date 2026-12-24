@@ -1,0 +1,2 @@
+- deskconfbad 0
++ deskconfbad 1

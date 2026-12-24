@@ -173,7 +173,7 @@ KIND_TABLE='1|finding|DeskOwnerMissing|the desk owner account does not exist. Cr
 24|finding|DesksMapGrammar|the desk map breaks the grammar the daemon reads: printable ASCII only, every line ending in a line feed, at most 16 KiB and 64 entries, each line empty, a comment or exactly a user number, an account, desk: and a name, and owner, with single spaces, and at least one entry, with no user number, account or name twice. The daemon would refuse the whole file. Make the file as the line it names says.
 25|finding|DesksMapAccountMismatch|a line of the desk map names an account that is not a desk account of this host, or whose user number is not the account'\''s, or a desk account has no line, or the line of the desk owner is not desk:owner. Make the map and the accounts agree.
 26|finding|DeskConfMode|desk.conf is missing, is a link or not a regular file, is not exactly root:root with mode 0644 (the desk binary runs as the desk account and must read it), or stands below a folder that is not root'\''s or that others can write. Make it so.
-27|finding|DeskConfGrammar|desk.conf breaks the grammar the desk binary reads: lines of key=value (spaces, tabs and carriage returns around key and value trimmed), blank lines and comments, the keys socket and uid once each, the optional key recordings at most once and nothing else, an absolute clean socket path of at most 107 bytes, a recordings path that is absolute and clean (no empty, . or .. element, no trailing slash, not the root alone), a positive uid that fits 32 bits, at most 4 KiB. Make the file as the reason says.
+27|finding|DeskConfGrammar|desk.conf breaks the grammar the desk binary reads, or holds a byte that is not printable ASCII, a tab, a carriage return or a line feed (the check refuses such a byte anywhere in the file, in a comment too): lines of key=value (spaces, tabs and carriage returns around key and value trimmed), blank lines and comments, the keys socket and uid once each, the optional key recordings at most once and nothing else, an absolute clean socket path of at most 107 bytes, a recordings path that is absolute and clean (no empty, . or .. element, no trailing slash, not the root alone), a positive uid that fits 32 bits, at most 4 KiB. Make the file as the reason says.
 28|finding|DeskConfDevSocket|desk.conf names a socket under the dev launch run folders, which is residue of a dev launch on a production host. Remove what the dev launch left, and write desk.conf again.
 29|finding|DeskConfTarget|desk.conf does not name the desk socket of this instance, or the user number of the daemon. Write it again with this instance'\''s desk socket path and the daemon'\''s number.
 30|finding|SshdMatchMissing|sshd has no Match block for the desk account of its own (one line, Match User and the account name, in the sshd configuration or a file it includes from sshd_config.d). Add the block, as the install steps say.
@@ -515,9 +515,11 @@ rec_deskmap() {
   '
 }
 
-# rec_deskconf prints desk.conf as records: its size and its lines (a comment
-# line as # alone, a blank line as nothing), keeping tabs and carriage returns,
-# which the desk binary trims.
+# rec_deskconf prints desk.conf as records: its size, how many of its bytes are
+# neither printable ASCII nor a tab, a carriage return or a line feed, and its
+# lines (a comment line as # alone, a blank line as nothing), keeping tabs and
+# carriage returns, which the desk binary trims. A counted byte shows as ? in a
+# line, so only the count tells it from a question mark.
 rec_deskconf() {
   rc_f=$RT$L_DESK_CONF
   [ -f "$rc_f" ] && ! [ -L "$rc_f" ] || return 0
@@ -526,6 +528,7 @@ rec_deskconf() {
     return 0
   fi
   printf 'deskconfsize %s\n' "$rc_z"
+  printf 'deskconfbad %s\n' "$(($(tr -d '\n\t\r[:print:]' <"$rc_f" | wc -c) + 0))"
   tr -c '\n\t\r[:print:]' '?' <"$rc_f" | awk '
     NR > 4200 { print "badline deskconf -"; exit }
     { t = $0; gsub(/^[ \t\r]+|[ \t\r]+$/, "", t) }
@@ -1046,7 +1049,9 @@ function mapparse(   i, t, f, nf, line) {
   if (nent == 0 && maperr == "") maperr = "the desk map has no entry"
 }
 # confparse fills conferr (the first reason desk.conf breaks the grammar of the
-# desk binary, or ""), confsock and confuid. The optional recordings line is
+# desk binary, or holds a byte the listing cannot show, or ""), confsock and
+# confuid. The desk refuses such a byte in a path, but accepts it in a comment
+# and trims some blanks that are not ASCII; the check refuses it everywhere. The optional recordings line is
 # judged by the rule of the desk binary and its value kept nowhere.
 function confparse(   i, t, p, k, v, n, e, j, z, haverec) {
   conferr = ""
@@ -1054,6 +1059,7 @@ function confparse(   i, t, p, k, v, n, e, j, z, haverec) {
   confuid = ""
   if (!haveconf) return
   if (confsize > 4096) { conferr = "the file is over 4096 bytes"; return }
+  if (confbad > 0) { conferr = "the file holds a byte that is not printable ASCII, a tab, a carriage return or a line feed"; return }
   for (i = 1; i <= confmax; i++) {
     t = ctext[i]
     gsub(/^[ \t\r]+|[ \t\r]+$/, "", t)
@@ -1125,6 +1131,7 @@ $1 == "deskmapeof" { mapeof = $2 }
 $1 == "deskmapbad" { mapbad = $2 + 0 }
 $1 == "deskconf" { t = $0; sub(/^deskconf [0-9]+ ?/, "", t); ctext[$2 + 0] = t; if ($2 + 0 > confmax) confmax = $2 + 0 }
 $1 == "deskconfsize" { confsize = $2 + 0; haveconf = 1 }
+$1 == "deskconfbad" { confbad = $2 + 0 }
 $1 == "sockunit" { v = $0; sub(/^sockunit [^ ]+ /, "", v); nkv[$2]++; kv[$2, nkv[$2]] = v }
 $1 == "unit" { nu++; ukind[nu] = $2; upath[nu] = $3; utarget[nu] = ""; if ($2 == "l") { t = $0; sub(/^unit l [^ ]+ -> /, "", t); utarget[nu] = t } }
 '
@@ -1164,7 +1171,7 @@ judge_syntax() {
         else if ($2 == "missing" || $2 == "unreadable") ok = NF == 6 && $3 == "-" && $4 == "-" && $5 == "-" && $6 ~ /^\//
       }
       else if (w == "deskmap" || w == "deskconf") ok = NF >= 2 && isnum($2)
-      else if (w == "deskmapsize" || w == "deskmapbad" || w == "deskconfsize") ok = NF == 2 && isnum($2)
+      else if (w == "deskmapsize" || w == "deskmapbad" || w == "deskconfsize" || w == "deskconfbad") ok = NF == 2 && isnum($2)
       else if (w == "deskmapeof") ok = NF == 2 && $2 ~ /^(lf|nolf|empty)$/
       else if (w == "sockunit") ok = NF >= 3
       else if (w == "unit") {

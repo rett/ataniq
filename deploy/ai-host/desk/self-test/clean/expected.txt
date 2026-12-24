@@ -56,6 +56,7 @@
   | deskmap 1 #
   | deskmap 2 986 ataniq-desk-owner desk:owner owner
   | deskconfsize 94
+  | deskconfbad 0
   | deskconf 1 #
   | deskconf 2 socket=/run/ataniq/0123456789abcdef/desk/desk.sock
   | deskconf 3 uid=989
@@ -98,7 +99,7 @@
   | yama 2
   | sysctl 1 /etc/sysctl.d/40-ataniq-yama.conf 2
 == shape of the listing
-check: 95 records, every one of a shape this check knows
+check: 96 records, every one of a shape this check knows
 == what the check could not see
 check: every path and file this check needs could be read and listed, and the instance is named
 == accounts and groups (N4 section 5.1, N2 section 4.1)

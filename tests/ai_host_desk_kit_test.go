@@ -69,7 +69,7 @@ var deskKitCases = []deskKitCase{
 	{"DesksMapGrammar", "DesksMapGrammar", false, []string{"desks-map-grammar", "desks-map-no-entry", "desks-map-no-final-lf"}},
 	{"DesksMapAccountMismatch", "DesksMapAccountMismatch", false, []string{"desks-map-uid-mismatch", "desk-not-in-map", "desks-map-owner-name"}},
 	{"DeskConfMode", "DeskConfMode", false, []string{"desk-conf-mode", "desk-conf-writable"}},
-	{"DeskConfGrammar", "DeskConfGrammar", false, []string{"desk-conf-grammar"}},
+	{"DeskConfGrammar", "DeskConfGrammar", false, []string{"desk-conf-grammar", "desk-conf-non-ascii"}},
 	{"DeskConfDevSocket", "DeskConfDevSocket", false, []string{"desk-conf-dev-socket"}},
 	{"DeskConfTarget", "DeskConfTarget", false, []string{"desk-conf-wrong-socket", "desk-conf-wrong-uid"}},
 	{"SshdMatchMissing", "SshdMatchMissing", false, []string{"sshd-match-missing"}},
@@ -916,7 +916,7 @@ func deskKitTreeListing(t *testing.T) {
 		"group ataniq-desk:983:ataniq-desk-owner,ataniq-desk-spare",
 		"deskmapsize 60", "deskmapeof lf", "deskmapbad 0",
 		"deskmap 1 #", "deskmap 2 986 ataniq-desk-owner desk:owner owner", "deskmap 3 ",
-		"deskconfsize 86",
+		"deskconfsize 86", "deskconfbad 0",
 		"deskconf 1 #", "deskconf 2   socket = /run/ataniq/"+deskKitInst+"/desk/desk.sock  ", "deskconf 3", "deskconf 4 uid=989",
 		"sockunit ListenStream /run/ataniq/"+deskKitInst+"/desk/desk.sock", "sockunit SocketUser root", "sockunit SocketGroup ataniq-desk", "sockunit SocketMode -",
 		"unit f /etc/systemd/system/ataniqd-desk.socket",
@@ -1216,13 +1216,12 @@ func deskKitDeskMapGrammarMatchesDaemon(t *testing.T) {
 	}
 }
 
-// The listing of desk.conf is judged as the desk binary's parseConf and
-// readConf judge the file, in the same way: for a file of printable ASCII,
-// tab, CR and LF, the kit says DeskConfGrammar exactly when the broker would
-// refuse the file. The listing turns every other byte into "?", so for a file
-// with such a byte the kit may differ from the desk: it may pass a file the
-// desk refuses at start (a NUL in a path) or find one the desk accepts (a
-// vertical tab that the desk trims).
+// The kit's judgement of the text of desk.conf is equal to that of the desk
+// binary's parseConf and readConf, or stricter, never weaker. For a file of
+// printable ASCII, tab, CR and LF the kit says DeskConfGrammar exactly when the
+// broker would refuse the file. The kit refuses every file with another byte,
+// which the listing shows as "?": the desk refuses a NUL in a path, but accepts
+// such a byte in a comment and trims blanks the kit does not (a vertical tab).
 func deskKitDeskConfGrammarMatchesBroker(t *testing.T) {
 	deskKitUnprivileged(t)
 	sock := "/run/ataniq/" + deskKitInst + "/desk/desk.sock"
@@ -1275,15 +1274,43 @@ func deskKitDeskConfGrammarMatchesBroker(t *testing.T) {
 		{"recordings the root alone", "socket=" + sock + "\nuid=989\nrecordings=/\n", true},
 		{"an empty recordings", "socket=" + sock + "\nuid=989\nrecordings=\n", true},
 		{"recordings with no socket", "uid=989\nrecordings=/var/lib/rec\n", true},
+		{"a carriage return inside a socket", "socket=/run/a\rb\nuid=989\n", false},
+		{"a carriage return inside a recordings folder", "socket=" + sock + "\nuid=989\nrecordings=/var/a\rb\n", false},
+		{"a carriage return inside a uid", "socket=" + sock + "\nuid=9\r89\n", true},
+		{"a carriage return at the end of one line", "socket=" + sock + "\nuid=989\r\n", false},
+		{"a tab inside a socket", "socket=/run/a\tb\nuid=989\n", false},
+		{"a tab at both ends of a line", "\tsocket=" + sock + "\t\nuid=989\n", false},
+		{"a question mark in a socket", "socket=/run/a?b\nuid=989\n", false},
+		{"a NUL in a socket", "socket=" + sock + "\x00\nuid=989\n", true},
+		{"a NUL in a recordings folder", "socket=" + sock + "\nuid=989\nrecordings=/var/a\x00b\n", true},
+		{"a byte that is not UTF-8 after a uid", "socket=" + sock + "\nuid=989\xa0\n", true},
 	}
 	clean := deskKitCleanHost(t)
-	drop := []string{"deskconf", "deskconfsize"}
+	drop := []string{"deskconf", "deskconfsize", "deskconfbad"}
 	for _, c := range corpus {
 		records := deskKitTreeRecords(t, "etc/ataniq/desk.conf", c.text, drop...)
 		out, _ := deskKitJudge(t, deskKitSplice(clean, drop, records))
 		got := slices.Contains(deskKitKinds(out), "DeskConfGrammar")
 		if got != c.refuse {
 			t.Errorf("%s: the kit says refuse=%v, the broker says %v\n%s", c.name, got, c.refuse, out)
+		}
+	}
+	// Files that the desk accepts and only the kit refuses. The finding says why
+	// and does not hold the byte.
+	for _, c := range []struct{ name, text, char string }{
+		{"a no-break space after a uid", "socket=" + sock + "\nuid=989\u00a0\n", "\u00a0"},
+		{"a vertical tab before a key", "socket=" + sock + "\n\vuid=989\n", "\v"},
+		{"a byte that is not ASCII in a comment", "# caf\u00e9\nsocket=" + sock + "\nuid=989\n", "\u00e9"},
+		{"a NUL in a comment", "# a\x00\nsocket=" + sock + "\nuid=989\n", "\x00"},
+	} {
+		records := deskKitTreeRecords(t, "etc/ataniq/desk.conf", c.text, drop...)
+		out, code := deskKitJudge(t, deskKitSplice(clean, drop, records))
+		want := "finding: DeskConfGrammar: desk.conf is not acceptable: the file holds a byte that is not printable ASCII, a tab, a carriage return or a line feed"
+		if got := deskKitLines(out, "finding: ", "stop: "); code != 1 || !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: exit %d, findings and stops %q, want only %q", c.name, code, got, want)
+		}
+		if listing := strings.Join(records, "\n"); strings.Contains(listing+out, c.char) {
+			t.Errorf("%s: the listing or the report holds the byte", c.name)
 		}
 	}
 	// The finding names the reason of a refused recordings line.

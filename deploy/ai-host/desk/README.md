@@ -147,9 +147,10 @@ options, the type, no `no-touch-required`, and no key on two accounts.
   root can write, and its text is what the daemon reads; each of its lines
   names a desk account with that account's user number, and the desk owner is
   `desk:owner`. `desk.conf` is a regular file `root:root` 0644, in folders only
-  root can write, its text is what the desk binary reads, and it names this
-  instance's desk socket and the daemon's user number, never a socket under the
-  dev launch run folders.
+  root can write, its text is what the desk binary reads, with no byte that is
+  not printable ASCII, a tab, a carriage return or a line feed, and it names
+  this instance's desk socket and the daemon's user number, never a socket under
+  the dev launch run folders.
 - **sshd's effective settings (N4 sections 5.2 and 5.4).** For each desk account
   the check asks sshd for its effective settings (`sshd -T -C`, its read-only
   test mode, with the account as the user and a documentation address, which the
@@ -207,7 +208,7 @@ with `#` are ignored):
 | `stat KIND UID GID MODE PATH` | KIND `d`, `f`, `l` (link, never followed), `s` (socket) or `o`; MODE octal with the special bits, from `stat -c %a`; `missing - - - PATH` or `unreadable - - - PATH` when the path cannot be read; for the desk map, `desk.conf`, the desk socket folder and socket, the state folders, each key file, the socket unit, each desk home and every entry below it (at any depth, on one filesystem), the unit of each desk account's user service manager (its record ends with `-> TARGET` when it is a link), and every folder above each of them. An at sign in a path is written as a plus sign |
 | `deskmapsize BYTES`, `deskmapeof lf`, `nolf` or `empty`, `deskmapbad COUNT` | the size of the desk map, whether its last byte is a line feed, and how many of its bytes are neither a line feed nor printable ASCII |
 | `deskmap N TEXT` | line N of the desk map, a comment line as `#` alone (a link, or a file that is not regular, is not read) |
-| `deskconfsize BYTES`, `deskconf N TEXT` | the size of `desk.conf`, and its lines the same way (tabs and carriage returns kept, as the desk binary trims them) |
+| `deskconfsize BYTES`, `deskconfbad COUNT`, `deskconf N TEXT` | the size of `desk.conf`, how many of its bytes are neither printable ASCII nor a tab, a carriage return or a line feed, and its lines the same way as the desk map's (tabs and carriage returns kept, as the desk binary trims them) |
 | `sshdmatch PATH N TEXT` | line N of `/etc/ssh/sshd_config` or of a `sshd_config.d/*.conf` file whose first word is `Match` (in any case), with its blanks folded |
 | `sshd ACCOUNT KEY VALUE` | (no record holds an at sign: in these values, and in a key line's options and type, it is written as a plus sign) each key of sshd's effective settings for the account that the check keeps (all others are dropped: host keys, ciphers, listen addresses): `forcecommand`, `authenticationmethods`, `pubkeyauthoptions`, `pubkeyacceptedalgorithms`, `authorizedkeyscommand`, `authorizedkeyscommanduser`, `authorizedprincipalsfile`, `authorizedprincipalscommand`, `trustedusercakeys`, `acceptenv`, `permituserenvironment`, `strictmodes`, `maxsessions`, `disableforwarding`, `clientaliveinterval`, `clientalivecountmax`, `usepam`, `authorizedkeysfile`, `permittunnel`, `permituserrc`; `sshd ACCOUNT unavailable` when sshd failed or printed nothing |
 | `keyline ACCOUNT N OPTIONS TYPE BLOBSHA` | each key line of the account's key file: the options as written (`-` for none, a blank inside a quoted value shown as `?`), the key type, and the SHA-256 of the key's text; never the key and never its comment. `keybad ACCOUNT N` for a line that cannot be split |
@@ -325,6 +326,7 @@ named), the case of `self-test/` that trips it, and the kind it prints:
 98. [N2 4.2] a drop-in of every socket unit of the host (case `desk-socket-type-dropin`: `DeskSocketNotFromManager`)
 99. [N2 4.2] the socket unit that names a service other than the daemon's (case `desk-socket-unit-service`: `DeskSocketNotFromManager`)
 100. [N2 4.2] the socket unit that accepts connections one by one (case `desk-socket-unit-accept`: `DeskSocketNotFromManager`)
+101. [N4 1.4] desk.conf with a byte that is not printable ASCII, a tab, a carriage return or a line feed (case `desk-conf-non-ascii`: `DeskConfGrammar`)
 
 ## When the kit stops
 
@@ -484,7 +486,9 @@ optional key `recordings` at most once and nothing else, a socket that is an abs
 empty, `.` or `..` element and no trailing slash, a `recordings` path that is
 absolute and clean (no empty, `.` or `..` element, no trailing slash, not the
 root alone), a `uid` that is a positive number that fits 32 bits, at most 4 KiB.
-The finding names the reason. Correct the file.
+The kit also refuses a byte that is not printable ASCII, a tab, a carriage
+return or a line feed, anywhere in the file, in a comment too, where the desk
+accepts it. The finding names the reason, never the byte. Correct the file.
 
 **28. DeskConfDevSocket.** `desk.conf` names a socket under the dev launch run
 folders: residue of a dev launch on a production host. Remove what the dev
@@ -670,8 +674,11 @@ configuration, and run the check again.
   as N4 section 5.1 says.
 - The kit needs a POSIX `awk`; it was tested with GNU awk only.
 - A control character, or a byte that is not ASCII, in a file the kit reads shows
-  as `?` in the listing. For `desk.conf` that can only make the kit refuse more
-  than the desk binary does, never less.
+  as `?` in the listing. In `desk.conf` the kit counts every byte that is not
+  printable ASCII, a tab, a carriage return or a line feed, and refuses the file
+  when there is one. So the kit may refuse a file that the desk accepts (such a
+  byte in a comment, or a blank that is not ASCII, which the desk trims), never
+  accept a file whose text the desk refuses.
 
 ## Exit status
 
