@@ -51,15 +51,18 @@
 //     cannot be read is a refusal.
 //  6. hostile-tree: the clone passes clonecheck.
 //  7. source-size: the clone's .git/objects is at most MaxSource bytes and
-//     2 000 000 entries ([safefs.Root.TreeSize]). A walk that fails for
-//     another reason than a limit, as a walk may while the lead writes an
-//     object, is tried again, three walks in all; when the third fails too
-//     the code is hostile-tree. Every entry below .git/objects must be a
-//     regular file or a real folder: a symlink (which the size walk counts
-//     as 0 bytes and git would follow out of the measured tree), a FIFO, a
-//     socket or a device is refused with hostile-tree. This walk is the
-//     serving side's own: clonecheck reads through safefs, which lists no
-//     folder.
+//     2 000 000 entries, and every entry there, the folder itself included, is
+//     a regular file or a real folder. One walk from the folder that check 6
+//     opened holds both ([safefs.Root.PlainTreeSize]), so what is measured is
+//     what was checked. A limit is refused with source-size. A symlink (which
+//     git would follow out of the measured tree), a FIFO, a socket or a device
+//     is refused with hostile-tree and never opened. A tree that is over a
+//     limit and holds such an entry too gets the code of what the walk meets
+//     first; both are refusals. A walk that fails for another reason, as a
+//     walk may while the lead writes an object, is tried again, three walks in
+//     all; when the third fails too the code is hostile-tree. The rule on the
+//     entries is the serving side's own: clonecheck asks for single names and
+//     lists no folder.
 //  8. git: /usr/bin/git-upload-pack is there and may be executed, checked
 //     in both modes so that a measure shows it too.
 //  9. A measure is answered with the size line and returns 0. A pack is

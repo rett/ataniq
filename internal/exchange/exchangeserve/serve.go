@@ -20,7 +20,7 @@ import (
 const MaxSourceEntries = 2_000_000
 
 // sizeWalks is how many walks of the object folder are tried when a walk
-// fails for another reason than a limit.
+// fails for another reason than a limit or an entry that is not plain.
 const sizeWalks = 3
 
 // helloTimeout is how long the caller has for its hello.
@@ -189,7 +189,7 @@ func (s *server) checks() (exchangewire.Hello, exchangewire.Code) {
 		return exchangewire.Hello{}, exchangewire.CodeHostileTree
 	}
 	s.step(string(exchangewire.CodeSourceSize))
-	size, code := measure(root, cfg.Clone, cfg.MaxSource)
+	size, code := measure(root, cfg.MaxSource)
 	if code != "" {
 		return exchangewire.Hello{}, code
 	}
@@ -205,38 +205,35 @@ func (s *server) checks() (exchangewire.Hello, exchangewire.Code) {
 	return hello, ""
 }
 
-// measure walks the clone's object folder: the size walk, then the walk of
-// [plainObjects], which refuses every entry that is not a regular file or a
-// real folder (a symlink, which the size walk counts as 0 bytes and git
-// follows, a FIFO, a socket or a device). A size walk over a limit is
-// source-size, an entry that is not plain is hostile-tree. A walk that fails
-// for another reason (a running lead that writes an object renames files
-// during the walk) is tried again, up to [sizeWalks] times; when the last
-// fails too the code is hostile-tree. The error's text is never written: it
+// measure walks the clone's object folder from the held root, and that one
+// walk both counts the size and refuses every entry that is not a regular
+// file or a real folder (a symlink, which git would follow out of the measured
+// tree, a FIFO, a socket or a device). A limit is source-size and an entry
+// that is not plain is hostile-tree, both at once; a tree with both faults
+// gives the code of the one the walk meets first.
+//
+// A walk that fails for another reason (a running lead that writes an object
+// renames files during the walk) is tried again, [sizeWalks] walks in all; when
+// the last fails too the code is hostile-tree. A folder that is swapped for a
+// link between the look at it and its opening is such a failure
+// ([safefs.ErrEscape]): the next walk sees the link itself and refuses it, and
+// three such walks give the same code. The error's text is never written: it
 // holds names from the clone.
-func measure(root *safefs.Root, clone string, maxSource int64) (int64, exchangewire.Code) {
+func measure(root *safefs.Root, maxSource int64) (int64, exchangewire.Code) {
 	lim := safefs.SizeLimits{MaxBytes: maxSource, MaxEntries: MaxSourceEntries}
 	for range sizeWalks {
-		size, err := root.TreeSize(".git/objects", lim)
+		size, err := root.PlainTreeSize(".git/objects", lim)
 		switch {
-		case errors.Is(err, safefs.ErrLimit):
-			return 0, exchangewire.CodeSourceSize
-		case err != nil:
-			continue
-		}
-		switch err := plainObjects(clone); {
 		case err == nil:
 			return size.Bytes, ""
-		case errors.Is(err, errNotPlain):
+		case errors.Is(err, safefs.ErrNotPlain):
 			return 0, exchangewire.CodeHostileTree
+		case errors.Is(err, safefs.ErrLimit):
+			return 0, exchangewire.CodeSourceSize
 		}
 	}
 	return 0, exchangewire.CodeHostileTree
 }
-
-// errNotPlain is the refusal of an entry below .git/objects that is not a
-// regular file or a real folder.
-var errNotPlain = errors.New("exchangeserve: an entry of the object folder is not a regular file or a real folder")
 
 // account checks the effective user id against the owner of the clone.
 func (s *server) account() bool {
