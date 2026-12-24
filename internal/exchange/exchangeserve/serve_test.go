@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -377,7 +378,10 @@ func mkdir(t *testing.T, root, rel string) {
 	}
 }
 
-// TestServeNetworkCheck holds the network check.
+// TestServeNetworkCheck holds the network check, on lists that the test makes
+// and, with no list set, on the machine's own. Which answer the last case can
+// show depends on the machine: the size line where every interface is a
+// loopback device, a refusal elsewhere.
 func TestServeNetworkCheck(t *testing.T) {
 	lo := net.Interface{Index: 1, Name: "lo", Flags: net.FlagUp | net.FlagLoopback}
 	for name, tc := range map[string]struct {
@@ -402,6 +406,22 @@ func TestServeNetworkCheck(t *testing.T) {
 			t.Errorf("%s: checkNetwork = %v, want ok %v", name, err, tc.ok)
 		}
 	}
+
+	t.Run("the machine's own list", func(t *testing.T) {
+		root, clone := makeView(t, "p")
+		cfg, rec := passing(t, root, "p", "r")
+		cfg.Interfaces = nil
+		ifs, err := net.Interfaces()
+		status, want, last := 0, fmt.Sprintf("ataniq-exchange 1 size %d\n", objectsSize(t, clone)), "answer"
+		if err != nil || slices.ContainsFunc(ifs, func(i net.Interface) bool { return i.Flags&net.FlagLoopback == 0 }) {
+			status, want, last = 1, "ataniq-exchange 1 refused network\n", "network"
+		}
+		t.Logf("this machine lists %d interfaces (error %v): the case shows the step %q", len(ifs), err, last)
+		got := serve(t, cfg, "ataniq-exchange 1 measure p r\n")
+		if got.status != status || got.socket != want || !slices.Equal(got.trace, upTo(last)) || rec.calls != 0 {
+			t.Errorf("%+v, want status %d and %q", got, status, want)
+		}
+	})
 }
 
 // objectsSize is what the test itself counts of the clone's object folder.
@@ -805,12 +825,38 @@ func TestServeOnABlockingSocket(t *testing.T) {
 
 	t.Run("a pack hello", func(t *testing.T) {
 		// One more descriptor that the helper inherits, not close-on-exec:
-		// git must not hold it.
-		inherited, err := os.Create(filepath.Join(t.TempDir(), "inherited-descriptor"))
+		// git must not hold it. The file is made through a link, so its
+		// name is not the real path that /proc/PID/fd shows: only a
+		// comparison of the files themselves can find it.
+		link := filepath.Join(t.TempDir(), "link")
+		if err := os.Symlink(t.TempDir(), link); err != nil {
+			t.Fatal(err)
+		}
+		inherited, err := os.Create(filepath.Join(link, "inherited-descriptor"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer inherited.Close()
+		file, err := inherited.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// isInherited reports whether the entry of /proc/PID/fd is that
+		// file. A descriptor that is gone is not.
+		isInherited := func(entry string) bool {
+			fi, err := os.Stat(entry)
+			if errors.Is(err, fs.ErrNotExist) {
+				return false
+			}
+			if err != nil {
+				t.Errorf("cannot look at %s: %v", entry, err)
+				return false
+			}
+			return os.SameFile(fi, file)
+		}
+		if own := fmt.Sprintf("/proc/self/fd/%d", inherited.Fd()); !isInherited(own) {
+			t.Fatalf("the comparison does not find the file at the test's own %s", own)
+		}
 		cmd, conn, errw := start(t, []*os.File{inherited})
 		conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if _, err := conn.Write([]byte("ataniq-exchange 1 pack p r\n")); err != nil {
@@ -872,7 +918,7 @@ func TestServeOnABlockingSocket(t *testing.T) {
 			t.Errorf("cannot list git's descriptors: %v", err)
 		}
 		for _, e := range fds {
-			if target, _ := os.Readlink(fmt.Sprintf("/proc/%d/fd/%s", pid, e.Name())); target == inherited.Name() {
+			if isInherited(fmt.Sprintf("/proc/%d/fd/%s", pid, e.Name())) {
 				t.Errorf("git holds the inherited descriptor as %s", e.Name())
 			}
 		}
