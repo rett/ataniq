@@ -636,12 +636,27 @@ func (p *pendingCommands) blocksSend() bool {
 	return sends >= maxSends || p.full() || p.awaits()
 }
 
+// blankCell reports whether nobody can see r on the screen: the plain space, the
+// other runes a draft takes that fonts draw as an empty cell, and each rune
+// without a cell, such as a combining mark, which is not drawn at all.
+func blankCell(r rune) bool {
+	switch r {
+	case ' ',
+		0x2800,           // braille pattern blank
+		0x13441, 0x13442, // Egyptian hieroglyph full and half blank
+		0x1d159: // musical symbol null notehead
+		return true
+	}
+	return deskgrid.RuneWidth(r) == 0
+}
+
 // textRows lays out lines on rows of at most cols cells, after a gutter of two
 // cells: a reversed cell starts each line, a plain one continues it, so a line
 // that wraps is not taken for two. A rune is never split. With cursorLine at
 // zero or more, the cell at byte cursorOff of that line, or a cell after its
-// end, is reversed, and at is the index of its row. With markEnds the spaces at
-// the end of each line are reversed too, which moves neither a cell nor at.
+// end, is reversed, and at is the index of its row. With markEnds the blank
+// cells at the end of each line are reversed too, which moves neither a cell nor
+// at.
 func textRows(lines []string, cols, cursorLine, cursorOff int, markEnds bool) (rows [][]deskgrid.Cell, at int) {
 	width := max(cols-2, 1)
 	at = -1
@@ -659,7 +674,7 @@ func textRows(lines []string, cols, cursorLine, cursorOff int, markEnds bool) (r
 		}
 		end := len(line)
 		if markEnds {
-			end = len(strings.TrimRight(line, " "))
+			end = len(strings.TrimRightFunc(line, blankCell))
 		}
 		for off, r := range line {
 			c := deskgrid.Cell{Rune: r}

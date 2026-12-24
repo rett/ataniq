@@ -809,16 +809,18 @@ func TestDeskComposePastingFooter(t *testing.T) {
 	})
 }
 
-// The confirmation marks the spaces at the end of a line, which nobody could see
-// otherwise. The editor does not, and the rows and the text sent stay the same.
+// The confirmation marks the blank cells at the end of a line, which nobody could
+// see otherwise. The editor does not, and the rows and the text sent stay the same.
 func TestDeskComposeTrailingSpaces(t *testing.T) {
-	// marks draws rows with # for each reversed cell and _ for each other space.
+	// marks draws rows with # for each reversed cell and _ for each other space,
+	// without the runes that have no cell, which the screen does not draw.
 	marks := func(rows [][]deskgrid.Cell) string {
 		var lines []string
 		for _, row := range rows {
 			var b strings.Builder
 			for _, c := range row {
 				switch {
+				case deskgrid.RuneWidth(c.Rune) == 0:
 				case c.Attrs&deskgrid.Reverse != 0:
 					b.WriteRune('#')
 				case c.Rune == ' ':
@@ -843,7 +845,26 @@ func TestDeskComposeTrailingSpaces(t *testing.T) {
 	if got := marks(newComposeSession(draft).grid(20, 10).Rows); !strings.HasSuffix(got, "\n"+plain+"#") {
 		t.Errorf("the editor draws\n%s\nwant at its end\n%s#", got, plain)
 	}
-	// A marked space moves neither a cell nor the cursor's row.
+	// Spaces before a mark that is not drawn, and the other blank cells.
+	for text, want := range map[string]string{
+		"abc   \u0301":      "#_abc###",
+		"abc\u2800":         "#_abc#",
+		"abc\U00013441":     "#_abc#",
+		"abc\U00013442":     "#_abc#",
+		"abc\U0001d159":     "#_abc#",
+		"abc \u2800\u0301 ": "#_abc###",
+		"a \u2800b":         "#_a_\u2800b",
+		"abc\u0301":         "#_abc",
+	} {
+		if draft, refusal := (desk.Draft{}).Apply(desk.Paste(text)); refusal != "" || draft.Body() != text {
+			t.Errorf("the draft does not take %q: %q", text, refusal)
+		}
+		// A line above the text can say how many marks are not drawn.
+		if got := marks(sendPrompt{text: text}.grid(10).Rows); !strings.HasSuffix("\n"+got, "\n"+want) {
+			t.Errorf("the confirmation draws %q as %q, want %q", text, got, want)
+		}
+	}
+	// A marked cell moves neither a cell nor the cursor's row.
 	lines := strings.Split(text, "\n")
 	for line := range lines {
 		for off := range len(lines[line]) + 1 {

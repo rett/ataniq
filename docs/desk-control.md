@@ -539,9 +539,9 @@ says so once, with its ID: `lead.send: arrival unknown, launch ended (ID)`. For
 several at once the note gives their number and names only the newest:
 `lead.send: arrival of 3 unknown, launch ended (ID)`. The desk's exit names them
 all, also when the note was never on the screen or did not fit on it. It stays
-unknown whether the message arrived. A stale row proves nothing,
-and a stop, start or brake-stop always stays. After the note `r` reads nothing
-until `n` shows one of the remaining IDs.
+unknown whether the message arrived. A stale row proves nothing, and a stop, start
+or brake-stop always stays. After the note `r` reads nothing until `n` shows one of
+the remaining IDs.
 While another note is on the screen, such as the result of a start, the desk does
 not replace it, and the sends stay in the list until a key clears that note. Press
 `n` at `n pending` for that. If the only command in the list is on the screen, `n`
@@ -1052,12 +1052,12 @@ its last row shown is cut at the edge.
 Ctrl-S shows the confirmation: the lead and the launch on the last line but
 one, and above it the whole text as the lead receives it, the header line with
 the send's new command ID first. A reversed cell starts each line of the text;
-a row without one continues the line above. Spaces at the end of a line are
-reversed cells too, so you see what the line ends with. The editor does not mark
-them. East Asian characters of ambiguous width count as one cell, so a terminal
-that draws them wider can cut a long row at the edge. If the text holds combining marks,
-which this screen does not draw, a line says how many. The whole text must
-fit on the screen. Otherwise the footer says `Enlarge terminal to confirm`.
+a row without one continues the line above. Spaces and other characters without a
+visible shape at the end of a line are reversed cells too, so you see what the
+line ends with. The editor does not mark them. East Asian characters of ambiguous
+width count as one cell, so a terminal that draws them wider can cut a long row at
+the edge. If the text holds combining marks, which this screen does not draw, a
+line says how many. The whole text must fit on the screen. Otherwise the footer says `Enlarge terminal to confirm`.
 A resize lays the text out again, and a key read across a resize cancels the
 prompt. Then `y` sends, with the same guard
 against an early, held or crossed key as a stop: the 600 ms wait, the input
