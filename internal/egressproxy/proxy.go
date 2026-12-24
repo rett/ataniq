@@ -26,13 +26,13 @@
 // The proxy holds no credential and no key: it sees only the TLS bytes and
 // never logs headers, content or ClientHello bytes. It writes one journal
 // line through Config.Log per tunnel and per refusal, with the number of the
-// client's account. The refusal lines and the lines of the tunnels that ended
-// before an accepted ClientHello (no-hello, not-tls, sni-mismatch, ech) share
-// their account's budget of RefusalLinesPerMinute; the lines over it are
-// counted in the account's one refused-held line when the minute ends. A
-// tunnel that carried an accepted ClientHello is always logged. A refusal
-// line names the CONNECT host; it names no host for any other method, whose
-// target can carry a path and a query.
+// client's account when it is known. The refusal lines and the lines of the
+// tunnels that ended before an accepted ClientHello (no-hello, not-tls,
+// sni-mismatch, ech) share their account's budget of RefusalLinesPerMinute;
+// the lines over it are counted in the account's one refused-held line when
+// the minute ends. A tunnel that carried an accepted ClientHello is always
+// logged. A refusal line names the CONNECT host; it names no host for any
+// other method, whose target can carry a path and a query.
 //
 // A 503 is written and the connection closed at once, without draining what
 // the client sent, so a client that already sent bytes can see a reset in
@@ -43,7 +43,8 @@
 // each accept which account owns the client's end, and counts for each
 // account the open connections (MaxConns) and the refusal lines, so no
 // account can take those of another. A connection without a known account is
-// refused and takes no place. What all accounts share is MaxAllConns, which
+// refused and takes no place; the refusal lines of all such connections share
+// one budget of their own. What all accounts share is MaxAllConns, which
 // protects the process and not one account from another, and the process with
 // its one accept loop: when it ends, every tunnel ends.
 package egressproxy
