@@ -38,8 +38,9 @@ type seen struct {
 // the branch that carries it has it in its own change, and upstream's own
 // change is not the lead's. A path that was execution config, a
 // symlink or a submodule entry in the change of some commit, and that is not
-// in the net change, was added and removed again inside the branch. It enters
-// upstream history although not the tip's tree, so it needs a sign-off. A
+// in the net change, was added and removed again, or changed and changed back,
+// inside the branch. What the commits did to it enters upstream history and the
+// net change does not show it, so it needs a sign-off. A
 // path that is in the net change gets the flag too when it was a symlink or a
 // submodule entry in a commit and is neither at the tip: the net change then
 // does not show it. A path that lies at or below the target of an aliasing
@@ -167,7 +168,8 @@ func (r *runner) historyFlags(ctx context.Context, req Request, aliases *aliasSe
 		}
 		switch {
 		case !inNet:
-			f.Reason = "added and removed again inside the branch, so it enters history but not the tip's tree: " +
+			f.Reason = "added and removed again, or changed and changed back, inside the branch, " +
+				"so it enters history and the net change does not show it: " +
 				strings.Join(parts, ", ")
 		case (s.symlink || s.submodule) && !hasKind(ch.Flags, FlagSymlink) && !hasKind(ch.Flags, FlagSubmodule):
 			f.Reason = "was a symlink or submodule entry inside the branch and is not one at its tip: " +

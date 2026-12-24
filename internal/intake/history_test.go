@@ -238,8 +238,8 @@ func TestHistoryOnlyMergeOfUpstreamIsNotTheLeads(t *testing.T) {
 
 // TestHistoryOnlyOddPath: an odd path that a commit adds and a later one
 // removes gets the flag history-only in a strict review and in merge mode, and
-// none in a review of a lead branch that is not strict. A path of the net
-// change gets nothing new: its odd-path flag is there.
+// none in a review of a lead branch that is not strict. For a path of the net
+// change see TestHistoryOnlyOddPathOfTheNetChange.
 func TestHistoryOnlyOddPath(t *testing.T) {
 	s := newScene(t)
 	s.put("docs/a:b.md", "odd\n")
@@ -306,6 +306,35 @@ func TestHistoryOnlyOddPath(t *testing.T) {
 	m.publish(leadRef, m.merge)
 	if lr := m.inspect(); len(lr.Flagged) != 0 {
 		t.Errorf("the merge read as a lead branch: flagged %+v", lr.Flagged)
+	}
+}
+
+// TestHistoryOnlyOddPathChangedBack: an odd path that the base has, and that
+// the feature's commits change and change back, is in the tip's tree and not in
+// the net change. Merge mode flags it history-only, with a reason that is true
+// of it, and the reason is not in the digest.
+func TestHistoryOnlyOddPathChangedBack(t *testing.T) {
+	m := newMergeScene(t, func(l *lab) { l.put("feature.txt", "one\n") }, "a:stream", "x\n")
+	m.checkout(m.feature)
+	m.put("a:stream", "y\n")
+	m.commit("change an odd path\n")
+	m.put("a:stream", "x\n")
+	m.feature = m.commit("change it back\n")
+	m.checkout(m.merge)
+	m.merge = m.rawCommit("", "Merge feature/x into main\n", m.target, m.feature)
+	m.publish(testPin, m.merge)
+	r := m.inspectMerge()
+	noChange(t, r, "a:stream")
+	want := []Flag{{Kind: FlagHistory, Path: "a:stream",
+		Reason: "added and removed again, or changed and changed back, inside the branch, " +
+			"so it enters history and the net change does not show it: an odd path (a colon)"}}
+	if !reflect.DeepEqual(r.Flagged, want) {
+		t.Fatalf("flagged %+v, want %+v", r.Flagged, want)
+	}
+	other := *r
+	other.Flagged = []Flag{{Kind: FlagHistory, Path: "a:stream", Reason: "other words"}}
+	if other.Digest() != r.Digest() {
+		t.Error("the words of a reason change the digest")
 	}
 }
 
