@@ -136,13 +136,14 @@ options, the type, no `no-touch-required`, and no key on two accounts.
   mode 0750; the desk socket, when it is there, is root's with the desk group
   and mode 0660, and it is made by the system manager: the socket unit is
   there, root's, and sets its listen path, user, group, mode and descriptor name
-  once each as the layout says, with no drop-in that reaches it (in its own
-  folder `ataniqd-desk.socket.d`, in `ataniqd-.socket.d`, which systemd applies
-  to every socket unit whose name starts with `ataniqd-`, or in `socket.d`,
-  which it applies to every socket unit) and no copy in a folder systemd reads
-  first. The desk map is a regular file `root:ataniqd` 0640 (N4's
-  older `root:root` 0644 is refused, as readable by others), in folders only
-  root can write, and its text is what the daemon reads; each of its lines
+  once each as the layout says; it hands its connections to the daemon (a
+  `Service=` it gives is `ataniqd.service`, an `Accept=` it gives is `no`); and
+  there is no drop-in that reaches it (in its own folder
+  `ataniqd-desk.socket.d`, in `ataniqd-.socket.d`, which systemd applies to
+  every socket unit whose name starts with `ataniqd-`, or in `socket.d`, which
+  it applies to every socket unit) and no copy in a folder systemd reads first.
+  The desk map is a regular file `root:ataniqd` 0640 (N4's older `root:root`
+  0644 is refused, as readable by others), in folders only root can write, and its text is what the daemon reads; each of its lines
   names a desk account with that account's user number, and the desk owner is
   `desk:owner`. `desk.conf` is a regular file `root:root` 0644, in folders only
   root can write, its text is what the desk binary reads, and it names this
@@ -320,6 +321,8 @@ named), the case of `self-test/` that trips it, and the kind it prints:
 96. [N4 5.4] a key file that the listing has no stat record of (case `key-file-not-listed`: `KeyFileWritable`)
 97. [N2 4.2] a drop-in folder of every socket unit whose name starts with ataniqd- (case `desk-socket-prefix-dropin`: `DeskSocketNotFromManager`)
 98. [N2 4.2] a drop-in of every socket unit of the host (case `desk-socket-type-dropin`: `DeskSocketNotFromManager`)
+99. [N2 4.2] the socket unit that names a service other than the daemon's (case `desk-socket-unit-service`: `DeskSocketNotFromManager`)
+100. [N2 4.2] the socket unit that accepts connections one by one (case `desk-socket-unit-accept`: `DeskSocketNotFromManager`)
 
 ## When the kit stops
 
@@ -431,7 +434,10 @@ and mode 0660; or the socket unit is missing, is not a regular file of root that
 others cannot write, or does not set `ListenStream` to the desk socket's path,
 `SocketUser` to root, `SocketGroup` to the desk group, `SocketMode` to 0660 and
 `FileDescriptorName` to the descriptor name, once each (and no other way to
-listen); or a drop-in that reaches the unit, or a copy or a link of it in a
+listen); or it gives a `Service` other than the daemon's unit, or an `Accept`
+other than no, so that another service, or one of its own for each connection,
+would get the desk (either may be left out, and an empty value is refused); or a
+drop-in that reaches the unit, or a copy or a link of it in a
 folder systemd reads before `/etc/systemd/system`, stands in a unit path. Three
 drop-in folders reach the unit: its own (`ataniqd-desk.socket.d`) and the one of
 every socket unit whose name starts with `ataniqd-` (`ataniqd-.socket.d`), both

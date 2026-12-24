@@ -63,7 +63,7 @@ var deskKitCases = []deskKitCase{
 	{"DeskSocketFolderNotRootOwned", "DeskSocketFolderNotRootOwned", false, []string{"desk-socket-folder-not-root-owned", "desk-socket-folder-link"}},
 	{"DeskSocketFolderGroup", "DeskSocketFolderGroup", false, []string{"desk-socket-folder-group"}},
 	{"DeskSocketFolderMode", "DeskSocketFolderMode", false, []string{"desk-socket-folder-mode"}},
-	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-mode", "desk-socket-unit-missing", "desk-socket-unit-options", "desk-socket-unit-twice", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "desk-socket-type-dropin"}},
+	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-mode", "desk-socket-unit-missing", "desk-socket-unit-options", "desk-socket-unit-twice", "desk-socket-dropin", "desk-socket-shadow-copy", "desk-socket-prefix-dropin", "desk-socket-type-dropin", "desk-socket-unit-service", "desk-socket-unit-accept"}},
 	{"DesksMapWorldReadable", "DesksMapWorldReadable", false, []string{"desks-map-world-readable", "desks-map-n4-mode"}},
 	{"DesksMapMode", "DesksMapMode", false, []string{"desks-map-root-group", "desks-map-link", "desks-map-group-writable"}},
 	{"DesksMapGrammar", "DesksMapGrammar", false, []string{"desks-map-grammar", "desks-map-no-entry", "desks-map-no-final-lf"}},
@@ -284,6 +284,7 @@ func TestDeskKit(t *testing.T) {
 	t.Run("KeyFileLinkIsNotRead", deskKitKeyFileLinkIsNotRead)
 	t.Run("SocketUnitIsReadAsSystemdReadsIt", deskKitSocketUnitIsReadAsSystemdReadsIt)
 	t.Run("SocketDropInFolders", deskKitSocketDropInFolders)
+	t.Run("SocketUnitServiceAndAccept", deskKitSocketUnitServiceAndAccept)
 	t.Run("DeskHomeWithAtOrPlusIsRefused", deskKitDeskHomeWithAtOrPlusIsRefused)
 	t.Run("LogindSemantics", deskKitLogindSemantics)
 	t.Run("YamaPersistence", deskKitYamaPersistence)
@@ -1683,6 +1684,57 @@ func deskKitSocketDropInFolders(t *testing.T) {
 		}
 		if code != 1 || len(findings) != 1 || !strings.HasPrefix(findings[0], "finding: DeskSocketNotFromManager: "+tc.found) {
 			t.Errorf("%s: exit %d, findings %q, want one that starts %q", tc.name, code, findings, tc.found)
+		}
+	}
+}
+
+// The socket unit the install kit writes, which names the daemon's service and
+// Accept=no, passes; a unit that names another service or none, or that accepts
+// connections one by one, is refused, whatever else it says of the key; and a
+// unit that leaves both keys out passes, as the clean listing does.
+func deskKitSocketUnitServiceAndAccept(t *testing.T) {
+	deskKitUnprivileged(t)
+	data, err := os.ReadFile(filepath.Join(root(t), "deploy/ai-host/svc-users/install-self-test/golden/release/etc/systemd/system/ataniqd-desk.socket"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden := string(data)
+	const service, accept = "Service=ataniqd.service\n", "Accept=no\n"
+	for _, line := range []string{service, accept} {
+		if strings.Count(golden, line) != 1 {
+			t.Fatalf("the release golden has %d lines %q, want 1", strings.Count(golden, line), line)
+		}
+	}
+	const unit = "finding: DeskSocketNotFromManager: the unit ataniqd-desk.socket sets "
+	const notDaemon, notNo = ", not Service=ataniqd.service", ", not Accept=no"
+	for _, tc := range []struct{ name, line, with, found string }{
+		{"the release golden", "", "", ""},
+		{"no Service=", service, "", ""},
+		{"no Accept=", accept, "", ""},
+		{"Service= of another unit", service, "Service=other.service\n", unit + "Service=other.service" + notDaemon},
+		{"an empty Service=", service, "Service=\n", unit + "Service=-" + notDaemon},
+		{"a second Service= that differs", service, service + "Service=other.service\n", unit + "Service=other.service" + notDaemon},
+		{"a first Service= that differs", service, "Service=other.service\n" + service, unit + "Service=other.service" + notDaemon},
+		{"Accept=yes", accept, "Accept=yes\n", unit + "Accept=yes" + notNo},
+		{"an empty Accept=", accept, "Accept=\n", unit + "Accept=-" + notNo},
+		{"a second Accept= that differs", accept, accept + "Accept=yes\n", unit + "Accept=yes" + notNo},
+	} {
+		text := golden
+		if tc.line != "" {
+			text = strings.Replace(golden, tc.line, tc.with, 1)
+		}
+		tr := deskKitNewTree(t)
+		deskKitFileAt(tr, "etc/systemd/system/ataniqd-desk.socket", text, 0o644)
+		out, _ := deskKitListing(t, tr)
+		// The tree's files are the test user's, so judge its sockunit records in
+		// the clean listing.
+		report, code := deskKitJudged(t, []string{"sockunit"}, deskKitLines(out, "sockunit ", "badline sockunit "))
+		var want []string
+		if tc.found != "" {
+			want = []string{tc.found}
+		}
+		if got := deskKitLines(report, "finding: ", "stop: "); !slices.Equal(got, want) || code != len(want) {
+			t.Errorf("%s: exit %d, findings %q, want %q", tc.name, code, got, want)
 		}
 	}
 }

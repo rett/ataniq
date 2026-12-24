@@ -68,6 +68,7 @@ L_INSTANCES=/etc/ataniq/launcher/instances # hostlayout LauncherInstances
 L_INSTANCE_RUN=/run/ataniq # hostlayout InstanceRun
 L_DESK_STATE=/var/lib/ataniq-desk # hostlayout DeskState
 L_DAEMON=ataniqd # hostlayout DaemonUser
+L_DAEMON_UNIT=ataniqd.service # hostlayout DaemonUnit
 L_HOME=ataniq-home # hostlayout HomeUser
 L_HOLDER_PREFIX=ataniq-h # hostlayout HolderUserPrefix
 L_WORKLOAD_PREFIX=ataniq-w # hostlayout WorkloadUserPrefix
@@ -80,7 +81,7 @@ L_DESK_CONF=/etc/ataniq/desk.conf # cmd/ataniq-desk confPath
 L_DEV_RUN_PREFIX=/run/ataniq-devlaunch- # hostlayout dev run prefix
 export L_LIB L_DESK_EXE L_CONFIG L_DESKS L_INSTANCES L_INSTANCE_RUN L_DESK_STATE L_DAEMON L_HOME
 export L_HOLDER_PREFIX L_WORKLOAD_PREFIX L_DESK_OWNER L_DESK_GROUP L_HOMEGATE_GROUP L_LAUNCH_GROUP
-export L_DESK_PREFIX L_DESK_CONF L_DEV_RUN_PREFIX
+export L_DESK_PREFIX L_DESK_CONF L_DEV_RUN_PREFIX L_DAEMON_UNIT
 
 say() { printf '%s\n' "$*"; }
 refuse() {
@@ -166,7 +167,7 @@ KIND_TABLE='1|finding|DeskOwnerMissing|the desk owner account does not exist. Cr
 18|finding|DeskSocketFolderNotRootOwned|the desk folder in the instance'\''s runtime folder is missing, is a link, or is not owned by root, so a desk account could replace the socket. Make it a folder of root.
 19|finding|DeskSocketFolderGroup|the desk folder in the instance'\''s runtime folder has a group other than the desk group. Give it the desk group.
 20|finding|DeskSocketFolderMode|the desk folder in the instance'\''s runtime folder has a mode other than 0750. Make it 0750.
-21|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with the desk group and mode 0660, or the socket unit is missing or does not set its listen path, user, group, mode and descriptor name as the layout says (once each), or a drop-in that reaches the unit (in its own folder, in the folder of the units whose names start with ataniqd-, or in the folder of all socket units) or a shadowing copy of the unit stands in a unit path. Fix the unit as root, and have the system manager make the socket again.
+21|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with the desk group and mode 0660, or the socket unit is missing or does not set its listen path, user, group, mode and descriptor name as the layout says (once each), or names a service other than the daemon'\''s or accepts connections one by one, or a drop-in that reaches the unit (in its own folder, in the folder of the units whose names start with ataniqd-, or in the folder of all socket units) or a shadowing copy of the unit stands in a unit path. Fix the unit as root, and have the system manager make the socket again.
 22|finding|DesksMapWorldReadable|the desk map can be read by others (the old rule was root:root 0644; the layout is now group ataniqd, mode 0640). Make it 0640 with the daemon'\''s group.
 23|finding|DesksMapMode|the desk map is missing, is a link or not a regular file, is not owned by root, has a group other than the daemon'\''s, can be written by its group or others, has a set-id or sticky bit, has a mode other than 0640, or stands below a folder that is not root'\''s or that others can write. Make it a regular file of root, the daemon'\''s group, mode 0640.
 24|finding|DesksMapGrammar|the desk map breaks the grammar the daemon reads: printable ASCII only, every line ending in a line feed, at most 16 KiB and 64 entries, each line empty, a comment or exactly a user number, an account, desk: and a name, and owner, with single spaces, and at least one entry, with no user number, account or name twice. The daemon would refuse the whole file. Make the file as the line it names says.
@@ -1093,7 +1094,7 @@ function build(   i, j, o, n) {
 }
 BEGIN {
   LIBD = ENVIRON["L_LIB"]; DESKBIN = ENVIRON["L_LIB"] "/" ENVIRON["L_DESK_EXE"]
-  DAEMON = ENVIRON["L_DAEMON"]; HOMEU = ENVIRON["L_HOME"]; HPFX = ENVIRON["L_HOLDER_PREFIX"]; WPFX = ENVIRON["L_WORKLOAD_PREFIX"]
+  DAEMON = ENVIRON["L_DAEMON"]; DAEMONUNIT = ENVIRON["L_DAEMON_UNIT"]; HOMEU = ENVIRON["L_HOME"]; HPFX = ENVIRON["L_HOLDER_PREFIX"]; WPFX = ENVIRON["L_WORKLOAD_PREFIX"]
   OWNER = ENVIRON["L_DESK_OWNER"]; DESKG = ENVIRON["L_DESK_GROUP"]; HOMEGATEG = ENVIRON["L_HOMEGATE_GROUP"]; LAUNCHG = ENVIRON["L_LAUNCH_GROUP"]
   DPFX = ENVIRON["L_DESK_PREFIX"]; INSTRUN = ENVIRON["L_INSTANCE_RUN"]; DESKS = ENVIRON["L_DESKS"]; DESKCONF = ENVIRON["L_DESK_CONF"]
   DESKSTATE = ENVIRON["L_DESK_STATE"]; DEVRUN = ENVIRON["L_DEV_RUN_PREFIX"]
@@ -1281,6 +1282,10 @@ judge_files() {
         if (v != w) finding("DeskSocketNotFromManager", "the unit ataniqd-desk.socket sets " key "=" kv[key, i] ", not " key "=" want)
       }
     }
+    # sockgiven KEY WANT: the unit may leave the key out; each value it gives is WANT.
+    function sockgiven(key, want,   i) {
+      for (i = 1; i <= nkv[key] + 0; i++) if (kv[key, i] != want) finding("DeskSocketNotFromManager", "the unit ataniqd-desk.socket sets " key "=" kv[key, i] ", not " key "=" want)
+    }
     function base(p) { sub(/^.*\//, "", p); return p }
     function ends(s, t) { return length(s) >= length(t) && substr(s, length(s) - length(t) + 1) == t }
     # ingroups ACCOUNT G: the account is in the group with the number G (as its primary group, or listed).
@@ -1370,6 +1375,8 @@ judge_files() {
           sockcount("SocketGroup", DESKG)
           sockcount("SocketMode", "0660")
           sockcount("FileDescriptorName", "ataniq-desk")
+          sockgiven("Service", DAEMONUNIT)
+          sockgiven("Accept", "no")
           for (k in nkv) if (substr(k, 1, 6) == "Listen" && k != "ListenStream") finding("DeskSocketNotFromManager", "the unit ataniqd-desk.socket sets " k ", another way to listen")
         }
       }
