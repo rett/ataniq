@@ -568,7 +568,7 @@ func TestDeskHeldReview(t *testing.T) {
 		"nothing more":         {"", "hello"},
 		"text":                 {" more", "hello more"},
 		"text and another key": {" more\x18", "hello more"},
-		"start of a paste":     {"\x1b[200~more", "hello"},
+		"start of a paste":     {"\x1b[200~more", "hellomore"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -594,6 +594,12 @@ func TestDeskHeldReview(t *testing.T) {
 				synctest.Wait()
 				if opened := strings.Contains(l.line(2), "Review the message"); opened != (tc.more == "") {
 					t.Errorf("review open: %v, %q", opened, l.line(2))
+				}
+				if compose.pasting() {
+					if line := l.line(8); line != composePasting {
+						t.Errorf("footer %q in an open paste", line)
+					}
+					l.types("\x1b[201~")
 				}
 				l.check("after the read", tc.more != "")
 				if draft, _, _ := compose.state(); draft.Body() != tc.draft {

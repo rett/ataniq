@@ -46,7 +46,11 @@ const (
 	// composeMissedNarrow is the whole footer after a missed key on a compose
 	// screen narrower than 45 columns, where the note and a help do not fit.
 	composeMissedNarrow = "Key missed. ^C quit"
-	emptyDraftNote      = "Nothing to send."
+	// composePasting and composePastingNarrow are the whole footer while a
+	// paste is open: every key goes into it then, ^C too, so none is named.
+	composePasting       = "Pasting: every key goes into the paste"
+	composePastingNarrow = "Pasting"
+	emptyDraftNote       = "Nothing to send."
 	// sendNotOfferedNote ends a compose screen whose send is no longer
 	// offered, or whose lead is no longer selected.
 	sendNotOfferedNote = "Send is not offered now. The draft is kept."
@@ -106,7 +110,21 @@ func (c *composeSession) enter(pasting bool) {
 	c.dec = composeDecoder{seq: c.dec.seq[:0], paste: c.dec.paste[:0], pasting: pasting}
 }
 
-// composeHelpFor is the compose screen's footer for cols columns.
+// footer is the compose screen's footer for cols columns, with the note after a
+// missed key. An open paste comes before both.
+func (c *composeSession) footer(cols int, missed bool) string {
+	switch {
+	case c.pasting() && len(composePasting) <= cols:
+		return composePasting
+	case c.pasting():
+		return composePastingNarrow
+	case missed:
+		return composeMissedFor(cols)
+	}
+	return composeHelpFor(cols)
+}
+
+// composeHelpFor is the footer that names the compose screen's keys.
 func composeHelpFor(cols int) string {
 	for _, h := range []string{composeHelp, composeHelpShort} {
 		if len(h) <= cols {

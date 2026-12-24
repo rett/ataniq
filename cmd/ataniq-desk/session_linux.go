@@ -738,7 +738,7 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 			help = "Enlarge terminal to confirm"
 		}
 	} else if s.compose != nil {
-		line, help = s.compose.status(), composeHelpFor(cols)
+		line, help = s.compose.status(), s.compose.footer(cols, s.missed)
 	} else {
 		if pending.Op != "" {
 			line = s.note
@@ -765,14 +765,12 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	if s.submitting != nil {
 		help = "q quit"
 	}
-	if s.missed {
+	if s.missed && s.compose == nil {
 		// In the footer it hides no receipt, code or confirmation.
 		withNote := missedNote + "   " + help
 		switch {
 		case s.promptLive() && len(withNote) > cols:
 			help = missedPromptNote // the way to cancel stays visible
-		case s.compose != nil && s.submitting == nil:
-			help = composeMissedFor(cols) // the way to leave stays visible
 		default:
 			help = withNote
 		}

@@ -729,6 +729,46 @@ func TestDeskComposeNarrow(t *testing.T) {
 	})
 }
 
+// While a paste is open every key goes into it, Ctrl-C too, so the footer names
+// no key and shows no missed one. After the paste the usual footer is back.
+func TestDeskComposePastingFooter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, w := composeStart(t)
+		w.press('m')
+		c := w.screen.compose
+		check := func(when string, want func(cols int, missed bool) string) {
+			t.Helper()
+			for _, cols := range []int{24, 37, 38, 40, 80} {
+				for _, missed := range []bool{false, true} {
+					s := *w.screen
+					s.missed = missed
+					if got := s.painted(12, cols)[11]; got != want(cols, missed) {
+						t.Errorf("%s, %d columns, missed %v: footer %q, want %q", when, cols, missed, got, want(cols, missed))
+					}
+				}
+			}
+		}
+		usual := func(cols int, missed bool) string {
+			if missed {
+				return composeMissedFor(cols)
+			}
+			return composeHelpFor(cols)
+		}
+		check("before", usual)
+		if key := c.input([]byte("\x1b[200~ab\x03")); key != 0 {
+			t.Fatalf("the open paste gave the key %#x", key)
+		}
+		check("open", func(cols int, _ bool) string {
+			if cols < 38 {
+				return "Pasting"
+			}
+			return "Pasting: every key goes into the paste"
+		})
+		c.input([]byte("\x1b[201~"))
+		check("after", usual)
+	})
+}
+
 // On a low frame the sentence on what a message is leaves a row for the
 // draft's cursor.
 func TestDeskComposeLowFrame(t *testing.T) {

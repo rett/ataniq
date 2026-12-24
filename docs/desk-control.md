@@ -483,7 +483,8 @@ opens while you type. The text stays in the draft and the note stays: press the
 key again when you are done.
 
 At a prompt on a terminal narrower than 60 columns the footer is
-`Missed. y again, other key cancels`. On the compose screen the note comes
+`Missed. y again, other key cancels`. On the compose screen, except while a
+[paste](#writing-a-message-at-the-desk-m) is open, the note comes
 before the shortest help that fits beside it, and on a terminal narrower than
 45 columns the footer is `Key missed. ^C quit`. The note goes when the desk takes
 a key and no other was typed while that one waited, when the missed key would no
@@ -1020,7 +1021,11 @@ The compose screen takes every key as text, except these:
 | Ctrl-C, Ctrl-D | Leave the desk. |
 
 A paste (bracketed by the terminal) is taken whole or refused whole, also
-when it holds a sequence. The line under the draft counts its bytes, up to
+when it holds a sequence. While a paste is open, every key goes into it, Ctrl-C
+included. The footer then says `Pasting: every key goes into the paste`, or only
+`Pasting` below 38 columns, in place of the keys and of the missed key note. If
+the terminal never ends the paste, close the terminal: that ends it. The line under
+the draft counts its bytes, up to
 3840, or says why the last input was refused. After `Character not allowed.`
 the screen lists the kinds the draft refuses: characters that draw nothing,
 controls such as tab and escape, format characters such as a bidirectional
