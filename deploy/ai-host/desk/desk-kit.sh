@@ -575,11 +575,20 @@ rec_deskconf() {
 # rec_sockunit prints the [Socket] lines of the desk socket unit. It reads
 # nothing, and prints no record, when the unit is a link or when /etc/systemd or
 # /etc/systemd/system is a link: the check does not read a file as root through
-# a link, and the judge refuses such a unit by its stat records.
+# a link. Nor does it when one of the two folders or the unit is not root's or
+# can be written by its group or by others: the file is then somebody else's to
+# choose. The judge refuses such a unit by its stat records and does not judge
+# its lines. Under --tree the files belong to the user of the test, so the owner
+# is tested on a real host alone, the write bits in both.
 rec_sockunit() {
   su_f=$RT/etc/systemd/system/ataniqd-desk.socket
   [ -f "$su_f" ] && ! [ -L "$su_f" ] || return 0
   ! [ -L "$RT/etc/systemd/system" ] && ! [ -L "$RT/etc/systemd" ] || return 0
+  for su_p in "$RT/etc/systemd" "$RT/etc/systemd/system" "$su_f"; do
+    su_s=$(stat -c '%u %a' -- "$su_p" 2>/dev/null) || return 0
+    [ -n "$RT" ] || [ "${su_s%% *}" = 0 ] || return 0
+    [ $((0${su_s#* } & 022)) -eq 0 ] || return 0
+  done
   if ! [ -r "$su_f" ]; then
     say "badline sockunit -"
     return 0

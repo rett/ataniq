@@ -285,6 +285,7 @@ func TestDeskKit(t *testing.T) {
 	t.Run("KeyFileLinkIsNotRead", deskKitKeyFileLinkIsNotRead)
 	t.Run("SocketUnitIsReadAsSystemdReadsIt", deskKitSocketUnitIsReadAsSystemdReadsIt)
 	t.Run("SocketUnitFolderLinkIsNotRead", deskKitSocketUnitFolderLinkIsNotRead)
+	t.Run("SocketUnitOthersCanWriteIsNotRead", deskKitSocketUnitOthersCanWriteIsNotRead)
 	t.Run("SocketDropInFolders", deskKitSocketDropInFolders)
 	t.Run("SocketTypeFolderOnAnotherFilesystem", deskKitSocketTypeFolderOnAnotherFilesystem)
 	t.Run("HomeFolderOnAnotherFilesystem", deskKitHomeFolderOnAnotherFilesystem)
@@ -1852,6 +1853,66 @@ func deskKitSocketUnitFolderLinkIsNotRead(t *testing.T) {
 			if code != 1 || !slices.Equal(findings, []string{want}) {
 				t.Errorf("%s as %s: exit %d, findings %q, want one, %q", folder, tc.name, code, findings, want)
 			}
+		}
+	}
+}
+
+// Nor does the collector read the unit when it, /etc/systemd or
+// /etc/systemd/system can be written by its group or by others (a tree's files
+// are the test user's, so the owner is tested on a real host alone). The judge
+// refuses a unit that is not root's or that others can write with one finding,
+// also when the listing has no line of it; the folders are judged above.
+func deskKitSocketUnitOthersCanWriteIsNotRead(t *testing.T) {
+	deskKitUnprivileged(t)
+	const unit = "etc/systemd/system/ataniqd-desk.socket"
+	const planted = "planted-value"
+	for _, tc := range []struct {
+		name, path string
+		mode       os.FileMode
+	}{
+		{"nothing changed", "", 0},
+		{"/etc/systemd writable by its group", "etc/systemd", 0o775},
+		{"/etc/systemd writable by others", "etc/systemd", 0o757},
+		{"/etc/systemd/system writable by its group", "etc/systemd/system", 0o775},
+		{"/etc/systemd/system writable by others", "etc/systemd/system", 0o757},
+		{"the unit writable by its group", unit, 0o664},
+		{"the unit writable by others", unit, 0o646},
+	} {
+		tr := deskKitNewTree(t)
+		deskKitFill(tr)
+		deskKitFileAt(tr, unit, "[Socket]\nListenStream=/run/"+planted+"\n"+planted+" and no equals sign\n", 0o644)
+		if tc.path != "" {
+			if err := os.Chmod(deskKitPath(tr, tc.path), tc.mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, _ := deskKitListing(t, tr)
+		want := []string{"sockunit ListenStream /run/" + planted, "badline sockunit 3"}
+		if tc.path != "" {
+			want = nil
+		}
+		if got := deskKitLines(out, "sockunit ", "badline sockunit"); !slices.Equal(got, want) {
+			t.Errorf("%s: the unit's records are %q, want %q", tc.name, got, want)
+		}
+		if tc.path != "" && strings.Contains(out, planted) {
+			t.Errorf("%s: the listing holds text of the unit:\n%s", tc.name, out)
+		}
+	}
+	clean := deskKitCleanHost(t)
+	was := "stat f 0 0 644 /" + unit + "\n"
+	if strings.Count(clean, was) != 1 {
+		t.Fatalf("the clean listing lacks the record %q once", was)
+	}
+	for _, tc := range []struct{ rec, reason string }{
+		{"stat f 986 986 644 /" + unit, "(uid 986, mode 644)"},
+		{"stat f 0 0 664 /" + unit, "(uid 0, mode 664)"},
+		{"stat f 0 0 646 /" + unit, "(uid 0, mode 646)"},
+	} {
+		report, code := deskKitJudge(t, deskKitSplice(strings.Replace(clean, was, tc.rec+"\n", 1), []string{"sockunit"}, nil))
+		findings := deskKitLines(report, "finding: ", "stop: ")
+		want := "finding: DeskSocketNotFromManager: /" + unit + " is not root-owned, or can be written by its group or by others " + tc.reason
+		if code != 1 || !slices.Equal(findings, []string{want}) {
+			t.Errorf("%s: exit %d, findings %q, want one, %q", tc.rec, code, findings, want)
 		}
 	}
 }
