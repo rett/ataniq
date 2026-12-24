@@ -457,14 +457,13 @@ If the daemon refuses a directory list because its target changed, the
 desk clears the confirmation and refreshes on the same connection. It
 tries up to two fresh listings before ending the login on another refusal.
 
-The desk takes no key while it reads the directory and status again, about every
-two seconds, or while it still acts on an earlier key. A key typed during such a
-read waits for its end. If nothing changed on the screen, or in what a key could
-act on, the key acts then. If anything changed, the desk shows a new screen and
-drops the key. A key typed while the desk acts on an earlier one is dropped too,
-because a new screen follows. A dropped key never acts later: a key acts only on
-the screen it was typed at. A window request that waits for the seat can count as
-a change at any read.
+A key typed while the desk reads the directory and status again, about every two
+seconds, waits for the end of the read. If nothing changed on the screen, or in
+what a key could act on, the key acts then. If anything changed, the desk shows
+a new screen and drops the key. A key typed while the desk acts on an earlier
+one is dropped too, because a new screen follows. A dropped key never acts
+later: a key acts only on the screen it was typed at. A window request that
+waits for the seat can count as a change at any read.
 
 While a key waits, and after it was dropped, the footer starts with
 `Key missed. Press again.` if the key would do something: a `y` for the prompt
@@ -484,8 +483,9 @@ At a prompt on a terminal narrower than 60 columns the footer is
 `Missed. y again, other key cancels`. On the compose screen the note comes
 before the shortest help that fits beside it, and on a terminal narrower than
 45 columns the footer is `Key missed. ^C quit`. The note goes when the desk takes
-a key and no other was typed while that one waited, when the missed key would no longer do anything, or when the prompt no longer
-fits. A dropped key without a meaning shows nothing, nor does a repeat of a key
+a key and no other was typed while that one waited, when the missed key would no
+longer do anything, or when the prompt no longer fits. A dropped key without a
+meaning shows nothing, nor does a repeat of a key
 that the desk has taken, typed before the desk showed the result. The keys
 dropped in the first 600 ms of a prompt or because of a resize show nothing
 either. One case differs: a `y` that the desk had already read when the terminal
