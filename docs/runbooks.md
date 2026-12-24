@@ -7,7 +7,8 @@ do, and each step names the one that holds the detail.
 
 It describes only what exists today: scratch leads, the console's leads view,
 `ataniqd run --scratch`, `ataniq-canary scratch-init` and `scratch-clean`, the
-canary run kit's owner-only scripts, and the install kit of the managed layout (section 7). Everything here is provisional and
+canary run kit's owner-only scripts, the install kit of the managed layout (section 7),
+and the dev agent kit's renewal of a managed Claude lead's login (section 3.4). Everything here is provisional and
 unqualified, and it all runs on throwaway repositories (see [the scratch leads
 guide](scratch-leads.md)). **A step that depends on something that is not built
 is labelled "Not built yet".** Read those as a plan, not as something to type.
@@ -455,6 +456,51 @@ checked before and after.
 - It proves: the new row on the account page, and a screen that works.
 - If it does not work: stop the lead (step 1.7). A lead with no working login
   cannot be used. Go to section 6.
+
+### 3.4 Renew a managed Claude lead's login
+
+A managed Claude lead of the dev agent kit uses one login of your own account,
+and that login lasts about four weeks. Renew it before it ends, best when the
+lead stops for another reason anyway. The kit prints the steps in the `STEPS`
+file of the lead's first `--write`, after `start`: `renew-sign-in`,
+`renew-swap`, `renew-end-old`, and `renew-call-off` for when you stop halfway.
+They are yours alone. No agent types one. Type them in your own terminal on the
+host, not recorded, with no agent session attached. The detail is in
+[the agent kit's guide](../qualification/devlaunch/README.md#the-owners-sign-in).
+
+1. **Stop the lead** at the desk. You see it stopped and both of its units gone.
+2. **`renew-sign-in`.** The first command must print only the line
+   `leads: listed`. If it lists a unit, or does not print that line, stop: a
+   lead may still run on this host. The second makes the fresh folder
+   `sign-in` in the workspace. If it says the folder exists, an earlier
+   renewal left it: do `renew-call-off` first. Before the third, write down the
+   Claude Code entries on your account's page and note the time. The third is
+   the sign-in: paste the code, and copy neither the address nor the code
+   anywhere. The fourth must print the workload user's ids and
+   `600 regular file`. The fifth shows the new login's state: write down its end
+   date for the next renewal. Reload the account's page: the new entry with your
+   noted time must be there.
+3. **`renew-swap`.** The first command again prints only `leads: listed`. The
+   second must print `the new login is in place`. The third must print
+   `the sign-in folder is gone`. If the third names anything else, stop, remove
+   nothing by hand and tell the lead the name, never what is in it.
+4. **Start the lead** with its usual start card and the seat decision. Press `v`
+   and look (send nothing): the agent must work. Nobody has seen yet whether
+   the client takes a moved login, so look closely the first time.
+5. **`renew-end-old`.** End the old Claude Code entry on the account's page, the
+   one with the time of the earlier sign-in, never the new one. Reload: the old
+   entry is gone, the new one and your other sessions are still there.
+
+- It proves: the page shows the new entry and no old one, and the lead works
+  with the new login. It does not prove that the old stored login stopped
+  working.
+- If it does not work before the swap: do `renew-call-off`. End the new entry
+  on the account's page, then its command must print
+  `the sign-in folder is gone`. The lead's folder was not touched, and the lead
+  keeps its old login.
+- If the lead does not take the new login after the swap: stop the lead, end
+  both entries, the old and the new, do `remove-login` of the same `STEPS`, and
+  tell the lead.
 
 ## 4. Stop everything safely
 

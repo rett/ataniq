@@ -1471,8 +1471,8 @@ workload user, in the workspace, and outside those printed steps no agent runs
 the prepare mode on a host. The stamp is the last write, only after the prepare
 step exited 0, and a later re-provision starts by root removing it.
 
-Both profiles print the ten steps of this table. The Claude lead's prints seven
-more, before the stamp and after the start: see
+Both profiles print the ten steps of this table. The Claude lead's prints eleven
+more, five before the stamp and six after the start: see
 [The owner's sign-in](#the-owners-sign-in).
 
 | Step | Who | Text names |
@@ -1520,10 +1520,10 @@ WORKSPACE`; the prepare step's words after it are the four lines of
 
 ### The owner's sign-in
 
-A Claude lead works with the owner's own account. Seven steps of the Claude
-profile put one login of that account into the lead's folder and take it out
-again. The kit prints them and runs none. It never runs the agent and reads no
-path in a lead's workspace.
+A Claude lead works with the owner's own account. Eleven steps of the Claude
+profile put one login of that account into the lead's folder, renew it and take
+it out again. The kit prints them and runs none. It never runs the agent and
+reads no path in a lead's workspace.
 
 `owner` is the owner alone, with no command on the host. `root, owner` is a root
 step that only the owner types, on every host, in their own terminal. No agent
@@ -1531,8 +1531,11 @@ types either, the lead included. The lead types `off-check` and `trust`.
 
 **From the sign-in until the workspace is gone, no agent, the lead included,
 opens, searches, copies or archives the config folder or anything else below the
-workspace's state folder.** Root can, but does not. A failed start is searched
-through the journals of the holder, the launcher and the daemon. The rule ends
+workspace's state folder.** Root can, but does not, but for one step:
+`renew-swap`, which the owner types as root through the workload user, makes
+one stat of the config folder and one move of the new login into it. A failed
+start is searched through the journals of the holder, the launcher and the
+daemon. The rule ends
 only when the workspace is removed. That is the owner's decision. It is done as
 root, after `remove-login`, and no kit prints a command for it yet.
 
@@ -1574,15 +1577,51 @@ Five steps come after `prepare` and before `stamp`:
    that there is no stamp and no start, because nobody could end this login alone.
    The owner ends no entry by guess, does `remove-login` and tells the lead.
 
-Two steps come after `start`, because they belong after the run:
+A login lasts about four weeks. Four steps come after `start` and renew it for a
+lead that runs longer, while the lead is stopped anyway:
 
-6. `end-login` (owner): the owner ends this one login, the Claude Code entry with
-   the noted time, on the account's own page. They see that the entry is gone and
-   that their other sessions are still there. Ending a web, desktop or phone
-   session in its place signs the owner out there and leaves this login working.
-   The page is the only evidence. It does not prove that the stored login stopped
-   working.
-7. `remove-login` (root, owner): the owner removes the stored login from the
+6. `renew-sign-in` (root, owner): it is printed with its condition first: the
+   desk shows the lead stopped and both of its units gone. The first command is
+   the lead guard of `deploy.sh`: it lists every loaded unit that matches
+   `ataniq-m2-*`, the managed prefix, whatever its state, and then the line
+   `leads: listed`. Any listed unit, or an answer without that line, stops the
+   renewal. A unit's name does not tell which lead it belongs to, so the check is
+   for the whole host. Then the workload user makes the fresh folder
+   `WORKSPACE/sign-in` with `mkdir -m 0700`, which fails when the name exists,
+   and the owner signs in there with the six names of `sign-in`, on the client's
+   `auth login`. The step ends by showing the new login file's owner, mode and
+   type and the client's own status with the login's end date, never the login.
+7. `renew-swap` (root, owner): the same listing again, then one command as the
+   workload user. It checks that `mv --help` names `--no-copy`, that the new
+   login is a regular file of the workload user with mode 0600 and one link and
+   not a link, and that the lead's config folder is a folder and not a link. Then
+   `mv --no-copy -T` renames it onto the lead's `.credentials.json` and prints
+   `the new login is in place`. Its last command removes the fresh folder, which
+   may hold only `.claude.json` and `backups` of the client's, and prints
+   `the sign-in folder is gone`. Any other name there stops it, and nothing is
+   removed. Then the lead is started with its usual start card.
+8. `renew-end-old` (owner): after the lead has started once with the new login,
+   the owner ends the old login on the account's own page: the older Claude Code
+   entry, known by its noted time, never the new one. If the start shows that the
+   client does not take the new login, the owner stops the lead, ends both
+   entries and does `remove-login`.
+9. `renew-call-off` (root, owner): instead of `renew-swap`, when anything looks
+   wrong before the swap. The owner ends the new login on the account's page,
+   the entry with the time noted at `renew-sign-in`, and the command removes the
+   fresh folder, which may hold `.credentials.json`, `.claude.json` and
+   `backups`. The lead's folder was not touched, and the lead keeps its old
+   login.
+
+Two steps come after the lead's last run, when it retires:
+
+10. `end-login` (owner): the owner ends this one login, the Claude Code entry
+   with the time noted at its sign-in or at the last `renew-sign-in`, on the
+   account's own page. A login that renewal replaced is ended when it is
+   replaced, by `renew-end-old`. They see that the entry is gone and that their
+   other sessions are still there. Ending a web, desktop or phone session in its
+   place signs the owner out there and leaves this login working. The page is
+   the only evidence. It does not prove that the stored login stopped working.
+11. `remove-login` (root, owner): the owner removes the stored login from the
    lead's folder. The command prints `the stored login is gone` only after it
    removed a file of that name. On a missing name, a link or a folder it removes
    nothing and does not print the words: tell the lead. If the sign-in stored
@@ -1610,14 +1649,43 @@ the login. The network limit does not keep it in: the internet stays open.
 
 When the client may run on that folder:
 
-- The sign-in comes before the stamp, when no start is possible. The login that
-  the lead uses is the workspace's last one.
+- The first sign-in comes before the stamp, when no start is possible. Every
+  later login is a renewal's: the login that the lead uses is the last one that
+  `renew-swap` moved into its folder, or the sign-in's when there was none.
 - After a lead has run, nobody runs the client on that folder outside the
   sandbox, for any reason. The lead can write there, and the client reads its
   settings there. A planted setting could run a program outside the sandbox. So
-  the kit prints no client command to sign out, and a new login needs a new
-  workspace. A lead started again after the update mode uses the login that the
-  workspace holds: the update mode prints no sign-in.
+  the kit prints no client command on that folder after the stamp, not even to
+  sign out, and a new login is made only in a fresh folder that no lead could
+  ever write. The one file that renewal moves into the stopped lead's folder is
+  the login file. A lead started again after the update mode uses the login that
+  its folder holds: the update mode prints no sign-in.
+
+Where the renewal signs in: in `WORKSPACE/sign-in`, a fresh folder that the
+workload user makes with `mkdir -m 0700` and that must not exist before, so
+that nothing in it was planted. No bind of the lead's sandbox names it. The bind
+sources of a lead's sandbox lie in root's sandbox inputs, the agents folder, the
+dev executable folder (the probe), host files below `/etc`, the render gate
+folder, below the state root `WORKSPACE/state` and in the runtime root's bound
+folder `WORKSPACE/run/leads/lead/bound` (the spec and `resolv.conf`,
+read-only). `WORKSPACE/sign-in` is below neither root, so no lead could ever
+have written there, and the client may run on it outside the sandbox as it runs
+at the first sign-in. The workspace folder itself is not bound either.
+
+How the new login gets into the lead's folder: `renew-swap` renames it with
+`mv --no-copy -T` onto `.credentials.json` in the config folder. A rename reads
+nothing and writes no content; it replaces a file or a link of that name instead
+of following the link, and it refuses a folder of that name. `--no-copy` makes
+`mv` fail instead of copying when the two folders lie on different file systems.
+The command first looks for the word `--no-copy` in `mv --help` and stops with
+a fixed sentence when it is missing; it has no way that copies. The kit's
+`inputs` step already prints GNU `mv -nT`. The kit itself never runs `mv` or
+`systemctl`. The lead must be stopped, because a running client may write the
+old login back over the new one. So both `renew-sign-in` and `renew-swap` list
+the managed units first. The config folder's parents are not bound, so the lead
+cannot replace one of them by a link; only the config folder itself is checked.
+The steps note the new login's end date, and the next renewal comes before it,
+best when the leads stop for another reason too.
 - While no stamp exists and no lead has run, `end-login`, `remove-login`,
   `sign-in` and `sign-in-check` may be repeated in this order. `trust` is not
   repeated: its file stays.
@@ -1634,7 +1702,8 @@ and before the stamp:
 How the login ends:
 
 - End only this login, the Claude Code entry on the account's own page, right
-  after the run. The provider's support article says the same: to log out of
+  after the lead's last run, or, with renewal, the old one by `renew-end-old`
+  once the lead has started with the new one. The provider's support article says the same: to log out of
   Claude Code and stay signed in everywhere else, remove its authorization token.
 - If the entry cannot be found or cannot be ended, `remove-login` comes all the
   same, and the lead is told at once.
@@ -1672,9 +1741,13 @@ Nobody has yet observed these on this version:
 
 - that a start reads `.claude.json` from the config folder and needs no more than
   the two members;
-- that ending the entry makes the stored login useless, its renewal included, and
+- that ending the entry makes the stored login useless, its refresh included, and
   how soon;
-- that the client honours the six lines of `off-check`.
+- that the client honours the six lines of `off-check`;
+- that the client takes a login file moved into its folder by `renew-swap`, and
+  which names it makes in a fresh folder of its own: `renew-swap` and
+  `renew-call-off` stop at any name but `.credentials.json`, `.claude.json` and
+  `backups`.
 
 ### The update mode
 
@@ -1725,8 +1798,10 @@ workspace:
 No printed step writes into the workspace or below the lead's state folder. No
 command runs as the workload user, and every path a command names lies in the
 sandbox inputs, in the agents folder or in `OUT`, or is the pasta path or
-`/dev/null`. There is no
-`prepare`, no stamp and no sign-in: the workspace gets no new sign-in, and
+`/dev/null`. There is no `prepare`, no stamp and no sign-in: this mode prints no
+sign-in and no renewal step, because the lead's config folder lies below its
+state folder. A new login comes only through `renew-sign-in` and `renew-swap` of
+the first `STEPS`, then `renew-end-old`, which the kit only prints, and
 `end-login` and `remove-login` of the first `STEPS` still come after the lead's
 last run.
 
