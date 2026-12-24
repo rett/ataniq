@@ -405,39 +405,32 @@ func (b *blocker) Check(ctx context.Context, _ gitenv.Git, _ string, _, _, _ []s
 	return ctx.Err()
 }
 
-// screenTimeLimit is the fetch's time limit in the subtest "the time limit"
-// of TestRemoteFetchScreenContextEnds. The steps before the screen take a
-// fraction of a second on an idle machine; the limit leaves them a wide
-// margin under load. The package has no seam through which a test can end
-// the fetch's own deadline early, so the subtest waits out the whole limit.
-const screenTimeLimit = 30 * time.Second
-
 // TestRemoteFetchScreenContextEnds: a screen whose context ends ends the
-// fetch as the other runs of step 7 do, and not as a refusal: past the
-// fetch's time limit with ErrFetchTimeout, and when the caller cancels with
-// the screen's error. The screen runs under the mirror's lock: a second fetch
-// while it runs is ErrBusy. The mirror is as it was.
+// fetch as the other runs of step 7 do, and not as a refusal: at the end of
+// the fetch's time limit with ErrFetchTimeout, and when the caller cancels
+// with the screen's error. The screen runs under the mirror's lock: a second
+// fetch while it runs is ErrBusy. The mirror is as it was.
 func TestRemoteFetchScreenContextEnds(t *testing.T) {
 	t.Run("the time limit", func(t *testing.T) {
 		e := newRemoteEnv(t)
 		was := e.state0(t)
-		b := &blocker{}
+		// The limit is long, so that load cannot end it before the screen;
+		// the test ends it through fetchTimeoutHook once the screen runs.
+		var endLimit context.CancelFunc
+		fetchTimeoutHook = func(cancel context.CancelFunc) { endLimit = cancel }
+		t.Cleanup(func() { fetchTimeoutHook = nil })
+		b := &blocker{during: func() { endLimit() }}
 		req := e.req(b)
-		req.Limits.Timeout = screenTimeLimit
-		start := time.Now()
+		req.Limits.Timeout = time.Hour
 		_, err := e.m.Fetch(context.Background(), req)
-		took := time.Since(start)
 		if !b.called {
-			t.Fatalf("the fetch did not reach the screen within %v (%v): the case proves nothing", screenTimeLimit, err)
+			t.Fatalf("the fetch did not reach the screen (%v): the case proves nothing", err)
 		}
 		if !b.hasDeadline {
 			t.Error("the screen's context had no deadline")
 		}
 		if !errors.Is(err, ErrFetchTimeout) || errors.Is(err, ErrRefused) {
 			t.Errorf("Fetch = %v, want ErrFetchTimeout and no refusal", err)
-		}
-		if took < screenTimeLimit {
-			t.Errorf("the fetch ended after %v, before its time limit of %v", took, screenTimeLimit)
 		}
 		e.unchanged(t, was)
 	})

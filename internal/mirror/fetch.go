@@ -151,6 +151,14 @@ const maxWatchFailures = 3
 // measure fail.
 var watchMeasureHook func() (safefs.Size, error)
 
+// fetchTimeoutHook is called by a fetch once, in step 1 before the lock, with
+// the cancel function of the fetch's own context, the one that carries the
+// time limit. Calling it ends that context while the caller's goes on, which
+// the fetch takes as the end of its time limit ([ErrFetchTimeout]). It is nil
+// outside the tests, which use it to end the time limit at a moment of their
+// choice instead of waiting for it.
+var fetchTimeoutHook func(cancel context.CancelFunc)
+
 // fetchHook is called by a fetch right before each of the steps 3 to 10, with
 // the number of the step, once more, with 60, right after the check of the
 // repository path of step 6 and before the receiving half is prepared and
@@ -307,6 +315,9 @@ func (m *Mirror) fetch(ctx context.Context, req FetchRequest, rep *FetchReport) 
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, lim.Timeout)
 	defer cancel()
+	if fetchTimeoutHook != nil {
+		fetchTimeoutHook(cancel)
+	}
 	timedOut := func(err error) error {
 		if parent.Err() == nil && ctx.Err() != nil {
 			return fmt.Errorf("%w: %w", ErrFetchTimeout, context.DeadlineExceeded)
