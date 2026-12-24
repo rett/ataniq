@@ -32,7 +32,7 @@ import (
 // program the kit must not run and recording wrappers of the plain tools, run
 // its write code only through --self-test write and --self-test update on
 // sample trees in temporary folders, and run --write and --update each in
-// exactly one helper (dlakWriteRefusedAt and dlakUpdateRefused, the latter
+// exactly one helper (dlakWriteRefusedBy and dlakUpdateRefused, the latter
 // with dlakUpdateLive's arguments), where the kit refuses it at its first
 // step: never a real git, runuser, install or sudo, and never a managed
 // executable. Some tests run the inner sh words of a printed command, of
@@ -710,17 +710,8 @@ func dlakWriteRefusedAs(t *testing.T, idZero bool, want string, args ...string) 
 // dlakWriteRefusedBy is dlakWriteRefusedAs with the kit of a copied tree.
 func dlakWriteRefusedBy(t *testing.T, script string, idZero bool, want string, args ...string) {
 	t.Helper()
-	dlakWriteRefusedAt(t, script, idZero, "", want, args...)
-}
-
-// dlakWriteRefusedAt is dlakWriteRefusedBy with OUT given, or OUT in a new
-// temporary folder for "".
-func dlakWriteRefusedAt(t *testing.T, script string, idZero bool, out, want string, args ...string) {
-	t.Helper()
 	p := dlakPath(t, append(slices.Clone(dlakForbidden), "stat", "ls", "mkdir", "cp"), idZero)
-	if out == "" {
-		out = filepath.Join(t.TempDir(), "out")
-	}
+	out := filepath.Join(t.TempDir(), "out")
 	text, code := dlakRun(t, dlakRunOpts{script: script, plain: p}, append([]string{"--write", out}, args...)...)
 	if code != 2 || !strings.HasPrefix(text, want) {
 		t.Errorf("the write with %q exited %d with %q, want exit 2 and %q", args, code, text, want)
