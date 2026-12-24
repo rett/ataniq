@@ -1945,11 +1945,14 @@ It prints one line per hit and the exit status:
       csh's `setenv $n v`, fish's `set $n v` and `set (cmd) v`):
       `env-syntax`;
     - an assigning expansion that sets the variable another one names
-      (`${!n:=v}`, zsh's `${(P)n::=v}`): `env-syntax`.
+      (`${!n:=v}`, zsh's `${(P)n::=v}`): `env-syntax`;
+    - a `'` in a `${...}` inside double quotes that shells read differently
+      (`"${X:-it's}"`): `env-syntax`; put the text in a variable of its own.
 
     A file that sets `ZDOTDIR`, an assigning expansion such as
     `${ZDOTDIR:=...}` included, is `env-syntax` too: take the setting out and
-    keep zsh's startup files in the home.
+    keep zsh's startup files in the home. So is one that sets `GLOBIGNORE`:
+    take it out.
 
     A package whose profile needs such a form, or cannot be read by the check
     for another reason, is not installed on this host: remove it.
@@ -2238,8 +2241,12 @@ link above the last component does not change the ID and is not refused.
   nothing; a command after `and`, `or`, `not` or `begin` is read), and the
   name an assigning expansion sets (`${NAME=...}`, `${NAME:=...}`, zsh's `${NAME::=...}`), also in double
   quotes, with a subscript (`${NAME[0]:=...}`) and behind zsh's `=`, `^` and
-  `~` (`${=NAME:=...}`); comments, single-quoted text, other values, substitutions and
-  here-documents are never read for names, and a `[[ ... ]]` conditional
+  `~` (`${=NAME:=...}`), in backquotes and in a here-document whose delimiter
+  is not quoted; comments, single-quoted text, other values, and the commands
+  in a substitution or a here-document are never read for names. In a `${...}`
+  inside double quotes shells differ on a `'`: one whose text up to the next
+  `'` holds a `}`, `"`, `$` or a backquote, or ends in a backslash, is
+  `HIT incomplete env-syntax <file>`, and a `[[ ... ]]` conditional
   is one expression up to its `]]` (a parenthesis of a regular
   expression in it starts no command). A word `NAME=value` among the
   arguments of any other command counts too, whatever the command is
@@ -2333,13 +2340,14 @@ link above the last component does not change the ID and is not refused.
   `unsetopt` or `set -o` naming an option with `glob` in its name (`dotglob`,
   `globdots`, `extglob`, `extendedglob`, `nocaseglob`; not `nullglob` or
   `failglob`) or an expansion (for `set`, only where an option or the name
-  after `-o`, `+o` or a group such as `-eo` stands), an assignment to `GLOBIGNORE`, a `(` right
+  after `-o`, `+o` or a group such as `-eo` stands), a `(` right
   after a sourced path (zsh's glob qualifier `*(D)`, bash's `!(x)`), and
   `eval` with an argument. The check matches a glob as the shell does with
   none of these set, so a profile that sets one is not read as it would run.
   A file that sets or passes on `ZDOTDIR` is `HIT incomplete env-syntax
   <file>` too: zsh then reads its startup files from another folder, where the
-  check does not look. That is an environment file, `.pam_environment` or a
+  check does not look. So is one that sets or passes on `GLOBIGNORE`, in every
+  syntax and form that counts for `ZDOTDIR`: bash then matches other files. That is an environment file, `.pam_environment` or a
   unit that names it, and a profile that sets it by an assignment, `export` or
   a declaration, `env`, `setenv`, fish's `set` or an assigning expansion
   (`${ZDOTDIR=...}`, `${ZDOTDIR:=...}`, zsh's `${ZDOTDIR::=...}`). A `read

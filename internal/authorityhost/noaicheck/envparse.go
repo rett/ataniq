@@ -264,15 +264,16 @@ func wordsCost(ws []srcWord) int64 {
 }
 
 // add records the variable n, which the file sets or passes on: a
-// provider-key name is kept, and ZDOTDIR makes the file bad, since zsh then
-// reads its startup files from a folder the check does not look in. It is
-// given the names of environment files, .pam_environment and units, and in a
-// shell file those of an assignment, export and the declarations, env,
-// setenv, fish's set, a NAME=value among the words of any other command and
-// an assigning expansion (${NAME:=...}). What "read NAME" and "printf -v
-// NAME" set is not found.
+// provider-key name is kept. ZDOTDIR makes the file bad, since zsh then
+// reads its startup files from a folder the check does not look in, and so
+// does GLOBIGNORE, since bash then matches dot files, and not the ones it
+// names. It is given the names of environment files, .pam_environment and
+// units, and in a shell file those of an assignment, export and the
+// declarations, env, setenv, fish's set, a NAME=value among the words of any
+// other command and an assigning expansion (${NAME:=...}). What "read NAME"
+// and "printf -v NAME" set is not found.
 func (r *envParse) add(n string) {
-	r.bad = r.bad || n == "ZDOTDIR"
+	r.bad = r.bad || n == "ZDOTDIR" || n == "GLOBIGNORE"
 	if !validName(n) || !ProviderKeyName(n) {
 		return
 	}
@@ -650,13 +651,15 @@ func splitSystemd(v string) ([]string, bool) {
 // escapes applied, expansions kept as written; exp says it holds an
 // expansion ($..., `...`, <(...)) outside single quotes, at expAt in lit;
 // eq is where its first '=' outside an expansion is in lit, -1 for none;
-// assign is NAME when the word is an assignment NAME=... or NAME+=...
-// written plainly (no quote or expansion before the '=').
+// quoted says that a quote or a backslash is in it (a here-document with such
+// a delimiter is not expanded); assign is NAME when the word is an assignment
+// NAME=... or NAME+=... written plainly (no quote or expansion before the '=').
 type shWord struct {
 	lit    string
 	exp    bool
 	expAt  int
 	eq     int
+	quoted bool
 	assign string
 }
 
@@ -694,12 +697,15 @@ type shLexer struct {
 	heredocs []heredoc
 	m        *parseMeter  // never nil
 	depth    int          // the expansions open (see group)
+	fish     bool         // the file is fish's: \' and \\ are escapes in '...'
+	dq       bool         // in a double-quoted text, but not in a $(...) of it: see group
 	assigned func(string) // called with the name each assigning expansion sets (see assigningName)
 }
 
 type heredoc struct {
-	delim string
-	strip bool
+	delim  string
+	strip  bool
+	quoted bool // its delimiter is: the shell expands nothing in it
 }
 
 const shOpChars = ";&|()<>"
@@ -770,27 +776,68 @@ func (l *shLexer) procSubst() bool {
 }
 
 // bodies skips the here-documents whose operator was on the line just
-// ended.
+// ended. The shell expands one whose delimiter is not quoted: an assigning
+// expansion in it counts (see scan).
 func (l *shLexer) bodies() {
 	for _, h := range l.heredocs {
-		for {
-			if l.i >= len(l.s) {
-				l.bad = true
-				return
-			}
-			end := lineEnd(l.s, l.i)
-			line := strings.TrimSuffix(strings.TrimSuffix(l.s[l.i:end], "\n"), "\r")
-			l.i = end
+		start, end := l.i, -1 // of the body
+		for end < 0 && l.i < len(l.s) {
+			from := l.i
+			l.i = lineEnd(l.s, from)
+			line := strings.TrimSuffix(strings.TrimSuffix(l.s[from:l.i], "\n"), "\r")
 			if h.strip {
 				line = strings.TrimLeft(line, "\t")
 			}
 			if line == h.delim {
-				break
+				end = from
 			}
+		}
+		if end < 0 {
+			l.bad, end = true, len(l.s)
+		}
+		if !h.quoted {
+			l.scan(l.s[start:end])
 		}
 	}
 	l.heredocs = nil
 }
+
+// scan looks through s, a text the lexer skips but the shell expands (the
+// body of a here-document, a command in backquotes), for the variables its
+// assigning expansions set (see assigns). A backslash keeps the byte after it
+// from starting one. Nothing else in s counts, quotes mean nothing to it, and
+// it need not be well formed.
+func (l *shLexer) scan(s string) {
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == '\\':
+			i++
+		case strings.HasPrefix(s[i:], "${"):
+			l.assigns(s[i+2:])
+		}
+	}
+}
+
+// quoteEnd returns the position of the ' that closes the quoted text that
+// starts at i, or -1. escapes says that a backslash escapes the byte after
+// it, as in $'...' and in fish.
+func (l *shLexer) quoteEnd(i int, escapes bool) int {
+	for ; i < len(l.s); i++ {
+		switch {
+		case l.s[i] == '\'':
+			return i
+		case l.s[i] == '\\' && escapes:
+			i++
+		}
+	}
+	return -1
+}
+
+// inBackquotes takes out the backslashes that `...` does: \$ is a $ in it.
+var inBackquotes = strings.NewReplacer(`\\`, `\`, `\$`, `$`, "\\`", "`")
+
+// inFishQuotes takes out those of fish's '...'.
+var inFishQuotes = strings.NewReplacer(`\\`, `\`, `\'`, `'`)
 
 // word reads the word that starts at the lexer's position. A process
 // substitution is an expansion in it, skipped as $(...) is: what it stands
@@ -840,6 +887,7 @@ func (l *shLexer) word() shWord {
 			plain = false
 			if l.i+1 < len(l.s) {
 				if l.s[l.i+1] != '\n' {
+					w.quoted = true
 					lit.WriteByte(l.s[l.i+1])
 				}
 				l.i += 2
@@ -847,17 +895,21 @@ func (l *shLexer) word() shWord {
 				l.i++
 			}
 		case '\'':
-			plain = false
-			j := strings.IndexByte(l.s[l.i+1:], '\'')
+			plain, w.quoted = false, true
+			j := l.quoteEnd(l.i+1, l.fish)
 			if j < 0 {
 				l.bad = true
 				l.i = len(l.s)
 				break
 			}
-			lit.WriteString(l.s[l.i+1 : l.i+1+j])
-			l.i += j + 2
+			q := l.s[l.i+1 : j]
+			if l.fish {
+				q = inFishQuotes.Replace(q)
+			}
+			lit.WriteString(q)
+			l.i = j + 1
 		case '"':
-			plain = false
+			plain, w.quoted = false, true
 			l.i = l.dquote(l.i+1, &lit, mark)
 		case '$', '`':
 			plain = false
@@ -889,6 +941,8 @@ func (l *shLexer) word() shWord {
 // and returns the position after the closing quote. mark is called before
 // each expansion is written, with its length.
 func (l *shLexer) dquote(i int, lit *strings.Builder, mark func(n int)) int {
+	defer func(dq bool) { l.dq = dq }(l.dq)
+	l.dq = true
 	for i < len(l.s) {
 		switch c := l.s[i]; c {
 		case '"':
@@ -922,7 +976,9 @@ func (l *shLexer) dquote(i int, lit *strings.Builder, mark func(n int)) int {
 }
 
 // expansion skips the expansion at i ($NAME, ${...}, $(...), $((...)),
-// $'...', `...`) and returns the position after it.
+// $'...', `...`) and returns the position after it. A variable it sets, or
+// one in backquotes, is recorded (see assigns). In a double-quoted text $'
+// starts no quoted text.
 func (l *shLexer) expansion(i int) int {
 	if l.s[i] == '`' {
 		for j := i + 1; j < len(l.s); j++ {
@@ -930,6 +986,7 @@ func (l *shLexer) expansion(i int) int {
 			case '\\':
 				j++
 			case '`':
+				l.scan(inBackquotes.Replace(l.s[i+1 : j]))
 				return j + 1
 			}
 		}
@@ -946,13 +1003,11 @@ func (l *shLexer) expansion(i int) int {
 		l.assigns(l.s[i+2:])
 		return l.group(i+1, '{', '}')
 	case '\'':
-		for j := i + 2; j < len(l.s); j++ {
-			switch l.s[j] {
-			case '\\':
-				j++
-			case '\'':
-				return j + 1
-			}
+		if l.dq {
+			break
+		}
+		if j := l.quoteEnd(i+2, true); j >= 0 {
+			return j + 1
 		}
 		l.bad = true
 		return len(l.s)
@@ -1042,9 +1097,18 @@ func subscript(s string) int {
 // group skips from the opening byte at i to its matching close, over
 // quotes and nested expansions, and returns the position after it. A bare
 // "{" inside a ${...} does not nest.
+//
+// In a ${...} inside double quotes shells differ on a ': in "${X:-it's}" it
+// is a plain character for some and starts a quoted text for others, which
+// hides what follows up to the next one. Where the two readings end at
+// different places, since the text up to the next ' holds a character that
+// means something to one of them only, the file is bad and the reading goes
+// on right after the first '. Any other such text ("${v//$'\n'/ }") is
+// skipped, as both do. A $(...) in it starts afresh.
 func (l *shLexer) group(i int, open, close byte) int {
 	l.depth++
-	defer func() { l.depth-- }()
+	defer func(dq bool) { l.depth, l.dq = l.depth-1, dq }(l.dq)
+	l.dq = l.dq && open != '('
 	if !l.m.nest(l.depth) {
 		return len(l.s)
 	}
@@ -1056,18 +1120,23 @@ func (l *shLexer) group(i int, open, close byte) int {
 			i += 2
 			continue
 		case c == '\'':
-			j := strings.IndexByte(l.s[i+1:], '\'')
+			j := l.quoteEnd(i+1, l.fish)
+			if l.dq && (j < 0 || strings.ContainsAny(l.s[i+1:j], "}\"`$") || l.s[j-1] == '\\') {
+				l.bad = true
+				i++
+				continue
+			}
 			if j < 0 {
 				l.bad = true
 				return len(l.s)
 			}
-			i += j + 2
+			i = j + 1
 			continue
 		case c == '"':
 			var sink strings.Builder
 			i = l.dquote(i+1, &sink, func(int) {})
 			continue
-		case c == '`' || (c == '$' && i+1 < len(l.s) && (l.s[i+1] == '(' || l.s[i+1] == '{')):
+		case c == '`' || (c == '$' && i+1 < len(l.s) && strings.IndexByte("({'", l.s[i+1]) >= 0):
 			i = l.expansion(i)
 			continue
 		case c == open && (open == '(' || depth == 0):
@@ -1132,9 +1201,9 @@ type forList struct {
 }
 
 // parseShell reads a shell profile as a token stream (quotes may span
-// lines; here-documents are skipped; comments start at a word). It keeps
-// the names of the assignments at the start of a command (NAME=value
-// cmd ... included), the names that export, declare, typeset, readonly
+// lines; comments start at a word; a here-document is looked through for
+// assigning expansions only, see bodies). It keeps the names of the
+// assignments at the start of a command (NAME=value cmd ... included), the names that export, declare, typeset, readonly
 // and env set, the first argument of setenv (csh) and, in a fish file, of
 // set (not of a query or an erasure, set -q and set -e, which set
 // nothing), and the names an assigning expansion sets (${NAME:=...}, wherever it
@@ -1173,10 +1242,9 @@ type forList struct {
 // completion functions use local "$1" "$2".
 //
 // A command that changes what a glob matches (shopt, setopt, unsetopt and
-// set -o or +o with an option of changesGlob, an assignment to GLOBIGNORE),
-// or may, because the option it names is an expansion, is syntax the check
-// cannot parse too, and so are an eval with an argument and a setting of
-// ZDOTDIR (see add).
+// set -o or +o with an option of changesGlob), or may, because the option it
+// names is an expansion, is syntax the check cannot parse too, and so are an
+// eval with an argument and a setting of ZDOTDIR or GLOBIGNORE (see add).
 //
 // The value given to PATH (PATH=..., PATH+=..., export PATH=..., csh's
 // setenv PATH ...) is returned split into its elements (paths, see
@@ -1204,7 +1272,7 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 	if m == nil {
 		m = &parseMeter{}
 	}
-	l := &shLexer{s: data, m: m, assigned: r.add}
+	l := &shLexer{s: data, fish: fish, m: m, assigned: r.add}
 	const (
 		argNone = iota // words that set nothing
 		argWord        // a command with no reading of its own: a NAME=value counts
@@ -1246,9 +1314,6 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 	// gives PATH or XDG_CONFIG_HOME.
 	set := func(n string, w shWord, fn string) {
 		r.add(n)
-		if n == "GLOBIGNORE" {
-			r.bad = true // bash then matches dot files, and not the ones it names
-		}
 		eq := w.eq
 		if eq < 0 {
 			return
@@ -1350,7 +1415,7 @@ loop:
 		hdr = 0
 		switch {
 		case here:
-			l.heredocs = append(l.heredocs, heredoc{delim: w.lit, strip: strip})
+			l.heredocs = append(l.heredocs, heredoc{delim: w.lit, strip: strip, quoted: w.quoted})
 			here = false
 			continue
 		case redirect:

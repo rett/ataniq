@@ -219,6 +219,64 @@ func TestShellArgumentThatSetsAName(t *testing.T) {
 	})
 }
 
+// An assigning expansion counts wherever the shell expands it, and not where
+// a quoted delimiter or a backslash keeps it literal; a quote that shells
+// read differently, or that is escaped, hides nothing after it.
+func TestShellAssigningExpansionWhereverItIsExpanded(t *testing.T) {
+	const (
+		export = "export SEAT_API_KEY=v\n"
+		assign = "${SEAT_API_KEY:=v}"
+	)
+	checkShellForms(t, bashFile, []shellForm{
+		{"a here-document", "cat <<E\na " + assign + "\nE\n", "SEAT_API_KEY"},
+		{"a here-document with tabs", "cat <<-E\n\t" + assign + "\n\tE\n", "SEAT_API_KEY"},
+		{"the second of two here-documents", "cat <<'E' <<F\n${ZDOTDIR:=x}\nE\n" + assign + "\nF\n", "SEAT_API_KEY"},
+		{"a here-document after an escaped backslash", "cat <<E\n\\\\" + assign + "\nE\n", "SEAT_API_KEY"},
+		{"a here-document with odd quotes", "cat <<E\nit's \" ` $( ${ ${x\nE\n" + export, "SEAT_API_KEY"},
+		{"an indirect one in a here-document", "cat <<E\n${!n:=v}\nE\n", "bad"},
+		{"ZDOTDIR in a here-document", "cat <<E\n${ZDOTDIR:=/z}\nE\n", "bad"},
+		{"backquotes", "X=`echo " + assign + "`\n", "SEAT_API_KEY"},
+		{"backquotes in double quotes", "echo \"`echo \"" + assign + "\"`\"\n", "SEAT_API_KEY"},
+		{"an escaped $ in backquotes", "X=`echo \\" + assign + "`\n", "SEAT_API_KEY"},
+		{"nested backquotes", "X=`echo \\`echo " + assign + "\\``\n", "SEAT_API_KEY"},
+		{"an indirect one in backquotes", "X=`echo ${!n:=v}`\n", "bad"},
+		{"ZDOTDIR", ": ${ZDOTDIR:=/z}\n", "bad"},
+		{"GLOBIGNORE", ": ${GLOBIGNORE:=x}\n", "bad"},
+		{"GLOBIGNORE for another command", "env GLOBIGNORE=x bash\n", "bad"},
+		{"GLOBIGNORE in a function's declare -g", "f() { declare -g GLOBIGNORE=x; }\n", "bad"},
+		{"in single quotes in a quoted expansion", ": \"${X:-'" + assign + "'}\"\n", "SEAT_API_KEY bad"},
+		{"after a lone quote in a quoted expansion", ": \"${X:-it's}\"\n" + export + "echo 'a'\n", "SEAT_API_KEY bad"},
+		{"after the only quote of the file", ": \"${X:-it's}\"\n" + export, "SEAT_API_KEY bad"},
+		{"after an escaped quote in a quoted expansion", ": \"${v//$'\\''/x}\"\n" + export, "SEAT_API_KEY bad"},
+		{"between two $' in double quotes", "echo \"$'\"\n" + export + "echo \"$'\"\n", "SEAT_API_KEY"},
+		{"between two escaped quotes in $'...'", "echo ${v//$'\\''/x}\n" + export + "echo ${v//$'\\''/x}\n", "SEAT_API_KEY"},
+
+		{"a here-document with a delimiter in single quotes", "cat <<'E'\n" + assign + "\nE\n", ""},
+		{"a here-document with a delimiter in double quotes", "cat <<\"E\"\n" + assign + "\nE\n", ""},
+		{"a here-document with an escaped delimiter", "cat <<\\E\n" + assign + " ${!n:=v}\nE\n", ""},
+		{"an escaped $ in a here-document", "cat <<E\n\\" + assign + "\nE\n", ""},
+		{"a twice escaped $ in backquotes", "X=`echo \\\\\\" + assign + "`\n", ""},
+		{"a setting in a here-document", "cat <<E\nexport SEAT_API_KEY=v\nE\n", ""},
+		{"a newline replaced in a quoted expansion", "x=\"${v//$'\\n'/ }\"\n", ""},
+		{"a quoted text in a quoted expansion", "x=\"${X:-'a b'}\"\n", ""},
+		{"a quoted } in an expansion", "x=${X:-'}'}\n", ""},
+		{"a quoted program in a quoted substitution", "x=\"$(awk '{ print $1 }' f)\"\n", ""},
+		{"a quoted program in a substitution of a quoted expansion", "x=\"${X:-$(awk '{ print $1 }' f)}\"\n", ""},
+		{"unset of GLOBIGNORE", "unset GLOBIGNORE\n", ""},
+		{"a use of GLOBIGNORE", "echo ${GLOBIGNORE:-x}\n", ""},
+		{"a function's local GLOBIGNORE", "f() { local GLOBIGNORE=x; }\n", ""},
+		{"a long text of open subscripts", "cat <<E\n" + strings.Repeat("${a[", 1<<18) + "\nE\n", ""},
+	})
+	checkShellForms(t, fishFile, []shellForm{
+		{"between two escaped quotes", "echo 'it\\'s'\n" + "set -gx SEAT_API_KEY v\n" + "echo 'it\\'s'\n", "SEAT_API_KEY"},
+		{"between two escaped quotes in a value", "export A=(echo 'it\\'s')\n" + "set -gx SEAT_API_KEY v\n" + "echo 'it\\'s'\n", "SEAT_API_KEY"},
+		{"after an escaped backslash", "echo 'a\\\\'\n" + "set -gx SEAT_API_KEY v\n" + "echo 'a'\n", "SEAT_API_KEY"},
+		{"GLOBIGNORE", "set -gx GLOBIGNORE x\n", "bad"},
+	})
+	checkShellForms(t, "etc/environment", []shellForm{{"GLOBIGNORE in an environment file", "GLOBIGNORE=x\n", "bad"}})
+	checkShellForms(t, "etc/systemd/system/app.service", []shellForm{{"GLOBIGNORE in a unit", "[Service]\nEnvironment=GLOBIGNORE=x\n", "bad"}})
+}
+
 // What a command prints is no file of the host: a source of it cannot be
 // resolved.
 func TestShellSourceOfNoFile(t *testing.T) {
