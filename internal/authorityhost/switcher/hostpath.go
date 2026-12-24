@@ -164,19 +164,25 @@ func (v *hostView) readLink(p string) (target string, isLink bool, err error) {
 	return target, true, nil
 }
 
-// madeIn returns the names the switch makes in the folder dir, a path that
+// hostEntry is an entry of a folder of the host.
+type hostEntry struct {
+	name string
+	typ  fs.FileMode // its type bits
+}
+
+// madeIn returns the entries the switch makes in the folder dir, a path that
 // holds no link, whether or not they are there already.
-func (v *hostView) madeIn(dir string) []string {
-	var names []string
+func (v *hostView) madeIn(dir string) []hostEntry {
+	var made []hostEntry
 	for p := range v.links {
 		if path.Dir(p) == dir {
-			names = append(names, path.Base(p))
+			made = append(made, hostEntry{name: path.Base(p), typ: fs.ModeSymlink})
 		}
 	}
 	if v.rel != nil && path.Dir(v.dir) == dir {
-		names = append(names, path.Base(v.dir))
+		made = append(made, hostEntry{name: path.Base(v.dir), typ: fs.ModeDir})
 	}
-	return names
+	return made
 }
 
 // place returns where the path p of the host leads, when that is BaseDir or

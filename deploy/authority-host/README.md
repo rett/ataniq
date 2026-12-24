@@ -695,7 +695,11 @@ are stopped and decisions stay inhibited, see step 4).
      (the unit's own before the prefix and the type, `/etc` before `/run`
      before `/usr`) hides the later one, and a file of the host replaces a
      release drop-in of the same name; the files are applied in the order of
-     their names.
+     their names. A folder that does not exist, a link to nothing and a path
+     that is no folder hold no drop-in. A folder that cannot be read (a loop
+     of links, a link that climbs above the root, a permission, a listing that
+     breaks off) is refused, naming the unit, the folder and the reason, since
+     it may hold a drop-in that changes the unit: correct or remove it.
    - The check does not read the environment of the manager itself:
      `DefaultEnvironment=` of `system.conf` and its drop-ins and what
      `systemctl set-environment` set are state of the running manager. A

@@ -1012,6 +1012,98 @@ func TestUnitEnvNamesWhatDropsIt(t *testing.T) {
 	}
 }
 
+// TestUnitEnvDropinFolder: a drop-in folder that is not there, or is no
+// folder, holds no drop-in and is passed over. One that cannot be read is
+// refused, since the switch cannot know what it holds, and a rollback goes on.
+func TestUnitEnvDropinFolder(t *testing.T) {
+	const own = "etc/systemd/system/app.service.d"
+	link := func(target, p string) func(*env) { return func(e *env) { e.symlink(target, p) } }
+	for _, tc := range []struct {
+		name   string
+		folder string
+		make   func(*env)
+		want   string // the reason of the refusal; "" when it is passed over
+	}{
+		{"a link to nothing", own, link("/srv/gone", own), ""},
+		{"a link to nothing in the release", own, link("/"+BaseDir+"/current/etc/gone", own), ""},
+		{"a link to a regular file", own, func(e *env) {
+			e.write(filepath.Join(e.root, "srv/file"), "x\n", 0o644)
+			e.symlink("/srv/file", own)
+		}, ""},
+		{"a link below a regular file", own, func(e *env) {
+			e.write(filepath.Join(e.root, "srv/file"), "x\n", 0o644)
+			e.symlink("/srv/file/below", own)
+		}, ""},
+		{"a link to /dev/null", own, link("/dev/null", own), ""},
+		{"a fifo", own, func(e *env) {
+			if err := os.MkdirAll(filepath.Join(e.root, filepath.Dir(own)), 0o755); err != nil {
+				e.t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(filepath.Join(e.root, own), 0o644); err != nil {
+				e.t.Fatal(err)
+			}
+		}, ""},
+		{"a loop", own, link("app.service.d", own), "too many levels"},
+		{"a loop of the folder of the type", "run/systemd/system/service.d", link("service.d", "run/systemd/system/service.d"), "too many levels"},
+		{"a climb above the root", own, link("../../../../gone", own), "leads out of the root"},
+		{"a folder without permission", own, func(e *env) {
+			if os.Geteuid() == 0 {
+				e.t.Skip("root reads a folder of any mode")
+			}
+			dir := filepath.Join(e.root, own)
+			e.write(filepath.Join(dir, "z.conf"), "[Service]\nEnvironment=\n", 0o644)
+			if err := os.Chmod(dir, 0); err != nil {
+				e.t.Fatal(err)
+			}
+			e.t.Cleanup(func() { os.Chmod(dir, 0o755) })
+		}, "permission denied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			for _, id := range []string{rel1, rel2} {
+				e.release(id, "s")
+				if code := e.switchTo(id); code != ExitOK {
+					t.Fatalf("switch to %s: exit %d\n%s", id, code, e.last)
+				}
+			}
+			dir := e.release(rel3, "s")
+			e.write(filepath.Join(dir, "etc/systemd/system/app.service"), "[Service]\nEnvironment=A=1\n"+needsA, 0o644)
+			e.sums(dir)
+			tc.make(e)
+			e.runner.reset()
+			code := e.switchTo(rel3)
+			if tc.want == "" {
+				if code != ExitOK || !strings.Contains(e.last, "unit environment: 1 variable(s)") {
+					t.Errorf("exit %d\n%s", code, e.last)
+				}
+				return
+			}
+			if code != ExitFailed {
+				t.Fatalf("exit %d, want %d\n%s", code, ExitFailed, e.last)
+			}
+			for _, w := range []string{"step 1/9 verify: FAILED: " + CodeUnitEnv, "unit app.service: drop-in folder /" + tc.folder + " cannot be read: ", tc.want, "correct or remove it"} {
+				if !strings.Contains(e.last, w) {
+					t.Errorf("the refusal lacks %q:\n%s", w, e.last)
+				}
+			}
+			if len(e.runner.calls) != 0 {
+				t.Errorf("the refusal ran commands: %v", e.runner.calls)
+			}
+			e.unchanged("releases/"+rel2, "verify")
+
+			if code := e.rollBack("previous"); code != ExitOK {
+				t.Fatalf("rollback: exit %d\n%s", code, e.last)
+			}
+			if !strings.Contains(e.last, "unit environment: not checked: ") || !strings.Contains(e.last, "/"+tc.folder) {
+				t.Errorf("the rollback does not say what was not checked:\n%s", e.last)
+			}
+			if got := e.link("current"); got != "releases/"+rel1 {
+				t.Errorf("current -> %q", got)
+			}
+		})
+	}
+}
+
 // TestUnitEnvUnreadableDropinTarget: a drop-in link whose target exists but
 // may not be read is refused, not passed over as a dangling one.
 func TestUnitEnvUnreadableDropinTarget(t *testing.T) {

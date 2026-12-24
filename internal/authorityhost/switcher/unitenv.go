@@ -675,34 +675,34 @@ func (s *Switcher) unitTexts(rel *release, v *hostView, name string) ([]unitText
 	// The first dangling link of each name (see checkDangling).
 	dangling := map[string]envOrigin{}
 	for _, dir := range hostDropinDirs(name) {
-		f, _, err := openHostDir(v, dir)
+		// A folder that is not there holds no drop-in. One that cannot be
+		// read may hold one that changes the unit.
+		ents, err := listHostDir(v, dir)
 		if err != nil {
-			continue
+			return nil, failf(CodeUnitEnv, "unit %s: drop-in folder %s cannot be read: %s; correct or remove it", q(name), v.hostOrigin(hostAbs(dir)), readError(err))
 		}
-		ents, _ := f.ReadDir(-1)
-		f.Close()
 		for _, e := range ents {
-			if !strings.HasSuffix(e.Name(), ".conf") || e.IsDir() {
+			if !strings.HasSuffix(e.name, ".conf") || e.typ.IsDir() {
 				continue
 			}
-			if _, hidden := host[e.Name()]; hidden {
+			if _, hidden := host[e.name]; hidden {
 				continue
 			}
-			origin := v.hostOrigin(hostAbs(path.Join(dir, e.Name())))
+			origin := v.hostOrigin(hostAbs(path.Join(dir, e.name)))
 			data, err := hostFile(v, origin.path)
-			if isDangling(e.Type(), err) {
-				if _, seen := dangling[e.Name()]; !seen {
-					dangling[e.Name()] = origin
+			if isDangling(e.typ, err) {
+				if _, seen := dangling[e.name]; !seen {
+					dangling[e.name] = origin
 				}
 				continue
 			}
 			if err != nil {
 				return nil, failf(CodeUnitEnv, "unit %s: drop-in %s cannot be read: %s", q(name), origin, readError(err))
 			}
-			if own, ok := dropins[e.Name()]; ok {
+			if own, ok := dropins[e.name]; ok {
 				origin.shipped = origin.place == hostAbs(path.Join(v.dir, own.origin.path))
 			}
-			host[e.Name()] = unitText{origin: origin, text: string(data)}
+			host[e.name] = unitText{origin: origin, text: string(data)}
 		}
 	}
 	if err := checkDangling(name, dangling, host, dropins); err != nil {
@@ -967,16 +967,16 @@ func globHost(v *hostView, p string) ([]string, error) {
 		globbed = true
 		var next []string
 		for _, dir := range cands {
-			names, err := listHostDir(v, dir)
+			ents, err := listHostDir(v, dir)
 			if err != nil {
 				return nil, err
 			}
-			for _, n := range names {
-				if strings.HasPrefix(n, ".") && !strings.HasPrefix(c, ".") {
+			for _, e := range ents {
+				if strings.HasPrefix(e.name, ".") && !strings.HasPrefix(c, ".") {
 					continue
 				}
-				if ok, _ := path.Match(c, n); ok {
-					next = append(next, path.Join(dir, n))
+				if ok, _ := path.Match(c, e.name); ok {
+					next = append(next, path.Join(dir, e.name))
 				}
 			}
 		}
@@ -1006,9 +1006,10 @@ func globHost(v *hostView, p string) ([]string, error) {
 	return slices.Compact(out), nil
 }
 
-// listHostDir returns the names in the folder abs of the host, with those the
-// switch makes there. A folder that does not exist, or is none, has no names.
-func listHostDir(v *hostView, abs string) ([]string, error) {
+// listHostDir returns the entries of the folder abs of the host, with those
+// the switch makes there. A folder that does not exist, or is none, has no
+// entries.
+func listHostDir(v *hostView, abs string) ([]hostEntry, error) {
 	f, rel, err := openHostDir(v, abs)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
@@ -1017,16 +1018,20 @@ func listHostDir(v *hostView, abs string) ([]string, error) {
 		return nil, err
 	}
 	defer f.Close()
-	names, err := f.Readdirnames(-1)
+	dir, err := f.ReadDir(-1)
 	if err != nil {
 		return nil, hostErr(rel, err)
 	}
-	for _, n := range v.madeIn(rel) {
-		if !slices.Contains(names, n) {
-			names = append(names, n)
+	var ents []hostEntry
+	for _, e := range dir {
+		ents = append(ents, hostEntry{name: e.Name(), typ: e.Type()})
+	}
+	for _, m := range v.madeIn(rel) {
+		if !slices.ContainsFunc(ents, func(e hostEntry) bool { return e.name == m.name }) {
+			ents = append(ents, m)
 		}
 	}
-	return names, nil
+	return ents, nil
 }
 
 // checkUnitEnv is the unit environment check of a forward switch to rel: it
