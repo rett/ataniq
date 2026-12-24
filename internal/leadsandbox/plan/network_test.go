@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -86,6 +87,58 @@ func TestNetworkNote(t *testing.T) {
 	for _, w := range []string{"policy drop-local/1", "IPv4 only", "stub resolver", "forwards no port", "workload unit", "root launcher", "does not show"} {
 		if !strings.Contains(got, w) {
 			t.Errorf("drop-local: %q lacks %q", got, w)
+		}
+	}
+}
+
+// networkNote is the plan's note about the network policy of the inputs.
+func networkNote(t *testing.T, in profile.Inputs) string {
+	t.Helper()
+	for _, n := range mustBuild(t, in, options(in, nil)).Notes {
+		if strings.HasPrefix(n, "network: ") {
+			return n
+		}
+	}
+	t.Fatal("no network note")
+	return ""
+}
+
+// A plan of a policy with an egress proxy names its one forward, with the
+// ports of the policy, and says what it does not show; the notes of open
+// and drop-local/1 keep their words. Every value of the proxy policy comes
+// from its accessors.
+func TestNetworkNoteOfAProxyPolicy(t *testing.T) {
+	p, err := sandboxnet.LookupPolicy(sandboxnet.PolicyProviderOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.HasProxy() {
+		t.Fatalf("%s has no egress proxy", p.Name())
+	}
+	in := defaultFixture()
+	in.Network = p.Name()
+	want := fmt.Sprintf("network: policy %s: pasta gives IPv4 only, no DNS, and forwards one port, 127.0.0.1:%d inside to the host's egress proxy at 127.0.0.1:%d; the policy's address filter belongs to the workload unit, the root launcher sets it, and this plan does not show it",
+		p.Name(), p.ProxyNSPort(), p.ProxyHostPort())
+	if got := networkNote(t, in); got != want {
+		t.Errorf("proxy policy note:\n got %q\nwant %q", got, want)
+	}
+	o := options(in, allPresent(t, in))
+	built := mustBuild(t, in, o)
+	if !equal(built.Pasta[1:], p.PastaArgs()) {
+		t.Errorf("pasta part = %q", built.Pasta)
+	}
+	if probs := Verify(built, in, o); len(probs) > 0 {
+		t.Errorf("%s: %v", p.Name(), probs)
+	}
+	for _, c := range []struct {
+		in   profile.Inputs
+		want string
+	}{
+		{defaultFixture(), "network: pasta arguments of sandboxnet.PastaArgs (outbound NAT, no port forwarding); outbound traffic is not narrowed"},
+		{dropLocal(defaultFixture()), "network: policy drop-local/1: pasta gives IPv4 only, forwards DNS to the host's stub resolver and forwards no port; the policy's address filter belongs to the workload unit, the root launcher sets it, and this plan does not show it"},
+	} {
+		if got := networkNote(t, c.in); got != c.want {
+			t.Errorf("note %q, want %q", got, c.want)
 		}
 	}
 }
