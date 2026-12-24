@@ -1369,6 +1369,7 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		args   int
 	}
 	var parens []outer
+	force := -1        // where a ! after a redirection's operator is a part of it
 	envValue := false  // the next word is the value of an option of env (argEnv)
 	setAt := setOption // what the next word of a set is (argSetOpt)
 	cond := false      // in a [[ ... ]] conditional
@@ -1458,7 +1459,10 @@ loop:
 			case "<<", "<<-":
 				here, strip = true, op == "<<-"
 			case "<", ">", ">>", "<&", ">&", "<>", ">|", "&>", "<<<":
-				redirect = true
+				redirect, force = true, -1
+				if op[len(op)-1] == '>' || op == ">&" {
+					force = l.i
+				}
 			case "(":
 				if hdr == 1 && !fish { // fish has no NAME ( )
 					hdr = 2
@@ -1517,7 +1521,8 @@ loop:
 			here = false
 			continue
 		case redirect:
-			redirect = false
+			// zsh's and csh's >! writes over a file: the ! is no target.
+			redirect = !w.exp && w.lit == "!" && !w.quoted && l.i-1 == force
 			continue
 		case !w.exp && w.lit == "{":
 			if cmdPos || pending {

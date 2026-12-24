@@ -109,6 +109,14 @@ func TestShellCommandBehindARedirection(t *testing.T) {
 		{"after a loop that reads a command", "while read -r x; do :; done < <(cmd)\nexport SEAT_API_KEY=v\n", "SEAT_API_KEY"},
 		{"after a loop that reads a command, on its line", "while read -r x; do :; done < <(cmd); export SEAT_API_KEY=v\n", "SEAT_API_KEY"},
 
+		{"zsh's and csh's >!", ">! ~/f eval x\n", "bad"},
+		{"zsh's and csh's >>!", ">>! ~/f export SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"zsh's >&!", ">&! ~/f export SEAT_API_KEY=v\n", "SEAT_API_KEY"},
+		{"a file named !", "> ! eval x\n", "bad"},
+		{"a file with a ! first", ">!f eval x\n", "bad"},
+		{"a quoted !", ">'!' eval x\n", "bad"},
+
+		{"an argument after >!", "echo x >! eval\necho x >! ~/f eval\n", ""},
 		{"a word that ends in a digit", "echo a2>x eval y\n", ""},
 		{"a quoted digit", "\"2\">x eval x\n", ""},
 		{"process substitutions", "diff <(a) <(b)\n", ""},

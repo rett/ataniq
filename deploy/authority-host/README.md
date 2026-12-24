@@ -2263,7 +2263,7 @@ link above the last component does not change the ID and is not refused.
   included) is read as if it stood alone;
   `command -v` and `command -V` only look one up and set nothing. A
   redirection before or between the words of a command (`2>/dev/null export
-  NAME=value`, `{fd}>file`) is passed over with its descriptor and its target,
+  NAME=value`, `{fd}>file`, zsh's and csh's `>! file`) is passed over with its descriptor and its target,
   and a process substitution (`<(cmd)`) is one word, whose commands are not
   read. A function
   body (`NAME() { ... }`, `function NAME { ... }`) is followed by its braces:
