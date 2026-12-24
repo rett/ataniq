@@ -32,7 +32,8 @@ const (
 )
 
 const (
-	// noApprovalLine is the compose screen's one line on what a message is.
+	// noApprovalLine is the compose screen's sentence on what a message is,
+	// wrapped on a narrow screen.
 	noApprovalLine = "Nothing here can answer a prompt of the lead or approve anything."
 	// refusedKindsLine follows desk.RefusedCharacter, which does not name the
 	// character, with the kinds of character the draft refuses.
@@ -42,7 +43,10 @@ const (
 	// narrower screens; the way to leave stays, down to 24 columns.
 	composeHelpShort  = "^S review ^X close ^C quit"
 	composeHelpNarrow = "^C quit  ^S review"
-	emptyDraftNote    = "Nothing to send."
+	// composeMissedNarrow is the whole footer after a missed key on a compose
+	// screen narrower than 45 columns, where the note and a help do not fit.
+	composeMissedNarrow = "Key missed. ^C quit"
+	emptyDraftNote      = "Nothing to send."
 	// sendNotOfferedNote ends a compose screen whose send is no longer
 	// offered, or whose lead is no longer selected.
 	sendNotOfferedNote = "Send is not offered now. The draft is kept."
@@ -110,6 +114,18 @@ func composeHelpFor(cols int) string {
 		}
 	}
 	return composeHelpNarrow
+}
+
+// composeMissedFor is the compose screen's footer for cols columns after a
+// missed key: the note before the shortest help that fits beside it, or,
+// below 45 columns, a short footer that keeps the way to leave.
+func composeMissedFor(cols int) string {
+	for _, h := range []string{composeHelp, composeHelpShort, composeHelpNarrow} {
+		if s := missedNote + "   " + h; len(s) <= cols {
+			return s
+		}
+	}
+	return composeMissedNarrow
 }
 
 // pasting reports whether the session ends inside a paste.
@@ -482,8 +498,9 @@ func (p *pendingCommands) forget(op, id string) {
 }
 
 // awaits reports whether a command other than a send is unresolved. An
-// unresolved send blocks only the next send (see blocksSend), never a stop,
-// start or brake: the owner can always stop a lead whose message is uncertain.
+// unresolved send by itself withholds no key: m stays offered until maxSends
+// sends are unresolved (see blocksSend), and a stop, start or brake is never
+// withheld for a send, so the owner can stop a lead whose message is uncertain.
 func (p *pendingCommands) awaits() bool {
 	for _, it := range p.items[:p.count] {
 		if it.Op != clientapi.OpLeadSend {
@@ -493,9 +510,11 @@ func (p *pendingCommands) awaits() bool {
 	return false
 }
 
-// maxSends is the most unresolved sends the desk keeps. The last two places
-// of the table stay for a stop or a start, which unresolved sends never
-// withhold.
+// maxSends is the most unresolved sends the desk keeps, so sends alone never
+// fill the table. The last two places go to commands other than sends: after
+// one unresolved stop or start no other stop or start is offered (awaits), so
+// the other place can go only to a brake-stop of another lead, and two
+// brake-stops can take both.
 const maxSends = len(pendingCommands{}.items) - 2
 
 // blocksSend reports whether a send cannot be added: maxSends sends are
@@ -584,19 +603,23 @@ func plainRow(s string) []deskgrid.Cell {
 	return cells
 }
 
-// composeGrid is the compose screen's pane: its line on what a message is,
+// composeGrid is the compose screen's pane: its sentence on what a message is,
 // the refused kinds after a refused character, and the draft from the row of
-// its cursor up, as much as fits.
+// its cursor up, as much as fits. On a low pane the sentences take only the
+// rows that leave one for the draft's cursor, the first row at least.
 func (c *composeSession) grid(paneRows, cols int) *deskgrid.Grid {
 	draft, refusal, _ := c.state()
 	g := &deskgrid.Grid{}
-	for _, l := range wrapWords(noApprovalLine, cols) {
-		g.Rows = append(g.Rows, plainRow(l))
-	}
+	lines := wrapWords(noApprovalLine, cols)
 	if refusal == desk.RefusedCharacter {
-		for _, l := range wrapWords(refusedKindsLine, cols) {
-			g.Rows = append(g.Rows, plainRow(l))
-		}
+		lines = append(lines, wrapWords(refusedKindsLine, cols)...)
+	}
+	if keep := max(paneRows-1, 1); len(lines) > keep {
+		// The last row kept holds the rest, cut at the screen's edge.
+		lines = append(lines[:keep-1:keep-1], strings.Join(lines[keep-1:], " "))
+	}
+	for _, l := range lines {
+		g.Rows = append(g.Rows, plainRow(l))
 	}
 	line, off := draft.Cursor()
 	rows, at := textRows(draft.Lines(), cols, line, off)

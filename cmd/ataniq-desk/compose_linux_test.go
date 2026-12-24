@@ -701,12 +701,68 @@ func TestDeskComposeNarrow(t *testing.T) {
 			if !strings.HasPrefix(strings.Join(rows, " "), noApprovalLine) {
 				t.Errorf("%d columns: %q", cols, rows)
 			}
+		}
+		for _, cols := range []int{24, 40, 44, 45, 60, 80} {
 			for _, missed := range []bool{false, true} {
 				s := *w.screen
 				s.missed = missed
 				help := composeHelpFor(cols)
+				if missed {
+					help = composeMissedFor(cols)
+				}
 				if page := string(s.paint(12, cols, time.Now())); !strings.Contains(help, "^C quit") || len(help) > cols || !strings.Contains(page, help) {
 					t.Errorf("%d columns, missed %v: footer %q", cols, missed, help)
+				}
+				if missed && cols >= 45 && !strings.HasPrefix(help, missedNote+"   ") {
+					t.Errorf("%d columns: the missed note is not shown: %q", cols, help)
+				}
+				if missed && cols < 45 && help != composeMissedNarrow {
+					t.Errorf("%d columns: missed footer %q", cols, help)
+				}
+			}
+		}
+		s := *w.screen
+		s.missed = true
+		if page := string(s.paint(12, 60, time.Now())); !strings.Contains(page, missedNote+"   "+composeHelpShort) {
+			t.Errorf("60 columns: no missed note: %q", page)
+		}
+	})
+}
+
+// On a low frame the sentence on what a message is leaves a row for the
+// draft's cursor.
+func TestDeskComposeLowFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, w := composeStart(t)
+		w.press('m')
+		w.screen.compose.input([]byte("zq"))
+		for _, size := range [][2]int{{11, 40}, {12, 24}} {
+			rows, cols := size[0], size[1]
+			if page := string(w.screen.paint(rows, cols, time.Now())); !strings.Contains(page, "zq") || !strings.Contains(page, "Nothing") {
+				t.Errorf("%dx%d: the draft's cursor row is not on screen: %q", cols, rows, page)
+			}
+		}
+		for _, cols := range []int{24, 40} {
+			for paneRows := 1; paneRows <= 4; paneRows++ {
+				g := w.screen.compose.grid(paneRows, cols)
+				if len(g.Rows) > paneRows {
+					t.Errorf("%d rows at %d columns: %d rows", paneRows, cols, len(g.Rows))
+				}
+				var first strings.Builder
+				for _, c := range g.Rows[0] {
+					first.WriteRune(c.Rune)
+				}
+				if !strings.HasPrefix(first.String(), "Nothing here") {
+					t.Errorf("%d rows at %d columns: first row %q", paneRows, cols, first.String())
+				}
+				if paneRows >= 2 {
+					var last strings.Builder
+					for _, c := range g.Rows[len(g.Rows)-1] {
+						last.WriteRune(c.Rune)
+					}
+					if !strings.Contains(last.String(), "zq") {
+						t.Errorf("%d rows at %d columns: last row %q is not the draft's", paneRows, cols, last.String())
+					}
 				}
 			}
 		}

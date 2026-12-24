@@ -6,5 +6,7 @@
   stop prompt. The result reads `sent`, `not sent` with a plain reason (the
   draft is kept, and the next try has a new command ID) or `uncertain` (never
   sent again by itself). The next send to that launch names the uncertain one
-  after `y`. An unresolved send never withholds stop, start or brake-stop. The
-  text stays out of receipts, notes, errors and the exit diagnostic.
+  after `y`. An unresolved send by itself withholds no stop, start or
+  brake-stop. `m` is not offered once six sends are unresolved, and at eight
+  unresolved commands no start, stop, send or brake-stop is offered. The text
+  stays out of receipts, notes, errors and the exit diagnostic.

@@ -765,10 +765,11 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		switch {
 		case s.promptLive() && len(withNote) > cols:
 			help = missedPromptNote // the way to cancel stays visible
-		case s.compose == nil || len(withNote) <= cols:
+		case s.compose != nil && s.submitting == nil:
+			help = composeMissedFor(cols) // the way to leave stays visible
+		default:
 			help = withNote
 		}
-		// On a narrow compose screen the way to leave stays instead.
 	}
 	out = bar(out, rows-1, cols, line)
 	return bar(out, rows, cols, help)
