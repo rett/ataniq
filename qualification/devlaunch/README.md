@@ -14,11 +14,17 @@ them up to date. It has two files:
 The kit also installs the release `ataniq-seat`, built from the deployed
 commit by the static recipe of `deploy/authority-host/DEPLOY.md`
 (`CGO_ENABLED=0`, `-trimpath`, no tag), into the dev executable folder
-beside the other ten, so that the dev seat runs from the deployed commit
+beside the others, so that the dev seat runs from the deployed commit
 and a deploy never leaves it on an older build than the daemon whose gate it
 talks to. The seat is pinned in the launcher's digests with the others and
 is not in the waiver's `builds`. The kit try-restarts the dev seat's unit,
 `ataniq-dev-seat.service`, only when that unit is already running.
+
+The twelfth executable, last in every list, is the release `ataniq-intake`,
+built from the deployed commit without a tag and used by the exchange, which
+collects a managed lead's commits. It is installed like the others, with its
+hash in the launcher's digests and the summary; it is not in the waiver's
+`builds`, and the kit queries, restarts, enables and starts no unit for it.
 
 The dev build selects the dev layout in `internal/hostlayout` and the waiver
 profile in `internal/activation`. It builds the daemon, holder, launcher and
@@ -29,14 +35,14 @@ The render broker from `cmd/ataniq-render` and its witness from
 ([the render broker guide](../../docs/render-broker.md)).
 
 The dev witness, built with the dev launch tag by `make devlaunch-build` as
-`ataniq-witness-devlaunch`, is one of the eleven executables the kit installs,
+`ataniq-witness-devlaunch`, is one of the twelve executables the kit installs,
 with the same mode and owner as the others, and its hash is in the launcher's
 digests and the summary. It has no unit yet, so the kit queries, restarts,
 enables and starts none for it, and it is not one of the eight hashes of the
 waiver's `builds`. Its keys, its slot and its certificate are the owner's.
 
 The dev render broker, `ataniq-render-devlaunch`, and the dev render witness,
-`ataniq-render-witness-devlaunch`, are the ninth and the tenth of the eleven,
+`ataniq-render-witness-devlaunch`, are the ninth and the tenth of the twelve,
 built with the dev launch tag by `make devlaunch-build` too, and installed
 like the other dev executables, with their hashes in the launcher's digests
 and the summary. Unlike the dev witness they have units
@@ -137,6 +143,11 @@ As root, on the scratch machine only:
    installed helper matches the working tree's. A change to the helper, such
    as the seat's, needs this reinstall before the next deploy: a new
    `deploy.sh` meets an old helper as `helper-mismatch`, before any build.
+   The intake's change to the helper needs it too: from the commit that adds
+   `ataniq-intake` to the kit, every `deploy.sh --run` is refused until the
+   owner has reinstalled the helper from that commit or a later one with the
+   same helper, and from then on a deploy from a checkout without that change
+   is refused the same way.
 
 **After the key-add change merges**, the owner reinstalls the helper as
 root on the scratch machine from the reviewed checkout (step 2) before
@@ -230,10 +241,11 @@ the same run, after it installs the binaries and before any restart, the
 helper rewrites:
 
 - the launcher's digests, `/etc/ataniq-devlaunch/launcher/digests`, with the
-  eleven installed hashes (the lines `sha256sum` prints, in the kit's order,
-  the dev witness's and the render pair's among them and the seat's last);
-- only the eight hashes of `builds` of the dev waiver (the seat and the dev
-  witness are not among them),
+  twelve installed hashes (the lines `sha256sum` prints, in the kit's order,
+  the dev witness's, the render pair's and the seat's among them and the
+  intake's last);
+- only the eight hashes of `builds` of the dev waiver (the seat, the dev
+  witness and the intake are not among them),
   `/etc/ataniq-devlaunch/waiver.json`, and its `activation_epoch`, raised by
   exactly one, so that the launcher's rollback rule (the same epoch with a new
   digest is refused) accepts the new waiver after an earlier start. It does
@@ -318,9 +330,10 @@ deploy.sh --self-test
 `--run HOST` builds `REV` (default `HEAD`, resolved in this checkout) in a
 temporary tree made by `git archive`: `make devlaunch-build`,
 `make desk-build`, `make qualification-leadsandbox-build`, the untagged
-hook (canary-build's hook line without its tag, into `build/hook/`) and the
+hook (canary-build's hook line without its tag, into `build/hook/`), the
 release seat (the static recipe of `DEPLOY.md`, `CGO_ENABLED=0 sh
-scripts/go-tool.sh build -trimpath`, into `build/seat/`). It does no git
+scripts/go-tool.sh build -trimpath`, into `build/seat/`) and the release
+intake (the hook's line, into `build/intake/`). It does no git
 write. It refuses before any copy when the preflight fails: the helper
 on `HOST` must answer its own hash, equal to this checkout's
 `deploy-root.sh`, and `check: ok`. After the build and before anything is
@@ -335,12 +348,12 @@ script prints what the listing found and goes on, and it stops no lead itself.
 The check is one look: a lead started after it still ends with the restart,
 and a daemon restart outside a deploy is not guarded. The script judges each executable's build
 information (the seven dev ones, the witness and the render pair among them,
-carry exactly the dev launch tag, the three shared ones no tag, and the seat
-is judged as below),
-copies the eleven executables and their manifest into the lead's stage folder
+carry exactly the dev launch tag, the three shared ones and the intake no tag,
+and the seat is judged as below),
+copies the twelve executables and their manifest into the lead's stage folder
 `~/.cache/ataniq-devlaunch/stage` on `HOST`, runs the helper's `install`,
 judges its reply (the smoke check), empties the stage and prints the commit,
-`HOST`, the eleven hashes and what is now pinned. The smoke check holds that
+`HOST`, the twelve hashes and what is now pinned. The smoke check holds that
 the action of each unit line follows from its state before: a unit that was
 `active` was `restarted`, and one that was `inactive` or `failed` was
 `not-active` or `not-installed`; a line whose action does not follow is a
@@ -414,7 +427,7 @@ One item per line, exactly:
   proxy's service have settled. If a render unit or the egress proxy's service
   is active, the helper also read the UTC clock and checked the waiver's signing
   window, expiry and dev sunset.
-- `installed NAME HEX`: eleven lines, in order;
+- `installed NAME HEX`: twelve lines, in order;
 - `pin digests written`;
 - `pin waiver written` or `pin waiver absent`;
 - `unit UNIT BEFORE AFTER ACTION`: seven lines, the home, the launcher,
@@ -451,9 +464,9 @@ The helper's refusal codes:
 - `unsafe-file`: the digests file or the waiver breaks the reader's rule;
 - `not-sudo`: not run as root through sudo from a plain account;
 - `stage`: the stage or a staged file is not as it must be;
-- `manifest`: the manifest is not the eleven lines `HEX  NAME` (a stage and
-  manifest of an older kit's seven to nine, without the witness or the render
-  pair, are refused too, `stage` or `manifest`);
+- `manifest`: the manifest is not the twelve lines `HEX  NAME` (a stage and
+  manifest of an older kit's seven to eleven, without the witness, the render
+  pair or the intake, are refused too, `stage` or `manifest`);
 - `build-info`: an executable does not carry the build information it must;
   the seat is judged by its Go build information section `.go.buildinfo`,
   found by the ELF section headers: the command `ataniq/cmd/ataniq-seat`,
@@ -498,7 +511,7 @@ The helper's refusal codes:
 
 ## The render pair on the scratch machine
 
-The kit installs eleven executables, the dev render broker and the dev render
+The kit installs twelve executables, the dev render broker and the dev render
 witness (the ninth and the tenth) among them. This section is what the pair
 adds to a deploy and to a managed lead's start
 ([the render broker guide](../../docs/render-broker.md)).
@@ -543,7 +556,7 @@ except where the owner is named:
    proxy's account and its two units.
 2. If upgrading a pre-anchor render witness, move the old render state
    aside as described under [Running a deploy](#running-a-deploy).
-3. Deploy with `deploy.sh --run HOST` (it installs the eleven executables and
+3. Deploy with `deploy.sh --run HOST` (it installs the twelve executables and
    rewrites the digests and the waiver's `builds`).
 4. Write the dev signers file, the packs and the gate peers file (the dev
    names' `RENDER_SIGNERS`, `RENDER_PACKS` and `RENDER_GATE_PEERS`, root's,
