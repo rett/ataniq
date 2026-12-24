@@ -1084,8 +1084,11 @@ function mapparse(   i, t, f, nf, line) {
 }
 # confparse fills conferr (the first reason desk.conf breaks the grammar of the
 # desk binary, or holds a byte the listing cannot show, or ""), confsock and
-# confuid. The desk refuses such a byte in a path, but accepts it in a comment
-# and trims some blanks that are not ASCII; the check refuses it everywhere. The optional recordings line is
+# confuid. The desk refuses a NUL in a path and accepts any other such byte
+# there. It accepts each of them in a comment, and trims those that it takes
+# for a blank (a form feed, a vertical tab, some blanks that are not ASCII) at
+# the ends of a line, a key and a value. The check refuses all of them
+# everywhere. The optional recordings line is
 # judged by the rule of the desk binary. Its value is not kept, only the mark
 # confdevrec: it is the dev launch recordings folder, or lies below it.
 function confparse(   i, t, p, k, v, n, e, j, z, haverec) {

@@ -707,14 +707,18 @@ configuration, and run the check again.
   systemd pairs with the desk socket's unit when that has no `Service=`. So an
   absent `Service=` is accepted and not judged, though the socket would then not
   hand its connections to the daemon. `deploy/ai-host/svc-users/install.sh`
-  always writes `Service=ataniqd.service`.
+  always writes `Service=` with the daemon's unit of its names file, which is
+  `ataniqd.service` with the release names.
 - The kit needs a POSIX `awk`; it was tested with GNU awk only.
 - A control character, or a byte that is not ASCII, in a file the kit reads shows
   as `?` in the listing. In `desk.conf` the kit counts every byte that is not
   printable ASCII, a tab, a carriage return or a line feed, and refuses the file
-  when there is one. So the kit may refuse a file that the desk accepts (such a
-  byte in a comment, or a blank that is not ASCII, which the desk trims), never
-  accept a file whose text the desk refuses.
+  when there is one. The desk refuses a NUL in the path of the socket or of the
+  recordings and accepts any other such byte there. It accepts each of them in
+  a comment, and trims those that it takes for a blank (a form feed, a vertical
+  tab, some blanks that are not ASCII) at the ends of a line, a key and a
+  value. So the kit may refuse a file that the desk accepts, never accept a file
+  whose text the desk refuses.
 
 ## Exit status
 

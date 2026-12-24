@@ -1355,7 +1355,7 @@ func TestSeatReadingsKeepTheSentMark(t *testing.T) {
 	}
 
 	read("x")
-	if !ss.markSent(k, "x") {
+	if marked, live := ss.markSent(k, "x"); !marked || !live {
 		t.Fatal("the decision of x was not marked sent")
 	}
 	// The other cards are read in another tab of the session, while x's
@@ -1394,7 +1394,8 @@ func TestSeatReadingsKeepTheSentMark(t *testing.T) {
 	ss2.add(k, Session{})
 	for i := 0; i < maxReadings+3; i++ {
 		id := fmt.Sprintf("m-%d", i)
-		if !ss2.opened(k, card(id), now, ss2.begin(), pageForm{}) || !ss2.markSent(k, id) {
+		read := ss2.opened(k, card(id), now, ss2.begin(), pageForm{})
+		if marked, _ := ss2.markSent(k, id); !read || !marked {
 			t.Fatalf("card %s was not read and marked", id)
 		}
 	}
@@ -1676,7 +1677,9 @@ func (b *readHook) Read(p []byte) (int, error) {
 // decision is with the daemon changes neither the answer nor the decision's
 // room: the challenge is not dropped, whatever the answer. A decision that
 // was taken and not yet sent when the session ends is the request's to drop,
-// and it does so once.
+// and it does so once; it is answered session_ended, as nothing was sent. A
+// decision whose card another one of a live session sent is answered
+// sent_unknown, and drops its challenge once as well.
 func TestSeatEndedSessionKeepsASentDecision(t *testing.T) {
 	// setup returns a rig with a pending decision, its challenge, and a
 	// function that logs its session out.
@@ -1726,9 +1729,30 @@ func TestSeatEndedSessionKeepsASentDecision(t *testing.T) {
 		w := r.do("POST", "/api/decide", body, map[string]string{
 			"Origin": testOrigin, "Content-Type": "application/json", "Cookie": SessionCookie + "=" + s.Value,
 		})
-		wantFailure(t, "a decision whose session ended", w, 409, "sent_unknown", saySentUnknown)
+		wantFailure(t, "a decision whose session ended", w, 401, "session_ended", sayNoSession)
 		if _, decides := r.daemon.decideCounts(); decides != 0 {
 			t.Errorf("%d decisions were sent", decides)
+		}
+		if got := r.daemon.droppedIDs(); !reflect.DeepEqual(got, []string{id}) {
+			t.Errorf("dropped %v, want %s once", got, id)
+		}
+	})
+	t.Run("taken, another one sent", func(t *testing.T) {
+		r, s, id, _ := setup(t)
+		// While the body is read, the live session asks for a second challenge
+		// and sends that decision, its answer lost. The first request then
+		// finds the card marked sent in a session that is live.
+		body := &readHook{Reader: stringReader(decideBodyOf(id, testCredentialID)), hook: func() {
+			second := r.challengeOf(t, s, approveBody)
+			r.daemon.decideErr = ErrOutcomeUnknown
+			wantFailure(t, "the second decision", r.postWith("/api/decide", decideBodyOf(second, testCredentialID), s), 502, "outcome_unknown", sayUnknown)
+		}}
+		w := r.do("POST", "/api/decide", body, map[string]string{
+			"Origin": testOrigin, "Content-Type": "application/json", "Cookie": SessionCookie + "=" + s.Value,
+		})
+		wantFailure(t, "a decision whose card another one sent", w, 409, "sent_unknown", saySentUnknown)
+		if _, decides := r.daemon.decideCounts(); decides != 1 {
+			t.Errorf("%d decisions were sent, want the second one only", decides)
 		}
 		if got := r.daemon.droppedIDs(); !reflect.DeepEqual(got, []string{id}) {
 			t.Errorf("dropped %v, want %s once", got, id)
