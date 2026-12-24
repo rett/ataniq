@@ -45,13 +45,19 @@ func sortFlags(flags []Flag) {
 const (
 	reasonOffList    = "not on the project's ordinary list"
 	reasonExecutable = "an executable file"
+	// reasonUnknownStatus is the reason for an entry whose status the
+	// review's own listing never gives.
+	reasonUnknownStatus = "a change of a kind the review does not list"
 )
 
 // Entry is one changed entry as [JudgeEntry] reads it: the path as git stores
 // it (raw lead text), the git file modes of the two sides as numbers (0 where
 // there is no entry) and the status letter of the change ('A', 'M', 'D' or
-// 'T'). The rule reads the path and the modes; the status is part of the
-// entry so that every caller hands over the same four values.
+// 'T'). They are the values of one record of the review's own listing, git
+// diff-tree -r -z --raw --no-renames --full-index: no rename or copy is
+// detected, so a moved file is a deletion and an addition, and every id is
+// full. A listing of another form (a porcelain diff, which detects renames
+// and abbreviates ids) does not give such entries.
 type Entry struct {
 	Path             string
 	OldMode, NewMode uint32
@@ -76,12 +82,16 @@ func (ch Change) entry() Entry {
 //   - symlink and submodule: by the old or the new mode.
 //   - odd-path: strict is set and [OddPath] gives a reason for the path.
 //
+// An entry whose status is not 'A', 'M', 'D' or 'T' (a rename, a copy, or
+// no status) is never ordinary: it gets exec-config ("a change of a kind the
+// review does not list"), whatever else holds. The review never has one.
+//
 // [Inspect] judges every change of the net change with it and with nothing
 // else, and so must any other listing that judges entries one by one, so
 // that the two cannot disagree. What needs more than one entry (the aliases
 // of a symlink, the history of the branch) is not judged here. With a zero
-// Set, a nil ordinary and strict false nothing is flagged but symlinks and
-// submodules.
+// Set, a nil ordinary and strict false nothing is flagged but symlinks,
+// submodules and an unknown status.
 func JudgeEntry(rules execconfig.Set, ordinary func(path string) bool, strict bool, e Entry) (flags []Flag, ok bool) {
 	if m, ok := rules.Match(e.Path); ok {
 		flags = addFlag(flags, Flag{Kind: FlagExecConfig, Path: e.Path, Pattern: m.Pattern, Reason: m.Reason})
@@ -91,6 +101,11 @@ func JudgeEntry(rules execconfig.Set, ordinary func(path string) bool, strict bo
 	}
 	if strict && (isExecutable(e.OldMode) || isExecutable(e.NewMode)) {
 		flags = addFlag(flags, Flag{Kind: FlagExecConfig, Path: e.Path, Reason: reasonExecutable})
+	}
+	switch e.Status {
+	case 'A', 'M', 'D', 'T':
+	default:
+		flags = addFlag(flags, Flag{Kind: FlagExecConfig, Path: e.Path, Reason: reasonUnknownStatus})
 	}
 	switch {
 	case e.NewMode == modeSymlink:

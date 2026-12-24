@@ -262,6 +262,28 @@ func TestJudgeEntryIsTheReviewsRule(t *testing.T) {
 	}
 }
 
+// TestJudgeEntryUnknownStatusIsNeverOrdinary: an entry whose status the
+// review's own listing never gives (a rename, a copy, none) is not ordinary
+// in any mode, even on the list; the four statuses of the review are judged
+// by path and mode alone.
+func TestJudgeEntryUnknownStatusIsNeverOrdinary(t *testing.T) {
+	for _, st := range []byte{'R', 'C', 'U', 'X', 0, 'a'} {
+		for _, strict := range []bool{false, true} {
+			for _, list := range []func(string) bool{nil, docsOnly} {
+				flags, ok := JudgeEntry(execconfig.Set{}, list, strict, Entry{Path: "docs/a.md", OldMode: 0o100644, NewMode: 0o100644, Status: st})
+				if ok || len(flags) != 1 || flags[0].Kind != FlagExecConfig || flags[0].Reason != reasonUnknownStatus {
+					t.Errorf("status %q strict %v list %v: %v %+v", st, strict, list != nil, ok, flags)
+				}
+			}
+		}
+	}
+	for _, st := range []byte{'A', 'M', 'D', 'T'} {
+		if flags, ok := JudgeEntry(execconfig.Set{}, docsOnly, true, Entry{Path: "docs/a.md", OldMode: 0o100644, NewMode: 0o100644, Status: st}); !ok {
+			t.Errorf("status %q: %+v", st, flags)
+		}
+	}
+}
+
 // fixedReview is a review written out by hand, so that its digest does not
 // depend on git: every field the digest reads has a value.
 func fixedReview() *Review {
