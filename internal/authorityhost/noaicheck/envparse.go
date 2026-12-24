@@ -1661,9 +1661,9 @@ loop:
 			n, known := w.name()
 			inFunc := args == argFuncDecl
 			switch {
+			case shows:
 			case known && (!inFunc || (declFlag && w.eq >= 0)):
 				set(n, w, fn())
-			case shows:
 			case !known && (!inFunc || declFlag), option && w.eq < 0 && decl != "local":
 				r.bad = true
 			}
