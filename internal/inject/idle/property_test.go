@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"ataniq/internal/inject/osc7501"
+	"ataniq/internal/inject/versions"
 )
 
 // checkProperty holds one classification to the rule that matters most: idle
@@ -92,7 +93,11 @@ func checkTaskVeto(t testing.TB, c Classifier, in Input, cl Classification, wher
 // and by the fuzz test.
 func mutate(all []recorded, fixture, repKind, repState, titleKind, flags uint8, ttl string) (recorded, Input) {
 	rec := all[int(fixture)%len(all)]
-	in := Input{Screen: rec.snap, ExpectedMode: []string{"manual", "auto", "", "other"}[int(flags>>4)%4]}
+	// Half of the inputs expect the mode the fixture's own footer shows, so
+	// that the fixtures of one mode do not thin out the idles of another. Bit
+	// 6 is also one of Ended's, which reads it only together with bit 7.
+	modes := []string{rec.mode, "manual", rec.mode, "auto", rec.mode, "", rec.mode, "other"}
+	in := Input{Screen: rec.snap, ExpectedMode: modes[int(flags>>4)%len(modes)]}
 	states := []osc7501.State{
 		osc7501.StateIdle, osc7501.StateWorking, osc7501.StateDone, osc7501.StateBlocked,
 		osc7501.StateError, osc7501.StateClear, "", "bogus",
@@ -121,24 +126,60 @@ func mutate(all []recorded, fixture, repKind, repState, titleKind, flags uint8, 
 	return rec, in
 }
 
-func TestPropertyRandom(t *testing.T) {
-	all := loadAll(t)
+// drawRandom classifies 20000 random inputs made from the fixtures, holds each
+// to the property and calls idle for each that came out idle.
+func drawRandom(t *testing.T, fixtures []recorded, idle func(recorded, Input)) {
+	t.Helper()
 	rng := rand.New(rand.NewSource(7501))
-	idle := 0
 	for i := 0; i < 20000; i++ {
-		rec, in := mutate(all, uint8(rng.Intn(256)), uint8(rng.Intn(256)), uint8(rng.Intn(256)),
+		rec, in := mutate(fixtures, uint8(rng.Intn(256)), uint8(rng.Intn(256)), uint8(rng.Intn(256)),
 			uint8(rng.Intn(256)), uint8(rng.Intn(256)), "x")
 		c := lookup(t, rec.runtime, rec.version)
 		cl := c.Classify(in)
 		if cl.State == StateIdle {
-			idle++
+			idle(rec, in)
 		}
 		checkProperty(t, rec.runtime, in, cl, rec.runtime+"/"+rec.name)
 		checkTaskVeto(t, c, in, cl, rec.runtime+"/"+rec.name)
 	}
+}
+
+func TestPropertyRandom(t *testing.T) {
+	idle := 0
+	drawRandom(t, loadAll(t), func(recorded, Input) { idle++ })
 	t.Logf("%d of 20000 random inputs were idle", idle)
 	if idle < 100 {
 		t.Errorf("only %d of 20000 random inputs were idle: the property is not exercised", idle)
+	}
+}
+
+// TestEveryVersionReachesIdle: a total can hide a version that never reads
+// idle, for which the property then says nothing. Each version of the table is
+// drawn from its own fixtures, and an idle counts only when the cursor flag and
+// the screen flag are the recorded ones.
+func TestEveryVersionReachesIdle(t *testing.T) {
+	all := loadAll(t)
+	for _, e := range versions.Tested() {
+		var own []recorded
+		for _, rec := range all {
+			if rec.runtime == e.Runtime && rec.version == e.Version {
+				own = append(own, rec)
+			}
+		}
+		if len(own) == 0 {
+			t.Errorf("%s %s: no fixtures", e.Runtime, e.Version)
+			continue
+		}
+		asRecorded := 0
+		drawRandom(t, own, func(rec recorded, in Input) {
+			if in.Screen.CursorHidden == rec.snap.CursorHidden && in.Screen.AltScreen == rec.snap.AltScreen {
+				asRecorded++
+			}
+		})
+		t.Logf("%s %s: %d of 20000 random inputs were idle with the recorded flags", e.Runtime, e.Version, asRecorded)
+		if asRecorded == 0 {
+			t.Errorf("%s %s: no random input was idle with the recorded flags: the property is not exercised", e.Runtime, e.Version)
+		}
 	}
 }
 
