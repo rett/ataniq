@@ -1228,8 +1228,10 @@ The holder's start sequence lives in `internal/leadholder/sandboxstart`.
 Its untagged importer, `cmd/ataniq-probe`, runs the workload half and the
 managed prepare step. Only `canary_linux.go` and the canary-mode tests need
 the canary tag. That file handles the canary root check, layout-role rule
-and exception to assertion 10. Its counterpart `canary_off_linux.go`
-rejects canary inputs before any step and excuses no assertion.
+and exception to assertion 10. The exception holds only while the start is
+given no record store: a store whose lookup fails refuses the start. The
+counterpart `canary_off_linux.go` rejects canary inputs before any step and
+excuses no assertion.
 
 The table in `assert` has twelve assertions. The first eleven are those of the
 design (revision 4, section 3.8). The design lists the eleventh between 7 and 8;
@@ -1273,6 +1275,11 @@ What the checks do and do not show, from the package:
   not mounted at `/` (a separate `/home`, a btrfs subvolume) has a mount root the
   text check cannot relate, and its identity is not listed, so neither comparison
   finds it. That is a limit of the assertion and a qualification item.
+  The list also leaves out the host's `/` itself, so when the recordings lie on
+  the file system mounted there, a second mount of it, bound at its root, would
+  show the recordings folder as an ordinary folder that these checks do not see;
+  only root can make such a mount, and the mode of each project's folder in the
+  recordings folder still keeps the workload out.
 - **Assertion 3** is made on both sides. The probe dials the canary's addresses
   and classifies the failure. The canary is a loopback TCP listener (a second on
   `::1` when the host has IPv6 loopback) and an abstract socket, which the holder
@@ -1416,14 +1423,18 @@ before the agent starts; they say nothing about what the agent does after.
 **Where the reason of a refused managed start is.** The dev launch build writes
 the step and its detail to the journal of the holder's unit, in the line that
 begins with `ataniq-holder: dev: refused at`. It sends that line once and does not
-wait for the journal. While no qualification record exists, a start that an
-assertion refuses is answered `not-qualified`, whatever assertion caused it. So
-the journal line is the place to look. A starter that refuses early, for example
-for a missing stamp or a held lock, can end the workload's unit before the
-launcher's proof: the desk then shows the start as `uncertain`, and the
-launcher's journal says `network limit not proven` with the reason `the unit
-ended before the proof`. The starter's own reason, a code and a step, is in the
-journal of the holder's unit, in the line that begins with
+wait for the journal. That build excuses a missing qualification record, so when
+the judgement of the whole report refuses a start, the answer is that of the
+check that refused it: `inside-failed` when a check inside the sandbox failed,
+otherwise `outside-failed`, also for an inside check that could not be made.
+Every other build answers `not-qualified` there while no qualification record
+exists, whatever else failed. No answer names the assertion, so the journal line
+is still the place to look. A starter that refuses early, for example for a
+missing stamp or a held lock, can end the workload's unit before the launcher's
+proof: the desk then shows the start as `uncertain`, and the launcher's journal
+says `network limit not proven` with the reason `the unit ended before the
+proof`. The starter's own reason, a code and a step, is in the journal of the
+holder's unit, in the line that begins with
 `ataniq-holder: dev: the workload said:`.
 
 ## Reading lead-writable folders without following links
