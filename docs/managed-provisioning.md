@@ -264,7 +264,9 @@ The dev launch build writes the reasons in the holder's journal, in the line tha
 begins with `ataniq-holder: dev: refused at`.
 
 Root sets the vsock value. The daemon, the launcher and the probe only read. Two
-files do it, for example:
+files do it. The [service-user install kit](../deploy/ai-host/svc-users/INSTALL.md)
+writes both in phase base, and they work from the next boot on. For a host
+without the kit, for example:
 
 | A file in | Its one line |
 |---|---|

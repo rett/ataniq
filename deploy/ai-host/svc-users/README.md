@@ -11,7 +11,7 @@ plain steps for you, never an edit command.
 
 The layout this check judges is written by its companion, `install.sh`, the
 install kit of the same folder: from a names file it plans the accounts,
-groups, folders, `tmpfiles.d` and `sysctl.d` files, units, slices, launcher
+groups, folders, `tmpfiles.d`, `sysctl.d` and `modules-load.d` files, units, slices, launcher
 files and trust root, and applies a plan only as root and only with the digest
 you confirm. Its guide is [INSTALL.md](INSTALL.md); run this check after it.
 
