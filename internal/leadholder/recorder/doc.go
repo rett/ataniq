@@ -23,10 +23,11 @@
 // The state is snapshot-wait from the attach until the connection's first
 // snapshot record is written, and recording from then on; the connection
 // after a rotation keeps recording while it waits. The hub gives the recorder
-// a snapshot only at a quiet point of the lead's output, so it bounds the
-// wait: a connection that has written no snapshot record 30 seconds after its
-// attach is ended with no-snapshot, nothing of it is written, and the
-// recorder tries again a minute later. After an Exit the session is over:
+// a snapshot only at a quiet point of the lead's output, so the recorder
+// bounds the wait: a connection that has written no snapshot record 30
+// seconds after its attach is ended with no-snapshot, nothing of it is
+// written, and the recorder tries again a minute later. After an Exit the
+// session is over:
 // the bound no longer applies, and the recorder waits for the connection's
 // end.
 //
