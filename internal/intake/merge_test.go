@@ -274,6 +274,53 @@ func TestMergeModeFlagsOddPaths(t *testing.T) {
 	}
 }
 
+// TestJudgeEntryInMergeMode: the flags of each change of a merge are what
+// JudgeEntry gives for that entry. When the review is not strict, merge mode
+// adds the odd-path flag, which JudgeEntry does not give then; when it is
+// strict, the two are equal. The kinds are written out too.
+func TestJudgeEntryInMergeMode(t *testing.T) {
+	const plain, executable, odd = "docs/a.md", "docs/run.md", "docs/a:b.md"
+	m := newMergeScene(t, func(l *lab) {
+		l.put(plain, "plain\n")
+		l.putMode(executable, "100755", "run\n")
+		l.put(odd, "odd\n")
+	})
+	for _, c := range []struct {
+		strict bool
+		want   map[string][]FlagKind
+	}{
+		{false, map[string][]FlagKind{plain: nil, executable: nil, odd: {FlagOddPath}}},
+		{true, map[string][]FlagKind{plain: nil, executable: {FlagExecConfig}, odd: {FlagOddPath}}},
+	} {
+		req := m.mergeRequest()
+		req.Strict = c.strict
+		r, err := Inspect(context.Background(), m.source(), req)
+		if err != nil {
+			t.Fatalf("strict %v: %v", c.strict, err)
+		}
+		if len(r.Changes) != len(c.want) {
+			t.Fatalf("strict %v: changes %+v", c.strict, r.Changes)
+		}
+		for p, kindsWanted := range c.want {
+			ch := byPath(t, r, p)
+			if got := kinds(ch.Flags); !slices.Equal(got, kindsWanted) {
+				t.Errorf("strict %v: %s has the kinds %v, want %v", c.strict, p, got, kindsWanted)
+			}
+			want, _ := JudgeEntry(req.Rules, req.Ordinary, c.strict, ch.entry())
+			if p == odd && !c.strict {
+				if len(want) != 0 {
+					t.Errorf("JudgeEntry, not strict, flags the odd path: %+v", want)
+				}
+				want = append(want, Flag{Kind: FlagOddPath, Path: odd,
+					Reason: "the path is odd (a colon); the matcher does not fold it"})
+			}
+			if !slices.Equal(ch.Flags, want) {
+				t.Errorf("strict %v: %s has the flags %+v, want %+v", c.strict, p, ch.Flags, want)
+			}
+		}
+	}
+}
+
 // TestMergeModeCommandLines: every command of merge mode, the summary and the
 // patch has the pinned attribute source where the result depends on
 // attributes, ends the options before any id, and takes no lead text as an
