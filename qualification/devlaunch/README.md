@@ -1557,6 +1557,14 @@ typed as root through the workload user, do:
 - `remove-login`: an `rm` of the stored login, with a test of that name before
   and after.
 
+The same holds for `WORKSPACE/sign-in`, the renewal's fresh folder: from
+`renew-sign-in` until `renew-swap` moves the new login onto the lead's login or
+`renew-call-off` removes it, it holds a new login, and no agent, the lead
+included, ever opens, searches, copies or archives anything in it. When one of
+those steps stops on a name it does not know, the owner removes nothing by hand
+and tells the lead the name, never the content. The folder then stays, and a
+later renewal waits until the kit knows that name.
+
 A failed start is searched through the journals of the holder, the launcher and
 the daemon. The rule ends only when the workspace is removed. That is the owner's decision. It is done as
 root, after `remove-login`, and no kit prints a command for it yet.
