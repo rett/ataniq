@@ -92,7 +92,15 @@ activation record; see [Managed serving](#managed-serving).
    source prefix. Run `ataniq-home check --config /etc/ataniq-home/config.json`
    or `ataniq-home serve --check --config /etc/ataniq-home/config.json`.
    Both check retirement and the protected installation directory, construct
-   the endpoint and print `home check ok` without binding a port. The witness's local check also requires its initialized store in step 6.
+   the endpoint and print `home check ok` without binding a port. They also
+   judge the binding when there is one, as `status` does, and read the whole
+   ledger that a valid binding names. A binding that `status` calls `invalid`
+   or `unknown` gives no `home check ok`: the refusal comes with the owner's
+   step. They pass when no binding is configured or none is written yet, so
+   this check still belongs before the enrollment. They write nothing and ask
+   no witness. Because of that they cannot find a state that was restored in
+   place with its older ledger and the same inodes. Only the comparison with the
+   witness at a start or at `observe` finds it. The witness's local check also requires its initialized store in step 6.
 
 5. **Sign the activation record.** Record the witness identity, signing key,
    activation epoch and directory commitment. Keep the owner's signed copy
