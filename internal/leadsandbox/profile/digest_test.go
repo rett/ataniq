@@ -2,6 +2,7 @@ package profile
 
 import (
 	"errors"
+	"os"
 	"reflect"
 	"regexp"
 	"strings"
@@ -779,5 +780,50 @@ func TestTheFourLayoutRowsAreInEveryTableAndDigest(t *testing.T) {
 				t.Errorf("%s: the row %s of another lead does not come from %s", rt, inside, source)
 			}
 		}
+	}
+}
+
+// The digests of the drop-local/1 fixtures, with and without the render
+// gate; the open ones are the goldens of TestDigestGolden. The Claude digest
+// of drop-local/1 is also the one of the plan's golden of that policy, which
+// the test checks. The other three are the values of the base tree before
+// policies with an egress proxy changed this package (d02ee70f), computed
+// from these fixtures in a throwaway worktree of that tree on 2026-12-23.
+const (
+	goldenDropLocalClaude     = "83ef38e627f9f722f012e1cf2967f00462d772fb5bd08c34873d8427c8b8fab5"
+	goldenDropLocalCodex      = "94e9d12475fd1901113c50b75db1051534978b5281ee92f671a7d6add864e300"
+	goldenDropLocalGateClaude = "0b3872b506c282e10925403034c1250d7f6d747b2c73eb67bc11f48d0f2361f4"
+	goldenDropLocalGateCodex  = "3a661b394f5fc05fbb7988040d874c2415945df63b337990fe587e55110a189f"
+)
+
+func TestOldPolicyDigestsUnchanged(t *testing.T) {
+	for _, tt := range []struct {
+		rt                    Runtime
+		open, dropLocal, gate string
+	}{
+		{Claude, goldenClaude, goldenDropLocalClaude, goldenDropLocalGateClaude},
+		{Codex, goldenCodex, goldenDropLocalCodex, goldenDropLocalGateCodex},
+	} {
+		for _, name := range []sandboxnet.PolicyName{"", sandboxnet.PolicyOpen} {
+			if got := mustDigest(t, withPolicy(tt.rt, name)); got != tt.open {
+				t.Errorf("%s %q: digest %s, want %s", tt.rt, name, got, tt.open)
+			}
+		}
+		in := withPolicy(tt.rt, sandboxnet.PolicyDropLocal)
+		if got := mustDigest(t, in); got != tt.dropLocal {
+			t.Errorf("%s drop-local/1: digest %s, want %s", tt.rt, got, tt.dropLocal)
+		}
+		in.RenderGateDir = sampleGate
+		if got := mustDigest(t, in); got != tt.gate {
+			t.Errorf("%s drop-local/1 with the render gate: digest %s, want %s", tt.rt, got, tt.gate)
+		}
+	}
+	raw, err := os.ReadFile("../plan/testdata/claude-root-drop-local.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, ok := strings.Cut(string(raw), "# digest\n")
+	if line, _, _ := strings.Cut(after, "\n"); !ok || line != goldenDropLocalClaude {
+		t.Errorf("the plan's golden of drop-local/1 has the digest %q, want %s", line, goldenDropLocalClaude)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // EnvVar is one environment variable.
@@ -100,6 +102,24 @@ var forbiddenSuffixes = []string{"_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "
 // credentials of AWS.
 var forbiddenPrefixes = []string{"LD_", "GIT_CONFIG_", "AWS_"}
 
+// proxyEnv are the variables the profile sets under a network policy with an
+// egress proxy, each in upper and lower case because clients read either:
+// the proxy for HTTPS, and the names reached without it.
+func proxyEnv(p sandboxnet.Policy) []EnvVar {
+	if !p.HasProxy() {
+		return nil
+	}
+	return []EnvVar{
+		{"HTTPS_PROXY", p.ProxyURL()}, {"https_proxy", p.ProxyURL()},
+		{"NO_PROXY", p.NoProxy()}, {"no_proxy", p.NoProxy()},
+	}
+}
+
+// proxyNames are the names, compared in upper case, that a profile may not
+// add under a network policy with an egress proxy: the policy sets the proxy
+// itself, and a client's own proxy or exception would step around it.
+var proxyNames = map[string]bool{"HTTPS_PROXY": true, "HTTP_PROXY": true, "ALL_PROXY": true, "NO_PROXY": true}
+
 // allowedPrefixed are names that start with a forbidden prefix and are
 // allowlisted. GIT_CONFIG_GLOBAL is a name the profile defines itself, so it
 // is refused as an extra on other grounds.
@@ -154,8 +174,11 @@ func quoteName(name string) string {
 	return fmt.Sprintf("%q", name)
 }
 
-// checkEnv validates the environment inputs.
-func (in Inputs) checkEnv() error {
+// checkEnv validates the environment inputs under the network policy of the
+// inputs. Under a policy with an egress proxy an added name whose upper case
+// is HTTPS_PROXY, HTTP_PROXY, ALL_PROXY or NO_PROXY is refused; under any
+// other policy CheckEnvName alone judges a name.
+func (in Inputs) checkEnv(network sandboxnet.Policy) error {
 	if in.Term == "" {
 		return refuse("TERM", "is required: the host terminal gives it")
 	}
@@ -196,6 +219,9 @@ func (in Inputs) checkEnv() error {
 			return err
 		}
 		field := "environment name " + quoteName(e.Name)
+		if network.HasProxy() && proxyNames[strings.ToUpper(e.Name)] {
+			return refuse(field, "a policy with an egress proxy sets the proxy itself")
+		}
 		if reserved[e.Name] {
 			return refuse(field, "the profile defines it already, or it names a runtime's config folder")
 		}
@@ -224,7 +250,9 @@ func checkPathList(list string) error {
 
 // Environment validates the inputs and returns the allowlist with its values,
 // sorted by name. COLORTERM, LANG and TZ are present only when the inputs give
-// them. QARGI_LEAD is present only for a supplied identity. Nothing is read
+// them. QARGI_LEAD is present only for a supplied identity. HTTPS_PROXY,
+// https_proxy, NO_PROXY and no_proxy are present only under a network policy
+// with an egress proxy, with the policy's values. Nothing is read
 // from the environment of the calling process.
 func (in Inputs) Environment() ([]EnvVar, error) {
 	if err := in.Validate(); err != nil {
@@ -278,6 +306,9 @@ func (in Inputs) environment() []EnvVar {
 			env = append(env, o)
 		}
 	}
+	// The error is Validate's to report.
+	network, _ := in.NetworkPolicy()
+	env = append(env, proxyEnv(network)...)
 	env = append(env, in.ExtraEnv...)
 	sort.Slice(env, func(i, j int) bool { return env[i].Name < env[j].Name })
 	return env
@@ -285,11 +316,16 @@ func (in Inputs) environment() []EnvVar {
 
 // EnvNames is every name the profile defines for the epoch, sorted: the fixed
 // names (COLORTERM, LANG and TZ included, whether or not the host has them),
-// the config variable of the runtime, and the names a profile added.
+// the config variable of the runtime, the four proxy variables under a
+// network policy with an egress proxy, and the names a profile added.
 func (in Inputs) EnvNames() []string {
 	names := append([]string(nil), baseNames...)
 	if n := in.Runtime.ConfigEnvName(); n != "" {
 		names = append(names, n)
+	}
+	network, _ := in.NetworkPolicy()
+	for _, e := range proxyEnv(network) {
+		names = append(names, e.Name)
 	}
 	for _, e := range in.ExtraEnv {
 		names = append(names, e.Name)
@@ -299,8 +335,9 @@ func (in Inputs) EnvNames() []string {
 
 // profileEnvValues is the name and value of every variable whose value the
 // profile defines, sorted by name: the fixed values, PATH, SHELL, the config
-// variable, the git and Go variables, USER and LOGNAME in root mode, and
-// every extra variable. It leaves out what the host terminal or the lead
+// variable, the git and Go variables, USER and LOGNAME in root mode, the four
+// proxy variables (HTTPS_PROXY, https_proxy, NO_PROXY and no_proxy) under a
+// policy with an egress proxy, and every extra variable. It leaves out what the host terminal or the lead
 // gives: TERM, COLORTERM, LANG, TZ, and USER and LOGNAME in owner mode.
 // QARGI_LEAD is represented by its naming rule.
 func (in Inputs) profileEnvValues() []EnvVar {

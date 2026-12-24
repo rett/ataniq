@@ -136,7 +136,8 @@ type Inputs struct {
 	// RenderGateInside so that Qargi's gate inside reaches the socket
 	// RenderGateSocketInside. It is optional: empty means the table has no
 	// such row, and the digest of a table without it is the digest it had
-	// before the row existed. Only a managed start names it. It must lie
+	// before the row existed. Only a managed start names it, and a network
+	// policy with an egress proxy refuses it. It must lie
 	// outside the state root, and no other source may be, lie in or contain
 	// it (see ValidateTable). The package does not know the host's layout:
 	// the caller pins the path to the layout's folder.
@@ -285,10 +286,16 @@ func (in Inputs) check() error {
 	if err := in.checkRenderGate(); err != nil {
 		return err
 	}
-	if _, err := in.NetworkPolicy(); err != nil {
+	network, err := in.NetworkPolicy()
+	if err != nil {
 		return err
 	}
-	return in.checkEnv()
+	// The render gate is a way to the broker that is not an IP path, so the
+	// address filter and the proxy do not hold it.
+	if network.HasProxy() && in.RenderGateDir != "" {
+		return refuse("render gate folder", "a network policy with an egress proxy binds no render gate")
+	}
+	return in.checkEnv(network)
 }
 
 // checkRenderGate checks the render gate folder, when one is named: an
