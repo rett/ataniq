@@ -155,6 +155,31 @@ func TestCheckReadyRefusesAnOpenPin(t *testing.T) {
 	}
 }
 
+// networkLock passes a policy that a check from inside can prove, whatever its
+// name, and refuses one that gives such a check nothing.
+func TestNetworkLockRefusesWhatCannotBeChecked(t *testing.T) {
+	for _, name := range []sandboxnet.PolicyName{sandboxnet.PolicyDropLocal, sandboxnet.ManagedPolicy} {
+		p, err := sandboxnet.LookupPolicy(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := networkLock(p); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	open, err := sandboxnet.LookupPolicy(sandboxnet.PolicyOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]sandboxnet.Policy{"open": open, "the zero Policy": {}} {
+		var re *refusal
+		if err := networkLock(p); !errors.As(err, &re) || re.reason != wire.StartSpecRefused ||
+			!strings.Contains(err.Error(), "the holder's own network policy has nothing to check") {
+			t.Errorf("%s: %v, want the refusal of a policy with nothing to check", name, err)
+		}
+	}
+}
+
 func TestManagedHolderStart(t *testing.T) {
 	for _, c := range []struct {
 		name   string
