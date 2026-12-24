@@ -159,13 +159,14 @@
 // client the writer again. That frame lifts the fence before the status says
 // writer, so input typed as soon as the status says writer is sent; a frame
 // that demotes the client changes the status first and fences after. Nothing
-// queued for one connection is ever sent on another. A frame the sender had already taken from the queue is written
-// whole, for the holder to refuse. With [Config.ReconnectAsViewer] the client
-// is also a viewer from then on, and also after a writer connection ends: its
-// next connections ask for [Config.ViewerTickets] (before the dial, like the
-// service of [NewViewer]), accept only the viewer role, and the user asks for
-// the writer again with a new client. The default, the scratch --attach path,
-// keeps asking for the role of its Mode.
+// queued for one connection is ever sent on another. A frame the sender had
+// already taken from the queue is written whole, for the holder to refuse. With
+// [Config.ReconnectAsViewer] the client is also a viewer from then on, and also
+// after a writer connection ends: its next connections ask for
+// [Config.ViewerTickets] (before the dial, like the service of [NewViewer]),
+// accept only the viewer role, and the user asks for the writer again with a
+// new client. The default, the scratch --attach path, keeps asking for the role
+// of its Mode.
 //
 // Sending never blocks the cockpit: frames wait in a queue of at most 256, a
 // run of keys shares frames of up to 64 KiB, and what does not fit is dropped,
