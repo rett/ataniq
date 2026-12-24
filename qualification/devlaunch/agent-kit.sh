@@ -5,7 +5,9 @@
 # agent into a new folder of the lead's, and prints the root steps
 # that provision that lead: the workspace and the lead's clone, the agent's
 # copy, the sandbox inputs file with its sources and lock, a read-back check,
-# the prepare mode run as the workload user, and the stamp. For a Claude lead it
+# the prepare mode run as the workload user, the recording of the project's
+# screen (its folder, the age rule and the switch), the stamp, and at the end
+# the steps that switch the recording off and remove it. For a Claude lead it
 # also prints the owner's sign-in, the checks around it, the renewal of that
 # login in a fresh folder and the way to end that one login. It runs none of
 # them. Read README.md beside this file first (the section The agent kit).
@@ -79,12 +81,30 @@ umask 077
 # marker_hit and judge_stamp).
 TOOLS='id awk sed tr cat wc find sha256sum mkdir cp chmod stat ls'
 
-# The values dev.names does not hold, each from its source: two paths, and the
+# The values dev.names does not hold, each from its source: four paths, and the
 # prefix of every managed unit's name, which only the text of renew-sign-in and
 # renew-swap names (deploy.sh's line, for the same listing).
 L_SANDBOX_INPUTS=/etc/ataniq-devlaunch/sandbox-inputs # hostlayout dev SandboxInputs
 L_AGENTS=/usr/lib/ataniq-devlaunch-agents # hostlayout dev AgentsDir
 L_UNIT_PREFIX=ataniq-m2- # hostlayout dev UnitPrefix
+L_RECORDINGS=/var/lib/ataniq-devlaunch-recordings # hostlayout dev RecordingsDir
+L_RECORDING_SWITCH=/etc/ataniq-devlaunch/recording # hostlayout dev RecordingSwitchDir
+
+# The values the kit fixes for the recording of a lead's screen, each from its
+# source. The recorder writes the project's folder RECORDINGS/PROJECT, which
+# root makes of the holder's uid and the desk group, and records while the
+# switch file SWITCH/PROJECT holds a length.
+K_TMPFILES=/etc/tmpfiles.d/ataniq-devlaunch-recordings.conf # the kit's own name in the tmpfiles folder
+K_RECORDING_LENGTH=7d # the switch file's length, a whole number and d as the recorder's ParseLength takes it: the owner's week
+K_AGE_DAYS=30 # the owner's days for every recording, segments and captures alike, after a file's last write (the age-by prefix m)
+K_FLOOR_BYTES=5368709120 # the recorder's default FloorBytes, 5 << 30 (withDefaults)
+K_FLOOR_PERCENT=10 # the recorder's default FloorPercent (withDefaults)
+K_PERIOD_START=period-start # the recorder's StartFileName: the start of the period, which the age rule keeps
+K_PERIOD_TEMP=period-start.tmp # the recorder's StartTempName
+K_CAPTURE_SWITCH=capture # the holder's captureSwitchFolder below the switch folder, so no project of that name
+# The words that every recording step says, after it named the recordings
+# folder: this folder is that one.
+K_RECORDING_WORDS='No agent opens, copies or plays anything below this folder; the only exception is a capture the owner exported from a disposable project.'
 
 # markers: hostlayout dev CheckHost, in its order
 L_MARKERS='
@@ -111,8 +131,14 @@ agent root, lead
 inputs root, lead
 check lead
 prepare root, lead
+recordings root, lead
+recordings-age root, lead
+recordings-on root, lead
 stamp root, lead
 start rule
+recordings-off root, lead
+recordings-remove root, lead
+recordings-age-off root, lead
 '
 
 # The values the kit fixes for the stand-in. Each says where it comes from.
@@ -172,10 +198,10 @@ K_CLAUDE_ENV='"DISABLE_UPDATES=1","DISABLE_INSTALLATION_CHECKS=1","DISABLE_TELEM
 K_CLAUDE_COLORTERM=truecolor # terminal.colorterm of canary pass B
 K_CLAUDE_LANG=C.UTF-8 # terminal.lang of canary pass B
 K_CLAUDE_WORK_INSIDE=/work # internal/leadsandbox/profile WorkRootInside; the lead's tree is WorkRootInside/PROJECT, the folder that the trust entry names
-# The steps of the Claude lead, in the form of K_WHO: its ten, the seven of the
-# sign-in and the four of the renewal. Two more words say who types a step: root,
-# owner (a root step that only the owner types, on every host) and owner (the
-# owner, with no command on the host).
+# The steps of the Claude lead, in the form of K_WHO: its sixteen, the seven of
+# the sign-in and the four of the renewal. Two more words say who types a step:
+# root, owner (a root step that only the owner types, on every host) and owner
+# (the owner, with no command on the host).
 K_CLAUDE_WHO='
 after rule
 workspace root, lead
@@ -190,6 +216,9 @@ trust root, lead
 account owner
 sign-in root, owner
 sign-in-check root, owner
+recordings root, lead
+recordings-age root, lead
+recordings-on root, lead
 stamp root, lead
 start rule
 renew-sign-in root, owner
@@ -198,6 +227,9 @@ renew-end-old owner
 renew-call-off root, owner
 end-login owner
 remove-login root, owner
+recordings-off root, lead
+recordings-remove root, lead
+recordings-age-off root, lead
 '
 # The digest of golden-claude/, as K_PROFILE_DIGEST is that of golden/. It
 # covers the settings' SHA-256, the version, the environment and the network
@@ -223,7 +255,7 @@ NL='
 TAB=$(printf '\t')
 IFS=" $TAB$NL"
 # The names dev.names must hold, each once.
-NAMES_WANT='MODE LIB_DIR CONFIG_DIR DAEMON_EXE PROBE_EXE WORKLOAD_PREFIX LAUNCHER_PROJECTS RENDER_RUN'
+NAMES_WANT='MODE LIB_DIR CONFIG_DIR DAEMON_EXE PROBE_EXE WORKLOAD_PREFIX LAUNCHER_PROJECTS RENDER_RUN DESK_GROUP'
 
 ERR=''
 ROOT=/
@@ -367,6 +399,7 @@ set_agent() {
       V_CARD_NAME=$K_CARD_NAME V_CARD_MODE=$K_CARD_MODE V_CARD_CLASS=$K_CARD_CLASS
       V_PIN='' V_AFTER='build the stand-in with make canary-build before --write.' V_STAMP=''
       V_WHO=$K_WHO V_LEGEND=''
+      V_EARLY=' It needs only a prepare that exited 0: the lead types it right after prepare.'
       ;;
     claude)
       V_NOUN=agent V_OPTION=agent-file V_WHAT="Claude Code $K_CLAUDE_VERSION"
@@ -379,6 +412,10 @@ set_agent() {
       V_STAMP=' The step sign-in-check must have passed too.'
       V_WHO=$K_CLAUDE_WHO
       V_LEGEND=" owner is the owner, with no command here, and root, owner is a root step. Both are the owner's alone, on every host. No agent types them, the lead included."
+      # The recording steps print right before the stamp, so that the first start
+      # is recorded, but a stop in one of them must come while no login is on
+      # the host: the lead types them right after prepare.
+      V_EARLY=" It needs only a prepare that exited 0 and no step of the sign-in: the lead types it right after prepare, before off-check and the owner's sign-in, although it prints right before the stamp, so that a stop here comes while no login is on the host."
       # The update mode prints none of the owner's steps.
       if [ "$KIT_MODE" = update ]; then V_WHO=$K_UPDATE_WHO V_LEGEND=''; fi
       ;;
@@ -426,7 +463,7 @@ reset_args() {
   A_PROJECT='' A_UPSTREAM='' A_BRANCH='' A_PROVIDER='' A_REVISION='' A_PASTA='' A_BWRAP=''
   A_PROJECTS_SET='' A_STANDIN_SET=''
   A_AGENT='' A_AGENT_FILE='' A_MODEL='' A_TASK='' A_BUDGET='' A_START=''
-  S_PROJECT='' S_WS='' S_WU='' S_WUID='' S_WGID=''
+  S_PROJECT='' S_WS='' S_WU='' S_WUID='' S_WGID='' S_HUID=''
 }
 
 # parse_opts: the closed option list, each at most once, each with a value.
@@ -480,8 +517,9 @@ parse_opts() {
 # The projects file: one line per project, the seven members in order, single
 # blanks (the grammar of internal/launcher parseProjects). It prints
 # "ERR refused: ..." for the first refusal, else "OK COUNT USER UID GID
-# WORKSPACE" of the line of the wanted project (the last one when it appears
-# twice: the count says so).
+# WORKSPACE HOLDER_UID" of the line of the wanted project, the workload
+# account's user and ids, its workspace and the holder account's uid (the last
+# line when the project appears twice: the count says so).
 AWK_PROJECTS='
 function bad(r) { print "ERR refused: projects LINE " NR ": " r; done = 1; exit 0 }
 function id(s) { return s ~ /^[1-9][0-9]*$/ && length(s) <= 5 && s + 0 <= 60999 }
@@ -510,7 +548,8 @@ BEGIN { n = split("project holder workload workspace memory swap tasks", key, " 
     split(work, w, " ")
     u = w[1]
     if (substr(u, 1, length(wprefix)) != wprefix || length(u) != length(wprefix) + 2 || substr(u, length(wprefix) + 1) !~ /^[0-9][0-9]$/ || substr(u, length(wprefix) + 1) == "00") bad("workload: the user is not the layout prefix and two digits, 01 to 99")
-    out = seen " " work " " v[4]
+    split(holder, h, " ")
+    out = seen " " work " " v[4] " " h[2]
   }
 }
 END { if (!done) print "OK " out }
@@ -552,7 +591,7 @@ judge_projects() {
     ERR='refused: projects project twice'
     return 1
   fi
-  S_WU=$2 S_WUID=$3 S_WGID=$4 S_WS=$5
+  S_WU=$2 S_WUID=$3 S_WGID=$4 S_WS=$5 S_HUID=$6
   return 0
 }
 
@@ -715,6 +754,12 @@ judge_project() {
   esac
   if [ "${#_p}" -gt 63 ] || [ "$(bad_bytes 'a-z0-9-' "$_p")" -ne 0 ]; then
     ERR='refused: project --project is not 1 to 63 bytes of lower-case letters, digits and hyphens'
+    return 1
+  fi
+  # A valid project key, but its switch file would be the folder of the capture
+  # switches.
+  if [ "$_p" = "$K_CAPTURE_SWITCH" ]; then
+    ERR="refused: project --project is $K_CAPTURE_SWITCH, the name of the capture switch folder"
     return 1
   fi
   return 0
@@ -1090,7 +1135,7 @@ cmd() { printf '    $ %s\n' "$1"; }
 
 # set_values: what the steps print. The placeholders of --dry are in capitals.
 set_placeholders() {
-  S_PROJECT=PROJECT S_WS=WORKSPACE S_WU=WORKLOAD S_WUID=WORKLOAD_UID S_WGID=WORKLOAD_GID
+  S_PROJECT=PROJECT S_WS=WORKSPACE S_WU=WORKLOAD S_WUID=WORKLOAD_UID S_WGID=WORKLOAD_GID S_HUID=HOLDER_UID
   S_MANIFEST_SHA=MANIFEST_SHA256 S_INS_SHA=INSTRUCTION_SHA256 S_FILE_SHA=SKILL_SHA256
   S_UPSTREAM=UPSTREAM S_BRANCH=BRANCH S_PASTA=PASTA S_OUT=OUT S_HEX=HEX
 }
@@ -1259,7 +1304,8 @@ steps() {
     cmd "$S_W sh -c 'grep -q -F \"\$1\" \"\$0\" && grep -q \"\$2\" \"\$0\" && grep -q \"\$3\" \"\$0\" && echo trust entry kept' $_cfg/.claude.json '\"$_trusted\"' '\"hasTrustDialogAccepted\": *true' '\"hasCompletedOnboarding\": *true'"
     cmd "$_client auth status --text"
   fi
-  step stamp "write the stamp, only after prepare exited 0; it is the last write, and a later re-provision starts by root removing it.$V_STAMP"
+  recording_steps
+  step stamp "write the stamp, only after prepare exited 0 and the recording steps passed; it is the last write, and a later re-provision starts by root removing it.$V_STAMP"
   cmd "install -o root -g root -m 0644 /dev/null $D_STAMP"
   start_step
   if [ "$AGENT" = claude ]; then
@@ -1281,6 +1327,50 @@ steps() {
     step remove-login "after end-login the owner removes the stored login from the lead's folder as the workload user. The command must print exactly the words the stored login is gone. On anything else the stored login is not a file under this name: tell the lead. If the sign-in stored nothing, so that sign-in-check found no such file, the failure only says that there was nothing to remove. If the command asks before it removes a write-protected file, answer y. The command removes a file and ends no login. A copy that a program of the lead made stays valid until end-login has taken effect. Once a lead has run here, this workspace is started again only through the kit's update mode, which writes nothing into it. Its only new login is made by renew-sign-in in a fresh folder that no lead could ever write, and renew-swap, a step the owner types and the kit only prints, moves only the login file into the lead's folder."
     cmd "$S_W sh -c 'test ! -L \"\$0\" && rm -- \"\$0\" && test ! -e \"\$0\" && test ! -L \"\$0\" && echo the stored login is gone' $_cfg/.credentials.json"
   fi
+  recording_end_steps
+}
+
+# recording_steps: the folders, the age rule and the switch of the project's
+# recording, printed right before the stamp so that the first start is
+# recorded. Each names only the recordings folder, the switch folder, the
+# project's folder there, its switch file and the age rule's file, and none
+# reads a recording: the dry run of the age rule lists names only.
+recording_steps() {
+  _rd=$L_RECORDINGS/$S_PROJECT
+  _sw=$L_RECORDING_SWITCH/$S_PROJECT
+  _tail=" The recordings of every lead lie below $L_RECORDINGS. $K_RECORDING_WORDS"
+  step recordings "make the recordings folder and the switch folder, root's with mode 0755, check the free space, and make this project's folder below the recordings folder, of the holder's uid and the desk group with mode 2750.$V_EARLY The first command makes both folders root's with mode 0755 whatever root's umask, also a folder that exists. The second must print 0:0 755 directory twice. The third reads the free space of the recordings folder and must print space: enough: below the larger of $((K_FLOOR_BYTES / 1073741824)) GiB and $K_FLOOR_PERCENT percent of the file system the recorder records nothing. The fourth makes the project's folder, and the mkdir fails when the folder exists. If stat then prints 0:0 700 directory, it is this step's own half (the chown or the chmod failed): root removes it with rmdir -- $_rd, which fails unless it is empty, and types the step again. Any other existing folder may belong to an earlier lead whose recording period is over (the period starts with its $K_PERIOD_START file): stop and tell the lead; only the owner decides to remove it, by recordings-remove. The last command must print $S_HUID:$N_DESK_GROUP 2750 directory. At the first start the record line of the holder journal must show the state recording. On any other state (switch-off, period-over, folder, start-file, low-space, disk-full, disk-hung, disk-failed, not-attached, or desk-group of the record part) stop and tell the lead the code word, never a path. The desk shows a recording word for this project only once the configuration kit's desk.conf with the recordings line is installed.$_tail"
+  cmd "test ! -L $L_RECORDINGS && test ! -L $L_RECORDING_SWITCH && install -d -o root -g root -m 0755 -- $L_RECORDINGS $L_RECORDING_SWITCH"
+  cmd "stat -c '%u:%g %a %F' -- $L_RECORDINGS $L_RECORDING_SWITCH"
+  cmd "df -B1 --output=avail,size -- $L_RECORDINGS | awk 'NR == 2 { f = int(\$2 / 100) * $K_FLOOR_PERCENT; if (f < $K_FLOOR_BYTES) f = $K_FLOOR_BYTES; print (\$1 >= f ? \"space: enough\" : \"space: too little\") }'"
+  cmd "mkdir -m 0700 -- $_rd"
+  cmd "chown -- $S_HUID:$N_DESK_GROUP $_rd"
+  cmd "chmod 2750 -- $_rd"
+  cmd "stat -c '%u:%G %a %F' -- $_rd"
+  step recordings-age "make the age rule of the recordings: one systemd-tmpfiles file of the kit's own name, $K_TMPFILES, root's with mode 0644, made only if it does not exist.$V_EARLY Its first line removes every file below a project's folder $K_AGE_DAYS days after its last write: the age rule also removes capture files $K_AGE_DAYS days after their last write. The two x lines keep only the period file and its temporary name, so a quiet month does not start a new week. When an earlier project's step made the file already, the first command fails at test ! -e: that is expected; the lead types the stat and the three checks only, and goes on when they print what they must. The second must print 0:0 644 regular file. The third is a dry run of the clean over this file alone: on the day of the step the dry run lists nothing, because no file is $K_AGE_DAYS days old; it shows only that the file is read, and names a line it cannot parse. A host whose systemd-tmpfiles knows no age-by prefix must not keep this file: the dry run fails there on the line, and the lead removes the file with rm -- $K_TMPFILES and stops. The fourth must print static and the fifth active: the clean timer runs 15 minutes after boot and then once a day. Nothing here starts or reloads a unit, and the dry run removes nothing.$_tail"
+  cmd "test ! -e $K_TMPFILES && test ! -L $K_TMPFILES && printf '%s\n' 'e $L_RECORDINGS/* - - - m:${K_AGE_DAYS}d' 'x $L_RECORDINGS/*/$K_PERIOD_START' 'x $L_RECORDINGS/*/$K_PERIOD_TEMP' > $K_TMPFILES && chmod 0644 -- $K_TMPFILES"
+  cmd "stat -c '%u:%g %a %F' -- $K_TMPFILES"
+  cmd "systemd-tmpfiles --clean --dry-run --prefix=$L_RECORDINGS $K_TMPFILES"
+  cmd 'systemctl is-enabled systemd-tmpfiles-clean.timer'
+  cmd 'systemctl is-active systemd-tmpfiles-clean.timer'
+  step recordings-on "switch the recording of this project on: a switch file of root's, mode 0644, that holds the length $K_RECORDING_LENGTH.$V_EARLY The file holds a length, never an end date: the week starts with the project's first segment, not with this step. Removing the file stops a recording within a minute. The second command must print 0:0 644 regular file.$_tail"
+  cmd "test ! -L $_sw && printf '%s\n' $K_RECORDING_LENGTH > $_sw && chmod 0644 -- $_sw"
+  cmd "stat -c '%u:%g %a %F' -- $_sw"
+}
+
+# recording_end_steps: the switch off, and on the owner's word the project's
+# folder and, when no project's folder is left, the age rule. Each removes and
+# none opens a recording.
+recording_end_steps() {
+  _rd=$L_RECORDINGS/$S_PROJECT
+  _sw=$L_RECORDING_SWITCH/$S_PROJECT
+  _tail=" The recordings of every lead lie below $L_RECORDINGS. $K_RECORDING_WORDS"
+  step recordings-off "when the trial of this project ends, or when the owner says so: switch its recording off. The recorder stops within a minute. The project's folder and its files stay until recordings-remove.$_tail"
+  cmd "rm -- $_sw"
+  step recordings-remove "only on the owner's word: remove this project's recording folder. This also removes every capture of the project: type it only after the owner's export showed its last words, or after the owner said that no capture is wanted. It is typed when a secret was shown, or when the owner ends the trial. It removes and never opens a recording.$_tail"
+  cmd "rm -r -- $_rd"
+  step recordings-age-off "only when no project's folder is left below the recordings folder: remove the age rule. The rmdir fails while a project's folder is there, and then nothing is removed; otherwise the folder is put back at once, so that the desk reads not recorded and not recording state unknown. Removing the rule first would leave files for ever.$_tail"
+  cmd "rmdir -- $L_RECORDINGS && install -d -o root -g root -m 0755 -- $L_RECORDINGS && rm -- $K_TMPFILES"
 }
 
 # --- --dry ---------------------------------------------------------------------
@@ -1863,8 +1953,8 @@ st_digest() {
 self_test() {
   st_ok "names: dev.names read, MODE $N_MODE"
   st_markers
-  st_steps standin K_WHO 10
-  st_steps claude K_CLAUDE_WHO 21
+  st_steps standin K_WHO 16
+  st_steps claude K_CLAUDE_WHO 27
   st_steps_update
   st_digest K_PROFILE_DIGEST "$K_PROFILE_DIGEST"
   st_digest K_CLAUDE_PROFILE_DIGEST "$K_CLAUDE_PROFILE_DIGEST"

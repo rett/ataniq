@@ -112,20 +112,28 @@ func (a dlakAgent) golden(t *testing.T, name string) string {
 var dlakWho = [][2]string{
 	{"after", "rule"}, {"workspace", "root, lead"}, {"mirror", "root, lead"}, {"clone", "root, lead"},
 	{"agent", "root, lead"}, {"inputs", "root, lead"}, {"check", "lead"}, {"prepare", "root, lead"},
+	{"recordings", "root, lead"}, {"recordings-age", "root, lead"}, {"recordings-on", "root, lead"},
 	{"stamp", "root, lead"}, {"start", "rule"},
+	{"recordings-off", "root, lead"}, {"recordings-remove", "root, lead"}, {"recordings-age-off", "root, lead"},
 }
 
-// dlakClaudeWho is the same table for the Claude lead: the ten steps, the
+// dlakClaudeWho is the same table for the Claude lead: the sixteen steps, the
 // seven of the owner's sign-in and the four of its renewal.
 var dlakClaudeWho = [][2]string{
 	{"after", "rule"}, {"workspace", "root, lead"}, {"mirror", "root, lead"}, {"clone", "root, lead"},
 	{"agent", "root, lead"}, {"inputs", "root, lead"}, {"check", "lead"}, {"prepare", "root, lead"},
 	{"off-check", "root, lead"}, {"trust", "root, lead"}, {"account", "owner"},
 	{"sign-in", "root, owner"}, {"sign-in-check", "root, owner"},
+	{"recordings", "root, lead"}, {"recordings-age", "root, lead"}, {"recordings-on", "root, lead"},
 	{"stamp", "root, lead"}, {"start", "rule"},
 	{"renew-sign-in", "root, owner"}, {"renew-swap", "root, owner"}, {"renew-end-old", "owner"}, {"renew-call-off", "root, owner"},
 	{"end-login", "owner"}, {"remove-login", "root, owner"},
+	{"recordings-off", "root, lead"}, {"recordings-remove", "root, lead"}, {"recordings-age-off", "root, lead"},
 }
+
+// dlakRecordingIDs are the recording steps both agents print: three right
+// before the stamp, three at the end.
+var dlakRecordingIDs = []string{"recordings", "recordings-age", "recordings-on", "recordings-off", "recordings-remove", "recordings-age-off"}
 
 // who is the table of the agent's steps.
 func (a dlakAgent) who() [][2]string {
@@ -339,22 +347,63 @@ func dlakSteps(out string) []dlakStep {
 	return steps
 }
 
-// dlakVals are the values the printed commands hold.
-type dlakVals struct{ project, ws, wu, uid, gid, upstream, branch, pasta, out string }
+// dlakVals are the values the printed commands hold, the holder's uid last.
+type dlakVals struct{ project, ws, wu, uid, gid, upstream, branch, pasta, out, huid string }
 
-var dlakDryVals = dlakVals{"PROJECT", "WORKSPACE", "WORKLOAD", "WORKLOAD_UID", "WORKLOAD_GID", "UPSTREAM", "BRANCH", "PASTA", "OUT"}
+var dlakDryVals = dlakVals{"PROJECT", "WORKSPACE", "WORKLOAD", "WORKLOAD_UID", "WORKLOAD_GID", "UPSTREAM", "BRANCH", "PASTA", "OUT", "HOLDER_UID"}
 
-var dlakSampleVals = dlakVals{dlakSample, "/srv/ataniq-dev/sample", "ataniq-dev-w01", "1201", "1201", "/srv/ataniq-dev/upstream/sample.git", "develop", "/usr/bin/pasta", "OUT"}
+var dlakSampleVals = dlakVals{dlakSample, "/srv/ataniq-dev/sample", "ataniq-dev-w01", "1201", "1201", "/srv/ataniq-dev/upstream/sample.git", "develop", "/usr/bin/pasta", "OUT", "1101"}
 
-// dlakConsts are the kit's fixed host paths and the profile's inside paths.
-type dlakConsts struct{ inputs, agents, lib, probe, mirrorInside string }
+// dlakConsts are the kit's fixed host paths and the profile's inside paths,
+// and the recordings folder and the switch folder of the layout.
+type dlakConsts struct{ inputs, agents, lib, probe, mirrorInside, recordings, switches string }
 
 func dlakConstsOf(t *testing.T) dlakConsts {
 	t.Helper()
 	l := dlakLLines(t, string(dlakRead(t, dlakScript)))
 	n := dlakNameMap(t)
 	return dlakConsts{l["L_SANDBOX_INPUTS"][0], l["L_AGENTS"][0], n["LIB_DIR"], n["LIB_DIR"] + "/" + n["PROBE_EXE"],
-		dlakGoConst(t, "internal/leadsandbox/profile/inside.go", "MirrorRootInside")}
+		dlakGoConst(t, "internal/leadsandbox/profile/inside.go", "MirrorRootInside"), l["L_RECORDINGS"][0], l["L_RECORDING_SWITCH"][0]}
+}
+
+// dlakTmpfiles is the age rule's file, the kit's own name in the tmpfiles
+// folder.
+const dlakTmpfiles = "/etc/tmpfiles.d/ataniq-devlaunch-recordings.conf"
+
+// dlakRecordingWant is the commands of the six recording steps, as the brief
+// gives them, for the values of v. TestDevLaunchAgentKitRecording holds their
+// numbers to the recorder and the holder.
+func dlakRecordingWant(t *testing.T, v dlakVals) map[string][]string {
+	t.Helper()
+	c := dlakConstsOf(t)
+	rec, sw := c.recordings, c.switches
+	rd, swf := rec+"/"+v.project, sw+"/"+v.project
+	group := dlakNameMap(t)["DESK_GROUP"]
+	return map[string][]string{
+		"recordings": {
+			"test ! -L " + rec + " && test ! -L " + sw + " && install -d -o root -g root -m 0755 -- " + rec + " " + sw,
+			"stat -c '%u:%g %a %F' -- " + rec + " " + sw,
+			"df -B1 --output=avail,size -- " + rec + ` | awk 'NR == 2 { f = int($2 / 100) * 10; if (f < 5368709120) f = 5368709120; print ($1 >= f ? "space: enough" : "space: too little") }'`,
+			"mkdir -m 0700 -- " + rd,
+			"chown -- " + v.huid + ":" + group + " " + rd,
+			"chmod 2750 -- " + rd,
+			"stat -c '%u:%G %a %F' -- " + rd,
+		},
+		"recordings-age": {
+			"test ! -e " + dlakTmpfiles + " && test ! -L " + dlakTmpfiles + " && printf '%s\\n' 'e " + rec + "/* - - - m:30d' 'x " + rec + "/*/period-start' 'x " + rec + "/*/period-start.tmp' > " + dlakTmpfiles + " && chmod 0644 -- " + dlakTmpfiles,
+			"stat -c '%u:%g %a %F' -- " + dlakTmpfiles,
+			"systemd-tmpfiles --clean --dry-run --prefix=" + rec + " " + dlakTmpfiles,
+			"systemctl is-enabled systemd-tmpfiles-clean.timer",
+			"systemctl is-active systemd-tmpfiles-clean.timer",
+		},
+		"recordings-on": {
+			"test ! -L " + swf + " && printf '%s\\n' 7d > " + swf + " && chmod 0644 -- " + swf,
+			"stat -c '%u:%g %a %F' -- " + swf,
+		},
+		"recordings-off":     {"rm -- " + swf},
+		"recordings-remove":  {"rm -r -- " + rd},
+		"recordings-age-off": {"rmdir -- " + rec + " && install -d -o root -g root -m 0755 -- " + rec + " && rm -- " + dlakTmpfiles},
+	}
 }
 
 // dlakW is the prefix that runs a command as the workload user.
@@ -435,6 +484,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 		"stamp":   {"install -o root -g root -m 0644 /dev/null " + d + "/lead.provisioned"},
 		"start":   nil,
 	}
+	maps.Copy(want, dlakRecordingWant(t, v))
 	if a == dlakClaude {
 		const cfg = "state/leads/lead/config/claude"
 		const names = " DISABLE_UPDATES=1 DISABLE_INSTALLATION_CHECKS=1 DISABLE_TELEMETRY=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 TERM=xterm-256color "
@@ -1618,7 +1668,7 @@ func dlakClaudeSignIn(t *testing.T) {
 			}
 		}
 	}
-	order := strings.Fields("prepare off-check trust account sign-in sign-in-check stamp start renew-sign-in renew-swap renew-end-old renew-call-off end-login remove-login")
+	order := strings.Fields("prepare off-check trust account sign-in sign-in-check recordings recordings-age recordings-on stamp start renew-sign-in renew-swap renew-end-old renew-call-off end-login remove-login recordings-off recordings-remove recordings-age-off")
 	for i := 1; i < len(order); i++ {
 		if at[order[i]] != at[order[i-1]]+1 {
 			t.Errorf("%s does not come right after %s", order[i], order[i-1])
@@ -2453,16 +2503,30 @@ func dlakPrepareUser(t *testing.T) {
 	}
 }
 
+// dlakStamp: the stamp is the last step with a command before start, start
+// comes right after it, and after start come only the three recording steps of
+// the end, which have commands.
 func dlakStamp(t *testing.T) {
 	steps := dlakGoldenSteps(t)
+	start := slices.IndexFunc(steps, func(s dlakStep) bool { return s.id == "start" })
+	if start < 0 {
+		t.Fatal("the golden has no start")
+	}
 	last := -1
-	for i, s := range steps {
+	for i, s := range steps[:start] {
 		if len(s.cmds) > 0 {
 			last = i
 		}
 	}
-	if last < 0 || steps[last].id != "stamp" || steps[len(steps)-1].id != "start" || last != len(steps)-2 {
-		t.Fatalf("the stamp is not the last step with a command, followed only by start")
+	if last < 0 || steps[last].id != "stamp" || last != start-1 {
+		t.Fatalf("the stamp is not the last step with a command before start, followed at once by start")
+	}
+	var after []string
+	for _, s := range steps[start+1:] {
+		after = append(after, s.id)
+	}
+	if want := []string{"recordings-off", "recordings-remove", "recordings-age-off"}; !slices.Equal(after, want) {
+		t.Errorf("the steps after start are %v, want %v", after, want)
 	}
 	for _, s := range steps {
 		for _, c := range s.cmds {
@@ -2534,8 +2598,13 @@ func dlakNamesFromHostlayout(t *testing.T) {
 	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
 	if l["L_SANDBOX_INPUTS"][0] != dev["SandboxInputs"] || l["L_SANDBOX_INPUTS"][1] != "hostlayout dev SandboxInputs" ||
 		l["L_AGENTS"][0] != dev["AgentsDir"] || l["L_AGENTS"][1] != "hostlayout dev AgentsDir" ||
-		l["L_UNIT_PREFIX"][0] != dev["UnitPrefix"] || l["L_UNIT_PREFIX"][1] != "hostlayout dev UnitPrefix" {
-		t.Errorf("the kit's L_ lines %v are not the dev table's SandboxInputs, AgentsDir and UnitPrefix", l)
+		l["L_UNIT_PREFIX"][0] != dev["UnitPrefix"] || l["L_UNIT_PREFIX"][1] != "hostlayout dev UnitPrefix" ||
+		l["L_RECORDINGS"][0] != dev["RecordingsDir"] || l["L_RECORDINGS"][1] != "hostlayout dev RecordingsDir" ||
+		l["L_RECORDING_SWITCH"][0] != dev["RecordingSwitchDir"] || l["L_RECORDING_SWITCH"][1] != "hostlayout dev RecordingSwitchDir" {
+		t.Errorf("the kit's L_ lines %v are not the dev table's SandboxInputs, AgentsDir, UnitPrefix, RecordingsDir and RecordingSwitchDir", l)
+	}
+	if len(l) != 5 {
+		t.Errorf("the kit has %d L_ lines, want the five of the dev table", len(l))
 	}
 	// The prefix line is deploy.sh's own, which lists the managed units the same
 	// way.
@@ -3921,7 +3990,7 @@ func dlakRenewSteps(t *testing.T) {
 				t.Errorf("%s: the step %s after start is %s's, want owner or root, owner", what, s.id, s.who)
 			}
 		}
-		if want := append(slices.Clone(dlakRenewIDs), "end-login", "remove-login"); !slices.Equal(after, want) {
+		if want := append(slices.Clone(dlakRenewIDs), "end-login", "remove-login", "recordings-off", "recordings-remove", "recordings-age-off"); !slices.Equal(after, want) {
 			t.Errorf("%s: the steps after start are %v, want %v", what, after, want)
 		}
 		for _, id := range dlakRenewIDs {
@@ -4564,6 +4633,548 @@ func dlakRenewWords(t *testing.T) {
 	for _, want := range dlakRenewIDs {
 		if !strings.Contains(frag, "`"+want+"`") {
 			t.Errorf("the renewal's fragment does not name %s", want)
+		}
+	}
+}
+
+// The recording of a lead's screen: the first mode of both agents prints three
+// steps right before the stamp (the recordings folder and the switch folder,
+// the project's folder, the age rule and the switch) and three at the end
+// (the switch off, the project's folder and the age rule removed). Their
+// commands name the recordings paths only through a closed list of programs,
+// and none reads a recording.
+
+// dlakRecordingWords are the fixed words of every recording step and of the
+// README's agent kit section.
+const dlakRecordingWords = "No agent opens, copies or plays anything below this folder; the only exception is a capture the owner exported from a disposable project."
+
+// dlakEarly are the words of the three steps before the stamp for the Claude
+// lead: they are typed right after prepare, before the owner's sign-in.
+const dlakEarly = "It needs only a prepare that exited 0 and no step of the sign-in: the lead types it right after prepare, before off-check and the owner's sign-in"
+
+// dlakRecordingAllowed are the programs that may start a part of a printed
+// command that names the recordings folder or the switch folder, and
+// dlakRecordingReaders those that never may.
+var (
+	dlakRecordingAllowed = strings.Fields("test install stat mkdir chown chmod printf rm rmdir df systemd-tmpfiles")
+	dlakRecordingReaders = strings.Fields("cat cp mv tar ls find grep head tail od xxd less rsync scp du wc sha256sum file strings dd base64 cmp awk sed")
+)
+
+func TestDevLaunchAgentKitRecording(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		f    func(*testing.T)
+	}{
+		{"LayoutValues", dlakRecLayout},
+		{"StepsAndPlaces", dlakRecPlaces},
+		{"ValuesAreTheRecordersAndTheHolders", dlakRecValues},
+		{"ProjectCaptureRefused", dlakRecProjectCapture},
+		{"PhraseRule", dlakRecPhraseRule},
+		{"Words", dlakRecWords},
+		{"UpdateModePrintsNone", dlakRecUpdateNone},
+		{"GuideAndFragments", dlakRecGuide},
+	} {
+		t.Run(c.name, c.f)
+	}
+}
+
+// dlakRecLayout: the two L_ lines are the dev layout's, the kit reads the desk
+// group from dev.names, and that is the layout's desk group.
+func dlakRecLayout(t *testing.T) {
+	script := string(dlakRead(t, dlakScript))
+	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")
+	for name, field := range map[string]string{"L_RECORDINGS": "RecordingsDir", "L_RECORDING_SWITCH": "RecordingSwitchDir"} {
+		line := name + "=" + dev[field] + " # hostlayout dev " + field
+		if dev[field] == "" || strings.Count(script, "\n"+line+"\n") != 1 {
+			t.Errorf("the kit does not hold the line %q once", line)
+		}
+	}
+	if !slices.Contains(strings.Fields(dlakQuoted(t, script, "NAMES_WANT")), "DESK_GROUP") {
+		t.Error("NAMES_WANT does not read DESK_GROUP")
+	}
+	if g := dlakNameMap(t)["DESK_GROUP"]; g == "" || g != dev["DeskGroup"] {
+		t.Errorf("dev.names DESK_GROUP %q is not the dev layout's DeskGroup %q", g, dev["DeskGroup"])
+	}
+	if !strings.Contains(script, "\nK_TMPFILES="+dlakTmpfiles+" # ") {
+		t.Errorf("the kit does not name the age rule's file %s in one constant", dlakTmpfiles)
+	}
+}
+
+// dlakRecOutputs are the printed steps of the first mode: --dry of both agents,
+// the two goldens and the two sample writes.
+func dlakRecOutputs(t *testing.T) map[string][]dlakStep {
+	t.Helper()
+	dlakUnprivileged(t)
+	out := map[string][]dlakStep{"golden/STEPS": dlakGoldenSteps(t), "golden-claude/STEPS": dlakClaudeSteps(t)}
+	for _, a := range dlakAgents {
+		dry, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--dry", "--agent", a.name)
+		if code != 0 {
+			t.Fatalf("--dry --agent %s exited %d:\n%s", a.name, code, dry)
+		}
+		out["--dry --agent "+a.name] = dlakSteps(dry)
+		r := dlakRoot(t, "", dlakRootOpts{})
+		o := filepath.Join(r, "out")
+		text, code, _ := dlakSampleRun(t, "", r, o, a.name)
+		if code != 0 {
+			t.Fatalf("the sample write of %s exited %d:\n%s", a.name, code, text)
+		}
+		steps, err := os.ReadFile(filepath.Join(o, "STEPS"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out["the sample write of "+a.name] = dlakSteps(string(steps))
+	}
+	return out
+}
+
+// dlakRecAgentOf says which agent printed the steps.
+func dlakRecAgentOf(steps []dlakStep) dlakAgent {
+	if slices.ContainsFunc(steps, func(s dlakStep) bool { return s.id == "sign-in" }) {
+		return dlakClaude
+	}
+	return dlakStandin
+}
+
+// dlakRecPlaces: the three steps come right before the stamp, after prepare for
+// the stand-in and after sign-in-check for the Claude lead; the other three are
+// the last steps; all six are root, lead.
+func dlakRecPlaces(t *testing.T) {
+	for what, steps := range dlakRecOutputs(t) {
+		var ids []string
+		for _, s := range steps {
+			ids = append(ids, s.id)
+		}
+		before := "prepare"
+		if dlakRecAgentOf(steps) == dlakClaude {
+			before = "sign-in-check"
+		}
+		i := slices.Index(ids, before)
+		if i < 0 || i+5 > len(ids) || !slices.Equal(ids[i+1:i+6], []string{"recordings", "recordings-age", "recordings-on", "stamp", "start"}) {
+			t.Errorf("%s: the steps after %s are not the three recording steps, stamp and start: %v", what, before, ids)
+		}
+		if n := len(ids); n < 3 || !slices.Equal(ids[n-3:], []string{"recordings-off", "recordings-remove", "recordings-age-off"}) {
+			t.Errorf("%s: the last steps are not the three recording steps of the end: %v", what, ids)
+		}
+		for _, id := range dlakRecordingIDs {
+			if s := dlakStepByID(steps, id); s.who != "root, lead" || strings.Count(strings.Join(ids, " ")+" ", id+" ") < 1 {
+				t.Errorf("%s: the step %s is %q, want root, lead", what, id, s.who)
+			}
+		}
+	}
+}
+
+// dlakRecGoFile parses a Go file of the repository.
+func dlakRecGoFile(t *testing.T, file string) *ast.File {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root(t), file), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// dlakRecLeaves are the operands of an expression of | operators, as text: a
+// selector as X.Sel, a literal as written.
+func dlakRecLeaves(t *testing.T, e ast.Expr) []string {
+	t.Helper()
+	switch v := e.(type) {
+	case *ast.BinaryExpr:
+		if v.Op != token.OR {
+			t.Fatalf("an operator %s, want |", v.Op)
+		}
+		return append(dlakRecLeaves(t, v.X), dlakRecLeaves(t, v.Y)...)
+	case *ast.SelectorExpr:
+		if x, ok := v.X.(*ast.Ident); ok {
+			return []string{x.Name + "." + v.Sel.Name}
+		}
+	case *ast.BasicLit:
+		return []string{v.Value}
+	}
+	t.Fatalf("an operand %T", e)
+	return nil
+}
+
+// dlakRecInt is the value of an integer literal or of a shift of two.
+func dlakRecInt(t *testing.T, e ast.Expr) uint64 {
+	t.Helper()
+	switch v := e.(type) {
+	case *ast.BasicLit:
+		n, err := strconv.ParseUint(v.Value, 0, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	case *ast.BinaryExpr:
+		if v.Op == token.SHL {
+			return dlakRecInt(t, v.X) << dlakRecInt(t, v.Y)
+		}
+	}
+	t.Fatalf("not an integer literal or a shift: %T", e)
+	return 0
+}
+
+// dlakRecDefault is the value withDefaults of the recorder gives the member
+// name of its limits.
+func dlakRecDefault(t *testing.T, name string) uint64 {
+	t.Helper()
+	var vals []uint64
+	for _, d := range dlakRecGoFile(t, "internal/leadholder/recorder/recorder.go").Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Name.Name != "withDefaults" {
+			continue
+		}
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			as, ok := n.(*ast.AssignStmt)
+			if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 || as.Tok != token.ASSIGN {
+				return true
+			}
+			if sel, ok := as.Lhs[0].(*ast.SelectorExpr); ok && sel.Sel.Name == name {
+				if _, call := as.Rhs[0].(*ast.CallExpr); !call {
+					vals = append(vals, dlakRecInt(t, as.Rhs[0]))
+				}
+			}
+			return true
+		})
+	}
+	if len(vals) != 1 {
+		t.Fatalf("withDefaults sets %s %d times by a literal", name, len(vals))
+	}
+	return vals[0]
+}
+
+// dlakRecKit is the value of a line K_NAME=VALUE # ... of the kit.
+func dlakRecKit(t *testing.T, script, name string) string {
+	t.Helper()
+	g := regexp.MustCompile(`(?m)^` + name + `=(\S+) # `).FindStringSubmatch(script)
+	if g == nil {
+		t.Fatalf("the kit has no line %s=VALUE # SOURCE", name)
+	}
+	return g[1]
+}
+
+// dlakRecValues: the numbers and names of the printed commands are those of
+// the recorder and the holder, read from their sources by go/parser.
+func dlakRecValues(t *testing.T) {
+	script := string(dlakRead(t, dlakScript))
+	steps := dlakGoldenSteps(t)
+	rec := dlakConstsOf(t).recordings
+	recorder := "internal/leadholder/recorder/recorder.go"
+	// The project's folder: setgid, 0750, a folder, as projectMode.
+	var leaves []string
+	ast.Inspect(dlakRecGoFile(t, recorder), func(n ast.Node) bool {
+		if vs, ok := n.(*ast.ValueSpec); ok && len(vs.Names) == 1 && vs.Names[0].Name == "projectMode" && len(vs.Values) == 1 {
+			leaves = dlakRecLeaves(t, vs.Values[0])
+		}
+		return true
+	})
+	slices.Sort(leaves)
+	if !slices.Equal(leaves, []string{"0o750", "fs.ModeDir", "fs.ModeSetgid"}) {
+		t.Fatalf("the recorder's projectMode is %v, the kit's 2750 folder is fs.ModeDir | fs.ModeSetgid | 0o750", leaves)
+	}
+	r := dlakStepByID(steps, "recordings")
+	rd := rec + "/" + dlakSample
+	group := dlakNameMap(t)["DESK_GROUP"]
+	if !slices.Contains(r.cmds, "chmod 2750 -- "+rd) || !strings.Contains(r.text, "The last command must print "+dlakSampleVals.huid+":"+group+" 2750 directory.") {
+		t.Errorf("the recordings step does not make and check the folder 2750: %q", r.cmds)
+	}
+	// The holder's uid is the sample projects file's holder member.
+	line := strings.Split(string(dlakRead(t, dlakSamples+"/sample/projects")), "\n")[0]
+	if !strings.Contains(line, " holder=ataniq-dev-h01:"+dlakSampleVals.huid+":") || !slices.Contains(r.cmds, "chown -- "+dlakSampleVals.huid+":"+group+" "+rd) {
+		t.Errorf("the chown does not name the holder's uid of the projects file: %q", r.cmds)
+	}
+	// The free-space floor: withDefaults' FloorBytes and FloorPercent.
+	floorBytes, floorPct := dlakRecDefault(t, "FloorBytes"), dlakRecDefault(t, "FloorPercent")
+	if b, p := dlakRecKit(t, script, "K_FLOOR_BYTES"), dlakRecKit(t, script, "K_FLOOR_PERCENT"); b != strconv.FormatUint(floorBytes, 10) || p != strconv.FormatUint(floorPct, 10) {
+		t.Errorf("the kit's floor %s and %s are not the recorder's %d and %d", b, p, floorBytes, floorPct)
+	}
+	fb, fp := strconv.FormatUint(floorBytes, 10), strconv.FormatUint(floorPct, 10)
+	df := "f = int($2 / 100) * " + fp + "; if (f < " + fb + ") f = " + fb + ";"
+	if len(r.cmds) < 3 || !strings.HasPrefix(r.cmds[2], "df -B1 --output=avail,size -- "+rec+" | awk ") || !strings.Contains(r.cmds[2], df) {
+		t.Errorf("the free-space check is not of the recordings folder with the recorder's floor: %q", r.cmds)
+	}
+	if !strings.Contains(r.text, "below the larger of "+strconv.FormatUint(floorBytes>>30, 10)+" GiB and "+fp+" percent of the file system") {
+		t.Errorf("the recordings step does not name the floor: %s", r.text)
+	}
+	// The switch's length: a whole number and d, the form ParseLength takes.
+	length := dlakRecKit(t, script, "K_RECORDING_LENGTH")
+	var unitD bool
+	for _, d := range dlakRecGoFile(t, recorder).Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == "ParseLength" {
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				if cc, ok := n.(*ast.CaseClause); ok {
+					for _, e := range cc.List {
+						if lit, ok := e.(*ast.BasicLit); ok && lit.Kind == token.CHAR && lit.Value == "'d'" {
+							unitD = true
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	if !unitD || !regexp.MustCompile(`^[1-9][0-9]{0,3}d$`).MatchString(length) || length != "7d" {
+		t.Errorf("the switch's length %q is not a whole number and d that ParseLength takes (its case 'd': %v)", length, unitD)
+	}
+	on := dlakStepByID(steps, "recordings-on")
+	if len(on.cmds) == 0 || !strings.Contains(on.cmds[0], "printf '%s\\n' "+length+" > ") {
+		t.Errorf("recordings-on does not write the length: %q", on.cmds)
+	}
+	// The age rule keeps the period file and its temporary name, and not the
+	// capture folder.
+	start, temp := dlakGoConst(t, recorder, "StartFileName"), dlakGoConst(t, recorder, "StartTempName")
+	capture := dlakGoConst(t, "cmd/ataniq-holder/managed_capture_linux.go", "captureFolderName")
+	if dlakRecKit(t, script, "K_PERIOD_START") != start || dlakRecKit(t, script, "K_PERIOD_TEMP") != temp || capture == start || capture == temp {
+		t.Errorf("the kept names are not the recorder's %s and %s, or the capture folder %s is one of them", start, temp, capture)
+	}
+	days := dlakRecKit(t, script, "K_AGE_DAYS")
+	age := dlakStepByID(steps, "recordings-age")
+	rule := "printf '%s\\n' 'e " + rec + "/* - - - m:" + days + "d' 'x " + rec + "/*/" + start + "' 'x " + rec + "/*/" + temp + "' > "
+	if len(age.cmds) == 0 || !strings.Contains(age.cmds[0], rule) || strings.Count(age.cmds[0], "'x ") != 2 || strings.Contains(age.cmds[0], "/"+capture) {
+		t.Errorf("the age rule is not the three lines with the recorder's kept names: %q", age.cmds)
+	}
+	// The thirty days are one number in one place of the kit.
+	if days != "30" || strings.Count(script, "m:${K_AGE_DAYS}d") != 1 {
+		t.Errorf("the days %q are not the one constant of the rule", days)
+	}
+	for _, l := range strings.Split(script, "\n") {
+		if regexp.MustCompile(`\b30 ?(d|days)\b|m:30`).MatchString(l) {
+			t.Errorf("a line of the kit names the days other than through K_AGE_DAYS: %s", l)
+		}
+	}
+	// The capture switch folder is the holder's.
+	if sw := dlakGoConst(t, "cmd/ataniq-holder/managed_capture_linux.go", "captureSwitchFolder"); dlakRecKit(t, script, "K_CAPTURE_SWITCH") != sw {
+		t.Errorf("K_CAPTURE_SWITCH is not the holder's captureSwitchFolder %q", sw)
+	}
+}
+
+// dlakRecProjectCapture: the project name of the capture switch folder is
+// refused in every mode, with one bad case.
+func dlakRecProjectCapture(t *testing.T) {
+	dlakUnprivileged(t)
+	const want = "refused: project --project is capture, the name of the capture switch folder"
+	sw := dlakGoConst(t, "cmd/ataniq-holder/managed_capture_linux.go", "captureSwitchFolder")
+	dir := filepath.Join(root(t), dlakSamples, "bad/project-capture")
+	if got := strings.TrimSuffix(string(dlakRead(t, dlakSamples+"/bad/project-capture/expected.txt")), "\n"); got != want || !strings.Contains(want, " is "+sw+", ") {
+		t.Errorf("the bad case expects %q, want %q", got, want)
+	}
+	if out, code := dlakRun(t, dlakRunOpts{plain: dlakQuiet(t)}, "--self-test", "case", dir); code != 0 || out != "self-test: ok bad project-capture\n" {
+		t.Errorf("the bad case: exit %d, %q", code, out)
+	}
+	args := slices.Clone(dlakLiveArgs(t, "--provider-host", "host.sample"))
+	args[slices.Index(args, "--project")+1] = sw
+	dlakWriteRefused(t, want+"\n", args...)
+	up := dlakUpdateLive(t, "--agent", "claude", "--start", "fresh")
+	up[slices.Index(up, "--project")+1] = sw
+	dlakUpdateRefused(t, want+"\n", up...)
+}
+
+// dlakRecPhraseFaults are the faults of one printed command under the phrase
+// rule: each part between &&, ; and | that names the recordings folder or the
+// switch folder starts with a program of the closed list and never with a
+// reader, stat names only the two folders, the project's folder, a switch file
+// or the capture switch folder, and df only the recordings folder.
+func dlakRecPhraseFaults(rec, sw, project, cmd string) []string {
+	var faults []string
+	statOK := []string{rec, sw, rec + "/" + project, sw + "/" + project, sw + "/capture", sw + "/capture/" + project}
+	for _, part := range regexp.MustCompile(`&&|;|\|`).Split(cmd, -1) {
+		f := strings.Fields(part)
+		if len(f) == 0 || (!strings.Contains(part, rec) && !strings.Contains(part, sw)) {
+			continue
+		}
+		if !slices.Contains(dlakRecordingAllowed, f[0]) || slices.Contains(dlakRecordingReaders, f[0]) {
+			faults = append(faults, "a part starts with "+f[0])
+		}
+		for _, w := range f[1:] {
+			if !strings.HasPrefix(w, "/") {
+				continue
+			}
+			if f[0] == "stat" && !slices.Contains(statOK, w) {
+				faults = append(faults, "stat runs on "+w)
+			}
+			if f[0] == "df" && w != rec {
+				faults = append(faults, "df runs on "+w)
+			}
+		}
+	}
+	return faults
+}
+
+// dlakRecPhrase holds the printed commands that name the recordings folder or
+// the switch folder to the phrase rule and returns those that run sh -c, which
+// the rule leaves to the checks of their own.
+func dlakRecPhrase(t *testing.T, what, project string, steps []dlakStep) (chains []string) {
+	t.Helper()
+	c := dlakConstsOf(t)
+	for _, s := range steps {
+		for _, cmd := range s.cmds {
+			if !strings.Contains(cmd, c.recordings) && !strings.Contains(cmd, c.switches) {
+				continue
+			}
+			if strings.HasPrefix(cmd, "sh -c '") {
+				chains = append(chains, cmd)
+				continue
+			}
+			for _, f := range dlakRecPhraseFaults(c.recordings, c.switches, project, cmd) {
+				t.Errorf("%s: the step %s breaks the phrase rule (%s): %s", what, s.id, f, cmd)
+			}
+		}
+	}
+	return chains
+}
+
+// dlakRecProjectOf is the project name the printed steps hold.
+func dlakRecProjectOf(what string) string {
+	if strings.HasPrefix(what, "--dry") {
+		return "PROJECT"
+	}
+	return dlakSample
+}
+
+// dlakRecPhraseRule: every printed command of the first mode that names a
+// recordings path starts each such part with a program of the closed list.
+func dlakRecPhraseRule(t *testing.T) {
+	named := 0
+	for what, steps := range dlakRecOutputs(t) {
+		if chains := dlakRecPhrase(t, what, dlakRecProjectOf(what), steps); len(chains) != 0 {
+			t.Errorf("%s: a default output runs sh -c on a recordings path: %q", what, chains)
+		}
+		for _, id := range dlakRecordingIDs {
+			named += len(dlakStepByID(steps, id).cmds)
+		}
+	}
+	if named == 0 {
+		t.Fatal("no recording command was judged")
+	}
+	// The rule itself refuses a reader and a stat or df below the project's
+	// folder, and takes the folder's own stat.
+	c := dlakConstsOf(t)
+	rec := c.recordings
+	for _, bad := range []string{"cat " + rec + "/sample/x.seg", "test -d " + rec + " && ls " + rec, "stat -- " + rec + "/sample/period-start", "df -- " + rec + "/sample", "sed -n 1p " + c.switches + "/sample"} {
+		if dlakRecPhraseFaults(rec, c.switches, dlakSample, bad) == nil {
+			t.Errorf("the phrase rule takes %q", bad)
+		}
+	}
+	if f := dlakRecPhraseFaults(rec, c.switches, dlakSample, "stat -c %a -- "+rec+"/sample"); f != nil {
+		t.Errorf("the phrase rule refuses the project folder's stat: %q", f)
+	}
+}
+
+// dlakRecWords: the fixed words of every recording step, the words that tell
+// the lead when to type the first three, and what each step must say.
+func dlakRecWords(t *testing.T) {
+	script := string(dlakRead(t, dlakScript))
+	if got := dlakQuoted(t, script, "K_RECORDING_WORDS"); got != dlakRecordingWords {
+		t.Errorf("the kit's fixed words are %q, want %q", got, dlakRecordingWords)
+	}
+	rec := dlakConstsOf(t).recordings
+	var states []string
+	ast.Inspect(dlakRecGoFile(t, "internal/leadholder/recorder/recorder.go"), func(n ast.Node) bool {
+		if vs, ok := n.(*ast.ValueSpec); ok && len(vs.Names) == 1 && strings.HasPrefix(vs.Names[0].Name, "State") && len(vs.Values) == 1 {
+			if lit, ok := vs.Values[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				s, _ := strconv.Unquote(lit.Value)
+				states = append(states, s)
+			}
+		}
+		return true
+	})
+	if len(states) < 10 {
+		t.Fatalf("the recorder has %d state codes", len(states))
+	}
+	states = append(states, dlakGoConst(t, "cmd/ataniq-holder/managed_record_linux.go", "recordDeskGroup"))
+	for what, steps := range dlakRecOutputs(t) {
+		for _, id := range dlakRecordingIDs {
+			text := dlakStepByID(steps, id).text
+			if i, j := strings.Index(text, rec), strings.Index(text, dlakRecordingWords); i < 0 || j < i || strings.Count(text, dlakRecordingWords) != 1 {
+				t.Errorf("%s: the step %s does not end with the fixed words after it names %s: %s", what, id, rec, text)
+			}
+		}
+		claude := dlakRecAgentOf(steps) == dlakClaude
+		for _, id := range []string{"recordings", "recordings-age", "recordings-on"} {
+			text := dlakStepByID(steps, id).text
+			if strings.Contains(text, dlakEarly) != claude || !strings.Contains(text, "It needs only a prepare that exited 0") {
+				t.Errorf("%s: the step %s does not say when the lead types it: %s", what, id, text)
+			}
+		}
+		r := dlakStepByID(steps, "recordings").text
+		for _, s := range states {
+			if s == "recording" || s == "ended" {
+				continue
+			}
+			if !strings.Contains(r, s) {
+				t.Errorf("%s: the recordings step does not name the state %s", what, s)
+			}
+		}
+		for id, phrases := range map[string][]string{
+			"recordings": {"must show the state recording", "stop and tell the lead the code word, never a path", "and the mkdir fails when the folder exists",
+				"If stat then prints 0:0 700 directory, it is this step's own half (the chown or the chmod failed)", "which fails unless it is empty, and types the step again",
+				"only the owner decides to remove it, by recordings-remove", "The second must print 0:0 755 directory twice", "must print space: enough",
+				"The desk shows a recording word for this project only once the configuration kit's desk.conf with the recordings line is installed."},
+			"recordings-age": {"the age rule also removes capture files 30 days after their last write", "so a quiet month does not start a new week",
+				"on the day of the step the dry run lists nothing, because no file is 30 days old", "names a line it cannot parse",
+				"the first command fails at test ! -e: that is expected", "A host whose systemd-tmpfiles knows no age-by prefix must not keep this file",
+				"The second must print 0:0 644 regular file.", "The fourth must print static and the fifth active", "Nothing here starts or reloads a unit"},
+			"recordings-on":      {"The file holds a length, never an end date", "the week starts with the project's first segment, not with this step", "Removing the file stops a recording within a minute.", "must print 0:0 644 regular file."},
+			"recordings-off":     {"The recorder stops within a minute."},
+			"recordings-remove":  {"only on the owner's word", "This also removes every capture of the project", "only after the owner's export showed its last words, or after the owner said that no capture is wanted", "when a secret was shown, or when the owner ends the trial", "It removes and never opens a recording."},
+			"recordings-age-off": {"only when no project's folder is left", "The rmdir fails while a project's folder is there, and then nothing is removed", "the folder is put back at once, so that the desk reads not recorded and not recording state unknown", "Removing the rule first would leave files for ever."},
+		} {
+			for _, p := range phrases {
+				if text := dlakStepByID(steps, id).text; !strings.Contains(text, p) {
+					t.Errorf("%s: the step %s does not say %q: %s", what, id, p, text)
+				}
+			}
+		}
+		if text := dlakStepByID(steps, "stamp").text; !strings.Contains(text, "only after prepare exited 0 and the recording steps passed") {
+			t.Errorf("%s: the stamp does not follow the recording steps: %s", what, text)
+		}
+	}
+}
+
+// dlakRecUpdateNone: the update mode prints no recording step and names no
+// recordings path.
+func dlakRecUpdateNone(t *testing.T) {
+	c := dlakConstsOf(t)
+	for _, u := range dlakUpdates {
+		text := u.golden(t, "STEPS")
+		for _, s := range dlakSteps(text) {
+			if strings.HasPrefix(s.id, "recordings") || strings.HasPrefix(s.id, "capture") {
+				t.Errorf("%s: the update mode prints the step %s", u.form, s.id)
+			}
+		}
+		if strings.Contains(text, c.recordings) || strings.Contains(text, c.switches) || strings.Contains(text, dlakTmpfiles) {
+			t.Errorf("%s: the update mode names a recordings path", u.form)
+		}
+	}
+	if slices.ContainsFunc(dlakUpdateWho, func(w [2]string) bool { return strings.HasPrefix(w[0], "recordings") }) {
+		t.Error("the update mode's table holds a recording step")
+	}
+}
+
+// dlakRecGuide: the README holds the fixed words once in the agent kit's
+// section, and the fragments say what changed.
+func dlakRecGuide(t *testing.T) {
+	readme := string(dlakRead(t, dlakReadme))
+	i := strings.Index(readme, "\n## The agent kit\n")
+	if i < 0 {
+		t.Fatal("the README has no section ## The agent kit")
+	}
+	flat := strings.Join(strings.Fields(readme[i:]), " ")
+	if strings.Count(flat, dlakRecordingWords) != 1 {
+		t.Errorf("the agent kit's section holds the fixed words %d times, want once", strings.Count(flat, dlakRecordingWords))
+	}
+	for _, want := range []string{"### Recordings and the capture", "Both profiles print the sixteen steps of this table.",
+		"\n  e " + dlakConstsOf(t).recordings + "/* - - - m:30d\n", dlakTmpfiles, "the lead types them right after `prepare`, before `off-check` and the owner's sign-in"} {
+		if !strings.Contains(flat, want) && !strings.Contains(readme, want) {
+			t.Errorf("the README's agent kit section does not say: %s", want)
+		}
+	}
+	if frag := strings.Join(strings.Fields(string(dlakRead(t, "changelog.d/security-recordings-folder-hidden.md"))), " "); strings.Contains(frag, "nothing records yet") {
+		t.Error("the security fragment still says that nothing records yet")
+	}
+	frag := string(dlakRead(t, "changelog.d/added-recording-kit-step.md"))
+	for _, want := range dlakRecordingIDs {
+		if !strings.Contains(frag, "`"+want+"`") {
+			t.Errorf("the fragment does not name %s", want)
 		}
 	}
 }

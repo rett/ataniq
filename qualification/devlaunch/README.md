@@ -1195,8 +1195,9 @@ machine (N7 4.1, 4.3 and 4.4). It writes one of two profiles, by `--agent`:
 
 For one project it renders root's managed inputs file, its sources and a copy of
 the agent into a new folder, and prints the root steps that put them in place,
-with the workspace and the lead's clone before them and the prepare mode and the
-stamp after. It runs none of those steps. It never runs as root, never runs `git`,
+with the workspace and the lead's clone before them and the prepare mode, the
+recording of the lead's screen and the stamp after, and at the end the steps
+that switch the recording off and remove it. It runs none of those steps. It never runs as root, never runs `git`,
 `runuser`, `install`, `chown`, the prepare mode, the agent, pasta or
 bubblewrap, never starts, enables or reloads a unit, and runs no file of the
 dev executable folder. It does not touch the deploy kit's root helper, the
@@ -1360,7 +1361,8 @@ inputs is an absolute clean path of letters, digits and `. _ + - /`.
   and two digits from 01 to 99, and its ids are canonical decimals from 1 to
   60999.
 - `--project NAME`: 1 to 63 bytes of lower-case letters, digits and hyphens,
-  starting with a letter, not ending with a hyphen.
+  starting with a letter, not ending with a hyphen, and not `capture`, the name
+  of the folder of the capture switches beside the projects' switch files.
 - The workspace (from that line) is at most 96 bytes (the start card's limit)
   and is not `/` or equal to or below `/home`, `/root`, `/usr`, `/etc`,
   `/proc`, `/sys`, `/dev`, `/run`, `/tmp`, `/var/tmp` or `/boot`.
@@ -1509,9 +1511,10 @@ workload user, in the workspace, and outside those printed steps no agent runs
 the prepare mode on a host. The stamp is the last write, only after the prepare
 step exited 0, and a later re-provision starts by root removing it.
 
-Both profiles print the ten steps of this table. The Claude lead's prints eleven
-more, five before the stamp and six after the start: see
-[The owner's sign-in](#the-owners-sign-in).
+Both profiles print the sixteen steps of this table. The Claude lead's prints
+eleven more, five before the stamp and six after the start: see
+[The owner's sign-in](#the-owners-sign-in). The recording steps are in
+[Recordings and the capture](#recordings-and-the-capture).
 
 | Step | Who | Text names |
 |---|---|---|
@@ -1523,8 +1526,14 @@ more, five before the stamp and six after the start: see
 | `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
 | `check` | lead | the installed files' hashes against `OUT/SHA256SUMS`, and their owners and modes |
 | `prepare` | root, lead | `ataniq-probe --managed-prepare --inputs INPUTS` as the workload user in the workspace; it must print one line and exit 0 |
+| `recordings` | root, lead | the recordings folder and the switch folder (`root:root` 0755), the free space, and the project's folder (the holder's uid, the desk group, 2750) |
+| `recordings-age` | root, lead | the age rule, a systemd-tmpfiles file of the kit's own name (`root:root` 0644), its dry run and the clean timer |
+| `recordings-on` | root, lead | the project's switch file (`root:root` 0644) with the length `7d` |
 | `stamp` | root, lead | the stamp `lead.provisioned`; for a Claude lead also that `sign-in-check` must have passed |
 | `start` | rule | no step starts a unit, a holder or a lead; every start needs the seat decision |
+| `recordings-off` | root, lead | the removal of the project's switch file |
+| `recordings-remove` | root, lead | on the owner's word, the removal of the project's folder with its captures |
+| `recordings-age-off` | root, lead | when no project's folder is left, the removal of the age rule, the recordings folder put back |
 
 After the agent kit, root registers the enrolled and stamped project on the
 scratch machine. Run `/usr/lib/ataniq-devlaunch/ataniqd-devlaunch admin define --project NAME`
@@ -1584,7 +1593,7 @@ A failed start is searched through the journals of the holder, the launcher and
 the daemon. The rule ends only when the workspace is removed. That is the owner's decision. It is done as
 root, after `remove-login`, and no kit prints a command for it yet.
 
-Five steps come after `prepare` and before `stamp`:
+Five steps come after `prepare` and before the recording steps and `stamp`:
 
 1. `off-check` (root, lead): the host's `net.vsock.child_ns_mode` is `local`, the
    installed settings hold the six lines below, the lead's tree has no `.mcp.json`
@@ -1808,6 +1817,95 @@ Nobody has yet observed these on this version:
   `.claude.json` and `backups`, and then the fresh folder stays until the kit
   knows that name.
 
+### Recordings and the capture
+
+The holder records each managed lead's screen into the project's folder
+`/var/lib/ataniq-devlaunch-recordings/PROJECT` while root's switch file
+`/etc/ataniq-devlaunch/recording/PROJECT` holds a length. The recordings of
+every lead lie below `/var/lib/ataniq-devlaunch-recordings`. No agent opens,
+copies or plays anything below this folder; the only exception is a capture
+the owner exported from a disposable project. Every recording step says so.
+
+Both profiles print six recording steps, all `root, lead`: three right before
+the stamp, so that the first start is recorded, and three after the start. The
+update mode prints none of them.
+
+`recordings`, `recordings-age` and `recordings-on` need only a `prepare` that
+exited 0 and no step of the sign-in. For a Claude lead the kit prints them after
+`sign-in-check`, right before the stamp, but the lead types them right after
+`prepare`, before `off-check` and the owner's sign-in. A stop in one of them (a
+project's folder that exists, a host whose systemd-tmpfiles knows no age prefix,
+too little space) then comes while no login is on the host.
+
+- `recordings`: `install -d` makes the recordings folder and the switch folder
+  `root:root` 0755, whatever root's umask, also a folder that exists, and `stat`
+  must print `0:0 755 directory` twice. A read-only `df` of the recordings folder
+  must print `space: enough`: below the larger of 5 GiB and 10 percent of the file
+  system the recorder records nothing. Then `mkdir -m 0700` makes the project's
+  folder and fails when it exists, `chown` gives it to the holder's uid and the
+  desk group, `chmod` sets 2750, and `stat` must print `HOLDER_UID:ataniq-desk-dev
+  2750 directory`, the form the recorder and the desk accept. If `stat` prints
+  `0:0 700 directory`, it is this step's own half: root removes it with `rmdir`,
+  which takes only an empty folder, and types the step again. Any other existing
+  folder may belong to an earlier lead whose recording period is over (the period
+  starts with its `period-start` file): stop and tell the lead; only the owner
+  decides to remove it. At the first start the record line of the holder journal
+  must show the state `recording`. On any other state (`switch-off`,
+  `period-over`, `folder`, `start-file`, `low-space`, `disk-full`, `disk-hung`,
+  `disk-failed`, `not-attached`, or `desk-group` of the record part) stop and tell
+  the lead the code word, never a path. The desk shows a recording word for the
+  project only once the configuration kit's `desk.conf` with its `recordings`
+  line is installed.
+- `recordings-age`: the age rule, `/etc/tmpfiles.d/ataniq-devlaunch-recordings.conf`,
+  `root:root` 0644, made only if it does not exist, with three lines:
+
+  ```
+  e /var/lib/ataniq-devlaunch-recordings/* - - - m:30d
+  x /var/lib/ataniq-devlaunch-recordings/*/period-start
+  x /var/lib/ataniq-devlaunch-recordings/*/period-start.tmp
+  ```
+
+  The first removes every file below a project's folder 30 days after its last
+  write, the capture files too: the owner's 30 days hold for every recording. The
+  prefix `m` counts a file's last modification only, so the desk's reads of the
+  segments keep no file. The two `x` lines keep the period file and its
+  temporary name, so a quiet month does not start a new week. When an earlier
+  project's step made the file already, its first command fails at `test ! -e`:
+  that is expected, and the lead types the checks only. The checks are read-only:
+  the file's owner and mode, `systemd-tmpfiles --clean --dry-run` over this file
+  alone, which on the day of the step lists nothing, since no file is 30 days
+  old, and names a line it cannot parse, and the clean timer, which must be
+  `static` and `active` (it runs 15 minutes after boot and then once a day). A
+  host whose systemd-tmpfiles knows no age prefix must not keep the file: the
+  lead removes it and stops. The kit starts and reloads nothing. The form was
+  tried on the scratch machine with a throwaway folder: the dry run named a
+  segment file 40 days old, one that had been read that day, and an old capture
+  file two levels down, and neither period file; a real clean there removed
+  exactly those and kept every folder.
+- `recordings-on`: the project's switch file, `root:root` 0644, holding `7d`, a
+  length and never an end date. The week starts with the project's first
+  segment, not with this step. Removing the file stops a recording within a
+  minute.
+- `recordings-off`: removes the switch file. The recorder stops within a minute.
+- `recordings-remove`: only on the owner's word, `rm -r` of the project's folder.
+  It also removes every capture of the project, so it is typed only after the
+  owner's export showed its last words, or after the owner said that no capture
+  is wanted. It is typed when a secret was shown, or when the owner ends the
+  trial. It removes and never opens a recording.
+- `recordings-age-off`: only when no project's folder is left, `rmdir` of the
+  recordings folder, then `install -d` puts it back at once, then `rm` of the
+  age rule. The `rmdir` fails while a project's folder is there, and then
+  nothing is removed. The folder comes back so that the desk reads `not
+  recorded` and not `recording state unknown`. Removing the rule first would
+  leave files for ever.
+
+Every command of these steps that names the recordings folder or the switch
+folder starts with `test`, `install`, `stat`, `mkdir`, `chown`, `chmod`,
+`printf`, `rm`, `rmdir`, `df` or `systemd-tmpfiles`, and none reads a recording.
+The dry run of the age rule is the only command that lists names there: what it
+would remove, segment names (their times) and capture file names, never
+content.
+
 ### The update mode
 
 A stopped lead can be started again in the same workspace, with its tree, its
@@ -1859,7 +1957,8 @@ command runs as the workload user, and every path a command names lies in the
 sandbox inputs, in the agents folder or in `OUT`, or is the pasta path or
 `/dev/null`. There is no `prepare`, no stamp and no sign-in: this mode prints no
 sign-in and no renewal step, because the lead's config folder lies below its
-state folder. A new login comes only through `renew-sign-in` and `renew-swap` of
+state folder. It prints no recording step either: the project's recording
+folder, its switch and the age rule stay as the first `STEPS` left them. A new login comes only through `renew-sign-in` and `renew-swap` of
 the first `STEPS`, then `renew-end-old`, which the kit only prints, and
 `end-login` and `remove-login` of the first `STEPS` still come after the lead's
 last run.
@@ -1882,7 +1981,8 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
   executable folder or lies below or above it;
 - `usage`: wrong arguments or a missing required one;
 - `projects`: a rule of the projects file, or the project twice in it;
-- `project`: the project's name, or the project is not in the file;
+- `project`: the project's name, or the project is not in the file, or the
+  name is `capture`, the name of the capture switch folder;
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool`,
   `standin`, `agent`, `model`, `task` and `budget`: the rule of that argument or
   file;
