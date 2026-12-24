@@ -220,7 +220,11 @@
 // until its decision is sent, and a login challenge only with room for its
 // login, so a login is not refused for room after the passkey. The app
 // tells a port that keeps such room ([ChallengeDropper]) of each decision's
-// challenge whose decision it will not send. A call without room is
+// challenge whose decision it will not send, also when the session ends with
+// the decision pending. An end by idle time or age is noticed when the app
+// next looks at the session (a request that names it, or its hint stream) or
+// at the next login, and until then the room is kept, at most to the end of
+// the challenge's life. A call without room is
 // [ErrBusy], and nothing is sent. When the port or the gate says the rate is
 // spent, the phone says the desk is busy and to try again in a minute;
 // nothing is retried by itself.
