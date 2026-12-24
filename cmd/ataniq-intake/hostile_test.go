@@ -39,7 +39,7 @@ var ownLines = regexp.MustCompile(`^(Review of a lead branch|Verification of a l
 	`Listed: \d+ of \d+ changed paths|Intake records of another policy \(your records, shown escaped\):$|` +
 	`Integrated: |Old: |New: |Record: |Review digest: |Verification: |Your working checkout|` +
 	`\d+ earlier lines are not shown|\d+ earlier records are not shown|Refs outside|` +
-	`Gates that the pass stands for \(your records, shown escaped\):$|Verification of this tip \(your records, shown escaped\):$)`)
+	`(Gates that the pass stands for|Verification of this tip) \((your records|records of the account \d+), shown escaped\):$)`)
 
 // checkOwnLines checks the rule of the output: no control byte but newline,
 // and every line in the first column is the command's own. Lines of lead

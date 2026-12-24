@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"strings"
 
 	"ataniq/internal/exchange/leadtext"
@@ -41,6 +42,7 @@ func (e *env) cmdReview(args []string) int {
 		role, branch, target, records, policyPath string
 		rules                                     listFlag
 		diff                                      bool
+		recordsOwner                              accountFlag
 	)
 	fs.StringVar(&role, "role", "", "")
 	fs.StringVar(&branch, "branch", "", "")
@@ -48,6 +50,7 @@ func (e *env) cmdReview(args []string) int {
 	fs.Var(&rules, "path-rule", "")
 	fs.BoolVar(&diff, "diff", false, "")
 	fs.StringVar(&records, "records", "", "")
+	fs.Var(&recordsOwner, "records-owner", "")
 	fs.StringVar(&policyPath, "policy", "", "")
 	if code, done := e.parse("review", fs, args); done {
 		return code
@@ -85,6 +88,9 @@ func (e *env) cmdReview(args []string) int {
 	}
 	// The records folder is optional here: with it, review shows which
 	// gates a verification of the tip stands for.
+	if recordsOwner.given && records == "" {
+		return e.fail("review", usagef("--records-owner needs --records DIR: it names the account that the folder belongs to"))
+	}
 	if records != "" {
 		if err := owned("records", records, c.state); err != nil {
 			return e.fail("review", err)
@@ -104,7 +110,7 @@ func (e *env) cmdReview(args []string) int {
 	}
 	var store *intake.Store
 	if records != "" {
-		if store, err = intake.OpenStore(records); err != nil {
+		if store, err = openRecords(records, recordsOwner); err != nil {
 			return e.fail("review", err)
 		}
 		defer store.Close()
@@ -123,7 +129,7 @@ func (e *env) cmdReview(args []string) int {
 		// Without the records there is no failure to see, as there is no
 		// pass.
 		if store != nil {
-			if _, failed, found, err = e.finalFailure(src, store, c.project, pol.Digest(), rev.Tip); err != nil {
+			if _, failed, found, err = e.finalFailure(src, c.project, pol.Digest(), rev.Tip, store); err != nil {
 				return e.fail("review", err)
 			}
 		}
@@ -162,7 +168,11 @@ func (e *env) cmdReview(args []string) int {
 	printCommits(p, rev)
 	printChanges(p, rev)
 	if store != nil {
-		printVerifications(p, vers, pol)
+		title := verificationsHeading
+		if recordsOwner.given {
+			title = fmt.Sprintf(verificationsOfHeading, recordsOwner.uid)
+		}
+		printVerifications(p, title, vers, pol)
 	}
 	printSignOff(p, rev, rules, underPolicy)
 	if pol != nil {
@@ -212,18 +222,19 @@ func printChanges(p *printer, rev *intake.Review) {
 }
 
 // printVerifications prints the verification records of the tip, newest
-// first, with the gates that each stands for. The newest record decides
+// first, with the gates that each stands for. title is the heading, which says
+// whose records they are. The newest record decides
 // whether integrate accepts the tip. It is printed before the sign-off, so
 // that the owner sees which gates a pass stands for. Under a policy, pol, a
 // pass that was not made under it does not count, and its line says so. There
 // the newest record decides only when no check failed on the files of the tip,
 // which the line of the verdict's section says.
-func printVerifications(p *printer, vers []intake.VerificationRecord, pol *policy.Policy) {
+func printVerifications(p *printer, title string, vers []intake.VerificationRecord, pol *policy.Policy) {
 	if len(vers) == 0 {
 		p.f("Verification: no verification recorded for this tip")
 		return
 	}
-	p.f("%s", verificationsHeading)
+	p.f("%s", title)
 	shown := 0
 	for i := len(vers) - 1; i >= 0 && shown < maxShownVerifications; i-- {
 		v := vers[i]
@@ -248,6 +259,10 @@ func printVerifications(p *printer, vers []intake.VerificationRecord, pol *polic
 
 // verificationsHeading is the heading of the verification records of a tip.
 const verificationsHeading = "Verification of this tip (your records, shown escaped):"
+
+// verificationsOfHeading is verificationsHeading for the records of another
+// account.
+const verificationsOfHeading = "Verification of this tip (records of the account %d, shown escaped):"
 
 // verdict says how a verification record ended. Only a clean pass allows an
 // integration.

@@ -114,7 +114,9 @@ The records folder and the work folder of `verify` are not in the state root.
 You give them as options. They must exist, be absolute, be real folders that
 you own with mode 0700, and not be the state root or inside it. For `verify`,
 the records folder and the work folder must also not be the same folder or lie
-inside each other, with symbolic links resolved.
+inside each other, with symbolic links resolved. A records folder that a group
+may read is the one exception to the mode, and to the owner for the subcommands
+that only read it (see [the shared records](#the-shared-records)).
 
 ## The fetch, step by step
 
@@ -740,13 +742,14 @@ fails:
    below.) `review --records` shows the
    gates of the records before you sign off, and `integrate` prints the gates
    of the pass it used after the move. Read them; the command cannot judge
-   them.
+   them. With `--verifications DIR --verifications-owner UID` the records are
+   those of another account (see [the shared records](#the-shared-records)).
 5. The upstream branch moves to the tip with one compare-and-swap of
    `git update-ref` in the mirror, expecting the branch to be at the base the
    review saw. It is fast-forward only. The command never deletes a ref, never
    forces, and writes no ref but the target.
-6. An intake record is written to the records folder, with the digest, the
-   signed paths and the verification record that allowed the move.
+6. An intake record is written to the folder of `--records`, with the digest,
+   the signed paths and the verification record that allowed the move.
 
 **Under a policy.** `integrate --policy FILE` has two forms. Both take the
 policy that `review` and `verify` were given, and `--path-rule` does not go
@@ -1125,15 +1128,16 @@ record hold it.
     starts anew.
   - The records folder is where the failure is remembered. A folder that was
     moved or emptied forgets it, and so does the use of another one.
-  - The records belong to the account that runs the command, so this is a rule
-    that keeps a slip or a retry from passing a failed tree. It is no fence
-    against that account.
+  - The records belong to the account that runs the command, or to the one that
+    it names, so this is a rule that keeps a slip or a retry from passing a
+    failed tree. It is no fence against the account that owns the records.
 
 What the forms do not do: the command cannot tell who typed it, and the mirror
-and the records belong to the account that runs it. That account can name the
-owner's form, move a branch without the command, or write a record. The
-ordinary form keeps an agent from integrating an owner-first change by a slip
-or by being misled. It is not a fence against an agent that means to pass it.
+and the intake records belong to the account that runs it. That account can name
+the owner's form, move a branch without the command, write a record, or name
+another folder of checks. The ordinary form keeps an agent from integrating an
+owner-first change by a slip or by being misled. It is not a fence against an
+agent that means to pass it.
 The fence is the merge listing below, read before a merge into `develop`, and
 the owner's own merge.
 
@@ -1208,6 +1212,15 @@ One account can collect the commits and another can review and check them.
 **This is not in use, and it was tested with one account only**, which stood for
 both. Until the owner says otherwise, one account does everything.
 
+These flags name another account, or let one in:
+
+| Flag | Subcommands | What it says |
+| --- | --- | --- |
+| `--state-owner UID` | `branches`, `review`, `verify` | The state root and the mirror belong to this account. |
+| `--records-readers` | `verify` | A group may read your records folder. |
+| `--records-owner UID` | `review` | The folder of `--records` belongs to this account. |
+| `--verifications DIR` with `--verifications-owner UID` | `integrate` | The verification records are in this folder, which belongs to this account. |
+
 `branches`, `review` and `verify` take `--state-owner UID`. The state root and
 the mirror must then belong to the account with that number, must not be
 writable by their group, and must give others nothing. They are only read. The
@@ -1235,8 +1248,10 @@ What a reader can and cannot do:
 - It can also enter every other folder of the state root whose own mode lets the
   group in, such as a lead's local clone under `leads`. `init` checks the state
   root and `mirrors` only.
-- Its records folder and its work folder are its own, with mode 0700, as for
-  any caller. It does not see the records of the collecting account.
+- Its work folder is its own, with mode 0700, as for any caller. So is the
+  records folder that its `verify` writes, unless a group is to read it (see
+  [the shared records](#the-shared-records)). It does not see the records of the
+  collecting account.
 
 **Whom a reader trusts.** The command looks at the mirror's config and hooks when
 it opens the mirror, and that look is a snapshot. The account named with
@@ -1251,6 +1266,70 @@ The script of `verify` is the one exception: inside the sandbox it fetches from
 the mirror's path. The git this was tested with (2.56.1) accepts that too. A
 version that refuses it gets no commit, so the run ends before its first gate
 and is no pass.
+
+### The shared records
+
+An account that checks can let others read its verification records. Root
+prepares a new, empty folder: it belongs to the checking account, has the group
+of the readers and has mode 02750. A folder that holds records already does not
+do: those written before it had readers keep mode 0600 and stop every reader
+with exit status 3. The folder lies outside the state root, and only root can
+write the folders above it. The command checks the owner and the mode and
+refuses any other. It does not check the group: that the group holds the right
+accounts is root's work.
+
+- **Writing.** `verify --records-readers` writes into such a folder of its own.
+  Without the switch it refuses the folder, so that nobody shares their records
+  by a slip, and with the switch it refuses a folder of mode 0700. `verify` does
+  not write into the folder of another account.
+- **Reading.** `review` takes `--records-owner UID` together with
+  `--records DIR`. The folder must belong to exactly that account and have mode
+  02750, and it is only read. The checking account reads its own shared folder
+  in the same way, with its own number. The heading of the records in the review
+  names the account.
+- **What is refused, for `review` and `integrate`.** A folder that cannot be
+  opened at all, for example because the caller is not in its group, is a usage
+  error, exit status 2. A folder that opens and has another owner or another
+  mode, and a record that cannot be read, are exit status 3.
+- **What a reader sees.** Every record in the folder, of every project, and so
+  the ref names, the commit ids and the commands of the gates. It does not see
+  the raw output of a gate: the `.out` files stay at mode 0600.
+- **What a reader cannot do.** It cannot write, change or remove a record.
+- **What a reader can do.** It can take the lock of the folder, which needs no
+  more than reading, and hold it. A write then fails after 30 seconds, and no
+  record is made, also not that of a failed check, which is then not remembered.
+  So only accounts that are trusted not to do that belong in the group.
+- **Whose word it is.** The records are the word of the account that you name.
+  It can write any record, and it can remove one, also that of a failure. It
+  runs the lead's code in its gates, so its records are worth no more than the
+  sandbox of its verification. They do not decide alone. Under a policy a failed
+  check recorded in the integrating account's own folder still refuses, and the
+  strict review, the allowed targets and, in the ordinary form, the bounds of a
+  small change stand before the move. The checking account can also stop or slow
+  an integration, by removing its passes, by a malformed record or by filling the
+  folder, so root sets a quota on it.
+
+`integrate` takes the verification records of the checking account with
+`--verifications DIR --verifications-owner UID`. Neither flag goes alone. DIR
+must be outside the state root and must not be the folder of `--records`, also
+not under another name, and it is only read. The `--records` folder stays the
+caller's own, with mode 0700, and the intake record goes there.
+
+- **A pass** counts from DIR alone. One in the caller's own records counts for
+  nothing.
+- **A failed check** that is final under a policy counts from both folders, also
+  when the other one holds a pass: the caller's own records can be from a time
+  when one account did everything. `review` reads one folder only, so it does not
+  show a failure that is in the other, and `integrate` still refuses it.
+- **Without a policy** only the newest record in DIR decides, and a later failed
+  run in the caller's own records withdraws nothing.
+
+After the move the command names the account in the heading of the gates. The
+intake record holds the verification record, and not whose folder it came from.
+
+`classify` over intake records is run by the integrating account, on its own
+records: in a folder of another account, a line that says who signed a path
+would be that account's word only.
 
 ## Limits, and what is not built
 

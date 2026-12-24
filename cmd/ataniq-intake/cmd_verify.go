@@ -47,12 +47,14 @@ func (e *env) cmdVerify(args []string) int {
 		role, branch, sandbox, records, work, policyPath, tip string
 		gates                                                 listFlag
 		timeout                                               time.Duration
+		recordsReaders                                        bool
 	)
 	fs.StringVar(&role, "role", "", "")
 	fs.StringVar(&branch, "branch", "", "")
 	fs.Var(&gates, "gate", "")
 	fs.StringVar(&sandbox, "sandbox", "", "")
 	fs.StringVar(&records, "records", "", "")
+	fs.BoolVar(&recordsReaders, "records-readers", false, "")
 	fs.StringVar(&work, "work", "", "")
 	fs.DurationVar(&timeout, "timeout", 0, "")
 	fs.StringVar(&policyPath, "policy", "", "")
@@ -142,7 +144,13 @@ func (e *env) cmdVerify(args []string) int {
 	if given["tip"] && ref.ID != tip {
 		return e.fail("verify", refusalf("refused: tip-moved: the branch is at %s, not at the commit asked for with --tip; nothing was run", ref.ID))
 	}
-	store, err := intake.OpenStore(records)
+	// A folder that a group may read is opened only when the caller says so,
+	// so that nobody shares their records by a slip.
+	openStore := intake.OpenStore
+	if recordsReaders {
+		openStore = intake.OpenStoreForReaders
+	}
+	store, err := openStore(records)
 	if err != nil {
 		return e.fail("verify", err)
 	}
@@ -155,7 +163,7 @@ func (e *env) cmdVerify(args []string) int {
 			failed intake.VerificationRecord
 			found  bool
 		)
-		if tree, failed, found, err = e.finalFailure(sourceOf(e, m), store, c.project, policyDigest, ref.ID); err != nil {
+		if tree, failed, found, err = e.finalFailure(sourceOf(e, m), c.project, policyDigest, ref.ID, store); err != nil {
 			return e.fail("verify", err)
 		}
 		if found {

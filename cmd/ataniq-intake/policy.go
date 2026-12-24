@@ -38,15 +38,29 @@ func policyForm(given map[string]bool, path string) (bool, error) {
 
 // finalFailure is the one lookup of a failed check that is final for the files
 // of a commit, for verify, review and integrate: it reads the tree of tip and
-// asks the store ([intake.Store.FailedCheck]) under the policy with this
-// digest. It returns the tree too, which verify records. tip is a full commit
-// id.
-func (e *env) finalFailure(src intake.Source, store *intake.Store, project, policyDigest, tip string) (tree string, failed intake.VerificationRecord, found bool, err error) {
+// asks the stores in turn ([intake.Store.FailedCheck]) under the policy with
+// this digest: a failure in any of them is final. It returns the tree too,
+// which verify records. tip is a full commit id.
+func (e *env) finalFailure(src intake.Source, project, policyDigest, tip string, stores ...*intake.Store) (tree string, failed intake.VerificationRecord, found bool, err error) {
 	if tree, err = intake.TreeOf(e.ctx, src, tip); err != nil {
 		return "", intake.VerificationRecord{}, false, err
 	}
-	failed, found, err = store.FailedCheck(project, policyDigest, tip, tree)
+	for _, st := range stores {
+		if failed, found, err = st.FailedCheck(project, policyDigest, tip, tree); err != nil || found {
+			break
+		}
+	}
 	return tree, failed, found, err
+}
+
+// checkStores returns the stores that hold the verification records of an
+// integration, as [intake.Integrate] reads them: a pass counts from the first
+// alone, and a failed check of the policy from each.
+func checkStores(req intake.IntegrateRequest) []*intake.Store {
+	if req.Verifications != nil {
+		return []*intake.Store{req.Verifications, req.Store}
+	}
+	return []*intake.Store{req.Store}
 }
 
 // checkFailedError is the refusal of a final failure. It is an
@@ -78,11 +92,11 @@ func policyRequest(pol *policy.Policy, baseRef, tipRef string) intake.Request {
 
 // integrateCheckFailed is the refusal of an integration that the library
 // refused with [intake.ErrCheckFailed], in the command's words, which are those
-// of verify. tip is the tip that the sign-off names, which the library has
-// found to be the lead branch's. When the failed run cannot be found again,
-// the refusal leaves it out.
-func (e *env) integrateCheckFailed(src intake.Source, store *intake.Store, project, policyDigest, tip string) error {
-	_, failed, found, err := e.finalFailure(src, store, project, policyDigest, tip)
+// of verify. The tip that the sign-off names is the lead branch's: the library
+// has found that. When the failed run cannot be found again, the refusal
+// leaves it out.
+func (e *env) integrateCheckFailed(src intake.Source, req intake.IntegrateRequest) error {
+	_, failed, found, err := e.finalFailure(src, req.Project, req.PolicyDigest, req.SignOff.Tip, checkStores(req)...)
 	if err != nil || !found {
 		failed = intake.VerificationRecord{}
 	}
