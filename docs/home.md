@@ -17,10 +17,11 @@ regular file with one hard link and write access restricted to its owner.
 Put the state directory on ext4 or btrfs. The binding pins the directory and
 the ledger by filesystem identifier (`f_fsid`, which `stat -f -c %i DIR` prints
 in hexadecimal) and inode. Neither changes at a reboot. On btrfs the identifier
-belongs to the subvolume, so a snapshot is another store and is refused. On xfs
-the identifier follows the block device number: use a device whose number does
-not change between boots, or another filesystem. `enroll prepare` refuses a
-filesystem without an identifier before it writes anything.
+belongs to the subvolume, so a snapshot is another store and is refused. On some
+filesystems, for example xfs, vfat and f2fs, the identifier follows the block
+device number: use a device whose number does not change between boots, or
+another filesystem. `enroll prepare` refuses a filesystem without an
+identifier before it writes anything.
 
 A home enrolled by an earlier version has a
 [version 1 binding](#homes-with-a-version-1-binding), which pins the device
@@ -168,8 +169,9 @@ activation record; see [Managed serving](#managed-serving).
    finalize at genesis recovers the same binding. Prepared exports and binding
    files use exclusive, atomic publication with Linux `O_TMPFILE` and
    `/proc/self/fd`. On ext4 and btrfs a reboot between prepare and finalize
-   does not matter. On xfs a reboot that changes the block device number makes
-   resume and finalize refuse with `store identity mismatch`.
+   does not matter. On a filesystem whose identifier follows the block device
+   number (xfs, vfat or f2fs, for example) a reboot that changes that number
+   makes resume and finalize refuse with `store identity mismatch`.
 
    Resume and finalize refuse a ceremony that an earlier version prepared, and
    change nothing. Keep that root and start the ceremony again in a new empty
@@ -353,7 +355,8 @@ comparison for the ledger file, `events.v1.jsonl` in the state root, with
   the path holds the original before you retire. `findmnt -T DIR` names the
   mounted device. It must be the original volume: a block-level copy has the
   same UUID. On btrfs, run `btrfs subvolume show` as root on the subvolume that
-  holds DIR. A snapshot has a `Parent UUID`.
+  holds DIR. It prints a `Parent UUID` line for every subvolume. A snapshot's
+  line holds a UUID. A `-` means that the subvolume has none.
 
 A home whose `status` still reports `binding=valid` does not need this check.
 
@@ -373,9 +376,13 @@ A reclaim record names the digest of the pinned identity. Version 1 and version
 ### Version 2 homes on xfs
 
 A version 2 binding has `RootFilesystem`, `RootInode`, `LedgerFilesystem` and
-`LedgerInode` under `Identity`. On xfs the filesystem identifier follows the
-block device number, so a reboot that changes that number gives
-`store identity mismatch`. No command accepts the new identifier.
+`LedgerInode` under `Identity`. On some filesystems the filesystem identifier
+follows the block device number, for example xfs, vfat and f2fs. There a reboot
+that changes that number gives `store identity mismatch`. No command accepts the
+new identifier. This section holds for every such filesystem, not only for xfs.
+On ext4 and btrfs a reboot changes no number, so do not retire a version 2 home
+there for this refusal. When you are not sure which filesystem holds the state
+root, do not retire either: keep the root as evidence and reconcile.
 
 **Before you retire a refused home,** confirm that only the identifier
 changed. Retirement cannot be undone, and `store identity mismatch` also covers
@@ -536,14 +543,17 @@ advance is retried and never yielded.
   directory as evidence and reconcile; never edit the files by hand. An
   identity mismatch means a plain copy, a btrfs snapshot or another filesystem
   at the path, or a key, ledger header, launch log or witness slot that does not
-  match the binding. A version 1 binding, and a version 2 binding on xfs, also
-  give it for a block-level copy on another device and when a reboot changed the
-  device number. Retirement cannot be undone, so make the check in the section
-  for your binding first: [version 1](#homes-with-a-version-1-binding) or
-  [version 2 on xfs](#version-2-homes-on-xfs). A version 2 binding on ext4 or
-  btrfs holds no number that a reboot changes, and does not detect a block-level
-  copy. On any filesystem but xfs, do not retire a version 2 home for this
-  refusal: keep the root as evidence and reconcile.
+  match the binding. A version 1 binding, and a version 2 binding on a file
+  system whose identifier follows the block device number (xfs, vfat or f2fs,
+  for example), also give it for a block-level copy on another device and when a
+  reboot changed the device number. Retirement cannot be undone, so make the
+  check in the section for your binding first:
+  [version 1](#homes-with-a-version-1-binding) or
+  [version 2 on xfs](#version-2-homes-on-xfs), which holds for every such file
+  system. A version 2 binding on ext4 or btrfs holds no number that a reboot
+  changes, and does not detect a block-level copy. On those, and whenever you
+  are not sure which filesystem holds the root, do not retire a version 2 home
+  for this refusal: keep the root as evidence and reconcile.
 - A witness inhibited after an unclean stop: follow the
   [authority-host recovery procedure](authority-host-witness.md#storage-error-and-interrupted-publication).
 
