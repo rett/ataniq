@@ -706,6 +706,17 @@ func sendWait[T any](t *testing.T, ch <-chan T, what string) T {
 	}
 }
 
+// sendGive gives v to ch, or fails the test after sendWaitLimit: nobody waited
+// for it.
+func sendGive[T any](t *testing.T, ch chan<- T, v T, what string) {
+	t.Helper()
+	select {
+	case ch <- v:
+	case <-time.After(sendWaitLimit):
+		t.Fatalf("nobody took %s within ten seconds", what)
+	}
+}
+
 // sendWaitIn reads ch in a goroutine that is not the test's, or returns false
 // once ended is closed (atOnce.ended). It has no testing.T, which such a
 // goroutine could use after the test, and no time limit of its own: every wait
@@ -739,7 +750,8 @@ type atOnce struct {
 	ctx context.Context
 	ops *deskOperations
 	// entered gets the message ID of each inject request that blocks, and
-	// release its answer.
+	// release its answer, by sendGive. release has no buffer: an answer that
+	// nobody waits for must fail the test and not lie there unseen.
 	entered chan string
 	release chan func(string, string) (wire.Response, error)
 	// ended is closed when the test ends, by a failure too: whatever holds a
@@ -884,7 +896,7 @@ func testSendAtOnce(t *testing.T) {
 		if r2.receipt != (clientapi.LeadReceipt{Result: resultUncertain, Reason: "in-progress"}) {
 			t.Fatalf("the second reply %+v", r2)
 		}
-		a.release <- injectSubmitted
+		sendGive(t, a.release, injectSubmitted, "the answer to c1")
 		r1 := sendWait(t, first, "the first reply")
 		done.Launch = a.launch
 		if r1.receipt != done || r2.admission != r1.admission {
@@ -919,7 +931,7 @@ func testSendAtOnce(t *testing.T) {
 			sendWait(t, a.entered, "the inject request")
 			second := a.call("d2", "")
 			sendQuiet(t, second, "the second send")
-			a.release <- c.answer
+			sendGive(t, a.release, c.answer, "the answer to d1")
 			r1, r2 := sendWait(t, first, "the first reply"), sendWait(t, second, "the second reply")
 			c.first.Launch, c.second.Launch = a.launch, a.launch
 			if r1.receipt != c.first || r2.receipt != c.second {

@@ -69,7 +69,7 @@ func TestSendPerLaunchOtherLeadDuringInject(t *testing.T) {
 		t.Fatalf("the send to beta: %+v, want %+v", other.receipt, want)
 	}
 	sendQuiet(t, first, "the send to alpha")
-	a.release <- injectSubmitted
+	sendGive(t, a.release, injectSubmitted, "the answer to a1")
 	if got := sendWait(t, first, "the reply of the send to alpha"); got.receipt != (clientapi.LeadReceipt{Result: resultDone, Launch: a.launch}) {
 		t.Fatalf("the send to alpha: %+v", got.receipt)
 	}
@@ -114,7 +114,7 @@ func TestSendPerLaunchSameLaunchWaits(t *testing.T) {
 	}
 	sendQuiet(t, second, "the second send to alpha")
 	before := a.injectsTo(a.target)
-	a.release <- sendLost
+	sendGive(t, a.release, sendLost, "the answer to a1")
 	r1, r2 := sendWait(t, first, "the first reply"), sendWait(t, second, "the second reply")
 	if r1.receipt != (clientapi.LeadReceipt{Result: resultUncertain, Reason: sendUnproven, Launch: a.launch}) ||
 		r2.receipt != (clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled, Launch: a.launch}) {
