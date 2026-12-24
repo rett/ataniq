@@ -137,7 +137,9 @@ options, the type, no `no-touch-required`, and no key on two accounts.
   and mode 0660, and it is made by the system manager: the socket unit is
   there, root's, and sets its listen path, user, group, mode and descriptor name
   once each as the layout says; it hands its connections to the daemon (a
-  `Service=` it gives is `ataniqd.service`, an `Accept=` it gives is `no`); and
+  `Service=` it gives is `ataniqd.service`, an `Accept=` it gives is `no`; with no
+  `Service=` systemd pairs `ataniqd-desk.socket` with `ataniqd-desk.service`, not
+  with `ataniqd.service`, and the kit does not judge that, see Limits); and
   no unit path has a drop-in for it in one of the three folders the kit looks
   for (its own `ataniqd-desk.socket.d`; `ataniqd-.socket.d`, which systemd
   applies to every socket unit whose name starts with `ataniqd-`; and
@@ -442,7 +444,9 @@ others cannot write, or does not set `ListenStream` to the desk socket's path,
 `FileDescriptorName` to the descriptor name, once each (and no other way to
 listen); or it gives a `Service` other than the daemon's unit, or an `Accept`
 other than no, so that another service, or one of its own for each connection,
-would get the desk (either may be left out, and an empty value is refused); or a
+would get the desk (either may be left out, and an empty value is refused; with
+no `Service`, systemd pairs the socket with `ataniqd-desk.service`, not with the
+daemon, which the kit does not judge, see Limits); or a
 drop-in for the unit, or a copy or a link of it in a folder systemd reads before
 `/etc/systemd/system`, stands in a unit path. The kit looks for three drop-in
 folders: the unit's own (`ataniqd-desk.socket.d`) and the one of every socket
@@ -671,6 +675,11 @@ configuration, and run the check again.
 - The kit does not work out that a link to the null device in the `socket.d` of
   one unit path hides the file of the same name in the `socket.d` of a later
   one: it reports that file, which can only make it refuse more.
+- The kit neither lists nor judges a unit named `ataniqd-desk.service`, which
+  systemd pairs with the desk socket's unit when that has no `Service=`. So an
+  absent `Service=` is accepted and not judged, though the socket would then not
+  hand its connections to the daemon. `deploy/ai-host/svc-users/install.sh`
+  always writes `Service=ataniqd.service`.
 - The kit does not look for a second name (an alias) of the desk socket's unit,
   nor for the drop-in folder of such a name, which systemd would apply to the
   unit too. It does not search a `socket.d` that is a mount point of its own.
