@@ -454,7 +454,8 @@ type keyNote uint8
 
 const (
 	noKeyNote keyNote = iota
-	// keyMissed: a key was dropped, and none typed before it can act any more.
+	// keyMissed: a key was dropped and can no longer act, and no key waits that
+	// could.
 	keyMissed
 	// keyWaits: a key waits and can still act, because the worker has not taken
 	// a key of this screen yet. It hides a keyMissed for another key until the

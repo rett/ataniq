@@ -412,9 +412,9 @@ this initial wait, including quit and keys read across a resize. Before arming
 the prompt it also discards input still queued at the terminal.
 Afterward, `y` confirms and any other key cancels. A cancelling key works at any
 time, also while the desk refreshes its data. A `y` pressed during a refresh
-waits, and confirms if the refresh changed nothing. If it changed anything, the
-`y` is dropped and nothing is sent. If the prompt is still there, press `y`
-again (see the missed key note below).
+waits, with the note `Key waits.`, and confirms if the refresh changed nothing. If
+it changed anything, the `y` is dropped and nothing is sent. If the prompt is still
+there, press `y` again (see the notes on a key below).
 Over SSH the broker cannot observe when the client draws a frame.
 The broker samples the output size before and after each key read. If either
 sample differs from the painted size, it drops that `y`. If the full operation
@@ -474,7 +474,8 @@ prompt that is still shown, or a key that the desk offers.
   nothing: a read can take up to about five seconds, and when it ends the key
   acts or is dropped. At a prompt, any other key cancels a `y` that waits.
   Pressing the same key again is safe. The second takes the place of the first,
-  and the desk acts once.
+  and the desk acts once. A key typed while the desk still acts on an earlier one
+  is dropped and never shows this note.
 - `Key missed. Press again.` means that a key was dropped. The desk sent nothing
   for it, and it can no longer act. Press that key again.
 
@@ -496,9 +497,8 @@ before the longest help that fits beside it. Where none fits, the footer is
 `Key missed.` goes when the desk takes
 a key and no other was typed while that one waited, when the missed key would no
 longer do anything, or when the prompt no longer fits. A key without a
-meaning shows neither note, nor does a key that cancels a prompt. A repeat of a key
-that the desk has taken, typed before the desk showed the result, can show
-`Key waits.` until then, but never `Key missed.` when it is dropped. The keys
+meaning shows neither note, nor does a key that cancels a prompt, nor a repeat of a
+key that the desk has taken, typed before the desk showed the result. The keys
 dropped in the first 600 ms of a prompt or because of a resize show nothing
 either. One case differs: a `y` that the desk had already read when the terminal
 was resized shows the note if the prompt still fits, and the first 600 ms of the
