@@ -260,8 +260,13 @@ func TestDriveRetiresBeforeTheBind(t *testing.T) {
 		x.d.ptrace = func() ([]byte, error) { note("preflight"); return floor() }
 		x.d.snapshot = func() *homegate.SnapshotBody { note("snapshot"); return snapshot() }
 		l.order = note
-		armed := -1
+		armed, laneFree := -1, false
 		l.answer = func(_ context.Context, ts []leadlifecycle.RetireTarget) ([]leadlifecycle.RetireOutcome, error) {
+			// Nothing else holds the bind lane in this test: the retire runs
+			// outside it only if the lane can be taken here.
+			if laneFree = x.d.bindLane.TryLock(); laneFree {
+				x.d.bindLane.Unlock()
+			}
 			x.d.mu.Lock()
 			armed = len(x.d.armed)
 			x.d.mu.Unlock()
@@ -286,6 +291,9 @@ func TestDriveRetiresBeforeTheBind(t *testing.T) {
 		calls := l.calls()
 		if len(calls) != 1 || len(calls[0]) != 1 || calls[0][0].Launch.Intent != g.Start.Supersedes.Intent {
 			t.Fatalf("retires %+v, want one of the previous launch %s", calls, g.Start.Supersedes.Intent)
+		}
+		if !laneFree {
+			t.Fatal("the retire ran inside the bind lane")
 		}
 		// An observation of this ordinary order, not the guard: no arm exists
 		// yet for the role when the retire runs.
