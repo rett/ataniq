@@ -1,13 +1,23 @@
 package leaddaemon
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
+	"ataniq/internal/assignment"
 	"ataniq/internal/clientapi"
+	"ataniq/internal/deskcontrol"
+	"ataniq/internal/leadlifecycle"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/managedprovision"
 )
 
 // removedStates are the registry's shown states. A state added to the registry
@@ -275,5 +285,327 @@ func TestDirectoryRemovedListingHash(t *testing.T) {
 	removedMark(h, nil, "alpha")
 	if got := target(); got != running || got != plain {
 		t.Errorf("the mark of a running project moves the listing: %q, %q, %q", got, running, plain)
+	}
+}
+
+// removedTree is a sandbox inputs folder below a private root, read by the
+// production rule with the test's own uid.
+type removedTree struct {
+	t   *testing.T
+	dir string
+}
+
+// newRemovedTree gives the configuration an empty inputs folder. The modes are
+// set apart from the umask, which must not break the rule.
+func newRemovedTree(t *testing.T, cfg *ManagedConfig) removedTree {
+	t.Helper()
+	root := t.TempDir()
+	cfg.SandboxInputs = "/inputs"
+	cfg.inputsRule = &managedprovision.Rule{Root: root, Owner: uint32(os.Getuid())}
+	x := removedTree{t: t, dir: filepath.Join(root, "inputs")}
+	if err := errors.Join(os.Chmod(root, 0o755), os.Mkdir(x.dir, 0o700), os.Chmod(x.dir, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	return x
+}
+
+func (x removedTree) folder(project string) {
+	x.t.Helper()
+	p := filepath.Join(x.dir, project)
+	if err := errors.Join(os.Mkdir(p, 0o700), os.Chmod(p, 0o700)); err != nil {
+		x.t.Fatal(err)
+	}
+}
+
+func (x removedTree) put(project, name string, data []byte) {
+	x.t.Helper()
+	p := filepath.Join(x.dir, project, name)
+	if err := errors.Join(os.WriteFile(p, data, 0o600), os.Chmod(p, 0o644)); err != nil {
+		x.t.Fatal(err)
+	}
+}
+
+// removedLines are the journal's lines on removed marks.
+func removedLines(log string) []string {
+	var out []string
+	for _, line := range strings.Split(log, "\n") {
+		if strings.Contains(line, "removed mark") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func TestRemovedMarksLoad(t *testing.T) {
+	t.Run("composed", func(t *testing.T) {
+		r := newMRRig(t)
+		projects := []string{"both", "gone", "linked", "loose", "missing", "unmarked"}
+		for _, p := range projects {
+			r.define(p)
+		}
+		x := newMRRun(t, r)
+		tree := newRemovedTree(t, &x.cfg)
+		for _, p := range projects {
+			if p != "missing" {
+				tree.folder(p)
+			}
+			if p != "missing" && p != "unmarked" {
+				tree.put(p, "lead.removed", nil)
+			}
+		}
+		tree.put("both", "lead.json", []byte("an inputs file is not read here"))
+		tree.put("loose", "lead.removed", []byte("x"))
+		if err := os.Symlink("nowhere", filepath.Join(tree.dir, "linked", "lead.json")); err != nil {
+			t.Fatal(err)
+		}
+		m := composeDeskFixture(t, x)
+		for _, p := range projects {
+			if got := m.removed.has(p); got != (p == "gone") {
+				t.Errorf("%s is marked: %t", p, got)
+			}
+		}
+		// No line for the three good readings, and no path in the others'.
+		want := []string{
+			"ataniqd: removed mark of linked: not read: inputs-rule",
+			"ataniqd: removed mark of loose: not read: mark-rule",
+			"ataniqd: removed mark of missing: not read: mark-rule",
+		}
+		got := removedLines(x.log.String())
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("journal lines %q, want %q", got, want)
+		}
+
+		// A registry that cannot be read leaves the set empty.
+		before := x.log.String()
+		m.removed = newRemovedMarks(m.cfg.projectRemoved, m.logf)
+		m.reg.Close()
+		m.loadRemoved()
+		if log := strings.TrimPrefix(x.log.String(), before); m.removed.has("gone") ||
+			log != "ataniqd: removed marks: not read: the registry cannot be read\n" {
+			t.Errorf("a closed registry: marked %t, journal %q", m.removed.has("gone"), log)
+		}
+	})
+	t.Run("no inputs folder", func(t *testing.T) {
+		r := newMRRig(t)
+		r.define("gone")
+		x := newMRRun(t, r)
+		if x.cfg.SandboxInputs != "" {
+			t.Fatalf("the fixture has the inputs folder %q", x.cfg.SandboxInputs)
+		}
+		m := composeDeskFixture(t, x)
+		if got := removedLines(x.log.String()); m.removed.has("gone") || len(got) != 0 {
+			t.Errorf("marked %t, journal lines %q", m.removed.has("gone"), got)
+		}
+	})
+	t.Run("a path that cannot be made", func(t *testing.T) {
+		cfg := ManagedConfig{SandboxInputs: "inputs"}
+		if marked, code := cfg.projectRemoved("gone"); marked || code != planInputsRole {
+			t.Errorf("a relative folder: %t, %q", marked, code)
+		}
+		cfg.SandboxInputs = "/inputs"
+		if marked, code := cfg.projectRemoved("No/Name"); marked || code != planInputsRole {
+			t.Errorf("a bad project: %t, %q", marked, code)
+		}
+	})
+	t.Run("the set", func(t *testing.T) {
+		answer, code, during := true, "", func() {}
+		var log strings.Builder
+		s := newRemovedMarks(func(string) (bool, string) { during(); return answer, code },
+			func(format string, a ...any) { fmt.Fprintf(&log, format+"\n", a...) })
+		s.reload("gone")
+		if !s.has("gone") || s.has("other") {
+			t.Errorf("after a reload: gone %t, other %t", s.has("gone"), s.has("other"))
+		}
+		answer = false
+		if s.reload("gone"); s.has("gone") {
+			t.Error("a reload that finds no mark keeps the project")
+		}
+		// The check read the folder before the inputs file came back.
+		answer, during = true, func() { s.clear("gone") }
+		if s.reload("gone"); s.has("gone") {
+			t.Error("a clear during the check loses to its answer")
+		}
+		during = func() { s.clear("other") }
+		if s.reload("gone"); !s.has("gone") {
+			t.Error("another project's clear during the check wins")
+		}
+		during = func() {}
+		if s.clear("gone"); s.has("gone") {
+			t.Error("a clear keeps the project")
+		}
+		if s.reload("gone"); !s.has("gone") {
+			t.Error("a reload after a clear is not stored")
+		}
+		if log.Len() != 0 {
+			t.Errorf("journal %q without a fault", log.String())
+		}
+		answer, code = false, "mark-rule"
+		if s.reload("a\nb"); log.String() != `removed mark of a\nb: not read: mark-rule`+"\n" {
+			t.Errorf("journal %q", log.String())
+		}
+	})
+	t.Run("a nil set", func(t *testing.T) {
+		var s *removedMarks
+		s.reload("gone")
+		s.clear("gone")
+		if s.has("gone") {
+			t.Error("a nil set has a project")
+		}
+	})
+}
+
+func TestRemovedMarksClearedByInputsRead(t *testing.T) {
+	raw, err := os.ReadFile("../managedprovision/testdata/inputs.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg ManagedConfig
+	tree := newRemovedTree(t, &cfg)
+	tree.folder("sample")
+	s := newRemovedMarks(func(string) (bool, string) { return true, "" }, t.Logf)
+	s.reload("sample")
+	s.reload("other")
+	read := s.clearing(cfg.readInputs)
+	role := mrRole(t, "sample")
+	fails := func(name string, want error) {
+		t.Helper()
+		if _, _, err := read(role); !errors.Is(err, want) || !s.has("sample") {
+			t.Errorf("%s: %v, want %v; marked %t", name, err, want, s.has("sample"))
+		}
+	}
+	fails("no file", managedprovision.ErrRule)
+	tree.put("sample", "lead.json", []byte("not an inputs file"))
+	fails("bad content", managedprovision.ErrInvalid)
+	tree.put("sample", "lead.json", raw)
+	m, got, err := read(role)
+	if err != nil || m.Project != "sample" || string(got) != string(raw) {
+		t.Fatalf("the read's results are not passed on: %q, %d bytes, %v", m.Project, len(got), err)
+	}
+	if s.has("sample") || !s.has("other") {
+		t.Errorf("after the read: sample %t, other %t", s.has("sample"), s.has("other"))
+	}
+}
+
+// unreadableDispatches is the registry with open dispatch entries that cannot
+// be read.
+type unreadableDispatches struct{ *leadregistry.Registry }
+
+func (unreadableDispatches) OpenDispatches() ([]leadregistry.DispatchEntry, error) {
+	return nil, errors.New("fixture: no reading")
+}
+
+// removedPicture is all the desk can see and act on but the member itself.
+type removedPicture struct {
+	Rows     []clientapi.DirectoryRow
+	Targets  []deskcontrol.TargetRef
+	Launches map[string]string
+	Ops      map[string][]string
+}
+
+// takeRemovedPicture reads the picture, whether alpha's row is marked and the
+// directory's aggregate target, which the picture holds by a fixed name.
+func takeRemovedPicture(t *testing.T, f *windowFixture) (p removedPicture, removed bool, aggregate string) {
+	t.Helper()
+	owner := f.x.r.owner()
+	p = removedPicture{Rows: f.m.rowsOf(owner), Targets: f.m.targetsOf(owner), Launches: map[string]string{}, Ops: map[string][]string{}}
+	if len(p.Rows) != 1 || p.Rows[0].Target != f.target {
+		t.Fatalf("rows = %+v, want alpha's", p.Rows)
+	}
+	removed, p.Rows[0].Removed = p.Rows[0].Removed, false
+	launch, known := managedDeskDirectory{f.m}.Launch(owner, deskcontrol.Target(f.target))
+	p.Launches[f.target] = fmt.Sprintf("%s %t", launch, known)
+	r := mrAsk(t, f.c, f.br, "", clientapi.OpHello)
+	var hello clientapi.ManagedHelloResult
+	if !r.OK || json.Unmarshal(r.Result, &hello) != nil {
+		t.Fatalf("hello = %+v", r)
+	}
+	for target, ops := range hello.Capabilities {
+		if !strings.HasPrefix(target, viewOpenTargetPrefix) {
+			if aggregate != "" {
+				t.Fatalf("two aggregate targets: %v", hello.Capabilities)
+			}
+			aggregate, target = target, "the directory"
+		}
+		p.Ops[target] = ops
+	}
+	if aggregate == "" || len(p.Ops) != 2 {
+		t.Fatalf("capabilities = %v", hello.Capabilities)
+	}
+	return p, removed, aggregate
+}
+
+func TestRemovedDeskTargetsUnchanged(t *testing.T) {
+	resting := func(r *mrRig) leadregistry.Intent {
+		r.t.Helper()
+		_, in := r.launch("alpha")
+		r.outcome("alpha", in, leadregistry.OutcomeFailed, "")
+		if _, err := r.reg.SetState(mrRole(r.t, "alpha"), leadregistry.StateChange{Epoch: in.Epoch, Expected: leadregistry.NoExpectation(),
+			State: leadregistry.StateStopped, Evidence: leadregistry.EvidenceObservation,
+			Reason: leadregistry.Reason{Code: "test-setup", Detail: "set by the test"}, Proof: "the fixture's proof"}); err != nil {
+			r.t.Fatal(err)
+		}
+		return in
+	}
+	for _, c := range []struct {
+		name     string
+		registry func(*mrRig) leadregistry.Intent
+		composed func(*windowFixture, assignment.LaunchID)
+		removed  bool
+	}{
+		{"resting", resting, func(*windowFixture, assignment.LaunchID) {}, true},
+		{"running", func(r *mrRig) leadregistry.Intent { _, in := r.requested("alpha"); return in },
+			func(*windowFixture, assignment.LaunchID) {}, false},
+		{"closing", resting, func(f *windowFixture, l assignment.LaunchID) {
+			f.m.drive.closer.pend(mrRole(f.t, "alpha"), l, leadlifecycle.RetireIfNeverSent, codeDaemonRestart)
+		}, false},
+		{"unreadable", resting, func(f *windowFixture, _ assignment.LaunchID) {
+			f.m.dir.registry = unreadableDispatches{f.m.reg}
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newControlRig(t)
+			r.define("alpha")
+			in := c.registry(r)
+			x := newMRRun(t, r)
+			withDrive(x, func() ([]byte, error) { return []byte("2"), nil })
+			x.cfg.EUID = func() int { return mrDaemonUID } // a started daemon fills it in itself
+			tree := newRemovedTree(t, &x.cfg)
+			tree.folder("alpha")
+			f := composeWindowFixture(t, x, fmt.Sprintf("launch/%d/%s", in.Epoch, in.ID))
+			c.composed(f, assignment.LaunchID{Epoch: in.Epoch, Intent: in.ID})
+			_, id := f.requestWindow()
+			f.approveWindow(id)
+
+			before, removed, plain := takeRemovedPicture(t, f)
+			ops := before.Ops[f.target]
+			for _, op := range []string{clientapi.OpBrakeStop, clientapi.OpWindowStatus, clientapi.OpLeadStop} {
+				if !slices.Contains(ops, op) {
+					t.Errorf("alpha's operations %v lack %s", ops, op)
+				}
+			}
+			if removed || f.m.removed.has("alpha") {
+				t.Fatal("alpha is marked before the mark")
+			}
+			tree.put("alpha", "lead.removed", nil)
+			f.m.removed.reload("alpha")
+			if !f.m.removed.has("alpha") {
+				t.Fatalf("the mark was not read\nlog:\n%s", x.log)
+			}
+			after, removed, marked := takeRemovedPicture(t, f)
+			if removed != c.removed {
+				t.Errorf("alpha's row is marked: %t, want %t", removed, c.removed)
+			}
+			if !reflect.DeepEqual(after, before) {
+				t.Errorf("the mark changes what the desk can act on:\n before %+v\n after  %+v", before, after)
+			}
+			if (marked != plain) != c.removed {
+				t.Errorf("the aggregate target was %q and is %q", plain, marked)
+			}
+			// The window of before the mark still answers for the target.
+			if s, _ := f.status(); s.Epoch == 0 {
+				t.Errorf("window status after the mark = %+v", s)
+			}
+		})
 	}
 }

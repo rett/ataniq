@@ -292,6 +292,8 @@ type managedDaemon struct {
 	drive         *managedDrive
 	holderSockets dialConfig
 	viewRelay     *ViewRelay
+	// removed is the projects root's mark names as removed.
+	removed *removedMarks
 
 	dir                              *DirectoryHandler
 	desk                             *deskcontrol.Desk
@@ -860,6 +862,13 @@ func (m *managedDaemon) launchClosed(role leadrole.Role, id assignment.LaunchID)
 // sees no seat before its address is reachable.
 func (m *managedDaemon) compose(ctx context.Context) {
 	m.dir = NewDirectoryHandler(m.reg, HomeDirectorySnapshots{View: m.home.View}, m.cfg.Instance, m.scope)
+	m.removed = newRemovedMarks(m.cfg.projectRemoved, m.logf)
+	var closing func(leadrole.Role) bool
+	if m.drive != nil {
+		closing = m.drive.closer.holds
+	}
+	m.dir.setRemovedPorts(m.removed.has, closing)
+	m.loadRemoved()
 	dir := managedDeskDirectory{m}
 	// The relay's MaxRelays is its default, one limit shared by every
 	// principal: there is one desk on the scratch machine.
@@ -881,7 +890,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		rootRecheck: m.cfg.RootRecheck, ctx: ctx, logf: m.logf}
 	planner := managedPlanner{plan: m.cfg.Plan}
 	if planner.plan == nil && m.cfg.SandboxInputs != "" {
-		source := newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, m.cfg.readInputs, m.cfg.Instance.Authority, m.logf)
+		source := newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, m.removed.clearing(m.cfg.readInputs), m.cfg.Instance.Authority, m.logf)
 		planner.plan, planner.boundFacts = source.plan, source.boundFacts
 	}
 	if d := m.drive; d != nil {
