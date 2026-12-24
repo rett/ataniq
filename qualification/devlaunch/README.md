@@ -1889,7 +1889,7 @@ update mode prints none of them.
 exited 0 and no step of the sign-in. For a Claude lead the kit prints them after
 `sign-in-check`, right before the stamp, but the lead types them right after
 `prepare`, before `off-check` and the owner's sign-in. A stop in one of them (a
-project's folder that exists, a host whose systemd-tmpfiles knows no age prefix,
+project's folder that exists, a host where the dry run of the age rule fails,
 too little space) then comes while no login is on the host.
 
 - `recordings`: `install -d` makes the recordings folder and the switch folder
@@ -1933,9 +1933,10 @@ too little space) then comes while no login is on the host.
   the file's owner and mode, `systemd-tmpfiles --clean --dry-run` over this file
   alone, which on the day of the step lists nothing, since no file is 30 days
   old, and names a line it cannot parse, and the clean timer, which must be
-  `static` and `active` (it runs 15 minutes after boot and then once a day). A
-  host whose systemd-tmpfiles knows no age prefix must not keep the file: the
-  lead removes it and stops. The kit starts and reloads nothing. The form was
+  `static` and `active` (it runs 15 minutes after boot and then once a day). The
+  dry run needs systemd 256 or later. A host where it fails, on the option or on
+  a line of the file, must not keep the file: the lead removes it and stops. The
+  kit starts and reloads nothing. The form was
   tried on the scratch machine with a throwaway folder: the dry run named a
   segment file 40 days old, one that had been read that day, and an old capture
   file two levels down, and neither period file; a real clean there removed

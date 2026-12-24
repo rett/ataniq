@@ -5194,7 +5194,8 @@ func dlakRecWords(t *testing.T) {
 				"The desk shows a recording word for this project only once the configuration kit's desk.conf with the recordings line is installed."},
 			"recordings-age": {"the age rule also removes capture files 30 days after their last write", "so a quiet month does not start a new week",
 				"on the day of the step the dry run lists nothing, because no file is 30 days old", "names a line it cannot parse",
-				"the first command fails at test ! -e: that is expected", "A host whose systemd-tmpfiles knows no age-by prefix must not keep this file",
+				"the first command fails at test ! -e: that is expected", "The dry run needs systemd 256 or later",
+				"A host where the dry run fails, on the option or on a line of the file, must not keep this file",
 				"The second must print 0:0 644 regular file.", "The fourth must print static and the fifth active", "Nothing here starts or reloads a unit"},
 			"recordings-on":     {"The file holds a length, never an end date", "the week starts with the project's first segment, not with this step", "Removing the file stops a recording within a minute.", "must print 0:0 644 regular file."},
 			"recordings-off":    {"The recorder stops within a minute."},
@@ -5247,10 +5248,14 @@ func dlakRecGuide(t *testing.T) {
 		t.Errorf("the agent kit's section holds the fixed words %d times, want once", strings.Count(flat, dlakRecordingWords))
 	}
 	for _, want := range []string{"### Recordings and the capture", "Both profiles print the sixteen steps of this table.",
-		"\n  e " + dlakConstsOf(t).recordings + "/* - - - m:30d\n", dlakTmpfiles, "the lead types them right after `prepare`, before `off-check` and the owner's sign-in"} {
+		"\n  e " + dlakConstsOf(t).recordings + "/* - - - m:30d\n", dlakTmpfiles, "the lead types them right after `prepare`, before `off-check` and the owner's sign-in",
+		"The dry run needs systemd 256 or later."} {
 		if !strings.Contains(flat, want) && !strings.Contains(readme, want) {
 			t.Errorf("the README's agent kit section does not say: %s", want)
 		}
+	}
+	if strings.Contains(flat, "knows no age") {
+		t.Error("the README's agent kit section still blames a missing age prefix for a failed dry run")
 	}
 	if frag := strings.Join(strings.Fields(string(dlakRead(t, "changelog.d/security-recordings-folder-hidden.md"))), " "); strings.Contains(frag, "nothing records yet") {
 		t.Error("the security fragment still says that nothing records yet")
