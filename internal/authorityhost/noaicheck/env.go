@@ -425,7 +425,9 @@ func (c *Checker) envFileGlob(rel string, found func(rel string)) bool {
 // oddBracket matches a bracket of a glob that path.Match does not read as
 // every shell does: a negated one ([!a], which path.Match reads literally,
 // and [^a], which some shells do), and one with a class, a collating symbol
-// or an equivalence class ([[:alpha:]], [[.a.]], [[=a=]]).
+// or an equivalence class ([[:alpha:]], [[.a.]], [[=a=]]). It does not tell
+// a quoted or escaped character of a profile's glob from a plain one, since
+// srcWord keeps no quoting: [0\]b]* is read as [0]b]*, another pattern.
 var oddBracket = regexp.MustCompile(`\[[!^:]|\[[^]]*\[[:.=]`)
 
 // isGlob reports whether s holds a character of a glob pattern.
