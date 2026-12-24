@@ -18,8 +18,14 @@ import (
 var (
 	// ErrNotVerified means that the newest verification record for the tip
 	// is missing, or is not a clean pass. A later failed run withdraws an
-	// earlier pass.
+	// earlier pass. Another run may bring the pass that is missing.
 	ErrNotVerified = errors.New("intake: the tip has no passing verification")
+	// ErrCheckFailed means that a check of the policy failed on the files of
+	// the tip ([VerificationRecord.FinalFailure]), on this commit or another
+	// with the same tree. It is final: no later run of the same policy takes
+	// it back, so this is not an [ErrNotVerified]. Nothing was moved and no
+	// record was written. Only an intake under a policy has this error.
+	ErrCheckFailed = errors.New("intake: a check of the policy failed on these files, and that is final")
 	// ErrNotOrdinary means that an integration asked for with [FormOrdinary]
 	// is not one: its review is not the strict one, its sign-off names a
 	// path, or the fresh review flags a path. Nothing was moved and no record
@@ -103,7 +109,9 @@ type IntegrateRequest struct {
 	// is refused before anything is done. The newest verification record must
 	// name the same policy ([VerificationRecord.PolicyDigest]), else
 	// [ErrNotVerified]: a pass made without the policy, or under another one,
-	// does not count, even with the same gates. Integrate holds FormOrdinary to
+	// does not count, even with the same gates. No record of the project may
+	// be a failed check of that policy on the files of the tip, else
+	// [ErrCheckFailed], in both forms. Integrate holds FormOrdinary to
 	// what it says, as far as the review shows it: Review.Strict must be set,
 	// SignOff.Paths must be empty and the fresh review must flag nothing, else
 	// [ErrNotOrdinary]. The bounds of a small change and the targets are the
@@ -138,14 +146,18 @@ type IntegrateRequest struct {
 //     must flag no path, whatever the sign-off names, else [ErrNotOrdinary];
 //     that a review of this form is strict and its sign-off names no path is
 //     checked before step 1.
-//  4. The newest verification record of the store for this project and tip
+//  4. With req.PolicyDigest, no verification record of the project may be a
+//     failed check of that policy on the files of the tip, whatever came
+//     after it, whichever commit with the same tree it was made for and
+//     whatever its mode, else [ErrCheckFailed] ([Store.FailedCheck]). Then
+//     the newest verification record of the store for this project and tip
 //     must be a clean pass, else [ErrNotVerified]. Without req.PlanDigest any
 //     passing record for the project and the tip counts, whatever gates it
 //     ran; with it, the newest record must have that plan, else
 //     [ErrNotVerified]; with req.PolicyDigest it must also have been made
-//     under that policy, else [ErrNotVerified]. Only the newest record is
-//     looked at, so a later run made without the policy takes the place of an
-//     earlier pass under it. In merge mode
+//     under that policy, else [ErrNotVerified]. For the pass only the newest
+//     record is looked at, so a later run made without the policy takes the
+//     place of an earlier pass under it. In merge mode
 //     only a merge-mode record counts, one whose merge is the tip and whose
 //     base is the review's base, the tip the target is at; a lead-mode
 //     record of the same commit id, and a merge record made against
@@ -245,6 +257,20 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 	if err := rev.CheckSignOff(req.SignOff); err != nil {
 		return IntakeRecord{}, err
 	}
+	if req.PolicyDigest != "" {
+		tree, err := TreeOf(ctx, src, rev.Tip)
+		if err != nil {
+			return IntakeRecord{}, err
+		}
+		failed, found, err := req.Store.FailedCheck(req.Project, req.PolicyDigest, rev.Tip, tree)
+		if err != nil {
+			return IntakeRecord{}, err
+		}
+		if found {
+			return IntakeRecord{}, fmt.Errorf("%w: the run on commit %s, started at %s, ended with exit status %d",
+				ErrCheckFailed, failed.Tip, failed.Started.UTC().Format(time.RFC3339), failed.Exit)
+		}
+	}
 	ver, err := NewestVerification(req.Store, req.Project, rev)
 	if err != nil {
 		return IntakeRecord{}, err
@@ -305,9 +331,10 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 // Only records of the review's mode count: in lead mode the records that are
 // not merge records; in merge mode the merge records whose base is the
 // review's base. The other records are not evidence for this review, so they
-// neither stand for it nor withdraw a pass. It is the lookup of [Integrate]
-// step 4, for a command that shows the pass before the sign-off; Integrate
-// reads it again itself.
+// neither stand for it nor withdraw a pass. It is the lookup of the pass in
+// [Integrate] step 4, for a command that shows the pass before the sign-off;
+// Integrate reads it again itself. It does not look for an earlier failed
+// check, which is final under a policy: [Store.FailedCheck] does.
 func NewestVerification(st *Store, project string, rev *Review) (VerificationRecord, error) {
 	tip := rev.Tip
 	all, err := st.Verifications(tip)

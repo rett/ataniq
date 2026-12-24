@@ -282,6 +282,17 @@ func (v VerificationRecord) passing() bool {
 	return v.Passed && v.Exit == 0 && v.Stopped == "" && !v.OutputCut
 }
 
+// FinalFailure reports whether the record is a failed check of a policy, which
+// no later run on the same files under the same policy takes back
+// ([ErrCheckFailed]): the run was made under a policy and ended by itself with
+// a status other than 0 after a gate had begun, also when its output was cut.
+// A run that was stopped, one that ended before its first gate, and one with
+// status 0 that is no clean pass gave no verdict, and may be repeated. A record
+// that does not say NoGateRan counts as one whose gates began.
+func (v VerificationRecord) FinalFailure() bool {
+	return v.PolicyDigest != "" && v.Stopped == "" && v.Exit != 0 && !v.NoGateRan
+}
+
 type intakeJSON struct {
 	Version      int                `json:"version"`
 	Time         time.Time          `json:"time"`
