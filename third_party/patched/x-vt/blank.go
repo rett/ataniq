@@ -42,7 +42,9 @@ import (
 //   - The marks move with their lines (moveLines).
 //   - What reads the cells of a line from the buffer first writes it
 //     (CellAt, the state, the text and the recount of the links, which skips
-//     a marked line with no link, as none of its cells has one).
+//     a marked line with no link, as none of its cells has one). A line that
+//     is marked whole goes to the scrollback from its mark (saveLines),
+//     without being read or written.
 //
 // A cell that is read through the pointer CellAt returns must not be written
 // through it: the marks would not know. Nothing in the emulator does, and
