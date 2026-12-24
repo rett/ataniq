@@ -47,7 +47,8 @@ The code is in `cmd/ataniq-intake` and in these packages: `internal/mirror`
 (the mirror and the fetch), `internal/intake` (review, sign-off, records and
 integration), `internal/intake/verify` (the gates),
 `internal/intake/execconfig` (the execution-config set),
-`internal/intake/policy` (the owner's policy file of a remote fetch),
+`internal/intake/policy` (the project's policy file, and its verdict whether
+a change is ordinary or comes to the owner first),
 `internal/intake/screen` (the screen of what a remote fetch brought) and
 `internal/exchange` (git environment, sandbox plan, safe file access, text
 escaping, bounded processes, and the two halves of a remote fetch with the
@@ -478,8 +479,8 @@ It prints:
 
 - the base and tip commit ids and the **review digest**, a hash over the base,
   the tip, the two ref names, the changed paths with their modes and ids, and
-  the flags (kind, path and matching pattern). A change in any of them changes
-  the digest;
+  the flags (kind, path and matching pattern). Under a policy it also covers
+  the policy's digest. A change in any of them changes the digest;
 - the commits between the base and the tip, newest first;
 - the changed paths of the net change, with status and modes;
 - with the optional `--records DIR`, the newest three verification records of
@@ -533,16 +534,37 @@ commits with `git rev-list`, checks the size of each object with
   of the call and the caller's context are checked between the commits that
   are parsed, so a branch of such commits is refused when the time is used up.
 
-A path can carry several flags. These are the kinds (`odd-path` is for the merge mode only, see [merge mode](#merge-mode-of-verification)):
+**Under a policy.** `review --policy FILE` reviews the change under the
+project's intake policy, the file that root owns (see
+[a remote source](#a-remote-source)). A policy that cannot be read, or is for
+another project or role, is refused ("refused: policy"). The execution-config
+rules are then the policy's, the built-in ones and its `owner_first` patterns,
+so `--path-rule` does not go with it. A changed path that is not on the
+policy's `ordinary` list is flagged, and so are an executable file and an odd
+path. After "Needs your sign-off", and before the patch of `--diff`, the review
+prints the policy's digest and a verdict: `Verdict: ordinary`, or
+`Verdict: needs-owner:` and each reason that applies, with its count. The exit
+status is 0 in both cases. The reasons, in the order they are printed:
+
+| Reason | What it counts |
+| --- | --- |
+| `flagged` | The flags of the review, of any kind. |
+| `binary` | The changed files that are binary. |
+| `too-large` | The bounds of the policy's small change that are passed: commits, paths, bytes of patch, and bytes of the largest new file. A change too large to measure passes the bound it was measured for. |
+| `target` | 1 when the policy does not allow the upstream branch as a target. |
+| `gates` | 1 when the pass ran other gates than the policy's. |
+| `no-pass` | 1 when the newest verification of the tip is not a clean pass made under this very policy. Without `--records` the review sees no pass, and this reason is always there. |
+
+A path can carry several flags. These are the kinds:
 
 | Kind | Why it exists |
 | --- | --- |
-| `exec-config` | The path is in the execution-config set (see [the next section](#the-execution-config-set)). Code at that path can run as the owner when the tree is next used without a sandbox. |
+| `exec-config` | The path is in the execution-config set (see [the next section](#the-execution-config-set)). Code at that path can run as the owner when the tree is next used without a sandbox. Under a policy also: the path is not on the policy's `ordinary` list, or the entry is, or was, an executable file. |
 | `symlink` | The entry is, or was, a symbolic link. A link can make a checkout reach an execution-config path through another name. |
 | `submodule` | The entry is, or was, a submodule. A submodule fetches and runs other code. |
 | `aliased` | A symbolic link whose own path is execution config stands for a folder, and this path lies in that folder. A link that points out of the repository, at an absolute path, or through too long a chain of links, is flagged on its own path. |
-| `history-only` | The path is execution config, a link or a submodule, or lies in a folder that a link stands for, in the change of some commit of the branch, and the net change does not show it: it was added and removed again, or changed and changed back, or it was a link or a submodule in a commit and is neither at the tip. It still enters upstream history, so it needs a sign-off too. |
-| `odd-path` | The matcher cannot be trusted with the path: it holds bytes that are not UTF-8, a control or format character, a colon, a `~` followed by a digit, or it is not in Unicode normalization form C, so another file system could read it as a different name. Merge mode only: the review of a merge the host built flags it, and the review of a lead branch never does. |
+| `history-only` | The path is execution config, a link or a submodule, or lies in a folder that a link stands for, in the change of some commit of the branch, and the net change does not show it: it was added and removed again, or changed and changed back, or it was a link or a submodule in a commit and is neither at the tip. It still enters upstream history, so it needs a sign-off too. Under a policy also a path that is not on the `ordinary` list, or an executable file, that only a commit of the branch shows. |
+| `odd-path` | The matcher cannot be trusted with the path: it holds bytes that are not UTF-8, a control or format character, a colon, a `~` followed by a digit, or it is not in Unicode normalization form C, so another file system could read it as a different name. The review of a merge the host built flags it (see [merge mode](#merge-mode-of-verification)), and so does a review under a policy, of a lead branch too. The review of a lead branch without a policy does not. |
 
 ### verify
 
@@ -567,10 +589,17 @@ ends the run.
   code is correct, safe or free of hostile behaviour. A line
   `ataniq-verify: gate NAME` in the output can be imitated by a gate and
   proves nothing.
+- **Under a policy.** `verify --policy FILE` runs exactly the gates of the
+  project's policy, in its order, so `--gate` does not go with it. The template
+  must be the one whose SHA-256 the policy names: another one is refused
+  ("refused: template") before anything runs. The output has the policy's
+  digest after the line of the gates, and the record holds it. It says which
+  policy the command was given; a run made without `--policy`, with the same
+  gates, has none and does not count under the policy.
 - **The records.** The result is written to the records folder as a JSON file
   named `<UTC time>-verification-<id>.json`. It holds the project, the lead ref,
-  the tip, the gates, the digest of the plan, the outcome and the hash and
-  length of the output. The raw output, if there was any, is written beside it
+  the tip, the gates, the digest of the plan, the digest of the policy when
+  there was one, the outcome and the hash and length of the output. The raw output, if there was any, is written beside it
   with the suffix `.out`. Nothing ever overwrites or deletes a record. The
   command prints the outcome and the last 40 lines of the output, escaped. A
   failed run is recorded too: the newest record decides, so a later failure

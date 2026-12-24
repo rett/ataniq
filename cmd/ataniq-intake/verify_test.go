@@ -38,6 +38,22 @@ func TestVerifyStoresTheGatesAsShellCommands(t *testing.T) {
 	}
 }
 
+// TestGateArgumentWords: what --gate says of an argument it refuses. The
+// rule for the name and the command is verify.ShellGate's, with its words.
+func TestGateArgumentWords(t *testing.T) {
+	for arg, want := range map[string]string{
+		"true":   "--gate: write NAME=COMMAND, where NAME is a lower-case letter or digit followed by letters, digits or dashes",
+		"Bad=x":  "--gate: a gate's name is a lower-case letter or digit followed by letters, digits or dashes",
+		"a=":     "--gate: gate a: the command must not be empty or hold a NUL byte or a newline",
+		"a=x\ny": "--gate: gate a: the command must not be empty or hold a NUL byte or a newline",
+	} {
+		var ue *usageError
+		if _, err := parseGate(arg); !errors.As(err, &ue) || ue.msg != want {
+			t.Errorf("%q: %v, want the usage error %q", arg, err, want)
+		}
+	}
+}
+
 func TestVerifyThatDoesNotPassExitsOne(t *testing.T) {
 	cases := map[string]struct {
 		res  boundedexec.Result

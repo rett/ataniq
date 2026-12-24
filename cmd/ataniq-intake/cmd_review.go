@@ -1,12 +1,14 @@
 package main
 
 import (
+	"flag"
 	"strings"
 
 	"ataniq/internal/exchange/leadtext"
 	"ataniq/internal/exchange/sandboxplan"
 	"ataniq/internal/intake"
 	"ataniq/internal/intake/execconfig"
+	"ataniq/internal/intake/policy"
 )
 
 // maxShownVerifications is the most verification records that review shows
@@ -35,9 +37,9 @@ func (e *env) cmdReview(args []string) int {
 	var c common
 	c.bind(fs)
 	var (
-		role, branch, target, records string
-		rules                         listFlag
-		diff                          bool
+		role, branch, target, records, policyPath string
+		rules                                     listFlag
+		diff                                      bool
 	)
 	fs.StringVar(&role, "role", "", "")
 	fs.StringVar(&branch, "branch", "", "")
@@ -45,9 +47,12 @@ func (e *env) cmdReview(args []string) int {
 	fs.Var(&rules, "path-rule", "")
 	fs.BoolVar(&diff, "diff", false, "")
 	fs.StringVar(&records, "records", "", "")
+	fs.StringVar(&policyPath, "policy", "", "")
 	if code, done := e.parse("review", fs, args); done {
 		return code
 	}
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	if err := e.check(c); err != nil {
 		return e.fail("review", err)
 	}
@@ -66,6 +71,13 @@ func (e *env) cmdReview(args []string) int {
 	if err != nil {
 		return e.fail("review", err)
 	}
+	underPolicy, err := policyForm(given, policyPath)
+	if err != nil {
+		return e.fail("review", err)
+	}
+	if underPolicy && given["path-rule"] {
+		return e.fail("review", usagef("--path-rule does not go with --policy: the rules are the policy's"))
+	}
 	tipRef, baseRef, err := refs(role, b, t)
 	if err != nil {
 		return e.fail("review", err)
@@ -76,6 +88,14 @@ func (e *env) cmdReview(args []string) int {
 		if err := owned("records", records, c.state); err != nil {
 			return e.fail("review", err)
 		}
+	}
+	req := intake.Request{BaseRef: baseRef, TipRef: tipRef, Rules: set}
+	var pol *policy.Policy
+	if underPolicy {
+		if pol, err = e.projectPolicy(policyPath, c.project, role); err != nil {
+			return e.fail("review", err)
+		}
+		req = policyRequest(pol, baseRef, tipRef)
 	}
 	m, err := e.mirrorOf(c)
 	if err != nil {
@@ -89,9 +109,15 @@ func (e *env) cmdReview(args []string) int {
 		defer store.Close()
 	}
 	src := sourceOf(e, m)
-	rev, err := intake.Inspect(e.ctx, src, intake.Request{BaseRef: baseRef, TipRef: tipRef, Rules: set})
+	rev, err := intake.Inspect(e.ctx, src, req)
 	if err != nil {
 		return e.fail("review", err)
+	}
+	var v policy.Verdict
+	if pol != nil {
+		if v, err = e.policyVerdict(src, rev, pol, store); err != nil {
+			return e.fail("review", err)
+		}
 	}
 
 	var vers []intake.VerificationRecord
@@ -127,6 +153,10 @@ func (e *env) cmdReview(args []string) int {
 		printVerifications(p, vers)
 	}
 	printSignOff(p, rev, rules)
+	if pol != nil {
+		p.f("Policy digest: %s", pol.Digest())
+		p.f("Verdict: %s", verdictText(v))
+	}
 	if diff {
 		p.f("%s", heading("Patch of the change"))
 		p.f("The first line below is the command's own. The rest is the patch.")

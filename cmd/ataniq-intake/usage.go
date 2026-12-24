@@ -152,7 +152,7 @@ mirror. Names from a lead are printed escaped.
 `,
 	"review": `Usage: ataniq-intake review --state DIR --project NAME --role ROLE --branch BRANCH
                            --target TARGET [--path-rule PATTERN]... [--diff]
-                           [--records DIR]
+                           [--records DIR] [--policy FILE]
 
 Review the lead branch ROLE/BRANCH against the upstream branch TARGET. Nothing
 is checked out. It prints the base and tip commit ids, the review digest, the
@@ -180,14 +180,34 @@ lead has to commit the branch again.
   --diff              also print the sanitised patch of the change, after its
                       own heading, not indented and with tabs kept (the one
                       exception to the indented lead text)
+  --policy FILE       review under the project's intake policy, owned by root.
+                      Its rules hold (so --path-rule does not go with it), a
+                      path that is not on its ordinary list and an executable
+                      file are flagged as exec-config, an odd path as odd-path,
+                      and the digest covers the policy. A policy that cannot be
+                      read, or is for another project or role, is refused.
+
+Under a policy the review also prints the policy's digest and a verdict:
+"Verdict: ordinary", or "Verdict: needs-owner: " and each reason that applies
+with its count. The exit status is 0 in both cases. The reasons:
+
+  flagged    flags of the paths under "Needs your sign-off"
+  binary     changed files that are binary
+  too-large  bounds of the policy that the change passes, of commits, paths,
+             bytes of patch and bytes of the largest new file; a change too
+             large to measure passes them
+  target     the policy does not allow the upstream branch as a target
+  gates      the pass ran other gates than the policy's
+  no-pass    the newest verification of the tip is no clean pass made under this
+             policy, or --records was not given
 
 Names and paths are printed escaped, and the command unescapes what you type
 for --branch, --target and --accept-path, so that a name with odd bytes can be
 named exactly.
 `,
 	"verify": `Usage: ataniq-intake verify --state DIR --project NAME --role ROLE --branch BRANCH
-                           --gate NAME=COMMAND... --sandbox FILE --records DIR --work DIR
-                           [--timeout D]
+                           {--gate NAME=COMMAND... | --policy FILE} --sandbox FILE
+                           --records DIR --work DIR [--timeout D]
 
 Run the gates on the tip of the lead branch in the verification sandbox of the
 template FILE, in a scratch clone taken from the mirror. Each COMMAND is run
@@ -204,6 +224,11 @@ folder and the outcome and the tail of the output are printed, escaped.
   --work DIR           your work folder for the scratch folders: absolute,
                        mode 0700, outside the state root (required)
   --timeout D          time limit of the whole run, such as 30m
+  --policy FILE        run exactly the gates of the project's intake policy,
+                       owned by root, with the template that it names; another
+                       template is refused before anything runs. The record
+                       holds the policy's digest, which is printed too. Without
+                       it at least one --gate is required.
 
 Exit status 0 only for a pass. A pass is evidence, not proof.
 `,

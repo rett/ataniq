@@ -150,13 +150,9 @@ func (e *env) cmdFetch(args []string) int {
 // lower one), and its numbers, login names and markers make the screen.
 // Nothing runs before it returns.
 func (e *env) remoteRequest(path, sandbox string, c common, req *mirror.FetchRequest) (*policy.Policy, error) {
-	pol, err := e.deps.loadPolicy(path)
+	pol, err := e.projectPolicy(path, c.project, req.Role)
 	if err != nil {
-		return nil, refusalf("refused: policy: %s", strings.TrimPrefix(err.Error(), "policy: "))
-	}
-	if pol.Project() != c.project || pol.Role() != req.Role {
-		return nil, refusalf("refused: policy: it is for the project %s and the role %s, not for this fetch",
-			quote(pol.Project()), quote(pol.Role()))
+		return nil, err
 	}
 	planner, err := e.policyPlanner(sandbox, c.state, pol)
 	if err != nil {

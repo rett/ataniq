@@ -40,6 +40,13 @@
 // The owner's working checkout is never touched. It gets the commits by its
 // own fetch from the mirror.
 //
+// With --policy, review and verify work under a project's intake policy, a
+// file that root owns (package policy): the review flags every path that is
+// not on the policy's list of ordinary paths and says whether the change is
+// ordinary or the owner's, with the reasons, and verify runs exactly the
+// policy's gates with the template that it names. The flag selects the form by
+// being given; without it both work as they do without a policy.
+//
 // Before the sign-off, review shows the gates of the verification records of
 // the tip when it is given the records folder, and after an integration the
 // gates of the verification that allowed it are shown, so that the owner sees
@@ -51,7 +58,7 @@
 // (sign-off incomplete, not verified, moved, nothing to integrate, a limit, a
 // hostile tree, a commit that names an encoding other than UTF-8 or is not in
 // the form git writes, a template path that exists on the host, busy, no
-// usable sandbox); 2 usage; 3 any other failure, among them an update whose
+// usable sandbox, a policy or a template that is refused); 2 usage; 3 any other failure, among them an update whose
 // outcome is unknown: the owner looks at the upstream branch with branches
 // before trying again.
 //

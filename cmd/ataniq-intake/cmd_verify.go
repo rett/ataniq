@@ -21,16 +21,18 @@ const (
 )
 
 // parseGate reads one --gate argument, NAME=COMMAND. The command runs as
-// /bin/sh -c COMMAND inside the verification sandbox.
+// /bin/sh -c COMMAND inside the verification sandbox. verify.ShellGate holds
+// the rule for the two parts, as it does for the gates of a policy.
 func parseGate(v string) (verify.Gate, error) {
 	name, command, ok := strings.Cut(v, "=")
-	if !ok || !sandboxplan.ValidName(name) {
+	if !ok {
 		return verify.Gate{}, usagef("--gate: write NAME=COMMAND, where NAME is a lower-case letter or digit followed by letters, digits or dashes")
 	}
-	if command == "" || strings.ContainsAny(command, "\x00\n") {
-		return verify.Gate{}, usagef("--gate %s: the command must not be empty or hold a NUL byte or a newline", name)
+	g, err := verify.ShellGate(name, command)
+	if err != nil {
+		return verify.Gate{}, usagef("--gate: %s", strings.TrimPrefix(err.Error(), "verify: "))
 	}
-	return verify.Gate{Name: name, Argv: []string{"/bin/sh", "-c", command}}, nil
+	return g, nil
 }
 
 // cmdVerify runs the gates on a lead branch in the verification sandbox and
@@ -40,9 +42,9 @@ func (e *env) cmdVerify(args []string) int {
 	var c common
 	c.bind(fs)
 	var (
-		role, branch, sandbox, records, work string
-		gates                                listFlag
-		timeout                              time.Duration
+		role, branch, sandbox, records, work, policyPath string
+		gates                                            listFlag
+		timeout                                          time.Duration
 	)
 	fs.StringVar(&role, "role", "", "")
 	fs.StringVar(&branch, "branch", "", "")
@@ -51,6 +53,7 @@ func (e *env) cmdVerify(args []string) int {
 	fs.StringVar(&records, "records", "", "")
 	fs.StringVar(&work, "work", "", "")
 	fs.DurationVar(&timeout, "timeout", 0, "")
+	fs.StringVar(&policyPath, "policy", "", "")
 	if code, done := e.parse("verify", fs, args); done {
 		return code
 	}
@@ -66,7 +69,14 @@ func (e *env) cmdVerify(args []string) int {
 	if err != nil {
 		return e.fail("verify", err)
 	}
-	if len(gates) == 0 {
+	underPolicy, err := policyForm(given, policyPath)
+	if err != nil {
+		return e.fail("verify", err)
+	}
+	if underPolicy && given["gate"] {
+		return e.fail("verify", usagef("--gate does not go with --policy: the gates are the policy's"))
+	}
+	if !underPolicy && len(gates) == 0 {
 		return e.fail("verify", usagef("at least one --gate NAME=COMMAND is required"))
 	}
 	var plan []verify.Gate
@@ -92,8 +102,20 @@ func (e *env) cmdVerify(args []string) int {
 	if err := separate("records", records, "work", work); err != nil {
 		return e.fail("verify", err)
 	}
-	planner, err := e.planner(sandbox, c.state)
-	if err != nil {
+	var (
+		planner      sandboxplan.Planner
+		policyDigest string
+	)
+	if underPolicy {
+		pol, err := e.projectPolicy(policyPath, c.project, role)
+		if err != nil {
+			return e.fail("verify", err)
+		}
+		if planner, err = e.policyPlanner(sandbox, c.state, pol); err != nil {
+			return e.fail("verify", err)
+		}
+		plan, policyDigest = pol.Gates(), pol.Digest()
+	} else if planner, err = e.planner(sandbox, c.state); err != nil {
 		return e.fail("verify", err)
 	}
 	tipRef, err := mirror.LeadRef(role, b)
@@ -127,6 +149,8 @@ func (e *env) cmdVerify(args []string) int {
 		Runner:   e.deps.Runner,
 		WorkRoot: work,
 		Limits:   verify.Limits{Timeout: timeout},
+
+		PolicyDigest: policyDigest,
 	})
 	// A run that started has a result, also when its folders could not be
 	// removed afterwards. The result is stored whatever it says: a failure
@@ -151,6 +175,9 @@ func (e *env) cmdVerify(args []string) int {
 	p.f("%s%s/%s", indent, leadtext.Escape(role), leadtext.Escape(b))
 	p.f("Tip: %s", res.Tip)
 	p.f("Gates: %d, plan digest %s", len(plan), res.PlanDigest)
+	if policyDigest != "" {
+		p.f("Policy digest: %s", policyDigest)
+	}
 	if res.Passed {
 		p.f("Outcome: pass")
 	} else {
