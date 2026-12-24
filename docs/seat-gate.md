@@ -1376,7 +1376,8 @@ At the daemon's start:
 At the seat's start (exit 2 with a message on standard error): `--gate-pin-file:`
 followed by "cannot be read, or is a link", "is writable by group or other" or "does
 not hold exactly one fingerprint of 64 lower-case hex digits"; `--origin-file:`
-followed by "file does not exist", "the first line is empty", "ownerlocal: the file
+followed by "file does not exist", "the first line is empty", "the first line is not an
+origin", "ownerlocal: the file
 is not a regular file" (a link too), "ownerlocal: the file is larger than 1 KiB",
 "ownerlocal: the file can be written by its group or by others" or "ownerlocal: the
 file cannot be read" (for example, the seat's user may not read it); `--identity:`

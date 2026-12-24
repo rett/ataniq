@@ -341,6 +341,10 @@ func parse(args []string, errout io.Writer) (o options, code int, ok bool) {
 	}
 	u, err := url.Parse(o.origin)
 	if err != nil || u.Hostname() == "" {
+		if o.originFile != "" {
+			// Name the flag that was given, and never its content.
+			return fail("--origin-file: the first line is not an origin")
+		}
 		return fail("--origin is not an origin")
 	}
 	if o.rpid == "" {
