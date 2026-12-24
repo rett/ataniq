@@ -255,6 +255,21 @@ func TestDeskRecordingsRowWords(t *testing.T) {
 				t.Fatalf("%q", label)
 			}
 
+			// The next tick lists again. An answer that changes nothing
+			// publishes no screen, since each new one drains typed keys; a
+			// changed answer publishes exactly one.
+			for _, tc := range []struct {
+				answer string
+				want   int
+			}{{recordingOn, 0}, {recordingNone, 1}, {recordingOn, 1}} {
+				w.next() // the tick's screen
+				lister.started(t, "tools", *f.row.Launch)
+				lister.answer("tools", tc.answer)
+				if n := w.published(); n != tc.want || w.screen.recordingText() != tc.answer {
+					t.Fatalf("answer %q: %d screens showing %q, want %d", tc.answer, n, w.screen.recordingText(), tc.want)
+				}
+			}
+
 			// After j the new row shows nothing until its own answer, and
 			// never the first row's text.
 			w.press('j')
@@ -275,15 +290,51 @@ func TestDeskRecordingsRowWords(t *testing.T) {
 			w.press('j')
 			lister.answer("tools", recordingOn)
 			lister.started(t, "other", *other.Launch)
-			w.next()
-			if w.screen.row().Target != other.Target || w.screen.recordingText() != "" {
-				t.Fatalf("showed the answer of the other row: %q", w.screen.recordingText())
+			// The dropped answer changed nothing, so no screen came.
+			if n := w.published(); n != 0 || w.screen.row().Target != other.Target || w.screen.recordingText() != "" {
+				t.Fatalf("%d screens; showed the answer of the other row: %q", n, w.screen.recordingText())
 			}
 			last := recordedAt(time.Now())
 			lister.answer("other", last)
 			w.waitRecording(t, last)
 			if label := w.screen.painted(testRows, testCols)[1]; !strings.HasPrefix(label, last+"   2/2   other/lead") {
 				t.Fatalf("%q", label)
+			}
+		})
+	})
+
+	t.Run("a listing of an earlier connection", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			lister := newHeldLister()
+			defer lister.releaseAll()
+			src := newRecordings("/nonexistent", 0)
+			src.read = lister.read
+			s := rowWordScreen(t).deskState
+			earlier := recordingWatch{src: src}
+			earlier.poll(&s, time.Now())
+			lister.started(t, "tools", *s.row().Launch)
+			time.Sleep(400 * time.Millisecond)
+			// The connection after a reconnect cannot list while that one
+			// runs, and wakes at its deadline, not at the next tick.
+			later := recordingWatch{src: src}
+			st := s
+			later.poll(&st, time.Now())
+			if later.result != nil || later.late == nil || st.recordingText() != "" {
+				t.Fatalf("result %v, deadline %v, text %q", later.result, later.late, st.recordingText())
+			}
+			began := time.Now()
+			<-later.late
+			if waited := time.Since(began); waited != recordingDeadline-400*time.Millisecond {
+				t.Fatalf("woke after %v", waited)
+			}
+			if !later.expire(&st, time.Now()) || st.recordingText() != recordingUnknown {
+				t.Fatalf("at the deadline: %q", st.recordingText())
+			}
+			if later.expire(&st, time.Now()) {
+				t.Error("a second deadline with nothing new reported a change")
+			}
+			if n := lister.count(); n != 1 {
+				t.Fatalf("%d listings ran", n)
 			}
 		})
 	})
@@ -336,6 +387,22 @@ func (w *controlWorker) waitRecording(t *testing.T, want string) {
 		w.next()
 	}
 	t.Fatalf("the row shows %q, want %q", w.screen.recordingText(), want)
+}
+
+// published waits until every goroutine of the bubble is blocked and takes
+// the screens the worker published meanwhile, and returns how many came.
+func (w *controlWorker) published() int {
+	w.t.Helper()
+	n := 0
+	for {
+		synctest.Wait()
+		select {
+		case w.screen = <-w.updates:
+			n++
+		default:
+			return n
+		}
+	}
 }
 
 // heldLister is a listing that answers only when the test says, per project.

@@ -188,14 +188,23 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 	watch.poll(&s.deskState, views.now())
 	tick := time.NewTicker(views.refreshEvery)
 	defer tick.Stop()
+	// shown is the screen last published. A recording answer or deadline
+	// that changes nothing publishes none, since each new screen drains
+	// the keys typed at the last one.
+	var shown *deskScreen
+	republish := true
 	for {
 		if !s.promptLive() {
 			s.confirm, s.send = desk.Confirmation{}, sendPrompt{}
 		}
-		shown := s
-		if !publish(ctx, updates, &shown) {
-			return nil
+		if republish {
+			shown = new(deskScreen)
+			*shown = s
+			if !publish(ctx, updates, shown) {
+				return nil
+			}
 		}
+		republish = true
 		var viewDone <-chan struct{}
 		if s.view != nil {
 			viewDone = s.view.Done()
@@ -219,13 +228,13 @@ func connectedDesk(ctx context.Context, c *clientapi.DeskClient, dial func() (ne
 			}
 			watch.poll(&s.deskState, views.now())
 		case r := <-watch.result:
-			watch.take(&s.deskState, r, views.now())
+			republish = watch.take(&s.deskState, r, views.now())
 		case <-watch.late:
-			watch.expire(&s.deskState, views.now())
+			republish = watch.expire(&s.deskState, views.now())
 		case k := <-keys:
 			// A key for a superseded screen never acts. The terminal's loop
 			// drops such keys before this and tells the user (see missedKey).
-			if k.screen != &shown {
+			if k.screen != shown {
 				continue
 			}
 			// The keyboard reader has applied the text to the compose

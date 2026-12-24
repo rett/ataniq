@@ -97,14 +97,15 @@ func newRecordings(path string, owner uint32) *recordings {
 }
 
 // start runs a listing of project's folder for launch in a goroutine and
-// returns the channel that gets its one result, tagged with tag. While a
-// listing runs it starts none and returns nil, and reports whether the one
-// that runs is past its deadline.
-func (r *recordings) start(tag recordingTag, project string, launch clientapi.DirectoryLaunch, now time.Time) (result <-chan recordingState, late bool) {
+// returns the channel that gets its one result, tagged with tag, and the time
+// until its deadline. While a listing runs, as one of an earlier connection
+// can, it starts none and returns nil and the time left until the deadline
+// of the one that runs, which is not positive once that is late.
+func (r *recordings) start(tag recordingTag, project string, launch clientapi.DirectoryLaunch, now time.Time) (result <-chan recordingState, left time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.since.IsZero() {
-		return nil, time.Since(r.since) >= recordingDeadline
+		return nil, recordingDeadline - time.Since(r.since)
 	}
 	r.since = time.Now()
 	ch := make(chan recordingState, 1)
@@ -115,7 +116,7 @@ func (r *recordings) start(tag recordingTag, project string, launch clientapi.Di
 		r.mu.Unlock()
 		ch <- recordingState{tag, text}
 	}()
-	return ch, false
+	return ch, recordingDeadline
 }
 
 // late reports whether a listing runs past its deadline.
@@ -304,7 +305,8 @@ func validRecordingProject(name string) bool {
 }
 
 // recordingWatch is the worker's side of the listings: the result it waits
-// for and the deadline of that listing.
+// for and the deadline of that listing, or of a listing of an earlier
+// connection that still runs.
 type recordingWatch struct {
 	src    *recordings // nil without the key recordings
 	result <-chan recordingState
@@ -329,13 +331,15 @@ func (w *recordingWatch) poll(s *deskState, now time.Time) {
 		return
 	}
 	if w.result == nil {
-		ch, late := w.src.start(tag, row.ProjectID, *row.Launch, now)
-		if ch != nil {
-			w.result, w.late = ch, time.After(recordingDeadline)
-			return
-		}
-		if late {
+		ch, left := w.src.start(tag, row.ProjectID, *row.Launch, now)
+		switch {
+		case ch != nil:
+			w.result, w.late = ch, time.After(left)
+		case left <= 0:
 			s.recording = recordingState{tag, recordingUnknown}
+		case w.late == nil:
+			// Another connection's listing runs: wake at its deadline.
+			w.late = time.After(left)
 		}
 		return
 	}
@@ -346,20 +350,25 @@ func (w *recordingWatch) poll(s *deskState, now time.Time) {
 
 // take is the answer of the listing the worker waited for. An answer for a
 // lead or launch that is no longer selected is dropped, and the selection
-// gets a listing of its own.
-func (w *recordingWatch) take(s *deskState, r recordingState, now time.Time) {
+// gets a listing of its own. It reports whether the state of s changed.
+func (w *recordingWatch) take(s *deskState, r recordingState, now time.Time) bool {
+	before := s.recording
 	w.result, w.late = nil, nil
 	if r.recordingTag == recordingTagOf(s.row()) && s.row().Target != "" {
 		s.recording = r
-		return
+	} else {
+		w.poll(s, now)
 	}
-	w.poll(s, now)
+	return s.recording != before
 }
 
-// expire is the deadline of the listing the worker waits for.
-func (w *recordingWatch) expire(s *deskState, now time.Time) {
+// expire is the deadline of the listing the worker waits for, or of another
+// connection's. It reports whether the state of s changed.
+func (w *recordingWatch) expire(s *deskState, now time.Time) bool {
+	before := s.recording
 	w.late = nil
 	w.poll(s, now)
+	return s.recording != before
 }
 
 // recordingText is the text the selection row shows, and empty until a state
