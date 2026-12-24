@@ -222,6 +222,7 @@ K_AGENT_NAME=ataniq-canary-standin # the stand-in's file name, as make canary-bu
 K_STANDIN_DIR=standin # the stand-in's folder below the agents folder (N7 4.4)
 K_HOOK_DIR=qargi-standin # the guard hook's folder below the agents folder; the inputs' qargi_install
 K_PASTA_NAME=pasta # the copy of the file --pasta leads to is named pasta so that passt runs as pasta
+K_PASTA_SAMPLE_SHA256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 # an empty file, which stands in for pasta in the self-test and in the sample trees
 K_SANDBOX_PROFILE='ataniq lead sandbox' # the card's sandbox.profile
 K_SANDBOX_REVISION=5 # internal/leadsandbox/profile Version, the card's sandbox.revision
 K_EGRESS='HTTPS only to 2 provider hosts (list 1550e2ea) via host proxy; no DNS; checked at start' # the card's sandbox.egress: the card text of provider-only/1, internal/leadsandbox/sandboxnet; the holder refuses another
@@ -341,6 +342,11 @@ K_MEMORY_PRIVATE=/run/ataniq-devlaunch-memory-seed # root's private folder of me
 # the place of OUT/memory is followed, and then the compare fails, or the bytes
 # are those that the owner was shown.
 K_MEMORY_SEED_SCRIPT='umask 077; o=$0; d=$1; q=$2; j=$3; k=$4; shift 4; p=; end() { test -z "$p" || rm -r -f -- "$p"; }; stop() { printf "stop: %s\n" "$1" >&2; exit 1; }; take() { dd if="$o/$1" of="$p/$1" iflag=nofollow,nonblock,fullblock bs='$((K_MEMORY_FILE_BYTES + 1))' count=1 status=none || stop "$1 could not be copied, nothing was made"; }; trap end 0; trap "exit 1" 1 2 3 13 15; p=$(mktemp -d -- "$q.XXXXXXXX") && mkdir -- "$p/memory" || stop "there is no private folder, nothing was made"; take memory.sha256; test "$(sha256sum < "$p/memory.sha256")" = "$d  -" || stop "the list is not the one shown, nothing was made"; while read -r h n; do take "memory/$n"; done < "$p/memory.sha256"; (cd -- "$p/memory" && sha256sum --check --strict --quiet -- ../memory.sha256) || stop "a copy is not the one shown, nothing was made"; echo the memory list and its copies are the ones shown; "$@" mkdir -- "$j" || stop "the folder projects was not made, nothing was made"; "$@" mkdir -- "$j/$k" "$j/$k/memory" || stop "the folder of the notes was not made"; while read -r h n; do "$@" sh -c "set -C && cat > \"\$0\"" "$j/$k/memory/$n" < "$p/memory/$n" || stop "$n was not written"; done < "$p/memory.sha256"; "$@" sh -c "cd -- \"\$0\" && sha256sum --check --strict --quiet" "$j/$k/memory" < "$p/memory.sha256" || stop "a file in place is not the one shown"; echo the memory is seeded'
+
+# K_ROOT_COPIES: why the agent and the inputs step install with mode 0600 beside
+# the final name. OUT is the lead's folder: what lies there may change, also into a
+# link, between the kit's check and the step.
+K_ROOT_COPIES="Each file is copied with mode 0600 beside its final name, compared with the SHA-256 in this step's command, and only then gets its mode and its name, because install follows a link that was swapped in after the kit's check, and an open copy would show a file of root's to every account."
 
 # The steps of the update mode, in the form of K_WHO. The agent step is printed
 # only when the installed lead.json names another client version.
@@ -1597,6 +1603,7 @@ render() {
   S_MANIFEST_SHA=$(sha_text "$R_MANIFEST") || return 1
   _msh=$(sha_text "$R_MS") || return 1
   S_INS_SHA=$(sha_text "$R_INS") || return 1
+  S_AGENT_SHA=$R_AHASH S_MS_SHA=$_msh
   set_dests
   R_INNER=$(printf '{"version":1,"canary":false,"project":"%s","layout_role":"%s","state_root":"%s/state","runtime_root":"%s/run","runtime":"%s","runtime_version":"%s",' \
     "$S_PROJECT" "$K_LAYOUT_ROLE" "$S_WS" "$S_WS" "$K_RUNTIME" "$V_VERSION")
@@ -1626,6 +1633,11 @@ render() {
     eval "_ct=\$${_f#*:}"
     _sha=$(sha_text "$_ct") || return 1
     R_SUMS="$R_SUMS$_sha  ${_f%%:*}$NL"
+    case ${_f%%:*} in
+      lead.json) S_LEAD_SHA=$_sha ;;
+      git-identity.config) S_GI_SHA=$_sha ;;
+      guard-hook) S_HOOK_SHA=$_sha ;;
+    esac
   done
   R_SUMS="$R_SUMS$R_AHASH  $V_NAME"
 }
@@ -1650,6 +1662,8 @@ set_placeholders() {
   S_MANIFEST_SHA=MANIFEST_SHA256 S_INS_SHA=INSTRUCTION_SHA256 S_FILE_SHA=SKILL_SHA256
   S_UPSTREAM=UPSTREAM S_BRANCH=BRANCH S_PASTA=PASTA S_OUT=OUT S_HEX=HEX S_LUID=LEAD_UID S_LGID=LEAD_GID
   S_MEM_SHA=MEMORY_SHA256
+  S_AGENT_SHA=AGENT_SHA256 S_HOOK_SHA=HOOK_SHA256 S_PASTA_SHA=PASTA_SHA256
+  S_LEAD_SHA=LEAD_SHA256 S_MS_SHA=SETTINGS_SHA256 S_GI_SHA=IDENTITY_SHA256
   S_HU=HOLDER S_COLLECTOR=COLLECTOR S_BWRAP=BWRAP S_XPOLICY=POLICY S_XTEMPLATE=TEMPLATE
   X_POLICY_SHA=POLICY_SHA256 X_TEMPLATE_SHA=TEMPLATE_SHA256 X_SOCKET_SHA=SOCKET_SHA256 X_SERVICE_SHA=SERVICE_SHA256
 }
@@ -1671,53 +1685,89 @@ all_steps() {
   steps
 }
 
+# sum_lines HEX PATH [HEX PATH]...: the lines that sha256sum --check reads, each in
+# single quotes. Every expected value of a root step is such a literal and never
+# read from OUT.
+sum_lines() {
+  _sl=''
+  while [ $# -gt 0 ]; do
+    _sl="$_sl '$1  $2'"
+    shift 2
+  done
+  printf '%s' "$_sl"
+}
+
+# place MODE HEX PATH [HEX PATH]...: the one command that gives the copies PATH.new
+# their names. It compares all of them first, and removes them all when one is not
+# the file of its HEX. A rename replaces a file in use at once and whole.
+place() {
+  _mode=$1
+  shift
+  _lines='' _new='' _mv=''
+  while [ $# -gt 0 ]; do
+    _lines="$_lines$(sum_lines "$1" "$2.new")" _new="$_new $2.new" _mv="$_mv && mv -f -T -- $2.new $2"
+    shift 2
+  done
+  cmd "printf '%s\n'$_lines | sha256sum --check --strict --quiet && chmod $_mode --$_new$_mv || { rm -f --$_new; echo 'stop: a copy is not the file named here' >&2; false; }"
+}
+
 # agent_step, inputs_step and check_step: three steps that both modes print.
-# Every line is a call of step or cmd, but for what only one agent has: the
-# stand-in its skill file.
+# Every line is a call of step or cmd, or of place, but for what only one agent
+# has: the stand-in its skill file.
 agent_step() {
-  step agent "install the agent's copy: $V_WHAT, the guard hook and a copy of the file the pasta path leads to, named pasta, root-owned and read-only, below $L_AGENTS and outside $N_LIB_DIR."
+  step agent "install the agent's copy: $V_WHAT, the guard hook and a copy of the file the pasta path leads to, named pasta, root-owned and read-only, below $L_AGENTS and outside $N_LIB_DIR. $K_ROOT_COPIES Stop on any failed command. The last command compares the three copies and installs all of them or none. If a copy fails, type the last command all the same: it removes the others."
   cmd "install -d -o root -g root -m 0755 $L_AGENTS $D_AGENT_DIR $D_HOOK_DIR $D_TOOLS"
-  cmd "install -o root -g root -m 0555 $S_OUT/$V_NAME $D_AGENT"
-  cmd "install -o root -g root -m 0555 $S_OUT/guard-hook $D_HOOK"
-  cmd "install -o root -g root -m 0555 $S_PASTA $D_PASTA"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/$V_NAME $D_AGENT.new"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/guard-hook $D_HOOK.new"
+  cmd "install -T -o root -g root -m 0600 $S_PASTA $D_PASTA.new"
+  place 0555 "$S_AGENT_SHA" "$D_AGENT" "$S_HOOK_SHA" "$D_HOOK" "$S_PASTA_SHA" "$D_PASTA"
 }
 
 # inputs_step: the update mode keeps the lock that exists. A new file in its
 # place could let a second start take a lock while an earlier one holds the old.
+# The skill generation is staged in a folder that only root can enter and
+# published whole. One that is there already is held to the same literals, with
+# its names and types, and never to OUT. lead.json is the last to be placed.
 inputs_step() {
+  _tail=" $K_ROOT_COPIES The files of the skill generation are copied into a folder that only root can enter and compared there in the same way. The last command compares the last three copies and installs all of them or none, lead.json last. If one of the three copies fails, type the last command all the same: it removes the others."
   if [ "$KIT_MODE" = update ]; then
-    step inputs "install the role's sources and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock and the stamp stay as they are: no command here names either."
+    step inputs "install the role's sources and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock and the stamp stay as they are: no command here names either.$_tail"
   else
-    step inputs "install the role's sources, the lock and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock is root's with the workload group, mode 0640, and empty."
+    step inputs "install the role's sources, the lock and, last, root's managed inputs file in $L_SANDBOX_INPUTS. Stop on any failed command. The lock is root's with the workload group, mode 0640, and empty.$_tail"
   fi
   cmd "install -d -o root -g root -m 0755 $L_SANDBOX_INPUTS $D_DIR $D_SRC $D_GIDIR $D_ASSIGN $D_PROJ"
-  cmd "install -o root -g root -m 0644 $S_OUT/managed-settings.json $D_MS"
   cmd "test ! -L $D_SRC/skills && test ! -L $D_SRC/skills/$S_INS_SHA && test ! -L $D_SETS && install -d -o root -g root -m 0555 $D_SRC/skills $D_SRC/skills/$S_INS_SHA $D_SETS"
   cmd "stage=\$(mktemp -d -- $D_SETS/.new.XXXXXXXX)"
+  _staged=$(sum_lines "$S_MANIFEST_SHA" lead.skills.json "$S_INS_SHA" instructions.md)
+  _open='"$stage/lead.skills.json" "$stage/instructions.md"'
+  _holds='d: d:packs f:instructions.md f:lead.skills.json '
   if [ "$AGENT" = claude ]; then
     cmd 'install -d -o root -g root -m 0555 "$stage/packs"'
-    _staged=''
   else
     cmd 'install -d -o root -g root -m 0555 "$stage/packs" "$stage/packs/standin"'
-    cmd "install -T -o root -g root -m 0444 $S_OUT/$SKILL_REL \"\$stage/packs/standin/SKILL.md\""
-    _staged="'$S_FILE_SHA  packs/standin/SKILL.md' "
+    cmd "install -T -o root -g root -m 0600 $S_OUT/$SKILL_REL \"\$stage/packs/standin/SKILL.md\""
+    _staged="$(sum_lines "$S_FILE_SHA" packs/standin/SKILL.md)$_staged"
+    _open="\"\$stage/packs/standin/SKILL.md\" $_open"
+    _holds='d: d:packs d:packs/standin f:instructions.md f:lead.skills.json f:packs/standin/SKILL.md '
   fi
-  cmd "install -T -o root -g root -m 0444 $S_OUT/instructions.md \"\$stage/instructions.md\""
-  cmd "install -T -o root -g root -m 0444 $S_OUT/lead.skills.json \"\$stage/lead.skills.json\""
-  cmd "(cd -- \"\$stage\" && printf '%s\n' $_staged'$S_MANIFEST_SHA  lead.skills.json' '$S_INS_SHA  instructions.md' | sha256sum --check --status)"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/instructions.md \"\$stage/instructions.md\""
+  cmd "install -T -o root -g root -m 0600 $S_OUT/lead.skills.json \"\$stage/lead.skills.json\""
+  cmd "(cd -- \"\$stage\" && printf '%s\n'$_staged | sha256sum --check --strict --quiet) && chmod 0444 -- $_open || { rm -r -- \"\$stage\"; echo 'stop: a staged copy is not the file named here' >&2; false; }"
   cmd "chmod 0555 -- \"\$stage\" && mv -nT -- \"\$stage\" $D_GEN"
   cmd 'if test -d "$stage"; then rm -r -- "$stage"; fi'
-  cmd "test ! -L $D_GEN && cmp -s -- $S_OUT/instructions.md $D_INS && cmp -s -- $S_OUT/lead.skills.json $D_MANIFEST && diff -qr --no-dereference -- $S_OUT/$SET_REL $D_SKILLS >/dev/null 2>&1 || { echo 'skill generation differs' >&2; false; }"
-  cmd "install -o root -g root -m 0644 $S_OUT/git-identity.config $D_GI"
+  cmd "test ! -L $D_GEN && (cd -- $D_GEN && printf '%s\n'$_staged | sha256sum --check --strict --status) && test \"\$(find $D_GEN -printf '%y:%P\n' | LC_ALL=C sort | tr '\n' ' ')\" = '$_holds' || { echo 'skill generation differs' >&2; false; }"
   [ "$KIT_MODE" = update ] || cmd "install -o root -g $S_WGID -m 0640 /dev/null $D_LOCK"
-  cmd "install -o root -g root -m 0644 $S_OUT/lead.json $D_JSON"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/managed-settings.json $D_MS.new"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/git-identity.config $D_GI.new"
+  cmd "install -T -o root -g root -m 0600 $S_OUT/lead.json $D_JSON.new"
+  place 0644 "$S_MS_SHA" "$D_MS" "$S_GI_SHA" "$D_GI" "$S_LEAD_SHA" "$D_JSON"
 }
 
 check_step() {
-  _skill=''
-  [ "$AGENT" = claude ] || _skill=" $D_SKILLS/standin/SKILL.md"
-  step check "read back what was installed, as the lead's own account: each file's hash is the HEX of its line in $S_OUT/SHA256SUMS, and the owners and modes are the table's of the README."
-  cmd "sha256sum -- $D_JSON $D_MS $D_INS $D_MANIFEST$_skill $D_GI $D_HOOK $D_AGENT"
+  _skill='' _skillsum=''
+  if [ "$AGENT" != claude ]; then _skill=" $D_SKILLS/standin/SKILL.md" _skillsum=$(sum_lines "$S_FILE_SHA" "$D_SKILLS/standin/SKILL.md"); fi
+  step check "read back what was installed, as the lead's own account. The first command holds each installed file to its SHA-256, which stands in the command, and must print only the words every installed file is the one named here. The second prints the owners and modes: they are the table's of the README."
+  cmd "printf '%s\n'$(sum_lines "$S_LEAD_SHA" "$D_JSON" "$S_MS_SHA" "$D_MS" "$S_INS_SHA" "$D_INS" "$S_MANIFEST_SHA" "$D_MANIFEST")$_skillsum$(sum_lines "$S_GI_SHA" "$D_GI" "$S_HOOK_SHA" "$D_HOOK" "$S_AGENT_SHA" "$D_AGENT") | sha256sum --check --strict --quiet && echo every installed file is the one named here"
   cmd "stat -c '%U:%G %a %n' -- $D_JSON $D_MS $D_INS $D_MANIFEST$_skill $D_GI $D_HOOK $D_AGENT $D_LOCK"
 }
 
@@ -2209,8 +2259,8 @@ judge_installed() {
 }
 
 # host_checks: a production marker, then the dev folders, the probe, the stamp
-# (for --update: the stamp and the installed lead.json), the tools, the agent's
-# file, the upstream (--write only) and, last because it reads the whole file,
+# (for --update: the stamp and the installed lead.json), the tools with pasta's
+# hash, which the agent step compares, the agent's file, the upstream (--write only) and, last because it reads the whole file,
 # the agent's pin.
 host_checks() {
   for _m in $(printf '%s' "$L_MARKERS" | awk 'NF == 2 { print $1 ":" $2 }'); do
@@ -2244,6 +2294,10 @@ host_checks() {
   fi
   if [ ! -f "$ROOTP$A_PASTA" ]; then
     ERR='refused: tool --pasta does not lead to a file'
+    return 1
+  fi
+  if [ ! -r "$ROOTP$A_PASTA" ] || ! S_PASTA_SHA=$(sha_stdin < "$ROOTP$A_PASTA"); then
+    ERR='refused: tool the file that --pasta leads to could not be read'
     return 1
   fi
   if [ -L "$AGENT_SRC" ] || [ ! -f "$AGENT_SRC" ] || [ ! -s "$AGENT_SRC" ]; then
@@ -2316,8 +2370,7 @@ do_write() {
     failed "the copy of the agent is not the pinned executable of $V_WHAT"
   fi
   [ -z "$MEMORY_LIST" ] || copy_memory
-  # The Claude lead has no skill: its set is an empty folder, which the inputs
-  # step compares.
+  # The Claude lead has no skill: its set is an empty folder, which no step reads.
   _set=$SET_REL
   [ "$AGENT" = claude ] || _set=$SET_REL/standin
   mkdir -p -- "$OUT/$_set" || failed 'the skill set directory could not be made'
@@ -2370,7 +2423,7 @@ sample_of() {
 # sample's agent. The memory options are off until sample_memory.
 sample_files() {
   PROJECTS_FILE=$ST/sample/projects TASK_FILE=$ST/sample-claude/task
-  MEMORY_DIR='' MEMORY_LIST=''
+  MEMORY_DIR='' MEMORY_LIST='' S_PASTA_SHA=$K_PASTA_SAMPLE_SHA256
 }
 
 # sample_memory DIR: DIR/memory.list and DIR/memory stand in for the two memory
@@ -2668,7 +2721,7 @@ st_render() {
   st_cmp SHA256SUMS "$R_SUMS"
   st_cmp STEPS "$_steps"
   case $_steps in
-    *"diff -qr --no-dereference -- "*" >/dev/null 2>&1 || { echo 'skill generation differs'"*) st_ok 'skill comparison has a fixed diagnostic' ;;
+    *" | sha256sum --check --strict --status) && test "*" || { echo 'skill generation differs'"*) st_ok 'skill comparison has a fixed diagnostic' ;;
     *) st_bad 'skill comparison could disclose file contents' ;;
   esac
   _entries=$(find "$ST/golden$SFX" ! -type d -print) || { st_bad 'could not list the goldens'; return; }

@@ -1444,7 +1444,8 @@ agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PAT
 - With `--write`, in order and with nothing made before the last check passed:
   the arguments, the projects file, the task, the memory list with its files and
   the pack's files are judged first (a refusal there reads nothing else of the
-  host); then `OUT`; then the host, with the hash of a Claude lead's agent last;
+  host); then `OUT`; then the host, with the hash of pasta, which the `agent` step
+  compares, and with the hash of a Claude lead's agent last;
   then `OUT` is made (mode 0700), the agent is copied into it (mode 0600) and
   hashed there, the memory files are copied and hashed there in the same way,
   and the files, `SHA256SUMS` (in the form `sha256sum -c` takes, in the order of
@@ -1648,11 +1649,30 @@ them. The `check` step does not compare them: `exchange-units` does.
 The holder hashes the agent and the settings at each start. It does not hash the
 guard hook: only the `check` step compares that.
 
+`OUT` belongs to the account that ran the kit, and that account can change it after the
+kit's check, also into links. No root step takes an expected value from `OUT`: each
+stands in the step's own text. Root copies each file with mode 0600 beside its final
+name, as `NAME.new`, compares all copies of the step with these values, and only then
+gives them their modes and their names. `install` follows a link, so a copy can hold a
+file of root's until the compare. Nobody but root can read it, and it never gets the
+final name. When one copy differs, the command removes all of them, prints a line that
+starts with `stop:` and fails, and what was installed before stays. A file in use is
+replaced by a rename, at once and whole. An `install` that does not end was given a
+FIFO or a device: end it with Ctrl-C and stop.
+
+`STEPS` lies in `OUT` too. Type the commands from what the kit printed when it ran, or
+read them before you type them as root.
+
+The value for `tools/pasta` is the hash of the file that `--pasta` led to when the kit
+ran. When an upgrade of the host replaces that file before the step, the compare fails:
+run the kit again.
+
 The `inputs` step creates the skill directories as `root:root` mode 0555.
-Root stages the named files in a private directory and checks their hashes,
-then publishes the directory without replacing an existing generation. A retry
-compares the existing files quietly. A mismatch prints `skill generation
-differs` and the operator stops before installing the inputs. An interrupted
+Root stages the named files in a private directory, mode 0600, and checks their hashes,
+then publishes the directory without replacing an existing generation. A generation that
+is there already is held to the same values and to its list of names and types, never
+to `OUT`. A mismatch prints `skill generation differs` and the operator stops
+before installing the inputs. An interrupted
 stage can leave an unpublished `.new.*` directory. The holder verifies the
 installed bytes, ownership and directory membership before every pinned start.
 
@@ -1729,7 +1749,7 @@ the capture steps are in
 | `clone` | root, lead | the lead's clone of the mirror on `--branch`, its remote set to the mirror's place inside the sandbox, and an empty `.git/info/exclude` created as the workload user for prepare |
 | `agent` | root, lead | the agents folder, the agent, the guard hook and the pasta copy, root-owned and read-only |
 | `inputs` | root, lead | the folders and sources of the sandbox inputs, the lock, and last `lead.json` |
-| `check` | lead | the installed files' hashes against `OUT/SHA256SUMS`, and their owners and modes |
+| `check` | lead | the installed files' hashes against the values in the step's own text, and their owners and modes |
 | `prepare` | root, lead | `ataniq-probe --managed-prepare --inputs INPUTS` as the workload user in the workspace; it must print one line and exit 0 |
 | `recordings` | root, lead | the recordings folder and the switch folder (`root:root` 0755), the free space, and the project's folder (the holder's uid, the desk group, 2750) |
 | `recordings-age` | root, lead | the age rule, a systemd-tmpfiles file of the kit's own name (`root:root` 0644), its dry run and the clean timer |

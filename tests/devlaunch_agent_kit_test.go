@@ -479,12 +479,26 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 	manifest := set + "/lead.skills.json"
 	stage := []string{
 		`install -d -o root -g root -m 0555 "$stage/packs" "$stage/packs/standin"`,
-		"install -T -o root -g root -m 0444 " + v.out + `/skills/sets/MANIFEST_SHA256/standin/SKILL.md "$stage/packs/standin/SKILL.md"`,
+		"install -T -o root -g root -m 0600 " + v.out + `/skills/sets/MANIFEST_SHA256/standin/SKILL.md "$stage/packs/standin/SKILL.md"`,
 	}
 	skillSum, skillFile := "'SKILL_SHA256  packs/standin/SKILL.md' ", " "+skill
+	skillOpen, skillRead := `"$stage/packs/standin/SKILL.md" `, "'SKILL_SHA256  "+skill+"' "
+	holds := "d: d:packs d:packs/standin f:instructions.md f:lead.skills.json f:packs/standin/SKILL.md "
 	if a == dlakClaude {
 		stage = []string{`install -d -o root -g root -m 0555 "$stage/packs"`}
-		skillSum, skillFile = "", ""
+		skillSum, skillFile, skillOpen, skillRead = "", "", "", ""
+		holds = "d: d:packs f:instructions.md f:lead.skills.json "
+	}
+	pasta := c.agents + "/tools/pasta"
+	staged := `printf '%s\n' ` + skillSum + `'MANIFEST_SHA256  lead.skills.json' 'INSTRUCTION_SHA256  instructions.md' | sha256sum --check --strict `
+	settings, identity, lead := src+"/managed-settings.json", src+"/git-identity/config", d+"/lead.json"
+	// place gives the three compared copies their mode and their names.
+	place := func(mode string, f [3][2]string) string {
+		a, b, c := f[0][1], f[1][1], f[2][1]
+		copies := a + ".new " + b + ".new " + c + ".new"
+		return `printf '%s\n' '` + f[0][0] + "  " + a + ".new' '" + f[1][0] + "  " + b + ".new' '" + f[2][0] + "  " + c + ".new' | sha256sum --check --strict --quiet && chmod " + mode + " -- " + copies +
+			" && mv -f -T -- " + a + ".new " + a + " && mv -f -T -- " + b + ".new " + b + " && mv -f -T -- " + c + ".new " + c +
+			" || { rm -f -- " + copies + "; echo 'stop: a copy is not the file named here' >&2; false; }"
 	}
 	files := d + "/lead.json " + src + "/managed-settings.json " + set + "/instructions.md " + manifest + skillFile + " " + src + "/git-identity/config " + hook + " " + agent
 	want := map[string][]string{
@@ -506,28 +520,31 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 		},
 		"agent": {
 			"install -d -o root -g root -m 0755 " + c.agents + " " + c.agents + "/" + a.dir + " " + c.agents + "/" + a.hookDir + " " + c.agents + "/tools",
-			"install -o root -g root -m 0555 " + v.out + "/" + a.exe + " " + agent,
-			"install -o root -g root -m 0555 " + v.out + "/guard-hook " + hook,
-			"install -o root -g root -m 0555 " + v.pasta + " " + c.agents + "/tools/pasta",
+			"install -T -o root -g root -m 0600 " + v.out + "/" + a.exe + " " + agent + ".new",
+			"install -T -o root -g root -m 0600 " + v.out + "/guard-hook " + hook + ".new",
+			"install -T -o root -g root -m 0600 " + v.pasta + " " + pasta + ".new",
+			place("0555", [3][2]string{{"AGENT_SHA256", agent}, {"HOOK_SHA256", hook}, {"PASTA_SHA256", pasta}}),
 		},
 		"inputs": slices.Concat([]string{
 			"install -d -o root -g root -m 0755 " + c.inputs + " " + d + " " + src + " " + src + "/git-identity " + src + "/assignment " + src + "/projection",
-			"install -o root -g root -m 0644 " + v.out + "/managed-settings.json " + src + "/managed-settings.json",
 			"test ! -L " + src + "/skills && test ! -L " + insTree + " && test ! -L " + sets + " && install -d -o root -g root -m 0555 " + src + "/skills " + insTree + " " + sets,
 			"stage=$(mktemp -d -- " + sets + "/.new.XXXXXXXX)",
 		}, stage, []string{
-			"install -T -o root -g root -m 0444 " + v.out + `/instructions.md "$stage/instructions.md"`,
-			"install -T -o root -g root -m 0444 " + v.out + `/lead.skills.json "$stage/lead.skills.json"`,
-			`(cd -- "$stage" && printf '%s\n' ` + skillSum + `'MANIFEST_SHA256  lead.skills.json' 'INSTRUCTION_SHA256  instructions.md' | sha256sum --check --status)`,
+			"install -T -o root -g root -m 0600 " + v.out + `/instructions.md "$stage/instructions.md"`,
+			"install -T -o root -g root -m 0600 " + v.out + `/lead.skills.json "$stage/lead.skills.json"`,
+			`(cd -- "$stage" && ` + staged + `--quiet) && chmod 0444 -- ` + skillOpen + `"$stage/lead.skills.json" "$stage/instructions.md" || { rm -r -- "$stage"; echo 'stop: a staged copy is not the file named here' >&2; false; }`,
 			`chmod 0555 -- "$stage" && mv -nT -- "$stage" ` + set,
 			`if test -d "$stage"; then rm -r -- "$stage"; fi`,
-			"test ! -L " + set + " && cmp -s -- " + v.out + "/instructions.md " + set + "/instructions.md && cmp -s -- " + v.out + "/lead.skills.json " + manifest + " && diff -qr --no-dereference -- " + v.out + "/skills/sets/MANIFEST_SHA256 " + packs + " >/dev/null 2>&1 || { echo 'skill generation differs' >&2; false; }",
-			"install -o root -g root -m 0644 " + v.out + "/git-identity.config " + src + "/git-identity/config",
+			"test ! -L " + set + " && (cd -- " + set + " && " + staged + `--status) && test "$(find ` + set + ` -printf '%y:%P\n' | LC_ALL=C sort | tr '\n' ' ')" = '` + holds + `' || { echo 'skill generation differs' >&2; false; }`,
 			"install -o root -g " + v.gid + " -m 0640 /dev/null " + d + "/lead.lock",
-			"install -o root -g root -m 0644 " + v.out + "/lead.json " + d + "/lead.json",
+			"install -T -o root -g root -m 0600 " + v.out + "/managed-settings.json " + settings + ".new",
+			"install -T -o root -g root -m 0600 " + v.out + "/git-identity.config " + identity + ".new",
+			"install -T -o root -g root -m 0600 " + v.out + "/lead.json " + lead + ".new",
+			place("0644", [3][2]string{{"SETTINGS_SHA256", settings}, {"IDENTITY_SHA256", identity}, {"LEAD_SHA256", lead}}),
 		}),
 		"check": {
-			"sha256sum -- " + files,
+			`printf '%s\n' 'LEAD_SHA256  ` + lead + "' 'SETTINGS_SHA256  " + settings + "' 'INSTRUCTION_SHA256  " + set + "/instructions.md' 'MANIFEST_SHA256  " + manifest + "' " + skillRead +
+				"'IDENTITY_SHA256  " + identity + "' 'HOOK_SHA256  " + hook + "' 'AGENT_SHA256  " + agent + "' | sha256sum --check --strict --quiet && echo every installed file is the one named here",
 			"stat -c '%U:%G %a %n' -- " + files + " " + d + "/lead.lock",
 		},
 		"prepare": {w + " " + c.probe + " --managed-prepare --inputs " + d + "/lead.json"},
@@ -574,6 +591,45 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 		})
 	}
 	return want
+}
+
+// dlakSourceSums are the SHA-256 of what the root steps of an agent's sample read:
+// each file of OUT and of the checkout, by the name a printed command gives it,
+// and the sample's empty pasta. golden reads a rendered file of the run.
+func dlakSourceSums(t *testing.T, a dlakAgent, golden func(name string) string) map[string]string {
+	t.Helper()
+	sums := map[string]string{
+		dlakSampleVals.pasta:     dlakSha(nil),
+		"OUT/" + a.exe:           dlakSha(dlakRead(t, dlakSamples+"/"+a.sample)),
+		"OUT/" + dlakXSocket:     dlakSha(dlakRead(t, dlakXGolden+"/"+dlakXSocket)),
+		"OUT/" + dlakXService:    dlakSha(dlakRead(t, dlakXGolden+"/"+dlakXService)),
+		"CHECKOUT/policy.json":   dlakSha(dlakRead(t, dlakSamples+"/sample-exchange/policy.json")),
+		"CHECKOUT/template.json": dlakSha(dlakRead(t, dlakSamples+"/sample-exchange/template.json")),
+	}
+	for _, f := range a.goldenFiles(t) {
+		if f != a.exe {
+			sums["OUT/"+f] = dlakSha([]byte(golden(f)))
+		}
+	}
+	return sums
+}
+
+// dlakGeneric is a STEPS text with --dry's placeholders for the digests of the
+// files of its run.
+func dlakGeneric(t *testing.T, a dlakAgent, golden func(name string) string, text string) string {
+	t.Helper()
+	names := map[string]string{"OUT/" + a.exe: "AGENT_SHA256", dlakSampleVals.pasta: "PASTA_SHA256", "OUT/guard-hook": "HOOK_SHA256", "OUT/lead.json": "LEAD_SHA256",
+		"OUT/managed-settings.json": "SETTINGS_SHA256", "OUT/git-identity.config": "IDENTITY_SHA256", "OUT/instructions.md": "INSTRUCTION_SHA256", "OUT/lead.skills.json": "MANIFEST_SHA256"}
+	for src, sum := range dlakSourceSums(t, a, golden) {
+		name, ok := names[src]
+		if !ok && strings.HasSuffix(src, "/standin/SKILL.md") {
+			name, ok = "SKILL_SHA256", true
+		}
+		if ok {
+			text = strings.ReplaceAll(text, sum, name)
+		}
+	}
+	return text
 }
 
 // dlakRenewUnits is the first command of renew-sign-in and renew-swap:
@@ -1312,11 +1368,10 @@ func dlakAgentGolden(t *testing.T, a dlakAgent) {
 	if strings.ReplaceAll(string(steps), out, "OUT") != a.golden(t, "STEPS") {
 		t.Errorf("STEPS differs from its golden")
 	}
-	manifest, instructions := dlakSha([]byte(a.golden(t, "lead.skills.json"))), dlakSha([]byte(a.golden(t, "instructions.md")))
-	generic := strings.NewReplacer(out, "OUT", manifest, "MANIFEST_SHA256", instructions, "INSTRUCTION_SHA256",
-		dlakSha([]byte("This sample skill belongs to the dev stand-in.\n")), "SKILL_SHA256").Replace(string(steps))
+	generic := dlakGeneric(t, a, func(name string) string { return a.golden(t, name) }, strings.ReplaceAll(string(steps), out, "OUT"))
 	dlakCheckSteps(t, a, "STEPS", dlakSteps(generic), dlakSampleVals)
-	// The compare command of the inputs step reads this folder.
+	// The folder that is named after the manifest.
+	manifest := dlakSha([]byte(a.golden(t, "lead.skills.json")))
 	if info, err := os.Stat(filepath.Join(out, "skills/sets", manifest)); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
 		t.Errorf("OUT has no private folder of the skill set: %v %v", info, err)
 	}
@@ -3541,7 +3596,6 @@ func dlakUpdateSteps(t *testing.T) {
 	if !slices.Equal(kit, dlakUpdateWho) {
 		t.Errorf("K_UPDATE_WHO is %v, want %v", kit, dlakUpdateWho)
 	}
-	manifest, instructions := dlakSha([]byte(dlakClaude.golden(t, "lead.skills.json"))), dlakSha([]byte(dlakClaude.golden(t, "instructions.md")))
 	want := dlakWant(t, dlakClaude, dlakSampleVals)
 	lock := dlakConstsOf(t).inputs + "/" + dlakSample + "/lead.lock"
 	want["inputs"] = slices.DeleteFunc(slices.Clone(want["inputs"]), func(c string) bool { return strings.HasSuffix(c, " "+lock) })
@@ -3549,7 +3603,7 @@ func dlakUpdateSteps(t *testing.T) {
 		t.Fatal("the first mode's inputs step has no lock line to leave out")
 	}
 	for _, u := range dlakUpdates {
-		generic := strings.NewReplacer(manifest, "MANIFEST_SHA256", instructions, "INSTRUCTION_SHA256").Replace(u.golden(t, "STEPS"))
+		generic := dlakGeneric(t, dlakClaude, func(name string) string { return u.golden(t, name) }, u.golden(t, "STEPS"))
 		steps := dlakSteps(generic)
 		var got [][2]string
 		for _, s := range steps {
@@ -4014,6 +4068,576 @@ func dlakUpdateWords(t *testing.T) {
 	for _, want := range []string{"`--update`", "`--start fresh`", "`--start continue`"} {
 		if !strings.Contains(frag, want) {
 			t.Errorf("the changelog fragment does not name %s", want)
+		}
+	}
+}
+
+// TestDevLaunchAgentKitRootCopies: OUT and the checkout are the lead's account's,
+// which can change them between the kit's check and a root step. So a root step
+// only copies from there, with mode 0600, compares the copy with a literal of its
+// own text, and does nothing else with it before that.
+func TestDevLaunchAgentKitRootCopies(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		f    func(*testing.T)
+	}{
+		{"EveryRootStep", dlakRootSteps},
+		{"FaultsAreFound", dlakRootFaultsFound},
+		{"CheckHoldsLiterals", dlakRootCheck},
+		{"CommandsOnSampleFolders", dlakRootRun},
+		{"PastaIsHashedByTheKit", dlakRootPasta},
+		{"Guide", dlakRootGuide},
+	} {
+		t.Run(c.name, c.f)
+	}
+}
+
+var (
+	dlakRootSource  = regexp.MustCompile(`(?:^|[^A-Za-z0-9_./-])((?:OUT|CHECKOUT)(?:/[A-Za-z0-9._@+/-]*)?|/usr/bin/pasta)(?:$|[^A-Za-z0-9_./-])`)
+	dlakRootInstall = regexp.MustCompile(`^install -T -o root -g root -m 0600 (\S+) (\S+)$`)
+	dlakRootLine    = regexp.MustCompile(`'([0-9a-f]{64})  ([^']+)'`)
+	dlakRootPlace   = regexp.MustCompile(`^ && mv -f -T -- (\S+)\.new (\S+)`)
+)
+
+// dlakRootFaults reads the root steps in the order they print. sums are the
+// SHA-256 of the sources. It returns what a step does with a source or with a copy
+// before the copy was compared with its literal, and the mode that each installed
+// file gets, by its final name.
+func dlakRootFaults(steps []dlakStep, sums map[string]string) (faults []string, modes map[string]string) {
+	modes = map[string]string{}
+	for _, s := range steps {
+		if !strings.HasPrefix(s.who, "root") {
+			continue
+		}
+		bad := func(what, cmd string) { faults = append(faults, s.id+": "+what+": "+cmd) }
+		var copies []string           // the copies that no command compared yet, in order
+		source := map[string]string{} // the source of each
+		read := false                 // the exchange steps' sha256sum, whose values the text holds, was printed
+		for _, cmd := range s.cmds {
+			if rest, ok := strings.CutPrefix(cmd, "sh -c '"+dlakSeedScript+"' OUT "); ok {
+				if dlakRootSource.MatchString(rest) || !strings.HasPrefix(rest, sums["OUT/memory.sha256"]+" "+dlakSeedPrivate+" ") {
+					bad("the seed does not take the digest and root's own folder", cmd)
+				}
+				continue
+			}
+			if g := dlakRootInstall.FindStringSubmatch(cmd); g != nil && sums[g[1]] != "" {
+				copies, source[strings.Trim(g[2], `"`)] = append(copies, strings.Trim(g[2], `"`)), g[1]
+				continue
+			}
+			if dlakRootSource.MatchString(cmd) {
+				bad("reads or opens a source other than by a closed copy", cmd)
+				continue
+			}
+			named := false
+			for _, c := range copies {
+				dir, _, _ := strings.Cut(c, "/")
+				named = named || strings.Contains(cmd, c) || dir == "$stage" && strings.Contains(cmd, dir)
+			}
+			if !named {
+				continue
+			}
+			list := strings.Join(copies, " ")
+			if cmd == "sha256sum -- "+list && !read {
+				for _, c := range copies {
+					if !strings.Contains(s.text, sums[source[c]]+" for "+c) {
+						bad("the text does not hold the value of "+c, cmd)
+					}
+				}
+				read = true
+				continue
+			}
+			if read && cmd == "chmod 0644 -- "+list {
+				for _, c := range copies {
+					modes[c] = "0644"
+				}
+				copies = nil
+				continue
+			}
+			// The compare: one literal for each copy, then the mode, then the names.
+			open, end, in := "", "", ""
+			if strings.HasPrefix(cmd, `(cd -- "$stage" && `) {
+				open, end, in = `(cd -- "$stage" && `, ")", "$stage/"
+			}
+			var lines, quoted, held []string
+			for _, g := range dlakRootLine.FindAllStringSubmatch(cmd, -1) {
+				lines, held = append(lines, g[0]), append(held, in+g[2])
+				if in != "" {
+					quoted = append(quoted, `"`+in+g[2]+`"`)
+				} else {
+					quoted = append(quoted, g[2])
+				}
+				if src := source[in+g[2]]; src == "" || sums[src] != g[1] {
+					bad("the literal of "+g[2]+" is not that of its source", cmd)
+				}
+			}
+			head := open + `printf '%s\n' ` + strings.Join(lines, " ") + " | sha256sum --check --strict --quiet" + end + " && chmod "
+			rest, ok := strings.CutPrefix(cmd, head)
+			mode, rest, _ := strings.Cut(rest, " -- ")
+			rest, opened := strings.CutPrefix(rest, strings.Join(quoted, " "))
+			if !ok || !opened || !slices.Equal(slices.Sorted(slices.Values(held)), slices.Sorted(slices.Values(copies))) {
+				bad("names a copy before a compare of every copy", cmd)
+				copies = nil
+				continue
+			}
+			if in != "" {
+				for _, c := range copies {
+					modes[c] = mode
+				}
+				if !strings.HasPrefix(rest, ` || { rm -r -- "$stage"; `) {
+					bad("does not remove the copies of a failed compare", cmd)
+				}
+			} else {
+				for _, c := range held {
+					g := dlakRootPlace.FindStringSubmatch(rest)
+					if g == nil || g[1] != g[2] || g[1]+".new" != c {
+						bad("does not rename "+c+" onto its final name", cmd)
+						break
+					}
+					modes[g[2]], rest = mode, rest[len(g[0]):]
+				}
+				if !strings.HasPrefix(rest, " || { rm -f -- "+strings.Join(held, " ")+"; ") {
+					bad("does not remove the copies of a failed compare", cmd)
+				}
+			}
+			if !strings.HasSuffix(rest, " >&2; false; }") {
+				bad("does not fail when the compare fails", cmd)
+			}
+			copies = nil
+		}
+		if len(copies) != 0 {
+			faults = append(faults, s.id+": never compares "+strings.Join(copies, " "))
+		}
+	}
+	return faults, modes
+}
+
+// dlakRootOutput is one printed output: its steps, its agent and its files.
+type dlakRootOutput struct {
+	what             string
+	steps            []dlakStep
+	agent            dlakAgent
+	golden           func(name string) string
+	exchange, placed bool // prints the exchange steps, the agent step
+}
+
+func dlakRootOutputs(t *testing.T) []dlakRootOutput {
+	t.Helper()
+	of := func(g func(*testing.T, string) string) func(string) string {
+		return func(name string) string { return g(t, name) }
+	}
+	steps := func(dir string) []dlakStep { return dlakSteps(string(dlakRead(t, dlakSamples+"/"+dir+"/STEPS"))) }
+	outs := []dlakRootOutput{
+		{"golden", steps("golden"), dlakStandin, of(dlakStandin.golden), false, true},
+		{"golden-claude", steps("golden-claude"), dlakClaude, of(dlakClaude.golden), false, true},
+		{"golden-claude-capture", steps("golden-claude-capture"), dlakClaude, of(dlakClaude.golden), false, true},
+		{"golden-claude-memory", steps("golden-claude-memory"), dlakClaude, of(dlakClaude.golden), false, true},
+		{"golden-exchange", steps("golden-exchange"), dlakStandin, of(dlakStandin.golden), true, true},
+		{"golden-update-exchange", steps("golden-update-exchange"), dlakClaude, of(dlakUpdates[0].golden), true, false},
+	}
+	for _, u := range dlakUpdates {
+		outs = append(outs, dlakRootOutput{"golden-update-" + u.form, steps("golden-update-" + u.form), dlakClaude, of(u.golden), false, u.newVersion})
+	}
+	// Every golden with steps is one of these.
+	dirs, err := filepath.Glob(filepath.Join(root(t), dlakSamples, "*", "STEPS"))
+	if err != nil || len(dirs) != len(outs) {
+		t.Fatalf("%d goldens hold STEPS, want the %d here: %v", len(dirs), len(outs), err)
+	}
+	return outs
+}
+
+func (o dlakRootOutput) sums(t *testing.T) map[string]string {
+	t.Helper()
+	sums := dlakSourceSums(t, o.agent, o.golden)
+	sums["OUT/memory.sha256"] = dlakSha(dlakRead(t, dlakMemGolden+"/memory.sha256"))
+	return sums
+}
+
+// dlakRootSteps: no root step of any output has a fault, and the modes are those
+// of the README's table, which --dry prints too.
+func dlakRootSteps(t *testing.T) {
+	c := dlakConstsOf(t)
+	d := c.inputs + "/" + dlakSample
+	for _, o := range dlakRootOutputs(t) {
+		faults, modes := dlakRootFaults(o.steps, o.sums(t))
+		for _, f := range faults {
+			t.Errorf("%s: %s", o.what, f)
+		}
+		want := map[string]string{
+			d + "/lead.json": "0644", d + "/lead.d/managed-settings.json": "0644", d + "/lead.d/git-identity/config": "0644",
+			"$stage/instructions.md": "0444", "$stage/lead.skills.json": "0444",
+		}
+		if o.agent == dlakStandin {
+			want["$stage/packs/standin/SKILL.md"] = "0444"
+		}
+		if o.placed {
+			want[c.agents+"/"+o.agent.dir+"/"+o.agent.exe], want[c.agents+"/"+o.agent.hookDir+"/guard-hook"], want[c.agents+"/tools/pasta"] = "0555", "0555", "0555"
+		}
+		if o.exchange {
+			const dir = "/etc/ataniq-devlaunch/exchange/sample."
+			want[dlakXUnits+dlakXSocket], want[dlakXUnits+dlakXService], want[dir+"policy.json"], want[dir+"intake.json"] = "0644", "0644", "0644", "0644"
+		}
+		if !maps.Equal(modes, want) {
+			t.Errorf("%s: the installed files and modes are %v, want %v", o.what, modes, want)
+		}
+		// lead.json gets its name last, after the generation was held to its literals.
+		inputs := dlakStepByID(o.steps, "inputs").cmds
+		last := inputs[len(inputs)-1]
+		if i := strings.LastIndex(last, " && mv "); !strings.HasPrefix(last[max(i, 0):], " && mv -f -T -- "+d+"/lead.json.new "+d+"/lead.json || ") {
+			t.Errorf("%s: the inputs step does not end with lead.json: %s", o.what, last)
+		}
+		for i, cmd := range inputs[:len(inputs)-1] {
+			if strings.Contains(cmd, " "+d+"/lead.json") && cmd != "install -T -o root -g root -m 0600 OUT/lead.json "+d+"/lead.json.new" {
+				t.Errorf("%s: command %d of inputs names lead.json: %s", o.what, i+1, cmd)
+			}
+		}
+	}
+}
+
+// dlakRootFaultsFound: the reading above finds the commands that the steps had
+// before, and small breaks of those they have now.
+func dlakRootFaultsFound(t *testing.T) {
+	outs := dlakRootOutputs(t)
+	memory := outs[slices.IndexFunc(outs, func(o dlakRootOutput) bool { return o.what == "golden-claude-memory" })]
+	c := dlakConstsOf(t)
+	hook := c.agents + "/" + dlakClaude.hookDir + "/guard-hook"
+	settings := c.inputs + "/sample/lead.d/managed-settings.json"
+	for _, b := range []struct{ what, id, old, new string }{
+		{"an open install onto the final name", "agent", "-m 0600 OUT/guard-hook " + hook + ".new", "-m 0555 OUT/guard-hook " + hook},
+		{"an open copy", "agent", "-m 0600 OUT/guard-hook ", "-m 0555 OUT/guard-hook "},
+		{"the mode before the compare", "agent", "printf '%s\\n' '", "chmod 0555 -- " + hook + ".new && printf '%s\\n' '"},
+		{"a compare whose failure is passed over", "agent", "--quiet && chmod", "--quiet; chmod"},
+		{"another literal", "agent", dlakSha(dlakRead(t, dlakPack+"guard-hook")), dlakSha(nil)},
+		{"copies that stay", "agent", "|| { rm -f -- ", "|| { ls -- "},
+		{"the list of OUT", "inputs", "printf '%s\\n' '", "cat OUT/SHA256SUMS; printf '%s\\n' '"},
+		{"the old compare with OUT", "inputs", "test ! -L ", "cmp -s -- OUT/instructions.md /x && test ! -L "},
+		{"an open staged file", "inputs", `-m 0600 OUT/instructions.md "$stage`, `-m 0444 OUT/instructions.md "$stage`},
+		{"a stage published before its compare", "inputs", `(cd -- "$stage" && printf`, `chmod 0555 -- "$stage"; (cd -- "$stage" && printf`},
+		{"a settings file without a literal", "inputs", "'" + dlakSha(dlakRead(t, dlakPack+"managed-settings.json")) + "  " + settings + ".new' ", ""},
+		{"a redirection from OUT", "memory-seed", "sh -c 'umask 077; ", "cat < OUT/memory.sha256; sh -c 'umask 077; "},
+		{"another digest", "memory-seed", " OUT " + memory.sums(t)["OUT/memory.sha256"], " OUT " + dlakSha(nil)},
+	} {
+		steps := slices.Clone(memory.steps)
+		i := slices.IndexFunc(steps, func(s dlakStep) bool { return s.id == b.id })
+		text := strings.Join(steps[i].cmds, "\x00")
+		if !strings.Contains(text, b.old) {
+			t.Fatalf("%s: the step %s does not hold %q", b.what, b.id, b.old)
+		}
+		steps[i].cmds = strings.Split(strings.Replace(text, b.old, b.new, 1), "\x00")
+		if faults, _ := dlakRootFaults(steps, memory.sums(t)); len(faults) == 0 {
+			t.Errorf("%s is not found", b.what)
+		}
+	}
+}
+
+// dlakRootCheck: the lead's own check takes its values from its text, and they are
+// those of the files that the steps install.
+func dlakRootCheck(t *testing.T) {
+	for _, o := range dlakRootOutputs(t) {
+		check := dlakStepByID(o.steps, "check")
+		if text := check.text + strings.Join(check.cmds, " "); dlakRootSource.MatchString(text) || strings.Contains(text, "SHA256SUMS") {
+			t.Errorf("%s: the check step names OUT: %s", o.what, text)
+		}
+		var got []string
+		for _, g := range dlakRootLine.FindAllStringSubmatch(check.cmds[0], -1) {
+			got = append(got, g[1])
+		}
+		sums, want := o.sums(t), []string{}
+		for _, f := range o.agent.goldenFiles(t) {
+			want = append(want, sums["OUT/"+f])
+		}
+		if slices.Sort(got); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
+			t.Errorf("%s: the check step holds the values %v, want %v", o.what, got, want)
+		}
+	}
+}
+
+// dlakRootHost is a sample write and temporary folders in the place of the dev
+// configuration and the agents folder.
+type dlakRootHost struct {
+	agent      dlakAgent
+	out, host  string
+	steps      []dlakStep
+	conf, libs string // the two folders below host
+}
+
+func dlakRootHostOf(t *testing.T, a dlakAgent) dlakRootHost {
+	t.Helper()
+	dlakUnprivileged(t)
+	r := dlakRoot(t, "", dlakRootOpts{})
+	out := filepath.Join(r, "out")
+	if text, code, _ := dlakSampleRun(t, "", r, out, a.name); code != 0 {
+		t.Fatalf("the sample write exited %d:\n%s", code, text)
+	}
+	steps, err := os.ReadFile(filepath.Join(out, "STEPS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := t.TempDir()
+	h := dlakRootHost{agent: a, out: out, host: host, steps: dlakSteps(string(steps)), conf: filepath.Join(host, "etc"), libs: filepath.Join(host, "agents")}
+	dlakMkdir(t, h.conf)
+	dlakWrite(t, filepath.Join(host, "pasta"), "")
+	// The published generation is read-only, for its owner too.
+	t.Cleanup(func() {
+		filepath.WalkDir(host, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				os.Chmod(p, 0o755)
+			}
+			return nil
+		})
+	})
+	return h
+}
+
+// run runs the first n commands (all for n below 0) of a step in one shell, as root would type
+// them, and stops at the first that fails. install loses -o and -g, which only
+// root can give, and makes a folder writable for its owner; rm may enter a
+// read-only folder. Both are root's rights that the test's user lacks.
+func (h dlakRootHost) run(t *testing.T, id string, n int) (string, string, int) {
+	t.Helper()
+	cmds := dlakStepByID(h.steps, id).cmds
+	if n >= 0 {
+		cmds = cmds[:n]
+	}
+	text := strings.Join(cmds, " || exit 1\n") + " || exit 1\n"
+	c := dlakConstsOf(t)
+	text = strings.NewReplacer(c.inputs, h.conf+"/sandbox-inputs", c.agents, h.libs, dlakSampleVals.pasta+" ", h.host+"/pasta ").Replace(text)
+	if strings.Contains(text, " /etc/") || strings.Contains(text, " /usr/") {
+		t.Fatalf("the step %s names a folder of the host: %s", id, text)
+	}
+	bin := testShDir(t)
+	found := map[string]string{}
+	for _, n := range strings.Fields("install mktemp sha256sum chmod mv rm find sort tr") {
+		p, err := exec.LookPath(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found[n] = p; n != "install" && n != "rm" {
+			dlakLink(t, p, filepath.Join(bin, n))
+		}
+	}
+	for name, body := range map[string]string{
+		"install": `d=; m=; for a; do shift; case $a in -o | -g) skip=1; continue ;; -d) d=1 ;; esac; if [ -n "$skip" ]; then skip=; continue; fi; set -- "$@" "$a"; done; if [ -n "$d" ]; then for a; do shift; [ "$a" != 0555 ] || a=0755; set -- "$@" "$a"; done; fi; exec '` + found["install"] + `' "$@"`,
+		"rm":      `for a; do [ ! -d "$a" ] || '` + found["chmod"] + `' -R u+w -- "$a"; done; exec '` + found["rm"] + `' "$@"`,
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(testShebang+"skip=\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(testShPath, "-c", "umask 022\n"+text)
+	cmd.Dir = t.TempDir()
+	cmd.Env = []string{"PATH=" + bin, "LC_ALL=C"}
+	var out, errOut strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	if _, ok := err.(*exec.ExitError); err != nil && !ok {
+		t.Fatal(err)
+	}
+	return out.String(), errOut.String(), cmd.ProcessState.ExitCode()
+}
+
+// installed are the installed files of the host: a source's name in OUT, or pasta,
+// to its path below host.
+func (h dlakRootHost) installed(t *testing.T) map[string]string {
+	t.Helper()
+	d := "etc/sandbox-inputs/sample/"
+	manifest := dlakSha([]byte(h.agent.golden(t, "lead.skills.json")))
+	gen := d + "lead.d/skills/" + dlakSha([]byte(h.agent.golden(t, "instructions.md"))) + "/sets/" + manifest + "/"
+	m := map[string]string{"lead.json": d + "lead.json", "managed-settings.json": d + "lead.d/managed-settings.json", "git-identity.config": d + "lead.d/git-identity/config",
+		"instructions.md": gen + "instructions.md", "lead.skills.json": gen + "lead.skills.json",
+		h.agent.exe: "agents/" + h.agent.dir + "/" + h.agent.exe, "guard-hook": "agents/" + h.agent.hookDir + "/guard-hook", "pasta": "agents/tools/pasta"}
+	if h.agent == dlakStandin {
+		m["skills/sets/"+manifest+"/standin/SKILL.md"] = gen + "packs/standin/SKILL.md"
+	}
+	return m
+}
+
+// files is the snapshot of the host without its folders and the stand-in's pasta.
+func (h dlakRootHost) files(t *testing.T) map[string]string {
+	t.Helper()
+	m := dlakSnapshot(t, h.host)
+	maps.DeleteFunc(m, func(p, v string) bool { return v[0] == 'd' || p == "pasta" })
+	return m
+}
+
+// dlakRootRun runs the printed commands of agent, inputs and check on temporary
+// folders: a good run installs each file with its bytes and its mode, and again
+// over files that are there; a link that was swapped into OUT brings nothing of the
+// file outside to a final name, and leaves nothing of it.
+func dlakRootRun(t *testing.T) {
+	const secret = "the content of a file of root's\n"
+	for _, a := range dlakAgents {
+		h := dlakRootHostOf(t, a)
+		want := map[string]string{"etc/sandbox-inputs/sample/lead.lock": "-rw-r----- " + dlakSha(nil)}
+		for src, dst := range h.installed(t) {
+			b := []byte{}
+			if src != "pasta" {
+				var err error
+				if b, err = os.ReadFile(filepath.Join(h.out, src)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mode := "-rw-r--r-- "
+			if strings.HasPrefix(dst, "agents/") {
+				mode = "-r-xr-xr-x "
+			} else if strings.Contains(dst, "/sets/") {
+				mode = "-r--r--r-- "
+			}
+			want[dst] = mode + dlakSha(b)
+		}
+		for _, again := range []string{"the first run", "a run over what is there"} {
+			for _, id := range []string{"agent", "inputs"} {
+				if out, errOut, code := h.run(t, id, -1); code != 0 || out+errOut != "" {
+					t.Fatalf("%s: %s: %s exited %d with %q and %q", a.name, again, id, code, out, errOut)
+				}
+			}
+			if got := h.files(t); !maps.Equal(got, want) {
+				t.Errorf("%s: %s left %v, want %v", a.name, again, got, want)
+			}
+			if out, errOut, code := h.run(t, "check", 1); code != 0 || out != "every installed file is the one named here\n" || errOut != "" {
+				t.Errorf("%s: %s: check exited %d with %q and %q", a.name, again, code, out, errOut)
+			}
+		}
+		// The check sees a file that is not the one the kit rendered.
+		hook := filepath.Join(h.host, h.installed(t)["guard-hook"])
+		dlakChmod(t, hook, 0o755)
+		dlakWrite(t, hook, "another hook\n")
+		if out, _, code := h.run(t, "check", 1); code == 0 || strings.Contains(out, "every installed file") {
+			t.Errorf("%s: check takes another guard hook: %d %q", a.name, code, out)
+		}
+		// So does the compare of a generation that is there, by its bytes and names.
+		gen := filepath.Dir(filepath.Join(h.host, h.installed(t)["instructions.md"]))
+		dlakChmod(t, gen, 0o755)
+		dlakWrite(t, filepath.Join(gen, "stray"), "x")
+		if _, errOut, code := h.run(t, "inputs", -1); code != 1 || errOut != "skill generation differs\n" {
+			t.Errorf("%s: a stray file in the generation: exit %d, %q", a.name, code, errOut)
+		}
+		dlakRemove(t, filepath.Join(gen, "stray"))
+		dlakChmod(t, filepath.Join(gen, "instructions.md"), 0o644)
+		dlakWrite(t, filepath.Join(gen, "instructions.md"), "other instructions\n")
+		if _, errOut, code := h.run(t, "inputs", -1); code != 1 || errOut != "skill generation differs\n" {
+			t.Errorf("%s: other instructions in the generation: exit %d, %q", a.name, code, errOut)
+		}
+
+		for src, dst := range h.installed(t) {
+			for _, there := range []bool{false, true} {
+				h := dlakRootHostOf(t, a)
+				step := "inputs"
+				if strings.HasPrefix(dst, "agents/") {
+					step = "agent"
+				}
+				what := a.name + ": a link in the place of " + src
+				if there { // an update: files of an earlier run are in use
+					what += " over what is there"
+					for _, id := range []string{"agent", "inputs"} {
+						if _, errOut, code := h.run(t, id, -1); code != 0 {
+							t.Fatalf("%s: %s exited %d: %s", what, id, code, errOut)
+						}
+					}
+				}
+				before := h.files(t)
+				outside, from := filepath.Join(t.TempDir(), "outside"), filepath.Join(h.out, src)
+				if src == "pasta" {
+					from = filepath.Join(h.host, "pasta")
+				}
+				dlakWrite(t, outside, secret)
+				dlakRemove(t, from)
+				dlakLink(t, outside, from)
+				// Up to the compare the copy is there, for root alone.
+				cmds := dlakStepByID(h.steps, step).cmds
+				copied := slices.IndexFunc(cmds, func(c string) bool {
+					g := dlakRootInstall.FindStringSubmatch(c)
+					return g != nil && (strings.HasSuffix(g[1], "/"+src))
+				})
+				if copied < 0 {
+					t.Fatalf("%s: no command of %s copies it", what, step)
+				}
+				if _, errOut, code := h.run(t, step, copied+1); code != 0 {
+					t.Errorf("%s: the copy exited %d: %s", what, code, errOut)
+				}
+				seen := 0
+				for p, v := range h.files(t) {
+					if strings.HasSuffix(v, dlakSha([]byte(secret))) {
+						if seen++; v[:10] != "-rw-------" || !strings.Contains(p, ".new") {
+							t.Errorf("%s: before the compare it lies at %s with the mode %s", what, p, v[:10])
+						}
+					}
+				}
+				if seen != 1 {
+					t.Errorf("%s: before the compare there are %d copies, want 1", what, seen)
+				}
+				_, errOut, code := h.run(t, step, -1)
+				if code != 1 || !strings.Contains(errOut, "is not the file named here\n") {
+					t.Errorf("%s: %s exited %d with %q", what, step, code, errOut)
+				}
+				after := h.files(t)
+				// The stage of the copy alone, above, was a run that ended there.
+				maps.DeleteFunc(after, func(p, _ string) bool { return strings.Contains(p, "/sets/.new.") && strings.Contains(dst, "/sets/") })
+				for p, v := range after {
+					if strings.HasSuffix(v, dlakSha([]byte(secret))) || strings.HasSuffix(p, ".new") {
+						t.Errorf("%s: %s is left: %s", what, p, v)
+					}
+				}
+				for _, p := range h.installed(t) {
+					// What the step had published before the compare is the kit's own.
+					if v, ok := after[p]; ok != (before[p] != "") && !strings.Contains(p, "/sets/") || ok && v != want[p] {
+						t.Errorf("%s: the installed %s is now %q, before %q", what, p, v, before[p])
+					}
+				}
+			}
+		}
+	}
+}
+
+// dlakRootPasta: the value of pasta in the agent step is the hash of the file that
+// --pasta leads to, and one that cannot be read is refused before OUT is made.
+func dlakRootPasta(t *testing.T) {
+	dlakUnprivileged(t)
+	r := dlakRoot(t, "", dlakRootOpts{})
+	pasta, out := filepath.Join(r, "usr/bin/pasta"), filepath.Join(r, "out")
+	dlakRemove(t, pasta)
+	dlakWrite(t, filepath.Join(r, "usr/bin/passt"), "the sample passt\n")
+	dlakLink(t, "passt", pasta)
+	text, code, _ := dlakSampleRun(t, "", r, out)
+	if want := "'" + dlakSha([]byte("the sample passt\n")) + "  " + dlakConstsOf(t).agents + "/tools/pasta.new'"; code != 0 || strings.Count(text, want) != 1 {
+		t.Errorf("exit %d, or the agent step does not hold %s", code, want)
+	}
+	dlakChmod(t, filepath.Join(r, "usr/bin/passt"), 0)
+	other := filepath.Join(r, "other")
+	if text, code, _ := dlakSampleRun(t, "", r, other); code != 2 || text != "refused: tool the file that --pasta leads to could not be read\n" {
+		t.Errorf("an unreadable pasta: exit %d, %q", code, text)
+	}
+	if _, err := os.Lstat(other); err == nil {
+		t.Error("the refused write made OUT")
+	}
+}
+
+func dlakRootGuide(t *testing.T) {
+	_, section, _ := strings.Cut(string(dlakRead(t, dlakReadme)), "\n## The agent kit\n")
+	flat := strings.Join(strings.Fields(section), " ")
+	for _, want := range []string{"`OUT` belongs to the account that ran the kit, and that account can change it after the kit's check, also into links.",
+		"No root step takes an expected value from `OUT`", "with mode 0600 beside its final name, as `NAME.new`",
+		"A file in use is replaced by a rename, at once and whole.", "`STEPS` lies in `OUT` too",
+		"the installed files' hashes against the values in the step's own text, and their owners and modes"} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("the README's agent kit section does not say: %s", want)
+		}
+	}
+	if strings.Contains(flat, "hashes against `OUT/SHA256SUMS`") {
+		t.Error("the README still says that the check step reads OUT/SHA256SUMS")
+	}
+	script := string(dlakRead(t, dlakScript))
+	for _, id := range []string{"agent", "inputs"} {
+		if text := dlakStepByID(dlakGoldenSteps(t), id).text; !strings.Contains(text, "Each file is copied with mode 0600 beside its final name, compared with the SHA-256 in this step's command, and only then gets its mode and its name,") {
+			t.Errorf("the step %s does not say how it copies: %s", id, text)
+		}
+	}
+	if strings.Contains(script, "$S_OUT/SHA256SUMS") {
+		t.Error("a step of the kit names OUT/SHA256SUMS")
+	}
+	frag := strings.Join(strings.Fields(string(dlakRead(t, "changelog.d/security-agent-kit-root-copies.md"))), " ")
+	for _, want := range []string{"`agent`", "`inputs`", "`check`", "mode 0600", "`OUT`"} {
+		if !strings.Contains(frag, want) {
+			t.Errorf("the fragment does not name %s", want)
 		}
 	}
 }
