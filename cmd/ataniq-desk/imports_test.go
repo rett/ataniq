@@ -71,9 +71,10 @@ func TestImportGuard(t *testing.T) {
 	}
 }
 
-// namesSnapshotDecode reports whether a file uses Decode of the snapshot
-// codec, called or as a value, under whatever name it imports the package. A
-// dot import counts as a use, since its names cannot be told apart here.
+// namesSnapshotDecode reports whether a file uses Decode or DecodeRecentRow of
+// the snapshot codec, called or as a value, under whatever name it imports the
+// package. A dot import counts as a use, since its names cannot be told apart
+// here.
 func namesSnapshotDecode(f *ast.File) bool {
 	names := map[string]bool{}
 	for _, imp := range f.Imports {
@@ -91,7 +92,7 @@ func namesSnapshotDecode(f *ast.File) bool {
 	}
 	found := false
 	ast.Inspect(f, func(n ast.Node) bool {
-		if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "Decode" {
+		if sel, ok := n.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Decode" || sel.Sel.Name == "DecodeRecentRow") {
 			if x, ok := sel.X.(*ast.Ident); ok && names[x.Name] {
 				found = true
 			}
@@ -101,16 +102,22 @@ func namesSnapshotDecode(f *ast.File) bool {
 	return found
 }
 
-// A snapshot is a lead's bytes, so only the confined renderer decodes one. The
-// broker may use the codec's limits.
+// A snapshot and a row of a history are a lead's bytes, so only the confined
+// renderer decodes one. The broker may use the codec's limits.
 func TestSnapshotDecodedOnlyInRenderer(t *testing.T) {
 	for src, want := range map[string]bool{
-		`import "` + snapshotCodec + `"; var _, _, _ = snapshotcodec.Decode(nil)`:  true,
-		`import "` + snapshotCodec + `"; var decode = snapshotcodec.Decode`:        true,
-		`import codec "` + snapshotCodec + `"; var _, _, _ = codec.Decode(nil)`:    true,
-		`import . "` + snapshotCodec + `"; var _, _, _ = Decode(nil)`:              true,
-		`import "` + snapshotCodec + `"; const most = snapshotcodec.MaxCols`:       false,
-		`import snapshotcodec "example.test/x"; var _ = snapshotcodec.Decode(nil)`: false,
+		`import "` + snapshotCodec + `"; var _, _, _ = snapshotcodec.Decode(nil)`:           true,
+		`import "` + snapshotCodec + `"; var decode = snapshotcodec.Decode`:                 true,
+		`import codec "` + snapshotCodec + `"; var _, _, _ = codec.Decode(nil)`:             true,
+		`import . "` + snapshotCodec + `"; var _, _, _ = Decode(nil)`:                       true,
+		`import "` + snapshotCodec + `"; var _, _ = snapshotcodec.DecodeRecentRow(nil)`:     true,
+		`import "` + snapshotCodec + `"; var decode = snapshotcodec.DecodeRecentRow`:        true,
+		`import codec "` + snapshotCodec + `"; var _, _ = codec.DecodeRecentRow(nil)`:       true,
+		`import . "` + snapshotCodec + `"; var _, _ = DecodeRecentRow(nil)`:                 true,
+		`import "` + snapshotCodec + `"; const most = snapshotcodec.MaxRecentRowBytes`:      false,
+		`import snapshotcodec "example.test/x"; var _ = snapshotcodec.DecodeRecentRow(nil)`: false,
+		`import "` + snapshotCodec + `"; const most = snapshotcodec.MaxCols`:                false,
+		`import snapshotcodec "example.test/x"; var _ = snapshotcodec.Decode(nil)`:          false,
 	} {
 		f, err := parser.ParseFile(token.NewFileSet(), "x.go", "package x; "+src, 0)
 		if err != nil {

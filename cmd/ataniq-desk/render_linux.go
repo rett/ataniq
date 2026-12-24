@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"unicode/utf8"
 
+	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/sandboxfilter"
 	"ataniq/internal/terminalconsole/deskgrid"
 	"ataniq/internal/terminalconsole/sessionpane/snapshotcodec"
@@ -34,12 +35,14 @@ const (
 // the AI host's kernel is checked by the account kit.
 const minLandlockABI = 1
 
-// The frames and the decoder agree on the most bytes of a snapshot, and a
-// screen the decoder accepts fits a grid. A constant below zero does not
-// compile.
+// The frames and the decoders agree on the most bytes of a snapshot and of a
+// history, and a screen the decoder accepts fits a grid. A constant below zero
+// does not compile.
 const (
 	_ = uint(deskgrid.SnapshotLimit - snapshotcodec.MaxSnapshotBytes)
 	_ = uint(snapshotcodec.MaxSnapshotBytes - deskgrid.SnapshotLimit)
+	_ = uint(deskgrid.HistoryLimit - wire.MaxHistoryPayload)
+	_ = uint(wire.MaxHistoryPayload - deskgrid.HistoryLimit)
 	_ = uint(deskgrid.MaxRows - snapshotcodec.MaxRows)
 	_ = uint(deskgrid.MaxCols - snapshotcodec.MaxCols)
 )
@@ -51,6 +54,8 @@ var (
 	errSnapshotFrames = errors.New("snapshot frames refused")
 	errSnapshotDecode = errors.New("snapshot not decoded")
 	errSnapshotState  = errors.New("snapshot state refused")
+	errHistoryFrames  = errors.New("history frames refused")
+	errHistoryDecode  = errors.New("history not decoded")
 	errResize         = errors.New("resize refused")
 	errKind           = errors.New("frame kind refused")
 )
@@ -143,9 +148,9 @@ func confine() error {
 
 // runRenderer reads frames from in, keeps one terminal picture, and writes a
 // grid to out after each operation: a bytes, resize, reset or scroll frame, or
-// all the frames of one snapshot. Its confinement is installed before it reads
-// the first byte; if it cannot be, nothing is read and the exit code says so. A
-// frame it refuses ends it, with no grid for that frame.
+// all the frames of one snapshot or one history. Its confinement is installed
+// before it reads the first byte; if it cannot be, nothing is read and the exit
+// code says so. A frame it refuses ends it, with no grid for that frame.
 // The log gets short fixed messages only: it is bounded by the broker and never
 // shown as text. It returns the exit code.
 func runRenderer(in io.Reader, out, logw io.Writer, d renderDeps) int {
@@ -223,8 +228,8 @@ func (p *picture) start() {
 
 func (p *picture) close() { p.emu.Close() }
 
-// apply does what one frame asks for, reading the rest of a snapshot from in.
-// Its error is one of the fixed ones above.
+// apply does what one frame asks for, reading the rest of a snapshot or a
+// history from in. Its error is one of the fixed ones above.
 func (p *picture) apply(in io.Reader, f deskgrid.Frame) error {
 	switch f.Kind {
 	case deskgrid.KindSnapshot:
@@ -237,6 +242,12 @@ func (p *picture) apply(in io.Reader, f deskgrid.Frame) error {
 			return errSnapshotDecode
 		}
 		return p.restore(st)
+	case deskgrid.KindHistory:
+		data, err := deskgrid.ReadHistory(in, f)
+		if err != nil {
+			return errHistoryFrames
+		}
+		return p.history(data)
 	case deskgrid.KindBytes:
 		p.write(f.Payload)
 	case deskgrid.KindResize:
@@ -295,6 +306,36 @@ func (p *picture) harvest() {
 	// A size of zero releases the rows, which clearing would not.
 	p.emu.SetScrollbackSize(0)
 	p.emu.SetScrollbackSize(scrollWindow)
+}
+
+// history replaces the kept rows with the newest of an encoded history. An
+// interval of rows that were never recorded is one row that says so. The emulator
+// gets nothing of it. Every row is decoded before one is taken, so a history that
+// is refused changes nothing.
+func (p *picture) history(data []byte) error {
+	h, err := wire.DecodeHistory(data)
+	if err != nil {
+		return errHistoryDecode
+	}
+	first := max(0, len(h.Entries)-deskgrid.MaxKept)
+	rows := make([][]deskgrid.Cell, 0, len(h.Entries)-first)
+	for i, e := range h.Entries {
+		var row []deskgrid.Cell
+		if e.Row == nil {
+			row = plainRow(fmt.Sprintf("[%d rows not kept]", e.Omitted))
+		} else {
+			line, err := snapshotcodec.DecodeRecentRow(e.Row)
+			if err != nil {
+				return errHistoryDecode
+			}
+			row = rowCells(len(line), line.At)
+		}
+		if i >= first {
+			rows = append(rows, trimRow(row))
+		}
+	}
+	p.kept.replace(rows, p.rows)
+	return nil
 }
 
 // restore replaces the terminal with st, at the size st has: the output that
