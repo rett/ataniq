@@ -54,8 +54,9 @@ const (
 	EgressHostPort uint16 = 841
 	// EgressNSPort is the namespace's port that pasta binds on the
 	// namespace's loopback and forwards to [EgressHostPort]. It is at or above
-	// 1024 so that pasta can bind it without privilege, and below the host's
-	// ephemeral range (32768 and up) so that a canary port never equals it.
+	// 1024 so that pasta can bind it without privilege, and below the
+	// ephemeral range of a new network namespace (the kernel's default starts
+	// at 32768) so that a canary port never equals it.
 	EgressNSPort uint16 = 21443
 )
 
