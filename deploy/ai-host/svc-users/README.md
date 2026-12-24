@@ -149,7 +149,7 @@ with `#` are ignored):
 | `instkey KEY VALUE` | the `authority` and `incarnation` lines of the instance file |
 | `unit KIND PATH [-> TARGET]` | each `ataniq*` entry, and each link to an `ataniq-m2-` name, in the system unit search paths |
 | `globaldropin PATH` | each file under a `service.d` folder there |
-| `sockunit KEY VALUE` | the `[Socket]` lines of `ataniqd-desk.socket`, read as systemd reads them: blanks at either end of a line are stripped (an indented `ListenStream` or a tab-indented `SocketMode` is listed, and judged), blank lines and lines starting with `#` or `;` are skipped, a key holds letters, digits and dashes, and an empty value is `-`; a line of that section that is not `KEY=VALUE` or ends in a backslash, and a section header that is not closed, is a `badline sockunit N` (a stop) |
+| `sockunit KEY VALUE` | the `[Socket]` lines of `ataniqd-desk.socket`, read as systemd reads them: blanks at either end of a line are stripped (an indented `ListenStream` or a tab-indented `SocketMode` is listed, and judged), blank lines and lines starting with `#` or `;` are skipped, a key starts with a letter and holds letters, digits, dashes and underscores, and an empty value is `-`; a unit that is a link is not read, and only its `unit l` record shows it; a line of that section that is not `KEY=VALUE` or ends in a backslash, and a section header that is not closed, is a `badline sockunit N` (a stop) |
 | `polkit SHA256 SYSTEMD1 ATANIQ PATH` | each polkit rule file, with whether it mentions `org.freedesktop.systemd1` and `ataniq` |
 | `yama N` | the Yama ptrace scope, or `yama missing` |
 | `badname PATH`, `badline WHAT N` | something the check could not list safely or parse |
@@ -573,11 +573,12 @@ mode 0600. Check its unit, and have the system manager make the socket again.
 **38. DeskSocketNotFromManager.** The desk socket is not made by the system
 manager as this layout says. Either the socket is not owned by root with group
 `ataniq-desk` and mode 0660, or the unit `/etc/systemd/system/ataniqd-desk.socket`
-is missing or does not set `ListenStream` to the desk path, `SocketUser` to
-`root`, `SocketGroup` to `ataniq-desk`, `SocketMode` to `0660` and
-`FileDescriptorName` to `ataniq-desk`. The same finding names a drop-in folder
-(`ataniqd-desk.socket.d`, `ataniq-launcher.socket.d`) in a unit path, and a copy
-or a link of either socket unit in a path systemd reads before
+is missing, is a link or does not set `ListenStream` to the desk path,
+`SocketUser` to `root`, `SocketGroup` to `ataniq-desk`, `SocketMode` to `0660`
+and `FileDescriptorName` to `ataniq-desk`. The check reads no unit through a
+link, so root makes a unit that is a link a regular file. The same finding names
+a drop-in folder (`ataniqd-desk.socket.d`, `ataniq-launcher.socket.d`) in a unit
+path, and a copy or a link of either socket unit in a path systemd reads before
 `/etc/systemd/system` (`system.control`, `transient`, `generator.early`): any of
 them can change what the unit sets, and the check reads only the unit in
 `/etc/systemd/system`. Fix the unit as root, and have the system
