@@ -9,8 +9,9 @@
 # screen (its folder, the age rule and the switch), the stamp, and at the end
 # the steps that switch the recording off and remove it. For a Claude lead it
 # also prints the owner's sign-in, the checks around it, the renewal of that
-# login in a fresh folder and the way to end that one login. It runs none of
-# them. Read README.md beside this file first (the section The agent kit).
+# login in a fresh folder and the way to end that one login, and with
+# --capture-disposable the capture switch of a disposable project, the owner's
+# export of its capture and the hand-over of that copy. It runs none of them. Read README.md beside this file first (the section The agent kit).
 #
 # The agent is the stand-in (the default) or, with --agent claude, a real
 # Claude Code lead of one pinned build, with the settings and the guard hook of
@@ -33,7 +34,8 @@
 #                --provider-host NAME [--branch NAME] [--revision N]
 #                [--pasta PATH] [--bwrap PATH] [--standin PATH]
 #   agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME
-#                --task FILE --budget WORDS, and the options above but --standin
+#                --task FILE --budget WORDS, and the options above but --standin,
+#                [--capture-disposable PROJECT]
 #   agent-kit.sh --update OUT --start fresh|continue --agent claude
 #                --agent-file PATH --model NAME --task FILE --budget WORDS
 #                --projects FILE --project NAME --provider-host NAME
@@ -105,6 +107,27 @@ K_CAPTURE_SWITCH=capture # the holder's captureSwitchFolder below the switch fol
 # The words that every recording step says, after it named the recordings
 # folder: this folder is that one.
 K_RECORDING_WORDS='No agent opens, copies or plays anything below this folder; the only exception is a capture the owner exported from a disposable project.'
+# The capture of a disposable project (--capture-disposable). The holder writes
+# it into RECORDINGS/PROJECT/capture while SWITCH/capture/PROJECT exists.
+K_CAPTURE_FOLDER=capture # the holder's captureFolderName below the project's folder
+K_RECORDING_RULE='recording of a lead' # a fixed part of the agent rule on recordings, once in AGENTS.md: --capture-disposable needs it there
+K_CAPTURE_IDS='capture-on capture-export capture-hand-over capture-off' # the steps only --capture-disposable prints
+# The walk of an export, the same in capture-export and capture-hand-over: in
+# the current folder only capture, below it only launch folders named by 32
+# lower-case hex digits, in them only the recorder's files, and nothing deeper.
+# Every other name calls bad with the name relative to the current folder. It
+# counts the launches in l and the files in m.
+K_CAPTURE_WALK='l=0; m=0; for x in .* *; do case $x in . | ..) continue ;; esac; test -e "$x" || test -L "$x" || continue; test "$x" = capture || bad "$x"; done; test ! -L capture && test -d capture || bad capture; for d in capture/.* capture/*; do case $d in capture/. | capture/..) continue ;; esac; test -e "$d" || test -L "$d" || continue; case ${d#capture/} in *[!0-9a-f]*) bad "$d" ;; esac; test "${#d}" = 40 && test ! -L "$d" && test -d "$d" || bad "$d"; l=$((l + 1)); for f in "$d"/.* "$d"/*; do case ${f##*/} in . | ..) continue ;; esac; test -e "$f" || test -L "$f" || continue; case ${f##*/} in README.txt | titles.jsonl | osc7501.jsonl | LIMIT.txt | [0-9][0-9][0-9][0-9].txt | [0-9][0-9][0-9][0-9].json) ;; *) bad "$f" ;; esac; test ! -L "$f" && test -f "$f" || bad "$f"; m=$((m + 1)); done; done'
+# The export, sh -c SCRIPT SWITCH SOURCE BASE: the switch a regular file of
+# root, the source a folder, then the next BASE-N, made root's with mode 0700,
+# entered with cd -P and checked there; from then on it names only . and the
+# source, but for its closing rmdir and its last line. A failed copy or walk
+# removes the copy from inside and the emptied folder from /.
+K_EXPORT_SCRIPT='own() { test "$(stat -c %u -- "$1")" = 0; }; gone() { cd / && rmdir -- "$e"; exit 1; }; fail() { rm -r -f -- capture; gone; }; bad() { printf "stop: the export holds %s\n" "$1" >&2; fail; }; test ! -L "$0" && test -f "$0" && own "$0" || { echo "stop: the switch is not a regular file of root" >&2; exit 1; }; test ! -L "$1" && test -d "$1" || { echo "stop: the capture is not a folder" >&2; exit 1; }; n=0; for x in "$2"-*; do k=${x#"$2"-}; case $k in "" | 0* | *[!0-9]* | ??????????*) continue ;; esac; test "$k" -gt "$n" && n=$k; done; e=$2-$((n + 1)); mkdir -m 0700 -- "$e" || exit 1; cd -P -- "$e" && own . && test "$(stat -c "%a %F" -- .)" = "700 directory" && test -z "$(ls -A -- .)" || gone; cp -R -P -T -- "$1" capture || fail; '"$K_CAPTURE_WALK"'; for d in capture/*; do test -d "$d" && printf "launch %s\n" "${d#capture/}"; done; printf "the capture is exported: %s, %s launches, %s files\n" "$e" "$l" "$m"'
+# The hand-over, sh -c SCRIPT BASE UID GID: the highest-numbered BASE-N, a
+# folder of root with mode 0700 and no link, entered with cd -P, checked and
+# walked there, then given to UID:GID with no rights for the group and others.
+K_HANDOVER_SCRIPT='own() { test "$(stat -c %u -- "$1")" = 0; }; dir() { own "$1" && test "$(stat -c "%a %F" -- "$1")" = "700 directory"; }; bad() { printf "stop: the export holds %s\n" "$1" >&2; exit 1; }; n=0; for x in "$0"-*; do k=${x#"$0"-}; case $k in "" | 0* | *[!0-9]* | ??????????*) continue ;; esac; test "$k" -gt "$n" && n=$k; done; test "$n" != 0 || { echo "stop: there is no export" >&2; exit 1; }; e=$0-$n; test ! -L "$e" && dir "$e" || { echo "stop: the newest export is not a folder of root with mode 700" >&2; exit 1; }; cd -P -- "$e" && dir . || { echo "stop: the newest export is not a folder of root with mode 700" >&2; exit 1; }; '"$K_CAPTURE_WALK"'; chown -R -h -- "$1:$2" . && chmod -R go-rwx -- . && printf "the capture is handed over: %s\n" "$e"'
 
 # markers: hostlayout dev CheckHost, in its order
 L_MARKERS='
@@ -199,9 +222,10 @@ K_CLAUDE_COLORTERM=truecolor # terminal.colorterm of canary pass B
 K_CLAUDE_LANG=C.UTF-8 # terminal.lang of canary pass B
 K_CLAUDE_WORK_INSIDE=/work # internal/leadsandbox/profile WorkRootInside; the lead's tree is WorkRootInside/PROJECT, the folder that the trust entry names
 # The steps of the Claude lead, in the form of K_WHO: its sixteen, the seven of
-# the sign-in and the four of the renewal. Two more words say who types a step:
-# root, owner (a root step that only the owner types, on every host) and owner
-# (the owner, with no command on the host).
+# the sign-in, the four of the renewal and the four of the capture
+# (K_CAPTURE_IDS), which only --capture-disposable prints. Two more words say
+# who types a step: root, owner (a root step that only the owner types, on
+# every host) and owner (the owner, with no command on the host).
 K_CLAUDE_WHO='
 after rule
 workspace root, lead
@@ -219,6 +243,7 @@ sign-in-check root, owner
 recordings root, lead
 recordings-age root, lead
 recordings-on root, lead
+capture-on root, lead
 stamp root, lead
 start rule
 renew-sign-in root, owner
@@ -227,6 +252,9 @@ renew-end-old owner
 renew-call-off root, owner
 end-login owner
 remove-login root, owner
+capture-export root, owner
+capture-hand-over root, owner
+capture-off root, lead
 recordings-off root, lead
 recordings-remove root, lead
 recordings-age-off root, lead
@@ -272,6 +300,10 @@ PROJECTS_FILE=''
 AGENT=''
 AGENT_SRC=''
 TASK_FILE=''
+# --capture-disposable's value: the capture steps print only when it is set.
+A_CAPTURE=''
+# The account that ran --write, to which capture-hand-over gives the export.
+MY_GID=''
 # write (--write and --dry) or update (--update); U_NEWVERSION is 1 when the
 # update's installed lead.json names another client version than K_CLAUDE_VERSION.
 KIT_MODE=write
@@ -294,7 +326,7 @@ refuse_err() {
 }
 
 usage() {
-  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude] | --self-test update ROOT OUT fresh|continue | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]"
+  refuse usage "$ME --dry [--agent standin|claude] | --self-test | --self-test case DIR | --self-test write ROOT OUT [standin|claude] | --self-test update ROOT OUT fresh|continue | --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH] | --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS and the options above but --standin [--capture-disposable PROJECT] | --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]"
 }
 
 # --- the host's marker judge: byte for byte deploy-root.sh's -----------------------
@@ -462,7 +494,7 @@ below_or_equal() {
 reset_args() {
   A_PROJECT='' A_UPSTREAM='' A_BRANCH='' A_PROVIDER='' A_REVISION='' A_PASTA='' A_BWRAP=''
   A_PROJECTS_SET='' A_STANDIN_SET=''
-  A_AGENT='' A_AGENT_FILE='' A_MODEL='' A_TASK='' A_BUDGET='' A_START=''
+  A_AGENT='' A_AGENT_FILE='' A_MODEL='' A_TASK='' A_BUDGET='' A_START='' A_CAPTURE=''
   S_PROJECT='' S_WS='' S_WU='' S_WUID='' S_WGID='' S_HUID=''
 }
 
@@ -477,7 +509,7 @@ parse_opts() {
           return 1
         fi
         ;;
-      --project | --upstream | --branch | --provider-host | --revision | --pasta | --bwrap | --agent | --model | --budget | --start) ;;
+      --project | --upstream | --branch | --provider-host | --revision | --pasta | --bwrap | --agent | --model | --budget | --start | --capture-disposable) ;;
       *)
         ERR='refused: usage an option is not one of the closed list'
         return 1
@@ -508,6 +540,7 @@ parse_opts() {
       --task) [ -z "$A_TASK" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_TASK=$_v ;;
       --budget) [ -z "$A_BUDGET" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_BUDGET=$_v ;;
       --start) [ -z "$A_START" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_START=$_v ;;
+      --capture-disposable) [ -z "$A_CAPTURE" ] || { ERR="refused: usage $_o is given twice"; return 1; }; A_CAPTURE=$_v ;;
     esac
     shift 2
   done
@@ -630,6 +663,10 @@ judge_mode() {
     fi
     return 0
   fi
+  if [ -n "$A_CAPTURE" ]; then
+    ERR='refused: capture --capture-disposable is for --write only: the update mode prints no recording step'
+    return 1
+  fi
   if [ "${A_AGENT:-standin}" != claude ]; then
     ERR='refused: agent --update is for --agent claude only: define takes a stand-in only with no argument and no environment'
     return 1
@@ -667,6 +704,10 @@ judge_agent() {
     [ -z "$A_AGENT_FILE" ] || _only=--agent-file
     if [ -n "$_only" ]; then
       ERR="refused: usage $_only is for --agent claude only"
+      return 1
+    fi
+    if [ -n "$A_CAPTURE" ]; then
+      ERR='refused: capture --capture-disposable is for --agent claude only'
       return 1
     fi
     return 0
@@ -718,6 +759,7 @@ judge_all() {
   esac
   judge_project || return 1
   judge_projects || return 1
+  judge_capture || return 1
   judge_workspace || return 1
   if [ "$KIT_MODE" = write ]; then
     judge_upstream || return 1
@@ -732,6 +774,30 @@ judge_all() {
     judge_task || return 1
     load_pack || return 1
   fi
+  return 0
+}
+
+# judge_capture: --capture-disposable names the --project value a second time.
+# In --write the checkout's AGENTS.md must hold the agent rule on recordings,
+# and the kit must not run as the project's holder or workload account, to
+# which the export would then belong. The self-test's trees hold no AGENTS.md.
+judge_capture() {
+  [ -n "$A_CAPTURE" ] || return 0
+  if [ "$A_CAPTURE" != "$A_PROJECT" ]; then
+    ERR='refused: capture --capture-disposable is not the --project value'
+    return 1
+  fi
+  [ "$ST_MODE" = 0 ] || return 0
+  if [ ! -f "$REPO/AGENTS.md" ] || ! awk -v p="$K_RECORDING_RULE" 'index($0, p) { n++ } END { exit !n }' "$REPO/AGENTS.md" 2>/dev/null; then
+    ERR="refused: capture the checkout's AGENTS.md does not hold the agent rule on recordings ($K_RECORDING_RULE)"
+    return 1
+  fi
+  case $MY_UID in
+    "$S_HUID" | "$S_WUID")
+      ERR='refused: capture the kit runs as the holder or the workload account of the project'
+      return 1
+      ;;
+  esac
   return 0
 }
 
@@ -1137,7 +1203,7 @@ cmd() { printf '    $ %s\n' "$1"; }
 set_placeholders() {
   S_PROJECT=PROJECT S_WS=WORKSPACE S_WU=WORKLOAD S_WUID=WORKLOAD_UID S_WGID=WORKLOAD_GID S_HUID=HOLDER_UID
   S_MANIFEST_SHA=MANIFEST_SHA256 S_INS_SHA=INSTRUCTION_SHA256 S_FILE_SHA=SKILL_SHA256
-  S_UPSTREAM=UPSTREAM S_BRANCH=BRANCH S_PASTA=PASTA S_OUT=OUT S_HEX=HEX
+  S_UPSTREAM=UPSTREAM S_BRANCH=BRANCH S_PASTA=PASTA S_OUT=OUT S_HEX=HEX S_LUID=LEAD_UID S_LGID=LEAD_GID
 }
 
 set_step_values() {
@@ -1326,6 +1392,7 @@ steps() {
     step end-login "after the lead's last run here, when it has ended and its units are gone and the lead retires, or as soon as the run is called off after a sign-in, the owner ends this one login on the account's own settings page: the Claude Code entry with the time noted at its sign-in, or at the last renew-sign-in. A login that renewal replaced is ended when it is replaced, by renew-end-old. Do not end a web, desktop or phone session in its place: that signs you out there and leaves this login working. Then look at the page again. The entry must be gone, and your other sessions must still be there. The page is the only evidence this step gives. It does not prove that the stored login stopped working. If the entry cannot be found or cannot be ended, do remove-login all the same and tell the lead at once. Never use the control that signs out every session, but for one case: a lead has run here and this entry cannot be found or ended. Then that control is the only way left, and only the owner decides to use it, because it ends the owner's other sessions too. Once a lead has run here, never run the client on the lead's folder again, because the lead can write there: a new login is made only in a fresh folder that no lead could ever write, by renew-sign-in."
     step remove-login "after end-login the owner removes the stored login from the lead's folder as the workload user. The command must print exactly the words the stored login is gone. On anything else the stored login is not a file under this name: tell the lead. If the sign-in stored nothing, so that sign-in-check found no such file, the failure only says that there was nothing to remove. If the command asks before it removes a write-protected file, answer y. The command removes a file and ends no login. A copy that a program of the lead made stays valid until end-login has taken effect. Once a lead has run here, this workspace is started again only through the kit's update mode, which writes nothing into it. Its only new login is made by renew-sign-in in a fresh folder that no lead could ever write, and renew-swap, a step the owner types and the kit only prints, moves only the login file into the lead's folder."
     cmd "$S_W sh -c 'test ! -L \"\$0\" && rm -- \"\$0\" && test ! -e \"\$0\" && test ! -L \"\$0\" && echo the stored login is gone' $_cfg/.credentials.json"
+    [ -z "$A_CAPTURE" ] || capture_end_steps
   fi
   recording_end_steps
 }
@@ -1356,6 +1423,34 @@ recording_steps() {
   step recordings-on "switch the recording of this project on: a switch file of root's, mode 0644, that holds the length $K_RECORDING_LENGTH.$V_EARLY The file holds a length, never an end date: the week starts with the project's first segment, not with this step. Removing the file stops a recording within a minute. The second command must print 0:0 644 regular file.$_tail"
   cmd "test ! -L $_sw && printf '%s\n' $K_RECORDING_LENGTH > $_sw && chmod 0644 -- $_sw"
   cmd "stat -c '%u:%g %a %F' -- $_sw"
+  [ -z "$A_CAPTURE" ] || capture_on_step
+}
+
+# capture_on_step: the capture switch of a disposable project, which only
+# --capture-disposable prints, right after the recording's switch.
+capture_on_step() {
+  _cs=$L_RECORDING_SWITCH/$K_CAPTURE_SWITCH
+  _tail=" The recordings of every lead lie below $L_RECORDINGS. $K_RECORDING_WORDS"
+  step capture-on "only for a project that the owner has named a disposable project, and only when AGENTS.md of the deployed commit holds the agent rule on recordings: switch the capture of this project on, with an empty switch file of root's, mode 0644, below $_cs. A capture holds everything the lead's screen shows, a login address or code, the account's e-mail address and organisation name, tokens and file contents among it, and is for making test fixtures from a throwaway project only. The owner exports it with the step capture-export. At each start the holder's event log names the code capture-on with the state part-capture; capture-off there means that the switch was not seen. The switch stays on until the words of a good export were seen.$V_EARLY The third command must print 0:0 644 regular empty file.$_tail"
+  cmd "test ! -L $_cs && install -d -o root -g root -m 0755 -- $_cs"
+  cmd "install -o root -g root -m 0644 /dev/null $_cs/$S_PROJECT"
+  cmd "stat -c '%u:%g %a %F' -- $_cs/$S_PROJECT"
+}
+
+# capture_end_steps: the owner's export of the capture, its hand-over to the
+# lead's account and the capture switch off, which only --capture-disposable
+# prints, after remove-login. Each path comes as an argument after the script.
+capture_end_steps() {
+  _cs=$L_RECORDING_SWITCH/$K_CAPTURE_SWITCH/$S_PROJECT
+  _base=$S_OUT-capture
+  _tail=" The recordings of every lead lie below $L_RECORDINGS. $K_RECORDING_WORDS"
+  step capture-export "after the lead's last run here, when its units are gone: the owner exports the capture of this disposable project into a new folder beside OUT, $_base-N, with the next N. It needs only that no managed unit is loaded, so it may be typed before end-login and remove-login, although it prints after them. The first command must print the line leads: listed and nothing else; on anything else stop, since a holder that still runs may still write its capture. The second stops with nothing made unless the switch is a regular file of root and the capture a folder, makes the export folder root's with mode 0700, enters it and checks that it is empty, copies the capture into it, root's, folders 0700 and files 0600, and walks the copy: only launch folders named by 32 hex digits, in them only the recorder's files, and nothing deeper. It prints a line launch INTENT for each launch, and its last line must be exactly the capture is exported: EXPORT, N launches, M files. On anything else it prints stop: the export holds NAME, the name only, or the copy's own error, removes the copy and its folder and exits 1. It reads no login, nothing of a workspace and nothing below the project's recording folder but the capture folder. A capture holds everything the lead's screen showed: a login address or code, the account's e-mail address and organisation name, tokens and file contents among it. It is exported only from a disposable project and only to make test fixtures. Until the hand-over the copy is root's, and no agent opens it. The export never enters a repository, a clone or the drafts, so the parent of OUT lies outside all three. The owner tells the lead the last line's words only. The switch stays on, and the step may be typed again: it makes the next folder. No agent types this step.$_tail"
+  cmd "$_units"
+  cmd "sh -c '$K_EXPORT_SCRIPT' $_cs $L_RECORDINGS/$S_PROJECT/$K_CAPTURE_FOLDER $_base"
+  step capture-hand-over "the owner hands the newest export over to the lead's account, $S_LUID:$S_LGID, at once or after the owner's own look, as the owner decided. The command takes the highest-numbered $_base-N and stops unless it is a folder of root with mode 0700 and not a link, enters it and checks it again, walks it with the export's list, gives it to the lead's account and takes every right of the group and others away. Its last line must be exactly the capture is handed over: EXPORT. From then on the lead's sessions may read this one copy and nothing else of the capture. The lead's account removes the copy with rm -r -- EXPORT when the fixtures are merged, at the latest seven days after the export, and logs it. A copy that was never handed over is removed by the owner as root. No agent types this step.$_tail"
+  cmd "sh -c '$K_HANDOVER_SCRIPT' $_base $S_LUID $S_LGID"
+  step capture-off "only after the words of a good export were seen, or on the owner's word that no capture is wanted: switch the capture of this project off. It removes the switch and no capture.$_tail"
+  cmd "rm -- $_cs"
 }
 
 # recording_end_steps: the switch off, and on the owner's word the project's
@@ -1474,6 +1569,16 @@ check_out() {
       return 1
       ;;
   esac
+  # The export lands beside OUT: never in a folder that a lead's sandbox, the
+  # recorder or root's inputs use.
+  if [ -n "$A_CAPTURE" ]; then
+    for _d in "$S_WS" "$L_RECORDINGS" "$L_RECORDING_SWITCH" "$L_SANDBOX_INPUTS" "$L_AGENTS"; do
+      if below_or_equal "$_pp" "$_d"; then
+        ERR='refused: capture the parent of OUT is or lies below the workspace, the recordings folder, the switch folder, the sandbox inputs or the agents folder: the export lands beside OUT'
+        return 1
+      fi
+    done
+  fi
   return 0
 }
 
@@ -1650,6 +1755,13 @@ failed() {
 do_write() {
   check_out || refuse_err
   host_checks || refuse_err
+  # The group of the account that runs the kit: capture-hand-over gives the
+  # export to this account.
+  _gid=$(id -g 2>/dev/null) || _gid=''
+  case $_gid in
+    '' | *[!0-9]*) refuse root "the group id of this account cannot be told ('$_gid')" ;;
+  esac
+  MY_GID=$_gid
   mkdir -m 0700 -- "$OUT" || refuse out 'OUT could not be made'
   cp -- "$AGENT_SRC" "$OUT/$V_NAME" && chmod 0600 -- "$OUT/$V_NAME" || failed "the copy of the $V_NOUN could not be made"
   render "$OUT/$V_NAME" || failed 'could not hash the managed inputs or sources'
@@ -1661,7 +1773,7 @@ do_write() {
   _set=$SET_REL
   [ "$AGENT" = claude ] || _set=$SET_REL/standin
   mkdir -p -- "$OUT/$_set" || failed 'the skill set directory could not be made'
-  S_OUT=$OUT
+  S_OUT=$OUT S_LUID=$MY_UID S_LGID=$MY_GID
   set_step_values
   S_STEPS=$(all_steps)
   for _f in $R_FILES; do
@@ -1805,6 +1917,41 @@ st_golden() {
   st_render "sample$SFX"
 }
 
+# st_golden_capture: the Claude sample with --capture-disposable. Its STEPS is
+# golden-claude-capture/STEPS, the one file of that folder, with the capture
+# steps; every other rendered file is golden-claude's.
+st_golden_capture() {
+  KIT_MODE=write ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1
+  sample_of claude
+  sample_files
+  if ! judge_file "$ST/sample-claude-capture/args"; then
+    st_bad "sample-claude-capture: the sample is refused: ${ERR#refused: }"
+    return 0
+  fi
+  render "$AGENT_SRC" || { st_bad 'could not hash the sample'; return; }
+  S_OUT=OUT S_LUID=LEAD_UID S_LGID=LEAD_GID
+  set_step_values
+  _steps=$(all_steps)
+  _names=' '
+  for _f in $R_FILES; do
+    _nm=${_f%%:*}
+    eval "_ct=\$${_f#*:}"
+    st_cmp "$_nm" "$_ct"
+  done
+  st_cmp SHA256SUMS "$R_SUMS"
+  SFX=-claude-capture _names=' '
+  st_cmp STEPS "$_steps"
+  _n=$(printf '%s\n' "$_steps" | sed -n 's/^step \([a-z-]*\) (.*/\1/p' | wc -l | tr -d ' ')
+  if [ "$_n" = 31 ]; then st_ok 'golden-claude-capture: 31 steps'; else st_bad "golden-claude-capture: $_n steps, want 31"; fi
+  _entries=$(find "$ST/golden$SFX" ! -type d -print) || { st_bad 'could not list the goldens'; return; }
+  if [ "$_entries" = "$ST/golden$SFX/STEPS" ]; then
+    st_ok 'golden-claude-capture holds STEPS only'
+  else
+    st_bad 'golden-claude-capture holds another file than STEPS'
+  fi
+  SFX=-claude A_CAPTURE=''
+}
+
 # st_golden_update FORM START INSTALLED NEW: the update mode's sample with
 # --start START, over the installed lead.json INSTALLED, against the golden
 # golden-update-FORM; NEW is the U_NEWVERSION that INSTALLED must give.
@@ -1834,7 +1981,7 @@ st_render() {
   if [ -n "$V_PIN" ] && [ "$R_AHASH" != "$V_PIN" ]; then
     st_bad "$1: the agent sample is not the pinned one"
   fi
-  S_OUT=OUT
+  S_OUT=OUT S_LUID=LEAD_UID S_LGID=LEAD_GID
   set_step_values
   _steps=$(all_steps)
   _names=' '
@@ -1894,18 +2041,22 @@ st_bad_cases() {
   done
 }
 
-# st_steps AGENT TABLE COUNT: the agent's table, named TABLE, and steps() name the
-# same COUNT steps in the same order.
+# st_steps AGENT TABLE COUNT [capture]: the agent's table, named TABLE, and
+# steps() name the same COUNT steps in the same order: without the capture ids,
+# or with them for the word capture, as --capture-disposable prints them.
 st_steps() {
   sample_of "$1"
   set_agent "$1"
   set_placeholders
-  _want=$(printf '%s\n' "$V_WHO" | awk 'NF { print $1 }')
+  _cap=${4-}
+  _want=$(printf '%s\n' "$V_WHO" | awk -v cap="$_cap" -v ids="$K_CAPTURE_IDS" 'BEGIN { n = split(ids, a, " "); for (i = 1; i <= n; i++) skip[a[i]] = 1 } NF && (cap != "" || !($1 in skip)) { print $1 }')
+  A_CAPTURE=$_cap
   _got=$(all_steps | sed -n 's/^step \([a-z-]*\) (.*/\1/p')
+  A_CAPTURE=''
   if [ "$_want" = "$_got" ] && [ "$(printf '%s\n' "$_want" | wc -l | tr -d ' ')" = "$3" ]; then
-    st_ok "steps$SFX: the $3 ids of $2, in order"
+    st_ok "steps$SFX${_cap:+-$_cap}: the $3 ids of $2, in order"
   else
-    st_bad "steps$SFX: steps() and $2 differ"
+    st_bad "steps$SFX${_cap:+-$_cap}: steps() and $2 differ"
   fi
 }
 
@@ -1955,12 +2106,14 @@ self_test() {
   st_markers
   st_steps standin K_WHO 16
   st_steps claude K_CLAUDE_WHO 27
+  st_steps claude K_CLAUDE_WHO 31 capture
   st_steps_update
   st_digest K_PROFILE_DIGEST "$K_PROFILE_DIGEST"
   st_digest K_CLAUDE_PROFILE_DIGEST "$K_CLAUDE_PROFILE_DIGEST"
   st_digest K_CLAUDE_SHA256 "$K_CLAUDE_SHA256"
   st_golden standin
   st_golden claude
+  st_golden_capture
   # The installed lead.json of fresh and continue is the first mode's golden;
   # sample-update/lead.json names another client version.
   st_golden_update fresh fresh "$ST/golden-claude/lead.json" 0

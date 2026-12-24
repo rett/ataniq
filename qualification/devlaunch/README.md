@@ -1307,7 +1307,7 @@ agent-kit.sh --self-test case DIR
 agent-kit.sh --self-test write ROOT OUT [standin|claude]
 agent-kit.sh --self-test update ROOT OUT fresh|continue
 agent-kit.sh --write OUT --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--standin PATH]
-agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH]
+agent-kit.sh --write OUT --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --upstream PATH --provider-host NAME [--branch NAME] [--revision N] [--pasta PATH] [--bwrap PATH] [--capture-disposable PROJECT]
 agent-kit.sh --update OUT --start fresh|continue --agent claude --agent-file PATH --model NAME --task FILE --budget WORDS --projects FILE --project NAME --provider-host NAME [--revision N] [--pasta PATH] [--bwrap PATH]
 ```
 
@@ -1408,6 +1408,19 @@ default, because root states them. `--standin` is refused there.
 `--start fresh|continue` is for `--update` only, where it is required. There
 `--agent claude` is required too, and `--upstream` and `--branch` are refused:
 see [The update mode](#the-update-mode).
+
+`--capture-disposable PROJECT` is for `--write` with `--agent claude` only,
+and only for a project that the owner has named a disposable project. Its
+value must be `--project`'s value again. It prints the four capture steps of
+[Recordings and the capture](#recordings-and-the-capture). The update mode and
+the stand-in refuse it, and `--dry` takes no such option. With it the kit also
+refuses (`capture`) before anything is made: when the checkout's `AGENTS.md`
+does not hold the agent rule on recordings (the words `recording of a lead`),
+when the physical parent of `OUT` is or lies below the workspace, the
+recordings folder, the switch folder, the sandbox inputs or the agents folder,
+and when the kit runs as the project's holder or workload account. The
+self-test's sample with the option, `sample-claude-capture/args`, renders
+`golden-claude-capture/STEPS`, that folder's one file.
 
 ### The files
 
@@ -1513,7 +1526,10 @@ step exited 0, and a later re-provision starts by root removing it.
 
 Both profiles print the sixteen steps of this table. The Claude lead's prints
 eleven more, five before the stamp and six after the start: see
-[The owner's sign-in](#the-owners-sign-in). The recording steps are in
+[The owner's sign-in](#the-owners-sign-in). With `--capture-disposable` it
+prints four more: `capture-on` before the stamp, and `capture-export`,
+`capture-hand-over` and `capture-off` after the start. The recording steps and
+the capture steps are in
 [Recordings and the capture](#recordings-and-the-capture).
 
 | Step | Who | Text names |
@@ -1899,12 +1915,76 @@ too little space) then comes while no login is on the host.
   recorded` and not `recording state unknown`. Removing the rule first would
   leave files for ever.
 
+The capture is for a disposable project only: a project that the owner has
+named disposable, for making test fixtures from a throwaway project. While root's
+switch `/etc/ataniq-devlaunch/recording/capture/PROJECT` exists, the holder
+also writes a capture of each launch into
+`/var/lib/ataniq-devlaunch-recordings/PROJECT/capture`. A capture holds
+everything the lead's screen showed: a login address or code, the account's
+e-mail address and organisation name, tokens and file contents among it.
+Only `--capture-disposable PROJECT` prints the four capture steps, for a Claude
+lead:
+
+1. `capture-on` (root, lead): only for a project the owner has named
+   disposable, and only when `AGENTS.md` of the deployed commit holds the agent
+   rule on recordings. `install -d` makes the capture switch folder `root:root`
+   0755, `install` makes the project's empty switch file `root:root` 0644, and
+   `stat` must print `0:0 644 regular empty file`. It prints right after
+   `recordings-on` and is typed with it, right after `prepare`. At each start
+   the holder's event log names the code `capture-on` with the state
+   `part-capture`; `capture-off` there means that the switch was not seen. The
+   switch stays on until the words of a good export were seen.
+2. `capture-export` (root, owner): the owner's export into a new folder beside
+   `OUT`, `OUT-capture-N`, with N one more than the highest number there. It
+   needs only that no managed unit is loaded, so the owner may type it before
+   `end-login` and `remove-login`, although it prints after them. The first
+   command is the listing of `renew-sign-in` and must print only
+   `leads: listed`. The second, one `sh -c` with the switch, the capture folder
+   and `OUT-capture` as its arguments, stops with nothing made unless the
+   switch is a regular file of root's and the capture a folder, makes the
+   export folder root's with mode 0700, enters it with `cd -P` and checks that
+   it is empty and root's, copies the capture into it (`root:root`, folders
+   0700, files 0600, a link stays a link), and walks the copy: only `capture`,
+   below it only launch folders named by 32 lower-case hex digits, in them only
+   `README.txt`, `titles.jsonl`, `osc7501.jsonl`, `LIMIT.txt`, `NNNN.txt` and
+   `NNNN.json`, and nothing deeper. It prints `launch INTENT` for each launch
+   and, as its last line, `the capture is exported: EXPORT, N launches, M
+   files`. On anything else it prints `stop: the export holds NAME` (the name
+   only) or the copy's own error, removes the copy from inside and the emptied
+   folder, and exits 1. It never changes the capture or the switch, reads no
+   login, nothing of a workspace and no segment, and may be typed again. Until
+   the hand-over the copy is root's and no agent opens it. The owner tells the
+   lead the last line's words only. The export never enters a repository, a
+   clone or the drafts, so the lead makes `OUT` in a folder outside all three;
+   the kit refuses only the checkout and the folders named under
+   [The arguments](#the-arguments).
+3. `capture-hand-over` (root, owner): at once or after the owner's own look,
+   as the owner decides. One `sh -c` with `OUT-capture` and the uid and gid of
+   the account that ran `--write` as its arguments takes the highest-numbered
+   `OUT-capture-N`, stops unless it is a folder of root's with mode 0700 and
+   not a link, enters it with `cd -P`, checks it again and walks it with the
+   export's list, so that a link planted beside `OUT` cannot lead the `chown`
+   to another folder. Then `chown -R -h` gives it to the lead's account,
+   `chmod -R go-rwx` takes every right of the group and others away, and its
+   last line is `the capture is handed over: EXPORT`. From then on the lead's
+   sessions may read this one copy and nothing else of the capture. The lead's
+   account removes it with `rm -r -- EXPORT` when the fixtures are merged, at
+   the latest seven days after the export, and logs it. A copy that was never
+   handed over is removed by the owner as root.
+4. `capture-off` (root, lead): `rm` of the capture switch, only after the words
+   of a good export were seen or on the owner's word that no capture is
+   wanted. It removes the switch and no capture; `recordings-remove` and the
+   age rule remove the capture with the project's recordings.
+
+No agent types `capture-export` or `capture-hand-over`, the lead included.
+
 Every command of these steps that names the recordings folder or the switch
 folder starts with `test`, `install`, `stat`, `mkdir`, `chown`, `chmod`,
-`printf`, `rm`, `rmdir`, `df` or `systemd-tmpfiles`, and none reads a recording.
-The dry run of the age rule is the only command that lists names there: what it
-would remove, segment names (their times) and capture file names, never
-content.
+`printf`, `rm`, `rmdir`, `df` or `systemd-tmpfiles`, and none reads a recording,
+but for the two chains of the export and the hand-over, which name every path
+only as an argument after the script. The dry run of the age rule is the only
+command that lists names there: what it would remove, segment names (their
+times) and capture file names, never content.
 
 ### The update mode
 
@@ -1975,7 +2055,8 @@ decision.
 
 A refusal prints `refused: CODE DETAIL` before anything was made:
 
-- `root`: the user id is 0, or cannot be told;
+- `root`: the user id is 0, or cannot be told, or (with `--write`) the group
+  id cannot be told;
 - `names`: `dev.names` is missing a name, holds one twice or in a form the kit
   refuses, its `MODE` is not `devlaunch`, or the agents folder is the dev
   executable folder or lies below or above it;
@@ -1983,6 +2064,12 @@ A refusal prints `refused: CODE DETAIL` before anything was made:
 - `projects`: a rule of the projects file, or the project twice in it;
 - `project`: the project's name, or the project is not in the file, or the
   name is `capture`, the name of the capture switch folder;
+- `capture`: `--capture-disposable` is not the `--project` value, is given
+  with `--update` or for the stand-in, the checkout's `AGENTS.md` does not
+  hold the agent rule on recordings, the parent of `OUT` is or lies below the
+  workspace, the recordings folder, the switch folder, the sandbox inputs or
+  the agents folder, or the kit runs as the project's holder or workload
+  account;
 - `workspace`, `upstream`, `branch`, `provider-host`, `revision`, `tool`,
   `standin`, `agent`, `model`, `task` and `budget`: the rule of that argument or
   file;
