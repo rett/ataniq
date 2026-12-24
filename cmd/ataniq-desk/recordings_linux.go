@@ -1,0 +1,304 @@
+package main
+
+import (
+	"errors"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"ataniq/internal/clientapi"
+	"ataniq/internal/leadrecord"
+
+	"golang.org/x/sys/unix"
+)
+
+// The texts of the selection row for the selected lead's recording. The desk
+// reads only the recordings folder, never the switch or the holder's state, so
+// it never says that a recording stopped: a segment whose last write is old
+// is the last screen recorded. No name or path of the folder is ever shown.
+const (
+	recordingOn      = "recording"
+	recordingLast    = "last screen recorded " // and the time of the last write
+	recordingNone    = "not recorded"
+	recordingUnknown = "recording state unknown"
+)
+
+const (
+	// recordedLayout is the form of the time in recordingLast: UTC to the
+	// second, the form of the dev band (deskgrid.DevBandText).
+	recordedLayout = "2006-01-02T15:04:05Z"
+	// recordingSegmentLayout and recordingSegmentSuffix make the name of a
+	// segment from its start, as the holder's recorder names it.
+	recordingSegmentLayout = "20060102T150405.000Z"
+	recordingSegmentSuffix = ".seg"
+	// maxRecordingEntries is the most entries a project's folder may hold.
+	// A segment ends after at most an hour and the age rule keeps 30 days,
+	// so a folder of a lead that ran all that time holds 720 segments.
+	maxRecordingEntries = 4096
+	// maxRecordingHeaders is the most segment files opened in one listing.
+	maxRecordingHeaders = 8
+	// maxRecordingHeader is the most bytes read of a segment: more than its
+	// longest header, 197 bytes with a lead name of 128 bytes.
+	maxRecordingHeader = 256
+	// recordingFresh is how old the last write of a recorded segment may be
+	// for the row to say recording. The holder writes a check at least once
+	// a minute while its lead is quiet.
+	recordingFresh = 2 * time.Minute
+	// recordingDeadline is how long a listing may take before the row says
+	// the state is unknown. A listing never ends the session or delays it.
+	recordingDeadline = time.Second
+	// recordingProjectMode is the whole mode of a project's folder: a folder
+	// with setgid and 0750, as the recorder makes it.
+	recordingProjectMode = unix.S_IFDIR | unix.S_ISGID | 0o750
+	// maxRecordingProject is the longest project key (leadrole.MaxProjectLen).
+	maxRecordingProject = 63
+)
+
+// recordingTag names the lead and launch a recording state is for.
+type recordingTag struct{ target, launch string }
+
+func recordingTagOf(row clientapi.DirectoryRow) recordingTag {
+	tag := recordingTag{target: row.Target}
+	if row.Launch != nil {
+		tag.launch = row.Launch.ID()
+	}
+	return tag
+}
+
+// recordingState is a text of the row for one lead and launch.
+type recordingState struct {
+	recordingTag
+	text string
+}
+
+// recordings reads the recordings folder that desk.conf names. A listing runs
+// off the worker, one at a time.
+type recordings struct {
+	path string
+	// owner must own the recordings folder: root in a real run.
+	owner uint32
+	// projectOK judges the owner and group of a project's folder.
+	projectOK func(uid, gid uint32) bool
+	// read is the listing; a test can replace it.
+	read func(project string, launch clientapi.DirectoryLaunch, now time.Time) string
+
+	mu sync.Mutex
+	// since is when the running listing started, and zero while none runs.
+	since time.Time
+}
+
+func newRecordings(path string, owner uint32) *recordings {
+	r := &recordings{path: path, owner: owner, projectOK: deskGroupFolder}
+	r.read = r.list
+	return r
+}
+
+// start runs a listing of project's folder for launch in a goroutine and
+// returns the channel that gets its one result, tagged with tag. While a
+// listing runs it starts none and returns nil, and reports whether the one
+// that runs is past its deadline.
+func (r *recordings) start(tag recordingTag, project string, launch clientapi.DirectoryLaunch, now time.Time) (result <-chan recordingState, late bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.since.IsZero() {
+		return nil, time.Since(r.since) >= recordingDeadline
+	}
+	r.since = time.Now()
+	ch := make(chan recordingState, 1)
+	go func() {
+		text := r.read(project, launch, now)
+		r.mu.Lock()
+		r.since = time.Time{}
+		r.mu.Unlock()
+		ch <- recordingState{tag, text}
+	}()
+	return ch, false
+}
+
+// late reports whether a listing runs past its deadline.
+func (r *recordings) late() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.since.IsZero() && time.Since(r.since) >= recordingDeadline
+}
+
+// list reads the state of launch's recording in project's folder, as of now.
+// It opens every folder and file without following a link, reads at most
+// maxRecordingEntries names and the headers of at most maxRecordingHeaders
+// segments, and writes nothing. A missing project folder is not recorded;
+// any other fault is an unknown state.
+func (r *recordings) list(project string, launch clientapi.DirectoryLaunch, now time.Time) string {
+	root, err := unix.Openat2(unix.AT_FDCWD, r.path, &unix.OpenHow{
+		Flags:   unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
+	})
+	if err != nil {
+		return recordingUnknown
+	}
+	defer unix.Close(root)
+	var st unix.Stat_t
+	if unix.Fstat(root, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != r.owner || st.Mode&0o022 != 0 {
+		return recordingUnknown
+	}
+	dir, err := unix.Openat(root, project, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return recordingNone
+	}
+	if err != nil {
+		return recordingUnknown
+	}
+	defer unix.Close(dir)
+	if unix.Fstat(dir, &st) != nil || st.Mode != recordingProjectMode || !r.projectOK(st.Uid, st.Gid) {
+		return recordingUnknown
+	}
+	names, ok := readNames(dir, maxRecordingEntries)
+	if !ok {
+		return recordingUnknown
+	}
+	names = slices.DeleteFunc(names, func(name string) bool { return !segmentName(name) })
+	// The names sort as the segments' starts; the newest comes first.
+	slices.Sort(names)
+	slices.Reverse(names)
+	for i, name := range names {
+		if i == maxRecordingHeaders {
+			return recordingUnknown
+		}
+		h, mtime, found := readSegmentHeader(dir, name)
+		switch {
+		case found == segmentFault:
+			return recordingUnknown
+		case found == segmentNone:
+			continue
+		case h.Launch.Epoch != launch.Epoch || h.Launch.Intent != launch.Intent:
+			// One recorder writes a project's folder, so a newer segment
+			// of another launch means this one is not being recorded.
+			return recordingNone
+		case now.Sub(mtime) <= recordingFresh:
+			return recordingOn
+		default:
+			return recordingLast + mtime.UTC().Format(recordedLayout)
+		}
+	}
+	return recordingNone
+}
+
+// readNames reads the names in the folder fd, without "." and "..", and
+// reports false when the folder holds more than most or cannot be read. It
+// reads names only and stats nothing.
+func readNames(fd, most int) ([]string, bool) {
+	buf := make([]byte, 32<<10)
+	var names []string
+	for {
+		n, err := unix.Getdents(fd, buf)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return nil, false
+		}
+		if n <= 0 {
+			return names, true
+		}
+		_, _, names = unix.ParseDirent(buf[:n], -1, names)
+		if len(names) > most {
+			return nil, false
+		}
+	}
+}
+
+// segmentName reports whether name is the name of a segment: a start in the
+// recorder's layout and the suffix, which parse back to the same name.
+func segmentName(name string) bool {
+	base, ok := strings.CutSuffix(name, recordingSegmentSuffix)
+	if !ok {
+		return false
+	}
+	t, err := time.Parse(recordingSegmentLayout, base)
+	return err == nil && t.UTC().Format(recordingSegmentLayout) == base
+}
+
+// What a segment name gave.
+const (
+	segmentFound = iota
+	// segmentNone is a name that gives no segment: gone since the listing,
+	// a link, not a regular file, or a header that is cut off, damaged, of
+	// another version or unreadable.
+	segmentNone
+	// segmentFault is a file the desk may not open.
+	segmentFault
+)
+
+// readSegmentHeader opens name in the folder dir without following a link and
+// reads its header, at most maxRecordingHeader bytes, and the time of its last
+// write. Only a regular file is read.
+func readSegmentHeader(dir int, name string) (leadrecord.Header, time.Time, int) {
+	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	switch {
+	case errors.Is(err, unix.ENOENT), errors.Is(err, unix.ELOOP), errors.Is(err, unix.ENXIO):
+		return leadrecord.Header{}, time.Time{}, segmentNone
+	case err != nil:
+		return leadrecord.Header{}, time.Time{}, segmentFault
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil {
+		return leadrecord.Header{}, time.Time{}, segmentFault
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return leadrecord.Header{}, time.Time{}, segmentNone
+	}
+	rd, err := leadrecord.NewReader(io.LimitReader(fdReader(fd), maxRecordingHeader))
+	if err != nil {
+		return leadrecord.Header{}, time.Time{}, segmentNone
+	}
+	return rd.Header(), time.Unix(st.Mtim.Unix()), segmentFound
+}
+
+// fdReader reads a descriptor that the caller closes.
+type fdReader int
+
+func (f fdReader) Read(p []byte) (int, error) {
+	n, err := unix.Read(int(f), p)
+	switch {
+	case err != nil:
+		return 0, err
+	case n == 0 && len(p) > 0:
+		return 0, io.EOF
+	}
+	return n, nil
+}
+
+// deskGroupFolder accepts a project's folder that is not the desk account's
+// own and whose group is one of the process's groups: the desk cannot know
+// the holder's account, and the desk group gives it its read.
+func deskGroupFolder(uid, gid uint32) bool {
+	if uid == uint32(os.Geteuid()) {
+		return false
+	}
+	if gid == uint32(os.Getegid()) {
+		return true
+	}
+	groups, err := os.Getgroups()
+	return err == nil && slices.Contains(groups, int(gid))
+}
+
+// validRecordingProject is leadrole.ValidProject, which the recorder requires
+// of the folder's name: 1 to 63 of a-z, 0-9 and hyphen, first and last a
+// letter or digit.
+func validRecordingProject(name string) bool {
+	if name == "" || len(name) > maxRecordingProject {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		switch c := name[i]; {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		case c == '-' && i > 0 && i < len(name)-1:
+		default:
+			return false
+		}
+	}
+	return true
+}
