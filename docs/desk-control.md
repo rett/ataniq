@@ -545,7 +545,9 @@ the remaining IDs.
 While another note is on the screen, such as the result of a start, the desk does
 not replace it, and the sends stay in the list until a key clears that note. Press
 `n` at `n pending` for that. If the only command in the list is on the screen, `n`
-does nothing, and `m` clears the note. The drop follows at the next read.
+does nothing. Then `j` or `k` clears the note if the desk shows several leads, and
+so does `m` once a window for the new launch offers it. The drop follows at the
+next read.
 At eight unresolved commands the broker offers no `s`, `x`, `m` or `b` until one
 settles. You can still view,
 close or lock when offered.
