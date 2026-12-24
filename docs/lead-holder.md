@@ -665,13 +665,20 @@ daemon's send reaches the lead, only when the send table
 mode and managed settings SHA-256. Each comes from what the start itself
 verified, never from a field a lead could write: the runtime and the version
 of root's inputs, the settings digest the start checked against the file it
-hashed, and the permission mode of the start card, which counts only when an
-argument of the agent after the first is that word or ends in `=` and that
-word. A launch without a card or a mode, with the mode missing from the
-arguments, or whose capture part was not taken (so the session has no
-status-report hook and the part no tracker) is not sendable. Then the handler
-answers `disabled` as before. The send table has no row yet, so no holder
-takes messages yet.
+hashed, and the permission mode of the start card. The mode counts only when
+the agent's arguments are exactly the agent kit's form: after the agent's
+path, `--model=`, `--effort=` and `--permission-mode=` with a value that is
+not empty and the flags `--strict-mcp-config` and `--continue`, in any order
+and each at most once, then a prompt last that is not empty and does not
+start with `-`, with `--permission-mode=` there exactly once and naming the
+card's mode. A launch without a card or a mode, with arguments not in that
+form or naming another mode, or whose capture part was not taken (so the
+session has no status-report hook and the part no tracker) is not sendable.
+Then the handler answers `disabled` as before. The holder writes one journal
+line per launch for the part: `sendable`, or `not-sendable-` and the first
+check that refused it, in this order: `card`, `argv`, `tracker`, `hooks`,
+`table`. The line says nothing else. The send table has no row yet, so no
+holder takes messages yet.
 
 With a match, the part turns sending on once the start was released. The
 status says `takes_messages` exactly while sending is on, the start has not
@@ -681,11 +688,11 @@ other time the deliverer writes nothing and answers `not-now`, `not-ready`,
 written `nothing`. A start that turns sending on just before the holder's wait
 ends, and returns just after, is judged late. Sending stops once the holder
 has judged the start not successful. A delivery that began before that
-judgement may still be written, through the whole fence. The mode check knows
-no grammar of the agent's arguments, so it cannot tell which option a word
-belongs to. The fence's comparison with the mode on the screen is what binds
-the real mode. A row with a mode needs such a grammar first. Before the fence
-the holder checks, in this order:
+judgement may still be written, through the whole fence. The holder counts
+the mode only in the agent kit's own form, so no word of another option can
+count as the mode. The fence's comparison with the mode on the screen still
+checks the mode the lead runs in. Before the fence the holder checks, in this
+order:
 
 1. The message ID was not used before in this launch. A repeated ID writes
    nothing and is answered `refused`, `text`, written `nothing`, with the

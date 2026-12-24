@@ -264,17 +264,26 @@ type recordLine struct {
 // and counts only.
 var recordLinePattern = regexp.MustCompile(`^ataniq-holder: part-record: ([a-z0-9-]+)((?: [a-z0-9-]+=[0-9]+)*)$`)
 
+// otherPartLine is the start of a journal line of a part, with the part's
+// name: the dev launch build's other parts write their own lines (the inject
+// part one per launch).
+var otherPartLine = regexp.MustCompile(`^ataniq-holder: part-([a-z0-9-]+): `)
+
 // recordKeys are the keys of the counts of a state line; the last line has
 // final besides, and stop-late when the recorder did not stop in time.
 var recordKeys = []string{"attaches", "bytes", "bytes-per-hour", "early", "failures", "records", "refused", "removed", "segments"}
 
 // recordJournal parses the holder's output, which must be the record part's
-// lines and nothing else, each of the form.
+// lines and nothing else, each of the form, but for the lines of the other
+// parts, which it skips.
 func recordJournal(t *testing.T, out string) []recordLine {
 	t.Helper()
 	var lines []recordLine
 	for _, s := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
 		if s == "" {
+			continue
+		}
+		if p := otherPartLine.FindStringSubmatch(s); p != nil && p[1] != "record" {
 			continue
 		}
 		m := recordLinePattern.FindStringSubmatch(s)
@@ -441,7 +450,8 @@ func TestManagedRecordStarts(t *testing.T) {
 // TestManagedRecordRefusedStart: a refused start, with a real recordings
 // folder and root's switch on, makes no file and writes no line of the part:
 // the holder's lines are its refusal and the dev build's line of the
-// refusing step, as without the part.
+// refusing step, as without the part, besides the inject part's line of the
+// launch.
 func TestManagedRecordRefusedStart(t *testing.T) {
 	r := recordRig(t, nil, nil)
 	key := r.base.Key.Project
@@ -453,7 +463,9 @@ func TestManagedRecordRefusedStart(t *testing.T) {
 		t.Errorf("exit %d, want %d", code, exitRefuse)
 	}
 	out := r.journal.text(t)
-	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	lines := slices.DeleteFunc(strings.Split(strings.TrimSuffix(out, "\n"), "\n"), func(s string) bool {
+		return strings.HasPrefix(s, "ataniq-holder: part-inject: ")
+	})
 	if len(lines) != 2 || !strings.HasPrefix(lines[0], "ataniq-holder: refused: "+codeStartRefused+": gate-silent: ") ||
 		!strings.HasPrefix(lines[1], "ataniq-holder: dev: refused at ") || strings.Contains(out, "part-record") {
 		t.Errorf("the holder wrote %q, want its refusal and its dev line only", out)
