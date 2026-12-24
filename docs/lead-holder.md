@@ -510,7 +510,10 @@ ends. A step that fails, panics or is late is one event line, the state
 `part-<name>` with the reason `<step>-failed`, `<step>-panicked` or
 `<step>-late`. The lead runs on. A part whose prepare did not succeed takes
 no other step at all. A part whose serve or start did not succeed takes only
-its end after that.
+its end after that. A start step that is late goes on running, so the holder
+tells the part when it judged that start not successful. A stop signal that comes during the start
+steps is taken once they have returned or their 100 ms are over. So the
+longest end of a released start, with a live terminal, is 1.45 s of the 2 s.
 
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion

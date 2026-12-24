@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net"
 	"os"
 	"os/exec"
 	"regexp"
@@ -148,13 +149,29 @@ func releasedRun(t *testing.T, r *srig) {
 	t.Helper()
 	r.serving()
 	r.open(serve.ProvenAgreement)
-	starter := <-r.started
+	starter := starterOf(t, r)
 	r.stillServing()
 	if _, err := starter.Write([]byte{1}); err != nil {
 		t.Fatalf("the starter's connection is closed while the terminal lives: %v", err)
 	}
 	r.slave.Close()
 	r.endedWith(exitOK, "", "")
+}
+
+// starterOf waits, for at most 20 s, for the starter's connection that the
+// rig's released start hands over, and fails the test when the holder ends
+// first or the start is not released in that time.
+func starterOf(t *testing.T, r *srig) net.Conn {
+	t.Helper()
+	select {
+	case c := <-r.started:
+		return c
+	case c := <-r.exit:
+		t.Fatalf("the holder ended with %d before the start was released: %q", c, r.stderr())
+	case <-time.After(20 * time.Second):
+		t.Fatal("the start was not released")
+	}
+	return nil
 }
 
 // partLines are the reasons of the event lines of the fake part.
@@ -206,6 +223,9 @@ func TestManagedSeamStepsInOrder(t *testing.T) {
 	}
 	if !isClosed(st.Session.Done()) {
 		t.Error("the session is not done after the end")
+	}
+	if st.Stopped == nil || isClosed(st.Stopped) {
+		t.Error("a start step that succeeded was not given an open Stopped")
 	}
 	if d := cutoff.Sub(ended); cutoff.IsZero() || d < 0 || d > partEndWait {
 		t.Errorf("end was given the deadline %v, %v after it returned", cutoff, d)
@@ -276,6 +296,15 @@ func runSeamCase(t *testing.T, c seamCase) {
 	if c.step != "prepare" && !hasFakeHook(r) {
 		t.Error("the hook of a prepare that succeeded is not in the session's configuration")
 	}
+	if c.step == "start" {
+		// The seam closed the step's Stopped before it wrote the line.
+		p.mu.Lock()
+		stopped := p.start.Stopped
+		p.mu.Unlock()
+		if stopped == nil || !isClosed(stopped) {
+			t.Error("the Stopped of a start step that did not succeed is not closed")
+		}
+	}
 }
 
 // TestManagedSeamPrepare: a prepare that fails, panics or never returns
@@ -341,7 +370,7 @@ func TestManagedSeamStoppedStart(t *testing.T) {
 	}
 	r.serving()
 	r.open(serve.ProvenAgreement)
-	<-r.started
+	starterOf(t, r)
 	r.stillServing()
 	r.signal(syscall.SIGTERM)
 	r.endedWith(exitOK, "", "")
@@ -382,11 +411,13 @@ const finalRecordRoom = 500 * time.Millisecond
 // TestManagedSeamStopBudget: the holder's waits on the stop path, the parts'
 // end among them, leave finalRecordRoom of the stop time, whoever stops the
 // unit (systemd by TimeoutStopSec, the daemon by leadlifecycle.TermWait). A
-// live terminal: the wait for its stream (the final record is written after
-// it), the wait for the start-end line after the session's close, then the
-// parts' end. An ended terminal: the wait for the service, the two waits for
-// the start-end line, then the parts' end. The steps before the start was
-// released (partStepWait) are not on that path.
+// stop signal that comes during the start steps is taken only after their
+// wait (partStepWait), so each path begins with it. Then a live terminal: the
+// wait for its stream (the final record is written after it), the wait for
+// the start-end line after the session's close, then the parts' end. An ended
+// terminal: the wait for the service, the two waits for the start-end line,
+// then the parts' end. The prepare and serve steps, which run before the
+// start is released, are not on that path.
 func TestManagedSeamStopBudget(t *testing.T) {
 	var stop time.Duration
 	for _, p := range leadunit.FixedProperties() {
@@ -401,8 +432,8 @@ func TestManagedSeamStopBudget(t *testing.T) {
 		t.Fatal("the unit has no TimeoutStopSec")
 	}
 	limit := min(stop, leadlifecycle.TermWait)
-	live := managedStreamWait + startEndWait + partEndWait
-	ended := serveReturnWait + 2*startEndWait + partEndWait
+	live := partStepWait + managedStreamWait + startEndWait + partEndWait
+	ended := partStepWait + serveReturnWait + 2*startEndWait + partEndWait
 	if worst := max(live, ended); worst+finalRecordRoom > limit {
 		t.Errorf("the waits on the stop path take %v (a live terminal %v, an ended one %v), "+
 			"leaving %v of a stop time of %v (unit) and %v (daemon), less than the final record's %v",
