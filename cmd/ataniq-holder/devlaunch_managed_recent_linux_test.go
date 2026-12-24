@@ -142,14 +142,15 @@ func recentRowText(t *testing.T, row []byte) string {
 // lead's screen, and one last screen follows. While the lead runs its pane
 // keeps the first of them. After the end no file below the rig's root holds
 // that row, as text or as the ring encodes it, in the event log and the final
-// record neither, and no line of the holder's output does. The last screen is
+// record neither, and no line of the holder's journal does. The last screen is
 // in the final record, so the search looks where the holder writes what the
-// screen showed.
+// screen showed, and the journal has a line at least.
 func TestManagedRecentRowsStayInMemory(t *testing.T) {
 	const marked = 200
 	mark := func(i int) string { return fmt.Sprintf("marked-row-%03d-of-the-lead", i) }
 	const last = "the-last-screen-of-the-lead"
 	r := captureRig(t, nil)
+	journal := rigJournal(t, r)
 	r.serving()
 	r.open(serve.ProvenAgreement)
 	starterOf(t, r)
@@ -222,7 +223,11 @@ func TestManagedRecentRowsStayInMemory(t *testing.T) {
 	if !events || !final {
 		t.Errorf("the search read an event log %v and a final record with the last screen %v, want both", events, final)
 	}
-	if got := r.stderr(); strings.Contains(got, mark(0)) {
+	got := journal.text(t)
+	if !strings.Contains(got, "ataniq-holder: ") {
+		t.Errorf("the holder wrote no line to its journal, so there is nothing to search: %q", got)
+	}
+	if strings.Contains(got, mark(0)) || strings.Contains(got, string(first)) {
 		t.Errorf("the holder's output holds the first marked row: %q", got)
 	}
 }
