@@ -48,8 +48,8 @@ var svcUsersCases = []svcUsersCase{
 	{"UIDInDynamicRange", "UIDInDynamicRange", false, []string{"uid-in-dynamic-range"}},
 	{"UIDOutsideSystemRange", "UIDOutsideSystemRange", false, []string{"uid-outside-system-range"}},
 	{"SubuidOverlap", "SubuidOverlap", false, []string{"subuid-overlap", "subgid-overlap"}},
-	{"ServiceAccountHasShell", "ServiceAccountHasShell", false, []string{"service-account-has-shell", "render-witness-has-shell", "relay-has-shell"}},
-	{"ServiceAccountHasPassword", "ServiceAccountHasPassword", false, []string{"service-account-has-password", "service-account-has-password-missing", "render-has-password", "relay-has-password"}},
+	{"ServiceAccountHasShell", "ServiceAccountHasShell", false, []string{"service-account-has-shell", "render-witness-has-shell", "relay-has-shell", "egress-has-shell"}},
+	{"ServiceAccountHasPassword", "ServiceAccountHasPassword", false, []string{"service-account-has-password", "service-account-has-password-missing", "render-has-password", "relay-has-password", "egress-has-password"}},
 	{"LingerOn", "LingerOn", false, []string{"linger-on"}},
 	{"ServiceAccountMissing", "ServiceAccountMissing", false, []string{"service-account-missing", "render-accounts-missing"}},
 	{"HolderWithoutWorkload", "HolderWithoutWorkload", false, []string{"holder-without-workload"}},
@@ -80,7 +80,7 @@ var svcUsersCases = []svcUsersCase{
 	{"GateSocketMode", "GateSocketMode", false, []string{"gate-socket-mode"}},
 	{"BrokerSocketMode", "BrokerSocketMode", false, []string{"broker-socket-mode"}},
 	{"AdminSocketMode", "AdminSocketMode", false, []string{"admin-socket-mode"}},
-	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-wrong-mode", "desk-socket-unit-indented-listen", "desk-socket-unit-tab-indented-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name", "desk-socket-dropin", "desk-socket-shadow-copy"}},
+	{"DeskSocketNotFromManager", "DeskSocketNotFromManager", false, []string{"desk-socket-not-from-manager", "desk-socket-unit-missing", "desk-socket-unit-link", "desk-socket-unit-wrong-mode", "desk-socket-unit-indented-listen", "desk-socket-unit-tab-indented-mode", "desk-socket-unit-listen-elsewhere", "desk-socket-unit-no-descriptor-name", "desk-socket-dropin", "desk-socket-shadow-copy"}},
 	{"LaunchFolderNotRootOwned", "LaunchFolderNotRootOwned", false, []string{"launch-folder-not-root-owned", "launch-record-wrong-mode", "launch-definition-wrong-mode", "launch-record-not-holder-group", "launch-ctl-not-setgid", "launch-ctl-not-holder-owned", "launch-state-wrong-mode", "launch-hook-wrong-group"}},
 	{"UnexpectedLaunchEntry", "UnexpectedLaunchEntry", false, []string{"unexpected-launch-entry", "unexpected-hook-entry", "unexpected-launch-file"}},
 	{"SecondInstanceStops", "SecondInstanceStops", true, []string{"second-instance"}},
@@ -280,6 +280,7 @@ func TestAiHostSvcUsers(t *testing.T) {
 	t.Run("TreeListingIsJudged", svcUsersTreeListingIsJudged)
 	t.Run("TreeNeverPrintsPasswordField", svcUsersTreeNeverPrintsPasswordField)
 	t.Run("SocketUnitIsReadAsSystemdReadsIt", svcUsersSocketUnitIsReadAsSystemdReadsIt)
+	t.Run("SocketUnitLinkIsNotRead", svcUsersSocketUnitLinkIsNotRead)
 	t.Run("TreeRefusesFilesystemRoot", svcUsersTreeRefusesFilesystemRoot)
 	t.Run("SelfTestWritesNothing", svcUsersSelfTestWritesNothing)
 	t.Run("EveryKindHasACase", svcUsersEveryKindHasACase)
@@ -830,6 +831,7 @@ func (tr *svcUsersTree) fill() {
 		"ataniq-home:x:990:990:the home:/var/lib/ataniq-home:/usr/bin/nologin\n"+
 		"ataniqd:x:989:989::/var/lib/ataniqd:/usr/bin/nologin\n"+
 		"ataniq-render-anchor-relay:x:978:978::/:/usr/bin/nologin\n"+
+		"ataniq-render-egress:x:977:977::/:/usr/bin/nologin\n"+
 		"ataniq-render:x:982:982::/:/usr/bin/nologin\n"+
 		"ataniq-render-witness:x:981:981::/home/someone:/usr/bin/nologin\n"+
 		"ataniq-h01:x:988:988::/nonexistent:/usr/bin/nologin\n"+
@@ -984,6 +986,7 @@ func svcUsersTreeListing(t *testing.T) {
 		"passwd ataniq-render:982:982:/usr/bin/nologin",
 		"passwd ataniq-render-witness:981:981:/usr/bin/nologin",
 		"passwd ataniq-render-anchor-relay:978:978:/usr/bin/nologin", "pwhome ataniq-render-anchor-relay root",
+		"passwd ataniq-render-egress:977:977:/usr/bin/nologin", "pwhome ataniq-render-egress root",
 		"pwhome ataniq-render root", "pwhome ataniq-render-witness other",
 		"pwclass ataniq-home hash", "pwclass ataniqd star", "pwclass ataniq-h01 hash", "pwclass ataniq-w01 bang",
 		"group ataniq-launch:984:ataniqd,ataniq-h01",
@@ -1247,6 +1250,72 @@ func svcUsersSocketUnitIsReadAsSystemdReadsIt(t *testing.T) {
 		report, code := svcUsersSockunitJudged(t, lines)
 		if code != 3 || !strings.Contains(report, "\nstop: UnreadableInput: the check could not read or parse /etc/systemd/system/ataniqd-desk.socket (line ") {
 			t.Errorf("%s: exit %d, want a stop\n%s", tc.name, code, report)
+		}
+	}
+}
+
+// A desk socket unit that is a link is not read, whether the link leads to a
+// file in the tree or outside it: the listing shows the link and prints nothing
+// of the file. The judges fail such a host for the link alone.
+func svcUsersSocketUnitLinkIsNotRead(t *testing.T) {
+	svcUsersUnprivileged(t)
+	const unit = "/etc/systemd/system/ataniqd-desk.socket"
+	const planted = "planted-value"
+	const text = "[Socket]\nListenStream=/run/" + planted + "\n" + planted + " and no equals sign\n"
+	inside := newSvcUsersTree(t)
+	inside.fill()
+	inside.file("etc/elsewhere/desk.socket", text, 0o644)
+	outside := newSvcUsersTree(t)
+	outside.fill()
+	target := filepath.Join(t.TempDir(), "desk.socket")
+	if err := os.WriteFile(target, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		tr     *svcUsersTree
+		target string
+	}{
+		{"a relative link in the tree", inside, "../../elsewhere/desk.socket"},
+		{"an absolute link out of the tree", outside, target},
+	} {
+		// fill wrote the unit as a file, and link replaces none.
+		if err := os.Remove(tc.tr.path(unit)); err != nil {
+			t.Fatal(err)
+		}
+		tc.tr.link(tc.target, unit)
+		if data, err := os.ReadFile(tc.tr.path(unit)); err != nil || string(data) != text {
+			t.Fatalf("%s: the link does not lead to the planted file: %v", tc.name, err)
+		}
+		out, lines := svcUsersListing(t, tc.tr)
+		svcUsersWant(t, lines, "unit l "+unit+" -> "+tc.target)
+		if got := svcUsersLines(out, "sockunit ", "badline sockunit"); len(got) != 0 {
+			t.Errorf("%s: the unit was read through the link: %q", tc.name, got)
+		}
+		if strings.Contains(out, planted) {
+			t.Errorf("%s: the listing holds text of the file:\n%s", tc.name, out)
+		}
+
+		// The clean host with the tree's records of the unit in place of its own.
+		host, err := os.ReadFile(filepath.Join(root(t), svcUsersDir, "self-test", "clean", "host.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ofUnit := func(l string) bool {
+			return strings.HasPrefix(l, "sockunit ") || strings.HasPrefix(l, "badline sockunit") ||
+				strings.HasPrefix(l, "stat ") && strings.HasSuffix(l, " "+unit) ||
+				strings.HasPrefix(l, "unit ") && strings.Contains(l+" ", " "+unit+" ")
+		}
+		judged := slices.DeleteFunc(strings.Split(strings.TrimSuffix(string(host), "\n"), "\n"), ofUnit)
+		for _, l := range lines {
+			if ofUnit(l) {
+				judged = append(judged, l)
+			}
+		}
+		report, code := svcUsersRun(t, "--self-test", "--fixtures", svcUsersCaseFiles(t, map[string]string{"host.txt": strings.Join(judged, "\n") + "\n"}))
+		want, _ := svcUsersExpected(t, "desk-socket-unit-link")
+		if got := svcUsersLines(report, "finding: ", "stop: "); code != 1 || !slices.Equal(got, want) {
+			t.Errorf("%s: exit %d, want 1 and the findings\n got  %q\n want %q", tc.name, code, got, want)
 		}
 	}
 }

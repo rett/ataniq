@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/netip"
 	"reflect"
+	"slices"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -268,8 +269,11 @@ func EncodeSpec(s Spec) ([]byte, error) {
 // tree's three, and a claude spec without a marker or with another
 // managed-settings path. Of the network policy it refuses a name that is empty
 // or unknown; an address beside the policy open; for a policy that limits,
-// anything but one or more denied IPv4 addresses, one denied IPv6 address and
-// one allowed IPv4 address that is not denied; and an address that is listed
+// anything but one or more denied IPv4 addresses, one denied IPv6 address and,
+// without an egress proxy, one allowed IPv4 address that is not denied; for a
+// policy with an egress proxy, an allowed address, a provider host that is
+// not one of its tunnel hosts and a loopback port of assertion 3 that is one
+// of the proxy's two ports; and an address that is listed
 // twice, is not canonical text, has a zone, is an IPv4 address mapped into
 // IPv6, or is loopback, unspecified, multicast or broadcast. Whether the
 // addresses are the policy's own is the holder's comparison, not Validate's.
@@ -469,7 +473,7 @@ func (s Spec) checkNet() error {
 func (s Spec) checkNetwork() error {
 	p, err := sandboxnet.LookupPolicy(s.NetworkPolicy)
 	if err != nil {
-		return refuse("network_policy", "must be %q or %q", sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal)
+		return refuse("network_policy", "must be %q, %q or %q", sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly)
 	}
 	if p.Name() == sandboxnet.PolicyOpen {
 		if len(s.NetworkDenied) != 0 {
@@ -503,6 +507,9 @@ func (s Spec) checkNetwork() error {
 	if ipv4 == 0 || ipv6 != 1 {
 		return refuse("network_denied", "must hold at least one IPv4 address and exactly one IPv6 address for the policy %s", p.Name())
 	}
+	if p.HasProxy() {
+		return s.checkProxyPolicy(p)
+	}
 	a, err := sentinelAddr("network_allowed", s.NetworkAllowed)
 	switch {
 	case err != nil:
@@ -511,6 +518,32 @@ func (s Spec) checkNetwork() error {
 		return refuse("network_allowed", "must be an IPv4 address")
 	case denied[a]:
 		return refuse("network_allowed", "is one of the denied addresses")
+	}
+	return nil
+}
+
+// checkProxyPolicy checks what a policy with an egress proxy adds: there is no
+// allowed address, since the one way out is the proxy; the provider host is
+// one the proxy opens a tunnel to, so that assertion 12 asks for a tunnel the
+// policy allows; and neither loopback port of assertion 3 is one of the
+// proxy's, which pasta forwards and which would be reachable.
+func (s Spec) checkProxyPolicy(p sandboxnet.Policy) error {
+	if s.NetworkAllowed != "" {
+		return refuse("network_allowed", "must be empty: the policy %s has no allowed address", p.Name())
+	}
+	hosts := p.TunnelHosts()
+	if !slices.Contains(hosts, s.ProviderHost) {
+		return refuse("provider_host", "must be one of the %d tunnel hosts of the policy %s", len(hosts), p.Name())
+	}
+	for _, f := range []struct{ field, addr string }{{"loopback_tcp", s.LoopbackTCP}, {"loopback_tcp_2", s.LoopbackTCP2}} {
+		// checkNet has refused an address that does not parse.
+		ap, err := netip.ParseAddrPort(f.addr)
+		if err != nil {
+			continue
+		}
+		if port := ap.Port(); port == p.ProxyNSPort() || port == p.ProxyHostPort() {
+			return refuse(f.field, "has the port %d of the egress proxy of the policy %s", port, p.Name())
+		}
 	}
 	return nil
 }

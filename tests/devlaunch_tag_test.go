@@ -2827,7 +2827,7 @@ func TestDevLaunchBuildTarget(t *testing.T) {
 	})
 
 	t.Run("Instructions", func(t *testing.T) {
-		requireInstructionImport(t, "CLAUDE.md")
+		requireInstructionImport(t, instructionEntry)
 		row := instructionRow(t, "make devlaunch-build")
 		requirePhrases(t, row, "Sole build with the dev tag", "`build/devlaunch/`", "No release, CI job or other target uses or depends on it",
 			"The deploy kit installs the dev authority-host witness (`ataniq-witness-devlaunch`) with the others. It has no unit. The lead may run it by hand on the scratch machine only, for the render-broker anchor only, with throwaway keys made there, each run logged",

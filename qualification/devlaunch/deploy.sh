@@ -43,11 +43,11 @@
 #  7. runs the helper's install, which installs them into the dev executable
 #     folder, rewrites the launcher's digests and only the builds member of
 #     the dev waiver (raising its activation_epoch by one), restarts the dev
-#     service units that were already running (the dev seat's and the two
-#     render services' too; the dev witness has no unit and starts nothing),
-#     and checks launcher and daemon startup; deploy.sh judges its reply (the
-#     smoke check). The seat is pinned in the launcher's digests with the
-#     others and is not in the waiver's builds; the render pair is in both;
+#     service units that were already running (the dev seat's, the two render
+#     services' and the egress proxy's too; the dev witness has no unit and
+#     starts nothing), and checks launcher and daemon startup; deploy.sh judges
+#     its reply (the smoke check). The seat is pinned in the launcher's
+#     digests with the others and is not in the waiver's builds; the render pair is in both;
 #  8. empties the stage, best effort;
 #  9. prints the commit, HOST, the eleven hashes and what is now pinned.
 #
@@ -104,6 +104,7 @@ L_HOME_UNIT=ataniq-dev-home.service # hostlayout dev HomeUnit
 L_LAUNCHER_UNIT=ataniq-dev-launcher.service # hostlayout dev LauncherUnit
 L_RENDER_UNIT=ataniq-dev-render.service # hostlayout dev RenderUnit
 L_RENDER_WITNESS_UNIT=ataniq-dev-render-witness.service # hostlayout dev RenderWitnessUnit
+L_RENDER_EGRESS_UNIT=ataniq-dev-render-egress.service # hostlayout dev RenderEgressUnit
 L_START_WORDS='DEV LAUNCH MODE' # hostlayout dev StartLine
 K_DEV_TAG=ataniq_devlaunch # kit
 K_HELPER=ataniq-devlaunch-deploy # kit
@@ -122,7 +123,7 @@ ME=deploy.sh
 # too, each run by its own dev unit), then the release seat.
 EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE $K_SEAT_EXE"
 DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE"
-UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT $L_RENDER_WITNESS_UNIT $L_RENDER_UNIT"
+UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT $L_RENDER_WITNESS_UNIT $L_RENDER_UNIT $L_RENDER_EGRESS_UNIT"
 HELPER_ON_HOST=$L_LIB/$K_HELPER
 MAKE_TARGETS='devlaunch-build desk-build qualification-leadsandbox-build'
 # The stage commands: fixed strings, HOST is never inside one.
@@ -470,7 +471,7 @@ st_hex() { printf '%064d' 0 | tr 0 "$1"; }
 self_test() {
   say 'names:'
   for _v in L_LIB L_CONFIG L_WAIVER L_DIGESTS L_DAEMON_EXE L_HOLDER_EXE L_LAUNCHER_EXE L_HOME_EXE L_PROBE_EXE L_HOOK_EXE L_DESK_EXE L_WITNESS_EXE \
-    L_RENDER_EXE L_RENDER_WITNESS_EXE L_DAEMON_UNIT L_HOME_UNIT L_LAUNCHER_UNIT L_RENDER_UNIT L_RENDER_WITNESS_UNIT L_START_WORDS K_DEV_TAG K_HELPER K_STAGE \
+    L_RENDER_EXE L_RENDER_WITNESS_EXE L_DAEMON_UNIT L_HOME_UNIT L_LAUNCHER_UNIT L_RENDER_UNIT L_RENDER_WITNESS_UNIT L_RENDER_EGRESS_UNIT L_START_WORDS K_DEV_TAG K_HELPER K_STAGE \
     K_SEAT_EXE K_SEAT_UNIT K_SEAT_PATH K_SEAT_PLATFORM; do
     eval "say \"  $_v=\$$_v\""
   done
@@ -550,7 +551,7 @@ self_test() {
   done
   _head="helper-sha256 $_s${NL}check: ok$_inst${NL}pin digests written"
   _units="unit $L_HOME_UNIT inactive inactive not-active${NL}unit $L_LAUNCHER_UNIT active active restarted${NL}unit $L_DAEMON_UNIT active active restarted${NL}unit $K_SEAT_UNIT active active restarted"
-  _units="$_units${NL}unit $L_RENDER_WITNESS_UNIT active active restarted${NL}unit $L_RENDER_UNIT inactive inactive not-active"
+  _units="$_units${NL}unit $L_RENDER_WITNESS_UNIT active active restarted${NL}unit $L_RENDER_UNIT inactive inactive not-active${NL}unit $L_RENDER_EGRESS_UNIT active active restarted"
   _tail="startline $L_LAUNCHER_UNIT ok${NL}controls $L_DAEMON_UNIT ready${NL}install: ok"
   st_case "$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver written${NL}$_units${NL}$_tail")" 'ok written' 'an install with pin waiver written'
   st_case "$(judge_install 0 "$_s" "$_hs" "$_head${NL}pin waiver absent${NL}$_units${NL}$_tail")" 'ok absent' 'an install with pin waiver absent'
@@ -574,7 +575,7 @@ self_test() {
     _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^installed $_n ")")
     st_case "${_r%%:*}" smoke "an install reply without the installed line of $_n"
   done
-  for _u in "$L_RENDER_UNIT" "$L_RENDER_WITNESS_UNIT"; do
+  for _u in "$L_RENDER_UNIT" "$L_RENDER_WITNESS_UNIT" "$L_RENDER_EGRESS_UNIT"; do
     _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^unit $_u ")")
     st_case "${_r%%:*}" smoke "an install reply without the unit line of $_u"
   done

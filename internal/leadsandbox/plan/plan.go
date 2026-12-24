@@ -1133,5 +1133,8 @@ func noteNetwork(in profile.Inputs) string {
 	if p.Name() == sandboxnet.PolicyOpen {
 		return "network: pasta arguments of sandboxnet.PastaArgs (outbound NAT, no port forwarding); outbound traffic is not narrowed"
 	}
+	if p.HasProxy() {
+		return fmt.Sprintf("network: policy %s: pasta gives IPv4 only, no DNS, and forwards one port, 127.0.0.1:%d inside to the host's egress proxy at 127.0.0.1:%d; the policy's address filter belongs to the workload unit, the root launcher sets it, and this plan does not show it", p.Name(), p.ProxyNSPort(), p.ProxyHostPort())
+	}
 	return fmt.Sprintf("network: policy %s: pasta gives IPv4 only, forwards DNS to the host's stub resolver and forwards no port; the policy's address filter belongs to the workload unit, the root launcher sets it, and this plan does not show it", p.Name())
 }
