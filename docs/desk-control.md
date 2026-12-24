@@ -215,11 +215,12 @@ number. It is one of four texts:
   a newer segment of another launch, or there is no folder for the project.
   A row without a launch, or with a launch that is not valid, is not
   recorded too, and the desk reads nothing for it.
-- `recording state unknown`: the recordings folder or the project's folder
-  is missing, wrongly owned, of the wrong mode, a link or unreadable, the
-  project's folder holds more than 4096 entries, a segment cannot be opened,
-  the eight newest segment names give no segment, the project's name is not
-  a valid project key, or the listing takes longer than a second. While a
+- `recording state unknown`: the recordings folder is missing, or it or the
+  project's folder is wrongly owned, of the wrong mode, a link or
+  unreadable, the project's folder holds more than 4096 entries, a segment
+  cannot be opened, more segment names remain after the eight newest gave
+  no segment, the project's name is not a valid project key, or the listing
+  takes longer than a second. While a
   listing is late, no other starts, and any lead you select shows this text
   until it answers.
 

@@ -349,6 +349,15 @@ func TestDeskRecordingsListing(t *testing.T) {
 				t.Errorf("%d damaged newer names: %q, want %q", damaged, got, want)
 			}
 		}
+		// Eight names that give no segment and no ninth: nothing is left
+		// unread, so there is no segment.
+		f := newRecordingsFixture(t)
+		for i := range maxRecordingHeaders {
+			f.file(recorder.SegmentName(f.now.Add(-time.Duration(i+1)*time.Minute)), []byte("no segment"), f.now)
+		}
+		if got := f.list(); got != recordingNone {
+			t.Errorf("exactly %d names that give no segment: %q", maxRecordingHeaders, got)
+		}
 	})
 
 	t.Run("at most so many entries", func(t *testing.T) {
