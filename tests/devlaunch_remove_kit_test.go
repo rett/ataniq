@@ -80,8 +80,44 @@ type drkOpts struct {
 	calls string
 }
 
+// drkFixedRe is the kit's line that sets PATH as the first command of --run.
+var drkFixedRe = regexp.MustCompile(`(?m)^ +PATH=(/[^\s]*)$`)
+
+// drkFixed are the folders of the kit's fixed PATH, in the kit's order, taken
+// from the kit's own PATH=... line of --run.
+func drkFixed(t *testing.T) []string {
+	t.Helper()
+	g := drkFixedRe.FindAllStringSubmatch(drkText(t), -1)
+	if len(g) != 1 {
+		t.Fatalf("the kit has %d lines PATH=..., want the one of --run", len(g))
+	}
+	return strings.Split(g[0][1], ":")
+}
+
+// drkReal is the real program NAME: the first executable regular file
+// FOLDER/NAME of the kit's fixed folders, or "" when none holds it. The
+// lookup never uses the PATH of whoever runs the test: a stand-in there (a
+// script that runs the next program of that name on PATH, or a version
+// manager's shim) would be started by the wrapper, would find the wrapper as
+// the next one on the kit's PATH, and the two would call each other.
+func drkReal(dirs []string, name string) string {
+	for _, d := range dirs {
+		f := filepath.Join(d, name)
+		if info, err := os.Stat(f); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			return f
+		}
+	}
+	return ""
+}
+
+// drkPath makes the PATH folder of the kit: a failing stub for each name of
+// drkForbidden and drkHostTools, and a recording wrapper for every other
+// program of TOOLS, TOOLS_SAMPLE and drkExtras that runs the real program
+// found by drkReal. A program found in none of the fixed folders gets no
+// wrapper.
 func drkPath(t *testing.T, o drkOpts) drkPlain {
 	t.Helper()
+	fixed := drkFixed(t)
 	tmp := t.TempDir()
 	p := drkPlain{dir: filepath.Join(tmp, "bin"), called: filepath.Join(tmp, "called"), used: filepath.Join(tmp, "used"), argv: filepath.Join(tmp, "argv")}
 	if err := os.Mkdir(p.dir, 0o755); err != nil {
@@ -100,8 +136,8 @@ func drkPath(t *testing.T, o drkOpts) drkPlain {
 		if slices.Contains(drkHostTools, n) || slices.Contains(o.omit, n) {
 			continue
 		}
-		bin, err := exec.LookPath(n)
-		if err != nil {
+		bin := drkReal(fixed, n)
+		if bin == "" {
 			continue
 		}
 		body := "echo " + n + " >> '" + p.used + "'\nprintf '%s\\n' \"" + n + " $*\" >> '" + p.argv + "'\n"
@@ -913,6 +949,36 @@ func TestDevLaunchRemoveKitApply(t *testing.T) {
 		}
 		if strings.Contains(out, drkWS+"/") || strings.Contains(out, drkUp+"/") || strings.Contains(out, drkBetaWS+"/") {
 			t.Errorf("the apply printed a name below a workspace or the upstream:\n%s", out)
+		}
+	})
+	t.Run("AStandInOnTheCallersPATH", func(t *testing.T) {
+		// A stand-in for rm first on the PATH of the test's own process, as a
+		// caller's shell may hold one: it runs the next rm on PATH. The
+		// wrappers must not start it; it gives up after a few rounds, so a
+		// wrapper that did would fail the apply rather than hang it.
+		dir := t.TempDir()
+		ran := filepath.Join(t.TempDir(), "ran")
+		standIn := "printf '%s\\n' \"rm $*\" >> '" + ran + "'\n" +
+			"n=${DRK_STANDIN_ROUND:-0}\n" +
+			"if [ \"$n\" -ge 5 ]; then echo 'the stand-in for rm gives up' >&2; exit 1; fi\n" +
+			"DRK_STANDIN_ROUND=$((n + 1))\nexport DRK_STANDIN_ROUND\n" +
+			"_ifs=$IFS\nIFS=:\nfor d in $PATH; do\n" +
+			"  IFS=$_ifs\n" +
+			"  if [ \"$d\" != '" + dir + "' ] && [ -f \"$d/rm\" ] && [ -x \"$d/rm\" ]; then exec \"$d/rm\" \"$@\"; fi\n" +
+			"done\necho 'the stand-in for rm finds no next rm' >&2\nexit 127\n"
+		if err := os.WriteFile(filepath.Join(dir, "rm"), []byte(testShebang+standIn), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		r := drkRoot(t)
+		p := drkPath(t, drkOpts{calls: r + "/tools/calls"})
+		out, code := drkRun(t, p, "--self-test", "apply", r)
+		if code != 0 || !regexp.MustCompile(`\nself-test apply: [0-9]+ checks passed\n\z`).MatchString(out) {
+			t.Fatalf("--self-test apply with a stand-in for rm on the caller's PATH exited %d:\n%s", code, out)
+		}
+		p.check(t, "--self-test apply", true)
+		if _, err := os.Lstat(ran); err == nil {
+			t.Errorf("a wrapper started the caller's stand-in for rm: %q", drkLines(ran))
 		}
 	})
 	t.Run("TheLastProject", func(t *testing.T) {
