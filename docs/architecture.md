@@ -111,8 +111,8 @@ skillset. The owner approves a signed envelope once per profile. Launches inside
 it need no further tap; anything outside it asks on the seat. Qargi picks the
 skills from sealed skills, and Ataniq accepts only hashes in the envelope.
 
-The owner has ruled on the audience, the scope line, and where the new agents'
-memory and scheduling live:
+The owner has answered three open questions: who Ataniq is for, what its scope
+is, and where the new agents' memory and scheduling live:
 
 - The audience is the owner first, then invited users, each on an instance of
   their own with credentials of their own.
