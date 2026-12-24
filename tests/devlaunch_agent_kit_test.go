@@ -7354,6 +7354,7 @@ func TestDevLaunchAgentKitExchangeUnits(t *testing.T) {
 		{"RenderedFilesAreTheGoldens", dlakXFiles},
 		{"SocketUnit", dlakXSocketUnit},
 		{"ServiceUnit", dlakXServiceUnit},
+		{"OptionsInTheirSections", dlakXInSections},
 		{"NamesAndPaths", dlakXNames},
 		{"LongestProject", dlakXLongest},
 	} {
@@ -7510,7 +7511,47 @@ var dlakXSecond = []string{
 	"MemorySwapMax=0",
 	"TasksMax=64",
 	"KillMode=control-group",
-	"CollectMode=inactive-or-failed",
+}
+
+// dlakXSections are the options of the two units and the section in which systemd
+// reads each. In another section systemd ignores the line and starts the unit
+// without it.
+var dlakXSections = map[string]map[string][]string{
+	dlakXSocket: {
+		"[Socket]":  {"ListenStream", "SocketUser", "SocketGroup", "SocketMode", "DirectoryMode", "Accept", "MaxConnections", "RemoveOnStop"},
+		"[Install]": {"WantedBy"},
+	},
+	dlakXService: {
+		"[Unit]": {"CollectMode"},
+		"[Service]": {"User", "Group", "StandardInput", "StandardOutput", "StandardError", "ExecStart",
+			"TemporaryFileSystem", "BindReadOnlyPaths", "PrivateNetwork", "IPAddressDeny", "RestrictAddressFamilies", "NoNewPrivileges",
+			"ProtectSystem", "PrivateTmp", "KeyringMode", "UMask", "RuntimeMaxSec", "MemoryMax", "MemorySwapMax", "TasksMax", "KillMode"},
+	},
+}
+
+// dlakXInSections: every option of both units stands once, in its own section, and
+// no section holds another line.
+func dlakXInSections(t *testing.T) {
+	for _, dir := range []string{dlakXGolden, dlakXUpdate} {
+		for name, want := range dlakXSections {
+			got, section := map[string][]string{}, ""
+			for _, line := range strings.Split(strings.TrimSuffix(string(dlakRead(t, dir+"/"+name)), "\n"), "\n") {
+				key, _, option := strings.Cut(line, "=")
+				switch {
+				case line == "" || strings.HasPrefix(line, "#"):
+				case strings.HasPrefix(line, "["):
+					section = line
+				case !option:
+					t.Errorf("%s/%s: the line %q is no option", dir, name, line)
+				default:
+					got[section] = append(got[section], key)
+				}
+			}
+			if !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+				t.Errorf("%s/%s: the options by section are\n%v\nwant\n%v", dir, name, got, want)
+			}
+		}
+	}
 }
 
 func dlakXServiceUnit(t *testing.T) {
@@ -7525,6 +7566,7 @@ func dlakXServiceUnit(t *testing.T) {
 		"--clone", "/ataniq/clone/"+v.project, "--max-source", "268435456")
 	want := []string{
 		"# Made by agent-kit.sh --collector: serves the tree of the project sample to one connection.",
+		"[Unit]", "CollectMode=inactive-or-failed", "",
 		"[Service]", "User=" + v.wu, "Group=" + v.gid,
 		"StandardInput=socket", "StandardOutput=socket", "StandardError=journal",
 		"ExecStart=" + strings.Join(exec, " "),
@@ -7684,6 +7726,7 @@ func dlakXWant(t *testing.T) map[string][]string {
 			"install -T -o root -g root -m 0644 OUT/" + dlakXSocket + " " + dlakXUnits + dlakXSocket,
 			"install -T -o root -g root -m 0644 OUT/" + dlakXService + " " + dlakXUnits + dlakXService,
 			"sha256sum -- " + dlakXUnits + dlakXSocket + " " + dlakXUnits + dlakXService,
+			"systemd-analyze verify " + dlakXUnits + dlakXSocket + " " + dlakXUnits + dlakXService,
 			"systemctl daemon-reload",
 		},
 		"exchange-policy": {
@@ -7762,8 +7805,10 @@ func dlakXDigests(t *testing.T) {
 		if want := " It must print " + socket + " for " + dlakXUnits + dlakXSocket + " and " + service + " for " + dlakXUnits + dlakXService + ", the SHA-256 that the kit computed of the files it rendered" + dlakXDiffers; !ok || !strings.HasPrefix(installed, want) {
 			t.Errorf("%s: after the sha256sum the text of exchange-units does not say %q: %s", what, want, installed)
 		}
-		if !strings.HasSuffix(installed, " Type the fourth command, the reload, only when both values are the same.") {
-			t.Errorf("%s: exchange-units does not hold the reload back: %s", what, installed)
+		if want := " Type the fourth command, systemd-analyze verify, only when both values are the same. It must print nothing." +
+			" Its exit status is 0 even for a key that systemd does not know and ignores, so the output counts, not the status:" +
+			" on any line stop, type exchange-off and tell the lead. Type the fifth command, the reload, only when the fourth printed nothing."; !strings.HasSuffix(installed, want) {
+			t.Errorf("%s: exchange-units does not end with %q: %s", what, want, installed)
 		}
 		// No command reads an expected value from a file.
 		for _, s := range steps {
@@ -7806,13 +7851,14 @@ func dlakXWords(t *testing.T) {
 	for _, dir := range []string{dlakXGolden, dlakXUpdate} {
 		steps := dlakXSteps(t, string(dlakRead(t, dir+"/STEPS")))
 		for id, phrases := range map[string][]string{
-			"exchange-units":  {"This step starts nothing.", "check the installed copies, and only then reload the unit manager"},
+			"exchange-units":  {"This step starts nothing.", "check the installed copies, let systemd-analyze read them, and only then reload the unit manager"},
 			"exchange-policy": {"root's with mode 0644", "from the checkout this kit was run from", "on a difference install nothing", "The checkout is the lead's", "No agent types this step."},
 			"exchange-on":     {"only after exchange-units and exchange-policy passed", "It starts no lead and no service instance", dlakXKeep},
 			"exchange-check": {"The first command must print enabled and the second active.", "The third must print " + dlakXCollector + ":root 600 socket.",
 				"the project's holder account ataniq-dev-h01", "the workload account ataniq-dev-w01", "The expected result of both is refused",
 				"exactly the line ataniq-intake connect: refused: connect, and then status 1.", "A socket that is off gives the same line", "On anything else do exchange-off, stop and report."},
 			"exchange-off": {"stop and disable the socket unit, end every collection that still runs, remove the two unit files and reload the unit manager.", dlakXKeep, "before the workspace is removed",
+				"whenever the systemd-analyze of exchange-units printed a line or exchange-check did not pass.",
 				"so it ends every collection that still runs. It comes before the rm", "its limit of 660 seconds, the limit of a collection while the socket is on.",
 				"The policy and the template of exchange-policy stay installed in /etc/ataniq-devlaunch/exchange."},
 		} {
@@ -7847,6 +7893,8 @@ func dlakXGuide(t *testing.T) {
 	}
 	flat := strings.Join(strings.Fields(section), " ")
 	for _, want := range []string{"`ataniq-dev-exchange-PROJECT.socket`", "`ataniq-dev-exchange-PROJECT@.service`", "What the view holds: ", "What it does not hold: ",
+		"it ignores the line and starts the unit without it. The `systemd-analyze verify` of `exchange-units` shows such a line.",
+		"It must print nothing: its exit status is 0 even for a key that systemd ignores, so the output counts.",
 		"Nobody loosens a line of the second layer by hand on the host.", "correct it by a reviewed change of the kit", "`RuntimeMaxSec=660` is needed",
 		"it gets no part of the managed leads' network limit, `provider-only/1`", "`exchange-check` shows the view only for a stand-in workspace.",
 		"`ataniq-intake connect: refused: connect`", dlakXKeep, "the removal: stops and disables the socket unit, stops every service instance of the project, removes the two files",

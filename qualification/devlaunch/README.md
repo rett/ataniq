@@ -2387,7 +2387,9 @@ gives the instance no network, and bounds its memory, its processes and its time
 `RuntimeMaxSec=660` is needed and not a detail: a `git-upload-pack` that waits on a
 FIFO that the lead put into its tree does not see that its connection was closed, and
 while the socket is on only this limit ends it. Nobody loosens a line of the second layer by hand on the
-host. If the host's systemd does not take a line, that is a finding: do
+host. systemd does not refuse a line that it does not know or that stands in the
+wrong section: it ignores the line and starts the unit without it. The
+`systemd-analyze verify` of `exchange-units` shows such a line. Then do
 `exchange-off`, and correct it by a reviewed change of the kit.
 
 The instance needs no network at all (`PrivateNetwork=yes`), so it gets no part of
@@ -2398,8 +2400,11 @@ The steps, in the order they print, after all others:
 1. `exchange-units` (root, lead): installs the two files into `/etc/systemd/system`,
    `root:root` 0644, and prints the `sha256sum` of the installed copies. The text of
    the step holds the two values that the kit computed of the files it rendered. If a
-   value differs, both files are removed and the step stops. Only then comes the
-   reload of the unit manager. It starts nothing.
+   value differs, both files are removed and the step stops. Then
+   `systemd-analyze verify` reads the two installed files. It must print nothing: its
+   exit status is 0 even for a key that systemd ignores, so the output counts. On any
+   line the step stops and `exchange-off` comes next. Only then comes the reload of
+   the unit manager. The step starts nothing.
 2. `exchange-policy` (root, owner): the owner installs the project's policy and
    template as `/etc/ataniq-devlaunch/exchange/PROJECT.policy.json` and
    `PROJECT.intake.json`, `root:root` 0644. They come from the lead's checkout, so the

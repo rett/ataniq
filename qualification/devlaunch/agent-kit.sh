@@ -1482,8 +1482,9 @@ set_exchange() {
 
 # render_exchange: the socket unit and the service unit, one instance of it for
 # each connection. The service's second layer is systemd's own fence around
-# bubblewrap. If a systemd refuses a line of it, the kit changes, never the
-# installed file.
+# bubblewrap. systemd ignores a line that it does not know, or that stands in the
+# wrong section, and starts the unit without it: only the systemd-analyze verify of
+# exchange-units shows such a line. Then the kit changes, never the installed file.
 render_exchange() {
   R_XSOCKET="# Made by agent-kit.sh --collector: the exchange socket of the project $S_PROJECT.
 [Socket]
@@ -1499,6 +1500,9 @@ RemoveOnStop=yes
 [Install]
 WantedBy=sockets.target"
   R_XSERVICE="# Made by agent-kit.sh --collector: serves the tree of the project $S_PROJECT to one connection.
+[Unit]
+CollectMode=inactive-or-failed
+
 [Service]
 User=$S_WU
 Group=$S_WGID
@@ -1522,7 +1526,6 @@ MemoryMax=1G
 MemorySwapMax=0
 TasksMax=64
 KillMode=control-group
-CollectMode=inactive-or-failed
 # The end of the second layer: never loosened by hand."
   X_SOCKET_SHA=$(sha_text "$R_XSOCKET") && X_SERVICE_SHA=$(sha_text "$R_XSERVICE")
 }
@@ -1937,10 +1940,11 @@ recording_end_steps() {
 # listed only for a stand-in: a workspace that holds a login is looked at by no
 # one.
 exchange_steps() {
-  step exchange-units "install the two unit files of the project's exchange socket, $X_SOCKET and $X_SERVICE, check the installed copies, and only then reload the unit manager. This step starts nothing. If the socket is on from an earlier run, do exchange-off first. The third command is the sha256sum of the two installed files. It must print $X_SOCKET_SHA for $D_XSOCKET and $X_SERVICE_SHA for $D_XSERVICE, the SHA-256 that the kit computed of the files it rendered: if a value differs, remove both files and stop. Type the fourth command, the reload, only when both values are the same."
+  step exchange-units "install the two unit files of the project's exchange socket, $X_SOCKET and $X_SERVICE, check the installed copies, let systemd-analyze read them, and only then reload the unit manager. This step starts nothing. If the socket is on from an earlier run, do exchange-off first. The third command is the sha256sum of the two installed files. It must print $X_SOCKET_SHA for $D_XSOCKET and $X_SERVICE_SHA for $D_XSERVICE, the SHA-256 that the kit computed of the files it rendered: if a value differs, remove both files and stop. Type the fourth command, systemd-analyze verify, only when both values are the same. It must print nothing. Its exit status is 0 even for a key that systemd does not know and ignores, so the output counts, not the status: on any line stop, type exchange-off and tell the lead. Type the fifth command, the reload, only when the fourth printed nothing."
   cmd "install -T -o root -g root -m 0644 $S_OUT/$X_SOCKET $D_XSOCKET"
   cmd "install -T -o root -g root -m 0644 $S_OUT/$X_SERVICE $D_XSERVICE"
   cmd "sha256sum -- $D_XSOCKET $D_XSERVICE"
+  cmd "systemd-analyze verify $D_XSOCKET $D_XSERVICE"
   cmd 'systemctl daemon-reload'
   step exchange-policy "the owner installs the project's intake policy and its sandbox template from the checkout this kit was run from, root's with mode 0644, into $D_XDIR. The policy says what the coordinating lead may integrate by itself, and the template what it may run. The kit read the policy $S_XPOLICY with the SHA-256 $X_POLICY_SHA and the template $S_XTEMPLATE with the SHA-256 $X_TEMPLATE_SHA: compare with the files at develop. Do this before the first command, and on a difference install nothing. The last command is the sha256sum of the two installed copies. It must print $X_POLICY_SHA for $D_XPOLICY and $X_TEMPLATE_SHA for $D_XTEMPLATE: if a value differs, remove both files and stop. The checkout is the lead's, and a file that changed there after the kit read it must not stay as root's. No agent types this step."
   cmd "install -d -o root -g root -m 0755 $D_XDIR"
@@ -1965,7 +1969,7 @@ exchange_steps() {
     cmd "$S_W $X_VIEW /usr/bin/ls -1A / /ataniq $K_EXCHANGE_INSIDE"
     cmd "$S_W $X_VIEW /usr/bin/ls /proc; echo \"status \$?\""
   fi
-  step exchange-off "stop and disable the socket unit, end every collection that still runs, remove the two unit files and reload the unit manager. $K_EXCHANGE_KEEP Do this step before the workspace is removed, and whenever exchange-check did not pass. The second command stops every service instance of this project, so it ends every collection that still runs. It comes before the rm, because an instance whose unit file is gone may lose its limit of $K_EXCHANGE_SECONDS seconds, the limit of a collection while the socket is on. The policy and the template of exchange-policy stay installed in $D_XDIR."
+  step exchange-off "stop and disable the socket unit, end every collection that still runs, remove the two unit files and reload the unit manager. $K_EXCHANGE_KEEP Do this step before the workspace is removed, and whenever the systemd-analyze of exchange-units printed a line or exchange-check did not pass. The second command stops every service instance of this project, so it ends every collection that still runs. It comes before the rm, because an instance whose unit file is gone may lose its limit of $K_EXCHANGE_SECONDS seconds, the limit of a collection while the socket is on. The policy and the template of exchange-policy stay installed in $D_XDIR."
   cmd "systemctl disable --now $X_SOCKET"
   cmd "systemctl stop '$K_EXCHANGE_UNIT$S_PROJECT@*.service'"
   cmd "rm -- $D_XSOCKET $D_XSERVICE"

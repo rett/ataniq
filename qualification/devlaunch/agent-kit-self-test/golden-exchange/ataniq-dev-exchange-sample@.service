@@ -1,4 +1,7 @@
 # Made by agent-kit.sh --collector: serves the tree of the project sample to one connection.
+[Unit]
+CollectMode=inactive-or-failed
+
 [Service]
 User=ataniq-dev-w01
 Group=1201
@@ -22,5 +25,4 @@ MemoryMax=1G
 MemorySwapMax=0
 TasksMax=64
 KillMode=control-group
-CollectMode=inactive-or-failed
 # The end of the second layer: never loosened by hand.
