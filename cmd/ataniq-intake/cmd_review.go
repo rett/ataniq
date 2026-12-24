@@ -14,8 +14,8 @@ import (
 // for a tip, newest first.
 const maxShownVerifications = 3
 
-// Bounds for the commit lines of a review. Paths are never cut: the owner
-// types them back.
+// Bounds for the commit lines of a review. Paths are never cut, so that the
+// owner reads each in full before accepting it.
 const (
 	maxNameBytes    = 80
 	maxSubjectBytes = 200
@@ -280,7 +280,10 @@ func printSignOff(p *printer, rev *intake.Review, rules []string, underPolicy bo
 	paths := signPaths(rev)
 	p.f("%s", heading("Needs your sign-off"))
 	for _, sp := range paths {
-		p.f("%spath: %s", indent, leadtext.Escape(sp.path))
+		// Every blank of the path is shown as \x20, so that a path cannot end
+		// in blanks that nobody sees, and a row of a long path that the
+		// terminal wraps cannot look like a line of the command.
+		p.f("%spath: %s", indent, leadtext.EscapeName(sp.path))
 		for _, f := range sp.flags {
 			p.f("%s%s%s: %s", indent, indent, f.Kind, safeText(f.Reason))
 		}

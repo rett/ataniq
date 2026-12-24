@@ -7,6 +7,8 @@
   flagged path of that review has. A refusal of an incomplete sign-off names
   each path at the end of its own line and the argument to add on the next,
   and names a path that was accepted and is not flagged without an argument.
-  `--accept-path` stays for a path that you type yourself, and `--ordinary`
-  takes neither. A value of `--accept-path` that does not unescape is no
+  Every blank in a path is shown as `\x20` there, in the refusals and in the
+  reasons of the flags, so that a long path padded with blanks cannot imitate
+  a line of the command. `--accept-path` stays for a path that you type
+  yourself, and `--ordinary` takes neither. A value of `--accept-path` that does not unescape is no
   longer repeated in the usage error.

@@ -48,6 +48,19 @@ func Escape(s string) string {
 	return b.String()
 }
 
+// EscapeName returns s as Escape does, and shows every blank in it as \x20.
+//
+// It is for a name that a lead chose (a path, the target of a link) where it
+// stands in a line that the owner reads next to a line of the command's own.
+// A blank at the end of a name cannot be seen, and a name padded with blanks
+// can make a terminal wrap it so that a row of the name looks like a line of
+// the command. The result has no blank, so a row of it cannot begin with
+// words after an indent, and a wrapped row holds only what the name holds.
+// Unescape returns the original text, because it reads \x20.
+func EscapeName(s string) string {
+	return strings.ReplaceAll(Escape(s), " ", `\x20`)
+}
+
 // plain reports whether Escape would return s unchanged.
 func plain(s string) bool {
 	for i := 0; i < len(s); i++ {

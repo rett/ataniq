@@ -11,8 +11,8 @@
   (`refused: template`). The verification record and the output hold the
   policy's digest. `--gate` does not go with it.
 - `ataniq-intake integrate --policy FILE` integrates under the policy, in the
-  owner's form: one `--accept-path` for each flagged path, whatever the size.
-  With `--ordinary` it takes only a change whose verdict is ordinary, and
+  owner's form: each flagged path accepted by its own argument, whatever the
+  size. With `--ordinary` it takes only a change whose verdict is ordinary, and
   refuses any other with the reasons (`refused: needs-owner: flagged 1`). Both
   forms refuse a target that the policy does not allow, and always `develop`,
   `master`, `main` and branches below `release/` or `hotfix/`, and a pass that

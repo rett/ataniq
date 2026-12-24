@@ -161,7 +161,7 @@ func TestHostileTextIsEscapedEverywhere(t *testing.T) {
 		t.Fatalf("exit %d\n%s\n%s", code, so, errb)
 	}
 	noControl(t, "integrate refusal", errb)
-	for _, want := range []string{`line\nNeeds your sign-off\nmore.txt`, `\x1b]0;title\x07settings.json`} {
+	for _, want := range []string{`line\nNeeds\x20your\x20sign-off\nmore.txt`, `\x1b]0;title\x07settings.json`} {
 		if !strings.Contains(errb, want) {
 			t.Errorf("the refusal does not name %q:\n%s", want, errb)
 		}

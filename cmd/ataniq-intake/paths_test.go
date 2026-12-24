@@ -38,14 +38,18 @@ func TestWithin(t *testing.T) {
 	}
 }
 
-// TestAcceptArgIsOneShellWord: what review prints to paste for a path is the
-// flag, one blank and the SHA-256 of the raw bytes of the path, whatever the
-// path is. Nothing of the path is in it, so a shell reads it as two plain
-// words and no byte of it is the lead's.
+// TestAcceptArgIsOneShellWord: the value of the argument that review prints to
+// paste for a path is one shell word, the SHA-256 of the raw bytes of the path
+// as 64 lower-case hex digits, whatever the path is. Nothing of the path is in
+// it, so no byte of it is the lead's.
 func TestAcceptArgIsOneShellWord(t *testing.T) {
 	shaOfAbc := "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 	if got, want := acceptArg("abc"), "--accept-path-sha256 "+shaOfAbc; got != want {
 		t.Errorf("acceptArg(%q) = %s, want %s", "abc", got, want)
+	}
+	// The digest of Makefile that the worked example of the guide shows.
+	if got, want := acceptArg("Makefile"), "--accept-path-sha256 76ed074a9305c04054cdebb9e9aad2d818052b07091de1f20cad0bbac34ffb52"; got != want {
+		t.Errorf("acceptArg(%q) = %s, want %s", "Makefile", got, want)
 	}
 	plain := regexp.MustCompile(`^--accept-path-sha256 [0-9a-f]{64}$`)
 	for _, in := range []string{

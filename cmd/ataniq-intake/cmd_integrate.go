@@ -264,15 +264,19 @@ func (e *env) signedReview(src intake.Source, req intake.IntegrateRequest) (*int
 	var nff *intake.NotFastForwardError
 	switch {
 	case errors.As(err, &nff):
-		return nil, fmt.Errorf("%w: the sign-off is for tip %s: %w", intake.ErrMoved, req.SignOff.Tip, err)
+		return nil, fmt.Errorf("%w: the sign-off is for tip %s: %w; nothing was moved", intake.ErrMoved, req.SignOff.Tip, err)
 	case err != nil:
 		return nil, err
 	case rev.Base == rev.Tip:
 		return rev, nil
 	case rev.Tip != req.SignOff.Tip:
-		return nil, fmt.Errorf("%w: the sign-off is for tip %s and the lead branch is now at %s", intake.ErrMoved, req.SignOff.Tip, rev.Tip)
+		return nil, fmt.Errorf("%w: the sign-off is for tip %s and the lead branch is now at %s; nothing was moved", intake.ErrMoved, req.SignOff.Tip, rev.Tip)
 	case rev.Digest() != req.SignOff.Digest:
-		return nil, fmt.Errorf("%w: the sign-off is for review %s and the review is now %s", intake.ErrMoved, req.SignOff.Digest, rev.Digest())
+		// The tip is the signed one, so the branch did not move: the review
+		// differs because the path rules or the policy are not those of the
+		// review that was signed.
+		return nil, fmt.Errorf("%w: the sign-off is for review %s and the review of the same tip is now %s: the review differs although the tip is the same, because the upstream branch moved, or the --path-rule list or the --policy is not the one that review was given; nothing was moved",
+			intake.ErrMoved, req.SignOff.Digest, rev.Digest())
 	}
 	return rev, nil
 }
@@ -344,7 +348,8 @@ func isDigest(s string) bool {
 }
 
 // printSignOffError says everything that is wrong with a sign-off, with the
-// exact arguments to add or to remove.
+// exact arguments to add; a path that was accepted and is not flagged is named
+// without one. A path is shown with every blank as \x20, as review shows it.
 func (e *env) printSignOffError(sg *intake.SignOffError) {
 	w := e.stderr
 	fmt.Fprintf(w, "%s integrate: refused: the sign-off is incomplete. Nothing was moved.\n", program)
@@ -365,13 +370,13 @@ func (e *env) printSignOffError(sg *intake.SignOffError) {
 		seen[f.Path] = true
 		// The path ends its own line, and the argument to paste is on the
 		// next, with no lead text on it.
-		fmt.Fprintf(w, "%s- a flagged path is not accepted (%s): %s\n", indent, f.Kind, leadtext.Escape(f.Path))
+		fmt.Fprintf(w, "%s- a flagged path is not accepted (%s): %s\n", indent, f.Kind, leadtext.EscapeName(f.Path))
 		fmt.Fprintf(w, "%s%s%sadd %s\n", indent, indent, indent, acceptArg(f.Path))
 	}
 	for _, p := range sg.Unknown {
 		// Only a path that was typed gets here. It has no argument to copy:
 		// take it out of the arguments.
-		fmt.Fprintf(w, "%s- a path that was accepted is not flagged in this review: %s\n", indent, leadtext.Escape(p))
+		fmt.Fprintf(w, "%s- a path that was accepted is not flagged in this review: %s\n", indent, leadtext.EscapeName(p))
 	}
 	fmt.Fprintf(w, "Paths above are %s, shown escaped.\n", leadtext.Label)
 }

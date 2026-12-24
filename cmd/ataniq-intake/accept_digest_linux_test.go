@@ -28,6 +28,7 @@ var hostilePaths = []string{
 	".githooks/--accept-change",
 	".githooks/$(x)",
 	".githooks/esc\x1b[2J",
+	".githooks/ends in a blank ",
 }
 
 // digestLead makes a lead branch feature that adds the files and one plain
@@ -63,6 +64,17 @@ func signedPaths(t *testing.T, w *world) []string {
 	return got
 }
 
+// givenPaths makes the world keep the paths that the command gives to the
+// library, in order, for the one call that it makes.
+func givenPaths(w *world) *[]string {
+	got := new([]string)
+	w.integrate = func(ctx context.Context, src intake.Source, req intake.IntegrateRequest) (intake.IntakeRecord, error) {
+		*got = slices.Clone(req.SignOff.Paths)
+		return intake.Integrate(ctx, src, req)
+	}
+	return got
+}
+
 func sorted(paths ...string) []string {
 	out := slices.Clone(paths)
 	slices.Sort(out)
@@ -86,11 +98,17 @@ func TestIntegrateAcceptPathByDigest(t *testing.T) {
 
 	t.Run("both flags, each path once", func(t *testing.T) {
 		w, rev := digestLead(t, hostilePaths...)
-		// Three paths by hand and five by digest: one of them by both.
+		given := givenPaths(w)
+		// Three paths by hand and six by digest: one of them by both.
 		hand := []string{hostilePaths[0], hostilePaths[1], hostilePaths[4]}
 		args := w.integrateArgs(testRole, "feature", "main", rev, hand...)
 		args = append(args, byDigest(hostilePaths[2:]...)...)
 		w.mustOK(w.sub("integrate", args...))
+		// What the library gets holds each path once, and the path that
+		// both flags name too.
+		if got, want := sorted(*given...), sorted(hostilePaths...); !slices.Equal(got, want) {
+			t.Fatalf("the library got %q, want each path once: %q", got, want)
+		}
 		if got, want := signedPaths(t, w), sorted(hostilePaths...); !slices.Equal(got, want) {
 			t.Fatalf("signed paths %q, want %q", got, want)
 		}
@@ -98,10 +116,12 @@ func TestIntegrateAcceptPathByDigest(t *testing.T) {
 
 	t.Run("the same digest twice", func(t *testing.T) {
 		w, rev := digestLead(t, ".githooks/a.json")
-		args := append(w.integrateArgs(testRole, "feature", "main", rev), byDigest(".githooks/a.json", ".githooks/a.json")...)
+		given := givenPaths(w)
+		// Twice by digest and once by hand: the library gets it once.
+		args := append(w.integrateArgs(testRole, "feature", "main", rev, ".githooks/a.json"), byDigest(".githooks/a.json", ".githooks/a.json")...)
 		w.mustOK(w.sub("integrate", args...))
-		if got := signedPaths(t, w); !slices.Equal(got, []string{".githooks/a.json"}) {
-			t.Fatalf("signed paths %q", got)
+		if got := signedPaths(t, w); !slices.Equal(got, []string{".githooks/a.json"}) || !slices.Equal(*given, []string{".githooks/a.json"}) {
+			t.Fatalf("signed paths %q, the library got %q", got, *given)
 		}
 	})
 
@@ -234,11 +254,12 @@ func TestAcceptDigestNeedsTheSignedReview(t *testing.T) {
 		return intake.Integrate(ctx, src, req)
 	}
 	before := w.refs()
-	refusedAsMoved := func(name string, r reviewOut, extra ...string) {
+	refusedAsMoved := func(name, words string, r reviewOut, extra ...string) {
 		t.Helper()
 		args := append(w.integrateArgs(testRole, "feature", "main", r), byDigest(".githooks/a.json")...)
 		code, out, errb := w.sub("integrate", append(args, extra...)...)
-		if code != exitRefused || out != "" || !strings.Contains(errb, "a branch moved after the sign-off") ||
+		if code != exitRefused || out != "" || !strings.Contains(errb, "a branch moved after the sign-off") || !strings.Contains(errb, words) ||
+			!strings.Contains(errb, "; nothing was moved\n") ||
 			!strings.Contains(errb, "Run 'ataniq-intake review' again and sign off the new review.") {
 			t.Errorf("%s: exit %d\n%s\n%s", name, code, out, errb)
 		}
@@ -248,15 +269,16 @@ func TestAcceptDigestNeedsTheSignedReview(t *testing.T) {
 	}
 	wrongDigest := rev
 	wrongDigest.digest = strings.Repeat("0", 64)
-	refusedAsMoved("another digest", wrongDigest)
-	refusedAsMoved("another path rule", rev, "--path-rule", "plain.txt")
+	const sameTip = "the review differs although the tip is the same"
+	refusedAsMoved("another digest", sameTip, wrongDigest)
+	refusedAsMoved("another path rule", sameTip, rev, "--path-rule", "plain.txt")
 
 	// The lead's branch moves after the review.
 	w.write(testRole, map[string]string{".githooks/b.json": "x\n"})
 	w.commit(testRole, "one more")
 	w.fetch(testRole)
 	before = w.refs()
-	refusedAsMoved("the lead branch moved", rev)
+	refusedAsMoved("the lead branch moved", "the lead branch is now at", rev)
 
 	// The digest of the path that is flagged in the new review does not help:
 	// the sign-off is for the old tip.
@@ -313,7 +335,7 @@ func TestReviewPrintsOnlyDigestsToPaste(t *testing.T) {
 
 	onlyFixed("review", rev.text, regexp.MustCompile(`^    to accept it, add: --accept-path-sha256 [0-9a-f]{64}$`))
 	for _, p := range hostilePaths {
-		want := "\n  path: " + leadtext.Escape(p) + "\n" + "    exec-config: "
+		want := "\n  path: " + leadtext.EscapeName(p) + "\n" + "    exec-config: "
 		i := strings.Index(rev.text, want)
 		if i < 0 {
 			t.Errorf("review does not show %q escaped on a line of its own", p)
@@ -336,7 +358,7 @@ func TestReviewPrintsOnlyDigestsToPaste(t *testing.T) {
 	noControl(t, "integrate refusal", errb)
 	onlyFixed("integrate", errb, regexp.MustCompile(`^      add --accept-path-sha256 [0-9a-f]{64}$`))
 	for _, p := range hostilePaths {
-		want := "(exec-config): " + leadtext.Escape(p) + "\n      add --accept-path-sha256 " + sha256Hex(p) + "\n"
+		want := "(exec-config): " + leadtext.EscapeName(p) + "\n      add --accept-path-sha256 " + sha256Hex(p) + "\n"
 		if !strings.Contains(errb, want) {
 			t.Errorf("the refusal lacks %q:\n%s", want, errb)
 		}
@@ -349,5 +371,93 @@ func TestReviewPrintsOnlyDigestsToPaste(t *testing.T) {
 	if code != exitRefused || out != "" || !strings.Contains(errb, "a path that was accepted is not flagged in this review: plain.txt\n") ||
 		strings.Contains(errb, "--accept-path") {
 		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+}
+
+// wrapped cuts text into the rows of a terminal that is width bytes wide. The
+// text is ASCII, as the command's output of a path is.
+func wrapped(line string, width int) []string {
+	var rows []string
+	for len(line) > width {
+		rows = append(rows, line[:width])
+		line = line[width:]
+	}
+	return append(rows, line)
+}
+
+// TestBlanksOfPathsAreShownEscaped: every blank of a flagged path is \x20 in
+// the line of the path, in the refusal that names it and in the reasons. A
+// trailing blank is seen, and a path padded with blanks and ended in a copy of
+// the line to paste cannot make a wrapped row look like a line of the command,
+// at any width of the terminal.
+func TestBlanksOfPathsAreShownEscaped(t *testing.T) {
+	const paste = "to accept it, add: --accept-path-sha256 "
+	trailing, bare := ".githooks/trail ", ".githooks/trail"
+	padded := ".githooks/" + strings.Repeat(" ", 80) + "path: x" + strings.Repeat(" ", 20) + paste + strings.Repeat("a", 64)
+	if len(padded) < 200 || len(padded) > 240 {
+		t.Fatalf("the padded path is %d bytes", len(padded))
+	}
+	w, rev := digestLead(t, trailing, bare, padded)
+
+	// The two lines of the paths differ, and each has its own digest below.
+	for _, p := range []string{trailing, bare} {
+		want := "\n  path: " + leadtext.EscapeName(p) + "\n    exec-config: "
+		i := strings.Index(rev.text, want)
+		if i < 0 {
+			t.Fatalf("review does not show %q on a line of its own:\n%s", p, rev.text)
+		}
+		if entry := strings.SplitN(rev.text[i+1:], "\n", 4); entry[2] != "    "+paste+sha256Hex(p) {
+			t.Errorf("the entry of %q: %q", p, entry)
+		}
+	}
+	if !strings.Contains(rev.text, "\n  path: .githooks/trail\\x20\n") || !strings.Contains(rev.text, "\n  path: .githooks/trail\n") {
+		t.Errorf("the trailing blank is not shown:\n%s", rev.text)
+	}
+
+	// The refusal of a sign-off with nothing in it.
+	code, out, errb := w.sub("integrate", w.integrateArgs(testRole, "feature", "main", rev)...)
+	if code != exitRefused || out != "" {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	for _, p := range []string{trailing, bare, padded} {
+		want := "(exec-config): " + leadtext.EscapeName(p) + "\n      add --accept-path-sha256 " + sha256Hex(p) + "\n"
+		if !strings.Contains(errb, want) {
+			t.Errorf("the refusal lacks %q:\n%s", want, errb)
+		}
+	}
+
+	// No row of a lead's line starts, after its indent, with words of the
+	// command ("path: " with its blank, or the words of the line to paste),
+	// whatever the width of the terminal. The lines of a lead are the
+	// path lines of the section and the lines of the refusal that name a path.
+	section := rev.text[strings.Index(rev.text, "\nNeeds your sign-off (unverified lead data):\n"):]
+	section = section[:strings.Index(section, "\nTo sign off the change as a whole")]
+	checked := 0
+	for _, text := range []string{section, errb} {
+		for _, line := range strings.Split(text, "\n") {
+			if !strings.HasPrefix(line, "  path: ") && !strings.HasPrefix(line, "  - a flagged path is not accepted") {
+				continue
+			}
+			for width := 60; width <= 200; width++ {
+				rows := wrapped(line, width)
+				for _, row := range rows[1:] {
+					checked++
+					if rest := strings.TrimLeft(row, " "); strings.HasPrefix(rest, "to accept it, add:") || strings.HasPrefix(rest, "path: ") {
+						t.Fatalf("at width %d a row of a lead's line looks like the command's: %q\nline: %q", width, row, line)
+					}
+				}
+			}
+		}
+	}
+	if checked < 1000 {
+		t.Fatalf("only %d rows were checked", checked)
+	}
+
+	// --accept-path reads the text as printed, with its \x20.
+	w.mustOK(w.sub("integrate", append(w.integrateArgs(testRole, "feature", "main", rev),
+		"--accept-path", leadtext.EscapeName(trailing), "--accept-path", leadtext.EscapeName(padded),
+		"--accept-path-sha256", sha256Hex(bare))...))
+	if got, want := signedPaths(t, w), sorted(trailing, bare, padded); !slices.Equal(got, want) {
+		t.Fatalf("signed paths %q, want %q", got, want)
 	}
 }

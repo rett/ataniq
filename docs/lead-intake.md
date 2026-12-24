@@ -728,23 +728,41 @@ typing arguments:
 **A path by its digest.** `--accept-path-sha256 HEX` accepts one flagged path
 by its digest: the SHA-256 of the raw bytes of the path, as 64 lower-case hex
 digits. It has no prefix and no domain string. Give it once for each path,
-alone or together with `--accept-path`. A path that both name counts once. To
-check a digest by hand, run `printf %s PATH | sha256sum` with the path as raw
-bytes. A value that is not 64 lower-case hex digits is a usage error, and so
-is `--ordinary` with it.
+alone or together with `--accept-path`. A path that both name counts once. A
+value that is not 64 lower-case hex digits is a usage error, and so is
+`--ordinary` with it.
 
-The reason is that nothing a lead wrote stands on a line that you paste. A
-path is lead text, and even escaped and quoted it would be on the line that
-you copy, and escaping and quoting leave printable ASCII as it is, so a lead
-chooses text that stands on a line that you paste. `review` prints the escaped path on a line of its own, under a
+To check a digest by hand, run `printf %s 'PATH' | sha256sum`. Type the path
+yourself inside single quotes and never paste it: a path is lead text, and
+pasted into a shell line it would run as the lead chose. Use the check only for
+a path that `review` shows without a backslash and that holds no single quote.
+The escaped text of another path is not its raw bytes, and gives another
+digest.
+
+The reason for the digest is that nothing a lead wrote should stand on a line
+that you paste. A path is lead text. Escaping and quoting leave printable ASCII
+as it is, so a quoted path on the line to paste would still be text that the
+lead chose. `review` prints the escaped path on a line of its own, under a
 heading that carries the label, and below it the line to paste, which holds
 only bytes that the command made: `--accept-path-sha256` and the digest. The
 path is not in that line on purpose. You still have to read the path above it,
 because the digest is the path's name and says nothing about what the path is.
-A digest and not a number in the list: a number typed from an older listing,
-with a new tip and digest, could sign another path, and the digest names the
-path itself. It is the whole digest, as a lead chooses its paths and could
-search for two with the same short prefix.
+It is a digest and not a number in the list: a number typed from an older
+listing, with a new tip and digest, could sign another path, and the digest
+names the path itself. It is the whole digest, because a lead chooses its paths
+and could search for two with the same short prefix.
+
+Every blank in a path is shown as `\x20`, in the line of the path and in the
+refusals that name it, and in the paths and link targets inside the reasons of
+the flags. A path then cannot end in blanks that nobody sees, and a row of a
+long path that the terminal wraps cannot look like a line of the command.
+`--accept-path` reads `\x20` as a blank, so it still takes the text as printed.
+
+The promise holds for the line that starts with "to accept it, add:". The
+terminal wraps long lines, and a wrapped row belongs to the line above it.
+Commit messages and other lead text elsewhere in the output can hold any words.
+Copy only from the section "Needs your sign-off", and only the flag and its 64
+hex digits.
 
 The digest names the path and not the change. What binds the sign-off to the
 change is `--digest`, as before. For that reason the command makes the review

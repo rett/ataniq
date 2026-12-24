@@ -155,7 +155,7 @@ func (r *runner) historyFlags(ctx context.Context, req Request, aliases *aliasSe
 				f.Pattern = l.pattern
 			}
 			parts = append(parts, fmt.Sprintf("reached through the symlink %s (%s), which points at %s",
-				leadtext.Escape(l.path), l.reason, leadtext.Escape(l.targetText())))
+				leadtext.EscapeName(l.path), l.reason, leadtext.EscapeName(l.targetText())))
 		}
 		if s.symlink {
 			parts = append(parts, "a symlink entry")
