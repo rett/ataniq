@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -335,9 +336,11 @@ func rigJournal(t *testing.T, r *srig) *journalSocket {
 
 // TestManagedSeamJournal: a part's journal line is one send on a holder's
 // standard error that is a socket, with the part's own name, its code word and
-// its counts in key order; a code or a key that is not a code word is written
-// as bad-line and never as given; a standard error that is not a file gets no
-// line. In a released start each of two parts writes under its own name, from
+// its counts in key order; a code or a key that is not a code word, or a line
+// longer than partLineMax, is written as bad-line and never as given; a
+// standard error that is not a file, or is a pipe, gets no byte. On a socket
+// whose reader never reads, the sends return at once once it is full, and the
+// reader gets whole lines only. In a released start each of two parts writes under its own name, from
 // its prepare and from its start, and the exit status is the one without the
 // parts.
 func TestManagedSeamJournal(t *testing.T) {
@@ -349,9 +352,15 @@ func TestManagedSeamJournal(t *testing.T) {
 	j("fake", "recording", map[string]uint64{"/tmp/x": 1})
 	j("fake", "", nil)
 	j("fake", strings.Repeat("a", partWordMax+1), nil)
+	long := map[string]uint64{}
+	for i := range 40 {
+		long["key-"+strconv.Itoa(i)] = ^uint64(0)
+	}
+	j("fake", "recording", long) // over partLineMax: 40 counts of 27 bytes and more
 	j("Fake Name", "recording", nil)
 	want := "ataniq-holder: part-fake: recording bytes=1024 bytes-per-hour=7 segments=2\n" +
 		"ataniq-holder: part-fake: ended\n" +
+		"ataniq-holder: part-fake: bad-line\n" +
 		"ataniq-holder: part-fake: bad-line\n" +
 		"ataniq-holder: part-fake: bad-line\n" +
 		"ataniq-holder: part-fake: bad-line\n" +
@@ -365,6 +374,19 @@ func TestManagedSeamJournal(t *testing.T) {
 	if buf.Len() != 0 {
 		t.Errorf("a standard error that is not a file got %q", buf.String())
 	}
+	t.Run("a full socket", journalFullSocket)
+	t.Run("a pipe", func(t *testing.T) {
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pr.Close()
+		partJournal(holderOut{pw})("fake", "recording", map[string]uint64{"bytes": 1})
+		pw.Close()
+		if got, err := io.ReadAll(pr); err != nil || len(got) != 0 {
+			t.Errorf("a pipe as standard error got %q: %v", got, err)
+		}
+	})
 
 	r, _ := seamRig(t, nil)
 	if r == nil {
@@ -404,6 +426,60 @@ func TestManagedSeamJournal(t *testing.T) {
 	}
 	if got := partLines(r); len(got) != 0 {
 		t.Errorf("the event log holds the part's lines %v", got)
+	}
+}
+
+// journalFullSocket: on a socket with the smallest send buffer, whose reader
+// does not read until the sends are over, a run of journal lines returns at
+// once although the socket is full after a few lines (a send that waited
+// would wait for ever), the lines that did not fit are dropped, and what the
+// reader gets is whole lines, in the order sent.
+func journalFullSocket(t *testing.T) {
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.SetsockoptInt(fds[0], syscall.SOL_SOCKET, syscall.SO_SNDBUF, 1); err != nil {
+		t.Fatal(err)
+	}
+	w := os.NewFile(uintptr(fds[0]), "journal")
+	rd := os.NewFile(uintptr(fds[1]), "journal-reader")
+	// Closing the reader ends a send that waits, should one wait.
+	defer rd.Close()
+	const sends = 2000
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		j := partJournal(holderOut{w})
+		for i := range sends {
+			j("fake", "recording", map[string]uint64{"n": uint64(i), "bytes-per-hour": 1 << 40})
+		}
+	}()
+	select {
+	case <-sent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the sends on a full socket did not return within 2 s")
+	}
+	w.Close()
+	got, err := io.ReadAll(rd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) == 0 || got[len(got)-1] != '\n' {
+		t.Fatalf("the reader got %d bytes, which do not end a line", len(got))
+	}
+	lines := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n")
+	if len(lines) >= sends {
+		t.Fatalf("all %d lines fitted: the socket was never full", len(lines))
+	}
+	last := -1
+	for _, l := range lines {
+		n, ok := strings.CutPrefix(l, "ataniq-holder: part-fake: recording bytes-per-hour="+strconv.FormatUint(1<<40, 10)+" n=")
+		i, err := strconv.Atoi(n)
+		if !ok || err != nil || i <= last {
+			t.Fatalf("the reader got the line %q after the line of %d", l, last)
+		}
+		last = i
 	}
 }
 

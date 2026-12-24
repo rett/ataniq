@@ -108,9 +108,9 @@ type partLaunch struct {
 	//
 	// code and each key are code words (lower-case letters, digits and
 	// hyphens), and each value is decimal. It never carries a path or a
-	// value that was read. A line whose code or a key is not a code word is
-	// not written as given: the line is the fixed word bad-line, without
-	// counts. The line is one send on the holder's standard error that does
+	// value that was read. A line whose code or a key is not a code word, or
+	// that is longer than partLineMax, is not written as given: the line is
+	// the fixed word bad-line, without counts. The line is one send on the holder's standard error that does
 	// not wait (partSend): it is dropped when standard error is not a socket,
 	// as the journal's stream is, or has no room, so it never delays the
 	// holder and never mixes into the holder's own output elsewhere. It may
@@ -173,6 +173,14 @@ const partBadLine = "bad-line"
 // partWordMax is the longest code word of a journal line.
 const partWordMax = 64
 
+// partLineMax is the longest text of a journal line after the holder's
+// prefix. A send of a line this short on a Unix stream socket is one buffer
+// of the socket, sent whole or not at all, whatever send buffer the stream
+// has (Linux keeps it at 4608 bytes at least and sends up to half of it less
+// 64 bytes in one buffer), so a send that finds too little room never cuts a
+// line.
+const partLineMax = 1024
+
 // sessionParts are the parts of one launch whose prepare succeeded.
 type sessionParts struct {
 	launch  partLaunch
@@ -226,8 +234,9 @@ func partSend(out holderOut, line string) {
 
 // partJournalLine is the text of a part's journal line, after the holder's
 // prefix: part-<name>: then the code and the counts in key order, or the
-// fixed word partBadLine when the code or a key is not a code word. A name
-// that is not one gives part-bad-line alone.
+// fixed word partBadLine when the code or a key is not a code word or the
+// text would be longer than partLineMax. A name that is not one gives
+// part-bad-line alone.
 func partJournalLine(name, code string, counts map[string]uint64) string {
 	if !partCodeWord(name) {
 		return partStatePrefix + partBadLine
@@ -242,6 +251,9 @@ func partJournalLine(name, code string, counts map[string]uint64) string {
 	b.WriteString(code)
 	for _, k := range keys {
 		b.WriteString(" " + k + "=" + strconv.FormatUint(counts[k], 10))
+	}
+	if b.Len() > partLineMax {
+		return head + partBadLine
 	}
 	return b.String()
 }
