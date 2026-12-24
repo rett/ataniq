@@ -284,6 +284,38 @@ func TestJudgeEntryUnknownStatusIsNeverOrdinary(t *testing.T) {
 	}
 }
 
+// TestRawRecordsOfAnotherFormAreRefused: the review reads only its own
+// listing form (diff-tree -r -z --raw --no-renames --full-index). A record of
+// a porcelain diff (a rename or copy: status R or C with a score and two
+// paths; a shortened id) is refused by the parser as "unexpected output".
+func TestRawRecordsOfAnotherFormAreRefused(t *testing.T) {
+	full := func(c byte) string { return strings.Repeat(string(c), 40) }
+	good := ":100644 100644 " + full('a') + " " + full('b') + " M\x00docs/a.md\x00"
+	if recs, err := parseRaw([]byte(good), false); err != nil || len(recs) != 1 || recs[0].path != "docs/a.md" {
+		t.Fatalf("the review's own form: %v %+v", err, recs)
+	}
+	for name, out := range map[string]string{
+		"a rename with a score and two paths": ":100644 100644 " + full('a') + " " + full('a') + " R100\x00docs/a.md\x00docs/b.md\x00",
+		"a copy with a score and two paths":   ":100644 100644 " + full('a') + " " + full('a') + " C075\x00docs/a.md\x00docs/b.md\x00",
+		"a rename letter and two paths":       ":100644 100644 " + full('a') + " " + full('a') + " R\x00docs/a.md\x00docs/b.md\x00",
+		"shortened ids":                       ":100644 100644 aaaaaaa bbbbbbb M\x00docs/a.md\x00",
+		"no NUL at the end":                   ":100644 100644 " + full('a') + " " + full('b') + " M\x00docs/a.md",
+	} {
+		_, err := parseRaw([]byte(out), false)
+		if err == nil || !strings.Contains(err.Error(), "unexpected output of git diff-tree") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// One record of one path with a one-letter status R parses; the review
+	// refuses that status after parsing ("unexpected status", in changes),
+	// and JudgeEntry never calls such an entry ordinary
+	// (TestJudgeEntryUnknownStatusIsNeverOrdinary).
+	recs, err := parseRaw([]byte(":100644 100644 "+full('a')+" "+full('b')+" R\x00docs/a.md\x00"), false)
+	if err != nil || len(recs) != 1 || recs[0].status != 'R' {
+		t.Fatalf("%v %+v", err, recs)
+	}
+}
+
 // fixedReview is a review written out by hand, so that its digest does not
 // depend on git: every field the digest reads has a value.
 func fixedReview() *Review {
