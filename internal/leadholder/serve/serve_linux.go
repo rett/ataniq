@@ -89,13 +89,12 @@
 // each client has one sender goroutine that writes the queue to its socket.
 // The PTY loop never waits for a client. A queue holds at most [QueueBytes] of
 // payload, plus one snapshot and, for a viewer, its recent rows (one History),
-// which do not count. When it would overflow, the
-// queued output is dropped, the client gets a resync notice and one fresh
-// snapshot; an overflow while a snapshot is unsent, or a second one within the
-// window, disconnects the client with a too-slow notice. A client whose socket
-// takes no bytes for the stall time is disconnected. Output that arrives while
-// a resync snapshot is waiting for its point is not queued: the snapshot
-// covers it.
+// which do not count. When it would overflow, the queued output is dropped, the
+// client gets a resync notice and one fresh snapshot; an overflow while a
+// snapshot is unsent, or a second one within the window, disconnects the
+// client with a too-slow notice. A client whose socket takes no bytes for the
+// stall time is disconnected. Output that arrives while a resync snapshot is
+// waiting for its point is not queued: the snapshot covers it.
 //
 // # Writer input and the order of locks
 //
