@@ -320,13 +320,15 @@ func (s *Server) status() wire.Status {
 	if s.pane != nil {
 		title = wire.Sanitize(s.pane.Title(), wire.MaxTitle, false)
 	}
+	// Outside the lock: the injection's own answer (inject_canary_linux.go).
+	takes := s.takesMessages()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := wire.Status{
 		Lead: s.cfg.Lead, Epoch: s.cfg.Epoch, Runtime: s.cfg.Runtime, Idle: wire.IdleUnknown, Title: title,
 		Size: wire.Size{Columns: cols, Rows: rows}, Caps: wire.DefaultCaps(),
 		WriterPresent: s.writer != nil, ViewerPresent: s.viewer != nil,
-		Counters: counters, Facts: facts,
+		Counters: counters, Facts: facts, TakesMessages: takes,
 	}
 	// The phase of the answer is the one read here, under the lock.
 	if s.cfg.LaunchAuth != nil {

@@ -10,7 +10,8 @@ package main
 // starts, so that the holder answers the client's query and knows from its
 // reports whether the lead's client is idle, working or showing a dialog, and
 // once the start is released it copies the tracker's totals into the
-// session's counters (counterPump, record_shared_linux.go).
+// session's counters (counterPump, record_shared_linux.go). It hands the
+// tracker to the inject part (captureTracker), whose bridge reads it.
 //
 // Only when root's capture switch for the project is on does it also run the
 // screen recorder of canary mode (package screenrec), into a new folder for
@@ -45,9 +46,11 @@ package main
 // folder's path after the check is never written in. The recorder refuses a
 // launch's folder that exists.
 //
-// The start and the end of the part exclude each other: a start that the seam
-// left running past its wait either opened the recorder before the end, which
-// then waits for it, or opens nothing.
+// A start that the seam left running past its wait either began to open the
+// recorder before the part's end, which then waits for that open and for the
+// recorder, or opens nothing: it looks again whether the end has run right
+// before the recorder makes the launch's folder. The two share a lock only
+// for those looks, never across a call that can block.
 //
 // One recorder per folder at a time: the holder holds it because each
 // recorder writes only into its own launch's folder, which screenrec's OpenAt
@@ -60,6 +63,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -127,19 +131,25 @@ type captureSettings struct {
 	started func(*screenrec.Recorder)
 	// counterEvery replaces captureCounterInterval when above zero.
 	counterEvery time.Duration
-	// beforeStart is called first in the start, before its lock;
-	// beforeOpen after the folders are checked and before the recorder
-	// makes the launch's folder; startDone as the start returns, after its
-	// lock.
+	// beforeStart is called first in the start, before it looks whether
+	// the end has run; beforeOpen after the folders are checked and before
+	// the start looks again and the recorder makes the launch's folder;
+	// startDone as the start returns.
 	beforeStart, beforeOpen, startDone func()
 }
 
 var captureConfig captureSettings
 
-// The capture part is the dev launch build's one optional part.
-func init() {
-	managedParts = append(managedParts, managedPart{name: "capture", prepare: prepareCapture})
-}
+// The capture part is the first of the dev launch build's optional parts; the
+// one init of managed_inject_linux.go adds it, before the inject part.
+
+// captureTracker hands the launch's tracker to the inject part
+// (managed_inject_linux.go): each prepare of the capture stores its tracker,
+// replacing what an earlier launch of the process left, and the inject part's
+// prepare, which runs after it, takes it. It counts there only when the
+// capture's prepare was taken, which the inject part checks by the one
+// status-report hook in its copy of the session's configuration.
+var captureTracker atomic.Pointer[osc7501.Tracker]
 
 // capture is the part's state for one launch.
 type capture struct {
@@ -148,20 +158,22 @@ type capture struct {
 	tracker *osc7501.Tracker
 	rec     *screenrec.Recorder // nil without the switch
 
-	// mu is held by the start from before it looks at ended until the
-	// recorder's watch has begun or the capture is off, and by the end while
-	// it sets ended and reads watched: so a start the seam left running late
-	// either opened before the end, which then waits for its watch, or sees
-	// ended and opens nothing.
+	// mu guards the fields below. It is held only to read or set them, never
+	// across a call that can block: so a start the seam left running late
+	// either set opening before the end set ended, and the end then waits
+	// for opened and the recorder's watch, or sees ended and opens nothing.
 	mu      sync.Mutex
 	ended   bool            // the end has run: a later start opens nothing
+	opening bool            // the start is opening the recorder
+	opened  chan struct{}   // closed when that open has returned
 	watched <-chan struct{} // closed when the recorder's watch has returned
 }
 
 // prepareCapture attaches the status-report hook, wrapped for the recorder
 // when the switch is on.
 func prepareCapture(cfg *session.Config, l partLaunch) (partSteps, error) {
-	c := &capture{launch: l, set: captureConfig, tracker: &osc7501.Tracker{}}
+	c := &capture{launch: l, set: captureConfig, tracker: &osc7501.Tracker{}, opened: make(chan struct{})}
+	captureTracker.Store(c.tracker)
 	hook := injectbridge.Hook(c.tracker, nil)
 	if captureSwitchOn(l.Root, l.Layout.RecordingSwitchDir, l.Record.Key.Project, c.set.rootUID) && captureIntent(l.Record.LaunchIntent) {
 		// The recorder's lines are not logged, since they are text: only
@@ -203,9 +215,7 @@ func (c *capture) start(st partStart) error {
 	if c.set.beforeStart != nil {
 		c.set.beforeStart()
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.ended {
+	if c.hasEnded() {
 		return nil
 	}
 	pump := &counterPump{tracker: c.tracker, sess: st.Session, stopped: make(chan struct{})}
@@ -230,35 +240,80 @@ func (c *capture) start(st partStart) error {
 	if c.set.beforeOpen != nil {
 		c.set.beforeOpen()
 	}
+	if !c.beginOpen() {
+		// The end has run: the recorder is closed and makes nothing.
+		c.rec.Close()
+		return nil
+	}
 	open := func() error { return c.rec.OpenAt(cfd, l.Record.LaunchIntent) }
 	watched, err := startRecorder(c.rec, open, st.Session, c.set.started)
+	c.endOpen(watched)
 	if err != nil {
 		// Open's error names a step and an errno; it is not logged.
 		l.Note(captureRecorder)
 		return nil
 	}
-	c.watched = watched
 	l.Note(captureOn)
 	return nil
 }
 
-// end waits, until the deadline, for the recorder's last look at the pane and
-// its writer, or closes a recorder that never opened. A start that has not
-// opened by then opens nothing.
+// hasEnded says the end has run.
+func (c *capture) hasEnded() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ended
+}
+
+// beginOpen says the start may open the recorder, which it may unless the end
+// has run, and then marks the open as begun.
+func (c *capture) beginOpen() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ended {
+		return false
+	}
+	c.opening = true
+	return true
+}
+
+// endOpen marks the open as returned, with the recorder's watch when it
+// opened (nil when it did not).
+func (c *capture) endOpen(watched <-chan struct{}) {
+	c.mu.Lock()
+	c.opening, c.watched = false, watched
+	c.mu.Unlock()
+	close(c.opened)
+}
+
+// end waits, until the deadline, for an open the start has begun, then for
+// the recorder's last look at the pane and its writer, or closes a recorder
+// that never opened. A start that has not begun to open by then opens
+// nothing.
 func (c *capture) end(deadline time.Time) {
 	c.mu.Lock()
 	c.ended = true
-	watched := c.watched
+	opening, watched := c.opening, c.watched
 	c.mu.Unlock()
 	if c.rec == nil {
 		return
+	}
+	t := time.NewTimer(time.Until(deadline))
+	defer t.Stop()
+	if opening {
+		select {
+		case <-c.opened:
+		case <-t.C:
+			c.launch.Note(captureLate)
+			return
+		}
+		c.mu.Lock()
+		watched = c.watched
+		c.mu.Unlock()
 	}
 	if watched == nil {
 		c.rec.Close()
 		return
 	}
-	t := time.NewTimer(time.Until(deadline))
-	defer t.Stop()
 	select {
 	case <-watched:
 	case <-t.C:

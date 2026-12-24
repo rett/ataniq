@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"ataniq/internal/inject/osc7501"
 	"ataniq/internal/leadholder/eventlog"
 	"ataniq/internal/leadholder/injectbridge"
+	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/screenrec"
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
@@ -349,7 +351,7 @@ func TestManagedCaptureHookWithoutSwitch(t *testing.T) {
 		t.Fatal("the session's configuration has no OSC 7501 hook")
 	}
 	r.open(serve.ProvenAgreement)
-	<-r.started
+	starterOf(t, r)
 	r.stillServing()
 	if _, err := r.slave.Write([]byte("\x1b]7501;?\x07")); err != nil {
 		t.Fatal(err)
@@ -389,7 +391,7 @@ func TestManagedCaptureRecords(t *testing.T) {
 	proj := projectFolder(t, r.root, key)
 	r.serving()
 	r.open(serve.ProvenAgreement)
-	<-r.started
+	starterOf(t, r)
 	select {
 	case <-opened:
 	case <-time.After(10 * time.Second):
@@ -502,6 +504,17 @@ func TestManagedCaptureFolderReplaced(t *testing.T) {
 	}
 }
 
+// startStepWait makes the seam's wait for the start steps d, and leaves the
+// prepare and serve steps the wait of captureRig: the rig's released start,
+// which the holder runs after those steps and before the start steps, sets
+// it. captureRig puts the wait back at the test's end.
+func startStepWait(r *srig, d time.Duration) {
+	r.start = func(r *srig, ctx context.Context, cfg sandboxstart.HolderConfig) (sandboxstart.HolderStarted, error) {
+		partStepWait = d
+		return releaseStart(r, ctx, cfg)
+	}
+}
+
 // TestManagedCaptureStartAfterEnd: a start that the seam left running past its
 // wait, and that goes on only after the session ended and the part's end
 // returned, opens nothing: no recorder, no capture folder and no capture-on.
@@ -511,7 +524,7 @@ func TestManagedCaptureStartAfterEnd(t *testing.T) {
 	key := r.base.Key.Project
 	switchOn(t, r.root, key)
 	proj := projectFolder(t, r.root, key)
-	withStepWait(t, 20*time.Millisecond)
+	startStepWait(r, 20*time.Millisecond)
 	release, done := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	let := func() { once.Do(func() { close(release) }) }
@@ -536,10 +549,85 @@ func TestManagedCaptureStartAfterEnd(t *testing.T) {
 	}
 }
 
+// TestManagedCaptureEndBeforeOpen: a start that the seam left running past
+// its wait, that checked the folders before the part's end and goes on only
+// after it, looks again before the recorder makes the launch's folder and
+// opens nothing: no recorder, nothing in the capture folder and no
+// capture-on.
+func TestManagedCaptureEndBeforeOpen(t *testing.T) {
+	var opened atomic.Bool
+	r := captureRig(t, func(*screenrec.Recorder) { opened.Store(true) })
+	key := r.base.Key.Project
+	switchOn(t, r.root, key)
+	proj := projectFolder(t, r.root, key)
+	startStepWait(r, 20*time.Millisecond)
+	release, done := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	let := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(let)
+	captureConfig.beforeOpen = func() { <-release }
+	captureConfig.startDone = func() { close(done) }
+	releasedRun(t, r)
+	let()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the late start did not return")
+	}
+	if opened.Load() {
+		t.Error("the late start opened the recorder after the end")
+	}
+	if ents, err := os.ReadDir(filepath.Join(proj, captureFolderName)); err != nil || len(ents) != 0 {
+		t.Errorf("the capture folder holds %v: %v", ents, err)
+	}
+	if got, want := capturePartLines(r), []string{"start-" + partLate}; !slices.Equal(got, want) {
+		t.Errorf("the capture's lines are %v, want %q", got, want)
+	}
+}
+
+// partSession starts a session over a new terminal pair, with the hooks osc,
+// for a test of a part's steps without a holder. It returns the session and
+// the terminal's other end, whose close ends the session.
+func partSession(t *testing.T, osc ...session.OSCHook) (*session.Session, *os.File) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	log, err := eventlog.Open(dir, eventlog.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	master, slave := openPTY(t)
+	s, err := session.Start(session.Config{
+		Role: "demo/lead", Epoch: "1", AdoptedMaster: master, Cols: managedCols, Rows: managedRows,
+		RoleLock: filepath.Join(dir, managedRoleLock), StateDir: dir, Log: log, StreamWait: 50 * time.Millisecond, OSC: osc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { slave.Close(); s.Close(); log.Close() })
+	return s, slave
+}
+
+// endSession closes the terminal's other end and the session, and waits for
+// the session to be done, for at most 10 s.
+func endSession(t *testing.T, s *session.Session, slave *os.File) {
+	t.Helper()
+	slave.Close()
+	s.Close()
+	select {
+	case <-s.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the session is not done")
+	}
+}
+
 // TestManagedCaptureIntent: with the switch on, a launch intent that cannot
 // name a folder (of a wrong length, in upper case, with a slash) is no
-// capture: the one line is capture-off and no folder is made. A good intent
-// is the control.
+// capture: the one line is capture-off, and the start, which runs over a
+// session, makes no folder. A good intent is the control: the start makes
+// the launch's folder and the line is capture-on.
 func TestManagedCaptureIntent(t *testing.T) {
 	good := strings.Repeat("0a", unitid.IntentLen/2)
 	for _, c := range []struct {
@@ -559,27 +647,39 @@ func TestManagedCaptureIntent(t *testing.T) {
 			switchOn(t, root, "demo")
 			proj := projectFolder(t, root, "demo")
 			withCapture(t, captureSettings{rootUID: uint32(os.Geteuid())})
+			var mu sync.Mutex
 			var notes []string
 			l := partLaunch{
 				Root: root, Layout: hostlayout.Current(),
 				Record: launchrec.Verified{Record: launchrec.Record{Key: assignment.Key{Project: "demo"}, LaunchIntent: c.intent}},
-				Note:   func(code string) { notes = append(notes, code) },
+				Note:   func(code string) { mu.Lock(); notes = append(notes, code); mu.Unlock() },
 			}
 			var cfg session.Config
 			steps, err := prepareCapture(&cfg, l)
 			if err != nil || len(cfg.OSC) != 1 || steps.start == nil || steps.end == nil {
 				t.Fatalf("prepare: %v, %d hooks", err, len(cfg.OSC))
 			}
-			steps.end(time.Now().Add(time.Second))
+			sess, slave := partSession(t, cfg.OSC...)
+			if err := steps.start(partStart{Session: sess, Launch: l}); err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			endSession(t, sess, slave)
+			steps.end(time.Now().Add(5 * time.Second))
 			want := []string{captureOff}
 			if c.on {
-				want = nil
+				want = []string{captureOn}
 			}
+			mu.Lock()
+			defer mu.Unlock()
 			if !slices.Equal(notes, want) {
 				t.Errorf("the capture's lines are %v, want %v", notes, want)
 			}
-			if ents, _ := os.ReadDir(proj); len(ents) != 0 {
+			ents, _ := os.ReadDir(proj)
+			if !c.on && len(ents) != 0 {
 				t.Errorf("the project's folder holds %v", ents)
+			}
+			if _, err := os.Stat(filepath.Join(proj, captureFolderName, c.intent, screenrec.ReadmeName)); c.on && err != nil {
+				t.Errorf("the start made no launch's folder: %v", err)
 			}
 		})
 	}
@@ -601,7 +701,7 @@ func TestManagedCaptureScreensFull(t *testing.T) {
 	projectFolder(t, r.root, key)
 	r.serving()
 	r.open(serve.ProvenAgreement)
-	<-r.started
+	starterOf(t, r)
 	select {
 	case <-opened:
 	case <-time.After(10 * time.Second):

@@ -4,11 +4,13 @@ package main
 
 // The optional parts of a managed session: the one extension point of
 // serveManaged (managed_serve_linux.go) for what a build adds to a released
-// managed lead, such as the status-report hook or a recorder. A part is added
-// by a build-tagged file of its own, whose init appends it to managedParts; no
-// later part edits managed_serve_linux.go. The untagged and canary builds add
-// none, so their list is empty and none of this runs there
-// (TestManagedSeamReleaseClosure holds that the release binary holds no part).
+// managed lead, such as the status-report hook or a recorder. A part lives in
+// a build-tagged file of its own, and one init of a build-tagged file appends
+// the build's parts to managedParts in their one fixed order (for the dev
+// launch build, managed_inject_linux.go); no later part edits
+// managed_serve_linux.go. The untagged and canary builds add none, so their
+// list is empty and none of this runs there (TestManagedSeamReleaseClosure
+// holds that the release binary holds no part).
 //
 // Each part has four steps, run in this order for one launch:
 //
@@ -37,8 +39,9 @@ package main
 // part-<name> with the reason <step>-failed, <step>-panicked or <step>-late,
 // and never the error's text; the lead runs on. A part whose prepare did not
 // succeed takes no other step; one whose serve or start did not takes no later
-// step but its end. A part's own lines (partLaunch.Note) are event lines of the
-// same state with a code word of the part's as the reason.
+// step but its end, and a start step's own partStart.Stopped is closed then. A
+// part's own lines (partLaunch.Note) are event lines of the same state with a
+// code word of the part's as the reason.
 
 import (
 	"errors"
@@ -55,8 +58,8 @@ import (
 	"ataniq/internal/leadholder/session"
 )
 
-// managedParts are the optional parts of a managed session, in the order their
-// files' init appended them. Only a build-tagged file appends to it.
+// managedParts are the optional parts of a managed session, in the order the
+// one init that appends them gives. Only a build-tagged file appends to it.
 var managedParts []managedPart
 
 // managedPart is one optional part of a managed session.
@@ -102,17 +105,27 @@ type partStart struct {
 	Session *session.Session
 	Server  partServer
 	Launch  partLaunch
+	// Stopped is closed once the holder judged this start step failed,
+	// panicked or late, before it writes the line that says so; nothing
+	// else closes it. A step the holder left running past its wait goes on
+	// in its goroutine, so a part that turns something on in its start reads
+	// Stopped, without waiting, wherever it acts on that.
+	Stopped <-chan struct{}
 }
 
-// The bounds of the steps. They are small beside the stop budget: of its 2 s,
-// the end of a released start takes at most serveReturnWait or
-// managedStreamWait, then two waits of startEndWait, then partEndWait
-// (TestManagedSeamStopBudget).
+// The bounds of the steps. They are small beside the stop budget of 2 s
+// (TestManagedSeamStopBudget). A stop signal that comes during the start
+// steps is taken once they have returned or their wait (partStepWait) is
+// over. Then the end of a released start takes, for a terminal that still
+// lives, at most managedStreamWait and one wait of startEndWait, and for one
+// that has ended, at most serveReturnWait and two waits of startEndWait; in
+// either case partEndWait follows. So the worst is partStepWait,
+// managedStreamWait, startEndWait and partEndWait: 1.45 s of the 2 s.
 //
 // partStepWait is the longest the holder waits, in all, for the prepare steps
-// and again for the serve steps and for the start steps. It is not on the stop
-// path. It is a variable only so that a test of a part's whole run may raise
-// it on a loaded host; nothing else sets it.
+// and again for the serve steps and for the start steps. Of these only the
+// start steps' wait is on the stop path. It is a variable only so that a test
+// of a part's whole run may raise it on a loaded host; nothing else sets it.
 var partStepWait = 100 * time.Millisecond
 
 // partEndWait is the longest the holder waits for the end steps.
@@ -207,18 +220,22 @@ func (s *sessionParts) serveConfig(ic *serve.InjectConfig) {
 func (s *sessionParts) start(sess *session.Session, srv partServer) {
 	var steps []func() error
 	var names []*livePart
+	var stops []chan struct{}
 	for _, p := range s.live {
 		if p.stopped || p.steps.start == nil {
 			continue
 		}
-		st := partStart{Session: sess, Server: srv, Launch: s.noted(p)}
+		stop := make(chan struct{})
+		st := partStart{Session: sess, Server: srv, Launch: s.noted(p), Stopped: stop}
 		startStep := p.steps.start
 		steps = append(steps, func() error { return startStep(st) })
 		names = append(names, p)
+		stops = append(stops, stop)
 	}
 	for i, word := range boundedSteps(time.Now().Add(partStepWait), steps) {
 		if word != "" {
 			names[i].stopped = true
+			close(stops[i])
 			s.note(names[i].name, "start-"+word)
 		}
 	}

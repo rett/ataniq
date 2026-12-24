@@ -19,10 +19,15 @@ composer. When it cannot tell, it writes nothing, or it leaves the pasted text
 where it is and does not press Enter.
 
 It is a library only. No daemon, no holder and no command uses it yet, except in
-a build with the `ataniq_canary` tag, under `--canary`: there the holder
-delivers one message through the fence and the daemon sends one message per
-epoch, with no queue (see [the canary slice guide](canary-slice.md)). Release
-builds do not contain that. The scratch-only holder of
+two builds. In a build with the `ataniq_canary` tag, under `--canary`, the
+holder delivers one message through the fence and the daemon sends one message
+per epoch, with no queue (see [the canary slice guide](canary-slice.md)). In a
+build with the `ataniq_devlaunch` tag, the managed holder attaches the
+status-report hook to every session, and delivers the daemon's desk sends
+through the fence only for a start that its send table takes. That table has
+no row yet (see
+[the lead holder guide](lead-holder.md#in-a-dev-launch-build)). Release builds
+contain neither. The scratch-only holder of
 [the lead holder guide](lead-holder.md) answers an `inject` request with
 `disabled`, and the daemon skeleton of
 [the lead daemon guide](lead-daemon.md) has no queue and delivers nothing.
@@ -126,8 +131,10 @@ The attended runs, and every recorded screen, came from an earlier prototype
 holder and fence, not from this library, and used single-line messages only.
 That prototype is not the `ataniq-holder` of
 [the lead holder guide](lead-holder.md), whose injection is a disabled stub
-except in a build with the `ataniq_canary` tag, under `--canary`, whose bridge
-is new code that has not run against a real agent either.
+except in a build with the `ataniq_canary` tag, under `--canary`, and in the
+managed holder of a build with the `ataniq_devlaunch` tag for a start its send
+table takes. Its bridge is new code that has not run against a real agent
+either.
 This library has never been run against a real agent. See
 [Limits](#limits-and-what-is-not-established).
 
@@ -1051,8 +1058,10 @@ bluntly as we can state them.
   holder of [the lead holder guide](lead-holder.md) has the PTY, the emulator
   and the input lock, and does not implement them. The bridge
   `internal/leadholder/injectbridge` does. It builds with the `ataniq_canary`
-  or the `ataniq_devlaunch` tag, never in a build without a tag, and only
-  canary mode uses it.
+  or the `ataniq_devlaunch` tag, never in a build without a tag. Canary mode
+  uses it, and so does the managed holder of a dev launch build: its capture
+  part attaches the bridge's status-report hook to every session, and its
+  inject part delivers through the bridge for a start the send table takes.
 - Delivery confirmation from the agent's conversation file, and the rules for
   the daemon that go with it (see [Durable commands](#durable-commands)). None
   of it is built.
@@ -1068,13 +1077,18 @@ bluntly as we can state them.
   much was written (`nothing`, `partial`, `whole` or `unknown`), of which only
   the combinations of the package documentation are valid, and a detail of at
   most 512 printable ASCII bytes. The holder neither reads the fields nor
-  answers with a result, except in a build with the `ataniq_canary` tag, in
-  canary mode with `--inject`: there it checks the header against the message
-  ID, delivers one message at a time and answers ok with the result (see
-  [the canary slice guide](canary-slice.md#the-result-and-its-evidence)). The
-  handler that does this builds with the `ataniq_canary` or the
-  `ataniq_devlaunch` tag, never in a build without a tag, and only canary mode
-  gives it a deliverer.
+  answers with a result, except in two builds. In a build with the
+  `ataniq_canary` tag, in canary mode with `--inject`, it checks the header
+  against the message ID, delivers one message at a time and answers ok with
+  the result (see
+  [the canary slice guide](canary-slice.md#the-result-and-its-evidence)). In a
+  build with the `ataniq_devlaunch` tag, the managed holder does the same for
+  a start its send table takes, after its own checks of the message ID, the
+  header, the body and the characters (see
+  [the lead holder guide](lead-holder.md#in-a-dev-launch-build)); the table
+  has no row yet. The handler that does this builds with the `ataniq_canary`
+  or the `ataniq_devlaunch` tag, never in a build without a tag, and only
+  those two holders give it a deliverer.
 - The notices to the owner, including "this lead is waiting for an approval".
 - The sandbox. [The lead sandbox guide](lead-sandbox.md) describes a proposal,
   unqualified, that nothing here runs in, except in canary mode.
