@@ -9,7 +9,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"ataniq/internal/assignment"
 	"ataniq/internal/clientapi"
@@ -336,6 +338,19 @@ func removedLines(log string) []string {
 	return out
 }
 
+// defineCoordinator defines a coordinator of project, run by ataniq, with the
+// project's home row.
+func (r *mrRig) defineCoordinator(project, feature string) leadrole.Role {
+	r.t.Helper()
+	role := coordinator(r.t, project, feature)
+	a := leadregistry.Assignment{Head: r.head(project), PublicDigest: mrHex("1d2c3b4a"),
+		Ledger: leadregistry.LedgerRef{Digest: mrHex("9a8b7c6d"), LedgerID: mrLedger, Sequence: 5}}
+	if _, err := r.reg.DefineBound(role, leadregistry.ManagerAtaniq, mrProfile(), a); err != nil {
+		r.t.Fatalf("DefineBound(%s): %v", role, err)
+	}
+	return role
+}
+
 func TestRemovedMarksLoad(t *testing.T) {
 	t.Run("composed", func(t *testing.T) {
 		r := newMRRig(t)
@@ -343,6 +358,8 @@ func TestRemovedMarksLoad(t *testing.T) {
 		for _, p := range projects {
 			r.define(p)
 		}
+		// A coordinator gives its project no second reading: loose has one line.
+		r.defineCoordinator("loose", "feature")
 		x := newMRRun(t, r)
 		tree := newRemovedTree(t, &x.cfg)
 		for _, p := range projects {
@@ -443,6 +460,41 @@ func TestRemovedMarksLoad(t *testing.T) {
 		answer, code = false, "mark-rule"
 		if s.reload("a\nb"); log.String() != `removed mark of a\nb: not read: mark-rule`+"\n" {
 			t.Errorf("journal %q", log.String())
+		}
+	})
+	t.Run("overlapping reloads", func(t *testing.T) {
+		// The first check reads the mark and is slow to answer. The mark goes
+		// meanwhile, and the second check finds none.
+		var checks atomic.Int32
+		reading, answer := make(chan struct{}), make(chan struct{})
+		s := newRemovedMarks(func(string) (bool, string) {
+			if checks.Add(1) > 1 {
+				return false, ""
+			}
+			close(reading)
+			<-answer
+			return true, ""
+		}, t.Logf)
+		first, second := make(chan struct{}), make(chan struct{})
+		go func() { defer close(first); s.reload("gone") }()
+		<-reading
+		go func() { defer close(second); s.reload("gone") }()
+		// Reloads that did not wait for each other would store the second
+		// answer here, and the first one over it.
+		select {
+		case <-second:
+			t.Error("the second reload did not wait for the first")
+		case <-time.After(100 * time.Millisecond):
+		}
+		// The desk does not wait for a reload that reads.
+		if s.has("gone") {
+			t.Error("marked before any answer")
+		}
+		close(answer)
+		<-first
+		<-second
+		if n := checks.Load(); n != 2 || s.has("gone") {
+			t.Errorf("after %d checks the older answer is kept: %t", n, s.has("gone"))
 		}
 	})
 	t.Run("a nil set", func(t *testing.T) {
