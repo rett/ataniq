@@ -79,9 +79,10 @@ L_LAUNCH_GROUP=ataniq-launch # hostlayout LaunchGroup
 L_DESK_PREFIX=ataniq-desk- # hostlayout DeskGroup + "-"
 L_DESK_CONF=/etc/ataniq/desk.conf # cmd/ataniq-desk confPath
 L_DEV_RUN_PREFIX=/run/ataniq-devlaunch- # hostlayout dev run prefix
+L_DEV_RECORDINGS=/var/lib/ataniq-devlaunch-recordings # hostlayout dev RecordingsDir
 export L_LIB L_DESK_EXE L_CONFIG L_DESKS L_INSTANCES L_INSTANCE_RUN L_DESK_STATE L_DAEMON L_HOME
 export L_HOLDER_PREFIX L_WORKLOAD_PREFIX L_DESK_OWNER L_DESK_GROUP L_HOMEGATE_GROUP L_LAUNCH_GROUP
-export L_DESK_PREFIX L_DESK_CONF L_DEV_RUN_PREFIX L_DAEMON_UNIT
+export L_DESK_PREFIX L_DESK_CONF L_DEV_RUN_PREFIX L_DEV_RECORDINGS L_DAEMON_UNIT
 
 say() { printf '%s\n' "$*"; }
 refuse() {
@@ -173,8 +174,8 @@ KIND_TABLE='1|finding|DeskOwnerMissing|the desk owner account does not exist. Cr
 24|finding|DesksMapGrammar|the desk map breaks the grammar the daemon reads: printable ASCII only, every line ending in a line feed, at most 16 KiB and 64 entries, each line empty, a comment or exactly a user number, an account, desk: and a name, and owner, with single spaces, and at least one entry, with no user number, account or name twice. The daemon would refuse the whole file. Make the file as the line it names says.
 25|finding|DesksMapAccountMismatch|a line of the desk map names an account that is not a desk account of this host, or whose user number is not the account'\''s, or a desk account has no line, or the line of the desk owner is not desk:owner. Make the map and the accounts agree.
 26|finding|DeskConfMode|desk.conf is missing, is a link or not a regular file, is not exactly root:root with mode 0644 (the desk binary runs as the desk account and must read it), or stands below a folder that is not root'\''s or that others can write. Make it so.
-27|finding|DeskConfGrammar|desk.conf breaks the grammar the desk binary reads: lines of key=value (spaces, tabs and carriage returns around key and value trimmed), blank lines and comments, the keys socket and uid once each, the optional key recordings at most once and nothing else, an absolute clean socket path of at most 107 bytes, a recordings path that is absolute and clean (no empty, . or .. element, no trailing slash, not the root alone), a positive uid that fits 32 bits, at most 4 KiB. Make the file as the reason says.
-28|finding|DeskConfDevSocket|desk.conf names a socket under the dev launch run folders, which is residue of a dev launch on a production host. Remove what the dev launch left, and write desk.conf again.
+27|finding|DeskConfGrammar|desk.conf breaks the grammar the desk binary reads, or holds a byte that is not printable ASCII, a tab, a carriage return or a line feed (the check refuses such a byte anywhere in the file, in a comment too): lines of key=value (spaces, tabs and carriage returns around key and value trimmed), blank lines and comments, the keys socket and uid once each, the optional key recordings at most once and nothing else, an absolute clean socket path of at most 107 bytes, a recordings path that is absolute and clean (no empty, . or .. element, no trailing slash, not the root alone), a positive uid that fits 32 bits, at most 4 KiB. Make the file as the reason says.
+28|finding|DeskConfDevSocket|desk.conf names a socket under the dev launch run folders, or a recordings folder that is the dev launch'\''s or lies below it, which is residue of a dev launch on a production host. Remove what the dev launch left, and write desk.conf again.
 29|finding|DeskConfTarget|desk.conf does not name the desk socket of this instance, or the user number of the daemon. Write it again with this instance'\''s desk socket path and the daemon'\''s number.
 30|finding|SshdMatchMissing|sshd has no Match block for the desk account of its own (one line, Match User and the account name, in the sshd configuration or a file it includes from sshd_config.d). Add the block, as the install steps say.
 31|finding|SshdForceCommand|sshd'\''s effective ForceCommand for a desk account is absent or is not the desk binary. Set it in the account'\''s Match block, so that every login runs the desk binary and nothing else.
@@ -325,9 +326,11 @@ rec_passwd() {
   ' "$RT/etc/passwd"
 }
 
-# desk_accounts prints "ok NAME UID HOME" for each desk account of /etc/passwd
-# (a name that starts with the desk prefix, or that a line of the desk map
-# names), and "bad NAME" for one whose name or home cannot be used as a path.
+# desk_accounts prints "ok NAME UID HOME" for each desk account of /etc/passwd (a
+# name that starts with the desk prefix and is longer than it) and for each
+# other account that a line of the desk map names, and "bad NAME" for one whose
+# name, or a desk account's home, cannot be used as a path. The HOME of an
+# account that is not a desk account is -: its home is never listed.
 desk_accounts() {
   da_p=$RT/etc/passwd
   [ -r "$da_p" ] || return 0
@@ -345,18 +348,22 @@ desk_accounts() {
         if (split(ln[i], w, " ") >= 2) named[w[2]] = 1
       }
     }
-    NF == 7 && $1 ~ /^[!-~]+$/ && ($1 in named || index($1, prefix) == 1) {
-      if ($1 ~ /^[a-z_][a-z0-9_-]*$/ && length($1) <= 32 && $3 ~ /^[0-9]+$/ && $6 ~ /^(\/[A-Za-z0-9_.-]+)+$/ && ("/" $6 "/") !~ /\/\.\.?\//) print "ok " $1 " " $3 " " $6
+    NF == 7 && $1 ~ /^[!-~]+$/ {
+      desk = index($1, prefix) == 1 && length($1) > length(prefix)
+      if (!desk && !($1 in named)) next
+      home = desk ? $6 : "-"
+      if ($1 ~ /^[a-z_][a-z0-9_-]*$/ && length($1) <= 32 && $3 ~ /^[0-9]+$/ && (!desk || (home ~ /^(\/[A-Za-z0-9_.-]+)+$/ && ("/" home "/") !~ /\/\.\.?\//))) print "ok " $1 " " $3 " " home
       else { s = $1; gsub(/[^!-~]/, "?", s); print "bad " s }
     }
   ' "$da_p"
 }
 
-# rec_deskhome prints the home folder of each desk account.
+# rec_deskhome prints the home folder of each desk account, and nothing for an
+# account that only the map names.
 rec_deskhome() {
   desk_accounts | while IFS=' ' read -r dh_k dh_n _ dh_h; do
     case $dh_k in
-      ok) printf 'deskhome %s %s\n' "$dh_n" "$dh_h" ;;
+      ok) [ "$dh_h" = - ] || printf 'deskhome %s %s\n' "$dh_n" "$dh_h" ;;
       *) printf 'badname account/%s\n' "$dh_n" ;;
     esac
   done
@@ -461,7 +468,10 @@ paths_list() {
   fi
   desk_accounts | while IFS=' ' read -r pl_k pl_n pl_u pl_h; do
     [ "$pl_k" = ok ] || continue
-    printf '%s\n' "$L_DESK_STATE/$pl_n" "/etc/ssh/authorized_keys/$pl_n" "$pl_h" "/etc/systemd/system/user@$pl_u.service"
+    printf '%s\n' "$L_DESK_STATE/$pl_n" "/etc/ssh/authorized_keys/$pl_n" "/etc/systemd/system/user@$pl_u.service"
+    # An account that only the map names has no home here.
+    [ "$pl_h" != - ] || continue
+    printf '%s\n' "$pl_h"
     if [ "$pl_h" = / ]; then
       say "badline home -"
       continue
@@ -515,9 +525,11 @@ rec_deskmap() {
   '
 }
 
-# rec_deskconf prints desk.conf as records: its size and its lines (a comment
-# line as # alone, a blank line as nothing), keeping tabs and carriage returns,
-# which the desk binary trims.
+# rec_deskconf prints desk.conf as records: its size, how many of its bytes are
+# neither printable ASCII nor a tab, a carriage return or a line feed, and its
+# lines (a comment line as # alone, a blank line as nothing), keeping tabs and
+# carriage returns, which the desk binary trims. A counted byte shows as ? in a
+# line, so only the count tells it from a question mark.
 rec_deskconf() {
   rc_f=$RT$L_DESK_CONF
   [ -f "$rc_f" ] && ! [ -L "$rc_f" ] || return 0
@@ -526,6 +538,7 @@ rec_deskconf() {
     return 0
   fi
   printf 'deskconfsize %s\n' "$rc_z"
+  printf 'deskconfbad %s\n' "$(($(tr -d '\n\t\r[:print:]' <"$rc_f" | wc -c) + 0))"
   tr -c '\n\t\r[:print:]' '?' <"$rc_f" | awk '
     NR > 4200 { print "badline deskconf -"; exit }
     { t = $0; gsub(/^[ \t\r]+|[ \t\r]+$/, "", t) }
@@ -1046,14 +1059,19 @@ function mapparse(   i, t, f, nf, line) {
   if (nent == 0 && maperr == "") maperr = "the desk map has no entry"
 }
 # confparse fills conferr (the first reason desk.conf breaks the grammar of the
-# desk binary, or ""), confsock and confuid. The optional recordings line is
-# judged by the rule of the desk binary and its value kept nowhere.
+# desk binary, or holds a byte the listing cannot show, or ""), confsock and
+# confuid. The desk refuses such a byte in a path, but accepts it in a comment
+# and trims some blanks that are not ASCII; the check refuses it everywhere. The optional recordings line is
+# judged by the rule of the desk binary. Its value is not kept, only the mark
+# confdevrec: it is the dev launch recordings folder, or lies below it.
 function confparse(   i, t, p, k, v, n, e, j, z, haverec) {
   conferr = ""
   confsock = ""
   confuid = ""
+  confdevrec = 0
   if (!haveconf) return
   if (confsize > 4096) { conferr = "the file is over 4096 bytes"; return }
+  if (confbad > 0) { conferr = "the file holds a byte that is not printable ASCII, a tab, a carriage return or a line feed"; return }
   for (i = 1; i <= confmax; i++) {
     t = ctext[i]
     gsub(/^[ \t\r]+|[ \t\r]+$/, "", t)
@@ -1078,7 +1096,7 @@ function confparse(   i, t, p, k, v, n, e, j, z, haverec) {
       n = split(v, e, "/")
       if (length(v) < 2 || substr(v, 1, 1) != "/") { conferr = "recordings is not a clean absolute path"; return }
       for (j = 2; j <= n; j++) if (e[j] == "" || e[j] == "." || e[j] == "..") { conferr = "recordings is not a clean absolute path"; return }
-      haverec = 1
+      haverec = 1; confdevrec = v == DEVREC || index(v, DEVREC "/") == 1
     } else { conferr = "unknown key " k; return }
   }
   if (!havesock || !haveuid) conferr = "socket and uid are both required"
@@ -1106,7 +1124,7 @@ BEGIN {
   DAEMON = ENVIRON["L_DAEMON"]; DAEMONUNIT = ENVIRON["L_DAEMON_UNIT"]; HOMEU = ENVIRON["L_HOME"]; HPFX = ENVIRON["L_HOLDER_PREFIX"]; WPFX = ENVIRON["L_WORKLOAD_PREFIX"]
   OWNER = ENVIRON["L_DESK_OWNER"]; DESKG = ENVIRON["L_DESK_GROUP"]; HOMEGATEG = ENVIRON["L_HOMEGATE_GROUP"]; LAUNCHG = ENVIRON["L_LAUNCH_GROUP"]
   DPFX = ENVIRON["L_DESK_PREFIX"]; INSTRUN = ENVIRON["L_INSTANCE_RUN"]; DESKS = ENVIRON["L_DESKS"]; DESKCONF = ENVIRON["L_DESK_CONF"]
-  DESKSTATE = ENVIRON["L_DESK_STATE"]; DEVRUN = ENVIRON["L_DEV_RUN_PREFIX"]
+  DESKSTATE = ENVIRON["L_DESK_STATE"]; DEVRUN = ENVIRON["L_DEV_RUN_PREFIX"]; DEVREC = ENVIRON["L_DEV_RECORDINGS"]
   SOCKUNIT = "/etc/systemd/system/ataniqd-desk.socket"
 }
 /^[ \t]*$/ || /^#/ { next }
@@ -1125,6 +1143,7 @@ $1 == "deskmapeof" { mapeof = $2 }
 $1 == "deskmapbad" { mapbad = $2 + 0 }
 $1 == "deskconf" { t = $0; sub(/^deskconf [0-9]+ ?/, "", t); ctext[$2 + 0] = t; if ($2 + 0 > confmax) confmax = $2 + 0 }
 $1 == "deskconfsize" { confsize = $2 + 0; haveconf = 1 }
+$1 == "deskconfbad" { confbad = $2 + 0 }
 $1 == "sockunit" { v = $0; sub(/^sockunit [^ ]+ /, "", v); nkv[$2]++; kv[$2, nkv[$2]] = v }
 $1 == "unit" { nu++; ukind[nu] = $2; upath[nu] = $3; utarget[nu] = ""; if ($2 == "l") { t = $0; sub(/^unit l [^ ]+ -> /, "", t); utarget[nu] = t } }
 '
@@ -1164,7 +1183,7 @@ judge_syntax() {
         else if ($2 == "missing" || $2 == "unreadable") ok = NF == 6 && $3 == "-" && $4 == "-" && $5 == "-" && $6 ~ /^\//
       }
       else if (w == "deskmap" || w == "deskconf") ok = NF >= 2 && isnum($2)
-      else if (w == "deskmapsize" || w == "deskmapbad" || w == "deskconfsize") ok = NF == 2 && isnum($2)
+      else if (w == "deskmapsize" || w == "deskmapbad" || w == "deskconfsize" || w == "deskconfbad") ok = NF == 2 && isnum($2)
       else if (w == "deskmapeof") ok = NF == 2 && $2 ~ /^(lf|nolf|empty)$/
       else if (w == "sockunit") ok = NF >= 3
       else if (w == "unit") {
@@ -1435,6 +1454,7 @@ judge_files() {
           for (i = 1; i <= nent; i++) {
             a = ment_acct[i]
             if (!(a in puid)) finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map names the account " a ", which is not in /etc/passwd")
+            else if (a == DPFX) finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map names the account " a ", which is the desk prefix with no name after it")
             else if (index(a, DPFX) != 1) finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map names the account " a ", which does not start with " DPFX)
             else if (!(i in mapsvc) && puid[a] != ment_uid[i]) finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map gives " a " the user number " ment_uid[i] ", and its number is " puid[a])
             if (a == OWNER && ment_name[i] != "owner") finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map names " a " as desk:" ment_name[i] ", not desk:owner")
@@ -1462,6 +1482,7 @@ judge_files() {
           if (!(DAEMON in puid)) finding("DeskConfTarget", "the account " DAEMON " does not exist, so desk.conf\047s uid cannot be checked")
           else if (confuid + 0 != puid[DAEMON]) finding("DeskConfTarget", "desk.conf names the uid " confuid ", and " DAEMON " has " puid[DAEMON])
         }
+        if (conferr == "" && confdevrec) finding("DeskConfDevSocket", "desk.conf names a recordings folder that is " DEVREC " or lies below it, which is a dev launch folder: remove what the dev launch left")
       }
       endsection()
       finish()

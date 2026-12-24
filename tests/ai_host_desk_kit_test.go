@@ -69,8 +69,8 @@ var deskKitCases = []deskKitCase{
 	{"DesksMapGrammar", "DesksMapGrammar", false, []string{"desks-map-grammar", "desks-map-no-entry", "desks-map-no-final-lf"}},
 	{"DesksMapAccountMismatch", "DesksMapAccountMismatch", false, []string{"desks-map-uid-mismatch", "desk-not-in-map", "desks-map-owner-name"}},
 	{"DeskConfMode", "DeskConfMode", false, []string{"desk-conf-mode", "desk-conf-writable"}},
-	{"DeskConfGrammar", "DeskConfGrammar", false, []string{"desk-conf-grammar"}},
-	{"DeskConfDevSocket", "DeskConfDevSocket", false, []string{"desk-conf-dev-socket"}},
+	{"DeskConfGrammar", "DeskConfGrammar", false, []string{"desk-conf-grammar", "desk-conf-non-ascii"}},
+	{"DeskConfDevSocket", "DeskConfDevSocket", false, []string{"desk-conf-dev-socket", "desk-conf-dev-recordings"}},
 	{"DeskConfTarget", "DeskConfTarget", false, []string{"desk-conf-wrong-socket", "desk-conf-wrong-uid"}},
 	{"SshdMatchMissing", "SshdMatchMissing", false, []string{"sshd-match-missing"}},
 	{"SshdForceCommand", "SshdForceCommand", false, []string{"sshd-force-command"}},
@@ -274,6 +274,7 @@ func TestDeskKit(t *testing.T) {
 	t.Run("DesksMapWorldReadableRefused", deskKitDesksMapWorldReadableRefused)
 	t.Run("DeskConfIs0644", deskKitDeskConfIs0644)
 	t.Run("DevSocketRefused", deskKitDevSocketRefused)
+	t.Run("DevRecordingsRefused", deskKitDevRecordingsRefused)
 	t.Run("AbsentSocketIsANote", deskKitAbsentSocketIsANote)
 	t.Run("DeskMapGrammarMatchesDaemon", deskKitDeskMapGrammarMatchesDaemon)
 	t.Run("DeskConfGrammarMatchesBroker", deskKitDeskConfGrammarMatchesBroker)
@@ -292,6 +293,7 @@ func TestDeskKit(t *testing.T) {
 	t.Run("TreeSessionIsJudged", deskKitTreeSessionIsJudged)
 	t.Run("TreeListing", deskKitTreeListing)
 	t.Run("TreeNeverPrintsSecrets", deskKitTreeNeverPrintsSecrets)
+	t.Run("MapNamedHomeIsNotPrinted", deskKitMapNamedHomeIsNotPrinted)
 	t.Run("TreeRefusesFilesystemRoot", deskKitTreeRefusesFilesystemRoot)
 	t.Run("SelfTestWritesNothing", deskKitSelfTestWritesNothing)
 	t.Run("EveryKindHasACase", deskKitEveryKindHasACase)
@@ -916,7 +918,7 @@ func deskKitTreeListing(t *testing.T) {
 		"group ataniq-desk:983:ataniq-desk-owner,ataniq-desk-spare",
 		"deskmapsize 60", "deskmapeof lf", "deskmapbad 0",
 		"deskmap 1 #", "deskmap 2 986 ataniq-desk-owner desk:owner owner", "deskmap 3 ",
-		"deskconfsize 86",
+		"deskconfsize 86", "deskconfbad 0",
 		"deskconf 1 #", "deskconf 2   socket = /run/ataniq/"+deskKitInst+"/desk/desk.sock  ", "deskconf 3", "deskconf 4 uid=989",
 		"sockunit ListenStream /run/ataniq/"+deskKitInst+"/desk/desk.sock", "sockunit SocketUser root", "sockunit SocketGroup ataniq-desk", "sockunit SocketMode -",
 		"unit f /etc/systemd/system/ataniqd-desk.socket",
@@ -976,6 +978,67 @@ func deskKitTreeNeverPrintsSecrets(t *testing.T) {
 	}
 	_, lines = deskKitListing(t, tr)
 	deskKitWant(t, lines, "pwclass ataniq-desk-owner unreadable", "pwclass ataniq-desk-spare unreadable")
+}
+
+// The home of an account that is not a desk account, and what is below it, never
+// reach the listing: not when a line of the desk map names the account, not when
+// the listing could not write the home (which is no badname either), and not for
+// an account whose name is the desk prefix alone, which is listed only when the
+// map names it. The wrong map line is still reported.
+func deskKitMapNamedHomeIsNotPrinted(t *testing.T) {
+	const bare = "ataniq-desk-"
+	mismatch := func(line int, account, why string) string {
+		return fmt.Sprintf("finding: DesksMapAccountMismatch: line %d of the desk map names the account %s, which %s", line, account, why)
+	}
+	for _, c := range []struct {
+		name, home string
+		bareMapped bool
+	}{
+		{"a home of plain characters", "/home/someone", false},
+		{"a home with an at sign", "/home/some@one", false},
+		{"the map names the bare prefix too", "/home/someone", true},
+	} {
+		tr := deskKitNewTree(t)
+		deskKitFill(tr)
+		passwd, err := os.ReadFile(deskKitPath(tr, "etc/passwd"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Replace(string(passwd), ":/home/someone:", ":"+c.home+":", 1) + bare + ":x:981:981::/home/bare:/bin/bash\n"
+		if !strings.Contains(text, "\nagent:x:1000:1000:Private Person,,,:"+c.home+":") {
+			t.Fatalf("%s: the account agent has no home %s:\n%s", c.name, c.home, text)
+		}
+		deskKitFileAt(tr, "etc/passwd", text, 0o644)
+		desks := "986 ataniq-desk-owner desk:owner owner\n1000 agent desk:agent owner\n"
+		if c.bareMapped {
+			desks += "981 " + bare + " desk:bare owner\n"
+		}
+		deskKitFileAt(tr, "etc/ataniq/desks", desks, 0o640)
+		deskKitFileAt(tr, c.home[1:]+"/private-file", "x", 0o644)
+		deskKitFileAt(tr, "home/bare/private-file", "x", 0o644)
+		out, lines := deskKitListing(t, tr)
+		for _, bad := range []string{"/home", "private-file", "deskhome agent", "deskhome " + bare + " ", "badname"} {
+			if strings.Contains(out, bad) {
+				t.Errorf("%s: the listing holds %q:\n%s", c.name, bad, out)
+			}
+		}
+		deskKitWant(t, lines, "pwclass agent hash", "deskhome ataniq-desk-owner /var/empty/ataniq-desk", "deskhome ataniq-desk-spare /var/empty/ataniq-desk")
+		if got := slices.Contains(lines, "pwclass "+bare+" missing"); got != c.bareMapped {
+			t.Errorf("%s: the bare prefix is listed: %v, want %v", c.name, got, c.bareMapped)
+		}
+		report, _ := deskKitJudge(t, out)
+		findings := deskKitLines(report, "finding: DesksMapAccountMismatch: ")
+		if want := mismatch(2, "agent", "does not start with "+bare); !slices.Contains(findings, want) {
+			t.Errorf("%s: the report lacks %q: %q", c.name, want, findings)
+		}
+	}
+	// In the clean listing a map line for the bare prefix is a mismatch, and the
+	// only one.
+	out, code := deskKitJudged(t, nil, []string{"passwd " + bare + ":981:981:/bin/bash", "deskmap 3 981 " + bare + " desk:bare owner"})
+	want := []string{mismatch(3, bare, "is the desk prefix with no name after it")}
+	if got := deskKitLines(out, "finding: DesksMapAccountMismatch: "); code != 1 || !slices.Equal(got, want) {
+		t.Errorf("the bare prefix in the map: exit %d, mismatches %q, want %q\n%s", code, got, want, out)
+	}
 }
 
 // --tree refuses the filesystem root, by any spelling, and a name that is not
@@ -1112,6 +1175,48 @@ func deskKitDevSocketRefused(t *testing.T) {
 	}
 }
 
+// A desk.conf whose recordings line names the recordings folder of the dev
+// layout, or a folder below it, is refused as dev residue, once, beside a finding
+// on the socket, and the finding does not hold the line's value. The folder of
+// the release layout passes, and so does a sibling of the dev folder whose name
+// only starts the same.
+func deskKitDevRecordingsRefused(t *testing.T) {
+	deskKitUnprivileged(t)
+	deskKitCaseKinds(t, "DeskConfDevSocket", "desk-conf-dev-recordings")
+	dev := deskKitLayoutFields(t, "internal/hostlayout/layout_devlaunch.go", "dev")["RecordingsDir"]
+	prod := deskKitLayoutFields(t, "internal/hostlayout/production.go", "production")["RecordingsDir"]
+	if dev == "" || prod == "" {
+		t.Fatalf("a layout has no RecordingsDir: dev %q, production %q", dev, prod)
+	}
+	sock := "/run/ataniq/" + deskKitInst + "/desk/desk.sock"
+	const devSock = "/run/ataniq-devlaunch-instance/x/desk/desk.sock"
+	residue := "finding: DeskConfDevSocket: desk.conf names a recordings folder that is " + dev + " or lies below it, which is a dev launch folder: remove what the dev launch left"
+	for _, c := range []struct {
+		name, sock, recordings string
+		want                   []string
+	}{
+		{"the dev folder", sock, dev, []string{residue}},
+		{"a folder below the dev folder", sock, dev + "/below-it", []string{residue}},
+		{"the folder of the release layout", sock, prod, nil},
+		{"a sibling whose name starts the same", sock, dev + "-old", nil},
+		{"with a dev socket", devSock, dev, []string{
+			"finding: DeskConfDevSocket: desk.conf names the socket " + devSock + ", under /run/ataniq-devlaunch-, which is a dev launch folder: remove what the dev launch left", residue}},
+		{"with the socket of another instance", "/run/ataniq/x/desk/desk.sock", dev, []string{
+			"finding: DeskConfTarget: desk.conf names the socket /run/ataniq/x/desk/desk.sock, not " + sock, residue}},
+	} {
+		drop := []string{"deskconf", "deskconfsize", "deskconfbad"}
+		records := deskKitTreeRecords(t, "etc/ataniq/desk.conf", "socket="+c.sock+"\nuid=989\nrecordings="+c.recordings+"\n", drop...)
+		out, code := deskKitJudged(t, drop, records)
+		wantCode := 0
+		if len(c.want) > 0 {
+			wantCode = 1
+		}
+		if got := deskKitLines(out, "finding: ", "stop: "); code != wantCode || !slices.Equal(got, c.want) {
+			t.Errorf("%s: exit %d, findings and stops %q, want %d and %q", c.name, code, got, wantCode, c.want)
+		}
+	}
+}
+
 // An absent desk socket is a note, not a finding: it appears when the socket
 // unit first listens.
 func deskKitAbsentSocketIsANote(t *testing.T) {
@@ -1216,13 +1321,12 @@ func deskKitDeskMapGrammarMatchesDaemon(t *testing.T) {
 	}
 }
 
-// The listing of desk.conf is judged as the desk binary's parseConf and
-// readConf judge the file, in the same way: for a file of printable ASCII,
-// tab, CR and LF, the kit says DeskConfGrammar exactly when the broker would
-// refuse the file. The listing turns every other byte into "?", so for a file
-// with such a byte the kit may differ from the desk: it may pass a file the
-// desk refuses at start (a NUL in a path) or find one the desk accepts (a
-// vertical tab that the desk trims).
+// The kit's judgement of the text of desk.conf is equal to that of the desk
+// binary's parseConf and readConf, or stricter, never weaker. For a file of
+// printable ASCII, tab, CR and LF the kit says DeskConfGrammar exactly when the
+// broker would refuse the file. The kit refuses every file with another byte,
+// which the listing shows as "?": the desk refuses a NUL in a path, but accepts
+// such a byte in a comment and trims blanks the kit does not (a vertical tab).
 func deskKitDeskConfGrammarMatchesBroker(t *testing.T) {
 	deskKitUnprivileged(t)
 	sock := "/run/ataniq/" + deskKitInst + "/desk/desk.sock"
@@ -1275,15 +1379,43 @@ func deskKitDeskConfGrammarMatchesBroker(t *testing.T) {
 		{"recordings the root alone", "socket=" + sock + "\nuid=989\nrecordings=/\n", true},
 		{"an empty recordings", "socket=" + sock + "\nuid=989\nrecordings=\n", true},
 		{"recordings with no socket", "uid=989\nrecordings=/var/lib/rec\n", true},
+		{"a carriage return inside a socket", "socket=/run/a\rb\nuid=989\n", false},
+		{"a carriage return inside a recordings folder", "socket=" + sock + "\nuid=989\nrecordings=/var/a\rb\n", false},
+		{"a carriage return inside a uid", "socket=" + sock + "\nuid=9\r89\n", true},
+		{"a carriage return at the end of one line", "socket=" + sock + "\nuid=989\r\n", false},
+		{"a tab inside a socket", "socket=/run/a\tb\nuid=989\n", false},
+		{"a tab at both ends of a line", "\tsocket=" + sock + "\t\nuid=989\n", false},
+		{"a question mark in a socket", "socket=/run/a?b\nuid=989\n", false},
+		{"a NUL in a socket", "socket=" + sock + "\x00\nuid=989\n", true},
+		{"a NUL in a recordings folder", "socket=" + sock + "\nuid=989\nrecordings=/var/a\x00b\n", true},
+		{"a byte that is not UTF-8 after a uid", "socket=" + sock + "\nuid=989\xa0\n", true},
 	}
 	clean := deskKitCleanHost(t)
-	drop := []string{"deskconf", "deskconfsize"}
+	drop := []string{"deskconf", "deskconfsize", "deskconfbad"}
 	for _, c := range corpus {
 		records := deskKitTreeRecords(t, "etc/ataniq/desk.conf", c.text, drop...)
 		out, _ := deskKitJudge(t, deskKitSplice(clean, drop, records))
 		got := slices.Contains(deskKitKinds(out), "DeskConfGrammar")
 		if got != c.refuse {
 			t.Errorf("%s: the kit says refuse=%v, the broker says %v\n%s", c.name, got, c.refuse, out)
+		}
+	}
+	// Files that the desk accepts and only the kit refuses. The finding says why
+	// and does not hold the byte.
+	for _, c := range []struct{ name, text, char string }{
+		{"a no-break space after a uid", "socket=" + sock + "\nuid=989\u00a0\n", "\u00a0"},
+		{"a vertical tab before a key", "socket=" + sock + "\n\vuid=989\n", "\v"},
+		{"a byte that is not ASCII in a comment", "# caf\u00e9\nsocket=" + sock + "\nuid=989\n", "\u00e9"},
+		{"a NUL in a comment", "# a\x00\nsocket=" + sock + "\nuid=989\n", "\x00"},
+	} {
+		records := deskKitTreeRecords(t, "etc/ataniq/desk.conf", c.text, drop...)
+		out, code := deskKitJudge(t, deskKitSplice(clean, drop, records))
+		want := "finding: DeskConfGrammar: desk.conf is not acceptable: the file holds a byte that is not printable ASCII, a tab, a carriage return or a line feed"
+		if got := deskKitLines(out, "finding: ", "stop: "); code != 1 || !slices.Equal(got, []string{want}) {
+			t.Errorf("%s: exit %d, findings and stops %q, want only %q", c.name, code, got, want)
+		}
+		if listing := strings.Join(records, "\n"); strings.Contains(listing+out, c.char) {
+			t.Errorf("%s: the listing or the report holds the byte", c.name)
 		}
 	}
 	// The finding names the reason of a refused recordings line.

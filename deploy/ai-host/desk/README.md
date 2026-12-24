@@ -119,7 +119,7 @@ options, the type, no `no-touch-required`, and no key on two accounts.
 
 - **The account and its groups (N4 section 5.1, N2 section 4.1).** The desk
   owner account exists. Each desk account (every account whose name starts
-  with the desk prefix) has the desk binary as its login shell, the password
+  with the desk prefix and is longer than it) has the desk binary as its login shell, the password
   field `*` (or a locked `!` when sshd uses PAM for it), a user number of its
   own (no service account's, no other account's), its own group as its
   primary group, membership of the desk group, and no other group: not the
@@ -147,9 +147,11 @@ options, the type, no `no-touch-required`, and no key on two accounts.
   root can write, and its text is what the daemon reads; each of its lines
   names a desk account with that account's user number, and the desk owner is
   `desk:owner`. `desk.conf` is a regular file `root:root` 0644, in folders only
-  root can write, its text is what the desk binary reads, and it names this
-  instance's desk socket and the daemon's user number, never a socket under the
-  dev launch run folders.
+  root can write, its text is what the desk binary reads, with no byte that is
+  not printable ASCII, a tab, a carriage return or a line feed, and it names
+  this instance's desk socket and the daemon's user number, never a socket under
+  the dev launch run folders and never the dev launch's recordings folder or one
+  below it.
 - **sshd's effective settings (N4 sections 5.2 and 5.4).** For each desk account
   the check asks sshd for its effective settings (`sshd -T -C`, its read-only
   test mode, with the account as the user and a documentation address, which the
@@ -201,13 +203,13 @@ with `#` are ignored):
 |---|---|
 | `instance INST16` | the one instance file of the launcher, by its name without `.conf`; `instance none` or `instance many` when there is not exactly one |
 | `passwd NAME:UID:GID:SHELL` | every line of `/etc/passwd`, without the comment and the home folder |
-| `deskhome ACCOUNT PATH` | the home folder of each desk account (a home with an at sign or a plus sign in it is a `badname`, a stop: the listing writes an at sign as a plus sign, so the two could not be told apart) |
+| `deskhome ACCOUNT PATH` | the home folder of each desk account, never that of an account that only a line of the desk map names: that account has its other records, but no record of its home or of what is below it (a home with an at sign or a plus sign in it is a `badname`, a stop: the listing writes an at sign as a plus sign, so the two could not be told apart) |
 | `pwclass ACCOUNT CLASS` | the class of a desk account's password field: `star` (`*`), `bang` (`!`, `!!` or `!*`), `empty`, `hash` (anything else, a locked hash `!$...` too), `missing` (no entry) or `unreadable` (no readable shadow file) |
 | `group NAME:GID:MEMBERS` | every line of `/etc/group` |
 | `stat KIND UID GID MODE PATH` | KIND `d`, `f`, `l` (link, never followed), `s` (socket) or `o`; MODE octal with the special bits, from `stat -c %a`; `missing - - - PATH` or `unreadable - - - PATH` when the path cannot be read; for the desk map, `desk.conf`, the desk socket folder and socket, the state folders, each key file, the socket unit, each desk home and every entry below it (at any depth, on one filesystem), the unit of each desk account's user service manager (its record ends with `-> TARGET` when it is a link), and every folder above each of them. An at sign in a path is written as a plus sign |
 | `deskmapsize BYTES`, `deskmapeof lf`, `nolf` or `empty`, `deskmapbad COUNT` | the size of the desk map, whether its last byte is a line feed, and how many of its bytes are neither a line feed nor printable ASCII |
 | `deskmap N TEXT` | line N of the desk map, a comment line as `#` alone (a link, or a file that is not regular, is not read) |
-| `deskconfsize BYTES`, `deskconf N TEXT` | the size of `desk.conf`, and its lines the same way (tabs and carriage returns kept, as the desk binary trims them) |
+| `deskconfsize BYTES`, `deskconfbad COUNT`, `deskconf N TEXT` | the size of `desk.conf`, how many of its bytes are neither printable ASCII nor a tab, a carriage return or a line feed, and its lines the same way as the desk map's (tabs and carriage returns kept, as the desk binary trims them) |
 | `sshdmatch PATH N TEXT` | line N of `/etc/ssh/sshd_config` or of a `sshd_config.d/*.conf` file whose first word is `Match` (in any case), with its blanks folded |
 | `sshd ACCOUNT KEY VALUE` | (no record holds an at sign: in these values, and in a key line's options and type, it is written as a plus sign) each key of sshd's effective settings for the account that the check keeps (all others are dropped: host keys, ciphers, listen addresses): `forcecommand`, `authenticationmethods`, `pubkeyauthoptions`, `pubkeyacceptedalgorithms`, `authorizedkeyscommand`, `authorizedkeyscommanduser`, `authorizedprincipalsfile`, `authorizedprincipalscommand`, `trustedusercakeys`, `acceptenv`, `permituserenvironment`, `strictmodes`, `maxsessions`, `disableforwarding`, `clientaliveinterval`, `clientalivecountmax`, `usepam`, `authorizedkeysfile`, `permittunnel`, `permituserrc`; `sshd ACCOUNT unavailable` when sshd failed or printed nothing |
 | `keyline ACCOUNT N OPTIONS TYPE BLOBSHA` | each key line of the account's key file: the options as written (`-` for none, a blank inside a quoted value shown as `?`), the key type, and the SHA-256 of the key's text; never the key and never its comment. `keybad ACCOUNT N` for a line that cannot be split |
@@ -325,6 +327,8 @@ named), the case of `self-test/` that trips it, and the kind it prints:
 98. [N2 4.2] a drop-in of every socket unit of the host (case `desk-socket-type-dropin`: `DeskSocketNotFromManager`)
 99. [N2 4.2] the socket unit that names a service other than the daemon's (case `desk-socket-unit-service`: `DeskSocketNotFromManager`)
 100. [N2 4.2] the socket unit that accepts connections one by one (case `desk-socket-unit-accept`: `DeskSocketNotFromManager`)
+101. [N4 1.4] desk.conf with a byte that is not printable ASCII, a tab, a carriage return or a line feed (case `desk-conf-non-ascii`: `DeskConfGrammar`)
+102. [dev 4.3] desk.conf that names the recordings folder of the dev launch (case `desk-conf-dev-recordings`: `DeskConfDevSocket`)
 
 ## When the kit stops
 
@@ -467,10 +471,13 @@ and no user number, account or name twice. The finding names the first line that
 breaks it. Correct that line.
 
 **25. DesksMapAccountMismatch.** A line of the desk map names an account that is
-not in `/etc/passwd` or does not start with the desk prefix, or gives an account
-a user number other than its own; or a desk account has no line; or the line of
-the desk owner is not `desk:owner`. Make the map and the accounts agree. (When
-the map breaks the grammar, only that is reported, until it is fixed.)
+not in `/etc/passwd`, does not start with the desk prefix or is that prefix
+alone, or gives an account a user number other than its own; or a desk account
+has no line; or the line of the desk owner is not `desk:owner`. Make the map and
+the accounts agree. The kit judges an account that a line names as a desk
+account, but does not list or judge its home when its name is not a desk
+account's. (When the map breaks the grammar, only that is reported, until it is
+fixed.)
 
 **26. DeskConfMode.** `desk.conf` is missing, is a link or not a regular file, is
 not exactly `root:root` with mode 0644 (the desk binary runs as the desk account
@@ -484,11 +491,16 @@ optional key `recordings` at most once and nothing else, a socket that is an abs
 empty, `.` or `..` element and no trailing slash, a `recordings` path that is
 absolute and clean (no empty, `.` or `..` element, no trailing slash, not the
 root alone), a `uid` that is a positive number that fits 32 bits, at most 4 KiB.
-The finding names the reason. Correct the file.
+The kit also refuses a byte that is not printable ASCII, a tab, a carriage
+return or a line feed, anywhere in the file, in a comment too, where the desk
+accepts it. The finding names the reason, never the byte. Correct the file.
 
 **28. DeskConfDevSocket.** `desk.conf` names a socket under the dev launch run
-folders: residue of a dev launch on a production host. Remove what the dev
-launch left, and write `desk.conf` again with this instance's socket.
+folders, or its `recordings` line names the dev launch's recordings folder or one
+below it: residue of a dev launch on a production host. The finding on the
+`recordings` line names the dev launch's folder, not the line's value. Remove
+what the dev launch left, and write `desk.conf` again with this instance's
+socket, and with this layout's recordings folder or no `recordings` line.
 
 **29. DeskConfTarget.** `desk.conf` does not name this instance's desk socket, or
 a user number other than the daemon's. Write it again with the socket path the
@@ -670,8 +682,11 @@ configuration, and run the check again.
   as N4 section 5.1 says.
 - The kit needs a POSIX `awk`; it was tested with GNU awk only.
 - A control character, or a byte that is not ASCII, in a file the kit reads shows
-  as `?` in the listing. For `desk.conf` that can only make the kit refuse more
-  than the desk binary does, never less.
+  as `?` in the listing. In `desk.conf` the kit counts every byte that is not
+  printable ASCII, a tab, a carriage return or a line feed, and refuses the file
+  when there is one. So the kit may refuse a file that the desk accepts (such a
+  byte in a comment, or a blank that is not ASCII, which the desk trims), never
+  accept a file whose text the desk refuses.
 
 ## Exit status
 
