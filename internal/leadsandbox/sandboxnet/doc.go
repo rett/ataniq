@@ -17,6 +17,62 @@
 // derived file. Its deny lists are data for the workload unit's address filter:
 // this package enforces nothing.
 //
+// [PolicyProviderOnly] (provider-only/1) limits a lead to the provider's
+// servers, and nothing selects it yet ([ManagedPolicy] names the policy of
+// managed starts). Its network has this shape. The workload unit's filter
+// denies every IPv4 and IPv6 address but loopback (127.0.0.1 and ::1), so no
+// direct route out is let through, and IPv6 is off (-4). There is no DNS:
+// resolv.conf names a documentation address that nothing forwards or
+// answers, with one short try. The one way out is a single TCP forward:
+// pasta binds 127.0.0.1:NSPORT ([EgressNSPort]) on the namespace's loopback
+// and, for each connection, connects to 127.0.0.1:HOSTPORT
+// ([EgressHostPort]) on the host's loopback, where the egress proxy listens.
+// pasta binds only NSPORT and connects to HOSTPORT; it binds nothing on the
+// host. The workload's HTTPS clients name the proxy ([Policy.ProxyURL]) and
+// ask it for a CONNECT tunnel; the proxy resolves and opens only the hosts
+// of the policy's list ([Policy.TunnelHosts]) at port 443, and signs every
+// answer with an Ataniq-Egress line ([Policy.EgressSignature]). A check at
+// start reads that line: a start fails closed when the forward does not
+// reach the proxy, since no other listener can give the signed answer of
+// this list. HOSTPORT is below 1024 and the host's
+// ip_unprivileged_port_start must be above it, so no unprivileged account
+// can bind it while the proxy's socket unit is down. The policy is not ready
+// ([Policy.Ready]) while its list holds placeholders.
+//
+// The -T word follows passt(1) of pasta 2026_10_02.cba3570:
+//
+//	-T, --tcp-ns spec
+//	    Configure TCP port forwarding from target namespace to init
+//	    namespace. spec is as described above for TCP.
+//
+// The spec form "[address[%interface]/]ports ..." has the entry
+// "first[-last][:[toaddr/]tofirst[-tolast]]":
+//
+//	Include range. Forward port numbers between first and last (inclusive)
+//	to ports between tofirst and tolast to address toaddr. If toaddr is
+//	omitted, automatically determine the guest or namespace address. If
+//	tofirst and tolast are omitted, assume the same as first and last.
+//
+// with the example
+//
+//	-t 22:23  Forward local port 22 to port 23 on the guest or namespace
+//
+// Of local traffic it says: "pasta creates a socket in the destination
+// namespace, with matching Layer-4 protocol, and uses it to forward local
+// data. For TCP, data is forwarded between the originating socket and the
+// new socket using the splice(2) system call". Of low ports: "Binding to low
+// numbered ports (well-known or system ports, up to 1023): If the port
+// forwarding configuration requires binding to ports with numbers lower than
+// 1024, passt and pasta will try to bind to them, but will fail, unless,
+// either: the sys.net.ipv4.ip_unprivileged_port_start sysctl is set to the
+// number of the lowest port passt and pasta need ... or the
+// CAP_NET_BIND_SERVICE Linux capability is granted". NSPORT is not below 1024,
+// so the forward needs neither. Of --no-map-gw: "Don't remap TCP connections
+// and untracked UDP traffic, with the gateway address as destination, to the
+// host." The manual does not say that toaddr is honoured for -T; the word
+// names 127.0.0.1 on both sides, and the check at start is what shows the
+// splice reaches the proxy.
+//
 // Two limits of the resolv.conf derivation are stated here and not detected:
 //
 //   - A nameserver that is one of the host's own addresses (for example a
