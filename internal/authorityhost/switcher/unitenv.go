@@ -331,6 +331,9 @@ type envOrigin struct {
 	// place is where a path of the host leads after the switch when that is
 	// in BaseDir (see hostView.place), and empty otherwise.
 	place string
+	// link is the link of the host by which path leads there, path itself or
+	// a folder on its way (see hostView.linkIn), and linkTo where it leads.
+	link, linkTo string
 	// shipped is set for a drop-in of the host that is, by a link, the
 	// release's own drop-in of that name: without the link the check counts
 	// that one all the same.
@@ -342,6 +345,10 @@ func (v *hostView) hostOrigin(p string) envOrigin {
 	o := envOrigin{path: p, host: true}
 	if path.IsAbs(p) {
 		o.place = v.place(p)
+	}
+	if o.place != "" {
+		o.link = v.linkIn(p)
+		o.linkTo = v.place(o.link)
 	}
 	return o
 }
@@ -367,10 +374,12 @@ func (o envOrigin) String() string {
 // once the owner changes or removes it.
 func (o envOrigin) removable() bool { return o.host && !o.shipped }
 
-// removal says what the owner does with the removable drop-in o.
+// removal says what the owner does with the removable drop-in o. In a folder
+// that is linked into BaseDir path is a file of the live release today, so the
+// link is named and never what is behind it.
 func (o envOrigin) removal() string {
 	if o.place != "" {
-		return fmt.Sprintf("remove the link that leads from %s to %s", q(o.path), q(o.place))
+		return fmt.Sprintf("remove the link that leads from %s to %s", q(o.link), q(o.linkTo))
 	}
 	return "change or remove " + q(o.path)
 }
@@ -667,7 +676,11 @@ func (s *Switcher) unitTexts(rel *release, v *hostView, name string) ([]unitText
 		// read may hold one that changes the unit.
 		ents, err := listHostDir(v, dir)
 		if err != nil {
-			return nil, failf(CodeUnitEnv, "unit %s: drop-in folder %s cannot be read: %s; correct or remove it", q(name), v.hostOrigin(hostAbs(dir)), readError(err))
+			origin, remedy := v.hostOrigin(hostAbs(dir)), "correct or remove it"
+			if origin.inRelease() {
+				remedy = origin.removal()
+			}
+			return nil, failf(CodeUnitEnv, "unit %s: drop-in folder %s cannot be read: %s; %s", q(name), origin, readError(err), remedy)
 		}
 		for _, e := range ents {
 			if !strings.HasSuffix(e.name, ".conf") || e.typ.IsDir() {
@@ -772,6 +785,10 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 		maps.Copy(vars, u.pass)
 		maps.Copy(vars, u.env)
 		var look envLook
+		dropinHint := "set it in a drop-in of the host or take a release that sets it"
+		if v.linksDropins(name) {
+			dropinHint = "take a release that sets it"
+		}
 		unresolved := false
 		for _, ref := range u.files {
 			p, ok := expandPath(ref.path)
@@ -829,11 +846,18 @@ func (s *Switcher) unitEnvProblems(rel *release) (problems, notes []string, chec
 				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which %s sets empty; %s", q(name), key[n], n, src.origin, remedy))
 			case unresolved:
 			default:
-				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which nothing sets: %s", q(name), key[n], n, whereLooked(n, u, texts, look)))
+				problems = append(problems, fmt.Sprintf("unit %s: %s refers to $%s, which nothing sets: %s", q(name), key[n], n, whereLooked(n, u, texts, look, dropinHint)))
 			}
 		}
 	}
 	return problems, notes, checked, nil
+}
+
+// linksDropins reports whether a drop-in folder of the host for the unit name
+// leads into BaseDir. A drop-in the owner adds there would be written into the
+// live release.
+func (v *hostView) linksDropins(name string) bool {
+	return slices.ContainsFunc(hostDropinDirs(name), func(dir string) bool { return v.place(dir) != "" })
 }
 
 // envLook is the environment files the check looked for, for one unit.
@@ -849,8 +873,9 @@ type envLook struct {
 // environment file the unit names either lacks its line or does not exist,
 // and the manager's own environment is not read. A drop-in of the host that
 // leads into BaseDir is named too, since the live release may hold one there
-// that sets the variable. texts is what u was read from.
-func whereLooked(n string, u *unitModel, texts []unitText, look envLook) string {
+// that sets the variable. texts is what u was read from, and otherwise what to
+// do when no file of the host is at fault.
+func whereLooked(n string, u *unitModel, texts []unitText, look envLook, otherwise string) string {
 	parts := []string{"no Environment= line of the unit gives it"}
 	named := slices.Clone(u.namedBy[n])
 	drop, dropped := u.dropped[n]
@@ -886,7 +911,7 @@ func whereLooked(n string, u *unitModel, texts []unitText, look envLook) string 
 	// The hint never sends the owner to a file of a release.
 	lacks := slices.DeleteFunc(slices.Clone(look.read), envOrigin.inRelease)
 	missing := slices.DeleteFunc(slices.Clone(look.missing), envOrigin.inRelease)
-	hint := "set it in a drop-in of the host or take a release that sets it"
+	hint := otherwise
 	switch d := u.filesDropped; {
 	case dropped && drop.origin.removable():
 		hint = drop.origin.removal()

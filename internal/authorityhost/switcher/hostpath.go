@@ -237,6 +237,19 @@ func (v *hostView) place(p string) string {
 	return ""
 }
 
+// linkIn returns the link by which the absolute path p of the host leads into
+// BaseDir: p itself, or the first folder on its way that leads there. What
+// comes after that folder in p lies in BaseDir, today in the live release. It
+// is "" when p does not lead there.
+func (v *hostView) linkIn(p string) string {
+	for i := 1; i <= len(p); i++ {
+		if (i == len(p) || p[i] == '/') && v.place(p[:i]) != "" {
+			return p[:i]
+		}
+	}
+	return ""
+}
+
 // resolveHost follows every link in p in the view v and returns the path,
 // relative to the host's root, of the entry it names, which holds no link.
 // The entry must exist, except that a path ending at /dev/null is returned as

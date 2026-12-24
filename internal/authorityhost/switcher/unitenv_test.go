@@ -908,6 +908,11 @@ func TestUnitEnvNamesWhatDropsIt(t *testing.T) {
 		extra   = "etc/extra.conf"
 		sets    = "Environment=A=1\n"
 		elseSet = "set it in a drop-in of the host or take a release that sets it"
+		// Where the host links the folder of drop-ins into a release, the
+		// owner adds none there and removes nothing behind the link.
+		release  = "take a release that sets it"
+		folder   = "etc/extra"
+		noFolder = "remove the link that leads from /" + afterDir + " to " + place + folder
 	)
 	for _, tc := range []struct {
 		name                 string
@@ -949,6 +954,24 @@ func TestUnitEnvNamesWhatDropsIt(t *testing.T) {
 		{name: "a link to the release's own drop-in", lines: sets,
 			links: map[string]string{zconf: current + zconf}, release: map[string]string{zconf: "[Service]\nEnvironment=\n"},
 			want: []string{"line of /" + zconf + " (after the switch " + place + zconf + ") drops it"}, hint: elseSet},
+		{name: "a folder link through current, with an empty Environment=", lines: sets,
+			links: map[string]string{afterDir: current + folder}, release: map[string]string{folder + "/a.conf": "[Service]\nEnvironment=\n"},
+			want: []string{"line of /" + afterDir + "/a.conf (after the switch " + place + folder + "/a.conf) drops it"}, hint: noFolder},
+		{name: "a folder link through current, with an empty EnvironmentFile=", lines: "EnvironmentFile=/etc/app.env\n",
+			host:  map[string]string{"etc/app.env": "A=1\n"},
+			links: map[string]string{afterDir: current + folder}, release: map[string]string{folder + "/a.conf": "[Service]\nEnvironmentFile=\n"},
+			want: []string{"line of /" + afterDir + "/a.conf (after the switch " + place + folder + "/a.conf) drops the files"}, hint: noFolder},
+		{name: "a folder link through a link of the host", lines: sets,
+			links: map[string]string{afterDir: "/srv/step", "srv/step": current + folder}, release: map[string]string{folder + "/a.conf": "[Service]\nEnvironment=\n"},
+			want: []string{"line of /" + afterDir + "/a.conf "}, hint: noFolder},
+		{name: "a folder link to the release's own drop-ins", lines: sets,
+			links: map[string]string{afterDir: current + afterDir}, release: map[string]string{zconf: "[Service]\nEnvironment=\n"},
+			want: []string{"line of /" + zconf + " (after the switch " + place + zconf + ") drops it"}, hint: release},
+		{name: "a folder link through current lacks it",
+			links: map[string]string{afterDir: current + folder}, release: map[string]string{folder + "/a.conf": "[Service]\nEnvironment=B=1\n"},
+			want: []string{"the drop-in /" + afterDir + "/a.conf (after the switch " + place + folder + "/a.conf) does not set it"}, hint: release},
+		{name: "a folder link through current to nothing", links: map[string]string{afterDir: current + folder},
+			want: []string{"no Environment= line of the unit gives it"}, hint: release},
 		{name: "a drop-in link through current lacks it",
 			links: map[string]string{zconf: current + extra}, release: map[string]string{extra: "[Service]\nEnvironment=B=1\n"},
 			want: []string{"the drop-in /" + zconf + " (after the switch " + place + extra + ") does not set it"}, hint: elseSet},
@@ -1009,6 +1032,14 @@ func TestUnitEnvNamesWhatDropsIt(t *testing.T) {
 			if strings.Contains(hint, "/"+BaseDir) && !strings.HasPrefix(hint, "remove the link ") {
 				t.Errorf("the hint sends the owner into a release: %q", hint)
 			}
+			// What is offered for removal is a link of the host itself, and
+			// never a file behind one.
+			if rest, ok := strings.CutPrefix(hint, "remove the link that leads from /"); ok {
+				from, _, _ := strings.Cut(rest, " ")
+				if _, ok := tc.links[from]; !ok {
+					t.Errorf("/%s is no link of the host: %q", from, hint)
+				}
+			}
 		})
 	}
 }
@@ -1024,18 +1055,19 @@ func TestUnitEnvDropinFolder(t *testing.T) {
 		folder string
 		make   func(*env)
 		want   string // the reason of the refusal; "" when it is passed over
+		remedy string // "correct or remove it" when empty
 	}{
-		{"a link to nothing", own, link("/srv/gone", own), ""},
-		{"a link to nothing in the release", own, link("/"+BaseDir+"/current/etc/gone", own), ""},
+		{"a link to nothing", own, link("/srv/gone", own), "", ""},
+		{"a link to nothing in the release", own, link("/"+BaseDir+"/current/etc/gone", own), "", ""},
 		{"a link to a regular file", own, func(e *env) {
 			e.write(filepath.Join(e.root, "srv/file"), "x\n", 0o644)
 			e.symlink("/srv/file", own)
-		}, ""},
+		}, "", ""},
 		{"a link below a regular file", own, func(e *env) {
 			e.write(filepath.Join(e.root, "srv/file"), "x\n", 0o644)
 			e.symlink("/srv/file/below", own)
-		}, ""},
-		{"a link to /dev/null", own, link("/dev/null", own), ""},
+		}, "", ""},
+		{"a link to /dev/null", own, link("/dev/null", own), "", ""},
 		{"a fifo", own, func(e *env) {
 			if err := os.MkdirAll(filepath.Join(e.root, filepath.Dir(own)), 0o755); err != nil {
 				e.t.Fatal(err)
@@ -1043,10 +1075,10 @@ func TestUnitEnvDropinFolder(t *testing.T) {
 			if err := syscall.Mkfifo(filepath.Join(e.root, own), 0o644); err != nil {
 				e.t.Fatal(err)
 			}
-		}, ""},
-		{"a loop", own, link("app.service.d", own), "too many levels"},
-		{"a loop of the folder of the type", "run/systemd/system/service.d", link("service.d", "run/systemd/system/service.d"), "too many levels"},
-		{"a climb above the root", own, link("../../../../gone", own), "leads out of the root"},
+		}, "", ""},
+		{"a loop", own, link("app.service.d", own), "too many levels", ""},
+		{"a loop of the folder of the type", "run/systemd/system/service.d", link("service.d", "run/systemd/system/service.d"), "too many levels", ""},
+		{"a climb above the root", own, link("../../../../gone", own), "leads out of the root", ""},
 		{"a folder without permission", own, func(e *env) {
 			if os.Geteuid() == 0 {
 				e.t.Skip("root reads a folder of any mode")
@@ -1057,7 +1089,19 @@ func TestUnitEnvDropinFolder(t *testing.T) {
 				e.t.Fatal(err)
 			}
 			e.t.Cleanup(func() { os.Chmod(dir, 0o755) })
-		}, "permission denied"},
+		}, "permission denied", ""},
+		// previous leads to rel2 after the switch.
+		{"a folder without permission in a release", own, func(e *env) {
+			if os.Geteuid() == 0 {
+				e.t.Skip("root reads a folder of any mode")
+			}
+			dir := filepath.Join(e.relDir(rel2), "etc/gone")
+			if err := os.Mkdir(dir, 0); err != nil {
+				e.t.Fatal(err)
+			}
+			e.t.Cleanup(func() { os.Chmod(dir, 0o755) })
+			e.symlink("/"+BaseDir+"/previous/etc/gone", own)
+		}, "permission denied", "remove the link that leads from /" + own + " to /" + BaseDir + "/releases/" + rel2 + "/etc/gone\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -1082,7 +1126,11 @@ func TestUnitEnvDropinFolder(t *testing.T) {
 			if code != ExitFailed {
 				t.Fatalf("exit %d, want %d\n%s", code, ExitFailed, e.last)
 			}
-			for _, w := range []string{"step 1/9 verify: FAILED: " + CodeUnitEnv, "unit app.service: drop-in folder /" + tc.folder + " cannot be read: ", tc.want, "correct or remove it"} {
+			remedy, named := "correct or remove it", "/"+tc.folder+" cannot be read: "
+			if tc.remedy != "" {
+				remedy, named = tc.remedy, "/"+tc.folder+" (after the switch "
+			}
+			for _, w := range []string{"step 1/9 verify: FAILED: " + CodeUnitEnv, "unit app.service: drop-in folder " + named, tc.want, "; " + remedy} {
 				if !strings.Contains(e.last, w) {
 					t.Errorf("the refusal lacks %q:\n%s", w, e.last)
 				}

@@ -726,7 +726,9 @@ are stopped and decisions stay inhibited, see step 4).
      switch /opt/authority-host/releases/ID/etc/x.env)`: the live release may
      hold another file there. A file of a release is never the owner's to edit
      or create. The message says to remove the link, to set the variable in a
-     drop-in of the host, or to take a release that sets it.
+     drop-in of the host, or to take a release that sets it. When a folder is
+     linked, the link to remove is that of the folder: the paths behind it are
+     files of the live release today, so nothing is removed or added there.
    - A drop-in of the host that is a link to a target that does not exist is
      passed over when no other drop-in of the same name says anything: there
      is none, or it is empty or masked. Beside a drop-in of the same name with
