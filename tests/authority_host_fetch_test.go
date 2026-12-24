@@ -364,6 +364,7 @@ func (f *ahfFix) run(stdin string, args ...string) (string, int) {
 	cmd := f.command(stdin, args...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
 		f.t.Fatal(err)
 	}
@@ -377,8 +378,9 @@ func (f *ahfFix) run(stdin string, args ...string) (string, int) {
 			f.t.Fatalf("the helper did not run: %v", err)
 		}
 		return out.String(), 0
-	case <-time.After(60 * time.Second):
+	case <-time.After(kitScriptPatience):
 		_ = cmd.Process.Kill()
+		<-done // the copying of the output has ended, so the buffer is quiet
 		f.t.Fatalf("the helper did not end:\n%s", out.String())
 	}
 	return "", -1

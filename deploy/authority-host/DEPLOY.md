@@ -683,7 +683,7 @@ logs the `ack`, and never echoes or writes to its log what you typed.
   the tag changed (on the code host, from a device that is not an AI host)
   before you sign.
 
-Ctrl-C at the passphrase prompt ends the run and removes the stage: nothing is signed, and the stage folder, the fetched archive and the work folder are removed, so nothing is kept for `--resume` (the log line ends `interrupted`). To go on later, pull again with `sudo ah-fetch --second-builder-digest HEX ID`, `HEX` typed from the second builder's own output. Ctrl-C at the question `switch to ID now?` does the same, though the stage is signed by then: the run ends (the log line ends `interrupted`) and the signed stage, the fetched archive and the work folder are removed, and nothing is switched; only an answer other than `yes` keeps the signed stage. On `sudo ah-fetch --resume ID`, Ctrl-C at either prompt removes the kept stage, its archive `/var/lib/ah-fetch/ID.tar` and its marker `ID.kept` as well, so the new `sudo ah-fetch --second-builder-digest HEX ID` is not refused as `kept or left`. A stage is kept only when `ssh-keygen` itself fails (a wrong passphrase), the signature or the dry run fails, or you answer the question with anything but `yes`, Ctrl-C not being an answer (see "A kept stage" below).
+Ctrl-C at the passphrase prompt ends the run and removes the stage: nothing is signed, and the stage folder, the fetched archive and the work folder are removed, so nothing is kept for `--resume` (the log line ends `interrupted`). To go on later, pull again with `sudo ah-fetch --second-builder-digest HEX ID`, `HEX` typed from the second builder's own output. Ctrl-C at the question `switch to ID now?` does the same, though the stage is signed by then: the run ends (the log line ends `interrupted`) and the signed stage, the fetched archive and the work folder are removed, and nothing is switched; an answer other than `yes` keeps the signed stage, and so does a dry run whose output could not be shown whole (the run stops before the question). On `sudo ah-fetch --resume ID`, Ctrl-C at either prompt removes the kept stage, its archive `/var/lib/ah-fetch/ID.tar` and its marker `ID.kept` as well, so the new `sudo ah-fetch --second-builder-digest HEX ID` is not refused as `kept or left`. A stage is kept only when `ssh-keygen` itself fails (a wrong passphrase), the signature or the dry run fails, the dry run's output could not be shown whole, or you answer the question with anything but `yes`, Ctrl-C not being an answer (see "A kept stage" below).
 
 #### The options of `ah-fetch`
 
@@ -709,7 +709,7 @@ sh ah-fetch --self-test
 | `--self-test` | Prints the fetch unit's exact line (with the options of `sftp`), the batch, the gate, the stage, sign, verify and switch commands, what `--fetch-only` keeps, the helper's notice after a switch, the id grammar and the tool list, and runs, reads and writes nothing. It runs unprivileged |
 
 **A kept stage.** A stage that was not switched to (you did not type `yes`,
-the passphrase failed, the signature or the dry run failed) is kept on purpose:
+the passphrase failed, the signature or the dry run failed, or the dry run's output could not be shown whole) is kept on purpose:
 its folder under `/var/lib/authority-host/stage`, the archive
 `/var/lib/ah-fetch/ID.tar` and a root-only marker `ID.kept`, which holds the
 archive's SHA-256, the stage's name and the flags. A new run for that `ID` is
@@ -866,7 +866,9 @@ repository: the placeholders below are `seat.example` for the seat's name and
    (`groupadd --system seat-notify`, which the seat's unit names as a
    supplementary group, so it must exist before the first switch even
    without the notifier). In `/etc/authority-host/seat`, write `origin`
-   (`https://seat.example`), `site.caddy` (the site `http://seat.example`
+   (`https://seat.example`; a regular file, not a link, that group and others
+   cannot write and the user `seat` can read, whose first line is the origin),
+   `site.caddy` (the site `http://seat.example`
    that imports `seat`), and one pin file per gate. Start `seat.env` (mode
    0600) from [seat.env.example](seat.env.example). For one named gate use
 
@@ -970,6 +972,16 @@ verify` repeats it; see "When a step fails"). The switch installed on the host
 (`/usr/local/sbin/ah-switch`, step 2) is the one that runs: if it is older than
 the change that added the check it does not look, so make the edit first
 whatever its version.
+
+The seat now takes its origin file by the rules of `internal/ownerlocal`, which
+an older seat did not apply in full. Check
+`/etc/authority-host/seat/origin` for them **before** you switch: it is a regular
+file, not a link, that group and others cannot write, the user `seat` can read
+it, and its first line is the origin. The switch does not look at the file. When
+it breaks a rule, the switch stops the services and the new seat exits 2 at its
+start, so the health check fails. Keep the file to one line while a rollback to
+an older seat is possible: an older seat takes the whole file as the origin and
+refuses to start on a second line.
 
 ## Deploying the notifier
 

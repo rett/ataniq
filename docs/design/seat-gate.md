@@ -4021,9 +4021,11 @@ The owner carries every fingerprint by hand, both ways, at the first exchange.
 - A session that ran out can keep its decision's room for a while. A session
   that ends with a decision challenge pending drops it, so its room is free at
   once (a decision that was sent is never dropped by this). But the seat
-  notices an end by idle time or age only when it next looks at the session (a
+  notices an end by age (12 hours) only when it next looks at the session (a
   request that names it, or its hint stream) or at the next login. Until then
-  the room is held, at most to the end of the challenge's life (5 minutes). A
+  the room is held, at most to the end of the challenge's life (5 minutes). An
+  end by idle time cannot leave it held: every tap marks the session used and a
+  challenge lives 5 minutes at most, less than the 30 minutes of idle time. A
   restart of the seat forgets its sessions and that room together; the
   daemon's own challenge then ends with its life.
 - The owner's abandoned logins cost room too. An unanswered login challenge,
