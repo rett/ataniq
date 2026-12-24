@@ -46,7 +46,9 @@ witness before the render broker. They are in the waiver's `builds` as
 `ataniq-render` and `ataniq-render-witness`, both or neither: `ataniqd
 activation set-builds` takes the two new flags `--ataniq-render HEX` and
 `--ataniq-render-witness HEX` beside the six it had, and a waiver from before
-the pair gains both at its next deploy.
+the pair gains both at its next deploy. The kit also queries and restarts the
+egress proxy's service, `ataniq-dev-render-egress.service`, only when it was
+already running, after the render broker.
 
 For the release seat's account, units, guard, origin and pins, follow the
 steps printed by `seat-kit.sh` in [The seat kit](#the-seat-kit).
@@ -266,10 +268,10 @@ For an active daemon, first check the
 configuration leaves required controls off and fails after replacement.
 Resolve a failed daemon or incompatible store before deploying.
 
-When the dev render broker or render witness is running, have the owner
-install or renew its waiver before `deploy.sh --run`. The helper checks the
-waiver before staging, at the start of install, and immediately before the
-first rename. If the waiver expires while the helper prepares the files or
+When the dev render broker, the render witness or the egress proxy is running,
+have the owner install or renew its waiver before `deploy.sh --run`. The helper
+checks the waiver before staging, at the start of install, and immediately
+before the first rename. If the waiver expires while the helper prepares the files or
 runs the help probe, install exits 2 and leaves the installed files in place.
 Renewal can extend the waiver up to the build’s dev sunset.
 
@@ -353,6 +355,16 @@ that running relay by hand as root on the scratch machine.
 systemctl restart ataniq-dev-render-anchor-relay.service
 ```
 
+A deploy restarts a running egress proxy service after the render units. It
+never restarts the proxy's socket unit, which holds the host port across the
+deploy. Before a rollback deploy to a build whose managed policy has no egress
+proxy, stop the egress socket and its service as root on the scratch machine,
+or the restarted service refuses at its start and the smoke check can fail:
+
+```sh
+systemctl stop ataniq-dev-render-egress.socket ataniq-dev-render-egress.service
+```
+
 The seat is judged by its Go build information, by the same function
 `judge_seat` in both scripts, and never by searching its bytes for lines of
 text: `deploy.sh` judges the built seat at step 5, before anything is copied,
@@ -395,17 +407,18 @@ One item per line, exactly:
 
 - `helper-sha256 HEX`: the sha256 of the helper's own file, first in every
   mode;
-- `check: ok` means the daemon, seat and both render units have settled.
-  If either render unit is active,
-  the helper also read the UTC clock and checked the waiver's signing
+- `check: ok` means the daemon, the seat, both render units and the egress
+  proxy's service have settled. If a render unit or the egress proxy's service
+  is active, the helper also read the UTC clock and checked the waiver's signing
   window, expiry and dev sunset.
 - `installed NAME HEX`: eleven lines, in order;
 - `pin digests written`;
 - `pin waiver written` or `pin waiver absent`;
-- `unit UNIT BEFORE AFTER ACTION`: six lines, the home, the launcher, the
-  daemon, the seat (`ataniq-dev-seat.service`), the render witness and the
+- `unit UNIT BEFORE AFTER ACTION`: seven lines, the home, the launcher,
+  the daemon, the seat (`ataniq-dev-seat.service`), the render witness, the
   render broker (`ataniq-dev-render-witness.service` and
-  `ataniq-dev-render.service`); BEFORE and AFTER are the
+  `ataniq-dev-render.service`) and the egress proxy's service
+  (`ataniq-dev-render-egress.service`); BEFORE and AFTER are the
   active states read by a state query that succeeded in full (before the
   first rename and after the restarts); ACTION is `restarted`,
   `would-restart` (self-test only), `not-active` or `not-installed`;
@@ -442,17 +455,18 @@ The helper's refusal codes:
   the seat is judged by its Go build information section `.go.buildinfo`,
   found by the ELF section headers: the command `ataniq/cmd/ataniq-seat`,
   linux/amd64, `-buildmode=exe`, `CGO_ENABLED=0`, `-trimpath`, no tag;
-- `waiver`: with an active render service, the clock read failed or returned
-  an invalid UTC timestamp, or the waiver was empty, spanned multiple lines,
-  or had a missing, unparsable or duplicate `not_after` or `signed_at`.
+- `waiver`: with an active render service or egress proxy service, the clock
+  read failed or returned an invalid UTC timestamp, or the waiver was empty,
+  spanned multiple lines, or had a missing, unparsable or duplicate
+  `not_after` or `signed_at`.
   During install this code also means `set-builds` failed, timed out or
   printed nothing, its output changed more than it may (`waiver changed`),
   or the epoch is the largest (`waiver epoch-max`);
-- `waiver-stale`: a render service is loaded and active and the waiver is
-  absent, the clock is more than five minutes before `signed_at`,
-  its `not_after` has been reached, or the dev sunset has been
+- `waiver-stale`: a render service or the egress proxy's service is loaded and
+  active and the waiver is absent, the clock is more than five minutes before
+  `signed_at`, its `not_after` has been reached, or the dev sunset has been
   reached. The detail names the failed check. Before `deploy.sh --run`,
-  renew an expired waiver if either render service is running.
+  renew an expired waiver if one of these services is running.
 - `legacy-rollback`: a candidate failed a required help check for the gate
   files or a marked journal, or the helper could not check the folder.
   The detail names the gate, the control journal or the seat journal.
@@ -460,8 +474,9 @@ The helper's refusal codes:
   metadata check or could not be inspected.
 - `interrupted`: a signal arrived before installation;
 - `unit-state`: a unit state query failed or the unit has not settled.
-  The helper checks the daemon, seat and two render units in check mode and all six units
-  in install mode. It confirms the daemon state again before replacement.
+  The helper checks the daemon, the seat, the two render units and the egress
+  proxy's service in check mode and all seven units in install mode. It
+  confirms the daemon state again before replacement.
   Each state query reads `LoadState` and `ActiveState`. The helper judges its
   exit status and its output: a query that failed (`UNIT the state query
   failed`), or was cut short, or said a key twice or anything outside the
