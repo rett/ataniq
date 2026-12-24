@@ -194,7 +194,10 @@ func stepTestRun(t *testing.T, sink *followStepSink, frames []wire.Frame) (frame
 		}
 	}
 	before := len(sink.calls)
-	return s, s.apply(sink, frames[len(frames)-1]), before
+	// The call comes first: an expression list does not order it against the
+	// read of s.
+	got := s.apply(sink, frames[len(frames)-1])
+	return s, got, before
 }
 
 // The step holds every rule by which the live view takes the holder's frames.
