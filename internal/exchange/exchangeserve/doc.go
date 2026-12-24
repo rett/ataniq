@@ -1,0 +1,92 @@
+// Package exchangeserve is the checked start: the program that serves one
+// connection of the exchange on the side of a managed lead's clone.
+//
+// # Where it runs
+//
+// A unit installed by root listens on a Unix socket. For each connection it
+// starts, as the lead's account and inside a bubblewrap view with no /proc
+// and no network, one program that calls [Run] with the connection as its
+// standard input and output. In the view /usr and the lead's tree (at
+// /ataniq/clone/PROJECT) are read-only. The view's own root folder (with the
+// folders on the way to the tree) and the small /dev are memory folders of
+// the instance, empty of host files and gone when it ends; the process can
+// write there, and the unit's memory limit counts what it writes. Not
+// everything in the view is read-only. Run checks its view, walks the clone
+// and measures it, and only then replaces the process with git-upload-pack.
+//
+// The unit hands the socket over in blocking mode, and a blocking
+// descriptor takes no deadline. So the time limit of the hello does not rest
+// on a deadline of the file: before each one-byte read Run polls the
+// descriptor with the time left. The final step puts the descriptor in
+// blocking mode (it may arrive non-blocking in a test), so git always takes
+// it over blocking.
+//
+// # The checks, in order
+//
+// Each failure writes the refused answer of exchangewire to the connection,
+// the one line "refused CODE" to the error stream, and returns 1. A Config
+// that is not valid, a Clone that is not ROOT/ataniq/clone/PROJECT included,
+// is refused with the code internal and returns 2.
+//
+//  1. account: the effective user id is not 0 and is the owner of the Clone
+//     folder.
+//  2. listener: the input is a connected Unix stream socket and the output
+//     is the same socket (same device and inode).
+//  3. hello: one line within 5 seconds, read one byte at a time, at most 160
+//     bytes. A line outside the form is refused with hello, another protocol
+//     number with version, another project or role than the configured one
+//     with project.
+//  4. view: the root folder holds exactly usr, bin, lib, lib64, dev and
+//     ataniq; ataniq holds exactly clone; clone holds exactly the project's
+//     name, a real folder on a mount with the read-only flag. So /proc,
+//     /etc, /home, /run and /tmp are shown absent on every connection.
+//  5. network: every network interface is a loopback device. A list that
+//     cannot be read is a refusal.
+//  6. hostile-tree: the clone passes clonecheck.
+//  7. source-size: the clone's .git/objects is at most MaxSource bytes and
+//     2 000 000 entries ([safefs.Root.TreeSize]). A walk that fails for
+//     another reason than a limit, as a walk may while the lead writes an
+//     object, is tried again, three walks in all; when the third fails too
+//     the code is hostile-tree.
+//  8. git: /usr/bin/git-upload-pack is there and may be executed, checked
+//     in both modes so that a measure shows it too.
+//  9. A measure is answered with the size line and returns 0. A pack is
+//     answered with the ok line, writes "served pack project=P role=R
+//     source=N" to the error stream and replaces the process with
+//     /usr/bin/git-upload-pack --strict --timeout=60 CLONE/.git, with a fixed
+//     environment (see [Run]), the socket as its standard input and output
+//     and /dev/null as its error stream. After the ok line only git writes
+//     to the socket: a start that still fails writes "refused git" to the
+//     error stream alone and returns 1. The --timeout of git-upload-pack
+//     does not bound a silent caller under protocol version 2 (tried with
+//     git 2.56: it waits for the end of the caller's stream); the
+//     launcher's idle limit and the unit's limits do.
+//
+// # What it writes
+//
+// No line that Run writes holds a path, a name or a byte of the clone: the
+// connection gets the lines of exchangewire and the error stream gets the
+// fixed lines above, whose only words from outside are the configured
+// project and role and the counted size. Git's error stream never reaches
+// the error stream of Run: git quotes repository text in its errors, and a
+// lead can write a secret there.
+//
+// # What it does not check
+//
+// The caller's account is not checked here, on purpose. Inside a user
+// namespace the peer's user id may not read as itself, and the door is the
+// socket: its owner and mode decide who may connect. The launcher of the
+// collecting side checks the listener's account the other way.
+//
+// # The fields for tests
+//
+// Every outside fact that Run uses is taken through an exported field of
+// [Config] that only tests set and whose zero value means the real fact:
+// ViewRoot (the view's root folder), ReadOnly (the mount flags of the
+// clone), Interfaces (the list of network interfaces), Geteuid (the
+// effective user id), CheckSocket (the socket test of the input and output),
+// HelloTimeout (the clock of the hello), CanExec (the check of the program)
+// and Exec (the final step). They are exported so that the end-to-end test
+// of a command, in another package, can run Run for each connection of a
+// test listener. A command sets none of them.
+package exchangeserve
