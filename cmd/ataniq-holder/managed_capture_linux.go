@@ -39,11 +39,18 @@ package main
 // group and no other user), and the capture folder is made below that handle
 // when it is absent (captureFolderMode, never following a link) and checked in
 // every case (captureFolderOwner, a folder writable by no group and no other
-// user). A wrong folder is no capture, with one code line. The recorder then
-// makes the launch's own folder, which it refuses when it exists.
+// user). A wrong folder is no capture, with one code line. The capture
+// folder's checked descriptor is kept, and the recorder makes the launch's own
+// folder relative to it (screenrec's OpenAt), so a folder put at the capture
+// folder's path after the check is never written in. The recorder refuses a
+// launch's folder that exists.
+//
+// The start and the end of the part exclude each other: a start that the seam
+// left running past its wait either opened the recorder before the end, which
+// then waits for it, or opens nothing.
 //
 // One recorder per folder at a time: the holder holds it because each
-// recorder writes only into its own launch's folder, which screenrec's Open
+// recorder writes only into its own launch's folder, which screenrec's OpenAt
 // makes exclusively (it refuses one that exists), so two recorders can never
 // share one, and a holder runs one launch with one part of each name. The
 // segment recorder of package recorder, which keeps per-folder state in the
@@ -51,7 +58,6 @@ package main
 
 import (
 	"errors"
-	"path"
 	"strings"
 	"sync"
 	"time"
@@ -99,8 +105,12 @@ const (
 	// captureRecorder: the recorder could not make the launch's folder (one
 	// that exists among the reasons); nothing is recorded.
 	captureRecorder = "capture-recorder"
-	// captureStopped: the recorder stopped early (a bound or a failed write).
+	// captureStopped: the recorder stopped early (a bound or a failed write),
+	// or could not write the count of dropped items at the end.
 	captureStopped = "capture-stopped"
+	// captureScreensFull: the recorder wrote the most screens a recording
+	// keeps and takes no more; the titles and payloads go on.
+	captureScreensFull = "capture-screens-full"
 	// captureLate: the recorder had not finished at the end's deadline.
 	captureLate = "capture-late"
 )
@@ -117,6 +127,11 @@ type captureSettings struct {
 	started func(*screenrec.Recorder)
 	// counterEvery replaces captureCounterInterval when above zero.
 	counterEvery time.Duration
+	// beforeStart is called first in the start, before its lock;
+	// beforeOpen after the folders are checked and before the recorder
+	// makes the launch's folder; startDone as the start returns, after its
+	// lock.
+	beforeStart, beforeOpen, startDone func()
 }
 
 var captureConfig captureSettings
@@ -133,7 +148,13 @@ type capture struct {
 	tracker *osc7501.Tracker
 	rec     *screenrec.Recorder // nil without the switch
 
+	// mu is held by the start from before it looks at ended until the
+	// recorder's watch has begun or the capture is off, and by the end while
+	// it sets ended and reads watched: so a start the seam left running late
+	// either opened before the end, which then waits for its watch, or sees
+	// ended and opens nothing.
 	mu      sync.Mutex
+	ended   bool            // the end has run: a later start opens nothing
 	watched <-chan struct{} // closed when the recorder's watch has returned
 }
 
@@ -143,7 +164,9 @@ func prepareCapture(cfg *session.Config, l partLaunch) (partSteps, error) {
 	c := &capture{launch: l, set: captureConfig, tracker: &osc7501.Tracker{}}
 	hook := injectbridge.Hook(c.tracker, nil)
 	if captureSwitchOn(l.Root, l.Layout.RecordingSwitchDir, l.Record.Key.Project, c.set.rootUID) && captureIntent(l.Record.LaunchIntent) {
-		rc := screenrec.Config{Logf: func(string, ...any) { l.Note(captureStopped) }}
+		// The recorder's lines are not logged, since they are text: only
+		// the word of their kind is.
+		rc := screenrec.Config{OnLog: func(k screenrec.LogKind) { l.Note(captureLogWord(k)) }}
 		if c.set.tweak != nil {
 			c.set.tweak(&rc)
 		}
@@ -156,8 +179,35 @@ func prepareCapture(cfg *session.Config, l partLaunch) (partSteps, error) {
 	return partSteps{start: c.start, end: c.end}, nil
 }
 
+// captureLogWord is the code word of a line of the recorder's log.
+func captureLogWord(k screenrec.LogKind) string {
+	if k == screenrec.LogScreensEnded {
+		return captureScreensFull
+	}
+	return captureStopped
+}
+
 // start copies the counters and, with the switch on, opens the recorder.
+//
+// The counters reach the final record and the exit event only as the pump
+// copied them: the session takes its counters for both before its Done
+// closes, and the pump stops at Done, while the part's end runs only after the
+// session is closed. So a last copy in the end would reach neither, and the
+// session offers no step before its record. The increases of up to one
+// interval (captureCounterInterval) before the session's end may be missing
+// from the record.
 func (c *capture) start(st partStart) error {
+	if c.set.startDone != nil {
+		defer c.set.startDone()
+	}
+	if c.set.beforeStart != nil {
+		c.set.beforeStart()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ended {
+		return nil
+	}
 	pump := &counterPump{tracker: c.tracker, sess: st.Session, stopped: make(chan struct{})}
 	every := c.set.counterEvery
 	if every <= 0 {
@@ -168,34 +218,41 @@ func (c *capture) start(st partStart) error {
 		return nil
 	}
 	l := st.Launch
-	dir, err := captureDir(l.Root, l.Layout.RecordingsDir, l.Record.Key.Project, c.set.rootUID)
+	cfd, err := captureDir(l.Root, l.Layout.RecordingsDir, l.Record.Key.Project, c.set.rootUID)
 	if err != nil {
 		c.rec.Close()
 		l.Note(captureFolder)
 		return nil
 	}
-	watched, err := startRecorder(c.rec, path.Join(dir, l.Record.LaunchIntent), st.Session, c.set.started)
+	// The launch's folder is made in the capture folder that was checked,
+	// by its descriptor, whatever its path names by now.
+	defer unix.Close(cfd)
+	if c.set.beforeOpen != nil {
+		c.set.beforeOpen()
+	}
+	open := func() error { return c.rec.OpenAt(cfd, l.Record.LaunchIntent) }
+	watched, err := startRecorder(c.rec, open, st.Session, c.set.started)
 	if err != nil {
 		// Open's error names a step and an errno; it is not logged.
 		l.Note(captureRecorder)
 		return nil
 	}
-	c.mu.Lock()
 	c.watched = watched
-	c.mu.Unlock()
 	l.Note(captureOn)
 	return nil
 }
 
 // end waits, until the deadline, for the recorder's last look at the pane and
-// its writer, or closes a recorder that never opened.
+// its writer, or closes a recorder that never opened. A start that has not
+// opened by then opens nothing.
 func (c *capture) end(deadline time.Time) {
+	c.mu.Lock()
+	c.ended = true
+	watched := c.watched
+	c.mu.Unlock()
 	if c.rec == nil {
 		return
 	}
-	c.mu.Lock()
-	watched := c.watched
-	c.mu.Unlock()
 	if watched == nil {
 		c.rec.Close()
 		return
@@ -265,42 +322,42 @@ func captureSwitchOn(root, dir, key string, rootUID uint32) bool {
 }
 
 // captureDir checks the folders of the project's capture and returns the
-// capture folder's path. The recordings folder (root and dir as the layout
-// names it) is opened without following a link and must be owned by rootUID;
-// the project's folder key is opened below it and must be the holder's own;
-// the capture folder is made below that handle when absent, mode
-// captureFolderMode, and must be the holder's own; each is a folder writable
-// by no group and no other user. Its error names nothing.
-func captureDir(root, dir, key string, rootUID uint32) (string, error) {
+// capture folder's checked descriptor, which the caller closes. The
+// recordings folder (root and dir as the layout names it) is opened without
+// following a link and must be owned by rootUID; the project's folder key is
+// opened below it and must be the holder's own; the capture folder is made
+// below that handle when absent, mode captureFolderMode, and must be the
+// holder's own; each is a folder writable by no group and no other user. Its
+// error names nothing.
+func captureDir(root, dir, key string, rootUID uint32) (int, error) {
 	if dir == "" || !captureKey(key) {
-		return "", errCaptureFolder
+		return -1, errCaptureFolder
 	}
-	recordings := hostJoin(root, dir)
 	self := uint32(unix.Geteuid())
-	rfd, err := openFolder(unix.AT_FDCWD, recordings, rootUID)
+	rfd, err := openFolder(unix.AT_FDCWD, hostJoin(root, dir), rootUID)
 	if err != nil {
-		return "", err
+		return -1, err
 	}
 	defer unix.Close(rfd)
 	pfd, err := openFolder(rfd, key, self)
 	if err != nil {
-		return "", err
+		return -1, err
 	}
 	defer unix.Close(pfd)
 	err = unix.Mkdirat(pfd, captureFolderName, captureFolderMode)
 	if err != nil && !errors.Is(err, unix.EEXIST) {
-		return "", errCaptureFolder
+		return -1, errCaptureFolder
 	}
 	made := err == nil
 	cfd, err := openFolder(pfd, captureFolderName, self)
 	if err != nil {
-		return "", err
+		return -1, err
 	}
-	defer unix.Close(cfd)
 	// A folder made here gets exactly the mode, without the setgid bit it
 	// takes from a project's folder of mode 2750.
 	if made && unix.Fchmod(cfd, captureFolderMode) != nil {
-		return "", errCaptureFolder
+		unix.Close(cfd)
+		return -1, errCaptureFolder
 	}
-	return path.Join(recordings, key, captureFolderName), nil
+	return cfd, nil
 }

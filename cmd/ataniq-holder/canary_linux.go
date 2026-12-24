@@ -779,7 +779,7 @@ func (m *canaryMode) recorderConfig(out holderOut) screenrec.Config {
 // begins, as it always has: startRecorder calls it as its started.
 func (m *canaryMode) startRecording(sess *session.Session) {
 	out := holderOut{m.d.stderr}
-	watched, err := startRecorder(m.rec, m.cfg.mode.recordDir, sess, func(rec *screenrec.Recorder) {
+	watched, err := startRecorder(m.rec, func() error { return m.rec.Open(m.cfg.mode.recordDir) }, sess, func(rec *screenrec.Recorder) {
 		out.line("recording screens to %s", screenrec.DirName)
 		if m.d.canary.recorderStarted != nil {
 			m.d.canary.recorderStarted(rec)

@@ -8,11 +8,15 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"ataniq/internal/assignment"
+	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/inject/osc7501"
 	"ataniq/internal/leadholder/eventlog"
@@ -20,6 +24,7 @@ import (
 	"ataniq/internal/leadholder/screenrec"
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
+	"ataniq/internal/unitid"
 )
 
 // The tests of the dev launch build's capture part (managed_capture_linux.go):
@@ -230,19 +235,23 @@ func TestManagedCaptureFolder(t *testing.T) {
 			}
 			var before unix.Stat_t
 			hadCapture := unix.Lstat(p.capture, &before) == nil
-			dir, err := captureDir(root, lay.RecordingsDir, "demo", uid)
+			fd, err := captureDir(root, lay.RecordingsDir, "demo", uid)
 			if c.ok {
-				if err != nil || dir != p.capture {
-					t.Fatalf("captureDir: %q, %v; want %q", dir, err, p.capture)
+				if err != nil || fd < 0 {
+					t.Fatalf("captureDir: %d, %v; want the capture folder", fd, err)
 				}
-				var st unix.Stat_t
+				defer unix.Close(fd)
+				var st, got unix.Stat_t
 				if err := unix.Lstat(p.capture, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Mode&0o7777 != captureFolderMode && !hadCapture {
 					t.Errorf("the capture folder has the mode %o: %v", st.Mode, err)
 				}
+				if err := unix.Fstat(fd, &got); err != nil || got.Dev != st.Dev || got.Ino != st.Ino {
+					t.Errorf("the descriptor is not the capture folder's: %v", err)
+				}
 				return
 			}
-			if err == nil || dir != "" {
-				t.Fatalf("captureDir: %q, %v; want a refusal", dir, err)
+			if err == nil || fd != -1 {
+				t.Fatalf("captureDir: %d, %v; want a refusal", fd, err)
 			}
 			if strings.Contains(err.Error(), root) {
 				t.Errorf("the refusal names a path: %v", err)
@@ -255,16 +264,29 @@ func TestManagedCaptureFolder(t *testing.T) {
 	}
 }
 
+// captureStepWait is the seam's wait for the steps in the capture's tests, so
+// that a loaded host does not make the capture's start late: the bounds of
+// the seam are the seam's tests' (managed_seam_linux_test.go).
+const captureStepWait = 10 * time.Second
+
+// withStepWait sets the seam's wait for the steps for the test.
+func withStepWait(t *testing.T, d time.Duration) {
+	old := partStepWait
+	partStepWait = d
+	t.Cleanup(func() { partStepWait = old })
+}
+
 // captureRig is a serve rig whose start the fake RunHolder releases, with the
-// dev launch build's own parts, root's uid the test user's and quick
-// counters. Its slave is raw, so that a reply of the holder can be read as it
-// is.
+// dev launch build's own parts, root's uid the test user's, quick counters and
+// captureStepWait. Its slave is raw, so that a reply of the holder can be read
+// as it is. A test may change captureConfig before the rig serves.
 func captureRig(t *testing.T, started func(*screenrec.Recorder)) *srig {
 	t.Helper()
 	f := newMFix(t)
 	r := newSRig(t, f)
 	r.start, r.serveEndsWithSession = releaseStart, true
 	withCapture(t, captureSettings{rootUID: uint32(os.Geteuid()), counterEvery: 10 * time.Millisecond, started: started})
+	withStepWait(t, captureStepWait)
 	tio, err := unix.IoctlGetTermios(int(r.slave.Fd()), unix.TCGETS)
 	if err != nil {
 		t.Fatal(err)
@@ -447,5 +469,159 @@ func TestManagedCaptureLaunchFolderThere(t *testing.T) {
 	}
 	if ents, _ := os.ReadDir(there); len(ents) != 0 {
 		t.Errorf("the launch's folder holds %v", ents)
+	}
+}
+
+// TestManagedCaptureFolderReplaced: a capture folder that is renamed away and
+// replaced by another after the check and before the recorder makes the
+// launch's folder still gets the launch's folder, the checked one, and the
+// replacement gets nothing.
+func TestManagedCaptureFolderReplaced(t *testing.T) {
+	r := captureRig(t, nil)
+	key := r.base.Key.Project
+	switchOn(t, r.root, key)
+	proj := projectFolder(t, r.root, key)
+	capture, checked := filepath.Join(proj, captureFolderName), filepath.Join(proj, "checked")
+	captureConfig.beforeOpen = func() {
+		if err := os.Rename(capture, checked); err != nil {
+			t.Error(err)
+		}
+		if err := os.Mkdir(capture, 0o700); err != nil {
+			t.Error(err)
+		}
+	}
+	releasedRun(t, r)
+	if got := capturePartLines(r); !slices.Equal(got, []string{captureOn}) {
+		t.Errorf("the capture's lines are %v, want %q", got, captureOn)
+	}
+	if ents, err := os.ReadDir(capture); err != nil || len(ents) != 0 {
+		t.Errorf("the folder put at the capture folder's path holds %v: %v", ents, err)
+	}
+	if _, err := os.Stat(filepath.Join(checked, r.base.LaunchIntent, screenrec.ReadmeName)); err != nil {
+		t.Errorf("the checked folder has no launch's folder: %v", err)
+	}
+}
+
+// TestManagedCaptureStartAfterEnd: a start that the seam left running past its
+// wait, and that goes on only after the session ended and the part's end
+// returned, opens nothing: no recorder, no capture folder and no capture-on.
+func TestManagedCaptureStartAfterEnd(t *testing.T) {
+	var opened atomic.Bool
+	r := captureRig(t, func(*screenrec.Recorder) { opened.Store(true) })
+	key := r.base.Key.Project
+	switchOn(t, r.root, key)
+	proj := projectFolder(t, r.root, key)
+	withStepWait(t, 20*time.Millisecond)
+	release, done := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	let := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(let)
+	captureConfig.beforeStart = func() { <-release }
+	captureConfig.startDone = func() { close(done) }
+	releasedRun(t, r)
+	let()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the late start did not return")
+	}
+	if opened.Load() {
+		t.Error("the late start opened the recorder after the end")
+	}
+	if ents, _ := os.ReadDir(proj); len(ents) != 0 {
+		t.Errorf("the project's folder holds %v", ents)
+	}
+	if got, want := capturePartLines(r), []string{"start-" + partLate}; !slices.Equal(got, want) {
+		t.Errorf("the capture's lines are %v, want %q", got, want)
+	}
+}
+
+// TestManagedCaptureIntent: with the switch on, a launch intent that cannot
+// name a folder (of a wrong length, in upper case, with a slash) is no
+// capture: the one line is capture-off and no folder is made. A good intent
+// is the control.
+func TestManagedCaptureIntent(t *testing.T) {
+	good := strings.Repeat("0a", unitid.IntentLen/2)
+	for _, c := range []struct {
+		name, intent string
+		on           bool
+	}{
+		{name: "good", intent: good, on: true},
+		{name: "short", intent: good[1:]},
+		{name: "long", intent: good + "0"},
+		{name: "upper case", intent: strings.ToUpper(good)},
+		{name: "a slash", intent: "0/" + good[2:]},
+		{name: "a parent", intent: "../" + good[3:]},
+		{name: "empty"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := capRoot(t)
+			switchOn(t, root, "demo")
+			proj := projectFolder(t, root, "demo")
+			withCapture(t, captureSettings{rootUID: uint32(os.Geteuid())})
+			var notes []string
+			l := partLaunch{
+				Root: root, Layout: hostlayout.Current(),
+				Record: launchrec.Verified{Record: launchrec.Record{Key: assignment.Key{Project: "demo"}, LaunchIntent: c.intent}},
+				Note:   func(code string) { notes = append(notes, code) },
+			}
+			var cfg session.Config
+			steps, err := prepareCapture(&cfg, l)
+			if err != nil || len(cfg.OSC) != 1 || steps.start == nil || steps.end == nil {
+				t.Fatalf("prepare: %v, %d hooks", err, len(cfg.OSC))
+			}
+			steps.end(time.Now().Add(time.Second))
+			want := []string{captureOff}
+			if c.on {
+				want = nil
+			}
+			if !slices.Equal(notes, want) {
+				t.Errorf("the capture's lines are %v, want %v", notes, want)
+			}
+			if ents, _ := os.ReadDir(proj); len(ents) != 0 {
+				t.Errorf("the project's folder holds %v", ents)
+			}
+		})
+	}
+}
+
+// TestManagedCaptureScreensFull: the recorder's line that the screens ended is
+// capture-screens-full, not capture-stopped, and its text is not logged.
+func TestManagedCaptureScreensFull(t *testing.T) {
+	if captureLogWord(screenrec.LogScreensEnded) != captureScreensFull || captureLogWord(screenrec.LogStopped) != captureStopped {
+		t.Fatal("the words of the recorder's lines are wrong")
+	}
+	opened := make(chan struct{})
+	r := captureRig(t, func(*screenrec.Recorder) { close(opened) })
+	captureConfig.tweak = func(c *screenrec.Config) {
+		c.MaxPairs, c.PairInterval, c.Settle, c.PollInterval = 1, 10*time.Millisecond, 10*time.Millisecond, 5*time.Millisecond
+	}
+	key := r.base.Key.Project
+	switchOn(t, r.root, key)
+	projectFolder(t, r.root, key)
+	r.serving()
+	r.open(serve.ProvenAgreement)
+	<-r.started
+	select {
+	case <-opened:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the recorder did not open; the capture's lines are %v", capturePartLines(r))
+	}
+	for _, s := range []string{"the first screen\r\n", "\x1b[2J\x1b[Hthe second screen\r\n", "\x1b[2J\x1b[Hthe third screen\r\n"} {
+		if _, err := r.slave.Write([]byte(s)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	r.slave.Close()
+	r.endedWith(exitOK, "", "")
+	if got := capturePartLines(r); !slices.Equal(got, []string{captureOn, captureScreensFull}) {
+		t.Errorf("the capture's lines are %v, want %q and %q", got, captureOn, captureScreensFull)
+	}
+	for _, e := range r.events() {
+		b, _ := json.Marshal(e)
+		if strings.Contains(string(b), "no more screens") || strings.Contains(string(b), "first screen") {
+			t.Errorf("an event line holds the recorder's text or a captured byte: %s", b)
+		}
 	}
 }

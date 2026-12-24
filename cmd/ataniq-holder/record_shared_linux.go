@@ -46,14 +46,14 @@ func recordingHook(h session.OSCHook, rec *screenrec.Recorder) session.OSCHook {
 	return h
 }
 
-// startRecorder makes the recording's folder dir with rec's Open, calls
-// started, when it is set, and watches the session's pane until the session
-// is over, in a goroutine of its own. It returns the channel that closes when
-// the watch has returned, its writer done, or Open's error, which names a step
-// and an errno and never a path; then nothing is recorded and started is not
-// called. It writes no line.
-func startRecorder(rec *screenrec.Recorder, dir string, sess *session.Session, started func(*screenrec.Recorder)) (<-chan struct{}, error) {
-	if err := rec.Open(dir); err != nil {
+// startRecorder makes the recording's folder with open, which is rec's Open
+// or OpenAt, calls started, when it is set, and watches the session's pane
+// until the session is over, in a goroutine of its own. It returns the channel
+// that closes when the watch has returned, its writer done, or open's error,
+// which names a step and an errno and never a path; then nothing is recorded
+// and started is not called. It writes no line.
+func startRecorder(rec *screenrec.Recorder, open func() error, sess *session.Session, started func(*screenrec.Recorder)) (<-chan struct{}, error) {
+	if err := open(); err != nil {
 		return nil, err
 	}
 	if started != nil {
