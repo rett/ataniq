@@ -16,7 +16,9 @@
 # With --memory-dir and --memory-list it also copies the listed memory files of
 # that folder into OUT/memory and writes their hashes as OUT/memory.sha256, whose
 # own SHA-256 is the digest the owner is shown. It copies no file that the list
-# does not name, prints no content of one, and prints no step for them yet.
+# does not name, prints no content of one, and prints two more steps before the
+# sign-in: memory-list, which shows the owner the list and its digest, and
+# memory-seed, which copies the files into the new lead's config folder, once.
 #
 # The agent is the stand-in (the default) or, with --agent claude, a real
 # Claude Code lead of one pinned build, with the settings and the guard hook of
@@ -254,7 +256,8 @@ K_CLAUDE_COLORTERM=truecolor # terminal.colorterm of canary pass B
 K_CLAUDE_LANG=C.UTF-8 # terminal.lang of canary pass B
 K_CLAUDE_WORK_INSIDE=/work # internal/leadsandbox/profile WorkRootInside; the lead's tree is WorkRootInside/PROJECT, the folder that the trust entry names
 # The steps of the Claude lead, in the form of K_WHO: its sixteen, the seven of
-# the sign-in, the four of the renewal and the four of the capture
+# the sign-in, the two of the memory (K_MEMORY_IDS), which only --memory-dir and
+# --memory-list print, the four of the renewal and the four of the capture
 # (K_CAPTURE_IDS), which only --capture-disposable prints. Two more words say
 # who types a step: root, owner (a root step that only the owner types, on
 # every host) and owner (the owner, with no command on the host).
@@ -269,6 +272,8 @@ check lead
 prepare root, lead
 off-check root, lead
 trust root, lead
+memory-list lead
+memory-seed root, lead
 account owner
 sign-in root, owner
 sign-in-check root, owner
@@ -306,6 +311,7 @@ K_MEMORY_NAMES=128
 K_MEMORY_NAME_BYTES=100
 K_MEMORY_FILE_BYTES=65536
 K_MEMORY_ALL_BYTES=1048576
+K_MEMORY_IDS='memory-list memory-seed' # the steps only the two memory options print
 K_MEMORY_INDEX=MEMORY.md # the index the client reads first: without it the other files are never found
 
 # The steps of the update mode, in the form of K_WHO. The agent step is printed
@@ -342,7 +348,7 @@ AGENT=''
 AGENT_SRC=''
 TASK_FILE=''
 # The two memory options' values, or what stands in for them in the self-test.
-# An empty MEMORY_LIST means the option is off.
+# An empty MEMORY_LIST means the option is off, for the memory steps too.
 MEMORY_DIR=''
 MEMORY_LIST=''
 # --capture-disposable's value: the capture steps print only when it is set.
@@ -1432,6 +1438,7 @@ set_placeholders() {
   S_PROJECT=PROJECT S_WS=WORKSPACE S_WU=WORKLOAD S_WUID=WORKLOAD_UID S_WGID=WORKLOAD_GID S_HUID=HOLDER_UID
   S_MANIFEST_SHA=MANIFEST_SHA256 S_INS_SHA=INSTRUCTION_SHA256 S_FILE_SHA=SKILL_SHA256
   S_UPSTREAM=UPSTREAM S_BRANCH=BRANCH S_PASTA=PASTA S_OUT=OUT S_HEX=HEX S_LUID=LEAD_UID S_LGID=LEAD_GID
+  S_MEM_SHA=MEMORY_SHA256
 }
 
 set_step_values() {
@@ -1588,6 +1595,7 @@ steps() {
     cmd "$S_W ls -A $_cfg"
     step trust "write the lead's first-run entry as the workload user: onboarding is done and the tree $_trusted is trusted. The command makes the file only if it does not exist. If it fails, the folder is not new: stop and report, and never overwrite the file."
     cmd "$S_W sh -c 'set -C && printf \"%s\\n\" \"\$1\" > \"\$0\"' $_cfg/.claude.json '{\"hasCompletedOnboarding\":true,\"projects\":{\"$_trusted\":{\"hasTrustDialogAccepted\":true}}}'"
+    [ -z "$MEMORY_LIST" ] || memory_steps
     step account "the owner, before the sign-in, on the account's own settings page: find the list that shows this account's logins one by one, so that one of them can be ended alone. The login of a Claude lead is one of the Claude Code entries there. It is not a web, desktop or phone session. The list was last seen under Settings, Account, Where you're logged in. If it shows no Claude Code entries, look under Settings, Claude Code, where each has a trash can. Write down the Claude Code entries that are there now. If the page has no such list, or cannot end one login alone, stop, do not sign in, and tell the lead. Note the time when you sign in. You will know this login by it."
     step sign-in "the owner signs in by hand, as the workload user, with the lead's config folder. Use your own terminal on this host, not recorded, with no agent session attached. Sign in here only while no stamp exists and no lead has run in this workspace: later a new login is made only by renew-sign-in, in a fresh folder that no lead could ever write. The first command must not show .credentials.json. If it does, stop and tell the lead. The second is the sign-in. The client should show a sign-in address and ask for a code. If it asks for anything else, stop. Neither the address nor the code goes into a log, a chat or a file. Once the code was entered, count it as a sign-in, however the client ends. Before a second try, or if you give up, do the first two commands of sign-in-check, then end-login and remove-login. No agent types this step."
     cmd "$S_W ls -A $_cfg"
@@ -1623,6 +1631,29 @@ steps() {
     [ -z "$A_CAPTURE" ] || capture_end_steps
   fi
   recording_end_steps
+}
+
+# memory_steps: the owner's look at the list of the memory files and its digest,
+# and the one copy of the files into the new lead's config folder, which only the
+# two memory options print. They come after off-check, which must find nothing in
+# that folder but the two mount points, and before the sign-in, after which no
+# agent touches it. Root opens the copies in OUT, the lead's folder, and the
+# workload user writes, so the files are that user's with mode 0600. A mkdir
+# without -p and set -C never write over what is there. The client should name
+# the folder of a tree's notes after the tree's path, with - for each / (not
+# confirmed for this build; the first start shows it).
+memory_steps() {
+  _key=$(printf '%s' "$_trusted" | tr / -)
+  _notes=$_cfg/projects/$_key/memory
+  step memory-list "show the owner the list of the memory files and its digest, and go on to memory-seed only on the owner's word for this digest. The first command prints one line for each file, its SHA-256 and its name. The second must print the digest $S_MEM_SHA, which covers the names, their order and the bytes. On another digest stop and report. The kit cannot tell what the notes say, so whoever chose the list has read them: no credential, no setting, no conversation, and nothing real for a trial lead."
+  cmd "cat -- $S_OUT/memory.sha256"
+  cmd "sha256sum -- $S_OUT/memory.sha256"
+  step memory-seed "only on the owner's word for the digest $S_MEM_SHA, and only before the sign-in: copy the listed files as the workload user into the new lead's config folder, in $_notes. They are copied once, never again and never back. The client should keep its notes on the tree $_trusted there. That is not confirmed for this build: the first start shows it. Stop on any failed command. The first must print the words the memory list and its copies are the ones shown. On anything else nothing was made: stop and report. The second makes the three folders and must print nothing. The third writes the files and must print nothing: a line that starts with stop: is its failure, because the loop itself exits 0. The fourth must print the words the memory is seeded. The fifth must print the names of the list and no other, in any order. sign-in-check will then also show the folder projects. If the second command says at the first try that projects exists, the folder is not new: remove nothing, stop and report. If a later command fails, or the second stops half way, and only before the sign-in, remove what this step made with $S_W rm -r -- $_cfg/projects and type the step again from the first command. $S_OUT holds private notes, so remove $S_OUT/memory after the first start."
+  cmd "test \"\$(sha256sum < $S_OUT/memory.sha256)\" = \"$S_MEM_SHA  -\" && (cd -- $S_OUT/memory && sha256sum --check --strict --quiet -- ../memory.sha256) && echo the memory list and its copies are the ones shown"
+  cmd "$S_W sh -c 'mkdir -- \"\$0\" && mkdir -- \"\$0/\$1\" && mkdir -- \"\$0/\$1/memory\"' $_cfg/projects $_key"
+  cmd "while read -r h n; do $S_W sh -c 'set -C && cat > \"\$0\"' $_notes/\$n < $S_OUT/memory/\$n || { echo \"stop: \$n was not written\" >&2; break; }; done < $S_OUT/memory.sha256"
+  cmd "test \"\$(sha256sum < $S_OUT/memory.sha256)\" = \"$S_MEM_SHA  -\" && $S_W sh -c 'cd -- \"\$0\" && sha256sum --check --strict --quiet && echo the memory is seeded' $_notes < $S_OUT/memory.sha256"
+  cmd "$S_W ls -A $_notes"
 }
 
 # recording_steps: the folders, the age rule and the switch of the project's
@@ -2213,8 +2244,8 @@ st_golden_capture() {
 }
 
 # st_golden_memory: the Claude sample with the two memory options. Its
-# memory.sha256 is the one file of golden-claude-memory; every other rendered
-# file is golden-claude's.
+# memory.sha256 and its STEPS, with the memory steps, are the two files of
+# golden-claude-memory; every other rendered file is golden-claude's.
 st_golden_memory() {
   KIT_MODE=write ROOT=/ SAMPLE=1 LIVE=0 ST_MODE=1
   sample_of claude
@@ -2224,16 +2255,40 @@ st_golden_memory() {
     st_bad "sample-claude-memory: the sample is refused: ${ERR#refused: }"
     return 0
   fi
-  st_render sample-claude-memory
-  SFX=-claude-memory
-  _msums=$(memory_sums "$MEMORY_DIR") || { st_bad 'could not hash the sample'; return; }
-  st_cmp memory.sha256 "$_msums"
-  _entries=$(find "$ST/golden$SFX" ! -type d -print) || { st_bad 'could not list the goldens'; return; }
-  if [ "$_entries" = "$ST/golden$SFX/memory.sha256" ]; then
-    st_ok 'golden-claude-memory holds memory.sha256 only'
-  else
-    st_bad 'golden-claude-memory holds another file than memory.sha256'
+  render "$AGENT_SRC" || { st_bad 'could not hash the sample'; return; }
+  if ! _msums=$(memory_sums "$MEMORY_DIR") || ! S_MEM_SHA=$(sha_text "$_msums"); then
+    st_bad 'could not hash the memory sample'
+    return
   fi
+  S_OUT=OUT S_LUID=LEAD_UID S_LGID=LEAD_GID
+  set_step_values
+  _steps=$(all_steps)
+  _names=' '
+  for _f in $R_FILES; do
+    _nm=${_f%%:*}
+    eval "_ct=\$${_f#*:}"
+    st_cmp "$_nm" "$_ct"
+  done
+  st_cmp SHA256SUMS "$R_SUMS"
+  SFX=-claude-memory _names=' '
+  st_cmp memory.sha256 "$_msums"
+  st_cmp STEPS "$_steps"
+  _entries=$(find "$ST/golden$SFX" ! -type d -print) || { st_bad 'could not list the goldens'; return; }
+  _stray=0
+  while IFS= read -r _g; do
+    case ${_g#"$ST/golden$SFX/"} in
+      memory.sha256 | STEPS) ;;
+      *) _stray=1 ;;
+    esac
+  done <<EOF
+$_entries
+EOF
+  if [ "$_stray" = 0 ]; then
+    st_ok 'golden-claude-memory holds memory.sha256 and STEPS only'
+  else
+    st_bad 'golden-claude-memory holds another file than memory.sha256 and STEPS'
+  fi
+  SFX=-claude MEMORY_DIR='' MEMORY_LIST=''
 }
 
 # st_golden_update FORM START INSTALLED NEW: the update mode's sample with
@@ -2327,22 +2382,28 @@ st_bad_cases() {
   done
 }
 
-# st_steps AGENT TABLE COUNT [capture]: the agent's table, named TABLE, and
-# steps() name the same COUNT steps in the same order: without the capture ids,
-# or with them for the word capture, as --capture-disposable prints them.
+# st_steps AGENT TABLE COUNT [capture|memory]: the agent's table, named TABLE,
+# and steps() name the same COUNT steps in the same order: without the ids that
+# only an option prints, or with those of the option that the word names, as
+# --capture-disposable or the two memory options print them.
 st_steps() {
   sample_of "$1"
   set_agent "$1"
   set_placeholders
-  _cap=${4-}
-  _want=$(printf '%s\n' "$V_WHO" | awk -v cap="$_cap" -v ids="$K_CAPTURE_IDS" 'BEGIN { n = split(ids, a, " "); for (i = 1; i <= n; i++) skip[a[i]] = 1 } NF && (cap != "" || !($1 in skip)) { print $1 }')
-  A_CAPTURE=$_cap
+  _opt=${4-}
+  _skip="$K_CAPTURE_IDS $K_MEMORY_IDS"
+  A_CAPTURE='' MEMORY_LIST=''
+  case $_opt in
+    capture) _skip=$K_MEMORY_IDS A_CAPTURE=$_opt ;;
+    memory) _skip=$K_CAPTURE_IDS MEMORY_LIST=$_opt ;;
+  esac
+  _want=$(printf '%s\n' "$V_WHO" | awk -v ids="$_skip" 'BEGIN { n = split(ids, a, " "); for (i = 1; i <= n; i++) skip[a[i]] = 1 } NF && !($1 in skip) { print $1 }')
   _got=$(all_steps | sed -n 's/^step \([a-z-]*\) (.*/\1/p')
-  A_CAPTURE=''
+  A_CAPTURE='' MEMORY_LIST=''
   if [ "$_want" = "$_got" ] && [ "$(printf '%s\n' "$_want" | wc -l | tr -d ' ')" = "$3" ]; then
-    st_ok "steps$SFX${_cap:+-$_cap}: the $3 ids of $2, in order"
+    st_ok "steps$SFX${_opt:+-$_opt}: the $3 ids of $2, in order"
   else
-    st_bad "steps$SFX${_cap:+-$_cap}: steps() and $2 differ"
+    st_bad "steps$SFX${_opt:+-$_opt}: steps() and $2 differ"
   fi
 }
 
@@ -2393,6 +2454,7 @@ self_test() {
   st_steps standin K_WHO 16
   st_steps claude K_CLAUDE_WHO 27
   st_steps claude K_CLAUDE_WHO 31 capture
+  st_steps claude K_CLAUDE_WHO 29 memory
   st_steps_update
   st_digest K_PROFILE_DIGEST "$K_PROFILE_DIGEST"
   st_digest K_CLAUDE_PROFILE_DIGEST "$K_CLAUDE_PROFILE_DIGEST"
