@@ -163,12 +163,12 @@ KIND_TABLE='1|finding|DeskOwnerMissing|the desk owner account does not exist. Cr
 13|finding|DeskInOtherGroup|a desk account is in a group other than its own and the desk group (a lead'\''s group, for one). Take it out of that group.
 14|finding|KeyFileWritable|the key file of a desk account is missing, is a link or not a regular file, is not root:root with mode 0644, or stands in a folder that is not root'\''s or that its group or others can write. Make it a regular file of root, mode 0644, in folders only root can write; the desk account must never be able to change its own keys.
 15|finding|HomeWritable|the home folder of a desk account is missing, is a link, is not owned by root, or can be written by its group or by others, or a folder above it can. Make the home a folder of root that nobody else can write, and empty.
-16|finding|DotfileWritable|something in a desk home is owned by the desk account, can be written by a group the account is in or by others, or is a link. Remove it as root, or make it root'\''s and not writable by the account; the home should hold nothing.
+16|finding|DotfileWritable|something in a desk home is owned by the desk account, can be written by a group the account is in or by others, is a link, or is a folder on another filesystem, which the check does not search (a mount, or a btrfs subvolume). Remove it as root, or make it root'\''s and not writable by the account; for a folder on another filesystem, take the mount away, or the folder. The home should hold nothing.
 17|finding|DeskStateFolder|the desk state folder is not root:root with mode 0755, or the folder of a desk account in it is missing, is not owned by that account, or has a mode other than 0700. Make it so.
 18|finding|DeskSocketFolderNotRootOwned|the desk folder in the instance'\''s runtime folder is missing, is a link, or is not owned by root, so a desk account could replace the socket. Make it a folder of root.
 19|finding|DeskSocketFolderGroup|the desk folder in the instance'\''s runtime folder has a group other than the desk group. Give it the desk group.
 20|finding|DeskSocketFolderMode|the desk folder in the instance'\''s runtime folder has a mode other than 0750. Make it 0750.
-21|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with the desk group and mode 0660, or the socket unit is missing or does not set its listen path, user, group, mode and descriptor name as the layout says (once each), or names a service other than the daemon'\''s or accepts connections one by one, or a drop-in that reaches the unit (in its own folder, in the folder of the units whose names start with ataniqd-, or in the folder of all socket units), a shadowing copy of the unit, a link that gives the unit a second name (an alias), or a folder for the drop-ins of all socket units that is on another filesystem, which the check does not search, stands in a unit path. Fix the unit as root, and have the system manager make the socket again.
+21|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with the desk group and mode 0660, or the socket unit is missing, stands below a folder that is a link, is not root'\''s or can be written by others (the check reads no unit through a link), or does not set its listen path, user, group, mode and descriptor name as the layout says (once each), or names a service other than the daemon'\''s or accepts connections one by one, or a drop-in that reaches the unit (in its own folder, in the folder of the units whose names start with ataniqd-, or in the folder of all socket units), a shadowing copy of the unit, a link that gives the unit a second name (an alias), or a folder for the drop-ins of all socket units that is on another filesystem, which the check does not search, stands in a unit path. Fix the unit as root, make the folders above it real folders of root that others cannot write, and have the system manager make the socket again.
 22|finding|DesksMapWorldReadable|the desk map can be read by others (the old rule was root:root 0644; the layout is now group ataniqd, mode 0640). Make it 0640 with the daemon'\''s group.
 23|finding|DesksMapMode|the desk map is missing, is a link or not a regular file, is not owned by root, has a group other than the daemon'\''s, can be written by its group or others, has a set-id or sticky bit, has a mode other than 0640, or stands below a folder that is not root'\''s or that others can write. Make it a regular file of root, the daemon'\''s group, mode 0640.
 24|finding|DesksMapGrammar|the desk map breaks the grammar the daemon reads: printable ASCII only, every line ending in a line feed, at most 16 KiB and 64 entries, each line empty, a comment or exactly a user number, an account, desk: and a name, and owner, with single spaces, and at least one entry, with no user number, account or name twice. The daemon would refuse the whole file. Make the file as the line it names says.
@@ -403,10 +403,12 @@ rec_group() {
   ' "$RT/etc/group"
 }
 
-# tf_find DIR DEPTH [TEST...] prints "TYPE<tab>PATH<tab>TARGET" for the entries
-# of DIR (below RT), at any depth when DEPTH is 0, else down to DEPTH, on one
-# filesystem, that match the find tests (PATH is relative to DIR, TARGET the
-# target of a link; a link is never followed). When an entry has a name or a
+# tf_find DIR DEPTH [TEST...] prints "TYPE<tab>PATH<tab>TARGET<tab>DEVICE" for
+# the entries of DIR (below RT), at any depth when DEPTH is 0, else down to
+# DEPTH, on one filesystem, that match the find tests (PATH is relative to DIR,
+# TARGET the target of a link, DEVICE the device number, which for a mount
+# point is that of what is mounted, so that a caller can tell a folder that
+# find did not go into; a link is never followed). When an entry has a name or a
 # link target that cannot be printed it prints "badname DIR" instead, and
 # nothing else; when find fails it prints "badline find DIR" after what it
 # listed.
@@ -423,7 +425,7 @@ tf_find() {
     return 0
   fi
   # shellcheck disable=SC2086
-  find "$RT$tf_d" -xdev -mindepth 1 $tf_depth "$@" -printf '%y\t%P\t%l\n' 2>/dev/null || printf 'badline find %s\n' "$tf_d"
+  find "$RT$tf_d" -xdev -mindepth 1 $tf_depth "$@" -printf '%y\t%P\t%l\t%D\n' 2>/dev/null || printf 'badline find %s\n' "$tf_d"
 }
 
 # folder_dev PATH prints the device number of PATH (below RT), as stat -c %d, and
@@ -464,7 +466,10 @@ stat_one() {
 }
 
 # paths_list prints the paths whose stat the judges read, one a line (and a
-# badname or badline line for a folder it cannot list).
+# badname or badline line for a folder it cannot list, and, after the path of a
+# folder below a desk home that is on another filesystem than the home and so
+# was not searched, a line "homemount PATH", an at sign written as a plus sign;
+# a home whose device number cannot be read is a "badline find HOME").
 paths_list() {
   printf '%s\n' "$L_DESKS" "$L_DESK_CONF" /etc/systemd/system/ataniqd-desk.socket "$L_DESK_STATE"
   pl_i=$(inst_stem)
@@ -481,10 +486,24 @@ paths_list() {
       say "badline home -"
       continue
     fi
-    tf_find "$pl_h" 0 | PL_H=$pl_h awk -F'\t' '
+    # find lists a folder that is a mount point (or a subvolume) with the device
+    # number of what is mounted and does not go into it, so a folder whose
+    # number is not the home's is on another filesystem and was not searched.
+    pl_dev=
+    if [ -d "$RT$pl_h" ]; then
+      if ! pl_dev=$(folder_dev "$pl_h") || [ -z "$pl_dev" ]; then
+        say "badline find $pl_h"
+        continue
+      fi
+    fi
+    tf_find "$pl_h" 0 | PL_H=$pl_h PL_D=$pl_dev awk -F'\t' '
       NR > 10000 { print "badline home -"; exit }
       /^badname / || /^badline / { print; next }
-      { print ENVIRON["PL_H"] "/" $2 }
+      {
+        p = ENVIRON["PL_H"] "/" $2
+        print p
+        if ($1 == "d" && ($4 "") != (ENVIRON["PL_D"] "")) { gsub(/@/, "+", p); print "homemount " p }
+      }
     '
   done
 }
@@ -492,11 +511,11 @@ paths_list() {
 # rec_stat prints the stat records of paths_list and of every ancestor.
 rec_stat() {
   paths_list | awk '
-    /^badname / || /^badline / { print; next }
+    /^badname / || /^badline / || /^homemount / { print; next }
     { n = split($0, a, "/"); acc = ""; print "/"; for (i = 2; i <= n; i++) { acc = acc "/" a[i]; print acc } }
   ' | sort -u | while IFS= read -r rs_p; do
     case $rs_p in
-      'badname '* | 'badline '*) printf '%s\n' "$rs_p" ;;
+      'badname '* | 'badline '* | 'homemount '*) printf '%s\n' "$rs_p" ;;
       /etc/systemd/system/user@*.service) stat_one "$rs_p" target ;;
       *) stat_one "$rs_p" ;;
     esac
@@ -553,10 +572,14 @@ rec_deskconf() {
   '
 }
 
-# rec_sockunit prints the [Socket] lines of the desk socket unit.
+# rec_sockunit prints the [Socket] lines of the desk socket unit. It reads
+# nothing, and prints no record, when the unit is a link or when /etc/systemd or
+# /etc/systemd/system is a link: the check does not read a file as root through
+# a link, and the judge refuses such a unit by its stat records.
 rec_sockunit() {
   su_f=$RT/etc/systemd/system/ataniqd-desk.socket
   [ -f "$su_f" ] && ! [ -L "$su_f" ] || return 0
+  ! [ -L "$RT/etc/systemd/system" ] && ! [ -L "$RT/etc/systemd" ] || return 0
   if ! [ -r "$su_f" ]; then
     say "badline sockunit -"
     return 0
@@ -1164,6 +1187,7 @@ $1 == "sshdmatch" { t = $0; sub(/^sshdmatch [^ ]+ [0-9]+ ?/, "", t); matches[t] 
 $1 == "keyline" { nk++; kacct[nk] = $2; kline[nk] = $3; kopts[nk] = $4; ktype[nk] = $5; ksha[nk] = $6 }
 $1 == "group" { split($2, f, ":"); ngr++; gname[ngr] = f[1]; ggid[f[1]] = f[2] + 0; gmem[f[1]] = f[3]; if (!((f[2] + 0) in gnm)) gnm[f[2] + 0] = f[1] }
 $1 == "stat" { sk[$6] = $2; if ($2 != "missing" && $2 != "unreadable") { su[$6] = $3 + 0; sg[$6] = $4 + 0; sm[$6] = $5 }; if (NF == 8) starget[$6] = $8 }
+$1 == "homemount" { nhm++; hmount[nhm] = $2 }
 $1 == "deskmap" { t = $0; sub(/^deskmap [0-9]+ ?/, "", t); mtext[$2 + 0] = t; if ($2 + 0 > maxline) maxline = $2 + 0 }
 $1 == "deskmapsize" { mapsize = $2 + 0; havemap = 1 }
 $1 == "deskmapeof" { mapeof = $2 }
@@ -1209,6 +1233,7 @@ judge_syntax() {
         if ($2 ~ /^(d|f|l|s|o)$/) ok = (NF == 6 || ($2 == "l" && NF == 8 && $7 == "->")) && isnum($3) && isnum($4) && $5 ~ /^[0-7]+$/ && length($5) <= 4 && $6 ~ /^\//
         else if ($2 == "missing" || $2 == "unreadable") ok = NF == 6 && $3 == "-" && $4 == "-" && $5 == "-" && $6 ~ /^\//
       }
+      else if (w == "homemount") ok = NF == 2 && $2 ~ /^\//
       else if (w == "deskmap" || w == "deskconf") ok = NF >= 2 && isnum($2)
       else if (w == "deskmapsize" || w == "deskmapbad" || w == "deskconfsize" || w == "deskconfbad") ok = NF == 2 && isnum($2)
       else if (w == "deskmapeof") ok = NF == 2 && $2 ~ /^(lf|nolf|empty)$/
@@ -1388,6 +1413,8 @@ judge_files() {
           else if (ow(sm[p])) finding("DotfileWritable", p " is writable by others (mode " sm[p] ")")
           else if (gw(sm[p]) && ingroups(a, sg[p])) finding("DotfileWritable", p " is writable by its group " who(sg[p]) ", which " a " is in")
         }
+        # A folder that find did not go into: what is below it is in no record.
+        for (hm = 1; hm <= nhm; hm++) if (index(hmount[hm], h "/") == 1) finding("DotfileWritable", hmount[hm] " is on another filesystem than the home " h ", and the check does not look into it: what is below it cannot be judged")
       }
       endsection()
       # --- the state folder
@@ -1422,9 +1449,14 @@ judge_files() {
       }
       if (gone(SOCKUNIT)) finding("DeskSocketNotFromManager", SOCKUNIT " is missing")
       else if (here(SOCKUNIT)) {
+        # A unit below a folder that is a link, or that is not owned by root or
+        # that others can write, is one that somebody else can replace after
+        # the check; the collector did not read it through a link.
+        r = upper(SOCKUNIT)
+        if (r != "") finding("DeskSocketNotFromManager", SOCKUNIT ": " r)
         if (sk[SOCKUNIT] != "f") finding("DeskSocketNotFromManager", SOCKUNIT " is " kindname(sk[SOCKUNIT]) ", not a regular file")
         else if (su[SOCKUNIT] != 0 || gw(sm[SOCKUNIT]) || ow(sm[SOCKUNIT])) finding("DeskSocketNotFromManager", SOCKUNIT " is not root-owned, or can be written by its group or by others (uid " su[SOCKUNIT] ", mode " sm[SOCKUNIT] ")")
-        else {
+        else if (r == "") {
           if (instok) sockcount("ListenStream", INSTRUN "/" inst "/desk/desk.sock")
           sockcount("SocketUser", "root")
           sockcount("SocketGroup", DESKG)
