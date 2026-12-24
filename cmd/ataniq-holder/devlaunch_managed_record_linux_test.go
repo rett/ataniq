@@ -265,26 +265,58 @@ type recordLine struct {
 // and counts only.
 var recordLinePattern = regexp.MustCompile(`^ataniq-holder: part-record: ([a-z0-9-]+)((?: [a-z0-9-]+=[0-9]+)*)$`)
 
-// otherPartLine is the start of a journal line of a part, with the part's
-// name: the dev launch build's other parts write their own lines (the inject
-// part one per started launch).
-var otherPartLine = regexp.MustCompile(`^ataniq-holder: part-([a-z0-9-]+): `)
+// injectWords are the code words of the inject part's one journal line of a
+// started launch.
+var injectWords = []string{injectSendable, injectNoCard, injectBadArgv, injectNoTracker, injectBadHooks, injectNotInTable}
+
+// otherPartLine says s is a journal line that another part of the dev launch
+// build writes in a normal run: the inject part's, with exactly one of its
+// words and nothing after it. The capture part writes no journal line.
+func otherPartLine(s string) bool {
+	word, ok := strings.CutPrefix(s, "ataniq-holder: part-inject: ")
+	return ok && slices.Contains(injectWords, word)
+}
+
+// TestManagedRecordJournalReader: the reader of the record tests skips each
+// line of the inject part, and no line of an unknown part, with an unknown
+// word or with anything beside the word.
+func TestManagedRecordJournalReader(t *testing.T) {
+	for _, w := range injectWords {
+		if s := "ataniq-holder: part-inject: " + w; !otherPartLine(s) {
+			t.Errorf("the reader refuses %q", s)
+		}
+	}
+	for _, s := range []string{
+		"",
+		"ataniq-holder: part-other: " + injectSendable,
+		"ataniq-holder: part-capture: " + injectSendable,
+		"ataniq-holder: part-record: " + recordNotStarted,
+		"ataniq-holder: part-inject: ",
+		"ataniq-holder: part-inject: " + partBadLine,
+		"ataniq-holder: part-inject: not-sendable-other",
+		"ataniq-holder: part-inject: not-sendable-",
+		"ataniq-holder: part-inject: " + injectSendable + " count=1",
+		"ataniq-holder: part-inject: " + injectSendable + "-more",
+		" ataniq-holder: part-inject: " + injectSendable,
+	} {
+		if otherPartLine(s) {
+			t.Errorf("the reader skips %q", s)
+		}
+	}
+}
 
 // recordKeys are the keys of the counts of a state line; the last line has
 // final besides, and stop-late when the recorder did not stop in time.
 var recordKeys = []string{"attaches", "bytes", "bytes-per-hour", "early", "failures", "records", "refused", "removed", "segments"}
 
 // recordJournal parses the holder's output, which must be the record part's
-// lines and nothing else, each of the form, but for the lines of the other
-// parts, which it skips.
+// lines and nothing else, each of the form, but for the inject part's line,
+// which it skips (otherPartLine).
 func recordJournal(t *testing.T, out string) []recordLine {
 	t.Helper()
 	var lines []recordLine
 	for _, s := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
-		if s == "" {
-			continue
-		}
-		if p := otherPartLine.FindStringSubmatch(s); p != nil && p[1] != "record" {
+		if s == "" || otherPartLine(s) {
 			continue
 		}
 		m := recordLinePattern.FindStringSubmatch(s)
