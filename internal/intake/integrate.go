@@ -100,7 +100,10 @@ type IntegrateRequest struct {
 	// empty for an intake without a policy, or both are set; PolicyDigest
 	// must then equal Review.OrdinaryID, the name of the list the review was
 	// judged by, and PlanDigest must be set. A value that is not well formed
-	// is refused before anything is done. Integrate holds FormOrdinary to
+	// is refused before anything is done. The newest verification record must
+	// name the same policy ([VerificationRecord.PolicyDigest]), else
+	// [ErrNotVerified]: a pass made without the policy, or under another one,
+	// does not count, even with the same gates. Integrate holds FormOrdinary to
 	// what it says, as far as the review shows it: Review.Strict must be set,
 	// SignOff.Paths must be empty and the fresh review must flag nothing, else
 	// [ErrNotOrdinary]. The bounds of a small change and the targets are the
@@ -139,7 +142,10 @@ type IntegrateRequest struct {
 //     must be a clean pass, else [ErrNotVerified]. Without req.PlanDigest any
 //     passing record for the project and the tip counts, whatever gates it
 //     ran; with it, the newest record must have that plan, else
-//     [ErrNotVerified]. In merge mode
+//     [ErrNotVerified]; with req.PolicyDigest it must also have been made
+//     under that policy, else [ErrNotVerified]. Only the newest record is
+//     looked at, so a later run made without the policy takes the place of an
+//     earlier pass under it. In merge mode
 //     only a merge-mode record counts, one whose merge is the tip and whose
 //     base is the review's base, the tip the target is at; a lead-mode
 //     record of the same commit id, and a merge record made against
@@ -246,6 +252,10 @@ func Integrate(ctx context.Context, src Source, req IntegrateRequest) (IntakeRec
 	if req.PlanDigest != "" && ver.PlanDigest != req.PlanDigest {
 		return IntakeRecord{}, fmt.Errorf("%w: the newest pass for tip %s ran the plan %s, not %s",
 			ErrNotVerified, rev.Tip, ver.PlanDigest, req.PlanDigest)
+	}
+	if req.PolicyDigest != "" && ver.PolicyDigest != req.PolicyDigest {
+		return IntakeRecord{}, fmt.Errorf("%w: the newest pass for tip %s was not made under the policy %s",
+			ErrNotVerified, rev.Tip, req.PolicyDigest)
 	}
 	if req.afterChecks != nil {
 		req.afterChecks()

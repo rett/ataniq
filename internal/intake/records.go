@@ -39,6 +39,11 @@ type VerificationRecord struct {
 	Base string
 	// PlanDigest is [verify.PlanDigest] of Gates.
 	PlanDigest string
+	// PolicyDigest is the digest of the project's policy that the gates and
+	// the template were taken from ([verify.Request.PolicyDigest]). It is
+	// empty for a run made without a policy, and the JSON then leaves it out,
+	// as a record written before it existed has it.
+	PolicyDigest string
 	// Gates are the gates that were run, in order.
 	Gates []verify.Gate
 	// Passed, Exit, Stopped, OutputCut, Started and DurationMS are the
@@ -157,6 +162,7 @@ type verificationJSON struct {
 	Merge        bool       `json:"merge,omitempty"`
 	Base         string     `json:"base,omitempty"`
 	PlanDigest   string     `json:"plan_digest"`
+	PolicyDigest string     `json:"policy_digest,omitempty"`
 	Gates        []gateJSON `json:"gates"`
 	Passed       bool       `json:"passed"`
 	Exit         int        `json:"exit"`
@@ -172,7 +178,8 @@ type verificationJSON struct {
 func (v VerificationRecord) MarshalJSON() ([]byte, error) {
 	j := verificationJSON{
 		Version: v.Version, Project: v.Project, TipRef: rawText(v.TipRef), Tip: v.Tip,
-		Merge: v.Merge, Base: v.Base, PlanDigest: v.PlanDigest, Passed: v.Passed, Exit: v.Exit, Stopped: v.Stopped,
+		Merge: v.Merge, Base: v.Base, PlanDigest: v.PlanDigest, PolicyDigest: v.PolicyDigest,
+		Passed: v.Passed, Exit: v.Exit, Stopped: v.Stopped,
 		OutputSHA256: v.OutputSHA256, OutputBytes: v.OutputBytes, OutputCut: v.OutputCut,
 		Started: v.Started, DurationMS: v.DurationMS,
 		Gates: make([]gateJSON, 0, len(v.Gates)),
@@ -192,7 +199,8 @@ func (v *VerificationRecord) UnmarshalJSON(data []byte) error {
 	}
 	rec := VerificationRecord{
 		Version: j.Version, Project: j.Project, TipRef: string(j.TipRef), Tip: j.Tip,
-		Merge: j.Merge, Base: j.Base, PlanDigest: j.PlanDigest, Passed: j.Passed, Exit: j.Exit, Stopped: j.Stopped,
+		Merge: j.Merge, Base: j.Base, PlanDigest: j.PlanDigest, PolicyDigest: j.PolicyDigest,
+		Passed: j.Passed, Exit: j.Exit, Stopped: j.Stopped,
 		OutputSHA256: j.OutputSHA256, OutputBytes: j.OutputBytes, OutputCut: j.OutputCut,
 		Started: j.Started, DurationMS: j.DurationMS,
 	}
@@ -234,6 +242,8 @@ func (v VerificationRecord) check() error {
 		return errors.New("verification record of a lead branch has a base")
 	case !isHex64(v.PlanDigest):
 		return errors.New("verification record plan digest is not a SHA-256")
+	case v.PolicyDigest != "" && !isHex64(v.PolicyDigest):
+		return errors.New("verification record policy digest is not a SHA-256")
 	case len(v.Gates) == 0:
 		return errors.New("verification record has no gates")
 	case !isHex64(v.OutputSHA256):

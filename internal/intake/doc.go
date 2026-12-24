@@ -123,6 +123,12 @@
 // bytes of a path or a ref name that are not UTF-8 are kept exactly, as
 // base64.
 //
+// A record made under a project's policy holds the policy's digest: an
+// [IntakeRecord] with its form, a [VerificationRecord] as the policy that its
+// gates and its template were taken from. Without a policy the fields are left
+// out, so such a record is written as it was before they existed, and an older
+// record reads with them empty.
+//
 // The output of a verification run is lead-influenced text. The record holds
 // only its SHA-256 and length. The raw output is written next to the record
 // with the suffix ".out", never read back and never parsed by this package; a
@@ -137,7 +143,9 @@
 // newest verification record in the store that counts for this review is a
 // clean pass ([ErrNotVerified] otherwise, so a later failed run withdraws an
 // earlier pass; a pass whose output was cut, or that was stopped, is not
-// clean). Only the records of the review's mode count: for a lead branch the
+// clean; under a policy, a newest pass that ran another plan or was not made
+// under that policy is refused too). Only the records of the review's mode
+// count: for a lead branch the
 // records of the project and the tip that are not merge records, and for a
 // merge the merge-mode records whose merge is the tip and whose base is the
 // review's base (see Merge mode). Then it moves the upstream branch to the tip with one
@@ -172,9 +180,11 @@
 // verify). Any passing record of the review's mode for the project and the tip
 // (for a merge, on the review's base) counts, whatever gates it ran, unless
 // the caller names the plan the newest pass must have
-// ([IntegrateRequest.PlanDigest], which an intake under a policy must): this
-// package does not know the project's current gates, and it does not compare
-// the record's lead ref with the review's. The
+// ([IntegrateRequest.PlanDigest]). An intake under a policy must name it, and
+// its newest pass must also name that policy. The policy's digest in a record
+// says which policy the caller of the run gave; it is no proof of what ran.
+// This package does not know the project's current gates, and it does not
+// compare the record's lead ref with the review's. The
 // gates that were run are in the [IntakeRecord] that [Integrate] returns, in
 // its Verification field. The command that calls [Integrate] must show them
 // to the owner before the sign-off (with the review output) and after it (with
@@ -234,7 +244,8 @@
 // command names the form of an intake ([FormOrdinary] or [FormOwner]) and the
 // policy's digest in [IntegrateRequest.Form] and PolicyDigest, which must be
 // the review's OrdinaryID, and the plan digest of the policy's gates in
-// PlanDigest; [Integrate] holds the newest pass to that plan and writes form
+// PlanDigest; [Integrate] holds the newest pass to that plan and to that
+// policy, which a [VerificationRecord] made under one names, and writes form
 // and digest into the [IntakeRecord]. A record without them, as every older
 // one is, reads as before. [Integrate] also holds [FormOrdinary] to the
 // review: it refuses with [ErrNotOrdinary] a review that is not strict, a
