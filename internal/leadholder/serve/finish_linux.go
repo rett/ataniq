@@ -3,6 +3,7 @@
 package serve
 
 import (
+	"slices"
 	"time"
 
 	"ataniq/internal/leadholder/wire"
@@ -117,7 +118,9 @@ func (s *Server) tick() {
 // finishSession ends the session for the clients: each gets a State and then
 // the Exit record, and is closed after it took them (or after FlushWait). The
 // listeners are closed first, so that nobody new attaches to a finished
-// session.
+// session. The recent rows that still wait in a client's queue are dropped, so
+// that a slow viewer's time goes to the Exit record and not to its older rows.
+// A History that the sender already took cannot be dropped: it goes out first.
 //
 // It also waits for the control answers that are owed (Server.answer), at most
 // answerWait. That time starts with the clients' FlushWait and runs beside it:
@@ -152,6 +155,10 @@ func (s *Server) finishSession() {
 		if c.reason == "" {
 			c.reason = "session-over"
 		}
+		// A History costs the queue's byte count nothing (item.cost), so the
+		// count stands. snapUnsent may stay set when the last frame of a still
+		// picture goes: only output and snapshots read it, and none follow.
+		c.q = slices.DeleteFunc(c.q, func(it item) bool { return it.typ == wire.TypeHistory })
 		if statePayload != nil {
 			c.q = append(c.q, item{typ: wire.TypeState, data: statePayload})
 		}
