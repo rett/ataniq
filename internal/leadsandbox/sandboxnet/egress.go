@@ -21,6 +21,7 @@ const egressHeader = "Ataniq-Egress"
 var (
 	errNoSignature       = errors.New("sandboxnet: there is no egress signature to check the proxy's answer against")
 	errHeadUnended       = errors.New("sandboxnet: the proxy's answer has no end of its head")
+	errControlByte       = errors.New("sandboxnet: the proxy's answer head holds a bare CR or LF or another control byte")
 	errNotHTTP11         = errors.New("sandboxnet: the proxy's answer is not HTTP/1.1")
 	errMissingSignature  = errors.New("sandboxnet: the proxy's answer has no " + egressHeader + " line")
 	errRepeatedSignature = errors.New("sandboxnet: the proxy's answer has more than one " + egressHeader + " line")
@@ -70,8 +71,10 @@ func ReadProxyHead(r io.Reader, limit int) ([]byte, error) {
 // when the head starts with "HTTP/1.1 ", the three digits of status and a
 // space or "\r\n", and its header lines (those before the first empty line)
 // hold exactly one line named Ataniq-Egress, as written, whose value after
-// one optional space equals signature. An empty signature is an error. The
-// error says what differs and never quotes the head.
+// one optional space equals signature. A line before the empty line that
+// holds a bare CR, a bare LF or another control byte but HTAB is refused. An
+// empty signature is an error. The error says what differs and never quotes
+// the head.
 func CheckSignedAnswer(head []byte, status int, signature string) error {
 	if signature == "" {
 		return errNoSignature
@@ -84,6 +87,16 @@ func CheckSignedAnswer(head []byte, status int, signature string) error {
 		return errHeadUnended
 	}
 	lines := bytes.Split(head[:end], []byte("\r\n"))
+	// Each line ends at a CRLF, so a CR or LF left in a line is bare. A
+	// bare one, or any other control byte but HTAB, could make one reader
+	// see a line that another does not.
+	for _, line := range lines {
+		for _, c := range line {
+			if c < 0x20 && c != '\t' || c == 0x7f {
+				return errControlByte
+			}
+		}
+	}
 	const version = "HTTP/1.1 "
 	if !bytes.HasPrefix(lines[0], []byte(version)) {
 		return errNotHTTP11

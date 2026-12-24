@@ -90,6 +90,8 @@ func TestCheckProxyAnswer(t *testing.T) {
 		{"200 without a reason", "HTTP/1.1 200\r\n" + line + "\r\n", 200},
 		{"403 without the space", "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nAtaniq-Egress:" + sig + "\r\nConnection: close\r\n\r\n", 403},
 		{"bytes after the head", "HTTP/1.1 403 Forbidden\r\n" + line + "\r\nAtaniq-Egress: " + sig + "\r\n", 403},
+		{"control bytes after the head", "HTTP/1.1 200 OK\r\n" + line + "\r\n\x00\x16\n\r", 200},
+		{"a horizontal tab in a line", "HTTP/1.1 200 OK\r\nVia:\t1.1 proxy\r\n" + line + "\r\n", 200},
 	} {
 		for how, check := range map[string]func([]byte, int) error{
 			"function": func(h []byte, s int) error { return CheckSignedAnswer(h, s, sig) },
@@ -124,6 +126,15 @@ func TestCheckProxyAnswer(t *testing.T) {
 		{"a signature after the empty line", "HTTP/1.1 200 OK\r\n\r\n" + line + "\r\n", 200, sig, errMissingSignature},
 		{"no signature", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", 200, sig, errMissingSignature},
 		{"no CRLF", "HTTP/1.1 200 OK\nAtaniq-Egress: " + sig + "\n\n", 200, sig, errHeadUnended},
+		// A reader that splits at a bare LF would see the first signature
+		// line, which is another policy's, and then a second one.
+		{"a bare LF in the status line and a second signature line", "HTTP/1.1 200 OK\nAtaniq-Egress: " + other + "\r\n" + line + "\r\n", 200, sig, errControlByte},
+		{"a bare LF before the signature line", "HTTP/1.1 200 OK\r\nX-A: 1\n" + line + "\r\n", 200, sig, errControlByte},
+		{"a bare CR in a line", "HTTP/1.1 200 OK\r\nX-A: 1\rX-B: 2\r\n" + line + "\r\n", 200, sig, errControlByte},
+		{"a bare CR in the signature line", "HTTP/1.1 200 OK\r\nAtaniq-Egress: " + sig + "\r\r\n\r\n", 200, sig, errControlByte},
+		{"a NUL in a line", "HTTP/1.1 200 OK\r\nX-A: \x00\r\n" + line + "\r\n", 200, sig, errControlByte},
+		{"a DEL in a line", "HTTP/1.1 200 OK\r\nX-A: \x7f\r\n" + line + "\r\n", 200, sig, errControlByte},
+		{"an escape in the status line", "HTTP/1.1 200 \x1b[0m\r\n" + line + "\r\n", 200, sig, errControlByte},
 		{"no end", "HTTP/1.1 200 OK\r\n" + line, 200, sig, errHeadUnended},
 		{"an empty head", "", 200, sig, errHeadUnended},
 		{"a status of two digits", ok, 20, sig, nil},
