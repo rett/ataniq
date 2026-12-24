@@ -129,6 +129,7 @@ var devLaunchTaggedFiles = []string{
 	"cmd/ataniqd/devlaunch_waiver_linux.go",
 	"cmd/ataniq-holder/devlaunch_linux.go",
 	"cmd/ataniq-holder/devlaunch_refusal_linux.go",
+	"cmd/ataniq-holder/managed_capture_linux.go",
 	"cmd/ataniq-home/devlaunch_linux.go",
 	"cmd/ataniq-launcher/devlaunch_linux.go",
 	"cmd/ataniq-witness/devlaunch_linux.go",
@@ -136,11 +137,14 @@ var devLaunchTaggedFiles = []string{
 	"cmd/ataniq-render-witness/devlaunch_linux.go",
 }
 
-// devLaunchSharedFiles are the exact non-test files of the injection code that
-// the dev build shares with canary mode: the bridge, the screen recorder and
-// the control server's inject handler. Each is in the tree and has exactly the
-// constraint devLaunchSharedExpr. A new one needs a reviewed edit of this list.
+// devLaunchSharedFiles are the exact non-test files of the injection and
+// recording code that the dev build shares with canary mode: the bridge, the
+// screen recorder, the control server's inject handler, and the holder's
+// status-report counters, recording hook and recorder start. Each is in the
+// tree and has exactly the constraint devLaunchSharedExpr. A new one needs a
+// reviewed edit of this list.
 var devLaunchSharedFiles = []string{
+	"cmd/ataniq-holder/record_shared_linux.go",
 	"internal/leadholder/injectbridge/bridge.go",
 	"internal/leadholder/injectbridge/deliverer.go",
 	"internal/leadholder/injectbridge/doc.go",

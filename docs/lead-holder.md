@@ -497,6 +497,21 @@ holder closes the terminal. So a lead that is still ending loses its terminal
 before the 2 seconds that its starter gives it are over, and the record does not
 show what it writes in that time.
 
+A build can add optional parts to the managed session, each in a
+build-tagged file of its own (`managed_seam_linux.go` is the seam). The
+release and canary builds add none. A part takes four steps for a launch.
+It prepares before the session starts, where it may add terminal hooks. It
+may fill the service's injection seam before the service is made. It starts
+once the start was released. It ends on every path after the session is
+closed. No part can refuse or delay a start, change the exit status or keep
+the holder past its stop budget. The holder waits at most 100 ms for each of
+the first three steps, for all parts together, and at most 250 ms for their
+ends. A step that fails, panics or is late is one event line, the state
+`part-<name>` with the reason `<step>-failed`, `<step>-panicked` or
+`<step>-late`. The lead runs on. A part whose prepare did not succeed takes
+no other step at all. A part whose serve or start did not succeed takes only
+its end after that.
+
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion
 after writing the full drain receipt. An interrupted receipt leaves the fence
@@ -525,6 +540,43 @@ or other pins refuse). It then writes the event line `dev-local-release`
 it was written. A refusal names the check and never a value. The daemon's
 proof alone opens `start.sock` only while the waiver lists `pk4-client`; the
 agreement opens it in every build. The release build has none of this.
+
+The dev launch build adds one optional part to the managed session, the
+capture (`managed_capture_linux.go`). It always attaches the OSC 7501
+status-report hook and its tracker to the session. So the holder answers the
+client's query and knows from its reports whether the client is idle, working
+or showing a dialog, and the session's counters count the queries and reports.
+It records only when root's capture switch for the project is on. The switch
+is a regular file named by the project key in the folder `capture` of the
+layout's recording switch folder. It must be owned by root, not a link and not
+writable by group or others, in folders that follow the same rule. Its content
+is not read. Once the start is released, the holder opens the recordings folder
+and the project's folder below it without following a link. The recordings
+folder must be root's and the project's folder the holder's own, and neither
+may be writable by group or others. If the `capture` folder is absent, the
+holder makes it below the project's folder, mode 0700. In every case that
+folder must be a folder of the holder's own account, not writable by group or
+others. The holder then runs the screen recorder of canary mode into a new
+folder named by the launch intent:
+`<recordings folder>/<project key>/capture/<launch intent>/`. The holder
+keeps the `capture` folder it checked open, and the recorder makes the
+launch's folder in that open folder. So a folder put at the same path after
+the check is never written in. The recorder refuses a folder that exists. A
+wrong folder means no capture, with one line. A start that ran past its wait
+and goes on after the part's end records nothing. The tracker's counts are
+copied into the session's counters every second. The session takes its
+counters for the final record and the exit event without a last copy, so the
+counts of up to the last second can be missing there.
+Each event line of the capture has the state `part-capture` and a code word as
+its reason:
+`capture-off`, `capture-on`, `capture-folder` (a wrong folder),
+`capture-recorder` (the launch's folder could not be made), `capture-stopped`
+(the recorder stopped early), `capture-screens-full` (the recorder wrote the
+most screens a recording keeps, and the titles and payloads go on) or
+`capture-late` (it had not finished at the end's deadline). The capture holds
+everything the lead's screen showed, so it is
+meant only for making test fixtures from a disposable project. No captured byte
+and no path below the recordings folder goes into a log line.
 
 ## Input rules
 

@@ -81,11 +81,13 @@ type releaseContext struct {
 	Load func() activation.State
 }
 
-// managedServer is what the holder uses of the attach and control service.
+// managedServer is what the holder uses of the attach and control service;
+// Record is for the optional parts of the session (partServer).
 type managedServer interface {
 	Serve() error
 	Close() error
 	SetStart(holderwire.StartStatus) error
+	Record(net.Conn) error
 }
 
 // The terminal's first size, the role lock's name in state/, and the longest
@@ -258,6 +260,12 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 	if nilRelease(rel) {
 		return notReady(rec).say(out)
 	}
+	// The optional parts of the session (managed_seam_linux.go): none in the
+	// untagged and canary builds. Their end runs on every path from here on,
+	// after the session is closed and before the event log is.
+	parts := prepareParts(managedParts, &scfg, partLaunch{Record: rec, Activation: l.act, Inputs: l.in.mi, Root: l.root, Layout: l.lay},
+		partNote(log, rec.Role, epoch))
+	defer parts.end()
 
 	if d.tweakSession != nil {
 		d.tweakSession(&scfg)
@@ -281,12 +289,15 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 	if newServer == nil {
 		newServer = func(c serve.Config) (managedServer, error) { return serve.New(c) }
 	}
+	var inject serve.InjectConfig
+	parts.serveConfig(&inject)
 	srv, err := newServer(serve.Config{
 		Session: sess, Enrolled: &serve.Enrolled{LaunchDir: launchDir}, Lead: rec.Role, Epoch: rec.RoleEpoch,
 		Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Log: log, Now: d.now, PackIdentities: registeredIdentities,
 		LaunchAuth: &serve.LaunchAuth{Binding: binding, Secret: h.secret[:]},
 		Launch:     intent.Want, LaunchPending: link.launch.BeginACK, LaunchAgreed: link.launch.Agreed,
 		DaemonProven: link.proven, StatusServed: status.served, FlushWait: managedFlushWait, NoticeWait: managedNoticeWait,
+		InjectConfig: inject,
 	})
 	clear(h.secret[:])
 	if err != nil {
@@ -438,6 +449,7 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int)
 		return status
 	}
 	refusal = ""
+	parts.start(sess, srv)
 	var startEnd chan struct{} // closed once the start-end line is logged or cannot be; nil without a starter
 	if started.Starter != nil {
 		waitEnd := d.managed.waitEnd
