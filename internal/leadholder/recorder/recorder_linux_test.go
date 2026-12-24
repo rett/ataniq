@@ -72,14 +72,14 @@ func TestSegmentStartsAtTheSnapshot(t *testing.T) {
 	if st.Early != 1 || st.Refused != 0 || st.Failures != 0 || st.Segments != 1 || st.Attaches != 1 {
 		t.Fatalf("status %+v", st)
 	}
-	if got := r.lines(); !slices.Equal(got, []string{StateRecording}) {
+	if got := r.lines(); !slices.Equal(got, []string{StateSnapshotWait, StateRecording}) {
 		t.Fatalf("state lines %v", got)
 	}
 }
 
 // earlyFrame checks that the frames before a connection's first snapshot are
-// dropped: no failure, no refused record, no state line beyond recording, and
-// no segment file when the connection then ends.
+// dropped: no failure, no refused record, no state line beyond snapshot-wait,
+// and no segment file when the connection then ends.
 func earlyFrame(t *testing.T, frames []wire.Frame, after string) {
 	r := newRig(t, Limits{})
 	r.start()
@@ -114,8 +114,8 @@ func earlyFrame(t *testing.T, frames []wire.Frame, after string) {
 	if files := r.files(); len(files) != 0 {
 		t.Fatalf("files in the project's folder: %v", files)
 	}
-	want := []string{StateRecording}
-	if after != StateRecording {
+	want := []string{StateSnapshotWait}
+	if after != StateSnapshotWait {
 		want = append(want, after)
 	}
 	if got := r.lines(); !slices.Equal(got, want) {
@@ -125,11 +125,11 @@ func earlyFrame(t *testing.T, frames []wire.Frame, after string) {
 
 func TestEarlySnapshotWaitingNoticeIsDropped(t *testing.T) {
 	n := pay(wire.EncodeNotice(wire.Notice{Reason: wire.ReasonSnapshotWaiting, Text: "waiting for a quiet point"}))
-	earlyFrame(t, []wire.Frame{{Type: wire.TypeNotice, Payload: n}}, StateRecording)
+	earlyFrame(t, []wire.Frame{{Type: wire.TypeNotice, Payload: n}}, StateSnapshotWait)
 }
 
 func TestEarlyStateIsDropped(t *testing.T) {
-	earlyFrame(t, []wire.Frame{{Type: wire.TypeState, Payload: []byte(`{}`)}}, StateRecording)
+	earlyFrame(t, []wire.Frame{{Type: wire.TypeState, Payload: []byte(`{}`)}}, StateSnapshotWait)
 }
 
 // The session ends before the snapshot: a State and an Exit. The Exit ends
@@ -201,7 +201,7 @@ func TestNoRotationAfterExit(t *testing.T) {
 			if n := r.hub.attempts(); n != 1 {
 				t.Fatalf("%d attach calls", n)
 			}
-			if got := r.lines(); !slices.Equal(got, []string{StateRecording, StateEnded}) {
+			if got := r.lines(); !slices.Equal(got, []string{StateSnapshotWait, StateRecording, StateEnded}) {
 				t.Fatalf("state lines %v", got)
 			}
 		})
@@ -256,7 +256,7 @@ func TestRotationBySize(t *testing.T) {
 	c2.welcome()
 	c2.output(0, []byte("lost: before the snapshot"))
 	c2.snapshot(5000, size100x30)
-	r.eventually("the second segment", func() bool { return r.rec.Status().Segments == 2 })
+	r.eventually("the second segment's snapshot", func() bool { return r.rec.Status().Records == 7 })
 	segs := r.segments()
 	if len(segs) != 2 {
 		t.Fatalf("segments %v", segs)
@@ -321,7 +321,9 @@ func TestCapKeepsThePeriod(t *testing.T) {
 		t.Fatalf("period-start %q", startLine)
 	}
 	for range 4 {
-		r.clk.advance(time.Minute)
+		// Less than the snapshot bound: the connection waits for its
+		// snapshot, which fill sends next.
+		r.clk.advance(time.Second)
 		c = r.fill(c, 4500)
 	}
 	segs := r.segments()
@@ -353,8 +355,13 @@ func TestCapKeepsThePeriod(t *testing.T) {
 	r.idle()
 	r.clk.advance(first.Add(2*time.Hour - time.Minute).Sub(r.clk.Now()))
 	// The segment is over an hour old by now: it ends, and the recorder
-	// attaches again.
-	r.conn()
+	// attaches again. The new connection's snapshot is written before the
+	// clock moves on, so only the minute check, not the snapshot bound,
+	// can end it.
+	c = r.conn()
+	c.welcome()
+	c.snapshot(0, size100x30)
+	r.eventually("the segment", func() bool { return r.rec.Status().Segments == 7 })
 	r.idle()
 	if got := r.state(); got != StateRecording {
 		t.Fatalf("one minute before the end: state %q", got)
@@ -414,7 +421,9 @@ func TestSwitchOff(t *testing.T) {
 			r.disk.set(func(d *fakeDisk) { clear(d.uid) })
 			r.writeSwitch("7d\n")
 			r.clk.advance(time.Minute)
-			r.conn()
+			c := r.conn()
+			c.welcome()
+			c.snapshot(0, size100x30)
 			r.waitState(StateRecording)
 		})
 	}
@@ -471,7 +480,9 @@ func TestLengthUsedUp(t *testing.T) {
 	// A longer length goes on with the same period.
 	r.writeSwitch("2h\n")
 	r.clk.advance(time.Minute)
-	r.conn()
+	c = r.conn()
+	c.welcome()
+	c.snapshot(0, size100x30)
 	r.waitState(StateRecording)
 }
 
@@ -579,9 +590,11 @@ func TestLowSpace(t *testing.T) {
 	}
 	r.disk.set(func(d *fakeDisk) { d.free, d.total = 11<<30, 100<<30 })
 	r.clk.advance(time.Minute)
-	r.conn()
+	c := r.conn()
+	c.welcome()
+	c.snapshot(0, size100x30)
 	r.waitState(StateRecording)
-	if got := r.lines(); !slices.Equal(got, []string{StateLowSpace, StateRecording}) {
+	if got := r.lines(); !slices.Equal(got, []string{StateLowSpace, StateSnapshotWait, StateRecording}) {
 		t.Fatalf("state lines %v", got)
 	}
 }
@@ -625,8 +638,8 @@ func TestDiskFull(t *testing.T) {
 	c2 := r.conn()
 	c2.welcome()
 	c2.snapshot(0, size100x30)
-	r.eventually("the second segment", func() bool { return r.rec.Status().Segments == 2 })
-	if got := r.lines(); !slices.Equal(got, []string{StateRecording, StateDiskFull, StateRecording}) {
+	r.eventually("the second segment's snapshot", func() bool { return r.rec.Status().Records == 6 })
+	if got := r.lines(); !slices.Equal(got, []string{StateSnapshotWait, StateRecording, StateDiskFull, StateSnapshotWait, StateRecording}) {
 		t.Fatalf("state lines %v", got)
 	}
 }
@@ -705,8 +718,8 @@ func TestHungWrite(t *testing.T) {
 	c2 := r.nextConn()
 	c2.welcome()
 	c2.snapshot(0, size100x30)
-	r.eventually("the second segment", func() bool { return r.rec.Status().Segments == 2 })
-	if got := r.lines(); !slices.Equal(got, []string{StateRecording, StateDiskHung, StateRecording}) {
+	r.eventually("the second segment's snapshot", func() bool { return r.rec.Status().Records == 6 })
+	if got := r.lines(); !slices.Equal(got, []string{StateSnapshotWait, StateRecording, StateDiskHung, StateSnapshotWait, StateRecording}) {
 		t.Fatalf("state lines %v", got)
 	}
 }
@@ -963,7 +976,10 @@ func TestBytesPerHour(t *testing.T) {
 	}
 	r.idle()
 	r.clk.advance(40 * time.Minute)
-	r.idle()
+	// The segment is an hour old: it ends, and the next connection waits
+	// for its snapshot, which writes nothing.
+	r.conn()
+	r.awaitBound()
 	if got := r.rec.Status().BytesPerHour; got != st2.Bytes-st.Bytes {
 		t.Fatalf("after 70 minutes: %d bytes per hour, want %d", got, st2.Bytes-st.Bytes)
 	}
@@ -983,7 +999,7 @@ func TestStatusHoldsNoText(t *testing.T) {
 		}
 	}
 	codes := []string{
-		StateRecording, StateSwitchOff, StatePeriodOver, StateFolder, StateStartFile, StateLowSpace,
+		StateSnapshotWait, StateRecording, StateNoSnapshot, StateSwitchOff, StatePeriodOver, StateFolder, StateStartFile, StateLowSpace,
 		StateDiskFull, StateDiskHung, StateDiskFailed, StateNotAttached, StateEnded,
 	}
 	for _, c := range codes {

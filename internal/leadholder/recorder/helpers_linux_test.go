@@ -328,7 +328,7 @@ func (r *rig) start() {
 
 // nextConn waits for the recorder's next connection, moving the clock on a
 // minute each time the recorder waits on its minute timer with no file
-// operation running. While a connection is open the recorder never attaches
+// operation running and no snapshot bound (waiting). While a connection is open the recorder never attaches
 // again (no segment is open to rotate), so a new connection shows that the
 // recorder handled the old one's end.
 func (r *rig) nextConn() *hubConn {
@@ -342,7 +342,7 @@ func (r *rig) nextConn() *hubConn {
 			return true
 		default:
 		}
-		if r.clk.pending(r.rec.lim.Retry) == 1 && r.clk.pending(r.rec.lim.OpTimeout) == 0 {
+		if r.waiting() {
 			r.clk.advance(time.Minute)
 		}
 		return false
@@ -366,9 +366,17 @@ func (r *rig) eventually(what string, cond func() bool) {
 // operation.
 func (r *rig) idle() {
 	r.t.Helper()
-	r.eventually("the minute wait", func() bool {
-		return r.clk.pending(r.rec.lim.Retry) == 1 && r.clk.pending(r.rec.lim.OpTimeout) == 0
-	})
+	r.eventually("the minute wait", r.waiting)
+}
+
+// waiting reports whether the recorder waits on its minute timer alone: one
+// Retry timer, no file operation's timer and no snapshot bound. A connection
+// that waits for its first snapshot has a Retry timer too (its minute check),
+// so without the last condition a move of the clock by a minute would fire
+// its bound; only a test that means to fires the bound.
+func (r *rig) waiting() bool {
+	return r.clk.pending(r.rec.lim.Retry) == 1 && r.clk.pending(r.rec.lim.OpTimeout) == 0 &&
+		r.clk.pending(snapshotWait) == 0
 }
 
 func (r *rig) state() string { return r.rec.Status().State }

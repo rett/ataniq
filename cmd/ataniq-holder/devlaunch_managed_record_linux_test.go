@@ -309,6 +309,18 @@ func recordCodes(lines []recordLine) []string {
 	return out
 }
 
+// recordSettled is codes without a first snapshot-wait line. Against the real
+// hub, which sends its snapshot at once, the recorder is snapshot-wait from
+// its attach and recording microseconds later, and the part's mailbox keeps
+// only the newest state, so the snapshot-wait line may be replaced before the
+// writer runs.
+func recordSettled(codes []string) []string {
+	if len(codes) > 0 && codes[0] == recorder.StateSnapshotWait {
+		return codes[1:]
+	}
+	return codes
+}
+
 // segmentsOf lists the segment files of the project's folder.
 func segmentsOf(t *testing.T, proj string) []string {
 	t.Helper()
@@ -385,8 +397,9 @@ func recordPartEvents(r *srig) []string {
 // TestManagedRecordStarts: after the release the recorder writes a segment of
 // this launch into the project's folder (its header's lead, epoch and intent
 // are the record's, its mode 0640), and the journal's first line says
-// recording, with the counts; the last line counts the segment and its bytes;
-// the holder ends as without the part.
+// snapshot-wait (which the part's mailbox may replace) and then recording,
+// with the counts; the last line counts the segment and its bytes; the holder
+// ends as without the part.
 func TestManagedRecordStarts(t *testing.T) {
 	r := recordRig(t, nil, nil)
 	key := r.base.Key.Project
@@ -420,8 +433,8 @@ func TestManagedRecordStarts(t *testing.T) {
 	out := r.journal.text(t)
 	t.Logf("the journal:\n%s", out)
 	lines := recordJournal(t, out)
-	if len(lines) < 2 || lines[0].code != recorder.StateRecording {
-		t.Fatalf("the journal holds %v, want recording first and a last line", recordCodes(lines))
+	if got := recordSettled(recordCodes(lines)); len(lines) < 2 || len(got) == 0 || got[0] != recorder.StateRecording {
+		t.Fatalf("the journal holds %v, want snapshot-wait or recording first, recording before any other code and a last line", recordCodes(lines))
 	}
 	if c := lines[0].counts; c["attaches"] != 1 || len(c) != len(recordKeys) {
 		t.Errorf("the recording line counts %v", c)
@@ -465,8 +478,8 @@ func TestManagedRecordRefusedStart(t *testing.T) {
 
 // earlyServer is a part's server whose Record sends a Welcome, a Notice, a
 // State and an Exit, and closes: a session that ends before the hub's first
-// snapshot. Its sender first calls wait, when set: the recorder's recording
-// state and its ended state come microseconds apart, and the part's mailbox
+// snapshot. Its sender first calls wait, when set: the recorder's
+// snapshot-wait state and its ended state come microseconds apart, and the part's mailbox
 // keeps only the newest, so a test that wants a line of each waits for the
 // first before the frames go.
 type earlyServer struct {
@@ -540,8 +553,8 @@ func (rl *recordLaunch) codes() []string {
 // TestManagedRecordNoSnapshot: a session that ends before the hub's first
 // snapshot (a Welcome, a Notice, a State and an Exit) leaves no segment and no
 // file in the project's folder, and is no recording failure: the lines are
-// recording and ended and the last line, which counts the early frames and no
-// failure.
+// snapshot-wait and ended and the last line, which counts the early frames
+// and no failure.
 func TestManagedRecordNoSnapshot(t *testing.T) {
 	root := capRoot(t)
 	proj := recordFolders(t, root, "demo", true)
@@ -552,9 +565,9 @@ func TestManagedRecordNoSnapshot(t *testing.T) {
 		t.Fatalf("prepare: %v", err)
 	}
 	srv := &earlyServer{t: t, sent: make(chan struct{}), wait: func() {
-		for deadline := time.Now().Add(10 * time.Second); !slices.Contains(rl.codes(), recorder.StateRecording); time.Sleep(5 * time.Millisecond) {
+		for deadline := time.Now().Add(10 * time.Second); !slices.Contains(rl.codes(), recorder.StateSnapshotWait); time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(deadline) {
-				t.Error("no recording line came before the frames")
+				t.Error("no snapshot-wait line came before the frames")
 				return
 			}
 		}
@@ -571,7 +584,7 @@ func TestManagedRecordNoSnapshot(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	steps.end(time.Now().Add(recordWideWait))
-	if got, want := rl.codes(), []string{recorder.StateRecording, recorder.StateEnded, recorder.StateEnded + "+final"}; !slices.Equal(got, want) {
+	if got, want := rl.codes(), []string{recorder.StateSnapshotWait, recorder.StateEnded, recorder.StateEnded + "+final"}; !slices.Equal(got, want) {
 		t.Fatalf("the lines are %v, want %v", got, want)
 	}
 	rl.mu.Lock()
@@ -704,7 +717,8 @@ func TestManagedRecordStartReturns(t *testing.T) {
 }
 
 // TestManagedRecordStateLines: the part writes a line for each new state code
-// of the recorder and one last line: here recording, then switch-off once
+// of the recorder and one last line: here snapshot-wait (which the part's
+// mailbox may replace, recordSettled) and recording, then switch-off once
 // root removed the switch (the test waits for each), then the last line. Each line is the part's
 // name, a code word and the counts of the state line only (the last line
 // final besides), and no line holds the folder's path, the project's folder
@@ -729,8 +743,9 @@ func TestManagedRecordStateLines(t *testing.T) {
 	}
 	out := r.journal.text(t)
 	lines := recordJournal(t, out)
-	if got, want := recordCodes(lines), []string{recorder.StateRecording, recorder.StateSwitchOff, recorder.StateSwitchOff + "+final"}; !slices.Equal(got, want) {
-		t.Errorf("the lines are %v, want %v", got, want)
+	want := []string{recorder.StateSnapshotWait, recorder.StateRecording, recorder.StateSwitchOff, recorder.StateSwitchOff + "+final"}
+	if got := recordCodes(lines); !slices.Equal(recordSettled(got), want[1:]) {
+		t.Errorf("the lines are %v, want %v (the first may be replaced)", got, want)
 	}
 	for i, l := range lines {
 		want := recordKeys
@@ -804,7 +819,9 @@ func TestManagedRecordHungDisk(t *testing.T) {
 					t.Fatal("the recorder did not attach")
 				}
 			} else {
-				r.awaitLine(t, recorder.StateRecording)
+				// The snapshot record is never written, so the recorder
+				// stays snapshot-wait.
+				r.awaitLine(t, recorder.StateSnapshotWait)
 				// The segment is made and its first write hangs.
 				deadline := time.Now().Add(10 * time.Second)
 				for len(segmentsOf(t, proj)) == 0 && time.Now().Before(deadline) {
@@ -839,9 +856,9 @@ func TestManagedRecordHungDisk(t *testing.T) {
 				if len(lines) != 1 || lines[0].code != recordNoState || lines[0].counts[recordFinal] != 1 || lines[0].counts[recordStopLate] != 1 {
 					t.Errorf("the lines are %v, want one last %s line with %s=1", lines, recordNoState, recordStopLate)
 				}
-			} else if len(lines) < 2 || lines[0].code != recorder.StateRecording || lines[len(lines)-1].counts[recordFinal] != 1 ||
+			} else if len(lines) < 2 || lines[0].code != recorder.StateSnapshotWait || lines[len(lines)-1].counts[recordFinal] != 1 ||
 				lines[len(lines)-1].counts[recordStopLate] != 0 {
-				t.Errorf("the lines are %v, want recording first and a last line of a recorder that stopped", lines)
+				t.Errorf("the lines are %v, want snapshot-wait first and a last line of a recorder that stopped", lines)
 			}
 			if got := recordPartEvents(r.srig); len(got) != 0 {
 				t.Errorf("the seam noted the part: %v", got)
@@ -864,7 +881,7 @@ func TestManagedRecordStopBudget(t *testing.T) {
 // the part's lines and nothing else: the start and the end return, the end
 // within its deadline, and no panic leaves the part. The frames go only once
 // the writer took its first line, as in TestManagedRecordNoSnapshot, so the
-// writer panics at the recording line.
+// writer panics at the snapshot-wait line.
 func TestManagedRecordJournalPanics(t *testing.T) {
 	root := capRoot(t)
 	recordFolders(t, root, "demo", true)
@@ -899,8 +916,8 @@ func TestManagedRecordJournalPanics(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("the recorder did not attach")
 	}
-	if code != recorder.StateRecording {
-		t.Errorf("the writer's first line is %q, want %q", code, recorder.StateRecording)
+	if code != recorder.StateSnapshotWait {
+		t.Errorf("the writer's first line is %q, want %q", code, recorder.StateSnapshotWait)
 	}
 	deadline := time.Now().Add(partEndWait)
 	steps.end(deadline)

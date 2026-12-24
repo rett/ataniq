@@ -23,10 +23,18 @@ import (
 // State codes of a [Status]. A state line holds one of them and counts, never
 // a path or a recorded byte.
 const (
-	// StateRecording: the switch is on, the folders are right and the
-	// recorder is attached to the hub, or waits a minute after the hub ended
-	// its connection.
+	// StateSnapshotWait: the recorder is attached to the hub and waits for
+	// the connection's first snapshot; nothing is written yet.
+	StateSnapshotWait = "snapshot-wait"
+	// StateRecording: the switch is on, the folders are right and a
+	// connection's first snapshot record was written. It stays while the
+	// recorder waits a minute after the hub ended its connection, and during
+	// the next attach after a rotation until that connection writes its
+	// snapshot record or the snapshot bound ends it.
 	StateRecording = "recording"
+	// StateNoSnapshot: the hub gave no snapshot within the bound; the
+	// connection was ended and the recorder tries again a minute later.
+	StateNoSnapshot = "no-snapshot"
 	// StateSwitchOff: the switch folder is wrong, or the project's switch
 	// file is missing, malformed, wrongly owned or a link. Nothing is
 	// recorded.
@@ -82,6 +90,10 @@ const (
 	tryNames = 8
 	// maxCloses is the most files that wait for the worker to close them.
 	maxCloses = 4
+	// snapshotWait is the longest a connection may go from its attach to its
+	// first snapshot record. A connection that has written none by then is
+	// ended with StateNoSnapshot and tried again after Limits.Retry.
+	snapshotWait = 30 * time.Second
 )
 
 // fallbackSize is the header's size when the stream gives none after its
@@ -514,6 +526,7 @@ func (r *Recorder) loop() {
 	defer close(r.done)
 	defer close(r.jobs)
 	var wait time.Duration
+	rotated := false
 	for {
 		if wait > 0 && !r.sleep(wait) {
 			return
@@ -527,9 +540,11 @@ func (r *Recorder) loop() {
 				return
 			}
 			r.setState(code)
+			rotated = false
 			continue
 		}
-		out, code := r.connection()
+		out, code := r.connection(rotated)
+		rotated = out == outRotate
 		switch out {
 		case outStopped:
 			return
@@ -708,7 +723,12 @@ func (r *Recorder) read(c net.Conn, out chan<- stamped, quit <-chan struct{}) {
 }
 
 // connection attaches one connection to the hub and records it until it ends.
-func (r *Recorder) connection() (outcome, string) {
+// The state is snapshot-wait from the attach until the connection's first
+// snapshot record is written, then recording; a connection that follows a
+// rotation (rotated) keeps recording instead. A connection that has written
+// no snapshot record within snapshotWait of its attach is ended with
+// no-snapshot, unless an Exit came first.
+func (r *Recorder) connection(rotated bool) (outcome, string) {
 	hub, mine := net.Pipe()
 	if err := r.cfg.Attach(hub); err != nil {
 		_ = hub.Close()
@@ -716,7 +736,9 @@ func (r *Recorder) connection() (outcome, string) {
 		return outOff, StateNotAttached
 	}
 	r.count(func(s *Status) { s.Attaches++ })
-	r.setState(StateRecording)
+	if !rotated {
+		r.setState(StateSnapshotWait)
+	}
 	quit := make(chan struct{})
 	frames := make(chan stamped)
 	go r.read(mine, frames, quit)
@@ -732,10 +754,18 @@ func (r *Recorder) connection() (outcome, string) {
 	defer end()
 	tick := r.clock.NewTimer(r.lim.Retry)
 	defer func() { tick.Stop() }()
+	// The bound on the first snapshot record. Once that record is written,
+	// or an Exit came, the bound's channel is nil, so a timer that fired by
+	// then never ends the connection.
+	bound := r.clock.NewTimer(snapshotWait)
+	defer bound.Stop()
+	boundC := bound.C()
 	for {
 		select {
 		case <-r.stop:
 			return outStopped, ""
+		case <-boundC:
+			return outOff, StateNoSnapshot
 		case fr := <-frames:
 			if fr.err != nil {
 				if code := c.ended(); code != "" {
@@ -746,7 +776,15 @@ func (r *Recorder) connection() (outcome, string) {
 				}
 				return outAgain, ""
 			}
-			if code := c.frame(fr.at, fr.f); code != "" {
+			code := c.frame(fr.at, fr.f)
+			// After an Exit the session is over and no snapshot comes: the
+			// recorder waits for the connection's end, as the minute check
+			// does, and the bound no longer ends it.
+			if boundC != nil && (c.recorded || c.exit) {
+				bound.Stop()
+				boundC = nil
+			}
+			if code != "" {
 				return outOff, code
 			}
 			// After an Exit the session is over: a new connection would be
@@ -771,11 +809,12 @@ func (r *Recorder) connection() (outcome, string) {
 
 // conn is the recording of one connection.
 type conn struct {
-	r       *Recorder
-	snapped bool
-	held    []stamped
-	seg     *segment
-	exit    bool
+	r        *Recorder
+	snapped  bool
+	recorded bool // its first snapshot record was written
+	held     []stamped
+	seg      *segment
+	exit     bool
 }
 
 // segment is one open segment file.
@@ -881,6 +920,11 @@ func (c *conn) open(size wire.Size) string {
 					r.discard(f, path)
 				}
 				return code
+			}
+			if i == 0 && !c.recorded {
+				// The connection's first snapshot record is written.
+				c.recorded = true
+				r.setState(StateRecording)
 			}
 		}
 		return ""

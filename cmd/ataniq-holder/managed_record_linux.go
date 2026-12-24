@@ -34,7 +34,9 @@ package main
 // disk and the rest of the recorder's states are its own state codes. A
 // session that ends before the hub's first snapshot leaves no segment and is
 // no failure: the recorder drops every frame before the first snapshot, so
-// the lines are recording and ended only.
+// the lines are snapshot-wait and ended only. A hub that gives no snapshot
+// within the recorder's 30 s bound gives a no-snapshot line, and the
+// recorder tries again a minute later.
 //
 // The recorder's state goes to the holder's journal (partLaunch.Journal), not
 // to the event log, which lives in the launch folder and goes at an ordinary
