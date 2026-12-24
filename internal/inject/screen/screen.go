@@ -148,7 +148,12 @@ func For(runtime, version string) (Recogniser, bool) {
 	}
 	switch e.Runtime {
 	case "claude":
-		return claude{}, true
+		// Each version has its own grammar: one without is not found.
+		v, ok := claudeGrammars[e.Version]
+		if !ok {
+			return nil, false
+		}
+		return claude{v}, true
 	case "codex":
 		return codex{}, true
 	}

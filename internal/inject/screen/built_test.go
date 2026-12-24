@@ -634,3 +634,42 @@ func TestKnownFalseKeepsOnlyNotes(t *testing.T) {
 		t.Fatal("no unknown fixture")
 	}
 }
+
+// TestClaude325ReadingsUnchanged holds the reading of every recorded screen of
+// claude 2.1.325, with the cursor as recorded and with its flag flipped, to
+// values written down before another version had a grammar.
+func TestClaude325ReadingsUnchanged(t *testing.T) {
+	// The composer text with the flag flipped, where it is not the recorded
+	// one: a hint is text once the cursor on it is hidden.
+	flippedText := map[string]string{
+		"idle-ghost-suggestion": "Reply with the numbers 1 to 80, one per line, nothing else",
+		"idle-hint-manual":      `Try "edit <filepath> to..."`,
+		"start-hint-auto":       `Try "edit <filepath> to..."`,
+	}
+	n := 0
+	for _, l := range loadAll(t) {
+		if l.runtime != "claude" || l.version != "2.1.325" {
+			continue
+		}
+		n++
+		rec := recogniserFor(t, l)
+		s, want := l.snap(), normalise(l.fix.Want)
+		if got := normalise(toWant(rec.Read(s))); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s as recorded:\n got  %+v\n want %+v", l.name, got, want)
+		}
+		// Hidden, a composer loses its cursor and its emptiness. Visible, a
+		// dialog, recorded with a hidden cursor, is the same dialog. Nothing
+		// else changes.
+		s.CursorHidden = !s.CursorHidden
+		want.CursorInComposer, want.ComposerEmpty, want.Placeholder = false, false, false
+		if text, ok := flippedText[l.name]; ok {
+			want.ComposerText = text
+		}
+		if got := normalise(toWant(rec.Read(s))); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s with the cursor flag flipped:\n got  %+v\n want %+v", l.name, got, want)
+		}
+	}
+	if n != 24 {
+		t.Errorf("%d recorded screens, want 24", n)
+	}
+}
