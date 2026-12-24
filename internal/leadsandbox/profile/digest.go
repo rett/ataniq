@@ -60,7 +60,9 @@ type definition struct {
 	// address lists, its fixed resolv.conf content, and its sentinels with
 	// their port. What a policy does not have is an empty list, the empty
 	// string or 0. The card text of the policy and its revision are not here:
-	// the digest of the managed inputs file covers them.
+	// the digest of the managed inputs file covers them. The proxy variables
+	// of a policy with an egress proxy are profile names (EnvNames), and
+	// their values follow from the pasta words, which the digest holds.
 	Policy          string
 	DenyIPv4        []string
 	DenyIPv6        []string

@@ -575,7 +575,9 @@ var (
 
 // goldenInputs reads the managed inputs golden with a start card. The golden's
 // egress is a sample; the card it returns, a copy, has the text and revision
-// of the network policy of a managed start, as the holder requires.
+// of the network policy of a managed start, as the holder requires. When that
+// policy has an egress proxy, the inner inputs name the first of its tunnel
+// hosts as the provider host, in place of the golden's host under .invalid.
 func goldenInputs(t *testing.T) managedprovision.Managed {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "managedprovision", "testdata", "inputs-card.golden"))
@@ -586,9 +588,16 @@ func goldenInputs(t *testing.T) managedprovision.Managed {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, err := sandboxnet.LookupPolicy(sandboxnet.PolicyDropLocal)
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if policy.HasProxy() {
+		const golden = `"provider_host":"provider.example.invalid"`
+		if n := strings.Count(string(m.Inputs), golden); n != 1 {
+			t.Fatalf("the golden holds %d times %s", n, golden)
+		}
+		m.Inputs = []byte(strings.Replace(string(m.Inputs), golden, `"provider_host":"`+policy.TunnelHosts()[0]+`"`, 1))
 	}
 	card := *m.Card
 	card.Sandbox.Egress, card.Sandbox.EgressRevision = policy.CardText(), policy.CardEgressRevision()
