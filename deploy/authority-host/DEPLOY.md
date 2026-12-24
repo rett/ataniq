@@ -618,13 +618,17 @@ terminal, and shows the AI host's words and the switch's output made visible
    `/var/lib/authority-host/stage`, checks only that copy and prints its
    summary and the comparison with the live release (see [the stage
    verb](README.md#the-stage-verb)). Any failure stops the run here, before
-   anything is signed;
+   anything is signed, and so does a summary that could not be written to
+   your terminal whole (the stage is removed): you are never asked to sign
+   what you were not shown;
 4. signs `STAGE/SHA256SUMS` with `ssh-keygen -Y sign` in a cleared environment
    and verifies the signature against `SIGNERS` for `release-signer`;
-5. shows `ah-switch --dry --from STAGE ID`, asks for a yes, runs `ah-switch
-   --from STAGE ID` with hangup, interrupt and terminate ignored until it ends
+5. shows `ah-switch --dry --from STAGE ID` (a dry run that could not be shown
+   whole stops the run before the question and keeps the signed stage), asks
+   for a yes, runs `ah-switch --from STAGE ID` with hangup, interrupt and terminate ignored until it ends
    (a lost connection cannot stop a transaction half way), then prints
-   `ah-switch status`; with `--counter-jump N` both carry it, `--dry --from
+   `ah-switch status` (the result of the switch is the switch's own, whatever
+   the terminal does); with `--counter-jump N` both carry it, `--dry --from
    STAGE --counter-jump N ID` and `--from STAGE --counter-jump N ID`, because
    the switch applies the stage's counter rule again;
 6. after a healthy switch, compares the installed `/usr/local/sbin/ah-fetch`
@@ -1171,12 +1175,14 @@ state; read the message, fix the cause, run the step again.
 | `ah-fetch`, stage | `stage: FAILED: compare-failed: SHA256SUMS is not byte for byte the form the release builder writes ...` | The release's `SHA256SUMS` lists its files but is not the exact text `ah-release build` writes (a blank line, a line out of order, a binary marker), and no matching second build was given: the bytes you would sign say more than the fixed rules explain. Nothing was signed and nothing is kept. Tell the builder; with a second builder's matching digest (`sudo ah-fetch --second-builder-digest HEX ID`, `HEX` typed from the second builder's own output) the archive is what the tagged source builds and stages |
 | `ah-fetch`, stage | `stage: FAILED: compare-failed: the comparison with the live release is incomplete, so nothing may be signed: ...` | A read, a bound or a line of the comparison failed, or the live release no longer matches its sums. Nothing was signed. Fix the host's cause the message names (`ah-switch status`, and `sha256sum -c SHA256SUMS` in the live release) before you pull again |
 | `ah-fetch`, stage | `stage: FAILED: unit-env-missing: ...` | A unit's environment could not be checked whole: a variable it needs is set by no `Environment=` or `EnvironmentFile=` line, an `EnvironmentFile=` path holds a specifier the switch does not resolve (any but `%%`, such as `%h`: the message says `uses a specifier the switch does not resolve`), or the file is not readable. Nothing was signed. Fix what the message names: the release (a unit of the release names its environment file by a plain absolute path, such as `/etc/authority-host/seat/seat.env`; ask for a new build) or the host's file it names, then pull again |
+| `ah-fetch`, stage | `the stage's output could not be written to the terminal whole: nothing was signed` | The terminal went away or refused the summary, so you were not shown what you would sign. The stage was removed and nothing was signed. Pull the release again from a working terminal |
 | `ah-fetch`, stage | `ah-switch stage did not leave exactly one stage of ID` | Nothing was signed. Look in `/var/lib/authority-host/stage` and remove what is there with `ah-fetch --drop ID` |
 | `ah-fetch`, stage | The digest differs from the second builder's `HEX` (from its own output, never from a message of the AI host); a change the builder did not announce; the tag changed what you did not expect | Stop: type nothing at the passphrase prompt, press Ctrl-C: the run ends and removes the stage, the archive and its work folder, so nothing is kept. Ask the builder for the reason before signing |
 | `ah-fetch`, sign | `Enter passphrase`, then `incorrect passphrase`, and `nothing was signed; the stage is kept: ah-fetch --resume ID signs it, ah-fetch --drop ID removes it` | Nothing was signed. `ah-fetch --resume ID` asks again. A forgotten passphrase is a rotation of the key (see "The signing key", step 5) |
 | `ah-fetch`, sign | `the signature does not verify against SIGNERS for release-signer: it was removed and the stage is kept` | The signers file lacks the key's line, the line has no `namespaces="authority-host-release"`, or its principal is not `release-signer`. Fix the file as root, then `ah-fetch --resume ID` |
 | `ah-fetch`, dry run | `the dry run failed (ah-switch exit N): nothing changed; the signed stage is kept for ah-fetch --resume ID`: `refused: an outcome is owed` | Run `ah-switch status`, type the `ack` it prints (see step 5), then `ah-fetch --resume ID` |
 | `ah-fetch`, dry run | The same, with `step 1/9 verify: FAILED: unit-env-missing ...` or another dry failure | Nothing changed. If the fault is in a file of the host that the message names, fix it and `ah-fetch --resume ID`. If it is in the release, `ah-fetch --drop ID` and ask for a new build |
+| `ah-fetch`, dry run | `the dry run's output could not be shown whole: nothing changed; the signed stage is kept for ah-fetch --resume ID` | The terminal went away or refused the dry run's output, so no question was asked. Nothing changed. `ah-fetch --resume ID` from a working terminal shows it again and asks |
 | `ah-fetch`, yes | `not switched: the signed stage is kept for ah-fetch --resume ID` | You typed something other than `yes`. `--resume ID` asks again, `--drop ID` removes the stage |
 | `ah-fetch --resume` | `no kept stage of ID: its marker and archive ... are missing or not root's alone`, `the kept archive changed since it was kept: its SHA-256 is not the one in its marker`, `... is not a marker this helper wrote` | The kept archive is not to be trusted. `ah-fetch --drop ID` and pull again |
 | `ah-fetch`, switch | `the switch failed (ah-switch exit N): read its output and the status above` | The switch's own rows below. The first signed switch cannot roll back when `previous` is unsigned (see "The signing key", step 4), so a failure there ends `failed`, not `rolled-back` |

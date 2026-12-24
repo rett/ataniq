@@ -122,9 +122,10 @@ TOOLS='systemd-run systemctl sftp ssh-keygen setsid flock timeout mount umount m
 say() { printf '%s\n' "$@" 2>/dev/null || :; }
 die() { printf 'ah-fetch: %s\n' "$*" >&2; exit 2; }
 usage() { die "usage: ah-fetch [--counter-jump N] [--second-builder-digest HEX] [--local FILE.tar] ID | --fetch-only ID | --resume ID | --drop ID | --clean | --self-test"; }
-# vis shows its input with control bytes made visible; when the terminal is
-# gone it reads on, so that a writer never gets a broken pipe from it.
-vis() { cat -v 2>/dev/null; cat >/dev/null; }
+# vis shows its input with control bytes made visible and returns the status
+# of that: when the terminal is gone it fails, but reads on, so that a writer
+# never gets a broken pipe from it.
+vis() { cat -v 2>/dev/null; _v=$?; cat >/dev/null; return "$_v"; }
 
 R='' MODE=pull SRC='' JUMP='' SBD='' ID='' HAS_ID=0
 while [ $# -gt 0 ]; do
@@ -289,14 +290,14 @@ stop() { RESULT=${2:-refused}; printf 'ah-fetch: %s\n' "$1" >&2; exit 1; }
 # show_log TITLE FILE: TITLE, then FILE made visible, each line marked.
 show_log() { say "$1"; cat -v "$2" 2>/dev/null | sed 's/^/| /'; say ""; }
 # run_vis CMD...: runs CMD with no input and without the lock, shows its
-# output made visible, and returns its status. The status file of the step
+# output made visible, and returns its status; _vs is the status of showing
+# it (not 0: the terminal did not take it whole). The status file of the step
 # before is removed first: a step that dies before it writes its own reads as
 # a failure (1), never as an earlier step's 0.
 run_vis() {
   rm -f -- "$WORK/rc" || return 1
-  { "$@" </dev/null 2>&1 8>&- 9>&-; echo "$?" >"$WORK/rc"; } | vis
-  _vr=$(cat "$WORK/rc" 2>/dev/null)
-  return "${_vr:-1}"
+  { "$@" </dev/null 2>&1 8>&- 9>&-; echo "$?" >"$WORK/rc"; } | vis; _vs=$?
+  _vr=$(cat "$WORK/rc" 2>/dev/null); return "${_vr:-1}"
 }
 verify() { ssh-keygen -Y verify -f "$SIGNF" -I "$SIGN_ID" -n "$SIGN_NS" -s "$STAGE/SHA256SUMS.sig" <"$STAGE/SHA256SUMS" >/dev/null 2>&1 8>&- 9>&-; }
 # keep keeps the stage on purpose for --resume: its folder, the archive and
@@ -391,6 +392,7 @@ run_vis "$SWITCH" "$@" || stop "ah-switch stage refused the release (exit $?): n
 STAGE=$(find "$STAGES" -mindepth 1 -maxdepth 1 -type d -name "$ID.*" 2>/dev/null)
 case $STAGE in *"$NL"* | '') STAGE='' ;; esac
 printf '%s\n' "${STAGE#"$STAGES/"}" | grep -Eqx "$ID\\.[0-9a-f]{16}" || stop "ah-switch stage did not leave exactly one stage of $ID in $STAGES: nothing was signed"
+[ "$_vs" = 0 ] || stop "the stage's output could not be written to the terminal whole: nothing was signed"
 
 [ ! -f "$WORK/sig" ] || { cat "$WORK/sig" >"$STAGE/SHA256SUMS.sig" && verify && say "the kept stage's signature verifies on the new stage"; } || rm -f -- "$STAGE/SHA256SUMS.sig"
 if [ ! -f "$STAGE/SHA256SUMS.sig" ]; then
@@ -406,14 +408,14 @@ set -- --from "$STAGE"
 say "signature verified against $SIGNERS for $SIGN_ID" "dry run: ah-switch --dry $* $ID"
 run_vis "$SWITCH" --dry "$@" "$ID" ||
   { _r=$?; keep; stop "the dry run failed (ah-switch exit $_r): nothing changed; the signed stage is kept for ah-fetch --resume $ID" kept; }
+[ "$_vs" = 0 ] || { keep; stop "the dry run's output could not be shown whole: nothing changed; the signed stage is kept for ah-fetch --resume $ID" kept; }
 printf 'switch to %s now? type yes (anything else keeps the signed stage for ah-fetch --resume %s): ' "$ID" "$ID"
 IFS= read -r _a || _a=''
 [ "$_a" = yes ] || { _a=''; keep; stop "not switched: the signed stage is kept for ah-fetch --resume $ID (or ah-fetch --drop $ID)" kept; }
 trap '' HUP INT TERM
 RESULT=switch-failed
 say "switching: ah-switch $* $ID (hangup, interrupt and terminate are ignored until it ends)"
-run_vis "$SWITCH" "$@" "$ID"
-_r=$?
+run_vis "$SWITCH" "$@" "$ID"; _r=$?
 rm -f -- "$STATE/$ID.tar" "$KEPT"
 say "ah-switch status:"
 run_vis "$SWITCH" status
