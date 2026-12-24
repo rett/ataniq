@@ -1283,6 +1283,17 @@ func deskKitDeskConfGrammarMatchesBroker(t *testing.T) {
 			t.Errorf("%s: the kit says refuse=%v, the broker says %v\n%s", c.name, got, c.refuse, out)
 		}
 	}
+	// The finding names the reason of a refused recordings line.
+	for _, c := range []struct{ name, text, reason string }{
+		{"recordings twice", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec\nrecordings=/var/lib/rec\n", "recordings is given twice"},
+		{"recordings with a dot-dot element", "socket=" + sock + "\nuid=989\nrecordings=/var/../rec\n", "recordings is not a clean absolute path"},
+	} {
+		records := deskKitTreeRecords(t, "etc/ataniq/desk.conf", c.text, drop...)
+		out, _ := deskKitJudge(t, deskKitSplice(clean, drop, records))
+		if want := "\nfinding: DeskConfGrammar: desk.conf is not acceptable: " + c.reason + "\n"; !strings.Contains("\n"+out, want) {
+			t.Errorf("%s: the report has no line %q\n%s", c.name, strings.TrimSpace(want), out)
+		}
+	}
 }
 
 // --- sshd and the key lines ---------------------------------------------------
