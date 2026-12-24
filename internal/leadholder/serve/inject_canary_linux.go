@@ -30,7 +30,21 @@ type Deliverer interface {
 // InjectConfig is the injection's seam in Config. A nil Deliverer keeps the
 // gate closed: the control server answers every inject request with disabled,
 // as a release build does.
-type InjectConfig struct{ Deliverer Deliverer }
+type InjectConfig struct {
+	Deliverer Deliverer
+	// TakesMessages, when it is not nil, says whether the deliverer takes
+	// messages now; the status says takes_messages only while a deliverer
+	// was given and this says yes. Nil is no, so a status without it is the
+	// one a holder wrote before the member existed: the canary holder gives
+	// none. It must be cheap, safe from any goroutine and never call back
+	// into the server: the status calls it outside the server's lock.
+	TakesMessages func() bool
+}
+
+// takesMessages says what the status says of takes_messages.
+func (s *Server) takesMessages() bool {
+	return s.cfg.Deliverer != nil && s.cfg.TakesMessages != nil && s.cfg.TakesMessages()
+}
 
 // injectState is the injection's state in a Server.
 type injectState struct {

@@ -13,6 +13,10 @@ type InjectConfig struct{}
 // injectState is the injection's state in a Server: none in a release build.
 type injectState struct{}
 
+// takesMessages says what the status says of takes_messages: never, in a
+// release build.
+func (s *Server) takesMessages() bool { return false }
+
 // inject answers an inject request: always disabled, as the session's stub
 // logs it. The request is not looked at, and its text least of all: nothing of
 // it reaches the event log, a counter or any other output.
