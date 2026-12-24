@@ -379,7 +379,7 @@ func TestTrackerConcurrent(t *testing.T) {
 	var tr Tracker
 	now := time.Now()
 	var wg sync.WaitGroup
-	payloads := []string{"?", "state=idle:app=codex", "bogus", "state=working:id=t1"}
+	payloads := []string{"?", "state=idle:app=codex", "bogus", "state=working:id=t1", "state=clear:id=t1"}
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
 		go func() {
@@ -387,7 +387,9 @@ func TestTrackerConcurrent(t *testing.T) {
 			for i := 0; i < 200; i++ {
 				tr.Observe([]byte(payloads[i%len(payloads)]), now)
 				tr.Last()
-				tr.Status()
+				if ids := tr.Status().TaskIDs; len(ids) > 1 || len(ids) == 1 && ids[0] != "t1" {
+					t.Errorf("open tasks %q, want t1 or none", ids)
+				}
 				tr.LastInvalid()
 				tr.Counts()
 			}
@@ -395,7 +397,7 @@ func TestTrackerConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 	c := tr.Counts()
-	if c.Queries != 400 || c.Reports != 800 || c.Invalid != 400 {
+	if c.Queries != 320 || c.Reports != 960 || c.Invalid != 320 {
 		t.Fatalf("Counts = %+v", c)
 	}
 }
