@@ -276,6 +276,10 @@
 //
 //   - A gate that hangs, or that floods its output, is stopped, so it gives no
 //     verdict and can be repeated.
+//   - A gate that reads the pipe of its own output back before the host does
+//     can take away the line that says it began. Its failure then counts as a
+//     run that ended before its first gate, and can be repeated (see package
+//     verify).
 //   - A failure is remembered by its record alone. One whose record could not be
 //     written, or was moved out of the folder, is not remembered.
 //   - The policy's digest is over the bytes of its file, which name the gates
