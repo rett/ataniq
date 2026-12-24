@@ -651,9 +651,9 @@ that has no state yet. The counts are `attaches`, `segments`, `records`,
 connection's first snapshot), `refused`, `failures` and `removed`. No line
 holds a path, a recorded byte or a text of the screen. The recorder is
 `snapshot-wait` from its attach until the connection's first snapshot record
-is written, and `recording` from then on. The hub gives a snapshot only at a
-quiet point of the lead's output, so a connection that has written no
-snapshot record 30 seconds after its attach is ended with `no-snapshot`,
+is written, and `recording` from then on. The hub gives the recorder a
+snapshot only at a quiet point of the lead's output, so a connection that has
+written no snapshot record 30 seconds after its attach is ended with `no-snapshot`,
 which is no failure, and the recorder tries again a minute later, unless the
 session ended first. When the recorder fell behind and the hub dropped output,
 the recorder stays `recording` and waits for the hub's fresh snapshot under the
