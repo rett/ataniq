@@ -252,6 +252,70 @@ func TestManagedSeamNote(t *testing.T) {
 	}
 }
 
+// TestManagedSeamJournal: a part's journal line is one line of the holder's
+// journal with the part's own name, its code word and its counts in key order;
+// a code or a key that is not a code word is written as bad-line and never as
+// given. In a released start each of two parts writes under its own name, from
+// its prepare and from its start, and the exit status is the one without the
+// parts.
+func TestManagedSeamJournal(t *testing.T) {
+	var buf bytes.Buffer
+	j := partJournal(holderOut{&buf})
+	j("fake", "recording", map[string]uint64{"segments": 2, "bytes": 1024, "bytes-per-hour": 7})
+	j("fake", "ended", nil)
+	j("fake", "Not A Word", map[string]uint64{"bytes": 1})
+	j("fake", "recording", map[string]uint64{"/tmp/x": 1})
+	j("fake", "", nil)
+	j("fake", strings.Repeat("a", partWordMax+1), nil)
+	j("Fake Name", "recording", nil)
+	want := "ataniq-holder: part-fake: recording bytes=1024 bytes-per-hour=7 segments=2\n" +
+		"ataniq-holder: part-fake: ended\n" +
+		"ataniq-holder: part-fake: bad-line\n" +
+		"ataniq-holder: part-fake: bad-line\n" +
+		"ataniq-holder: part-fake: bad-line\n" +
+		"ataniq-holder: part-fake: bad-line\n" +
+		"ataniq-holder: part-bad-line\n"
+	if got := buf.String(); got != want {
+		t.Errorf("the journal holds\n%s\nwant\n%s", got, want)
+	}
+
+	r, _ := seamRig(t, nil)
+	if r == nil {
+		return
+	}
+	part := func(name string) managedPart {
+		return managedPart{name: name, prepare: func(cfg *session.Config, l partLaunch) (partSteps, error) {
+			l.Journal("prepared", nil)
+			return partSteps{start: func(st partStart) error {
+				st.Launch.Journal("started", map[string]uint64{"n": 1})
+				return nil
+			}}, nil
+		}}
+	}
+	withParts(t, part("fake"), part("other"))
+	r.serving()
+	r.open(serve.ProvenAgreement)
+	starterOf(t, r)
+	r.stillServing()
+	r.slave.Close()
+	if code := r.ended(); code != exitOK {
+		t.Errorf("exit %d, want %d; stderr %q", code, exitOK, r.stderr())
+	}
+	lines := strings.Split(strings.TrimSuffix(r.stderr(), "\n"), "\n")
+	slices.Sort(lines)
+	if want := []string{
+		"ataniq-holder: part-fake: prepared",
+		"ataniq-holder: part-fake: started n=1",
+		"ataniq-holder: part-other: prepared",
+		"ataniq-holder: part-other: started n=1",
+	}; !slices.Equal(lines, want) {
+		t.Errorf("the journal holds %q, want %q", lines, want)
+	}
+	if got := partLines(r); len(got) != 0 {
+		t.Errorf("the event log holds the part's lines %v", got)
+	}
+}
+
 // seamCase is one step's misbehaviour: the steps the part takes, and its line.
 type seamCase struct {
 	step, how string
