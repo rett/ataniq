@@ -540,7 +540,8 @@ except where the owner is named:
    file from the commit to deploy (the plan read, `--confirm HEX`, then
    `systemctl daemon-reload`). It makes the render gate group, the render run
    folders and the six render units, including the anchor relay, and the egress
-   proxy's account and its two units.
+   proxy's account and its two units. It also writes the two vsock files, which
+   work from the next boot on: reboot before the first managed lead.
 2. If upgrading a pre-anchor render witness, move the old render state
    aside as described under [Running a deploy](#running-a-deploy).
 3. Deploy with `deploy.sh --run HOST` (it installs the eleven executables and
