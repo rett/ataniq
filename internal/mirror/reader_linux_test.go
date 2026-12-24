@@ -325,8 +325,11 @@ func TestOptionsOfTheOtherCall(t *testing.T) {
 	if _, err := Open(ctx, g, absent, ForReaders()); err == nil || errors.Is(err, ErrNotMirror) || !strings.Contains(err.Error(), "an option of Create") {
 		t.Errorf("Open for readers = %v", err)
 	}
-	if _, err := Create(ctx, g, absent, OwnedBy(uint32(os.Geteuid()))); err == nil || !strings.Contains(err.Error(), "an option of Open") {
-		t.Errorf("Create of a mirror of a named account = %v", err)
+	// Also where the parent folder is missing, which Create would report.
+	for _, path := range []string{absent, filepath.Join(filepath.Dir(absent), "missing", "proj.git")} {
+		if _, err := Create(ctx, g, path, OwnedBy(uint32(os.Geteuid()))); err == nil || !strings.Contains(err.Error(), "an option of Open") {
+			t.Errorf("Create of a mirror of a named account = %v", err)
+		}
 	}
 	if entries, err := os.ReadDir(filepath.Dir(absent)); err != nil || len(entries) != 0 {
 		t.Errorf("a refused call left %v (%v)", entries, err)

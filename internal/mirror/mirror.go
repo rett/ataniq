@@ -151,6 +151,9 @@ func Create(ctx context.Context, git gitenv.Git, path string, opts ...Option) (*
 	if err != nil {
 		return nil, err
 	}
+	if o.owner != nil {
+		return nil, errors.New("mirror: OwnedBy is an option of Open, not of Create")
+	}
 	parent := filepath.Dir(path)
 	pi, err := os.Lstat(parent)
 	if err != nil {
@@ -165,9 +168,6 @@ func Create(ctx context.Context, git gitenv.Git, path string, opts ...Option) (*
 	}
 	if int(uid) != os.Geteuid() {
 		return nil, errors.New("mirror: the parent folder does not belong to the calling user")
-	}
-	if o.owner != nil {
-		return nil, errors.New("mirror: OwnedBy is an option of Open, not of Create")
 	}
 	var gid uint32
 	if o.readers {
