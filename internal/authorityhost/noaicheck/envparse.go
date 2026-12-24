@@ -263,7 +263,11 @@ func wordsCost(ws []srcWord) int64 {
 	return n
 }
 
+// add records the variable n, which the file sets or passes on, in any
+// syntax: a provider-key name is kept, and ZDOTDIR makes the file bad, since
+// zsh then reads its startup files from a folder the check does not look in.
 func (r *envParse) add(n string) {
+	r.bad = r.bad || n == "ZDOTDIR"
 	if !validName(n) || !ProviderKeyName(n) {
 		return
 	}
@@ -975,7 +979,8 @@ type forList struct {
 // A command that changes what a glob matches (shopt, setopt, unsetopt and
 // set -o or +o with an option of changesGlob, an assignment to GLOBIGNORE),
 // or may, because the option it names is an expansion, is syntax the check
-// cannot parse too, and so is an eval with an argument.
+// cannot parse too, and so are an eval with an argument and a setting of
+// ZDOTDIR (see add).
 //
 // The value given to PATH (PATH=..., PATH+=..., export PATH=..., csh's
 // setenv PATH ...) is returned split into its elements (paths, see

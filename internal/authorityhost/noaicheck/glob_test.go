@@ -88,11 +88,12 @@ func TestEnvironmentFileGlobAppliesTheLeadingDotRule(t *testing.T) {
 	}
 }
 
-// A profile that changes what a glob matches, runs eval, or gives set -o or
-// an exporting declaration a name that is an expansion, is not read as the
-// shell would run it: the check reports "incomplete env-syntax" for it, and
-// a provider assignment in a file such a glob reads, in what eval runs or
-// under such a name, which the check does not see, cannot pass as read.
+// A profile that changes what a glob matches, runs eval, gives set -o or an
+// exporting declaration a name that is an expansion, or sets ZDOTDIR, is not
+// read as the shell would run it: the check reports "incomplete env-syntax"
+// for it, and a provider assignment in a file such a glob reads, in what eval
+// runs, under such a name or in zsh's other startup files, which the check
+// does not see, cannot pass as read.
 func TestProfileThatChangesAGlobIsIncomplete(t *testing.T) {
 	for name, tc := range map[string]struct {
 		profile string
@@ -143,6 +144,13 @@ func TestProfileThatChangesAGlobIsIncomplete(t *testing.T) {
 		"a function's plain local":            {"f() { local -r \"$n=v\"; }\n", false},
 		"a function's declare +x":             {"f() { declare +x \"$n\"; }\n", false},
 		"a function's declare -g":             {"f() { declare -g \"$n=v\"; }\n", false},
+
+		"ZDOTDIR":              {"ZDOTDIR=~/z\n", true},
+		"exported ZDOTDIR":     {"export ZDOTDIR=~/z\n", true},
+		"unset of ZDOTDIR":     {"unset ZDOTDIR\n", false},
+		"a use of ZDOTDIR":     {"echo \"$ZDOTDIR\" \"${ZDOTDIR:-$HOME}\"\n", false},
+		"a name like ZDOTDIR":  {"export OLD_ZDOTDIR=x\n", false},
+		"a source of a quoted": {". \"$HOME/d/x\"\n", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := cleanFixture(t)
@@ -161,6 +169,32 @@ func TestProfileThatChangesAGlobIsIncomplete(t *testing.T) {
 			}
 			if !tc.want && len(r.Hits) != 0 {
 				t.Errorf("hits %v", r.Hits)
+			}
+		})
+	}
+}
+
+// A file of any syntax that sets ZDOTDIR is "incomplete env-syntax": zsh then
+// reads its startup files from a folder the check does not look in.
+func TestZDOTDIRIsIncomplete(t *testing.T) {
+	for name, tc := range map[string]struct{ file, text string }{
+		"/etc/environment":      {"etc/environment", "ZDOTDIR=/srv/z\n"},
+		".pam_environment":      {"home/user/.pam_environment", "ZDOTDIR DEFAULT=/srv/z\n"},
+		"a fish file":           {"home/user/.config/fish/config.fish", "set -gx ZDOTDIR /srv/z\n"},
+		"a csh setenv":          {"etc/profile.d/z.csh", "setenv ZDOTDIR /srv/z\n"},
+		"a unit":                {"etc/systemd/system/app.service", "[Service]\nEnvironment=ZDOTDIR=/srv/z\n"},
+		"a unit that passes it": {"etc/systemd/system/app.service", "[Service]\nPassEnvironment=ZDOTDIR\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := cleanFixture(t)
+			f.file(tc.file, tc.text)
+			f.file("srv/z/.zshenv", "export SEAT_API_KEY=x\n")
+			c := f.checker(testLists())
+			within(t, c.CheckEnv)
+			r := c.Report()
+			want := []Hit{{Kind: KindIncomplete, Path: PathEnvSyntax, Detail: "/" + tc.file}}
+			if !slices.Equal(r.Hits, want) || r.ExitStatus() != ExitAIFinding {
+				t.Errorf("hits %v exit %d, want %v exit %d", r.Hits, r.ExitStatus(), want, ExitAIFinding)
 			}
 		})
 	}
