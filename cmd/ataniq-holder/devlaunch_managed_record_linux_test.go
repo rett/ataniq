@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -723,6 +724,372 @@ func TestManagedRecordStartReturns(t *testing.T) {
 	if len(rl.lines) != 1 || rl.lines[0].code != recordNoState || rl.lines[0].counts[recordFinal] != 1 || rl.lines[0].counts[recordStopLate] != 1 {
 		t.Errorf("the lines are %v, want one last %s line with %s=1", rl.lines, recordNoState, recordStopLate)
 	}
+}
+
+// refusingServer is a part's server whose Record refuses every connection. It
+// counts them, so that a test sees whether a recorder ran.
+type refusingServer struct{ attaches atomic.Int32 }
+
+func (s *refusingServer) Record(c net.Conn) error {
+	s.attaches.Add(1)
+	c.Close()
+	return serve.ErrRecordClosed
+}
+
+// recordAwait waits, for at most 10 s, until c is closed.
+func recordAwait(t *testing.T, c <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-c:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("waited 10 s for %s", what)
+	}
+}
+
+// recordHold is a settings tweak that holds the part's start until it is let
+// go: entered is closed once a start is held.
+type recordHold struct{ entered, letGo chan struct{} }
+
+func newRecordHold() *recordHold {
+	return &recordHold{entered: make(chan struct{}), letGo: make(chan struct{})}
+}
+
+func (h *recordHold) tweak(*recorder.Config) {
+	close(h.entered)
+	<-h.letGo
+}
+
+// TestManagedRecordNotStarted: a recorder whose start step was called but that
+// was never started leaves exactly one journal line of the part, not-started,
+// without counts, whoever writes it: the start, the end, or either when they
+// run together. A start that was never called leaves none, desk-group and
+// config stand alone, and neither a journal that panics nor one that blocks
+// keeps the other step.
+func TestManagedRecordNotStarted(t *testing.T) {
+	shut := make(chan struct{})
+	close(shut)
+	open := make(chan struct{})
+	far := func() time.Time { return time.Now().Add(recordWideWait) }
+	// prepared is the part's steps under a root with the switch on, with a
+	// recorder that would run, but for tweak. ran says a recorder was started.
+	type rig struct {
+		rl    *recordLaunch
+		srv   *refusingServer
+		steps partSteps
+		ran   atomic.Bool
+	}
+	prepared := func(t *testing.T, journal func(string, map[string]uint64), noGroup bool, tweak func(*recorder.Config)) *rig {
+		t.Helper()
+		root := capRoot(t)
+		recordFolders(t, root, "demo", true)
+		if noGroup {
+			withDeskGroup(t, 0, errors.New("no such group"))
+		}
+		r := &rig{rl: newRecordLaunch(root, journal), srv: &refusingServer{}}
+		withRecord(t, recordSettings{rootUID: uint32(os.Geteuid()), endWait: recordWideWait,
+			tweak: func(c *recorder.Config) {
+				c.Disk = &recordDisk{}
+				if tweak != nil {
+					tweak(c)
+				}
+			},
+			started: func(*recorder.Recorder) { r.ran.Store(true) }})
+		steps, err := prepareRecord(&session.Config{}, r.rl.l)
+		if err != nil || steps.start == nil || steps.end == nil {
+			t.Fatalf("prepare: %v", err)
+		}
+		r.steps = steps
+		return r
+	}
+	start := func(t *testing.T, r *rig, stopped <-chan struct{}) {
+		t.Helper()
+		if err := r.steps.start(partStart{Server: r.srv, Launch: r.rl.l, Stopped: stopped}); err != nil {
+			t.Errorf("the start failed: %v", err)
+		}
+	}
+	// goStart runs the start in a goroutine of its own and returns the channel
+	// that closes when it has returned.
+	goStart := func(t *testing.T, r *rig, stopped <-chan struct{}) <-chan struct{} {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			start(t, r, stopped)
+		}()
+		return done
+	}
+	// goEnd is goStart for the end.
+	goEnd := func(r *rig) <-chan struct{} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.steps.end(far())
+		}()
+		return done
+	}
+	// together runs the start and the end at the same time, and waits for
+	// both. Which of them is let run first alternates with i.
+	together := func(t *testing.T, r *rig, i int, stopped <-chan struct{}) {
+		t.Helper()
+		var started, ended <-chan struct{}
+		if i%2 == 0 {
+			started, ended = goStart(t, r, stopped), goEnd(r)
+		} else {
+			ended, started = goEnd(r), goStart(t, r, stopped)
+		}
+		recordAwait(t, started, "the start's return")
+		recordAwait(t, ended, "the end's return")
+	}
+	// only fails the test unless the lines are the one line want, without
+	// counts, or none when want is "", and no recorder ran.
+	only := func(t *testing.T, r *rig, when, want string) {
+		t.Helper()
+		r.rl.mu.Lock()
+		defer r.rl.mu.Unlock()
+		if want == "" {
+			if len(r.rl.lines) != 0 {
+				t.Errorf("%s: the lines are %v, want none", when, r.rl.lines)
+			}
+		} else if len(r.rl.lines) != 1 || r.rl.lines[0].code != want || len(r.rl.lines[0].counts) != 0 {
+			t.Errorf("%s: the lines are %v, want the one line %s without counts", when, r.rl.lines, want)
+		}
+		if r.ran.Load() || r.srv.attaches.Load() != 0 {
+			t.Errorf("%s: a recorder ran", when)
+		}
+	}
+
+	t.Run("stopped before begin", func(t *testing.T) {
+		r := prepared(t, nil, false, nil)
+		start(t, r, shut)
+		only(t, r, "after the start", recordNotStarted)
+		r.steps.end(far())
+		only(t, r, "after the end", recordNotStarted)
+	})
+	t.Run("held start", func(t *testing.T) {
+		h := newRecordHold()
+		r := prepared(t, nil, false, h.tweak)
+		done := goStart(t, r, open)
+		recordAwait(t, h.entered, "the start")
+		only(t, r, "while the start is held", "")
+		r.steps.end(far())
+		only(t, r, "after the end", recordNotStarted)
+		close(h.letGo)
+		recordAwait(t, done, "the start's return")
+		only(t, r, "after the start", recordNotStarted)
+	})
+	t.Run("start after the end", func(t *testing.T) {
+		r := prepared(t, nil, false, nil)
+		r.steps.end(far())
+		only(t, r, "after the end", "")
+		start(t, r, open)
+		only(t, r, "after the start", recordNotStarted)
+	})
+	t.Run("side by side, stopped", func(t *testing.T) {
+		for i := range 200 {
+			r := prepared(t, nil, false, nil)
+			together(t, r, i, shut)
+			only(t, r, "after both", recordNotStarted)
+			if t.Failed() {
+				return
+			}
+		}
+	})
+	t.Run("side by side, not stopped", func(t *testing.T) {
+		runs := 0
+		for i := range 200 {
+			r := prepared(t, nil, false, nil)
+			together(t, r, i, open)
+			if !r.ran.Load() {
+				only(t, r, "after both", recordNotStarted)
+			} else {
+				runs++
+				codes := r.rl.codes()
+				if len(codes) == 0 || !strings.HasSuffix(codes[len(codes)-1], "+final") || slices.Contains(codes, recordNotStarted) {
+					t.Errorf("a recorder ran and the lines are %v, want its own and a last line", codes)
+				}
+			}
+			if t.Failed() {
+				return
+			}
+		}
+		t.Logf("the recorder ran in %d of 200", runs)
+	})
+	t.Run("refused start", func(t *testing.T) {
+		r := prepared(t, nil, false, nil)
+		r.steps.end(far())
+		only(t, r, "after the end", "")
+	})
+	t.Run("own words once", func(t *testing.T) {
+		refuse := func(c *recorder.Config) { c.Folder = "relative" }
+		for _, c := range []struct {
+			name    string
+			noGroup bool
+			tweak   func(*recorder.Config)
+			stopped chan struct{}
+			want    string
+		}{
+			{name: "no desk group", noGroup: true, stopped: open, want: recordDeskGroup},
+			{name: "no desk group, stopped", noGroup: true, stopped: shut, want: recordDeskGroup},
+			{name: "a refused configuration", tweak: refuse, stopped: open, want: recordConfigWord},
+			{name: "a refused configuration, stopped", tweak: refuse, stopped: shut, want: recordConfigWord},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				r := prepared(t, nil, c.noGroup, c.tweak)
+				start(t, r, c.stopped)
+				only(t, r, "after the start", c.want)
+				r.steps.end(far())
+				only(t, r, "after the end", c.want)
+			})
+		}
+		t.Run("a refused configuration after the end", func(t *testing.T) {
+			h := newRecordHold()
+			r := prepared(t, nil, false, func(c *recorder.Config) {
+				refuse(c)
+				h.tweak(c)
+			})
+			done := goStart(t, r, open)
+			recordAwait(t, h.entered, "the start")
+			r.steps.end(far())
+			close(h.letGo)
+			recordAwait(t, done, "the start's return")
+			only(t, r, "after both", recordNotStarted)
+		})
+	})
+	t.Run("a journal that panics", func(t *testing.T) {
+		// A panic that left a step would end the test's process.
+		for _, c := range []struct {
+			name    string
+			noGroup bool
+			tweak   func(*recorder.Config)
+			want    string
+		}{
+			{name: "not started", want: recordNotStarted},
+			{name: "no desk group", noGroup: true, want: recordDeskGroup},
+			{name: "a refused configuration", tweak: func(c *recorder.Config) { c.Folder = "relative" }, want: recordConfigWord},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				var got []string
+				r := prepared(t, func(code string, _ map[string]uint64) {
+					got = append(got, code)
+					panic("the journal panics")
+				}, c.noGroup, c.tweak)
+				start(t, r, shut)
+				r.steps.end(far())
+				if !slices.Equal(got, []string{c.want}) {
+					t.Errorf("the journal was given %v, want %s once", got, c.want)
+				}
+			})
+		}
+		t.Run("in the end", func(t *testing.T) {
+			var got []string
+			h := newRecordHold()
+			r := prepared(t, func(code string, _ map[string]uint64) {
+				got = append(got, code)
+				panic("the journal panics")
+			}, false, h.tweak)
+			done := goStart(t, r, open)
+			recordAwait(t, h.entered, "the start")
+			r.steps.end(far())
+			close(h.letGo)
+			recordAwait(t, done, "the start's return")
+			if !slices.Equal(got, []string{recordNotStarted}) {
+				t.Errorf("the journal was given %v, want %s once", got, recordNotStarted)
+			}
+		})
+	})
+	t.Run("a journal that blocks", func(t *testing.T) {
+		// The seam's journal never waits. One that does shows that the step
+		// that writes the line keeps the other from nothing.
+		blocking := func() (journal func(string, map[string]uint64), entered, letGo chan struct{}) {
+			entered, letGo = make(chan struct{}), make(chan struct{})
+			return func(string, map[string]uint64) {
+				close(entered) // a second line would panic here and be recovered
+				<-letGo
+			}, entered, letGo
+		}
+		t.Run("in the start", func(t *testing.T) {
+			journal, entered, letGo := blocking()
+			r := prepared(t, journal, false, nil)
+			started := goStart(t, r, shut)
+			recordAwait(t, entered, "the start's line")
+			recordAwait(t, goEnd(r), "the end's return")
+			close(letGo)
+			recordAwait(t, started, "the start's return")
+		})
+		t.Run("in the end", func(t *testing.T) {
+			journal, entered, letGo := blocking()
+			h := newRecordHold()
+			r := prepared(t, journal, false, h.tweak)
+			started := goStart(t, r, open)
+			recordAwait(t, h.entered, "the start")
+			ended := goEnd(r)
+			recordAwait(t, entered, "the end's line")
+			close(h.letGo)
+			recordAwait(t, started, "the start's return")
+			close(letGo)
+			recordAwait(t, ended, "the end's return")
+		})
+	})
+	t.Run("through the seam", func(t *testing.T) {
+		for _, c := range []struct {
+			name     string
+			endFirst bool // the end comes while the start is still held
+		}{
+			{name: "the start returns before the end"},
+			{name: "the end comes first", endFirst: true},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				h := newRecordHold()
+				r := prepared(t, nil, false, h.tweak)
+				var mu sync.Mutex
+				var events []string
+				note := func(name, code string) {
+					mu.Lock()
+					defer mu.Unlock()
+					events = append(events, name+" "+code)
+				}
+				journal := func(name, code string, counts map[string]uint64) {
+					if name != "record" {
+						t.Errorf("a line of the part %q", name)
+					}
+					r.rl.l.Journal(code, counts)
+				}
+				returned := make(chan struct{})
+				part := managedPart{name: "record", prepare: func(cfg *session.Config, l partLaunch) (partSteps, error) {
+					steps, err := prepareRecord(cfg, l)
+					inner := steps.start
+					steps.start = func(st partStart) error {
+						defer close(returned)
+						return inner(st)
+					}
+					return steps, err
+				}}
+				withEndDeadline(t, recordWideWait)
+				withStepWait(t, captureStepWait)
+				parts := prepareParts([]managedPart{part}, &session.Config{}, r.rl.l, note, journal)
+				withStepWait(t, time.Millisecond)
+				parts.start(nil, r.srv)
+				recordAwait(t, h.entered, "the start")
+				only(t, r, "while the start is held", "")
+				if c.endFirst {
+					parts.end()
+					only(t, r, "after the end", recordNotStarted)
+				}
+				close(h.letGo)
+				recordAwait(t, returned, "the start's return")
+				only(t, r, "after the start", recordNotStarted)
+				if !c.endFirst {
+					parts.end()
+					only(t, r, "after the end", recordNotStarted)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if want := []string{"record start-" + partLate}; !slices.Equal(events, want) {
+					t.Errorf("the event lines are %v, want %v", events, want)
+				}
+			})
+		}
+	})
 }
 
 // TestManagedRecordStateLines: the part writes a line for each new state code
