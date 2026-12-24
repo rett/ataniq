@@ -64,7 +64,9 @@ type Config struct {
 	// Notice, when set, is called with a line for the operator that is about
 	// the host and no principal. NoticeAbout is called with a line about a
 	// credential of a principal ("" for a legacy one), which the caller tells
-	// the operator and that principal's notices.
+	// the operator and that principal's notices. A caller that sets no
+	// NoticeAbout gets those lines through Notice, without the principal. No
+	// line goes to both.
 	Notice      func(line string)
 	NoticeAbout func(principal, line string)
 }
@@ -120,10 +122,14 @@ func (a *Auth) notice(line string) {
 	}
 }
 
+// noticeAbout tells a line about a credential of a principal, to one of the two
+// callbacks. The line itself never names the principal, since Notice may get it.
 func (a *Auth) noticeAbout(principal, line string) {
 	if a.cfg.NoticeAbout != nil {
 		a.cfg.NoticeAbout(principal, line)
+		return
 	}
+	a.notice(line)
 }
 
 // CredentialOf is a row of the list of keys as the verifier takes it.
@@ -285,10 +291,10 @@ func (a *Auth) KindAccepted(kind, project string) bool {
 // one kept in memory for the key. The memory keeps what the list cannot: the
 // records of the counters share the list's spare room with rejected pairings,
 // and once it is used up (seatkeys.ErrKeysFull) the list's counter stays where
-// it was. Then the operator is told once for the key, by NoticeAbout, and the
-// counter is checked against the memory until the Auth is made again. A
-// passkey that reports 0 every time, as a synced one does, needs no record and
-// is never told.
+// it was. Then the operator is told once for the key, and the counter is
+// checked against the memory until the Auth is made again. A passkey that
+// reports 0 every time, as a synced one does, needs no record and is never
+// told.
 func (a *Auth) Verified(k seatkeys.StoredKey, res credkind.Result, session string) {
 	a.cmu.Lock()
 	defer a.cmu.Unlock()
@@ -329,6 +335,11 @@ func (a *Auth) Verified(k seatkeys.StoredKey, res credkind.Result, session strin
 				": its highest counter is kept in memory only, until the daemon restarts, so after a restart a copy of it may go untold; a passkey that reports no counter, as a phone's synced passkey does, is not affected")
 		}
 	default:
-		a.noticeAbout(k.Principal, "the sign counter of the passkey "+k.ID+" could not be kept: "+KeysErr(err).Error())
+		line := "the sign counter of the passkey " + k.ID + " could not be kept"
+		if a.cfg.NoticeAbout != nil {
+			// The error can name the list's file, so Notice does not get it.
+			line += ": " + KeysErr(err).Error()
+		}
+		a.noticeAbout(k.Principal, line)
 	}
 }
