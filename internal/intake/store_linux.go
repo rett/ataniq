@@ -19,9 +19,10 @@ import (
 // listing. Reads go through safefs.
 type folder struct{ fd int }
 
-// openFolder opens dir for writing and checks it: a real folder, owned by the
-// caller, mode 0700, and the same folder that root holds.
-func openFolder(dir string, root *safefs.Root) (folder, error) {
+// openFolder opens dir and checks it: a real folder that belongs to owner, with
+// exactly this mode (the setuid, setgid and sticky bits included), and the same
+// folder that root holds.
+func openFolder(dir string, root *safefs.Root, owner, mode uint32) (folder, error) {
 	fi, err := root.Lstat(".")
 	if err != nil {
 		return folder{}, err
@@ -33,11 +34,14 @@ func openFolder(dir string, root *safefs.Root) (folder, error) {
 	if want.Mode&unix.S_IFMT != unix.S_IFDIR {
 		return folder{}, errors.New("the path is not a folder")
 	}
-	if int(want.Uid) != os.Geteuid() {
-		return folder{}, errors.New("the folder is not owned by the caller")
+	if want.Uid != owner {
+		if owner == uint32(os.Geteuid()) {
+			return folder{}, errors.New("the folder is not owned by the caller")
+		}
+		return folder{}, fmt.Errorf("the folder is owned by the user id %d, not %d", want.Uid, owner)
 	}
-	if perm := want.Mode & 0o7777; perm != 0o700 {
-		return folder{}, fmt.Errorf("the folder has mode %04o, not 0700", perm)
+	if perm := want.Mode & 0o7777; perm != mode {
+		return folder{}, fmt.Errorf("the folder has mode %04o, not %04o", perm, mode)
 	}
 	var fd int
 	for {
@@ -92,13 +96,14 @@ func (f folder) unlock() { unix.Flock(f.fd, unix.LOCK_UN) }
 
 // create writes data to a new file called name in the folder. The data goes
 // to a temporary name first (created exclusively, mode 0600, no symlink
-// followed), is synced, and gets its name without replacing anything that is
-// there: renameat2 with RENAME_NOREPLACE, or link and unlink where the
-// filesystem has no renameat2. The folder is synced afterwards. On an error
-// the temporary file, which this call made, is removed; a file called name is
-// never touched. When only the sync of the folder fails, the file has its
-// name and is there, and the error matches [ErrNotSynced].
-func (f folder) create(name string, data []byte) (err error) {
+// followed), gets the mode, whatever the umask, is synced, and gets its name
+// without replacing anything that is there: renameat2 with RENAME_NOREPLACE,
+// or link and unlink where the filesystem has no renameat2. The folder is
+// synced afterwards. On an error the temporary file, which this call made, is
+// removed; a file called name is never touched. When only the sync of the
+// folder fails, the file has its name and is there, and the error matches
+// [ErrNotSynced].
+func (f folder) create(name string, data []byte, mode uint32) (err error) {
 	var rnd [8]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return err
@@ -124,7 +129,7 @@ func (f folder) create(name string, data []byte) (err error) {
 		unix.Close(fd)
 		return err
 	}
-	if err := unix.Fchmod(fd, 0o600); err != nil {
+	if err := unix.Fchmod(fd, mode); err != nil {
 		unix.Close(fd)
 		return err
 	}

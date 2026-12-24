@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -34,6 +35,16 @@ const (
 	// nameTimeFormat is the time in a file name: fixed width, UTC, so that
 	// names sort by time.
 	nameTimeFormat = "20060102T150405.000000000Z"
+
+	// ownerFolderMode is the mode of a records folder for its owner alone,
+	// and readersFolderMode that of one that a group may read. The setgid bit
+	// gives a new file the folder's group.
+	ownerFolderMode   = 0o700
+	readersFolderMode = 0o2750
+	// privateFileMode is the mode of every file but a record in a readers'
+	// folder, which has readersRecordMode.
+	privateFileMode   = 0o600
+	readersRecordMode = 0o640
 )
 
 // recordName matches the name of a record file: time, kind, random part.
@@ -52,12 +63,14 @@ var ErrStore = errors.New("intake: records store")
 // not be repeated.
 var ErrNotSynced = errors.New("intake: the record was written but the folder could not be synced")
 
-// Store is the owner's records folder: one JSON file for each record.
+// Store is a records folder: one JSON file for each record.
 //
-// The folder is the owner's. It must not be inside the exchange mirror or
-// inside a state folder that a lead can read or write, and a lead's sandbox
-// must not have it mounted. This package cannot know the layout, so the
-// command that opens a Store checks it.
+// The folder belongs to one account, which alone writes it. [OpenStore] opens
+// one that nobody else can read, [OpenStoreForReaders] one that a group may
+// read, and [OpenStoreReadOnly] is how an account of that group reads it. The
+// folder must not be inside the exchange mirror or inside a state folder that
+// a lead can read or write, and a lead's sandbox must not have it mounted. This
+// package cannot know the layout, so the command that opens a Store checks it.
 //
 // Records are never overwritten or deleted by this package. A record is
 // written to a temporary name in the folder, synced, and then given its name
@@ -82,6 +95,9 @@ type Store struct {
 	root *safefs.Root
 	dir  folder
 
+	recordMode uint32 // the mode of a new record file
+	readOnly   bool   // no write is allowed, whoever owns the folder
+
 	mu   sync.Mutex // held for the whole of a write, with the folder lock
 	last time.Time  // the newest name time handed out
 	// now is the clock of the names of verification records.
@@ -90,9 +106,68 @@ type Store struct {
 
 // OpenStore opens the records folder at dir. dir must be an absolute, clean
 // path of a real folder (not a symlink) that the caller owns, with mode 0700.
-// Anything else is refused with an error that matches [ErrStore]. It works on
+// Anything else is refused with an error that matches [ErrStore], also a folder
+// in the form of [OpenStoreForReaders]: a caller of OpenStore never works in a
+// folder that others may read. Every file it writes has mode 0600. It works on
 // Linux only.
 func OpenStore(dir string) (*Store, error) {
+	return openStore(dir, uint32(os.Geteuid()), ownerFolderMode)
+}
+
+// OpenStoreForReaders opens for writing a records folder that a group may read.
+// The rules are those of [OpenStore], but the mode must be exactly 02750: root
+// prepares the folder so, with the group of the readers. Any other mode is
+// refused, 0700 too.
+//
+// A new record has mode 0640 and, from the setgid bit, the folder's group. The
+// ".out" file with the raw output of a run stays at 0600: it is lead text that
+// no later step reads, and the record holds its hash. Files that are there
+// already keep their modes.
+//
+// What the group can do:
+//
+//   - Everybody in it sees the records, and so the names of the lead refs and
+//     the commands of the gates.
+//   - It cannot change, add or remove a record.
+//   - It can take the lock of the folder, which needs no more than reading, and
+//     hold it. Every write then fails after a wait of 30 seconds and no record
+//     is made, also not that of a failed check, which is then not remembered.
+//     So an account in the group is trusted not to do that.
+func OpenStoreForReaders(dir string) (*Store, error) {
+	s, err := openStore(dir, uint32(os.Geteuid()), readersFolderMode)
+	if err != nil {
+		return nil, err
+	}
+	s.recordMode = readersRecordMode
+	return s, nil
+}
+
+// OpenStoreReadOnly opens, for reading only, the records folder that the
+// account with the user id owner writes through [OpenStoreForReaders]. The
+// folder must belong to exactly that account and have mode exactly 02750; the
+// rules for the path are those of [OpenStore]. Anything else is refused with an
+// error that matches [ErrStore].
+//
+// Every write to the Store is refused with an error that matches [ErrStore],
+// before the lock of the folder is taken, also when owner is the caller.
+// Reading takes no lock.
+//
+// The reader trusts the owner of the folder: that account can write any record,
+// so a pass read here is its word and no more. A record that the reader cannot
+// open, for example one with mode 0600 from the time before the folder had
+// readers, is an error and not a missing record.
+func OpenStoreReadOnly(dir string, owner uint32) (*Store, error) {
+	s, err := openStore(dir, owner, readersFolderMode)
+	if err != nil {
+		return nil, err
+	}
+	s.readOnly = true
+	return s, nil
+}
+
+// openStore opens the folder at dir, which must belong to owner and have
+// exactly this mode.
+func openStore(dir string, owner, mode uint32) (*Store, error) {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
 		return nil, fmt.Errorf("%w: the folder is not an absolute, clean path", ErrStore)
 	}
@@ -100,12 +175,12 @@ func OpenStore(dir string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrStore, err)
 	}
-	f, err := openFolder(dir, root)
+	f, err := openFolder(dir, root, owner, mode)
 	if err != nil {
 		root.Close()
 		return nil, fmt.Errorf("%w: %w", ErrStore, err)
 	}
-	return &Store{root: root, dir: f, now: time.Now}, nil
+	return &Store{root: root, dir: f, recordMode: privateFileMode, now: time.Now}, nil
 }
 
 // Close releases the folder. It does not remove anything.
@@ -113,12 +188,24 @@ func (s *Store) Close() error {
 	return errors.Join(s.root.Close(), s.dir.close())
 }
 
+// writable returns an error for a Store that was opened read-only.
+func (s *Store) writable() error {
+	if s.readOnly {
+		return fmt.Errorf("%w: the folder is open read-only", ErrStore)
+	}
+	return nil
+}
+
 // lock takes the lock of the folder for one write: the mutex of this Store
 // and an exclusive lock on the folder that other Stores, in this process or
 // another, also take. The names of a write are chosen and written under it,
 // so that no write can choose a name earlier than a record that is already
-// there. The returned function releases both.
+// there. The returned function releases both. Every write begins here, so a
+// read-only Store is refused here, before anything is locked.
 func (s *Store) lock() (unlock func(), err error) {
+	if err := s.writable(); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	if err := s.dir.lock(); err != nil {
 		s.mu.Unlock()
@@ -173,11 +260,16 @@ func (s *Store) newBase(t time.Time, kind string) (string, error) {
 	return nt.Format(nameTimeFormat) + "-" + kind + "-" + hex.EncodeToString(b[:]), nil
 }
 
-// put writes data under a new name, exclusively and synced. When only the
-// sync of the folder fails, the file is there: the error then matches
-// [ErrNotSynced] and does not match [ErrStore].
+// put writes a record file under a new name, as putMode does.
 func (s *Store) put(name string, data []byte) error {
-	if err := s.dir.create(name, data); err != nil {
+	return s.putMode(name, data, s.recordMode)
+}
+
+// putMode writes data under a new name with the mode, exclusively and synced.
+// When only the sync of the folder fails, the file is there: the error then
+// matches [ErrNotSynced] and does not match [ErrStore].
+func (s *Store) putMode(name string, data []byte, mode uint32) error {
+	if err := s.dir.create(name, data, mode); err != nil {
 		if errors.Is(err, ErrNotSynced) {
 			return err
 		}
@@ -193,10 +285,11 @@ func (s *Store) put(name string, data []byte) error {
 //
 // The raw output is also written next to the record as a separate file with
 // the same name and the suffix ".out", with the same rules (a new file,
-// synced, never replaced). It is text that a lead influenced. This package
-// never reads it back and never parses it; a person who looks at it shows it
-// only through leadtext. It is written first, so that a record never names an
-// output that is missing. A run with no output has no such file.
+// synced, never replaced), and always with mode 0600. It is text that a lead
+// influenced. This package never reads it back and never parses it; a person
+// who looks at it shows it only through leadtext. It is written first, so that
+// a record never names an output that is missing. A run with no output has no
+// such file.
 //
 // When the files are written but the folder could not be synced, the record
 // is returned together with an error that matches [ErrNotSynced]: a warning,
@@ -252,7 +345,7 @@ func (s *Store) PutVerification(project string, res verify.Result, gates []verif
 	}
 	var warn error
 	if len(res.Output) > 0 {
-		if err := s.put(base+".out", res.Output); err != nil {
+		if err := s.putMode(base+".out", res.Output, privateFileMode); err != nil {
 			if !errors.Is(err, ErrNotSynced) {
 				return VerificationRecord{}, err
 			}

@@ -90,14 +90,27 @@
 //
 // # Records
 //
-// A [Store] is the owner's records folder, with one JSON file for each
-// record: a [VerificationRecord] for each verification run, written by
+// A [Store] is a records folder, with one JSON file for each record: a
+// [VerificationRecord] for each verification run, written by
 // [Store.PutVerification], and an [IntakeRecord] for each integration. The
-// folder must be a real folder owned by the caller with mode 0700. It is the
-// owner's: it must not be inside the exchange mirror or inside a state folder
-// that a lead can read or write, and a lead's sandbox must not have it
+// folder must be a real folder owned by the caller with mode 0700
+// ([OpenStore]). It must not be inside the exchange mirror or inside a state
+// folder that a lead can read or write, and a lead's sandbox must not have it
 // mounted. This package cannot know the layout, so the command that opens a
 // Store checks it.
+//
+// A second form lets one account write the records and others only read them:
+// a folder with mode 02750 and the group of the readers, which root prepares.
+// Its owner opens it with [OpenStoreForReaders] and its records have mode
+// 0640; a reader opens it with [OpenStoreReadOnly], which names the account
+// that must own it and refuses every write. No command uses this form yet. A
+// reader trusts that account: it can write any record, so its pass is its
+// word. A record that the reader cannot open is an error, not a missing
+// record. Everybody in the group sees the names of the lead refs and the
+// commands of the gates, but not the raw output of a run. A reader cannot
+// change or remove a record. It can hold the lock of the folder, and then every
+// write fails after a wait and no record is made, also not that of a failed
+// check, so an account that reads is trusted not to do that.
 //
 // A file is written to a temporary name, synced, and given its name without
 // replacing anything that is there; this package never overwrites or deletes a
