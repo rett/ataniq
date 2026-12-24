@@ -6570,15 +6570,33 @@ func dlakMemCopies(t *testing.T) {
 	stopped("a copy with a control byte", "", `CP "$@" || exit 1; case $d in */memory/MEMORY.md) printf "\033" >> "$d" ;; esac`,
 		"the copies in memory do not pass: LINE 1: "+dlakMemControl)
 	stopped("a cp that fails", "", `case $d in */memory/*) exit 1 ;; esac; CP "$@"`, "the copy of a memory file could not be made")
-	// A file that became a link since it was judged is not followed: neither its
-	// target's bytes nor its target's mode change hands.
-	tree = dlakTree(t)
-	target := filepath.Join(t.TempDir(), "target")
-	dlakWrite(t, target, "outside the folder\n")
+	// The folder and its files are judged again before the copies: one that became
+	// a link while the agent was copied is refused, and nothing is copied.
+	mv, err := exec.LookPath("mv")
+	if err != nil {
+		t.Fatal(err)
+	}
 	ln, err := exec.LookPath("ln")
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, c := range []struct{ what, rel, want string }{
+		{"the folder turned into a link", "memory", "--memory-dir is not a folder (a link is refused)"},
+		{"a file turned into a link before the copies", "memory/" + dlakMemIndex, "LINE 1: " + dlakMemRegular},
+	} {
+		tree := dlakTree(t)
+		p := filepath.Join(tree, dlakMemSample, c.rel)
+		out := stopped(c.what, tree, `case $d in */out/claude) '`+mv+`' '`+p+`' '`+p+`.moved' && '`+ln+`' -s '`+p+`.moved' '`+p+`' || exit 1 ;; esac; CP "$@"`,
+			"the memory files pass no longer: "+c.want)
+		if ents, err := os.ReadDir(filepath.Join(out, "memory")); err != nil || len(ents) != 0 {
+			t.Errorf("%s: OUT/memory holds %v: %v", c.what, ents, err)
+		}
+	}
+	// A file that became a link after that is not followed: neither its target's
+	// bytes nor its target's mode change hands.
+	tree = dlakTree(t)
+	target := filepath.Join(t.TempDir(), "target")
+	dlakWrite(t, target, "outside the folder\n")
 	out = stopped("a file turned into a link", tree, `case $d in */memory/MEMORY.md) '`+ln+`' -sf '`+target+`' '`+filepath.Join(tree, dlakMemSample, "memory", dlakMemIndex)+`' ;; esac; CP "$@"`,
 		"the copies in memory do not pass: LINE 1: "+dlakMemRegular)
 	if got, err := os.Readlink(filepath.Join(out, "memory", dlakMemIndex)); err != nil || got != target {

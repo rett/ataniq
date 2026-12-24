@@ -1081,9 +1081,31 @@ judge_memory() {
   judge_memory_files "$MEMORY_DIR"
 }
 
+# in_workspace PATH: PATH is the workspace or lies below it. The self-test has no
+# such rule: a checkout may lie at any path.
+in_workspace() { [ "$ST_MODE" = 0 ] && below_or_equal "$1" "$S_WS"; }
+
+# judge_memory_dir: the folder of the memory files is no link and not in the
+# workspace, by its text before the kit looks at it, and then by its physical
+# path, to which a link on the way may lead.
+judge_memory_dir() {
+  if in_workspace "$MEMORY_DIR"; then
+    ERR='refused: memory --memory-dir is the workspace or lies below it'
+    return 1
+  fi
+  if [ -L "$MEMORY_DIR" ] || [ ! -d "$MEMORY_DIR" ] || ! _mp=$(cd -P -- "$MEMORY_DIR" 2>/dev/null && pwd -P); then
+    ERR='refused: memory --memory-dir is not a folder (a link is refused)'
+    return 1
+  fi
+  if in_workspace "$_mp"; then
+    ERR='refused: memory --memory-dir is the workspace or lies below it'
+    return 1
+  fi
+  return 0
+}
+
 # judge_memory_options: both options or neither, and the rules of their values.
-# A path in the workspace is refused by its text before the kit looks at it, and
-# then by its physical path, to which a link on the way may lead.
+# The list, too, is refused in the workspace by its text and by its physical path.
 judge_memory_options() {
   [ -n "$MEMORY_DIR$MEMORY_LIST" ] || return 0
   if [ -z "$MEMORY_LIST" ]; then
@@ -1096,26 +1118,15 @@ judge_memory_options() {
   fi
   judge_path memory --memory-dir "$MEMORY_DIR" || return 1
   judge_path memory --memory-list "$MEMORY_LIST" || return 1
-  if below_or_equal "$MEMORY_DIR" "$S_WS"; then
-    ERR='refused: memory --memory-dir is the workspace or lies below it'
-    return 1
-  fi
-  if below_or_equal "$MEMORY_LIST" "$S_WS"; then
+  judge_memory_dir || return 1
+  if in_workspace "$MEMORY_LIST"; then
     ERR='refused: memory --memory-list is the workspace or lies below it'
-    return 1
-  fi
-  if [ -L "$MEMORY_DIR" ] || [ ! -d "$MEMORY_DIR" ] || ! _mp=$(cd -P -- "$MEMORY_DIR" 2>/dev/null && pwd -P); then
-    ERR='refused: memory --memory-dir is not a folder (a link is refused)'
-    return 1
-  fi
-  if below_or_equal "$_mp" "$S_WS"; then
-    ERR='refused: memory --memory-dir is the workspace or lies below it'
     return 1
   fi
   # A folder of the list that cannot be entered leaves the list unreadable, which
   # judge_memory_list refuses.
   _mp=$(cd -P -- "${MEMORY_LIST%/*}/" 2>/dev/null && pwd -P) || _mp=/
-  if below_or_equal "$_mp" "$S_WS"; then
+  if in_workspace "$_mp"; then
     ERR='refused: memory --memory-list is the workspace or lies below it'
     return 1
   fi
@@ -1185,7 +1196,8 @@ judge_memory_list() {
 }
 
 # judge_memory_files DIR: each file of S_MEMORY, directly in DIR. --memory-dir is
-# judged before anything is made, and OUT/memory after the copies.
+# judged before anything is made and again before the copies, and OUT/memory after
+# them.
 judge_memory_files() {
   _mi=0 _mall=0
   for _mname in $S_MEMORY; do
@@ -1957,11 +1969,13 @@ failed() {
 }
 
 # copy_memory: the listed memory files into OUT/memory, and memory.sha256 from
-# the copies, whose own SHA-256 is S_MEM_SHA. cp -P follows no link that took the
-# place of a file since step 1, and the copies are judged again before anything
-# reads or changes them.
+# the copies, whose own SHA-256 is S_MEM_SHA. The folder and its files are judged
+# again right before the copies, though a swap between that and a copy stays
+# possible. cp -P copies a link as the link, and the copies are judged before
+# anything reads or changes them.
 copy_memory() {
   mkdir -m 0700 -- "$OUT/memory" || failed 'the folder memory could not be made'
+  { judge_memory_dir && judge_memory_files "$MEMORY_DIR"; } || failed "the memory files pass no longer: ${ERR#refused: memory }"
   for _mname in $S_MEMORY; do
     cp -P -- "$MEMORY_DIR/$_mname" "$OUT/memory/$_mname" || failed 'the copy of a memory file could not be made'
   done
