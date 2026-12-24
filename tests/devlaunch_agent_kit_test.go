@@ -30,10 +30,12 @@ import (
 // a managed lead. These tests run its
 // modes with a PATH that holds nothing but failing recording stubs of every
 // program the kit must not run and recording wrappers of the plain tools, run
-// its write code only through --self-test write on sample trees in temporary
-// folders, and run --write in exactly one helper, where the kit refuses it at
-// its first step: never a real git, runuser, install or sudo, and never a
-// managed executable. Some tests run the inner sh words of a printed command, of
+// its write code only through --self-test write and --self-test update on
+// sample trees in temporary folders, and run --write and --update each in
+// exactly one helper (dlakWriteRefusedBy and dlakUpdateRefused, the latter
+// with dlakUpdateLive's arguments), where the kit refuses it at its first
+// step: never a real git, runuser, install or sudo, and never a managed
+// executable. Some tests run the inner sh words of a printed command, of
 // off-check, trust, sign-in-check, remove-login, renew-swap and renew-call-off,
 // on files in temporary folders, with nothing on their PATH but sh and the tools
 // that command names (grep, rm, ls, rmdir, stat and mv, or a stub of mv).
