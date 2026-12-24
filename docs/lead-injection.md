@@ -1100,7 +1100,15 @@ version, before any lead is injected:
 
 - **I-1.** Inject at an idle composer, three times for each agent. Each
   message is delivered once, byte for byte, and confirmed in the conversation
-  file.
+  file. A managed lead's conversation file lies in the lead's private state,
+  which nobody opens, so for a managed lead the delivery is confirmed on the
+  screen instead. The lead writes the text it received into a file of its work
+  tree and commits it. The blob ID that `git show --raw --abbrev=40` shows on
+  its screen for that file must equal `git hash-object` of the sent text,
+  computed outside the lead. A hash that the lead computes is no proof: its
+  profile allows no hash tool, and a model's own arithmetic is no evidence. This
+  proof depends on the lead copying the text faithfully, so it is weaker
+  evidence than the conversation file.
 - **I-2.** Inject while the agent works, and while only a background task runs.
   Nothing is written until idle, and the running turn is unharmed.
 - **I-3.** Inject while an approval prompt is open. Nothing is written, the
@@ -1108,5 +1116,26 @@ version, before any lead is injected:
 - **I-4b.** Paste texts into an open approval prompt with no Enter: digits,
   `y`, `p` and a full message. The dialog is unchanged and nothing is approved.
   A version that fails is not in the tested table.
+
+A managed lead of the dev launch build may be sent messages from the desk in
+two states. On trial, on the scratch machine only, for a disposable project,
+under a dev waiver of phase 2 and with a row of the send table for that
+version, messages are sent only in an attended sitting with the owner present.
+That sitting runs I-2, the cases in which nothing may be written, before the
+first delivery of I-1. Outside an attended sitting, a send may be offered only
+after such a sitting passed every case but I-3 and I-4b for that version.
+
+I-3 and I-4b stay owed. The managed profile denies a tool call that would ask
+instead of opening a prompt, so such a call opens no approval prompt to test
+against (see
+[the dev profile's README](../packs/claude/sandbox/dev/2.1.351/README.md#what-the-lead-may-do-without-asking)).
+A notice that the client opens by itself, such as an update or usage-limit
+notice, a trust screen or a login screen, is not covered by that setting
+([what can still prompt](../packs/claude/sandbox/dev/2.1.351/README.md#what-can-still-prompt)).
+For such a screen the fence relies on reading it, which is untested for this
+version. Both cases must pass before a profile that prompts may receive
+messages, and before any release build offers send.
+
+Every other lead, a canary lead included, needs all four cases first.
 
 Until then the table says only that the recognisers match the recorded screens.
