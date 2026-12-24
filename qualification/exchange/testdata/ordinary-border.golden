@@ -1,0 +1,25 @@
+top-level entries that hold an ordinary file:
+changelog.d
+docs
+
+not ordinary directly in changelog.d (a folder is one entry):
+changelog.d/README.md
+
+not ordinary directly in docs (a folder is one entry):
+docs/authority-host-witness.md
+docs/canary-slice.md
+docs/design
+docs/desk-control.md
+docs/home.md
+docs/lead-daemon.md
+docs/lead-holder.md
+docs/lead-intake.md
+docs/lead-sandbox.md
+docs/qualification-host.md
+docs/qualification-lead-sandbox.md
+docs/render-broker.md
+docs/runbooks.md
+docs/scratch-leads.md
+docs/scratch-seat-proof.md
+docs/seat-gate.md
+docs/terminal-console.md
