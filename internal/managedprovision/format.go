@@ -40,6 +40,8 @@ const (
 	InputsFlag  = "--inputs"
 
 	fileName, lockName, stampName, sourcesName = "lead.json", "lead.lock", "lead.provisioned", "lead.d"
+	// removedName is the mark the remove kit writes in its last step.
+	removedName = "lead.removed"
 )
 
 // Agent is the agent's launch: its command line inside the sandbox, its file on
@@ -410,11 +412,13 @@ func sibling(inputsPath, name string) (string, error) {
 	return path.Join(dir, project, name), nil
 }
 
-// LockPath, StampPath and SourcesDir return the lock file, the stamp and the
-// sources folder beside an inputs file ParsePath accepts.
-func LockPath(inputsPath string) (string, error)   { return sibling(inputsPath, lockName) }
-func StampPath(inputsPath string) (string, error)  { return sibling(inputsPath, stampName) }
-func SourcesDir(inputsPath string) (string, error) { return sibling(inputsPath, sourcesName) }
+// LockPath, StampPath, RemovedPath and SourcesDir return the lock file, the
+// stamp, the removed mark and the sources folder beside an inputs file ParsePath
+// accepts.
+func LockPath(inputsPath string) (string, error)    { return sibling(inputsPath, lockName) }
+func StampPath(inputsPath string) (string, error)   { return sibling(inputsPath, stampName) }
+func RemovedPath(inputsPath string) (string, error) { return sibling(inputsPath, removedName) }
+func SourcesDir(inputsPath string) (string, error)  { return sibling(inputsPath, sourcesName) }
 
 // PrepareArgv returns the prepare mode's argument vector: probe (absolute and
 // clean), PrepareFlag, InputsFlag, inputs (a path ParsePath accepts).
