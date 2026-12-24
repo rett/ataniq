@@ -22,6 +22,9 @@ const (
 	KindReset Kind = 3
 	// KindSnapshot carries a total length, an offset and one canonical chunk.
 	KindSnapshot Kind = 4
+	// KindHistory carries one chunk of the lead's older rows, which scrolled
+	// off its screen, laid out as a chunk of a snapshot.
+	KindHistory Kind = 5
 )
 
 // MaxPayload is the most bytes a frame carries.
@@ -64,6 +67,9 @@ func checkFrame(kind Kind, payload []byte) error {
 	switch kind {
 	case KindSnapshot:
 		_, _, err := ChunkBounds(payload)
+		return err
+	case KindHistory:
+		_, _, err := chunkBounds(KindHistory, HistoryLimit, payload)
 		return err
 	case KindBytes:
 		if len(payload) == 0 {

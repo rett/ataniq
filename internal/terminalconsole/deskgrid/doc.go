@@ -10,6 +10,10 @@
 // a cell is one printable rune, two colours and a set of attributes, each
 // checked on decoding, and a grid that breaks a rule is refused as a whole.
 //
+// Older rows, which scrolled off the lead's screen, go in as one history
+// ([WriteHistory], [ReadHistory]): bytes this package does not look into, in
+// chunks that nothing may interrupt, as a snapshot goes.
+//
 // The broker lays a grid out itself ([Draw]): it measures every rune with its
 // own table, clips the picture to the pane it gave that renderer (not to the
 // terminal), moves the cursor explicitly to the start of each row, and writes
