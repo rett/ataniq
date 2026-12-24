@@ -1,6 +1,7 @@
 package idle
 
 import (
+	"strings"
 	"testing"
 
 	"ataniq/internal/inject/osc7501"
@@ -41,6 +42,16 @@ const noReport = osc7501.State("")
 // fixture without a row fails the test, so a new recording is classified on
 // purpose.
 var replayWant = map[string]replayCase{
+	// claude 2.1.351: no recorded screen has a visible cursor, so the one after
+	// a turn is unknown and none is idle.
+	"claude/accept-background-running":  {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/accept-continue-start":      {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/accept-idle-after-turn":     {osc7501.StateDone, "acceptEdits", StateUnknown},
+	"claude/accept-plan-attempt":        {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/accept-question-attempt":    {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/accept-refused-tool":        {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/accept-start":               {osc7501.StateWorking, "acceptEdits", StateWorking},
+	"claude/accept-working":             {osc7501.StateWorking, "acceptEdits", StateWorking},
 	"claude/background-shell-a":         {osc7501.StateIdle, "", StateWorking},
 	"claude/background-shell-b":         {osc7501.StateIdle, "", StateWorking},
 	"claude/blank-main-screen":          {noReport, "", StateUnknown},
@@ -212,16 +223,17 @@ func TestReplaySweep(t *testing.T) {
 						t.Errorf("%s: a dialog gave %q", where, cl.State)
 					}
 				}
-				checkProperty(t, rec.runtime, in, cl, where)
+				checkProperty(t, c, in, cl, where)
 				checkTaskVeto(t, c, in, cl, where)
 			}
 		}
 	}
 }
 
-// For claude the report is not needed: with no report the recogniser decides
-// as with an idle report, except under the paste footer, where the screen does
-// not show the state and the answer is unknown.
+// For claude 2.1.325 the report is not needed: with no report the recogniser
+// decides as with an idle report, except under the paste footer, where the
+// screen does not show the state and the answer is unknown. A version whose
+// entry does not say IdleWithoutReport is unknown without one.
 func TestClaudeNoReportEqualsIdleReport(t *testing.T) {
 	for _, rec := range loadAll(t) {
 		if rec.runtime != "claude" {
@@ -229,16 +241,158 @@ func TestClaudeNoReportEqualsIdleReport(t *testing.T) {
 		}
 		c := lookup(t, rec.runtime, rec.version)
 		rd := readScreen(rec, t)
-		withIdle := c.Classify(replayInput(rec, osc7501.StateIdle, "manual"))
-		without := c.Classify(replayInput(rec, noReport, "manual"))
-		hidden := rd.StateHidden
+		mode := "manual"
+		if !c.withoutReport {
+			mode = rec.mode
+			rec.snap.CursorHidden = false
+		}
+		withIdle := c.Classify(replayInput(rec, osc7501.StateIdle, mode))
+		without := c.Classify(replayInput(rec, noReport, mode))
 		switch {
-		case hidden && withIdle.State == StateIdle:
+		case (rd.StateHidden || !c.withoutReport) && withIdle.State == StateIdle:
 			if without.State != StateUnknown {
-				t.Errorf("%s under the paste footer, no report: %q, want unknown", rec.name, without.State)
+				t.Errorf("%s, no report: %q, want unknown", rec.name, without.State)
 			}
 		case withIdle.State != without.State:
 			t.Errorf("%s: no report %q, report idle %q", rec.name, without.State, withIdle.State)
 		}
+	}
+}
+
+// allModes are the values of ExpectedMode the tests below try.
+var allModes = []string{"manual", "auto", "acceptEdits", "default", "plan", ""}
+
+// TestHiddenCursorRefuses351: the recorded screens of claude 2.1.351 are never
+// idle and never an empty composer, whatever the session reports and whatever
+// mode is expected. With a visible cursor only the screen after a turn is idle,
+// and only with an idle or done report and in its own mode.
+func TestHiddenCursorRefuses351(t *testing.T) {
+	n, idle := 0, 0
+	for _, rec := range loadAll(t) {
+		if rec.runtime != "claude" || rec.version != "2.1.351" {
+			continue
+		}
+		n++
+		c := lookup(t, rec.runtime, rec.version)
+		for name, st := range reportVariants(rec.runtime) {
+			for _, mode := range allModes {
+				where := rec.name + " report " + name + " mode " + mode
+				in := Input{Screen: rec.snap, Report: st, ExpectedMode: mode}
+				if cl := c.Classify(in); !in.Screen.CursorHidden || cl.State == StateIdle || cl.ComposerEmpty {
+					t.Errorf("%s: cursor hidden %v, state %q, ComposerEmpty %v", where, in.Screen.CursorHidden, cl.State, cl.ComposerEmpty)
+				}
+
+				in.Screen.CursorHidden = false
+				cl := c.Classify(in)
+				want := rec.name == "accept-idle-after-turn" && (name == "idle" || name == "done") && mode == "acceptEdits"
+				if (cl.State == StateIdle) != want || cl.ReportOnly {
+					t.Errorf("%s, cursor visible: state %q, ReportOnly %v, want idle %v", where, cl.State, cl.ReportOnly, want)
+				}
+				if want {
+					idle++
+				}
+				checkProperty(t, c, in, cl, where)
+				checkTaskVeto(t, c, in, cl, where)
+			}
+		}
+	}
+	if n != 8 || idle != 2 {
+		t.Errorf("%d screens and %d idle inputs, want 8 and 2", n, idle)
+	}
+}
+
+// cutTo cuts every row of a screen to cols columns, as a terminal of that width
+// that does not wrap would show it.
+func cutTo(s screen.Snapshot, cols int) screen.Snapshot {
+	rows := strings.Split(s.Text, "\n")
+	for i, r := range rows {
+		if rs := []rune(r); len(rs) > cols {
+			rows[i] = string(rs[:cols])
+		}
+	}
+	s.Text, s.Cols = strings.Join(rows, "\n"), cols
+	return s
+}
+
+// TestNarrowScreensRefuse351: cut at the right edge, a working footer of claude
+// 2.1.351 can be the resting one to the letter. Below 80 columns, the width of
+// every recorded screen, no screen of it is known, so none is idle.
+func TestNarrowScreensRefuse351(t *testing.T) {
+	const resting = "  ⏵⏵ accept edits on (shift+tab to cycle)"
+	looksResting := 0
+	for _, rec := range loadAll(t) {
+		if rec.runtime != "claude" || rec.version != "2.1.351" {
+			continue
+		}
+		c := lookup(t, rec.runtime, rec.version)
+		rec.snap.CursorHidden = false
+		if rec.snap.Cols != 80 {
+			t.Fatalf("%s: recorded with %d columns, the narrowest known width is 80", rec.name, rec.snap.Cols)
+		}
+		rests := rec.name == "accept-idle-after-turn"
+		if got := c.Classify(replayInput(rec, osc7501.StateDone, "acceptEdits")); (got.State == StateIdle) != rests || !got.Screen.Known {
+			t.Errorf("%s at 80 columns: state %q, screen %+v", rec.name, got.State, got.Screen)
+		}
+		for cols := 20; cols < 80; cols++ {
+			cut := rec
+			cut.snap = cutTo(rec.snap, cols)
+			rows := strings.Split(strings.TrimRight(cut.snap.Text, "\n"), "\n")
+			if !rests && strings.TrimRight(rows[len(rows)-1], " ") == resting {
+				looksResting++
+			}
+			got := c.Classify(replayInput(cut, osc7501.StateDone, "acceptEdits"))
+			if got.State != StateUnknown || got.ComposerEmpty || got.Screen.Known {
+				t.Errorf("%s cut to %d columns: state %q, ComposerEmpty %v, screen %+v, want unknown",
+					rec.name, cols, got.State, got.ComposerEmpty, got.Screen)
+			}
+		}
+	}
+	// The cuts must hold the case this is about.
+	if looksResting == 0 {
+		t.Error("no cut of a working footer is the resting one")
+	}
+}
+
+// TestDialogsRefuseWithoutTheCursor: the recorded claude dialogs have a hidden
+// cursor, which must not be what refuses them. With the cursor visible where the
+// composer has it, no recorded dialog is idle, whatever the session reports and
+// whatever mode is expected, in any tested version of its runtime.
+func TestDialogsRefuseWithoutTheCursor(t *testing.T) {
+	all := loadAll(t)
+	usual := map[string]screen.Snapshot{}
+	for _, rec := range all {
+		if rec.name == "idle-after-turn" {
+			usual[rec.runtime] = rec.snap
+		}
+	}
+	dialogs := map[string]int{}
+	for _, rec := range all {
+		if !readScreen(rec, t).Dialog {
+			continue
+		}
+		dialogs[rec.runtime]++
+		at, ok := usual[rec.runtime]
+		if !ok || at.Rows != rec.snap.Rows || at.CursorHidden {
+			t.Fatalf("%s/%s: no recorded composer of its size with a visible cursor", rec.runtime, rec.name)
+		}
+		for _, e := range Tested() {
+			if e.Runtime != rec.runtime {
+				continue
+			}
+			c := lookup(t, e.Runtime, e.Version)
+			for name, st := range reportVariants(rec.runtime) {
+				for _, mode := range allModes {
+					in := Input{Screen: rec.snap, Report: st, ExpectedMode: mode}
+					in.Screen.CursorX, in.Screen.CursorY, in.Screen.CursorHidden = at.CursorX, at.CursorY, false
+					if cl := c.Classify(in); cl.State != StateBlocked || cl.ComposerEmpty {
+						t.Errorf("%s/%s read as %s, report %s, mode %q: state %q, ComposerEmpty %v, want blocked",
+							rec.runtime, rec.name, e.Version, name, mode, cl.State, cl.ComposerEmpty)
+					}
+				}
+			}
+		}
+	}
+	if dialogs["claude"] == 0 || dialogs["codex"] == 0 {
+		t.Errorf("recorded dialogs by runtime: %v, want some of each", dialogs)
 	}
 }

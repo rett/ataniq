@@ -8,35 +8,37 @@ import (
 )
 
 // TestRecordedAppsAreTheTableApps: the reports the package was written from
-// carry exactly the app names of the table in package versions (a report names
-// an app, not a version, so the package has no version of its own): every
-// entry's app was recorded, and every recorded app belongs to an entry. A line
-// that only the run outside the table sent is no evidence for an entry; the
-// app it names must still be one of the table's.
+// carry exactly the app names of the table in package versions. A report names
+// an app, not a version, so the package has no version of its own, but every run
+// does: each entry's app was recorded by a run of that very version, and no run
+// carries an app that the entry of its version does not name.
 func TestRecordedAppsAreTheTableApps(t *testing.T) {
-	recordedApps := map[string]bool{} // by any run
-	tabledApps := map[string]bool{}   // by a run of a version in the table
+	recordedApps := map[[2]string]map[string]bool{}
 	for _, r := range recorded(t) {
-		if r.want.App == "" {
-			continue
-		}
-		recordedApps[r.want.App] = true
 		for _, run := range strings.Split(r.source, ",") {
-			if run != untabledRun {
-				tabledApps[r.want.App] = true
+			of, ok := recordedRuns[run]
+			if !ok {
+				t.Fatalf("testdata/reports.txt names the run %q, which recordedRuns does not list", run)
 			}
+			e, ok := versions.Lookup(of[0], of[1])
+			if !ok {
+				t.Fatalf("the run %q is of %s %s, which is not in the table", run, of[0], of[1])
+			}
+			if r.want.App == "" {
+				continue
+			}
+			if r.want.App != e.App {
+				t.Errorf("the run %q reports app %q, the table says %q", run, r.want.App, e.App)
+			}
+			if recordedApps[of] == nil {
+				recordedApps[of] = map[string]bool{}
+			}
+			recordedApps[of][r.want.App] = true
 		}
 	}
-	tableApps := map[string]bool{}
 	for _, e := range versions.Tested() {
-		tableApps[e.App] = true
-		if !tabledApps[e.App] {
-			t.Errorf("%s %s: the table says its reports carry app %q, and testdata/reports.txt has none from a run of a version in the table", e.Runtime, e.Version, e.App)
-		}
-	}
-	for app := range recordedApps {
-		if !tableApps[app] {
-			t.Errorf("testdata/reports.txt has reports of app %q, which no table entry names", app)
+		if !recordedApps[[2]string{e.Runtime, e.Version}][e.App] {
+			t.Errorf("%s %s: the table says its reports carry app %q, and testdata/reports.txt has none from a run of it", e.Runtime, e.Version, e.App)
 		}
 	}
 }

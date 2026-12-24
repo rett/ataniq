@@ -138,9 +138,9 @@ type Recogniser interface {
 }
 
 // For returns the recogniser for a runtime and version. Only the tested pairs
-// of the table in package versions exist (claude 2.1.325, and codex 0.169,
-// whose recorded build 0.169.0 the table lists as an alias). Any other pair,
-// any empty value and any runtime without a recogniser here is not found.
+// of the table in package versions exist (claude 2.1.325 and 2.1.351, and codex
+// 0.169, whose recorded build 0.169.0 the table lists as an alias). Any other
+// pair, any empty value and any runtime without a recogniser here is not found.
 func For(runtime, version string) (Recogniser, bool) {
 	e, ok := versions.Lookup(runtime, version)
 	if !ok {
@@ -148,7 +148,12 @@ func For(runtime, version string) (Recogniser, bool) {
 	}
 	switch e.Runtime {
 	case "claude":
-		return claude{}, true
+		// Each version has its own grammar: one without is not found.
+		v, ok := claudeGrammars[e.Version]
+		if !ok {
+			return nil, false
+		}
+		return claude{v}, true
 	case "codex":
 		return codex{}, true
 	}

@@ -113,15 +113,15 @@ func TestTrackerStatus(t *testing.T) {
 func taskRun(t *testing.T) (taskOpens, taskCloses, session string) {
 	t.Helper()
 	for _, l := range recorded(t) {
-		if !slices.Contains(strings.Split(l.source, ","), untabledRun) {
+		if !slices.Contains(strings.Split(l.source, ","), taskRunSource) {
 			continue
 		}
 		switch {
-		case l.want.ID == "":
+		case l.want.ID == "" && l.want.State == StateDone:
 			session = l.payload
-		case l.want.State == StateWorking:
+		case l.want.ID != "" && l.want.State == StateWorking:
 			taskOpens = l.payload
-		case l.want.State == StateClear:
+		case l.want.ID != "" && l.want.State == StateClear:
 			taskCloses = l.payload
 		}
 	}

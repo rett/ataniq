@@ -1,6 +1,6 @@
 // Package osc7501 reads the OSC 7501 status reports that terminal agents
-// (codex 0.169, claude 2.1.325) write to their terminal, and builds the reply
-// to the support query that claude sends before it will report at all.
+// (codex 0.169, claude 2.1.325 and 2.1.351) write to their terminal, and builds
+// the reply to the support query that claude sends before it will report at all.
 //
 // OSC 7501 is a private escape sequence, ESC ] 7501 ; payload, ended by BEL or
 // ST. The payload is either a query (it starts with "?") or a report: fields
@@ -19,9 +19,9 @@
 // does not write to any agent and does not persist anything.
 //
 // The package is provisional and unqualified: it is built from recorded
-// sessions of the versions in the table of package versions (claude 2.1.325,
-// codex 0.169 today), with no live qualification yet. The payloads with a task
-// id were recorded from a newer version that is not in the table. The package
-// reads no version itself: a report names an app, and the table says which apps
-// the tested versions report.
+// sessions of the versions in the table of package versions (claude 2.1.325 and
+// 2.1.351, codex 0.169 today), with no live qualification yet. The payloads with
+// a task id were recorded from claude 2.1.351 only. The package reads no version
+// itself: a report names an app, and the table says which apps the tested
+// versions report.
 package osc7501

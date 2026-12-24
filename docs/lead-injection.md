@@ -6,7 +6,8 @@ the daemon, and for the owner, who must know what is established and what is
 not.
 
 The library is provisional and unqualified. It is built from recorded screens
-of one version of each agent. No live qualification of this code has been run.
+of two versions of claude and one of codex. No live qualification of this code
+has been run.
 
 ## What this is
 
@@ -97,7 +98,7 @@ These are the nine rules, with the place that enforces each.
    and version up with `idle.Lookup` before it takes the input lock, and a
    pair that is not in the table gives `untested version` with the session
    untouched. `screen.For` and `title.For` read the same table and know the same
-   two pairs and no other. `command` records the refusal as
+   three pairs and no other. `command` records the refusal as
    `untested-version`.
 
 ## The tested table
@@ -106,29 +107,48 @@ These are the nine rules, with the place that enforces each.
 | --- | --- | --- | --- |
 | claude | 2.1.325 | | `claude-code` |
 | codex | 0.169 | 0.169.0 | `codex` |
+| claude | 2.1.351 | | `claude-code` |
+
+A row says that a version can be read. Whether a message may be sent to it is a
+second question only in the dev launch build: its managed holder also asks the
+send table, which is apart from this one and has no row. A canary build does not
+ask the send table. There a row of this table is all that lets the fence try a
+delivery on a version, and only its two checks then decide what is written. For
+a live agent with `inject` on, the canary's config takes no `footer_mode` but
+`manual` and `auto`, which 2.1.351 never shows, so such a delivery is refused as
+not idle. A holder that is given `--expected-mode acceptEdits`, by hand or for a
+stand-in, has no such guard.
 
 The table is one variable in `internal/inject/versions`, and `versions.Tested`
 returns it; `idle.Tested` returns the same rows. `title.For`, `screen.For` and
 `idle.Lookup` all look a runtime and version up there and keep only the rules
 of each runtime, so the packages cannot disagree about which versions are
-tested (a test checks it). Each entry also names its fixture set, the folder of
-recorded screens under `internal/inject/screen/testdata`, and the recording
-files of the titles and OSC 7501 reports, and a test checks that they exist.
+tested (a test checks it). The one thing kept for each version is the grammar of
+claude's footer and composer, in `internal/inject/screen/claude.go`. An entry
+can also say that its version may be idle with no report (`IdleWithoutReport`,
+true for claude 2.1.325 only).
+Each entry also names its fixture set, the folder of recorded screens under
+`internal/inject/screen/testdata`, and the recording files of the titles and
+OSC 7501 reports, and a test checks that they exist.
 Any other runtime or version is refused. A neighbouring version is not guessed
 from: claude 2.1.326 and codex 0.170 are refused.
 
-"Tested" here means two things, and no more:
+"Tested" here means two things, and no more. For claude 2.1.351 only the first
+holds: no dialog of it was recorded and no paste was tried, because the profile
+it ran with denies a tool call instead of prompting.
 
 - The recognisers were built from recorded screens of these versions, and
   every recorded screen is replayed in the tests with the reading expected for
   it.
-- Two attended runs showed that both agents kept an open
-  approval dialog unchanged when a paste arrived with no Enter. The claude
-  dialog was a file write, and the codex dialog was a command to run. One run
-  for each agent.
+- Two attended runs, of claude 2.1.325 and codex 0.169, showed that both agents
+  kept an open approval dialog unchanged when a paste arrived with no Enter. The
+  claude dialog was a file write, and the codex dialog was a command to run. One
+  run for each agent.
 
-The attended runs, and every recorded screen, came from an earlier prototype
-holder and fence, not from this library, and used single-line messages only.
+The attended runs, and every recorded screen of claude 2.1.325 and codex 0.169,
+came from an earlier prototype holder and fence, not from this library, and used
+single-line messages only. The screens of claude 2.1.351 came from a managed
+lead to which nothing was sent.
 That prototype is not the `ataniq-holder` of
 [the lead holder guide](lead-holder.md), whose injection is a disabled stub
 except in a build with the `ataniq_canary` tag, under `--canary`, and in the
@@ -141,7 +161,8 @@ This library has never been run against a real agent. See
 ### Adding a version
 
 A new version of a runtime is a table entry, recorded fixtures and a review. It
-is not an edit of the packages that read the agent.
+is not an edit of the packages that read the agent, except that a version of
+claude also has its own grammar.
 
 1. Record the screens, window titles and OSC 7501 reports of the new version
    from attended runs, with the screen recorder: a scratch lead whose config
@@ -164,11 +185,17 @@ is not an edit of the packages that read the agent.
 2. Replay them against the existing rules. Where the new version draws
    something the rules misread, that is a finding to review, with the fixture
    that shows it, before any rule changes. Never edit the rules of a runtime
-   for a version that has no fixtures.
+   for a version that has no fixtures. For claude, add one value to
+   `claudeGrammars` in `internal/inject/screen/claude.go`: the footers the
+   fixtures show, each with the names of the fixtures, the fewest columns, and
+   whether a composer that holds something is recorded. What is left out gets
+   the strict rule. Do not widen the grammar of another
+   version. A claude version without a grammar has no recogniser.
 3. Add the entry to `internal/inject/versions/versions.go`: runtime, version,
    any other spelling the runtime reports itself with, the app name of its
-   reports, its fixture set and its recording files. Add its row to the table
-   above. The tests of `versions` check that the fixture folder and the
+   reports, its fixture set and its recording files. Leave `IdleWithoutReport`
+   out unless the screen alone proves enough: without it `idle` needs a report.
+   Add its row to the table above. The tests of `versions` check that the fixture folder and the
    recordings exist, and the tests of `title`, `screen` and `idle` that all
    three know the entry.
 4. Review the change together with the fixtures. Where the run kit should use
@@ -242,6 +269,49 @@ its own paste may accept it, and then only with a pasted-text marker that was
 not there before the paste. Every other consumer (a status, a notice, the
 check before a paste) must treat `ReportOnly` as not idle.
 
+### claude 2.1.351
+
+The signals and the vetoes are those of 2.1.325. The screens differ: this version
+draws its own cursor and hides the terminal's, on every recorded screen. If the
+terminal's cursor were kept visible, it would be visible in a dialog too, so for
+this version a visible cursor proves little. Its reading is therefore stricter:
+
+- **Footer.** Only these whole lines are known, each from a recorded screen. All
+  of them give the mode `acceptEdits`:
+
+  | Footer line | Says |
+  | --- | --- |
+  | `⏵⏵ accept edits on (shift+tab to cycle)` | no working hint and no shell count |
+  | `⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt` | working |
+  | `⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt · ← for agents` | working |
+  | `⏵⏵ accept edits on · 1 shell · esc to interrupt · ↓ to manage` | working, with a background task |
+
+  Any other line makes the screen unknown: another part, order or shell count,
+  and also the paste hint and every footer of 2.1.325. In the same way 2.1.325
+  does not know these lines.
+- **Composer.** The screen is known only when the composer is one row that holds
+  nothing after the prompt glyph and its blank. Text, a faint hint or a second
+  row makes it unknown, with a note that no such screen of this version is
+  recorded. `ComposerEmpty` needs a visible cursor at the first input column, as
+  for 2.1.325.
+- **Width.** A screen of fewer than 80 columns, the width of every recorded one,
+  is unknown. A working footer that is cut at the right edge can be the resting
+  line to the letter.
+- **Report.** `idle` needs a usable report `idle` or `done` of the session. No
+  report at all gives `unknown`.
+
+No recorded screen reads idle, because the cursor is hidden on all of them. A
+lead whose cursor is visible, at a blank composer with the resting footer and a
+usable `idle` or `done` report, does read idle. No such screen is recorded yet.
+Neither is a screen with text in the composer, a dialog, or an idle screen after
+an ended background task. The dialog marks of 2.1.325 are looked for on its
+screens as well, but whether its dialogs show them is not established.
+
+Text in the composer reads unknown, so a delivery that passes the first check
+writes the paste, is refused at the second check, presses no Enter and leaves the
+text in the composer for an operator. Hence there is no send row and no canary
+delivery run for this version before such a composer is recorded and read.
+
 ### codex 0.169
 
 | Signal | Role | What it says |
@@ -281,13 +351,12 @@ characters replaced and cut to 1024 bytes. Other keys are ignored and counted.
 `id` names a background task of the agent. A report with an `id` is about that
 task; a report without one is about the session.
 
-The report forms recorded from the two agents. claude 2.1.351 is not a tested
-version; its row only shows the form of a report with an `id`:
+The report forms recorded from the two agents:
 
 | Agent | Payloads recorded |
 | --- | --- |
 | claude 2.1.325 | `state=idle:app=claude-code`, `state=working:app=claude-code`, `state=done:app=claude-code`, `state=blocked:app=claude-code:kind=permission:msg=<base64>`, `state=clear` |
-| claude 2.1.351 | `state=working:app=claude-code:id=b5en3r2bz:title=<base64>` (a task opens), `state=clear:id=b5en3r2bz` (it closes, with no app), `state=done:app=claude-code` (the session) |
+| claude 2.1.351 | `state=idle:app=claude-code`, `state=working:app=claude-code`, `state=working:app=claude-code:msg=<base64>`, `state=done:app=claude-code`, `state=clear`, `state=working:app=claude-code:id=b5en3r2bz:title=<base64>` (a task opens), `state=clear:id=b5en3r2bz` (it closes, with no app) |
 | codex 0.169 | `state=idle:app=codex`, `state=working:app=codex`, `state=done:app=codex`, `state=blocked:app=codex:kind=permission`, `state=clear` |
 
 `state=clear` has no app. The tracker keeps it as the last report.
@@ -387,15 +456,16 @@ A `Reading` says whether it is `Known`, and then what it saw:
   line ending in "shells still running".
 - **Working.** claude's footer hint `esc to interrupt`, and codex's working row
   ("Working (... esc to interrupt)").
-- **Footer mode.** claude's footer: the recorded modes are manual
-  (`manual mode on`) and auto (`auto mode on (shift+tab to cycle)`). Any other
-  footer makes the screen unknown.
+- **Footer mode.** claude's footer, by version: the recorded modes of 2.1.325
+  are manual (`manual mode on`) and auto (`auto mode on (shift+tab to cycle)`),
+  and the one of 2.1.351 is `acceptEdits` (see [claude 2.1.351](#claude-21351)).
+  Any other footer makes the screen unknown.
 - **Pasted-text marker.** `[Pasted text #` for claude and `[Pasted Content` for
   codex, in the composer. `PastedMarker` says it is there.
-- **The paste footer.** claude's footer "paste again to expand", shown while a
-  collapsed paste is in the composer. `StateHidden` is true, `Working` and the
-  shell count are not observed, and the consumer takes the working state from
-  the report.
+- **The paste footer.** claude 2.1.325's footer "paste again to expand", shown
+  while a collapsed paste is in the composer. `StateHidden` is true, `Working`
+  and the shell count are not observed, and the consumer takes the working state
+  from the report.
 
 The text of a screen is controlled by the agent. Prose of an answer that wraps
 into the bottom rows can at worst make a screen look like a dialog, which is the
@@ -418,7 +488,10 @@ cursor, the alternate-screen flag, the title, the faint spans, a description,
 where it was recorded, and the expected reading (`want`). They come from
 attended runs of the agents, made with the earlier prototype holder and fence
 and not with this library: where a fixture's description says "the fence
-pasted", it means that prototype, not `Deliver`. `internal/inject/osc7501/testdata` and
+pasted", it means that prototype, not `Deliver`. The set of claude 2.1.351 is
+different: it comes from the capture of a managed lead of the dev launch build in
+a disposable project, and holds no composer with text and no dialog.
+`internal/inject/osc7501/testdata` and
 `internal/inject/title/testdata` hold the recorded report payloads and titles in
 the same way. A home path in a fixture must be the placeholder user's, and a test
 fails on any other. A session id in a screen fixture must be one of the
@@ -1006,10 +1079,18 @@ bluntly as we can state them.
   that the holder cannot see or hold.
 - **claude during a blocking tool call** is untested. claude is injected only
   when idle.
-- **Few screens were recorded.** For claude, only the manual and auto footers
-  and one dialog kind (a file write). For codex, one dialog kind (a command to
-  run). Any other footer or dialog reads as an unknown screen, or, if its
-  marks match, as a dialog.
+- **Few screens were recorded.** For claude 2.1.325, only the manual and auto
+  footers and one dialog kind (a file write). For claude 2.1.351, only the
+  accept-edits footer over a blank composer with a hidden cursor: no text in the
+  composer, no dialog, and no idle screen after an ended background task. For
+  codex, one dialog kind (a command to run). Any other footer or dialog reads as
+  an unknown screen, or, if its marks match, as a dialog.
+- **Something above a blank composer of claude 2.1.351.** With a visible cursor,
+  what is drawn above an intact blank composer without a known dialog mark does
+  not count: a question indented by two or more blanks or behind a border, a
+  survey, a notice or a queued message. The lead then reads idle when the report
+  says `idle` or `done`. Whether the client draws such screens is not recorded,
+  and no rule is guessed for them.
 - **Every recorded claude screen is from the fullscreen renderer.** claude
   2.1.325 draws either with a fullscreen renderer on the alternate screen or
   with a classic one on the main screen, and it chooses per process: the

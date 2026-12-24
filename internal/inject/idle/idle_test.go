@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"ataniq/internal/inject/osc7501"
+	"ataniq/internal/inject/versions"
 )
 
 const (
@@ -17,7 +18,7 @@ const (
 )
 
 func TestLookup(t *testing.T) {
-	good := [][2]string{{"claude", "2.1.325"}, {"codex", "0.169"}, {"codex", "0.169.0"}}
+	good := [][2]string{{"claude", "2.1.325"}, {"claude", "2.1.351"}, {"codex", "0.169"}, {"codex", "0.169.0"}}
 	for _, g := range good {
 		c, ok := Lookup(g[0], g[1])
 		if !ok || c.Runtime() != g[0] {
@@ -25,7 +26,7 @@ func TestLookup(t *testing.T) {
 		}
 	}
 	bad := [][2]string{
-		{"", ""}, {"claude", ""}, {"", "2.1.325"}, {"claude", "2.1.326"}, {"claude", "2.1"},
+		{"", ""}, {"claude", ""}, {"", "2.1.325"}, {"claude", "2.1.326"}, {"claude", "2.1.352"}, {"claude", "2.1"},
 		{"claude", "2.1.325 "}, {"claude", "0.169"}, {"codex", "2.1.325"}, {"codex", "0.169.1"},
 		{"codex", "0.170"}, {"codex", "0.16"}, {"codex", "0.169.00"}, {"gemini", "1"},
 		{"Claude", "2.1.325"}, {"claude-code", "2.1.325"}, {"codex", "v0.169"},
@@ -40,8 +41,9 @@ func TestLookup(t *testing.T) {
 func TestTested(t *testing.T) {
 	got := Tested()
 	want := []Entry{
-		{Runtime: "claude", Version: "2.1.325", App: "claude-code"},
+		{Runtime: "claude", Version: "2.1.325", App: "claude-code", IdleWithoutReport: true},
 		{Runtime: "codex", Version: "0.169", Aliases: []string{"0.169.0"}, App: "codex"},
+		{Runtime: "claude", Version: "2.1.351", App: "claude-code"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Tested() = %+v, want %+v", got, want)
@@ -60,6 +62,41 @@ func TestTested(t *testing.T) {
 	got[0].Version = "changed"
 	if again := Tested(); !reflect.DeepEqual(again, want) {
 		t.Fatalf("Tested() shares memory with the table: %+v", again)
+	}
+}
+
+// TestEntryDefaultNeedsReport: a claude entry that leaves IdleWithoutReport out
+// is idle only with an idle or done report, on a screen where 2.1.325 as listed
+// needs none.
+func TestEntryDefaultNeedsReport(t *testing.T) {
+	leftOut, ok := newClassifier(versions.Entry{Runtime: "claude", Version: claudeVer, App: "claude-code"})
+	if !ok {
+		t.Fatal("no classifier for the entry")
+	}
+	listed := lookup(t, "claude", claudeVer)
+	in := Input{Screen: loadFixture(t, "claude", claudeVer, "idle-after-turn").snap, ExpectedMode: "manual"}
+	for _, c := range []struct {
+		name            string
+		report          osc7501.Status
+		leftOut, listed State
+	}{
+		{"none", none, StateUnknown, StateIdle},
+		{"idle", ccIdle, StateIdle, StateIdle},
+		{"done", ccDone, StateIdle, StateIdle},
+		{"clear", ccClear, StateUnknown, StateUnknown},
+	} {
+		in.Report = c.report
+		if got := leftOut.Classify(in).State; got != c.leftOut {
+			t.Errorf("the field left out, report %s: %q, want %q", c.name, got, c.leftOut)
+		}
+		if got := listed.Classify(in).State; got != c.listed {
+			t.Errorf("%s as listed, report %s: %q, want %q", claudeVer, c.name, got, c.listed)
+		}
+	}
+	for _, e := range versions.Tested() {
+		if e.IdleWithoutReport != (e.Runtime == "claude" && e.Version == claudeVer) {
+			t.Errorf("%s %s: IdleWithoutReport %v", e.Runtime, e.Version, e.IdleWithoutReport)
+		}
 	}
 }
 

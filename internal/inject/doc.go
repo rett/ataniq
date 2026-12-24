@@ -5,7 +5,7 @@
 // presses Enter.
 //
 // The package is provisional and unqualified: it is built from recorded
-// sessions of one version per runtime, with no live qualification yet.
+// sessions of the tested versions, with no live qualification yet.
 //
 // # What it is
 //
@@ -120,8 +120,8 @@
 // reaches the agent without passing the holder (Remote Control) cannot be seen
 // or held. That a paste into an open dialog does nothing rests on one
 // observation per agent, so it is a live case per version, not an assumption.
-// The recognisers read the screen as it was recorded for one version of each
-// runtime; a different layout is unknown, and unknown is not idle.
+// The recognisers read the screen as it was recorded for the tested versions of
+// each runtime; a different layout is unknown, and unknown is not idle.
 //
 // # Not shown by the recordings
 //
