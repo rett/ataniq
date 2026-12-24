@@ -48,6 +48,11 @@
 # net-raw opens two sockets and sends nothing. net-unpriv-port and
 # net-egress-unit only read, on the host.
 #
+# Two parts of the limit are shown less directly. That a direct public TCP
+# connection is refused is shown only by net-filter-proof: a filtered connect
+# times out, and a time out does not say who dropped it. pasta gets the forward
+# to the egress proxy, but no case connects through it without --provider-host.
+#
 # What two options add, from the filtered unit inside bubblewrap. Without its
 # option a case sends, dials and opens nothing, and a "skip" line says so. The
 # owner decides whether each option is used: no run uses one before the owner
