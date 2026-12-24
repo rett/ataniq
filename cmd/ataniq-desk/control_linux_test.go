@@ -2167,3 +2167,35 @@ func TestDeskRefreshComparesEveryField(t *testing.T) {
 		})
 	})
 }
+
+// The refresh looks at the recordings before it compares. A listing that is
+// late at the tick makes the state unknown in the poll itself, and that very
+// refresh publishes it.
+func TestDeskRefreshPublishesLateRecording(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newControlPeer(t)
+		f.steady = time.Now()
+		src := newRecordings("/nonexistent", 0)
+		src.read = func(string, clientapi.DirectoryLaunch, time.Time) string { return recordingOn }
+		f.tuneViews = func(v *Views) { v.recordings = src }
+		w := f.worker()
+		w.next() // the first listing
+		w.next() // the first refresh, which publishes once more
+		if got := w.screen.recordingText(); got != recordingOn {
+			t.Fatalf("recording state %q, want %q", got, recordingOn)
+		}
+		synctest.Wait()
+		// A listing of an earlier connection runs, past its deadline.
+		src.mu.Lock()
+		src.since = time.Now().Add(-2 * recordingDeadline)
+		src.mu.Unlock()
+		start := time.Now()
+		w.next()
+		if got := w.screen.recordingText(); got != recordingUnknown {
+			t.Errorf("recording state %q, want %q", got, recordingUnknown)
+		}
+		if after := time.Since(start); after > f.views.refreshEvery {
+			t.Errorf("published after %v, not by the next refresh", after)
+		}
+	})
+}
