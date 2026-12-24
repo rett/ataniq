@@ -1,0 +1,17 @@
+{
+ "source": "offline/start-2-api-key",
+ "description": "the start question about a key in the environment, on the main screen; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 9,
+ "cursor_hidden": false,
+ "alt_screen": false,
+ "title": "",
+ "faint": [],
+ "want": {
+  "notes": [
+   "not on the alternate screen"
+  ]
+ }
+}

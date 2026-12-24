@@ -785,7 +785,7 @@ func TestCodexHintIsPinned(t *testing.T) {
 func TestPasteFooterNeedsTheMarker(t *testing.T) {
 	n := 0
 	for _, l := range loadAll(t) {
-		if l.runtime != "claude" || !strings.HasPrefix(l.name, "collapsed-paste-footer") {
+		if all := rows(l.text); l.runtime != "claude" || strings.TrimSpace(all[len(all)-1]) != "paste again to expand" {
 			continue
 		}
 		rec := recogniserFor(t, l)
@@ -812,8 +812,8 @@ func TestPasteFooterNeedsTheMarker(t *testing.T) {
 			}
 		}
 	}
-	if n == 0 {
-		t.Fatal("no mutation ran")
+	if n != 6*4 {
+		t.Fatalf("%d mutations ran, want four on each of six screens", n)
 	}
 }
 
@@ -889,8 +889,11 @@ func FuzzRead(f *testing.F) {
 				t.Fatalf("unknown without a note: %+v", got)
 			}
 		}
-		if got.StateHidden && (!got.Composer || got.Working || got.Mode != "" || len(got.Notes) == 0) {
-			t.Fatalf("state hidden with a working hint, a mode or no note: %+v", got)
+		if got.StateHidden && (!got.Composer || got.ComposerEmpty || got.Working || len(got.Notes) == 0) {
+			t.Fatalf("state hidden with an empty composer, a working hint or no note: %+v", got)
+		}
+		if got.StateHidden && got.Mode != "" && rt[1] != "2.1.351" {
+			t.Fatalf("state hidden with a mode: %+v", got)
 		}
 		if got.ComposerEmpty && !got.CursorInComposer {
 			t.Fatalf("empty composer without the cursor in it: %+v", got)
@@ -901,8 +904,8 @@ func FuzzRead(f *testing.F) {
 		if got.CursorInComposer && !got.Composer {
 			t.Fatalf("cursor in a composer that is not there: %+v", got)
 		}
-		if rt[1] == "2.1.351" && (got.ComposerText != "" || got.Placeholder || got.StateHidden || got.Composer && cols < 80) {
-			t.Fatalf("2.1.351 with more than a blank composer, or at %d columns: %+v", cols, got)
+		if rt[1] == "2.1.351" && got.Composer && (cols < 80 || got.ComposerText != "" && !got.StateHidden && !got.Working) {
+			t.Fatalf("2.1.351 at %d columns, or with text and nothing said of the state: %+v", cols, got)
 		}
 		got.Holds(text)
 	})

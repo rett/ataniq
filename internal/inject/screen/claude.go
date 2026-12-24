@@ -18,8 +18,14 @@ import (
 // collapsed paste ("[Pasted text #1 +20 lines]") is in the composer, the hint
 // "paste again to expand" and no mode. An open dialog has no
 // composer box: it ends in a row that starts with "Esc to cancel". No dialog of
-// 2.1.351 is recorded. The marks are looked for on its screens too, because a
-// mark only ever makes a screen look less idle.
+// 2.1.351 but its two start questions is recorded. They are not on the alternate
+// screen and show none of the marks, so they are unknown. The marks are looked
+// for on its screens too, because a mark only ever makes a screen look less idle.
+//
+// Rows above the box are not read, except for the marks and the shell status
+// line. A menu that opens there leaves the composer in place, with what was
+// typed in it: the recorded command menu is a composer that holds "/". That is
+// no empty composer and no header, so nothing is pasted or submitted there.
 type claude struct{ claudeGrammar }
 
 // maxClaudeBox is the tallest composer box that is read.
@@ -46,6 +52,11 @@ type claudeGrammar struct {
 	// recorded. Left out, only a composer of one row that holds nothing is
 	// known: text, a hint or a second row is unknown.
 	filled bool
+	// filledShows is true when the footer below a composer that holds something
+	// is taken to show the working hint and the shell count as it does below an
+	// empty one. Left out, the footer of such a composer says nothing of either
+	// and the reading has StateHidden, unless the footer shows one after all.
+	filledShows bool
 	// narrowest is the fewest columns a screen may have; a narrower one is
 	// unknown. A working footer cut at the right edge can be the resting one
 	// to the letter. Left out, no width is known.
@@ -79,14 +90,20 @@ var claudeGrammars = map[string]claudeGrammar{
 		// dump-f-paste.
 		pasteFooter: "paste again to expand",
 		filled:      true,
+		filledShows: true,
 		narrowest:   minCols,
 	},
 	// Each line is named by the recorded screens that show it.
 	"2.1.351": {
 		lines: map[string]claudeFooter{
-			// accept-idle-after-turn.
+			// accept-idle-after-turn, offline-interrupted-cleared. Also every
+			// composer that holds something, whether the client works or not:
+			// offline-text, offline-working-text and the others.
 			"  ⏵⏵ accept edits on (shift+tab to cycle)": {mode: "acceptEdits"},
-			// accept-working, accept-plan-attempt.
+			// offline-idle-empty.
+			"  ⏵⏵ accept edits on (shift+tab to cycle) · ← for agents": {mode: "acceptEdits"},
+			// accept-working, accept-plan-attempt, offline-working-retry,
+			// offline-queued.
 			"  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt": {mode: "acceptEdits", working: true},
 			// accept-start, accept-continue-start, accept-refused-tool,
 			// accept-question-attempt.
@@ -94,6 +111,13 @@ var claudeGrammars = map[string]claudeGrammar{
 			// accept-background-running.
 			"  ⏵⏵ accept edits on · 1 shell · esc to interrupt · ↓ to manage": {mode: "acceptEdits", working: true, shell: true},
 		},
+		// offline-paste-collapsed, offline-paste-after-text,
+		// offline-working-paste-collapsed.
+		pasteFooter: "paste again to expand",
+		// offline-text, offline-two-rows, offline-paste-three-lines and others.
+		// filledShows is left out: offline-working-text, offline-working-blanks
+		// and offline-working-paste have the resting footer.
+		filled: true,
 		// The width of every recorded screen.
 		narrowest: 80,
 	},
@@ -239,6 +263,14 @@ func (c claude) Read(s Snapshot) Reading {
 		}
 		r.StateHidden = true
 		r.Notes = append(r.Notes, "paste footer: the working hint and the shell count are not shown, so Working and BackgroundTask are not observed; take the working state from the OSC 7501 report")
+		return r
+	}
+	// Blanks are held only where a visible cursor shows that they were typed: a
+	// blank row with the cursor hidden or elsewhere cannot tell.
+	holds := !r.ComposerEmpty && (text != "" || len(box) > 1 || r.CursorInComposer)
+	if holds && !c.filledShows && !foot.working && !foot.shell {
+		r.StateHidden = true
+		r.Notes = append(r.Notes, "filled composer: this version's footer then shows neither the working hint nor the shell count, so Working and BackgroundTask are not observed; take the working state from the OSC 7501 report")
 	}
 	return r
 }

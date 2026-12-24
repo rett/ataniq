@@ -127,11 +127,12 @@
 //
 // What the tests assume and no recording shows:
 //
-//   - No recording shows a multi-line paste displayed in either composer, in
-//     the production form (a header, a carriage return and a body inside one
-//     bracketed paste). The fake's collapse threshold for claude (over 1000
-//     bytes or over 10 lines become a marker) and its inline display of a short
-//     multi-line paste are assumptions. If they are wrong the fence fails safe
+//   - Only for claude 2.1.351 does a recording show a multi-line paste in the
+//     production form (a header, a carriage return and a body inside one
+//     bracketed paste): three lines inline, six lines as a marker, and nothing
+//     between the two. The fake's collapse threshold for claude 2.1.325 (over
+//     1000 bytes or over 10 lines become a marker) and its inline display of a
+//     short multi-line paste are assumptions. If they are wrong the fence fails safe
 //     with not submitted, but case I-1 (an idle composer gets the paste and
 //     then Enter) does not then hold live: it needs a live check with a real
 //     multi-line message for each runtime.

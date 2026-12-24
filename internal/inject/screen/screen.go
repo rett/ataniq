@@ -80,6 +80,8 @@ type Reading struct {
 	// CursorInComposer and not Dialog. Known limit: blanks the owner typed,
 	// with the cursor then moved back to the first input column (Home), read
 	// as empty too, because the screen shows the same as an empty composer.
+	// For claude 2.1.351 that hides the working state as well, and StateHidden
+	// cannot say so: only the runtime's own report tells that it works.
 	ComposerEmpty bool
 	// ComposerText is what the composer holds, rows joined by "\n", without
 	// the prompt glyph and without a faint hint. Empty for an empty
@@ -97,9 +99,8 @@ type Reading struct {
 	Dialog      bool
 	DialogMarks []string
 	// BackgroundTask is true when the screen shows a running background
-	// task (claude only). It is not observed when StateHidden is true: the
-	// shell count of the footer is not shown then, so false does not mean
-	// that no shell runs.
+	// task (claude only). When StateHidden is true the shell count of the
+	// footer is not shown, so false does not mean that no shell runs.
 	BackgroundTask bool
 	// Mode is the permission mode the footer shows, as a short name (claude
 	// only; empty for codex).
@@ -109,14 +110,19 @@ type Reading struct {
 	PastedMarker bool
 	// Notes says why a screen is unknown, or what was noticed.
 	Notes []string
-	// StateHidden is true exactly when the screen hides the working hint
-	// and the footer's shell count: claude's footer "paste again to
-	// expand" (a collapsed paste is in the composer) replaces the whole
-	// footer line, so neither can appear. Then Working and the footer part
-	// of BackgroundTask are not observed, and their false values are not
-	// observations. A consumer must take the working state from the
-	// runtime's own report (OSC 7501) and not from Working then. A Note
-	// says so as well.
+	// StateHidden is true when the reading shows that the screen leaves out
+	// the working hint and the footer's shell count (claude only). That is so
+	// under the footer "paste again to expand" (a collapsed paste is in the
+	// composer), which replaces the whole footer line, and, for claude
+	// 2.1.351, with a composer that holds anything: text, a second row, or
+	// blanks with a visible cursor in the composer but not at its first input
+	// column. That footer is the resting one to the letter, also while the
+	// agent works, and it still shows the mode; the paste footer shows none.
+	// Then Working and the footer part of BackgroundTask are not observed,
+	// and their false values are not observations. A consumer must take the
+	// working state from the runtime's own report (OSC 7501) and not from
+	// Working then. A Note says so as well. False does not promise that the
+	// state is shown: see the known limit of ComposerEmpty.
 	StateHidden bool
 
 	// Working is true when the screen shows the runtime's working line:

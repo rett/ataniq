@@ -1,0 +1,23 @@
+{
+ "source": "offline/working-paste",
+ "description": "a client that works, with a pasted header and two lines: the footer does not say that it works; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 26,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_text": "[ataniq-msg id=sample-1 from=ataniq kind=desk]\nPlease read the notes.\nTell me what comes next.",
+  "cursor_in_composer": true,
+  "mode": "acceptEdits",
+  "notes": [
+   "filled composer: this version's footer then shows neither the working hint nor the shell count, so Working and BackgroundTask are not observed; take the working state from the OSC 7501 report"
+  ],
+  "state_hidden": true
+ }
+}

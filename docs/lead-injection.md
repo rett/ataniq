@@ -134,8 +134,8 @@ Any other runtime or version is refused. A neighbouring version is not guessed
 from: claude 2.1.326 and codex 0.170 are refused.
 
 "Tested" here means two things, and no more. For claude 2.1.351 only the first
-holds: no dialog of it was recorded and no paste was tried, because the profile
-it ran with denies a tool call instead of prompting.
+holds: no permission dialog of it was recorded and no paste into one was tried,
+because the profile it ran with denies a tool call instead of prompting.
 
 - The recognisers were built from recorded screens of these versions, and
   every recorded screen is replayed in the tests with the reading expected for
@@ -148,7 +148,8 @@ it ran with denies a tool call instead of prompting.
 The attended runs, and every recorded screen of claude 2.1.325 and codex 0.169,
 came from an earlier prototype holder and fence, not from this library, and used
 single-line messages only. The screens of claude 2.1.351 came from a managed
-lead to which nothing was sent.
+lead to which nothing was sent, and from offline sessions into which keys and
+pastes were written without this library's fence.
 That prototype is not the `ataniq-holder` of
 [the lead holder guide](lead-holder.md), whose injection is a disabled stub
 except in a build with the `ataniq_canary` tag, under `--canary`, and in the
@@ -187,8 +188,9 @@ claude also has its own grammar.
    that shows it, before any rule changes. Never edit the rules of a runtime
    for a version that has no fixtures. For claude, add one value to
    `claudeGrammars` in `internal/inject/screen/claude.go`: the footers the
-   fixtures show, each with the names of the fixtures, the fewest columns, and
-   whether a composer that holds something is recorded. What is left out gets
+   fixtures show, each with the names of the fixtures, the fewest columns,
+   whether a composer that holds something is recorded, and whether the footer
+   below such a composer still shows the working state. What is left out gets
    the strict rule. Do not widen the grammar of another
    version. A claude version without a grammar has no recogniser.
 3. Add the entry to `internal/inject/versions/versions.go`: runtime, version,
@@ -229,8 +231,8 @@ order, for both runtimes:
    alternate screen, gives `unknown`.
 5. An open background task gives `working`. Tasks are known from the reports
    that carry an `id` (see [OSC 7501](#osc-7501)). This holds whatever the
-   session's own report says, with no report of the session, and while a
-   collapsed paste hides the state. A task that is `blocked` gives `working`
+   session's own report says, with no report of the session, and while the
+   screen hides the state. A task that is `blocked` gives `working`
    too: that is the task's state, not the session's.
 6. The rules of the runtime, below.
 
@@ -271,46 +273,70 @@ check before a paste) must treat `ReportOnly` as not idle.
 
 ### claude 2.1.351
 
-The signals and the vetoes are those of 2.1.325. The screens differ: this version
-draws its own cursor and hides the terminal's, on every recorded screen. If the
-terminal's cursor were kept visible, it would be visible in a dialog too, so for
-this version a visible cursor proves little. Its reading is therefore stricter:
+The signals and the vetoes are those of 2.1.325. The screens differ, and two sets
+of them are recorded. In a managed lead this version draws its own cursor and
+hides the terminal's, on every screen of that set. The offline set comes from
+sessions started with `CLAUDE_CODE_ACCESSIBILITY=1`, which keeps the terminal's
+cursor visible: no login, a made-up key and no network, so no turn ever
+succeeded. The visible cursor stays visible in a menu too, so for this version it
+proves little. Its reading is therefore stricter:
 
 - **Footer.** Only these whole lines are known, each from a recorded screen. All
-  of them give the mode `acceptEdits`:
+  but the last give the mode `acceptEdits`:
 
   | Footer line | Says |
   | --- | --- |
   | `⏵⏵ accept edits on (shift+tab to cycle)` | no working hint and no shell count |
+  | `⏵⏵ accept edits on (shift+tab to cycle) · ← for agents` | the same |
   | `⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt` | working |
   | `⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt · ← for agents` | working |
   | `⏵⏵ accept edits on · 1 shell · esc to interrupt · ↓ to manage` | working, with a background task |
+  | `paste again to expand` | nothing, as for 2.1.325; known only with the pasted-text marker in the composer |
 
   Any other line makes the screen unknown: another part, order or shell count,
-  and also the paste hint and every footer of 2.1.325. In the same way 2.1.325
-  does not know these lines.
-- **Composer.** The screen is known only when the composer is one row that holds
-  nothing after the prompt glyph and its blank. Text, a faint hint or a second
-  row makes it unknown, with a note that no such screen of this version is
-  recorded. `ComposerEmpty` needs a visible cursor at the first input column, as
-  for 2.1.325.
+  the notice `ctrl+c again to exit`, and the lines of the manual and plan modes,
+  which were recorded and are left unknown. 2.1.325 does not know the accept-edits
+  lines, and this version does not know the mode lines of 2.1.325.
+- **Composer.** Text on one, two and three rows, blanks, a collapsed paste
+  (`[Pasted text #N +M lines]`) and the faint hints of an empty composer were
+  recorded and are read as for 2.1.325. A paste of three lines was shown as text
+  and one of six lines as the marker. Text on more rows is read too, by the same
+  rules, and is not recorded.
+- **The hidden working state.** As soon as the composer holds anything, blanks
+  included, the working hint and the agents hint leave the footer, also while the
+  client works. The footer is then the resting line to the letter. A shell count
+  was not recorded over such a composer, and is taken to leave it as well. So
+  `StateHidden` is true for every composer that holds something: text, a second
+  row, a paste, or blanks with the visible cursor in the composer but not at its
+  first input column. An `idle` there has `ReportOnly` true and needs a usable
+  `idle` or `done` report. The mode is still shown, except under the paste footer,
+  and must be the expected one.
+- **Menus.** Settings, help and the model picker have no rule line directly above
+  the last row, so their screens are unknown. The two start questions (the folder,
+  a key in the environment) are not on the alternate screen and are unknown too.
+  They show none of the dialog marks of 2.1.325. The command menu opens above the
+  composer and leaves it in place. Its rows are not read. What is read is the
+  composer with the typed `/` in it, which is not empty and holds no header, so
+  nothing is pasted and no Enter is written. During the menus and panels the
+  session's report stays `idle`: the screen is what refuses them.
 - **Width.** A screen of fewer than 80 columns, the width of every recorded one,
   is unknown. A working footer that is cut at the right edge can be the resting
   line to the letter.
 - **Report.** `idle` needs a usable report `idle` or `done` of the session. No
-  report at all gives `unknown`.
+  report at all gives `unknown`. After a turn that failed the report stays
+  `error`, so the lead is `unknown` until its next turn.
 
-No recorded screen reads idle, because the cursor is hidden on all of them. A
-lead whose cursor is visible, at a blank composer with the resting footer and a
-usable `idle` or `done` report, does read idle. No such screen is recorded yet.
-Neither is a screen with text in the composer, a dialog, or an idle screen after
-an ended background task. The dialog marks of 2.1.325 are looked for on its
-screens as well, but whether its dialogs show them is not established.
+One case cannot be seen on the screen: blanks typed while the client works, with
+the cursor then moved back to the first input column. The composer and the footer
+are those of an empty composer at rest, and `StateHidden` is false. Only the
+report, which says `working`, refuses it.
 
-Text in the composer reads unknown, so a delivery that passes the first check
-writes the paste, is refused at the second check, presses no Enter and leaves the
-text in the composer for an operator. Hence there is no send row and no canary
-delivery run for this version before such a composer is recorded and read.
+Not recorded for this version: a permission dialog, a survey, the notices of a
+signed-in session, and an idle screen of a managed lead with the visible cursor.
+The dialog marks of 2.1.325 are looked for on its screens as well, but whether its
+permission dialogs show them is not established. There is no send row and no
+canary delivery run for this version before an idle screen of a managed lead with
+the visible cursor is recorded and read.
 
 ### codex 0.169
 
@@ -356,7 +382,7 @@ The report forms recorded from the two agents:
 | Agent | Payloads recorded |
 | --- | --- |
 | claude 2.1.325 | `state=idle:app=claude-code`, `state=working:app=claude-code`, `state=done:app=claude-code`, `state=blocked:app=claude-code:kind=permission:msg=<base64>`, `state=clear` |
-| claude 2.1.351 | `state=idle:app=claude-code`, `state=working:app=claude-code`, `state=working:app=claude-code:msg=<base64>`, `state=done:app=claude-code`, `state=clear`, `state=working:app=claude-code:id=b5en3r2bz:title=<base64>` (a task opens), `state=clear:id=b5en3r2bz` (it closes, with no app) |
+| claude 2.1.351 | `state=idle:app=claude-code`, `state=working:app=claude-code`, `state=working:app=claude-code:msg=<base64>`, `state=done:app=claude-code`, `state=error:app=claude-code:msg=<base64>` (a turn failed), `state=blocked:app=claude-code:kind=permission:msg=<base64>` (the start question about the folder), `state=clear` (also when that question ends), `state=working:app=claude-code:id=b5en3r2bz:title=<base64>` (a task opens), `state=clear:id=b5en3r2bz` (it closes, with no app) |
 | codex 0.169 | `state=idle:app=codex`, `state=working:app=codex`, `state=done:app=codex`, `state=blocked:app=codex:kind=permission`, `state=clear` |
 
 `state=clear` has no app. The tracker keeps it as the last report.
@@ -458,14 +484,15 @@ A `Reading` says whether it is `Known`, and then what it saw:
   ("Working (... esc to interrupt)").
 - **Footer mode.** claude's footer, by version: the recorded modes of 2.1.325
   are manual (`manual mode on`) and auto (`auto mode on (shift+tab to cycle)`),
-  and the one of 2.1.351 is `acceptEdits` (see [claude 2.1.351](#claude-21351)).
+  and the one read for 2.1.351 is `acceptEdits` (see
+  [claude 2.1.351](#claude-21351)).
   Any other footer makes the screen unknown.
 - **Pasted-text marker.** `[Pasted text #` for claude and `[Pasted Content` for
   codex, in the composer. `PastedMarker` says it is there.
-- **The paste footer.** claude 2.1.325's footer "paste again to expand", shown
-  while a collapsed paste is in the composer. `StateHidden` is true, `Working`
-  and the shell count are not observed, and the consumer takes the working state
-  from the report.
+- **The hidden state.** `StateHidden` is true under claude's footer "paste again
+  to expand", shown while a collapsed paste is in the composer, and for 2.1.351
+  with any composer that holds something. `Working` and the shell count are then
+  not observed, and the consumer takes the working state from the report.
 
 The text of a screen is controlled by the agent. Prose of an answer that wraps
 into the bottom rows can at worst make a screen look like a dialog, which is the
@@ -489,8 +516,11 @@ where it was recorded, and the expected reading (`want`). They come from
 attended runs of the agents, made with the earlier prototype holder and fence
 and not with this library: where a fixture's description says "the fence
 pasted", it means that prototype, not `Deliver`. The set of claude 2.1.351 is
-different: it comes from the capture of a managed lead of the dev launch build in
-a disposable project, and holds no composer with text and no dialog.
+different. Eight screens come from the capture of a managed lead of the dev
+launch build in a disposable project, all with a hidden cursor over a blank
+composer. The ones named `offline-` were recorded offline, through the holder's
+own session, pane and recorder, with a visible cursor: composers that hold
+something, menus, notices and the start questions, but no permission dialog.
 `internal/inject/osc7501/testdata` and
 `internal/inject/title/testdata` hold the recorded report payloads and titles in
 the same way. A home path in a fixture must be the placeholder user's, and a test
@@ -1080,17 +1110,20 @@ bluntly as we can state them.
 - **claude during a blocking tool call** is untested. claude is injected only
   when idle.
 - **Few screens were recorded.** For claude 2.1.325, only the manual and auto
-  footers and one dialog kind (a file write). For claude 2.1.351, only the
-  accept-edits footer over a blank composer with a hidden cursor: no text in the
-  composer, no dialog, and no idle screen after an ended background task. For
+  footers and one dialog kind (a file write). For claude 2.1.351, a managed lead
+  with a hidden cursor over a blank composer, and offline sessions in which no
+  turn succeeded: no permission dialog, no survey, no notice of a signed-in
+  session, no idle screen after an ended background task, and no idle screen of a
+  managed lead with the visible cursor. For
   codex, one dialog kind (a command to run). Any other footer or dialog reads as
   an unknown screen, or, if its marks match, as a dialog.
-- **Something above a blank composer of claude 2.1.351.** With a visible cursor,
-  what is drawn above an intact blank composer without a known dialog mark does
-  not count: a question indented by two or more blanks or behind a border, a
-  survey, a notice or a queued message. The lead then reads idle when the report
-  says `idle` or `done`. Whether the client draws such screens is not recorded,
-  and no rule is guessed for them.
+- **Something above the composer of claude 2.1.351.** With a visible cursor,
+  what is drawn above an intact composer without a known dialog mark does not
+  count: a question indented by two or more blanks or behind a border, a survey
+  or a notice. The lead then reads idle when the report says `idle` or `done`.
+  The client draws its command menu there, above the composer that holds the
+  typed `/`, and a queued message, while it works. Whether it draws a question or
+  a survey there is not recorded, and no rule is guessed for them.
 - **Every recorded claude screen is from the fullscreen renderer.** claude
   2.1.325 draws either with a fullscreen renderer on the alternate screen or
   with a classic one on the main screen, and it chooses per process: the
@@ -1118,15 +1151,19 @@ bluntly as we can state them.
   operator.
 - **Blanks typed and the cursor moved home.** A composer of blanks that the
   owner typed, with the cursor then moved back to the first column, shows the
-  same as an empty composer and reads as empty.
-- **No recording shows the fence's form of a multi-line paste.** What no
-  recording shows is a header line, a line break and a body, written as one
-  bracketed paste and displayed in either composer. Tall and collapsed pastes
-  were recorded (a tall codex composer, and claude's collapsed marker), but not
-  in this form. What the
-  fake session does there is an assumption: that claude collapses a paste over
-  1000 bytes or over 10 lines into a marker, and shows a short multi-line paste
-  inline. If it is wrong, the fence fails safe with `not submitted`, but then
+  same as an empty composer and reads as empty. In claude 2.1.351 such blanks
+  also take the working hint off the footer. Then only the report says that the
+  client works, or that a task is open.
+- **Only claude 2.1.351 was recorded with the fence's form of a multi-line
+  paste.** A header line and two more lines, written as one bracketed paste, are
+  shown as text on three rows, and a paste of six lines as the marker alone.
+  Where between the two it starts to collapse, by lines or by size, is not
+  recorded. For claude 2.1.325 and codex no recording shows a header line, a line
+  break and a body in this form. Tall and collapsed pastes were recorded (a tall
+  codex composer, and claude's collapsed marker). What the
+  fake session does there is an assumption: that claude 2.1.325 collapses a paste
+  over 1000 bytes or over 10 lines into a marker, and shows a short multi-line
+  paste inline. If it is wrong, the fence fails safe with `not submitted`, but then
   case I-1 (below) does not hold live. It needs a live check with a real
   multi-line message for each runtime.
 - **Header-only check.** The check after the paste looks for the header, or

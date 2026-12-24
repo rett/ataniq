@@ -56,7 +56,7 @@ func checkProperty(t testing.TB, c Classifier, in Input, cl Classification, wher
 	case runtime == "claude" && !sr.CursorInComposer:
 		t.Errorf("%s: claude idle without the cursor in the composer", where)
 	case runtime == "claude" && sr.StateHidden && !cl.ReportOnly:
-		t.Errorf("%s: claude idle under the paste footer without ReportOnly", where)
+		t.Errorf("%s: claude idle with a hidden state without ReportOnly", where)
 	case runtime == "claude" && sr.StateHidden &&
 		!(st.Has && (st.Report.State == osc7501.StateIdle || st.Report.State == osc7501.StateDone)):
 		t.Errorf("%s: claude ReportOnly idle without an idle or done report", where)
@@ -68,7 +68,7 @@ func checkProperty(t testing.TB, c Classifier, in Input, cl Classification, wher
 		t.Errorf("%s: codex idle with ReportOnly", where)
 	case runtime == "codex" && !sr.CursorInComposer:
 		t.Errorf("%s: codex idle without the cursor in the composer", where)
-	case runtime == "claude" && !sr.StateHidden && (in.ExpectedMode == "" || sr.Mode != in.ExpectedMode):
+	case runtime == "claude" && !(sr.StateHidden && sr.Mode == "") && (in.ExpectedMode == "" || sr.Mode != in.ExpectedMode):
 		t.Errorf("%s: claude idle with mode %q, expected %q", where, sr.Mode, in.ExpectedMode)
 	}
 }
@@ -158,9 +158,7 @@ func TestPropertyRandom(t *testing.T) {
 
 // neverIdle lists the versions of the table that no recorded screen of theirs
 // lets read idle, with the reason. An entry goes as soon as a fixture is idle.
-var neverIdle = map[string]string{
-	"claude 2.1.351": "every recorded screen of it has a hidden cursor",
-}
+var neverIdle = map[string]string{}
 
 // idleAsRecorded returns the names of the fixtures that are idle as they were
 // recorded, with an idle report and the mode of their own footer.
@@ -221,7 +219,7 @@ func TestEveryVersionReachesIdle(t *testing.T) {
 }
 
 func FuzzClassify(f *testing.F) {
-	for fixture := 0; fixture < 48; fixture += 3 {
+	for fixture := 0; fixture < 81; fixture += 3 {
 		f.Add(uint8(fixture), uint8(1), uint8(0), uint8(0), uint8(0), "")
 		f.Add(uint8(fixture), uint8(1), uint8(3), uint8(1), uint8(0), "x")
 		f.Add(uint8(fixture), uint8(0), uint8(0), uint8(0), uint8(0x40), "")

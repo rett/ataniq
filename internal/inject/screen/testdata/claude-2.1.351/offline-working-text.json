@@ -1,0 +1,23 @@
+{
+ "source": "offline/queued-typed",
+ "description": "a client that works, with typed text: the footer does not say that it works; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 22,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_text": "and then say goodbye",
+  "cursor_in_composer": true,
+  "mode": "acceptEdits",
+  "notes": [
+   "filled composer: this version's footer then shows neither the working hint nor the shell count, so Working and BackgroundTask are not observed; take the working state from the OSC 7501 report"
+  ],
+  "state_hidden": true
+ }
+}

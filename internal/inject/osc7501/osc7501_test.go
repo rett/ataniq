@@ -28,6 +28,7 @@ var recordedRuns = map[string][2]string{
 	"t1-claude":   {"claude", "2.1.325"},
 	"t2-claude":   {"claude", "2.1.325"},
 	taskRunSource: {"claude", "2.1.351"},
+	"o1-claude":   {"claude", "2.1.351"},
 	"t2-codex":    {"codex", "0.169"},
 }
 
@@ -104,7 +105,7 @@ func TestRecordedReports(t *testing.T) {
 			tasks[l.want.State] = true
 		}
 	}
-	for _, s := range []State{StateIdle, StateWorking, StateDone, StateBlocked, StateClear} {
+	for _, s := range []State{StateIdle, StateWorking, StateDone, StateBlocked, StateError, StateClear} {
 		if !seen[s] {
 			t.Errorf("no recorded payload for state %q", s)
 		}

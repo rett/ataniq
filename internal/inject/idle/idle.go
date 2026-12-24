@@ -80,12 +80,13 @@ type Classification struct {
 	// text of the composer.
 	ComposerEmpty bool
 	// ReportOnly is true when the state is idle and the screen could not
-	// show the working state or the shell count (claude's collapsed-paste
-	// footer, Screen.StateHidden), so the idle rests on the OSC 7501 report
-	// alone. This idle does not rule out a background task that no report
-	// with a task id showed. Only the fence's check after its own paste may
-	// accept it, as a caller that saw idle with no background task and no
-	// paste marker before the paste. Every other consumer (the status, the
+	// show the working state or the shell count (Screen.StateHidden: claude's
+	// collapsed-paste footer, and for 2.1.351 any composer that holds
+	// something), so the idle rests on the OSC 7501 report alone. This idle
+	// does not rule out a background task that no report with a task id
+	// showed. Only the fence's check after its own paste may accept it, as a
+	// caller that saw idle with no background task and an empty composer
+	// before the paste. Every other consumer (the status, the
 	// notices, the check before a paste) must treat a classification with
 	// ReportOnly as not idle.
 	ReportOnly bool
@@ -259,7 +260,7 @@ func (c Classifier) Classify(in Input) Classification {
 	return Classification{
 		State:         state,
 		ComposerEmpty: scr.ComposerEmpty,
-		ReportOnly:    state == StateIdle && c.runtime == "claude" && claudePasteHidden(scr),
+		ReportOnly:    state == StateIdle && c.runtime == "claude" && scr.StateHidden,
 		Screen:        scr,
 		Title:         tit,
 		Signals:       c.signals(in, scr, tit, rep),
@@ -325,11 +326,11 @@ func decideCodex(scr screen.Reading, tit title.Reading, rep report) State {
 	return StateIdle
 }
 
-// claudePasteHidden reports whether the reading is the collapsed-paste footer,
+// claudePasteFooter reports whether the reading is the collapsed-paste footer,
 // where the screen shows neither the working line, nor the shell count, nor a
-// mode.
-func claudePasteHidden(scr screen.Reading) bool {
-	return scr.StateHidden
+// mode. Any other footer that hides the state still shows the mode.
+func claudePasteFooter(scr screen.Reading) bool {
+	return scr.StateHidden && scr.Mode == ""
 }
 
 // decideClaude: the recogniser is required, the report and the title can only
@@ -347,13 +348,14 @@ func decideClaude(in Input, scr screen.Reading, tit title.Reading, rep report, w
 	if !scr.Composer || scr.Dialog || !scr.CursorInComposer {
 		return StateUnknown
 	}
-	if (!withoutReport || claudePasteHidden(scr)) && !rep.says(osc7501.StateIdle, osc7501.StateDone) {
+	if (!withoutReport || scr.StateHidden) && !rep.says(osc7501.StateIdle, osc7501.StateDone) {
 		return StateUnknown
 	}
-	if claudePasteHidden(scr) {
-		// The state is not shown on screen: it came from the report, and a
-		// background task without a report of its own is not observed
-		// (Classification.ReportOnly).
+	// With StateHidden the state is not shown on screen: it came from the
+	// report, and a background task without a report of its own is not observed
+	// (Classification.ReportOnly). A mode that is shown must still be the
+	// expected one.
+	if claudePasteFooter(scr) {
 		return StateIdle
 	}
 	if in.ExpectedMode == "" || scr.Mode != in.ExpectedMode {
@@ -451,8 +453,11 @@ func (c Classifier) composerDetail(in Input, scr screen.Reading) string {
 		parts = append(parts, "cursor outside")
 	}
 	if c.runtime == "claude" {
+		if scr.StateHidden && !claudePasteFooter(scr) {
+			parts = append(parts, "state not shown")
+		}
 		switch {
-		case claudePasteHidden(scr):
+		case claudePasteFooter(scr):
 			parts = append(parts, "paste footer: state not shown")
 		case in.ExpectedMode == "":
 			parts = append(parts, "no expected mode")
