@@ -92,7 +92,7 @@ func newCanaryEnvWithoutHome(t *testing.T) *canaryEnv {
 		},
 		Agent: leadcanary.AgentConfig{
 			Kind:           leadcanary.AgentStandIn,
-			Runtime:        string(leadregistry.DefaultCoordinatorProvider), // a key of the registry's runtime enum
+			Runtime:        string(profile().Provider), // a key of the registry's runtime enum
 			RuntimeVersion: "1.2.3", FooterMode: "sample mode on",
 			Argv: []string{"/opt/sample/agent", "--flag"}, Env: []string{"SAMPLE_ONE=1"},
 		},

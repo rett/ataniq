@@ -620,7 +620,7 @@ func (d *dRig) define(role leadrole.Role) {
 	}
 	req := profile()
 	if role.Kind() == leadrole.KindCoordinator {
-		req = leadregistry.Requested{}
+		req = coordProfile()
 	}
 	_, err := d.reg.DefineBound(role, leadregistry.ManagerAtaniq, req, a)
 	noErr(d.t, err)
@@ -673,7 +673,7 @@ func (d *dRig) seal(role leadrole.Role, edit func(*launchrec.Record)) *dLaunch {
 	if role.Kind() == leadrole.KindCoordinator {
 		lead := d.get(role.Parent())
 		rec.Parent = &launchrec.Parent{RoleEpoch: lead.Intent.Epoch, LaunchIntent: lead.Intent.ID}
-		rec.ProfileDigest = leadregistry.Requested{}.Digest()
+		rec.ProfileDigest = coordProfile().Digest()
 	}
 	if edit != nil {
 		edit(&rec)
