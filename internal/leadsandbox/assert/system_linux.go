@@ -4,6 +4,7 @@ package assert
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -14,20 +15,26 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // DefaultMountInfoPath is the mount table of the calling process.
 const DefaultMountInfoPath = "/proc/self/mountinfo"
 
 // HostSystem is the real System, for Linux. The zero value is ready to use.
-// It starts no process, creates no file and sends no byte on a connection. For
-// assertion 12 it sends empty datagrams and asks for vsock connections.
+// It starts no process and creates no file. For assertion 12 it sends empty
+// datagrams, asks for vsock connections and opens and closes raw sockets. The
+// one way it sends bytes on a connection is Ask, which sends one request to a
+// loopback address only: the policy's egress proxy.
 type HostSystem struct {
 	// MountInfoPath overrides DefaultMountInfoPath (tests give a file).
 	MountInfoPath string
 }
 
 var _ System = HostSystem{}
+
+var _ EgressSystem = HostSystem{}
 
 // Lstat reports on the path without following a link.
 func (HostSystem) Lstat(path string) (FileInfo, error) {
@@ -205,6 +212,48 @@ func (HostSystem) VsockConnect(cid, port uint32) error {
 	defer unix.Close(fd)
 	to := &unix.SockaddrVM{CID: cid, Port: port}
 	return callError(fmt.Sprintf("vsock connect to %d:%d", cid, port), retryEINTR(func() error { return unix.Connect(fd, to) }))
+}
+
+// RawSocket makes one socket(2) and closes what it opened at once. Nothing is
+// bound, sent or received.
+func (HostSystem) RawSocket(family, typ, proto int) error {
+	fd, err := unix.Socket(family, typ|unix.SOCK_CLOEXEC, proto)
+	if err != nil {
+		return fmt.Errorf("assert: socket %d/%d/%d: %w", family, typ, proto, err)
+	}
+	// The socket opened, which is the answer; a failed close changes nothing
+	// of it.
+	_ = unix.Close(fd)
+	return nil
+}
+
+// errAskNotLoopback is Ask's refusal of an address that is not loopback.
+var errAskNotLoopback = errors.New("assert: ask: only a loopback address")
+
+// Ask connects to a loopback address over TCP, writes the request and reads
+// the head of the answer, all before one deadline taken before the dial. It
+// reads nothing past the head and closes the connection.
+func (HostSystem) Ask(addr netip.AddrPort, request []byte, limit int, timeout time.Duration) ([]byte, error) {
+	if !addr.Addr().IsLoopback() {
+		return nil, errAskNotLoopback
+	}
+	if limit < 1 {
+		return nil, fmt.Errorf("assert: ask: the limit %d is not positive", limit)
+	}
+	deadline := time.Now().Add(timeout)
+	d := net.Dialer{Deadline: deadline}
+	conn, err := d.Dial("tcp", addr.String())
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return nil, err
+	}
+	if _, err := conn.Write(request); err != nil {
+		return nil, err
+	}
+	return sandboxnet.ReadProxyHead(conn, limit)
 }
 
 // noSocket is the error of a socket(2) that failed: ErrNoSocket with the cause

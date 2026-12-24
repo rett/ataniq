@@ -1,9 +1,14 @@
 package sandboxnet
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
+	"time"
 )
 
 // PolicyName names a network policy of the lead sandbox. The set is closed:
@@ -15,15 +20,64 @@ const (
 	// the arguments of [PastaArgs], a resolv.conf derived from the host's, and
 	// no narrowing of outbound traffic.
 	PolicyOpen PolicyName = "open"
-	// PolicyDropLocal is the policy of managed starts: IPv4 only, DNS through
-	// one forwarded address, and lists of the private, metadata and other
+	// PolicyDropLocal is the previous policy of managed starts: IPv4 only, DNS
+	// through one forwarded address, and lists of the private, metadata and other
 	// special-use addresses that the workload unit has to deny. A changed
 	// value is another policy with another name.
 	PolicyDropLocal PolicyName = "drop-local/1"
+	// PolicyProviderOnly limits a lead to the provider's servers: no address
+	// but loopback is reachable, there is no DNS, and the one way out is
+	// HTTPS through the host's egress proxy to the hosts of its list. It is
+	// the policy of every managed start ([ManagedPolicy]). It is ready and its
+	// values are frozen: a changed value is another policy with another name.
+	PolicyProviderOnly PolicyName = "provider-only/1"
 )
 
+// ManagedPolicy is the network policy of every managed start. Nothing else
+// selects a policy for a managed start; the task that switches managed starts
+// to another policy changes this line.
+const ManagedPolicy = PolicyProviderOnly
+
+// knownPolicies are the names [LookupPolicy] knows, in no meaningful order.
+// The tests read it; LookupPolicy itself stays a switch.
+var knownPolicies = []PolicyName{PolicyOpen, PolicyDropLocal, PolicyProviderOnly}
+
 // ErrUnknownPolicy is the error of [LookupPolicy] for a name outside the set.
-var ErrUnknownPolicy = errors.New("sandboxnet: the network policy is not one of open and drop-local/1")
+var ErrUnknownPolicy = errors.New("sandboxnet: the network policy is not one of open, drop-local/1 and provider-only/1")
+
+// The ports of the egress proxy of [PolicyProviderOnly].
+const (
+	// EgressHostPort is the host's port of the egress proxy, on the host's
+	// loopback. It is below 1024 so that no unprivileged account can bind it
+	// while the proxy's socket unit is down: the launcher checks that the
+	// host's ip_unprivileged_port_start is above it ([CheckPortFloor]).
+	EgressHostPort uint16 = 841
+	// EgressNSPort is the namespace's port that pasta binds on the
+	// namespace's loopback and forwards to [EgressHostPort]. It is at or above
+	// 1024 so that pasta can bind it without privilege, and below the
+	// ephemeral range of a new network namespace (the kernel's default starts
+	// at 32768) so that a canary port never equals it.
+	EgressNSPort uint16 = 21443
+)
+
+// Bounds on one use of the egress proxy. They are package constants, not
+// values of a policy.
+const (
+	// ProxyDialTimeout bounds the proxy's work for one tunnel: one resolve
+	// of the host plus its connects. A tunnel that cannot be opened in this
+	// time is answered as refused.
+	ProxyDialTimeout = 5 * time.Second
+	// ProxyCheckTimeout bounds one proxy check of the probe: the request,
+	// the proxy's dial and its answer. It is at least 3 seconds above
+	// ProxyDialTimeout so that a proxy that spends its whole dial bound
+	// still answers within it, and four checks (one tunnel and the three
+	// [Policy.RefusedTunnels]) stay well inside the 60 seconds that the
+	// holder waits for the whole probe.
+	ProxyCheckTimeout = 8 * time.Second
+)
+
+// tunnelPort is the one port the egress proxy opens a tunnel to.
+const tunnelPort = "443"
 
 // ForwardedNameserver is the one nameserver inside a sandbox of
 // [PolicyDropLocal]. It is a documentation address, so it stands for no real
@@ -49,6 +103,12 @@ type Policy struct {
 	sentinelPort    uint16
 	cardText        string
 	cardRevision    string
+	// The egress proxy; zero for a policy without one.
+	proxyHostPort   uint16
+	proxyNSPort     uint16
+	tunnelHosts     []string
+	refusalProbe    string
+	outsideLoopback netip.AddrPort
 }
 
 // LookupPolicy returns the policy of a name, or [ErrUnknownPolicy]. The empty
@@ -59,6 +119,8 @@ func LookupPolicy(name PolicyName) (Policy, error) {
 		return Policy{name: PolicyOpen, pastaArgs: PastaArgs()}, nil
 	case PolicyDropLocal:
 		return dropLocal(), nil
+	case PolicyProviderOnly:
+		return providerOnly(), nil
 	}
 	return Policy{}, ErrUnknownPolicy
 }
@@ -94,6 +156,144 @@ func dropLocal() Policy {
 		cardText:        "IPv4 internet open; private, metadata and host addresses denied; checked at start",
 		cardRevision:    "2",
 	}
+}
+
+// providerOnly is [PolicyProviderOnly] with the hosts of providerHosts and
+// the two port constants. An error means that a constant is wrong.
+func providerOnly() Policy {
+	p, err := providerOnlyWith(providerHosts, EgressHostPort, EgressNSPort)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+// providerOnlyWith builds [PolicyProviderOnly] from a list of tunnel hosts
+// and the two ports. It refuses an empty list, a host that is not an exact
+// lower-case name ([checkTunnelHost]), a duplicate, a host port outside
+// 1-1023 and a namespace port outside 1024-32767.
+func providerOnlyWith(hosts []string, hostPort, nsPort uint16) (Policy, error) {
+	if len(hosts) == 0 {
+		return Policy{}, errors.New("sandboxnet: provider-only/1 has no tunnel host")
+	}
+	for i, h := range hosts {
+		if err := checkTunnelHost(h); err != nil {
+			return Policy{}, fmt.Errorf("sandboxnet: tunnel host %d %q %w", i, h, err)
+		}
+		if slices.Contains(hosts[:i], h) {
+			return Policy{}, fmt.Errorf("sandboxnet: tunnel host %d %q is listed twice", i, h)
+		}
+	}
+	if hostPort < 1 || hostPort > 1023 {
+		return Policy{}, fmt.Errorf("sandboxnet: the egress host port %d is not in 1-1023", hostPort)
+	}
+	if nsPort < 1024 || nsPort > 32767 {
+		return Policy{}, fmt.Errorf("sandboxnet: the egress namespace port %d is not in 1024-32767", nsPort)
+	}
+	// The words of open without the final "--", with its "-T none" turned
+	// into the one forward to the proxy, then the ones of this policy.
+	args := PastaArgs()
+	args = args[:len(args)-1]
+	t := slices.Index(args, "-T")
+	if t < 0 || t+1 >= len(args) || args[t+1] != "none" {
+		return Policy{}, errors.New("sandboxnet: the words of open have no -T none")
+	}
+	// -T: pasta binds 127.0.0.1:nsPort in the namespace and connects each
+	// connection to 127.0.0.1:hostPort on the host, the proxy.
+	args[t+1] = fmt.Sprintf("127.0.0.1/%d:127.0.0.1/%d", nsPort, hostPort)
+	args = append(args,
+		// -4: no IPv6 in the namespace.
+		"-4",
+		"--")
+	p := Policy{
+		name:      PolicyProviderOnly,
+		pastaArgs: args,
+		// A documentation address that nothing forwards or answers: a lookup
+		// fails after one short try. The workload has no DNS; the proxy
+		// resolves the tunnel hosts.
+		resolvConf: "nameserver 192.0.2.53\noptions timeout:1 attempts:1\n",
+		// Everything is denied but loopback, where pasta's forward to the
+		// proxy is.
+		denyIPv4: prefixes("0.0.0.0/0"),
+		denyIPv6: prefixes("::/0"),
+		allow:    prefixes("127.0.0.1/32", "::1/128"),
+		// The eight of drop-local/1, then documentation addresses that stand
+		// for the internet, and the resolver line's address.
+		deniedSentinels: append(dropLocal().DeniedSentinels(),
+			addresses("192.0.2.1", "198.51.100.9", "203.0.113.9", "192.0.2.53")...),
+		ipv6Sentinel:    netip.MustParseAddr("2001:db8::9"),
+		sentinelPort:    9,
+		cardRevision:    "3",
+		proxyHostPort:   hostPort,
+		proxyNSPort:     nsPort,
+		tunnelHosts:     slices.Clone(hosts),
+		refusalProbe:    "egress-refusal-check.invalid",
+		outsideLoopback: netip.MustParseAddrPort(StubNameserver + ":53"),
+	}
+	// The card names no host: the count and the list's digest stand for it.
+	p.cardText = fmt.Sprintf("HTTPS only to %d provider hosts (list %s) via host proxy; no DNS; checked at start",
+		len(hosts), p.TunnelDigest()[:8])
+	if err := checkCardText(p.cardText); err != nil {
+		return Policy{}, err
+	}
+	return p, nil
+}
+
+// checkTunnelHost refuses a host that is not an exact lower-case DNS name:
+// an IP literal, a trailing dot, upper case, a name of one label, a label
+// that is empty, longer than 63 bytes or holds a byte outside a-z, 0-9 and
+// "-" (or starts or ends with "-"), a numeric last label, or more than 253
+// bytes. The error says why and does not repeat the host.
+func checkTunnelHost(h string) error {
+	switch {
+	case h == "":
+		return errors.New("is empty")
+	case isIPLiteral(h):
+		return errors.New("is an IP literal")
+	case strings.HasSuffix(h, "."):
+		return errors.New("ends in a dot")
+	case strings.ContainsFunc(h, func(r rune) bool { return 'A' <= r && r <= 'Z' }):
+		return errors.New("is not lower case")
+	case len(h) > 253:
+		return errors.New("is longer than 253 bytes")
+	}
+	labels := strings.Split(h, ".")
+	if len(labels) < 2 {
+		return errors.New("is not a name of two or more labels")
+	}
+	for _, l := range labels {
+		if len(l) < 1 || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return errors.New("is not a valid name")
+		}
+		for i := 0; i < len(l); i++ {
+			if c := l[i]; !('a' <= c && c <= 'z' || '0' <= c && c <= '9' || c == '-') {
+				return errors.New("is not a valid name")
+			}
+		}
+	}
+	if strings.Trim(labels[len(labels)-1], "0123456789") == "" {
+		return errors.New("has a numeric last label")
+	}
+	return nil
+}
+
+func isIPLiteral(h string) bool {
+	_, err := netip.ParseAddr(strings.Trim(h, "[]"))
+	return err == nil
+}
+
+// checkCardText refuses a card text that is not 1 to 96 printable ASCII
+// bytes.
+func checkCardText(s string) error {
+	if len(s) < 1 || len(s) > 96 {
+		return fmt.Errorf("sandboxnet: the card text has %d bytes, not 1 to 96", len(s))
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return fmt.Errorf("sandboxnet: byte %d of the card text is not printable ASCII", i)
+		}
+	}
+	return nil
 }
 
 func prefixes(list ...string) []netip.Prefix {
@@ -155,3 +355,121 @@ func (p Policy) CardText() string { return p.cardText }
 // CardEgressRevision is the egress revision of the card, a decimal number as
 // the card writes it, or "" for a policy that no card names.
 func (p Policy) CardEgressRevision() string { return p.cardRevision }
+
+// ProxyHostPort is the egress proxy's port on the host's loopback, or 0 for a
+// policy without a proxy.
+func (p Policy) ProxyHostPort() uint16 { return p.proxyHostPort }
+
+// ProxyNSPort is the namespace port that pasta binds and forwards to the
+// proxy, or 0.
+func (p Policy) ProxyNSPort() uint16 { return p.proxyNSPort }
+
+// TunnelHosts are the hosts the proxy opens a tunnel to, at port 443 only, in
+// the order of the policy's list; nil without a proxy.
+func (p Policy) TunnelHosts() []string { return slices.Clone(p.tunnelHosts) }
+
+// RefusalProbe is a name in no list that a check asks the proxy for and
+// expects to be refused, or "". It is under .invalid, so no resolver knows it.
+func (p Policy) RefusalProbe() string { return p.refusalProbe }
+
+// OutsideLoopback is the host's stub resolver as the namespace would name it
+// (127.0.0.53:53), which a check from inside expects not to reach, or the
+// zero AddrPort.
+func (p Policy) OutsideLoopback() netip.AddrPort { return p.outsideLoopback }
+
+// HasProxy reports whether the policy's way out is the egress proxy.
+func (p Policy) HasProxy() bool { return p.ProxyHostPort() != 0 }
+
+// ProxyHostAddr is where the proxy listens on the host: 127.0.0.1 and
+// [Policy.ProxyHostPort]. Zero without a proxy.
+func (p Policy) ProxyHostAddr() netip.AddrPort {
+	if !p.HasProxy() {
+		return netip.AddrPort{}
+	}
+	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), p.proxyHostPort)
+}
+
+// ProxyNSAddr is where pasta listens inside the namespace: 127.0.0.1 and
+// [Policy.ProxyNSPort]. Zero without a proxy.
+func (p Policy) ProxyNSAddr() netip.AddrPort {
+	if !p.HasProxy() {
+		return netip.AddrPort{}
+	}
+	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), p.proxyNSPort)
+}
+
+// ProxyURL is the proxy as the workload's HTTPS clients name it
+// ("http://127.0.0.1:NSPORT"), or "" without a proxy.
+func (p Policy) ProxyURL() string {
+	if !p.HasProxy() {
+		return ""
+	}
+	return "http://" + p.ProxyNSAddr().String()
+}
+
+// NoProxy is the list of names the workload's clients reach without the
+// proxy: loopback only. "" without a proxy.
+func (p Policy) NoProxy() string {
+	if !p.HasProxy() {
+		return ""
+	}
+	return "127.0.0.1,localhost,::1"
+}
+
+// RefusedTunnels are the targets a check asks the proxy for and expects it
+// to refuse: an address, a name in no list, and the first listed host at
+// another port than 443. nil without a proxy.
+func (p Policy) RefusedTunnels() []string {
+	if !p.HasProxy() || len(p.tunnelHosts) == 0 {
+		return nil
+	}
+	return []string{"192.0.2.1:" + tunnelPort, p.refusalProbe + ":" + tunnelPort, p.tunnelHosts[0] + ":80"}
+}
+
+// TunnelDigest names the proxy's list: the first 16 lower-case hex digits of
+// the SHA-256 of "port=HOSTPORT\n" followed by "tunnel=HOST:443\n" for each
+// host in the list's order. "" without a proxy.
+func (p Policy) TunnelDigest() string {
+	if !p.HasProxy() {
+		return ""
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "port=%d\n", p.proxyHostPort)
+	for _, host := range p.tunnelHosts {
+		fmt.Fprintf(h, "tunnel=%s:%s\n", host, tunnelPort)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// EgressSignature is the value of the Ataniq-Egress line in each answer of
+// the proxy: the policy's name, " tunnels=" and [Policy.TunnelDigest]. A
+// check that finds it knows that it reached a listener that serves this
+// list. The value is public, so it finds a misconfiguration, not an
+// impostor; the host port below 1024 keeps unprivileged accounts off the
+// proxy's port. "" without a proxy.
+func (p Policy) EgressSignature() string {
+	if !p.HasProxy() {
+		return ""
+	}
+	return string(p.Name()) + " tunnels=" + p.TunnelDigest()
+}
+
+// Ready reports whether the policy can be used for a start. A policy without
+// a proxy is ready; one with a proxy is not while its list is empty or holds
+// a placeholder (a host under .invalid).
+func (p Policy) Ready() bool {
+	if !p.HasProxy() {
+		return true
+	}
+	if len(p.tunnelHosts) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(p.tunnelHosts, func(h string) bool { return strings.HasSuffix(h, ".invalid") })
+}
+
+// Provable reports whether a check from inside can show that the policy
+// holds: it has a denied sentinel, and either an allowed sentinel or a ready
+// proxy to show that the way out is open.
+func (p Policy) Provable() bool {
+	return len(p.deniedSentinels) > 0 && (p.AllowedSentinel().IsValid() || p.HasProxy() && p.Ready())
+}

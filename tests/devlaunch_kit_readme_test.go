@@ -55,7 +55,7 @@ func devLaunchKitReadmeRestoreAndReboot(t *testing.T) {
 	}
 	for _, want := range []string{"Count the cost before you choose it", "`client enroll --replace`", "Such a home is retired, which cannot be undone",
 		"at the next epoch with the owner's witness steps", "`INST16.conf`, `managed.json` and `waiver.draft.json`", "The waiver stays the owner's",
-		"root replaces it by hand", "`settle --instance INST16`", "before the seat starts"} {
+		"root replaces it by hand", "`settle --instance INST16`", "starts the socket again; the next connection starts the service", "before the seat starts"} {
 		if !strings.Contains(cost, want) {
 			t.Errorf("the cost of the restore does not say: %s", want)
 		}

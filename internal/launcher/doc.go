@@ -40,12 +40,17 @@
 // the peer check (UID and control group against the instance file, before a
 // byte is read), launchrec.VerifyForStart against an Expect made from the
 // instance file and the clock, the activation record, root's policy (whose
-// last two checks are the kernel's ptrace floor, where kernel.yama.ptrace_scope
-// below 2, or unreadable, refuses the start with ptrace-scope, and then the
-// host's vsock mode for new network namespaces, where net.vsock.child_ns_mode
-// other than local, or unreadable, refuses it with unavailable; both run at
-// start-holder before any name is consumed and at start-workload before the
-// start is sent), the consumed-name index, the runtime folders, and only then
+// last checks are the kernel's ptrace floor, where kernel.yama.ptrace_scope
+// below 2, or unreadable, refuses the start with ptrace-scope, then the host's
+// vsock mode for new network namespaces, where net.vsock.child_ns_mode other
+// than local, or unreadable, refuses it with unavailable, and then, under a
+// network policy with an egress proxy only, the port floor: a policy that is
+// not ready, or a net.ipv4.ip_unprivileged_port_start that is not above the
+// proxy's host port, or unreadable, refuses it with unavailable and one
+// journal line, so that no unprivileged account can bind that port while the
+// proxy's socket unit is down; all three run at start-holder before any name
+// is consumed and at start-workload before the start is sent), the
+// consumed-name index, the runtime folders, and only then
 // the durable consumed record, the go-file and the one start call. A workload's
 // start also reads the host's addresses as its last check and, after the start
 // call and the records of it, proves the network limit (see "The network
@@ -101,8 +106,8 @@
 // Every workload is started with a network limit on its own transient unit:
 // systemd's IPAddressDeny and IPAddressAllow, in the one start call, so no
 // process of the unit runs before the manager has them. The launcher alone
-// chooses the lists. They are the network policy drop-local/1 of
-// internal/leadsandbox/sandboxnet, and after its denied prefixes each IPv4
+// chooses the lists. They are those of the network policy that
+// sandboxnet.ManagedPolicy names, and after its denied prefixes each IPv4
 // address of the host's own interfaces, as one /32, that the policy does not
 // deny already; a loopback address is never added, and IPv6 is denied whole. No
 // request, file or configuration key changes the lists or turns them off, and a

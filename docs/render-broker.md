@@ -30,11 +30,11 @@ fails to open its state. Every broker request returns `BROKER_DOWN` and the
 broker writes nothing, including a generation increment.
 
 After installing the binaries, the dev deploy helper runs `try-restart` on
-services it found active, with the render witness and broker last. The witness
-exits if it restarts against version 1 state. With `Type=exec`, the restart
-can return success before the witness opens its state. The deploy's smoke
-check can then fail after installation, or the deploy can report success
-and the witness can fail just afterwards.
+services it found active, with the render witness, the broker and the egress
+proxy last. The witness exits if it restarts against version 1 state. With
+`Type=exec`, the restart can return success before the witness opens its
+state. The deploy's smoke check can then fail after installation, or the
+deploy can report success and the witness can fail just afterwards.
 
 On scratch, the lead logs each root command. Follow the
 [Restored AI host](#restored-ai-host) procedure with the dev names in this order.
@@ -47,8 +47,9 @@ On scratch, the lead logs each root command. Follow the
    The lead keeps the machine running without a reboot until step 5.
 2. Before the deploy, the owner installs or renews the dev waiver. The lead
    runs the deploy with the render units stopped. The helper skips their
-   restarts and the waiver window check. The lead checks that the deploy
-   prints `pin waiver written`. This does not prove the dev waiver is current.
+   restarts, and it skips the waiver window check only when the egress proxy's
+   service is stopped too. The lead checks that the deploy prints
+   `pin waiver written`. This does not prove the dev waiver is current.
    An expired waiver causes a start refusal at step 5.
 3. **Only with remote anchoring on**, the owner retires the old anchor slot
    on the authority host with `anchor-retire` and the saved fingerprint.
@@ -91,19 +92,23 @@ missing successor returns `SUCCESSOR_CONFLICT`.
 | Transport | `internal/renderbroker/transport` | The provider client: Varlink name resolution, exact-name pinning, refusal of local addresses. |
 | Packs | `internal/renderbroker/packfs` | The root-owned packs folder, read by a no-follow walk. |
 | Credentials | `internal/renderbroker/credstore` | The provider keys the owner entered. |
+| Egress proxy | `internal/egressproxy`, `ataniq-render egress` | The managed leads' CONNECT proxy to a fixed list of names on port 443. It refuses before any dial, so a refused name is never resolved. It holds no key and no credential. It serves only the managed network policy's list, and refuses to serve while that policy has no egress proxy ([below](#the-egress-proxy)). |
 | Service | `cmd/ataniq-render` | `ataniq-render serve`: assembles the parts and serves the sockets. The same program holds root's operator commands and the receipts read ([below](#operator-commands)). |
 
 ## Accounts
 
 All names come from `internal/hostlayout`. The release names are shown; the dev
 launch layout adds `-dev` to the accounts and the group (`ataniq-render-dev`,
-`ataniq-render-witness-dev` and `ataniq-render-gate-dev`) and names its
+`ataniq-render-witness-dev`, `ataniq-render-egress-dev`,
+`ataniq-render-anchor-relay-dev` and `ataniq-render-gate-dev`) and names its
 folders `ataniq-devlaunch-render...`.
 
 | Account or group | Is | Rules |
 | --- | --- | --- |
 | `ataniq-render` | The broker's system account, with its own group | No login shell, no home folder (its passwd home is `/`), no supplementary group. The broker refuses to run as root or as any other account. |
 | `ataniq-render-witness` | The witness's system account, with its own group | The same rules. The broker refuses to start when the witness's account is root or its own. |
+| `ataniq-render-egress` | The egress proxy's system account, with its own group | The same rules. The proxy refuses to run as root or as any other account. |
+| `ataniq-render-anchor-relay` | The anchor relay's system account, with its own group | The same rules. The relay refuses to run as root or as any other account, and refuses to start when the broker's account is root or its own. |
 | `ataniq-render-gate` | The gate group | It has no member, ever. The group that owns the broker's run folder is what lets a process reach the gate socket. |
 
 **The per-start supplementary group.** A managed workload gets the gate group
@@ -543,6 +548,97 @@ has no mark against which to check an old broker's journal.
    local state directories, start with fresh state to make a new broker key,
    enroll the new key in the new store and re-pin it on Qargi's side. Restart
    the broker, check that its new slot advances and re-issue its envelopes.
+
+## The egress proxy
+
+`ataniq-render egress` is the CONNECT proxy of the managed leads. It tunnels a
+lead's TLS connections to a fixed list of host names on port 443, and nothing
+else, without decrypting them. It holds no key and no credential: it sees only
+the TLS bytes.
+
+- It takes one request per connection: `CONNECT host:443`, where the host is
+  byte-equal to a listed name, in lower case and without a trailing dot. It
+  answers 405 to any other method, 403 to an unlisted name, an IP literal or
+  another port, 400 to a malformed request, 431 to a header block over 4096
+  bytes, 408 to one not complete within 10 seconds and 503 to a connection
+  beyond the 64 that one account may hold open at once, beyond the 512 of all
+  accounts together, or whose account the kernel does not name, which is also
+  the answer when the client had already closed its side. It writes the 503 and
+  closes at once, without reading what the client sent, so a client that
+  already sent its request can see a reset in place of the signed 503.
+- It decides every one of these refusals before it dials, so a refused name is
+  never resolved. Only then does it dial the listed name. A dial that fails or
+  does not finish within the dial time answers 502.
+- Every answer, the `200` included, carries the header `Ataniq-Egress` with the
+  proxy's signature.
+- After the `200` the first TLS record must be one ClientHello with exactly one
+  server name, equal to the CONNECT host, and without the
+  `encrypted_client_hello` extension. Any other first record closes both sides.
+  The record goes upstream unchanged. Then the bytes are copied both ways, with
+  half-close, until both directions end or no byte moves for 15 minutes. A
+  tunnel has no total time limit.
+- It takes exactly one inherited listening IPv4 socket, named
+  `ataniq-render-egress` in `LISTEN_FDNAMES`, on the configured address and
+  port, and refuses any other. Once it holds that socket it unsets
+  `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES`. It refuses to run as root
+  or as any account but its own, `ataniq-render-egress`.
+- One proxy serves every managed lead and counts for each local account. A
+  lead's connections come from pasta, which runs as the lead's own workload
+  account, and the proxy asks the kernel at each accept which account owns the
+  client's end. So one lead cannot take the connections of another lead, of
+  another start's check or of the daemon's check before a card, and cannot use
+  up their refusal lines. All leads still share the 512, which eight accounts
+  at their limit fill, and the one process with its one accept queue: when it
+  stops, every tunnel ends.
+- The lookup needs an `AF_NETLINK` socket and the host's own account numbers, so
+  the proxy's unit allows that family and has no user namespace of its own. It
+  also needs the kernel's `tcp_diag`, which the kernel loads by itself on first
+  use. Where it cannot be loaded (the running kernel's module files are gone
+  after a kernel update, for example), every connection is refused with
+  `reason=caller`, so no managed lead starts and a running one opens no new
+  connection. A reboot into the installed kernel repairs it.
+
+It writes one journal line per tunnel and one per refusal. It never logs
+headers, content or ClientHello bytes.
+
+```
+tunnel host=H port=443 up=N down=M seconds=S uid=U end=E
+refused reason=R uid=U host=H
+refused-held count=K uid=U
+```
+
+`up` and `down` count the bytes sent to the upstream and to the lead. `uid` is
+the number of the local account that owns the client's end; a line without a
+known account has no `uid`. `end` is `client-closed` or `upstream-closed` (the
+side that closed first, when both directions ended), `idle` or `shutdown` (the
+proxy ended the tunnel, also after one side had half-closed), `no-hello` (no
+whole first record arrived within 10 seconds, as when a probe closes after the
+`200`), `sni-mismatch`, `ech` or `not-tls`. `reason` is `method`, `not-listed`,
+`port`, `literal`, `malformed`, `oversized`, `header-time`, `dial`, `busy` (the
+account holds its 64), `full` (all accounts together hold the 512) or `caller`
+(the kernel did not name the account, so the line names none either). A refusal
+line names only the host of a CONNECT request, escaped to printable ASCII and
+cut to 64 bytes. A request with any other method names no host, since its
+target can carry a path and a query. The `malformed`, `oversized`, `busy`,
+`full` and `caller` lines name no host either, nor does a `header-time` line
+that came before the request line. The refusal lines and the lines of tunnels
+that ended before an accepted ClientHello (`no-hello`, `not-tls`,
+`sni-mismatch` and `ech`) share one budget for each account: at most 10 of its
+lines are written a minute. The rest are counted in one `refused-held` line for
+that account when the minute ends. The connections without a known account
+share one such budget and count. A tunnel that carried an accepted ClientHello
+is always logged.
+
+**The managed policy.** The command serves only the host list, the signature
+and the listen address of the managed network policy, the one policy of every
+managed start. Today that policy is `provider-only/1`, which has one. In a build
+whose managed policy has no egress proxy, the command checks its running image
+and its account and then refuses to serve with
+`refused: the managed network policy NAME has no egress proxy`, before it
+touches any descriptor. A managed policy with a proxy whose list is not ready
+is refused the same way, with
+`refused: the managed network policy NAME is not ready`. The tunnels that end
+before an accepted ClientHello share the refusal lines' budget (above).
 
 ## The transport
 
