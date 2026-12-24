@@ -907,6 +907,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	// while the worker acts on that, and also later if it was typed at that paint,
 	// before its result was shown: pressed once more, a v would close its view.
 	var missed missedKey
+	var lost missedKey // a later key, dropped while held waited; missed once held is taken
 	var taken deskKey
 	var takenAt uint64
 	drop := func(k missedKey) bool {
@@ -1000,7 +1001,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		case deliver <- held:
 			deliver = nil
 			if held.key != 0 {
-				taken, takenAt, missed = held, heldAt, missedKey{}
+				taken, takenAt, missed = held, heldAt, lost
 			}
 		case <-dwell:
 		case sig := <-sigs:
@@ -1057,16 +1058,29 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			}
 			if deskFrameFits(rows, cols) {
 				action := deskKey{s, key, rows, cols, prompt.resize}
-				deliver = nil // a key that gets this far replaces one that still waits
+				typed := missedKey{key, k.prompt, k.generation}
+				if waits := deliver != nil && held.key != 0; !waits {
+					lost = missedKey{}
+				} else if key != 0 && key != held.key {
+					// Another key does not replace the one that waits: after a
+					// j, an x would act on the row that the j was to leave.
+					if drop(typed) {
+						lost = typed
+					}
+					continue
+				}
+				// The same key again takes the place of the first, and a cancel
+				// that of any key.
+				deliver = nil
 				select {
 				case actions <- action:
 					if key != 0 {
-						taken, takenAt, missed = action, k.generation, missedKey{}
+						taken, takenAt, missed = action, k.generation, lost
 					}
 				default:
 					// The worker is reading, acts on an earlier key, or does not wait yet.
 					held, heldAt, deliver = action, k.generation, actions
-					drop(missedKey{key, k.prompt, k.generation})
+					drop(typed)
 				}
 			}
 		case s = <-updates:

@@ -442,9 +442,11 @@ in the flush still belongs to the preceding prompt. If continuous input prevents
 the flush from finishing, the desk cancels the confirmation and retries the flush. Type the key after its
 prompt appears. A key read before the desk is ready for it waits, for that
 same screen only. A new screen discards it. A resize notice or the end of the
-prompt also discards a key that was typed at a prompt. A
-later key takes its place, unless a resize, a newer paint or a terminal that is
-too small stops that key first. The desk re-reads the selection, count,
+prompt also discards a key that was typed at a prompt. Only a cancelling key or
+the same key again takes the place of a key that waits, unless a resize, a newer
+paint or a terminal that is too small stops it first. Another key is dropped: the
+first one acts, and an `x` typed after a `j` cannot act on the row that the `j`
+leaves. The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
 including the one after a card request, closes a pane whose target, launch or
@@ -466,17 +468,20 @@ a change at any read.
 
 While a key waits, and after it was dropped, the footer starts with
 `Key missed. Press again.` if the key would do something: a `y` for the prompt
-that is still shown, or a key that the desk offers. For a key that waits the note
-shows for a moment and goes when the desk takes the key. If the note stays, the
-key was dropped, the prompt is as it was, and nothing was sent: press the key
-again. Pressing it while the first one still waits is safe. The second takes the
-place of the first, and the desk acts once.
+that is still shown, or a key that the desk offers. So the note alone does not
+prove that the key was dropped. A read can take up to about five seconds, and
+until it ends the key can still act. The note goes when the desk takes the key.
+If it stays after the read, a key was dropped and the desk sent nothing for it:
+press that key again. Pressing the same key while it still waits is safe. The
+second takes the place of the first, and the desk acts once. If you typed another
+key while the first one waited, the note stays after the first one acted, as long
+as the other key would do something on the screen that follows.
 
 At a prompt on a terminal narrower than 60 columns the footer is
 `Missed. y again, other key cancels`. On the compose screen the note comes
 before the shortest help that fits beside it, and on a terminal narrower than
-45 columns the footer is `Key missed. ^C quit`. The note goes when the desk takes a key,
-when the missed key would no longer do anything, or when the prompt no longer
+45 columns the footer is `Key missed. ^C quit`. The note goes when the desk takes
+a key and no other was typed while that one waited, when the missed key would no longer do anything, or when the prompt no longer
 fits. A dropped key without a meaning shows nothing, nor does a repeat of a key
 that the desk has taken, typed before the desk showed the result. The keys
 dropped in the first 600 ms of a prompt or because of a resize show nothing

@@ -325,6 +325,11 @@ type missedKeyLoop struct {
 
 func newMissedKeyLoop(t *testing.T, s *deskScreen) *missedKeyLoop {
 	t.Helper()
+	return newMissedKeyLoopOn(t, s, make(chan *deskScreen), make(chan deskKey))
+}
+
+func newMissedKeyLoopOn(t *testing.T, s *deskScreen, updates chan *deskScreen, actions chan deskKey) *missedKeyLoop {
+	t.Helper()
 	master, tty := openPty(t)
 	restore, err := makeRaw(tty)
 	if err != nil {
@@ -333,7 +338,7 @@ func newMissedKeyLoop(t *testing.T, s *deskScreen) *missedKeyLoop {
 	t.Cleanup(restore)
 	resizeDeskPTY(t, tty, 8, 80)
 	l := &missedKeyLoop{t: t, master: master, out: &ptyScreen{tty: tty},
-		keys: make(chan keyMsg), updates: make(chan *deskScreen), actions: make(chan deskKey)}
+		keys: make(chan keyMsg), updates: updates, actions: actions}
 	l.terminal.keyboard(tty)
 	end, done := make(chan error), make(chan error, 1)
 	go func() { done <- l.terminal.loop(l.out, nil, l.keys, l.updates, l.actions, end) }()
@@ -385,12 +390,107 @@ func (l *missedKeyLoop) queue(key string) {
 	}
 }
 
+func (l *missedKeyLoop) line(row int) string {
+	return (&controlFixture{screen: &l.out.sink}).line(row)
+}
+
 func (l *missedKeyLoop) check(when string, note bool) {
 	l.t.Helper()
-	line := (&controlFixture{screen: &l.out.sink}).line(8)
+	line := l.line(8)
 	if (strings.HasPrefix(line, missedNote) || line == missedPromptNote) != note {
 		l.t.Errorf("%s: footer %q, note wanted: %v", when, line, note)
 	}
+}
+
+// loopOver runs the terminal's loop over the worker w, whose refreshes change
+// nothing. The test types the keys, and synctest's clock brings the refreshes.
+func (w *controlWorker) loopOver() *missedKeyLoop {
+	l := newMissedKeyLoopOn(w.t, w.screen, w.updates, w.keys)
+	time.Sleep(5 * time.Second) // the first refresh can still publish
+	synctest.Wait()
+	return l
+}
+
+// holdRead waits for the next refresh and holds it.
+func (l *missedKeyLoop) holdRead(f *controlFixture) func() {
+	paused, resume := f.pauseReply(clientapi.OpHello)
+	l.t.Cleanup(resume)
+	<-paused
+	synctest.Wait()
+	return func() { resume(); synctest.Wait() }
+}
+
+// Of two different keys typed during one read the first acts. The second would
+// act on the row that the first leaves, so it is dropped with the note.
+func TestDeskFirstKeyWaits(t *testing.T) {
+	for _, second := range []byte("wx") {
+		t.Run("j then "+string(second), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				f.steady = time.Now()
+				addOtherLead(f)
+				w := f.worker()
+				if second == 'x' {
+					w.press('w')
+					f.approveWorkerWindow(w)
+				}
+				l := w.loopOver()
+				before := f.requestIndex()
+				resume := l.holdRead(f)
+				l.press(l.typed('j', nil))
+				l.check("the j waits", true)
+				l.press(l.typed(second, nil))
+				move, resumeMove := f.pauseReply(clientapi.OpHello)
+				t.Cleanup(resumeMove)
+				resume()
+				<-move // the worker took the j and reads the other row
+				synctest.Wait()
+				l.check("the j is taken", true)
+				resumeMove()
+				synctest.Wait()
+				if line := l.line(2); !strings.HasPrefix(line, "2/2   other/lead") {
+					t.Errorf("selection %q, want one move", line)
+				}
+				if line := l.line(8); strings.Contains(line, "y confirm") {
+					t.Errorf("a prompt opened: %q", line)
+				}
+				// The other row offers w, but no x: its window is not open.
+				l.check("after the move", second == 'w')
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				l.check("after two more refreshes", second == 'w')
+				f.checkOperations(before)
+			})
+		})
+	}
+	t.Run("the loop alone", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := ordinaryScreen()
+			s.caps["directory"] = append(s.caps["directory"], clientapi.OpWindowClose)
+			s.requestID = "request"
+			l := newMissedKeyLoop(t, s)
+			for _, key := range []byte("LcL") { // the L again keeps the note of the c
+				l.press(l.typed(key, nil))
+			}
+			if k := <-l.actions; k.key != 'L' {
+				t.Fatalf("the worker took %q, want the first key", k.key)
+			}
+			synctest.Wait()
+			l.check("the c is lost", true)
+			l.take('c')
+			l.check("the c is taken", false)
+			// A key without a meaning takes no place and leaves no note.
+			next := *s
+			l.show(&next)
+			l.press(l.typed('L', nil))
+			l.press(l.typed('z', nil))
+			if k := <-l.actions; k.key != 'L' {
+				t.Fatalf("the worker took %q, want L", k.key)
+			}
+			synctest.Wait()
+			l.check("nothing is lost", false)
+		})
+	})
 }
 
 // ordinaryScreen offers only L; the prompt of lockScreen is not open.
