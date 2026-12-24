@@ -480,6 +480,6 @@ func TestHomeBuild(t *testing.T) {
 	if !phony {
 		t.Error("home-build must be phony")
 	}
-	requireInstructionImport(t, "CLAUDE.md")
+	requireInstructionImport(t, instructionEntry)
 	requirePhrases(t, instructionRow(t, "make home-build"), "`build/home/`")
 }

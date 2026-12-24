@@ -95,10 +95,11 @@ func (rc *reqCtx) startWorkload(req *brokerwire.StartRequest) (*brokerwire.OK, *
 		return nil, refuse(brokerwire.CodeGoFilePresent, "the workload's go-file exists"), nil
 	}
 	// The last check: the host's addresses of this moment, which the workload
-	// is denied beside the policy's prefixes. Without them nothing starts.
+	// is denied beside the policy's prefixes. Without them nothing starts, and
+	// the journal says why.
 	network, added, ref := rc.hostNetwork()
 	if ref != nil {
-		return nil, ref, nil
+		return nil, rc.startRefused(v.WorkloadUnit, ref.Detail), nil
 	}
 	// The workload's terminal is handed blocking, as interactive programs
 	// expect of their stdio, through a duplicate whose mode no later Fd call

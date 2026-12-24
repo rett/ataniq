@@ -3691,7 +3691,9 @@ func svcInstallGuides(t *testing.T) {
 	for _, w := range []string{"--phase base", "--phase trust", "--phase instance", "--phase project", "--phase files",
 		"--confirm", "--dry", "--self-test", "--run", "release.names", "dev.names", "init --managed --state-dir", "identity export",
 		"systemctl daemon-reload", "svc-users.sh --check", "desk-kit.sh --check", "deploy/ai-host/desk/README.md",
-		"../../../docs/home.md#managed-serving"} {
+		"../../../docs/home.md#managed-serving",
+		// After a boot: why the home can fail to bind, and that it stays failed.
+		"network-online.target", "cannot assign requested address", "Restart=no"} {
 		if !strings.Contains(text, w) {
 			t.Errorf("INSTALL.md does not say %s", w)
 		}

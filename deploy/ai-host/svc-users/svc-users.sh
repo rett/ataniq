@@ -176,7 +176,7 @@ KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as
 35|finding|GateSocketMode|the gate socket of the home is not a socket with mode 0660 and group ataniq-homegate. Check the setgid bit of its folder first, then have the home make the socket again.
 36|finding|BrokerSocketMode|the broker socket of the launcher is not a socket of root with group ataniq-launch and mode 0660. Check its folder and the unit ataniq-launcher.socket, and have the system manager make the socket again.
 37|finding|AdminSocketMode|the root admin socket is not a socket of root:root with mode 0600. Check its unit, and have the system manager make the socket again.
-38|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with group ataniq-desk and mode 0660, or a drop-in folder or a shadowing copy of ataniqd-desk.socket or ataniq-launcher.socket stands in a unit path, or the unit ataniqd-desk.socket is missing or does not set ListenStream to the desk path, SocketUser to root, SocketGroup to ataniq-desk, SocketMode to 0660 and FileDescriptorName to ataniq-desk. Fix the unit as root, and have the system manager make the socket again.
+38|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with group ataniq-desk and mode 0660, or a drop-in folder or a shadowing copy of ataniqd-desk.socket or ataniq-launcher.socket stands in a unit path, or the unit ataniqd-desk.socket is missing, is a link (the check reads no unit through a link) or does not set ListenStream to the desk path, SocketUser to root, SocketGroup to ataniq-desk, SocketMode to 0660 and FileDescriptorName to ataniq-desk. Fix the unit as root, as a regular file where it is a link, and have the system manager make the socket again.
 39|finding|LaunchFolderNotRootOwned|a launch folder is not as the launcher makes it: the folder is root:root 0755, launch.record, start.definition and peer are regular files, root-owned 0440 with a holder group, ctl belongs to a holder with group ataniqd and mode 2750, state belongs to a holder with its own group and mode 0700, and the hook folder belongs to a holder with its workload group and mode 2750. Nothing of a launch is the holder to replace: stop the launch, and have root retire its folders.
 40|finding|UnexpectedLaunchEntry|an entry under holder or hook, or in a launch folder, is none the launcher makes. Look at it as root, and remove it.
 41|finding|M2UnitFileOnDisk|a unit file, or a drop-in folder, named ataniq-m2-... stands in a system unit search path (or among the transient units, and is not one the launcher made). The launcher starts these names only as transient units it makes itself, so a file on disk gives another way to start one. Read it as root, and remove it.
@@ -594,12 +594,13 @@ rec_units() {
 }
 
 # rec_sockunit prints the [Socket] lines of the desk socket unit, read as systemd
-# reads them: blanks at either end stripped, blank and # or ; lines skipped, keys
-# of letters, digits and dashes. A line of that section that is not KEY=VALUE or
-# ends in a backslash, and a section header that is not closed, is a badline.
+# reads them: blanks at either end stripped, blank and # or ; lines skipped, a key
+# a letter and then letters, digits, dashes and underscores. A line of that section
+# that is not KEY=VALUE or ends in a backslash, and a section header that is not
+# closed, is a badline. A unit that is a link is not read: rec_units lists the link.
 rec_sockunit() {
   su_f=$RT/etc/systemd/system/ataniqd-desk.socket
-  [ -f "$su_f" ] || return 0
+  [ -f "$su_f" ] && ! [ -L "$su_f" ] || return 0
   if ! [ -r "$su_f" ]; then
     say "badline sockunit -"
     return 0
@@ -1156,6 +1157,7 @@ judge_paths() {
       section("the unit ataniqd-desk.socket makes the desk socket: root, group ataniq-desk, mode 0660, the descriptor name ataniq-desk")
       u = "/etc/systemd/system/ataniqd-desk.socket"
       if (gone(u)) finding("DeskSocketNotFromManager", u " is missing")
+      else if (here(u) && sk[u] == "l") finding("DeskSocketNotFromManager", u " is a link, and the check reads no unit through a link")
       else if (here(u)) {
         if (instok) unitkey("ListenStream", "/run/ataniq/" inst "/desk/desk.sock")
         unitkey("SocketUser", "root")

@@ -159,6 +159,15 @@ func (rc *reqCtx) ptraceFloor() *Refusal {
 	return nil
 }
 
+// startRefused refuses the start of unit as unavailable for a setting or an
+// address of the host, and writes the same words as one line to the journal: the
+// daemon keeps only the code. why is one of the launcher's fixed texts. It never
+// holds what was read of the host or a reader's error.
+func (rc *reqCtx) startRefused(unit, why string) *Refusal {
+	fmt.Fprintf(rc.s.journal, "ataniq-launcher: start refused: unit %s: %s\n", unit, why)
+	return refuse(brokerwire.CodeUnavailable, "%s", why)
+}
+
 // vsockLocal refuses the start of unit unless net.vsock.child_ns_mode of the
 // host is exactly local, optionally followed by one LF: only then does every
 // network namespace made afterwards from the host's, pasta's for the sandbox
@@ -181,8 +190,7 @@ func (rc *reqCtx) vsockLocal(unit string) *Refusal {
 	default:
 		return nil
 	}
-	fmt.Fprintf(rc.s.journal, "ataniq-launcher: start refused: unit %s: %s\n", unit, why)
-	return refuse(brokerwire.CodeUnavailable, "%s", why)
+	return rc.startRefused(unit, why)
 }
 
 // floorPolicy is what portFloor reads of the launcher's network policy.
@@ -233,8 +241,7 @@ func (rc *reqCtx) portFloor(unit string) *Refusal {
 			return nil
 		}
 	}
-	fmt.Fprintf(rc.s.journal, "ataniq-launcher: start refused: unit %s: %s\n", unit, why)
-	return refuse(brokerwire.CodeUnavailable, "%s", why)
+	return rc.startRefused(unit, why)
 }
 
 // parsePtraceScope reads the floor as one ASCII digit 0 to 3, optionally

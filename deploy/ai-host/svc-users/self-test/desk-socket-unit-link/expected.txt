@@ -1,0 +1,5 @@
+finding: DeskSocketNotFromManager: /etc/systemd/system/ataniqd-desk.socket is a link, and the check reads no unit through a link
+finding: DeskSocketNotFromManager: /etc/systemd/system/ataniqd-desk.socket is a copy or a link of ataniqd-desk.socket that systemd reads before /etc/systemd/system/ataniqd-desk.socket
+findings: 2; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

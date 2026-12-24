@@ -36,8 +36,9 @@ type Server struct {
 	// and start-workload. A restart of the launcher loses them.
 	slaves map[string]*os.File
 	// journal is where the launcher writes the line of each network proof and
-	// of each start refused for the host's vsock mode: its standard error,
-	// which the service manager keeps in the journal.
+	// of each start refused for a setting or an address of the host (see
+	// startRefused): its standard error, which the service manager keeps in the
+	// journal.
 	journal io.Writer
 }
 

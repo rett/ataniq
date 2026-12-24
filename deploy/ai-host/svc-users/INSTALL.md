@@ -209,6 +209,17 @@ The desk account, its sshd block, its key, `desk.conf` and its line in the desk
 map are not this kit's: follow the desk kit's README,
 `deploy/ai-host/desk/README.md`. The kit makes the desk group only.
 
+**After a boot.** The home's unit waits for `network-online.target`. That target
+waits for nothing when the wait-online service of the host's network manager
+(`systemd-networkd-wait-online.service` or `NetworkManager-wait-online.service`)
+is masked or disabled. The home can then start before its listen address exists,
+fail with `bind: cannot assign requested address` and stay failed, because the
+unit has `Restart=no`. So enable the wait-online service of the manager the host
+uses, and unmask it first if it is masked. That is no proof that the one address
+the home listens on is there, for example the address of a tunnel. So after each
+boot look at the home's unit as root, and start it again once the address
+exists. The kit checks none of this: it runs no `systemctl`.
+
 **Bounds for the leads.** The slices carry no CPU or memory bound, which depends
 on the host. Add them yourself in a drop-in of the instance slice, for example
 `/etc/systemd/system/ataniq-INST16.slice.d/10-bounds.conf` with a `[Slice]`
