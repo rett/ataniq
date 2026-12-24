@@ -2030,7 +2030,12 @@ This run covers the check only, not the reload list and the health check that
     owner-local `EnvironmentFile=` (the shipped Caddyfile imports the
     owner's `/etc/authority-host/seat/site.caddy`); a bare name with a dot
     or a glob character, in an imported file, is a file beside it; a bare
-    name without them is a snippet's name and is passed over. The imported
+    name without them, in an imported file, is a file of that name beside
+    it when there is one (Caddy reads it when there is no snippet of that
+    name; the check does not find out whether there is one, so a file a
+    snippet hides is read too), and a snippet's name, passed over, when
+    there is none; in the release's own Caddyfile it is a snippet's name
+    and is passed over. The imported
     file gets the same scan as the release's own (a `{env.NAME}` or
     `{$NAME}` named like a provider key is a `HIT env` naming that file),
     and a second one: a `reverse_proxy` upstream (its operands, and the
@@ -2115,6 +2120,16 @@ links inside it are resolved within it. `--release` names the release
 folder whose `share/` holds the lists (and, in `pre` and `post`, whose
 `etc/` is read); by default it is the folder above the program's own
 `bin/`, so the new release's copy checks against the new release's lists.
+Give the release folder itself, `/opt/authority-host/releases/ID`, never a
+link to it such as `current`: the check takes the release's path on the
+host from the last component of `--release` and expects the units to name
+it, so a link would be judged as a release called `current`. A `--release`
+that is a link (`current`, `current/` and `current/.` too), in the check
+and in `ports`, is a usage error, exit status 2 and one line on standard
+error, never a finding or a clean run; it is not resolved for you, since
+the release must not change between two reads. Type
+`--release "$(readlink -f /opt/authority-host/current)"` in its place. A
+link above the last component does not change the ID and is not refused.
 
 ### What it detects
 
