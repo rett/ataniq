@@ -1,13 +1,16 @@
 // Package sandboxnet derives the network inputs of the lead sandbox: the
 // resolv.conf the holder writes for the sandbox ([Derive], [DeriveFromFS]), the
 // argument list of the pasta network wrapper ([PastaArgs]), and the closed set
-// of named network policies ([Policy], [LookupPolicy]); the lead-hosting
-// design, section 3.2.
+// of named network policies ([Policy], [LookupPolicy]), with the exchange of
+// the egress proxy that the probe, the launcher, the daemon and the proxy
+// share ([ProxyRequest], [ReadProxyHead], [CheckSignedAnswer],
+// [CheckPortFloor]); the lead-hosting design, section 3.2.
 //
 // The package is pure. Functions take file content as bytes, or read through
-// the small [FS] interface that tests replace with a fake. Nothing here starts
-// a process, creates a namespace or writes a file, and input that a host or a
-// lead could write is bounded before any of it is kept.
+// the small [FS] interface that tests replace with a fake, or through an
+// [io.Reader] the caller owns. Nothing here starts a process, opens a
+// connection, creates a namespace or writes a file, and input that a host or
+// a lead could write is bounded before any of it is kept.
 //
 // [PolicyOpen] does not narrow outbound traffic: its arguments ([PastaArgs])
 // give outbound NAT with no port forwarding, and the host's non-loopback
@@ -29,15 +32,16 @@
 // ([EgressHostPort]) on the host's loopback, where the egress proxy listens.
 // pasta binds only NSPORT and connects to HOSTPORT; it binds nothing on the
 // host. The workload's HTTPS clients name the proxy ([Policy.ProxyURL]) and
-// ask it for a CONNECT tunnel; the proxy resolves and opens only the hosts
-// of the policy's list ([Policy.TunnelHosts]) at port 443, and signs every
-// answer with an Ataniq-Egress line ([Policy.EgressSignature]). A check at
-// start reads that line: a start fails closed when the forward does not
-// reach the proxy, since no other listener can give the signed answer of
-// this list. HOSTPORT is below 1024 and the host's
-// ip_unprivileged_port_start must be above it, so no unprivileged account
-// can bind it while the proxy's socket unit is down. The policy is not ready
-// ([Policy.Ready]) while its list holds placeholders.
+// ask it for a CONNECT tunnel ([ProxyRequest]); the proxy resolves and opens
+// only the hosts of the policy's list ([Policy.TunnelHosts]) at port 443, and
+// signs every answer with an Ataniq-Egress line ([Policy.EgressSignature]).
+// A check at start reads that line ([ReadProxyHead], [CheckSignedAnswer]):
+// a start fails closed when the forward does not reach the proxy, since no
+// other listener can give the signed answer of this list. HOSTPORT is below
+// 1024 and the host's ip_unprivileged_port_start must be above it
+// ([CheckPortFloor]), so no unprivileged account can bind it while the
+// proxy's socket unit is down. The policy is not ready ([Policy.Ready])
+// while its list holds placeholders.
 //
 // The -T word follows passt(1) of pasta 2026_10_02.cba3570:
 //

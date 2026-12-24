@@ -50,7 +50,7 @@ const (
 	// EgressHostPort is the host's port of the egress proxy, on the host's
 	// loopback. It is below 1024 so that no unprivileged account can bind it
 	// while the proxy's socket unit is down: the launcher checks that the
-	// host's ip_unprivileged_port_start is above it.
+	// host's ip_unprivileged_port_start is above it ([CheckPortFloor]).
 	EgressHostPort uint16 = 841
 	// EgressNSPort is the namespace's port that pasta binds on the
 	// namespace's loopback and forwards to [EgressHostPort]. It is at or above
