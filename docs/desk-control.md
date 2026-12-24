@@ -118,8 +118,8 @@ output too, and has a renderer of its own.
    same.
    Any other key, or a key given twice, stops the desk before it connects.
    Without the `recordings` line the desk reads no recording and every screen
-   is as before. The AI-host desk kit's check judges the `recordings` line by the
-   same rule as the desk: at most once, absolute and clean.
+   is as before. The AI-host desk kit's check judges both lines by the
+   same rules as the desk.
 5. Connects to the socket and reads the socket's own credentials from the kernel
    through `internal/peercred`. The socket must be root's: the system manager
    makes it and the daemon only inherits it, so the kernel names root, not the
