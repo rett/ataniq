@@ -4,15 +4,38 @@ import (
 	"bytes"
 	"errors"
 	"flag"
+	"slices"
 	"strings"
 	"time"
 
 	"ataniq/internal/exchange/exchangewire"
 	"ataniq/internal/exchange/leadtext"
+	"ataniq/internal/exchange/sandboxplan"
 	"ataniq/internal/intake/policy"
 	"ataniq/internal/intake/screen"
 	"ataniq/internal/mirror"
 )
+
+// localPlanner is the planner of a fetch without --remote, of a clone on
+// this host. Its Serve refuses a plan that names the request's Tree nowhere:
+// not as the repository, and not as an element of the upload-pack argv or of
+// the measure argv. Such a template serves a remote source, and a fetch of it
+// without --remote would skip the policy and the screen, also when the state
+// root holds leads/ROLE/tree from an earlier run. Fetch asks for the plan
+// after its walk of the clone and before any command starts, so a refusal
+// starts nothing and leaves the mirror unchanged. Verify does not use it.
+type localPlanner struct{ sandboxplan.Planner }
+
+func (p localPlanner) Serve(r sandboxplan.ServeRequest) (sandboxplan.ServePlan, error) {
+	plan, err := p.Planner.Serve(r)
+	if err != nil {
+		return plan, err
+	}
+	if plan.Repository == r.Tree || slices.Contains(plan.UploadPack, r.Tree) || slices.Contains(plan.Measure.Argv, r.Tree) {
+		return plan, nil
+	}
+	return sandboxplan.ServePlan{}, refusalf("refused: template: its serve section names the lead's clone nowhere, so it serves a remote source; fetch it with --remote and --policy")
+}
 
 // positiveDuration refuses a time limit that was given and is not positive.
 func positiveDuration(name string, d time.Duration, set bool) error {
@@ -92,7 +115,7 @@ func (e *env) cmdFetch(args []string) int {
 		if err != nil {
 			return e.fail("fetch", err)
 		}
-		req.Planner = planner
+		req.Planner = localPlanner{planner}
 	}
 	m, err := e.mirrorOf(c)
 	if err != nil {

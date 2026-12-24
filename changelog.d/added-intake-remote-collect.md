@@ -17,3 +17,8 @@
   refuses prints `refused by the serving side: CODE`, and a template that
   serves a local tree is refused. The output ends with the policy's digest.
   The two options go only together.
+- `ataniq-intake fetch` without `--remote` refuses (`refused: template`) a
+  template whose serve section names the lead's clone nowhere, since it serves
+  a remote source, also when the state root holds a lead tree from an earlier
+  run. Nothing runs and the mirror is unchanged. Templates that name the
+  clone, as every local one does, fetch as before.

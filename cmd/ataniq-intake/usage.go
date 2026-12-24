@@ -106,7 +106,9 @@ serve.repository path exists on this host or cannot be checked here, or
 another fetch is running; for a remote fetch also when the policy or the
 template is refused, the template serves a local tree, the screen refuses
 what arrived (it names kinds and counts only), or the serving side refuses
-the measure ("refused by the serving side: CODE").
+the measure ("refused by the serving side: CODE"). Without --remote, a
+template whose serve section names the lead's clone nowhere serves a remote
+source and is refused before anything runs.
 `,
 	"connect": `Usage: ataniq-intake connect --socket PATH --project NAME --role NAME [--measure] [REPOSITORY]
 

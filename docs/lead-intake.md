@@ -409,6 +409,14 @@ one and never raise it, and a higher value is a usage error. A template whose
 a local tree, not a remote one. After a fetch the output ends with the
 policy's digest.
 
+The other way round holds too. A fetch without `--remote` refuses ("refused:
+template") a template whose `serve` section names the lead's clone nowhere:
+not as `repository` and not as an element of `upload_pack` or `measure`.
+Such a template serves a remote source, and a plain fetch of it would skip
+the policy and the screen. This holds also when the state root holds
+`leads/ROLE/tree` from an earlier run. The refusal comes after the walk of
+step 2 and before anything runs, and the mirror is unchanged.
+
 What `--remote` changes, against [the fetch](#the-fetch-step-by-step):
 
 - **Step 2 is skipped.** The collecting account cannot open the clone and may
