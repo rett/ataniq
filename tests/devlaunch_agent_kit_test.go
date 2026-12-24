@@ -3081,6 +3081,20 @@ func dlakFixedValues(t *testing.T) {
 	}
 	if flat := strings.Join(strings.Fields(string(dlakRead(t, dlakReadme))), " "); !strings.Contains(flat, "`"+policy.CardText()+"` at the egress revision "+policy.CardEgressRevision()) {
 		t.Error("the README does not quote the card's egress text and revision")
+	} else if policy.HasProxy() {
+		// Under an egress proxy only the listed hosts are taken, and what the
+		// README said of the policy before it is false.
+		for _, want := range []string{"In a live write it must be one of the hosts in `internal/leadsandbox/sandboxnet/provider_hosts.go`, because the prepare step refuses any other.",
+			"The update mode prints no prepare step, so there only the holder refuses an unlisted host, after the card was approved: compare the name with that file before the `inputs` step."} {
+			if !strings.Contains(flat, want) {
+				t.Errorf("the README does not say: %s", want)
+			}
+		}
+		for _, old := range []string{"the internet stays open", "which this kit adds to every stand-in inputs file"} {
+			if strings.Contains(strings.ToLower(flat), old) {
+				t.Errorf("the README still says %q, which is false under %s", old, policy.Name())
+			}
+		}
 	}
 	g := regexp.MustCompile(`(?m)^RUNTIME_VERSION=(\S+)$`).FindStringSubmatch(string(dlakRead(t, "qualification/canary/run/canary-prepare.sh")))
 	if g == nil || golden.Inputs.RuntimeVersion != g[1] {

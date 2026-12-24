@@ -679,8 +679,9 @@ them. The self-test computes on samples and starts nothing. See the
 
 ### The network cases
 
-A second group of cases proves the network limit of managed leads, policy
-`drop-local/1`. `internal/leadsandbox/sandboxnet` holds the policy. The script
+A second group of cases proves `drop-local/1`, the previous network policy of
+managed leads, and not the policy of managed starts.
+`internal/leadsandbox/sandboxnet` holds the values of `drop-local/1`. The script
 has a copy of its values (`NET_DENY4` and the other `NET_` values at the top),
 and a test compares the two. The limit has three parts:
 
@@ -1408,9 +1409,11 @@ inputs is an absolute clean path of letters, digits and `. _ + - /`.
   fail under `provider-only/1`. For a Claude lead give the host of the
   provider's API. In a live write it must be one of the hosts in
   `internal/leadsandbox/sandboxnet/provider_hosts.go`, because the prepare step
-  refuses any other. With `--write` a name equal to or ending in `.invalid`, `.test`, `.example` or `.localhost` is
-  refused (`provider-host`); the goldens and the self-test keep one under
-  `.invalid`.
+  refuses any other. The update mode prints no prepare step, so there only the
+  holder refuses an unlisted host, after the card was approved: compare the
+  name with that file before the `inputs` step. With `--write` a name equal to
+  or ending in `.invalid`, `.test`, `.example` or `.localhost` is refused
+  (`provider-host`); the goldens and the self-test keep one under `.invalid`.
 - `--revision N` (default `1`): the card's `definition.revision`, a canonical
   unsigned decimal that fits 64 bits.
 - `--pasta PATH` (default `/usr/bin/pasta`) and `--bwrap PATH` (default
