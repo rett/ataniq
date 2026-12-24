@@ -1023,8 +1023,10 @@ addresses, when one of them does not parse and when there is none. Such a
 refusal writes one line with the reason to the launcher's journal, the line that
 begins with `ataniq-launcher: start refused: unit`; the line names no address.
 
-**The egress proxy.** Root runs it on the host, as the managed leads' one
-service ([the egress proxy](render-broker.md#the-egress-proxy)). It listens on
+**The egress proxy.** It runs on the host under a locked system account of its
+own, `ataniq-render-egress`, never as root: it refuses user 0. Root starts its
+socket unit. It is the one service of all managed leads
+([the egress proxy](render-broker.md#the-egress-proxy)). It listens on
 `127.0.0.1` port 841. It opens a CONNECT tunnel only to the hosts of the
 policy's list, at port 443, resolves them itself through systemd-resolved's
 Varlink socket and signs every answer. The lead's environment names it
@@ -1472,8 +1474,9 @@ What the checks do and do not show, from the package:
     an address is refused, not who refuses it. The launcher's proof is the
     evidence for the unit's filter.
   - It tries fixed addresses, not every address, and no TCP port outside
-    loopback. No datagram goes to an allowed address, so only the proxy part,
-    which connects to `127.0.0.1`, shows that an allowed address works. `::1` is
+    loopback. No datagram goes to an allowed address. The DNS and proxy parts
+    show that an allowed address is let through: both connect to `127.0.0.1`, the
+    DNS part at port 53, where it passes only on a refused connection. `::1` is
     not tried.
   - The IPv6 datagram does not exercise the unit's IPv6 deny. Under pasta's `-4`
     it fails for want of a route first. That a managed lead has no IPv6 rests on
@@ -1497,9 +1500,9 @@ What the checks do and do not show, from the package:
 
 **What `not-checked` means.** A check that cannot be made (a file that cannot be
 read, a mount table that does not parse, a dial that failed for a reason that
-does not show the address unreachable, a datagram that failed with an error that
-does not show the filter) is reported as not-checked, with the reason. It is not
-ok. `Failed` treats it as a failure, with one exception: the spec may list
+does not show the address unreachable, a vsock connection that failed with an
+error that does not show the limit) is reported as not-checked, with the reason.
+It is not ok. `Failed` treats it as a failure, with one exception: the spec may list
 assertion 4 as optional, and only its own result is then excused. No other
 assertion may be listed, a failed result is a failure whatever the spec says,
 and a missing result is a failure. A managed start has no such exception: the

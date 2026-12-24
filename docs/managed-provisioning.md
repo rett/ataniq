@@ -287,7 +287,7 @@ proxy at each start request, before any card is raised, and logs
 | `egress-words` (logged as `egress-words, render the inputs again`) | The card's egress text or revision in the inputs file is not the policy's. Render the inputs file again and install it. |
 | `egress-not-ready` | The installed build's managed network policy is unknown or not ready. Install a build whose policy is ready. |
 | `egress-port-floor` | The host's unprivileged port start is not above the proxy's port, or cannot be read. Raise it above 841, or find why it cannot be read. |
-| `egress-unanswered` | The proxy did not answer a request for a name it refuses with a signed refusal. Start the egress socket unit, and read the journal of the egress service. A proxy of another build signs another list. |
+| `egress-unanswered` | The proxy did not answer a request for a name it refuses with a signed refusal. Start the egress socket unit, and read the journal of the egress service. `refused reason=caller` in its journal for every connection means that the kernel's `tcp_diag` cannot be loaded, for example after a kernel update without a reboot; a reboot into the installed kernel repairs it ([the egress proxy](render-broker.md#the-egress-proxy)). A proxy whose build has another policy or another list signs differently and is refused. A passed check does not show that the proxy is of the installed build. |
 
 The proxy writes at most 10 refusal lines a minute for each account and counts
 the rest in one `refused-held` line. The daemon's check before a card connects as
