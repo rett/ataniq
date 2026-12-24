@@ -61,7 +61,14 @@ specification.
 
 Everything is under one state root, `STATE`, for example `/srv/ataniq-state`.
 `STATE` must be a real folder that you own, and neither its group nor others
-may write it.
+may write it. It has one of two forms: for you alone, which is the usual one,
+or for a group of readers, which `init --readers` needs. For the second, root
+prepares `STATE` before `init`: it belongs to you, its group is the group of the
+readers, of which you are a member, and its mode is 02750. `init --readers`
+refuses a `STATE` of any other mode, such as one without the setgid bit or one
+that gives others anything, and makes nothing. A reader does not own `STATE` and
+names its owner instead (see
+[Reading with another account](#reading-with-another-account)).
 
 ```text
 STATE/
@@ -74,12 +81,21 @@ STATE/
       tree/                   the clone of the lead "coder"
 ```
 
-- `mirrors` has mode 0700. `init` creates it, and the mirror inside it.
-  The mirror holds a marker file, `ataniq-mirror`, that says which project it
-  belongs to.
+- `mirrors` has mode 0700. `init` creates it, and the mirror inside it, also
+  with mode 0700. The mirror holds a marker file, `ataniq-mirror`, that says
+  which project it belongs to.
+- With `init --readers`, `mirrors` and every folder of the mirror have mode
+  02750, and the files of the mirror give the group read access only. A
+  `mirrors` folder that exists with another mode, or with another group than
+  `STATE`, is refused and stays as it is. A caller who is not in the group is
+  refused too: the kernel then drops the setgid bit without an error, and `init`
+  finds that and removes the folder that it made. No subcommand changes an
+  existing mirror from one form into the other; a mirror for readers is made
+  anew.
 - `leads/<role>/tree` is the lead's clone. The lead writes all of it, `.git`
   included. Owner-side code never runs git in it.
-- The lock file and the staging folders sit beside the mirror, not inside it.
+- The lock file and the staging folders sit beside the mirror, not inside it,
+  and are yours alone in both forms (modes 0600 and 0700).
   A staging folder exists only while a fetch runs, or after a crash (see
   [What a refused fetch and a crash leave](#what-a-refused-fetch-and-a-crash-leave)).
 
@@ -1185,6 +1201,56 @@ that was added and removed again inside the range, the folder that a symbolic
 link stands for, sizes and binary files are judged by the review of each
 intake, and not by the listing. A records folder also holds the records of
 earlier work, so a record made under an older policy is listed again each time.
+
+## Reading with another account
+
+One account can collect the commits and another can review and check them.
+**This is not in use, and it was tested with one account only**, which stood for
+both. Until the owner says otherwise, one account does everything.
+
+`branches`, `review` and `verify` take `--state-owner UID`. The state root and
+the mirror must then belong to the account with that number, must not be
+writable by their group, and must give others nothing. They are only read. The
+account is a number and not a name, so that no name service decides who is
+trusted. An empty value is a usage error and never means your own account.
+`init`, `fetch` and `integrate` write into the state. They do not have the
+option, and only the account that owns the state runs them.
+
+What root prepares, before `init --readers`:
+
+- a group for the readers. Its members are the collecting account itself and the
+  accounts that may read, and nobody else. The collecting account must stay a
+  member as long as it writes the mirror: without that the kernel drops the
+  setgid bit of the folders that git makes;
+- the state root, which belongs to the collecting account, has that group and
+  has mode 02750.
+
+What a reader can and cannot do:
+
+- It sees all the collected commits and all the ref names, of every lead, of
+  every project below this state root whose mirror was made with
+  `init --readers`. There is no narrower choice within one state root.
+- It cannot write the mirror. The modes see to that, and the command opens the
+  mirror for reading only.
+- It can also enter every other folder of the state root whose own mode lets the
+  group in, such as a lead's local clone under `leads`. `init` checks the state
+  root and `mirrors` only.
+- Its records folder and its work folder are its own, with mode 0700, as for
+  any caller. It does not see the records of the collecting account.
+
+**Whom a reader trusts.** The command looks at the mirror's config and hooks when
+it opens the mirror, and that look is a snapshot. The account named with
+`--state-owner` owns the mirror and can change all of it afterwards. So a reader
+trusts that account not to attack it. The package comment of `internal/mirror`
+says what the second layer, the environment of every git run, still covers.
+
+**git's own owner check.** git refuses a repository of another account when it
+has to discover it. The command always names the mirror with `--git-dir`, so the
+check does not apply, and no `safe.directory` setting is needed or may be added.
+The script of `verify` is the one exception: inside the sandbox it fetches from
+the mirror's path. The git this was tested with (2.56.1) accepts that too. A
+version that refuses it gets no commit, so the run ends before its first gate
+and is no pass.
 
 ## Limits, and what is not built
 

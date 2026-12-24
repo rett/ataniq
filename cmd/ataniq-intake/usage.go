@@ -66,7 +66,8 @@ nothing. The template must not be in the state root.
 Folders: --records and --work must be absolute, must exist, and must not be
 the state root or inside it. verify also refuses --records and --work when they
 are the same folder or one is inside the other, with symlinks resolved. --state
-must be a real folder that you own.
+must be a real folder that you own. branches, review and verify can read the
+state of another account instead, named by its number: --state-owner UID.
 
 Exit status: 0 success (also with a warning on standard error); 1 a refusal you
 can act on (sign-off incomplete, not verified, a failed check that is final,
@@ -82,11 +83,21 @@ Run 'ataniq-intake <subcommand> -h' for the flags of a subcommand.
 
 // subUsage is the usage of each subcommand.
 var subUsage = map[string]string{
-	"init": `Usage: ataniq-intake init --state DIR --project NAME
+	"init": `Usage: ataniq-intake init --state DIR --project NAME [--readers]
 
 Create the exchange mirror of the project at DIR/mirrors/NAME.git. The folder
 DIR/mirrors is created, with mode 0700, if it is missing. No other folder is
 created. It refuses when the mirror exists.
+
+  --readers   make a mirror that a group may read. Root has prepared DIR for
+              it: it belongs to you, has the group of the readers, of which
+              you are a member, and has mode 02750. A DIR of another mode,
+              such as one without the setgid bit or one that gives others
+              anything, is refused and nothing is made. DIR/mirrors is created
+              with mode 02750; one that exists with another mode, or with
+              another group than DIR, is refused. Everybody in the group reads
+              all the collected commits of the project and can write nothing.
+              An existing mirror is never changed into this form.
 `,
 	"fetch": `Usage: ataniq-intake fetch --state DIR --project NAME --role ROLE --sandbox FILE
                            [--timeout D] [--max-source N] [--max-staged N] [--max-mirror N]
@@ -208,13 +219,22 @@ listing: when standard output itself cannot be written. A whole listing ends
 with the line "Listed: ...".
 `,
 	"branches": `Usage: ataniq-intake branches --state DIR --project NAME [--role ROLE]
+                              [--state-owner UID]
 
 List the lead branches (role, branch, commit) and the upstream branches of the
 mirror. Names from a lead are printed escaped.
+
+  --state-owner UID  read the state of another account. UID is the number of
+                     the account: decimal digits, no sign, no leading zero, at
+                     most 4294967294; a name or an empty value is a usage
+                     error. The state root and the mirror must belong to it,
+                     must not be writable by their group and must give others
+                     nothing. They are only read. You trust that account: it
+                     can change the mirror at any time.
 `,
 	"review": `Usage: ataniq-intake review --state DIR --project NAME --role ROLE --branch BRANCH
                            --target TARGET [--path-rule PATTERN]... [--diff]
-                           [--records DIR] [--policy FILE]
+                           [--records DIR] [--policy FILE] [--state-owner UID]
 
 Review the lead branch ROLE/BRANCH against the upstream branch TARGET. Nothing
 is checked out. It prints the base and tip commit ids, the review digest, the
@@ -248,6 +268,8 @@ lead has to commit the branch again.
                       file are flagged as exec-config, an odd path as odd-path,
                       and the digest covers the policy. A policy that cannot be
                       read, or is for another project or role, is refused.
+  --state-owner UID   read the state of another account, named by its number
+                      (see 'branches -h'). The records folder stays yours.
 
 Under a policy the review also prints the policy's digest and a verdict:
 "Verdict: ordinary", or "Verdict: needs-owner: " and each reason that applies
@@ -280,6 +302,7 @@ named exactly.
 	"verify": `Usage: ataniq-intake verify --state DIR --project NAME --role ROLE --branch BRANCH
                            {--gate NAME=COMMAND... | --policy FILE} --sandbox FILE
                            --records DIR --work DIR [--timeout D] [--tip ID]
+                           [--state-owner UID]
 
 Run the gates on the tip of the lead branch in the verification sandbox of the
 template FILE, in a scratch clone taken from the mirror. Each COMMAND is run
@@ -306,6 +329,9 @@ folder and the outcome and the tail of the output are printed, escaped.
                        "refused: tip-moved: the branch is at ID", before
                        anything starts. Any other form of the id is a usage
                        error.
+  --state-owner UID    read the state of another account, named by its number
+                       (see 'branches -h'). The records folder and the work
+                       folder stay yours.
 
 Under a policy a failed check is final for its tree: a run that ended by itself
 with a status other than 0 after a gate had begun. The command prints one more

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"ataniq/internal/exchange/exchangeconnect"
@@ -51,6 +52,10 @@ type deps struct {
 	// PutVerification stores a verification record. Nil means
 	// (*intake.Store).PutVerification. Tests use it as Integrate.
 	PutVerification func(*intake.Store, string, verify.Result, []verify.Gate) (intake.VerificationRecord, error)
+	// Chmod sets the mode of the mirrors folder that init made. Nil means
+	// os.Chmod. Tests give one that fails, or that loses the setgid bit as
+	// the kernel does for a caller outside the folder's group.
+	Chmod func(string, os.FileMode) error
 	// ConnectTestFields, when set, is called with the configuration that
 	// connect built from its flags, before the call of exchangeconnect.Run,
 	// so that a test can set the fields of exchangeconnect.Config that only
@@ -80,6 +85,14 @@ func (d deps) putVerification(st *intake.Store, project string, res verify.Resul
 		return d.PutVerification(st, project, res, gates)
 	}
 	return st.PutVerification(project, res, gates)
+}
+
+// chmod sets a mode through the dependencies.
+func (d deps) chmod(path string, mode os.FileMode) error {
+	if d.Chmod != nil {
+		return d.Chmod(path, mode)
+	}
+	return os.Chmod(path, mode)
 }
 
 // env is what one call of run works with.
@@ -168,13 +181,26 @@ func flagSet(name string) *flag.FlagSet {
 	return fs
 }
 
-// common holds the two flags that every subcommand has.
-type common struct{ state, project string }
+// common holds the two flags that every subcommand with a state root has, and
+// what a subcommand's own flags ask of the state root.
+type common struct {
+	state, project string
+	// readers is init --readers: the state root must have exactly the mode
+	// that root prepares for it, readersMode.
+	readers bool
+	// owner is --state-owner, which only the subcommands that read have: the
+	// state root and the mirror belong to that account and are read only.
+	owner accountFlag
+}
 
 func (c *common) bind(fs *flag.FlagSet) {
 	fs.StringVar(&c.state, "state", "", "")
 	fs.StringVar(&c.project, "project", "", "")
 }
+
+// bindOwner adds --state-owner. A subcommand that writes into the state must
+// not call it: there the flag is unknown.
+func (c *common) bindOwner(fs *flag.FlagSet) { fs.Var(&c.owner, "state-owner", "") }
 
 // parse parses the arguments of a subcommand. When done is true the caller
 // returns code at once: for -h the usage is printed and the code is 0, for an

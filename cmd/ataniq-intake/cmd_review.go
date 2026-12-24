@@ -36,6 +36,7 @@ func (e *env) cmdReview(args []string) int {
 	fs := flagSet("review")
 	var c common
 	c.bind(fs)
+	c.bindOwner(fs)
 	var (
 		role, branch, target, records, policyPath string
 		rules                                     listFlag

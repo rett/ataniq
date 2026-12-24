@@ -18,7 +18,7 @@ func (e *env) check(c common) error {
 	if err := need("state", c.state, "project", c.project); err != nil {
 		return err
 	}
-	if err := checkState(c.state); err != nil {
+	if err := checkState(c); err != nil {
 		return err
 	}
 	if !sandboxplan.ValidName(c.project) {
@@ -58,13 +58,23 @@ func branchArg(flagName, v string) (string, error) {
 	return b, nil
 }
 
-// mirrorOf returns the mirror of the project, which init made.
+// mirrorOf returns the mirror of the project, which init made. With
+// --state-owner it must belong to that account and is open for reading only.
 func (e *env) mirrorOf(c common) (*mirror.Mirror, error) {
 	path, err := mirror.Path(c.state, c.project)
 	if err != nil {
 		return nil, usagef("%v", err)
 	}
-	return mirror.Open(e.ctx, e.deps.Git, path)
+	if !c.owner.given {
+		return mirror.Open(e.ctx, e.deps.Git, path)
+	}
+	m, err := mirror.Open(e.ctx, e.deps.Git, path, mirror.OwnedBy(c.owner.uid))
+	if errors.Is(err, mirror.ErrNotMirror) {
+		// Not the error itself: its hint sends the caller to init, which a
+		// reader cannot run here.
+		return nil, refusalf("%v; only the account that --state-owner names can make the mirror", err)
+	}
+	return m, err
 }
 
 // refs returns the full names of the lead branch and of the upstream target.
