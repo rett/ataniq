@@ -21,3 +21,23 @@ func TestInterruptPermitNotBuilt(t *testing.T) {
 		t.Fatal("the build has a waiver check for an interrupt, or the fixture no drive")
 	}
 }
+
+// TestManagedInterruptNotBuilt: a build without the dev launch tag composes no
+// interrupt, with a drive too, and lead.interrupt is answered as an unknown
+// operation is.
+func TestManagedInterruptNotBuilt(t *testing.T) {
+	for _, drive := range []bool{false, true} {
+		k := &intrHolderFake{}
+		f := newSendFixtureWith(t, func(x *mrRun, _ *sendFixture) {
+			x.cfg.interruptHolders = k
+			if drive {
+				withDrive(x, func() ([]byte, error) { return []byte("2"), nil })
+				x.cfg.EUID = os.Geteuid
+			}
+		})
+		if (f.m.drive != nil) != drive {
+			t.Fatalf("the fixture has a drive: %v, want %v", f.m.drive != nil, drive)
+		}
+		checkNoInterrupt(t, f, k)
+	}
+}

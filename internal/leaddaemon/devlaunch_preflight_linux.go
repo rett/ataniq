@@ -134,7 +134,8 @@ func (m *managedDaemon) sendPermit() func() error {
 }
 
 // interruptPermit is the same check for an interrupt
-// (activation.OpInterrupt), which also needs phase 2. Nothing composes it yet.
+// (activation.OpInterrupt), which also needs phase 2. The composition reads it
+// once, and the handler calls it again before it admits each interrupt.
 func (m *managedDaemon) interruptPermit() func() error {
 	return m.waiverPermit(activation.OpInterrupt, errInterruptNotPermitted)
 }

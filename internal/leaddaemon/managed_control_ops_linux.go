@@ -25,8 +25,11 @@ type deskOperations struct {
 	m      *managedDaemon
 	starts *deskStarts
 	// sends is lead.send: nil in every build and run that composes no send.
-	sends     *managedSends
-	replyTime func() (elapsed, wall time.Time)
+	sends *managedSends
+	// interrupts is lead.interrupt: nil in every build and run that composes
+	// no interrupt.
+	interrupts *managedInterrupts
+	replyTime  func() (elapsed, wall time.Time)
 }
 
 func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapabilities, error) {
@@ -99,6 +102,9 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 				if ref.Launch != "" && h.sends != nil && slices.Contains(w.Ops, deskcontrol.OpSend) {
 					ops = append(ops, clientapi.OpLeadSend)
 				}
+				if ref.Launch != "" && h.interrupts != nil && slices.Contains(w.Ops, deskcontrol.OpInterrupt) {
+					ops = append(ops, clientapi.OpLeadInterrupt)
+				}
 			}
 		}
 		caps[target] = ops
@@ -115,6 +121,9 @@ func (h *deskOperations) HandleManaged(ctx context.Context, target, op string, r
 	}
 	if op == clientapi.OpLeadSend && h.sends != nil {
 		return h.send(ctx, target, raw)
+	}
+	if op == clientapi.OpLeadInterrupt && h.interrupts != nil {
+		return h.interrupt(ctx, target, raw)
 	}
 	if op != clientapi.OpLeadStop && op != clientapi.OpBrakeStop && op != clientapi.OpLeadStart && op != clientapi.OpStartRequest {
 		return h.ManagedHandler.HandleManaged(ctx, target, op, raw)
@@ -288,7 +297,8 @@ func (h *deskOperations) RecoverReceipt(ctx context.Context, target, op string, 
 		h.m.desk.NoteRefusal(p, conn)
 		return nil
 	}
-	if op != clientapi.OpBrakeStop && op != clientapi.OpLeadStop && op != clientapi.OpLeadStart && op != clientapi.OpStartRequest {
+	if op != clientapi.OpBrakeStop && op != clientapi.OpLeadStop && op != clientapi.OpLeadStart && op != clientapi.OpStartRequest &&
+		(op != clientapi.OpLeadInterrupt || h.interrupts == nil) {
 		return nil
 	}
 	if cmd, err := clientapi.DecodeLeadCommand(op, params); err == nil {
@@ -314,6 +324,11 @@ func (h *deskOperations) lookupReceipt(p clientapi.Principal, target, op string,
 			return nil
 		}
 		kind = deskcontrol.OpSend
+	case clientapi.OpLeadInterrupt:
+		if h.interrupts == nil {
+			return nil
+		}
+		kind = deskcontrol.OpInterrupt
 	default:
 		return nil
 	}

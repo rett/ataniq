@@ -3,8 +3,13 @@
 package leaddaemon
 
 import (
+	"slices"
 	"sync/atomic"
 	"testing"
+
+	"ataniq/internal/clientapi"
+	"ataniq/internal/deskcontrol"
+	"ataniq/internal/leadunit"
 )
 
 // TestDevLaunchInterruptPermit: the dev launch build's check of an interrupt
@@ -38,4 +43,64 @@ func TestDevLaunchInterruptPermit(t *testing.T) {
 			t.Errorf("phase %d: a send: %v, want %v", step.phase, err, step.send)
 		}
 	}
+}
+
+// TestDevLaunchManagedInterruptPhase: the dev launch build composes interrupt
+// only with a waiver of phase 2, and reads the waiver again at each interrupt
+// and at each offer. managed_interrupt_linux_test.go holds the interrupt
+// itself.
+func TestDevLaunchManagedInterruptPhase(t *testing.T) {
+	compose := func(t *testing.T, phase *atomic.Int64) (*sendFixture, *intrHolderFake) {
+		k := &intrHolderFake{}
+		return newSendFixtureWith(t, func(x *mrRun, _ *sendFixture) {
+			if phase != nil {
+				phaseDrive(x, phase)
+			}
+			x.cfg.interruptHolders = k
+		}), k
+	}
+
+	t.Run("NoDriveHasNone", func(t *testing.T) {
+		f, k := compose(t, nil)
+		if f.m.drive != nil {
+			t.Fatal("the fixture has a drive")
+		}
+		checkNoInterrupt(t, f, k)
+	})
+
+	t.Run("PhaseOneHasNone", func(t *testing.T) {
+		var phase atomic.Int64
+		phase.Store(1)
+		f, k := compose(t, &phase)
+		if st := f.m.drive.readActivation(); st.Verified == nil || st.Verified.Record.Phase != 1 {
+			t.Fatalf("the composed drive reads %+v, want a waiver of phase 1", st)
+		}
+		checkNoInterrupt(t, f, k)
+	})
+
+	t.Run("PhaseTwoInterrupts", func(t *testing.T) {
+		var phase atomic.Int64
+		phase.Store(2)
+		f, k := compose(t, &phase)
+		if !f.m.interruptBuilt || !f.m.sendBuilt {
+			t.Fatalf("a waiver of phase 2 composed interrupt %v, send %v\nlog:\n%s", f.m.interruptBuilt, f.m.sendBuilt, f.x.log)
+		}
+		if s, _ := f.status(); !slices.Equal(s.OfferedOps, []string{"stop", "start", "send", "interrupt"}) {
+			t.Fatalf("offered %v", s.OfferedOps)
+		}
+		f.openWindow(deskcontrol.OpStop, deskcontrol.OpInterrupt)
+		f.intrWant("i1", resultDone, "")
+
+		phase.Store(1)
+		f.x.cfg.Clock.(*leadunit.FakeClock).Advance(clientapi.InterruptSpacing)
+		f.intrRefused(k, "i2", clientapi.SendRefusedWaiver)
+		if s, _ := f.status(); s.OfferedOps != nil {
+			t.Fatalf("offered %v under a waiver of phase 1", s.OfferedOps)
+		}
+		phase.Store(2)
+		f.intrWant("i3", resultDone, "")
+		if _, keys := k.seen(); len(keys) != 2 || keys[0].id != "i1" || keys[1].id != "i3" {
+			t.Fatalf("holder requests %+v", keys)
+		}
+	})
 }

@@ -73,9 +73,10 @@ type singleTry struct{}
 
 // withSingleTry marks ctx so that a dial under it tries once: a missing
 // control socket fails when the dial opens, and a refused or busy one when it
-// connects, without waiting for a retry. The question whether a lead takes
-// messages dials this way (see sendQuestionBound); every other holder call
-// keeps the dial timeout and its retries. The mark is the dial's only
+// connects, without waiting for a retry. The questions whether a lead takes
+// messages and whether it takes an interrupt dial this way (see
+// sendQuestionBound); every other holder call keeps the dial timeout and its
+// retries. The mark is the dial's only
 // argument beyond the composition's: the daemon passes it through the
 // context because the dial function of the view's holders takes no other.
 func withSingleTry(ctx context.Context) context.Context {

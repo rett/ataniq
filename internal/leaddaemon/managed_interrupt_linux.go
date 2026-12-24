@@ -2,6 +2,7 @@ package leaddaemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"ataniq/internal/clientapi"
@@ -9,11 +10,28 @@ import (
 	"ataniq/internal/leadholder/wire"
 )
 
-// The daemon's parts of an interrupt: the question whether a lead's holder
-// takes one, the one request that asks the holder to write its interrupt key,
-// and the reading of the holder's answer and of a refused admission. No build
-// composes them yet, so no desk operation, status or log line comes from this
-// file. Nothing here writes a journal, a log line or a card.
+// An interrupt (lead.interrupt) asks a managed lead's holder, once, to write
+// its interrupt key. It exists only in the dev launch build with an installed,
+// verified waiver of phase 2: the daemon then gives the desk the interrupt
+// operation, a window card may list it, and the handler below serves it. Every
+// other build composes none, and the operation answers as an unknown one does.
+//
+// One request does everything, in this order, on the pattern of lead.stop: the
+// strict decode, the waiver's phase again, the holder's status, the desk's
+// admission under the control window with a durable admitted record, then one
+// authenticated interrupt request to the holder and nothing else, the outcome
+// and a receipt. There is no retry, no queue and no second request. The desk's
+// admission spaces the interrupts of one lead.
+//
+// The holder's own status, read anew for each interrupt, is all that says that
+// the lead takes one. Neither an earlier answer nor a view counts: a view can
+// show the last picture of a lead whose output hangs.
+//
+// An interrupt takes none of the locks of [managedSends] and has none of its
+// own, so it waits for no send, also none to the same lead, and nothing waits
+// for it but the later requests of its own connection. An uncertain one locks
+// nothing. It raises, decides and withdraws no card. The control journal holds
+// its command ID, target, launch and result, and nothing of the lead's screen.
 
 // errInterruptNotPermitted: the waiver does not permit an interrupt now.
 var errInterruptNotPermitted = errors.New("leaddaemon: the waiver does not permit an interrupt")
@@ -68,6 +86,54 @@ func (i *managedInterrupts) offers(ctx context.Context, p clientapi.Principal, r
 		}
 	}
 	return true
+}
+
+// interrupt is lead.interrupt. Only a capability check that found interrupt in
+// the window's operations, which only a phase 2 waiver of the dev build puts
+// there, calls it. Of two requests with one command ID, Admit admits one; the
+// other reads its receipt.
+func (h *deskOperations) interrupt(ctx context.Context, target string, raw json.RawMessage) (any, *clientapi.ErrorBody) {
+	p, pok := clientapi.PrincipalFromContext(ctx)
+	conn, cok := clientapi.ConnFromContext(ctx)
+	is := h.interrupts
+	if !pok || !cok || is == nil {
+		return nil, controlForbidden
+	}
+	cmd, err := clientapi.DecodeLeadCommand(clientapi.OpLeadInterrupt, raw)
+	if err != nil {
+		h.m.desk.NoteRefusal(p, conn)
+		return nil, controlForbidden
+	}
+	req := commandAdmission(cmd, target, deskcontrol.OpInterrupt)
+	if old, ok := h.previous(p, req, ""); ok {
+		return old.reply(h.m.desk, p, conn)
+	}
+	if is.permit() != nil {
+		return nil, clientapi.InterruptRefusal(clientapi.SendRefusedWaiver)
+	}
+	if !is.offers(ctx, p, req.Ref) {
+		return nil, clientapi.InterruptRefusal(clientapi.SendRefusedNotOffered)
+	}
+	adm, err := h.m.desk.Admit(p, conn, req)
+	if err != nil {
+		if old, ok := h.previous(p, req, ""); ok {
+			return old.reply(h.m.desk, p, conn)
+		}
+		// Admit has counted a refusal that counts. One that is not
+		// certainly from before the admission answers forbidden: the desk
+		// reads its outcome as unknown.
+		body, before := interruptRefusal(err)
+		if !before {
+			return nil, controlForbidden
+		}
+		return nil, body
+	}
+	out := clientapi.LeadReceipt{Launch: cmd.Launch}
+	out.Result, out.Reason = interruptResult(is.holders.interrupt(ctx, p, target, req.Ref.Launch, cmd.CommandID))
+	if out.Result == resultDone {
+		h.m.desk.Effected(adm.Authorization)
+	}
+	return h.finish(adm, out), nil
 }
 
 // interruptRefusal reads a refusal of [deskcontrol.Desk.Admit] for an
