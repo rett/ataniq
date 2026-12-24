@@ -293,6 +293,7 @@ func TestDeskKit(t *testing.T) {
 	t.Run("TreeSessionIsJudged", deskKitTreeSessionIsJudged)
 	t.Run("TreeListing", deskKitTreeListing)
 	t.Run("TreeNeverPrintsSecrets", deskKitTreeNeverPrintsSecrets)
+	t.Run("MapNamedHomeIsNotPrinted", deskKitMapNamedHomeIsNotPrinted)
 	t.Run("TreeRefusesFilesystemRoot", deskKitTreeRefusesFilesystemRoot)
 	t.Run("SelfTestWritesNothing", deskKitSelfTestWritesNothing)
 	t.Run("EveryKindHasACase", deskKitEveryKindHasACase)
@@ -977,6 +978,67 @@ func deskKitTreeNeverPrintsSecrets(t *testing.T) {
 	}
 	_, lines = deskKitListing(t, tr)
 	deskKitWant(t, lines, "pwclass ataniq-desk-owner unreadable", "pwclass ataniq-desk-spare unreadable")
+}
+
+// The home of an account that is not a desk account, and what is below it, never
+// reach the listing: not when a line of the desk map names the account, not when
+// the listing could not write the home (which is no badname either), and not for
+// an account whose name is the desk prefix alone, which is listed only when the
+// map names it. The wrong map line is still reported.
+func deskKitMapNamedHomeIsNotPrinted(t *testing.T) {
+	const bare = "ataniq-desk-"
+	mismatch := func(line int, account, why string) string {
+		return fmt.Sprintf("finding: DesksMapAccountMismatch: line %d of the desk map names the account %s, which %s", line, account, why)
+	}
+	for _, c := range []struct {
+		name, home string
+		bareMapped bool
+	}{
+		{"a home of plain characters", "/home/someone", false},
+		{"a home with an at sign", "/home/some@one", false},
+		{"the map names the bare prefix too", "/home/someone", true},
+	} {
+		tr := deskKitNewTree(t)
+		deskKitFill(tr)
+		passwd, err := os.ReadFile(deskKitPath(tr, "etc/passwd"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Replace(string(passwd), ":/home/someone:", ":"+c.home+":", 1) + bare + ":x:981:981::/home/bare:/bin/bash\n"
+		if !strings.Contains(text, "\nagent:x:1000:1000:Private Person,,,:"+c.home+":") {
+			t.Fatalf("%s: the account agent has no home %s:\n%s", c.name, c.home, text)
+		}
+		deskKitFileAt(tr, "etc/passwd", text, 0o644)
+		desks := "986 ataniq-desk-owner desk:owner owner\n1000 agent desk:agent owner\n"
+		if c.bareMapped {
+			desks += "981 " + bare + " desk:bare owner\n"
+		}
+		deskKitFileAt(tr, "etc/ataniq/desks", desks, 0o640)
+		deskKitFileAt(tr, c.home[1:]+"/private-file", "x", 0o644)
+		deskKitFileAt(tr, "home/bare/private-file", "x", 0o644)
+		out, lines := deskKitListing(t, tr)
+		for _, bad := range []string{"/home", "private-file", "deskhome agent", "deskhome " + bare + " ", "badname"} {
+			if strings.Contains(out, bad) {
+				t.Errorf("%s: the listing holds %q:\n%s", c.name, bad, out)
+			}
+		}
+		deskKitWant(t, lines, "pwclass agent hash", "deskhome ataniq-desk-owner /var/empty/ataniq-desk", "deskhome ataniq-desk-spare /var/empty/ataniq-desk")
+		if got := slices.Contains(lines, "pwclass "+bare+" missing"); got != c.bareMapped {
+			t.Errorf("%s: the bare prefix is listed: %v, want %v", c.name, got, c.bareMapped)
+		}
+		report, _ := deskKitJudge(t, out)
+		findings := deskKitLines(report, "finding: DesksMapAccountMismatch: ")
+		if want := mismatch(2, "agent", "does not start with "+bare); !slices.Contains(findings, want) {
+			t.Errorf("%s: the report lacks %q: %q", c.name, want, findings)
+		}
+	}
+	// In the clean listing a map line for the bare prefix is a mismatch, and the
+	// only one.
+	out, code := deskKitJudged(t, nil, []string{"passwd " + bare + ":981:981:/bin/bash", "deskmap 3 981 " + bare + " desk:bare owner"})
+	want := []string{mismatch(3, bare, "is the desk prefix with no name after it")}
+	if got := deskKitLines(out, "finding: DesksMapAccountMismatch: "); code != 1 || !slices.Equal(got, want) {
+		t.Errorf("the bare prefix in the map: exit %d, mismatches %q, want %q\n%s", code, got, want, out)
+	}
 }
 
 // --tree refuses the filesystem root, by any spelling, and a name that is not

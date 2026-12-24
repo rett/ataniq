@@ -119,7 +119,7 @@ options, the type, no `no-touch-required`, and no key on two accounts.
 
 - **The account and its groups (N4 section 5.1, N2 section 4.1).** The desk
   owner account exists. Each desk account (every account whose name starts
-  with the desk prefix) has the desk binary as its login shell, the password
+  with the desk prefix and is longer than it) has the desk binary as its login shell, the password
   field `*` (or a locked `!` when sshd uses PAM for it), a user number of its
   own (no service account's, no other account's), its own group as its
   primary group, membership of the desk group, and no other group: not the
@@ -203,7 +203,7 @@ with `#` are ignored):
 |---|---|
 | `instance INST16` | the one instance file of the launcher, by its name without `.conf`; `instance none` or `instance many` when there is not exactly one |
 | `passwd NAME:UID:GID:SHELL` | every line of `/etc/passwd`, without the comment and the home folder |
-| `deskhome ACCOUNT PATH` | the home folder of each desk account (a home with an at sign or a plus sign in it is a `badname`, a stop: the listing writes an at sign as a plus sign, so the two could not be told apart) |
+| `deskhome ACCOUNT PATH` | the home folder of each desk account, never that of an account that only a line of the desk map names: that account has its other records, but no record of its home or of what is below it (a home with an at sign or a plus sign in it is a `badname`, a stop: the listing writes an at sign as a plus sign, so the two could not be told apart) |
 | `pwclass ACCOUNT CLASS` | the class of a desk account's password field: `star` (`*`), `bang` (`!`, `!!` or `!*`), `empty`, `hash` (anything else, a locked hash `!$...` too), `missing` (no entry) or `unreadable` (no readable shadow file) |
 | `group NAME:GID:MEMBERS` | every line of `/etc/group` |
 | `stat KIND UID GID MODE PATH` | KIND `d`, `f`, `l` (link, never followed), `s` (socket) or `o`; MODE octal with the special bits, from `stat -c %a`; `missing - - - PATH` or `unreadable - - - PATH` when the path cannot be read; for the desk map, `desk.conf`, the desk socket folder and socket, the state folders, each key file, the socket unit, each desk home and every entry below it (at any depth, on one filesystem), the unit of each desk account's user service manager (its record ends with `-> TARGET` when it is a link), and every folder above each of them. An at sign in a path is written as a plus sign |
@@ -471,10 +471,13 @@ and no user number, account or name twice. The finding names the first line that
 breaks it. Correct that line.
 
 **25. DesksMapAccountMismatch.** A line of the desk map names an account that is
-not in `/etc/passwd` or does not start with the desk prefix, or gives an account
-a user number other than its own; or a desk account has no line; or the line of
-the desk owner is not `desk:owner`. Make the map and the accounts agree. (When
-the map breaks the grammar, only that is reported, until it is fixed.)
+not in `/etc/passwd`, does not start with the desk prefix or is that prefix
+alone, or gives an account a user number other than its own; or a desk account
+has no line; or the line of the desk owner is not `desk:owner`. Make the map and
+the accounts agree. The kit judges an account that a line names as a desk
+account, but does not list or judge its home when its name is not a desk
+account's. (When the map breaks the grammar, only that is reported, until it is
+fixed.)
 
 **26. DeskConfMode.** `desk.conf` is missing, is a link or not a regular file, is
 not exactly `root:root` with mode 0644 (the desk binary runs as the desk account

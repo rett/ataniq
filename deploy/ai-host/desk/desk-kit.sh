@@ -326,9 +326,11 @@ rec_passwd() {
   ' "$RT/etc/passwd"
 }
 
-# desk_accounts prints "ok NAME UID HOME" for each desk account of /etc/passwd
-# (a name that starts with the desk prefix, or that a line of the desk map
-# names), and "bad NAME" for one whose name or home cannot be used as a path.
+# desk_accounts prints "ok NAME UID HOME" for each desk account of /etc/passwd (a
+# name that starts with the desk prefix and is longer than it) and for each
+# other account that a line of the desk map names, and "bad NAME" for one whose
+# name, or a desk account's home, cannot be used as a path. The HOME of an
+# account that is not a desk account is -: its home is never listed.
 desk_accounts() {
   da_p=$RT/etc/passwd
   [ -r "$da_p" ] || return 0
@@ -346,18 +348,22 @@ desk_accounts() {
         if (split(ln[i], w, " ") >= 2) named[w[2]] = 1
       }
     }
-    NF == 7 && $1 ~ /^[!-~]+$/ && ($1 in named || index($1, prefix) == 1) {
-      if ($1 ~ /^[a-z_][a-z0-9_-]*$/ && length($1) <= 32 && $3 ~ /^[0-9]+$/ && $6 ~ /^(\/[A-Za-z0-9_.-]+)+$/ && ("/" $6 "/") !~ /\/\.\.?\//) print "ok " $1 " " $3 " " $6
+    NF == 7 && $1 ~ /^[!-~]+$/ {
+      desk = index($1, prefix) == 1 && length($1) > length(prefix)
+      if (!desk && !($1 in named)) next
+      home = desk ? $6 : "-"
+      if ($1 ~ /^[a-z_][a-z0-9_-]*$/ && length($1) <= 32 && $3 ~ /^[0-9]+$/ && (!desk || (home ~ /^(\/[A-Za-z0-9_.-]+)+$/ && ("/" home "/") !~ /\/\.\.?\//))) print "ok " $1 " " $3 " " home
       else { s = $1; gsub(/[^!-~]/, "?", s); print "bad " s }
     }
   ' "$da_p"
 }
 
-# rec_deskhome prints the home folder of each desk account.
+# rec_deskhome prints the home folder of each desk account, and nothing for an
+# account that only the map names.
 rec_deskhome() {
   desk_accounts | while IFS=' ' read -r dh_k dh_n _ dh_h; do
     case $dh_k in
-      ok) printf 'deskhome %s %s\n' "$dh_n" "$dh_h" ;;
+      ok) [ "$dh_h" = - ] || printf 'deskhome %s %s\n' "$dh_n" "$dh_h" ;;
       *) printf 'badname account/%s\n' "$dh_n" ;;
     esac
   done
@@ -462,7 +468,10 @@ paths_list() {
   fi
   desk_accounts | while IFS=' ' read -r pl_k pl_n pl_u pl_h; do
     [ "$pl_k" = ok ] || continue
-    printf '%s\n' "$L_DESK_STATE/$pl_n" "/etc/ssh/authorized_keys/$pl_n" "$pl_h" "/etc/systemd/system/user@$pl_u.service"
+    printf '%s\n' "$L_DESK_STATE/$pl_n" "/etc/ssh/authorized_keys/$pl_n" "/etc/systemd/system/user@$pl_u.service"
+    # An account that only the map names has no home here.
+    [ "$pl_h" != - ] || continue
+    printf '%s\n' "$pl_h"
     if [ "$pl_h" = / ]; then
       say "badline home -"
       continue
@@ -1445,6 +1454,7 @@ judge_files() {
           for (i = 1; i <= nent; i++) {
             a = ment_acct[i]
             if (!(a in puid)) finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map names the account " a ", which is not in /etc/passwd")
+            else if (a == DPFX) finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map names the account " a ", which is the desk prefix with no name after it")
             else if (index(a, DPFX) != 1) finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map names the account " a ", which does not start with " DPFX)
             else if (!(i in mapsvc) && puid[a] != ment_uid[i]) finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map gives " a " the user number " ment_uid[i] ", and its number is " puid[a])
             if (a == OWNER && ment_name[i] != "owner") finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map names " a " as desk:" ment_name[i] ", not desk:owner")
