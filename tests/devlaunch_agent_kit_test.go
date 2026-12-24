@@ -7925,8 +7925,9 @@ func dlakXGuide(t *testing.T) {
 			t.Errorf("%s does not name %s", what, options)
 		}
 	}
-	frag := string(dlakRead(t, "changelog.d/added-agent-kit-exchange-units.md"))
-	for _, want := range []string{"`--collector NAME`", "`--exchange-policy FILE`", "`--exchange-template FILE`", "`exchange-policy`"} {
+	frag := strings.Join(strings.Fields(string(dlakRead(t, "changelog.d/added-agent-kit-exchange-units.md"))), " ")
+	for _, want := range []string{"`--collector NAME`", "`--exchange-policy FILE`", "`--exchange-template FILE`", "`exchange-policy`",
+		"The first two compare the files they install with SHA-256 values in their own text"} {
 		if !strings.Contains(frag, want) {
 			t.Errorf("the fragment does not name %s", want)
 		}

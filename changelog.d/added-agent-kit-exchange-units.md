@@ -5,7 +5,8 @@
   the service that serves the lead's tree on it, read-only and without a
   network, and prints five more steps: `exchange-units`, `exchange-policy`,
   which only the owner types, `exchange-on`, `exchange-check` and
-  `exchange-off`. Each compares an installed file with a SHA-256 that its own
-  text holds. The kit still installs no file and starts no unit, and without the
+  `exchange-off`. The first two compare the files they install with SHA-256
+  values in their own text, and `exchange-off` ends every collection that still
+  runs. The kit still installs no file and starts no unit, and without the
   options its output is what it was. Its `mirror` step now says workspace mirror
   for the mirror in the lead's workspace.
