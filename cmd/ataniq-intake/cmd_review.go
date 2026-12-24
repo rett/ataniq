@@ -113,9 +113,20 @@ func (e *env) cmdReview(args []string) int {
 	if err != nil {
 		return e.fail("review", err)
 	}
-	var v policy.Verdict
+	var (
+		v      policy.Verdict
+		failed intake.VerificationRecord
+		found  bool
+	)
 	if pol != nil {
-		if v, err = e.policyVerdict(src, rev, pol, store); err != nil {
+		// Without the records there is no failure to see, as there is no
+		// pass.
+		if store != nil {
+			if _, failed, found, err = e.finalFailure(src, store, c.project, pol.Digest(), rev.Tip); err != nil {
+				return e.fail("review", err)
+			}
+		}
+		if v, err = e.policyVerdict(src, rev, pol, store, found); err != nil {
 			return e.fail("review", err)
 		}
 	}
@@ -155,6 +166,9 @@ func (e *env) cmdReview(args []string) int {
 	printSignOff(p, rev, rules, underPolicy)
 	if pol != nil {
 		p.f("Policy digest: %s", pol.Digest())
+		if found {
+			p.f("Failed check: commit %s at %s; final for this tree under this policy", failed.Tip, utc(failed.Started))
+		}
 		p.f("Verdict: %s", verdictText(v))
 	}
 	if diff {
@@ -200,7 +214,9 @@ func printChanges(p *printer, rev *intake.Review) {
 // first, with the gates that each stands for. The newest record decides
 // whether integrate accepts the tip. It is printed before the sign-off, so
 // that the owner sees which gates a pass stands for. Under a policy, pol, a
-// pass that was not made under it does not count, and its line says so.
+// pass that was not made under it does not count, and its line says so. There
+// the newest record decides only when no check failed on the files of the tip,
+// which the line of the verdict's section says.
 func printVerifications(p *printer, vers []intake.VerificationRecord, pol *policy.Policy) {
 	if len(vers) == 0 {
 		p.f("Verification: no verification recorded for this tip")
@@ -217,6 +233,9 @@ func printVerifications(p *printer, vers []intake.VerificationRecord, pol *polic
 		}
 		if i == len(vers)-1 {
 			note += ", the newest, which decides"
+			if pol != nil {
+				note += " only when no check failed"
+			}
 		}
 		p.f("%s%s of %s, plan digest %s%s", indent, verdict(v), utc(v.Started), v.PlanDigest, note)
 		printGates(p, indent+indent, v.Gates)

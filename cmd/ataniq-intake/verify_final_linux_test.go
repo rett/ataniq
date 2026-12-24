@@ -3,13 +3,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"ataniq/internal/exchange/boundedexec"
+	"ataniq/internal/intake"
 	"ataniq/internal/intake/verify"
+	"ataniq/internal/mirror"
 )
 
 // failedRun is what the fake runner returns for a run whose gate "build"
@@ -240,4 +244,138 @@ func TestVerifyWithoutPolicyRepeatsAFailure(t *testing.T) {
 			}
 		}
 	}
+}
+
+// mustFail checks that a verify ended as a failed run, status 1.
+func (s *policyScene) mustFail(code int, out, errb string) {
+	s.t.Helper()
+	if code != exitRefused || !strings.Contains(out, "\nOutcome: fail\n") {
+		s.t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+}
+
+// putPass writes, by hand, a pass under the policy for the tip, as a run made
+// after the failure would have, which verify --policy no longer makes.
+func (s *policyScene) putPass(tip string) {
+	s.t.Helper()
+	gates := []verify.Gate{
+		{Name: "build", Argv: []string{"/bin/sh", "-c", "make build"}},
+		{Name: "test", Argv: []string{"/bin/sh", "-c", "make test"}},
+	}
+	tree, err := intake.TreeOf(context.Background(), intake.Source{Git: s.git, GitDir: s.mirrorPath()}, tip)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	tipRef, err := mirror.LeadRef(testRole, "feature")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	res := verify.Result{
+		Tip: tip, TipRef: tipRef, PlanDigest: verify.PlanDigest(gates), PolicyDigest: s.digest, Tree: tree,
+		Passed: true, Started: time.Now(), Duration: time.Second,
+	}
+	if _, err := s.store().PutVerification(testProject, res, gates); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// TestReviewShowsAFinalFailure: with the records and a policy, a failed check
+// that is final for the tree is a line of the review and the verdict has no
+// pass, whatever the newest record says, also for a commit with the same tree.
+// Without a policy there is no such line. Another tree is judged on its own.
+func TestReviewShowsAFinalFailure(t *testing.T) {
+	s := newPolicyScene(t)
+	tip := s.change(map[string]string{"docs/a.md": "a\n"})
+	s.fails()
+	s.mustFail(s.verifyPolicy())
+	failed, err := s.store().Verifications(tip)
+	if err != nil || len(failed) != 1 {
+		t.Fatalf("records: %+v %v", failed, err)
+	}
+	s.putPass(tip)
+
+	line := func(commit string) string {
+		return "Failed check: commit " + commit + " at " + utc(failed[0].Started) + "; final for this tree under this policy\n"
+	}
+	r := s.reviewPolicy("--records", s.records)
+	checkOwnLines(t, "review --policy, a failed check", r.text)
+	if want := "\nPolicy digest: " + s.digest + "\n" + line(tip) + "Verdict: needs-owner: no-pass 1\n"; !strings.HasSuffix(r.text, want) {
+		t.Errorf("the review does not end with %q:\n%s", want, r.text)
+	}
+	if !strings.Contains(r.text, ", the newest, which decides only when no check failed\n") || !strings.Contains(r.text, "  pass of ") {
+		t.Errorf("the newest record is not said to decide only when no check failed:\n%s", r.text)
+	}
+	if got := strings.Count(r.text, "Failed check: "); got != 1 {
+		t.Errorf("%d lines of a failed check", got)
+	}
+
+	// An amended commit with the same tree names the commit that failed.
+	amended := s.amend()
+	r = s.reviewPolicy("--records", s.records)
+	if !strings.Contains(r.text, "\n"+line(tip)) || !strings.HasSuffix(r.text, "Verdict: needs-owner: no-pass 1\n") || r.tip != amended {
+		t.Errorf("the amended commit:\n%s", r.text)
+	}
+
+	// Without a policy, and without the records, there is nothing to say.
+	plain := s.review(testRole, "feature", acceptedTopic, "--records", s.records).text
+	if strings.Contains(plain, "Failed check") || strings.Contains(plain, "Verdict") || strings.Contains(plain, "only when no check failed") {
+		t.Errorf("a review without a policy:\n%s", plain)
+	}
+	if text := s.reviewPolicy().text; strings.Contains(text, "Failed check") {
+		t.Errorf("a review without records:\n%s", text)
+	}
+
+	// Another tree is another check: a pass counts.
+	s.passes()
+	s.change(map[string]string{"docs/b.md": "b\n"})
+	s.mustOK(s.verifyPolicy())
+	r = s.reviewPolicy("--records", s.records)
+	if strings.Contains(r.text, "Failed check") || !strings.HasSuffix(r.text, s.verdictLines("ordinary")) {
+		t.Errorf("another tree:\n%s", r.text)
+	}
+}
+
+// TestIntegrateRefusesAFinalFailure: both forms refuse a tip whose tree failed
+// a check under the policy, though the newest record is a pass: status 1, the
+// same words, check-failed-final, and no word that sends the reader to verify.
+// The target is not moved, and the ordinary form refuses before the library.
+func TestIntegrateRefusesAFinalFailure(t *testing.T) {
+	s := newPolicyScene(t)
+	calls := s.countIntegrate()
+	tip := s.change(map[string]string{"docs/a.md": "a\n"})
+	s.fails()
+	s.mustFail(s.verifyPolicy())
+	failed, err := s.store().Verifications(tip)
+	if err != nil || len(failed) != 1 {
+		t.Fatalf("records: %+v %v", failed, err)
+	}
+	s.putPass(tip)
+	r := s.reviewPolicy("--records", s.records)
+
+	want := "ataniq-intake integrate: refused: check-failed-final: a check of the policy failed on commit " + tip + " (run started at " +
+		utc(failed[0].Started) + "), and that is final for this tree under this policy; nothing was moved\n"
+	for form, extra := range map[string][]string{"the owner's form": nil, "the ordinary form": {"--ordinary"}} {
+		before := *calls
+		code, out, errb := s.sub("integrate", s.signedArgs(r, extra...)...)
+		if code != exitRefused || out != "" || !strings.HasPrefix(errb, want) {
+			t.Errorf("%s: exit %d\n%s\n%s", form, code, out, errb)
+		}
+		if hint := strings.TrimPrefix(errb, want); !strings.Contains(hint, "has to commit a change") || strings.Contains(hint, "verify") || strings.Contains(errb, "needs-owner") {
+			t.Errorf("%s: the advice is\n%s", form, errb)
+		}
+		noControl(t, form, errb)
+		if got, wantCalls := *calls-before, map[string]int{"the owner's form": 1, "the ordinary form": 0}[form]; got != wantCalls {
+			t.Errorf("%s: the integration was called %d times, want %d", form, got, wantCalls)
+		}
+		s.unmoved(form)
+	}
+
+	// A commit with the same tree is refused too, with the failed commit named.
+	s.amend()
+	r = s.reviewPolicy("--records", s.records)
+	code, out, errb := s.sub("integrate", s.signedArgs(r)...)
+	if code != exitRefused || out != "" || !strings.HasPrefix(errb, want) {
+		t.Errorf("an amended commit: exit %d\n%s\n%s", code, out, errb)
+	}
+	s.unmoved("an amended commit")
 }

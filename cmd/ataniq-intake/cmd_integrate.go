@@ -149,6 +149,14 @@ func (e *env) cmdIntegrate(args []string) int {
 		e.printIntegrated(re.Record, role, b, t, m.Path())
 		fmt.Fprintf(e.stderr, "%s integrate: the upstream branch moved, but its intake record was not written. Keep this output: it is the record.\n", program)
 		return e.fail("integrate", err)
+	case errors.Is(err, intake.ErrCheckFailed):
+		// The owner's form: the library refused, and the command says it in
+		// its own words, as the ordinary form does.
+		var cf *checkFailedError
+		if !errors.As(err, &cf) {
+			err = e.integrateCheckFailed(src, store, c.project, req.PolicyDigest, tip)
+		}
+		return e.fail("integrate", err)
 	case errors.As(err, &sg):
 		e.printSignOffError(sg)
 		return exitRefused
@@ -192,7 +200,15 @@ func (e *env) requireOrdinary(src intake.Source, req intake.IntegrateRequest, po
 	case rev.Digest() != req.SignOff.Digest:
 		return fmt.Errorf("%w: the sign-off is for review %s and the review under this policy is %s", intake.ErrMoved, req.SignOff.Digest, rev.Digest())
 	}
-	v, err := e.policyVerdict(src, rev, pol, req.Store)
+	// A failed check that is final is refused as that, before the verdict:
+	// "needs-owner: no-pass" would send the reader to the owner's form, which
+	// refuses it too.
+	if _, failed, found, err := e.finalFailure(src, req.Store, req.Project, req.PolicyDigest, rev.Tip); err != nil {
+		return err
+	} else if found {
+		return checkFailed(failed, "nothing was moved")
+	}
+	v, err := e.policyVerdict(src, rev, pol, req.Store, false)
 	if err != nil {
 		return err
 	}

@@ -263,7 +263,15 @@ with its count. The exit status is 0 in both cases. The reasons:
   target     the policy does not allow the upstream branch as a target
   gates      the pass ran other gates than the policy's
   no-pass    the newest verification of the tip is no clean pass made under this
-             policy, or --records was not given
+             policy, or --records was not given, or a check of the policy
+             failed on the files of the tip (see below)
+
+With --records, a check of the policy that failed on the files of the tip, on
+this commit or another with the same tree, is final (see 'verify -h'). The
+review then prints one line of its own before the verdict: "Failed check:
+commit ID at TIME; final for this tree under this policy". The verdict has no
+pass, whatever the newest record says, and the line of the newest record says
+that it decides only when no check failed.
 
 Names and paths are printed escaped, and the command unescapes what you type
 for --branch, --target and --accept-path, so that a name with odd bytes can be
@@ -349,10 +357,15 @@ It refuses, and lists everything missing with the exact arguments to add,
 when the sign-off is incomplete. A missing --accept-change is such a refusal,
 not a usage error: exit status 1 lists everything that is missing, this flag
 among it. It refuses when the tip or the upstream branch moved since the
-review, or when the newest verification of the tip is not a pass. Exit status
-1 for a refusal, also when the lead branch is at the upstream branch already
-("nothing to integrate"). After a success it prints the gates of the
-verification that allowed it.
+review, or when the newest verification of the tip is not a pass. Under a
+policy a check that failed on the files of the tip is final (see 'verify -h'),
+and both forms refuse it with "refused: check-failed-final: ...", the commit
+and the time of the failed run, whatever the newest record says. The ordinary
+form looks for it before it judges the change, so that the reader is not sent
+to the owner's form, which refuses it too. Exit status 1 for a refusal, also
+when the lead branch is at the upstream branch already ("nothing to
+integrate"). After a success it prints the gates of the verification that
+allowed it.
 
 Warnings are exit status 0, with the record printed and a line on standard
 error: the update ended unclearly but the branch is at the tip and the intake

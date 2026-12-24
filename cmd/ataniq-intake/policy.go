@@ -76,11 +76,26 @@ func policyRequest(pol *policy.Policy, baseRef, tipRef string) intake.Request {
 		Ordinary: pol.Ordinary(), OrdinaryID: pol.Digest(), Strict: true}
 }
 
+// integrateCheckFailed is the refusal of an integration that the library
+// refused with [intake.ErrCheckFailed], in the command's words, which are those
+// of verify. tip is the tip that the sign-off names, which the library has
+// found to be the lead branch's. When the failed run cannot be found again,
+// the refusal leaves it out.
+func (e *env) integrateCheckFailed(src intake.Source, store *intake.Store, project, policyDigest, tip string) error {
+	_, failed, found, err := e.finalFailure(src, store, project, policyDigest, tip)
+	if err != nil || !found {
+		failed = intake.VerificationRecord{}
+	}
+	return checkFailed(failed, "nothing was moved")
+}
+
 // policyVerdict is the policy's verdict on a review made under it. store may
 // be nil: there is then no pass to see. A pass counts only when it is the
 // newest one of the tip and was made under this policy, as intake.Integrate
-// wants it.
-func (e *env) policyVerdict(src intake.Source, rev *intake.Review, pol *policy.Policy, store *intake.Store) (policy.Verdict, error) {
+// wants it. failed says that a check of the policy failed on the files of the
+// tip ([env.finalFailure]): whatever the newest record says, there is then no
+// pass.
+func (e *env) policyVerdict(src intake.Source, rev *intake.Review, pol *policy.Policy, store *intake.Store, failed bool) (policy.Verdict, error) {
 	in := policy.VerdictInput{
 		Flags: map[intake.FlagKind]int{}, Commits: len(rev.Commits), Paths: len(rev.Changes), TargetRef: rev.BaseRef,
 	}
@@ -92,7 +107,7 @@ func (e *env) policyVerdict(src intake.Source, rev *intake.Review, pol *policy.P
 	if err := changeSizes(&in, sum, sumErr, diffErr); err != nil {
 		return policy.Verdict{}, err
 	}
-	if store != nil {
+	if store != nil && !failed {
 		rec, err := intake.NewestVerification(store, pol.Project(), rev)
 		if err != nil && !errors.Is(err, intake.ErrNotVerified) {
 			return policy.Verdict{}, err
