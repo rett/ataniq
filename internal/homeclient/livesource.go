@@ -122,7 +122,8 @@ type liveSource struct{ c *Client }
 // the age of the witness view judged against the clock now; a stale view is
 // not a reason to refresh. A snapshot still behind is [ErrSnapshotBehind]. A
 // snapshot whose catch-up has not completed is [ErrRegistryBehind], and one at
-// the registry's last sequence with another chain hash is [ErrRegistryAhead].
+// the registry's last sequence with another chain hash is [ErrRegistryAhead]:
+// the read then records the fork and tells the owner, as the catch-up does.
 //
 // It sets none of BoundSession, BoundLaunch and RequiredRoutes: the caller
 // takes BoundLaunch and BoundSession from the request, and the admission
@@ -149,6 +150,13 @@ func (s liveSource) Snapshot(ctx context.Context) (admission.Snapshot, error) {
 	}
 	inh, inhErr := c.cfg.Registry.Inhibitions()
 	now := c.cfg.Clock.BoottimeNS()
+	var untold *Error // a fork the owner has not been told of
+	defer func() {
+		// Runs after the unlock below.
+		if untold != nil {
+			c.raiseAhead(untold)
+		}
+	}()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e := c.refusalLocked(entries, now, &t.Key, inh, inhErr); e != nil {
@@ -169,9 +177,14 @@ func (s liveSource) Snapshot(ctx context.Context) (admission.Snapshot, error) {
 	}
 	if seq == last && last > 0 && hash != c.snap.LaunchLog.ChainHash {
 		// The registry's last record is not the one at the snapshot's head:
-		// the two are forks. The catch-up raises the evidence; a live read
-		// only refuses.
-		return admission.Snapshot{}, fail(ReasonRegistryAhead, "the chain hash at the snapshot's head is not the registry's")
+		// the two are forks. That is no race, since the log only grows, so
+		// the read leaves the evidence the catch-up would: every start is
+		// refused until the next launch check on a new connection.
+		e, tell := c.aheadLocked(last, seq, whyForked)
+		if tell {
+			untold = e
+		}
+		return admission.Snapshot{}, e
 	}
 	row, e := rowOf(c.snap, t.Key)
 	if e != nil {
