@@ -986,7 +986,9 @@ type forList struct {
 // cmd ... included), the names that export, declare, typeset, readonly
 // and env set, the first argument of setenv (csh) and, in a fish file, of
 // set, and the names an assigning expansion sets (${NAME:=...}, wherever it
-// is expanded). A value is not read for names otherwise.
+// is expanded). A value is not read for names otherwise. "builtin" and
+// "command" are passed over with their flags, and the command after them is
+// read as if they were not there; "command -v" and "command -V" run none.
 //
 // A function body (NAME() { ... }, function NAME { ... }) is followed by
 // its braces: local, declare and typeset in it declare the function's own
@@ -1065,6 +1067,7 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 	declX := false     // a declaration has -x (argDeclare, argFuncDecl)
 	setAt := setOption // what the next word of a set is (argSetOpt)
 	cond := false      // in a [[ ... ]] conditional
+	prefix := ""       // the "builtin" or "command" read before the command word
 	// set records the name n a word assigns or exports, and the value it
 	// gives PATH or XDG_CONFIG_HOME.
 	set := func(n string, w shWord, fn string) {
@@ -1132,6 +1135,9 @@ loop:
 			cond = false
 		}
 		if op != "" {
+			if !strings.ContainsAny(op, "<>") {
+				prefix = "" // any operator but a redirection ends the command
+			}
 			switch op {
 			case "<<", "<<-":
 				here, strip = true, op == "<<-"
@@ -1213,7 +1219,18 @@ loop:
 			if w.exp {
 				continue
 			}
+			if prefix != "" && strings.HasPrefix(w.lit, "-") {
+				// The command word is still to come, but for command -v and
+				// -V, which only look one up.
+				cmdPos = prefix != "command" || !strings.ContainsAny(w.lit, "vV")
+				continue
+			}
 			hdr, name = 1, w.lit // NAME of NAME ( ) { ... }, when "(" follows
+			if w.lit == "builtin" || w.lit == "command" {
+				prefix, cmdPos = w.lit, true
+				continue
+			}
+			prefix = ""
 			if funcs[w.lit] {
 				args = argPathCall
 			}
