@@ -456,8 +456,9 @@ const (
 	noKeyNote keyNote = iota
 	// keyMissed: a key was dropped, and none typed before it can act any more.
 	keyMissed
-	// keyWaits: a key waits for the worker and can still act. It hides a
-	// keyMissed for another key until the worker takes the one that waits.
+	// keyWaits: a key waits and can still act, because the worker has not taken
+	// a key of this screen yet. It hides a keyMissed for another key until the
+	// worker takes the one that waits.
 	keyWaits
 )
 
@@ -1010,7 +1011,9 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		// neither flushes input nor starts a new wait.
 		frame := *s
 		switch {
-		case deliver != nil && fits && s.wants(waiting(), now):
+		// Once the worker has taken a key of this screen, it publishes a new one,
+		// so a key held after that cannot act.
+		case deliver != nil && taken.screen != s && fits && s.wants(waiting(), now):
 			frame.missed = keyWaits
 		case missed.key != 0:
 			frame.missed = keyMissed
