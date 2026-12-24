@@ -1,14 +1,18 @@
 package sandboxnet
 
-// Freezing a policy when it is ready. frozenPolicies only grows; a listed
-// golden is never edited; a change of a frozen policy's values is a new name;
-// a name is frozen the moment it becomes ready. Each golden in
-// testdata/frozen holds every accessor's value of one listed policy, in the
-// fixed text form of renderFrozen, so a changed value of a frozen policy
-// fails here whatever other test missed it.
+// Freezing a policy when it is ready. frozenPolicies only grows; no existing
+// line of a listed golden changes; a line is added only for a new accessor of
+// Policy; a change of a frozen policy's values is a new name; a name is
+// frozen the moment it becomes ready. Each golden in testdata/frozen holds
+// every accessor's value of one listed policy, in the fixed text form of
+// renderFrozen, so a changed value of a frozen policy fails here whatever
+// other test missed it. TestFrozenPoliciesKeepTheirValues holds exactly that:
+// a changed or removed line fails, and a line the golden lacks passes only
+// for an accessor listed in accessorsAfterTheGoldens.
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -115,10 +119,109 @@ func TestFrozenPoliciesKeepTheirValues(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 			continue
 		}
-		if got != string(want) {
-			t.Errorf("%s does not keep the values of %s:\ngot\n%s\nwant\n%s", name, frozenFile(name), got, want)
+		for _, problem := range compareFrozen(string(want), got, accessorsAfterTheGoldens) {
+			t.Errorf("%s, %s: %s", name, frozenFile(name), problem)
 		}
 	}
+	// Every name listed as newer than the goldens is an accessor.
+	keys, err := frozenKeys(mustRender(t, PolicyOpen))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range accessorsAfterTheGoldens {
+		if _, ok := keys[a]; !ok {
+			t.Errorf("%s is listed as a new accessor and is none", a)
+		}
+	}
+
+	// The comparison itself: a changed or removed line fails, and a missing
+	// line passes only for an accessor listed as new.
+	const golden = "A: 1\nB: \"x\"\n"
+	for _, c := range []struct {
+		name, got string
+		later     []string
+		ok        bool
+	}{
+		{"the same", "A: 1\nB: \"x\"\n", nil, true},
+		{"a changed line", "A: 2\nB: \"x\"\n", nil, false},
+		{"a removed line", "A: 1\n", nil, false},
+		{"a new accessor not listed", "A: 1\nB: \"x\"\nC: 0\n", nil, false},
+		{"a new accessor listed", "A: 1\nB: \"x\"\nC: 0\n", []string{"C"}, true},
+		{"a listed accessor that changed", "A: 1\nB: \"y\"\n", []string{"B"}, false},
+	} {
+		if problems := compareFrozen(golden, c.got, c.later); (len(problems) == 0) != c.ok {
+			t.Errorf("comparing %s: %q", c.name, problems)
+		}
+	}
+	for _, bad := range []string{"A: 1\nA: 1\n", "A: 1", "A 1\n", "\n"} {
+		if problems := compareFrozen(bad, bad, nil); len(problems) == 0 {
+			t.Errorf("the golden %q is accepted", bad)
+		}
+	}
+}
+
+// accessorsAfterTheGoldens are the accessors of Policy that are newer than
+// a golden of testdata/frozen, so that golden may lack their lines. A new
+// accessor is listed here, or its line is added to each golden; no other
+// change of a golden passes.
+var accessorsAfterTheGoldens = []string{}
+
+func mustRender(t *testing.T, name PolicyName) string {
+	t.Helper()
+	got, err := renderFrozen(mustPolicy(t, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// frozenKeys reads a frozen form: "key: value" lines, each ending in "\n",
+// no key twice.
+func frozenKeys(text string) (map[string]string, error) {
+	if !strings.HasSuffix(text, "\n") {
+		return nil, fmt.Errorf("the form does not end in a newline")
+	}
+	keys := map[string]string{}
+	for _, l := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		k, v, ok := strings.Cut(l, ": ")
+		if !ok || k == "" {
+			return nil, fmt.Errorf("the line %q is not key: value", l)
+		}
+		if _, seen := keys[k]; seen {
+			return nil, fmt.Errorf("%s has two lines", k)
+		}
+		keys[k] = v
+	}
+	return keys, nil
+}
+
+// compareFrozen says how got differs from golden: no line of the golden may
+// change or go, and got may have a line the golden lacks only for an
+// accessor of later.
+func compareFrozen(golden, got string, later []string) []string {
+	want, err := frozenKeys(golden)
+	if err != nil {
+		return []string{"the golden: " + err.Error()}
+	}
+	have, err := frozenKeys(got)
+	if err != nil {
+		return []string{"the rendering: " + err.Error()}
+	}
+	var problems []string
+	for _, k := range slices.Sorted(maps.Keys(want)) {
+		switch v, ok := have[k]; {
+		case !ok:
+			problems = append(problems, fmt.Sprintf("the line of %s is gone", k))
+		case v != want[k]:
+			problems = append(problems, fmt.Sprintf("%s changed from %s to %s", k, want[k], v))
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(have)) {
+		if _, ok := want[k]; !ok && !slices.Contains(later, k) {
+			problems = append(problems, fmt.Sprintf("%s has a line the golden lacks and is not listed as a new accessor", k))
+		}
+	}
+	return problems
 }
 
 // Every exported method of Policy that takes no argument has its line in the
@@ -130,17 +233,9 @@ func TestFrozenRenderingCoversEveryAccessor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
-	keys := map[string]string{}
-	for _, l := range lines {
-		k, v, ok := strings.Cut(l, ": ")
-		if !ok {
-			t.Fatalf("the line %q is not key: value", l)
-		}
-		if _, seen := keys[k]; seen {
-			t.Errorf("%s has two lines", k)
-		}
-		keys[k] = v
+	keys, err := frozenKeys(got)
+	if err != nil {
+		t.Fatal(err)
 	}
 	accessors := 0
 	ty := reflect.TypeOf(Policy{})
