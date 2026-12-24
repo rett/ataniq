@@ -70,6 +70,33 @@
 // into one mirror cannot overlap: a lock file beside the mirror makes the
 // second one return [ErrBusy].
 //
+// # A remote fetch
+//
+// A managed lead's clone belongs to another account, and the caller may not
+// open it. [FetchRequest.Remote] says so: the plan's upload-pack command is a
+// launcher that reaches a unit on the serving side, which serves the lead's
+// repository read-only, and the plan's measure is answered the same way.
+// Such a fetch differs from a local one in three places of the steps of
+// [Mirror.Fetch]. It needs a [Screen] (one without is an error before the
+// lock is taken). It skips the owner's walk of the clone (step 2), which the
+// serving side makes before it starts git. And its plan must not name the
+// clone's host path, as the repository path or in the argv of the upload-pack
+// or of the measure ([ErrRemotePlan], before any command starts). The measure
+// runs as for a local fetch, and so do all the checks on what arrived.
+//
+// The two runs carry the serving side's words differently. The measure is
+// the first command that reaches it, and the error of a measure that fails
+// holds the first 200 bytes of its error stream, quoted with
+// strconv.QuoteToASCII: a refusal code that the launcher writes there reaches
+// the caller. The fetch drops git's error stream, so a refusal in the pack
+// phase shows only as a failed git run.
+//
+// A [Screen], when the request has one, remote or local, judges the staging
+// repository at the end of step 7, after the checks of this package and
+// before anything enters the mirror: it gets the arrived ref names, their
+// tips and the ids that the mirror held before. Its refusal is an
+// [ErrRefused] that wraps its own error, and the mirror is unchanged.
+//
 // The limits of a fetch are in [FetchLimits], a type of its own: a time limit
 // for the whole fetch, a size cap for the lead's object store as measured in
 // the sandbox, for what one fetch adds, for the whole mirror and for the
@@ -153,7 +180,10 @@
 // output of git and no ref name, with one exception: the text of
 // [ErrUpstreamChanged] names the refs that it is about, at most ten, quoted
 // with strconv.QuoteToASCII, so that it holds only printable ASCII.
-// [FetchReport.OutsideChanged] holds names quoted the same way. The updates
+// [FetchReport.OutsideChanged] holds names quoted the same way. The error of
+// a failed measure holds the start of that command's error stream, quoted the
+// same way, and the refusal of a [Screen] holds the screen's own error text,
+// which the screen keeps free of raw lead text. The updates
 // of a fetch ([RefUpdate]) hold raw ref names.
 //
 // # What it does not do
