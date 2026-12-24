@@ -1,6 +1,7 @@
 package inject
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -91,33 +92,48 @@ func TestReadingStringPutsTheShapeAfterTheFailedList(t *testing.T) {
 	}
 }
 
-// A full set of open tasks with the longest ids: the reading keeps the whole
-// detail of the report signal, and the condition that decided the result, the
-// first that failed, stays inside the first 512 bytes, the wire's cut (a
-// literal, as below).
+// The hard case of a reading with open tasks: more than the tracker follows,
+// with the longest ids, a composer that is known and holds a draft, and a title
+// whose first glyph was not recorded. The reading keeps the whole detail of the
+// report signal, and the first condition that failed, the one that decided the
+// result, ends inside the first 512 bytes, the wire's cut (a literal, as below).
+// The view's quiet times are whole seconds. Longer ones, such as 12.345s, push it
+// past the cut in this case, because three bytes are left; the result's own
+// detail, at the front of the line, names the condition all the same.
 func TestReadingKeepsTheOpenTasks(t *testing.T) {
-	tested := idle.Tested()[0]
-	cl, ok := idle.Lookup(tested.Runtime, tested.Version)
-	if !ok {
-		t.Fatal("no classifier")
-	}
-	var tr osc7501.Tracker
-	tr.Observe([]byte("state=blocked:app="+tested.App), time.Time{})
-	for i := range osc7501.MaxTasks + 1 {
-		tr.Observe([]byte("state=working:id="+strings.Repeat("t", osc7501.MaxToken-2)+string(rune('A'+i/26))+string(rune('A'+i%26))), time.Time{})
-	}
-	snap := screen.Snapshot{Text: "x", Cols: 120, Rows: 120, CursorX: 100, CursorY: 100}
-	st := tr.Status()
-	c := cl.Classify(idle.Input{Report: st, Screen: snap})
-	r := newReading(stubView{}, snap, c, st, "")
-	if got := r.Signals[0]; got != c.Signals[0] || !strings.Contains(got.Detail, "at least 32 open tasks") || !strings.HasSuffix(got.Detail, "AA and 31 more") {
-		t.Errorf("the reading's report signal %+v, want the whole of %+v", got, c.Signals[0])
-	}
-	r.fail("blocked")
-	r.fail("composer not empty")
-	line := Result{Outcome: OutcomeBlocked, Written: WrittenNothing, Detail: "blocked", Before: r}.Readings()
-	if !strings.Contains(line[:min(len(line), 512)], ", failed: blocked, ") {
-		t.Errorf("the condition that decided the result is past the wire's cut: %q", line)
+	for _, rt := range runtimes {
+		f := newFake(t, rt).withDraft("a draft", time.Hour)
+		cl, ok := idle.Lookup(rt, f.version)
+		if !ok {
+			t.Fatalf("%s: no classifier", rt)
+		}
+		var tr osc7501.Tracker
+		tr.Observe([]byte("state=working:app="+f.app), time.Time{})
+		for i := range osc7501.MaxTasks + 1 {
+			tr.Observe([]byte(fmt.Sprintf("state=working:id=%064d", i)), time.Time{})
+		}
+		snap, st := f.snapshot(), tr.Status()
+		snap.Title = "★ topic"
+		c := cl.Classify(idle.Input{Report: st, Screen: snap, ExpectedMode: "manual"})
+		if c.State != idle.StateWorking || !c.Screen.Composer || !strings.Contains(c.Signals[1].Detail, "not recorded") {
+			t.Fatalf("%s: not the hard case: %+v", rt, c)
+		}
+		r := newReading(stubView{}, snap, c, st, "")
+		if got := r.Signals[0]; got != c.Signals[0] || !strings.HasSuffix(got.Detail, "; 32+ open tasks: 0000000000000000 and 31 more") {
+			t.Errorf("%s: the reading's report signal %+v, want the whole of %+v", rt, got, c.Signals[0])
+		}
+		r.fail("state working")
+		r.fail("composer not empty")
+		line := Result{Outcome: OutcomeNotIdle, Written: WrittenNothing, Detail: "state working", Before: r}.Readings()
+		const first, second = ", failed: state working", ", composer not empty"
+		at := strings.Index(line, first+second)
+		if at < 0 || at+len(first) > 512 {
+			t.Errorf("%s: the first failed condition starts at %d and ends past the wire's cut: %q", rt, at, line)
+		}
+		if !strings.HasPrefix(line, "not idle, written nothing: state working; ") {
+			t.Errorf("%s: the line does not begin with the result: %q", rt, line)
+		}
+		t.Logf("%s: the first failed condition ends at byte %d", rt, at+len(first))
 	}
 }
 

@@ -208,8 +208,10 @@ order, for both runtimes:
 6. The rules of the runtime, below.
 
 The report signal says what the session's report says. Its detail adds the
-number of open tasks and at most three of their ids, for example
-`app claude-code; 1 open task: b5en3r2bz`, and never a task's title or message.
+number of open tasks and one id, cut to 16 bytes, for example
+`app claude-code; 3 open tasks: b5en3r2bz and 2 more`. It never holds a task's
+title or message. With the mark described under [OSC 7501](#osc-7501) the number
+has a plus sign: `1+ open tasks`.
 
 The state is `idle` only when every signal required for the runtime says so.
 `Classification.ComposerEmpty` is separate: a composer that holds the owner's

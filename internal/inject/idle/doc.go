@@ -66,5 +66,5 @@
 // nothing, keeps no state and never panics on any input; a Classifier is safe
 // for concurrent use. It does not write to any agent, decide delivery or
 // persist anything. Titles, screens and reports are text the agent controls,
-// so the only text copied into a Signal is a fixed word or a few bounded tokens.
+// so the only text copied into a Signal is a fixed word or a bounded token.
 package idle

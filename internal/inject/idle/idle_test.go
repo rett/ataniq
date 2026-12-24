@@ -500,9 +500,9 @@ func TestOpenTaskVetoesIdle(t *testing.T) {
 	}
 }
 
-// The report signal names the number of open tasks and a few ids, inside the
-// bound a reading keeps (144 bytes, written as a literal: the test must not
-// move with the constant), and never the text of a task.
+// The report signal names the number of open tasks and the start of one id,
+// inside the bound a reading keeps (144 bytes, written as a literal: the test
+// must not move with a constant), and never the text of a task.
 func TestTaskSignalIsBounded(t *testing.T) {
 	c := lookup(t, "claude", claudeVer)
 	rec := loadFixture(t, "claude", claudeVer, "idle-after-turn")
@@ -524,9 +524,8 @@ func TestTaskSignalIsBounded(t *testing.T) {
 		{[]string{"state=working:id=b5en3r2bz"}, "none", "1 open task: b5en3r2bz"},
 		{[]string{"state=done:app=claude-code", "state=working:id=b5en3r2bz"}, "done", "app claude-code; 1 open task: b5en3r2bz"},
 		{[]string{"state=done:app=claude-code", "state=working:id=c", "state=error:id=a", "state=blocked:id=b"}, "done",
-			"app claude-code; 3 open tasks: a, b, c"},
-		{[]string{"state=done:app=claude-code", "state=working:id=e", "state=working:id=d", "state=working:id=c", "state=error:id=a", "state=blocked:id=b"},
-			"done", "app claude-code; 5 open tasks: a, b, c and 2 more"},
+			"app claude-code; 3 open tasks: a and 2 more"},
+		{[]string{"state=working:id=0123456789abcdefg"}, "none", "1 open task: 0123456789abcdef"},
 	} {
 		var tr osc7501.Tracker
 		feed(t, &tr, tt.payloads...)
@@ -559,7 +558,7 @@ func TestTaskSignalIsBounded(t *testing.T) {
 		for _, tasks := range []struct {
 			osc7501.Status
 			count string
-		}{{full, "32 open tasks"}, {over, "at least 32 open tasks"}, {mark, "at least 1 open task"}} {
+		}{{full, "32 open tasks"}, {over, "32+ open tasks"}, {mark, "1+ open tasks"}} {
 			st := st
 			st.OpenTasks, st.TaskIDs, st.TasksUncertain = tasks.OpenTasks, tasks.TaskIDs, tasks.TasksUncertain
 			got := report(st)
@@ -574,8 +573,8 @@ func TestTaskSignalIsBounded(t *testing.T) {
 			}
 		}
 	}
-	if got := report(full); !strings.HasSuffix(got.Detail, ": "+longID(0)+" and 31 more") {
-		t.Errorf("a full set of the longest ids: %q, want one whole id and how many more", got.Detail)
+	if got := report(full); got.Detail != "32 open tasks: 0000000000000000 and 31 more" {
+		t.Errorf("a full set of the longest ids: %q, want the start of one id and how many more", got.Detail)
 	}
 
 	// A status that no tracker made is bounded and printable too.

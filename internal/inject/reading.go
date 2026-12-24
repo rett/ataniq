@@ -72,7 +72,7 @@ type ScreenReading struct {
 
 // Reading is what one check read, as plain data for the journal and for the
 // operator. It is bounded and carries no free text of the agent beyond what
-// package idle allows in a Signal (a fixed word and at most a few short tokens).
+// package idle allows in a Signal (a fixed word and at most two short tokens).
 type Reading struct {
 	// State is the classification of package idle.
 	State idle.State

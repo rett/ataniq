@@ -33,11 +33,10 @@ const (
 const (
 	// maxDetail bounds the text copied from outside into a Signal.
 	maxDetail = 64
-	// maxTaskIDs is the most ids of open tasks the report signal names.
-	maxTaskIDs = 3
-	// maxReportDetail bounds the whole Detail of the report signal. A reading
-	// of package inject cuts a Detail there.
-	maxReportDetail = maxDetail + 80
+	// maxTaskID bounds the one task id the report signal names. It is short,
+	// so that the conditions that failed, which follow the signals in a
+	// reading of package inject, stay inside what the wire keeps of it.
+	maxTaskID = 16
 )
 
 // Input is what the holder knows about one session at one moment.
@@ -65,8 +64,8 @@ type Signal struct {
 	Source string
 	// Says is a short fixed word for what the source said.
 	Says string
-	// Detail adds the particulars. It holds fixed text and at most a few short
-	// tokens of the agent's own (its app, the ids of open tasks), never a
+	// Detail adds the particulars. It holds fixed text and at most two short
+	// tokens of the agent's own (its app, the id of an open task), never a
 	// task's title or msg.
 	Detail string
 }
@@ -207,7 +206,8 @@ func taskOpen(st osc7501.Status) bool {
 }
 
 // withTasks adds the open tasks to the detail of the report signal: their
-// number and the first few ids, as many as fit maxReportDetail.
+// number, with a "+" when the tracker cannot tell it, the first id, cut to
+// maxTaskID bytes, and how many more there are.
 func withTasks(detail string, st osc7501.Status) string {
 	if !taskOpen(st) {
 		return detail
@@ -216,30 +216,24 @@ func withTasks(detail string, st osc7501.Status) string {
 		detail += "; "
 	}
 	n := max(st.OpenTasks, 1)
-	if st.TasksUncertain {
-		detail += "at least "
+	detail += strconv.Itoa(n)
+	switch {
+	case st.TasksUncertain:
+		detail += "+ open tasks"
+	case n > 1:
+		detail += " open tasks"
+	default:
+		detail += " open task"
 	}
-	detail += strconv.Itoa(n) + " open task"
+	if len(st.TaskIDs) == 0 {
+		return detail
+	}
+	id := clip(st.TaskIDs[0])
+	detail += ": " + id[:min(len(id), maxTaskID)]
 	if n > 1 {
-		detail += "s"
+		detail += " and " + strconv.Itoa(n-1) + " more"
 	}
-	out, sep := detail, ": "
-	for i, id := range st.TaskIDs {
-		if i == maxTaskIDs {
-			break
-		}
-		detail += sep + clip(id)
-		sep = ", "
-		next := detail
-		if more := n - i - 1; more > 0 {
-			next += " and " + strconv.Itoa(more) + " more"
-		}
-		if len(next) > maxReportDetail {
-			break
-		}
-		out = next
-	}
-	return out
+	return detail
 }
 
 // Classify joins the report, the title and the screen of one session into a
