@@ -49,10 +49,22 @@ type AdminRetireParams struct {
 
 // AdminRetired is what a retire did. Retired counts the launcher's OK answers,
 // not the folders removed: the launcher answers OK for folders already gone,
-// and a restarted daemon asks again for launches it retired before. Left counts
-// the launches a later retire asks again, and Codes are their distinct codes,
-// sorted, at most adminRetireCodes; never null. Removed says whether the
-// project is marked as removed.
+// and a restarted daemon asks again for launches it retired before.
+//
+// Left counts the launches this retire did not finish, and Codes are their
+// distinct codes, sorted, at most adminRetireCodes; never null. A later retire
+// looks at them again but does not ask for each: for a role that was not asked
+// or could not be read, Left can include launches of an earlier boot, which a
+// later retire marks finished without asking. A launch whose line cannot be
+// read counts too, each time.
+//
+// A launch with a code no later retire can change (retireFinal), such as
+// bad-signature, is in neither count. It is not asked again while the daemon
+// runs, and its code is only in the journal line of the retire that asked.
+//
+// Removed says whether the project is marked as removed. False also covers a
+// mark that is there but could not be read: the journal's line "removed mark of
+// NAME: not read" has the code.
 type AdminRetired struct {
 	Retired int      `json:"retired"`
 	Left    int      `json:"left"`

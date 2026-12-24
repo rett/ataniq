@@ -19,7 +19,8 @@ import (
 // retire them here. Only the launches of the running boot are asked: the
 // launcher refuses a line of another boot, and the reboot emptied its
 // folders. What it writes: lines in the daemon's log, codes only. It writes no
-// registry entry, takes no arm and draws no secret.
+// registry entry, takes no arm and draws no secret. The dev launch build's
+// admin retire (retireManaged) is the second caller of retireOlder.
 
 // The bounds of the retire before a start's bind: at most startRetireLimit
 // launches, newest first, within startRetireTimeout. The rest wait for the
