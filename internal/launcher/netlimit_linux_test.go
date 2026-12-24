@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"ataniq/internal/launcher/brokerwire"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // tHostAddr is the rig's one host address: a private one of the policy, so the
@@ -173,5 +174,14 @@ func TestInterfaceAddrs(t *testing.T) {
 		if got, err := interfaceAddrs([]net.Addr{n4, bad}); err == nil {
 			t.Errorf("%s: %v", what, got)
 		}
+	}
+}
+
+// The launcher's policy is the managed policy. It is true by construction
+// (networkPolicy is sandboxnet.ManagedPolicy); the test guards only a later
+// hand edit that gives the launcher a policy of its own.
+func TestLauncherPolicyIsTheManagedPolicy(t *testing.T) {
+	if networkPolicy != sandboxnet.ManagedPolicy {
+		t.Errorf("the launcher's policy is %q, the managed policy %q", networkPolicy, sandboxnet.ManagedPolicy)
 	}
 }

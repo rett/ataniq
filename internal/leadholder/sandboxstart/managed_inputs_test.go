@@ -4,6 +4,7 @@ package sandboxstart
 
 import (
 	"errors"
+	"os"
 	"path"
 	"strings"
 	"testing"
@@ -89,7 +90,7 @@ func TestManagedInputsJudge(t *testing.T) {
 		}
 	})
 	// policyCard is the golden with a card whose egress is the policy's.
-	policy, err := sandboxnet.LookupPolicy(sandboxnet.PolicyDropLocal)
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,13 +117,13 @@ func TestManagedInputsJudge(t *testing.T) {
 				t.Errorf("%s: %v", name, err)
 				continue
 			}
-			if mi.Inputs.Network != sandboxnet.PolicyDropLocal {
+			if mi.Inputs.Network != sandboxnet.ManagedPolicy {
 				t.Errorf("%s: the network policy is %q", name, mi.Inputs.Network)
 			}
 			// Both halves take the profile from managedPin, which knows no
 			// other policy.
 			pin, err := managedPin(mi.Inputs)
-			if err != nil || pin.Network != sandboxnet.PolicyDropLocal {
+			if err != nil || pin.Network != sandboxnet.ManagedPolicy {
 				t.Errorf("%s: managedPin gives %q, %v", name, pin.Network, err)
 			}
 			for _, other := range []sandboxnet.PolicyName{"", sandboxnet.PolicyOpen, "drop-local/2"} {
@@ -176,7 +177,7 @@ func TestManagedInputsJudge(t *testing.T) {
 	})
 	t.Run("NoFileNamesThePolicy", func(t *testing.T) {
 		for _, key := range []string{"network", "Network", "network_policy", "policy"} {
-			m := editInner(t, gm, func(o map[string]any) { o[key] = string(sandboxnet.PolicyDropLocal) })
+			m := editInner(t, gm, func(o map[string]any) { o[key] = string(sandboxnet.ManagedPolicy) })
 			refused(t, m, "inputs")
 			if _, err := parseInputs(m.Inputs); err == nil || !strings.Contains(err.Error(), "unknown key") {
 				t.Errorf("%s: %v, want an unknown key", key, err)
@@ -233,4 +234,107 @@ func TestManagedInputsJudge(t *testing.T) {
 			}
 		}
 	})
+}
+
+// providerHostRefused fails the test unless err is the judge's refusal of the
+// provider host, without the host in its words.
+func providerHostRefused(t *testing.T, err error, host string) {
+	t.Helper()
+	if !errors.Is(err, ErrManagedInputs) || !strings.Contains(err.Error(), ": provider_host: ") {
+		t.Errorf("%q: %v, want a refusal of provider_host", host, err)
+		return
+	}
+	if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(strings.TrimSuffix(host, "."))) {
+		t.Errorf("%q: the refusal carries the host: %v", host, err)
+	}
+}
+
+// TestCheckProviderHost shows that a policy without an egress proxy takes any
+// provider host, and that one with a proxy takes exactly one of its tunnel
+// hosts. The hosts come from the policy, which need not be ready.
+func TestCheckProviderHost(t *testing.T) {
+	for _, name := range []sandboxnet.PolicyName{sandboxnet.PolicyDropLocal, sandboxnet.PolicyOpen} {
+		p, err := sandboxnet.LookupPolicy(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, host := range []string{"other.test", "provider.example.invalid"} {
+			if err := checkProviderHost(p, host); err != nil {
+				t.Errorf("%s: %q refused: %v", name, host, err)
+			}
+		}
+	}
+	p, err := sandboxnet.LookupPolicy(sandboxnet.PolicyProviderOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hosts := p.TunnelHosts()
+	if !p.HasProxy() || len(hosts) == 0 {
+		t.Fatalf("%s has no proxy or no tunnel host", sandboxnet.PolicyProviderOnly)
+	}
+	for _, host := range hosts {
+		if err := checkProviderHost(p, host); err != nil {
+			t.Errorf("a tunnel host is refused: %v", err)
+		}
+	}
+	for _, host := range []string{"other.test", strings.ToUpper(hosts[0]), hosts[0] + "."} {
+		providerHostRefused(t, checkProviderHost(p, host), host)
+	}
+}
+
+// TestJudgeManagedChecksTheProviderHost judges the kit's golden, whose
+// provider host is a placeholder under .invalid, under the managed policy,
+// whatever it names: without an egress proxy the golden is accepted; with one
+// it is refused at provider_host, and a copy whose provider host is the
+// policy's first tunnel host is accepted.
+func TestJudgeManagedChecksTheProviderHost(t *testing.T) {
+	p, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(agentKitGoldens[0].file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gm, err := managedprovision.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := parseInputs(gm.Inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(in.ProviderHost, ".invalid") {
+		t.Fatal("the golden's provider host is not under .invalid: this test proves nothing")
+	}
+	tup := sampleTuple(gm.Project)
+	if !p.HasProxy() {
+		if _, err := JudgeManaged(gm, raw, tup); err != nil {
+			t.Errorf("the golden is refused under %s: %v", sandboxnet.ManagedPolicy, err)
+		}
+		return
+	}
+	// The card says what the policy's card says, as the kit writes it for
+	// the managed policy, so that the provider host is the one value judged
+	// here.
+	withHost := func(host string) managedprovision.Managed {
+		m := editInner(t, gm, func(o map[string]any) {
+			if host != "" {
+				o["provider_host"] = host
+			}
+		})
+		if m.Card != nil {
+			c := *m.Card
+			c.Sandbox.Egress, c.Sandbox.EgressRevision = p.CardText(), p.CardEgressRevision()
+			m.Card = &c
+		}
+		return m
+	}
+	m := withHost("")
+	_, err = JudgeManaged(m, encodeManaged(t, m), tup)
+	providerHostRefused(t, err, in.ProviderHost)
+	m = withHost(p.TunnelHosts()[0])
+	if _, err := JudgeManaged(m, encodeManaged(t, m), tup); err != nil {
+		t.Errorf("a tunnel host of %s is refused: %v", sandboxnet.ManagedPolicy, err)
+	}
 }

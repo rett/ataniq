@@ -67,6 +67,9 @@ func New(cfg Config) (*Server, error) {
 	if cfg.VsockMode == nil {
 		cfg.VsockMode = ReadVsockMode
 	}
+	if cfg.UnprivPortStart == nil {
+		cfg.UnprivPortStart = ReadUnprivPortStart
+	}
 	if cfg.HostAddrs == nil {
 		cfg.HostAddrs = ReadHostAddrs
 	}
