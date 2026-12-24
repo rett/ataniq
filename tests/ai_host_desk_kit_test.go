@@ -1254,6 +1254,20 @@ func deskKitDeskConfGrammarMatchesBroker(t *testing.T) {
 		{"no socket", "uid=989\n", true},
 		{"an empty file", "", true},
 		{"over 4 KiB", "# " + strings.Repeat("x", 4096) + "\nsocket=" + sock + "\nuid=989\n", true},
+		{"a recordings folder", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/ataniq/recordings\n", false},
+		{"recordings first", "recordings=/var/lib/rec\nsocket=" + sock + "\nuid=989\n", false},
+		{"recordings with spaces around the equals sign", "socket=" + sock + "\nuid=989\nrecordings \t= /var/lib/rec\t\n", false},
+		{"a recordings folder of two bytes", "socket=" + sock + "\nuid=989\nrecordings=/a\n", false},
+		{"a recordings folder over 107 bytes", "socket=" + sock + "\nuid=989\nrecordings=/" + strings.Repeat("a", 200) + "\n", false},
+		{"recordings twice", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec\nrecordings=/var/lib/rec\n", true},
+		{"a relative recordings folder", "socket=" + sock + "\nuid=989\nrecordings=var/lib/rec\n", true},
+		{"recordings with a trailing slash", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec/\n", true},
+		{"recordings with an empty element", "socket=" + sock + "\nuid=989\nrecordings=/var//rec\n", true},
+		{"recordings with a dot element", "socket=" + sock + "\nuid=989\nrecordings=/var/./rec\n", true},
+		{"recordings with a dot-dot element", "socket=" + sock + "\nuid=989\nrecordings=/var/../rec\n", true},
+		{"recordings the root alone", "socket=" + sock + "\nuid=989\nrecordings=/\n", true},
+		{"an empty recordings", "socket=" + sock + "\nuid=989\nrecordings=\n", true},
+		{"recordings with no socket", "uid=989\nrecordings=/var/lib/rec\n", true},
 	}
 	clean := deskKitCleanHost(t)
 	drop := []string{"deskconf", "deskconfsize"}

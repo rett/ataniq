@@ -172,7 +172,7 @@ KIND_TABLE='1|finding|DeskOwnerMissing|the desk owner account does not exist. Cr
 24|finding|DesksMapGrammar|the desk map breaks the grammar the daemon reads: printable ASCII only, every line ending in a line feed, at most 16 KiB and 64 entries, each line empty, a comment or exactly a user number, an account, desk: and a name, and owner, with single spaces, and at least one entry, with no user number, account or name twice. The daemon would refuse the whole file. Make the file as the line it names says.
 25|finding|DesksMapAccountMismatch|a line of the desk map names an account that is not a desk account of this host, or whose user number is not the account'\''s, or a desk account has no line, or the line of the desk owner is not desk:owner. Make the map and the accounts agree.
 26|finding|DeskConfMode|desk.conf is missing, is a link or not a regular file, is not exactly root:root with mode 0644 (the desk binary runs as the desk account and must read it), or stands below a folder that is not root'\''s or that others can write. Make it so.
-27|finding|DeskConfGrammar|desk.conf breaks the grammar the desk binary reads: lines of key=value, blank lines and comments, the keys socket and uid once each and nothing else, an absolute clean socket path of at most 107 bytes, a positive uid that fits 32 bits, at most 4 KiB. Make the file as the reason says.
+27|finding|DeskConfGrammar|desk.conf breaks the grammar the desk binary reads: lines of key=value, blank lines and comments, the keys socket and uid once each, the optional key recordings at most once and nothing else, an absolute clean socket path of at most 107 bytes, a recordings path that is absolute and clean (no empty, . or .. element, no trailing slash, not the root alone), a positive uid that fits 32 bits, at most 4 KiB. Make the file as the reason says.
 28|finding|DeskConfDevSocket|desk.conf names a socket under the dev launch run folders, which is residue of a dev launch on a production host. Remove what the dev launch left, and write desk.conf again.
 29|finding|DeskConfTarget|desk.conf does not name the desk socket of this instance, or the user number of the daemon. Write it again with this instance'\''s desk socket path and the daemon'\''s number.
 30|finding|SshdMatchMissing|sshd has no Match block for the desk account of its own (one line, Match User and the account name, in the sshd configuration or a file it includes from sshd_config.d). Add the block, as the install steps say.
@@ -1028,8 +1028,9 @@ function mapparse(   i, t, f, nf, line) {
   if (nent == 0 && maperr == "") maperr = "the desk map has no entry"
 }
 # confparse fills conferr (the first reason desk.conf breaks the grammar of the
-# desk binary, or ""), confsock and confuid.
-function confparse(   i, t, p, k, v, n, e, j, z) {
+# desk binary, or ""), confsock and confuid. The optional recordings line is
+# judged by the rule of the desk binary and its value kept nowhere.
+function confparse(   i, t, p, k, v, n, e, j, z, haverec) {
   conferr = ""
   confsock = ""
   confuid = ""
@@ -1054,6 +1055,12 @@ function confparse(   i, t, p, k, v, n, e, j, z) {
       z = v; sub(/^0+/, "", z)
       if (v !~ /^[0-9]+$/ || z == "" || length(z) > 10 || z + 0 > 4294967295) { conferr = "uid is not a positive number that fits 32 bits"; return }
       haveuid = 1; confuid = z + 0
+    } else if (k == "recordings") {
+      if (haverec) { conferr = "recordings is given twice"; return }
+      n = split(v, e, "/")
+      if (length(v) < 2 || substr(v, 1, 1) != "/") { conferr = "recordings is not a clean absolute path"; return }
+      for (j = 2; j <= n; j++) if (e[j] == "" || e[j] == "." || e[j] == "..") { conferr = "recordings is not a clean absolute path"; return }
+      haverec = 1
     } else { conferr = "unknown key " k; return }
   }
   if (!havesock || !haveuid) conferr = "socket and uid are both required"

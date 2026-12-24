@@ -6,5 +6,4 @@
   without following a link, only the headers of the newest segments and a
   bounded number of entries, off the screen and with a deadline of one
   second. It writes nothing there and never shows a path from it. Without the
-  line the desk behaves as before. The AI-host desk kit's check does not
-  accept the line yet.
+  line the desk behaves as before.
