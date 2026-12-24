@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -574,8 +575,25 @@ func TestDeskComposeAtTerminal(t *testing.T) {
 	// read at the prompt, within its first 600 ms, which the fake clock holds.
 	var prompt *confirmationGeneration
 	waitFor(t, "the published prompt", func() bool { prompt = f.terminal.publishedPrompt(); return prompt != nil })
+	// An empty queue does not prove that the y was read: it may not have come.
+	early := make(chan struct{})
+	f.terminal.mu.Lock()
+	read := f.terminal.read
+	f.terminal.read = func(buf []byte) (int, error) { // called under mu
+		n, err := read(buf)
+		if bytes.IndexByte(buf[:max(n, 0)], 'y') >= 0 {
+			f.terminal.read = read
+			close(early)
+		}
+		return n, err
+	}
+	f.terminal.mu.Unlock()
 	f.key("y")
-	waitFor(t, "the early y read", func() bool { n, err := f.terminal.queued(); return err == nil && n == 0 })
+	select {
+	case <-early:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the terminal did not read the early y")
+	}
 	for range 50 {
 		if len(f.sends()) != 0 {
 			t.Fatal("a y within the prompt's wait sent the message")
@@ -677,6 +695,27 @@ func TestDeskComposeTableRoom(t *testing.T) {
 		}
 		if s.pending.add(pendingCommand{}) || s.pending != before {
 			t.Fatal("add took a ninth command")
+		}
+	})
+}
+
+// A full table and a table without room for a send each withhold m alone.
+// Every full table also blocks a send, so no table shows the first guard.
+func TestDeskComposeOfferGuards(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, w := composeStart(t)
+		for name, tc := range map[string]struct {
+			full, blocked, send, stop bool
+		}{
+			"room":        {send: true, stop: true},
+			"TableFull":   {full: true},
+			"SendBlocked": {blocked: true, stop: true},
+		} {
+			in := w.screen.viewInput(time.Now())
+			in.TableFull, in.SendBlocked = tc.full, tc.blocked
+			if ops := deriveView(in).Ops; ops.Send != tc.send || ops.Stop != tc.stop {
+				t.Errorf("%s: send %v, stop %v", name, ops.Send, ops.Stop)
+			}
 		}
 	})
 }
