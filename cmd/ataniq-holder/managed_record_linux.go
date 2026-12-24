@@ -1,0 +1,339 @@
+//go:build linux && ataniq_devlaunch
+
+package main
+
+// The record part of the dev launch build's managed session (an optional part
+// of managed_seam_linux.go). It is never in a release build.
+//
+// Once the start was released, it runs the segment recorder (package
+// recorder) over the holder's own hub: the recorder's attach function is the
+// service's Record (partServer), which the recorder calls with one end of a
+// fresh net.Pipe for each segment, so ending a segment is closing that
+// connection and attaching again. The recorder writes the lead's raw stream
+// into segment files in the project's folder of the layout's recordings
+// folder, <RecordingsDir>/<project key>/, and only while root's switch for the
+// project, RecordingSwitchDir/<project key>, grants a length (the recorder's
+// rules on the switch, the folders, the limits and the period are in package
+// recorder). So recording is off unless root switched it on.
+//
+// Everything the recorder is given comes from what the start verified, never
+// from a field a lead can write: the two folders of the build's layout below
+// the root, the record's project key, role, role epoch and launch intent, the
+// holder's own uid, root's uid and the gid of the layout's desk group. The
+// group is looked up in the part's prepare, which touches no file and writes
+// no line; every line of the part is written by its start, after the release,
+// or by its end, so a refused start writes no line of the part and makes no
+// file.
+//
+// The part never refuses or delays a start and never changes the exit status.
+// A desk group that cannot be looked up (desk-group) and a configuration the
+// recorder refuses (config) mean not recorded, with one journal line and no
+// recorder; a wrong folder, a switch that is off or used up, a full or hung
+// disk and the rest of the recorder's states are its own state codes. A
+// session that ends before the hub's first snapshot leaves no segment and is
+// no failure: the recorder drops every frame before the first snapshot, so
+// the lines are recording and ended only.
+//
+// The recorder's state goes to the holder's journal (partLaunch.Journal), not
+// to the event log, which lives in the launch folder and goes at an ordinary
+// close: one line at each change of the state code, and one last line after
+// the end with the count final=1, each the code and the recorder's counts
+// only (recordCounts), never a path, a recorded byte or a text of the screen.
+// A state that is empty, before the recorder's first check returned, is
+// written as no-state. The recorder calls its OnState from its own goroutine,
+// which must not wait, so OnState only puts the newest state into a mailbox of
+// one slot, and one goroutine of the part writes the state lines
+// (recordLines). The end stops that goroutine before it writes the last line,
+// so no state line follows the last. OnState and the goroutine each recover a
+// panic: it stops the part's lines, never the lead.
+//
+// The end stops the recorder with the smaller of recordEndWait and the time
+// left to the seam's deadline: the recorder closes its connection at once, so
+// the hub never waits for it, and a hung file operation is left behind and
+// costs the segment's tail, never the stop. Then the last line carries the
+// final counts, so a run that ends shows its bytes per hour; a recorder that
+// had not stopped in time adds stop-late=1.
+//
+// One recorder per project folder: package recorder requires that exactly one
+// recorder use a project's folder at a time, and the desk's rule that a newer
+// header of another launch means "not recorded" depends on it too. The holder
+// runs one recorder for its one launch, but nothing here stops two launches of
+// one project, as a lead and a coordinator, from recording into the same
+// folder at once; no lock is taken. The capture part writes only below the
+// folder capture/ of the project's folder, where the segment recorder never
+// writes, so the two may run for one project.
+
+import (
+	"os"
+	"os/user"
+	"strconv"
+	"sync"
+	"time"
+
+	"ataniq/internal/leadholder/recorder"
+	"ataniq/internal/leadholder/session"
+	"ataniq/internal/leadholder/wire"
+)
+
+// recordEndWait is the longest the part's end waits for the recorder's Stop.
+// It is below the seam's partEndWait by the room the last line needs
+// (TestManagedRecordStopBudget), so a part that ends within it is never noted
+// end-late.
+const recordEndWait = 200 * time.Millisecond
+
+// The part's own code words, beside the recorder's state codes.
+const (
+	// recordDeskGroup: the layout's desk group cannot be looked up; nothing is
+	// recorded.
+	recordDeskGroup = "desk-group"
+	// recordConfigWord: the recorder refused its configuration; nothing is
+	// recorded.
+	recordConfigWord = "config"
+	// recordNoState is the code of a line of a recorder without a state yet:
+	// its first check has not returned.
+	recordNoState = "no-state"
+	// recordFinal is the count of the last line, 1, which tells it from a
+	// state line.
+	recordFinal = "final"
+	// recordStopLate is the count of the last line, 1, when the recorder had
+	// not stopped within the end's wait.
+	recordStopLate = "stop-late"
+)
+
+// recordSettings are the part's settings. The zero value is the real thing;
+// only tests change it.
+type recordSettings struct {
+	// rootUID is root's: it owns the recordings folder, the switch folder and
+	// the switch.
+	rootUID uint32
+	// tweak changes the recorder's configuration (its clock, disk and
+	// limits) before it is made; started is given the recorder once it was
+	// started.
+	tweak   func(*recorder.Config)
+	started func(*recorder.Recorder)
+}
+
+var recordConfig recordSettings
+
+// lookupDeskGroup returns the gid of a group by its name. Only tests replace
+// it.
+var lookupDeskGroup = func(name string) (uint32, error) {
+	g, err := user.LookupGroup(name)
+	if err != nil {
+		return 0, err
+	}
+	id, err := strconv.ParseUint(g.Gid, 10, 32)
+	if err != nil {
+		return 0, err
+	}
+	return uint32(id), nil
+}
+
+// The record part is the last of the dev launch build's optional parts; the
+// one init of managed_inject_linux.go adds it.
+
+// recordPart is the part's state for one launch.
+type recordPart struct {
+	set     recordSettings
+	gid     uint32
+	noGroup bool // the desk group could not be looked up
+
+	// mu guards the fields below. It is held only to read or set them and to
+	// start the recorder, which only starts its goroutines, never across a
+	// call that can block: so a start the seam left running late either
+	// started the recorder before the end set ended, and the end then stops
+	// it, or sees ended and starts nothing.
+	mu    sync.Mutex
+	ended bool
+	rec   *recorder.Recorder
+	lines *recordLines
+}
+
+// prepareRecord looks up the desk group and keeps the result. It touches no
+// file and writes no line.
+func prepareRecord(_ *session.Config, l partLaunch) (partSteps, error) {
+	p := &recordPart{set: recordConfig}
+	gid, err := lookupDeskGroup(l.Layout.DeskGroup)
+	p.gid, p.noGroup = gid, err != nil
+	return partSteps{start: p.start, end: p.end}, nil
+}
+
+// start makes and starts the recorder, unless the end has run or the seam
+// judged the start not successful.
+func (p *recordPart) start(st partStart) error {
+	if p.hasEnded() {
+		return nil
+	}
+	l := st.Launch
+	if p.noGroup {
+		l.Journal(recordDeskGroup, nil)
+		return nil
+	}
+	lines := &recordLines{journal: l.Journal, wake: make(chan struct{}, 1), quit: make(chan struct{}), done: make(chan struct{})}
+	cfg := recorder.Config{
+		Folder:    hostJoin(l.Root, l.Layout.RecordingsDir),
+		SwitchDir: hostJoin(l.Root, l.Layout.RecordingSwitchDir),
+		Project:   l.Record.Key.Project,
+		Lead:      l.Record.Role,
+		Launch:    wire.LaunchID{Epoch: l.Record.RoleEpoch, Intent: l.Record.LaunchIntent},
+		RootUID:   p.set.rootUID, HolderUID: uint32(os.Geteuid()), DeskGID: p.gid,
+		OnState: lines.put,
+	}
+	if st.Server != nil {
+		cfg.Attach = st.Server.Record
+	}
+	if p.set.tweak != nil {
+		p.set.tweak(&cfg)
+	}
+	rec, err := recorder.New(cfg)
+	if err != nil {
+		// The error names the field, never a value; it is not written.
+		l.Journal(recordConfigWord, nil)
+		return nil
+	}
+	if !p.begin(rec, lines, st.Stopped) {
+		return nil
+	}
+	if p.set.started != nil {
+		p.set.started(rec)
+	}
+	return nil
+}
+
+// hasEnded says the end has run.
+func (p *recordPart) hasEnded() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ended
+}
+
+// begin starts rec and its line writer, unless the end has run or stopped is
+// closed. It reports whether it started them.
+func (p *recordPart) begin(rec *recorder.Recorder, lines *recordLines, stopped <-chan struct{}) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	select {
+	case <-stopped:
+		return false
+	default:
+	}
+	if p.ended {
+		return false
+	}
+	p.rec, p.lines = rec, lines
+	go lines.run()
+	rec.Start()
+	return true
+}
+
+// end stops the recorder within the smaller of recordEndWait and the time
+// left to the deadline, stops the writer of the state lines, waiting for it
+// at most until the deadline, and then writes the last line itself. A start
+// that has not started the recorder by then starts nothing.
+func (p *recordPart) end(deadline time.Time) {
+	p.mu.Lock()
+	p.ended = true
+	rec, lines := p.rec, p.lines
+	p.mu.Unlock()
+	if rec == nil {
+		return
+	}
+	stopped := rec.Stop(min(recordEndWait, time.Until(deadline)))
+	lines.finish(rec.Status(), !stopped, deadline)
+}
+
+// recordCounts are the counts of a line: the recorder's counters, and on the
+// last line final=1 and, when late, stop-late=1.
+func recordCounts(s recorder.Status, final, late bool) map[string]uint64 {
+	c := map[string]uint64{
+		"attaches": s.Attaches, "segments": s.Segments, "records": s.Records,
+		"bytes": s.Bytes, "bytes-per-hour": s.BytesPerHour, "early": s.Early,
+		"refused": s.Refused, "failures": s.Failures, "removed": s.Removed,
+	}
+	if final {
+		c[recordFinal] = 1
+	}
+	if late {
+		c[recordStopLate] = 1
+	}
+	return c
+}
+
+// recordCode is the code of a line: the recorder's state, or recordNoState
+// before the first.
+func recordCode(s recorder.Status) string {
+	if s.State == "" {
+		return recordNoState
+	}
+	return s.State
+}
+
+// recordLines writes the part's state lines from one goroutine, a line at
+// each change of the state code, until the end stops it; the end then writes
+// the last line.
+type recordLines struct {
+	journal func(code string, counts map[string]uint64)
+	wake    chan struct{} // one slot: a state waits
+	quit    chan struct{} // closed by finish
+	done    chan struct{} // closed when the writer has returned
+
+	mu   sync.Mutex
+	next recorder.Status // the newest state not written yet
+	has  bool
+}
+
+// put is the recorder's OnState: it keeps the newest state and returns at
+// once. A panic in it is recovered.
+func (w *recordLines) put(s recorder.Status) {
+	defer func() { _ = recover() }()
+	w.mu.Lock()
+	w.next, w.has = s, true
+	w.mu.Unlock()
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+// run writes the state lines until quit; a state that waits when quit comes
+// is written first. A panic ends it: the part writes no more state lines.
+func (w *recordLines) run() {
+	defer close(w.done)
+	defer func() { _ = recover() }()
+	written := ""
+	take := func() {
+		w.mu.Lock()
+		s, has := w.next, w.has
+		w.has = false
+		w.mu.Unlock()
+		if has && recordCode(s) != written {
+			written = recordCode(s)
+			w.journal(written, recordCounts(s, false, false))
+		}
+	}
+	for {
+		select {
+		case <-w.wake:
+			take()
+		case <-w.quit:
+			take()
+			return
+		}
+	}
+}
+
+// finish stops the writer, waits for it at most until the deadline, and then
+// writes the last line with s, unless the writer had not returned by then: a
+// state line must never follow the last. A panic in the line is recovered.
+func (w *recordLines) finish(s recorder.Status, late bool, deadline time.Time) {
+	close(w.quit)
+	t := time.NewTimer(time.Until(deadline))
+	defer t.Stop()
+	select {
+	case <-w.done:
+	case <-t.C:
+		return
+	}
+	defer func() { _ = recover() }()
+	w.journal(recordCode(s), recordCounts(s, true, late))
+}

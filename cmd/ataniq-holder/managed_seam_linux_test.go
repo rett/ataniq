@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -256,9 +257,10 @@ func TestManagedSeamNote(t *testing.T) {
 // journal's stream is, so that the parts' journal lines (partSend) are sent.
 // The test reads what came through it.
 type journalSocket struct {
-	w    *os.File
-	buf  syncBuf
-	done chan struct{}
+	w       *os.File
+	buf     syncBuf
+	done    chan struct{}
+	flushes int
 }
 
 // newJournalSocket makes a socket pair and reads its other end until the
@@ -286,20 +288,29 @@ func newJournalSocket(t *testing.T) *journalSocket {
 	return j
 }
 
-// journalFlush is the line the test sends last, so that what came before it
-// has been read once it is.
-const journalFlush = "\x00flush\n"
+// journalFlush starts the line the test sends, numbered, so that what came
+// before it has been read once it is. A line of the holder may come after it.
+const journalFlush = "\x00flush "
 
-// text returns what came through the socket so far: it sends journalFlush
-// and waits, for at most 10 s, until it was read.
+// text returns what came through the socket so far, without the test's own
+// lines: it sends a new journalFlush line and waits, for at most 10 s, until
+// it was read. Only the test's goroutine calls it.
 func (j *journalSocket) text(t *testing.T) string {
 	t.Helper()
-	if _, err := j.w.Write([]byte(journalFlush)); err != nil {
+	j.flushes++
+	mark := journalFlush + strconv.Itoa(j.flushes) + "\n"
+	if _, err := j.w.Write([]byte(mark)); err != nil {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-		if s := j.buf.String(); strings.HasSuffix(s, journalFlush) {
-			return strings.ReplaceAll(s, journalFlush, "")
+		if s := j.buf.String(); strings.Contains(s, mark) {
+			var b strings.Builder
+			for line := range strings.Lines(s) {
+				if !strings.HasPrefix(line, journalFlush) {
+					b.WriteString(line)
+				}
+			}
+			return b.String()
 		}
 	}
 	t.Fatal("the journal's socket was not read")
@@ -637,7 +648,7 @@ const (
 
 // partAddersWanted are the files that must add a part, so that the closure
 // test is not empty: the file whose one init adds the dev launch build's
-// parts, the capture and the inject part, in their order.
+// parts, the capture, the inject and the record part, in their order.
 var partAddersWanted = []string{"managed_inject_linux.go"}
 
 // partAdders lists the non-test Go files of the command that assign to
