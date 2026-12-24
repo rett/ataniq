@@ -97,8 +97,11 @@ What the slice does not do, so that nobody reads it into the pieces:
 untagged file, so an untagged build cannot import them. The bridge
 `internal/leadholder/injectbridge`, the screen recorder
 `internal/leadholder/screenrec` and the holder's inject handler build with the
-canary tag or the dev launch tag, never in a build without a tag; only canary
-mode uses them. The sandbox start core,
+canary tag or the dev launch tag, never in a build without a tag. Canary mode
+uses them, and so does the managed holder of the dev launch build, for its
+capture and its desk messages
+([the lead holder guide](lead-holder.md#in-a-dev-launch-build)). The sandbox
+start core,
 `internal/leadholder/sandboxstart`, is untagged so that the managed path can
 use it; only its `canary_linux.go` holds canary mode, and its untagged
 `canary_off_linux.go` refuses canary inputs and excuses nothing. **Release builds do not contain canary mode.** Without the
