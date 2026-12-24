@@ -998,7 +998,12 @@ The flow:
    between sequences. With synchronized output on, it waits up to 150 ms for the
    frame to end and else takes the last complete one. After 1 second without a
    point the client gets a `snapshot-waiting` notice. A client gets the visible
-   screen only; there is no scrollback.
+   screen only; there is no scrollback. After 5 seconds without a point, as when
+   the lead hangs in the middle of a sequence, a viewer gets a still picture: a
+   Snapshot of what the screen shows now, with its Modes, Size, State and Role
+   and no Check. No output follows it. At the next point the viewer gets a
+   `resync` notice and a fresh Snapshot. A writer and the holder's recorder get
+   no still picture. The holder counts the pictures as `still_pictures`.
 3. Output frames follow, each carrying the position (the count of PTY bytes
    before it), so the client can tell that none is missing. Modes decides what
    the console asks of the outer terminal (mouse, paste, focus); the console's
