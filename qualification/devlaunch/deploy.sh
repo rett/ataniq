@@ -28,9 +28,9 @@
 #  4. builds REV (default HEAD) in a temporary tree from git archive: the
 #     seven dev executables, the dev witness, the render broker and the render
 #     witness among them (make devlaunch-build), the desk and the probe
-#     (make desk-build qualification-leadsandbox-build), the untagged hook and
+#     (make desk-build qualification-leadsandbox-build), the untagged hook,
 #     the release ataniq-seat (DEPLOY.md's static recipe: CGO_ENABLED=0,
-#     -trimpath, no tag);
+#     -trimpath, no tag) and the release ataniq-intake (built like the hook);
 #  5. judges each executable's build information (a dev one carries exactly
 #     the dev tag, a shared one no tag) and writes the manifest. The seat is
 #     judged by its Go build information section, read from the ELF section
@@ -38,7 +38,7 @@
 #     (K_SEAT_PATH), built for K_SEAT_PLATFORM, -buildmode=exe, CGO_ENABLED=0,
 #     -trimpath and no tag;
 #  6. asks HOST for its loaded managed units (the lead guard, below) and then
-#     copies the eleven executables and the manifest into the lead's stage
+#     copies the twelve executables and the manifest into the lead's stage
 #     folder on HOST;
 #  7. runs the helper's install, which installs them into the dev executable
 #     folder, rewrites the launcher's digests and only the builds member of
@@ -46,10 +46,11 @@
 #     service units that were already running (the dev seat's, the two render
 #     services' and the egress proxy's too; the dev witness has no unit and
 #     starts nothing), and checks launcher and daemon startup; deploy.sh judges
-#     its reply (the smoke check). The seat is pinned in the launcher's
-#     digests with the others and is not in the waiver's builds; the render pair is in both;
+#     its reply (the smoke check). The seat and the intake are pinned in
+#     the launcher's digests with the others and are not in the waiver's builds;
+#     the render pair is in both;
 #  8. empties the stage, best effort;
-#  9. prints the commit, HOST, the eleven hashes and what is now pinned.
+#  9. prints the commit, HOST, the twelve hashes and what is now pinned.
 #
 # The lead guard. Before anything is copied, deploy.sh asks HOST once, as the
 # lead's own user over the same ssh and without sudo, for a read-only listing
@@ -113,15 +114,18 @@ K_SEAT_EXE=ataniq-seat # kit
 K_SEAT_UNIT=ataniq-dev-seat.service # kit
 K_SEAT_PATH=ataniq/cmd/ataniq-seat # kit
 K_SEAT_PLATFORM=linux/amd64 # kit
+K_INTAKE_EXE=ataniq-intake # kit
 # The lead guard's name, which the helper does not carry.
 L_UNIT_PREFIX=ataniq-m2- # hostlayout dev UnitPrefix
 
 ME=deploy.sh
-# The eleven executables, in the order of every list and output line: the four
+# The twelve executables, in the order of every list and output line: the four
 # dev ones, the three every build shares, the dev witness (a dev build too,
 # which no unit runs yet), the render broker and the render witness (dev builds
-# too, each run by its own dev unit), then the release seat.
-EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE $K_SEAT_EXE"
+# too, each run by its own dev unit), then the release seat and the release
+# intake (untagged, judged as a shared executable). The helper addresses them
+# by position: a new one goes last.
+EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE $K_SEAT_EXE $K_INTAKE_EXE"
 DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE"
 UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT $L_RENDER_WITNESS_UNIT $L_RENDER_UNIT $L_RENDER_EGRESS_UNIT"
 HELPER_ON_HOST=$L_LIB/$K_HELPER
@@ -162,6 +166,7 @@ place() {
     "$L_HOOK_EXE") printf 'build/hook/%s' "$1" ;;
     "$L_DESK_EXE") printf 'build/desk/%s' "$1" ;;
     "$K_SEAT_EXE") printf 'build/seat/%s' "$1" ;;
+    "$K_INTAKE_EXE") printf 'build/intake/%s' "$1" ;;
     *) printf 'build/devlaunch/%s' "$1" ;;
   esac
 }
@@ -435,9 +440,10 @@ steps() {
   say "  $(cmdline cp -- "$ROOT/build/go-toolchain" "$_T/build/go-toolchain") (when it exists)"
   # shellcheck disable=SC2086
   say "  $(cmdline make -C "$_T" $MAKE_TARGETS)"
-  say "  $(cmdline mkdir -p "$_T/build/hook" "$_T/build/seat")"
+  say "  $(cmdline mkdir -p "$_T/build/hook" "$_T/build/seat" "$_T/build/intake")"
   say "  cd $(cmdline "$_T") && $(cmdline CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o "$(place "$L_HOOK_EXE")" "./cmd/$L_HOOK_EXE")"
   say "  cd $(cmdline "$_T") && $(cmdline CGO_ENABLED=0 sh scripts/go-tool.sh build -trimpath -o "$(place "$K_SEAT_EXE")" "./cmd/$K_SEAT_EXE")"
+  say "  cd $(cmdline "$_T") && $(cmdline CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o "$(place "$K_INTAKE_EXE")" "./cmd/$K_INTAKE_EXE")"
   say "step 5: the build information of each executable, and the manifest $_T/MANIFEST (sha256sum of each, in order)"
   say "step 6: the lead guard, then the stage; a loaded $L_UNIT_PREFIX* unit, or an answer without the end line '$LEADS_END', refuses (leads-loaded, leads-unknown) unless --end-leads: the install's restart of the running dev daemon ends every running lead, and deploy.sh stops no lead"
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" "$LEADS_CMD")"
@@ -451,7 +457,7 @@ steps() {
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" sudo -n "$HELPER_ON_HOST" install)"
   say "step 8: the stage's clean-up, best effort"
   say "  $(cmdline ssh -T -o BatchMode=yes "$_H" "$CLEAN_CMD")"
-  say "step 9: the summary: the commit, HOST, the eleven hashes and what is now pinned"
+  say "step 9: the summary: the commit, HOST, the twelve hashes and what is now pinned"
 }
 
 # --- the self-test ------------------------------------------------------------
@@ -472,7 +478,7 @@ self_test() {
   say 'names:'
   for _v in L_LIB L_CONFIG L_WAIVER L_DIGESTS L_DAEMON_EXE L_HOLDER_EXE L_LAUNCHER_EXE L_HOME_EXE L_PROBE_EXE L_HOOK_EXE L_DESK_EXE L_WITNESS_EXE \
     L_RENDER_EXE L_RENDER_WITNESS_EXE L_DAEMON_UNIT L_HOME_UNIT L_LAUNCHER_UNIT L_RENDER_UNIT L_RENDER_WITNESS_UNIT L_RENDER_EGRESS_UNIT L_START_WORDS K_DEV_TAG K_HELPER K_STAGE \
-    K_SEAT_EXE K_SEAT_UNIT K_SEAT_PATH K_SEAT_PLATFORM; do
+    K_SEAT_EXE K_SEAT_UNIT K_SEAT_PATH K_SEAT_PLATFORM K_INTAKE_EXE; do
     eval "say \"  $_v=\$$_v\""
   done
   say 'executables, in order, and where the build puts them:'
@@ -497,6 +503,8 @@ self_test() {
     st_case "$(kind "$_n")" dev "$_n is judged as a dev executable"
     st_case "$(place "$_n")" "build/devlaunch/$_n" "$_n is built into the dev build folder"
   done
+  st_case "$(kind "$K_INTAKE_EXE")" shared 'the intake is judged as a shared executable, so a tag refuses it'
+  st_case "$(place "$K_INTAKE_EXE")" "build/intake/$K_INTAKE_EXE" 'the intake is built into its own folder'
 
   # The seat is judged by its Go build information, here over files that exist
   # (the self-test writes none): a shell script, this script, an empty file and
@@ -569,6 +577,8 @@ self_test() {
   st_case "${_r%%:*}" smoke 'an install reply without the seat installed line'
   _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^installed $L_WITNESS_EXE ")")
   st_case "${_r%%:*}" smoke 'an install reply without the dev witness installed line'
+  _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^installed $K_INTAKE_EXE ")")
+  st_case "${_r%%:*}" smoke 'an install reply without the intake installed line'
   _r=$(judge_install 0 "$_s" "$_hs" "$(printf '%s' "$_head${NL}pin waiver written${NL}$_units${NL}$_tail" | grep -v "^unit $K_SEAT_UNIT ")")
   st_case "${_r%%:*}" smoke 'an install reply without the seat unit line'
   for _n in "$L_RENDER_EXE" "$L_RENDER_WITNESS_EXE"; do
@@ -629,9 +639,10 @@ run() {
   fi
   # shellcheck disable=SC2086
   make -C "$TMPTREE" $MAKE_TARGETS >&2 || refuse build "make $MAKE_TARGETS failed"
-  mkdir -p -- "$TMPTREE/build/hook" "$TMPTREE/build/seat" || refuse build 'cannot make the hook and seat folders'
+  mkdir -p -- "$TMPTREE/build/hook" "$TMPTREE/build/seat" "$TMPTREE/build/intake" || refuse build 'cannot make the hook, seat and intake folders'
   (cd "$TMPTREE" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o "$(place "$L_HOOK_EXE")" "./cmd/$L_HOOK_EXE") >&2 || refuse build 'the hook did not build'
   (cd "$TMPTREE" && CGO_ENABLED=0 sh scripts/go-tool.sh build -trimpath -o "$(place "$K_SEAT_EXE")" "./cmd/$K_SEAT_EXE") >&2 || refuse build 'the seat did not build'
+  (cd "$TMPTREE" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o "$(place "$K_INTAKE_EXE")" "./cmd/$K_INTAKE_EXE") >&2 || refuse build 'the intake did not build'
 
   say "step 5: the build information of each executable, and the manifest"
   MAN='' HASHES='' FILES=''
