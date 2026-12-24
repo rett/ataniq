@@ -1363,10 +1363,12 @@ ports' offers and the card list's last answer), without a call of the gate and
 without the banner of an open control window, whose state may need a read. The
 session is looked at and not marked used, so the page does not extend it. The
 section is that of the address. A section that is not offered has no link, so
-its problem page has no `aria-current`. A public page (the status page,
-pairing, login), and a problem page without a live session (one that ended
-while the page was made, or that the answer itself ended), have no navigation,
-no skip link and no `aria-current`. Every problem page links back to the cards. A retryable GET
+its problem page has no `aria-current`. That holds where the gate's hello is
+known (`GateOffers`); on a port without it the Projects link follows the last
+card list's answer and can stay until the next card list. A public page (the
+status page, pairing, login), and a problem page without a live session (one
+that ended while the page was made, or that the answer itself ended), have no
+navigation, no skip link and no `aria-current`. Every problem page links back to the cards. A retryable GET
 (busy, unreachable, a card or a conversation changed during the read, or
 rate-limited) also offers
 "Try this page again", a fresh read of the same address. The page inventory and `nav_test.go` hold every page to
