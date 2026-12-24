@@ -768,7 +768,8 @@ interrupt. Once the start is released, the part writes one journal line,
 
 The status says `takes_interrupt` while the part is on: from the released
 start until the start is judged unsuccessful or the session ends. The holder
-looks at this again right before it writes. The key takes the input lock, as a
+looks at this again right before it writes. The status also stops saying it
+when the lead's input is broken, which never mends. The key takes the input lock, as a
 send does, so it never lands inside a paste. The holder waits at most one
 second for the lock, and the write must be done within half a second from then.
 The lock then stays held for 150 ms more. A terminal reply and a paste start

@@ -242,7 +242,7 @@ func TestManagedInterruptHoldsTheGap(t *testing.T) {
 // interruptWait, a request that has ended, a closed session and a broken input
 // each answer that nothing was written, and write nothing. A write that ran
 // into its bound is neither of the two answers for nothing written: it is not
-// known.
+// known. It breaks the input, and the status then says no.
 func TestManagedInterruptNotWritten(t *testing.T) {
 	notWritten := func(t *testing.T, err error) {
 		t.Helper()
@@ -298,6 +298,13 @@ func TestManagedInterruptNotWritten(t *testing.T) {
 	t.Run("a write that is not known", func(t *testing.T) {
 		s, fill := intrFullSession(t)
 		p, _, _ := intrOn(s)
+		var ic serve.InjectConfig
+		if err := p.serve(&ic); err != nil {
+			t.Fatal(err)
+		}
+		if !ic.TakesInterrupt() {
+			t.Error("before the write the status does not say that the holder takes an interrupt")
+		}
 		fill()
 		began := time.Now()
 		err := p.Interrupt(context.Background())
@@ -309,6 +316,9 @@ func TestManagedInterruptNotWritten(t *testing.T) {
 		}
 		if !s.InputBroken() {
 			t.Error("the input is not broken after the write failed")
+		}
+		if ic.TakesInterrupt() {
+			t.Error("with a broken input the status says that the holder takes an interrupt")
 		}
 		notWritten(t, p.Interrupt(context.Background()))
 	})

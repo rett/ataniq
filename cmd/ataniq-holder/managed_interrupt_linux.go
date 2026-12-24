@@ -141,8 +141,13 @@ func (p *interruptPart) live() *session.Session {
 	return s
 }
 
-// takes says the holder writes the key now: the status's answer.
-func (p *interruptPart) takes() bool { return p.live() != nil }
+// takes says the holder writes the key now: the status's answer. It is no too
+// once the session's input is broken, which never mends: the session then
+// refuses every write. It takes no lock but the part's own.
+func (p *interruptPart) takes() bool {
+	s := p.live()
+	return s != nil && !s.InputBroken()
+}
 
 // Interrupt writes the key once (see the file's comment). It returns nil, one
 // of the server's two errors for nothing written, or the write's own error when
