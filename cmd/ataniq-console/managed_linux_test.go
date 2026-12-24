@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -63,13 +64,20 @@ func (f *fakeHome) HandleManaged(_ context.Context, target, op string, _ json.Ra
 	return clientapi.DirectoryListResult{Rows: slices.Clone(f.rows)}, nil
 }
 
-// wire records the operation of every line the console writes, to any home.
-type requestLog struct {
-	mu  sync.Mutex
-	ops []string
+// wireOp is one operation the console wrote, and the home it wrote it to.
+type wireOp struct {
+	home string
+	op   string
 }
 
-func (w *requestLog) seen() []string {
+// requestLog records the operation of every line the console writes, with
+// the home of the connection, in the order of the writes over all homes.
+type requestLog struct {
+	mu  sync.Mutex
+	ops []wireOp
+}
+
+func (w *requestLog) seen() []wireOp {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.Clone(w.ops)
@@ -77,7 +85,8 @@ func (w *requestLog) seen() []string {
 
 type recordingConn struct {
 	net.Conn
-	w *requestLog
+	home string
+	w    *requestLog
 }
 
 func (c recordingConn) Write(b []byte) (int, error) {
@@ -85,11 +94,42 @@ func (c recordingConn) Write(b []byte) (int, error) {
 	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 		var r clientapi.Request
 		if json.Unmarshal([]byte(line), &r) == nil {
-			c.w.ops = append(c.w.ops, r.Op)
+			c.w.ops = append(c.w.ops, wireOp{home: c.home, op: r.Op})
 		}
 	}
 	c.w.mu.Unlock()
 	return c.Conn.Write(b)
+}
+
+// judgeManagedOps judges the operations the desk sent over all its reads. The
+// console does not promise that every hello is followed by a directory
+// request: readManagedOnce (internal/consoleclient/managed.go) ends a round
+// after a hello that fails or times out, so a lone hello is allowed, and under
+// load it happens. What it promises is that a directory request to a home only
+// ever follows a hello to that home. So every op is a hello or a directory
+// list, for each home at no prefix are there more directory lists than
+// hellos, and at least one directory list was sent over all.
+func judgeManagedOps(ops []wireOp) error {
+	hellos, lists := map[string]int{}, map[string]int{}
+	total := 0
+	for _, o := range ops {
+		switch o.op {
+		case clientapi.OpHello:
+			hellos[o.home]++
+		case clientapi.OpDirectoryList:
+			lists[o.home]++
+			total++
+			if lists[o.home] > hellos[o.home] {
+				return fmt.Errorf("a directory request to %s came with no hello to it before: %v", o.home, ops)
+			}
+		default:
+			return fmt.Errorf("the desk sent %q to %s", o.op, o.home)
+		}
+	}
+	if total == 0 {
+		return fmt.Errorf("no directory request was sent: %v", ops)
+	}
+	return nil
 }
 
 // homes is a set of fake homes that can be taken down and brought back.
@@ -136,11 +176,11 @@ func (h *homes) read(ctx context.Context, authority string) consoleclient.Result
 		// The peer never reads, so the client's first write never completes.
 		defer client.Close()
 		defer peer.Close()
-		return consoleclient.ReadManaged(ctx, recordingConn{client, &h.wire})
+		return consoleclient.ReadManaged(ctx, recordingConn{client, authority, &h.wire})
 	}
 	if down || f == nil {
 		peer.Close()
-		return consoleclient.ReadManaged(ctx, recordingConn{client, &h.wire})
+		return consoleclient.ReadManaged(ctx, recordingConn{client, authority, &h.wire})
 	}
 	server := clientapi.NewManagedServer(f, clientapi.ManagedOptions{
 		ResolvePrincipal: func(context.Context, net.Conn) (clientapi.Principal, error) {
@@ -150,7 +190,7 @@ func (h *homes) read(ctx context.Context, authority string) consoleclient.Result
 	done := make(chan struct{})
 	go func() { defer close(done); server.ServeConn(ctx, peer) }()
 	defer func() { client.Close(); <-done }()
-	return consoleclient.ReadManaged(ctx, recordingConn{client, &h.wire})
+	return consoleclient.ReadManaged(ctx, recordingConn{client, authority, &h.wire})
 }
 
 func (h *homes) readCount() int {
@@ -575,31 +615,76 @@ func TestCF02(t *testing.T) {
 		}
 		// Over all the readings above, the desk asked each home for its hello
 		// and its directory and for nothing else, whatever the home lists. The
-		// console does not promise that every hello is followed by a directory
-		// request: readManagedOnce (internal/consoleclient/managed.go) ends a
-		// round after a hello that fails or times out, so a lone hello is
-		// allowed, and under load it happens. What it promises is that a
-		// directory request only ever follows a hello. The recorder keeps no
-		// home, so this is judged on one snapshot of the ops in order: every op
-		// is a hello or a directory list, at least one directory list was sent,
-		// and at no prefix are there more directory lists than hellos.
-		ops := hs.wire.seen()
-		hellos, lists := 0, 0
-		for _, op := range ops {
-			switch op {
-			case clientapi.OpHello:
-				hellos++
-			case clientapi.OpDirectoryList:
-				lists++
-				if lists > hellos {
-					t.Fatalf("a directory request came with no hello before it: %v", ops)
-				}
-			default:
-				t.Fatalf("the desk sent %q", op)
-			}
-		}
-		if lists == 0 {
-			t.Fatalf("no directory request was sent: %v", ops)
+		// recorder keeps the home of each op, and judgeManagedOps judges the
+		// order for each home on one snapshot.
+		if err := judgeManagedOps(hs.wire.seen()); err != nil {
+			t.Fatal(err)
 		}
 	})
+}
+
+// The order hello, directory list is judged for each home: one home's hello
+// does not cover a list sent to the other home.
+func TestManagedDirectoryNeedsItsHomesHello(t *testing.T) {
+	hello, list := clientapi.OpHello, clientapi.OpDirectoryList
+	e := func(op string) wireOp { return wireOp{"east", op} }
+	w := func(op string) wireOp { return wireOp{"west", op} }
+	// overAll is the rule this function replaced: no prefix with more lists
+	// than hellos, counted over both homes together.
+	overAll := func(ops []wireOp) bool {
+		hellos, lists := 0, 0
+		for _, o := range ops {
+			switch o.op {
+			case hello:
+				hellos++
+			case list:
+				lists++
+				if lists > hellos {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return lists > 0
+	}
+	for _, c := range []struct {
+		name string
+		ops  []wireOp
+		// bad is a part of the error; empty when the order is good.
+		bad string
+		// oldAllows is whether the count over both homes allowed the order.
+		oldAllows bool
+	}{
+		{"a hello and a list for each home, mixed",
+			[]wireOp{e(hello), w(hello), w(list), e(list)}, "", true},
+		{"lone hellos with one list elsewhere",
+			[]wireOp{e(hello), w(hello), e(hello), w(list)}, "", true},
+		{"hello east, list west",
+			[]wireOp{e(hello), w(list)}, "to west", true},
+		{"hello east twice, list east, list west",
+			[]wireOp{e(hello), e(hello), e(list), w(list)}, "to west", true},
+		{"a second list after one hello",
+			[]wireOp{e(hello), e(list), e(list)}, "to east", false},
+		{"another operation",
+			[]wireOp{e(hello), e(list), w(hello), w("lead.start")}, `"lead.start" to west`, false},
+		{"no list at all",
+			[]wireOp{e(hello), w(hello)}, "no directory request", false},
+		{"no op at all", nil, "no directory request", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := judgeManagedOps(c.ops)
+			switch {
+			case c.bad == "" && err != nil:
+				t.Fatalf("a good order was refused: %v", err)
+			case c.bad != "" && err == nil:
+				t.Fatalf("a bad order was allowed: %v", c.ops)
+			case c.bad != "" && !strings.Contains(err.Error(), c.bad):
+				t.Fatalf("the refusal %q does not hold %q", err, c.bad)
+			}
+			if got := overAll(c.ops); got != c.oldAllows {
+				t.Fatalf("the count over all homes says %v, the case says %v", got, c.oldAllows)
+			}
+		})
+	}
 }

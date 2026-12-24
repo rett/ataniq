@@ -30,10 +30,15 @@ const (
 	// connection's first snapshot record was written. It stays while the
 	// recorder waits a minute after the hub ended its connection, and during
 	// the next attach after a rotation until that connection writes its
-	// snapshot record or the snapshot bound ends it.
+	// snapshot record or the snapshot bound ends it. It stays too while the
+	// recorder, fallen behind, waits for the hub's fresh snapshot after a
+	// resync notice, until that snapshot record is written or the same bound
+	// ends the connection.
 	StateRecording = "recording"
-	// StateNoSnapshot: the hub gave no snapshot within the bound; the
-	// connection was ended and the recorder tries again a minute later.
+	// StateNoSnapshot: the hub gave no snapshot within the bound, whether
+	// the connection's first or the fresh one that follows a resync notice;
+	// the connection was ended, what it wrote stays, and the recorder tries
+	// again a minute later.
 	StateNoSnapshot = "no-snapshot"
 	// StateSwitchOff: the switch folder is wrong, or the project's switch
 	// file is missing, malformed, wrongly owned or a link. Nothing is
@@ -91,8 +96,9 @@ const (
 	// maxCloses is the most files that wait for the worker to close them.
 	maxCloses = 4
 	// snapshotWait is the longest a connection may go from its attach to its
-	// first snapshot record. A connection that has written none by then is
-	// ended with StateNoSnapshot and tried again after Limits.Retry.
+	// first snapshot record, and from a resync notice of the hub to the fresh
+	// snapshot record that follows it. A connection that has written none by
+	// then is ended with StateNoSnapshot and tried again after Limits.Retry.
 	snapshotWait = 30 * time.Second
 )
 
@@ -727,7 +733,11 @@ func (r *Recorder) read(c net.Conn, out chan<- stamped, quit <-chan struct{}) {
 // snapshot record is written, then recording; a connection that follows a
 // rotation (rotated) keeps recording instead. A connection that has written
 // no snapshot record within snapshotWait of its attach is ended with
-// no-snapshot, unless an Exit came first.
+// no-snapshot, unless an Exit came first. The same bound starts again at each
+// resync notice after the first snapshot record (the hub dropped output and
+// sends no more until a fresh snapshot) and ends at the next snapshot record
+// that is written; an Exit ends it, and after an Exit nothing starts it. The
+// state stays recording meanwhile.
 func (r *Recorder) connection(rotated bool) (outcome, string) {
 	hub, mine := net.Pipe()
 	if err := r.cfg.Attach(hub); err != nil {
@@ -742,7 +752,7 @@ func (r *Recorder) connection(rotated bool) (outcome, string) {
 	quit := make(chan struct{})
 	frames := make(chan stamped)
 	go r.read(mine, frames, quit)
-	c := &conn{r: r}
+	c := &conn{r: r, waiting: true}
 	// The hub is let go before the segment is closed, so a hung close never
 	// holds the hub's sender.
 	end := func() {
@@ -754,11 +764,12 @@ func (r *Recorder) connection(rotated bool) (outcome, string) {
 	defer end()
 	tick := r.clock.NewTimer(r.lim.Retry)
 	defer func() { tick.Stop() }()
-	// The bound on the first snapshot record. Once that record is written,
-	// or an Exit came, the bound's channel is nil, so a timer that fired by
-	// then never ends the connection.
+	// The bound on the first snapshot record, and again on the fresh one
+	// after a resync notice. While no snapshot record is awaited, or after
+	// an Exit, the bound's channel is nil, so a timer that fired by then
+	// never ends the connection. The deferred stop is of the current timer.
 	bound := r.clock.NewTimer(snapshotWait)
-	defer bound.Stop()
+	defer func() { bound.Stop() }()
 	boundC := bound.C()
 	for {
 		select {
@@ -779,11 +790,19 @@ func (r *Recorder) connection(rotated bool) (outcome, string) {
 			code := c.frame(fr.at, fr.f)
 			// After an Exit the session is over and no snapshot comes: the
 			// recorder waits for the connection's end, as the minute check
-			// does, and the bound no longer ends it.
-			if boundC != nil && (c.recorded || c.exit) {
+			// does, and the bound no longer ends it. Nor does it once the
+			// awaited snapshot record is written. A resync notice starts it
+			// anew, from now.
+			switch {
+			case c.exit || !c.waiting:
 				bound.Stop()
 				boundC = nil
+			case c.restart:
+				bound.Stop()
+				bound = r.clock.NewTimer(snapshotWait)
+				boundC = bound.C()
 			}
+			c.restart = false
 			if code != "" {
 				return outOff, code
 			}
@@ -815,6 +834,12 @@ type conn struct {
 	held     []stamped
 	seg      *segment
 	exit     bool
+	// waiting is true while a snapshot record is awaited: from the attach
+	// to the first one, and from a resync notice to the next one written.
+	// restart is set by a resync notice, so that the loop starts the bound
+	// anew; the loop clears it after each frame.
+	waiting bool
+	restart bool
 }
 
 // segment is one open segment file.
@@ -923,7 +948,7 @@ func (c *conn) open(size wire.Size) string {
 			}
 			if i == 0 && !c.recorded {
 				// The connection's first snapshot record is written.
-				c.recorded = true
+				c.recorded, c.waiting = true, false
 				r.setState(StateRecording)
 			}
 		}
@@ -932,8 +957,23 @@ func (c *conn) open(size wire.Size) string {
 	return StateDiskFailed
 }
 
+// resynced notes a Notice frame after the connection's first snapshot record:
+// one of reason resync means the hub dropped output and sends none until a
+// fresh snapshot, so a snapshot record is awaited again. A frame that does not
+// decode, one of another reason and any frame after an Exit change nothing.
+// The frame is judged, not its record.
+func (c *conn) resynced(f wire.Frame) {
+	if f.Type != wire.TypeNotice || !c.recorded || c.exit {
+		return
+	}
+	if n, err := wire.DecodeNotice(f.Payload); err == nil && n.Reason == wire.ReasonResync {
+		c.waiting, c.restart = true, true
+	}
+}
+
 func (c *conn) append(at time.Time, f wire.Frame) string {
 	seg := c.seg
+	c.resynced(f)
 	d := max(at.Sub(seg.first)+seg.offset, seg.last)
 	if err := seg.w.Append(leadrecord.Record{At: d, Frame: f}); err != nil {
 		if seg.bw.failed != nil {
@@ -944,6 +984,11 @@ func (c *conn) append(at time.Time, f wire.Frame) string {
 	}
 	seg.last = d
 	c.r.count(func(s *Status) { s.Records++ })
+	if f.Type == wire.TypeSnapshot && c.recorded {
+		// A fresh snapshot record is written: the wait is over. The
+		// connection's first one is noted by open.
+		c.waiting, c.restart = false, false
+	}
 	return ""
 }
 

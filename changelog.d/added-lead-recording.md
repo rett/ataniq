@@ -7,6 +7,7 @@
   `ataniq-holder: part-record: recording attaches=1 ...`, one for each new
   state that is still the newest when the line is written, and a last one
   with `final=1`, the bytes written and the bytes of the last hour, and never
-  with a path or a recorded byte. A recording that fails
-  never refuses or delays a start or changes the holder's exit status. The
-  release and canary builds are unchanged.
+  with a path or a recorded byte. A recorder that the holder never started,
+  because its start step was late, writes the one line `not-started`. A
+  recording that fails never refuses or delays a start or changes the
+  holder's exit status. The release and canary builds are unchanged.

@@ -78,9 +78,9 @@ func TestNoWaiverWithoutCanary(t *testing.T) {
 }
 
 // TestWaiverWithARecordStore gives the canary world a record store
-// (Options.Records): a current record passes assertion 10 with no waiver, and
-// a record that is missing or stale fails it, which the waiver does not
-// excuse. Without a store (the canary world) the waiver applies, as above.
+// (Options.Records): a current record passes assertion 10 with no waiver. A
+// record that is missing or stale fails it, and a lookup that fails leaves it
+// not checked; the waiver excuses neither. Without a store the waiver applies.
 func TestWaiverWithARecordStore(t *testing.T) {
 	t.Run("a current record needs no waiver", func(t *testing.T) {
 		w := newCanaryWorld(t)
@@ -129,6 +129,42 @@ func TestWaiverWithARecordStore(t *testing.T) {
 			assertNothingOpen(t, w)
 		})
 	}
+	// Assertion 10 is not checked in both of these. Only the start with no
+	// store has no record for certain.
+	t.Run("a lookup that fails is not excused", func(t *testing.T) {
+		w := newCanaryWorld(t)
+		w.opts.Records = w.rec
+		w.rec.err = errors.New("the store gave no answer")
+		st, err := w.run_()
+		var se *StepError
+		if !errors.As(err, &se) || se.Step != StepOutside {
+			t.Fatalf("error %v, want a refusal at %s", err, StepOutside)
+		}
+		if msg := err.Error(); !strings.Contains(msg, "assertion 10 (qualification-record): not checked") || strings.Contains(msg, "waived") {
+			t.Errorf("the refusal does not say assertion 10 not checked, or speaks of a waiver: %v", err)
+		}
+		if st.Waived || st.Waiver != "" || st.Child != nil {
+			t.Errorf("a refused start returned %+v", st)
+		}
+		if asks := w.rec.lookups(); len(asks) != 1 {
+			t.Errorf("the store was asked %d times, want once", len(asks))
+		}
+		if k := w.lch.kids[0]; len(k.stops) != 1 || k.closes != 1 {
+			t.Errorf("child stopped %v times, closed %d times", k.stops, k.closes)
+		}
+		assertNothingOpen(t, w)
+	})
+	t.Run("without a store the waiver applies", func(t *testing.T) {
+		w := newCanaryWorld(t)
+		w.opts.Records = nil
+		st, err := w.run_()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.Waived || st.Waiver != canaryroot.WaiverText {
+			t.Errorf("waived %v, waiver %q", st.Waived, st.Waiver)
+		}
+	})
 }
 
 // TestWaiverExcusesOnlyAssertionTen makes each other assertion fail, and then

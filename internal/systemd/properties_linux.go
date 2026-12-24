@@ -2,6 +2,7 @@ package systemd
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -9,13 +10,16 @@ import (
 // ParseProperties parses the output of "systemctl show --property=<required>"
 // into a map. required is the comma-separated list that was asked for: every
 // key must be one of them, appear once and carry "=", and every required key
-// must be present. Output longer than max bytes is refused. Values are kept as
-// printed, and an empty value is a value. The parse proves the shape of the
-// output, not that the unit is the one the caller meant.
+// must be present. A key is compared as a whole name with the list split at
+// its commas, so a key that itself holds a comma is never one of them. Output
+// longer than max bytes is refused. Values are kept as printed, and an empty
+// value is a value. The parse proves the shape of the output, not that the unit
+// is the one the caller meant.
 func ParseProperties(s, required string, max int) (map[string]string, error) {
 	if len(s) > max {
 		return nil, errors.New("show output excessive")
 	}
+	names := strings.Split(required, ",")
 	p := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSuffix(s, "\n"), "\n") {
 		key, value, ok := strings.Cut(line, "=")
@@ -25,12 +29,12 @@ func ParseProperties(s, required string, max int) (map[string]string, error) {
 		if _, ok = p[key]; ok {
 			return nil, errors.New("duplicate show property")
 		}
-		if !strings.Contains(","+required+",", ","+key+",") {
+		if !slices.Contains(names, key) {
 			return nil, errors.New("unexpected show property")
 		}
 		p[key] = value
 	}
-	for _, key := range strings.Split(required, ",") {
+	for _, key := range names {
 		if _, ok := p[key]; !ok {
 			return nil, errors.New("missing show property")
 		}

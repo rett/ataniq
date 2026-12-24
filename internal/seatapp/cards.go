@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -365,7 +366,8 @@ type (
 		Prev, Next, Back string
 		Nav              *navView
 	}
-	// Only a failed list read on the single pinned gate carries navigation.
+	// problemData is a problem page's. Nav is the row of links while the
+	// session of the request is live, and nil without one (see problemNav).
 	problemData struct {
 		Title   string
 		Message string
@@ -381,7 +383,7 @@ type (
 // It answers the problem and returns false when the bound is met.
 func (a *app) read(w http.ResponseWriter, r *http.Request, s Session) (context.Context, context.CancelFunc, bool) {
 	if !a.reads.allow(s.Credential, a.cfg.Now()) {
-		a.pageReadProblem(w, r, problemTooMany)
+		a.problem(w, r, problemTooMany)
 		return nil, nil, false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), daemonTimeout)
@@ -400,7 +402,7 @@ func (a *app) cardList(w http.ResponseWriter, r *http.Request, s Session) {
 	wp := a.watchVersion()
 	l, err := a.cfg.Daemon.List(ctx)
 	if err != nil {
-		a.pageReadProblem(w, r, readProblem(err))
+		a.problem(w, r, readProblem(err))
 		return
 	}
 	d := cardsData{Title: pageTitles["cards"], Now: a.cfg.Now(), Listing: l, Watch: wp, Push: a.push != nil}
@@ -410,21 +412,6 @@ func (a *app) cardList(w http.ResponseWriter, r *http.Request, s Session) {
 	a.projectsOffered.Store(d.Genesis)
 	d.Nav = a.newNav(navCards, d.Genesis)
 	a.render(w, "cards", http.StatusOK, d)
-}
-
-// A failed card list or rate-limited Leads page keeps its gate's links
-// without reading the daemon for a banner.
-func (a *app) pageReadProblem(w http.ResponseWriter, r *http.Request, p problem) {
-	d := p.view(r)
-	if a.mount == "" && a.cfg.GateOffers != nil {
-		switch r.Pattern {
-		case "GET /cards/{$}":
-			d.Nav = a.cfg.GateOffers().links(navCards)
-		case "GET /leads/{$}", "GET /leads/{kind}/{key}":
-			d.Nav = a.cfg.GateOffers().links(navLeads)
-		}
-	}
-	a.render(w, "problem", p.status, d)
 }
 
 // cardPage answers GET /cards/{id}: one card, read-only.
@@ -545,7 +532,38 @@ func (a *app) problem(w http.ResponseWriter, r *http.Request, p problem) {
 func (a *app) problemBanner(w http.ResponseWriter, r *http.Request, p problem, standIn bool) {
 	d := p.view(r)
 	d.StandIn = standIn
+	d.Nav = a.problemNav(r)
 	a.render(w, "problem", p.status, d)
+}
+
+// problemNav is the row of links of a problem page: nil without a live
+// session, or for an address of no section. It is built from what the app
+// already knows, the gate's last hello or the ports' offers, so a problem
+// page calls no port for it and has no banner (newNav may read the desk's
+// state for one). The session is only looked at: a page that failed does not
+// extend it. The section comes from the address and not from the route's
+// pattern, which is empty for an address the guard refuses before the mux.
+func (a *app) problemNav(r *http.Request) *navView {
+	if _, _, live := a.sess.look(cookieValue(r, SessionCookie+a.cookieSuffix)); !live {
+		return nil
+	}
+	var section string
+	switch p := r.URL.Path; {
+	case strings.HasPrefix(p, cardsPath):
+		section = navCards
+	case strings.HasPrefix(p, projectsPath):
+		section = navProjects
+	case strings.HasPrefix(p, "/leads/"):
+		section = navLeads
+	case strings.HasPrefix(p, controlPath):
+		section = navControl
+	default:
+		return nil
+	}
+	if a.cfg.GateOffers != nil {
+		return a.cfg.GateOffers().links(section)
+	}
+	return &navView{Current: section, Projects: a.projectsOffered.Load(), Leads: a.chatOffered(), Control: a.controlOffered()}
 }
 
 func (p problem) view(r *http.Request) problemData {

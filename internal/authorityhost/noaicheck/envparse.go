@@ -263,7 +263,15 @@ func wordsCost(ws []srcWord) int64 {
 	return n
 }
 
+// add records the variable n, which the file sets or passes on: a
+// provider-key name is kept, and ZDOTDIR makes the file bad, since zsh then
+// reads its startup files from a folder the check does not look in. It is
+// given the names of environment files, .pam_environment and units, and in a
+// shell file those of an assignment, export and the declarations, env,
+// setenv, fish's set and an assigning expansion (${NAME:=...}). What
+// "read NAME" and "printf -v NAME" set is not found.
 func (r *envParse) add(n string) {
+	r.bad = r.bad || n == "ZDOTDIR"
 	if !validName(n) || !ProviderKeyName(n) {
 		return
 	}
@@ -666,8 +674,9 @@ type shLexer struct {
 	i        int
 	bad      bool
 	heredocs []heredoc
-	m        *parseMeter // never nil
-	depth    int         // the expansions open (see group)
+	m        *parseMeter  // never nil
+	depth    int          // the expansions open (see group)
+	assigned func(string) // called with the name each assigning expansion sets (see assigningName)
 }
 
 type heredoc struct {
@@ -865,6 +874,9 @@ func (l *shLexer) expansion(i int) int {
 	case '(':
 		return l.group(i+1, '(', ')')
 	case '{':
+		if n := assigningName(l.s[i+2:]); n != "" {
+			l.assigned(n)
+		}
 		return l.group(i+1, '{', '}')
 	case '\'':
 		for j := i + 2; j < len(l.s); j++ {
@@ -879,6 +891,22 @@ func (l *shLexer) expansion(i int) int {
 		return len(l.s)
 	}
 	return i + 1
+}
+
+// assigningName returns the variable an expansion sets, given the text after
+// its "${": NAME of ${NAME=...}, ${NAME:=...} and zsh's ${NAME::=...}; ""
+// for any other expansion.
+func assigningName(s string) string {
+	j := 0
+	for j < len(s) && ident(s[j]) {
+		j++
+	}
+	for _, op := range []string{"=", ":=", "::="} {
+		if strings.HasPrefix(s[j:], op) {
+			return s[:j]
+		}
+	}
+	return ""
 }
 
 // group skips from the opening byte at i to its matching close, over
@@ -934,6 +962,19 @@ var shReserved = map[string]bool{
 	"while": true, "until": true, "esac": true, "{": true, "}": true, "!": true, "time": true,
 }
 
+// fishReserved are fish's own words of that kind: "set -q X; or set -gx X v"
+// sets X.
+var fishReserved = map[string]bool{"and": true, "or": true, "not": true, "begin": true}
+
+// fishSetsNothing reports whether the flag of fish's set makes it a query or
+// an erasure: --query, --erase, or a q or e among short flags (-gq).
+func fishSetsNothing(flag string) bool {
+	if strings.HasPrefix(flag, "--") {
+		return flag == "--query" || flag == "--erase"
+	}
+	return strings.ContainsAny(flag, "qe")
+}
+
 // srcWord is the path word of a "." or "source" command: its text with
 // quotes removed and expansions kept as written, and whether it holds an
 // expansion (a word without one is a literal path, "$" and all). A command
@@ -957,7 +998,11 @@ type forList struct {
 // the names of the assignments at the start of a command (NAME=value
 // cmd ... included), the names that export, declare, typeset, readonly
 // and env set, the first argument of setenv (csh) and, in a fish file, of
-// set. A value is never read for names.
+// set (not of a query or an erasure, set -q and set -e, which set
+// nothing), and the names an assigning expansion sets (${NAME:=...}, wherever it
+// is expanded). A value is not read for names otherwise. "builtin" and
+// "command" are passed over with their flags, and the command after them is
+// read as if they were not there; "command -v" and "command -V" run none.
 //
 // A function body (NAME() { ... }, function NAME { ... }) is followed by
 // its braces: local, declare and typeset in it declare the function's own
@@ -966,10 +1011,17 @@ type forList struct {
 // sets the login's variable, and an exported one reaches every program the
 // function starts); then each name they assign is kept. readonly in a
 // function sets a global, so each name it assigns is kept too. A local
-// outside a function (an error in bash) and a declare, typeset or
-// readonly whose name is an expansion are passed over. An export whose
-// name is an expansion, an unclosed quote or substitution, or a
-// here-document that never ends is syntax the check cannot parse.
+// outside a function (an error in bash) is passed over, and so is a
+// declare, typeset, readonly or local whose name is an expansion, unless
+// -x exports it. An export, or a declaration with -x, whose name is an
+// expansion, an unclosed quote or substitution, or a here-document that
+// never ends is syntax the check cannot parse.
+//
+// A command that changes what a glob matches (shopt, setopt, unsetopt and
+// set -o or +o with an option of changesGlob, an assignment to GLOBIGNORE),
+// or may, because the option it names is an expansion, is syntax the check
+// cannot parse too, and so are an eval with an argument and a setting of
+// ZDOTDIR (see add).
 //
 // The value given to PATH (PATH=..., PATH+=..., export PATH=..., csh's
 // setenv PATH ...) is returned split into its elements (paths, see
@@ -997,7 +1049,7 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 	if m == nil {
 		m = &parseMeter{}
 	}
-	l := &shLexer{s: data, m: m}
+	l := &shLexer{s: data, m: m, assigned: r.add}
 	const (
 		argNone = iota
 		argExport
@@ -1017,11 +1069,19 @@ func parseShell(r *envParse, data string, fish bool, funcs map[string]bool, m *p
 		argFuncDecl
 		argEval    // eval: what it runs is not read
 		argGlobOpt // shopt, setopt, unsetopt: an option that changes a glob
-		argSetOpt  // set (not fish's): the same, an expansion allowed
+		argSetOpt  // set (not fish's): the same, an expansion bad only as the name after -o (see setAt)
+	)
+	const (
+		setOption = iota // the next word of set may be an option
+		setName          // it is the name of the option an -o or +o sets
+		setRest          // it is a positional parameter, and so are the ones after it
 	)
 	cmdPos, args, redirect, here, strip := true, argNone, false, false, false
-	declFlag := false // a function's declaration is global or exported (argFuncDecl)
-	cond := false     // in a [[ ... ]] conditional
+	declFlag := false  // a function's declaration is global or exported (argFuncDecl)
+	declX := false     // a declaration has -x (argDeclare, argFuncDecl)
+	setAt := setOption // what the next word of a set is (argSetOpt)
+	cond := false      // in a [[ ... ]] conditional
+	prefix := ""       // the "builtin" or "command" read before the command word
 	// set records the name n a word assigns or exports, and the value it
 	// gives PATH or XDG_CONFIG_HOME.
 	set := func(n string, w shWord, fn string) {
@@ -1089,6 +1149,9 @@ loop:
 			cond = false
 		}
 		if op != "" {
+			if !strings.ContainsAny(op, "<>") {
+				prefix = "" // any operator but a redirection ends the command
+			}
 			switch op {
 			case "<<", "<<-":
 				here, strip = true, op == "<<-"
@@ -1158,7 +1221,7 @@ loop:
 				set(w.assign, w, fn())
 				continue
 			}
-			if !w.exp && shReserved[w.lit] {
+			if !w.exp && (shReserved[w.lit] || (fish && fishReserved[w.lit])) {
 				continue
 			}
 			if !w.exp && w.lit == "[[" {
@@ -1166,10 +1229,22 @@ loop:
 				continue
 			}
 			cmdPos, args = false, argNone
+			declX, setAt = false, setOption
 			if w.exp {
 				continue
 			}
+			if prefix != "" && strings.HasPrefix(w.lit, "-") {
+				// The command word is still to come, but for command -v and
+				// -V, which only look one up.
+				cmdPos = prefix != "command" || !strings.ContainsAny(w.lit, "vV")
+				continue
+			}
 			hdr, name = 1, w.lit // NAME of NAME ( ) { ... }, when "(" follows
+			if w.lit == "builtin" || w.lit == "command" {
+				prefix, cmdPos = w.lit, true
+				continue
+			}
+			prefix = ""
 			if funcs[w.lit] {
 				args = argPathCall
 			}
@@ -1216,13 +1291,16 @@ loop:
 		switch args {
 		case argExport, argDeclare:
 			if !w.exp && (strings.HasPrefix(w.lit, "-") || strings.HasPrefix(w.lit, "+")) {
+				if w.lit[0] == '-' && strings.Contains(w.lit, "x") {
+					declX = true
+				}
 				continue
 			}
 			n, known := w.name()
 			switch {
 			case known:
 				set(n, w, fn())
-			case args == argExport:
+			case args == argExport || declX:
 				r.bad = true
 			}
 		case argFuncDecl:
@@ -1233,10 +1311,17 @@ loop:
 				if strings.ContainsAny(w.lit[1:], "gx") {
 					declFlag = true
 				}
+				if strings.Contains(w.lit, "x") {
+					declX = true
+				}
 				continue
 			}
-			if n, known := w.name(); declFlag && known && strings.Contains(w.lit, "=") {
+			n, known := w.name()
+			switch {
+			case known && declFlag && strings.Contains(w.lit, "="):
 				set(n, w, fn())
+			case !known && declX:
+				r.bad = true
 			}
 		case argEnv:
 			if w.assign != "" {
@@ -1244,6 +1329,9 @@ loop:
 			}
 		case argFirst, argSetenv:
 			if !w.exp && strings.HasPrefix(w.lit, "-") {
+				if args == argFirst && fishSetsNothing(w.lit) {
+					args = argNone
+				}
 				continue
 			}
 			if !w.exp {
@@ -1274,8 +1362,21 @@ loop:
 			r.bad = true // a command the check does not read, which can set anything
 			args = argNone
 		case argGlobOpt, argSetOpt:
-			if (w.exp && args == argGlobOpt) || changesGlob(w.lit) {
+			if (w.exp && (args == argGlobOpt || setAt == setName)) || changesGlob(w.lit) {
 				r.bad = true
+			}
+			// Where a set is in its words: its options come first, up to a
+			// "--" or a word that is none. An expansion may be an option.
+			flag := !w.exp && len(w.lit) > 1 && (w.lit[0] == '-' || w.lit[0] == '+')
+			switch {
+			case setAt == setRest || w.lit == "--":
+				setAt = setRest
+			case flag && strings.Contains(w.lit, "o"):
+				setAt = setName
+			case flag || w.exp || setAt == setName:
+				setAt = setOption
+			default:
+				setAt = setRest
 			}
 		case argSource:
 			// A '(' right after the word is a glob qualifier (zsh) or an

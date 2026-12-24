@@ -201,7 +201,7 @@ func init() {
 		}
 		greet := func(c *net.UnixConn) error { return peercred.SendCredentials(c, []byte(daemonGreeting)) }
 		old := greetingTimeout
-		greetingTimeout = 200 * time.Millisecond
+		greetingTimeout = time.Second // a pause of the test must not end a greeting that is there
 		t.Cleanup(func() { greetingTimeout = old })
 		for _, tc := range []struct {
 			name   string

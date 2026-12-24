@@ -842,18 +842,39 @@ func (h *holder) outside() error {
 		h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartJudged})
 		return nil
 	}
-	why := problemText(problems)
-	for _, r := range full.Results {
-		if r.Number == 10 && r.Status != assert.StatusOK {
-			return refused(wire.StartNotQualified, "assertion 10 is not ok"+why)
+	reason, words := refusalReason(full, inside, h.spec, problems)
+	return refused(reason, words+problemText(problems))
+}
+
+// refusalReason chooses the reason, and its words, of a start that managedJudge
+// refused: problems is what it gave for the whole report full, whose first
+// inside results are the probe's. It is called only when there are problems and
+// gives a refusal in every case, so it cannot allow a start.
+//
+// not-qualified means that assertion 10 is itself a problem: a result of it is
+// not ok, and managedJudge gives fewer problems for a copy of the report in
+// which every result of assertion 10 is ok and nothing else is changed. A
+// result of it that the build excuses adds no problem, so the reason is then
+// that of the check that refused the start.
+func refusalReason(full assert.Report, inside int, spec assert.Spec, problems []string) (reason wire.StartReason, words string) {
+	passed, open := full, false
+	passed.Results = slices.Clone(full.Results)
+	for i := range passed.Results {
+		if r := &passed.Results[i]; r.Number == 10 && r.Status != assert.StatusOK {
+			r.Status, open = assert.StatusOK, true
+		}
+	}
+	if open {
+		if _, rest := managedJudge(passed, spec); len(rest) < len(problems) {
+			return wire.StartNotQualified, "assertion 10 is not ok"
 		}
 	}
 	for _, r := range full.Results[:inside] {
 		if r.Status == assert.StatusFailed {
-			return refused(wire.StartInsideFailed, "an inside check failed"+why)
+			return wire.StartInsideFailed, "an inside check failed"
 		}
 	}
-	return refused(wire.StartOutsideFailed, "the outside checks do not allow the start"+why)
+	return wire.StartOutsideFailed, "the outside checks do not allow the start"
 }
 
 // maxProblemText bounds the text of the judgement's problems that a refusal

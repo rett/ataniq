@@ -109,10 +109,31 @@ type sessions struct {
 	// seq counts the decisions marked sent, so that a read can tell one
 	// marked after it began (see decide.go).
 	seq uint64
+	// ended are the challenges of the decisions that sessions removed under
+	// the lock still had pending, for unlock to release.
+	ended []string
+
+	// release, when set, is told the id of each such challenge, once and
+	// without the lock held. It is set before the first use and not changed.
+	release func(id string)
 }
 
 func newSessions(now func() time.Time) *sessions {
 	return &sessions{now: now, m: map[tokenKey]*session{}}
+}
+
+// unlock releases the lock, and then the challenges of the sessions that were
+// removed under it. Every method that can call drop unlocks through it.
+func (ss *sessions) unlock() {
+	ended := ss.ended
+	ss.ended = nil
+	ss.mu.Unlock()
+	if ss.release == nil {
+		return
+	}
+	for _, id := range ended {
+		ss.release(id)
+	}
 }
 
 // live reports whether s is still live at now.
@@ -128,7 +149,7 @@ func (ss *sessions) get(value string) (Session, bool) {
 		return Session{}, false
 	}
 	ss.mu.Lock()
-	defer ss.mu.Unlock()
+	defer ss.unlock()
 	s, ok := ss.m[k]
 	if !ok {
 		return Session{}, false
@@ -147,8 +168,9 @@ func (ss *sessions) get(value string) (Session, bool) {
 // look returns the session of a cookie value like get, and does not mark it
 // used: a request that only looks never extends the session's idle time. A
 // session past its idle time or its age is removed and is not returned. The
-// watch poll is its only caller (the hint stream uses lookUntil). gone is
-// closed when the session ends.
+// watch poll, the Leads pages, the directory pages and a problem page's
+// navigation use it (the hint stream uses lookUntil). gone is closed when the
+// session ends.
 func (ss *sessions) look(value string) (s Session, gone <-chan struct{}, ok bool) {
 	s, gone, _, ok = ss.lookUntil(value)
 	return s, gone, ok
@@ -163,7 +185,7 @@ func (ss *sessions) lookUntil(value string) (s Session, gone <-chan struct{}, un
 		return Session{}, nil, time.Time{}, false
 	}
 	ss.mu.Lock()
-	defer ss.mu.Unlock()
+	defer ss.unlock()
 	cur, ok := ss.m[k]
 	if !ok {
 		return Session{}, nil, time.Time{}, false
@@ -182,7 +204,7 @@ func (ss *sessions) lookUntil(value string) (s Session, gone <-chan struct{}, un
 // time or its age is removed.
 func (ss *sessions) liveUntil(k tokenKey) (until time.Time, ok bool) {
 	ss.mu.Lock()
-	defer ss.mu.Unlock()
+	defer ss.unlock()
 	cur, ok := ss.m[k]
 	if !ok {
 		return time.Time{}, false
@@ -238,10 +260,16 @@ func (ss *sessions) holdWatch(k tokenKey) (kick <-chan struct{}, release func(),
 	}, true
 }
 
-// drop removes the session of k and tells its held poll. The caller holds
-// the lock.
+// drop removes the session of k, tells its held poll, and notes the challenge
+// of its pending decision, whose answer can no longer be sent. A decision that
+// was taken is no longer the session's (see takeDecision), so its challenge is
+// never noted. The caller holds the lock and lets it go with unlock, which
+// releases what was noted.
 func (ss *sessions) drop(k tokenKey) {
 	if s, ok := ss.m[k]; ok {
+		if s.decision != nil {
+			ss.ended = append(ss.ended, s.decision.challengeID)
+		}
 		close(s.gone)
 		delete(ss.m, k)
 	}
@@ -251,7 +279,7 @@ func (ss *sessions) drop(k tokenKey) {
 // with the table still full, the one used least recently goes.
 func (ss *sessions) add(k tokenKey, s Session) {
 	ss.mu.Lock()
-	defer ss.mu.Unlock()
+	defer ss.unlock()
 	now := ss.now()
 	for key, old := range ss.m {
 		if !old.live(now) {
@@ -283,7 +311,7 @@ func (ss *sessions) end(value string) {
 	}
 	ss.mu.Lock()
 	ss.drop(k)
-	ss.mu.Unlock()
+	ss.unlock()
 }
 
 // endCredential removes every session that the credential of raw id
@@ -295,7 +323,7 @@ func (ss *sessions) endCredential(credentialID []byte) {
 		return
 	}
 	ss.mu.Lock()
-	defer ss.mu.Unlock()
+	defer ss.unlock()
 	for k, s := range ss.m {
 		if bytes.Equal(s.CredentialID, credentialID) {
 			ss.drop(k)
