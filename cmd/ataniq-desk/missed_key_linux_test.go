@@ -489,6 +489,67 @@ func TestDeskFirstKeyWaits(t *testing.T) {
 			}
 			synctest.Wait()
 			l.check("nothing is lost", false)
+			// It blocks no later key either, also when it came first.
+			later := *s
+			l.show(&later)
+			l.press(l.typed('z', nil))
+			l.check("the z waits", false)
+			l.press(l.typed('L', nil))
+			l.check("the L waits", true)
+			if k := <-l.actions; k.key != 'L' || k.screen != &later {
+				t.Fatalf("the worker took %q, want L", k.key)
+			}
+			synctest.Wait()
+			l.check("the L is taken", false)
+		})
+	})
+	// The x is dropped behind the j. The read then closes the window, so the new
+	// screen retires the j and offers no x: the note is for the j again.
+	t.Run("j then x, the window closes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			f.steady = time.Now()
+			addOtherLead(f)
+			w := f.worker()
+			w.press('w')
+			f.approveWorkerWindow(w)
+			l := w.loopOver()
+			before := f.requestIndex()
+			resume := l.holdRead(f)
+			l.press(l.typed('j', nil))
+			l.press(l.typed('x', nil))
+			l.check("both typed", true)
+			f.set(func() { f.epoch = 0 })
+			resume()
+			if line := l.line(8); strings.Contains(line, "x stop") || !strings.Contains(line, "j/k select") {
+				t.Fatalf("the window did not close: %q", line)
+			}
+			l.check("the j is dropped", true)
+			time.Sleep(5 * time.Second)
+			synctest.Wait()
+			if line := l.line(2); !strings.HasPrefix(line, "1/2   tools/lead") {
+				t.Errorf("selection %q: the j acted on a later screen", line)
+			}
+			f.checkOperations(before)
+		})
+	})
+	// An arrow key decodes to no key. Without a prompt it cancels nothing.
+	t.Run("j then an arrow key", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := newControlPeer(t)
+			f.steady = time.Now()
+			addOtherLead(f)
+			l := f.worker().loopOver()
+			resume := l.holdRead(f)
+			l.types("j")
+			l.types("\x1b[A")
+			l.check("the j still waits", true)
+			resume()
+			time.Sleep(5 * time.Second)
+			synctest.Wait()
+			if line := l.line(2); !strings.HasPrefix(line, "2/2   other/lead") {
+				t.Errorf("selection %q, want one move", line)
+			}
 		})
 	})
 }

@@ -442,11 +442,13 @@ in the flush still belongs to the preceding prompt. If continuous input prevents
 the flush from finishing, the desk cancels the confirmation and retries the flush. Type the key after its
 prompt appears. A key read before the desk is ready for it waits, for that
 same screen only. A new screen discards it. A resize notice or the end of the
-prompt also discards a key that was typed at a prompt. Only a cancelling key or
-the same key again takes the place of a key that waits, unless a resize, a newer
-paint or a terminal that is too small stops it first. Another key is dropped: the
-first one acts, and an `x` typed after a `j` cannot act on the row that the `j`
-leaves. The desk re-reads the selection, count,
+prompt also discards a key that was typed at a prompt. Only the same key again
+or, at a prompt, a cancelling key takes the place of a key that waits and would do
+something, unless a resize, a newer paint or a terminal that is too small stops it
+first. Another key is dropped, an arrow key too: the first one acts, and an `x`
+typed after a `j` cannot act on the row that the `j` leaves. A waiting key that
+would do nothing on its screen gives its place to any key.
+The desk re-reads the selection, count,
 epoch and capabilities before submitting. It publishes the result of those
 reads and clears the confirmation before waiting for the receipt. Every read,
 including the one after a card request, closes a pane whose target, launch or
@@ -474,7 +476,8 @@ If it stays after the read, a key was dropped and the desk sent nothing for it:
 press that key again. Pressing the same key while it still waits is safe. The
 second takes the place of the first, and the desk acts once. If you typed another
 key while the first one waited, the note stays after the first one acted, as long
-as the other key would do something on the screen that follows. On the compose
+as the other key would do something on the screen that follows. If a new screen
+dropped both keys, the note shows when either would do something there. On the compose
 screen, typing on drops a Ctrl-S or Ctrl-X that still waits, so that no review
 opens while you type. The text stays in the draft and the note stays: press the
 key again when you are done.

@@ -1117,22 +1117,24 @@ func TestDeskHeldKeyRetired(t *testing.T) {
 		return func(d *armedDeskPTY) { d.sigs <- sig }
 	}
 	for name, tc := range map[string]struct {
-		plain   bool // no prompt is open
-		resized bool // the terminal was resized at the prompt before
-		keys    string
+		plain   bool     // no prompt is open
+		resized bool     // the terminal was resized at the prompt before
+		keys    []string // one read each
 		instant func(*armedDeskPTY)
 		want    byte
 		resizes uint64
 		ends    bool
 	}{
-		"nothing happens":          {keys: "y", instant: func(*armedDeskPTY) {}, want: 'y'},
-		"prompt cancelled":         {keys: "y", instant: func(d *armedDeskPTY) { d.prompt.generation.cancelled.Store(true) }, want: none},
-		"resize pending":           {keys: "y", instant: signal(syscall.SIGWINCH), want: none, resizes: 1},
-		"hangup pending":           {keys: "y", instant: signal(syscall.SIGHUP), want: none, ends: true},
-		"plain key, resize":        {plain: true, keys: "L", instant: signal(syscall.SIGWINCH), want: 'L', resizes: 1},
-		"cancel":                   {keys: "yn", instant: func(*armedDeskPTY) {}, want: 0},
-		"cancel after a resize":    {resized: true, keys: "yn", instant: func(*armedDeskPTY) {}, want: 0},
-		"cancel, a resize pending": {keys: "yn", instant: signal(syscall.SIGWINCH), want: 0, resizes: 1},
+		"nothing happens":          {keys: []string{"y"}, instant: func(*armedDeskPTY) {}, want: 'y'},
+		"prompt cancelled":         {keys: []string{"y"}, instant: func(d *armedDeskPTY) { d.prompt.generation.cancelled.Store(true) }, want: none},
+		"resize pending":           {keys: []string{"y"}, instant: signal(syscall.SIGWINCH), want: none, resizes: 1},
+		"hangup pending":           {keys: []string{"y"}, instant: signal(syscall.SIGHUP), want: none, ends: true},
+		"plain key, resize":        {plain: true, keys: []string{"L"}, instant: signal(syscall.SIGWINCH), want: 'L', resizes: 1},
+		"cancel":                   {keys: []string{"y", "n"}, instant: func(*armedDeskPTY) {}, want: 0},
+		"cancel by an arrow key":   {keys: []string{"y", "\x1b[A"}, instant: func(*armedDeskPTY) {}, want: 0},
+		"plain key, arrow key":     {plain: true, keys: []string{"L", "\x1b[A"}, instant: func(*armedDeskPTY) {}, want: 'L'},
+		"cancel after a resize":    {resized: true, keys: []string{"y", "n"}, instant: func(*armedDeskPTY) {}, want: 0},
+		"cancel, a resize pending": {keys: []string{"y", "n"}, instant: signal(syscall.SIGWINCH), want: 0, resizes: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -1150,8 +1152,8 @@ func TestDeskHeldKeyRetired(t *testing.T) {
 				}
 				d.actions <- deskKey{key: none} // the worker is not receiving yet
 				for _, key := range tc.keys {
-					d.queue(t, string(key))
-					d.keys <- d.read()
+					d.queue(t, key)
+					d.keys <- d.terminal.readKey(d.terminal.painted.Load(), make([]byte, 256))
 					synctest.Wait()
 				}
 				resizes := d.terminal.resize.Load()
