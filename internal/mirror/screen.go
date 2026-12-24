@@ -25,9 +25,12 @@ var ErrRemotePlan = errors.New("mirror: a remote fetch was given a plan that nam
 //
 // git is the mirror's git. gitDir is the staging repository, a bare
 // repository that has the mirror's objects as its alternate; a screen reads
-// it and writes nothing. refNames are the full names of the arrived refs, as
-// the lead sent them (lead text: escape a name before it is shown), sorted by
-// name; tips holds the object id of each, at the same index. known are the
+// it and writes nothing. refNames are the full names of the refs of the
+// staging repository, sorted by name: each is under the lead's namespace,
+// refs/leads/<role>/heads/<branch>, mapped by the fetch's refspec from the
+// lead's refs/heads/<branch>, and has passed the name and type checks of
+// step 7. The branch part is lead text: escape a name before it is shown.
+// tips holds the object id of each, at the same index. known are the
 // object ids of every ref that the mirror held before the fetch, in all
 // namespaces, sorted and without repeats, so that what this fetch brings new
 // is what is reachable from a tip and from none of known.
@@ -35,10 +38,15 @@ var ErrRemotePlan = errors.New("mirror: a remote fetch was given a plan that nam
 // A nil error lets the fetch go on to the move. Any other error refuses the
 // fetch: it returns an error that matches [ErrRefused] and wraps the screen's
 // own error, and the mirror is unchanged. The screen's error text becomes a
-// part of the fetch's error, so it must hold no raw lead text. A screen must
-// return when ctx ends; an error after the end of ctx is returned as the
-// fetch's time limit or as the screen's error, as for the other runs of the
-// step, and not as a refusal.
+// part of the fetch's error, so it must hold no raw lead text.
+//
+// Check runs while the fetch holds the mirror's lock, so no other fetch into
+// the mirror can start until it returns. ctx carries the fetch's time limit,
+// but the fetch cannot stop a screen: the limit covers the screen only as far
+// as the screen honours ctx, and a screen that ignores it holds the fetch and
+// the lock for as long as it runs. A screen must return when ctx ends; an
+// error after the end of ctx is returned as the fetch's time limit or as the
+// screen's error, as for the other runs of the step, and not as a refusal.
 type Screen interface {
 	Check(ctx context.Context, git gitenv.Git, gitDir string, refNames, tips, known []string) error
 }

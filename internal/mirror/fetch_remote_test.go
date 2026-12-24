@@ -386,39 +386,58 @@ func TestRemoteFetchScreenRefusal(t *testing.T) {
 	e.unchanged(t, was)
 }
 
-// blocker is a screen that calls cancel, when it is set, waits for the end of
-// ctx and returns its error.
+// blocker is a screen that runs during, when it is set, waits for the end of
+// ctx and returns ctx's error as soon as it ends. It notes that it was called
+// and whether ctx had a deadline.
 type blocker struct {
-	cancel func()
-	called bool
+	during      func()
+	called      bool
+	hasDeadline bool
 }
 
 func (b *blocker) Check(ctx context.Context, _ gitenv.Git, _ string, _, _, _ []string) error {
 	b.called = true
-	if b.cancel != nil {
-		b.cancel()
+	_, b.hasDeadline = ctx.Deadline()
+	if b.during != nil {
+		b.during()
 	}
 	<-ctx.Done()
 	return ctx.Err()
 }
 
+// screenTimeLimit is the fetch's time limit in the subtest "the time limit"
+// of TestRemoteFetchScreenContextEnds. The steps before the screen take a
+// fraction of a second on an idle machine; the limit leaves them a wide
+// margin under load. The package has no seam through which a test can end
+// the fetch's own deadline early, so the subtest waits out the whole limit.
+const screenTimeLimit = 30 * time.Second
+
 // TestRemoteFetchScreenContextEnds: a screen whose context ends ends the
 // fetch as the other runs of step 7 do, and not as a refusal: past the
 // fetch's time limit with ErrFetchTimeout, and when the caller cancels with
-// the screen's error. The mirror is as it was.
+// the screen's error. The screen runs under the mirror's lock: a second fetch
+// while it runs is ErrBusy. The mirror is as it was.
 func TestRemoteFetchScreenContextEnds(t *testing.T) {
 	t.Run("the time limit", func(t *testing.T) {
 		e := newRemoteEnv(t)
 		was := e.state0(t)
 		b := &blocker{}
 		req := e.req(b)
-		req.Limits.Timeout = 10 * time.Second
+		req.Limits.Timeout = screenTimeLimit
+		start := time.Now()
 		_, err := e.m.Fetch(context.Background(), req)
+		took := time.Since(start)
 		if !b.called {
-			t.Fatalf("the fetch did not reach the screen in its time (%v): the case proves nothing", err)
+			t.Fatalf("the fetch did not reach the screen within %v (%v): the case proves nothing", screenTimeLimit, err)
+		}
+		if !b.hasDeadline {
+			t.Error("the screen's context had no deadline")
 		}
 		if !errors.Is(err, ErrFetchTimeout) || errors.Is(err, ErrRefused) {
 			t.Errorf("Fetch = %v, want ErrFetchTimeout and no refusal", err)
+		}
+		if took < screenTimeLimit {
+			t.Errorf("the fetch ended after %v, before its time limit of %v", took, screenTimeLimit)
 		}
 		e.unchanged(t, was)
 	})
@@ -427,10 +446,17 @@ func TestRemoteFetchScreenContextEnds(t *testing.T) {
 		was := e.state0(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		b := &blocker{cancel: cancel}
+		var busy error
+		b := &blocker{during: func() {
+			_, busy = e.m.Fetch(context.Background(), e.req(&recorder{t: t}))
+			cancel()
+		}}
 		_, err := e.m.Fetch(ctx, e.req(b))
 		if !b.called {
 			t.Fatalf("the fetch did not reach the screen (%v)", err)
+		}
+		if !errors.Is(busy, ErrBusy) {
+			t.Errorf("a fetch while the screen runs = %v, want ErrBusy", busy)
 		}
 		if !errors.Is(err, context.Canceled) || errors.Is(err, ErrRefused) || errors.Is(err, ErrFetchTimeout) {
 			t.Errorf("Fetch = %v, want the cancel and no refusal", err)

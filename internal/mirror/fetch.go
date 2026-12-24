@@ -86,7 +86,10 @@ type FetchRequest struct {
 	// [Mirror.Fetch] for the steps it skips.
 	Remote bool
 	// Screen, when it is not nil, judges what arrived before it moves into
-	// the mirror, for a remote fetch and for a local one. See [Screen].
+	// the mirror, for a remote fetch and for a local one. See [Screen]. It
+	// must be a usable value, never a typed nil pointer: the fetch tells
+	// only an untyped nil interface from a screen, so a nil *T in the
+	// interface passes the check of a remote request and is called.
 	Screen Screen
 }
 
@@ -216,8 +219,9 @@ func (m *Mirror) lockPath() string { return m.path + ".lock" }
 //     refs, never their names. The staging repository must still be what this
 //     code made. Last, when the request has a [Screen], the screen judges
 //     the staging repository; its refusal is an [ErrRefused] that wraps the
-//     screen's error. Nothing has entered the mirror before the end of this
-//     step.
+//     screen's error. The screen runs under the lock, and the time limit
+//     covers it only as far as it honours ctx. Nothing has entered the
+//     mirror before the end of this step.
 //  8. The branches move from the staging repository into the mirror, in two
 //     parts. First the objects that the mirror lacks are fetched from the
 //     staging repository by object id, with no ref destination, so the fetch
