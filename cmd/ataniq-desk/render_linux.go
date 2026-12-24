@@ -142,9 +142,9 @@ func confine() error {
 }
 
 // runRenderer reads frames from in, keeps one terminal picture, and writes a
-// grid to out after each operation: a bytes, resize or reset frame, or all the
-// frames of one snapshot. Its confinement is installed before it reads the
-// first byte; if it cannot be, nothing is read and the exit code says so. A
+// grid to out after each operation: a bytes, resize, reset or scroll frame, or
+// all the frames of one snapshot. Its confinement is installed before it reads
+// the first byte; if it cannot be, nothing is read and the exit code says so. A
 // frame it refuses ends it, with no grid for that frame.
 // The log gets short fixed messages only: it is bounded by the broker and never
 // shown as text. It returns the exit code.
@@ -182,7 +182,7 @@ func runRenderer(in io.Reader, out, logw io.Writer, d renderDeps) int {
 	}
 }
 
-// picture is the renderer's one terminal.
+// picture is the renderer's one terminal and the rows that scrolled off it.
 type picture struct {
 	// rows and cols are the terminal's size: the last resize's or, after a
 	// snapshot, the snapshot's.
@@ -190,6 +190,9 @@ type picture struct {
 	// paneRows and paneCols are the last resize's, which a reset goes back to.
 	paneRows, paneCols int
 	emu                *vt.Emulator
+	// kept holds the rows that scrolled off the main screen, and which part of
+	// them and of the screen is shown.
+	kept keptRows
 }
 
 func newPicture(rows, cols int) *picture {
@@ -202,8 +205,18 @@ func newPicture(rows, cols int) *picture {
 // output: the answers go nowhere.
 func (p *picture) start() {
 	e := vt.NewEmulator(p.cols, p.rows)
-	// Only the visible screen is ever sent, so no row that scrolls off is kept.
-	e.SetScrollbackSize(0)
+	e.SetScrollbackSize(scrollWindow)
+	// The emulator cuts a repeated character (CSI n b) at two lines and two
+	// characters while it has a scrollback, and the screen would not be what it
+	// is without one. So it has none during a longer repeat, and the rows that
+	// such a repeat scrolls off are not kept.
+	e.RegisterCsiHandler('b', func(params ansi.Params) bool {
+		if n, _, _ := params.Param(0, 1); n > 2*e.Width()+2 {
+			p.harvest()
+			e.SetScrollbackSize(0)
+		}
+		return false // the emulator's own handler does the repeat
+	})
 	p.emu = e
 	go io.Copy(io.Discard, e)
 }
@@ -234,22 +247,66 @@ func (p *picture) apply(in io.Reader, f deskgrid.Frame) error {
 		p.resize(rows, cols)
 	case deskgrid.KindReset:
 		p.reset()
+	case deskgrid.KindScroll:
+		dir, pane, err := deskgrid.ParseScroll(f.Payload)
+		if err != nil {
+			return errKind
+		}
+		p.kept.scroll(dir, pane, p.rows)
 	default:
 		return errKind
 	}
 	return nil
 }
 
-func (p *picture) write(b []byte) { p.emu.Write(b) }
+// scrollWindow is the size of the emulator's scrollback, which rows only pass
+// through on their way to the kept ones: one more than are kept.
+const scrollWindow = deskgrid.MaxKept + 1
+
+// write gives the emulator output in slices and takes the rows that scrolled off
+// out of it after each. A line feed scrolls one row, so the window holds all the
+// rows of a slice; if sequences that scroll many rows at once overflow it, the
+// newest MaxKept are still there. A slice also ends after a digit and a b, which
+// may be the end of a repeat that closed the window (see start), so that the
+// output after it finds the window open again.
+func (p *picture) write(b []byte) {
+	for len(b) > 0 {
+		n := min(len(b), deskgrid.MaxKept)
+		for i, c := range b[:n] {
+			if c == 'b' && (i == 0 || b[i-1] >= '0' && b[i-1] <= '9') {
+				n = i + 1
+				break
+			}
+		}
+		p.emu.Write(b[:n])
+		p.harvest()
+		b = b[n:]
+	}
+}
+
+// harvest moves the rows that scrolled off the main screen from the emulator to
+// the kept rows, and leaves the window empty and open. The full-screen page has
+// no scrollback, so it gives none.
+func (p *picture) harvest() {
+	lines := p.emu.Scrollback().Lines()
+	for _, line := range lines[max(0, len(lines)-deskgrid.MaxKept):] {
+		p.kept.add(rowCells(len(line), line.At), p.rows)
+	}
+	// A size of zero releases the rows, which clearing would not.
+	p.emu.SetScrollbackSize(0)
+	p.emu.SetScrollbackSize(scrollWindow)
+}
 
 // restore replaces the terminal with st, at the size st has: the output that
 // follows was written for that size, and the broker clips the grid to its
-// pane. A refused state leaves the picture as it was.
+// pane. The kept rows were those of the terminal before it, so they go. A
+// refused state leaves the picture as it was.
 func (p *picture) restore(st vt.State) error {
 	if p.emu.SetState(st) != nil {
 		return errSnapshotState
 	}
 	p.rows, p.cols = st.Height, st.Width
+	p.kept = keptRows{}
 	return nil
 }
 
@@ -262,46 +319,57 @@ func (p *picture) resize(rows, cols int) {
 	}
 	p.rows, p.cols = rows, cols
 	p.emu.Resize(cols, rows)
+	p.harvest()
+	p.kept.settle(rows)
 }
 
 func (p *picture) reset() {
 	p.rows, p.cols = p.paneRows, p.paneCols
 	p.emu.Close()
+	p.kept = keptRows{}
 	p.start()
 }
 
-// grid reads the screen as a grid the broker will accept: one printable rune a
-// cell, the first rune of a cell's cluster (a rune that may not be shown is
-// the replacement character), the cell a wide rune covers left out, colours
-// from the closed set and the attributes the format has. Nothing is sent that
-// the lead could use to move the cursor, set a title, a link or a clipboard.
+// grid is the part of the lead's rows that is shown: its screen or, after a
+// scroll, an older part.
 func (p *picture) grid() *deskgrid.Grid {
-	g := &deskgrid.Grid{Rows: make([][]deskgrid.Cell, 0, p.rows)}
+	rows := make([][]deskgrid.Cell, 0, p.rows)
 	for y := range p.rows {
-		row := make([]deskgrid.Cell, 0, p.cols)
-		skip := false
-		for x := range p.cols {
-			c := p.emu.CellAt(x, y)
-			if skip {
-				skip = false
-				if c == nil || c.Content == "" {
-					continue
-				}
-			}
-			cell := deskgrid.Cell{Rune: ' '}
-			if c != nil {
-				if r, _ := utf8.DecodeRuneInString(c.Content); c.Content != "" {
-					cell.Rune = deskgrid.FilterRune(r)
-				}
-				cell.FG, cell.BG = convertColor(c.Style.Fg), convertColor(c.Style.Bg)
-				cell.Attrs = convertAttrs(c.Style)
-				skip = c.Width == 2
-			}
-			row = append(row, cell)
-		}
-		g.Rows = append(g.Rows, row)
+		rows = append(rows, rowCells(p.cols, func(x int) *uv.Cell { return p.emu.CellAt(x, y) }))
 	}
+	g := p.kept.grid(rows)
+	g.FullScreen = p.emu.IsAltScreen()
 	return g
+}
+
+// rowCells reads a row of n terminal cells as one the broker will accept: one
+// printable rune a cell, the first rune of a cell's cluster (a rune that may not
+// be shown is the replacement character), the cell a wide rune covers left out,
+// colours from the closed set and the attributes the format has. Nothing is sent
+// that the lead could use to move the cursor, set a title, a link or a clipboard.
+func rowCells(n int, at func(x int) *uv.Cell) []deskgrid.Cell {
+	row := make([]deskgrid.Cell, 0, n)
+	skip := false
+	for x := range n {
+		c := at(x)
+		if skip {
+			skip = false
+			if c == nil || c.Content == "" {
+				continue
+			}
+		}
+		cell := deskgrid.Cell{Rune: ' '}
+		if c != nil {
+			if r, _ := utf8.DecodeRuneInString(c.Content); c.Content != "" {
+				cell.Rune = deskgrid.FilterRune(r)
+			}
+			cell.FG, cell.BG = convertColor(c.Style.Fg), convertColor(c.Style.Bg)
+			cell.Attrs = convertAttrs(c.Style)
+			skip = c.Width == 2
+		}
+		row = append(row, cell)
+	}
+	return row
 }
 
 func convertColor(c color.Color) deskgrid.Color {

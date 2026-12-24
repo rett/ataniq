@@ -1,10 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"math/rand/v2"
+	"reflect"
+	"strings"
 	"testing"
 
 	"ataniq/internal/terminalconsole/deskgrid"
+	"ataniq/internal/terminalconsole/sessionpane/snapshotcodec"
 )
 
 // numberedRow is a row that says its number.
@@ -201,5 +206,158 @@ func TestKeptRowsStandStill(t *testing.T) {
 		if got := len(k.rows[0]); got != c.want {
 			t.Errorf("%v is kept as %d cells, want %d", c.row, got, c.want)
 		}
+	}
+}
+
+// scroll adds a scroll frame.
+func (f *frames) scroll(dir deskgrid.Scroll, pane int) {
+	f.t.Helper()
+	f.add(deskgrid.KindScroll, frameData(f.t)(deskgrid.ScrollPayload(dir, pane)))
+}
+
+// numberedLines is output that writes the numbered rows from first, each ended
+// by a line feed.
+func numberedLines(first, n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "row %d\r\n", first+i)
+	}
+	return b.String()
+}
+
+func TestRendererFullScreenKeepsNone(t *testing.T) {
+	const rows = 5
+	in := &frames{t: t}
+	in.resize(rows, 40)
+	in.output(numberedLines(0, 20)) // rows 0 to 15 scroll off
+	in.output("\x1b[?1049h\x1b[H" + strings.Repeat("PAGE\r\n", 100))
+	in.scroll(deskgrid.ScrollOlder, rows)
+	in.scroll(deskgrid.ScrollOlder, rows)
+	in.scroll(deskgrid.ScrollLive, rows)
+	in.output("\x1b[?1049l")
+	in.output(numberedLines(20, 1))
+	grids := renderAll(t, in, 8)
+	for i, want := range []struct {
+		kept int
+		full bool
+	}{{0, false}, {16, false}, {16, true}, {16, true}, {16, true}, {16, true}, {16, false}, {17, false}} {
+		if g := grids[i]; g.Kept != want.kept || g.FullScreen != want.full {
+			t.Errorf("grid %d: %d rows kept, full screen %v, want %+v", i, g.Kept, g.FullScreen, want)
+		}
+	}
+	if text := gridText(grids[3]); grids[3].Above == 0 || !strings.HasPrefix(text, "row 12\nrow 13\nrow 14\nrow 15\nPAGE") {
+		t.Errorf("one part up from the page, %d above:\n%s", grids[3].Above, text)
+	}
+	if first, last := rowsSpan(t, grids[4]); first != 8 || last != 12 {
+		t.Errorf("two parts up from the page: rows %d to %d", first, last)
+	}
+	if text := gridText(grids[5]); !strings.HasPrefix(text, "PAGE") {
+		t.Errorf("live again on the page:\n%s", text)
+	}
+	if text := gridText(grids[7]); text != "row 17\nrow 18\nrow 19\nrow 20\n" {
+		t.Errorf("back on the main screen:\n%s", text)
+	}
+}
+
+func TestRendererDropsRows(t *testing.T) {
+	const rows, cols = 5, 40
+	snap := snapshotOf(t, cols, rows, "RESTORED")
+	for _, up := range []bool{false, true} {
+		in := &frames{t: t}
+		in.resize(rows, cols)
+		fill := func() {
+			in.output(numberedLines(0, 30))
+			dir := deskgrid.ScrollLive
+			if up {
+				dir = deskgrid.ScrollOlder
+			}
+			in.scroll(dir, rows)
+		}
+		fill()
+		in.snapshot(snap)
+		fill()
+		in.add(deskgrid.KindReset, nil)
+		grids := renderAll(t, in, 7)
+		for _, i := range []int{2, 5} {
+			if g := grids[i]; g.Kept < 26 || (g.Above > 0) != up {
+				t.Fatalf("before: %d kept, %d above", g.Kept, g.Above)
+			}
+		}
+		for i, want := range map[int]string{3: "RESTORED\n\n\n\n", 6: "\n\n\n\n"} {
+			if g := grids[i]; g.Kept != 0 || g.Above != 0 || g.Oldest || gridText(g) != want {
+				t.Errorf("scrolled %v, grid %d: %d kept, %d above, oldest %v:\n%s", up, i, g.Kept, g.Above, g.Oldest, gridText(g))
+			}
+		}
+	}
+
+	// A snapshot that is refused, before or by the emulator, changes nothing.
+	p := newPicture(rows, cols)
+	defer p.close()
+	p.write([]byte(numberedLines(0, 30)))
+	p.kept.scroll(deskgrid.ScrollOlder, rows, rows)
+	was := p.grid()
+	if was.Kept != 26 || was.Above == 0 {
+		t.Fatalf("%d kept, %d above", was.Kept, was.Above)
+	}
+	var b bytes.Buffer
+	if err := deskgrid.WriteSnapshot(&b, append(bytes.Clone(snap), 0)); err != nil {
+		t.Fatal(err)
+	}
+	f, err := deskgrid.ReadFrame(&b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.apply(&b, f); err != errSnapshotDecode {
+		t.Fatalf("a snapshot with a byte left over: %v", err)
+	}
+	st, _, err := snapshotcodec.Decode(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Screens[1].Cells = st.Screens[1].Cells[1:]
+	if err := p.restore(st); err != errSnapshotState {
+		t.Fatalf("a state with a cell missing: %v", err)
+	}
+	if got := p.grid(); !reflect.DeepEqual(got, was) {
+		t.Errorf("a refused snapshot left %d kept, %d above:\n%s", got.Kept, got.Above, gridText(got))
+	}
+}
+
+// The screen is what an emulator that has no scrollback and gets the output
+// whole shows. A long repeat is what the scrollback would change.
+func TestRendererLiveRowsWithoutScrollback(t *testing.T) {
+	pieces := []string{
+		"plain text ", "0b1b", "漢字", "e\u0301", "\U0001F469\u200d\U0001F680", "\r\n", "\n\n\n", "\t", "x\x1b[7b",
+		"x\x1b[42b", "y\x1b[43b", "z\x1b[500b", "w\x1b[2147483646b", "\x1b[500", "b", "\x1b[3S", "\x1b[2T", "\x1b[2J", "\x1b[3J", "\x1b[H",
+		"\x1b[2;4r", "\x1b[r", "\x1b[?7l", "\x1b[?7h", "\x1b[31;1m", "\x1b[44m", "\x1b[m", "\x1b[2M", "\x1b[L", "\x1b[?1049h", "\x1b[?1049l",
+		strings.Repeat("long ", 500),
+	}
+	rnd := rand.New(rand.NewPCG(1, 2))
+	for i := range 300 {
+		var b strings.Builder
+		for range 1 + rnd.IntN(40) {
+			b.WriteString(pieces[rnd.IntN(len(pieces))])
+		}
+		p, control := newPicture(6, 20), newPicture(6, 20)
+		p.write([]byte(b.String()))
+		control.emu.SetScrollbackSize(0)
+		control.emu.Write([]byte(b.String()))
+		if got, want := p.grid(), control.grid(); !reflect.DeepEqual(got.Rows, want.Rows) || got.FullScreen != want.FullScreen {
+			t.Errorf("stream %d, %q:\n%s\nwant\n%s", i, b.String(), gridText(got), gridText(want))
+		}
+		p.close()
+		control.close()
+	}
+
+	// The rows before a long repeat and those after it are kept.
+	p := newPicture(4, 20)
+	defer p.close()
+	p.write([]byte(numberedLines(0, 10) + "x\x1b[500b\r\n" + numberedLines(10, 10)))
+	var all strings.Builder
+	for _, row := range p.kept.rows {
+		all.WriteString(gridText(&deskgrid.Grid{Rows: [][]deskgrid.Cell{row}}) + "\n")
+	}
+	if text := all.String(); !strings.HasPrefix(text, "row 0\nrow 1\n") || !strings.HasSuffix(text, "row 15\nrow 16\n") {
+		t.Errorf("kept:\n%s", text)
 	}
 }
