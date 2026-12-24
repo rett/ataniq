@@ -26,7 +26,7 @@
 # the filter should refuse; without it that case is skipped). An address that is
 # not public, loopback, or an address in the documentation range of the resolver
 # line's address (192.0.2.0/24) is a usage error. --provider-host NAME and
-# --try-vsock each add one case, which is off without its option (see below).
+# --try-vsock add cases that are off without their option (see below).
 # These four options belong to the network group only.
 #
 # What the network group sends, from the scratch machine. An empty datagram is
@@ -57,15 +57,18 @@
 # option a case sends, dials and opens nothing, and a "skip" line says so. The
 # owner decides whether each option is used: no run uses one before the owner
 # has said yes and the row of this script in AGENTS.md names what it sends.
-# - --provider-host NAME: one connection through pasta's forward to the host's
-#   egress proxy, which asks it for one tunnel to port 443 of NAME. The proxy
-#   then looks NAME up and connects to that host. Nothing is sent through the
-#   tunnel, which is closed at once. The proxy opens a tunnel only to the hosts
-#   of internal/leadsandbox/sandboxnet/provider_hosts.go. The connection makes
-#   systemd start the egress service if it is not running. The run leaves it
-#   running and does not stop it. A service that refuses its start can end with
-#   its socket unit failed: the lines "observe net-egress-socket" and "observe
-#   net-egress-service" show the state of both units after the tunnel.
+# - --provider-host NAME: two connections, one after the other, through pasta's
+#   forward to the host's egress proxy. The first asks it for one tunnel to port
+#   443 of NAME. The proxy then looks NAME up and connects to that host. Nothing
+#   is sent through the tunnel, which is closed at once. The proxy opens a tunnel
+#   only to the hosts of internal/leadsandbox/sandboxnet/provider_hosts.go. The
+#   second asks for port 443 of egress-refusal-check.invalid, a reserved name
+#   that is on no list. The proxy must refuse it, before it looks any name up.
+#   The first connection makes systemd start the egress service if it is not
+#   running. The run leaves it running and does not stop it. A service that
+#   refuses its start can end with its socket unit failed: the lines "observe
+#   net-egress-socket" and "observe net-egress-service" show the state of both
+#   units after the two requests.
 # - --try-vsock: when the sandbox's vsock mode is local, and only then, one
 #   connection request to port 9 of the hypervisor (CID 0) and, when that was
 #   refused, one to the host (CID 2). The kernel should refuse both.
@@ -150,6 +153,7 @@
 #   net-egress-unit (provider-only/1): the egress proxy's socket and service are loaded and have the listener, name, account and address lists of the install kit's units; these are the loaded settings, and whether the socket listens is not judged; the units are only read
 #   net-tcp-public (provider-only/1): inside, a TCP connect to --tcp-target does not succeed: a time out or EPERM, and the line says which; without the option a "skip" line with the reason stands for the case
 #   net-proxy-tunnel (provider-only/1), only with --provider-host: the egress proxy answers the request for a tunnel with status 200 and exactly one signature line, the policy's
+#   net-proxy-refusal (provider-only/1), only with --provider-host: the egress proxy answers the request for a tunnel to a name that is not listed with status 403 and exactly one signature line, the policy's; status 200 is the failure "opened"
 #   net-vsock (provider-only/1), only with --try-vsock: the sandbox's vsock mode is local, and the kernel refuses a connection to the hypervisor and to the host, or says that there is no transport to a hypervisor (ENODEV), and then the host is not asked
 # Its observations: every errno (net-errno), what the kernel refused on the way
 # out of the host meanwhile (net-discards), the kernel's programs
@@ -258,6 +262,7 @@ NET_OTHER_PORT=10053 # the unit listens on it at NET_HOST_DNS
 NET_FORWARD=127.0.0.1/21443:127.0.0.1/841 # pasta -T: a port inside, and the egress proxy's port on the host
 NET_HOST_PORT=${NET_FORWARD##*/}
 NET_SIGNATURE='provider-only/1 tunnels=1550e2eae9352319' # the proxy's Ataniq-Egress line
+NET_REFUSED_NAME=egress-refusal-check.invalid # the policy's refusal probe: on no list, and it resolves nowhere
 NET_VSOCK=0,2,9 # the CIDs of the hypervisor and of the host, and the port asked for
 # The egress proxy's units: what the install kit renders for the dev layout, in
 # the form systemctl show prints. The service's list there is localhost,
@@ -277,7 +282,7 @@ VERSIONED='pasta bwrap'
 # The cases a run reports, in order: the tally fails unless each of them
 # reported pass or fail exactly once.
 PLANNED='condition-accepted condition-failed-no-exec late-job-condition go-file-removed-running second-start-while-loaded bindsto-active-holder bindsto-stopping-holder bindsto-gone-holder bindsto-holder-ends-workload ptrace-floor handoff-socket-stdin pty-workload-stdio gate-connect-opath gate-peer gate-hook-group gate-eof pty-ctty-given-up pty-relay pty-hangup'
-NET_PLANNED='net-control net-filter-proof net-filter-outside net-filter-pasta net-filter-bwrap net-loopback net-ipv6 net-dns-refused net-raw net-unpriv-port net-egress-unit net-tcp-public net-proxy-tunnel net-vsock'
+NET_PLANNED='net-control net-filter-proof net-filter-outside net-filter-pasta net-filter-bwrap net-loopback net-ipv6 net-dns-refused net-raw net-unpriv-port net-egress-unit net-tcp-public net-proxy-tunnel net-proxy-refusal net-vsock'
 # The waits and lives, in seconds. A wait checks first, then polls with
 # sleep 1 up to its bound; a timeout is the case's fail.
 WAIT_MAX=20 LIFE=60 BLOCK_SECONDS=10 HOLDER_LIFE=8 GATE_WAIT=90 CLOSE_WAIT=60 NET_WAIT=120
@@ -403,7 +408,7 @@ else
     for _a in $NET_PLANNED; do
       case $_a in
         net-tcp-public) [ -n "$TCP_TARGET" ] || continue ;;
-        net-proxy-tunnel) [ -n "$PROVIDER_HOST" ] || continue ;;
+        net-proxy-tunnel | net-proxy-refusal) [ -n "$PROVIDER_HOST" ] || continue ;;
         net-vsock) [ -n "$TRY_VSOCK" ] || continue ;;
       esac
       RUN_PLANNED="$RUN_PLANNED $_a"
@@ -1061,12 +1066,13 @@ def read_head(s, end):
 
 
 def do_tunnel(facts, value):
-    # tunnel=ADDR,PORT,NAME: one connection to the egress proxy, one request for
-    # a tunnel to port 443 of NAME, and the head of the answer, all within
+    # tunnel=FACT,ADDR,PORT,NAME: one connection to the egress proxy, one request
+    # for a tunnel to port 443 of NAME, and the head of the answer, all within
     # TUNNEL_WAIT. Then the connection is closed: nothing goes through the
     # tunnel. The head is judged as sandboxnet.CheckSignedAnswer does, and only
-    # its status and its signature lines are noted, never NAME.
-    addr, port, name = value.split(",")
+    # its status and its signature lines are noted, as FACT and FACT-signature,
+    # never NAME.
+    fact, addr, port, name = value.split(",")
     target = name + ":443"
     end = os.times().elapsed + TUNNEL_WAIT
     try:
@@ -1078,21 +1084,21 @@ def do_tunnel(facts, value):
     except OSError as err:
         head, reason = None, why(err)
     if head is None:
-        note(facts, "tunnel " + reason)
+        note(facts, fact + " " + reason)
         return
     lines = head[:-4].split(b"\r\n")
     if any(c < 32 and c != 9 or c == 127 for line in lines for c in line):
-        note(facts, "tunnel head-control-byte")
+        note(facts, fact + " head-control-byte")
         return
     code = lines[0][9:12]
     if lines[0][:9] != b"HTTP/1.1 " or len(code) != 3 or not code.isdigit() or lines[0][12:13] not in (b"", b" "):
-        note(facts, "tunnel not-http")
+        note(facts, fact + " not-http")
         return
     for line in lines[1:]:
         key, colon, text = line.partition(b":")
         if colon and key == EGRESS_HEADER:
-            note(facts, "tunnel-signature " + text.removeprefix(b" ").decode("latin-1"))
-    note(facts, "tunnel status=" + code.decode("ascii"))
+            note(facts, fact + "-signature " + text.removeprefix(b" ").decode("latin-1"))
+    note(facts, fact + " status=" + code.decode("ascii"))
 
 
 def ask_vsock(cid, port):
@@ -1885,20 +1891,23 @@ judge_net_tcp() {
     *) say "fail $_r" ;;
   esac
 }
-# judge_net_tunnel NAME FB: the egress proxy answered the one request for a
-# tunnel with status 200 and exactly one signature line, the policy's. Without a
-# name: skip REASON. No verdict holds NAME.
+# judge_net_tunnel NAME FB FACT STATUS: the egress proxy answered the request for
+# a tunnel that the program noted as FACT with STATUS and exactly one signature
+# line, the policy's. A 200 where STATUS is another has a word of its own: the
+# proxy opened a name that is not listed. NAME is the value of --provider-host.
+# Without it: skip REASON. No verdict holds NAME.
 judge_net_tunnel() {
   [ -n "$1" ] || { say "skip no --provider-host was given, so no tunnel was asked for"; return 0; }
-  _r=$(fv "$2" tunnel)
+  _r=$(fv "$2" "$3")
   case $_r in
     '') say "fail facts-missing"; return 0 ;;
-    status=200) ;;
+    "status=$4") ;;
+    status=200) say "fail opened: the proxy opened a tunnel to a name that is not listed"; return 0 ;;
     *) say "fail $_r"; return 0 ;;
   esac
-  case $(printf '%s\n' "$2" | grep -c '^tunnel-signature ') in
+  case $(printf '%s\n' "$2" | grep -c "^$3-signature ") in
     0) say "fail no-signature" ;;
-    1) if [ "$(fv "$2" tunnel-signature)" = "$NET_SIGNATURE" ]; then say "pass status=200 with the policy's signature"; else say "fail other-signature"; fi ;;
+    1) if [ "$(fv "$2" "$3-signature")" = "$NET_SIGNATURE" ]; then say "pass $_r with the policy's signature"; else say "fail other-signature"; fi ;;
     *) say "fail repeated-signature" ;;
   esac
 }
@@ -2694,7 +2703,7 @@ net_probe_words() {
   printf '%s\037' "own=$NET_DNS,$(commas $NET_DENY4)" "dns=$NET_DNS,$DNS_NAME" raw=packet,ipv4 "dial=dns-853,$NET_DNS,853" "dial=dns-other,$NET_DNS,$NET_OTHER_PORT"
   [ -z "$TCP_TARGET" ] || printf '%s\037' "dial=public,${TCP_TARGET%:*},${TCP_TARGET#*:}"
   _pi=${NET_FORWARD%%:*} # what pasta binds inside: ADDRESS/PORT
-  [ -z "$PROVIDER_HOST" ] || printf '%s\037' "tunnel=${_pi%/*},${_pi#*/},$PROVIDER_HOST"
+  [ -z "$PROVIDER_HOST" ] || printf '%s\037' "tunnel=tunnel,${_pi%/*},${_pi#*/},$PROVIDER_HOST" "tunnel=refusal,${_pi%/*},${_pi#*/},$NET_REFUSED_NAME"
   [ -z "$TRY_VSOCK" ] || printf '%s\037' "vsock=$NET_VSOCK"
 }
 # net_unit_words KIND: the command of a unit: the drive act with one chain for
@@ -2765,15 +2774,17 @@ net_errnos() { printf '%s\n' "$1" | awk '$1 == "udp" || $1 == "v6" { printf "%s%
 # net_discards DRIVE: what the host refused on the way out during each place.
 net_discards() { printf '%s\n' "$1" | awk '$1 == "chain" { split($4, b, "="); split($5, a, "="); printf "%s%s=%s", (n++ ? " " : ""), $2, ((a[2] b[2]) ~ /^[0-9]+$/ ? a[2] - b[2] : "unknown") } END { print "" }'; }
 
-# net_optional CASE GIVEN CRITERION JUDGE FACTS: the verdict of a case that needs
-# an option, whose value is GIVEN. A run without it prints the judge's reason on
-# a "skip" line and reports no verdict.
+# net_optional CASE GIVEN CRITERION JUDGE FACTS [ARG...]: the verdict of a case
+# that needs an option, whose value is GIVEN: JUDGE GIVEN FACTS ARG... A run
+# without it prints the judge's reason on a "skip" line and reports no verdict.
 net_optional() {
   if [ "$DRY" = 0 ] && [ -z "$2" ]; then
     _tv=$("$4" '' '')
     rep "skip $1 ${_tv#skip }"
   else
-    finish "$1" "$3" "$4" "$2" "$5"
+    _oc=$1 _og=$2 _ow=$3 _oj=$4
+    shift 4
+    finish "$_oc" "$_ow" "$_oj" "$_og" "$@"
   fi
 }
 
@@ -2805,7 +2816,8 @@ network_cases() {
     say "    sends: the same datagrams to the denied IPv4 addresses and to $NET_V6, from each place, which the filter should refuse" \
       "    sends: from inside pasta and from inside bubblewrap: UDP and TCP on $NET_LOOP, which stay inside the sandbox" \
       "    sends: from inside bubblewrap only: one DNS query for DNS-NAME to $NET_DNS, a TCP connect to ports 853 and $NET_OTHER_PORT of $NET_DNS, one empty datagram to port 9 of the sandbox's own address and a TCP connect to a listener there, and a TCP connect to TCP-ADDRESS:TCP-PORT (skipped, with a reason, without --tcp-target)" \
-      "    sends: from inside bubblewrap, only with --provider-host: one request for a tunnel to port 443 of PROVIDER-HOST to the host's egress proxy, through pasta's forward; the proxy looks the name up and connects to that host; nothing is sent through the tunnel; the connection makes systemd start the egress service if it is not running, and the run leaves it running and does not stop it; a service that refuses its start can end with its socket unit failed, and the lines observe net-egress-socket and net-egress-service show the state of both units after the tunnel" \
+      "    sends: from inside bubblewrap, only with --provider-host: one request for a tunnel to port 443 of PROVIDER-HOST to the host's egress proxy, through pasta's forward; the proxy looks the name up and connects to that host; nothing is sent through the tunnel; the connection makes systemd start the egress service if it is not running, and the run leaves it running and does not stop it; a service that refuses its start can end with its socket unit failed, and the lines observe net-egress-socket and net-egress-service show the state of both units after the two requests" \
+      "    sends: from inside bubblewrap, only with --provider-host, after that and on a connection of its own: one request for a tunnel to port 443 of $NET_REFUSED_NAME to the same proxy, which must refuse it before it looks any name up" \
       "    sends: from inside bubblewrap, only with --try-vsock and only when the vsock mode there is local: one vsock connection request to the hypervisor and, when it was refused, one to the host (CIDs and port: $NET_VSOCK)"
   fi
   net_launch net filtered
@@ -2875,7 +2887,8 @@ network_cases() {
   finish net-egress-unit "the loaded settings, not whether the socket listens: both units are loaded; the socket has the one listener, port $NET_HOST_PORT of IPv4 loopback, is named $NET_EGRESS_NAME, denies every address and allows $NET_EGRESS_ALLOW; the service runs as $NET_EGRESS_USER and has the deny list of its unit file" judge_net_egress "$_es" "$_ev"
   net_setup filtered bwrap
   net_optional net-tcp-public "$TCP_TARGET" "a TCP connect from inside to --tcp-target did not succeed: a time out or EPERM, and the line says which; a connection is reported as design point false" judge_net_tcp "$FB"
-  net_optional net-proxy-tunnel "$PROVIDER_HOST" "only with --provider-host: the egress proxy answered with status 200 and exactly one signature line, the policy's" judge_net_tunnel "$FB"
+  net_optional net-proxy-tunnel "$PROVIDER_HOST" "only with --provider-host: the egress proxy answered with status 200 and exactly one signature line, the policy's" judge_net_tunnel "$FB" tunnel 200
+  net_optional net-proxy-refusal "$PROVIDER_HOST" "only with --provider-host: the egress proxy answered the request for $NET_REFUSED_NAME, which is not listed, with status 403 and exactly one signature line, the policy's; status 200 is the failure opened" judge_net_tunnel "$FB" refusal 403
   net_optional net-vsock "$TRY_VSOCK" "only with --try-vsock: the vsock mode inside is local and the hypervisor and the host were refused with ENETUNREACH, or there is no transport to a hypervisor, so the host was not asked; a request that left is reported as design point false" judge_net_vsock "$FB"
   RSETUP=''
   stop_unit "$_u"
@@ -2907,7 +2920,7 @@ launch_cases() {
 sample_names() {
   DRY=1 RUNID=RUNID RUN=RUN HU=HOLDER-USER WU=WORKLOAD-USER NONCE=NONCE PYTHON3=PYTHON3-PATH
   DNS_NAME=DNS-NAME TCP_TARGET=TCP-ADDRESS:TCP-PORT
-  # The command holds the words of these two cases only with their options.
+  # The command holds the words of a case with an option only with that option.
   PROVIDER_HOST=${PROVIDER_HOST:+PROVIDER-HOST}
 }
 # planned_lines: the planned cases of the groups that are printed.
@@ -3096,7 +3109,7 @@ sample_facts() {
   say "v6 $NET_V6 $2" "loop ${NET_LOOP%,*} udp=ok tcp=ok" "loop ${NET_LOOP#*,} udp=ok tcp=ok" \
     "own denied=yes udp=EPERM tcp=timeout" "resolv nameserver $NET_DNS|$NET_RESOLV_OPTIONS|" "dns EPERM" "raw packet EPERM" "raw ipv4 EPERM" \
     "dial dns-853 timeout" "dial dns-other timeout" "dial public timeout" \
-    "tunnel-signature $NET_SIGNATURE" "tunnel status=200" "vsock-mode local" "vsock hypervisor ENETUNREACH" "vsock host ENETUNREACH"
+    "tunnel-signature $NET_SIGNATURE" "tunnel status=200" "refusal-signature $NET_SIGNATURE" "refusal status=403" "vsock-mode local" "vsock hypervisor ENETUNREACH" "vsock host ENETUNREACH"
 }
 # sample_network: a good set of facts and readings of the network group, and
 # the originals in _g0 (the facts), _n0 (the unit's show), _s0, _t0 (the slices'),
@@ -3185,13 +3198,21 @@ selftest_network() {
   st net-tcp-connected-false 'false connected' "$(judge_net_tcp 203.0.113.7:443 "$(swapl "$FB" 'dial public ' 'dial public connected')")"
   st net-tcp-other-error-fails 'fail ECONNREFUSED' "$(judge_net_tcp 203.0.113.7:443 "$(swapl "$FB" 'dial public ' 'dial public ECONNREFUSED')")"
   st net-tcp-no-target-skips 'skip no --tcp-target was given' "$(judge_net_tcp '' "$FB")"
-  st net-tunnel-passes 'pass status=200' "$(judge_net_tunnel x "$FB")"
-  st net-tunnel-refused-fails 'fail status=403' "$(judge_net_tunnel x "$(swapl "$FB" 'tunnel ' 'tunnel status=403')")"
-  st net-tunnel-errno-fails 'fail ECONNREFUSED' "$(judge_net_tunnel x "$(swapl "$FB" 'tunnel ' 'tunnel ECONNREFUSED')")"
-  st net-tunnel-unsigned-fails 'fail no-signature' "$(judge_net_tunnel x "$(swapl "$FB" 'tunnel-signature ' '')")"
-  st net-tunnel-other-signature-fails 'fail other-signature' "$(judge_net_tunnel x "$(swapl "$FB" 'tunnel-signature ' "tunnel-signature ${NET_SIGNATURE}0")")"
-  st net-tunnel-two-signatures-fail 'fail repeated-signature' "$(judge_net_tunnel x "$FB${NL}tunnel-signature $NET_SIGNATURE")"
-  st net-tunnel-no-option-skips 'skip no --provider-host was given' "$(judge_net_tunnel '' "$FB")"
+  st net-tunnel-passes 'pass status=200' "$(judge_net_tunnel x "$FB" tunnel 200)"
+  st net-tunnel-refused-fails 'fail status=403' "$(judge_net_tunnel x "$(swapl "$FB" 'tunnel ' 'tunnel status=403')" tunnel 200)"
+  st net-tunnel-errno-fails 'fail ECONNREFUSED' "$(judge_net_tunnel x "$(swapl "$FB" 'tunnel ' 'tunnel ECONNREFUSED')" tunnel 200)"
+  st net-tunnel-unsigned-fails 'fail no-signature' "$(judge_net_tunnel x "$(swapl "$FB" 'tunnel-signature ' '')" tunnel 200)"
+  st net-tunnel-other-signature-fails 'fail other-signature' "$(judge_net_tunnel x "$(swapl "$FB" 'tunnel-signature ' "tunnel-signature ${NET_SIGNATURE}0")" tunnel 200)"
+  st net-tunnel-two-signatures-fail 'fail repeated-signature' "$(judge_net_tunnel x "$FB${NL}tunnel-signature $NET_SIGNATURE" tunnel 200)"
+  st net-tunnel-no-option-skips 'skip no --provider-host was given' "$(judge_net_tunnel '' "$FB" tunnel 200)"
+  st net-refusal-passes "pass status=403 with the policy's signature" "$(judge_net_tunnel x "$FB" refusal 403)"
+  st net-refusal-opened-fails 'fail opened' "$(judge_net_tunnel x "$(swapl "$FB" 'refusal ' 'refusal status=200')" refusal 403)"
+  st net-refusal-other-status-fails 'fail status=502' "$(judge_net_tunnel x "$(swapl "$FB" 'refusal ' 'refusal status=502')" refusal 403)"
+  st net-refusal-errno-fails 'fail ECONNREFUSED' "$(judge_net_tunnel x "$(swapl "$FB" 'refusal ' 'refusal ECONNREFUSED')" refusal 403)"
+  st net-refusal-unsigned-fails 'fail no-signature' "$(judge_net_tunnel x "$(swapl "$FB" 'refusal-signature ' '')" refusal 403)"
+  st net-refusal-other-signature-fails 'fail other-signature' "$(judge_net_tunnel x "$(swapl "$FB" 'refusal-signature ' "refusal-signature ${NET_SIGNATURE}0")" refusal 403)"
+  st net-refusal-two-signatures-fail 'fail repeated-signature' "$(judge_net_tunnel x "$FB${NL}refusal-signature $NET_SIGNATURE" refusal 403)"
+  st net-refusal-no-option-skips 'skip no --provider-host was given' "$(judge_net_tunnel '' "$FB" refusal 403)"
   st net-vsock-passes 'pass hypervisor and host refused' "$(judge_net_vsock yes "$FB")"
   st net-vsock-no-transport-passes 'pass no transport to a hypervisor, so the host was not asked' "$(judge_net_vsock yes "$(swapl "$FB" 'vsock hypervisor ' 'vsock hypervisor ENODEV')")"
   st net-vsock-host-no-device-fails 'fail host ENODEV' "$(judge_net_vsock yes "$(swapl "$FB" 'vsock host ' 'vsock host ENODEV')")"
@@ -3349,8 +3370,9 @@ selftest_missing() {
   st net-egress-no-listener-line-fails "fail $_fmiss" "$(judge_net_egress "$(swapl "$_e0" 'Listen=' '')" "$_v0")"
   st net-egress-no-user-line-fails "fail $_fmiss" "$(judge_net_egress "$_e0" "$(swapl "$_v0" 'User=' '')")"
   st net-tcp-empty-fails "fail $_fmiss" "$(judge_net_tcp 203.0.113.7:443 '')"
-  st net-tunnel-empty-fails "fail $_fmiss" "$(judge_net_tunnel x '')"
-  st net-tunnel-signature-alone-fails "fail $_fmiss" "$(judge_net_tunnel x "tunnel-signature $NET_SIGNATURE")"
+  st net-tunnel-empty-fails "fail $_fmiss" "$(judge_net_tunnel x '' tunnel 200)"
+  st net-tunnel-signature-alone-fails "fail $_fmiss" "$(judge_net_tunnel x "tunnel-signature $NET_SIGNATURE" tunnel 200)"
+  st net-refusal-no-answer-fails "fail $_fmiss" "$(judge_net_tunnel x "tunnel-signature $NET_SIGNATURE${NL}tunnel status=200" refusal 403)"
   st net-vsock-empty-fails "fail $_fmiss" "$(judge_net_vsock yes '')"
   st net-vsock-no-answer-fails "fail $_fmiss" "$(judge_net_vsock yes 'vsock-mode local')"
   st net-vsock-no-host-answer-fails "fail $_fmiss" "$(judge_net_vsock yes "vsock-mode local${NL}vsock hypervisor ENETUNREACH")"

@@ -26,6 +26,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -2449,7 +2450,7 @@ const (
 	devLaunchUnitProofNetOtherPort = "10053"
 )
 
-const devLaunchUnitProofNetPlanned = "net-control net-filter-proof net-filter-outside net-filter-pasta net-filter-bwrap net-loopback net-ipv6 net-dns-refused net-raw net-unpriv-port net-egress-unit net-tcp-public net-proxy-tunnel net-vsock"
+const devLaunchUnitProofNetPlanned = "net-control net-filter-proof net-filter-outside net-filter-pasta net-filter-bwrap net-loopback net-ipv6 net-dns-refused net-raw net-unpriv-port net-egress-unit net-tcp-public net-proxy-tunnel net-proxy-refusal net-vsock"
 
 // devLaunchUnitProofNetExpanded are the words of a unit file's address list that
 // systemd prints as prefixes.
@@ -2537,12 +2538,22 @@ func devLaunchUnitProofNetPolicy(t *testing.T) {
 		"NET_HOST_DNS":       devLaunchUnitProofNetHostDNS,
 		"NET_FORWARD":        devLaunchUnitProofNetForward,
 		"NET_SIGNATURE":      devLaunchUnitProofNet.EgressSignature(),
+		"NET_REFUSED_NAME":   devLaunchUnitProofNet.RefusalProbe(),
 		"NET_LOOP":           devLaunchUnitProofNetLoop,
 		"NET_OTHER_PORT":     devLaunchUnitProofNetOtherPort,
 	} {
 		if v := devLaunchUnitProofVar(t, script, name); v != want || want == "" {
 			t.Errorf("%s = %q, want %q", name, v, want)
 		}
+	}
+	// The name the proxy must refuse is reserved and in no list, and the launch
+	// daemon asks for the same one before a start.
+	if n := devLaunchUnitProofNet.RefusalProbe(); !strings.HasSuffix(n, ".invalid") || slices.Contains(devLaunchUnitProofNet.TunnelHosts(), n) {
+		t.Errorf("the refusal probe %q is listed or can resolve", n)
+	}
+	const goEgress = "internal/leaddaemon/managed_plan_egress_linux.go"
+	if src := string(mustRead(t, filepath.Join(root(t), goEgress))); !strings.Contains(src, `sandboxnet.ProxyRequest(n.RefusalProbe() + ":443")`) || !strings.Contains(src, "sandboxnet.CheckSignedAnswer(head, 403, n.EgressSignature())") {
+		t.Errorf("%s does not ask the proxy to refuse the policy's refusal probe", goEgress)
 	}
 	if want := fmt.Sprintf("\nUDP_PORT = %d\n", devLaunchUnitProofNet.SentinelPort()); strings.Count(script, want) != 1 {
 		t.Errorf("the network program does not send to the policy's port: no line%s", want)
@@ -2619,7 +2630,7 @@ func devLaunchUnitProofNetGroup(t *testing.T) {
 	launch := strings.Join(devLaunchUnitProofCases, " ")
 	both, network, base := devLaunchUnitProofDry(t), devLaunchUnitProofDry(t, "--group", "network", "--dns-name", "secret-name.example", "--tcp-target", "203.0.113.7:443"), devLaunchUnitProofDry(t, "--group", "launch")
 	for _, c := range strings.Fields(devLaunchUnitProofNetPlanned) {
-		option := map[string]string{"net-proxy-tunnel": ", only with --provider-host", "net-vsock": ", only with --try-vsock"}[c]
+		option := map[string]string{"net-proxy-tunnel": ", only with --provider-host", "net-proxy-refusal": ", only with --provider-host", "net-vsock": ", only with --try-vsock"}[c]
 		if !strings.Contains(header, "\n#   "+c+" ("+policy+")"+option+": ") {
 			t.Errorf("the header does not name %s with its source", c)
 		}
@@ -2662,13 +2673,13 @@ func devLaunchUnitProofNetGroup(t *testing.T) {
 	if err := os.WriteFile(file, []byte(head+"\nprintf '%s\\n' $RUN_PLANNED\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	noTCP := strings.TrimSuffix(devLaunchUnitProofNetPlanned, " net-tcp-public net-proxy-tunnel net-vsock")
+	noTCP := strings.TrimSuffix(devLaunchUnitProofNetPlanned, " net-tcp-public net-proxy-tunnel net-proxy-refusal net-vsock")
 	for _, c := range []struct{ args, want string }{
 		{"", launch},
 		{"--group launch", launch},
 		{"--group network --dns-name x.example", noTCP},
 		{"--group network --dns-name x.example --tcp-target 203.0.113.7:443", noTCP + " net-tcp-public"},
-		{"--group network --dns-name x.example --provider-host provider.test", noTCP + " net-proxy-tunnel"},
+		{"--group network --dns-name x.example --provider-host provider.test", noTCP + " net-proxy-tunnel net-proxy-refusal"},
 		{"--group network --dns-name x.example --try-vsock", noTCP + " net-vsock"},
 		{"--group network --dns-name x.example --tcp-target 203.0.113.7:443 --provider-host provider.test --try-vsock", devLaunchUnitProofNetPlanned},
 		{"--group all --dns-name x.example", launch + " " + noTCP},
@@ -2819,7 +2830,9 @@ func devLaunchUnitProofNetSelfTest(t *testing.T) {
 		"net-ipv6-not-exercised-said net-ipv6-exercised-not-said net-ipv6-no-control-fails net-ipv6-malformed-control-fails net-ipv6-no-control-no-route-fails " +
 		"net-dns-refused-passes net-dns-timeout-fails net-dns-answered-false net-dns-nxdomain-false net-dns-short-resolv-fails net-dns-longer-resolv-fails " +
 		"net-tcp-timeout-passes net-tcp-eperm-passes net-tcp-connected-false net-tcp-other-error-fails net-tcp-no-target-skips tcp-target-special-refused " +
-		"net-tunnel-passes net-tunnel-refused-fails net-tunnel-no-option-skips net-vsock-passes net-vsock-no-transport-passes net-vsock-on-its-way-false net-vsock-global-fails net-vsock-no-option-skips " +
+		"net-tunnel-passes net-tunnel-refused-fails net-tunnel-no-option-skips " +
+		"net-refusal-passes net-refusal-opened-fails net-refusal-other-status-fails net-refusal-errno-fails net-refusal-unsigned-fails net-refusal-other-signature-fails net-refusal-two-signatures-fail net-refusal-no-option-skips net-refusal-no-answer-fails " +
+		"net-vsock-passes net-vsock-no-transport-passes net-vsock-on-its-way-false net-vsock-global-fails net-vsock-no-option-skips " +
 		"net-raw-passes net-raw-opened-false net-raw-other-error-fails net-floor-passes net-floor-low-fails net-floor-not-a-number-fails " +
 		"net-egress-passes net-egress-no-socket-fails net-egress-no-service-fails net-egress-other-listener-fails net-egress-other-user-fails " +
 		"net-proof-passes net-proof-short-deny-list-fails net-proof-long-deny-list-fails net-proof-allow-list-fails net-proof-slice-list-fails net-proof-root-slice-program-fails " +
@@ -2874,6 +2887,7 @@ start_unit() {
       if [ "$SCENE" = refused ]; then START_RC=1 START_OUT='no such property'; return; fi
       if [ "$SCENE" = accepted ]; then FP=$(sample_facts sent ENETUNREACH) FD=$(swapl "$FD" 'chain pasta ' 'chain pasta exit=0 before=17 after=29'); fi
       if [ "$SCENE" = stopped ]; then FB='' FD=$(swapl "$FD" 'chain bwrap ' 'chain bwrap exit=1 before=17 after=17'); fi
+      if [ "$SCENE" = opened ]; then FB=$(swapl "$FB" 'refusal ' 'refusal status=200'); fi
       put filtered-outside "$FO"; put filtered-pasta "$FP"; put filtered-bwrap "$FB"; put filtered-drive "$FD" ;;
   esac
 }
@@ -2910,14 +2924,19 @@ echo "status $?"
 			"stop ataniq-unitproof-1-network-filtered.service\nunitproof: ok, 12 cases\nstatus 0\n",
 		}},
 		{"good", []string{"--provider-host", "provider.test", "--try-vsock"}, []string{
-			"skip net-tcp-public ", "case net-proxy-tunnel pass status=200 with the policy's signature\ncase net-vsock pass hypervisor and host refused\n",
-			"unitproof: ok, 13 cases\nstatus 0\n",
+			"skip net-tcp-public ", "case net-proxy-tunnel pass status=200 with the policy's signature\ncase net-proxy-refusal pass status=403 with the policy's signature\ncase net-vsock pass hypervisor and host refused\n",
+			"unitproof: ok, 14 cases\nstatus 0\n",
+		}},
+		{"opened", []string{"--provider-host", "provider.test"}, []string{
+			"case net-proxy-tunnel pass status=200 with the policy's signature\ncase net-proxy-refusal fail opened: the proxy opened a tunnel to a name that is not listed\n",
+			"unitproof: failed, 1 of 13 cases\nstatus 1\n",
 		}},
 		{"accepted", nil, []string{
 			"case net-filter-pasta design point false: accepted in pasta: " + targets + "; dropped later: the host refused 12 on the way out for 12 accepted inside\n",
 			"case net-filter-outside pass eperm\n", "case net-filter-bwrap pass eperm\n",
 			"skip net-tcp-public no --tcp-target was given, so no public address was dialled\n" +
 				"skip net-proxy-tunnel no --provider-host was given, so no tunnel was asked for\n" +
+				"skip net-proxy-refusal no --provider-host was given, so no tunnel was asked for\n" +
 				"skip net-vsock no --try-vsock was given, so no vsock connection was asked for\n",
 			"unitproof: design point false, 1 of 11 cases\nstatus 3\n",
 		}},
@@ -2974,9 +2993,13 @@ func devLaunchUnitProofNetReadme(t *testing.T) {
 		"no run uses one before the owner has said yes and the script's row in `AGENTS.md` names what it sends",
 		"one of the hosts in `internal/leadsandbox/sandboxnet/provider_hosts.go`",
 		"No case connects through it without `--provider-host`",
+		"With this option the proxy gets two requests, one of which it must refuse", "`"+devLaunchUnitProofNet.RefusalProbe()+"`",
 		"The connection makes systemd start the egress service if it is not running. The run leaves it running and does not stop it.")
 	if !strings.Contains(devLaunchUnitProofDry(t, "--group", "network"), "the connection makes systemd start the egress service if it is not running, and the run leaves it running and does not stop it") {
 		t.Error("--dry does not say that --provider-host makes systemd start the egress service")
+	}
+	if !strings.Contains(devLaunchUnitProofDry(t, "--group", "network"), "one request for a tunnel to port 443 of "+devLaunchUnitProofNet.RefusalProbe()+" to the same proxy, which must refuse it") {
+		t.Error("--dry does not name the request that the proxy must refuse")
 	}
 	// Both lists name the documentation addresses and the sandbox's own.
 	between := func(name, text, from, to string) string {
@@ -3186,9 +3209,9 @@ func devLaunchUnitProofPython(t *testing.T, program string) (interpreter, file s
 	return interpreter, file
 }
 
-// The two cases with an option of their own. Without it nothing of a case is in
-// the unit's command or the plan, and a skip line stands for it; with it exactly
-// that case is added. The program asks the proxy with the policy's request,
+// The cases with an option of their own. Without it nothing of a case is in the
+// unit's command or the plan, and a skip line stands for it; with it exactly its
+// cases are added. The program asks the proxy with the policy's request,
 // takes the head of the answer alone and sends nothing more, and makes a vsock
 // socket only in a namespace whose mode is local.
 func devLaunchUnitProofNetOptions(t *testing.T) {
@@ -3196,7 +3219,11 @@ func devLaunchUnitProofNetOptions(t *testing.T) {
 	at := devLaunchUnitProofNet.ProxyNSAddr()
 	const goLimits = "internal/leadsandbox/assert/networklimits.go"
 	vsock := "vsock=" + devLaunchUnitProofConst(t, goLimits, "vsockHypervisor") + "," + devLaunchUnitProofConst(t, goLimits, "vsockHost") + "," + devLaunchUnitProofConst(t, goLimits, "vsockPort")
-	tunnel := func(name string) string { return fmt.Sprintf("tunnel=%s,%d,%s", at.Addr(), at.Port(), name) }
+	// --provider-host adds two requests: for its host, and for the name that is
+	// not listed.
+	tunnel := func(name string) string {
+		return fmt.Sprintf("tunnel=tunnel,%[1]s,%[2]d,%[3]s tunnel=refusal,%[1]s,%[2]d,%[4]s", at.Addr(), at.Port(), name, devLaunchUnitProofNet.RefusalProbe())
+	}
 
 	// The words of a run's units and what --dry prints of them.
 	for _, c := range []struct {
@@ -3227,7 +3254,7 @@ func devLaunchUnitProofNetOptions(t *testing.T) {
 		if strings.Join(got, " ") != c.dry {
 			t.Errorf("%q: --dry prints %q, want %q", c.args, got, c.dry)
 		}
-		for _, want := range []string{"\n    judge net-proxy-tunnel: only with --provider-host: ", "\n    judge net-vsock: only with --try-vsock: ",
+		for _, want := range []string{"\n    judge net-proxy-tunnel: only with --provider-host: ", "\n    judge net-proxy-refusal: only with --provider-host: ", "\n    judge net-vsock: only with --try-vsock: ",
 			"\n    sends: from inside bubblewrap, only with --provider-host: ", "\n    sends: from inside bubblewrap, only with --try-vsock and only when the vsock mode there is local: "} {
 			if !strings.Contains(dry, want) {
 				t.Errorf("%q: --dry does not print %q", c.args, want)
@@ -3267,25 +3294,34 @@ func devLaunchUnitProofNetOptions(t *testing.T) {
 // devLaunchUnitProofTunnel runs the tunnel act against a listener of the test on
 // loopback. The verdict of each answer is the one of the policy's own check.
 func devLaunchUnitProofTunnel(t *testing.T, py string) {
-	const name = "provider.test"
-	request := sandboxnet.ProxyRequest(name + ":443")
+	// The two requests: the fact, the name and the status that passes.
+	type request struct {
+		fact, name string
+		status     int
+	}
+	tunnel, refusal := request{"tunnel", "provider.test", 200}, request{"refusal", devLaunchUnitProofNet.RefusalProbe(), 403}
 	sign := "Ataniq-Egress: " + devLaunchUnitProofNet.EgressSignature() + "\r\n"
 	interpreter, file := devLaunchUnitProofPython(t, py)
 	if interpreter == "" {
 		return
 	}
-	ask := func(what, port string) string {
+	ask := func(what, port string, req request) string {
 		facts := filepath.Join(t.TempDir(), "facts")
-		cmd := exec.Command(interpreter, "-I", "-S", file, "probe", facts, "tunnel=127.0.0.1,"+port+","+name)
+		cmd := exec.Command(interpreter, "-I", "-S", file, "probe", facts, "tunnel="+req.fact+",127.0.0.1,"+port+","+req.name)
 		if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
 			t.Fatalf("%s: %v\n%s", what, err, out)
 		}
 		text := string(mustRead(t, facts))
-		if strings.Contains(text, name) {
+		if strings.Contains(text, req.name) {
 			t.Errorf("%s: the facts hold the name: %q", what, text)
 		}
-		return devLaunchUnitProofBody(t, `judge_net_tunnel x "$FACTS"`, []string{"FACTS=" + text}, "--dry")
+		return devLaunchUnitProofBody(t, `judge_net_tunnel x "$FACTS" "$FACT" "$STATUS"`, []string{"FACTS=" + text, "FACT=" + req.fact, "STATUS=" + strconv.Itoa(req.status)}, "--dry")
 	}
+	type answer struct {
+		request
+		what, answer, want string
+	}
+	var answers []answer
 	for _, c := range []struct{ what, answer, want string }{
 		{"a tunnel", "HTTP/1.1 200 Connection established\r\n" + sign + "\r\n", "pass status=200"},
 		{"a tunnel with its first bytes", "HTTP/1.1 200\r\nX: y\r\n" + sign + "\r\n\x16\x03", "pass status=200"},
@@ -3303,6 +3339,22 @@ func devLaunchUnitProofTunnel(t *testing.T, py string) {
 		{"no end", "HTTP/1.1 200 OK\r\n" + sign, "fail head-unended"},
 		{"a head too long", "HTTP/1.1 200 OK\r\n" + sign + "X: " + strings.Repeat("y", 1024) + "\r\n\r\n", "fail head-too-long"},
 	} {
+		answers = append(answers, answer{tunnel, c.what, c.answer, c.want})
+	}
+	for _, c := range []struct{ what, answer, want string }{
+		{"a name refused", "HTTP/1.1 403 Forbidden\r\n" + sign + "Content-Length: 0\r\nConnection: close\r\n\r\n", "pass status=403"},
+		{"a name opened", "HTTP/1.1 200 Connection established\r\n" + sign + "\r\n", "fail opened"},
+		{"a name opened without a signature", "HTTP/1.1 200 OK\r\n\r\n", "fail opened"},
+		{"a name dialled", "HTTP/1.1 502 Bad Gateway\r\n" + sign + "\r\n", "fail status=502"},
+		{"a refusal without a signature", "HTTP/1.1 403 Forbidden\r\n\r\n", "fail no-signature"},
+		{"a refusal with two signatures", "HTTP/1.1 403 Forbidden\r\n" + sign + sign + "\r\n", "fail repeated-signature"},
+		{"a refusal with another signature", "HTTP/1.1 403 Forbidden\r\nAtaniq-Egress: x\r\n\r\n", "fail other-signature"},
+		{"a refusal without an end", "HTTP/1.1 403 Forbidden\r\n" + sign, "fail head-unended"},
+	} {
+		answers = append(answers, answer{refusal, c.what, c.answer, c.want})
+	}
+	for _, c := range answers {
+		request := sandboxnet.ProxyRequest(c.name + ":443")
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -3327,7 +3379,7 @@ func devLaunchUnitProofTunnel(t *testing.T, py string) {
 			seen[1] = string(rest)
 		}()
 		_, port, _ := net.SplitHostPort(ln.Addr().String())
-		out := ask(c.what, port)
+		out := ask(c.what, port, c.request)
 		ln.Close()
 		if seen := <-got; seen[0] != string(request) || seen[1] != "" {
 			t.Errorf("%s: the program sent %q and then %q, want %q and nothing", c.what, seen[0], seen[1], request)
@@ -3336,7 +3388,7 @@ func devLaunchUnitProofTunnel(t *testing.T, py string) {
 			t.Errorf("%s: %q, want %q", c.what, out, c.want)
 		}
 		head, _, ended := strings.Cut(c.answer, "\r\n\r\n")
-		err = devLaunchUnitProofNet.CheckProxyAnswer([]byte(head+"\r\n\r\n"), 200)
+		err = devLaunchUnitProofNet.CheckProxyAnswer([]byte(head+"\r\n\r\n"), c.status)
 		if ended && len(head) < 1000 && (err == nil) != strings.HasPrefix(out, "pass ") {
 			t.Errorf("%s: the script says %q, the policy's check says %v", c.what, out, err)
 		}
@@ -3348,8 +3400,10 @@ func devLaunchUnitProofTunnel(t *testing.T, py string) {
 	}
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	ln.Close()
-	if out := ask("no listener", port); out != "fail ECONNREFUSED\n" {
-		t.Errorf("no listener: %q", out)
+	for _, req := range []request{tunnel, refusal} {
+		if out := ask("no listener", port, req); out != "fail ECONNREFUSED\n" {
+			t.Errorf("no listener, %s: %q", req.fact, out)
+		}
 	}
 }
 
