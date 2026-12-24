@@ -104,7 +104,16 @@ too, so only the renderer decodes it.
 3. Requires terminals on both stdin and stdout.
 4. Reads `/etc/ataniq/desk.conf`: lines `socket=ABSOLUTE_PATH` and `uid=NUMBER`,
    each once, `#` comments allowed. The file must be a regular file, opened
-   without following a link, owned by root and writable by no one else.
+   without following a link, owned by root and writable by no one else. An
+   optional line `recordings=ABSOLUTE_PATH`, at most once, names the folder
+   of the holders' recordings, so that the selection row can say whether the
+   selected lead is being recorded (see
+   [using the managed view](#using-the-managed-view)). The path must be
+   absolute and clean (no empty, `.` or `..` element and no trailing slash).
+   Any other key, or a key given twice, stops the desk before it connects.
+   Without the line the desk reads no recording and every screen is as
+   before. The AI-host desk kit's check judges the `recordings` line by the
+   same rule as the desk: at most once, absolute and clean.
 5. Connects to the socket and reads the socket's own credentials from the kernel
    through `internal/peercred`. The socket must be root's: the system manager
    makes it and the daemon only inherits it, so the kernel names root, not the
@@ -189,7 +198,43 @@ last recorded launch or `Stale launch unknown`.
 
 The selection row shows `waiting for screen`, `live output` or a view error
 before the lead role. See [the screen of a view](#the-screen-of-a-view).
-The `stale` warning stays first even when the role is long. A refused open
+The `stale` warning stays first even when the role is long.
+
+With the `recordings` line of `desk.conf`, the selection row also shows the
+selected lead's recording state after the view status and before the row's
+number. It is one of four texts:
+
+- `recording`: the newest segment of this launch was last written at most
+  two minutes ago. The holder writes a check at least once a minute, also
+  for a quiet lead.
+- `last screen recorded TIME`: a segment of this launch exists and its last
+  write is older. TIME is that write in UTC, as `2026-01-02T03:04:05Z`. The
+  desk cannot read the switch or the holder's state, so it never says that
+  a recording stopped.
+- `not recorded`: the project's folder holds no segment of this launch, or
+  a newer segment of another launch, or there is no folder for the project.
+  A row without a launch, or with a launch that is not valid, is not
+  recorded too, and the desk reads nothing for it.
+- `recording state unknown`: the recordings folder is missing, or it or the
+  project's folder is wrongly owned, of the wrong mode, a link or
+  unreadable, the project's folder holds more than 4096 entries, a segment
+  cannot be opened, more segment names remain after the eight newest gave
+  no segment, the project's name is not a valid project key, or the listing
+  takes longer than a second. While a
+  listing is late, no other starts, and any lead you select shows this text
+  until it answers.
+
+The launch comes from each segment's header, never from its name alone. A
+damaged header, a cut-off one, one of another format version, a link and
+anything but a regular file count as no segment. A segment whose header was
+written and whose snapshot was not counts as one. The desk reads the
+folders without following a link and only the headers of the newest
+segments, writes nothing there and never shows a path or a name from them.
+The listing runs off the screen and off the keyboard, once per refresh and
+at most one at a time. Until its answer for the selected lead and launch
+has come, after the start of the session and after `j` or `k`, the row
+shows no recording text. The compose and confirmation screens replace the
+row as before. A refused open
 or a view that failed leaves the command receipt and its ID in place. Opening
 the view successfully or changing the selected lead or launch clears the
 view error.
@@ -349,6 +394,7 @@ is used or forgotten.
 | `x` | Review a seat or root window stop for the recorded launch and its reported coordinator count. |
 | `b` | Review a brake-stop from the view tier, with the same launch and count checks. |
 | `s` | Request a start card. After seat approval, press `s` again to review the start. |
+| `m` | Write a message to the lead where the window holds send, and review it before sending; see [writing a message at the desk](#writing-a-message-at-the-desk-m). |
 | `r` | Read the receipt for the displayed unresolved command ID. |
 | `n` | Cycle through unresolved IDs or show one after a settled result. |
 | `c` | Close the seat-approved window or withdraw its pending request after confirmation. |
@@ -414,7 +460,9 @@ later. If that key would have done something, the footer starts with
 `Key missed. Press again.`: a `y` for the prompt that is still shown, or a key
 that the desk offers. The prompt stays as it is, and nothing was sent. Press the
 key again. At a prompt on a terminal narrower than 60 columns the footer is
-`Missed. y again, other key cancels`. The note goes when the desk takes a key,
+`Missed. y again, other key cancels`. On the compose screen the note comes
+before the shortest help that fits beside it, and on a terminal narrower than
+45 columns the footer is `Key missed. ^C quit`. The note goes when the desk takes a key,
 when the missed key would no longer do anything, or when the prompt no longer
 fits. A dropped key without a meaning shows nothing, nor does a repeat of a key
 that the desk has taken, typed before the desk showed the result. The keys
@@ -423,9 +471,12 @@ either. One case differs: a `y` that the desk had already read when the terminal
 was resized shows the note if the prompt still fits, and the first 600 ms of the
 prompt begin again.
 
-A provider waiting on a dialog stays waiting. Phase 1 has no managed send
-or interrupt, held-send queue or release, permission card, or raw keyboard
-input to a lead. The owner can leave the lead waiting or stop it.
+A provider waiting on a dialog stays waiting. The daemon has no managed
+interrupt, held-send queue or release, permission card, or raw keyboard
+input to a lead. A [managed send](#managed-sends-dev-launch-build) exists only
+in the dev launch build under a phase 2 waiver, and a send to a lead that
+waits on a dialog ends `not-done` with `blocked`. The owner can leave the
+lead waiting or stop it.
 
 ### Recovering a lost reply
 
@@ -449,8 +500,18 @@ cannot rule out an effect. If the outcome stays unresolved, have the
 operator check the control journal and launch evidence before deciding
 what to do.
 
-While any ID remains unresolved, the broker withholds both uses of `s`
-and ordinary stop (`x`). You can still view, close or lock when offered.
+While a start, stop or brake-stop ID remains unresolved, the broker
+withholds both uses of `s`, ordinary stop (`x`) and `m`. An unresolved send
+withholds no key by itself. `m` is withheld once six sends are unresolved, so
+sends alone never take the last two places. Those two places go to other
+commands. After one unresolved stop or start no further stop or start is
+offered, so the other place can go only to a brake-stop of another lead, and
+two brake-stops can take both. An unresolved send stays in the list, and
+counts toward the six, also after its lead was stopped and started again,
+until a receipt settles it or you leave the desk and log in again. At eight
+unresolved commands the broker offers no `s`, `x`, `m` or `b` until one
+settles. You can still view,
+close or lock when offered.
 For example, to brake a different lead, select it with `j` or `k`, press
 `b` if offered, check the launch and coordinator count and confirm with
 `y`. This brake gets its own ID. The broker blocks brakes on each unresolved
@@ -476,13 +537,17 @@ request ID, or a reply with conflicting or misspelled members, requires
 reconciliation.
 A submitted start, stop or brake-stop
 can receive `forbidden` or `internal` after admission. The desk reports its
-outcome as unknown and names the local command ID.
+outcome as unknown and names the local command ID. So does a send, except for
+the one refusal that says it was never admitted, `send-refused` (see
+[refused before admission](#refused-before-admission)). The desk reads
+`send-refused` on any other command as an outcome unknown.
 
 ### Window requests and status
 
 On the authenticated parent stream, `window.request` takes `targets`
 (each with the directory's `target` and full `launch_id`), `ops` (stop,
-start or both) and a hexadecimal `nonce`. The selected target must appear in
+start or both, and `send` where the row's status offers it; see
+[when send is offered](#when-send-is-offered)) and a hexadecimal `nonce`. The selected target must appear in
 the list. For a lead awaiting its first launch, send an empty `launch_id`. Only
 a row confirmed by a fresh home snapshot qualifies. If that first-launch row
 becomes stale, hello and the desk withhold both start controls until it is fresh again. The seat card shows
@@ -734,6 +799,304 @@ authenticated principal, command ID, operation, target, launch, epoch and
 payload digest. A missing admission and a mismatch get the same refusal.
 Reusing an ID with different parameters on an authorized submission returns
 `command-conflict`.
+
+## Managed sends (dev launch build)
+
+A send puts one message from the desk into a running managed lead's composer.
+The daemon serves `lead.send` only in the dev launch build, and only while the
+installed, verified waiver is of phase 2. Every other build, and a phase 1
+waiver, gives the desk no send operation: a window request that names `send`
+is refused, and `lead.send` answers as an unknown operation does. The daemon
+checks the waiver's phase again at each send. A message is an instruction to
+the lead. It approves nothing and is never a decision.
+
+### When send is offered
+
+`window.status` carries `offered_ops` only when the row offers more than stop
+and start. It is `["stop", "start", "send"]` while the waiver permits send, the
+row has a launch, the desk is not locked and the lead's holder says in its
+status that it takes messages (`takes_messages`; absent means no, and an older
+holder never sets it). Without the member the row offers stop and start only.
+A window request may name `send` only for targets that offer it, and the seat
+card then says that the desk may send messages to the leads it names. A send
+to a lead whose holder does not take messages is refused before admission and
+spends nothing.
+
+The daemon asks the holder whether it takes messages with one bound of
+300 ms, which cuts off the connection and the holder's exchange (its greeting
+and its status answer) together. The daemon's reads of its directory and
+registry before them are short reads in memory under the registry's lock. The
+bound does not cut them off, and a question whose reads ran past the bound is
+answered "takes no messages". It connects once: a missing control socket
+(the holder ended by itself and removed it), a refused or busy one, a holder
+that accepts and does not answer, an answer it cannot read and the bound
+passing all count as "takes no messages". The status read then answers at once
+without `offered_ops`, with every other member as for a healthy holder that
+takes no messages. It never fails, never ends the connection and writes
+nothing because of the holder. A status read is of one row and asks only that
+row's holder. A window request that names `send` asks each of its targets'
+holders once, under one bound of 300 ms for all of them, and is refused as
+`forbidden`, as for a holder that takes no messages, when one of them does not
+say yes in time. The desk refreshes its status every 2 seconds with 5 seconds
+for all the reads of a refresh, so a stuck or vanished holder no longer ends
+the desk's session: the desk keeps the row, its stop, brake-stop and window
+request, and shows no `m`. Every other holder call keeps its own bounds: 20
+seconds to connect and 30 seconds for the control exchange, for a stop, the
+inject request of an admitted send and a view.
+
+### The request
+
+On the authenticated control stream, call `lead.send` on the directory target
+with `v: 1`, a `command_id`, the full directory `launch`, the current
+`window_epoch` and the `text`. The command ID is also the message ID: 1 to 64
+characters of lower-case letters, digits, `.`, `_` and `-`, starting with a
+letter or digit. The text is 1 to 3840 bytes of valid UTF-8 with printable
+characters and newlines only, and not only spaces and newlines. The window
+must allow send on that launch. The daemon puts a fixed header line first:
+
+```text
+[ataniq-msg id=COMMAND_ID from=ataniq kind=desk]
+```
+
+One send makes one authenticated `inject` request to the lead's holder, after
+a durable admitted record in the control journal. The daemon never sends a
+message again by itself: there is no retry, queue or timer. The expected turn
+of the admission is zero. A principal may have six sends admitted in any
+minute; this count starts again at a daemon restart. A refused, malformed or
+unoffered send writes nothing to the lead. The daemon takes one send at a
+time for all leads, so a holder that does not answer delays every other
+send: for up to the 300 ms of the question before the admission, and after
+the admission for up to the holder's 30-second control timeout plus the
+connect.
+
+### Refused before admission
+
+A send that the daemon refuses before its admission is answered with an error
+of its own, code `send-refused`, whose `message` is exactly one reason word.
+Nothing was admitted, nothing reached the lead, and the control journal holds
+nothing of it but what any refusal leaves. The rate is not spent. The reasons
+are a closed list:
+
+- `waiver`: the installed waiver no longer permits send.
+- `rate`: the principal had six sends admitted in the last minute.
+- `not-offered`: the lead does not take messages now: its holder said no, did
+  not answer within the 300 ms, or has gone (the lead ended between the last
+  status read and the send), or the send names a launch that is no longer the
+  row's.
+- `no-session`: the home has no session (the home service is down or
+  restarting).
+- `window`: no open window of this connection allows send on the launch: it
+  was never opened with send, expired or closed, the desk is locked, or the
+  window holds another launch or epoch.
+- `admission`: the desk refused the request as malformed, or had no randomness
+  for the admission ID. Either refusal comes before the admitted record.
+
+A newer daemon may add a word; a desk that does not know it shows the plain
+refusal. A request that does not decode, including a text or command ID that
+the strict decode refuses, is still `forbidden`, and so is a send under root's
+break-glass window. `forbidden` after admission stays ambiguous, as for a stop:
+the daemon answers it when it cannot report an admitted send, when the
+admission's record could not be written (the record may have reached the
+journal, so the outcome is unknown), and for every refusal of the admission
+that is not one of the named ones above, such as a command ID the desk already
+holds. The desk reads that as an outcome unknown, as before.
+
+The daemon never answers `send-refused` for a command ID that may have been
+admitted. A request whose window no longer allows send is answered from the
+journal first, as any retry is. When the journal holds the command ID in any
+form (this send, or one with another epoch, launch or text), when a send with
+that ID is in the daemon's hands on another connection, and when the journal
+cannot be read, the answer stays `forbidden`. A journal that works again and
+holds no record of the ID shows that the send was not admitted, and the
+refusal is then true.
+
+The answer is additive. A desk of this version gets `send-refused` from its
+client as a refusal with its reason and never as an outcome unknown. An older
+desk shows `clientapi: server answered "send-refused" (COMMAND_ID)`, keeps the
+draft and the session, and gives the next try a new command ID. A desk of this
+version against an older daemon gets `forbidden` for these sends, and ends the
+session with the outcome unknown, as before.
+
+The daemon keeps the text only for the length of the request. The control
+journal, the receipt, the log and every error hold the command ID, the launch,
+the SHA-256 of the text and the outcome, never the text. The lead's screen
+shows the text, so a capture or a recording of that lead holds it for as long
+as its files are kept (see
+[the lead holder guide](lead-holder.md#in-a-dev-launch-build)).
+
+### Results
+
+The receipt's `result` is `done` only when the holder says the message was
+submitted. `not-done` means that nothing was written, with one of these
+reasons:
+
+- `not-ready`: the lead is working, or its screen does not take a message. The
+  desk keeps the text, and the same text may be sent again later.
+- `blocked`: the lead waits for an answer to a dialog.
+- `untested`: the lead's runtime and version are not in the holder's send
+  table.
+- `text`: the holder cannot deliver this text, for example because it holds a
+  line that looks like the header.
+- `disabled`: the lead's holder takes no messages.
+- `unsettled`: an earlier send to this launch is uncertain, and this send does
+  not name it.
+
+Every other answer is `uncertain`: `not-submitted` or `died` from the holder,
+`send-unproven` when the holder's answer is missing, unreadable or does not say
+that nothing was written, and the usual `journal-unavailable` or
+`daemon-restart`. An uncertain send locks its launch. Every later send to that
+launch ends `not-done` with `unsettled`, and writes nothing, until a send names
+the uncertain command ID in `uncertain_id`, after the operator has checked
+what the lead received. The owner names the latest uncertain command of the
+launch. After a lost outcome record this may be a send that never reached
+the holder: a send that the lock refused, and whose `not-done` was not
+recorded, is uncertain and moves the lock to itself. A new launch has no
+lock. The daemon rebuilds the same locks from the control journal at a
+restart.
+
+To recover a lost reply, send `lead.receipt` with `op` `lead.send` and the
+send's record as `command`: the same fields with `text_sha256`, the SHA-256 of
+the text in lower-case hexadecimal, in place of `text`. See
+[recover a lost desk reply](desk-receipts.md).
+
+### Writing a message at the desk (`m`)
+
+When the status of the selected row offers send, `w` asks for stop, start
+and send, so the seat card lists send. Press `m` to write a message to the
+selected lead. The footer shows `m message` only while this desk's window is
+open on that lead's launch, its status offers send and the window holds send.
+At any other time `m` does nothing.
+
+The compose screen takes every key as text, except these:
+
+| Key | Action |
+| --- | --- |
+| Enter | Start a new line. |
+| Backspace, Delete, arrows, Home, End | Edit and move the cursor. |
+| Ctrl-S | Review the message for sending. |
+| Ctrl-X | Close the compose screen. The draft is kept for that lead and launch, and `m` opens it again. |
+| Ctrl-C, Ctrl-D | Leave the desk. |
+
+A paste (bracketed by the terminal) is taken whole or refused whole, also
+when it holds a sequence. The line under the draft counts its bytes, up to
+3840, or says why the last input was refused. After `Character not allowed.`
+the screen lists the kinds the draft refuses: characters that draw nothing,
+controls such as tab and escape, format characters such as a bidirectional
+mark, line and paragraph separators, and spaces other than the plain space.
+The screen also says, above the draft, that nothing here can answer a prompt
+of the lead or approve anything. On a narrow screen that sentence wraps. On a
+low screen it takes only the rows that leave one for the draft's cursor, and
+its last row shown is cut at the edge.
+
+Ctrl-S shows the confirmation: the lead and the launch on the last line but
+one, and above it the whole text as the lead receives it, the header line with
+the send's new command ID first. A reversed cell starts each line of the text;
+a row without one continues the line above. If the text holds combining marks,
+which this screen does not draw, a line says how many. The whole text must
+fit on the screen. Otherwise the footer says `Enlarge terminal to confirm`.
+A resize lays the text out again, and a key read across a resize cancels the
+prompt. Then `y` sends, with the same guard
+against an early, held or crossed key as a stop: the 600 ms wait, the input
+flush and the size checks. Any other key cancels, and the draft is kept. The
+request carries the draft as its text. Its command ID is the message ID.
+
+The result shows as a receipt of `lead.send`:
+
+- `sent`: the draft is cleared.
+- `not sent`, with a plain reason: nothing was written. The draft is kept,
+  and the next try gets a new command ID.
+- One line `not sent: REASON WORDS`, without a command ID, for a send that the
+  daemon [refused before admission](#refused-before-admission). Nothing was
+  admitted, so there is nothing to look up. The draft, the session and the
+  window stay; `m`, Ctrl-S and `y` send the same draft with a new command ID.
+  The words are the desk's own, never the daemon's text:
+  - `waiver`: `not sent: the waiver does not permit messages now`
+  - `rate`: `not sent: six messages a minute at most; send it again later`
+  - `not-offered`: `not sent: this lead does not take messages now`
+  - `no-session`: `not sent: the home has no session`
+  - `window`: `not sent: no open window allows messages to this lead`
+  - `admission`, or a word the desk does not know:
+    `not sent: refused before it was admitted`
+- `uncertain: look at the view; it is not sent again`: the draft is cleared
+  and the desk keeps the command ID for that launch, as an unresolved
+  command. `r` reads its receipt. The desk never sends a message again by
+  itself.
+
+While a send to that launch is unresolved (its reply was lost, or it is
+uncertain), the next confirmation for the launch names its command ID and
+says that sending this one says you have looked at it. Only when you press
+`y` does the request name it in `uncertain_id`. A send that reaches the
+holder settles it, and the desk drops it. The result
+`not sent: an earlier message's outcome is uncertain; look at it first`
+means that the daemon holds a send of the launch uncertain that this one did
+not name: look at the lead's view and the receipts first. An unresolved send
+withholds no key by itself: `m` stays offered, and the next send names the
+uncertain one once you confirm. `m` is withheld once six sends are
+unresolved. Sending also waits while a start, stop or brake-stop is
+unresolved. At eight
+unresolved commands, sends among them, the desk offers no stop, start, send
+or brake-stop until one settles (see
+[recovering a lost reply](#recovering-a-lost-reply)).
+
+Two limits:
+
+- The desk keeps the uncertain message's command ID in its own process only.
+  After a new login it can no longer name it, and every later send to that
+  launch ends with
+  `not sent: an earlier message's outcome is uncertain; look at it first`
+  until the lead has been stopped and started again.
+- Keys typed while the screen changes are dropped, as on every desk screen:
+  right after `m`, after Ctrl-S or Ctrl-X, and when a refresh closes the
+  compose screen.
+
+The text of a message stays on the compose and confirmation screens. A
+receipt, a note, an error and the exit diagnostic name the command ID only.
+A reconnect drops the draft, as it drops every key.
+
+### What the holder must hold
+
+The daemon checks none of these itself and relies on the lead's holder for
+each:
+
+- It refuses a text with a forged header line before it writes anything.
+- Its fence writes the header first, pastes the text once into an idle and
+  empty composer, checks the screen again and presses Enter once.
+- A refused request, `not-now` and `refused` mean that nothing was written.
+- `submitted` means that the whole message was sent.
+- It delivers at most one message for one message ID.
+- Its status says it takes messages only when the lead's runtime, version,
+  permission mode and settings digest match a row of its send table.
+
+### Departures from the send design
+
+This first version departs from the accepted desk-control design for sends,
+for the dev launch build on the scratch machine only. Do not read it as the
+whole design:
+
+1. No queue and no held sends. A lead that is not idle gives `not-done` and
+   the desk keeps the draft. Nothing is held, the daemon keeps no text on
+   disk, and there is no show, release, drop or expiry. A capture or a
+   recording of the lead's screen can hold the text.
+2. No turn rule. The expected turn is recorded as zero.
+3. Permission prompts are not routed to the seat. Send is offered only for a
+   lead whose client denies instead of prompting and whose settings deny the
+   three dialog tools, matched by runtime, version, permission mode and
+   settings digest in the holder's send table. The check that no permission
+   request is outstanding has no source. The fence's own recognizer of a
+   dialog is the only guard.
+4. A candidate row in a dev build stands in for the full qualification of a
+   provider version. The design's hook cases (P12 and P16 to P21) do not
+   apply. Its other cases are checked at a sitting.
+5. The freshness of the authority host's view is not checked for a send, as
+   it is not for a stop.
+6. The limit of six sends a minute is per principal, in the daemon's handler.
+7. There is no interrupt operation.
+8. The operation is named `lead.send`.
+
+The rest of the design's send rules hold: the header first, one paste of
+printable text into an idle empty composer, one Enter after a second check, a
+durable admitted record before the effect, the results `done`, `not-done` and
+`uncertain`, and nothing sent again by itself.
 
 ## Managed start requests
 

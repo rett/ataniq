@@ -52,6 +52,18 @@ func devLaunchKitWaiverCases(t *testing.T) []string {
 // sample write over it. It returns the output folder and the text of the run.
 func devLaunchKitWaiverWrite(t *testing.T, digestsRel string) (out, text string) {
 	t.Helper()
+	out, text, code := devLaunchKitWaiverWriteWith(t, digestsRel)
+	if code != 0 || !strings.HasSuffix(text, "write: ok\n") {
+		t.Fatalf("the sample write of %q exited %d:\n%s", digestsRel, code, text)
+	}
+	return out, text
+}
+
+// devLaunchKitWaiverWriteWith is devLaunchKitWaiverWrite with more arguments
+// after the set (the option of the waiver's phase), and the exit status
+// returned, not judged.
+func devLaunchKitWaiverWriteWith(t *testing.T, digestsRel string, extra ...string) (out, text string, code int) {
+	t.Helper()
 	devLaunchKitUnprivileged(t)
 	r := devLaunchKitRoot(t, "full")
 	if digestsRel != "" {
@@ -61,12 +73,11 @@ func devLaunchKitWaiverWrite(t *testing.T, digestsRel string) (out, text string)
 		}
 	}
 	out = r + "/out"
-	text, code, called := devLaunchKitSampleRun(t, r, out, "full")
-	if code != 0 || !strings.HasSuffix(text, "write: ok\n") {
-		t.Fatalf("the sample write of %q exited %d:\n%s", digestsRel, code, text)
-	}
+	// devLaunchKitSampleRun with the extra arguments.
+	stubs, called := devLaunchKitStubs(t, append(slices.Clone(devLaunchKitForbidden), "getent")...)
+	text, code = devLaunchKitRun(t, devLaunchKitRunOpts{stubs: stubs}, append([]string{"--self-test", "write", r, out, "full"}, extra...)...)
 	devLaunchKitNoCalls(t, called, "the sample write")
-	return out, text
+	return out, text, code
 }
 
 // devLaunchKitBuildsOf returns the members of builds of a draft, with the
@@ -248,13 +259,16 @@ func devLaunchKitWaiverSelfTest(t *testing.T) {
 }
 
 // devLaunchKitActivationProbe is the test the real reader runs: it decodes each
-// draft of the list in KIT_DRAFTS (one per line: pair, none or bad, the path
-// and, for a pair, the two digests the reader must return).
+// draft of the list in KIT_DRAFTS (one per line: pair, none, phase, bad or
+// badphase, the path and, for a pair, the two digests the reader must return,
+// for a phase the phase it must return). A bad draft is refused for any reason,
+// a badphase one for its phase.
 const devLaunchKitActivationProbe = `
 package activation
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -280,6 +294,16 @@ func TestKitDrafts(t *testing.T) {
 			if err != nil || r.Builds.Render != f[2] || r.Builds.RenderWitness != f[3] {
 				t.Errorf("%s: %v render %q %q", f[1], err, r.Builds.Render, r.Builds.RenderWitness)
 			}
+		case "phase":
+			if err != nil || strconv.Itoa(r.Phase) != f[2] {
+				t.Errorf("%s: %v phase %d, want %s", f[1], err, r.Phase, f[2])
+			}
+		case "badphase":
+			if err == nil || !strings.Contains(err.Error(), "invalid: phase: ") {
+				t.Errorf("%s: %v, want the reader to refuse the phase", f[1], err)
+			}
+		default:
+			t.Errorf("%s: an unknown kind %q", f[1], f[0])
 		}
 	}
 }
@@ -288,16 +312,37 @@ func TestKitDrafts(t *testing.T) {
 // devLaunchKitWaiverReader runs the dev waiver reader of internal/activation, the
 // one a dev launch build has, over the drafts: the pair draft, the full sample's
 // draft with no pair, and the pair draft with one member of the pair taken out,
-// which the reader must refuse. The reader is behind the dev build tag, so the
-// run is a test of that package with a probe file added by a Go overlay: nothing
-// is written into the repository.
+// which the reader must refuse; and the full sample's draft of phase 2, which it
+// must read as phase 2, with that phase made 0 or 3, which it must refuse for
+// the phase. The reader is behind the dev build tag, so the run is a test of
+// that package with a probe file added by a Go overlay: nothing is written into
+// the repository.
+// It is the one dev-tagged go test of the package that ./tests/ runs.
 func devLaunchKitWaiverReader(t *testing.T) {
 	names := devLaunchKitNameMap(t)
 	pairOut, _ := devLaunchKitWaiverWrite(t, "waiver/pair/digests")
 	pair := devLaunchKitReadPath(t, filepath.Join(pairOut, "waiver.draft.json"))
 	noneOut, _ := devLaunchKitWaiverWrite(t, "")
 	none := filepath.Join(noneOut, "waiver.draft.json")
+	twoOut, text, code := devLaunchKitWaiverWriteWith(t, "", "--waiver-phase", "2")
+	if code != 0 || !strings.HasSuffix(text, "write: ok\n") {
+		t.Fatalf("the sample write of phase 2 exited %d:\n%s", code, text)
+	}
+	two := filepath.Join(twoOut, "waiver.draft.json")
 	dir := t.TempDir()
+	var phaseLines []string
+	for _, p := range []string{"0", "3"} {
+		b := devLaunchKitReadPath(t, two)
+		cut := bytes.Replace(b, []byte(`"phase":2,`), []byte(`"phase":`+p+`,`), 1)
+		if bytes.Equal(cut, b) {
+			t.Fatal("the draft of phase 2 has no phase member of 2")
+		}
+		path := filepath.Join(dir, "phase-"+p+".json")
+		if err := os.WriteFile(path, cut, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		phaseLines = append(phaseLines, "badphase "+path)
+	}
 	one := filepath.Join(dir, "one-member.json")
 	_, hashes := devLaunchKitBuildsOf(t, pair)
 	cut := bytes.Replace(pair, []byte(`"ataniq-render-witness":"`+hashes["ataniq-render-witness"]+`",`), nil, 1)
@@ -311,12 +356,14 @@ func devLaunchKitWaiverReader(t *testing.T) {
 	if err := os.WriteFile(pairPath, pair, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	list := strings.Join([]string{
+	list := strings.Join(append([]string{
 		"pair " + pairPath + " " + devLaunchKitDigestOf(t, devLaunchKitSamples+"/waiver/pair/digests", names["RENDER_EXE"]) + " " +
 			devLaunchKitDigestOf(t, devLaunchKitSamples+"/waiver/pair/digests", names["RENDER_WITNESS_EXE"]),
 		"none " + none,
 		"bad " + one,
-	}, "\n")
+		"phase " + none + " 1",
+		"phase " + two + " 2",
+	}, phaseLines...), "\n")
 	probe := filepath.Join(dir, "probe_test.go")
 	source := "//go:build linux && " + devLaunchTag + "\n" + devLaunchKitActivationProbe
 	if err := os.WriteFile(probe, []byte(source), 0o644); err != nil {
@@ -342,4 +389,154 @@ func devLaunchKitWaiverReader(t *testing.T) {
 	if err != nil || !bytes.Contains(out, []byte("--- PASS: TestKitDrafts ")) {
 		t.Errorf("the dev waiver reader of internal/activation did not run and pass TestKitDrafts: %v\n%s", err, out)
 	}
+}
+
+// The phase of the waiver draft: 1 unless the lead gives --waiver-phase 2. A
+// draft of phase 2 is the draft of phase 1 with that one member changed, and
+// the kit says in plain words what phase 2 allows. Any other value, or the
+// option twice, is refused before anything is made. The dev waiver reader's
+// verdict on these drafts is devLaunchKitWaiverReader's.
+
+// devLaunchKitPhaseTwoText is the line the kit prints after it wrote a draft of
+// phase 2.
+const devLaunchKitPhaseTwoText = "waiver phase 2: with this waiver the desk may send messages to a running lead when a control window lists send. A message approves nothing.\n"
+
+// devLaunchKitPhaseRefusal is the kit's refusal of a value of --waiver-phase.
+const devLaunchKitPhaseRefusal = "refused: usage --waiver-phase is given at most once, as 1 or 2\n"
+
+func TestDevLaunchKitWaiverPhase(t *testing.T) {
+	full := devLaunchKitRead(t, devLaunchKitSamples+"/golden/full/waiver.draft.json")
+	if bytes.Count(full, []byte(`"phase":1,`)) != 1 {
+		t.Fatal("the full golden draft has not exactly one phase member of 1")
+	}
+	others := devLaunchKitFiles[:len(devLaunchKitFiles)-1]
+	if devLaunchKitFiles[len(devLaunchKitFiles)-1] != "waiver.draft.json" {
+		t.Fatalf("the kit's files end with %s, want the waiver draft", devLaunchKitFiles[len(devLaunchKitFiles)-1])
+	}
+
+	t.Run("DefaultIsPhaseOne", func(t *testing.T) {
+		for _, extra := range [][]string{nil, {"--waiver-phase", "1"}} {
+			out, text, code := devLaunchKitWaiverWriteWith(t, "", extra...)
+			if code != 0 || !strings.HasSuffix(text, "write: ok\n") {
+				t.Fatalf("%v: exit %d:\n%s", extra, code, text)
+			}
+			if got := devLaunchKitReadPath(t, filepath.Join(out, "waiver.draft.json")); !bytes.Equal(got, full) {
+				t.Errorf("%v: the draft differs from the full golden:\n%s", extra, got)
+			}
+			if strings.Contains(text, "phase 2") {
+				t.Errorf("%v: the write speaks of phase 2:\n%s", extra, text)
+			}
+		}
+	})
+
+	t.Run("PhaseTwoDraft", func(t *testing.T) {
+		out, text, code := devLaunchKitWaiverWriteWith(t, "", "--waiver-phase", "2")
+		if code != 0 || !strings.HasSuffix(text, "write: ok\n") {
+			t.Fatalf("exit %d:\n%s", code, text)
+		}
+		want := bytes.Replace(full, []byte(`"phase":1,`), []byte(`"phase":2,`), 1)
+		got := devLaunchKitReadPath(t, filepath.Join(out, "waiver.draft.json"))
+		if !bytes.Equal(got, want) {
+			t.Errorf("the draft is not the full golden with phase 2:\n%s", got)
+		}
+		for _, f := range others {
+			if !bytes.Equal(devLaunchKitReadPath(t, filepath.Join(out, f)), devLaunchKitRead(t, devLaunchKitSamples+"/golden/full/"+f)) {
+				t.Errorf("%s differs from its golden", f)
+			}
+		}
+		wrote := "wrote waiver.draft.json sha256 " + devLaunchKitSha(want) + "\n"
+		if !strings.Contains(text, wrote+devLaunchKitPhaseTwoText) || strings.Count(text, "phase 2") != 1 {
+			t.Errorf("the write does not say once, after %q, %q:\n%s", wrote, devLaunchKitPhaseTwoText, text)
+		}
+		for _, words := range []string{"send messages to a running lead", "a control window lists send", "approves nothing"} {
+			if !strings.Contains(devLaunchKitPhaseTwoText, words) {
+				t.Errorf("the phase 2 line does not say %q", words)
+			}
+		}
+		if sums := string(devLaunchKitReadPath(t, filepath.Join(out, "SHA256SUMS"))); !strings.Contains(sums, devLaunchKitSha(want)+"  waiver.draft.json\n") {
+			t.Errorf("SHA256SUMS does not hold the draft of phase 2:\n%s", sums)
+		}
+		if steps := string(devLaunchKitReadPath(t, filepath.Join(out, "STEPS"))); strings.Contains(steps, "phase 2") {
+			t.Errorf("STEPS speaks of phase 2:\n%s", steps)
+		}
+	})
+
+	t.Run("OtherPhasesRefused", func(t *testing.T) {
+		for _, v := range []string{"0", "3", "", "01", " 2", "2 ", "2x", "12", "-1", "two"} {
+			out, text, code := devLaunchKitWaiverWriteWith(t, "", "--waiver-phase", v)
+			if code != 2 || text != devLaunchKitPhaseRefusal {
+				t.Errorf("--waiver-phase %q: exit %d, want 2 and %q:\n%s", v, code, devLaunchKitPhaseRefusal, text)
+			}
+			if _, err := os.Stat(out); err == nil {
+				t.Errorf("--waiver-phase %q: OUT was made", v)
+			}
+		}
+		// The sample write takes the option once, last.
+		out, text, code := devLaunchKitWaiverWriteWith(t, "", "--waiver-phase", "2", "--waiver-phase", "2")
+		if code != 2 || !strings.HasPrefix(text, "refused: usage ") {
+			t.Errorf("the option twice in the sample write: exit %d:\n%s", code, text)
+		}
+		if _, err := os.Stat(out); err == nil {
+			t.Error("the option twice in the sample write made OUT")
+		}
+		// --write refuses a wrong value, and the option twice, before the host
+		// is looked at and before OUT is made.
+		stubs, called := devLaunchKitStubs(t, append(slices.Clone(devLaunchKitForbidden), "getent", "mkdir", "stat", "ls")...)
+		o := filepath.Join(t.TempDir(), "out")
+		inputs := filepath.Join(root(t), devLaunchKitSamples, "full/inputs")
+		for _, args := range [][]string{
+			{"--inputs", inputs, "--waiver-phase", "3"},
+			{"--waiver-phase", "0", "--inputs", inputs},
+			{"--inputs", inputs, "--waiver-phase", "2", "--waiver-phase", "2"},
+			{"--inputs", inputs, "--waiver-phase", "1", "--waiver-phase", "2"},
+		} {
+			text, code := devLaunchKitRun(t, devLaunchKitRunOpts{stubs: stubs}, append([]string{"--write", o}, args...)...)
+			if code != 2 || text != devLaunchKitPhaseRefusal {
+				t.Errorf("--write %v: exit %d, want 2 and %q:\n%s", args, code, devLaunchKitPhaseRefusal, text)
+			}
+		}
+		devLaunchKitNoCalls(t, called, "a refused --write")
+		if _, err := os.Stat(o); err == nil {
+			t.Error("a refused --write made OUT")
+		}
+	})
+
+	t.Run("SelfTestChecksThePhase", func(t *testing.T) {
+		devLaunchKitUnprivileged(t)
+		out, code := devLaunchKitRun(t, devLaunchKitRunOpts{}, "--self-test")
+		if code != 0 {
+			t.Fatalf("--self-test exited %d:\n%s", code, out)
+		}
+		for _, line := range []string{"waiver phase 2/waiver.draft.json", "waiver phase: 1 or 2, once"} {
+			if !strings.Contains(out, "self-test: ok "+line+"\n") {
+				t.Errorf("the self-test did not run %q", line)
+			}
+		}
+		// A kit that drafts phase 1 whatever it was given, and one that takes 3,
+		// each make the self-test fail. The first still drafts a well-formed
+		// waiver of phase 1, so the full golden passes and only the phase check
+		// fails.
+		for _, c := range []struct{ name, from, to, fail, still string }{
+			{"fixed phase", `"$_notafter" "$WAIVER_PHASE" "$_pph"`, `"$_notafter" 1 "$_pph"`,
+				"FAIL waiver phase 2: waiver.draft.json is not the full golden with phase 2", "self-test: ok golden full/waiver.draft.json\n"},
+			{"phase 3 taken", "0:1 | 0:2)", "0:1 | 0:2 | 0:3)", "FAIL waiver phase: misjudged: '3'", "self-test: ok waiver phase 2/waiver.draft.json\n"},
+		} {
+			tree := devLaunchKitTree(t)
+			p := filepath.Join(tree, devLaunchKitScript)
+			b, err := os.ReadFile(p)
+			if err != nil || bytes.Count(b, []byte(c.from)) != 1 {
+				t.Fatalf("%s: %v: not one %q in the kit", c.name, err, c.from)
+			}
+			if err := os.WriteFile(p, bytes.Replace(b, []byte(c.from), []byte(c.to), 1), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			out, code := devLaunchKitRun(t, devLaunchKitRunOpts{script: p}, "--self-test")
+			if code != 1 || !strings.Contains(out, c.fail+"\n") {
+				t.Errorf("%s: exit %d, want 1 and %q:\n%s", c.name, code, c.fail, out)
+			}
+			if !strings.Contains(out, c.still) || strings.Count(out, "FAIL ") != 1 {
+				t.Errorf("%s: want %q and one FAIL line only:\n%s", c.name, c.still, out)
+			}
+		}
+	})
 }

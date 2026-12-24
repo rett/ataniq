@@ -1214,8 +1214,12 @@ func deskKitDeskMapGrammarMatchesDaemon(t *testing.T) {
 }
 
 // The listing of desk.conf is judged as the desk binary's parseConf and
-// readConf judge the file, in the same way: the kit says DeskConfGrammar
-// exactly when the broker would refuse the file.
+// readConf judge the file, in the same way: for a file of printable ASCII,
+// tab, CR and LF, the kit says DeskConfGrammar exactly when the broker would
+// refuse the file. The listing turns every other byte into "?", so for a file
+// with such a byte the kit may differ from the desk: it may pass a file the
+// desk refuses at start (a NUL in a path) or find one the desk accepts (a
+// vertical tab that the desk trims).
 func deskKitDeskConfGrammarMatchesBroker(t *testing.T) {
 	deskKitUnprivileged(t)
 	sock := "/run/ataniq/" + deskKitInst + "/desk/desk.sock"
@@ -1254,6 +1258,20 @@ func deskKitDeskConfGrammarMatchesBroker(t *testing.T) {
 		{"no socket", "uid=989\n", true},
 		{"an empty file", "", true},
 		{"over 4 KiB", "# " + strings.Repeat("x", 4096) + "\nsocket=" + sock + "\nuid=989\n", true},
+		{"a recordings folder", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/ataniq/recordings\n", false},
+		{"recordings first", "recordings=/var/lib/rec\nsocket=" + sock + "\nuid=989\n", false},
+		{"recordings with spaces around the equals sign", "socket=" + sock + "\nuid=989\nrecordings \t= /var/lib/rec\t\n", false},
+		{"a recordings folder of two bytes", "socket=" + sock + "\nuid=989\nrecordings=/a\n", false},
+		{"a recordings folder over 107 bytes", "socket=" + sock + "\nuid=989\nrecordings=/" + strings.Repeat("a", 200) + "\n", false},
+		{"recordings twice", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec\nrecordings=/var/lib/rec\n", true},
+		{"a relative recordings folder", "socket=" + sock + "\nuid=989\nrecordings=var/lib/rec\n", true},
+		{"recordings with a trailing slash", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec/\n", true},
+		{"recordings with an empty element", "socket=" + sock + "\nuid=989\nrecordings=/var//rec\n", true},
+		{"recordings with a dot element", "socket=" + sock + "\nuid=989\nrecordings=/var/./rec\n", true},
+		{"recordings with a dot-dot element", "socket=" + sock + "\nuid=989\nrecordings=/var/../rec\n", true},
+		{"recordings the root alone", "socket=" + sock + "\nuid=989\nrecordings=/\n", true},
+		{"an empty recordings", "socket=" + sock + "\nuid=989\nrecordings=\n", true},
+		{"recordings with no socket", "uid=989\nrecordings=/var/lib/rec\n", true},
 	}
 	clean := deskKitCleanHost(t)
 	drop := []string{"deskconf", "deskconfsize"}
@@ -1263,6 +1281,17 @@ func deskKitDeskConfGrammarMatchesBroker(t *testing.T) {
 		got := slices.Contains(deskKitKinds(out), "DeskConfGrammar")
 		if got != c.refuse {
 			t.Errorf("%s: the kit says refuse=%v, the broker says %v\n%s", c.name, got, c.refuse, out)
+		}
+	}
+	// The finding names the reason of a refused recordings line.
+	for _, c := range []struct{ name, text, reason string }{
+		{"recordings twice", "socket=" + sock + "\nuid=989\nrecordings=/var/lib/rec\nrecordings=/var/lib/rec\n", "recordings is given twice"},
+		{"recordings with a dot-dot element", "socket=" + sock + "\nuid=989\nrecordings=/var/../rec\n", "recordings is not a clean absolute path"},
+	} {
+		records := deskKitTreeRecords(t, "etc/ataniq/desk.conf", c.text, drop...)
+		out, _ := deskKitJudge(t, deskKitSplice(clean, drop, records))
+		if want := "\nfinding: DeskConfGrammar: desk.conf is not acceptable: " + c.reason + "\n"; !strings.Contains("\n"+out, want) {
+			t.Errorf("%s: the report has no line %q\n%s", c.name, strings.TrimSpace(want), out)
 		}
 	}
 }

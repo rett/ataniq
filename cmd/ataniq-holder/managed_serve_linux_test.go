@@ -82,6 +82,10 @@ func (s *fakeServer) Serve() error {
 
 func (s *fakeServer) Close() error { s.once.Do(func() { close(s.stop) }); return nil }
 
+// Record attaches no recorder: the test's service records nothing, as the real
+// one answers once it is closing.
+func (s *fakeServer) Record(net.Conn) error { return serve.ErrRecordClosed }
+
 // startPhase and startPhases read the phase and the phases taken under the
 // server's lock.
 func (s *fakeServer) startPhase() wire.StartPhase { s.mu.Lock(); defer s.mu.Unlock(); return s.phase }
@@ -1058,7 +1062,7 @@ func managedServeCases(t *testing.T) {
 					r.open(serve.ProvenAgreement)
 				}
 				if how == "released" {
-					<-r.started
+					starterOf(t, r)
 					r.slave.Close()
 				}
 				r.ended()
@@ -1615,7 +1619,7 @@ func managedServeCases(t *testing.T) {
 		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		starter := <-r.started
+		starter := starterOf(t, r)
 		r.stillServing()
 		if _, err := starter.Write([]byte{1}); err != nil {
 			t.Fatalf("the starter's connection is closed while the terminal lives: %v", err)
@@ -1701,7 +1705,7 @@ func managedServeCases(t *testing.T) {
 		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		starter := <-r.started
+		starter := starterOf(t, r)
 		r.stillServing()
 		r.srv.Close()
 		r.endedWith(exitRefuse, codeServeEnded, "the attach and control service ended by itself after the release")
@@ -1751,7 +1755,7 @@ func managedServeCases(t *testing.T) {
 		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		<-r.started
+		starterOf(t, r)
 		r.stillServing()
 		r.signal(syscall.SIGTERM)
 		r.endedWith(exitOK, "", "")
@@ -1821,6 +1825,220 @@ func managedServeCases(t *testing.T) {
 		if want := hostlayout.Current().RenderSocketDir; want == "" || h.RenderGateDir != want {
 			t.Errorf("RunHolder was given the render gate folder %q, want %q", h.RenderGateDir, want)
 		}
+		// The recordings folder is the layout's below the root, the path the
+		// launcher names on the starter's command line (--recordings), so the
+		// holder paths of the two halves agree.
+		if want := hostJoin(f.root, hostlayout.Current().RecordingsDir); hostlayout.Current().RecordingsDir == "" || h.RecordingsDir != want {
+			t.Errorf("RunHolder was given the recordings folder %q, want %q", h.RecordingsDir, want)
+		}
+	})
+
+	t.Run("RecordingsFolder", func(t *testing.T) { testRecordingsFolder(t) })
+}
+
+// testRecordingsFolder is the holder's check of the layout's recordings
+// folder before RunHolder: a folder that is a symbolic link or lies below one,
+// existing or missing, and one that cannot be checked, are refused with the
+// reason not-qualified and the check's own fault text, RunHolder never runs
+// and start.sock is gone; a plain folder, and a missing one below plain
+// folders, go on to RunHolder with the path as written.
+func testRecordingsFolder(t *testing.T) {
+	// rig is a serve rig on a test root without a link on its way, so that
+	// only the case's own link is one.
+	rig := func(t *testing.T) (*srig, string, bool) {
+		t.Helper()
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := newMFixIn(t, newMHostIn(t, filepath.Join(base, "host")))
+		if f.underTag(f.lineArgs()...) {
+			return nil, "", true
+		}
+		dir := hostJoin(f.root, hostlayout.Current().RecordingsDir)
+		if dir == f.root {
+			t.Fatal("the layout has no recordings folder")
+		}
+		return newSRig(t, f), dir, false
+	}
+	// mkdirAll makes dir and its missing parents, mode 0755.
+	mkdirAll := func(t *testing.T, dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(t *testing.T, r *srig) {
+		t.Helper()
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		r.endedWith(exitRefuse, codeStartRefused, string(wire.StartNotQualified)+": "+recordingsFolderText)
+		if want := "ataniq-holder: refused: " + codeStartRefused + ": " + string(wire.StartNotQualified) + ": " + recordingsFolderText + "\n"; !strings.HasPrefix(r.stderr(), want) {
+			t.Errorf("stderr %q, want the line %q first", r.stderr(), want)
+		}
+		if n := r.called("RunHolder"); n != 0 {
+			t.Errorf("RunHolder ran %d times", n)
+		}
+		if got := r.srv.startPhases(); len(got) == 0 || got[len(got)-1] != wire.StartRefused {
+			t.Errorf("the phases %v, want refused last", got)
+		}
+		reason := ""
+		for _, e := range r.events() {
+			if e.State == "start-"+string(wire.StartRefused) {
+				reason = e.Reason
+			}
+		}
+		if reason != string(wire.StartNotQualified) {
+			t.Errorf("the refused phase was logged with the reason %q, want %q", reason, wire.StartNotQualified)
+		}
+		if slices.Contains(r.hookEntries(), hookport.StartSocket) {
+			t.Error("start.sock is still in the hook folder")
+		}
+	}
+	wentOn := func(t *testing.T, r *srig, dir string) {
+		t.Helper()
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
+		h := r.ranWith()
+		if h == nil {
+			t.Fatal("RunHolder did not run")
+		}
+		if h.RecordingsDir != dir {
+			t.Errorf("RunHolder was given the recordings folder %q, want %q", h.RecordingsDir, dir)
+		}
+	}
+
+	t.Run("ALinkRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		target := filepath.Join(r.root, "elsewhere", "recordings")
+		mkdirAll(t, target)
+		mkdirAll(t, filepath.Dir(dir))
+		if err := os.Symlink(target, dir); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, r)
+	})
+	t.Run("ADanglingLinkRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		mkdirAll(t, filepath.Dir(dir))
+		if err := os.Symlink(filepath.Join(r.root, "nowhere"), dir); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, r)
+	})
+	t.Run("AFolderBelowALinkedParentRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		// The parent is a link to a real folder that holds the recordings
+		// folder: the folder exists, and its real path is another one.
+		parent := filepath.Dir(dir)
+		realDir := filepath.Join(r.root, "elsewhere", "lib")
+		mkdirAll(t, filepath.Join(realDir, filepath.Base(dir)))
+		mkdirAll(t, filepath.Dir(parent))
+		if err := os.Symlink(realDir, parent); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, r)
+	})
+	t.Run("APlainFolderGoesOn", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		mkdirAll(t, dir)
+		wentOn(t, r, dir)
+	})
+	t.Run("AMissingFolderGoesOn", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the folder is there before the case: %v", err)
+		}
+		wentOn(t, r, dir)
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the holder left something at the folder's path: %v", err)
+		}
+	})
+	t.Run("AMissingFolderBelowPlainFoldersGoesOn", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		// The parent exists as a plain folder; only the folder is missing.
+		mkdirAll(t, filepath.Dir(dir))
+		wentOn(t, r, dir)
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the holder left something at the folder's path: %v", err)
+		}
+	})
+	t.Run("AMissingFolderBelowALinkedParentRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		// A lead definition could bind the link's target, in which the folder
+		// would appear once root makes it.
+		realDir := filepath.Join(r.root, "elsewhere", "lib")
+		mkdirAll(t, realDir)
+		mkdirAll(t, filepath.Dir(filepath.Dir(dir)))
+		if err := os.Symlink(realDir, filepath.Dir(dir)); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, r)
+	})
+	t.Run("AMissingFolderBelowALinkFurtherUpRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		// The parent is missing too; the grandparent is the link.
+		grand := filepath.Dir(filepath.Dir(dir))
+		realDir := filepath.Join(r.root, "elsewhere", "var")
+		mkdirAll(t, realDir)
+		mkdirAll(t, filepath.Dir(grand))
+		if err := os.Symlink(realDir, grand); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, r)
+	})
+	t.Run("AMissingFolderBelowADanglingLinkRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		mkdirAll(t, filepath.Dir(filepath.Dir(dir)))
+		if err := os.Symlink(filepath.Join(r.root, "nowhere"), filepath.Dir(dir)); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, r)
+	})
+	t.Run("AParentThatIsAFileRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		// The look-up fails with ENOTDIR, which is not the folder's absence:
+		// the folder cannot be checked.
+		mkdirAll(t, filepath.Dir(filepath.Dir(dir)))
+		if err := os.WriteFile(filepath.Dir(dir), []byte("not a folder\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var st unix.Stat_t
+		if err := unix.Lstat(dir, &st); !errors.Is(err, unix.ENOTDIR) {
+			t.Fatalf("the look-up gives %v, want ENOTDIR: the case proves nothing", err)
+		}
+		refused(t, r)
 	})
 }
 

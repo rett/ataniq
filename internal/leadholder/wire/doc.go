@@ -112,7 +112,10 @@
 // ASCII. A refusal ([CodeDisabled], [CodeWrongEpoch], [CodeBusy],
 // [CodeBadRequest]) always means that nothing was written. The package judges
 // the form only: whether a delivery may happen, and what the text says, are
-// the holder's affair.
+// the holder's affair. A holder that delivers messages says so in its
+// [Status] (TakesMessages, the member "takes_messages", written only when
+// true and refused when present with another value): a status without it, as
+// every earlier build wrote, takes none.
 //
 // # Versions
 //

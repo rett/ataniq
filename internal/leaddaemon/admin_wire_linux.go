@@ -104,6 +104,7 @@ const (
 	AdminWindowOpen        = "window-open"
 	AdminTargetUnknown     = "target-unknown"
 	AdminStartNever        = "start-never"
+	AdminStopOnly          = "stop-only"
 	AdminOpNotBuilt        = "op-not-built"
 	AdminMinutes           = "minutes"
 	AdminReasonNeeded      = "reason-needed"
@@ -128,7 +129,7 @@ const (
 func AdminWords() []string {
 	return append([]string{
 		AdminUnknownOp, AdminMalformed, AdminConnUnknown, AdminConnGone, AdminLocked, AdminWindowOpen,
-		AdminTargetUnknown, AdminStartNever, AdminOpNotBuilt, AdminMinutes, AdminReasonNeeded, AdminReasonInvalid,
+		AdminTargetUnknown, AdminStartNever, AdminStopOnly, AdminOpNotBuilt, AdminMinutes, AdminReasonNeeded, AdminReasonInvalid,
 		AdminJournal, AdminDeskUnknown, AdminNotLocked, AdminPairingOpen, AdminNoPairing, AdminPairingChanged,
 		AdminPairingExpired, AdminCredentialInvalid, AdminOwnerRecovery, AdminKeysUnavailable, AdminKeysFull, AdminSeatConfirmNeeded, AdminNotEnrolled, AdminFailed,
 	}, devAdminWords...)

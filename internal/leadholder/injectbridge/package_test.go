@@ -1,4 +1,4 @@
-//go:build linux && ataniq_canary
+//go:build linux && (ataniq_canary || ataniq_devlaunch)
 
 package injectbridge
 
@@ -63,15 +63,15 @@ func TestPackageImportsOnlyWhatItAdapts(t *testing.T) {
 	}
 }
 
-// Every Go file of the package, tests included, is compiled in canary mode
-// only.
+// Every Go file of the package, tests included, is compiled only with the
+// canary tag or the dev launch tag.
 func TestEveryFileCarriesTheTag(t *testing.T) {
 	for _, name := range goFiles(t) {
 		data, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if first, _, _ := strings.Cut(string(data), "\n"); first != "//go:build linux && ataniq_canary" {
+		if first, _, _ := strings.Cut(string(data), "\n"); first != "//go:build linux && (ataniq_canary || ataniq_devlaunch)" {
 			t.Errorf("%s starts with %q", name, first)
 		}
 	}

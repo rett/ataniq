@@ -334,16 +334,21 @@
 //
 // # Managed modes
 //
-//	ataniq-probe --managed-start --hook-dir HOOKDIR --inputs INPUTS
+//	ataniq-probe --managed-start --hook-dir HOOKDIR [--recordings DIR] --inputs INPUTS
 //
 // The start mode is the starter of a managed lead's workload unit. The
 // launcher fixes its command line, and the path of root's inputs file comes
 // from that command line and from nowhere else: the probe reads no
 // environment variable and takes no path from a layout or from the holder. The
-// two options come in either order, each once, with nothing else; HOOKDIR and
+// options come in any order, each once, with nothing else; HOOKDIR, DIR and
 // INPUTS are absolute and clean paths other than "/", a value never starts
 // with "--", and INPUTS ends in PROJECT/NAME.json below a folder (the text
-// only: the project and the lead role are judged by the sequence). Every
+// only: the project and the lead role are judged by the sequence). DIR is the
+// host's recordings folder, which the start lists as a holder path that no
+// bind may reach. The option is optional for the parser: the holder names the
+// folder from its own layout and refuses a starter whose holder paths are not
+// its own, so a start in which only one half names it is refused before the
+// workload runs. The launcher always names it. Every
 // refusal before the connection is exit 98 with one line, sends nothing and
 // starts nothing. In order, the probe:
 //
@@ -405,8 +410,8 @@
 // before root writes the stamp: it makes the lead's folders and mount points
 // in the workspace and checks them. Root's printed kit step is the only
 // caller; no other code runs it. Its command line is --inputs INPUTS alone,
-// with the rules of the start mode's INPUTS, and --hook-dir is refused. In
-// order, the probe:
+// with the rules of the start mode's INPUTS, and --hook-dir and --recordings
+// are refused. In order, the probe:
 //
 //  1. Reads the command line. A refusal is exit 98 with "ataniq-probe: usage:
 //     managed-prepare: REASON", and nothing has been asked of anything else.
