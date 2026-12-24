@@ -443,8 +443,10 @@ func (p Policy) TunnelDigest() string {
 
 // EgressSignature is the value of the Ataniq-Egress line in each answer of
 // the proxy: the policy's name, " tunnels=" and [Policy.TunnelDigest]. A
-// check that finds it knows that it reached a proxy serving this list. ""
-// without a proxy.
+// check that finds it knows that it reached a listener that serves this
+// list. The value is public, so it finds a misconfiguration, not an
+// impostor; the host port below 1024 keeps unprivileged accounts off the
+// proxy's port. "" without a proxy.
 func (p Policy) EgressSignature() string {
 	if !p.HasProxy() {
 		return ""

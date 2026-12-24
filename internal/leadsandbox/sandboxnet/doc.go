@@ -35,13 +35,17 @@
 // ask it for a CONNECT tunnel ([ProxyRequest]); the proxy resolves and opens
 // only the hosts of the policy's list ([Policy.TunnelHosts]) at port 443, and
 // signs every answer with an Ataniq-Egress line ([Policy.EgressSignature]).
-// A check at start reads that line ([ReadProxyHead], [CheckSignedAnswer]):
-// a start fails closed when the forward does not reach the proxy, since no
-// other listener can give the signed answer of this list. HOSTPORT is below
-// 1024 and the host's ip_unprivileged_port_start must be above it
-// ([CheckPortFloor]), so no unprivileged account can bind it while the
-// proxy's socket unit is down. The policy is not ready ([Policy.Ready])
-// while its list holds placeholders.
+// A check at start reads that line ([ReadProxyHead], [CheckSignedAnswer]),
+// and a start fails closed without it. The signed answer shows that the
+// forward reaches a listener that serves this list. The signature is the
+// policy's name and a digest of public values, so any listener could give
+// it: the check finds a misconfiguration (no proxy, a proxy of another list,
+// a forward that goes elsewhere), not an impostor. What keeps unprivileged
+// accounts off the proxy's port is that HOSTPORT is below 1024 and the
+// host's ip_unprivileged_port_start must be above it ([CheckPortFloor]), so
+// no unprivileged account can bind it, even while the proxy's socket unit is
+// down. The policy is not ready ([Policy.Ready]) while its list holds
+// placeholders.
 //
 // The -T word follows passt(1) of pasta 2026_10_02.cba3570:
 //
