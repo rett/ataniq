@@ -82,6 +82,23 @@ func readPolicy(t *testing.T, name string) *policy.Policy {
 	return p
 }
 
+// readOrdinaryList returns the "ordinary" list of a policy file as the file
+// holds it, before any parser or owner-first rule has looked at it.
+func readOrdinaryList(t *testing.T, name string) []string {
+	t.Helper()
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Ordinary []string `json:"ordinary"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return raw.Ordinary
+}
+
 // treeFile is one file of the working tree: its path from the repository
 // root with "/" between elements, as git stores it, and its mode as git
 // would record it.
@@ -494,17 +511,7 @@ func TestRepoPolicyNoGoFileIsOrdinary(t *testing.T) {
 			}
 		}
 	}
-	data, err := os.ReadFile(ataniqPolicyFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var raw struct {
-		Ordinary []string `json:"ordinary"`
-	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		t.Fatal(err)
-	}
-	built, err := (execconfig.Set{}).With(raw.Ordinary)
+	built, err := (execconfig.Set{}).With(readOrdinaryList(t, ataniqPolicyFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,6 +525,185 @@ func TestRepoPolicyNoGoFileIsOrdinary(t *testing.T) {
 	for _, path := range []string{"docs/a.md/b_test.go", "changelog.d/a.md/x.go"} {
 		if _, ok := built.Match(path); !ok {
 			t.Errorf("the contrast fails: execconfig's matcher of the ordinary list does not match %s", path)
+		}
+	}
+}
+
+// confinementFolders are the folders of the code that confines a managed lead
+// or holds authority over it (limits, approval, keys, gates, witnesses, a
+// lead's environment and its records): the lead works on this repository and
+// so edits the code that limits it. The list errs on the side of the owner's
+// sign-off. No path below one of them may ever be on the ordinary list of
+// ataniq.policy.json, whatever the list becomes. A new folder of this kind is
+// added here in the change that makes it. Each must be a folder of the tree,
+// so the list cannot rot when one is renamed.
+var confinementFolders = []string{
+	"internal/activation", "internal/approval", "internal/buildtags",
+	"internal/cgroupsig", "internal/clientapi", "internal/deskcontrol",
+	"internal/desklink", "internal/exchange", "internal/hostlayout",
+	"internal/inject", "internal/intake", "internal/launcher",
+	"internal/launchhandoff", "internal/launchpolicy", "internal/leaddaemon",
+	"internal/leadholder", "internal/leadlifecycle", "internal/leadregistry",
+	"internal/leadrole", "internal/leadsandbox", "internal/leadunit",
+	"internal/managedinventory", "internal/managedprovision", "internal/mirror",
+	"internal/pack", "internal/peeradmit", "internal/peercred",
+	"internal/pidfd", "internal/renderbroker", "internal/sandboxfilter",
+	"internal/seatgate", "internal/sockpin", "internal/systemd",
+	"internal/unitid",
+	"cmd/ataniq-desk", "cmd/ataniq-holder", "cmd/ataniq-hook",
+	"cmd/ataniq-intake", "cmd/ataniq-launcher", "cmd/ataniq-probe",
+	"cmd/ataniq-render", "cmd/ataniq-seat", "cmd/ataniqd",
+	"deploy/ai-host", "packs", "qualification/devlaunch",
+	"qualification/exchange",
+	// Authority, gates, witnesses, keys, a lead's environment and its records.
+	"cmd/ah-noaicheck", "cmd/ah-release", "cmd/ah-switch",
+	"cmd/ataniq-witness", "cmd/ataniq-render-witness", "cmd/ataniq-home",
+	"cmd/ataniq-seat-notify", "cmd/ataniq-scratch", "cmd/ataniq-canary",
+	"cmd/ataniq-canary-standin",
+	"internal/homegate", "internal/homeserve", "internal/homeclient",
+	"internal/homewitness", "internal/homeproject", "internal/authorityhost",
+	"internal/checkpoint", "internal/enrollment", "internal/leadcontrol",
+	"internal/leadwire", "internal/leadlock", "internal/leadrecord",
+	"internal/leadattach", "internal/controljournal", "internal/instanceid",
+	"internal/seatapp", "internal/seatlink", "internal/seatnotice",
+	"internal/ownerlocal", "internal/viewdrain", "internal/webpush",
+}
+
+// plannedConfinementFolders are judged like confinementFolders but need not
+// exist yet: the network limit's proxy and the request channel.
+var plannedConfinementFolders = []string{
+	"internal/egressproxy", "internal/leadrequest", "cmd/ataniq-request",
+}
+
+// reaches reports whether the ordinary pattern can match any path below
+// folder. The ordinary list matches a whole path with as many elements as the
+// pattern, each element by itself, with "*" and "?" the only special bytes
+// (the parser refuses brackets and backslashes, so path.Match reads an
+// element as the list does). So the pattern reaches the folder exactly when it
+// has more elements than the folder and each element of the folder matches the
+// pattern's element at the same place. No sample path is needed.
+func reaches(pattern, folder string) bool {
+	pe := strings.Split(strings.TrimPrefix(pattern, "/"), "/")
+	fe := strings.Split(folder, "/")
+	if len(pe) <= len(fe) {
+		return false
+	}
+	for i, f := range fe {
+		ok, err := path.Match(pe[i], f)
+		if err != nil {
+			// A malformed pattern is no proof that nothing is reached.
+			return true
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// TestRepoPolicyConfinementIsNeverOrdinary: no pattern of the ordinary list of
+// ataniq.policy.json can match a path below a folder of the confinement code.
+// It reads the raw list alone: an owner_first rule does not excuse a pattern,
+// since a later change could take that rule back. The proof policy is for a
+// throwaway project and is not judged.
+func TestRepoPolicyConfinementIsNeverOrdinary(t *testing.T) {
+	root := repoRoot(t)
+	for _, f := range confinementFolders {
+		if info, err := os.Stat(filepath.Join(root, filepath.FromSlash(f))); err != nil || !info.IsDir() {
+			t.Errorf("confinementFolders names %s, which is not a folder of the tree (renamed? change the list)", f)
+		}
+	}
+	all := slices.Concat(confinementFolders, plannedConfinementFolders)
+	seen := map[string]bool{}
+	for _, f := range all {
+		if f != path.Clean(f) || strings.HasPrefix(f, "/") || seen[f] {
+			t.Errorf("%q is not a clean relative folder name, or is listed twice", f)
+		}
+		seen[f] = true
+	}
+	patterns := readOrdinaryList(t, ataniqPolicyFile)
+	if len(patterns) == 0 {
+		t.Fatal("ataniq.policy.json has no ordinary pattern")
+	}
+	for _, pat := range patterns {
+		for _, f := range all {
+			if reaches(pat, f) {
+				t.Errorf("the ordinary pattern %q can match a path below %s: this code comes to the owner first, so no ordinary pattern may reach it", pat, f)
+			}
+		}
+	}
+}
+
+// TestConfinementReach tests reaches itself, so that the test above cannot pass
+// because the function is wrong, and ties it to the real matcher: the policy
+// of ataniq.policy.json with one pattern added parses, and its Ordinary
+// matcher calls a path below the folder ordinary exactly when reaches says
+// the pattern reaches the folder.
+func TestConfinementReach(t *testing.T) {
+	const folder = "internal/leadsandbox"
+	reach := []struct{ pattern, sample string }{
+		{"/internal/leadsandbox/*.go", folder + "/x.go"},
+		{"/internal/*/*.md", folder + "/x.md"},
+		{"/*/*/*", folder + "/x"},
+		{"/internal/lead*/doc.go", folder + "/doc.go"},
+		{"/internal/leadsandbo?/x", folder + "/x"},
+		{"/internal/*/assert/*.go", folder + "/assert/x.go"},
+	}
+	miss := []string{
+		"/docs/*.md", "/internal/*.md", "/internal/leadsandbox",
+		"/internal/leadsand/*", "/*/*", "/cmd/*/*.md",
+	}
+	// Paths below the folder that no pattern of miss may call ordinary.
+	below := []string{
+		folder + "/x", folder + "/x.go", folder + "/x.md", folder + "/doc.go",
+		folder + "/assert/x.go", folder + "/a/b/c",
+	}
+
+	data, err := os.ReadFile(ataniqPolicyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// withPattern is the policy file with one more pattern on its ordinary
+	// list, changed as a map and never written.
+	withPattern := func(pattern string) *policy.Policy {
+		t.Helper()
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(data, &raw); err != nil {
+			t.Fatal(err)
+		}
+		list, err := json.Marshal(append(readOrdinaryList(t, ataniqPolicyFile), pattern))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw["ordinary"] = list
+		changed, err := json.Marshal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := policy.Parse(changed)
+		if err != nil {
+			t.Fatalf("the policy with the pattern %q does not parse: %v", pattern, err)
+		}
+		return p
+	}
+
+	for _, c := range reach {
+		if !reaches(c.pattern, folder) {
+			t.Errorf("reaches(%q, %q) is false, want true", c.pattern, folder)
+		}
+		if !withPattern(c.pattern).Ordinary()(c.sample) {
+			t.Errorf("the matcher does not call %s ordinary under the pattern %q", c.sample, c.pattern)
+		}
+	}
+	for _, pat := range miss {
+		if reaches(pat, folder) {
+			t.Errorf("reaches(%q, %q) is true, want false", pat, folder)
+		}
+		p := withPattern(pat)
+		for _, sample := range below {
+			if p.Ordinary()(sample) {
+				t.Errorf("the matcher calls %s ordinary under the pattern %q, which reaches says misses", sample, pat)
+			}
 		}
 	}
 }
