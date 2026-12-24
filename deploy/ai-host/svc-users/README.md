@@ -362,7 +362,8 @@ to make or pull in one. The check reads the system unit search paths
 under `/run`, `/run/systemd/system`, the generator folders, `/usr/local/lib`,
 `/usr/lib` and `/lib` `systemd/system`) down to two levels, and
 `/run/systemd/transient`, where it leaves out only the launcher's own regular
-files. It refuses:
+files. A search path that is itself a link is searched through it, as systemd
+does, and its records keep the path of the search path. It refuses:
 
 - a unit file, or a `.service.d` drop-in folder, named `ataniq-m2-...`;
 - a prefix drop-in, `ataniq-.service.d` or `ataniq-...-.service.d` (such as

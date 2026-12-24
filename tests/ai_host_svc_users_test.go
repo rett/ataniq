@@ -282,6 +282,7 @@ func TestAiHostSvcUsers(t *testing.T) {
 	t.Run("SocketUnitIsReadAsSystemdReadsIt", svcUsersSocketUnitIsReadAsSystemdReadsIt)
 	t.Run("SocketUnitLinkIsNotRead", svcUsersSocketUnitLinkIsNotRead)
 	t.Run("SocketDropInFolders", svcUsersSocketDropInFolders)
+	t.Run("LinkedUnitPathIsSearched", svcUsersLinkedUnitPathIsSearched)
 	t.Run("TreeRefusesFilesystemRoot", svcUsersTreeRefusesFilesystemRoot)
 	t.Run("SelfTestWritesNothing", svcUsersSelfTestWritesNothing)
 	t.Run("EveryKindHasACase", svcUsersEveryKindHasACase)
@@ -1469,6 +1470,43 @@ func svcUsersSocketDropInFolders(t *testing.T) {
 			t.Errorf("exit %d, want 0 and the note\n%s", code, report)
 		}
 	})
+}
+
+// Systemd searches a unit path that is itself a link, and so does the listing:
+// what lies below it has its records under the path of the search path, and a
+// name there that cannot be listed gives a badname record of that path.
+func svcUsersLinkedUnitPathIsSearched(t *testing.T) {
+	svcUsersUnprivileged(t)
+	const d = "/usr/local/lib/systemd/system"
+	const to = "../../../../etc/elsewhere/units"
+	tr := newSvcUsersTree(t)
+	tr.file("etc/elsewhere/units/socket.d/10-x.conf", "[Socket]\n", 0o644)
+	tr.file("etc/elsewhere/units/service.d/10-x.conf", "[Service]\n", 0o644)
+	tr.dir("etc/elsewhere/units/ataniqd-desk.socket.d", 0o755)
+	tr.file("etc/elsewhere/units/ataniq-m2-x.service", "[Service]\n", 0o644)
+	tr.link(to, strings.TrimPrefix(d, "/"))
+	_, lines := svcUsersListing(t, tr)
+	got := svcUsersTreeRecords(lines)
+	want := []string{
+		"globaldropin " + d + "/socket.d/10-x.conf",
+		"globaldropin " + d + "/service.d/10-x.conf",
+		"unit d " + d + "/ataniqd-desk.socket.d",
+		"unit f " + d + "/ataniq-m2-x.service",
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("records\n got  %q\n want %q", got, want)
+	}
+
+	// A name with a blank below the link gives the badname record of the path.
+	bad := newSvcUsersTree(t)
+	bad.file("etc/elsewhere/units/ataniq x.service", "[Service]\n", 0o644)
+	bad.link(to, strings.TrimPrefix(d, "/"))
+	out, lines := svcUsersListing(t, bad)
+	if got := svcUsersTreeRecords(lines); !slices.Equal(got, []string{"badname " + d}) {
+		t.Errorf("records %q, want only badname %s\n%s", got, d, out)
+	}
 }
 
 // The password field of an account never reaches the output: only its class.

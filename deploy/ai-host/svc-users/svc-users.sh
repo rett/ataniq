@@ -561,8 +561,9 @@ rec_instkey() {
 # to /dev/null, under the folder socket.d directly in a search path (also in
 # /run/systemd/transient): systemd applies that folder to every socket unit,
 # the desk socket and the launcher's included. A socket.d lower down is no
-# drop-in folder and gives no record. Two search paths that are one folder (a
-# link) are read once. In /run/systemd/transient it leaves out the launcher's
+# drop-in folder and gives no record. A search path that is itself a link is
+# searched through it, as systemd does: that is what the /. after it is for, and
+# no record holds it. Two search paths that are one folder (a link) are read once. In /run/systemd/transient it leaves out the launcher's
 # own units, regular files named exactly
 # ataniq-m2-<32 hex>-holder.service or -workload.service.
 rec_units() {
@@ -579,7 +580,7 @@ rec_units() {
     ru_seen="$ru_seen $ru_id"
     ru_t=0
     [ "$ru_d" != /run/systemd/transient ] || ru_t=1
-    tf_find "$ru_d" 2 \( -name 'ataniq*' -o \( -type l -lname '*ataniq-m2-*' \) -o \( -name socket.d -type l \) \
+    tf_find "$ru_d/." 2 \( -name 'ataniq*' -o \( -type l -lname '*ataniq-m2-*' \) -o \( -name socket.d -type l \) \
       -o \( -path '*/socket.d/*.conf' \( -type f -o -type l \) \) \) | RU_D=$ru_d RU_T=$ru_t awk -F'\t' '
       function own(r,   h) {
         if (substr(r, 1, 10) != "ataniq-m2-") return 0
@@ -587,7 +588,7 @@ rec_units() {
         if (length(h) != 32 || h !~ /^[0-9a-f]+$/) return 0
         return substr(r, 43) == "-holder.service" || substr(r, 43) == "-workload.service"
       }
-      /^badname / || /^badline / { print; next }
+      /^badname / || /^badline / { sub(/\/\.$/, ""); print; next }
       {
         k = $1
         if (k != "d" && k != "f" && k != "l" && k != "s") k = "o"
@@ -604,7 +605,7 @@ rec_units() {
       }
     '
     if [ "$ru_t" = 0 ]; then
-      tf_find "$ru_d" 2 -path '*/service.d/*' \( -type f -o -type l \) | RU_D=$ru_d awk -F'\t' '
+      tf_find "$ru_d/." 2 -path '*/service.d/*' \( -type f -o -type l \) | RU_D=$ru_d awk -F'\t' '
         /^badname / || /^badline / { next }
         { print "globaldropin " ENVIRON["RU_D"] "/" $2 }
       '
