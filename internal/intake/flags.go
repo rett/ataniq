@@ -86,12 +86,14 @@ func (ch Change) entry() Entry {
 // no status) is never ordinary: it gets exec-config ("a change of a kind the
 // review does not list"), whatever else holds. The review never has one.
 //
-// [Inspect] judges every change of the net change with it and with nothing
-// else, and so must any other listing that judges entries one by one, so
-// that the two cannot disagree. What needs more than one entry (the aliases
-// of a symlink, the history of the branch) is not judged here. With a zero
-// Set, a nil ordinary and strict false nothing is flagged but symlinks,
-// submodules and an unknown status.
+// [Inspect] judges every change of the net change with it, and so must any
+// other listing that judges entries one by one. Merge mode adds the odd-path
+// flag to a review that is not strict, which this function, given strict
+// false, does not. Every listing under a policy is strict, so there the two
+// agree. What needs more than one entry (the aliases of a symlink, the
+// history of the branch) is not judged here. With a zero Set, a nil ordinary
+// and strict false nothing is flagged but symlinks, submodules and an unknown
+// status.
 func JudgeEntry(rules execconfig.Set, ordinary func(path string) bool, strict bool, e Entry) (flags []Flag, ok bool) {
 	if m, ok := rules.Match(e.Path); ok {
 		flags = addFlag(flags, Flag{Kind: FlagExecConfig, Path: e.Path, Pattern: m.Pattern, Reason: m.Reason})
@@ -119,11 +121,8 @@ func JudgeEntry(rules execconfig.Set, ordinary func(path string) bool, strict bo
 		flags = addFlag(flags, Flag{Kind: FlagSubmodule, Path: e.Path,
 			Reason: "a submodule entry fetches and runs other code"})
 	}
-	if why := OddPath(e.Path); strict && why != "" {
-		// The same flag as merge mode's (addOddPathFlags), so that a review
-		// in both modes holds one.
-		flags = addFlag(flags, Flag{Kind: FlagOddPath, Path: e.Path,
-			Reason: "the path is odd (" + why + "); the matcher does not fold it"})
+	if f, odd := oddPathFlag(e.Path); strict && odd {
+		flags = addFlag(flags, f)
 	}
 	return flags, len(flags) == 0
 }
