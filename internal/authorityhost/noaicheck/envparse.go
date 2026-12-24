@@ -1184,7 +1184,8 @@ func fishSetsNothing(flag string) bool {
 
 // srcWord is the path word of a "." or "source" command: its text with
 // quotes removed and expansions kept as written, and whether it holds an
-// expansion (a word without one is a literal path, "$" and all). A command
+// expansion (a word without one is a literal path, "$" and all; a process
+// substitution, <(cmd), is one, so no file stands for it). A command
 // in a function body is read like any other: the function may be called by
 // the login.
 type srcWord struct {
@@ -1257,7 +1258,8 @@ type forList struct {
 // to be resolved by the caller (see Checker.sourcePaths), also when the
 // command is in a function body; a word that is exactly the
 // variable of an earlier "for NAME in WORDS" loop stands for each of those
-// words (". "$profile"" in a loop over /etc/profile.d/*.sh). The value
+// words (". "$profile"" in a loop over /etc/profile.d/*.sh). In a fish file
+// a source with no such word is syntax the check cannot parse. The value
 // given to XDG_CONFIG_HOME is returned too (xdg, see addXDG).
 //
 // A [[ ... ]] conditional is one expression up to its closing ]]: a
@@ -1363,6 +1365,11 @@ loop:
 			break loop
 		}
 		op, w, eof := l.next()
+		if fish && args == argSource && (eof || (op != "" && !strings.ContainsAny(op, "<>"))) {
+			// A source that names no file reads its input (cmd | source).
+			// Only in fish: elsewhere "source)" is a pattern of a case.
+			r.bad, args = true, argNone
+		}
 		if eof || m.over {
 			break loop
 		}
@@ -1401,8 +1408,8 @@ loop:
 					// part of one.
 					after := args
 					switch args {
-					case argFirst, argSetenv, argEval, argSource:
-						r.bad = true // it gives the name, what is run or what is sourced
+					case argFirst, argSetenv, argEval:
+						r.bad = true // it gives the name, or what is run
 						after = argNone
 					case argExport:
 						r.bad = r.bad || l.i-1 != valueEnd // but not in a value

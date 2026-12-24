@@ -295,11 +295,31 @@ func TestShellFishCommandSubstitution(t *testing.T) {
 	})
 }
 
-// What a command prints is no file of the host: a source of it cannot be
-// resolved.
+// What a command prints or a descriptor holds is no file of the host: a
+// source of it cannot be resolved, and one that names nothing cannot be read.
 func TestShellSourceOfNoFile(t *testing.T) {
 	checkShellForms(t, bashFile, []shellForm{
 		{"a process substitution", ". <(cmd)\n", "source"},
+		{"the input of a pipe", "cmd | . /dev/stdin\n", "source"},
+		{"a descriptor in /dev", ". /dev/fd/3\n", "source"},
+		{"a descriptor in /proc", ". /proc/self/fd/0\n", "source"},
+		{"an unclean path to one", ". /etc/..//dev/./stdin\n", "source"},
+		{"a glob in /dev", ". /dev/fd/*\n", "source"},
+		{"in a loop", "for f in ~/d/k.sh /dev/stdin; do . \"$f\"; done\n", "source d/k.sh"},
+
+		{"a pattern of a case", "case $1 in .) ;; source) ;; esac\n", ""},
+		{"a name like /dev", ". /devel/x\n. ~/dev/x\n", ""},
+	})
+	checkShellForms(t, fishFile, []shellForm{
+		{"fish's source of a pipe", "cmd | source\n", "bad"},
+		{"fish's source of a pipe at the end of the file", "cmd | source", "bad"},
+		{"fish's source of a command's output", "source (cmd | psub)\n", "bad"},
+		{"fish's source of a pipe, then a command", "cmd | source; and echo x\n", "bad"},
+		{"fish's source with a redirection only", "cmd | source 2>/dev/null\n", "bad"},
+
+		{"fish's source of a file, then a redirection", "source ~/d/x.fish 2>/dev/null\n", ""},
+		{"fish's source of a file after a redirection", "source 2>/dev/null ~/d/x.fish\n", ""},
+		{"a . after a command substitution", "cp (cmd) .\n", ""},
 	})
 }
 

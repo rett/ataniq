@@ -1936,7 +1936,9 @@ It prints one line per hit and the exit status:
       (`[[:alpha:]]`): `env-source` for a profile, `env-syntax` for a unit,
       `release-syntax` for a Caddyfile;
     - a brace list (`{a,b}`, `x{1..3}`) in a sourced path: `env-source`;
-    - a source of what a command prints (`. <(cmd)`): `env-source`;
+    - a source of what a command prints or a descriptor holds (`. <(cmd)`,
+      `cmd | . /dev/stdin`: `env-source`; fish's `cmd | source`:
+      `env-syntax`);
     - an option that is an expansion or holds one (`set -o $opt`, `set $x`,
       `set -$x`, and in a function `declare $x`): `env-syntax`; write
       `set -- $x` for a parameter;
@@ -2302,7 +2304,9 @@ link above the last component does not change the ID and is not refused.
   read them differently: a glob with a negated bracket (`[!a]`, `[^a]`) or
   with a class in a bracket (`[[:alpha:]]`, `[[.a.]]`, `[[=a=]]`), and a brace
   list (`{a,b}`, `x{1..3}`), a quoted one, which the shell reads literally,
-  included. Each is `HIT incomplete env-source <file>`.
+  included. Each is `HIT incomplete env-source <file>`. So is a path below
+  `/dev`, `/proc` or `/sys` (`/dev/stdin`, `/proc/self/fd/0`): what it holds
+  depends on who runs the file.
   `$XDG_CONFIG_HOME` stands for the home's `.config` and for every folder
   a startup file gives `XDG_CONFIG_HOME` (`export XDG_CONFIG_HOME=...`,
   `XDG_CONFIG_HOME=...` in an environment file), resolved like a source's
@@ -2319,7 +2323,9 @@ link above the last component does not change the ID and is not refused.
   `HIT incomplete env-source <file>`. A source in a function body runs
   only when the function is called, not at login: one the check can
   resolve is read, and one it cannot is `HIT incomplete env-source
-  <file>` too.
+  <file>` too. A `source` in a `.fish` file that names no file, or names it by
+  a command substitution (`cmd | source`, `source (cmd | psub)`), is
+  `HIT incomplete env-syntax <file>`.
 
   A unit or manager file is read by its `Environment=`,
   `DefaultEnvironment=`, `ManagerEnvironment=` and `PassEnvironment=`
