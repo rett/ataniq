@@ -464,6 +464,7 @@ func dlakWant(t *testing.T, a dlakAgent, v dlakVals) map[string][]string {
 				fresh + " auth login",
 				w + " stat -c '%u:%g %a %F' -- sign-in/.credentials.json",
 				fresh + " auth status --text",
+				w + " ls -A -- sign-in",
 			},
 			"renew-swap":     {dlakRenewUnits(t), w + " " + dlakRenewSwap(v.uid), w + " " + dlakRenewClear(".claude.json", "backups")},
 			"renew-end-old":  nil,
@@ -3813,7 +3814,7 @@ func dlakRenewSignIn(t *testing.T) {
 		}
 	}
 	w := dlakW(dlakSampleVals)
-	if len(s.cmds) != 5 || s.cmds[1] != w+" mkdir -m 0700 -- sign-in" {
+	if len(s.cmds) != 6 || s.cmds[1] != w+" mkdir -m 0700 -- sign-in" || s.cmds[5] != w+" ls -A -- sign-in" {
 		t.Fatalf("the commands of renew-sign-in are %q", s.cmds)
 	}
 	// The fresh folder's client is sign-in's, on the fresh folder.
@@ -4290,7 +4291,10 @@ func dlakRenewWords(t *testing.T) {
 	for id, phrases := range map[string][]string{
 		"renew-sign-in": {"No lead could ever have written that folder", "must fail if the folder exists",
 			"Any listed unit, or an answer without that line, means stop", "so the check is for the whole host",
-			"note its end date, and renew again before it", "On anything else do renew-call-off.", "No agent types this step."},
+			"note its end date, and renew again before it", "On anything else do renew-call-off.", "No agent types this step.",
+			"The sixth lists the names in the fresh folder, never what they hold. It must show only .credentials.json and .claude.json, and may show the folder backups.",
+			"On any other name do not go on to renew-swap or renew-call-off: end the new entry on the account's page, remove nothing by hand, and tell the lead the name, never the content.",
+			"The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the second command fails."},
 		"renew-swap": {"while the lead is still stopped", "The first command must again print only the line leads: listed.",
 			"this mv knows --no-copy, so that it only renames and never copies",
 			"a regular file of the workload user with mode 0600 and one link, not a link", "is a folder, not a link",
@@ -4298,11 +4302,14 @@ func dlakRenewWords(t *testing.T) {
 			"must print exactly the words the new login is in place.", "On anything else nothing was moved: stop and do renew-call-off.",
 			"Below the state folder this step makes only the one stat of the config folder and the one move.",
 			".claude.json and the folder backups", "must print exactly the words the sign-in folder is gone.",
-			"every start needs the seat decision", "The first start shows whether the client takes the moved login. Nobody has seen that yet."},
+			"every start needs the seat decision", "The first start shows whether the client takes the moved login. Nobody has seen that yet.",
+			"The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the mkdir of renew-sign-in fails."},
 		"renew-end-old": {"after the lead has started once with the new login", "ends the OLD login", "never the new one",
 			"Do not end a web, desktop or phone session in its place.", "end both entries, the old and the new, do remove-login, and tell the lead."},
 		"renew-call-off": {"only instead of renew-swap, when anything looks wrong before the swap", "The lead's folder was not touched",
-			"ends the NEW login", ".credentials.json, .claude.json and the folder backups", "must print exactly the words the sign-in folder is gone."},
+			"ends the NEW login", ".credentials.json, .claude.json and the folder backups", "must print exactly the words the sign-in folder is gone.",
+			"If it names anything else, stop, remove nothing by hand, and tell the lead the name, never the content.",
+			"The fresh folder then stays, and a later renewal waits until the kit knows that name: until then the mkdir of renew-sign-in fails."},
 		"end-login": {"after the lead's last run here, when it has ended and its units are gone and the lead retires",
 			"A login that renewal replaced is ended when it is replaced, by renew-end-old."},
 	} {
@@ -4334,7 +4341,11 @@ func dlakRenewWords(t *testing.T) {
 		"After a lead has run, nobody runs the client on that folder outside the sandbox, for any reason.",
 		"a new login is made only in a fresh folder that no lead could ever write.", "The one file that renewal moves into the stopped lead's folder is the login file.",
 		"`WORKSPACE/sign-in` is below neither root, so no lead could ever have written there",
-		"`ataniq-m2-*`", "Nobody has yet observed", "that the client takes a login file moved into its folder", "its refresh included"} {
+		"`ataniq-m2-*`", "Nobody has yet observed", "that the client takes a login file moved into its folder", "its refresh included",
+		"Its last command lists the fresh folder's names, never what they hold",
+		"On any other name the owner goes on to neither `renew-swap` nor `renew-call-off`",
+		"The fresh folder then stays, nothing in it is removed by hand", "A later renewal waits until the kit knows that name.",
+		"the fresh folder then stays, nothing in it is removed by hand", "then the fresh folder stays until the kit knows that name"} {
 		if !strings.Contains(part, want) {
 			t.Errorf("the README's sign-in part does not say: %s", want)
 		}
@@ -4346,7 +4357,8 @@ func dlakRenewWords(t *testing.T) {
 	}
 	sec, _, _ = strings.Cut(sec, "\n## ")
 	flatSec := strings.Join(strings.Fields(sec), " ")
-	for _, want := range append(slices.Clone(dlakRenewIDs), "### 3.4 Renew a managed Claude lead's login", "(../qualification/devlaunch/README.md#the-owners-sign-in)", "the new login is in place", "the sign-in folder is gone", "leads: listed") {
+	for _, want := range append(slices.Clone(dlakRenewIDs), "### 3.4 Renew a managed Claude lead's login", "(../qualification/devlaunch/README.md#the-owners-sign-in)", "the new login is in place", "the sign-in folder is gone", "leads: listed",
+		"The sixth lists the names in the fresh folder", "a later renewal waits until the kit knows that name") {
 		if !strings.Contains(flatSec, want) {
 			t.Errorf("section 3 of docs/runbooks.md does not say: %s", want)
 		}

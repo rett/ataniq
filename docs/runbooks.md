@@ -478,12 +478,18 @@ host, not recorded, with no agent session attached. The detail is in
    the sign-in: paste the code, and copy neither the address nor the code
    anywhere. The fourth must print the workload user's ids and
    `600 regular file`. The fifth shows the new login's state: write down its end
-   date for the next renewal. Reload the account's page: the new entry with your
-   noted time must be there.
+   date for the next renewal. The sixth lists the names in the fresh folder: it
+   must show only `.credentials.json` and `.claude.json`, and may show
+   `backups`. On any other name go on to neither `renew-swap` nor
+   `renew-call-off`: end the new entry on the account's page, remove nothing by
+   hand and tell the lead the name, never what is in it. The folder then stays,
+   and a later renewal waits until the kit knows that name. Reload the
+   account's page: the new entry with your noted time must be there.
 3. **`renew-swap`.** The first command again prints only `leads: listed`. The
    second must print `the new login is in place`. The third must print
    `the sign-in folder is gone`. If the third names anything else, stop, remove
-   nothing by hand and tell the lead the name, never what is in it.
+   nothing by hand and tell the lead the name, never what is in it. The folder
+   then stays, and a later renewal waits until the kit knows that name.
 4. **Start the lead** with its usual start card and the seat decision. Press `v`
    and look (send nothing): the agent must work. Nobody has seen yet whether
    the client takes a moved login, so look closely the first time.

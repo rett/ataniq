@@ -1589,8 +1589,15 @@ lead that runs longer, while the lead is stopped anyway:
    for the whole host. Then the workload user makes the fresh folder
    `WORKSPACE/sign-in` with `mkdir -m 0700`, which fails when the name exists,
    and the owner signs in there with the six names of `sign-in`, on the client's
-   `auth login`. The step ends by showing the new login file's owner, mode and
-   type and the client's own status with the login's end date, never the login.
+   `auth login`. Then it shows the new login file's owner, mode and type and the
+   client's own status with the login's end date, never the login. Its last
+   command lists the fresh folder's names, never what they hold: only
+   `.credentials.json` and `.claude.json`, and maybe `backups`. On any other
+   name the owner goes on to neither `renew-swap` nor `renew-call-off`, ends the
+   new entry on the account's page, removes nothing by hand and tells the lead
+   the name, never the content. The fresh folder then stays, and a later
+   renewal waits until the kit knows that name, because its `mkdir` fails while
+   the folder exists.
 7. `renew-swap` (root, owner): the same listing again, then one command as the
    workload user. It checks that `mv --help` names `--no-copy`, that the new
    login is a regular file of the workload user with mode 0600 and one link and
@@ -1599,7 +1606,10 @@ lead that runs longer, while the lead is stopped anyway:
    `the new login is in place`. Its last command removes the fresh folder, which
    may hold only `.claude.json` and `backups` of the client's, and prints
    `the sign-in folder is gone`. Any other name there stops it, and nothing is
-   removed. Then the lead is started with its usual start card.
+   removed. The fresh folder then stays, nothing in it is removed by hand, and
+   the owner tells the lead the name, never the content. A later renewal waits
+   until the kit knows that name. Then the lead is started with its usual start
+   card.
 8. `renew-end-old` (owner): after the lead has started once with the new login,
    the owner ends the old login on the account's own page: the older Claude Code
    entry, known by its noted time, never the new one. If the start shows that the
@@ -1610,7 +1620,10 @@ lead that runs longer, while the lead is stopped anyway:
    the entry with the time noted at `renew-sign-in`, and the command removes the
    fresh folder, which may hold `.credentials.json`, `.claude.json` and
    `backups`. The lead's folder was not touched, and the lead keeps its old
-   login.
+   login. Any other name stops the command, and nothing is removed: the fresh
+   folder then stays, nothing in it is removed by hand, the owner tells the lead
+   the name, never the content, and a later renewal waits until the kit knows
+   that name.
 
 Two steps come after the lead's last run, when it retires:
 
@@ -1745,9 +1758,10 @@ Nobody has yet observed these on this version:
   how soon;
 - that the client honours the six lines of `off-check`;
 - that the client takes a login file moved into its folder by `renew-swap`, and
-  which names it makes in a fresh folder of its own: `renew-swap` and
-  `renew-call-off` stop at any name but `.credentials.json`, `.claude.json` and
-  `backups`.
+  which names it makes in a fresh folder of its own: `renew-sign-in`'s listing,
+  `renew-swap` and `renew-call-off` stop at any name but `.credentials.json`,
+  `.claude.json` and `backups`, and then the fresh folder stays until the kit
+  knows that name.
 
 ### The update mode
 
