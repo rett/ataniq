@@ -71,6 +71,12 @@ func (c Confirmation) Line() string {
 			return ""
 		}
 		return "Send the message above to " + c.Role + " (" + label + ")?"
+	case "lead.interrupt":
+		label := launchLabel(c.Launch)
+		if c.Epoch == 0 || label == "" {
+			return ""
+		}
+		return "Interrupt " + c.Role + " (" + label + ")? It keeps running."
 	}
 	return ""
 }
