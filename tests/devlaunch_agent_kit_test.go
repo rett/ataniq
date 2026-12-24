@@ -77,7 +77,7 @@ const dlakClaudeSHA256 = "cfd667c3c11e5d8678bc2230a69553bd3941332fb163b201dca718
 
 // dlakForbidden are the programs the kit never runs, in any mode, and the two
 // names of the managed path's executables a stub guards.
-var dlakForbidden = strings.Fields("git runuser install chown chgrp flock systemctl systemd-run busctl loginctl sudo su setpriv ssh scp getent useradd groupadd usermod kill curl wget pasta passt bwrap ataniq-probe ataniq-canary-standin claude ataniqd-devlaunch ataniq-holder-devlaunch ataniq-launcher-devlaunch")
+var dlakForbidden = strings.Fields("git runuser install chown chgrp flock systemctl systemd-run busctl loginctl sudo su setpriv ssh scp getent useradd groupadd usermod kill pgrep curl wget pasta passt bwrap ataniq-probe ataniq-canary-standin claude ataniqd-devlaunch ataniq-holder-devlaunch ataniq-launcher-devlaunch")
 
 // dlakExtras are plain tools the kit does not use: a wrapper records a call of
 // each, so that a call outside TOOLS shows.
@@ -4732,6 +4732,7 @@ func TestDevLaunchAgentKitRecording(t *testing.T) {
 		{"ChainText", dlakRecChainText},
 		{"ExportChain", dlakRecExportChain},
 		{"HandOverChain", dlakRecHandOverChain},
+		{"ExportsOffChain", dlakRecExportsOffChain},
 	} {
 		t.Run(c.name, c.f)
 	}
@@ -5303,10 +5304,10 @@ func dlakCaptureChains(t *testing.T) (export, handOver string) {
 	t.Helper()
 	steps := dlakCaptureSteps(t)
 	e, h := dlakStepByID(steps, "capture-export").cmds, dlakStepByID(steps, "capture-hand-over").cmds
-	if len(e) != 4 || len(h) != 1 {
-		t.Fatalf("capture-export has %d commands and capture-hand-over %d, want 4 and 1", len(e), len(h))
+	if len(e) != 5 || len(h) != 1 {
+		t.Fatalf("capture-export has %d commands and capture-hand-over %d, want 5 and 1", len(e), len(h))
 	}
-	return e[3], h[0]
+	return e[4], h[0]
 }
 
 // dlakOwnAs is a chain's script with uid in place of the one uid 0.
@@ -5325,9 +5326,36 @@ func dlakChainRun(t *testing.T, dir, script string, args []string, stubs map[str
 	return dlakRenewRun(t, dir, "sh -c '"+script+"' "+strings.Join(args, " "), stubs, tools...)
 }
 
+// dlakChainRunUmask runs a script as dlakChainRun does, but under umask 022, a
+// common umask of root's shell, in place of the harness's own umask 077. The
+// case of the export's own umask and chmod must run here: under umask 077 cp
+// itself leaves no right of the group or others, and the case could not see a
+// chain that fails to take them away.
+func dlakChainRunUmask(t *testing.T, dir, script string, args []string, tools ...string) (string, string, int) {
+	t.Helper()
+	bin := testShDir(t)
+	for _, n := range tools {
+		p, err := exec.LookPath(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dlakLink(t, p, filepath.Join(bin, n))
+	}
+	cmd := exec.Command(testShPath, "-c", "umask 022 && sh -c '"+script+"' "+strings.Join(args, " "))
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + bin, "LC_ALL=C"}
+	var out, errOut strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	if _, ok := err.(*exec.ExitError); err != nil && !ok {
+		t.Fatal(err)
+	}
+	return out.String(), errOut.String(), cmd.ProcessState.ExitCode()
+}
+
 // dlakExportTools and dlakHandOverTools are the programs the two chains name.
 var (
-	dlakExportTools   = []string{"stat", "rmdir", "rm", "mkdir", "cp", "ls", "tr"}
+	dlakExportTools   = []string{"stat", "rmdir", "rm", "mkdir", "cp", "chmod", "ls", "tr"}
 	dlakHandOverTools = []string{"stat", "chown", "chmod", "tr"}
 )
 
@@ -5448,19 +5476,22 @@ func dlakRecCaptureSteps(t *testing.T) {
 	}
 	cs := c.switches + "/capture"
 	exports := c.recordings + "-exports"
-	for id, cmds := range map[string][]string{
-		"capture-on":  {"test ! -L " + cs + " && install -d -o root -g root -m 0755 -- " + cs, "install -o root -g root -m 0644 /dev/null " + cs + "/sample", "stat -c '%u:%g %a %F' -- " + cs + "/sample"},
-		"capture-off": {"rm -- " + cs + "/sample", "rmdir -- " + exports + "/sample-*"},
-	} {
-		if got := dlakStepByID(steps, id).cmds; !slices.Equal(got, cmds) {
-			t.Errorf("the step %s prints %q, want %q", id, got, cmds)
-		}
+	on := []string{"test ! -L " + cs + " && install -d -o root -g root -m 0755 -- " + cs, "install -o root -g root -m 0644 /dev/null " + cs + "/sample", "stat -c '%u:%g %a %F' -- " + cs + "/sample"}
+	if got := dlakStepByID(steps, "capture-on").cmds; !slices.Equal(got, on) {
+		t.Errorf("the step capture-on prints %q, want %q", got, on)
 	}
-	// capture-export lists the managed units, then makes the exports folder
-	// root's and checks it, then exports.
-	if cmds := dlakStepByID(steps, "capture-export").cmds; len(cmds) != 4 || cmds[0] != dlakRenewUnits(t) ||
-		cmds[1] != "test ! -L "+exports+" && install -d -o root -g root -m 0755 -- "+exports || cmds[2] != "stat -c '%u:%g %a %F' -- "+exports {
-		t.Errorf("capture-export does not list the units, then make and check the exports folder: %q", cmds)
+	// capture-off removes the switch, then the emptied exports by a chain.
+	off := dlakStepByID(steps, "capture-off").cmds
+	if len(off) != 2 || off[0] != "rm -- "+cs+"/sample" || !strings.HasPrefix(off[1], "sh -c '") {
+		t.Errorf("the step capture-off prints %q, want the rm of the switch and the chain of the exports", off)
+	}
+	// capture-export lists the managed units, checks that no process of the
+	// holder's uid runs, then makes the exports folder root's and checks it,
+	// then exports.
+	if cmds := dlakStepByID(steps, "capture-export").cmds; len(cmds) != 5 || cmds[0] != dlakRenewUnits(t) ||
+		cmds[1] != "pgrep -u "+dlakSampleVals.huid+"; test $? = 1 && echo holder: no process" ||
+		cmds[2] != "test ! -L "+exports+" && install -d -o root -g root -m 0755 -- "+exports || cmds[3] != "stat -c '%u:%g %a %F' -- "+exports {
+		t.Errorf("capture-export does not list the units, check the holder's processes, then make and check the exports folder: %q", cmds)
 	}
 	// The exports folder is the recordings folder's path with -exports, from the
 	// one layout value.
@@ -5469,6 +5500,15 @@ func dlakRecCaptureSteps(t *testing.T) {
 	}
 	export, handOver := dlakCaptureChains(t)
 	noPath := regexp.MustCompile(`(^|[\s'=(])/[A-Za-z]`)
+	// The three chains count BASE-N by one rule of the number.
+	for _, ch := range []string{export, handOver, off[len(off)-1]} {
+		if script, _ := dlakChain(t, ch); strings.Count(script, `case $k in "" | 0* | *[!0-9]* | ??????????*) continue ;; esac;`) != 1 {
+			t.Errorf("the chain does not skip a BASE-N whose N is not a number by the one rule: %s", script)
+		}
+	}
+	if script, args := dlakChain(t, off[len(off)-1]); !slices.Equal(args, []string{exports + "/sample"}) || noPath.MatchString(script) || strings.Contains(script, c.recordings) {
+		t.Errorf("capture-off's chain names a path in its script or has the arguments %q", args)
+	}
 	for _, ch := range []struct {
 		cmd  string
 		args []string
@@ -5489,8 +5529,8 @@ func dlakRecCaptureSteps(t *testing.T) {
 			t.Errorf("the chain prints a name it stops at unfiltered: %s", script)
 		}
 	}
-	if chains := dlakRecPhrase(t, "golden-claude-capture/STEPS", dlakSample, steps); !slices.Equal(chains, []string{export, handOver}) {
-		t.Errorf("the chains that name a recordings path are %q, want the export and the hand-over", chains)
+	if chains := dlakRecPhrase(t, "golden-claude-capture/STEPS", dlakSample, steps); !slices.Equal(chains, []string{export, handOver, off[len(off)-1]}) {
+		t.Errorf("the chains that name a recordings path are %q, want the export, the hand-over and the exports' removal", chains)
 	}
 	for _, id := range dlakCaptureIDs() {
 		text := dlakStepByID(steps, id).text
@@ -5506,15 +5546,19 @@ func dlakRecCaptureSteps(t *testing.T) {
 			"The switch stays on until the words of a good export were seen", dlakEarly, "The third command must print 0:0 644 regular empty file."},
 		"capture-export": {"into a new folder of root's, " + exports + "/sample-N, with N one more than the highest number there",
 			"It needs only that no managed unit is loaded, so it may be typed before end-login and remove-login, although it prints after them",
-			"must print the line leads: listed and nothing else", "the third must print 0:0 755 directory: no other account can write there",
-			"checks that it is where it must be and that it is empty", "its last line must be exactly the capture is exported: EXPORT, N launches, M files",
+			"must print the line leads: listed and nothing else",
+			"The second must print the line holder: no process and nothing else: no process of the holder's account, uid " + dlakSampleVals.huid + ", runs, in a unit or outside one; on anything else stop",
+			"the fourth must print 0:0 755 directory: no other account can write there", "The fifth sets umask 077 first",
+			"checks that it is where it must be and that it is empty", "takes every right of the group and others away, so that the copy is root's and no right of the group or others is left on any folder or file",
+			"its last line must be exactly the capture is exported: EXPORT, N launches, M files",
 			"stop: the export holds NAME, the name only with every byte outside printable ASCII shown as ?",
+			"nothing below the project's recording folder but the capture folder, which rests on the second command",
 			"a login address or code, the account's e-mail address and organisation name, tokens and file contents among it",
 			"only from a disposable project and only to make test fixtures", "Until the hand-over the copy is root's, and no agent opens it",
 			"The export never enters a repository, a clone or the drafts: it stays in the exports folder.",
 			"The owner tells the lead the last line's words only", "The switch stays on", "No agent types this step."},
 		"capture-hand-over": {"at once or after the owner's own look, as the owner decided", "the highest-numbered " + exports + "/sample-N",
-			"checks that it is where it must be", "gives the folder and its content to the lead's account",
+			"checks that it is where it must be", "takes every right of the group and others away while root still owns all of it, and only then gives the folder and its content to the lead's account",
 			"Its last line must be exactly the capture is handed over: EXPORT.", "with every byte outside printable ASCII as ?",
 			"From then on the lead's sessions may read this one copy and nothing else of the capture",
 			"removes its content with rm -r -- EXPORT/capture when the fixtures are merged, at the latest seven days after the export, and logs it",
@@ -5522,7 +5566,10 @@ func dlakRecCaptureSteps(t *testing.T) {
 			"A copy that was never handed over is removed by the owner as root.", "No agent types this step."},
 		"capture-off": {"only after the words of a good export were seen, or on the owner's word that no capture is wanted", "The first command removes the switch and no capture.",
 			"The second is typed after the lead's account has removed the content of each handed-over export",
-			"rmdir fails, and changes nothing, for an export that still holds its content", "A copy that was never handed over is removed by the owner as root."},
+			"N all digits, and never another project's folder whose name only starts the same",
+			"rmdir names each export it could not remove, one that still holds its content, and changes nothing there",
+			"Its last line is exports removed: N", "with no export of this project it removes nothing and prints exports removed: 0",
+			"A copy that was never handed over is removed by the owner as root."},
 	} {
 		text, at := dlakStepByID(steps, id).text, 0
 		for _, p := range phrases {
@@ -5677,6 +5724,20 @@ func dlakRecChainText(t *testing.T) {
 	if before, _, _ := strings.Cut(script, `cd -P -- "$e"`); !strings.Contains(before, `gone() { cd / && rmdir -- "$e"; exit 1; }`) || strings.Count(script, "rmdir") != 1 {
 		t.Error("the export's only rmdir is not the closing one, from /")
 	}
+	// The export sets its own umask first, and takes the rights of the group
+	// and others from the copy, which it checks is no link, before the walk.
+	if !strings.HasPrefix(script, "umask 077; ") || strings.Count(script, "umask") != 1 || strings.Count(script, "chmod") != 1 ||
+		!strings.Contains(script, `cp -R -P -T -- "$1" capture || fail; test ! -L capture && test -d capture || bad capture; chmod -R go-rwx -- capture || fail; l=0; m=0;`) {
+		t.Errorf("the export does not start with umask 077 or does not take every right of the group and others from the copy right after the cp: %s", script)
+	}
+	// The hand-over takes the rights while root owns the tree, and gives it away
+	// only after: a chmod -R after the chown walks a tree the lead's account can
+	// already change.
+	script, _ = dlakChain(t, handOver)
+	if strings.Count(script, "chmod") != 1 || strings.Count(script, "chown") != 1 ||
+		!strings.HasSuffix(script, `; chmod -R go-rwx -- . && chown -R -h -- "$1:$2" . && printf "the capture is handed over: %s\n" "$e"`) {
+		t.Errorf("the hand-over does not run chmod -R before chown -R -h, as its last commands: %s", script)
+	}
 }
 
 // dlakCut is the script with part removed, which it must hold once: a
@@ -5720,6 +5781,41 @@ func dlakRecExportChain(t *testing.T) {
 	}
 	if !reflect.DeepEqual(dlakSnapshot(t, filepath.Join(c.root, "rec")), rec) || !reflect.DeepEqual(dlakSnapshot(t, filepath.Join(c.root, "switch")), sw) {
 		t.Error("the export changed the capture or the switch")
+	}
+	// A source of open modes, a launch folder of 0755 and a file of 0644 in it,
+	// exported under the typing shell's umask 022: no entry of the copy keeps a
+	// right of the group or others. A copy of the script without its umask 077
+	// and its chmod leaves such rights, which shows the case is what it checks.
+	for _, without := range []bool{false, true} {
+		c := dlakCaptureTree(t)
+		l := filepath.Join(c.src, "0123456789abcdef0123456789abcdef")
+		dlakChmod(t, l, 0o755)
+		dlakChmod(t, filepath.Join(l, "README.txt"), 0o644)
+		script := dlakExportScript(t)
+		if without {
+			script = dlakCut(t, dlakCut(t, script, "umask 077; "), "chmod -R go-rwx -- capture || fail; ")
+		}
+		out, errOut, code := dlakChainRunUmask(t, c.root, script, []string{c.sw, c.src, c.base}, dlakExportTools...)
+		if code != 0 || !strings.Contains(out, "the capture is exported: ") {
+			t.Fatalf("the export of open modes: exit %d, %q (%s)", code, out, errOut)
+		}
+		var open []string
+		err := filepath.WalkDir(c.base+"-1", func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			info, err := d.Info()
+			if err == nil && info.Mode().Perm()&0o077 != 0 {
+				open = append(open, p+" "+info.Mode().String())
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if without != (len(open) != 0) {
+			t.Errorf("the export of open modes (without the umask and the chmod: %v) leaves rights of the group or others on %v", without, open)
+		}
 	}
 	// N is one more than the highest number there: with only PROJECT-2, PROJECT-3.
 	c = dlakCaptureTree(t)
@@ -5975,5 +6071,63 @@ func dlakRecHandOverChain(t *testing.T) {
 	c = dlakCaptureTree(t)
 	if out, errOut, code := c.handOver(t, false); code != 1 || out != "" || !strings.Contains(errOut, "stop: there is no export") {
 		t.Errorf("no export: exit %d, %q, %q", code, out, errOut)
+	}
+}
+
+// dlakRecExportsOffChain: capture-off's second command over temporary trees
+// removes only the project's emptied PROJECT-N, N all digits, and never
+// another project's PROJECT-NAME-N.
+func dlakRecExportsOffChain(t *testing.T) {
+	cmds := dlakStepByID(dlakCaptureSteps(t), "capture-off").cmds
+	if len(cmds) != 2 {
+		t.Fatalf("capture-off prints %q, want two commands", cmds)
+	}
+	script, _ := dlakChain(t, cmds[1])
+	run := func(c dlakCapTree) (string, string, int) {
+		return dlakChainRun(t, c.root, script, []string{c.base}, nil, "rmdir")
+	}
+	c := dlakCaptureTree(t)
+	other := filepath.Join(c.root, "other")
+	for _, d := range []string{"sample-1", "sample-2", "sample-x-1", "sample-01", "sample-", "sample-1x", "sample-x"} {
+		if err := os.Mkdir(filepath.Join(c.exports, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dlakLink(t, other, c.base+"-3")
+	dlakWrite(t, filepath.Join(c.base+"-2", "capture"), "x\n")
+	out, errOut, _ := run(c)
+	if out != "exports removed: 1\n" {
+		t.Errorf("the removal printed %q (%s), want exports removed: 1", out, errOut)
+	}
+	if _, err := os.Lstat(c.base + "-1"); err == nil {
+		t.Error("the emptied sample-1 is still there")
+	}
+	for _, d := range []string{"sample-2", "sample-3", "sample-x-1", "sample-01", "sample-", "sample-1x", "sample-x"} {
+		if _, err := os.Lstat(filepath.Join(c.exports, d)); err != nil {
+			t.Errorf("the removal took %s: %v", d, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(c.base+"-2", "capture")); err != nil {
+		t.Errorf("the removal changed sample-2: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("the removal followed the link sample-3: %v", err)
+	}
+	if !strings.Contains(errOut, c.base+"-2") || !strings.Contains(errOut, c.base+"-3") || strings.Contains(errOut, "sample-x") || strings.Contains(errOut, "sample-01") {
+		t.Errorf("rmdir does not name exactly what it could not remove: %q", errOut)
+	}
+	// No export of this project: nothing removed, and the words say so.
+	c = dlakCaptureTree(t)
+	if err := os.Mkdir(filepath.Join(c.exports, "sample-x-1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, errOut, code := run(c); code != 0 || out != "exports removed: 0\n" || errOut != "" {
+		t.Errorf("with no export: exit %d, %q, %q", code, out, errOut)
+	}
+	if _, err := os.Lstat(filepath.Join(c.exports, "sample-x-1")); err != nil {
+		t.Errorf("with no export the removal took another project's folder: %v", err)
 	}
 }
