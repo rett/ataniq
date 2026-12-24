@@ -131,6 +131,10 @@ var (
 // maxNetworkReason bounds the reason in the journal line of a failed proof.
 const maxNetworkReason = 512
 
+// endedEarly is the reason when the unit is gone before the proof. A starter
+// that refuses early ends the unit this way, so it is no finding on the limit.
+const endedEarly = "the unit ended before the proof, which says nothing about the network limit"
+
 // networkWait proves the network limit of a workload that was started. The
 // server runs it outside its mutex, before it writes the reply. It holds only
 // values that were fixed before the mutex was released: it reads neither the
@@ -200,7 +204,7 @@ func (w *networkWait) running(ctx context.Context) error {
 		case err != nil:
 			return errors.New("the unit cannot be inspected")
 		case !st.Loaded:
-			return errors.New("the unit ended before the proof")
+			return errors.New(endedEarly)
 		case leadunit.MatchBound(w.spec, st, nil) != nil:
 			return errors.New("the unit is not shown to be the unit of the launch")
 		case st.InvocationID != w.invocation:
@@ -208,7 +212,7 @@ func (w *networkWait) running(ctx context.Context) error {
 		case st.Active == leadunit.ActiveActive && st.MainPID > 0:
 			return nil
 		case st.Active != leadunit.ActiveActive && st.Active != leadunit.ActiveActivating:
-			return errors.New("the unit ended before the proof")
+			return errors.New(endedEarly)
 		}
 		select {
 		case <-ctx.Done():

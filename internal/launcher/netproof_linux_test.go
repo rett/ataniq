@@ -198,7 +198,7 @@ func TestNetworkProofOutcomes(t *testing.T) {
 	set := func(f func(st *leadunit.State)) func(int, *leadunit.State) error {
 		return then(func(st *leadunit.State) error { f(st); return nil })
 	}
-	const ended = "the unit ended before the proof"
+	const ended = "the unit ended before the proof, which says nothing about the network limit"
 	for _, c := range []struct {
 		name     string
 		script   func(int, *leadunit.State) error
