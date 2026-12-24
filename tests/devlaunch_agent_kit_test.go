@@ -1444,7 +1444,7 @@ func dlakClaudeInputs(t *testing.T) {
 		t.Errorf("the arguments are %q, want %q", lead.Agent.Argv, want)
 	}
 	if want := []string{"DISABLE_UPDATES=1", "DISABLE_INSTALLATION_CHECKS=1", "DISABLE_TELEMETRY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-		"CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1", "DISABLE_ERROR_REPORTING=1", "BUN_ENABLE_CRASH_REPORTING=0", "CLAUDE_CODE_NO_FLICKER=1"}; !slices.Equal(lead.Agent.Env, want) {
+		"CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1", "DISABLE_ERROR_REPORTING=1", "BUN_ENABLE_CRASH_REPORTING=0", "CLAUDE_CODE_NO_FLICKER=1", "CLAUDE_CODE_ACCESSIBILITY=1"}; !slices.Equal(lead.Agent.Env, want) {
 		t.Errorf("the environment is %q, want %q", lead.Agent.Env, want)
 	}
 	if want := map[string]string{"term": "xterm-256color", "colorterm": "truecolor", "lang": "C.UTF-8"}; !maps.Equal(lead.Inputs.Terminal, want) {
@@ -1505,6 +1505,68 @@ func dlakClaudeInputs(t *testing.T) {
 	}
 	if dlakClaude.dir == dlakStandin.dir || dlakClaude.hookDir == dlakStandin.hookDir {
 		t.Error("the two agents share a folder")
+	}
+}
+
+// TestDevLaunchAgentKitCursorSetting: every inputs file that the kit renders for
+// the Claude lead ends its environment with the setting that keeps the terminal's
+// own cursor visible, which the injection rules read. The stand-in has no
+// environment, and no printed command names the setting: the sign-in's client runs
+// in the owner's terminal and needs none.
+func TestDevLaunchAgentKitCursorSetting(t *testing.T) {
+	const name = "CLAUDE_CODE_ACCESSIBILITY"
+	env := func(raw string) []string {
+		var lead struct{ Agent struct{ Env []string } }
+		if err := json.Unmarshal([]byte(raw), &lead); err != nil {
+			t.Fatal(err)
+		}
+		return lead.Agent.Env
+	}
+	files := map[string]string{"golden-claude": dlakClaude.golden(t, "lead.json")}
+	for _, u := range dlakUpdates {
+		files["golden-update-"+u.form] = u.golden(t, "lead.json")
+	}
+	for what, raw := range files {
+		if e := env(raw); len(e) != 9 || e[8] != name+"=1" || strings.Count(raw, name) != 1 {
+			t.Errorf("%s: the environment %q does not end with %s=1, once", what, e, name)
+		}
+	}
+	if raw := dlakGolden(t, "lead.json"); len(env(raw)) != 0 || strings.Contains(raw, name) {
+		t.Errorf("the stand-in has the environment %q", env(raw))
+	}
+	for _, o := range dlakRootOutputs(t) {
+		for _, s := range o.steps {
+			if strings.Contains(s.text+strings.Join(s.cmds, " "), name) {
+				t.Errorf("%s: the step %s names the setting", o.what, s.id)
+			}
+		}
+	}
+	readme := string(dlakRead(t, dlakReadme))
+	row := regexp.MustCompile(`(?m)^\| Environment \| (.*) \|$`).FindStringSubmatch(readme)
+	if row == nil {
+		t.Fatal("the README has no row Environment")
+	}
+	// The row names every entry of the environment and no other.
+	var want, got []string
+	for _, e := range env(files["golden-claude"]) {
+		n, _, _ := strings.Cut(e, "=")
+		want = append(want, n)
+	}
+	for _, g := range regexp.MustCompile("`([A-Z_]+)`").FindAllStringSubmatch(row[1], -1) {
+		got = append(got, g[1])
+	}
+	if slices.Sort(want); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
+		t.Errorf("the README's row names %v, want %v", got, want)
+	}
+	flat := strings.Join(strings.Fields(readme), " ")
+	for _, w := range []string{"`" + name + "` keeps the terminal's own cursor visible", "The environment is part of the pinned inputs and of the profile digest.",
+		"A lead that was provisioned before this entry keeps its old environment until the steps of an `--update` are done"} {
+		if !strings.Contains(flat, w) {
+			t.Errorf("the README does not say: %s", w)
+		}
+	}
+	if frag := string(dlakRead(t, "changelog.d/changed-agent-kit-cursor-setting.md")); !strings.Contains(frag, "`"+name+"=1`") || !strings.Contains(frag, "`--update`") {
+		t.Error("the fragment does not name the setting and --update")
 	}
 }
 
