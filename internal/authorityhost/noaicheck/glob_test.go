@@ -88,8 +88,8 @@ func TestEnvironmentFileGlobAppliesTheLeadingDotRule(t *testing.T) {
 	}
 }
 
-// A profile that changes what a glob matches, runs eval, gives set -o or an
-// exporting declaration a name that is an expansion, or sets ZDOTDIR, is not
+// A profile that changes what a glob matches, runs eval, gives set an option
+// or a declaration a name that is an expansion, or sets ZDOTDIR, is not
 // read as the shell would run it: the check reports "incomplete env-syntax"
 // for it, and a provider assignment in a file such a glob reads, in what eval
 // runs, under such a name or in zsh's other startup files, which the check
@@ -127,23 +127,23 @@ func TestProfileThatChangesAGlobIsIncomplete(t *testing.T) {
 		"set -o after another -o":             {"set -o pipefail -o $opt\n. ~/d/*\n", true},
 		"set -o after an expansion":           {"set $x -o $opt\n. ~/d/*\n", true},
 		"set of the positional parameters":    {"set -- \"$@\"\n", false},
-		"set of an expansion":                 {"set \"$x\"\n", false},
-		"set -o of a literal":                 {"set -o pipefail \"$x\"\n", false},
+		"set of an expansion":                 {"set \"$x\"\n", true},
+		"set -o of a literal":                 {"set -o pipefail \"$x\"\n", true},
 		"set with an -o after --":             {"set -- -o \"$x\"\n", false},
 		"set with an -o after a parameter":    {"set a -o \"$x\"\n", false},
-		"set -o alone, then another set":      {"set -o\nset \"$x\"\n", false},
+		"set -o alone, then another set":      {"set -o\nset -- \"$x\"\n", false},
 		"declare -x of an expansion":          {"declare -x \"$n=v\"\n", true},
 		"declare -x of a name built from one": {"declare -x \"A_$n=v\"\n", true},
 		"typeset -gx of an expansion":         {"typeset -gx \"$n\"\n", true},
 		"readonly -x of an expansion":         {"readonly -x \"$n=v\"\n", true},
 		"a function's local -x":               {"f() { local -x \"$n=v\"; }\n", true},
 		"a function's declare -gx":            {"f() { declare -gx \"$n=v\"; }\n", true},
-		"declare of an expansion":             {"declare \"$n=v\"\n", false},
-		"declare +x of an expansion":          {"declare +x \"$n\"\n", false},
-		"declare -x of a literal name":        {"declare -x N=\"$v\"\ndeclare \"$n=v\"\n", false},
+		"declare of an expansion":             {"declare \"$n=v\"\n", true},
+		"declare +x of an expansion":          {"declare +x \"$n\"\n", true},
+		"declare -x of a literal name":        {"declare -x N=\"$v\"\n", false},
 		"a function's plain local":            {"f() { local -r \"$n=v\"; }\n", false},
-		"a function's declare +x":             {"f() { declare +x \"$n\"; }\n", false},
-		"a function's declare -g":             {"f() { declare -g \"$n=v\"; }\n", false},
+		"a function's declare +x":             {"f() { declare +x \"$n\"; }\n", true},
+		"a function's declare -g":             {"f() { declare -g \"$n=v\"; }\n", true},
 
 		"ZDOTDIR":              {"ZDOTDIR=~/z\n", true},
 		"exported ZDOTDIR":     {"export ZDOTDIR=~/z\n", true},
@@ -162,7 +162,7 @@ func TestProfileThatChangesAGlobIsIncomplete(t *testing.T) {
 		"a function's builtin local -x":  {"f() { builtin local -x \"$n=v\"; }\n", true},
 		"command builtin eval":           {"command builtin eval \"$x\"\n", true},
 		"command after a redirection":    {"command >/dev/null set -o $opt\n. ~/d/*\n", true},
-		"builtin declare":                {"builtin declare \"$n=v\"\n", false},
+		"builtin declare":                {"builtin declare \"$n=v\"\n", true},
 		"builtin set of an expansion":    {"builtin set -- \"$@\"\n", false},
 		"command -v of export":           {"command -v export \"$n\" SEAT_API_KEY=x\n", false},
 		"command -V of eval":             {"command -V eval \"$n\" >/dev/null && echo x\n", false},
