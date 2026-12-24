@@ -97,7 +97,9 @@ var ErrNoTarget = errors.New("homeclient: the live read has no valid target")
 // LiveSource returns the admission live source over this client's latest
 // verified snapshot. It reads: the only call it can make to the home is
 // [Client.Refresh] on the connection that is already open, and it writes
-// nothing itself. It never starts anything and never dials. It sets none of
+// nothing to the registry itself. A fork that it finds is recorded in the
+// client and reported to the owner, as the catch-up does. It never starts
+// anything and never dials. It sets none of
 // the bound members of the live facts: the caller takes BoundLaunch and
 // BoundSession from the request, and the boundary overwrites them. A stop
 // never calls it. Its Snapshot method documents what it reads and in what
@@ -177,9 +179,10 @@ func (s liveSource) Snapshot(ctx context.Context) (admission.Snapshot, error) {
 	}
 	if seq == last && last > 0 && hash != c.snap.LaunchLog.ChainHash {
 		// The registry's last record is not the one at the snapshot's head:
-		// the two are forks. That is no race, since the log only grows, so
-		// the read leaves the evidence the catch-up would: every start is
-		// refused until the next launch check on a new connection.
+		// the two are forks. That is no race, although the entries were read
+		// before the lock, because the registry's log only grows within a
+		// process. So the read leaves the evidence the catch-up would: every
+		// start is refused until the next launch check on a new connection.
 		e, tell := c.aheadLocked(last, seq, whyForked)
 		if tell {
 			untold = e
