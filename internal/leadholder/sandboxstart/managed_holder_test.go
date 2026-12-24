@@ -5,6 +5,7 @@ package sandboxstart
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -87,6 +88,22 @@ func editSpec(t *testing.T, edit func(*assert.Spec)) func(*startwire.Ready) {
 		}
 		edit(&s)
 		if rdy.Spec, err = assert.EncodeSpec(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// editSpecUnchecked is editSpec for a change that the managed policy may give a
+// spec no valid form for: a starter can write any bytes, so they are encoded
+// without the spec's own checks.
+func editSpecUnchecked(t *testing.T, edit func(*assert.Spec)) func(*startwire.Ready) {
+	return func(rdy *startwire.Ready) {
+		s, err := assert.DecodeSpecBytes(rdy.Spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		edit(&s)
+		if rdy.Spec, err = json.Marshal(s); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -218,7 +235,7 @@ func TestManagedHolderStart(t *testing.T) {
 			r.editReady = editSpec(t, openNetwork)
 		}},
 		{"SpecWithAnotherAllowedAddressRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
-			r.editReady = editSpec(t, func(s *assert.Spec) { s.NetworkAllowed = "192.0.2.2" })
+			r.editReady = editSpecUnchecked(t, func(s *assert.Spec) { s.NetworkAllowed = "192.0.2.2" })
 		}},
 		{"SpecWithAnOptionalAssertionRefused", wire.StartSpecRefused, func(t *testing.T, r *hRig) {
 			r.editReady = editSpec(t, func(s *assert.Spec) { s.Optional = []int{assert.OptionalAssertion} })

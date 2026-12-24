@@ -36,7 +36,8 @@ import (
 // package may read (its brief, lead question 3).
 const goldenInputsFile = "../../managedprovision/testdata/inputs.golden"
 
-// goldenManaged reads and decodes the golden managed inputs file.
+// goldenManaged reads and decodes the golden managed inputs file, with a
+// provider host that the managed policy takes (withPolicyHost).
 func goldenManaged(t *testing.T) (managedprovision.Managed, []byte) {
 	t.Helper()
 	raw, err := os.ReadFile(goldenInputsFile)
@@ -47,7 +48,31 @@ func goldenManaged(t *testing.T) (managedprovision.Managed, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return m, raw
+	return withPolicyHost(t, m, raw)
+}
+
+// withPolicyHost is a golden managed file, m of the bytes raw, as the judge of
+// a managed start takes it. The goldens name a provider host under .invalid.
+// When the managed policy has an egress proxy, the copy names the first of its
+// tunnel hosts instead and is encoded again; without a proxy, any host is
+// taken and the golden itself comes back.
+func withPolicyHost(t *testing.T, m managedprovision.Managed, raw []byte) (managedprovision.Managed, []byte) {
+	t.Helper()
+	p := managedPolicyOf(t)
+	if !p.HasProxy() {
+		return m, raw
+	}
+	in, err := parseInputs(m.Inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = `"provider_host":"`
+	old := key + in.ProviderHost + `"`
+	if n := strings.Count(string(m.Inputs), old); n != 1 {
+		t.Fatalf("the golden holds %d times %s", n, old)
+	}
+	m.Inputs = []byte(strings.Replace(string(m.Inputs), old, key+p.TunnelHosts()[0]+`"`, 1))
+	return m, encodeManaged(t, m)
 }
 
 // sampleTuple is a lead's launch of the project, epoch 3.
