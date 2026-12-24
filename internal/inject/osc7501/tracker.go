@@ -142,6 +142,8 @@ func hasID(payload []byte) bool {
 func (t *Tracker) observeTask(r Report) {
 	switch r.State {
 	case StateDone, StateIdle, StateClear:
+		// Only clear was recorded as a close. That done and idle are closes
+		// is an assumption, in the unsafe direction, until it is recorded.
 		delete(t.tasks, r.ID)
 		return
 	}

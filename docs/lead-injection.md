@@ -317,7 +317,10 @@ task, and the tracker keeps the ids of the open tasks:
 named may be open, so `OpenTasks` is at least 1.
 
 A failing background task has not been recorded yet, so that `error` opens a
-task is provisional. What an open task that never closes does is under
+task is provisional. `clear` is the only close that was recorded. That `done` and
+`idle` with an `id` close a task is an assumption, and in the unsafe direction: if
+such a task goes on, the lead can read `idle` while it runs. A recording has to
+confirm it. What an open task that never closes does is under
 [Limits](#limits-and-what-is-not-established).
 
 ### The query reply
