@@ -33,8 +33,10 @@ import (
 // the class stand-in it checks the stand-in's shape instead. The holder and the
 // starter refuse a start whose egress text or egress revision differs from the
 // network policy of managed starts, and so does the planner, on every read of
-// the plan, before any card is raised. Nobody checks the rest, which stays
-// root's statement: that a provider's name and build are the executable's, that the
+// the plan, before any card is raised. Under a policy with an egress proxy the
+// request alone (planRequestEgress) also asks the proxy, as its last check
+// before the card is raised. Nobody checks the rest, which stays root's
+// statement: that a provider's name and build are the executable's, that the
 // class is that of the mode, the three launch rules, the definition's revision,
 // the sandbox profile and its revision, and the budget. The owner accepted that
 // for the dev launch build (ruling O-pk4 (b)): the card shows them bound by the
@@ -46,7 +48,9 @@ import (
 //
 // The planner reads and writes nothing of its own: it opens no file except
 // through the inputs reader it is given, binds nothing, starts nothing,
-// dials nothing and calls no launcher. It keeps nothing between plans, so two
+// dials nothing and calls no launcher. Only planRequestEgress, which the
+// request runs and no read of the plan does, reads a kernel value and dials
+// the egress proxy. The planner keeps nothing between plans, so two
 // plans over unchanged sources are equal values, which the dev request's
 // decider compares at the decision (plan-changed on any difference).
 
@@ -68,7 +72,7 @@ var (
 	ErrPlanLaunchGate = errors.New("leaddaemon: the launch gate refuses the start")
 	// ErrPlanInvalid: the sources do not make a plan: the registry moved, or
 	// the inputs file is absent, refused, of version 1, for another project or
-	// for another network policy.
+	// for another network policy, or the request's egress step refuses.
 	ErrPlanInvalid = errors.New("leaddaemon: the start plan is not valid")
 	// ErrPlanRecord is an ErrPlanInvalid: the registry's record of the lead is
 	// not the one define makes of the inputs file as it is now.
@@ -92,6 +96,9 @@ const (
 	planInputsUnreadable = "inputs-unreadable"
 	planRecordDiffers    = "record-differs, run define again"
 	planEgressWords      = "egress-words, render the inputs again"
+	planEgressNotReady   = "egress-not-ready"
+	planEgressUnanswered = "egress-unanswered"
+	planEgressPortFloor  = "egress-port-floor"
 
 	// planRoleWord is the one role word of stage 1 (N7 4.1: lead roles only).
 	planRoleWord = "lead"
@@ -191,10 +198,16 @@ func (cfg *ManagedConfig) provisionRule() managedprovision.Rule {
 
 // refuse logs the refusal's code and returns err.
 func (p *startPlanner) refuse(project, role, code string, err error) (StartPlan, error) {
-	if p.logf != nil {
-		p.logf("start plan of %s/%s: refused %s", SafeText(project), SafeText(role), code)
-	}
+	logPlanRefusal(p.logf, project, role, code)
 	return StartPlan{}, err
+}
+
+// logPlanRefusal writes the one log line of a refusal of the planner: the
+// project and the role through SafeText, and the code.
+func logPlanRefusal(logf func(format string, a ...any), project, role, code string) {
+	if logf != nil {
+		logf("start plan of %s/%s: refused %s", SafeText(project), SafeText(role), code)
+	}
 }
 
 // plan is ManagedConfig.Plan: the plan of a start of the role of the project.
@@ -207,6 +220,39 @@ func (p *startPlanner) plan(project, role string) (StartPlan, error) {
 // registry insertion. StartAllowed is the admission gate for a new bind.
 func (p *startPlanner) boundFacts(project, role string) (StartPlan, error) {
 	return p.readPlan(project, role, false)
+}
+
+// planRequestEgress is the egress step of a start request, its last check
+// before the card is raised. Under a network policy of managed starts with an
+// egress proxy, the policy has to be ready and the proxy has to answer its
+// refusal probe signed (planEgressCheck). A policy without a proxy passes
+// and nothing is called. Only the request runs it: the reads of the plan when
+// the approval is taken and before the bind do not, so a proxy that stops
+// after the owner's yes does not end the start, and the probe inside the
+// sandbox stays the binding check. A refusal logs one line that names only
+// its code, and its error wraps ErrPlanInvalid.
+func planRequestEgress(project, role string, logf func(format string, a ...any)) error {
+	refuse := func(code string) error {
+		logPlanRefusal(logf, project, role, code)
+		return fmt.Errorf("%w: the egress step refuses the start", ErrPlanInvalid)
+	}
+	n, err := planEgressNetwork()
+	if err != nil || n == nil {
+		return refuse(planEgressNotReady)
+	}
+	if !n.HasProxy() {
+		return nil
+	}
+	if !n.Ready() {
+		return refuse(planEgressNotReady)
+	}
+	if planEgressCheck == nil {
+		return refuse(planEgressUnanswered)
+	}
+	if err := planEgressCheck(n); err != nil {
+		return refuse(egressRefusalCode(err))
+	}
+	return nil
 }
 
 func (p *startPlanner) readPlan(project, role string, beforeBind bool) (StartPlan, error) {
