@@ -15,6 +15,8 @@ import (
 	"ataniq/internal/terminalconsole/deskgrid"
 	"ataniq/internal/terminalconsole/sessionpane"
 	"ataniq/internal/terminalconsole/sessionpane/snapshotcodec"
+
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // numberedRow is a row that says its number.
@@ -328,14 +330,25 @@ func TestRendererDropsRows(t *testing.T) {
 	}
 }
 
-// For these streams the screen is what an emulator that has no scrollback and
-// gets the output whole shows. A long repeat is what the scrollback would change.
-// The streams leave out the one known exception: a slice that ends between a
-// character and its combining mark, with a repeat after it (see write).
+// The screen is what an emulator that has no scrollback and gets the output whole
+// shows.
 func TestRendererLiveRowsWithoutScrollback(t *testing.T) {
+	compare := func(name, output string) {
+		t.Helper()
+		p, control := newPicture(6, 20), newPicture(6, 20)
+		defer p.close()
+		defer control.close()
+		p.write([]byte(output))
+		control.emu.SetScrollbackSize(0)
+		control.emu.Write([]byte(output))
+		if got, want := p.grid(), control.grid(); !reflect.DeepEqual(got.Rows, want.Rows) || got.FullScreen != want.FullScreen {
+			t.Errorf("%s, %q:\n%s\nwant\n%s", name, output, gridText(got), gridText(want))
+		}
+	}
 	pieces := []string{
-		"plain text ", "0b1b", "漢字", "e\u0301", "\U0001F469\u200d\U0001F680", "\r\n", "\n\n\n", "\t", "x\x1b[7b",
-		"x\x1b[42b", "y\x1b[43b", "z\x1b[500b", "w\x1b[2147483646b", "\x1b[500", "b", "\x1b[3S", "\x1b[2T", "\x1b[2J", "\x1b[3J", "\x1b[H",
+		"plain text ", "0b1b", "漢字", "e\u0301", "\u0301", "\U0001F469\u200d\U0001F680", "\r\n", "\n\n\n", "\t", "x\x1b[7b",
+		"x\x1b[42b", "y\x1b[43b", "z\x1b[500b", "v\x1b[500;b", "u\x1b[50\x000b", "w\x1b[2147483646b", "\x1b[500", "b",
+		"\x1b[3S", "\x1b[2T", "\x1b[2J", "\x1b[3J", "\x1b[H",
 		"\x1b[2;4r", "\x1b[r", "\x1b[?7l", "\x1b[?7h", "\x1b[31;1m", "\x1b[44m", "\x1b[m", "\x1b[2M", "\x1b[L", "\x1b[?1049h", "\x1b[?1049l",
 		strings.Repeat("long ", 500),
 	}
@@ -345,27 +358,156 @@ func TestRendererLiveRowsWithoutScrollback(t *testing.T) {
 		for range 1 + rnd.IntN(40) {
 			b.WriteString(pieces[rnd.IntN(len(pieces))])
 		}
+		compare(fmt.Sprintf("stream %d", i), b.String())
+	}
+
+	// A combining mark at every place around the least length of a slice, with a
+	// repeat after it.
+	const marked = "qe\u0301\x1b[3b"
+	for n := deskgrid.MaxKept - len(marked); n <= deskgrid.MaxKept+1; n++ {
+		compare(fmt.Sprintf("%d letters", n), strings.Repeat("a", n)+marked)
+		compare(fmt.Sprintf("%d letters and a new line", n-2), strings.Repeat("a", n-2)+"\r\n"+marked)
+	}
+
+	// The rows before a long repeat and those after it are kept, however the
+	// repeat is written.
+	for _, repeat := range []string{"\x1b[500b", "\x1b[500;b", "\x1b[50\x000b"} {
+		p := newPicture(4, 20)
+		p.write([]byte(numberedLines(0, 10) + "x" + repeat + "\r\n" + numberedLines(10, 10)))
+		var all strings.Builder
+		for _, row := range p.kept.rows {
+			all.WriteString(gridText(&deskgrid.Grid{Rows: [][]deskgrid.Cell{row}}) + "\n")
+		}
+		p.close()
+		before := strings.ReplaceAll(numberedLines(0, 7), "\r", "")
+		after := strings.ReplaceAll(numberedLines(10, 7), "\r", "")
+		if text := all.String(); !strings.HasPrefix(text, before) || !strings.HasSuffix(text, after) {
+			t.Errorf("%q, kept:\n%s", repeat, text)
+		}
+	}
+}
+
+func TestRendererSliceEnds(t *testing.T) {
+	const most = deskgrid.MaxKept
+	letters := func(n int) string { return strings.Repeat("a", n) }
+	for _, tc := range []struct {
+		name, output string
+		want         int
+	}{
+		{"short output", "ab\ncd", 5},
+		{"letters alone", letters(3 * most), 3 * most},
+		{"a line feed just before the least length", letters(most-1) + "\n" + letters(most), 2 * most},
+		{"a line feed at the least length", letters(most) + "\n" + letters(most), most},
+		{"an escape later", letters(most+7) + "\x1b\n" + letters(most), most + 7},
+		{"line feeds alone", strings.Repeat("\n", 3*most), most},
+	} {
+		if got := sliceEnd([]byte(tc.output)); got != tc.want {
+			t.Errorf("%s: the slice ends at %d, want %d", tc.name, got, tc.want)
+		}
+	}
+
+	// An erase of the scrollback takes the rows of its own slice only.
+	p := newPicture(4, 20)
+	defer p.close()
+	p.write([]byte(numberedLines(0, 1000) + "\x1b[3J"))
+	if n := len(p.kept.rows); n < 500 {
+		t.Errorf("%d rows kept after 1000 and an erase in one write", n)
+	}
+}
+
+// harvestEachRow is a harvest that reads every line anew.
+func harvestEachRow(p *picture) {
+	lines := p.emu.Scrollback().Lines()
+	for _, line := range lines[max(0, len(lines)-deskgrid.MaxKept):] {
+		p.kept.add(rowCells(len(line), line.At), p.rows)
+	}
+	p.emu.SetScrollbackSize(0)
+	p.emu.SetScrollbackSize(scrollWindow)
+}
+
+// The kept rows are, cell for cell, those of a harvest that shares none.
+func TestRendererSharedRowsAreWhatTheyWere(t *testing.T) {
+	pieces := []string{
+		"plain text ", "漢字", "e\u0301", "abcdefghijklmnopqrst", "ABCDEFGHIJKLMNOPQRST", "\r\n", "\n\n\n",
+		"x\x1b[99b", "y\x1b[99b", " \x1b[99b", "\x1b[8m", "\x1b[7m", "\x1b[S", "\x1b[200S", "\x1b[H\x1b[200M",
+		"\x1b[2J", "\x1b[J", "\x1b[H", "\x1b[41m", "\x1b[42m", "\x1b[m", "\x1b[2;4r", "\x1b[r", "\x1b[?1049h", "\x1b[?1049l",
+		strings.Repeat("\x1b[6S", 400),
+	}
+	rnd := rand.New(rand.NewPCG(3, 4))
+	var shared, asLong, full bool
+	for i := range 36 {
+		var out strings.Builder
+		for range 40 << (i % 6) {
+			out.WriteString(pieces[rnd.IntN(len(pieces))])
+		}
 		p, control := newPicture(6, 20), newPicture(6, 20)
-		p.write([]byte(b.String()))
-		control.emu.SetScrollbackSize(0)
-		control.emu.Write([]byte(b.String()))
-		if got, want := p.grid(), control.grid(); !reflect.DeepEqual(got.Rows, want.Rows) || got.FullScreen != want.FullScreen {
-			t.Errorf("stream %d, %q:\n%s\nwant\n%s", i, b.String(), gridText(got), gridText(want))
+		p.write([]byte(out.String()))
+		for b := []byte(out.String()); len(b) > 0; {
+			n := sliceEnd(b)
+			control.emu.Write(b[:n])
+			harvestEachRow(control)
+			b = b[n:]
 		}
 		p.close()
 		control.close()
+		if !reflect.DeepEqual(p.kept, control.kept) {
+			t.Errorf("stream %d: %d rows kept, want %d, or their cells differ", i, len(p.kept.rows), len(control.kept.rows))
+		}
+		for j, row := range p.kept.rows {
+			if j == 0 || len(row) == 0 || len(row) != len(p.kept.rows[j-1]) {
+				continue
+			}
+			before := p.kept.rows[j-1]
+			shared = shared || &row[0] == &before[0]
+			asLong = asLong || !reflect.DeepEqual(row, before)
+		}
+		full = full || len(p.kept.rows) == deskgrid.MaxKept
+	}
+	if !shared || !asLong || !full {
+		t.Errorf("the streams gave shared rows: %v, different rows of one length: %v, all the rows that are kept: %v", shared, asLong, full)
+	}
+}
+
+func TestSameCellsIsTheSameArray(t *testing.T) {
+	line := uv.Line{uv.EmptyCell, uv.EmptyCell, uv.EmptyCell, uv.EmptyCell}
+	for _, tc := range []struct {
+		name string
+		a, b uv.Line
+		want bool
+	}{
+		{"a line and itself", line, line, true},
+		{"equal cells of another line", line, append(uv.Line(nil), line...), false},
+		{"its first two cells and the line", line[:2], line, false},
+		{"its first two cells and its last two", line[:2], line[2:], false},
+		{"no cells and nil", uv.Line{}, nil, true},
+		{"no cells and a line", uv.Line{}, line, false},
+	} {
+		if got := sameCells(tc.a, tc.b); got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
+		}
+	}
+}
+
+// Lines that share their cells cost one row for each run of them, and text that
+// looks like the end of a repeat costs no harvest.
+func TestRendererConvertsSharedRowsOnce(t *testing.T) {
+	p := newPicture(deskgrid.MaxRows, deskgrid.MaxCols)
+	defer p.close()
+	p.write([]byte("\x1b[41m" + strings.Repeat("\x1b[200S", 15)))
+	rows := p.kept.rows
+	if len(rows) != deskgrid.MaxKept {
+		t.Fatalf("%d rows kept", len(rows))
+	}
+	for i, row := range rows {
+		if len(row) != deskgrid.MaxCols || &row[0] != &rows[0][0] {
+			t.Fatalf("row %d has %d cells, or not those of the first row", i, len(row))
+		}
 	}
 
-	// The rows before a long repeat and those after it are kept.
-	p := newPicture(4, 20)
-	defer p.close()
-	p.write([]byte(numberedLines(0, 10) + "x\x1b[500b\r\n" + numberedLines(10, 10)))
-	var all strings.Builder
-	for _, row := range p.kept.rows {
-		all.WriteString(gridText(&deskgrid.Grid{Rows: [][]deskgrid.Cell{row}}) + "\n")
-	}
-	if text := all.String(); !strings.HasPrefix(text, "row 0\nrow 1\n") || !strings.HasSuffix(text, "row 15\nrow 16\n") {
-		t.Errorf("kept:\n%s", text)
+	const loop = "\x1b[41m\x1b[200S1b"
+	output := []byte(strings.Repeat(loop, deskgrid.MaxKept/len(loop)))
+	if allocs := testing.AllocsPerRun(3, func() { p.write(output) }); allocs > 1500 {
+		t.Errorf("%.0f allocations for %d bytes", allocs, len(output))
 	}
 }
 

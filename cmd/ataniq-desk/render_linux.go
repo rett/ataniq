@@ -211,17 +211,6 @@ func newPicture(rows, cols int) *picture {
 func (p *picture) start() {
 	e := vt.NewEmulator(p.cols, p.rows)
 	e.SetScrollbackSize(scrollWindow)
-	// The emulator cuts a repeated character (CSI n b) at two lines and two
-	// characters while it has a scrollback, and the screen would not be what it
-	// is without one. So it has none during a longer repeat, and the rows that
-	// such a repeat scrolls off are not kept.
-	e.RegisterCsiHandler('b', func(params ansi.Params) bool {
-		if n, _, _ := params.Param(0, 1); n > 2*e.Width()+2 {
-			p.harvest()
-			e.SetScrollbackSize(0)
-		}
-		return false // the emulator's own handler does the repeat
-	})
 	p.emu = e
 	go io.Copy(io.Discard, e)
 }
@@ -275,47 +264,65 @@ func (p *picture) apply(in io.Reader, f deskgrid.Frame) error {
 const scrollWindow = deskgrid.MaxKept + 1
 
 // write gives the emulator output in slices and takes the rows that scrolled off
-// out of it after each. A line feed scrolls one row, so the window holds all the
-// rows of a slice; if sequences that scroll many rows at once overflow it, the
-// newest MaxKept are still there. Rows that scroll in the same slice before a
-// CSI 3 J are not kept: it empties the window before they are taken out.
-//
-// A slice also ends after a digit and a b, which may be the end of a repeat that
-// closed the window (see start), so that the output after it finds the window
-// open again. After another form of such a repeat (CSI 500 ; b, or a control byte
-// before the b) the window opens at the next slice, at most MaxKept bytes later,
-// and the rows that scroll off until then are not kept.
-//
-// The end of a slice draws the character before it. When it falls between a
-// character and its combining mark, a later repeat repeats that character, and
-// not the one that it would repeat after one uncut write. The live rows can
-// differ there.
+// out of it after each. Most output scrolls no more rows in a slice than the
+// window holds; if a slice overflows it, the newest MaxKept are still there. Rows
+// that scroll in the same slice before a CSI 3 J are not kept: it empties the
+// window before they are taken out.
 func (p *picture) write(b []byte) {
 	for len(b) > 0 {
-		n := min(len(b), deskgrid.MaxKept)
-		for i, c := range b[:n] {
-			if c == 'b' && (i == 0 || b[i-1] >= '0' && b[i-1] <= '9') {
-				n = i + 1
-				break
-			}
-		}
+		n := sliceEnd(b)
 		p.emu.Write(b[:n])
 		p.harvest()
 		b = b[n:]
 	}
 }
 
+// sliceEnd is where the next slice of b ends: before the first control character
+// from MaxKept bytes on, or with b. The emulator draws the character that it
+// holds at the end of a slice. If a combining mark came next, a repeat after it
+// would repeat another character than after one uncut write. A control character
+// has the emulator draw that character in any case, so the live rows are those of
+// one uncut write. Only a sequence that comes to nothing can still make them
+// differ: one that a mark breaks off, or a malformed or cancelled one that the
+// emulator drops.
+func sliceEnd(b []byte) int {
+	for i := deskgrid.MaxKept; i < len(b); i++ {
+		if b[i] < ' ' {
+			return i
+		}
+	}
+	return len(b)
+}
+
 // harvest moves the rows that scrolled off the main screen from the emulator to
 // the kept rows, and leaves the window empty and open. The full-screen page has
 // no scrollback, so it gives none.
+//
+// Lines that an erase, a scroll or a long repeat filled with one cell share their
+// cells when they scroll off one after the other. Such neighbours are read once
+// and kept as one row, so a loop that scrolls whole screens away costs a row for
+// each screen at most, and not one for each line.
 func (p *picture) harvest() {
 	lines := p.emu.Scrollback().Lines()
-	for _, line := range lines[max(0, len(lines)-deskgrid.MaxKept):] {
-		p.kept.add(rowCells(len(line), line.At), p.rows)
+	lines = lines[max(0, len(lines)-deskgrid.MaxKept):]
+	var row []deskgrid.Cell
+	for i, line := range lines {
+		if i == 0 || !sameCells(line, lines[i-1]) {
+			row = trimRow(rowCells(len(line), line.At))
+		}
+		p.kept.add(row, p.rows)
 	}
 	// A size of zero releases the rows, which clearing would not.
 	p.emu.SetScrollbackSize(0)
 	p.emu.SetScrollbackSize(scrollWindow)
+}
+
+// sameCells reports whether two lines of the window are the same cells in
+// memory, and not only equal ones. It holds only while the window has both
+// lines: it keeps their cells from being used again for others, and the
+// emulator changes no cell of a line it has given to its scrollback.
+func sameCells(a, b uv.Line) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }
 
 // history replaces the kept rows with the newest of an encoded history. An
