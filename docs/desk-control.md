@@ -475,7 +475,10 @@ If it stays after the read, a key was dropped and the desk sent nothing for it:
 press that key again. Pressing the same key while it still waits is safe. The
 second takes the place of the first, and the desk acts once. If you typed another
 key while the first one waited, the note stays after the first one acted, as long
-as the other key would do something on the screen that follows.
+as the other key would do something on the screen that follows. On the compose
+screen, typing on drops a Ctrl-S or Ctrl-X that still waits, so that no review
+opens while you type. The text stays in the draft and the note stays: press the
+key again when you are done.
 
 At a prompt on a terminal narrower than 60 columns the footer is
 `Missed. y again, other key cancels`. On the compose screen the note comes

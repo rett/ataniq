@@ -493,6 +493,57 @@ func TestDeskFirstKeyWaits(t *testing.T) {
 	})
 }
 
+// types sends input through the terminal and its reader.
+func (l *missedKeyLoop) types(input string) {
+	l.t.Helper()
+	l.queue(input)
+	l.press(l.terminal.readKey(l.terminal.painted.Load(), make([]byte, 256)))
+}
+
+// A Ctrl-S on the compose screen waits for a read like any key. If the user
+// types on, it is dropped: the review would open under the next letters.
+func TestDeskHeldReview(t *testing.T) {
+	for name, tc := range map[string]struct{ more, draft string }{
+		"nothing more":         {"", "hello"},
+		"text":                 {" more", "hello more"},
+		"text and another key": {" more\x18", "hello more"},
+		"start of a paste":     {"\x1b[200~more", "hello"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := newControlPeer(t)
+				f.steady = time.Now()
+				f.sendOffered, f.sendGranted = true, true
+				w := f.worker()
+				w.press('w')
+				f.approveWorkerWindow(w)
+				w.press('m')
+				compose := w.screen.compose
+				l := w.loopOver()
+				l.types("hello")
+				before := f.requestIndex()
+				resume := l.holdRead(f)
+				l.types(string(rune(keyReview)))
+				l.check("the review waits", true)
+				if tc.more != "" {
+					l.types(tc.more)
+				}
+				resume()
+				time.Sleep(5 * time.Second)
+				synctest.Wait()
+				if opened := strings.Contains(l.line(2), "Review the message"); opened != (tc.more == "") {
+					t.Errorf("review open: %v, %q", opened, l.line(2))
+				}
+				l.check("after the read", tc.more != "")
+				if draft, _, _ := compose.state(); draft.Body() != tc.draft {
+					t.Errorf("draft %q, want %q", draft.Body(), tc.draft)
+				}
+				f.checkOperations(before)
+			})
+		})
+	}
+}
+
 // ordinaryScreen offers only L; the prompt of lockScreen is not open.
 func ordinaryScreen() *deskScreen {
 	s := lockScreen()

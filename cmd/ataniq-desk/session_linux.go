@@ -884,6 +884,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	var changed <-chan struct{}
 	var held deskKey           // a key the worker was not yet waiting for
 	var heldAt uint64          // the paint that held was typed at
+	var heldDraft desk.Draft   // the compose screen's draft that held was typed at
 	var deliver chan<- deskKey // actions while held waits, otherwise nil
 	ticks := t.ticks
 	if ticks == nil {
@@ -997,6 +998,12 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		if deliver != nil && (held.screen != s || held.resize != prompt.resize) {
 			deliver = nil // a new screen, or a resize at a prompt, retires the key that waits
 		}
+		if deliver != nil && s.compose != nil {
+			// The reader puts text in the draft before its message comes here.
+			if draft, _, _ := s.compose.state(); draft != heldDraft {
+				deliver = nil
+			}
+		}
 		select {
 		case deliver <- held:
 			deliver = nil
@@ -1054,7 +1061,10 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				key = 0 // this key cancels the prompt; it cannot open another
 			}
 			if s.compose != nil && key != keyReview && key != keyComposeClose {
-				continue // the reader put any text in the draft: paint it
+				// The reader put any text in the draft: paint it. A key that
+				// waits must not change the screen under someone who types on.
+				deliver = nil
+				continue
 			}
 			if deskFrameFits(rows, cols) {
 				action := deskKey{s, key, rows, cols, prompt.resize}
@@ -1080,6 +1090,9 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				default:
 					// The worker is reading, acts on an earlier key, or does not wait yet.
 					held, heldAt, deliver = action, k.generation, actions
+					if s.compose != nil {
+						heldDraft, _, _ = s.compose.state()
+					}
 					drop(typed)
 				}
 			}
