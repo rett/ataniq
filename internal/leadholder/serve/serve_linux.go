@@ -216,6 +216,13 @@ const (
 	// snapshotPoll is how often a client that waits for a snapshot point is
 	// looked at when no output arrives.
 	snapshotPoll = 10 * time.Millisecond
+
+	// answerWait is the longest the end of a session waits for the control
+	// answers that are owed, so that a caller that does not read cannot hold it
+	// up. A managed holder gives its viewers 500 ms for their last frames and
+	// the whole service 750 ms to return (cmd/ataniq-holder); this wait runs
+	// beside the first and is below both, so neither bound changes.
+	answerWait = 250 * time.Millisecond
 	// eventQueue is the length of the event queue.
 	eventQueue = 512
 	// maxCmdline is the most bytes of /proc/PID/cmdline that are kept.
@@ -328,6 +335,13 @@ type Config struct {
 	// locks, the release would run between them and miss the handshake.
 	afterTicketTake func()
 
+	// beforeAnswer is a test seam: a control connection calls it after a
+	// request was carried out or refused and before its answer is written,
+	// with no lock held.
+	beforeAnswer func()
+	// answerWait replaces the constant of the same name in a test.
+	answerWait time.Duration
+
 	// InjectConfig is the injection's seam: empty in a release build, and in
 	// a build with the ataniq_canary or the ataniq_devlaunch tag the
 	// deliverer that opens the gate.
@@ -390,7 +404,7 @@ func (c *Config) withDefaults() {
 		{&c.HandshakeTimeout, DefaultHandshakeTimeout}, {&c.Stall, DefaultStall},
 		{&c.OverflowWindow, DefaultOverflowWindow}, {&c.SnapshotNotice, DefaultSnapshotNotice},
 		{&c.SnapshotHold, DefaultSnapshotHold}, {&c.FlushWait, DefaultFlushWait},
-		{&c.PollInterval, DefaultPollInterval},
+		{&c.PollInterval, DefaultPollInterval}, {&c.answerWait, answerWait},
 	} {
 		if *d.p <= 0 {
 			*d.p = d.v
@@ -449,6 +463,7 @@ type Server struct {
 	unjoined    []*client // bound viewers taken out whose sender may not have returned (drain_linux.go)
 	handshaking int
 	controlBusy int
+	answering   int // control requests being carried out or answered (oweAnswer)
 	conns       map[net.Conn]struct{}
 	closed      bool // teardown began: nothing new is accepted
 	finishing   bool // the session is over
@@ -488,7 +503,7 @@ type Server struct {
 	served       atomic.Bool
 	wg           sync.WaitGroup
 	kick         chan struct{}
-	gone         chan struct{} // a client left while the session is over
+	gone         chan struct{} // the session is over, and the last client left or the last owed answer was settled
 
 	evMu     sync.RWMutex
 	evClosed bool
@@ -590,8 +605,10 @@ func New(cfg Config) (*Server, error) {
 
 // Serve accepts connections until the session is over or Close is called. When
 // the session is over, every client gets a State and an Exit frame and is
-// closed, the sockets are removed and Serve returns nil. A call to Close makes
-// it return too. Serve may be called once.
+// closed, a control request that was carried out gets its answer (the wait for
+// a caller that does not read is short), the sockets are removed and Serve
+// returns nil. A call to Close makes it return too, without these waits. Serve
+// may be called once.
 func (s *Server) Serve() error {
 	if !s.served.CompareAndSwap(false, true) {
 		return errors.New("serve: Serve was called already")

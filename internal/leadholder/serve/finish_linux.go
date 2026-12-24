@@ -112,6 +112,12 @@ func (s *Server) tick() {
 // the Exit record, and is closed after it took them (or after FlushWait). The
 // listeners are closed first, so that nobody new attaches to a finished
 // session.
+//
+// It also waits for the control answers that are owed (Server.answer), at most
+// answerWait. That time starts with the clients' FlushWait and runs beside it:
+// with clients the whole takes at most FlushWait and a second, answers or not,
+// and without clients at most answerWait. With neither it returns at once, and
+// Close ends the wait at once.
 func (s *Server) finishSession() {
 	s.attachLn.Close()
 	s.controlLn.Close()
@@ -150,22 +156,22 @@ func (s *Server) finishSession() {
 		cc := c
 		time.AfterFunc(s.cfg.FlushWait, func() { cc.conn.Close() })
 	}
-	empty := len(s.clients) == 0
 	s.mu.Unlock()
-	if empty {
-		return
-	}
 	wait := time.NewTimer(s.cfg.FlushWait + time.Second)
 	defer wait.Stop()
-	for {
+	answers := time.NewTimer(s.cfg.answerWait)
+	defer answers.Stop()
+	for late := false; ; {
+		s.mu.Lock()
+		over := len(s.clients) == 0 && (s.answering == 0 || late)
+		s.mu.Unlock()
+		if over {
+			return
+		}
 		select {
 		case <-s.gone:
-			s.mu.Lock()
-			n := len(s.clients)
-			s.mu.Unlock()
-			if n == 0 {
-				return
-			}
+		case <-answers.C:
+			late = true
 		case <-wait.C:
 			return
 		case <-s.stop:
