@@ -37,7 +37,9 @@ func (s *Server) timekeeper() {
 // nextWake is the time to the next thing the timekeeper must look at. The
 // facts are followed every PollInterval while an attach client is there; the
 // holder's own recorder alone asks only for its slow poll (recordWake), so
-// that a holder that nobody views stays quiet.
+// that a holder that nobody views stays quiet. A viewer's check that is due
+// waits for a quiet point like a snapshot does, so it asks for the same poll:
+// the output can stand in the middle of a sequence for a long time.
 func (s *Server) nextWake() time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -59,7 +61,11 @@ func (s *Server) nextWake() time.Duration {
 		case c.wantSnap:
 			d = min(d, snapshotPoll)
 		case c.streaming:
-			d = min(d, max(c.nextCheck.Sub(now), time.Millisecond))
+			rest := snapshotPoll
+			if now.Before(c.nextCheck) {
+				rest = max(c.nextCheck.Sub(now), time.Millisecond)
+			}
+			d = min(d, rest)
 		}
 	}
 	return d
@@ -112,6 +118,12 @@ func (s *Server) tick() {
 // the Exit record, and is closed after it took them (or after FlushWait). The
 // listeners are closed first, so that nobody new attaches to a finished
 // session.
+//
+// It also waits for the control answers that are owed (Server.answer), at most
+// answerWait. That time starts with the clients' FlushWait and runs beside it:
+// with clients the whole takes at most FlushWait and a second, answers or not,
+// and without clients at most answerWait. With neither it returns at once, and
+// Close ends the wait at once.
 func (s *Server) finishSession() {
 	s.attachLn.Close()
 	s.controlLn.Close()
@@ -150,22 +162,22 @@ func (s *Server) finishSession() {
 		cc := c
 		time.AfterFunc(s.cfg.FlushWait, func() { cc.conn.Close() })
 	}
-	empty := len(s.clients) == 0
 	s.mu.Unlock()
-	if empty {
-		return
-	}
 	wait := time.NewTimer(s.cfg.FlushWait + time.Second)
 	defer wait.Stop()
-	for {
+	answers := time.NewTimer(s.cfg.answerWait)
+	defer answers.Stop()
+	for late := false; ; {
+		s.mu.Lock()
+		over := len(s.clients) == 0 && (s.answering == 0 || late)
+		s.mu.Unlock()
+		if over {
+			return
+		}
 		select {
 		case <-s.gone:
-			s.mu.Lock()
-			n := len(s.clients)
-			s.mu.Unlock()
-			if n == 0 {
-				return
-			}
+		case <-answers.C:
+			late = true
 		case <-wait.C:
 			return
 		case <-s.stop:

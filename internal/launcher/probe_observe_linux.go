@@ -57,6 +57,9 @@ var errProbeObservation = errors.New("launcher: incomplete or inconsistent probe
 // observeProbe samples the leader in the launcher's view of procfs and the
 // unified hierarchy. It assumes trusted host mounts and namespace mappings.
 // Matching samples cannot exclude changes between reads or after return.
+// Each sample shows that no tracer was attached and that the process was not
+// stopped at the moment of that sample. This says nothing about the time
+// between the samples or after the return.
 // In particular a pidfd survives exec. This establishes no child lineage,
 // exec generation, inside path, pasta binding, unit invocation, confinement
 // or continuous supervision. It issues no pin and authorizes no handoff.
@@ -233,7 +236,7 @@ func (t probeTarget) sample(dir int) (probeSample, error) {
 		return zero, errProbeObservation
 	}
 	s, err := pidfd.ParseStat(stat)
-	if err != nil || s.Start != t.startTicks || len(s.State) != 1 || !strings.Contains("RSDTtPI", s.State) {
+	if err != nil || s.Start != t.startTicks || !probeStateOK(s.State) {
 		return zero, errProbeObservation
 	}
 	got.startTicks = s.Start
@@ -300,6 +303,13 @@ func (t probeTarget) sample(dir int) (probeSample, error) {
 	return got, nil
 }
 
+// probeStateOK reports whether the process state of a stat record is one of a
+// running or sleeping task: R, S or D. A stopped (T), traced (t), dying (X, Z),
+// parked (P) or idle (I) task is not one an observation accepts.
+func probeStateOK(state string) bool {
+	return state == "R" || state == "S" || state == "D"
+}
+
 func probeCgroup(record string) (string, error) {
 	p, err := peercred.ParseCgroup(record)
 	if err != nil || record != "0::"+p+"\n" || path.Clean(p) != p ||
@@ -315,7 +325,7 @@ func probeStatus(status string, pid int) (probeCredentials, error) {
 	for line := range strings.SplitSeq(status, "\n") {
 		key, value, _ := strings.Cut(line, ":")
 		switch key {
-		case "Pid", "Tgid", "Uid", "Gid", "Groups":
+		case "Pid", "Tgid", "TracerPid", "Uid", "Gid", "Groups":
 		default:
 			continue
 		}
@@ -323,6 +333,13 @@ func probeStatus(status string, pid int) (probeCredentials, error) {
 			return zero, errProbeObservation
 		}
 		seen[key] = true
+		if key == "TracerPid" {
+			// Zero is the one value that says no process traces this one.
+			if value != "\t0" {
+				return zero, errProbeObservation
+			}
+			continue
+		}
 		fields := strings.Fields(value)
 		if key == "Pid" || key == "Tgid" {
 			if len(fields) != 1 || fields[0] != strconv.Itoa(pid) {
@@ -357,7 +374,7 @@ func probeStatus(status string, pid int) (probeCredentials, error) {
 			got.gid = id
 		}
 	}
-	if len(seen) != 5 {
+	if len(seen) != 6 {
 		return zero, errProbeObservation
 	}
 	return got, nil

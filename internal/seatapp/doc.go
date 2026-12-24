@@ -220,7 +220,13 @@
 // until its decision is sent, and a login challenge only with room for its
 // login, so a login is not refused for room after the passkey. The app
 // tells a port that keeps such room ([ChallengeDropper]) of each decision's
-// challenge whose decision it will not send. A call without room is
+// challenge whose decision it will not send, also when the session ends with
+// the decision pending. Only an end by age can leave a challenge's room held:
+// it is noticed when the app next looks at the session (a request that names
+// it, or its hint stream) or at the next login, and until then the room is
+// kept, at most to the end of the challenge's life. An end by idle time cannot,
+// because every tap marks the session used and a challenge lives 5 minutes at
+// most, less than the idle time. A call without room is
 // [ErrBusy], and nothing is sent. When the port or the gate says the rate is
 // spent, the phone says the desk is busy and to try again in a minute;
 // nothing is retried by itself.
@@ -379,8 +385,9 @@
 //
 // # Desk control
 //
-// While any control window is open, every page behind a session shows a
-// banner under the navigation: "Desk control open since 2026-11-22 10:43 UTC
+// While any control window is open, every page behind a session but a problem
+// page, which has the navigation without the banner, shows a banner under the
+// navigation: "Desk control open since 2026-11-22 10:43 UTC
 // for 2 leads · 14 operations (reported by the AI host)", with the seat's own
 // acts, each a plain form that posts to /control/act: Close window (bound to
 // the window's epoch, so a window that was replaced is not closed), Lock this
@@ -390,7 +397,8 @@
 // page, which says what happened in one of a fixed set of notes. The unlock of
 // a locked desk, or of one whose brake is off, is a card: the act "unlock"
 // raises the unlock card, and the seat goes to it. A credential that is new
-// since the owner last looked is a notice on every page, and the desk page at
+// since the owner last looked is a notice on the same pages, so not on a
+// problem page either, and the desk page at
 // /control/ lists the desks, the control cards waiting and the paired
 // credentials, each with what its authenticator claims (nothing is attested).
 // The state the banner shows is kept 5 seconds, so the gate is not asked for
@@ -423,11 +431,16 @@
 // link first, then, in the header, <nav aria-label="Main"> of plain links
 // ("Cards", and "Projects" while new projects are offered) with
 // aria-current on the link of the page's own section, then the content in
-// <main id="content">. It is a page's navView; the public pages and the
-// problem pages have none, except when a single pinned gate cannot list
-// cards for a session. For that gate the section links use its last hello
-// across disconnects. Other ports use the card list's last interview
-// answer for the "Projects" link on a Card or path page.
+// <main id="content">. It is a page's navView. For a single pinned gate the
+// section links use its last hello across disconnects. Other ports use the
+// card list's last interview answer for the "Projects" link on a Card, path
+// or problem page. A problem page keeps the navigation while the session is
+// live, built from what the seat already learned, without a call and without
+// the banner of an open control window; its section's link is current only
+// when that section is offered. That holds where the gate's hello is known
+// ([Config].GateOffers); on a port without it the "Projects" link follows the
+// last card list's answer and can stay until the next card list. A public
+// page, and a problem page without a live session, have none.
 // The navigation holds no button, form or script, so it adds no
 // logout control: the plan page keeps no script and no button. nav_test.go
 // holds every page to it. On a phone it is a bar at the top, in the page's

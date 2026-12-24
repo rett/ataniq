@@ -1073,6 +1073,116 @@ func TestStatus(t *testing.T) {
 	}
 }
 
+// TestStatusKeptStages: status names each release that has a stage once,
+// sorted, with the commands that go on with it or remove it, between the
+// owner's last ack and the last switch. It names nothing it did not parse, a
+// stage folder it cannot use costs one line and not the rest of the status,
+// without a stage its output is what it was, and it changes nothing.
+func TestStatusKeptStages(t *testing.T) {
+	const hex1, hex2 = ".0123456789abcdef", ".fedcba9876543210"
+	kept := func(id string) string {
+		return "kept stage: " + id + ": ah-fetch --resume " + id + " goes on with a kept one, ah-fetch --drop " + id + " removes it\n"
+	}
+	// folder makes the stage folder with the stages names, each with a file.
+	folder := func(names ...string) func(*env) {
+		return func(e *env) {
+			if err := os.Mkdir(e.stageParent(), 0o700); err != nil {
+				e.t.Fatal(err)
+			}
+			for _, name := range names {
+				e.write(filepath.Join(e.stageParent(), name, SumsFile), "\x1b[2J\n", 0o600)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(e *env)
+		want  func(e *env) string // the lines before "last switch"
+	}{
+		{"no stage folder", func(e *env) {}, nil},
+		{"empty folder", folder(), nil},
+		{"one stage, made by stage", func(e *env) {
+			in := e.incoming(rel3, "2026-11-01")
+			e.sameApp(in, rel2)
+			if code := e.stage(rel3, in); code != ExitOK {
+				e.t.Fatalf("stage: exit %d", code)
+			}
+		}, func(*env) string { return kept(rel3) }},
+		{"two stages of one release and one of another", folder(rel3+hex2, "0004-ddddddd"+hex1, rel3+hex1),
+			func(*env) string { return kept(rel3) + kept("0004-ddddddd") }},
+		{"names that are no stage", func(e *env) {
+			folder(
+				"\x1b[2J"+hex1,
+				rel3+"\x1b[2J"+hex1,
+				rel3+"\n"+rel3+hex1,
+				rel3+hex1+"\n",
+				rel3,
+				rel3+".",
+				rel3+hex1[:16],
+				rel3+hex1+"0",
+				rel3+strings.ToUpper(hex1),
+				hex1,
+			)(e)
+			e.write(filepath.Join(e.stageParent(), "notes.txt"), "x", 0o600)
+		}, nil},
+		{"folder of mode 0755", func(e *env) {
+			folder(rel3 + hex1)(e)
+			if err := os.Chmod(e.stageParent(), 0o755); err != nil {
+				e.t.Fatal(err)
+			}
+		}, func(e *env) string {
+			return "kept stages: cannot be read: untrusted: " + e.stageParent() + " must be mode 0700, as ah-switch stage makes it\n"
+		}},
+		{"folder is a link", func(e *env) {
+			folder(rel3 + hex1)(e)
+			if err := os.Rename(e.stageParent(), e.stageParent()+"-real"); err != nil {
+				e.t.Fatal(err)
+			}
+			if err := os.Symlink(StageDir+"-real", e.stageParent()); err != nil {
+				e.t.Fatal(err)
+			}
+		}, func(e *env) string {
+			return "kept stages: cannot be read: untrusted: " + e.stageParent() + " is a symbolic link\n"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := active(t)
+			// A failed switch the owner acknowledged, for the line of
+			// the last ack.
+			e.runner.fail["reload-units"] = 1
+			if code := e.rollBack("previous"); code == ExitOK {
+				t.Fatal("the rollback did not fail")
+			}
+			const last = "\nlast switch: "
+			// No stage folder yet: the first status must not make it.
+			before := digest(t, e.root)
+			plain := e.status()
+			if digest(t, e.root) != before {
+				t.Errorf("status without a stage folder changed something below the root")
+			}
+			if _, err := os.Lstat(e.stageParent()); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the stage folder after status: %v, want it missing", err)
+			}
+			above, below, ok := strings.Cut(plain, last)
+			if lines := strings.Split(above, "\n"); !ok || !strings.HasPrefix(lines[len(lines)-1], "outcomes last acknowledged by the owner") {
+				t.Fatalf("no ack right before the last switch:\n%s", plain)
+			}
+			want := ""
+			tc.setup(e)
+			if tc.want != nil {
+				want = tc.want(e)
+			}
+			before = digest(t, e.root)
+			if got := e.status(); got != above+"\n"+want+last[1:]+below {
+				t.Errorf("status:\n%q\nwant before the last switch:\n%q", got, want)
+			}
+			if digest(t, e.root) != before {
+				t.Errorf("status changed something below the root")
+			}
+		})
+	}
+}
+
 func TestCommandLists(t *testing.T) {
 	for _, tc := range []struct {
 		name, data, release, want string

@@ -49,8 +49,10 @@ func modeJudge(rep assert.Report, spec assert.Spec, in Inputs) (waiver string, p
 // does.
 //
 // In canary mode, and only then, assertion 10 is excused: the result of the
-// qualification record that is not-checked (no record exists in the slice, and
-// no store is asked) is read as ok, and waived is true. A failed result of
+// qualification record that is not-checked is read as ok, and waived is true.
+// A not-checked result does not say why. outsideChecks therefore passes canary
+// true only when the start was given no record store, so a store whose lookup
+// failed, which gives not-checked too, is not excused. A failed result of
 // assertion 10 (a stale record, or a record for another digest) is not excused:
 // the waiver covers what its text says, no qualification record. Nothing else is: a result
 // of any other assertion that is failed, not checked or missing, a second

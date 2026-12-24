@@ -70,6 +70,24 @@ func loadWitness(c config, home homeIdentity) (ed25519.PublicKey, []byte, error)
 	return key, der, nil
 }
 
+// checkBinding is the part of check that judges the installation binding. It
+// passes when no binding is configured or none is written yet, which is the
+// owner's step before the enrollment. It refuses a binding that status calls
+// unknown or invalid, with the owner's step for the store's refusal, and a
+// valid one whose ledger does not replay. It reads only: it asks no witness,
+// so a state restored in place, with its own older ledger, still passes.
+func checkBinding(c config, p pairing) error {
+	home := p.home.key.Public().(ed25519.PublicKey)
+	_, binding, err := bindingStatus(c, home)
+	if err == nil && binding != nil {
+		_, _, err = enrollment.ReadLocalStatus(enrollment.FileRoot{Path: c.State}, home, binding)
+	}
+	if err != nil {
+		return storeAction(err)
+	}
+	return nil
+}
+
 func homeEndpoint(c config, p pairing) (*link.Endpoint, error) {
 	advance, err := enrollment.PendingForRestart(enrollment.FileRoot{Path: c.State}, c.Binding, c.Slot, c.Epoch, p.home.key.Public().(ed25519.PublicKey), p.witness)
 	if err != nil {

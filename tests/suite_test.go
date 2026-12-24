@@ -455,6 +455,20 @@ if has "$g:fail"; then
   printf 'FAIL\tataniq/other\t0.010s\n'
   printf 'end %s\n' "$g" >> "$SUITE_STUB_LOG"
   exit 3
+elif has "$g:failmany"; then
+  printf "$pass"
+  printf '%s\n' '--- FAIL: TestX (0.00s)'
+  printf '\tFAIL\tataniq/indented\t0.010s\n'
+  printf 'FAIL\tataniq/b\t0.010s\n'
+  printf 'FAIL\tataniq/a [build failed]\n'
+  printf 'FAIL\tataniq/b\t0.010s\n'
+  printf 'FAIL\n'
+  printf 'end %s\n' "$g" >> "$SUITE_STUB_LOG"
+  exit 1
+elif has "$g:failnonl"; then
+  printf 'FAIL\tataniq/z\t0.010s'
+  printf 'end %s\n' "$g" >> "$SUITE_STUB_LOG"
+  exit 1
 elif has "$g:cached"; then
   printf 'ok  \tataniq/stub\t(cached)\n'
 elif has "$g:silent"; then
@@ -628,6 +642,20 @@ var (
 	suiteOneGroupLine = regexp.MustCompile(`^== suite: one group passed in [0-9]+ s: tests-rest; the other groups did not run$`)
 )
 
+// suiteFailedPackages starts the line that names a failed group's packages.
+// suiteFailedLines are the lines of the output that start with it.
+const suiteFailedPackages = "== suite: failed packages of "
+
+func suiteFailedLines(out string) []string {
+	var lines []string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, suiteFailedPackages) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
 // suiteResults reads the table at the end of the script's output: the groups
 // in its order, the verdict of each, and the last line.
 func suiteResults(t *testing.T, out string) (names []string, verdicts map[string]string, last string) {
@@ -658,6 +686,9 @@ func TestSuiteRun(t *testing.T) {
 		names, verdicts, last := suiteResults(t, out)
 		if code != 0 || !suitePassedLine.MatchString(last) || !slices.Equal(names, suiteNames()) {
 			t.Errorf("exit status %d, groups %q, last line %q\n%s%s", code, names, last, out, stderr)
+		}
+		if strings.Contains(out, suiteFailedPackages) {
+			t.Errorf("a run that passed names failed packages:\n%s", out)
 		}
 		// tests-rest is ok only when the last make target ended beside it.
 		for _, name := range suiteNames() {
@@ -736,8 +767,59 @@ func TestSuiteRun(t *testing.T) {
 			if got := f.begun(t); !slices.Equal(got, sorted) {
 				t.Errorf("the groups that ran are %q, want each once: %q", got, sorted)
 			}
+			// One line names the failed packages, for this group alone: the
+			// stub's failed package for the word fail, and none otherwise.
+			wantNamed := "(none named)"
+			if tc.what == "fail" {
+				wantNamed = "ataniq/other"
+			}
+			if got, want := suiteFailedLines(out), []string{suiteFailedPackages + tc.group + ": " + wantNamed}; !slices.Equal(got, want) {
+				t.Errorf("the lines that name failed packages are %q, want %q", got, want)
+			}
 		})
 	}
+
+	// A group's failed packages are the second field of the lines of its log
+	// that start with FAIL and a tab, each once, in order, and the line stands
+	// after the log and before the group's result line. A log may end without
+	// a line break.
+	t.Run("failed_packages", func(t *testing.T) {
+		resultLine := regexp.MustCompile(`^== suite: code: FAIL \(exit status 1\), [0-9]+ s$`)
+		for _, tc := range []struct{ what, want, lastOfLog string }{
+			{"failmany", "ataniq/b ataniq/a", "FAIL\n"},
+			{"failnonl", "ataniq/z", "FAIL\tataniq/z\t0.010s"},
+		} {
+			t.Run(tc.what, func(t *testing.T) {
+				f := suiteNewFixture(t)
+				out, _, code := f.run(t, "code:"+tc.what, nil)
+				named := suiteFailedPackages + "code: " + tc.want
+				// A log without a line break ends the line before it, as it
+				// does the group's result line today, so the line is found
+				// by its text and not by the start of a line of the output.
+				if n := strings.Count(out, suiteFailedPackages); code != 1 || n != 1 {
+					t.Fatalf("exit status %d, %d lines name failed packages, want 1\n%s", code, n, out)
+				}
+				// The log, the line and the result line, in this order and
+				// with nothing between them.
+				i := strings.Index(out, tc.lastOfLog+named+"\n")
+				if i < 0 {
+					t.Fatalf("the line does not stand directly after the log:\n%s", out)
+				}
+				after := strings.SplitN(out[i+len(tc.lastOfLog+named+"\n"):], "\n", 2)[0]
+				if !resultLine.MatchString(after) {
+					t.Errorf("the line after the names is %q, want the group's result line", after)
+				}
+				// Every line of today stays: the group's result line and its
+				// verdict in the table.
+				if _, verdicts, _ := suiteResults(t, out); verdicts["code"] != "FAIL (exit status 1)" {
+					t.Errorf("code: %q", verdicts["code"])
+				}
+				if strings.Contains(out, "suite: passed") {
+					t.Errorf("the output says the suite passed:\n%s", out)
+				}
+			})
+		}
+	})
 
 	t.Run("one_group", func(t *testing.T) {
 		f := suiteNewFixture(t)
@@ -748,6 +830,9 @@ func TestSuiteRun(t *testing.T) {
 		}
 		if strings.Contains(out, "suite: passed") {
 			t.Errorf("a run of one group says that the suite passed:\n%s", out)
+		}
+		if strings.Contains(out, suiteFailedPackages) {
+			t.Errorf("a run of one group that passed names failed packages:\n%s", out)
 		}
 		if got := f.begun(t); !slices.Equal(got, []string{"tests-rest"}) {
 			t.Errorf("the groups that ran are %q, want tests-rest alone", got)

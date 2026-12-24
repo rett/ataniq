@@ -2,9 +2,11 @@ package ownerlocal
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -136,6 +138,71 @@ func TestSeatOriginRefusesWhatAnOwnerDoesNotWrite(t *testing.T) {
 			write(t, file, secret+"\n", mode)
 			if got, err := SeatOrigin(getenv); got != secret || err != nil {
 				t.Fatalf("SeatOrigin = %q, %v", got, err)
+			}
+		})
+	}
+}
+
+// TestFirstLineOfAPath holds the reader by path to the rules of SeatOrigin. The
+// one difference is a missing file, which the reader reports.
+func TestFirstLineOfAPath(t *testing.T) {
+	file := func(content string, mode os.FileMode) func(*testing.T, string) {
+		return func(t *testing.T, path string) { write(t, path, content, mode) }
+	}
+	link := func(dangling bool) func(*testing.T, string) {
+		return func(t *testing.T, path string) {
+			target := filepath.Join(filepath.Dir(path), "elsewhere")
+			if !dangling {
+				write(t, target, secret+"\n", 0o600)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name string
+		make func(*testing.T, string)
+		want string
+		err  error
+	}{
+		{"one line", file(secret+"\n", 0o600), secret, nil},
+		{"others may read", file(secret+"\n", 0o644), secret, nil},
+		{"a second line", file("  "+secret+" \r\nhttps://other.example\n", 0o600), secret, nil},
+		{"an empty first line", file("\n"+secret+"\n", 0o600), "", nil},
+		{"an empty file", file("", 0o600), "", nil},
+		{"missing", func(*testing.T, string) {}, "", fs.ErrNotExist},
+		{"a link", link(false), "", ErrNotRegular},
+		{"a dangling link", link(true), "", ErrNotRegular},
+		{"a folder", func(t *testing.T, path string) {
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "", ErrNotRegular},
+		// It has no writer: a read that waited for one would never end.
+		{"a FIFO", func(t *testing.T, path string) {
+			if err := syscall.Mkfifo(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "", ErrNotRegular},
+		{"too big", file(secret+"\n"+strings.Repeat("x", 1024), 0o600), "", ErrTooBig},
+		{"group may write", file(secret+"\n", 0o620), "", ErrWritable},
+		{"others may write", file(secret+"\n", 0o602), "", ErrWritable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			getenv, path := home(t)
+			c.make(t, path)
+			got, err := ReadFirstLine(path)
+			// The very error, so that no wrapping can add the path.
+			if got != c.want || err != c.err {
+				t.Errorf("ReadFirstLine = %q, %v; want %q, %v", got, err, c.want, c.err)
+			}
+			want := c.err
+			if want == fs.ErrNotExist {
+				want = nil
+			}
+			if got, err := SeatOrigin(getenv); got != c.want || err != want {
+				t.Errorf("SeatOrigin = %q, %v; want %q, %v", got, err, c.want, want)
 			}
 		})
 	}

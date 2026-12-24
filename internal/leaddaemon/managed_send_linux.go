@@ -77,6 +77,10 @@ const sendUnproven = "send-unproven"
 // errSendNotPermitted: the waiver does not permit send now.
 var errSendNotPermitted = errors.New("leaddaemon: the waiver does not permit send")
 
+// errSendRate: the principal had maxSendsPerMinute sends admitted in the last
+// minute.
+var errSendRate = errors.New("leaddaemon: the principal has no send left in this minute")
+
 // sendHolders is the daemon's way to the holder of a lead at one launch, for a
 // send. Each method makes one authenticated request, or none when the holder
 // cannot be resolved.
@@ -98,19 +102,43 @@ type sendHolders interface {
 // ID and the launch ID.
 type sendLaunch struct{ target, launch string }
 
-// managedSends is the state of lead.send.
+// managedSends is the state of lead.send. It has four locks:
+//
+//   - commands, by principal and command ID. A send holds its own from before
+//     its second journal lookup to its answer, so that a command ID is
+//     admitted at most once, whatever lead a request with it names. A repeat
+//     that arrives before the send's admission waits for its answer and then
+//     gets its receipt or the command conflict, or goes on as a new send when
+//     nothing was admitted. One that arrives after the admission takes no
+//     lock: the first journal lookup answers it at once, uncertain with the
+//     reason in-progress until the outcome is recorded, or with the command
+//     conflict.
+//   - launches, by launch. A send holds its launch's for the same time, so that
+//     sends to one launch never overlap and each sees the result of the one
+//     before it.
+//   - mu, for the shared locks and spent. It is short: held over the desk's
+//     admission, which never calls into this state, but never across a holder
+//     call or a wait for a lock of commands or launches.
+//   - busyMu, for busy. It is never held across a holder call or a wait for
+//     one of the other three.
+//
+// A send takes its command lock first and its launch lock second. This cannot
+// deadlock: whoever holds a launch lock never waits for a command lock.
+//
+// So a holder that does not answer delays only the sends to its own launch and
+// the repeats that wait for a command lock, by up to sendQuestionBound and then
+// managedControlTimeout plus the dial. A request that waits for a lock does not
+// watch its context. The window status and the window request take none of
+// these locks.
 type managedSends struct {
 	permit  func() error
 	holders sendHolders
 	now     func() time.Time
 
-	// mu serializes sends, so that a send sees the result of the one before
-	// it. It is one mutex for the daemon, held across the holder's status
-	// call, the admission and the inject call: one holder that does not
-	// answer delays every lead's send, from any principal, by up to
-	// sendQuestionBound and then managedControlTimeout plus the dial, and a
-	// request that waits for mu does not watch its context. The window
-	// status and the window request never take it.
+	commands keyedLock[sendCommand]
+	launches keyedLock[sendLaunch]
+
+	// mu guards locks and spent.
 	mu sync.Mutex
 	// locks holds, for each locked launch, the command ID of the launch's
 	// latest send that the journal holds uncertain, whether or not it
@@ -118,20 +146,59 @@ type managedSends struct {
 	// that the lock refused. A later send that went to the holder replaces
 	// or clears it; one that the lock refused, with its not-done outcome
 	// recorded, leaves it. A send to a locked launch proceeds only when it
-	// names that ID in UncertainID. A restart reads the same rule back from
-	// the journal (sendLocks).
+	// names that ID in UncertainID. The next admission of the same target
+	// at another launch drops it (dropEnded). A restart reads the same rule
+	// back from the journal (sendLocks).
 	locks map[sendLaunch]string
 	// spent holds the admission times of each principal's sends in the last
-	// minute.
+	// minute, over all leads.
 	spent map[clientapi.Principal][]time.Time
 
 	// busyMu guards busy, which counts, for each principal and command ID,
 	// the sends in the handler now, from the decode of the request to its
-	// answer, also while they wait for mu: RefuseSend answers none of them
-	// "not sent". busyMu is never held across a holder call or a wait for
-	// mu.
+	// answer, also while they wait for their command or launch lock:
+	// RefuseSend answers none of them "not sent".
 	busyMu sync.Mutex
 	busy   map[sendCommand]int
+}
+
+// keyedLock is one mutex for each key. An entry exists only while a caller
+// holds the key or waits for it: the keys come from a client, so none may stay
+// behind.
+type keyedLock[K comparable] struct {
+	mu   sync.Mutex
+	held map[K]*keyedEntry
+}
+
+// keyedEntry is the mutex of one key. users counts the callers that hold it or
+// wait for it, under the keyedLock's mu.
+type keyedEntry struct {
+	mu    sync.Mutex
+	users int
+}
+
+// lock waits for the key k and returns its unlock, which the caller calls once.
+func (l *keyedLock[K]) lock(k K) (unlock func()) {
+	l.mu.Lock()
+	e := l.held[k]
+	if e == nil {
+		if l.held == nil {
+			l.held = map[K]*keyedEntry{}
+		}
+		e = &keyedEntry{}
+		l.held[k] = e
+	}
+	e.users++
+	l.mu.Unlock()
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if e.users--; e.users == 0 {
+			delete(l.held, k)
+		}
+	}
 }
 
 // sendCommand is one principal's command ID.
@@ -270,7 +337,8 @@ func (s *managedSends) asks(ctx context.Context, p clientapi.Principal, refs ...
 	return true
 }
 
-// allow reports whether p may have one more send admitted at now.
+// allow reports whether p may have one more send admitted at now. The caller
+// holds mu.
 func (s *managedSends) allow(p clientapi.Principal, now time.Time) bool {
 	kept := s.spent[p][:0]
 	for _, at := range s.spent[p] {
@@ -286,16 +354,46 @@ func (s *managedSends) allow(p clientapi.Principal, now time.Time) bool {
 	return len(kept) < maxSendsPerMinute
 }
 
-// settle replaces the lock of a launch by the result of a send of that launch
-// that counts for the lock (one that went to the holder, or one that the
-// journal holds uncertain), and drops the locks of the target's other
-// launches, which have ended: the directory shows the admitted one.
-func (s *managedSends) settle(at sendLaunch, commandID, result string) {
+// admit runs admission, the desk's admission of p's send to at, in one section
+// under mu with all that must hold at that moment. The rate is checked again
+// (errSendRate), since another send of p may have been admitted while this one
+// asked its holder. On a pass the time is spent, the locks of the target's
+// ended launches are dropped, and at's own lock is read. A send that is refused
+// spends and drops nothing.
+func (s *managedSends) admit(p clientapi.Principal, at sendLaunch, admission func() (deskcontrol.Admission, error)) (adm deskcontrol.Admission, lock string, locked bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if !s.allow(p, now) {
+		return adm, "", false, errSendRate
+	}
+	if adm, err = admission(); err != nil {
+		return adm, "", false, err
+	}
+	s.spent[p] = append(s.spent[p], now)
+	s.dropEnded(at)
+	lock, locked = s.locks[at]
+	return adm, lock, locked, nil
+}
+
+// dropEnded drops the locks of the other launches of at's target. They have
+// ended: the directory has just shown at, the admitted launch. The caller
+// holds mu.
+func (s *managedSends) dropEnded(at sendLaunch) {
 	for l := range s.locks {
 		if l.target == at.target && l.launch != at.launch {
 			delete(s.locks, l)
 		}
 	}
+}
+
+// settle replaces the lock of a launch by the result of a send of that launch
+// that counts for the lock (one that went to the holder, or one that the
+// journal holds uncertain). It touches no other launch's lock: a send of an
+// ended launch may finish after a send of the target's new launch did.
+func (s *managedSends) settle(at sendLaunch, commandID, result string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if result == resultUncertain {
 		s.locks[at] = commandID
 	} else {
@@ -333,8 +431,11 @@ func (h *deskOperations) send(ctx context.Context, target string, raw json.RawMe
 	if old, ok := h.previous(p, req, ""); ok {
 		return old.reply(h.m.desk, p, conn)
 	}
-	ss.mu.Lock()
-	defer ss.mu.Unlock()
+	// Both locks are held to the answer. managedSends says what each protects
+	// and why they are taken in this order.
+	at := sendLaunch{req.Ref.Target.JournalID(), string(req.Ref.Launch)}
+	defer ss.commands.lock(sendCommand{p, s.CommandID})()
+	defer ss.launches.lock(at)()
 	// A repeat that waited for the send before it gets that send's receipt.
 	if old, ok := h.previous(p, req, ""); ok {
 		return old.reply(h.m.desk, p, conn)
@@ -344,15 +445,21 @@ func (h *deskOperations) send(ctx context.Context, target string, raw json.RawMe
 	if ss.permit() != nil {
 		return nil, clientapi.SendRefusal(clientapi.SendRefusedWaiver)
 	}
-	now := ss.now()
-	if !ss.allow(p, now) {
+	ss.mu.Lock()
+	allowed := ss.allow(p, ss.now())
+	ss.mu.Unlock()
+	if !allowed {
 		h.m.desk.NoteRefusal(p, conn)
 		return nil, clientapi.SendRefusal(clientapi.SendRefusedRate)
 	}
 	if !ss.asks(ctx, p, req.Ref) {
 		return nil, clientapi.SendRefusal(clientapi.SendRefusedNotOffered)
 	}
-	adm, err := h.m.desk.Admit(p, conn, req)
+	adm, lock, locked, err := ss.admit(p, at, func() (deskcontrol.Admission, error) { return h.m.desk.Admit(p, conn, req) })
+	if errors.Is(err, errSendRate) {
+		h.m.desk.NoteRefusal(p, conn)
+		return nil, clientapi.SendRefusal(clientapi.SendRefusedRate)
+	}
 	if err != nil {
 		if old, ok := h.previous(p, req, ""); ok {
 			return old.reply(h.m.desk, p, conn)
@@ -367,10 +474,7 @@ func (h *deskOperations) send(ctx context.Context, target string, raw json.RawMe
 		}
 		return nil, clientapi.SendRefusal(reason)
 	}
-	ss.spent[p] = append(ss.spent[p], now)
-	at := sendLaunch{req.Ref.Target.JournalID(), string(req.Ref.Launch)}
 	out := clientapi.LeadReceipt{Result: resultNotDone, Reason: clientapi.SendUnsettled, Launch: cmd.Launch}
-	lock, locked := ss.locks[at]
 	proceeds := !locked || s.UncertainID == lock
 	if proceeds {
 		resp, err := ss.holders.inject(ctx, p, target, req.Ref.Launch, s.CommandID, text)

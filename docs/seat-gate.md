@@ -149,7 +149,10 @@ outcome the owner first [checks the key list](#interrupted-additions).
 
 Each journal has its own one-way door. The owner uses the **installed**
 binary on each host and proceeds with an older version only on exit 0
-from its check. If a check is missing or fails, keep or reinstall a
+from its check. There is one exception: when the seat's check refuses only
+for the permission mode of a start card, the owner may install an older
+seat that knows these modes, as the last paragraphs of this section say.
+If a check is missing or fails in any other way, keep or reinstall a
 version that understands the records. Preserve both journals and their
 markers. Never strip records or delete a marker to allow a rollback.
 
@@ -179,9 +182,10 @@ absolute journal folder the seat uses. The check reads the chain without
 repairing it. It exits 1 if another writer holds the journal lock,
 or for an unreadable or incomplete journal, a
 marker it cannot check, the marker itself, a
-`key-add` decision, or a `key-probation` or `clock-back` refusal. Exit 2
-means incorrect usage. A seat predating those words treats them as damage and
-refuses all control decisions.
+`key-add` decision, a `key-probation` or `clock-back` refusal, or a decision on
+a start card whose permission mode has a capital letter. Exit 2 means incorrect
+usage. A seat predating those words or modes treats them as damage and refuses
+all control decisions.
 
 The seat creates the empty `key-add.used` file in the journal folder and
 syncs both file and folder before relaying a decision on a `key-add` or
@@ -193,13 +197,25 @@ for any card or act.
 On opening the journal it restores the marker if it finds a new word.
 
 **The seat and a provider's own permission mode.** This one-way door has no
-marker, and `check-journal-rollback` does not see it. The seat writes the whole
-start card to its journal when the owner approves or denies it, before the
-decision goes to the daemon. A card that was only raised or shown is not in the
-journal. An older seat does not know a permission mode with a capital letter,
-for example `acceptEdits`. It treats a journal with such a card as damaged and
-refuses all control decisions. Once the owner approved or denied such a card,
-install only a seat that knows these modes, even if the check exits 0.
+marker. `check-journal-rollback` finds it in the journal itself and prints
+`refused: legacy-rollback the seat journal holds a start card with a permission mode an older seat cannot read`.
+The seat writes the whole start card to its journal when the owner approves or
+denies it, before the decision goes to the daemon. A card that was only raised
+or shown is not in the journal. An older seat does not know a permission mode
+with a capital letter, for example `acceptEdits`. It treats a journal with such
+a card as damaged and refuses all control decisions. Once the owner approved or denied such a card,
+install only a seat that knows these modes.
+
+This refusal answers for a seat older than these modes. When it is the only
+reason the check prints, the owner may still install a seat that knows them,
+although the check exits 1. When the check also prints
+`refused: legacy-rollback the seat journal holds key-add words`, the rule for
+those words holds as before.
+
+The check of an installed seat that knows these modes but was built before this
+refusal says nothing about them and can exit 0 for such a journal, so do not
+rely on it for these modes. The check of a still older seat cannot decode the
+card: it says that the journal cannot be read in full and exits 1.
 
 ## Order of a first setup
 
@@ -288,10 +304,16 @@ in [the seat origin](design/seat-gate.md#the-seat-origin).)
   that is a link, is not a regular file, is larger than 1 KiB or can be written
   by group or other; use mode 0600. The first line is the origin.
 - **Seat host.** The seat reads the origin from `--origin-file PATH`, or takes it
-  from `--origin`; give exactly one. The file must be a regular file of at most
-  1 KiB. The seat takes the whole file, trimmed of space, so write the origin and
-  a newline and nothing more: a second line makes the seat refuse to start.
-  Use mode 0600 here too; the seat does not check the mode.
+  from `--origin`; give exactly one. The rules are those of the lead host: a
+  regular file, not a link, of at most 1 KiB and not writable by group or others.
+  The first line is the origin; the seat ignores the rest. The seat's own user
+  must be able to read the file: make it root-owned with mode 0644, or owned by
+  that user with mode 0600. The seat refuses to start when the file is missing,
+  breaks a rule or has an empty first line. Check the file before you switch an
+  authority host to a release with this seat: when it breaks a rule, the switch
+  stops the services and the new seat exits 2 at its start. Keep the file to one
+  line while a rollback to an older seat is possible, because an older seat takes
+  the whole file as the origin and refuses to start on a second line.
 
 Without a usable origin file the daemon still starts and its gate serves the
 pairing and the reads only; the phone then says the desk does not take phone
@@ -571,11 +593,12 @@ the next hello updates them. Before the first hello, **Desk** is visible.
 The link of the part you are in is bold, has a
 bar under it and is announced as the current page. With a keyboard, the first
 Tab reaches "Skip to content", which jumps past the links to the page. The
-status, pairing and login pages have no such row. If the pinned gate cannot
-list cards, the error page keeps the links. With `--gate`, you can also use
-these links when you reach the read limit on a Leads page. The row has no Log
-out: Log out stays at the foot of the pages that had it (the plan page has
-none, as before).
+status, pairing and login pages have no such row. An error page keeps the row
+while you are logged in, so you can go on to another part from it. It shows the
+links the seat already knows of: it does not ask the desk again, and it does not
+show the banner of an open control window. An error page without a live login
+has no row. The row has no Log out: Log out stays at the foot of the pages that
+had it (the plan page has none, as before).
 
 **On a computer.** In a browser window at least about 960 pixels wide (60rem at
 the default text size), the row of links becomes a column on the left that
@@ -1358,8 +1381,12 @@ At the daemon's start:
 At the seat's start (exit 2 with a message on standard error): `--gate-pin-file:`
 followed by "cannot be read, or is a link", "is writable by group or other" or "does
 not hold exactly one fingerprint of 64 lower-case hex digits"; `--origin-file:`
-"is not a small regular file"; `--identity:` the key cannot be used; `--socket needs
---client-addr-header`.
+followed by "file does not exist", "the first line is empty", "the first line is not an
+origin", "ownerlocal: the file
+is not a regular file" (a link too), "ownerlocal: the file is larger than 1 KiB",
+"ownerlocal: the file can be written by its group or by others" or "ownerlocal: the
+file cannot be read" (for example, the seat's user may not read it); `--identity:`
+the key cannot be used; `--socket needs --client-addr-header`.
 
 What the phone shows, by the code the seat's API answers:
 
