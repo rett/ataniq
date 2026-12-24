@@ -23,7 +23,7 @@ import (
 	"testing"
 )
 
-var frozenPolicies = []PolicyName{PolicyOpen, PolicyDropLocal}
+var frozenPolicies = []PolicyName{PolicyOpen, PolicyDropLocal, PolicyProviderOnly}
 
 // frozenFile is the golden of a policy: its name with "/" replaced by "_".
 func frozenFile(name PolicyName) string {

@@ -44,8 +44,10 @@
 // accounts off the proxy's port is that HOSTPORT is below 1024 and the
 // host's ip_unprivileged_port_start must be above it ([CheckPortFloor]), so
 // no unprivileged account can bind it, even while the proxy's socket unit is
-// down. The policy is not ready ([Policy.Ready]) while its list holds
-// placeholders.
+// down. The policy is ready ([Policy.Ready]) and its values are frozen; a
+// list with a placeholder, a host under .invalid, would not be ready. What
+// each listed host is for, and what the list does not stop, is said beside
+// the list in provider_hosts.go.
 //
 // The -T word follows passt(1) of pasta 2026_10_02.cba3570:
 //
