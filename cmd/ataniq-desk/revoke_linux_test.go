@@ -628,6 +628,7 @@ func TestDeskConfirmationsFitSixtyColumns(t *testing.T) {
 				if first {
 					f.row.Launch = nil
 				}
+				f.interruptOffered, f.interruptGranted = true, true
 				w := f.worker()
 				w.press('w')
 				f.approveWorkerWindow(w)
@@ -636,6 +637,8 @@ func TestDeskConfirmationsFitSixtyColumns(t *testing.T) {
 					fits(t, w, "stop")
 					w.press('b')
 					fits(t, w, "brake-stop")
+					w.press('i')
+					fits(t, w, "interrupt")
 				}
 				w.press('s')
 				f.mu.Lock()

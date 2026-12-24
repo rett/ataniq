@@ -862,7 +862,8 @@ var bindings = []struct {
 }{
 	{'v', "view", viewwire.OpViewOpen}, {'w', "request window", clientapi.OpWindowRequest},
 	{'s', "request start", clientapi.OpStartRequest}, {'s', "start", clientapi.OpLeadStart},
-	{'x', "stop", clientapi.OpLeadStop}, {'m', "message", clientapi.OpLeadSend}, {'b', "brake-stop", clientapi.OpBrakeStop},
+	{'x', "stop", clientapi.OpLeadStop}, {'m', "message", clientapi.OpLeadSend},
+	{'i', "interrupt", clientapi.OpLeadInterrupt}, {'b', "brake-stop", clientapi.OpBrakeStop},
 	{'c', "close window", clientapi.OpWindowClose}, {'L', "lock desk", clientapi.OpDeskLock},
 }
 

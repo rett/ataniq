@@ -68,6 +68,8 @@ type deskState struct {
 	draftRow clientapi.WindowTarget
 	// send is the send a confirmation of lead.send shows.
 	send sendPrompt
+	// interrupted is the last interrupt submitted on this connection.
+	interrupted interruptMark
 
 	// recording is the recording state of the lead and launch it names, from
 	// the last listing for them (see recordingWatch). The selection row shows
@@ -113,7 +115,8 @@ func (s *deskScreen) unchanged(shown *deskScreen) bool {
 		s.lastTarget == shown.lastTarget && s.lastLaunch == shown.lastLaunch &&
 		s.confirm == shown.confirm && s.send == shown.send &&
 		s.draft == shown.draft && s.draftRow == shown.draftRow &&
-		s.note == shown.note && s.pending == shown.pending && s.recording == shown.recording
+		s.note == shown.note && s.pending == shown.pending && s.recording == shown.recording &&
+		s.interrupted == shown.interrupted
 }
 
 func sameStatus(a, b statusRead) bool {
@@ -219,6 +222,7 @@ func (s deskState) viewInput(now time.Time) viewInput {
 		TableFull:      s.pending.full(),
 		BrakeBlocked:   s.pending.blocksBrake(row.Target),
 		SendBlocked:    s.pending.blocksSend(),
+		InterruptSoon:  s.interrupted.soon(row.Target, now),
 		Confirmable:    confirmable(row.LeadRole),
 		Rows:           len(s.rows),
 		StaleFirst:     row.Stale && row.Launch == nil,
@@ -508,10 +512,12 @@ func (s *deskState) request(ctx context.Context, c deskRPC, op string) error {
 	case clientapi.OpWindowRequest:
 		params["targets"] = []map[string]string{{"target": sel.Target, "launch_id": sel.Launch}}
 		ops := []string{"stop", "start"}
-		// Send only where the row's status offers it: a daemon refuses a
-		// request that names an operation it does not offer.
-		if s.status.Outcome == readOK && s.status.Offers(clientapi.WindowOpSend) {
-			ops = append(ops, clientapi.WindowOpSend)
+		// Send and interrupt only where the row's status offers them: a daemon
+		// refuses a request that names an operation it does not offer.
+		for _, word := range []string{clientapi.WindowOpSend, clientapi.WindowOpInterrupt} {
+			if s.status.Outcome == readOK && s.status.Offers(word) {
+				ops = append(ops, word)
+			}
 		}
 		params["ops"] = ops
 	case clientapi.OpStartRequest:
@@ -588,12 +594,15 @@ type pendingCommands struct {
 	cursor int // count while displaying a settled command's result
 }
 
+// blocksBrake reports whether a brake-stop of target cannot be added: the table
+// is full, or a command to target other than a send or an interrupt is
+// unresolved.
 func (p *pendingCommands) blocksBrake(target string) bool {
 	if p.count == len(p.items) {
 		return true
 	}
 	for _, item := range p.items[:p.count] {
-		if item.target == target && item.Op != clientapi.OpLeadSend {
+		if item.target == target && !sendLike(item.Op) {
 			return true
 		}
 	}
@@ -667,7 +676,18 @@ func (s *deskState) submit(ctx context.Context, c deskRPC, shown desk.Confirmati
 	var raw json.RawMessage
 	s.pending.add(pendingCommand{shown.Target, clientapi.ReceiptLookup{Op: shown.Op, Command: cmd}, "unknown"})
 	s.note, *outcome = "", ""
+	if shown.Op == clientapi.OpLeadInterrupt {
+		s.interrupted = interruptMark{shown.Target, time.Now()}
+	}
 	if err := c.Call(ctx, shown.Target, shown.Op, cmd, &raw); err != nil {
+		if reason, before := clientapi.InterruptRefusalReason(err); before {
+			// The daemon refused the interrupt before its admission: nothing
+			// was admitted or written. The session and the window stay.
+			s.pending.settle()
+			*outcome = interruptRefusedWords(reason)
+			s.note = *outcome
+			return nil
+		}
 		var refused *clientapi.Error
 		if errors.As(err, &refused) {
 			s.pending.settle()
@@ -689,7 +709,10 @@ func (s *deskState) readReceipt(raw json.RawMessage, outcome *string) (clientapi
 	}
 	item.result = deskReceiptResult(item.Op, receipt)
 	s.note, *outcome = "", ""
-	if receipt.Result == "uncertain" {
+	// An interrupt whose key is unproven is settled like any result: no later
+	// lookup says more, and it locks nothing.
+	final := item.Op == clientapi.OpLeadInterrupt && receipt.Reason == clientapi.InterruptUnproven
+	if receipt.Result == "uncertain" && !final {
 		return receipt, nil
 	}
 	s.note = item.message()
@@ -721,6 +744,9 @@ func (s *deskState) lookupReceipt(ctx context.Context, c deskRPC, outcome *strin
 func deskReceiptResult(op string, receipt clientapi.LeadReceipt) string {
 	if op == clientapi.OpLeadSend {
 		return sendResultWords(receipt)
+	}
+	if op == clientapi.OpLeadInterrupt {
+		return interruptResultWords(receipt)
 	}
 	if op == clientapi.OpLeadStart && receipt.Result == "not-done" {
 		if receipt.Reason == wire.PreflightRefused {

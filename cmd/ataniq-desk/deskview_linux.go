@@ -42,7 +42,8 @@ type viewInput struct {
 	DirectoryCount                 *int
 	Waiting, StaleFirst            bool
 	AwaitReceipt, BrakeBlocked     bool
-	SendBlocked                    bool // no room for a send, or another command is unresolved
+	SendBlocked                    bool // no room for a send or an interrupt, or another command is unresolved
+	InterruptSoon                  bool // this desk's last interrupt of the row is younger than clientapi.InterruptSpacing
 	TableFull                      bool // no place for another unresolved command ID
 	Now                            time.Time
 }
@@ -140,6 +141,11 @@ func deriveView(in viewInput) deskView {
 	launch := in.Selected.Target != "" && in.Selected.Launch != ""
 	countKnown := in.count() >= 0
 	offered := func(op string) bool { return slices.Contains(in.RowOps, op) }
+	// A send and an interrupt need the open window's status to offer them for
+	// the row and the daemon to give the row the operation: the window holds it.
+	toLead := func(word, op string) bool {
+		return in.Confirmable && usable && launch && !in.StaleFirst && !in.SendBlocked && st.Offers(word) && offered(op)
+	}
 	v := deskView{
 		Code:                 code,
 		NoteCountUnknown:     offered(clientapi.OpBrakeStop) && !countKnown,
@@ -157,10 +163,8 @@ func deriveView(in viewInput) deskView {
 			Start:        in.Confirmable && startHere && !in.StaleFirst && st.approves(in.StartID, in.Now) && !pending && !cardHeld && offered(clientapi.OpLeadStart),
 			Stop: in.Confirmable && launch && offered(clientapi.OpLeadStop) &&
 				((usable && countKnown) || (root && rootCountKnown)),
-			// Send needs the open window's status to offer it for the row and
-			// the daemon to give the row the operation: the window holds send.
-			Send: in.Confirmable && usable && launch && !in.StaleFirst && !in.SendBlocked &&
-				st.Offers(clientapi.WindowOpSend) && offered(clientapi.OpLeadSend),
+			Send:      toLead(clientapi.WindowOpSend, clientapi.OpLeadSend),
+			Interrupt: !in.InterruptSoon && toLead(clientapi.WindowOpInterrupt, clientapi.OpLeadInterrupt),
 		},
 	}
 	// Only an independently authorized brake on another target can
@@ -168,10 +172,10 @@ func deriveView(in viewInput) deskView {
 	if in.AwaitReceipt {
 		v.Ops.Stop, v.Ops.Start, v.Ops.StartRequest = false, false, false
 	}
-	// Unresolved sends leave room for a stop or a start (see maxSends), but
-	// nothing is offered that a full table has no place for.
+	// Unresolved sends and interrupts leave room for a stop or a start (see
+	// maxSends), but nothing is offered that a full table has no place for.
 	if in.TableFull {
-		v.Ops.Stop, v.Ops.Start, v.Ops.Send = false, false, false
+		v.Ops.Stop, v.Ops.Start, v.Ops.Send, v.Ops.Interrupt = false, false, false, false
 	}
 	switch {
 	case locked:
@@ -198,7 +202,7 @@ func deriveView(in viewInput) deskView {
 
 // deskOps is a set of the desk's operations.
 type deskOps struct {
-	View, Request, StartRequest, Start, Stop, Brake, Close, Lock, Send bool
+	View, Request, StartRequest, Start, Stop, Brake, Close, Lock, Send, Interrupt bool
 }
 
 func (o deskOps) has(op string) bool {
@@ -221,6 +225,8 @@ func (o deskOps) has(op string) bool {
 		return o.Lock
 	case clientapi.OpLeadSend:
 		return o.Send
+	case clientapi.OpLeadInterrupt:
+		return o.Interrupt
 	}
 	return false
 }
