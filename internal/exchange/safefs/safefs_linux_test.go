@@ -658,6 +658,101 @@ func TestTreeSizeFIFOAndOtherNames(t *testing.T) {
 	}
 }
 
+// TestPlainTreeSize holds that PlainTreeSize counts a plain tree as TreeSize
+// does and ends, without opening it, at an entry that is neither a regular
+// file nor a real folder, which TreeSize still counts as one entry of size 0.
+func TestPlainTreeSize(t *testing.T) {
+	lim := SizeLimits{1 << 30, 1000}
+	outside := t.TempDir()
+	write(t, filepath.Join(outside, "dir", "f"), "outside")
+
+	// makePlain makes a plain tree whose folder d1/d2 is two folders down.
+	makePlain := func(t *testing.T) string {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "a"), strings.Repeat("a", 10000))
+		write(t, filepath.Join(dir, "d1", "d2", "c"), strings.Repeat("c", 5000))
+		return dir
+	}
+
+	t.Run("a plain tree", func(t *testing.T) {
+		r := openRoot(t, makePlain(t))
+		for rel, entries := range map[string]int64{".": 5, "d1": 3, "a": 1} {
+			want, err := r.TreeSize(rel, lim)
+			if err != nil || want.Entries != entries || want.Bytes <= 0 {
+				t.Fatalf("%s: TreeSize: %+v, %v", rel, want, err)
+			}
+			if got, err := r.PlainTreeSize(rel, lim); err != nil || got != want {
+				t.Errorf("%s: got %+v, %v; want %+v", rel, got, err, want)
+			}
+		}
+	})
+
+	for name, plant := range map[string]func(p string) error{
+		"a link to a file":   func(p string) error { return os.Symlink(filepath.Join(outside, "dir", "f"), p) },
+		"a link to a folder": func(p string) error { return os.Symlink(filepath.Join(outside, "dir"), p) },
+		"a link to nothing":  func(p string) error { return os.Symlink("nowhere", p) },
+		"a FIFO":             func(p string) error { return unix.Mkfifo(p, 0o644) },
+		"a socket":           func(p string) error { return unix.Mknod(p, unix.S_IFSOCK|0o644, 0) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := makePlain(t)
+			r := openRoot(t, dir)
+			plain, err := r.TreeSize(".", lim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := plant(filepath.Join(dir, "d1", "d2", "planted")); err != nil {
+				t.Fatal(err)
+			}
+			before := openFDs(t)
+			// Two folders down, and as the starting name itself.
+			for _, rel := range []string{".", "d1/d2/planted"} {
+				withDeadline(t, func() { _, err = r.PlainTreeSize(rel, lim) })
+				var pe *fs.PathError
+				if !errors.Is(err, ErrNotPlain) || errors.Is(err, ErrLimit) || !errors.As(err, &pe) || pe.Path != "d1/d2/planted" {
+					t.Errorf("from %s: want ErrNotPlain of d1/d2/planted, got %v", rel, err)
+				}
+			}
+			if after := openFDs(t); after != before {
+				t.Errorf("descriptors: %d before, %d after", before, after)
+			}
+			var got Size
+			withDeadline(t, func() { got, err = r.TreeSize(".", lim) })
+			if want := (Size{plain.Bytes, plain.Entries + 1}); err != nil || got != want {
+				t.Errorf("TreeSize: %+v, %v; want %+v", got, err, want)
+			}
+		})
+	}
+
+	t.Run("the limits", func(t *testing.T) {
+		dir := makePlain(t)
+		r := openRoot(t, dir)
+		size, err := r.PlainTreeSize(".", lim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.PlainTreeSize(".", SizeLimits{size.Bytes, size.Entries}); err != nil {
+			t.Errorf("at both limits: %v", err)
+		}
+		deepTree(t, filepath.Join(dir, "deep"), MaxDepth+1)
+		for name, tc := range map[string]struct {
+			rel string
+			lim SizeLimits
+		}{
+			"entries": {"d1", SizeLimits{1 << 30, 2}},
+			"bytes":   {"a", SizeLimits{1, 1000}},
+			"depth":   {"deep", lim},
+		} {
+			if _, err := r.PlainTreeSize(tc.rel, tc.lim); !errors.Is(err, ErrLimit) || errors.Is(err, ErrNotPlain) {
+				t.Errorf("%s: want ErrLimit, got %v", name, err)
+			}
+		}
+		if _, err := r.PlainTreeSize(".", SizeLimits{}); err == nil {
+			t.Error("no limits accepted")
+		}
+	})
+}
+
 func TestTreeSizeHardLinksCountPerName(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "a"), strings.Repeat("x", 8192))
