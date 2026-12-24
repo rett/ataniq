@@ -24,6 +24,10 @@ type seen struct {
 	// aliases are the symlinks that make the path an execution-config path
 	// under another name.
 	aliases []link
+	// offList is set when the request has an ordinary list and the path is
+	// not on it; executable when the request is strict and the entry was an
+	// executable file on a side of some commit's change.
+	offList, executable bool
 }
 
 // historyFlags returns the history-only flags. It lists the change of every
@@ -43,7 +47,14 @@ type seen struct {
 // names the symlink. The aliases are those of the base's tree and of the
 // tip's tree together: a symlink that the branch removed or retargeted still
 // stood for its folder in the commits before that.
-func (r *runner) historyFlags(ctx context.Context, rules execconfig.Set, aliases *aliasSet, commits []Commit, changes []Change, lim Limits) ([]Flag, error) {
+//
+// Under a policy the same holds for a path that is not on the request's
+// ordinary list and, in a strict review, for an executable file: such a path
+// counts as execution config. A path of the net change that was an
+// executable file in a commit and is none on either side of the net change
+// gets the flag too, as a symlink does.
+func (r *runner) historyFlags(ctx context.Context, req Request, aliases *aliasSet, commits []Commit, changes []Change, lim Limits) ([]Flag, error) {
+	rules := req.Rules
 	if len(commits) == 0 {
 		return nil, nil
 	}
@@ -91,6 +102,12 @@ func (r *runner) historyFlags(ctx context.Context, rules execconfig.Set, aliases
 		if rec.oldMode == modeSubmodule || rec.newMode == modeSubmodule {
 			s.submodule = true
 		}
+		if req.Ordinary != nil && !s.offList && !req.Ordinary(rec.path) {
+			s.offList = true
+		}
+		if req.Strict && (isExecutable(rec.oldMode) || isExecutable(rec.newMode)) {
+			s.executable = true
+		}
 	}
 	net := make(map[string]Change, len(changes))
 	for _, ch := range changes {
@@ -104,7 +121,7 @@ func (r *runner) historyFlags(ctx context.Context, rules execconfig.Set, aliases
 	var flags []Flag
 	for _, p := range paths {
 		s := hist[p]
-		if !(s.match != nil || s.symlink || s.submodule || len(s.aliases) > 0) {
+		if !(s.match != nil || s.symlink || s.submodule || len(s.aliases) > 0 || s.offList || s.executable) {
 			continue
 		}
 		var parts []string
@@ -112,6 +129,12 @@ func (r *runner) historyFlags(ctx context.Context, rules execconfig.Set, aliases
 		if s.match != nil {
 			f.Pattern = s.match.Pattern
 			parts = append(parts, "execution config ("+s.match.Reason+")")
+		}
+		if s.offList {
+			parts = append(parts, "execution config ("+reasonOffList+")")
+		}
+		if s.executable {
+			parts = append(parts, "execution config ("+reasonExecutable+")")
 		}
 		for _, l := range s.aliases {
 			if f.Pattern == "" {
@@ -133,6 +156,9 @@ func (r *runner) historyFlags(ctx context.Context, rules execconfig.Set, aliases
 				strings.Join(parts, ", ")
 		case (s.symlink || s.submodule) && !hasKind(ch.Flags, FlagSymlink) && !hasKind(ch.Flags, FlagSubmodule):
 			f.Reason = "was a symlink or submodule entry inside the branch and is not one at its tip: " +
+				strings.Join(parts, ", ")
+		case s.executable && !isExecutable(ch.OldMode) && !isExecutable(ch.NewMode):
+			f.Reason = "was an executable file inside the branch and is none on either side of the net change: " +
 				strings.Join(parts, ", ")
 		default:
 			continue

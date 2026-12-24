@@ -108,6 +108,21 @@ type Request struct {
 	// [PendingPrefix] instead of refs/leads/. The tip must be a commit of
 	// two parents whose first is the base. See merge.go.
 	Merge bool
+	// Ordinary, when not nil, is the project's list of ordinary paths: a
+	// changed path for which it returns false gets the flag exec-config
+	// ("not on the project's ordinary list"), and so does a path of the
+	// history pass. Rules and the built-in checks still apply. Nil means no
+	// list. It must give the same answer for the same path every time.
+	Ordinary func(path string) bool
+	// OrdinaryID names the list Ordinary holds (a policy's digest, for
+	// one). The review's digest holds it, since a function cannot be
+	// hashed. It must be set exactly when Ordinary is.
+	OrdinaryID string
+	// Strict selects the strict review: a regular file with an execute bit
+	// on either side, in the net change or in the change of any commit of
+	// the branch, gets the flag exec-config ("an executable file"), and an
+	// odd path gets [FlagOddPath] on a lead branch too.
+	Strict bool
 	// Limits bounds the call. Zero fields take their defaults.
 	Limits Limits
 }
@@ -144,7 +159,7 @@ const (
 	FlagAliased    FlagKind = "aliased"
 	FlagHistory    FlagKind = "history-only"
 	// FlagOddPath marks a path the matcher cannot read safely: see
-	// [OddPath]. Merge mode only.
+	// [OddPath]. Merge mode and the strict review only.
 	FlagOddPath FlagKind = "odd-path"
 )
 
@@ -178,7 +193,7 @@ type Change struct {
 	// zeros where there is no entry.
 	OldID, NewID string
 	// Flags are the flags of this path, one for each kind, in the order
-	// exec-config, symlink, submodule, aliased.
+	// exec-config, symlink, submodule, aliased, odd-path.
 	Flags []Flag
 }
 
@@ -203,6 +218,11 @@ type Review struct {
 	// host-built merge and Base is the target's tip, the merge's first
 	// parent.
 	Merge bool
+	// Strict and OrdinaryID are the request's: a review made in one mode,
+	// or under one ordinary list, has another digest than one made in
+	// another.
+	Strict     bool
+	OrdinaryID string
 }
 
 // NotFastForwardError is returned when the base is not an ancestor of the
@@ -236,6 +256,9 @@ func Inspect(ctx context.Context, src Source, req Request) (*Review, error) {
 	if err := checkRefName(req.TipRef, tipPrefix(req.Merge)); err != nil {
 		return nil, err
 	}
+	if (req.Ordinary == nil) != (req.OrdinaryID == "") {
+		return nil, errors.New("intake: an ordinary list and the name of the list come together")
+	}
 	if req.Merge {
 		// Run before any pinned diff: git reads info/attributes whatever
 		// the attribute source is.
@@ -248,7 +271,8 @@ func Inspect(ctx context.Context, src Source, req Request) (*Review, error) {
 	if err != nil {
 		return nil, err
 	}
-	rev := &Review{BaseRef: req.BaseRef, TipRef: req.TipRef, Base: base, Tip: tip, Merge: req.Merge}
+	rev := &Review{BaseRef: req.BaseRef, TipRef: req.TipRef, Base: base, Tip: tip, Merge: req.Merge,
+		Strict: req.Strict, OrdinaryID: req.OrdinaryID}
 	if base == tip {
 		return rev, nil
 	}
@@ -267,7 +291,7 @@ func Inspect(ctx context.Context, src Source, req Request) (*Review, error) {
 		return nil, err
 	}
 	for i := range rev.Changes {
-		rev.Changes[i].Flags = entryFlags(req.Rules, rev.Changes[i])
+		rev.Changes[i].Flags, _ = JudgeEntry(req.Rules, req.Ordinary, req.Strict, rev.Changes[i].entry())
 	}
 	aliases, err := r.aliasFlags(ctx, req.Rules, tip, rev.Changes, lim)
 	if err != nil {
@@ -275,6 +299,12 @@ func Inspect(ctx context.Context, src Source, req Request) (*Review, error) {
 	}
 	if req.Merge {
 		addOddPathFlags(rev.Changes)
+	}
+	if req.Strict {
+		// JudgeEntry put the odd-path flag before the aliased one.
+		for i := range rev.Changes {
+			sortKinds(rev.Changes[i].Flags)
+		}
 	}
 	// The commits of the branch run from the base's tree to the tip's, and a
 	// symlink that the branch removed or retargeted stood for its folder in
@@ -285,7 +315,7 @@ func Inspect(ctx context.Context, src Source, req Request) (*Review, error) {
 	if err != nil {
 		return nil, err
 	}
-	hist, err := r.historyFlags(ctx, req.Rules, aliases.union(baseAliases), rev.Commits, rev.Changes, lim)
+	hist, err := r.historyFlags(ctx, req, aliases.union(baseAliases), rev.Commits, rev.Changes, lim)
 	if err != nil {
 		return nil, err
 	}

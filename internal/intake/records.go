@@ -83,6 +83,12 @@ type IntakeRecord struct {
 	SignedPaths []string
 	// Verification is the passing record that allowed the integration.
 	Verification VerificationRecord
+	// Form names the form of the intake as the command gave it
+	// ([IntegrateRequest.Form]), and PolicyDigest the digest of the
+	// project's policy it was made under. Both are empty for an intake made
+	// without a policy, and the JSON then leaves them out, as a record
+	// written before they existed has them.
+	Form, PolicyDigest string
 }
 
 // rawText is a string that survives JSON: valid UTF-8 is written as a JSON
@@ -262,6 +268,8 @@ type intakeJSON struct {
 	Paths        int                `json:"paths"`
 	SignedPaths  []rawText          `json:"signed_paths"`
 	Verification VerificationRecord `json:"verification"`
+	Form         string             `json:"form,omitempty"`
+	PolicyDigest string             `json:"policy_digest,omitempty"`
 }
 
 // MarshalJSON writes the record with snake_case names.
@@ -272,6 +280,7 @@ func (r IntakeRecord) MarshalJSON() ([]byte, error) {
 		Base: r.Base, Tip: r.Tip, ReviewDigest: r.ReviewDigest,
 		Commits: r.Commits, Paths: r.Paths, Verification: r.Verification,
 		SignedPaths: make([]rawText, 0, len(r.SignedPaths)),
+		Form:        r.Form, PolicyDigest: r.PolicyDigest,
 	}
 	for _, p := range r.SignedPaths {
 		j.SignedPaths = append(j.SignedPaths, rawText(p))
@@ -290,6 +299,7 @@ func (r *IntakeRecord) UnmarshalJSON(data []byte) error {
 		TargetRef: string(j.TargetRef), TipRef: string(j.TipRef),
 		Base: j.Base, Tip: j.Tip, ReviewDigest: j.ReviewDigest,
 		Commits: j.Commits, Paths: j.Paths, Verification: j.Verification,
+		Form: j.Form, PolicyDigest: j.PolicyDigest,
 	}
 	for _, p := range j.SignedPaths {
 		rec.SignedPaths = append(rec.SignedPaths, string(p))
@@ -315,5 +325,34 @@ func (r IntakeRecord) check() error {
 	case r.Commits < 0 || r.Paths < 0:
 		return errors.New("intake record has a negative count")
 	}
+	if err := checkPolicyFields(r.Form, r.PolicyDigest); err != nil {
+		return fmt.Errorf("intake record: %w", err)
+	}
 	return r.Verification.check()
+}
+
+// The forms of an intake made under a policy. See [IntegrateRequest.Form].
+const (
+	// FormOrdinary is an intake that the policy's verdict found ordinary.
+	FormOrdinary = "ordinary"
+	// FormOwner is an intake that came to the owner first.
+	FormOwner = "owner"
+)
+
+// checkPolicyFields reports why the form and the policy digest of an intake
+// are not well formed: both are empty, or the form is [FormOrdinary] or
+// [FormOwner] and the digest a lower-case hex SHA-256.
+func checkPolicyFields(form, policyDigest string) error {
+	switch form {
+	case "", FormOrdinary, FormOwner:
+	default:
+		return errors.New("the form is not \"" + FormOrdinary + "\" or \"" + FormOwner + "\"")
+	}
+	if policyDigest != "" && !isHex64(policyDigest) {
+		return errors.New("the policy digest is not a lower-case hex SHA-256")
+	}
+	if (form == "") != (policyDigest == "") {
+		return errors.New("the form and the policy digest come together")
+	}
+	return nil
 }
