@@ -18,16 +18,16 @@ import (
 // --accept-path-sha256 HEX, the SHA-256 of the raw bytes of a flagged path,
 // looks it up in the review that was signed, and signs off the path.
 
-// hostilePaths are flagged paths (they are under .claude/) whose names a
+// hostilePaths are flagged paths (they are under .githooks/) whose names a
 // shell or a terminal would take for something else.
 var hostilePaths = []string{
-	".claude/settings.json",
-	".claude/has blank",
-	".claude/it's",
-	".claude/line\nbreak",
-	".claude/--accept-change",
-	".claude/$(x)",
-	".claude/esc\x1b[2J",
+	".githooks/settings.json",
+	".githooks/has blank",
+	".githooks/it's",
+	".githooks/line\nbreak",
+	".githooks/--accept-change",
+	".githooks/$(x)",
+	".githooks/esc\x1b[2J",
 }
 
 // digestLead makes a lead branch feature that adds the files and one plain
@@ -97,20 +97,20 @@ func TestIntegrateAcceptPathByDigest(t *testing.T) {
 	})
 
 	t.Run("the same digest twice", func(t *testing.T) {
-		w, rev := digestLead(t, ".claude/a.json")
-		args := append(w.integrateArgs(testRole, "feature", "main", rev), byDigest(".claude/a.json", ".claude/a.json")...)
+		w, rev := digestLead(t, ".githooks/a.json")
+		args := append(w.integrateArgs(testRole, "feature", "main", rev), byDigest(".githooks/a.json", ".githooks/a.json")...)
 		w.mustOK(w.sub("integrate", args...))
-		if got := signedPaths(t, w); !slices.Equal(got, []string{".claude/a.json"}) {
+		if got := signedPaths(t, w); !slices.Equal(got, []string{".githooks/a.json"}) {
 			t.Fatalf("signed paths %q", got)
 		}
 	})
 
 	t.Run("a missing path is still refused", func(t *testing.T) {
-		w, rev := digestLead(t, ".claude/a.json", ".claude/b.json")
+		w, rev := digestLead(t, ".githooks/a.json", ".githooks/b.json")
 		before := w.refs()
-		args := append(w.integrateArgs(testRole, "feature", "main", rev), byDigest(".claude/a.json")...)
+		args := append(w.integrateArgs(testRole, "feature", "main", rev), byDigest(".githooks/a.json")...)
 		code, out, errb := w.sub("integrate", args...)
-		if code != exitRefused || out != "" || !strings.Contains(errb, "a flagged path is not accepted (exec-config)") || !strings.Contains(errb, ".claude/b.json") {
+		if code != exitRefused || out != "" || !strings.Contains(errb, "a flagged path is not accepted (exec-config)") || !strings.Contains(errb, ".githooks/b.json") {
 			t.Fatalf("exit %d\n%s\n%s", code, out, errb)
 		}
 		if w.refs() != before {
@@ -143,12 +143,12 @@ func TestIntegrateAcceptPathByDigest(t *testing.T) {
 }
 
 func TestAcceptDigestRefusals(t *testing.T) {
-	flagged := ".claude/line\nbreak"
-	w, rev := digestLead(t, ".claude/a.json", flagged)
+	flagged := ".githooks/line\nbreak"
+	w, rev := digestLead(t, ".githooks/a.json", flagged)
 	before := w.refs()
 	refused := func(name, digest string) {
 		t.Helper()
-		args := append(w.integrateArgs(testRole, "feature", "main", rev, ".claude/a.json", flagged), "--accept-path-sha256", digest)
+		args := append(w.integrateArgs(testRole, "feature", "main", rev, ".githooks/a.json", flagged), "--accept-path-sha256", digest)
 		code, out, errb := w.sub("integrate", args...)
 		want := "refused: no flagged path of this review has the digest " + digest
 		if code != exitRefused || out != "" || !strings.Contains(errb, want) {
@@ -165,14 +165,14 @@ func TestAcceptDigestRefusals(t *testing.T) {
 		}
 	}
 	refused("a path that is not flagged", sha256Hex("plain.txt"))
-	refused("a path that is not in the change", sha256Hex(".claude/none.json"))
+	refused("a path that is not in the change", sha256Hex(".githooks/none.json"))
 	refused("the escaped text and not the raw bytes", sha256Hex(leadtext.Escape(flagged)))
-	refused("the digest of a digest", sha256Hex(sha256Hex(".claude/a.json")))
+	refused("the digest of a digest", sha256Hex(sha256Hex(".githooks/a.json")))
 	refused("the digest of nothing", sha256Hex(""))
 
 	usage := func(name, value string) {
 		t.Helper()
-		args := append(w.integrateArgs(testRole, "feature", "main", rev, ".claude/a.json", flagged), "--accept-path-sha256", value)
+		args := append(w.integrateArgs(testRole, "feature", "main", rev, ".githooks/a.json", flagged), "--accept-path-sha256", value)
 		code, out, errb := w.sub("integrate", args...)
 		if code != exitUsage || out != "" || !strings.Contains(errb, "--accept-path-sha256") {
 			t.Errorf("%s: exit %d\n%s\n%s", name, code, out, errb)
@@ -184,7 +184,7 @@ func TestAcceptDigestRefusals(t *testing.T) {
 			t.Errorf("%s: refs changed", name)
 		}
 	}
-	good := sha256Hex(".claude/a.json")
+	good := sha256Hex(".githooks/a.json")
 	usage("a short value", good[:63])
 	usage("a long value", good+"0")
 	usage("an upper-case value", strings.ToUpper(good))
@@ -227,7 +227,7 @@ func TestAcceptDigestRefusals(t *testing.T) {
 // integration is not called: the digests would name the paths of another
 // review.
 func TestAcceptDigestNeedsTheSignedReview(t *testing.T) {
-	w, rev := digestLead(t, ".claude/a.json")
+	w, rev := digestLead(t, ".githooks/a.json")
 	calls := 0
 	w.integrate = func(ctx context.Context, src intake.Source, req intake.IntegrateRequest) (intake.IntakeRecord, error) {
 		calls++
@@ -236,7 +236,7 @@ func TestAcceptDigestNeedsTheSignedReview(t *testing.T) {
 	before := w.refs()
 	refusedAsMoved := func(name string, r reviewOut, extra ...string) {
 		t.Helper()
-		args := append(w.integrateArgs(testRole, "feature", "main", r), byDigest(".claude/a.json")...)
+		args := append(w.integrateArgs(testRole, "feature", "main", r), byDigest(".githooks/a.json")...)
 		code, out, errb := w.sub("integrate", append(args, extra...)...)
 		if code != exitRefused || out != "" || !strings.Contains(errb, "a branch moved after the sign-off") ||
 			!strings.Contains(errb, "Run 'ataniq-intake review' again and sign off the new review.") {
@@ -252,7 +252,7 @@ func TestAcceptDigestNeedsTheSignedReview(t *testing.T) {
 	refusedAsMoved("another path rule", rev, "--path-rule", "plain.txt")
 
 	// The lead's branch moves after the review.
-	w.write(testRole, map[string]string{".claude/b.json": "x\n"})
+	w.write(testRole, map[string]string{".githooks/b.json": "x\n"})
 	w.commit(testRole, "one more")
 	w.fetch(testRole)
 	before = w.refs()
@@ -260,7 +260,7 @@ func TestAcceptDigestNeedsTheSignedReview(t *testing.T) {
 
 	// The digest of the path that is flagged in the new review does not help:
 	// the sign-off is for the old tip.
-	args := append(w.integrateArgs(testRole, "feature", "main", rev), byDigest(".claude/b.json")...)
+	args := append(w.integrateArgs(testRole, "feature", "main", rev), byDigest(".githooks/b.json")...)
 	if code, _, errb := w.sub("integrate", args...); code != exitRefused || calls != 0 {
 		t.Errorf("a path of the new review: exit %d, %d calls\n%s", code, calls, errb)
 	}
@@ -268,7 +268,7 @@ func TestAcceptDigestNeedsTheSignedReview(t *testing.T) {
 	// The new review signs and goes through, by the new digest.
 	rev2 := w.review(testRole, "feature", "main")
 	w.mustOK(w.sub("verify", w.verifyArgs(testRole, "feature", "true")...))
-	w.mustOK(w.sub("integrate", append(w.integrateArgs(testRole, "feature", "main", rev2), byDigest(".claude/a.json", ".claude/b.json")...)...))
+	w.mustOK(w.sub("integrate", append(w.integrateArgs(testRole, "feature", "main", rev2), byDigest(".githooks/a.json", ".githooks/b.json")...)...))
 	if calls != 1 {
 		t.Errorf("the integration was called %d times", calls)
 	}
@@ -278,10 +278,10 @@ func TestAcceptDigestNeedsTheSignedReview(t *testing.T) {
 // target has nothing to sign. The command goes on, and the integration says
 // so.
 func TestAcceptDigestWithTheBranchAtTheTarget(t *testing.T) {
-	w, rev := digestLead(t, ".claude/a.json")
-	w.mustOK(w.sub("integrate", append(w.integrateArgs(testRole, "feature", "main", rev), byDigest(".claude/a.json")...)...))
+	w, rev := digestLead(t, ".githooks/a.json")
+	w.mustOK(w.sub("integrate", append(w.integrateArgs(testRole, "feature", "main", rev), byDigest(".githooks/a.json")...)...))
 	before := w.refs()
-	code, out, errb := w.sub("integrate", append(w.integrateArgs(testRole, "feature", "main", rev), byDigest(".claude/a.json")...)...)
+	code, out, errb := w.sub("integrate", append(w.integrateArgs(testRole, "feature", "main", rev), byDigest(".githooks/a.json")...)...)
 	if code != exitRefused || out != "" || !strings.Contains(errb, "nothing to integrate") || w.refs() != before {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
 	}
