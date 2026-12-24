@@ -1209,8 +1209,10 @@ The holder's start sequence lives in `internal/leadholder/sandboxstart`.
 Its untagged importer, `cmd/ataniq-probe`, runs the workload half and the
 managed prepare step. Only `canary_linux.go` and the canary-mode tests need
 the canary tag. That file handles the canary root check, layout-role rule
-and exception to assertion 10. Its counterpart `canary_off_linux.go`
-rejects canary inputs before any step and excuses no assertion.
+and exception to assertion 10. The exception holds only while the start is
+given no record store: a store whose lookup fails refuses the start. The
+counterpart `canary_off_linux.go` rejects canary inputs before any step and
+excuses no assertion.
 
 The table in `assert` has twelve assertions. The first eleven are those of the
 design (revision 4, section 3.8). The design lists the eleventh between 7 and 8;
