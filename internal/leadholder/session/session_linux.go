@@ -212,8 +212,8 @@ type Config struct {
 	// holder's pane keeps for a console that attaches later (see
 	// sessionpane.Options.RecentRows). A viewer of the attach service gets the
 	// rows after each snapshot, in a History frame. Zero, the default, keeps no
-	// ring: it costs memory and changes the pane's slicing of output, and only
-	// a holder whose viewers take that frame may set it. A positive number
+	// ring: it costs memory, though it changes nothing of what the pane shows,
+	// and only a holder whose viewers take that frame may set it. A positive number
 	// enables it with that bound; sessionpane.DefaultRecentRows is the
 	// provisional value for a caller that opts in.
 	RecentRows int
