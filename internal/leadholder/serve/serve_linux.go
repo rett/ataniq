@@ -65,6 +65,16 @@
 // real state as it is. After 1 s without a point the client gets a
 // snapshot-waiting notice, once, and the wait goes on.
 //
+// A lead that hangs inside a control sequence never comes to a point. So a
+// viewer that has waited 5 s gets a still picture, once in each wait: a
+// Snapshot of the screen as it stands, with its Modes, Size, State and Role and
+// no Check. The client does not follow it, so no output, check or change comes
+// after it. At the next point the client gets a resync notice and a fresh
+// snapshot, but not before the picture was written out. A writer gets no still
+// picture, because it would type at a screen that stands still, and the
+// recorder gets none, because a recording holds only screens that output can
+// follow.
+//
 // # Fan-out
 //
 // The session calls one subscriber for each chunk, under its output lock. The
@@ -207,6 +217,7 @@ const (
 	DefaultStall            = 30 * time.Second
 	DefaultOverflowWindow   = 10 * time.Second
 	DefaultSnapshotNotice   = time.Second
+	DefaultSnapshotStill    = 5 * time.Second
 	DefaultSnapshotHold     = 150 * time.Millisecond
 	DefaultFlushWait        = 2 * time.Second
 	DefaultPollInterval     = 100 * time.Millisecond
@@ -364,6 +375,10 @@ type Config struct {
 	// SnapshotNotice is the time without a snapshot point after which a
 	// client gets a snapshot-waiting notice.
 	SnapshotNotice time.Duration
+	// SnapshotStill is the time without a snapshot point after which a viewer
+	// gets a still picture of the screen, when the parser is inside a
+	// sequence. It runs beside SnapshotNotice.
+	SnapshotStill time.Duration
 	// SnapshotHold is how long, with mode 2026 set, a snapshot waits after the
 	// parser first became quiescent.
 	SnapshotHold time.Duration
@@ -404,8 +419,9 @@ func (c *Config) withDefaults() {
 		{&c.TicketLifetime, DefaultTicketLifetime}, {&c.CheckInterval, DefaultCheckInterval},
 		{&c.HandshakeTimeout, DefaultHandshakeTimeout}, {&c.Stall, DefaultStall},
 		{&c.OverflowWindow, DefaultOverflowWindow}, {&c.SnapshotNotice, DefaultSnapshotNotice},
-		{&c.SnapshotHold, DefaultSnapshotHold}, {&c.FlushWait, DefaultFlushWait},
-		{&c.PollInterval, DefaultPollInterval}, {&c.answerWait, answerWait},
+		{&c.SnapshotStill, DefaultSnapshotStill}, {&c.SnapshotHold, DefaultSnapshotHold},
+		{&c.FlushWait, DefaultFlushWait}, {&c.PollInterval, DefaultPollInterval},
+		{&c.answerWait, answerWait},
 	} {
 		if *d.p <= 0 {
 			*d.p = d.v
@@ -770,6 +786,7 @@ const (
 	cntSnapshotsTaken   = "snapshots_taken"
 	cntSnapshotErrors   = "snapshot_errors"
 	cntSnapshotWaiting  = "snapshot_waiting_notices"
+	cntStillPictures    = "still_pictures"
 	cntResyncs          = "resyncs"
 	cntTooSlow          = "too_slow_disconnects"
 	cntStalled          = "stalled_disconnects"

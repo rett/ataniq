@@ -81,6 +81,11 @@
 // or the end of the session, nor the frame held for synchronized output: a
 // restored pane shows its real screen until the session ends the update.
 //
+// [Pane.AppendStill] appends the same bytes in every state of the parser, for
+// a viewer that only looks. The open sequence is not carried, so a pane
+// restored from it shows the screen but must not be fed the output that
+// follows.
+//
 // The snapshot is at most [MaxSnapshotBytes] bytes, and the decoder is for
 // untrusted input: strict, bounded by the limits of the pane and of the
 // emulator, and an error never leaves the pane changed. Restore is refused

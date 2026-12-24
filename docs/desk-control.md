@@ -278,6 +278,12 @@ now. The renderer restores the text, the cursor and the rest of the terminal's
 state from it, and later output goes on from there. A quiet lead needs no key
 press and no redraw.
 
+When the lead's output has stopped inside a control sequence, for example
+because the lead hangs, the desk shows the screen as it stands after about five
+seconds. The row says `live output` at first, and after 30 seconds
+`live output   no update for 30s or more`. The view goes on by itself when the
+output does.
+
 The selection row shows `waiting for screen` until the first snapshot is drawn,
 and then `live output`. If a view falls behind, the holder drops output and
 sends a new snapshot. The desk clears the pane at once and shows
@@ -289,7 +295,9 @@ back to `live output` at the next frame. Any frame counts. A healthy holder send
 a check about every five seconds, also when its lead is quiet, at the next quiet
 point of the terminal. So a quiet lead does not cause this text. It normally
 means that the holder, the daemon's relay or the connection has stalled. If it
-stays, detach and open the view again.
+stays, detach and open the view again. It can also mean that the lead's output
+has stopped inside a control sequence. Then opening the view again gives the
+same picture.
 
 Only the holder changes the size of the lead's terminal. The size of your window
 only changes how much of it the pane shows. A screen that is too wide is cut at
