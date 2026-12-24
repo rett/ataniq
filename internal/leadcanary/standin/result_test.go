@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/inject/osc7501"
 )
 
 func readResult(t testing.TB, r testRepo) string {
@@ -176,7 +178,11 @@ func TestReplayNoResultWithoutACommit(t *testing.T) {
 	run.pty.waitFor(t, 0, bothQueries)
 	run.pty.send(t, pasteOf("no token here")+"\r")
 	run.pty.send(t, "\r")
-	time.Sleep(200 * time.Millisecond)
+	// The stand-in handles its input in order, and answers the first reply to
+	// the support query with the idle report: when the report is there, every
+	// input before the reply has been handled.
+	run.pty.send(t, osc7501.QueryReply)
+	run.pty.waitFor(t, 0, "\x1b]7501;"+sampleReport+"\x1b\\")
 	if err := run.finish(t); err != nil {
 		t.Fatal(err)
 	}
