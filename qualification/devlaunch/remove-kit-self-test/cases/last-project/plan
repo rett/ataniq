@@ -69,8 +69,9 @@ step 12 accounts: do
   check: getent finds neither name nor number as an account
 step 13 numbers: do
   check: the search by 911 911 921 921 finds nothing; files without an owner or a group are noted
+  note: the number search never enters the inputs folder /etc/ataniq-devlaunch/sandbox-inputs/alpha: a file of the freed numbers there is not found
 step 14 mark: do
   file: /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removed root root 0644
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.remove
   run: rm -f -- /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.removing
-plan sha256 82b35808cc54709d6d7fda39dbe078bf3c9f4d07fe342f53c407b07fa7423234
+plan sha256 d6893938ea85dc2f10eced460038c59564ecd2d78ae29dc9f70a697b9ea52d84

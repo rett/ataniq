@@ -436,6 +436,24 @@ func TestDevLaunchRemoveKitLayout(t *testing.T) {
 	}
 }
 
+// TestDevLaunchRemoveKitSampleProjects holds the sample's projects file to the
+// prepare kit's golden it was copied from, so that a change of the prepare
+// kit's form shows here.
+func TestDevLaunchRemoveKitSampleProjects(t *testing.T) {
+	read := func(rel string) string {
+		b, err := os.ReadFile(filepath.Join(root(t), rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	mine := read(drkSamples + "/sample/projects")
+	theirs := read("qualification/devlaunch/prepare-self-test/golden/full/projects")
+	if mine != theirs {
+		t.Errorf("%s/sample/projects differs from the prepare kit's golden full/projects:\n%s\nwant\n%s", drkSamples, mine, theirs)
+	}
+}
+
 func TestDevLaunchRemoveKitDryReadsNothing(t *testing.T) {
 	dlakUnprivileged(t)
 	// Every program is a recording stub that fails; id prints a user.
@@ -566,6 +584,8 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 		{name: "root", want: "refused: root ", opts: drkOpts{uid: "0"}},
 		{name: "usage", want: "refused: usage ", args: []string{"--force", "yes"}},
 		{name: "usage - a stop that is no step", want: "refused: usage ", args: []string{"--stop-after", "15"}},
+		{name: "usage - a control byte in an option", want: "refused: usage --pro?ject is not an option of this mode\n", args: []string{"--pro\x1bject", "alpha"}},
+		{name: "usage - a space in an option", want: "refused: usage --project confirm is not an option of this mode\n", args: []string{"--project confirm", "alpha"}},
 		{name: "production-host", want: "refused: production-host ", change: func(t *testing.T, r string) {
 			drkWrite(t, r+"/etc/authority-host", "", 0o644)
 		}},
@@ -738,6 +758,9 @@ func TestDevLaunchRemoveKitRefusals(t *testing.T) {
 				t.Errorf("the refusal changed the sample")
 			}
 			p.check(t, "a refusal", true)
+			if strings.ContainsRune(out, 0x1b) {
+				t.Errorf("the refusal prints a control byte:\n%q", out)
+			}
 			if c.name == "runtime-files" {
 				for _, s := range []string{"ataniqd-devlaunch admin retire --project alpha", "a reboot is the only other way"} {
 					if !strings.Contains(out, s) {
@@ -1056,6 +1079,19 @@ func TestDevLaunchRemoveKitSearchPrunes(t *testing.T) {
 		}
 		if strings.Count(out, "921:921 d /var/lib/o921_921_rec\n") != 1 || strings.Contains(out, "/var/lib/o921_921_rec/") {
 			t.Errorf("the folder is not printed once alone:\n%s", out)
+		}
+		drkStartPoints(t, p, r)
+	})
+	t.Run("AFolderWithoutAnOwner", func(t *testing.T) {
+		p, r := drkSample(t, drkOpts{})
+		drkWrite(t, r+"/var/lib/orphan_dir/orphan_inner", "", 0o644)
+		drkWrite(t, r+"/var/lib/orphan_dir/sub/orphan_two", "", 0o644)
+		out := drkApply(t, p, r)
+		if !strings.Contains(out, "note: 2 files without an owner or a group\n") {
+			t.Errorf("the note does not count the old file and the folder:\n%s", out)
+		}
+		if strings.Count(out, "-:- d /var/lib/orphan_dir\n") != 1 || strings.Contains(out, "/var/lib/orphan_dir/") {
+			t.Errorf("the folder without an owner is not printed once alone:\n%s", out)
 		}
 		drkStartPoints(t, p, r)
 	})

@@ -290,6 +290,16 @@ parse_opts() {
         return 1
         ;;
     esac
+    # The option's name reaches the message only through the filter of the
+    # hits: no control byte reaches the terminal.
+    case $_po_o in
+      project | confirm | stop-after) ;;
+      *)
+        _po_o=$(printf '%s' "$_po_o" | tr -c ' -~' '?')
+        fail usage "--$_po_o is not an option of this mode"
+        return 1
+        ;;
+    esac
     case $_po_allow in
       *" $_po_o "*) ;;
       *)
@@ -974,26 +984,25 @@ EOF
   PW="$PW$NL)"
 }
 
-# search_words MOUNT NESTS: WORDS, the search of one mount. A folder of the
-# accounts outside the temporary folders is printed once and not entered.
-search_words() {
-  place_dir "$1"
-  if [ "$1" = / ]; then _sw_start=${ROOTP:-/}; else _sw_start=$ROOTP$1; fi
-  prune_words "$2" || return 1
-  fact_numbers pred search
+# own_words search|nouser MOUNT NESTS: WORDS, the search of one mount for the
+# files of the two accounts (search) or for the files without an owner or a
+# group (nouser). A folder that matches outside the temporary folders is
+# printed once and not entered.
+own_words() {
+  place_dir "$2"
+  if [ "$2" = / ]; then _ow_start=${ROOTP:-/}; else _ow_start=$ROOTP$2; fi
+  prune_words "$3" || return 1
+  fact_numbers pred "$1"
   esc_list "$ROOTP" || return 1
-  _sw_r=$ESC
-  WORDS="-P$NL$_sw_start$NL-xdev$NL$PW$NL-prune$NL-o$NL-type${NL}d$NL$PRED$NL!$NL($NL-path$NL$_sw_r/tmp/*$NL-o$NL-path$NL$_sw_r/var/tmp/*$NL-o$NL-path$NL$_sw_r/dev/shm/*$NL)$NL-printf$NL$FMT$NL-prune$NL-o$NL$PRED$NL-printf$NL$FMT"
+  _ow_r=$ESC
+  WORDS="-P$NL$_ow_start$NL-xdev$NL$PW$NL-prune$NL-o$NL-type${NL}d$NL$PRED$NL!$NL($NL-path$NL$_ow_r/tmp/*$NL-o$NL-path$NL$_ow_r/var/tmp/*$NL-o$NL-path$NL$_ow_r/dev/shm/*$NL)$NL-printf$NL$FMT$NL-prune$NL-o$NL$PRED$NL-printf$NL$FMT"
 }
 
-# nouser_words MOUNT NESTS: WORDS, the count of files without an owner or a group.
-nouser_words() {
-  place_dir "$1"
-  if [ "$1" = / ]; then _nw_start=${ROOTP:-/}; else _nw_start=$ROOTP$1; fi
-  prune_words "$2" || return 1
-  fact_numbers pred nouser
-  WORDS="-P$NL$_nw_start$NL-xdev$NL$PW$NL-prune$NL-o$NL$PRED$NL-printf$NL$FMT"
-}
+# search_words MOUNT NESTS: the search of one mount for the two accounts.
+search_words() { own_words search "$@"; }
+
+# nouser_words MOUNT NESTS: the count of files without an owner or a group.
+nouser_words() { own_words nouser "$@"; }
 
 # AWK_MOUNTS reads four parts, each ended by a line "=": the workspace and the
 # upstream, the other projects' workspaces, the rest of the prune list, then the
@@ -1098,7 +1107,7 @@ EOF
 search_one() {
   "$1_words" "$2" "$3" || return 1
   run_find "$WORDS" || {
-    fail foreign-files "the search of the mount $2 did not finish: nothing changed; run the plan again"
+    fail foreign-files "the search of the mount $(printf '%s' "$2" | tr -c ' -~' '?') did not finish: nothing changed; run the plan again"
     return 1
   }
   if [ -n "$HITS" ]; then S_HITS="$S_HITS$HITS$NL"; fi
@@ -2152,6 +2161,12 @@ EOF
   pcheck 12 "$ST_12" getent 'getent finds neither name nor number as an account'
   p "step 13 numbers: $ST_13"
   pcheck 13 "$ST_13" numbers "the search by $NUMS finds nothing; files without an owner or a group are noted"
+  _bp_oth=$(printf '%s\n' "$S_OTHERS" | awk '$1 == "OTHER" { printf "%s%s", s, $9; s = " " }')
+  if [ -n "$_bp_oth" ]; then
+    p "  note: the number search never enters the other projects' workspaces ($_bp_oth) or the inputs folder $L_SANDBOX_INPUTS/$A_PROJECT: a file of the freed numbers there is not found"
+  else
+    p "  note: the number search never enters the inputs folder $L_SANDBOX_INPUTS/$A_PROJECT: a file of the freed numbers there is not found"
+  fi
   p "step 14 mark: $ST_14"
   if [ "$F_mark_ST" = absent ]; then pfile 14 "$ST_14" mark "$D_MARK" 0644 ''; fi
   if [ "$F_word_ST" != absent ]; then prun 14 "$ST_14" "rm -f -- $D_WORD"; fi
