@@ -130,7 +130,8 @@ options, the type, no `no-touch-required`, and no key on two accounts.
   mode 0644, in folders only root can write. Each desk home is a root-owned
   folder that group and others cannot write, and nothing below it (found at any
   depth, links not followed) is owned by the desk account, writable by a group
-  it is in or by others, or a link. The state folder is `root:root` 0755 and
+  it is in or by others, a link, or a folder on another filesystem than the
+  home (the check does not search it). The state folder is `root:root` 0755 and
   each desk account has its own folder in it, owned by it, mode 0700. The desk
   folder in the instance's runtime folder is root's, has the desk group and
   mode 0750; the desk socket, when it is there, is root's with the desk group
@@ -212,6 +213,7 @@ with `#` are ignored):
 | `pwclass ACCOUNT CLASS` | the class of a desk account's password field: `star` (`*`), `bang` (`!`, `!!` or `!*`), `empty`, `hash` (anything else, a locked hash `!$...` too), `missing` (no entry) or `unreadable` (no readable shadow file) |
 | `group NAME:GID:MEMBERS` | every line of `/etc/group` |
 | `stat KIND UID GID MODE PATH` | KIND `d`, `f`, `l` (link, never followed), `s` (socket) or `o`; MODE octal with the special bits, from `stat -c %a`; `missing - - - PATH` or `unreadable - - - PATH` when the path cannot be read; for the desk map, `desk.conf`, the desk socket folder and socket, the state folders, each key file, the socket unit, each desk home and every entry below it (at any depth, on one filesystem), the unit of each desk account's user service manager (its record ends with `-> TARGET` when it is a link), and every folder above each of them. An at sign in a path is written as a plus sign |
+| `homemount PATH` | a folder below a desk home whose device number is not the home's, so it is on another filesystem (a mount point, a btrfs subvolume) and the collector did not go into it: nothing below it is in any record. It follows the folder's `stat` record. An at sign in the path is written as a plus sign. A bind mount of the same filesystem has the home's number and is searched like a folder |
 | `deskmapsize BYTES`, `deskmapeof lf`, `nolf` or `empty`, `deskmapbad COUNT` | the size of the desk map, whether its last byte is a line feed, and how many of its bytes are neither a line feed nor printable ASCII |
 | `deskmap N TEXT` | line N of the desk map, a comment line as `#` alone (a link, or a file that is not regular, is not read) |
 | `deskconfsize BYTES`, `deskconfbad COUNT`, `deskconf N TEXT` | the size of `desk.conf`, how many of its bytes are neither printable ASCII nor a tab, a carriage return or a line feed, and its lines the same way as the desk map's (tabs and carriage returns kept, as the desk binary trims them) |
@@ -336,6 +338,7 @@ named), the case of `self-test/` that trips it, and the kind it prints:
 102. [dev 4.3] desk.conf that names the recordings folder of the dev launch (case `desk-conf-dev-recordings`: `DeskConfDevSocket`)
 103. [N2 4.2] a link that gives the socket unit a second name (case `desk-socket-alias`: `DeskSocketNotFromManager`)
 104. [N2 4.2] a folder for the drop-ins of all socket units on another filesystem than its unit path (case `desk-socket-type-folder-mount`: `DeskSocketNotFromManager`)
+105. [N4 5.4] a folder in a desk home that is on another filesystem than the home, which the check does not search (case `desk-home-mount`: `DotfileWritable`)
 
 ## When the kit stops
 
@@ -422,10 +425,15 @@ not owned by root, or can be written by its group or by others, or a folder
 above it can. Make the home a folder of root that nobody else can write.
 
 **16. DotfileWritable.** Something in a desk home is owned by the desk account,
-can be written by a group the account is in or by others, or is a link. The home
-should hold nothing the account can change, so that no rc file or startup file
-can be planted: remove it as root, or make it root's and not writable by the
-account.
+can be written by a group the account is in or by others, is a link, or is a
+folder on another filesystem than the home (a mount point, or a btrfs
+subvolume, which has a device number of its own). The check does not go into
+such a folder, so what is below it cannot be judged, and it is refused even
+when it is empty. The home should hold nothing the account can change, so that
+no rc file or startup file can be planted: remove it as root, or make it
+root's and not writable by the account; for a folder on another filesystem,
+take the mount away, or the folder. A bind mount of the same filesystem has the
+device number of the home and is searched like a folder.
 
 **17. DeskStateFolder.** The desk state folder is not `root:root` with mode 0755,
 or the folder of a desk account in it is missing, is not owned by that account,

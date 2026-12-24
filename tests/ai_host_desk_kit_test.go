@@ -58,7 +58,7 @@ var deskKitCases = []deskKitCase{
 	{"DeskInOtherGroup", "DeskInOtherGroup", false, []string{"desk-in-other-group"}},
 	{"KeyFileWritable", "KeyFileWritable", false, []string{"key-file-writable", "key-file-link", "key-file-missing", "key-file-folder-writable", "key-file-not-listed"}},
 	{"HomeWritable", "HomeWritable", false, []string{"home-writable", "home-folder-writable", "home-not-listed"}},
-	{"DotfileWritable", "DotfileWritable", false, []string{"dotfile-writable", "dotfile-link", "dotfile-group-writable"}},
+	{"DotfileWritable", "DotfileWritable", false, []string{"dotfile-writable", "dotfile-link", "dotfile-group-writable", "desk-home-mount"}},
 	{"DeskStateFolder", "DeskStateFolder", false, []string{"desk-state-folder", "desk-state-parent-mode"}},
 	{"DeskSocketFolderNotRootOwned", "DeskSocketFolderNotRootOwned", false, []string{"desk-socket-folder-not-root-owned", "desk-socket-folder-link"}},
 	{"DeskSocketFolderGroup", "DeskSocketFolderGroup", false, []string{"desk-socket-folder-group"}},
@@ -286,6 +286,7 @@ func TestDeskKit(t *testing.T) {
 	t.Run("SocketUnitIsReadAsSystemdReadsIt", deskKitSocketUnitIsReadAsSystemdReadsIt)
 	t.Run("SocketDropInFolders", deskKitSocketDropInFolders)
 	t.Run("SocketTypeFolderOnAnotherFilesystem", deskKitSocketTypeFolderOnAnotherFilesystem)
+	t.Run("HomeFolderOnAnotherFilesystem", deskKitHomeFolderOnAnotherFilesystem)
 	t.Run("SocketUnitServiceAndAccept", deskKitSocketUnitServiceAndAccept)
 	t.Run("DeskHomeWithAtOrPlusIsRefused", deskKitDeskHomeWithAtOrPlusIsRefused)
 	t.Run("LogindSemantics", deskKitLogindSemantics)
@@ -2054,6 +2055,119 @@ func deskKitSocketTypeFolderOnAnotherFilesystem(t *testing.T) {
 	}
 	if got = records(tr, fails); slices.ContainsFunc(got, func(l string) bool { return strings.HasPrefix(l, "badline find ") }) {
 		t.Errorf("a link: the records are %q, want no badline", got)
+	}
+}
+
+// find lists a folder that is a mount point (a btrfs subvolume has a device
+// number of its own too) with the device number of what is mounted, and does
+// not go into it, so what lies below such a folder in a desk home is in no
+// record. The collector compares the number of each folder with its home's and
+// prints "homemount PATH" after the stat record of each that differs; a home
+// whose number it cannot get is a "badline find HOME", a stop. A test cannot
+// mount, so a copy of the script says what folder_dev prints. The listing of
+// a home on one filesystem has neither record, a home that is missing is not
+// asked for a number, and a home that is a link is not searched, so it has no
+// record of a folder below it either.
+func deskKitHomeFolderOnAnotherFilesystem(t *testing.T) {
+	deskKitUnprivileged(t)
+	const home = "/var/empty/ataniq-desk"
+	const rel = "var/empty/ataniq-desk"
+	other := deskKitWithLine(t, deskKitFolderDev, "folder_dev() { printf 'x\\n'; }")
+	fails := deskKitWithLine(t, deskKitFolderDev, "folder_dev() { return 1; }")
+	same := deskKitWithLine(t, deskKitFolderDev, deskKitFolderDev)
+	// tree is the tree of deskKitFill, whose home belongs to two accounts and
+	// holds sub, sub/deep and sub/deep/er, with one more folder, a@b.
+	tree := func() *deskKitTree {
+		tr := deskKitNewTree(t)
+		deskKitFill(tr)
+		deskKitDirAt(tr, rel+"/a@b", 0o755)
+		return tr
+	}
+	// records are the homemount and find-badline records of a copy's listing.
+	records := func(tr *deskKitTree, script string) []string {
+		out, code, _ := deskKitRunCopy(t, script, "--self-test", "--tree", tr.root)
+		if code != 0 {
+			t.Fatalf("--tree: exit %d\n%s", code, out)
+		}
+		got := deskKitLines(out, "homemount ", "badline find ")
+		slices.Sort(got)
+		return got
+	}
+	// The script as it is, and a copy of it as it is: the folders of one
+	// filesystem have no record, which also shows that find and stat write the
+	// device number alike.
+	tr := tree()
+	if out, _ := deskKitListing(t, tr); len(deskKitLines(out, "homemount ", "badline find ")) != 0 {
+		t.Errorf("the script as it is: a record for a home on one filesystem\n%s", out)
+	}
+	if got := records(tr, same); len(got) != 0 {
+		t.Errorf("a copy of the script as it is: the records are %q, want none", got)
+	}
+	// Another number: one record for each folder below the home (an at sign
+	// written as a plus sign), once though two accounts have the home, and none
+	// for a file or a link.
+	wantMounts := []string{"homemount " + home + "/a+b", "homemount " + home + "/sub", "homemount " + home + "/sub/deep", "homemount " + home + "/sub/deep/er"}
+	got := records(tr, other)
+	if !slices.Equal(got, wantMounts) {
+		t.Errorf("another number: the records are %q, want %q", got, wantMounts)
+	}
+	// One of them, with the stat record of a folder of root's, is one finding.
+	report, code := deskKitJudged(t, nil, []string{"stat d 0 0 755 " + home + "/a+b", "homemount " + home + "/a+b"})
+	findings := deskKitLines(report, "finding: ", "stop: ")
+	wantFinding := "finding: DotfileWritable: " + home + "/a+b is on another filesystem than the home " + home + ", and the check does not look into it: what is below it cannot be judged"
+	if code != 1 || !slices.Equal(findings, []string{wantFinding}) {
+		t.Errorf("another number: exit %d, findings %q, want one, %q", code, findings, wantFinding)
+	}
+	// No number: one stop, whatever the number of accounts, and no homemount.
+	got = records(tr, fails)
+	if !slices.Equal(got, []string{"badline find " + home}) {
+		t.Errorf("no number: the records are %q, want one badline", got)
+	}
+	report, code = deskKitJudged(t, nil, got)
+	if findings = deskKitLines(report, "finding: ", "stop: "); code != 3 || len(findings) != 1 || !strings.HasPrefix(findings[0], "stop: UnparsedLine: ") {
+		t.Errorf("no number: exit %d, findings %q, want one stop", code, findings)
+	}
+	// A home that is missing is not asked for a number.
+	tr = tree()
+	if err := os.RemoveAll(deskKitPath(tr, rel)); err != nil {
+		t.Fatal(err)
+	}
+	for name, script := range map[string]string{"the script": "", "the other number": other, "no number": fails} {
+		var got []string
+		if script == "" {
+			out, _ := deskKitListing(t, tr)
+			got = deskKitLines(out, "homemount ", "badline find ")
+		} else {
+			got = records(tr, script)
+		}
+		if len(got) != 0 {
+			t.Errorf("a missing home, %s: the records are %q, want none", name, got)
+		}
+	}
+	// A home that is a link is not searched, as find does not go through it:
+	// the folder below its target has no record, and the home's own record is
+	// the link, which HomeWritable refuses.
+	tr = tree()
+	if err := os.RemoveAll(deskKitPath(tr, rel)); err != nil {
+		t.Fatal(err)
+	}
+	deskKitDirAt(tr, "elsewhere/inner", 0o755)
+	deskKitLinkAt(tr, deskKitPath(tr, "elsewhere"), rel)
+	if got := records(tr, other); len(got) != 0 {
+		t.Errorf("a home that is a link: the records are %q, want none", got)
+	}
+	_, lines := deskKitListing(t, tr)
+	if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "stat l ") && strings.HasSuffix(l, " "+home) }) {
+		t.Errorf("a home that is a link: the listing has no stat record of the link")
+	}
+	clean := deskKitCleanHost(t)
+	was := "stat d 0 0 755 " + home + "\n"
+	if strings.Count(clean, was) != 1 {
+		t.Fatalf("the clean listing lacks the record %q once", was)
+	}
+	report, code = deskKitJudge(t, strings.Replace(clean, was, "stat l 0 0 777 "+home+"\n", 1))
+	if findings = deskKitLines(report, "finding: ", "stop: "); code != 1 || len(findings) != 1 || !strings.HasPrefix(findings[0], "finding: HomeWritable: "+home+" is a link") {
+		t.Errorf("a home that is a link: exit %d, findings %q, want one HomeWritable", code, findings)
 	}
 }
 
