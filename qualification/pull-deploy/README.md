@@ -48,7 +48,9 @@ ones (1a to 5c) and fails, `FAIL tally: ...` naming each check not reported,
 reported twice or not planned, unless each reported `PASS` or `FAIL` exactly
 once. ssh, sftp and sshd end each line they log with a carriage return and a
 line feed: every check strips the carriage returns before it matches their
-output, as the helper's own check of its sandbox does.
+output. The helper's own check of its sandbox does not strip them: its
+whole-line match allows one control byte at the end of the line, so only ssh's
+own line is a refusal.
 
 Before a check uses the helper's unit, the script waits, as the helper does,
 until systemd's own record of the unit (`systemctl show -p ActiveState -p

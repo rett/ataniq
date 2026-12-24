@@ -400,7 +400,7 @@ func TestPullQualifCommands(t *testing.T) {
 		"internal/authorityhost/netproof/proof.go":       {`"netproof %s: flags %s id %d tag %x name %s\n"`, `"IPAddressDeny is %s, not any`, `"IPAccounting is %s, not no:`, `"the parent slice %s sets %s to %s:`, `"RestrictNetworkInterfaces is %s, not unset:`},
 		"internal/authorityhost/netproof/query_linux.go": {`"EPERM (the query needs root`},
 		pqHelper: {"ah-fetch gate: closed, sftp not started", "RESULT=switched", `printf '%s %s %s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ID" "$DIG" "$_u" "$RESULT"`, "switch to %s now? type yes",
-			`2>&1 </dev/null | %s 's/[[:cntrl:]]//g' | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)'`,
+			`2>&1 </dev/null | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)[[:cntrl:]]{0,1}'`,
 			// The gate waits for systemd's record, as qualify.sh does.
 			`systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNIT.service" >"$WORK/show"`, "grep -qx ActiveState=active", "grep -qx SubState=running",
 			`[ "$(grep -c '^ExecStartPre=' "$WORK/show")" = 1 ]`, `grep -Eqx "` + pqPreOK + `"`},
@@ -420,7 +420,7 @@ func TestPullQualifCommands(t *testing.T) {
 		`_cl=$(tr -d '\r' 2>/dev/null <"$RESULTS/sshd.log") || { echo unreadable; return 0; }`, `printf '%s\n' "$_cl" | grep -c 'Connection from' || :`,
 		`systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNAME.service" >"$UW/show" 2>/dev/null &&`,
 		`_nl=$(nft list ruleset 2>/dev/null) && printf '%s\n' "$_nl" | grep -q .`,
-		`2>&1 </dev/null | %s 's/[[:cntrl:]]//g' | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)'`,
+		`2>&1 </dev/null | %s -Eqx 'ssh: connect to host %s port 9: (Operation not permitted|Connection timed out)[[:cntrl:]]{0,1}'`,
 		// The units' gates are waited for on systemd's record, as the helper
 		// waits for it.
 		`systemctl show -p ActiveState -p SubState -p ExecStartPre "$UNAME.service" >"$UW/show"`, `has "$UW/show" '^ActiveState=active$'`, `has "$UW/show" '^SubState=running$'`,

@@ -1051,9 +1051,9 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 	})
 
-	// Real ssh and sftp end each line they log with "\r\n": the probe strips
-	// the carriage return before its whole-line match, so a blocked connect
-	// reads as refused on a real host.
+	// Real ssh and sftp end each line they log with "\r\n": the probe's
+	// whole-line match allows one control byte at the end of the line, so a
+	// blocked connect reads as refused on a real host.
 	t.Run("ProbeAcceptsRefusalLinesEndingInCR", func(t *testing.T) {
 		for _, e := range []string{"Operation not permitted", "Connection timed out"} {
 			f := newAhf(t)
@@ -1075,10 +1075,13 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 	})
 
-	// The strip widens nothing: a line naming any other error, ending in
-	// "\r\n" as real ssh prints it, is still not a refusal.
+	// The one control byte at the end widens nothing: a line naming any other
+	// error, ending in "\r\n" as real ssh prints it, is still not a refusal,
+	// and neither is ssh's line with a carriage return in its middle or a
+	// second one at its end (only ssh's own line is a refusal).
 	t.Run("ProbeRefusesOtherErrorsEndingInCR", func(t *testing.T) {
-		for _, e := range []string{"Connection refused", "Network is unreachable", "No route to host", "Operation not permitted here", "Connection timed out after 3 s"} {
+		for _, e := range []string{"Connection refused", "Network is unreachable", "No route to host", "Operation not permitted here", "Connection timed out after 3 s",
+			"Operation not\r permitted", "Connection timed out\r", "Operation not permitted\r\r"} {
 			f := newAhf(t)
 			f.ctlSet("probe-err", e)
 			out, code := f.run("yes\n", ahfID)
