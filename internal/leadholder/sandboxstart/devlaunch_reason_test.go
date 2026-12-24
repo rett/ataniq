@@ -16,57 +16,20 @@ import (
 // so the reason is that of the check that failed. A result of it that is not
 // excused is a problem as in every build (TestRefusalReason).
 func TestDevRefusalReason(t *testing.T) {
-	spec, good := devGoodReport(t)
-	inside := len(good.Results) - 6 // the outside halves of 1, 3, 5 and 7, then 9 and 10
-	if last := good.Results[inside-1:]; last[0].ID != assert.IDNetworkLimits || last[1].ID != assert.IDHolderHidden+assert.OutsideSuffix {
-		t.Fatalf("test bug: the inside results do not end at %s", last[0].ID)
-	}
-	without := func(rep assert.Report, number int) assert.Report {
-		rep.Results = slices.DeleteFunc(slices.Clone(rep.Results), func(r assert.Result) bool { return r.Number == number })
-		return rep
-	}
-	notChecked, failed := withResult(good, 10, assert.StatusNotChecked), withResult(good, 10, assert.StatusFailed)
+	x := newReasonReports(t)
+	notChecked, failed := withResult(x.good, 10, assert.StatusNotChecked), withResult(x.good, 10, assert.StatusFailed)
 	twice := notChecked
 	twice.Results = append(slices.Clone(notChecked.Results), resultOf(t, notChecked.Results, 10))
-	failInside := func(rep assert.Report) assert.Report {
-		return withResultID(rep, assert.IDNetworkLimits, assert.StatusFailed)
-	}
-	failOutside := func(rep assert.Report) assert.Report {
-		return withResultID(rep, assert.IDRoleLockLingering, assert.StatusFailed)
-	}
-	for _, tc := range []struct {
-		name string
-		rep  assert.Report
-		want wire.StartReason
-	}{
-		{"10 not checked, inside failed", failInside(notChecked), wire.StartInsideFailed},
-		{"10 not checked, outside failed", failOutside(notChecked), wire.StartOutsideFailed},
-		{"10 not checked, a missing result", without(notChecked, 9), wire.StartOutsideFailed},
-		{"10 failed", failed, wire.StartNotQualified},
-		{"10 failed, inside failed", failInside(failed), wire.StartNotQualified},
-		{"10 failed, outside failed", failOutside(failed), wire.StartNotQualified},
-		{"10 failed, a missing result", without(failed, 9), wire.StartNotQualified},
-		{"two results of 10 not checked, inside failed", failInside(twice), wire.StartNotQualified},
-		{"two results of 10 not checked, outside failed", failOutside(twice), wire.StartNotQualified},
-		{"10 ok, inside failed", failInside(good), wire.StartInsideFailed},
-		{"10 ok, outside failed", failOutside(good), wire.StartOutsideFailed},
-		{"10 ok, a missing result", without(good, 9), wire.StartOutsideFailed},
-		{"no 10, inside failed", failInside(without(good, 10)), wire.StartInsideFailed},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			before := slices.Clone(tc.rep.Results)
-			_, problems := managedJudge(tc.rep, spec)
-			if len(problems) == 0 {
-				t.Fatal("the judgement allows the start")
-			}
-			if got, words := refusalReason(tc.rep, inside, spec, problems); got != tc.want || words == "" {
-				t.Errorf("reason %s (%q), want %s; problems %v", got, words, tc.want, problems)
-			}
-			if !slices.Equal(tc.rep.Results, before) {
-				t.Error("the choice of the reason changed the report")
-			}
-		})
-	}
+	x.check(t, []reasonCase{
+		{"10 not checked, inside failed", x.failInside(notChecked), wire.StartInsideFailed},
+		{"10 not checked, outside failed", x.failOutside(notChecked), wire.StartOutsideFailed},
+		{"10 not checked, a missing result", x.without(notChecked, 9), wire.StartOutsideFailed},
+		{"10 failed, inside failed", x.failInside(failed), wire.StartNotQualified},
+		{"10 failed, outside failed", x.failOutside(failed), wire.StartNotQualified},
+		{"10 failed, a missing result", x.without(failed, 9), wire.StartNotQualified},
+		{"two results of 10 not checked, inside failed", x.failInside(twice), wire.StartNotQualified},
+		{"two results of 10 not checked, outside failed", x.failOutside(twice), wire.StartNotQualified},
+	})
 }
 
 // TestDevRefusalReasonOfAStart makes whole starts with the waiver's proof and
