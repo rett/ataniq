@@ -6,19 +6,25 @@ import (
 	"strings"
 )
 
-// readBlobs judges the file objects ids, each once: their sizes with one
-// "cat-file --batch-check" run, and when there are markers the content of
-// those within the limits with one "cat-file --batch" run, searched as it
-// arrives. A file over Config.MaxBlobBytes is the kind large-file and its
-// content is not read. When the next file would take the content read over
-// Config.MaxScanBytes, that is the kind limit, and no further file is read.
-func (r *run) readBlobs(ctx context.Context, ids []string) error {
-	if len(ids) == 0 {
+// readBlobs judges the file objects of the judged records: their sizes with
+// one "cat-file --batch-check" run, and when there are markers the content
+// of those within the limits with one "cat-file --batch" run, searched as it
+// arrives. The sizes of all entries, each record counted (one object at many
+// paths counts at each), over Config.MaxScanBytes is the kind limit: that is
+// what a checkout of the new commits would write. Of an object whose content
+// is to be judged, a size over Config.MaxBlobBytes is the kind large-file and
+// its content is not read. When the next file would take the content read
+// over Config.MaxScanBytes, that is the kind limit, and no further file is
+// read.
+func (r *run) readBlobs(ctx context.Context, files []fileUse) error {
+	if len(files) == 0 {
 		return nil
 	}
 	var in strings.Builder
-	for _, id := range ids {
-		in.WriteString(id + "\n")
+	ids := make([]string, len(files))
+	for i, f := range files {
+		ids[i] = f.id
+		in.WriteString(f.id + "\n")
 	}
 	var out lines
 	out.max = maxBatchHeader
@@ -32,14 +38,25 @@ func (r *run) readBlobs(ctx context.Context, ids []string) error {
 	}
 	var scan []string
 	var sizes []int64
-	var total int64
-	over := false
+	var total, entries int64
+	over, entriesOver := false, false
 	for i, line := range out.got {
 		id, typ, size, ok := parseBatchLine([]byte(line))
 		if !ok || id != ids[i] || typ != "blob" {
 			return &gitError{sub: "cat-file", how: "wrote output the screen cannot read", cause: errBadOutput}
 		}
+		// Each step stays within MaxScanBytes times MaxRecords before the
+		// sum stops, so nothing overflows.
+		if !entriesOver {
+			if size > r.s.cfg.MaxScanBytes {
+				entriesOver = true
+			} else {
+				entries += size * int64(files[i].uses)
+				entriesOver = entries > r.s.cfg.MaxScanBytes
+			}
+		}
 		switch {
+		case !files[i].content:
 		case size > r.s.cfg.MaxBlobBytes:
 			r.found[KindLargeFile]++
 		case len(r.s.cfg.Markers) == 0 || over:
@@ -53,6 +70,9 @@ func (r *run) readBlobs(ctx context.Context, ids []string) error {
 		}
 	}
 	if over {
+		r.found[KindLimit]++
+	}
+	if entriesOver {
 		r.found[KindLimit]++
 	}
 	if len(scan) == 0 {

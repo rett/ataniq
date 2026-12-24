@@ -48,9 +48,13 @@
 // [*Refusal], which counts the findings of each [Kind] and says nothing else.
 // No error of this package holds a path, a name, an object id or a byte of
 // content, also not an error about a failed git run, because an agent reads
-// the refusal and a lead chose those bytes. A limit (too many commits,
-// change records or bytes to read) is the kind "limit"; once a limit is
-// reached the screen stops, so the counts are those found until then.
+// the refusal and a lead chose those bytes. A limit is the kind "limit": too
+// many commits, change records or bytes to read, or file entries that hold
+// too many bytes in all. The last counts the size of a file at each record
+// that names it, so one object at many paths counts at each, as a checkout
+// would write it at each. Once a limit on commits, records or the commit
+// objects is reached the screen stops, so the counts are those found until
+// then.
 //
 // # What it cannot find
 //

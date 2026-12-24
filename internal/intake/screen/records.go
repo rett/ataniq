@@ -171,16 +171,16 @@ func parseMode(s string) (uint32, bool) {
 
 // changes lists the change of every new commit against each of its parents,
 // and of a root commit against the empty tree, with one diff-tree run, and
-// judges each record as it arrives. It returns the file objects whose content
-// is still to be judged, each once, in the order they were met.
-func (r *run) changes(ctx context.Context, commits []string, par map[string]parents) ([]string, error) {
+// judges each record as it arrives. It returns the file objects of the judged
+// records, each once, in the order they were met.
+func (r *run) changes(ctx context.Context, commits []string, par map[string]parents) ([]fileUse, error) {
 	var in strings.Builder
 	headers := 0
 	for _, id := range commits {
 		in.WriteString(id + "\n")
 		headers += max(par[id].all, 1)
 	}
-	j := &judge{r: r, par: par, seen: map[string]bool{}}
+	j := &judge{r: r, par: par, index: map[string]int{}}
 	rr := &recordReader{header: j.header, record: j.record}
 	maxOut := int64(r.s.cfg.MaxRecords+1)*bytesPerRecord + int64(headers)*(idLine+1)
 	err := r.git(ctx, []string{
@@ -196,7 +196,15 @@ func (r *run) changes(ctx context.Context, commits []string, par map[string]pare
 		return nil, &gitError{sub: "diff-tree", how: "wrote output the screen cannot read", cause: err}
 	}
 	j.flush()
-	return j.blobs, nil
+	return j.files, nil
+}
+
+// fileUse is a file object of the judged records: how many records name it,
+// and whether its content is to be judged (see [Screen.judge]).
+type fileUse struct {
+	id      string
+	uses    int
+	content bool
 }
 
 // judge takes the records of diff-tree in order. The records of a commit
@@ -211,8 +219,8 @@ type judge struct {
 	// in order, and how many each path has.
 	held  []record
 	count map[string]int
-	blobs []string
-	seen  map[string]bool
+	files []fileUse
+	index map[string]int
 }
 
 func (j *judge) header(id string) error {
@@ -261,20 +269,29 @@ func (j *judge) flush() {
 }
 
 func (j *judge) take(rec record) {
-	if j.r.s.judge(rec, j.r.found) && !j.seen[rec.newID] {
-		j.seen[rec.newID] = true
-		j.blobs = append(j.blobs, rec.newID)
+	file, content := j.r.s.judge(rec, j.r.found)
+	if !file {
+		return
 	}
+	i, ok := j.index[rec.newID]
+	if !ok {
+		i = len(j.files)
+		j.index[rec.newID] = i
+		j.files = append(j.files, fileUse{id: rec.newID})
+	}
+	j.files[i].uses++
+	j.files[i].content = j.files[i].content || content
 }
 
 // judge counts the findings of the new side of one record in f. It reports
-// whether the record names a file object whose content is still to be
-// judged: one that is new in this record, or that was no file before.
-func (s *Screen) judge(rec record, f findings) bool {
+// whether the record names a file object (file), and whether that object's
+// content is to be judged (content): its id differs from the old side's, or
+// the old side was no file. An object is judged once however many records
+// name it; every record counts towards the size of the entries.
+func (s *Screen) judge(rec record, f findings) (file, content bool) {
 	if rec.newMode == 0 {
-		return false
+		return false, false
 	}
-	file := false
 	switch rec.newMode {
 	case modeFile, modeExecutable:
 		file = true
@@ -295,7 +312,7 @@ func (s *Screen) judge(rec record, f findings) bool {
 		f[KindLoginMarker]++
 	}
 	wasFile := rec.oldMode == modeFile || rec.oldMode == modeExecutable
-	return file && (rec.newID != rec.oldID || !wasFile)
+	return file, file && (rec.newID != rec.oldID || !wasFile)
 }
 
 // badName reports whether a path is one the kind "name" refuses.

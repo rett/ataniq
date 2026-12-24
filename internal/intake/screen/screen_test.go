@@ -93,7 +93,7 @@ func TestScreenRefusesAnOddMode(t *testing.T) {
 	for _, mode := range []uint32{0o100664, 0o100600, 0o100000, 0o040000, 0o000644, 0o170000} {
 		f := findings{}
 		rec := record{newMode: mode, newID: id, oldID: zeroID, status: 'A', path: "odd.txt"}
-		if s.judge(rec, f) {
+		if file, _ := s.judge(rec, f); file {
 			t.Errorf("%06o: the content would be judged as a file", mode)
 		}
 		if len(f) != 1 || f[KindMode] != 1 {
@@ -102,8 +102,15 @@ func TestScreenRefusesAnOddMode(t *testing.T) {
 	}
 	for _, mode := range []uint32{0o100644, 0o100755} {
 		f := findings{}
-		if !s.judge(record{newMode: mode, newID: id, oldID: zeroID, status: 'A', path: "file.txt"}, f) || len(f) != 0 {
-			t.Errorf("%06o: findings %v", mode, f)
+		file, content := s.judge(record{newMode: mode, newID: id, oldID: zeroID, status: 'A', path: "file.txt"}, f)
+		if !file || !content || len(f) != 0 {
+			t.Errorf("%06o: file %v content %v findings %v", mode, file, content, f)
+		}
+		// A change of the mode alone names the same object: it is a file
+		// whose content was judged where it came in.
+		file, content = s.judge(record{oldMode: modeFile, newMode: mode, newID: id, oldID: id, status: 'M', path: "file.txt"}, f)
+		if !file || content || len(f) != 0 {
+			t.Errorf("%06o from 100644: file %v content %v findings %v", mode, file, content, f)
 		}
 	}
 }
@@ -447,10 +454,40 @@ func TestScreenLimits(t *testing.T) {
 		// The commits count too.
 		c.MaxScanBytes = l.size(tip) - 1
 		want(t, l.check(c, nil, []string{tip}, []string{base}), KindLimit, 1)
-		// Without a marker no file is read.
+		// Without a marker no file is read: the commit and the entries (200
+		// bytes) each fit, their sum need not.
 		c.Markers = nil
-		c.MaxScanBytes = l.size(tip)
+		c.MaxScanBytes = max(l.size(tip), 200)
 		want(t, l.check(c, nil, []string{tip}, []string{base}))
+	})
+	t.Run("one object at many paths", func(t *testing.T) {
+		// One object of 100 bytes at five paths is read once, but a
+		// checkout writes it five times: the entries count 500 bytes.
+		l := newLab(t)
+		l.put("README.md", "read me\n")
+		base := l.commit("root\n")
+		for _, p := range []string{"a", "b", "c", "d/e", "d/f"} {
+			l.put(p, strings.Repeat("z", 100))
+		}
+		tip := l.commit("one object five times\n")
+		if l.size(tip)+100 >= 499 {
+			t.Fatalf("the commit is %d bytes; the case needs it smaller", l.size(tip))
+		}
+		for _, markers := range [][][]byte{nil, testConfig().Markers} {
+			c := testConfig()
+			c.Markers = markers
+			c.MaxScanBytes = 500
+			want(t, l.check(c, nil, []string{tip}, []string{base}))
+			c.MaxScanBytes = 499
+			want(t, l.check(c, nil, []string{tip}, []string{base}), KindLimit, 1)
+		}
+		// A later commit that names the object at one more path counts
+		// that record; the paths of the first commit are known.
+		l.put("g", strings.Repeat("z", 100))
+		next := l.commit("once more\n")
+		c := testConfig()
+		c.MaxScanBytes = 499
+		want(t, l.check(c, nil, []string{next}, []string{tip}))
 	})
 }
 

@@ -59,7 +59,9 @@ type Config struct {
 	// MaxBlobBytes is the largest file object accepted.
 	MaxBlobBytes int64
 	// MaxScanBytes is the most content the screen reads: the commit objects
-	// and, when there are markers, the file objects it searches.
+	// and, when there are markers, the file objects it searches. It also
+	// bounds the sizes of all file entries of the judged records, each
+	// record counted, which is what a checkout of the new commits writes.
 	MaxScanBytes int64
 	// LoginNames are the login names that no element of a path may be.
 	LoginNames []string
@@ -223,11 +225,11 @@ func (r *run) check(ctx context.Context, tips, known []string) error {
 	if err != nil {
 		return err
 	}
-	blobs, err := r.changes(ctx, commits, parents)
+	files, err := r.changes(ctx, commits, parents)
 	if err != nil {
 		return err
 	}
-	return r.readBlobs(ctx, blobs)
+	return r.readBlobs(ctx, files)
 }
 
 // limit counts a limit and stops the check.
