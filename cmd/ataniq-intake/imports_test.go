@@ -22,6 +22,9 @@ var allowedInternal = map[string]bool{
 	"ataniq/internal/exchange/safefs":               true,
 	"ataniq/internal/exchange/sandboxplan":          true,
 	"ataniq/internal/exchange/sandboxplan/plantest": false, // for tests only
+	"ataniq/internal/exchange/exchangeconnect":      true,  // connect: the dial lives there
+	"ataniq/internal/exchange/exchangeserve":        true,  // serve: the checked start lives there
+	"ataniq/internal/exchange/exchangewire":         true,  // the codes of the exchange
 }
 
 // allowedIn lets one file import a package that the rest of the command may

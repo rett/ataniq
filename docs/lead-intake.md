@@ -17,10 +17,15 @@ is untrusted. The owner's design decision R18 says how it comes out:
   fast-forward only. The owner signs off the execution-config paths one by
   one, and the gates run in a sandbox.
 
-`ataniq-intake` is the owner's command for this. It has six subcommands:
-`init`, `fetch`, `branches`, `review`, `verify` and `integrate`. It never
-asks a question and never reads a terminal. The sign-off is made of
-arguments you type.
+`ataniq-intake` is the owner's command for this. It has eight subcommands.
+You type six of them: `init`, `fetch`, `branches`, `review`, `verify` and
+`integrate`. The other two, `connect` and `serve`, are the two halves of a
+fetch from a lead whose clone you cannot see, and you do not type them: git
+starts `connect` as the launcher that a sandbox template names, and a unit
+starts `serve` on the lead's side for each connection. Only those two read
+standard input, which carries git's stream. The command never asks a
+question and never reads a terminal. The sign-off is made of arguments you
+type.
 
 **Status: provisional.** Read these limits before you rely on it.
 
@@ -380,8 +385,8 @@ The command accepts this file as a template. That shows only that it parses.
 
 The steps are `review`, `verify` and `integrate`. `ataniq-intake help` and
 `ataniq-intake help SUBCOMMAND` print the exact flags and exit statuses of
-each; this guide does not repeat them. Every subcommand takes `--state` and
-`--project`.
+each; this guide does not repeat them. Every subcommand that you type takes
+`--state` and `--project`.
 
 ### review
 

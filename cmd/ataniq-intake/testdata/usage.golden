@@ -13,7 +13,11 @@ Subcommands:
   verify    run gates on a lead branch in the verification sandbox
   integrate move an upstream branch to a reviewed, verified lead tip
 
-Flags of every subcommand:
+The two halves of a remote fetch, which you do not type:
+  connect   the collecting side's launcher; git starts it from the template
+  serve     serve one exchange connection on the lead's side; a unit starts it
+
+Flags of init, fetch, branches, review, verify and integrate:
   --state DIR      the Ataniq state root, an absolute path (required)
   --project NAME   the project name (required)
 
@@ -65,6 +69,25 @@ Usage: ataniq-intake branches --state DIR --project NAME [--role ROLE]
 
 List the lead branches (role, branch, commit) and the upstream branches of the
 mirror. Names from a lead are printed escaped.
+
+=== ataniq-intake help connect
+Usage: ataniq-intake connect --socket PATH --project NAME --role NAME [--measure] [REPOSITORY]
+
+The launcher of the collecting side of a remote fetch. The sandbox template's
+serve section names it in place of git-upload-pack, and git starts it; the
+fetch's measure starts it with --measure. It connects to the serving side's
+socket PATH, checks that root owns the socket's folder and listens on it,
+sends the project and the role, and then relays git's stream, or prints the
+size of the lead's object store. It needs no state root, no git and no
+template. REPOSITORY is the path that git appends; it is not used.
+
+  --socket PATH    the serving side's socket: an absolute, clean path of at
+                   most 107 bytes (required)
+  --project NAME   the project (required)
+  --role NAME      the lead's role (required)
+  --measure        print the size instead of relaying git's stream
+
+A refusal prints "ataniq-intake connect: refused: CODE" and exit status 1.
 
 === ataniq-intake help fetch
 Usage: ataniq-intake fetch --state DIR --project NAME --role ROLE --sandbox FILE
@@ -164,6 +187,22 @@ lead has to commit the branch again.
 Names and paths are printed escaped, and the command unescapes what you type
 for --branch, --target and --accept-path, so that a name with odd bytes can be
 named exactly.
+
+=== ataniq-intake help serve
+Usage: ataniq-intake serve --project NAME --role NAME --clone PATH --max-source BYTES
+
+Serve one connection of the exchange on the lead's side, with the connection
+as standard input and output: check the view, the account and the clone,
+measure it, and then answer a measure or start git-upload-pack. Only a unit
+file starts it, as the lead's account inside its view, and outside that view
+it refuses. It needs no state root and no template.
+
+  --project NAME      the project (required)
+  --role NAME         the lead's role (required)
+  --clone PATH        the clone inside the view, /ataniq/clone/NAME (required)
+  --max-source BYTES  most bytes of the clone's .git/objects (required)
+
+A refusal writes "refused CODE" to standard error and exit status 1.
 
 === ataniq-intake help verify
 Usage: ataniq-intake verify --state DIR --project NAME --role ROLE --branch BRANCH

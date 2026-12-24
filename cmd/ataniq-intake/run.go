@@ -8,6 +8,7 @@ import (
 	"io"
 	"time"
 
+	"ataniq/internal/exchange/exchangeconnect"
 	"ataniq/internal/exchange/gitenv"
 	"ataniq/internal/exchange/sandboxplan"
 	"ataniq/internal/intake"
@@ -43,6 +44,11 @@ type deps struct {
 	// PutVerification stores a verification record. Nil means
 	// (*intake.Store).PutVerification. Tests use it as Integrate.
 	PutVerification func(*intake.Store, string, verify.Result, []verify.Gate) (intake.VerificationRecord, error)
+	// ConnectTestFields, when set, is called with the configuration that
+	// connect built from its flags, before the call of exchangeconnect.Run,
+	// so that a test can set the fields of exchangeconnect.Config that only
+	// tests set. main leaves it nil, and nothing else reaches those fields.
+	ConnectTestFields func(*exchangeconnect.Config)
 }
 
 // integrate calls the integration of the dependencies.
@@ -64,6 +70,7 @@ func (d deps) putVerification(st *intake.Store, project string, res verify.Resul
 // env is what one call of run works with.
 type env struct {
 	ctx    context.Context
+	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer
 	deps   deps
@@ -78,11 +85,12 @@ func usagef(format string, args ...any) error {
 	return &usageError{msg: fmt.Sprintf(format, args...)}
 }
 
-// run is the whole command. It never reads stdin: the command is not
+// run is the whole command. Only connect and serve read stdin: they are the
+// two halves of a remote fetch, and their standard streams carry git's
+// stream. The other subcommands never read it: the command is not
 // interactive and the sign-off is what the owner types as arguments.
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, d deps) int {
-	_ = stdin
-	e := &env{ctx: ctx, stdout: stdout, stderr: stderr, deps: d}
+	e := &env{ctx: ctx, stdin: stdin, stdout: stdout, stderr: stderr, deps: d}
 	if len(args) == 0 {
 		fmt.Fprint(stdout, usageText)
 		return exitOK
@@ -108,6 +116,8 @@ var commands = map[string]func(e *env, args []string) int{
 	"review":    (*env).cmdReview,
 	"verify":    (*env).cmdVerify,
 	"integrate": (*env).cmdIntegrate,
+	"connect":   (*env).cmdConnect,
+	"serve":     (*env).cmdServe,
 }
 
 // help prints the usage of the command or of one subcommand.
