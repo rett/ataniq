@@ -205,9 +205,9 @@ func TestConnectSocketLimitMatchesThePackage(t *testing.T) {
 	})
 }
 
-// TestServeUsage: each missing or doubled flag, a clone path that is not
-// absolute or not clean, a size that is not a positive number, a bad name and
-// positional words are usage errors, status 2, with the usage words.
+// TestServeUsage: each missing or doubled flag, a clone path other than the
+// project's inside the view, a size that is not a positive number, a bad name
+// and positional words are usage errors, status 2, with the usage words.
 func TestServeUsage(t *testing.T) {
 	full := []string{"--project", testProject, "--role", testRole, "--clone", "/ataniq/clone/" + testProject, "--max-source", "1000"}
 	without := func(name string) []string {
@@ -239,6 +239,10 @@ func TestServeUsage(t *testing.T) {
 		"max-source twice":  append(slices.Clone(full), "--max-source", "1000"),
 		"relative clone":    with("clone", "ataniq/clone/"+testProject),
 		"unclean clone":     with("clone", "/ataniq/clone/../clone/"+testProject),
+		"another project's": with("clone", "/ataniq/clone/other"),
+		"another folder":    with("clone", "/srv/clone/"+testProject),
+		"a path below":      with("clone", "/ataniq/clone/"+testProject+"/sub"),
+		"a closing slash":   with("clone", "/ataniq/clone/"+testProject+"/"),
 		"zero max-source":   with("max-source", "0"),
 		"negative size":     with("max-source", "-1"),
 		"size not a number": with("max-source", "lots"),
@@ -259,6 +263,10 @@ func TestServeUsage(t *testing.T) {
 		if code != exitUsage || out.Len() != 0 || !strings.Contains(errb, "Run 'ataniq-intake serve -h' for the usage.") ||
 			strings.Contains(errb, "refused") {
 			t.Errorf("%s: exit %d\nstdout %q\nstderr %q", name, code, out.String(), errb)
+		}
+		if i := slices.Index(cases[name], "--clone"); i >= 0 && cases[name][i+1] != "/ataniq/clone/"+testProject &&
+			!strings.Contains(errb, "--clone: not /ataniq/clone/"+testProject+",") {
+			t.Errorf("%s: the refusal does not name the path that is served:\n%s", name, errb)
 		}
 		noControl(t, name, errb)
 	}

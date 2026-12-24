@@ -6,8 +6,9 @@
   absolute, not clean or longer than 107 bytes is a usage error. `serve
   --project NAME --role NAME --clone PATH --max-source BYTES` serves one
   connection on the lead's side; only a unit file starts it, and outside its
-  view it refuses. Each flag may be given once. Only these two read standard
-  input; the other six subcommands never do.
+  view it refuses. A clone path other than `/ataniq/clone/` and the project's
+  name is a usage error. Each flag may be given once. Only these two read
+  standard input; the other six subcommands never do.
 - `ataniq-intake fetch --remote --policy FILE` collects a lead's commits
   through that socket. The policy must be for the project and the role, the
   template must be the one whose SHA-256 it names, its fetch limits hold (a

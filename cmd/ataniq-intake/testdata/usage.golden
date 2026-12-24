@@ -105,9 +105,10 @@ nothing runs without a usable template.
   --max-source N   most bytes the lead's object store may measure
   --max-staged N   most bytes one fetch may add
   --max-mirror N   most bytes the mirror may hold
-  --remote         the clone is not on this host: the template's launcher
-                   reaches the serving side, and what arrives is screened
-                   before it enters the mirror (needs --policy)
+  --remote         the clone belongs to another account and this account
+                   cannot read it: the template's launcher reaches the
+                   serving side, and what arrives is screened before it
+                   enters the mirror (needs --policy)
   --policy FILE    the project's intake policy, owned by root (needs
                    --remote). The template must be the one it names, its
                    limits hold and a limit flag may only lower one, and its
@@ -213,7 +214,8 @@ it refuses. It needs no state root and no template.
 
   --project NAME      the project (required)
   --role NAME         the lead's role (required)
-  --clone PATH        the clone inside the view, /ataniq/clone/NAME (required)
+  --clone PATH        the clone inside the view: /ataniq/clone/ and the project
+                      name, and no other path (required)
   --max-source BYTES  most bytes of the clone's .git/objects (required)
 
 A refusal writes "refused CODE" to standard error and exit status 1.

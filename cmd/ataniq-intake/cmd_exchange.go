@@ -20,6 +20,11 @@ import (
 // together.
 const maxSocketPath = 107
 
+// viewClones is the folder that holds the clone inside the lead's view, under
+// the project's name. exchangeserve serves only that path and exports no name
+// for it.
+const viewClones = "/ataniq/clone/"
+
 // onceValue is a flag that may be given once: a second value is a usage
 // error, where the flag package would keep the last one.
 type onceValue struct {
@@ -130,8 +135,8 @@ func (e *env) cmdServe(args []string) int {
 	if err := checkNames(project, role); err != nil {
 		return e.fail("serve", err)
 	}
-	if !filepath.IsAbs(clone) || filepath.Clean(clone) != clone {
-		return e.fail("serve", usagef("--clone: not an absolute, clean path"))
+	if clone != viewClones+project {
+		return e.fail("serve", usagef("--clone: not %s, the project's clone inside the view", viewClones+project))
 	}
 	n, err := strconv.ParseInt(maxSource, 10, 64)
 	if err != nil || n <= 0 {
