@@ -137,7 +137,7 @@ func (f *startFixture) compose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := newManagedDrive(&managedDrive{reg: m.reg, life: ctl, secrets: newLaunchSecrets(nil), clock: f.clock, snapshot: func() *homegate.SnapshotBody { return m.home.View().Snapshot }, ptrace: func() ([]byte, error) { return []byte("2"), nil }})
+	d := newManagedDrive(&managedDrive{reg: m.reg, life: ctl, secrets: newLaunchSecrets(nil), clock: f.clock, snapshot: func() *homegate.SnapshotBody { return m.home.View().Snapshot }, ptrace: func() ([]byte, error) { return []byte("2"), nil }, vsock: vsockLocal})
 	f.drive = d
 	// The control operation tests supply their own policy judgment.
 	if h, ok := x.desk.h.(interface{ setStartFixture(*managedDrive) }); ok {

@@ -1014,12 +1014,31 @@ cannot read them, when there is none, or when it would add more than 64.
 can reach its host or the hypervisor. The host's setting
 `net.vsock.child_ns_mode = local` does. With it, every network namespace that is
 made afterwards from the host's, the one that pasta makes included, has a vsock
-of its own that reaches neither. Root sets the value. The launcher and the probe
-only read and set nothing. The launcher reads it before the start of the holder
-and again before the start of the workload. Another value, a missing file or an
-error refuses the start with `unavailable`. The daemon keeps only that code, so
-the desk shows general words. The reason is in the launcher's journal, in the
-line that begins with `ataniq-launcher: start refused: unit`.
+of its own that reaches neither. Root sets the value. The daemon, the launcher
+and the probe only read and set nothing. The daemon reads it before it asks for a
+start card and again before the bind. Another value, a missing file or an error
+refuses the start. Before the card, the daemon's log has the line
+`managed start of ROLE: no card is asked for: vsock-mode`, and the desk gets a
+general refusal.
+
+If a check of the daemon after the card finds the value wrong, the daemon binds
+nothing. What it says depends on the check:
+
+- When the desk sends the approved start, and in a desk start's last recheck
+  before the bind, the daemon reads the plan again. The log gets the same line,
+  although a card was asked for. The desk gets a general refusal in the first
+  case, and `not-done` with the reason `launch-changed` in the second.
+- The check at the beginning of the drive ends the start as `not-done` with the
+  reason `vsock-mode`. For a desk start the reason is in the receipt and the
+  control journal, and the log has no line. For a start of the root desk it is in
+  the log, in the line that begins with `managed start of PROJECT/lead, card` and
+  holds `not-done, vsock-mode`.
+
+The launcher's check is the trusted one. It reads the value before the start of
+the holder and again before the start of the workload, and refuses with
+`unavailable` if it changed after the daemon's last check. The daemon keeps only
+that code, so the desk shows general words. The reason is then in the launcher's
+journal, in the line that begins with `ataniq-launcher: start refused: unit`.
 
 **The checks at each start.** Three parties check the limit:
 
@@ -1074,10 +1093,10 @@ reply to that start, up to the ten seconds.
   shows, not on the kernel's answer. The kernel says only that they are attached.
 - The vsock setting closes vsock for the sandbox only. The holder and the unit's
   own programs outside the sandbox stay in the host's network namespace.
-- The launcher reads the vsock value of its own network namespace. That is the
-  right one only while the launcher's unit shares the network namespace of PID 1.
-  The value shows what a new namespace would get, not that the agent runs in one.
-  Assertion 12 reads the mode of the sandbox's namespace itself.
+- The daemon and the launcher each read the vsock value of their own network
+  namespace. That is the right one only while the unit of each shares the network
+  namespace of PID 1. The value shows what a new namespace would get, not that the
+  agent runs in one. Assertion 12 reads the mode of the sandbox's namespace itself.
 - The checks are made at the start. Nothing checks the limit again while the lead
   runs.
 - Inside the sandbox the host's own address is the sandbox's own, because pasta
