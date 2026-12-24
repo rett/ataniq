@@ -38,10 +38,18 @@
 //   - large-file: a file object over the limit of one file, judged by its
 //     size before any of its content is read; a commit object over that
 //     limit is large-file too and is not searched;
-//   - login-marker: a marker in the content of a file object, in a path, in
-//     a commit object or in a ref name.
+//   - login-marker: a marker in the content of a file object, in a commit
+//     object, in a ref name, or in the bytes of the whole path of a record
+//     (the names of its files and folders), judged for every record.
 //
-// An object is judged once. The executable bit is not refused here.
+// The content of a file object is judged when it is new in a record: its id
+// differs from the old side's, or the old side was no file. An object is
+// judged once, however many records name it. The executable bit is not
+// refused here.
+//
+// The known commits must include the commit the lead's tree was cloned
+// from. Otherwise the project's own history counts as new, and a project of
+// more than Config.MaxCommits commits is refused with the kind limit alone.
 //
 // # What a refusal is
 //
@@ -74,8 +82,15 @@
 // bytes. A login that the lead re-encoded (split by a line break, written
 // backwards, in another case or encoding, compressed) is not found, nor a
 // marker in an object the screen does not read: a tag object, or a file over
-// the limit of one file (which is refused for its size anyway). git reads
-// the mode of a tree entry into one of a few normal forms (a tree object
-// that stores 100664 reports 100644), so the kind "mode" judges what git
-// reports, not the bytes of a tree object.
+// the limit of one file (which is refused for its size anyway).
+//
+// Nor does it see the mode bytes of a tree object. git reads the mode of a
+// tree entry into one of a few normal forms, and diff-tree prints those: a
+// stored 100664 or 100600 reads as 100644, a mode with an owner execute bit
+// as 100755, and a type git does not know as 160000 (the kind submodule). So
+// the kind "mode" is a backstop that judges what git reports. git's own
+// object check of the fetch only warns of a bad mode (badFilemode) and does
+// not refuse it either. That is harmless here: git checks such an entry out as
+// a plain or an executable file whatever the tree stores, and the mode of
+// every entry the screen judges is one of the four.
 package screen

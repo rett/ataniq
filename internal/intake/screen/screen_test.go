@@ -276,10 +276,10 @@ func TestScreenRefusesALoginName(t *testing.T) {
 	}
 }
 
-// TestScreenRefusesAMarker: a marker in a file, a path, a commit message, an
-// author name, a committer mail and a ref name. A marker cut in two by a line
-// break is not found: the search is for the plain bytes, and that is its
-// stated limit.
+// TestScreenRefusesAMarker: a marker in a file, a file name, a folder name, a
+// commit message, an author name, a committer mail and a ref name. A marker
+// cut in two by a line break is not found: the search is for the plain
+// bytes, and that is its stated limit.
 func TestScreenRefusesAMarker(t *testing.T) {
 	setup := func(t *testing.T) (*lab, string) {
 		l := newLab(t)
@@ -292,11 +292,20 @@ func TestScreenRefusesAMarker(t *testing.T) {
 		tip := l.commit("add notes\n")
 		want(t, l.check(testConfig(), nil, []string{tip}, []string{base}), KindLoginMarker, 1)
 	})
-	t.Run("in a path", func(t *testing.T) {
+	t.Run("in a file name", func(t *testing.T) {
+		// An empty file whose name is the marker: no other kind fires.
 		l, base := setup(t)
-		l.put("notes/"+sampleMarker+".txt", "plain\n")
+		l.put("notes/"+sampleMarker+".md", "")
 		tip := l.commit("add notes\n")
 		want(t, l.check(testConfig(), nil, []string{tip}, []string{base}), KindLoginMarker, 1)
+	})
+	t.Run("in a folder name", func(t *testing.T) {
+		// Each record under the folder holds the marker in its path.
+		l, base := setup(t)
+		l.put("notes/x-"+sampleMarker+"-y/a.md", "")
+		l.put("notes/x-"+sampleMarker+"-y/b.md", "plain\n")
+		tip := l.commit("add notes\n")
+		want(t, l.check(testConfig(), nil, []string{tip}, []string{base}), KindLoginMarker, 2)
 	})
 	t.Run("in a commit message", func(t *testing.T) {
 		l, base := setup(t)
