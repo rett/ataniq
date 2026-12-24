@@ -40,6 +40,17 @@ var (
 	errHostEscape = errors.New("a link leads out of the root")
 )
 
+// currentLink is the link to the live release, relative to the root. The
+// switch moves it, so a path through it may name another file afterwards.
+const currentLink = BaseDir + "/current"
+
+// missingInCurrent is the error of resolveHost for an entry that does not
+// exist, on a walk that went through currentLink: the entry may exist once
+// the switch has moved the link. It reads and unwraps as the plain error.
+type missingInCurrent struct{ error }
+
+func (e missingInCurrent) Unwrap() error { return e.error }
+
 // hostClean turns an absolute or relative path into a clean path relative to
 // the root; ".." never climbs above it.
 func hostClean(p string) string {
@@ -53,11 +64,13 @@ func hostClean(p string) string {
 // resolveHost follows every link in p below r and returns the path, relative
 // to r, of the entry it names, which holds no link. The entry must exist,
 // except that a path ending at /dev/null is returned as dev/null whether or
-// not the root holds it.
+// not the root holds it. The error for a missing entry is a missingInCurrent
+// when the walk went through currentLink, whether or not that link exists.
 func resolveHost(r *os.Root, p string) (string, error) {
 	parts := strings.Split(hostClean(p), "/")
 	done := "."
 	links := 0
+	throughCurrent := false
 	for len(parts) > 0 {
 		c := parts[0]
 		parts = parts[1:]
@@ -75,8 +88,14 @@ func resolveHost(r *os.Root, p string) (string, error) {
 			return devNull, nil
 		}
 		next := path.Join(done, c)
+		if next == currentLink {
+			throughCurrent = true
+		}
 		fi, err := r.Lstat(next)
 		if err != nil {
+			if throughCurrent && errors.Is(err, fs.ErrNotExist) {
+				err = missingInCurrent{err}
+			}
 			return "", err
 		}
 		if fi.Mode()&fs.ModeSymlink == 0 {

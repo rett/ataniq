@@ -690,6 +690,16 @@ are stopped and decisions stay inhibited, see step 4).
      that ends at `/dev/null` is an empty file. A link whose target climbs
      above the root, on the host's own root `/` too, or a loop of links, is
      refused as unreadable, naming the path.
+   - A drop-in of the host that is a link to a target that does not exist is
+     passed over when no other drop-in of the same name says anything: there
+     is none, or it is empty or masked. Beside a drop-in of the same name with
+     text, in a later folder of the host or else in the release, the check
+     cannot say which of the two systemd uses. It refuses and names both
+     files: remove the link or restore its target. A link to a missing target
+     that leads through `/opt/authority-host/current` is always refused as
+     unreadable, because the switch moves `current` and the target may exist
+     afterwards. Place a drop-in linked through `current` after the switch to
+     the release that ships the file.
    - A variable that is defined but empty (`NAME=` or `NAME=""`) is refused,
      as one that is missing is: the program gets nothing either way. A unit
      declares a variable it takes optionally with a comment line of its

@@ -476,6 +476,155 @@ func TestUnitEnvSources(t *testing.T) {
 	}
 }
 
+// TestUnitEnvDanglingDropin: a drop-in link of the host to nothing is passed
+// over when the unit's text is the same whichever way systemd reads it, and
+// refused, with both files named, when it is not. No other drop-in that
+// cannot be read is passed over.
+func TestUnitEnvDanglingDropin(t *testing.T) {
+	const (
+		unit  = "[Service]\nExecStart=/bin/app $A\n"
+		setsA = "[Service]\nEnvironment=A=1\n"
+		etc   = "etc/systemd/system/app.service.d/"
+		run   = "run/systemd/system/app.service.d/"
+		lib   = "usr/lib/systemd/system/app.service.d/"
+	)
+	both := func(link, other string) []string {
+		return []string{"unit app.service", link, other, "does not exist", "remove the link or restore its target"}
+	}
+	throughCurrent := []string{"unit app.service", "/" + etc + "z.conf", "cannot be read", "through the current release", "after the switch"}
+	for _, tc := range []struct {
+		name                 string
+		host, links, release map[string]string
+		// wantErr: strings the refusal holds. Without it the link is passed
+		// over, and unset says whether $A is then found unset.
+		wantErr []string
+		unset   bool
+	}{
+		{name: "absolute, alone", links: map[string]string{etc + "z.conf": "/srv/gone.conf"},
+			host: map[string]string{etc + "a.conf": setsA}},
+		{name: "relative, alone", links: map[string]string{etc + "z.conf": "../gone.conf"},
+			host: map[string]string{etc + "a.conf": setsA}},
+		{name: "a link to a link to nothing", links: map[string]string{etc + "z.conf": "/srv/step.conf", "srv/step.conf": "gone.conf"},
+			host: map[string]string{etc + "a.conf": setsA}},
+		{name: "it gives no variable", links: map[string]string{etc + "z.conf": "/srv/gone.conf"}, unset: true},
+		{name: "the release's drop-in of another name counts", links: map[string]string{etc + "z.conf": "/srv/gone.conf"},
+			release: map[string]string{etc + "a.conf": setsA}},
+
+		{name: "the same name with text later on the host", links: map[string]string{etc + "z.conf": "/srv/gone.conf"},
+			host: map[string]string{lib + "z.conf": setsA}, wantErr: both("/"+etc+"z.conf", "/"+lib+"z.conf")},
+		{name: "the first link and the first text are named", links: map[string]string{etc + "z.conf": "/srv/gone.conf", run + "z.conf": "/srv/gone.conf"},
+			host: map[string]string{lib + "z.conf": setsA}, wantErr: both("/"+etc+"z.conf", "/"+lib+"z.conf")},
+		{name: "the same name with text in the release", links: map[string]string{lib + "z.conf": "/srv/gone.conf"},
+			release: map[string]string{etc + "z.conf": setsA}, wantErr: both("/"+lib+"z.conf", etc+"z.conf of the release")},
+
+		{name: "the same name empty later on the host", links: map[string]string{etc + "z.conf": "/srv/gone.conf"},
+			host: map[string]string{lib + "z.conf": "", etc + "a.conf": setsA}},
+		{name: "the same name empty in the release", links: map[string]string{etc + "z.conf": "/srv/gone.conf"},
+			host: map[string]string{etc + "a.conf": setsA}, release: map[string]string{etc + "z.conf": ""}},
+		{name: "the same name masked later on the host", links: map[string]string{etc + "z.conf": "/srv/gone.conf", lib + "z.conf": "/dev/null"},
+			host: map[string]string{etc + "a.conf": setsA}},
+		{name: "masked later on the host, with text in the release", links: map[string]string{etc + "z.conf": "/srv/gone.conf", lib + "z.conf": "/dev/null"},
+			release: map[string]string{etc + "z.conf": setsA}, unset: true},
+		{name: "a file of an earlier folder hides the link", links: map[string]string{lib + "z.conf": "/srv/gone.conf"},
+			host: map[string]string{etc + "z.conf": setsA}},
+
+		{name: "a loop", links: map[string]string{etc + "z.conf": "z.conf"}, wantErr: []string{"cannot be read", "too many levels"}},
+		{name: "a target below a file", links: map[string]string{etc + "z.conf": "/srv/file/x.conf"},
+			host: map[string]string{"srv/file": "x\n"}, wantErr: []string{"cannot be read", "not a directory"}},
+		{name: "a target that is a folder", links: map[string]string{etc + "z.conf": "/srv/dir"},
+			host: map[string]string{"srv/dir/x.conf": setsA}, wantErr: []string{"cannot be read", "not a regular file"}},
+		{name: "a climb above the root", links: map[string]string{etc + "z.conf": "../../../../../gone.conf"},
+			wantErr: []string{"cannot be read", "leads out of the root"}},
+
+		// The root of these cases has no current: the first switch makes it.
+		{name: "through current, which does not exist", links: map[string]string{etc + "z.conf": "/" + BaseDir + "/current/etc/systemd/extra.conf"},
+			wantErr: throughCurrent},
+		{name: "through current, which leads to nothing", links: map[string]string{etc + "z.conf": "/" + BaseDir + "/current/etc/systemd/extra.conf", BaseDir + "/current": "releases/gone"},
+			wantErr: throughCurrent},
+		{name: "beside current", links: map[string]string{etc + "z.conf": "/" + BaseDir + "/other/x.conf"},
+			host: map[string]string{etc + "a.conf": setsA}},
+		{name: "a name that begins as current does", links: map[string]string{etc + "z.conf": "/" + BaseDir + "/current.old/x.conf"},
+			host: map[string]string{etc + "a.conf": setsA}},
+		{name: "a file named current elsewhere", links: map[string]string{etc + "z.conf": "/srv/current/x.conf"},
+			host: map[string]string{etc + "a.conf": setsA}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			problems, _, checked, err := problemsWith(t, "app.service", unit, tc.host, tc.links, tc.release)
+			t.Logf("problems %q err %v", problems, err)
+			if tc.wantErr != nil {
+				if err == nil || !strings.Contains(err.Error(), CodeUnitEnv) {
+					t.Fatalf("error %v, want %s", err, CodeUnitEnv)
+				}
+				for _, w := range tc.wantErr {
+					if !strings.Contains(err.Error(), w) {
+						t.Errorf("the refusal lacks %q: %v", w, err)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if checked != 1 || (len(problems) == 1) != tc.unset || len(problems) > 1 {
+				t.Errorf("%d checked, problems %q, want $A unset: %v", checked, problems, tc.unset)
+			}
+		})
+	}
+}
+
+// TestUnitEnvDanglingDropinThroughCurrent: a drop-in link through current
+// that dangles in the live release may lead to a file of the new one once
+// current has moved. Here that file drops the variable of the unit, so a
+// switch that passed over the link would start the service without it. It is
+// refused before anything is stopped or moved, however the link gets there.
+func TestUnitEnvDanglingDropinThroughCurrent(t *testing.T) {
+	const extra = "/current/etc/systemd/extra.conf"
+	const dropin = "etc/systemd/system/app.service.d/z.conf"
+	for _, tc := range []struct {
+		name  string
+		links map[string]string
+	}{
+		{"absolute", map[string]string{dropin: "/" + BaseDir + extra}},
+		{"relative", map[string]string{dropin: "../../../../" + BaseDir + extra}},
+		{"a chain", map[string]string{dropin: "/srv/step.conf", "srv/step.conf": "live/extra.conf", "srv/live": "../" + BaseDir + "/current/etc/systemd"}},
+		{"with dots", map[string]string{dropin: "/" + BaseDir + "/releases/.." + extra}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.release(rel1, "s")
+			if code := e.switchTo(rel1); code != ExitOK {
+				t.Fatalf("first switch: exit %d\n%s", code, e.last)
+			}
+			for p, target := range tc.links {
+				p = filepath.Join(e.root, p)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := e.release(rel2, "s")
+			e.write(filepath.Join(dir, "etc/systemd/system/app.service"), "[Service]\nEnvironment=A=1\nExecStart=/bin/app $A\n", 0o644)
+			e.write(filepath.Join(dir, "etc/systemd/extra.conf"), "[Service]\nEnvironment=\n", 0o644)
+			e.sums(dir)
+			e.runner.reset()
+			if code := e.switchTo(rel2); code != ExitFailed {
+				t.Fatalf("exit %d, want %d\n%s", code, ExitFailed, e.last)
+			}
+			for _, want := range []string{CodeUnitEnv, "/" + dropin, "cannot be read", "through the current release", "after the switch"} {
+				if !strings.Contains(e.last, want) {
+					t.Errorf("the refusal lacks %q:\n%s", want, e.last)
+				}
+			}
+			if len(e.runner.calls) != 0 {
+				t.Errorf("the refusal ran commands: %v", e.runner.calls)
+			}
+			e.unchanged("releases/"+rel1, "verify")
+		})
+	}
+}
+
 // TestResolveHostRefusesEscapeOnTheRealRoot: a link that climbs above the
 // root is refused on the host's own root too, not only below a --root.
 func TestResolveHostRefusesEscapeOnTheRealRoot(t *testing.T) {

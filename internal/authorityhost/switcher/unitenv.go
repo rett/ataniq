@@ -574,6 +574,8 @@ func (s *Switcher) unitTexts(rel *release, hostRoot *os.Root, name string) ([]un
 		// A drop-in of the same name in an earlier folder hides the later
 		// ones, and one of the host replaces one of the release.
 		host := map[string]unitText{}
+		// The first dangling link of each name (see checkDangling).
+		dangling := map[string]string{}
 		for _, dir := range hostDropinDirs(name) {
 			f, err := openHostDir(hostRoot, dir)
 			if err != nil {
@@ -590,11 +592,24 @@ func (s *Switcher) unitTexts(rel *release, hostRoot *os.Root, name string) ([]un
 				}
 				abs := "/" + path.Join(dir, e.Name())
 				data, err := hostFile(hostRoot, abs)
+				if _, ok := errors.AsType[missingInCurrent](err); ok {
+					// The switch moves current, and the target may exist then.
+					return nil, failf(CodeUnitEnv, "unit %s: drop-in %s cannot be read: %s; it leads through the current release (/%s): place such a link after the switch to the release that ships the file", q(name), q(abs), q(err.Error()), currentLink)
+				}
+				if e.Type()&fs.ModeSymlink != 0 && errors.Is(err, fs.ErrNotExist) {
+					if _, seen := dangling[e.Name()]; !seen {
+						dangling[e.Name()] = abs
+					}
+					continue
+				}
 				if err != nil {
 					return nil, failf(CodeUnitEnv, "unit %s: drop-in %s cannot be read: %s", q(name), q(abs), q(err.Error()))
 				}
 				host[e.Name()] = unitText{origin: abs, text: string(data)}
 			}
+		}
+		if err := checkDangling(name, dangling, host, dropins); err != nil {
+			return nil, err
 		}
 		maps.Copy(dropins, host)
 	}
@@ -607,6 +622,30 @@ func (s *Switcher) unitTexts(rel *release, hostRoot *os.Root, name string) ([]un
 		texts = append(texts, dropins[n])
 	}
 	return texts, nil
+}
+
+// checkDangling refuses a drop-in link of the host to a target that does not
+// exist, unless it cannot matter. links holds the first such link of each
+// file name, host the drop-ins of the host and release those of the release.
+// systemd may pass over the link and use the next drop-in of that name, or
+// let the link hide it, and the switch cannot say which. Both readings give
+// the same text when there is no such drop-in or it is empty; only then is
+// the link passed over. A drop-in of the host replaces the release's, so if
+// there is one, it alone counts. A link through the current release is not
+// among links: unitTexts refuses it.
+func checkDangling(unit string, links map[string]string, host, release map[string]unitText) error {
+	for _, n := range slices.Sorted(maps.Keys(links)) {
+		whose := "of the host"
+		other, found := host[n]
+		if !found {
+			whose = "of the release"
+			other = release[n]
+		}
+		if other.text != "" {
+			return failf(CodeUnitEnv, "unit %s: the target of the drop-in link %s does not exist, and the switch cannot say which of the two systemd uses, the link or the drop-in %s %s; remove the link or restore its target", q(unit), q(links[n]), q(other.origin), whose)
+		}
+	}
+	return nil
 }
 
 // unitEnvProblems reads every unit of rel and returns, per problem, a line
